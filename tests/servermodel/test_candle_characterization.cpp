@@ -1,5 +1,8 @@
 // Characterize the actual Session handlers without sockets or provider I/O.
+#define SENTINEL_FLOW_HISTORY_TEST
 #include "CandleWireFixture.hpp"
+#include "../roller/fixtures/FlowJournal.hpp"
+#include <QScopeGuard>
 #include <gtest/gtest.h>
 
 // Narrow test-only access to the REST cache: explicit instantiation permits a
@@ -25,9 +28,21 @@ struct HeatmapChunkWireTest {
         server.m_historyWorkers = std::make_unique<net::thread_pool>(1);
     }
     static void drainRest(SentinelStreamServer& server) { server.m_historyWorkers->join(); }
+    static void captureWorkerReply(Session& session, std::function<void(std::string, bool)> sink) {
+        session.flowHistoryWriteForTest_ = std::move(sink);
+    }
     static void refuseBusy(SentinelStreamServer& server, bool busy) { server.m_tradeHistoryBusy = busy; }
     static void refuseBytes(Session& session, bool busy) {
         session.chunkBytes_ = busy ? Session::kMaxChunkBytes : 0;
+    }
+};
+
+struct TradeOverlayModelTest {
+    static void seed(ServerDataModel& model, int64_t ms, size_t count) {
+        std::lock_guard lock(model.m_tradeMutex);
+        auto& tape = model.m_recentTrades["BTC-USD"];
+        for (size_t i = 0; i < count; ++i)
+            tape.push_back({ms, 100000, 0.1, AggressorSide::Buy, std::to_string(i)});
     }
 };
 
@@ -53,6 +68,10 @@ Json expectedHistory(int64_t tf, int64_t start, int64_t end, Json candles) {
         {"timeframe_ms", tf}, {"start_time_ms", start}, {"end_time_ms", end},
         {"candles", std::move(candles)}};
 }
+struct CharacterizationModel : ServerDataModel {
+    using ServerDataModel::ServerDataModel;
+    int64_t exchangeNowMs() const override { return flow_fixture::Epoch + 120000; }
+};
 struct CandleCharacterization : testing::Test {
     int argc = 1;
     char name[24] = "candle-characterization";
@@ -63,7 +82,7 @@ struct CandleCharacterization : testing::Test {
         cfg.chart.timeframesMs = {100, 1000, 60000, 300000};
         return cfg;
     }();
-    ServerDataModel model{config};
+    CharacterizationModel model{config};
     Authenticator auth{"/private/tmp/sentinel-candle-no-credentials"};
     SentinelStreamServer server{model, auth, config, 0};
     std::vector<std::string> frames;
@@ -76,6 +95,21 @@ struct CandleCharacterization : testing::Test {
     void expectOnly(const Json& expected) {
         ASSERT_EQ(frames.size(), 1u);
         EXPECT_EQ(frames.front(), expected.dump()); // all fields, types, ordering and bytes
+        frames.clear();
+    }
+    void expectRefusal(const char* reason, int64_t start, int64_t end) {
+        // Literal sorted header and independently written TRD1 framing: this
+        // checks JSON ordering as well as the binary lengths and zero row count.
+        const std::string header = "{\"count\":0,\"coverage\":{\"from_ms\":" + std::to_string(start) +
+            ",\"to_ms\":" + std::to_string(start) + "},\"end_ms\":" + std::to_string(end) +
+            ",\"reason\":\"" + reason + "\",\"req\":9,\"schema_version\":1,\"start_ms\":" +
+            std::to_string(start) + ",\"status\":\"refused\",\"symbol\":\"BTC-USD\",\"type\":\"trade_history_chunk\"}";
+        std::string bytes = "TRD1";
+        for (unsigned shift : {0, 8, 16, 24}) bytes.push_back(char(header.size() >> shift));
+        bytes += header;
+        bytes.append(4, '\0');
+        ASSERT_EQ(frames.size(), 1u);
+        EXPECT_EQ(frames.front(), bytes);
         frames.clear();
     }
     void select(int64_t tf, uint64_t generation) {
@@ -123,6 +157,17 @@ TEST_F(CandleCharacterization, RestHistoryUsesStoredClosedFlagInsteadOfWallClock
     auto& series = restSeries(restCache(server.restClient()))[{"BTC-USD", 60}];
     series.buckets[1] = sample(60000, false);
     series.buckets[2] = sample(120000, true);
+    // Prove the exact request is a hit before the handler can use its real
+    // fetcher. A miss invokes only this local callback and aborts the test.
+    size_t misses = 0;
+    const auto cached = restCache(server.restClient()).fetch("BTC-USD", 60, 60, 180,
+        QDateTime::currentSecsSinceEpoch(), [&](int64_t, int64_t, const std::string&) {
+            ++misses;
+            return CandleFetchResult{false, "unexpected cache miss: network forbidden", {}};
+        });
+    ASSERT_EQ(misses, 0u) << "REST fixture cache miss; handler was not called";
+    ASSERT_TRUE(cached.ok) << cached.error;
+    ASSERT_EQ(cached.candles.size(), 2u);
     HeatmapChunkWireTest::restReply(server);
     history(60000, 180000, 2);
     HeatmapChunkWireTest::drainRest(server); // happens-before reading the worker's sink
@@ -196,21 +241,6 @@ TEST_F(CandleCharacterization, CloseFirstInitializesStateAndForcesWireClosed) {
 TEST_F(CandleCharacterization, RefusedTradePagesHaveExactBytesForEachAdmissionPath) {
     const Json request = {{"type", "trade_history_request"}, {"req", uint64_t(9)},
         {"symbol", "BTC-USD"}, {"start_ms", 60000}, {"end_ms", 120000}};
-    const auto expectRefusal = [&](const char* reason, int64_t start, int64_t end) {
-        // Literal sorted header and independently written TRD1 framing: this
-        // checks JSON ordering as well as the binary lengths and zero row count.
-        const std::string header = "{\"count\":0,\"coverage\":{\"from_ms\":" + std::to_string(start) +
-            ",\"to_ms\":" + std::to_string(start) + "},\"end_ms\":" + std::to_string(end) +
-            ",\"reason\":\"" + reason + "\",\"req\":9,\"schema_version\":1,\"start_ms\":" +
-            std::to_string(start) + ",\"status\":\"refused\",\"symbol\":\"BTC-USD\",\"type\":\"trade_history_chunk\"}";
-        std::string bytes = "TRD1";
-        for (unsigned shift : {0, 8, 16, 24}) bytes.push_back(char(header.size() >> shift));
-        bytes += header;
-        bytes.append(4, '\0');
-        ASSERT_EQ(frames.size(), 1u);
-        EXPECT_EQ(frames.front(), bytes);
-        frames.clear();
-    };
     HeatmapChunkWireTest::refuseBytes(*session, true);
     RecordingServerStopTest::offlineMessage(*session, request);
     expectRefusal("busy", 60000, 120000);
@@ -226,5 +256,90 @@ TEST_F(CandleCharacterization, RefusedTradePagesHaveExactBytesForEachAdmissionPa
     invalid["start_ms"] = -1;
     RecordingServerStopTest::offlineMessage(*session, invalid);
     expectRefusal("trade history window must be <= 3600000 ms (1 h)", 0, 120000);
+}
+TEST_F(CandleCharacterization, WorkerExceptionClearsJournalRowsAndKeepsRefusalCoverage) {
+    using namespace flow_fixture;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto root = std::filesystem::path(dir.path().toStdString());
+    std::filesystem::create_directory(root / "journal");
+    std::filesystem::create_directory(root / "hmc");
+    Journal writer(root / "journal");
+    writer.snapshot(0);
+    writer.trades(1000, {trade(1000, "journal-a", 100000), trade(1000, "journal-b", 100001)});
+    writer.heartbeat(70000);
+    writer.close();
+
+    recording::FlowStore::Options options;
+    options.root = root / "flow";
+    options.journalRoot = root / "journal";
+    options.hmc2Root = root / "hmc";
+    options.symbols = {"BTC-USD"};
+    options.hourThrough = [](const std::string&) { return Epoch + Hour; };
+    std::thread::id journalThread;
+    options.afterRecordForTest = [&](std::stop_token) { journalThread = std::this_thread::get_id(); };
+    recording::FlowStore store(std::move(options));
+    model.attachFlowStore(&store);
+    const auto detach = qScopeGuard([&] { model.attachFlowStore(nullptr); });
+    TradeOverlayModelTest::seed(model, Epoch + 3000, 99999);
+    const auto snapshot = model.tradeHistorySnapshot("BTC-USD", Epoch, Epoch + 60000, 100000);
+    ASSERT_EQ(snapshot.rows.size(), 99999u);
+    ASSERT_FALSE(snapshot.exceededLimit); // must reach the journal with a budget of one
+    ASSERT_EQ(snapshot.retainedFromMs, Epoch + 3000);
+
+    HeatmapChunkWireTest::captureWorkerReply(*session, [&](std::string payload, bool binary) {
+        EXPECT_TRUE(binary);
+        frames.push_back(std::move(payload));
+    });
+    HeatmapChunkWireTest::restReply(server);
+    RecordingServerStopTest::offlineMessage(*session,
+        {{"type", "trade_history_request"}, {"req", uint64_t(9)}, {"symbol", "BTC-USD"},
+         {"start_ms", Epoch}, {"end_ms", Epoch + 60000}});
+    HeatmapChunkWireTest::drainRest(server);
+    RecordingServerStopTest::io(server).poll(); // deliver the worker's posted reply
+    EXPECT_NE(journalThread, std::thread::id{});
+    EXPECT_NE(journalThread, std::this_thread::get_id());
+    // readTrades returns budget + 1 rows; the handler moves those two rows into
+    // page before throwing. Refusal still has zero rows and coverage [start,start].
+    expectRefusal("trade history exceeds 100000 trades", Epoch, Epoch + 60000);
+}
+
+TEST_F(CandleCharacterization, Int64FieldRefusalBytesThroughTradeAndFlowHandlers) {
+    const auto check = [&](const Json& value, bool missing, const char* tradeReason, const char* flowReason) {
+        SCOPED_TRACE(missing ? "missing" : value.dump());
+        Json trade = {{"type", "trade_history_request"}, {"req", uint64_t(9)}, {"symbol", "BTC-USD"},
+                      {"start_ms", 60000}};
+        if (!missing) trade["end_ms"] = value;
+        RecordingServerStopTest::offlineMessage(*session, trade);
+        // Integer conversion failure leaves end at zero; normalization clamps
+        // it to start. Successfully parsed INT64_MAX survives in the refusal.
+        const auto end = value.is_number_integer() && value == INT64_MAX ? INT64_MAX : int64_t(60000);
+        expectRefusal(tradeReason, 60000, end);
+
+        Json flow = {{"type", "flow_history_request"}, {"req", uint64_t(9)}, {"symbol", "BTC-USD"},
+                     {"timeframe_ms", 1000}, {"limit", 1}};
+        if (!missing) flow["end_time_ms"] = value;
+        RecordingServerStopTest::offlineMessage(*session, flow);
+        const std::string header = std::string("{\"bars\":[],\"error\":\"") + flowReason +
+            "\",\"oldest_ms\":0,\"price_scale\":0,\"ranges\":[{\"from_ms\":0,\"status\":\"refused\",\"to_ms\":0}],"
+            "\"req\":9,\"row_tick_units\":0,\"schema_version\":1,\"sealed_through_ms\":0,\"status\":\"refused\","
+            "\"symbol\":\"BTC-USD\",\"timeframe_ms\":1000,\"type\":\"flow_history_chunk\"}";
+        std::string bytes = "FHE1";
+        for (unsigned shift : {0, 8, 16, 24}) bytes.push_back(char(header.size() >> shift));
+        bytes += header;
+        ASSERT_EQ(frames.size(), 1u);
+        EXPECT_EQ(frames.front(), bytes);
+        frames.clear();
+    };
+    for (const Json& value : {Json(1.5), Json(uint64_t(INT64_MAX) + 1), Json("123")})
+        check(value, false, "end_ms must be an int64", "end_time_ms must be an int64");
+    check(nullptr, true, "[json.exception.out_of_range.403] key 'end_ms' not found",
+          "[json.exception.out_of_range.403] key 'end_time_ms' not found");
+    // Both representable boundaries pass int64Field and reach domain validation.
+    for (const Json& value : {Json(INT64_MIN), Json(uint64_t(INT64_MAX))}) {
+        EXPECT_EQ(int64Field(Json{{"value", value}}, "value"), value.get<int64_t>());
+        check(value, false, "trade history window must be <= 3600000 ms (1 h)",
+              "end_time_ms is outside the supported range");
+    }
 }
 } // namespace
