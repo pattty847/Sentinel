@@ -1,27 +1,41 @@
 // GUI-thread owner of main-chart subscription leases, pending switches, refusal/failure
 // state, offline selection, and the switch and held-retry timers.
-// Transition table (lease and switch are independent; symbols/requests come from the manager):
-// Any + valid selection -> UserSelected; clear outcome, supersede if new, reset retry,
-//   request online / WaitingToConnect offline, input and publish. Invalid input has no effects.
-// Any + sent replacement -> Pending (inherit any retry); arm deadline, show switching, publish.
-// Pending + same request -> Pending; neither resend nor extend deadline.
-// Any + request held -> Idle (or existing retry); apply manager actions, then retire switch deadline.
-// Pending/Waiting + scheduleRetry -> unchanged; reject new retry.
-// Waiting + reconnect -> request waiting symbol after reacquiring held leases.
-// Unattempted + reconnect without held/waiting -> AutomaticAttempted; request current symbol.
-// Non-user startup + allowed default (unless refused) -> request online / set current offline.
-// Any + Activate -> Active; clear matching switch, reset retry/outcome, activate then complete.
-// Non-active + held ack -> Active; reset retry/outcome, history then TPO (no Activate).
-// Pending/Waiting + abandon -> Idle (or inherited retry); abandon lease, restore input, fail, retry/message.
-// Pending + refusal -> Idle (or inherited retry); retain lease, restore input, fail, retry/message.
-// Reacquiring + held refusal, no switch -> RetryScheduled; failure, 5/15/60 s backoff.
-// RetryScheduled + deadline -> Idle/Reacquiring; message, clear failure, request held.
-// Pending + inherited retry deadline -> Pending without inherited retry; no sinks.
-// Any + disconnect -> Unconfirmed; reset retry, abandon switch only on connected->down, controls.
+// Transition table (lease/switch are independent; held/requested/pending come from the manager).
+// Reconnect means connected && !wasConnected; ack/refusal comparisons normalize their symbol.
+// Any + malformed selection -> unchanged; no effects. Well-formed but host-disallowed selection
+//   -> failure, publish, message, restore input. Valid, allowed selection -> UserSelected; clear
+//   outcome, supersede if different, reset retry, clear message if different, request online /
+//   WaitingToConnect offline, input, publish. Request rows below are after manager actions.
+// Request with manager.pending(main) == symbol + Subscribe(symbol) sent -> Pending (inherit retry);
+//   arm deadline, show switching, publish. Same pending without a send -> no deadline change.
+// Request with manager.pending(main) != symbol -> Idle (or existing retry); retire switch deadline
+//   after manager actions. Main Activate action -> Active; clear matching switch/message only,
+//   reset retry/outcome, activate then complete. Non-main Activate/Refused actions are ignored.
+// Reconnect -> clear failure, reacquire held leases, restore current input unless WaitingToConnect;
+//   WaitingToConnect -> request waiting symbol; otherwise Unattempted + nonempty current + no held
+//   -> AutomaticAttempted, request current symbol. Other startup states make no initial request.
+// Non-user startup + nonempty default list + no refused symbol + allowed normalized first default
+//   -> set input even if current == default; only if different: online -> AutomaticAttempted,
+//   request default; offline -> set current, preserving startup state.
+// Ack with no main Activate + Unconfirmed + normalized ack == normalized current + held == current
+//   -> Active; clear outcome, reset retry, clear message only with no pending switch, history then TPO.
+// Nonempty Pending/WaitingToConnect + abandon -> Idle (or inherited retry); abandon manager request
+//   (send actions only online), restore input, fail, scheduleRetry or message, publish.
+// Main Refused action -> Idle (or inherited retry); retain lease, restore input, publish, record
+//   failure, fail, scheduleRetry or message. No main Refused action + previously Unconfirmed,
+//   requested held symbol refused + no pending switch -> record failure, scheduleRetry.
+// Any refusal -> update last refusal JSON before actions; publish after processing (including stale).
+// scheduleRetry: connected + HeldIdle + no pending switch -> keep existing retry deadline, or
+//   RetryScheduled with next 5/15/60 s backoff and message; all other cases reject new retry.
+// RetryScheduled + deadline -> Idle; only if connected + nonempty held: message, clear failure,
+//   request held (Reacquiring). Pending + retry deadline -> drop inherited retry only; no sinks.
+// Any + disconnect -> Unconfirmed; reset retry; abandon only if wasConnected + nonempty switch.
+// Every connection event -> controls after disconnect handling, reconnect work if its edge, publish.
 // Any + stopTimers -> same facts; timers quiesced for teardown.
 // A config request can inherit an already armed retry; it cannot schedule a new one while Pending.
-// The window owns connection/config/current-symbol facts. Unconfirmed includes disconnected or
-// refused held leases; Reacquiring is derived from connected + manager.requested(held).
+// The window owns connection/config/current-symbol facts. Unconfirmed is the non-Active lease
+// variant (including no lease). For it, phase None means no held symbol; Reacquiring means held +
+// connected + requested(held); HeldIdle means held but disconnected or not requested.
 // Startup tracks attempts, not offline defaults: offline config leaves Unattempted unchanged.
 // Side-effect order is contractual: keep sink calls interleaved with state changes in
 // their existing order. Destroy this owner before any sink dependency begins teardown.
@@ -76,7 +90,7 @@ private:
     friend struct SymbolSwitchControllerPeer;
     struct Unconfirmed { int retryAttempt = 0; };
     struct Active {};
-    enum class LeasePhase { None, Unconfirmed, Reacquiring, Active };
+    enum class LeasePhase { None, HeldIdle, Reacquiring, Active };
     struct Idle {};
     struct WaitingToConnect { QString symbol; };
     struct RetryScheduled {};

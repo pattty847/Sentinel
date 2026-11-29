@@ -95,7 +95,7 @@ void SymbolSwitchController::abandonPendingSymbolSwitch(const QString& code, con
 
 bool SymbolSwitchController::scheduleRetry(const QString& message) {
     const QString held = m_symbolSubscriptions.held("main");
-    if (!m_sink.connected() || leasePhase() != LeasePhase::Unconfirmed || !pendingSymbol().isEmpty()) return false;
+    if (!m_sink.connected() || leasePhase() != LeasePhase::HeldIdle || !pendingSymbol().isEmpty()) return false;
     if (hasRetryDeadline()) return true;
     constexpr int delays[] = {5000, 15000, 60000};
     auto& attempt = std::get<Unconfirmed>(m_lease).retryAttempt;
@@ -242,7 +242,7 @@ SymbolSwitchController::LeasePhase SymbolSwitchController::leasePhase() const {
     const QString held = m_symbolSubscriptions.held("main");
     if (held.isEmpty()) return LeasePhase::None;
     return m_sink.connected() && m_symbolSubscriptions.requested(held)
-        ? LeasePhase::Reacquiring : LeasePhase::Unconfirmed;
+        ? LeasePhase::Reacquiring : LeasePhase::HeldIdle;
 }
 
 bool SymbolSwitchController::waitingToConnect() const {
