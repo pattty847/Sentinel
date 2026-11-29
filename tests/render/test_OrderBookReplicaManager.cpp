@@ -51,6 +51,11 @@ struct OrderBookReplicaManagerTest : testing::Test {
     size_t versionCount() const { return books.m_bookVersions.size(); }
     bool active(const std::string& symbol = "BTC-USD") const { return books.m_activeBookSymbols.contains(symbol); }
     bool timerActive() const { return books.m_bookSnapshotTimer.isActive(); }
+    bool fallbackTimerActive() const { return books.m_staleFallbackTimer.isActive(); }
+    bool fallbackTimerSingleShot() const { return books.m_staleFallbackTimer.isSingleShot(); }
+    qint64 lastRequest(const std::string& symbol = "BTC-USD") const {
+        return books.m_lastSnapshotRequestMs.at(symbol);
+    }
     int timerInterval() const { return books.m_bookSnapshotTimer.interval(); }
     quint64 generation(const std::string& symbol = "BTC-USD") const { return client.bookDeliveryGeneration(symbol); }
     const LiveOrderBook& book(const std::string& symbol = "BTC-USD") const {
@@ -79,6 +84,7 @@ TEST_F(OrderBookReplicaManagerTest, SubscribeCreatesPendingEntryAndClearsRetaine
     EXPECT_EQ(pendingCount(), 0u);
     EXPECT_EQ(generation(), 0u);
     EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
     permitted = true;
     const auto before = QDateTime::currentMSecsSinceEpoch();
     books.subscribe("BTC-USD");
@@ -90,6 +96,7 @@ TEST_F(OrderBookReplicaManagerTest, SubscribeCreatesPendingEntryAndClearsRetaine
     EXPECT_FALSE(pending().stale);
     EXPECT_EQ(pending().staleRetryBackoffMs, 5000);
     EXPECT_TRUE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
     EXPECT_EQ(timerInterval(), 250);
     EXPECT_TRUE(active());
     EXPECT_EQ(generation(), 1u);
@@ -105,6 +112,17 @@ TEST_F(OrderBookReplicaManagerTest, SubscribeCreatesPendingEntryAndClearsRetaine
     EXPECT_EQ(pendingCount(), 1u);
     EXPECT_EQ(versionCount(), 0u);
     EXPECT_EQ(generation(), 2u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, NoSnapshotWorkLeavesBothTimersStopped) {
+    EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
+    books.subscribe("BTC-USD");
+    ASSERT_TRUE(timerActive());
+    snapshot();
+    EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
+    EXPECT_EQ(pendingCount(), 0u);
 }
 
 TEST_F(OrderBookReplicaManagerTest, DeadlineRetriesOnceThenReportsStale) {
@@ -126,31 +144,118 @@ TEST_F(OrderBookReplicaManagerTest, DeadlineRetriesOnceThenReportsStale) {
     EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
     EXPECT_EQ(generation(), 2u);
     EXPECT_EQ(pending().nextStaleRetryMs, deadline + 10000);
+    EXPECT_EQ(lastRequest(), deadline);
+    EXPECT_EQ(pending().nextFallbackAttemptMs, deadline + 60000);
     EXPECT_EQ(health.snapshot("BTC-USD").state, MarketHealth::State::Stale);
     EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"BTC-USD", true}}));
     EXPECT_EQ(errors, (QStringList{"Order book snapshot stale: BTC-USD"}));
     EXPECT_EQ(events, (QStringList{"stale", "error"}));
     EXPECT_FALSE(timerActive());
+    EXPECT_TRUE(fallbackTimerActive());
+    EXPECT_TRUE(fallbackTimerSingleShot());
 }
 
-TEST_F(OrderBookReplicaManagerTest, StaleBookNeverRetriesOnTimer) {
+TEST_F(OrderBookReplicaManagerTest, StaleBookFallbackWaitsForLastRequestEvenWithAnotherPendingBook) {
     const auto staleAt = makeStale();
     ASSERT_TRUE(books.isBookSnapshotStale("BTC-USD"));
     ASSERT_FALSE(timerActive());
-    const auto retryAt = pending().nextStaleRetryMs;
-    // Even another pending symbol keeping the shared timer alive cannot retry this book.
+    ASSERT_TRUE(fallbackTimerActive());
+    const auto fallbackAt = lastRequest() + 60000;
+    EXPECT_EQ(fallbackAt, staleAt + 55000);
+    // Another pending symbol keeps the shared 250 ms timer alive.
     books.subscribe("ETH-USD");
-    const auto ethDeadline = pending("ETH-USD").deadlineMs;
-    books.processBookSnapshotDeadlines(ethDeadline);
-    books.processBookSnapshotDeadlines(staleAt + 5000);
-    books.processBookSnapshotDeadlines(staleAt + 15000);
-    books.processBookSnapshotDeadlines(staleAt + 60000);
-    books.processBookSnapshotDeadlines(staleAt + 3600000);
+    ASSERT_TRUE(timerActive());
+    books.processBookSnapshotDeadlines(fallbackAt - 1);
     EXPECT_EQ(generation(), 2u);
-    EXPECT_EQ(pending().nextStaleRetryMs, retryAt);
+    EXPECT_EQ(pending().nextFallbackAttemptMs, fallbackAt);
+    books.processBookSnapshotDeadlines(fallbackAt);
+    EXPECT_EQ(generation(), 3u);
+    EXPECT_TRUE(permissionChecks.contains("BTC-USD:stale book fallback retry"));
+    EXPECT_EQ(lastRequest(), fallbackAt);
     EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
-    EXPECT_FALSE(timerActive());
+    EXPECT_TRUE(timerActive());
+    EXPECT_TRUE(fallbackTimerActive());
     EXPECT_EQ(std::count(staleChanges.begin(), staleChanges.end(), std::pair<QString, bool>{"BTC-USD", true}), 1);
+}
+
+TEST_F(OrderBookReplicaManagerTest, SharedTimerStopsWhenOnlyStaleBooksRemain) {
+    makeStale();
+    books.subscribe("ETH-USD");
+    ASSERT_TRUE(timerActive());
+    ASSERT_TRUE(fallbackTimerActive());
+    books.unsubscribe("ETH-USD");
+    EXPECT_FALSE(timerActive());
+    EXPECT_TRUE(fallbackTimerActive());
+
+    books.subscribe("ETH-USD");
+    ASSERT_TRUE(timerActive());
+    snapshot("ETH-USD");
+    EXPECT_FALSE(timerActive());
+    EXPECT_TRUE(fallbackTimerActive());
+    EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+}
+
+TEST_F(OrderBookReplicaManagerTest, FallbackAfterL2RetryWaitsFullMinuteFromThatRequest) {
+    const auto staleAt = makeStale();
+    l2(staleAt + 5000);
+    ASSERT_EQ(generation(), 3u);
+    EXPECT_EQ(lastRequest(), staleAt + 5000);
+    books.processBookSnapshotDeadlines(staleAt + 60000 - 1);
+    EXPECT_EQ(generation(), 3u);
+    books.processBookSnapshotDeadlines(staleAt + 65000 - 1);
+    EXPECT_EQ(generation(), 3u);
+    books.processBookSnapshotDeadlines(staleAt + 65000);
+    EXPECT_EQ(generation(), 4u);
+    EXPECT_EQ(lastRequest(), staleAt + 65000);
+    EXPECT_EQ(pending().nextStaleRetryMs, staleAt + 125000);
+    l2(staleAt + 65001);
+    EXPECT_EQ(generation(), 4u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, DeniedFallbackSendsNothingAndKeepsStaleState) {
+    makeStale();
+    const auto due = lastRequest() + 60000;
+    const auto originalLastRequest = lastRequest();
+    const auto originalBackoff = pending().staleRetryBackoffMs;
+    permitted = false;
+    books.processBookSnapshotDeadlines(due);
+    EXPECT_EQ(permissionChecks.back(), "BTC-USD:stale book fallback retry");
+    EXPECT_EQ(generation(), 2u);
+    EXPECT_EQ(lastRequest(), originalLastRequest);
+    EXPECT_EQ(pending().staleRetryBackoffMs, originalBackoff);
+    EXPECT_EQ(pending().nextFallbackAttemptMs, due + 60000);
+    EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_TRUE(fallbackTimerActive());
+    EXPECT_EQ(staleChanges.size(), 1u);
+    EXPECT_EQ(errors.size(), 1);
+    permitted = true;
+    books.processBookSnapshotDeadlines(due + 60000);
+    EXPECT_EQ(generation(), 3u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, RepeatedFallbacksAreOneMinuteApartWithoutExtraSignals) {
+    makeStale();
+    auto due = lastRequest() + 60000;
+    for (int i = 0; i < 3; ++i) {
+        SCOPED_TRACE(i);
+        books.processBookSnapshotDeadlines(due - 1);
+        EXPECT_EQ(generation(), static_cast<quint64>(2 + i));
+        books.processBookSnapshotDeadlines(due);
+        EXPECT_EQ(generation(), static_cast<quint64>(3 + i));
+        EXPECT_EQ(lastRequest(), due);
+        EXPECT_EQ(pending().nextFallbackAttemptMs, due + 60000);
+        EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+        EXPECT_FALSE(timerActive());
+        EXPECT_TRUE(fallbackTimerActive());
+        EXPECT_EQ(staleChanges.size(), 1u);
+        EXPECT_EQ(errors.size(), 1);
+        due += 60000;
+    }
+    snapshot();
+    EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
+    EXPECT_EQ(staleChanges.size(), 2u);
 }
 
 TEST_F(OrderBookReplicaManagerTest, StaleL2RetriesAtFiveFifteenAndSixtySeconds) {
@@ -222,6 +327,8 @@ TEST_F(OrderBookReplicaManagerTest, DisconnectClearsPendingVersionsAndReplicasAn
     snapshot("SOL-USD", 8);
     books.subscribe("LTC-USD"); // Pending but never populated: no empty update is needed.
     ASSERT_TRUE(timerActive());
+    const auto fallbackDue = lastRequest() + 60000;
+    const auto btcGeneration = generation();
     ASSERT_FALSE(book("ETH-USD").isEmpty());
     ASSERT_FALSE(book("SOL-USD").isEmpty());
     ASSERT_EQ(versionCount(), 3u);
@@ -231,6 +338,7 @@ TEST_F(OrderBookReplicaManagerTest, DisconnectClearsPendingVersionsAndReplicasAn
     EXPECT_EQ(pendingCount(), 0u);
     EXPECT_EQ(versionCount(), 0u);
     EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
     EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
     EXPECT_TRUE(book("ETH-USD").isEmpty());
     EXPECT_TRUE(book("SOL-USD").isEmpty());
@@ -241,6 +349,8 @@ TEST_F(OrderBookReplicaManagerTest, DisconnectClearsPendingVersionsAndReplicasAn
     EXPECT_TRUE(active("ETH-USD"));
     EXPECT_EQ(books.replicas().size(), 4u);
     const auto previousGeneration = generation("ETH-USD");
+    books.processBookSnapshotDeadlines(fallbackDue);
+    EXPECT_EQ(generation("BTC-USD"), btcGeneration);
     books.onConnected();
     EXPECT_EQ(generation("ETH-USD"), previousGeneration);
     EXPECT_EQ(pendingCount(), 0u);
@@ -259,8 +369,11 @@ TEST_F(OrderBookReplicaManagerTest, UnsubscribeClearsStaleStateAndRejectsLaterDe
     EXPECT_EQ(versionCount(), 0u);
     EXPECT_FALSE(active());
     EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
     EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"BTC-USD", true}, {"BTC-USD", false}}));
     const auto previousGeneration = generation();
+    books.processBookSnapshotDeadlines(staleAt + 60000);
+    EXPECT_EQ(generation(), previousGeneration);
     l2(staleAt + 60000, 10);
     snapshot("BTC-USD", 11);
     EXPECT_EQ(generation(), previousGeneration);

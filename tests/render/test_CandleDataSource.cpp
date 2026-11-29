@@ -391,7 +391,12 @@ TEST_F(CandleDataSourceTest, MissingBookSnapshotRetriesOnceThenReportsStale) {
     EXPECT_EQ(staleErrors, 1);
     advanceBookDeadline(firstDeadline + 10000);
     EXPECT_EQ(staleErrors, 1);
+    advanceBookDeadline(firstDeadline + 60000 - 1);
     EXPECT_TRUE(takeRequest(30).is_null());
+    advanceBookDeadline(firstDeadline + 60000);
+    EXPECT_EQ(takeRequest().at("type"), "subscribe");
+    EXPECT_TRUE(source.isBookSnapshotStale("BTC-USD"));
+    EXPECT_EQ(staleErrors, 1);
     bookSnapshot(300.0, 301.0);
     deliver();
     EXPECT_FALSE(source.isBookSnapshotStale("BTC-USD"));

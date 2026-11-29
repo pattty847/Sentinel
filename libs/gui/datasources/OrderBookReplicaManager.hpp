@@ -1,8 +1,9 @@
-// GUI-thread owner of replicas, pending snapshots, versions, active symbols and the deadline timer.
-// Lifecycle: subscribe -> pending -> snapshot | one retry -> stale -> L2-driven retry;
+// GUI-thread owner of replicas, pending snapshots, versions, active symbols and retry timers.
+// Lifecycle: subscribe -> pending -> snapshot | one retry -> stale -> L2-driven or fallback retry;
 // disconnect clears pending/version state and replica contents, retaining active subscriptions.
-// Stale retries are driven ONLY by L2 traffic, with 5/15/60 s backoff: a delta proves
-// the server has a live book. Quiet/down feeds must not trigger timer snapshot requests.
+// L2 traffic drives stale retries with 5/15/60 s backoff because it proves a live book.
+// A quiet book also gets one fallback request 60 s after its last snapshot request,
+// allowing recovery when a snapshot reply was lost without treating silence as unhealthy.
 #pragma once
 
 #include "../../core/marketdata/model/TradeData.h"
@@ -50,15 +51,19 @@ private:
     std::function<bool(const std::string&, const char*)> m_permitted;
     std::function<const ServerConfig&()> m_config;
     QTimer m_bookSnapshotTimer;
+    QTimer m_staleFallbackTimer;
     struct PendingBookSnapshot {
         qint64 deadlineMs = 0;
         bool retried = false;
         bool stale = false;
         qint64 nextStaleRetryMs = 0;
         qint64 staleRetryBackoffMs = 5000;
+        qint64 nextFallbackAttemptMs = 0;
     };
     std::unordered_map<std::string, PendingBookSnapshot> m_pendingBookSnapshots;
+    std::unordered_map<std::string, qint64> m_lastSnapshotRequestMs;
     std::unordered_map<std::string, uint64_t> m_bookVersions;
     std::unordered_set<std::string> m_activeBookSymbols;
     mutable std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>> m_replicaBooks;
+    void scheduleStaleFallback(qint64 nowMs);
 };
