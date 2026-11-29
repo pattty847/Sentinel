@@ -61,13 +61,14 @@ struct MainWindowSymbolLifecyclePeer {
         return std::exchange(window.m_dataSource, std::move(source));
     }
     static void historyReady(MainWindowGPU& window) {
-        window.m_connected = window.m_symbolSwitch->m_userSubscribed = window.m_serverConfigReady = true;
+        window.m_connected = window.m_serverConfigReady = true;
+        window.m_symbolSwitch->m_lease = SymbolSwitchController::Active{};
     }
     static AgentApi::ViewportSnapshot viewport(const MainWindowGPU& window) { return window.chartAgentPort().snapshot(window.agentApiMetadata()); }
     static UnifiedGridRenderer* renderer(const MainWindowGPU& window) { return window.m_qmlController->getUnifiedGridRenderer(); }
     static void clearChartScene(MainWindowGPU& window) { window.m_qquickView->setSource(QUrl{}); }
     static void arrange(MainWindowGPU& window) { window.m_layoutOrchestrator->arrangeDefaultLayout(window.getDockWidgets()); }
-    static bool subscriptionReady(const MainWindowGPU& window) { return window.m_symbolSwitch->m_userSubscribed; }
+    static bool subscriptionReady(const MainWindowGPU& window) { return window.m_symbolSwitch->subscribed(); }
     static int retryInterval(const MainWindowGPU& window) { return window.m_symbolSwitch->m_heldRetryTimer.interval(); }
     static bool retryActive(const MainWindowGPU& window) { return window.m_symbolSwitch->m_heldRetryTimer.isActive(); }
     static bool switchTimeoutActive(const MainWindowGPU& window) { return window.m_symbolSwitch->m_symbolSwitchTimer.isActive(); }
