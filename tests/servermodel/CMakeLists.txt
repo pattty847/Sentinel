@@ -284,4 +284,11 @@ add_test(NAME FlowChunkWireTests COMMAND test_flow_chunk_wire)
 set_tests_properties(FlowChunkWireTests PROPERTIES LABELS "servermodel;flow" TIMEOUT 120)
 add_dependencies(servermodel_tests test_flow_chunk_wire)
 
+add_executable(test_trading_broadcast_wire test_trading_broadcast_wire.cpp)
+target_include_directories(test_trading_broadcast_wire PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_trading_broadcast_wire PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
+add_test(NAME TradingBroadcastWireTests COMMAND test_trading_broadcast_wire)
+set_tests_properties(TradingBroadcastWireTests PROPERTIES LABELS "servermodel;trading" TIMEOUT 30)
+add_dependencies(servermodel_tests test_trading_broadcast_wire)
+
 sentinel_test_paths()
