@@ -15,6 +15,13 @@ struct SymbolSwitchControllerPeer {
     static const QTimer& retryTimer(const SymbolSwitchController& controller) {
         return controller.m_heldRetryTimer;
     }
+    static void fireSwitchTimeout(SymbolSwitchController& controller) {
+        controller.m_symbolSwitchTimer.stop();
+        QMetaObject::invokeMethod(&controller.m_symbolSwitchTimer, "timeout", Qt::DirectConnection);
+    }
+    static bool scheduleRetry(SymbolSwitchController& controller, const QString& message) {
+        return controller.scheduleRetry(message);
+    }
     static void fireRetry(SymbolSwitchController& controller) {
         controller.m_heldRetryTimer.stop();
         QMetaObject::invokeMethod(&controller.m_heldRetryTimer, "timeout", Qt::DirectConnection);
@@ -279,6 +286,170 @@ TEST_F(SymbolSwitchControllerTest, DestructionRetiresArmedTimersWithoutCallingSi
     EXPECT_TRUE(pending.isNull());
     QCoreApplication::processEvents();
     EXPECT_TRUE(events.isEmpty());
+}
+
+// A server default may arrive while the old held lease is backing off. It does
+// not reset the retry deadline the way an explicit user selection does.
+TEST_F(SymbolSwitchControllerTest, ConfigSwitchInheritsRetryUntilItsDeadlineFires) {
+    reconnectHeldSymbol();
+    controller->subscriptionRefused("BTC-USD", 8, "Held cap");
+    const auto& retry = SymbolSwitchControllerPeer::retryTimer(*controller);
+    const int retryId = retry.timerId();
+    controller->serverConfigUpdated({"ETH-USD"});
+    ASSERT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_EQ(retry.timerId(), retryId);
+    events.clear();
+    SymbolSwitchControllerPeer::fireRetry(*controller);
+    EXPECT_TRUE(events.isEmpty());
+    EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_TRUE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
+    controller->subscriptionRefused("ETH-USD", 8, "Replacement cap");
+    EXPECT_TRUE(retry.isActive());
+    EXPECT_EQ(retry.interval(), 15000);
+    EXPECT_TRUE(events.contains("status:Replacement cap Retrying BTC-USD in 15 s..."));
+}
+
+TEST_F(SymbolSwitchControllerTest, ConfigSwitchRefusalResumesInheritedRetryWithoutRearming) {
+    reconnectHeldSymbol();
+    controller->subscriptionRefused("BTC-USD", 8, "Held cap");
+    const auto& retry = SymbolSwitchControllerPeer::retryTimer(*controller);
+    const int retryId = retry.timerId();
+    controller->serverConfigUpdated({"ETH-USD"});
+    events.clear();
+    controller->subscriptionRefused("ETH-USD", 8, "Replacement cap");
+    EXPECT_TRUE(controller->pendingSymbol().isEmpty());
+    EXPECT_EQ(retry.timerId(), retryId);
+    EXPECT_EQ(events, (QStringList{"input:BTC-USD", "chart:BTC-USD||BTC-USD|Held cap",
+        "fail:ETH-USD|connection_cap|Replacement cap", "chart:BTC-USD||ETH-USD|Replacement cap"}));
+    events.clear();
+    SymbolSwitchControllerPeer::fireRetry(*controller);
+    EXPECT_EQ(events, (QStringList{"status:Reconnecting BTC-USD...", "subscribe:BTC-USD", "chart:BTC-USD|BTC-USD||"}));
+}
+
+TEST_F(SymbolSwitchControllerTest, ConfigSwitchTimeoutResumesInheritedRetryWithoutRearming) {
+    reconnectHeldSymbol();
+    controller->subscriptionRefused("BTC-USD", 8, "Held cap");
+    const int retryId = SymbolSwitchControllerPeer::retryTimer(*controller).timerId();
+    controller->serverConfigUpdated({"ETH-USD"});
+    events.clear();
+    SymbolSwitchControllerPeer::fireSwitchTimeout(*controller);
+    EXPECT_TRUE(controller->pendingSymbol().isEmpty());
+    EXPECT_EQ(SymbolSwitchControllerPeer::retryTimer(*controller).timerId(), retryId);
+    EXPECT_EQ(events, (QStringList{"unsubscribe:ETH-USD",
+        "chart:BTC-USD||ETH-USD|Switch to ETH-USD timed out", "input:BTC-USD",
+        "fail:ETH-USD|switch_timeout|Switch to ETH-USD timed out",
+        "chart:BTC-USD||ETH-USD|Switch to ETH-USD timed out"}));
+}
+
+TEST_F(SymbolSwitchControllerTest, PendingSwitchRejectsNewRetrySchedule) {
+    reconnectHeldSymbol();
+    controller->subscriptionRefused("BTC-USD", 8, "Held cap");
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    events.clear();
+    EXPECT_FALSE(SymbolSwitchControllerPeer::scheduleRetry(*controller, "Retry attempt"));
+    EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_FALSE(SymbolSwitchControllerPeer::retryTimer(*controller).isActive());
+    EXPECT_TRUE(events.isEmpty());
+}
+
+TEST_F(SymbolSwitchControllerTest, ReconnectReacquiresHeldBeforeReplayingWaitingSelection) {
+    holdInitialSymbol();
+    connection(false);
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    events.clear();
+    connection(true);
+    EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_TRUE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
+    EXPECT_EQ(events, (QStringList{"controls:up", "subscribe:BTC-USD", "chart:BTC-USD|ETH-USD||",
+        "subscribe:ETH-USD", "chart:BTC-USD|ETH-USD||", "status:Switching to ETH-USD...",
+        "chart:BTC-USD|ETH-USD||", "chart:BTC-USD|ETH-USD||", "chart:BTC-USD|ETH-USD||"}));
+}
+
+TEST_F(SymbolSwitchControllerTest, RefusedSwitchRetainsActiveLeaseAndLastRefusal) {
+    holdInitialSymbol();
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    events.clear();
+    controller->subscriptionRefused("ETH-USD", 8, "Replacement cap");
+    EXPECT_TRUE(controller->subscribed());
+    EXPECT_TRUE(controller->pendingSymbol().isEmpty());
+    EXPECT_FALSE(SymbolSwitchControllerPeer::retryTimer(*controller).isActive());
+    EXPECT_EQ(events, (QStringList{"input:BTC-USD", "chart:BTC-USD|||",
+        "fail:ETH-USD|connection_cap|Replacement cap", "status:Replacement cap",
+        "chart:BTC-USD||ETH-USD|Replacement cap"}));
+    const auto refusal = controller->lastSubscriptionRefusal();
+    ASSERT_TRUE(controller->subscribeSymbol("SOL-USD"));
+    controller->subscriptionAcknowledged("SOL-USD");
+    EXPECT_EQ(controller->lastSubscriptionRefusal(), refusal);
+}
+
+TEST_F(SymbolSwitchControllerTest, AbandonClearsPendingBeforeFailureAndAllowsFreshRequest) {
+    holdInitialSymbol();
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    failed = [this] {
+        EXPECT_TRUE(controller->pendingSymbol().isEmpty());
+        EXPECT_TRUE(controller->subscribed());
+        EXPECT_FALSE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
+    };
+    SymbolSwitchControllerPeer::fireSwitchTimeout(*controller);
+    failed = {};
+    events.clear();
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    EXPECT_TRUE(events.contains("subscribe:ETH-USD"));
+    EXPECT_TRUE(controller->failureSymbol().isEmpty());
+    EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_TRUE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
+}
+
+TEST_F(SymbolSwitchControllerTest, RepeatedDisconnectedNotificationPreservesWaitingSelection) {
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    events.clear();
+    connection(false);
+    EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_FALSE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
+    EXPECT_EQ(events, (QStringList{"controls:down", "chart:|ETH-USD||"}));
+    events.clear();
+    controller->serverConfigUpdated({"SOL-USD"});
+    EXPECT_TRUE(events.isEmpty());
+    connection(true);
+    EXPECT_TRUE(events.contains("subscribe:ETH-USD"));
+}
+
+TEST_F(SymbolSwitchControllerTest, AutomaticAttemptIsNotRepeatedAfterTimeoutAndReconnect) {
+    connection(true);
+    SymbolSwitchControllerPeer::fireSwitchTimeout(*controller);
+    connection(false);
+    events.clear();
+    connection(true);
+    EXPECT_EQ(events, (QStringList{"controls:up", "chart:|||", "input:BTC-USD", "chart:|||"}));
+    EXPECT_TRUE(controller->pendingSymbol().isEmpty());
+    // AutomaticAttempted still accepts a new server default.
+    controller->serverConfigUpdated({"ETH-USD"});
+    EXPECT_TRUE(events.contains("subscribe:ETH-USD"));
+}
+
+TEST_F(SymbolSwitchControllerTest, HeldAcknowledgementKeepsReplacementAndItsDeadline) {
+    reconnectHeldSymbol();
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    const int deadline = SymbolSwitchControllerPeer::switchTimer(*controller).timerId();
+    events.clear();
+    controller->subscriptionAcknowledged("BTC-USD");
+    EXPECT_TRUE(controller->subscribed());
+    EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
+    EXPECT_EQ(SymbolSwitchControllerPeer::switchTimer(*controller).timerId(), deadline);
+    EXPECT_EQ(events, (QStringList{"chart:BTC-USD|ETH-USD||", "history:BTC-USD", "tpo:BTC-USD",
+                                  "chart:BTC-USD|ETH-USD||"}));
+}
+
+TEST_F(SymbolSwitchControllerTest, ReturningToActiveHeldSymbolCancelsReplacement) {
+    holdInitialSymbol();
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    events.clear();
+    ASSERT_TRUE(controller->subscribeSymbol("BTC-USD"));
+    EXPECT_TRUE(controller->subscribed());
+    EXPECT_TRUE(controller->pendingSymbol().isEmpty());
+    EXPECT_FALSE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
+    EXPECT_EQ(events, (QStringList{"supersede", "clear", "unsubscribe:ETH-USD", "activate:BTC-USD",
+        "complete:BTC-USD", "chart:BTC-USD|ETH-USD||", "chart:BTC-USD|||", "input:BTC-USD", "chart:BTC-USD|||"}));
 }
 
 int main(int argc, char** argv) {
