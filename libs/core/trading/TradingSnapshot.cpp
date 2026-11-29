@@ -1,4 +1,5 @@
 #include "TradingSnapshot.hpp"
+#include "AlgoEngine.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -94,6 +95,71 @@ std::vector<std::string> TradingAccountState::symbolsWithPosition() const {
     }
     std::sort(out.begin(), out.end());
     return out;
+}
+
+nlohmann::json orderUpdateJson(const OrderUpdate& ou) {
+    nlohmann::json j;
+    j["type"] = "order_update";
+    j["order_id"] = ou.orderId;
+    j["symbol"] = ou.symbol;
+    j["status"] = trading::toString(ou.status);
+    j["side"] = trading::toString(ou.side);
+    j["qty"] = ou.qty;
+    j["filled_qty"] = ou.filledQty;
+    j["remaining_qty"] = ou.remainingQty;
+    j["avg_price"] = ou.avgPrice;
+    j["limit_price"] = ou.limitPrice;
+    j["algo_id"] = ou.algoId;
+    return j;
+}
+
+nlohmann::json positionUpdateJson(const PositionUpdate& pu) {
+    nlohmann::json j;
+    j["type"] = "position_update";
+    j["symbol"] = pu.symbol;
+    j["position_qty"] = pu.positionQty;
+    j["avg_price"] = pu.avgPrice;
+    j["unrealized_pnl"] = pu.unrealizedPnl;
+    j["realized_pnl"] = pu.realizedPnl;
+    return j;
+}
+
+nlohmann::json riskOrderUpdateJson(const RiskOrderUpdate& ru) {
+    nlohmann::json j;
+    j["type"] = "risk_order_update";
+    j["symbol"] = ru.symbol;
+    j["has_take_profit"] = ru.hasTakeProfit;
+    j["take_profit_price"] = ru.takeProfitPrice;
+    j["has_stop_loss"] = ru.hasStopLoss;
+    j["stop_loss_price"] = ru.stopLossPrice;
+    return j;
+}
+
+nlohmann::json algoOrderEventJson(const AlgoOrderEvent& ev) {
+    nlohmann::json j;
+    j["type"] = "algo_order_event";
+    j["algo_id"] = ev.algoId;
+    j["order_id"] = ev.orderId;
+    j["symbol"] = ev.symbol;
+    j["side"] = trading::toString(ev.side);
+    j["order_type"] = trading::toString(ev.orderType);
+    j["price"] = ev.price;
+    j["qty"] = ev.qty;
+    j["status"] = trading::toString(ev.status);
+    j["timestamp_ms"] = ev.timestampMs;
+    return j;
+}
+
+nlohmann::json pnlSnapshotJson(const PnlSnapshot& ps) {
+    nlohmann::json j;
+    j["type"] = "pnl_snapshot";
+    j["symbol"] = ps.symbol;
+    j["timestamp_ms"] = ps.timestampMs;
+    j["unrealized_pnl"] = ps.unrealizedPnl;
+    j["realized_pnl"] = ps.realizedPnl;
+    j["total_pnl"] = ps.totalPnl;
+    j["algo_id"] = ps.algoId;
+    return j;
 }
 
 nlohmann::json tradingSnapshotJson(const TradingSnapshot& s) {
