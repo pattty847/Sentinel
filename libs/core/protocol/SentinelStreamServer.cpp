@@ -66,6 +66,76 @@ namespace net = boost::asio;            // from <boost/asio.hpp>
 using tcp = boost::asio::ip::tcp;       // from <boost/asio/ip/tcp.hpp>
 
 namespace {
+int64_t wallClockMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void uppercaseSymbol(std::string& symbol) {
+    std::transform(symbol.begin(), symbol.end(), symbol.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+}
+
+int64_t int64Field(const nlohmann::json& message, const char* name) {
+    const auto& value = message.at(name);
+    if (!value.is_number_integer() ||
+        (value.is_number_unsigned() && value.get<uint64_t>() > INT64_MAX))
+        throw std::invalid_argument(std::string(name) + " must be an int64");
+    return value.get<int64_t>();
+}
+
+std::string refusedTradePage(protocol::tradewire::Page page, const std::string& reason) {
+    page.rows.clear();
+    page.status = "refused";
+    page.reason = reason;
+    page.startMs = std::max<int64_t>(0, page.startMs);
+    page.coveredFromMs = page.coveredToMs = page.startMs;
+    page.endMs = std::max(page.endMs, page.startMs);
+    return protocol::tradewire::encode(page);
+}
+
+nlohmann::json candleItem(const OHLCVBar &bar, int64_t tfMs, bool isClosed) {
+    nlohmann::json item;
+    item["time_start_ms"] = bar.timestamp_ms;
+    item["time_end_ms"] = bar.timestamp_ms + tfMs;
+    item["open"] = bar.open;
+    item["high"] = bar.high;
+    item["low"] = bar.low;
+    item["close"] = bar.close;
+    item["volume"] = bar.volume;
+    item["is_closed"] = isClosed;
+    return item;
+}
+
+nlohmann::json candleFrame(const char* type, const std::string& symbol, int64_t timeframeMs,
+                           const OHLCVBar& bar, int64_t seq, uint64_t selection, bool isClosed) {
+    nlohmann::json payload;
+    payload["type"] = type;
+    payload["schema_version"] = protocol::SentinelProtocol::kCandleSchemaVersion;
+    payload["symbol"] = symbol;
+    payload["timeframe_ms"] = timeframeMs;
+    payload["bucket_start_ms"] = bar.timestamp_ms;
+    payload["seq"] = seq;
+    if (timeframeMs >= 60000) payload["selection"] = selection;
+    payload["candle"] = candleItem(bar, timeframeMs, isClosed);
+    return payload;
+}
+
+nlohmann::json candleHistoryChunk(const std::string& symbol, int64_t timeframeMs,
+                                  int64_t startTimeMs, int64_t endTimeMs,
+                                  nlohmann::json candles, bool warming = false) {
+    nlohmann::json payload;
+    payload["type"] = "candle_history_chunk";
+    payload["schema_version"] = protocol::SentinelProtocol::kCandleSchemaVersion;
+    payload["symbol"] = symbol;
+    payload["timeframe_ms"] = timeframeMs;
+    payload["start_time_ms"] = startTimeMs;
+    payload["end_time_ms"] = endTimeMs;
+    if (warming) payload["status"] = "warming";
+    payload["candles"] = std::move(candles);
+    return payload;
+}
+
 int64_t tradeTimestampMs(const Trade& trade) {
     return static_cast<int64_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count());
@@ -1309,8 +1379,7 @@ public:
             if (type == "subscribe") {
                 std::string symbol = j.value("symbol", "");
                 if (!symbol.empty()) {
-                    std::transform(symbol.begin(), symbol.end(), symbol.begin(),
-                                   [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                    uppercaseSymbol(symbol);
                     const auto admission = !subscriptions_.contains(symbol) && owner_
                         ? owner_->notifyClientSubscribed(symbol) : SentinelStreamServer::FeedAdmission::Accepted;
                     if (admission != SentinelStreamServer::FeedAdmission::Accepted) {
@@ -1390,9 +1459,7 @@ public:
                 }
 
                 if (endTimeMs <= 0) {
-                    endTimeMs = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                         std::chrono::system_clock::now().time_since_epoch())
-                                                         .count());
+                    endTimeMs = wallClockMs();
                 }
 
                 const auto &configured = owner_->serverConfig().chart.timeframesMs;
@@ -1408,35 +1475,17 @@ public:
                             std::max<int64_t>(0, endTimeMs - timeframeMs * static_cast<int64_t>(limit));
                         sLog_Probe("candles.warming", "symbol=" << symbol << " tfMs=" << timeframeMs
                                                                 << " endMs=" << endTimeMs);
-                        do_write(nlohmann::json{{"type", "candle_history_chunk"},
-                                                {"schema_version",
-                                                 protocol::SentinelProtocol::kCandleSchemaVersion},
-                                                {"symbol", symbol},
-                                                {"timeframe_ms", timeframeMs},
-                                                {"start_time_ms", startTimeMs},
-                                                {"end_time_ms", endTimeMs},
-                                                {"status", "warming"},
-                                                {"candles", nlohmann::json::array()}}
-                                     .dump());
+                        do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
+                                                    nlohmann::json::array(), true).dump());
                         return;
                     }
                     const auto history = model_.getHistory(symbol, timeframeMs, endTimeMs, limit);
-                    const int64_t nowMs = static_cast<int64_t>(
-                        std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::system_clock::now().time_since_epoch()).count());
+                    const int64_t nowMs = wallClockMs();
 
                     int64_t startTimeMs = endTimeMs - (timeframeMs * static_cast<int64_t>(limit));
                     if (startTimeMs < 0) {
                         startTimeMs = 0;
                     }
-
-                    nlohmann::json payload;
-                    payload["type"] = "candle_history_chunk";
-                    payload["schema_version"] = protocol::SentinelProtocol::kCandleSchemaVersion;
-                    payload["symbol"] = symbol;
-                    payload["timeframe_ms"] = timeframeMs;
-                    payload["start_time_ms"] = startTimeMs;
-                    payload["end_time_ms"] = endTimeMs;
                     auto arr = nlohmann::json::array();
                     for (const auto &bar : history) {
                         const bool isClosed = (bar.timestamp_ms + timeframeMs) <= nowMs;
@@ -1446,8 +1495,8 @@ public:
                     sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs << " source=memory"
                                                              << " endMs=" << endTimeMs << " limit=" << limit
                                                              << " candles=" << arr.size());
-                    payload["candles"] = std::move(arr);
-                    do_write(payload.dump());
+                    do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
+                                                std::move(arr)).dump());
                     return;
                 }
 
@@ -1477,14 +1526,6 @@ public:
                         return;
                     }
 
-
-                    nlohmann::json payload;
-                    payload["type"] = "candle_history_chunk";
-                    payload["schema_version"] = protocol::SentinelProtocol::kCandleSchemaVersion;
-                    payload["symbol"] = symbol;
-                    payload["timeframe_ms"] = timeframeMs;
-                    payload["start_time_ms"] = startTimeMs;
-                    payload["end_time_ms"] = endTimeMs;
                     auto arr = nlohmann::json::array();
                     for (auto& bar : res.candles) {
                         auto item = candleItem(bar, timeframeMs, bar.is_closed);
@@ -1494,9 +1535,8 @@ public:
                                                              << " source=rest window=[" << startTimeMs << ".."
                                                              << endTimeMs << "]"
                                                              << " limit=" << limit << " candles=" << arr.size());
-                    payload["candles"] = std::move(arr);
-
-                    self->do_write(payload.dump());
+                    self->do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
+                                                      std::move(arr)).dump());
                 });
                 if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");
             } else if (type == "trade_command") {
@@ -1545,8 +1585,7 @@ public:
                 }
             } else if (type == "unsubscribe") {
                  std::string symbol = j.value("symbol", "");
-                 std::transform(symbol.begin(), symbol.end(), symbol.begin(),
-                                [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+                 uppercaseSymbol(symbol);
                  const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
                  for (auto& [key, candle] : candleStates_)
                      if (candle.symbol == symbol) candle.pending = false;
@@ -1646,19 +1685,6 @@ public:
         do_write(j.dump());
     }
 
-    static nlohmann::json candleItem(const OHLCVBar &bar, int64_t tfMs, bool isClosed) {
-        nlohmann::json item;
-        item["time_start_ms"] = bar.timestamp_ms;
-        item["time_end_ms"] = bar.timestamp_ms + tfMs;
-        item["open"] = bar.open;
-        item["high"] = bar.high;
-        item["low"] = bar.low;
-        item["close"] = bar.close;
-        item["volume"] = bar.volume;
-        item["is_closed"] = isClosed;
-        return item;
-    }
-
     bool acceptsCandle(const std::string& symbol, int64_t timeframeMs) const {
         return subscriptions_.contains(symbol) &&
             (timeframeMs < 60000 || (symbol == candleSymbol_ && timeframeMs == candleTimeframeMs_));
@@ -1699,8 +1725,7 @@ public:
                         entry.symbol = symbol;
                         entry.timeframeMs = tf;
                         entry.tickSize = session.candleTickFor(symbol);
-                        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                            std::chrono::system_clock::now().time_since_epoch()).count();
+                        const auto now = wallClockMs();
                         session.publishBarUpdate(entry, *bar, now);
                     }
                 }
@@ -1712,8 +1737,7 @@ public:
     void selectCandle(const nlohmann::json& message) {
         const bool hasSymbol = message.contains("symbol") && message["symbol"].is_string();
         std::string symbol = hasSymbol ? message["symbol"].get<std::string>() : "";
-        std::transform(symbol.begin(), symbol.end(), symbol.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        uppercaseSymbol(symbol);
         if (!hasSymbol || !message.contains("timeframe_ms") || !message["timeframe_ms"].is_number_integer()) {
             send_error("candle_live_select", symbol, "invalid candle selection");
             return;
@@ -1807,19 +1831,8 @@ public:
                                                << " seq=" << entry.seq
                                                << " closed=" << (bar.is_closed ? "true" : "false"));
 
-        auto item = candleItem(bar, timeframeMs, bar.is_closed);
-
-        nlohmann::json payload;
-        payload["type"] = "candle_bar_update";
-        payload["schema_version"] = protocol::SentinelProtocol::kCandleSchemaVersion;
-        payload["symbol"] = sym;
-        payload["timeframe_ms"] = timeframeMs;
-        payload["bucket_start_ms"] = bar.timestamp_ms;
-        payload["seq"] = entry.seq;
-        if (timeframeMs >= 60000) payload["selection"] = candleSelection_;
-        payload["candle"] = std::move(item);
-
-        do_write(payload.dump());
+        do_write(candleFrame("candle_bar_update", sym, timeframeMs, bar,
+                             entry.seq, candleSelection_, bar.is_closed).dump());
     }
 
     void armCandleTimer() {
@@ -1830,8 +1843,7 @@ public:
         candleTimer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
             if (auto self = weak.lock(); self && !ec && !self->closing_.load()) {
                 self->candleTimerArmed_ = false;
-                const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
+                const auto nowMs = wallClockMs();
                 for (auto& [key, entry] : self->candleStates_) {
                     if (!entry.pending) continue;
                     if (self->acceptsCandle(entry.symbol, entry.timeframeMs))
@@ -1847,8 +1859,7 @@ public:
         const std::string sym = symbol.toStdString();
         if (!acceptsCandle(sym, timeframeMs)) return;
         const std::string key = sym + "|" + std::to_string(timeframeMs);
-        const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t nowMs = wallClockMs();
         auto& entry = candleStates_[key];
         if (!entry.hasLast) {
             entry.symbol = sym;
@@ -1875,9 +1886,7 @@ public:
         auto& entry = candleStates_[key];
         entry.seq++;
         entry.lastBar = bar;
-        entry.lastSentMs = static_cast<int64_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::system_clock::now().time_since_epoch()).count());
+        entry.lastSentMs = wallClockMs();
         entry.hasLast = true;
         entry.pending = false;
         entry.symbol = sym;
@@ -1887,19 +1896,8 @@ public:
                                                << " end=" << (bar.timestamp_ms + timeframeMs)
                                                << " now=" << entry.lastSentMs << " seq=" << entry.seq);
 
-        auto item = candleItem(bar, timeframeMs, true);
-
-        nlohmann::json payload;
-        payload["type"] = "candle_bar_closed";
-        payload["schema_version"] = protocol::SentinelProtocol::kCandleSchemaVersion;
-        payload["symbol"] = sym;
-        payload["timeframe_ms"] = timeframeMs;
-        payload["bucket_start_ms"] = bar.timestamp_ms;
-        payload["seq"] = entry.seq;
-        if (timeframeMs >= 60000) payload["selection"] = candleSelection_;
-        payload["candle"] = std::move(item);
-
-        do_write(payload.dump());
+        do_write(candleFrame("candle_bar_closed", sym, timeframeMs, bar,
+                             entry.seq, candleSelection_, true).dump());
     }
 
     void flowHistoryError(const flow_history::Request& q, const std::string& message) {
@@ -1929,42 +1927,26 @@ public:
             const auto& products = rollerProducts(owner_->serverConfig());
             if (std::find(products.begin(), products.end(), page.symbol) == products.end())
                 throw std::invalid_argument("unknown symbol");
-            const auto integer = [&](const char* name) {
-                const auto& value = j.at(name);
-                if (!value.is_number_integer() ||
-                    (value.is_number_unsigned() && value.get<uint64_t>() > INT64_MAX))
-                    throw std::invalid_argument(std::string(name) + " must be an int64");
-                return value.get<int64_t>();
-            };
-            page.startMs = integer("start_ms");
-            page.endMs = integer("end_ms");
+            page.startMs = int64Field(j, "start_ms");
+            page.endMs = int64Field(j, "end_ms");
             if (page.startMs < 0 || page.endMs <= page.startMs ||
                 page.endMs - page.startMs > SentinelProtocol::kTradeHistoryMaxWindowMs ||
                 page.endMs > INT64_MAX - 60'000)
                 throw std::invalid_argument("trade history window must be <= 3600000 ms (1 h)");
         } catch (const std::exception& e) {
-            page.status = "refused";
-            page.reason = e.what();
-            page.startMs = std::max<int64_t>(0, page.startMs);
-            page.coveredFromMs = page.startMs;
-            page.coveredToMs = page.coveredFromMs;
-            page.endMs = std::max(page.endMs, page.coveredFromMs);
-            do_write(tradewire::encode(page), true);
+            do_write(refusedTradePage(std::move(page), e.what()), true);
             return;
         }
         if (chunkBytes_ >= kMaxChunkBytes ||
             owner_->m_tradeHistoryBusy.exchange(true, std::memory_order_acq_rel)) {
-            page.status = "refused";
-            page.reason = "busy";
-            page.coveredFromMs = page.coveredToMs = page.startMs;
-            do_write(tradewire::encode(page), true);
+            do_write(refusedTradePage(std::move(page), "busy"), true);
             return;
         }
         const auto closeToken = flowReplayStop_.get_token();
         const auto serverToken = owner_->m_flowReplayStop.get_token();
         auto* owner = owner_;
         auto* model = &model_;
-        const auto requestedSymbol = page.symbol;
+        const auto refusedPage = page;
         const auto queued = owner_->submitHistoryTask(
             [weak = weak_from_this(), executor = ws_.get_executor(), page = std::move(page),
              closeToken, serverToken, owner, model]() mutable {
@@ -2032,9 +2014,7 @@ public:
                     }
                     payload = tradewire::encode(page);
                 } catch (const std::exception& e) {
-                    page.rows.clear(); page.status = "refused"; page.reason = e.what();
-                    page.coveredFromMs = page.coveredToMs = page.startMs;
-                    payload = tradewire::encode(page);
+                    payload = refusedTradePage(std::move(page), e.what());
                 }
                 owner->m_tradeHistoryBusy.store(false, std::memory_order_release);
                 net::post(executor, [weak, payload = std::move(payload)]() mutable {
@@ -2045,15 +2025,7 @@ public:
             });
         if (!queued) {
             owner_->m_tradeHistoryBusy.store(false, std::memory_order_release);
-            tradewire::Page refused;
-            refused.req = j.at("req").get<uint64_t>();
-            refused.symbol = requestedSymbol;
-            refused.startMs = j.at("start_ms").get<int64_t>();
-            refused.endMs = j.at("end_ms").get<int64_t>();
-            refused.status = "refused";
-            refused.reason = "busy";
-            refused.coveredFromMs = refused.coveredToMs = refused.startMs;
-            do_write(tradewire::encode(refused), true);
+            do_write(refusedTradePage(refusedPage, "busy"), true);
         }
     }
     void queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHistorySnapshot snapshot) {
@@ -2100,14 +2072,8 @@ public:
             q.req = j.at("req").get<uint64_t>();
             q.symbol = j.at("symbol").get<std::string>();
             sentinel::capture::validateSymbol(q.symbol);
-            const auto integer = [&](const char* key) {
-                const auto& value = j.at(key);
-                if (!value.is_number_integer() || (value.is_number_unsigned() && value.get<uint64_t>() > INT64_MAX))
-                    throw std::invalid_argument(std::string(key) + " must be an int64");
-                return value.get<int64_t>();
-            };
-            q.tf = integer("timeframe_ms");
-            const auto end = integer("end_time_ms"), limit = integer("limit");
+            q.tf = int64Field(j, "timeframe_ms");
+            const auto end = int64Field(j, "end_time_ms"), limit = int64Field(j, "limit");
             const auto& configured = owner_->serverConfig().chart.timeframesMs;
             if (q.tf != 1000 && q.tf != 60'000 &&
                 !(q.tf >= 60'000 && q.tf <= 86'400'000 && q.tf % 60'000 == 0 &&
@@ -2551,8 +2517,7 @@ SentinelStreamServer::SentinelStreamServer(ServerDataModel& model,
                 return model.recordingWatermarks(symbol, layer);
             },
             [] {
-                return std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
+                return wallClockMs();
             });
         const auto rollupRoot = recording::rollupRootFor(config.recording.rollupDir, *model.recordingDir());
         if (rollupRoot.empty()) {

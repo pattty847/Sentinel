@@ -200,6 +200,13 @@ add_test(NAME CandleWriteByteLimitTests COMMAND test_candle_wire --gtest_filter=
 set_tests_properties(CandleModelEventLimitTests CandleWriteByteLimitTests PROPERTIES LABELS "servermodel" TIMEOUT 10)
 add_dependencies(servermodel_tests test_candle_wire)
 
+add_executable(test_candle_characterization test_candle_characterization.cpp)
+target_include_directories(test_candle_characterization PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_candle_characterization PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)
+add_test(NAME CandleCharacterizationTests COMMAND test_candle_characterization)
+set_tests_properties(CandleCharacterizationTests PROPERTIES LABELS "servermodel" TIMEOUT 30)
+add_dependencies(servermodel_tests test_candle_characterization)
+
 # Isolated synthetic server and opt-in cost measurement; never registered with ctest.
 add_executable(candle_fixture_server candle_fixture_server.cpp)
 target_include_directories(candle_fixture_server PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
