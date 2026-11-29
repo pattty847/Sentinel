@@ -59,14 +59,6 @@ public:
     // Listener and rollup builder metrics (ops/monitoring/README.md).
     void registerMetrics(sentinel::metrics::MetricsRegistry& registry);
 
-signals:
-    void orderUpdateBroadcast(const trading::OrderUpdate& update);
-    void positionUpdateBroadcast(const trading::PositionUpdate& update);
-    void riskOrderUpdateBroadcast(const trading::RiskOrderUpdate& update);
-    void algoOrderEventBroadcast(const trading::AlgoOrderEvent& event);
-    void pnlSnapshotBroadcast(const trading::PnlSnapshot& snapshot);
-
-public:
     enum class FeedAdmission { Accepted, InvalidProduct };
     void setFeedAdmissionHandler(std::function<FeedAdmission(const std::string&)> handler) {
         m_feedAdmissionHandler = std::move(handler);
@@ -74,15 +66,12 @@ public:
     FeedAdmission notifyClientSubscribed(const std::string& symbol);
     CoinbaseRestClient& restClient();
     const ServerConfig& serverConfig() const { return m_serverConfig; }
-    void processTradeCommand(const trading::TradeCommand& command);
     void broadcastTradeRejection(const trading::TradeRejection& rejection);
     void broadcastOrderUpdate(const trading::OrderUpdate& update);
     void broadcastPositionUpdate(const trading::PositionUpdate& update);
     void broadcastRiskOrderUpdate(const trading::RiskOrderUpdate& update);
     void broadcastAlgoOrderEvent(const trading::AlgoOrderEvent& event);
     void broadcastPnlSnapshot(const trading::PnlSnapshot& snapshot);
-    bool startAlgo(const std::string& algoId, const std::string& symbol, const trading::AlgoParams& params);
-    void stopAlgo(const std::string& algoId);
     // Sends the whole trading state to every trading client (an algo command's acknowledgement).
     void broadcastTradingSnapshot(const std::string& reason, const std::string& commandId);
     trading::LiveTradingSession& tradingSession() { return *m_tradingSession; }

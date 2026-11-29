@@ -34,7 +34,6 @@
 #include <boost/asio/strand.hpp>
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <iostream>
@@ -52,11 +51,8 @@
 #include <QByteArray>
 #include <QHostAddress>
 #include <QNetworkInterface>
-#include <QtEndian>
-#include <cstdio>
 #include "../marketdata/auth/Authenticator.hpp"
 #include "../marketdata/rest/CoinbaseRestClient.hpp"
-#include <QPointer>
 #include "../marketdata/model/TradeData.h"
 #include "../trading/LiveTradingSession.hpp"
 #include "Cpp20Utils.hpp"
@@ -1507,7 +1503,7 @@ public:
                 if (owner_ && owner_->tradingSessionPtr()) {
                     try {
                         auto cmd = trading::parseTradeCommandJson(msg);
-                        owner_->processTradeCommand(cmd);
+                        owner_->tradingSessionPtr()->processTradeCommand(cmd);
                     } catch (const std::exception& ex) {
                         sLog_Error("trade_command parse error: peer=" << peer_ << " error=" << ex.what());
                     }
@@ -1526,7 +1522,7 @@ public:
                         params.maxPositionQty  = paramsJ.value("max_position_qty", 0.1);
                         params.skewBps         = paramsJ.value("skew_bps", 5.0);
                         if (action == "start") {
-                            if (owner_->startAlgo(algoId, symbol, params)) {
+                            if (owner_->tradingSessionPtr()->startAlgo(algoId, symbol, params)) {
                                 sLog_App("LiveTradingSession: started algo=" << algoId << " symbol=" << symbol
                                          << " spreadBps=" << params.spreadBps << " orderQty=" << params.orderQty
                                          << " maxPositionQty=" << params.maxPositionQty
@@ -1536,7 +1532,7 @@ public:
                                              << " symbol=" << symbol);
                             }
                         } else if (action == "stop") {
-                            owner_->stopAlgo(algoId);
+                            owner_->tradingSessionPtr()->stopAlgo(algoId);
                             sLog_App("LiveTradingSession: stopped algo=" << algoId);
                         } else {
                             sLog_Warning("algo_command ignored: unknown action=" << action
@@ -2935,25 +2931,6 @@ CoinbaseRestClient& SentinelStreamServer::restClient() {
 
 // ─── Trading engine & AlgoEngine initialization ──────────────────────────────
 
-void SentinelStreamServer::processTradeCommand(const trading::TradeCommand& command) {
-    if (!m_tradingSession) return;
-    m_tradingSession->processTradeCommand(command);
-}
-
-bool SentinelStreamServer::startAlgo(const std::string& algoId, const std::string& symbol, const trading::AlgoParams& params) {
-    if (!m_tradingSession) {
-        return false;
-    }
-    return m_tradingSession->startAlgo(algoId, symbol, params);
-}
-
-void SentinelStreamServer::stopAlgo(const std::string& algoId) {
-    if (!m_tradingSession) {
-        return;
-    }
-    m_tradingSession->stopAlgo(algoId);
-}
-
 uint64_t SentinelStreamServer::registerTradingBroadcaster(std::function<void(const std::string&)> fn) {
     const uint64_t id = m_nextBroadcasterId++;
         std::lock_guard<std::mutex> lock(m_tradingBroadcastMutex);
@@ -2988,7 +2965,6 @@ void SentinelStreamServer::broadcastTradeRejection(const trading::TradeRejection
 }
 
 void SentinelStreamServer::broadcastOrderUpdate(const trading::OrderUpdate& ou) {
-    emit orderUpdateBroadcast(ou);
     nlohmann::json j;
     j["type"] = "order_update";
     j["order_id"] = ou.orderId;
@@ -3005,7 +2981,6 @@ void SentinelStreamServer::broadcastOrderUpdate(const trading::OrderUpdate& ou) 
 }
 
 void SentinelStreamServer::broadcastPositionUpdate(const trading::PositionUpdate& pu) {
-    emit positionUpdateBroadcast(pu);
     nlohmann::json j;
     j["type"] = "position_update";
     j["symbol"] = pu.symbol;
@@ -3017,7 +2992,6 @@ void SentinelStreamServer::broadcastPositionUpdate(const trading::PositionUpdate
 }
 
 void SentinelStreamServer::broadcastRiskOrderUpdate(const trading::RiskOrderUpdate& ru) {
-    emit riskOrderUpdateBroadcast(ru);
     nlohmann::json j;
     j["type"] = "risk_order_update";
     j["symbol"] = ru.symbol;
@@ -3029,7 +3003,6 @@ void SentinelStreamServer::broadcastRiskOrderUpdate(const trading::RiskOrderUpda
 }
 
 void SentinelStreamServer::broadcastAlgoOrderEvent(const trading::AlgoOrderEvent& ev) {
-    emit algoOrderEventBroadcast(ev);
     nlohmann::json j;
     j["type"] = "algo_order_event";
     j["algo_id"] = ev.algoId;
@@ -3045,7 +3018,6 @@ void SentinelStreamServer::broadcastAlgoOrderEvent(const trading::AlgoOrderEvent
 }
 
 void SentinelStreamServer::broadcastPnlSnapshot(const trading::PnlSnapshot& ps) {
-    emit pnlSnapshotBroadcast(ps);
     nlohmann::json j;
     j["type"] = "pnl_snapshot";
     j["symbol"] = ps.symbol;
