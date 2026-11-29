@@ -72,6 +72,29 @@ struct FlowLiveWireTestAccess {
         out.push_back(Json::parse(write.payload));
     return out;
   }
+  // Section 6: replacement uses original subscription identity, preserving the in-flight buffer.
+  static void checkReplacement(Session& s) {
+    s.flowReplayHoldForTest_ = true;
+    s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
+    auto old = s.flowViews_.at(7);
+    s.do_write("in-flight", false, old, true);
+    s.do_write("old queued", false, old, true);
+    s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 300000}});
+    auto current = s.flowViews_.at(7);
+    ASSERT_NE(old, current);
+    EXPECT_FALSE(old->active.load());
+    s.do_write("new queued", false, current, true);
+    ASSERT_EQ(s.write_queue_.size(), 3u);
+    EXPECT_EQ(s.write_queue_.front().flowSubscription, old);
+    EXPECT_EQ(s.pendingWriteBytes_.load(), 29u);
+    s.on_write_complete({}, 9);
+    ASSERT_EQ(s.write_queue_.size(), 1u);
+    EXPECT_EQ(s.write_queue_.front().payload, "new queued");
+    EXPECT_EQ(s.write_queue_.front().flowSubscription, current);
+    EXPECT_EQ(s.pendingWriteBytes_.load(), 10u);
+    s.on_write_complete({}, 10);
+    EXPECT_EQ(s.pendingWriteBytes_.load(), 0u);
+  }
   static bool queuedFrameDropped(Session &session, uint64_t id) {
     auto view = session.flowViews_.at(id);
     session.write_queue_.push_back({"queued-flow", false, false, false, {}, view});
@@ -880,6 +903,14 @@ TEST_F(FlowLive, UnsubscribeDropsAlreadyQueuedFlowFrame) {
   EXPECT_EQ(FlowLiveWireTestAccess::views(*session), 0u);
 }
 
+// Plan section 6: unsubscribe/replacement drops queued frames by their original view.
+TEST_F(FlowLive, ReplacementDropsOldQueuedIdentityButKeepsInFlightAndNewView) {
+  net::io_context io;
+  ssl::context tls{ssl::context::tls_server};
+  auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
+  FlowLiveWireTestAccess::checkReplacement(*session);
+}
+
 TEST_F(FlowLive, ReplayAdmissionUsesThresholdAndAcceptsOversizedSingleBar) {
   net::io_context io;
   ssl::context tls{ssl::context::tls_server};
@@ -951,14 +982,19 @@ TEST_F(FlowLive, ReplayCoalescesUpdatesBehindBarrierAndUnsubscribeCancelsQueue) 
        {"revision", 0}, {"complete", false}});
   EXPECT_EQ(FlowLiveWireTestAccess::coalescedUpdates(*session, 77), 2u);
   EXPECT_TRUE(FlowLiveWireTestAccess::queuedFlow(*session, 77).empty());
+  // Section 6 partial order: replay frame, ready barrier, then coalesced updates.
+  FlowLiveWireTestAccess::submitReplay(*session, 77,
+      Json{{"type", "flow_bar"}, {"sub", 77}, {"revision", 0}}.dump());
   FlowLiveWireTestAccess::finishReplay(*session, 77);
   const auto queued = FlowLiveWireTestAccess::queuedFlow(*session, 77);
-  ASSERT_EQ(queued.size(), 3u);
-  EXPECT_EQ(queued[0]["type"], "flow_live_ready");
-  EXPECT_EQ(queued[0]["buckets"], 0);
-  EXPECT_EQ(queued[1]["revision"], 2);
-  EXPECT_EQ(queued[1]["complete"], true);
-  EXPECT_EQ(queued[2]["bucket_start_ms"], Day + 60'000);
+  ASSERT_EQ(queued.size(), 4u);
+  EXPECT_EQ(queued[0]["type"], "flow_bar");
+  EXPECT_EQ(queued[0]["revision"], 0);
+  EXPECT_EQ(queued[1]["type"], "flow_live_ready");
+  EXPECT_EQ(queued[1]["buckets"], 1);
+  EXPECT_EQ(queued[2]["revision"], 2);
+  EXPECT_EQ(queued[2]["complete"], true);
+  EXPECT_EQ(queued[3]["bucket_start_ms"], Day + 60'000);
   FlowLiveWireTestAccess::unsubscribe(*session, {{"sub", uint64_t{77}}});
   FlowLiveWireTestAccess::dropCancelled(*session);
   EXPECT_EQ(RecordingServerStopTest::pendingWriteBytes(*session), 0u);
