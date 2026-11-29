@@ -35,17 +35,17 @@ struct CandleDataSourceTest : testing::Test {
     SentinelStreamClient& client() { return *source.streamClient(); }
     quint64 deliveryGeneration() { return client().m_candleDeliveryGeneration.load(); }
     void deliver() { QCoreApplication::sendPostedEvents(&source, QEvent::MetaCall); }
-    size_t pendingBookCount() const { return source.m_pendingBookSnapshots.size(); }
+    size_t pendingBookCount() const { return source.m_books.m_pendingBookSnapshots.size(); }
     qint64 bookDeadline(const std::string& symbol) const {
-        return source.m_pendingBookSnapshots.at(symbol).deadlineMs;
+        return source.m_books.m_pendingBookSnapshots.at(symbol).deadlineMs;
     }
     bool bookRetried(const std::string& symbol) const {
-        return source.m_pendingBookSnapshots.at(symbol).retried;
+        return source.m_books.m_pendingBookSnapshots.at(symbol).retried;
     }
     qint64 nextStaleBookRetry(const std::string& symbol) const {
-        return source.m_pendingBookSnapshots.at(symbol).nextStaleRetryMs;
+        return source.m_books.m_pendingBookSnapshots.at(symbol).nextStaleRetryMs;
     }
-    void advanceBookDeadline(qint64 nowMs) { source.processBookSnapshotDeadlines(nowMs); }
+    void advanceBookDeadline(qint64 nowMs) { source.m_books.processBookSnapshotDeadlines(nowMs); }
     void bookSnapshot(double bid, double ask) {
         client().handleSnapshotMessage({{"symbol", "BTC-USD"},
             {"tick_size", 0.1},
