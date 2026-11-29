@@ -35,6 +35,26 @@ struct CandleDataSourceTest : testing::Test {
     SentinelStreamClient& client() { return *source.streamClient(); }
     quint64 deliveryGeneration() { return client().m_candleDeliveryGeneration.load(); }
     void deliver() { QCoreApplication::sendPostedEvents(&source, QEvent::MetaCall); }
+    void deliverTpo() { QCoreApplication::sendPostedEvents(&source.m_tpoHistory, QEvent::MetaCall); }
+    void tpoChunk(const Json& request) {
+        const qint64 end = request.at("end_time");
+        client().handleMessage(Json{{"type", "tpo_history_chunk"},
+            {"schema_version", protocol::SentinelProtocol::kTpoSchemaVersion},
+            {"symbol", request.at("symbol")}, {"request_id", request.at("request_id")},
+            {"timeframe_ms", request.at("timeframe_ms")},
+            {"session_type", request.at("session_type")},
+            {"grid_width", 1}, {"grid_height", 1},
+            {"columns", Json::array({Json{{"time_start", end - request.at("timeframe_ms").get<qint64>()},
+                {"time_end", end}, {"min_price", 100.0}, {"max_price", 101.0},
+                {"tick_size", 1.0}, {"letters", "QQ=="}}})}}.dump());
+        deliverTpo();
+    }
+    void tpoFailure(const Json& request) {
+        client().handleMessage(Json{{"type", "error"}, {"context", "trade_overlay"},
+            {"symbol", request.at("symbol")}, {"request_id", request.at("request_id")},
+            {"message", "refused"}}.dump());
+        deliverTpo();
+    }
     size_t pendingBookCount() const { return source.m_books.m_pendingBookSnapshots.size(); }
     qint64 bookDeadline(const std::string& symbol) const {
         return source.m_books.m_pendingBookSnapshots.at(symbol).deadlineMs;
@@ -165,6 +185,66 @@ struct CandleDataSourceTest : testing::Test {
         source.setCandleHistoryViewport("BTC-USD", 60000, start * minute, end * minute);
     }
 };
+
+TEST_F(CandleDataSourceTest, TpoSelectionSendsOnePageAndParsedChunkAdvancesToNextPage) {
+    source.requestTpoSelection("BTC-USD", 1'800'000, 4, 3);
+    const auto first = takeRequest();
+    ASSERT_FALSE(first.is_null());
+    EXPECT_EQ(first.at("type"), "tpo_history_request");
+    EXPECT_EQ(first.at("symbol"), "BTC-USD");
+    EXPECT_EQ(first.at("timeframe_ms"), 1'800'000);
+    EXPECT_EQ(first.at("session_type"), 4);
+    EXPECT_EQ(first.at("request_id"), "tpo-1-0");
+    EXPECT_TRUE(takeRequest(30).is_null());
+
+    tpoChunk(first);
+    const auto second = takeRequest();
+    ASSERT_FALSE(second.is_null()) << "parsed chunk must advance the data source's pager";
+    EXPECT_EQ(second.at("type"), "tpo_history_request");
+    EXPECT_EQ(second.at("request_id"), "tpo-1-1");
+    EXPECT_EQ(second.at("symbol"), first.at("symbol"));
+    EXPECT_LT(second.at("end_time").get<qint64>(), first.at("end_time").get<qint64>());
+    EXPECT_TRUE(takeRequest(30).is_null());
+}
+
+TEST_F(CandleDataSourceTest, ParsedTpoFailureSkipsFailedPage) {
+    source.requestTpoSelection("BTC-USD", 1'800'000, 4, 3);
+    const auto first = takeRequest();
+    ASSERT_FALSE(first.is_null());
+    EXPECT_TRUE(takeRequest(30).is_null());
+
+    tpoFailure(first);
+    const auto second = takeRequest();
+    ASSERT_FALSE(second.is_null()) << "parsed trade_overlay failure must advance the data source's pager";
+    EXPECT_EQ(second.at("type"), "tpo_history_request");
+    EXPECT_EQ(second.at("request_id"), "tpo-1-1");
+    EXPECT_LT(second.at("end_time").get<qint64>(), first.at("end_time").get<qint64>());
+    EXPECT_TRUE(takeRequest(30).is_null());
+}
+
+TEST_F(CandleDataSourceTest, ReconnectRestartsTheSameTpoSelectionAtItsFirstPage) {
+    client().connected();
+    deliver();
+    source.requestTpoSelection("BTC-USD", 1'800'000, 4, 3);
+    const auto first = takeRequest();
+    ASSERT_FALSE(first.is_null());
+    EXPECT_EQ(first.at("request_id"), "tpo-1-0");
+    EXPECT_TRUE(takeRequest(30).is_null());
+
+    client().disconnected();
+    deliver();
+    client().connected();
+    deliver();
+    source.requestTpoSelection("BTC-USD", 1'800'000, 4, 3);
+    const auto restarted = takeRequest();
+    ASSERT_FALSE(restarted.is_null()) << "disconnect must clear the in-flight TPO page";
+    EXPECT_EQ(restarted.at("type"), "tpo_history_request");
+    EXPECT_EQ(restarted.at("request_id"), "tpo-3-0");
+    EXPECT_EQ(restarted.at("symbol"), first.at("symbol"));
+    EXPECT_EQ(restarted.at("timeframe_ms"), first.at("timeframe_ms"));
+    EXPECT_EQ(restarted.at("session_type"), first.at("session_type"));
+    EXPECT_TRUE(takeRequest(30).is_null());
+}
 
 TEST_F(CandleDataSourceTest, DeclaresSelectionBeforeHistoryAndAgainOnReconnect) {
     source.setCandleHistoryViewport("BTC-USD", 60000, 0, 0);
