@@ -69,7 +69,6 @@
 #include <QHBoxLayout>
 #include <QApplication>
 #include <QTabWidget>
-#include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
 
@@ -124,7 +123,7 @@ void setLiquidityRangeUnits(HeatmapSettingsDialog *dialog, const QString &symbol
 }
 
 MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
-    : QMainWindow(parent), m_symbolSwitchTimeoutMs(std::max(1, symbolSwitchTimeoutMs)) {
+    : QMainWindow(parent) {
     m_agentApiSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const auto& clientConfig = GuiConfigStore::instance().clientConfig();
     auto remote = std::make_unique<RemoteGridDataSource>(
@@ -148,18 +147,48 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     });
     m_dataSource = std::move(remote);
     ServiceLocator::registerDataSource(m_dataSource.get());
+    SymbolSwitchController::Sink symbolSink;
+    symbolSink.connected = [this] { return m_connected; };
+    symbolSink.currentSymbol = [this]() -> const QString& { return m_currentSymbol; };
+    symbolSink.setCurrentSymbol = [this](const QString& symbol) { m_currentSymbol = symbol; };
+    symbolSink.showMessage = [this](const QString& message) { statusBar()->showMessage(message); };
+    symbolSink.clearMessage = [this] { statusBar()->clearMessage(); };
+    symbolSink.inputText = [this](const QString& symbol) { if (m_symbolInput) m_symbolInput->setText(symbol); };
+    symbolSink.chartSwitchState = [this](const QString& held, const QString& pending,
+                                        const QString& failed, const QString& reason) {
+        if (m_watchlistDock) m_watchlistDock->setChartSwitchState(held, pending, failed, reason);
+    };
+    // Resolve the current source on every call; tests and adapters may replace it.
+    symbolSink.subscribe = [this](const QString& symbol) { if (m_dataSource) m_dataSource->subscribe(symbol); };
+    symbolSink.unsubscribe = [this](const QString& symbol) { if (m_dataSource) m_dataSource->unsubscribe(symbol); };
+    symbolSink.supersede = [this] { if (m_guiApiServer) m_guiApiServer->supersedePendingSymbolSwitch(); };
+    symbolSink.complete = [this](const QString& symbol) { if (m_guiApiServer) m_guiApiServer->completeSymbolSwitch(symbol); };
+    symbolSink.fail = [this](const QString& symbol, const QString& code, const QString& message) {
+        if (m_guiApiServer) m_guiApiServer->failSymbolSwitch(symbol, code, message);
+    };
+    symbolSink.activated = [this](const QString& symbol) {
+        if (m_qmlController) m_qmlController->updateSymbolInContext(symbol);
+        propagateSymbolChange(symbol);
+        if (m_symbolInput) m_symbolInput->setText(symbol);
+        if (m_connected) {
+            requestConfiguredHistoryForSymbol(symbol);
+            requestTpoHistoryForSymbol(symbol);
+        }
+    };
+    symbolSink.configuredHistory = [this](const QString& symbol) { requestConfiguredHistoryForSymbol(symbol); };
+    symbolSink.tpoHistory = [this](const QString& symbol) { requestTpoHistoryForSymbol(symbol); };
+    symbolSink.connectionControls = [this](bool connected) {
+        if (m_subscribeButton) {
+            m_subscribeButton->setText(connected ? "Subscribe" : "Connect");
+            m_subscribeButton->setEnabled(true);
+        }
+
+        if (!connected) {
+            m_tpoPager.cancel();  // replies to in-flight pages are gone; reconnect restarts
+        }
+    };
+    m_symbolSwitch = std::make_unique<SymbolSwitchController>(std::move(symbolSink), symbolSwitchTimeoutMs);
     setupUI();
-    m_symbolSwitchTimer = new QTimer(this);
-    m_symbolSwitchTimer->setSingleShot(true);
-    m_symbolSwitchTimer->setTimerType(Qt::PreciseTimer);
-    connect(m_symbolSwitchTimer, &QTimer::timeout, this, [this] {
-        const QString symbol = m_pendingSymbolSwitch;
-        if (!symbol.isEmpty())
-            abandonPendingSymbolSwitch("switch_timeout", QStringLiteral("Switch to %1 timed out").arg(symbol));
-    });
-    m_heldRetryTimer = new QTimer(this);
-    m_heldRetryTimer->setSingleShot(true);
-    connect(m_heldRetryTimer, &QTimer::timeout, this, &MainWindowGPU::retryHeldSymbol);
     if (m_qquickView) {
         m_qmlController = std::make_unique<QmlSceneController>(m_qquickView);
     }
@@ -184,24 +213,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
                 }
             }
         }
-        if (!config.defaultSymbols.empty() && !m_symbolSelectionRequested
-            && m_refusedSymbol.isEmpty()
-            && AgentHostMode::symbolAllowed(QString::fromStdString(config.defaultSymbols.front()).trimmed().toUpper())) {
-            const QString defaultSymbol = QString::fromStdString(config.defaultSymbols.front()).trimmed().toUpper();
-            sLog_App("Default symbol from server config: symbol=" << defaultSymbol
-                     << " prev=" << m_currentSymbol);
-            if (m_symbolInput) {
-                m_symbolInput->setText(defaultSymbol);
-            }
-            if (m_currentSymbol != defaultSymbol) {
-                if (m_connected) {
-                    m_initialSubscriptionAttempted = true;
-                    requestMainSymbol(defaultSymbol);
-                }
-                else m_currentSymbol = defaultSymbol;
-            }
-        }
-        if (m_connected && m_userSubscribed) {
+        m_symbolSwitch->serverConfigUpdated(config.defaultSymbols);
+        if (m_connected && m_symbolSwitch->subscribed()) {
             requestConfiguredHistoryForSymbol(m_currentSymbol);
         }
     });
@@ -279,6 +292,9 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
 // Detach the chart from HeatmapDataService while both still exist; clear service
 // callbacks before their controllers die. QWidget destroys child docks later.
 MainWindowGPU::~MainWindowGPU() {
+    // Stop timers first, but retain subscription facts: detaching the chart can
+    // synchronously emit viewport changes that query history readiness.
+    m_symbolSwitch->stopTimers();
     if (auto *remote = dynamic_cast<RemoteGridDataSource *>(m_dataSource.get())) {
         remote->marketHealth()->setChartProvider({});
         remote->marketHealth()->observeHeatmapFetcher(nullptr);
@@ -290,6 +306,8 @@ MainWindowGPU::~MainWindowGPU() {
     // The controls point at the settings model (a member): end them first.
     delete m_heatmapControls;
     m_heatmapControls = nullptr;
+    // No sink survives into member or QObject child-dock destruction.
+    m_symbolSwitch.reset();
 }
 
 void MainWindowGPU::setupUI() {
@@ -375,7 +393,7 @@ void MainWindowGPU::setupUI() {
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->layers()->setTpoEnabled(enabled);
             }
-            if (enabled && m_connected && m_userSubscribed) {
+            if (enabled && m_connected && m_symbolSwitch->subscribed()) {
                 requestTpoHistoryForSymbol(m_currentSymbol);
             }
         });
@@ -384,7 +402,7 @@ void MainWindowGPU::setupUI() {
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->layers()->setVolumeProfileEnabled(enabled);
             }
-            if (enabled && m_connected && m_userSubscribed) {
+            if (enabled && m_connected && m_symbolSwitch->subscribed()) {
                 requestTpoHistoryForSymbol(m_currentSymbol);
             }
         });
@@ -751,161 +769,18 @@ void MainWindowGPU::onAssetSymbolSelected(const QString& symbol, const QString& 
 void MainWindowGPU::onSubscribe() {
     QString symbol = m_symbolInput->text().trimmed().toUpper();
     if (!subscribeSymbol(symbol)) {
-        if (m_chartSwitchFailureSymbol == symbol && !m_chartSwitchFailureReason.isEmpty()) return;
+        if (m_symbolSwitch->failureSymbol() == symbol && !m_symbolSwitch->failureReason().isEmpty()) return;
         sLog_App("ui: subscribe rejected, invalid symbol=" << symbol);
         QMessageBox::warning(this, "Invalid Input", "Enter a valid symbol like BTC-USD.");
     }
 }
 
 bool MainWindowGPU::subscribeSymbol(const QString& symbol) {
-    static const QRegularExpression pattern("^[A-Z0-9]{2,20}-[A-Z0-9]{2,20}$");
-    if (!pattern.match(symbol).hasMatch()) return false;
-    if (!AgentHostMode::symbolAllowed(symbol)) { // --agent-host: no upstream subscriptions beyond the allowlist
-        sLog_Warning("agent-host: symbol refused: symbol=" << symbol);
-        m_chartSwitchFailureSymbol = symbol;
-        m_chartSwitchFailureReason = QStringLiteral("%1 is excluded by this GUI host session's symbol policy; market availability remains unverified").arg(symbol);
-        syncWatchlistChartState();
-        statusBar()->showMessage(m_chartSwitchFailureReason);
-        if (m_symbolInput) m_symbolInput->setText(m_currentSymbol);
-        return false;
-    }
-    sLog_App("ui: subscribe symbol=" << symbol << " prev=" << m_currentSymbol
-             << " connected=" << m_connected);
-    m_symbolSelectionRequested = true;
-    m_initialSubscriptionAttempted = true;
-    m_refusedSymbol.clear();
-    m_chartSwitchFailureSymbol.clear();
-    m_chartSwitchFailureReason.clear();
-    if (m_guiApiServer && m_pendingSymbolSwitch != symbol)
-        m_guiApiServer->supersedePendingSymbolSwitch();
-    m_heldRetryTimer->stop();
-    m_heldRetryAttempt = 0;
-    if (m_pendingSymbolSwitch != symbol) statusBar()->clearMessage();
-    if (m_connected) requestMainSymbol(symbol);
-    else {
-        m_offlineRequestedSymbol = symbol;
-        m_pendingSymbolSwitch = symbol;
-        m_symbolSwitchTimer->stop();
-        statusBar()->showMessage(QStringLiteral("Waiting to connect for %1...").arg(symbol));
-    }
-    if (m_symbolInput) m_symbolInput->setText(symbol);
-    syncWatchlistChartState();
-    return true;
-}
-
-void MainWindowGPU::requestMainSymbol(const QString& symbol) {
-    const auto actions = m_symbolSubscriptions.request("main", symbol);
-    const bool sent = std::any_of(actions.begin(), actions.end(), [&symbol](const auto& action) {
-        return action.kind == SymbolSubscriptionManager::Action::Subscribe && action.symbol == symbol;
-    });
-    applySubscriptionActions(actions);
-    if (m_symbolSubscriptions.pending("main") == symbol) {
-        // Re-entering an in-flight symbol does not send again or extend its deadline.
-        if (sent) startPendingSymbolSwitch(symbol);
-    } else {
-        m_pendingSymbolSwitch.clear();
-        m_symbolSwitchTimer->stop();
-    }
-    syncWatchlistChartState();
+    return m_symbolSwitch->subscribeSymbol(symbol);
 }
 
 void MainWindowGPU::syncWatchlistChartState() {
-    const QString held = m_symbolSubscriptions.held("main");
-    const QString pending = !m_pendingSymbolSwitch.isEmpty() ? m_pendingSymbolSwitch
-        : m_connected && !m_userSubscribed && m_symbolSubscriptions.requested(held) ? held : QString{};
-    if (m_watchlistDock)
-        m_watchlistDock->setChartSwitchState(held, pending,
-                                             m_chartSwitchFailureSymbol, m_chartSwitchFailureReason);
-}
-
-void MainWindowGPU::startPendingSymbolSwitch(const QString& symbol) {
-    m_pendingSymbolSwitch = symbol;
-    m_symbolSwitchTimer->start(m_symbolSwitchTimeoutMs);
-    statusBar()->showMessage(QStringLiteral("Switching to %1...").arg(symbol));
-    syncWatchlistChartState();
-}
-
-void MainWindowGPU::abandonPendingSymbolSwitch(const QString& code, const QString& message) {
-    const QString symbol = m_pendingSymbolSwitch;
-    if (symbol.isEmpty()) return;
-    m_chartSwitchFailureSymbol = symbol;
-    m_chartSwitchFailureReason = message;
-    m_pendingSymbolSwitch.clear();
-    m_symbolSwitchTimer->stop();
-    if (m_connected) applySubscriptionActions(m_symbolSubscriptions.abandon("main"));
-    else m_symbolSubscriptions.abandon("main");
-    if (m_offlineRequestedSymbol == symbol) m_offlineRequestedSymbol.clear();
-    if (m_symbolInput) m_symbolInput->setText(m_currentSymbol);
-    if (m_guiApiServer) m_guiApiServer->failSymbolSwitch(symbol, code, message);
-    if (!armHeldRetry(message)) statusBar()->showMessage(message);
-    syncWatchlistChartState();
-}
-
-bool MainWindowGPU::armHeldRetry(const QString& message) {
-    const QString held = m_symbolSubscriptions.held("main");
-    if (!m_connected || m_userSubscribed || held.isEmpty() || !m_pendingSymbolSwitch.isEmpty()
-        || m_symbolSubscriptions.requested(held)) return false;
-    if (m_heldRetryTimer->isActive()) return true;
-    constexpr int delays[] = {5000, 15000, 60000};
-    const int delay = delays[std::min(m_heldRetryAttempt, 2)];
-    ++m_heldRetryAttempt;
-    statusBar()->showMessage(QStringLiteral("%1 Retrying %2 in %3 s...")
-        .arg(message, held).arg(delay / 1000));
-    m_heldRetryTimer->start(delay);
-    return true;
-}
-
-void MainWindowGPU::retryHeldSymbol() {
-    const QString symbol = m_symbolSubscriptions.held("main");
-    if (!m_connected || symbol.isEmpty() || !m_pendingSymbolSwitch.isEmpty()) return;
-    statusBar()->showMessage(QStringLiteral("Reconnecting %1...").arg(symbol));
-    m_chartSwitchFailureSymbol.clear();
-    m_chartSwitchFailureReason.clear();
-    applySubscriptionActions(m_symbolSubscriptions.request("main", symbol));
-}
-
-void MainWindowGPU::applySubscriptionActions(const QVector<SymbolSubscriptionManager::Action>& actions) {
-    for (const auto& action : actions) {
-        switch (action.kind) {
-        case SymbolSubscriptionManager::Action::Subscribe:
-            if (m_dataSource) m_dataSource->subscribe(action.symbol);
-            break;
-        case SymbolSubscriptionManager::Action::Unsubscribe:
-            if (m_dataSource) m_dataSource->unsubscribe(action.symbol);
-            break;
-        case SymbolSubscriptionManager::Action::Activate:
-            if (action.consumer != QLatin1String("main")) break;
-            if (m_pendingSymbolSwitch == action.symbol) {
-                m_pendingSymbolSwitch.clear();
-                m_symbolSwitchTimer->stop();
-                statusBar()->clearMessage();
-            }
-            m_heldRetryTimer->stop();
-            m_heldRetryAttempt = 0;
-            m_userSubscribed = true;
-            m_refusedSymbol.clear();
-            m_chartSwitchFailureSymbol.clear();
-            m_chartSwitchFailureReason.clear();
-            if (m_qmlController) m_qmlController->updateSymbolInContext(action.symbol);
-            propagateSymbolChange(action.symbol);
-            if (m_symbolInput) m_symbolInput->setText(action.symbol);
-            if (m_connected) {
-                requestConfiguredHistoryForSymbol(action.symbol);
-                requestTpoHistoryForSymbol(action.symbol);
-            }
-            if (m_guiApiServer) m_guiApiServer->completeSymbolSwitch(action.symbol);
-            break;
-        case SymbolSubscriptionManager::Action::Refused:
-            if (action.consumer == QLatin1String("main")) {
-                m_refusedSymbol = action.symbol;
-                m_pendingSymbolSwitch.clear();
-                m_symbolSwitchTimer->stop();
-                if (m_symbolInput) m_symbolInput->setText(m_currentSymbol);
-            }
-            break;
-        }
-    }
-    syncWatchlistChartState();
+    m_symbolSwitch->syncWatchlistChartState();
 }
 
 void MainWindowGPU::selectTimeframe(int ms) {
@@ -914,7 +789,7 @@ void MainWindowGPU::selectTimeframe(int ms) {
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
     renderer->view()->setTimeframe(ms);
     if (m_heatmapDock && m_heatmapDock->toolbar()) m_heatmapDock->toolbar()->setTimeframeMs(ms);
-    if (m_connected && m_userSubscribed) {
+    if (m_connected && m_symbolSwitch->subscribed()) {
         requestCandleHistoryForSymbol(m_currentSymbol);
         if (m_modeController && (m_modeController->primaryField() == 2 || m_modeController->primaryField() == 3))
             requestTpoHistoryForSymbol(m_currentSymbol);
@@ -945,7 +820,7 @@ void MainWindowGPU::resetReceivedAt() {
 }
 
 bool MainWindowGPU::canRequestConfiguredHistoryForSymbol(const QString& symbol) const {
-    return m_connected && m_userSubscribed && m_serverConfigReady && m_dataSource &&
+    return m_connected && m_symbolSwitch->subscribed() && m_serverConfigReady && m_dataSource &&
            !symbol.isEmpty() && symbol == m_currentSymbol;
 }
 
@@ -1186,7 +1061,7 @@ void MainWindowGPU::connectMarketDataSignals() {
             &chart::ChartTpoQml::tpoConfigChanged,
             this,
             [this]() {
-                if (!m_connected || !m_userSubscribed) {
+                if (!m_connected || !m_symbolSwitch->subscribed()) {
                     return;
                 }
                 if (m_currentSymbol.isEmpty()) {
@@ -1297,54 +1172,11 @@ void MainWindowGPU::connectMarketDataSignals() {
 
     connect(m_dataSource.get(), &IGridDataSource::subscriptionAcknowledged, this,
             [this](const QString& symbol) {
-                const auto actions = m_symbolSubscriptions.acknowledged(symbol);
-                const bool activatedMain = std::any_of(actions.begin(), actions.end(), [](const auto& action) {
-                    return action.kind == SymbolSubscriptionManager::Action::Activate
-                        && action.consumer == QLatin1String("main");
-                });
-                applySubscriptionActions(actions);
-                // An existing lease has no Activate action on reconnect.
-                if (!activatedMain && !m_userSubscribed
-                    && symbol.trimmed().toUpper() == m_currentSymbol.trimmed().toUpper()
-                    && m_symbolSubscriptions.held("main") == m_currentSymbol) {
-                    m_userSubscribed = true;
-                    m_refusedSymbol.clear();
-                    m_chartSwitchFailureSymbol.clear();
-                    m_chartSwitchFailureReason.clear();
-                    m_heldRetryTimer->stop();
-                    m_heldRetryAttempt = 0;
-                    if (m_pendingSymbolSwitch.isEmpty() && m_refusedSymbol.isEmpty())
-                        statusBar()->clearMessage();
-                    requestConfiguredHistoryForSymbol(m_currentSymbol);
-                    requestTpoHistoryForSymbol(m_currentSymbol);
-                }
-                syncWatchlistChartState();
+                m_symbolSwitch->subscriptionAcknowledged(symbol);
             });
     connect(m_dataSource.get(), &IGridDataSource::subscriptionRefused, this,
             [this](const QString& symbol, int cap, const QString& message) {
-                const QString normalized = symbol.trimmed().toUpper();
-                const bool heldReconnect = normalized == m_symbolSubscriptions.held("main")
-                    && !m_userSubscribed && m_symbolSubscriptions.requested(normalized);
-                const auto actions = m_symbolSubscriptions.refused(symbol);
-                const bool pendingRefused = std::any_of(actions.begin(), actions.end(), [](const auto& action) {
-                    return action.kind == SymbolSubscriptionManager::Action::Refused
-                        && action.consumer == QLatin1String("main");
-                });
-                m_lastSubscriptionRefusal = {{"symbol", pendingRefused ? actions.front().symbol : normalized},
-                                             {"maxConnections", cap}, {"message", message}};
-                applySubscriptionActions(actions);
-                if (pendingRefused) {
-                    const QString refusedSymbol = actions.front().symbol;
-                    m_chartSwitchFailureSymbol = refusedSymbol;
-                    m_chartSwitchFailureReason = message;
-                    if (m_guiApiServer) m_guiApiServer->failSymbolSwitch(refusedSymbol, "connection_cap", message);
-                    if (!armHeldRetry(message)) statusBar()->showMessage(message);
-                } else if (heldReconnect && m_pendingSymbolSwitch.isEmpty()) {
-                    m_chartSwitchFailureSymbol = normalized;
-                    m_chartSwitchFailureReason = message;
-                    armHeldRetry(message);
-                }
-                syncWatchlistChartState();
+                m_symbolSwitch->subscriptionRefused(symbol, cap, message);
             });
     connect(m_dataSource.get(), &IGridDataSource::errorOccurred,
             this, [this](const QString& error) {
@@ -1363,7 +1195,7 @@ void MainWindowGPU::connectMarketDataSignals() {
 void MainWindowGPU::onConnectionStatusChanged(bool connected) {
     const bool wasConnected = m_connected;
     sLog_Data("Server connection status: connected=" << connected << " wasConnected=" << m_connected
-              << " symbol=" << m_currentSymbol << " userSubscribed=" << m_userSubscribed);
+              << " symbol=" << m_currentSymbol << " userSubscribed=" << m_symbolSwitch->subscribed());
     if (m_statusBar) {
         if (connected) {
             m_statusBar->setConnectionStatus(true);
@@ -1377,41 +1209,8 @@ void MainWindowGPU::onConnectionStatusChanged(bool connected) {
         resetReceivedAt();
     }
     m_connected = connected;
-    if (!connected) {
-        m_serverConfigReady = false;
-        m_userSubscribed = false;
-        m_heldRetryTimer->stop();
-        m_heldRetryAttempt = 0;
-        if (wasConnected && !m_pendingSymbolSwitch.isEmpty())
-            abandonPendingSymbolSwitch("disconnected", QStringLiteral("Switch to %1 interrupted by disconnection")
-                .arg(m_pendingSymbolSwitch));
-    }
-
-    if (m_subscribeButton) {
-        m_subscribeButton->setText(connected ? "Subscribe" : "Connect");
-        m_subscribeButton->setEnabled(true);
-    }
-
-    if (!connected) {
-        m_tpoPager.cancel();  // replies to in-flight pages are gone; reconnect restarts
-    }
-    if (connected && !wasConnected) {
-        m_chartSwitchFailureSymbol.clear();
-        m_chartSwitchFailureReason.clear();
-        applySubscriptionActions(m_symbolSubscriptions.reconnect());
-        if (m_offlineRequestedSymbol.isEmpty() && m_symbolInput)
-            m_symbolInput->setText(m_currentSymbol);
-        if (!m_offlineRequestedSymbol.isEmpty()) {
-            const QString requested = m_offlineRequestedSymbol;
-            m_offlineRequestedSymbol.clear();
-            requestMainSymbol(requested);
-        } else if (!m_initialSubscriptionAttempted && !m_currentSymbol.isEmpty()
-                   && m_symbolSubscriptions.held("main").isEmpty()) {
-            m_initialSubscriptionAttempted = true;
-            requestMainSymbol(m_currentSymbol);
-        }
-    }
-    syncWatchlistChartState();
+    if (!connected) m_serverConfigReady = false;
+    m_symbolSwitch->onConnectionStatusChanged(connected, wasConnected);
 }
 
 bool MainWindowGPU::validateComponents() {
@@ -1510,7 +1309,7 @@ AgentApi::StateSnapshot MainWindowGPU::agentApiStateSnapshot() const {
         s.frameP95Ms = frameStats.window.p95Ms;
     }
     s.connected = m_connected;
-    s.lastSubscriptionRefusal = m_lastSubscriptionRefusal;
+    s.lastSubscriptionRefusal = m_symbolSwitch->lastSubscriptionRefusal();
     s.serverConfigReady = m_serverConfigReady;
     const auto& client = GuiConfigStore::instance().clientConfig();
     s.serverHost = QString::fromStdString(client.server.host);
@@ -1617,7 +1416,7 @@ AgentApi::ControlApply MainWindowGPU::agentApiApplyControl(const QString& kind, 
             return out;
         }
         out.data["symbol"] = body.symbol;
-        if (m_pendingSymbolSwitch == body.symbol) out.pendingSymbol = body.symbol;
+        if (m_symbolSwitch->pendingSymbol() == body.symbol) out.pendingSymbol = body.symbol;
     } else if (kind == "timeframe") {
         selectTimeframe(static_cast<int>(body.timeframeMs));
         out.data["linked"] = true;
@@ -1642,7 +1441,7 @@ AgentApi::ControlApply MainWindowGPU::agentApiApplyControl(const QString& kind, 
             } else {
                 renderer->layers()->setLayerEnabled(it.key().toStdString(), enabled);
             }
-            if (enabled && (it.key() == "tpo" || it.key() == "volumeProfile") && m_connected && m_userSubscribed)
+            if (enabled && (it.key() == "tpo" || it.key() == "volumeProfile") && m_connected && m_symbolSwitch->subscribed())
                 requestTpoHistoryForSymbol(m_currentSymbol);
         }
         if (toolbar) toolbar->setLayerToggleStates(renderer->layers()->heatmapEnabled(), renderer->layers()->footprintEnabled(),

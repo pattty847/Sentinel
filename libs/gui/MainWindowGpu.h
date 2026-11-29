@@ -21,7 +21,7 @@
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "mainwindow/LayoutOrchestrator.h"
 #include "datasources/IGridDataSource.hpp"
-#include "mainwindow/SymbolSubscriptionManager.hpp"
+#include "mainwindow/SymbolSwitchController.hpp"
 #include "render/TpoHistoryPager.hpp"
 #include "../core/trading/TradingTypes.hpp"
 
@@ -97,13 +97,7 @@ private:
     void setWindowProperties();
     void setupGuiApiServer();
     bool subscribeSymbol(const QString& symbol);
-    void requestMainSymbol(const QString& symbol);
-    void applySubscriptionActions(const QVector<SymbolSubscriptionManager::Action>& actions);
     void syncWatchlistChartState();
-    void startPendingSymbolSwitch(const QString& symbol);
-    void abandonPendingSymbolSwitch(const QString& code, const QString& message);
-    bool armHeldRetry(const QString& message);
-    void retryHeldSymbol();
     void selectTimeframe(int ms);
     AgentApi::ControlApply agentApiApplyControl(const QString& kind, const AgentApi::ControlBody& body);
     QJsonObject agentApiHeatmapSnapshot() const;
@@ -160,20 +154,7 @@ private:
     QToolButton* m_subscribeButton = nullptr;
     QString m_currentSymbol;
     bool m_connected = false;
-    QJsonObject m_lastSubscriptionRefusal;
     bool m_serverConfigReady = false;
-    bool m_userSubscribed = false;
-    SymbolSubscriptionManager m_symbolSubscriptions;
-    QString m_refusedSymbol;
-    QString m_chartSwitchFailureSymbol, m_chartSwitchFailureReason;
-    QString m_offlineRequestedSymbol;
-    bool m_initialSubscriptionAttempted = false;
-    bool m_symbolSelectionRequested = false;
-    QString m_pendingSymbolSwitch;
-    QTimer* m_symbolSwitchTimer = nullptr;
-    int m_symbolSwitchTimeoutMs = 4800;
-    QTimer* m_heldRetryTimer = nullptr;
-    int m_heldRetryAttempt = 0;
     QString m_agentApiSessionId;
     quint64 m_agentApiSelectionEpoch = 1;
     std::optional<qint64> m_candlesReceivedAtMs;
@@ -202,4 +183,6 @@ private:
     QDoubleSpinBox* m_orderQtyInput = nullptr;
 
     bool m_firstShow = true;
+    // Last member: dies before every callback dependency, including QObject child docks.
+    std::unique_ptr<SymbolSwitchController> m_symbolSwitch;
 };
