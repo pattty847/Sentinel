@@ -7,8 +7,16 @@
 #include "../config/GuiConfigStore.hpp"
 
 namespace {
-bool symbolPermitted(const std::string& symbol, const char* what);
+// --agent-host: no outbound request may name a symbol outside the allowlist (a subscribe makes the
+// recorder subscribe upstream). Startup, the server's default symbol and every reconnect resubscribe
+// all end here, so this is the one place that holds the line. Inactive: always true.
+bool symbolPermitted(const std::string& symbol, const char* what) {
+    const QString q = QString::fromStdString(symbol);
+    if (AgentHostMode::symbolAllowed(q)) return true;
+    sLog_Warning("agent-host: " << what << " refused: symbol=" << q);
+    return false;
 }
+}  // namespace
 
 RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& port,
                                            const QString& caFile, QObject* parent)
@@ -146,18 +154,6 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     connect(&m_client, &SentinelStreamClient::tradingSnapshotReceived,
             this, &IGridDataSource::tradingSnapshotReceived, Qt::QueuedConnection);
 }
-
-namespace {
-// --agent-host: no outbound request may name a symbol outside the allowlist (a subscribe makes the
-// recorder subscribe upstream). Startup, the server's default symbol and every reconnect resubscribe
-// all end here, so this is the one place that holds the line. Inactive: always true.
-bool symbolPermitted(const std::string& symbol, const char* what) {
-    const QString q = QString::fromStdString(symbol);
-    if (AgentHostMode::symbolAllowed(q)) return true;
-    sLog_Warning("agent-host: " << what << " refused: symbol=" << q);
-    return false;
-}
-}  // namespace
 
 void RemoteGridDataSource::connectToServer() {
     if (!m_connectionActive) m_marketHealth.setTransport(MarketHealth::Transport::Reconnecting);
