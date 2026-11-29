@@ -1,8 +1,28 @@
 // GUI-thread owner of main-chart subscription leases, pending switches, refusal/failure
 // state, offline selection, and the switch and held-retry timers.
-// Lifecycle: request -> pending (timeout) -> activate | refused | abandoned -> held retry.
-// Disconnect abandons pending switches; connect reacquires held leases before offline
-// requests or the initial selection. The window owns connection/config/current-symbol facts.
+// Transition table (lease and switch are independent; symbols/requests come from the manager):
+// Any + valid selection -> UserSelected; clear outcome, supersede if new, reset retry,
+//   request online / WaitingToConnect offline, input and publish. Invalid input has no effects.
+// Any + sent replacement -> Pending (inherit any retry); arm deadline, show switching, publish.
+// Pending + same request -> Pending; neither resend nor extend deadline.
+// Any + request held -> Idle (or existing retry); apply manager actions, then retire switch deadline.
+// Pending/Waiting + scheduleRetry -> unchanged; reject new retry.
+// Waiting + reconnect -> request waiting symbol after reacquiring held leases.
+// Unattempted + reconnect without held/waiting -> AutomaticAttempted; request current symbol.
+// Non-user startup + allowed default (unless refused) -> request online / set current offline.
+// Any + Activate -> Active; clear matching switch, reset retry/outcome, activate then complete.
+// Non-active + held ack -> Active; reset retry/outcome, history then TPO (no Activate).
+// Pending/Waiting + abandon -> Idle (or inherited retry); abandon lease, restore input, fail, retry/message.
+// Pending + refusal -> Idle (or inherited retry); retain lease, restore input, fail, retry/message.
+// Reacquiring + held refusal, no switch -> RetryScheduled; failure, 5/15/60 s backoff.
+// RetryScheduled + deadline -> Idle/Reacquiring; message, clear failure, request held.
+// Pending + inherited retry deadline -> Pending without inherited retry; no sinks.
+// Any + disconnect -> Unconfirmed; reset retry, abandon switch only on connected->down, controls.
+// Any + stopTimers -> same facts; timers quiesced for teardown.
+// A config request can inherit an already armed retry; it cannot schedule a new one while Pending.
+// The window owns connection/config/current-symbol facts. Unconfirmed includes disconnected or
+// refused held leases; Reacquiring is derived from connected + manager.requested(held).
+// Startup tracks attempts, not offline defaults: offline config leaves Unattempted unchanged.
 // Side-effect order is contractual: keep sink calls interleaved with state changes in
 // their existing order. Destroy this owner before any sink dependency begins teardown.
 #pragma once
@@ -12,7 +32,9 @@
 #include <QObject>
 #include <QTimer>
 #include <functional>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 class SymbolSwitchController : public QObject {
@@ -43,34 +65,60 @@ public:
     void serverConfigUpdated(const std::vector<std::string>& defaultSymbols);
     void subscriptionAcknowledged(const QString& symbol);
     void subscriptionRefused(const QString& symbol, int cap, const QString& message);
-    bool subscribed() const { return m_userSubscribed; }
-    const QString& pendingSymbol() const { return m_pendingSymbolSwitch; }
-    const QString& failureSymbol() const { return m_chartSwitchFailureSymbol; }
-    const QString& failureReason() const { return m_chartSwitchFailureReason; }
-    const QJsonObject& lastSubscriptionRefusal() const { return m_lastSubscriptionRefusal; }
+    bool subscribed() const { return std::holds_alternative<Active>(m_lease); }
+    const QString& pendingSymbol() const;
+    const QString& failureSymbol() const { return m_outcome.failure.symbol; }
+    const QString& failureReason() const { return m_outcome.failure.reason; }
+    const QJsonObject& lastSubscriptionRefusal() const { return m_outcome.lastRefusal; }
 
 private:
     friend struct MainWindowSymbolLifecyclePeer;
     friend struct SymbolSwitchControllerPeer;
+    struct Unconfirmed { int retryAttempt = 0; };
+    struct Active {};
+    enum class LeasePhase { None, Unconfirmed, Reacquiring, Active };
+    struct Idle {};
+    struct WaitingToConnect { QString symbol; };
+    struct RetryScheduled {};
+    struct Pending {
+        QString symbol;
+        // Config switches retain an earlier retry deadline until it fires or is reset.
+        std::optional<RetryScheduled> inheritedRetry;
+    };
+    enum class Startup { Unattempted, AutomaticAttempted, UserSelected };
+    struct Outcome {
+        QString refusedSymbol;
+        struct Failure { QString symbol, reason; } failure;
+        QJsonObject lastRefusal;
+        void clearFailure() { failure = {}; }
+        void clear() { refusedSymbol.clear(); clearFailure(); }
+    };
+
+    LeasePhase leasePhase() const;
+    bool waitingToConnect() const;
+    bool hasRetryDeadline() const;
+    void waitToConnect(const QString& symbol);
+    void finishSwitch();
+    void resetRetry();
+    void activate(const QString& symbol);
+    void acknowledgeHeld();
+    void refuse(const QString& symbol);
+    void onDisconnect(bool wasConnected);
+    void onReconnect();
     void requestMainSymbol(const QString& symbol);
-    void startPendingSymbolSwitch(const QString& symbol);
+    void beginSwitch(const QString& symbol);
     void abandonPendingSymbolSwitch(const QString& code, const QString& message);
-    bool armHeldRetry(const QString& message);
+    bool scheduleRetry(const QString& message);
     void retryHeldSymbol();
     void applySubscriptionActions(const QVector<SymbolSubscriptionManager::Action>& actions);
 
     Sink m_sink;
     SymbolSubscriptionManager m_symbolSubscriptions;
-    QString m_pendingSymbolSwitch;
+    std::variant<Unconfirmed, Active> m_lease{Unconfirmed{}};
+    std::variant<Idle, WaitingToConnect, Pending, RetryScheduled> m_switch{Idle{}};
+    Startup m_startup = Startup::Unattempted;
+    Outcome m_outcome;
     QTimer m_symbolSwitchTimer;
     int m_symbolSwitchTimeoutMs = 4800;
     QTimer m_heldRetryTimer;
-    int m_heldRetryAttempt = 0;
-    QString m_refusedSymbol;
-    QString m_chartSwitchFailureSymbol, m_chartSwitchFailureReason;
-    QString m_offlineRequestedSymbol;
-    bool m_initialSubscriptionAttempted = false;
-    bool m_symbolSelectionRequested = false;
-    bool m_userSubscribed = false;
-    QJsonObject m_lastSubscriptionRefusal;
 };
