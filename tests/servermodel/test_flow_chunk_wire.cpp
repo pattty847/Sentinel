@@ -1,5 +1,6 @@
 // Real request handler, history pool, admission and executor/write queue; only
 // the final socket write is replaced. Synthetic roots, no listener or services.
+#define SENTINEL_CANDLE_TEST
 #define SENTINEL_FLOW_CHUNK_TEST
 #include "protocol/SentinelStreamServer.cpp"
 #include "roller/fixtures/FlowJournal.hpp"
@@ -29,6 +30,19 @@ struct FlowChunkWireTest {
         net::post(s.ws_.get_executor(), [&] { f(s); done.set_value(); });
         ASSERT_EQ(done.get_future().wait_for(5s), std::future_status::ready);
     }
+    static std::shared_ptr<recording::FlowChunkService> service(SentinelStreamServer& s) { return s.m_flowChunks; }
+    static void availabilityView(Session& s, std::shared_ptr<FlowSubscription> view) {
+        on(s, [&](auto& v) { v.flowViews_[view->sub] = view; });
+    }
+    static void update(Session& s, const std::shared_ptr<FlowSubscription>& view) {
+        s.flowUpdate(view, Json{{"type", "flow_bar"}, {"sub", view->sub}}.dump());
+    }
+    static std::pair<size_t, size_t> accounting(Session& s) {
+        std::pair<size_t, size_t> result;
+        on(s, [&](auto& v) { result = {v.chunkJobs_, v.chunkBytes_}; });
+        return result;
+    }
+    static void checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service);
     static void sink(Session& s, std::function<void(std::string,bool)> fn) {
         on(s,[&](auto& v) { v.chunkWriteForTest_=std::move(fn); });
     }
@@ -53,6 +67,39 @@ struct FlowChunkWireTest {
         EXPECT_EQ(s.m_pendingHistoryTasks.load(), 0u); on(session, [](auto&) {});
     }
 };
+void FlowChunkWireTest::checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service) {
+    s.flowReplayHoldForTest_ = true;
+    s.onChunkReply(std::string(19, 'h')); // independent accepted reservation
+    auto batch = std::make_shared<Session::FlowChunkBatch>();
+    batch->req = 9; batch->items.resize(2);
+    auto& item = batch->items[1];
+    item.key = {"coinbase:BTC-USD", "flow.rows", flow_fixture::Minute, 1, flow_fixture::Epoch};
+    item.reply = service->serve(item.key, {});
+    ASSERT_TRUE(item.reply.bytes);
+    item.payload = Session::chunkEnvelope(batch->req, *item.reply.bytes);
+    item.ready = item.charged = true;
+    s.chunkBytes_ += item.payload.size();
+    const auto charged = item.payload.size();
+    s.drainFlowChunks(batch, service);
+    EXPECT_EQ(batch->next, 0u);
+    EXPECT_EQ(s.write_queue_.size(), 1u);
+    EXPECT_EQ(s.chunkBytes_, 19u + charged);
+    // An invalidated result cannot enter the queue. The first item is a
+    // refusal, and the second has already retried, so neither starts work.
+    batch->items[0].ready = true;
+    batch->items[0].payload = "refusal";
+    item.reply = {}; item.retried = true;
+    s.drainFlowChunks(batch, service);
+    EXPECT_EQ(batch->next, 2u);
+    EXPECT_EQ(s.chunkBytes_, 19u);
+    EXPECT_GT(s.pendingWriteBytes_.load(), 7u);
+    s.beginClose("refund test");
+    EXPECT_EQ(s.chunkBytes_, 19u);
+    EXPECT_EQ(s.pendingWriteBytes_.load(), 0u);
+    s.on_write_complete(net::error::operation_aborted, 0);
+    EXPECT_EQ(s.chunkBytes_, 0u);
+}
+
 struct FlowChunkClientTest {
     static void receive(SentinelStreamClient& c, const std::string& bytes, bool binary) {
         if (binary) c.handleBinaryMessage(std::make_shared<std::vector<uint8_t>>(bytes.begin(),bytes.end()));
@@ -213,6 +260,66 @@ TEST_F(FlowChunkWire, FencedInFlightStartReceivesUnavailable) {
     EXPECT_EQ(binary[0].requestId,1u);
     EXPECT_EQ(std::get<wire::Frame>(binary[0].frame).error,wire::Error::Unavailable);
 }
+// Plan section 6: availability is enqueued before sealed-hour adoption or later live frames.
+TEST_F(FlowChunkWire, AvailabilityPrecedesSealAdoptionAndLiveFrame) {
+    auto view = std::make_shared<FlowSubscription>();
+    view->sub = 42; view->symbol = "BTC-USD"; view->timeframeMs = Minute;
+    std::vector<std::string> order;
+    FlowChunkWireTest::availabilityView(*session, view);
+    FlowChunkWireTest::sink(*session, [&](std::string payload, bool binaryFrame) {
+        EXPECT_FALSE(binaryFrame);
+        const auto type = Json::parse(payload).at("type").get<std::string>();
+        order.push_back(type);
+        if (type == "chunk_availability") {
+            // The final-write hook executes inline, before the notice's completion.
+            EXPECT_FALSE(std::atomic_load(&view->sealedHours));
+            FlowChunkWireTest::update(*session, view);
+        }
+    });
+    FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
+    FlowChunkWireTest::drain(*server, *session);
+    FlowChunkWireTest::on(*session, [&](auto&) {
+        EXPECT_EQ(order, (std::vector<std::string>{"chunk_availability", "flow_bar"}));
+        const auto sealed = std::atomic_load(&view->sealedHours);
+        ASSERT_TRUE(sealed);
+        EXPECT_TRUE(sealed->contains(Epoch));
+    });
+}
+
+// Plan section 6 ownership: worker results consume chunk bytes before ordered queue admission.
+TEST_F(FlowChunkWire, CompletedLaterItemIsChargedWhileFirstWorkerIsHeld) {
+    std::promise<void> entered, release;
+    auto gate = release.get_future().share();
+    FlowChunkWireTest::after(*server, [&](const auto& key) {
+        if (key.startMs == Epoch) { entered.set_value(); gate.wait(); }
+    });
+    auto cleanup = qScopeGuard([&] { release.set_value(); FlowChunkWireTest::drain(*server, *session); });
+    FlowChunkWireTest::request(*session, request(31, {Epoch, Epoch + Hour}));
+    ASSERT_EQ(entered.get_future().wait_for(5s), std::future_status::ready);
+    std::pair<size_t, size_t> counts;
+    const auto until = std::chrono::steady_clock::now() + 5s;
+    do {
+        counts = FlowChunkWireTest::accounting(*session);
+        if (counts.first == 1) break;
+        std::this_thread::yield();
+    } while (std::chrono::steady_clock::now() < until);
+    ASSERT_EQ(counts.first, 1u);
+    EXPECT_GT(counts.second, 0u);
+    { std::lock_guard lock(mutex); EXPECT_TRUE(binary.empty()); }
+    cleanup.dismiss(); release.set_value();
+    FlowChunkWireTest::drain(*server, *session);
+    ASSERT_TRUE(wait(2));
+    EXPECT_EQ(FlowChunkWireTest::accounting(*session), (std::pair<size_t, size_t>{0, 0}));
+}
+
+// Plan section 6 ownership: later completed flow items are charged while waiting;
+// failed admission refunds only their charge, before a retry/refusal.
+TEST_F(FlowChunkWire, FailedAdmissionRefundsOnlyItsOwnReservation) {
+    FlowChunkWireTest::on(*session, [&](auto& s) {
+        FlowChunkWireTest::checkRefund(s, FlowChunkWireTest::service(*server));
+    });
+}
+
 TEST_F(FlowChunkWire, SubscribeWithoutFlowStoreReturnsError) {
     FlowChunkWireTest::on(*session,[&](auto&) { FlowChunkWireTest::detach(*server); });
     FlowChunkWireTest::subscribe(*session,{{"instruments",{Id}}}); ASSERT_TRUE(wait(1,true));

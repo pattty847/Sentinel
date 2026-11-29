@@ -1,5 +1,6 @@
 // Compile the private Session implementation here to exercise its actual queue
 // and close path without exposing transport internals in a production header.
+#define SENTINEL_CANDLE_TEST
 #include "protocol/SentinelStreamServer.cpp"
 #include "marketdata/auth/Authenticator.hpp"
 #include "ConfigLoader.hpp"
@@ -144,6 +145,201 @@ struct RecordingServerStopTest {
         const bool reusable = budget->tryAcquire(recording::kRawLiveByteBudget);
         EXPECT_TRUE(reusable);
         if (reusable) budget->release(recording::kRawLiveByteBudget);
+    }
+    // Section 6: distinct reservations, completion/close ownership, raw priority/FIFO.
+    static void checkMixedWrites(ServerDataModel& model) {
+        for (const bool closeTail : {false, true}) {
+            net::io_context ioc;
+            ssl::context tls(ssl::context::tls_server);
+            auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
+            s->flowReplayHoldForTest_ = true;
+            s->do_write("front", false, {}, true);
+            s->do_write("ordinary", false, {}, true);
+            s->onChunkReply(std::string(11, 'h'));
+            s->onTradeHistoryReply(std::string(13, 't'));
+            s->handleLiveSubscribe(protocol::chunkwire::buildLiveSubscribe(
+                {"BTC-USD", {"hmc2.near"}, 7, 0}));
+            ASSERT_EQ(s->rawViews_.size(), 1u);
+            auto raw = s->rawViews_.at("BTC-USD");
+            for (const auto size : {32u, 33u}) {
+                recording::RawTailFrame frame{std::make_shared<const std::vector<uint8_t>>(size, 0), 1, 0};
+                ASSERT_TRUE(raw->deliver(raw->view, "hmc2.near", frame));
+            }
+            // Raw reserves before posting; ordinary/chunk counters do not change.
+            EXPECT_EQ(s->rawWriteSlot_->bytes(), 93u);
+            EXPECT_EQ(s->pendingWriteBytes_.load(), 13u);
+            EXPECT_EQ(s->chunkBytes_, 24u);
+            ioc.poll();
+            ASSERT_EQ(s->write_queue_.size(), 6u);
+            auto it = s->write_queue_.begin();
+            EXPECT_EQ((it++)->payload, "front"); // raw must never replace Beast's buffer
+            EXPECT_EQ((it++)->payload.size(), 46u);
+            EXPECT_EQ((it++)->payload.size(), 47u); // raw siblings retain delivery order
+            EXPECT_EQ((it++)->payload, "ordinary");
+            EXPECT_EQ((it++)->payload, std::string(11, 'h'));
+            EXPECT_EQ(it->payload, std::string(13, 't'));
+            if (closeTail) {
+                s->beginClose("mixed tail");
+                s->beginClose("idempotent close");
+                ASSERT_EQ(s->write_queue_.size(), 1u);
+                EXPECT_EQ(s->write_queue_.front().payload, "front");
+                EXPECT_EQ(s->pendingWriteBytes_.load(), 5u);
+                EXPECT_EQ(s->chunkBytes_, 0u);
+                EXPECT_EQ(s->rawWriteSlot_->bytes(), 0u);
+                s->on_write_complete(net::error::operation_aborted, 0);
+                s->onChunkReply("late chunk");
+                s->onTradeHistoryReply("late trade");
+                s->do_write("late ordinary", false, {}, true);
+            } else {
+                s->on_write_complete({}, 5);
+                EXPECT_EQ(s->pendingWriteBytes_.load(), 8u);
+                EXPECT_EQ(s->rawWriteSlot_->bytes(), 93u);
+                s->on_write_complete({}, 46);
+                EXPECT_EQ(s->rawWriteSlot_->bytes(), 47u);
+                s->on_write_complete({}, 47);
+                EXPECT_EQ(s->rawWriteSlot_->bytes(), 0u);
+                s->on_write_complete({}, 8);
+                EXPECT_EQ(s->pendingWriteBytes_.load(), 0u);
+                EXPECT_EQ(s->chunkBytes_, 24u);
+                s->on_write_complete({}, 11);
+                EXPECT_EQ(s->chunkBytes_, 13u); // detects double release despite saturating subtraction
+                s->on_write_complete(net::error::connection_reset, 0);
+            }
+            EXPECT_TRUE(s->write_queue_.empty());
+            EXPECT_EQ(s->pendingWriteBytes_.load(), 0u);
+            EXPECT_EQ(s->chunkBytes_, 0u);
+            EXPECT_EQ(s->rawWriteSlot_->bytes(), 0u);
+        }
+    }
+    // Section 6: queued raw writes keep their original view even when the same ID is reused.
+    static void checkRawReplacement(ServerDataModel& model) {
+        net::io_context ioc;
+        ssl::context tls(ssl::context::tls_server);
+        auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
+        s->flowReplayHoldForTest_ = true;
+        const auto request = protocol::chunkwire::buildLiveSubscribe({"BTC-USD", {"hmc2.near"}, 7, 0});
+        s->handleLiveSubscribe(request);
+        auto old = s->rawViews_.at("BTC-USD");
+        recording::RawTailFrame frame{std::make_shared<const std::vector<uint8_t>>(32, 0), 1, 0};
+        ASSERT_TRUE(old->deliver(old->view, "hmc2.near", frame));
+        ASSERT_TRUE(old->deliver(old->view, "hmc2.near", frame));
+        ioc.poll();
+        ASSERT_EQ(s->write_queue_.size(), 2u);
+        const auto* front = s->write_queue_.front().payload.data();
+        s->handleLiveSubscribe(request);
+        auto current = s->rawViews_.at("BTC-USD");
+        ASSERT_NE(old, current);
+        EXPECT_FALSE(old->active.load());
+        ASSERT_TRUE(current->deliver(current->view, "hmc2.near", frame));
+        ioc.restart(); ioc.poll();
+        ASSERT_EQ(s->write_queue_.size(), 3u);
+        EXPECT_EQ(s->write_queue_.front().payload.data(), front);
+        EXPECT_EQ(s->rawWriteSlot_->bytes(), 138u);
+        s->on_write_complete({}, 46);
+        ASSERT_EQ(s->write_queue_.size(), 1u);
+        EXPECT_EQ(s->write_queue_.front().rawSubscription.lock(), current);
+        EXPECT_EQ(s->rawWriteSlot_->bytes(), 46u);
+        s->beginClose("raw replacement");
+        EXPECT_EQ(s->rawWriteSlot_->bytes(), 46u); // in-flight storage survives close
+        s->on_write_complete(net::error::operation_aborted, 0);
+        EXPECT_EQ(s->rawWriteSlot_->bytes(), 0u);
+    }
+    // Section 6: off-executor admission is bounded before posted work can drain.
+    static void checkAdmissionLimits(ServerDataModel& model) {
+        net::io_context ioc;
+        ssl::context tls(ssl::context::tls_server);
+        auto bytes = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
+        bytes->flowReplayHoldForTest_ = true;
+        constexpr size_t limit = 16u * 1024u * 1024u;
+        bytes->do_write(std::string(limit, 'x'));
+        EXPECT_EQ(bytes->pendingWriteBytes_.load(), limit);
+        EXPECT_EQ(bytes->peakWriteBytes_.load(), limit);
+        EXPECT_FALSE(bytes->closePosted_.load());
+        bytes->do_write("x");
+        EXPECT_EQ(bytes->pendingWriteBytes_.load(), limit);
+        EXPECT_TRUE(bytes->closePosted_.load());
+        ioc.poll();
+        EXPECT_TRUE(bytes->closing_.load());
+        bytes->on_write_complete(net::error::operation_aborted, 0);
+        EXPECT_EQ(bytes->pendingWriteBytes_.load(), 0u);
+
+        auto events = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
+        for (size_t n = 0; n < 2048; ++n) events->postModelEvent([](auto&) {});
+        EXPECT_EQ(events->pendingModelEvents_.load(), 2048u);
+        EXPECT_EQ(events->peakModelEvents_.load(), 2048u);
+        EXPECT_FALSE(events->closePosted_.load());
+        events->postModelEvent([](auto&) { ADD_FAILURE() << "2049th model event admitted"; });
+        EXPECT_EQ(events->pendingModelEvents_.load(), 2048u);
+        EXPECT_TRUE(events->closePosted_.load());
+        ioc.restart(); ioc.poll();
+        EXPECT_EQ(events->pendingModelEvents_.load(), 0u);
+        EXPECT_TRUE(events->closing_.load());
+    }
+    // Section 5/M8: domain cancels reach pagination; a cancelled TPO job has no reply.
+    static void checkOverlayCancels(SentinelStreamServer& server, ServerDataModel& model) {
+        server.m_running = true;
+        server.m_historyWorkers = std::make_unique<net::thread_pool>(2);
+        net::io_context ioc;
+        ssl::context tls(ssl::context::tls_server);
+        auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
+        s->subscriptions_.insert("BTC-USD");
+        s->flowReplayHoldForTest_ = true;
+        const nlohmann::json request{{"symbol", "BTC-USD"}, {"timeframe_ms", 60000},
+            {"count", 96}, {"end_time", 1791158400000LL}, {"request_id", "old"}};
+        s->requestOverlayHistory(request);
+        const auto stopped = s->overlayStopRequested("BTC-USD", s->tpoRequestFlag("old"));
+        const auto selectionStopped = s->overlayStopRequested("BTC-USD");
+        EXPECT_FALSE(stopped());
+        auto q = s->overlayHistory_.front();
+        q.nowMs = 1791244800000LL;
+        int fetches = 0;
+        auto fetch = [&](auto, auto, auto, auto) {
+            ++fetches;
+            s->cancelOverlayHistory({{"request_id", "old"}});
+            CandleFetchResult result; result.ok = true; result.candles.push_back({}); return result;
+        };
+        auto result = trade_overlay::fetchTpoCandles(q, 0, fetch, stopped);
+        EXPECT_EQ(fetches, 1);
+        EXPECT_FALSE(result.ok);
+        EXPECT_TRUE(result.candles.empty());
+        EXPECT_TRUE(stopped());
+        EXPECT_FALSE(selectionStopped());
+        auto next = request; next["request_id"] = "next";
+        s->requestOverlayHistory(next);
+        auto selected = next; selected["request_id"] = "selected"; selected["timeframe_ms"] = 300000;
+        fetches = 0;
+        result = trade_overlay::fetchTpoCandles(q, 0, [&](auto, auto, auto, auto) {
+            ++fetches; s->requestOverlayHistory(selected);
+            CandleFetchResult page; page.ok = true; page.candles.push_back({}); return page;
+        }, selectionStopped);
+        EXPECT_EQ(fetches, 1);
+        EXPECT_FALSE(result.ok);
+        EXPECT_TRUE(result.candles.empty());
+        EXPECT_TRUE(selectionStopped());
+        EXPECT_FALSE(s->overlayStopRequested("BTC-USD")());
+
+        // Occupy both workers so cancellation is guaranteed before this job begins.
+        std::promise<void> release, first, second;
+        auto gate = release.get_future().share();
+        EXPECT_TRUE(server.submitHistoryTask([&] { first.set_value(); gate.wait(); }));
+        EXPECT_TRUE(server.submitHistoryTask([&] { second.set_value(); gate.wait(); }));
+        EXPECT_EQ(first.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+        EXPECT_EQ(second.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+        s->overlayHistory_.clear();
+        auto cancelled = selected; cancelled["request_id"] = "cancelled";
+        s->requestOverlayHistory(cancelled);
+        s->overlayHistoryTurn_ = true;
+        s->pumpOverlays();
+        EXPECT_TRUE(s->overlayBusy_);
+        s->cancelOverlayHistory({{"request_id", "cancelled"}});
+        release.set_value();
+        server.m_historyWorkers->join();
+        ioc.poll();
+        EXPECT_FALSE(s->overlayBusy_);
+        EXPECT_TRUE(s->write_queue_.empty());
+        EXPECT_EQ(s->pendingWriteBytes_.load(), 0u);
+        s->beginClose("overlay cancellation complete");
+        server.stop();
     }
     static void checkIndependentOverlays(SentinelStreamServer& server, ServerDataModel& model, double expectedVolume = 2) {
         server.m_running = true;
@@ -417,6 +613,40 @@ TEST(RecordingServerStop, SessionPrioritizesRawLiveAndReleasesSlotOnBeginClose) 
     ServerDataModel model(config);
     ASSERT_NE(model.recordingLive(), nullptr);
     RecordingServerStopTest::checkRawLiveSlotRelease(model);
+}
+
+// Plan section 6: raw priority/FIFO and separate ordinary, chunk and raw ownership.
+TEST(RecordingServerStop, MixedWritesKeepFrontAndReleaseEachReservationOnce) {
+    int argc = 1; char name[] = "mixed-writes"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    QTemporaryDir dir;
+    ServerConfig config;
+    config.recording.enabled = true; config.recording.source = "roller";
+    config.rollerShadow.enabled = true; config.rollerShadow.outputRoot = dir.path().toStdString();
+    ServerDataModel model(config);
+    ASSERT_NE(model.recordingLive(), nullptr);
+    RecordingServerStopTest::checkMixedWrites(model);
+    RecordingServerStopTest::checkRawReplacement(model);
+}
+
+// Plan section 6: exactly 16 MiB ordinary bytes / 2048 events admitted before close.
+TEST(RecordingServerStop, AdmissionLimitsHoldBeforeExecutorDrain) {
+    int argc = 1; char name[] = "admission-limits"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    ServerConfig config; config.recording.enabled = false; config.rollerShadow.enabled = false;
+    ServerDataModel model(config);
+    RecordingServerStopTest::checkAdmissionLimits(model);
+}
+
+// Plan section 5: per-request and per-selection cancellation survive worker consolidation.
+TEST(TradeOverlayServer, DomainCancellationStopsPagingAndCancelledJobHasNoReply) {
+    int argc = 1; char name[] = "overlay-cancel"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    ServerConfig config; config.recording.enabled = false; config.rollerShadow.enabled = false;
+    ServerDataModel model(config);
+    Authenticator auth("/nonexistent-overlay-credentials");
+    SentinelStreamServer server(model, auth, config, 0);
+    RecordingServerStopTest::checkOverlayCancels(server, model);
 }
 
 TEST(RecordingServerStop, ActiveDeliveryIsJoinedBeforeDelayedExecutorDrain) {
@@ -1013,7 +1243,7 @@ TEST(ServerChartConfig, WireUsesNeutralFieldsAndRetainsCapabilityFilter) {
     config.tradeOverlays.retentionColumns = 8192;
     const auto wire = buildServerConfigPayload(config, true);
     // Pin the complete config message: only these keys and values cross the wire.
-    EXPECT_EQ(wire, (nlohmann::json{
+    EXPECT_EQ(wire.dump(), (nlohmann::json{
         {"type", "server_config"}, {"schema_version", protocol::SentinelProtocol::kServerConfigSchemaVersion},
         {"trade_overlays", {{"retention_columns", 8192},
                             {"grid_height", config.tradeOverlays.gridHeight},
@@ -1034,7 +1264,7 @@ TEST(ServerChartConfig, WireUsesNeutralFieldsAndRetainsCapabilityFilter) {
                        {"timeframes_ms", {60000, 300000, 3600000, 7200000}},
                        {"size_floor", config.recording.sizeFloor},
                        {"codes_per_octave", config.recording.codesPerOctave}}}
-    }));
+    }).dump());
     EXPECT_EQ(wire.at("schema_version"), 2);
     EXPECT_FALSE(wire.contains("heatmap"));
     EXPECT_FALSE(wire.contains("timeframes_ms"));

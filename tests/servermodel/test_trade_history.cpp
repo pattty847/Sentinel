@@ -51,6 +51,13 @@ struct HeatmapChunkWireTest {
         });
         ASSERT_EQ(future.wait_for(std::chrono::seconds(10)), std::future_status::ready);
     }
+    static void drain(SentinelStreamServer& server, const std::shared_ptr<Session>& session) {
+        const auto until = std::chrono::steady_clock::now() + 10s;
+        while (server.m_pendingHistoryTasks.load() && std::chrono::steady_clock::now() < until)
+            std::this_thread::yield();
+        ASSERT_EQ(server.m_pendingHistoryTasks.load(), 0u);
+        ioThread(session); // replies were posted before the worker count fell
+    }
     static bool busy(const SentinelStreamServer& server) { return server.m_tradeHistoryBusy.load(); }
     static std::thread::id ioThread(const std::shared_ptr<Session>& session) {
         auto promise = std::make_shared<std::promise<std::thread::id>>();
@@ -300,7 +307,10 @@ TEST_F(TradeHistory, DisconnectCancelsJournalWithoutReplyAndReleasesFlight) {
     journalHook = [entered, once](std::stop_token stop) {
         if (!once->exchange(true)) {
             entered->set_value();
-            while (!stop.stop_requested()) std::this_thread::sleep_for(1ms);
+            std::promise<void> cancelled;
+            auto ready = cancelled.get_future();
+            std::stop_callback signal(stop, [&] { cancelled.set_value(); });
+            EXPECT_EQ(ready.wait_for(10s), std::future_status::ready);
         }
     };
     HeatmapChunkWireTest::request(session, {{"req", uint64_t(1)}, {"symbol", "BTC-USD"},
@@ -313,18 +323,57 @@ TEST_F(TradeHistory, DisconnectCancelsJournalWithoutReplyAndReleasesFlight) {
         { std::lock_guard lock(mutex); replies[page.req] = std::move(page); }
         cv.notify_all();
     });
-    // A worker fence establishes that cancellation released the global flight.
-    std::promise<void> drained;
-    ASSERT_TRUE(HeatmapChunkWireTest::submit(*server, [&] { drained.set_value(); }));
-    ASSERT_EQ(drained.get_future().wait_for(10s), std::future_status::ready);
-    for (int i = 0; i < 1000 && HeatmapChunkWireTest::busy(*server); ++i)
-        std::this_thread::sleep_for(1ms);
+    // Section 5: release is independent of the closed session's delivery callback.
+    HeatmapChunkWireTest::drain(*server, session);
+    EXPECT_FALSE(HeatmapChunkWireTest::busy(*server));
     HeatmapChunkWireTest::request(other, {{"req", uint64_t(2)}, {"symbol", "BTC-USD"},
         {"start_ms", Epoch}, {"end_ms", Epoch + 4000}});
     std::unique_lock lock(mutex);
     ASSERT_TRUE(cv.wait_for(lock, 10s, [&] { return replies.contains(2); }));
     EXPECT_EQ(replies.at(2).status, "complete");
     EXPECT_FALSE(replies.contains(1));
+}
+
+// Plan section 5: worker exceptions release the server-wide flight, including after close.
+TEST_F(TradeHistory, WorkerThrowReleasesFlightWithOpenAndClosedSession) {
+    journal();
+    for (const bool close : {false, true}) {
+        SCOPED_TRACE(close ? "closed session" : "open session");
+        std::promise<void> entered, release;
+        auto gate = release.get_future().share();
+        journalHook = [&](std::stop_token) {
+            entered.set_value(); gate.wait();
+            throw std::runtime_error("synthetic trade worker failure");
+        };
+        HeatmapChunkWireTest::request(session, {{"req", uint64_t(10)}, {"symbol", "BTC-USD"},
+            {"start_ms", Epoch}, {"end_ms", Epoch + 4000}});
+        const auto started = entered.get_future().wait_for(10s);
+        EXPECT_EQ(started, std::future_status::ready);
+        if (close) HeatmapChunkWireTest::stop(session);
+        if (close) HeatmapChunkWireTest::ioThread(session); // close ran before throwing
+        release.set_value();
+        HeatmapChunkWireTest::drain(*server, session);
+        ASSERT_FALSE(HeatmapChunkWireTest::busy(*server));
+        {
+            std::lock_guard lock(mutex);
+            if (close) EXPECT_FALSE(replies.contains(10));
+            else {
+                ASSERT_TRUE(replies.contains(10));
+                EXPECT_EQ(replies.at(10).status, "refused");
+                EXPECT_EQ(replies.at(10).reason, "synthetic trade worker failure");
+            }
+            replies.erase(10);
+        }
+        journalHook = {};
+        if (close) session = HeatmapChunkWireTest::additional(*server, *model,
+            [this](std::string bytes, bool binary) {
+                if (!binary) return;
+                auto page = protocol::tradewire::decode({reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
+                { std::lock_guard lock(mutex); replies[page.req] = std::move(page); }
+                cv.notify_all();
+            });
+        EXPECT_EQ(request(close ? 12 : 11, Epoch, Epoch + 4000).status, "complete");
+    }
 }
 
 TEST_F(TradeHistory, JournalAboveTradeCapIsRefusedEarly) {

@@ -41,6 +41,16 @@ struct HeatmapChunkWireTest {
         session->flowHistoryWriteForTest_ = std::move(write);
         return session;
     }
+    static void drain(SentinelStreamServer& server, const std::shared_ptr<Session>& session) {
+        const auto until = std::chrono::steady_clock::now() + 10s;
+        while (server.m_pendingHistoryTasks.load() && std::chrono::steady_clock::now() < until)
+            std::this_thread::yield();
+        ASSERT_EQ(server.m_pendingHistoryTasks.load(), 0u);
+        std::promise<void> fenced;
+        net::post(session->ws_.get_executor(), [&] { fenced.set_value(); });
+        ASSERT_EQ(fenced.get_future().wait_for(10s), std::future_status::ready);
+    }
+    static bool replayBusy(SentinelStreamServer& server) { return server.m_flowReplayBusy.load(); }
     static void close(const std::shared_ptr<Session>& session) { session->stop(); }
 };
 namespace {
@@ -116,6 +126,7 @@ protected:
     std::atomic<int> catalogConstructions{0}, wakeCount{0};
     std::atomic_bool pauseReplay{false}, replayBlocked{false}, replayExited{false};
     std::atomic_bool failRebuild{false};
+    std::function<void(std::stop_token)> replayHook;
     std::vector<Json> published;
     uint64_t nextReq = 1;
     Json metadata = {{"product_id", "BTC-USD"}, {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}};
@@ -131,6 +142,7 @@ protected:
         options.nowMs = [] { return Epoch + 2 * Hour; };
         options.hourThrough = [this](const std::string&) { return through; };
         options.afterRecordForTest = [this](std::stop_token stop) {
+            if (replayHook) replayHook(stop);
             const auto count = replayRecords.fetch_add(1) + 1;
             if (!pauseReplay.load() || count < pauseAfterRecords.load()) return;
             replayBlocked.store(true);
@@ -773,6 +785,51 @@ TEST_F(FlowHistory, ReplayUsesCachedCatalogAndRejectsSecondClient) {
     ASSERT_TRUE(spinUntil([&] { return replayExited.load(); }, 2s));
     EXPECT_EQ(catalogConstructions.load(), constructions);
     HeatmapChunkWireTest::close(other);
+}
+// Plan section 5: replay flight release is unconditional after close and worker throw.
+TEST_F(FlowHistory, ClosedReplayReleasesFlightOnCancellationAndThrow) {
+    seed(); connect();
+    for (const bool throws : {false, true}) {
+        SCOPED_TRACE(throws ? "worker throws" : "worker cancelled");
+        std::promise<void> entered;
+        replayHook = [&](std::stop_token stop) {
+            std::promise<void> cancelled;
+            auto ready = cancelled.get_future();
+            std::stop_callback signal(stop, [&] { cancelled.set_value(); });
+            entered.set_value();
+            EXPECT_EQ(ready.wait_for(10s), std::future_status::ready);
+            if (throws) throw std::runtime_error("synthetic replay failure");
+        };
+        const uint64_t id = throws ? 801 : 800;
+        HeatmapChunkWireTest::request(session, Json{{"req", id}, {"symbol", "BTC-USD"},
+            {"timeframe_ms", 1000}, {"end_time_ms", Epoch + 2 * Minute}, {"limit", 121}});
+        auto ready = entered.get_future();
+        const auto until = std::chrono::steady_clock::now() + 10s;
+        while (ready.wait_for(0s) != std::future_status::ready && std::chrono::steady_clock::now() < until) {
+            QCoreApplication::sendPostedEvents(); std::this_thread::yield();
+        }
+        ASSERT_EQ(ready.wait_for(0s), std::future_status::ready);
+        HeatmapChunkWireTest::close(session);
+        HeatmapChunkWireTest::drain(*fixture->server, session);
+        EXPECT_FALSE(HeatmapChunkWireTest::replayBusy(*fixture->server));
+        EXPECT_FALSE(hasReply(id));
+        replayHook = {};
+        session = HeatmapChunkWireTest::attach(*fixture->server, *fixture->model,
+            [this](std::string payload, bool) {
+                auto result = decode(payload);
+                std::lock_guard lock(repliesMutex);
+                replies[result.header.at("req").get<uint64_t>()] = std::move(result);
+            });
+        const auto next = nextReq++;
+        HeatmapChunkWireTest::request(session, Json{{"req", next}, {"symbol", "BTC-USD"},
+            {"timeframe_ms", 1000}, {"end_time_ms", Epoch + 2 * Minute}, {"limit", 121}});
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (!hasReply(next) && std::chrono::steady_clock::now() < deadline) {
+            QCoreApplication::sendPostedEvents(); std::this_thread::yield();
+        }
+        ASSERT_TRUE(hasReply(next));
+        EXPECT_EQ(takeReply(next).header["type"], "flow_history_chunk");
+    }
 }
 TEST_F(FlowHistory, ServerStopCancelsLargeSyntheticReplayWithinTwoSeconds) {
     Journal writer(journal);
