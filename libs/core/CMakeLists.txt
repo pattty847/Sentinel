@@ -132,6 +132,10 @@ add_library(sentinel_core
     servermodel/TimeframeAggregator.cpp
     protocol/SentinelStreamServer.hpp
     protocol/SentinelStreamServer.cpp
+    protocol/FlowHistoryPage.hpp
+    protocol/FlowHistoryPage.cpp
+    protocol/TradeHistoryPage.hpp
+    protocol/TradeHistoryPage.cpp
     protocol/SentinelStreamClient.hpp
     protocol/SentinelStreamClient.cpp
     protocol/SentinelStreamClientParseHelpers.hpp

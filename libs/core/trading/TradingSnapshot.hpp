@@ -68,6 +68,14 @@ private:
     bool m_known = false;
 };
 
+struct AlgoOrderEvent;
+
+nlohmann::json orderUpdateJson(const OrderUpdate& ou);
+nlohmann::json positionUpdateJson(const PositionUpdate& pu);
+nlohmann::json riskOrderUpdateJson(const RiskOrderUpdate& ru);
+nlohmann::json algoOrderEventJson(const AlgoOrderEvent& ev);
+nlohmann::json pnlSnapshotJson(const PnlSnapshot& ps);
+
 nlohmann::json tradingSnapshotJson(const TradingSnapshot& snapshot);
 // nullopt when the type, schema_version or a required array is wrong.
 std::optional<TradingSnapshot> parseTradingSnapshotJson(const nlohmann::json& msg);
