@@ -397,6 +397,12 @@ std::vector<uint8_t> reencode(const heatmap::ChunkFrame& frame) {
 }
 } // namespace
 
+TEST(ChunkWireMessage, AvailabilityCarriesWireVersion) {
+    const auto payload = protocol::chunkwire::buildAvailability("BTC-USD", {});
+    ASSERT_TRUE(payload.contains("chunk_wire_version"));
+    EXPECT_EQ(payload.at("chunk_wire_version"), heatmap::kChunkWireVersion);
+}
+
 TEST_F(ChunkWire, BinaryChunksDecodeExactlyAndHashMatchesGiveNotModified) {
     startAndConnect(); // the model-backed service: year-2000 chunks are long sealed
     const ChunkKey minute0{"BTC-USD", "hmc2.deep", kMin, kEpoch}, minute1{"BTC-USD", "hmc2.deep", kMin, kEpoch + kHour};
@@ -892,7 +898,7 @@ TEST_F(ChunkWireConfiguredRate, LiveConfiguredCadenceAndBusyCoalescingKeepFinals
     const int64_t B = recording::liveCadenceMs(config.recording.livePublishMs);
     ASSERT_EQ(B, 750);
     const int64_t retry = 8 * B + std::min<int64_t>(recording::kLiveCadenceMaxMs, 8 * B);
-    EXPECT_TRUE(buildServerConfigPayload(config, true, true).at("recording").at("chunk_live").get<bool>());
+    EXPECT_FALSE(buildServerConfigPayload(config, true).at("recording").contains("chunk_live"));
     useLiveClock(); startAndConnect();
     auto session = HeatmapChunkWireTest::onlySession(*server); ASSERT_TRUE(session);
     const auto sub = client->subscribeHeatmapLive("BTC-USD", {"hmc2.near"}, kEpoch);
@@ -943,10 +949,13 @@ TEST_F(ChunkWireConfiguredRate, LiveConfiguredCadenceAndBusyCoalescingKeepFinals
     EXPECT_EQ(model->recordingLive()->diagnostics().rawDeliveries, attempts+5);
 }
 
-TEST_F(ChunkWire, LiveCapabilityRequiresRecordingAndLiveService) {
-    for (bool recording : {false, true}) for (bool live : {false, true})
-        EXPECT_EQ(buildServerConfigPayload(config, recording, live).at("recording").at("chunk_live").get<bool>(),
-                  recording && live);
+TEST_F(ChunkWire, ServerConfigOmitsUnreadChunkFields) {
+    for (bool recording : {false, true}) {
+        const auto wire = buildServerConfigPayload(config, recording);
+        EXPECT_EQ(wire.at("recording").at("available"), recording);
+        EXPECT_FALSE(wire.at("recording").contains("chunk_live"));
+        EXPECT_FALSE(wire.at("recording").contains("chunk_wire_version"));
+    }
 }
 
 TEST_F(ChunkWire, LiveBothSourcesEverySymbolStayOneHertzAndFifo) {
