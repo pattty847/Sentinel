@@ -44,4 +44,14 @@ target_link_libraries(test_MainWindowSymbolLifecycle PRIVATE sentinel_gui_lib GT
 add_test(NAME MainWindowSymbolLifecycleTests COMMAND test_MainWindowSymbolLifecycle)
 set_tests_properties(MainWindowSymbolLifecycleTests PROPERTIES LABELS "agentapi" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+add_executable(test_SymbolSwitchController
+    test_SymbolSwitchController.cpp
+    ${CMAKE_SOURCE_DIR}/libs/gui/mainwindow/SymbolSwitchController.cpp
+    ${CMAKE_SOURCE_DIR}/libs/gui/config/AgentHostMode.cpp
+)
+target_include_directories(test_SymbolSwitchController PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_SymbolSwitchController PRIVATE GTest::gtest Qt6::Core sentinel_core)
+add_test(NAME SymbolSwitchControllerTests COMMAND test_SymbolSwitchController)
+set_tests_properties(SymbolSwitchControllerTests PROPERTIES LABELS "agentapi")
+
 sentinel_test_paths()
