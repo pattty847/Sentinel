@@ -30,6 +30,8 @@ set(GRID_CORE_SOURCES
     mainwindow/MenuBuilder.h
     mainwindow/ShortcutBinder.cpp
     mainwindow/ShortcutBinder.h
+    mainwindow/AgentApiFacade.cpp
+    mainwindow/AgentApiFacade.hpp
     mainwindow/AgentApiInput.cpp
     mainwindow/AgentApiInput.hpp
     mainwindow/ChartAgentPort.cpp

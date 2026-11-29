@@ -16,8 +16,7 @@
 #include <QPointer>
 #include <memory>
 #include <optional>
-#include "mainwindow/AgentApiTypes.hpp"
-#include "mainwindow/AgentApiInput.hpp"
+#include "mainwindow/AgentApiFacade.hpp"
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "mainwindow/LayoutOrchestrator.h"
 #include "datasources/IGridDataSource.hpp"
@@ -48,13 +47,10 @@ class QmlSceneController;
 class LayoutOrchestrator;
 class MenuBuilder;
 class ShortcutBinder;
-class GuiApiServer;
 class DockVisibilityController;
 class QDoubleSpinBox;
-namespace AgentApi { struct ControlBody; }
 namespace heatmap { class HeatmapDataService; }
 
-class ChartAgentPort;
 
 class MainWindowGPU : public QMainWindow {
     Q_OBJECT
@@ -95,18 +91,10 @@ private:
     void setupConnections();
     void connectMarketDataSignals();
     void setWindowProperties();
-    void setupGuiApiServer();
+    void setupAgentApiFacade();
     bool subscribeSymbol(const QString& symbol);
     void syncWatchlistChartState();
     void selectTimeframe(int ms);
-    AgentApi::ControlApply agentApiApplyControl(const QString& kind, const AgentApi::ControlBody& body);
-    QJsonObject agentApiHeatmapSnapshot() const;
-    AgentApi::Metadata agentApiMetadata() const;
-    AgentApi::StateSnapshot agentApiStateSnapshot() const;
-    ChartAgentPort chartAgentPort() const;
-    std::optional<AgentApi::CandleSnapshot> agentApiCandlesSnapshot(const AgentApi::ValidationResult& query) const;
-    AgentApi::BookSnapshot agentApiBookSnapshot(int levels) const;
-    AgentApi::TradesSnapshot agentApiTradesSnapshot(qint64 windowMs, int limit) const;
     void propagateSymbolChange(const QString& symbol);
     bool canRequestConfiguredHistoryForSymbol(const QString& symbol) const;
     void requestConfiguredHistoryForSymbol(const QString& symbol);
@@ -133,7 +121,6 @@ private:
     std::unique_ptr<heatmap::HeatmapSettingsModel> m_heatmapSettings;
     HeatmapChartControls* m_heatmapControls = nullptr;
     HeatmapTelemetryDock* m_heatmapTelemetryDock = nullptr;
-    AgentApi::InputDispatcher m_agentInput;
     // TPO history: one paced page in flight; see TpoHistoryPager.
     tpo::HistoryPager m_tpoPager;
     class QTimer* m_tpoPagerTimer = nullptr;
@@ -155,15 +142,6 @@ private:
     QString m_currentSymbol;
     bool m_connected = false;
     bool m_serverConfigReady = false;
-    QString m_agentApiSessionId;
-    quint64 m_agentApiSelectionEpoch = 1;
-    std::optional<qint64> m_candlesReceivedAtMs;
-    std::optional<qint64> m_bookReceivedAtMs;
-    std::optional<qint64> m_tradesReceivedAtMs;
-    std::optional<qint64> m_tpoReceivedAtMs;
-    std::optional<qint64> m_volumeProfileReceivedAtMs;
-    void resetReceivedAt(); // the selection changed or the connection dropped
-    AgentApi::TradeTape m_agentApiTradeTape;
     QQuickView* m_qquickView = nullptr;
     QWidget* m_qmlContainer = nullptr;
 
@@ -175,7 +153,7 @@ private:
     std::unique_ptr<DockVisibilityController> m_dockVisibility;
     std::unique_ptr<MenuBuilder> m_menuBuilder;
     std::unique_ptr<ShortcutBinder> m_shortcutBinder;
-    std::unique_ptr<GuiApiServer> m_guiApiServer;
+    std::unique_ptr<AgentApiFacade> m_agentApi;
     QPointer<class FontSettingsDialog> m_fontDialog;
     QPointer<HeatmapSettingsDialog> m_heatmapSettingsDialog;
     std::unique_ptr<TradeInputManager> m_tradeInputManager;
