@@ -66,11 +66,13 @@ OrderBookReplicaManager::OrderBookReplicaManager(
     std::function<const ServerConfig&()> config)
     : m_client(client), m_marketHealth(health), m_permitted(std::move(permitted)), m_config(std::move(config))
 {
-    m_bookSnapshotTimer.setInterval(250);
+    m_bookSnapshotTimer.setSingleShot(true);
+    m_bookSnapshotTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_bookSnapshotTimer, &QTimer::timeout, this, [this] {
         processBookSnapshotDeadlines(QDateTime::currentMSecsSinceEpoch());
     });
     m_staleFallbackTimer.setSingleShot(true);
+    m_staleFallbackTimer.setTimerType(Qt::CoarseTimer);
     connect(&m_staleFallbackTimer, &QTimer::timeout, this, [this] {
         processBookSnapshotDeadlines(QDateTime::currentMSecsSinceEpoch());
     });
@@ -107,9 +109,9 @@ void OrderBookReplicaManager::subscribe(const QString& symbol) {
     const auto nowMs = QDateTime::currentMSecsSinceEpoch();
     m_lastSnapshotRequestMs[symbol.toStdString()] = nowMs;
     m_pendingBookSnapshots[symbol.toStdString()] = {nowMs + 5000, false, false};
+    scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);
     m_bookVersions.erase(symbol.toStdString());
-    if (!m_bookSnapshotTimer.isActive()) m_bookSnapshotTimer.start();
     if (wasStale) emit bookSnapshotStaleChanged(symbol, false);
 
     // Initialize replica on snapshot for authoritative range. A replica kept from an
@@ -131,9 +133,9 @@ void OrderBookReplicaManager::unsubscribe(const QString& symbol) {
     m_pendingBookSnapshots.erase(symbol.toStdString());
     m_lastSnapshotRequestMs.erase(symbol.toStdString());
     m_bookVersions.erase(symbol.toStdString());
-    if (std::all_of(m_pendingBookSnapshots.begin(), m_pendingBookSnapshots.end(),
-        [](const auto& entry) { return entry.second.stale; })) m_bookSnapshotTimer.stop();
-    scheduleStaleFallback(QDateTime::currentMSecsSinceEpoch());
+    const auto nowMs = QDateTime::currentMSecsSinceEpoch();
+    scheduleBookSnapshotDeadline(nowMs);
+    scheduleStaleFallback(nowMs);
     if (wasStale) emit bookSnapshotStaleChanged(symbol, false);
 }
 
@@ -193,9 +195,22 @@ void OrderBookReplicaManager::processBookSnapshotDeadlines(qint64 nowMs) {
         emit bookSnapshotStaleChanged(symbol, true);
         emit errorOccurred(QString("Order book snapshot stale: %1").arg(symbol));
     }
-    if (std::all_of(m_pendingBookSnapshots.begin(), m_pendingBookSnapshots.end(),
-        [](const auto& entry) { return entry.second.stale; })) m_bookSnapshotTimer.stop();
+    scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);
+}
+
+void OrderBookReplicaManager::scheduleBookSnapshotDeadline(qint64 nowMs) {
+    qint64 nextMs = 0;
+    for (const auto& [symbol, pending] : m_pendingBookSnapshots) {
+        if (!pending.stale && (nextMs == 0 || pending.deadlineMs < nextMs))
+            nextMs = pending.deadlineMs;
+    }
+    if (nextMs == 0) {
+        m_bookSnapshotTimer.stop();
+    } else {
+        const auto waitMs = std::clamp(nextMs - nowMs, qint64{1}, qint64{INT_MAX});
+        m_bookSnapshotTimer.start(static_cast<int>(waitMs));
+    }
 }
 
 void OrderBookReplicaManager::scheduleStaleFallback(qint64 nowMs) {
@@ -238,10 +253,12 @@ void OrderBookReplicaManager::onSnapshotReceived(const QString& productId, const
             it->second->clear();
         m_marketHealth.bookUnavailable(productId, status);
         emit liveOrderBookUpdated(productId, {}); // Consumers withdraw cached rows/top.
-        const auto pending = m_pendingBookSnapshots.try_emplace(
-            symbol, PendingBookSnapshot{QDateTime::currentMSecsSinceEpoch() + 5000, false, false}).first;
+        m_pendingBookSnapshots.try_emplace(
+            symbol, PendingBookSnapshot{QDateTime::currentMSecsSinceEpoch() + 5000, false, false});
         // Repeated unavailable replies must not restart the bounded retry clock.
-        if (!pending->second.stale && !m_bookSnapshotTimer.isActive()) m_bookSnapshotTimer.start();
+        const auto nowMs = QDateTime::currentMSecsSinceEpoch();
+        scheduleBookSnapshotDeadline(nowMs);
+        scheduleStaleFallback(nowMs);
         if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
         sLog_Warning("Replica snapshot unavailable: symbol=" << productId << " status=" << status
                      << " tick=" << tickSize);
@@ -290,9 +307,9 @@ void OrderBookReplicaManager::onSnapshotReceived(const QString& productId, const
     m_marketHealth.bookReceived(productId, QDateTime::currentMSecsSinceEpoch());
     if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
     m_pendingBookSnapshots.erase(symbol);
-    if (std::all_of(m_pendingBookSnapshots.begin(), m_pendingBookSnapshots.end(),
-        [](const auto& entry) { return entry.second.stale; })) m_bookSnapshotTimer.stop();
-    scheduleStaleFallback(QDateTime::currentMSecsSinceEpoch());
+    const auto nowMs = QDateTime::currentMSecsSinceEpoch();
+    scheduleBookSnapshotDeadline(nowMs);
+    scheduleStaleFallback(nowMs);
     if (!deltas.empty()) {
         emit liveOrderBookUpdated(productId, deltas);
     }
@@ -324,6 +341,7 @@ void OrderBookReplicaManager::onL2UpdateReceivedAt(const QString& productId,
             pending->second.nextStaleRetryMs = nowMs + pending->second.staleRetryBackoffMs;
             pending->second.nextFallbackAttemptMs = nowMs + 60000;
             m_lastSnapshotRequestMs[symbol] = nowMs;
+            scheduleBookSnapshotDeadline(nowMs);
             scheduleStaleFallback(nowMs);
             sLog_Warning("Stale book snapshot re-requested: symbol=" << productId
                          << " nextRetryMs=" << pending->second.staleRetryBackoffMs);
@@ -347,9 +365,10 @@ void OrderBookReplicaManager::onL2UpdateReceivedAt(const QString& productId,
         m_marketHealth.bookUnavailable(productId, QStringLiteral("Book tick changed; waiting for snapshot"));
         emit liveOrderBookUpdated(productId, {});
         if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-        const auto pending = m_pendingBookSnapshots.try_emplace(
-            symbol, PendingBookSnapshot{nowMs + 5000, false, false}).first;
-        if (!pending->second.stale && !m_bookSnapshotTimer.isActive()) m_bookSnapshotTimer.start();
+        m_pendingBookSnapshots.try_emplace(
+            symbol, PendingBookSnapshot{nowMs + 5000, false, false});
+        scheduleBookSnapshotDeadline(nowMs);
+        scheduleStaleFallback(nowMs);
         emit errorOccurred(QString("Order book tick mismatch: %1").arg(productId));
         return;
     }

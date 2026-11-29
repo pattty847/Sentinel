@@ -1,4 +1,5 @@
 // GUI-thread owner of replicas, pending snapshots, versions, active symbols and retry timers.
+// Single-shot timers wake at the earliest pending snapshot deadline or stale fallback due time.
 // Lifecycle: subscribe -> pending -> snapshot | one retry -> stale -> L2-driven or fallback retry;
 // disconnect clears pending/version state and replica contents, retaining active subscriptions.
 // L2 traffic drives stale retries with 5/15/60 s backoff because it proves a live book.
@@ -65,5 +66,6 @@ private:
     std::unordered_map<std::string, uint64_t> m_bookVersions;
     std::unordered_set<std::string> m_activeBookSymbols;
     mutable std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>> m_replicaBooks;
+    void scheduleBookSnapshotDeadline(qint64 nowMs);
     void scheduleStaleFallback(qint64 nowMs);
 };
