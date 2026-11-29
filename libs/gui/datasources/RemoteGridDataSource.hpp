@@ -1,7 +1,6 @@
 #pragma once
 #include "IGridDataSource.hpp"
-#include "CandleSeriesBuffer.hpp"
-#include "CandleBackfillState.hpp"
+#include "CandleStreamController.hpp"
 #include "flow/FlowChunkClient.hpp"
 #include "FlowTimingProbe.hpp"
 #include "flow/FlowSecondHistory.hpp"
@@ -46,7 +45,7 @@ public:
 
     const LiveOrderBook& getDirectLiveOrderBook(const std::string& productId) const override;
     void connectToServer();
-    QObject* candleBuffer() const { return m_candleBuffer.get(); }
+    QObject* candleBuffer() const { return m_candles.candleBuffer(); }
     MarketHealth* marketHealth() { return &m_marketHealth; }
     SentinelStreamClient* streamClient() { return &m_client; }
     Q_INVOKABLE bool isBookSnapshotStale(const QString& symbol) const override;
@@ -100,23 +99,14 @@ private:
     void onL2UpdateReceivedAt(const QString& productId, const std::vector<BookLevelUpdate>& updates,
                               double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                               uint64_t bookVersion = 0);
-    void requestNextCandlePage();
-    CandleBackfillState::Loaded candleLoaded() const;
     qint64 candleNow() const { return QDateTime::currentMSecsSinceEpoch() + m_candleClockOffsetMs; }
-    void advanceCandleDeliveryGeneration();
     MarketHealth m_marketHealth;
     SentinelStreamClient m_client;
     OrderBookReplicaManager m_books; // Destroy replicas before their client and health dependencies.
+    CandleStreamController m_candles; // Destroy candles before their client dependency.
     // Destroy/join this service before the adapter's stream client can die.
     std::unique_ptr<sentinel::flow::FlowChunkClient> m_flowChunks;
-    std::unique_ptr<CandleSeriesBuffer> m_candleBuffer;
-    CandleBackfillState m_candleBackfill;
-    QTimer m_candleBackfillTimer;
-    QString m_candleSymbol;
-    int64_t m_candleTimeframeMs = 0;
-    bool m_candleHistoryReady = false;
     bool m_connectionActive = false; // GUI-thread mirror of connected/disconnected signals
-    quint64 m_candleDeliveryGeneration = 0;
     qint64 m_candleClockOffsetMs = 0; // tests place the live edge next to their viewport
     ServerConfig m_serverConfig;
 };

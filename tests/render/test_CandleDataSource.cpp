@@ -28,10 +28,10 @@ struct CandleDataSourceTest : testing::Test {
     QCoreApplication app{argc, argv};
     RemoteGridDataSource source{"127.0.0.1", "1"};
 
-    bool candleRetryActive() const { return source.m_candleBackfillTimer.isActive(); }
+    bool candleRetryActive() const { return source.m_candles.m_candleBackfillTimer.isActive(); }
     qint64 candleNow() const { return source.candleNow(); }
     void stepCandleClock(qint64 ms) { source.m_candleClockOffsetMs += ms; }
-    qint64 candleRetryDelay() const { return source.m_candleBackfill.retryDelayMs(source.candleLoaded(), source.candleNow()); }
+    qint64 candleRetryDelay() const { return source.m_candles.m_candleBackfill.retryDelayMs(source.m_candles.candleLoaded(), source.candleNow()); }
     SentinelStreamClient& client() { return *source.streamClient(); }
     quint64 deliveryGeneration() { return client().m_candleDeliveryGeneration.load(); }
     void deliver() { QCoreApplication::sendPostedEvents(&source, QEvent::MetaCall); }

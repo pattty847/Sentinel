@@ -305,6 +305,11 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
         QRegularExpression::MultilineOption);
     EXPECT_TRUE(bookPermission.match(sourceText).hasMatch())
         << "OrderBookReplicaManager must be constructed with symbolPermitted as its permission check";
+    const QRegularExpression candlePermission(
+        R"(^\s*,\s*m_candles\s*\(\s*m_client\s*,\s*symbolPermitted\s*,\s*AgentHostMode::symbolAllowed\s*,)",
+        QRegularExpression::MultilineOption);
+    EXPECT_TRUE(candlePermission.match(sourceText).hasMatch())
+        << "CandleStreamController must use symbolPermitted and AgentHostMode::symbolAllowed for reconnect";
     QString text = sourceText;
     QFile flow(testpaths::qsource() + "/libs/gui/datasources/RemoteGridDataSourceFlow.cpp");
     ASSERT_TRUE(flow.open(QIODevice::ReadOnly));
@@ -316,26 +321,40 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     ASSERT_TRUE(books.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(books.readAll());
 
-    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager)::(\w+)\s*\()",
+    QFile candles(testpaths::qsource() + "/libs/gui/datasources/CandleStreamController.cpp");
+    ASSERT_TRUE(candles.open(QIODevice::ReadOnly));
+    text += QString::fromUtf8(candles.readAll());
+
+    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager|CandleStreamController)::(\w+)\s*\()",
                                         QRegularExpression::MultilineOption);
     const QRegularExpression send(R"(\bm_client\s*\.\s*(\w+)\s*\()");
     QList<QRegularExpressionMatch> defs;
     int sourceDefinitions = 0, managerDefinitions = 0, managerConstructors = 0;
+    int candleDefinitions = 0, candleConstructors = 0;
     for (auto it = definition.globalMatch(text); it.hasNext();) {
         const auto match = it.next();
         defs << match;
         if (match.captured(1) == "OrderBookReplicaManager") {
             ++managerDefinitions;
             if (match.captured(2) == "OrderBookReplicaManager") ++managerConstructors;
+        } else if (match.captured(1) == "CandleStreamController") {
+            ++candleDefinitions;
+            if (match.captured(2) == "CandleStreamController") ++candleConstructors;
         } else ++sourceDefinitions;
     }
     ASSERT_GT(sourceDefinitions, 20) << "the data source definition scan found too little";
     ASSERT_GT(managerDefinitions, 0) << "the manager definition scan found nothing";
     ASSERT_EQ(managerConstructors, 1) << "the manager must have exactly one constructor definition";
+    ASSERT_GT(candleDefinitions, 0) << "the candle controller definition scan found nothing";
+    ASSERT_EQ(candleConstructors, 1) << "the candle controller must have exactly one constructor definition";
+    const QRegularExpression storedReconnectPermission(
+        R"([:,]\s*m_reconnectPermitted\s*\(\s*std::move\s*\(\s*reconnectPermitted\s*\)\s*\))");
     const QRegularExpression storedPermission(R"([:,]\s*m_permitted\s*\(\s*std::move\s*\(\s*permitted\s*\)\s*\))");
     const QRegularExpression sourceGuard(R"(AgentHostMode::|\b(?:symbolPermitted|flowPermitted)\s*\()");
     const QRegularExpression managerGuard(sourceGuard.pattern() + R"(|\bm_permitted\s*\()");
 
+    const QRegularExpression candleGuard(R"(\bm_permitted\s*\()");
+    const QRegularExpression candleReconnectGuard(R"(\bm_reconnectPermitted\s*\()");
     QSet<QString> seen;
     for (int i = 0; i < defs.size(); ++i) {
         const int begin = defs[i].capturedStart();
@@ -345,14 +364,24 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
             EXPECT_TRUE(storedPermission.match(body).hasMatch())
                 << "OrderBookReplicaManager must initialize m_permitted from its permitted parameter";
         }
+        const bool candleController = defs[i].captured(1) == "CandleStreamController";
+        if (candleController && defs[i].captured(2) == "CandleStreamController") {
+            EXPECT_TRUE(storedPermission.match(body).hasMatch())
+                << "CandleStreamController must initialize m_permitted from its permitted parameter";
+            EXPECT_TRUE(storedReconnectPermission.match(body).hasMatch())
+                << "CandleStreamController must initialize m_reconnectPermitted from its reconnectPermitted parameter";
+        }
         for (auto it = send.globalMatch(body); it.hasNext();) {
             const auto m = it.next();
             const QString name = m.captured(1);
             if (guarded.contains(name)) {
                 seen << name;
-                // Only manager bodies may use the injected permission check.
+                // Only the owning controller bodies may use their injected permission check.
                 const bool manager = defs[i].captured(1) == "OrderBookReplicaManager";
-                const int guard = body.indexOf(manager ? managerGuard : sourceGuard);
+                const auto& expectedGuard = candleController
+                    ? (defs[i].captured(2) == "onConnected" ? candleReconnectGuard : candleGuard)
+                    : (manager ? managerGuard : sourceGuard);
+                const int guard = body.indexOf(expectedGuard);
                 EXPECT_TRUE(guard >= 0 && guard < m.capturedStart())
                     << qPrintable(defs[i].captured(2)) << " sends " << qPrintable(name) << " without the agent-host guard before it";
             } else if (!exempt.contains(name)) {
