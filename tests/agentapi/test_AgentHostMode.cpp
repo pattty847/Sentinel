@@ -320,15 +320,19 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
                                         QRegularExpression::MultilineOption);
     const QRegularExpression send(R"(\bm_client\s*\.\s*(\w+)\s*\()");
     QList<QRegularExpressionMatch> defs;
-    int sourceDefinitions = 0, managerDefinitions = 0;
+    int sourceDefinitions = 0, managerDefinitions = 0, managerConstructors = 0;
     for (auto it = definition.globalMatch(text); it.hasNext();) {
         const auto match = it.next();
         defs << match;
-        if (match.captured(1) == "OrderBookReplicaManager") ++managerDefinitions;
-        else ++sourceDefinitions;
+        if (match.captured(1) == "OrderBookReplicaManager") {
+            ++managerDefinitions;
+            if (match.captured(2) == "OrderBookReplicaManager") ++managerConstructors;
+        } else ++sourceDefinitions;
     }
     ASSERT_GT(sourceDefinitions, 20) << "the data source definition scan found too little";
     ASSERT_GT(managerDefinitions, 0) << "the manager definition scan found nothing";
+    ASSERT_EQ(managerConstructors, 1) << "the manager must have exactly one constructor definition";
+    const QRegularExpression storedPermission(R"([:,]\s*m_permitted\s*\(\s*std::move\s*\(\s*permitted\s*\)\s*\))");
     const QRegularExpression sourceGuard(R"(AgentHostMode::|\b(?:symbolPermitted|flowPermitted)\s*\()");
     const QRegularExpression managerGuard(sourceGuard.pattern() + R"(|\bm_permitted\s*\()");
 
@@ -337,6 +341,10 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
         const int begin = defs[i].capturedStart();
         const int end = i + 1 < defs.size() ? defs[i + 1].capturedStart() : text.size();
         const QString body = text.mid(begin, end - begin);
+        if (defs[i].captured(1) == "OrderBookReplicaManager" && defs[i].captured(2) == "OrderBookReplicaManager") {
+            EXPECT_TRUE(storedPermission.match(body).hasMatch())
+                << "OrderBookReplicaManager must initialize m_permitted from its permitted parameter";
+        }
         for (auto it = send.globalMatch(body); it.hasNext();) {
             const auto m = it.next();
             const QString name = m.captured(1);
