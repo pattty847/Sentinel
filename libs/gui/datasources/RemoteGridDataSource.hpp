@@ -9,7 +9,7 @@
 #include "../models/MarketHealth.hpp"
 #include <QDateTime>
 #include <QTimer>
-#include <unordered_set>
+#include "OrderBookReplicaManager.hpp"
 #include "../../core/protocol/SentinelStreamClient.hpp"
 #include "../config/GuiConfigStore.hpp"
 
@@ -97,7 +97,6 @@ private:
     // Only retirement metadata survives selection changes; live bars are reset.
     std::map<std::pair<QString, int64_t>, std::shared_ptr<FlowWork>> m_flowOwnership;
     std::deque<std::pair<QString, int64_t>> m_flowOwnershipOrder;
-    void processBookSnapshotDeadlines(qint64 nowMs);
     void onL2UpdateReceivedAt(const QString& productId, const std::vector<BookLevelUpdate>& updates,
                               double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                               uint64_t bookVersion = 0);
@@ -107,33 +106,17 @@ private:
     void advanceCandleDeliveryGeneration();
     MarketHealth m_marketHealth;
     SentinelStreamClient m_client;
+    OrderBookReplicaManager m_books; // Destroy replicas before their client and health dependencies.
     // Destroy/join this service before the adapter's stream client can die.
     std::unique_ptr<sentinel::flow::FlowChunkClient> m_flowChunks;
     std::unique_ptr<CandleSeriesBuffer> m_candleBuffer;
     CandleBackfillState m_candleBackfill;
     QTimer m_candleBackfillTimer;
-    QTimer m_bookSnapshotTimer;
-    struct PendingBookSnapshot {
-        qint64 deadlineMs = 0;
-        bool retried = false;
-        bool stale = false;
-        qint64 nextStaleRetryMs = 0;
-        qint64 staleRetryBackoffMs = 5000;
-    };
-    std::unordered_map<std::string, PendingBookSnapshot> m_pendingBookSnapshots;
-    std::unordered_map<std::string, uint64_t> m_bookVersions;
-    std::unordered_set<std::string> m_activeBookSymbols;
     QString m_candleSymbol;
     int64_t m_candleTimeframeMs = 0;
     bool m_candleHistoryReady = false;
     bool m_connectionActive = false; // GUI-thread mirror of connected/disconnected signals
     quint64 m_candleDeliveryGeneration = 0;
     qint64 m_candleClockOffsetMs = 0; // tests place the live edge next to their viewport
-    // We need to maintain a local LiveOrderBook replica if we want to return refs
-    // Or we might change the interface to not return references?
-    // IGridDataSource::getDirectLiveOrderBook returns const ref.
-    // So RemoteGridDataSource MUST maintain a local replica.
-
-    mutable std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>> m_replicaBooks;
     ServerConfig m_serverConfig;
 };

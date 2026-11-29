@@ -2,70 +2,27 @@
 // Reconnect redeclares it; queued generation/symbol/timeframe guards remain final.
 #include "RemoteGridDataSource.hpp"
 #include "SentinelLogging.hpp"
-#include <cmath>
-#include <algorithm>
 #include <QDateTime>
 #include "../config/AgentHostMode.hpp"
 #include "../config/GuiConfigStore.hpp"
-#include "../models/PriceUnits.hpp"
 
 namespace {
-std::pair<double, double> computeBandRange(const std::vector<OrderBookLevel>& bids,
-                                           const std::vector<OrderBookLevel>& asks,
-                                           double bandPct) {
-    double bestBid = 0.0;
-    double bestAsk = 0.0;
-    double minPrice = 0.0;
-    double maxPrice = 0.0;
-    bool hasPrice = false;
-
-    for (const auto& level : bids) {
-        if (level.price > bestBid) {
-            bestBid = level.price;
-        }
-        if (!hasPrice) {
-            minPrice = level.price;
-            maxPrice = level.price;
-            hasPrice = true;
-        } else {
-            minPrice = std::min(minPrice, level.price);
-            maxPrice = std::max(maxPrice, level.price);
-        }
-    }
-
-    for (const auto& level : asks) {
-        if (bestAsk <= 0.0 || level.price < bestAsk) {
-            bestAsk = level.price;
-        }
-        if (!hasPrice) {
-            minPrice = level.price;
-            maxPrice = level.price;
-            hasPrice = true;
-        } else {
-            minPrice = std::min(minPrice, level.price);
-            maxPrice = std::max(maxPrice, level.price);
-        }
-    }
-
-    if (bestBid > 0.0 && bestAsk > 0.0) {
-        const double mid = (bestBid + bestAsk) * 0.5;
-        const double halfRange = mid * bandPct;
-        return {mid - halfRange, mid + halfRange};
-    }
-
-    if (hasPrice && maxPrice > minPrice) {
-        const double pad = std::max(1e-6, (maxPrice - minPrice) * 0.10);
-        return {std::max(0.0, minPrice - pad), maxPrice + pad};
-    }
-
-    return {0.0, 1.0};
+// --agent-host: no outbound request may name a symbol outside the allowlist (a subscribe makes the
+// recorder subscribe upstream). Startup, the server's default symbol and every reconnect resubscribe
+// all end here, so this is the one place that holds the line. Inactive: always true.
+bool symbolPermitted(const std::string& symbol, const char* what) {
+    const QString q = QString::fromStdString(symbol);
+    if (AgentHostMode::symbolAllowed(q)) return true;
+    sLog_Warning("agent-host: " << what << " refused: symbol=" << q);
+    return false;
 }
-}
+}  // namespace
 
 RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& port,
                                            const QString& caFile, QObject* parent)
     : IGridDataSource(parent)
     , m_client(host.toStdString(), port.toStdString(), caFile.toStdString())
+    , m_books(m_client, m_marketHealth, symbolPermitted, [this]() -> const ServerConfig& { return m_serverConfig; })
 {
     qRegisterMetaType<TpoSlice>("TpoSlice");
     qRegisterMetaType<BookDelta>("BookDelta");
@@ -76,12 +33,18 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     qRegisterMetaType<trading::AlgoOrderEvent>("trading::AlgoOrderEvent");
     qRegisterMetaType<trading::PnlSnapshot>("trading::PnlSnapshot");
     qRegisterMetaType<trading::TradingSnapshot>("trading::TradingSnapshot");
+    connect(&m_books, &OrderBookReplicaManager::liveOrderBookUpdated,
+            this, &IGridDataSource::liveOrderBookUpdated);
+    connect(&m_books, &OrderBookReplicaManager::bookSnapshotStaleChanged,
+            this, &IGridDataSource::bookSnapshotStaleChanged);
+    connect(&m_books, &OrderBookReplicaManager::errorOccurred,
+            this, &IGridDataSource::errorOccurred);
     initializeFlow();
     m_candleBuffer = std::make_unique<CandleSeriesBuffer>(this);
     if (sentinel::logging::probeEnabled("client.mem")) { // no timer at all when the probe is off
         auto* memory = new QTimer(this);
         connect(memory, &QTimer::timeout, this,
-                [this] { logClientMemory(m_candleBuffer.get(), m_flowBuffer, m_replicaBooks); });
+                [this] { logClientMemory(m_candleBuffer.get(), m_flowBuffer, m_books.replicas()); });
         memory->start(5000);
     }
     m_candleBackfillTimer.setSingleShot(true);
@@ -102,10 +65,6 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
             this, &RemoteGridDataSource::onSnapshotReceived, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::l2UpdateReceived,
             this, &RemoteGridDataSource::onL2UpdateReceived, Qt::QueuedConnection);
-    m_bookSnapshotTimer.setInterval(250);
-    connect(&m_bookSnapshotTimer, &QTimer::timeout, this, [this] {
-        processBookSnapshotDeadlines(QDateTime::currentMSecsSinceEpoch());
-    });
     connect(&m_client, &SentinelStreamClient::tpoSliceReceived,
             this, &RemoteGridDataSource::onTpoSliceReceived, Qt::QueuedConnection);
     // Queued after the chunk's slices, so pacing never outruns their delivery.
@@ -134,6 +93,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     connect(&m_client, &SentinelStreamClient::connected,
             this,
             [this]{
+                m_books.onConnected();
                 // Candle seq numbers restart with every server session.
                 advanceCandleDeliveryGeneration();
                 if (m_candleBuffer) m_candleBuffer->resetSequences();
@@ -156,19 +116,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
                 m_flowAvailabilityReady = false;
                 m_candleHistoryReady = false;
                 m_candleBackfillTimer.stop();
-                m_bookSnapshotTimer.stop();
-                for (const auto& [symbol, pending] : m_pendingBookSnapshots) {
-                    if (pending.stale) emit bookSnapshotStaleChanged(QString::fromStdString(symbol), false);
-                }
-                m_pendingBookSnapshots.clear();
-                m_bookVersions.clear();
-                for (auto& [symbol, book] : m_replicaBooks) {
-                    if (!book) continue;
-                    const bool held = book->getTickSize() > 0;
-                    book->clear();
-                    // Consumers withdraw cached rows and top (an empty update is no receive).
-                    if (held) emit liveOrderBookUpdated(QString::fromStdString(symbol), {});
-                }
+                m_books.onDisconnected();
                 m_candleBackfill.disconnect();
                 if (m_candleBuffer) m_candleBuffer->endLiveCoverage();
                 m_marketHealth.setTransport(MarketHealth::Transport::Reconnecting);
@@ -207,96 +155,23 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
             this, &IGridDataSource::tradingSnapshotReceived, Qt::QueuedConnection);
 }
 
-namespace {
-// --agent-host: no outbound request may name a symbol outside the allowlist (a subscribe makes the
-// recorder subscribe upstream). Startup, the server's default symbol and every reconnect resubscribe
-// all end here, so this is the one place that holds the line. Inactive: always true.
-bool symbolPermitted(const std::string& symbol, const char* what) {
-    const QString q = QString::fromStdString(symbol);
-    if (AgentHostMode::symbolAllowed(q)) return true;
-    sLog_Warning("agent-host: " << what << " refused: symbol=" << q);
-    return false;
-}
-}  // namespace
-
 void RemoteGridDataSource::connectToServer() {
     if (!m_connectionActive) m_marketHealth.setTransport(MarketHealth::Transport::Reconnecting);
     m_client.connectToServer();
 }
 
 void RemoteGridDataSource::subscribe(const QString& symbol) {
-    if (!symbolPermitted(symbol.toStdString(), "subscribe")) return;
-    const bool wasStale = isBookSnapshotStale(symbol);
-    m_marketHealth.subscriptionRequested(symbol);
-    m_client.subscribe(symbol.toStdString());
-    m_activeBookSymbols.insert(symbol.toStdString());
-    m_pendingBookSnapshots[symbol.toStdString()] = {QDateTime::currentMSecsSinceEpoch() + 5000, false, false};
-    m_bookVersions.erase(symbol.toStdString());
-    if (!m_bookSnapshotTimer.isActive()) m_bookSnapshotTimer.start();
-    if (wasStale) emit bookSnapshotStaleChanged(symbol, false);
-
-    // Initialize replica on snapshot for authoritative range. A replica kept from an
-    // earlier subscription stopped updating: cleared, so no book top derives from its
-    // stale levels before the new snapshot (it seeded the chart ~$600 off, 2026-10-02).
-    std::string s = symbol.toStdString();
-    if (auto it = m_replicaBooks.find(s); it == m_replicaBooks.end()) {
-        m_replicaBooks.emplace(s, std::make_unique<LiveOrderBook>(s));
-    } else if (it->second) {
-        it->second->clear();
-    }
+    m_books.subscribe(symbol);
 }
 
 
 void RemoteGridDataSource::unsubscribe(const QString& symbol) {
     if (symbol == m_flowSymbol) unsubscribeFlowLive();
-    const bool wasStale = isBookSnapshotStale(symbol);
-    m_marketHealth.subscriptionReleased(symbol);
-    m_client.unsubscribe(symbol.toStdString());
-    m_activeBookSymbols.erase(symbol.toStdString());
-    m_pendingBookSnapshots.erase(symbol.toStdString());
-    m_bookVersions.erase(symbol.toStdString());
-    if (m_pendingBookSnapshots.empty()) m_bookSnapshotTimer.stop();
-    if (wasStale) emit bookSnapshotStaleChanged(symbol, false);
+    m_books.unsubscribe(symbol);
 }
 
 bool RemoteGridDataSource::isBookSnapshotStale(const QString& symbol) const {
-    const auto it = m_pendingBookSnapshots.find(symbol.toStdString());
-    return it != m_pendingBookSnapshots.end() && it->second.stale;
-}
-
-void RemoteGridDataSource::processBookSnapshotDeadlines(qint64 nowMs) {
-    std::vector<std::string> retrySymbols;
-    std::vector<QString> staleSymbols;
-    for (auto& [symbol, pending] : m_pendingBookSnapshots) {
-        if (pending.stale || nowMs < pending.deadlineMs) continue;
-        if (!pending.retried) {
-            if (!symbolPermitted(symbol, "book snapshot retry")) {
-                pending.stale = true;
-                pending.nextStaleRetryMs = nowMs + pending.staleRetryBackoffMs;
-                staleSymbols.push_back(QString::fromStdString(symbol));
-                continue;
-            }
-            pending.retried = true;
-            pending.deadlineMs = nowMs + 5000;
-            retrySymbols.push_back(symbol);
-        } else {
-            pending.stale = true;
-            pending.nextStaleRetryMs = nowMs + pending.staleRetryBackoffMs;
-            sLog_Error("Book snapshot stale: symbol=" << symbol << " retry=1");
-            staleSymbols.push_back(QString::fromStdString(symbol));
-        }
-    }
-    for (const auto& symbol : retrySymbols) {
-        sLog_Warning("Book snapshot timeout: symbol=" << symbol << " retry=1");
-        m_client.subscribe(symbol);
-    }
-    for (const auto& symbol : staleSymbols) {
-        m_marketHealth.bookStale(symbol);
-        emit bookSnapshotStaleChanged(symbol, true);
-        emit errorOccurred(QString("Order book snapshot stale: %1").arg(symbol));
-    }
-    if (std::all_of(m_pendingBookSnapshots.begin(), m_pendingBookSnapshots.end(),
-        [](const auto& entry) { return entry.second.stale; })) m_bookSnapshotTimer.stop();
+    return m_books.isBookSnapshotStale(symbol);
 }
 
 void RemoteGridDataSource::requestTradeHistory(const QString& symbol, int64_t startMs,
@@ -391,93 +266,14 @@ void RemoteGridDataSource::sendTradeCommand(const trading::TradeCommand& command
     m_client.sendTradeCommand(command);
 }
 const LiveOrderBook& RemoteGridDataSource::getDirectLiveOrderBook(const std::string& productId) const {
-    auto it = m_replicaBooks.find(productId);
-    if (it != m_replicaBooks.end() && it->second) {
-        return *it->second;
-    }
-    static LiveOrderBook empty;
-    return empty;
+    return m_books.getDirectLiveOrderBook(productId);
 }
 
 void RemoteGridDataSource::onSnapshotReceived(const QString& productId, const std::vector<OrderBookLevel>& bids,
                                                const std::vector<OrderBookLevel>& asks, double tickSize,
                                                quint64 deliveryGeneration, const QString& status,
                                                uint64_t bookVersion) {
-    std::string symbol = productId.toStdString();
-    if (!m_activeBookSymbols.contains(symbol) ||
-        deliveryGeneration != m_client.bookDeliveryGeneration(symbol)) return;
-    if (auto previous = m_bookVersions.find(symbol); previous != m_bookVersions.end() &&
-        (bookVersion == 0 || bookVersion < previous->second ||
-         (bookVersion == previous->second && !m_pendingBookSnapshots.contains(symbol)))) return;
-    // Any unavailable/one-sided server snapshot withdraws a previous ready book.
-    if (bids.empty() || asks.empty() || !std::isfinite(tickSize) || tickSize <= 0 ||
-        (!status.isEmpty() && status != QStringLiteral("ready"))) {
-        if (auto it = m_replicaBooks.find(symbol); it != m_replicaBooks.end() && it->second)
-            it->second->clear();
-        m_marketHealth.bookUnavailable(productId, status);
-        emit liveOrderBookUpdated(productId, {}); // Consumers withdraw cached rows/top.
-        const auto pending = m_pendingBookSnapshots.try_emplace(
-            symbol, PendingBookSnapshot{QDateTime::currentMSecsSinceEpoch() + 5000, false, false}).first;
-        // Repeated unavailable replies must not restart the bounded retry clock.
-        if (!pending->second.stale && !m_bookSnapshotTimer.isActive()) m_bookSnapshotTimer.start();
-        if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-        sLog_Warning("Replica snapshot unavailable: symbol=" << productId << " status=" << status
-                     << " tick=" << tickSize);
-        emit errorOccurred(QString("Order book unavailable: %1 (%2)").arg(productId, status));
-        return;
-    }
-    const bool wasStale = isBookSnapshotStale(productId);
-    {
-        // The symbol's display unit (decided once) from its first two-sided book.
-        // Only a finite, positive best bid and best ask lock the unit.
-        double bestBid = 0, bestAsk = 0;
-        for (const auto& level : bids)
-            if (std::isfinite(level.price) && level.price > 0) bestBid = std::max(bestBid, level.price);
-        for (const auto& level : asks)
-            if (std::isfinite(level.price) && level.price > 0) bestAsk = bestAsk > 0 ? std::min(bestAsk, level.price) : level.price;
-        if (bestBid > 0 && bestAsk > 0) PriceUnits::instance().observe(productId, (bestBid + bestAsk) * 0.5);
-    }
-
-    // Create or reset replica
-    if (m_replicaBooks.find(symbol) == m_replicaBooks.end()) {
-        m_replicaBooks.emplace(symbol, std::make_unique<LiveOrderBook>(symbol));
-    }
-
-    auto& book = *m_replicaBooks[symbol];
-
-    // Re-initialize using banded range around best bid/ask.
-    const double bandPct = m_serverConfig.orderbook.bandPct;
-    const auto [minPrice, maxPrice] = computeBandRange(bids, asks, bandPct);
-    // All consumers share this replica. Preserve the server's resolution rather
-    // than deriving a display tick that would merge its adjacent price levels.
-    book.initialize(minPrice, maxPrice, tickSize);
-
-    std::vector<BookLevelUpdate> updates;
-    updates.reserve(bids.size() + asks.size());
-
-    for (const auto& level : bids) {
-        updates.push_back({true, level.price, level.size});
-    }
-    for (const auto& level : asks) {
-        updates.push_back({false, level.price, level.size});
-    }
-
-    auto now = std::chrono::system_clock::now();
-    std::vector<BookDelta> deltas;
-    book.applyUpdates(updates, now, &deltas);
-    m_marketHealth.bookReceived(productId, QDateTime::currentMSecsSinceEpoch());
-    if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-    m_pendingBookSnapshots.erase(symbol);
-    if (m_pendingBookSnapshots.empty()) m_bookSnapshotTimer.stop();
-    if (!deltas.empty()) {
-        emit liveOrderBookUpdated(productId, deltas);
-    }
-
-    sLog_Data("Book snapshot applied: symbol=" << productId
-              << " bids=" << bids.size() << " asks=" << asks.size()
-              << " band=[" << minPrice << ".." << maxPrice << "]"
-              << " tick=" << tickSize << " deltas=" << deltas.size());
-    if (wasStale) emit bookSnapshotStaleChanged(productId, false);
+    m_books.onSnapshotReceived(productId, bids, asks, tickSize, deliveryGeneration, status, bookVersion);
 }
 
 void RemoteGridDataSource::onServerConfigReceived(const ServerConfig& config) {
@@ -498,60 +294,7 @@ void RemoteGridDataSource::onL2UpdateReceivedAt(const QString& productId,
                                                 const std::vector<BookLevelUpdate>& updates,
                                                 double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                                                 uint64_t bookVersion) {
-    std::string symbol = productId.toStdString();
-    if (!m_activeBookSymbols.contains(symbol) ||
-        deliveryGeneration != m_client.bookDeliveryGeneration(symbol)) return;
-    if (auto previous = m_bookVersions.find(symbol); previous != m_bookVersions.end() &&
-        (bookVersion == 0 || bookVersion <= previous->second)) return;
-    if (auto pending = m_pendingBookSnapshots.find(symbol); pending != m_pendingBookSnapshots.end()) {
-        // A delta seen before a usable snapshot means any older queued snapshot
-        // cannot restore a complete book.
-        if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-        if (pending->second.stale && nowMs >= pending->second.nextStaleRetryMs
-            && symbolPermitted(symbol, "stale book snapshot retry")) {
-            const qint64 delayMs = pending->second.staleRetryBackoffMs;
-            pending->second.staleRetryBackoffMs = delayMs == 5000 ? 15000 : 60000;
-            pending->second.nextStaleRetryMs = nowMs + pending->second.staleRetryBackoffMs;
-            sLog_Warning("Stale book snapshot re-requested: symbol=" << productId
-                         << " nextRetryMs=" << pending->second.staleRetryBackoffMs);
-            m_client.subscribe(symbol);
-        }
-        return;
-    }
-    auto it = m_replicaBooks.find(symbol);
-    if (it == m_replicaBooks.end()) {
-        if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-        sLog_DataN(5000, "L2 update dropped, no replica book: symbol=" << productId
-                   << " levels=" << updates.size());
-        return;
-    }
-
-    auto& book = *it->second;
-    if (!std::isfinite(tickSize) || tickSize <= 0.0 || book.getTickSize() != tickSize) {
-        sLog_Warning("L2 update tick disagrees with snapshot: symbol=" << productId
-                     << " snapshotTick=" << book.getTickSize() << " deltaTick=" << tickSize);
-        book.clear();
-        m_marketHealth.bookUnavailable(productId, QStringLiteral("Book tick changed; waiting for snapshot"));
-        emit liveOrderBookUpdated(productId, {});
-        if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-        const auto pending = m_pendingBookSnapshots.try_emplace(
-            symbol, PendingBookSnapshot{nowMs + 5000, false, false}).first;
-        if (!pending->second.stale && !m_bookSnapshotTimer.isActive()) m_bookSnapshotTimer.start();
-        emit errorOccurred(QString("Order book tick mismatch: %1").arg(productId));
-        return;
-    }
-
-    thread_local std::vector<BookDelta> deltas;
-    deltas.clear();
-
-    auto now = std::chrono::system_clock::now();
-    book.applyUpdates(updates, now, &deltas);
-    m_marketHealth.bookReceived(productId, nowMs, false);
-    if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
-
-    if (!deltas.empty()) {
-        emit liveOrderBookUpdated(productId, deltas);
-    }
+    m_books.onL2UpdateReceivedAt(productId, updates, tickSize, deliveryGeneration, nowMs, bookVersion);
 }
 
 void RemoteGridDataSource::onTpoSliceReceived(const TpoSlice& slice) {

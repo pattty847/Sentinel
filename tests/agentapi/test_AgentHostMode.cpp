@@ -283,10 +283,10 @@ TEST(AgentHostModeSources, NoNativeFormatQSettingsInTheGui) {
 
 // Regression guard: an agent-run GUI (--agent-host) must not send a TradeCommand or an algo start/stop,
 // and no outbound request may name a symbol outside the allowlist (a subscribe makes the recorder
-// subscribe upstream). Every such message leaves the GUI through RemoteGridDataSource -> the stream
-// client, so the guard lives there. This fails if (a) a second place talks to the stream client's
-// trade/algo senders, (b) a sender in the data source loses its guard or the guard comes after the send,
-// or (c) a new outbound method appears that nobody has classified.
+// subscribe upstream). Every such message leaves the GUI through RemoteGridDataSource or the
+// managers it owns, then the stream client. This fails if (a) a second place talks to the stream
+// client's trade/algo senders, (b) a sender loses its guard or the guard comes after the send,
+// (c) a manager is wired to bypass the allowlist, or (d) a new outbound method is unclassified.
 TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     // The legacy heatmap requests (heatmap history, recording view and history) went in S8a.
     const QSet<QString> guarded{"subscribe", "requestCandleHistory", "selectLiveCandle",
@@ -298,37 +298,65 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
                                "unsubscribeFlowLive", "setCandleDeliveryGeneration", "bookDeliveryGeneration"};
     QFile file(testpaths::qsource() + "/libs/gui/datasources/RemoteGridDataSource.cpp");
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    QString text = QString::fromUtf8(file.readAll());
+    const QString sourceText = QString::fromUtf8(file.readAll());
+    // The manager's injected permission check must be the same allowlist helper.
+    const QRegularExpression bookPermission(
+        R"(^\s*,\s*m_books\s*\(\s*m_client\s*,\s*m_marketHealth\s*,\s*symbolPermitted\s*,)",
+        QRegularExpression::MultilineOption);
+    EXPECT_TRUE(bookPermission.match(sourceText).hasMatch())
+        << "OrderBookReplicaManager must be constructed with symbolPermitted as its permission check";
+    QString text = sourceText;
     QFile flow(testpaths::qsource() + "/libs/gui/datasources/RemoteGridDataSourceFlow.cpp");
     ASSERT_TRUE(flow.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(flow.readAll());
     QFile seconds(testpaths::qsource() + "/libs/gui/datasources/RemoteGridDataSourceSeconds.cpp");
     ASSERT_TRUE(seconds.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(seconds.readAll());
+    QFile books(testpaths::qsource() + "/libs/gui/datasources/OrderBookReplicaManager.cpp");
+    ASSERT_TRUE(books.open(QIODevice::ReadOnly));
+    text += QString::fromUtf8(books.readAll());
 
-    const QRegularExpression definition(R"(^[\w:<>&\* ]*\bRemoteGridDataSource::(\w+)\s*\()",
+    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager)::(\w+)\s*\()",
                                         QRegularExpression::MultilineOption);
     const QRegularExpression send(R"(\bm_client\s*\.\s*(\w+)\s*\()");
     QList<QRegularExpressionMatch> defs;
-    for (auto it = definition.globalMatch(text); it.hasNext();) defs << it.next();
-    ASSERT_GT(defs.size(), 20) << "the definition scan found too little";
+    int sourceDefinitions = 0, managerDefinitions = 0, managerConstructors = 0;
+    for (auto it = definition.globalMatch(text); it.hasNext();) {
+        const auto match = it.next();
+        defs << match;
+        if (match.captured(1) == "OrderBookReplicaManager") {
+            ++managerDefinitions;
+            if (match.captured(2) == "OrderBookReplicaManager") ++managerConstructors;
+        } else ++sourceDefinitions;
+    }
+    ASSERT_GT(sourceDefinitions, 20) << "the data source definition scan found too little";
+    ASSERT_GT(managerDefinitions, 0) << "the manager definition scan found nothing";
+    ASSERT_EQ(managerConstructors, 1) << "the manager must have exactly one constructor definition";
+    const QRegularExpression storedPermission(R"([:,]\s*m_permitted\s*\(\s*std::move\s*\(\s*permitted\s*\)\s*\))");
+    const QRegularExpression sourceGuard(R"(AgentHostMode::|\b(?:symbolPermitted|flowPermitted)\s*\()");
+    const QRegularExpression managerGuard(sourceGuard.pattern() + R"(|\bm_permitted\s*\()");
 
     QSet<QString> seen;
     for (int i = 0; i < defs.size(); ++i) {
         const int begin = defs[i].capturedStart();
         const int end = i + 1 < defs.size() ? defs[i + 1].capturedStart() : text.size();
         const QString body = text.mid(begin, end - begin);
+        if (defs[i].captured(1) == "OrderBookReplicaManager" && defs[i].captured(2) == "OrderBookReplicaManager") {
+            EXPECT_TRUE(storedPermission.match(body).hasMatch())
+                << "OrderBookReplicaManager must initialize m_permitted from its permitted parameter";
+        }
         for (auto it = send.globalMatch(body); it.hasNext();) {
             const auto m = it.next();
             const QString name = m.captured(1);
             if (guarded.contains(name)) {
                 seen << name;
-                // Either the policy directly (trade/algo) or the symbol helper that wraps it.
-                const int guard = body.indexOf(QRegularExpression(R"(AgentHostMode::|\b(?:symbolPermitted|flowPermitted)\s*\()"));
+                // Only manager bodies may use the injected permission check.
+                const bool manager = defs[i].captured(1) == "OrderBookReplicaManager";
+                const int guard = body.indexOf(manager ? managerGuard : sourceGuard);
                 EXPECT_TRUE(guard >= 0 && guard < m.capturedStart())
-                    << qPrintable(defs[i].captured(1)) << " sends " << qPrintable(name) << " without the agent-host guard before it";
+                    << qPrintable(defs[i].captured(2)) << " sends " << qPrintable(name) << " without the agent-host guard before it";
             } else if (!exempt.contains(name)) {
-                ADD_FAILURE() << qPrintable(defs[i].captured(1)) << " sends m_client." << qPrintable(name)
+                ADD_FAILURE() << qPrintable(defs[i].captured(2)) << " sends m_client." << qPrintable(name)
                               << ": classify it as guarded or exempt in this test (does it name a symbol or trade?)";
             }
         }

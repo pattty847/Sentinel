@@ -47,6 +47,8 @@ set(GRID_CORE_SOURCES
     # Grid system components
     datasources/IGridDataSource.hpp
     datasources/RemoteGridDataSource.hpp
+    datasources/OrderBookReplicaManager.hpp
+    datasources/OrderBookReplicaManager.cpp
     datasources/RemoteGridDataSource.cpp
     datasources/RemoteGridDataSourceFlow.cpp
     datasources/RemoteGridDataSourceSeconds.cpp

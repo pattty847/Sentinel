@@ -1,0 +1,269 @@
+// Exercise the book lifecycle without a data source or socket. The real client's
+// delivery generation advances synchronously on every subscribe/unsubscribe, so
+// request counts and L2 retry boundaries need neither an event loop wait nor a fake client.
+#include <gtest/gtest.h>
+#include "datasources/OrderBookReplicaManager.hpp"
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QStringList>
+#include <algorithm>
+
+struct OrderBookReplicaManagerTest : testing::Test {
+    int argc = 1;
+    char name[20] = "book-replica-test";
+    char* argv[2] = {name, nullptr};
+    QCoreApplication app{argc, argv};
+    SentinelStreamClient client{"127.0.0.1", "1"};
+    MarketHealth health;
+    ServerConfig config;
+    bool permitted = true;
+    QStringList permissionChecks, events;
+    std::vector<std::pair<QString, bool>> staleChanges;
+    std::vector<std::pair<QString, size_t>> updates;
+    QStringList errors;
+    OrderBookReplicaManager books{client, health,
+        [this](const std::string& symbol, const char* operation) {
+            permissionChecks.push_back(QString::fromStdString(symbol) + ":" + operation);
+            return permitted;
+        },
+        [this]() -> const ServerConfig& { return config; }};
+
+    void SetUp() override {
+        health.setTransport(MarketHealth::Transport::Connected);
+        QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+            [this](const QString& symbol, bool stale) {
+                staleChanges.emplace_back(symbol, stale);
+                events.push_back(stale ? "stale" : "fresh");
+            });
+        QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+            [this](const QString& symbol, const std::vector<BookDelta>& deltas) {
+                updates.emplace_back(symbol, deltas.size());
+                events.push_back(deltas.empty() ? "empty" : "book");
+            });
+        QObject::connect(&books, &OrderBookReplicaManager::errorOccurred, &books,
+            [this](const QString& error) { errors.push_back(error); events.push_back("error"); });
+    }
+
+    auto pending(const std::string& symbol = "BTC-USD") const {
+        return books.m_pendingBookSnapshots.at(symbol);
+    }
+    size_t pendingCount() const { return books.m_pendingBookSnapshots.size(); }
+    size_t versionCount() const { return books.m_bookVersions.size(); }
+    bool active(const std::string& symbol = "BTC-USD") const { return books.m_activeBookSymbols.contains(symbol); }
+    bool timerActive() const { return books.m_bookSnapshotTimer.isActive(); }
+    int timerInterval() const { return books.m_bookSnapshotTimer.interval(); }
+    quint64 generation(const std::string& symbol = "BTC-USD") const { return client.bookDeliveryGeneration(symbol); }
+    const LiveOrderBook& book(const std::string& symbol = "BTC-USD") const {
+        return books.getDirectLiveOrderBook(symbol);
+    }
+    void snapshot(const QString& symbol = "BTC-USD", uint64_t version = 1, double tick = 0.1) {
+        books.onSnapshotReceived(symbol, {{300.0, 1.0}}, {{301.0, 2.0}}, tick,
+                                 generation(symbol.toStdString()), "ready", version);
+    }
+    void l2(qint64 nowMs, uint64_t version = 0, double tick = 0.1) {
+        books.onL2UpdateReceivedAt("BTC-USD", {{true, 300.0, 3.0}}, tick, generation(), nowMs, version);
+    }
+    qint64 makeStale() {
+        books.subscribe("BTC-USD");
+        health.subscriptionAcknowledged("BTC-USD");
+        const auto deadline = pending().deadlineMs;
+        books.processBookSnapshotDeadlines(deadline);
+        books.processBookSnapshotDeadlines(deadline + 5000);
+        return deadline + 5000;
+    }
+};
+
+TEST_F(OrderBookReplicaManagerTest, SubscribeCreatesPendingEntryAndClearsRetainedReplica) {
+    permitted = false;
+    books.subscribe("BTC-USD");
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_EQ(generation(), 0u);
+    EXPECT_FALSE(timerActive());
+    permitted = true;
+    const auto before = QDateTime::currentMSecsSinceEpoch();
+    books.subscribe("BTC-USD");
+    const auto after = QDateTime::currentMSecsSinceEpoch();
+    ASSERT_EQ(pendingCount(), 1u);
+    EXPECT_GE(pending().deadlineMs, before + 5000);
+    EXPECT_LE(pending().deadlineMs, after + 5000);
+    EXPECT_FALSE(pending().retried);
+    EXPECT_FALSE(pending().stale);
+    EXPECT_EQ(pending().staleRetryBackoffMs, 5000);
+    EXPECT_TRUE(timerActive());
+    EXPECT_EQ(timerInterval(), 250);
+    EXPECT_TRUE(active());
+    EXPECT_EQ(generation(), 1u);
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_EQ(health.snapshot("BTC-USD").state, MarketHealth::State::WaitingForSubscription);
+    EXPECT_EQ(permissionChecks.back(), "BTC-USD:subscribe");
+
+    snapshot();
+    ASSERT_FALSE(book().isEmpty());
+    ASSERT_EQ(versionCount(), 1u);
+    books.subscribe("BTC-USD");
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_EQ(pendingCount(), 1u);
+    EXPECT_EQ(versionCount(), 0u);
+    EXPECT_EQ(generation(), 2u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, DeadlineRetriesOnceThenReportsStale) {
+    books.subscribe("BTC-USD");
+    health.subscriptionAcknowledged("BTC-USD");
+    const auto deadline = pending().deadlineMs;
+    books.processBookSnapshotDeadlines(deadline - 1);
+    EXPECT_EQ(generation(), 1u);
+    EXPECT_FALSE(pending().retried);
+    books.processBookSnapshotDeadlines(deadline);
+    EXPECT_EQ(generation(), 2u);
+    EXPECT_TRUE(pending().retried);
+    EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_EQ(pending().deadlineMs, deadline + 5000);
+    EXPECT_EQ(permissionChecks.back(), "BTC-USD:book snapshot retry");
+    books.processBookSnapshotDeadlines(deadline + 4999);
+    EXPECT_TRUE(errors.empty());
+    books.processBookSnapshotDeadlines(deadline + 5000);
+    EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_EQ(generation(), 2u);
+    EXPECT_EQ(pending().nextStaleRetryMs, deadline + 10000);
+    EXPECT_EQ(health.snapshot("BTC-USD").state, MarketHealth::State::Stale);
+    EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"BTC-USD", true}}));
+    EXPECT_EQ(errors, (QStringList{"Order book snapshot stale: BTC-USD"}));
+    EXPECT_EQ(events, (QStringList{"stale", "error"}));
+    EXPECT_FALSE(timerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, StaleBookNeverRetriesOnTimer) {
+    const auto staleAt = makeStale();
+    ASSERT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+    ASSERT_FALSE(timerActive());
+    const auto retryAt = pending().nextStaleRetryMs;
+    // Even another pending symbol keeping the shared timer alive cannot retry this book.
+    books.subscribe("ETH-USD");
+    const auto ethDeadline = pending("ETH-USD").deadlineMs;
+    books.processBookSnapshotDeadlines(ethDeadline);
+    books.processBookSnapshotDeadlines(staleAt + 5000);
+    books.processBookSnapshotDeadlines(staleAt + 15000);
+    books.processBookSnapshotDeadlines(staleAt + 60000);
+    books.processBookSnapshotDeadlines(staleAt + 3600000);
+    EXPECT_EQ(generation(), 2u);
+    EXPECT_EQ(pending().nextStaleRetryMs, retryAt);
+    EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_FALSE(timerActive());
+    EXPECT_EQ(std::count(staleChanges.begin(), staleChanges.end(), std::pair<QString, bool>{"BTC-USD", true}), 1);
+}
+
+TEST_F(OrderBookReplicaManagerTest, StaleL2RetriesAtFiveFifteenAndSixtySeconds) {
+    auto retryAt = makeStale();
+    ASSERT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+    for (const qint64 delay : {5000, 15000, 60000, 60000}) {
+        SCOPED_TRACE(delay);
+        const auto previousGeneration = generation();
+        retryAt += delay;
+        l2(retryAt - 1);
+        EXPECT_EQ(generation(), previousGeneration);
+        l2(retryAt);
+        EXPECT_EQ(generation(), previousGeneration + 1);
+        EXPECT_EQ(permissionChecks.back(), "BTC-USD:stale book snapshot retry");
+        EXPECT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+        EXPECT_FALSE(timerActive());
+    }
+    permitted = false;
+    const auto previousGeneration = generation();
+    l2(retryAt + 60000);
+    EXPECT_EQ(generation(), previousGeneration);
+    EXPECT_EQ(pending().nextStaleRetryMs, retryAt + 60000);
+    EXPECT_EQ(staleChanges.size(), 1u);
+    snapshot();
+    EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_FALSE(book().isEmpty());
+    EXPECT_DOUBLE_EQ(book().getTickSize(), 0.1);
+    EXPECT_EQ(events, (QStringList{"stale", "error", "book", "fresh"}));
+}
+
+TEST_F(OrderBookReplicaManagerTest, TickMismatchClearsBookAndWaitsForCurrentSnapshot) {
+    books.subscribe("BTC-USD");
+    health.subscriptionAcknowledged("BTC-USD");
+    snapshot();
+    ASSERT_FALSE(book().isEmpty());
+    ASSERT_EQ(pendingCount(), 0u);
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    l2(now, 2, 0.01);
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_DOUBLE_EQ(book().getTickSize(), 0.0);
+    ASSERT_EQ(pendingCount(), 1u);
+    EXPECT_EQ(pending().deadlineMs, now + 5000);
+    EXPECT_FALSE(pending().retried);
+    EXPECT_FALSE(pending().stale);
+    EXPECT_TRUE(timerActive());
+    EXPECT_EQ(generation(), 1u);
+    EXPECT_EQ(events, (QStringList{"book", "empty", "error"}));
+    EXPECT_EQ(errors, (QStringList{"Order book tick mismatch: BTC-USD"}));
+    EXPECT_EQ(health.snapshot("BTC-USD").state, MarketHealth::State::Unavailable);
+    snapshot("BTC-USD", 1, 0.01); // Older than the delta that invalidated the replica.
+    EXPECT_TRUE(book().isEmpty());
+    books.onSnapshotReceived("BTC-USD", {{300.0, 1.0}}, {{301.0, 2.0}}, 0.01,
+                             generation() - 1, "ready", 2);
+    EXPECT_TRUE(book().isEmpty());
+    snapshot("BTC-USD", 2, 0.01); // Equal version is accepted while pending.
+    EXPECT_FALSE(book().isEmpty());
+    EXPECT_DOUBLE_EQ(book().getTickSize(), 0.01);
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_FALSE(timerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectClearsPendingVersionsAndReplicasAndEmitsEmptyUpdates) {
+    makeStale();
+    l2(0, 9); // Record a version while stale without triggering a retry.
+    books.subscribe("ETH-USD");
+    snapshot("ETH-USD", 7);
+    books.subscribe("SOL-USD");
+    snapshot("SOL-USD", 8);
+    books.subscribe("LTC-USD"); // Pending but never populated: no empty update is needed.
+    ASSERT_TRUE(timerActive());
+    ASSERT_FALSE(book("ETH-USD").isEmpty());
+    ASSERT_FALSE(book("SOL-USD").isEmpty());
+    ASSERT_EQ(versionCount(), 3u);
+    events.clear();
+    updates.clear();
+    books.onDisconnected();
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_EQ(versionCount(), 0u);
+    EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_TRUE(book("ETH-USD").isEmpty());
+    EXPECT_TRUE(book("SOL-USD").isEmpty());
+    std::sort(updates.begin(), updates.end());
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{{"ETH-USD", 0}, {"SOL-USD", 0}}));
+    EXPECT_EQ(events, (QStringList{"fresh", "empty", "empty"}));
+    // Disconnect retains the active subscriptions and empty replica objects, as before.
+    EXPECT_TRUE(active("ETH-USD"));
+    EXPECT_EQ(books.replicas().size(), 4u);
+    const auto previousGeneration = generation("ETH-USD");
+    books.onConnected();
+    EXPECT_EQ(generation("ETH-USD"), previousGeneration);
+    EXPECT_EQ(pendingCount(), 0u);
+    snapshot("ETH-USD", 1);
+    EXPECT_FALSE(book("ETH-USD").isEmpty()); // Previous session's version was discarded.
+}
+
+TEST_F(OrderBookReplicaManagerTest, UnsubscribeClearsStaleStateAndRejectsLaterDelivery) {
+    const auto staleAt = makeStale();
+    l2(0, 9);
+    ASSERT_TRUE(books.isBookSnapshotStale("BTC-USD"));
+    ASSERT_EQ(versionCount(), 1u);
+    books.unsubscribe("BTC-USD");
+    EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_EQ(versionCount(), 0u);
+    EXPECT_FALSE(active());
+    EXPECT_FALSE(timerActive());
+    EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"BTC-USD", true}, {"BTC-USD", false}}));
+    const auto previousGeneration = generation();
+    l2(staleAt + 60000, 10);
+    snapshot("BTC-USD", 11);
+    EXPECT_EQ(generation(), previousGeneration);
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_TRUE(updates.empty());
+}

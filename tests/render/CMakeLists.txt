@@ -77,6 +77,12 @@ target_link_libraries(test_CandleDataSource PRIVATE GTest::gtest_main sentinel_g
 add_test(NAME CandleDataSourceTests COMMAND test_CandleDataSource)
 set_tests_properties(CandleDataSourceTests PROPERTIES LABELS "render")
 
+add_executable(test_OrderBookReplicaManager test_OrderBookReplicaManager.cpp)
+target_include_directories(test_OrderBookReplicaManager PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_OrderBookReplicaManager PRIVATE GTest::gtest_main sentinel_gui_lib Qt6::Core)
+add_test(NAME OrderBookReplicaManagerTests COMMAND test_OrderBookReplicaManager)
+set_tests_properties(OrderBookReplicaManagerTests PROPERTIES LABELS "render")
+
 add_executable(test_CandleSeriesBuffer test_CandleSeriesBuffer.cpp)
 target_include_directories(test_CandleSeriesBuffer PRIVATE
     ${CMAKE_SOURCE_DIR}/libs/gui
