@@ -64,7 +64,7 @@ struct MainWindowSymbolLifecyclePeer {
         window.m_connected = window.m_serverConfigReady = true;
         window.m_symbolSwitch->m_lease = SymbolSwitchController::Active{};
     }
-    static AgentApi::ViewportSnapshot viewport(const MainWindowGPU& window) { return window.chartAgentPort().snapshot(window.agentApiMetadata()); }
+    static AgentApi::ViewportSnapshot viewport(const MainWindowGPU& window) { return window.m_agentApi->chartAgentPort().snapshot(window.m_agentApi->agentApiMetadata()); }
     static UnifiedGridRenderer* renderer(const MainWindowGPU& window) { return window.m_qmlController->getUnifiedGridRenderer(); }
     static void clearChartScene(MainWindowGPU& window) { window.m_qquickView->setSource(QUrl{}); }
     static void arrange(MainWindowGPU& window) { window.m_layoutOrchestrator->arrangeDefaultLayout(window.getDockWidgets()); }
@@ -77,14 +77,14 @@ struct MainWindowSymbolLifecyclePeer {
         window.m_symbolSwitch->m_symbolSwitchTimer.stop();
         QMetaObject::invokeMethod(&window.m_symbolSwitch->m_symbolSwitchTimer, "timeout", Qt::DirectConnection);
     }
-    static AgentApi::StateSnapshot state(const MainWindowGPU& window) { return window.agentApiStateSnapshot(); }
+    static AgentApi::StateSnapshot state(const MainWindowGPU& window) { return window.m_agentApi->agentApiStateSnapshot(); }
     static AgentApi::ControlApply applyLayers(MainWindowGPU& window, const AgentApi::ControlBody& body) {
-        return window.agentApiApplyControl("layers", body);
+        return window.m_agentApi->agentApiApplyControl("layers", body);
     }
     static AgentApi::ControlApply applyHeatmapSettings(MainWindowGPU& window, const AgentApi::ControlBody& body) {
-        return window.agentApiApplyControl("heatmap/settings", body);
+        return window.m_agentApi->agentApiApplyControl("heatmap/settings", body);
     }
-    static quint16 apiPort(const MainWindowGPU& window) { return window.m_guiApiServer->port(); }
+    static quint16 apiPort(const MainWindowGPU& window) { return window.m_agentApi->port(); }
     static void fireRetry(MainWindowGPU& window) {
         window.m_symbolSwitch->m_heldRetryTimer.stop();
         QMetaObject::invokeMethod(&window.m_symbolSwitch->m_heldRetryTimer, "timeout", Qt::DirectConnection);

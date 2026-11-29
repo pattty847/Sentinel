@@ -14,7 +14,6 @@
 #include <QStatusBar>
 #include <QPainter>
 #include <QDateTime>
-#include <QUuid>
 #include "ChartModeController.h"
 #include "MainWindowGpu.h"
 #include "mainwindow/ChartAgentPort.hpp"
@@ -47,12 +46,9 @@
 #include "mainwindow/DockVisibilityController.hpp"
 #include "mainwindow/MenuBuilder.h"
 #include "mainwindow/ShortcutBinder.h"
-#include "mainwindow/GuiApiServer.h"
-#include "mainwindow/AgentApiCodec.hpp"
 #include "render/heatmap/HeatmapDataService.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "protocol/SentinelStreamClientTransport.hpp"
-#include "mainwindow/AgentApiSnapshots.hpp"
 #include "datasources/RemoteGridDataSource.hpp"
 #include "models/MarketHealth.hpp"
 #include "TradeInputManager.hpp"
@@ -124,7 +120,7 @@ void setLiquidityRangeUnits(HeatmapSettingsDialog *dialog, const QString &symbol
 
 MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     : QMainWindow(parent) {
-    m_agentApiSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    setupAgentApiFacade();
     const auto& clientConfig = GuiConfigStore::instance().clientConfig();
     auto remote = std::make_unique<RemoteGridDataSource>(
         QString::fromStdString(clientConfig.server.host),
@@ -161,10 +157,10 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     // Resolve the current source on every call; tests and adapters may replace it.
     symbolSink.subscribe = [this](const QString& symbol) { if (m_dataSource) m_dataSource->subscribe(symbol); };
     symbolSink.unsubscribe = [this](const QString& symbol) { if (m_dataSource) m_dataSource->unsubscribe(symbol); };
-    symbolSink.supersede = [this] { if (m_guiApiServer) m_guiApiServer->supersedePendingSymbolSwitch(); };
-    symbolSink.complete = [this](const QString& symbol) { if (m_guiApiServer) m_guiApiServer->completeSymbolSwitch(symbol); };
+    symbolSink.supersede = [this] { m_agentApi->supersede(); };
+    symbolSink.complete = [this](const QString& symbol) { m_agentApi->complete(symbol); };
     symbolSink.fail = [this](const QString& symbol, const QString& code, const QString& message) {
-        if (m_guiApiServer) m_guiApiServer->failSymbolSwitch(symbol, code, message);
+        m_agentApi->fail(symbol, code, message);
     };
     symbolSink.activated = [this](const QString& symbol) {
         if (m_qmlController) m_qmlController->updateSymbolInContext(symbol);
@@ -257,8 +253,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     if (m_qmlController) {
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
             connect(renderer->view(), &chart::ChartViewQml::timeframeChanged, this, [this]() {
-                ++m_agentApiSelectionEpoch;
-                m_candlesReceivedAtMs.reset();
+                m_agentApi->timeframeChanged();
                 requestCandleHistoryForSymbol(m_currentSymbol);
             });
             connect(renderer->layers(), &chart::LayerVisibility::cvdHistoryChanged, this, [this]() {
@@ -273,7 +268,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         }
     }
     setWindowProperties();
-    setupGuiApiServer();
+    m_agentApi->setupGuiApiServer();
     // Register serverConfigUpdated and the other GUI consumers before starting
     // the client too. A hello/setTimeframe may still precede chunk availability;
     // it must not synchronously construct a GPU layer from availability (S6b).
@@ -292,6 +287,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
 // Detach the chart from HeatmapDataService while both still exist; clear service
 // callbacks before their controllers die. QWidget destroys child docks later.
 MainWindowGPU::~MainWindowGPU() {
+    // Close HTTP and destroy its callbacks before any context dependency is dismantled.
+    m_agentApi->stopServer();
     // Stop timers first, but retain subscription facts: detaching the chart can
     // synchronously emit viewport changes that query history readiness.
     m_symbolSwitch->stopTimers();
@@ -588,171 +585,43 @@ void MainWindowGPU::setupConnections() {
     }
 }
 
-void MainWindowGPU::setupGuiApiServer() {
-    const auto& clientConfig = GuiConfigStore::instance().clientConfig();
-    const int defaultPort = clientConfig.gui.apiPort;
-    int port = defaultPort;
-    if (qEnvironmentVariableIsSet("SENTINEL_GUI_API_PORT")) {
-        bool ok = false;
-        const int envPort = qEnvironmentVariableIntValue("SENTINEL_GUI_API_PORT", &ok);
-        if (ok) {
-            port = envPort;
-        } else {
-            sLog_Warning("Invalid SENTINEL_GUI_API_PORT, using config port: value="
-                         << qEnvironmentVariable("SENTINEL_GUI_API_PORT") << " port=" << defaultPort);
-        }
-    }
-
-    if (port == 0) {
-        sLog_App("GUI API disabled (api_port=0)");
-        return;
-    }
-    if (port < 0 || port > 65535) {
-        sLog_Warning("GUI API port out of range, using config port: port=" << port
-                     << " configPort=" << defaultPort);
-        port = defaultPort;
-    }
-
-    QString screenshotDir = QString::fromStdString(clientConfig.gui.screenshotDir);
-    if (qEnvironmentVariableIsSet("SENTINEL_GUI_SCREENSHOT_DIR")) {
-        const QString envDir = qEnvironmentVariable("SENTINEL_GUI_SCREENSHOT_DIR");
-        if (!envDir.isEmpty()) {
-            screenshotDir = envDir;
-        }
-    }
-    if (screenshotDir.isEmpty()) {
-        screenshotDir = QDir::currentPath() + "/screenshots";
-    }
-    // --agent-host: the host owns this directory; config and the env var must not redirect it.
-    if (AgentHostMode::active()) screenshotDir = AgentHostMode::screenshotDir();
-
-    m_guiApiServer = std::make_unique<GuiApiServer>(this,
-                                                    m_heatmapDock ? m_heatmapDock->qquickView() : nullptr,
-                                                    [this]() { return agentApiStateSnapshot(); },
-                                                    [this]() { return chartAgentPort().snapshot(agentApiMetadata()); },
-                                                    [this](const AgentApi::ValidationResult& q) { return agentApiCandlesSnapshot(q); },
-                                                    [this](int levels) { return agentApiBookSnapshot(levels); },
-                                                    [this](qint64 windowMs, int limit) { return agentApiTradesSnapshot(windowMs, limit); },
-                                                    [this](const heatmap::WallQuery& query,
-                                                           std::function<void(heatmap::WallsSnapshot)> complete) {
-                                                        auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-                                                        if (!renderer || !renderer->gpuHeatmapLayer()) {
-                                                            heatmap::WallsSnapshot unavailable;
-                                                            unavailable.status = 503;
-                                                            complete(std::move(unavailable));
-                                                            return;
-                                                        }
-                                                        renderer->gpuHeatmapLayer()->scanWalls(query, std::move(complete));
-                                                    },
-                                                    [this](const QString& kind, const AgentApi::ControlBody& body) { return agentApiApplyControl(kind, body); },
-                                                    [this]() { return chartAgentPort().rendered(); },
-                                                    [this](quint64 revision) {
-                                                        chartAgentPort().setControlRevision(revision, m_agentApiSelectionEpoch);
-                                                    },
-                                                    this);
-    m_guiApiServer->setHeatmapSnapshot([this] { return agentApiHeatmapSnapshot(); });
-    m_guiApiServer->setDocksSnapshot([this] { return m_dockVisibility->snapshot(); });
-    // Window capture uses QWidget::grab with visible QQuickView images composited.
-    // Never use the screen-region target main.
-    // Grab only Sentinel widgets. QQuickView content needs its own image because
-    // QWidget::grab does not paint native window containers.
-    m_guiApiServer->setWidgetGrab([this](const QString& target, QString* error) -> QImage {
-        if (target == "window") {
-            if (!isVisible()) {
-                if (error) *error = "window_not_visible";
-                return {};
-            }
-            QImage image = grab().toImage();
-            if (image.isNull()) {
-                if (error) *error = "window_grab_failed";
-                return {};
-            }
-            QPainter painter(&image);
-            const auto drawQuick = [&](QWidget* container, QQuickView* view) {
-                if (!container || !container->isVisible() || !view || !view->isVisible()) return true;
-                const QImage quickImage = view->grabWindow();
-                if (quickImage.isNull()) return false;
-                painter.drawImage(QRect(container->mapTo(this, QPoint{}), container->size()), quickImage);
-                return true;
-            };
-            if (!drawQuick(m_qmlContainer, m_qquickView) ||
-                (m_stockChartDock && !drawQuick(m_stockChartDock->qmlContainer(), m_stockChartDock->qquickView()))) {
-                if (error) *error = "window_quick_grab_failed";
-                return {};
-            }
-            return image;
-        }
-        if (target == "statusBar") {
-            if (!m_statusBar || !m_statusBar->isVisible()) {
-                if (error) *error = "statusBar_not_visible";
-                return {};
-            }
-            return m_statusBar->grab().toImage();
-        }
-        // A screenshot of a hidden dock returns a visibility error. Showing or focusing
-        // it belongs only to the docks API, never to this capture path.
-        for (const auto& [id, dock] : LayoutOrchestrator::apiDocks(getDockWidgets())) {
-            if (id != target) continue;
-            if (!dock || !dock->isVisible() ||
-                (target == "telemetry" && !m_heatmapTelemetryDock->exposed())) {
-                if (error) *error = target + "_not_visible";
-                return {};
-            }
-            if (target == "telemetry") m_heatmapTelemetryDock->refresh();
-            QImage image = dock->grab().toImage();
-            if (image.isNull()) {
-                if (error) *error = target + "_grab_failed";
-                return {};
-            }
-            if (target == "stockChart") {
-                auto* container = m_stockChartDock->qmlContainer();
-                auto* view = m_stockChartDock->qquickView();
-                if (!container || !container->isVisible() || !view || !view->isVisible()) {
-                    if (error) *error = "stockChart_view_not_visible";
-                    return {};
-                }
-                const QImage quickImage = view->grabWindow();
-                if (quickImage.isNull()) {
-                    if (error) *error = "stockChart_grab_failed";
-                    return {};
-                }
-                QPainter painter(&image);
-                painter.drawImage(QRect(container->mapTo(dock, QPoint{}), container->size()), quickImage);
-            }
-            return image;
-        }
-        if (target == "chartmenu") {
-            auto* toolbar = m_heatmapDock ? m_heatmapDock->toolbar() : nullptr;
-            if (!toolbar || !toolbar->chartMenu()) {
-                if (error) *error = "toolbar_not_visible";
-                return {};
-            }
-            m_heatmapControls->refreshChartMenu();
-            toolbar->chartMenu()->ensurePolished();
-            toolbar->chartMenu()->adjustSize();
-            return toolbar->chartMenu()->grab().toImage();
-        }
-        if (target == "toolbar") {
-            auto* toolbar = m_heatmapDock ? m_heatmapDock->toolbar() : nullptr;
-            if (!toolbar || !toolbar->isVisible()) {
-                if (error) *error = "toolbar_not_visible";
-                return {};
-            }
-            return toolbar->grab().toImage();
-        }
-        auto* dialog = openHeatmapSettingsDialog();
-        if (!dialog) {
-            if (error) *error = "settings_unavailable";
-            return {};
-        }
-        if (target.startsWith("settings:"))
-            for (int i = 0; i < dialog->tabs()->count(); ++i)
-                if (dialog->tabs()->tabText(i) == target.mid(9)) dialog->tabs()->setCurrentIndex(i);
-        return dialog->grab().toImage();
-    });
-    if (!m_guiApiServer->start(static_cast<quint16>(port), screenshotDir)) {
-        sLog_Error("GUI API failed to bind on port " << port << ": " << m_guiApiServer->errorString());
-    }
+void MainWindowGPU::setupAgentApiFacade() {
+    AgentApiFacade::Context context;
+    context.window = this;
+    context.renderer = [this] { return m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr; };
+    context.dataSource = [this] { return m_dataSource.get(); };
+    context.currentSymbol = [this] { return m_currentSymbol; };
+    context.connected = [this] { return m_connected; };
+    context.serverConfigReady = [this] { return m_serverConfigReady; };
+    context.symbolSwitch = [this] { return m_symbolSwitch.get(); };
+    context.heatmapSettings = [this] { return m_heatmapSettings.get(); };
+    context.heatmapDataService = [this] { return m_heatmapDataService.get(); };
+    context.heatmapControls = [this] { return m_heatmapControls; };
+    context.heatmapDock = [this] { return m_heatmapDock; };
+    context.stockChartDock = [this] { return m_stockChartDock; };
+    context.statusBar = [this] { return m_statusBar; };
+    context.heatmapTelemetryDock = [this] { return m_heatmapTelemetryDock; };
+    context.qmlContainer = [this] { return m_qmlContainer; };
+    context.qquickView = [this] { return m_qquickView; };
+    context.docks = [this] { return LayoutOrchestrator::apiDocks(getDockWidgets()); };
+    context.docksSnapshot = [this] { return m_dockVisibility->snapshot(); };
+    context.applyDocks = [this](const QJsonObject& visible, const QString& focus, bool persist) {
+        return m_dockVisibility->apply(visible, focus, persist);
+    };
+    context.openSettingsDialog = [this] { return openHeatmapSettingsDialog(); };
+    context.selectSymbol = [this](const QString& symbol) { return subscribeSymbol(symbol); };
+    context.selectTimeframe = [this](int ms) { selectTimeframe(ms); };
+    context.requestTpoHistory = [this](const QString& symbol) { requestTpoHistoryForSymbol(symbol); };
+    context.candlesEnabled = [this]() -> std::optional<bool> {
+        return m_modeController ? std::optional<bool>(m_modeController->candlesEnabled()) : std::nullopt;
+    };
+    context.setCandlesEnabled = [this](bool enabled) {
+        if (m_modeController) m_modeController->setCandlesEnabled(enabled);
+    };
+    context.setLayerEnabled = [this](const QString& layer, bool enabled) {
+        m_qmlController->getUnifiedGridRenderer()->layers()->setLayerEnabled(layer.toStdString(), enabled);
+    };
+    m_agentApi = std::make_unique<AgentApiFacade>(std::move(context));
 }
 
 void MainWindowGPU::onAssetSymbolSelected(const QString& symbol, const QString& assetType) {
@@ -798,8 +667,7 @@ void MainWindowGPU::selectTimeframe(int ms) {
 
 void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     if (m_currentSymbol != symbol) {
-        ++m_agentApiSelectionEpoch;
-        resetReceivedAt();
+        m_agentApi->selectionChanged();
     }
     m_currentSymbol = symbol;
     if (m_qmlController) {
@@ -809,14 +677,6 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     }
     requestCandleHistoryForSymbol(symbol);
     emit symbolChanged(symbol);
-}
-
-void MainWindowGPU::resetReceivedAt() {
-    m_candlesReceivedAtMs.reset();
-    m_bookReceivedAtMs.reset();
-    m_tradesReceivedAtMs.reset();
-    m_tpoReceivedAtMs.reset();
-    m_volumeProfileReceivedAtMs.reset();
 }
 
 bool MainWindowGPU::canRequestConfiguredHistoryForSymbol(const QString& symbol) const {
@@ -1109,33 +969,20 @@ void MainWindowGPU::connectMarketDataSignals() {
     // the server's trade-overlay publisher, without the legacy heatmap stream).
     connect(m_dataSource.get(), &IGridDataSource::tpoSliceReceived, this,
             [this](const TpoSlice& slice) {
-                if (slice.symbol == m_currentSymbol) m_tpoReceivedAtMs = QDateTime::currentMSecsSinceEpoch();
+                if (slice.symbol == m_currentSymbol) m_agentApi->tpoReceived();
             });
     connect(m_dataSource.get(), &IGridDataSource::volumeProfileSliceReceived, this,
             [this](const VolumeProfileSlice& slice) {
-                if (slice.symbol == m_currentSymbol) m_volumeProfileReceivedAtMs = QDateTime::currentMSecsSinceEpoch();
+                if (slice.symbol == m_currentSymbol) m_agentApi->volumeProfileReceived();
             });
     connect(m_dataSource.get(), &IGridDataSource::tradeReceived, this,
             [this](const Trade& trade) {
-                if (QString::fromStdString(trade.product_id) != m_currentSymbol) return;
-                const qint64 now = QDateTime::currentMSecsSinceEpoch();
-                m_tradesReceivedAtMs = now;
-                AgentApi::TradeRow row;
-                row.receivedAtMs = now;
-                const auto eventMs = std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count();
-                if (eventMs > 0) row.eventTimeMs = eventMs;
-                row.selectionEpoch = m_agentApiSelectionEpoch;
-                row.id = QString::fromStdString(trade.trade_id);
-                row.side = trade.side == AggressorSide::Buy ? "buy" :
-                           trade.side == AggressorSide::Sell ? "sell" : "unknown";
-                row.price = trade.price;
-                row.qty = trade.size;
-                m_agentApiTradeTape.append(std::move(row));
+                m_agentApi->tradeReceived(trade);
             });
     connect(m_dataSource.get(), &IGridDataSource::liveOrderBookUpdated, this,
             [this](const QString& symbol, const std::vector<BookDelta>& deltas) {
                 if (symbol != m_currentSymbol) return;
-                if (!deltas.empty()) m_bookReceivedAtMs = QDateTime::currentMSecsSinceEpoch();
+                if (!deltas.empty()) m_agentApi->bookReceived();
                 auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
                 // The chart takes the global top on every update and bins rows only while its ladder is on.
                 if (renderer) renderer->setLiveBook(m_dataSource->getDirectLiveOrderBook(symbol.toStdString()));
@@ -1143,11 +990,11 @@ void MainWindowGPU::connectMarketDataSignals() {
     if (auto* remote = dynamic_cast<RemoteGridDataSource*>(m_dataSource.get())) {
         connect(remote->streamClient(), &SentinelStreamClient::candleBarUpdateReceived, this,
                 [this](const QString& symbol, int64_t, int64_t, int64_t, const SentinelStreamClient::CandleBar&) {
-                    if (symbol == m_currentSymbol) m_candlesReceivedAtMs = QDateTime::currentMSecsSinceEpoch();
+                    if (symbol == m_currentSymbol) m_agentApi->candlesReceived();
                 });
         connect(remote->streamClient(), &SentinelStreamClient::candleBarClosedReceived, this,
                 [this](const QString& symbol, int64_t, int64_t, int64_t, const SentinelStreamClient::CandleBar&) {
-                    if (symbol == m_currentSymbol) m_candlesReceivedAtMs = QDateTime::currentMSecsSinceEpoch();
+                    if (symbol == m_currentSymbol) m_agentApi->candlesReceived();
                 });
     }
 
@@ -1204,10 +1051,7 @@ void MainWindowGPU::onConnectionStatusChanged(bool connected) {
             m_statusBar->setConnectionConnecting();
         }
     }
-    if (connected != m_connected) {
-        ++m_agentApiSelectionEpoch;
-        resetReceivedAt();
-    }
+    m_agentApi->connectionChanged(connected);
     m_connected = connected;
     if (!connected) m_serverConfigReady = false;
     m_symbolSwitch->onConnectionStatusChanged(connected, wasConnected);
@@ -1285,207 +1129,6 @@ LayoutOrchestrator::DockWidgets MainWindowGPU::getDockWidgets() const {
     docks.heatmapTelemetryDock = m_heatmapTelemetryDock;
     docks.heatmapTelemetryVisible = m_heatmapSettings && m_heatmapSettings->settings().showTelemetry;
     return docks;
-}
-
-AgentApi::Metadata MainWindowGPU::agentApiMetadata() const {
-    AgentApi::Metadata meta;
-    meta.sessionId = m_agentApiSessionId;
-    meta.symbol = m_currentSymbol;
-    meta.selectionEpoch = m_agentApiSelectionEpoch;
-    meta.observedAtMs = QDateTime::currentMSecsSinceEpoch();
-    meta.stale = !m_connected;
-    meta.coverage = "unknown";
-    return meta;
-}
-
-AgentApi::StateSnapshot MainWindowGPU::agentApiStateSnapshot() const {
-    AgentApi::StateSnapshot s;
-    s.meta = agentApiMetadata();
-    const auto frameStats = PerformanceMonitor::instance().frameStats();
-    s.frameIdle = frameStats.idle;
-    s.renderRateHz = frameStats.window.renderRateHz;
-    if (frameStats.window.samples > 0) {
-        s.frameP50Ms = frameStats.window.p50Ms;
-        s.frameP95Ms = frameStats.window.p95Ms;
-    }
-    s.connected = m_connected;
-    s.lastSubscriptionRefusal = m_symbolSwitch->lastSubscriptionRefusal();
-    s.serverConfigReady = m_serverConfigReady;
-    const auto& client = GuiConfigStore::instance().clientConfig();
-    s.serverHost = QString::fromStdString(client.server.host);
-    bool portOk = false;
-    const int port = QString::fromStdString(client.server.port).toInt(&portOk);
-    if (portOk && port > 0 && port <= 65535) s.serverPort = port;
-    if (m_serverConfigReady)
-        AgentApi::applyAdvertisedServerConfig(s, GuiConfigStore::instance().serverConfig());
-    if (auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-        renderer && renderer->gpuHeatmapLayer()) {
-        // The newest live frame of the chart's symbol/timeframe.
-        const qint64 at = renderer->gpuHeatmapLayer()->liveReceivedAtMs();
-        s.heatmapReceivedAtMs = at > 0 ? std::optional<qint64>(at) : std::nullopt;
-    }
-    s.candlesReceivedAtMs = m_candlesReceivedAtMs;
-    s.bookReceivedAtMs = m_bookReceivedAtMs;
-    s.tradesReceivedAtMs = m_tradesReceivedAtMs;
-    s.tpoReceivedAtMs = m_tpoReceivedAtMs;
-    s.volumeProfileReceivedAtMs = m_volumeProfileReceivedAtMs;
-    if (m_qmlController) {
-        if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
-            s.heatmapLayer = renderer->layers()->heatmapEnabled();
-            s.footprintLayer = renderer->layers()->footprintEnabled();
-            s.footprintSettings = chartAgentPort().footprintSettings();
-            s.tpoLayer = renderer->layers()->tpoEnabled();
-            s.tpoLayout = renderer->tpo()->tpoLayout();
-            s.tpoTheme = renderer->tpo()->tpoTheme();
-            s.volumeProfileLayer = renderer->layers()->volumeProfileEnabled();
-            s.ladderLayer = renderer->layers()->ladderEnabled();
-            s.wallRadarLayer = renderer->layers()->wallRadarEnabled();
-        }
-    }
-    if (m_modeController) s.candlesLayer = m_modeController->candlesEnabled();
-    return s;
-}
-
-ChartAgentPort MainWindowGPU::chartAgentPort() const {
-    auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-    return renderer ? renderer->agentPort() : ChartAgentPort{};
-}
-
-QJsonObject MainWindowGPU::agentApiHeatmapSnapshot() const {
-    const auto &s = m_heatmapSettings->settings();
-    const QJsonValue missing(QJsonValue::Null);
-    auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-    const auto* layer = renderer ? renderer->gpuHeatmapLayer() : nullptr;
-    QJsonObject out{{"tickMode", s.tickMode == heatmap::TickMode::Auto ? "auto" : "manual"},
-        {"tickUnits", s.tickMode == heatmap::TickMode::Manual ? QJsonValue(qint64(s.manualTick)) : missing},
-        {"offeredPresets", missing}, {"settled", missing}, {"drawnTimeframeMs", missing},
-        {"drawnTickUnits", missing}, {"indicatorText", missing}, {"residentBytes", missing},
-        {"gpuBytes", missing}, {"liveVersion", missing}, {"liveAgeMs", missing}, {"controllerStats", missing},
-        {"settings", heatmap::settingsJson(s)}};
-    out["ui"] = m_heatmapControls->uiState();
-    if (m_heatmapDataService) {
-        const auto stats = m_heatmapDataService->stats();
-        out["service"] = QJsonObject{{"connected", m_heatmapDataService->connected()},
-            {"availabilityReady", m_heatmapDataService->availability(m_currentSymbol.toStdString()).has_value()},
-            {"committedCpuBytes", qint64(stats.committedCpuBytes)},
-            {"chunkRequests", qint64(stats.fetcher.requests)}};
-    } else out["service"] = missing;
-    if (layer) {
-        // Live layer state replaces the S6a placeholders (plan section 5).
-        const auto state = layer->state();
-        for (auto it = state.begin(); it != state.end(); ++it) out[it.key()] = it.value();
-        if (renderer->tradeBubbleRenderFrame()->referencePending.load()) out["settled"] = false;
-        out["tickUnits"] = state["tickUnits"];
-    }
-    return out;
-}
-
-AgentApi::ControlApply MainWindowGPU::agentApiApplyControl(const QString& kind, const AgentApi::ControlBody& body) {
-    AgentApi::ControlApply out;
-    if (kind == "docks") {
-        const bool persist = AgentHostMode::dockChangesPersist(body.persistDocks);
-        out.data["visible"] = m_dockVisibility->apply(body.dockVisible, body.dockFocus, persist);
-        out.data["persist"] = persist;
-        out.viewportVersion = chartAgentPort().snapshot(agentApiMetadata()).viewportVersion.value_or(0);
-        return out;
-    }
-    auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-    if (!renderer) {
-        out.status = 503; out.code = "chart_unavailable"; out.message = "Chart renderer is unavailable";
-        return out;
-    }
-    if (kind == "heatmap/settings") {
-        // The settings model is the single source of truth: its changed() signal
-        // drives the chart (tick policy, palette), the toolbar, the
-        // settings dialog and the telemetry dock (S6c).
-        const auto error = m_heatmapSettings->apply(body.heatmapSettings, body.persistHeatmapSettings);
-        if (!error.isEmpty()) {
-            out.status = 422; out.code = "invalid_settings"; out.message = error;
-            return out;
-        }
-        sLog_App("Heatmap settings applied chart=main persist=" << body.persistHeatmapSettings);
-        out.data = agentApiHeatmapSnapshot();
-        out.data["persist"] = body.persistHeatmapSettings;
-    } else if (kind == "input") {
-        auto *view = m_heatmapDock ? m_heatmapDock->qquickView() : nullptr;
-        out = m_agentInput.apply(view, renderer->mapRectToScene(renderer->boundingRect()), body.input);
-        if (out.status != 200) return out;
-    } else if (kind == "symbol") {
-        if (!subscribeSymbol(body.symbol)) {
-            out.status = 422; out.code = "invalid_symbol"; out.message = "Invalid symbol";
-            return out;
-        }
-        out.data["symbol"] = body.symbol;
-        if (m_symbolSwitch->pendingSymbol() == body.symbol) out.pendingSymbol = body.symbol;
-    } else if (kind == "timeframe") {
-        selectTimeframe(static_cast<int>(body.timeframeMs));
-        out.data["linked"] = true;
-        out.data["heatmapTimeframeMs"] = body.timeframeMs;
-        out.data["candleTimeframeMs"] = body.timeframeMs;
-    } else if (kind == "viewport") {
-        out = chartAgentPort().applyViewport(body);
-        if (out.status != 200) return out;
-    } else if (kind == "layers") {
-        const auto patch = ChartAgentPort::footprintPatch(body.layers);
-        if (!patch.isEmpty()) {
-            const auto error = m_heatmapSettings->apply(patch);
-            if (!error.isEmpty()) { out.status = 422; out.code = "invalid_settings"; out.message = error; return out; }
-        }
-        auto* toolbar = m_heatmapDock ? m_heatmapDock->toolbar() : nullptr;
-        chartAgentPort().applyTpoLook(body.layers);
-        for (auto it = body.layers.begin(); it != body.layers.end(); ++it) {
-            const bool enabled = it.value().toBool();
-            if (ChartAgentPort::isTpoLookKey(it.key())) continue;
-            if (it.key() == "candles") {
-                if (m_modeController) m_modeController->setCandlesEnabled(enabled);
-            } else {
-                renderer->layers()->setLayerEnabled(it.key().toStdString(), enabled);
-            }
-            if (enabled && (it.key() == "tpo" || it.key() == "volumeProfile") && m_connected && m_symbolSwitch->subscribed())
-                requestTpoHistoryForSymbol(m_currentSymbol);
-        }
-        if (toolbar) toolbar->setLayerToggleStates(renderer->layers()->heatmapEnabled(), renderer->layers()->footprintEnabled(),
-                                                   renderer->layers()->tpoEnabled(), renderer->layers()->volumeProfileEnabled());
-        const auto state = agentApiStateSnapshot();
-        auto layerState = chartAgentPort().footprintSettings();
-        const QJsonObject toggles{{"heatmap", state.heatmapLayer.value_or(false)},
-                                          {"candles", state.candlesLayer.value_or(false)},
-                                          {"footprint", state.footprintLayer.value_or(false)},
-                                          {"tpo", state.tpoLayer.value_or(false)},
-                                          {"volumeProfile", state.volumeProfileLayer.value_or(false)},
-                                          {"ladder", state.ladderLayer.value_or(false)},
-                                          {"wallRadar", state.wallRadarLayer.value_or(false)}};
-        for (auto it = toggles.begin(); it != toggles.end(); ++it) layerState[it.key()] = it.value();
-        const auto look = chartAgentPort().tpoLook();
-        for (auto it = look.begin(); it != look.end(); ++it) layerState[it.key()] = it.value();
-        out.data["layers"] = layerState;
-    }
-    if (!out.viewportVersion) out.viewportVersion = chartAgentPort().snapshot(agentApiMetadata()).viewportVersion.value_or(0);
-    return out;
-}
-
-std::optional<AgentApi::CandleSnapshot> MainWindowGPU::agentApiCandlesSnapshot(
-    const AgentApi::ValidationResult& query) const {
-    const auto* remote = dynamic_cast<const RemoteGridDataSource*>(m_dataSource.get());
-    const auto* buffer = remote ? qobject_cast<const CandleSeriesBuffer*>(remote->candleBuffer()) : nullptr;
-    if (!buffer) return std::nullopt;
-    return AgentApi::captureCandles(*buffer, m_currentSymbol, query.startMs, query.endMs,
-                                    query.timeframeMs, static_cast<size_t>(query.limit), agentApiMetadata());
-}
-
-AgentApi::BookSnapshot MainWindowGPU::agentApiBookSnapshot(int levels) const {
-    AgentApi::Metadata meta = agentApiMetadata();
-    if (!m_dataSource || m_currentSymbol.isEmpty() || !m_bookReceivedAtMs) {
-        AgentApi::BookSnapshot out;
-        out.meta = std::move(meta);
-        return out;
-    }
-    const LiveOrderBook& book = m_dataSource->getDirectLiveOrderBook(m_currentSymbol.toStdString());
-    return AgentApi::captureBook(book, static_cast<size_t>(levels), m_bookReceivedAtMs, std::move(meta));
-}
-
-AgentApi::TradesSnapshot MainWindowGPU::agentApiTradesSnapshot(qint64 windowMs, int limit) const {
-    return m_agentApiTradeTape.snapshot(agentApiMetadata(), windowMs, static_cast<size_t>(limit));
 }
 
 void MainWindowGPU::toggleSidePanel() {
