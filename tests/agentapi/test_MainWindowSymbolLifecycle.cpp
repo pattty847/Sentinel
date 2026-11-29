@@ -123,8 +123,7 @@ public:
     }
     void subscribe(const QString&) override {}
     void unsubscribe(const QString&) override {}
-    void requestTpoHistory(const QString&, int64_t, int, int64_t, int, const QString&) override {}
-    void cancelTpoHistory(const QString&, const QString&) override {}
+    void requestTpoSelection(const QString&, int64_t, int, int) override {}
     void setCandleHistoryViewport(const QString& symbol, int64_t tfMs, qint64 start, qint64 end) override {
         requests.push_back({symbol, tfMs, start, end});
     }

@@ -34,13 +34,7 @@ public:
     virtual void requestTradeHistory(const QString&, int64_t, int64_t, quint64) {}
     virtual void subscribeFlowLive(const QString&, int64_t) {}
     virtual void unsubscribeFlowLive() {}
-    virtual void requestTpoHistory(const QString& symbol,
-                                   int64_t timeframeMs,
-                                   int sessionType,
-                                   int64_t endTimeMs,
-                                   int count,
-                                   const QString& requestId) = 0;
-    virtual void cancelTpoHistory(const QString& symbol, const QString& requestId) = 0;
+    virtual void requestTpoSelection(const QString& symbol, int64_t timeframeMs, int sessionType, int sessions) = 0;
     virtual void setCandleHistoryViewport(const QString& symbol, int64_t timeframeMs,
                                          qint64 startMs, qint64 endMs) = 0;
     virtual void sendTradeCommand(const trading::TradeCommand& command) = 0;
@@ -64,9 +58,6 @@ signals:
     void tradeHistoryReceived(SentinelStreamClient::TradeHistoryPtr page);
     void tradeHistoryFailed(quint64 req, const QString& message);
     void tpoSliceReceived(const TpoSlice& slice);
-    void tpoHistoryChunkReceived(const QString& symbol, const QString& requestId, qint64 timeframeMs,
-                                 int sessionType, qint64 lastEndMs, int columns);
-    void tpoHistoryFailed(const QString& symbol, const QString& requestId, const QString& message);
     void volumeProfileSliceReceived(const VolumeProfileSlice& slice);
     
     void connectionStatusChanged(bool connected);
