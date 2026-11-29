@@ -359,7 +359,6 @@ SDM = 'libs/core/servermodel/ServerDataModel.cpp'
 SSS = 'libs/core/protocol/SentinelStreamServer.cpp'
 SSC = 'libs/core/protocol/SentinelStreamClient.cpp'
 CBS = 'libs/gui/datasources/CandleBackfillState.hpp'
-RGD = 'libs/gui/datasources/RemoteGridDataSource.cpp'
 WIRE, BACKFILL, SOURCE = 'servermodel/test_candle_wire', 'render/test_CandleBackfillState', 'render/test_CandleDataSource'
 GATE = 'ShadowTest.CandleRestoreGateDropsReconnectResendsUntilItExpires'
 mutations.extend([

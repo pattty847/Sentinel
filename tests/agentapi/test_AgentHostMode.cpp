@@ -371,6 +371,20 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
             EXPECT_TRUE(storedReconnectPermission.match(body).hasMatch())
                 << "CandleStreamController must initialize m_reconnectPermitted from its reconnectPermitted parameter";
         }
+        // Wiring is checked above, but initializer references are not guards.
+        // Skip parenthesized initializers, including their lambda bodies, to find
+        // the function body. The definition match ends just after its opening '('.
+        int parenDepth = 1;
+        qsizetype bodyStart = -1;
+        for (qsizetype pos = defs[i].capturedLength(); pos < body.size(); ++pos) {
+            if (body[pos] == '(') ++parenDepth;
+            else if (body[pos] == ')') --parenDepth;
+            else if (body[pos] == '{' && parenDepth == 0) {
+                bodyStart = pos;
+                break;
+            }
+        }
+        ASSERT_GE(bodyStart, 0) << "function body not found: " << qPrintable(defs[i].captured(2));
         for (auto it = send.globalMatch(body); it.hasNext();) {
             const auto m = it.next();
             const QString name = m.captured(1);
@@ -381,7 +395,7 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
                 const auto& expectedGuard = candleController
                     ? (defs[i].captured(2) == "onConnected" ? candleReconnectGuard : candleGuard)
                     : (manager ? managerGuard : sourceGuard);
-                const int guard = body.indexOf(expectedGuard);
+                const int guard = body.indexOf(expectedGuard, bodyStart + 1);
                 EXPECT_TRUE(guard >= 0 && guard < m.capturedStart())
                     << qPrintable(defs[i].captured(2)) << " sends " << qPrintable(name) << " without the agent-host guard before it";
             } else if (!exempt.contains(name)) {
