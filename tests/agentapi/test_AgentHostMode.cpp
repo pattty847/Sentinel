@@ -311,12 +311,14 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     EXPECT_TRUE(candlePermission.match(sourceText).hasMatch())
         << "CandleStreamController must use symbolPermitted and AgentHostMode::symbolAllowed for reconnect";
     QString text = sourceText;
-    QFile flow(testpaths::qsource() + "/libs/gui/datasources/RemoteGridDataSourceFlow.cpp");
+    const QRegularExpression flowPermission(
+        R"(^\s*,\s*m_flow\s*\(\s*m_client\s*,\s*flowPermitted\s*,\s*AgentHostMode::symbolAllowed\s*,)",
+        QRegularExpression::MultilineOption);
+    EXPECT_TRUE(flowPermission.match(sourceText).hasMatch())
+        << "FlowStreamController must use flowPermitted and AgentHostMode::symbolAllowed for seconds";
+    QFile flow(testpaths::qsource() + "/libs/gui/datasources/FlowStreamController.cpp");
     ASSERT_TRUE(flow.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(flow.readAll());
-    QFile seconds(testpaths::qsource() + "/libs/gui/datasources/RemoteGridDataSourceSeconds.cpp");
-    ASSERT_TRUE(seconds.open(QIODevice::ReadOnly));
-    text += QString::fromUtf8(seconds.readAll());
     QFile books(testpaths::qsource() + "/libs/gui/datasources/OrderBookReplicaManager.cpp");
     ASSERT_TRUE(books.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(books.readAll());
@@ -325,12 +327,13 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     ASSERT_TRUE(candles.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(candles.readAll());
 
-    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager|CandleStreamController)::(\w+)\s*\()",
+    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager|CandleStreamController|FlowStreamController)::(\w+)\s*\()",
                                         QRegularExpression::MultilineOption);
     const QRegularExpression send(R"(\bm_client\s*\.\s*(\w+)\s*\()");
     QList<QRegularExpressionMatch> defs;
     int sourceDefinitions = 0, managerDefinitions = 0, managerConstructors = 0;
     int candleDefinitions = 0, candleConstructors = 0;
+    int flowDefinitions = 0, flowConstructors = 0;
     for (auto it = definition.globalMatch(text); it.hasNext();) {
         const auto match = it.next();
         defs << match;
@@ -340,6 +343,9 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
         } else if (match.captured(1) == "CandleStreamController") {
             ++candleDefinitions;
             if (match.captured(2) == "CandleStreamController") ++candleConstructors;
+        } else if (match.captured(1) == "FlowStreamController") {
+            ++flowDefinitions;
+            if (match.captured(2) == "FlowStreamController") ++flowConstructors;
         } else ++sourceDefinitions;
     }
     ASSERT_GT(sourceDefinitions, 20) << "the data source definition scan found too little";
@@ -347,6 +353,12 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     ASSERT_EQ(managerConstructors, 1) << "the manager must have exactly one constructor definition";
     ASSERT_GT(candleDefinitions, 0) << "the candle controller definition scan found nothing";
     ASSERT_EQ(candleConstructors, 1) << "the candle controller must have exactly one constructor definition";
+    ASSERT_GT(flowDefinitions, 0) << "the flow controller definition scan found nothing";
+    ASSERT_EQ(flowConstructors, 1) << "the flow controller must have exactly one constructor definition";
+    const QRegularExpression storedSecondsPermission(
+        R"([:,]\s*m_secondsPermitted\s*\(\s*std::move\s*\(\s*secondsPermitted\s*\)\s*\))");
+    const QRegularExpression flowGuard(R"(\bm_permitted\s*\()");
+    const QRegularExpression secondsGuard(R"(\bm_secondsPermitted\s*\()");
     const QRegularExpression storedReconnectPermission(
         R"([:,]\s*m_reconnectPermitted\s*\(\s*std::move\s*\(\s*reconnectPermitted\s*\)\s*\))");
     const QRegularExpression storedPermission(R"([:,]\s*m_permitted\s*\(\s*std::move\s*\(\s*permitted\s*\)\s*\))");
@@ -371,15 +383,33 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
             EXPECT_TRUE(storedReconnectPermission.match(body).hasMatch())
                 << "CandleStreamController must initialize m_reconnectPermitted from its reconnectPermitted parameter";
         }
+        const bool flowController = defs[i].captured(1) == "FlowStreamController";
+        if (flowController && defs[i].captured(2) == "FlowStreamController") {
+            EXPECT_TRUE(storedPermission.match(body).hasMatch())
+                << "FlowStreamController must initialize m_permitted from its permitted parameter";
+            EXPECT_TRUE(storedSecondsPermission.match(body).hasMatch())
+                << "FlowStreamController must initialize m_secondsPermitted from its secondsPermitted parameter";
+        }
         // Wiring is checked above, but initializer references are not guards.
         // Skip parenthesized initializers, including their lambda bodies, to find
-        // the function body. The definition match ends just after its opening '('.
+        // the function body. Reject brace-init members in scanned constructors:
+        // otherwise an initializer could be mistaken for the body and a later
+        // initializer's permission callback could masquerade as a runtime guard.
+        // The definition match ends just after its opening '('.
         int parenDepth = 1;
-        qsizetype bodyStart = -1;
+        qsizetype bodyStart = -1, lastTopLevelClose = -1;
         for (qsizetype pos = defs[i].capturedLength(); pos < body.size(); ++pos) {
             if (body[pos] == '(') ++parenDepth;
-            else if (body[pos] == ')') --parenDepth;
+            else if (body[pos] == ')') {
+                if (--parenDepth == 0) lastTopLevelClose = pos;
+            }
             else if (body[pos] == '{' && parenDepth == 0) {
+                if (defs[i].captured(1) == defs[i].captured(2)) {
+                    QString tail = body.mid(lastTopLevelClose + 1, pos - lastTopLevelClose - 1);
+                    tail.remove(QRegularExpression(R"(/\*[\s\S]*?\*/|//[^\n]*)"));
+                    ASSERT_TRUE(tail.trimmed().isEmpty())
+                        << "brace-init initializer in scanned constructor: " << qPrintable(defs[i].captured(2));
+                }
                 bodyStart = pos;
                 break;
             }
@@ -392,7 +422,9 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
                 seen << name;
                 // Only the owning controller bodies may use their injected permission check.
                 const bool manager = defs[i].captured(1) == "OrderBookReplicaManager";
-                const auto& expectedGuard = candleController
+                const auto& expectedGuard = flowController
+                    ? (defs[i].captured(2) == "requestNextFlowSecondPage" ? secondsGuard : flowGuard)
+                    : candleController
                     ? (defs[i].captured(2) == "onConnected" ? candleReconnectGuard : candleGuard)
                     : (manager ? managerGuard : sourceGuard);
                 const int guard = body.indexOf(expectedGuard, bodyStart + 1);
@@ -418,11 +450,11 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     ASSERT_GE(flowHelper, 0);
     EXPECT_TRUE(text.mid(flowHelper, text.indexOf("\n}\n", flowHelper) - flowHelper)
                     .contains("AgentHostMode::symbolAllowed"));
-    const int flowView = text.indexOf("void RemoteGridDataSource::refreshFlowView()");
+    const int flowView = text.indexOf("void FlowStreamController::refreshFlowView()");
     ASSERT_GE(flowView, 0);
-    const auto flowBody = text.mid(flowView, text.indexOf("void RemoteGridDataSource::onFlowBarsReceived", flowView) - flowView);
-    ASSERT_GE(flowBody.indexOf("flowPermitted("), 0);
-    EXPECT_LT(flowBody.indexOf("flowPermitted("), flowBody.indexOf("m_flowChunks->queued("));
+    const auto flowBody = text.mid(flowView, text.indexOf("void FlowStreamController::onFlowBarsReceived", flowView) - flowView);
+    ASSERT_GE(flowBody.indexOf("m_permitted("), 0);
+    EXPECT_LT(flowBody.indexOf("m_permitted("), flowBody.indexOf("m_flowChunks->queued("));
 
     // Nobody else may reach the trade/algo senders; callers go through m_dataSource->.
     const QRegularExpression tradeSend(R"((\w+)\s*(\.|->)\s*(sendTradeCommand|sendAlgoCommand)\s*\()");

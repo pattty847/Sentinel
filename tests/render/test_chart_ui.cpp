@@ -3534,7 +3534,7 @@ TEST(FootprintFlowFeed, LocalSourceKeepsBatchesReceivedWhileHidden) {
 // Exercise the same remote cache that stores a batch before emitting its GUI signal.
 struct FlowDataSourceTest {
     static void deliver(RemoteGridDataSource& source, SentinelStreamClient::FlowBatchPtr batch) {
-        source.m_flowBuffer.apply(*batch, 0);
+        source.m_flow.m_flowBuffer.apply(*batch, 0);
         emit source.flowBarsReceived(batch);
     }
 };

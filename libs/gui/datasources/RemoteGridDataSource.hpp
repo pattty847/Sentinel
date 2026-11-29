@@ -1,10 +1,7 @@
 #pragma once
 #include "IGridDataSource.hpp"
 #include "CandleStreamController.hpp"
-#include "flow/FlowChunkClient.hpp"
-#include "FlowTimingProbe.hpp"
-#include "flow/FlowSecondHistory.hpp"
-#include <QElapsedTimer>
+#include "FlowStreamController.hpp"
 #include "../models/MarketHealth.hpp"
 #include <QDateTime>
 #include <QTimer>
@@ -27,7 +24,7 @@ public:
     void subscribeFlowLive(const QString& symbol, int64_t timeframeMs) override;
     void unsubscribeFlowLive() override;
     const FlowSeriesBuffer& flowBuffer(bool summary = false) const {
-        return summary && !m_flowSummary.symbol().isEmpty() ? m_flowSummary : m_flowBuffer;
+        return m_flow.flowBuffer(summary);
     }
     void requestTpoHistory(const QString& symbol,
                            int64_t timeframeMs,
@@ -71,31 +68,6 @@ private slots:
 private:
     friend struct CandleDataSourceTest;
     friend struct FlowDataSourceTest;
-    void initializeFlow();
-    void requestNextFlowSecondPage();
-    void onFlowSeconds(SentinelStreamClient::FlowBatchPtr);
-    void failFlowSeconds(quint64, const QString&);
-    void publishFlowSeconds();
-    sentinel::flow::FlowSecondHistory m_flowSeconds;
-    QTimer m_flowSecondsTimer;
-    void startFlowLive();
-    void refreshFlowView();
-    void onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr batch);
-    FlowSeriesBuffer m_flowBuffer, m_flowSummary;
-    FlowTimingProbe m_flowProbe;
-    QTimer m_flowTimer, m_flowViewTimer;
-    QElapsedTimer m_flowClock;
-    QString m_flowSymbol;
-    int64_t m_flowTimeframeMs = 0, m_flowFrom = 0, m_flowTo = 0, m_flowAnchor = -1;
-    quint64 m_flowSubscription = 0, m_flowGeneration = 0;
-    bool m_flowConfigReady = false, m_flowAvailabilityReady = false, m_flowRows = false;
-    int m_flowPan = 0, m_flowRetryMs = 100;
-    bool m_flowComposing = false, m_flowDirty = false;
-    struct FlowWork;
-    std::shared_ptr<FlowWork> m_flowWork;
-    // Only retirement metadata survives selection changes; live bars are reset.
-    std::map<std::pair<QString, int64_t>, std::shared_ptr<FlowWork>> m_flowOwnership;
-    std::deque<std::pair<QString, int64_t>> m_flowOwnershipOrder;
     void onL2UpdateReceivedAt(const QString& productId, const std::vector<BookLevelUpdate>& updates,
                               double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                               uint64_t bookVersion = 0);
@@ -104,8 +76,8 @@ private:
     SentinelStreamClient m_client;
     OrderBookReplicaManager m_books; // Destroy replicas before their client and health dependencies.
     CandleStreamController m_candles; // Destroy candles before their client dependency.
-    // Destroy/join this service before the adapter's stream client can die.
-    std::unique_ptr<sentinel::flow::FlowChunkClient> m_flowChunks;
+    // Destroy/join flow before candles, books, and their shared stream client.
+    FlowStreamController m_flow;
     bool m_connectionActive = false; // GUI-thread mirror of connected/disconnected signals
     qint64 m_candleClockOffsetMs = 0; // tests place the live edge next to their viewport
     ServerConfig m_serverConfig;
