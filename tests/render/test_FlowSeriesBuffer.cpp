@@ -134,7 +134,7 @@ struct FlowDataSourceTest : testing::Test {
         for (int i=0; i<12; ++i) {
             QCoreApplication::processEvents();
             std::promise<void> done;
-            source.m_flowChunks->queued([&](auto& fetch) { fetch.pump(); done.set_value(); });
+            source.m_flow.m_flowChunks->queued([&](auto& fetch) { fetch.pump(); done.set_value(); });
             done.get_future().wait();
         }
         QCoreApplication::processEvents();
@@ -157,11 +157,11 @@ struct FlowDataSourceTest : testing::Test {
         client().chunkAvailabilityReceived(availability(symbol, hours)); settle();
     }
     void warm(const QString& symbol = "BTC-USD", int hours = 24) {
-        for (int h=0; h<hours; ++h) cacheHour(source.m_flowChunks->cache(), h, symbol);
+        for (int h=0; h<hours; ++h) cacheHour(source.m_flow.m_flowChunks->cache(), h, symbol);
     }
-    void hideFirst() { source.m_flowChunks->cache().hide({"coinbase:BTC-USD", "flow.rows", M, 1, T}); }
-    quint64 sub() const { return source.m_flowSubscription; }
-    std::optional<f::FlowSecondHistory::Request> secondFlight() const { return source.m_flowSeconds.flight(); }
+    void hideFirst() { source.m_flow.m_flowChunks->cache().hide({"coinbase:BTC-USD", "flow.rows", M, 1, T}); }
+    quint64 sub() const { return source.m_flow.m_flowSubscription; }
+    std::optional<f::FlowSecondHistory::Request> secondFlight() const { return source.m_flow.m_flowSeconds.flight(); }
     void now(int64_t time) { source.m_candleClockOffsetMs = time-QDateTime::currentMSecsSinceEpoch(); }
     void secondPage() {
         const auto request = secondFlight(); ASSERT_TRUE(request);
@@ -173,9 +173,9 @@ struct FlowDataSourceTest : testing::Test {
             b->bars.push_back({candle(time,1000),1,true,Source::Store});
         client().flowBarsReceived(b); settle();
     }
-    int retry() const { return source.m_flowRetryMs; }
-    int delay() const { return source.m_flowTimer.remainingTime(); }
-    void retryNow() { source.m_flowTimer.stop(); source.startFlowLive(); settle(); }
+    int retry() const { return source.m_flow.m_flowRetryMs; }
+    int delay() const { return source.m_flow.m_flowTimer.remainingTime(); }
+    void retryNow() { source.m_flow.m_flowTimer.stop(); source.m_flow.startFlowLive(); settle(); }
     void live(quint64 id, uint32_t revision, int delta = 1, int64_t tf = M, const QString& symbol = "BTC-USD") {
         auto b = std::make_shared<Client::FlowBatch>(); b->id = id; b->symbol = symbol; b->timeframeMs = tf;
         b->bars.push_back({candle(T, tf, delta), revision, true, Source::Live});
@@ -185,8 +185,8 @@ struct FlowDataSourceTest : testing::Test {
         auto b = std::make_shared<Client::FlowBatch>(); b->id = sub(); b->replayReady = true; b->liveFromMs = T;
         client().flowBarsReceived(b); settle();
     }
-    size_t ownershipSize() const { return source.m_flowOwnership.size(); }
-    void hostChanged() { source.m_flowChunks->queued([](auto& fetch) { fetch.hostChanged(); }); settle(); }
+    size_t ownershipSize() const { return source.m_flow.m_flowOwnership.size(); }
+    void hostChanged() { source.m_flow.m_flowChunks->queued([](auto& fetch) { fetch.hostChanged(); }); settle(); }
     void receive(const Json& message) {
         client().handleMessage(message.dump());
         std::promise<void> done;
@@ -196,7 +196,7 @@ struct FlowDataSourceTest : testing::Test {
     void checkDestructionOrder() {
         auto owned = std::make_unique<RemoteGridDataSource>("127.0.0.1", "1");
         bool serviceGone = false;
-        QObject::connect(&owned->m_flowChunks->fetcher(), &QObject::destroyed, [&] { serviceGone = true; });
+        QObject::connect(&owned->m_flow.m_flowChunks->fetcher(), &QObject::destroyed, [&] { serviceGone = true; });
         QObject::connect(owned->streamClient(), &QObject::destroyed, [&] { EXPECT_TRUE(serviceGone); });
         owned.reset(); EXPECT_TRUE(serviceGone);
     }
