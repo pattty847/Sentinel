@@ -49,6 +49,8 @@ set(GRID_CORE_SOURCES
     datasources/RemoteGridDataSource.hpp
     datasources/OrderBookReplicaManager.hpp
     datasources/OrderBookReplicaManager.cpp
+    datasources/CandleStreamController.hpp
+    datasources/CandleStreamController.cpp
     datasources/RemoteGridDataSource.cpp
     datasources/RemoteGridDataSourceFlow.cpp
     datasources/RemoteGridDataSourceSeconds.cpp

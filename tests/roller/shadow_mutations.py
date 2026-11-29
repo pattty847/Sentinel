@@ -359,7 +359,6 @@ SDM = 'libs/core/servermodel/ServerDataModel.cpp'
 SSS = 'libs/core/protocol/SentinelStreamServer.cpp'
 SSC = 'libs/core/protocol/SentinelStreamClient.cpp'
 CBS = 'libs/gui/datasources/CandleBackfillState.hpp'
-RGD = 'libs/gui/datasources/RemoteGridDataSource.cpp'
 WIRE, BACKFILL, SOURCE = 'servermodel/test_candle_wire', 'render/test_CandleBackfillState', 'render/test_CandleDataSource'
 GATE = 'ShadowTest.CandleRestoreGateDropsReconnectResendsUntilItExpires'
 mutations.extend([
@@ -428,8 +427,8 @@ if (ROOT / CBS).read_text().find('kWarmingRetryMs') >= 0:
          'm_pending->held = false; m_pending->retryAtMs = 0; m_nextSendMs = nowMs + kThrottleMs; return m_pending;',
          'm_pending.reset();',
          'CandleBackfillState.WarmingHoldsTheRequestAndResendsItVerbatim', BACKFILL),
-        ('b2r3 data source retries on warming', RGD,
-         'if (m_candleBackfill.warming(symbol, timeframeMs, startMs, endMs, QDateTime::currentMSecsSinceEpoch()))',
+        ('b2r3 data source retries on warming', 'libs/gui/datasources/CandleStreamController.cpp',
+         'if (m_candleBackfill.warming(symbol, timeframeMs, startMs, endMs, candleNow()))',
          'if (false)', 'CandleDataSourceTest.WarmingSelectionSwitchSendsTheOtherRequestAtOnce', SOURCE),
     ])
 # Restart open bars (1 m .. 1 d) rebuilt by the startup read.
