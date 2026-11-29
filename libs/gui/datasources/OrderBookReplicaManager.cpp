@@ -151,8 +151,6 @@ void OrderBookReplicaManager::processBookSnapshotDeadlines(qint64 nowMs) {
                 if (m_permitted(symbol, "stale book fallback retry")) {
                     m_lastSnapshotRequestMs[symbol] = nowMs;
                     pending.nextFallbackAttemptMs = nowMs + 60000;
-                    // Keep an overdue L2 retry from sending again immediately after this request.
-                    pending.nextStaleRetryMs = std::max(pending.nextStaleRetryMs, nowMs + 60000);
                     sLog_Warning("Stale book fallback re-requested: symbol=" << symbol);
                     m_client.subscribe(symbol);
                 } else {
@@ -162,11 +160,15 @@ void OrderBookReplicaManager::processBookSnapshotDeadlines(qint64 nowMs) {
             continue;
         }
         if (nowMs < pending.deadlineMs) continue;
+        const auto lastRequest = m_lastSnapshotRequestMs.find(symbol);
+        // A post-disconnect pending entry may have no request timestamp yet.
+        const qint64 lastRequestMs = lastRequest != m_lastSnapshotRequestMs.end()
+            ? lastRequest->second : nowMs;
         if (!pending.retried) {
             if (!m_permitted(symbol, "book snapshot retry")) {
                 pending.stale = true;
                 pending.nextStaleRetryMs = nowMs + pending.staleRetryBackoffMs;
-                pending.nextFallbackAttemptMs = m_lastSnapshotRequestMs.at(symbol) + 60000;
+                pending.nextFallbackAttemptMs = lastRequestMs + 60000;
                 staleSymbols.push_back(QString::fromStdString(symbol));
                 continue;
             }
@@ -177,7 +179,7 @@ void OrderBookReplicaManager::processBookSnapshotDeadlines(qint64 nowMs) {
         } else {
             pending.stale = true;
             pending.nextStaleRetryMs = nowMs + pending.staleRetryBackoffMs;
-            pending.nextFallbackAttemptMs = m_lastSnapshotRequestMs.at(symbol) + 60000;
+            pending.nextFallbackAttemptMs = lastRequestMs + 60000;
             sLog_Error("Book snapshot stale: symbol=" << symbol << " retry=1");
             staleSymbols.push_back(QString::fromStdString(symbol));
         }
