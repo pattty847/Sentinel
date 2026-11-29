@@ -148,7 +148,7 @@ constexpr bool candleHistoryFromMemory(int64_t tfMs) { return tfMs == 100 || tfM
 // ...and these from REST; every other configured value is refused.
 constexpr bool candleHistoryFromRest(int64_t tfMs) { return tfMs >= 60'000 && tfMs % 60'000 == 0; }
 
-nlohmann::json buildServerConfigPayload(const ServerConfig& cfg, bool recordingAvailable, bool liveAvailable) {
+nlohmann::json buildServerConfigPayload(const ServerConfig& cfg, bool recordingAvailable) {
     nlohmann::json payload;
     payload["type"] = "server_config";
     payload["schema_version"] = protocol::SentinelProtocol::kServerConfigSchemaVersion;
@@ -156,24 +156,6 @@ nlohmann::json buildServerConfigPayload(const ServerConfig& cfg, bool recordingA
     for (const auto tf : cfg.chart.timeframesMs) {
         if (candleHistoryFromMemory(tf) || candleHistoryFromRest(tf)) servedTimeframes.push_back(tf);
     }
-    payload["flow"] = {
-        {"schema_version", protocol::SentinelProtocol::kFlowSchemaVersion},
-        {"live", true},
-        {"encoding", "FLB1/base64"},
-        {"notable_k", 8},
-        {"live_publish_ms", std::clamp(cfg.recording.livePublishMs,
-                                       ServerRecordingConfig::kLivePublishMinMs,
-                                       ServerRecordingConfig::kLivePublishMaxMs)},
-        {"close_delay_ms", ServerDataModel::kFlowCloseDelayMs},
-        {"second_retention_ms", ServerDataModel::kFlowSecondRetentionMs},
-        {"history", true},
-        {"history_encoding", "FHE1/FLB1"},
-        {"history_max_bars", protocol::SentinelProtocol::kFlowHistoryMaxBars},
-        {"history_second_replay_max_ms", recording::FlowStore::kMaxReplayWindowMs},
-        {"trade_history", true}, {"trade_history_encoding", "TRD1"},
-        {"trade_history_max_window_ms", protocol::SentinelProtocol::kTradeHistoryMaxWindowMs},
-        {"trade_history_max_trades", protocol::SentinelProtocol::kTradeHistoryMaxTrades},
-        {"grid", "per_bar"}};
     payload["trade_overlays"] = {
         {"retention_columns", cfg.tradeOverlays.retentionColumns},
         {"grid_height", cfg.tradeOverlays.gridHeight},
@@ -199,8 +181,6 @@ nlohmann::json buildServerConfigPayload(const ServerConfig& cfg, bool recordingA
     };
     payload["default_symbols"] = cfg.defaultSymbols;
     payload["recording"] = protocol::recordingwire::capability(cfg, recordingAvailable);
-    payload["recording"]["chunk_wire_version"] = heatmap::kChunkWireVersion;
-    payload["recording"]["chunk_live"] = recordingAvailable && liveAvailable;
     return payload;
 }
 
@@ -1033,8 +1013,7 @@ public:
 
         if (owner_) {
             auto configPayload = buildServerConfigPayload(owner_->serverConfig(),
-                                                          owner_->m_model.recordingAvailable(),
-                                                          owner_->m_model.recordingLive() != nullptr);
+                                                          owner_->m_model.recordingAvailable());
             do_write(configPayload.dump());
         }
         

@@ -221,12 +221,11 @@ Candle schema version 2 carries timeframes and history boundaries in integer mil
 
 ### Live flow bars
 
-`server_config.flow` announces `schema_version: 1`, `live`, `encoding: "FLB1/base64"`,
-`notable_k: 8`, `live_publish_ms`, `close_delay_ms: 1000`, and
-`second_retention_ms: 1800000`. `history: true`, `history_encoding: "FHE1/FLB1"`,
-`history_max_bars: 512`, and `history_second_replay_max_ms: 3600000` announce flow history. `grid: "per_bar"` means that `row_tick_units` and `price_scale`
-come with each bar: the recorder's grid is specific to the product and UTC day,
-so there is no single global grid in the connection handshake.
+`server_config` has no flow capability block. Live flow bars use FLB1/base64;
+flow history uses FHE1/FLB1 with at most 512 bars per request and a one-hour
+second-replay window. `row_tick_units` and `price_scale` come with each bar:
+the recorder's grid is specific to the product and UTC day, so there is no
+single global grid in the connection handshake.
 
 A client sends
 `{"type":"flow_live_subscribe","sub":7,"symbol":"BTC-USD","timeframe_ms":60000}`.
@@ -783,7 +782,7 @@ remain supported. One-second CVD accumulates its retained RAM/journal replay win
 
 ### Raw heatmap live tail (S5L-a)
 
-Servers advertise `server_config.recording.chunk_live: true` only when recording is available and the live service exists. A client sends
+The client sends
 `{"type":"heatmap_live_subscribe","sub":<u64>,"symbol":..,"sources":["hmc2.deep","hmc2.near"],"since_ms":<i64>}`
 and cancels with `{"type":"heatmap_live_unsubscribe","symbol":..}`. Sources must be distinct supported ids. A valid re-subscribe replaces the subscription for that symbol (including its sources, id, and final markers); malformed requests leave it intact. A session holds at most eight raw-tail symbols. The live service has a separate cap of 128 symbol subscriptions, independent of the 64 legacy recording views. Subscribe refusals use a binary SHC1 `error` with SHE1 request id `sub`, an echoed symbol and empty source/start 0: `invalid_request`, `unavailable`, or `busy`. These subscriptions only observe series recorded by this process; they do not start an upstream recorder.
 
@@ -915,9 +914,8 @@ is little-endian u16 ID byte length, ID bytes (at most 128), i64 exchange ms,
 f64 price, f64 base size, u8 aggressor side (0 buy, 1 sell, 2 unknown), and u32
 count (1 for an individual trade). The frame is capped at 48 MiB. The client
 rejects truncated frames, count/length mismatches, invalid values, out-of-order
-times and trailing bytes before emitting a page. `server_config.flow` announces
-`trade_history: true`, `trade_history_encoding: "TRD1"`,
-`trade_history_max_window_ms: 3600000` and `trade_history_max_trades: 100000`.
+times and trailing bytes before emitting a page. `server_config` has no trade-history
+capability fields; requests are bounded to a one-hour window and 100,000 trades.
 TradeBubbleFeed merges a page into the existing 100,000-row event-time tape in one
 pass (O(page + tape)) and keeps the newest 100,000 rows of both: a full
 100,000-row page keeps only its newest rows (fewer when newer live rows are

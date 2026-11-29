@@ -1011,7 +1011,30 @@ TEST(ServerChartConfig, WireUsesNeutralFieldsAndRetainsCapabilityFilter) {
     config.chart.timeframesMs = {1000, 60000, 300000, 3600000, 5400000, 7200000};
     config.chart.defaultTimeframeMs = 60000;
     config.tradeOverlays.retentionColumns = 8192;
-    const auto wire = buildServerConfigPayload(config, true, true);
+    const auto wire = buildServerConfigPayload(config, true);
+    // Pin the complete config message: only these keys and values cross the wire.
+    EXPECT_EQ(wire, (nlohmann::json{
+        {"type", "server_config"}, {"schema_version", protocol::SentinelProtocol::kServerConfigSchemaVersion},
+        {"trade_overlays", {{"retention_columns", 8192},
+                            {"grid_height", config.tradeOverlays.gridHeight},
+                            {"tick_size", config.tradeOverlays.tickSize}}},
+        {"chart", {{"timeframes_ms", config.chart.timeframesMs},
+                   {"served_timeframes_ms", {1000, 60000, 300000, 3600000, 5400000, 7200000}},
+                   {"default_timeframe_ms", 60000}}},
+        {"orderbook", {{"tick_size", config.orderbook.tickSize},
+                       {"band_pct", config.orderbook.bandPct}}},
+        {"candles", {{"update_bps_fast", config.candles.bpsFast},
+                     {"update_tick_mult_fast", config.candles.tickMultFast},
+                     {"update_silence_ms_fast", config.candles.silenceMsFast},
+                     {"update_volume_fast", config.candles.volumeFast},
+                     {"update_tick_size", config.candles.tickSize},
+                     {"update_coalesce_ms", config.candles.coalesceMs}}},
+        {"default_symbols", config.defaultSymbols},
+        {"recording", {{"available", true}, {"layers", {"near", "deep"}},
+                       {"timeframes_ms", {60000, 300000, 3600000, 7200000}},
+                       {"size_floor", config.recording.sizeFloor},
+                       {"codes_per_octave", config.recording.codesPerOctave}}}
+    }));
     EXPECT_EQ(wire.at("schema_version"), 2);
     EXPECT_FALSE(wire.contains("heatmap"));
     EXPECT_FALSE(wire.contains("timeframes_ms"));
@@ -1029,7 +1052,7 @@ TEST(ServerChartConfig, WireUsesNeutralFieldsAndRetainsCapabilityFilter) {
     EXPECT_EQ(capability.at("size_floor"), config.recording.sizeFloor);
     EXPECT_EQ(capability.at("codes_per_octave"), config.recording.codesPerOctave);
     config.chart.defaultTimeframeMs = 0;
-    const auto fallback = buildServerConfigPayload(config, false, false);
+    const auto fallback = buildServerConfigPayload(config, false);
     EXPECT_FALSE(fallback.at("chart").contains("default_timeframe_ms"));
     EXPECT_EQ(fallback.at("chart").at("served_timeframes_ms"), wire.at("chart").at("served_timeframes_ms"));
     EXPECT_FALSE(fallback.at("recording").at("available"));
@@ -1043,13 +1066,13 @@ TEST(ServerChartConfig, ServedTimeframesAreEveryConfiguredTimeframeTheServerAnsw
     config.chart.timeframesMs = {100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000};
     for (const int64_t defaultTf : {int64_t(60000), int64_t(1000), int64_t(0)}) {
         config.chart.defaultTimeframeMs = defaultTf;
-        EXPECT_EQ(buildServerConfigPayload(config, true, true).at("chart").at("served_timeframes_ms"),
+        EXPECT_EQ(buildServerConfigPayload(config, true).at("chart").at("served_timeframes_ms"),
                   config.chart.timeframesMs) << "default=" << defaultTf;
     }
     // Configured values no candle handler answers are not advertised.
     config.chart.timeframesMs = {100, 250, 1000, 1500, 2000, 60000, 90000, 120000};
     config.chart.defaultTimeframeMs = 60000;
-    EXPECT_EQ(buildServerConfigPayload(config, true, true).at("chart").at("served_timeframes_ms"),
+    EXPECT_EQ(buildServerConfigPayload(config, true).at("chart").at("served_timeframes_ms"),
               (std::vector<int64_t>{100, 1000, 60000, 120000}));
 }
 
