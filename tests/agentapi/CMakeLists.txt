@@ -54,4 +54,10 @@ target_link_libraries(test_SymbolSwitchController PRIVATE GTest::gtest Qt6::Core
 add_test(NAME SymbolSwitchControllerTests COMMAND test_SymbolSwitchController)
 set_tests_properties(SymbolSwitchControllerTests PROPERTIES LABELS "agentapi")
 
+add_executable(test_AgentApiFacade test_AgentApiFacade.cpp)
+target_include_directories(test_AgentApiFacade PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_AgentApiFacade PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets)
+add_test(NAME AgentApiFacadeTests COMMAND test_AgentApiFacade)
+set_tests_properties(AgentApiFacadeTests PROPERTIES LABELS "agentapi" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 sentinel_test_paths()
