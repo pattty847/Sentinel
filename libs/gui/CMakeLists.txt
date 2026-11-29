@@ -41,6 +41,8 @@ set(GRID_CORE_SOURCES
     mainwindow/AgentApiTypes.hpp
     mainwindow/AgentApiSnapshots.cpp
     mainwindow/AgentApiSnapshots.hpp
+    mainwindow/SymbolSwitchController.cpp
+    mainwindow/SymbolSwitchController.hpp
     mainwindow/GuiApiServer.cpp
     mainwindow/GuiApiServer.h
 

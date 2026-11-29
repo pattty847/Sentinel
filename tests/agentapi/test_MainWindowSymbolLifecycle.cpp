@@ -61,20 +61,20 @@ struct MainWindowSymbolLifecyclePeer {
         return std::exchange(window.m_dataSource, std::move(source));
     }
     static void historyReady(MainWindowGPU& window) {
-        window.m_connected = window.m_userSubscribed = window.m_serverConfigReady = true;
+        window.m_connected = window.m_symbolSwitch->m_userSubscribed = window.m_serverConfigReady = true;
     }
     static AgentApi::ViewportSnapshot viewport(const MainWindowGPU& window) { return window.chartAgentPort().snapshot(window.agentApiMetadata()); }
     static UnifiedGridRenderer* renderer(const MainWindowGPU& window) { return window.m_qmlController->getUnifiedGridRenderer(); }
     static void clearChartScene(MainWindowGPU& window) { window.m_qquickView->setSource(QUrl{}); }
     static void arrange(MainWindowGPU& window) { window.m_layoutOrchestrator->arrangeDefaultLayout(window.getDockWidgets()); }
-    static bool subscriptionReady(const MainWindowGPU& window) { return window.m_userSubscribed; }
-    static int retryInterval(const MainWindowGPU& window) { return window.m_heldRetryTimer->interval(); }
-    static bool retryActive(const MainWindowGPU& window) { return window.m_heldRetryTimer->isActive(); }
-    static bool switchTimeoutActive(const MainWindowGPU& window) { return window.m_symbolSwitchTimer->isActive(); }
-    static int switchTimeoutInterval(const MainWindowGPU& window) { return window.m_symbolSwitchTimer->interval(); }
+    static bool subscriptionReady(const MainWindowGPU& window) { return window.m_symbolSwitch->m_userSubscribed; }
+    static int retryInterval(const MainWindowGPU& window) { return window.m_symbolSwitch->m_heldRetryTimer.interval(); }
+    static bool retryActive(const MainWindowGPU& window) { return window.m_symbolSwitch->m_heldRetryTimer.isActive(); }
+    static bool switchTimeoutActive(const MainWindowGPU& window) { return window.m_symbolSwitch->m_symbolSwitchTimer.isActive(); }
+    static int switchTimeoutInterval(const MainWindowGPU& window) { return window.m_symbolSwitch->m_symbolSwitchTimer.interval(); }
     static void fireSwitchTimeout(MainWindowGPU& window) {
-        window.m_symbolSwitchTimer->stop();
-        QMetaObject::invokeMethod(window.m_symbolSwitchTimer, "timeout", Qt::DirectConnection);
+        window.m_symbolSwitch->m_symbolSwitchTimer.stop();
+        QMetaObject::invokeMethod(&window.m_symbolSwitch->m_symbolSwitchTimer, "timeout", Qt::DirectConnection);
     }
     static AgentApi::StateSnapshot state(const MainWindowGPU& window) { return window.agentApiStateSnapshot(); }
     static AgentApi::ControlApply applyLayers(MainWindowGPU& window, const AgentApi::ControlBody& body) {
@@ -85,8 +85,8 @@ struct MainWindowSymbolLifecyclePeer {
     }
     static quint16 apiPort(const MainWindowGPU& window) { return window.m_guiApiServer->port(); }
     static void fireRetry(MainWindowGPU& window) {
-        window.m_heldRetryTimer->stop();
-        QMetaObject::invokeMethod(window.m_heldRetryTimer, "timeout", Qt::DirectConnection);
+        window.m_symbolSwitch->m_heldRetryTimer.stop();
+        QMetaObject::invokeMethod(&window.m_symbolSwitch->m_heldRetryTimer, "timeout", Qt::DirectConnection);
     }
 };
 
