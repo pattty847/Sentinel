@@ -21,7 +21,6 @@
 #include "mainwindow/LayoutOrchestrator.h"
 #include "datasources/IGridDataSource.hpp"
 #include "mainwindow/SymbolSwitchController.hpp"
-#include "render/TpoHistoryPager.hpp"
 #include "../core/trading/TradingTypes.hpp"
 
 // Forward declarations
@@ -121,10 +120,6 @@ private:
     std::unique_ptr<heatmap::HeatmapSettingsModel> m_heatmapSettings;
     HeatmapChartControls* m_heatmapControls = nullptr;
     HeatmapTelemetryDock* m_heatmapTelemetryDock = nullptr;
-    // TPO history: one paced page in flight; see TpoHistoryPager.
-    tpo::HistoryPager m_tpoPager;
-    class QTimer* m_tpoPagerTimer = nullptr;
-    void sendTpoHistoryPage(const std::optional<tpo::HistoryPager::Request>& request);
     ChartDock* m_heatmapDock = nullptr;
     bool m_wasMaximizedBeforeFullscreen = false;
     StatusBar* m_statusBar = nullptr;

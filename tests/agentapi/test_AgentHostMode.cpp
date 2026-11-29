@@ -316,6 +316,14 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
         QRegularExpression::MultilineOption);
     EXPECT_TRUE(flowPermission.match(sourceText).hasMatch())
         << "FlowStreamController must use flowPermitted and AgentHostMode::symbolAllowed for seconds";
+    const QRegularExpression tpoPermission(
+        R"(^\s*,\s*m_tpoHistory\s*\(\s*m_client\s*,\s*symbolPermitted\s*,)",
+        QRegularExpression::MultilineOption);
+    EXPECT_TRUE(tpoPermission.match(sourceText).hasMatch())
+        << "TpoHistoryController must use symbolPermitted";
+    QFile tpo(testpaths::qsource() + "/libs/gui/datasources/TpoHistoryController.cpp");
+    ASSERT_TRUE(tpo.open(QIODevice::ReadOnly));
+    text += QString::fromUtf8(tpo.readAll());
     QFile flow(testpaths::qsource() + "/libs/gui/datasources/FlowStreamController.cpp");
     ASSERT_TRUE(flow.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(flow.readAll());
@@ -327,13 +335,14 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     ASSERT_TRUE(candles.open(QIODevice::ReadOnly));
     text += QString::fromUtf8(candles.readAll());
 
-    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager|CandleStreamController|FlowStreamController)::(\w+)\s*\()",
+    const QRegularExpression definition(R"(^[\w:<>&\* ]*\b(RemoteGridDataSource|OrderBookReplicaManager|CandleStreamController|FlowStreamController|TpoHistoryController)::(\w+)\s*\()",
                                         QRegularExpression::MultilineOption);
     const QRegularExpression send(R"(\bm_client\s*\.\s*(\w+)\s*\()");
     QList<QRegularExpressionMatch> defs;
     int sourceDefinitions = 0, managerDefinitions = 0, managerConstructors = 0;
     int candleDefinitions = 0, candleConstructors = 0;
     int flowDefinitions = 0, flowConstructors = 0;
+    int tpoDefinitions = 0, tpoConstructors = 0;
     for (auto it = definition.globalMatch(text); it.hasNext();) {
         const auto match = it.next();
         defs << match;
@@ -346,6 +355,9 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
         } else if (match.captured(1) == "FlowStreamController") {
             ++flowDefinitions;
             if (match.captured(2) == "FlowStreamController") ++flowConstructors;
+        } else if (match.captured(1) == "TpoHistoryController") {
+            ++tpoDefinitions;
+            if (match.captured(2) == "TpoHistoryController") ++tpoConstructors;
         } else ++sourceDefinitions;
     }
     ASSERT_GT(sourceDefinitions, 20) << "the data source definition scan found too little";
@@ -355,6 +367,9 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
     ASSERT_EQ(candleConstructors, 1) << "the candle controller must have exactly one constructor definition";
     ASSERT_GT(flowDefinitions, 0) << "the flow controller definition scan found nothing";
     ASSERT_EQ(flowConstructors, 1) << "the flow controller must have exactly one constructor definition";
+    ASSERT_GT(tpoDefinitions, 0) << "the TPO controller definition scan found nothing";
+    ASSERT_EQ(tpoConstructors, 1) << "the TPO controller must have exactly one constructor definition";
+    const QRegularExpression tpoGuard(R"(\bm_permitted\s*\()");
     const QRegularExpression storedSecondsPermission(
         R"([:,]\s*m_secondsPermitted\s*\(\s*std::move\s*\(\s*secondsPermitted\s*\)\s*\))");
     const QRegularExpression flowGuard(R"(\bm_permitted\s*\()");
@@ -390,6 +405,11 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
             EXPECT_TRUE(storedSecondsPermission.match(body).hasMatch())
                 << "FlowStreamController must initialize m_secondsPermitted from its secondsPermitted parameter";
         }
+        const bool tpoController = defs[i].captured(1) == "TpoHistoryController";
+        if (tpoController && defs[i].captured(2) == "TpoHistoryController") {
+            EXPECT_TRUE(storedPermission.match(body).hasMatch())
+                << "TpoHistoryController must initialize m_permitted from its permitted parameter";
+        }
         // Wiring is checked above, but initializer references are not guards.
         // Skip parenthesized initializers, including their lambda bodies, to find
         // the function body. Reject brace-init members in scanned constructors:
@@ -422,7 +442,7 @@ TEST(AgentHostModeSources, EveryOutboundRequestInTheDataSourceIsGuarded) {
                 seen << name;
                 // Only the owning controller bodies may use their injected permission check.
                 const bool manager = defs[i].captured(1) == "OrderBookReplicaManager";
-                const auto& expectedGuard = flowController
+                const auto& expectedGuard = tpoController ? tpoGuard : flowController
                     ? (defs[i].captured(2) == "requestNextFlowSecondPage" ? secondsGuard : flowGuard)
                     : candleController
                     ? (defs[i].captured(2) == "onConnected" ? candleReconnectGuard : candleGuard)

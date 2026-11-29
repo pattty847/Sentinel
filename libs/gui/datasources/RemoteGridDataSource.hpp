@@ -2,6 +2,7 @@
 #include "IGridDataSource.hpp"
 #include "CandleStreamController.hpp"
 #include "FlowStreamController.hpp"
+#include "TpoHistoryController.hpp"
 #include "../models/MarketHealth.hpp"
 #include <QDateTime>
 #include <QTimer>
@@ -26,13 +27,7 @@ public:
     const FlowSeriesBuffer& flowBuffer(bool summary = false) const {
         return m_flow.flowBuffer(summary);
     }
-    void requestTpoHistory(const QString& symbol,
-                           int64_t timeframeMs,
-                           int sessionType,
-                           int64_t endTimeMs,
-                           int count,
-                           const QString& requestId) override;
-    void cancelTpoHistory(const QString& symbol, const QString& requestId) override;
+    void requestTpoSelection(const QString& symbol, int64_t timeframeMs, int sessionType, int sessions) override;
     void setCandleHistoryViewport(const QString& symbol, int64_t timeframeMs,
                                  qint64 startMs, qint64 endMs) override;
     void sendTradeCommand(const trading::TradeCommand& command) override;
@@ -78,6 +73,7 @@ private:
     CandleStreamController m_candles; // Destroy candles before their client dependency.
     // Destroy/join flow before candles, books, and their shared stream client.
     FlowStreamController m_flow;
+    TpoHistoryController m_tpoHistory; // Destroy paging/timer before the stream client.
     bool m_connectionActive = false; // GUI-thread mirror of connected/disconnected signals
     qint64 m_candleClockOffsetMs = 0; // tests place the live edge next to their viewport
     ServerConfig m_serverConfig;

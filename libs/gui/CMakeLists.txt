@@ -58,6 +58,8 @@ set(GRID_CORE_SOURCES
     datasources/RemoteGridDataSource.cpp
     datasources/FlowStreamController.hpp
     datasources/FlowStreamController.cpp
+    datasources/TpoHistoryController.hpp
+    datasources/TpoHistoryController.cpp
     datasources/FlowSeriesBuffer.hpp
     datasources/FlowSeriesBuffer.cpp
     datasources/FlowTimingProbe.hpp

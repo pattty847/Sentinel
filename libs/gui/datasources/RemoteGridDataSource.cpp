@@ -31,6 +31,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     , m_candles(m_client, symbolPermitted, AgentHostMode::symbolAllowed, [this] { return candleNow(); }, this)
     , m_flow(m_client, flowPermitted, AgentHostMode::symbolAllowed,
              [this] { return m_connectionActive; }, [this] { return candleNow(); })
+    , m_tpoHistory(m_client, symbolPermitted, [] { return QDateTime::currentMSecsSinceEpoch(); })
 {
     qRegisterMetaType<TpoSlice>("TpoSlice");
     qRegisterMetaType<BookDelta>("BookDelta");
@@ -82,9 +83,9 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
             this, &RemoteGridDataSource::onTpoSliceReceived, Qt::QueuedConnection);
     // Queued after the chunk's slices, so pacing never outruns their delivery.
     connect(&m_client, &SentinelStreamClient::tpoHistoryChunkReceived,
-            this, &IGridDataSource::tpoHistoryChunkReceived, Qt::QueuedConnection);
+            &m_tpoHistory, &TpoHistoryController::onChunk, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::tpoHistoryFailed,
-            this, &IGridDataSource::tpoHistoryFailed, Qt::QueuedConnection);
+            &m_tpoHistory, &TpoHistoryController::onFailure, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::volumeProfileSliceReceived,
             this, &RemoteGridDataSource::onVolumeProfileSliceReceived, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::candleBarUpdateReceived,
@@ -124,7 +125,11 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
                 m_marketHealth.setTransport(MarketHealth::Transport::Reconnecting);
                 const bool wasConnected = m_connectionActive;
                 m_connectionActive = false;
-                if (wasConnected) emit connectionStatusChanged(false);
+                if (wasConnected) {
+                    // Local reset only: the disconnected server session has no jobs to cancel.
+                    m_tpoHistory.onDisconnected();
+                    emit connectionStatusChanged(false);
+                }
             },
             Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::subscriptionRefused,
@@ -187,21 +192,10 @@ void RemoteGridDataSource::setCandleHistoryViewport(const QString& symbol, int64
     m_candles.setCandleHistoryViewport(symbol, timeframeMs, startMs, endMs);
 }
 
-void RemoteGridDataSource::requestTpoHistory(const QString& symbol,
-                                             int64_t timeframeMs,
-                                             int sessionType,
-                                             int64_t endTimeMs,
-                                             int count,
-                                             const QString& requestId) {
-    if (!symbolPermitted(symbol.toStdString(), "tpo history")) return;
-    m_client.requestTpoHistory(symbol.toStdString(), timeframeMs, sessionType, endTimeMs, count,
-                               requestId.toStdString());
+void RemoteGridDataSource::requestTpoSelection(const QString& symbol, int64_t timeframeMs,
+                                               int sessionType, int sessions) {
+    m_tpoHistory.requestTpoSelection(symbol, timeframeMs, sessionType, sessions);
 }
-
-void RemoteGridDataSource::cancelTpoHistory(const QString& symbol, const QString& requestId) {
-    m_client.cancelTpoHistory(symbol.toStdString(), requestId.toStdString());
-}
-
 
 void RemoteGridDataSource::sendTradeCommand(const trading::TradeCommand& command) {
     // --agent-host: the one place every TradeCommand passes (dock buttons, shortcuts, the chart's
