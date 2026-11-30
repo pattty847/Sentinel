@@ -98,6 +98,41 @@ def decode(opcode, body):
     return {"wire": body[:4].hex(), "bytes": len(body)}
 
 
+def read_message(exact):
+    """Read one WebSocket message. Beast auto-fragments large writes, so a
+    binary message arrives as opcode 2 followed by continuation frames
+    (opcode 0); the message type is the first fragment's opcode."""
+    parts = []
+    message_opcode = None
+    while True:
+        a, b = exact(2)
+        n = b & 127
+        if n == 126:
+            n = struct.unpack("!H", exact(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", exact(8))[0]
+        if b & 128 or n > 64 * 1024 * 1024:
+            raise ValueError("bad server WebSocket frame")
+        payload = exact(n)
+        opcode = a & 15
+        if opcode == 8:
+            return {"close": payload.hex()}
+        if opcode in (9, 10):
+            continue  # control frames may interleave with fragments
+        if opcode == 0:
+            if message_opcode is None:
+                raise ValueError("continuation frame without a message start")
+        elif opcode in (1, 2):
+            if message_opcode is not None:
+                raise ValueError("new message inside a fragmented message")
+            message_opcode = opcode
+        else:
+            raise ValueError(f"unexpected WebSocket opcode {opcode}")
+        parts.append(payload)
+        if a & 128:
+            return decode(message_opcode, b"".join(parts))
+
+
 class Peer:
     def __init__(self, port, certificate):
         context = ssl.create_default_context(cafile=str(certificate))
@@ -137,25 +172,7 @@ class Peer:
 
     def receive(self, timeout=3):
         self.sock.settimeout(timeout)
-        parts = []
-        while True:
-            a, b = self.exact(2)
-            n = b & 127
-            if n == 126:
-                n = struct.unpack("!H", self.exact(2))[0]
-            elif n == 127:
-                n = struct.unpack("!Q", self.exact(8))[0]
-            if b & 128 or n > 64 * 1024 * 1024:
-                raise ValueError("bad server WebSocket frame")
-            payload = self.exact(n)
-            opcode = a & 15
-            if opcode == 8:
-                return {"close": payload.hex()}
-            if opcode == 9:
-                continue
-            parts.append(payload)
-            if a & 128:
-                return decode(opcode if opcode else 1, b"".join(parts))
+        return read_message(self.exact)
 
     def close(self):
         self.sock.close()
@@ -570,6 +587,17 @@ def rest_recovery(fixture, port, rest_port, trace):
         peer.close()
 
 
+# Per-process identities that differ between any two runs, even of one build:
+# trading_snapshot.epoch is a random instance id the client uses to detect a
+# server restart. compare() masks these and nothing else.
+PROCESS_IDENTITY = {"trading_snapshot": ("epoch",)}
+
+
+def comparable(frame):
+    fields = PROCESS_IDENTITY.get(kind(frame), ())
+    return {key: ("<process>" if key in fields else value) for key, value in frame.items()}
+
+
 def compare(a, b):
     left, right = json.loads(Path(a).read_text()), json.loads(Path(b).read_text())
     if set(left["scenarios"]) != set(right["scenarios"]):
@@ -580,7 +608,8 @@ def compare(a, b):
         stable = lambda result: {key: value for key, value in result.items() if key not in variable}
         if stable(left["scenarios"][name]) != stable(right["scenarios"][name]):
             raise AssertionError(f"{name}: scenario outcome changed")
-        old, new = left["traces"][name], right["traces"][name]
+        old = [comparable(f) for f in left["traces"][name]]
+        new = [comparable(f) for f in right["traces"][name]]
         x, y = [kind(f) for f in old], [kind(f) for f in new]
         if x == y:
             if old != new:
@@ -638,6 +667,28 @@ def main():
             assert len(trace) == 3
         else:
             raise AssertionError("missing reply accepted")
+        def wire(chunks):
+            data = b"".join(bytes([fin << 7 | opcode, len(part)]) + part
+                            for fin, opcode, part in chunks)
+            view = memoryview(data)
+            def exact(count):
+                nonlocal view
+                part, view = bytes(view[:count]), view[count:]
+                return part
+            return exact
+        header = json.dumps({"type": "flow_history_chunk", "req": 23, "status": "complete"}).encode()
+        fhe1 = b"FHE1" + struct.pack("<I", len(header)) + header + b"\xce\x01"
+        frame = read_message(wire([(0, 2, fhe1[:5]), (0, 9, b""), (0, 0, fhe1[5:40]),
+                                   (1, 0, fhe1[40:])]))
+        assert kind(frame) == "flow_history_chunk" and frame["header"]["req"] == 23, frame
+        frame = read_message(wire([(0, 1, b'{"type":'), (1, 0, b'"ack"}')]))
+        assert kind(frame) == "ack", frame
+        try:
+            read_message(wire([(1, 0, b"orphan")]))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("orphan continuation accepted")
         assert binary_commit(Path(__file__)) == subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2], text=True).strip()
         assert binary_commit(Path(__file__), "explicit-revision") == "explicit-revision"
@@ -668,6 +719,19 @@ def main():
             a.write_text(json.dumps({"scenarios": {"mixed": {}}, "traces": {"mixed": [text, chunk]}}))
             b.write_text(json.dumps({"scenarios": {"mixed": {}}, "traces": {"mixed": [chunk, text]}}))
             assert len(compare(a, b)["order_differences"]) == 1
+            snapshot = {"type": "trading_snapshot", "epoch": "aa", "reason": "connect"}
+            a.write_text(json.dumps({"scenarios": {"mixed": {}}, "traces": {"mixed": [snapshot]}}))
+            b.write_text(json.dumps({"scenarios": {"mixed": {}}, "traces": {"mixed": [
+                {**snapshot, "epoch": "bb"}]}}))
+            assert compare(a, b)["order_differences"] == []
+            b.write_text(json.dumps({"scenarios": {"mixed": {}}, "traces": {"mixed": [
+                {**snapshot, "epoch": "bb", "reason": "restart"}]}}))
+            try:
+                compare(a, b)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError("changed trading_snapshot reason accepted")
             b.write_text(json.dumps({"scenarios": {"mixed": {}}, "traces": {"mixed": [
                 {"type": "error"}, chunk]}}))
             try:
