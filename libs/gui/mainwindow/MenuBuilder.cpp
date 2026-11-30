@@ -1,4 +1,5 @@
 #include "MenuBuilder.h"
+#include "DockFloatActions.hpp"
 #include "../config/TooltipHelp.hpp"
 #include <QDockWidget>
 #include <QKeySequence>
@@ -14,9 +15,15 @@
 #include <QMessageBox>
 #include <QObject>
 #include <QQuickItem>
+#include <QMainWindow>
 
-MenuBuilder::MenuBuilder(QMenuBar* menuBar) : m_menuBar(menuBar) {
+MenuBuilder::MenuBuilder(QMainWindow* window) : m_menuBar(window->menuBar()), m_window(window) {
 }
+
+MenuBuilder::MenuBuilder(QMenuBar* menuBar) : m_menuBar(menuBar), m_window(nullptr) {
+}
+
+MenuBuilder::~MenuBuilder() = default;
 
 void MenuBuilder::buildMenus(const DockWidgets& docks, const Callbacks& callbacks) {
     buildViewMenu(docks, callbacks);
@@ -27,6 +34,7 @@ void MenuBuilder::buildMenus(const DockWidgets& docks, const Callbacks& callback
 
 void MenuBuilder::buildViewMenu(const DockWidgets& docks, const Callbacks& callbacks) {
     m_viewMenu = m_menuBar->addMenu("&View");
+    if (m_window) m_dockFloatActions = std::make_unique<DockFloatActions>(m_window, m_viewMenu);
     
     if (docks.heatmapDock) {
         m_viewMenu->addAction(docks.heatmapDock->toggleViewAction());

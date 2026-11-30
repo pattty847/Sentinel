@@ -241,7 +241,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
             m_heatmapControls->requestTelemetryVisible(m_heatmapSettings->settings().showTelemetry);
         });
     // Defer arrangeDefaultLayout() until after show: resizeDocks() fails at default 640x480.
-    m_menuBuilder = std::make_unique<MenuBuilder>(menuBar());
+    m_menuBuilder = std::make_unique<MenuBuilder>(this);
     m_shortcutBinder = std::make_unique<ShortcutBinder>(this);
     setupMenuBar();
     setupShortcuts();
