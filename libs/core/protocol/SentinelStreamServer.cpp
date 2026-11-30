@@ -780,30 +780,29 @@ class Session : public std::enable_shared_from_this<Session> {
                             std::function<void(const protocol::chunks::Key&)> after = {}) {
         ++chunkJobs_;
         const auto key = batch->items[n].key;
-        const auto executor = ws_.get_executor();
-        const bool queued = owner_->submitHistoryTask([weak = weak_from_this(), executor, service,
-            batch, n, key, have = batch->items[n].have, after = std::move(after)] {
-            recording::FlowChunkService::Reply reply;
-            try { reply = service->serve(key, have); }
-            catch (const std::exception& e) {
-                sLog_Warning("Flow chunk request failed instrument=" << key.instrument << " start=" << key.startMs << " error=" << e.what());
-                reply.bytes = recording::FlowChunkService::error(key, heatmap::ChunkError::BuildFailed,
-                                                                  "flow chunk build failed");
-            }
-            auto payload = reply.bytes ? chunkEnvelope(batch->req, *reply.bytes) : std::string{};
-            if (after) after(key);
-            net::post(executor, [weak, service, batch, n, reply = std::move(reply), payload = std::move(payload)]() mutable {
-                const auto self = weak.lock();
-                if (!self) return;
-                if (self->chunkJobs_) --self->chunkJobs_;
-                if (self->closing_.load()) return;
+        using Result = std::pair<recording::FlowChunkService::Reply, std::string>;
+        const bool queued = offload(
+            [service, batch, key, have = batch->items[n].have, after = std::move(after)](std::stop_token) {
+                auto reply = service->serve(key, have);
+                auto payload = reply.bytes ? chunkEnvelope(batch->req, *reply.bytes) : std::string{};
+                if (after) after(key);
+                return Result{std::move(reply), std::move(payload)};
+            }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
+            [service, batch, n, key](Session& self, std::optional<Result> result, std::string error) {
+                if (!result) {
+                    sLog_Warning("Flow chunk request failed instrument=" << key.instrument << " start=" << key.startMs << " error=" << error);
+                    recording::FlowChunkService::Reply reply;
+                    reply.bytes = recording::FlowChunkService::error(key, heatmap::ChunkError::BuildFailed,
+                                                                      "flow chunk build failed");
+                    auto payload = chunkEnvelope(batch->req, *reply.bytes);
+                    result = Result{std::move(reply), std::move(payload)};
+                }
                 auto& item = batch->items[n];
-                item.reply = std::move(reply); item.payload = std::move(payload);
+                item.reply = std::move(result->first); item.payload = std::move(result->second);
                 item.ready = true; item.charged = true;
-                self->chunkBytes_ += item.payload.size();
-                self->drainFlowChunks(batch, service);
+                self.chunkBytes_ += item.payload.size();
+                self.drainFlowChunks(batch, service);
             });
-        });
         if (!queued) --chunkJobs_;
         return queued;
     }
