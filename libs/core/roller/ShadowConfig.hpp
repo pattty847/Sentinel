@@ -1,4 +1,5 @@
 #pragma once
+#include "CandleRestore.hpp"
 #include "marketdata/model/TradeData.h"
 #include <atomic>
 #include <chrono>
@@ -16,7 +17,6 @@ struct Hmc2Record;
 namespace sentinel::roller {
 struct Grid;
 struct JournalRecord;
-struct CandleRestore;
 // Journal live feed: the server's live model follows
 // the capture journal instead of a Coinbase WebSocket. Installed by the server,
 // never read from config and not part of configHash. Every call is made on the
