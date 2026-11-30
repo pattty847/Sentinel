@@ -261,12 +261,11 @@ TEST_F(EngineConnectTimeout, StaleHeartbeatCloseToSilentPeerIsBoundedThenReconne
     ASSERT_FALSE(observed.downs.empty());
     const auto accepts = peer.accepts();
     ASSERT_GE(accepts.size(), 2u);
-    // Stale detection and close still finish within 5 s of their deadlines,
-    // far below Beast's 30 s default close timeout.
+    // The 1500 ms allowance must stay below the 3 s close and 5 s stale-backoff defaults.
     const auto upToDown = observed.downs.front() - observed.ups.front();
     EXPECT_GE(upToDown, policy.heartbeatStale + options.closeTimeout - 5ms);
-    EXPECT_LT(upToDown, policy.heartbeatStale + options.closeTimeout + 5s);
-    EXPECT_LT(accepts[1] - observed.downs.front(), policy.staleHeartbeatDelay + 5s);
+    EXPECT_LT(upToDown, policy.heartbeatStale + options.closeTimeout + 1500ms);
+    EXPECT_LT(accepts[1] - observed.downs.front(), policy.staleHeartbeatDelay + 1500ms);
     EXPECT_TRUE(std::any_of(observed.errors.begin(), observed.errors.end(),
         [](auto& e) { return e.find("close timed out") != std::string::npos; }));
 }
@@ -298,6 +297,7 @@ TEST_F(EngineConnectTimeout, RemoveReturnsBeforeDeadPeerCloseAndStopDrainsRetire
         ~Restore() { qInstallMessageHandler(previous); std::lock_guard lock(retiredLogMutex); retiredLog = nullptr; }
     } restore{previous};
     Peer peer(tls.server, Peer::Mode::WsSilent);
+    options.connectTimeout = 3s; // TLS setup is outside the remove/retire deadline.
     options.closeTimeout = 800ms;
     start(peer.port());
     ASSERT_TRUE(observed.wait([](auto& o) { return !o.ups.empty(); }));
