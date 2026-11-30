@@ -6,6 +6,7 @@ provider, data directory, or deployment tool is consulted.
 """
 import argparse
 import base64
+from collections import Counter
 import hashlib
 import json
 import os
@@ -49,6 +50,17 @@ def allocated_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return checked_port(sock.getsockname()[1])
+
+
+def binary_commit(binary, override=None):
+    if override:
+        return override
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(binary.parent), "rev-parse", "HEAD"],
+            text=True, stderr=subprocess.PIPE).strip()
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError("cannot identify binary worktree; pass --base-commit") from error
 
 
 def decode(opcode, body):
@@ -236,77 +248,113 @@ class RestHandler(socketserver.StreamRequestHandler):
                          + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
 
 
-def collect(peer, until, limit=100, timeout=5):
+def frame_counts(frames):
+    return dict(sorted(Counter(kind(frame) for frame in frames).items()))
+
+
+def diagnostic(scenario, step, waited_for, trace, **state):
+    return (f"scenario={scenario} step={step} waited_for={waited_for} "
+            f"counts={frame_counts(trace)} state={state} last={trace[-3:]}")
+
+
+def collect(peer, trace, until, *, scenario, step, waited_for, timeout=5):
     frames = []
     deadline = time.monotonic() + timeout
-    while len(frames) < limit and time.monotonic() < deadline:
+    failure = "timeout"
+    while time.monotonic() < deadline:
         try:
-            frame = peer.receive(max(.1, deadline - time.monotonic()))
+            frame = peer.receive(max(.001, deadline - time.monotonic()))
         except socket.timeout:
             break
+        except (EOFError, OSError, ValueError) as error:
+            failure = f"read failed: {error}"
+            break
         frames.append(frame)
-        if until(frame):
+        trace.append(frame)
+        try:
+            matched = until(frame)
+        except Exception as error:
+            raise AssertionError(diagnostic(scenario, step, waited_for, trace,
+                                            reason=f"predicate failed: {error}")) from error
+        if matched:
             return frames
-    raise AssertionError(f"missing expected frame; last={frames[-3:]}")
+    raise AssertionError(diagnostic(scenario, step, waited_for, trace, reason=failure,
+                                    timeout_s=timeout, observed=len(frames),
+                                    wait_counts=frame_counts(frames)))
 
 
 def kind(frame):
     return frame.get("type") or frame.get("header", {}).get("type") or frame.get("wire")
 
 
-def quiet(peer):
+def quiet(peer, trace, scenario, step):
     try:
         unexpected = peer.receive(.5)
     except socket.timeout:
         return
-    raise AssertionError(f"stale traffic: {unexpected}")
+    trace.append(unexpected)
+    raise AssertionError(diagnostic(scenario, step, "no_stale_traffic", trace,
+                                    unexpected=unexpected))
 
 
-def opening(peer):
-    frames = collect(peer, lambda f: kind(f) == "trading_snapshot")
-    assert any(kind(f) == "server_config" for f in frames), frames
+def opening(peer, trace, scenario, step="opening"):
+    frames = collect(peer, trace, lambda f: kind(f) == "trading_snapshot",
+                     scenario=scenario, step=step, waited_for="trading_snapshot")
+    assert any(kind(f) == "server_config" for f in frames), diagnostic(
+        scenario, step, "server_config", trace)
     return frames
 
 
 def mixed(fixture, port, trace):
     peer = Peer(port, fixture.cert)
     try:
-        trace.extend(opening(peer))
+        opening(peer, trace, "mixed")
         peer.send({"type": "subscribe", "symbol": "BTC-USD"})
-        trace.extend(collect(peer, lambda f: kind(f) == "ack"))
-        assert kind(trace[-1]) == "ack"
+        collect(peer, trace, lambda f: kind(f) == "ack", scenario="mixed",
+                step="subscribe", waited_for="ack")
+        assert kind(trace[-1]) == "ack", diagnostic("mixed", "subscribe", "ack", trace)
         peer.send({"type": "flow_live_subscribe", "sub": 1, "symbol": "BTC-USD",
                    "timeframe_ms": 60000})
         peer.send({"type": "candle_live_select", "symbol": "BTC-USD",
                    "timeframe_ms": 60000, "selection": 1})
-        trace.extend(collect(peer, lambda f: kind(f) == "candle_live_selected", timeout=5))
+        collect(peer, trace, lambda f: kind(f) == "candle_live_selected",
+                scenario="mixed", step="select_candle", waited_for="candle_live_selected")
         if not any(kind(f) == "flow_live_ready" for f in trace):
-            trace.extend(collect(peer, lambda f: kind(f) == "flow_live_ready", timeout=5))
+            collect(peer, trace, lambda f: kind(f) == "flow_live_ready",
+                    scenario="mixed", step="subscribe_flow", waited_for="flow_live_ready")
         fixture.command("book")
         fixture.command("trade", count=3)
         fixture.command("watermark", at_ms=EPOCH + 90000)
         fixture.command("fence")
         peer.send({"type": "trade_history_request", "req": 1, "symbol": "BTC-USD",
                    "start_ms": EPOCH, "end_ms": EPOCH + 120000})
-        trace.extend(collect(peer, lambda f: kind(f) == "trade_history_chunk", timeout=10))
+        collect(peer, trace, lambda f: kind(f) == "trade_history_chunk",
+                scenario="mixed", step="trade_history_request", waited_for="trade_history_chunk", timeout=10)
         peer.send({"type": "heatmap_chunk_request", "req": 3, "symbol": "BTC-USD",
                    "source": "hmc2.near", "level_ms": 60000,
                    "starts": [EPOCH, EPOCH + 3600000]})
-        trace.extend(collect(peer, lambda f: kind(f) == "SHE1" and f["start_ms"] == EPOCH + 3600000))
+        collect(peer, trace, lambda f: kind(f) == "SHE1" and f["start_ms"] == EPOCH + 3600000,
+                scenario="mixed", step="heatmap_chunk_request", waited_for="SHE1 second start")
         chunks = [f for f in trace if kind(f) == "SHE1" and f["req"] == 3]
-        assert [f["start_ms"] for f in chunks] == [EPOCH, EPOCH + 3600000], chunks
+        assert [f["start_ms"] for f in chunks] == [EPOCH, EPOCH + 3600000], diagnostic(
+            "mixed", "heatmap_chunk_request", "two ordered SHE1 starts", trace, chunks=chunks)
         peer.send({"type": "flow_history_request", "req": 2, "symbol": "BTC-USD",
                    "timeframe_ms": 60000, "end_time_ms": EPOCH + 60000, "limit": 1})
-        trace.extend(collect(peer, lambda f: kind(f) == "flow_history_chunk", timeout=10))
-        deadline = time.monotonic() + 3
-        while not {"trade", "snapshot"} <= {kind(f) for f in trace} and time.monotonic() < deadline:
-            trace.append(peer.receive(deadline - time.monotonic()))
-        assert any(kind(f) == "trade" for f in trace), "missing model trade"
-        assert any(kind(f) == "snapshot" for f in trace), "missing model book snapshot"
+        collect(peer, trace, lambda f: kind(f) == "flow_history_chunk",
+                scenario="mixed", step="flow_history_request", waited_for="flow_history_chunk", timeout=10)
+        if not {"trade", "snapshot"} <= {kind(f) for f in trace}:
+            collect(peer, trace, lambda _: {"trade", "snapshot"} <= {kind(f) for f in trace},
+                    scenario="mixed", step="model_events", waited_for="trade and snapshot", timeout=3)
+        assert any(kind(f) == "trade" for f in trace), diagnostic(
+            "mixed", "model_events", "trade", trace)
+        assert any(kind(f) == "snapshot" for f in trace), diagnostic(
+            "mixed", "model_events", "snapshot", trace)
         types = [kind(f) for f in trace]
-        assert types.index("ack") < types.index("snapshot"), types
+        assert types.index("ack") < types.index("snapshot"), diagnostic(
+            "mixed", "subscribe_order", "ack before snapshot", trace)
         ready = types.index("flow_live_ready")
-        assert all(t != "flow_bar" for t in types[:ready]), types
+        assert all(t != "flow_bar" for t in types[:ready]), diagnostic(
+            "mixed", "flow_replay_order", "ready before live flow_bar", trace)
         return {"frames": len(trace), "types": types}
     finally:
         peer.close()
@@ -326,14 +374,17 @@ def slow_reader(fixture, port, trace):
             except (EOFError, OSError):
                 break
     try:
-        opening(slow)
-        opening(active)
+        opening(slow, trace, "slow_reader", "slow_opening")
+        opening(active, trace, "slow_reader", "active_opening")
         slow.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
         slow.send({"type": "subscribe", "symbol": "BTC-USD"})
         active.send({"type": "subscribe", "symbol": "BTC-USD"})
-        collect(slow, lambda f: kind(f) == "ack")
-        collect(active, lambda f: kind(f) == "ack")
-        assert len(fixture.command("status")["sessions"]) == 2
+        collect(slow, trace, lambda f: kind(f) == "ack", scenario="slow_reader",
+                step="slow_subscribe", waited_for="ack")
+        collect(active, trace, lambda f: kind(f) == "ack", scenario="slow_reader",
+                step="active_subscribe", waited_for="ack")
+        assert len(fixture.command("status")["sessions"]) == 2, diagnostic(
+            "slow_reader", "subscriptions", "two sessions", trace)
         reader = threading.Thread(target=drain, daemon=True)
         reader.start()
         fixture.command("flood", count=200000)
@@ -352,18 +403,24 @@ def slow_reader(fixture, port, trace):
         stop.set()
         reader.join(timeout=2)
         trace.extend(frames[:50])
-        assert closed and peak >= 16 * 1024 * 1024 - 512, (closed, peak)
-        assert sum(kind(f) == "trade" for f in frames) > 10, "active client stalled"
+        assert closed and peak >= 16 * 1024 * 1024 - 512, diagnostic(
+            "slow_reader", "write_limit", "16 MiB close", trace, closed=closed, peak_bytes=peak)
+        assert sum(kind(f) == "trade" for f in frames) > 10, diagnostic(
+            "slow_reader", "active_peer", "more than 10 trades", frames)
         time.sleep(.3)
         logs = list(fixture.log_dir.glob("*.log"))
         reasons = [line.split("reason=", 1)[1].split(" subscriptions=", 1)[0]
                    for path in [*logs, fixture.stderr_path]
                    for line in path.read_text(errors="replace").splitlines()
                    if "Sentinel client session closed:" in line and "reason=" in line]
-        assert "write backlog exceeded" in reasons, reasons
+        assert "write backlog exceeded" in reasons, diagnostic(
+            "slow_reader", "close_reason", "write backlog exceeded", trace, reasons=reasons)
         return {"peak_bytes": peak, "active_frames": len(frames), "close_reasons": reasons}
     finally:
-        fixture.command("flood_stop")
+        try:
+            fixture.command("flood_stop")
+        except Exception:
+            pass  # preserve the scenario failure while cleaning up
         stop.set()
         slow.close()
         active.close()
@@ -371,7 +428,7 @@ def slow_reader(fixture, port, trace):
 
 def disconnect_history(fixture, port, trace):
     first = Peer(port, fixture.cert)
-    opening(first)
+    opening(first, trace, "disconnect_history", "first_opening")
     fixture.command("history_hold", enabled=True)
     request = {"type": "trade_history_request", "req": 21, "symbol": "BTC-USD",
                "start_ms": EPOCH, "end_ms": EPOCH + 120000}
@@ -379,28 +436,33 @@ def disconnect_history(fixture, port, trace):
     deadline = time.monotonic() + 5
     while not fixture.command("status")["history_entered"]:
         if time.monotonic() > deadline:
-            raise AssertionError("first history job never entered the journal")
+            raise AssertionError(diagnostic("disconnect_history", "first_job",
+                                            "history_entered", trace))
         time.sleep(.02)
     first.close()
     deadline = time.monotonic() + 5
     while fixture.command("status")["sessions"]:
         if time.monotonic() > deadline:
-            raise AssertionError("disconnected history session remained registered")
+            raise AssertionError(diagnostic("disconnect_history", "first_disconnect",
+                                            "zero registered sessions", trace))
         time.sleep(.02)
     fixture.command("history_hold", enabled=False)
     deadline = time.monotonic() + 5
     while fixture.command("status")["trade_history_busy"]:
         if time.monotonic() > deadline:
-            raise AssertionError("history flight was not released after disconnect")
+            raise AssertionError(diagnostic("disconnect_history", "flight_release",
+                                            "trade_history_busy=false", trace))
         time.sleep(.02)
     second = Peer(port, fixture.cert)
     try:
-        opening(second)
+        opening(second, trace, "disconnect_history", "second_opening")
         second.send({**request, "req": 22})
-        frames = collect(second, lambda f: kind(f) == "trade_history_chunk", timeout=10)
-        trace.extend(frames)
+        frames = collect(second, trace, lambda f: kind(f) == "trade_history_chunk",
+                         scenario="disconnect_history", step="second_trade_history_request",
+                         waited_for="trade_history_chunk req=22", timeout=10)
         reply = frames[-1]["header"]
-        assert reply["req"] == 22 and reply["status"] != "refused", reply
+        assert reply["req"] == 22 and reply["status"] != "refused", diagnostic(
+            "disconnect_history", "second_reply", "non-refused req=22", trace, reply=reply)
         return {"second_status": reply["status"], "first_disconnected": True}
     finally:
         second.close()
@@ -411,20 +473,22 @@ def restart(fixture, binary, root, port, rest_port, trace):
     fixture.command("start")
     peer = Peer(port, fixture.cert)
     try:
-        trace.extend(f for f in opening(peer) if kind(f) == "server_config")
-        quiet(peer)
+        opening(peer, trace, "restart", "listener_opening")
+        quiet(peer, trace, "restart", "listener_quiet")
     finally:
         peer.close()
     cert_dir = fixture.home
     first_exit = fixture.close()
-    assert first_exit == 0, first_exit
+    assert first_exit == 0, diagnostic("restart", "first_process_exit", "exit=0", trace,
+                                       exit_status=first_exit)
     other = Fixture(binary, root, port, rest_port, reuse=cert_dir)
     try:
         peer = Peer(port, other.cert)
         try:
-            trace.extend(f for f in opening(peer) if kind(f) == "server_config")
-            quiet(peer)
-            assert other.cert.read_bytes() == (cert_dir / "fixture.crt").read_bytes()
+            opening(peer, trace, "restart", "process_opening")
+            quiet(peer, trace, "restart", "process_quiet")
+            assert other.cert.read_bytes() == (cert_dir / "fixture.crt").read_bytes(), diagnostic(
+                "restart", "certificate_reuse", "same certificate", trace)
         finally:
             peer.close()
         return other, {"listener_restarted": True, "process_restarted": True,
@@ -437,24 +501,30 @@ def restart(fixture, binary, root, port, rest_port, trace):
 def rest_recovery(fixture, port, rest_port, trace):
     peer = Peer(port, fixture.cert)
     try:
-        opening(peer)
+        opening(peer, trace, "rest_recovery")
         request = {"type": "candle_history_request", "symbol": "BTC-USD",
                    "timeframe_ms": 60000, "end_time_ms": 1730000040000, "limit": 1}
         peer.send(request)
-        frames = collect(peer, lambda f: kind(f) in ("candle_history_chunk", "error"), timeout=5)
-        trace.extend(frames)
-        assert kind(frames[-1]) == "error", frames[-1]
+        frames = collect(peer, trace, lambda f: kind(f) in ("candle_history_chunk", "error"),
+                         scenario="rest_recovery", step="refusing_stub",
+                         waited_for="candle_history_chunk or error")
+        assert kind(frames[-1]) == "error", diagnostic(
+            "rest_recovery", "refusing_stub", "error", trace)
         stub = RestStub(rest_port, fixture.home)
         try:
             peer.send(request)
-            stalled = collect(peer, lambda f: kind(f) in ("candle_history_chunk", "error"), timeout=5)
-            trace.extend(stalled)
-            assert kind(stalled[-1]) == "error", stalled[-1]
+            stalled = collect(peer, trace, lambda f: kind(f) in ("candle_history_chunk", "error"),
+                              scenario="rest_recovery", step="stalling_stub",
+                              waited_for="candle_history_chunk or error")
+            assert kind(stalled[-1]) == "error", diagnostic(
+                "rest_recovery", "stalling_stub", "error", trace)
             stub.mode = "recover"
             peer.send(request)
-            recovered = collect(peer, lambda f: kind(f) in ("candle_history_chunk", "error"), timeout=5)
-            trace.extend(recovered)
-            assert kind(recovered[-1]) == "candle_history_chunk", recovered[-1]
+            recovered = collect(peer, trace, lambda f: kind(f) in ("candle_history_chunk", "error"),
+                                scenario="rest_recovery", step="recovered_stub",
+                                waited_for="candle_history_chunk or error")
+            assert kind(recovered[-1]) == "candle_history_chunk", diagnostic(
+                "rest_recovery", "recovered_stub", "candle_history_chunk", trace)
             return {"initial": "refused", "stalled": "timeout", "recovered": True}
         finally:
             stub.close()
@@ -497,10 +567,42 @@ def main():
     parser.add_argument("mode", choices=("run", "compare", "self-test"))
     parser.add_argument("files", nargs="*")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--base-commit", help="Revision used to build a binary outside a Git worktree")
     parser.add_argument("--port", type=int)
     parser.add_argument("--scratch-parent", type=Path, default=Path(tempfile.gettempdir()))
     args = parser.parse_args()
     if args.mode == "self-test":
+        class FakePeer:
+            def __init__(self, frames):
+                self.frames = iter(frames)
+
+            def receive(self, _timeout):
+                try:
+                    return next(self.frames)
+                except StopIteration:
+                    raise socket.timeout() from None
+
+        bars = [{"type": "candle_bar_closed"} for _ in range(150)]
+        trace = []
+        collect(FakePeer([*bars, {"type": "trade_history_chunk"}]), trace,
+                lambda frame: kind(frame) == "trade_history_chunk", scenario="self_test",
+                step="more_than_100_live_frames", waited_for="trade_history_chunk", timeout=1)
+        assert len(trace) == 151 and frame_counts(trace)["candle_bar_closed"] == 150
+        trace = []
+        try:
+            collect(FakePeer(bars[:3]), trace, lambda _: False, scenario="self_test",
+                    step="missing_reply", waited_for="trade_history_chunk", timeout=1)
+        except AssertionError as error:
+            message = str(error)
+            assert all(part in message for part in ("scenario=self_test", "step=missing_reply",
+                                                    "waited_for=trade_history_chunk",
+                                                    "'candle_bar_closed': 3")), message
+            assert len(trace) == 3
+        else:
+            raise AssertionError("missing reply accepted")
+        assert binary_commit(Path(__file__)) == subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2], text=True).strip()
+        assert binary_commit(Path(__file__), "explicit-revision") == "explicit-revision"
         for port in LIVE_PORTS:
             try:
                 checked_port(port)
@@ -547,6 +649,7 @@ def main():
     if binary is None:
         binary = Path(__file__).resolve().parents[2] / "build/mac-clang/tests/servermodel/candle_fixture_server"
     binary = binary.resolve(strict=True)
+    revision = binary_commit(binary, args.base_commit)
     port = checked_port(args.port) if args.port else allocated_port()
     rest_port = allocated_port()
     while rest_port == port:
@@ -554,7 +657,7 @@ def main():
     root = Path(tempfile.mkdtemp(prefix="sentinel-stream-scenario-",
                                 dir=safe_scratch_parent(args.scratch_parent))).resolve()
     fixture = None
-    summary = {"base_commit": "209f74ee", "binary": str(binary), "scratch": str(root),
+    summary = {"base_commit": revision, "binary": str(binary), "scratch": str(root),
                "ports": {"stream": port, "rest": rest_port}, "scenarios": {},
                "traces": {}, "counters": {}, "exit_status": None}
     try:
@@ -564,12 +667,21 @@ def main():
                           ("disconnect_history", lambda t: disconnect_history(fixture, port, t)),
                           ("rest_recovery", lambda t: rest_recovery(fixture, port, rest_port, t))):
             trace = []
-            summary["scenarios"][name] = run(trace)
             summary["traces"][name] = trace
+            try:
+                summary["scenarios"][name] = run(trace)
+            except Exception as error:
+                summary["scenarios"][name] = {"error": str(error), "counts": frame_counts(trace)}
+                raise RuntimeError(f"scenario={name} {error}") from error
             summary["counters"][name] = {key: value for key, value in summary["scenarios"][name].items()
                                           if isinstance(value, (int, float)) and not isinstance(value, bool)}
         trace = []
-        fixture, result = restart(fixture, binary, root, port, rest_port, trace)
+        summary["traces"]["restart"] = trace
+        try:
+            fixture, result = restart(fixture, binary, root, port, rest_port, trace)
+        except Exception as error:
+            summary["scenarios"]["restart"] = {"error": str(error), "counts": frame_counts(trace)}
+            raise RuntimeError(f"scenario=restart {error}") from error
         summary["scenarios"]["restart"] = result
         summary["traces"]["restart"] = trace
         summary["exit_status"] = fixture.close()
