@@ -775,9 +775,7 @@ class Session : public std::enable_shared_from_this<Session> {
     // Executor: job accounting has settled; admit the completed payload.
     void onChunkReply(std::string payload) {
         if (closing_.load(std::memory_order_acquire)) return;
-        chunkBytes_ += payload.size();
-        write_queue_.push_back({std::move(payload), true, true});
-        if (write_queue_.size() == 1) internal_async_write();
+        enqueue({std::move(payload), true}, WriteCharge::ChunkChargeNow);
     }
     // Every admitted start completes with one response, including a generation
     // change between worker completion and queue admission.
@@ -827,7 +825,7 @@ class Session : public std::enable_shared_from_this<Session> {
             const bool idle = write_queue_.empty();
             if (item.charged) {
                 const bool accepted = service->admit(item.key, item.reply, [&] {
-                    write_queue_.push_back({std::move(item.payload), true, true});
+                    enqueue({std::move(item.payload), true}, WriteCharge::ChunkAlreadyCharged);
                 });
                 if (accepted) {
                     if (idle) internal_async_write();
@@ -1721,9 +1719,7 @@ public:
             return;
         }
 #endif
-        chunkBytes_ += payload.size();
-        write_queue_.push_back({std::move(payload), true, true});
-        if (write_queue_.size() == 1) internal_async_write();
+        enqueue({std::move(payload), true}, WriteCharge::ChunkChargeNow);
     }
     void handleTradeHistory(const nlohmann::json& j) {
         using namespace protocol;
@@ -2033,18 +2029,7 @@ public:
                         if (!self || !subscription || !subscription->active.load() || self->closing_.load()) {
                             slot->release(bytes); return;
                         }
-                        PendingWrite write{std::move(payload), true, false, true, subscription};
-                        if (self->write_queue_.empty()) {
-                            self->write_queue_.push_back(std::move(write));
-                            self->internal_async_write();
-                        } else {
-                            // Prioritize live behind the in-flight write while
-                            // retaining FIFO among all queued raw siblings.
-                            auto position = std::next(self->write_queue_.begin());
-                            for (auto it = position; it != self->write_queue_.end(); ++it)
-                                if (it->rawLive) position = std::next(it);
-                            self->write_queue_.insert(position, std::move(write));
-                        }
+                        self->enqueue({std::move(payload), true, false, true, subscription}, WriteCharge::RawSlotHeld);
                     });
                     return true;
                 } catch (...) { slot->release(bytes); throw; }
