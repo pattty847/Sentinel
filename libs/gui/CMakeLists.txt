@@ -28,6 +28,8 @@ set(GRID_CORE_SOURCES
     mainwindow/DockVisibilityController.hpp
     mainwindow/MenuBuilder.cpp
     mainwindow/MenuBuilder.h
+    mainwindow/DockFloatActions.cpp
+    mainwindow/DockFloatActions.hpp
     mainwindow/ShortcutBinder.cpp
     mainwindow/ShortcutBinder.h
     mainwindow/AgentApiFacade.cpp

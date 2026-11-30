@@ -15,6 +15,7 @@ Related: MainWindowGpu.cpp, LayoutManager.hpp.
 #include <QAction>
 #include <QWidget>
 #include <functional>
+#include <memory>
 
 // Forward declarations
 class ChartDock;
@@ -25,6 +26,8 @@ class StockChartDock;
 class OrderBookDock;
 
 class QDockWidget;
+class QMainWindow;
+class DockFloatActions;
 
 class MenuBuilder {
 public:
@@ -48,7 +51,9 @@ public:
         std::function<void()> toggleSidePanel;
     };
 
+    explicit MenuBuilder(QMainWindow* window);
     explicit MenuBuilder(QMenuBar* menuBar);
+    ~MenuBuilder();
 
     void buildMenus(const DockWidgets& docks, const Callbacks& callbacks);
     void setChartDock(ChartDock* heatmapDock) { m_heatmapDock = heatmapDock; }
@@ -60,10 +65,12 @@ private:
     void buildDebugMenu();
 
     QMenuBar* m_menuBar;
+    QMainWindow* m_window;
     QMenu* m_viewMenu = nullptr;
     QMenu* m_layoutsMenu = nullptr;
     QMenu* m_toolsMenu = nullptr;
     QMenu* m_debugMenu = nullptr;
     ChartDock* m_heatmapDock = nullptr;
+    std::unique_ptr<DockFloatActions> m_dockFloatActions;
 };
 
