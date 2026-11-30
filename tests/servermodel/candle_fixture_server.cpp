@@ -1,9 +1,13 @@
 #include "CandleWireFixture.hpp"
 #include "CandleWireMeasurement.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
+#include "roller/Grid.hpp"
+#include "servermodel/FlowChunkStore.hpp"
+#include "servermodel/Hmc2Store.hpp"
 #include <QSocketNotifier>
 #include <QTimer>
 #include <filesystem>
+#include <fstream>
 #include <random>
 
 namespace {
@@ -13,6 +17,34 @@ bool safePort(int p) {
         std::find(std::begin(forbidden), std::end(forbidden), p) == std::end(forbidden));
 }
 void output(Json j) { std::cout << j.dump() << std::endl; }
+bool contained(const std::filesystem::path &root, const std::filesystem::path &path) {
+    return path == root || path.string().starts_with(root.string() + "/");
+}
+// The reused certificate directory and each file read from it resolve inside
+// the scratch root; a symlinked file is refused even when its target is inside.
+void checkReusedTls(const std::filesystem::path &root, const std::filesystem::path &dir) {
+    if (!contained(root, std::filesystem::canonical(dir)))
+        throw std::invalid_argument("certificate outside scratch root");
+    for (const auto *name : {"fixture.crt", "fixture.key"}) {
+        const auto file = dir / name;
+        if (std::filesystem::is_symlink(file) || !std::filesystem::is_regular_file(file) ||
+            !contained(root, std::filesystem::canonical(file)))
+            throw std::invalid_argument(std::string("unsafe reused certificate file: ") + name);
+    }
+}
+// HMC2 minute in the year-2000 window (long sealed against the wall clock).
+recording::Hmc2Record minuteRecord(int minute, const std::string &layer, uint32_t observed = 60000) {
+    recording::Hmc2Record r;
+    r.header = {"BTC-USD", layer, 60000, 100., 100, {}, 1};
+    r.bucketStartMs = recording::kHmc2MinMs + int64_t(minute) * 60000;
+    r.observedMs = observed;
+    r.flags = observed < 60000 ? recording::kPartial : 0;
+    r.bidRowLo = r.askRowLo = 100;
+    r.bidRowHi = r.askRowHi = 105;
+    r.entries = {{101, false, recording::encodeSize(2. + minute / 100.), 0, observed},
+                 {104, true, recording::encodeSize(3. + minute / 100.), 0, observed}};
+    return r;
+}
 
 int controlled(QCoreApplication &app) {
     const auto args = app.arguments();
@@ -34,12 +66,15 @@ int controlled(QCoreApplication &app) {
     QString reuse;
     if (args.contains("--reuse-cert")) {
         reuse = arg("--reuse-cert");
-        const auto path = std::filesystem::canonical(reuse.toStdString());
-        if (path != root && path.string().find(root.string() + "/") != 0)
-            throw std::invalid_argument("certificate outside scratch root");
+        checkReusedTls(root, reuse.toStdString());
     }
     CandleFixture fixture(true, static_cast<unsigned short>(port), {300000}, reuse,
-                          QString::fromStdString(root.string()), static_cast<unsigned short>(rest));
+                          QString::fromStdString(root.string()), static_cast<unsigned short>(rest),
+                          [](const std::filesystem::path &recording) {
+                              recording::Hmc2Store store(recording);
+                              for (int minute = 0; minute < 3; ++minute)
+                                  for (const auto *layer : {"deep", "near"}) store.append(minuteRecord(minute, layer));
+                          });
     fixture.dir.setAutoRemove(false);
     const auto home = std::filesystem::path(fixture.dir.path().toStdString());
     for (const auto *name : {"journal", "stores", "fallback", "rollups", "hmc", "flow",
@@ -68,18 +103,32 @@ int controlled(QCoreApplication &app) {
     recording::FlowStore store(std::move(options));
     store.runPass();
     fixture.model->attachFlowStore(&store);
+    // Sealed flow chunks over the same synthetic journal (production store).
+    recording::FlowChunkStore::Options chunkOptions;
+    chunkOptions.root = home / "flow-chunks";
+    chunkOptions.lowerPriority = false;
+    chunkOptions.rules.sealWindowMs = 15000;
+    recording::FlowChunkStore chunks(store, chunkOptions);
+    if (chunks.runPass().failed) throw std::runtime_error("flow chunk pass failed");
+    fixture.server->attachFlowChunks(chunks);
+    const Json metadata{{"product_id", "BTC-USD"}, {"quote_increment", "0.01"},
+                        {"base_increment", "0.00000001"}};
+    fixture.model->onFlowGrid("BTC-USD", flow_fixture::Epoch,
+                              sentinel::roller::deriveGrid(metadata, 100000), metadata);
     if (!fixture.server->start()) throw std::runtime_error("listener start failed");
     output({{"ready", true}, {"port", fixture.port()}, {"rest_port", rest},
             {"cert", fixture.config.tls.certFile}, {"root", home.string()}});
     QTimer flood;
     int floodRemaining = 0;
-    int64_t floodTime = flow_fixture::Epoch + 100'000;
+    int64_t floodTime = flow_fixture::Epoch + 100'000, floodStep = 100;
+    bool floodWatermark = false; // advance the feed clock too, so flow views publish
     std::vector<std::shared_ptr<Session>> observedSessions;
     QObject::connect(&flood, &QTimer::timeout, &app, [&] {
         for (int i = 0; i < 8 && floodRemaining > 0; ++i, --floodRemaining) {
             tradeAt(*fixture.model, floodTime, "BTC-USD", 100000 + floodRemaining % 3, 0.1);
-            floodTime += 100;
+            floodTime += floodStep;
         }
+        if (floodWatermark) fixture.model->onFeedWatermark("BTC-USD", floodTime);
         if (!floodRemaining) flood.stop();
     });
     QSocketNotifier input(fileno(stdin), QSocketNotifier::Read, &app);
@@ -94,9 +143,25 @@ int controlled(QCoreApplication &app) {
                 const int count = request.value("count", 1);
                 if (count < 0 || count > 100000) throw std::invalid_argument("trade count");
                 const int64_t start = request.value("start_ms", flow_fixture::Epoch + 80'000);
+                const double price = request.value("price", 100000.0);
                 for (int i = 0; i < count; ++i)
-                    tradeAt(*fixture.model, start + i * 100, "BTC-USD", 100000 + i % 3, 0.1);
+                    tradeAt(*fixture.model, start + i * 100, "BTC-USD", price + i % 3, 0.1);
+                // In the same event-loop turn: no flow tick can split trades and watermark.
+                if (request.contains("watermark_ms"))
+                    fixture.model->onFeedWatermark("BTC-USD", request.at("watermark_ms").get<int64_t>());
                 reply["count"] = count;
+            } else if (command == "raw_publish") {
+                if (!fixture.model->recordingLive()) throw std::runtime_error("recording live unavailable");
+                auto record = minuteRecord(request.at("minute").get<int>(), request.value("layer", std::string("near")),
+                                           request.value("observed_ms", 1000u));
+                record.flags |= recording::kProvisional;
+                record.committedThroughMs = record.bucketStartMs;
+                if (!fixture.model->recordingLive()->publish(std::make_shared<recording::Hmc2Record>(record)))
+                    throw std::runtime_error("raw publish refused");
+            } else if (command == "queue") {
+                const auto session = RecordingServerStopTest::byPeerPort(*fixture.server, request.at("peer_port").get<int>());
+                if (!session) throw std::invalid_argument("no session for peer_port");
+                reply["queue"] = RecordingServerStopTest::queue(*session);
             } else if (command == "book") {
                 fixture.model->onLiveOrderBookInitialized("BTC-USD", {{99999, 2}}, {{100001, 2}},
                     request.value("at_ms", flow_fixture::Epoch + 80'000));
@@ -109,6 +174,10 @@ int controlled(QCoreApplication &app) {
                 if (!fixture.fence() || !fixture.fence()) throw std::runtime_error("I/O fence timed out");
             } else if (command == "flood") {
                 floodRemaining = request.value("count", 100000);
+                floodTime = request.value("start_ms", floodTime);
+                floodStep = request.value("step_ms", int64_t{100});
+                floodWatermark = request.value("watermark", false);
+                if (floodStep < 1 || floodStep > 60'000) throw std::invalid_argument("flood step");
                 if (floodRemaining < 1 || floodRemaining > 200000)
                     throw std::invalid_argument("flood count");
                 flood.start(1);
@@ -126,7 +195,8 @@ int controlled(QCoreApplication &app) {
                 for (const auto &session : current) {
                     if (std::find(observedSessions.begin(), observedSessions.end(), session) == observedSessions.end())
                         observedSessions.push_back(session);
-                    sessions.push_back({{"closing", RecordingServerStopTest::closing(*session)},
+                    sessions.push_back({{"peer", RecordingServerStopTest::peer(*session)},
+                        {"closing", RecordingServerStopTest::closing(*session)},
                         {"close_posted", RecordingServerStopTest::closePosted(*session)},
                         {"pending_bytes", RecordingServerStopTest::pendingWriteBytes(*session)},
                         {"peak_bytes", RecordingServerStopTest::peakWriteBytes(*session)},
@@ -154,7 +224,7 @@ int controlled(QCoreApplication &app) {
         }
     });
     const int result = app.exec();
-    fixture.server->stop();
+    fixture.server->stop(); // joins chunk workers before the stores go out of scope
     fixture.model->attachFlowStore(nullptr);
     return result;
 }
@@ -168,6 +238,28 @@ int main(int argc, char **argv) {
                 if (safePort(p)) throw std::runtime_error("live port accepted");
             if (!safePort(0) || !safePort(18088))
                 throw std::runtime_error("fixture port rejected");
+            QTemporaryDir outside, scratch;
+            const std::filesystem::path root = std::filesystem::canonical(scratch.path().toStdString());
+            const std::filesystem::path elsewhere = std::filesystem::canonical(outside.path().toStdString());
+            const auto tls = root / "tls";
+            std::filesystem::create_directory(tls);
+            std::ofstream(tls / "fixture.crt") << "crt";
+            std::ofstream(elsewhere / "secret.key") << "key";
+            auto refused = [&] {
+                try { checkReusedTls(root, tls); } catch (const std::invalid_argument &) { return true; }
+                return false;
+            };
+            std::filesystem::create_symlink(elsewhere / "secret.key", tls / "fixture.key");
+            if (!refused()) throw std::runtime_error("symlinked key outside scratch accepted");
+            std::filesystem::remove(tls / "fixture.key");
+            std::ofstream(root / "inside.key") << "key";
+            std::filesystem::create_symlink(root / "inside.key", tls / "fixture.key");
+            if (!refused()) throw std::runtime_error("symlinked key accepted");
+            std::filesystem::remove(tls / "fixture.key");
+            std::ofstream(tls / "fixture.key") << "key";
+            if (refused()) throw std::runtime_error("regular reused certificate refused");
+            try { checkReusedTls(root, elsewhere); throw std::runtime_error("outside directory accepted"); }
+            catch (const std::invalid_argument &) {}
             output({{"isolation_guards", "PASS"}});
             return 0;
         }

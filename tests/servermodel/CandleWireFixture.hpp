@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QDateTime>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <future>
 
@@ -31,6 +32,44 @@ struct RecordingServerStopTest {
     static size_t pendingWriteBytes(const Session &s) { return s.pendingWriteBytes_.load(); }
     static size_t peakModelEvents(const Session &s) { return s.peakModelEvents_.load(); }
     static size_t peakWriteBytes(const Session &s) { return s.peakWriteBytes_.load(); }
+    static std::shared_ptr<Session> byPeerPort(SentinelStreamServer &s, int port) {
+        const auto suffix = ":" + std::to_string(port);
+        for (auto &session : sessions(s))
+            if (session->peer_.ends_with(suffix)) return session;
+        return {};
+    }
+    static std::string peer(const Session &s) { return s.peer_; }
+    // Read on the session strand: the write queue in send order (front = in
+    // flight) and every per-session budget. Payloads are reported by hash only.
+    static Json queue(Session &s) {
+        auto done = std::make_shared<std::promise<Json>>();
+        auto ready = done->get_future();
+        net::post(s.ws_.get_executor(), [self = s.shared_from_this(), done] {
+            auto items = Json::array();
+            for (const auto &write : self->write_queue_) {
+                unsigned char digest[EVP_MAX_MD_SIZE];
+                unsigned int length = 0;
+                EVP_Digest(write.payload.data(), write.payload.size(), digest, &length, EVP_sha256(), nullptr);
+                std::string hex;
+                for (unsigned int i = 0; i < length; ++i) {
+                    static constexpr char digits[] = "0123456789abcdef";
+                    hex += digits[digest[i] >> 4]; hex += digits[digest[i] & 15];
+                }
+                items.push_back({{"binary", write.binary}, {"chunk", write.chunk}, {"raw", write.rawLive},
+                    {"flow_sub", write.flowSubscription ? Json(write.flowSubscription->sub) : Json(nullptr)},
+                    {"flow_tf", write.flowSubscription ? Json(write.flowSubscription->timeframeMs) : Json(nullptr)},
+                    {"replay", write.flowReplay}, {"bytes", write.payload.size()}, {"sha256", hex}});
+            }
+            Json replay = Json::object();
+            for (const auto &[id, state] : self->flowReplays_) replay[std::to_string(id)] = state.queuedBytes;
+            done->set_value({{"items", items}, {"pending_bytes", self->pendingWriteBytes_.load()},
+                {"chunk_jobs", self->chunkJobs_}, {"chunk_bytes", self->chunkBytes_},
+                {"raw_bytes", self->rawWriteSlot_->bytes()}, {"replay_bytes", replay},
+                {"flow_views", self->flowViews_.size()}, {"raw_views", self->rawViews_.size()}});
+        });
+        if (ready.wait_for(3s) != std::future_status::ready) throw std::runtime_error("queue snapshot timed out");
+        return ready.get();
+    }
     static bool tradeHistoryBusy(const SentinelStreamServer &s) { return s.m_tradeHistoryBusy.load(); }
     static bool flowReplayBusy(const SentinelStreamServer &s) { return s.m_flowReplayBusy.load(); }
     static bool closing(const Session &s) { return s.closing_.load(); }
@@ -169,7 +208,8 @@ struct CandleFixture {
     // still verifies against the CA its clients already loaded.
     explicit CandleFixture(bool hundred = true, unsigned short port = 0, const std::vector<int64_t> &rollups = {},
                            const QString &keepTlsFrom = {}, const QString &scratchRoot = {},
-                           unsigned short restPort = 0)
+                           unsigned short restPort = 0,
+                           const std::function<void(const std::filesystem::path &)> &seedRecording = {})
         : dir(scratchRoot.isEmpty() ? QDir::tempPath() + "/sentinel-candle-XXXXXX"
                                     : scratchRoot + "/fixture-XXXXXX") {
         if (!dir.isValid()) throw std::runtime_error("scratch directory failed");
@@ -203,7 +243,22 @@ struct CandleFixture {
             restStub.bind({net::ip::make_address("127.0.0.1"), 0});
             restPort = restStub.local_endpoint().port();
         }
+        if (seedRecording) {
+            // Roller-served recording over a seeded HMC2 tree inside this
+            // directory: heatmap chunks and raw live through production paths.
+            const auto recordingRoot = std::filesystem::path((dir.path() + "/recording").toStdString());
+            seedRecording(recordingRoot);
+            config.recording.enabled = true;
+            config.recording.source = "roller";
+            config.rollerShadow.enabled = true;
+            config.rollerShadow.outputRoot = recordingRoot.string();
+        }
         model = std::make_unique<ServerDataModel>(config);
+        if (seedRecording) {
+            if (!model->recordingDir()) throw std::runtime_error("scratch recording not served");
+            model->attachRoller([](const auto &, const auto &) { return recording::BookRecorder::Watermarks{}; },
+                                [](const auto &) { return true; });
+        }
         if (!scratchRoot.isEmpty()) {
             QFile placeholder(dir.path() + "/no-credentials");
             if (!placeholder.open(QIODevice::WriteOnly))
