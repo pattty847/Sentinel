@@ -32,6 +32,7 @@ struct RecordingServerStopTest {
     static size_t peakModelEvents(const Session &s) { return s.peakModelEvents_.load(); }
     static size_t peakWriteBytes(const Session &s) { return s.peakWriteBytes_.load(); }
     static bool tradeHistoryBusy(const SentinelStreamServer &s) { return s.m_tradeHistoryBusy.load(); }
+    static bool flowReplayBusy(const SentinelStreamServer &s) { return s.m_flowReplayBusy.load(); }
     static bool closing(const Session &s) { return s.closing_.load(); }
     static bool closePosted(const Session &s) { return s.closePosted_.load(); }
     static void park(Session &s, std::promise<void> &entered, std::shared_future<void> release) {

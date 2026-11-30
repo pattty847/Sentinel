@@ -142,6 +142,7 @@ int controlled(QCoreApplication &app) {
                 reply["flood_remaining"] = floodRemaining;
                 reply["history_entered"] = historyEntered.load();
                 reply["trade_history_busy"] = RecordingServerStopTest::tradeHistoryBusy(*fixture.server);
+                reply["flow_replay_busy"] = RecordingServerStopTest::flowReplayBusy(*fixture.server);
             } else if (command == "quit") {
                 app.quit();
             } else {

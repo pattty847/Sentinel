@@ -428,44 +428,76 @@ def slow_reader(fixture, port, trace):
 
 def disconnect_history(fixture, port, trace):
     first = Peer(port, fixture.cert)
-    opening(first, trace, "disconnect_history", "first_opening")
-    fixture.command("history_hold", enabled=True)
-    request = {"type": "trade_history_request", "req": 21, "symbol": "BTC-USD",
-               "start_ms": EPOCH, "end_ms": EPOCH + 120000}
-    first.send(request)
-    deadline = time.monotonic() + 5
-    while not fixture.command("status")["history_entered"]:
-        if time.monotonic() > deadline:
-            raise AssertionError(diagnostic("disconnect_history", "first_job",
-                                            "history_entered", trace))
-        time.sleep(.02)
-    first.close()
-    deadline = time.monotonic() + 5
-    while fixture.command("status")["sessions"]:
-        if time.monotonic() > deadline:
-            raise AssertionError(diagnostic("disconnect_history", "first_disconnect",
-                                            "zero registered sessions", trace))
-        time.sleep(.02)
-    fixture.command("history_hold", enabled=False)
-    deadline = time.monotonic() + 5
-    while fixture.command("status")["trade_history_busy"]:
-        if time.monotonic() > deadline:
-            raise AssertionError(diagnostic("disconnect_history", "flight_release",
-                                            "trade_history_busy=false", trace))
-        time.sleep(.02)
-    second = Peer(port, fixture.cert)
+    second = None
     try:
+        opening(first, trace, "disconnect_history", "first_opening")
+        # Put the retained 1s seam after the journal window. The request below
+        # must enter FlowStore::buildWindow and hold m_flowReplayBusy.
+        fixture.command("trade", start_ms=EPOCH + 2 * 3600000)
+        fixture.command("watermark", at_ms=EPOCH + 2 * 3600000 + 10000)
+        fixture.command("history_hold", enabled=True)
+        request = {"type": "flow_history_request", "symbol": "BTC-USD",
+                   "timeframe_ms": 1000, "end_time_ms": EPOCH + 120000, "limit": 121}
+        first.send({**request, "req": 21})
+        deadline = time.monotonic() + 5
+        while True:
+            status = fixture.command("status")
+            if status["history_entered"] and status["flow_replay_busy"]:
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(diagnostic("disconnect_history", "first_job",
+                                                "history_entered and flow_replay_busy", trace,
+                                                fixture_status=status))
+            time.sleep(.02)
+
+        second = Peer(port, fixture.cert)
         opening(second, trace, "disconnect_history", "second_opening")
         second.send({**request, "req": 22})
-        frames = collect(second, trace, lambda f: kind(f) == "trade_history_chunk",
-                         scenario="disconnect_history", step="second_trade_history_request",
-                         waited_for="trade_history_chunk req=22", timeout=10)
-        reply = frames[-1]["header"]
-        assert reply["req"] == 22 and reply["status"] != "refused", diagnostic(
-            "disconnect_history", "second_reply", "non-refused req=22", trace, reply=reply)
-        return {"second_status": reply["status"], "first_disconnected": True}
+        busy = collect(second, trace, lambda f: kind(f) == "error" and f.get("req") == 22,
+                       scenario="disconnect_history", step="second_busy",
+                       waited_for="error req=22 (1s journal replay busy)")[-1]
+        assert busy.get("context") == "flow_history_request" and "busy" in busy.get("message", ""), diagnostic(
+            "disconnect_history", "second_busy", "1s journal replay busy", trace, reply=busy)
+
+        first.close()
+        deadline = time.monotonic() + 5
+        while True:
+            status = fixture.command("status")
+            if len(status["sessions"]) == 1:
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(diagnostic("disconnect_history", "first_disconnect",
+                                                "one registered session", trace, fixture_status=status))
+            time.sleep(.02)
+        fixture.command("history_hold", enabled=False)
+        deadline = time.monotonic() + 5
+        while True:
+            status = fixture.command("status")
+            if not status["flow_replay_busy"]:
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(diagnostic("disconnect_history", "flight_release",
+                                                "flow_replay_busy=false", trace, fixture_status=status))
+            time.sleep(.02)
+        second.send({**request, "req": 23})
+        reply_frame = collect(second, trace,
+                              lambda f: f.get("req", f.get("header", {}).get("req")) == 23 and
+                              kind(f) in ("flow_history_chunk", "error"),
+                              scenario="disconnect_history", step="second_flow_history_request",
+                              waited_for="flow_history_chunk req=23", timeout=10)[-1]
+        assert kind(reply_frame) == "flow_history_chunk", diagnostic(
+            "disconnect_history", "second_reply", "flow_history_chunk req=23", trace,
+            reply=reply_frame)
+        reply = reply_frame["header"]
+        assert reply["status"] != "refused", diagnostic(
+            "disconnect_history", "second_reply", "non-refused req=23", trace, reply=reply)
+        return {"second_status": reply["status"], "first_disconnected": True,
+                "server_wide_busy_observed": True}
     finally:
-        second.close()
+        fixture.command("history_hold", enabled=False)
+        first.close()
+        if second is not None:
+            second.close()
 
 
 def restart(fixture, binary, root, port, rest_port, trace):
@@ -508,16 +540,22 @@ def rest_recovery(fixture, port, rest_port, trace):
         frames = collect(peer, trace, lambda f: kind(f) in ("candle_history_chunk", "error"),
                          scenario="rest_recovery", step="refusing_stub",
                          waited_for="candle_history_chunk or error")
-        assert kind(frames[-1]) == "error", diagnostic(
-            "rest_recovery", "refusing_stub", "error", trace)
+        assert (kind(frames[-1]) == "error" and
+                frames[-1].get("context") == "candle_history_request" and
+                "fetch failed" in frames[-1].get("message", "")), diagnostic(
+            "rest_recovery", "refusing_stub", "candle_history_request fetch error", trace,
+            reply=frames[-1])
         stub = RestStub(rest_port, fixture.home)
         try:
             peer.send(request)
             stalled = collect(peer, trace, lambda f: kind(f) in ("candle_history_chunk", "error"),
                               scenario="rest_recovery", step="stalling_stub",
                               waited_for="candle_history_chunk or error")
-            assert kind(stalled[-1]) == "error", diagnostic(
-                "rest_recovery", "stalling_stub", "error", trace)
+            assert (kind(stalled[-1]) == "error" and
+                    stalled[-1].get("context") == "candle_history_request" and
+                    "fetch failed" in stalled[-1].get("message", "")), diagnostic(
+                "rest_recovery", "stalling_stub", "candle_history_request fetch error", trace,
+                reply=stalled[-1])
             stub.mode = "recover"
             peer.send(request)
             recovered = collect(peer, trace, lambda f: kind(f) in ("candle_history_chunk", "error"),
