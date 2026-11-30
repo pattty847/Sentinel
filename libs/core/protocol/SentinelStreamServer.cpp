@@ -2197,8 +2197,8 @@ public:
             write_queue_.clear();
             return fail(ec, "write");
         }
-        if (closing_.load(std::memory_order_acquire)) return;
-
+        // beginClose retains only the in-flight front and clears replay state.
+        // After releasing that front, a closed session has nothing to resume.
         if (!write_queue_.empty()) {
             internal_async_write();
         }
