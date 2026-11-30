@@ -988,6 +988,36 @@ class Session : public std::enable_shared_from_this<Session> {
         });
     }
 
+    void dropSymbol(const std::string& symbol) {
+        const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
+        for (auto& [key, candle] : candleStates_)
+            if (candle.symbol == symbol) candle.pending = false;
+        if (candleSymbol_ == symbol) {
+            candleSymbol_.clear();
+            candleTimeframeMs_ = 0;
+        }
+        bookTicks_.erase(symbol);
+        if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
+            it->second->active.store(false);
+            rawViews_.erase(it);
+        }
+        if (const auto it = overlays_.find(symbol); it != overlays_.end())
+            it->second.cancelled->store(true);
+        overlays_.erase(symbol);
+        availability_.erase(symbol);
+        std::erase_if(overlayHistory_, [&](const auto& q) {
+            if (q.symbol != symbol) return false;
+            // Queued pages never reach pumpOverlays(); release their cancel flags here.
+            if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
+                c->second->store(true);
+                tpoRequestCancel_.erase(c);
+            }
+            return true;
+        });
+        sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << symbol
+                  << " removed=" << removed << " subscriptions=" << subscriptions_.size());
+    }
+
 public:
     explicit Session(tcp::socket&& socket, ssl::context& ctx,
                      ServerDataModel& model, SentinelStreamServer* owner)
@@ -1392,33 +1422,7 @@ public:
             } else if (type == "unsubscribe") {
                  std::string symbol = j.value("symbol", "");
                  uppercaseSymbol(symbol);
-                 const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
-                 for (auto& [key, candle] : candleStates_)
-                     if (candle.symbol == symbol) candle.pending = false;
-                 if (candleSymbol_ == symbol) {
-                     candleSymbol_.clear();
-                     candleTimeframeMs_ = 0;
-                 }
-                 bookTicks_.erase(symbol);
-                 if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
-                     it->second->active.store(false);
-                     rawViews_.erase(it);
-                 }
-                 if (const auto it = overlays_.find(symbol); it != overlays_.end())
-                     it->second.cancelled->store(true);
-                 overlays_.erase(symbol);
-                 availability_.erase(symbol);
-                 std::erase_if(overlayHistory_, [&](const auto& q) {
-                     if (q.symbol != symbol) return false;
-                     // Queued pages never reach pumpOverlays(); release their cancel flags here.
-                     if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
-                         c->second->store(true);
-                         tpoRequestCancel_.erase(c);
-                     }
-                     return true;
-                 });
-                 sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << symbol
-                           << " removed=" << removed << " subscriptions=" << subscriptions_.size());
+                 dropSymbol(symbol);
             }
         } catch (const std::exception& e) {
             sLog_Error("Server message parse error: peer=" << peer_ << " bytes=" << msg.size()
