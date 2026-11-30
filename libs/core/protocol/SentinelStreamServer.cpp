@@ -42,6 +42,8 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <type_traits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -396,6 +398,40 @@ class Session : public std::enable_shared_from_this<Session> {
                   });
     }
 
+    // Release owns worker-side resources even after disconnect. Settle owns
+    // strand bookkeeping even after close or failure; only deliver may publish.
+    // On refusal the caller settles its own admission before sending Busy.
+    template <typename Work, typename Release, typename Settle, typename Deliver>
+    bool offload(Work work, Release release, Settle settle, Deliver deliver) {
+        using Result = std::invoke_result_t<Work, std::stop_token>;
+        const auto closeToken = flowReplayStop_.get_token();
+        const auto serverToken = owner_->m_flowReplayStop.get_token();
+        const bool queued = owner_->submitHistoryTask(
+            [weak = weak_from_this(), executor = ws_.get_executor(), closeToken, serverToken,
+             work = std::move(work), release, settle = std::move(settle),
+             deliver = std::move(deliver)]() mutable {
+                std::stop_source combined;
+                std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
+                std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
+                std::optional<Result> result;
+                std::string error;
+                try { result.emplace(work(combined.get_token())); }
+                catch (const std::exception& e) { error = e.what(); }
+                catch (...) { error = "unknown history worker exception"; }
+                release();
+                net::post(executor, [weak, result = std::move(result), error = std::move(error),
+                                     settle = std::move(settle), deliver = std::move(deliver)]() mutable {
+                    if (const auto self = weak.lock()) {
+                        settle(*self);
+                        if (!self->closing_.load(std::memory_order_acquire))
+                            deliver(*self, std::move(result), std::move(error));
+                    }
+                });
+            });
+        if (!queued) release();
+        return queued;
+    }
+
     // Teardown is idempotent and executor-confined. Keep callback ownership weak,
     // close/drain on failure and bound queued bytes so disconnected sessions cannot linger.
     void beginClose(const char* reason) {
@@ -590,14 +626,16 @@ class Session : public std::enable_shared_from_this<Session> {
         }
         q.nowMs = model_.exchangeNowMs();
         const auto generation = overlays_.at(q.symbol).generation;
-        const auto executor = ws_.get_executor();
         auto* model = &model_;
         auto* rest = &owner_->restClient();
         const auto requestFlag = q.requestId.empty() ? nullptr : tpoRequestFlag(q.requestId);
-        auto stopped = overlayStopRequested(q.symbol, requestFlag);
-        const bool queued = owner_->submitHistoryTask([weak = weak_from_this(), executor, model, rest, q, generation, stopped, requestFlag] {
-            trade_overlay::Result result;
-            try {
+        auto cancelled = overlayStopRequested(q.symbol, requestFlag);
+        const bool queued = offload(
+            [model, rest, q, cancelled](std::stop_token stop) {
+                const auto stopped = [stop, cancelled] {
+                    return stop.stop_requested() || cancelled();
+                };
+                trade_overlay::Result result;
                 std::vector<ServerDataModel::RetainedTradeSample> trades;
                 const auto window = trade_overlay::tradeWindow(q);
                 int64_t retainedFromMs = 0;
@@ -629,27 +667,28 @@ class Session : public std::enable_shared_from_this<Session> {
                         sLog_Warning("Trade overlay candle fetch failed: symbol=" << q.symbol << " error=" << candles.error);
                     } else result = trade_overlay::build(q, trades, candles.candles, retainedFromMs);
                 }
-            } catch (const std::exception& e) { result.error = e.what(); }
-            net::post(executor, [weak, q, generation, requestFlag, result = std::move(result)]() mutable {
-                const auto self = weak.lock();
-                if (!self || self->closing_.load()) return;
-                self->overlayBusy_ = false;
+                return result;
+            }, [] {}, [](Session& self) { self.overlayBusy_ = false; },
+            [q, generation, requestFlag](Session& self, std::optional<trade_overlay::Result> value,
+                                         std::string error) {
+                auto result = value ? std::move(*value) : trade_overlay::Result{};
+                if (!value) result.error = std::move(error);
                 if (requestFlag && requestFlag->load()) return;  // cancelled by the client: no reply
-                const auto it = self->overlays_.find(q.symbol);
-                if (it == self->overlays_.end() || !self->subscriptions_.contains(q.symbol)) {
-                    self->tpoRequestCancel_.erase(q.requestId);
+                const auto it = self.overlays_.find(q.symbol);
+                if (it == self.overlays_.end() || !self.subscriptions_.contains(q.symbol)) {
+                    self.tpoRequestCancel_.erase(q.requestId);
                     return;
                 }
                 if (it->second.generation != generation) {
-                    if (q.kind != trade_overlay::Kind::Live && self->overlayHistory_.size() < 8)
-                        self->overlayHistory_.push_front(q); // rebuilt against the latest selection
-                    else self->tpoRequestCancel_.erase(q.requestId);
+                    if (q.kind != trade_overlay::Kind::Live && self.overlayHistory_.size() < 8)
+                        self.overlayHistory_.push_front(q); // rebuilt against the latest selection
+                    else self.tpoRequestCancel_.erase(q.requestId);
                     return;
                 }
-                if (!q.requestId.empty()) self->tpoRequestCancel_.erase(q.requestId);
+                if (!q.requestId.empty()) self.tpoRequestCancel_.erase(q.requestId);
                 if (!result.error.empty()) {
                     sLog_DataN(5000, "Trade overlay not published: symbol=" << q.symbol << " error=" << result.error);
-                    self->send_overlay_publish_error(q, result.error);
+                    self.send_overlay_publish_error(q, result.error);
                     return;
                 }
                 it->second.request.grid = result.grid;
@@ -657,11 +696,10 @@ class Session : public std::enable_shared_from_this<Session> {
                     it->second.request.previousMs = q.nowMs;
                     it->second.lastLiveError.clear();
                 }
-                for (const auto& message : result.messages) self->do_write(message);
+                for (const auto& message : result.messages) self.do_write(message);
                 sLog_Probe("overlay.publish", "symbol=" << q.symbol << " messages=" << result.messages.size()
                            << " tf=" << q.tpoMs << " tick=" << result.grid.tick);
             });
-        });
         overlayBusy_ = queued;
         if (!queued) {
             tpoRequestCancel_.erase(q.requestId);
