@@ -614,6 +614,8 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     // A source-only forming day has no sealed bytes to revalidate. It remains
     // unavailable, but does not keep an archive recovery epoch pending forever.
     if (!sealable) { unavailableSource(); return; }
+    if (sources_.sourceState(symbol, day, day + DayMs, true, options_.rules.sealWindowMs) ==
+        FlowStore::SourceState::Absent) { unavailableSource(); return; }
     const auto grid = sources_.gridFor(symbol, day, *archive.catalog, stop);
     chunks::DayFile file;
     file.instrument = id; file.dayStartMs = day; file.grid = gridOf(grid);

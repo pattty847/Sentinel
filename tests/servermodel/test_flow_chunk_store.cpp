@@ -653,6 +653,42 @@ TEST_F(ChunkStoreTest, MissingGridRetriesWithExponentialBackoffDespiteAbsentFile
     now += std::chrono::seconds(1); EXPECT_EQ(store.runPass().failed, 1u); EXPECT_GT(gridRecords, second);
     EXPECT_FALSE(fs::exists(store.filePath("coinbase:ETH-USD", Epoch)));
 }
+TEST_F(ChunkStoreTest, NextDayCaptureDoesNotRetryUnrecordedPreviousDay) {
+    { Journal journal(raw);
+      journal.snapshot(Day + 13 * Minute);
+      journal.trades(Day + 13 * Minute + 1000,
+                     {trade(Day + 13 * Minute + 100, "next", 100000)});
+      journal.heartbeat(Day + Hour + 15000);
+      journal.close(); }
+    auto sourceConfig = sourceOptions(); sourceConfig.symbols = {"BTC-USD"};
+    FlowStore source(sourceConfig);
+    const auto archive = source.archive("BTC-USD");
+    ASSERT_TRUE(std::binary_search(archive.days.begin(), archive.days.end(), Epoch));
+    ASSERT_EQ(source.sourceState("BTC-USD", Epoch, Epoch + Day, true, 15000),
+              FlowStore::SourceState::Absent);
+    auto o = options();
+    auto now = std::chrono::steady_clock::time_point{};
+    o.schedulerNow = [&] { return now; };
+    FlowChunkStore store(source, o);
+    EXPECT_EQ(store.runPass().failed, 0u);
+    EXPECT_FALSE(fs::exists(store.filePath(Id, Epoch)));
+    EXPECT_NE(metrics.render().find("sentinel_flow_chunk_build_failures_total{instrument=\"" + Id + "\"} 0\n"),
+              std::string::npos);
+    now += std::chrono::seconds(60);
+    EXPECT_EQ(store.runPass().failed, 0u);
+    EXPECT_FALSE(fs::exists(store.filePath(Id, Epoch)));
+
+    { Journal journal(raw);
+      journal.snapshot(0);
+      journal.trades(1000, {trade(100, "prior", 100000)});
+      journal.heartbeat(Hour + 15000);
+      journal.close(); }
+    rollerOrderByFirstReceive();
+    EXPECT_GT(source.archive("BTC-USD").generation, archive.generation);
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_TRUE(fs::exists(store.filePath(Id, Epoch)));
+    EXPECT_TRUE(store.read(Id, Minute, Epoch));
+}
 TEST_F(ChunkStoreTest, FirstBtcDayWithoutAnyBookSnapshotSealsFromExactMetadataGrid) {
     Journal journal(raw);
     journal.trades(3 * Hour + 1000, {trade(3 * Hour + 100, "first", 100000)});
