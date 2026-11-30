@@ -875,21 +875,21 @@ class Session : public std::enable_shared_from_this<Session> {
         const auto fingerprint = service->fingerprint(id);
         if (!state->refresh && !state->sent.empty() && state->fingerprint == fingerprint) return;
         state->busy = true;
-        const bool queued = owner_->submitHistoryTask([weak = weak_from_this(), executor = ws_.get_executor(), service, id, state] {
-            std::string payload;
-            std::optional<recording::FlowChunkStore::Snapshot> snapshot;
-            try {
-                snapshot = service->availability(id);
-                if (snapshot) payload = protocol::flowchunks::availability(id, *snapshot).dump();
-            } catch (const std::exception& e) {
-                sLog_Warning("Flow chunk availability failed instrument=" << id << " error=" << e.what());
-            }
-            net::post(executor, [weak, service, id, state, snapshot = std::move(snapshot), payload = std::move(payload)]() mutable {
-                const auto self = weak.lock();
-                if (!self || self->closing_.load()) return;
-                const auto it = self->flowAvailability_.find(id);
-                if (it == self->flowAvailability_.end() || it->second != state) return;
-                state->busy = false;
+        using Result = std::pair<std::optional<recording::FlowChunkStore::Snapshot>, std::string>;
+        const bool queued = offload(
+            [service, id](std::stop_token) {
+                auto snapshot = service->availability(id);
+                auto payload = snapshot ? protocol::flowchunks::availability(id, *snapshot).dump() : std::string{};
+                return Result{std::move(snapshot), std::move(payload)};
+            }, [] {}, [state](Session&) { state->busy = false; },
+            [service, id, state](Session& self, std::optional<Result> result, std::string error) {
+                if (!result) {
+                    sLog_Warning("Flow chunk availability failed instrument=" << id << " error=" << error);
+                    return;
+                }
+                auto& [snapshot, payload] = *result;
+                const auto it = self.flowAvailability_.find(id);
+                if (it == self.flowAvailability_.end() || it->second != state) return;
                 if (!snapshot || payload.empty()) return;
                 const auto fingerprint = std::pair(snapshot->serial, snapshot->liveFromMs);
                 if (service->fingerprint(id) != fingerprint) return;
@@ -898,22 +898,21 @@ class Session : public std::enable_shared_from_this<Session> {
                 state->refresh = false; state->sent = payload; state->lastSent = std::chrono::steady_clock::now();
                 // Queue availability before adopting its sealed set. Later
                 // live frames on this executor cannot overtake the notice.
-                self->do_write(std::move(payload), false, {}, true);
+                self.do_write(std::move(payload), false, {}, true);
                 auto sealed = std::make_shared<std::set<int64_t>>();
                 for (const auto& range : snapshot->levels[0])
                     for (auto hour = range.fromMs; hour < range.toMs; hour += 3'600'000)
                         sealed->insert(hour);
                 state->sealedHours = sealed;
                 const auto symbol = id.substr(std::string("coinbase:").size());
-                for (const auto& [subId, view] : self->flowViews_)
+                for (const auto& [subId, view] : self.flowViews_)
                     if (view->symbol == symbol)
                         std::atomic_store_explicit(&view->sealedHours,
                             std::shared_ptr<const std::set<int64_t>>(sealed), std::memory_order_release);
-                QMetaObject::invokeMethod(&self->model_, [model = &self->model_, symbol] {
+                QMetaObject::invokeMethod(&self.model_, [model = &self.model_, symbol] {
                     model->onFlowAvailabilityChanged(symbol);
                 }, Qt::QueuedConnection);
             });
-        });
         if (!queued) state->busy = false;
     }
     void handleFlowAvailabilitySubscribe(const nlohmann::json& j) {
