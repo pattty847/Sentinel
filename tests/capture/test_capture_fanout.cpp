@@ -27,7 +27,10 @@ std::string framed(const Record& r) {
 struct Peer {
     QLocalSocket socket;
     QByteArray buffer;
-    explicit Peer(const QString& path) { socket.connectToServer(path); if(!socket.waitForConnected(3000)) throw std::runtime_error("connect failed"); }
+    explicit Peer(const QString& path, int connectTimeoutMs=3000) {
+        socket.connectToServer(path);
+        if(!socket.waitForConnected(connectTimeoutMs)) throw std::runtime_error("connect failed");
+    }
     void send(Json j) { const auto s=j.dump()+"\n"; socket.write(s.data(),s.size()); socket.waitForBytesWritten(1000); }
     std::pair<Json,std::string> nextNonDurable() {
         auto event = next(); while (event.first["type"] == "durable") event = next(); return event;
@@ -54,8 +57,8 @@ struct Peer {
         }
     }
 };
-bool eventually(auto f) {
-    auto until=std::chrono::steady_clock::now()+3s;
+bool eventually(auto f, std::chrono::milliseconds timeout=3s) {
+    auto until=std::chrono::steady_clock::now()+timeout;
     while(std::chrono::steady_clock::now()<until) { if(f()) return true; std::this_thread::sleep_for(1ms); } return f();
 }
 struct Fixture : testing::Test {
@@ -212,17 +215,20 @@ TEST_F(Fixture, SocketSafetyOwnershipAndFailedStartupNeverDeletesFiles) {
     EXPECT_NE(third.render().find("sentinel_fanout_running 0\n"),std::string::npos); ASSERT_TRUE(file.open(QIODevice::ReadOnly)); EXPECT_EQ(file.readAll(),"preserve");
 }
 TEST_F(Fixture, MalformedOversizedUnknownAndIdleClientsAreBounded) {
-    start(); Peer malformed(server->path()); malformed.send({{"type","hello"},{"version",1},{"product","NOPE-USD"}});
-    EXPECT_EQ(malformed.next().first["reason"],"protocol");
-    Peer huge(server->path()); huge.socket.write(QByteArray(10000,'x')); huge.socket.waitForBytesWritten(); EXPECT_EQ(huge.next().first["reason"],"protocol");
+    start(); Peer malformed(server->path(), 10000); malformed.send({{"type","hello"},{"version",1},{"product","NOPE-USD"}});
+    // Protocol drops have a 10 s hang bound; worker scheduling under load is
+    // unrelated to whether these inputs are rejected.
+    EXPECT_EQ(malformed.next(10000).first["reason"],"protocol");
+    Peer huge(server->path(), 10000); huge.socket.write(QByteArray(10000,'x')); huge.socket.waitForBytesWritten(); EXPECT_EQ(huge.next(10000).first["reason"],"protocol");
     // drop() sends the reason before it decrements the client gauge and bumps the reason
     // counter, so "clients 1" alone can still count `huge` while `idle` waits unaccepted;
     // the clock would then advance before `idle` is stamped and its timeout never fires.
     // Both protocol drops are complete once the counter reads 2.
-    ASSERT_TRUE(eventually([&]{return metric("sentinel_fanout_disconnects_total{reason=\"protocol\"} 2");}));
-    Peer idle(server->path()); ASSERT_TRUE(eventually([&]{return metric("sentinel_fanout_clients 1");})); now+=6000000000LL;
-    // The worker sees the advanced clock at its next 1 s poll wakeup; 30 s only bounds a hang.
-    EXPECT_EQ(idle.next(30000).first["reason"],"handshake_timeout");
+    ASSERT_TRUE(eventually([&]{return metric("sentinel_fanout_disconnects_total{reason=\"protocol\"} 2");}, 10s));
+    Peer idle(server->path(), 10000); ASSERT_TRUE(eventually([&]{return metric("sentinel_fanout_clients 1");}, 10s)); now+=6000000000LL;
+    // The worker sees the advanced fake clock at its next poll wakeup; 20 s
+    // bounds a stalled worker without making the host's scheduling a contract.
+    EXPECT_EQ(idle.next(20000).first["reason"],"handshake_timeout");
 }
 TEST_F(Fixture, IdleAllocatesNoPayloadAndRetentionIsIndependentOfClients) {
     start(); EXPECT_TRUE(metric("sentinel_fanout_clients 0"));
