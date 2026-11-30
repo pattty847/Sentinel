@@ -941,17 +941,18 @@ class Session : public std::enable_shared_from_this<Session> {
         auto fingerprint = service->availabilityFingerprint(symbol);
         if (!state.sent.empty() && fingerprint == state.fingerprint) return;
         state.busy = true;
-        const bool queued = owner_->submitHistoryTask(
-            [weak = weak_from_this(), executor = ws_.get_executor(), service, symbol, fingerprint] {
-                std::string payload;
-                try {
-                    payload = protocol::chunkwire::buildAvailability(symbol, service->availability(symbol)).dump();
-                } catch (const std::exception& e) {
-                    sLog_Warning("Heatmap availability failed: symbol=" << symbol << " error=" << e.what());
+        const bool queued = offload(
+            [service, symbol](std::stop_token) {
+                return protocol::chunkwire::buildAvailability(symbol, service->availability(symbol)).dump();
+            }, [] {}, [symbol](Session& self) {
+                const auto it = self.availability_.find(symbol);
+                if (it != self.availability_.end()) it->second.busy = false;
+            }, [symbol, fingerprint](Session& self, std::optional<std::string> payload, std::string error) mutable {
+                if (!payload) {
+                    sLog_Warning("Heatmap availability failed: symbol=" << symbol << " error=" << error);
+                    return;
                 }
-                net::post(executor, [weak, symbol, fingerprint, payload = std::move(payload)]() mutable {
-                    if (auto self = weak.lock()) self->onAvailability(symbol, std::move(fingerprint), std::move(payload));
-                });
+                self.onAvailability(symbol, std::move(fingerprint), std::move(*payload));
             });
         if (!queued) state.busy = false; // the availability timer retries
     }
@@ -959,7 +960,6 @@ class Session : public std::enable_shared_from_this<Session> {
         if (closing_.load()) return;
         const auto it = availability_.find(symbol);
         if (it == availability_.end()) return; // unsubscribed meanwhile
-        it->second.busy = false;
         if (payload.empty()) return;            // failed; the timer retries
         it->second.fingerprint = std::move(fingerprint);
         if (payload == it->second.sent) return;
