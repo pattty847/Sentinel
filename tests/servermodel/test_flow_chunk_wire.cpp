@@ -205,6 +205,22 @@ struct FlowChunkWireTest {
         while (s.m_pendingDiskTasks.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
         EXPECT_EQ(s.m_pendingDiskTasks.load(), 0u); on(session, [](auto&) {});
     }
+    static void emptyReplies(Session& s) {
+        s.flowReplayHoldForTest_ = true;
+        s.do_write(""); // ordinary writes have always suppressed empty payloads
+        EXPECT_TRUE(s.write_queue_.empty());
+        s.onChunkReply("");
+        s.onTradeHistoryReply("");
+        ASSERT_EQ(s.write_queue_.size(), 2u);
+        for (const auto& write : s.write_queue_) {
+            EXPECT_TRUE(write.payload.empty());
+            EXPECT_TRUE(write.binary); EXPECT_TRUE(write.chunk);
+        }
+        counts(s, 0, 0, 0);
+        s.on_write_complete({}, 0); s.on_write_complete({}, 0);
+        EXPECT_TRUE(s.write_queue_.empty());
+    }
+
 };
 void FlowChunkWireTest::checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service) {
     s.flowReplayHoldForTest_ = true;
@@ -312,6 +328,9 @@ protected:
         std::unique_lock lock(mutex); return cv.wait_for(lock,5s,[&] { return (json?text.size():binary.size())>=n; });
     }
 };
+TEST_F(FlowChunkWire, EmptyChunkAndTradeRepliesPreserveFrames) {
+    FlowChunkWireTest::on(*session, [](auto& s) { FlowChunkWireTest::emptyReplies(s); });
+}
 TEST_F(FlowChunkWire, SameStrandTextPrecedesLaterChunk) {
     FlowChunkWireTest::on(*session, [](auto& s) { FlowChunkWireTest::sameStrand(s); });
 }

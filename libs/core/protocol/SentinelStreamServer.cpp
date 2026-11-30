@@ -2079,7 +2079,7 @@ public:
         }
         write.chunk = charge == WriteCharge::ChunkChargeNow;
         write.rawLive = charge == WriteCharge::RawSlotHeld;
-        if (closing_.load(std::memory_order_acquire) || write.payload.empty()) {
+        if (closing_.load(std::memory_order_acquire) || (charge == WriteCharge::Ordinary && write.payload.empty())) {
             if (write.rawLive) releaseWrite(write);
             return;
         }
