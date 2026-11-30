@@ -81,14 +81,14 @@ AgentApiFacade::ServerConfig AgentApiFacade::resolveServerConfig() {
         }
     }
 
-    if (port == 0) {
-        sLog_App("GUI API disabled (api_port=0)");
-        return {true, 0, {}};
-    }
     if (port < 0 || port > 65535) {
         sLog_Warning("GUI API port out of range, using config port: port=" << port
                      << " configPort=" << defaultPort);
         port = defaultPort;
+    }
+    if (port == 0) {
+        sLog_App("GUI API disabled (api_port=0)");
+        return {true, 0, {}};
     }
 
     QString screenshotDir = QString::fromStdString(clientConfig.gui.screenshotDir);
