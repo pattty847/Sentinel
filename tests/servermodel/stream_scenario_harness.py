@@ -330,15 +330,18 @@ def mixed(fixture, port, trace):
         collect(peer, trace, lambda f: kind(f) == "ack", scenario="mixed",
                 step="subscribe", waited_for="ack")
         assert kind(trace[-1]) == "ack", diagnostic("mixed", "subscribe", "ack", trace)
+        # flow_live_ready follows a model-thread replay round trip, while
+        # candle_live_selected is written straight from the strand; section 6
+        # orders neither against the other. Await each reply before the next
+        # request so the trace is comparable across runs.
         peer.send({"type": "flow_live_subscribe", "sub": 1, "symbol": "BTC-USD",
                    "timeframe_ms": 60000})
+        collect(peer, trace, lambda f: kind(f) == "flow_live_ready",
+                scenario="mixed", step="subscribe_flow", waited_for="flow_live_ready")
         peer.send({"type": "candle_live_select", "symbol": "BTC-USD",
                    "timeframe_ms": 60000, "selection": 1})
         collect(peer, trace, lambda f: kind(f) == "candle_live_selected",
                 scenario="mixed", step="select_candle", waited_for="candle_live_selected")
-        if not any(kind(f) == "flow_live_ready" for f in trace):
-            collect(peer, trace, lambda f: kind(f) == "flow_live_ready",
-                    scenario="mixed", step="subscribe_flow", waited_for="flow_live_ready")
         fixture.command("book")
         fixture.command("trade", count=3)
         fixture.command("watermark", at_ms=EPOCH + 90000)
