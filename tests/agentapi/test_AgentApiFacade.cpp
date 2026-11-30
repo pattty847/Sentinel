@@ -255,15 +255,20 @@ TEST_F(AgentApiFacadeConfig, PortZeroDisablesFromConfigOrEnvironment) {
     EXPECT_EQ(api.port(), 0);
 }
 
-TEST_F(AgentApiFacadeConfig, RangeFallbackPreservesOriginalOrderAfterZeroDisableCheck) {
+TEST_F(AgentApiFacadeConfig, OutOfRangeEnvironmentPortFallsBackToDisabledConfig) {
     config.gui.apiPort = 0;
     GuiConfigStore::instance().setClientConfig(config);
     qputenv("SENTINEL_GUI_API_PORT", "65536");
     const auto resolved = AgentApiFacade::resolveServerConfig();
-    // Existing behavior: fallback happens after the explicit disable check, so
-    // setup passes 0 to Qt (ephemeral port). This extraction does not repair it.
-    EXPECT_FALSE(resolved.disabled);
-    EXPECT_EQ(resolved.port, 0);
+    EXPECT_TRUE(resolved.disabled && resolved.port == 0 && resolved.screenshotDir.isEmpty());
+}
+
+TEST_F(AgentApiFacadeConfig, NonNumericEnvironmentPortKeepsDisabledConfig) {
+    config.gui.apiPort = 0;
+    GuiConfigStore::instance().setClientConfig(config);
+    qputenv("SENTINEL_GUI_API_PORT", "invalid");
+    const auto resolved = AgentApiFacade::resolveServerConfig();
+    EXPECT_TRUE(resolved.disabled && resolved.port == 0 && resolved.screenshotDir.isEmpty());
 }
 
 TEST_F(AgentApiFacadeConfig, ScreenshotDirectoryUsesConfigEnvironmentAndWorkingDirectory) {
