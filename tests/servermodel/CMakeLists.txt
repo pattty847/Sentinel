@@ -304,4 +304,11 @@ add_test(NAME TradingBroadcastWireTests COMMAND test_trading_broadcast_wire)
 set_tests_properties(TradingBroadcastWireTests PROPERTIES LABELS "servermodel;trading" TIMEOUT 30)
 add_dependencies(servermodel_tests test_trading_broadcast_wire)
 
+add_executable(test_history_pools test_history_pools.cpp)
+target_include_directories(test_history_pools PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_history_pools PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)
+add_test(NAME HistoryPoolTests COMMAND test_history_pools)
+set_tests_properties(HistoryPoolTests PROPERTIES LABELS "servermodel" TIMEOUT 60)
+add_dependencies(servermodel_tests test_history_pools)
+
 sentinel_test_paths()

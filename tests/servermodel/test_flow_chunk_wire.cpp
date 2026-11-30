@@ -19,7 +19,7 @@ using Json = nlohmann::json;
 struct FlowChunkWireTest {
     static std::shared_ptr<Session> start(SentinelStreamServer& server, ServerDataModel& model,
                                          std::function<void(std::string,bool)> sink) {
-        server.m_historyWorkers = std::make_unique<net::thread_pool>(2); server.m_running = true;
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(2); server.m_running = true;
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)), server.m_sslCtx, model, &server);
         session->chunkWriteForTest_ = std::move(sink);
         server.m_thread = std::thread([&server, guard = net::make_work_guard(server.m_ioc)] { server.m_ioc.run(); });
@@ -59,12 +59,12 @@ struct FlowChunkWireTest {
     }
     static void budget(Session& s, size_t jobs, size_t bytes) { on(s, [&](auto& v) { v.chunkJobs_ = jobs; v.chunkBytes_ = bytes; }); }
     static void after(SentinelStreamServer& s, std::function<void(const protocol::chunks::Key&)> fn) { s.m_afterFlowChunkServeForTest = std::move(fn); }
-    static bool submit(SentinelStreamServer& s, std::function<void()> fn) { return s.submitHistoryTask(std::move(fn)); }
+    static bool submit(SentinelStreamServer& s, std::function<void()> fn) { return s.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, std::move(fn)); }
     static void detach(SentinelStreamServer& s) { s.m_flowChunks.reset(); }
     static void drain(SentinelStreamServer& s, Session& session) {
         const auto until = std::chrono::steady_clock::now()+5s;
-        while (s.m_pendingHistoryTasks.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
-        EXPECT_EQ(s.m_pendingHistoryTasks.load(), 0u); on(session, [](auto&) {});
+        while (s.m_pendingDiskTasks.load() && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        EXPECT_EQ(s.m_pendingDiskTasks.load(), 0u); on(session, [](auto&) {});
     }
 };
 void FlowChunkWireTest::checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service) {

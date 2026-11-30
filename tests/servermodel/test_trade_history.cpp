@@ -12,7 +12,7 @@
 struct HeatmapChunkWireTest {
     static std::shared_ptr<Session> start(SentinelStreamServer& server, ServerDataModel& model,
                                           std::function<void(std::string, bool)> sink) {
-        server.m_historyWorkers = std::make_unique<net::thread_pool>(2);
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
         server.m_running = true;
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
@@ -34,7 +34,7 @@ struct HeatmapChunkWireTest {
     }
     static void stop(const std::shared_ptr<Session>& session) { session->stop(); }
     static bool submit(SentinelStreamServer& server, std::function<void()> task) {
-        return server.submitHistoryTask(std::move(task));
+        return server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, std::move(task));
     }
     static void installTrading(SentinelStreamServer& server, std::function<void(trading::TradingResult)> sink) {
         auto done = std::make_shared<std::promise<void>>();
@@ -54,9 +54,9 @@ struct HeatmapChunkWireTest {
     }
     static void drain(SentinelStreamServer& server, const std::shared_ptr<Session>& session) {
         const auto until = std::chrono::steady_clock::now() + 10s;
-        while (server.m_pendingHistoryTasks.load() && std::chrono::steady_clock::now() < until)
+        while (server.m_pendingDiskTasks.load() && std::chrono::steady_clock::now() < until)
             std::this_thread::yield();
-        ASSERT_EQ(server.m_pendingHistoryTasks.load(), 0u);
+        ASSERT_EQ(server.m_pendingDiskTasks.load(), 0u);
         ioThread(session); // replies were posted before the worker count fell
     }
     static bool busy(const SentinelStreamServer& server) { return server.m_tradeHistoryBusy.load(); }

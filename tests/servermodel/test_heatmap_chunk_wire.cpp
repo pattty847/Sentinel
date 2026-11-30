@@ -92,7 +92,7 @@ struct HeatmapChunkWireTest {
     static size_t chunkJobs(Session& session) {
         return onExecutor(session, [](Session& s) { return s.chunkJobs_; });
     }
-    static size_t pendingTasks(SentinelStreamServer& server) { return server.m_pendingHistoryTasks.load(); }
+    static size_t pendingTasks(SentinelStreamServer& server) { return server.m_pendingDiskTasks.load(); }
     static recording::EncodedChunkLru& cache(SentinelStreamServer& server) { return server.m_chunks->cache(); }
     static size_t maxChunkBytes() { return Session::kMaxChunkBytes; }
     static void setDecodeBacklog(SentinelStreamClient& client, size_t bytes) { client.m_decodeBacklogBytes = bytes; }
