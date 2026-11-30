@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QDateTime>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <future>
 
@@ -18,8 +19,10 @@ using Json = nlohmann::json;
 struct RecordingServerStopTest {
     static net::io_context &io(SentinelStreamServer &s) { return s.m_ioc; }
     static unsigned short port(SentinelStreamServer &s) { return s.m_acceptor->local_endpoint().port(); }
-    static void rest(SentinelStreamServer &s, Authenticator &a, unsigned short port) {
-        s.m_restClient = std::make_unique<CoinbaseRestClient>(a, "127.0.0.1", std::to_string(port), "", 200ms);
+    static void rest(SentinelStreamServer &s, Authenticator &a, unsigned short port,
+                     const std::string &ca = {}) {
+        s.m_restClient = std::make_unique<CoinbaseRestClient>(a, ca.empty() ? "127.0.0.1" : "localhost",
+                                                               std::to_string(port), ca, 200ms);
     }
     static std::vector<std::shared_ptr<Session>> sessions(SentinelStreamServer &s) {
         std::lock_guard lock(s.m_sessionsMutex);
@@ -29,6 +32,46 @@ struct RecordingServerStopTest {
     static size_t pendingWriteBytes(const Session &s) { return s.pendingWriteBytes_.load(); }
     static size_t peakModelEvents(const Session &s) { return s.peakModelEvents_.load(); }
     static size_t peakWriteBytes(const Session &s) { return s.peakWriteBytes_.load(); }
+    static std::shared_ptr<Session> byPeerPort(SentinelStreamServer &s, int port) {
+        const auto suffix = ":" + std::to_string(port);
+        for (auto &session : sessions(s))
+            if (session->peer_.ends_with(suffix)) return session;
+        return {};
+    }
+    static std::string peer(const Session &s) { return s.peer_; }
+    // Read on the session strand: the write queue in send order (front = in
+    // flight) and every per-session budget. Payloads are reported by hash only.
+    static Json queue(Session &s) {
+        auto done = std::make_shared<std::promise<Json>>();
+        auto ready = done->get_future();
+        net::post(s.ws_.get_executor(), [self = s.shared_from_this(), done] {
+            auto items = Json::array();
+            for (const auto &write : self->write_queue_) {
+                unsigned char digest[EVP_MAX_MD_SIZE];
+                unsigned int length = 0;
+                EVP_Digest(write.payload.data(), write.payload.size(), digest, &length, EVP_sha256(), nullptr);
+                std::string hex;
+                for (unsigned int i = 0; i < length; ++i) {
+                    static constexpr char digits[] = "0123456789abcdef";
+                    hex += digits[digest[i] >> 4]; hex += digits[digest[i] & 15];
+                }
+                items.push_back({{"binary", write.binary}, {"chunk", write.chunk}, {"raw", write.rawLive},
+                    {"flow_sub", write.flowSubscription ? Json(write.flowSubscription->sub) : Json(nullptr)},
+                    {"flow_tf", write.flowSubscription ? Json(write.flowSubscription->timeframeMs) : Json(nullptr)},
+                    {"replay", write.flowReplay}, {"bytes", write.payload.size()}, {"sha256", hex}});
+            }
+            Json replay = Json::object();
+            for (const auto &[id, state] : self->flowReplays_) replay[std::to_string(id)] = state.queuedBytes;
+            done->set_value({{"items", items}, {"pending_bytes", self->pendingWriteBytes_.load()},
+                {"chunk_jobs", self->chunkJobs_}, {"chunk_bytes", self->chunkBytes_},
+                {"raw_bytes", self->rawWriteSlot_->bytes()}, {"replay_bytes", replay},
+                {"flow_views", self->flowViews_.size()}, {"raw_views", self->rawViews_.size()}});
+        });
+        if (ready.wait_for(3s) != std::future_status::ready) throw std::runtime_error("queue snapshot timed out");
+        return ready.get();
+    }
+    static bool tradeHistoryBusy(const SentinelStreamServer &s) { return s.m_tradeHistoryBusy.load(); }
+    static bool flowReplayBusy(const SentinelStreamServer &s) { return s.m_flowReplayBusy.load(); }
     static bool closing(const Session &s) { return s.closing_.load(); }
     static bool closePosted(const Session &s) { return s.closePosted_.load(); }
     static void park(Session &s, std::promise<void> &entered, std::shared_future<void> release) {
@@ -164,10 +207,23 @@ struct CandleFixture {
     // holding fixture.crt/.key to reuse, so a restarted server on the same port
     // still verifies against the CA its clients already loaded.
     explicit CandleFixture(bool hundred = true, unsigned short port = 0, const std::vector<int64_t> &rollups = {},
-                           const QString &keepTlsFrom = {}) {
+                           const QString &keepTlsFrom = {}, const QString &scratchRoot = {},
+                           unsigned short restPort = 0,
+                           const std::function<void(const std::filesystem::path &)> &seedRecording = {})
+        : dir(scratchRoot.isEmpty() ? QDir::tempPath() + "/sentinel-candle-XXXXXX"
+                                    : scratchRoot + "/fixture-XXXXXX") {
         if (!dir.isValid()) throw std::runtime_error("scratch directory failed");
         config.recording.enabled = false;
         config.rollerShadow.enabled = false;
+        config.bindAddress = "127.0.0.1";
+        config.recording.dir = (dir.path() + "/stores").toStdString();
+        config.recording.fallbackDir = (dir.path() + "/fallback").toStdString();
+        config.recording.rollupDir = (dir.path() + "/rollups").toStdString();
+        config.recording.flowDir = (dir.path() + "/flow").toStdString();
+        config.recording.flowChunkDir = (dir.path() + "/flow-chunks").toStdString();
+        config.rollerShadow.journalRoot = (dir.path() + "/journal").toStdString();
+        config.rollerShadow.outputRoot = (dir.path() + "/roller").toStdString();
+        config.rollerShadow.socketPath = (dir.path() + "/capture.sock").toStdString();
         config.rollerShadow.products = {"BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DOGE-USD", "ADA-USD", "AVAX-USD"};
         config.chart.timeframesMs =
             hundred ? std::vector<int64_t>{100, 1000, 60000} : std::vector<int64_t>{1000, 60000};
@@ -182,12 +238,37 @@ struct CandleFixture {
         } else if (!writeSelfSignedCert(config.tls.certFile, config.tls.keyFile)) {
             throw std::runtime_error("scratch certificate failed");
         }
-        restStub.open(tcp::v4());
-        restStub.bind({net::ip::make_address("127.0.0.1"), 0});
+        if (!restPort) {
+            restStub.open(tcp::v4());
+            restStub.bind({net::ip::make_address("127.0.0.1"), 0});
+            restPort = restStub.local_endpoint().port();
+        }
+        if (seedRecording) {
+            // Roller-served recording over a seeded HMC2 tree inside this
+            // directory: heatmap chunks and raw live through production paths.
+            const auto recordingRoot = std::filesystem::path((dir.path() + "/recording").toStdString());
+            seedRecording(recordingRoot);
+            config.recording.enabled = true;
+            config.recording.source = "roller";
+            config.rollerShadow.enabled = true;
+            config.rollerShadow.outputRoot = recordingRoot.string();
+        }
         model = std::make_unique<ServerDataModel>(config);
+        if (seedRecording) {
+            if (!model->recordingDir()) throw std::runtime_error("scratch recording not served");
+            model->attachRoller([](const auto &, const auto &) { return recording::BookRecorder::Watermarks{}; },
+                                [](const auto &) { return true; });
+        }
+        if (!scratchRoot.isEmpty()) {
+            QFile placeholder(dir.path() + "/no-credentials");
+            if (!placeholder.open(QIODevice::WriteOnly))
+                throw std::runtime_error("scratch credentials placeholder failed");
+            placeholder.write("{}\n");
+        }
         auth = std::make_unique<Authenticator>((dir.path() + "/no-credentials").toStdString());
         server = std::make_unique<SentinelStreamServer>(*model, *auth, config, port);
-        RecordingServerStopTest::rest(*server, *auth, restStub.local_endpoint().port());
+        RecordingServerStopTest::rest(*server, *auth, restPort,
+                                      scratchRoot.isEmpty() ? std::string{} : config.tls.certFile);
         server->setFeedAdmissionHandler(
             [](const std::string &) { return SentinelStreamServer::FeedAdmission::Accepted; });
     }

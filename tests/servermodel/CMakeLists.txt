@@ -216,8 +216,14 @@ add_dependencies(servermodel_tests test_stream_offload_cancel)
 
 # Isolated synthetic server and opt-in cost measurement; never registered with ctest.
 add_executable(candle_fixture_server candle_fixture_server.cpp)
-target_include_directories(candle_fixture_server PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_include_directories(candle_fixture_server PRIVATE ${CMAKE_SOURCE_DIR}/libs/core ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(candle_fixture_server PRIVATE sentinel_core Qt6::Core Qt6::Network)
+add_test(NAME CandleFixtureIsolationGuards COMMAND candle_fixture_server --self-test)
+set_tests_properties(CandleFixtureIsolationGuards PROPERTIES LABELS "servermodel" TIMEOUT 5)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME StreamScenarioHarnessGuards
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stream_scenario_harness.py self-test)
+set_tests_properties(StreamScenarioHarnessGuards PROPERTIES LABELS "servermodel" TIMEOUT 5)
 
 add_executable(test_rollup_store test_rollup_store.cpp)
 target_include_directories(test_rollup_store PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
