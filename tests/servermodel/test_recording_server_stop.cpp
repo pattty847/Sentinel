@@ -152,23 +152,25 @@ struct RecordingServerStopTest {
             net::io_context ioc;
             ssl::context tls(ssl::context::tls_server);
             auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
-            s->flowReplayHoldForTest_ = true;
-            s->do_write("front", false, {}, true);
-            s->do_write("ordinary", false, {}, true);
-            s->onChunkReply(std::string(11, 'h'));
-            s->onTradeHistoryReply(std::string(13, 't'));
-            s->handleLiveSubscribe(protocol::chunkwire::buildLiveSubscribe(
-                {"BTC-USD", {"hmc2.near"}, 7, 0}));
-            ASSERT_EQ(s->rawViews_.size(), 1u);
-            auto raw = s->rawViews_.at("BTC-USD");
-            for (const auto size : {32u, 33u}) {
-                recording::RawTailFrame frame{std::make_shared<const std::vector<uint8_t>>(size, 0), 1, 0};
-                ASSERT_TRUE(raw->deliver(raw->view, "hmc2.near", frame));
-            }
-            // Raw reserves before posting; ordinary/chunk counters do not change.
-            EXPECT_EQ(s->rawWriteSlot_->bytes(), 93u);
-            EXPECT_EQ(s->pendingWriteBytes_.load(), 13u);
-            EXPECT_EQ(s->chunkBytes_, 24u);
+            net::post(ioc, [&] {
+                s->flowReplayHoldForTest_ = true;
+                s->do_write("front");
+                s->do_write("ordinary");
+                s->onChunkReply(std::string(11, 'h'));
+                s->onTradeHistoryReply(std::string(13, 't'));
+                s->handleLiveSubscribe(protocol::chunkwire::buildLiveSubscribe(
+                    {"BTC-USD", {"hmc2.near"}, 7, 0}));
+                ASSERT_EQ(s->rawViews_.size(), 1u);
+                auto raw = s->rawViews_.at("BTC-USD");
+                for (const auto size : {32u, 33u}) {
+                    recording::RawTailFrame frame{std::make_shared<const std::vector<uint8_t>>(size, 0), 1, 0};
+                    ASSERT_TRUE(raw->deliver(raw->view, "hmc2.near", frame));
+                }
+                // Raw reserves before posting; ordinary/chunk counters do not change.
+                EXPECT_EQ(s->rawWriteSlot_->bytes(), 93u);
+                EXPECT_EQ(s->pendingWriteBytes_.load(), 13u);
+                EXPECT_EQ(s->chunkBytes_, 24u);
+            });
             ioc.poll();
             ASSERT_EQ(s->write_queue_.size(), 6u);
             auto it = s->write_queue_.begin();
@@ -189,7 +191,7 @@ struct RecordingServerStopTest {
                 s->on_write_complete(net::error::operation_aborted, 0);
                 s->onChunkReply("late chunk");
                 s->onTradeHistoryReply("late trade");
-                s->do_write("late ordinary", false, {}, true);
+                s->do_write("late ordinary");
             } else {
                 s->on_write_complete({}, 5);
                 EXPECT_EQ(s->pendingWriteBytes_.load(), 8u);
@@ -274,6 +276,31 @@ struct RecordingServerStopTest {
         ioc.restart(); ioc.poll();
         EXPECT_EQ(events->pendingModelEvents_.load(), 0u);
         EXPECT_TRUE(events->closing_.load());
+
+        // A model-thread error reserves before dispatch. Close is already ahead
+        // of its insertion on the strand, so the dispatched write must refund.
+        auto error = std::make_shared<Session>(tcp::socket(net::make_strand(ioc)), tls, model, nullptr);
+        std::function<void(std::string)> publishError;
+        net::post(error->ws_.get_executor(), [&] {
+            error->handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
+            publishError = error->flowViews_.at(7)->publishError;
+        });
+        ioc.restart(); ioc.run();
+        ASSERT_TRUE(publishError);
+        const std::string payload = "model error";
+        net::post(error->ws_.get_executor(), [error, reserved = payload.size()] {
+            error->beginClose("close before dispatched error");
+            EXPECT_TRUE(error->write_queue_.empty());
+            EXPECT_EQ(error->pendingWriteBytes_.load(), reserved);
+        });
+        publishError(payload); // off-strand, on the model/test thread
+        EXPECT_FALSE(error->closing_.load());
+        EXPECT_TRUE(error->write_queue_.empty());
+        EXPECT_EQ(error->pendingWriteBytes_.load(), payload.size());
+        ioc.restart(); ioc.run();
+        EXPECT_TRUE(error->closing_.load());
+        EXPECT_TRUE(error->write_queue_.empty());
+        EXPECT_EQ(error->pendingWriteBytes_.load(), 0u);
     }
     // Section 5/M8: domain cancels reach pagination; a cancelled TPO job has no reply.
     static void checkOverlayCancels(SentinelStreamServer& server, ServerDataModel& model) {

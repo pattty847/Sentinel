@@ -774,10 +774,7 @@ class Session : public std::enable_shared_from_this<Session> {
     }
     // Executor: job accounting has settled; admit the completed payload.
     void onChunkReply(std::string payload) {
-        if (closing_.load(std::memory_order_acquire)) return;
-        chunkBytes_ += payload.size();
-        write_queue_.push_back({std::move(payload), true, true});
-        if (write_queue_.size() == 1) internal_async_write();
+        enqueue({.payload = std::move(payload), .binary = true}, WriteCharge::ChunkChargeNow);
     }
     // Every admitted start completes with one response, including a generation
     // change between worker completion and queue admission.
@@ -827,7 +824,7 @@ class Session : public std::enable_shared_from_this<Session> {
             const bool idle = write_queue_.empty();
             if (item.charged) {
                 const bool accepted = service->admit(item.key, item.reply, [&] {
-                    write_queue_.push_back({std::move(item.payload), true, true});
+                    enqueue({.payload = std::move(item.payload), .binary = true}, WriteCharge::ChunkAlreadyCharged);
                 });
                 if (accepted) {
                     if (idle) internal_async_write();
@@ -850,7 +847,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 }
                 item.charged = false;
             }
-            if (!item.payload.empty()) do_write(std::move(item.payload), true, {}, true);
+            if (!item.payload.empty()) do_write(std::move(item.payload), true);
             item.reply = {}; ++batch->next;
         }
     }
@@ -909,7 +906,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 state->refresh = false; state->sent = payload; state->lastSent = std::chrono::steady_clock::now();
                 // Queue availability before adopting its sealed set. Later
                 // live frames on this executor cannot overtake the notice.
-                self.do_write(std::move(payload), false, {}, true);
+                self.do_write(std::move(payload));
                 auto sealed = std::make_shared<std::set<int64_t>>();
                 for (const auto& range : snapshot->levels[0])
                     for (auto hour = range.fromMs; hour < range.toMs; hour += 3'600'000)
@@ -1721,9 +1718,7 @@ public:
             return;
         }
 #endif
-        chunkBytes_ += payload.size();
-        write_queue_.push_back({std::move(payload), true, true});
-        if (write_queue_.size() == 1) internal_async_write();
+        enqueue({.payload = std::move(payload), .binary = true}, WriteCharge::ChunkChargeNow);
     }
     void handleTradeHistory(const nlohmann::json& j) {
         using namespace protocol;
@@ -1871,7 +1866,7 @@ public:
           state.pendingFrame.clear();
           state.queuedBytes += frame.size();
           ++state.sent;
-          do_write(std::move(frame), false, state.view, true, true);
+          do_write(std::move(frame), false, state.view, FlowWrite::Replay);
       }
       if (!state.pendingFrame.empty() || state.queuedBytes >= kFlowReplayThreshold) return;
       if (!state.sourceDone) { requestNextFlowReplay(state); return; }
@@ -1879,9 +1874,9 @@ public:
       state.barrierQueued = true;
       do_write(nlohmann::json{{"type", "flow_live_ready"}, {"sub", id},
           {"live_from_ms", state.liveFromMs}, {"buckets", state.sent}}.dump(),
-          false, state.view, true);
+          false, state.view);
       for (auto& [start, payload] : state.updates)
-          do_write(std::move(payload), false, state.view, true);
+          do_write(std::move(payload), false, state.view);
       state.updates.clear();
   }
 
@@ -1915,7 +1910,7 @@ public:
               return;
           }
       }
-      do_write(std::move(payload), false, view, true);
+      do_write(std::move(payload), false, view);
   }
 
   void handleFlowSubscribe(const nlohmann::json &j) {
@@ -2033,18 +2028,8 @@ public:
                         if (!self || !subscription || !subscription->active.load() || self->closing_.load()) {
                             slot->release(bytes); return;
                         }
-                        PendingWrite write{std::move(payload), true, false, true, subscription};
-                        if (self->write_queue_.empty()) {
-                            self->write_queue_.push_back(std::move(write));
-                            self->internal_async_write();
-                        } else {
-                            // Prioritize live behind the in-flight write while
-                            // retaining FIFO among all queued raw siblings.
-                            auto position = std::next(self->write_queue_.begin());
-                            for (auto it = position; it != self->write_queue_.end(); ++it)
-                                if (it->rawLive) position = std::next(it);
-                            self->write_queue_.insert(position, std::move(write));
-                        }
+                        self->enqueue({.payload = std::move(payload), .binary = true, .rawSubscription = subscription},
+                                      WriteCharge::RawSlotHeld);
                     });
                     return true;
                 } catch (...) { slot->release(bytes); throw; }
@@ -2056,34 +2041,10 @@ public:
             << " sub=" << view.sub << " sources=" << view.sources.size() << " since=" << view.sinceMs);
     }
 
-    void do_write(std::string payload, bool binary = false,
-                  std::shared_ptr<FlowSubscription> flow = {}, bool onExecutor = false,
-                  bool flowReplay = false) {
-#ifdef SENTINEL_CANDLE_TEST
-        if (candleWriteForTest_) {
-            candleWriteForTest_(std::move(payload));
-            return;
-        }
-#endif
-#ifdef SENTINEL_FLOW_HISTORY_TEST
-        if (flowHistoryWriteForTest_) {
-            flowHistoryWriteForTest_(std::move(payload), binary);
-            if (flowReplay && flow) {
-                if (auto it = flowReplays_.find(flow->sub); it != flowReplays_.end() && it->second.view == flow) {
-                    it->second.queuedBytes = 0;
-                    net::post(ws_.get_executor(), [self = shared_from_this(), id = flow->sub] {
-                        self->pumpFlowReplay(id);
-                    });
-                }
-            }
-            return;
-        }
-#endif
-        if (payload.empty() || closing_.load(std::memory_order_acquire)) {
-            return;
-        }
+    enum class WriteCharge { Ordinary, ChunkChargeNow, ChunkAlreadyCharged, RawSlotHeld };
 
-        const size_t bytes = payload.size();
+    bool reserveOrdinary(const PendingWrite& write) {
+        const size_t bytes = write.payload.size();
         size_t pending = pendingWriteBytes_.load(std::memory_order_relaxed);
         while (true) {
             if (bytes > kMaxPendingWriteBytes || pending > kMaxPendingWriteBytes - bytes) {
@@ -2093,7 +2054,7 @@ public:
                                  << " limit=" << kMaxPendingWriteBytes);
                 }
                 requestClose("write backlog exceeded");
-                return;
+                return false;
             }
             if (pendingWriteBytes_.compare_exchange_weak(
                     pending, pending + bytes, std::memory_order_relaxed)) {
@@ -2104,14 +2065,72 @@ public:
             }
         }
 
-        // Ordered flow batches are already on this executor. Enqueue their
-        // refusals inline so a later completed chunk cannot overtake one.
-        if (onExecutor) { on_write_post(std::move(payload), binary, std::move(flow), flowReplay); return; }
-        net::post(ws_.get_executor(),
-            beast::bind_front_handler(
-                &Session::on_write_post,
-                shared_from_this(),
-                std::move(payload), binary, std::move(flow), flowReplay));
+        return true;
+    }
+
+    // Ordinary producers reserve before dispatch, bounding model-thread posts.
+    // Other charges are strand-only. Flow store admission owns the start of a
+    // precharged chunk: under its mutex this branch may only insert into the list.
+    void enqueue(PendingWrite write, WriteCharge charge) {
+        write.chunk = charge == WriteCharge::ChunkChargeNow || charge == WriteCharge::ChunkAlreadyCharged;
+        write.rawLive = charge == WriteCharge::RawSlotHeld;
+        if (charge == WriteCharge::ChunkAlreadyCharged) {
+            write_queue_.push_back(std::move(write));
+            return;
+        }
+        if (closing_.load(std::memory_order_acquire) || (charge == WriteCharge::Ordinary && write.payload.empty())) {
+            if (write.rawLive) releaseWrite(write);
+            return;
+        }
+        if (charge == WriteCharge::Ordinary && !reserveOrdinary(write)) return;
+        if (write.chunk) chunkBytes_ += write.payload.size();
+        auto insert = [self = shared_from_this(), write = std::move(write)]() mutable {
+            if (self->closing_.load(std::memory_order_acquire)) {
+                self->releaseWrite(write);
+                return;
+            }
+            const bool idle = self->write_queue_.empty();
+            auto position = self->write_queue_.end();
+            if (write.rawLive && !idle) {
+                // Raw may pass queued traffic, but never the in-flight buffer
+                // or an earlier raw sibling.
+                position = std::next(self->write_queue_.begin());
+                for (auto it = position; it != self->write_queue_.end(); ++it)
+                    if (it->rawLive) position = std::next(it);
+            }
+            self->write_queue_.insert(position, std::move(write));
+            if (idle) self->internal_async_write();
+        };
+        if (charge == WriteCharge::Ordinary) net::dispatch(ws_.get_executor(), std::move(insert));
+        else insert();
+    }
+
+    enum class FlowWrite { Live, Replay };
+
+    void do_write(std::string payload, bool binary = false,
+                  std::shared_ptr<FlowSubscription> flow = {}, FlowWrite kind = FlowWrite::Live) {
+#ifdef SENTINEL_CANDLE_TEST
+        if (candleWriteForTest_) {
+            candleWriteForTest_(std::move(payload));
+            return;
+        }
+#endif
+#ifdef SENTINEL_FLOW_HISTORY_TEST
+        if (flowHistoryWriteForTest_) {
+            flowHistoryWriteForTest_(std::move(payload), binary);
+            if (kind == FlowWrite::Replay && flow) {
+                if (auto it = flowReplays_.find(flow->sub); it != flowReplays_.end() && it->second.view == flow) {
+                    it->second.queuedBytes = 0;
+                    net::post(ws_.get_executor(), [self = shared_from_this(), id = flow->sub] {
+                        self->pumpFlowReplay(id);
+                    });
+                }
+            }
+            return;
+        }
+#endif
+        enqueue({.payload = std::move(payload), .binary = binary, .flowSubscription = std::move(flow),
+                 .flowReplay = kind == FlowWrite::Replay}, WriteCharge::Ordinary);
     }
 
     void send_error(const std::string& context, const std::string& symbol, const std::string& message) {
@@ -2125,21 +2144,6 @@ public:
         }
         err["message"] = message;
         do_write(err.dump());
-    }
-    
-    void on_write_post(std::string payload, bool binary,
-                       std::shared_ptr<FlowSubscription> flow, bool flowReplay) {
-        if (closing_.load(std::memory_order_acquire)) {
-            releasePendingWriteBytes(payload.size());
-            return;
-        }
-        write_queue_.push_back({std::move(payload), binary, false, false, {}, std::move(flow), flowReplay});
-        
-        if (write_queue_.size() > 1) {
-            return;
-        }
-        
-        internal_async_write();
     }
     
     void internal_async_write() {
@@ -2189,9 +2193,14 @@ public:
             write_queue_.pop_front();
         }
         if (ec) {
+            // This completion released the in-flight buffer. Every remaining
+            // write is a tail reservation, so none may survive a write error.
+            for (const auto& write : write_queue_) releaseWrite(write);
+            write_queue_.clear();
             return fail(ec, "write");
         }
-        
+        // beginClose retains only the in-flight front and clears replay state.
+        // After releasing that front, a closed session has nothing to resume.
         if (!write_queue_.empty()) {
             internal_async_write();
         }
