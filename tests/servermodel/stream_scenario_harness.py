@@ -4,30 +4,38 @@
 Run from a built worktree. Each run owns a new scratch root; no live service,
 provider, data directory, or deployment tool is consulted.
 
-Plan W-0338 section 6 rows and where each is checked through a real process
-(the remaining rows need in-process control of one write completion):
-- on-strand text vs chunk order (the landing-8 change): `mixed` pipelines text
-  and chunk requests; compare() reports text/chunk moves. The deterministic
-  same-turn case is in-process only (section 6 new test 1).
-- flow batch results and refusals in `starts` order: `mixed` chunk_request.
-  "A separate refused request may pass a blocked worker": in-process only,
-  test_flow_chunk_wire.cpp OrderedRepliesIncludeBudgetRefusalsAndRunOffExecutor.
-- raw live behind the in-flight front, FIFO among raw: `queue_drop` snapshot
-  of the real write queue while the socket is stalled; `mixed` raw frames.
-- flow availability before the live frames its adoption triggers: `mixed`.
-- replay, then flow_live_ready, then live updates: `mixed`; replay bytes
-  released on completion: `queue_drop` final accounting.
-- unsubscribe and replacement drop queued frames, keep the in-flight buffer:
-  `queue_drop` (flow unsubscribe, flow replacement, raw unsubscribe).
-- three budgets distinct, every reservation released: `mixed` and
-  `queue_drop` read chunk_jobs/chunk_bytes/raw_bytes/pending_bytes at rest.
-  Release exactly once per reservation (no double release) is in-process only:
-  test_flow_chunk_wire.cpp:151, test_heatmap_chunk_wire.cpp:622.
-- close at 16 MiB ordinary bytes: `slow_reader`. The 2049th queued model event
-  is in-process only: test_candle_wire.cpp:680.
-- close keeps the in-flight buffer, releases the tail, late callbacks cannot
-  restart delivery: in-process only (test_flow_chunk_wire.cpp checkRefund,
-  test_recording_server_stop.cpp close tests).
+Plan W-0338 section 6 rows: what a real process asserts here, and the
+in-process test that holds each stronger guarantee.
+- On-strand text vs chunk order (the landing-8 change): `mixed` sends text and
+  chunk requests back to back; compare() reports text/chunk moves and checks
+  each class's own order. Same-turn order: section 6 new test 1 (in-process).
+- Flow batch results and refusals in `starts` order: `mixed` chunk_request
+  (7 starts, chunk first, Busy refusals 4..6). A separate refused request
+  passing a blocked worker: FlowChunkWire.OrderedRepliesIncludeBudgetRefusalsAndRunOffExecutor.
+- Raw live: `queue_drop` sees the queued raw frames contiguous directly behind
+  the in-flight front in a stalled real queue; `mixed` sees one column per
+  publish. FIFO among raw siblings queued together and front preservation:
+  RecordingServerStop.MixedWritesKeepFrontAndReleaseEachReservationOnce.
+- Flow availability: `mixed` sees no flow_bar between the subscribe and the
+  availability notice. Availability before adoption-triggered traffic:
+  FlowChunkWire.AvailabilityPrecedesSealAdoptionAndLiveFrame.
+- Replay: `mixed` sees replay bars, then flow_live_ready (one bar per bucket),
+  then a live bar; replay bytes are zero at rest. Updates coalesced during a
+  replay: FlowLive.ReplayCoalescesUpdatesBehindBarrierAndUnsubscribeCancelsQueue.
+- Unsubscribe and replacement: `queue_drop` never receives the queued frames
+  of an unsubscribed or replaced flow view, nor queued raw frames still queued
+  when the raw unsubscribe lands, and does receive the in-flight front. Raw
+  unsubscribe in every case: ChunkWire.LiveMultiSymbolReplaceUnsubscribeCapAndTeardown.
+- Budgets: `mixed` and `queue_drop` read zero chunk jobs/bytes, raw bytes and
+  pending bytes at rest. Each reservation released exactly once:
+  RecordingServerStop.MixedWritesKeepFrontAndReleaseEachReservationOnce,
+  FlowChunkWire.FailedAdmissionRefundsOnlyItsOwnReservation.
+- Close at 16 MiB ordinary bytes: `slow_reader` (and
+  CandleWireLimits.StalledReaderHitsWriteBytesWithExecutorDraining). The 2049th
+  queued model event: CandleWire.ModelEventLimitClosesOn2049thPost.
+- Close keeps the in-flight buffer, releases the tail, late callbacks cannot
+  restart delivery: FlowChunkWire.FailedAdmissionRefundsOnlyItsOwnReservation,
+  RecordingServerStop.SessionPrioritizesRawLiveAndReleasesSlotOnBeginClose.
 """
 import argparse
 import base64
@@ -543,6 +551,11 @@ def mixed(fixture, port, trace):
         peer.send({"type": "trade_history_request", "req": 4, "symbol": "BTC-USD",
                    "start_ms": EPOCH, "end_ms": EPOCH + 120000})
         wait(lambda f: kind(f) == "trade_history_chunk", "trade_history_request", "trade_history_chunk", 10)
+        if not any(kind(f) == "heatmap_availability" for f in trace):
+            wait(lambda f: kind(f) == "heatmap_availability", "heatmap_availability", "heatmap_availability")
+        for notice in (f for f in trace if kind(f) == "heatmap_availability"):
+            check(availability_stable(notice) == SEEDED_AVAILABILITY, scenario, "heatmap_availability",
+                  "seeded coverage for both sources", trace, notice=availability_stable(notice))
         types = [kind(f) for f in trace]
         check(types.index("ack") < types.index("snapshot"), scenario, "subscribe_order",
               "ack before snapshot", trace)
@@ -654,11 +667,11 @@ def queue_drop(fixture, port, trace):
                          scenario=scenario, step="stall", waited_for="queued flow 5, flow 6 and raw frames",
                          trace=seen, timeout=30, interval=.2)
         fixture.command("flood_stop")
-        q = fixture.queue(peer)  # the final queue: flood and live publishing stopped
+        # The stall snapshot holds at least one queued raw frame (poll above).
         items = q["items"]
         raw_at = [n for n, item in enumerate(items) if item["raw"] and n]
-        check(raw_at == list(range(1, len(raw_at) + 1)), scenario, "raw_position",
-              "queued raw frames directly behind the in-flight front", seen, raw_at=raw_at)
+        check(raw_at and raw_at == list(range(1, len(raw_at) + 1)), scenario, "raw_position",
+              "queued raw frames contiguous directly behind the in-flight front", seen, raw_at=raw_at)
         peer.send({"type": "flow_live_unsubscribe", "sub": 5})
         peer.send({"type": "flow_live_subscribe", "sub": 6, "symbol": "BTC-USD", "timeframe_ms": 300000})
         peer.send({"type": "heatmap_live_unsubscribe", "symbol": "BTC-USD"})
@@ -673,9 +686,8 @@ def queue_drop(fixture, port, trace):
             ("replaced", lambda i: i["flow_sub"] == 6 and i["flow_tf"] == 60000),
             ("raw", lambda i: i["raw"]))}
         # Raw frames sit directly behind the front, so the slow kernel drain
-        # often sends them before the unsubscribe lands; they are checked when
-        # still queued (raw unsubscribe drops: test_heatmap_chunk_wire.cpp
-        # LiveMultiSymbolReplaceUnsubscribeCapAndTeardown).
+        # often sends them before the unsubscribe lands; they are checked only
+        # when still queued (see the module docstring).
         check(cancelled["unsubscribed"] and cancelled["replaced"], scenario, "cancel",
               "queued frames for the unsubscribed and the replaced flow view", seen,
               counts={k: len(v) for k, v in cancelled.items()})
@@ -816,10 +828,29 @@ def close_reasons(paths):
 # trading_snapshot.epoch is a random instance id the client uses to detect a
 # server restart. compare() masks these and nothing else.
 PROCESS_IDENTITY = {"trading_snapshot": ("epoch",)}
-# Wall-clock frames: heatmap availability carries committed_through_ms from the
-# server's wall clock and gains rollup levels when the background rollup build
-# lands, so both its content and its repeats vary between runs of one build.
-WALL_CLOCK = {"heatmap_availability"}
+# heatmap_availability varies between runs of one build in documented parts
+# only: committed_through_ms comes from the server's wall clock, and rollup
+# levels (level_ms above one minute, and the source latest_ms they extend)
+# appear when the background rollup build lands, which also repeats the
+# notice. compare() checks this projection, as a set, at least once each side.
+def availability_stable(frame):
+    return {"type": frame.get("type"), "symbol": frame.get("symbol"),
+            "chunk_wire_version": frame.get("chunk_wire_version"),
+            "sources": {name: {"grids": source.get("grids"), "oldest_ms": source.get("oldest_ms"),
+                               "migration_only": source.get("migration_only"),
+                               "minute": [{k: v for k, v in level.items() if k != "committed_through_ms"}
+                                          for level in source.get("levels", []) if level.get("level_ms") == 60000]}
+                        for name, source in (frame.get("sources") or {}).items()}}
+
+
+_GRID = [{"codes_per_octave": 819.0, "config_hash": "0000000000000001", "price_scale": 100.0,
+          "row_tick_units": 100, "size_floor": 1e-06}]
+# The fixture seeds minutes 0..2 at kHmc2MinMs for both layers (chunk wire v3).
+SEEDED_AVAILABILITY = {"type": "heatmap_availability", "symbol": "BTC-USD", "chunk_wire_version": 3,
+                       "sources": {name: {"grids": _GRID, "oldest_ms": HMC2_MIN, "migration_only": True,
+                                          "minute": [{"chunk_span_ms": HOUR, "latest_ms": HMC2_MIN + 120000,
+                                                      "level_ms": 60000, "oldest_ms": HMC2_MIN}]}
+                                   for name in ("hmc2.deep", "hmc2.near")}}
 # Result keys measured against wall-clock flood timing; outcomes stay compared.
 VARIABLE = {"frames", "types", "peak_bytes", "active_frames", "close_reasons", "queued_dropped",
             "queued_items", "pending_bytes_at_stall"}
@@ -852,8 +883,12 @@ def compare(a, b):
         stable = lambda result: {key: value for key, value in result.items() if key not in VARIABLE}
         if stable(left["scenarios"][name]) != stable(right["scenarios"][name]):
             raise AssertionError(f"{name}: scenario outcome changed")
-        old = [comparable(f) for f in left["traces"][name] if kind(f) not in WALL_CLOCK]
-        new = [comparable(f) for f in right["traces"][name] if kind(f) not in WALL_CLOCK]
+        notices = [{json.dumps(availability_stable(f), sort_keys=True) for f in side["traces"][name]
+                    if kind(f) == "heatmap_availability"} for side in (left, right)]
+        if notices[0] != notices[1]:
+            raise AssertionError(f"{name}: heatmap_availability changed or missing")
+        old = [comparable(f) for f in left["traces"][name] if kind(f) != "heatmap_availability"]
+        new = [comparable(f) for f in right["traces"][name] if kind(f) != "heatmap_availability"]
         if old == new:
             continue
         # Text and chunk replies may trade places (landing 8). Raw live frames
@@ -998,9 +1033,18 @@ def self_test():
                         summary({"mixed": [{**snapshot, "epoch": "bb"}]}))["order_differences"] == []
         assert compared(summary({"mixed": [snapshot]}),
                         summary({"mixed": [{**snapshot, "epoch": "bb", "reason": "restart"}]})) is None
-        availability = {"type": "heatmap_availability", "committed_through_ms": 1}
-        assert compared(summary({"mixed": [text, availability]}),
-                        summary({"mixed": [text]}))["order_differences"] == []
+        notice = {"type": "heatmap_availability", "symbol": "BTC-USD", "chunk_wire_version": 3,
+                  "sources": {"hmc2.near": {"latest_ms": 5, "oldest_ms": 1, "levels": [
+                      {"level_ms": 60000, "committed_through_ms": 7, "latest_ms": 2, "oldest_ms": 1}]}}}
+        later = json.loads(json.dumps(notice))
+        later["sources"]["hmc2.near"]["latest_ms"] = 9
+        later["sources"]["hmc2.near"]["levels"][0]["committed_through_ms"] = 8
+        later["sources"]["hmc2.near"]["levels"].append({"level_ms": 3600000, "oldest_ms": 0})
+        assert compared(summary({"mixed": [text, notice]}),
+                        summary({"mixed": [notice, text, later]}))["order_differences"] == []
+        for broken in ([text], [text, {**notice, "symbol": "ETH-USD"}], [text, {**notice, "chunk_wire_version": 4}],
+                       [text, {**notice, "sources": {}}]):
+            assert compared(summary({"mixed": [text, notice]}), summary({"mixed": broken})) is None, broken
         good = summary({})
         assert compared(good, good) is not None
         for bad in (summary({}, error="RuntimeError('x')"), summary({}, exit_status=1),
