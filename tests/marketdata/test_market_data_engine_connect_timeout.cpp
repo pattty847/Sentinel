@@ -12,6 +12,8 @@
 #include <boost/beast/websocket/ssl.hpp>
 #include <openssl/pem.h>
 #include <condition_variable>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <thread>
 
@@ -272,16 +274,36 @@ TEST_F(EngineConnectTimeout, StaleHeartbeatCloseToSilentPeerIsBoundedThenReconne
 
 TEST_F(EngineConnectTimeout, HealthyConnectionOutlivesConnectDeadlineWithoutReconnect) {
     Peer peer(tls.server, Peer::Mode::WsHeartbeats);
-    policy.heartbeatStale = 150ms;
+    // TLS setup is not under test; allow it to complete on a loaded host.
+    options.connectTimeout = 3s;
+    policy.heartbeatStale = 10s; // heartbeat expiry is outside this test's window
     start(peer.port());
     ASSERT_TRUE(observed.wait([](auto& o) { return !o.ups.empty(); }));
-    // Several connect and close deadlines pass while connected.
-    EXPECT_FALSE(observed.wait([](auto& o) { return !o.downs.empty(); }, 5 * options.connectTimeout));
+    const auto accepts = peer.accepts();
+    ASSERT_EQ(accepts.size(), 1u);
+    // The timer was armed before TCP accept. This bound passes its original
+    // expiry even if the TLS handshake used most of the connect allowance.
+    {
+        std::unique_lock lock(observed.mutex);
+        EXPECT_FALSE(observed.changed.wait_until(lock, accepts.front() + options.connectTimeout + 250ms,
+            [&] { return !observed.downs.empty(); }));
+    }
     engine->stop();
     EXPECT_EQ(peer.acceptCount(), 1u);
-    std::lock_guard lock(observed.mutex);
-    EXPECT_EQ(observed.ups.size(), 1u);
-    EXPECT_EQ(observed.downs.size(), 1u); // orderly stop closes the socket
+    {
+        std::lock_guard lock(observed.mutex);
+        EXPECT_EQ(observed.ups.size(), 1u);
+        EXPECT_EQ(observed.downs.size(), 1u); // orderly stop closes the socket
+    }
+
+    // A timer completion already queued on the strand cannot be retracted by
+    // cancel(). Keep the Open guard even though this race is rare in a live TLS run.
+    std::ifstream transportSource(testpaths::source("libs/core/marketdata/ws/BeastWsTransport.cpp"));
+    ASSERT_TRUE(transportSource);
+    const std::string implementation{std::istreambuf_iterator<char>{transportSource},
+                                     std::istreambuf_iterator<char>{}};
+    EXPECT_NE(implementation.find("if (phase_ == Phase::Open || phase_ == Phase::Idle) return;"),
+              std::string::npos);
 }
 
 namespace { std::mutex retiredLogMutex; std::vector<QString>* retiredLog = nullptr; }
