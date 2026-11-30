@@ -1742,34 +1742,19 @@ public:
             do_write(refusedTradePage(std::move(page), "busy"), true);
             return;
         }
-        const auto closeToken = flowReplayStop_.get_token();
-        const auto serverToken = owner_->m_flowReplayStop.get_token();
         auto* owner = owner_;
         auto* model = &model_;
         const auto refusedPage = page;
-        const auto queued = owner_->submitHistoryTask(
-            [weak = weak_from_this(), executor = ws_.get_executor(), page = std::move(page),
-             closeToken, serverToken, owner, model]() mutable {
-                std::string payload;
-                std::stop_source combined;
-                std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
-                std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
-                try {
-                    payload = TradeHistoryPage::build(model, page, combined.get_token());
-                } catch (const std::exception& e) {
-                    payload = refusedTradePage(std::move(page), e.what());
-                }
-                owner->m_tradeHistoryBusy.store(false, std::memory_order_release);
-                net::post(executor, [weak, payload = std::move(payload)]() mutable {
-                    if (const auto self = weak.lock()) {
-                        if (!payload.empty()) self->onTradeHistoryReply(std::move(payload));
-                    }
-                });
+        const auto queued = offload(
+            [model, page = std::move(page)](std::stop_token stop) mutable {
+                return TradeHistoryPage::build(model, page, stop);
+            }, [owner] { owner->m_tradeHistoryBusy.store(false, std::memory_order_release); },
+            [](Session&) {},
+            [refusedPage](Session& self, std::optional<std::string> payload, std::string error) {
+                if (!payload) payload = refusedTradePage(refusedPage, error);
+                if (!payload->empty()) self.onTradeHistoryReply(std::move(*payload));
             });
-        if (!queued) {
-            owner_->m_tradeHistoryBusy.store(false, std::memory_order_release);
-            do_write(refusedTradePage(refusedPage, "busy"), true);
-        }
+        if (!queued) do_write(refusedTradePage(refusedPage, "busy"), true);
     }
     void queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHistorySnapshot snapshot) {
         if (closing_.load()) return;
