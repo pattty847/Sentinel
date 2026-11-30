@@ -2056,6 +2056,71 @@ public:
             << " sub=" << view.sub << " sources=" << view.sources.size() << " since=" << view.sinceMs);
     }
 
+    enum class WriteCharge { Ordinary, ChunkChargeNow, ChunkAlreadyCharged, RawSlotHeld };
+
+    bool reserveOrdinary(const PendingWrite& write) {
+        const size_t bytes = write.payload.size();
+        size_t pending = pendingWriteBytes_.load(std::memory_order_relaxed);
+        while (true) {
+            if (bytes > kMaxPendingWriteBytes || pending > kMaxPendingWriteBytes - bytes) {
+                if (!closePosted_.load(std::memory_order_relaxed)) {
+                    sLog_Warning("Closing slow client: peer=" << peer_ << " write backlog exceeded"
+                                 << " pendingBytes=" << pending << " payloadBytes=" << bytes
+                                 << " limit=" << kMaxPendingWriteBytes);
+                }
+                requestClose("write backlog exceeded");
+                return false;
+            }
+            if (pendingWriteBytes_.compare_exchange_weak(
+                    pending, pending + bytes, std::memory_order_relaxed)) {
+#ifdef SENTINEL_CANDLE_TEST
+                recordPeak(peakWriteBytes_, pending + bytes);
+#endif
+                break;
+            }
+        }
+
+        return true;
+    }
+
+    // Ordinary producers reserve before dispatch, bounding model-thread posts.
+    // Other charges are strand-only. Flow store admission owns the start of a
+    // precharged chunk: under its mutex this branch may only insert into the list.
+    void enqueue(PendingWrite write, WriteCharge charge) {
+        if (charge == WriteCharge::ChunkAlreadyCharged) {
+            write.chunk = true;
+            write_queue_.push_back(std::move(write));
+            return;
+        }
+        write.chunk = charge == WriteCharge::ChunkChargeNow;
+        write.rawLive = charge == WriteCharge::RawSlotHeld;
+        if (closing_.load(std::memory_order_acquire) || write.payload.empty()) {
+            if (write.rawLive) releaseWrite(write);
+            return;
+        }
+        if (charge == WriteCharge::Ordinary && !reserveOrdinary(write)) return;
+        if (write.chunk) chunkBytes_ += write.payload.size();
+        auto insert = [self = shared_from_this(), write = std::move(write)]() mutable {
+            if (self->closing_.load(std::memory_order_acquire)) {
+                self->releaseWrite(write);
+                return;
+            }
+            const bool idle = self->write_queue_.empty();
+            auto position = self->write_queue_.end();
+            if (write.rawLive && !idle) {
+                // Raw may pass queued traffic, but never the in-flight buffer
+                // or an earlier raw sibling.
+                position = std::next(self->write_queue_.begin());
+                for (auto it = position; it != self->write_queue_.end(); ++it)
+                    if (it->rawLive) position = std::next(it);
+            }
+            self->write_queue_.insert(position, std::move(write));
+            if (idle) self->internal_async_write();
+        };
+        if (charge == WriteCharge::Ordinary) net::dispatch(ws_.get_executor(), std::move(insert));
+        else insert();
+    }
+
     void do_write(std::string payload, bool binary = false,
                   std::shared_ptr<FlowSubscription> flow = {}, bool onExecutor = false,
                   bool flowReplay = false) {
