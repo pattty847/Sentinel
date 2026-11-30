@@ -774,8 +774,7 @@ class Session : public std::enable_shared_from_this<Session> {
     }
     // Executor: job accounting has settled; admit the completed payload.
     void onChunkReply(std::string payload) {
-        if (closing_.load(std::memory_order_acquire)) return;
-        enqueue({std::move(payload), true}, WriteCharge::ChunkChargeNow);
+        enqueue({.payload = std::move(payload), .binary = true}, WriteCharge::ChunkChargeNow);
     }
     // Every admitted start completes with one response, including a generation
     // change between worker completion and queue admission.
@@ -825,7 +824,7 @@ class Session : public std::enable_shared_from_this<Session> {
             const bool idle = write_queue_.empty();
             if (item.charged) {
                 const bool accepted = service->admit(item.key, item.reply, [&] {
-                    enqueue({std::move(item.payload), true}, WriteCharge::ChunkAlreadyCharged);
+                    enqueue({.payload = std::move(item.payload), .binary = true}, WriteCharge::ChunkAlreadyCharged);
                 });
                 if (accepted) {
                     if (idle) internal_async_write();
@@ -1719,7 +1718,7 @@ public:
             return;
         }
 #endif
-        enqueue({std::move(payload), true}, WriteCharge::ChunkChargeNow);
+        enqueue({.payload = std::move(payload), .binary = true}, WriteCharge::ChunkChargeNow);
     }
     void handleTradeHistory(const nlohmann::json& j) {
         using namespace protocol;
@@ -1867,7 +1866,7 @@ public:
           state.pendingFrame.clear();
           state.queuedBytes += frame.size();
           ++state.sent;
-          do_write(std::move(frame), false, state.view, true);
+          do_write(std::move(frame), false, state.view, FlowWrite::Replay);
       }
       if (!state.pendingFrame.empty() || state.queuedBytes >= kFlowReplayThreshold) return;
       if (!state.sourceDone) { requestNextFlowReplay(state); return; }
@@ -2029,7 +2028,8 @@ public:
                         if (!self || !subscription || !subscription->active.load() || self->closing_.load()) {
                             slot->release(bytes); return;
                         }
-                        self->enqueue({std::move(payload), true, false, true, subscription}, WriteCharge::RawSlotHeld);
+                        self->enqueue({.payload = std::move(payload), .binary = true, .rawSubscription = subscription},
+                                      WriteCharge::RawSlotHeld);
                     });
                     return true;
                 } catch (...) { slot->release(bytes); throw; }
@@ -2072,13 +2072,12 @@ public:
     // Other charges are strand-only. Flow store admission owns the start of a
     // precharged chunk: under its mutex this branch may only insert into the list.
     void enqueue(PendingWrite write, WriteCharge charge) {
+        write.chunk = charge == WriteCharge::ChunkChargeNow || charge == WriteCharge::ChunkAlreadyCharged;
+        write.rawLive = charge == WriteCharge::RawSlotHeld;
         if (charge == WriteCharge::ChunkAlreadyCharged) {
-            write.chunk = true;
             write_queue_.push_back(std::move(write));
             return;
         }
-        write.chunk = charge == WriteCharge::ChunkChargeNow;
-        write.rawLive = charge == WriteCharge::RawSlotHeld;
         if (closing_.load(std::memory_order_acquire) || (charge == WriteCharge::Ordinary && write.payload.empty())) {
             if (write.rawLive) releaseWrite(write);
             return;
@@ -2106,8 +2105,10 @@ public:
         else insert();
     }
 
+    enum class FlowWrite { Live, Replay };
+
     void do_write(std::string payload, bool binary = false,
-                  std::shared_ptr<FlowSubscription> flow = {}, bool flowReplay = false) {
+                  std::shared_ptr<FlowSubscription> flow = {}, FlowWrite kind = FlowWrite::Live) {
 #ifdef SENTINEL_CANDLE_TEST
         if (candleWriteForTest_) {
             candleWriteForTest_(std::move(payload));
@@ -2117,7 +2118,7 @@ public:
 #ifdef SENTINEL_FLOW_HISTORY_TEST
         if (flowHistoryWriteForTest_) {
             flowHistoryWriteForTest_(std::move(payload), binary);
-            if (flowReplay && flow) {
+            if (kind == FlowWrite::Replay && flow) {
                 if (auto it = flowReplays_.find(flow->sub); it != flowReplays_.end() && it->second.view == flow) {
                     it->second.queuedBytes = 0;
                     net::post(ws_.get_executor(), [self = shared_from_this(), id = flow->sub] {
@@ -2128,7 +2129,8 @@ public:
             return;
         }
 #endif
-        enqueue({std::move(payload), binary, false, false, {}, std::move(flow), flowReplay}, WriteCharge::Ordinary);
+        enqueue({.payload = std::move(payload), .binary = binary, .flowSubscription = std::move(flow),
+                 .flowReplay = kind == FlowWrite::Replay}, WriteCharge::Ordinary);
     }
 
     void send_error(const std::string& context, const std::string& symbol, const std::string& message) {
