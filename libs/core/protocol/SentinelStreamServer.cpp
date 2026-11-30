@@ -743,13 +743,17 @@ class Session : public std::enable_shared_from_this<Session> {
                 continue;
             }
             ++chunkJobs_;
-            const bool queued = owner_->submitHistoryTask(
-                [weak = weak_from_this(), executor = ws_.get_executor(), service, key,
-                 have = q.haveHash[i], req = q.req] {
-                    auto payload = chunkEnvelope(req, *service->serve(key, have));
-                    net::post(executor, [weak, payload = std::move(payload)]() mutable {
-                        if (auto self = weak.lock()) self->onChunkReply(std::move(payload));
-                    });
+            const bool queued = offload(
+                [service, key, have = q.haveHash[i], req = q.req](std::stop_token) {
+                    return chunkEnvelope(req, *service->serve(key, have));
+                }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
+                [key, req = q.req](Session& self, std::optional<std::string> payload, std::string error) {
+                    if (!payload) {
+                        sLog_Warning("Heatmap chunk request failed: symbol=" << key.symbol << " error=" << error);
+                        payload = chunkEnvelope(req, *recording::chunkErrorFrame(
+                            key, heatmap::ChunkError::BuildFailed, "chunk build failed"));
+                    }
+                    self.onChunkReply(std::move(*payload));
                 });
             if (!queued) {
                 --chunkJobs_;
@@ -762,9 +766,8 @@ class Session : public std::enable_shared_from_this<Session> {
                    << " source=" << q.source << " level=" << q.levelMs << " starts=" << q.starts.size()
                    << " admitted=" << admitted << " jobs=" << chunkJobs_ << " bytes=" << chunkBytes_);
     }
-    // Executor: a worker finished one admitted job.
+    // Executor: job accounting has settled; admit the completed payload.
     void onChunkReply(std::string payload) {
-        if (chunkJobs_ > 0) --chunkJobs_;
         if (closing_.load(std::memory_order_acquire)) return;
         chunkBytes_ += payload.size();
         write_queue_.push_back({std::move(payload), true, true});

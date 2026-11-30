@@ -31,6 +31,19 @@ struct HeatmapChunkWireTest {
     static void captureWorkerReply(Session& session, std::function<void(std::string, bool)> sink) {
         session.flowHistoryWriteForTest_ = std::move(sink);
     }
+    static void throwingChunk(SentinelStreamServer& server, Session& session, const std::string& root) {
+        server.m_chunks = std::make_shared<recording::ChunkService>(root,
+            recording::ChunkService::WatermarkFn{}, []() -> int64_t { throw 42; });
+        session.flowReplayHoldForTest_ = true;
+        session.handleChunkRequest(protocol::chunkwire::buildRequest(
+            {19, "BTC-USD", "hmc2.near", heatmap::kMinuteMs, {recording::kHmc2MinMs}, {0}}));
+    }
+    static size_t chunkJobs(const Session& session) { return session.chunkJobs_; }
+    static std::vector<std::string> chunkReplies(const Session& session) {
+        std::vector<std::string> replies;
+        for (const auto& write : session.write_queue_) replies.push_back(write.payload);
+        return replies;
+    }
     static void refuseBusy(SentinelStreamServer& server, bool busy) { server.m_tradeHistoryBusy = busy; }
     static void refuseBytes(Session& session, bool busy) {
         session.chunkBytes_ = busy ? Session::kMaxChunkBytes : 0;
@@ -343,3 +356,22 @@ TEST_F(CandleCharacterization, Int64FieldRefusalBytesThroughTradeAndFlowHandlers
     }
 }
 } // namespace
+
+TEST_F(CandleCharacterization, ThrowingHeatmapJobSettlesAndReturnsBuildFailed) {
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+    HeatmapChunkWireTest::restReply(server);
+    HeatmapChunkWireTest::throwingChunk(server, *session, root.path().toStdString());
+    EXPECT_EQ(HeatmapChunkWireTest::chunkJobs(*session), 1u);
+    HeatmapChunkWireTest::drainRest(server);
+    RecordingServerStopTest::io(server).poll();
+    EXPECT_EQ(HeatmapChunkWireTest::chunkJobs(*session), 0u);
+    const auto replies = HeatmapChunkWireTest::chunkReplies(*session);
+    ASSERT_EQ(replies.size(), 1u);
+    const auto& bytes = replies.front();
+    const auto envelope = heatmap::decodeChunkEnvelope(
+        {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
+    EXPECT_EQ(envelope.requestId, 19u);
+    EXPECT_EQ(envelope.chunk.kind, heatmap::ChunkKind::Error);
+    EXPECT_EQ(envelope.chunk.error, heatmap::ChunkError::BuildFailed);
+}
