@@ -3,6 +3,7 @@
 #include "CandleWireFixture.hpp"
 #include <QScopeGuard>
 #include <gtest/gtest.h>
+#include <set>
 
 auto& poolCache(CoinbaseRestClient& client);
 template <auto Member> struct PoolCacheAccess {
@@ -29,20 +30,26 @@ struct HeatmapChunkWireTest {
         server.m_running = true;
     }
     static void holdWrites(Session& session) { session.flowReplayHoldForTest_ = true; }
+    static void liveOverlay(Session& session) {
+        session.overlayState("BTC-USD").request.grid = {32, 1, 120};
+        session.pumpOverlays();
+    }
     static const auto& writes(const Session& session) { return session.write_queue_; }
     static bool disk(SentinelStreamServer& server, std::function<void()> job) {
         return server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, std::move(job));
     }
     static bool stopping(SentinelStreamServer& server) { return !server.m_running.load(); }
-    static void queueReleases(Session& session, std::atomic<int>& released) {
+    static void queueReleases(Session& session, std::atomic<int>& worked, std::atomic<int>& released,
+                              int& settled, int& delivered) {
         for (auto pool : {SentinelStreamServer::HistoryPool::Disk, SentinelStreamServer::HistoryPool::Network}) {
-            EXPECT_TRUE(session.offload(pool, [](std::stop_token stop) {
-                EXPECT_TRUE(stop.stop_requested());
+            EXPECT_TRUE(session.offload(pool, [&](std::stop_token) {
+                ++worked;
                 return 0;
             }, [&, caller = std::this_thread::get_id()] {
                 EXPECT_NE(std::this_thread::get_id(), caller);
                 ++released;
-            }, [](Session&) {}, [](Session&, std::optional<int>, std::string) {}));
+            }, [&](Session&) { ++settled; },
+               [&](Session&, std::optional<int>, std::string) { ++delivered; }));
         }
     }
     static bool drained(SentinelStreamServer& server) {
@@ -52,6 +59,10 @@ struct HeatmapChunkWireTest {
 };
 
 namespace {
+struct PoolClockModel : ServerDataModel {
+    using ServerDataModel::ServerDataModel;
+    int64_t exchangeNowMs() const override { return recording::kHmc2MinMs + 61'000; }
+};
 struct HistoryPools : testing::Test {
     int argc = 1;
     char name[24] = "history-pools";
@@ -59,7 +70,7 @@ struct HistoryPools : testing::Test {
     QCoreApplication app{argc, argv};
     QTemporaryDir root;
     ServerConfig config;
-    ServerDataModel model{config};
+    PoolClockModel model{config};
     Authenticator auth{"/private/tmp/sentinel-pools-no-credentials"};
     SentinelStreamServer server{model, auth, config, 0};
     std::vector<std::string> networkFrames, diskFrames;
@@ -176,6 +187,30 @@ TEST_F(HistoryPools, NetworkSaturationRefusesCandleButAcceptsDisk) {
     expectLocalReplies();
 }
 
+TEST_F(HistoryPools, GatedCandleRestLeavesLiveOverlayAvailable) {
+    ASSERT_NO_FATAL_FAILURE(blockRest());
+    Trade trade{};
+    trade.product_id = "BTC-USD";
+    trade.price = 100;
+    trade.size = 2;
+    trade.side = AggressorSide::Buy;
+    trade.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(model.exchangeNowMs()));
+    model.onTrade(trade);
+    HeatmapChunkWireTest::liveOverlay(*disk);
+    ASSERT_TRUE(until([&] { return diskFrames.size() >= 2; })) << "live overlay stalled behind gated REST";
+    std::set<std::string> types;
+    for (const auto& frame : diskFrames) {
+        const auto message = Json::parse(frame);
+        types.insert(message.at("type").get<std::string>());
+        EXPECT_EQ(message.at("symbol"), "BTC-USD");
+        if (message.at("type") == "volume_profile_slice") EXPECT_EQ(message.at("total_volume"), 2);
+    }
+    EXPECT_EQ(types, (std::set<std::string>{"tpo_slice", "volume_profile_slice"}));
+    for (auto& producer : producers)
+        EXPECT_EQ(producer.wait_for(0s), std::future_status::timeout);
+    EXPECT_TRUE(networkFrames.empty());
+}
+
 TEST_F(HistoryPools, StopJoinsBothPoolsWithBlockedJobs) {
     ASSERT_NO_FATAL_FAILURE(blockRest());
     std::promise<void> releaseDisk, first, second;
@@ -185,16 +220,21 @@ TEST_F(HistoryPools, StopJoinsBothPoolsWithBlockedJobs) {
     ASSERT_TRUE(HeatmapChunkWireTest::disk(server, [&] { second.set_value(); gate.wait(); }));
     ASSERT_EQ(first.get_future().wait_for(10s), std::future_status::ready);
     ASSERT_EQ(second.get_future().wait_for(10s), std::future_status::ready);
-    std::atomic<int> released{0};
-    HeatmapChunkWireTest::queueReleases(*disk, released);
+    std::atomic<int> worked{0}, released{0};
+    int settled = 0, delivered = 0;
+    HeatmapChunkWireTest::queueReleases(*disk, worked, released, settled, delivered);
     auto stopped = std::async(std::launch::async, [&] { server.stop(); });
     EXPECT_TRUE(until([&] { return HeatmapChunkWireTest::stopping(server); }));
     EXPECT_EQ(stopped.wait_for(0s), std::future_status::timeout);
     cleanup.dismiss(); releaseDisk.set_value();
     EXPECT_EQ(stopped.wait_for(5s), std::future_status::ready);
     stopped.get();
+    EXPECT_EQ(worked.load(), 0);
     EXPECT_EQ(released.load(), 2);
     EXPECT_TRUE(HeatmapChunkWireTest::drained(server));
+    poll();
+    EXPECT_EQ(settled, 2);
+    EXPECT_EQ(delivered, 0); // The offline session is still alive and open.
     // Stop cancelled both REST waiters without needing their producers to end.
     for (auto& producer : producers)
         EXPECT_EQ(producer.wait_for(0s), std::future_status::timeout);

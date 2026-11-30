@@ -357,13 +357,14 @@ struct RecordingServerStopTest {
         ASSERT_TRUE(session->offload(SentinelStreamServer::HistoryPool::Network, [&](std::stop_token stop) {
             worker = std::this_thread::get_id();
             EXPECT_NE(worker, strandThread);
-            EXPECT_EQ(stop.stop_requested(), close);
+            EXPECT_FALSE(stop.stop_requested());
             ++worked;
             if (throws) throw std::runtime_error("offload failure");
             return 42;
         }, [&] {
-            EXPECT_EQ(std::this_thread::get_id(), worker);
-            EXPECT_EQ(worked, 1); ++released;
+            EXPECT_NE(std::this_thread::get_id(), strandThread);
+            if (!close) EXPECT_EQ(std::this_thread::get_id(), worker);
+            EXPECT_EQ(worked, close ? 0 : 1); ++released;
         }, [&](Session& self) {
             EXPECT_EQ(std::this_thread::get_id(), strandThread);
             EXPECT_EQ(self.closing_.load(), close);
@@ -378,7 +379,7 @@ struct RecordingServerStopTest {
         if (expire) session.reset();
         releaseGate.set_value();
         server.m_networkWorkers->join();
-        EXPECT_EQ(worked, 1);
+        EXPECT_EQ(worked, close ? 0 : 1);
         EXPECT_EQ(released, 1);
         EXPECT_EQ(settled, 0); EXPECT_EQ(delivered, 0); // completion needs the strand
         ioc.poll();
@@ -388,19 +389,19 @@ struct RecordingServerStopTest {
     }
     static void checkClosedOverlaySettles(SentinelStreamServer& server, ServerDataModel& model) {
         server.m_running = true;
-        server.m_networkWorkers = std::make_unique<net::thread_pool>(1);
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(1);
         net::io_context ioc;
         ssl::context tls(ssl::context::tls_server);
         auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
         session->subscriptions_.insert("BTC-USD");
         std::promise<void> release;
         auto gate = release.get_future().share();
-        ASSERT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [gate] { gate.wait(); }));
+        ASSERT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [gate] { gate.wait(); }));
         session->pumpOverlays();
         EXPECT_TRUE(session->overlayBusy_);
         session->beginClose("overlay worker pending");
         release.set_value();
-        server.m_networkWorkers->join();
+        server.m_diskWorkers->join();
         ioc.poll();
         EXPECT_FALSE(session->overlayBusy_);
         EXPECT_TRUE(session->write_queue_.empty());
@@ -408,7 +409,7 @@ struct RecordingServerStopTest {
     }
     static void checkIndependentOverlays(SentinelStreamServer& server, ServerDataModel& model, double expectedVolume = 2) {
         server.m_running = true;
-        server.m_networkWorkers = std::make_unique<net::thread_pool>(2);
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
         net::io_context ioc;
         ssl::context tls(ssl::context::tls_server);
         auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
@@ -450,7 +451,7 @@ struct RecordingServerStopTest {
     }
     static void checkLiveOverlayFailure(SentinelStreamServer& server, ServerDataModel& model, bool queueFull) {
         server.m_running = true;
-        server.m_networkWorkers = std::make_unique<net::thread_pool>(2);
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
         net::io_context ioc;
         ssl::context tls(ssl::context::tls_server);
         auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
@@ -460,7 +461,7 @@ struct RecordingServerStopTest {
         session->write_queue_.push_back({"in-flight", false});
         session->pendingWriteBytes_ = 9;
         const auto pump = [&](bool refuse) {
-            if (refuse) server.m_pendingNetworkTasks = 4;
+            if (refuse) server.m_pendingDiskTasks = 8;
             session->pumpOverlays();
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
             while (session->overlayBusy_ && std::chrono::steady_clock::now() < deadline) {
@@ -470,7 +471,7 @@ struct RecordingServerStopTest {
             EXPECT_FALSE(session->overlayBusy_);
             // Immediate refusals also post their write onto the session executor.
             ioc.restart(); ioc.poll();
-            if (refuse) server.m_pendingNetworkTasks = 0;
+            if (refuse) server.m_pendingDiskTasks = 0;
         };
         const auto errors = [&] {
             std::vector<nlohmann::json> result;
@@ -509,11 +510,11 @@ struct RecordingServerStopTest {
     }
     static void checkOverlayBounds(SentinelStreamServer& server, ServerDataModel& model) {
         server.m_running = true;
-        server.m_networkWorkers = std::make_unique<net::thread_pool>(2);
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
         std::promise<void> release, entered1, entered2;
         auto gate = release.get_future().share();
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [&] { entered1.set_value(); gate.wait(); }));
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [&] { entered2.set_value(); gate.wait(); }));
+        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [&] { entered1.set_value(); gate.wait(); }));
+        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [&] { entered2.set_value(); gate.wait(); }));
         EXPECT_EQ(entered1.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
         EXPECT_EQ(entered2.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
         net::io_context ioc;
@@ -535,24 +536,24 @@ struct RecordingServerStopTest {
         session->pendingWriteBytes_ = 9;
         session->pumpOverlays();
         EXPECT_TRUE(session->overlayBusy_);
-        EXPECT_EQ(server.m_pendingNetworkTasks.load(), 3);
+        EXPECT_EQ(server.m_pendingDiskTasks.load(), 3);
         // A stalled worker never accumulates forming refreshes.
         for (int i = 0; i < 100; ++i) session->pumpOverlays();
-        EXPECT_EQ(server.m_pendingNetworkTasks.load(), 3);
+        EXPECT_EQ(server.m_pendingDiskTasks.load(), 3);
         nlohmann::json request = {{"symbol", "BTC-USD"}, {"timeframe_ms", 60000}, {"count", 2}};
         for (int i = 0; i < 9; ++i) {
             request["request_id"] = "bounded-" + std::to_string(i);
             session->requestOverlayHistory(request);
         }
         EXPECT_EQ(session->overlayHistory_.size(), 8);
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [] {}));
-        EXPECT_FALSE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [] {})); // network admission cap is four
+        for (int i = 0; i < 5; ++i) EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [] {}));
+        EXPECT_FALSE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [] {})); // disk admission cap is eight
         session->armOverlayTimer();
         session->beginClose("overlay cancellation test");
         EXPECT_TRUE(currentSelectionStopped());
         EXPECT_TRUE(session->overlayHistory_.empty());
         release.set_value();
-        server.m_networkWorkers->join(); // force the queued completion to race with the closed session
+        server.m_diskWorkers->join(); // force the queued completion to race with the closed session
         server.stop(); // joins scans/builds before owner/model destruction
         ioc.run(); // late completion and cancelled timer must not publish
         EXPECT_EQ(session->write_queue_.size(), 1);

@@ -401,6 +401,8 @@ class Session : public std::enable_shared_from_this<Session> {
     // Release owns worker-side resources even after disconnect. Settle owns
     // strand bookkeeping even after close or failure; only deliver may publish.
     // On refusal the caller settles its own admission before sending Busy.
+    // Jobs cancelled before worker entry skip work and delivery, but still release
+    // on the worker and settle on the strand. Shutdown skips cancelled queued builds.
     using HistoryPool = SentinelStreamServer::HistoryPool;
     template <typename Work, typename Release, typename Settle, typename Deliver>
     bool offload(HistoryPool pool, Work work, Release release, Settle settle, Deliver deliver) {
@@ -416,15 +418,18 @@ class Session : public std::enable_shared_from_this<Session> {
                 std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
                 std::optional<Result> result;
                 std::string error;
-                try { result.emplace(work(combined.get_token())); }
-                catch (const std::exception& e) { error = e.what(); }
-                catch (...) { error = "unknown history worker exception"; }
+                const bool cancelled = combined.stop_requested();
+                if (!cancelled) {
+                    try { result.emplace(work(combined.get_token())); }
+                    catch (const std::exception& e) { error = e.what(); }
+                    catch (...) { error = "unknown history worker exception"; }
+                }
                 release();
-                net::post(executor, [weak, result = std::move(result), error = std::move(error),
+                net::post(executor, [weak, cancelled, result = std::move(result), error = std::move(error),
                                      settle = std::move(settle), deliver = std::move(deliver)]() mutable {
                     if (const auto self = weak.lock()) {
                         settle(*self);
-                        if (!self->closing_.load(std::memory_order_acquire))
+                        if (!cancelled && !self->closing_.load(std::memory_order_acquire))
                             deliver(*self, std::move(result), std::move(error));
                     }
                 });
@@ -631,7 +636,7 @@ class Session : public std::enable_shared_from_this<Session> {
         auto* rest = &owner_->restClient();
         const auto requestFlag = q.requestId.empty() ? nullptr : tpoRequestFlag(q.requestId);
         auto cancelled = overlayStopRequested(q.symbol, requestFlag);
-        const bool queued = offload(HistoryPool::Network,
+        const bool queued = offload(q.kind == trade_overlay::Kind::Live ? HistoryPool::Disk : HistoryPool::Network,
             [model, rest, q, cancelled](std::stop_token stop) {
                 const auto stopped = [stop, cancelled] {
                     return stop.stop_requested() || cancelled();
