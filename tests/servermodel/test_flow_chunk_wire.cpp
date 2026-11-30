@@ -195,6 +195,20 @@ TEST_F(FlowChunkWire, OrderedRepliesIncludeBudgetRefusalsAndRunOffExecutor) {
     FlowChunkWireTest::on(*session,[&](auto&) { EXPECT_NE(std::this_thread::get_id(),readThread); });
     EXPECT_NE(std::this_thread::get_id(),readThread);
 }
+TEST_F(FlowChunkWire, AfterServeHookRunsOnceWhenServeThrows) {
+    auto service = FlowChunkWireTest::service(*server);
+    // Escape the service's std::exception handler using its existing encode seam.
+    service->beforeEncodeForTest = [](auto&) { throw 42; };
+    int afterCalls = 0;
+    FlowChunkWireTest::after(*server, [&](const auto&) { ++afterCalls; });
+    FlowChunkWireTest::request(*session, request(76));
+    FlowChunkWireTest::drain(*server, *session);
+    EXPECT_EQ(afterCalls, 1);
+    EXPECT_EQ(FlowChunkWireTest::accounting(*session).first, 0u);
+    std::lock_guard lock(mutex);
+    ASSERT_EQ(binary.size(), 1u);
+    EXPECT_EQ(std::get<wire::Frame>(binary.front().frame).error, wire::Error::BuildFailed);
+}
 TEST_F(FlowChunkWire, ThrowingWorkerSettlesJobsAndRepliesBuildFailed) {
     FlowChunkWireTest::after(*server, [](const auto&) { throw std::runtime_error("after serve failed"); });
     FlowChunkWireTest::request(*session, request(77));

@@ -43,11 +43,11 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <type_traits>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include <unordered_set>
@@ -783,7 +783,12 @@ class Session : public std::enable_shared_from_this<Session> {
         using Result = std::pair<recording::FlowChunkService::Reply, std::string>;
         const bool queued = offload(
             [service, batch, key, have = batch->items[n].have, after = std::move(after)](std::stop_token) {
-                auto reply = service->serve(key, have);
+                recording::FlowChunkService::Reply reply;
+                try { reply = service->serve(key, have); }
+                catch (...) {
+                    if (after) after(key);
+                    throw;
+                }
                 auto payload = reply.bytes ? chunkEnvelope(batch->req, *reply.bytes) : std::string{};
                 if (after) after(key);
                 return Result{std::move(reply), std::move(payload)};
@@ -1335,7 +1340,7 @@ public:
                     [symbol](Session& self, std::optional<std::string> payload, std::string error) {
                         if (!payload) self.send_error("candle_history_request", symbol, error);
                         else if (!payload->empty()) self.do_write(std::move(*payload));
-                });
+                    });
                 if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");
             } else if (type == "trade_command") {
                 if (owner_ && owner_->tradingSessionPtr()) {
