@@ -276,6 +276,31 @@ struct RecordingServerStopTest {
         ioc.restart(); ioc.poll();
         EXPECT_EQ(events->pendingModelEvents_.load(), 0u);
         EXPECT_TRUE(events->closing_.load());
+
+        // A model-thread error reserves before dispatch. Close is already ahead
+        // of its insertion on the strand, so the dispatched write must refund.
+        auto error = std::make_shared<Session>(tcp::socket(net::make_strand(ioc)), tls, model, nullptr);
+        std::function<void(std::string)> publishError;
+        net::post(error->ws_.get_executor(), [&] {
+            error->handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
+            publishError = error->flowViews_.at(7)->publishError;
+        });
+        ioc.restart(); ioc.run();
+        ASSERT_TRUE(publishError);
+        const std::string payload = "model error";
+        net::post(error->ws_.get_executor(), [error, reserved = payload.size()] {
+            error->beginClose("close before dispatched error");
+            EXPECT_TRUE(error->write_queue_.empty());
+            EXPECT_EQ(error->pendingWriteBytes_.load(), reserved);
+        });
+        publishError(payload); // off-strand, on the model/test thread
+        EXPECT_FALSE(error->closing_.load());
+        EXPECT_TRUE(error->write_queue_.empty());
+        EXPECT_EQ(error->pendingWriteBytes_.load(), payload.size());
+        ioc.restart(); ioc.run();
+        EXPECT_TRUE(error->closing_.load());
+        EXPECT_TRUE(error->write_queue_.empty());
+        EXPECT_EQ(error->pendingWriteBytes_.load(), 0u);
     }
     // Section 5/M8: domain cancels reach pagination; a cancelled TPO job has no reply.
     static void checkOverlayCancels(SentinelStreamServer& server, ServerDataModel& model) {
