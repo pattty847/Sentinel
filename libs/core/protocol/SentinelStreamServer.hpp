@@ -93,7 +93,9 @@ private:
     // Registers an accepted session only while this start() is current and running.
     bool admitSession(const std::shared_ptr<Session>& session, uint64_t generation);
     void unregisterSession(const Session* session);
-    bool submitHistoryTask(std::function<void()> task);
+    enum class HistoryPool { Disk, Network };
+    bool submitHistoryTask(HistoryPool pool, std::function<void()> task);
+    void joinHistoryWorkers();
     ServerDataModel& m_model;
     // Heatmap chunk serving; null when recording is unavailable. Shared with
     // history-worker jobs, which the server joins in stop().
@@ -125,11 +127,16 @@ private:
     std::shared_ptr<std::atomic_bool> m_listening = std::make_shared<std::atomic_bool>(false);
     std::unique_ptr<trading::LiveTradingSession> m_tradingSession;
 
-    static constexpr size_t kHistoryWorkerCount = 2;
-    static constexpr size_t kMaxPendingHistoryTasks = 8;
+    static constexpr size_t kDiskWorkerCount = 2;
+    static constexpr size_t kNetworkWorkerCount = 2;
+    // Limits include running jobs as well as queued jobs.
+    static constexpr size_t kMaxPendingDiskTasks = 8;
+    static constexpr size_t kMaxPendingNetworkTasks = 4;
     std::mutex m_historyWorkersMutex;
-    std::unique_ptr<net::thread_pool> m_historyWorkers;
-    std::atomic_size_t m_pendingHistoryTasks{0};
+    std::unique_ptr<net::thread_pool> m_diskWorkers;
+    std::unique_ptr<net::thread_pool> m_networkWorkers;
+    std::atomic_size_t m_pendingDiskTasks{0};
+    std::atomic_size_t m_pendingNetworkTasks{0};
     std::atomic_bool m_flowReplayBusy{false};
     std::atomic_bool m_tradeHistoryBusy{false};
     std::stop_source m_flowReplayStop;

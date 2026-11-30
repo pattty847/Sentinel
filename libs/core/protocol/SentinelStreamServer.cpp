@@ -401,12 +401,13 @@ class Session : public std::enable_shared_from_this<Session> {
     // Release owns worker-side resources even after disconnect. Settle owns
     // strand bookkeeping even after close or failure; only deliver may publish.
     // On refusal the caller settles its own admission before sending Busy.
+    using HistoryPool = SentinelStreamServer::HistoryPool;
     template <typename Work, typename Release, typename Settle, typename Deliver>
-    bool offload(Work work, Release release, Settle settle, Deliver deliver) {
+    bool offload(HistoryPool pool, Work work, Release release, Settle settle, Deliver deliver) {
         using Result = std::invoke_result_t<Work, std::stop_token>;
         const auto closeToken = flowReplayStop_.get_token();
         const auto serverToken = owner_->m_flowReplayStop.get_token();
-        const bool queued = owner_->submitHistoryTask(
+        const bool queued = owner_->submitHistoryTask(pool,
             [weak = weak_from_this(), executor = ws_.get_executor(), closeToken, serverToken,
              work = std::move(work), release, settle = std::move(settle),
              deliver = std::move(deliver)]() mutable {
@@ -630,7 +631,7 @@ class Session : public std::enable_shared_from_this<Session> {
         auto* rest = &owner_->restClient();
         const auto requestFlag = q.requestId.empty() ? nullptr : tpoRequestFlag(q.requestId);
         auto cancelled = overlayStopRequested(q.symbol, requestFlag);
-        const bool queued = offload(
+        const bool queued = offload(HistoryPool::Network,
             [model, rest, q, cancelled](std::stop_token stop) {
                 const auto stopped = [stop, cancelled] {
                     return stop.stop_requested() || cancelled();
@@ -743,7 +744,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 continue;
             }
             ++chunkJobs_;
-            const bool queued = offload(
+            const bool queued = offload(HistoryPool::Disk,
                 [service, key, have = q.haveHash[i], req = q.req](std::stop_token) {
                     return chunkEnvelope(req, *service->serve(key, have));
                 }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
@@ -781,7 +782,7 @@ class Session : public std::enable_shared_from_this<Session> {
         ++chunkJobs_;
         const auto key = batch->items[n].key;
         using Result = std::pair<recording::FlowChunkService::Reply, std::string>;
-        const bool queued = offload(
+        const bool queued = offload(HistoryPool::Disk,
             [service, batch, key, have = batch->items[n].have, after = std::move(after)](std::stop_token) {
                 recording::FlowChunkService::Reply reply;
                 try { reply = service->serve(key, have); }
@@ -881,7 +882,7 @@ class Session : public std::enable_shared_from_this<Session> {
         if (!state->refresh && !state->sent.empty() && state->fingerprint == fingerprint) return;
         state->busy = true;
         using Result = std::pair<std::optional<recording::FlowChunkStore::Snapshot>, std::string>;
-        const bool queued = offload(
+        const bool queued = offload(HistoryPool::Disk,
             [service, id](std::stop_token) {
                 auto snapshot = service->availability(id);
                 auto payload = snapshot ? protocol::flowchunks::availability(id, *snapshot).dump() : std::string{};
@@ -946,7 +947,7 @@ class Session : public std::enable_shared_from_this<Session> {
         auto fingerprint = service->availabilityFingerprint(symbol);
         if (!state.sent.empty() && fingerprint == state.fingerprint) return;
         state.busy = true;
-        const bool queued = offload(
+        const bool queued = offload(HistoryPool::Disk,
             [service, symbol](std::stop_token) {
                 return protocol::chunkwire::buildAvailability(symbol, service->availability(symbol)).dump();
             }, [] {}, [symbol](Session& self) {
@@ -1317,7 +1318,7 @@ public:
                 }
 
                 auto* rest = &owner_->restClient();
-                const bool queued = offload(
+                const bool queued = offload(HistoryPool::Network,
                     [rest, symbol, timeframeMs, endTimeMs, startTimeMs, limit](std::stop_token stop) {
                         sentinel::logging::setCurrentThreadName("candle-fetch");
                         const auto cancelled = [stop] { return stop.stop_requested(); };
@@ -1748,7 +1749,7 @@ public:
         auto* owner = owner_;
         auto* model = &model_;
         const auto refusedPage = page;
-        const auto queued = offload(
+        const auto queued = offload(HistoryPool::Disk,
             [model, page = std::move(page)](std::stop_token stop) mutable {
                 return TradeHistoryPage::build(model, page, stop);
             }, [owner] { owner->m_tradeHistoryBusy.store(false, std::memory_order_release); },
@@ -1769,7 +1770,7 @@ public:
             return;
         }
         auto* owner = owner_;
-        const bool queued = offload(
+        const bool queued = offload(HistoryPool::Disk,
             [q, snapshot = std::move(snapshot)](std::stop_token stop) {
                 return flow_history::build(q, snapshot, stop);
             }, [owner, replay] {
@@ -2289,27 +2290,20 @@ SentinelStreamServer::~SentinelStreamServer() {
     stop();
 }
 
-// Persisted heatmap reads and response encoding stay off the single I/O thread.
-// Keep two history workers with at most eight queued/running jobs process-wide.
-bool SentinelStreamServer::submitHistoryTask(std::function<void()> task) {
-    if (!task || !m_running.load(std::memory_order_acquire)) {
-        return false;
-    }
-
-    const size_t pending = m_pendingHistoryTasks.fetch_add(1, std::memory_order_acq_rel);
-    if (pending >= kMaxPendingHistoryTasks) {
-        m_pendingHistoryTasks.fetch_sub(1, std::memory_order_acq_rel);
-        return false;
-    }
-
+// Local reads must not queue behind remote calls. Each pool's limit includes
+// queued and running jobs; refusal leaves each caller's existing Busy reply intact.
+bool SentinelStreamServer::submitHistoryTask(HistoryPool pool, std::function<void()> task) {
+    if (!task || !m_running.load(std::memory_order_acquire)) return false;
     std::lock_guard<std::mutex> lock(m_historyWorkersMutex);
-    if (!m_running.load(std::memory_order_acquire) || !m_historyWorkers) {
-        m_pendingHistoryTasks.fetch_sub(1, std::memory_order_acq_rel);
+    auto& workers = pool == HistoryPool::Disk ? m_diskWorkers : m_networkWorkers;
+    auto& pending = pool == HistoryPool::Disk ? m_pendingDiskTasks : m_pendingNetworkTasks;
+    const auto limit = pool == HistoryPool::Disk ? kMaxPendingDiskTasks : kMaxPendingNetworkTasks;
+    if (!m_running.load(std::memory_order_acquire) || !workers || pending.load() >= limit)
         return false;
-    }
 
+    pending.fetch_add(1, std::memory_order_acq_rel);
     try {
-        net::post(*m_historyWorkers, [this, task = std::move(task)]() mutable {
+        net::post(*workers, [pending = &pending, task = std::move(task)]() mutable {
             try {
                 task();
             } catch (const std::exception& ex) {
@@ -2317,13 +2311,28 @@ bool SentinelStreamServer::submitHistoryTask(std::function<void()> task) {
             } catch (...) {
                 sLog_Error("History worker task failed with an unknown exception");
             }
-            m_pendingHistoryTasks.fetch_sub(1, std::memory_order_acq_rel);
+            pending->fetch_sub(1, std::memory_order_acq_rel);
         });
     } catch (...) {
-        m_pendingHistoryTasks.fetch_sub(1, std::memory_order_acq_rel);
+        pending.fetch_sub(1, std::memory_order_acq_rel);
         return false;
     }
     return true;
+}
+
+void SentinelStreamServer::joinHistoryWorkers() {
+    std::unique_ptr<net::thread_pool> diskWorkers, networkWorkers;
+    {
+        std::lock_guard<std::mutex> lock(m_historyWorkersMutex);
+        diskWorkers = std::move(m_diskWorkers);
+        networkWorkers = std::move(m_networkWorkers);
+    }
+    // Drain admitted jobs, including cancelled ones, so offload's release phase
+    // runs on a worker. Both joins precede session drain and store destruction.
+    if (diskWorkers) diskWorkers->join();
+    if (networkWorkers) networkWorkers->join();
+    m_pendingDiskTasks.store(0, std::memory_order_release);
+    m_pendingNetworkTasks.store(0, std::memory_order_release);
 }
 
 // Keep wildcard-listener warnings and IPv6 zone-label validation in the stream path.
@@ -2396,19 +2405,22 @@ bool SentinelStreamServer::start() {
 
         {
             std::lock_guard<std::mutex> lock(m_historyWorkersMutex);
-            m_historyWorkers = std::make_unique<net::thread_pool>(kHistoryWorkerCount);
+            m_diskWorkers = std::make_unique<net::thread_pool>(kDiskWorkerCount);
+            m_networkWorkers = std::make_unique<net::thread_pool>(kNetworkWorkerCount);
         }
         m_flowReplayStop = std::stop_source{};
         m_flowReplayBusy.store(false, std::memory_order_release);
         m_tradeHistoryBusy.store(false, std::memory_order_release);
-        m_pendingHistoryTasks.store(0, std::memory_order_release);
+        m_pendingDiskTasks.store(0, std::memory_order_release);
+        m_pendingNetworkTasks.store(0, std::memory_order_release);
 
         doAccept(acceptGeneration);
         const auto boundEndpoint = m_acceptor->local_endpoint();
         sLog_App("SentinelStreamServer listening: address=" << boundEndpoint.address().to_string()
                  << " port=" << boundEndpoint.port()
                  << " cert=" << tls.certFile
-                 << " historyWorkers=" << kHistoryWorkerCount);
+                 << " diskWorkers=" << kDiskWorkerCount
+                 << " networkWorkers=" << kNetworkWorkerCount);
 
         m_thread = std::thread([this] {
             sentinel::logging::setCurrentThreadName("stream-server");
@@ -2437,22 +2449,14 @@ bool SentinelStreamServer::start() {
                            ? " (TLS files missing: run `bash certs/gen-certs.sh` from the repo root)"
                            : ""));
         m_running = false;
+        m_flowReplayStop.request_stop();
         m_listening->store(false, std::memory_order_relaxed);
         beast::error_code ignored;
         if (m_acceptor) m_acceptor->close(ignored);
         if (m_acceptRetryTimer) m_acceptRetryTimer->cancel();
         if (auto* live = m_model.recordingLive()) live->shutdown();
         m_ioc.stop();
-        std::unique_ptr<net::thread_pool> historyWorkers;
-        {
-            std::lock_guard<std::mutex> lock(m_historyWorkersMutex);
-            historyWorkers = std::move(m_historyWorkers);
-        }
-        if (historyWorkers) {
-            historyWorkers->stop();
-            historyWorkers->join();
-        }
-        m_pendingHistoryTasks.store(0, std::memory_order_release);
+        joinHistoryWorkers();
         return false;
     }
 }
@@ -2466,6 +2470,7 @@ void SentinelStreamServer::stop() {
     if (auto* live = m_model.recordingLive()) live->shutdown();
     const bool wasRunning = m_running.exchange(false);
     if (!wasRunning && !m_thread.joinable()) {
+        joinHistoryWorkers();
         return;
     }
 
@@ -2488,16 +2493,7 @@ void SentinelStreamServer::stop() {
         session->stop();
     }
 
-    std::unique_ptr<net::thread_pool> historyWorkers;
-    {
-        std::lock_guard<std::mutex> lock(m_historyWorkersMutex);
-        historyWorkers = std::move(m_historyWorkers);
-    }
-    if (historyWorkers) {
-        historyWorkers->stop();
-        historyWorkers->join();
-    }
-    m_pendingHistoryTasks.store(0, std::memory_order_release);
+    joinHistoryWorkers();
 
     {
         std::unique_lock<std::mutex> lock(m_sessionsMutex);

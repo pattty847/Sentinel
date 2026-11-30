@@ -348,7 +348,8 @@ void ServerFeedAdmissionTest::checkLegacyScreenerRequest() {
          it != s->write_queue_.end(); ++it)
         ADD_FAILURE() << "reply to a legacy screener_request: " << it->payload;
     EXPECT_EQ(s->write_queue_.size(), before);
-    EXPECT_EQ(server->m_pendingHistoryTasks.load(), 0u);
+    EXPECT_EQ(server->m_pendingDiskTasks.load(), 0u);
+    EXPECT_EQ(server->m_pendingNetworkTasks.load(), 0u);
     EXPECT_FALSE(s->closing_.load());
     request(s, "BTC-USD"); // the same connection still serves a supported request
     EXPECT_TRUE(sessionHas(s, "BTC-USD"));

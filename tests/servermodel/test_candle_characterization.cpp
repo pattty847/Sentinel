@@ -25,9 +25,13 @@ struct HeatmapChunkWireTest {
     }
     static void restReply(SentinelStreamServer& server) {
         server.m_running = true;
-        server.m_historyWorkers = std::make_unique<net::thread_pool>(1);
+        server.m_networkWorkers = std::make_unique<net::thread_pool>(1);
+        server.m_diskWorkers = std::make_unique<net::thread_pool>(1);
     }
-    static void drainRest(SentinelStreamServer& server) { server.m_historyWorkers->join(); }
+    static void drainRest(SentinelStreamServer& server) {
+        server.m_networkWorkers->join();
+        server.m_diskWorkers->join();
+    }
     static void captureWorkerReply(Session& session, std::function<void(std::string, bool)> sink) {
         session.flowHistoryWriteForTest_ = std::move(sink);
     }
@@ -45,9 +49,9 @@ struct HeatmapChunkWireTest {
         return replies;
     }
     static void close(Session& session) { session.beginClose("REST completion pending"); }
-    static size_t pending(const SentinelStreamServer& server) { return server.m_pendingHistoryTasks.load(); }
+    static size_t pending(const SentinelStreamServer& server) { return server.m_pendingNetworkTasks.load(); }
     static bool submit(SentinelStreamServer& server, std::function<void()> work) {
-        return server.submitHistoryTask(std::move(work));
+        return server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, std::move(work));
     }
     static void refuseBusy(SentinelStreamServer& server, bool busy) { server.m_tradeHistoryBusy = busy; }
     static void refuseBytes(Session& session, bool busy) {
