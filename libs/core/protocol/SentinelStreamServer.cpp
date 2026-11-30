@@ -1765,29 +1765,18 @@ public:
             flowHistoryError(q, "1s journal replay busy");
             return;
         }
-        const auto closeToken = flowReplayStop_.get_token();
-        const auto serverToken = owner_->m_flowReplayStop.get_token();
         auto* owner = owner_;
-        const bool queued = owner_->submitHistoryTask(
-            [weak = weak_from_this(), executor = ws_.get_executor(), q, snapshot = std::move(snapshot),
-             replay, closeToken, serverToken, owner]() mutable {
-                std::string payload, error;
-                std::stop_source combined;
-                std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
-                std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
-                try { payload = flow_history::build(q, snapshot, combined.get_token()); }
-                catch (const std::exception& e) { error = e.what(); }
+        const bool queued = offload(
+            [q, snapshot = std::move(snapshot)](std::stop_token stop) {
+                return flow_history::build(q, snapshot, stop);
+            }, [owner, replay] {
                 if (replay) owner->m_flowReplayBusy.store(false, std::memory_order_release);
-                net::post(executor, [weak, q, payload = std::move(payload), error = std::move(error)]() mutable {
-                    const auto self = weak.lock();
-                    if (!self || self->closing_.load()) return;
-                    self->flowHistoryBusy_ = false;
-                    if (!error.empty()) self->flowHistoryError(q, error);
-                    else self->do_write(std::move(payload), true);
-                });
+            }, [](Session& self) { self.flowHistoryBusy_ = false; },
+            [q](Session& self, std::optional<std::string> payload, std::string error) {
+                if (!payload) self.flowHistoryError(q, error);
+                else self.do_write(std::move(*payload), true);
             });
         if (!queued) {
-            if (replay) owner_->m_flowReplayBusy.store(false, std::memory_order_release);
             flowHistoryBusy_ = false;
             flowHistoryError(q, "history worker queue is full");
         }

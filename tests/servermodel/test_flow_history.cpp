@@ -443,6 +443,31 @@ TEST_F(FlowHistory, PoolSaturationReturnsCorrelatedError) {
     EXPECT_EQ(reply.header["message"], "history worker queue is full");
     EXPECT_FALSE(reply.header.contains("status"));
 }
+TEST_F(FlowHistory, PoolFullReplayRefusalReleasesBothFlights) {
+    seed(); connect();
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    auto unblock = qScopeGuard([&] { release.set_value(); });
+    for (int i = 0; i < 8; ++i)
+        ASSERT_TRUE(HeatmapChunkWireTest::submit(*fixture->server, [gate] { gate.wait(); }));
+    const auto refused = request(1000, Epoch + 2 * Minute, 121);
+    EXPECT_EQ(refused.header["message"], "history worker queue is full");
+    EXPECT_FALSE(HeatmapChunkWireTest::replayBusy(*fixture->server));
+    unblock.dismiss(); release.set_value();
+    HeatmapChunkWireTest::drain(*fixture->server, session);
+    // The session flight must also settle on refusal, before a retry.
+    EXPECT_EQ(request(1000, Epoch + 2 * Minute, 121).header["type"], "flow_history_chunk");
+    auto other = HeatmapChunkWireTest::attach(*fixture->server, *fixture->model,
+        [this](std::string payload, bool) {
+            auto result = decode(payload);
+            std::lock_guard lock(repliesMutex);
+            replies[result.header.at("req").get<uint64_t>()] = std::move(result);
+        });
+    HeatmapChunkWireTest::request(other, {{"req", uint64_t(980)}, {"symbol", "BTC-USD"},
+        {"timeframe_ms", 1000}, {"end_time_ms", Epoch + 2 * Minute}, {"limit", 121}});
+    ASSERT_TRUE(spinUntil([&] { return hasReply(980); }, 5s));
+    EXPECT_EQ(takeReply(980).header["type"], "flow_history_chunk");
+}
 TEST_F(FlowHistory, RestartCoverageStaysPartialAndUnbuiltPrefixStaysBuilding) {
     live(Hour + 30'000, "restart");
     tick(Hour + 45'000);
