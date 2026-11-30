@@ -42,6 +42,145 @@ struct FlowChunkWireTest {
         on(s, [&](auto& v) { result = {v.chunkJobs_, v.chunkBytes_}; });
         return result;
     }
+    static void sameStrand(Session& s) {
+        s.flowReplayHoldForTest_ = true;
+        s.onChunkReply("held");
+        s.do_write("text");
+        s.onChunkReply("chunk");
+        std::vector<std::string> order;
+        for (const auto& w : s.write_queue_) order.push_back(w.payload);
+        EXPECT_EQ(order, (std::vector<std::string>{"held", "text", "chunk"}));
+        s.beginClose("same-strand test");
+        s.on_write_complete(net::error::operation_aborted, 0);
+    }
+    static std::shared_ptr<Session> mixedSession(Session& original, ServerDataModel& model,
+                                               SentinelStreamServer& server) {
+        auto s = std::make_shared<Session>(tcp::socket(original.ws_.get_executor()), server.m_sslCtx, model, &server);
+        s->flowReplayHoldForTest_ = true;
+        return s;
+    }
+    static void counts(Session& s, size_t ordinary, size_t chunk, size_t raw) {
+        EXPECT_EQ(s.pendingWriteBytes_.load(), ordinary);
+        EXPECT_EQ(s.chunkBytes_, chunk);
+        EXPECT_EQ(s.rawWriteSlot_->bytes(), raw);
+    }
+    static void rawFrame(Session& s, size_t bytes) {
+        auto view = s.rawViews_.at("BTC-USD");
+        recording::RawTailFrame frame{std::make_shared<const std::vector<uint8_t>>(bytes, 0), 1, 0};
+        ASSERT_TRUE(view->deliver(view->view, "hmc2.near", frame));
+    }
+    static size_t mixedSetup(Session& s, const std::shared_ptr<recording::FlowChunkService>& service) {
+        s.onChunkReply("held");
+        s.do_write("text");
+        auto batch = std::make_shared<Session::FlowChunkBatch>();
+        batch->req = 71; batch->items.resize(1);
+        auto& item = batch->items.front();
+        item.key = {"coinbase:BTC-USD", "flow.rows", flow_fixture::Minute, 1, flow_fixture::Epoch};
+        item.reply = service->serve(item.key, {});
+        item.payload = Session::chunkEnvelope(batch->req, *item.reply.bytes);
+        item.ready = item.charged = true;
+        const auto bytes = item.payload.size();
+        s.chunkBytes_ += bytes;
+        counts(s, 4, 4 + bytes, 0); // reserved before store admission
+        s.drainFlowChunks(batch, service);
+        counts(s, 4, 4 + bytes, 0); // never charge a completed flow item twice
+        s.onChunkReply(std::string(11, 'h'));
+        counts(s, 4, 15 + bytes, 0);
+        s.onTradeHistoryReply(std::string(13, 't'));
+        counts(s, 4, 28 + bytes, 0);
+        s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
+        s.flowUpdate(s.flowViews_.at(7), "old-flow");
+        counts(s, 12, 28 + bytes, 0);
+        s.handleLiveSubscribe(protocol::chunkwire::buildLiveSubscribe({"BTC-USD", {"hmc2.near"}, 7, 0}));
+        rawFrame(s, 32); rawFrame(s, 33);
+        counts(s, 12, 28 + bytes, 93); // live thread reserves before either post runs
+        return bytes;
+    }
+    static void mixedOrder(Session& s, size_t bytes) {
+        ASSERT_EQ(s.write_queue_.size(), 8u);
+        auto it = s.write_queue_.begin();
+        EXPECT_EQ((it++)->payload, "held");
+        EXPECT_EQ((it++)->payload.size(), 46u);
+        EXPECT_EQ((it++)->payload.size(), 47u);
+        EXPECT_EQ((it++)->payload, "text");
+        EXPECT_EQ((it++)->payload.size(), bytes);
+        EXPECT_EQ((it++)->payload, std::string(11, 'h'));
+        EXPECT_EQ((it++)->payload, std::string(13, 't'));
+        EXPECT_EQ(it->payload, "old-flow");
+        counts(s, 12, 28 + bytes, 93);
+    }
+    static void mixedReplace(Session& s, size_t bytes) {
+        s.on_write_complete({}, 0); // held chunk -> first raw frame
+        counts(s, 12, 24 + bytes, 93);
+        auto* inFlight = &s.write_queue_.front();
+        const auto oldRaw = inFlight->rawSubscription.lock();
+        const auto oldFlow = s.flowViews_.at(7);
+        s.handleLiveSubscribe(protocol::chunkwire::buildLiveSubscribe({"BTC-USD", {"hmc2.near"}, 8, 0}));
+        s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 300000}});
+        EXPECT_FALSE(oldRaw->active.load()); EXPECT_FALSE(oldFlow->active.load());
+        EXPECT_EQ(&s.write_queue_.front(), inFlight);
+        s.flowUpdate(s.flowViews_.at(7), "new-flow");
+        rawFrame(s, 34);
+        counts(s, 20, 24 + bytes, 141);
+    }
+    static void mixedDrain(Session& s, size_t bytes) {
+        counts(s, 20, 24 + bytes, 141);
+        s.on_write_complete({}, 0); // old in-flight raw; cancelled sibling also releases
+        counts(s, 20, 24 + bytes, 48);
+        EXPECT_EQ(s.write_queue_.front().rawSubscription.lock(), s.rawViews_.at("BTC-USD"));
+        s.on_write_complete({}, 0);
+        counts(s, 20, 24 + bytes, 0);
+        EXPECT_EQ(s.write_queue_.front().payload, "text");
+        s.on_write_complete({}, 0);
+        counts(s, 16, 24 + bytes, 0);
+        s.on_write_complete({}, 0);
+        counts(s, 16, 24, 0);
+        s.on_write_complete({}, 0);
+        counts(s, 16, 13, 0);
+        s.on_write_complete({}, 0); // cancelled old flow is dropped before new flow starts
+        counts(s, 8, 0, 0);
+        ASSERT_EQ(s.write_queue_.size(), 1u);
+        EXPECT_EQ(s.write_queue_.front().payload, "new-flow");
+        EXPECT_EQ(s.write_queue_.front().flowSubscription, s.flowViews_.at(7));
+        s.on_write_complete({}, 0);
+        counts(s, 0, 0, 0);
+        EXPECT_TRUE(s.write_queue_.empty());
+        s.beginClose("mixed complete");
+    }
+    static void mixedClose(Session& s, bool error) {
+        if (error) s.on_write_complete(net::error::connection_reset, 0);
+        else {
+            s.beginClose("mixed close");
+            counts(s, 0, 4, 0);
+            ASSERT_EQ(s.write_queue_.size(), 1u);
+            EXPECT_EQ(s.write_queue_.front().payload, "held");
+            s.on_write_complete(net::error::operation_aborted, 0);
+        }
+        counts(s, 0, 0, 0);
+        EXPECT_TRUE(s.write_queue_.empty());
+        s.do_write("late text"); s.onChunkReply("late chunk"); s.onTradeHistoryReply("late trade");
+        s.on_write_complete({}, 0); // late completion cannot restart delivery
+        counts(s, 0, 0, 0);
+        EXPECT_TRUE(s.write_queue_.empty());
+    }
+    static void holdAvailability(Session& s) {
+        s.flowReplayHoldForTest_ = true;
+        s.onChunkReply("held");
+    }
+    static void availabilityOrder(Session& s, const std::shared_ptr<FlowSubscription>& view) {
+        EXPECT_TRUE(std::atomic_load(&view->sealedHours));
+        s.do_write(R"({"type":"before_live"})");
+        update(s, view);
+        s.onChunkReply("later chunk");
+        std::vector<std::string> order;
+        for (const auto& w : s.write_queue_) {
+            if (w.binary) order.push_back(w.payload);
+            else order.push_back(Json::parse(w.payload).at("type"));
+        }
+        EXPECT_EQ(order, (std::vector<std::string>{"held", "chunk_availability", "before_live", "flow_bar", "later chunk"}));
+        s.beginClose("availability order");
+        s.on_write_complete(net::error::operation_aborted, 0);
+    }
     static void checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service);
     static void sink(Session& s, std::function<void(std::string,bool)> fn) {
         on(s,[&](auto& v) { v.chunkWriteForTest_=std::move(fn); });
@@ -173,6 +312,36 @@ protected:
         std::unique_lock lock(mutex); return cv.wait_for(lock,5s,[&] { return (json?text.size():binary.size())>=n; });
     }
 };
+TEST_F(FlowChunkWire, SameStrandTextPrecedesLaterChunk) {
+    FlowChunkWireTest::on(*session, [](auto& s) { FlowChunkWireTest::sameStrand(s); });
+}
+TEST_F(FlowChunkWire, MixedAdmissionBalancesEveryCompletionReplacementErrorAndClose) {
+    auto liveConfig = config;
+    liveConfig.recording.enabled = true; liveConfig.recording.source = "roller";
+    liveConfig.rollerShadow.enabled = true; liveConfig.rollerShadow.outputRoot = (base/"live").string();
+    ServerDataModel liveModel(liveConfig);
+    ASSERT_NE(liveModel.recordingLive(), nullptr);
+    for (int mode = 0; mode != 3; ++mode) {
+        SCOPED_TRACE(mode);
+        auto mixed = FlowChunkWireTest::mixedSession(*session, liveModel, *server);
+        size_t bytes = 0;
+        FlowChunkWireTest::on(*mixed, [&](auto& s) { bytes = FlowChunkWireTest::mixedSetup(s, FlowChunkWireTest::service(*server)); });
+        FlowChunkWireTest::on(*mixed, [&](auto& s) { FlowChunkWireTest::mixedOrder(s, bytes); });
+        if (mode == 0) {
+            FlowChunkWireTest::on(*mixed, [&](auto& s) { FlowChunkWireTest::mixedReplace(s, bytes); });
+            FlowChunkWireTest::on(*mixed, [&](auto& s) { FlowChunkWireTest::mixedDrain(s, bytes); });
+        } else FlowChunkWireTest::on(*mixed, [&](auto& s) { FlowChunkWireTest::mixedClose(s, mode == 1); });
+    }
+}
+TEST_F(FlowChunkWire, HeldAvailabilityPrecedesLiveAndLaterChunk) {
+    auto view = std::make_shared<FlowSubscription>();
+    view->sub = 42; view->symbol = "BTC-USD"; view->timeframeMs = Minute;
+    FlowChunkWireTest::availabilityView(*session, view);
+    FlowChunkWireTest::on(*session, [](auto& s) { FlowChunkWireTest::holdAvailability(s); });
+    FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
+    FlowChunkWireTest::drain(*server, *session);
+    FlowChunkWireTest::on(*session, [&](auto& s) { FlowChunkWireTest::availabilityOrder(s, view); });
+}
 TEST_F(FlowChunkWire, OrderedRepliesIncludeBudgetRefusalsAndRunOffExecutor) {
     std::promise<void> entered, release; auto gate=release.get_future().share();
     std::atomic<bool> once=false;

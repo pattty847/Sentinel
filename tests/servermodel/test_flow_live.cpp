@@ -77,13 +77,13 @@ struct FlowLiveWireTestAccess {
     s.flowReplayHoldForTest_ = true;
     s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
     auto old = s.flowViews_.at(7);
-    s.do_write("in-flight", false, old, true);
-    s.do_write("old queued", false, old, true);
+    s.do_write("in-flight", false, old);
+    s.do_write("old queued", false, old);
     s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 300000}});
     auto current = s.flowViews_.at(7);
     ASSERT_NE(old, current);
     EXPECT_FALSE(old->active.load());
-    s.do_write("new queued", false, current, true);
+    s.do_write("new queued", false, current);
     ASSERT_EQ(s.write_queue_.size(), 3u);
     EXPECT_EQ(s.write_queue_.front().flowSubscription, old);
     EXPECT_EQ(s.pendingWriteBytes_.load(), 29u);
@@ -908,96 +908,105 @@ TEST_F(FlowLive, ReplacementDropsOldQueuedIdentityButKeepsInFlightAndNewView) {
   net::io_context io;
   ssl::context tls{ssl::context::tls_server};
   auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
-  FlowLiveWireTestAccess::checkReplacement(*session);
+  net::post(io, [&] {
+    FlowLiveWireTestAccess::checkReplacement(*session);
+  });
+  io.run();
 }
 
 TEST_F(FlowLive, ReplayAdmissionUsesThresholdAndAcceptsOversizedSingleBar) {
   net::io_context io;
   ssl::context tls{ssl::context::tls_server};
   auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
-  FlowLiveWireTestAccess::holdWrites(*session);
-  constexpr size_t threshold = 1024U * 1024U;
-  FlowLiveWireTestAccess::seedReplay(*session, 11);
-  FlowLiveWireTestAccess::submitReplay(*session, 11, std::string(600'000, 'a'));
-  FlowLiveWireTestAccess::submitReplay(*session, 11, std::string(600'000, 'b'));
-  EXPECT_EQ(FlowLiveWireTestAccess::replayBytes(*session, 11), 1'200'000u);
-  FlowLiveWireTestAccess::submitReplay(*session, 11, std::string(100'000, 'c'));
-  EXPECT_EQ(FlowLiveWireTestAccess::pendingReplayFrames(*session, 11), 2u);
-  EXPECT_EQ(FlowLiveWireTestAccess::heldReplayFrameBytes(*session, 11), 100'000u);
-  FlowLiveWireTestAccess::completeWrite(*session);
-  EXPECT_EQ(FlowLiveWireTestAccess::replayBytes(*session, 11), 700'000u);
-  EXPECT_EQ(FlowLiveWireTestAccess::pendingReplayFrames(*session, 11), 2u);
-  FlowLiveWireTestAccess::unsubscribe(*session, {{"sub", uint64_t{11}}});
-  FlowLiveWireTestAccess::dropCancelled(*session);
-  EXPECT_EQ(RecordingServerStopTest::pendingWriteBytes(*session), 0u);
+  net::post(io, [&] {
+    FlowLiveWireTestAccess::holdWrites(*session);
+    constexpr size_t threshold = 1024U * 1024U;
+    FlowLiveWireTestAccess::seedReplay(*session, 11);
+    FlowLiveWireTestAccess::submitReplay(*session, 11, std::string(600'000, 'a'));
+    FlowLiveWireTestAccess::submitReplay(*session, 11, std::string(600'000, 'b'));
+    EXPECT_EQ(FlowLiveWireTestAccess::replayBytes(*session, 11), 1'200'000u);
+    FlowLiveWireTestAccess::submitReplay(*session, 11, std::string(100'000, 'c'));
+    EXPECT_EQ(FlowLiveWireTestAccess::pendingReplayFrames(*session, 11), 2u);
+    EXPECT_EQ(FlowLiveWireTestAccess::heldReplayFrameBytes(*session, 11), 100'000u);
+    FlowLiveWireTestAccess::completeWrite(*session);
+    EXPECT_EQ(FlowLiveWireTestAccess::replayBytes(*session, 11), 700'000u);
+    EXPECT_EQ(FlowLiveWireTestAccess::pendingReplayFrames(*session, 11), 2u);
+    FlowLiveWireTestAccess::unsubscribe(*session, {{"sub", uint64_t{11}}});
+    FlowLiveWireTestAccess::dropCancelled(*session);
+    EXPECT_EQ(RecordingServerStopTest::pendingWriteBytes(*session), 0u);
 
-  sentinel::flow::FlowBar bar;
-  bar.startMs = Day; bar.timeframeMs = 60'000; bar.nativeTick = 1;
-  bar.priceScale = 100; bar.baseScale = 100'000'000; bar.quoteScale = 100'000'000;
-  bar.open = bar.high = bar.low = bar.close = 1;
-  constexpr int64_t each = 1'000'000'000'000;
-  bar.buyVol = bar.sellVol = 65'535 * each;
-  bar.baseVolume = bar.buyVol + bar.sellVol;
-  bar.quoteVolume = bar.baseVolume;
-  bar.maxRowVol = 2 * each;
-  bar.count = 2 * 65'535;
-  for (uint32_t row = 0; row < 65'535; ++row)
-    bar.rows.push_back({uint16_t(row), each, each, 1, 1});
-  const auto wire = sentinel::flow::encodeFlowBar(bar);
-  const auto base64 = QByteArray(reinterpret_cast<const char*>(wire.data()), wire.size()).toBase64();
-  const auto oversized = Json{{"type", "flow_bar"}, {"sub", 12}, {"bar", base64.toStdString()}}.dump();
-  ASSERT_GT(oversized.size(), threshold);
-  FlowLiveWireTestAccess::seedReplay(*session, 12);
-  FlowLiveWireTestAccess::submitReplay(*session, 12, oversized);
-  EXPECT_EQ(FlowLiveWireTestAccess::replayBytes(*session, 12), oversized.size());
-  EXPECT_LT(FlowLiveWireTestAccess::replayBytes(*session, 12), threshold + oversized.size());
-  FlowLiveWireTestAccess::submitReplay(*session, 12, std::string(50'000, 'd'));
-  EXPECT_EQ(FlowLiveWireTestAccess::pendingReplayFrames(*session, 12), 1u);
-  EXPECT_EQ(FlowLiveWireTestAccess::heldReplayFrameBytes(*session, 12), 50'000u);
+    sentinel::flow::FlowBar bar;
+    bar.startMs = Day; bar.timeframeMs = 60'000; bar.nativeTick = 1;
+    bar.priceScale = 100; bar.baseScale = 100'000'000; bar.quoteScale = 100'000'000;
+    bar.open = bar.high = bar.low = bar.close = 1;
+    constexpr int64_t each = 1'000'000'000'000;
+    bar.buyVol = bar.sellVol = 65'535 * each;
+    bar.baseVolume = bar.buyVol + bar.sellVol;
+    bar.quoteVolume = bar.baseVolume;
+    bar.maxRowVol = 2 * each;
+    bar.count = 2 * 65'535;
+    for (uint32_t row = 0; row < 65'535; ++row)
+      bar.rows.push_back({uint16_t(row), each, each, 1, 1});
+    const auto wire = sentinel::flow::encodeFlowBar(bar);
+    const auto base64 = QByteArray(reinterpret_cast<const char*>(wire.data()), wire.size()).toBase64();
+    const auto oversized = Json{{"type", "flow_bar"}, {"sub", 12}, {"bar", base64.toStdString()}}.dump();
+    ASSERT_GT(oversized.size(), threshold);
+    FlowLiveWireTestAccess::seedReplay(*session, 12);
+    FlowLiveWireTestAccess::submitReplay(*session, 12, oversized);
+    EXPECT_EQ(FlowLiveWireTestAccess::replayBytes(*session, 12), oversized.size());
+    EXPECT_LT(FlowLiveWireTestAccess::replayBytes(*session, 12), threshold + oversized.size());
+    FlowLiveWireTestAccess::submitReplay(*session, 12, std::string(50'000, 'd'));
+    EXPECT_EQ(FlowLiveWireTestAccess::pendingReplayFrames(*session, 12), 1u);
+    EXPECT_EQ(FlowLiveWireTestAccess::heldReplayFrameBytes(*session, 12), 50'000u);
+  });
+  io.run();
 }
 
 TEST_F(FlowLive, ReplayCoalescesUpdatesBehindBarrierAndUnsubscribeCancelsQueue) {
   net::io_context io;
   ssl::context tls{ssl::context::tls_server};
   auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
-  FlowLiveWireTestAccess::holdWrites(*session);
-  FlowLiveWireTestAccess::seedReplay(*session, 77);
-  FlowLiveWireTestAccess::replayUpdate(*session, 77,
-      {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
-       {"revision", 1}, {"complete", false}});
-  FlowLiveWireTestAccess::replayUpdate(*session, 77,
-      {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
-       {"revision", 1}, {"complete", true}}); // equal revision, complete wins
-  FlowLiveWireTestAccess::replayUpdate(*session, 77,
-      {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
-       {"revision", 2}, {"complete", true}}); // newer revision wins
-  FlowLiveWireTestAccess::replayUpdate(*session, 77,
-      {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
-       {"revision", 1}, {"complete", true}}); // lower revision loses
-  FlowLiveWireTestAccess::replayUpdate(*session, 77,
-      {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
-       {"revision", 2}, {"complete", false}}); // equal revision, incomplete loses
-  FlowLiveWireTestAccess::replayUpdate(*session, 77,
-      {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day + 60'000},
-       {"revision", 0}, {"complete", false}});
-  EXPECT_EQ(FlowLiveWireTestAccess::coalescedUpdates(*session, 77), 2u);
-  EXPECT_TRUE(FlowLiveWireTestAccess::queuedFlow(*session, 77).empty());
-  // Section 6 partial order: replay frame, ready barrier, then coalesced updates.
-  FlowLiveWireTestAccess::submitReplay(*session, 77,
-      Json{{"type", "flow_bar"}, {"sub", 77}, {"revision", 0}}.dump());
-  FlowLiveWireTestAccess::finishReplay(*session, 77);
-  const auto queued = FlowLiveWireTestAccess::queuedFlow(*session, 77);
-  ASSERT_EQ(queued.size(), 4u);
-  EXPECT_EQ(queued[0]["type"], "flow_bar");
-  EXPECT_EQ(queued[0]["revision"], 0);
-  EXPECT_EQ(queued[1]["type"], "flow_live_ready");
-  EXPECT_EQ(queued[1]["buckets"], 1);
-  EXPECT_EQ(queued[2]["revision"], 2);
-  EXPECT_EQ(queued[2]["complete"], true);
-  EXPECT_EQ(queued[3]["bucket_start_ms"], Day + 60'000);
-  FlowLiveWireTestAccess::unsubscribe(*session, {{"sub", uint64_t{77}}});
-  FlowLiveWireTestAccess::dropCancelled(*session);
-  EXPECT_EQ(RecordingServerStopTest::pendingWriteBytes(*session), 0u);
+  net::post(io, [&] {
+    FlowLiveWireTestAccess::holdWrites(*session);
+    FlowLiveWireTestAccess::seedReplay(*session, 77);
+    FlowLiveWireTestAccess::replayUpdate(*session, 77,
+        {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
+         {"revision", 1}, {"complete", false}});
+    FlowLiveWireTestAccess::replayUpdate(*session, 77,
+        {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
+         {"revision", 1}, {"complete", true}}); // equal revision, complete wins
+    FlowLiveWireTestAccess::replayUpdate(*session, 77,
+        {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
+         {"revision", 2}, {"complete", true}}); // newer revision wins
+    FlowLiveWireTestAccess::replayUpdate(*session, 77,
+        {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
+         {"revision", 1}, {"complete", true}}); // lower revision loses
+    FlowLiveWireTestAccess::replayUpdate(*session, 77,
+        {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day},
+         {"revision", 2}, {"complete", false}}); // equal revision, incomplete loses
+    FlowLiveWireTestAccess::replayUpdate(*session, 77,
+        {{"type", "flow_bar"}, {"sub", 77}, {"bucket_start_ms", Day + 60'000},
+         {"revision", 0}, {"complete", false}});
+    EXPECT_EQ(FlowLiveWireTestAccess::coalescedUpdates(*session, 77), 2u);
+    EXPECT_TRUE(FlowLiveWireTestAccess::queuedFlow(*session, 77).empty());
+    // Section 6 partial order: replay frame, ready barrier, then coalesced updates.
+    FlowLiveWireTestAccess::submitReplay(*session, 77,
+        Json{{"type", "flow_bar"}, {"sub", 77}, {"revision", 0}}.dump());
+    FlowLiveWireTestAccess::finishReplay(*session, 77);
+    const auto queued = FlowLiveWireTestAccess::queuedFlow(*session, 77);
+    ASSERT_EQ(queued.size(), 4u);
+    EXPECT_EQ(queued[0]["type"], "flow_bar");
+    EXPECT_EQ(queued[0]["revision"], 0);
+    EXPECT_EQ(queued[1]["type"], "flow_live_ready");
+    EXPECT_EQ(queued[1]["buckets"], 1);
+    EXPECT_EQ(queued[2]["revision"], 2);
+    EXPECT_EQ(queued[2]["complete"], true);
+    EXPECT_EQ(queued[3]["bucket_start_ms"], Day + 60'000);
+    FlowLiveWireTestAccess::unsubscribe(*session, {{"sub", uint64_t{77}}});
+    FlowLiveWireTestAccess::dropCancelled(*session);
+    EXPECT_EQ(RecordingServerStopTest::pendingWriteBytes(*session), 0u);
+  });
+  io.run();
 }
 
 TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHours) {

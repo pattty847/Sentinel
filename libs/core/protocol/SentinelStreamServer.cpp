@@ -848,7 +848,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 }
                 item.charged = false;
             }
-            if (!item.payload.empty()) do_write(std::move(item.payload), true, {}, true);
+            if (!item.payload.empty()) do_write(std::move(item.payload), true);
             item.reply = {}; ++batch->next;
         }
     }
@@ -907,7 +907,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 state->refresh = false; state->sent = payload; state->lastSent = std::chrono::steady_clock::now();
                 // Queue availability before adopting its sealed set. Later
                 // live frames on this executor cannot overtake the notice.
-                self.do_write(std::move(payload), false, {}, true);
+                self.do_write(std::move(payload));
                 auto sealed = std::make_shared<std::set<int64_t>>();
                 for (const auto& range : snapshot->levels[0])
                     for (auto hour = range.fromMs; hour < range.toMs; hour += 3'600'000)
@@ -1867,7 +1867,7 @@ public:
           state.pendingFrame.clear();
           state.queuedBytes += frame.size();
           ++state.sent;
-          do_write(std::move(frame), false, state.view, true, true);
+          do_write(std::move(frame), false, state.view, true);
       }
       if (!state.pendingFrame.empty() || state.queuedBytes >= kFlowReplayThreshold) return;
       if (!state.sourceDone) { requestNextFlowReplay(state); return; }
@@ -1875,9 +1875,9 @@ public:
       state.barrierQueued = true;
       do_write(nlohmann::json{{"type", "flow_live_ready"}, {"sub", id},
           {"live_from_ms", state.liveFromMs}, {"buckets", state.sent}}.dump(),
-          false, state.view, true);
+          false, state.view);
       for (auto& [start, payload] : state.updates)
-          do_write(std::move(payload), false, state.view, true);
+          do_write(std::move(payload), false, state.view);
       state.updates.clear();
   }
 
@@ -1911,7 +1911,7 @@ public:
               return;
           }
       }
-      do_write(std::move(payload), false, view, true);
+      do_write(std::move(payload), false, view);
   }
 
   void handleFlowSubscribe(const nlohmann::json &j) {
@@ -2107,8 +2107,7 @@ public:
     }
 
     void do_write(std::string payload, bool binary = false,
-                  std::shared_ptr<FlowSubscription> flow = {}, bool onExecutor = false,
-                  bool flowReplay = false) {
+                  std::shared_ptr<FlowSubscription> flow = {}, bool flowReplay = false) {
 #ifdef SENTINEL_CANDLE_TEST
         if (candleWriteForTest_) {
             candleWriteForTest_(std::move(payload));
@@ -2129,39 +2128,7 @@ public:
             return;
         }
 #endif
-        if (payload.empty() || closing_.load(std::memory_order_acquire)) {
-            return;
-        }
-
-        const size_t bytes = payload.size();
-        size_t pending = pendingWriteBytes_.load(std::memory_order_relaxed);
-        while (true) {
-            if (bytes > kMaxPendingWriteBytes || pending > kMaxPendingWriteBytes - bytes) {
-                if (!closePosted_.load(std::memory_order_relaxed)) {
-                    sLog_Warning("Closing slow client: peer=" << peer_ << " write backlog exceeded"
-                                 << " pendingBytes=" << pending << " payloadBytes=" << bytes
-                                 << " limit=" << kMaxPendingWriteBytes);
-                }
-                requestClose("write backlog exceeded");
-                return;
-            }
-            if (pendingWriteBytes_.compare_exchange_weak(
-                    pending, pending + bytes, std::memory_order_relaxed)) {
-#ifdef SENTINEL_CANDLE_TEST
-                recordPeak(peakWriteBytes_, pending + bytes);
-#endif
-                break;
-            }
-        }
-
-        // Ordered flow batches are already on this executor. Enqueue their
-        // refusals inline so a later completed chunk cannot overtake one.
-        if (onExecutor) { on_write_post(std::move(payload), binary, std::move(flow), flowReplay); return; }
-        net::post(ws_.get_executor(),
-            beast::bind_front_handler(
-                &Session::on_write_post,
-                shared_from_this(),
-                std::move(payload), binary, std::move(flow), flowReplay));
+        enqueue({std::move(payload), binary, false, false, {}, std::move(flow), flowReplay}, WriteCharge::Ordinary);
     }
 
     void send_error(const std::string& context, const std::string& symbol, const std::string& message) {
@@ -2175,21 +2142,6 @@ public:
         }
         err["message"] = message;
         do_write(err.dump());
-    }
-    
-    void on_write_post(std::string payload, bool binary,
-                       std::shared_ptr<FlowSubscription> flow, bool flowReplay) {
-        if (closing_.load(std::memory_order_acquire)) {
-            releasePendingWriteBytes(payload.size());
-            return;
-        }
-        write_queue_.push_back({std::move(payload), binary, false, false, {}, std::move(flow), flowReplay});
-        
-        if (write_queue_.size() > 1) {
-            return;
-        }
-        
-        internal_async_write();
     }
     
     void internal_async_write() {
@@ -2239,9 +2191,14 @@ public:
             write_queue_.pop_front();
         }
         if (ec) {
+            // This completion released the in-flight buffer. Every remaining
+            // write is a tail reservation, so none may survive a write error.
+            for (const auto& write : write_queue_) releaseWrite(write);
+            write_queue_.clear();
             return fail(ec, "write");
         }
-        
+        if (closing_.load(std::memory_order_acquire)) return;
+
         if (!write_queue_.empty()) {
             internal_async_write();
         }
