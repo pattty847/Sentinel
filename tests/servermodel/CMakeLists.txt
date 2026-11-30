@@ -207,6 +207,13 @@ add_test(NAME CandleCharacterizationTests COMMAND test_candle_characterization)
 set_tests_properties(CandleCharacterizationTests PROPERTIES LABELS "servermodel" TIMEOUT 30)
 add_dependencies(servermodel_tests test_candle_characterization)
 
+add_executable(test_stream_offload_cancel test_stream_offload_cancel.cpp)
+target_include_directories(test_stream_offload_cancel PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_stream_offload_cancel PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)
+add_test(NAME StreamOffloadCancelTests COMMAND test_stream_offload_cancel)
+set_tests_properties(StreamOffloadCancelTests PROPERTIES LABELS "servermodel" TIMEOUT 45)
+add_dependencies(servermodel_tests test_stream_offload_cancel)
+
 # Isolated synthetic server and opt-in cost measurement; never registered with ctest.
 add_executable(candle_fixture_server candle_fixture_server.cpp)
 target_include_directories(candle_fixture_server PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
