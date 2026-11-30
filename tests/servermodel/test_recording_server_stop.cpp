@@ -341,6 +341,71 @@ struct RecordingServerStopTest {
         s->beginClose("overlay cancellation complete");
         server.stop();
     }
+    static void checkOffloadPhases(SentinelStreamServer& server, ServerDataModel& model,
+                                   bool close, bool expire, bool throws) {
+        server.m_running = true;
+        server.m_historyWorkers = std::make_unique<net::thread_pool>(1);
+        net::io_context ioc;
+        ssl::context tls(ssl::context::tls_server);
+        auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
+        std::promise<void> releaseGate;
+        auto gate = releaseGate.get_future().share();
+        ASSERT_TRUE(server.submitHistoryTask([gate] { gate.wait(); }));
+        int worked = 0, released = 0, settled = 0, delivered = 0;
+        std::thread::id worker;
+        const auto strandThread = std::this_thread::get_id();
+        ASSERT_TRUE(session->offload([&](std::stop_token stop) {
+            worker = std::this_thread::get_id();
+            EXPECT_NE(worker, strandThread);
+            EXPECT_EQ(stop.stop_requested(), close);
+            ++worked;
+            if (throws) throw std::runtime_error("offload failure");
+            return 42;
+        }, [&] {
+            EXPECT_EQ(std::this_thread::get_id(), worker);
+            EXPECT_EQ(worked, 1); ++released;
+        }, [&](Session& self) {
+            EXPECT_EQ(std::this_thread::get_id(), strandThread);
+            EXPECT_EQ(self.closing_.load(), close);
+            EXPECT_EQ(released, 1); ++settled;
+        }, [&](Session&, std::optional<int> value, std::string error) {
+            EXPECT_EQ(std::this_thread::get_id(), strandThread);
+            EXPECT_EQ(settled, 1); ++delivered;
+            if (throws) { EXPECT_FALSE(value); EXPECT_EQ(error, "offload failure"); }
+            else { ASSERT_TRUE(value); EXPECT_EQ(*value, 42); EXPECT_TRUE(error.empty()); }
+        }));
+        if (close) session->beginClose("offload test");
+        if (expire) session.reset();
+        releaseGate.set_value();
+        server.m_historyWorkers->join();
+        EXPECT_EQ(worked, 1);
+        EXPECT_EQ(released, 1);
+        EXPECT_EQ(settled, 0); EXPECT_EQ(delivered, 0); // completion needs the strand
+        ioc.poll();
+        EXPECT_EQ(settled, expire ? 0 : 1);
+        EXPECT_EQ(delivered, close || expire ? 0 : 1);
+        server.stop();
+    }
+    static void checkClosedOverlaySettles(SentinelStreamServer& server, ServerDataModel& model) {
+        server.m_running = true;
+        server.m_historyWorkers = std::make_unique<net::thread_pool>(1);
+        net::io_context ioc;
+        ssl::context tls(ssl::context::tls_server);
+        auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
+        session->subscriptions_.insert("BTC-USD");
+        std::promise<void> release;
+        auto gate = release.get_future().share();
+        ASSERT_TRUE(server.submitHistoryTask([gate] { gate.wait(); }));
+        session->pumpOverlays();
+        EXPECT_TRUE(session->overlayBusy_);
+        session->beginClose("overlay worker pending");
+        release.set_value();
+        server.m_historyWorkers->join();
+        ioc.poll();
+        EXPECT_FALSE(session->overlayBusy_);
+        EXPECT_TRUE(session->write_queue_.empty());
+        server.stop();
+    }
     static void checkIndependentOverlays(SentinelStreamServer& server, ServerDataModel& model, double expectedVolume = 2) {
         server.m_running = true;
         server.m_historyWorkers = std::make_unique<net::thread_pool>(2);
@@ -647,6 +712,31 @@ TEST(TradeOverlayServer, DomainCancellationStopsPagingAndCancelledJobHasNoReply)
     Authenticator auth("/nonexistent-overlay-credentials");
     SentinelStreamServer server(model, auth, config, 0);
     RecordingServerStopTest::checkOverlayCancels(server, model);
+}
+
+TEST(StreamOffload, PhasesKeepThreadLifetimeAndExceptionContract) {
+    int argc = 1; char name[] = "offload-phases"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    ServerConfig config;
+    ServerDataModel model(config);
+    Authenticator auth("/private/tmp/sentinel-offload-no-credentials");
+    for (const bool close : {false, true})
+        for (const bool expire : {false, true})
+            for (const bool throws : {false, true}) {
+                SCOPED_TRACE(::testing::Message() << "close=" << close << " expire=" << expire << " throws=" << throws);
+                SentinelStreamServer server(model, auth, config, 0);
+                RecordingServerStopTest::checkOffloadPhases(server, model, close, expire, throws);
+            }
+}
+
+TEST(TradeOverlayServer, ClosedSessionStillSettlesWorkerBookkeeping) {
+    int argc = 1; char name[] = "overlay-settle"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    ServerConfig config;
+    ServerDataModel model(config);
+    Authenticator auth("/private/tmp/sentinel-overlay-no-credentials");
+    SentinelStreamServer server(model, auth, config, 0);
+    RecordingServerStopTest::checkClosedOverlaySettles(server, model);
 }
 
 TEST(RecordingServerStop, ActiveDeliveryIsJoinedBeforeDelayedExecutorDrain) {

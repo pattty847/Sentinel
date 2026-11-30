@@ -31,6 +31,24 @@ struct HeatmapChunkWireTest {
     static void captureWorkerReply(Session& session, std::function<void(std::string, bool)> sink) {
         session.flowHistoryWriteForTest_ = std::move(sink);
     }
+    static void throwingChunk(SentinelStreamServer& server, Session& session, const std::string& root) {
+        server.m_chunks = std::make_shared<recording::ChunkService>(root,
+            recording::ChunkService::WatermarkFn{}, []() -> int64_t { throw 42; });
+        session.flowReplayHoldForTest_ = true;
+        session.handleChunkRequest(protocol::chunkwire::buildRequest(
+            {19, "BTC-USD", "hmc2.near", heatmap::kMinuteMs, {recording::kHmc2MinMs}, {0}}));
+    }
+    static size_t chunkJobs(const Session& session) { return session.chunkJobs_; }
+    static std::vector<std::string> chunkReplies(const Session& session) {
+        std::vector<std::string> replies;
+        for (const auto& write : session.write_queue_) replies.push_back(write.payload);
+        return replies;
+    }
+    static void close(Session& session) { session.beginClose("REST completion pending"); }
+    static size_t pending(const SentinelStreamServer& server) { return server.m_pendingHistoryTasks.load(); }
+    static bool submit(SentinelStreamServer& server, std::function<void()> work) {
+        return server.submitHistoryTask(std::move(work));
+    }
     static void refuseBusy(SentinelStreamServer& server, bool busy) { server.m_tradeHistoryBusy = busy; }
     static void refuseBytes(Session& session, bool busy) {
         session.chunkBytes_ = busy ? Session::kMaxChunkBytes : 0;
@@ -170,7 +188,8 @@ TEST_F(CandleCharacterization, RestHistoryUsesStoredClosedFlagInsteadOfWallClock
     ASSERT_EQ(cached.candles.size(), 2u);
     HeatmapChunkWireTest::restReply(server);
     history(60000, 180000, 2);
-    HeatmapChunkWireTest::drainRest(server); // happens-before reading the worker's sink
+    HeatmapChunkWireTest::drainRest(server);
+    RecordingServerStopTest::io(server).poll(); // REST replies now arrive on the strand
     expectOnly(expectedHistory(60000, 60000, 180000,
         Json::array({expectedItem(60000, 60000, false), expectedItem(120000, 60000, true)})));
 }
@@ -343,3 +362,56 @@ TEST_F(CandleCharacterization, Int64FieldRefusalBytesThroughTradeAndFlowHandlers
     }
 }
 } // namespace
+
+TEST_F(CandleCharacterization, ThrowingHeatmapJobSettlesAndReturnsBuildFailed) {
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+    HeatmapChunkWireTest::restReply(server);
+    HeatmapChunkWireTest::throwingChunk(server, *session, root.path().toStdString());
+    EXPECT_EQ(HeatmapChunkWireTest::chunkJobs(*session), 1u);
+    HeatmapChunkWireTest::drainRest(server);
+    RecordingServerStopTest::io(server).poll();
+    EXPECT_EQ(HeatmapChunkWireTest::chunkJobs(*session), 0u);
+    const auto replies = HeatmapChunkWireTest::chunkReplies(*session);
+    ASSERT_EQ(replies.size(), 1u);
+    const auto& bytes = replies.front();
+    const auto envelope = heatmap::decodeChunkEnvelope(
+        {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
+    EXPECT_EQ(envelope.requestId, 19u);
+    EXPECT_EQ(envelope.chunk.kind, heatmap::ChunkKind::Error);
+    EXPECT_EQ(envelope.chunk.error, heatmap::ChunkError::BuildFailed);
+}
+
+TEST_F(CandleCharacterization, RestCompletionAfterCloseIsDroppedAndWorkerIsFree) {
+    auto& series = restSeries(restCache(server.restClient()))[{"BTC-USD", 60}];
+    series.buckets[1] = sample(60000, true);
+    HeatmapChunkWireTest::restReply(server);
+    history(60000, 120000, 1);
+    std::atomic_bool nextJob = false;
+    ASSERT_TRUE(HeatmapChunkWireTest::submit(server, [&] { nextJob = true; }));
+    HeatmapChunkWireTest::drainRest(server);
+    EXPECT_TRUE(nextJob.load());
+    EXPECT_EQ(HeatmapChunkWireTest::pending(server), 0u);
+    EXPECT_TRUE(frames.empty()); // a worker must not publish before the strand runs
+    HeatmapChunkWireTest::close(*session);
+    RecordingServerStopTest::io(server).poll();
+    EXPECT_TRUE(frames.empty());
+}
+
+TEST_F(CandleCharacterization, QueuedRestJobDoesNotOwnSession) {
+    auto& series = restSeries(restCache(server.restClient()))[{"BTC-USD", 60}];
+    series.buckets[1] = sample(60000, true);
+    HeatmapChunkWireTest::restReply(server);
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    ASSERT_TRUE(HeatmapChunkWireTest::submit(server, [gate] { gate.wait(); }));
+    history(60000, 120000, 1);
+    const auto weak = std::weak_ptr<Session>(session);
+    session.reset();
+    EXPECT_TRUE(weak.expired());
+    release.set_value();
+    HeatmapChunkWireTest::drainRest(server);
+    RecordingServerStopTest::io(server).poll();
+    EXPECT_TRUE(frames.empty());
+    EXPECT_EQ(HeatmapChunkWireTest::pending(server), 0u);
+}

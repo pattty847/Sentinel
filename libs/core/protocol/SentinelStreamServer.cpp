@@ -42,10 +42,12 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 #include <unordered_set>
@@ -396,6 +398,40 @@ class Session : public std::enable_shared_from_this<Session> {
                   });
     }
 
+    // Release owns worker-side resources even after disconnect. Settle owns
+    // strand bookkeeping even after close or failure; only deliver may publish.
+    // On refusal the caller settles its own admission before sending Busy.
+    template <typename Work, typename Release, typename Settle, typename Deliver>
+    bool offload(Work work, Release release, Settle settle, Deliver deliver) {
+        using Result = std::invoke_result_t<Work, std::stop_token>;
+        const auto closeToken = flowReplayStop_.get_token();
+        const auto serverToken = owner_->m_flowReplayStop.get_token();
+        const bool queued = owner_->submitHistoryTask(
+            [weak = weak_from_this(), executor = ws_.get_executor(), closeToken, serverToken,
+             work = std::move(work), release, settle = std::move(settle),
+             deliver = std::move(deliver)]() mutable {
+                std::stop_source combined;
+                std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
+                std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
+                std::optional<Result> result;
+                std::string error;
+                try { result.emplace(work(combined.get_token())); }
+                catch (const std::exception& e) { error = e.what(); }
+                catch (...) { error = "unknown history worker exception"; }
+                release();
+                net::post(executor, [weak, result = std::move(result), error = std::move(error),
+                                     settle = std::move(settle), deliver = std::move(deliver)]() mutable {
+                    if (const auto self = weak.lock()) {
+                        settle(*self);
+                        if (!self->closing_.load(std::memory_order_acquire))
+                            deliver(*self, std::move(result), std::move(error));
+                    }
+                });
+            });
+        if (!queued) release();
+        return queued;
+    }
+
     // Teardown is idempotent and executor-confined. Keep callback ownership weak,
     // close/drain on failure and bound queued bytes so disconnected sessions cannot linger.
     void beginClose(const char* reason) {
@@ -590,14 +626,16 @@ class Session : public std::enable_shared_from_this<Session> {
         }
         q.nowMs = model_.exchangeNowMs();
         const auto generation = overlays_.at(q.symbol).generation;
-        const auto executor = ws_.get_executor();
         auto* model = &model_;
         auto* rest = &owner_->restClient();
         const auto requestFlag = q.requestId.empty() ? nullptr : tpoRequestFlag(q.requestId);
-        auto stopped = overlayStopRequested(q.symbol, requestFlag);
-        const bool queued = owner_->submitHistoryTask([weak = weak_from_this(), executor, model, rest, q, generation, stopped, requestFlag] {
-            trade_overlay::Result result;
-            try {
+        auto cancelled = overlayStopRequested(q.symbol, requestFlag);
+        const bool queued = offload(
+            [model, rest, q, cancelled](std::stop_token stop) {
+                const auto stopped = [stop, cancelled] {
+                    return stop.stop_requested() || cancelled();
+                };
+                trade_overlay::Result result;
                 std::vector<ServerDataModel::RetainedTradeSample> trades;
                 const auto window = trade_overlay::tradeWindow(q);
                 int64_t retainedFromMs = 0;
@@ -629,27 +667,28 @@ class Session : public std::enable_shared_from_this<Session> {
                         sLog_Warning("Trade overlay candle fetch failed: symbol=" << q.symbol << " error=" << candles.error);
                     } else result = trade_overlay::build(q, trades, candles.candles, retainedFromMs);
                 }
-            } catch (const std::exception& e) { result.error = e.what(); }
-            net::post(executor, [weak, q, generation, requestFlag, result = std::move(result)]() mutable {
-                const auto self = weak.lock();
-                if (!self || self->closing_.load()) return;
-                self->overlayBusy_ = false;
+                return result;
+            }, [] {}, [](Session& self) { self.overlayBusy_ = false; },
+            [q, generation, requestFlag](Session& self, std::optional<trade_overlay::Result> value,
+                                         std::string error) {
+                auto result = value ? std::move(*value) : trade_overlay::Result{};
+                if (!value) result.error = std::move(error);
                 if (requestFlag && requestFlag->load()) return;  // cancelled by the client: no reply
-                const auto it = self->overlays_.find(q.symbol);
-                if (it == self->overlays_.end() || !self->subscriptions_.contains(q.symbol)) {
-                    self->tpoRequestCancel_.erase(q.requestId);
+                const auto it = self.overlays_.find(q.symbol);
+                if (it == self.overlays_.end() || !self.subscriptions_.contains(q.symbol)) {
+                    self.tpoRequestCancel_.erase(q.requestId);
                     return;
                 }
                 if (it->second.generation != generation) {
-                    if (q.kind != trade_overlay::Kind::Live && self->overlayHistory_.size() < 8)
-                        self->overlayHistory_.push_front(q); // rebuilt against the latest selection
-                    else self->tpoRequestCancel_.erase(q.requestId);
+                    if (q.kind != trade_overlay::Kind::Live && self.overlayHistory_.size() < 8)
+                        self.overlayHistory_.push_front(q); // rebuilt against the latest selection
+                    else self.tpoRequestCancel_.erase(q.requestId);
                     return;
                 }
-                if (!q.requestId.empty()) self->tpoRequestCancel_.erase(q.requestId);
+                if (!q.requestId.empty()) self.tpoRequestCancel_.erase(q.requestId);
                 if (!result.error.empty()) {
                     sLog_DataN(5000, "Trade overlay not published: symbol=" << q.symbol << " error=" << result.error);
-                    self->send_overlay_publish_error(q, result.error);
+                    self.send_overlay_publish_error(q, result.error);
                     return;
                 }
                 it->second.request.grid = result.grid;
@@ -657,11 +696,10 @@ class Session : public std::enable_shared_from_this<Session> {
                     it->second.request.previousMs = q.nowMs;
                     it->second.lastLiveError.clear();
                 }
-                for (const auto& message : result.messages) self->do_write(message);
+                for (const auto& message : result.messages) self.do_write(message);
                 sLog_Probe("overlay.publish", "symbol=" << q.symbol << " messages=" << result.messages.size()
                            << " tf=" << q.tpoMs << " tick=" << result.grid.tick);
             });
-        });
         overlayBusy_ = queued;
         if (!queued) {
             tpoRequestCancel_.erase(q.requestId);
@@ -705,13 +743,17 @@ class Session : public std::enable_shared_from_this<Session> {
                 continue;
             }
             ++chunkJobs_;
-            const bool queued = owner_->submitHistoryTask(
-                [weak = weak_from_this(), executor = ws_.get_executor(), service, key,
-                 have = q.haveHash[i], req = q.req] {
-                    auto payload = chunkEnvelope(req, *service->serve(key, have));
-                    net::post(executor, [weak, payload = std::move(payload)]() mutable {
-                        if (auto self = weak.lock()) self->onChunkReply(std::move(payload));
-                    });
+            const bool queued = offload(
+                [service, key, have = q.haveHash[i], req = q.req](std::stop_token) {
+                    return chunkEnvelope(req, *service->serve(key, have));
+                }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
+                [key, req = q.req](Session& self, std::optional<std::string> payload, std::string error) {
+                    if (!payload) {
+                        sLog_Warning("Heatmap chunk request failed: symbol=" << key.symbol << " error=" << error);
+                        payload = chunkEnvelope(req, *recording::chunkErrorFrame(
+                            key, heatmap::ChunkError::BuildFailed, "chunk build failed"));
+                    }
+                    self.onChunkReply(std::move(*payload));
                 });
             if (!queued) {
                 --chunkJobs_;
@@ -724,9 +766,8 @@ class Session : public std::enable_shared_from_this<Session> {
                    << " source=" << q.source << " level=" << q.levelMs << " starts=" << q.starts.size()
                    << " admitted=" << admitted << " jobs=" << chunkJobs_ << " bytes=" << chunkBytes_);
     }
-    // Executor: a worker finished one admitted job.
+    // Executor: job accounting has settled; admit the completed payload.
     void onChunkReply(std::string payload) {
-        if (chunkJobs_ > 0) --chunkJobs_;
         if (closing_.load(std::memory_order_acquire)) return;
         chunkBytes_ += payload.size();
         write_queue_.push_back({std::move(payload), true, true});
@@ -739,30 +780,34 @@ class Session : public std::enable_shared_from_this<Session> {
                             std::function<void(const protocol::chunks::Key&)> after = {}) {
         ++chunkJobs_;
         const auto key = batch->items[n].key;
-        const auto executor = ws_.get_executor();
-        const bool queued = owner_->submitHistoryTask([weak = weak_from_this(), executor, service,
-            batch, n, key, have = batch->items[n].have, after = std::move(after)] {
-            recording::FlowChunkService::Reply reply;
-            try { reply = service->serve(key, have); }
-            catch (const std::exception& e) {
-                sLog_Warning("Flow chunk request failed instrument=" << key.instrument << " start=" << key.startMs << " error=" << e.what());
-                reply.bytes = recording::FlowChunkService::error(key, heatmap::ChunkError::BuildFailed,
-                                                                  "flow chunk build failed");
-            }
-            auto payload = reply.bytes ? chunkEnvelope(batch->req, *reply.bytes) : std::string{};
-            if (after) after(key);
-            net::post(executor, [weak, service, batch, n, reply = std::move(reply), payload = std::move(payload)]() mutable {
-                const auto self = weak.lock();
-                if (!self) return;
-                if (self->chunkJobs_) --self->chunkJobs_;
-                if (self->closing_.load()) return;
+        using Result = std::pair<recording::FlowChunkService::Reply, std::string>;
+        const bool queued = offload(
+            [service, batch, key, have = batch->items[n].have, after = std::move(after)](std::stop_token) {
+                recording::FlowChunkService::Reply reply;
+                try { reply = service->serve(key, have); }
+                catch (...) {
+                    if (after) after(key);
+                    throw;
+                }
+                auto payload = reply.bytes ? chunkEnvelope(batch->req, *reply.bytes) : std::string{};
+                if (after) after(key);
+                return Result{std::move(reply), std::move(payload)};
+            }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
+            [service, batch, n, key](Session& self, std::optional<Result> result, std::string error) {
+                if (!result) {
+                    sLog_Warning("Flow chunk request failed instrument=" << key.instrument << " start=" << key.startMs << " error=" << error);
+                    recording::FlowChunkService::Reply reply;
+                    reply.bytes = recording::FlowChunkService::error(key, heatmap::ChunkError::BuildFailed,
+                                                                      "flow chunk build failed");
+                    auto payload = chunkEnvelope(batch->req, *reply.bytes);
+                    result = Result{std::move(reply), std::move(payload)};
+                }
                 auto& item = batch->items[n];
-                item.reply = std::move(reply); item.payload = std::move(payload);
+                item.reply = std::move(result->first); item.payload = std::move(result->second);
                 item.ready = true; item.charged = true;
-                self->chunkBytes_ += item.payload.size();
-                self->drainFlowChunks(batch, service);
+                self.chunkBytes_ += item.payload.size();
+                self.drainFlowChunks(batch, service);
             });
-        });
         if (!queued) --chunkJobs_;
         return queued;
     }
@@ -835,21 +880,21 @@ class Session : public std::enable_shared_from_this<Session> {
         const auto fingerprint = service->fingerprint(id);
         if (!state->refresh && !state->sent.empty() && state->fingerprint == fingerprint) return;
         state->busy = true;
-        const bool queued = owner_->submitHistoryTask([weak = weak_from_this(), executor = ws_.get_executor(), service, id, state] {
-            std::string payload;
-            std::optional<recording::FlowChunkStore::Snapshot> snapshot;
-            try {
-                snapshot = service->availability(id);
-                if (snapshot) payload = protocol::flowchunks::availability(id, *snapshot).dump();
-            } catch (const std::exception& e) {
-                sLog_Warning("Flow chunk availability failed instrument=" << id << " error=" << e.what());
-            }
-            net::post(executor, [weak, service, id, state, snapshot = std::move(snapshot), payload = std::move(payload)]() mutable {
-                const auto self = weak.lock();
-                if (!self || self->closing_.load()) return;
-                const auto it = self->flowAvailability_.find(id);
-                if (it == self->flowAvailability_.end() || it->second != state) return;
-                state->busy = false;
+        using Result = std::pair<std::optional<recording::FlowChunkStore::Snapshot>, std::string>;
+        const bool queued = offload(
+            [service, id](std::stop_token) {
+                auto snapshot = service->availability(id);
+                auto payload = snapshot ? protocol::flowchunks::availability(id, *snapshot).dump() : std::string{};
+                return Result{std::move(snapshot), std::move(payload)};
+            }, [] {}, [state](Session&) { state->busy = false; },
+            [service, id, state](Session& self, std::optional<Result> result, std::string error) {
+                if (!result) {
+                    sLog_Warning("Flow chunk availability failed instrument=" << id << " error=" << error);
+                    return;
+                }
+                auto& [snapshot, payload] = *result;
+                const auto it = self.flowAvailability_.find(id);
+                if (it == self.flowAvailability_.end() || it->second != state) return;
                 if (!snapshot || payload.empty()) return;
                 const auto fingerprint = std::pair(snapshot->serial, snapshot->liveFromMs);
                 if (service->fingerprint(id) != fingerprint) return;
@@ -858,22 +903,21 @@ class Session : public std::enable_shared_from_this<Session> {
                 state->refresh = false; state->sent = payload; state->lastSent = std::chrono::steady_clock::now();
                 // Queue availability before adopting its sealed set. Later
                 // live frames on this executor cannot overtake the notice.
-                self->do_write(std::move(payload), false, {}, true);
+                self.do_write(std::move(payload), false, {}, true);
                 auto sealed = std::make_shared<std::set<int64_t>>();
                 for (const auto& range : snapshot->levels[0])
                     for (auto hour = range.fromMs; hour < range.toMs; hour += 3'600'000)
                         sealed->insert(hour);
                 state->sealedHours = sealed;
                 const auto symbol = id.substr(std::string("coinbase:").size());
-                for (const auto& [subId, view] : self->flowViews_)
+                for (const auto& [subId, view] : self.flowViews_)
                     if (view->symbol == symbol)
                         std::atomic_store_explicit(&view->sealedHours,
                             std::shared_ptr<const std::set<int64_t>>(sealed), std::memory_order_release);
-                QMetaObject::invokeMethod(&self->model_, [model = &self->model_, symbol] {
+                QMetaObject::invokeMethod(&self.model_, [model = &self.model_, symbol] {
                     model->onFlowAvailabilityChanged(symbol);
                 }, Qt::QueuedConnection);
             });
-        });
         if (!queued) state->busy = false;
     }
     void handleFlowAvailabilitySubscribe(const nlohmann::json& j) {
@@ -902,17 +946,18 @@ class Session : public std::enable_shared_from_this<Session> {
         auto fingerprint = service->availabilityFingerprint(symbol);
         if (!state.sent.empty() && fingerprint == state.fingerprint) return;
         state.busy = true;
-        const bool queued = owner_->submitHistoryTask(
-            [weak = weak_from_this(), executor = ws_.get_executor(), service, symbol, fingerprint] {
-                std::string payload;
-                try {
-                    payload = protocol::chunkwire::buildAvailability(symbol, service->availability(symbol)).dump();
-                } catch (const std::exception& e) {
-                    sLog_Warning("Heatmap availability failed: symbol=" << symbol << " error=" << e.what());
+        const bool queued = offload(
+            [service, symbol](std::stop_token) {
+                return protocol::chunkwire::buildAvailability(symbol, service->availability(symbol)).dump();
+            }, [] {}, [symbol](Session& self) {
+                const auto it = self.availability_.find(symbol);
+                if (it != self.availability_.end()) it->second.busy = false;
+            }, [symbol, fingerprint](Session& self, std::optional<std::string> payload, std::string error) mutable {
+                if (!payload) {
+                    sLog_Warning("Heatmap availability failed: symbol=" << symbol << " error=" << error);
+                    return;
                 }
-                net::post(executor, [weak, symbol, fingerprint, payload = std::move(payload)]() mutable {
-                    if (auto self = weak.lock()) self->onAvailability(symbol, std::move(fingerprint), std::move(payload));
-                });
+                self.onAvailability(symbol, std::move(fingerprint), std::move(*payload));
             });
         if (!queued) state.busy = false; // the availability timer retries
     }
@@ -920,7 +965,6 @@ class Session : public std::enable_shared_from_this<Session> {
         if (closing_.load()) return;
         const auto it = availability_.find(symbol);
         if (it == availability_.end()) return; // unsubscribed meanwhile
-        it->second.busy = false;
         if (payload.empty()) return;            // failed; the timer retries
         it->second.fingerprint = std::move(fingerprint);
         if (payload == it->second.sent) return;
@@ -1272,33 +1316,31 @@ public:
                     return;
                 }
 
-                auto self = shared_from_this();
-                const bool queued = owner_->submitHistoryTask([self, symbol, timeframeMs, endTimeMs, startTimeMs,
-                                                               limit]() {
-                    sentinel::logging::setCurrentThreadName("candle-fetch");
-                    const auto cancelled = [self] {
-                        return self->closing_.load() || self->closePosted_.load() || !self->owner_->m_running.load();
-                    };
-                    auto res = self->owner_->restClient().fetchClosedCandleHistory(
-                        symbol, timeframeMs / 1000, startTimeMs / 1000, endTimeMs / 1000, cancelled);
-                    if (cancelled()) return;
-                    if (!res.ok) {
-                        self->send_error("candle_history_request", symbol, std::string("fetch failed: ") + res.error);
-                        return;
-                    }
+                auto* rest = &owner_->restClient();
+                const bool queued = offload(
+                    [rest, symbol, timeframeMs, endTimeMs, startTimeMs, limit](std::stop_token stop) {
+                        sentinel::logging::setCurrentThreadName("candle-fetch");
+                        const auto cancelled = [stop] { return stop.stop_requested(); };
+                        auto res = rest->fetchClosedCandleHistory(
+                            symbol, timeframeMs / 1000, startTimeMs / 1000, endTimeMs / 1000, cancelled);
+                        if (cancelled()) return std::string{};
+                        if (!res.ok) throw std::runtime_error("fetch failed: " + res.error);
 
-                    auto arr = nlohmann::json::array();
-                    for (auto& bar : res.candles) {
-                        auto item = candleItem(bar, timeframeMs, bar.is_closed);
-                        arr.push_back(std::move(item));
-                    }
-                    sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
-                                                             << " source=rest window=[" << startTimeMs << ".."
-                                                             << endTimeMs << "]"
-                                                             << " limit=" << limit << " candles=" << arr.size());
-                    self->do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
-                                                      std::move(arr)).dump());
-                });
+                        auto arr = nlohmann::json::array();
+                        for (auto& bar : res.candles) {
+                            auto item = candleItem(bar, timeframeMs, bar.is_closed);
+                            arr.push_back(std::move(item));
+                        }
+                        sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
+                                                                 << " source=rest window=[" << startTimeMs << ".."
+                                                                 << endTimeMs << "]"
+                                                                 << " limit=" << limit << " candles=" << arr.size());
+                        return candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs, std::move(arr)).dump();
+                    }, [] {}, [](Session&) {},
+                    [symbol](Session& self, std::optional<std::string> payload, std::string error) {
+                        if (!payload) self.send_error("candle_history_request", symbol, error);
+                        else if (!payload->empty()) self.do_write(std::move(*payload));
+                    });
                 if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");
             } else if (type == "trade_command") {
                 if (owner_ && owner_->tradingSessionPtr()) {
@@ -1703,34 +1745,19 @@ public:
             do_write(refusedTradePage(std::move(page), "busy"), true);
             return;
         }
-        const auto closeToken = flowReplayStop_.get_token();
-        const auto serverToken = owner_->m_flowReplayStop.get_token();
         auto* owner = owner_;
         auto* model = &model_;
         const auto refusedPage = page;
-        const auto queued = owner_->submitHistoryTask(
-            [weak = weak_from_this(), executor = ws_.get_executor(), page = std::move(page),
-             closeToken, serverToken, owner, model]() mutable {
-                std::string payload;
-                std::stop_source combined;
-                std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
-                std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
-                try {
-                    payload = TradeHistoryPage::build(model, page, combined.get_token());
-                } catch (const std::exception& e) {
-                    payload = refusedTradePage(std::move(page), e.what());
-                }
-                owner->m_tradeHistoryBusy.store(false, std::memory_order_release);
-                net::post(executor, [weak, payload = std::move(payload)]() mutable {
-                    if (const auto self = weak.lock()) {
-                        if (!payload.empty()) self->onTradeHistoryReply(std::move(payload));
-                    }
-                });
+        const auto queued = offload(
+            [model, page = std::move(page)](std::stop_token stop) mutable {
+                return TradeHistoryPage::build(model, page, stop);
+            }, [owner] { owner->m_tradeHistoryBusy.store(false, std::memory_order_release); },
+            [](Session&) {},
+            [refusedPage](Session& self, std::optional<std::string> payload, std::string error) {
+                if (!payload) payload = refusedTradePage(refusedPage, error);
+                if (!payload->empty()) self.onTradeHistoryReply(std::move(*payload));
             });
-        if (!queued) {
-            owner_->m_tradeHistoryBusy.store(false, std::memory_order_release);
-            do_write(refusedTradePage(refusedPage, "busy"), true);
-        }
+        if (!queued) do_write(refusedTradePage(refusedPage, "busy"), true);
     }
     void queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHistorySnapshot snapshot) {
         if (closing_.load()) return;
@@ -1741,29 +1768,18 @@ public:
             flowHistoryError(q, "1s journal replay busy");
             return;
         }
-        const auto closeToken = flowReplayStop_.get_token();
-        const auto serverToken = owner_->m_flowReplayStop.get_token();
         auto* owner = owner_;
-        const bool queued = owner_->submitHistoryTask(
-            [weak = weak_from_this(), executor = ws_.get_executor(), q, snapshot = std::move(snapshot),
-             replay, closeToken, serverToken, owner]() mutable {
-                std::string payload, error;
-                std::stop_source combined;
-                std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
-                std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
-                try { payload = flow_history::build(q, snapshot, combined.get_token()); }
-                catch (const std::exception& e) { error = e.what(); }
+        const bool queued = offload(
+            [q, snapshot = std::move(snapshot)](std::stop_token stop) {
+                return flow_history::build(q, snapshot, stop);
+            }, [owner, replay] {
                 if (replay) owner->m_flowReplayBusy.store(false, std::memory_order_release);
-                net::post(executor, [weak, q, payload = std::move(payload), error = std::move(error)]() mutable {
-                    const auto self = weak.lock();
-                    if (!self || self->closing_.load()) return;
-                    self->flowHistoryBusy_ = false;
-                    if (!error.empty()) self->flowHistoryError(q, error);
-                    else self->do_write(std::move(payload), true);
-                });
+            }, [](Session& self) { self.flowHistoryBusy_ = false; },
+            [q](Session& self, std::optional<std::string> payload, std::string error) {
+                if (!payload) self.flowHistoryError(q, error);
+                else self.do_write(std::move(*payload), true);
             });
         if (!queued) {
-            if (replay) owner_->m_flowReplayBusy.store(false, std::memory_order_release);
             flowHistoryBusy_ = false;
             flowHistoryError(q, "history worker queue is full");
         }

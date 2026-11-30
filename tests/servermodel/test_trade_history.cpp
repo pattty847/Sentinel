@@ -3,6 +3,7 @@
 #include "roller/fixtures/FlowJournal.hpp"
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <future>
 #include <limits>
 #include <thread>
@@ -332,6 +333,32 @@ TEST_F(TradeHistory, DisconnectCancelsJournalWithoutReplyAndReleasesFlight) {
     ASSERT_TRUE(cv.wait_for(lock, 10s, [&] { return replies.contains(2); }));
     EXPECT_EQ(replies.at(2).status, "complete");
     EXPECT_FALSE(replies.contains(1));
+}
+
+TEST_F(TradeHistory, PoolFullRefusalReleasesFlightForAnotherClient) {
+    journal();
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    auto unblock = qScopeGuard([&] { release.set_value(); });
+    for (int i = 0; i < 8; ++i)
+        ASSERT_TRUE(HeatmapChunkWireTest::submit(*server, [gate] { gate.wait(); }));
+    const auto refused = request(91, Epoch, Epoch + 4000);
+    EXPECT_EQ(refused.status, "refused"); EXPECT_EQ(refused.reason, "busy");
+    EXPECT_FALSE(HeatmapChunkWireTest::busy(*server));
+    unblock.dismiss(); release.set_value();
+    HeatmapChunkWireTest::drain(*server, session);
+    auto other = HeatmapChunkWireTest::additional(*server, *model,
+        [this](std::string bytes, bool binary) {
+            if (!binary) return;
+            auto page = protocol::tradewire::decode({reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
+            { std::lock_guard lock(mutex); replies[page.req] = std::move(page); }
+            cv.notify_all();
+        });
+    HeatmapChunkWireTest::request(other, {{"req", uint64_t(92)}, {"symbol", "BTC-USD"},
+        {"start_ms", Epoch}, {"end_ms", Epoch + 4000}});
+    std::unique_lock lock(mutex);
+    ASSERT_TRUE(cv.wait_for(lock, 10s, [&] { return replies.contains(92); }));
+    EXPECT_EQ(replies.at(92).status, "complete");
 }
 
 // Plan section 5: worker exceptions release the server-wide flight, including after close.
