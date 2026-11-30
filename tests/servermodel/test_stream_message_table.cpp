@@ -7,7 +7,7 @@
 
 using Json = nlohmann::json;
 
-struct HeatmapChunkWireTest : testing::Test {
+struct StreamMessageTableTest : testing::Test {
     int argc = 1;
     char name[24] = "stream-message-table";
     char* argv[2] = {name, nullptr};
@@ -154,4 +154,4 @@ struct HeatmapChunkWireTest : testing::Test {
     }
 };
 
-TEST_F(HeatmapChunkWireTest, EveryClientMessageReachesItsHandlerAndUnknownStaysUsable) { checkAll(); }
+TEST_F(StreamMessageTableTest, EveryClientMessageReachesItsHandlerAndUnknownStaysUsable) { checkAll(); }
