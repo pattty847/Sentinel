@@ -127,6 +127,28 @@ TEST(DockFloatActions, HostedFloatDoesNotWriteVisibilityProfile) {
     EXPECT_EQ(file.readAll(), expected);
     AgentHostMode::resetForTests();
 }
+
+TEST(DockFloatActions, ViewActionShowsClosedDockWhenFloatingAndDocking) {
+    Window w;
+    w.paper.hide();
+    ASSERT_TRUE(w.paper.isHidden());
+    auto* floatPaper = w.viewAction("PaperTradingDock");
+    ASSERT_NE(floatPaper, nullptr);
+    EXPECT_EQ(floatPaper->text(), "Float Paper Trading");
+    floatPaper->trigger();
+    EXPECT_TRUE(w.paper.isFloating());
+    EXPECT_TRUE(w.paper.isVisible());
+
+    w.paper.hide();
+    ASSERT_TRUE(w.paper.isHidden());
+    auto* dockPaper = w.viewAction("PaperTradingDock");
+    ASSERT_NE(dockPaper, nullptr);
+    EXPECT_EQ(dockPaper->text(), "Dock Paper Trading");
+    dockPaper->trigger();
+    EXPECT_FALSE(w.paper.isFloating());
+    EXPECT_TRUE(w.paper.isVisible());
+    EXPECT_EQ(w.main.dockWidgetArea(&w.paper), Qt::RightDockWidgetArea);
+}
 } // namespace
 
 int main(int argc, char** argv) {

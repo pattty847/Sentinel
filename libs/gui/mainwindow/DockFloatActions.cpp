@@ -54,7 +54,10 @@ void DockFloatActions::addDockAction(QMenu* menu, QDockWidget* dock, bool includ
     action->setObjectName("dockFloatAction_" + dock->objectName());
     QPointer<QDockWidget> target(dock);
     connect(action, &QAction::triggered, this, [target] {
-        if (target) target->setFloating(!target->isFloating());
+        if (!target) return;
+        target->setFloating(!target->isFloating());
+        target->show();
+        target->raise();
     });
 }
 
