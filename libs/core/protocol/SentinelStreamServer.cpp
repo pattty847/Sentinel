@@ -1311,32 +1311,30 @@ public:
                     return;
                 }
 
-                auto self = shared_from_this();
-                const bool queued = owner_->submitHistoryTask([self, symbol, timeframeMs, endTimeMs, startTimeMs,
-                                                               limit]() {
-                    sentinel::logging::setCurrentThreadName("candle-fetch");
-                    const auto cancelled = [self] {
-                        return self->closing_.load() || self->closePosted_.load() || !self->owner_->m_running.load();
-                    };
-                    auto res = self->owner_->restClient().fetchClosedCandleHistory(
-                        symbol, timeframeMs / 1000, startTimeMs / 1000, endTimeMs / 1000, cancelled);
-                    if (cancelled()) return;
-                    if (!res.ok) {
-                        self->send_error("candle_history_request", symbol, std::string("fetch failed: ") + res.error);
-                        return;
-                    }
+                auto* rest = &owner_->restClient();
+                const bool queued = offload(
+                    [rest, symbol, timeframeMs, endTimeMs, startTimeMs, limit](std::stop_token stop) {
+                        sentinel::logging::setCurrentThreadName("candle-fetch");
+                        const auto cancelled = [stop] { return stop.stop_requested(); };
+                        auto res = rest->fetchClosedCandleHistory(
+                            symbol, timeframeMs / 1000, startTimeMs / 1000, endTimeMs / 1000, cancelled);
+                        if (cancelled()) return std::string{};
+                        if (!res.ok) throw std::runtime_error("fetch failed: " + res.error);
 
-                    auto arr = nlohmann::json::array();
-                    for (auto& bar : res.candles) {
-                        auto item = candleItem(bar, timeframeMs, bar.is_closed);
-                        arr.push_back(std::move(item));
-                    }
-                    sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
-                                                             << " source=rest window=[" << startTimeMs << ".."
-                                                             << endTimeMs << "]"
-                                                             << " limit=" << limit << " candles=" << arr.size());
-                    self->do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
-                                                      std::move(arr)).dump());
+                        auto arr = nlohmann::json::array();
+                        for (auto& bar : res.candles) {
+                            auto item = candleItem(bar, timeframeMs, bar.is_closed);
+                            arr.push_back(std::move(item));
+                        }
+                        sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
+                                                                 << " source=rest window=[" << startTimeMs << ".."
+                                                                 << endTimeMs << "]"
+                                                                 << " limit=" << limit << " candles=" << arr.size());
+                        return candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs, std::move(arr)).dump();
+                    }, [] {}, [](Session&) {},
+                    [symbol](Session& self, std::optional<std::string> payload, std::string error) {
+                        if (!payload) self.send_error("candle_history_request", symbol, error);
+                        else if (!payload->empty()) self.do_write(std::move(*payload));
                 });
                 if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");
             } else if (type == "trade_command") {
