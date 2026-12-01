@@ -13,8 +13,8 @@ On the maintainer's Mac mini, use the heavy queue for builds, tests and benchmar
 The queue supplies the build worker limit. For example, from the product checkout:
 
 ```bash
-_private/tools/agent/build-queue.sh -- cmake --build --preset mac-clang
-_private/tools/agent/build-queue.sh -- ctest --test-dir build/mac-clang --output-on-failure -j 4
+_private/tools/agent/build-queue.sh -- cmake --build --preset mac-clang --target test_candle_wire
+_private/tools/agent/build-queue.sh -- ctest --test-dir build/mac-clang -R '^CandleWireTests$' --no-tests=error --output-on-failure -j 4
 ```
 
 On other development machines:
