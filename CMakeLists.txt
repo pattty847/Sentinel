@@ -14,6 +14,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_GENERATOR MATCHES "^Ninja")
+    set(SENTINEL_STREAM_COMPILE_POOL sentinel_stream_compile)
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS "${SENTINEL_STREAM_COMPILE_POOL}=2")
+endif()
+
 # Compiler cache: shared by every checkout and agent worktree. base_dir makes
 # paths inside this checkout relative so identical sources hit across trees.
 option(SENTINEL_USE_CCACHE "Use ccache when it is installed" ON)

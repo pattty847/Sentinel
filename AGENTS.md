@@ -1,5 +1,7 @@
 # AGENTS.md — Sentinel
 
+**On the maintainer’s Mac mini, all product builds, CTest runs, and benchmarks go through the build queue, including review, landing, and deployment work.**
+
 Challenge assumptions, point out errors, and highlight weak reasoning immediately.
 If the user is wrong, say it plainly and explain why.
 If uncertain, state uncertainty instead of guessing.
