@@ -50,14 +50,40 @@ resolve_binary() {
 }
 
 if [[ "$DO_BUILD" == true ]]; then
-  echo "[release] cmake --preset $BUILD_PRESET"
-  if ! command -v cmake >/dev/null 2>&1; then
-    echo "cmake not found." >&2
-    exit 1
+  echo "[release] Configuring and building $BUILD_PRESET"
+  build_command=(/bin/sh -ec '
+    cd "$1"
+    preset=$2
+    shift 2
+    cmake --preset "$preset"
+    exec cmake --build --preset "$preset" "$@"
+  ' release-build "$REPO_ROOT" "$BUILD_PRESET")
+
+  private_root=${SENTINEL_PRIVATE:-}
+  if [[ -z "$private_root" ]]; then
+    for candidate in "$REPO_ROOT/_private" "${HOME:+$HOME/Programming/Sentinel-Private}"; do
+      if [[ -e "$candidate" || -L "$candidate" ]]; then
+        private_root=$candidate
+        break
+      fi
+    done
   fi
-  (cd "$REPO_ROOT" && cmake "--preset=$BUILD_PRESET")
-  echo "[release] cmake --build --preset $BUILD_PRESET"
-  (cd "$REPO_ROOT" && cmake --build "--preset=$BUILD_PRESET" -j 8)
+  if [[ -n "$private_root" ]]; then
+    queue="$private_root/tools/agent/build-queue.sh"
+    [[ -x "$queue" ]] || { echo "[release] Build queue unavailable: $queue" >&2; exit 1; }
+    # vcpkg also builds dependencies during configure, before the queued native build.
+    dependency_jobs=2
+    if [[ ${VCPKG_MAX_CONCURRENCY:-} =~ ^0*1$ || ${CMAKE_BUILD_PARALLEL_LEVEL:-} =~ ^0*1$ ]]; then
+      dependency_jobs=1
+    fi
+    VCPKG_MAX_CONCURRENCY="$dependency_jobs" "$queue" --label 'macOS release build' -- "${build_command[@]}"
+  else
+    jobs=4
+    if [[ ${CMAKE_BUILD_PARALLEL_LEVEL:-} =~ ^0*([1-3])$ ]]; then
+      jobs=${BASH_REMATCH[1]}
+    fi
+    CMAKE_BUILD_PARALLEL_LEVEL="$jobs" "${build_command[@]}" --parallel "$jobs"
+  fi
 fi
 
 GUI_BIN="$(resolve_binary sentinel-gui gui || true)"
@@ -66,8 +92,7 @@ if [[ -z "$GUI_BIN" ]] || [[ -z "$SERVER_BIN" ]]; then
   echo "Missing build outputs under $BUILD_DIR" >&2
   echo "  GUI: ${GUI_BIN:-MISSING}"
   echo "  server: ${SERVER_BIN:-MISSING}" >&2
-  echo "Build with: cmake --preset $BUILD_PRESET && cmake --build --preset $BUILD_PRESET" >&2
-  echo "Or re-run this script with --build." >&2
+  echo "Re-run this script with --build." >&2
   exit 1
 fi
 
