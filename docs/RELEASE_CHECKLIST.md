@@ -10,9 +10,7 @@ Operational notes for Sentinel release bundles (portable folders + archives). Ta
    ```bash
    export VCPKG_ROOT=$HOME/vcpkg
    export QT_MAC=/opt/homebrew/opt/qt
-   cmake --preset mac-clang-release
-   cmake --build --preset mac-clang-release -j
-   ./scripts/release_macos.sh
+   ./scripts/release_macos.sh --build
    ```
 
 3. **Default output:** `dist/Sentinel-macos-YYYYMMDD/`, **`MANIFEST.txt`**, **`README_RELEASE.md`** (bundled onboarding), **`run.sh`** (sets **`cwd`** to bundle root, exports **`SENTINEL_QML_PATH`**, server → **`logs/sentinel-server.log`**), plus `dist/Sentinel-macos-YYYYMMDD.zip`.

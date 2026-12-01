@@ -2,15 +2,16 @@
 
 ## Mac
 
-1. **Build release** (from repo root, same env as CMake preset `mac-clang-release`):
+1. **Build and package** (from the repo root, using the `mac-clang-release` preset):
    ```bash
    export VCPKG_ROOT=$HOME/vcpkg
    export QT_MAC=/opt/homebrew/opt/qt
-   cmake --preset mac-clang-release
-   cmake --build --preset mac-clang-release -j
+   ./scripts/release_macos.sh --build
    ```
 
-2. **Package** — primary entry points:
+   On the maintainer's Mac, configure and compile share one heavy build-queue job. vcpkg uses at most two workers during configure. The script finds the queue through `_private` or the standard `~/Programming/Sentinel-Private` checkout. Set `SENTINEL_PRIVATE` for a different location. Standalone builds request four CMake workers by default and honor a smaller `CMAKE_BUILD_PARALLEL_LEVEL`.
+
+2. **Package an existing Release build**:
    ```bash
    ./scripts/release_macos.sh
    ```

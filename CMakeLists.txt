@@ -128,6 +128,11 @@ add_subdirectory(apps/sentinel-roll)
 add_subdirectory(apps/sentinel-lab)
 add_subdirectory(apps/sentinel-backtest)
 enable_testing()
+if(APPLE)
+    add_test(NAME MacReleaseBuildQueueTests
+        COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/release/test_macos_release_build.sh"
+                          "${CMAKE_CURRENT_SOURCE_DIR}/scripts/release_macos.sh")
+endif()
 # Test paths (source tree, scratch roots, helper executables) reach tests at run
 # time through ctest ENVIRONMENT and tests/support/TestPaths.hpp, never as compile
 # definitions: ccache base_dir rewrites path arguments but not -D values, so an
