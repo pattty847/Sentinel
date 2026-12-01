@@ -1,5 +1,12 @@
 find_package(Qt6 REQUIRED COMPONENTS Core)
 
+# Many test translation units compile SentinelStreamServer.cpp via a fixture.
+# Give new targets the same two slots as its production object by default.
+if(SENTINEL_STREAM_COMPILE_POOL)
+    set(servermodel_regular_compile_pool "${CMAKE_JOB_POOL_COMPILE}")
+    set(CMAKE_JOB_POOL_COMPILE "${SENTINEL_STREAM_COMPILE_POOL}")
+endif()
+
 add_executable(test_timeframe_aggregator test_timeframe_aggregator.cpp)
 target_include_directories(test_timeframe_aggregator PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_timeframe_aggregator PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
@@ -310,5 +317,18 @@ target_link_libraries(test_history_pools PRIVATE sentinel_core GTest::gtest_main
 add_test(NAME HistoryPoolTests COMMAND test_history_pools)
 set_tests_properties(HistoryPoolTests PROPERTIES LABELS "servermodel" TIMEOUT 60)
 add_dependencies(servermodel_tests test_history_pools)
+
+# These targets do not compile the server implementation. Leave their objects
+# eligible for the remaining workers in a mixed build.
+if(SENTINEL_STREAM_COMPILE_POOL)
+    set_property(TARGET
+        test_timeframe_aggregator test_crc32 test_session_manager test_recording_codec
+        test_book_recorder test_hmc2_store hmc2_dump test_heatmap_model test_heatmap_tick_policy
+        test_live_book_tick test_heatmap_tiles test_recording_chunks test_recording_page
+        test_recording_live test_price_ladder test_chunk_fetcher test_heatmap_span_planner
+        test_server_metrics test_server_startup test_candle_history test_rollup_store
+        rollup_levels_check test_flow_store test_flow_store_lag test_flow_chunk_store
+        test_trading_broadcast_wire PROPERTY JOB_POOL_COMPILE "${servermodel_regular_compile_pool}")
+endif()
 
 sentinel_test_paths()

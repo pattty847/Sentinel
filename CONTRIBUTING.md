@@ -9,9 +9,19 @@ the rules every change follows, whether a person or a coding agent writes it.
 
 Dependencies, presets and platform setup are in [README.md](README.md#build-from-source).
 
+On the maintainer's Mac mini, use the heavy queue for builds, tests and benchmarks.
+The queue supplies the build worker limit. For example, from the product checkout:
+
+```bash
+_private/tools/agent/build-queue.sh -- cmake --build --preset mac-clang
+_private/tools/agent/build-queue.sh -- ctest --test-dir build/mac-clang --output-on-failure -j 4
+```
+
+On other development machines:
+
 ```bash
 cmake --preset mac-clang                      # or windows-msvc-vs, linux-gcc
-cmake --build --preset mac-clang -j 6
+cmake --build --preset mac-clang --parallel 4
 ctest --test-dir build/mac-clang --output-on-failure
 ctest --test-dir build/mac-clang -R '<TestName>' --output-on-failure   # one test
 ```
