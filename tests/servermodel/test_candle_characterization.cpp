@@ -33,8 +33,8 @@ struct HeatmapChunkWireTest {
     }
     static void captureWorkerReply(Session& session, std::function<void(std::string, bool)> sink) {
         session.transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool binary, auto complete) {
-            sink(payload, binary);
             complete({});
+            sink(payload, binary);
         };
     }
     static void throwingChunk(SentinelStreamServer& server, Session& session, const std::string& root) {

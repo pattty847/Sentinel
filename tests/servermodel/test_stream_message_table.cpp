@@ -32,8 +32,8 @@ struct StreamMessageTableTest : testing::Test {
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
         session->transportForTest_ = [this](const std::string& frame, bool, auto complete) {
-            frames.push_back(frame);
             complete({});
+            frames.push_back(frame);
         };
         prepare(*session);
         body["type"] = type;

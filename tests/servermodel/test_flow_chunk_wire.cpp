@@ -19,9 +19,11 @@ struct FlowChunkWireTest {
                                          std::function<void(std::string,bool)> sink) {
         server.m_diskWorkers = std::make_unique<net::thread_pool>(2); server.m_running = true;
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)), server.m_sslCtx, model, &server);
+        // Queue completion before the sink can wake a waiter that posts a fence.
+        // The strand keeps the payload alive until this callback returns.
         session->transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool binary, auto complete) {
-            sink(payload, binary);
             complete({});
+            sink(payload, binary);
         };
         server.m_thread = std::thread([&server, guard = net::make_work_guard(server.m_ioc)] { server.m_ioc.run(); });
         return session;
@@ -269,8 +271,8 @@ struct FlowChunkWireTest {
     static void checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service);
     static void sink(Session& s, std::function<void(std::string,bool)> fn) {
         on(s,[&](auto& v) { v.transportForTest_ = [sink = std::move(fn)](const std::string& payload, bool binary, auto complete) {
-            sink(payload, binary);
             complete({});
+            sink(payload, binary);
         }; });
     }
     static void request(Session& s, const Json& j) { on(s, [&](auto& v) { v.handleFlowChunkRequest(j); }); }

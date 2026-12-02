@@ -84,7 +84,8 @@ struct RecordingServerStopTest {
     }
     static void send(Session &s, const Json &j) { s.do_write(j.dump()); }
     // Offline callers have no I/O thread. Pump admitted writes before inspecting
-    // their sink, but leave worker-only replies pending for explicit test fences.
+    // their sink. Assumes no armed coalescing timer; never call inside an active
+    // poll(). Other ready handlers, including worker replies, may also run.
     static void flushOfflineWrites(Session& s) {
         if (!s.pendingWriteBytes_.load()) return;
         auto& context = s.owner_->m_ioc;
@@ -130,8 +131,8 @@ struct RecordingServerStopTest {
                                                  server.m_sslCtx, model, &server);
         session->subscriptions_.insert("BTC-USD");
         session->transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool, auto complete) {
-            sink(payload);
             complete({});
+            sink(payload);
         };
         return session;
     }
