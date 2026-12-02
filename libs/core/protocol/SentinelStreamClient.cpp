@@ -3,6 +3,7 @@
 // Selection keys use the shared configured-symbol normalization rule.
 #include "SentinelStreamClient.hpp"
 #include "SentinelLogging.hpp"
+#include "LogString.hpp"
 #include "ProtocolValidation.hpp"
 #include "SentinelStreamClientParseHelpers.hpp"
 #include "VolumeProfileSlice.hpp"
@@ -1002,7 +1003,7 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
             case protocol::MessageType::PnlSnapshot:
                 handlePnlSnapshotMessage(msg);
                 return;
-            case protocol::MessageType::Error:
+            case protocol::MessageType::Error: {
                 if (msg.value("context", "") == "flow_history_request") {
                     emit flowSecondsFailed(msg.value("req", uint64_t(0)), QString::fromStdString(msg.value("message", "")));
                 }
@@ -1029,10 +1030,23 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
                     emit candleHistoryFailed(QString::fromStdString(msg.value("symbol", "")));
                 }
                 // Log server-side refusals as well as surfacing correlated failures.
-                sLog_Warning("Server error: context=" << msg.value("context", "")
-                             << " symbol=" << msg.value("symbol", "")
-                             << " message=" << msg.value("message", ""));
+                const auto context = msg.value("context", "");
+                const auto symbol = msg.value("symbol", "");
+                const auto message = msg.value("message", "");
+                static sentinel::log_throttle::Site serverErrors;
+                uint32_t suppressed = 0;
+                if (serverErrors.admit(5000, sentinel::log_throttle::nowMs(), suppressed)) {
+                    const auto requestType = msg.find("request_type");
+                    sLog_Warning("Server error: context=" << sentinel::logging::logString(context)
+                                 << (requestType != msg.end() && requestType->is_string()
+                                         ? " request_type=" + sentinel::logging::logString(requestType->get<std::string>())
+                                         : std::string{})
+                                 << " symbol=" << sentinel::logging::logString(symbol)
+                                 << " message=" << sentinel::logging::logString(message, 256)
+                                 << sentinel::log_throttle::Suppressed{suppressed});
+                }
                 return;
+            }
             case protocol::MessageType::Unknown:
                 break;
             default:

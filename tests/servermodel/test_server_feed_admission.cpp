@@ -13,6 +13,14 @@
 #include <gtest/gtest.h>
 #include <fstream>
 
+namespace {
+std::vector<QString>* capturedServerErrors = nullptr;
+void captureServerError(QtMsgType, const QMessageLogContext&, const QString& text) {
+    if (capturedServerErrors && text.contains("Server error: context="))
+        capturedServerErrors->push_back(text);
+}
+}
+
 struct FeedClockModel : ServerDataModel {
     int64_t& clock;
     FeedClockModel(const ServerConfig& c, int64_t& now) : ServerDataModel(c), clock(now) {}
@@ -123,6 +131,28 @@ TEST_F(ServerFeedAdmissionTest, TradeWireDeclaresAggressorBasis) {
         model->onTrade(trade);
     }
     EXPECT_EQ(delivered, 100);
+}
+
+TEST_F(ServerFeedAdmissionTest, RepeatedServerErrorsKeepEveryCorrelatedSignalAndBoundLogs) {
+    SentinelStreamClient client("127.0.0.1", "0", config.mdc.sslCaBundle);
+    int failures = 0;
+    QObject::connect(&client, &SentinelStreamClient::candleHistoryFailed,
+                     [&](const QString& symbol) { EXPECT_EQ(symbol, "BAD-USD"); ++failures; });
+    std::vector<QString> logs;
+    capturedServerErrors = &logs;
+    const auto previous = qInstallMessageHandler(captureServerError);
+    const auto restore = qScopeGuard([&] {
+        qInstallMessageHandler(previous);
+        capturedServerErrors = nullptr;
+    });
+    const nlohmann::json reply = {{"type", "error"}, {"context", "candle_history_request"},
+        {"request_type", "future\nrequest"}, {"symbol", "BAD-USD"}, {"message", "refused\nnow"}};
+    for (int i = 0; i < 100; ++i) deliver(client, reply.dump());
+    EXPECT_EQ(failures, 100);
+    ASSERT_EQ(logs.size(), 1u);
+    EXPECT_TRUE(logs.front().contains("request_type=\"future\\nrequest\""));
+    EXPECT_TRUE(logs.front().contains("message=\"refused\\nnow\""));
+    EXPECT_FALSE(logs.front().contains('\n'));
 }
 
 TEST_F(ServerFeedAdmissionTest, ClientReceivesStructuredRefusal) {

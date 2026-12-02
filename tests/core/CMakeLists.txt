@@ -29,6 +29,12 @@ target_link_libraries(test_log_throttle PRIVATE
 add_test(NAME LogThrottleTests COMMAND test_log_throttle)
 set_tests_properties(LogThrottleTests PROPERTIES LABELS "core")
 
+add_executable(test_log_string test_log_string.cpp)
+target_include_directories(test_log_string PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_log_string PRIVATE sentinel_core GTest::gtest_main)
+add_test(NAME LogStringTests COMMAND test_log_string)
+set_tests_properties(LogStringTests PROPERTIES LABELS "core")
+
 # Test Target: test_log_sink (installs the process-wide message handler)
 add_executable(test_log_sink test_log_sink.cpp)
 target_include_directories(test_log_sink PRIVATE
