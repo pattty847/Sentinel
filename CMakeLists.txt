@@ -15,6 +15,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_GENERATOR MATCHES "^Ninja")
+    # Bound Qt autogen processes separately from Ninja's compile worker limit.
+    set(CMAKE_AUTOGEN_PARALLEL 2)
     set(SENTINEL_STREAM_COMPILE_POOL sentinel_stream_compile)
     set_property(GLOBAL APPEND PROPERTY JOB_POOLS "${SENTINEL_STREAM_COMPILE_POOL}=2")
 endif()

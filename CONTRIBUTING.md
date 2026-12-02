@@ -29,6 +29,7 @@ ctest --test-dir build/mac-clang -R '<TestName>' --output-on-failure   # one tes
 - Windows: `cmake --build --preset windows-msvc-vs`. GPU setup: [docs/WINDOWS_GPU_TESTS.md](docs/WINDOWS_GPU_TESTS.md).
 - Keep `-j` moderate on a 16 GB machine: ninja's default can exhaust memory with the Qt and Boost
   translation units.
+- On macOS with Ninja, Qt autogen runs at most two processes alongside the two-slot stream compile pool.
 
 Verification ladder, smallest first:
 1. Format/lint touched scope only
