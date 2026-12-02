@@ -29,12 +29,10 @@ struct HeatmapChunkWireTest {
             recording::ChunkService::WatermarkFn{}, [] { return recording::kHmc2MinMs + 86'400'000; });
         server.m_running = true;
     }
-    static void holdWrites(Session& session) { session.flowReplayHoldForTest_ = true; }
     static void liveOverlay(Session& session) {
         session.overlayState("BTC-USD").request.grid = {32, 1, 120};
         session.pumpOverlays();
     }
-    static const auto& writes(const Session& session) { return session.write_queue_; }
     static bool disk(SentinelStreamServer& server, std::function<void()> job) {
         return server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, std::move(job));
     }
@@ -85,7 +83,6 @@ struct HistoryPools : testing::Test {
     void SetUp() override {
         ASSERT_TRUE(root.isValid());
         HeatmapChunkWireTest::start(server, root.path().toStdString());
-        HeatmapChunkWireTest::holdWrites(*disk);
     }
     void TearDown() override {
         server.stop();
@@ -148,15 +145,20 @@ struct HistoryPools : testing::Test {
     }
     void expectLocalReplies() {
         ASSERT_TRUE(until([&] {
-            return !HeatmapChunkWireTest::writes(*disk).empty() && !diskFrames.empty();
+            return diskFrames.size() == 2;
         })) << "local history stalled behind gated REST";
-        const auto& bytes = HeatmapChunkWireTest::writes(*disk).front().payload;
+        const auto heatmap = std::find_if(diskFrames.begin(), diskFrames.end(),
+            [](const auto& frame) { return frame.starts_with("SHE1"); });
+        const auto flow = std::find_if(diskFrames.begin(), diskFrames.end(),
+            [](const auto& frame) { return frame.starts_with("FHE1"); });
+        ASSERT_NE(heatmap, diskFrames.end());
+        ASSERT_NE(flow, diskFrames.end());
+        const auto& bytes = *heatmap;
         const auto chunk = heatmap::decodeChunkEnvelope(
             {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
         EXPECT_EQ(chunk.requestId, 19u);
         EXPECT_EQ(chunk.chunk.kind, heatmap::ChunkKind::Chunk);
-        ASSERT_TRUE(diskFrames.front().starts_with("FHE1"));
-        const auto& frame = diskFrames.front();
+        const auto& frame = *flow;
         uint32_t length = 0;
         for (unsigned i = 0; i < 4; ++i) length |= uint32_t(uint8_t(frame.at(4 + i))) << (8 * i);
         const auto header = Json::parse(frame.substr(8, length));

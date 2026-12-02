@@ -1,5 +1,4 @@
 // Characterize the actual Session handlers without sockets or provider I/O.
-#define SENTINEL_FLOW_HISTORY_TEST
 #include "CandleWireFixture.hpp"
 #include "../roller/fixtures/FlowJournal.hpp"
 #include <QScopeGuard>
@@ -33,12 +32,15 @@ struct HeatmapChunkWireTest {
         server.m_diskWorkers->join();
     }
     static void captureWorkerReply(Session& session, std::function<void(std::string, bool)> sink) {
-        session.flowHistoryWriteForTest_ = std::move(sink);
+        session.transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool binary, auto complete) {
+            complete({});
+            sink(payload, binary);
+        };
     }
     static void throwingChunk(SentinelStreamServer& server, Session& session, const std::string& root) {
         server.m_chunks = std::make_shared<recording::ChunkService>(root,
             recording::ChunkService::WatermarkFn{}, []() -> int64_t { throw 42; });
-        session.flowReplayHoldForTest_ = true;
+        session.transportForTest_ = [](const auto&, bool, auto) {};
         session.handleHeatmapChunkRequest(protocol::chunkwire::buildRequest(
             {19, "BTC-USD", "hmc2.near", heatmap::kMinuteMs, {recording::kHmc2MinMs}, {0}}));
     }

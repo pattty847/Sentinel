@@ -341,20 +341,15 @@ message is removed. Wire fields and limits are in [MARKETDATA.md](MARKETDATA.md)
 
 **JSON and binary** — Subscription handshake, snapshots, `server_config` and control messages use JSON. Heatmap chunks/live tails, sealed flow history (`SHE1/SCK1`; the server retains legacy `FHE1` temporarily) and trades (`TRD1`) use binary frames; flow live updates use JSON carrying base64 `FLB1`. See [MARKETDATA.md](MARKETDATA.md).
 
-### Planned stream-session transport test seam
+### Stream-session transport test seam
 
-After write admission is consolidated, replace the test macros with one always-compiled
-`transportForTest_(payload, binary, complete)` member at the single `async_write` site.
-Tests control completion: immediate success, a held completion released explicitly, or
-`complete(ec)` with a write error. Admission, queue ownership, cancellation and accounting
-must still execute normally. Neither the transport callback nor completion may run under
-the flow-store admission mutex; insertion happens under that mutex, write initiation after it.
-
-Keep the existing controls until that consolidation is complete. The chunk hook currently
-replaces the socket write and completes normally; `flowReplayHoldForTest_` holds completion.
-Candle/history taps intercept **before admission**, so their tests need individual accounting
-and queue reviews when migrated. Peak byte/event counters remain separate observation
-controls and become always-on members. A passive write tap cannot replace completion control.
+`Session` has one always-compiled `transportForTest_(payload, binary, complete)` member
+at the single `async_write` site, empty in production. Tests choose immediate success,
+a held completion, or a write error; completion posts `on_write_complete` to the session
+strand with the payload byte count. Admission, queue ownership, cancellation and accounting
+run normally. Flow-store admission only inserts into the queue under its mutex; transport
+and completion run after that mutex is released. Production and tests compile the same
+`Session`, including the two relaxed atomic peak byte/event counters.
 
 ## Threading
 
