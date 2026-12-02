@@ -97,6 +97,9 @@ struct ServerFeedAdmissionTest : testing::Test {
         return s->subscriptions_.contains(symbol);
     }
     static void deliver(SentinelStreamClient& client, const std::string& message) { client.handleMessage(message); }
+    static void allowNextUnknownErrorLog(SentinelStreamClient& client) {
+        client.m_unknownTypeErrorLogs.nextAllowedMs.store(std::numeric_limits<std::int64_t>::min());
+    }
 };
 
 void ServerFeedAdmissionTest::checkTradeWire() {
@@ -133,11 +136,8 @@ TEST_F(ServerFeedAdmissionTest, TradeWireDeclaresAggressorBasis) {
     EXPECT_EQ(delivered, 100);
 }
 
-TEST_F(ServerFeedAdmissionTest, RepeatedServerErrorsKeepEveryCorrelatedSignalAndBoundLogs) {
+TEST_F(ServerFeedAdmissionTest, UnknownTypeErrorsThrottlePerClientAndCountSuppressed) {
     SentinelStreamClient client("127.0.0.1", "0", config.mdc.sslCaBundle);
-    int failures = 0;
-    QObject::connect(&client, &SentinelStreamClient::candleHistoryFailed,
-                     [&](const QString& symbol) { EXPECT_EQ(symbol, "BAD-USD"); ++failures; });
     std::vector<QString> logs;
     capturedServerErrors = &logs;
     const auto previous = qInstallMessageHandler(captureServerError);
@@ -145,14 +145,46 @@ TEST_F(ServerFeedAdmissionTest, RepeatedServerErrorsKeepEveryCorrelatedSignalAnd
         qInstallMessageHandler(previous);
         capturedServerErrors = nullptr;
     });
-    const nlohmann::json reply = {{"type", "error"}, {"context", "candle_history_request"},
+    const nlohmann::json reply = {{"type", "error"}, {"context", "unknown_type"},
         {"request_type", "future\nrequest"}, {"symbol", "BAD-USD"}, {"message", "refused\nnow"}};
     for (int i = 0; i < 100; ++i) deliver(client, reply.dump());
-    EXPECT_EQ(failures, 100);
     ASSERT_EQ(logs.size(), 1u);
     EXPECT_TRUE(logs.front().contains("request_type=\"future\\nrequest\""));
     EXPECT_TRUE(logs.front().contains("message=\"refused\\nnow\""));
     EXPECT_FALSE(logs.front().contains('\n'));
+
+    SentinelStreamClient other("127.0.0.1", "0", config.mdc.sslCaBundle);
+    deliver(other, reply.dump());
+    ASSERT_EQ(logs.size(), 2u); // a different client's first error is never suppressed
+
+    allowNextUnknownErrorLog(client); // expire the window without a wall-clock sleep
+    deliver(client, reply.dump());
+    ASSERT_EQ(logs.size(), 3u);
+    EXPECT_TRUE(logs.back().contains("(suppressed 99)"));
+}
+
+TEST_F(ServerFeedAdmissionTest, CandleErrorsAlwaysLogAndSignal) {
+    SentinelStreamClient client("127.0.0.1", "0", config.mdc.sslCaBundle);
+    int failures = 0;
+    QObject::connect(&client, &SentinelStreamClient::candleHistoryFailed,
+                     [&](const QString& symbol) { EXPECT_EQ(symbol, "BTC-USD"); ++failures; });
+    std::vector<QString> logs;
+    capturedServerErrors = &logs;
+    const auto previous = qInstallMessageHandler(captureServerError);
+    const auto restore = qScopeGuard([&] {
+        qInstallMessageHandler(previous);
+        capturedServerErrors = nullptr;
+    });
+    nlohmann::json reply = {{"type", "error"}, {"context", "candle_history_request"},
+                            {"symbol", "BTC-USD"}, {"message", "fetch failed"}};
+    for (int i = 0; i < 100; ++i) {
+        reply["message"] = i % 2 == 0 ? "fetch failed" : "unsupported timeframe_ms";
+        deliver(client, reply.dump());
+    }
+    EXPECT_EQ(failures, 100);
+    ASSERT_EQ(logs.size(), 100u);
+    EXPECT_TRUE(logs.front().contains("fetch failed"));
+    EXPECT_TRUE(logs.back().contains("unsupported timeframe_ms"));
 }
 
 TEST_F(ServerFeedAdmissionTest, ClientReceivesStructuredRefusal) {

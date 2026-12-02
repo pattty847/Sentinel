@@ -1033,9 +1033,9 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
                 const auto context = msg.value("context", "");
                 const auto symbol = msg.value("symbol", "");
                 const auto message = msg.value("message", "");
-                static sentinel::log_throttle::Site serverErrors;
                 uint32_t suppressed = 0;
-                if (serverErrors.admit(5000, sentinel::log_throttle::nowMs(), suppressed)) {
+                if (context != "unknown_type" ||
+                    m_unknownTypeErrorLogs.admit(5000, sentinel::log_throttle::nowMs(), suppressed)) {
                     const auto requestType = msg.find("request_type");
                     sLog_Warning("Server error: context=" << sentinel::logging::logString(context)
                                  << (requestType != msg.end() && requestType->is_string()

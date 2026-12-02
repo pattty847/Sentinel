@@ -13,10 +13,19 @@ TEST(LogString, EscapesLineControlsAndDelimiters) {
 TEST(LogString, PreservesUtf8AndCutsAtCharacterBoundary) {
     EXPECT_EQ(logString("caf\xC3\xA9"), "\"caf\xC3\xA9\"");
     EXPECT_EQ(logString(std::string(63, 'a') + "\xC3\xA9"),
-              "\"" + std::string(63, 'a') + "...\"");
+              "\"" + std::string(63, 'a') + "\"...");
     EXPECT_EQ(logString(std::string(256, 'a') + "x", 256),
-              "\"" + std::string(256, 'a') + "...\"");
-    EXPECT_EQ(logString(std::string(64, 'a')), "\"" + std::string(64, 'a') + "\"");
+              "\"" + std::string(256, 'a') + "\"...");
+    EXPECT_EQ(logString(std::string(64, 'a')), std::string(64, 'a'));
+    EXPECT_EQ(logString(std::string(64, 'a') + "..."),
+              "\"" + std::string(64, 'a') + "\"...");
+}
+
+TEST(LogString, BareLogfmtTokensStayBare) {
+    EXPECT_EQ(logString("BTC-USD"), "BTC-USD");
+    EXPECT_EQ(logString("Az09._:/@+-"), "Az09._:/@+-");
+    EXPECT_EQ(logString("..."), "...");
+    EXPECT_EQ(logString("two words"), R"("two words")");
 }
 
 TEST(LogString, ReplacesInvalidUtf8WithoutThrowing) {

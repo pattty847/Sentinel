@@ -14,8 +14,15 @@ inline std::string logString(std::string_view value, size_t cap = 64) {
     if (end < value.size()) {
         while (end > 0 && (static_cast<unsigned char>(value[end]) & 0xc0) == 0x80) --end;
     }
+    const bool cut = end < value.size();
+    const auto bare = [](unsigned char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+               (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+               c == ':' || c == '/' || c == '@' || c == '+' || c == '-';
+    };
+    if (!cut && !value.empty() && std::all_of(value.begin(), value.end(), bare))
+        return std::string(value);
     std::string rendered(value.substr(0, end));
-    if (end < value.size()) rendered += "...";
     const auto quoted = nlohmann::json(rendered).dump(
         -1, ' ', false, nlohmann::json::error_handler_t::replace);
     std::string safe;
@@ -36,6 +43,7 @@ inline std::string logString(std::string_view value, size_t cap = 64) {
             safe += quoted[i];
         }
     }
+    if (cut) safe += "...";
     return safe;
 }
 

@@ -203,6 +203,7 @@ struct StreamMessageTableTest : testing::Test {
 };
 
 TEST_F(StreamMessageTableTest, UnknownTypeWithControlsKeepsExactWireReplyAndOneLogLine) {
+    // The warning has a function-local throttle; this must be the binary's first unknown type.
     std::vector<QString> logs;
     capturedUnknownLogs = &logs;
     const auto previous = qInstallMessageHandler(captureUnknownLog);

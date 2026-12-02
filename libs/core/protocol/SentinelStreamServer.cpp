@@ -1434,6 +1434,10 @@ public:
                     return;
                 }
             }
+            static sentinel::log_throttle::Site warnings;
+            uint32_t suppressed = 0;
+            const bool logWarning = warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed);
+            const auto typeForLog = logWarning ? sentinel::logging::logString(type) : std::string{};
             if (type.size() > 64) {
                 size_t end = 64;
                 // Parsed JSON strings are valid UTF-8; back up over continuation bytes.
@@ -1444,10 +1448,8 @@ public:
                        {"request_type", type}, {"message", "unsupported message type"}};
             if (const auto req = j.find("req"); req != j.end() && req->is_number_unsigned())
                 error["req"] = *req;
-            static sentinel::log_throttle::Site warnings;
-            uint32_t suppressed = 0;
-            if (warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed)) {
-                sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << sentinel::logging::logString(type)
+            if (logWarning) {
+                sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << typeForLog
                              << sentinel::log_throttle::Suppressed{suppressed});
             }
             do_write(error.dump());
