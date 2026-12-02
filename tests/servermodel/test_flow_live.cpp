@@ -185,7 +185,11 @@ protected:
     sub->symbol = "BTC-USD";
     sub->timeframeMs = tf;
     sub->publish = [this](FlowLiveUpdate update) {
-      frames.push_back(Json::parse(update.payload));
+      const auto frame = Json::parse(update.payload);
+      EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
+      EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
+      EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
+      frames.push_back(frame);
     };
     model->subscribeFlow(sub);
     return sub;
@@ -803,7 +807,13 @@ TEST_F(FlowLive, MissingGridDropMarksLaterHourIncomplete) {
   std::vector<Json> seen;
   auto sub = std::make_shared<FlowSubscription>();
   sub->sub = 1; sub->symbol = "BTC-USD"; sub->timeframeMs = 3'600'000;
-  sub->publish = [&](FlowLiveUpdate update) { seen.push_back(Json::parse(update.payload)); };
+  sub->publish = [&](FlowLiveUpdate update) {
+    const auto frame = Json::parse(update.payload);
+    EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
+    EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
+    EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
+    seen.push_back(frame);
+  };
   bare.subscribeFlow(sub);
   bare.onTrade(trade(Day, "present"));
   bare.onFeedWatermark("BTC-USD", Day + 1000);
@@ -1195,6 +1205,9 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     EXPECT_FALSE(sub->sealedHours);
     sub->publish = [&, tf](FlowLiveUpdate update) {
       const auto frame = Json::parse(update.payload);
+      EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
+      EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
+      EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
       if (frame.at("bucket_start_ms") != ff::Epoch) return;
       legacyFrames[tf].push_back(frame);
     };
