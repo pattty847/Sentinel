@@ -1424,13 +1424,32 @@ public:
         };
         try {
             auto j = nlohmann::json::parse(msg);
-            std::string type = j.value("type", "");
+            // value() preserves the existing exception/no-reply path for non-objects.
+            const auto typeValue = j.value("type", Json{});
+            std::string type = typeValue.is_string() ? typeValue.get<std::string>() : "";
             for (const auto& message : messages) {
                 if (type == message.type) {
                     message.handler(*this, j, msg);
                     return;
                 }
             }
+            if (type.size() > 64) {
+                size_t end = 64;
+                // Parsed JSON strings are valid UTF-8; back up over continuation bytes.
+                while ((static_cast<unsigned char>(type[end]) & 0xc0) == 0x80) --end;
+                type.resize(end);
+            }
+            Json error{{"type", "error"}, {"context", "unknown_type"}, {"code", "unknown_type"},
+                       {"request_type", type}, {"message", "unsupported message type"}};
+            if (const auto req = j.find("req"); req != j.end() && req->is_number_unsigned())
+                error["req"] = *req;
+            static sentinel::log_throttle::Site warnings;
+            uint32_t suppressed = 0;
+            if (warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed)) {
+                sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << type
+                             << sentinel::log_throttle::Suppressed{suppressed});
+            }
+            do_write(error.dump());
         } catch (const std::exception& e) {
             sLog_Error("Server message parse error: peer=" << peer_ << " bytes=" << msg.size()
                        << " error=" << e.what());

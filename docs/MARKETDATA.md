@@ -550,6 +550,33 @@ The internal stream server (`SentinelStreamServer`) serves only `wss://` (defaul
 
 **Encrypted:** `server_config`, binary heatmap chunks and raw live tails, l2 snapshots/updates, `market_trades`, candle and TPO history, `trade_command`, `order_update`, `position_update`, and control messages (e.g. `subscribe`).
 
+**Client → Server message types:** `subscribe`, `unsubscribe`, `candle_live_select`,
+`flow_history_request`, `trade_history_request`, `flow_live_subscribe`,
+`flow_live_unsubscribe`, `heatmap_live_subscribe`, `heatmap_live_unsubscribe`,
+`chunk_request`, `chunk_availability_subscribe`, `heatmap_chunk_request`,
+`tpo_history_request`, `tpo_history_cancel`, `candle_history_request`,
+`trade_command`, and `algo_command`.
+
+A JSON object with an unsupported, missing, or non-string `type` receives exactly
+one JSON text reply. For example, `{"type":"screener_request"}` receives:
+
+```json
+{"type":"error","context":"unknown_type","code":"unknown_type","request_type":"screener_request","message":"unsupported message type"}
+```
+
+`request_type` is the received string truncated to at most 64 UTF-8 bytes, cutting
+at a character boundary at or below byte 64; it is `""` when `type` is missing or
+not a string. The reply echoes `req` unchanged only if the request has an unsigned
+64-bit integer `req` (including zero); absent, negative, string, and floating-point
+values are not echoed. There are no other fields. The reply uses the ordinary
+text write queue and its 16 MiB byte budget. Unsupported types start no worker job
+and do not close the session; subsequent supported requests are served normally
+(subject to the usual write-backlog limit). Warnings are throttled to one per
+5 seconds with a suppressed count and at most the same 64-byte type, never the
+message body. Malformed JSON and non-object JSON documents (arrays, numbers,
+strings, booleans, and null) are logged, receive no reply, and leave the session
+open.
+
 **Live order-book grid:** Each server `snapshot` carries `tick_size` for that product and
 `book_status` (`ready`, `unavailable`, `metadata_unavailable`, `invalid_tick`,
 `invalid_snapshot`, `aggregation_unavailable`, or `invalidated`).

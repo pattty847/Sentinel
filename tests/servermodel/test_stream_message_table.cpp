@@ -23,6 +23,10 @@ struct StreamMessageTableTest : testing::Test {
     SentinelStreamServer server{model, auth, config, 0};
     std::vector<std::string> frames;
 
+    void checkNonObjectsAndExceptions();
+    void checkWriteCharge();
+    void checkHundredUnknown();
+
     void poll() { server.m_ioc.restart(); server.m_ioc.poll(); }
 
     using Check = std::function<void(Session&)>;
@@ -42,6 +46,27 @@ struct StreamMessageTableTest : testing::Test {
         check(*session);
         EXPECT_FALSE(session->closing_.load());
         session->beginClose("message table fixture cleanup");
+    }
+    static Json unknownError(const std::string& type) {
+        return {{"type", "error"}, {"context", "unknown_type"}, {"code", "unknown_type"},
+                {"request_type", type}, {"message", "unsupported message type"}};
+    }
+    void unsupported(Json body, Json expected) {
+        SCOPED_TRACE(body.dump());
+        message("unsubscribe", {{"symbol", "BTC-USD"}}, [&](Session& s) {
+            s.handle_message(body.dump());
+            poll();
+            ASSERT_EQ(frames.size(), 1u);
+            EXPECT_EQ(Json::parse(frames.front()), expected); // exact fields, including req omission
+            EXPECT_EQ(s.pendingWriteBytes_.load(), 0u);
+            EXPECT_EQ(server.m_pendingDiskTasks.load(), 0u);
+            EXPECT_EQ(server.m_pendingNetworkTasks.load(), 0u);
+            s.subscriptions_.insert("BTC-USD");
+            s.handle_message(R"({"type":"unsubscribe","symbol":"BTC-USD"})");
+            poll();
+            EXPECT_FALSE(s.subscriptions_.contains("BTC-USD"));
+            EXPECT_EQ(frames.size(), 1u);
+        });
     }
     void chunkRefusal(uint64_t req, const char* reason) {
         ASSERT_EQ(frames.size(), 1u);
@@ -141,14 +166,22 @@ struct StreamMessageTableTest : testing::Test {
             EXPECT_FALSE(s.subscriptions_.contains("BTC-USD"));
         }, [](Session& s) { s.subscriptions_.insert("BTC-USD"); });
 
-        // Silence must not close or poison the session: follow each input with a
-        // supported request on that same session, including malformed JSON.
+        // Unsupported objects get one error; malformed JSON still gets no reply.
+        // Follow each input with a supported request on that same session.
         for (const auto& input : {R"({"type":"unknown_message"})", R"({})", R"({"type":)"}) {
             SCOPED_TRACE(input);
             message("unsubscribe", {{"symbol", "BTC-USD"}}, [&](Session& s) {
                 frames.clear();
                 s.handle_message(input);
-                EXPECT_TRUE(frames.empty());
+                poll();
+                if (std::string(input) == R"({"type":)") {
+                    EXPECT_TRUE(frames.empty());
+                } else {
+                    ASSERT_EQ(frames.size(), 1u);
+                    EXPECT_EQ(Json::parse(frames.front()), unknownError(
+                        std::string(input) == "{}" ? "" : "unknown_message"));
+                }
+                frames.clear();
                 EXPECT_FALSE(s.closing_.load());
                 s.handle_message(R"({"type":"subscribe","symbol":"BTC-USD"})");
                 poll();
@@ -161,3 +194,121 @@ struct StreamMessageTableTest : testing::Test {
 };
 
 TEST_F(StreamMessageTableTest, EveryClientMessageReachesItsHandlerAndUnknownStaysUsable) { checkAll(); }
+
+TEST_F(StreamMessageTableTest, MissingAndNonStringTypesGetOneError) {
+    unsupported(Json::object(), unknownError(""));
+    for (const Json& type : {Json(nullptr), Json(false), Json(42), Json(1.5),
+                             Json::array({"subscribe"}), Json{{"name", "subscribe"}}, Json("")}) {
+        unsupported({{"type", type}, {"body", "must not be echoed"}}, unknownError(""));
+    }
+}
+
+TEST_F(StreamMessageTableTest, UnknownTypeIsTruncatedAtUtf8Boundary) {
+    unsupported({{"type", std::string(64, 'a')}}, unknownError(std::string(64, 'a')));
+    unsupported({{"type", std::string(100, 'a')}}, unknownError(std::string(64, 'a')));
+    for (const std::string character : {"é", "€", "😀"}) {
+        for (size_t prefix = 60; prefix <= 65; ++prefix) {
+            const auto type = std::string(prefix, 'a') + character + "tail";
+            const auto expected = prefix + character.size() <= 64
+                ? type.substr(0, 64) : std::string(std::min(prefix, size_t{64}), 'a');
+            unsupported({{"type", type}}, unknownError(expected));
+        }
+    }
+}
+
+TEST_F(StreamMessageTableTest, UnknownTypeEchoesOnlyUnsignedRequestIds) {
+    for (const Json& body : {Json{{"type", "unknown_message"}}, Json::object(), Json{{"type", false}}}) {
+        for (const uint64_t req : {uint64_t{0}, uint64_t{42}, std::numeric_limits<uint64_t>::max()}) {
+            auto request = body;
+            request["req"] = req;
+            auto expected = unknownError(body.value("type", Json()) == "unknown_message" ? "unknown_message" : "");
+            expected["req"] = req;
+            unsupported(request, expected);
+        }
+        for (const Json& req : {Json(-1), Json("42"), Json(42.0), Json(nullptr), Json(true),
+                                Json::array(), Json::object()}) {
+            auto request = body;
+            request["req"] = req;
+            unsupported(request, unknownError(body.value("type", Json()) == "unknown_message" ? "unknown_message" : ""));
+        }
+        unsupported(body, unknownError(body.value("type", Json()) == "unknown_message" ? "unknown_message" : ""));
+    }
+}
+
+void StreamMessageTableTest::checkNonObjectsAndExceptions() {
+    for (const auto* input : {R"({"type":)", "[]", "[1,2]", "42", "1.5", R"("subscribe")", "null", "true",
+                              R"({"type":"unsubscribe","symbol":42})"}) {
+        SCOPED_TRACE(input);
+        message("unsubscribe", {{"symbol", "BTC-USD"}}, [&](Session& s) {
+            s.handle_message(input);
+            poll();
+            EXPECT_TRUE(frames.empty());
+            EXPECT_FALSE(s.closing_.load());
+            // Check that dispatch still works after the parse/value/handler exception.
+            s.handle_message(R"({"type":"unknown_message"})");
+            poll();
+            ASSERT_EQ(frames.size(), 1u);
+            EXPECT_EQ(Json::parse(frames.front()), unknownError("unknown_message"));
+            s.subscriptions_.insert("BTC-USD");
+            s.handle_message(R"({"type":"unsubscribe","symbol":"BTC-USD"})");
+            poll();
+            EXPECT_FALSE(s.subscriptions_.contains("BTC-USD"));
+            EXPECT_EQ(frames.size(), 1u);
+        });
+    }
+}
+
+void StreamMessageTableTest::checkWriteCharge() {
+    message("unsubscribe", {{"symbol", "BTC-USD"}}, [&](Session& s) {
+        std::function<void(beast::error_code)> completion;
+        s.transportForTest_ = [&](const std::string& frame, bool binary, auto complete) {
+            EXPECT_FALSE(binary);
+            frames.push_back(frame);
+            completion = std::move(complete);
+        };
+        s.handle_message(R"({"type":"unknown_message","req":17})");
+        auto expected = unknownError("unknown_message");
+        expected["req"] = uint64_t{17};
+        EXPECT_EQ(s.pendingWriteBytes_.load(), expected.dump().size()); // charged before dispatch
+        poll();
+        ASSERT_EQ(frames.size(), 1u);
+        EXPECT_EQ(Json::parse(frames.front()), expected);
+        EXPECT_EQ(s.pendingWriteBytes_.load(), frames.front().size());
+        ASSERT_EQ(s.write_queue_.size(), 1u);
+        EXPECT_FALSE(s.write_queue_.front().chunk);
+        EXPECT_FALSE(s.write_queue_.front().rawLive);
+        ASSERT_TRUE(completion);
+        completion({});
+        poll();
+        EXPECT_EQ(s.pendingWriteBytes_.load(), 0u);
+        EXPECT_TRUE(s.write_queue_.empty());
+    });
+}
+
+void StreamMessageTableTest::checkHundredUnknown() {
+    message("unsubscribe", {{"symbol", "BTC-USD"}}, [&](Session& s) {
+        for (uint64_t req = 0; req < 100; ++req)
+            s.handle_message(Json{{"type", "unknown_message"}, {"req", req}}.dump());
+        poll();
+        ASSERT_EQ(frames.size(), 100u);
+        for (uint64_t req = 0; req < 100; ++req) {
+            auto expected = unknownError("unknown_message");
+            expected["req"] = req;
+            EXPECT_EQ(Json::parse(frames[req]), expected);
+        }
+        EXPECT_EQ(s.pendingWriteBytes_.load(), 0u);
+        EXPECT_EQ(server.m_pendingDiskTasks.load(), 0u);
+        EXPECT_EQ(server.m_pendingNetworkTasks.load(), 0u);
+        s.subscriptions_.insert("BTC-USD");
+        s.handle_message(R"({"type":"unsubscribe","symbol":"BTC-USD"})");
+        poll();
+        EXPECT_FALSE(s.subscriptions_.contains("BTC-USD"));
+        EXPECT_EQ(frames.size(), 100u);
+    });
+}
+
+TEST_F(StreamMessageTableTest, MalformedNonObjectsAndThrowingHandlersKeepTheirNoReplyBehavior) { checkNonObjectsAndExceptions(); }
+
+TEST_F(StreamMessageTableTest, UnknownReplyChargesOrdinaryBytesUntilCompletion) { checkWriteCharge(); }
+
+TEST_F(StreamMessageTableTest, HundredUnknownMessagesGetHundredRepliesAndKeepSessionUsable) { checkHundredUnknown(); }
