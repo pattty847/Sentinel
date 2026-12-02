@@ -60,6 +60,90 @@ struct FlowChunkWireTest {
         s->transportForTest_ = [](const auto&, bool, auto) {};
         return s;
     }
+    static void transportCompletions(Session& original, ServerDataModel& model,
+                                     SentinelStreamServer& server) {
+        for (const bool error : {false, true}) {
+            SCOPED_TRACE(error ? "error completion" : "successful completions");
+            auto s = mixedSession(original, model, server);
+            std::vector<std::pair<std::string, bool>> observed;
+            std::function<void(beast::error_code)> complete;
+            size_t flowBytes = 0;
+            on(*s, [&](auto& v) {
+                v.transportForTest_ = [&](const std::string& payload, bool binary, auto done) {
+                    // Every producer must arrive after admission, with its front
+                    // buffer and reservation still alive until completion.
+                    EXPECT_EQ(&payload, &v.write_queue_.front().payload);
+                    EXPECT_EQ(binary, v.write_queue_.front().binary);
+                    observed.emplace_back(payload, binary);
+                    complete = std::move(done);
+                };
+                flowBytes = mixedSetup(v, service(server));
+            });
+            on(*s, [&](auto& v) {
+                mixedOrder(v, flowBytes);
+                ASSERT_EQ(observed.size(), 1u);
+                EXPECT_EQ(observed.front(), (std::pair<std::string, bool>{"held", true}));
+            });
+            ASSERT_TRUE(complete);
+            // Park the strand, then complete from this thread. Accounting must
+            // remain untouched until the strand can run the posted completion.
+            std::promise<void> entered, release;
+            auto ready = entered.get_future();
+            auto gate = release.get_future().share();
+            auto unblock = qScopeGuard([&] { release.set_value(); });
+            net::post(s->ws_.get_executor(), [&] { entered.set_value(); gate.wait(); });
+            ASSERT_EQ(ready.wait_for(5s), std::future_status::ready);
+            auto finish = std::exchange(complete, {});
+            finish(error ? beast::error_code(net::error::connection_reset) : beast::error_code{});
+            counts(*s, 12, 28 + flowBytes, 93);
+            EXPECT_EQ(s->write_queue_.size(), 8u);
+            EXPECT_EQ(observed.size(), 1u);
+            EXPECT_FALSE(s->closing_.load());
+            unblock.dismiss(); release.set_value();
+            on(*s, [&](auto& v) {
+                if (error) {
+                    EXPECT_TRUE(v.closing_.load());
+                    EXPECT_TRUE(v.write_queue_.empty());
+                    counts(v, 0, 0, 0);
+                    EXPECT_EQ(observed.size(), 1u); // error discards every tail
+                } else {
+                    EXPECT_FALSE(v.closing_.load());
+                    ASSERT_EQ(observed.size(), 2u);
+                    counts(v, 12, 24 + flowBytes, 93);
+                }
+            });
+            if (error) continue;
+            for (size_t n = 2; n <= 8; ++n) {
+                ASSERT_TRUE(complete);
+                auto next = std::exchange(complete, {});
+                next({});
+                on(*s, [&](auto& v) {
+                    EXPECT_EQ(observed.size(), std::min(n + 1, size_t{8}));
+                    EXPECT_EQ(v.write_queue_.size(), 8 - n);
+                });
+            }
+            on(*s, [&](auto& v) {
+                counts(v, 0, 0, 0);
+                EXPECT_FALSE(v.closing_.load());
+                ASSERT_EQ(observed.size(), 8u);
+                EXPECT_EQ(observed[1].first.size(), 46u); // raw-live envelopes
+                EXPECT_EQ(observed[2].first.size(), 47u);
+                EXPECT_TRUE(observed[1].first.starts_with("SHE1"));
+                EXPECT_TRUE(observed[2].first.starts_with("SHE1"));
+                EXPECT_EQ(observed[3].first, "text");
+                EXPECT_EQ(observed[4].first.size(), flowBytes);
+                const auto envelope = protocol::chunks::decodeEnvelope(
+                    {reinterpret_cast<const uint8_t*>(observed[4].first.data()), flowBytes});
+                EXPECT_EQ(envelope.requestId, 71u); // store-admitted flow chunk
+                EXPECT_EQ(observed[5].first, std::string(11, 'h')); // heatmap reply
+                EXPECT_EQ(observed[6].first, std::string(13, 't')); // trade-history reply
+                EXPECT_EQ(observed[7].first, "old-flow");
+                for (size_t n = 0; n < observed.size(); ++n)
+                    EXPECT_EQ(observed[n].second, n != 3 && n != 7);
+                v.beginClose("transport completion test");
+            });
+        }
+    }
     static void counts(Session& s, size_t ordinary, size_t chunk, size_t raw) {
         EXPECT_EQ(s.pendingWriteBytes_.load(), ordinary);
         EXPECT_EQ(s.chunkBytes_, chunk);
@@ -355,6 +439,14 @@ TEST_F(FlowChunkWire, MixedAdmissionBalancesEveryCompletionReplacementErrorAndCl
             FlowChunkWireTest::on(*mixed, [&](auto& s) { FlowChunkWireTest::mixedDrain(s, bytes); });
         } else FlowChunkWireTest::on(*mixed, [&](auto& s) { FlowChunkWireTest::mixedClose(s, mode == 1); });
     }
+}
+TEST_F(FlowChunkWire, OneTransportObservesEveryWriteKindAndOwnsCompletion) {
+    auto liveConfig = config;
+    liveConfig.recording.enabled = true; liveConfig.recording.source = "roller";
+    liveConfig.rollerShadow.enabled = true; liveConfig.rollerShadow.outputRoot = (base/"transport-live").string();
+    ServerDataModel liveModel(liveConfig);
+    ASSERT_NE(liveModel.recordingLive(), nullptr);
+    FlowChunkWireTest::transportCompletions(*session, liveModel, *server);
 }
 TEST_F(FlowChunkWire, HeldAvailabilityPrecedesLiveAndLaterChunk) {
     auto view = std::make_shared<FlowSubscription>();
