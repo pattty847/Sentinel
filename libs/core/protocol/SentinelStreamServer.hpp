@@ -83,6 +83,7 @@ private:
     friend class Session;
     friend struct RecordingServerStopTest;
     friend struct HeatmapChunkWireTest;
+    friend struct StreamMessageTableTest;
     friend struct FlowChunkWireTest;
     friend struct ServerFeedAdmissionTest;
 

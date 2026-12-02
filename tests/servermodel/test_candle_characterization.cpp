@@ -39,7 +39,7 @@ struct HeatmapChunkWireTest {
         server.m_chunks = std::make_shared<recording::ChunkService>(root,
             recording::ChunkService::WatermarkFn{}, []() -> int64_t { throw 42; });
         session.flowReplayHoldForTest_ = true;
-        session.handleChunkRequest(protocol::chunkwire::buildRequest(
+        session.handleHeatmapChunkRequest(protocol::chunkwire::buildRequest(
             {19, "BTC-USD", "hmc2.near", heatmap::kMinuteMs, {recording::kHmc2MinMs}, {0}}));
     }
     static size_t chunkJobs(const Session& session) { return session.chunkJobs_; }

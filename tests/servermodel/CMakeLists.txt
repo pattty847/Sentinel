@@ -214,6 +214,13 @@ add_test(NAME CandleCharacterizationTests COMMAND test_candle_characterization)
 set_tests_properties(CandleCharacterizationTests PROPERTIES LABELS "servermodel" TIMEOUT 30)
 add_dependencies(servermodel_tests test_candle_characterization)
 
+add_executable(test_stream_message_table test_stream_message_table.cpp)
+target_include_directories(test_stream_message_table PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_stream_message_table PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)
+add_test(NAME StreamMessageTableTests COMMAND test_stream_message_table)
+set_tests_properties(StreamMessageTableTests PROPERTIES LABELS "servermodel" TIMEOUT 30)
+add_dependencies(servermodel_tests test_stream_message_table)
+
 add_executable(test_stream_offload_cancel test_stream_offload_cancel.cpp)
 target_include_directories(test_stream_offload_cancel PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_stream_offload_cancel PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)

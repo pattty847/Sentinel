@@ -206,6 +206,7 @@ double resolveMidPrice(const LiveOrderBook& book) {
 class Session : public std::enable_shared_from_this<Session> {
     friend struct RecordingServerStopTest;
     friend struct HeatmapChunkWireTest;
+    friend struct StreamMessageTableTest;
     friend struct FlowChunkWireTest;
     friend struct ServerFeedAdmissionTest;
     friend struct FlowLiveWireTestAccess;
@@ -727,7 +728,7 @@ class Session : public std::enable_shared_from_this<Session> {
                    << " code=" << heatmap::chunkErrorName(code) << " message=" << message);
         do_write(chunkEnvelope(req, *recording::chunkErrorFrame(key, code, message)), true);
     }
-    void handleChunkRequest(const nlohmann::json& j) {
+    void handleHeatmapChunkRequest(const nlohmann::json& j) {
         protocol::chunkwire::Request q;
         if (const auto error = protocol::chunkwire::parseRequest(j, q)) {
             sLog_Warning("Chunk request rejected: peer=" << peer_ << " req=" << q.req << " reason=" << *error);
@@ -988,6 +989,235 @@ class Session : public std::enable_shared_from_this<Session> {
         });
     }
 
+    void dropSymbol(const std::string& symbol) {
+        const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
+        for (auto& [key, candle] : candleStates_)
+            if (candle.symbol == symbol) candle.pending = false;
+        if (candleSymbol_ == symbol) {
+            candleSymbol_.clear();
+            candleTimeframeMs_ = 0;
+        }
+        bookTicks_.erase(symbol);
+        if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
+            it->second->active.store(false);
+            rawViews_.erase(it);
+        }
+        if (const auto it = overlays_.find(symbol); it != overlays_.end())
+            it->second.cancelled->store(true);
+        overlays_.erase(symbol);
+        availability_.erase(symbol);
+        std::erase_if(overlayHistory_, [&](const auto& q) {
+            if (q.symbol != symbol) return false;
+            // Queued pages never reach pumpOverlays(); release their cancel flags here.
+            if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
+                c->second->store(true);
+                tpoRequestCancel_.erase(c);
+            }
+            return true;
+        });
+        sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << symbol
+                  << " removed=" << removed << " subscriptions=" << subscriptions_.size());
+    }
+
+    void handleSubscribe(const nlohmann::json& j) {
+        std::string symbol = j.value("symbol", "");
+        if (!symbol.empty()) {
+            uppercaseSymbol(symbol);
+            const auto admission = !subscriptions_.contains(symbol) && owner_
+                ? owner_->notifyClientSubscribed(symbol) : SentinelStreamServer::FeedAdmission::Accepted;
+            if (admission != SentinelStreamServer::FeedAdmission::Accepted) {
+                do_write(nlohmann::json{{"type", "error"}, {"context", "subscribe"},
+                    {"code", "invalid_product"}, {"symbol", symbol},
+                    {"message", "Cannot subscribe to " + symbol + ": invalid product."}}.dump());
+                return;
+            }
+            const bool inserted = subscriptions_.insert(symbol).second;
+            sLog_Data("Client subscribe: peer=" << peer_ << " symbol=" << symbol
+                      << " new=" << inserted << " subscriptions=" << subscriptions_.size());
+
+            nlohmann::json ack;
+            ack["type"] = "ack";
+            ack["symbol"] = symbol;
+            do_write(ack.dump());
+
+            auto& hotData = model_.ensureSymbol(symbol);
+            const auto book = hotData.liveBook.snapshotLevels();
+            on_book_snapshot(QString::fromStdString(symbol), book.bids, book.asks,
+                             book.tickSize, book.tickSize > 0.0 ? QStringLiteral("ready")
+                                                             : QStringLiteral("unavailable"), book.version);
+            // Availability is (re)sent on every subscribe, then on change.
+            availability_[symbol].sent.clear();
+            pushAvailability(symbol);
+            if (inserted && candleSymbol_ == symbol) seedCandleSelection(false);
+        }
+    }
+
+    void handleHeatmapLiveUnsubscribe(const nlohmann::json& j) {
+        if (!j.contains("symbol") || !j["symbol"].is_string()) {
+            send_error("heatmap_live_unsubscribe", "", "symbol is required");
+            return;
+        }
+        const auto symbol = j["symbol"].get<std::string>();
+        if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
+            it->second->active.store(false);
+            rawViews_.erase(it);
+            sLog_Data("Raw heatmap unsubscribe: peer=" << peer_ << " symbol=" << symbol);
+        }
+    }
+
+    void handleCandleHistoryRequest(const nlohmann::json& j) {
+        std::string symbol = j.value("symbol", "");
+        const int64_t timeframeMs = j.value("timeframe_ms", static_cast<int64_t>(0));
+        int64_t endTimeMs = j.value("end_time_ms", static_cast<int64_t>(0));
+        int limit = j.value("limit", 350);
+
+        if (symbol.empty() || timeframeMs <= 0) {
+            send_error("candle_history_request", symbol, "missing symbol or timeframe_ms");
+            return;
+        }
+
+        if (limit <= 0) {
+            limit = 350;
+        }
+        if (limit > 350) {
+            limit = 350;
+        }
+
+        if (endTimeMs <= 0) {
+            endTimeMs = wallClockMs();
+        }
+
+        const auto &configured = owner_->serverConfig().chart.timeframesMs;
+        if (std::find(configured.begin(), configured.end(), timeframeMs) == configured.end()) {
+            send_error("candle_history_request", symbol, "unsupported timeframe_ms");
+            return;
+        }
+        if (candleHistoryFromMemory(timeframeMs)) {
+            if (!model_.candleHistoryReady(symbol)) {
+                // The startup rebuild has not ended: the client keeps
+                // the request and retries it; live bars still flow.
+                const int64_t startTimeMs =
+                    std::max<int64_t>(0, endTimeMs - timeframeMs * static_cast<int64_t>(limit));
+                sLog_Probe("candles.warming", "symbol=" << symbol << " tfMs=" << timeframeMs
+                                                        << " endMs=" << endTimeMs);
+                do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
+                                            nlohmann::json::array(), true).dump());
+                return;
+            }
+            const auto history = model_.getHistory(symbol, timeframeMs, endTimeMs, limit);
+            const int64_t nowMs = wallClockMs();
+
+            int64_t startTimeMs = endTimeMs - (timeframeMs * static_cast<int64_t>(limit));
+            if (startTimeMs < 0) {
+                startTimeMs = 0;
+            }
+            auto arr = nlohmann::json::array();
+            for (const auto &bar : history) {
+                const bool isClosed = (bar.timestamp_ms + timeframeMs) <= nowMs;
+                auto item = candleItem(bar, timeframeMs, isClosed);
+                arr.push_back(std::move(item));
+            }
+            sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs << " source=memory"
+                                                     << " endMs=" << endTimeMs << " limit=" << limit
+                                                     << " candles=" << arr.size());
+            do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
+                                        std::move(arr)).dump());
+            return;
+        }
+
+        if (!candleHistoryFromRest(timeframeMs)) {
+            send_error("candle_history_request", symbol, "unsupported timeframe_ms");
+            return;
+        }
+
+        const int64_t startTimeMs = endTimeMs - (timeframeMs * static_cast<int64_t>(limit));
+        if (startTimeMs <= 0) {
+            send_error("candle_history_request", symbol, "invalid start time");
+            return;
+        }
+
+        auto* rest = &owner_->restClient();
+        const bool queued = offload(HistoryPool::Network,
+            [rest, symbol, timeframeMs, endTimeMs, startTimeMs, limit](std::stop_token stop) {
+                sentinel::logging::setCurrentThreadName("candle-fetch");
+                const auto cancelled = [stop] { return stop.stop_requested(); };
+                auto res = rest->fetchClosedCandleHistory(
+                    symbol, timeframeMs / 1000, startTimeMs / 1000, endTimeMs / 1000, cancelled);
+                if (cancelled()) return std::string{};
+                if (!res.ok) throw std::runtime_error("fetch failed: " + res.error);
+
+                auto arr = nlohmann::json::array();
+                for (auto& bar : res.candles) {
+                    auto item = candleItem(bar, timeframeMs, bar.is_closed);
+                    arr.push_back(std::move(item));
+                }
+                sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
+                                                         << " source=rest window=[" << startTimeMs << ".."
+                                                         << endTimeMs << "]"
+                                                         << " limit=" << limit << " candles=" << arr.size());
+                return candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs, std::move(arr)).dump();
+            }, [] {}, [](Session&) {},
+            [symbol](Session& self, std::optional<std::string> payload, std::string error) {
+                if (!payload) self.send_error("candle_history_request", symbol, error);
+                else if (!payload->empty()) self.do_write(std::move(*payload));
+            });
+        if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");
+    }
+
+    void handleTradeCommand(const std::string& msg) {
+        if (owner_ && owner_->tradingSessionPtr()) {
+            try {
+                auto cmd = trading::parseTradeCommandJson(msg);
+                owner_->tradingSessionPtr()->processTradeCommand(cmd);
+            } catch (const std::exception& ex) {
+                sLog_Error("trade_command parse error: peer=" << peer_ << " error=" << ex.what());
+            }
+        }
+    }
+
+    void handleAlgoCommand(const nlohmann::json& j) {
+        if (owner_ && owner_->tradingSessionPtr()) {
+            try {
+                const std::string algoId = j.value("algo_id", "");
+                const std::string action  = j.value("action", "");
+                const std::string commandId = j.value("command_id", "");
+                const std::string symbol  = j.value("symbol", "");
+                auto paramsJ = j.value("params", nlohmann::json::object());
+                trading::AlgoParams params;
+                params.spreadBps       = paramsJ.value("spread_bps", 10.0);
+                params.orderQty        = paramsJ.value("order_qty", 0.01);
+                params.maxPositionQty  = paramsJ.value("max_position_qty", 0.1);
+                params.skewBps         = paramsJ.value("skew_bps", 5.0);
+                if (action == "start") {
+                    if (owner_->tradingSessionPtr()->startAlgo(algoId, symbol, params)) {
+                        sLog_App("LiveTradingSession: started algo=" << algoId << " symbol=" << symbol
+                                 << " spreadBps=" << params.spreadBps << " orderQty=" << params.orderQty
+                                 << " maxPositionQty=" << params.maxPositionQty
+                                 << " skewBps=" << params.skewBps);
+                    } else {
+                        sLog_Warning("LiveTradingSession: start refused algo=" << algoId
+                                     << " symbol=" << symbol);
+                    }
+                } else if (action == "stop") {
+                    owner_->tradingSessionPtr()->stopAlgo(algoId);
+                    sLog_App("LiveTradingSession: stopped algo=" << algoId);
+                } else {
+                    sLog_Warning("algo_command ignored: unknown action=" << action
+                                 << " algo=" << algoId);
+                }
+                owner_->broadcastTradingSnapshot("algo_command", commandId);
+            } catch (const std::exception& ex) {
+                sLog_Error("algo_command error: peer=" << peer_ << " error=" << ex.what());
+            }
+        }
+    }
+
+    void handleUnsubscribe(const nlohmann::json& j) {
+        std::string symbol = j.value("symbol", "");
+        uppercaseSymbol(symbol);
+        dropSymbol(symbol);
+    }
+
 public:
     explicit Session(tcp::socket&& socket, ssl::context& ctx,
                      ServerDataModel& model, SentinelStreamServer* owner)
@@ -1180,252 +1410,42 @@ public:
     }
 
     void handle_message(const std::string& msg) {
+        using Json = nlohmann::json;
+        using Handler = void (*)(Session&, const Json&, const std::string&);
+        static constexpr struct { const char* type; Handler handler; } messages[] = {
+            {"subscribe", [](Session& s, const Json& j, const std::string&) { s.handleSubscribe(j); }},
+            {"candle_live_select", [](Session& s, const Json& j, const std::string&) { s.selectCandle(j); }},
+            {"flow_history_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowHistory(j); }},
+            {"trade_history_request", [](Session& s, const Json& j, const std::string&) { s.handleTradeHistory(j); }},
+            {"flow_live_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowSubscribe(j); }},
+            {"flow_live_unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowUnsubscribe(j); }},
+            {"heatmap_live_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleLiveSubscribe(j); }},
+            {"heatmap_live_unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapLiveUnsubscribe(j); }},
+            {"chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowChunkRequest(j); }},
+            {"chunk_availability_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowAvailabilitySubscribe(j); }},
+            {"heatmap_chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapChunkRequest(j); }},
+            {"tpo_history_request", [](Session& s, const Json& j, const std::string&) { s.requestOverlayHistory(j); }},
+            {"tpo_history_cancel", [](Session& s, const Json& j, const std::string&) { s.cancelOverlayHistory(j); }},
+            {"candle_history_request", [](Session& s, const Json& j, const std::string&) { s.handleCandleHistoryRequest(j); }},
+            {"trade_command", [](Session& s, const Json&, const std::string& msg) { s.handleTradeCommand(msg); }},
+            {"algo_command", [](Session& s, const Json& j, const std::string&) { s.handleAlgoCommand(j); }},
+            {"unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleUnsubscribe(j); }},
+        };
         try {
             auto j = nlohmann::json::parse(msg);
             std::string type = j.value("type", "");
-            
-            if (type == "subscribe") {
-                std::string symbol = j.value("symbol", "");
-                if (!symbol.empty()) {
-                    uppercaseSymbol(symbol);
-                    const auto admission = !subscriptions_.contains(symbol) && owner_
-                        ? owner_->notifyClientSubscribed(symbol) : SentinelStreamServer::FeedAdmission::Accepted;
-                    if (admission != SentinelStreamServer::FeedAdmission::Accepted) {
-                        do_write(nlohmann::json{{"type", "error"}, {"context", "subscribe"},
-                            {"code", "invalid_product"}, {"symbol", symbol},
-                            {"message", "Cannot subscribe to " + symbol + ": invalid product."}}.dump());
-                        return;
-                    }
-                    const bool inserted = subscriptions_.insert(symbol).second;
-                    sLog_Data("Client subscribe: peer=" << peer_ << " symbol=" << symbol
-                              << " new=" << inserted << " subscriptions=" << subscriptions_.size());
-
-                    nlohmann::json ack;
-                    ack["type"] = "ack";
-                    ack["symbol"] = symbol;
-                    do_write(ack.dump());
-
-                    auto& hotData = model_.ensureSymbol(symbol);
-                    const auto book = hotData.liveBook.snapshotLevels();
-                    on_book_snapshot(QString::fromStdString(symbol), book.bids, book.asks,
-                                     book.tickSize, book.tickSize > 0.0 ? QStringLiteral("ready")
-                                                                     : QStringLiteral("unavailable"), book.version);
-                    // Availability is (re)sent on every subscribe, then on change.
-                    availability_[symbol].sent.clear();
-                    pushAvailability(symbol);
-                    if (inserted && candleSymbol_ == symbol) seedCandleSelection(false);
-                }
-            } else if (type == "candle_live_select") {
-                selectCandle(j);
-            } else if (type == "flow_history_request") {
-                handleFlowHistory(j);
-            } else if (type == "trade_history_request") {
-                handleTradeHistory(j);
-            } else if (type == "flow_live_subscribe") {
-                handleFlowSubscribe(j);
-            } else if (type == "flow_live_unsubscribe") {
-                handleFlowUnsubscribe(j);
-            } else if (type == "heatmap_live_subscribe") {
-                handleLiveSubscribe(j);
-            } else if (type == "heatmap_live_unsubscribe") {
-                if (!j.contains("symbol") || !j["symbol"].is_string()) {
-                    send_error(type, "", "symbol is required");
+            for (const auto& message : messages) {
+                if (type == message.type) {
+                    message.handler(*this, j, msg);
                     return;
                 }
-                const auto symbol = j["symbol"].get<std::string>();
-                if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
-                    it->second->active.store(false);
-                    rawViews_.erase(it);
-                    sLog_Data("Raw heatmap unsubscribe: peer=" << peer_ << " symbol=" << symbol);
-                }
-            } else if (type == "chunk_request") {
-                handleFlowChunkRequest(j);
-            } else if (type == "chunk_availability_subscribe") {
-                handleFlowAvailabilitySubscribe(j);
-            } else if (type == "heatmap_chunk_request") {
-                handleChunkRequest(j);
-            } else if (type == "tpo_history_request") {
-                requestOverlayHistory(j);
-            } else if (type == "tpo_history_cancel") {
-                cancelOverlayHistory(j);
-            } else if (type == "candle_history_request") {
-                std::string symbol = j.value("symbol", "");
-                const int64_t timeframeMs = j.value("timeframe_ms", static_cast<int64_t>(0));
-                int64_t endTimeMs = j.value("end_time_ms", static_cast<int64_t>(0));
-                int limit = j.value("limit", 350);
-
-                if (symbol.empty() || timeframeMs <= 0) {
-                    send_error("candle_history_request", symbol, "missing symbol or timeframe_ms");
-                    return;
-                }
-
-                if (limit <= 0) {
-                    limit = 350;
-                }
-                if (limit > 350) {
-                    limit = 350;
-                }
-
-                if (endTimeMs <= 0) {
-                    endTimeMs = wallClockMs();
-                }
-
-                const auto &configured = owner_->serverConfig().chart.timeframesMs;
-                if (std::find(configured.begin(), configured.end(), timeframeMs) == configured.end()) {
-                    send_error("candle_history_request", symbol, "unsupported timeframe_ms");
-                    return;
-                }
-                if (candleHistoryFromMemory(timeframeMs)) {
-                    if (!model_.candleHistoryReady(symbol)) {
-                        // The startup rebuild has not ended: the client keeps
-                        // the request and retries it; live bars still flow.
-                        const int64_t startTimeMs =
-                            std::max<int64_t>(0, endTimeMs - timeframeMs * static_cast<int64_t>(limit));
-                        sLog_Probe("candles.warming", "symbol=" << symbol << " tfMs=" << timeframeMs
-                                                                << " endMs=" << endTimeMs);
-                        do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
-                                                    nlohmann::json::array(), true).dump());
-                        return;
-                    }
-                    const auto history = model_.getHistory(symbol, timeframeMs, endTimeMs, limit);
-                    const int64_t nowMs = wallClockMs();
-
-                    int64_t startTimeMs = endTimeMs - (timeframeMs * static_cast<int64_t>(limit));
-                    if (startTimeMs < 0) {
-                        startTimeMs = 0;
-                    }
-                    auto arr = nlohmann::json::array();
-                    for (const auto &bar : history) {
-                        const bool isClosed = (bar.timestamp_ms + timeframeMs) <= nowMs;
-                        auto item = candleItem(bar, timeframeMs, isClosed);
-                        arr.push_back(std::move(item));
-                    }
-                    sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs << " source=memory"
-                                                             << " endMs=" << endTimeMs << " limit=" << limit
-                                                             << " candles=" << arr.size());
-                    do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
-                                                std::move(arr)).dump());
-                    return;
-                }
-
-                if (!candleHistoryFromRest(timeframeMs)) {
-                    send_error("candle_history_request", symbol, "unsupported timeframe_ms");
-                    return;
-                }
-
-                const int64_t startTimeMs = endTimeMs - (timeframeMs * static_cast<int64_t>(limit));
-                if (startTimeMs <= 0) {
-                    send_error("candle_history_request", symbol, "invalid start time");
-                    return;
-                }
-
-                auto* rest = &owner_->restClient();
-                const bool queued = offload(HistoryPool::Network,
-                    [rest, symbol, timeframeMs, endTimeMs, startTimeMs, limit](std::stop_token stop) {
-                        sentinel::logging::setCurrentThreadName("candle-fetch");
-                        const auto cancelled = [stop] { return stop.stop_requested(); };
-                        auto res = rest->fetchClosedCandleHistory(
-                            symbol, timeframeMs / 1000, startTimeMs / 1000, endTimeMs / 1000, cancelled);
-                        if (cancelled()) return std::string{};
-                        if (!res.ok) throw std::runtime_error("fetch failed: " + res.error);
-
-                        auto arr = nlohmann::json::array();
-                        for (auto& bar : res.candles) {
-                            auto item = candleItem(bar, timeframeMs, bar.is_closed);
-                            arr.push_back(std::move(item));
-                        }
-                        sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
-                                                                 << " source=rest window=[" << startTimeMs << ".."
-                                                                 << endTimeMs << "]"
-                                                                 << " limit=" << limit << " candles=" << arr.size());
-                        return candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs, std::move(arr)).dump();
-                    }, [] {}, [](Session&) {},
-                    [symbol](Session& self, std::optional<std::string> payload, std::string error) {
-                        if (!payload) self.send_error("candle_history_request", symbol, error);
-                        else if (!payload->empty()) self.do_write(std::move(*payload));
-                    });
-                if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");
-            } else if (type == "trade_command") {
-                if (owner_ && owner_->tradingSessionPtr()) {
-                    try {
-                        auto cmd = trading::parseTradeCommandJson(msg);
-                        owner_->tradingSessionPtr()->processTradeCommand(cmd);
-                    } catch (const std::exception& ex) {
-                        sLog_Error("trade_command parse error: peer=" << peer_ << " error=" << ex.what());
-                    }
-                }
-            } else if (type == "algo_command") {
-                if (owner_ && owner_->tradingSessionPtr()) {
-                    try {
-                        const std::string algoId = j.value("algo_id", "");
-                        const std::string action  = j.value("action", "");
-                        const std::string commandId = j.value("command_id", "");
-                        const std::string symbol  = j.value("symbol", "");
-                        auto paramsJ = j.value("params", nlohmann::json::object());
-                        trading::AlgoParams params;
-                        params.spreadBps       = paramsJ.value("spread_bps", 10.0);
-                        params.orderQty        = paramsJ.value("order_qty", 0.01);
-                        params.maxPositionQty  = paramsJ.value("max_position_qty", 0.1);
-                        params.skewBps         = paramsJ.value("skew_bps", 5.0);
-                        if (action == "start") {
-                            if (owner_->tradingSessionPtr()->startAlgo(algoId, symbol, params)) {
-                                sLog_App("LiveTradingSession: started algo=" << algoId << " symbol=" << symbol
-                                         << " spreadBps=" << params.spreadBps << " orderQty=" << params.orderQty
-                                         << " maxPositionQty=" << params.maxPositionQty
-                                         << " skewBps=" << params.skewBps);
-                            } else {
-                                sLog_Warning("LiveTradingSession: start refused algo=" << algoId
-                                             << " symbol=" << symbol);
-                            }
-                        } else if (action == "stop") {
-                            owner_->tradingSessionPtr()->stopAlgo(algoId);
-                            sLog_App("LiveTradingSession: stopped algo=" << algoId);
-                        } else {
-                            sLog_Warning("algo_command ignored: unknown action=" << action
-                                         << " algo=" << algoId);
-                        }
-                        owner_->broadcastTradingSnapshot("algo_command", commandId);
-                    } catch (const std::exception& ex) {
-                        sLog_Error("algo_command error: peer=" << peer_ << " error=" << ex.what());
-                    }
-                }
-            } else if (type == "unsubscribe") {
-                 std::string symbol = j.value("symbol", "");
-                 uppercaseSymbol(symbol);
-                 const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
-                 for (auto& [key, candle] : candleStates_)
-                     if (candle.symbol == symbol) candle.pending = false;
-                 if (candleSymbol_ == symbol) {
-                     candleSymbol_.clear();
-                     candleTimeframeMs_ = 0;
-                 }
-                 bookTicks_.erase(symbol);
-                 if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
-                     it->second->active.store(false);
-                     rawViews_.erase(it);
-                 }
-                 if (const auto it = overlays_.find(symbol); it != overlays_.end())
-                     it->second.cancelled->store(true);
-                 overlays_.erase(symbol);
-                 availability_.erase(symbol);
-                 std::erase_if(overlayHistory_, [&](const auto& q) {
-                     if (q.symbol != symbol) return false;
-                     // Queued pages never reach pumpOverlays(); release their cancel flags here.
-                     if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
-                         c->second->store(true);
-                         tpoRequestCancel_.erase(c);
-                     }
-                     return true;
-                 });
-                 sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << symbol
-                           << " removed=" << removed << " subscriptions=" << subscriptions_.size());
             }
         } catch (const std::exception& e) {
             sLog_Error("Server message parse error: peer=" << peer_ << " bytes=" << msg.size()
                        << " error=" << e.what());
         }
     }
-    
+
     void on_trade(const Trade& trade) {
         if (subscriptions_.find(trade.product_id) == subscriptions_.end()) return;
         
