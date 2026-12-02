@@ -212,10 +212,13 @@ TEST_F(StreamMessageTableTest, UnknownTypeWithControlsKeepsExactWireReplyAndOneL
         capturedUnknownLogs = nullptr;
     });
     const std::string type("odd\0\n", 5);
+    const auto longType = type + std::string(70, 'x');
+    unsupported({{"type", longType}}, unknownError(longType.substr(0, 64)));
     unsupported({{"type", type}}, unknownError(type));
     ASSERT_EQ(logs.size(), 1u);
     EXPECT_FALSE(logs.front().contains('\n'));
-    EXPECT_TRUE(logs.front().contains("type=\"odd\\u0000\\n\"")) << logs.front().toStdString();
+    EXPECT_TRUE(logs.front().contains("type=\"odd\\u0000\\n")) << logs.front().toStdString();
+    EXPECT_TRUE(logs.front().endsWith("\"...")) << logs.front().toStdString();
 }
 
 TEST_F(StreamMessageTableTest, EveryClientMessageReachesItsHandlerAndUnknownStaysUsable) { checkAll(); }
