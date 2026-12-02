@@ -1523,7 +1523,8 @@ void ServerDataModel::publishFlowBar(const std::string& symbol, int64_t tf,
             {"row_tick_units", std::llround(chosen.nativeTick * chosen.priceScale)},
             {"price_scale", chosen.priceScale}};
         if (composed && composed->building) payload["coverage"] = "building";
-        sub->publish(payload.dump());
+        sub->publish({chosen.startMs, composed ? composed->revision : revision,
+                      composed ? composed->complete : complete, payload.dump()});
     }
 }
 

@@ -40,13 +40,21 @@ namespace trade_overlay { struct Request; struct LiveSnapshot; }
 
 namespace sentinel::metrics { class MetricsRegistry; }
 
+// Model-thread publication metadata accompanies the unchanged wire payload.
+struct FlowLiveUpdate {
+    int64_t bucketStartMs;
+    uint32_t revision;
+    bool complete;
+    std::string payload;
+};
+
 // Immutable after registration except active (any thread) and initial (model thread).
 struct FlowSubscription {
     std::atomic<bool> active{true};
     uint64_t sub = 0;
     std::string symbol;
     int64_t timeframeMs = 0;
-    std::function<void(std::string)> publish;
+    std::function<void(FlowLiveUpdate)> publish;
     std::function<void(std::string)> publishError;
     bool initial = true;
     std::shared_ptr<const std::set<int64_t>> sealedHours; // atomic_load/store free functions
