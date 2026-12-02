@@ -1,4 +1,3 @@
-#define SENTINEL_FLOW_HISTORY_TEST
 #include "CandleWireFixture.hpp"
 #include "FlowLiveTestAccess.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
@@ -20,7 +19,10 @@ struct HeatmapChunkWireTest {
         server.m_running = true;
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                 server.m_sslCtx, model, &server);
-        session->flowHistoryWriteForTest_ = std::move(write);
+        session->transportForTest_ = [sink = std::move(write)](const std::string& payload, bool binary, auto complete) {
+            sink(payload, binary);
+            complete({});
+        };
         server.m_thread = std::thread([&server, guard = net::make_work_guard(server.m_ioc)] {
             server.m_ioc.run();
         });
@@ -38,7 +40,10 @@ struct HeatmapChunkWireTest {
                                           std::function<void(std::string, bool)> write) {
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
-        session->flowHistoryWriteForTest_ = std::move(write);
+        session->transportForTest_ = [sink = std::move(write)](const std::string& payload, bool binary, auto complete) {
+            sink(payload, binary);
+            complete({});
+        };
         return session;
     }
     static void drain(SentinelStreamServer& server, const std::shared_ptr<Session>& session) {

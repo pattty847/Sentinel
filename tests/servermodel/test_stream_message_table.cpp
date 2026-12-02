@@ -1,6 +1,5 @@
 // Protocol characterization: exercise every client message through the dispatcher,
 // without sockets, workers or provider I/O. This also runs against the if/else dispatcher.
-#define SENTINEL_CANDLE_TEST
 #include "protocol/SentinelStreamServer.cpp"
 #include <QCoreApplication>
 #include <gtest/gtest.h>
@@ -24,16 +23,22 @@ struct StreamMessageTableTest : testing::Test {
     SentinelStreamServer server{model, auth, config, 0};
     std::vector<std::string> frames;
 
+    void poll() { server.m_ioc.restart(); server.m_ioc.poll(); }
+
     using Check = std::function<void(Session&)>;
     void message(const char* type, Json body, Check check, Check prepare = [](Session&) {}) {
         SCOPED_TRACE(type);
         frames.clear();
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
-        session->candleWriteForTest_ = [this](std::string frame) { frames.push_back(std::move(frame)); };
+        session->transportForTest_ = [this](const std::string& frame, bool, auto complete) {
+            frames.push_back(frame);
+            complete({});
+        };
         prepare(*session);
         body["type"] = type;
         session->handle_message(body.dump());
+        poll();
         check(*session);
         EXPECT_FALSE(session->closing_.load());
         session->beginClose("message table fixture cleanup");
@@ -146,6 +151,7 @@ struct StreamMessageTableTest : testing::Test {
                 EXPECT_TRUE(frames.empty());
                 EXPECT_FALSE(s.closing_.load());
                 s.handle_message(R"({"type":"subscribe","symbol":"BTC-USD"})");
+                poll();
                 EXPECT_TRUE(s.subscriptions_.contains("BTC-USD"));
                 ASSERT_FALSE(frames.empty());
                 EXPECT_EQ(Json::parse(frames.front()).at("type"), "ack");

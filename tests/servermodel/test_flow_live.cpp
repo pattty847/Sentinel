@@ -29,7 +29,7 @@ struct FlowLiveWireTestAccess {
   static bool active(const Session &session, uint64_t id) {
     return session.flowViews_.at(id)->active.load();
   }
-  static void holdWrites(Session &session) { session.flowReplayHoldForTest_ = true; }
+  static void holdWrites(Session &session) { session.transportForTest_ = [](const auto&, bool, auto) {}; }
   static size_t replayBytes(const Session &session, uint64_t id) {
     return session.flowReplays_.at(id).queuedBytes;
   }
@@ -74,7 +74,7 @@ struct FlowLiveWireTestAccess {
   }
   // Section 6: replacement uses original subscription identity, preserving the in-flight buffer.
   static void checkReplacement(Session& s) {
-    s.flowReplayHoldForTest_ = true;
+    s.transportForTest_ = [](const auto&, bool, auto) {};
     s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
     auto old = s.flowViews_.at(7);
     s.do_write("in-flight", false, old);

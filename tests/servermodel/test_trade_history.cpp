@@ -1,4 +1,3 @@
-#define SENTINEL_FLOW_HISTORY_TEST
 #include "CandleWireFixture.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
 #include <gtest/gtest.h>
@@ -16,7 +15,10 @@ struct HeatmapChunkWireTest {
         server.m_running = true;
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
-        session->flowHistoryWriteForTest_ = std::move(sink);
+        session->transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool binary, auto complete) {
+            sink(payload, binary);
+            complete({});
+        };
         server.m_thread = std::thread([&server, guard = net::make_work_guard(server.m_ioc)] { server.m_ioc.run(); });
         return session;
     }
@@ -29,7 +31,10 @@ struct HeatmapChunkWireTest {
                                                 std::function<void(std::string, bool)> sink) {
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
-        session->flowHistoryWriteForTest_ = std::move(sink);
+        session->transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool binary, auto complete) {
+            sink(payload, binary);
+            complete({});
+        };
         return session;
     }
     static void stop(const std::shared_ptr<Session>& session) { session->stop(); }

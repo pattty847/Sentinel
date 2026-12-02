@@ -1,6 +1,5 @@
 // Compile the private Session implementation here to exercise its actual queue
 // and close path without exposing transport internals in a production header.
-#define SENTINEL_CANDLE_TEST
 #include "protocol/SentinelStreamServer.cpp"
 #include "marketdata/auth/Authenticator.hpp"
 #include "ConfigLoader.hpp"
@@ -153,7 +152,7 @@ struct RecordingServerStopTest {
             ssl::context tls(ssl::context::tls_server);
             auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
             net::post(ioc, [&] {
-                s->flowReplayHoldForTest_ = true;
+                s->transportForTest_ = [](const auto&, bool, auto) {};
                 s->do_write("front");
                 s->do_write("ordinary");
                 s->onChunkReply(std::string(11, 'h'));
@@ -218,7 +217,7 @@ struct RecordingServerStopTest {
         net::io_context ioc;
         ssl::context tls(ssl::context::tls_server);
         auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
-        s->flowReplayHoldForTest_ = true;
+        s->transportForTest_ = [](const auto&, bool, auto) {};
         const auto request = protocol::chunkwire::buildLiveSubscribe({"BTC-USD", {"hmc2.near"}, 7, 0});
         s->handleLiveSubscribe(request);
         auto old = s->rawViews_.at("BTC-USD");
@@ -251,7 +250,7 @@ struct RecordingServerStopTest {
         net::io_context ioc;
         ssl::context tls(ssl::context::tls_server);
         auto bytes = std::make_shared<Session>(tcp::socket(ioc), tls, model, nullptr);
-        bytes->flowReplayHoldForTest_ = true;
+        bytes->transportForTest_ = [](const auto&, bool, auto) {};
         constexpr size_t limit = 16u * 1024u * 1024u;
         bytes->do_write(std::string(limit, 'x'));
         EXPECT_EQ(bytes->pendingWriteBytes_.load(), limit);
@@ -310,7 +309,7 @@ struct RecordingServerStopTest {
         ssl::context tls(ssl::context::tls_server);
         auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
         s->subscriptions_.insert("BTC-USD");
-        s->flowReplayHoldForTest_ = true;
+        s->transportForTest_ = [](const auto&, bool, auto) {};
         const nlohmann::json request{{"symbol", "BTC-USD"}, {"timeframe_ms", 60000},
             {"count", 96}, {"end_time", 1791158400000LL}, {"request_id", "old"}};
         s->requestOverlayHistory(request);

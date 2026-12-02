@@ -2,7 +2,6 @@
 // Test-only in-process server; no config loading, recorder, capture socket or provider I/O.
 // Selection commands can be fenced on the session executor without pumping the
 // model thread, so snapshot/live overlap is deterministic.
-#define SENTINEL_CANDLE_TEST
 #include "protocol/SentinelStreamServer.cpp"
 #include "protocol/SentinelStreamClient.hpp"
 #include <QCoreApplication>
@@ -84,7 +83,19 @@ struct RecordingServerStopTest {
         s.postModelEvent([](Session &) {});
     }
     static void send(Session &s, const Json &j) { s.do_write(j.dump()); }
-    static void offlineMessage(Session& s, const Json& message) { s.handle_message(message.dump()); }
+    // Offline callers have no I/O thread. Pump admitted writes before inspecting
+    // their sink, but leave worker-only replies pending for explicit test fences.
+    static void flushOfflineWrites(Session& s) {
+        if (!s.pendingWriteBytes_.load()) return;
+        auto& context = s.owner_->m_ioc;
+        context.restart();
+        context.poll();
+        context.restart();
+    }
+    static void offlineMessage(Session& s, const Json& message) {
+        s.handle_message(message.dump());
+        flushOfflineWrites(s);
+    }
     static bool message(Session& s, const Json& message) {
         auto done = std::make_shared<std::promise<void>>();
         auto ready = done->get_future();
@@ -110,6 +121,7 @@ struct RecordingServerStopTest {
     static void offlineSelect(Session& s, const char* symbol, int64_t tf, uint64_t generation) {
         s.handle_message(Json{{"type", "candle_live_select"}, {"symbol", symbol},
             {"timeframe_ms", tf}, {"selection", generation}}.dump());
+        flushOfflineWrites(s);
     }
     static bool subscribed(Session &s) { return s.subscriptions_.contains("BTC-USD"); }
     static std::shared_ptr<Session> offline(SentinelStreamServer &server, ServerDataModel &model,
@@ -117,18 +129,24 @@ struct RecordingServerStopTest {
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)),
                                                  server.m_sslCtx, model, &server);
         session->subscriptions_.insert("BTC-USD");
-        session->candleWriteForTest_ = std::move(sink);
+        session->transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool, auto complete) {
+            sink(payload);
+            complete({});
+        };
         return session;
     }
     static void offlineBar(Session &s, int64_t tf, const OHLCVBar &bar) {
         s.on_bar_updated("BTC-USD", tf, bar);
+        flushOfflineWrites(s);
     }
     static void offlineBar(Session &s, const char* symbol, int64_t tf, const OHLCVBar &bar) {
         s.on_bar_updated(QString::fromLatin1(symbol), tf, bar);
+        flushOfflineWrites(s);
     }
     static void offlineBookTick(Session &s, const char* symbol, double tick) {
         s.on_book_snapshot(QString::fromLatin1(symbol), {{100 - tick, 1}}, {{100 + tick, 1}},
                            tick, QStringLiteral("ready"), 1);
+        flushOfflineWrites(s);
     }
     static void offlineSubscribe(Session &s, const char* symbol) { s.subscriptions_.insert(symbol); }
     static void offlineUnsubscribe(Session &s, const char* symbol) {
@@ -136,6 +154,7 @@ struct RecordingServerStopTest {
     }
     static void offlineClosed(Session &s, int64_t tf, const OHLCVBar &bar) {
         s.on_bar_closed("BTC-USD", tf, bar);
+        flushOfflineWrites(s);
     }
     static void offlineClose(Session &s) { s.beginClose("candle timer test"); }
 };

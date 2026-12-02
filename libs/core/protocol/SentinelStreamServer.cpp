@@ -241,12 +241,9 @@ class Session : public std::enable_shared_from_this<Session> {
     static constexpr size_t kFlowReplayThreshold = 1024U * 1024U;
     bool flowHistoryBusy_ = false;
     std::stop_source flowReplayStop_;
-#ifdef SENTINEL_FLOW_HISTORY_TEST
-    std::function<void(std::string, bool)> flowHistoryWriteForTest_;
-#endif
-#ifdef SENTINEL_FLOW_CHUNK_TEST
-    std::function<void(std::string, bool)> chunkWriteForTest_;
-#endif
+    // Empty in production. A test transport owns completion timing, just like
+    // the socket; payload storage remains in the queue until it completes.
+    std::function<void(const std::string&, bool, std::function<void(beast::error_code)>)> transportForTest_;
     std::atomic_size_t pendingWriteBytes_{0};
     std::atomic_size_t pendingModelEvents_{0};
     std::atomic_bool closing_{false};
@@ -280,16 +277,12 @@ class Session : public std::enable_shared_from_this<Session> {
     uint64_t m_tradingBroadcasterId = 0;
     bool m_tradingBroadcasterRegistered = false;
 
-#ifdef SENTINEL_CANDLE_TEST
     std::atomic<size_t> peakModelEvents_{0}, peakWriteBytes_{0};
-    bool flowReplayHoldForTest_ = false;
-    std::function<void(std::string)> candleWriteForTest_;
     static void recordPeak(std::atomic<size_t> &peak, size_t value) {
         auto old = peak.load(std::memory_order_relaxed);
         while (old < value && !peak.compare_exchange_weak(old, value, std::memory_order_relaxed)) {
         }
     }
-#endif
     static constexpr size_t kMaxPendingWriteBytes = 16U * 1024U * 1024U;
     static constexpr size_t kMaxPendingModelEvents = 2048U;
     // Heatmap chunk budget (executor-only counters). A job is admitted only while
@@ -384,9 +377,7 @@ class Session : public std::enable_shared_from_this<Session> {
             return;
         }
 
-#ifdef SENTINEL_CANDLE_TEST
         recordPeak(peakModelEvents_, queued + 1);
-#endif
         auto weak = weak_from_this();
         net::post(ws_.get_executor(),
                   [weak, callback = std::forward<Callback>(callback)]() mutable {
@@ -1732,12 +1723,6 @@ public:
     }
     void onTradeHistoryReply(std::string payload) {
         if (closing_.load(std::memory_order_acquire)) return;
-#ifdef SENTINEL_FLOW_HISTORY_TEST
-        if (flowHistoryWriteForTest_) {
-            flowHistoryWriteForTest_(std::move(payload), true);
-            return;
-        }
-#endif
         enqueue({.payload = std::move(payload), .binary = true}, WriteCharge::ChunkChargeNow);
     }
     void handleTradeHistory(const nlohmann::json& j) {
@@ -2078,9 +2063,7 @@ public:
             }
             if (pendingWriteBytes_.compare_exchange_weak(
                     pending, pending + bytes, std::memory_order_relaxed)) {
-#ifdef SENTINEL_CANDLE_TEST
                 recordPeak(peakWriteBytes_, pending + bytes);
-#endif
                 break;
             }
         }
@@ -2129,26 +2112,6 @@ public:
 
     void do_write(std::string payload, bool binary = false,
                   std::shared_ptr<FlowSubscription> flow = {}, FlowWrite kind = FlowWrite::Live) {
-#ifdef SENTINEL_CANDLE_TEST
-        if (candleWriteForTest_) {
-            candleWriteForTest_(std::move(payload));
-            return;
-        }
-#endif
-#ifdef SENTINEL_FLOW_HISTORY_TEST
-        if (flowHistoryWriteForTest_) {
-            flowHistoryWriteForTest_(std::move(payload), binary);
-            if (kind == FlowWrite::Replay && flow) {
-                if (auto it = flowReplays_.find(flow->sub); it != flowReplays_.end() && it->second.view == flow) {
-                    it->second.queuedBytes = 0;
-                    net::post(ws_.get_executor(), [self = shared_from_this(), id = flow->sub] {
-                        self->pumpFlowReplay(id);
-                    });
-                }
-            }
-            return;
-        }
-#endif
         enqueue({.payload = std::move(payload), .binary = binary, .flowSubscription = std::move(flow),
                  .flowReplay = kind == FlowWrite::Replay}, WriteCharge::Ordinary);
     }
@@ -2179,18 +2142,16 @@ public:
             write_queue_.pop_front();
         }
         if (write_queue_.empty()) return;
-#ifdef SENTINEL_CANDLE_TEST
-        if (flowReplayHoldForTest_) return;
-#endif
-#ifdef SENTINEL_FLOW_CHUNK_TEST
-        if (chunkWriteForTest_) {
-            auto payload = write_queue_.front().payload;
-            const auto binary = write_queue_.front().binary;
-            chunkWriteForTest_(std::move(payload), binary);
-            on_write_complete({}, write_queue_.front().payload.size());
+        if (transportForTest_) {
+            const auto& front = write_queue_.front();
+            transportForTest_(front.payload, front.binary,
+                [self = shared_from_this(), bytes = front.payload.size()](beast::error_code ec) {
+                    net::post(self->ws_.get_executor(), [self, ec, bytes] {
+                        self->on_write_complete(ec, bytes);
+                    });
+                });
             return;
         }
-#endif
         ws_.binary(write_queue_.front().binary);
         ws_.async_write(
             net::buffer(write_queue_.front().payload),

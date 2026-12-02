@@ -1,7 +1,5 @@
 // Real request handler, history pool, admission and executor/write queue; only
 // the final socket write is replaced. Synthetic roots, no listener or services.
-#define SENTINEL_CANDLE_TEST
-#define SENTINEL_FLOW_CHUNK_TEST
 #include "protocol/SentinelStreamServer.cpp"
 #include "roller/fixtures/FlowJournal.hpp"
 #include "protocol/SentinelStreamClient.hpp"
@@ -21,7 +19,10 @@ struct FlowChunkWireTest {
                                          std::function<void(std::string,bool)> sink) {
         server.m_diskWorkers = std::make_unique<net::thread_pool>(2); server.m_running = true;
         auto session = std::make_shared<Session>(tcp::socket(net::make_strand(server.m_ioc)), server.m_sslCtx, model, &server);
-        session->chunkWriteForTest_ = std::move(sink);
+        session->transportForTest_ = [sink = std::move(sink)](const std::string& payload, bool binary, auto complete) {
+            sink(payload, binary);
+            complete({});
+        };
         server.m_thread = std::thread([&server, guard = net::make_work_guard(server.m_ioc)] { server.m_ioc.run(); });
         return session;
     }
@@ -43,7 +44,7 @@ struct FlowChunkWireTest {
         return result;
     }
     static void sameStrand(Session& s) {
-        s.flowReplayHoldForTest_ = true;
+        s.transportForTest_ = [](const auto&, bool, auto) {};
         s.onChunkReply("held");
         s.do_write("text");
         s.onChunkReply("chunk");
@@ -56,7 +57,7 @@ struct FlowChunkWireTest {
     static std::shared_ptr<Session> mixedSession(Session& original, ServerDataModel& model,
                                                SentinelStreamServer& server) {
         auto s = std::make_shared<Session>(tcp::socket(original.ws_.get_executor()), server.m_sslCtx, model, &server);
-        s->flowReplayHoldForTest_ = true;
+        s->transportForTest_ = [](const auto&, bool, auto) {};
         return s;
     }
     static void counts(Session& s, size_t ordinary, size_t chunk, size_t raw) {
@@ -164,7 +165,7 @@ struct FlowChunkWireTest {
         EXPECT_TRUE(s.write_queue_.empty());
     }
     static void holdAvailability(Session& s) {
-        s.flowReplayHoldForTest_ = true;
+        s.transportForTest_ = [](const auto&, bool, auto) {};
         s.onChunkReply("held");
     }
     static void availabilityOrder(Session& s, const std::shared_ptr<FlowSubscription>& view) {
@@ -183,7 +184,10 @@ struct FlowChunkWireTest {
     }
     static void checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service);
     static void sink(Session& s, std::function<void(std::string,bool)> fn) {
-        on(s,[&](auto& v) { v.chunkWriteForTest_=std::move(fn); });
+        on(s,[&](auto& v) { v.transportForTest_ = [sink = std::move(fn)](const std::string& payload, bool binary, auto complete) {
+            sink(payload, binary);
+            complete({});
+        }; });
     }
     static void request(Session& s, const Json& j) { on(s, [&](auto& v) { v.handleFlowChunkRequest(j); }); }
     static void subscribe(Session& s, const Json& j) { on(s, [&](auto& v) { v.handleFlowAvailabilitySubscribe(j); }); }
@@ -206,7 +210,7 @@ struct FlowChunkWireTest {
         EXPECT_EQ(s.m_pendingDiskTasks.load(), 0u); on(session, [](auto&) {});
     }
     static void emptyReplies(Session& s) {
-        s.flowReplayHoldForTest_ = true;
+        s.transportForTest_ = [](const auto&, bool, auto) {};
         s.do_write(""); // ordinary writes have always suppressed empty payloads
         EXPECT_TRUE(s.write_queue_.empty());
         s.onChunkReply("");
@@ -223,7 +227,7 @@ struct FlowChunkWireTest {
 
 };
 void FlowChunkWireTest::checkRefund(Session& s, const std::shared_ptr<recording::FlowChunkService>& service) {
-    s.flowReplayHoldForTest_ = true;
+    s.transportForTest_ = [](const auto&, bool, auto) {};
     s.onChunkReply(std::string(19, 'h')); // independent accepted reservation
     auto batch = std::make_shared<Session::FlowChunkBatch>();
     batch->req = 9; batch->items.resize(2);
