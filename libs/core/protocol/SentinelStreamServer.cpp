@@ -235,7 +235,7 @@ class Session : public std::enable_shared_from_this<Session> {
         size_t queuedBytes = 0, sent = 0;
         bool awaitingFrame = false, sourceDone = false, barrierQueued = false;
         std::string pendingFrame;
-        std::map<int64_t, std::string> updates;
+        std::map<int64_t, FlowLiveUpdate> updates;
     };
     std::map<uint64_t, FlowReplayState> flowReplays_;
     static constexpr size_t kFlowReplayThreshold = 1024U * 1024U;
@@ -1899,8 +1899,8 @@ public:
       do_write(nlohmann::json{{"type", "flow_live_ready"}, {"sub", id},
           {"live_from_ms", state.liveFromMs}, {"buckets", state.sent}}.dump(),
           false, state.view);
-      for (auto& [start, payload] : state.updates)
-          do_write(std::move(payload), false, state.view);
+      for (auto& [start, update] : state.updates)
+          do_write(std::move(update.payload), false, state.view);
       state.updates.clear();
   }
 
@@ -1915,26 +1915,21 @@ public:
       pumpFlowReplay(view->sub);
   }
 
-  void flowUpdate(const std::shared_ptr<FlowSubscription>& view, std::string payload) {
+  void flowUpdate(const std::shared_ptr<FlowSubscription>& view, FlowLiveUpdate update) {
       if (!view->active.load()) return;
       const auto it = flowReplays_.find(view->sub);
       if (it != flowReplays_.end() && it->second.view == view && !it->second.barrierQueued) {
-          const auto j = nlohmann::json::parse(payload, nullptr, false);
-          if (j.is_object() && j.contains("bucket_start_ms")) {
-              auto& updates = it->second.updates;
-              const auto start = j.at("bucket_start_ms").get<int64_t>();
-              const auto old = updates.find(start);
-              if (old != updates.end()) {
-                  const auto prior = nlohmann::json::parse(old->second, nullptr, false);
-                  if (prior.is_object() && (prior.value("revision", 0u) > j.value("revision", 0u) ||
-                      (prior.value("revision", 0u) == j.value("revision", 0u) &&
-                       prior.value("complete", false) && !j.value("complete", false)))) return;
-              }
-              updates[start] = std::move(payload);
-              return;
+          auto& updates = it->second.updates;
+          const auto old = updates.find(update.bucketStartMs);
+          if (old != updates.end()) {
+              const auto& prior = old->second;
+              if (prior.revision > update.revision ||
+                  (prior.revision == update.revision && prior.complete && !update.complete)) return;
           }
+          updates[update.bucketStartMs] = std::move(update);
+          return;
       }
-      do_write(std::move(payload), false, view);
+      do_write(std::move(update.payload), false, view);
   }
 
   void handleFlowSubscribe(const nlohmann::json &j) {
@@ -1966,13 +1961,13 @@ public:
     if (const auto avail = flowAvailability_.find("coinbase:" + symbol); avail != flowAvailability_.end())
         std::atomic_store_explicit(&view->sealedHours, avail->second->sealedHours, std::memory_order_release);
     view->publish = [weak = weak_from_this(),
-                     token = std::weak_ptr(view)](std::string payload) {
+                     token = std::weak_ptr(view)](FlowLiveUpdate update) {
       const auto subscription = token.lock();
       if (!subscription || !subscription->active.load())
         return;
       if (const auto self = weak.lock())
-        net::post(self->ws_.get_executor(), [self, subscription, payload = std::move(payload)]() mutable {
-            self->flowUpdate(subscription, std::move(payload));
+        net::post(self->ws_.get_executor(), [self, subscription, update = std::move(update)]() mutable {
+            self->flowUpdate(subscription, std::move(update));
         });
     };
     view->startReplay = [weak = weak_from_this(), token = std::weak_ptr(view)](int64_t floor, uint64_t) {

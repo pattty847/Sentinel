@@ -38,7 +38,7 @@ struct FlowChunkWireTest {
         on(s, [&](auto& v) { v.flowViews_[view->sub] = view; });
     }
     static void update(Session& s, const std::shared_ptr<FlowSubscription>& view) {
-        s.flowUpdate(view, Json{{"type", "flow_bar"}, {"sub", view->sub}}.dump());
+        s.flowUpdate(view, {0, 0, false, Json{{"type", "flow_bar"}, {"sub", view->sub}}.dump()});
     }
     static std::pair<size_t, size_t> accounting(Session& s) {
         std::pair<size_t, size_t> result;
@@ -176,7 +176,7 @@ struct FlowChunkWireTest {
         s.onTradeHistoryReply(std::string(13, 't'));
         counts(s, 4, 28 + bytes, 0);
         s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
-        s.flowUpdate(s.flowViews_.at(7), "old-flow");
+        s.flowUpdate(s.flowViews_.at(7), {0, 0, false, "old-flow"});
         counts(s, 12, 28 + bytes, 0);
         s.handleLiveSubscribe(protocol::chunkwire::buildLiveSubscribe({"BTC-USD", {"hmc2.near"}, 7, 0}));
         rawFrame(s, 32); rawFrame(s, 33);
@@ -206,7 +206,7 @@ struct FlowChunkWireTest {
         s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 300000}});
         EXPECT_FALSE(oldRaw->active.load()); EXPECT_FALSE(oldFlow->active.load());
         EXPECT_EQ(&s.write_queue_.front(), inFlight);
-        s.flowUpdate(s.flowViews_.at(7), "new-flow");
+        s.flowUpdate(s.flowViews_.at(7), {0, 0, false, "new-flow"});
         rawFrame(s, 34);
         counts(s, 20, 24 + bytes, 141);
     }

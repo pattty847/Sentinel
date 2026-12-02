@@ -199,7 +199,7 @@ protected:
         ASSERT_EQ(store->runPass().built, 1u);
         auto subscription = std::make_shared<FlowSubscription>();
         subscription->symbol = "BTC-USD"; subscription->timeframeMs = 300000;
-        subscription->publish = [this](std::string frame) { published.push_back(Json::parse(frame)); };
+        subscription->publish = [this](FlowLiveUpdate update) { published.push_back(Json::parse(update.payload)); };
         fixture->model->subscribeFlow(subscription);
         for (int i = 0; i < 5; ++i) {
             live(Hour + i * Minute, "live" + std::to_string(i), 100003 + i);
@@ -515,7 +515,7 @@ TEST_F(FlowHistory, PartiallySealedFourHourBarKeepsLiveRevisionAndAcceptsUpdates
     auto sub = std::make_shared<FlowSubscription>();
     sub->symbol = "BTC-USD"; sub->timeframeMs = 4 * Hour;
     std::vector<Json> frames;
-    sub->publish = [&](std::string payload) { frames.push_back(Json::parse(payload)); };
+    sub->publish = [&](FlowLiveUpdate update) { frames.push_back(Json::parse(update.payload)); };
     fixture->model->subscribeFlow(sub);
     seed(true);
     const auto snapshot = fixture->model->flowHistorySnapshot(
@@ -560,7 +560,7 @@ TEST_F(FlowHistory, DayCompositeAcrossStoreAndLiveMatchesLivePublication) {
     auto sub = std::make_shared<FlowSubscription>();
     sub->symbol = "BTC-USD"; sub->timeframeMs = 86'400'000;
     Json daily;
-    sub->publish = [&](std::string payload) { daily = Json::parse(payload); };
+    sub->publish = [&](FlowLiveUpdate update) { daily = Json::parse(update.payload); };
     fixture->model->subscribeFlow(sub);
     tick(Hour + 5 * Minute);
     ASSERT_FALSE(daily.empty());

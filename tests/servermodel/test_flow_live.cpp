@@ -55,7 +55,30 @@ struct FlowLiveWireTestAccess {
   static void completeWrite(Session &session) { session.on_write_complete({}, 0); }
   static void dropCancelled(Session &session) { session.internal_async_write(); }
   static void replayUpdate(Session &session, uint64_t id, Json frame) {
-    session.flowUpdate(session.flowViews_.at(id), frame.dump());
+    session.flowUpdate(session.flowViews_.at(id),
+        {frame.at("bucket_start_ms").get<int64_t>(), frame.value("revision", 0u),
+         frame.value("complete", false), frame.dump()});
+  }
+  static void observeWrites(Session &session, std::vector<std::string>& observed) {
+    session.transportForTest_ = [&observed](const std::string& payload, bool binary, auto) {
+      EXPECT_FALSE(binary);
+      observed.push_back(payload);
+    };
+  }
+  static auto publisher(Session &session, uint64_t id, bool replay) {
+    session.handleFlowSubscribe(
+        {{"sub", id}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
+    auto view = session.flowViews_.at(id);
+    if (replay) {
+      auto& state = session.flowReplays_[id];
+      state.view = view; state.awaitingFrame = true;
+    }
+    return view->publish;
+  }
+  static std::vector<std::string> queuedPayloads(const Session &session) {
+    std::vector<std::string> out;
+    for (const auto& write : session.write_queue_) out.push_back(write.payload);
+    return out;
   }
   static size_t coalescedUpdates(const Session &session, uint64_t id) {
     return session.flowReplays_.at(id).updates.size();
@@ -161,8 +184,12 @@ protected:
     sub->sub = id;
     sub->symbol = "BTC-USD";
     sub->timeframeMs = tf;
-    sub->publish = [this](std::string payload) {
-      frames.push_back(Json::parse(payload));
+    sub->publish = [this](FlowLiveUpdate update) {
+      const auto frame = Json::parse(update.payload);
+      EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
+      EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
+      EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
+      frames.push_back(frame);
     };
     model->subscribeFlow(sub);
     return sub;
@@ -780,7 +807,13 @@ TEST_F(FlowLive, MissingGridDropMarksLaterHourIncomplete) {
   std::vector<Json> seen;
   auto sub = std::make_shared<FlowSubscription>();
   sub->sub = 1; sub->symbol = "BTC-USD"; sub->timeframeMs = 3'600'000;
-  sub->publish = [&](std::string payload) { seen.push_back(Json::parse(payload)); };
+  sub->publish = [&](FlowLiveUpdate update) {
+    const auto frame = Json::parse(update.payload);
+    EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
+    EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
+    EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
+    seen.push_back(frame);
+  };
   bare.subscribeFlow(sub);
   bare.onTrade(trade(Day, "present"));
   bare.onFeedWatermark("BTC-USD", Day + 1000);
@@ -1009,6 +1042,85 @@ TEST_F(FlowLive, ReplayCoalescesUpdatesBehindBarrierAndUnsubscribeCancelsQueue) 
   io.run();
 }
 
+TEST_F(FlowLive, ReplayEqualRevisionCompleteReplacesIncomplete) {
+  net::io_context io;
+  ssl::context tls{ssl::context::tls_server};
+  auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
+  FlowLiveWireTestAccess::holdWrites(*session);
+  auto publish = FlowLiveWireTestAccess::publisher(*session, 77, true);
+  publish({Day, UINT32_MAX, false, "incomplete"});
+  publish({Day, UINT32_MAX, true, "complete"});
+  io.poll();
+  EXPECT_TRUE(FlowLiveWireTestAccess::queuedPayloads(*session).empty());
+  net::post(io, [&] { FlowLiveWireTestAccess::finishReplay(*session, 77); });
+  io.restart(); io.poll();
+  const auto queued = FlowLiveWireTestAccess::queuedPayloads(*session);
+  ASSERT_EQ(queued.size(), 2u);
+  EXPECT_EQ(queued.back(), "complete");
+}
+
+TEST_F(FlowLive, ReplayEqualRevisionAndCompletenessLatestWins) {
+  for (const bool complete : {false, true}) {
+    SCOPED_TRACE(complete);
+    net::io_context io;
+    ssl::context tls{ssl::context::tls_server};
+    auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
+    FlowLiveWireTestAccess::holdWrites(*session);
+    auto publish = FlowLiveWireTestAccess::publisher(*session, 77, true);
+    publish({Day, UINT32_MAX, complete, "first"});
+    publish({Day, UINT32_MAX, complete, "latest"});
+    io.poll();
+    EXPECT_TRUE(FlowLiveWireTestAccess::queuedPayloads(*session).empty());
+    net::post(io, [&] { FlowLiveWireTestAccess::finishReplay(*session, 77); });
+    io.restart(); io.poll();
+    const auto queued = FlowLiveWireTestAccess::queuedPayloads(*session);
+    ASSERT_EQ(queued.size(), 2u);
+    EXPECT_EQ(queued.back(), "latest");
+  }
+}
+
+TEST_F(FlowLive, ReplayDrainsExactPublishedBytesInBucketOrder) {
+  net::io_context io;
+  ssl::context tls{ssl::context::tls_server};
+  auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
+  FlowLiveWireTestAccess::holdWrites(*session);
+  auto publish = FlowLiveWireTestAccess::publisher(*session, 77, true);
+  // Noncanonical JSON whitespace/key order and an opaque payload expose any
+  // parsing/reserialization; signed, wide bucket keys expose key conversion.
+  const std::string early = " { \"revision\": 7, \"bucket_start_ms\": -60000 } ";
+  const std::string middle = "{\"bucket_start_ms\":1791158400000, \"revision\":0}\n";
+  const std::string late("opaque\0payload", 14);
+  publish({Day + 60'000, 0, false, late});
+  publish({-60'000, 7, true, early});
+  publish({Day, 0, false, middle});
+  io.poll();
+  EXPECT_TRUE(FlowLiveWireTestAccess::queuedPayloads(*session).empty());
+  net::post(io, [&] { FlowLiveWireTestAccess::finishReplay(*session, 77); });
+  io.restart(); io.poll();
+  const auto queued = FlowLiveWireTestAccess::queuedPayloads(*session);
+  ASSERT_EQ(queued.size(), 4u);
+  EXPECT_EQ(Json::parse(queued.front()).at("type"), "flow_live_ready");
+  EXPECT_EQ((std::vector<std::string>{queued.begin() + 1, queued.end()}),
+            (std::vector<std::string>{early, middle, late}));
+}
+
+TEST_F(FlowLive, PublishOutsideReplayPostsAndWritesExactBytesImmediately) {
+  net::io_context io;
+  ssl::context tls{ssl::context::tls_server};
+  auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
+  std::vector<std::string> observed;
+  FlowLiveWireTestAccess::observeWrites(*session, observed);
+  auto publish = FlowLiveWireTestAccess::publisher(*session, 77, false);
+  const std::string payload("unchanged\0payload", 17);
+  publish({Day, UINT32_MAX, true, payload});
+  EXPECT_TRUE(FlowLiveWireTestAccess::queuedPayloads(*session).empty());
+  io.poll(); // The production publish callback only posts; no timer/model turn.
+  EXPECT_EQ(FlowLiveWireTestAccess::queuedPayloads(*session),
+            (std::vector<std::string>{payload}));
+  EXPECT_EQ(observed, (std::vector<std::string>{payload}));
+  EXPECT_EQ(RecordingServerStopTest::pendingWriteBytes(*session), payload.size());
+}
+
 TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHours) {
   namespace ff = flow_fixture;
   namespace chunks = sentinel::flow::chunks;
@@ -1091,8 +1203,11 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     auto sub = std::make_shared<FlowSubscription>();
     sub->sub = id; sub->symbol = "BTC-USD"; sub->timeframeMs = tf;
     EXPECT_FALSE(sub->sealedHours);
-    sub->publish = [&, tf](std::string payload) {
-      const auto frame = Json::parse(payload);
+    sub->publish = [&, tf](FlowLiveUpdate update) {
+      const auto frame = Json::parse(update.payload);
+      EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
+      EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
+      EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
       if (frame.at("bucket_start_ms") != ff::Epoch) return;
       legacyFrames[tf].push_back(frame);
     };
