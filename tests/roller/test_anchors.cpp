@@ -1020,11 +1020,10 @@ TEST(JournalSeek, HeldRecordRebuildsEveryField) {
         EXPECT_EQ(h.instrument.get(),file.instrument.get());
         held.push_back(std::move(h));
     }
-    // A record whose metadata/instrument differ from its file keeps its own copy.
-    auto odd=originals.back(); odd.metadata["extra"]=1; odd.instrument={{"ticker","X"}}; odd.gapBefore=true;
+    // Every non-shared field travels with the held record itself.
+    auto odd=originals.back(); odd.gapBefore=true;
     odd.version=2; odd.venue=Venue::Kalshi; odd.record.time.steadyNs+=7; odd.record.connection=9;
     originals.push_back(odd); held.push_back(reader.hold(odd));
-    EXPECT_NE(held.back().metadata.get(),reader.files()[0].metadata.get());
     ASSERT_TRUE(originals.front().gapBefore);
     JournalReader replay(reader,originals.front().pos);
     replay.putBackHeld(std::move(held));
@@ -1064,8 +1063,9 @@ TEST(JournalSeek, HeldBytesAreACeilingOnRetainedHeap) {
     EXPECT_LT(newBytes.load()-allocated,4096u) << "putBackHeld must take the container, not copy its slots";
     JournalRecord first; ASSERT_TRUE(replay->next(first));
 }
-// Metadata is shared only when it serializes identically: 1.0 is not 1.
-TEST(JournalSeek, HeldRecordKeepsNumberRepresentation) {
+// A held record always shares its catalog entry's metadata: a record whose
+// metadata does not serialize exactly like that entry (1.0 is not 1) is refused.
+TEST(JournalSeek, HeldRecordRefusesMetadataUnlikeItsCatalogEntry) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
     auto m=meta(); m["n"]=1;
     shapedFixture(root/"raw",0,0,1000,0,0,0,0,m);
@@ -1073,13 +1073,71 @@ TEST(JournalSeek, HeldRecordKeepsNumberRepresentation) {
     ASSERT_TRUE(reader.next(r)); ASSERT_TRUE(reader.next(r));
     auto changed=r; changed.metadata["n"]=1.0;
     ASSERT_EQ(changed.metadata,r.metadata) << "nlohmann::json treats 1 and 1.0 as equal";
-    ASSERT_NE(changed.metadata.dump(),r.metadata.dump());
-    std::deque<HeldRecord> held;
-    held.push_back(reader.hold(r)); held.push_back(reader.hold(changed));
-    EXPECT_EQ(held[0].metadata.get(),reader.files().back().metadata.get());
-    EXPECT_EQ(held[0].ownedBytes,0u); EXPECT_GT(held[1].ownedBytes,0u);
-    JournalReader replay(reader,std::nullopt); replay.putBackHeld(std::move(held));
-    JournalRecord a,b; ASSERT_TRUE(replay.next(a)); ASSERT_TRUE(replay.next(b));
-    EXPECT_EQ(a.metadata.dump(),r.metadata.dump());
-    EXPECT_EQ(b.metadata.dump(),changed.metadata.dump());
+    const auto held=reader.hold(r);
+    EXPECT_EQ(held.metadata.get(),reader.files().back().metadata.get());
+    try { reader.hold(changed); ADD_FAILURE() << "held foreign metadata"; }
+    catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("anchor overlap metadata origin mismatch"),std::string::npos) << e.what();
+    }
+}
+// Validation rejects an anchor whose overlap holds a record that cannot share its
+// catalog entry's metadata, exactly like other overlap damage: base fallback,
+// nothing held or installed, every durable file untouched by the decision.
+// "segment": an overlapping inventory, a later segment of the run claims a
+// block ordinal inside the segment being read, with different metadata.
+// "representation": a record's metadata differs only as 1.0 vs 1.
+TEST(AnchorReplay, OverlapMetadataMismatchRejectsAnchor) {
+    for (const std::string mode:{"segment","representation"}) {
+        QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+        auto m=meta(); m["n"]=1;
+        shapedFixture(root/"raw",0,0,1000,0,0,0,0,m);
+        auto o=shapedOptions(root,"restart");
+        stoppedRoll(o,Epoch+Quarter+14*Minute);
+        const auto middle=Epoch+Quarter+7*Minute;
+        if (mode=="segment") {
+            const JournalReader inventory(root/"raw","BTC-USD");
+            const auto& a=inventory.files().back();
+            uint64_t ordinal=0;
+            for (const auto& block:capture::scan(QString::fromStdString(a.path.string())).index)
+                if (block.firstSystemNs/1000000>=middle) { ordinal=block.ordinal; break; }
+            ASSERT_GT(ordinal,a.firstBlock);
+            auto header=capture::readHeader(QString::fromStdString(a.path.string()));
+            header["segment"]=header["segment"].get<uint64_t>()+1;
+            header["first_block_ordinal"]=ordinal;
+            header["product_metadata"]["n"]=2;
+            const auto text=header.dump();
+            std::string magic(8,'\0');
+            { std::ifstream in(a.path,std::ios::binary); in.read(magic.data(),8); }
+            std::string bytes=magic;
+            for (const uint32_t v:{uint32_t(text.size()),sentinel::crc32(text.data(),text.size())})
+                for (int i=0;i<4;++i) bytes.push_back(char(v>>(8*i)));
+            bytes+=text;
+            std::ofstream(a.path.parent_path()/"00.overlap.rawl2",std::ios::binary) << bytes;
+            const JournalReader check(root/"raw","BTC-USD");
+            ASSERT_EQ(check.files().size(),inventory.files().size()+1);
+        } else {
+            bool changed=false;
+            o.anchorOverlapReadForTest=[&](JournalReader& reader, JournalRecord& r) {
+                const bool present=reader.next(r);
+                if (present && !changed && r.record.time.systemNs/1000000>=middle) { r.metadata["n"]=1.0; changed=true; }
+                return present;
+            };
+        }
+        const auto before=durable(o.outputRoot);
+        auto decide=o; decide.cancelled=[]{return true;};
+        AnchorLogs logs;
+        int restores=0; decide.onAnchorRestore=[&](const auto&,const auto&,bool,bool,int64_t){++restores;};
+        if (mode=="segment") {
+            // The existing fallback then refuses the damaged inventory itself:
+            // the checkpoint position now resolves into the claiming segment.
+            EXPECT_THROW(roll(decide),std::runtime_error);
+        } else {
+            const auto decision=roll(decide);
+            EXPECT_FALSE(decision["days"][0].contains("anchorBoundaryMs")) << decision.dump();
+        }
+        EXPECT_EQ(restores,0) << mode;
+        EXPECT_EQ(durable(o.outputRoot),before) << mode;
+        EXPECT_EQ(logs.count("Roller anchor fallback product=BTC-USD"),1u) << mode;
+        EXPECT_EQ(logs.count("reason=anchor overlap metadata origin mismatch"),1u) << mode;
+    }
 }

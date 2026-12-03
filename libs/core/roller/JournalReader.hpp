@@ -59,7 +59,7 @@ struct JournalRecord {
 };
 // A record validated once and held for replay: payload and header fields, with
 // metadata and instrument shared with the reader's catalog entry the record came
-// from instead of a deep copy per record. JournalReader::next() rebuilds it.
+// from, never copied. JournalReader::next() rebuilds the full record.
 struct HeldRecord {
     capture::Record record;
     JournalPos pos;
@@ -67,7 +67,6 @@ struct HeldRecord {
     int version = 1;
     Venue venue = Venue::Coinbase;
     std::shared_ptr<const nlohmann::json> metadata, instrument;
-    uint64_t ownedBytes = 0; // charge for metadata/instrument not shared with the catalog
     // deque map and partly filled end blocks, charged once per held container
     static constexpr uint64_t ContainerBytes = 16 * 1024;
     // A conservative ceiling on the heap this record retains: its deque slot plus
@@ -75,7 +74,7 @@ struct HeldRecord {
     // record), and each heap-backed string's allocation rounded up to a size class.
     uint64_t bytes() const {
         return sizeof(HeldRecord) + 16 + stringHeap(record.payload) + stringHeap(pos.product) +
-               stringHeap(pos.run) + ownedBytes;
+               stringHeap(pos.run);
     }
     // Allocator size classes are at most 25% apart above 128 bytes (16-byte steps
     // below), and allocations from 32 KiB use whole 16 KiB pages.
@@ -111,9 +110,10 @@ public:
     void skipApplied(const JournalPos& applied);
     // Return validated records in reverse order to replay without decoding twice.
     void putBack(JournalRecord record);
-    // Compact form of a record this reader returned. Shares metadata and
-    // instrument with the catalog entry at the record's position when they
-    // serialize identically (1 and 1.0 differ); otherwise holds its own copy.
+    // Compact form of a record this reader returned, sharing metadata and
+    // instrument with the catalog entry at the record's position. Throws when
+    // there is no such entry or it does not serialize identically (1 is not
+    // 1.0): such a record is not held, and anchor restore rejects the anchor.
     HeldRecord hold(JournalRecord record) const;
     // Replay held records in order, after any putBack records and before reading
     // on. Takes the container itself; at most one held batch is pending.

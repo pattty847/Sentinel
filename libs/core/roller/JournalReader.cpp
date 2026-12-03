@@ -183,17 +183,11 @@ HeldRecord JournalReader::hold(JournalRecord r) const {
         holdMetadata_ = origin->metadata->dump();
         holdInstrument_ = origin->instrument->dump();
     }
-    const auto metadata = r.metadata.dump(), instrument = r.instrument.dump();
-    if (origin && metadata == holdMetadata_ && instrument == holdInstrument_) {
-        h.metadata = origin->metadata;
-        h.instrument = origin->instrument;
-    } else {
-        // Not as read from this catalog: keep its own copy and charge a
-        // conservative 8x its serialized size for the parsed values.
-        h.ownedBytes = 8 * (metadata.size() + instrument.size());
-        h.metadata = std::make_shared<const json>(std::move(r.metadata));
-        h.instrument = std::make_shared<const json>(std::move(r.instrument));
-    }
+    if (!origin || r.metadata.dump() != holdMetadata_ || r.instrument.dump() != holdInstrument_)
+        throw std::runtime_error("anchor overlap metadata origin mismatch run=" + h.pos.run +
+                                 " block=" + std::to_string(h.pos.block));
+    h.metadata = origin->metadata;
+    h.instrument = origin->instrument;
     return h;
 }
 void JournalReader::putBackHeld(std::deque<HeldRecord> records) {

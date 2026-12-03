@@ -211,10 +211,12 @@ Before installation, the reader validates any overlap through the existing
 checkpoint. It retains those decoded records once for one later application, so
 validation does not double the decoded-record count. Retained records are
 compact (`HeldRecord`): payload and header fields, with product metadata and
-instrument shared with the catalog entry each record was read from (only when
-they serialize identically; otherwise the record keeps and is charged its own
-copy). The reader takes the held container whole and rebuilds each full record
-when it is replayed. The bound is per product and every product restores at the
+instrument shared with the catalog entry at each record's position, never
+copied. A record whose metadata or instrument does not serialize exactly like
+that entry (or has no such entry) rejects the anchor during validation
+(`anchor overlap metadata origin mismatch`), like other overlap damage. The
+reader takes the held container whole and rebuilds each full record when it is
+replayed. The bound is per product and every product restores at the
 same time (one roller worker per product): 256 MiB of held bytes, counted
 conservatively (deque slot plus per-record overhead, and each heap-backed
 string at its allocator size class; a test checks this against the real heap).
