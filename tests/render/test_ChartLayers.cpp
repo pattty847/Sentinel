@@ -2604,3 +2604,26 @@ TEST(PriceLineLayer, AsksForAFrameOnlyForANewPriceTheLineCanShow) {
     h.layer.setEnabled(false);
     EXPECT_FALSE(h.layer.needsFrame(85)) << "off";
 }
+
+TEST(PriceLineLayer, DrawsAcrossTheVolumeBarsTheyOverlayThePricePane) {
+    // Volume bars sit in the bottom ~22% of the price pane on the same price rows: a price
+    // there is a visible price, so the line draws (above the bars). Only the CVD strip and
+    // the flow footer, separate panes, end the plot.
+    PriceLineHarness h;
+    h.draw(priceLineFrame(62)); // y = 76 of 80: inside the bottom 22% (y > 62.4)
+    ASSERT_TRUE(h.layer.shown());
+    EXPECT_DOUBLE_EQ(h.rowY(), 76);
+}
+
+TEST(PriceLineLayer, PricesUnderTheCvdStripAskForNoFrame) {
+    PriceLineHarness h;
+    h.cvd.stripPx = 30; // plot bottom 50: prices above 75 are drawable
+    h.cvd.hasData = true;
+    h.cvd.dataTimeframeMs = 1000;
+    h.draw(priceLineFrame(72)); // y = 56, under the strip
+    ASSERT_FALSE(h.layer.shown());
+    EXPECT_FALSE(h.layer.needsFrame(71)) << "still under the strip";
+    EXPECT_FALSE(h.layer.needsFrame(72.5)) << "still under the strip";
+    EXPECT_FALSE(h.layer.needsFrame(75)) << "y = 50, the strip's top edge";
+    EXPECT_TRUE(h.layer.needsFrame(80)) << "above the strip";
+}

@@ -30,7 +30,7 @@ public:
     bool enabled() const { return enabled_; }
     // GUI thread, on a trade of the chart's symbol: true when a frame would move, show or
     // hide the line (on, a price the last frame did not draw, and the line drawn or the
-    // price inside the last drawn window). Repeats of one price ask once.
+    // price inside the last frame's drawable prices, the price plot above any CVD strip). Repeats of one price ask once.
     bool needsFrame(double price);
     // Observers (tests).
     const price_line::Style& style() const { return style_; }
@@ -50,7 +50,7 @@ private:
     // GUI-thread values, read and written only while the GUI thread is blocked in sync.
     bool enabled_ = true;
     double requested_ = 0;              // the price a frame was last asked for
-    double viewMin_ = 0, viewMax_ = 0;  // the last drawn window's prices
+    double viewMin_ = 0, viewMax_ = 0;  // the last frame's drawable prices (viewMin_, viewMax_]
     // Render-thread scene state.
     bool drawEnabled_ = true;
     bool wanted_ = false; // a container is needed (once on with a price; kept after)

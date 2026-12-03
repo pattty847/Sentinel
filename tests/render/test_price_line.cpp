@@ -113,3 +113,21 @@ TEST(PriceLine, EnvironmentKnobsFallBackToDefaultsWhenInvalid) {
     EXPECT_EQ(pl::parseStyle("0", "-4", "inf"), d);
     EXPECT_EQ(pl::parseStyle("100", "1000", "-0.1"), d);
 }
+
+TEST(PriceLine, FractionalDensityScreensStillCoverWholeDevicePixels) {
+    for (const double dpr : {1.25, 1.5}) {
+        auto cam = camera(dpr, 125, 100);
+        for (const double price : {89.85, 89.7, 89.55, 95.123}) {
+            SCOPED_TRACE(testing::Message() << "dpr=" << dpr << " price=" << price);
+            const auto dots = pl::layout(cam, price, 100, {}, true);
+            ASSERT_GT(dots.count, 0);
+            EXPECT_EQ(dots.diameterDev, 3); // 2 logical px: 2.5 and 3 device px round to 3
+            const double top = dots.centreYDev - dots.diameterDev * 0.5;
+            EXPECT_TRUE(whole(top));
+            const double y = cam.yDev(price);
+            EXPECT_LE(top, y);
+            EXPECT_GT(top + dots.diameterDev, y); // the price's row is inside the block
+            EXPECT_TRUE(whole(dots.centreXDev(1) - dots.diameterDev * 0.5));
+        }
+    }
+}

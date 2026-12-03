@@ -110,12 +110,35 @@ TEST_F(FrameProducerTest, CapturedInputsSurviveGuiMutation) {
 TEST_F(FrameProducerTest, LastTradeIsCapturedPerFrameAndClearedBySymbolSwitch) {
     EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "no trade yet: no price line";
     controller.session().lastTrade = 123.5;
+    controller.session().lastTradeCurrent = true;
     inputs = capture();
     controller.session().lastTrade = 99; // a GUI change after capture belongs to the next frame
     EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
     controller.session().setSymbol("ETH-USD");
     inputs = capture();
     EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "a new symbol draws no line until its own first trade";
+}
+
+TEST_F(FrameProducerTest, AReconnectHidesThePreOutageTradeUntilTheNextOne) {
+    controller.session().setSymbol("BTC-USD");
+    int updates = 0;
+    QObject::connect(&controller.livePlacement(), &chart::LivePlacement::updateRequested, [&] { ++updates; });
+    controller.livePlacement().onTrade("BTC-USD", 123.5, 1000);
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
+    updates = 0;
+    controller.livePlacement().connectionChanged(); // disconnect
+    EXPECT_EQ(updates, 1) << "one frame hides the line";
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "no line from before the outage";
+    EXPECT_DOUBLE_EQ(controller.session().lastTrade, 123.5) << "the price policies keep their fallback";
+    controller.livePlacement().connectionChanged(); // reconnect of the held symbol
+    EXPECT_EQ(updates, 1) << "nothing more to hide";
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "still none until a trade on this connection";
+    controller.livePlacement().onTrade("BTC-USD", 123.5, 2000); // the same price, now current
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
 }
 
 TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {

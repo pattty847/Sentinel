@@ -15,7 +15,9 @@ namespace {
 using Vertex = trade_bubble_mesh::Vertex;
 constexpr int kVerticesPerDot = 6;
 
-// The price plot's bottom in device px: above the CVD strip and the flow footer.
+// The price plot's bottom in device px: above the CVD strip and the flow footer. The
+// volume bars are not subtracted: they overlay the price pane on its own price rows, so a
+// price there is a visible price and the line draws above the bars.
 double plotBottomDev(const CvdPresentation* cvd, const ChartFrame& frame) {
     const auto& cam = frame.context.raster;
     const int64_t tf = frame.context.time.activeTimeframeMs;
@@ -61,15 +63,18 @@ void PriceLineLayer::sync(const ChartFrame& frame) {
     drawEnabled_ = enabled_;
     wanted_ = wanted_ || (enabled_ && frame.lastTrade > 0);
     requested_ = frame.lastTrade;
+    // The prices the line can show this frame (rows [0, plot bottom)): a trade outside
+    // them, with the line hidden, asks for no frame.
     const auto& cam = frame.context.raster;
-    viewMin_ = cam.valid ? cam.drawnMinPrice : 0;
-    viewMax_ = cam.valid ? cam.drawnMaxPrice : 0;
+    const bool mapped = cam.valid && cam.rowPxF > 0 && cam.tick > 0;
+    viewMin_ = mapped ? cam.priceAtYDev(plotBottomDev(cvd_, frame)) : 0;
+    viewMax_ = mapped ? cam.priceAtYDev(0) : 0;
 }
 
 bool PriceLineLayer::needsFrame(double price) {
     if (!enabled_ || !std::isfinite(price) || !(price > 0) || price == requested_) return false;
     requested_ = price;
-    return shown() || (price >= viewMin_ && price <= viewMax_);
+    return shown() || (price > viewMin_ && price <= viewMax_);
 }
 
 void PriceLineLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
