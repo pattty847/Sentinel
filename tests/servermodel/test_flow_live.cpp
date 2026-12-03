@@ -17,8 +17,43 @@
 
 
 struct FlowLiveWireTestAccess {
+  static void adoptAvailability(Session& session) {
+    auto state = std::make_shared<Session::FlowAvailabilityState>();
+    state->sealedHours = std::make_shared<const std::set<int64_t>>();
+    session.flowAvailability_["coinbase:BTC-USD"] = std::move(state);
+  }
   static void subscribe(Session &session, const Json &request) {
+    adoptAvailability(session);
     session.handleFlowSubscribe(request);
+  }
+  static void checkAvailabilityAdmission(Session& session) {
+    holdWrites(session);
+    const Json request{{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}};
+    session.handleFlowSubscribe(request);
+    EXPECT_TRUE(session.flowViews_.empty());
+    auto pending = std::make_shared<Session::FlowAvailabilityState>();
+    pending->busy = true;
+    session.flowAvailability_["coinbase:BTC-USD"] = pending;
+    session.handleFlowSubscribe(request);
+    EXPECT_TRUE(session.flowViews_.empty());
+    const auto errors = queuedPayloads(session);
+    ASSERT_EQ(errors.size(), 2u);
+    for (const auto& payload : errors) {
+      EXPECT_EQ(Json::parse(payload), (Json{{"type", "error"}, {"context", "flow_live_subscribe"},
+          {"sub", 7}, {"symbol", "BTC-USD"}, {"message", "flow availability not ready"}}));
+    }
+    pending->sealedHours = std::make_shared<const std::set<int64_t>>();
+    pending->busy = false;
+    session.handleFlowSubscribe(request);
+    ASSERT_TRUE(session.flowViews_.contains(7));
+    auto accepted = session.flowViews_.at(7);
+    // Removing the availability interest makes a replacement inadmissible,
+    // and the refusal must leave the accepted subscription active.
+    session.flowAvailability_.clear();
+    session.handleFlowSubscribe(request);
+    EXPECT_EQ(session.flowViews_.at(7), accepted);
+    EXPECT_TRUE(accepted->active.load());
+    EXPECT_EQ(queuedPayloads(session).size(), 3u);
   }
   static void unsubscribe(Session &session, const Json &request) {
     session.handleFlowUnsubscribe(request);
@@ -43,6 +78,7 @@ struct FlowLiveWireTestAccess {
   }
   static void seedReplay(Session &session, uint64_t id) {
     auto view = std::make_shared<FlowSubscription>();
+    view->sealedHours = std::make_shared<const std::set<int64_t>>();
     view->sub = id; view->symbol = "BTC-USD"; view->timeframeMs = 60'000;
     session.flowViews_[id] = view;
     auto& state = session.flowReplays_[id];
@@ -66,6 +102,7 @@ struct FlowLiveWireTestAccess {
     };
   }
   static auto publisher(Session &session, uint64_t id, bool replay) {
+    adoptAvailability(session);
     session.handleFlowSubscribe(
         {{"sub", id}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
     auto view = session.flowViews_.at(id);
@@ -98,10 +135,12 @@ struct FlowLiveWireTestAccess {
   // Section 6: replacement uses original subscription identity, preserving the in-flight buffer.
   static void checkReplacement(Session& s) {
     s.transportForTest_ = [](const auto&, bool, auto) {};
+    adoptAvailability(s);
     s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
     auto old = s.flowViews_.at(7);
     s.do_write("in-flight", false, old);
     s.do_write("old queued", false, old);
+    adoptAvailability(s);
     s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 300000}});
     auto current = s.flowViews_.at(7);
     ASSERT_NE(old, current);
@@ -181,6 +220,7 @@ protected:
   }
   auto subscribe(int64_t tf = 60000, uint64_t id = 1) {
     auto sub = std::make_shared<FlowSubscription>();
+    sub->sealedHours = std::make_shared<const std::set<int64_t>>();
     sub->sub = id;
     sub->symbol = "BTC-USD";
     sub->timeframeMs = tf;
@@ -534,63 +574,63 @@ TEST_F(FlowLive, DailySubscriptionKeepsOnlyMinuteAndSecondBuilders) {
   EXPECT_EQ(frames.back()["complete"], true);
 }
 
-TEST_F(FlowLive, LegacyDailyKeepsGrowingWhenNoHourSealsPastRetention) {
+TEST_F(FlowLive, CoarseSubscriptionWithoutAvailabilityIsRefusedOnce) {
+  model->onTrade(trade(Day, "first"));
+  auto sub = std::make_shared<FlowSubscription>();
+  sub->sub = 901; sub->symbol = "BTC-USD"; sub->timeframeMs = 60'000;
+  std::vector<Json> errors;
+  sub->publishError = [&](std::string payload) { errors.push_back(Json::parse(payload)); };
+  sub->publish = [&](FlowLiveUpdate) { ADD_FAILURE() << "refused subscription published"; };
+  sub->startReplay = [&](int64_t, uint64_t) { ADD_FAILURE() << "refused subscription replayed"; };
+  model->subscribeFlow(sub);
+  model->subscribeFlow(sub);
+  tick(Day + 1000);
+  EXPECT_FALSE(sub->active.load());
+  EXPECT_EQ(FlowLiveTestAccess::subscriptions(*model), 0u);
+  ASSERT_EQ(errors.size(), 1u);
+  EXPECT_EQ(errors.front().at("context"), "flow_live_subscribe");
+  EXPECT_EQ(errors.front().at("sub"), 901);
+  EXPECT_EQ(errors.front().at("message"), "flow availability not ready");
+}
+
+TEST_F(FlowLive, DailyMissingRetiredMinutesBuildsFromRetainedMinutes) {
   auto daily = subscribe(86'400'000);
   for (int hour = 0; hour <= 8; ++hour) {
     model->onTrade(trade(Day + hour * 3'600'000, std::to_string(hour)));
     tick(Day + hour * 3'600'000 + 2 * 60'000);
-    ASSERT_FALSE(frames.empty());
-    const auto bar = sentinel::flow::decodeFlowBar(bytes(frames.back()));
-    EXPECT_EQ(bar.count, uint32_t(hour + 1)) << hour;
-    EXPECT_EQ(bar.baseVolume, int64_t(hour + 1) * 100'000'000) << hour;
-    EXPECT_FALSE(frames.back().contains("coverage"));
   }
-  EXPECT_GT(FlowLiveTestAccess::retiredRevisionMinutes(*model, Day), 0u);
+  ASSERT_GT(FlowLiveTestAccess::retiredRevisionMinutes(*model, Day), 0u);
   const auto& minutes = FlowLiveTestAccess::series(*model, "BTC-USD", Day, 60'000).builder.bars();
-  int64_t retainedVolume = 0;
-  for (const auto& bar : minutes)
-    if (bar.startMs >= Day + 2 * 3'600'000) retainedVolume += bar.baseVolume;
-  const auto closedVolume = FlowLiveTestAccess::hour(*model, Day, Day).bar.baseVolume +
-      FlowLiveTestAccess::hour(*model, Day, Day + 3'600'000).bar.baseVolume;
-  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).baseVolume,
-            closedVolume + retainedVolume);
-  daily->active.store(false);
+  const auto expected = sentinel::flow::composeFlowBars(minutes, 86'400'000);
+  ASSERT_FALSE(frames.empty());
+  EXPECT_EQ(bytes(frames.back()), sentinel::flow::encodeFlowBar(expected));
+  EXPECT_EQ(frames.back().at("coverage"), "building");
+  EXPECT_FALSE(frames.back().at("complete").get<bool>());
+  const auto before = expected.count;
+  model->onTrade(trade(Day + 8 * 3'600'000 + 2 * 60'000, "new-minute"));
+  tick(Day + 8 * 3'600'000 + 2 * 60'000 + 1000);
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).count, before + 1);
 }
 
-TEST_F(FlowLive, EmptyBuildingCarrierIsSentOnlyToAvailabilityAwareSession) {
+TEST_F(FlowLive, EmptyBuildingCarrierIsSentWithAvailability) {
   model->onTrade(trade(Day + 3'600'000, "first-live"));
   tick(Day + 3'600'000 + 1'000);
-  auto replay = [&](bool aware) {
-    auto sub = std::make_shared<FlowSubscription>();
-    sub->sub = aware ? 902 : 901; sub->symbol = "BTC-USD";
-    sub->timeframeMs = 60'000;
-    if (aware) std::atomic_store_explicit(&sub->sealedHours,
-        std::make_shared<const std::set<int64_t>>(), std::memory_order_release);
-    std::vector<Json> delivered;
-    size_t count = 0;
-    sub->startReplay = [&](int64_t, uint64_t n) { count = n; };
-    sub->replayFrame = [&](std::string payload, bool done) {
-      if (!done) delivered.push_back(Json::parse(payload));
-    };
-    model->subscribeFlow(sub);
-    for (size_t i = 0; i <= count; ++i) model->nextFlowReplayFrame(sub);
-    sub->active.store(false);
-    return delivered;
+  auto sub = std::make_shared<FlowSubscription>();
+  sub->sub = 902; sub->symbol = "BTC-USD"; sub->timeframeMs = 60'000;
+  sub->sealedHours = std::make_shared<const std::set<int64_t>>();
+  std::vector<Json> delivered;
+  size_t count = 0;
+  sub->startReplay = [&](int64_t, uint64_t n) { count = n; };
+  sub->replayFrame = [&](std::string payload, bool done) {
+    if (!done) delivered.push_back(Json::parse(payload));
   };
-  const auto legacy = replay(false);
-  const auto aware = replay(true);
-  const auto target = Day + 59 * 60'000;
-  const auto at = [&](const auto& frames) {
-    return std::find_if(frames.begin(), frames.end(), [&](const Json& frame) {
-      return frame.at("bucket_start_ms").template get<int64_t>() == target;
-    });
-  };
-  EXPECT_EQ(at(legacy), legacy.end());
-  for (const auto& frame : legacy)
-    EXPECT_GT(sentinel::flow::decodeFlowBar(bytes(frame)).count, 0u);
-  const auto built = at(aware);
-  ASSERT_NE(built, aware.end());
-  EXPECT_EQ((*built).at("coverage"), "building");
+  model->subscribeFlow(sub);
+  for (size_t i = 0; i <= count; ++i) model->nextFlowReplayFrame(sub);
+  const auto built = std::find_if(delivered.begin(), delivered.end(), [&](const Json& frame) {
+    return frame.at("bucket_start_ms").get<int64_t>() == Day + 59 * 60'000;
+  });
+  ASSERT_NE(built, delivered.end());
+  EXPECT_EQ(built->at("coverage"), "building");
   EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(*built)).count, 0u);
 }
 
@@ -806,6 +846,7 @@ TEST_F(FlowLive, MissingGridDropMarksLaterHourIncomplete) {
   grid(bare);
   std::vector<Json> seen;
   auto sub = std::make_shared<FlowSubscription>();
+  sub->sealedHours = std::make_shared<const std::set<int64_t>>();
   sub->sub = 1; sub->symbol = "BTC-USD"; sub->timeframeMs = 3'600'000;
   sub->publish = [&](FlowLiveUpdate update) {
     const auto frame = Json::parse(update.payload);
@@ -875,6 +916,14 @@ TEST_F(FlowLive, RealTimerBoundsBurstAndStopsAfterUnsubscribe) {
   model->onTrade(trade(Day + 20000, "cancelled"));
   FlowLiveTestAccess::tick(*model);
   EXPECT_EQ(frames.size(), 1u);
+}
+
+TEST_F(FlowLive, WireAdmissionRequiresAdoptedSetAndPreservesRefusedReplacement) {
+  net::io_context io;
+  ssl::context tls{ssl::context::tls_server};
+  auto session = std::make_shared<Session>(tcp::socket(io), tls, *model, nullptr);
+  net::post(io, [&] { FlowLiveWireTestAccess::checkAvailabilityAdmission(*session); });
+  io.run();
 }
 
 TEST_F(FlowLive, WireSubscribeReplaceAndUnsubscribe) {
@@ -1196,36 +1245,36 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
   ASSERT_TRUE(liveFirst);
   liveFirst->notable.clear();
 
-  // Today's GUI never subscribes to chunk_availability. Its emitted 4h/1d
-  // frames must stay complete and retain the sealed-hour volume.
-  std::map<int64_t, std::vector<Json>> legacyFrames;
-  auto legacy = [&](int64_t tf, uint64_t id) {
+  // Availability-aware 4h/1d frames retain volume and revisions as hours seal.
+  std::map<int64_t, std::vector<Json>> coarseFrames;
+  auto aware = [&](int64_t tf, uint64_t id) {
     auto sub = std::make_shared<FlowSubscription>();
+    sub->sealedHours = std::make_shared<const std::set<int64_t>>();
     sub->sub = id; sub->symbol = "BTC-USD"; sub->timeframeMs = tf;
-    EXPECT_FALSE(sub->sealedHours);
     sub->publish = [&, tf](FlowLiveUpdate update) {
       const auto frame = Json::parse(update.payload);
       EXPECT_EQ(update.bucketStartMs, frame.at("bucket_start_ms").get<int64_t>());
       EXPECT_EQ(update.revision, frame.at("revision").get<uint32_t>());
       EXPECT_EQ(update.complete, frame.at("complete").get<bool>());
       if (frame.at("bucket_start_ms") != ff::Epoch) return;
-      legacyFrames[tf].push_back(frame);
+      coarseFrames[tf].push_back(frame);
     };
     live.subscribeFlow(sub);
     return sub;
   };
-  auto dailyLegacy = legacy(86'400'000, 801);
-  auto fourLegacy = legacy(4 * ff::Hour, 802);
+  auto dailyAware = aware(86'400'000, 801);
+  auto fourAware = aware(4 * ff::Hour, 802);
   FlowLiveTestAccess::tick(live);
-  ASSERT_FALSE(legacyFrames[86'400'000].empty());
-  ASSERT_FALSE(legacyFrames[4 * ff::Hour].empty());
-  const auto initialDaily = legacyFrames[86'400'000].back();
-  const auto initialFour = legacyFrames[4 * ff::Hour].back();
+  ASSERT_FALSE(coarseFrames[86'400'000].empty());
+  ASSERT_FALSE(coarseFrames[4 * ff::Hour].empty());
+  const auto initialDaily = coarseFrames[86'400'000].back();
+  const auto initialFour = coarseFrames[4 * ff::Hour].back();
   EXPECT_TRUE(initialDaily.at("complete").get<bool>());
   EXPECT_TRUE(initialFour.at("complete").get<bool>());
   ASSERT_GT(initialDaily.at("revision").get<uint32_t>(), 0u);
   ASSERT_GT(initialFour.at("revision").get<uint32_t>(), 0u);
   FlowSubscription quarter;
+  quarter.sealedHours = std::make_shared<const std::set<int64_t>>();
   quarter.symbol = "BTC-USD"; quarter.timeframeMs = 15 * ff::Minute;
   const auto beforeQuarter = FlowLiveTestAccess::composed(live, quarter, ff::Epoch + 15 * ff::Minute);
   ASSERT_TRUE(beforeQuarter);
@@ -1262,7 +1311,7 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
   std::map<int64_t, uint32_t> firstSealRevisions;
   for (const auto [tf, before] : std::vector<std::pair<int64_t, Json>>{
            {86'400'000, initialDaily}, {4 * ff::Hour, initialFour}}) {
-    const auto& after = legacyFrames[tf].back();
+    const auto& after = coarseFrames[tf].back();
     const auto oldBar = sentinel::flow::decodeFlowBar(bytes(before));
     const auto newBar = sentinel::flow::decodeFlowBar(bytes(after));
     EXPECT_EQ(newBar.count, oldBar.count);
@@ -1285,8 +1334,8 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
   EXPECT_GE(FlowLiveTestAccess::retiredRevisionMinutes(live, ff::Epoch), 4u);
   for (const auto [tf, before] : std::vector<std::pair<int64_t, Json>>{
            {86'400'000, initialDaily}, {4 * ff::Hour, initialFour}}) {
-    ASSERT_GT(legacyFrames[tf].size(), 1u);
-    const auto& after = legacyFrames[tf].back();
+    ASSERT_GT(coarseFrames[tf].size(), 1u);
+    const auto& after = coarseFrames[tf].back();
     const auto oldBar = sentinel::flow::decodeFlowBar(bytes(before));
     const auto newBar = sentinel::flow::decodeFlowBar(bytes(after));
     EXPECT_EQ(newBar.count, oldBar.count);
@@ -1297,19 +1346,19 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     EXPECT_TRUE(after.at("complete").get<bool>());
     EXPECT_FALSE(after.contains("coverage"));
   }
-  const auto sealedDailyRevision = legacyFrames[86'400'000].back().at("revision").get<uint32_t>();
-  const auto sealedFourRevision = legacyFrames[4 * ff::Hour].back().at("revision").get<uint32_t>();
+  const auto sealedDailyRevision = coarseFrames[86'400'000].back().at("revision").get<uint32_t>();
+  const auto sealedFourRevision = coarseFrames[4 * ff::Hour].back().at("revision").get<uint32_t>();
   live.onFeedWatermark("BTC-USD", maximum + 1'000);
   FlowLiveTestAccess::tick(live); // close the still-revisable 02:04 minute
   live.flowTradePosted("BTC-USD");
   live.onFlowTrade(trade(ff::Epoch + 2 * ff::Hour + 4 * ff::Minute + 100,
                          "post-seal-late"), maximum + 1'000);
   FlowLiveTestAccess::tick(live);
-  EXPECT_GT(legacyFrames[86'400'000].back().at("revision").get<uint32_t>(), sealedDailyRevision);
-  EXPECT_GT(legacyFrames[4 * ff::Hour].back().at("revision").get<uint32_t>(), sealedFourRevision);
-  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(legacyFrames[86'400'000].back())).count, 9u);
-  dailyLegacy->active.store(false);
-  fourLegacy->active.store(false);
+  EXPECT_GT(coarseFrames[86'400'000].back().at("revision").get<uint32_t>(), sealedDailyRevision);
+  EXPECT_GT(coarseFrames[4 * ff::Hour].back().at("revision").get<uint32_t>(), sealedFourRevision);
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(coarseFrames[86'400'000].back())).count, 9u);
+  dailyAware->active.store(false);
+  fourAware->active.store(false);
   const auto firstPayload = store.read("coinbase:BTC-USD", ff::Minute, ff::Epoch);
   ASSERT_TRUE(firstPayload);
   const auto sealedFirst = chunks::toBars(chunks::decode(firstPayload->bytes, ff::Minute,
@@ -1428,12 +1477,8 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
   restarted.subscribeFlow(afterRestart);
   EXPECT_EQ(restartedBuckets, 6u);
   // A store epoch may clear decoded bars before its replacement day arrives.
-  // The old client composes retained closed hours; a new client sees a hole.
+  // Missing decoded minutes are reported as building.
   live.onFlowChunkIndexChange("coinbase:BTC-USD", ff::Epoch, 1'000'000);
-  const auto legacyGap = FlowLiveTestAccess::composed(live, *dailyLegacy, ff::Epoch);
-  ASSERT_TRUE(legacyGap);
-  EXPECT_EQ(legacyGap->bar.count, 9u);
-  EXPECT_FALSE(legacyGap->building);
   FlowSubscription invalidatedDay;
   invalidatedDay.symbol = "BTC-USD"; invalidatedDay.timeframeMs = 86'400'000;
   std::atomic_store_explicit(&invalidatedDay.sealedHours,
@@ -1730,6 +1775,7 @@ TEST_F(FlowLive, CurrentObservedFormingMinuteDoesNotMakeCoarseBucketBuilding) {
   model->onTrade(trade(Day, "first"));
   tick(Day + 60'000);
   FlowSubscription sub;
+  sub.sealedHours = std::make_shared<const std::set<int64_t>>();
   sub.symbol = "BTC-USD"; sub.timeframeMs = 300'000;
   const auto composed = FlowLiveTestAccess::composed(*model, sub, Day);
   ASSERT_TRUE(composed);

@@ -413,6 +413,19 @@ were grouped into runs.
 
 ### Ownership
 
+Coarse live subscriptions require an adopted sealed-hour set for the instrument.
+The session queues its `chunk_availability` push before adopting that set. With
+no availability interest, or while a new interest's first push is pending,
+`flow_live_subscribe` is refused with the requested `sub`, context
+`flow_live_subscribe` and message `flow availability not ready`. Removing and
+re-adding the interest creates a new state subject to the same requirement.
+Removing an availability interest while its coarse live view remains subscribed
+leaves the view's last adopted sealed set unchanged, with no further availability
+updates: hours sealed later remain live-owned within the retention window, while
+their content is still composed from disk. Today's GUI unsubscribes the flow view
+before removing its availability interest.
+One-second subscriptions do not require availability.
+
 - History serves every sealed chunk, whether or not earlier hours are sealed. Availability lists the sealed runs.
 - `live_from_ms` = UTC hour of (receive watermark - 60 s) - 6 h, today's retention bound
   (`servermodel/ServerDataModel.cpp:1152-1159`). Live keeps every 1m bucket at or after it and drops a bucket only
@@ -489,11 +502,11 @@ Transition of one instrument, in this order:
 
 ## 8. Live tail
 
-`flow_live_subscribe`, `flow_bar` and `flow_live_unsubscribe` keep today's fields and semantics (MARKETDATA.md "Live
-flow bars"): revision as envelope metadata, higher revision wins, at equal revision `complete` wins. Changes:
+`flow_live_subscribe`, `flow_bar` and `flow_live_unsubscribe` use the fields in MARKETDATA.md "Live
+flow bars": revision as envelope metadata, higher revision wins, at equal revision `complete` wins.
 
-1. Replay: on subscribe the server sends `flow_bar` for every bucket live serves (section 7 Ownership: it
-   intersects `[live_from_ms, now]` and has a minute of an unsealed hour; today: only the newest), oldest first,
+1. Replay: on an admitted coarse subscribe the server sends `flow_bar` for every bucket live serves (section 7 Ownership: it
+   intersects `[live_from_ms, now]` and has a minute of an unsealed hour), oldest first,
    then one barrier:
    `{"type":"flow_live_ready","sub":<u64>,"live_from_ms":<i64>,"buckets":<count>}`. Each FLB1 carries its own grid,
    so a replay across midnight needs nothing new.
@@ -501,7 +514,7 @@ flow bars"): revision as envelope metadata, higher revision wins, at equal revis
    time per subscription; the next frame is admitted when queued replay bytes drop below that. One frame is at most
    one FLB1 bar (at most 65,535 rows, about 1.6 MB of base64), so a frame always fits the 16 MiB queue. Updates to
    the series during the replay are coalesced per bucket (newest revision) and sent after the barrier. The
-   slow-client disconnect policy is today's.
+   normal slow-client disconnect policy applies.
 3. Correlation is the JSON `sub`. Re-subscribe replaces; unsubscribe or disconnect cancels the replay and discards
    queued frames. A refused subscribe (`error`, context `flow_live_subscribe`) is retried with exponential
    100 ms..5 s backoff.
@@ -509,7 +522,7 @@ flow bars"): revision as envelope metadata, higher revision wins, at equal revis
    and rebuilds them from the replay.
 5. The client replaces a live bucket with the sealed chunk once it holds one covering it, whatever the live
    bucket's revision or finality.
-6. 1 s subscriptions use RAM, with bounded RAWL2 replay for history; there are no 1 s chunks. The client temporarily uses FHE1 second pages until server live replay supplies that history.
+6. 1 s subscriptions send the newest retained RAM bucket, with bounded RAWL2 replay for history; there are no 1 s chunks. The client temporarily uses FHE1 second pages until server live replay supplies that history.
 
 ## 9. Client fetch
 

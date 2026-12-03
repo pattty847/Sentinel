@@ -229,9 +229,13 @@ single global grid in the connection handshake.
 
 A client sends
 `{"type":"flow_live_subscribe","sub":7,"symbol":"BTC-USD","timeframe_ms":60000}`.
-For ownership filtering, send `chunk_availability_subscribe` first and wait for
-that instrument's `chunk_availability` payload before `flow_live_subscribe`;
-the view uses legacy ownership until the session has received that payload.
+For a timeframe other than 1 s, send `chunk_availability_subscribe` first and wait
+for that instrument's `chunk_availability` payload before `flow_live_subscribe`.
+Until the session adopts the sealed-hour set from its first availability push,
+the server refuses the subscribe with `context: "flow_live_subscribe"`, the
+requested `sub` and `symbol`, and `message: "flow availability not ready"`.
+This also applies after removing and re-adding the instrument's availability
+interest. The client retries refusals with 100 ms doubling backoff capped at 5 s.
 `sub` is an unsigned 64-bit connection-local identifier. Reusing it replaces the
 previous subscription. Supported timeframes are 1 s, 1 m, and configured chart
 timeframes from 1 m through 1 d that divide a UTC day exactly. Sub-second flow is
@@ -281,12 +285,9 @@ The live model starts at the first live trade after process start. It builds
 only 1 s and 1 m bars from trades. Each emitted coarse live bucket composes
 its sealed minutes from the flow chunk store and its unsealed minutes from
 retained live bars. Closed-hour composites provide publication triggers and
-legacy fallback content. They are retained for the UTC day and its 60-second
+1 h history revisions. They are retained for the UTC day and its 60-second
 rollover grace, at most 24 per product; the forming hour is separate.
-For a legacy session without availability, a retained closed-hour composite
-supplies an hour whose minutes have left RAM but whose decoded sealed bars are
-unavailable; the forming 4 h and 1 d bars continue to grow. An availability-aware
-session marks those missing minutes `building`.
+Missing retired minutes make a live-owned coarse bucket's coverage `building`.
 A coarse composite is recomputed when a constituent minute changes, its
 coverage changes, a subscriber attaches, or its bucket closes. No journal
 rebuild or historical coverage is implied by these live messages.
@@ -310,12 +311,11 @@ delivered to the model. A trade is excluded when that maximum reaches its
 1 m bar end plus `flow.seal_window_ms` (default 300 seconds). The bar is
 live-final at the same seal point. Live retains 1 m buckets from `live_from_ms`
 until both FLC1 and FLD1 seal their hour; coarse buckets compose decoded sealed
-FLC1 minutes and retained live minutes regardless of the session's availability
-subscription. Availability determines whether the session still owns a bucket.
+FLC1 minutes and retained live minutes. The session's adopted availability
+determines whether it still owns a bucket.
 An unobserved minute or a sealed hour whose decoded bars have not reached the
-model has `coverage: "building"`. A session without availability never receives
-an empty FLB1 carrier for such a bucket, so the existing GUI keeps its last
-real footprint and CVD column.
+model has `coverage: "building"`. A live-owned bucket with no available
+constituents carries an empty FLB1 bar and that coverage status.
 
 The 1 s series keeps the last 30 minutes, and the 1 m series keeps the last
 six hours from the UTC hour of the receive watermark minus 60 seconds. A subscribed
