@@ -1172,7 +1172,7 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
             }
         }
         // An index epoch can invalidate the decoded seal after its live
-        // minutes were retired. Availability-aware sessions see the hole.
+        // minutes were retired. Mark the bucket incomplete and building.
         if (day != product->second.days.end() &&
             day->second.retiredRevisionByMinute.contains(minute)) {
             result.complete = false;

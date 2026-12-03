@@ -419,6 +419,11 @@ no availability interest, or while a new interest's first push is pending,
 `flow_live_subscribe` is refused with the requested `sub`, context
 `flow_live_subscribe` and message `flow availability not ready`. Removing and
 re-adding the interest creates a new state subject to the same requirement.
+Removing an availability interest while its coarse live view remains subscribed
+leaves the view's last adopted sealed set unchanged, with no further availability
+updates: hours sealed later remain live-owned within the retention window, while
+their content is still composed from disk. Today's GUI unsubscribes the flow view
+before removing its availability interest.
 One-second subscriptions do not require availability.
 
 - History serves every sealed chunk, whether or not earlier hours are sealed. Availability lists the sealed runs.
