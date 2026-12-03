@@ -300,7 +300,7 @@ TEST_F(TradeOverlayModel, UnderAndAtBudgetMatchRejectTradesCandlesAndPageBytes) 
         ASSERT_FALSE(originalCandles.candles.empty());
         EXPECT_EQ(selectedCalls, originalCalls);
         const int candleCount = count == 0 ? 2 : 1;
-        EXPECT_EQ(originalCalls, (std::vector<FetchCall>{{day / 1000, (day + candleCount * hour) / 1000,
+        EXPECT_EQ(originalCalls, (std::vector<FetchCall>{{day / 1000, (day + candleCount * hour) / 1000 - 1,
                                                        hour / 1000, candleCount}}));
         for (const auto kind : {Kind::TpoHistory, Kind::Live}) {
             q.kind = kind;
@@ -457,7 +457,7 @@ TEST_F(TradeOverlay, CandleHistoryFillsOlderPeriodsAndPartialRetentionMinuteOnOw
     const auto candles = fetchTpoCandles(q, retainedFrom, [&](int64_t startSec, int64_t endSec, int64_t granSec, int limit) {
         pages.emplace_back(startSec * 1000, endSec * 1000);
         EXPECT_EQ(granSec, 3600);  // hourly periods from 13:00: ONE_HOUR candles
-        EXPECT_LE(limit, 350); EXPECT_EQ(endSec - startSec, limit * granSec);
+        EXPECT_LE(limit, 350); EXPECT_EQ(endSec - startSec + 1, limit * granSec);
         CandleFetchResult r; r.ok = true;
         for (auto t = startSec * 1000; t < endSec * 1000; t += granSec * 1000) {
             OHLCVBar bar; bar.timestamp_ms = t; bar.high = 117; bar.low = 113; bar.close = 115;
@@ -468,7 +468,7 @@ TEST_F(TradeOverlay, CandleHistoryFillsOlderPeriodsAndPartialRetentionMinuteOnOw
     // One call covers the session up to the candle holding the first retained trade.
     ASSERT_TRUE(candles.ok); ASSERT_EQ(pages.size(), 1);
     EXPECT_EQ(pages.front().first, day + 13 * hour);
-    EXPECT_EQ(pages.front().second, day + 21 * hour);
+    EXPECT_EQ(pages.front().second, day + 21 * hour - 1000);
     q.requestId = "tpo-1-0";
     const auto history = build(q, {{retainedFrom, 109, 1, AggressorSide::Buy},
                                   {day + 21 * hour, 111, 2, AggressorSide::Sell}}, candles.candles, retainedFrom);
@@ -573,7 +573,7 @@ TEST_F(TradeOverlay, RestartWithoutTradesBackfillsClosedSessionAndAnchorsGridFro
         }
         return r;
     });
-    ASSERT_TRUE(candles.ok); EXPECT_EQ(lastEnd, day + 22 * hour);
+    ASSERT_TRUE(candles.ok); EXPECT_EQ(lastEnd, day + 22 * hour - 1000);
     const auto history = build(q, {}, candles.candles);
     ASSERT_TRUE(history.error.empty()) << history.error; EXPECT_TRUE(history.grid.valid());
     const auto j = nlohmann::json::parse(history.messages.at(0));
@@ -586,6 +586,48 @@ TEST_F(TradeOverlay, RestartWithoutTradesBackfillsClosedSessionAndAnchorsGridFro
         CandleFetchResult r; r.error = "REST unavailable"; return r;
     });
     EXPECT_FALSE(failed.ok); EXPECT_EQ(failed.error, "REST unavailable"); EXPECT_TRUE(failed.candles.empty());
+}
+
+TEST_F(TradeOverlay, CoinbaseInclusiveEndKeepsFirstCandleAcrossPages) {
+    constexpr int64_t minute = 60000;
+    for (const int count : {350, 371, 17}) {
+        auto q = request(); q.kind = Kind::TpoHistory; q.tpoMs = minute;
+        q.nowMs = day + count * minute; q.count = count;
+        std::vector<int64_t> requested;
+        int calls = 0;
+        const auto candles = fetchTpoCandles(q, 0,
+            [&](int64_t startSec, int64_t endSec, int64_t granSec, int limit) {
+                ++calls;
+                EXPECT_EQ(granSec, 60);
+                CandleFetchResult page; page.ok = true;
+                // Coinbase includes the end bucket, returns newest first, then applies limit.
+                for (auto t = endSec / granSec * granSec; t >= startSec; t -= granSec) {
+                    requested.push_back(t * 1000);
+                    if (static_cast<int>(page.candles.size()) < limit) {
+                        OHLCVBar bar; bar.timestamp_ms = t * 1000;
+                        bar.high = 117; bar.low = 113; bar.close = 115;
+                        page.candles.push_back(bar);
+                    }
+                }
+                return page;
+            });
+        ASSERT_TRUE(candles.ok) << count << ": " << candles.error;
+        EXPECT_EQ(calls, (count + 349) / 350);
+        std::vector<int64_t> expected;
+        for (int i = 0; i < count; ++i) expected.push_back(day + i * minute);
+        std::sort(requested.begin(), requested.end());
+        EXPECT_EQ(requested, expected) << "requested buckets, count=" << count;
+        std::vector<int64_t> actual;
+        for (const auto& bar : candles.candles) actual.push_back(bar.timestamp_ms);
+        EXPECT_EQ(actual, expected) << "returned buckets, count=" << count;
+        const auto history = build(q, {}, candles.candles);
+        ASSERT_TRUE(history.error.empty()) << count << ": " << history.error;
+        ASSERT_FALSE(history.messages.empty());
+        const auto chunk = nlohmann::json::parse(history.messages.front());
+        const auto letters = QByteArray::fromBase64(
+            QByteArray::fromStdString(chunk["columns"][0]["letters"].get<std::string>()));
+        EXPECT_TRUE(letters.contains('A')) << "first TPO period, count=" << count;
+    }
 }
 
 TEST_F(TradeOverlay, CancelledCandleHistoryDoesNotFetchAnotherPageOrReturnPartialHistory) {
@@ -713,7 +755,7 @@ TEST_F(TradeOverlay, CandleFallbackUsesCoarsestAlignedGranularityAndOneCallPerWe
     const auto candles = fetchTpoCandles(q, 0, [&](int64_t startSec, int64_t endSec, int64_t granSec, int limit) {
         ++calls;
         EXPECT_EQ(granSec, 1800); EXPECT_EQ(limit, 336);
-        EXPECT_EQ(startSec * 1000, monday); EXPECT_EQ(endSec * 1000, monday + 7 * 86400000);
+        EXPECT_EQ(startSec * 1000, monday); EXPECT_EQ(endSec * 1000, monday + 7 * 86400000 - 1000);
         CandleFetchResult r; r.ok = true;
         for (auto t = startSec * 1000; t < endSec * 1000; t += granSec * 1000) {
             OHLCVBar b; b.timestamp_ms = t; b.high = 117; b.low = 113; b.close = 115;
