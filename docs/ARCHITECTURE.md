@@ -357,9 +357,11 @@ header is included only by these implementation files and stream tests.
 | `StreamSessionOverlays.cpp` | Overlay live pump and TPO history |
 | `StreamSessionTrading.cpp` | Trade history and trade/algo commands |
 
-Stream tests include the private header and link the implementation from `sentinel_core`;
-they do not include implementation files. The message table and log throttle sites remain
-function-local in their single out-of-class definitions. Every stream implementation object
+Stream tests include the private header and link the implementation from `sentinel_core`.
+`test_stream_offload_cancel.cpp` includes only `StreamSessionOverlays.cpp` after its fetch
+overload adapter; its definitions satisfy the linker without pulling the archive's overlay
+object. The message table and log throttle sites remain function-local in their single
+out-of-class definitions. Every stream implementation object
 shares the stream compile pool, as do tests that include the Beast-backed session declaration.
 
 ### Stream-session transport test seam
