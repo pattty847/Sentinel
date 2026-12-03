@@ -38,6 +38,7 @@
 #include "../trading/TradingSnapshot.hpp"
 #include "../trading/IAlgo.hpp"
 #include "../trading/AlgoEngine.hpp"
+#include "SentinelLogging.hpp"
 
 namespace net = boost::asio;
 namespace ssl = net::ssl;
@@ -308,6 +309,7 @@ private:
     // Strand-owned; a nonempty queue does not prove that a write is idle.
     bool m_writeInFlight = false;
     std::string m_expectedTpoRequestId;  // strand-only: the one TPO history page accepted
+    sentinel::log_throttle::Site m_unknownTypeErrorLogs;
     
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_isConnected{false};

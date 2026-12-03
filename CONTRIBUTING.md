@@ -140,6 +140,7 @@ Probes (values for a specific behavior, off by default):
 
 Write logs (`libs/core/SentinelLogging.hpp`):
 - `sLog_App/Data/Render/Debug(...)`: every call prints. State changes and one-off events. Include identifying values as `key=value` (symbol, tf, range, counts).
+- Strings from a client, a server reply or another process go through `sentinel::logging::logString`.
 - `sLog_Warning/sLog_Error(...)`: problems. Do not swallow a failure silently.
 - `sLog_Probe("area.detail", "k=" << v)`: anything per frame, per message, or per bucket. Name is a string literal; checked once per call site, free when off.
 - `sLog_*N(ms, ...)`: per-site time throttle, only for an always-on recurring line.

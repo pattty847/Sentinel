@@ -2,9 +2,18 @@
 // without sockets, workers or provider I/O. This also runs against the if/else dispatcher.
 #include "protocol/SentinelStreamServer.cpp"
 #include <QCoreApplication>
+#include <QScopeGuard>
 #include <gtest/gtest.h>
 
 using Json = nlohmann::json;
+
+namespace {
+std::vector<QString>* capturedUnknownLogs = nullptr;
+void captureUnknownLog(QtMsgType, const QMessageLogContext&, const QString& text) {
+    if (capturedUnknownLogs && text.contains("Unsupported stream message type:"))
+        capturedUnknownLogs->push_back(text);
+}
+}
 
 struct StreamMessageTableTest : testing::Test {
     int argc = 1;
@@ -192,6 +201,25 @@ struct StreamMessageTableTest : testing::Test {
         }
     }
 };
+
+TEST_F(StreamMessageTableTest, UnknownTypeWithControlsKeepsExactWireReplyAndOneLogLine) {
+    // The warning has a function-local throttle; this must be the binary's first unknown type.
+    std::vector<QString> logs;
+    capturedUnknownLogs = &logs;
+    const auto previous = qInstallMessageHandler(captureUnknownLog);
+    const auto restore = qScopeGuard([&] {
+        qInstallMessageHandler(previous);
+        capturedUnknownLogs = nullptr;
+    });
+    const std::string type("odd\0\n", 5);
+    const auto longType = type + std::string(70, 'x');
+    unsupported({{"type", longType}}, unknownError(longType.substr(0, 64)));
+    unsupported({{"type", type}}, unknownError(type));
+    ASSERT_EQ(logs.size(), 1u);
+    EXPECT_FALSE(logs.front().contains('\n'));
+    EXPECT_TRUE(logs.front().contains("type=\"odd\\u0000\\n")) << logs.front().toStdString();
+    EXPECT_TRUE(logs.front().endsWith("\"...")) << logs.front().toStdString();
+}
 
 TEST_F(StreamMessageTableTest, EveryClientMessageReachesItsHandlerAndUnknownStaysUsable) { checkAll(); }
 

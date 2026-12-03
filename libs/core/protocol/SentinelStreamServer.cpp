@@ -25,6 +25,7 @@
 #include "FlowChunkWire.hpp"
 #include <list>
 #include "SentinelLogging.hpp"
+#include "LogString.hpp"
 #include "../servermodel/SessionManager.hpp"
 #include <boost/beast/core.hpp>
 #include <boost/beast/ssl.hpp>
@@ -523,7 +524,7 @@ class Session : public std::enable_shared_from_this<Session> {
         it->second->store(true);
         tpoRequestCancel_.erase(it);
         std::erase_if(overlayHistory_, [&](const auto& q) { return q.requestId == requestId; });
-        sLog_Data("TPO history cancelled: peer=" << peer_ << " request_id=" << requestId);
+        sLog_Data("TPO history cancelled: peer=" << peer_ << " request_id=" << sentinel::logging::logString(requestId));
     }
     void armOverlayTimer() {
         if (closing_.load()) return;
@@ -538,8 +539,8 @@ class Session : public std::enable_shared_from_this<Session> {
     // Overlay errors echo the client's request_id (TPO history) so it can pace pages.
     void send_overlay_error(const std::string& symbol, const std::string& requestId, const std::string& message) {
         if (requestId.empty()) { send_error("trade_overlay", symbol, message); return; }
-        sLog_Warning("Sending error to client: peer=" << peer_ << " context=trade_overlay symbol=" << symbol
-                     << " request_id=" << requestId << " message=" << message);
+        sLog_Warning("Sending error to client: peer=" << peer_ << " context=trade_overlay symbol=" << sentinel::logging::logString(symbol)
+                     << " request_id=" << sentinel::logging::logString(requestId) << " message=" << sentinel::logging::logString(message, 256));
         do_write(nlohmann::json{{"type", "error"}, {"context", "trade_overlay"}, {"symbol", symbol},
                                 {"request_id", requestId}, {"message", message}}.dump());
     }
@@ -648,10 +649,10 @@ class Session : public std::enable_shared_from_this<Session> {
                     result.error = "overlay trade budget exceeded";
                 } else {
                     if (budgetExceeded)
-                        sLog_Data("TPO history trade budget: symbol=" << q.symbol
+                        sLog_Data("TPO history trade budget: symbol=" << sentinel::logging::logString(q.symbol)
                                   << " window_start_ms=" << window.startMs << " window_end_ms=" << window.endMs
                                   << " trades_kept=" << trades.size() << " retained_from_ms=" << retainedFromMs
-                                  << " request_id=" << q.requestId);
+                                  << " request_id=" << sentinel::logging::logString(q.requestId));
                     const auto candles = trade_overlay::fetchTpoCandles(q, retainedFromMs,
                         [rest, &q](int64_t startSec, int64_t endSec, int64_t granularitySec, int limit) {
                             const char* name = trade_overlay::candleGranularityName(granularitySec);
@@ -662,7 +663,7 @@ class Session : public std::enable_shared_from_this<Session> {
                         result.error = "overlay history cancelled";
                     } else if (!candles.ok) {
                         result.error = "TPO candle history fetch failed: " + candles.error;
-                        sLog_Warning("Trade overlay candle fetch failed: symbol=" << q.symbol << " error=" << candles.error);
+                        sLog_Warning("Trade overlay candle fetch failed: symbol=" << sentinel::logging::logString(q.symbol) << " error=" << sentinel::logging::logString(candles.error, 256));
                     } else result = trade_overlay::build(q, trades, candles.candles, retainedFromMs);
                 }
                 return result;
@@ -685,7 +686,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 }
                 if (!q.requestId.empty()) self.tpoRequestCancel_.erase(q.requestId);
                 if (!result.error.empty()) {
-                    sLog_DataN(5000, "Trade overlay not published: symbol=" << q.symbol << " error=" << result.error);
+                    sLog_DataN(5000, "Trade overlay not published: symbol=" << sentinel::logging::logString(q.symbol) << " error=" << sentinel::logging::logString(result.error, 256));
                     self.send_overlay_publish_error(q, result.error);
                     return;
                 }
@@ -695,7 +696,7 @@ class Session : public std::enable_shared_from_this<Session> {
                     it->second.lastLiveError.clear();
                 }
                 for (const auto& message : result.messages) self.do_write(message);
-                sLog_Probe("overlay.publish", "symbol=" << q.symbol << " messages=" << result.messages.size()
+                sLog_Probe("overlay.publish", "symbol=" << sentinel::logging::logString(q.symbol) << " messages=" << result.messages.size()
                            << " tf=" << q.tpoMs << " tick=" << result.grid.tick);
             });
         overlayBusy_ = queued;
@@ -716,13 +717,13 @@ class Session : public std::enable_shared_from_this<Session> {
     void sendChunkError(uint64_t req, const heatmap::ChunkKey& key, heatmap::ChunkError code,
                         const std::string& message) {
         sLog_Probe("chunks.refuse", "peer=" << peer_ << " req=" << req << " start=" << key.startMs
-                   << " code=" << heatmap::chunkErrorName(code) << " message=" << message);
+                   << " code=" << heatmap::chunkErrorName(code) << " message=" << sentinel::logging::logString(message, 256));
         do_write(chunkEnvelope(req, *recording::chunkErrorFrame(key, code, message)), true);
     }
     void handleHeatmapChunkRequest(const nlohmann::json& j) {
         protocol::chunkwire::Request q;
         if (const auto error = protocol::chunkwire::parseRequest(j, q)) {
-            sLog_Warning("Chunk request rejected: peer=" << peer_ << " req=" << q.req << " reason=" << *error);
+            sLog_Warning("Chunk request rejected: peer=" << peer_ << " req=" << q.req << " reason=" << sentinel::logging::logString(*error, 256));
             sendChunkError(q.req, {q.symbol, q.source, q.levelMs, 0}, heatmap::ChunkError::InvalidRequest, *error);
             return;
         }
@@ -747,7 +748,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
                 [key, req = q.req](Session& self, std::optional<std::string> payload, std::string error) {
                     if (!payload) {
-                        sLog_Warning("Heatmap chunk request failed: symbol=" << key.symbol << " error=" << error);
+                        sLog_Warning("Heatmap chunk request failed: symbol=" << sentinel::logging::logString(key.symbol) << " error=" << sentinel::logging::logString(error, 256));
                         payload = chunkEnvelope(req, *recording::chunkErrorFrame(
                             key, heatmap::ChunkError::BuildFailed, "chunk build failed"));
                     }
@@ -760,8 +761,8 @@ class Session : public std::enable_shared_from_this<Session> {
             }
             ++admitted;
         }
-        sLog_Probe("chunks.request", "peer=" << peer_ << " req=" << q.req << " symbol=" << q.symbol
-                   << " source=" << q.source << " level=" << q.levelMs << " starts=" << q.starts.size()
+        sLog_Probe("chunks.request", "peer=" << peer_ << " req=" << q.req << " symbol=" << sentinel::logging::logString(q.symbol)
+                   << " source=" << sentinel::logging::logString(q.source) << " level=" << q.levelMs << " starts=" << q.starts.size()
                    << " admitted=" << admitted << " jobs=" << chunkJobs_ << " bytes=" << chunkBytes_);
     }
     // Executor: job accounting has settled; admit the completed payload.
@@ -790,7 +791,7 @@ class Session : public std::enable_shared_from_this<Session> {
             }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
             [service, batch, n, key](Session& self, std::optional<Result> result, std::string error) {
                 if (!result) {
-                    sLog_Warning("Flow chunk request failed instrument=" << key.instrument << " start=" << key.startMs << " error=" << error);
+                    sLog_Warning("Flow chunk request failed instrument=" << sentinel::logging::logString(key.instrument) << " start=" << key.startMs << " error=" << sentinel::logging::logString(error, 256));
                     recording::FlowChunkService::Reply reply;
                     reply.bytes = recording::FlowChunkService::error(key, heatmap::ChunkError::BuildFailed,
                                                                       "flow chunk build failed");
@@ -884,7 +885,7 @@ class Session : public std::enable_shared_from_this<Session> {
             }, [] {}, [state](Session&) { state->busy = false; },
             [service, id, state](Session& self, std::optional<Result> result, std::string error) {
                 if (!result) {
-                    sLog_Warning("Flow chunk availability failed instrument=" << id << " error=" << error);
+                    sLog_Warning("Flow chunk availability failed instrument=" << sentinel::logging::logString(id) << " error=" << sentinel::logging::logString(error, 256));
                     return;
                 }
                 auto& [snapshot, payload] = *result;
@@ -949,7 +950,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 if (it != self.availability_.end()) it->second.busy = false;
             }, [symbol, fingerprint](Session& self, std::optional<std::string> payload, std::string error) mutable {
                 if (!payload) {
-                    sLog_Warning("Heatmap availability failed: symbol=" << symbol << " error=" << error);
+                    sLog_Warning("Heatmap availability failed: symbol=" << sentinel::logging::logString(symbol) << " error=" << sentinel::logging::logString(error, 256));
                     return;
                 }
                 self.onAvailability(symbol, std::move(fingerprint), std::move(*payload));
@@ -1006,7 +1007,7 @@ class Session : public std::enable_shared_from_this<Session> {
             }
             return true;
         });
-        sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << symbol
+        sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
                   << " removed=" << removed << " subscriptions=" << subscriptions_.size());
     }
 
@@ -1023,7 +1024,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 return;
             }
             const bool inserted = subscriptions_.insert(symbol).second;
-            sLog_Data("Client subscribe: peer=" << peer_ << " symbol=" << symbol
+            sLog_Data("Client subscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
                       << " new=" << inserted << " subscriptions=" << subscriptions_.size());
 
             nlohmann::json ack;
@@ -1052,7 +1053,7 @@ class Session : public std::enable_shared_from_this<Session> {
         if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
             it->second->active.store(false);
             rawViews_.erase(it);
-            sLog_Data("Raw heatmap unsubscribe: peer=" << peer_ << " symbol=" << symbol);
+            sLog_Data("Raw heatmap unsubscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol));
         }
     }
 
@@ -1089,7 +1090,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 // the request and retries it; live bars still flow.
                 const int64_t startTimeMs =
                     std::max<int64_t>(0, endTimeMs - timeframeMs * static_cast<int64_t>(limit));
-                sLog_Probe("candles.warming", "symbol=" << symbol << " tfMs=" << timeframeMs
+                sLog_Probe("candles.warming", "symbol=" << sentinel::logging::logString(symbol) << " tfMs=" << timeframeMs
                                                         << " endMs=" << endTimeMs);
                 do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
                                             nlohmann::json::array(), true).dump());
@@ -1108,7 +1109,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 auto item = candleItem(bar, timeframeMs, isClosed);
                 arr.push_back(std::move(item));
             }
-            sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs << " source=memory"
+            sLog_Data("Candle history sent: symbol=" << sentinel::logging::logString(symbol) << " tfMs=" << timeframeMs << " source=memory"
                                                      << " endMs=" << endTimeMs << " limit=" << limit
                                                      << " candles=" << arr.size());
             do_write(candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs,
@@ -1142,7 +1143,7 @@ class Session : public std::enable_shared_from_this<Session> {
                     auto item = candleItem(bar, timeframeMs, bar.is_closed);
                     arr.push_back(std::move(item));
                 }
-                sLog_Data("Candle history sent: symbol=" << symbol << " tfMs=" << timeframeMs
+                sLog_Data("Candle history sent: symbol=" << sentinel::logging::logString(symbol) << " tfMs=" << timeframeMs
                                                          << " source=rest window=[" << startTimeMs << ".."
                                                          << endTimeMs << "]"
                                                          << " limit=" << limit << " candles=" << arr.size());
@@ -1161,7 +1162,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 auto cmd = trading::parseTradeCommandJson(msg);
                 owner_->tradingSessionPtr()->processTradeCommand(cmd);
             } catch (const std::exception& ex) {
-                sLog_Error("trade_command parse error: peer=" << peer_ << " error=" << ex.what());
+                sLog_Error("trade_command parse error: peer=" << peer_ << " error=" << sentinel::logging::logString(ex.what(), 256));
             }
         }
     }
@@ -1181,24 +1182,24 @@ class Session : public std::enable_shared_from_this<Session> {
                 params.skewBps         = paramsJ.value("skew_bps", 5.0);
                 if (action == "start") {
                     if (owner_->tradingSessionPtr()->startAlgo(algoId, symbol, params)) {
-                        sLog_App("LiveTradingSession: started algo=" << algoId << " symbol=" << symbol
+                        sLog_App("LiveTradingSession: started algo=" << sentinel::logging::logString(algoId) << " symbol=" << sentinel::logging::logString(symbol)
                                  << " spreadBps=" << params.spreadBps << " orderQty=" << params.orderQty
                                  << " maxPositionQty=" << params.maxPositionQty
                                  << " skewBps=" << params.skewBps);
                     } else {
-                        sLog_Warning("LiveTradingSession: start refused algo=" << algoId
-                                     << " symbol=" << symbol);
+                        sLog_Warning("LiveTradingSession: start refused algo=" << sentinel::logging::logString(algoId)
+                                     << " symbol=" << sentinel::logging::logString(symbol));
                     }
                 } else if (action == "stop") {
                     owner_->tradingSessionPtr()->stopAlgo(algoId);
-                    sLog_App("LiveTradingSession: stopped algo=" << algoId);
+                    sLog_App("LiveTradingSession: stopped algo=" << sentinel::logging::logString(algoId));
                 } else {
-                    sLog_Warning("algo_command ignored: unknown action=" << action
-                                 << " algo=" << algoId);
+                    sLog_Warning("algo_command ignored: unknown action=" << sentinel::logging::logString(action)
+                                 << " algo=" << sentinel::logging::logString(algoId));
                 }
                 owner_->broadcastTradingSnapshot("algo_command", commandId);
             } catch (const std::exception& ex) {
-                sLog_Error("algo_command error: peer=" << peer_ << " error=" << ex.what());
+                sLog_Error("algo_command error: peer=" << peer_ << " error=" << sentinel::logging::logString(ex.what(), 256));
             }
         }
     }
@@ -1433,6 +1434,10 @@ public:
                     return;
                 }
             }
+            static sentinel::log_throttle::Site warnings;
+            uint32_t suppressed = 0;
+            const bool logWarning = warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed);
+            const auto typeForLog = logWarning ? sentinel::logging::logString(type) : std::string{};
             if (type.size() > 64) {
                 size_t end = 64;
                 // Parsed JSON strings are valid UTF-8; back up over continuation bytes.
@@ -1443,16 +1448,14 @@ public:
                        {"request_type", type}, {"message", "unsupported message type"}};
             if (const auto req = j.find("req"); req != j.end() && req->is_number_unsigned())
                 error["req"] = *req;
-            static sentinel::log_throttle::Site warnings;
-            uint32_t suppressed = 0;
-            if (warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed)) {
-                sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << type
+            if (logWarning) {
+                sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << typeForLog
                              << sentinel::log_throttle::Suppressed{suppressed});
             }
             do_write(error.dump());
         } catch (const std::exception& e) {
             sLog_Error("Server message parse error: peer=" << peer_ << " bytes=" << msg.size()
-                       << " error=" << e.what());
+                       << " error=" << sentinel::logging::logString(e.what(), 256));
         }
     }
 
@@ -1662,7 +1665,7 @@ public:
         entry.lastSentMs = nowMs;
         entry.hasLast = true;
         entry.pending = false;
-        sLog_Probe("candles.update", "symbol=" << sym << " tfMs=" << timeframeMs << " start=" << bar.timestamp_ms
+        sLog_Probe("candles.update", "symbol=" << sentinel::logging::logString(sym) << " tfMs=" << timeframeMs << " start=" << bar.timestamp_ms
                                                << " end=" << (bar.timestamp_ms + timeframeMs) << " now=" << nowMs
                                                << " seq=" << entry.seq
                                                << " closed=" << (bar.is_closed ? "true" : "false"));
@@ -1728,7 +1731,7 @@ public:
         entry.symbol = sym;
         entry.timeframeMs = timeframeMs;
         entry.tickSize = candleTickFor(sym);
-        sLog_Probe("candles.closed", "symbol=" << sym << " tfMs=" << timeframeMs << " start=" << bar.timestamp_ms
+        sLog_Probe("candles.closed", "symbol=" << sentinel::logging::logString(sym) << " tfMs=" << timeframeMs << " start=" << bar.timestamp_ms
                                                << " end=" << (bar.timestamp_ms + timeframeMs)
                                                << " now=" << entry.lastSentMs << " seq=" << entry.seq);
 
@@ -2030,8 +2033,8 @@ public:
                 if (frame.bytes->size() > recording::kRawLiveByteBudget - 14) {
                     uint32_t suppressed = 0;
                     if (warning->admit(5000, sentinel::log_throttle::nowMs(), suppressed))
-                        sLog_Warning("Raw heatmap live frame exceeds byte budget: symbol=" << v.symbol
-                            << " source=" << source << " bytes=" << frame.bytes->size()+14
+                        sLog_Warning("Raw heatmap live frame exceeds byte budget: symbol=" << sentinel::logging::logString(v.symbol)
+                            << " source=" << sentinel::logging::logString(source) << " bytes=" << frame.bytes->size()+14
                             << sentinel::log_throttle::Suppressed{suppressed});
                     return false;
                 }
@@ -2056,7 +2059,7 @@ public:
         if (!subscription) { refuse(heatmap::ChunkError::Busy, "raw live service capacity reached or stopped"); return; }
         *token = subscription;
         rawViews_[view.symbol] = std::move(subscription);
-        sLog_Data("Raw heatmap subscribe: peer=" << peer_ << " symbol=" << view.symbol
+        sLog_Data("Raw heatmap subscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(view.symbol)
             << " sub=" << view.sub << " sources=" << view.sources.size() << " since=" << view.sinceMs);
     }
 
@@ -2131,8 +2134,8 @@ public:
     }
 
     void send_error(const std::string& context, const std::string& symbol, const std::string& message) {
-        sLog_Warning("Sending error to client: peer=" << peer_ << " context=" << context
-                     << " symbol=" << symbol << " message=" << message);
+        sLog_Warning("Sending error to client: peer=" << peer_ << " context=" << sentinel::logging::logString(context)
+                     << " symbol=" << sentinel::logging::logString(symbol) << " message=" << sentinel::logging::logString(message, 256));
         nlohmann::json err;
         err["type"] = "error";
         err["context"] = context;
@@ -2316,7 +2319,7 @@ bool SentinelStreamServer::submitHistoryTask(HistoryPool pool, std::function<voi
             try {
                 task();
             } catch (const std::exception& ex) {
-                sLog_Error("History worker task failed: " << ex.what());
+                sLog_Error("History worker task failed: " << sentinel::logging::logString(ex.what(), 256));
             } catch (...) {
                 sLog_Error("History worker task failed with an unknown exception");
             }
@@ -2611,7 +2614,7 @@ void SentinelStreamServer::unregisterSession(const Session* session) {
 
 SentinelStreamServer::FeedAdmission SentinelStreamServer::notifyClientSubscribed(const std::string& symbol) {
     const auto result = m_feedAdmissionHandler ? m_feedAdmissionHandler(symbol) : FeedAdmission::InvalidProduct;
-    if (result != FeedAdmission::Accepted) sLog_Error("Feed refused: symbol=" << symbol << " code=invalid_product");
+    if (result != FeedAdmission::Accepted) sLog_Error("Feed refused: symbol=" << sentinel::logging::logString(symbol) << " code=invalid_product");
     return result;
 }
 
@@ -2681,7 +2684,7 @@ void SentinelStreamServer::broadcastTradingSnapshot(const std::string& reason, c
     auto snapshot = m_tradingSession->snapshot();
     snapshot.reason = reason;
     snapshot.commandId = commandId;
-    sLog_App("trading_snapshot broadcast: reason=" << reason << " command=" << commandId
+    sLog_App("trading_snapshot broadcast: reason=" << sentinel::logging::logString(reason) << " command=" << sentinel::logging::logString(commandId)
              << " epoch=" << snapshot.epoch << " positions=" << snapshot.positions.size()
              << " openOrders=" << snapshot.openOrders.size()
              << " runningAlgos=" << snapshot.runningAlgos.size());
