@@ -207,13 +207,24 @@ if one is lost, rebuild it from the original journal while the preceding snapsho
 is still available. Without that snapshot or a valid midnight anchor, a lost
 book cannot be invented.
 
-Before installation, the reader validates any overlap through the existing
-checkpoint. It retains those decoded records for one later application (bounded
-to a conservative 256 MiB estimate including JSON metadata), so validation does
-not double the decoded-record count. Damage or an unavailable/oversize committed
-overlap selects snapshot fallback: otherwise changed RAWL2 could disagree with
-already committed HMC2 and repeatedly fail duplicate verification. No consumer
-has been attached when this fallback is chosen.
+The committed overlap (anchor cursor through the existing checkpoint, at most
+one quarter plus the selected block) is read twice and never held in memory, so
+restore memory does not grow with a product's volume and no size limit decides
+whether an anchor is usable. Pass 1, before installation, streams the overlap to
+the checkpoint and keeps only a record count and an in-process fingerprint.
+Damage or an unavailable committed overlap selects snapshot fallback: otherwise
+changed RAWL2 could disagree with already committed HMC2 and repeatedly fail
+duplicate verification. No consumer has been attached when this fallback is
+chosen. Pass 2 opens a fresh cursor on the same file catalog at the anchor
+cursor, and the normal replay loop applies the overlap. Before it applies each
+overlap record it checks the same run, no gap (except a midnight resume
+cursor's saved gap), strictly increasing positions and no position past the
+checkpoint; at the checkpoint the count and fingerprint must equal pass 1's,
+and the journal must not end first. Pass 2 runs after consumers are attached,
+so a difference cannot re-enter fallback: the attempt fails before the
+differing record is applied and before the checkpoint can advance
+(`Roller anchor overlap replay rejected ... reason=...`). The retry's pass 1
+then sees lasting damage and falls back as above.
 
 The original recorder output floor travels with its state. Replay overlap uses
 HMC2's existing exact-duplicate verification and reconstructs its compression

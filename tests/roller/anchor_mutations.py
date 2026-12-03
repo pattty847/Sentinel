@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 os.chdir(ROOT)
@@ -75,7 +76,7 @@ MUTATIONS = [
      'if (o.anchorAllowed && !o.anchorAllowed(cursorPos)) continue;',
      ';', 'AnchorReplay.AnchorAheadOfCheckpointOrHandshakeIsNotInstalled'),
     ("fallback on incompatible policy", ROLLER,
-     'if (a.identity != expected) throw std::runtime_error("anchor policy/range mismatch");',
+     'throw std::runtime_error("anchor policy/range mismatch");',
      ';', 'AnchorReplay.CorruptMissingAndAheadCandidatesFallbackIdentically'),
     ("retention uses actual durable time", ROLLER,
      'AnchorStore::prune(anchorRoot,o.product,receiveThrough);',
@@ -105,11 +106,38 @@ MUTATIONS = [
     ("boundary timing visibility", ROLLER,
      ' exportMs=', ' omittedMs=', 'AnchorReplay.WriteTimingAndStrictRebuildFailures'),
     ("throwing overlap stops older retries", ROLLER,
-     'rejectedPrefix = true; // any reader/retention exception makes older candidates redundant',
+     'rejectedPrefix = true; // any reader exception makes older candidates redundant',
      '; // injected unbounded older-candidate retries', 'AnchorReplay.ThrowingOverlapReaderRejectsOlderCandidates'),
     ("prune errors remain observable", ROLLER,
      'if (error) throw std::system_error(error,"anchor prune");',
      ';', 'AnchorReplay.PruneFailureIsNonFatalUnlessRebuilding'),
+    ("pass 2 replays the overlap from a fresh cursor", ROLLER,
+     'if (checked != cursor.pos) {',
+     'if (false) {', 'AnchorReplay.RestartLateInQuarterRestoresFromAnchor'),
+    ("pass 2 same run", ROLLER,
+     'if (input.pos.run != c.end.run) overlapMismatch("different run");',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
+    ("pass 2 gap", ROLLER,
+     'if (input.gapBefore && !(c.firstMayGap && c.seen.records == 0)) overlapMismatch("gap");',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
+    ("pass 2 gap on real damage", ROLLER,
+     'if (input.gapBefore && !(c.firstMayGap && c.seen.records == 0)) overlapMismatch("gap");',
+     '', 'AnchorReplay.JournalDamageBetweenPassesFailsClosedThenFallsBack'),
+    ("pass 2 record order", ROLLER,
+     'if (c.last && at <= std::pair(c.last->block,c.last->record)) overlapMismatch("out of order");',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
+    ("pass 2 never past the checkpoint", ROLLER,
+     'if (at > std::pair(c.end.block,c.end.record)) overlapMismatch("passed the checkpoint");',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
+    ("pass 2 never short of the checkpoint", ROLLER,
+     'if (!o.cancelled || !o.cancelled()) overlapMismatch("ended before the checkpoint");',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
+    ("pass 2 same records at the checkpoint", ROLLER,
+     'if (c.seen != c.expected) overlapMismatch("records differ");',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
+    ("pass 2 fingerprint covers payload bytes", ROLLER,
+     'mix(std::hash<std::string_view>{}(r.record.payload)); ',
+     '', 'AnchorReplay.ReplayPassDifferenceFailsBeforeApplyingOrCommitting'),
     ("abandoned QSaveFile cleanup", STORE,
      "if (name.size() <= 12 || name[11] != '.') continue;",
      'continue;', 'AnchorStore.PruneOnlyStaleRecognizedTemporariesAndReportErrors'),
@@ -139,7 +167,9 @@ def test(case, killed=False):
         raise RuntimeError('Restored test failed:\n' + p.stdout[-8000:])
 
 
-for name, file, before, after, case in MUTATIONS:
+# Optional arguments select mutants whose name contains any of them.
+selected = [m for m in MUTATIONS if len(sys.argv) < 2 or any(a in m[0] for a in sys.argv[1:])]
+for name, file, before, after, case in selected:
     path = ROOT/file
     original = path.read_text()
     if original.count(before) != 1:
@@ -154,4 +184,4 @@ for name, file, before, after, case in MUTATIONS:
         build()
     test(case)
     print(f'RESTORED: {name}: PASS', flush=True)
-print(f'ANCHOR_MUTATIONS: {len(MUTATIONS)}/{len(MUTATIONS)} killed; restored checks passed', flush=True)
+print(f'ANCHOR_MUTATIONS: {len(selected)}/{len(selected)} killed (of {len(MUTATIONS)}); restored checks passed', flush=True)

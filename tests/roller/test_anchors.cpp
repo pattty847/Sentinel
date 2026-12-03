@@ -336,9 +336,10 @@ std::string bookFrame(const std::string& product, bool snapshot, int i) {
         {"updates",json::array({{{"side","bid"},{"price_level","99999"},{"new_quantity",std::to_string(1+i%7)}},
                               {{"side","offer"},{"price_level","100001"},{"new_quantity","3.12345678901234"}}})}}})}}).dump();
 }
-void replayFixture(const fs::path& root, int64_t duration=2*3'600'000, int64_t first=0, bool resnapshot=false) {
+void replayFixture(const fs::path& root, int64_t duration=2*3'600'000, int64_t first=0, bool resnapshot=false,
+                   const json& metadata=meta()) {
     capture::WriterConfig cfg; cfg.root=QString::fromStdString(root.string()); cfg.fsyncBlocks=0;
-    capture::Writer w(cfg,{{"product_metadata",meta()}});
+    capture::Writer w(cfg,{{"product_metadata",metadata}});
     // Original grid snapshot is in the previous day's file. Today has no snapshot.
     w.append({capture::Kind::Frame,{(Epoch-1000)*1000000,0},1,bookFrame("BTC-USD",true,0)});
     for (int64_t t=first;t<=duration+5000;t+=1000)
@@ -373,12 +374,14 @@ TEST(AnchorReplay, EveryQuarterBoundedResumeAndIndependentMidnight) {
         const auto chunk=roll(resumed);
         ASSERT_TRUE(chunk["days"][0].contains("anchorBoundaryMs")) << chunk.dump();
         EXPECT_EQ(chunk["days"][0]["anchorBoundaryMs"],Epoch+quarter*Quarter) << chunk.dump();
-        EXPECT_LE(replayDecoded(chunk),950u);
+        // Runaway guard: the committed overlap is read twice by design (pass 1
+        // validates, pass 2 replays), so about twice the one-read bound of 950.
+        EXPECT_LE(replayDecoded(chunk),1900u);
         EXPECT_EQ(chunk["days"][0]["anchorCandidatesDecoded"],1);
         if (quarter==7) { resumed.cancelled={}; resumed.onApplied={}; roll(resumed); }
     }
     parity(full.outputRoot,resumed.outputRoot,"BTC-USD",full.toMs);
-    std::cout<<"ANCHOR_SYNTHETIC every_quarter=8 replay_decoded_bound=950 midnight_independent=true hmc2_diff=0\n";
+    std::cout<<"ANCHOR_SYNTHETIC every_quarter=8 replay_decoded_bound=1900 midnight_independent=true hmc2_diff=0\n";
 }
 TEST(AnchorReplay, OldOneSidedPolicyRejectsStateAndReplaysWithExistingCheckpoint) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
@@ -842,4 +845,203 @@ TEST(AnchorReplay, PruneFailureIsNonFatalUnlessRebuilding) {
     EXPECT_EQ(logs.count("Roller anchor Prune failed product="),1); EXPECT_EQ(anchorMetric(registry),before+1);
     o.anchorFailuresFatal=true; o.outputRoot=root/"fatal";
     EXPECT_THROW(roll(o),std::runtime_error);
+}
+namespace {
+// Product metadata large enough that the removed in-memory overlap buffer (a
+// 256 MiB estimate charging 8x the metadata JSON to every record) overflowed
+// after about 8 minutes of this 1 record/s fixture. Real BTC-USD reached the
+// same bound with small metadata and many records; this models only the bound.
+json heavyMeta() { auto m=meta(); m["padding"]=std::string(64*1024,'x'); return m; }
+// The stopped server: rolls until the first record at or after stopMs.
+void stoppedRoll(RollOptions o, int64_t stopMs) {
+    o.productWriterLease=true;
+    bool stop=false; o.cancelled=[&]{return stop;};
+    o.onApplied=[&](const auto& r){ if(r.record.time.systemNs/1000000>=stopMs) stop=true; };
+    roll(o);
+}
+json restartRoll(RollOptions o) { o.productWriterLease=true; o.writeAnchors=false; return roll(o); }
+std::string slurp(const fs::path& path) {
+    std::ifstream in(path,std::ios::binary); return {std::istreambuf_iterator<char>(in),{}};
+}
+JournalPos checkpointPos(const RollOptions& o) {
+    json cp; std::ifstream in(o.outputRoot/o.product/"roller.json"); in>>cp;
+    return cp.at("days").at(std::to_string(Epoch)).at("pos").get<JournalPos>();
+}
+RollOptions referenceRoll(const fs::path& raw, const fs::path& out) {
+    RollOptions r{raw,out,"BTC-USD",Epoch,Epoch+3'600'000};
+    r.productWriterLease=true; r.writeAnchors=false; r.useAnchors=false;
+    roll(r); return r;
+}
+// The failed attempt left the committed prefix and checkpoint exactly as found.
+struct Untouched {
+    fs::path root; std::map<std::string,std::string> hmc2; std::string checkpoint;
+    explicit Untouched(fs::path r) : root(std::move(r)), hmc2(files(root)), checkpoint(slurp(root/"BTC-USD"/"roller.json")) {}
+    void check(const std::string& label) const {
+        EXPECT_TRUE(files(root)==hmc2) << label << ": HMC2 bytes changed";
+        EXPECT_EQ(slurp(root/"BTC-USD"/"roller.json"),checkpoint) << label << ": checkpoint changed";
+    }
+};
+}
+TEST(AnchorReplay, RestartLateInQuarterRestoresFromAnchor) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    replayFixture(root/"raw",3'600'000,0,false,heavyMeta());
+    const auto reference=referenceRoll(root/"raw",root/"reference");
+    auto o=reference; o.outputRoot=root/"restart"; o.writeAnchors=true; o.useAnchors=true;
+    // 14 minutes past the 00:15 anchor: the committed overlap is most of a quarter.
+    stoppedRoll(o,Epoch+Quarter+14*Minute);
+    unsigned opens=0;
+    o.anchorReaderForTest=[&](const JournalPos& pos) {
+        ++opens; return std::make_unique<JournalReader>(o.journalRoot,o.product,pos);
+    };
+    AnchorLogs logs;
+    const auto report=restartRoll(o);
+    const auto& day=report["days"][0];
+    ASSERT_TRUE(day.contains("anchorBoundaryMs")) << report.dump();
+    EXPECT_EQ(day["anchorBoundaryMs"],Epoch+Quarter) << "restored from the newest anchor, not midnight";
+    EXPECT_FALSE(day.contains("anchorRejection")) << report.dump();
+    EXPECT_EQ(logs.count("Roller anchor fallback"),0u);
+    EXPECT_EQ(day["anchorCandidatesDecoded"],1);
+    EXPECT_EQ(opens,1u) << "pass 2 reuses the validated catalog, never a second directory walk";
+    // Runaway guard: two reads of at most a quarter plus the selected block,
+    // plus the 46 minutes after the checkpoint.
+    EXPECT_LE(replayDecoded(report),2*(Quarter/1000+50)+47*60u);
+    EXPECT_EQ(day["committedThroughMs"],o.toMs);
+    parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
+}
+TEST(AnchorReplay, RestartFromMidnightResumeCursorReplaysOverlap) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    replayFixture(root/"raw",3'600'000,0,false,heavyMeta());
+    const auto reference=referenceRoll(root/"raw",root/"reference");
+    auto o=reference; o.outputRoot=root/"restart"; o.writeAnchors=true; o.useAnchors=true;
+    // Before the 00:15 anchor exists, so the midnight anchor and its resume cursor are newest.
+    stoppedRoll(o,Epoch+14*Minute);
+    const auto report=restartRoll(o);
+    const auto& day=report["days"][0];
+    ASSERT_TRUE(day.contains("anchorBoundaryMs")) << report.dump();
+    EXPECT_EQ(day["anchorBoundaryMs"],Epoch);
+    EXPECT_FALSE(day.contains("anchorRejection")) << report.dump();
+    const auto midnight=AnchorStore::load(AnchorStore::candidates(o.outputRoot,"BTC-USD",Epoch).back());
+    ASSERT_EQ(midnight.boundaryMs,Epoch);
+    EXPECT_FALSE(json::from_cbor(midnight.feed.bytes).at("resumeAt").is_null()) << "covers the resume-cursor path";
+    EXPECT_EQ(day["committedThroughMs"],o.toMs);
+    parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
+}
+// Pass 2 is applied after consumers attach. Any difference from pass 1 must
+// fail the attempt before the differing record is applied, publish nothing and
+// leave HMC2 and the checkpoint untouched; an unchanged retry then restores.
+TEST(AnchorReplay, ReplayPassDifferenceFailsBeforeApplyingOrCommitting) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    replayFixture(root/"raw",3'600'000);
+    const auto reference=referenceRoll(root/"raw",root/"reference");
+    auto stopped=reference; stopped.outputRoot=root/"stopped"; stopped.writeAnchors=true; stopped.useAnchors=true;
+    stoppedRoll(stopped,Epoch+Quarter+14*Minute);
+    const auto end=checkpointPos(stopped);
+    JournalPos beforeEnd;
+    {
+        JournalReader reader(root/"raw","BTC-USD"); JournalRecord r;
+        while (reader.next(r) && r.pos!=end) beforeEnd=r.pos;
+    }
+    const std::map<std::string,std::string> reasons={
+        {"run","different run"},{"gap","gap"},{"repeat","out of order"},{"skip","records differ"},
+        {"bytes","records differ"},{"past","passed the checkpoint"},{"short","ended before the checkpoint"}};
+    for (const auto& [mode,reason]:reasons) {
+        auto o=stopped; o.outputRoot=root/mode;
+        fs::copy(stopped.outputRoot,o.outputRoot,fs::copy_options::recursive);
+        const Untouched untouched(o.outputRoot);
+        size_t published=0; o.publisher=[&](auto){ ++published; };
+        int n=0; JournalRecord previous;
+        o.nextRecord=[&](JournalReader& reader, JournalRecord& in) {
+            if (!reader.next(in)) return false;
+            ++n;
+            if (mode=="run" && n==100) in.pos.run="other-run";
+            if (mode=="gap" && n==100) in.gapBefore=true;
+            if (mode=="repeat" && n==100) in=previous;
+            // Only the checkpoint follows a skip: no record after a gap is applied.
+            if (mode=="skip" && in.pos==beforeEnd && !reader.next(in)) return false;
+            if (mode=="bytes" && in.pos==end) in.record.payload+=' ';
+            if (mode=="past" && in.pos==end && !reader.next(in)) return false;
+            if (mode=="short" && n==100) return false;
+            previous=in; return true;
+        };
+        AnchorLogs logs;
+        try { restartRoll(o); ADD_FAILURE() << mode << ": installed a changed overlap"; }
+        catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find("anchor committed overlap changed on replay: "+reason),std::string::npos)
+                << mode << ": " << e.what();
+        }
+        EXPECT_EQ(logs.count("Roller anchor overlap replay rejected product=BTC-USD"),1u) << mode;
+        EXPECT_EQ(published,0u) << mode;
+        untouched.check(mode);
+        o.nextRecord={}; o.publisher={};
+        const auto retry=restartRoll(o);
+        EXPECT_EQ(retry["days"][0].value("anchorBoundaryMs",int64_t{}),Epoch+Quarter) << mode << retry.dump();
+        parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
+    }
+}
+// Real journal damage after pass 1 validated the overlap and before pass 2
+// replays it: changed bytes (a corrupt block) or a truncated segment.
+TEST(AnchorReplay, JournalDamageBetweenPassesFailsClosedThenFallsBack) {
+    for (const std::string mode:{"bytes","truncated"}) {
+        QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+        replayFixture(root/"raw",3'600'000,0,true);
+        RollOptions o{root/"raw",root/"restart","BTC-USD",Epoch,Epoch+3'600'000};
+        stoppedRoll(o,Epoch+Quarter+14*Minute);
+        fs::copy(o.outputRoot,root/"reference",fs::copy_options::recursive);
+        const Untouched untouched(o.outputRoot);
+        const auto end=checkpointPos(o);
+        fs::path file; uint64_t offset=0;
+        const JournalReader inventory(root/"raw","BTC-USD");
+        for (const auto& f:inventory.files()) {
+            for (const auto& block:capture::scan(QString::fromStdString(f.path.string())).index)
+                if (block.firstSystemNs/1000000>=Epoch+Quarter+5*Minute) { file=f.path; offset=block.offset; break; }
+            if (!file.empty()) break;
+        }
+        ASSERT_FALSE(file.empty());
+        bool damaged=false;
+        o.anchorOverlapReadForTest=[&](JournalReader& reader, JournalRecord& r) {
+            const bool present=reader.next(r);
+            if (present && r.pos==end && !damaged) {
+                damaged=true; // pass 1 has validated through the checkpoint
+                if (mode=="truncated") fs::resize_file(file,offset);
+                else {
+                    std::fstream out(file,std::ios::binary|std::ios::in|std::ios::out);
+                    out.seekg(offset+48); char byte; out.read(&byte,1); byte^=1;
+                    out.seekp(offset+48); out.write(&byte,1);
+                }
+            }
+            return present;
+        };
+        size_t published=0; o.publisher=[&](auto){ ++published; };
+        {
+            AnchorLogs logs;
+            try { restartRoll(o); ADD_FAILURE() << mode << ": installed a damaged overlap"; }
+            catch (const std::runtime_error& e) {
+                // A truncated segment ends the file early: pass 2 either runs out
+                // of journal or enters the next segment with a gap.
+                EXPECT_NE(std::string(e.what()).find(mode=="truncated" ? "anchor committed overlap changed on replay: " :
+                          "anchor committed overlap changed on replay: gap"),std::string::npos) << mode << ": " << e.what();
+            }
+            EXPECT_TRUE(damaged) << mode;
+            EXPECT_EQ(logs.count("Roller anchor overlap replay rejected product=BTC-USD"),1u) << mode;
+            EXPECT_EQ(published,0u) << mode;
+            untouched.check(mode);
+        }
+        o.anchorOverlapReadForTest={}; o.publisher={};
+        AnchorLogs logs;
+        if (mode=="truncated") {
+            // The checkpoint itself is gone with the truncated suffix; the retry
+            // rejects the anchor and the existing fallback refuses to guess.
+            EXPECT_THROW(restartRoll(o),std::runtime_error);
+            EXPECT_EQ(logs.count("Roller anchor fallback product=BTC-USD"),1u);
+            continue;
+        }
+        const auto retry=restartRoll(o);
+        EXPECT_FALSE(retry["days"][0].contains("anchorBoundaryMs")) << retry.dump();
+        EXPECT_NE(retry["days"][0].value("anchorRejection","").find("unavailable or damaged"),std::string::npos) << retry.dump();
+        EXPECT_EQ(logs.count("Roller anchor fallback product=BTC-USD"),1u);
+        EXPECT_EQ(retry["days"][0]["committedThroughMs"],o.toMs);
+        auto reference=o; reference.outputRoot=root/"reference"; reference.useAnchors=false;
+        restartRoll(reference);
+        parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
+    }
 }
