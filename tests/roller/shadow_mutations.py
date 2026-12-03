@@ -356,7 +356,7 @@ mutations.extend([
 ])
 # B2-R3: restart candle reconstruction activated (server and GUI).
 SDM = 'libs/core/servermodel/ServerDataModel.cpp'
-SSS = 'libs/core/protocol/StreamSession.cpp'
+SSS = 'libs/core/protocol/StreamSessionCandles.cpp'
 SSC = 'libs/core/protocol/SentinelStreamClient.cpp'
 CBS = 'libs/gui/datasources/CandleBackfillState.hpp'
 WIRE, BACKFILL, SOURCE = 'servermodel/test_candle_wire', 'render/test_CandleBackfillState', 'render/test_CandleDataSource'
