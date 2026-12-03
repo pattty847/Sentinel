@@ -26,9 +26,11 @@ namespace {
 constexpr int64_t Minute = 60'000, Quarter = 900'000, Day = 86'400'000;
 constexpr int Version = 1;
 // Anchor restore holds the committed overlap (at most one quarter plus the
-// selected block) once, compactly. A busy BTC-USD quarter measured 121 MiB
-// (2026-11-20); above this the anchor is rejected and the day replays.
-constexpr uint64_t MaxHeldOverlapBytes = 512ull * 1024 * 1024;
+// selected block) once, compactly, per product; every product restores at
+// once. A fixture shaped like the busiest measured BTC-USD quarter (2026-11-20)
+// holds 134 MiB.
+// Above this the anchor is rejected and the day replays.
+constexpr uint64_t MaxHeldOverlapBytes = 256ull * 1024 * 1024;
 std::shared_ptr<metrics::Counter> anchorFailures(const std::string& product) {
     static std::mutex mutex;
     static std::map<std::string,std::shared_ptr<metrics::Counter>> counters;
@@ -474,7 +476,7 @@ json roll(const RollOptions& o) {
                 // still one quarter plus the selected block (not two scans).
                 // Held compactly (metadata shared); the bound counts held bytes.
                 std::deque<HeldRecord> overlap;
-                uint64_t overlapBytes = 0;
+                uint64_t overlapBytes = HeldRecord::ContainerBytes;
                 const auto retain = [&](JournalRecord r) {
                     auto held = candidateReader->hold(std::move(r));
                     overlapBytes += held.bytes();

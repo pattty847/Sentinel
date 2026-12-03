@@ -58,8 +58,8 @@ struct JournalRecord {
     nlohmann::json instrument; // Exact header block, null when absent.
 };
 // A record validated once and held for replay: payload and header fields, with
-// metadata and instrument shared (normally with the reader's catalog) instead of
-// a deep copy per record. JournalReader::next() rebuilds the full record.
+// metadata and instrument shared with the reader's catalog entry the record came
+// from instead of a deep copy per record. JournalReader::next() rebuilds it.
 struct HeldRecord {
     capture::Record record;
     JournalPos pos;
@@ -67,10 +67,32 @@ struct HeldRecord {
     int version = 1;
     Venue venue = Venue::Coinbase;
     std::shared_ptr<const nlohmann::json> metadata, instrument;
-    // Bytes this record holds itself: the struct, its payload allocation and
-    // position strings. Shared metadata and instrument are not charged per record.
+    uint64_t ownedBytes = 0; // charge for metadata/instrument not shared with the catalog
+    // deque map and partly filled end blocks, charged once per held container
+    static constexpr uint64_t ContainerBytes = 16 * 1024;
+    // A conservative ceiling on the heap this record retains: its deque slot plus
+    // 16 bytes (std::deque block slack and map share measured under 3 bytes per
+    // record), and each heap-backed string's allocation rounded up to a size class.
     uint64_t bytes() const {
-        return sizeof(HeldRecord) + record.payload.capacity() + pos.product.size() + pos.run.size();
+        return sizeof(HeldRecord) + 16 + stringHeap(record.payload) + stringHeap(pos.product) +
+               stringHeap(pos.run) + ownedBytes;
+    }
+    // Allocator size classes are at most 25% apart above 128 bytes (16-byte steps
+    // below), and allocations from 32 KiB use whole 16 KiB pages.
+    static uint64_t allocation(uint64_t n) {
+        uint64_t step = 16;
+        if (n > 128) {
+            uint64_t power = 128;
+            while (power * 2 < n) power *= 2;
+            step = power / 4;
+        }
+        if (n >= 32 * 1024 && step < 16 * 1024) step = 16 * 1024;
+        return (n + step - 1) / step * step;
+    }
+    static uint64_t stringHeap(const std::string& s) {
+        const auto* data = reinterpret_cast<const char*>(s.data());
+        const auto* self = reinterpret_cast<const char*>(&s);
+        return data >= self && data < self + sizeof(s) ? 0 : allocation(s.capacity() + 1);
     }
 };
 // One product, header order (run start, run id, segment), one decoded block at
@@ -89,10 +111,12 @@ public:
     void skipApplied(const JournalPos& applied);
     // Return validated records in reverse order to replay without decoding twice.
     void putBack(JournalRecord record);
-    // Compact form of a record this reader returned; shares the catalog's
-    // metadata and instrument when they are equal (otherwise holds one copy).
+    // Compact form of a record this reader returned. Shares metadata and
+    // instrument with the catalog entry at the record's position when they
+    // serialize identically (1 and 1.0 differ); otherwise holds its own copy.
     HeldRecord hold(JournalRecord record) const;
-    // Replay held records in order, after any putBack records and before reading on.
+    // Replay held records in order, after any putBack records and before reading
+    // on. Takes the container itself; at most one held batch is pending.
     void putBackHeld(std::deque<HeldRecord> records);
     const std::vector<JournalFile>& files() const { return *files_; }
     bool pending() const { return pending_; }
@@ -114,7 +138,8 @@ private:
     std::optional<JournalPos> start_;
     std::deque<JournalRecord> buffered_;
     std::deque<HeldRecord> held_;
-    mutable const JournalFile* holdFile_ = nullptr; // last catalog file hold() matched
+    mutable const JournalFile* holdFile_ = nullptr; // catalog entry of the last held record
+    mutable std::string holdMetadata_, holdInstrument_; // its serialized metadata/instrument
     bool gap_ = true, pending_ = false;
     uint64_t nextBlock_ = 0, decoded_ = 0, damaged_ = 0;
     mutable uint64_t anchorDecoded_ = 0;

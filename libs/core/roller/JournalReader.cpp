@@ -168,19 +168,39 @@ void JournalReader::putBack(JournalRecord record) {
 }
 HeldRecord JournalReader::hold(JournalRecord r) const {
     HeldRecord h{std::move(r.record), std::move(r.pos), r.gapBefore, r.version, r.venue, {}, {}};
-    const auto matches = [&](const JournalFile& f) {
-        return f.run == h.pos.run && *f.metadata == r.metadata && *f.instrument == r.instrument;
+    // The entry this position was read from: the same rule selectStart uses
+    // (a run's files are contiguous in catalog order, by first block).
+    const auto& files = *files_;
+    const auto covers = [&](const JournalFile* f) {
+        if (f->run != h.pos.run || f->firstBlock > h.pos.block) return false;
+        const auto* next = f + 1;
+        return next == files.data() + files.size() || next->run != h.pos.run || next->firstBlock > h.pos.block;
     };
-    if (!holdFile_ || !matches(*holdFile_)) {
-        holdFile_ = nullptr;
-        for (const auto& f : *files_) if (matches(f)) { holdFile_ = &f; break; }
+    const JournalFile* origin = holdFile_ && covers(holdFile_) ? holdFile_ : nullptr;
+    if (!origin) for (const auto& f : files) if (covers(&f)) { origin = &f; break; }
+    if (origin && origin != holdFile_) {
+        holdFile_ = origin;
+        holdMetadata_ = origin->metadata->dump();
+        holdInstrument_ = origin->instrument->dump();
     }
-    h.metadata = holdFile_ ? holdFile_->metadata : std::make_shared<const json>(std::move(r.metadata));
-    h.instrument = holdFile_ ? holdFile_->instrument : std::make_shared<const json>(std::move(r.instrument));
+    const auto metadata = r.metadata.dump(), instrument = r.instrument.dump();
+    if (origin && metadata == holdMetadata_ && instrument == holdInstrument_) {
+        h.metadata = origin->metadata;
+        h.instrument = origin->instrument;
+    } else {
+        // Not as read from this catalog: keep its own copy and charge a
+        // conservative 8x its serialized size for the parsed values.
+        h.ownedBytes = 8 * (metadata.size() + instrument.size());
+        h.metadata = std::make_shared<const json>(std::move(r.metadata));
+        h.instrument = std::make_shared<const json>(std::move(r.instrument));
+    }
     return h;
 }
 void JournalReader::putBackHeld(std::deque<HeldRecord> records) {
-    for (auto& r : records) held_.push_back(std::move(r));
+    // Take the container itself: moving element by element would keep a
+    // second set of record slots alive until the source is destroyed.
+    if (!held_.empty()) throw std::logic_error("held records already pending");
+    held_.swap(records);
 }
 bool JournalReader::next(JournalRecord& out) {
     if (!buffered_.empty()) { out = std::move(buffered_.front()); buffered_.pop_front(); return true; }

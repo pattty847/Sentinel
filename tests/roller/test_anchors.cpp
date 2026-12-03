@@ -15,12 +15,28 @@
 #include <iostream>
 #include <numeric>
 #include <zstd.h>
+#include "heap_in_use.hpp"
+#include <cstdlib>
+#include <new>
 
 using namespace sentinel;
 using namespace sentinel::roller;
 using namespace recording;
 namespace fs = std::filesystem;
 using nlohmann::json;
+// Cumulative bytes requested through operator new in this test binary, so a test
+// can prove a call allocates no second copy of what it is handed.
+static std::atomic<uint64_t> newBytes{0};
+void* operator new(std::size_t n) {
+    newBytes.fetch_add(n,std::memory_order_relaxed);
+    if (void* p=std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) { return operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 namespace {
 constexpr int64_t Day = 86'400'000, Minute = 60'000, Quarter = 900'000;
 constexpr int64_t Epoch = 1'791'158'400'000; // 2026-10-05 UTC
@@ -904,6 +920,7 @@ HeldOverlap heldOverlap(const RollOptions& o, int64_t boundaryMs) {
     json cp; { std::ifstream in(o.outputRoot/"BTC-USD"/"roller.json"); in>>cp; }
     const auto end=cp["days"][std::to_string(Epoch)]["pos"].get<JournalPos>();
     JournalReader reader(o.journalRoot,o.product); JournalRecord r; HeldOverlap h; bool started=false;
+    h.bytes=HeldRecord::ContainerBytes;
     while (reader.next(r)) {
         if (!started) { started=r.record.time.systemNs/1000000>=boundaryMs; continue; } // the cursor itself was applied
         const auto pos=r.pos;
@@ -947,14 +964,16 @@ TEST(AnchorReplay, BtcShapedLateQuarterOverlapRestoresFromAnchor) {
     EXPECT_EQ(day["committedThroughMs"],o.toMs);
     parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
 }
-// The held bound is real bytes (HeldRecord::bytes), 512 MiB. Just under restores;
+// The held bound is 256 MiB of conservatively counted bytes (HeldRecord::bytes,
+// checked against the real heap in HeldBytesAreACeilingOnRetainedHeap). Just under restores;
 // just over is rejected with the measured size and leaves every durable file
 // (HMC2, anchors, roller.json) untouched before the existing fallback runs.
 TEST(AnchorReplay, HeldOverlapBoundJustUnderRestoresJustOverFallsBack) {
-    constexpr uint64_t Bound=512ull*1024*1024;
+    constexpr uint64_t Bound=256ull*1024*1024;
     for (const bool over:{false,true}) {
         QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-        shapedFixture(root/"raw",0,0,1000,0,Quarter+2*Minute,50,over ? 10'760'000 : 10'700'000,meta());
+        // 5 MB payloads fall in one 5 MiB allocator class: 51 sit just under the bound, 52 just over.
+        shapedFixture(root/"raw",0,0,1000,0,Quarter+2*Minute,over ? 52 : 51,5'000'000,meta());
         auto o=shapedOptions(root,"restart");
         stoppedRoll(o,Epoch+Quarter+14*Minute);
         const auto held=heldOverlap(o,Epoch+Quarter);
@@ -999,7 +1018,6 @@ TEST(JournalSeek, HeldRecordRebuildsEveryField) {
         const auto& file=*std::find_if(reader.files().begin(),reader.files().end(),[&](const auto& f){return f.run==r.pos.run;});
         EXPECT_EQ(h.metadata.get(),file.metadata.get()) << "shared with the catalog, not copied";
         EXPECT_EQ(h.instrument.get(),file.instrument.get());
-        EXPECT_EQ(h.bytes(),sizeof(HeldRecord)+h.record.payload.capacity()+h.pos.product.size()+h.pos.run.size());
         held.push_back(std::move(h));
     }
     // A record whose metadata/instrument differ from its file keeps its own copy.
@@ -1017,4 +1035,51 @@ TEST(JournalSeek, HeldRecordRebuildsEveryField) {
         EXPECT_EQ(again.gapBefore,original.gapBefore); EXPECT_EQ(again.version,original.version);
         EXPECT_EQ(again.venue,original.venue);
     }
+}
+// HeldRecord::bytes must be a ceiling on the heap held records really retain,
+// measured independently with the allocator's own accounting, for an overlap of
+// many small records (where per-record overhead dominates). putBackHeld takes
+// the container itself: no second set of record slots is allocated.
+TEST(JournalSeek, HeldBytesAreACeilingOnRetainedHeap) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    shapedFixture(root/"raw",0,15*Minute,5,0,0,0,0,btcMeta());
+    auto reader=std::make_unique<JournalReader>(root/"raw","BTC-USD");
+    auto replay=std::make_unique<JournalReader>(*reader,std::nullopt);
+    {   // Warm process-wide decoder state outside the measured interval.
+        JournalReader warm(*reader,std::nullopt); JournalRecord w;
+        for (int i=0;i<2000 && warm.next(w);++i) {}
+    }
+    const auto before=sentinel::test::heapInUse();
+    if (!before) GTEST_SKIP()<<"no heap accounting on this platform";
+    std::deque<HeldRecord> held; uint64_t reported=HeldRecord::ContainerBytes; JournalRecord r;
+    while (reader->next(r)) { held.push_back(reader->hold(std::move(r))); reported+=held.back().bytes(); }
+    r=JournalRecord{}; reader.reset(); // only the held records remain from the work above
+    const auto retained=int64_t(sentinel::test::heapInUse()->bytes)-int64_t(before->bytes);
+    std::cout<<"HELD_HEAP records="<<held.size()<<" retained="<<retained<<" reported="<<reported<<std::endl;
+    ASSERT_GT(held.size(),150'000u);
+    EXPECT_LE(retained,int64_t(reported)) << "reported bytes must not understate the held heap";
+    EXPECT_GE(retained,int64_t(reported)*6/10) << "the ceiling should stay close to the real heap";
+    const auto allocated=newBytes.load();
+    replay->putBackHeld(std::move(held));
+    EXPECT_LT(newBytes.load()-allocated,4096u) << "putBackHeld must take the container, not copy its slots";
+    JournalRecord first; ASSERT_TRUE(replay->next(first));
+}
+// Metadata is shared only when it serializes identically: 1.0 is not 1.
+TEST(JournalSeek, HeldRecordKeepsNumberRepresentation) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    auto m=meta(); m["n"]=1;
+    shapedFixture(root/"raw",0,0,1000,0,0,0,0,m);
+    JournalReader reader(root/"raw","BTC-USD"); JournalRecord r;
+    ASSERT_TRUE(reader.next(r)); ASSERT_TRUE(reader.next(r));
+    auto changed=r; changed.metadata["n"]=1.0;
+    ASSERT_EQ(changed.metadata,r.metadata) << "nlohmann::json treats 1 and 1.0 as equal";
+    ASSERT_NE(changed.metadata.dump(),r.metadata.dump());
+    std::deque<HeldRecord> held;
+    held.push_back(reader.hold(r)); held.push_back(reader.hold(changed));
+    EXPECT_EQ(held[0].metadata.get(),reader.files().back().metadata.get());
+    EXPECT_EQ(held[0].ownedBytes,0u); EXPECT_GT(held[1].ownedBytes,0u);
+    JournalReader replay(reader,std::nullopt); replay.putBackHeld(std::move(held));
+    JournalRecord a,b; ASSERT_TRUE(replay.next(a)); ASSERT_TRUE(replay.next(b));
+    EXPECT_EQ(a.metadata.dump(),r.metadata.dump());
+    EXPECT_EQ(b.metadata.dump(),changed.metadata.dump());
 }

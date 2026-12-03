@@ -211,10 +211,14 @@ Before installation, the reader validates any overlap through the existing
 checkpoint. It retains those decoded records once for one later application, so
 validation does not double the decoded-record count. Retained records are
 compact (`HeldRecord`): payload and header fields, with product metadata and
-instrument shared with the journal catalog instead of copied per record; the
-reader rebuilds each full record when it is replayed. The bound counts the bytes
-actually held (struct, payload allocation, position strings): 512 MiB, about 4x
-BTC-USD's busiest measured quarter (121 MiB on 2026-11-20). Damage or an
+instrument shared with the catalog entry each record was read from (only when
+they serialize identically; otherwise the record keeps and is charged its own
+copy). The reader takes the held container whole and rebuilds each full record
+when it is replayed. The bound is per product and every product restores at the
+same time (one roller worker per product): 256 MiB of held bytes, counted
+conservatively (deque slot plus per-record overhead, and each heap-backed
+string at its allocator size class; a test checks this against the real heap).
+BTC-USD's busiest measured quarter held about half of that. Damage or an
 unavailable/oversize committed overlap selects snapshot fallback, and the
 rejection reason gives the held bytes: otherwise changed RAWL2 could disagree
 with already committed HMC2 and repeatedly fail duplicate verification. No
