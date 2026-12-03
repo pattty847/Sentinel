@@ -25,11 +25,14 @@ set(_sentinel_server_tests
 # need the lock but do not need socket permission.
 set(_sentinel_socket_tests
     MetricsRegistryTests CoinbaseRestDeadlineTests SentinelStreamClientWriteTests
-    MarketDataEngineConnectTimeoutTests CaptureApplicationTests CaptureFanoutTests
+    MarketDataEngineConnectTimeoutTests CaptureApplicationTests
     ShadowRollerTests RollerCorruptBlockTests AgentApiInputTests AgentApiDocksTests
     MainWindowSymbolLifecycleTests RecordingServerStopTests HeatmapChunkWireTests
     ServerMetricsTests ServerStartupTests CandleWireTests CandleModelEventLimitTests
     CandleWriteByteLimitTests TradingSnapshotWireTests)
+if(UNIX)
+    list(APPEND _sentinel_socket_tests CaptureFanoutTests)
+endif()
 set(_sentinel_integration_tests
     ${_sentinel_server_tests} MarketDataEngineReconnectTests
     MarketDataEngineConnectTimeoutTests SentinelStreamClientWriteTests)

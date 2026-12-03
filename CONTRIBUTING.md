@@ -43,7 +43,8 @@ Reading results:
 - Check the log header `exe=... built=...` so you do not test a stale binary.
 - `ctest --test-dir build/mac-clang -N -L socket` lists suites that bind or connect a local socket.
   Sandboxed checks can use `-LE socket` to select the remaining suites; run `-L socket` natively
-  through the build queue. A socket suite may also have the `fast` label.
+  through the build queue. The `socket` label requires CMake 3.28 or newer; older CMake versions
+  do not apply it, so `-LE socket` would select every suite. A socket suite may also have the `fast` label.
 
 Writing tests:
 - A test proves a fix only if it fails without it: run it once with the fix reverted and see it go red for the
