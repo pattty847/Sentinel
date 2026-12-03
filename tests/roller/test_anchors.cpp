@@ -1094,6 +1094,7 @@ TEST(AnchorReplay, OverlapMetadataMismatchRejectsAnchor) {
         auto o=shapedOptions(root,"restart");
         stoppedRoll(o,Epoch+Quarter+14*Minute);
         const auto middle=Epoch+Quarter+7*Minute;
+        bool changed=false; // outlives roll(): the hook below writes it
         if (mode=="segment") {
             const JournalReader inventory(root/"raw","BTC-USD");
             const auto& a=inventory.files().back();
@@ -1116,7 +1117,6 @@ TEST(AnchorReplay, OverlapMetadataMismatchRejectsAnchor) {
             const JournalReader check(root/"raw","BTC-USD");
             ASSERT_EQ(check.files().size(),inventory.files().size()+1);
         } else {
-            bool changed=false;
             o.anchorOverlapReadForTest=[&](JournalReader& reader, JournalRecord& r) {
                 const bool present=reader.next(r);
                 if (present && !changed && r.record.time.systemNs/1000000>=middle) { r.metadata["n"]=1.0; changed=true; }
@@ -1136,6 +1136,7 @@ TEST(AnchorReplay, OverlapMetadataMismatchRejectsAnchor) {
             EXPECT_FALSE(decision["days"][0].contains("anchorBoundaryMs")) << decision.dump();
         }
         EXPECT_EQ(restores,0) << mode;
+        EXPECT_EQ(changed,mode=="representation") << "the 1.0 injection ran exactly in its own mode";
         EXPECT_EQ(durable(o.outputRoot),before) << mode;
         EXPECT_EQ(logs.count("Roller anchor fallback product=BTC-USD"),1u) << mode;
         EXPECT_EQ(logs.count("reason=anchor overlap metadata origin mismatch"),1u) << mode;
