@@ -2,14 +2,7 @@
 // the final socket write is replaced. Synthetic roots, no listener or services.
 #include "protocol/StreamSession.hpp"
 #include "protocol/SentinelStreamServer.hpp"
-#include <QByteArray>
-#include "marketdata/rest/CoinbaseRestClient.hpp"
-#include "servermodel/SessionManager.hpp"
-#include "LogString.hpp"
-#include "SentinelLogging.hpp"
-#include "flow/FlowCodec.hpp"
 #include "protocol/FlowChunkWire.hpp"
-#include "protocol/TradeHistoryWire.hpp"
 #include <boost/asio/strand.hpp>
 #include "marketdata/auth/Authenticator.hpp"
 #include "roller/fixtures/FlowJournal.hpp"

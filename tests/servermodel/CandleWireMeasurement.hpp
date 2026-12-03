@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QTimer>
 #include <sstream>
+#include <iostream>
 
 namespace candle_measurement {
 inline std::atomic<uint64_t> updates{0}, closed{0};

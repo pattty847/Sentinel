@@ -1,4 +1,5 @@
 #include "CandleWireFixture.hpp"
+#include <iostream>
 #include "CandleWireMeasurement.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
 #include "roller/Grid.hpp"

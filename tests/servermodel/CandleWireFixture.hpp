@@ -4,13 +4,7 @@
 // model thread, so snapshot/live overlap is deterministic.
 #include "protocol/StreamSession.hpp"
 #include "protocol/SentinelStreamServer.hpp"
-#include <QByteArray>
 #include "marketdata/rest/CoinbaseRestClient.hpp"
-#include "servermodel/SessionManager.hpp"
-#include "LogString.hpp"
-#include "SentinelLogging.hpp"
-#include "flow/FlowCodec.hpp"
-#include "protocol/FlowChunkWire.hpp"
 #include "protocol/TradeHistoryWire.hpp"
 #include <boost/asio/strand.hpp>
 #include "marketdata/auth/Authenticator.hpp"

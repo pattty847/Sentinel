@@ -4,6 +4,7 @@
 #include "roller/Grid.hpp"
 #include "flow/FlowBarBuilder.hpp"
 #include "flow/FlowCodec.hpp"
+#include "flow/FlowCompose.hpp"
 #include <gtest/gtest.h>
 #include <QCryptographicHash>
 #include <QFile>

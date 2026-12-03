@@ -1,4 +1,6 @@
 #pragma once
+// Keep chunk, candle and overlay history work on production workers.
+// RecordingPage and LiveBuilder are test-only oracles, never serving paths.
 
 #include "SentinelStreamServer.hpp"
 #include "SentinelLogging.hpp"
@@ -109,7 +111,6 @@ inline nlohmann::json buildServerConfigPayload(const ServerConfig& cfg, bool rec
 
 } // namespace stream_session_detail
 
-// Preserve direct helper access for the private stream test fixtures.
 using stream_session_detail::int64Field;
 using stream_session_detail::tradeTimestampMs;
 using stream_session_detail::buildServerConfigPayload;
@@ -159,7 +160,7 @@ class Session : public std::enable_shared_from_this<Session> {
     std::atomic_size_t pendingModelEvents_{0};
     std::atomic_bool closing_{false};
     std::atomic_bool closePosted_{false};
-    
+
     QMetaObject::Connection tradeConn_;
     QMetaObject::Connection bookConn_;
     QMetaObject::Connection bookSnapshotConn_;
@@ -390,7 +391,7 @@ public:
     void handle_message(const std::string& msg);
 
     void on_trade(const Trade& trade);
-    
+
     void on_book_snapshot(const QString& productId, const std::vector<OrderBookLevel>& bids,
                           const std::vector<OrderBookLevel>& asks, double tickSize,
                           const QString& status, uint64_t bookVersion);
@@ -455,9 +456,9 @@ public:
                   std::shared_ptr<FlowSubscription> flow = {}, FlowWrite kind = FlowWrite::Live);
 
     void send_error(const std::string& context, const std::string& symbol, const std::string& message);
-    
+
     void internal_async_write();
-    
+
     void on_write_complete(beast::error_code ec, std::size_t);
 
     void fail(beast::error_code ec, char const* what);

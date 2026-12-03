@@ -341,6 +341,27 @@ message is removed. Wire fields and limits are in [MARKETDATA.md](MARKETDATA.md)
 
 **JSON and binary** — Subscription handshake, snapshots, `server_config` and control messages use JSON. Heatmap chunks/live tails, sealed flow history (`SHE1/SCK1`; the server retains legacy `FHE1` temporarily) and trades (`TRD1`) use binary frames; flow live updates use JSON carrying base64 `FLB1`. See [MARKETDATA.md](MARKETDATA.md).
 
+### Stream server file map
+
+All files are under `libs/core/protocol/`. There is one `Session` class; its private
+header is included only by these implementation files and stream tests.
+
+| File | Owns |
+| --- | --- |
+| `SentinelStreamServer.cpp` | Listener and accept generations, session ownership, history pools, rollups, start/stop, trading session and broadcasts |
+| `StreamSession.hpp` | Private class declaration, nested types, limits and state in initialization order; `postModelEvent` and `offload` member templates; shared inline helpers in `stream_session_detail` |
+| `StreamSession.cpp` | Transport, write admission and queue, close lifecycle, message table, subscriptions, `dropSymbol`, market fan-out and the timer shared by heatmap/flow availability |
+| `StreamSessionCandles.cpp` | Candle selection, emission gate, coalescing timer and history request |
+| `StreamSessionFlow.cpp` | Flow history, live/replay delivery, sealed chunks and availability |
+| `StreamSessionHeatmap.cpp` | Heatmap chunks, availability and raw live subscriptions |
+| `StreamSessionOverlays.cpp` | Overlay live pump and TPO history |
+| `StreamSessionTrading.cpp` | Trade history and trade/algo commands |
+
+Stream tests include the private header and link the implementation from `sentinel_core`;
+they do not include implementation files. The message table and log throttle sites remain
+function-local in their single out-of-class definitions. Every stream implementation object
+shares the stream compile pool, as do tests that include the Beast-backed session declaration.
+
 ### Stream-session transport test seam
 
 `Session` has one always-compiled `transportForTest_(payload, binary, complete)` member
@@ -348,8 +369,8 @@ at the single `async_write` site, empty in production. Tests choose immediate su
 a held completion, or a write error; completion posts `on_write_complete` to the session
 strand with the payload byte count. Admission, queue ownership, cancellation and accounting
 run normally. Flow-store admission only inserts into the queue under its mutex; transport
-and completion run after that mutex is released. Production and tests compile the same
-`Session`, including the two relaxed atomic peak byte/event counters.
+and completion run after that mutex is released. Production and tests link the same
+`Session` implementation, including the two relaxed atomic peak byte/event counters.
 
 ## Threading
 
@@ -388,7 +409,7 @@ tape. The snapshot budget applies only to the requested time window. For TPO
 history before the retained tape, the worker fetches bounded REST candle
 pages at a granularity that divides the TPO period and fills their high/low ranges on the same independent grid. TPO history
 and live publication respect session close.
-`SentinelStreamServer::Session` owns timer cadence, request selection and
+`Session` in `StreamSessionOverlays.cpp` owns timer cadence, request selection and
 bounded admission to the disk pool for live refreshes and the network pool for history paging. Workers read only atomic stop flags;
 replies return by executor post, with subscription/generation checks before write.
 REST uses asynchronous socket operations behind its synchronous worker API, with

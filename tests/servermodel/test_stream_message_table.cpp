@@ -2,15 +2,10 @@
 // without sockets, workers or provider I/O. This also runs against the if/else dispatcher.
 #include "protocol/StreamSession.hpp"
 #include "protocol/SentinelStreamServer.hpp"
-#include <QByteArray>
-#include "marketdata/rest/CoinbaseRestClient.hpp"
-#include "servermodel/SessionManager.hpp"
-#include "LogString.hpp"
-#include "SentinelLogging.hpp"
-#include "flow/FlowCodec.hpp"
 #include "protocol/FlowChunkWire.hpp"
 #include "protocol/TradeHistoryWire.hpp"
 #include <boost/asio/strand.hpp>
+#include <limits>
 #include "marketdata/auth/Authenticator.hpp"
 #include <QCoreApplication>
 #include <QScopeGuard>

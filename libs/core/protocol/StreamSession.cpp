@@ -1,240 +1,200 @@
-// Keep chunk, candle and overlay history work on production workers.
-// RecordingPage and LiveBuilder are test-only oracles, never serving paths.
 #include "StreamSession.hpp"
-#include "metrics/MetricsRegistry.hpp"
-#include "SentinelStreamServer.hpp"
-#include "../servermodel/TradeOverlayPublisher.hpp"
-#include <boost/asio/steady_timer.hpp>
-#include "SentinelStreamProtocol.hpp"
-#include "TradeHistoryWire.hpp"
-#include "FlowHistoryPage.hpp"
-#include "TradeHistoryPage.hpp"
-#include "TradeRejectionWire.hpp"
-#include "flow/FlowCodec.hpp"
-#include "flow/FlowCompose.hpp"
-#include "capture/RawCapture.hpp"
-#include "RecordingCapability.hpp"
-#include "ChunkWire.hpp"
-#include "FlowChunkWire.hpp"
-#include <list>
+#include "Cpp20Utils.hpp"
 #include "SentinelLogging.hpp"
 #include "LogString.hpp"
-#include "../servermodel/SessionManager.hpp"
-#include <boost/beast/core.hpp>
-#include <boost/beast/ssl.hpp>
-#include <boost/beast/websocket.hpp>
-#include <boost/beast/websocket/ssl.hpp>
+#include "SentinelStreamProtocol.hpp"
+#include "../trading/LiveTradingSession.hpp"
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/post.hpp>
-#include <boost/asio/ssl.hpp>
-#include <boost/asio/strand.hpp>
+#include <boost/beast/core.hpp>
+#include <boost/beast/websocket/ssl.hpp>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
-#include <deque>
-#include <functional>
-#include <iostream>
+#include <exception>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
-#include <thread>
-#include <tuple>
-#include <type_traits>
-#include <unordered_map>
+#include <utility>
 #include <vector>
-#include <unordered_set>
-#include <nlohmann/json.hpp>
-#include <QByteArray>
-#include <QHostAddress>
-#include <QNetworkInterface>
-#include "../marketdata/auth/Authenticator.hpp"
-#include "../marketdata/rest/CoinbaseRestClient.hpp"
-#include "../marketdata/model/TradeData.h"
-#include "../trading/LiveTradingSession.hpp"
-#include "Cpp20Utils.hpp"
-
-#include <filesystem>
 
 using namespace stream_session_detail;
 
-namespace {
-} // namespace
-
 void Session::recordPeak(std::atomic<size_t> &peak, size_t value) {
-        auto old = peak.load(std::memory_order_relaxed);
-        while (old < value && !peak.compare_exchange_weak(old, value, std::memory_order_relaxed)) {
-        }
+    auto old = peak.load(std::memory_order_relaxed);
+    while (old < value && !peak.compare_exchange_weak(old, value, std::memory_order_relaxed)) {
     }
+}
 
 void Session::releaseWrite(const PendingWrite& write) {
-        if (write.rawLive) rawWriteSlot_->release(write.payload.size());
-        else if (write.chunk) chunkBytes_ -= std::min(chunkBytes_, write.payload.size());
-        else releasePendingWriteBytes(write.payload.size());
-    }
+    if (write.rawLive) rawWriteSlot_->release(write.payload.size());
+    else if (write.chunk) chunkBytes_ -= std::min(chunkBytes_, write.payload.size());
+    else releasePendingWriteBytes(write.payload.size());
+}
 
 void Session::releasePendingWriteBytes(size_t bytes) {
-        size_t current = pendingWriteBytes_.load(std::memory_order_relaxed);
-        while (!pendingWriteBytes_.compare_exchange_weak(
-            current,
-            (bytes >= current) ? 0U : current - bytes,
-            std::memory_order_relaxed)) {
-        }
+    size_t current = pendingWriteBytes_.load(std::memory_order_relaxed);
+    while (!pendingWriteBytes_.compare_exchange_weak(
+        current,
+        (bytes >= current) ? 0U : current - bytes,
+        std::memory_order_relaxed)) {
     }
+}
 
 void Session::disconnectModelSignals() {
-        QObject::disconnect(tradeConn_);
-        QObject::disconnect(bookConn_);
-        QObject::disconnect(bookSnapshotConn_);
-        QObject::disconnect(barUpdatedConn_);
-        QObject::disconnect(barClosedConn_);
-        QObject::disconnect(liveRollupsConn_);
-        tradeConn_ = {};
-        bookConn_ = {};
-        bookSnapshotConn_ = {};
-        barUpdatedConn_ = {};
-        barClosedConn_ = {};
-        liveRollupsConn_ = {};
-    }
+    QObject::disconnect(tradeConn_);
+    QObject::disconnect(bookConn_);
+    QObject::disconnect(bookSnapshotConn_);
+    QObject::disconnect(barUpdatedConn_);
+    QObject::disconnect(barClosedConn_);
+    QObject::disconnect(liveRollupsConn_);
+    tradeConn_ = {};
+    bookConn_ = {};
+    bookSnapshotConn_ = {};
+    barUpdatedConn_ = {};
+    barClosedConn_ = {};
+    liveRollupsConn_ = {};
+}
 
 void Session::requestClose(const char* reason) {
-        flowReplayStop_.request_stop();
-        if (closing_.load(std::memory_order_acquire) || closePosted_.exchange(true)) {
-            return;
-        }
-        auto self = shared_from_this();
-        net::post(ws_.get_executor(), [self, reason = std::string(reason)] {
-            self->beginClose(reason.c_str());
-        });
+    flowReplayStop_.request_stop();
+    if (closing_.load(std::memory_order_acquire) || closePosted_.exchange(true)) {
+        return;
     }
+    auto self = shared_from_this();
+    net::post(ws_.get_executor(), [self, reason = std::string(reason)] {
+        self->beginClose(reason.c_str());
+    });
+}
 
     // Teardown is idempotent and executor-confined. Keep callback ownership weak,
     // close/drain on failure and bound queued bytes so disconnected sessions cannot linger.
 void Session::beginClose(const char* reason) {
-        flowReplayStop_.request_stop();
-        if (closing_.exchange(true)) {
-            return;
-        }
-
-        disconnectModelSignals();
-        overlayTimer_.cancel();
-        availabilityTimer_.cancel();
-        candleTimer_.cancel();
-        availability_.clear();
-        overlayHistory_.clear();
-        for (const auto& [symbol, view] : rawViews_) view->active.store(false);
-        rawViews_.clear();
-        for (const auto& [id, view] : flowViews_) view->active.store(false);
-        flowViews_.clear();
-        flowReplays_.clear();
-        if (owner_ && m_tradingBroadcasterRegistered) {
-            owner_->unregisterTradingBroadcaster(m_tradingBroadcasterId);
-            m_tradingBroadcasterRegistered = false;
-        }
-        const size_t subscriptionCount = subscriptions_.size();
-        subscriptions_.clear();
-
-        beast::error_code ignored;
-        beast::get_lowest_layer(ws_).cancel();
-        beast::get_lowest_layer(ws_).socket().shutdown(tcp::socket::shutdown_both, ignored);
-        beast::get_lowest_layer(ws_).socket().close(ignored);
-
-        if (write_queue_.size() > 1) {
-            for (auto it = std::next(write_queue_.begin()); it != write_queue_.end(); ++it)
-                releaseWrite(*it);
-            write_queue_.erase(std::next(write_queue_.begin()), write_queue_.end());
-        }
-
-        if (owner_) {
-            owner_->unregisterSession(this);
-        }
-        sLog_App("Sentinel client session closed: peer=" << peer_ << " reason=" << reason
-                 << " subscriptions=" << subscriptionCount);
+    flowReplayStop_.request_stop();
+    if (closing_.exchange(true)) {
+        return;
     }
+
+    disconnectModelSignals();
+    overlayTimer_.cancel();
+    availabilityTimer_.cancel();
+    candleTimer_.cancel();
+    availability_.clear();
+    overlayHistory_.clear();
+    for (const auto& [symbol, view] : rawViews_) view->active.store(false);
+    rawViews_.clear();
+    for (const auto& [id, view] : flowViews_) view->active.store(false);
+    flowViews_.clear();
+    flowReplays_.clear();
+    if (owner_ && m_tradingBroadcasterRegistered) {
+        owner_->unregisterTradingBroadcaster(m_tradingBroadcasterId);
+        m_tradingBroadcasterRegistered = false;
+    }
+    const size_t subscriptionCount = subscriptions_.size();
+    subscriptions_.clear();
+
+    beast::error_code ignored;
+    beast::get_lowest_layer(ws_).cancel();
+    beast::get_lowest_layer(ws_).socket().shutdown(tcp::socket::shutdown_both, ignored);
+    beast::get_lowest_layer(ws_).socket().close(ignored);
+
+    if (write_queue_.size() > 1) {
+        for (auto it = std::next(write_queue_.begin()); it != write_queue_.end(); ++it)
+            releaseWrite(*it);
+        write_queue_.erase(std::next(write_queue_.begin()), write_queue_.end());
+    }
+
+    if (owner_) {
+        owner_->unregisterSession(this);
+    }
+    sLog_App("Sentinel client session closed: peer=" << peer_ << " reason=" << reason
+             << " subscriptions=" << subscriptionCount);
+}
 
 void Session::armAvailabilityTimer() {
-        if (closing_.load()) return;
-        availabilityTimer_.expires_after(std::chrono::seconds(1));
-        availabilityTimer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
-            if (auto self = weak.lock(); self && !ec && !self->closing_.load()) {
-                std::vector<std::string> symbols;
-                for (const auto& [symbol, state] : self->availability_) symbols.push_back(symbol);
-                for (const auto& symbol : symbols) self->pushAvailability(symbol);
-                for (const auto& [id, state] : self->flowAvailability_) self->pushFlowAvailability(id);
-                self->armAvailabilityTimer();
-            }
-        });
-    }
+    if (closing_.load()) return;
+    availabilityTimer_.expires_after(std::chrono::seconds(1));
+    availabilityTimer_.async_wait([weak = weak_from_this()](beast::error_code ec) {
+        if (auto self = weak.lock(); self && !ec && !self->closing_.load()) {
+            std::vector<std::string> symbols;
+            for (const auto& [symbol, state] : self->availability_) symbols.push_back(symbol);
+            for (const auto& symbol : symbols) self->pushAvailability(symbol);
+            for (const auto& [id, state] : self->flowAvailability_) self->pushFlowAvailability(id);
+            self->armAvailabilityTimer();
+        }
+    });
+}
 
 void Session::dropSymbol(const std::string& symbol) {
-        const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
-        for (auto& [key, candle] : candleStates_)
-            if (candle.symbol == symbol) candle.pending = false;
-        if (candleSymbol_ == symbol) {
-            candleSymbol_.clear();
-            candleTimeframeMs_ = 0;
-        }
-        bookTicks_.erase(symbol);
-        if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
-            it->second->active.store(false);
-            rawViews_.erase(it);
-        }
-        if (const auto it = overlays_.find(symbol); it != overlays_.end())
-            it->second.cancelled->store(true);
-        overlays_.erase(symbol);
-        availability_.erase(symbol);
-        std::erase_if(overlayHistory_, [&](const auto& q) {
-            if (q.symbol != symbol) return false;
-            // Queued pages never reach pumpOverlays(); release their cancel flags here.
-            if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
-                c->second->store(true);
-                tpoRequestCancel_.erase(c);
-            }
-            return true;
-        });
-        sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
-                  << " removed=" << removed << " subscriptions=" << subscriptions_.size());
+    const bool removed = !symbol.empty() && subscriptions_.erase(symbol) > 0;
+    for (auto& [key, candle] : candleStates_)
+        if (candle.symbol == symbol) candle.pending = false;
+    if (candleSymbol_ == symbol) {
+        candleSymbol_.clear();
+        candleTimeframeMs_ = 0;
     }
+    bookTicks_.erase(symbol);
+    if (const auto it = rawViews_.find(symbol); it != rawViews_.end()) {
+        it->second->active.store(false);
+        rawViews_.erase(it);
+    }
+    if (const auto it = overlays_.find(symbol); it != overlays_.end())
+        it->second.cancelled->store(true);
+    overlays_.erase(symbol);
+    availability_.erase(symbol);
+    std::erase_if(overlayHistory_, [&](const auto& q) {
+        if (q.symbol != symbol) return false;
+        // Queued pages never reach pumpOverlays(); release their cancel flags here.
+        if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
+            c->second->store(true);
+            tpoRequestCancel_.erase(c);
+        }
+        return true;
+    });
+    sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
+              << " removed=" << removed << " subscriptions=" << subscriptions_.size());
+}
 
 void Session::handleSubscribe(const nlohmann::json& j) {
-        std::string symbol = j.value("symbol", "");
-        if (!symbol.empty()) {
-            uppercaseSymbol(symbol);
-            const auto admission = !subscriptions_.contains(symbol) && owner_
-                ? owner_->notifyClientSubscribed(symbol) : SentinelStreamServer::FeedAdmission::Accepted;
-            if (admission != SentinelStreamServer::FeedAdmission::Accepted) {
-                do_write(nlohmann::json{{"type", "error"}, {"context", "subscribe"},
-                    {"code", "invalid_product"}, {"symbol", symbol},
-                    {"message", "Cannot subscribe to " + symbol + ": invalid product."}}.dump());
-                return;
-            }
-            const bool inserted = subscriptions_.insert(symbol).second;
-            sLog_Data("Client subscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
-                      << " new=" << inserted << " subscriptions=" << subscriptions_.size());
-
-            nlohmann::json ack;
-            ack["type"] = "ack";
-            ack["symbol"] = symbol;
-            do_write(ack.dump());
-
-            auto& hotData = model_.ensureSymbol(symbol);
-            const auto book = hotData.liveBook.snapshotLevels();
-            on_book_snapshot(QString::fromStdString(symbol), book.bids, book.asks,
-                             book.tickSize, book.tickSize > 0.0 ? QStringLiteral("ready")
-                                                             : QStringLiteral("unavailable"), book.version);
-            // Availability is (re)sent on every subscribe, then on change.
-            availability_[symbol].sent.clear();
-            pushAvailability(symbol);
-            if (inserted && candleSymbol_ == symbol) seedCandleSelection(false);
+    std::string symbol = j.value("symbol", "");
+    if (!symbol.empty()) {
+        uppercaseSymbol(symbol);
+        const auto admission = !subscriptions_.contains(symbol) && owner_
+            ? owner_->notifyClientSubscribed(symbol) : SentinelStreamServer::FeedAdmission::Accepted;
+        if (admission != SentinelStreamServer::FeedAdmission::Accepted) {
+            do_write(nlohmann::json{{"type", "error"}, {"context", "subscribe"},
+                {"code", "invalid_product"}, {"symbol", symbol},
+                {"message", "Cannot subscribe to " + symbol + ": invalid product."}}.dump());
+            return;
         }
+        const bool inserted = subscriptions_.insert(symbol).second;
+        sLog_Data("Client subscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
+                  << " new=" << inserted << " subscriptions=" << subscriptions_.size());
+
+        nlohmann::json ack;
+        ack["type"] = "ack";
+        ack["symbol"] = symbol;
+        do_write(ack.dump());
+
+        auto& hotData = model_.ensureSymbol(symbol);
+        const auto book = hotData.liveBook.snapshotLevels();
+        on_book_snapshot(QString::fromStdString(symbol), book.bids, book.asks,
+                         book.tickSize, book.tickSize > 0.0 ? QStringLiteral("ready")
+                                                         : QStringLiteral("unavailable"), book.version);
+        // Availability is (re)sent on every subscribe, then on change.
+        availability_[symbol].sent.clear();
+        pushAvailability(symbol);
+        if (inserted && candleSymbol_ == symbol) seedCandleSelection(false);
     }
+}
 
 void Session::handleUnsubscribe(const nlohmann::json& j) {
-        std::string symbol = j.value("symbol", "");
-        uppercaseSymbol(symbol);
-        dropSymbol(symbol);
-    }
+    std::string symbol = j.value("symbol", "");
+    uppercaseSymbol(symbol);
+    dropSymbol(symbol);
+}
 
 Session::Session(tcp::socket&& socket, ssl::context& ctx,
                      ServerDataModel& model, SentinelStreamServer* owner)
@@ -242,455 +202,455 @@ Session::Session(tcp::socket&& socket, ssl::context& ctx,
         , model_(model)
         , owner_(owner)
     {
-        beast::error_code ec;
-        const auto endpoint = beast::get_lowest_layer(ws_).socket().remote_endpoint(ec);
-        peer_ = ec ? std::string("unknown")
-                   : endpoint.address().to_string() + ":" + std::to_string(endpoint.port());
-    }
+    beast::error_code ec;
+    const auto endpoint = beast::get_lowest_layer(ws_).socket().remote_endpoint(ec);
+    peer_ = ec ? std::string("unknown")
+               : endpoint.address().to_string() + ":" + std::to_string(endpoint.port());
+}
 
 Session::~Session() {
-        for (const auto& [id, view] : flowViews_) view->active.store(false);
-        for (const auto& [symbol, view] : rawViews_) view->active.store(false);
-        disconnectModelSignals();
-    }
+    for (const auto& [id, view] : flowViews_) view->active.store(false);
+    for (const auto& [symbol, view] : rawViews_) view->active.store(false);
+    disconnectModelSignals();
+}
 
 void Session::run() {
-        net::dispatch(ws_.get_executor(),
-            beast::bind_front_handler(
-                &Session::on_run,
-                shared_from_this()));
-    }
+    net::dispatch(ws_.get_executor(),
+        beast::bind_front_handler(
+            &Session::on_run,
+            shared_from_this()));
+}
 
 void Session::stop() {
-        requestClose("server stopping");
-    }
+    requestClose("server stopping");
+}
 
 void Session::on_run() {
-        beast::get_lowest_layer(ws_).expires_after(std::chrono::seconds(30));
-        ws_.next_layer().async_handshake(
-            ssl::stream_base::server,
-            beast::bind_front_handler(
-                &Session::on_ssl_handshake,
-                shared_from_this()));
-    }
+    beast::get_lowest_layer(ws_).expires_after(std::chrono::seconds(30));
+    ws_.next_layer().async_handshake(
+        ssl::stream_base::server,
+        beast::bind_front_handler(
+            &Session::on_ssl_handshake,
+            shared_from_this()));
+}
 
 void Session::on_ssl_handshake(beast::error_code ec) {
-        if (ec) {
-            return fail(ec, "ssl_handshake");
-        }
-
-        beast::get_lowest_layer(ws_).expires_never();
-        ws_.set_option(
-            websocket::stream_base::timeout::suggested(
-                beast::role_type::server));
-
-        ws_.set_option(websocket::stream_base::decorator(
-            [](websocket::response_type& res) {
-                res.set(http::field::server,
-                    std::string(BOOST_BEAST_VERSION_STRING) +
-                        " sentinel-server");
-            }));
-
-        ws_.async_accept(
-            beast::bind_front_handler(
-                &Session::on_accept,
-                shared_from_this()));
+    if (ec) {
+        return fail(ec, "ssl_handshake");
     }
+
+    beast::get_lowest_layer(ws_).expires_never();
+    ws_.set_option(
+        websocket::stream_base::timeout::suggested(
+            beast::role_type::server));
+
+    ws_.set_option(websocket::stream_base::decorator(
+        [](websocket::response_type& res) {
+            res.set(http::field::server,
+                std::string(BOOST_BEAST_VERSION_STRING) +
+                    " sentinel-server");
+        }));
+
+    ws_.async_accept(
+        beast::bind_front_handler(
+            &Session::on_accept,
+            shared_from_this()));
+}
 
 void Session::on_accept(beast::error_code ec) {
-        if(ec)
-            return fail(ec, "accept");
+    if(ec)
+        return fail(ec, "accept");
 
-        sLog_App("Sentinel client connected: peer=" << peer_);
-        auto self = shared_from_this();
-        auto weak = std::weak_ptr<Session>(self);
+    sLog_App("Sentinel client connected: peer=" << peer_);
+    auto self = shared_from_this();
+    auto weak = std::weak_ptr<Session>(self);
 
-        if (owner_) {
-            auto configPayload = buildServerConfigPayload(owner_->serverConfig(),
-                                                          owner_->m_model.recordingAvailable());
-            do_write(configPayload.dump());
-        }
-        
-        tradeConn_ = QObject::connect(&model_, &ServerDataModel::tradeBroadcast, 
-            [weak](const Trade& trade) {
-                if (auto self = weak.lock()) {
-                    self->postModelEvent([trade](Session& session) {
-                        session.on_trade(trade);
-                    });
-                }
-            });
-            
-        bookConn_ = QObject::connect(&model_, &ServerDataModel::bookUpdateBroadcast,
-            [weak](const QString& productId, const std::vector<BookDelta>& deltas,
-                   double minPrice, double tickSize, uint64_t bookVersion) {
-                if (auto self = weak.lock()) {
-                    self->postModelEvent([productId, deltas, minPrice, tickSize, bookVersion](Session& session) {
-                        session.on_book_update(productId, deltas, minPrice, tickSize, bookVersion);
-                    });
-                }
-            });
-        bookSnapshotConn_ = QObject::connect(&model_, &ServerDataModel::bookSnapshotBroadcast,
-            [weak](const QString& productId, const std::vector<OrderBookLevel>& bids,
-                   const std::vector<OrderBookLevel>& asks, double tickSize, const QString& status,
-                   uint64_t bookVersion) {
-                if (auto self = weak.lock()) {
-                    self->postModelEvent([productId, bids, asks, tickSize, status, bookVersion](Session& session) {
-                        session.on_book_snapshot(productId, bids, asks, tickSize, status, bookVersion);
-                    });
-                }
-            });
+    if (owner_) {
+        auto configPayload = buildServerConfigPayload(owner_->serverConfig(),
+                                                      owner_->m_model.recordingAvailable());
+        do_write(configPayload.dump());
+    }
 
-        barUpdatedConn_ = QObject::connect(&model_, &ServerDataModel::barUpdated,
-            [weak](const QString& symbol, int64_t timeframeMs, const OHLCVBar& bar) {
-                if (auto self = weak.lock()) {
-                    self->postModelEvent([symbol, timeframeMs, bar](Session& session) {
-                        session.on_bar_updated(symbol, timeframeMs, bar);
-                    });
-                }
-            });
-
-        liveRollupsConn_ = QObject::connect(&model_, &ServerDataModel::liveRollupsUpdated,
-            [weak](const QString& symbol, const std::vector<TimeframeBar>& bars) {
-                if (auto self = weak.lock()) {
-                    self->postModelEvent([symbol, bars](Session& session) {
-                        for (const auto& live : bars) session.on_bar_updated(symbol, live.timeframeMs, live.bar);
-                    });
-                }
-            });
-
-        barClosedConn_ = QObject::connect(&model_, &ServerDataModel::barClosed,
-            [weak](const QString& symbol, int64_t timeframeMs, const OHLCVBar& bar) {
-                if (auto self = weak.lock()) {
-                    self->postModelEvent([symbol, timeframeMs, bar](Session& session) {
-                        session.on_bar_closed(symbol, timeframeMs, bar);
-                    });
-                }
-            });
-        if (owner_) {
-            // Register for trading/algo broadcast messages
-            m_tradingBroadcasterId = owner_->registerTradingBroadcaster(
-                [weak](const std::string& json) {
-                    if (auto self = weak.lock()) {
-                        self->postModelEvent([json](Session& session) {
-                            session.do_write(json);
-                        });
-                    }
-                });
-            m_tradingBroadcasterRegistered = true;
-            // Trading calls, their broadcasts and this snapshot all run on the server's one
-            // I/O thread: a result published before it is in it, one published after it is
-            // queued behind it.
-            if (auto* tradingSession = owner_->tradingSessionPtr()) {
-                auto snapshot = tradingSession->snapshot();
-                snapshot.reason = "connect";
-                postModelEvent([json = trading::tradingSnapshotJson(snapshot).dump()](Session& session) {
-                    session.do_write(json);
+    tradeConn_ = QObject::connect(&model_, &ServerDataModel::tradeBroadcast,
+        [weak](const Trade& trade) {
+            if (auto self = weak.lock()) {
+                self->postModelEvent([trade](Session& session) {
+                    session.on_trade(trade);
                 });
             }
+        });
+
+    bookConn_ = QObject::connect(&model_, &ServerDataModel::bookUpdateBroadcast,
+        [weak](const QString& productId, const std::vector<BookDelta>& deltas,
+               double minPrice, double tickSize, uint64_t bookVersion) {
+            if (auto self = weak.lock()) {
+                self->postModelEvent([productId, deltas, minPrice, tickSize, bookVersion](Session& session) {
+                    session.on_book_update(productId, deltas, minPrice, tickSize, bookVersion);
+                });
+            }
+        });
+    bookSnapshotConn_ = QObject::connect(&model_, &ServerDataModel::bookSnapshotBroadcast,
+        [weak](const QString& productId, const std::vector<OrderBookLevel>& bids,
+               const std::vector<OrderBookLevel>& asks, double tickSize, const QString& status,
+               uint64_t bookVersion) {
+            if (auto self = weak.lock()) {
+                self->postModelEvent([productId, bids, asks, tickSize, status, bookVersion](Session& session) {
+                    session.on_book_snapshot(productId, bids, asks, tickSize, status, bookVersion);
+                });
+            }
+        });
+
+    barUpdatedConn_ = QObject::connect(&model_, &ServerDataModel::barUpdated,
+        [weak](const QString& symbol, int64_t timeframeMs, const OHLCVBar& bar) {
+            if (auto self = weak.lock()) {
+                self->postModelEvent([symbol, timeframeMs, bar](Session& session) {
+                    session.on_bar_updated(symbol, timeframeMs, bar);
+                });
+            }
+        });
+
+    liveRollupsConn_ = QObject::connect(&model_, &ServerDataModel::liveRollupsUpdated,
+        [weak](const QString& symbol, const std::vector<TimeframeBar>& bars) {
+            if (auto self = weak.lock()) {
+                self->postModelEvent([symbol, bars](Session& session) {
+                    for (const auto& live : bars) session.on_bar_updated(symbol, live.timeframeMs, live.bar);
+                });
+            }
+        });
+
+    barClosedConn_ = QObject::connect(&model_, &ServerDataModel::barClosed,
+        [weak](const QString& symbol, int64_t timeframeMs, const OHLCVBar& bar) {
+            if (auto self = weak.lock()) {
+                self->postModelEvent([symbol, timeframeMs, bar](Session& session) {
+                    session.on_bar_closed(symbol, timeframeMs, bar);
+                });
+            }
+        });
+    if (owner_) {
+        // Register for trading/algo broadcast messages
+        m_tradingBroadcasterId = owner_->registerTradingBroadcaster(
+            [weak](const std::string& json) {
+                if (auto self = weak.lock()) {
+                    self->postModelEvent([json](Session& session) {
+                        session.do_write(json);
+                    });
+                }
+            });
+        m_tradingBroadcasterRegistered = true;
+        // Trading calls, their broadcasts and this snapshot all run on the server's one
+        // I/O thread: a result published before it is in it, one published after it is
+        // queued behind it.
+        if (auto* tradingSession = owner_->tradingSessionPtr()) {
+            auto snapshot = tradingSession->snapshot();
+            snapshot.reason = "connect";
+            postModelEvent([json = trading::tradingSnapshotJson(snapshot).dump()](Session& session) {
+                session.do_write(json);
+            });
         }
-        armOverlayTimer();
-        armAvailabilityTimer();
-        do_read();
     }
+    armOverlayTimer();
+    armAvailabilityTimer();
+    do_read();
+}
 
 void Session::do_read() {
-        ws_.async_read(
-            buffer_,
-            beast::bind_front_handler(
-                &Session::on_read,
-                shared_from_this()));
-    }
+    ws_.async_read(
+        buffer_,
+        beast::bind_front_handler(
+            &Session::on_read,
+            shared_from_this()));
+}
 
 void Session::on_read(beast::error_code ec, std::size_t bytes_transferred) {
-        boost::ignore_unused(bytes_transferred);
+    boost::ignore_unused(bytes_transferred);
 
-        if(ec == websocket::error::closed) {
-            // beginClose logs the peer, reason and subscription count.
-            beginClose("peer closed");
-            return;
-        }
+    if(ec == websocket::error::closed) {
+        // beginClose logs the peer, reason and subscription count.
+        beginClose("peer closed");
+        return;
+    }
 
-        if(ec)
-            return fail(ec, "read");
+    if(ec)
+        return fail(ec, "read");
 
-        if (ws_.got_binary()) {
-            // Clients send JSON requests only; binary frames are server -> client.
-            sLog_Warning("Ignoring binary frame from client: peer=" << peer_ << " bytes=" << buffer_.size());
-            buffer_.consume(buffer_.size());
-            do_read();
-            return;
-        }
-        std::string msg = beast::buffers_to_string(buffer_.data());
-        handle_message(msg);
+    if (ws_.got_binary()) {
+        // Clients send JSON requests only; binary frames are server -> client.
+        sLog_Warning("Ignoring binary frame from client: peer=" << peer_ << " bytes=" << buffer_.size());
         buffer_.consume(buffer_.size());
         do_read();
+        return;
     }
+    std::string msg = beast::buffers_to_string(buffer_.data());
+    handle_message(msg);
+    buffer_.consume(buffer_.size());
+    do_read();
+}
 
 void Session::handle_message(const std::string& msg) {
-        using Json = nlohmann::json;
-        using Handler = void (*)(Session&, const Json&, const std::string&);
-        static constexpr struct { const char* type; Handler handler; } messages[] = {
-            {"subscribe", [](Session& s, const Json& j, const std::string&) { s.handleSubscribe(j); }},
-            {"candle_live_select", [](Session& s, const Json& j, const std::string&) { s.selectCandle(j); }},
-            {"flow_history_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowHistory(j); }},
-            {"trade_history_request", [](Session& s, const Json& j, const std::string&) { s.handleTradeHistory(j); }},
-            {"flow_live_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowSubscribe(j); }},
-            {"flow_live_unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowUnsubscribe(j); }},
-            {"heatmap_live_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleLiveSubscribe(j); }},
-            {"heatmap_live_unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapLiveUnsubscribe(j); }},
-            {"chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowChunkRequest(j); }},
-            {"chunk_availability_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowAvailabilitySubscribe(j); }},
-            {"heatmap_chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapChunkRequest(j); }},
-            {"tpo_history_request", [](Session& s, const Json& j, const std::string&) { s.requestOverlayHistory(j); }},
-            {"tpo_history_cancel", [](Session& s, const Json& j, const std::string&) { s.cancelOverlayHistory(j); }},
-            {"candle_history_request", [](Session& s, const Json& j, const std::string&) { s.handleCandleHistoryRequest(j); }},
-            {"trade_command", [](Session& s, const Json&, const std::string& msg) { s.handleTradeCommand(msg); }},
-            {"algo_command", [](Session& s, const Json& j, const std::string&) { s.handleAlgoCommand(j); }},
-            {"unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleUnsubscribe(j); }},
-        };
-        try {
-            auto j = nlohmann::json::parse(msg);
-            // value() preserves the existing exception/no-reply path for non-objects.
-            const auto typeValue = j.value("type", Json{});
-            std::string type = typeValue.is_string() ? typeValue.get<std::string>() : "";
-            for (const auto& message : messages) {
-                if (type == message.type) {
-                    message.handler(*this, j, msg);
-                    return;
-                }
+    using Json = nlohmann::json;
+    using Handler = void (*)(Session&, const Json&, const std::string&);
+    static constexpr struct { const char* type; Handler handler; } messages[] = {
+        {"subscribe", [](Session& s, const Json& j, const std::string&) { s.handleSubscribe(j); }},
+        {"candle_live_select", [](Session& s, const Json& j, const std::string&) { s.selectCandle(j); }},
+        {"flow_history_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowHistory(j); }},
+        {"trade_history_request", [](Session& s, const Json& j, const std::string&) { s.handleTradeHistory(j); }},
+        {"flow_live_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowSubscribe(j); }},
+        {"flow_live_unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowUnsubscribe(j); }},
+        {"heatmap_live_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleLiveSubscribe(j); }},
+        {"heatmap_live_unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapLiveUnsubscribe(j); }},
+        {"chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowChunkRequest(j); }},
+        {"chunk_availability_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowAvailabilitySubscribe(j); }},
+        {"heatmap_chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapChunkRequest(j); }},
+        {"tpo_history_request", [](Session& s, const Json& j, const std::string&) { s.requestOverlayHistory(j); }},
+        {"tpo_history_cancel", [](Session& s, const Json& j, const std::string&) { s.cancelOverlayHistory(j); }},
+        {"candle_history_request", [](Session& s, const Json& j, const std::string&) { s.handleCandleHistoryRequest(j); }},
+        {"trade_command", [](Session& s, const Json&, const std::string& msg) { s.handleTradeCommand(msg); }},
+        {"algo_command", [](Session& s, const Json& j, const std::string&) { s.handleAlgoCommand(j); }},
+        {"unsubscribe", [](Session& s, const Json& j, const std::string&) { s.handleUnsubscribe(j); }},
+    };
+    try {
+        auto j = nlohmann::json::parse(msg);
+        // value() preserves the existing exception/no-reply path for non-objects.
+        const auto typeValue = j.value("type", Json{});
+        std::string type = typeValue.is_string() ? typeValue.get<std::string>() : "";
+        for (const auto& message : messages) {
+            if (type == message.type) {
+                message.handler(*this, j, msg);
+                return;
             }
-            static sentinel::log_throttle::Site warnings;
-            uint32_t suppressed = 0;
-            const bool logWarning = warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed);
-            const auto typeForLog = logWarning ? sentinel::logging::logString(type) : std::string{};
-            if (type.size() > 64) {
-                size_t end = 64;
-                // Parsed JSON strings are valid UTF-8; back up over continuation bytes.
-                while ((static_cast<unsigned char>(type[end]) & 0xc0) == 0x80) --end;
-                type.resize(end);
-            }
-            Json error{{"type", "error"}, {"context", "unknown_type"}, {"code", "unknown_type"},
-                       {"request_type", type}, {"message", "unsupported message type"}};
-            if (const auto req = j.find("req"); req != j.end() && req->is_number_unsigned())
-                error["req"] = *req;
-            if (logWarning) {
-                sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << typeForLog
-                             << sentinel::log_throttle::Suppressed{suppressed});
-            }
-            do_write(error.dump());
-        } catch (const std::exception& e) {
-            sLog_Error("Server message parse error: peer=" << peer_ << " bytes=" << msg.size()
-                       << " error=" << sentinel::logging::logString(e.what(), 256));
         }
+        static sentinel::log_throttle::Site warnings;
+        uint32_t suppressed = 0;
+        const bool logWarning = warnings.admit(5000, sentinel::log_throttle::nowMs(), suppressed);
+        const auto typeForLog = logWarning ? sentinel::logging::logString(type) : std::string{};
+        if (type.size() > 64) {
+            size_t end = 64;
+            // Parsed JSON strings are valid UTF-8; back up over continuation bytes.
+            while ((static_cast<unsigned char>(type[end]) & 0xc0) == 0x80) --end;
+            type.resize(end);
+        }
+        Json error{{"type", "error"}, {"context", "unknown_type"}, {"code", "unknown_type"},
+                   {"request_type", type}, {"message", "unsupported message type"}};
+        if (const auto req = j.find("req"); req != j.end() && req->is_number_unsigned())
+            error["req"] = *req;
+        if (logWarning) {
+            sLog_Warning("Unsupported stream message type: peer=" << peer_ << " type=" << typeForLog
+                         << sentinel::log_throttle::Suppressed{suppressed});
+        }
+        do_write(error.dump());
+    } catch (const std::exception& e) {
+        sLog_Error("Server message parse error: peer=" << peer_ << " bytes=" << msg.size()
+                   << " error=" << sentinel::logging::logString(e.what(), 256));
     }
+}
 
 void Session::on_trade(const Trade& trade) {
-        if (subscriptions_.find(trade.product_id) == subscriptions_.end()) return;
-        
-        nlohmann::json j;
-        j["type"] = "trade";
-        j["product_id"] = trade.product_id;
-        j["price"] = trade.price;
-        j["size"] = trade.size;
-        j["side"] = trade.side == AggressorSide::Buy ? "buy"
-                    : trade.side == AggressorSide::Sell ? "sell" : "unknown";
-        j["side_basis"] = "aggressor";
-        j["time"] = Cpp20Utils::formatExchangeTimestamp(trade.timestamp);
-        j["trade_id"] = trade.trade_id;
-        
-        do_write(j.dump());
-    }
+    if (subscriptions_.find(trade.product_id) == subscriptions_.end()) return;
+
+    nlohmann::json j;
+    j["type"] = "trade";
+    j["product_id"] = trade.product_id;
+    j["price"] = trade.price;
+    j["size"] = trade.size;
+    j["side"] = trade.side == AggressorSide::Buy ? "buy"
+                : trade.side == AggressorSide::Sell ? "sell" : "unknown";
+    j["side_basis"] = "aggressor";
+    j["time"] = Cpp20Utils::formatExchangeTimestamp(trade.timestamp);
+    j["trade_id"] = trade.trade_id;
+
+    do_write(j.dump());
+}
 
 void Session::on_book_snapshot(const QString& productId, const std::vector<OrderBookLevel>& bids,
                           const std::vector<OrderBookLevel>& asks, double tickSize,
                           const QString& status, uint64_t bookVersion) {
-        const auto pid = productId.toStdString();
-        if (subscriptions_.find(pid) == subscriptions_.end()) return;
-        const bool ready = std::isfinite(tickSize) && tickSize > 0.0 && !bids.empty() && !asks.empty() &&
-                           status == QStringLiteral("ready");
-        refreshCandleTick(pid, ready ? tickSize : 0.0);
-        const auto wireStatus = ready ? std::string("ready")
-                                      : status == QStringLiteral("ready") ? std::string("aggregation_unavailable")
-                                                                           : status.toStdString();
-        nlohmann::json j{{"type", "snapshot"}, {"symbol", pid}, {"tick_size", ready ? tickSize : 0.0},
-                         {"book_status", wireStatus}, {"book_version", bookVersion}};
-        j["bids"] = nlohmann::json::array();
-        j["asks"] = nlohmann::json::array();
-        if (ready) {
-            for (const auto& level : bids) j["bids"].push_back({{"p", level.price}, {"q", level.size}});
-            for (const auto& level : asks) j["asks"].push_back({{"p", level.price}, {"q", level.size}});
-        }
-        do_write(j.dump());
+    const auto pid = productId.toStdString();
+    if (subscriptions_.find(pid) == subscriptions_.end()) return;
+    const bool ready = std::isfinite(tickSize) && tickSize > 0.0 && !bids.empty() && !asks.empty() &&
+                       status == QStringLiteral("ready");
+    refreshCandleTick(pid, ready ? tickSize : 0.0);
+    const auto wireStatus = ready ? std::string("ready")
+                                  : status == QStringLiteral("ready") ? std::string("aggregation_unavailable")
+                                                                       : status.toStdString();
+    nlohmann::json j{{"type", "snapshot"}, {"symbol", pid}, {"tick_size", ready ? tickSize : 0.0},
+                     {"book_status", wireStatus}, {"book_version", bookVersion}};
+    j["bids"] = nlohmann::json::array();
+    j["asks"] = nlohmann::json::array();
+    if (ready) {
+        for (const auto& level : bids) j["bids"].push_back({{"p", level.price}, {"q", level.size}});
+        for (const auto& level : asks) j["asks"].push_back({{"p", level.price}, {"q", level.size}});
     }
+    do_write(j.dump());
+}
 
 void Session::on_book_update(const QString& productId, const std::vector<BookDelta>& deltas,
                         double minPrice, double tickSize, uint64_t bookVersion) {
-        std::string pid = productId.toStdString();
-        if (subscriptions_.find(pid) == subscriptions_.end()) return;
-        refreshCandleTick(pid, tickSize);
+    std::string pid = productId.toStdString();
+    if (subscriptions_.find(pid) == subscriptions_.end()) return;
+    refreshCandleTick(pid, tickSize);
 
-        nlohmann::json j;
-        j["type"] = "l2update";
-        j["product_id"] = pid;
-        j["tick_size"] = tickSize;
-        j["book_version"] = bookVersion;
-        
-        std::vector<nlohmann::json> deltaJson;
-        deltaJson.reserve(deltas.size());
-        for (const auto& d : deltas) {
-            deltaJson.push_back({
-                {"side", d.isBid ? "bid" : "ask"},
-                {"price", minPrice + double(d.idx) * tickSize},
-                {"size", d.qty}
-            });
-        }
-        j["deltas"] = deltaJson;
-        
-        do_write(j.dump());
+    nlohmann::json j;
+    j["type"] = "l2update";
+    j["product_id"] = pid;
+    j["tick_size"] = tickSize;
+    j["book_version"] = bookVersion;
+
+    std::vector<nlohmann::json> deltaJson;
+    deltaJson.reserve(deltas.size());
+    for (const auto& d : deltas) {
+        deltaJson.push_back({
+            {"side", d.isBid ? "bid" : "ask"},
+            {"price", minPrice + double(d.idx) * tickSize},
+            {"size", d.qty}
+        });
     }
+    j["deltas"] = deltaJson;
+
+    do_write(j.dump());
+}
 
 bool Session::reserveOrdinary(const PendingWrite& write) {
-        const size_t bytes = write.payload.size();
-        size_t pending = pendingWriteBytes_.load(std::memory_order_relaxed);
-        while (true) {
-            if (bytes > kMaxPendingWriteBytes || pending > kMaxPendingWriteBytes - bytes) {
-                if (!closePosted_.load(std::memory_order_relaxed)) {
-                    sLog_Warning("Closing slow client: peer=" << peer_ << " write backlog exceeded"
-                                 << " pendingBytes=" << pending << " payloadBytes=" << bytes
-                                 << " limit=" << kMaxPendingWriteBytes);
-                }
-                requestClose("write backlog exceeded");
-                return false;
+    const size_t bytes = write.payload.size();
+    size_t pending = pendingWriteBytes_.load(std::memory_order_relaxed);
+    while (true) {
+        if (bytes > kMaxPendingWriteBytes || pending > kMaxPendingWriteBytes - bytes) {
+            if (!closePosted_.load(std::memory_order_relaxed)) {
+                sLog_Warning("Closing slow client: peer=" << peer_ << " write backlog exceeded"
+                             << " pendingBytes=" << pending << " payloadBytes=" << bytes
+                             << " limit=" << kMaxPendingWriteBytes);
             }
-            if (pendingWriteBytes_.compare_exchange_weak(
-                    pending, pending + bytes, std::memory_order_relaxed)) {
-                recordPeak(peakWriteBytes_, pending + bytes);
-                break;
-            }
+            requestClose("write backlog exceeded");
+            return false;
         }
-
-        return true;
+        if (pendingWriteBytes_.compare_exchange_weak(
+                pending, pending + bytes, std::memory_order_relaxed)) {
+            recordPeak(peakWriteBytes_, pending + bytes);
+            break;
+        }
     }
+
+    return true;
+}
 
     // Ordinary producers reserve before dispatch, bounding model-thread posts.
     // Other charges are strand-only. Flow store admission owns the start of a
     // precharged chunk: under its mutex this branch may only insert into the list.
 void Session::enqueue(PendingWrite write, WriteCharge charge) {
-        write.chunk = charge == WriteCharge::ChunkChargeNow || charge == WriteCharge::ChunkAlreadyCharged;
-        write.rawLive = charge == WriteCharge::RawSlotHeld;
-        if (charge == WriteCharge::ChunkAlreadyCharged) {
-            write_queue_.push_back(std::move(write));
-            return;
-        }
-        if (closing_.load(std::memory_order_acquire) || (charge == WriteCharge::Ordinary && write.payload.empty())) {
-            if (write.rawLive) releaseWrite(write);
-            return;
-        }
-        if (charge == WriteCharge::Ordinary && !reserveOrdinary(write)) return;
-        if (write.chunk) chunkBytes_ += write.payload.size();
-        auto insert = [self = shared_from_this(), write = std::move(write)]() mutable {
-            if (self->closing_.load(std::memory_order_acquire)) {
-                self->releaseWrite(write);
-                return;
-            }
-            const bool idle = self->write_queue_.empty();
-            auto position = self->write_queue_.end();
-            if (write.rawLive && !idle) {
-                // Raw may pass queued traffic, but never the in-flight buffer
-                // or an earlier raw sibling.
-                position = std::next(self->write_queue_.begin());
-                for (auto it = position; it != self->write_queue_.end(); ++it)
-                    if (it->rawLive) position = std::next(it);
-            }
-            self->write_queue_.insert(position, std::move(write));
-            if (idle) self->internal_async_write();
-        };
-        if (charge == WriteCharge::Ordinary) net::dispatch(ws_.get_executor(), std::move(insert));
-        else insert();
+    write.chunk = charge == WriteCharge::ChunkChargeNow || charge == WriteCharge::ChunkAlreadyCharged;
+    write.rawLive = charge == WriteCharge::RawSlotHeld;
+    if (charge == WriteCharge::ChunkAlreadyCharged) {
+        write_queue_.push_back(std::move(write));
+        return;
     }
+    if (closing_.load(std::memory_order_acquire) || (charge == WriteCharge::Ordinary && write.payload.empty())) {
+        if (write.rawLive) releaseWrite(write);
+        return;
+    }
+    if (charge == WriteCharge::Ordinary && !reserveOrdinary(write)) return;
+    if (write.chunk) chunkBytes_ += write.payload.size();
+    auto insert = [self = shared_from_this(), write = std::move(write)]() mutable {
+        if (self->closing_.load(std::memory_order_acquire)) {
+            self->releaseWrite(write);
+            return;
+        }
+        const bool idle = self->write_queue_.empty();
+        auto position = self->write_queue_.end();
+        if (write.rawLive && !idle) {
+            // Raw may pass queued traffic, but never the in-flight buffer
+            // or an earlier raw sibling.
+            position = std::next(self->write_queue_.begin());
+            for (auto it = position; it != self->write_queue_.end(); ++it)
+                if (it->rawLive) position = std::next(it);
+        }
+        self->write_queue_.insert(position, std::move(write));
+        if (idle) self->internal_async_write();
+    };
+    if (charge == WriteCharge::Ordinary) net::dispatch(ws_.get_executor(), std::move(insert));
+    else insert();
+}
 
 void Session::do_write(std::string payload, bool binary,
                   std::shared_ptr<FlowSubscription> flow, FlowWrite kind) {
-        enqueue({.payload = std::move(payload), .binary = binary, .flowSubscription = std::move(flow),
-                 .flowReplay = kind == FlowWrite::Replay}, WriteCharge::Ordinary);
-    }
+    enqueue({.payload = std::move(payload), .binary = binary, .flowSubscription = std::move(flow),
+             .flowReplay = kind == FlowWrite::Replay}, WriteCharge::Ordinary);
+}
 
 void Session::send_error(const std::string& context, const std::string& symbol, const std::string& message) {
-        sLog_Warning("Sending error to client: peer=" << peer_ << " context=" << sentinel::logging::logString(context)
-                     << " symbol=" << sentinel::logging::logString(symbol) << " message=" << sentinel::logging::logString(message, 256));
-        nlohmann::json err;
-        err["type"] = "error";
-        err["context"] = context;
-        if (!symbol.empty()) {
-            err["symbol"] = symbol;
-        }
-        err["message"] = message;
-        do_write(err.dump());
+    sLog_Warning("Sending error to client: peer=" << peer_ << " context=" << sentinel::logging::logString(context)
+                 << " symbol=" << sentinel::logging::logString(symbol) << " message=" << sentinel::logging::logString(message, 256));
+    nlohmann::json err;
+    err["type"] = "error";
+    err["context"] = context;
+    if (!symbol.empty()) {
+        err["symbol"] = symbol;
     }
+    err["message"] = message;
+    do_write(err.dump());
+}
 
 void Session::internal_async_write() {
-        // Unsubscribe/replacement cancels queued raw frames; the in-flight
-        // Beast buffer remains owned until its completion callback.
-        while (!write_queue_.empty()) {
-            const auto& front = write_queue_.front();
-            const auto raw = front.rawSubscription.lock();
-            const bool rawCancelled = front.rawLive && (!raw || !raw->active.load());
-            const bool flowCancelled = front.flowSubscription && !front.flowSubscription->active.load();
-            if (!rawCancelled && !flowCancelled) break;
-            releaseWrite(write_queue_.front());
-            write_queue_.pop_front();
-        }
-        if (write_queue_.empty()) return;
-        if (transportForTest_) {
-            const auto& front = write_queue_.front();
-            transportForTest_(front.payload, front.binary,
-                [self = shared_from_this(), bytes = front.payload.size()](beast::error_code ec) {
-                    net::post(self->ws_.get_executor(), [self, ec, bytes] {
-                        self->on_write_complete(ec, bytes);
-                    });
-                });
-            return;
-        }
-        ws_.binary(write_queue_.front().binary);
-        ws_.async_write(
-            net::buffer(write_queue_.front().payload),
-            beast::bind_front_handler(
-                &Session::on_write_complete,
-                shared_from_this()));
+    // Unsubscribe/replacement cancels queued raw frames; the in-flight
+    // Beast buffer remains owned until its completion callback.
+    while (!write_queue_.empty()) {
+        const auto& front = write_queue_.front();
+        const auto raw = front.rawSubscription.lock();
+        const bool rawCancelled = front.rawLive && (!raw || !raw->active.load());
+        const bool flowCancelled = front.flowSubscription && !front.flowSubscription->active.load();
+        if (!rawCancelled && !flowCancelled) break;
+        releaseWrite(write_queue_.front());
+        write_queue_.pop_front();
     }
+    if (write_queue_.empty()) return;
+    if (transportForTest_) {
+        const auto& front = write_queue_.front();
+        transportForTest_(front.payload, front.binary,
+            [self = shared_from_this(), bytes = front.payload.size()](beast::error_code ec) {
+                net::post(self->ws_.get_executor(), [self, ec, bytes] {
+                    self->on_write_complete(ec, bytes);
+                });
+            });
+        return;
+    }
+    ws_.binary(write_queue_.front().binary);
+    ws_.async_write(
+        net::buffer(write_queue_.front().payload),
+        beast::bind_front_handler(
+            &Session::on_write_complete,
+            shared_from_this()));
+}
 
 void Session::on_write_complete(beast::error_code ec, std::size_t) {
-        std::optional<uint64_t> replayId;
-        if (!write_queue_.empty()) {
-            const auto& front = write_queue_.front();
-            if (front.flowReplay && front.flowSubscription) {
-                replayId = front.flowSubscription->sub;
-                if (auto it = flowReplays_.find(*replayId); it != flowReplays_.end() &&
-                    it->second.view == front.flowSubscription)
-                    it->second.queuedBytes -= std::min(it->second.queuedBytes, front.payload.size());
-            }
-            releaseWrite(write_queue_.front());
-            write_queue_.pop_front();
+    std::optional<uint64_t> replayId;
+    if (!write_queue_.empty()) {
+        const auto& front = write_queue_.front();
+        if (front.flowReplay && front.flowSubscription) {
+            replayId = front.flowSubscription->sub;
+            if (auto it = flowReplays_.find(*replayId); it != flowReplays_.end() &&
+                it->second.view == front.flowSubscription)
+                it->second.queuedBytes -= std::min(it->second.queuedBytes, front.payload.size());
         }
-        if (ec) {
-            // This completion released the in-flight buffer. Every remaining
-            // write is a tail reservation, so none may survive a write error.
-            for (const auto& write : write_queue_) releaseWrite(write);
-            write_queue_.clear();
-            return fail(ec, "write");
-        }
-        // beginClose retains only the in-flight front and clears replay state.
-        // After releasing that front, a closed session has nothing to resume.
-        if (!write_queue_.empty()) {
-            internal_async_write();
-        }
-        if (replayId) pumpFlowReplay(*replayId);
+        releaseWrite(write_queue_.front());
+        write_queue_.pop_front();
     }
+    if (ec) {
+        // This completion released the in-flight buffer. Every remaining
+        // write is a tail reservation, so none may survive a write error.
+        for (const auto& write : write_queue_) releaseWrite(write);
+        write_queue_.clear();
+        return fail(ec, "write");
+    }
+    // beginClose retains only the in-flight front and clears replay state.
+    // After releasing that front, a closed session has nothing to resume.
+    if (!write_queue_.empty()) {
+        internal_async_write();
+    }
+    if (replayId) pumpFlowReplay(*replayId);
+}
 
 void Session::fail(beast::error_code ec, char const* what) {
-        if (ec != websocket::error::closed && ec != net::error::operation_aborted) {
-             sLog_Error("Session error: peer=" << peer_ << " op=" << what
-                        << " error=" << ec.message().c_str());
-        }
-        beginClose(what);
+    if (ec != websocket::error::closed && ec != net::error::operation_aborted) {
+         sLog_Error("Session error: peer=" << peer_ << " op=" << what
+                    << " error=" << ec.message().c_str());
     }
+    beginClose(what);
+}
