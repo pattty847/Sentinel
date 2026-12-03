@@ -123,6 +123,7 @@ private:
     QComboBox *m_tradeMinMode = nullptr;
     QDoubleSpinBox *m_tradeMinNotional = nullptr;
     QCheckBox *m_tradesAboveCandles = nullptr;
+    QCheckBox *m_showPriceLine = nullptr;
     QComboBox *m_labelCurrency = nullptr;
     QCheckBox *m_labelCurrencySymbol = nullptr;
     // Advanced: the chart text rule.

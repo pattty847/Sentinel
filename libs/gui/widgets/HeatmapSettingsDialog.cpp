@@ -469,7 +469,7 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
 }
 
 QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
-    if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
+    if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
                                 "timeZone",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
@@ -600,6 +600,11 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     m_tradesAboveCandles->setToolTip("Keep translucent executions visible over opaque candle bodies.");
     form->addRow("Trades", m_tradesAboveCandles);
     connect(m_tradesAboveCandles, &QCheckBox::toggled, this, [this](bool on) { apply({{"tradesAboveCandles", on}}); });
+    m_showPriceLine = new QCheckBox("Live price line", page);
+    m_showPriceLine->setObjectName("showPriceLine");
+    m_showPriceLine->setToolTip("Draw a dotted line across the chart at the last traded price.");
+    form->addRow("Price line", m_showPriceLine);
+    connect(m_showPriceLine, &QCheckBox::toggled, this, [this](bool on) { apply({{"showPriceLine", on}}); });
     m_bubblePlacement = new QComboBox(page);
     m_bubblePlacement->setObjectName("bubblePlacement");
     m_bubblePlacement->addItem("Individual", "individual");
@@ -683,6 +688,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     // After describe(currencyRow): the $ toggle has its own description, also learning-mode help.
     TooltipHelp::instance().setToolTip(m_labelCurrencySymbol, {}, "Show a dollar sign before USD liquidity numbers in heatmap cells.");
     describe(form, m_tradesAboveCandles, m_tradesAboveCandles->toolTip());
+    describe(form, m_showPriceLine, m_showPriceLine->toolTip());
     describe(candleForm, m_candleStyle, "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view; this session only.");
     describe(candleForm, m_candleUpColor, "Choose the colour for candles that close at or above their open. Change it to make up bars easier to spot.");
     describe(candleForm, m_candleDownColor, "Choose the colour for candles that close below their open. Change it to make down bars easier to spot.");
@@ -1180,6 +1186,8 @@ void HeatmapSettingsDialog::refreshFromModel() {
         m_bubblePlacement->setCurrentIndex(m_bubblePlacement->findData(QString::fromStdString(s.bubblePlacement)));
         const QSignalBlocker trades(m_tradesAboveCandles);
         m_tradesAboveCandles->setChecked(s.tradesAboveCandles);
+        const QSignalBlocker priceLine(m_showPriceLine);
+        m_showPriceLine->setChecked(s.showPriceLine);
         m_labelCurrency->setCurrentIndex(std::max(0, m_labelCurrency->findData(QString::fromStdString(s.labelCurrency))));
     }
     {

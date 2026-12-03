@@ -2778,6 +2778,38 @@ TEST(TradeBubbleControls, LayerOrderUsesRealQmlBindingAndPersistedChartApiSettin
     EXPECT_TRUE(check->isEnabled());
 }
 
+TEST(PriceLineControls, ToggleDefaultsOnAndRoundTripsThroughStoreDialogApiAndLayer) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store,"main",t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
+    HeatmapSettingsDialog dialog(&model,&renderer);
+    auto* check=child<QCheckBox>(dialog,"showPriceLine");
+    ASSERT_NE(check,nullptr);
+    EXPECT_EQ(check->text(),"Live price line");
+    EXPECT_TRUE(check->isChecked());
+    EXPECT_TRUE(heatmap::HeatmapChartSettings{}.showPriceLine);
+    EXPECT_TRUE(renderer.candles()->showPriceLine());
+    check->setChecked(false);
+    EXPECT_FALSE(model.settings().showPriceLine);
+    EXPECT_FALSE(t.reload().showPriceLine);
+    EXPECT_FALSE(renderer.candles()->showPriceLine()) << "applied live, no restart";
+    const AgentApi::Request request{"POST","/api/v1/heatmap/settings",{},R"({"showPriceLine":true,"persist":false})"};
+    const auto validated=AgentApi::validateControl(request,std::nullopt);
+    ASSERT_EQ(validated.status,200);
+    ASSERT_TRUE(model.apply(validated.body.heatmapSettings,validated.body.persistHeatmapSettings).isEmpty());
+    EXPECT_TRUE(check->isChecked());
+    EXPECT_TRUE(renderer.candles()->showPriceLine());
+    EXPECT_TRUE(heatmap::settingsJson(model.settings())["showPriceLine"].toBool()) << "heatmap/state settings";
+    EXPECT_FALSE(t.reload().showPriceLine); // transient API patch
+    EXPECT_FALSE(model.apply({{"showPriceLine","yes"}}).isEmpty());
+    check->setChecked(false);
+    child<QPushButton>(dialog,"resetChart")->click();
+    EXPECT_TRUE(check->isChecked());
+    EXPECT_TRUE(t.reload().showPriceLine);
+    EXPECT_TRUE(renderer.candles()->showPriceLine());
+}
+
 TEST(ChartRenderConnections, DisconnectedBeforeHeatmapDependencyDestruction) {
     QQuickWindow window;
     auto* renderer = new UnifiedGridRenderer(window.contentItem());

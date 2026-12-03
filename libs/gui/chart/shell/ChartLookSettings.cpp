@@ -86,6 +86,14 @@ void ChartLookSettings::setPaperPositionStyle(const heatmap::HeatmapChartSetting
     emit paperPositionStyleChanged();
 }
 
+void ChartLookSettings::setPriceLine(const heatmap::HeatmapChartSettings& settings) {
+    if (layers_.priceLine.enabled() == settings.showPriceLine) return;
+    layers_.priceLine.setEnabled(settings.showPriceLine);
+    update();
+}
+
+bool ChartLookSettings::showPriceLine() const { return layers_.priceLine.enabled(); }
+
 void ChartLookSettings::applyTpoConfig(const ClientTpoConfig& config) {
     TpoOverlayRenderer::Style style = layers_.tpo.renderer.style();
     style.layout = tpo::parseLayout(config.layout, tpo::Layout::Collapsed);
