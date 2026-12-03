@@ -352,6 +352,12 @@ void Session::handleFlowSubscribe(const nlohmann::json &j) {
                "invalid series or subscription capacity reached");
     return;
   }
+  const auto avail = flowAvailability_.find("coinbase:" + symbol);
+  if (tf != 1000 && (avail == flowAvailability_.end() || !avail->second->sealedHours)) {
+    do_write(nlohmann::json{{"type", "error"}, {"context", "flow_live_subscribe"},
+        {"sub", id}, {"symbol", symbol}, {"message", "flow availability not ready"}}.dump());
+    return;
+  }
   if (const auto old = flowViews_.find(id); old != flowViews_.end()) {
     old->second->active.store(false);
     flowReplays_.erase(id);
@@ -360,7 +366,7 @@ void Session::handleFlowSubscribe(const nlohmann::json &j) {
   view->sub = id;
   view->symbol = symbol;
   view->timeframeMs = tf;
-  if (const auto avail = flowAvailability_.find("coinbase:" + symbol); avail != flowAvailability_.end())
+  if (avail != flowAvailability_.end())
       std::atomic_store_explicit(&view->sealedHours, avail->second->sealedHours, std::memory_order_release);
   view->publish = [weak = weak_from_this(),
                    token = std::weak_ptr(view)](FlowLiveUpdate update) {

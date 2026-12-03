@@ -3,6 +3,10 @@
 #include "protocol/StreamSession.hpp"
 #include "protocol/SentinelStreamServer.hpp"
 #include "protocol/FlowChunkWire.hpp"
+#include "FlowLiveTestAccess.hpp"
+#include "flow/FlowCodec.hpp"
+#include "flow/FlowScales.hpp"
+#include "roller/Roller.hpp"
 #include <boost/asio/strand.hpp>
 #include "marketdata/auth/Authenticator.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
@@ -40,6 +44,23 @@ struct FlowChunkWireTest {
     static std::shared_ptr<recording::FlowChunkService> service(SentinelStreamServer& s) { return s.m_flowChunks; }
     static void availabilityView(Session& s, std::shared_ptr<FlowSubscription> view) {
         on(s, [&](auto& v) { v.flowViews_[view->sub] = view; });
+    }
+    static void liveSubscribe(Session& s, uint64_t sub = 42, int64_t tf = 60'000) {
+        on(s, [&](auto& v) {
+            v.handleFlowSubscribe({{"sub", sub}, {"symbol", "BTC-USD"}, {"timeframe_ms", tf}});
+        });
+    }
+    static bool hasView(Session& s, uint64_t id) {
+        bool found = false;
+        on(s, [&](auto& v) { found = v.flowViews_.contains(id); });
+        return found;
+    }
+    static void expectPendingAvailability(Session& s, const std::string& id) {
+        on(s, [&](auto& v) {
+            const auto& state = v.flowAvailability_.at(id);
+            EXPECT_TRUE(state->busy);
+            EXPECT_FALSE(state->sealedHours);
+        });
     }
     static void update(Session& s, const std::shared_ptr<FlowSubscription>& view) {
         s.flowUpdate(view, {0, 0, false, Json{{"type", "flow_bar"}, {"sub", view->sub}}.dump()});
@@ -179,6 +200,9 @@ struct FlowChunkWireTest {
         counts(s, 4, 15 + bytes, 0);
         s.onTradeHistoryReply(std::string(13, 't'));
         counts(s, 4, 28 + bytes, 0);
+        auto availability = std::make_shared<Session::FlowAvailabilityState>();
+        availability->sealedHours = std::make_shared<const std::set<int64_t>>();
+        s.flowAvailability_["coinbase:BTC-USD"] = std::move(availability);
         s.handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
         s.flowUpdate(s.flowViews_.at(7), {0, 0, false, "old-flow"});
         counts(s, 12, 28 + bytes, 0);
@@ -418,6 +442,18 @@ protected:
     Json request(uint64_t req, std::vector<int64_t> starts={Epoch}) {
         return {{"req",req},{"instrument",Id},{"channel","flow.rows"},{"level_ms",Minute},{"price_step",1},{"starts",starts}};
     }
+    bool waitLiveReady(uint64_t sub) {
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        do {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+            FlowChunkWireTest::on(*session, [](auto&) {});
+            std::lock_guard lock(mutex);
+            if (std::any_of(text.begin(), text.end(), [&](const auto& frame) {
+                return frame.value("type", "") == "flow_live_ready" && frame.value("sub", uint64_t{0}) == sub;
+            })) return true;
+        } while (std::chrono::steady_clock::now() < until);
+        return false;
+    }
     bool wait(size_t n, bool json=false) {
         std::unique_lock lock(mutex); return cv.wait_for(lock,5s,[&] { return (json?text.size():binary.size())>=n; });
     }
@@ -457,6 +493,7 @@ TEST_F(FlowChunkWire, OneTransportObservesEveryWriteKindAndOwnsCompletion) {
 TEST_F(FlowChunkWire, HeldAvailabilityPrecedesLiveAndLaterChunk) {
     auto view = std::make_shared<FlowSubscription>();
     view->sub = 42; view->symbol = "BTC-USD"; view->timeframeMs = Minute;
+    view->sealedHours = std::make_shared<const std::set<int64_t>>();
     FlowChunkWireTest::availabilityView(*session, view);
     FlowChunkWireTest::on(*session, [](auto& s) { FlowChunkWireTest::holdAvailability(s); });
     FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
@@ -584,6 +621,7 @@ TEST_F(FlowChunkWire, FencedInFlightStartReceivesUnavailable) {
 TEST_F(FlowChunkWire, AvailabilityPrecedesSealAdoptionAndLiveFrame) {
     auto view = std::make_shared<FlowSubscription>();
     view->sub = 42; view->symbol = "BTC-USD"; view->timeframeMs = Minute;
+    view->sealedHours = std::make_shared<const std::set<int64_t>>();
     std::vector<std::string> order;
     FlowChunkWireTest::availabilityView(*session, view);
     FlowChunkWireTest::sink(*session, [&](std::string payload, bool binaryFrame) {
@@ -592,7 +630,8 @@ TEST_F(FlowChunkWire, AvailabilityPrecedesSealAdoptionAndLiveFrame) {
         order.push_back(type);
         if (type == "chunk_availability") {
             // The final-write hook executes inline, before the notice's completion.
-            EXPECT_FALSE(std::atomic_load(&view->sealedHours));
+            ASSERT_TRUE(std::atomic_load(&view->sealedHours));
+            EXPECT_TRUE(std::atomic_load(&view->sealedHours)->empty());
             FlowChunkWireTest::update(*session, view);
         }
     });
@@ -604,6 +643,101 @@ TEST_F(FlowChunkWire, AvailabilityPrecedesSealAdoptionAndLiveFrame) {
         ASSERT_TRUE(sealed);
         EXPECT_TRUE(sealed->contains(Epoch));
     });
+}
+
+TEST_F(FlowChunkWire, CoarseSubscribeRequiresAdoptedAvailability) {
+    FlowChunkWireTest::liveSubscribe(*session);
+    FlowChunkWireTest::on(*session, [](auto&) {});
+    EXPECT_FALSE(FlowChunkWireTest::hasView(*session, 42));
+    std::lock_guard lock(mutex);
+    ASSERT_EQ(text.size(), 1u);
+    EXPECT_EQ(text.front(), (Json{{"type", "error"}, {"context", "flow_live_subscribe"},
+        {"sub", 42}, {"symbol", "BTC-USD"}, {"message", "flow availability not ready"}}));
+}
+
+TEST_F(FlowChunkWire, AvailabilityRetryReplaysUnchangedMinuteFrame) {
+    FlowLiveTestAccess::stopTimer(*model);
+    const Json metadata{{"product_id", "BTC-USD"}, {"quote_increment", "0.01"},
+                        {"base_increment", "0.00000001"}};
+    const auto grid = sentinel::roller::deriveGrid(metadata, 100000);
+    model->onFlowGrid("BTC-USD", Epoch, grid, metadata);
+    const auto when = Epoch + Hour + 1000;
+    model->onTrade(Trade{std::chrono::system_clock::time_point(std::chrono::milliseconds(when)),
+                        "BTC-USD", "live", AggressorSide::Buy, 100000, 1});
+    FlowLiveTestAccess::tick(*model);
+    FlowChunkWireTest::liveSubscribe(*session);
+    EXPECT_FALSE(FlowChunkWireTest::hasView(*session, 42));
+    FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
+    FlowChunkWireTest::drain(*server, *session);
+    FlowChunkWireTest::liveSubscribe(*session);
+    ASSERT_TRUE(FlowChunkWireTest::hasView(*session, 42));
+    ASSERT_TRUE(waitLiveReady(42));
+    std::lock_guard lock(mutex);
+    // Keep checking the accepted frame even in a fail-without run where the
+    // early request was wrongly admitted and produced no refusal.
+    const size_t first = !text.empty() && text.front().value("type", "") == "error" ? 1 : 0;
+    EXPECT_EQ(first, 1u);
+    ASSERT_EQ(text.size(), first + 3);
+    if (first) EXPECT_EQ(text[0].at("message"), "flow availability not ready");
+    EXPECT_EQ(text[first].at("type"), "chunk_availability");
+    const auto& frame = text[first + 1];
+    EXPECT_EQ(frame.at("type"), "flow_bar");
+    EXPECT_EQ(frame.at("sub"), 42);
+    EXPECT_EQ(frame.at("bucket_start_ms"), Epoch + Hour);
+    EXPECT_EQ(frame.at("timeframe_ms"), Minute);
+    EXPECT_EQ(frame.at("revision"), 0);
+    EXPECT_FALSE(frame.at("complete").get<bool>());
+    EXPECT_FALSE(frame.at("closed").get<bool>());
+    const auto scales = sentinel::flow::flowScales(grid, metadata);
+    sentinel::flow::FlowBarBuilder expected(Minute, scales.nativeTick, scales.priceScale,
+                                          scales.baseScale, scales.quoteScale);
+    ASSERT_EQ(expected.add({"live", when, 100000, 1, sentinel::flow::Side::Buy}),
+              sentinel::flow::FlowBarBuilder::AddResult::Accepted);
+    const auto encoded = sentinel::flow::encodeFlowBar(expected.bars().front());
+    const auto expectedBytes = QByteArray(reinterpret_cast<const char*>(encoded.data()),
+                                         encoded.size()).toBase64().toStdString();
+    EXPECT_EQ(frame.at("bar"), expectedBytes);
+    EXPECT_EQ(text[first + 2].at("buckets"), 1);
+    std::cout << "post_availability_flb1_matches=" << (frame.at("bar") == expectedBytes) << '\n';
+}
+
+TEST_F(FlowChunkWire, ReplacedAvailabilityPendingPushRefusesCoarseUntilRetry) {
+    FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
+    FlowChunkWireTest::drain(*server, *session);
+    ASSERT_TRUE(wait(1, true));
+    // Occupy both disk workers, so the new state's first push stays pending.
+    std::promise<void> release, firstEntered, secondEntered;
+    const auto gate = release.get_future().share();
+    auto cleanup = qScopeGuard([&] { release.set_value(); FlowChunkWireTest::drain(*server, *session); });
+    ASSERT_TRUE(FlowChunkWireTest::submit(*server, [&] { firstEntered.set_value(); gate.wait(); }));
+    ASSERT_TRUE(FlowChunkWireTest::submit(*server, [&] { secondEntered.set_value(); gate.wait(); }));
+    ASSERT_EQ(firstEntered.get_future().wait_for(5s), std::future_status::ready);
+    ASSERT_EQ(secondEntered.get_future().wait_for(5s), std::future_status::ready);
+    FlowChunkWireTest::subscribe(*session, {{"instruments", Json::array()}});
+    FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
+    FlowChunkWireTest::expectPendingAvailability(*session, Id);
+    FlowChunkWireTest::liveSubscribe(*session);
+    EXPECT_FALSE(FlowChunkWireTest::hasView(*session, 42));
+    // One-second flow remains independent of availability.
+    FlowChunkWireTest::liveSubscribe(*session, 43, 1000);
+    EXPECT_TRUE(FlowChunkWireTest::hasView(*session, 43));
+    {
+        std::lock_guard lock(mutex);
+        ASSERT_EQ(text.size(), 2u);
+        EXPECT_EQ(text.back().at("context"), "flow_live_subscribe");
+        EXPECT_EQ(text.back().at("sub"), 42);
+        EXPECT_EQ(text.back().at("message"), "flow availability not ready");
+    }
+    cleanup.dismiss(); release.set_value();
+    FlowChunkWireTest::drain(*server, *session);
+    ASSERT_TRUE(wait(3, true));
+    FlowChunkWireTest::liveSubscribe(*session);
+    EXPECT_TRUE(FlowChunkWireTest::hasView(*session, 42));
+    ASSERT_TRUE(waitLiveReady(42));
+    std::lock_guard lock(mutex);
+    EXPECT_EQ(text[2].at("type"), "chunk_availability");
+    EXPECT_EQ(text[3].at("type"), "flow_live_ready");
+    EXPECT_EQ(text[3].at("sub"), 42);
 }
 
 // Plan section 6 ownership: worker results consume chunk bytes before ordered queue admission.

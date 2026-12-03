@@ -1132,7 +1132,7 @@ bool ServerDataModel::flowOwnsBucket(const FlowSubscription& sub, int64_t start)
     const auto sealed = std::atomic_load_explicit(&sub.sealedHours, std::memory_order_acquire);
     for (auto minute = std::max(start, floor) / 60'000 * 60'000;
          minute < end && minute <= product->second.receiveMax; minute += 60'000)
-        if (!sealed || !sealed->contains(minute / 3'600'000 * 3'600'000)) return true;
+        if (!sealed->contains(minute / 3'600'000 * 3'600'000)) return true;
     return false;
 }
 
@@ -1152,11 +1152,10 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
         for (auto it = retired.lower_bound(start); it != retired.end() && it->first < start + tf; ++it)
             result.revision += it->second;
     }
-    std::map<int64_t, sentinel::flow::FlowBar> fallbackHours;
     for (auto minute = start; minute < start + tf && minute <= product->second.receiveMax; minute += 60'000) {
         const auto hour = minute / 3'600'000 * 3'600'000;
         const bool disk = flowHourSealed(sub.symbol, hour);
-        const bool sessionSealed = sealed && sealed->contains(hour);
+        const bool sessionSealed = sealed->contains(hour);
         const auto day = product->second.days.find(minute / 86'400'000 * 86'400'000);
         const auto* builder = day == product->second.days.end() ? nullptr :
             &day->second.series.at(60'000).builder;
@@ -1165,24 +1164,6 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
             if (auto bar = flowSealedMinute(sub.symbol, minute)) parts.push_back(std::move(*bar));
             // A sealed empty minute is covered without a row bar.
             continue;
-        }
-        if (!sealed && tf >= 3'600'000 && hour >= start && hour + 3'600'000 <= start + tf &&
-            day != product->second.days.end()) {
-            const auto& retired = day->second.retiredRevisionByMinute;
-            const auto first = retired.lower_bound(hour);
-            if (first != retired.end() && first->first < hour + 3'600'000) {
-                // The legacy GUI has no availability handover. When a whole
-                // hour has left minute RAM but FLC1 is absent or invalidated,
-                // its retained closed-hour composite keeps the forming day
-                // growing without duplicating its remaining minute bars.
-                if (!fallbackHours.contains(hour)) {
-                    const auto old = day->second.hours.find(hour);
-                    if (old == day->second.hours.end()) return {};
-                    fallbackHours.emplace(hour, old->second.bar);
-                    result.complete &= old->second.complete;
-                }
-                continue;
-            }
         }
         if (builder) {
             if (auto bar = builder->snapshotBar(minute)) {
@@ -1194,7 +1175,6 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
         // minutes were retired. Availability-aware sessions see the hole.
         if (day != product->second.days.end() &&
             day->second.retiredRevisionByMinute.contains(minute)) {
-            if (!sealed) return {};
             result.complete = false;
             result.building = true;
             continue;
@@ -1207,11 +1187,7 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
             result.building = true;
         }
     }
-    if (parts.empty() && fallbackHours.empty()) {
-        // Today's client has no availability subscription and its buffer,
-        // footprint, and CVD treat count-0 carriers as actual zero columns.
-        // Keep its last real bar until content arrives.
-        if (!sealed) return {};
+    if (parts.empty()) {
         const auto day = product->second.days.find(dayStart);
         if (day == product->second.days.end()) return {};
         const auto& s = day->second.scales;
@@ -1221,29 +1197,7 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
     } else if (tf == 60'000) result.bar = std::move(parts.front());
     else {
         try {
-            if (fallbackHours.empty()) result.bar = sentinel::flow::composeFlowBars(parts, tf);
-            else {
-                // The shared composer requires equal source timeframes. Fold
-                // retained minutes into hours, then combine them with closed
-                // hour fallbacks at the subscribed timeframe.
-                std::vector<sentinel::flow::FlowBar> hours;
-                hours.reserve(size_t(tf / 3'600'000));
-                size_t next = 0;
-                for (auto hour = start; hour < start + tf && hour <= product->second.receiveMax;
-                     hour += 3'600'000) {
-                    if (const auto old = fallbackHours.find(hour); old != fallbackHours.end()) {
-                        hours.push_back(old->second);
-                        continue;
-                    }
-                    const auto first = next;
-                    while (next < parts.size() && parts[next].startMs < hour + 3'600'000) ++next;
-                    if (next > first)
-                        hours.push_back(sentinel::flow::composeFlowBars(
-                            std::span<const sentinel::flow::FlowBar>(parts.data() + first, next - first),
-                            3'600'000));
-                }
-                result.bar = sentinel::flow::composeFlowBars(hours, tf);
-            }
+            result.bar = sentinel::flow::composeFlowBars(parts, tf);
         }
         catch (const std::exception& e) {
             const auto key = std::tuple{sub.symbol, tf, start};
@@ -1252,7 +1206,6 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
                     << " start=" << start << " error=" << e.what());
             if (m_flowComposeWarned.size() > 512) m_flowComposeWarned.erase(m_flowComposeWarned.begin());
             result.complete = false; result.building = true;
-            if (!sealed) return {};
             const auto day = product->second.days.find(dayStart);
             if (day == product->second.days.end()) return {};
             const auto& s = day->second.scales;
@@ -1344,6 +1297,17 @@ void ServerDataModel::subscribeFlow(std::shared_ptr<FlowSubscription> sub) {
         if (sub->publishError) sub->publishError(nlohmann::json{{"type", "error"},
             {"context", "flow_live_subscribe"}, {"sub", sub->sub}, {"symbol", sub->symbol},
             {"message", "unsupported flow series or capacity reached"}}.dump());
+        sub->active.store(false);
+        return;
+    }
+    // Coarse composition requires the session's adopted availability snapshot.
+    // Refuse a broken caller once, before ownership checks or replay can run.
+    if (tf != 1000 && !std::atomic_load_explicit(&sub->sealedHours, std::memory_order_acquire)) {
+        sLog_Error("Flow live subscription missing sealed hours symbol=" << sub->symbol << " sub=" << sub->sub
+            << " tfMs=" << tf);
+        if (sub->publishError) sub->publishError(nlohmann::json{{"type", "error"},
+            {"context", "flow_live_subscribe"}, {"sub", sub->sub}, {"symbol", sub->symbol},
+            {"message", "flow availability not ready"}}.dump());
         sub->active.store(false);
         return;
     }

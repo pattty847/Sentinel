@@ -471,10 +471,16 @@ def mixed(fixture, port, trace):
         peer.send({"type": "subscribe", "symbol": "BTC-USD"})
         wait(lambda f: kind(f) == "ack", "subscribe", "ack")
         fixture.command("book")
-        # Trades and their watermark in one fixture turn: the replay below is populated.
-        fixture.command("trade", count=3, watermark_ms=EPOCH + 90000)
+        # Hour zero is sealed in the fixture. Populate the unsealed hour
+        # with trades and their watermark in one turn for live replay.
+        fixture.command("trade", count=3, start_ms=EPOCH + HOUR + 80000,
+                        watermark_ms=EPOCH + HOUR + 90000)
         fixture.command("fence")
         wait(lambda _: sum(kind(f) == "trade" for f in trace) == 3, "model_events", "three trades")
+        # Coarse live admission requires the first availability push to be adopted.
+        mark = len(trace)
+        peer.send({"type": "chunk_availability_subscribe", "instruments": ["coinbase:BTC-USD"]})
+        wait(lambda f: kind(f) == "chunk_availability", "availability", "chunk_availability")
         peer.send({"type": "flow_live_subscribe", "sub": 1, "symbol": "BTC-USD", "timeframe_ms": 60000})
         frames = wait(lambda f: kind(f) == "flow_live_ready", "flow_replay", "flow_live_ready")
         ready = frames[-1]
@@ -485,7 +491,8 @@ def mixed(fixture, port, trace):
         peer.send({"type": "candle_live_select", "symbol": "BTC-USD", "timeframe_ms": 60000,
                    "selection": 1})
         wait(lambda f: kind(f) == "candle_live_selected", "select_candle", "candle_live_selected")
-        fixture.command("trade", count=2, start_ms=EPOCH + 95000, watermark_ms=EPOCH + 100000)
+        fixture.command("trade", count=2, start_ms=EPOCH + HOUR + 95000,
+                        watermark_ms=EPOCH + HOUR + 100000)
         wait(lambda f: kind(f) == "flow_bar" and flow_sub(f, 1), "flow_live", "live flow_bar after ready")
 
         # Flow batch: 7 starts, 4 admitted (kMaxChunkJobs), 3 Busy; replies in starts order.
@@ -500,11 +507,7 @@ def mixed(fixture, port, trace):
               scenario, "flow_chunk_batch", "starts order, chunk first, Busy refusals 4..6", trace,
               batch=[(f["start_ms"], f["chunk_kind"], f.get("error_code")) for f in batch])
 
-        # Availability is queued before its sealed set is adopted; the live
-        # flow frames that adoption re-publishes come after it.
-        mark = len(trace)
-        peer.send({"type": "chunk_availability_subscribe", "instruments": ["coinbase:BTC-USD"]})
-        wait(lambda f: kind(f) == "chunk_availability", "availability", "chunk_availability")
+        # Subsequent live frames follow the availability that established ownership.
         fixture.command("trade", count=1, start_ms=EPOCH + 2 * HOUR + 1000,
                         watermark_ms=EPOCH + 2 * HOUR + 5000)
         wait(lambda f: kind(f) == "flow_bar" and flow_sub(f, 1) and
@@ -644,6 +647,8 @@ def queue_drop(fixture, port, trace):
         opening(peer, seen, scenario)
         peer.send({"type": "subscribe", "symbol": "BTC-USD"})
         wait(lambda f: kind(f) == "ack", "subscribe", "ack")
+        peer.send({"type": "chunk_availability_subscribe", "instruments": ["coinbase:BTC-USD"]})
+        wait(lambda f: kind(f) == "chunk_availability", "availability", "chunk_availability")
         for sub in (5, 6):
             peer.send({"type": "flow_live_subscribe", "sub": sub, "symbol": "BTC-USD", "timeframe_ms": 60000})
             wait(lambda f: kind(f) == "flow_live_ready" and flow_sub(f, sub), "flow_subscribe",
