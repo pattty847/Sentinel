@@ -919,8 +919,6 @@ void MainWindowGPU::connectMarketDataSignals() {
     // Trade connection (simplified, assume UnifiedGridRenderer has a slot)
     connect(m_dataSource.get(), &IGridDataSource::tradeReceived,
             unifiedGridRenderer, &UnifiedGridRenderer::onTradeReceived, Qt::QueuedConnection);
-    connect(m_dataSource.get(), &IGridDataSource::connectionStatusChanged, unifiedGridRenderer,
-            [unifiedGridRenderer] { unifiedGridRenderer->view()->controller().livePlacement().connectionChanged(); });
     
     // Agent API lastReceivedAtMs of the trade overlays (FM-079: they stay live on
     // the server's trade-overlay publisher, without the legacy heatmap stream).

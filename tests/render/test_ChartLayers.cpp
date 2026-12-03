@@ -2489,7 +2489,7 @@ chart::ChartFrame priceLineFrame(double lastTrade) {
     frame.context.surfaceBounds = QRectF(0, 0, 100, 80);
     frame.context.surfaceDpr = 1;
     frame.context.time.activeTimeframeMs = 1000;
-    frame.lastTrade = lastTrade;
+    frame.linePrice = lastTrade;
     return frame;
 }
 struct PriceLineHarness {

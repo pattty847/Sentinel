@@ -59,7 +59,7 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
 // preparation and completes after rendering.
 const ChartFrame& FrameProducer::produce(const FrameInputs& inputs, ITickAuthority& ticks, PublishedFrame& published) {
     frame_ = {};
-    frame_.lastTrade = inputs.lastTrade;
+    frame_.linePrice = inputs.linePrice;
     auto& frame = frame_.context;
     frame = inputs.context;
     // Choose the tick for the continuous view (committed + an active drag at the

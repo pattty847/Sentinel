@@ -211,26 +211,18 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
   const bool hadPrice = hasSessionPrice(controller_.session());
   // The live price for auto-fit compares the ASCII product id without conversion.
   if (std::isfinite(price) && price > 0 &&
-      controller_.session().symbol == QLatin1String(product.data(), static_cast<qsizetype>(product.size()))) {
+      controller_.session().symbol == QLatin1String(product.data(), static_cast<qsizetype>(product.size())))
     controller_.session().lastTrade = price;
-    controller_.session().lastTradeCurrent = true;
-  }
   const int64_t previousTradeMs = controller_.session().lastTradeMs;
   const bool accepted = std::isfinite(price) && price > 0 &&
       matchesUtf8Product(controller_.session().symbol, product) && acceptTradeTime(timeMs);
   // A trade seeds the price window only when no book top has (yet) for this symbol.
   if ((controller_.flags().reseedPrice || !controller_.flags().priceKnown) && matchesUtf8Product(controller_.session().symbol, product))
     seedGpuViewport(price, price);
+  if (accepted) controller_.session().linePrice = price; // the newest by exchange time only
   if (accepted) followTrade(previousTradeMs);
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
-}
-
-void LivePlacement::connectionChanged() {
-  // Either edge: a trade queued before a disconnect lands before the reconnect, never after it.
-  if (!controller_.session().lastTradeCurrent) return;
-  controller_.session().lastTradeCurrent = false;
-  emit updateRequested();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

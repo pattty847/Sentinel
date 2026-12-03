@@ -61,8 +61,8 @@ QSGNode* PriceLineLayer::createContainer() {
 
 void PriceLineLayer::sync(const ChartFrame& frame) {
     drawEnabled_ = enabled_;
-    wanted_ = wanted_ || (enabled_ && frame.lastTrade > 0);
-    requested_ = frame.lastTrade;
+    wanted_ = wanted_ || (enabled_ && frame.linePrice > 0);
+    requested_ = frame.linePrice;
     // The prices the line can show this frame (rows [0, plot bottom)): a trade outside
     // them, with the line hidden, asks for no frame.
     const auto& cam = frame.context.raster;
@@ -81,7 +81,7 @@ void PriceLineLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     if (!gate_) return;
     const auto& cam = frame.context.raster;
     const auto dots = drawEnabled_
-        ? price_line::layout(cam, frame.lastTrade, plotBottomDev(cvd_, frame), style_, candle_pixels::axisSnap(cam).y)
+        ? price_line::layout(cam, frame.linePrice, plotBottomDev(cvd_, frame), style_, candle_pixels::axisSnap(cam).y)
         : price_line::Dots{};
     if (dots.count > 0) show(dots, cam.dpr);
     else hide();

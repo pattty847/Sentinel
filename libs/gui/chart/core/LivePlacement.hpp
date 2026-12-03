@@ -60,9 +60,6 @@ public:
     void setLiveBookTop(double bestBid, double bestAsk);
     static bool matchesUtf8Product(QStringView symbol, std::string_view product);
     void onTrade(const std::string& product, double price, int64_t timeMs);
-    // A server connection opened or closed: the last trade no longer belongs to the
-    // current connection (the live price line hides until the next trade).
-    void connectionChanged();
     void resize(double width);
     static int64_t liveEndCeil(int64_t x, int64_t tf);
 signals:

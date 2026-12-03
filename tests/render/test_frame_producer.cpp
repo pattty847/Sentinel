@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <cstdlib>
 #include <new>
+#include <utility>
 
 namespace {
 thread_local bool countAllocations = false;
@@ -107,38 +108,54 @@ TEST_F(FrameProducerTest, CapturedInputsSurviveGuiMutation) {
     EXPECT_FALSE(frame.binView);
 }
 
-TEST_F(FrameProducerTest, LastTradeIsCapturedPerFrameAndClearedBySymbolSwitch) {
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "no trade yet: no price line";
-    controller.session().lastTrade = 123.5;
-    controller.session().lastTradeCurrent = true;
+TEST_F(FrameProducerTest, LinePriceIsTheNewestAcceptedTradeCapturedPerFrame) {
+    controller.session().setSymbol("BTC-USD");
+    auto& live = controller.livePlacement();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 0) << "no trade yet: no price line";
+    live.onTrade("BTC-USD", 120, 1000);
     inputs = capture();
-    controller.session().lastTrade = 99; // a GUI change after capture belongs to the next frame
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
+    live.onTrade("BTC-USD", 99, 3000); // after capture: the next frame's
+    EXPECT_DOUBLE_EQ(produce().linePrice, 120);
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 99);
+    live.onTrade("BTC-USD", 150, 2000); // older than the 3000 trade (a replay or late delivery)
+    EXPECT_DOUBLE_EQ(controller.session().lastTrade, 150) << "the price policies' value is unchanged";
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 99) << "an older trade never moves the line";
+    live.onTrade("ETH-USD", 3000, 4000); // another symbol
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 99);
     controller.session().setSymbol("ETH-USD");
     inputs = capture();
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "a new symbol draws no line until its own first trade";
+    EXPECT_DOUBLE_EQ(produce().linePrice, 0) << "a new symbol draws no line until its own first trade";
 }
 
-TEST_F(FrameProducerTest, AReconnectHidesThePreOutageTradeUntilTheNextOne) {
+TEST_F(FrameProducerTest, AReplayDeliveredOldestToNewestEndsAtTheNewest) {
     controller.session().setSymbol("BTC-USD");
-    int updates = 0;
-    QObject::connect(&controller.livePlacement(), &chart::LivePlacement::updateRequested, [&] { ++updates; });
+    auto& live = controller.livePlacement();
+    live.onTrade("BTC-USD", 100, 5000);
+    for (const auto& [price, ms] : {std::pair{90.0, 2000}, {91.0, 3000}, {92.0, 4000}}) live.onTrade("BTC-USD", price, ms);
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 100) << "a gap fill older than the live tip";
+    for (const auto& [price, ms] : {std::pair{101.0, 6000}, {102.0, 7000}, {103.0, 8000}}) live.onTrade("BTC-USD", price, ms);
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 103);
+}
+
+// Decision (conductor, 2026-12-03): the line stays at its price across a disconnect and
+// reconnect, like the last candle's close, and moves with the first newer trade. There is
+// no connection tracking for the line; do not add a hide-on-reconnect.
+TEST_F(FrameProducerTest, TheLineKeepsItsPriceAcrossADisconnectAndReconnect) {
+    controller.session().setSymbol("BTC-USD");
     controller.livePlacement().onTrade("BTC-USD", 123.5, 1000);
+    // Disconnect, outage, reconnect of the held symbol: the chart session is untouched and
+    // a replayed pre-outage trade is older than the last one.
+    controller.livePlacement().onTrade("BTC-USD", 120, 900);
     inputs = capture();
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
-    updates = 0;
-    controller.livePlacement().connectionChanged(); // disconnect
-    EXPECT_EQ(updates, 1) << "one frame hides the line";
+    EXPECT_DOUBLE_EQ(produce().linePrice, 123.5);
+    controller.livePlacement().onTrade("BTC-USD", 124, 2000);
     inputs = capture();
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "no line from before the outage";
-    EXPECT_DOUBLE_EQ(controller.session().lastTrade, 123.5) << "the price policies keep their fallback";
-    controller.livePlacement().connectionChanged(); // reconnect of the held symbol
-    EXPECT_EQ(updates, 1) << "nothing more to hide";
-    inputs = capture();
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "still none until a trade on this connection";
-    controller.livePlacement().onTrade("BTC-USD", 123.5, 2000); // the same price, now current
-    inputs = capture();
-    EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
+    EXPECT_DOUBLE_EQ(produce().linePrice, 124);
 }
 
 TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
