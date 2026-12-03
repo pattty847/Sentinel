@@ -6,7 +6,6 @@
 #include "themes/ThemePalette.hpp"
 #include <QSGGeometryNode>
 #include <QSGOpacityNode>
-#include <QSGTransformNode>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -29,9 +28,10 @@ PriceLineLayer::PriceLineLayer(const CvdPresentation* cvd, price_line::Style sty
 PriceLineLayer::~PriceLineLayer() = default;
 
 void PriceLineLayer::onRootRebuilt() {
-    gate_ = nullptr; transform_ = nullptr; mesh_ = nullptr;
+    gate_ = nullptr; mesh_ = nullptr;
     pattern_ = drawn_ = {};
-    patternDpr_ = 0;
+    patternDpr_ = rowDev_ = 0;
+    half_ = 0;
     capacity_ = 0;
 }
 
@@ -41,21 +41,19 @@ QSGNode* PriceLineLayer::createContainer() {
     if (!wanted_) return nullptr;
     gate_ = new QSGOpacityNode;
     gate_->setOpacity(0.0);
-    transform_ = new QSGTransformNode;
     mesh_ = new QSGGeometryNode;
     // Never zero vertices: the batch renderer leaves a node that had none out of every
     // batch (see TradeBubbleNode). The empty mesh is one degenerate quad.
     capacity_ = kVerticesPerDot;
     auto* geometry = new QSGGeometry(trade_bubble_mesh::attributes(), capacity_);
     geometry->setDrawingMode(QSGGeometry::DrawTriangles);
-    geometry->setVertexDataPattern(QSGGeometry::StaticPattern);
+    geometry->setVertexDataPattern(QSGGeometry::DynamicPattern);
     std::memset(geometry->vertexData(), 0, size_t(capacity_) * sizeof(Vertex));
     mesh_->setGeometry(geometry);
     mesh_->setFlag(QSGNode::OwnsGeometry);
     mesh_->setMaterial(trade_bubble_mesh::createMaterial());
     mesh_->setFlag(QSGNode::OwnsMaterial);
-    transform_->appendChildNode(mesh_);
-    gate_->appendChildNode(transform_);
+    gate_->appendChildNode(mesh_);
     return gate_;
 }
 
@@ -85,13 +83,11 @@ void PriceLineLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
 }
 
 void PriceLineLayer::show(const price_line::Dots& dots, double dpr) {
-    if (dots.count != pattern_.count || dots.diameterDev != pattern_.diameterDev || dots.stepDev != pattern_.stepDev ||
-        dpr != patternDpr_)
-        build(dots, dpr);
-    if (shown() && drawn_.centreYDev == dots.centreYDev) { drawn_ = dots; return; }
-    QMatrix4x4 matrix;
-    matrix.translate(0.0f, float(dots.centreYDev / dpr));
-    transform_->setMatrix(matrix);
+    const bool rebuild = dots.count != pattern_.count || dots.diameterDev != pattern_.diameterDev ||
+        dots.stepDev != pattern_.stepDev || dpr != patternDpr_;
+    if (rebuild) build(dots, dpr);
+    if (!rebuild && shown() && drawn_.centreYDev == dots.centreYDev) { drawn_ = dots; return; }
+    if (rebuild || rowDev_ != dots.centreYDev) placeRow(dots.centreYDev, dpr);
     if (!shown()) gate_->setOpacity(1.0);
     drawn_ = dots;
     ++dirtyMarks_;
@@ -104,8 +100,8 @@ void PriceLineLayer::hide() {
     ++dirtyMarks_;
 }
 
-// One quad per dot around y = 0 (the transform places the row): a disc of the dot's
-// diameter whose antialiased edge is one device pixel wide, centred on the nominal edge.
+// One quad per dot: a disc of the dot's diameter whose antialiased edge is one device
+// pixel wide, centred on the nominal edge. placeRow sets the y of every vertex.
 void PriceLineLayer::build(const price_line::Dots& dots, double dpr) {
     pattern_ = dots;
     patternDpr_ = dpr;
@@ -121,8 +117,19 @@ void PriceLineLayer::build(const price_line::Dots& dots, double dpr) {
     for (int i = 0; i < dots.count; ++i) {
         const float x = float(dots.centreXDev(i) / dpr);
         for (const auto& uv : corners)
-            *v++ = {x + uv[0] * half, uv[1] * half, uv[0], uv[1], r, g, b, a, 0, 0, 0, 0, 0, 0};
+            *v++ = {x + uv[0] * half, 0, uv[0], uv[1], r, g, b, a, 0, 0, 0, 0, 0, 0};
     }
+    half_ = half;
+}
+
+// A price or camera move rewrites only the y of each vertex. (A transform node over the
+// mesh, changed per trade, cost several ms of render-thread time per frame in the GUI.)
+void PriceLineLayer::placeRow(double centreYDev, double dpr) {
+    rowDev_ = centreYDev;
+    auto* geometry = mesh_->geometry();
+    const float y = float(centreYDev / dpr);
+    auto* v = static_cast<Vertex*>(geometry->vertexData());
+    for (int i = 0, n = pattern_.count * kVerticesPerDot; i < n; ++i) v[i].y = y + v[i].v * half_;
     geometry->markVertexDataDirty();
     mesh_->markDirty(QSGNode::DirtyGeometry);
 }

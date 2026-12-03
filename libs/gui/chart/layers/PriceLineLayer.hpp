@@ -4,15 +4,14 @@
 #include <cstdint>
 
 class QSGOpacityNode;
-class QSGTransformNode;
 class QSGGeometryNode;
 
 namespace chart {
 struct CvdPresentation;
 // A dotted horizontal line at the last trade price (ChartFrame::lastTrade) across the
 // price plot: round dots (the trade bubble shader, one quad each) in one mesh under a
-// transform. The mesh is rebuilt only when the pattern changes (plot width, device pixel
-// ratio); a price or camera move changes only the transform's y. No price, the price
+// gate. The mesh is rebuilt only when the pattern changes (plot width, device pixel
+// ratio); a price or camera move rewrites only the vertices' y. No price, the price
 // outside the plot, or the line turned off: the gate closes and nothing else changes.
 // Foreground plane, before the ladder and the text: above the heatmap, footprint,
 // candles and bubbles, below every label.
@@ -40,9 +39,10 @@ public:
     uint64_t meshBuilds() const { return meshBuilds_; }
     uint64_t dirtyMarks() const { return dirtyMarks_; }
     const QSGGeometryNode* mesh() const { return mesh_; }
-    const QSGTransformNode* transform() const { return transform_; }
+    double rowYDev() const { return rowDev_; } // the mesh's row centre
 private:
     void build(const price_line::Dots& dots, double dpr);
+    void placeRow(double centreYDev, double dpr);
     void show(const price_line::Dots& dots, double dpr);
     void hide();
     const CvdPresentation* cvd_ = nullptr;
@@ -55,10 +55,10 @@ private:
     bool drawEnabled_ = true;
     bool wanted_ = false; // a container is needed (once on with a price; kept after)
     QSGOpacityNode* gate_ = nullptr;
-    QSGTransformNode* transform_ = nullptr;
     QSGGeometryNode* mesh_ = nullptr;
     price_line::Dots pattern_;   // the mesh's pattern (centreYDev unused)
-    double patternDpr_ = 0;
+    double patternDpr_ = 0, rowDev_ = 0;
+    float half_ = 0; // a dot quad's half size, logical px
     price_line::Dots drawn_;     // what is on screen (count 0: hidden)
     int capacity_ = 0;
     uint64_t meshBuilds_ = 0, dirtyMarks_ = 0;

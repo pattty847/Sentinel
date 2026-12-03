@@ -25,7 +25,6 @@
 #include <limits>
 #include <QSGGeometryNode>
 #include <QSGOpacityNode>
-#include <QSGTransformNode>
 #include "render/ChartTextRenderer.hpp"
 
 namespace {
@@ -79,7 +78,7 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsVpTpoLadderText) {
     EXPECT_EQ(scene.profiles->firstChild()->childCount(), 2);
     EXPECT_EQ(scene.foreground->firstChild()->childCount(), 2) << "the price line is lazy: no node before a price";
     EXPECT_EQ(scene.foreground->firstChild()->firstChild()->type(), QSGNode::OpacityNodeType);
-    EXPECT_EQ(layers.priceLine.transform(), nullptr);
+    EXPECT_EQ(layers.priceLine.mesh(), nullptr);
     EXPECT_EQ(scene.fields->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(scene.fields->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
 }
@@ -2507,7 +2506,7 @@ struct PriceLineHarness {
         layer.updateNodes(frame, context);
     }
     double opacity() const { return static_cast<QSGOpacityNode*>(root.get())->opacity(); }
-    double rowY() const { return layer.transform()->matrix()(1, 3); }
+    double rowY() const { return layer.rowYDev(); } // dpr 1
     const QSGGeometry& geometry() const { return *layer.mesh()->geometry(); }
 };
 } // namespace
@@ -2542,7 +2541,7 @@ TEST(PriceLineLayer, DrawsRoundDotsAcrossThePlotAtTheLastTradeRow) {
         EXPECT_FLOAT_EQ(maxX - minX, 3);
         EXPECT_FLOAT_EQ(maxY - minY, 3);
         EXPECT_FLOAT_EQ((minX + maxX) / 2, 1 + 4 * dot);
-        EXPECT_FLOAT_EQ((minY + maxY) / 2, 0);
+        EXPECT_FLOAT_EQ((minY + maxY) / 2, 20);
         EXPECT_LE(maxX, 100.0f); // the last dot (and its edge ramp) ends inside the plot
     }
 }
@@ -2552,8 +2551,11 @@ TEST(PriceLineLayer, APriceMoveOnlyTranslatesAndOffOrNoPriceDoesNoWork) {
     h.draw(priceLineFrame(90));
     EXPECT_EQ(h.layer.meshBuilds(), 1u);
     h.draw(priceLineFrame(89));
-    EXPECT_EQ(h.layer.meshBuilds(), 1u) << "a price change rewrites no vertices";
+    EXPECT_EQ(h.layer.meshBuilds(), 1u) << "a price change rebuilds nothing";
     EXPECT_DOUBLE_EQ(h.rowY(), 22);
+    const auto* v = static_cast<const trade_bubble_mesh::Vertex*>(h.geometry().vertexData());
+    EXPECT_FLOAT_EQ(v[0].y, 22 - 1.5f); // only the row moved
+    EXPECT_FLOAT_EQ(v[0].x, 1 - 1.5f);
     const auto marks = h.layer.dirtyMarks();
     h.draw(priceLineFrame(89));
     EXPECT_EQ(h.layer.dirtyMarks(), marks) << "an unchanged price touches nothing";
