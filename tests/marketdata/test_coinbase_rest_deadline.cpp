@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 #include "marketdata/rest/CoinbaseRestClient.hpp"
+#include "marketdata/rest/RestErrorText.hpp"
 #include "marketdata/rest/RestResolver.hpp"
 #include <QTemporaryDir>
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
 #include <boost/beast/ssl.hpp>
+#include <boost/assert/source_location.hpp>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 #include <atomic>
@@ -123,6 +125,15 @@ protected:
     }
 };
 
+TEST(CoinbaseRestErrorText, BoostLocationIsExcludedAndOtherExceptionTextIsUnchanged) {
+    const boost::source_location location = BOOST_CURRENT_LOCATION;
+    boost::system::error_code located(net::error::connection_refused, boost::system::system_category(), &location);
+    const boost::system::system_error error(located);
+    ASSERT_NE(std::string(error.what()).find(".cpp"), std::string::npos);
+    EXPECT_EQ(restErrorText(error), located.message() + " [system:" + std::to_string(located.value()) + "]");
+    EXPECT_EQ(restErrorText(std::runtime_error("REST request deadline exceeded")), "REST request deadline exceeded");
+}
+
 TEST_F(CoinbaseRestDeadline, StalledTlsHandshakeReturnsByTotalDeadline) {
     serve(Reply::StallHandshake);
     const auto start = std::chrono::steady_clock::now();
@@ -131,6 +142,17 @@ TEST_F(CoinbaseRestDeadline, StalledTlsHandshakeReturnsByTotalDeadline) {
     EXPECT_FALSE(result.ok); EXPECT_TRUE(result.candles.empty());
     EXPECT_NE(result.error.find("deadline"), std::string::npos) << result.error;
     EXPECT_LT(elapsed, 250ms + 2s);
+}
+TEST_F(CoinbaseRestDeadline, ClosedLocalPortReportsCodeWithoutBoostSourceLocation) {
+    boost::system::error_code refused(net::error::connection_refused, boost::system::system_category());
+    acceptor.close();
+    const auto result = fetch(2s);
+    EXPECT_FALSE(result.ok);
+    EXPECT_TRUE(result.candles.empty());
+    EXPECT_EQ(result.error, "connect: " + refused.message() + " [system:" + std::to_string(refused.value()) + "]");
+    EXPECT_EQ(result.error.find(".hpp"), std::string::npos) << result.error;
+    EXPECT_EQ(result.error.find('/'), std::string::npos) << result.error;
+    EXPECT_EQ(result.error.find(" at "), std::string::npos) << result.error;
 }
 TEST_F(CoinbaseRestDeadline, StalledHttpReadReturnsBySameTotalDeadline) {
     serve(Reply::StallRead);
