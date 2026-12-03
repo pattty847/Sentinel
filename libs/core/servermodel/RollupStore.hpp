@@ -177,7 +177,7 @@ private:
     uint64_t listingUses_ = 0;
     std::mutex fallbackLogMutex_;
     std::map<std::tuple<std::string, std::string, int64_t>, FallbackLog> fallbackLogs_;
-    std::function<std::chrono::steady_clock::time_point()> fallbackLogNow_ = std::chrono::steady_clock::now;
+    std::function<std::chrono::steady_clock::time_point()> fallbackLogNow_ = [] { return std::chrono::steady_clock::now(); };
     uint64_t fallbackLogInsertions_ = 0;
     std::mutex cacheMutex_;
     std::list<CacheEntry> cache_;
