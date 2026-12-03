@@ -20,6 +20,16 @@ set(_sentinel_server_tests
     RollerCorruptBlockTests
     ServerFeedAdmissionTests BacktestCoreTests
     ResearchUiTests)
+# These suites bind or connect a loopback TCP/TLS or local fanout socket.
+# Keep this separate from the server resource lock: offline server-model tests
+# need the lock but do not need socket permission.
+set(_sentinel_socket_tests
+    MetricsRegistryTests CoinbaseRestDeadlineTests SentinelStreamClientWriteTests
+    MarketDataEngineConnectTimeoutTests CaptureApplicationTests CaptureFanoutTests
+    ShadowRollerTests RollerCorruptBlockTests AgentApiInputTests AgentApiDocksTests
+    MainWindowSymbolLifecycleTests RecordingServerStopTests HeatmapChunkWireTests
+    ServerMetricsTests ServerStartupTests CandleWireTests CandleModelEventLimitTests
+    CandleWriteByteLimitTests TradingSnapshotWireTests)
 set(_sentinel_integration_tests
     ${_sentinel_server_tests} MarketDataEngineReconnectTests
     MarketDataEngineConnectTimeoutTests SentinelStreamClientWriteTests)
@@ -53,11 +63,13 @@ set(_sentinel_fast_tests
     AgentApiCodecTests SymbolSubscriptionManagerTests
     ExceptionTypeinfoTests)
 
+set(_sentinel_registered_tests "")
 foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
                                 trading servermodel market_health fonts research_ui link)
     set(_sentinel_dir "${CMAKE_SOURCE_DIR}/tests/${_sentinel_area}")
     get_property(_sentinel_tests DIRECTORY "${_sentinel_dir}" PROPERTY TESTS)
     foreach(_sentinel_test IN LISTS _sentinel_tests)
+        list(APPEND _sentinel_registered_tests "${_sentinel_test}")
         get_property(_sentinel_labels TEST "${_sentinel_test}" DIRECTORY "${_sentinel_dir}" PROPERTY LABELS)
         if(_sentinel_test IN_LIST _sentinel_fast_tests OR "fast" IN_LIST _sentinel_labels)
             list(REMOVE_ITEM _sentinel_labels slow)
@@ -83,6 +95,9 @@ foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
         if(_sentinel_test IN_LIST _sentinel_lint_tests)
             list(APPEND _sentinel_labels lint)
         endif()
+        if(_sentinel_test IN_LIST _sentinel_socket_tests)
+            list(APPEND _sentinel_labels socket)
+        endif()
         if(_sentinel_test IN_LIST _sentinel_processors_two)
             set_tests_properties("${_sentinel_test}" DIRECTORY "${_sentinel_dir}"
                 PROPERTIES PROCESSORS 2)
@@ -94,4 +109,10 @@ foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
         set_tests_properties("${_sentinel_test}" DIRECTORY "${_sentinel_dir}"
             PROPERTIES LABELS "${_sentinel_labels}")
     endforeach()
+endforeach()
+
+foreach(_sentinel_socket_test IN LISTS _sentinel_socket_tests)
+    if(NOT _sentinel_socket_test IN_LIST _sentinel_registered_tests)
+        message(FATAL_ERROR "Socket test is not registered: ${_sentinel_socket_test}")
+    endif()
 endforeach()

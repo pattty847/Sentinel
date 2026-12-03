@@ -41,6 +41,9 @@ Reading results:
 - A skipped GPU case still reports Passed. Read the output for `GPU case skipped`; llvmpipe is not GPU verification.
 - Synthetic fixtures are not live-provider proof. Say which one you ran.
 - Check the log header `exe=... built=...` so you do not test a stale binary.
+- `ctest --test-dir build/mac-clang -N -L socket` lists suites that bind or connect a local socket.
+  Sandboxed checks can use `-LE socket` to select the remaining suites; run `-L socket` natively
+  through the build queue. A socket suite may also have the `fast` label.
 
 Writing tests:
 - A test proves a fix only if it fails without it: run it once with the fix reverted and see it go red for the
