@@ -2,7 +2,9 @@
 // and a real SentinelStreamClient over 127.0.0.1. The private Session is
 // compiled here (as in test_recording_server_stop.cpp) so tests can reach its
 // budget counters and write queue.
-#include "protocol/SentinelStreamServer.cpp"
+#include "protocol/StreamSession.hpp"
+#include "protocol/SentinelStreamServer.hpp"
+#include <boost/asio/strand.hpp>
 #include "protocol/SentinelStreamClient.hpp"
 #include "protocol/SentinelStreamClientTransport.hpp"
 #include "heatmap/ChunkFetcher.hpp"

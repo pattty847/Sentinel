@@ -2,7 +2,12 @@
 // Test-only in-process server; no config loading, recorder, capture socket or provider I/O.
 // Selection commands can be fenced on the session executor without pumping the
 // model thread, so snapshot/live overlap is deterministic.
-#include "protocol/SentinelStreamServer.cpp"
+#include "protocol/StreamSession.hpp"
+#include "protocol/SentinelStreamServer.hpp"
+#include "marketdata/rest/CoinbaseRestClient.hpp"
+#include "protocol/TradeHistoryWire.hpp"
+#include <boost/asio/strand.hpp>
+#include "marketdata/auth/Authenticator.hpp"
 #include "protocol/SentinelStreamClient.hpp"
 #include <QCoreApplication>
 #include <QTemporaryDir>

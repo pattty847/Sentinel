@@ -132,6 +132,13 @@ add_library(sentinel_core
     servermodel/TimeframeAggregator.cpp
     protocol/SentinelStreamServer.hpp
     protocol/SentinelStreamServer.cpp
+    protocol/StreamSession.hpp
+    protocol/StreamSession.cpp
+    protocol/StreamSessionCandles.cpp
+    protocol/StreamSessionFlow.cpp
+    protocol/StreamSessionHeatmap.cpp
+    protocol/StreamSessionOverlays.cpp
+    protocol/StreamSessionTrading.cpp
     protocol/FlowHistoryPage.hpp
     protocol/FlowHistoryPage.cpp
     protocol/TradeHistoryPage.hpp
@@ -178,9 +185,18 @@ add_library(sentinel_core
 
 if(SENTINEL_STREAM_COMPILE_POOL)
     if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.2)
-        set_property(SOURCE protocol/SentinelStreamServer.cpp PROPERTY JOB_POOL_COMPILE "${SENTINEL_STREAM_COMPILE_POOL}")
+        set_property(SOURCE
+            protocol/SentinelStreamServer.cpp
+            protocol/StreamSession.cpp
+            protocol/StreamSessionCandles.cpp
+            protocol/StreamSessionFlow.cpp
+            protocol/StreamSessionHeatmap.cpp
+            protocol/StreamSessionOverlays.cpp
+            protocol/StreamSessionTrading.cpp
+            PROPERTY JOB_POOL_COMPILE "${SENTINEL_STREAM_COMPILE_POOL}")
     else()
         # Older Ninja generators can assign compile pools only to whole targets.
+        # This includes every StreamSession source above.
         set_property(TARGET sentinel_core PROPERTY JOB_POOL_COMPILE "${SENTINEL_STREAM_COMPILE_POOL}")
     endif()
 endif()

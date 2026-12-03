@@ -1,6 +1,12 @@
 // Compile the private Session implementation here to exercise its actual queue
 // and close path without exposing transport internals in a production header.
-#include "protocol/SentinelStreamServer.cpp"
+#include "protocol/StreamSession.hpp"
+#include "protocol/SentinelStreamServer.hpp"
+#include "protocol/ChunkWire.hpp"
+#include <QHostAddress>
+#include <QNetworkInterface>
+#include <QAbstractSocket>
+#include <boost/asio/strand.hpp>
 #include "marketdata/auth/Authenticator.hpp"
 #include "ConfigLoader.hpp"
 #include <QCoreApplication>

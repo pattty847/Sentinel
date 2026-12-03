@@ -286,7 +286,7 @@ mutations.extend([
      'return SentinelStreamServer::FeedAdmission::InvalidProduct;',
      'return SentinelStreamServer::FeedAdmission::Accepted;',
      'ShadowTest.JournalLiveFeedAdmissionAcceptsAllCapturedProducts'),
-    ('db2-C2 refusal JSON has no cap', 'libs/core/protocol/SentinelStreamServer.cpp',
+    ('db2-C2 refusal JSON has no cap', 'libs/core/protocol/StreamSession.cpp',
      '{"code", "invalid_product"}, {"symbol", symbol}',
      '{"code", "invalid_product"}, {"symbol", symbol}, {"max_connections", 8}',
      'ServerFeedAdmissionTest.UncapturedProductRefusalIsAtomic', ADMISSION),
@@ -356,7 +356,7 @@ mutations.extend([
 ])
 # B2-R3: restart candle reconstruction activated (server and GUI).
 SDM = 'libs/core/servermodel/ServerDataModel.cpp'
-SSS = 'libs/core/protocol/SentinelStreamServer.cpp'
+SSS = 'libs/core/protocol/StreamSessionCandles.cpp'
 SSC = 'libs/core/protocol/SentinelStreamClient.cpp'
 CBS = 'libs/gui/datasources/CandleBackfillState.hpp'
 WIRE, BACKFILL, SOURCE = 'servermodel/test_candle_wire', 'render/test_CandleBackfillState', 'render/test_CandleDataSource'

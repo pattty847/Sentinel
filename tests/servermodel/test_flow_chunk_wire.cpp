@@ -1,6 +1,10 @@
 // Real request handler, history pool, admission and executor/write queue; only
 // the final socket write is replaced. Synthetic roots, no listener or services.
-#include "protocol/SentinelStreamServer.cpp"
+#include "protocol/StreamSession.hpp"
+#include "protocol/SentinelStreamServer.hpp"
+#include "protocol/FlowChunkWire.hpp"
+#include <boost/asio/strand.hpp>
+#include "marketdata/auth/Authenticator.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
 #include "protocol/SentinelStreamClient.hpp"
 #include "protocol/ChunkClientTransport.hpp"

@@ -40,6 +40,7 @@ CandleFetchResult fetchTpoCandles(const Request& q, int64_t retainedFromMs, Fetc
 }
 }
 
+#include "protocol/StreamSessionOverlays.cpp"
 #include "CandleWireFixture.hpp"
 
 struct HeatmapChunkWireTest {
