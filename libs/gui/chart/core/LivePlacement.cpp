@@ -219,6 +219,7 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
   // A trade seeds the price window only when no book top has (yet) for this symbol.
   if ((controller_.flags().reseedPrice || !controller_.flags().priceKnown) && matchesUtf8Product(controller_.session().symbol, product))
     seedGpuViewport(price, price);
+  if (accepted) controller_.session().linePrice = price; // the newest by exchange time only
   if (accepted) followTrade(previousTradeMs);
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();

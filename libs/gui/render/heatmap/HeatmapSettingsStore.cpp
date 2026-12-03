@@ -109,6 +109,7 @@ const std::vector<Def> &defs() {
         flag("showTelemetry", &S::showTelemetry, "Show the heatmap telemetry dock."),
         flag("showTrades", &S::showTrades, "Draw trade bubbles."),
         flag("tradesAboveCandles", &S::tradesAboveCandles, "Draw trade bubbles above candles; false draws them below."),
+        flag("showPriceLine", &S::showPriceLine, "Draw a dotted line across the price plot at the last trade price."),
         number("tradeMinNotional", &S::tradeMinNotional, -1, 1e12, "Trade bubble minimum in quote currency: 0 all trades, -1 the visible median, >0 a fixed minimum."),
         choice("bubblePlacement", &S::bubblePlacement, {"individual", "auto", "slot"}, "Trade bubbles at exchange time, per bar side at VWAP (slot), or chosen by column width (auto)."),
         choice("bubblesOverFootprint", &S::bubblesOverFootprint, {"over", "dim"}, "Keep trade bubbles at full opacity over footprint numbers, or dim them to 35%."),

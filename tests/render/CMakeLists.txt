@@ -427,6 +427,12 @@ target_link_libraries(test_ZoomController PRIVATE GTest::gtest_main sentinel_cha
 add_test(NAME ZoomControllerTests COMMAND test_ZoomController)
 set_tests_properties(ZoomControllerTests PROPERTIES LABELS "render;fast")
 
+add_executable(test_PriceLine test_price_line.cpp)
+target_include_directories(test_PriceLine PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_PriceLine PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME PriceLineTests COMMAND test_PriceLine)
+set_tests_properties(PriceLineTests PROPERTIES LABELS "render;fast")
+
 add_executable(test_MidLock test_mid_lock.cpp)
 target_include_directories(test_MidLock PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_MidLock PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)

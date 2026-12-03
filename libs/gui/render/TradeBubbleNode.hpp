@@ -5,6 +5,16 @@
 #include <QSGTransformNode>
 #include <QColor>
 
+class QSGMaterial;
+// The bubble mesh: one quad per mark, an antialiased disc or capsule drawn by the
+// trade_bubble shaders (uv spans -1..1; halfLength 0 and ringWidth 0: a plain disc).
+// Shared with other round-mark overlays (the live price line's dots).
+namespace trade_bubble_mesh {
+struct Vertex { float x, y, u, v, r, g, b, a, halfLength, ringR, ringG, ringB, ringA, ringWidth; };
+const QSGGeometry::AttributeSet& attributes();
+QSGMaterial* createMaterial();
+} // namespace trade_bubble_mesh
+
 // Render-thread owned. All CPU arrays and QSG vertices allocated once at creation.
 // A fixed clip contains a translating mesh: follow-live pan needs no vertex rewrite.
 class TradeBubbleNode final : public QSGNode {

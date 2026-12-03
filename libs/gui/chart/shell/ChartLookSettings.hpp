@@ -81,6 +81,9 @@ public:
     void setCandleStyle(int style);
     void setCandleAppearance(const heatmap::HeatmapChartSettings& settings);
     void setPaperPositionStyle(const heatmap::HeatmapChartSettings& settings);
+    // The live price line toggle (showPriceLine): the layer follows at the next frame.
+    void setPriceLine(const heatmap::HeatmapChartSettings& settings);
+    bool showPriceLine() const;
     void applyTpoConfig(const ClientTpoConfig& config);
     void setTpoTimeframeMs(int timeframeMs);
     void setTpoSessionType(int sessionType);

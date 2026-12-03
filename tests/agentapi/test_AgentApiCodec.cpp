@@ -649,7 +649,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
     EXPECT_EQ(settings.keys(), heatmap::settingsJson({}).keys());
     for (const char* key : {"tickMode", "manualTick", "minRowPx", "hysteresis", "crossfadeMs", "showBandEdges", "palettePreset",
              "bidGradient", "askGradient", "sensitivityMin", "sensitivityMax", "opacity", "smoothZoomOut", "gpuCapBytes",
-             "uploadBudgetBytes", "prefetchTiles", "liveMinIntervalMs", "showTelemetry", "showTrades", "tradesAboveCandles",
+             "uploadBudgetBytes", "prefetchTiles", "liveMinIntervalMs", "showTelemetry", "showTrades", "tradesAboveCandles", "showPriceLine",
              "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZone", "showLabels", "labelCurrency", "labelCurrencySymbol",
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
@@ -774,6 +774,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"showTelemetry", true, [](S& s) { s.showTelemetry = true; }},
         {"showTrades", true, [](S& s) { s.showTrades = true; }},
         {"tradesAboveCandles", false, [](S& s) { s.tradesAboveCandles = false; }},
+        {"showPriceLine", false, [](S& s) { s.showPriceLine = false; }},
         {"tradeMinNotional", 1000, [](S& s) { s.tradeMinNotional = 1000; }},
         {"bubblePlacement", "slot", [](S& s) { s.bubblePlacement = "slot"; }},
         {"bubblesOverFootprint", "dim", [](S& s) { s.bubblesOverFootprint = "dim"; }},

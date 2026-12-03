@@ -83,6 +83,7 @@ set(GRID_CORE_SOURCES
     chart/layers/VolumeBarLayer.cpp
     chart/layers/TradeLayers.cpp
     chart/layers/LadderLayer.cpp
+    chart/layers/PriceLineLayer.cpp
     chart/layers/LadderBadges.cpp
     chart/feeds/FlowBufferAccess.cpp
     chart/feeds/CvdFeed.cpp
@@ -248,6 +249,8 @@ add_library(sentinel_chart_core STATIC
     chart/core/LivePlacement.cpp
     chart/core/MidLock.hpp
     chart/core/MidLock.cpp
+    chart/core/PriceLine.hpp
+    chart/core/PriceLine.cpp
     chart/core/ZoomController.hpp
     chart/core/ZoomController.cpp
     chart/core/WheelInterpreter.hpp

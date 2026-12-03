@@ -29,6 +29,7 @@ struct HeatmapChartSettings {
     bool showTelemetry = false;
     bool showTrades = false;
     bool tradesAboveCandles = true;
+    bool showPriceLine = true; // dotted line at the last trade price across the price plot
     double tradeMinNotional = 0; // 0 all, -1 visible median, >0 fixed quote minimum
     std::string bubblePlacement = "individual";
     std::string bubblesOverFootprint = "over";

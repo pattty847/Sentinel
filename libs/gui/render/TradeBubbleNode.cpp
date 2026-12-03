@@ -4,20 +4,8 @@
 #include <cstring>
 #include <algorithm>
 
+namespace trade_bubble_mesh {
 namespace {
-constexpr int EmptyVertices = 6;
-struct Vertex { float x, y, u, v, r, g, b, a, halfLength, ringR, ringG, ringB, ringA, ringWidth; };
-const QSGGeometry::AttributeSet& attributes() {
-    static const QSGGeometry::Attribute a[] = {
-        QSGGeometry::Attribute::create(0, 2, QSGGeometry::FloatType, true),
-        QSGGeometry::Attribute::create(1, 2, QSGGeometry::FloatType),
-        QSGGeometry::Attribute::create(2, 4, QSGGeometry::FloatType),
-        QSGGeometry::Attribute::create(3, 1, QSGGeometry::FloatType),
-        QSGGeometry::Attribute::create(4, 4, QSGGeometry::FloatType),
-        QSGGeometry::Attribute::create(5, 1, QSGGeometry::FloatType)};
-    static const QSGGeometry::AttributeSet set{6, sizeof(Vertex), a};
-    return set;
-}
 class Shader final : public QSGMaterialShader {
 public:
     Shader() {
@@ -39,6 +27,24 @@ public:
     QSGMaterialShader* createShader(QSGRendererInterface::RenderMode) const override { return new Shader; }
     int compare(const QSGMaterial*) const override { return 0; }
 };
+}
+const QSGGeometry::AttributeSet& attributes() {
+    static const QSGGeometry::Attribute a[] = {
+        QSGGeometry::Attribute::create(0, 2, QSGGeometry::FloatType, true),
+        QSGGeometry::Attribute::create(1, 2, QSGGeometry::FloatType),
+        QSGGeometry::Attribute::create(2, 4, QSGGeometry::FloatType),
+        QSGGeometry::Attribute::create(3, 1, QSGGeometry::FloatType),
+        QSGGeometry::Attribute::create(4, 4, QSGGeometry::FloatType),
+        QSGGeometry::Attribute::create(5, 1, QSGGeometry::FloatType)};
+    static const QSGGeometry::AttributeSet set{6, sizeof(Vertex), a};
+    return set;
+}
+QSGMaterial* createMaterial() { return new Material; }
+} // namespace trade_bubble_mesh
+namespace {
+constexpr int EmptyVertices = 6;
+using trade_bubble_mesh::Vertex;
+using trade_bubble_mesh::attributes;
 }
 TradeBubbleNode::TradeBubbleNode()
     : geometry_(attributes(), int(trade_bubbles::Layout::MaxBubbles * 6)),
@@ -64,7 +70,7 @@ TradeBubbleNode::TradeBubbleNode()
     clip_.appendChildNode(&transform_);
     transform_.appendChildNode(&mesh_);
     mesh_.setGeometry(&geometry_);
-    mesh_.setMaterial(new Material);
+    mesh_.setMaterial(trade_bubble_mesh::createMaterial());
     mesh_.setFlag(OwnsMaterial);
 }
 TradeBubbleNode::~TradeBubbleNode() {
