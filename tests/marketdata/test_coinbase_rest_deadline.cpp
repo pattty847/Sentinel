@@ -145,8 +145,10 @@ TEST_F(CoinbaseRestDeadline, StalledTlsHandshakeReturnsByTotalDeadline) {
 }
 TEST_F(CoinbaseRestDeadline, ClosedLocalPortReportsCodeWithoutBoostSourceLocation) {
     boost::system::error_code refused(net::error::connection_refused, boost::system::system_category());
+    const auto port = acceptor.local_endpoint().port();
     acceptor.close();
-    const auto result = fetch(2s);
+    CoinbaseRestClient client(auth, "127.0.0.1", std::to_string(port), caFile, 2s);
+    const auto result = client.fetchProductCandles("BTC-USD", 60, 120, "ONE_MINUTE", 1);
     EXPECT_FALSE(result.ok);
     EXPECT_TRUE(result.candles.empty());
     EXPECT_EQ(result.error, "connect: " + refused.message() + " [system:" + std::to_string(refused.value()) + "]");
