@@ -750,7 +750,7 @@ MinuteDay RollupStore::expectFile(const ChunkKey& key, const std::string& layer,
 
 bool RollupStore::fallbackLogDue(const std::string& symbol, const std::string& layer, int64_t dayMs,
                                  uint64_t& repeats) {
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = fallbackLogNow_();
     std::lock_guard lock(fallbackLogMutex_);
     const auto key = std::tuple<std::string, std::string, int64_t>(symbol, layer, dayMs);
     auto it = fallbackLogs_.find(key);
@@ -758,11 +758,16 @@ bool RollupStore::fallbackLogDue(const std::string& symbol, const std::string& l
     if (inserted) {
         if (fallbackLogs_.size() >= kMaxFallbackLogs) {
             std::erase_if(fallbackLogs_, [&](const auto& entry) { return now - entry.second.last >= kFallbackLogInterval; });
+            // Evict the oldest warning; equal timestamps prefer the entry inserted first.
             if (fallbackLogs_.size() >= kMaxFallbackLogs)
                 fallbackLogs_.erase(std::min_element(fallbackLogs_.begin(), fallbackLogs_.end(),
-                                                     [](const auto& a, const auto& b) { return a.second.last < b.second.last; }));
+                                                     [](const auto& a, const auto& b) {
+                                                         return std::tie(a.second.last, a.second.insertionOrder) <
+                                                                std::tie(b.second.last, b.second.insertionOrder);
+                                                     }));
         }
         it = fallbackLogs_.try_emplace(key).first;
+        it->second.insertionOrder = ++fallbackLogInsertions_;
     }
     auto& log = it->second;
     if (!inserted && now - log.last < kFallbackLogInterval) {

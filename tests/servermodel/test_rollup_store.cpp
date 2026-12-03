@@ -27,6 +27,9 @@ struct RollupStoreTestAccess {
         return store.fallbackLogDue(symbol, "near", day, repeats);
     }
     static size_t logCount(const RollupStore& store) { return store.fallbackLogs_.size(); }
+    static void setLogClock(RollupStore& store, std::function<std::chrono::steady_clock::time_point()> now) {
+        store.fallbackLogNow_ = std::move(now);
+    }
 };
 } // namespace recording
 
@@ -842,15 +845,20 @@ TEST_F(RollupTest, FallbackWarningIsLoggedOncePerSeriesDay) {
 
 TEST_F(RollupTest, FallbackWarningThrottleRetainsTrackedKeysAtCapacity) {
     RollupStore store(options());
+    auto now = std::chrono::steady_clock::time_point{};
+    RollupStoreTestAccess::setLogClock(store, [&] { return now; });
     uint64_t repeats = 0;
     ASSERT_TRUE(RollupStoreTestAccess::logDue(store, "zz-oldest", day0, repeats));
-    for (int64_t i = 0; i < 4095; ++i)
+    for (int64_t i = 0; i < 4095; ++i) {
+        now += std::chrono::nanoseconds(1);
         ASSERT_TRUE(RollupStoreTestAccess::logDue(store, "symbol-" + std::to_string(i), day0, repeats));
+    }
     ASSERT_EQ(RollupStoreTestAccess::logCount(store), 4096u);
 
     EXPECT_FALSE(RollupStoreTestAccess::logDue(store, "symbol-0", day0, repeats))
         << "a tracked key must remain throttled when the map is full";
     EXPECT_EQ(RollupStoreTestAccess::logCount(store), 4096u);
+    now += std::chrono::nanoseconds(1);
     EXPECT_TRUE(RollupStoreTestAccess::logDue(store, "new-symbol", day0, repeats));
     EXPECT_EQ(RollupStoreTestAccess::logCount(store), 4096u);
     EXPECT_FALSE(RollupStoreTestAccess::logDue(store, "symbol-1", day0, repeats))
@@ -860,6 +868,27 @@ TEST_F(RollupTest, FallbackWarningThrottleRetainsTrackedKeysAtCapacity) {
     EXPECT_TRUE(RollupStoreTestAccess::logDue(store, "zz-oldest", day0, repeats))
         << "the first inserted key makes room for the new key despite sorting last";
     EXPECT_EQ(RollupStoreTestAccess::logCount(store), 4096u);
+
+    now += std::chrono::minutes(10);
+    EXPECT_TRUE(RollupStoreTestAccess::logDue(store, "symbol-1", day0, repeats))
+        << "the throttle must use the injected clock for its interval";
+}
+
+TEST_F(RollupTest, FallbackWarningThrottleEvictsFirstInsertedOnTimestampTie) {
+    RollupStore store(options());
+    const auto now = std::chrono::steady_clock::time_point{};
+    RollupStoreTestAccess::setLogClock(store, [&] { return now; });
+    uint64_t repeats = 0;
+    ASSERT_TRUE(RollupStoreTestAccess::logDue(store, "zz-oldest", day0, repeats));
+    for (int64_t i = 0; i < 4095; ++i)
+        ASSERT_TRUE(RollupStoreTestAccess::logDue(store, "symbol-" + std::to_string(i), day0, repeats));
+    ASSERT_EQ(RollupStoreTestAccess::logCount(store), 4096u);
+
+    ASSERT_TRUE(RollupStoreTestAccess::logDue(store, "new-symbol", day0, repeats));
+    EXPECT_FALSE(RollupStoreTestAccess::logDue(store, "symbol-0", day0, repeats))
+        << "a later insertion with the same timestamp remains tracked";
+    EXPECT_TRUE(RollupStoreTestAccess::logDue(store, "zz-oldest", day0, repeats))
+        << "the first insertion wins a timestamp tie despite sorting last";
 }
 
 namespace {

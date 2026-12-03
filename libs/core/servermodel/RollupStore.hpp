@@ -158,6 +158,7 @@ private:
     struct FallbackLog {
         std::chrono::steady_clock::time_point last;
         uint64_t repeats = 0; // fallbacks since the last line
+        uint64_t insertionOrder = 0;
     };
     struct CacheEntry {
         ChunkKey key;
@@ -176,6 +177,8 @@ private:
     uint64_t listingUses_ = 0;
     std::mutex fallbackLogMutex_;
     std::map<std::tuple<std::string, std::string, int64_t>, FallbackLog> fallbackLogs_;
+    std::function<std::chrono::steady_clock::time_point()> fallbackLogNow_ = std::chrono::steady_clock::now;
+    uint64_t fallbackLogInsertions_ = 0;
     std::mutex cacheMutex_;
     std::list<CacheEntry> cache_;
     size_t cacheBytes_ = 0;
