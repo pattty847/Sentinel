@@ -166,8 +166,30 @@ void JournalReader::skipApplied(const JournalPos& applied) {
 void JournalReader::putBack(JournalRecord record) {
     buffered_.push_front(std::move(record));
 }
+HeldRecord JournalReader::hold(JournalRecord r) const {
+    HeldRecord h{std::move(r.record), std::move(r.pos), r.gapBefore, r.version, r.venue, {}, {}};
+    const auto matches = [&](const JournalFile& f) {
+        return f.run == h.pos.run && *f.metadata == r.metadata && *f.instrument == r.instrument;
+    };
+    if (!holdFile_ || !matches(*holdFile_)) {
+        holdFile_ = nullptr;
+        for (const auto& f : *files_) if (matches(f)) { holdFile_ = &f; break; }
+    }
+    h.metadata = holdFile_ ? holdFile_->metadata : std::make_shared<const json>(std::move(r.metadata));
+    h.instrument = holdFile_ ? holdFile_->instrument : std::make_shared<const json>(std::move(r.instrument));
+    return h;
+}
+void JournalReader::putBackHeld(std::deque<HeldRecord> records) {
+    for (auto& r : records) held_.push_back(std::move(r));
+}
 bool JournalReader::next(JournalRecord& out) {
     if (!buffered_.empty()) { out = std::move(buffered_.front()); buffered_.pop_front(); return true; }
+    if (!held_.empty()) {
+        auto& h = held_.front();
+        out = {std::move(h.record), std::move(h.pos), *h.metadata, h.gapBefore, h.version, h.venue, *h.instrument};
+        held_.pop_front();
+        return true;
+    }
     const auto& catalog = *files_;
     while (file_ < catalog.size()) {
         const auto& f = catalog[file_];

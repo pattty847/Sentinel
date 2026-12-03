@@ -18,7 +18,6 @@
 #include <numeric>
 #include <chrono>
 #include <cmath>
-#include <string_view>
 
 namespace sentinel::roller {
 using nlohmann::json;
@@ -26,6 +25,10 @@ namespace fs = std::filesystem;
 namespace {
 constexpr int64_t Minute = 60'000, Quarter = 900'000, Day = 86'400'000;
 constexpr int Version = 1;
+// Anchor restore holds the committed overlap (at most one quarter plus the
+// selected block) once, compactly. A busy BTC-USD quarter measured 121 MiB
+// (2026-11-20); above this the anchor is rejected and the day replays.
+constexpr uint64_t MaxHeldOverlapBytes = 512ull * 1024 * 1024;
 std::shared_ptr<metrics::Counter> anchorFailures(const std::string& product) {
     static std::mutex mutex;
     static std::map<std::string,std::shared_ptr<metrics::Counter>> counters;
@@ -94,33 +97,6 @@ void checkKalshiPrices(const std::vector<recording::Level>& levels) {
         }
     }
 }
-// Anchor restore reads the committed overlap twice: pass 1 validates it before
-// anything is installed, pass 2 replays it. This in-process fingerprint of the
-// replayed records lets pass 2 prove it applied what pass 1 validated. Product
-// metadata and instrument come from the shared file catalog, not the records.
-struct OverlapPrint {
-    uint64_t records = 0, hash = 0;
-    void add(const JournalRecord& r) {
-        const auto mix = [&](uint64_t v) {
-            hash = (((hash << 7) | (hash >> 57)) ^ v) * 0x9e3779b97f4a7c15ull;
-        };
-        mix(std::hash<std::string_view>{}(r.pos.run)); mix(r.pos.block); mix(r.pos.record);
-        mix(r.gapBefore); mix(uint64_t(r.record.kind)); mix(uint64_t(r.record.time.systemNs));
-        mix(uint64_t(r.record.time.steadyNs)); mix(r.record.connection);
-        mix(std::hash<std::string_view>{}(r.record.payload)); mix(uint64_t(r.version)); mix(uint64_t(r.venue));
-        ++records;
-    }
-    bool operator==(const OverlapPrint&) const = default;
-};
-// Pass 2 must reproduce pass 1 exactly: same run, no gap after the first record,
-// strictly increasing positions, and an end exactly at the validated checkpoint
-// with the same records. Records are checked before they are applied.
-struct OverlapCheck {
-    JournalPos end;
-    OverlapPrint expected, seen;
-    std::optional<JournalPos> last;
-    bool firstMayGap = false; // a midnight resume cursor carries its saved gap
-};
 uint64_t outputBytes(const fs::path& root, const std::string& product) {
     uint64_t n = 0;
     if (fs::exists(root/product)) for (auto it = fs::recursive_directory_iterator(root/product); it != fs::recursive_directory_iterator{}; ++it) {
@@ -265,7 +241,6 @@ json roll(const RollOptions& o) {
         };
         JournalRecord input;
         JournalPos applied, gridSnapshot, restoreCursor;
-        std::optional<OverlapCheck> overlapCheck; // set while pass 2 replays the committed overlap
         bool restoreCursorApplied = true;
         int64_t restoreLocal = 0;
         std::optional<double> referenceMid;
@@ -413,8 +388,7 @@ json roll(const RollOptions& o) {
             const auto name = file.stem().string();
             const auto time = QTime::fromString(QString::fromStdString(name),"HHmm");
             if (!time.isValid() || day + time.msecsSinceStartOfDay() > targetBoundary) continue;
-            uint64_t candidateDecoded = 0, pass1Decoded = 0;
-            std::optional<OverlapCheck> candidateCheck;
+            uint64_t candidateDecoded = 0;
             bool rejectedPrefix = false;
             try {
                 dayReport["anchorCandidatesDecoded"] = dayReport.value("anchorCandidatesDecoded",0u) + 1;
@@ -496,46 +470,42 @@ json roll(const RollOptions& o) {
                 // Validate the committed overlap before importing. A newly
                 // damaged block in this interval would otherwise make duplicate
                 // verification fail repeatedly against the old good HMC2 prefix.
-                // Pass 1 streams it to the checkpoint and keeps only a
-                // fingerprint, so memory does not grow with a product's volume.
-                OverlapPrint validated;
-                const bool resumeGap = before && state.at("resumeGap").get<bool>();
-                if (before) {
-                    cursor.gapBefore = resumeGap;
-                    validated.add(cursor);
-                }
+                // Keep decoded records to replay once, so the normal bound is
+                // still one quarter plus the selected block (not two scans).
+                // Held compactly (metadata shared); the bound counts held bytes.
+                std::deque<HeldRecord> overlap;
+                uint64_t overlapBytes = 0;
+                const auto retain = [&](JournalRecord r) {
+                    auto held = candidateReader->hold(std::move(r));
+                    overlapBytes += held.bytes();
+                    if (overlapBytes > MaxHeldOverlapBytes) {
+                        rejectedPrefix = true;
+                        throw std::runtime_error("anchor committed overlap exceeds held bound bytes=" +
+                            std::to_string(overlapBytes) + " records=" + std::to_string(overlap.size() + 1) +
+                            " boundBytes=" + std::to_string(MaxHeldOverlapBytes));
+                    }
+                    overlap.push_back(std::move(held));
+                };
                 auto checked = cursor.pos;
-                rejectedPrefix = true; // any reader exception makes older candidates redundant
+                if (before) {
+                    cursor.gapBefore = state.at("resumeGap").get<bool>();
+                    retain(std::move(cursor));
+                }
+                rejectedPrefix = true; // any reader/retention exception makes older candidates redundant
                 while (checkpoint && checked != *checkpoint) {
                     JournalRecord r;
                     const bool present = o.anchorOverlapReadForTest ? o.anchorOverlapReadForTest(*candidateReader,r) : candidateReader->next(r);
                     candidateDecoded = candidateReader->decodedRecords();
                     if (!present || r.gapBefore || r.pos.run != checkpoint->run ||
-                        std::pair(r.pos.block,r.pos.record) > std::pair(checkpoint->block,checkpoint->record))
+                        std::pair(r.pos.block,r.pos.record) > std::pair(checkpoint->block,checkpoint->record)) {
+                        rejectedPrefix = true;
                         throw std::runtime_error("anchor committed overlap is unavailable or damaged");
+                    }
                     checked = r.pos;
-                    validated.add(r);
-                }
-                if (checked != cursor.pos) {
-                    // Pass 2: a fresh cursor on the same validated catalog. The
-                    // main loop applies the overlap and checks it record by
-                    // record against pass 1 (OverlapCheck below).
-                    pass1Decoded = candidateReader->decodedRecords();
-                    auto replay = std::make_unique<JournalReader>(*candidateReader,cursorPos);
-                    candidateReader.reset();
-                    JournalRecord again;
-                    const bool present = replay->next(again);
-                    candidateDecoded = pass1Decoded + replay->decodedRecords();
-                    if (!present || again.pos != cursorPos)
-                        throw std::runtime_error("anchor durable position unavailable on replay");
-                    candidateReader = std::move(replay); cursor = std::move(again);
-                    candidateCheck = OverlapCheck{*checkpoint,validated,{},{},before};
+                    retain(std::move(r));
                 }
                 rejectedPrefix = false;
-                if (before) {
-                    cursor.gapBefore = resumeGap;
-                    candidateReader->putBack(std::move(cursor));
-                }
+                candidateReader->putBackHeld(std::move(overlap));
                 auto candidate = std::make_unique<recording::BookRecorder>(configure(grid,floor));
                 candidate->importState(a.recorder.bytes);
                 // Everything above is validation on fresh, unpublished objects.
@@ -556,8 +526,6 @@ json roll(const RollOptions& o) {
                 describeGrid(grid);
                 dayReport["anchorBoundaryMs"] = a.boundaryMs;
                 dayReport["anchorPos"] = a.pos;
-                overlapCheck = std::move(candidateCheck);
-                decoded += pass1Decoded; // the installed reader reports pass 2 at day end
             } catch (const std::exception& e) {
                 decoded += candidateDecoded;
                 dayReport["anchorRejection"] = e.what();
@@ -722,37 +690,8 @@ json roll(const RollOptions& o) {
                 if (tailFence) lastTailFence = second;
             }
         };
-        // Pass 2 of an anchor restore runs here, after consumers attached, so a
-        // difference from pass 1 cannot re-enter fallback. It fails this attempt
-        // before the differing record is applied and before the checkpoint can
-        // advance; the retry's pass 1 sees lasting damage and falls back.
-        const auto overlapMismatch = [&](const char* reason) {
-            sLog_Warning("Roller anchor overlap replay rejected product=" << o.product
-                << " boundaryMs=" << dayReport.value("anchorBoundaryMs",int64_t{}) << " reason=" << reason);
-            throw std::runtime_error(std::string("anchor committed overlap changed on replay: ") + reason);
-        };
-        const auto nextInput = [&] {
-            const bool present = o.nextRecord ? o.nextRecord(*reader, input) : reader->next(input);
-            if (!overlapCheck) return present;
-            auto& c = *overlapCheck;
-            if (!present) {
-                if (!o.cancelled || !o.cancelled()) overlapMismatch("ended before the checkpoint");
-                return false;
-            }
-            const auto at = std::pair(input.pos.block,input.pos.record);
-            if (input.pos.run != c.end.run) overlapMismatch("different run");
-            if (input.gapBefore && !(c.firstMayGap && c.seen.records == 0)) overlapMismatch("gap");
-            if (c.last && at <= std::pair(c.last->block,c.last->record)) overlapMismatch("out of order");
-            if (at > std::pair(c.end.block,c.end.record)) overlapMismatch("passed the checkpoint");
-            c.seen.add(input); c.last = input.pos;
-            if (input.pos == c.end) {
-                if (c.seen != c.expected) overlapMismatch("records differ");
-                overlapCheck.reset();
-            }
-            return true;
-        };
         while ((!recorder || o.nextRecord || savedThrough < end) && (!o.cancelled || !o.cancelled()) &&
-               nextInput()) {
+               (o.nextRecord ? o.nextRecord(*reader, input) : reader->next(input))) {
             // No synthetic EOF tick: only actual journal records prove elapsed time.
             // Warmup is read in journal order; receipt clock need not be monotonic.
             const auto local = input.record.time.systemNs / 1'000'000;

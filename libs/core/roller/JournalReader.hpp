@@ -57,6 +57,22 @@ struct JournalRecord {
     Venue venue = Venue::Coinbase; // Also the default for fanout/synthetic records.
     nlohmann::json instrument; // Exact header block, null when absent.
 };
+// A record validated once and held for replay: payload and header fields, with
+// metadata and instrument shared (normally with the reader's catalog) instead of
+// a deep copy per record. JournalReader::next() rebuilds the full record.
+struct HeldRecord {
+    capture::Record record;
+    JournalPos pos;
+    bool gapBefore = false;
+    int version = 1;
+    Venue venue = Venue::Coinbase;
+    std::shared_ptr<const nlohmann::json> metadata, instrument;
+    // Bytes this record holds itself: the struct, its payload allocation and
+    // position strings. Shared metadata and instrument are not charged per record.
+    uint64_t bytes() const {
+        return sizeof(HeldRecord) + record.payload.capacity() + pos.product.size() + pos.run.size();
+    }
+};
 // One product, header order (run start, run id, segment), one decoded block at
 // a time. Reopen at a saved position to poll an open file; EOF is not a tick.
 class JournalReader {
@@ -73,6 +89,11 @@ public:
     void skipApplied(const JournalPos& applied);
     // Return validated records in reverse order to replay without decoding twice.
     void putBack(JournalRecord record);
+    // Compact form of a record this reader returned; shares the catalog's
+    // metadata and instrument when they are equal (otherwise holds one copy).
+    HeldRecord hold(JournalRecord record) const;
+    // Replay held records in order, after any putBack records and before reading on.
+    void putBackHeld(std::deque<HeldRecord> records);
     const std::vector<JournalFile>& files() const { return *files_; }
     bool pending() const { return pending_; }
     uint64_t decodedRecords() const { return anchorDecoded_ + decoded_ + (reader_ ? reader_->result().decodedRecords : 0); }
@@ -92,6 +113,8 @@ private:
     std::unique_ptr<capture::RecordReader> reader_;
     std::optional<JournalPos> start_;
     std::deque<JournalRecord> buffered_;
+    std::deque<HeldRecord> held_;
+    mutable const JournalFile* holdFile_ = nullptr; // last catalog file hold() matched
     bool gap_ = true, pending_ = false;
     uint64_t nextBlock_ = 0, decoded_ = 0, damaged_ = 0;
     mutable uint64_t anchorDecoded_ = 0;
