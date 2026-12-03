@@ -1,6 +1,6 @@
 find_package(Qt6 REQUIRED COMPONENTS Core)
 
-# Many test translation units compile SentinelStreamServer.cpp via a fixture.
+# Many test translation units include StreamSession.hpp via a fixture.
 # Give new targets the same two slots as its production object by default.
 if(SENTINEL_STREAM_COMPILE_POOL)
     set(servermodel_regular_compile_pool "${CMAKE_JOB_POOL_COMPILE}")
@@ -325,7 +325,7 @@ add_test(NAME HistoryPoolTests COMMAND test_history_pools)
 set_tests_properties(HistoryPoolTests PROPERTIES LABELS "servermodel" TIMEOUT 60)
 add_dependencies(servermodel_tests test_history_pools)
 
-# These targets do not compile the server implementation. Leave their objects
+# These targets do not include the private Session declaration. Leave their objects
 # eligible for the remaining workers in a mixed build.
 if(SENTINEL_STREAM_COMPILE_POOL)
     set_property(TARGET

@@ -1,5 +1,7 @@
 // Actual Session admission/close/write paths, captured products, no sockets/services.
-#include "protocol/SentinelStreamServer.cpp"
+#include "protocol/StreamSession.hpp"
+#include "protocol/SentinelStreamServer.hpp"
+#include <boost/asio/strand.hpp>
 #include "../support/TestPaths.hpp"
 #include "protocol/SentinelStreamClient.hpp"
 #include "marketdata/auth/Authenticator.hpp"
