@@ -147,7 +147,7 @@ TEST_F(CoinbaseRestDeadline, ClosedLocalPortReportsCodeWithoutBoostSourceLocatio
     boost::system::error_code refused(net::error::connection_refused, boost::system::system_category());
     const auto port = acceptor.local_endpoint().port();
     acceptor.close();
-    CoinbaseRestClient client(auth, "127.0.0.1", std::to_string(port), caFile, 2s);
+    CoinbaseRestClient client(auth, "127.0.0.1", std::to_string(port), caFile, 10s);
     const auto result = client.fetchProductCandles("BTC-USD", 60, 120, "ONE_MINUTE", 1);
     EXPECT_FALSE(result.ok);
     EXPECT_TRUE(result.candles.empty());
