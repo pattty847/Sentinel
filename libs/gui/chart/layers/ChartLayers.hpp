@@ -6,6 +6,7 @@
 #include "chart/layers/HeatmapLayer.hpp"
 #include "chart/layers/ChartTextLayer.hpp"
 #include "chart/layers/LadderLayer.hpp"
+#include "chart/layers/PriceLineLayer.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/layers/ChartLayerSet.hpp"
 namespace chart {
@@ -17,6 +18,7 @@ struct ChartLayers {
     TpoLayer tpo{&cvd.presentation(), &heatmap};
     FlowFooterLayer flowFooter{cvd};
     LadderLayer ladder{&cvd.presentation()};
+    PriceLineLayer priceLine{&cvd.presentation()};
     ChartTextLayer text{heatmap, ladder, footprintCells, vp, cvd, flowFooter};
     LayerRegistry registry;
     BookLadderFeed ladderFeed{ladder.mailbox()};

@@ -19,6 +19,13 @@
 #include "render/ChartRaster.hpp"
 
 #include "chart/core/ChartFrame.hpp"
+#include "render/TradeBubbleNode.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <QSGGeometryNode>
+#include <QSGOpacityNode>
+#include <QSGTransformNode>
 #include "render/ChartTextRenderer.hpp"
 
 namespace {
@@ -61,14 +68,18 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsVpTpoLadderText) {
     chart::ChartLayers layers;
     ASSERT_TRUE(layers.registry.precedes("heatmap", "text"));
     EXPECT_TRUE(layers.registry.precedes("TPO", "ladder"));
+    // The price line: above the fields and candles (foreground plane), below the ladder badges and every label.
+    EXPECT_TRUE(layers.registry.precedes("priceLine", "ladder"));
+    EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
     EXPECT_FALSE(layers.registry.precedes("ladder", "TPO"));
     layers.heatmap.initialize();
     RegistryScene scene(layers.registry);
     EXPECT_EQ(scene.fields->childCount(), 2);
     EXPECT_EQ(scene.profiles->firstChild()->childCount(), 2);
-    EXPECT_EQ(scene.foreground->firstChild()->childCount(), 2);
+    EXPECT_EQ(scene.foreground->firstChild()->childCount(), 2) << "the price line is lazy: no node before a price";
     EXPECT_EQ(scene.foreground->firstChild()->firstChild()->type(), QSGNode::OpacityNodeType);
+    EXPECT_EQ(layers.priceLine.transform(), nullptr);
     EXPECT_EQ(scene.fields->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(scene.fields->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
 }
@@ -2464,4 +2475,130 @@ TEST(HostSettingsGuard, KeepsAnIsolatedSettingsFormatAndPathAcrossAHostScope) {
     ASSERT_TRUE(AgentHostMode::activate(host.path(), {}, &error)) << error.toStdString();
     AgentHostMode::resetForTests();
     EXPECT_EQ(QSettings::defaultFormat(), QSettings::NativeFormat);
+}
+
+namespace {
+// Rest camera, dpr 1: tick 1, 2 device px per row, price p at y = 200 - 2p; 100 x 80 px.
+chart::ChartFrame priceLineFrame(double lastTrade) {
+    chart::ChartFrame frame;
+    auto& cam = frame.context.raster;
+    cam.valid = true; cam.dpr = 1;
+    cam.rowPx = 2; cam.colPx = 10; cam.rowPxF = 2; cam.colPxF = 10;
+    cam.tick = 1; cam.tfMs = 1000; cam.topRowIndex = 100; cam.topF = 200;
+    cam.widthDev = 100; cam.heightDev = 80;
+    cam.drawnMinPrice = 60; cam.drawnMaxPrice = 100;
+    frame.context.surfaceBounds = QRectF(0, 0, 100, 80);
+    frame.context.surfaceDpr = 1;
+    frame.context.time.activeTimeframeMs = 1000;
+    frame.lastTrade = lastTrade;
+    return frame;
+}
+struct PriceLineHarness {
+    chart::CvdPresentation cvd;
+    chart::PriceLineLayer layer{&cvd, chart::price_line::Style{}};
+    std::unique_ptr<QSGNode> root{layer.createContainer()};
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    void draw(const chart::ChartFrame& frame) {
+        layer.sync(frame);
+        if (!root) root.reset(layer.createContainer()); // the registry's retry after sync
+        if (!root) return;
+        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+        layer.updateNodes(frame, context);
+    }
+    double opacity() const { return static_cast<QSGOpacityNode*>(root.get())->opacity(); }
+    double rowY() const { return layer.transform()->matrix()(1, 3); }
+    const QSGGeometry& geometry() const { return *layer.mesh()->geometry(); }
+};
+} // namespace
+
+TEST(PriceLineLayer, DrawsRoundDotsAcrossThePlotAtTheLastTradeRow) {
+    PriceLineHarness h;
+    EXPECT_EQ(h.root, nullptr) << "no node before a price";
+    h.draw(priceLineFrame(0));
+    EXPECT_EQ(h.root, nullptr) << "no node before a price";
+    h.draw(priceLineFrame(90));
+    ASSERT_TRUE(h.layer.shown());
+    EXPECT_DOUBLE_EQ(h.opacity(), 1);
+    EXPECT_DOUBLE_EQ(h.rowY(), 20); // rows 19 and 20 hold the price's row boundary: whole pixels
+    ASSERT_EQ(h.geometry().vertexCount(), 25 * 6);
+    const auto* v = static_cast<const trade_bubble_mesh::Vertex*>(h.geometry().vertexData());
+    const QColor ink = theme::text();
+    for (int dot : {0, 24}) {
+        float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+        for (int k = 0; k < 6; ++k) {
+            const auto& p = v[dot * 6 + k];
+            minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+            minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+            // A plain antialiased disc of the bubble shader: uv spans the quad, no capsule, no ring.
+            EXPECT_EQ(std::abs(p.u), 1.0f);
+            EXPECT_EQ(std::abs(p.v), 1.0f);
+            EXPECT_EQ(p.halfLength, 0.0f);
+            EXPECT_EQ(p.ringWidth, 0.0f);
+            EXPECT_NEAR(p.a, 0.9f, 1e-6);
+            EXPECT_NEAR(p.r, ink.redF() * 0.9f, 1e-6); // premultiplied theme text ink
+        }
+        // A 2 px disc with a one-pixel antialiased edge: a 3 px quad centred on the dot.
+        EXPECT_FLOAT_EQ(maxX - minX, 3);
+        EXPECT_FLOAT_EQ(maxY - minY, 3);
+        EXPECT_FLOAT_EQ((minX + maxX) / 2, 1 + 4 * dot);
+        EXPECT_FLOAT_EQ((minY + maxY) / 2, 0);
+        EXPECT_LE(maxX, 100.0f); // the last dot (and its edge ramp) ends inside the plot
+    }
+}
+
+TEST(PriceLineLayer, APriceMoveOnlyTranslatesAndOffOrNoPriceDoesNoWork) {
+    PriceLineHarness h;
+    h.draw(priceLineFrame(90));
+    EXPECT_EQ(h.layer.meshBuilds(), 1u);
+    h.draw(priceLineFrame(89));
+    EXPECT_EQ(h.layer.meshBuilds(), 1u) << "a price change rewrites no vertices";
+    EXPECT_DOUBLE_EQ(h.rowY(), 22);
+    const auto marks = h.layer.dirtyMarks();
+    h.draw(priceLineFrame(89));
+    EXPECT_EQ(h.layer.dirtyMarks(), marks) << "an unchanged price touches nothing";
+    h.layer.setEnabled(false);
+    h.draw(priceLineFrame(89));
+    EXPECT_FALSE(h.layer.shown());
+    EXPECT_DOUBLE_EQ(h.opacity(), 0);
+    h.draw(priceLineFrame(88));
+    EXPECT_EQ(h.layer.dirtyMarks(), marks + 1) << "off: later frames touch nothing";
+    h.layer.setEnabled(true);
+    h.draw(priceLineFrame(88));
+    EXPECT_TRUE(h.layer.shown());
+    EXPECT_DOUBLE_EQ(h.rowY(), 24);
+    h.draw(priceLineFrame(0)); // a symbol switch: no price for the new symbol yet
+    EXPECT_FALSE(h.layer.shown());
+    h.draw(priceLineFrame(150)); // above the visible prices
+    EXPECT_FALSE(h.layer.shown());
+    EXPECT_EQ(h.layer.meshBuilds(), 1u);
+}
+
+TEST(PriceLineLayer, StopsAboveTheCvdStrip) {
+    PriceLineHarness h;
+    h.draw(priceLineFrame(72)); // y = 56
+    EXPECT_TRUE(h.layer.shown());
+    h.cvd.stripPx = 30; // plot bottom 50
+    h.cvd.hasData = true;
+    h.cvd.dataTimeframeMs = 1000;
+    h.draw(priceLineFrame(72));
+    EXPECT_FALSE(h.layer.shown());
+    h.draw(priceLineFrame(80)); // y = 40
+    EXPECT_TRUE(h.layer.shown());
+}
+
+TEST(PriceLineLayer, AsksForAFrameOnlyForANewPriceTheLineCanShow) {
+    PriceLineHarness h;
+    h.draw(priceLineFrame(90));
+    EXPECT_FALSE(h.layer.needsFrame(90)) << "already drawn";
+    EXPECT_TRUE(h.layer.needsFrame(91));
+    EXPECT_FALSE(h.layer.needsFrame(91)) << "repeats ask once";
+    EXPECT_FALSE(h.layer.needsFrame(std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_TRUE(h.layer.needsFrame(150)) << "a drawn line must hide";
+    h.draw(priceLineFrame(150));
+    ASSERT_FALSE(h.layer.shown());
+    EXPECT_FALSE(h.layer.needsFrame(160)) << "hidden and still off-screen";
+    EXPECT_TRUE(h.layer.needsFrame(80)) << "back inside the drawn prices";
+    h.layer.setEnabled(false);
+    EXPECT_FALSE(h.layer.needsFrame(85)) << "off";
 }

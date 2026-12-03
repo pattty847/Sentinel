@@ -107,6 +107,17 @@ TEST_F(FrameProducerTest, CapturedInputsSurviveGuiMutation) {
     EXPECT_FALSE(frame.binView);
 }
 
+TEST_F(FrameProducerTest, LastTradeIsCapturedPerFrameAndClearedBySymbolSwitch) {
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "no trade yet: no price line";
+    controller.session().lastTrade = 123.5;
+    inputs = capture();
+    controller.session().lastTrade = 99; // a GUI change after capture belongs to the next frame
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 123.5);
+    controller.session().setSymbol("ETH-USD");
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().lastTrade, 0) << "a new symbol draws no line until its own first trade";
+}
+
 TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     ticks.tick = 1;
     ticks.tickAfterChoice = 2;
