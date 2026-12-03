@@ -39,7 +39,7 @@ TEST(TradeOverlayBudget, OversizedUnorderedTapeProducesCompletePage) {
     const auto candles = fetchTpoCandles(q, selection.retainedFromMs(),
         [&](int64_t start, int64_t end, int64_t granularity, int limit) {
             ++calls;
-            EXPECT_EQ(start * 1000, day); EXPECT_EQ(end * 1000, day + hour);
+            EXPECT_EQ(start * 1000, day); EXPECT_EQ(end * 1000, day + hour - 1000);
             EXPECT_EQ(granularity, 3600); EXPECT_EQ(limit, 1);
             CandleFetchResult result; result.ok = true;
             OHLCVBar bar; bar.timestamp_ms = day; bar.high = 117; bar.low = 113; bar.close = 115;
@@ -73,7 +73,7 @@ TEST(TradeOverlayBudget, DroppedTimestampTieAtCandleBoundaryIsBackfilled) {
     EXPECT_EQ(selection.retainedFromMs(), day + hour + 1);
     const auto candles = fetchTpoCandles(q, selection.retainedFromMs(),
         [&](int64_t start, int64_t end, int64_t granularity, int) {
-            EXPECT_EQ(end * 1000, day + 2 * hour);
+            EXPECT_EQ(end * 1000, day + 2 * hour - 1000);
             CandleFetchResult result; result.ok = true;
             for (auto t = start * 1000; t < end * 1000; t += granularity * 1000) {
                 OHLCVBar bar; bar.timestamp_ms = t; bar.high = 117; bar.low = 111; bar.close = 115;

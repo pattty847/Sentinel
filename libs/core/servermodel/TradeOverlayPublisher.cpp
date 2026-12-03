@@ -115,7 +115,10 @@ CandleFetchResult fetchTpoCandles(const Request& q, int64_t retainedFromMs,
             result.ok = false; result.error = "overlay history cancelled"; return result;
         }
         const auto end = std::min<int64_t>(window.endMs, cursor + batch * g);
-        auto page = fetch(cursor / 1000, end / 1000, g / 1000, static_cast<int>((end - cursor) / g));
+        // Coinbase includes end before applying its newest-first limit. Keep the
+        // next page's first bucket out of this request so its oldest bar survives.
+        auto page = fetch(cursor / 1000, end / 1000 - 1, g / 1000,
+                          static_cast<int>((end - cursor) / g));
         if (stopped && stopped()) {
             result.ok = false; result.error = "overlay history cancelled"; return result;
         }
