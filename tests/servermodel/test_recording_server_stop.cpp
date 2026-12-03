@@ -287,7 +287,12 @@ struct RecordingServerStopTest {
         auto error = std::make_shared<Session>(tcp::socket(net::make_strand(ioc)), tls, model, nullptr);
         std::function<void(std::string)> publishError;
         net::post(error->ws_.get_executor(), [&] {
+            // Obtain the model-error callback from an admitted coarse view.
+            auto availability = std::make_shared<Session::FlowAvailabilityState>();
+            availability->sealedHours = std::make_shared<const std::set<int64_t>>();
+            error->flowAvailability_["coinbase:BTC-USD"] = std::move(availability);
             error->handleFlowSubscribe({{"sub", uint64_t{7}}, {"symbol", "BTC-USD"}, {"timeframe_ms", 60000}});
+            ASSERT_TRUE(error->flowViews_.contains(7));
             publishError = error->flowViews_.at(7)->publishError;
         });
         ioc.restart(); ioc.run();
