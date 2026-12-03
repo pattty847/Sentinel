@@ -166,8 +166,44 @@ void JournalReader::skipApplied(const JournalPos& applied) {
 void JournalReader::putBack(JournalRecord record) {
     buffered_.push_front(std::move(record));
 }
+HeldRecord JournalReader::hold(JournalRecord r) const {
+    HeldRecord h{std::move(r.record), std::move(r.pos), r.gapBefore, r.version, r.venue, {}, {}};
+    // The entry this position was read from: the same rule selectStart uses
+    // (a run's files are contiguous in catalog order, by first block).
+    const auto& files = *files_;
+    const auto covers = [&](const JournalFile* f) {
+        if (f->run != h.pos.run || f->firstBlock > h.pos.block) return false;
+        const auto* next = f + 1;
+        return next == files.data() + files.size() || next->run != h.pos.run || next->firstBlock > h.pos.block;
+    };
+    const JournalFile* origin = holdFile_ && covers(holdFile_) ? holdFile_ : nullptr;
+    if (!origin) for (const auto& f : files) if (covers(&f)) { origin = &f; break; }
+    if (origin && origin != holdFile_) {
+        holdFile_ = origin;
+        holdMetadata_ = origin->metadata->dump();
+        holdInstrument_ = origin->instrument->dump();
+    }
+    if (!origin || r.metadata.dump() != holdMetadata_ || r.instrument.dump() != holdInstrument_)
+        throw std::runtime_error("anchor overlap metadata origin mismatch run=" + h.pos.run +
+                                 " block=" + std::to_string(h.pos.block));
+    h.metadata = origin->metadata;
+    h.instrument = origin->instrument;
+    return h;
+}
+void JournalReader::putBackHeld(std::deque<HeldRecord> records) {
+    // Take the container itself: moving element by element would keep a
+    // second set of record slots alive until the source is destroyed.
+    if (!held_.empty()) throw std::logic_error("held records already pending");
+    held_.swap(records);
+}
 bool JournalReader::next(JournalRecord& out) {
     if (!buffered_.empty()) { out = std::move(buffered_.front()); buffered_.pop_front(); return true; }
+    if (!held_.empty()) {
+        auto& h = held_.front();
+        out = {std::move(h.record), std::move(h.pos), *h.metadata, h.gapBefore, h.version, h.venue, *h.instrument};
+        held_.pop_front();
+        return true;
+    }
     const auto& catalog = *files_;
     while (file_ < catalog.size()) {
         const auto& f = catalog[file_];

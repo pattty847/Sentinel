@@ -15,12 +15,28 @@
 #include <iostream>
 #include <numeric>
 #include <zstd.h>
+#include "heap_in_use.hpp"
+#include <cstdlib>
+#include <new>
 
 using namespace sentinel;
 using namespace sentinel::roller;
 using namespace recording;
 namespace fs = std::filesystem;
 using nlohmann::json;
+// Cumulative bytes requested through operator new in this test binary, so a test
+// can prove a call allocates no second copy of what it is handed.
+static std::atomic<uint64_t> newBytes{0};
+void* operator new(std::size_t n) {
+    newBytes.fetch_add(n,std::memory_order_relaxed);
+    if (void* p=std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t n) { return operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 namespace {
 constexpr int64_t Day = 86'400'000, Minute = 60'000, Quarter = 900'000;
 constexpr int64_t Epoch = 1'791'158'400'000; // 2026-10-05 UTC
@@ -842,4 +858,287 @@ TEST(AnchorReplay, PruneFailureIsNonFatalUnlessRebuilding) {
     EXPECT_EQ(logs.count("Roller anchor Prune failed product="),1); EXPECT_EQ(anchorMetric(registry),before+1);
     o.anchorFailuresFatal=true; o.outputRoot=root/"fatal";
     EXPECT_THROW(roll(o),std::runtime_error);
+}
+namespace {
+// Coinbase-shaped product metadata of the size real BTC-USD headers carry
+// (1,468 bytes as JSON on 2026-11-20). Shared by every record of a file.
+json btcMeta() {
+    auto m=meta();
+    for (const auto* key:{"base_currency_id","quote_currency_id","base_display_symbol","quote_display_symbol",
+                          "display_name","product_type","status","status_message","alias","fcm_trading_session_details",
+                          "future_product_details","price_increment","approximate_quote_24h_volume","volume_24h",
+                          "volume_percentage_change_24h","price_percentage_change_24h","mid_market_price","price",
+                          "quote_min_size","quote_max_size","base_min_size","base_max_size","market_types"})
+        m[key]=std::string(48,'v');
+    for (const auto* key:{"trading_disabled","is_disabled","new","cancel_only","limit_only","post_only","auction_mode","view_only"})
+        m[key]=false;
+    return m;
+}
+std::string paddedFrame(int i, size_t padding) {
+    auto j=json::parse(bookFrame("BTC-USD",false,i));
+    if (padding) j["padding"]=std::string(padding,'p');
+    return j.dump();
+}
+// A 30-minute journal at 1 record/s, except [from,to) at one record per `every`
+// ms padded to `padding` bytes, plus `big` records of `bigBytes` from bigAt.
+void shapedFixture(const fs::path& root, int64_t from, int64_t to, int64_t every, size_t padding,
+                   int64_t bigAt, int big, size_t bigBytes, const json& metadata) {
+    capture::WriterConfig cfg; cfg.root=QString::fromStdString(root.string()); cfg.fsyncBlocks=0;
+    capture::Writer w(cfg,{{"product_metadata",metadata}});
+    w.append({capture::Kind::Frame,{(Epoch-1000)*1000000,0},1,bookFrame("BTC-USD",true,0)});
+    int i=1, bigLeft=big;
+    for (int64_t t=0;t<=30*Minute+5000;t+=(t>=from && t<to) ? every : 1000) {
+        size_t pad=(t>=from && t<to) ? padding : 0;
+        if (bigLeft && t>=bigAt) { pad=bigBytes; --bigLeft; }
+        w.append({capture::Kind::Frame,{(Epoch+t)*1000000,(t+1000)*1000000},1,paddedFrame(i++,pad)});
+    }
+    w.close();
+}
+RollOptions shapedOptions(const fs::path& root, const std::string& out) {
+    RollOptions o{root/"raw",root/out,"BTC-USD",Epoch,Epoch+30*Minute};
+    o.productWriterLease=true;
+    return o;
+}
+// The stopped server: rolls until the first record at or after stopMs.
+void stoppedRoll(RollOptions o, int64_t stopMs) {
+    bool stop=false; o.cancelled=[&]{return stop;};
+    o.onApplied=[&](const auto& r){ if(r.record.time.systemNs/1000000>=stopMs) stop=true; };
+    roll(o);
+}
+// Every durable file of the product: HMC2, anchors and roller.json.
+std::map<std::string,std::string> durable(const fs::path& root) {
+    std::map<std::string,std::string> out;
+    for (const auto& e:fs::recursive_directory_iterator(root/"BTC-USD")) if (e.is_regular_file()) {
+        std::ifstream in(e.path(),std::ios::binary);
+        out[fs::relative(e.path(),root).string()]={std::istreambuf_iterator<char>(in),{}};
+    }
+    return out;
+}
+struct HeldOverlap { uint64_t records=0, bytes=0, payload=0, oldEstimate=0; };
+// What restore holds: the anchor cursor (exclusive) through the checkpoint.
+HeldOverlap heldOverlap(const RollOptions& o, int64_t boundaryMs) {
+    json cp; { std::ifstream in(o.outputRoot/"BTC-USD"/"roller.json"); in>>cp; }
+    const auto end=cp["days"][std::to_string(Epoch)]["pos"].get<JournalPos>();
+    JournalReader reader(o.journalRoot,o.product); JournalRecord r; HeldOverlap h; bool started=false;
+    h.bytes=HeldRecord::ContainerBytes;
+    while (reader.next(r)) {
+        if (!started) { started=r.record.time.systemNs/1000000>=boundaryMs; continue; } // the cursor itself was applied
+        const auto pos=r.pos;
+        h.oldEstimate+=r.record.payload.size()+r.metadata.dump().size()*8+sizeof(r);
+        h.payload+=r.record.payload.size();
+        h.bytes+=reader.hold(std::move(r)).bytes(); ++h.records;
+        if (pos==end) break;
+    }
+    return h;
+}
+}
+// Shaped like BTC-USD's busiest measured quarter (2026-11-20 15:45, stopped at
+// 15:59): about 25,000 records and 120 MB of payload in the committed overlap,
+// small shared metadata, and one multi-MB record. Base code charged the
+// metadata 8x per record and rejected it against its 256 MiB estimate.
+TEST(AnchorReplay, BtcShapedLateQuarterOverlapRestoresFromAnchor) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    shapedFixture(root/"raw",Quarter,2*Quarter,33,4600,Quarter+5*Minute,1,3'800'000,btcMeta());
+    auto reference=shapedOptions(root,"reference"); reference.useAnchors=false; reference.writeAnchors=false;
+    roll(reference);
+    auto o=shapedOptions(root,"restart");
+    stoppedRoll(o,Epoch+Quarter+14*Minute);
+    const auto held=heldOverlap(o,Epoch+Quarter);
+    std::cout<<"ANCHOR_BTC_SHAPED records="<<held.records<<" payload="<<held.payload<<" held="<<held.bytes
+             <<" base_estimate="<<held.oldEstimate<<std::endl;
+    EXPECT_GT(held.records,23'000u); EXPECT_LT(held.records,27'000u);
+    EXPECT_GT(held.payload,110'000'000u); EXPECT_LT(held.payload,130'000'000u);
+    EXPECT_GT(held.oldEstimate,256ull*1024*1024) << "base code's estimate must reject this overlap";
+    EXPECT_LT(held.bytes,160ull*1024*1024);
+    o.writeAnchors=false;
+    AnchorLogs logs;
+    const auto report=roll(o);
+    const auto& day=report["days"][0];
+    ASSERT_TRUE(day.contains("anchorBoundaryMs")) << report.dump();
+    EXPECT_EQ(day["anchorBoundaryMs"],Epoch+Quarter);
+    EXPECT_FALSE(day.contains("anchorRejection")) << report.dump();
+    EXPECT_EQ(logs.count("Roller anchor fallback"),0u);
+    // One read: the overlap plus the selected block and the rest of the range.
+    // Two reads or a day replay would be at least 2x the overlap.
+    EXPECT_LE(replayDecoded(report),held.records+6'000);
+    EXPECT_EQ(day["committedThroughMs"],o.toMs);
+    parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
+}
+// The held bound is 256 MiB of conservatively counted bytes (HeldRecord::bytes,
+// checked against the real heap in HeldBytesAreACeilingOnRetainedHeap). Just under restores;
+// just over is rejected with the measured size and leaves every durable file
+// (HMC2, anchors, roller.json) untouched before the existing fallback runs.
+TEST(AnchorReplay, HeldOverlapBoundJustUnderRestoresJustOverFallsBack) {
+    constexpr uint64_t Bound=256ull*1024*1024;
+    for (const bool over:{false,true}) {
+        QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+        // 5 MB payloads fall in one 5 MiB allocator class: 51 sit just under the bound, 52 just over.
+        shapedFixture(root/"raw",0,0,1000,0,Quarter+2*Minute,over ? 52 : 51,5'000'000,meta());
+        auto o=shapedOptions(root,"restart");
+        stoppedRoll(o,Epoch+Quarter+14*Minute);
+        const auto held=heldOverlap(o,Epoch+Quarter);
+        std::cout<<"ANCHOR_BOUND over="<<over<<" held="<<held.bytes<<" bound="<<Bound<<std::endl;
+        if (over) { ASSERT_GT(held.bytes,Bound); ASSERT_LT(held.bytes,Bound+8*1024*1024); }
+        else { ASSERT_LE(held.bytes,Bound); ASSERT_GT(held.bytes,Bound-8*1024*1024); }
+        // Decision only: a cancelled restart installs or rejects, then stops.
+        const auto before=durable(o.outputRoot);
+        auto decide=o; decide.cancelled=[]{return true;};
+        AnchorLogs logs;
+        const auto decision=roll(decide);
+        EXPECT_EQ(durable(o.outputRoot),before) << "over=" << over;
+        const auto& day=decision["days"][0];
+        if (over) {
+            EXPECT_FALSE(day.contains("anchorBoundaryMs")) << decision.dump();
+            const auto reason=day.value("anchorRejection","");
+            EXPECT_NE(reason.find("anchor committed overlap exceeds held bound bytes="),std::string::npos) << reason;
+            EXPECT_NE(reason.find("boundBytes="+std::to_string(Bound)),std::string::npos) << reason;
+            EXPECT_EQ(logs.count("Roller anchor fallback product=BTC-USD"),1u);
+        } else {
+            EXPECT_EQ(day.value("anchorBoundaryMs",int64_t{}),Epoch+Quarter) << decision.dump();
+            EXPECT_EQ(logs.count("Roller anchor fallback"),0u);
+        }
+        // Then the real restart, anchor writes on, to the end of the range.
+        const auto report=roll(o);
+        EXPECT_EQ(report["days"][0].contains("anchorBoundaryMs"),!over) << report.dump();
+        EXPECT_EQ(report["days"][0]["committedThroughMs"],o.toMs);
+        auto reference=shapedOptions(root,"reference"); reference.useAnchors=false; reference.writeAnchors=false;
+        roll(reference);
+        parity(reference.outputRoot,o.outputRoot,"BTC-USD",o.toMs);
+    }
+}
+// A held record is rebuilt exactly, sharing the catalog's metadata/instrument
+// when equal and holding one copy otherwise.
+TEST(JournalSeek, HeldRecordRebuildsEveryField) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString(); replayFixture(root/"raw",2*Minute);
+    JournalReader reader(root/"raw","BTC-USD");
+    std::deque<HeldRecord> held; std::vector<JournalRecord> originals; JournalRecord r;
+    while (reader.next(r) && originals.size()<20) {
+        originals.push_back(r);
+        auto h=reader.hold(r);
+        const auto& file=*std::find_if(reader.files().begin(),reader.files().end(),[&](const auto& f){return f.run==r.pos.run;});
+        EXPECT_EQ(h.metadata.get(),file.metadata.get()) << "shared with the catalog, not copied";
+        EXPECT_EQ(h.instrument.get(),file.instrument.get());
+        held.push_back(std::move(h));
+    }
+    // Every non-shared field travels with the held record itself.
+    auto odd=originals.back(); odd.gapBefore=true;
+    odd.version=2; odd.venue=Venue::Kalshi; odd.record.time.steadyNs+=7; odd.record.connection=9;
+    originals.push_back(odd); held.push_back(reader.hold(odd));
+    ASSERT_TRUE(originals.front().gapBefore);
+    JournalReader replay(reader,originals.front().pos);
+    replay.putBackHeld(std::move(held));
+    for (const auto& original:originals) {
+        JournalRecord again; ASSERT_TRUE(replay.next(again));
+        EXPECT_EQ(again.record,original.record); EXPECT_EQ(again.pos,original.pos);
+        EXPECT_EQ(again.metadata,original.metadata); EXPECT_EQ(again.instrument,original.instrument);
+        EXPECT_EQ(again.gapBefore,original.gapBefore); EXPECT_EQ(again.version,original.version);
+        EXPECT_EQ(again.venue,original.venue);
+    }
+}
+// HeldRecord::bytes must be a ceiling on the heap held records really retain,
+// measured independently with the allocator's own accounting, for an overlap of
+// many small records (where per-record overhead dominates). putBackHeld takes
+// the container itself: no second set of record slots is allocated.
+TEST(JournalSeek, HeldBytesAreACeilingOnRetainedHeap) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    shapedFixture(root/"raw",0,15*Minute,5,0,0,0,0,btcMeta());
+    auto reader=std::make_unique<JournalReader>(root/"raw","BTC-USD");
+    auto replay=std::make_unique<JournalReader>(*reader,std::nullopt);
+    {   // Warm process-wide decoder state outside the measured interval.
+        JournalReader warm(*reader,std::nullopt); JournalRecord w;
+        for (int i=0;i<2000 && warm.next(w);++i) {}
+    }
+    const auto before=sentinel::test::heapInUse();
+    if (!before) GTEST_SKIP()<<"no heap accounting on this platform";
+    std::deque<HeldRecord> held; uint64_t reported=HeldRecord::ContainerBytes; JournalRecord r;
+    while (reader->next(r)) { held.push_back(reader->hold(std::move(r))); reported+=held.back().bytes(); }
+    r=JournalRecord{}; reader.reset(); // only the held records remain from the work above
+    const auto retained=int64_t(sentinel::test::heapInUse()->bytes)-int64_t(before->bytes);
+    std::cout<<"HELD_HEAP records="<<held.size()<<" retained="<<retained<<" reported="<<reported<<std::endl;
+    ASSERT_GT(held.size(),150'000u);
+    EXPECT_LE(retained,int64_t(reported)) << "reported bytes must not understate the held heap";
+    EXPECT_GE(retained,int64_t(reported)*6/10) << "the ceiling should stay close to the real heap";
+    const auto allocated=newBytes.load();
+    replay->putBackHeld(std::move(held));
+    EXPECT_LT(newBytes.load()-allocated,4096u) << "putBackHeld must take the container, not copy its slots";
+    JournalRecord first; ASSERT_TRUE(replay->next(first));
+}
+// A held record always shares its catalog entry's metadata: a record whose
+// metadata does not serialize exactly like that entry (1.0 is not 1) is refused.
+TEST(JournalSeek, HeldRecordRefusesMetadataUnlikeItsCatalogEntry) {
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    auto m=meta(); m["n"]=1;
+    shapedFixture(root/"raw",0,0,1000,0,0,0,0,m);
+    JournalReader reader(root/"raw","BTC-USD"); JournalRecord r;
+    ASSERT_TRUE(reader.next(r)); ASSERT_TRUE(reader.next(r));
+    auto changed=r; changed.metadata["n"]=1.0;
+    ASSERT_EQ(changed.metadata,r.metadata) << "nlohmann::json treats 1 and 1.0 as equal";
+    const auto held=reader.hold(r);
+    EXPECT_EQ(held.metadata.get(),reader.files().back().metadata.get());
+    try { reader.hold(changed); ADD_FAILURE() << "held foreign metadata"; }
+    catch (const std::runtime_error& e) {
+        EXPECT_NE(std::string(e.what()).find("anchor overlap metadata origin mismatch"),std::string::npos) << e.what();
+    }
+}
+// Validation rejects an anchor whose overlap holds a record that cannot share its
+// catalog entry's metadata, exactly like other overlap damage: base fallback,
+// nothing held or installed, every durable file untouched by the decision.
+// "segment": an overlapping inventory, a later segment of the run claims a
+// block ordinal inside the segment being read, with different metadata.
+// "representation": a record's metadata differs only as 1.0 vs 1.
+TEST(AnchorReplay, OverlapMetadataMismatchRejectsAnchor) {
+    for (const std::string mode:{"segment","representation"}) {
+        QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+        auto m=meta(); m["n"]=1;
+        shapedFixture(root/"raw",0,0,1000,0,0,0,0,m);
+        auto o=shapedOptions(root,"restart");
+        stoppedRoll(o,Epoch+Quarter+14*Minute);
+        const auto middle=Epoch+Quarter+7*Minute;
+        bool changed=false; // outlives roll(): the hook below writes it
+        if (mode=="segment") {
+            const JournalReader inventory(root/"raw","BTC-USD");
+            const auto& a=inventory.files().back();
+            uint64_t ordinal=0;
+            for (const auto& block:capture::scan(QString::fromStdString(a.path.string())).index)
+                if (block.firstSystemNs/1000000>=middle) { ordinal=block.ordinal; break; }
+            ASSERT_GT(ordinal,a.firstBlock);
+            auto header=capture::readHeader(QString::fromStdString(a.path.string()));
+            header["segment"]=header["segment"].get<uint64_t>()+1;
+            header["first_block_ordinal"]=ordinal;
+            header["product_metadata"]["n"]=2;
+            const auto text=header.dump();
+            std::string magic(8,'\0');
+            { std::ifstream in(a.path,std::ios::binary); in.read(magic.data(),8); }
+            std::string bytes=magic;
+            for (const uint32_t v:{uint32_t(text.size()),sentinel::crc32(text.data(),text.size())})
+                for (int i=0;i<4;++i) bytes.push_back(char(v>>(8*i)));
+            bytes+=text;
+            std::ofstream(a.path.parent_path()/"00.overlap.rawl2",std::ios::binary) << bytes;
+            const JournalReader check(root/"raw","BTC-USD");
+            ASSERT_EQ(check.files().size(),inventory.files().size()+1);
+        } else {
+            o.anchorOverlapReadForTest=[&](JournalReader& reader, JournalRecord& r) {
+                const bool present=reader.next(r);
+                if (present && !changed && r.record.time.systemNs/1000000>=middle) { r.metadata["n"]=1.0; changed=true; }
+                return present;
+            };
+        }
+        const auto before=durable(o.outputRoot);
+        auto decide=o; decide.cancelled=[]{return true;};
+        AnchorLogs logs;
+        int restores=0; decide.onAnchorRestore=[&](const auto&,const auto&,bool,bool,int64_t){++restores;};
+        if (mode=="segment") {
+            // The existing fallback then refuses the damaged inventory itself:
+            // the checkpoint position now resolves into the claiming segment.
+            EXPECT_THROW(roll(decide),std::runtime_error);
+        } else {
+            const auto decision=roll(decide);
+            EXPECT_FALSE(decision["days"][0].contains("anchorBoundaryMs")) << decision.dump();
+        }
+        EXPECT_EQ(restores,0) << mode;
+        EXPECT_EQ(changed,mode=="representation") << "the 1.0 injection ran exactly in its own mode";
+        EXPECT_EQ(durable(o.outputRoot),before) << mode;
+        EXPECT_EQ(logs.count("Roller anchor fallback product=BTC-USD"),1u) << mode;
+        EXPECT_EQ(logs.count("reason=anchor overlap metadata origin mismatch"),1u) << mode;
+    }
 }

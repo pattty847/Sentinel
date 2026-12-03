@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 os.chdir(ROOT)
@@ -75,7 +76,7 @@ MUTATIONS = [
      'if (o.anchorAllowed && !o.anchorAllowed(cursorPos)) continue;',
      ';', 'AnchorReplay.AnchorAheadOfCheckpointOrHandshakeIsNotInstalled'),
     ("fallback on incompatible policy", ROLLER,
-     'if (a.identity != expected) throw std::runtime_error("anchor policy/range mismatch");',
+     'throw std::runtime_error("anchor policy/range mismatch");',
      ';', 'AnchorReplay.CorruptMissingAndAheadCandidatesFallbackIdentically'),
     ("retention uses actual durable time", ROLLER,
      'AnchorStore::prune(anchorRoot,o.product,receiveThrough);',
@@ -110,6 +111,36 @@ MUTATIONS = [
     ("prune errors remain observable", ROLLER,
      'if (error) throw std::system_error(error,"anchor prune");',
      ';', 'AnchorReplay.PruneFailureIsNonFatalUnlessRebuilding'),
+    ("held overlap bound", ROLLER,
+     'if (overlapBytes > MaxHeldOverlapBytes) {',
+     'if (false) {', 'AnchorReplay.HeldOverlapBoundJustUnderRestoresJustOverFallsBack'),
+    ("held bytes count the payload", 'libs/core/roller/JournalReader.hpp',
+     'sizeof(HeldRecord) + 16 + stringHeap(record.payload) +',
+     'sizeof(HeldRecord) + 16 +', 'AnchorReplay.HeldOverlapBoundJustUnderRestoresJustOverFallsBack'),
+    ("held bytes count allocations, not sizes", 'libs/core/roller/JournalReader.hpp',
+     ': allocation(s.capacity() + 1);',
+     ': s.size();', 'JournalSeek.HeldBytesAreACeilingOnRetainedHeap'),
+    ("held bytes count the container slot overhead", 'libs/core/roller/JournalReader.hpp',
+     'return sizeof(HeldRecord) + 16 +',
+     'return 16 +', 'JournalSeek.HeldBytesAreACeilingOnRetainedHeap'),
+    ("putBackHeld takes the container", SEEK,
+     'held_.swap(records);',
+     'for (auto& r : records) held_.push_back(std::move(r));', 'JournalSeek.HeldBytesAreACeilingOnRetainedHeap'),
+    ("overlap metadata mismatch is rejected", SEEK,
+     'throw std::runtime_error("anchor overlap metadata origin mismatch run=" + h.pos.run +\n                                 " block=" + std::to_string(h.pos.block));',
+     ';', 'AnchorReplay.OverlapMetadataMismatchRejectsAnchor'),
+    ("overlap metadata mismatch never falls through to sharing", SEEK,
+     'if (!origin || r.metadata.dump() != holdMetadata_ || r.instrument.dump() != holdInstrument_)',
+     'if (!origin)', 'JournalSeek.HeldRecordRefusesMetadataUnlikeItsCatalogEntry'),
+    ("compact overlap is replayed", ROLLER,
+     'candidateReader->putBackHeld(std::move(overlap));',
+     ';', 'AnchorReplay.BtcShapedLateQuarterOverlapRestoresFromAnchor'),
+    ("compact rebuild keeps the gap flag", SEEK,
+     '*h.metadata, h.gapBefore, h.version',
+     '*h.metadata, false, h.version', 'JournalSeek.HeldRecordRebuildsEveryField'),
+    ("held metadata shared with the catalog", SEEK,
+     'h.metadata = origin->metadata;',
+     'h.metadata = std::make_shared<const json>(*origin->metadata);', 'JournalSeek.HeldRecordRebuildsEveryField'),
     ("abandoned QSaveFile cleanup", STORE,
      "if (name.size() <= 12 || name[11] != '.') continue;",
      'continue;', 'AnchorStore.PruneOnlyStaleRecognizedTemporariesAndReportErrors'),
@@ -139,7 +170,9 @@ def test(case, killed=False):
         raise RuntimeError('Restored test failed:\n' + p.stdout[-8000:])
 
 
-for name, file, before, after, case in MUTATIONS:
+# Optional arguments select mutants whose name contains any of them.
+selected = [m for m in MUTATIONS if len(sys.argv) < 2 or any(a in m[0] for a in sys.argv[1:])]
+for name, file, before, after, case in selected:
     path = ROOT/file
     original = path.read_text()
     if original.count(before) != 1:
@@ -154,4 +187,4 @@ for name, file, before, after, case in MUTATIONS:
         build()
     test(case)
     print(f'RESTORED: {name}: PASS', flush=True)
-print(f'ANCHOR_MUTATIONS: {len(MUTATIONS)}/{len(MUTATIONS)} killed; restored checks passed', flush=True)
+print(f'ANCHOR_MUTATIONS: {len(selected)}/{len(MUTATIONS)} killed; restored checks passed', flush=True)

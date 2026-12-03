@@ -25,6 +25,12 @@ namespace fs = std::filesystem;
 namespace {
 constexpr int64_t Minute = 60'000, Quarter = 900'000, Day = 86'400'000;
 constexpr int Version = 1;
+// Anchor restore holds the committed overlap (at most one quarter plus the
+// selected block) once, compactly, per product; every product restores at
+// once. A fixture shaped like the busiest measured BTC-USD quarter (2026-11-20)
+// holds 134 MiB.
+// Above this the anchor is rejected and the day replays.
+constexpr uint64_t MaxHeldOverlapBytes = 256ull * 1024 * 1024;
 std::shared_ptr<metrics::Counter> anchorFailures(const std::string& product) {
     static std::mutex mutex;
     static std::map<std::string,std::shared_ptr<metrics::Counter>> counters;
@@ -468,15 +474,19 @@ json roll(const RollOptions& o) {
                 // verification fail repeatedly against the old good HMC2 prefix.
                 // Keep decoded records to replay once, so the normal bound is
                 // still one quarter plus the selected block (not two scans).
-                std::vector<JournalRecord> overlap;
-                size_t overlapBytes = 0;
+                // Held compactly (metadata shared); the bound counts held bytes.
+                std::deque<HeldRecord> overlap;
+                uint64_t overlapBytes = HeldRecord::ContainerBytes;
                 const auto retain = [&](JournalRecord r) {
-                    overlapBytes += r.record.payload.size() + r.metadata.dump().size()*8 + sizeof(r);
-                    if (overlapBytes > 256*1024*1024) {
+                    auto held = candidateReader->hold(std::move(r));
+                    overlapBytes += held.bytes();
+                    if (overlapBytes > MaxHeldOverlapBytes) {
                         rejectedPrefix = true;
-                        throw std::runtime_error("anchor committed overlap exceeds buffer bound");
+                        throw std::runtime_error("anchor committed overlap exceeds held bound bytes=" +
+                            std::to_string(overlapBytes) + " records=" + std::to_string(overlap.size() + 1) +
+                            " boundBytes=" + std::to_string(MaxHeldOverlapBytes));
                     }
-                    overlap.push_back(std::move(r));
+                    overlap.push_back(std::move(held));
                 };
                 auto checked = cursor.pos;
                 if (before) {
@@ -497,8 +507,7 @@ json roll(const RollOptions& o) {
                     retain(std::move(r));
                 }
                 rejectedPrefix = false;
-                for (auto it=overlap.rbegin();it!=overlap.rend();++it)
-                    candidateReader->putBack(std::move(*it));
+                candidateReader->putBackHeld(std::move(overlap));
                 auto candidate = std::make_unique<recording::BookRecorder>(configure(grid,floor));
                 candidate->importState(a.recorder.bytes);
                 // Everything above is validation on fresh, unpublished objects.

@@ -57,6 +57,43 @@ struct JournalRecord {
     Venue venue = Venue::Coinbase; // Also the default for fanout/synthetic records.
     nlohmann::json instrument; // Exact header block, null when absent.
 };
+// A record validated once and held for replay: payload and header fields, with
+// metadata and instrument shared with the reader's catalog entry the record came
+// from, never copied. JournalReader::next() rebuilds the full record.
+struct HeldRecord {
+    capture::Record record;
+    JournalPos pos;
+    bool gapBefore = false;
+    int version = 1;
+    Venue venue = Venue::Coinbase;
+    std::shared_ptr<const nlohmann::json> metadata, instrument;
+    // deque map and partly filled end blocks, charged once per held container
+    static constexpr uint64_t ContainerBytes = 16 * 1024;
+    // A conservative ceiling on the heap this record retains: its deque slot plus
+    // 16 bytes (std::deque block slack and map share measured under 3 bytes per
+    // record), and each heap-backed string's allocation rounded up to a size class.
+    uint64_t bytes() const {
+        return sizeof(HeldRecord) + 16 + stringHeap(record.payload) + stringHeap(pos.product) +
+               stringHeap(pos.run);
+    }
+    // Allocator size classes are at most 25% apart above 128 bytes (16-byte steps
+    // below), and allocations from 32 KiB use whole 16 KiB pages.
+    static uint64_t allocation(uint64_t n) {
+        uint64_t step = 16;
+        if (n > 128) {
+            uint64_t power = 128;
+            while (power * 2 < n) power *= 2;
+            step = power / 4;
+        }
+        if (n >= 32 * 1024 && step < 16 * 1024) step = 16 * 1024;
+        return (n + step - 1) / step * step;
+    }
+    static uint64_t stringHeap(const std::string& s) {
+        const auto* data = reinterpret_cast<const char*>(s.data());
+        const auto* self = reinterpret_cast<const char*>(&s);
+        return data >= self && data < self + sizeof(s) ? 0 : allocation(s.capacity() + 1);
+    }
+};
 // One product, header order (run start, run id, segment), one decoded block at
 // a time. Reopen at a saved position to poll an open file; EOF is not a tick.
 class JournalReader {
@@ -73,6 +110,14 @@ public:
     void skipApplied(const JournalPos& applied);
     // Return validated records in reverse order to replay without decoding twice.
     void putBack(JournalRecord record);
+    // Compact form of a record this reader returned, sharing metadata and
+    // instrument with the catalog entry at the record's position. Throws when
+    // there is no such entry or it does not serialize identically (1 is not
+    // 1.0): such a record is not held, and anchor restore rejects the anchor.
+    HeldRecord hold(JournalRecord record) const;
+    // Replay held records in order, after any putBack records and before reading
+    // on. Takes the container itself; at most one held batch is pending.
+    void putBackHeld(std::deque<HeldRecord> records);
     const std::vector<JournalFile>& files() const { return *files_; }
     bool pending() const { return pending_; }
     uint64_t decodedRecords() const { return anchorDecoded_ + decoded_ + (reader_ ? reader_->result().decodedRecords : 0); }
@@ -92,6 +137,9 @@ private:
     std::unique_ptr<capture::RecordReader> reader_;
     std::optional<JournalPos> start_;
     std::deque<JournalRecord> buffered_;
+    std::deque<HeldRecord> held_;
+    mutable const JournalFile* holdFile_ = nullptr; // catalog entry of the last held record
+    mutable std::string holdMetadata_, holdInstrument_; // its serialized metadata/instrument
     bool gap_ = true, pending_ = false;
     uint64_t nextBlock_ = 0, decoded_ = 0, damaged_ = 0;
     mutable uint64_t anchorDecoded_ = 0;

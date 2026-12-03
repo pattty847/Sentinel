@@ -208,12 +208,23 @@ is still available. Without that snapshot or a valid midnight anchor, a lost
 book cannot be invented.
 
 Before installation, the reader validates any overlap through the existing
-checkpoint. It retains those decoded records for one later application (bounded
-to a conservative 256 MiB estimate including JSON metadata), so validation does
-not double the decoded-record count. Damage or an unavailable/oversize committed
-overlap selects snapshot fallback: otherwise changed RAWL2 could disagree with
-already committed HMC2 and repeatedly fail duplicate verification. No consumer
-has been attached when this fallback is chosen.
+checkpoint. It retains those decoded records once for one later application, so
+validation does not double the decoded-record count. Retained records are
+compact (`HeldRecord`): payload and header fields, with product metadata and
+instrument shared with the catalog entry at each record's position, never
+copied. A record whose metadata or instrument does not serialize exactly like
+that entry (or has no such entry) rejects the anchor during validation
+(`anchor overlap metadata origin mismatch`), like other overlap damage. The
+reader takes the held container whole and rebuilds each full record when it is
+replayed. The bound is per product and every product restores at the
+same time (one roller worker per product): 256 MiB of held bytes, counted
+conservatively (deque slot plus per-record overhead, and each heap-backed
+string at its allocator size class; a test checks this against the real heap).
+BTC-USD's busiest measured quarter held about half of that. Damage or an
+unavailable/oversize committed overlap selects snapshot fallback, and the
+rejection reason gives the held bytes: otherwise changed RAWL2 could disagree
+with already committed HMC2 and repeatedly fail duplicate verification. No
+consumer has been attached when this fallback is chosen.
 
 The original recorder output floor travels with its state. Replay overlap uses
 HMC2's existing exact-duplicate verification and reconstructs its compression
