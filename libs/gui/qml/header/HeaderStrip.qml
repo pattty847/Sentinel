@@ -70,13 +70,17 @@ Item {
     readonly property var tfFavourites: timeframes.filter(ms => ms === timeframeMs || [60000, 300000, 900000, 3600000].indexOf(ms) >= 0)
     readonly property real wStyle: div.width + styleBtn.width
     readonly property real wSpecific: specificOn ? div.width + specific.width : 0
-    readonly property bool fitsAll: needBase + wTf + wStyle + wSpecific <= avail
+    // Timeframes shorten before anything moves behind ">>".
+    readonly property real wExtras: wStyle + wSpecific
+    readonly property bool fitsAll: needBase + wTf + wExtras <= avail
+    readonly property bool fitsSome: needBase + wTfSome + wExtras <= avail
+    readonly property bool noOverflow: fitsAll || fitsSome || needBase + wExtras <= avail
     readonly property real spare: avail - needBase - moreBtn.width - HeaderTokens.gap
-    readonly property bool showTfAll: fitsAll || wTf <= spare
-    readonly property bool showTfSome: !showTfAll && wTfSome <= spare
-    readonly property real tfUsed: showTfAll ? wTf : showTfSome ? wTfSome : 0
-    readonly property bool showSpecific: specificOn && (fitsAll || wSpecific <= spare - tfUsed)
-    readonly property bool showStyle: fitsAll || wStyle <= spare - tfUsed - (showSpecific ? wSpecific : 0)
+    readonly property bool showTfAll: fitsAll
+    readonly property bool showSpecific: specificOn && (noOverflow || wSpecific <= spare)
+    readonly property bool showStyle: noOverflow || wStyle <= spare - (showSpecific ? wSpecific : 0)
+    readonly property bool showTfSome: !fitsAll && (fitsSome || (!noOverflow
+        && wTfSome <= spare - (showSpecific ? wSpecific : 0) - (showStyle ? wStyle : 0)))
 
     implicitHeight: HeaderTokens.stripH + 1
     height: implicitHeight
@@ -204,8 +208,8 @@ Item {
             HButton { visible: root.tpo || root.volumeProfile; caption: "Session"; text: root.tpoSession; chevron: true; value: true; onClicked: root.tpoSessionMenuRequested() }
             HButton { visible: root.tpo; caption: "Layout"; text: root.tpoLayout; chevron: true; value: true; onClicked: root.tpoLayoutMenuRequested() }
         }
-        Item { width: HeaderTokens.gap; height: 1; visible: !root.fitsAll }
-        HButton { id: moreBtn; visible: !root.fitsAll; icon: "more"; forceState: root.labForce.more || ""; onClicked: root.overflowRequested() }
+        Item { width: HeaderTokens.gap; height: 1; visible: !root.noOverflow }
+        HButton { id: moreBtn; visible: !root.noOverflow; icon: "more"; forceState: root.labForce.more || ""; onClicked: root.overflowRequested() }
     }
 
     Row {
@@ -223,7 +227,7 @@ Item {
     Rectangle { // search results, over the chart
         visible: root.searchOpen && root.searchResults.length > 0
         x: HeaderTokens.sidePad
-        y: HeaderTokens.stripH + 1 + 6
+        y: HeaderTokens.stripH + 1
         width: 340
         height: results.height + 8
         radius: HeaderTokens.popupRadius

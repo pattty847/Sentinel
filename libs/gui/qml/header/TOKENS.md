@@ -45,7 +45,7 @@ All three sizes sit on one baseline.
 | Radius | 4 px controls, 6 px pop-ups |
 | Text button padding | 10 px left/right; segments (timeframes, modes) 8 px |
 | Icon button | 28 x 28 px, 16 px icon drawn from straight lines on the pixel grid; stroke 1 px at 1x, 1.5 px on HiDPI |
-| Chevron | 8 x 5 px; `text3` at rest, `text` on hover, `textOff` disabled |
+| Chevron | 9 x 5 px; `text3` at rest, `text` on hover, `textOff` disabled |
 | Range slider | 2 px `line` track, `text3` selected span, 12 px `text2` handles with a 1 px `bg1` ring |
 | Gap inside a group | 2 px; caption to its control 6 px, 8 px before a caption |
 | Group divider | 1 x 16 px `line`, 8 px each side |

@@ -74,7 +74,7 @@ Item {
             HIcon {
                 visible: root.icon.length > 0
                 name: root.icon
-                color: root.ink
+                color: root.strong && !root.lit ? HeaderTokens.text2 : root.ink
                 y: 2
             }
             Text {
@@ -102,7 +102,7 @@ Item {
             Text {
                 visible: root.tag.length > 0
                 text: root.tag
-                color: HeaderTokens.text3
+                color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
                 font.family: HeaderTokens.family
                 font.pixelSize: HeaderTokens.captionPx
                 renderType: Text.NativeRendering
@@ -110,10 +110,10 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: 1
             }
-            HIcon { // 8 x 5 chevron on whole pixels
+            HIcon { // 9 x 5 chevron on whole pixels
                 visible: root.chevron
                 name: "chevron"
-                width: 8; height: 20
+                width: 9; height: 20
                 transform: Translate { x: -4; y: 2 }
                 color: !root.enabled ? HeaderTokens.textOff : root.lit ? HeaderTokens.text : HeaderTokens.text3
             }
