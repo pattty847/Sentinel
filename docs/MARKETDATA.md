@@ -168,7 +168,7 @@ synthesized roller snapshot), never a capture resnapshot.
 candidate list), optional `chart.default_timeframe_ms`, and derived
 `chart.served_timeframes_ms`. The served list contains every configured
 timeframe the candle handlers answer: 100 ms and 1 s from memory, multiples of
-60000 from REST; the default does not narrow it. The toolbar disables every
+60000 from REST; the default does not narrow it. The chart header disables every
 choice outside this list, 100 ms included. An absent served list means unknown
 availability. Recording capability retains its
 minute/hour-alignment filter in `recording.timeframes_ms`. Server and client use

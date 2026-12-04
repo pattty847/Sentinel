@@ -32,12 +32,3 @@ DockFactory::DockWidgets DockFactory::createDocks() {
     return m_docks;
 }
 
-DockFactory::SymbolControls DockFactory::getSymbolControls() const {
-    SymbolControls controls;
-    if (m_docks.heatmapDock) {
-        controls.symbolInput = m_docks.heatmapDock->symbolInput();
-        controls.subscribeButton = m_docks.heatmapDock->subscribeButton();
-    }
-    return controls;
-}
-

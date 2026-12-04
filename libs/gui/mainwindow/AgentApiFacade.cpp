@@ -14,7 +14,8 @@
 #include "widgets/ChartDock.hpp"
 #include "widgets/StockChartDock.hpp"
 #include "widgets/StatusBar.hpp"
-#include "widgets/TopToolbar.hpp"
+#include "widgets/HeaderStripModel.hpp"
+#include <QQuickItem>
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include <QDateTime>
@@ -209,23 +210,35 @@ void AgentApiFacade::setupGuiApiServer() {
             return image;
         }
         if (target == "chartmenu") {
-            auto* toolbar = m_context.heatmapDock() ? m_context.heatmapDock()->toolbar() : nullptr;
-            if (!toolbar || !toolbar->chartMenu()) {
+            auto* header = m_context.heatmapDock() ? m_context.heatmapDock()->header() : nullptr;
+            if (!header || !header->chartMenu()) {
                 if (error) *error = "toolbar_not_visible";
                 return {};
             }
             m_context.heatmapControls()->refreshChartMenu();
-            toolbar->chartMenu()->ensurePolished();
-            toolbar->chartMenu()->adjustSize();
-            return toolbar->chartMenu()->grab().toImage();
+            header->chartMenu()->ensurePolished();
+            header->chartMenu()->adjustSize();
+            return header->chartMenu()->grab().toImage();
         }
         if (target == "toolbar") {
-            auto* toolbar = m_context.heatmapDock() ? m_context.heatmapDock()->toolbar() : nullptr;
-            if (!toolbar || !toolbar->isVisible()) {
+            // The header strip is drawn in the chart's scene: its region of the chart's grab.
+            auto* header = m_context.heatmapDock() ? m_context.heatmapDock()->header() : nullptr;
+            auto* view = m_context.qquickView();
+            QQuickItem* strip = header ? header->strip() : nullptr;
+            if (!strip || !strip->isVisible() || !view || !view->isVisible()) {
                 if (error) *error = "toolbar_not_visible";
                 return {};
             }
-            return toolbar->grab().toImage();
+            const QImage chart = view->grabWindow();
+            if (chart.isNull()) {
+                if (error) *error = "toolbar_grab_failed";
+                return {};
+            }
+            const qreal dpr = chart.devicePixelRatio();
+            const QRectF area = strip->mapRectToScene(QRectF(0, 0, strip->width(), strip->height()));
+            QImage image = chart.copy(QRectF(area.topLeft() * dpr, area.size() * dpr).toAlignedRect());
+            image.setDevicePixelRatio(dpr);
+            return image;
         }
         auto* dialog = m_context.openSettingsDialog();
         if (!dialog) {
@@ -351,7 +364,7 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
     }
     if (kind == "heatmap/settings") {
         // The settings model is the single source of truth: its changed() signal
-        // drives the chart (tick policy, palette), the toolbar, the
+        // drives the chart (tick policy, palette), the header, the
         // settings dialog and the telemetry dock (S6c).
         const auto error = m_context.heatmapSettings()->apply(body.heatmapSettings, body.persistHeatmapSettings);
         if (!error.isEmpty()) {
@@ -386,7 +399,7 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
             const auto error = m_context.heatmapSettings()->apply(patch);
             if (!error.isEmpty()) { out.status = 422; out.code = "invalid_settings"; out.message = error; return out; }
         }
-        auto* toolbar = m_context.heatmapDock() ? m_context.heatmapDock()->toolbar() : nullptr;
+        auto* header = m_context.heatmapDock() ? m_context.heatmapDock()->header() : nullptr;
         chartAgentPort().applyTpoLook(body.layers);
         for (auto it = body.layers.begin(); it != body.layers.end(); ++it) {
             const bool enabled = it.value().toBool();
@@ -399,8 +412,8 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
             if (enabled && (it.key() == "tpo" || it.key() == "volumeProfile") && m_context.connected() && m_context.symbolSwitch()->subscribed())
                 m_context.requestTpoHistory(m_context.currentSymbol());
         }
-        if (toolbar) toolbar->setLayerToggleStates(renderer->layers()->heatmapEnabled(), renderer->layers()->footprintEnabled(),
-                                                   renderer->layers()->tpoEnabled(), renderer->layers()->volumeProfileEnabled());
+        if (header) header->setLayerToggleStates(renderer->layers()->heatmapEnabled(), renderer->layers()->footprintEnabled(),
+                                                  renderer->layers()->tpoEnabled(), renderer->layers()->volumeProfileEnabled());
         const auto state = agentApiStateSnapshot();
         auto layerState = chartAgentPort().footprintSettings();
         const QJsonObject toggles{{"heatmap", state.heatmapLayer.value_or(false)},

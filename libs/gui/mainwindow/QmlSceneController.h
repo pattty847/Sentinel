@@ -26,6 +26,8 @@ public:
     void loadQmlSource();
     void verifyGpuAcceleration();
     void setChartModeController(ChartModeController* controller);
+    // The header strip's model (DepthChartView.headerModel); the strip hides without one.
+    void setHeaderModel(QObject* model);
     void setThemeBridge(ThemeBridge* bridge);
     void setDataSource(QObject* source);
     void updateSymbolInContext(const QString& symbol);
@@ -35,11 +37,13 @@ public:
     
 private:
     void applyChartModeControllerToRoot();
+    void applyHeaderModelToRoot();
     void applySymbolToRoot();
     QString graphicsApiName(QSGRendererInterface::GraphicsApi api) const;
     
     QQuickView* m_qquickView = nullptr;
     ChartModeController* m_chartModeController = nullptr;
+    QObject* m_headerModel = nullptr;
     QString m_symbol; // the active symbol (empty until the first switch)
 };
 

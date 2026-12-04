@@ -66,8 +66,6 @@ public:
         std::function<void(const QString&)> complete;
         std::function<void(const QString&, const QString&, const QString&)> fail;
         std::function<void(const QString&)> activated, configuredHistory, tpoHistory;
-        // Window button/pager work between disconnect state and reconnect actions.
-        std::function<void(bool)> connectionControls;
     };
 
     explicit SymbolSwitchController(Sink sink, int symbolSwitchTimeoutMs = 4800);

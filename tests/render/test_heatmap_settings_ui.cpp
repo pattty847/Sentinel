@@ -1,6 +1,6 @@
 // The heatmap settings UI on the settings model (the single source of
 // truth): the tabbed settings dialog, per-chart and named-workspace persistence,
-// the toolbar tick selector, the telemetry dock and Agent API -> UI sync.
+// the header tick selector, the telemetry dock and Agent API -> UI sync.
 // Widgets run offscreen; every QSettings is a temporary INI file (never the
 // owner's). GPU cases (a UnifiedGridRenderer over the synthetic HMC2 recording,
 // as test_ugr_gpu) skip with the reason when no QRhi can be created.
@@ -27,7 +27,8 @@
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeatmapTelemetryDock.hpp"
-#include "widgets/TopToolbar.hpp"
+#include "widgets/HeaderStripModel.hpp"
+#include <QMenu>
 #include "themes/ThemePalette.hpp"
 #include "SyntheticHmc2Fixture.hpp"
 #include <QAction>
@@ -527,7 +528,7 @@ TEST(HeatmapSettingsModelTest, PendingRangeAtWideZoomPostsNoLabelQuery) {
 
 // A pending range (no saved range, no price yet) draws the default window scaled
 // to the symbol's display scale (a product with a coarse size floor, as PEPE). The
-// toolbar handles show that window, so a drag starts where the picture is.
+// header handles show that window, so a drag starts where the picture is.
 TEST(HeatmapSettingsModelTest, PendingRangeHandlesFollowTheDrawnScaleForNonBtcProducts) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
@@ -538,9 +539,9 @@ TEST(HeatmapSettingsModelTest, PendingRangeHandlesFollowTheDrawnScaleForNonBtcPr
     renderer.setHeatmapService(&service);
     renderer.view()->setTimeframe(int(minute));
     renderer.setActiveSymbol("PEPE-USD");
-    TopToolbar toolbar;
+    HeaderStripModel header;
     HeatmapChartControls controls(&model);
-    controls.setToolbar(&toolbar);
+    controls.setHeader(&header);
     controls.setRenderer(&renderer);
     ASSERT_FALSE(model.settings().sensitivityReady);
     auto *layer = renderer.gpuHeatmapLayer();
@@ -572,17 +573,17 @@ TEST(HeatmapSettingsModelTest, PendingRangeHandlesFollowTheDrawnScaleForNonBtcPr
     ASSERT_GT(factor, 1.0);
 
     controls.syncNow();
-    EXPECT_DOUBLE_EQ(toolbar.rangeSlider()->low(), 0.05 * factor);
-    EXPECT_DOUBLE_EQ(toolbar.rangeSlider()->high(), 50 * factor);
+    EXPECT_DOUBLE_EQ(header.liquidityRange().low(), 0.05 * factor);
+    EXPECT_DOUBLE_EQ(header.liquidityRange().high(), 50 * factor);
     // Applying the handles as shown leaves the drawn window where it was.
     const auto drawn = layer->drawStyle();
-    controls.requestLiquidityRange(toolbar.rangeSlider()->low(), toolbar.rangeSlider()->high(), false);
+    controls.requestLiquidityRange(header.liquidityRange().low(), header.liquidityRange().high(), false);
     ASSERT_TRUE(model.settings().sensitivityReady);
     EXPECT_FLOAT_EQ(layer->drawStyle().codeFloor, drawn.codeFloor);
     EXPECT_FLOAT_EQ(layer->drawStyle().codeRange, drawn.codeRange);
     controls.syncNow();
-    EXPECT_DOUBLE_EQ(toolbar.rangeSlider()->low(), 0.05 * factor);
-    EXPECT_DOUBLE_EQ(toolbar.rangeSlider()->high(), 50 * factor);
+    EXPECT_DOUBLE_EQ(header.liquidityRange().low(), 0.05 * factor);
+    EXPECT_DOUBLE_EQ(header.liquidityRange().high(), 50 * factor);
     renderer.setHeatmapService(nullptr);
 }
 
@@ -1684,13 +1685,13 @@ TEST(LadderControls, ChartMenuToggleAndWidthPersistAndReachTheLayers) {
     EXPECT_FALSE(model.settings().showLadder);
     EXPECT_EQ(model.settings().ladderWidthPx, 64);
     UnifiedGridRenderer renderer;
-    TopToolbar toolbar;
+    HeaderStripModel header;
     HeatmapChartControls controls(&model);
     controls.setRenderer(&renderer);
-    controls.setToolbar(&toolbar);
+    controls.setHeader(&header);
     QAction *toggle = nullptr;
     QAction *wide = nullptr;
-    for (QAction *a : toolbar.chartMenu()->findChildren<QAction *>()) {
+    for (QAction *a : header.chartMenu()->findChildren<QAction *>()) {
         if (a->objectName() == "chartMenuLadder") toggle = a;
         if (a->objectName() == "chartMenuLadderWidthPreset" && a->data().toInt() == 180) wide = a;
     }
@@ -1728,14 +1729,14 @@ TEST(LadderControls, WallRadarTurnsTheLadderOnAndItsThresholdPersistsAndClamps) 
     EXPECT_FALSE(model.settings().showWallRadar);
     EXPECT_DOUBLE_EQ(model.settings().wallMultiple, 4);
     UnifiedGridRenderer renderer;
-    TopToolbar toolbar;
+    HeaderStripModel header;
     HeatmapChartControls controls(&model);
     controls.setRenderer(&renderer);
-    controls.setToolbar(&toolbar);
+    controls.setHeader(&header);
     QAction *radar = nullptr;
     QAction *six = nullptr;
     int presets = 0;
-    for (QAction *a : toolbar.chartMenu()->findChildren<QAction *>()) {
+    for (QAction *a : header.chartMenu()->findChildren<QAction *>()) {
         if (a->objectName() == "chartMenuWallRadar") radar = a;
         if (a->objectName() == "chartMenuWallMultiplePreset") {
             ++presets;
@@ -1764,7 +1765,7 @@ TEST(LadderControls, WallRadarTurnsTheLadderOnAndItsThresholdPersistsAndClamps) 
     EXPECT_FALSE(model.apply({{"showWallRadar", 1}}).isEmpty());
     // The ladder off keeps the radar setting (inactive until the ladder is back).
     QAction *ladder = nullptr;
-    for (QAction *a : toolbar.chartMenu()->findChildren<QAction *>())
+    for (QAction *a : header.chartMenu()->findChildren<QAction *>())
         if (a->objectName() == "chartMenuLadder") ladder = a;
     ASSERT_TRUE(ladder);
     ladder->trigger();
@@ -1928,7 +1929,7 @@ TEST(HeatmapSettingsDialogTest, EveryVisibleEnabledControlHasATooltip) {
     UnifiedGridRenderer renderer;
     HeatmapSettingsDialog dialog(&model, &renderer);
     // Exercise available presets without requiring a GPU or live provider.
-    TopToolbar::TickSelectorState ticks;
+    chartheader::TickSelectorState ticks;
     ticks.enabled = true;
     ticks.offeredUnits = {100, 500};
     ticks.drawnUnits = 100;
@@ -1983,7 +1984,7 @@ TEST(HeatmapSettingsDialogTest, QuietTooltipsDropFieldDescriptionsAndKeepTheDisa
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
-    TopToolbar::TickSelectorState ticks;
+    chartheader::TickSelectorState ticks;
     ticks.enabled = true;
     ticks.priceScale = 100;
     dialog.setTickSelectorState(ticks); // no presets: the reason is live state
@@ -2105,7 +2106,7 @@ TEST(HeatmapSettingsDialogTest, NoAvailabilityOffersNoPresets) {
     EXPECT_FALSE(preset->isEnabled());
     EXPECT_FALSE(preset->placeholderText().isEmpty());
     // Offered presets become selectable; nothing else is added.
-    TopToolbar::TickSelectorState st;
+    chartheader::TickSelectorState st;
     st.enabled = true;
     st.drawnUnits = 1000;
     st.offeredUnits = {1000, 2000, 5000};
@@ -2117,15 +2118,15 @@ TEST(HeatmapSettingsDialogTest, NoAvailabilityOffersNoPresets) {
 
 // History only on the deep $10 grid (rule 4 offers its
 // presets) and the default Manual $1: the $1 shows as unavailable, and only the
-// offered presets are selectable, in the dialog and the toolbar alike.
+// offered presets are selectable, in the dialog and the header's tick menu alike.
 TEST(HeatmapSettingsDialogTest, DeepOnlyHistoryOffersOnlyItsPresets) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     ASSERT_TRUE(model.apply({{"tickMode", "manual"}}).isEmpty());
     ASSERT_EQ(model.settings().manualTick, 100); // the configured default, $1
     HeatmapSettingsDialog dialog(&model, nullptr);
-    TopToolbar toolbar;
-    TopToolbar::TickSelectorState st;
+    HeaderStripModel header;
+    chartheader::TickSelectorState st;
     st.enabled = true;
     st.manual = true;
     st.manualUnits = model.settings().manualTick;
@@ -2133,8 +2134,19 @@ TEST(HeatmapSettingsDialogTest, DeepOnlyHistoryOffersOnlyItsPresets) {
     st.offeredUnits = heatmap::manualPresetUnits(std::vector<int64_t>{1000}, 1'000'000); // deep $10 grid
     ASSERT_FALSE(st.offeredUnits.empty());
     dialog.setTickSelectorState(st);
-    toolbar.setTickSelectorState(st);
-    for (QComboBox *combo : {child<QComboBox>(dialog, "manualTick"), toolbar.tickPresetCombo()}) {
+    header.setTickSelectorState(st);
+    emit header.controlsMenu()->aboutToShow();
+    std::vector<int64_t> menuSelectable;
+    for (QAction *preset : header.tickMenu()->findChildren<QAction *>("controlsTickPreset")) {
+        if (preset->isChecked()) {
+            EXPECT_EQ(preset->data().toLongLong(), 100);
+            EXPECT_EQ(preset->text(), "$1 (unavailable)");
+        }
+        if (preset->isEnabled()) menuSelectable.push_back(preset->data().toLongLong());
+    }
+    EXPECT_EQ(menuSelectable, st.offeredUnits);
+    EXPECT_EQ(header.presetText(), "$1 (unavailable)");
+    for (QComboBox *combo : {child<QComboBox>(dialog, "manualTick")}) {
         EXPECT_EQ(combo->currentData().toLongLong(), 100);
         EXPECT_EQ(combo->currentText(), "$1 (unavailable)");
         auto *items = qobject_cast<QStandardItemModel *>(combo->model());
@@ -2193,7 +2205,7 @@ TEST(HeatmapSettingsDialogTest, EveryWidgetWritesItsSettingLiveAndSaved) {
     QSignalSpy changed(&model, &HeatmapSettingsModel::changed);
     // Tick
     child<QComboBox>(dialog, "tickMode")->setCurrentIndex(1);
-    TopToolbar::TickSelectorState offered;
+    chartheader::TickSelectorState offered;
     offered.enabled = true;
     offered.manual = true;
     offered.manualUnits = 100;
@@ -2339,14 +2351,14 @@ TEST(HeatmapSettingsDialogTest, ResetRestoresOnlyItsTab) {
 }
 
 // The Agent API path (codec validation, then the model as MainWindowGPU does):
-// the dialog and the toolbar follow the settings object's changed() signal.
-TEST(HeatmapSettingsDialogTest, ApiChangesReachTheDialogAndToolbar) {
+// the dialog and the header follow the settings object's changed() signal.
+TEST(HeatmapSettingsDialogTest, ApiChangesReachTheDialogAndHeader) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
-    TopToolbar toolbar;
+    HeaderStripModel header;
     HeatmapChartControls controls(&model);
-    controls.setToolbar(&toolbar);
+    controls.setHeader(&header);
     controls.setDialog(&dialog);
     AgentApi::Request request{"POST", "/api/v1/heatmap/settings", {},
                               R"({"palettePreset":"Fire","tickMode":"manual","manualTick":1000,"crossfadeMs":0,
@@ -2359,8 +2371,9 @@ TEST(HeatmapSettingsDialogTest, ApiChangesReachTheDialogAndToolbar) {
     EXPECT_EQ(child<QComboBox>(dialog, "manualTick")->currentData().toLongLong(), 1000);
     EXPECT_FALSE(child<QCheckBox>(dialog, "crossfadeOn")->isChecked());
     EXPECT_EQ(child<QSpinBox>(dialog, "liveMinIntervalMs")->value(), 2000);
-    EXPECT_EQ(toolbar.tickModeCombo()->currentIndex(), 1); // Manual, shown though disabled (no GPU chart)
-    EXPECT_EQ(toolbar.tickPresetCombo()->currentData().toLongLong(), 1000);
+    EXPECT_TRUE(header.tickManual()); // Manual, shown though disabled (no GPU chart)
+    EXPECT_FALSE(header.tickAvailable());
+    EXPECT_EQ(header.tickSelectorState().shownUnits(), 1000);
     EXPECT_EQ(t.reload().palettePreset, "Electric"); // persist:false
 }
 
@@ -2551,7 +2564,7 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
     HeatmapSettingsModel model(t.store, "main", t.config);
     UnifiedGridRenderer renderer;
     HeatmapSettingsDialog dialog(&model, &renderer);
-    TopToolbar::TickSelectorState ticks;
+    chartheader::TickSelectorState ticks;
     ticks.enabled = true;
     ticks.offeredUnits = {100, 500};
     ticks.drawnUnits = 100;
@@ -2741,15 +2754,15 @@ TEST(TradeBubbleControls, LayerOrderUsesRealQmlBindingAndPersistedChartApiSettin
     QFile source(testpaths::qsource("libs/gui/qml/DepthChartView.qml"));
     ASSERT_TRUE(source.open(QIODevice::ReadOnly));
     const auto qml=source.readAll();
-    const auto start=qml.indexOf("    TradeBubbleOverlayItem {");
+    const auto start=qml.indexOf("\n        TradeBubbleOverlayItem {");
     ASSERT_GE(start,0);
-    const auto end=qml.indexOf("\n    }",start);
+    const auto end=qml.indexOf("\n        }",start + 1);
     ASSERT_GT(end,start);
     // Execute the actual item's bindings, without loading unrelated chart services.
     qmlRegisterType<TradeBubbleOverlayItem>("Sentinel.Charts",1,0,"TradeBubbleOverlayItem");
     QQmlEngine engine; engine.rootContext()->setContextProperty("unifiedGridRenderer",&renderer);
     QQmlComponent component(&engine);
-    component.setData("import QtQuick\nimport Sentinel.Charts 1.0\nItem {\n"+qml.mid(start,end-start+6)+"\n}",QUrl());
+    component.setData("import QtQuick\nimport Sentinel.Charts 1.0\nItem {\n"+qml.mid(start,end-start+10)+"\n}",QUrl());
     std::unique_ptr<QObject> root(component.create());
     ASSERT_NE(root,nullptr) << component.errorString().toStdString();
     auto* overlay=root->findChild<TradeBubbleOverlayItem*>("tradeBubbleOverlay");
@@ -2931,16 +2944,16 @@ TEST(TradeBubbleControls, GuiIngestionKeepsHiddenSessionTradesAndIsolatesSymbols
 TEST(TradeBubbleControls, GearTogglePresetsAndApiSharePersistedChartSettings) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
-    TopToolbar toolbar;
+    HeaderStripModel header;
     HeatmapChartControls controls(&model);
-    controls.setToolbar(&toolbar);
-    auto* toggle = toolbar.chartMenu()->findChild<QAction*>("chartMenuTrades");
+    controls.setHeader(&header);
+    auto* toggle = header.chartMenu()->findChild<QAction*>("chartMenuTrades");
     ASSERT_NE(toggle, nullptr);
     EXPECT_FALSE(toggle->isChecked());
     toggle->trigger();
     EXPECT_TRUE(model.settings().showTrades);
     EXPECT_TRUE(t.reload().showTrades);
-    auto* sizes = toolbar.chartMenu()->findChild<QMenu*>("chartMenuTradeSize");
+    auto* sizes = header.chartMenu()->findChild<QMenu*>("chartMenuTradeSize");
     ASSERT_NE(sizes, nullptr);
     auto actions = sizes->actions();
     ASSERT_EQ(actions.size(), 6);
@@ -3153,7 +3166,7 @@ protected:
     std::unique_ptr<TempStore> temp;
     std::unique_ptr<HeatmapSettingsModel> model;
     std::unique_ptr<HeatmapChartControls> controls;
-    std::unique_ptr<TopToolbar> toolbar;
+    std::unique_ptr<HeaderStripModel> header;
     QString error;
     QImage image;
     const int64_t viewLo = epoch + 2 * kHourMs, viewHi = epoch + 2 * kHourMs + 40 * minute;
@@ -3170,8 +3183,8 @@ protected:
         temp = std::make_unique<TempStore>();
         model = std::make_unique<HeatmapSettingsModel>(temp->store, "main", temp->config);
         controls = std::make_unique<HeatmapChartControls>(model.get());
-        toolbar = std::make_unique<TopToolbar>();
-        controls->setToolbar(toolbar.get());
+        header = std::make_unique<HeaderStripModel>();
+        controls->setHeader(header.get());
         controls->setRenderer(ugr);
     }
     void TearDown() override {
@@ -3207,33 +3220,35 @@ protected:
     void syncUi() {
         pump(300, [] { return false; });
     }
+    // The header's tick menu: its presets, and a pick as a user's.
     std::vector<int64_t> comboUnits() const {
         std::vector<int64_t> out;
-        for (int i = 0; i < toolbar->tickPresetCombo()->count(); ++i)
-            out.push_back(toolbar->tickPresetCombo()->itemData(i).toLongLong());
+        for (const auto &entry : chartheader::tickPresetEntries(header->tickSelectorState())) out.push_back(entry.units);
         return out;
     }
     void pick(int64_t units) {
-        const int index = toolbar->tickPresetCombo()->findData(qlonglong(units));
-        ASSERT_GE(index, 0) << units;
-        toolbar->tickPresetCombo()->setCurrentIndex(index);
-        emit toolbar->tickPresetCombo()->activated(index); // as a user's pick
+        emit header->controlsMenu()->aboutToShow();
+        for (QAction *preset : header->tickMenu()->findChildren<QAction *>("controlsTickPreset"))
+            if (preset->data().toLongLong() == units) return preset->trigger();
+        ADD_FAILURE() << "no preset " << units;
     }
+    bool tickEnabled() const { return header->tickAvailable() && header->modeState().tickLayerOn(); }
+    int64_t shownTick() const { return header->tickSelectorState().shownUnits(); }
 };
 
 // The tick selector is disabled with a reason while no chart is attached.
 TEST_F(HeatmapChartUi, TickSelectorIsDisabledWithoutAChartWithAReason) {
     controls->setRenderer(nullptr);
     syncUi();
-    EXPECT_FALSE(toolbar->tickModeCombo()->isEnabled());
-    EXPECT_FALSE(toolbar->tickPresetCombo()->isEnabled());
-    EXPECT_TRUE(toolbar->tickModeCombo()->toolTip().contains("No chart"));
+    EXPECT_FALSE(tickEnabled());
+    EXPECT_FALSE((tickEnabled() && !header->tickSelectorState().offeredUnits.empty()));
+    EXPECT_TRUE(header->tickToolTip().contains("No chart"));
     controls->setRenderer(ugr);
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
-    EXPECT_TRUE(toolbar->tickModeCombo()->isEnabled());
-    EXPECT_TRUE(toolbar->tickPresetCombo()->isEnabled());
+    EXPECT_TRUE(tickEnabled());
+    EXPECT_TRUE((tickEnabled() && !header->tickSelectorState().offeredUnits.empty()));
 }
 
 TEST_F(HeatmapChartUi, AutoShowsTheDrawnTickAndPresetsFollowTheLoadedData) {
@@ -3241,23 +3256,23 @@ TEST_F(HeatmapChartUi, AutoShowsTheDrawnTickAndPresetsFollowTheLoadedData) {
     EXPECT_TRUE(layer().offeredTickUnits().empty()); // nothing loaded yet
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
-    EXPECT_EQ(toolbar->tickModeCombo()->currentIndex(), 0);
+    EXPECT_EQ(int(header->tickManual()), 0);
     const int64_t drawn = layer().tickUnits();
     ASSERT_GT(drawn, 0);
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentData().toLongLong(), drawn);
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentText(), TopToolbar::tickText(drawn, layer().priceScale()));
+    EXPECT_EQ(shownTick(), drawn);
+    EXPECT_EQ(header->presetText(), chartheader::tickText(drawn, layer().priceScale()));
     // Rule 4 option B: what some loaded data builds; the finest is the near $1 grid.
     const auto offered = layer().offeredTickUnits();
     ASSERT_FALSE(offered.empty());
     EXPECT_EQ(comboUnits(), offered);
     EXPECT_EQ(offered.front(), 100);
     for (const int64_t u : offered) EXPECT_EQ(u % 100, 0) << u;
-    // Zooming out in price makes Auto coarser; the toolbar follows the drawn tick.
+    // Zooming out in price makes Auto coarser; the header follows the drawn tick.
     ugr->view()->setViewport(viewLo, viewHi, 95'000, 105'000);
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
     EXPECT_GT(layer().tickUnits(), drawn);
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentData().toLongLong(), layer().tickUnits());
+    EXPECT_EQ(shownTick(), layer().tickUnits());
 }
 
 TEST_F(HeatmapChartUi, ManualLockIsRememberedPerSymbolAndTimeframe) {
@@ -3270,8 +3285,8 @@ TEST_F(HeatmapChartUi, ManualLockIsRememberedPerSymbolAndTimeframe) {
     ASSERT_TRUE(settle()) << error.toStdString();
     EXPECT_EQ(layer().tickUnits(), 500);
     syncUi();
-    EXPECT_EQ(toolbar->tickModeCombo()->currentIndex(), 1);
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentData().toLongLong(), 500);
+    EXPECT_EQ(int(header->tickManual()), 1);
+    EXPECT_EQ(shownTick(), 500);
 
     ugr->view()->setTimeframe(int(5 * minute));
     syncUi();
@@ -3279,31 +3294,31 @@ TEST_F(HeatmapChartUi, ManualLockIsRememberedPerSymbolAndTimeframe) {
     ugr->view()->setTimeframe(int(minute)); // back: this timeframe's lock
     syncUi();
     EXPECT_EQ(layer().manualTickUnits(), 500);
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentData().toLongLong(), 500);
+    EXPECT_EQ(shownTick(), 500);
     ugr->view()->setTimeframe(int(5 * minute));
     syncUi();
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentData().toLongLong(), 1000);
+    EXPECT_EQ(shownTick(), 1000);
     const auto saved = temp->reloadTicks(); // shared by every chart (owner decision 5)
     EXPECT_EQ(saved.get("BTC-USD", minute).value_or(0), 500);
     EXPECT_EQ(saved.get("BTC-USD", 5 * minute).value_or(0), 1000);
 }
 
 // Rule 2: a locked $1 over rows only the deep $10 grid covers is veiled, and the
-// toolbar says so (the resolution indicator as the veil label's tooltip).
-TEST_F(HeatmapChartUi, TheToolbarNamesVeiledAvailability) {
+// header says so (the resolution indicator as the tick's warning).
+TEST_F(HeatmapChartUi, TheHeaderNamesVeiledAvailability) {
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
-    EXPECT_FALSE(toolbar->tickVeilLabel()->isVisibleTo(toolbar.get()));
+    EXPECT_FALSE(!header->tickWarning().isEmpty());
     pick(100);
     ugr->view()->setViewport(viewLo, viewHi, 100'400, 100'700); // above the near band, inside the deep book
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
     const QString indicator = layer().resolutionIndicator();
     ASSERT_FALSE(indicator.isEmpty());
-    EXPECT_TRUE(toolbar->tickVeilLabel()->isVisibleTo(toolbar.get()));
-    EXPECT_EQ(toolbar->tickVeilLabel()->toolTip(), indicator);
-    EXPECT_TRUE(toolbar->tickPresetCombo()->toolTip().contains(indicator));
+    EXPECT_TRUE(!header->tickWarning().isEmpty());
+    EXPECT_EQ(header->tickWarning(), indicator);
+    EXPECT_TRUE(header->tickToolTip().contains(indicator));
     EXPECT_EQ(controls->uiState()["toolbar"].toObject()["veiled"].toBool(), true);
 }
 
@@ -3324,11 +3339,11 @@ TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
     const QString local = layer().resolutionIndicator();
     EXPECT_TRUE(local.contains(" UTC+5:30 (")) << local.toStdString();
     EXPECT_NE(local.section(" in ", 1), utc.section(" in ", 1)) << "the times are local";
-    EXPECT_EQ(toolbar->tickVeilLabel()->toolTip(), local);
+    EXPECT_EQ(header->tickWarning(), local);
     ASSERT_TRUE(model->apply({{"timeZone", "utc"}}).isEmpty());
     syncUi();
     EXPECT_EQ(layer().resolutionIndicator(), utc);
-    // A system zone change in Local mode reaches the cached toolbar text through the
+    // A system zone change in Local mode reaches the cached header text through the
     // controls on its own (no settings change, no explicit sync).
     static QByteArray system; // outlives the test even if an assertion returns early
     system = "America/New_York";
@@ -3336,12 +3351,12 @@ TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
     DisplayTime::instance().setLocalZone(QTimeZone()); // follow the (fake) system zone
     ASSERT_TRUE(model->apply({{"timeZone", "local"}}).isEmpty());
     syncUi();
-    ASSERT_TRUE(toolbar->tickVeilLabel()->toolTip().contains(" UTC-")) << toolbar->tickVeilLabel()->toolTip().toStdString();
+    ASSERT_TRUE(header->tickWarning().contains(" UTC-")) << header->tickWarning().toStdString();
     system = "Asia/Kolkata";
     ASSERT_TRUE(DisplayTime::instance().refreshSystemZone());
     syncUi(); // pumps events only
-    EXPECT_TRUE(toolbar->tickVeilLabel()->toolTip().contains(" UTC+5:30 (")) << toolbar->tickVeilLabel()->toolTip().toStdString();
-    EXPECT_EQ(toolbar->tickVeilLabel()->toolTip(), layer().resolutionIndicator());
+    EXPECT_TRUE(header->tickWarning().contains(" UTC+5:30 (")) << header->tickWarning().toStdString();
+    EXPECT_EQ(header->tickWarning(), layer().resolutionIndicator());
     ASSERT_TRUE(model->apply({{"timeZone", "utc"}}).isEmpty());
     DisplayTime::instance().setSystemZoneIdSource({});
     DisplayTime::instance().setLocalZone(QTimeZone());
@@ -3366,10 +3381,10 @@ TEST(HeatmapSettingsDialogLook, TimeZoneRowWritesTheSetting) {
     EXPECT_FALSE(model.apply({{"timeZone", "America/New_York"}}).isEmpty());
 }
 
-// The dialog's tick actions are the toolbar's. A preset
+// The dialog's tick actions are the header's. A preset
 // picked in Auto locks Manual at once (no remembered tick replaces it); entering
 // Manual restores the remembered tick, or locks the drawn one when none.
-TEST_F(HeatmapChartUi, DialogTickActionsAreTheToolbars) {
+TEST_F(HeatmapChartUi, DialogTickActionsAreTheHeaders) {
     HeatmapSettingsDialog dialog(model.get(), ugr);
     controls->setDialog(&dialog);
     auto *mode = child<QComboBox>(dialog, "tickMode");
@@ -3414,13 +3429,13 @@ TEST_F(HeatmapChartUi, EnteringManualLocksTheDrawnTick) {
     syncUi();
     const int64_t drawn = layer().tickUnits();
     ASSERT_GT(drawn, 0);
-    toolbar->tickModeCombo()->setCurrentIndex(1);
-    emit toolbar->tickModeCombo()->activated(1);
+    emit header->controlsMenu()->aboutToShow();
+    header->tickMenu()->findChild<QAction *>("controlsTickManual")->trigger();
     EXPECT_EQ(model->settings().tickMode, TickMode::Manual);
     EXPECT_EQ(layer().manualTickUnits(), drawn); // no jump
     EXPECT_EQ(temp->reloadTicks().get("BTC-USD", minute).value_or(0), drawn);
     syncUi();
-    EXPECT_EQ(toolbar->tickPresetCombo()->currentData().toLongLong(), drawn);
+    EXPECT_EQ(shownTick(), drawn);
 }
 
 TEST_F(HeatmapChartUi, TelemetryDockShowsTheLayerAt4HzWithNoPerFrameWork) {
@@ -3438,7 +3453,7 @@ TEST_F(HeatmapChartUi, TelemetryDockShowsTheLayerAt4HzWithNoPerFrameWork) {
     dock.refresh();
     EXPECT_FALSE(dock.disabledShown());
     EXPECT_EQ(dock.valueText("mode"), "auto");
-    EXPECT_EQ(dock.valueText("tick"), TopToolbar::tickText(layer().tickUnits(), layer().priceScale()));
+    EXPECT_EQ(dock.valueText("tick"), chartheader::tickText(layer().tickUnits(), layer().priceScale()));
     EXPECT_NE(dock.valueText("residentBytes").left(6), "0.0 MB");
     EXPECT_EQ(dock.valueText("settled"), "yes");
     // Frames do not drive the dock: only its 4 Hz timer does.
@@ -3503,9 +3518,9 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     QFile source(testpaths::qsource("libs/gui/qml/DepthChartView.qml"));
     ASSERT_TRUE(source.open(QIODevice::ReadOnly));
     const auto qml = source.readAll();
-    const auto start = qml.indexOf("    VolumeBarOverlayItem {");
+    const auto start = qml.indexOf("\n        VolumeBarOverlayItem {");
     ASSERT_GE(start, 0);
-    const auto end = qml.indexOf("\n    }", start);
+    const auto end = qml.indexOf("\n        }", start + 1);
     ASSERT_GT(end, start);
     qmlRegisterType<VolumeBarOverlayItem>("Sentinel.Charts", 1, 0, "VolumeBarOverlayItem");
     QQmlEngine engine;
@@ -3513,7 +3528,7 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     engine.rootContext()->setContextProperty("dataSource", nullptr);
     QQmlComponent component(&engine);
     component.setData("import QtQuick\nimport Sentinel.Charts 1.0\nItem { id: root; property bool showCandles: true; property string symbol: 'BTC-USD'\n"
-                      + qml.mid(start, end - start + 6) + "\n}", QUrl());
+                      + qml.mid(start, end - start + 10) + "\n}", QUrl());
     std::unique_ptr<QObject> root(component.create());
     ASSERT_NE(root, nullptr) << component.errorString().toStdString();
     auto* volume = root->findChild<VolumeBarOverlayItem*>("volumeBarOverlay");

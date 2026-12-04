@@ -125,6 +125,10 @@ set(GRID_CORE_SOURCES
     models/TimeAxisModel.cpp
     models/PriceAxisModel.hpp
     models/PriceAxisModel.cpp
+    models/ChartHeaderRules.hpp
+    models/ChartHeaderRules.cpp
+    models/LiquidityRangeScale.hpp
+    models/LiquidityRangeScale.cpp
 
     # New modular render architecture (V2)
     render/DataProcessor.hpp
@@ -198,7 +202,7 @@ set(WIDGET_SOURCES
     "widgets/HeatmapSettingsDialog.cpp"
     "widgets/TpoStyleEditor.cpp"
     "widgets/HeatmapTelemetryDock.cpp"
-    "widgets/TopToolbar.cpp"
+    "widgets/HeaderStripModel.cpp"
     "widgets/LiquidityRangeSlider.cpp"
     "widgets/WatchlistDock.cpp"
     "widgets/StockChartDock.cpp"
@@ -356,6 +360,7 @@ add_library(sentinel_lab_lib
 )
 set_target_properties(sentinel_lab_lib PROPERTIES AUTOMOC ON)
 
+set_source_files_properties(qml/header/HeaderTokens.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # List every Sentinel.Charts QML_ELEMENT type in this module's SOURCES;
 # compiling it into sentinel_gui_lib alone does not register the type.
 # Create the QML module
@@ -381,23 +386,26 @@ qt6_add_qml_module(sentinel_gui_lib
         qml/ChartToolTip.qml
         qml/DepthChartView.qml
         qml/StockChartView.qml
+        qml/header/ChartHeader.qml
+        qml/header/HButton.qml
+        qml/header/HDivider.qml
+        qml/header/HIcon.qml
+        qml/header/HRangeSlider.qml
+        qml/header/HeaderStrip.qml
+        qml/header/HeaderTokens.qml
+    RESOURCES
+        # The header files import their directory ("."), whose qmldir names the token singleton.
+        qml/header/qmldir
 )
 
 set(SENTINEL_SVG_DIR "${CMAKE_SOURCE_DIR}/resources/svg")
 set(SENTINEL_SVG_FILES
-    "${SENTINEL_SVG_DIR}/candlestick_chart.svg"
     "${SENTINEL_SVG_DIR}/chevron_down.svg"
     "${SENTINEL_SVG_DIR}/chevron_up.svg"
     "${SENTINEL_SVG_DIR}/checkbox_tick.svg"
     "${SENTINEL_SVG_DIR}/menu_check.svg"
     "${SENTINEL_SVG_DIR}/menu_chevron.svg"
     "${SENTINEL_SVG_DIR}/full_screen.svg"
-    "${SENTINEL_SVG_DIR}/grid_view.svg"
-    "${SENTINEL_SVG_DIR}/search.svg"
-    "${SENTINEL_SVG_DIR}/settings.svg"
-    "${SENTINEL_SVG_DIR}/tpo_chart.svg"
-    "${SENTINEL_SVG_DIR}/volume_profile.svg"
-    "${SENTINEL_SVG_DIR}/footprint.svg"
     "${SENTINEL_SVG_DIR}/refresh.svg"
 )
 
@@ -434,19 +442,12 @@ set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-SemiBoldItalic.ttf"
 set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-ExtraLightItalic.ttf" PROPERTIES QT_RESOURCE_ALIAS "fonts/RobotoMono/RobotoMono-ExtraLightItalic.ttf")
 set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-ThinItalic.ttf" PROPERTIES QT_RESOURCE_ALIAS "fonts/RobotoMono/RobotoMono-ThinItalic.ttf")
 
-set_source_files_properties("${SENTINEL_SVG_DIR}/candlestick_chart.svg" PROPERTIES QT_RESOURCE_ALIAS "candlestick_chart.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/menu_check.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_check.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/chevron_down.svg" PROPERTIES QT_RESOURCE_ALIAS "chevron_down.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/chevron_up.svg" PROPERTIES QT_RESOURCE_ALIAS "chevron_up.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/checkbox_tick.svg" PROPERTIES QT_RESOURCE_ALIAS "checkbox_tick.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/full_screen.svg" PROPERTIES QT_RESOURCE_ALIAS "full_screen.svg")
-set_source_files_properties("${SENTINEL_SVG_DIR}/grid_view.svg" PROPERTIES QT_RESOURCE_ALIAS "grid_view.svg")
-set_source_files_properties("${SENTINEL_SVG_DIR}/search.svg" PROPERTIES QT_RESOURCE_ALIAS "search.svg")
-set_source_files_properties("${SENTINEL_SVG_DIR}/settings.svg" PROPERTIES QT_RESOURCE_ALIAS "settings.svg")
-set_source_files_properties("${SENTINEL_SVG_DIR}/tpo_chart.svg" PROPERTIES QT_RESOURCE_ALIAS "tpo_chart.svg")
-set_source_files_properties("${SENTINEL_SVG_DIR}/volume_profile.svg" PROPERTIES QT_RESOURCE_ALIAS "volume_profile.svg")
-set_source_files_properties("${SENTINEL_SVG_DIR}/footprint.svg" PROPERTIES QT_RESOURCE_ALIAS "footprint.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/refresh.svg" PROPERTIES QT_RESOURCE_ALIAS "refresh.svg")
 
 qt_add_resources(sentinel_gui_lib sentinel_svg_resources

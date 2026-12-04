@@ -1,12 +1,11 @@
 #include "ChartDock.hpp"
+#include "HeaderStripModel.hpp"
 #include <QQuickView>
 #include <QSurfaceFormat>
 #include <QSGRendererInterface>
 #include <QQuickWindow>
 #include <QQuickItem>
 #include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QFrame>
 #include <QShortcut>
 
 ChartDock::ChartDock(QWidget* parent)
@@ -21,22 +20,20 @@ QSize ChartDock::minimumSizeHint() const {
 
 void ChartDock::onSymbolChanged(const QString &symbol) {
     setWindowTitle(QStringLiteral("%1 · Market chart").arg(symbol));
-    if (m_toolbar) m_toolbar->setBaseAssetSymbol(symbol);
+    if (m_header) m_header->setBaseAssetSymbol(symbol);
 }
 
 void ChartDock::buildUi() {
     QVBoxLayout* mainLayout = new QVBoxLayout(m_contentWidget);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
-    
-    m_toolbar = new TopToolbar(m_contentWidget);
-    m_toolbar->setObjectName("HeatmapToolbar");
-    mainLayout->addWidget(m_toolbar, 0);
+
+    m_header = new HeaderStripModel(this);
     // Chart-scoped access also works when the full strip fits and » is hidden.
     auto *controlsShortcut = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F10), m_contentWidget);
     controlsShortcut->setObjectName("chartControlsShortcut");
     controlsShortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(controlsShortcut, &QShortcut::activated, m_toolbar, &TopToolbar::showControlsMenu);
+    connect(controlsShortcut, &QShortcut::activated, m_header, &HeaderStripModel::showControlsMenu);
 
     const QByteArray backend = qgetenv("QSG_RHI_BACKEND").toLower();
     if (backend == "opengl") {
@@ -62,13 +59,8 @@ void ChartDock::buildUi() {
             m_qquickView->setVisible(visible);
         }
     });
-    
-    m_contentWidget->setLayout(mainLayout);
 
-    if (m_toolbar) {
-        m_symbolInput = m_toolbar->symbolSearch();
-        m_subscribeButton = nullptr; // Use toolbar button instead
-    }
+    m_contentWidget->setLayout(mainLayout);
 }
 
 QObject* ChartDock::rootObject() const {

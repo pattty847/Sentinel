@@ -32,7 +32,8 @@ Item {
         Scene { id: full; chartH: 954 }
         Scene { id: narrow; width: 1146 }
         Scene { id: tight; width: 900; chartH: 120 }
-        Scene { id: search; width: 1146; strip.searchOpen: true; strip.searchText: "SOL"; strip.searchResults: lab.found }
+        Scene { id: search; width: 1146; strip.searchOpen: true; strip.searchText: "SOL"; strip.searchResults: lab.found
+                strip.labForce: ({ caret: "on" }) }
         Scene { id: tpoScene; width: 1500; chartH: 120; strip.heatmap: false; strip.tpo: true; strip.timeframeMs: 1800000
                 strip.timeframes: [60000, 300000, 900000, 1800000, 3600000, 14400000, 86400000] }
         Scene { id: states; width: 1500; chartH: 120; strip.footprint: true; strip.candles: false; strip.tickManual: true; strip.tickText: "$2.5"

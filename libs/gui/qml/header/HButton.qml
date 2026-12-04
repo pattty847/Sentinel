@@ -9,6 +9,9 @@ Item {
     property string caption          // dim micro label left of the button
     property string icon
     property string tag              // dim micro label inside the button, after the text
+    property string warnText         // a warning mark after the text ("!"), warn ink
+    property string tip              // tooltip text (shown by the strip's owner)
+    property string accessibleName
     property bool flat: false        // "on" without the border (single-choice rows)
     property bool value: false       // the text is a value: primary ink at rest
     property bool chevron: false
@@ -25,6 +28,13 @@ Item {
     readonly property int padX: !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
 
+    // The nearest ancestor that shows tooltips (HeaderStrip.showTip).
+    function tipHost() {
+        for (let p = root.parent; p; p = p.parent)
+            if (p.showTip !== undefined) return p
+        return null
+    }
+
     implicitHeight: HeaderTokens.controlH
     implicitWidth: (cap.visible ? HeaderTokens.segPadX + Math.ceil(cap.implicitWidth) + HeaderTokens.captionGap : 0) + face.width
     width: implicitWidth
@@ -32,6 +42,13 @@ Item {
     activeFocusOnTab: true
     Keys.onSpacePressed: clicked()
     Keys.onReturnPressed: clicked()
+    Keys.onEnterPressed: clicked()
+    Accessible.role: Accessible.Button
+    Accessible.name: root.accessibleName || root.text || root.tip
+    Accessible.description: root.tip
+    Accessible.checkable: root.checked
+    Accessible.checked: root.checked
+    Accessible.onPressAction: if (root.enabled) root.clicked()
 
     Text {
         id: cap
@@ -100,6 +117,17 @@ Item {
                 anchors.verticalCenterOffset: root.strong ? -1 : 0
             }
             Text {
+                visible: root.warnText.length > 0
+                text: root.warnText
+                color: root.enabled ? HeaderTokens.warn : HeaderTokens.textOff
+                font.family: HeaderTokens.family
+                font.pixelSize: HeaderTokens.controlPx
+                font.weight: Font.Medium
+                renderType: Text.NativeRendering
+                width: Math.ceil(implicitWidth)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
                 visible: root.tag.length > 0
                 text: root.tag
                 color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
@@ -118,6 +146,18 @@ Item {
                 color: !root.enabled ? HeaderTokens.textOff : root.lit ? HeaderTokens.text : HeaderTokens.text3
             }
         }
-        MouseArea { id: mouse; anchors.fill: parent; hoverEnabled: true; onClicked: { root.forceActiveFocus(); root.clicked() } }
+        // A click does not take keyboard focus from the chart; Tab does.
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: root.clicked()
+            onContainsMouseChanged: {
+                const host = root.tipHost()
+                if (!host) return
+                if (containsMouse) host.showTip(root, mouse)
+                else host.hideTip(root)
+            }
+        }
     }
 }

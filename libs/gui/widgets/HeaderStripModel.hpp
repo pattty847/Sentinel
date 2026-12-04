@@ -1,0 +1,275 @@
+#pragma once
+// The chart header strip's state and intents (GUI thread). The strip itself is drawn by
+// the scene graph in the chart's QQuickView (qml/header/ChartHeader.qml over
+// HeaderStrip.qml): it binds to the properties here and calls the invokables; this
+// object turns them into the signals the main window and the chart controls handle.
+//
+// - Setters called by the app (setTimeframeMs, setModeState, setTickSelectorState,
+//   setLiquidityRange, setTpoState, setCandleStyle, setSymbolText, ...) never emit an
+//   intent signal; only user actions do.
+// - Menus stay native QMenus, popped up under the strip control that opens them: the
+//   gear (chart menu), layouts, tick, timeframes, candle style, TPO session and layout,
+//   the ">>" overflow (what the strip has no room for) and the complete keyboard menu
+//   (Shift+F10). The overflow entries come from the strip's fit, which reports what it
+//   moved behind ">>" (setOverflow).
+// - The liquidity range keeps LiquidityRangeScale's values, log mapping and drag and
+//   keyboard rules; the strip works in 0..1 track positions.
+#include "models/ChartHeaderRules.hpp"
+#include "models/LiquidityRangeScale.hpp"
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <cstdint>
+#include <vector>
+
+class QAction;
+class QMenu;
+class QQuickItem;
+class QWidget;
+class LiquidityRangeSlider;
+class QLabel;
+
+class HeaderStripModel final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString symbol READ symbol NOTIFY symbolChanged)
+    Q_PROPERTY(QString symbolToolTip READ symbolToolTip NOTIFY symbolChanged)
+    Q_PROPERTY(bool searchOpen READ searchOpen NOTIFY searchOpenChanged)
+    Q_PROPERTY(QVariantList timeframes READ timeframes CONSTANT)
+    Q_PROPERTY(QVariantList unavailableTimeframes READ unavailableTimeframes NOTIFY timeframesChanged)
+    Q_PROPERTY(qreal timeframeMs READ timeframeMsValue NOTIFY timeframesChanged)
+    Q_PROPERTY(bool candles READ candles NOTIFY modeChanged)
+    Q_PROPERTY(bool heatmap READ heatmap NOTIFY modeChanged)
+    Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
+    Q_PROPERTY(bool tpo READ tpo NOTIFY modeChanged)
+    Q_PROPERTY(bool volumeProfile READ volumeProfile NOTIFY modeChanged)
+    Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
+    Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
+    Q_PROPERTY(bool tickManual READ tickManual NOTIFY tickChanged)
+    Q_PROPERTY(QString tickText READ tickButtonText NOTIFY tickChanged)
+    Q_PROPERTY(QString tickWarning READ tickWarning NOTIFY tickChanged)
+    Q_PROPERTY(QString tickToolTip READ tickToolTip NOTIFY tickChanged)
+    Q_PROPERTY(QString candleStyle READ candleStyleText NOTIFY candleStyleChanged)
+    Q_PROPERTY(QString candleStyleToolTip READ candleStyleToolTip NOTIFY candleStyleChanged)
+    Q_PROPERTY(qreal liqLow READ liqLow NOTIFY rangeChanged)
+    Q_PROPERTY(qreal liqHigh READ liqHigh NOTIFY rangeChanged)
+    Q_PROPERTY(QString liqText READ liqText NOTIFY rangeChanged)
+    Q_PROPERTY(QString liqTextToolTip READ liqTextToolTip NOTIFY rangeChanged)
+    Q_PROPERTY(QString liqToolTip READ liqToolTip NOTIFY rangeChanged)
+    Q_PROPERTY(QString tpoSession READ tpoSessionText NOTIFY tpoChanged)
+    Q_PROPERTY(QString tpoLayout READ tpoLayoutText NOTIFY tpoChanged)
+    Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
+    Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
+public:
+    using TickSelectorState = chartheader::TickSelectorState;
+    using ModeState = chartheader::ModeState;
+    using ControlVisibility = chartheader::ControlVisibility;
+
+    explicit HeaderStripModel(QObject *parent = nullptr);
+    ~HeaderStripModel() override;
+
+    // The strip item (HeaderStrip.qml) the menus anchor to and the screenshot grabs.
+    Q_INVOKABLE void setStrip(QQuickItem *strip);
+    QQuickItem *strip() const;
+    // A control of the strip by objectName (tests, menu anchors); null when absent.
+    QQuickItem *control(const QString &objectName) const;
+
+    // ---- symbol and search
+    QString symbol() const { return m_symbol; }
+    QString symbolToolTip() const;
+    // A programmatic symbol change (no submit).
+    void setSymbolText(const QString &symbol);
+    bool searchOpen() const { return m_searchOpen; }
+    // Opens the field, focused with its text selected (the quick-search command).
+    Q_INVOKABLE void openSearch();
+    // Enter in the field: the trimmed, upper-case text becomes the symbol and is submitted.
+    Q_INVOKABLE void submitSearch(const QString &text);
+    // Escape or focus leaving the field: closes it without submitting.
+    Q_INVOKABLE void closeSearch();
+
+    // ---- timeframes
+    QVariantList timeframes() const;
+    QVariantList unavailableTimeframes() const;
+    int64_t timeframeMs() const { return m_timeframeMs; }
+    qreal timeframeMsValue() const { return qreal(m_timeframeMs); }
+    void setTimeframeMs(int64_t ms);
+    // An empty list serves every timeframe. A current timeframe the server does not
+    // serve moves to the first served one (no signal).
+    void setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs);
+    bool timeframeAvailable(int64_t ms) const;
+    static QString timeframeLabel(int64_t ms);
+    Q_INVOKABLE void selectTimeframe(qreal ms);
+
+    // ---- layers and mode
+    bool candles() const { return m_mode.candles; }
+    bool heatmap() const { return m_mode.heatmap; }
+    bool footprint() const { return m_mode.footprint; }
+    bool tpo() const { return m_mode.tpo; }
+    bool volumeProfile() const { return m_mode.volumeProfile; }
+    void setModeState(const ModeState &mode);
+    const ModeState &modeState() const { return m_mode; }
+    void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled, bool tpoEnabled,
+                              bool volumeProfileEnabled = false);
+    bool candlesChecked() const { return m_mode.candles; }
+    void setCandlesChecked(bool checked); // no signal
+    // Controls available for the active mode, including those moved into overflow.
+    ControlVisibility shownControls() const { return chartheader::controlVisibility(m_mode); }
+    Q_INVOKABLE void toggleLayer(const QString &layer, bool on);
+
+    // A chart renderer is attached (candle style and TPO act on it).
+    bool chartAttached() const { return m_chartAttached; }
+    void setChartAttached(bool attached);
+
+    // ---- tick
+    void setTickSelectorState(const TickSelectorState &state);
+    const TickSelectorState &tickSelectorState() const { return m_tick; }
+    bool tickAvailable() const { return m_tick.enabled; }
+    bool tickManual() const { return m_tick.manual; }
+    QString tickButtonText() const;
+    QString tickWarning() const { return m_tick.indicator; }
+    QString tickToolTip() const;
+    // The shown preset's text as the tick menu lists it (empty: none).
+    QString presetText() const;
+
+    // ---- candle style (0 Candle, 1 Hollow, 2 Line)
+    int candleStyle() const { return m_candleStyle; }
+    QString candleStyleText() const;
+    QString candleStyleToolTip() const;
+    void setCandleStyle(int style); // no signal
+
+    // ---- liquidity range (base-asset sizes)
+    void setLiquidityRange(double domainLo, double domainHi, double low, double high);
+    void setBaseAssetSymbol(const QString &symbol);
+    const LiquidityRangeScale &liquidityRange() const { return m_range; }
+    qreal liqLow() const { return m_range.positionOf(m_range.low()); }
+    qreal liqHigh() const { return m_range.positionOf(m_range.high()); }
+    QString liqText() const { return m_range.rangeText(m_baseAsset); }
+    QString liqTextToolTip() const;
+    QString liqToolTip() const { return m_range.toolTip(m_baseAsset); }
+    // The strip slider: handle 0 low, 1 high, -1 the nearer one; positions 0..1.
+    Q_INVOKABLE void liquidityPress(int handle, qreal position);
+    Q_INVOKABLE void liquidityMove(qreal position);
+    Q_INVOKABLE void liquidityRelease(qreal position);
+    Q_INVOKABLE void liquidityStep(int handle, int direction, bool big);
+
+    // ---- TPO (session type id; layout "collapsed" or "split")
+    int tpoSessionType() const { return m_tpoSession; }
+    QString tpoLayoutId() const { return m_tpoLayout; }
+    QString tpoSessionText() const;
+    QString tpoLayoutText() const;
+    void setTpoState(int sessionType, const QString &layout); // no signal
+
+    // ---- actions
+    bool fullscreen() const { return m_fullscreen; }
+    QString fullscreenToolTip() const;
+    void setFullscreen(bool fullscreen);
+    Q_INVOKABLE void toggleFullscreen();
+    Q_INVOKABLE void requestScreenshot();
+
+    // ---- menus
+    QMenu *chartMenu() const { return m_chartMenu; }
+    QMenu *controlsMenu() const { return m_controlsMenu; }
+    QMenu *overflowMenu() const { return m_overflowMenu; }
+    QMenu *tickMenu() const { return m_tickMenu; }
+    // Opens a menu under the strip control that asked: "chart", "layouts", "tick",
+    // "timeframes", "candleStyle", "tpoSession", "tpoLayout", "overflow".
+    Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
+    // The complete keyboard menu at the strip's right edge.
+    void showControlsMenu();
+    void showLayoutsMenu();
+    // What the strip moved behind ">>" (the strip's fit reports it).
+    Q_INVOKABLE void setOverflow(bool candleStyle, bool modeSpecific);
+    bool candleStyleInOverflow() const { return m_styleInOverflow; }
+    bool modeSpecificInOverflow() const { return m_specificInOverflow; }
+
+signals:
+    // Intents (user actions only).
+    void symbolSubmitted(const QString &symbol);
+    void quickSearchRequested();
+    void primaryFieldRequested(int field);
+    void heatmapToggled(bool enabled);
+    void footprintToggled(bool enabled);
+    void tpoToggled(bool enabled);
+    void volumeProfileToggled(bool enabled);
+    void candlesToggled(bool enabled);
+    void timeframeSelected(qlonglong timeframeMs);
+    void candleStyleSelected(int style);
+    void layoutsRequested();
+    void liquidityRangeSettingsRequested();
+    void fullscreenToggled();
+    void screenshotRequested();
+    void tickModeRequested(bool manual);    // user changed Auto/Manual
+    void tickPresetRequested(qint64 units); // user picked a preset (locks Manual)
+    void liquidityRangeEdited(double low, double high, bool final);
+    void tpoSessionSelected(int sessionType);
+    void tpoLayoutSelected(const QString &layout);
+    // The strip moves keyboard focus into the open search field.
+    void searchFocusRequested();
+
+    // Property changes.
+    void symbolChanged();
+    void searchOpenChanged();
+    void timeframesChanged();
+    void modeChanged();
+    void chartAttachedChanged();
+    void tickChanged();
+    void candleStyleChanged();
+    void rangeChanged();
+    void tpoChanged();
+    void fullscreenChanged();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void buildControlsMenu();
+    void refreshControlsMenu();
+    void refreshGearCommands();
+    void refreshOverflowMenu();
+    void addOverflowRange();
+    void prepareControlsMenu(QMenu *menu);
+    void prepareControlsEditor(QWidget *editor);
+    void popup(QMenu *menu, QQuickItem *anchor, bool alignRight);
+    void emitRangeEdit(bool final);
+    void emitLayer(int field, bool on);
+
+    QPointer<QQuickItem> m_strip;
+    QString m_symbol = QStringLiteral("BTC-USD");
+    bool m_searchOpen = false;
+    std::vector<int64_t> m_served; // empty: every timeframe is served
+    int64_t m_timeframeMs = 1000;
+    ModeState m_mode;
+    bool m_chartAttached = true;
+    TickSelectorState m_tick;
+    bool m_tickSet = false;
+    int m_candleStyle = 0;
+    int m_tpoSession = 0;
+    QString m_tpoLayout = QStringLiteral("collapsed");
+    LiquidityRangeScale m_range;
+    QString m_baseAsset = QStringLiteral("BTC");
+    bool m_fullscreen = false;
+    bool m_styleInOverflow = false;
+    bool m_specificInOverflow = false;
+
+    QMenu *m_chartMenu = nullptr;
+    QMenu *m_controlsMenu = nullptr;
+    QMenu *m_overflowMenu = nullptr;
+    QMenu *m_tickMenu = nullptr;
+    QMenu *m_labelsMenu = nullptr;
+    QMenu *m_layoutsMenu = nullptr;
+    QMenu *m_timeframesMenu = nullptr;
+    QMenu *m_stylesMenu = nullptr;
+    QMenu *m_sessionsMenu = nullptr;
+    QMenu *m_tpoLayoutsMenu = nullptr;
+    QAction *m_layoutsAction = nullptr;
+    QAction *m_quickSearchAction = nullptr;
+    QAction *m_screenshotAction = nullptr;
+    QAction *m_fullscreenAction = nullptr;
+    QAction *m_rangeMenuAction = nullptr;
+    QPointer<LiquidityRangeSlider> m_overflowRangeSlider;
+    QPointer<QLabel> m_overflowRangeLabel;
+    bool m_overflowMenuDirty = false;
+    bool m_gearRefreshPending = false;
+    bool m_dispatchingEditorKey = false;
+};

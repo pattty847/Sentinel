@@ -15,6 +15,7 @@
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "../servermodel/FakeChunkTransport.hpp"
 #include "widgets/ChartDock.hpp"
+#include "widgets/HeaderStripModel.hpp"
 #include "widgets/ServiceLocator.hpp"
 #include "mainwindow/GuiApiServer.h"
 #include "mainwindow/AgentApiCodec.hpp"
@@ -34,7 +35,6 @@
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QJsonDocument>
-#include <QLineEdit>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
@@ -93,7 +93,12 @@ struct MainWindowSymbolLifecyclePeer {
 
 namespace {
 QString isolatedSettingsPath;
-void select(MainWindowGPU& window, QLineEdit* input, const QString& symbol);
+void select(MainWindowGPU& window, HeaderStripModel* input, const QString& symbol);
+// The chart scene's root (DepthChartView): the chart sits in its chart area, under the header strip.
+QQuickItem* chartRoot(UnifiedGridRenderer* renderer) {
+    auto* view = renderer ? qobject_cast<QQuickView*>(renderer->window()) : nullptr;
+    return view ? view->rootObject() : nullptr;
+}
 void deliver(RemoteGridDataSource* source) { QCoreApplication::sendPostedEvents(source, QEvent::MetaCall); }
 void acknowledge(RemoteGridDataSource* source, const QString& symbol) {
     source->streamClient()->subscriptionAcknowledged(symbol);
@@ -139,7 +144,7 @@ TEST(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
-    auto* overlay = renderer->parentItem()->findChild<CandlestickOverlayItem*>();
+    auto* overlay = chartRoot(renderer)->findChild<CandlestickOverlayItem*>();
     ASSERT_TRUE(overlay);
     auto source = std::make_unique<CandleViewportSource>();
     auto* captured = source.get();
@@ -148,7 +153,7 @@ TEST(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
         MainWindowSymbolLifecyclePeer::replaceSource(window, std::move(original));
     });
     MainWindowSymbolLifecyclePeer::historyReady(window);
-    renderer->parentItem()->setSize({1000, 600});
+    chartRoot(renderer)->setSize({1000, 600});
     renderer->view()->setAutoPriceScale(false);
     renderer->view()->enableAutoScroll(false);
     // Both a supported subsecond interval and a non-whole-second value catch
@@ -167,7 +172,7 @@ TEST(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
         EXPECT_EQ(request.endMs, renderer->view()->getVisibleTimeEnd());
         EXPECT_GT(request.endMs, request.startMs);
         EXPECT_EQ(overlay->timeframeMs(), tfMs);
-        EXPECT_EQ(renderer->parentItem()->property("currentActiveTimeframe").toInt(), tfMs);
+        EXPECT_EQ(chartRoot(renderer)->property("currentActiveTimeframe").toInt(), tfMs);
     }
 }
 
@@ -175,7 +180,7 @@ TEST(ChartAgentPin, StartupTimeframeNotificationOrder) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
-    auto* root = renderer->parentItem();
+    auto* root = chartRoot(renderer);
     auto* overlay = root->findChild<CandlestickOverlayItem*>();
     ASSERT_TRUE(overlay);
     int rootTimeframeAtCandleChange = 0;
@@ -197,7 +202,7 @@ TEST(ChartAgentPin, ControlledStartupHistoryAndViewport) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
-    auto* root = renderer->parentItem();
+    auto* root = chartRoot(renderer);
     auto* controller = renderer->findChild<chart::ChartViewController*>();
     ASSERT_TRUE(controller);
     // No window, network delivery or render timing enters this fixture.
@@ -248,7 +253,11 @@ TEST(ChartAgentPin, FixedSceneViewportBytes) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
-    renderer->parentItem()->setSize({1000, 600});
+    // The chart area under the header strip is the fixed 1000 x 600 scene.
+    auto* header = chartRoot(renderer)->findChild<QQuickItem*>("chartHeader");
+    ASSERT_TRUE(header);
+    EXPECT_EQ(header->height(), 41) << "the window binds the header strip";
+    chartRoot(renderer)->setSize({1000, 600 + header->height()});
     renderer->view()->setTimeframe(60000);
     renderer->view()->setAutoPriceScale(false);
     renderer->view()->enableAutoScroll(false);
@@ -357,7 +366,7 @@ TEST(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcr
     EXPECT_EQ(*health->snapshot("BTC-USD", observed + 1000).heatmapAgeMs, 1000);
     const auto bookAge = health->snapshot("BTC-USD", observed + 1000).bookAgeMs;
 
-    select(window, chart->symbolInput(), "ETH-USD");
+    select(window, chart->header(), "ETH-USD");
     agreement("BTC-USD", MarketHealth::State::Live);
     EXPECT_TRUE(watchItem(rail, "ETH-USD")->text().startsWith("…"));
     source->streamClient()->subscriptionRefused("ETH-USD", 8, "Connection cap reached"); deliver(source);
@@ -365,8 +374,8 @@ TEST(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcr
     EXPECT_TRUE(watchItem(rail, "ETH-USD")->text().startsWith("!"));
     EXPECT_EQ(watchItem(rail, "ETH-USD")->toolTip(), "Connection cap reached");
 
-    select(window, chart->symbolInput(), "ETH-USD");
-    select(window, chart->symbolInput(), "SOL-USD");
+    select(window, chart->header(), "ETH-USD");
+    select(window, chart->header(), "SOL-USD");
     source->streamClient()->subscriptionRefused("ETH-USD", 8, "Obsolete refusal"); deliver(source);
     EXPECT_TRUE(watchItem(rail, "SOL-USD")->text().startsWith("…"));
     EXPECT_FALSE(rail->findChild<QLabel*>("watchStatus")->text().contains("Obsolete"));
@@ -378,7 +387,7 @@ TEST(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcr
     EXPECT_TRUE(watchItem(rail, "SOL-USD")->toolTip().contains("timed out"));
     agreement("BTC-USD", MarketHealth::State::Live);
 
-    select(window, chart->symbolInput(), "DOGE-USD");
+    select(window, chart->header(), "DOGE-USD");
     source->streamClient()->disconnected(); deliver(source);
     agreement("BTC-USD", MarketHealth::State::Reconnecting);
     EXPECT_TRUE(watchItem(rail, "DOGE-USD")->toolTip().contains("disconnection"));
@@ -392,7 +401,7 @@ TEST(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcr
     agreement("BTC-USD", MarketHealth::State::WaitingForBook);
     book(source, "BTC-USD", 2);
     agreement("BTC-USD", MarketHealth::State::Live);
-    select(window, chart->symbolInput(), "SOL-USD");
+    select(window, chart->header(), "SOL-USD");
     acknowledge(source, "SOL-USD");
     agreement("SOL-USD", MarketHealth::State::WaitingForBook);
     EXPECT_TRUE(watchItem(rail, "SOL-USD")->data(WatchlistDock::ActiveRole).toBool());
@@ -457,7 +466,7 @@ TEST(MainWindowHealthIntegration, ChartProviderKeepsMissingOldAndUnrenderedFacts
     health->refreshChartState();
     EXPECT_FALSE(health->snapshot().partial.has_value()) << "the previous viewport cannot describe the new one";
 
-    select(window, window.findChild<ChartDock*>()->symbolInput(), "SOL-USD");
+    select(window, window.findChild<ChartDock*>()->header(), "SOL-USD");
     acknowledge(source, "SOL-USD");
     health->refreshChartState(); // Layer still holds BTC's snapshot until queued data publication.
     EXPECT_EQ(health->snapshot().symbol, "SOL-USD");
@@ -723,17 +732,17 @@ void connected(MainWindowGPU& window) {
                                           Q_ARG(bool, true)));
 }
 
-void select(MainWindowGPU& window, QLineEdit* input, const QString& symbol) {
-    input->setText(symbol);
-    ASSERT_TRUE(QMetaObject::invokeMethod(&window, "onSubscribe", Qt::DirectConnection));
+// The header's search field submits as Enter does (symbolSubmitted -> onSubscribe).
+void select(MainWindowGPU&, HeaderStripModel* input, const QString& symbol) {
+    input->submitSearch(symbol);
 }
 
-void waitForInput(QLineEdit* input, const QString& expected) {
+void waitForInput(HeaderStripModel* input, const QString& expected) {
     QElapsedTimer elapsed;
     elapsed.start();
-    while (input->text() != expected && elapsed.elapsed() < 7000)
+    while (input->symbol() != expected && elapsed.elapsed() < 7000)
         QTest::qWait(20);
-    EXPECT_EQ(input->text(), expected);
+    EXPECT_EQ(input->symbol(), expected);
 }
 
 QByteArray apiRequest(quint16 port, const QByteArray& method, const QByteArray& path, const QByteArray& body = {}) {
@@ -938,7 +947,7 @@ TEST(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     ASSERT_NE(input, nullptr);
     QSignalSpy changes(&window, &MainWindowGPU::symbolChanged);
     connected(window);
@@ -953,17 +962,17 @@ TEST(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
 
     select(window, input, "ETH-USD");
     EXPECT_EQ(changes.size(), 1);
-    EXPECT_EQ(input->text(), "ETH-USD");
+    EXPECT_EQ(input->symbol(), "ETH-USD");
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Switching to ETH-USD"));
     emit source->subscriptionRefused("", 8, "Connection cap reached");
     EXPECT_EQ(changes.size(), 1);
-    EXPECT_EQ(input->text(), "BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
     EXPECT_EQ(window.statusBar()->currentMessage(), "Connection cap reached");
 
     select(window, input, "SOL-USD");
     emit source->subscriptionAcknowledged("sol-usd");
     ASSERT_EQ(changes.size(), 2);
-    EXPECT_EQ(input->text(), "SOL-USD");
+    EXPECT_EQ(input->symbol(), "SOL-USD");
 
     select(window, input, "ADA-USD");
     waitForInput(input, "SOL-USD");
@@ -977,7 +986,7 @@ TEST(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
     ASSERT_TRUE(QMetaObject::invokeMethod(&window, "onConnectionStatusChanged", Qt::DirectConnection,
                                           Q_ARG(bool, false)));
     EXPECT_FALSE(MainWindowSymbolLifecyclePeer::subscriptionReady(window));
-    EXPECT_EQ(input->text(), "SOL-USD");
+    EXPECT_EQ(input->symbol(), "SOL-USD");
     connected(window);
     EXPECT_FALSE(MainWindowSymbolLifecyclePeer::subscriptionReady(window));
     emit source->subscriptionRefused("SOL-USD", 8, "Cap of 8 reached");
@@ -1010,7 +1019,7 @@ TEST(MainWindowSymbolLifecycle, ServerDefaultWinsAfterStartupAckUntilUserSelecti
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     QSignalSpy changes(&window, &MainWindowGPU::symbolChanged);
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
@@ -1018,14 +1027,14 @@ TEST(MainWindowSymbolLifecycle, ServerDefaultWinsAfterStartupAckUntilUserSelecti
     ServerConfig config;
     config.defaultSymbols = {"ETH-USD"};
     GuiConfigStore::instance().setServerConfig(config);
-    EXPECT_EQ(input->text(), "ETH-USD");
+    EXPECT_EQ(input->symbol(), "ETH-USD");
     EXPECT_EQ(changes.size(), 1);
     emit source->subscriptionAcknowledged("ETH-USD");
     ASSERT_EQ(changes.size(), 2);
     select(window, input, "SOL-USD");
     config.defaultSymbols = {"AVAX-USD"};
     GuiConfigStore::instance().setServerConfig(config);
-    EXPECT_EQ(input->text(), "SOL-USD");
+    EXPECT_EQ(input->symbol(), "SOL-USD");
     emit source->subscriptionAcknowledged("SOL-USD");
     EXPECT_EQ(changes.size(), 3);
 }
@@ -1036,19 +1045,19 @@ TEST(MainWindowSymbolLifecycle, UserSelectionBeforeDefaultAckWinsStartupRace) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     QSignalSpy changes(&window, &MainWindowGPU::symbolChanged);
     connected(window); // BTC is requested but not yet acknowledged
     select(window, input, "SOL-USD");
     ServerConfig config;
     config.defaultSymbols = {"ETH-USD"};
     GuiConfigStore::instance().setServerConfig(config);
-    EXPECT_EQ(input->text(), "SOL-USD");
+    EXPECT_EQ(input->symbol(), "SOL-USD");
     emit source->subscriptionAcknowledged("BTC-USD");
     EXPECT_EQ(changes.size(), 0); // superseded startup ack must not activate
     emit source->subscriptionAcknowledged("SOL-USD");
     ASSERT_EQ(changes.size(), 1);
-    EXPECT_EQ(input->text(), "SOL-USD");
+    EXPECT_EQ(input->symbol(), "SOL-USD");
 }
 
 TEST(MainWindowSymbolLifecycle, SupersededRefusalLeavesCurrentSwitchPending) {
@@ -1057,13 +1066,13 @@ TEST(MainWindowSymbolLifecycle, SupersededRefusalLeavesCurrentSwitchPending) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
     select(window, input, "ETH-USD");
     select(window, input, "SOL-USD");
     emit source->subscriptionRefused("ETH-USD", 8, "stale refusal");
-    EXPECT_EQ(input->text(), "SOL-USD");
+    EXPECT_EQ(input->symbol(), "SOL-USD");
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Switching to SOL-USD"));
 }
 
@@ -1073,7 +1082,7 @@ TEST(MainWindowSymbolLifecycle, ReconnectReadinessAndRefusalBackoff) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
     ASSERT_TRUE(MainWindowSymbolLifecyclePeer::subscriptionReady(window));
@@ -1103,7 +1112,7 @@ TEST(MainWindowSymbolLifecycle, MissingAckTimesOutAndRestoresInput) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     QSignalSpy changes(&window, &MainWindowGPU::symbolChanged);
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
@@ -1117,13 +1126,13 @@ TEST(MainWindowSymbolLifecycle, OfflineSelectionStartsDeadlineOnlyAfterConnect) 
     MainWindowGPU window(nullptr, 40);
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     select(window, input, "ETH-USD");
-    EXPECT_EQ(input->text(), "ETH-USD");
+    EXPECT_EQ(input->symbol(), "ETH-USD");
     EXPECT_FALSE(MainWindowSymbolLifecyclePeer::switchTimeoutActive(window));
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Waiting to connect"));
     QTest::qWait(100);
-    EXPECT_EQ(input->text(), "ETH-USD");
+    EXPECT_EQ(input->symbol(), "ETH-USD");
     connected(window);
     EXPECT_TRUE(MainWindowSymbolLifecyclePeer::switchTimeoutActive(window));
     EXPECT_EQ(MainWindowSymbolLifecyclePeer::switchTimeoutInterval(window), 40);
@@ -1139,7 +1148,7 @@ TEST(MainWindowSymbolLifecycle, AgentOperationSurvivesSameSymbolReentryAndReport
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
     const quint16 port = MainWindowSymbolLifecyclePeer::apiPort(window);
@@ -1193,7 +1202,7 @@ TEST(MainWindowSymbolLifecycle, RefusedReplacementRearmsRetryForUnconfirmedHeldS
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
     ASSERT_TRUE(QMetaObject::invokeMethod(&window, "onConnectionStatusChanged", Qt::DirectConnection,
@@ -1204,7 +1213,7 @@ TEST(MainWindowSymbolLifecycle, RefusedReplacementRearmsRetryForUnconfirmedHeldS
     select(window, input, "ETH-USD");
     EXPECT_FALSE(MainWindowSymbolLifecyclePeer::retryActive(window));
     emit source->subscriptionRefused("ETH-USD", 8, "Cap reached for ETH");
-    EXPECT_EQ(input->text(), "BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
     EXPECT_TRUE(MainWindowSymbolLifecyclePeer::retryActive(window));
     EXPECT_EQ(MainWindowSymbolLifecyclePeer::retryInterval(window), 5000);
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Retrying BTC-USD in 5 s"));
@@ -1220,7 +1229,7 @@ TEST(MainWindowSymbolLifecycle, TimedOutReplacementRearmsRetryForUnconfirmedHeld
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
     ASSERT_TRUE(QMetaObject::invokeMethod(&window, "onConnectionStatusChanged", Qt::DirectConnection,
@@ -1240,17 +1249,17 @@ TEST(MainWindowSymbolLifecycle, DisconnectAbandonsPendingSwitch) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(source, nullptr);
     ASSERT_NE(dock, nullptr);
-    auto* input = dock->symbolInput();
+    auto* input = dock->header();
     QSignalSpy changes(&window, &MainWindowGPU::symbolChanged);
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
     select(window, input, "ETH-USD");
     ASSERT_TRUE(QMetaObject::invokeMethod(&window, "onConnectionStatusChanged", Qt::DirectConnection,
                                           Q_ARG(bool, false)));
-    EXPECT_EQ(input->text(), "BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
     connected(window);
     emit source->subscriptionAcknowledged("BTC-USD");
-    EXPECT_EQ(input->text(), "BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
     EXPECT_EQ(changes.size(), 1);
 }
 } // namespace
@@ -1317,7 +1326,7 @@ TEST(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnch
     auto original = MainWindowSymbolLifecyclePeer::replaceSource(window, std::move(source));
     const auto restore = qScopeGuard([&] { MainWindowSymbolLifecyclePeer::replaceSource(window, std::move(original)); });
     MainWindowSymbolLifecyclePeer::historyReady(window);
-    renderer->parentItem()->setSize({1000, 600});
+    chartRoot(renderer)->setSize({1000, 600});
     renderer->view()->setAutoPriceScale(false); renderer->view()->enableAutoScroll(false);
     renderer->view()->setTimeframe(60000);
     constexpr int64_t hour = 3600000, day = 1800000000000LL / 86400000 * 86400000;

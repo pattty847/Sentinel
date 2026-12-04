@@ -225,7 +225,6 @@ void SymbolSwitchController::onReconnect() {
 
 void SymbolSwitchController::onConnectionStatusChanged(bool connected, bool wasConnected) {
     if (!connected) onDisconnect(wasConnected);
-    m_sink.connectionControls(connected);
     if (connected && !wasConnected) onReconnect();
     syncWatchlistChartState();
 }

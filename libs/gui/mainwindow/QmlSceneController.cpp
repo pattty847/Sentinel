@@ -69,6 +69,7 @@ void QmlSceneController::loadQmlSource() {
     }
 
     applyChartModeControllerToRoot();
+    applyHeaderModelToRoot();
     applySymbolToRoot();
 }
 
@@ -90,6 +91,16 @@ void QmlSceneController::setChartModeController(ChartModeController* controller)
     QQmlContext* context = m_qquickView->rootContext();
     context->setContextProperty("chartModeController", controller);
     applyChartModeControllerToRoot();
+}
+
+void QmlSceneController::setHeaderModel(QObject* model) {
+    m_headerModel = model;
+    applyHeaderModelToRoot();
+}
+
+void QmlSceneController::applyHeaderModelToRoot() {
+    if (!m_qquickView || !m_headerModel || !m_qquickView->rootObject()) return;
+    m_qquickView->rootObject()->setProperty("headerModel", QVariant::fromValue(m_headerModel));
 }
 
 void QmlSceneController::setThemeBridge(ThemeBridge* bridge) {

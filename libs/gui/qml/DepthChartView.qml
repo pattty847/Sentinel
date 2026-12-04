@@ -62,1114 +62,1150 @@ Rectangle {
         return clampChartY(p.y)
     }
 
-    Connections {
-        target: unifiedGridRenderer.view
-        function onViewportChanged() {}
-        function onTimeframeChanged() {}
-        function onPanVisualOffsetChanged() {}
-    }
+    // The header strip above the chart; the chart area below keeps every rule it had
+    // with the whole view, only shorter. Without a model the strip takes no height.
+    property QtObject headerModel: null
 
-    Rectangle {
-        id: heatmapBackground
-        anchors.fill: parent
-        anchors.rightMargin: root.priceAxisColumnPx + ladderStrip.width
-        anchors.bottomMargin: unifiedGridRenderer.timeAxisHeightPx
-        color: root.color
-        visible: true
-        z: 0
-    }
-
-    // The book ladder's strip between the chart and the price axis (inert; the
-    // renderer draws its bars here, on the chart's rows). Width 0 while it is off.
-    Rectangle {
-        id: ladderStrip
-        objectName: "ladderStrip"
-        anchors.right: priceAxisChrome.left
-        anchors.top: parent.top
-        anchors.bottom: timeAxisChrome.top
-        width: unifiedGridRenderer.layers.ladderWidthPx
-        visible: width > 0
-        color: root.color
-        z: 0
-    }
-
-    // Keep the chart canvas visible for input even when heatmap is not primary.
-    // Heatmap and footprint are layers; every frame still needs the shared mapping.
-    UnifiedGridRenderer {
-        id: unifiedGridRenderer
-        objectName: "unifiedGridRenderer"
-        anchors.fill: parent
-        anchors.rightMargin: priceAxisChrome.width + ladderStrip.width
-        anchors.bottomMargin: timeAxisChrome.height
-        // No clip here: the renderer draws the price/time axis text into the gutters.
-        visible: true
-        priceAxisSource: priceAxisModel
-        timeAxisSource: timeAxisModel
-        candleBuffer: dataSource ? dataSource.candleBuffer : null
+    ChartHeader {
+        id: chartHeader
+        objectName: "chartHeader"
+        width: parent.width
         z: 1
-        
-        view.onTimeframeChanged: {
-            root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
-            console.log(" Timeframe changed to:", root.currentActiveTimeframe, "ms")
-        }
-        
-        Component.onCompleted: {
-            root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
-        }
-    }
-
-    CandlestickOverlayItem {
-        id: candleOverlay
-        parent: unifiedGridRenderer
-        anchors.fill: unifiedGridRenderer
-        clip: true
-        visible: root.showCandles
-        mappingProvider: unifiedGridRenderer
-        candleBuffer: dataSource ? dataSource.candleBuffer : null
-        symbol: root.symbol
-        timeframeMs: unifiedGridRenderer.view.timeframeMs
-        candleStyle: unifiedGridRenderer.candles.candleStyle
-        upColor: unifiedGridRenderer.candles.candleUpColor
-        downColor: unifiedGridRenderer.candles.candleDownColor
-        wickColor: unifiedGridRenderer.candles.candleWickColor
-        bodyOpacity: unifiedGridRenderer.candles.candleBodyOpacity
-        wickWidth: unifiedGridRenderer.candles.candleWickWidth
-        bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
-        maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
-    }
-
-    VolumeBarOverlayItem {
-        objectName: "volumeBarOverlay"
-        parent: unifiedGridRenderer
-        anchors.fill: unifiedGridRenderer
-        clip: true
-        visible: root.showCandles && unifiedGridRenderer.candles.showVolumeBars
-        mappingProvider: unifiedGridRenderer
-        candleBuffer: dataSource ? dataSource.candleBuffer : null
-        symbol: root.symbol
-        timeframeMs: unifiedGridRenderer.view.timeframeMs
-        upColor: unifiedGridRenderer.candles.candleUpColor
-        downColor: unifiedGridRenderer.candles.candleDownColor
-        bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
-        maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
-        volumeBandPercent: unifiedGridRenderer.candles.volumeBandPercent
-        volumeOpacity: unifiedGridRenderer.candles.volumeOpacity
-    }
-
-    TradeBubbleOverlayItem {
-        objectName: "tradeBubbleOverlay"
-        parent: unifiedGridRenderer
-        anchors.fill: unifiedGridRenderer
-        renderer: unifiedGridRenderer
-        tradesAboveCandles: unifiedGridRenderer.candles.tradesAboveCandles
-    }
-
-    AlgoOverlayRenderer {
-        id: algoOverlayRenderer
-        objectName: "algoOverlayRenderer"
-        symbol: root.symbol
-        anchors.fill: unifiedGridRenderer
-        clip: true
-        mappingProvider: unifiedGridRenderer
-        enabled: true
-        z: 3
-    }
-
-    PaperTradeOverlayModel {
-        id: paperTradeOverlayModel
-        objectName: "paperTradeOverlayModel"
-        symbol: root.symbol
-        mappingProvider: unifiedGridRenderer
-    }
-
-    PaperTradeOverlayRenderer {
-        id: paperTradeOverlayRenderer
-        objectName: "paperTradeOverlayRenderer"
-        anchors.fill: unifiedGridRenderer
-        clip: true
-        mappingProvider: unifiedGridRenderer
-        overlayModel: paperTradeOverlayModel
-        paperPositionStyle: unifiedGridRenderer.candles.paperPositionStyle
-        enabled: true
-        z: 4
+        model: root.headerModel
+        focusTarget: root
     }
 
     Item {
-        id: paperTradeOverlayLayer
-        anchors.fill: unifiedGridRenderer
-        clip: true
-        z: 5
+        id: chartArea
+        objectName: "chartArea"
+        anchors.fill: parent
+        anchors.topMargin: chartHeader.height
 
-        function formatQty(value) {
-            return Number(value).toFixed(4)
+        Connections {
+            target: unifiedGridRenderer.view
+            function onViewportChanged() {}
+            function onTimeframeChanged() {}
+            function onPanVisualOffsetChanged() {}
         }
 
-        function formatTagQty(value) {
-            const numeric = Number(value)
-            const fixed = Math.abs(numeric) >= 1e21
-                          ? numeric.toLocaleString(Qt.locale("C"), 'f', 0).replace(/,/g, "")
-                          : numeric.toFixed(12)
-            return fixed.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "")
+        Rectangle {
+            id: heatmapBackground
+            anchors.fill: parent
+            anchors.rightMargin: root.priceAxisColumnPx + ladderStrip.width
+            anchors.bottomMargin: unifiedGridRenderer.timeAxisHeightPx
+            color: root.color
+            visible: true
+            z: 0
         }
 
-        function formatPrice(value) {
-            // A scaled unit (PEPE x1M) shows 5.04 for 0.00000504, named by the axis tag.
-            const factor = priceAxisModel.unitFactor
-            if (factor > 1)
-                return (Number(value) * factor).toFixed(2) + " " + priceAxisModel.unitLabel.split(" ").pop()
-            return "$" + Number(value).toFixed(2)
+        // The book ladder's strip between the chart and the price axis (inert; the
+        // renderer draws its bars here, on the chart's rows). Width 0 while it is off.
+        Rectangle {
+            id: ladderStrip
+            objectName: "ladderStrip"
+            anchors.right: priceAxisChrome.left
+            anchors.top: parent.top
+            anchors.bottom: timeAxisChrome.top
+            width: unifiedGridRenderer.layers.ladderWidthPx
+            visible: width > 0
+            color: root.color
+            z: 0
         }
 
-        function formatPnl(value) {
-            const numeric = Number(value)
-            return (numeric >= 0 ? "+" : "") + "$" + numeric.toFixed(2)
+        // Keep the chart canvas visible for input even when heatmap is not primary.
+        // Heatmap and footprint are layers; every frame still needs the shared mapping.
+        UnifiedGridRenderer {
+            id: unifiedGridRenderer
+            objectName: "unifiedGridRenderer"
+            anchors.fill: parent
+            anchors.rightMargin: priceAxisChrome.width + ladderStrip.width
+            anchors.bottomMargin: timeAxisChrome.height
+            // No clip here: the renderer draws the price/time axis text into the gutters.
+            visible: true
+            priceAxisSource: priceAxisModel
+            timeAxisSource: timeAxisModel
+            candleBuffer: dataSource ? dataSource.candleBuffer : null
+            z: 1
+
+            view.onTimeframeChanged: {
+                root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
+                console.log(" Timeframe changed to:", root.currentActiveTimeframe, "ms")
+            }
+
+            Component.onCompleted: {
+                root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
+            }
         }
 
-        function formatTagPnl(value) {
-            const numeric = Number(value)
-            return (numeric < 0 ? "-$" : "+$") + Math.abs(numeric).toFixed(2)
+        CandlestickOverlayItem {
+            id: candleOverlay
+            parent: unifiedGridRenderer
+            anchors.fill: unifiedGridRenderer
+            clip: true
+            visible: root.showCandles
+            mappingProvider: unifiedGridRenderer
+            candleBuffer: dataSource ? dataSource.candleBuffer : null
+            symbol: root.symbol
+            timeframeMs: unifiedGridRenderer.view.timeframeMs
+            candleStyle: unifiedGridRenderer.candles.candleStyle
+            upColor: unifiedGridRenderer.candles.candleUpColor
+            downColor: unifiedGridRenderer.candles.candleDownColor
+            wickColor: unifiedGridRenderer.candles.candleWickColor
+            bodyOpacity: unifiedGridRenderer.candles.candleBodyOpacity
+            wickWidth: unifiedGridRenderer.candles.candleWickWidth
+            bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
+            maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
         }
 
-        function formatPct(value) {
-            const numeric = Number(value)
-            return (numeric >= 0 ? "+" : "") + numeric.toFixed(2) + "%"
+        VolumeBarOverlayItem {
+            objectName: "volumeBarOverlay"
+            parent: unifiedGridRenderer
+            anchors.fill: unifiedGridRenderer
+            clip: true
+            visible: root.showCandles && unifiedGridRenderer.candles.showVolumeBars
+            mappingProvider: unifiedGridRenderer
+            candleBuffer: dataSource ? dataSource.candleBuffer : null
+            symbol: root.symbol
+            timeframeMs: unifiedGridRenderer.view.timeframeMs
+            upColor: unifiedGridRenderer.candles.candleUpColor
+            downColor: unifiedGridRenderer.candles.candleDownColor
+            bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
+            maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
+            volumeBandPercent: unifiedGridRenderer.candles.volumeBandPercent
+            volumeOpacity: unifiedGridRenderer.candles.volumeOpacity
         }
 
-        function percentBetween(entryPrice, targetPrice, isLong) {
-            const entry = Number(entryPrice)
-            const target = Number(targetPrice)
-            if (entry <= 0 || target <= 0)
-                return 0
-            const raw = ((target - entry) / entry) * 100.0
-            return isLong ? raw : -raw
+        TradeBubbleOverlayItem {
+            objectName: "tradeBubbleOverlay"
+            parent: unifiedGridRenderer
+            anchors.fill: unifiedGridRenderer
+            renderer: unifiedGridRenderer
+            tradesAboveCandles: unifiedGridRenderer.candles.tradesAboveCandles
         }
 
-        function priceToChartY(price) {
-            const _mappingRevision = paperTradeOverlayRenderer.mappingRevision
-            return paperTradeOverlayRenderer.screenYForPrice(Number(price))
+        AlgoOverlayRenderer {
+            id: algoOverlayRenderer
+            objectName: "algoOverlayRenderer"
+            symbol: root.symbol
+            anchors.fill: unifiedGridRenderer
+            clip: true
+            mappingProvider: unifiedGridRenderer
+            enabled: true
+            z: 3
         }
 
-        Repeater {
-            model: paperTradeOverlayModel.openOrders
-            delegate: Item {
-                anchors.fill: parent
-                property real lineY: paperTradeOverlayLayer.priceToChartY(modelData.price)
-                visible: lineY >= 0 && lineY <= parent.height
-                onLineYChanged: paperTradeOverlayModel.logOrderOverlaySample(modelData.orderId, lineY, "line_y_changed")
+        PaperTradeOverlayModel {
+            id: paperTradeOverlayModel
+            objectName: "paperTradeOverlayModel"
+            symbol: root.symbol
+            mappingProvider: unifiedGridRenderer
+        }
 
-                Rectangle {
-                    id: orderPill
-                    x: Math.max(8, parent.width - width - 18)
-                    y: Math.max(6, Math.min(parent.height - height - 6, lineY - height * 0.5))
-                    radius: 4
-                    color: "#0d1422"
-                    border.width: 1
-                    border.color: modelData.side === "BUY" ? "#4f8cff" : "#f59b5a"
-                    height: 22
-                    width: orderRow.implicitWidth + 16
+        PaperTradeOverlayRenderer {
+            id: paperTradeOverlayRenderer
+            objectName: "paperTradeOverlayRenderer"
+            anchors.fill: unifiedGridRenderer
+            clip: true
+            mappingProvider: unifiedGridRenderer
+            overlayModel: paperTradeOverlayModel
+            paperPositionStyle: unifiedGridRenderer.candles.paperPositionStyle
+            enabled: true
+            z: 4
+        }
 
-                    Row {
-                        id: orderRow
-                        anchors.centerIn: parent
-                        spacing: 6
+        Item {
+            id: paperTradeOverlayLayer
+            anchors.fill: unifiedGridRenderer
+            clip: true
+            z: 5
 
-                        Text {
-                            text: modelData.side === "BUY" ? "Buy" : "Sell"
-                            color: modelData.side === "BUY" ? "#8fb3ff" : "#ffc187"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                        Text {
-                            text: Number(modelData.qty).toFixed(4)
-                            color: "#d9e2ff"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                        Text {
-                            text: "Limit"
-                            color: "#97a7d8"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
+            function formatQty(value) {
+                return Number(value).toFixed(4)
+            }
+
+            function formatTagQty(value) {
+                const numeric = Number(value)
+                const fixed = Math.abs(numeric) >= 1e21
+                              ? numeric.toLocaleString(Qt.locale("C"), 'f', 0).replace(/,/g, "")
+                              : numeric.toFixed(12)
+                return fixed.replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "")
+            }
+
+            function formatPrice(value) {
+                // A scaled unit (PEPE x1M) shows 5.04 for 0.00000504, named by the axis tag.
+                const factor = priceAxisModel.unitFactor
+                if (factor > 1)
+                    return (Number(value) * factor).toFixed(2) + " " + priceAxisModel.unitLabel.split(" ").pop()
+                return "$" + Number(value).toFixed(2)
+            }
+
+            function formatPnl(value) {
+                const numeric = Number(value)
+                return (numeric >= 0 ? "+" : "") + "$" + numeric.toFixed(2)
+            }
+
+            function formatTagPnl(value) {
+                const numeric = Number(value)
+                return (numeric < 0 ? "-$" : "+$") + Math.abs(numeric).toFixed(2)
+            }
+
+            function formatPct(value) {
+                const numeric = Number(value)
+                return (numeric >= 0 ? "+" : "") + numeric.toFixed(2) + "%"
+            }
+
+            function percentBetween(entryPrice, targetPrice, isLong) {
+                const entry = Number(entryPrice)
+                const target = Number(targetPrice)
+                if (entry <= 0 || target <= 0)
+                    return 0
+                const raw = ((target - entry) / entry) * 100.0
+                return isLong ? raw : -raw
+            }
+
+            function priceToChartY(price) {
+                const _mappingRevision = paperTradeOverlayRenderer.mappingRevision
+                return paperTradeOverlayRenderer.screenYForPrice(Number(price))
+            }
+
+            Repeater {
+                model: paperTradeOverlayModel.openOrders
+                delegate: Item {
+                    anchors.fill: parent
+                    property real lineY: paperTradeOverlayLayer.priceToChartY(modelData.price)
+                    visible: lineY >= 0 && lineY <= parent.height
+                    onLineYChanged: paperTradeOverlayModel.logOrderOverlaySample(modelData.orderId, lineY, "line_y_changed")
+
+                    Rectangle {
+                        id: orderPill
+                        x: Math.max(8, parent.width - width - 18)
+                        y: Math.max(6, Math.min(parent.height - height - 6, lineY - height * 0.5))
+                        radius: 4
+                        color: "#0d1422"
+                        border.width: 1
+                        border.color: modelData.side === "BUY" ? "#4f8cff" : "#f59b5a"
+                        height: 22
+                        width: orderRow.implicitWidth + 16
+
+                        Row {
+                            id: orderRow
+                            anchors.centerIn: parent
+                            spacing: 6
+
+                            Text {
+                                text: modelData.side === "BUY" ? "Buy" : "Sell"
+                                color: modelData.side === "BUY" ? "#8fb3ff" : "#ffc187"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                            Text {
+                                text: Number(modelData.qty).toFixed(4)
+                                color: "#d9e2ff"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                            Text {
+                                text: "Limit"
+                                color: "#97a7d8"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
                         }
                     }
                 }
             }
-        }
 
-        Repeater {
-            model: Object.keys(paperTradeOverlayModel.activePosition).length ? 1 : 0
-            delegate: Item {
-                id: positionOverlayItem
-                objectName: "positionOverlayItem"
-                anchors.fill: parent
-                readonly property var pos: paperTradeOverlayModel.activePosition
-                property real lineY: paperTradeOverlayLayer.priceToChartY(pos.entryPrice)
-                property real markY: paperTradeOverlayLayer.priceToChartY(pos.markPrice)
-                property bool isLong: pos.side === "LONG"
-                property color lineColor: isLong ? "#4f8cff" : "#f26d6d"
-                property color pnlColor: Number(pos.totalPnl) >= 0 ? "#5be39b" : "#ff8c82"
-                property bool compactTag: paperTradeOverlayRenderer.paperPositionStyle === "tag"
-                property real topY: Math.max(0, Math.min(lineY, markY))
-                property real bottomY: Math.min(parent.height, Math.max(lineY, markY))
-                property real bandHeight: Math.max(1, bottomY - topY)
-                property bool riskDragging: false
-                visible: riskDragging || (lineY >= 0 && lineY <= parent.height) || (markY >= 0 && markY <= parent.height)
-                onLineYChanged: paperTradeOverlayModel.logPositionOverlaySample(lineY, markY, "entry_line_y_changed")
-                onMarkYChanged: paperTradeOverlayModel.logPositionOverlaySample(lineY, markY, "mark_line_y_changed")
+            Repeater {
+                model: Object.keys(paperTradeOverlayModel.activePosition).length ? 1 : 0
+                delegate: Item {
+                    id: positionOverlayItem
+                    objectName: "positionOverlayItem"
+                    anchors.fill: parent
+                    readonly property var pos: paperTradeOverlayModel.activePosition
+                    property real lineY: paperTradeOverlayLayer.priceToChartY(pos.entryPrice)
+                    property real markY: paperTradeOverlayLayer.priceToChartY(pos.markPrice)
+                    property bool isLong: pos.side === "LONG"
+                    property color lineColor: isLong ? "#4f8cff" : "#f26d6d"
+                    property color pnlColor: Number(pos.totalPnl) >= 0 ? "#5be39b" : "#ff8c82"
+                    property bool compactTag: paperTradeOverlayRenderer.paperPositionStyle === "tag"
+                    property real topY: Math.max(0, Math.min(lineY, markY))
+                    property real bottomY: Math.min(parent.height, Math.max(lineY, markY))
+                    property real bandHeight: Math.max(1, bottomY - topY)
+                    property bool riskDragging: false
+                    visible: riskDragging || (lineY >= 0 && lineY <= parent.height) || (markY >= 0 && markY <= parent.height)
+                    onLineYChanged: paperTradeOverlayModel.logPositionOverlaySample(lineY, markY, "entry_line_y_changed")
+                    onMarkYChanged: paperTradeOverlayModel.logPositionOverlaySample(lineY, markY, "mark_line_y_changed")
 
-                function dragPrice(mouseArea, mouseX, mouseY) {
-                    const y = root.chartYFromItem(mouseArea, mouseX, mouseY)
-                    paperTradeOverlayModel.updateRiskDrag(y)
-                }
-
-                function riskY(price) {
-                    return paperTradeOverlayLayer.priceToChartY(price)
-                }
-
-                readonly property bool riskShowConfirm: paperTradeOverlayModel.riskConfirmVisible
-
-                Rectangle {
-                    id: positionPill
-                    objectName: "positionPill"
-                    visible: !compactTag || (lineY >= 0 && lineY <= parent.height)
-                    x: Math.max(8, parent.width - width - (compactTag ? 8 : 18))
-                    y: Math.max(6, Math.min(parent.height - height - 6, lineY - height * 0.5))
-                    radius: 4
-                    color: "#101724"
-                    border.width: 1
-                    border.color: lineColor
-                    height: 24
-                    width: positionRow.implicitWidth + 18
-
-                    Row {
-                        id: positionRow
-                        anchors.centerIn: parent
-                        spacing: 8
-
-                        Text {
-                            objectName: "positionSideText"
-                            text: compactTag
-                                  ? (isLong ? "LONG " : "SHORT ") + paperTradeOverlayLayer.formatTagQty(pos.absQty)
-                                  : (isLong ? "Long " : "Short ") + paperTradeOverlayLayer.formatQty(pos.absQty)
-                            color: "#d9e2ff"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                        Text {
-                            text: compactTag
-                                  ? "· " + paperTradeOverlayLayer.formatTagPnl(pos.openPnl)
-                                  : paperTradeOverlayLayer.formatPnl(pos.openPnl) + " / " + paperTradeOverlayLayer.formatPct(pos.openPnlPct)
-                            color: compactTag ? (Number(pos.openPnl) >= 0 ? "#5be39b" : "#ff8c82") : pnlColor
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                        Text {
-                            visible: !compactTag
-                            text: "@ " + paperTradeOverlayLayer.formatPrice(pos.entryPrice)
-                            color: "#98a9db"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
+                    function dragPrice(mouseArea, mouseX, mouseY) {
+                        const y = root.chartYFromItem(mouseArea, mouseX, mouseY)
+                        paperTradeOverlayModel.updateRiskDrag(y)
                     }
-                }
 
-                Item {
-                    id: positionActionRow
-                    objectName: "positionActionRow"
-                    visible: paperTradeOverlayModel.canShowRiskControls() && (!compactTag || positionPill.visible)
-                    x: Math.max(8, positionPill.x - width - 10)
-                    y: Math.max(6, Math.min(parent.height - height - 6, lineY - height * 0.5))
+                    function riskY(price) {
+                        return paperTradeOverlayLayer.priceToChartY(price)
+                    }
 
-                    readonly property real _spacing: 6
-                    width: positionOverlayItem.riskShowConfirm
-                           ? (discardRect.width + _spacing + confirmRect.width)
-                           : (tpLauncherRect.width + _spacing + slLauncherRect.width)
-                    height: positionOverlayItem.riskShowConfirm ? 24 : 22
+                    readonly property bool riskShowConfirm: paperTradeOverlayModel.riskConfirmVisible
 
                     Rectangle {
-                        id: discardRect
-                        visible: positionOverlayItem.riskShowConfirm
-                        x: 0
-                        height: 24
-                        width: discardText.implicitWidth + 16
+                        id: positionPill
+                        objectName: "positionPill"
+                        visible: !compactTag || (lineY >= 0 && lineY <= parent.height)
+                        x: Math.max(8, parent.width - width - (compactTag ? 8 : 18))
+                        y: Math.max(6, Math.min(parent.height - height - 6, lineY - height * 0.5))
                         radius: 4
-                        color: "#1d2230"
+                        color: "#101724"
                         border.width: 1
-                        border.color: "#5a647c"
-
-                        Text {
-                            id: discardText
-                            anchors.centerIn: parent
-                            text: "Discard"
-                            color: "#d7dff7"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: paperTradeOverlayModel.discardStagedRisk()
-                        }
-                    }
-
-                    Rectangle {
-                        id: confirmRect
-                        visible: positionOverlayItem.riskShowConfirm
-                        x: discardRect.width + positionActionRow._spacing
+                        border.color: lineColor
                         height: 24
-                        width: confirmText.implicitWidth + 16
-                        radius: 4
-                        color: "#3b6cff"
-                        border.width: 1
-                        border.color: "#7da2ff"
+                        width: positionRow.implicitWidth + 18
 
-                        Text {
-                            id: confirmText
+                        Row {
+                            id: positionRow
                             anchors.centerIn: parent
-                            text: "Confirm"
-                            color: "#ffffff"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
+                            spacing: 8
+
+                            Text {
+                                objectName: "positionSideText"
+                                text: compactTag
+                                      ? (isLong ? "LONG " : "SHORT ") + paperTradeOverlayLayer.formatTagQty(pos.absQty)
+                                      : (isLong ? "Long " : "Short ") + paperTradeOverlayLayer.formatQty(pos.absQty)
+                                color: "#d9e2ff"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                            Text {
+                                text: compactTag
+                                      ? "· " + paperTradeOverlayLayer.formatTagPnl(pos.openPnl)
+                                      : paperTradeOverlayLayer.formatPnl(pos.openPnl) + " / " + paperTradeOverlayLayer.formatPct(pos.openPnlPct)
+                                color: compactTag ? (Number(pos.openPnl) >= 0 ? "#5be39b" : "#ff8c82") : pnlColor
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                            Text {
+                                visible: !compactTag
+                                text: "@ " + paperTradeOverlayLayer.formatPrice(pos.entryPrice)
+                                color: "#98a9db"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                        }
+                    }
+
+                    Item {
+                        id: positionActionRow
+                        objectName: "positionActionRow"
+                        visible: paperTradeOverlayModel.canShowRiskControls() && (!compactTag || positionPill.visible)
+                        x: Math.max(8, positionPill.x - width - 10)
+                        y: Math.max(6, Math.min(parent.height - height - 6, lineY - height * 0.5))
+
+                        readonly property real _spacing: 6
+                        width: positionOverlayItem.riskShowConfirm
+                               ? (discardRect.width + _spacing + confirmRect.width)
+                               : (tpLauncherRect.width + _spacing + slLauncherRect.width)
+                        height: positionOverlayItem.riskShowConfirm ? 24 : 22
+
+                        Rectangle {
+                            id: discardRect
+                            visible: positionOverlayItem.riskShowConfirm
+                            x: 0
+                            height: 24
+                            width: discardText.implicitWidth + 16
+                            radius: 4
+                            color: "#1d2230"
+                            border.width: 1
+                            border.color: "#5a647c"
+
+                            Text {
+                                id: discardText
+                                anchors.centerIn: parent
+                                text: "Discard"
+                                color: "#d7dff7"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: paperTradeOverlayModel.discardStagedRisk()
+                            }
                         }
 
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: paperTradeOverlayModel.confirmStagedRisk()
+                        Rectangle {
+                            id: confirmRect
+                            visible: positionOverlayItem.riskShowConfirm
+                            x: discardRect.width + positionActionRow._spacing
+                            height: 24
+                            width: confirmText.implicitWidth + 16
+                            radius: 4
+                            color: "#3b6cff"
+                            border.width: 1
+                            border.color: "#7da2ff"
+
+                            Text {
+                                id: confirmText
+                                anchors.centerIn: parent
+                                text: "Confirm"
+                                color: "#ffffff"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: paperTradeOverlayModel.confirmStagedRisk()
+                            }
+                        }
+
+                        Rectangle {
+                            id: tpLauncherRect
+                            visible: !positionOverlayItem.riskShowConfirm
+                            x: 0
+                            height: 22
+                            width: tpLauncherText.implicitWidth + 14
+                            radius: 4
+                            color: "#0d1422"
+                            border.width: 1
+                            border.color: "#13c9a7"
+
+                            Text {
+                                id: tpLauncherText
+                                anchors.centerIn: parent
+                                text: "TP"
+                                color: "#13c9a7"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                        }
+
+                        Rectangle {
+                            id: slLauncherRect
+                            visible: !positionOverlayItem.riskShowConfirm
+                            x: tpLauncherRect.width + positionActionRow._spacing
+                            height: 22
+                            width: slLauncherText.implicitWidth + 14
+                            radius: 4
+                            color: "#0d1422"
+                            border.width: 1
+                            border.color: "#f0ab28"
+
+                            Text {
+                                id: slLauncherText
+                                anchors.centerIn: parent
+                                text: "SL"
+                                color: "#f0ab28"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
                         }
                     }
 
                     Rectangle {
-                        id: tpLauncherRect
-                        visible: !positionOverlayItem.riskShowConfirm
-                        x: 0
+                        id: tpPillRect
+                        visible: paperTradeOverlayModel.riskState.hasTakeProfit
+                        x: Math.max(8, parent.width - width - 18)
+                        y: Math.max(6, Math.min(parent.height - height - 6, riskY(paperTradeOverlayModel.riskState.takeProfitPrice) - height * 0.5))
                         height: 22
-                        width: tpLauncherText.implicitWidth + 14
+                        width: tpRow.implicitWidth + 16
                         radius: 4
                         color: "#0d1422"
                         border.width: 1
                         border.color: "#13c9a7"
 
-                        Text {
-                            id: tpLauncherText
+                        Row {
+                            id: tpRow
                             anchors.centerIn: parent
-                            text: "TP"
-                            color: "#13c9a7"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
+                            spacing: 8
+
+                            Text {
+                                text: "TP"
+                                color: "#13c9a7"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                            Text {
+                                text: paperTradeOverlayLayer.formatPct(paperTradeOverlayLayer.percentBetween(pos.entryPrice, paperTradeOverlayModel.riskState.takeProfitPrice, isLong))
+                                color: "#9df0dc"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
                         }
                     }
 
                     Rectangle {
-                        id: slLauncherRect
-                        visible: !positionOverlayItem.riskShowConfirm
-                        x: tpLauncherRect.width + positionActionRow._spacing
+                        id: slPillRect
+                        visible: paperTradeOverlayModel.riskState.hasStopLoss
+                        x: Math.max(8, parent.width - width - 18)
+                        y: Math.max(6, Math.min(parent.height - height - 6, riskY(paperTradeOverlayModel.riskState.stopLossPrice) - height * 0.5))
                         height: 22
-                        width: slLauncherText.implicitWidth + 14
+                        width: slRow.implicitWidth + 16
                         radius: 4
                         color: "#0d1422"
                         border.width: 1
                         border.color: "#f0ab28"
 
-                        Text {
-                            id: slLauncherText
+                        Row {
+                            id: slRow
                             anchors.centerIn: parent
-                            text: "SL"
-                            color: "#f0ab28"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
+                            spacing: 8
+
+                            Text {
+                                text: "SL"
+                                color: "#f0ab28"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                            Text {
+                                text: paperTradeOverlayLayer.formatPct(paperTradeOverlayLayer.percentBetween(pos.entryPrice, paperTradeOverlayModel.riskState.stopLossPrice, isLong))
+                                color: "#ffd480"
+                                font.pixelSize: 11
+                                font.family: "Roboto Mono"
+                            }
+                        }
+                    }
+
+                    MouseArea {
+                        id: riskDragCapture
+                        anchors.fill: parent
+                        z: 100
+                        preventStealing: true
+
+                        function hitTarget(mx, my) {
+                            var targets = [
+                                { item: tpLauncherRect, leg: "tp" },
+                                { item: slLauncherRect, leg: "sl" },
+                                { item: tpPillRect,     leg: "tp" },
+                                { item: slPillRect,     leg: "sl" }
+                            ]
+                            for (var i = 0; i < targets.length; ++i) {
+                                var t = targets[i]
+                                if (!t.item.visible) continue
+                                var p = t.item.mapToItem(positionOverlayItem, 0, 0)
+                                if (mx >= p.x && mx <= p.x + t.item.width &&
+                                    my >= p.y && my <= p.y + t.item.height)
+                                    return t.leg
+                            }
+                            return ""
+                        }
+
+                        onPressed: function(mouse) {
+                            var leg = hitTarget(mouse.x, mouse.y)
+                            if (leg !== "" && paperTradeOverlayModel.beginRiskDrag(leg)) {
+                                positionOverlayItem.riskDragging = true
+                                positionOverlayItem.dragPrice(riskDragCapture, mouse.x, mouse.y)
+                            } else {
+                                mouse.accepted = false
+                            }
+                        }
+                        onPositionChanged: function(mouse) {
+                            if (pressed)
+                                positionOverlayItem.dragPrice(riskDragCapture, mouse.x, mouse.y)
+                        }
+                        onReleased: function() {
+                            positionOverlayItem.riskDragging = false
+                            paperTradeOverlayModel.endRiskDrag()
+                        }
+                        onCanceled: function() {
+                            positionOverlayItem.riskDragging = false
+                            paperTradeOverlayModel.endRiskDrag()
                         }
                     }
                 }
+            }
+        }
+
+        Item {
+            id: gridLines
+            anchors.fill: unifiedGridRenderer
+            clip: true
+            visible: root.showTimeGrid
+            z: 3
+            enabled: false
+
+            Repeater {
+                id: gridRepeater
+                model: root.showTimeGrid ? timeAxisModel : null
 
                 Rectangle {
-                    id: tpPillRect
-                    visible: paperTradeOverlayModel.riskState.hasTakeProfit
-                    x: Math.max(8, parent.width - width - 18)
-                    y: Math.max(6, Math.min(parent.height - height - 6, riskY(paperTradeOverlayModel.riskState.takeProfitPrice) - height * 0.5))
-                    height: 22
-                    width: tpRow.implicitWidth + 16
-                    radius: 4
-                    color: "#0d1422"
-                    border.width: 1
-                    border.color: "#13c9a7"
+                    width: 1
+                    height: parent.height
+                    color: model.isMajorTick ? "#F0F0F0" : "#DCDCDC"
+                    visible: root.showTimeGrid
 
-                    Row {
-                        id: tpRow
-                        anchors.centerIn: parent
-                        spacing: 8
-
-                        Text {
-                            text: "TP"
-                            color: "#13c9a7"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                        Text {
-                            text: paperTradeOverlayLayer.formatPct(paperTradeOverlayLayer.percentBetween(pos.entryPrice, paperTradeOverlayModel.riskState.takeProfitPrice, isLong))
-                            color: "#9df0dc"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: slPillRect
-                    visible: paperTradeOverlayModel.riskState.hasStopLoss
-                    x: Math.max(8, parent.width - width - 18)
-                    y: Math.max(6, Math.min(parent.height - height - 6, riskY(paperTradeOverlayModel.riskState.stopLossPrice) - height * 0.5))
-                    height: 22
-                    width: slRow.implicitWidth + 16
-                    radius: 4
-                    color: "#0d1422"
-                    border.width: 1
-                    border.color: "#f0ab28"
-
-                    Row {
-                        id: slRow
-                        anchors.centerIn: parent
-                        spacing: 8
-
-                        Text {
-                            text: "SL"
-                            color: "#f0ab28"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                        Text {
-                            text: paperTradeOverlayLayer.formatPct(paperTradeOverlayLayer.percentBetween(pos.entryPrice, paperTradeOverlayModel.riskState.stopLossPrice, isLong))
-                            color: "#ffd480"
-                            font.pixelSize: 11
-                            font.family: "Roboto Mono"
-                        }
-                    }
-                }
-
-                MouseArea {
-                    id: riskDragCapture
-                    anchors.fill: parent
-                    z: 100
-                    preventStealing: true
-
-                    function hitTarget(mx, my) {
-                        var targets = [
-                            { item: tpLauncherRect, leg: "tp" },
-                            { item: slLauncherRect, leg: "sl" },
-                            { item: tpPillRect,     leg: "tp" },
-                            { item: slPillRect,     leg: "sl" }
-                        ]
-                        for (var i = 0; i < targets.length; ++i) {
-                            var t = targets[i]
-                            if (!t.item.visible) continue
-                            var p = t.item.mapToItem(positionOverlayItem, 0, 0)
-                            if (mx >= p.x && mx <= p.x + t.item.width &&
-                                my >= p.y && my <= p.y + t.item.height)
-                                return t.leg
-                        }
-                        return ""
-                    }
-
-                    onPressed: function(mouse) {
-                        var leg = hitTarget(mouse.x, mouse.y)
-                        if (leg !== "" && paperTradeOverlayModel.beginRiskDrag(leg)) {
-                            positionOverlayItem.riskDragging = true
-                            positionOverlayItem.dragPrice(riskDragCapture, mouse.x, mouse.y)
-                        } else {
-                            mouse.accepted = false
-                        }
-                    }
-                    onPositionChanged: function(mouse) {
-                        if (pressed)
-                            positionOverlayItem.dragPrice(riskDragCapture, mouse.x, mouse.y)
-                    }
-                    onReleased: function() {
-                        positionOverlayItem.riskDragging = false
-                        paperTradeOverlayModel.endRiskDrag()
-                    }
-                    onCanceled: function() {
-                        positionOverlayItem.riskDragging = false
-                        paperTradeOverlayModel.endRiskDrag()
-                    }
+                    // The time axis model maps through the raster camera (drag included).
+                    x: model.position
                 }
             }
         }
-    }
-    
-    Item {
-        id: gridLines
-        anchors.fill: unifiedGridRenderer
-        clip: true
-        visible: root.showTimeGrid
-        z: 3
-        enabled: false
 
-        Repeater {
-            id: gridRepeater
-            model: root.showTimeGrid ? timeAxisModel : null
-            
-            Rectangle {
-                width: 1
-                height: parent.height
-                color: model.isMajorTick ? "#F0F0F0" : "#DCDCDC"
-                visible: root.showTimeGrid
-                
-                // The time axis model maps through the raster camera (drag included).
-                x: model.position
-            }
-        }
-    }
-    
-    Rectangle {
-        id: priceAxisChrome
-        objectName: "priceAxisChrome"
-        anchors.right: parent.right
-        anchors.top: parent.top
-        anchors.bottom: axisCorner.top
-        width: root.priceAxisColumnPx
-        color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
         Rectangle {
-            objectName: "priceAxisDivider"
-            anchors.left: parent.left
-            anchors.top: parent.top
-            anchors.bottom: parent.bottom
-            width: 1
-            color: "#2B3138"
-        }
-        clip: true
-        z: 0
-    }
-
-    Item {
-        id: priceAxis
-        objectName: "priceAxisControl"
-        anchors.fill: priceAxisChrome
-        enabled: true
-        clip: true
-        z: 5
-        activeFocusOnTab: true
-        Accessible.role: Accessible.Pane
-        Accessible.name: "Price axis"
-        Accessible.description: "Drag or scroll to zoom price. Up/Down zoom; Home fits visible prices."
-        Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
-                unifiedGridRenderer.view.zoomPriceClicks(event.key === Qt.Key_Up ? 1 : -1,
-                                                    unifiedGridRenderer.height / 2)
-                event.accepted = true
-            } else if (event.key === Qt.Key_Home) {
-                unifiedGridRenderer.view.fitPriceToData()
-                event.accepted = true
-            }
-        }
-        Rectangle {
-            anchors.fill: parent
-            color: "transparent"
-            border.color: uiTheme ? uiTheme.accent : "#72b7e8"
-            visible: priceAxis.activeFocus
-        }
-
-        PriceAxisModel {
-            id: priceAxisModel
-            target: unifiedGridRenderer
-            tickSize: unifiedGridRenderer.view.heatmapTickSize
-            symbol: root.symbol
-        }
-
-        // The scaled display unit of a tiny-priced symbol: "PEPE x1M" (5.04 = 0.00000504).
-        Rectangle {
-            objectName: "priceUnitTag"
-            visible: priceAxisModel.unitLabel !== ""
-            anchors.bottom: parent.bottom
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottomMargin: 4
-            width: unitTagText.implicitWidth + 10
-            height: unitTagText.implicitHeight + 4
-            radius: 3
-            color: Qt.rgba(0.95, 0.75, 0.2, 0.92)
-            z: 2
-            Text {
-                id: unitTagText
-                anchors.centerIn: parent
-                text: priceAxisModel.unitLabel
-                color: "#141414"
-                font.family: "Roboto Mono"
-                font.pixelSize: 12
-                font.bold: true
-            }
-        }
-
-        MouseArea {
-            id: priceAxisMouse
-            anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            hoverEnabled: true
-            preventStealing: true
-            cursorShape: Qt.SizeVerCursor
-
-            property real lastY: 0
-
-            onPressed: function(mouse) {
-                priceAxis.forceActiveFocus()
-                lastY = mouse.y
-            }
-            onPositionChanged: function(mouse) {
-                if (!pressed)
-                    return
-                const p = root.mapPriceAxisPoint(priceAxis, mouse.x, mouse.y)
-                const deltaY = mouse.y - lastY
-                lastY = mouse.y
-                // Continuous while dragging; the release settles on a zoom rung.
-                unifiedGridRenderer.view.zoomPriceDrag(-deltaY * 24.0, p.y)
-            }
-            // Auto price scale on: fit the visible candles (live price when none).
-            onDoubleClicked: unifiedGridRenderer.view.fitPriceToData()
-            onReleased: unifiedGridRenderer.view.endZoomGesture()
-            onCanceled: unifiedGridRenderer.view.endZoomGesture()
-        }
-        ChartToolTip {
-            parent: root
-            pointerItem: priceAxisMouse
-            visible: priceAxisMouse.containsMouse
-            text: "Price axis · drag/scroll to zoom; double-click or Home to fit"
-        }
-
-        WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            target: null
-
-            onWheel: function(event) {
-                const p = root.mapPriceAxisPoint(priceAxis, event.x, event.y)
-                unifiedGridRenderer.view.zoomPriceWheel(event.angleDelta.y, event.pixelDelta.y,
-                                                   event.phase, p.y)
-                event.accepted = true
-            }
-        }
-    }
-    
-    Rectangle {
-        id: timeAxisChrome
-        objectName: "timeAxisChrome"
-        anchors.left: parent.left
-        anchors.right: axisCorner.left
-        anchors.bottom: parent.bottom  
-        height: unifiedGridRenderer.timeAxisHeightPx
-        color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
-        Rectangle {
-            objectName: "timeAxisDivider"
-            anchors.left: parent.left
+            id: priceAxisChrome
+            objectName: "priceAxisChrome"
             anchors.right: parent.right
             anchors.top: parent.top
-            height: 1
-            color: "#2B3138"
-        }
-        clip: true
-        z: 0
-    }
-
-    Item {
-        id: timeAxis
-        objectName: "timeAxisControl"
-        anchors.fill: timeAxisChrome
-        enabled: true
-        clip: true
-        z: 5
-        activeFocusOnTab: true
-        Accessible.role: Accessible.Pane
-        Accessible.name: "Time axis"
-        Accessible.description: "Drag or scroll to zoom time. Left/Right zoom; Home resets the live view."
-        Keys.onPressed: function(event) {
-            if (event.key === Qt.Key_Right || event.key === Qt.Key_Left) {
-                unifiedGridRenderer.view.zoomTimeClicks(event.key === Qt.Key_Right ? 1 : -1,
-                                                   unifiedGridRenderer.width / 2)
-                event.accepted = true
-            } else if (event.key === Qt.Key_Home) {
-                unifiedGridRenderer.view.resetView()
-                event.accepted = true
+            anchors.bottom: axisCorner.top
+            width: root.priceAxisColumnPx
+            color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
+            Rectangle {
+                objectName: "priceAxisDivider"
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 1
+                color: "#2B3138"
             }
-        }
-        Rectangle {
-            anchors.fill: parent
-            color: "transparent"
-            border.color: uiTheme ? uiTheme.accent : "#72b7e8"
-            visible: timeAxis.activeFocus
+            clip: true
+            z: 0
         }
 
-        TimeAxisModel {
-            id: timeAxisModel
-            target: unifiedGridRenderer
-        }
-
-        MouseArea {
-            id: timeAxisMouse
-            anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            hoverEnabled: true
-            preventStealing: true
-            cursorShape: Qt.SizeHorCursor
-
-            property real lastX: 0
-
-            onPressed: function(mouse) {
-                timeAxis.forceActiveFocus()
-                lastX = mouse.x
-            }
-            onPositionChanged: function(mouse) {
-                if (!pressed)
-                    return
-                const p = root.mapTimeAxisPoint(timeAxis, mouse.x, mouse.y)
-                const deltaX = mouse.x - lastX
-                lastX = mouse.x
-                // Continuous while dragging; the release settles on a zoom rung.
-                unifiedGridRenderer.view.zoomTimeDrag(deltaX * 24.0, p.x)
-            }
-            // The default view: initial span at the live edge, follow-live, auto price scale.
-            onDoubleClicked: unifiedGridRenderer.view.resetView()
-            onReleased: unifiedGridRenderer.view.endZoomGesture()
-            onCanceled: unifiedGridRenderer.view.endZoomGesture()
-        }
-        ChartToolTip {
-            parent: root
-            pointerItem: timeAxisMouse
-            visible: timeAxisMouse.containsMouse
-            text: "Time axis · drag/scroll to zoom; double-click or Home to reset live view"
-        }
-
-        WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            target: null
-
-            onWheel: function(event) {
-                const p = root.mapTimeAxisPoint(timeAxis, event.x, event.y)
-                unifiedGridRenderer.view.zoomTimeWheel(event.angleDelta.y, event.pixelDelta.y,
-                                                  event.phase, p.x)
-                event.accepted = true
-            }
-        }
-    }
-    
-    Rectangle {
-        id: axisCorner
-        objectName: "axisCorner"
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        width: root.priceAxisColumnPx
-        height: unifiedGridRenderer.timeAxisHeightPx
-        color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
-        border.color: Qt.rgba(1, 1, 1, 0.3)
-        border.width: 1
-        z: 0
-    }
-
-    // Price scale and live-time follow are independent viewport controls. A
-    // price-axis drag turns P off; panning away from the right edge turns L off.
-    // Lock to mid (M) replaces P (either turns the other off); a price-axis zoom,
-    // a keyboard price pan or a price fit turns it off.
-    Row {
-        id: axisCornerButtons
-        objectName: "axisCornerButtons"
-        anchors.centerIn: axisCorner
-        spacing: 3
-        z: 6
-
-        Rectangle {
-            id: autoPriceScaleButton
-            objectName: "autoPriceScaleButton"
-            width: Math.min(21, axisCorner.height - 6)
-            height: width
-            radius: 3
+        Item {
+            id: priceAxis
+            objectName: "priceAxisControl"
+            anchors.fill: priceAxisChrome
+            enabled: true
+            clip: true
+            z: 5
             activeFocusOnTab: true
-            color: unifiedGridRenderer.view.autoPriceScale ? "#2962ff" : "transparent"
-            border.width: 1
-            border.color: activeFocus || autoPriceScaleMouse.containsMouse ? "#9cc8ff" : "#5a6370"
-            Accessible.role: Accessible.Button
-            Accessible.checkable: true
-            Accessible.checked: unifiedGridRenderer.view.autoPriceScale
-            Accessible.name: "Auto price scale"
-            Accessible.description: "Fit price to visible candles. Press P to toggle. Independent of follow live time."
-            Accessible.onPressAction: unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale
-            Text {
-                anchors.centerIn: parent
-                text: "P"
-                font.pixelSize: 11
-                font.bold: true
-                color: unifiedGridRenderer.view.autoPriceScale ? "#ffffff" : "#9aa4b2"
-            }
-            MouseArea {
-                id: autoPriceScaleMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    autoPriceScaleButton.forceActiveFocus()
-                    unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale
+            Accessible.role: Accessible.Pane
+            Accessible.name: "Price axis"
+            Accessible.description: "Drag or scroll to zoom price. Up/Down zoom; Home fits visible prices."
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                    unifiedGridRenderer.view.zoomPriceClicks(event.key === Qt.Key_Up ? 1 : -1,
+                                                        unifiedGridRenderer.height / 2)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Home) {
+                    unifiedGridRenderer.view.fitPriceToData()
+                    event.accepted = true
                 }
+            }
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.color: uiTheme ? uiTheme.accent : "#72b7e8"
+                visible: priceAxis.activeFocus
+            }
+
+            PriceAxisModel {
+                id: priceAxisModel
+                target: unifiedGridRenderer
+                tickSize: unifiedGridRenderer.view.heatmapTickSize
+                symbol: root.symbol
+            }
+
+            // The scaled display unit of a tiny-priced symbol: "PEPE x1M" (5.04 = 0.00000504).
+            Rectangle {
+                objectName: "priceUnitTag"
+                visible: priceAxisModel.unitLabel !== ""
+                anchors.bottom: parent.bottom
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottomMargin: 4
+                width: unitTagText.implicitWidth + 10
+                height: unitTagText.implicitHeight + 4
+                radius: 3
+                color: Qt.rgba(0.95, 0.75, 0.2, 0.92)
+                z: 2
+                Text {
+                    id: unitTagText
+                    anchors.centerIn: parent
+                    text: priceAxisModel.unitLabel
+                    color: "#141414"
+                    font.family: "Roboto Mono"
+                    font.pixelSize: 12
+                    font.bold: true
+                }
+            }
+
+            MouseArea {
+                id: priceAxisMouse
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: Qt.SizeVerCursor
+
+                property real lastY: 0
+
+                onPressed: function(mouse) {
+                    priceAxis.forceActiveFocus()
+                    lastY = mouse.y
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    const p = root.mapPriceAxisPoint(priceAxis, mouse.x, mouse.y)
+                    const deltaY = mouse.y - lastY
+                    lastY = mouse.y
+                    // Continuous while dragging; the release settles on a zoom rung.
+                    unifiedGridRenderer.view.zoomPriceDrag(-deltaY * 24.0, p.y)
+                }
+                // Auto price scale on: fit the visible candles (live price when none).
+                onDoubleClicked: unifiedGridRenderer.view.fitPriceToData()
+                onReleased: unifiedGridRenderer.view.endZoomGesture()
+                onCanceled: unifiedGridRenderer.view.endZoomGesture()
             }
             ChartToolTip {
                 parent: root
-                pointerItem: autoPriceScaleMouse
-                visible: autoPriceScaleMouse.containsMouse
-                text: "P · Auto price scale: fit visible candles"
+                pointerItem: priceAxisMouse
+                visible: priceAxisMouse.containsMouse
+                text: "Price axis · drag/scroll to zoom; double-click or Home to fit"
             }
-            Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale
+
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                target: null
+
+                onWheel: function(event) {
+                    const p = root.mapPriceAxisPoint(priceAxis, event.x, event.y)
+                    unifiedGridRenderer.view.zoomPriceWheel(event.angleDelta.y, event.pixelDelta.y,
+                                                       event.phase, p.y)
                     event.accepted = true
                 }
             }
         }
+
         Rectangle {
-            id: followLiveButton
-            objectName: "followLiveButton"
-            width: Math.min(21, axisCorner.height - 6)
-            height: width
-            radius: 3
-            activeFocusOnTab: true
-            color: unifiedGridRenderer.view.autoScrollEnabled ? "#2962ff" : "transparent"
-            border.width: 1
-            border.color: activeFocus || followLiveMouse.containsMouse ? "#9cc8ff" : "#5a6370"
-            Accessible.role: Accessible.Button
-            Accessible.checkable: true
-            Accessible.checked: unifiedGridRenderer.view.autoScrollEnabled
-            Accessible.name: "Follow live time"
-            Accessible.description: "Keep the newest time at the right edge. Press " + root.followLiveShortcutLabel + " (or " + root.followLiveAliasLabel + ") to toggle. Independent of auto price scale."
-            Accessible.onPressAction: unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled)
-            Text {
-                anchors.centerIn: parent
-                text: "L"
-                font.pixelSize: 11
-                font.bold: true
-                color: unifiedGridRenderer.view.autoScrollEnabled ? "#ffffff" : "#9aa4b2"
+            id: timeAxisChrome
+            objectName: "timeAxisChrome"
+            anchors.left: parent.left
+            anchors.right: axisCorner.left
+            anchors.bottom: parent.bottom  
+            height: unifiedGridRenderer.timeAxisHeightPx
+            color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
+            Rectangle {
+                objectName: "timeAxisDivider"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 1
+                color: "#2B3138"
             }
-            MouseArea {
-                id: followLiveMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    followLiveButton.forceActiveFocus()
-                    unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled)
+            clip: true
+            z: 0
+        }
+
+        Item {
+            id: timeAxis
+            objectName: "timeAxisControl"
+            anchors.fill: timeAxisChrome
+            enabled: true
+            clip: true
+            z: 5
+            activeFocusOnTab: true
+            Accessible.role: Accessible.Pane
+            Accessible.name: "Time axis"
+            Accessible.description: "Drag or scroll to zoom time. Left/Right zoom; Home resets the live view."
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Right || event.key === Qt.Key_Left) {
+                    unifiedGridRenderer.view.zoomTimeClicks(event.key === Qt.Key_Right ? 1 : -1,
+                                                       unifiedGridRenderer.width / 2)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Home) {
+                    unifiedGridRenderer.view.resetView()
+                    event.accepted = true
                 }
             }
-            ChartToolTip {
-                objectName: "followLiveToolTip"
-                parent: root
-                pointerItem: followLiveMouse
-                visible: followLiveMouse.containsMouse
-                text: root.followLiveShortcutLabel + " · Follow live time: keep newest data in view"
+            Rectangle {
+                anchors.fill: parent
+                color: "transparent"
+                border.color: uiTheme ? uiTheme.accent : "#72b7e8"
+                visible: timeAxis.activeFocus
             }
-            Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled)
+
+            TimeAxisModel {
+                id: timeAxisModel
+                target: unifiedGridRenderer
+            }
+
+            MouseArea {
+                id: timeAxisMouse
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: Qt.SizeHorCursor
+
+                property real lastX: 0
+
+                onPressed: function(mouse) {
+                    timeAxis.forceActiveFocus()
+                    lastX = mouse.x
+                }
+                onPositionChanged: function(mouse) {
+                    if (!pressed)
+                        return
+                    const p = root.mapTimeAxisPoint(timeAxis, mouse.x, mouse.y)
+                    const deltaX = mouse.x - lastX
+                    lastX = mouse.x
+                    // Continuous while dragging; the release settles on a zoom rung.
+                    unifiedGridRenderer.view.zoomTimeDrag(deltaX * 24.0, p.x)
+                }
+                // The default view: initial span at the live edge, follow-live, auto price scale.
+                onDoubleClicked: unifiedGridRenderer.view.resetView()
+                onReleased: unifiedGridRenderer.view.endZoomGesture()
+                onCanceled: unifiedGridRenderer.view.endZoomGesture()
+            }
+            ChartToolTip {
+                parent: root
+                pointerItem: timeAxisMouse
+                visible: timeAxisMouse.containsMouse
+                text: "Time axis · drag/scroll to zoom; double-click or Home to reset live view"
+            }
+
+            WheelHandler {
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                target: null
+
+                onWheel: function(event) {
+                    const p = root.mapTimeAxisPoint(timeAxis, event.x, event.y)
+                    unifiedGridRenderer.view.zoomTimeWheel(event.angleDelta.y, event.pixelDelta.y,
+                                                      event.phase, p.x)
                     event.accepted = true
                 }
             }
         }
+
         Rectangle {
-            id: lockToMidButton
-            objectName: "lockToMidButton"
-            width: Math.min(21, axisCorner.height - 6)
-            height: width
-            radius: 3
-            activeFocusOnTab: true
-            color: unifiedGridRenderer.view.lockToMid ? "#2962ff" : "transparent"
+            id: axisCorner
+            objectName: "axisCorner"
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            width: root.priceAxisColumnPx
+            height: unifiedGridRenderer.timeAxisHeightPx
+            color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
+            border.color: Qt.rgba(1, 1, 1, 0.3)
             border.width: 1
-            border.color: activeFocus || lockToMidMouse.containsMouse ? "#9cc8ff" : "#5a6370"
-            Accessible.role: Accessible.Button
-            Accessible.checkable: true
-            Accessible.checked: unifiedGridRenderer.view.lockToMid
-            Accessible.name: "Lock to mid"
-            Accessible.description: "Keep the book mid centred. Press M to toggle. Replaces auto price scale; a price-axis zoom turns it off."
-            Accessible.onPressAction: unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
-            Text {
-                anchors.centerIn: parent
-                text: "M"
-                font.pixelSize: 11
-                font.bold: true
-                color: unifiedGridRenderer.view.lockToMid ? "#ffffff" : "#9aa4b2"
-            }
-            MouseArea {
-                id: lockToMidMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    lockToMidButton.forceActiveFocus()
-                    unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
+            z: 0
+        }
+
+        // Price scale and live-time follow are independent viewport controls. A
+        // price-axis drag turns P off; panning away from the right edge turns L off.
+        // Lock to mid (M) replaces P (either turns the other off); a price-axis zoom,
+        // a keyboard price pan or a price fit turns it off.
+        Row {
+            id: axisCornerButtons
+            objectName: "axisCornerButtons"
+            anchors.centerIn: axisCorner
+            spacing: 3
+            z: 6
+
+            Rectangle {
+                id: autoPriceScaleButton
+                objectName: "autoPriceScaleButton"
+                width: Math.min(21, axisCorner.height - 6)
+                height: width
+                radius: 3
+                activeFocusOnTab: true
+                color: unifiedGridRenderer.view.autoPriceScale ? "#2962ff" : "transparent"
+                border.width: 1
+                border.color: activeFocus || autoPriceScaleMouse.containsMouse ? "#9cc8ff" : "#5a6370"
+                Accessible.role: Accessible.Button
+                Accessible.checkable: true
+                Accessible.checked: unifiedGridRenderer.view.autoPriceScale
+                Accessible.name: "Auto price scale"
+                Accessible.description: "Fit price to visible candles. Press P to toggle. Independent of follow live time."
+                Accessible.onPressAction: unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale
+                Text {
+                    anchors.centerIn: parent
+                    text: "P"
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: unifiedGridRenderer.view.autoPriceScale ? "#ffffff" : "#9aa4b2"
+                }
+                MouseArea {
+                    id: autoPriceScaleMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        autoPriceScaleButton.forceActiveFocus()
+                        unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale
+                    }
+                }
+                ChartToolTip {
+                    parent: root
+                    pointerItem: autoPriceScaleMouse
+                    visible: autoPriceScaleMouse.containsMouse
+                    text: "P · Auto price scale: fit visible candles"
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        unifiedGridRenderer.view.autoPriceScale = !unifiedGridRenderer.view.autoPriceScale
+                        event.accepted = true
+                    }
                 }
             }
-            ChartToolTip {
-                parent: root
-                pointerItem: lockToMidMouse
-                visible: lockToMidMouse.containsMouse
-                text: "M · Lock to mid: keep the book mid centred"
+            Rectangle {
+                id: followLiveButton
+                objectName: "followLiveButton"
+                width: Math.min(21, axisCorner.height - 6)
+                height: width
+                radius: 3
+                activeFocusOnTab: true
+                color: unifiedGridRenderer.view.autoScrollEnabled ? "#2962ff" : "transparent"
+                border.width: 1
+                border.color: activeFocus || followLiveMouse.containsMouse ? "#9cc8ff" : "#5a6370"
+                Accessible.role: Accessible.Button
+                Accessible.checkable: true
+                Accessible.checked: unifiedGridRenderer.view.autoScrollEnabled
+                Accessible.name: "Follow live time"
+                Accessible.description: "Keep the newest time at the right edge. Press " + root.followLiveShortcutLabel + " (or " + root.followLiveAliasLabel + ") to toggle. Independent of auto price scale."
+                Accessible.onPressAction: unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled)
+                Text {
+                    anchors.centerIn: parent
+                    text: "L"
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: unifiedGridRenderer.view.autoScrollEnabled ? "#ffffff" : "#9aa4b2"
+                }
+                MouseArea {
+                    id: followLiveMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        followLiveButton.forceActiveFocus()
+                        unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled)
+                    }
+                }
+                ChartToolTip {
+                    objectName: "followLiveToolTip"
+                    parent: root
+                    pointerItem: followLiveMouse
+                    visible: followLiveMouse.containsMouse
+                    text: root.followLiveShortcutLabel + " · Follow live time: keep newest data in view"
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        unifiedGridRenderer.view.enableAutoScroll(!unifiedGridRenderer.view.autoScrollEnabled)
+                        event.accepted = true
+                    }
+                }
             }
-            Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                    unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
-                    event.accepted = true
+            Rectangle {
+                id: lockToMidButton
+                objectName: "lockToMidButton"
+                width: Math.min(21, axisCorner.height - 6)
+                height: width
+                radius: 3
+                activeFocusOnTab: true
+                color: unifiedGridRenderer.view.lockToMid ? "#2962ff" : "transparent"
+                border.width: 1
+                border.color: activeFocus || lockToMidMouse.containsMouse ? "#9cc8ff" : "#5a6370"
+                Accessible.role: Accessible.Button
+                Accessible.checkable: true
+                Accessible.checked: unifiedGridRenderer.view.lockToMid
+                Accessible.name: "Lock to mid"
+                Accessible.description: "Keep the book mid centred. Press M to toggle. Replaces auto price scale; a price-axis zoom turns it off."
+                Accessible.onPressAction: unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
+                Text {
+                    anchors.centerIn: parent
+                    text: "M"
+                    font.pixelSize: 11
+                    font.bold: true
+                    color: unifiedGridRenderer.view.lockToMid ? "#ffffff" : "#9aa4b2"
+                }
+                MouseArea {
+                    id: lockToMidMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        lockToMidButton.forceActiveFocus()
+                        unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
+                    }
+                }
+                ChartToolTip {
+                    parent: root
+                    pointerItem: lockToMidMouse
+                    visible: lockToMidMouse.containsMouse
+                    text: "M · Lock to mid: keep the book mid centred"
+                }
+                Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        unifiedGridRenderer.view.lockToMid = !unifiedGridRenderer.view.lockToMid
+                        event.accepted = true
+                    }
                 }
             }
         }
-    }
 
-    Rectangle {
-        id: fpsOverlay
-        anchors.left: parent.left
-        anchors.top: parent.top
-        anchors.leftMargin: 8
-        anchors.topMargin: 6
-        color: Qt.rgba(0, 0, 0, 0.45)
-        radius: 4
-        z: 10
-        visible: unifiedGridRenderer.debug.showGpuStatsOverlay
-        width: Math.max(fpsText.implicitWidth, debugText.implicitWidth) + 12
-        height: fpsText.implicitHeight + debugText.implicitHeight + 10
-
-        Text {
-            id: fpsText
+        Rectangle {
+            id: fpsOverlay
+            anchors.left: parent.left
             anchors.top: parent.top
+            anchors.leftMargin: 8
+            anchors.topMargin: 6
+            color: Qt.rgba(0, 0, 0, 0.45)
+            radius: 4
+            z: 10
+            visible: unifiedGridRenderer.debug.showGpuStatsOverlay
+            width: Math.max(fpsText.implicitWidth, debugText.implicitWidth) + 12
+            height: fpsText.implicitHeight + debugText.implicitHeight + 10
+
+            Text {
+                id: fpsText
+                anchors.top: parent.top
+                anchors.topMargin: 4
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: "#9ef6ff"
+                font.pixelSize: 12
+                text: "Frame: -- | idle"
+            }
+
+            Text {
+                id: debugText
+                anchors.top: fpsText.bottom
+                anchors.topMargin: 2
+                anchors.horizontalCenter: parent.horizontalCenter
+                color: "#d5f7ff"
+                font.pixelSize: 10
+                text: ""
+            }
+
+            Timer {
+                interval: 250
+                repeat: true
+                running: fpsOverlay.visible
+                onTriggered: {
+                    fpsText.text = unifiedGridRenderer.debug.getPerformanceStats();
+                    var t0 = unifiedGridRenderer.view.getVisibleTimeStart();
+                    var t1 = unifiedGridRenderer.view.getVisibleTimeEnd();
+                    var p0 = unifiedGridRenderer.view.getMinPrice();
+                    var p1 = unifiedGridRenderer.view.getMaxPrice();
+                    var pan = unifiedGridRenderer.view.getPanVisualOffset();
+                    debugText.text =
+                        "Time: " + t0 + "→" + t1 +
+                        "  Price: " + p0.toFixed(2) + "→" + p1.toFixed(2) +
+                        "  Pan: (" + pan.x.toFixed(1) + "," + pan.y.toFixed(1) + ")";
+                }
+            }
+        }
+
+        Rectangle {
+            id: gpuStatsOverlay
+            anchors.left: parent.left
+            anchors.top: fpsOverlay.bottom
+            anchors.leftMargin: 8
             anchors.topMargin: 4
-            anchors.horizontalCenter: parent.horizontalCenter
-            color: "#9ef6ff"
-            font.pixelSize: 12
-            text: "Frame: -- | idle"
-        }
+            color: Qt.rgba(0, 0, 0, 0.45)
+            radius: 4
+            z: 10
+            visible: unifiedGridRenderer.debug.showGpuStatsOverlay
+            width: gpuStatsColumn.implicitWidth + 12
+            height: gpuStatsColumn.implicitHeight + 10
 
-        Text {
-            id: debugText
-            anchors.top: fpsText.bottom
-            anchors.topMargin: 2
-            anchors.horizontalCenter: parent.horizontalCenter
-            color: "#d5f7ff"
-            font.pixelSize: 10
-            text: ""
-        }
+            Column {
+                id: gpuStatsColumn
+                anchors.centerIn: parent
+                spacing: 2
 
-        Timer {
-            interval: 250
-            repeat: true
-            running: fpsOverlay.visible
-            onTriggered: {
-                fpsText.text = unifiedGridRenderer.debug.getPerformanceStats();
-                var t0 = unifiedGridRenderer.view.getVisibleTimeStart();
-                var t1 = unifiedGridRenderer.view.getVisibleTimeEnd();
-                var p0 = unifiedGridRenderer.view.getMinPrice();
-                var p1 = unifiedGridRenderer.view.getMaxPrice();
-                var pan = unifiedGridRenderer.view.getPanVisualOffset();
-                debugText.text =
-                    "Time: " + t0 + "→" + t1 +
-                    "  Price: " + p0.toFixed(2) + "→" + p1.toFixed(2) +
-                    "  Pan: (" + pan.x.toFixed(1) + "," + pan.y.toFixed(1) + ")";
-            }
-        }
-    }
+                Text {
+                    color: "#FFD700"
+                    font.pixelSize: 11
+                    font.bold: true
+                    text: "📊 Resource Usage"
+                }
 
-    Rectangle {
-        id: gpuStatsOverlay
-        anchors.left: parent.left
-        anchors.top: fpsOverlay.bottom
-        anchors.leftMargin: 8
-        anchors.topMargin: 4
-        color: Qt.rgba(0, 0, 0, 0.45)
-        radius: 4
-        z: 10
-        visible: unifiedGridRenderer.debug.showGpuStatsOverlay
-        width: gpuStatsColumn.implicitWidth + 12
-        height: gpuStatsColumn.implicitHeight + 10
-
-        Column {
-            id: gpuStatsColumn
-            anchors.centerIn: parent
-            spacing: 2
-
-            Text {
-                color: "#FFD700"
-                font.pixelSize: 11
-                font.bold: true
-                text: "📊 Resource Usage"
+                Text {
+                    id: msdfAtlasText
+                    color: "#9ef6ff"
+                    font.pixelSize: 10
+                    text: "Glyph atlas: N/A"
+                }
             }
 
+            Timer {
+                interval: 250
+                repeat: true
+                running: gpuStatsOverlay.visible
+                onTriggered: {
+                    msdfAtlasText.text = unifiedGridRenderer.debug.getMsdfAtlasMemory();
+                }
+            }
+        }
+
+        Rectangle {
+            id: dataPipelineOverlay
+            anchors.left: parent.left
+            anchors.top: viewportMathOverlay.visible
+                         ? viewportMathOverlay.bottom
+                         : (gpuStatsOverlay.visible ? gpuStatsOverlay.bottom : parent.top)
+            anchors.leftMargin: 8
+            anchors.topMargin: 4
+            color: Qt.rgba(0, 0, 0, 0.45)
+            radius: 4
+            z: 10
+            visible: unifiedGridRenderer.debug.showDataPipelineOverlay
+            width: dataPipelineText.implicitWidth + 12
+            height: dataPipelineText.implicitHeight + 10
+
             Text {
-                id: msdfAtlasText
+                id: dataPipelineText
+                anchors.centerIn: parent
                 color: "#9ef6ff"
                 font.pixelSize: 10
-                text: "Glyph atlas: N/A"
+                font.family: "monospace"
+                text: ""
+            }
+
+            Timer {
+                interval: 250
+                repeat: true
+                running: dataPipelineOverlay.visible
+                onTriggered: {
+                    dataPipelineText.text = unifiedGridRenderer.debug.getDataPipelineDebug();
+                }
             }
         }
 
-        Timer {
-            interval: 250
-            repeat: true
-            running: gpuStatsOverlay.visible
-            onTriggered: {
-                msdfAtlasText.text = unifiedGridRenderer.debug.getMsdfAtlasMemory();
+        Rectangle {
+            id: viewportMathOverlay
+            anchors.left: parent.left
+            anchors.top: gpuStatsOverlay.visible ? gpuStatsOverlay.bottom : parent.top
+            anchors.leftMargin: 8
+            anchors.topMargin: 4
+            color: Qt.rgba(0, 0, 0, 0.45)
+            radius: 4
+            z: 10
+            visible: unifiedGridRenderer.debug.showViewportMathOverlay
+            width: viewportMathText.implicitWidth + 12
+            height: viewportMathText.implicitHeight + 10
+
+            Text {
+                id: viewportMathText
+                anchors.centerIn: parent
+                color: "#9ef6ff"
+                font.pixelSize: 10
+                font.family: "monospace"
+                text: ""
+            }
+
+            Timer {
+                interval: 250
+                repeat: true
+                running: viewportMathOverlay.visible
+                onTriggered: {
+                    viewportMathText.text = unifiedGridRenderer.debug.getViewportMathDebug();
+                }
             }
         }
     }
 
-    Rectangle {
-        id: dataPipelineOverlay
-        anchors.left: parent.left
-        anchors.top: viewportMathOverlay.visible
-                     ? viewportMathOverlay.bottom
-                     : (gpuStatsOverlay.visible ? gpuStatsOverlay.bottom : parent.top)
-        anchors.leftMargin: 8
-        anchors.topMargin: 4
-        color: Qt.rgba(0, 0, 0, 0.45)
-        radius: 4
-        z: 10
-        visible: unifiedGridRenderer.debug.showDataPipelineOverlay
-        width: dataPipelineText.implicitWidth + 12
-        height: dataPipelineText.implicitHeight + 10
-
-        Text {
-            id: dataPipelineText
-            anchors.centerIn: parent
-            color: "#9ef6ff"
-            font.pixelSize: 10
-            font.family: "monospace"
-            text: ""
-        }
-
-        Timer {
-            interval: 250
-            repeat: true
-            running: dataPipelineOverlay.visible
-            onTriggered: {
-                dataPipelineText.text = unifiedGridRenderer.debug.getDataPipelineDebug();
-            }
-        }
+    // A press on the chart while the symbol search is open closes it.
+    Item {
+        anchors.fill: chartArea
+        z: 100
+        enabled: root.headerModel !== null && root.headerModel.searchOpen
+        PointHandler { onActiveChanged: if (active) root.forceActiveFocus() }
     }
 
-    Rectangle {
-        id: viewportMathOverlay
-        anchors.left: parent.left
-        anchors.top: gpuStatsOverlay.visible ? gpuStatsOverlay.bottom : parent.top
-        anchors.leftMargin: 8
-        anchors.topMargin: 4
-        color: Qt.rgba(0, 0, 0, 0.45)
-        radius: 4
-        z: 10
-        visible: unifiedGridRenderer.debug.showViewportMathOverlay
-        width: viewportMathText.implicitWidth + 12
-        height: viewportMathText.implicitHeight + 10
-
-        Text {
-            id: viewportMathText
-            anchors.centerIn: parent
-            color: "#9ef6ff"
-            font.pixelSize: 10
-            font.family: "monospace"
-            text: ""
-        }
-
-        Timer {
-            interval: 250
-            repeat: true
-            running: viewportMathOverlay.visible
-            onTriggered: {
-                viewportMathText.text = unifiedGridRenderer.debug.getViewportMathDebug();
-            }
-        }
+    ChartToolTip {
+        objectName: "headerToolTip"
+        parent: root
+        pointerItem: chartHeader.tipPointer
+        text: chartHeader.tipItem ? chartHeader.tipItem.tip : ""
+        visible: chartHeader.tipItem !== null && text.length > 0
     }
 
     focus: true
