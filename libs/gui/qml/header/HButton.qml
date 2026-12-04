@@ -1,0 +1,123 @@
+import QtQuick
+import "."
+
+// One control for the whole strip: text button, icon button, toggle, drop-down.
+Item {
+    id: root
+    property string text
+    property string dimText          // dim prefix inside the button ("Auto" before "$5")
+    property string caption          // dim micro label left of the button
+    property string icon
+    property string tag              // dim micro label inside the button, after the text
+    property bool flat: false        // "on" without the border (single-choice rows)
+    property bool value: false       // the text is a value: primary ink at rest
+    property bool chevron: false
+    property bool checked: false
+    property bool strong: false      // symbol style
+    property bool segment: false     // tighter padding (timeframes, layers)
+    property string forceState       // lab only: "hover", "pressed", "focus"
+    signal clicked()
+
+    readonly property bool hovered: enabled && (mouse.containsMouse || forceState === "hover")
+    readonly property bool pressed: enabled && (mouse.pressed || forceState === "pressed")
+    readonly property bool lit: checked || hovered || pressed
+    readonly property color ink: !enabled ? HeaderTokens.textOff : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
+    readonly property int padX: !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
+                                                  : segment ? HeaderTokens.segPadX : HeaderTokens.padX
+
+    implicitHeight: HeaderTokens.controlH
+    implicitWidth: (cap.visible ? HeaderTokens.segPadX + Math.ceil(cap.implicitWidth) + HeaderTokens.captionGap : 0) + face.width
+    width: implicitWidth
+    height: implicitHeight
+    activeFocusOnTab: true
+    Keys.onSpacePressed: clicked()
+    Keys.onReturnPressed: clicked()
+
+    Text {
+        id: cap
+        visible: root.caption.length > 0
+        text: root.caption
+        x: HeaderTokens.segPadX
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.verticalCenterOffset: 1   // shares the 13 px baseline
+        color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
+        font.family: HeaderTokens.family
+        font.pixelSize: HeaderTokens.captionPx
+        renderType: Text.NativeRendering
+    }
+    Rectangle {
+        id: face
+        anchors.right: parent.right
+        width: Math.ceil(content.implicitWidth) + 2 * root.padX
+        height: parent.height
+        radius: HeaderTokens.radius
+        color: root.checked && root.enabled ? (root.hovered ? HeaderTokens.selHover : HeaderTokens.sel)
+             : root.pressed ? HeaderTokens.press : root.hovered ? HeaderTokens.hover : "transparent"
+        border.width: root.checked && !root.flat ? 1 : 0
+        border.color: !root.enabled ? HeaderTokens.line : root.hovered ? HeaderTokens.selLineHover : HeaderTokens.selLine
+        Behavior on color { ColorAnimation { duration: HeaderTokens.hoverMs } }
+
+        Rectangle { // keyboard focus ring
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            border.width: 1
+            border.color: HeaderTokens.accent
+            visible: root.activeFocus || root.forceState === "focus"
+        }
+        Row {
+            id: content
+            x: root.padX
+            y: Math.round((parent.height - height) / 2)
+            height: 20
+            spacing: 6
+            HIcon {
+                visible: root.icon.length > 0
+                name: root.icon
+                color: root.ink
+                y: 2
+            }
+            Text {
+                visible: root.dimText.length > 0
+                text: root.dimText
+                color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
+                font.family: HeaderTokens.family
+                font.pixelSize: HeaderTokens.controlPx
+                renderType: Text.NativeRendering
+                width: Math.ceil(implicitWidth)
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                visible: root.text.length > 0
+                text: root.text
+                color: root.ink
+                font.family: HeaderTokens.family
+                font.pixelSize: root.strong ? HeaderTokens.symbolPx : HeaderTokens.controlPx
+                font.weight: root.strong || root.checked ? Font.Medium : Font.Normal
+                renderType: Text.NativeRendering
+                width: Math.ceil(implicitWidth)
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: root.strong ? -1 : 0
+            }
+            Text {
+                visible: root.tag.length > 0
+                text: root.tag
+                color: HeaderTokens.text3
+                font.family: HeaderTokens.family
+                font.pixelSize: HeaderTokens.captionPx
+                renderType: Text.NativeRendering
+                width: Math.ceil(implicitWidth)
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: 1
+            }
+            HIcon { // 8 x 5 chevron on whole pixels
+                visible: root.chevron
+                name: "chevron"
+                width: 8; height: 20
+                transform: Translate { x: -4; y: 2 }
+                color: !root.enabled ? HeaderTokens.textOff : root.lit ? HeaderTokens.text : HeaderTokens.text3
+            }
+        }
+        MouseArea { id: mouse; anchors.fill: parent; hoverEnabled: true; onClicked: { root.forceActiveFocus(); root.clicked() } }
+    }
+}
