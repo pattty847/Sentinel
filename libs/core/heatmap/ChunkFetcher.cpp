@@ -1,5 +1,6 @@
 #include "../protocol/SentinelStreamClient.hpp" // shared-frame metatype declaration
 #include "ChunkFetcher.hpp"
+#include "HeatmapSpanPlanner.hpp"
 #include "../SentinelLogging.hpp"
 #include <QThread>
 #include <QDateTime>
@@ -9,6 +10,10 @@
 #include <limits>
 
 namespace heatmap {
+namespace {
+// Lowest priority that counts as visible work: every tier above Prefetch.
+const int kForegroundPriority = SpanRank{SpanTier::Prefetch, 0}.fetchPriority() + 1;
+} // namespace
 struct ChunkFetcher::RevisionRelay {
     std::mutex mutex;
     ChunkFetcher *target = nullptr;
@@ -185,7 +190,16 @@ void ChunkFetcher::want(ChartId chart, const std::vector<ChunkKey> &keys, int pr
     Q_ASSERT(QThread::currentThread() == thread());
     for (const auto &key : keys) {
         auto &d = demands_[key];
-        if (!d.order) d.order = ++order_;
+        if (!d.order) {
+            d.order = ++order_;
+            if (const auto b = backoffs_.find(key); b != backoffs_.end()) {
+                if (b->second.forgetMs > options_.nowMs()) {
+                    d.dueMs = b->second.dueMs;
+                    d.busyCount = b->second.busyCount;
+                }
+                backoffs_.erase(b);
+            }
+        }
         if (d.charts.empty()) store_.setWanted(key, true); // retained while wanted
         d.charts[chart] = priority;
         // A chart can explicitly retry after fresh availability. The automatic
@@ -214,7 +228,37 @@ void ChunkFetcher::release(ChartId chart) {
 }
 void ChunkFetcher::prune(const ChunkKey &key) {
     const auto it = demands_.find(key);
-    if (it != demands_.end() && it->second.charts.empty() && !it->second.request) demands_.erase(it);
+    if (it == demands_.end() || !it->second.charts.empty() || it->second.request) return;
+    if (it->second.busyCount) remember(key, it->second);
+    demands_.erase(it);
+}
+void ChunkFetcher::remember(const ChunkKey &key, const Demand &d) {
+    const auto now = options_.nowMs();
+    if (backoffs_.size() >= kMaxRememberedBackoffs && !backoffs_.contains(key)) {
+        std::erase_if(backoffs_, [now](const auto &e) { return e.second.forgetMs <= now; });
+        if (backoffs_.size() >= kMaxRememberedBackoffs)
+            backoffs_.erase(std::min_element(backoffs_.begin(), backoffs_.end(), [](const auto &a, const auto &b) {
+                return a.second.forgetMs < b.second.forgetMs;
+            }));
+    }
+    backoffs_[key] = {d.dueMs, std::max(d.dueMs, now) + kBackoffMemoryMs, d.busyCount};
+}
+int ChunkFetcher::rank(const Demand &d) const {
+    int best = std::numeric_limits<int>::min();
+    for (const auto &[chart, priority] : d.charts) best = std::max(best, priority);
+    return best;
+}
+void ChunkFetcher::busyHold(uint64_t round) {
+    // Escalate once per refused round: only a request admitted after the latest
+    // hold began lengthens it. Refusals from the burst that started the hold
+    // re-arm it at its current length.
+    if (!holdLevel_ || round == holdRound_) {
+        ++holdRound_;
+        holdLevel_ = std::min(holdLevel_ + 1, 16u);
+    }
+    int64_t hold = kBusyHoldMs;
+    for (unsigned n = 1; n < holdLevel_ && hold < kBusyHoldMaxMs; ++n) hold = std::min(hold * 2, kBusyHoldMaxMs);
+    stats_.holdUntilMs = std::max(stats_.holdUntilMs, options_.nowMs() + hold);
 }
 void ChunkFetcher::disconnected() {
     connected_ = false;
@@ -231,6 +275,9 @@ void ChunkFetcher::disconnected() {
     availability_.clear();
     current_.clear();
     stats_.inFlightChunks = stats_.inFlightBytes = 0;
+    stats_.holdUntilMs = 0;
+    holdLevel_ = 0;
+    backoffs_.clear();
     for (auto it = demands_.begin(); it != demands_.end();) {
         auto &d = it->second;
         if (d.charts.empty()) { it = demands_.erase(it); continue; }
@@ -337,26 +384,31 @@ void ChunkFetcher::pump() {
     for (const auto &[id, request] : requests_)
         if (request.deadlineMs <= now) expired.push_back(id);
     for (const auto id : expired)
-        onFailed(id, {}, QStringLiteral("timeout"), QStringLiteral("chunk request deadline expired"));
+        retire(id, {}, QStringLiteral("timeout"), QStringLiteral("chunk request deadline expired"), false);
     std::vector<ChunkKey> pending;
     int64_t nextDue = std::numeric_limits<int64_t>::max();
     for (auto &[symbol, interest] : live_) if (interest.retryPending) {
         if (interest.dueMs <= now) subscribeLive(symbol, interest);
         else nextDue = std::min(nextDue, interest.dueMs);
     }
+    const bool held = stats_.holdUntilMs > now;
+    if (held) nextDue = std::min(nextDue, stats_.holdUntilMs);
+    else stats_.holdUntilMs = 0;
+    bool foregroundWaits = false;
+    size_t backgroundInFlight = 0;
     for (const auto &[key, d] : demands_) {
-        if (!d.pending || d.request || d.charts.empty() || !ready(key)) continue;
-        if (d.dueMs > now) { nextDue = std::min(nextDue, d.dueMs); continue; }
-        pending.push_back(key);
+        if (d.request) { if (rank(d) < kForegroundPriority) ++backgroundInFlight; continue; }
+        if (!d.pending || d.charts.empty() || !ready(key)) continue;
+        if (d.dueMs > now) {
+            nextDue = std::min(nextDue, d.dueMs);
+            foregroundWaits = foregroundWaits || rank(d) >= kForegroundPriority;
+            continue;
+        }
+        if (!held) pending.push_back(key);
     }
-    auto priority = [](const Demand &d) {
-        int best = std::numeric_limits<int>::min();
-        for (const auto &[chart, rank] : d.charts) best = std::max(best, rank);
-        return best;
-    };
     std::sort(pending.begin(), pending.end(), [&](const auto &a, const auto &b) {
         const auto &x = demands_.at(a), &y = demands_.at(b);
-        const auto px = priority(x), py = priority(y);
+        const auto px = rank(x), py = rank(y);
         return px != py ? px > py : x.order < y.order;
     });
     // Reserve capacity in global priority order before grouping by series;
@@ -369,6 +421,10 @@ void ChunkFetcher::pump() {
         // doing so could keep the higher-priority key blocked indefinitely.
         if (bytes > kMaxInFlightBytes - stats_.inFlightBytes) break;
         auto &d = demands_.at(key);
+        // Pending is sorted by rank, so every later key is background too.
+        const bool background = rank(d) < kForegroundPriority;
+        if (background && foregroundWaits && backgroundInFlight >= kMaxBackgroundWhileForegroundWaits) break;
+        backgroundInFlight += background;
         d.held = store_.peek(key);
         d.estimate = bytes;
         d.pending = false;
@@ -394,7 +450,7 @@ void ChunkFetcher::pump() {
         }
         const auto id = transport_.request(first.symbol, first.source, first.levelMs, std::move(starts), std::move(hashes));
         for (const auto &key : batch) demands_.at(key).request = id;
-        requests_[id] = {std::move(batch), now + options_.requestTimeoutMs};
+        requests_[id] = {std::move(batch), now + options_.requestTimeoutMs, holdRound_};
         ++stats_.requests;
         stats_.requestedChunks += requests_[id].keys.size();
         sLog_Probe("chunks.fetch.request", "req=" << id << " keys=" << requests_[id].keys.size()
@@ -418,12 +474,13 @@ void ChunkFetcher::finish(const ChunkKey &key, Demand &d) {
     d.held.reset();
 }
 void ChunkFetcher::onReceived(quint64 request, ChunkFramePtr frame) {
-    if (!frame) { onFailed(request, {}, QStringLiteral("malformed"), QStringLiteral("null chunk reply")); return; }
+    if (!frame) { retire(request, {}, QStringLiteral("malformed"), QStringLiteral("null chunk reply"), false); return; }
     const auto it = demands_.find(frame->key);
     if (it == demands_.end() || !request || it->second.request != request) return;
     auto &d = it->second;
     sLog_Probe("chunks.fetch.received", "req=" << request << " start=" << frame->key.startMs
                << " kind=" << int(frame->kind) << " hash=" << frame->contentHash);
+    stats_.holdUntilMs = 0; // a reply arrived: the server has a free job again
     try {
         std::shared_ptr<const StoredChunk> stored;
         if (frame->kind == ChunkKind::NotModified) {
@@ -444,9 +501,10 @@ void ChunkFetcher::onReceived(quint64 request, ChunkFramePtr frame) {
             // retrying an oversized body forever cannot satisfy the chart.
             const auto code = ++d.storeAttempts < kMaxStoreAttempts ? QStringLiteral("busy")
                                                                    : QStringLiteral("store_rejected");
-            onFailed(request, frame->key, code, QStringLiteral("chunk store rejected body"));
+            retire(request, frame->key, code, QStringLiteral("chunk store rejected body"), false);
             return;
         }
+        holdLevel_ = 0;
         current_.insert(frame->key);
         d.pending = d.refresh && !stored->sealed && stored->committedThroughMs < committedThrough(frame->key);
         d.busyCount = 0;
@@ -458,10 +516,14 @@ void ChunkFetcher::onReceived(quint64 request, ChunkFramePtr frame) {
         prune(frame->key);
         schedule();
     } catch (const std::exception &e) {
-        onFailed(request, frame->key, QStringLiteral("malformed"), QString::fromUtf8(e.what()));
+        retire(request, frame->key, QStringLiteral("malformed"), QString::fromUtf8(e.what()), false);
     }
 }
 void ChunkFetcher::onFailed(quint64 request, OptionalChunkKey key, const QString &code, const QString &message) {
+    retire(request, std::move(key), code, message, true);
+}
+void ChunkFetcher::retire(quint64 request, OptionalChunkKey key, const QString &code, const QString &message,
+                          bool serverReply) {
     for (auto &[symbol, interest] : live_) if (request && interest.subscription == request) {
         sLog_Warning("Heatmap live subscription failed symbol=" << symbol << " sub=" << request
                      << " code=" << code << " message=" << message);
@@ -477,7 +539,9 @@ void ChunkFetcher::onFailed(quint64 request, OptionalChunkKey key, const QString
         return;
     }
     std::vector<ChunkKey> keys;
+    std::optional<uint64_t> round;
     if (const auto it = requests_.find(request); it != requests_.end()) {
+        round = it->second.round;
         for (const auto &candidate : it->second.keys) if (!key || *key == candidate) keys.push_back(candidate);
         // Request-level refusals can echo a sentinel start (0), not a real key.
         if (keys.empty()) keys = it->second.keys;
@@ -485,6 +549,14 @@ void ChunkFetcher::onFailed(quint64 request, OptionalChunkKey key, const QString
         // No readable envelope id: recover the slots, but only an explicitly
         // identified key is proven bad. Retry every other key with backoff.
         for (const auto &[id, batch] : requests_) keys.insert(keys.end(), batch.keys.begin(), batch.keys.end());
+    }
+    const bool refused = serverReply && round && !keys.empty() &&
+                         (code == QStringLiteral("busy") || code == QStringLiteral("client_overloaded"));
+    if (refused) {
+        ++stats_.busy;
+        busyHold(*round);
+    } else if (serverReply && round) {
+        stats_.holdUntilMs = 0; // any other reply means a server job finished
     }
     for (const auto &k : keys) {
         auto &d = demands_.at(k);
@@ -500,7 +572,8 @@ void ChunkFetcher::onFailed(quint64 request, OptionalChunkKey key, const QString
             d.dueMs = options_.nowMs() + delay;
             d.pending = !d.charts.empty();
             ++stats_.retries;
-            sLog_Probe("chunks.fetch.busy", "req=" << request << " retryMs=" << delay);
+            sLog_Probe("chunks.fetch.busy", "req=" << request << " retryMs=" << delay << " holdMs="
+                       << std::max<int64_t>(0, stats_.holdUntilMs - options_.nowMs()));
         } else if (code != QStringLiteral("superseded")) {
             d.failed = true;
             sLog_Warning("Chunk fetch failed req=" << request << " start=" << k.startMs
