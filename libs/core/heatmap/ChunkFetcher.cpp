@@ -229,7 +229,7 @@ void ChunkFetcher::release(ChartId chart) {
 void ChunkFetcher::prune(const ChunkKey &key) {
     const auto it = demands_.find(key);
     if (it == demands_.end() || !it->second.charts.empty() || it->second.request) return;
-    if (it->second.busyCount) remember(key, it->second);
+    if (it->second.busyCount && !options_.legacyBackpressure) remember(key, it->second);
     demands_.erase(it);
 }
 void ChunkFetcher::remember(const ChunkKey &key, const Demand &d) {
@@ -423,7 +423,8 @@ void ChunkFetcher::pump() {
         auto &d = demands_.at(key);
         // Pending is sorted by rank, so every later key is background too.
         const bool background = rank(d) < kForegroundPriority;
-        if (background && foregroundWaits && backgroundInFlight >= kMaxBackgroundWhileForegroundWaits) break;
+        if (background && foregroundWaits && backgroundInFlight >= kMaxBackgroundWhileForegroundWaits &&
+            !options_.legacyBackpressure) break;
         backgroundInFlight += background;
         d.held = store_.peek(key);
         d.estimate = bytes;
@@ -550,7 +551,7 @@ void ChunkFetcher::retire(quint64 request, OptionalChunkKey key, const QString &
         // identified key is proven bad. Retry every other key with backoff.
         for (const auto &[id, batch] : requests_) keys.insert(keys.end(), batch.keys.begin(), batch.keys.end());
     }
-    const bool refused = serverReply && round && !keys.empty() &&
+    const bool refused = serverReply && round && !keys.empty() && !options_.legacyBackpressure &&
                          (code == QStringLiteral("busy") || code == QStringLiteral("client_overloaded"));
     if (refused) {
         ++stats_.busy;

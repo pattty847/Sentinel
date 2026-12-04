@@ -24,8 +24,15 @@ public:
         std::function<int64_t()> nowMs;
         std::function<size_t(const Key&)> estimateBytes;
         int retryBaseMs = 100, retryMaxMs = 5000, timeoutMs = 30000;
+        // Test-only: the rules before the busy hold (8 in flight, no hold, no
+        // backoff memory), so a replay test can measure its own baseline.
+        bool legacyBackpressure = false;
     };
     static constexpr int64_t kBusyHoldMs = 100, kBusyHoldMaxMs = 1000;
+    // A key that leaves the plan while backing off keeps its retry time and count
+    // until kBackoffMemoryMs after it is due (at most kMaxRememberedBackoffs keys).
+    static constexpr int64_t kBackoffMemoryMs = 5000;
+    static constexpr size_t kMaxRememberedBackoffs = 1024;
     FlowChunkFetcher(FlowChunkCache&, protocol::chunks::Transport&, QObject* parent = nullptr);
     FlowChunkFetcher(FlowChunkCache&, protocol::chunks::Transport&, Options, QObject* parent = nullptr);
     ~FlowChunkFetcher() override;
@@ -42,6 +49,7 @@ public:
         int64_t holdUntilMs = 0; // 0 = no busy hold
     };
     Stats stats() const { return stats_; }
+    size_t rememberedBackoffs() const { return backoffs_.size(); }
 signals:
     void chunkStored(protocol::chunks::Key key);
     void chunkRevised(protocol::chunks::Key key);
@@ -69,6 +77,10 @@ private:
     std::map<Key, Demand> demands_;
     std::map<quint64, Request> requests_;
     std::set<Key> unavailable_;
+    struct Backoff { int64_t due = 0, forget = 0; unsigned attempts = 0; };
+    std::map<Key, Backoff> backoffs_;
+    size_t maxChunks() const { return options_.legacyBackpressure ? 8 : MaxChunks; }
+    void dropUnwanted();
     Stats stats_;
     unsigned holdLevel_ = 0;
     uint64_t holdRound_ = 0;

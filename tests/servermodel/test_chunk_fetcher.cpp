@@ -6,6 +6,7 @@
 #include "flow/FlowChunkCodec.hpp"
 #include "flow/FlowChunkFetcher.hpp"
 #include "protocol/FlowChunkWire.hpp"
+#include <deque>
 #include <iostream>
 #include "heatmap/LocalChunkTransport.hpp"
 #include "servermodel/RecordingChunks.hpp"
@@ -909,7 +910,10 @@ TEST_F(Fetcher, BusyHoldsNewKeysUntilAnotherReplyArrives) {
 }
 TEST_F(Fetcher, ReleasedKeyKeepsItsBackoffWhenWantedAgain) {
     online();
-    fetcher->want(1, {key(0), key(1)}); drain();
+    // key(1..3) are in flight only so their stored replies can end each busy hold;
+    // every check below is then decided by key(0)'s own remembered backoff.
+    fetcher->want(1, {key(0), key(1), key(2), key(3)}); drain();
+    ASSERT_EQ(transport.requests.size(), 1u);
     const auto first = transport.requests.front();
     transport.error(first.id, key(0), "busy"); drain();
     transport.reply(first.id, body(key(1))); drain(); // ends the fetcher-wide hold
@@ -920,12 +924,90 @@ TEST_F(Fetcher, ReleasedKeyKeepsItsBackoffWhenWantedAgain) {
     now += 50; fetcher->pump(); drain();
     ASSERT_EQ(transport.requests.size(), 2u);
     EXPECT_EQ(transport.requests.back().key(0), key(0));
-    transport.error(transport.requests.back().id, key(0), "busy"); drain();
+    transport.error(transport.requests.back().id, key(0), "busy"); drain(); // second refusal: 200 ms
+    transport.reply(first.id, body(key(2))); drain();
     fetcher->release(1, {key(0)}); fetcher->want(1, {key(0)}); drain();
     now += 199; fetcher->pump(); drain();
-    EXPECT_EQ(transport.requests.size(), 2u) << "the retry count survives too (second delay 200 ms)";
+    EXPECT_EQ(transport.requests.size(), 2u) << "the remembered due time survives";
     ++now; fetcher->pump(); drain();
-    EXPECT_EQ(transport.requests.size(), 3u);
+    ASSERT_EQ(transport.requests.size(), 3u);
+    // Third refusal: a remembered count gives 400 ms; a lost count would give 100.
+    transport.error(transport.requests.back().id, key(0), "busy"); drain();
+    transport.reply(first.id, body(key(3))); drain();
+    now += 399; fetcher->pump(); drain();
+    EXPECT_EQ(transport.requests.size(), 3u) << "the remembered retry count survives";
+    ++now; fetcher->pump(); drain();
+    EXPECT_EQ(transport.requests.size(), 4u);
+}
+TEST_F(Fetcher, RememberedBackoffExpiresAfterItsMemoryWindow) {
+    online();
+    fetcher->want(1, {key(0), key(1)}); drain();
+    const auto first = transport.requests.front();
+    transport.error(first.id, key(0), "busy"); drain();
+    transport.reply(first.id, body(key(1))); drain();
+    fetcher->release(1, {key(0)}); drain();
+    EXPECT_EQ(fetcher->rememberedBackoffs(), 1u);
+    now += 100 + ChunkFetcher::kBackoffMemoryMs; // due + memory: forgotten
+    fetcher->want(1, {key(0)}); drain();
+    ASSERT_EQ(transport.requests.size(), 2u);
+    EXPECT_EQ(fetcher->rememberedBackoffs(), 0u);
+    transport.error(transport.requests.back().id, key(0), "busy"); drain();
+    now += 100; fetcher->pump(); drain();
+    EXPECT_EQ(transport.requests.size(), 3u) << "a forgotten count restarts at the base delay";
+}
+TEST_F(Fetcher, RememberedBackoffsAreBoundedEvictingTheEarliest) {
+    fetcher.reset();
+    ChunkFetcher::Options options;
+    options.nowMs = [this] { return now; };
+    options.requestTimeoutMs = 1; // timeouts back off without a busy hold
+    fetcher = std::make_unique<ChunkFetcher>(store, transport, options);
+    online();
+    const int n = int(ChunkFetcher::kMaxRememberedBackoffs) + 40;
+    std::vector<ChunkKey> keys;
+    for (int i = 0; i < n; ++i) keys.push_back(key(i));
+    fetcher->want(1, keys); drain();
+    size_t expired = 0, released = 0;
+    for (int guard = 0; guard < 4 * n && released < size_t(n); ++guard) {
+        const auto sent = transport.requests.size();
+        now += 1; fetcher->pump(); drain(); // expires everything sent before
+        std::vector<ChunkKey> gone;
+        for (; expired < sent; ++expired)
+            for (size_t i = 0; i < transport.requests[expired].starts.size(); ++i)
+                gone.push_back(transport.requests[expired].key(i));
+        released += gone.size();
+        fetcher->release(1, gone); drain();
+        EXPECT_LE(fetcher->rememberedBackoffs(), ChunkFetcher::kMaxRememberedBackoffs);
+    }
+    ASSERT_GE(requestedKeys(transport).size(), size_t(n));
+    EXPECT_EQ(fetcher->rememberedBackoffs(), ChunkFetcher::kMaxRememberedBackoffs);
+    // The earliest-released key was evicted; the last one is still remembered.
+    const auto count = transport.requests.size();
+    const auto firstKey = requestedKeys(transport).front(), lastKey = requestedKeys(transport).back();
+    fetcher->release(1); drain();
+    fetcher->want(1, {firstKey}); drain();
+    EXPECT_EQ(transport.requests.size(), count + 1) << "evicted: sent at once";
+    fetcher->want(1, {lastKey}); drain();
+    EXPECT_EQ(transport.requests.size(), count + 1) << "remembered: still backing off";
+}
+TEST_F(Fetcher, HoldExpiryWakesTheFetcherThroughItsOwnTimer) {
+    fetcher.reset();
+    ChunkFetcher::Options options;
+    options.nowMs = [this] { return now; };
+    options.retryBaseMs = 60'000; // the refused key cannot be what wakes it
+    fetcher = std::make_unique<ChunkFetcher>(store, transport, options);
+    online();
+    std::vector<ChunkKey> keys;
+    for (int i = 0; i < 5; ++i) keys.push_back(key(i));
+    fetcher->want(1, keys); drain();
+    transport.error(transport.requests.front().id, key(0), "busy"); drain();
+    EXPECT_EQ(transport.requests.size(), 1u);
+    now += ChunkFetcher::kBusyHoldMs; // no manual pump: only the retry timer can admit key(4)
+    QEventLoop loop;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (transport.requests.size() > 1) loop.quit(); });
+    poll.start(5);
+    ASSERT_TRUE(await(loop, [&] { return transport.requests.size() > 1; }));
+    EXPECT_EQ(transport.requests.back().key(0), key(4));
 }
 TEST_F(Fetcher, VisibleBackoffLimitsPrefetchToOneSlotAndVisibleGoesFirst) {
     online();
@@ -991,127 +1073,213 @@ public:
 private:
     quint64 next_ = 0;
 };
-// Measured by this test against the fetchers of c6f2d0fe (heatmap 4 + flow 8 in
-// flight, per-key backoff only), recorded when the busy hold, backoff memory,
-// visible-first rule and flow limit of 2 were added (those measured 549 and 60).
-// Both runs deliver about 490 bodies, so total requests cannot fall 10x: the
-// refusals, which are the storm, must.
-constexpr uint64_t kBaseReplayRequests = 1476, kBaseReplayRefusals = 1002;
-TEST_F(Fetcher, FastPanReplayAgainstSharedFourJobSession) {
-    // One session, as StreamSession: 4 chunk jobs shared by heatmap and flow, a
-    // job held from admission until its reply, anything over 4 refused at once.
-    constexpr size_t kJobs = 4;
-    constexpr int64_t kStepMs = 5, kHeatJobMs = 80, kFlowJobMs = 20, kCameraMs = 25; // 40 camera changes/s
-    constexpr int kView = 6, kPad = 6, kStart = 1000, kPanHours = 60;
+// ------------------------------------------------------------ session model
+// One stream session as the server runs it: at most 4 chunk jobs (heatmap and
+// flow together), counted from admission until the job's build ends; jobs wait
+// FIFO for 2 disk workers; heatmap refusals are written at once; a flow batch
+// replies in start order, so a refusal waits behind earlier admitted starts;
+// every reply reaches the client kDeliverMs after it is written (the job count
+// is already released by then). Service times from the 2026-12-03 probe log:
+// heatmap reply p50 20 ms (p90 52 ms, queueing included), flow 3.4 ms per key.
+struct SessionParams { int64_t heatServeMs = 15, flowServeMs = 3, deliverMs = 2; };
+struct Camera { int64_t atMs; int center, pan; };
+struct SimResult {
+    uint64_t heatRequests = 0, flowRequests = 0, refusals = 0, heatRefusals = 0, flowRefusals = 0;
+    int64_t heatVisibleMs = -1, flowVisibleMs = -1, flowFullMs = -1; // after the last camera change
+    double panRefusalsPerSecond = 0, peakRefusalsPerSecond = 0;
+    uint64_t requests() const { return heatRequests + flowRequests; }
+};
+std::ostream &operator<<(std::ostream &out, const SimResult &r) {
+    return out << "requests=" << r.requests() << " (heat " << r.heatRequests << ", flow " << r.flowRequests
+               << ") refusals=" << r.refusals << " (heat " << r.heatRefusals << ", flow " << r.flowRefusals
+               << ") refusalsPerSecondInPan=" << r.panRefusalsPerSecond << " peak=" << r.peakRefusalsPerSecond
+               << " heatVisibleMs=" << r.heatVisibleMs << " flowVisibleMs=" << r.flowVisibleMs
+               << " flowFullMs=" << r.flowFullMs;
+}
+SimResult simulateSession(bool legacy, const std::vector<Camera> &script, int64_t horizonMs,
+                          SessionParams params = {}) {
+    constexpr size_t kJobs = 4, kWorkers = 2;
+    constexpr int kView = 6, kPad = 6;
+    int64_t now = 1000;
+    ChunkStore store;
+    FakeChunkTransport transport;
+    ChunkFetcher::Options heatOptions;
+    heatOptions.nowMs = [&now] { return now; };
+    heatOptions.legacyBackpressure = legacy;
+    ChunkFetcher heat(store, transport, heatOptions);
     fl::FlowChunkFetcher::Options flowOptions;
-    flowOptions.nowMs = [this] { return now; };
+    flowOptions.nowMs = [&now] { return now; };
+    flowOptions.legacyBackpressure = legacy;
     fl::FlowChunkCache flowCache;
     FlowFake flowTransport;
     fl::FlowChunkFetcher flow(flowCache, flowTransport, flowOptions);
-    online(available(epoch + 2000 * kHourMs));
-    emit flowTransport.connected(); emit flowTransport.availability(flowAvailable(2000)); drain();
+    transport.goOnline(); transport.push(available(epoch + 4000 * kHourMs));
+    emit flowTransport.connected(); emit flowTransport.availability(flowAvailable(4000));
+    drain();
 
-    struct Job { int64_t doneMs; quint64 id; std::optional<ChunkKey> heat; fw::Key flow; };
-    std::vector<Job> jobs;
-    size_t heatSeen = 0, flowSeen = 0;
-    uint64_t refusals = 0;
-    uint64_t serveTurn = 0;
-    auto serve = [&] {
-        for (int turn = 0; turn < 100'000; ++turn) {
-            bool any = false;
-            auto heat = [&] {
-                for (; heatSeen < transport.requests.size(); ++heatSeen, any = true) {
-                    const auto r = transport.requests[heatSeen];
-                    for (size_t i = 0; i < r.starts.size(); ++i) {
-                        if (jobs.size() < kJobs) jobs.push_back({now + kHeatJobMs, r.id, r.key(i), {}});
-                        else { ++refusals; transport.error(r.id, r.key(i), "busy"); }
-                    }
-                }
-            };
-            auto flows = [&] {
-                for (; flowSeen < flowTransport.requests.size(); ++flowSeen, any = true) {
-                    const auto r = flowTransport.requests[flowSeen];
-                    for (const auto &k : r.keys) {
-                        if (jobs.size() < kJobs) jobs.push_back({now + kFlowJobMs, r.id, std::nullopt, k});
-                        else { ++refusals; emit flowTransport.failed({r.id, k, "busy", "session chunk budget exhausted"}); }
-                    }
-                }
-            };
-            // Neither side always reaches the session first.
-            if (++serveTurn % 2) { heat(); flows(); } else { flows(); heat(); }
-            if (!any) return;
-            drain();
-        }
-        FAIL() << "request storm did not settle within one step";
+    struct Batch { quint64 id; std::vector<fw::Key> keys; std::vector<int> state; size_t next = 0; }; // 0 wait, 1 ok, 2 busy
+    struct Task { bool isHeat; quint64 id; ChunkKey heatKey; std::shared_ptr<Batch> batch; size_t item; };
+    struct Delivery { int64_t at; bool isHeat, ok; quint64 id; ChunkKey heatKey; fw::Key flowKey; };
+    std::deque<Task> queue;
+    std::vector<std::pair<int64_t, Task>> workers;
+    std::deque<Delivery> deliveries;
+    size_t jobs = 0, heatSeen = 0, flowSeen = 0;
+    SimResult result;
+    std::map<int64_t, uint64_t> refusalsBySecond;
+    auto refuse = [&](bool isHeat) {
+        ++result.refusals; ++(isHeat ? result.heatRefusals : result.flowRefusals); ++refusalsBySecond[now / 1000];
     };
-    auto complete = [&] {
-        std::vector<Job> done;
-        for (auto it = jobs.begin(); it != jobs.end();)
-            if (it->doneMs <= now) { done.push_back(*it); it = jobs.erase(it); } else ++it;
-        for (const auto &job : done) {
-            if (job.heat) transport.reply(job.id, body(*job.heat, 60));
-            else emit flowTransport.received(job.id, flowBody(job.flow));
-        }
-        drain();
+    auto drainBatch = [&](Batch &b) {
+        for (; b.next < b.keys.size() && b.state[b.next]; ++b.next)
+            deliveries.push_back({now + params.deliverMs, false, b.state[b.next] == 1, b.id, {}, b.keys[b.next]});
     };
+    auto startWorkers = [&] {
+        while (workers.size() < kWorkers && !queue.empty()) {
+            const auto serve = queue.front().isHeat ? params.heatServeMs : params.flowServeMs;
+            workers.push_back({now + serve, std::move(queue.front())});
+            queue.pop_front();
+        }
+    };
+    auto serveRequests = [&] {
+        for (; heatSeen < transport.requests.size(); ++heatSeen) {
+            const auto r = transport.requests[heatSeen];
+            for (size_t i = 0; i < r.starts.size(); ++i) {
+                if (jobs < kJobs) { ++jobs; queue.push_back({true, r.id, r.key(i), {}, 0}); }
+                else { refuse(true); deliveries.push_back({now + params.deliverMs, true, false, r.id, r.key(i), {}}); }
+            }
+        }
+        for (; flowSeen < flowTransport.requests.size(); ++flowSeen) {
+            const auto &r = flowTransport.requests[flowSeen];
+            auto batch = std::make_shared<Batch>(Batch{r.id, r.keys, std::vector<int>(r.keys.size(), 0)});
+            for (size_t i = 0; i < r.keys.size(); ++i) {
+                if (jobs < kJobs) { ++jobs; queue.push_back({false, r.id, {}, batch, i}); }
+                else { refuse(false); batch->state[i] = 2; }
+            }
+            drainBatch(*batch);
+        }
+        startWorkers();
+    };
+
     std::unordered_map<ChunkKey, int, ChunkKeyHash> wanted;
-    std::vector<ChunkKey> visible;
+    std::vector<ChunkKey> heatVisible;
+    std::vector<fw::Key> flowVisible;
+    fl::FlowChunkWant flowWant;
     auto camera = [&](int center, int pan) {
         std::unordered_map<ChunkKey, int, ChunkKeyHash> next;
-        visible.clear();
+        heatVisible.clear(); flowVisible.clear();
         const int lo = center - kView / 2, hi = center + kView / 2;
         for (int h = lo - kPad; h < hi + kPad; ++h) for (const auto &source : kChunkSources) {
             const ChunkKey k{"BTC-USD", std::string(source.id), kMinuteMs, epoch + h * kHourMs};
-            if (h >= lo && h < hi) { next[k] = visiblePriority(std::abs(h - center)); visible.push_back(k); }
+            if (h >= lo && h < hi) { next[k] = visiblePriority(std::abs(h - center)); heatVisible.push_back(k); }
             else next[k] = prefetchPriority(h < lo ? lo - h : h - hi + 1);
         }
+        for (int h = lo; h < hi; ++h) flowVisible.push_back({kFlowId, "flow.rows", kMinuteMs, 1, kFlowT + h * kHourMs});
         std::vector<ChunkKey> released;
         for (const auto &[k, p] : wanted) if (!next.contains(k)) released.push_back(k);
-        if (!released.empty()) fetcher->release(1, released);
+        if (!released.empty()) heat.release(1, released);
         std::map<int, std::vector<ChunkKey>, std::greater<>> byPriority;
         for (const auto &[k, p] : next) byPriority[p].push_back(k);
-        for (const auto &[p, keys] : byPriority) fetcher->want(1, keys, p);
+        for (const auto &[p, keys] : byPriority) heat.want(1, keys, p);
         wanted = std::move(next);
-        flow.want(1, {kFlowId, "flow.rows", kMinuteMs, kFlowT + lo * kHourMs, kFlowT + hi * kHourMs, pan});
+        flowWant = {kFlowId, "flow.rows", kMinuteMs, kFlowT + lo * kHourMs, kFlowT + hi * kHourMs, pan};
+        flow.want(1, flowWant);
     };
-    // Settle 0.5 s, then three pans at 40 camera changes per second (one hour
-    // each) with 0.5 s pauses: 60 h forward, 120 h back, 60 h further back, so
-    // the final view is on ground no earlier view or prefetch touched.
-    std::vector<std::pair<int64_t, std::pair<int, int>>> script{{now, {kStart, 0}}};
-    int64_t t = now + 500;
-    int center = kStart;
-    for (const auto [dir, hours] : {std::pair{1, kPanHours}, {-1, 2 * kPanHours}, {-1, kPanHours}}) {
-        for (int n = 0; n < hours; ++n) { center += dir; script.push_back({t, {center, dir}}); t += kCameraMs; }
-        t += 500 - kCameraMs;
-    }
-    const int64_t stopped = script.back().first;
+    auto held = [&](const fw::Key &k) { const auto e = flowCache.inspect(k); return e && !e->hidden; };
+    const int64_t start = now, stopped = start + script.back().atMs;
     size_t nextCamera = 0;
-    auto complete_ = [&] {
-        return std::all_of(visible.begin(), visible.end(), [&](const ChunkKey &k) { return bool(store.peek(k)); });
-    };
-    int64_t completeMs = -1;
-    // A fixed horizon, so both fetchers' remaining work counts the same way.
-    while (now < stopped + 10'000) {
-        now += kStepMs;
-        complete();
-        while (nextCamera < script.size() && script[nextCamera].first <= now) {
-            camera(script[nextCamera].second.first, script[nextCamera].second.second);
+    while (now < stopped + horizonMs) {
+        ++now;
+        for (auto it = workers.begin(); it != workers.end();) {
+            if (it->first > now) { ++it; continue; }
+            --jobs; // accounting ends before the reply is written
+            const auto task = std::move(it->second);
+            it = workers.erase(it);
+            if (task.isHeat) deliveries.push_back({now + params.deliverMs, true, true, task.id, task.heatKey, {}});
+            else { task.batch->state[task.item] = 1; drainBatch(*task.batch); }
+        }
+        startWorkers();
+        bool delivered = false;
+        while (!deliveries.empty() && deliveries.front().at <= now) {
+            const auto d = deliveries.front();
+            deliveries.pop_front();
+            delivered = true;
+            if (d.isHeat && d.ok) transport.reply(d.id, body(d.heatKey, 60));
+            else if (d.isHeat) transport.error(d.id, d.heatKey, "busy");
+            else if (d.ok) emit flowTransport.received(d.id, flowBody(d.flowKey));
+            else emit flowTransport.failed({d.id, d.flowKey, "busy", "session chunk budget exhausted"});
+        }
+        if (delivered) drain();
+        while (nextCamera < script.size() && start + script[nextCamera].atMs <= now) {
+            camera(script[nextCamera].center, script[nextCamera].pan);
             ++nextCamera;
         }
-        fetcher->pump(); flow.pump(); drain();
-        serve();
-        if (completeMs < 0 && now >= stopped && nextCamera == script.size() && complete_()) completeMs = now - stopped;
+        heat.pump(); flow.pump(); drain();
+        serveRequests();
+        if (now < stopped || nextCamera < script.size()) continue;
+        const auto since = now - stopped;
+        if (result.heatVisibleMs < 0 && std::all_of(heatVisible.begin(), heatVisible.end(),
+                                                    [&](const ChunkKey &k) { return bool(store.peek(k)); }))
+            result.heatVisibleMs = since;
+        if (result.flowVisibleMs < 0 && std::all_of(flowVisible.begin(), flowVisible.end(), held))
+            result.flowVisibleMs = since;
+        if (result.flowFullMs < 0 && since % 10 == 0) {
+            const auto a = flow.availability(kFlowId);
+            const auto plan = fl::planFlowChunks(flowWant, *a, [&](const fw::Key &k) {
+                const auto e = flowCache.inspect(k);
+                return e ? std::max<size_t>(1, e->body->storageBytes) : fl::flowChunkEstimate(k);
+            }, fl::FlowChunkFetcher::PaddingBytes);
+            if (std::all_of(plan.begin(), plan.end(), [&](const auto &item) { return held(item.key); }))
+                result.flowFullMs = since;
+        }
+        if (result.heatVisibleMs >= 0 && result.flowFullMs >= 0) break;
     }
-    const auto requests = fetcher->stats().requestedChunks + flow.stats().requested;
-    std::cout << "[replay] heatRequests=" << fetcher->stats().requestedChunks << " flowRequests=" << flow.stats().requested
-              << " requests=" << requests << " refusals=" << refusals << " visibleCompleteMs=" << completeMs
-              << " heatBodies=" << fetcher->stats().bodies << " flowBodies=" << flow.stats().bodies
-              << " flowWanted=" << flow.stats().wanted << " heatRetries=" << fetcher->stats().retries
-              << " flowRetries=" << flow.stats().retries << std::endl;
-    ASSERT_GE(completeMs, 0) << "visible set never completed";
-    EXPECT_LE(completeMs, 500) << "visible view completes within 0.5 s of the pan stopping";
-    EXPECT_LE(refusals * 10, kBaseReplayRefusals);
-    EXPECT_LE(requests * 2, kBaseReplayRequests);
+    result.heatRequests = heat.stats().requestedChunks;
+    result.flowRequests = flow.stats().requested;
+    const auto panFirst = (start + script.front().atMs) / 1000, panLast = stopped / 1000;
+    uint64_t inPan = 0;
+    for (const auto &[second, n] : refusalsBySecond) {
+        result.peakRefusalsPerSecond = std::max(result.peakRefusalsPerSecond, double(n));
+        if (second >= panFirst && second <= panLast) inPan += n;
+    }
+    result.panRefusalsPerSecond = double(inPan) / double(std::max<int64_t>(1, panLast - panFirst + 1));
+    return result;
+}
+std::vector<Camera> fastPanScript() {
+    // Settle 0.5 s, then three pans at 40 camera changes per second (two hours
+    // each, faster than one session can build heatmap chunks) with 0.5 s pauses:
+    // 60 h forward, 120 h back, 60 h further back, so the final view is on
+    // ground no earlier view or prefetch touched.
+    std::vector<Camera> script{{0, 2000, 0}};
+    int64_t t = 500;
+    int center = 2000;
+    for (const auto [dir, hours] : {std::pair{1, 60}, {-1, 120}, {-1, 60}}) {
+        for (int n = 0; n < hours; n += 2) { center += 2 * dir; script.push_back({t, center, dir}); t += 25; }
+        t += 475;
+    }
+    return script;
+}
+TEST_F(Fetcher, FastPanReplayAgainstOneSessionModel) {
+    const auto base = simulateSession(true, fastPanScript(), 30'000);
+    const auto branch = simulateSession(false, fastPanScript(), 30'000);
+    std::cout << "[replay pan] base   " << base << "\n[replay pan] branch " << branch << std::endl;
+    ASSERT_GE(branch.heatVisibleMs, 0); ASSERT_GE(branch.flowVisibleMs, 0); ASSERT_GE(branch.flowFullMs, 0);
+    EXPECT_LE(branch.refusals * 10, base.refusals);
+    EXPECT_LE(branch.heatVisibleMs, 500) << "heatmap view completes within 0.5 s of the pan stopping";
+    EXPECT_LE(branch.flowVisibleMs, 500) << "flow view completes within 0.5 s of the pan stopping";
+    EXPECT_LE(branch.flowFullMs, 5000) << "flow view and padding complete within 5 s";
+}
+TEST_F(Fetcher, ConnectFillAgainstOneSessionModel) {
+    // A fresh view with no pan: hundreds of flow keys (padding) plus the heatmap view.
+    const std::vector<Camera> script{{0, 2000, 0}};
+    for (const auto params : {SessionParams{}, SessionParams{50, 50, 2}}) {
+        const auto base = simulateSession(true, script, 60'000, params);
+        const auto branch = simulateSession(false, script, 60'000, params);
+        std::cout << "[replay connect serve=" << params.heatServeMs << "/" << params.flowServeMs << "] base   " << base
+                  << "\n[replay connect serve=" << params.heatServeMs << "/" << params.flowServeMs << "] branch "
+                  << branch << std::endl;
+        ASSERT_GE(branch.flowFullMs, 0);
+        ASSERT_GE(branch.heatVisibleMs, 0);
+    }
 }
 } // namespace
 

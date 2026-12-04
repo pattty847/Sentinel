@@ -762,3 +762,28 @@ TEST_F(FlowFetch, EpochRecheckIsNotServerBackpressure) {
     transport.received(first.id,body(first.keys[0])); drain();
     EXPECT_EQ(transport.requests.size(),2u);
 }
+TEST_F(FlowFetch, KeyLeavingThePlanKeepsItsBackoffWhenWantedAgain) {
+    online(available(20));
+    auto exact=[](int to){ auto w=view(0,to); w.padding=false; return w; };
+    fetch->want(1,exact(20)); drain();
+    const auto first=transport.requests.front();
+    ASSERT_EQ(first.keys,(std::vector<w::Key>{key(19),key(18)}));
+    transport.failed({first.id,key(19),"busy","session chunk budget exhausted"}); drain();
+    transport.received(first.id,body(key(18))); drain(); // ends the fetcher-wide hold
+    fetch->want(1,exact(10)); drain();                   // key 19 leaves the plan
+    EXPECT_EQ(fetch->rememberedBackoffs(),1u);
+    for (size_t n=1;n<transport.requests.size();++n) answer(transport.requests[n]);
+    auto sent=[&](const w::Key& k) {
+        for (const auto& r:transport.requests) if (std::find(r.keys.begin(),r.keys.end(),k)!=r.keys.end()) return true;
+        return false;
+    };
+    now+=50; fetch->want(1,exact(20)); drain(); fetch->pump(); drain();
+    for (size_t n=1;n<transport.requests.size();++n) if (transport.requests[n].id!=first.id) answer(transport.requests[n]);
+    EXPECT_EQ(std::count_if(transport.requests.begin(),transport.requests.end(),[](const auto& r) {
+        return std::find(r.keys.begin(),r.keys.end(),key(19))!=r.keys.end(); }),1)
+        << "re-wanting a backing-off key must not resend it before its due time";
+    now+=50; fetch->pump(); drain();
+    EXPECT_TRUE(sent(key(19)));
+    EXPECT_EQ(std::count_if(transport.requests.begin(),transport.requests.end(),[](const auto& r) {
+        return std::find(r.keys.begin(),r.keys.end(),key(19))!=r.keys.end(); }),2);
+}

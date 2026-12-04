@@ -85,7 +85,12 @@ void FlowChunkFetcher::replan(bool countCacheHits) {
         const auto plan = planFlowChunks(view, a->second, [&](const Key& k) { return estimate(heldKey(k)); }, view.padding ? PaddingBytes : 0);
         for (auto item : plan) {
             item.key = heldKey(item.key);
-            auto& d = demands_[item.key];
+            auto [it, inserted] = demands_.try_emplace(item.key);
+            auto& d = it->second;
+            if (inserted) if (const auto b = backoffs_.find(item.key); b != backoffs_.end()) {
+                if (b->second.forget > options_.nowMs()) { d.due = b->second.due; d.attempts = b->second.attempts; }
+                backoffs_.erase(b);
+            }
             if (!d.wanted || std::tie(item.tier, item.order) < std::tie(d.tier, d.order)) {
                 d.tier = item.tier; d.order = item.order;
             }
@@ -97,13 +102,30 @@ void FlowChunkFetcher::replan(bool countCacheHits) {
         }
     }
     stats_.wanted = wanted.size(); cache_.wanted(std::move(wanted));
-    std::erase_if(demands_, [](const auto& e) { return !e.second.wanted && !e.second.request; });
+    dropUnwanted();
     schedule();
+}
+void FlowChunkFetcher::dropUnwanted() {
+    const auto now = options_.nowMs();
+    for (auto it = demands_.begin(); it != demands_.end();) {
+        const auto& d = it->second;
+        if (d.wanted || d.request) { ++it; continue; }
+        if (d.attempts && !options_.legacyBackpressure) {
+            if (backoffs_.size() >= kMaxRememberedBackoffs && !backoffs_.contains(it->first)) {
+                std::erase_if(backoffs_, [now](const auto& e) { return e.second.forget <= now; });
+                if (backoffs_.size() >= kMaxRememberedBackoffs)
+                    backoffs_.erase(std::min_element(backoffs_.begin(), backoffs_.end(), [](const auto& a, const auto& b) {
+                        return a.second.forget < b.second.forget; }));
+            }
+            backoffs_[it->first] = {d.due, std::max(d.due, now) + kBackoffMemoryMs, d.attempts};
+        }
+        it = demands_.erase(it);
+    }
 }
 void FlowChunkFetcher::down() {
     timer_->stop(); online_ = false;
     for (const auto& [id, r] : requests_) transport_.forget(id);
-    requests_.clear(); availability_.clear(); unavailable_.clear();
+    requests_.clear(); availability_.clear(); unavailable_.clear(); backoffs_.clear();
     stats_.inFlightChunks = stats_.inFlightBytes = 0; stats_.holdUntilMs = 0; holdLevel_ = 0;
     for (auto& [key, d] : demands_) { d.request = 0; d.held.reset(); d.due = 0; d.attempts = 0; d.failed = false; }
 }
@@ -130,7 +152,7 @@ void FlowChunkFetcher::onAvailability(w::Availability a) {
 void FlowChunkFetcher::pump() {
     Q_ASSERT(thread() == QThread::currentThread());
     timer_->stop(); if (!online_) return;
-    std::erase_if(demands_, [](const auto& e) { return !e.second.wanted && !e.second.request; });
+    dropUnwanted();
     const auto now = options_.nowMs();
     std::vector<quint64> expired;
     for (const auto& [id, r] : requests_) if (r.deadline <= now) expired.push_back(id);
@@ -155,7 +177,7 @@ void FlowChunkFetcher::pump() {
         // As in heatmap, admission estimates saturate at the entire budget so
         // one decoded body bigger than it can progress; actual cache bytes do not.
         const auto bytes = std::min(estimate(key), MaxBytes);
-        if (stats_.inFlightChunks == MaxChunks || bytes > MaxBytes - stats_.inFlightBytes) break;
+        if (stats_.inFlightChunks >= maxChunks() || bytes > MaxBytes - stats_.inFlightBytes) break;
         auto& d = demands_.at(key); d.bytes = bytes; d.held = cache_.inspect(key);
         ++stats_.inFlightChunks; stats_.inFlightBytes += bytes; admitted.push_back(key);
     }
@@ -238,7 +260,7 @@ void FlowChunkFetcher::retire(w::Failure f, bool serverReply) {
         if (keys.empty()) keys = it->second.keys;
     } else if (!f.requestId) for (const auto& [id, r] : requests_) keys.insert(keys.end(), r.keys.begin(), r.keys.end());
     if (f.code == "malformed" && !keys.empty()) ++stats_.rejected;
-    if (serverReply && round && !keys.empty() && (f.code == "busy" || f.code == "client_overloaded")) {
+    if (serverReply && round && !keys.empty() && !options_.legacyBackpressure && (f.code == "busy" || f.code == "client_overloaded")) {
         ++stats_.busy; ++burst_.busy; busyHold(*round);
     } else if (serverReply && round) {
         stats_.holdUntilMs = 0; // any other reply means a server job finished

@@ -45,6 +45,9 @@ public:
         std::function<int64_t()> nowMs; // monotonic; injectable for retry tests
         int retryBaseMs = 100, retryMaxMs = 5000;
         int requestTimeoutMs = 30'000; // deadline from request admission, not last reply
+        // Test-only: the rules before the busy hold (no hold, no backoff memory,
+        // no background cap), so a replay test can measure its own baseline.
+        bool legacyBackpressure = false;
     };
     ChunkFetcher(ChunkStore &store, ChunkTransport &transport, QObject *parent = nullptr);
     ChunkFetcher(ChunkStore &store, ChunkTransport &transport, Options options, QObject *parent = nullptr);
@@ -74,6 +77,7 @@ public:
         int64_t holdUntilMs = 0; // 0 = no busy hold
     };
     Stats stats() const { return stats_; }
+    size_t rememberedBackoffs() const { return backoffs_.size(); }
 signals:
     void chunkStored(heatmap::ChunkKey key, quint64 generation);
     void chunkRevised(heatmap::ChunkKey key, quint64 generation);
