@@ -189,25 +189,29 @@ TEST(FlowChunkPlan, PaddingStopsBeforeCheaperFartherChunksAtAnotherLevel) {
 TEST_F(FlowFetch, WaitsForFirstAvailabilityDeduplicatesAndCapsFlight) {
     ASSERT_TRUE(fetch->want(1,view(0,20))); transport.connected(); drain(); EXPECT_TRUE(transport.requests.empty());
     transport.availability(available(20)); drain();
-    ASSERT_EQ(transport.requests.size(),1u); EXPECT_EQ(transport.requests[0].keys.size(),8u);
-    EXPECT_EQ(transport.requests[0].keys.front(),key(19)); EXPECT_EQ(fetch->stats().inFlightChunks,8u);
+    // Two of the session's four chunk jobs: heatmap keeps the other two.
+    ASSERT_EQ(transport.requests.size(),1u); EXPECT_EQ(transport.requests[0].keys.size(),2u);
+    EXPECT_EQ(transport.requests[0].keys.front(),key(19)); EXPECT_EQ(fetch->stats().inFlightChunks,2u);
     fetch->want(2,view(0,20)); drain(); EXPECT_EQ(transport.requests.size(),1u);
-    answer(transport.requests[0]); ASSERT_EQ(transport.requests.size(),2u);
-    answer(transport.requests[1]); ASSERT_EQ(transport.requests.size(),3u); answer(transport.requests[2]);
+    for (size_t n=0;n<transport.requests.size();++n) {
+        answer(transport.requests[n]); EXPECT_LE(fetch->stats().inFlightChunks,2u);
+    }
+    EXPECT_EQ(transport.requests.size(),10u);
     EXPECT_EQ(fetch->stats().requested,20u); EXPECT_EQ(cache.stats().entries,20u);
     EXPECT_EQ(fetch->stats().inFlightChunks,0u);
     EXPECT_EQ(fetch->stats().cacheHits,0u); // arrival-time rebudgeting is not a cache hit
 }
 TEST_F(FlowFetch, EstimatedBytesBindBeforeChunkCountAndVisibleSurvivesPaddingCap) {
-    fetch.reset(); create([](const auto&){return 3ull<<20;}); online(available(20));
-    fetch->want(1,view(0,20)); drain(); EXPECT_EQ(fetch->stats().inFlightChunks,2u);
-    EXPECT_EQ(fetch->stats().inFlightBytes,6ull<<20);
+    fetch.reset(); create([](const auto&){return 5ull<<20;}); online(available(20));
+    fetch->want(1,view(0,20)); drain(); EXPECT_EQ(fetch->stats().inFlightChunks,1u);
+    EXPECT_EQ(fetch->stats().inFlightBytes,5ull<<20);
     size_t answered=0;
     while(answered<transport.requests.size()) { auto r=transport.requests[answered++]; answer(r); EXPECT_LE(fetch->stats().inFlightBytes,8ull<<20); }
     EXPECT_EQ(cache.stats().entries,20u);
 }
 TEST_F(FlowFetch, ByteLruPinsWantedAndSymbolSwitchBackUsesCache) {
-    online(available(3)); fetch->want(1,view(0,1)); drain(); answer(transport.requests[0]);
+    online(available(3)); fetch->want(1,view(0,1)); drain();
+    for (size_t n=0;n<transport.requests.size();++n) answer(transport.requests[n]); // visible + padding
     const auto before=transport.requests.size();
     auto eth=view(); eth.instrument="coinbase:ETH-USD"; fetch->want(1,eth); drain();
     fetch->want(1,view(0,1)); transport.availability(available(3)); drain(); EXPECT_EQ(transport.requests.size(),before);
@@ -412,8 +416,10 @@ TEST_F(FlowFetch, AdmissionOrderIsGlobalAcrossChartsAndPaddingNeverDisplacesVisi
     online(available(40));
     fetch->want(1,view(10,11,1)); fetch->want(2,view(20,24,-1)); drain();
     std::vector<w::Key> sent;
-    for(const auto& r:transport.requests) sent.insert(sent.end(),r.keys.begin(),r.keys.end());
-    ASSERT_EQ(sent.size(),8u);
+    for(size_t n=0;n<transport.requests.size() && sent.size()<8;++n) {
+        const auto r=transport.requests[n]; sent.insert(sent.end(),r.keys.begin(),r.keys.end()); answer(r);
+    }
+    ASSERT_GE(sent.size(),8u);
     EXPECT_EQ(sent[0],key(23)); EXPECT_EQ(sent[1],key(22)); EXPECT_EQ(sent[2],key(21));
     EXPECT_EQ(sent[3],key(20)); EXPECT_EQ(sent[4],key(10));
 }
@@ -721,4 +727,63 @@ TEST(FlowChunkView, RunningPrefixNeverIncludesMarginBeforeItsResetAnchor) {
     state.compose(cache,view(23,25,0,"flow.summary",H),available(27),T+D);
     const auto pan=state.compose(cache,view(25,27,0,"flow.summary",H),available(27),T+D);
     EXPECT_EQ(pan.prefixDelta,1);
+}
+
+TEST_F(FlowFetch, BusyHoldsNewKeysUntilAnotherReplyArrives) {
+    online(available(20)); fetch->want(1,view(0,20)); drain();
+    ASSERT_EQ(transport.requests.size(),1u);
+    const auto first=transport.requests.front(); ASSERT_EQ(first.keys.size(),2u);
+    transport.failed({first.id,first.keys[0],"busy","session chunk budget exhausted"}); drain();
+    fetch->pump(); drain();
+    EXPECT_EQ(transport.requests.size(),1u) << "a busy reply is backpressure: the freed slot stays empty";
+    transport.received(first.id,body(first.keys[1])); drain();
+    ASSERT_EQ(transport.requests.size(),2u) << "a stored reply ends the hold at once";
+    EXPECT_LE(fetch->stats().inFlightChunks,2u);
+    // A refused round with no reply left waits out the hold, doubled per round.
+    const auto second=transport.requests.back();
+    for (const auto& k:second.keys) transport.failed({second.id,k,"busy","busy"});
+    drain(); now+=99; fetch->pump(); drain();
+    EXPECT_EQ(transport.requests.size(),2u);
+    ++now; fetch->pump(); drain();
+    ASSERT_EQ(transport.requests.size(),3u);
+    const auto third=transport.requests.back();
+    for (const auto& k:third.keys) transport.failed({third.id,k,"busy","busy"});
+    drain(); now+=199; fetch->pump(); drain();
+    EXPECT_EQ(transport.requests.size(),3u) << "second refused round holds 200 ms";
+    ++now; fetch->pump(); drain();
+    EXPECT_EQ(transport.requests.size(),4u);
+}
+TEST_F(FlowFetch, EpochRecheckIsNotServerBackpressure) {
+    online(available(20)); fetch->want(1,view(0,20)); drain();
+    const auto first=transport.requests.front();
+    transport.availability(available(20,2)); drain();
+    // Old-epoch reply: the fetcher retries the key, but the server was not busy,
+    // so the freed slot takes the next key at once.
+    transport.received(first.id,body(first.keys[0])); drain();
+    EXPECT_EQ(transport.requests.size(),2u);
+}
+TEST_F(FlowFetch, KeyLeavingThePlanKeepsItsBackoffWhenWantedAgain) {
+    online(available(20));
+    auto exact=[](int to){ auto w=view(0,to); w.padding=false; return w; };
+    fetch->want(1,exact(20)); drain();
+    const auto first=transport.requests.front();
+    ASSERT_EQ(first.keys,(std::vector<w::Key>{key(19),key(18)}));
+    transport.failed({first.id,key(19),"busy","session chunk budget exhausted"}); drain();
+    transport.received(first.id,body(key(18))); drain(); // ends the fetcher-wide hold
+    fetch->want(1,exact(10)); drain();                   // key 19 leaves the plan
+    EXPECT_EQ(fetch->rememberedBackoffs(),1u);
+    for (size_t n=1;n<transport.requests.size();++n) answer(transport.requests[n]);
+    auto sent=[&](const w::Key& k) {
+        for (const auto& r:transport.requests) if (std::find(r.keys.begin(),r.keys.end(),k)!=r.keys.end()) return true;
+        return false;
+    };
+    now+=50; fetch->want(1,exact(20)); drain(); fetch->pump(); drain();
+    for (size_t n=1;n<transport.requests.size();++n) if (transport.requests[n].id!=first.id) answer(transport.requests[n]);
+    EXPECT_EQ(std::count_if(transport.requests.begin(),transport.requests.end(),[](const auto& r) {
+        return std::find(r.keys.begin(),r.keys.end(),key(19))!=r.keys.end(); }),1)
+        << "re-wanting a backing-off key must not resend it before its due time";
+    now+=50; fetch->pump(); drain();
+    EXPECT_TRUE(sent(key(19)));
+    EXPECT_EQ(std::count_if(transport.requests.begin(),transport.requests.end(),[](const auto& r) {
+        return std::find(r.keys.begin(),r.keys.end(),key(19))!=r.keys.end(); }),2);
 }
