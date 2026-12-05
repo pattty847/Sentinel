@@ -10,7 +10,7 @@
 #include <QShortcut>
 #include <QKeyEvent>
 #include <QFocusEvent>
-#include <QCoreApplication>
+#include <QApplication>
 
 ChartDock::ChartDock(QWidget* parent)
     : DockablePanel("ChartDock", "BTC-USD · Market chart", parent)
@@ -54,11 +54,13 @@ void ChartDock::buildUi() {
     m_qmlContainer = QWidget::createWindowContainer(m_qquickView, m_contentWidget);
     m_qmlContainer->setFocusPolicy(Qt::StrongFocus);
     m_qmlContainer->installEventFilter(this);
-    // Leaving the scene: the container's own widget Tab moves focus on.
+    // Leaving the scene: the container's own widget Tab moves focus on. When no other
+    // widget takes it (a floated dock), focus stays here and the scene's chain wraps.
     new QuickTabChain(m_qquickView, [this](bool forward) {
         QKeyEvent leave(QEvent::KeyPress, forward ? Qt::Key_Tab : Qt::Key_Backtab, Qt::NoModifier);
         QCoreApplication::sendEvent(m_qmlContainer, &leave);
-        return true;
+        auto* focused = QApplication::focusWidget();
+        return focused && focused != m_qmlContainer;
     });
     mainLayout->addWidget(m_qmlContainer, 1);
 

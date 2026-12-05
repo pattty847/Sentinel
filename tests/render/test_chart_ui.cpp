@@ -645,6 +645,35 @@ TEST(ChartHeader, TabEntersTheChartSceneAtTheStripAndLeavesIt) {
         << "Backtab from the next widget lands on the scene's last control";
 }
 
+// A floated chart dock: no other widget can take focus, so Tab and Backtab wrap at the
+// scene's ends instead of sticking there.
+TEST(ChartHeader, TabWrapsInsideAFloatedChartWithNothingElseToFocus) {
+    QMainWindow window;
+    auto *dock = new ChartDock(&window);
+    window.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto *view = dock->qquickView();
+    view->rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view->rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view->setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view->status(), QQuickView::Ready);
+    view->rootObject()->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
+    window.show();
+    dock->setFloating(true);
+    dock->resize(1400, 600);
+    dock->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(dock, kHangMs));
+    const auto chain = QuickTabChain::items(view);
+    ASSERT_GT(chain.size(), 2);
+    dock->qmlContainer()->setFocus(Qt::OtherFocusReason);
+    view->requestActivate();
+    chain.last()->forceActiveFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return view->activeFocusItem() == chain.last(); }, kHangMs));
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_EQ(view->activeFocusItem(), chain.first()) << "Tab after the last control wraps to the first";
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_EQ(view->activeFocusItem(), chain.last()) << "Backtab before the first control wraps to the last";
+}
+
 TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
     StripView strip(480);
     strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
@@ -2321,15 +2350,64 @@ TEST_F(ChartControls, ADragNearAFitBoundaryMovesNothing) {
     header->setBaseAssetSymbol("FARTCOIN-USD"); // the slot widens mid-drag: the fit still holds
     settleViews();
     EXPECT_EQ(state(), before) << "the fit holds until the drag ends";
+    strip->resize(fits + 300); // a resize mid-drag: still held
+    EXPECT_EQ(state(), before) << "the fit holds through a resize";
+    auto shown = [&] {
+        return std::tuple{strip->flag("noOverflow"), strip->flag("showTfAll"), strip->flag("showTfSome"),
+                          strip->flag("showStyle"), strip->flag("showSpecific")};
+    };
+    auto live = [&] {
+        return std::tuple{strip->flag("noOverflowLive"), strip->flag("fitsAll"), strip->flag("showTfSomeLive"),
+                          strip->flag("showStyleLive"), strip->flag("showSpecificLive")};
+    };
+    EXPECT_NE(shown(), live()) << "the wider strip would fit differently";
     QTest::mouseRelease(&strip->view, Qt::LeftButton, {}, high + QPoint(-60, 0));
     settleViews();
     EXPECT_FALSE(header->liquidityDragging());
+    EXPECT_EQ(shown(), live()) << "the fit catches up after the release";
+    const auto inlineEdits = edits.size();
+    // The overflow menu's slider holds the fit too, and frees it on release and on detach.
+    strip->resize(900);
+    ASSERT_TRUE(header->modeSpecificInOverflow());
+    header->openMenu("overflow", strip->control("headerMore"));
+    auto *menuSlider = header->overflowMenu()->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
+    ASSERT_TRUE(menuSlider);
+    auto dragMenuSlider = [&](int dx) {
+        const QPoint from(int(menuSlider->xOf(menuSlider->high())), menuSlider->height() / 2);
+        QTest::mousePress(menuSlider, Qt::LeftButton, {}, from);
+        QMouseEvent move(QEvent::MouseMove, QPointF(from + QPoint(dx, 0)), menuSlider->mapToGlobal(QPointF(from + QPoint(dx, 0))),
+                         Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(menuSlider, &move);
+        settleViews();
+        return from + QPoint(dx, 0);
+    };
+    QPoint at = dragMenuSlider(-15);
+    ASSERT_TRUE(header->liquidityDragging()) << "an overflow drag counts";
+    const auto held = shown();
+    strip->resize(2400);
+    EXPECT_EQ(shown(), held) << "held during an overflow drag";
+    QTest::mouseRelease(menuSlider, Qt::LeftButton, {}, at);
+    settleViews();
+    EXPECT_FALSE(header->liquidityDragging());
+    EXPECT_EQ(shown(), live()) << "free after the overflow release";
+    strip->resize(900);
+    if (!header->overflowMenu()->isVisible()) header->openMenu("overflow", strip->control("headerMore"));
+    at = dragMenuSlider(-15);
+    ASSERT_TRUE(header->liquidityDragging());
+    strip->resize(2400);
+    controls->setRenderer(nullptr); // the detach snap-back frees it too
+    settleViews();
+    EXPECT_FALSE(header->liquidityDragging());
+    EXPECT_EQ(shown(), live()) << "free after the detach";
+    QTest::mouseRelease(menuSlider, Qt::LeftButton, {}, at);
+    controls->setRenderer(chart.get());
+    closeMenus();
     // At most one process-only edit per pointer move, one final at the release.
     int finals = 0;
-    for (const auto &edit : edits) finals += edit[2].toBool();
+    for (qsizetype i = 0; i < inlineEdits; ++i) finals += edits[i][2].toBool();
     EXPECT_EQ(finals, 1);
-    EXPECT_LE(edits.size() - finals, moves);
-    std::cout << "[header-drag] moves=" << moves << " liveEdits=" << edits.size() - finals << " finals=" << finals << std::endl;
+    EXPECT_LE(inlineEdits - finals, moves);
+    std::cout << "[header-drag] moves=" << moves << " liveEdits=" << inlineEdits - finals << " finals=" << finals << std::endl;
 }
 
 TEST_F(ChartControls, RangeSliderKeepsLowBelowHigh) {

@@ -276,6 +276,7 @@ void HeaderStripModel::setChartAttached(bool attached) {
     // persisted, and the drag ends so a later sync is accepted.
     if (!attached && m_overflowRangeSlider && m_overflowRangeSlider->dragging()) {
         m_overflowRangeSlider->dropDrag();
+        emit rangeChanged(); // the fit is free again
         if (m_overflowDragStart) {
             const auto [low, high] = *m_overflowDragStart;
             m_overflowDragStart.reset();
@@ -340,6 +341,10 @@ void HeaderStripModel::setCandleStyle(int style) {
 }
 
 // -------------------------------------------------------------- liquidity range
+bool HeaderStripModel::liquidityDragging() const {
+    return m_range.dragging() || (m_overflowRangeSlider && m_overflowRangeSlider->dragging());
+}
+
 QString HeaderStripModel::liqSlotText() const {
     const auto chars = std::max<qsizetype>(8, LiquidityRangeScale::amountText(m_range.endHi()).size());
     const QString amount(chars, QLatin1Char('0'));

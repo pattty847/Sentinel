@@ -152,7 +152,8 @@ public:
     // The widest text the range can show (the strip's fixed slot): eight characters per
     // amount ("0.000235", "<0.0001"), more only when the view's largest end needs them.
     QString liqSlotText() const;
-    bool liquidityDragging() const { return m_range.dragging(); }
+    // A drag in either range slider (the strip's or the overflow menu's): the fit holds.
+    bool liquidityDragging() const;
     QString liqTextToolTip() const;
     QString liqToolTip() const { return m_range.toolTip(m_baseAsset); }
     // The strip slider: handle 0 low, 1 high, -1 the nearer one; positions 0..1.
