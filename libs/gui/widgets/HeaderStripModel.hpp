@@ -151,8 +151,9 @@ public:
     Q_INVOKABLE void liquidityPress(int handle, qreal position);
     Q_INVOKABLE void liquidityMove(qreal position);
     Q_INVOKABLE void liquidityRelease(qreal position);
-    // Qt cancelled the drag (the slider hid under it): the value shown so far is the
-    // edit, committed as final like a release where the pointer last was.
+    // A drag ended without its release, in either editor (they share one scale): Qt
+    // cancelled it, the overflow menu closed or was rebuilt, or the chart detached.
+    // The value shown so far is the edit, committed as final and persisted once.
     Q_INVOKABLE void liquidityCancel();
     Q_INVOKABLE void liquidityStep(int handle, int direction, bool big);
 

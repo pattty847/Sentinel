@@ -60,6 +60,7 @@ HeaderStripModel::HeaderStripModel(QObject *parent) : QObject(parent) {
     m_overflowMenu->setToolTipsVisible(true);
     connect(m_overflowMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshOverflowMenu);
     connect(m_overflowMenu, &QMenu::aboutToHide, this, [this] {
+        liquidityCancel(); // a drag in the closing menu ends with it
         // aboutToHide fires before isVisible becomes false. Rebuild after the
         // popup closes, outside any editor's mouse/key event handler.
         if (m_overflowMenuDirty) QTimer::singleShot(0, this, &HeaderStripModel::refreshOverflowMenu);
@@ -332,14 +333,10 @@ QString HeaderStripModel::liqTextToolTip() const {
 }
 
 void HeaderStripModel::setLiquidityRange(double domainLo, double domainHi, double low, double high) {
-    if (m_range.dragging() || (m_overflowRangeSlider && m_overflowRangeSlider->dragging()))
-        return; // The user's drag in either surface owns the handles.
+    if (m_range.dragging()) return; // The user's drag (strip or overflow: one scale) owns the handles.
     const bool domain = m_range.setDomain(domainLo, domainHi);
     const bool values = m_range.setValues(low, high);
-    if (m_overflowRangeSlider) {
-        m_overflowRangeSlider->setDomain(domainLo, domainHi);
-        m_overflowRangeSlider->setValues(low, high);
-    }
+    if (m_overflowRangeSlider) m_overflowRangeSlider->refresh();
     if (m_overflowRangeLabel) m_overflowRangeLabel->setText(liqText());
     if (m_rangeMenuAction) m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     if (domain || values) emit rangeChanged();
@@ -356,10 +353,7 @@ void HeaderStripModel::setBaseAssetSymbol(const QString &symbol) {
 
 void HeaderStripModel::emitRangeEdit(bool final) {
     if (final) sLog_App("ui: liquidity range low=" << m_range.low() << " high=" << m_range.high());
-    if (m_overflowRangeSlider && !m_overflowRangeSlider->dragging()) {
-        m_overflowRangeSlider->setDomain(m_range.domainLo(), m_range.domainHi());
-        m_overflowRangeSlider->setValues(m_range.low(), m_range.high());
-    }
+    if (m_overflowRangeSlider) m_overflowRangeSlider->refresh();
     if (m_overflowRangeLabel) m_overflowRangeLabel->setText(liqText());
     if (m_rangeMenuAction) m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     emit rangeChanged();
@@ -385,6 +379,9 @@ void HeaderStripModel::liquidityRelease(qreal position) {
     emitRangeEdit(true);
 }
 
+// The one way a drag ends without its release, whichever editor holds it (the strip and
+// the overflow slider share m_range): Qt cancelled it, the overflow menu closes or is
+// rebuilt, the chart detaches. The shown values become the final, persisted edit.
 void HeaderStripModel::liquidityCancel() {
     if (!m_range.dragging()) return;
     m_range.release();
@@ -649,6 +646,7 @@ void HeaderStripModel::refreshOverflowMenu() {
         return; // Never destroy the editor a user is interacting with.
     }
     m_overflowMenuDirty = false;
+    liquidityCancel(); // the editor about to go may hold the drag
     refreshControlsMenu();
     m_overflowMenu->clear();
     qDeleteAll(m_overflowMenu->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly));
@@ -680,8 +678,7 @@ void HeaderStripModel::addOverflowRange() {
     slider->setObjectName("overflowRangeSlider");
     slider->setFixedSize(120, 22);
     slider->setBaseUnit(m_baseAsset);
-    slider->setDomain(m_range.domainLo(), m_range.domainHi());
-    slider->setValues(m_range.low(), m_range.high());
+    slider->shareScale(&m_range); // one drag state for both editors
     slider->setEnabled(m_chartAttached);
     values->addWidget(slider);
     m_overflowRangeSlider = slider;
@@ -694,11 +691,10 @@ void HeaderStripModel::addOverflowRange() {
     entry->setText("Liquidity range");
     entry->setDefaultWidget(row);
     m_overflowMenu->addAction(entry);
-    // Edits take the strip's path: the same values, signal and persistence.
-    connect(slider, &LiquidityRangeSlider::rangeEdited, row, [this](double low, double high, bool final) {
-        if (!m_chartAttached) return;
-        m_range.setValues(low, high);
-        emitRangeEdit(final);
+    // Edits take the strip's path: the slider moved the shared scale; the same
+    // signal and persistence follow.
+    connect(slider, &LiquidityRangeSlider::rangeEdited, row, [this](double, double, bool final) {
+        if (m_chartAttached) emitRangeEdit(final);
     });
 }
 
