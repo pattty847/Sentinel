@@ -1,5 +1,6 @@
 #include "ChartDock.hpp"
 #include "HeaderStripModel.hpp"
+#include "QuickTabChain.hpp"
 #include <QQuickView>
 #include <QSurfaceFormat>
 #include <QSGRendererInterface>
@@ -7,6 +8,9 @@
 #include <QQuickItem>
 #include <QVBoxLayout>
 #include <QShortcut>
+#include <QKeyEvent>
+#include <QFocusEvent>
+#include <QCoreApplication>
 
 ChartDock::ChartDock(QWidget* parent)
     : DockablePanel("ChartDock", "BTC-USD · Market chart", parent)
@@ -49,6 +53,13 @@ void ChartDock::buildUi() {
 
     m_qmlContainer = QWidget::createWindowContainer(m_qquickView, m_contentWidget);
     m_qmlContainer->setFocusPolicy(Qt::StrongFocus);
+    m_qmlContainer->installEventFilter(this);
+    // Leaving the scene: the container's own widget Tab moves focus on.
+    new QuickTabChain(m_qquickView, [this](bool forward) {
+        QKeyEvent leave(QEvent::KeyPress, forward ? Qt::Key_Tab : Qt::Key_Backtab, Qt::NoModifier);
+        QCoreApplication::sendEvent(m_qmlContainer, &leave);
+        return true;
+    });
     mainLayout->addWidget(m_qmlContainer, 1);
 
     connect(this, &QDockWidget::visibilityChanged, this, [this](bool visible) {
@@ -61,6 +72,22 @@ void ChartDock::buildUi() {
     });
 
     m_contentWidget->setLayout(mainLayout);
+}
+
+// The container widget takes Tab focus like any widget, but the embedded window's
+// items are not in the widget focus chain. Entering by Tab (Backtab) focuses the
+// scene's first (last) tab item and activates the window; the scene's own chain
+// (QuickTabChain) hands focus back to the widgets after (before) the chart.
+bool ChartDock::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_qmlContainer && event->type() == QEvent::FocusIn) {
+        const auto reason = static_cast<QFocusEvent*>(event)->reason();
+        const auto chain = QuickTabChain::items(m_qquickView);
+        if ((reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason) && !chain.isEmpty()) {
+            m_qquickView->requestActivate();
+            (reason == Qt::TabFocusReason ? chain.first() : chain.last())->forceActiveFocus(reason);
+        }
+    }
+    return DockablePanel::eventFilter(watched, event);
 }
 
 QObject* ChartDock::rootObject() const {

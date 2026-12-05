@@ -24,6 +24,11 @@ public:
     QObject* rootObject() const;
     HeaderStripModel* header() const { return m_header; }
 
+protected:
+    // Tab between the widget focus chain and the chart scene's own (the header strip,
+    // then the chart's controls): QWidget::createWindowContainer hands neither way.
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     QQuickView* m_qquickView = nullptr;
     QWidget* m_qmlContainer = nullptr;

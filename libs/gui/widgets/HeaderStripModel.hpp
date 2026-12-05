@@ -57,6 +57,8 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(qreal liqLow READ liqLow NOTIFY rangeChanged)
     Q_PROPERTY(qreal liqHigh READ liqHigh NOTIFY rangeChanged)
     Q_PROPERTY(QString liqText READ liqText NOTIFY rangeChanged)
+    Q_PROPERTY(QString liqSlotText READ liqSlotText NOTIFY rangeChanged)
+    Q_PROPERTY(bool liquidityDragging READ liquidityDragging NOTIFY rangeChanged)
     Q_PROPERTY(QString liqTextToolTip READ liqTextToolTip NOTIFY rangeChanged)
     Q_PROPERTY(QString liqToolTip READ liqToolTip NOTIFY rangeChanged)
     Q_PROPERTY(QString tpoSession READ tpoSessionText NOTIFY tpoChanged)
@@ -147,6 +149,10 @@ public:
     qreal liqLow() const { return m_range.positionOf(m_range.low()); }
     qreal liqHigh() const { return m_range.positionOf(m_range.high()); }
     QString liqText() const { return m_range.rangeText(m_baseAsset); }
+    // The widest text the range can show (the strip's fixed slot): eight characters per
+    // amount ("0.000235", "<0.0001"), more only when the view's largest end needs them.
+    QString liqSlotText() const;
+    bool liquidityDragging() const { return m_range.dragging(); }
     QString liqTextToolTip() const;
     QString liqToolTip() const { return m_range.toolTip(m_baseAsset); }
     // The strip slider: handle 0 low, 1 high, -1 the nearer one; positions 0..1.

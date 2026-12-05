@@ -340,6 +340,12 @@ void HeaderStripModel::setCandleStyle(int style) {
 }
 
 // -------------------------------------------------------------- liquidity range
+QString HeaderStripModel::liqSlotText() const {
+    const auto chars = std::max<qsizetype>(8, LiquidityRangeScale::amountText(m_range.endHi()).size());
+    const QString amount(chars, QLatin1Char('0'));
+    return amount + QStringLiteral(" \u2013 ") + amount + QStringLiteral(" ") + m_baseAsset;
+}
+
 QString HeaderStripModel::liqTextToolTip() const {
     return QStringLiteral("Base-asset size per heatmap cell: %1").arg(liqText());
 }

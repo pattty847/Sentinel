@@ -20,7 +20,8 @@ Item {
         clip: true
         Image { y: strip.height - scene.cropY; source: lab.backdrop; smooth: false }
         Rectangle { width: parent.width; height: strip.height; color: "black" }
-        HeaderStrip { id: strip; width: parent.width; venue: "COINBASE"; liqText: "<0.0001 – 9.41 BTC" }
+        HeaderStrip { id: strip; width: parent.width; venue: "COINBASE"; liqText: "<0.0001 – 9.41 BTC"
+                     liqSlotText: "00000000 – 00000000 BTC" } // the slot the app reserves
     }
     readonly property var found: [
         { symbol: "SOL-USD", name: "Solana", venue: "COINBASE" },

@@ -25,6 +25,8 @@ Item {
     property real liqLow: 0
     property real liqHigh: 1
     property string liqText: ""
+    property string liqSlotText: ""        // the widest text the range can show: its fixed slot
+    property bool fitFrozen: false         // a slider drag holds the fit where it is
     property string tpoSession: "New York"
     property string tpoLayout: "Split"
     property bool chartAttached: true
@@ -104,16 +106,29 @@ Item {
     readonly property real wExtras: wStyle + wSpecific
     readonly property bool fitsAll: needBase + wTf + wExtras <= avail
     readonly property bool fitsSome: needBase + wTfSome + wExtras <= avail
-    readonly property bool noOverflow: fitsAll || fitsSome || needBase + wExtras <= avail
+    readonly property bool noOverflowLive: fitsAll || fitsSome || needBase + wExtras <= avail
     readonly property real spare: avail - needBase - rulerMore.width - HeaderTokens.gap
     // Below the width of the fixed controls they scroll, and ">>" stays pinned at the
     // scroll edge so what left for it is always one click away.
-    readonly property bool morePinned: !noOverflow && needBase + rulerMore.width + HeaderTokens.gap > avail
-    readonly property bool showTfAll: fitsAll
-    readonly property bool showSpecific: specificOn && (noOverflow || wSpecific <= spare)
-    readonly property bool showStyle: noOverflow || wStyle <= spare - (showSpecific ? wSpecific : 0)
-    readonly property bool showTfSome: !fitsAll && (fitsSome || (!noOverflow
-        && wTfSome <= spare - (showSpecific ? wSpecific : 0) - (showStyle ? wStyle : 0)))
+    readonly property bool morePinnedLive: !noOverflowLive && needBase + rulerMore.width + HeaderTokens.gap > avail
+    readonly property bool showSpecificLive: specificOn && (noOverflowLive || wSpecific <= spare)
+    readonly property bool showStyleLive: noOverflowLive || wStyle <= spare - (showSpecificLive ? wSpecific : 0)
+    readonly property bool showTfSomeLive: !fitsAll && (fitsSome || (!noOverflowLive
+        && wTfSome <= spare - (showSpecificLive ? wSpecific : 0) - (showStyleLive ? wStyle : 0)))
+    // The fit the strip shows: the live one, held while a slider drag is in progress so
+    // nothing moves under the pointer.
+    property bool noOverflow: noOverflowLive
+    property bool morePinned: morePinnedLive
+    property bool showTfAll: fitsAll
+    property bool showSpecific: showSpecificLive
+    property bool showStyle: showStyleLive
+    property bool showTfSome: showTfSomeLive
+    Binding on noOverflow { value: root.noOverflowLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
+    Binding on morePinned { value: root.morePinnedLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
+    Binding on showTfAll { value: root.fitsAll; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
+    Binding on showSpecific { value: root.showSpecificLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
+    Binding on showStyle { value: root.showStyleLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
+    Binding on showTfSome { value: root.showTfSomeLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
 
     implicitHeight: HeaderTokens.stripH + 1
     height: implicitHeight
@@ -333,6 +348,9 @@ Item {
                         objectName: "headerLiquidityText"
                         property string tip: root.liqTextTip
                         text: root.liqText; anchors.verticalCenter: parent.verticalCenter
+                        // A fixed slot: the value's text never changes the strip's width.
+                        width: Math.max(Math.ceil(implicitWidth), Math.ceil(slotMetrics.advanceWidth))
+                        TextMetrics { id: slotMetrics; font: liqLabel.font; text: root.liqSlotText }
                         color: HeaderTokens.text
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.controlPx; renderType: Text.NativeRendering
                         MouseArea {
@@ -413,7 +431,7 @@ Item {
                 Item { width: HeaderTokens.segPadX - HeaderTokens.captionGap; height: 1 }
                 Text { text: "Liq"; font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering }
                 Item { width: 130; height: 1 }
-                Text { text: root.liqText; font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.controlPx; renderType: Text.NativeRendering }
+                Item { width: liqLabel.width; height: 1 }
             }
             HButton { visible: root.tpo || root.volumeProfile; caption: "Session"; text: root.tpoSession; chevron: true; value: true }
             HButton { visible: root.tpo; caption: "Layout"; text: root.tpoLayout; chevron: true; value: true }

@@ -45,6 +45,8 @@ Item {
         liqLow: m ? m.liqLow : 0
         liqHigh: m ? m.liqHigh : 1
         liqText: m ? m.liqText : ""
+        liqSlotText: m ? m.liqSlotText : ""
+        fitFrozen: m ? m.liquidityDragging : false
         liqTip: m ? m.liqToolTip : ""
         liqTextTip: m ? m.liqTextToolTip : ""
         tpoSession: m ? m.tpoSession : ""

@@ -203,6 +203,7 @@ set(WIDGET_SOURCES
     "widgets/TpoStyleEditor.cpp"
     "widgets/HeatmapTelemetryDock.cpp"
     "widgets/HeaderStripModel.cpp"
+    "widgets/QuickTabChain.cpp"
     "widgets/LiquidityRangeSlider.cpp"
     "widgets/WatchlistDock.cpp"
     "widgets/StockChartDock.cpp"

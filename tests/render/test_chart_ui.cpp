@@ -28,6 +28,7 @@
 #include "render/CandlestickBatched.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeaderStripModel.hpp"
+#include "widgets/QuickTabChain.hpp"
 #include "widgets/LiquidityRangeSlider.hpp"
 #include "widgets/ChartDock.hpp"
 #include "themes/ThemeManager.hpp"
@@ -38,6 +39,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QMainWindow>
+#include <QDockWidget>
+#include <QSet>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QStandardItemModel>
@@ -175,6 +178,7 @@ struct StripView {
         view.rootObject()->setProperty("model", QVariant::fromValue<QObject *>(&model));
         view.setPosition(0, 0);
         view.resize(width, height);
+        new QuickTabChain(&view); // as ChartDock gives the chart scene (it wraps here)
         view.show();
         EXPECT_TRUE(QTest::qWaitForWindowExposed(&view, kHangMs));
         settleViews();
@@ -592,6 +596,55 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
 }
 
 // At the dock's narrowest width the fixed controls scroll; Tab scrolls each one into view.
+// Tab walks from the widgets into the chart scene (the strip first) and out again:
+// a QQuickView in QWidget::createWindowContainer is outside the widget focus chain.
+TEST(ChartHeader, TabEntersTheChartSceneAtTheStripAndLeavesIt) {
+    QMainWindow window;
+    auto *central = new QWidget(&window);
+    auto *before = new QLineEdit(central);
+    before->setObjectName("before");
+    window.setCentralWidget(central);
+    auto *dock = new ChartDock(&window);
+    window.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto *afterDock = new QDockWidget("after", &window);
+    auto *after = new QLineEdit(afterDock);
+    after->setObjectName("after");
+    afterDock->setWidget(after);
+    window.addDockWidget(Qt::RightDockWidgetArea, afterDock);
+    auto *view = dock->qquickView();
+    view->rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view->rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view->setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view->status(), QQuickView::Ready) << view->errors().value(0).toString().toStdString();
+    view->rootObject()->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
+    window.resize(1600, 600);
+    window.show();
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
+    auto focusedName = [&] { return view->activeFocusItem() ? view->activeFocusItem()->objectName() : QString(); };
+    before->setFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return before->hasFocus(); }, kHangMs));
+    QTest::keyClick(before, Qt::Key_Tab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return focusedName() == "headerSymbol"; }, kHangMs))
+        << "Tab from a widget lands on the strip's first control, not " << focusedName().toStdString();
+    EXPECT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == view; }, kHangMs));
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_EQ(focusedName(), "headerCandles") << "Tab walks the strip";
+    QTest::keyClick(view, Qt::Key_Backtab);
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return before->hasFocus(); }, kHangMs)) << "Backtab before the strip leaves the scene";
+    auto *last = QuickTabChain::items(view).last();
+    ASSERT_TRUE(last);
+    QTest::keyClick(before, Qt::Key_Tab);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return focusedName() == "headerSymbol"; }, kHangMs));
+    last->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return after->hasFocus(); }, kHangMs)) << "Tab past the scene's last control leaves it";
+    QTest::keyClick(after, Qt::Key_Backtab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return view->activeFocusItem() == last; }, kHangMs))
+        << "Backtab from the next widget lands on the scene's last control";
+}
+
 TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
     StripView strip(480);
     strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
@@ -667,7 +720,7 @@ TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
         int width;
         bool all, some, style, specific;
     };
-    for (const Level level : {Level{1920, true, false, true, true}, Level{1146, false, false, false, true},
+    for (const Level level : {Level{1920, true, false, true, true}, Level{1146, false, true, true, false},
                               Level{900, false, false, false, false}}) {
         SCOPED_TRACE(level.width);
         strip.resize(level.width);
@@ -2218,6 +2271,67 @@ TEST_F(ChartControls, ACancelledRangeDragCommitsWhatItShowsAndEndsTheDrag) {
 }
 
 // The low handle never passes the high one, and the ends always contain both.
+// The range text sits in a fixed slot, and a drag holds the fit: near a fit boundary a
+// drag across values whose text grows or shrinks moves nothing, the handle stays under
+// the pointer. (Before, the fit flipped mid-drag and the strip jumped.)
+TEST_F(ChartControls, ADragNearAFitBoundaryMovesNothing) {
+    header->setLiquidityRange(0.01, 100000, 0.05, 50);
+    settleViews();
+    // The narrowest width that still shows the range inline.
+    int fits = 2400, hides = 300;
+    while (fits - hides > 1) {
+        const int mid = (fits + hides) / 2;
+        strip->resize(mid);
+        (strip->flag("showSpecific") ? fits : hides) = mid;
+    }
+    strip->resize(fits);
+    ASSERT_TRUE(strip->flag("showSpecific"));
+    auto *label = strip->control("headerLiquidityText");
+    ASSERT_TRUE(label);
+    // The slot: the label's width does not follow the value's text.
+    const double slot = label->width();
+    header->setLiquidityRange(0.01, 100000, 0.0000123, 50);
+    settleViews();
+    EXPECT_EQ(label->width(), slot) << header->liqText().toStdString();
+    header->setLiquidityRange(0.01, 100000, 0.05, 50);
+    settleViews();
+    auto state = [&] {
+        return std::tuple{strip->flag("showTfAll"), strip->flag("showTfSome"), strip->flag("showStyle"),
+                          strip->flag("showSpecific"), slider()->mapToScene(QPointF(0, 0)).x()};
+    };
+    const auto before = state();
+    QSignalSpy edits(header, &HeaderStripModel::liquidityRangeEdited);
+    const QPoint high = sliderPoint(header->liqHigh());
+    QTest::mousePress(&strip->view, Qt::LeftButton, {}, high);
+    int moves = 0;
+    QSet<int> lengths;
+    for (int dx = 1; dx <= 40; ++dx, ++moves) { // the high end's text: "50", "61.2", "1,240", ...
+        QTest::mouseMove(&strip->view, high + QPoint(dx, 0));
+        settleViews();
+        lengths << int(header->liqText().size());
+        EXPECT_EQ(state(), before) << "dx=" << dx << " text=" << header->liqText().toStdString();
+    }
+    for (int dx = 40; dx >= -60; --dx, ++moves) {
+        QTest::mouseMove(&strip->view, high + QPoint(dx, 0));
+        settleViews();
+        lengths << int(header->liqText().size());
+        EXPECT_EQ(state(), before) << "dx=" << dx << " text=" << header->liqText().toStdString();
+    }
+    EXPECT_GT(lengths.size(), 1) << "the drag crossed texts of different lengths";
+    header->setBaseAssetSymbol("FARTCOIN-USD"); // the slot widens mid-drag: the fit still holds
+    settleViews();
+    EXPECT_EQ(state(), before) << "the fit holds until the drag ends";
+    QTest::mouseRelease(&strip->view, Qt::LeftButton, {}, high + QPoint(-60, 0));
+    settleViews();
+    EXPECT_FALSE(header->liquidityDragging());
+    // At most one process-only edit per pointer move, one final at the release.
+    int finals = 0;
+    for (const auto &edit : edits) finals += edit[2].toBool();
+    EXPECT_EQ(finals, 1);
+    EXPECT_LE(edits.size() - finals, moves);
+    std::cout << "[header-drag] moves=" << moves << " liveEdits=" << edits.size() - finals << " finals=" << finals << std::endl;
+}
+
 TEST_F(ChartControls, RangeSliderKeepsLowBelowHigh) {
     header->setLiquidityRange(0.01, 100, 0.05, 50);
     header->liquidityPress(0, header->liqLow());
