@@ -4,7 +4,6 @@
 #include "../UnifiedGridRenderer.h"
 #include "../render/heatmap/HeatmapSettingsModel.hpp"
 #include "SentinelLogging.hpp"
-#include "TopToolbar.hpp"
 #include "TpoStyleEditor.hpp"
 #include "TradeBubbleStyleEditor.hpp"
 #include "../themes/ThemePalette.hpp"
@@ -28,6 +27,8 @@
 #include <QScrollBar>
 #include <QScreen>
 #include <QSettings>
+#include <QSignalBlocker>
+#include <QStandardItemModel>
 #include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
@@ -450,7 +451,7 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
     if (m_renderer) disconnect(m_renderer, nullptr, this, nullptr); // reopening rebinds: no duplicates
     m_renderer = renderer;
     if (renderer) {
-        // Renderer-backed controls follow changes made elsewhere (toolbar, chart
+        // Renderer-backed controls follow changes made elsewhere (header, chart
         // menu, Agent API) without echoing them back.
         connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, [this] {
             if (!m_renderer) return;
@@ -1146,10 +1147,30 @@ void HeatmapSettingsDialog::applyBudgets() {
     else showStatus(QStringLiteral("Process budgets applied and saved"), false);
 }
 
-void HeatmapSettingsDialog::setTickSelectorState(const TopToolbar::TickSelectorState &state) {
+// Only offered presets are selectable; a shown value no loaded data builds (a locked
+// Manual tick) is the current item, marked unavailable and disabled; with nothing to
+// list the combo shows emptyText and is disabled.
+static void fillTickPresetCombo(QComboBox *combo, const chartheader::TickSelectorState &state, const QString &emptyText) {
+    const QSignalBlocker block(combo);
+    combo->clear();
+    auto *model = qobject_cast<QStandardItemModel *>(combo->model());
+    int current = -1;
+    for (const auto &entry : chartheader::tickPresetEntries(state)) {
+        combo->addItem(entry.text, qlonglong(entry.units));
+        if (entry.current) current = combo->count() - 1;
+        if (!entry.offered && model) {
+            auto *item = model->item(combo->count() - 1);
+            item->setEnabled(false);
+            item->setToolTip(entry.toolTip);
+        }
+    }
+    combo->setPlaceholderText(emptyText);
+    combo->setCurrentIndex(current);
+}
+
+void HeatmapSettingsDialog::setTickSelectorState(const chartheader::TickSelectorState &state) {
     m_tickState = state;
-    TopToolbar::fillTickPresetCombo(m_manualTick, state,
-                                    state.enabled ? QStringLiteral("Loading…") : QStringLiteral("No presets"));
+    fillTickPresetCombo(m_manualTick, state, state.enabled ? QStringLiteral("Loading…") : QStringLiteral("No presets"));
     sizeField(m_manualTick);
     m_manualTick->setEnabled(!state.offeredUnits.empty());
     // With no presets the reason is live state and stays when tooltips are quiet.

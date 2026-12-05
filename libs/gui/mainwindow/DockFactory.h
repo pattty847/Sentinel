@@ -35,15 +35,9 @@ public:
         OrderBookDock*   orderBookDock   = nullptr;
     };
 
-    struct SymbolControls {
-        QLineEdit* symbolInput = nullptr;
-        QToolButton* subscribeButton = nullptr;
-    };
-
     explicit DockFactory(QWidget* parent);
     
     DockWidgets createDocks();
-    SymbolControls getSymbolControls() const;
     
 private:
     QWidget* m_parent;

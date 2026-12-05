@@ -67,7 +67,6 @@ protected:
         };
         sink.configuredHistory = [this](const QString& symbol) { events << "history:" + symbol; };
         sink.tpoHistory = [this](const QString& symbol) { events << "tpo:" + symbol; };
-        sink.connectionControls = [this](bool up) { events << (up ? "controls:up" : "controls:down"); };
         controller = std::make_unique<SymbolSwitchController>(std::move(sink));
     }
     void TearDown() override {
@@ -122,7 +121,7 @@ TEST_F(SymbolSwitchControllerTest, OfflineRequestSendsOnlyAfterConnectInOriginal
                                   "input:ETH-USD", "chart:|ETH-USD||"}));
     events.clear();
     connection(true);
-    EXPECT_EQ(events, (QStringList{"controls:up", "chart:|ETH-USD||", "subscribe:ETH-USD",
+    EXPECT_EQ(events, (QStringList{"chart:|ETH-USD||", "subscribe:ETH-USD",
         "chart:|ETH-USD||", "status:Switching to ETH-USD...", "chart:|ETH-USD||",
         "chart:|ETH-USD||", "chart:|ETH-USD||"}));
     EXPECT_TRUE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
@@ -219,10 +218,10 @@ TEST_F(SymbolSwitchControllerTest, DisconnectAbandonsPendingBeforeConnectionCont
         "fail:ETH-USD|disconnected|Switch to ETH-USD interrupted by disconnection",
         "status:Switch to ETH-USD interrupted by disconnection",
         "chart:BTC-USD||ETH-USD|Switch to ETH-USD interrupted by disconnection",
-        "controls:down", "chart:BTC-USD||ETH-USD|Switch to ETH-USD interrupted by disconnection"}));
+        "chart:BTC-USD||ETH-USD|Switch to ETH-USD interrupted by disconnection"}));
     events.clear();
     connection(true);
-    EXPECT_EQ(events, (QStringList{"controls:up", "subscribe:BTC-USD", "chart:BTC-USD|BTC-USD||",
+    EXPECT_EQ(events, (QStringList{"subscribe:BTC-USD", "chart:BTC-USD|BTC-USD||",
                                   "input:BTC-USD", "chart:BTC-USD|BTC-USD||"}));
 }
 
@@ -360,7 +359,7 @@ TEST_F(SymbolSwitchControllerTest, ReconnectReacquiresHeldBeforeReplayingWaiting
     connection(true);
     EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
     EXPECT_TRUE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
-    EXPECT_EQ(events, (QStringList{"controls:up", "subscribe:BTC-USD", "chart:BTC-USD|ETH-USD||",
+    EXPECT_EQ(events, (QStringList{"subscribe:BTC-USD", "chart:BTC-USD|ETH-USD||",
         "subscribe:ETH-USD", "chart:BTC-USD|ETH-USD||", "status:Switching to ETH-USD...",
         "chart:BTC-USD|ETH-USD||", "chart:BTC-USD|ETH-USD||", "chart:BTC-USD|ETH-USD||"}));
 }
@@ -406,7 +405,7 @@ TEST_F(SymbolSwitchControllerTest, RepeatedDisconnectedNotificationPreservesWait
     connection(false);
     EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
     EXPECT_FALSE(SymbolSwitchControllerPeer::switchTimer(*controller).isActive());
-    EXPECT_EQ(events, (QStringList{"controls:down", "chart:|ETH-USD||"}));
+    EXPECT_EQ(events, (QStringList{"chart:|ETH-USD||"}));
     events.clear();
     controller->serverConfigUpdated({"SOL-USD"});
     EXPECT_TRUE(events.isEmpty());
@@ -420,7 +419,7 @@ TEST_F(SymbolSwitchControllerTest, AutomaticAttemptIsNotRepeatedAfterTimeoutAndR
     connection(false);
     events.clear();
     connection(true);
-    EXPECT_EQ(events, (QStringList{"controls:up", "chart:|||", "input:BTC-USD", "chart:|||"}));
+    EXPECT_EQ(events, (QStringList{"chart:|||", "input:BTC-USD", "chart:|||"}));
     EXPECT_TRUE(controller->pendingSymbol().isEmpty());
     // AutomaticAttempted still accepts a new server default.
     controller->serverConfigUpdated({"ETH-USD"});

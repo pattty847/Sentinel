@@ -26,7 +26,7 @@
 #include "widgets/StatusBar.hpp"
 #include "widgets/SecFilingDock.hpp"
 #include "widgets/CopenetFeedDock.hpp"
-#include "widgets/TopToolbar.hpp"
+#include "widgets/HeaderStripModel.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include "mainwindow/HeatmapChartControls.hpp"
@@ -150,7 +150,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     symbolSink.setCurrentSymbol = [this](const QString& symbol) { m_currentSymbol = symbol; };
     symbolSink.showMessage = [this](const QString& message) { statusBar()->showMessage(message); };
     symbolSink.clearMessage = [this] { statusBar()->clearMessage(); };
-    symbolSink.inputText = [this](const QString& symbol) { if (m_symbolInput) m_symbolInput->setText(symbol); };
+    symbolSink.inputText = [this](const QString& symbol) { if (m_header) m_header->setSymbolText(symbol); };
     symbolSink.chartSwitchState = [this](const QString& held, const QString& pending,
                                         const QString& failed, const QString& reason) {
         if (m_watchlistDock) m_watchlistDock->setChartSwitchState(held, pending, failed, reason);
@@ -166,7 +166,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     symbolSink.activated = [this](const QString& symbol) {
         if (m_qmlController) m_qmlController->updateSymbolInContext(symbol);
         propagateSymbolChange(symbol);
-        if (m_symbolInput) m_symbolInput->setText(symbol);
+        if (m_header) m_header->setSymbolText(symbol);
         if (m_connected) {
             requestConfiguredHistoryForSymbol(symbol);
             requestTpoHistoryForSymbol(symbol);
@@ -174,12 +174,6 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     };
     symbolSink.configuredHistory = [this](const QString& symbol) { requestConfiguredHistoryForSymbol(symbol); };
     symbolSink.tpoHistory = [this](const QString& symbol) { requestTpoHistoryForSymbol(symbol); };
-    symbolSink.connectionControls = [this](bool connected) {
-        if (m_subscribeButton) {
-            m_subscribeButton->setText(connected ? "Subscribe" : "Connect");
-            m_subscribeButton->setEnabled(true);
-        }
-    };
     m_symbolSwitch = std::make_unique<SymbolSwitchController>(std::move(symbolSink), symbolSwitchTimeoutMs);
     setupUI();
     if (m_qquickView) {
@@ -190,6 +184,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         m_themeBridge->applyTheme(ThemeManager::instance().currentTheme());
         m_qmlController->setThemeBridge(m_themeBridge);
         m_qmlController->setDataSource(m_dataSource.get());
+        if (m_header) m_qmlController->setHeaderModel(m_header);
         m_qmlController->loadQmlSource();
         m_qmlController->verifyGpuAcceleration();
     }
@@ -200,9 +195,9 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         if (m_qmlController) {
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->applyServerConfig(config);
-                if (m_heatmapDock && m_heatmapDock->toolbar()) {
-                    m_heatmapDock->toolbar()->setAvailableTimeframes(config.chart.servedTimeframesMs);
-                    m_heatmapDock->toolbar()->setTimeframeMs(renderer->view()->getCurrentTimeframe());
+                if (m_header) {
+                    m_header->setAvailableTimeframes(config.chart.servedTimeframesMs);
+                    m_header->setTimeframeMs(renderer->view()->getCurrentTimeframe());
                 }
             }
         }
@@ -233,7 +228,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         m_dockVisibility->add(id, dock);
     m_layoutOrchestrator->setHeatmapHooks(
         // Named workspaces only; the model ignores _last_session (INV-088). A
-        // restore emits changed(): the chart, toolbar, dialog and dock follow.
+        // restore emits changed(): the chart, header, dialog and dock follow.
         [this](const QString &name) { m_heatmapSettings->saveLayout(name); },
         [this](const QString &name) {
             m_heatmapSettings->restoreLayout(name);
@@ -311,10 +306,7 @@ void MainWindowGPU::setupUI() {
     auto docks = dockFactory.createDocks();
     m_heatmapDock = docks.heatmapDock;
     m_statusBar = docks.statusBar;
-    if (m_heatmapDock) {
-        m_symbolInput = m_heatmapDock->symbolInput();
-        m_subscribeButton = m_heatmapDock->subscribeButton();
-    }
+    if (m_heatmapDock) m_header = m_heatmapDock->header();
     m_secDock = docks.secDock;
     m_copenetDock = docks.copenetDock;
     m_watchlistDock = docks.watchlistDock;
@@ -345,9 +337,6 @@ void MainWindowGPU::setupUI() {
     m_qmlContainer = m_heatmapDock->qmlContainer();
     if (m_qquickView) {
     }
-    auto symbolControls = dockFactory.getSymbolControls();
-    m_symbolInput = symbolControls.symbolInput;
-    m_subscribeButton = symbolControls.subscribeButton;
     
     // Add status bar to main window
     // Temporary messages must not hide the market context.
@@ -364,25 +353,25 @@ void MainWindowGPU::setupUI() {
     if (m_paperTradingDock) {
         connect(this, &MainWindowGPU::symbolChanged, m_paperTradingDock, &PaperTradingDock::setSymbol, Qt::QueuedConnection);
     }
-    if (m_heatmapDock && m_heatmapDock->toolbar()) {
-        connect(m_heatmapDock->toolbar(), &TopToolbar::primaryFieldRequested, this, [this](int field) {
+    if (m_header) {
+        connect(m_header, &HeaderStripModel::primaryFieldRequested, this, [this](int field) {
             if (m_modeController) {
                 m_modeController->setPrimaryField(field);
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::heatmapToggled, this, [this](bool enabled) {
+        connect(m_header, &HeaderStripModel::heatmapToggled, this, [this](bool enabled) {
             if (!m_qmlController) return;
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->layers()->setHeatmapEnabled(enabled);
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::footprintToggled, this, [this](bool enabled) {
+        connect(m_header, &HeaderStripModel::footprintToggled, this, [this](bool enabled) {
             if (!m_qmlController) return;
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->layers()->setFootprintEnabled(enabled);
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::tpoToggled, this, [this](bool enabled) {
+        connect(m_header, &HeaderStripModel::tpoToggled, this, [this](bool enabled) {
             if (!m_qmlController) return;
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->layers()->setTpoEnabled(enabled);
@@ -391,7 +380,7 @@ void MainWindowGPU::setupUI() {
                 requestTpoHistoryForSymbol(m_currentSymbol);
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::volumeProfileToggled, this, [this](bool enabled) {
+        connect(m_header, &HeaderStripModel::volumeProfileToggled, this, [this](bool enabled) {
             if (!m_qmlController) return;
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->layers()->setVolumeProfileEnabled(enabled);
@@ -400,42 +389,30 @@ void MainWindowGPU::setupUI() {
                 requestTpoHistoryForSymbol(m_currentSymbol);
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::candlesToggled, this, [this](bool enabled) {
+        connect(m_header, &HeaderStripModel::candlesToggled, this, [this](bool enabled) {
             if (m_modeController) {
                 m_modeController->setCandlesEnabled(enabled);
             }
         });
-        // Label currency, labels on/off and the GPU range slider go through the
-        // chart settings model (HeatmapChartControls::setToolbar).
-        connect(m_heatmapDock->toolbar(), &TopToolbar::colorPresetSelected, this, [this](const QString& preset) {
-            // The chart palette is a persisted chart setting (S6b).
-            if (const auto error = m_heatmapSettings->apply({{"palettePreset", preset}}); !error.isEmpty())
-                sLog_Warning("Palette preset rejected: " << preset << " " << error);
-        });
-        // Candle style: HeatmapChartControls (the toolbar combo and the chart menu).
-        connect(m_heatmapDock->toolbar(), &TopToolbar::subscribeRequested, this, &MainWindowGPU::onSubscribe);
-        // The tick selector (S6c) reads and writes the chart settings model.
-        m_heatmapControls->setToolbar(m_heatmapDock->toolbar());
-        connect(m_heatmapDock->toolbar(), &TopToolbar::settingsRequested, this, [this]() {
-            if (auto* dialog = openHeatmapSettingsDialog()) dialog->activateWindow();
-        });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::liquidityRangeSettingsRequested, this, [this]() {
+        // Candle style, the tick selector, the liquidity range and TPO go through the
+        // chart settings model and renderer (HeatmapChartControls::setHeader).
+        connect(m_header, &HeaderStripModel::symbolSubmitted, this, &MainWindowGPU::onSubscribe);
+        m_heatmapControls->setHeader(m_header);
+        connect(m_header, &HeaderStripModel::liquidityRangeSettingsRequested, this, [this]() {
             if (auto* dialog = openHeatmapSettingsDialog()) {
                 for (int i = 0; i < dialog->tabs()->count(); ++i)
                     if (dialog->tabs()->tabText(i) == QLatin1String("Look")) dialog->tabs()->setCurrentIndex(i);
                 dialog->activateWindow();
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::quickSearchRequested, this, [this]() {
-            if (!m_symbolInput) return;
+        connect(m_header, &HeaderStripModel::quickSearchRequested, this, [this]() {
             m_heatmapDock->show();
             m_heatmapDock->raise();
-            m_symbolInput->setFocus(Qt::ShortcutFocusReason);
-            m_symbolInput->selectAll();
+            m_qmlContainer->setFocus(Qt::ShortcutFocusReason);
+            m_header->openSearch();
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::layoutsRequested,
-                m_heatmapDock->toolbar(), &TopToolbar::showLayoutsMenu);
-        connect(m_heatmapDock->toolbar(), &TopToolbar::fullscreenToggled, this, [this]() {
+        connect(m_header, &HeaderStripModel::layoutsRequested, m_header, &HeaderStripModel::showLayoutsMenu);
+        connect(m_header, &HeaderStripModel::fullscreenToggled, this, [this]() {
             if (isFullScreen()) {
                 if (m_wasMaximizedBeforeFullscreen) showMaximized();
                 else showNormal();
@@ -444,7 +421,7 @@ void MainWindowGPU::setupUI() {
                 showFullScreen();
             }
         });
-        connect(m_heatmapDock->toolbar(), &TopToolbar::screenshotRequested, this, [this]() { saveChartScreenshot(); });
+        connect(m_header, &HeaderStripModel::screenshotRequested, this, [this]() { saveChartScreenshot(); });
         // The chart settings menu (gear): the actions this window owns.
         HeatmapChartControls::MenuHooks hooks;
         hooks.openSettings = [this](const QString& tab) {
@@ -460,7 +437,7 @@ void MainWindowGPU::setupUI() {
         hooks.resetLayout = [this]() { onResetLayout(); };
         hooks.fontSettings = [this]() { onOpenFontSettings(); };
         m_heatmapControls->setMenuHooks(std::move(hooks));
-        connect(m_heatmapDock->toolbar(), &TopToolbar::timeframeSelected, this, [this](qlonglong ms) {
+        connect(m_header, &HeaderStripModel::timeframeSelected, this, [this](qlonglong ms) {
             selectTimeframe(static_cast<int>(ms));
         });
     }
@@ -468,7 +445,7 @@ void MainWindowGPU::setupUI() {
     setUpdatesEnabled(true);
 }
 
-// The toolbar camera and the chart menu: the chart's own scene-graph grab (never
+// The header camera and the chart menu: the chart's own scene-graph grab (never
 // screen pixels) into the configured screenshot directory.
 QString MainWindowGPU::saveChartScreenshot() {
     QQuickView* view = m_heatmapDock ? m_heatmapDock->qquickView() : nullptr;
@@ -518,16 +495,6 @@ void MainWindowGPU::setWindowProperties() {
 }
 
 void MainWindowGPU::setupConnections() {
-    if (m_subscribeButton) {
-        connect(m_subscribeButton, &QToolButton::clicked, this, &MainWindowGPU::onSubscribe);
-    }
-    if (m_symbolInput) {
-        connect(m_symbolInput, &QLineEdit::returnPressed, this, [this]() {
-            if (!m_symbolInput) return;
-            m_symbolInput->setText(m_symbolInput->text().trimmed().toUpper());
-            onSubscribe();
-        });
-    }
     connectMarketDataSignals();
     if (m_paperTradingDock) {
         connect(m_dataSource.get(), &IGridDataSource::tradeReceived,
@@ -622,8 +589,8 @@ void MainWindowGPU::setupAgentApiFacade() {
 }
 
 void MainWindowGPU::onAssetSymbolSelected(const QString& symbol, const QString& assetType) {
-    if (assetType == QLatin1String("crypto") && m_symbolInput) {
-        m_symbolInput->setText(symbol);
+    if (assetType == QLatin1String("crypto") && m_header) {
+        m_header->setSymbolText(symbol);
         onSubscribe();
     } else if (assetType == QLatin1String("stock") && m_stockChartDock) {
         m_stockChartDock->show();
@@ -633,7 +600,7 @@ void MainWindowGPU::onAssetSymbolSelected(const QString& symbol, const QString& 
 }
 
 void MainWindowGPU::onSubscribe() {
-    QString symbol = m_symbolInput->text().trimmed().toUpper();
+    const QString symbol = m_header ? m_header->symbol().trimmed().toUpper() : QString();
     if (!subscribeSymbol(symbol)) {
         if (m_symbolSwitch->failureSymbol() == symbol && !m_symbolSwitch->failureReason().isEmpty()) return;
         sLog_App("ui: subscribe rejected, invalid symbol=" << symbol);
@@ -654,7 +621,7 @@ void MainWindowGPU::selectTimeframe(int ms) {
     if (!renderer) return;
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
     renderer->view()->setTimeframe(ms);
-    if (m_heatmapDock && m_heatmapDock->toolbar()) m_heatmapDock->toolbar()->setTimeframeMs(ms);
+    if (m_header) m_header->setTimeframeMs(ms);
     if (m_connected && m_symbolSwitch->subscribed()) {
         requestCandleHistoryForSymbol(m_currentSymbol);
         if (m_modeController && (m_modeController->primaryField() == 2 || m_modeController->primaryField() == 3))
@@ -746,8 +713,7 @@ void MainWindowGPU::changeEvent(QEvent* event) {
         const auto oldState = static_cast<QWindowStateChangeEvent *>(event)->oldState();
         if (isFullScreen() && !(oldState & Qt::WindowFullScreen))
             m_wasMaximizedBeforeFullscreen = oldState & Qt::WindowMaximized;
-        if (m_heatmapDock && m_heatmapDock->toolbar())
-            m_heatmapDock->toolbar()->setFullscreen(isFullScreen());
+        if (m_header) m_header->setFullscreen(isFullScreen());
     }
 }
 
@@ -826,7 +792,7 @@ void MainWindowGPU::connectMarketDataSignals() {
     unifiedGridRenderer->agentPort().bindFlowSource(*m_dataSource);
     const auto& configStore = GuiConfigStore::instance();
     m_serverConfigReady = configStore.hasServerConfig();
-    if (m_heatmapDock && m_heatmapDock->toolbar()) {
+    if (m_header) {
         const auto& serverConfig = configStore.serverConfig();
         int64_t tf = m_serverConfigReady ? serverConfig.chart.defaultTimeframeMs : 0;
         if (tf <= 0 && m_serverConfigReady && !serverConfig.chart.timeframesMs.empty()) {
@@ -836,21 +802,21 @@ void MainWindowGPU::connectMarketDataSignals() {
             unifiedGridRenderer->view()->setTimeframe(static_cast<int>(tf));
         }
         if (m_serverConfigReady) {
-            m_heatmapDock->toolbar()->setAvailableTimeframes(serverConfig.chart.servedTimeframesMs);
+            m_header->setAvailableTimeframes(serverConfig.chart.servedTimeframesMs);
         }
-        m_heatmapDock->toolbar()->setTimeframeMs(unifiedGridRenderer->view()->getCurrentTimeframe());
+        m_header->setTimeframeMs(unifiedGridRenderer->view()->getCurrentTimeframe());
         sLog_App("Chart timeframe init: serverTfMs=" << tf
                  << " rendererTfMs=" << unifiedGridRenderer->view()->getCurrentTimeframe());
-        auto* toolbar = m_heatmapDock->toolbar();
-        toolbar->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
+        auto* header = m_header;
+        header->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
                                       unifiedGridRenderer->layers()->footprintEnabled(),
                                       unifiedGridRenderer->layers()->tpoEnabled(),
                                       unifiedGridRenderer->layers()->volumeProfileEnabled());
         connect(unifiedGridRenderer->layers(),
                 &chart::LayerVisibility::layerVisibilityChanged,
                 this,
-                [toolbar, unifiedGridRenderer]() {
-                    toolbar->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
+                [header, unifiedGridRenderer]() {
+                    header->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
                                                   unifiedGridRenderer->layers()->footprintEnabled(),
                                                   unifiedGridRenderer->layers()->tpoEnabled(),
                                                   unifiedGridRenderer->layers()->volumeProfileEnabled());
@@ -858,10 +824,10 @@ void MainWindowGPU::connectMarketDataSignals() {
                 Qt::QueuedConnection);
     }
 
-    if (m_modeController && m_heatmapDock && m_heatmapDock->toolbar()) {
-        // Candles toggled elsewhere (the Agent API layers route) show on the toolbar too.
-        connect(m_modeController, &ChartModeController::candlesEnabledChanged, m_heatmapDock->toolbar(),
-                &TopToolbar::setCandlesChecked);
+    if (m_modeController && m_header) {
+        // Candles toggled elsewhere (the Agent API layers route) show on the header too.
+        connect(m_modeController, &ChartModeController::candlesEnabledChanged, m_header,
+                &HeaderStripModel::setCandlesChecked);
     }
     if (m_modeController) {
         connect(m_modeController,
@@ -900,15 +866,8 @@ void MainWindowGPU::connectMarketDataSignals() {
     if (auto *remote = dynamic_cast<RemoteGridDataSource *>(m_dataSource.get()))
         remote->marketHealth()->setChartProvider(chartHealthProvider(unifiedGridRenderer, remote->marketHealth()));
     // S6c: the controls apply the tick memory and settings, then keep the
-    // chart, toolbar, dialog and telemetry dock on the settings model.
+    // chart, header, dialog and telemetry dock on the settings model.
     m_heatmapControls->setRenderer(unifiedGridRenderer);
-    if (m_heatmapDock && m_heatmapDock->toolbar()) {
-        auto* toolbar = m_heatmapDock->toolbar();
-        toolbar->setColorPreset(QString::fromStdString(m_heatmapSettings->settings().palettePreset));
-        connect(m_heatmapSettings.get(), &heatmap::HeatmapSettingsModel::changed, toolbar, [this, toolbar] {
-            toolbar->setColorPreset(QString::fromStdString(m_heatmapSettings->settings().palettePreset));
-        });
-    }
     if (dataProcessor) {
         connect(m_dataSource.get(), &IGridDataSource::tpoSliceReceived,
                 dataProcessor, &DataProcessor::onTpoSliceReceived, Qt::QueuedConnection);

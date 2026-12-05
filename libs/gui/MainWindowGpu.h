@@ -34,7 +34,7 @@ class WatchlistDock;
 class StockChartDock;
 class OrderBookDock;
 class PaperTradingDock;
-class TopToolbar;
+class HeaderStripModel;
 class ThemeBridge;
 class HeatmapSettingsDialog;
 class HeatmapTelemetryDock;
@@ -116,7 +116,7 @@ private:
     std::unique_ptr<heatmap::HeatmapDataService> m_heatmapDataService;
     heatmap::HeatmapSettingsStore m_heatmapSettingsStore;
     // The main chart's settings: the single source of truth for the chart, the
-    // settings dialog, the toolbar tick selector, the telemetry dock and the API.
+    // settings dialog, the header tick selector, the telemetry dock and the API.
     std::unique_ptr<heatmap::HeatmapSettingsModel> m_heatmapSettings;
     HeatmapChartControls* m_heatmapControls = nullptr;
     HeatmapTelemetryDock* m_heatmapTelemetryDock = nullptr;
@@ -132,8 +132,7 @@ private:
     QList<QPointer<QDockWidget>> m_sidePanelHidden;
 
     // UI Controls (accessed through ChartDock)
-    QLineEdit* m_symbolInput = nullptr;
-    QToolButton* m_subscribeButton = nullptr;
+    HeaderStripModel* m_header = nullptr; // the chart's header strip (owned by its dock)
     QString m_currentSymbol;
     bool m_connected = false;
     bool m_serverConfigReady = false;

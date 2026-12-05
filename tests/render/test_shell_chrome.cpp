@@ -1,6 +1,6 @@
 #include "widgets/DockablePanel.hpp"
 #include "widgets/WatchlistDock.hpp"
-#include "widgets/TopToolbar.hpp"
+#include "widgets/HeaderStripModel.hpp"
 #include "widgets/OrderBookDock.hpp"
 #include "widgets/SecFilingDock.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
@@ -242,9 +242,9 @@ TEST(ShellChrome, MenuTogglesHaveAnEmptyIndicatorAndADistinctCheckedState) {
 }
 
 TEST(ShellChrome, ChartMenuCommandsDoNotAddLoneIcons) {
-    TopToolbar toolbar;
+    HeaderStripModel header;
     for (const char* name : {"chartQuickSearchAction", "chartScreenshotAction", "chartLayoutsAction"}) {
-        auto* action = toolbar.findChild<QAction*>(name);
+        auto* action = header.findChild<QAction*>(name);
         ASSERT_TRUE(action);
         EXPECT_TRUE(action->icon().isNull());
     }

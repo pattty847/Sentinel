@@ -1,10 +1,10 @@
 // Labels and the liquidity range on the GPU main chart, plus the chart
-// UI follow-ups (owner request 2026-10-02): the toolbar adapts to the chart's
+// UI follow-ups (owner request 2026-10-02): the header strip adapts to the chart's
 // layers, the chart settings menu and dialog Chart tab round-trip their settings.
 //
 // GPU cases run a UnifiedGridRenderer over the synthetic HMC2 recording (as
 // test_ugr_gpu) on the selected QRhi backend and skip with the reason when it
-// cannot create one: a skipped case is no result. Toolbar/menu cases need no GPU.
+// cannot create one: a skipped case is no result. Header/menu cases need no GPU.
 // Every QSettings is a temporary INI file (never the owner's).
 #include <QScopeGuard>
 #include "../support/TestPaths.hpp"
@@ -27,7 +27,9 @@
 #include "render/PaperTradeOverlayModel.hpp"
 #include "render/CandlestickBatched.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
-#include "widgets/TopToolbar.hpp"
+#include "widgets/HeaderStripModel.hpp"
+#include "widgets/QuickTabChain.hpp"
+#include "widgets/LiquidityRangeSlider.hpp"
 #include "widgets/ChartDock.hpp"
 #include "themes/ThemeManager.hpp"
 #include "themes/WidgetToolTips.hpp"
@@ -37,6 +39,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QMainWindow>
+#include <QDockWidget>
+#include <QSet>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QStandardItemModel>
@@ -62,6 +66,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QtQuickTest/quicktest.h>
 #include <QKeyEvent>
 #include <QSettings>
 #include <QTabWidget>
@@ -86,13 +91,16 @@
 #include <optional>
 
 void qml_register_types_Sentinel_Charts();
+QT_BEGIN_NAMESPACE
+inline void PrintTo(const QString &text, std::ostream *out) { *out << '"' << text.toStdString() << '"'; }
+QT_END_NAMESPACE
 
 namespace {
 using namespace synthetic_hmc2;
 using heatmap::HeatmapSettingsModel;
 using heatmap::HeatmapSettingsStore;
-using Mode = TopToolbar::ModeState;
-using Shown = TopToolbar::ControlVisibility;
+using Mode = chartheader::ModeState;
+using Shown = chartheader::ControlVisibility;
 
 struct TempStore {
     QTemporaryDir dir;
@@ -126,57 +134,6 @@ QAction *menuAction(QMenu *menu, const QString &name, int nth = 0) {
     return nullptr;
 }
 
-// Exercise the real button, including Qt's InstantPopup event loop. The timer
-// inspects the open popup and always closes it before mouseClick returns.
-void useOverflow(TopToolbar &toolbar, const std::function<void(QMenu *)> &inspect) {
-    ASSERT_TRUE(toolbar.controlsButton()->isVisible()) << "width=" << toolbar.width() << " minimum=" << toolbar.minimumWidth() << " hint=" << toolbar.sizeHint().width();
-    toolbar.window()->raise();
-    toolbar.window()->activateWindow();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(toolbar.window(), 2000));
-    bool entered = false;
-    QTimer inspectTimer;
-    inspectTimer.setSingleShot(true);
-    QObject::connect(&inspectTimer, &QTimer::timeout, &toolbar, [&] {
-        entered = true;
-        auto *menu = toolbar.controlsButton()->menu();
-        EXPECT_TRUE(menu->isVisible());
-        if (menu->isVisible()) inspect(menu);
-        for (auto *child : menu->findChildren<QMenu *>()) child->hide();
-        menu->hide();
-    });
-    inspectTimer.start(30);
-    QTest::mouseClick(toolbar.controlsButton(), Qt::LeftButton);
-    if (!entered) QTest::qWait(50);
-    EXPECT_TRUE(entered);
-}
-
-void useGear(TopToolbar &toolbar, const std::function<void(QMenu *)> &inspect) {
-    bool entered = false;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &toolbar, [&] {
-        entered = true;
-        auto *menu = toolbar.chartMenu();
-        EXPECT_TRUE(menu->isVisible());
-        if (menu->isVisible()) inspect(menu);
-        for (auto *child : menu->findChildren<QMenu *>()) child->hide();
-        menu->hide();
-    });
-    timer.start(30);
-    QTest::mouseClick(toolbar.chartMenuButton(), Qt::LeftButton);
-    if (!entered) QTest::qWait(50);
-    EXPECT_TRUE(entered);
-}
-
-// Use the separate complete menu for keyboard-only settings coverage.
-void useCompleteMenu(TopToolbar &toolbar, const std::function<void(QMenu *)> &inspect) {
-    toolbar.showControlsMenu();
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(toolbar.controlsMenu()->isVisible());
-    inspect(toolbar.controlsMenu());
-    toolbar.controlsMenu()->hide();
-}
-
 QStringList menuEntries(QMenu *menu) {
     QStringList entries;
     for (auto *action : menu->actions())
@@ -184,18 +141,84 @@ QStringList menuEntries(QMenu *menu) {
     return entries;
 }
 
-int widthForOneHiddenControl(TopToolbar &toolbar) {
-    toolbar.resize(1920, 44);
-    toolbar.show();
-    QTest::qWait(20);
-    const int full = toolbar.sizeHint().width();
-    for (int width = full; width > full - 150; --width) {
-        toolbar.resize(width, 44);
-        QCoreApplication::processEvents();
-        if (toolbar.controlsButton()->isVisible() && menuEntries(toolbar.controlsButton()->menu()).size() == 1)
-            return width;
+// QTest::keyClicks has no QWindow overload.
+void typeInto(QWindow &window, const char *text) {
+    for (const char *c = text; *c; ++c) QTest::keyClick(&window, *c);
+}
+
+void closeMenus() {
+    for (int i = 0; i < 8 && QApplication::activePopupWidget(); ++i) QApplication::activePopupWidget()->close();
+    for (auto *widget : QApplication::topLevelWidgets())
+        if (qobject_cast<QMenu *>(widget) && widget->isVisible()) widget->close();
+    QCoreApplication::processEvents();
+}
+
+// The production strip (ChartHeader.qml over HeaderStrip.qml) in its own QQuickView,
+// bound to a model, at the top-left of the screen so global and scene points agree.
+// A hang timeout, not a deadline: these waits end as soon as their condition holds.
+constexpr int kHangMs = 10000;
+
+struct StripView;
+QList<StripView *> &liveViews() {
+    static QList<StripView *> views;
+    return views;
+}
+// Events, then a frame per live strip: a Row lays out (polish) only when its window syncs.
+void settleViews();
+
+struct StripView {
+    HeaderStripModel model;
+    QQuickView view;
+    explicit StripView(int width = 1920, int height = 41) {
+        liveViews() << this;
+        view.setResizeMode(QQuickView::SizeRootObjectToView);
+        view.setColor(Qt::black);
+        view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/header/ChartHeader.qml"));
+        EXPECT_EQ(view.status(), QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+        view.rootObject()->setProperty("model", QVariant::fromValue<QObject *>(&model));
+        view.setPosition(0, 0);
+        view.resize(width, height);
+        new QuickTabChain(&view); // as ChartDock gives the chart scene (it wraps here)
+        view.show();
+        EXPECT_TRUE(QTest::qWaitForWindowExposed(&view, kHangMs));
+        settleViews();
     }
-    return -1;
+    ~StripView() {
+        liveViews().removeAll(this);
+        closeMenus();
+    }
+    QQuickItem *strip() const { return model.strip(); }
+    bool flag(const char *name) const { return strip()->property(name).toBool(); }
+    QQuickItem *control(const QString &name) const { return model.control(name); }
+    QPoint center(QQuickItem *item) const {
+        return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+    }
+    QRect globalRect(QQuickItem *item) const {
+        return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())).toAlignedRect().translated(view.position());
+    }
+    void click(const QString &name) {
+        auto *item = control(name);
+        ASSERT_TRUE(item) << name.toStdString();
+        QTest::mouseClick(&view, Qt::LeftButton, {}, center(item));
+        settleViews();
+    }
+    void resize(int width) {
+        view.resize(width, view.height());
+        settleViews();
+    }
+    void settle() { settleViews(); }
+    void activate() {
+        view.requestActivate();
+        ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
+    }
+};
+
+// Until every live strip has laid out: a Row positions its children only when its
+// window polishes, so a read before that sees stale widths.
+void settleViews() {
+    QCoreApplication::processEvents();
+    for (auto *strip : liveViews()) EXPECT_TRUE(QQuickTest::qWaitForPolish(&strip->view, kHangMs));
+    QCoreApplication::processEvents();
 }
 
 void clickSubmenuEntry(QMenu *root, QMenu *submenu, QAction *entry) {
@@ -204,7 +227,7 @@ void clickSubmenuEntry(QMenu *root, QMenu *submenu, QAction *entry) {
     ASSERT_TRUE(submenu->menuAction()->isEnabled());
     root->setActiveAction(submenu->menuAction());
     QTest::keyClick(root, Qt::Key_Right);
-    QCoreApplication::processEvents();
+    settleViews();
     ASSERT_TRUE(submenu->isVisible());
     submenu->setActiveAction(entry);
     QTest::keyClick(submenu, Qt::Key_Return);
@@ -214,7 +237,7 @@ void clickSubmenuEntry(QMenu *root, QMenu *submenu, QAction *entry) {
 // QMenu: this catches the embedded QWindow popup focus failure.
 void exerciseMenuKeyboard(QMenu *root) {
     ASSERT_TRUE(root->isEnabled()) << "popup availability must not depend on the overflow button";
-    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, kHangMs));
     auto press = [](Qt::Key key) {
         auto *target = QApplication::focusWidget();
         ASSERT_TRUE(target);
@@ -235,7 +258,7 @@ void exerciseMenuKeyboard(QMenu *root) {
     ASSERT_TRUE(submenu);
     root->setActiveAction(submenu->menuAction());
     press(Qt::Key_Right);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, kHangMs));
     auto *subFirst = submenu->activeAction();
     ASSERT_TRUE(subFirst);
     press(Qt::Key_S);
@@ -244,14 +267,14 @@ void exerciseMenuKeyboard(QMenu *root) {
     EXPECT_EQ(submenu->activeAction(), subFirst);
     press(Qt::Key_A);
     EXPECT_FALSE(submenu->isVisible());
-    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, kHangMs));
     press(Qt::Key_D);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, kHangMs));
     press(Qt::Key_Escape);
     EXPECT_FALSE(submenu->isVisible());
-    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, kHangMs));
     press(Qt::Key_Right);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, kHangMs));
     auto *chosen = submenu->activeAction();
     ASSERT_TRUE(chosen);
     QSignalSpy triggered(chosen, &QAction::triggered);
@@ -260,27 +283,10 @@ void exerciseMenuKeyboard(QMenu *root) {
     EXPECT_FALSE(root->isVisible());
 }
 
-// ------------------------------------------------------------ toolbar modes
-// The rules live in one place (TopToolbar::controlVisibility).
-TEST(ChartToolbar, CheckedLayerHasVisibleStateAndCombosHaveArrows) {
-    TopToolbar toolbar;
-    toolbar.resize(1600, 40);
-    toolbar.show();
-    QCoreApplication::processEvents();
-    auto* heatmap = toolbar.findChild<QToolButton*>("chartHeatmapButton");
-    ASSERT_NE(heatmap, nullptr);
-    heatmap->setChecked(false);
-    const QImage off = heatmap->grab().toImage();
-    heatmap->setChecked(true);
-    const QImage on = heatmap->grab().toImage();
-    EXPECT_NE(off.pixelColor(2, heatmap->height() / 2),
-              on.pixelColor(2, heatmap->height() / 2));
-    EXPECT_TRUE(qApp->styleSheet().contains("QToolBar QToolButton:checked:hover"));
-    EXPECT_TRUE(qApp->styleSheet().contains("QComboBox::down-arrow"));
-    EXPECT_TRUE(qApp->styleSheet().contains(":/svg/chevron_down.svg"));
-}
-
-TEST(ChartToolbar, ControlVisibilityRulesPerMode) {
+// ------------------------------------------------------------ the pure rules
+// The rules live in one place (chartheader::controlVisibility); the model and the
+// strip apply them.
+TEST(ChartHeader, ControlVisibilityRulesPerMode) {
     struct Case {
         const char *what;
         Mode mode;
@@ -298,135 +304,69 @@ TEST(ChartToolbar, ControlVisibilityRulesPerMode) {
         {"heatmap + footprint, no candles", {true, true, false, false, false},
          {true, false, false, true, true, false, false, false}},
     };
-    TopToolbar toolbar;
-    toolbar.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    StripView strip(3200);
+    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
     for (const auto &c : cases) {
         SCOPED_TRACE(c.what);
-        EXPECT_EQ(TopToolbar::controlVisibility(c.mode), c.shown);
-        toolbar.setModeState(c.mode);
-        // Fixed slots (TB-3): tick and candle style stay, disabled with a reason while their layer is off.
+        EXPECT_EQ(chartheader::controlVisibility(c.mode), c.shown);
+        strip.model.setModeState(c.mode);
+        settleViews();
+        // Fixed slots: tick and candle style stay, disabled with a reason while their layer is off.
         // The tick matters to the heatmap and to the footprint, which bins on it.
         const bool tickOn = c.mode.heatmap || c.mode.footprint;
-        EXPECT_EQ(toolbar.tickModeCombo()->isEnabled(), tickOn);
-        EXPECT_EQ(toolbar.tickPresetCombo()->isEnabled(), tickOn);
-        EXPECT_EQ(toolbar.chartTypeCombo()->isEnabled(), c.mode.candles);
-        if (!tickOn) EXPECT_TRUE(toolbar.tickModeCombo()->toolTip().contains("Enable the heatmap or footprint layer"));
-        if (!c.mode.candles) EXPECT_TRUE(toolbar.chartTypeCombo()->toolTip().contains("Enable candles"));
-        EXPECT_EQ(toolbar.shownControls(), c.shown) << "the toolbar applies the rules";
-        EXPECT_EQ(toolbar.tpoSessionCombo()->isVisibleTo(&toolbar), c.shown.tpoSession);
-        EXPECT_EQ(toolbar.rangeSlider()->isVisibleTo(&toolbar), c.shown.rangeSlider);
-        EXPECT_EQ(toolbar.tickModeCombo()->isVisibleTo(&toolbar), c.shown.tickSelector);
-        EXPECT_EQ(toolbar.labelsButton()->isVisibleTo(&toolbar), c.shown.labelsToggle);
-        EXPECT_EQ(toolbar.liquidityModeCombo()->isVisibleTo(&toolbar), c.shown.liquidity);
-        EXPECT_EQ(toolbar.candlesChecked(), c.mode.candles);
+        EXPECT_EQ(strip.control("headerTick")->isEnabled(), tickOn);
+        EXPECT_EQ(strip.control("headerCandleStyle")->isEnabled(), c.mode.candles);
+        if (!tickOn) EXPECT_TRUE(strip.model.tickToolTip().contains("Enable the heatmap or footprint layer"));
+        if (!c.mode.candles) EXPECT_TRUE(strip.model.candleStyleToolTip().contains("Enable candles"));
+        EXPECT_EQ(strip.model.shownControls(), c.shown) << "the model applies the rules";
+        EXPECT_EQ(bool(strip.control("headerTpoSession")), c.shown.tpoSession);
+        EXPECT_EQ(bool(strip.control("headerTpoLayout")), c.shown.tpoLayout);
+        EXPECT_EQ(bool(strip.control("headerLiquidityRange")), c.shown.rangeSlider);
+        EXPECT_TRUE(strip.control("headerTick"));
+        EXPECT_TRUE(strip.control("headerCandleStyle"));
+        EXPECT_EQ(strip.model.candlesChecked(), c.mode.candles);
+        EXPECT_EQ(strip.control("headerCandles")->property("checked").toBool(), c.mode.candles);
+        EXPECT_EQ(strip.control("headerHeatmap")->property("checked").toBool(), c.mode.heatmap);
     }
 }
 
-TEST(ChartToolbar, NarrowChartRetainsPrimaryEntryPoints) {
-    TopToolbar toolbar;
-    toolbar.resize(420, 42);
-    toolbar.show();
-    QCoreApplication::processEvents();
-    ASSERT_TRUE(toolbar.controlsButton()->isVisible());
-    ASSERT_TRUE(toolbar.chartMenuButton()->isVisible());
-    EXPECT_LT(toolbar.controlsButton()->geometry().right(), toolbar.width());
-    EXPECT_LT(toolbar.chartMenuButton()->geometry().right(), toolbar.width());
+// Tick values read in fixed notation, never with an exponent.
+TEST(ChartHeader, TickTextHasNoExponent) {
+    using chartheader::fixedText;
+    using chartheader::tickText;
+    EXPECT_EQ(tickText(1, 1e8), "$0.00000001");
+    EXPECT_EQ(tickText(1, 1e5), "$0.00001");
+    EXPECT_EQ(tickText(1, 100), "$0.01");
+    EXPECT_EQ(tickText(15, 100), "$0.15");
+    EXPECT_EQ(tickText(500, 100), "$5");
+    EXPECT_EQ(tickText(10000, 100), "$100");
+    EXPECT_EQ(tickText(250000, 100), "$2,500");
+    // Thousands separators apply to fractional values too, whatever the system locale.
+    const QLocale previous;
+    QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
+    EXPECT_EQ(fixedText(123456.789), "123,456.789");
+    EXPECT_EQ(fixedText(1234.5), "1,234.5");
+    EXPECT_EQ(fixedText(1e6), "1,000,000");
+    EXPECT_EQ(tickText(12345678, 100), "$123,456.78");
+    QLocale::setDefault(previous);
+    for (const int64_t units : {1, 3, 7, 25})
+        for (const double scale : {1e8, 1e10, 1e12})
+            EXPECT_FALSE(tickText(units, scale).contains('e')) << units << "/" << scale;
 }
 
-// TB-5: every mode is an icon, and one glyph means one thing across the toolbar
-// and its gear menu (the magnifier is only "Show symbol chart").
-TEST(ChartToolbar, ModesAreIconsAndEachGlyphHasOneMeaning) {
-    TopToolbar toolbar;
-    toolbar.resize(1920, 44);
-    toolbar.show();
-    QTest::qWait(20);
-    for (const char *name : {"chartHeatmapButton", "chartFootprintButton", "chartTpoButton", "chartVolumeProfileButton"}) {
-        auto *button = toolbar.findChild<QToolButton *>(name);
-        ASSERT_TRUE(button) << name;
-        EXPECT_FALSE(button->icon().isNull()) << name;
-        EXPECT_EQ(button->toolButtonStyle(), Qt::ToolButtonIconOnly) << name;
-        EXPECT_TRUE(button->text().isEmpty()) << name;
-    }
-    EXPECT_EQ(toolbar.findChild<QToolButton *>("chartVolumeProfileButton")->toolTip(), "Volume profile");
-    struct Glyph {
-        QObject *command; // a toolbar button and its menu entry share one command
-        QString name;
-        QImage image;
-    };
-    QList<Glyph> glyphs;
-    for (auto *button : toolbar.findChildren<QToolButton *>()) {
-        if (!button->isVisible() || button->icon().isNull()) continue;
-        QObject *command = button->defaultAction() ? static_cast<QObject *>(button->defaultAction()) : button;
-        glyphs.append({command, button->toolTip(), button->icon().pixmap(QSize(18, 18)).toImage()});
-    }
-    emit toolbar.chartMenu()->aboutToShow();
-    emit toolbar.controlsMenu()->aboutToShow();
-    for (auto *menu : {toolbar.chartMenu(), toolbar.controlsMenu()})
-        for (auto *action : menu->actions())
-            if (action->isVisible() && !action->icon().isNull())
-                glyphs.append({action, action->text(), action->icon().pixmap(QSize(18, 18)).toImage()});
-    ASSERT_GE(glyphs.size(), 7);
-    for (int i = 0; i < glyphs.size(); ++i)
-        for (int j = i + 1; j < glyphs.size(); ++j) {
-            if (glyphs[i].command == glyphs[j].command) continue;
-            EXPECT_NE(glyphs[i].image, glyphs[j].image)
-                << glyphs[i].name.toStdString() << " and " << glyphs[j].name.toStdString() << " share a glyph";
-        }
-}
-
-// B-8: a feature that does not exist has no toolbar, overflow or menu entry.
-TEST(ChartToolbar, IndicatorsStayHiddenUntilTheFeatureExists) {
-    TopToolbar toolbar;
-    toolbar.setModeState({true, true, true, true, true});
-    toolbar.show();
-    auto named = [](const QList<QAction *> &actions) {
-        return std::any_of(actions.begin(), actions.end(), [](QAction *action) {
-            return action->text() == "Indicators" || action->objectName().startsWith("chartIndicators");
-        });
-    };
-    EXPECT_FALSE(named(toolbar.findChildren<QAction *>()));
-    for (auto *button : toolbar.findChildren<QToolButton *>()) {
-        EXPECT_FALSE(button->objectName().startsWith("chartIndicators"));
-        EXPECT_FALSE(button->toolTip().contains("Indicators"));
-    }
-    emit toolbar.controlsMenu()->aboutToShow();
-    EXPECT_FALSE(named(toolbar.controlsMenu()->actions()));
-    toolbar.resize(220, 44);
-    QTest::qWait(20);
-    useOverflow(toolbar, [&](QMenu *menu) { EXPECT_FALSE(named(menu->actions())); });
-}
-
-// TB-7: the gear paints exactly its icon; no menu indicator is drawn into it.
-TEST(ChartToolbar, GearPaintsACleanGearWithoutAMenuIndicator) {
-    TopToolbar toolbar;
-    toolbar.resize(1600, 44);
-    toolbar.show();
-    QTest::qWait(20);
-    auto *gear = toolbar.chartMenuButton();
-    ASSERT_TRUE(gear->isVisible());
-    ASSERT_TRUE(gear->menu());
-    const QImage withMenu = gear->grab().toImage();
-    QMenu *menu = gear->menu();
-    gear->setMenu(nullptr); // the same button and icon without a menu: nothing but the gear
-    const QImage plain = gear->grab().toImage();
-    gear->setMenu(menu);
-    ASSERT_FALSE(plain.isNull());
-    EXPECT_EQ(withMenu, plain);
-}
-
-// TB-4 / B-2: the liquidity range reads "<0.0001 – 9.41 BTC", never in scientific
-// notation, in the label, its tooltip, the slider tooltip and the menu entry.
-TEST(ChartToolbar, LiquidityRangeTextHasNoExponentAndAFloor) {
+// The liquidity range reads "<0.0001 – 9.41 BTC", never in scientific notation, in
+// the strip, its tooltips and the complete menu's entry.
+TEST(ChartHeader, LiquidityRangeTextHasNoExponentAndAFloor) {
     const std::vector<std::pair<double, QString>> amounts{
         {6.7e-08, "<0.0001"}, {0.0001, "0.0001"}, {0.000235, "0.000235"}, {0.0642, "0.0642"},
         {0.2, "0.2"}, {9.41, "9.41"}, {20, "20"}, {999.4, "999"}, {12345.6, "12,346"}};
-    for (const auto &[value, text] : amounts) EXPECT_EQ(LiquidityRangeSlider::amountText(value), text) << value;
-    TopToolbar toolbar;
-    toolbar.setLiquidityRange(1e-9, 12, 6.7e-08, 9.41);
-    EXPECT_EQ(toolbar.rangeLabel()->text(), QStringLiteral("<0.0001 \u2013 9.41 BTC"));
-    emit toolbar.controlsMenu()->aboutToShow();
-    const QStringList surfaces{toolbar.rangeLabel()->toolTip(), toolbar.rangeSlider()->toolTip(),
-                               menuAction(toolbar.controlsMenu(), "controlsLiquidityRange")->text()};
+    for (const auto &[value, text] : amounts) EXPECT_EQ(LiquidityRangeScale::amountText(value), text) << value;
+    HeaderStripModel model;
+    model.setLiquidityRange(1e-9, 12, 6.7e-08, 9.41);
+    EXPECT_EQ(model.liqText(), QStringLiteral("<0.0001 – 9.41 BTC"));
+    emit model.controlsMenu()->aboutToShow();
+    const QStringList surfaces{model.liqTextToolTip(), model.liqToolTip(),
+                               menuAction(model.controlsMenu(), "controlsLiquidityRange")->text()};
     for (const QString &text : surfaces) {
         SCOPED_TRACE(text.toStdString());
         EXPECT_FALSE(text.contains(QRegularExpression("\\de[-+]\\d")));
@@ -434,8 +374,8 @@ TEST(ChartToolbar, LiquidityRangeTextHasNoExponentAndAFloor) {
     }
 }
 
-// TB-4: the slider's track and handles use the shared theme tokens.
-TEST(ChartToolbar, LiquiditySliderPaintsThemeColours) {
+// The overflow menu's slider: the track and handles use the shared theme tokens.
+TEST(ChartHeader, LiquiditySliderPaintsThemeColours) {
     LiquidityRangeSlider slider;
     slider.resize(170, 22);
     slider.setDomain(0.01, 100);
@@ -449,105 +389,617 @@ TEST(ChartToolbar, LiquiditySliderPaintsThemeColours) {
     EXPECT_EQ(image.pixelColor((high + 6 + slider.width() - 7) / 2, cy), theme::accent()) << "above the high handle";
     EXPECT_EQ(image.pixelColor(low, cy), theme::text3()) << "an idle handle";
     EXPECT_EQ(image.pixelColor(high, cy), theme::text3()) << "an idle handle";
-    TopToolbar toolbar;
-    toolbar.rangeLabel()->ensurePolished();
-    EXPECT_EQ(toolbar.rangeLabel()->palette().color(toolbar.rangeLabel()->foregroundRole()), theme::text3());
 }
 
-// TB-6: a combo whose value does not explain itself carries a dim micro-size
-// caption, bound to it (buddy, closer than toolbar spacing, hidden with it).
-TEST(ChartToolbar, CaptionsAreDimMicroLabelsBoundToTheirEditors) {
-    TopToolbar toolbar;
-    toolbar.setModeState({true, false, true, false, true});
-    toolbar.resize(3200, 44);
-    toolbar.show();
-    QTest::qWait(20);
-    const std::vector<std::pair<const char *, QWidget *>> captions{
-        {"chartTickLabel", toolbar.tickModeCombo()}, {"chartTpoSessionLabel", toolbar.tpoSessionCombo()},
-        {"chartTpoLayoutLabel", toolbar.tpoLayoutCombo()}, {"chartLiquidityLabel", toolbar.rangeSlider()}};
-    for (const auto &[name, editor] : captions) {
+// ------------------------------------------------------------- the strip
+// The symbol button may clip a long symbol; its tooltip names it in full. A
+// programmatic change shows without submitting.
+TEST(ChartHeader, SymbolTooltipNamesTheFullSymbolAndProgrammaticChangesDoNotSubmit) {
+    StripView strip;
+    QSignalSpy submitted(&strip.model, &HeaderStripModel::symbolSubmitted);
+    EXPECT_EQ(strip.model.symbolToolTip(), "BTC-USD");
+    strip.model.setSymbolText("FARTCOIN-USD");
+    settleViews();
+    EXPECT_EQ(strip.model.symbolToolTip(), "FARTCOIN-USD");
+    EXPECT_EQ(strip.control("headerSymbol")->property("text").toString(), "FARTCOIN-USD");
+    EXPECT_EQ(strip.control("headerSymbol")->property("tip").toString(), "FARTCOIN-USD");
+    strip.model.setSymbolText({});
+    EXPECT_EQ(strip.model.symbolToolTip(), "Search Symbol");
+    EXPECT_TRUE(submitted.isEmpty());
+}
+
+// Every strip control carries today's tooltip text, and the strip's owner shows the
+// tooltip of the control under the pointer, enabled or not (a disabled control says why).
+TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
+    StripView strip(3200, 200);
+    strip.model.setModeState({true, false, true, false, false}); // candles off: style disabled
+    strip.model.setFullscreen(false);
+    settleViews();
+    const std::vector<std::pair<const char *, QString>> tips{
+        {"headerCandles", "Candles"}, {"headerHeatmap", "Heatmap"}, {"headerFootprint", "Footprint"},
+        {"headerTpo", "TPO"}, {"headerVolumeProfile", "Volume profile"},
+        {"headerCandleStyle", "Enable candles to change their style"},
+        {"headerTpoSession", "TPO session (the volume profile follows it)"}, {"headerTpoLayout", "TPO layout"},
+        {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart screenshot"},
+        {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
+        {"headerSymbol", "BTC-USD"}, {"headerLiquidityRange", strip.model.liqToolTip()},
+        {"headerLiquidityText", strip.model.liqTextToolTip()}};
+    for (const auto &[name, tip] : tips) {
         SCOPED_TRACE(name);
-        auto *label = toolbar.findChild<QLabel *>(name);
-        ASSERT_TRUE(label);
-        EXPECT_TRUE(label->isVisible());
-        EXPECT_EQ(label->buddy(), editor);
-        EXPECT_EQ(label->font().pixelSize(), 10);
-        EXPECT_EQ(label->palette().color(label->foregroundRole()), theme::text3());
-        const int gap = editor->mapTo(&toolbar, QPoint(0, 0)).x() - label->mapTo(&toolbar, QPoint(label->width(), 0)).x();
-        EXPECT_GE(gap, 0);
-        EXPECT_LE(gap, 4);
+        auto *item = strip.control(name);
+        ASSERT_TRUE(item);
+        EXPECT_EQ(item->property("tip").toString(), tip);
     }
-    QList<QWidget *> buddies;
-    for (auto *label : toolbar.findChildren<QLabel *>()) if (label->buddy()) buddies << label->buddy();
-    EXPECT_FALSE(buddies.contains(toolbar.findChild<QComboBox *>("chartTimeframeCombo"))) << "1m explains itself";
-    EXPECT_FALSE(buddies.contains(toolbar.chartTypeCombo())) << "Candle explains itself";
-    toolbar.setModeState({true, false, false, false, true});
-    QTest::qWait(20);
-    EXPECT_FALSE(toolbar.findChild<QLabel *>("chartTpoSessionLabel")->isVisible());
-    EXPECT_FALSE(toolbar.findChild<QLabel *>("chartTpoLayoutLabel")->isVisible());
+    auto *header = strip.view.rootObject();
+    for (const char *name : {"headerHeatmap", "headerCandleStyle", "headerLiquidityText"}) {
+        SCOPED_TRACE(name);
+        QTest::mouseMove(&strip.view, strip.center(strip.control(name)));
+        settleViews();
+        EXPECT_EQ(header->property("tipItem").value<QQuickItem *>(), strip.control(name));
+        EXPECT_TRUE(header->property("tipPointer").value<QQuickItem *>());
+    }
+    QTest::mouseMove(&strip.view, QPoint(3100, 150)); // below the strip
+    settleViews();
+    EXPECT_FALSE(header->property("tipItem").value<QQuickItem *>());
 }
 
-// The symbol field may clip a long symbol; its tooltip names it in full.
-TEST(ChartToolbar, SymbolFieldTooltipNamesTheFullSymbol) {
-    TopToolbar toolbar;
-    EXPECT_EQ(toolbar.symbolSearch()->toolTip(), "BTC-USD");
-    toolbar.symbolSearch()->setText("FARTCOIN-USD");
-    EXPECT_EQ(toolbar.symbolSearch()->toolTip(), "FARTCOIN-USD");
-    toolbar.symbolSearch()->clear();
-    EXPECT_EQ(toolbar.symbolSearch()->toolTip(), toolbar.symbolSearch()->placeholderText());
+// The layer toggles, timeframes and actions reach the model's signals; a click does not
+// take keyboard focus from the chart.
+TEST(ChartHeader, ClicksReachTheModelsSignals) {
+    StripView strip(1920);
+    QSignalSpy heatmap(&strip.model, &HeaderStripModel::heatmapToggled);
+    QSignalSpy primary(&strip.model, &HeaderStripModel::primaryFieldRequested);
+    QSignalSpy candles(&strip.model, &HeaderStripModel::candlesToggled);
+    QSignalSpy timeframe(&strip.model, &HeaderStripModel::timeframeSelected);
+    QSignalSpy shots(&strip.model, &HeaderStripModel::screenshotRequested);
+    QSignalSpy fullscreen(&strip.model, &HeaderStripModel::fullscreenToggled);
+    strip.click("headerHeatmap");
+    ASSERT_EQ(heatmap.size(), 1);
+    EXPECT_FALSE(heatmap[0][0].toBool());
+    EXPECT_TRUE(primary.isEmpty()) << "turning a layer off asks for no primary field";
+    strip.click("headerFootprint");
+    ASSERT_EQ(primary.size(), 1);
+    EXPECT_EQ(primary[0][0].toInt(), 1);
+    strip.click("headerCandles");
+    ASSERT_EQ(candles.size(), 1);
+    EXPECT_FALSE(candles[0][0].toBool());
+    EXPECT_FALSE(strip.model.candlesChecked());
+    strip.click("headerTimeframe300000");
+    ASSERT_EQ(timeframe.size(), 1);
+    EXPECT_EQ(timeframe[0][0].toLongLong(), 300000);
+    EXPECT_EQ(strip.model.timeframeMs(), 300000);
+    strip.click("headerTimeframe300000"); // the current one: nothing to do
+    EXPECT_EQ(timeframe.size(), 1);
+    strip.click("headerScreenshot");
+    strip.click("headerFullscreen");
+    EXPECT_EQ(shots.size(), 1);
+    EXPECT_EQ(fullscreen.size(), 1);
+    EXPECT_FALSE(strip.control("headerHeatmap")->hasActiveFocus());
 }
 
-// Tick values read in fixed notation, never with an exponent.
-TEST(ChartToolbar, TickTextHasNoExponent) {
-    EXPECT_EQ(TopToolbar::tickText(1, 1e8), "$0.00000001");
-    EXPECT_EQ(TopToolbar::tickText(1, 1e5), "$0.00001");
-    EXPECT_EQ(TopToolbar::tickText(1, 100), "$0.01");
-    EXPECT_EQ(TopToolbar::tickText(15, 100), "$0.15");
-    EXPECT_EQ(TopToolbar::tickText(500, 100), "$5");
-    EXPECT_EQ(TopToolbar::tickText(10000, 100), "$100");
-    EXPECT_EQ(TopToolbar::tickText(250000, 100), "$2,500");
-    // Thousands separators apply to fractional values too, whatever the system locale.
-    const QLocale previous;
-    QLocale::setDefault(QLocale(QLocale::German, QLocale::Germany));
-    EXPECT_EQ(TopToolbar::fixedText(123456.789), "123,456.789");
-    EXPECT_EQ(TopToolbar::fixedText(1234.5), "1,234.5");
-    EXPECT_EQ(TopToolbar::fixedText(1e6), "1,000,000");
-    EXPECT_EQ(TopToolbar::tickText(12345678, 100), "$123,456.78");
-    QLocale::setDefault(previous);
-    for (const int64_t units : {1, 3, 7, 25})
-        for (const double scale : {1e8, 1e10, 1e12})
-            EXPECT_FALSE(TopToolbar::tickText(units, scale).contains('e')) << units << "/" << scale;
+// Tab walks the strip's controls left to right; Space and Return activate them.
+TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
+    StripView strip(3200);
+    strip.model.setModeState({true, false, true, false, true});
+    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    strip.settle();
+    strip.activate();
+    strip.view.rootObject()->forceActiveFocus();
+    QStringList order;
+    double lastX = -1;
+    for (int i = 0; i < 40; ++i) {
+        QTest::keyClick(&strip.view, Qt::Key_Tab);
+        auto *focused = strip.view.activeFocusItem();
+        ASSERT_TRUE(focused);
+        if (!order.isEmpty() && focused->objectName() == order.first()) break; // wrapped
+        order << focused->objectName();
+        const double x = focused->mapToScene(QPointF(0, 0)).x();
+        EXPECT_GT(x, lastX) << focused->objectName().toStdString();
+        lastX = x;
+    }
+    const QStringList expected{"headerSymbol", "headerCandles", "headerHeatmap", "headerFootprint", "headerTpo",
+                               "headerVolumeProfile", "headerTimeframe100", "headerTimeframe1000",
+                               "headerTimeframe60000", "headerTimeframe300000", "headerTimeframe900000",
+                               "headerTimeframe3600000", "headerTimeframe14400000", "headerTimeframe86400000",
+                               "headerTick", "headerCandleStyle", "headerLiquidityRange", "headerTpoSession",
+                               "headerTpoLayout", "headerLayouts", "headerScreenshot", "headerFullscreen",
+                               "headerSettings"};
+    EXPECT_EQ(order, expected);
+    QSignalSpy heatmap(&strip.model, &HeaderStripModel::heatmapToggled);
+    strip.control("headerHeatmap")->forceActiveFocus();
+    QTest::keyClick(&strip.view, Qt::Key_Space);
+    QTest::keyClick(&strip.view, Qt::Key_Return);
+    EXPECT_EQ(heatmap.size(), 2);
+    strip.control("headerTick")->forceActiveFocus();
+    QTest::keyClick(&strip.view, Qt::Key_Space);
+    EXPECT_TRUE(strip.model.tickMenu()->isVisible()) << "Space opens the tick menu";
 }
 
-TEST(ChartToolbar, WideChartNamesTickAndSeparatesAppearance) {
-    TopToolbar toolbar;
-    toolbar.resize(1920, 42);
-    toolbar.show();
-    QCoreApplication::processEvents();
-    auto *tick = toolbar.findChild<QLabel *>("chartTickLabel");
-    ASSERT_TRUE(tick);
-    EXPECT_TRUE(tick->isVisible());
-    EXPECT_EQ(tick->text(), "Tick");
-    EXPECT_FALSE(toolbar.findChild<QComboBox *>("colorPresetCombo")->isVisible());
-    EXPECT_FALSE(toolbar.liquidityModeCombo()->isVisible());
-    EXPECT_FALSE(toolbar.labelsButton()->isVisible());
-    auto *fullscreen = toolbar.findChild<QAction *>("chartFullscreenAction");
+// With no chart attached only symbol search, layouts, fullscreen and settings stay live
+// (TOKENS.md): no other strip control, menu entry or invokable sends an intent.
+TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
+    StripView strip(640);
+    auto &model = strip.model;
+    model.setModeState({true, false, true, false, true});
+    model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    model.setChartAttached(false);
+    settleViews();
+    QList<std::shared_ptr<QSignalSpy>> forbidden;
+    for (const char *signal : {SIGNAL(primaryFieldRequested(int)), SIGNAL(heatmapToggled(bool)), SIGNAL(footprintToggled(bool)),
+                               SIGNAL(tpoToggled(bool)), SIGNAL(volumeProfileToggled(bool)), SIGNAL(candlesToggled(bool)),
+                               SIGNAL(timeframeSelected(qlonglong)), SIGNAL(candleStyleSelected(int)),
+                               SIGNAL(liquidityRangeSettingsRequested()), SIGNAL(screenshotRequested()),
+                               SIGNAL(tickModeRequested(bool)), SIGNAL(tickPresetRequested(qint64)),
+                               SIGNAL(liquidityRangeEdited(double,double,bool)), SIGNAL(tpoSessionSelected(int)),
+                               SIGNAL(tpoLayoutSelected(QString))})
+        forbidden << std::make_shared<QSignalSpy>(&model, signal);
+    auto quiet = [&](const char *what) {
+        for (const auto &spy : forbidden) EXPECT_TRUE(spy->isEmpty()) << what << " sent " << spy->signal().constData();
+    };
+    // Every strip control but the four live ones.
+    for (auto *item : strip.strip()->findChildren<QQuickItem *>()) {
+        const QString name = item->objectName();
+        if (!name.startsWith("header") || !item->isVisible() || name == "headerStrip" || name == "headerControls" ||
+            name == "headerSymbol" || name == "headerLayouts" || name == "headerFullscreen" || name == "headerSettings" ||
+            name == "headerSymbolField" || name == "headerLiquidityText")
+            continue;
+        SCOPED_TRACE(name.toStdString());
+        EXPECT_FALSE(item->isEnabled());
+        QTest::mouseClick(&strip.view, Qt::LeftButton, {}, strip.center(item));
+        item->forceActiveFocus();
+        QTest::keyClick(&strip.view, Qt::Key_Space);
+        QTest::keyClick(&strip.view, Qt::Key_Right);
+        closeMenus();
+    }
+    quiet("a strip control");
+    // Wide enough that nothing sits behind ">>": every inline control is off.
+    strip.resize(3200);
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerTimeframe60000", "headerTick", "headerCandleStyle",
+                             "headerLiquidityRange", "headerTpoSession", "headerTpoLayout", "headerScreenshot"}) {
+        ASSERT_TRUE(strip.control(name)) << name;
+        EXPECT_FALSE(strip.control(name)->isEnabled()) << name;
+    }
+    for (const char *name : {"headerSymbol", "headerLayouts", "headerFullscreen", "headerSettings"})
+        EXPECT_TRUE(strip.control(name)->isEnabled()) << name;
+    strip.resize(640);
+    // Every entry of the complete menu but search, fullscreen and the settings-owned ones.
+    emit model.controlsMenu()->aboutToShow();
+    std::function<void(QMenu *)> triggerAll = [&](QMenu *menu) {
+        for (auto *action : menu->actions()) {
+            if (action->menu()) triggerAll(action->menu());
+            else if (!action->isSeparator()) action->trigger();
+        }
+    };
+    triggerAll(model.controlsMenu());
+    model.setOverflow(true, true);
+    triggerAll(model.overflowMenu());
+    quiet("a menu entry");
+    // The invokables refuse too.
+    model.toggleLayer("heatmap", false);
+    model.selectTimeframe(60000);
+    model.liquidityPress(0, 0.5);
+    model.liquidityRelease(0.6);
+    model.liquidityStep(0, 1, false);
+    model.requestScreenshot();
+    model.openMenu("tick", nullptr);
+    EXPECT_FALSE(model.tickMenu()->isVisible());
+    quiet("an invokable");
+    // The live four.
+    QSignalSpy fullscreen(&model, &HeaderStripModel::fullscreenToggled);
+    strip.click("headerFullscreen");
+    EXPECT_EQ(fullscreen.size(), 1);
+    strip.click("headerSettings");
+    EXPECT_TRUE(model.chartMenu()->isVisible());
+    closeMenus();
+    strip.click("headerSymbol");
+    EXPECT_TRUE(model.searchOpen());
+}
+
+// At the dock's narrowest width the fixed controls scroll; Tab scrolls each one into view.
+// Tab walks from the widgets into the chart scene (the strip first) and out again:
+// a QQuickView in QWidget::createWindowContainer is outside the widget focus chain.
+TEST(ChartHeader, TabEntersTheChartSceneAtTheStripAndLeavesIt) {
+    QMainWindow window;
+    auto *central = new QWidget(&window);
+    auto *before = new QLineEdit(central);
+    before->setObjectName("before");
+    window.setCentralWidget(central);
+    auto *dock = new ChartDock(&window);
+    window.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto *afterDock = new QDockWidget("after", &window);
+    auto *after = new QLineEdit(afterDock);
+    after->setObjectName("after");
+    afterDock->setWidget(after);
+    window.addDockWidget(Qt::RightDockWidgetArea, afterDock);
+    auto *view = dock->qquickView();
+    view->rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view->rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view->setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view->status(), QQuickView::Ready) << view->errors().value(0).toString().toStdString();
+    view->rootObject()->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
+    window.resize(1600, 600);
+    window.show();
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
+    auto focusedName = [&] { return view->activeFocusItem() ? view->activeFocusItem()->objectName() : QString(); };
+    before->setFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return before->hasFocus(); }, kHangMs));
+    QTest::keyClick(before, Qt::Key_Tab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return focusedName() == "headerSymbol"; }, kHangMs))
+        << "Tab from a widget lands on the strip's first control, not " << focusedName().toStdString();
+    EXPECT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == view; }, kHangMs));
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_EQ(focusedName(), "headerCandles") << "Tab walks the strip";
+    QTest::keyClick(view, Qt::Key_Backtab);
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return before->hasFocus(); }, kHangMs)) << "Backtab before the strip leaves the scene";
+    auto *last = QuickTabChain::items(view).last();
+    ASSERT_TRUE(last);
+    QTest::keyClick(before, Qt::Key_Tab);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return focusedName() == "headerSymbol"; }, kHangMs));
+    last->forceActiveFocus(Qt::TabFocusReason);
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return after->hasFocus(); }, kHangMs)) << "Tab past the scene's last control leaves it";
+    QTest::keyClick(after, Qt::Key_Backtab);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return view->activeFocusItem() == last; }, kHangMs))
+        << "Backtab from the next widget lands on the scene's last control";
+}
+
+// A floated chart dock: no other widget can take focus, so Tab and Backtab wrap at the
+// scene's ends instead of sticking there.
+TEST(ChartHeader, TabWrapsInsideAFloatedChartWithNothingElseToFocus) {
+    QMainWindow window;
+    auto *dock = new ChartDock(&window);
+    window.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto *view = dock->qquickView();
+    view->rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view->rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view->setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view->status(), QQuickView::Ready);
+    view->rootObject()->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
+    window.show();
+    dock->setFloating(true);
+    dock->resize(1400, 600);
+    dock->activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(dock, kHangMs));
+    const auto chain = QuickTabChain::items(view);
+    ASSERT_GT(chain.size(), 2);
+    dock->qmlContainer()->setFocus(Qt::OtherFocusReason);
+    view->requestActivate();
+    chain.last()->forceActiveFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return view->activeFocusItem() == chain.last(); }, kHangMs));
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_EQ(view->activeFocusItem(), chain.first()) << "Tab after the last control wraps to the first";
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_EQ(view->activeFocusItem(), chain.last()) << "Backtab before the first control wraps to the last";
+}
+
+TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
+    StripView strip(480);
+    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    settleViews();
+    auto *row = strip.strip()->findChild<QQuickItem *>("headerControls");
+    ASSERT_TRUE(row);
+    ASSERT_GT(row->property("contentWidth").toReal(), row->width());
+    strip.activate();
+    strip.view.rootObject()->forceActiveFocus();
+    const QRectF clip = row->mapRectToScene(QRectF(0, 0, row->width(), row->height()));
+    int inside = 0;
+    for (int i = 0; i < 40; ++i) {
+        QTest::keyClick(&strip.view, Qt::Key_Tab);
+        settleViews();
+        auto *focused = strip.view.activeFocusItem();
+        ASSERT_TRUE(focused);
+        if (!row->isAncestorOf(focused)) continue;
+        ++inside;
+        const QRectF at = focused->mapRectToScene(QRectF(0, 0, focused->width(), focused->height()));
+        EXPECT_GE(at.left(), clip.left() - 0.5) << focused->objectName().toStdString();
+        EXPECT_LE(at.right(), clip.right() + 0.5) << focused->objectName().toStdString();
+    }
+    EXPECT_GT(inside, 5);
+}
+
+// Each menu opens under the strip control that asked, as a native QMenu: left-aligned
+// under drop-downs, right-aligned under the gear and layouts.
+TEST(ChartHeader, MenusOpenUnderTheirControl) {
+    StripView strip(780); // inside the offscreen screen, so no menu is moved to fit
+    HeatmapChartControls::MenuHooks hooks;
+    hooks.saveLayout = [] {};
+    TempStore t;
+    HeatmapSettingsModel settings(t.store, "main", t.config);
+    HeatmapChartControls controls(&settings);
+    controls.setHeader(&strip.model);
+    controls.setMenuHooks(hooks);
+    // As an attached chart would (the controls have no renderer here).
+    strip.model.setChartAttached(true);
+    strip.model.setModeState({true, false, false, false, true});
+    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    settleViews();
+    settleViews();
+    const std::vector<std::tuple<const char *, QMenu *, bool>> menus{
+        {"headerTick", strip.model.tickMenu(), false},
+        {"headerTimeframeMenu", strip.model.controlsMenu()->findChild<QMenu *>("controlsTimeframes"), false},
+        {"headerMore", strip.model.overflowMenu(), false},
+        {"headerSettings", strip.model.chartMenu(), true},
+        {"headerLayouts", strip.model.chartMenu()->findChild<QMenu *>("chartMenuLayouts"), true}};
+    for (const auto &[name, menu, right] : menus) {
+        SCOPED_TRACE(name);
+        ASSERT_TRUE(menu);
+        auto *anchor = strip.control(name);
+        ASSERT_TRUE(anchor);
+        strip.click(name);
+        ASSERT_TRUE(menu->isVisible());
+        const QRect at = strip.globalRect(anchor);
+        EXPECT_EQ(menu->geometry().top(), at.bottom() + 1);
+        const QRect screen = menu->screen()->availableGeometry();
+        if (right) EXPECT_EQ(menu->geometry().right(), at.right());
+        else if (at.left() + menu->width() - 1 <= screen.right()) EXPECT_EQ(menu->geometry().left(), at.left());
+        else EXPECT_EQ(menu->geometry().right(), screen.right()) << "Qt keeps a menu on the screen";
+        closeMenus();
+    }
+}
+
+// The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, the
+// mode-specific group outlasts candle style, and ">>" lists exactly what left, in strip order.
+TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
+    StripView strip(1920);
+    strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
+    settleViews();
+    struct Level {
+        int width;
+        bool all, some, style, specific;
+    };
+    for (const Level level : {Level{1920, true, false, true, true}, Level{1146, false, true, true, false},
+                              Level{900, false, false, false, false}}) {
+        SCOPED_TRACE(level.width);
+        strip.resize(level.width);
+        EXPECT_EQ(strip.flag("showTfAll"), level.all);
+        EXPECT_EQ(strip.flag("showTfSome"), level.some);
+        EXPECT_EQ(strip.flag("showStyle"), level.style);
+        EXPECT_EQ(strip.flag("showSpecific"), level.specific);
+        EXPECT_EQ(bool(strip.control("headerMore")), !level.style || !level.specific);
+        EXPECT_EQ(strip.model.candleStyleInOverflow(), !level.style);
+        EXPECT_EQ(strip.model.modeSpecificInOverflow(), !level.specific);
+        QStringList expected;
+        if (!level.style) expected << "Candle style";
+        if (!level.specific) expected << (expected.isEmpty() ? QStringList{} : QStringList{"|"}) << "Liquidity range";
+        EXPECT_EQ(menuEntries(strip.model.overflowMenu()), expected);
+        // Symbol, layers, timeframe and tick never leave.
+        for (const char *name : {"headerSymbol", "headerCandles", "headerVolumeProfile", "headerTimeframeMenu", "headerTick"})
+            if (level.width < 1920 || QString(name) != "headerTimeframeMenu") EXPECT_TRUE(strip.control(name)) << name;
+    }
+}
+
+// The widest strip that shows ">>" (the fit is monotonic in width).
+int lastOverflowWidth(StripView &strip) {
+    int fits = 3200, overflows = 200;
+    strip.resize(fits);
+    EXPECT_TRUE(strip.flag("noOverflow"));
+    while (fits - overflows > 1) {
+        const int mid = (fits + overflows) / 2;
+        strip.resize(mid);
+        (strip.flag("noOverflow") ? fits : overflows) = mid;
+    }
+    strip.resize(overflows);
+    return overflows;
+}
+
+// ">>" appears exactly where the strip stops fitting, and lists something.
+TEST(ChartHeader, OverflowAppearsOnlyBelowTheExactFitBoundary) {
+    StripView strip(3200);
+    for (const Mode mode : {Mode{}, Mode{true, true, true, true, true}, Mode{false, true, false, false, false}}) {
+        strip.model.setModeState(mode);
+        const int boundary = lastOverflowWidth(strip);
+        SCOPED_TRACE(::testing::Message() << "first width with >>: " << boundary);
+        ASSERT_FALSE(strip.flag("noOverflow"));
+        EXPECT_TRUE(strip.control("headerMore"));
+        EXPECT_FALSE(strip.model.overflowMenu()->isEmpty());
+        strip.resize(boundary + 1);
+        EXPECT_TRUE(strip.flag("noOverflow"));
+        EXPECT_FALSE(strip.control("headerMore"));
+        EXPECT_TRUE(strip.model.overflowMenu()->isEmpty());
+    }
+}
+
+// The first group to leave is the only overflow entry; widening brings it back, per strip.
+TEST(ChartHeader, OneHiddenGroupIsTheOnlyOverflowEntryAndWideningRestoresIt) {
+    StripView narrow(3200), wide(1920);
+    lastOverflowWidth(narrow);
+    const QStringList entries = menuEntries(narrow.model.overflowMenu());
+    ASSERT_EQ(entries.size(), 1) << entries.join(",").toStdString();
+    EXPECT_EQ(entries.first(), narrow.flag("showSpecific") ? "Candle style" : "Liquidity range")
+        << "the mode-specific group is kept first while it fits";
+    EXPECT_TRUE(wide.flag("noOverflow"));
+    narrow.resize(1920);
+    EXPECT_TRUE(narrow.flag("noOverflow"));
+    EXPECT_TRUE(narrow.model.overflowMenu()->isEmpty());
+    EXPECT_TRUE(wide.model.overflowMenu()->isEmpty());
+}
+
+// Everything that can leave, in strip order and groups.
+TEST(ChartHeader, AllHiddenControlsKeepStripOrderAndSeparatorGroups) {
+    StripView strip(640);
+    strip.model.setModeState({true, true, true, true, true});
+    settleViews();
+    EXPECT_EQ(menuEntries(strip.model.overflowMenu()),
+              (QStringList{"Candle style", "|", "Liquidity range", "TPO / volume profile session", "TPO layout"}));
+    QSignalSpy sessions(&strip.model, &HeaderStripModel::tpoSessionSelected);
+    strip.model.overflowMenu()->findChild<QMenu *>("controlsTpoSession")->actions()[2]->trigger();
+    ASSERT_EQ(sessions.size(), 1);
+    EXPECT_EQ(sessions[0][0].toInt(), 2);
+    EXPECT_EQ(strip.model.tpoSessionText(), "Asia");
+}
+
+// Fixed slots in a fixed order. Switching modes moves nothing outside the
+// mode-specific slot, and the actions stay pinned right.
+TEST(ChartHeader, ModeSwitchesNeverMoveTheSharedSlots) {
+    StripView strip(3200);
+    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    const QStringList shared{"headerTimeframe100", "headerTick", "headerCandleStyle", "headerFullscreen", "headerSettings"};
+    auto x = [&](const QString &name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
+    std::optional<QList<double>> first;
+    for (const Mode mode : {Mode{}, Mode{false, false, true, false, true}, Mode{false, true, false, false, true},
+                           Mode{false, false, false, true, false}, Mode{true, false, true, true, true},
+                           Mode{false, true, false, false, false}}) {
+        SCOPED_TRACE(::testing::Message() << "heatmap=" << mode.heatmap << " tpo=" << mode.tpo << " candles=" << mode.candles);
+        strip.model.setModeState(mode);
+        settleViews();
+        ASSERT_TRUE(strip.flag("noOverflow"));
+        QList<double> at;
+        for (const auto &name : shared) {
+            ASSERT_TRUE(strip.control(name)) << name.toStdString();
+            at << x(name);
+        }
+        if (!first) first = at;
+        EXPECT_EQ(at, *first);
+        // symbol, modes, timeframe, tick, style, mode-specific, actions
+        EXPECT_LT(x("headerSymbol"), x("headerCandles"));
+        EXPECT_LT(x("headerVolumeProfile"), x("headerTimeframe100"));
+        EXPECT_LT(x("headerTimeframe86400000"), x("headerTick"));
+        EXPECT_LT(x("headerTick"), x("headerCandleStyle"));
+        for (const char *specific : {"headerLiquidityRange", "headerTpoSession", "headerTpoLayout"})
+            if (strip.control(specific)) {
+                EXPECT_GT(x(specific), x("headerCandleStyle"));
+                EXPECT_LT(x(specific), x("headerLayouts"));
+            }
+    }
+}
+
+// The gear stays rightmost and ">>" sits left of the actions at every width; the gear
+// owns the workspace commands.
+TEST(ChartHeader, GearStaysRightmostAndOwnsWorkspaceCommands) {
+    StripView strip(1920);
+    for (int width : {480, 640, 960, 1920}) {
+        SCOPED_TRACE(width);
+        strip.resize(width);
+        auto *gear = strip.control("headerSettings");
+        ASSERT_TRUE(gear);
+        const QRect at = strip.globalRect(gear);
+        EXPECT_LE(at.right(), width - 1);
+        EXPECT_GE(at.right(), width - 12);
+        int left = -1; // the actions pinned right, the gear last
+        for (const char *name : {"headerLayouts", "headerScreenshot", "headerFullscreen", "headerSettings"}) {
+            EXPECT_GT(strip.globalRect(strip.control(name)).left(), left) << name;
+            left = strip.globalRect(strip.control(name)).left();
+        }
+        if (width < 1920) {
+            auto *more = strip.control("headerMore");
+            ASSERT_TRUE(more) << "something left for >>";
+            EXPECT_LT(strip.globalRect(more).right(), strip.globalRect(strip.control("headerLayouts")).left());
+        }
+        EXPECT_TRUE(strip.control("headerSymbol"));
+    }
+    emit strip.model.chartMenu()->aboutToShow();
+    QSignalSpy layouts(&strip.model, &HeaderStripModel::layoutsRequested);
+    QSignalSpy search(&strip.model, &HeaderStripModel::quickSearchRequested);
+    QSignalSpy shots(&strip.model, &HeaderStripModel::screenshotRequested);
+    for (auto *name : {"chartLayoutsAction", "chartQuickSearchAction", "chartScreenshotAction"}) {
+        auto *entry = menuAction(strip.model.chartMenu(), name);
+        ASSERT_TRUE(entry);
+        EXPECT_TRUE(entry->isVisible());
+        EXPECT_FALSE(entry->text().isEmpty());
+        entry->trigger();
+    }
+    EXPECT_EQ(layouts.size(), 1);
+    EXPECT_EQ(search.size(), 1);
+    EXPECT_EQ(shots.size(), 1);
+}
+
+// Below the width that holds every fixed control the controls scroll; the actions keep
+// 16 px clear of them and stay reachable.
+TEST(ChartHeader, NarrowChartKeepsTheActionsClearAndTheControlsScroll) {
+    StripView strip(480);
+    auto *row = strip.strip()->findChild<QQuickItem *>("headerControls");
+    ASSERT_TRUE(row);
+    EXPECT_TRUE(row->clip());
+    const QRect actions = strip.globalRect(strip.control("headerLayouts"));
+    EXPECT_LE(strip.globalRect(row).right() + 16, actions.left() - 1 + 1);
+    EXPECT_GT(row->property("contentWidth").toReal(), row->width()) << "the fixed controls do not fit: they scroll";
+    for (const char *name : {"headerLayouts", "headerScreenshot", "headerFullscreen", "headerSettings"})
+        EXPECT_LE(strip.globalRect(strip.control(name)).right(), 479) << name;
+}
+
+// A feature that does not exist has no strip, overflow or menu entry.
+TEST(ChartHeader, IndicatorsStayHiddenUntilTheFeatureExists) {
+    StripView strip(400);
+    strip.model.setModeState({true, true, true, true, true});
+    settleViews();
+    auto named = [](const QList<QAction *> &actions) {
+        return std::any_of(actions.begin(), actions.end(), [](QAction *action) {
+            return action->text() == "Indicators" || action->objectName().startsWith("chartIndicators");
+        });
+    };
+    EXPECT_FALSE(named(strip.model.findChildren<QAction *>()));
+    emit strip.model.controlsMenu()->aboutToShow();
+    EXPECT_FALSE(named(strip.model.controlsMenu()->actions()));
+    EXPECT_FALSE(named(strip.model.overflowMenu()->actions()));
+    for (auto *item : strip.strip()->findChildren<QQuickItem *>()) {
+        EXPECT_FALSE(item->objectName().contains("Indicator"));
+        EXPECT_FALSE(item->property("tip").toString().contains("Indicators"));
+    }
+}
+
+// One glyph means one thing: every icon in the strip has one name and one use (the
+// chevron marks every drop-down; the magnifier is only the symbol search).
+TEST(ChartHeader, EachGlyphHasOneMeaning) {
+    StripView strip(3200);
+    QMap<QString, int> uses;
+    for (auto *item : strip.strip()->findChildren<QQuickItem *>()) {
+        if (!item->isVisible() || !item->inherits("QQuickShape")) continue;
+        bool drawn = true; // the fit's rulers are never drawn (opacity 0)
+        for (auto *p = item; p; p = p->parentItem()) drawn = drawn && p->opacity() > 0;
+        if (!drawn) continue;
+        const QString name = item->property("name").toString();
+        if (!name.isEmpty() && name != "chevron") ++uses[name];
+    }
+    EXPECT_EQ(uses, (QMap<QString, int>{{"search", 1}, {"layouts", 1}, {"camera", 1}, {"fullscreen", 1}, {"settings", 1}}));
+    EXPECT_FALSE(strip.control("headerSettings")->property("chevron").toBool()) << "the gear draws no menu indicator";
+}
+
+// Captions name values that do not explain themselves; the timeframe and style do.
+TEST(ChartHeader, CaptionsLabelTickSessionAndLayoutOnly) {
+    StripView strip(3200);
+    strip.model.setModeState({true, false, true, false, true});
+    settleViews();
+    EXPECT_EQ(strip.control("headerTick")->property("caption").toString(), "Tick");
+    EXPECT_EQ(strip.control("headerTpoSession")->property("caption").toString(), "Session");
+    EXPECT_EQ(strip.control("headerTpoLayout")->property("caption").toString(), "Layout");
+    EXPECT_TRUE(strip.control("headerTimeframe60000")->property("caption").toString().isEmpty());
+    EXPECT_TRUE(strip.control("headerCandleStyle")->property("caption").toString().isEmpty());
+    strip.model.setModeState({true, false, false, false, true});
+    settleViews();
+    EXPECT_FALSE(strip.control("headerTpoSession"));
+    EXPECT_FALSE(strip.control("headerTpoLayout"));
+}
+
+// Appearance (palette, label visibility and currency) stays in the gear; fullscreen
+// follows the window and says what a click does.
+TEST(ChartHeader, WideChartNamesTickAndLeavesAppearanceToTheGear) {
+    StripView strip(1920);
+    for (auto *item : strip.strip()->findChildren<QQuickItem *>()) {
+        const QString text = item->property("text").toString();
+        EXPECT_FALSE(text == "Labels" || text == "Electric" || text == "USD" || text == "Asset") << text.toStdString();
+    }
+    auto *fullscreen = strip.model.findChild<QAction *>("chartFullscreenAction");
     ASSERT_TRUE(fullscreen);
-    EXPECT_TRUE(toolbar.controlsMenu()->actions().contains(fullscreen));
-    toolbar.setFullscreen(true);
+    EXPECT_TRUE(strip.model.controlsMenu()->actions().contains(fullscreen));
+    strip.model.setFullscreen(true);
+    settleViews();
     EXPECT_TRUE(fullscreen->isChecked());
     EXPECT_TRUE(fullscreen->toolTip().contains("Exit"));
-    toolbar.setFullscreen(false);
+    EXPECT_TRUE(strip.control("headerFullscreen")->property("checked").toBool());
+    EXPECT_TRUE(strip.control("headerFullscreen")->property("tip").toString().contains("Exit"));
+    strip.model.setFullscreen(false);
     EXPECT_FALSE(fullscreen->isChecked());
 }
 
-TEST(ChartToolbar, ControlsMenuReachesLayersTimeframeTickAndSearch) {
-    TopToolbar toolbar;
-    QSignalSpy heatmap(&toolbar, &TopToolbar::heatmapToggled);
-    QSignalSpy timeframe(&toolbar, &TopToolbar::timeframeSelected);
-    QSignalSpy tick(&toolbar, &TopToolbar::tickModeRequested);
-    QSignalSpy search(&toolbar, &TopToolbar::quickSearchRequested);
-    auto *menu = toolbar.controlsMenu();
+TEST(ChartHeader, ControlsMenuReachesLayersTimeframeTickAndSearch) {
+    HeaderStripModel model;
+    QSignalSpy heatmap(&model, &HeaderStripModel::heatmapToggled);
+    QSignalSpy timeframe(&model, &HeaderStripModel::timeframeSelected);
+    QSignalSpy tick(&model, &HeaderStripModel::tickModeRequested);
+    QSignalSpy search(&model, &HeaderStripModel::quickSearchRequested);
+    auto *menu = model.controlsMenu();
     ASSERT_TRUE(menu);
     menuAction(menu, "controlsHeatmap")->trigger();
     ASSERT_EQ(heatmap.size(), 1);
@@ -559,11 +1011,11 @@ TEST(ChartToolbar, ControlsMenuReachesLayersTimeframeTickAndSearch) {
     timeframes->actions().at(3)->trigger();
     ASSERT_EQ(timeframe.size(), 1);
     EXPECT_EQ(timeframe.at(0).at(0).toLongLong(), 300000);
-    TopToolbar::TickSelectorState state;
+    chartheader::TickSelectorState state;
     state.enabled = true;
     state.offeredUnits = {10, 20};
     state.drawnUnits = 10;
-    toolbar.setTickSelectorState(state);
+    model.setTickSelectorState(state);
     emit menu->aboutToShow();
     menuAction(menu, "controlsTickManual")->trigger();
     ASSERT_EQ(tick.size(), 1);
@@ -572,90 +1024,97 @@ TEST(ChartToolbar, ControlsMenuReachesLayersTimeframeTickAndSearch) {
     EXPECT_EQ(search.size(), 1);
 }
 
-TEST(ChartToolbar, HundredMsTimeframeIsOfferedOnlyWhenServedAndRoundTrips) {
-    TopToolbar toolbar;
-    auto *combo = toolbar.findChild<QComboBox *>("chartTimeframeCombo");
-    ASSERT_TRUE(combo);
-    auto *model = qobject_cast<QStandardItemModel *>(combo->model());
-    ASSERT_TRUE(model);
-    QSignalSpy timeframe(&toolbar, &TopToolbar::timeframeSelected);
-    ASSERT_EQ(combo->itemText(0), "100ms");
-    ASSERT_EQ(combo->itemData(0, Qt::UserRole).toLongLong(), 100);
-    EXPECT_TRUE(combo->itemData(0, Qt::ToolTipRole).toString().isEmpty());
+TEST(ChartHeader, HundredMsTimeframeIsOfferedOnlyWhenServedAndRoundTrips) {
+    StripView strip(1920);
+    auto &model = strip.model;
+    QSignalSpy timeframe(&model, &HeaderStripModel::timeframeSelected);
+    ASSERT_EQ(model.timeframes().first().toLongLong(), 100);
+    EXPECT_EQ(HeaderStripModel::timeframeLabel(100), "100ms");
+    EXPECT_TRUE(model.unavailableTimeframes().isEmpty());
+    EXPECT_EQ(model.timeframeMs(), 1000) << "the chart starts at 1s";
 
     // A server that does not serve 100 ms disables it like any other unserved timeframe.
-    toolbar.setAvailableTimeframes({1000, 60000, 300000});
-    EXPECT_FALSE(model->item(0)->isEnabled());
-    EXPECT_FALSE(combo->itemData(0, Qt::ToolTipRole).toString().isEmpty());
-    EXPECT_FALSE(model->item(combo->findData(3600000))->isEnabled());
-    EXPECT_EQ(combo->currentText(), "1s");
+    model.setAvailableTimeframes({1000, 60000, 300000});
+    settleViews();
+    EXPECT_FALSE(model.timeframeAvailable(100));
+    EXPECT_FALSE(model.timeframeAvailable(3600000));
+    EXPECT_FALSE(strip.control("headerTimeframe100")->isEnabled());
+    EXPECT_FALSE(strip.control("headerTimeframe100")->property("tip").toString().isEmpty());
+    EXPECT_TRUE(strip.control("headerTimeframe1000")->isEnabled());
+    EXPECT_EQ(model.timeframeMs(), 1000);
+    model.selectTimeframe(100);
+    EXPECT_TRUE(timeframe.isEmpty()) << "an unserved timeframe cannot be chosen";
 
-    toolbar.setAvailableTimeframes({100, 1000, 60000, 300000});
-    EXPECT_TRUE(model->item(0)->isEnabled());
-    EXPECT_TRUE(combo->itemData(0, Qt::ToolTipRole).toString().isEmpty());
+    model.setAvailableTimeframes({100, 1000, 60000, 300000});
+    settleViews();
+    EXPECT_TRUE(strip.control("headerTimeframe100")->isEnabled());
+    EXPECT_TRUE(strip.control("headerTimeframe100")->property("tip").toString().isEmpty());
     ASSERT_TRUE(timeframe.isEmpty());
 
-    combo->setCurrentIndex(0);
+    strip.click("headerTimeframe100");
     ASSERT_EQ(timeframe.size(), 1);
     EXPECT_EQ(timeframe.at(0).at(0).toLongLong(), 100);
 
-    toolbar.setTimeframeMs(100);
-    EXPECT_EQ(combo->currentText(), "100ms");
-    toolbar.setTimeframeMs(1000);
-    toolbar.setTimeframeMs(100);
-    combo->setCurrentIndex(combo->findData(1000));
+    model.setTimeframeMs(1000);
+    model.setTimeframeMs(100);
+    EXPECT_EQ(timeframe.size(), 1) << "setters never emit";
+    model.selectTimeframe(1000);
     ASSERT_EQ(timeframe.size(), 2);
     EXPECT_EQ(timeframe.at(1).at(0).toLongLong(), 1000);
-    combo->setCurrentIndex(0);
+    model.selectTimeframe(100);
     ASSERT_EQ(timeframe.size(), 3);
-    EXPECT_EQ(timeframe.at(2).at(0).toLongLong(), 100);
 
     // Reconnecting to a server without 100 ms moves a 100 ms selection to the first served one.
-    toolbar.setAvailableTimeframes({1000, 60000});
-    EXPECT_FALSE(model->item(0)->isEnabled());
-    EXPECT_EQ(combo->currentText(), "1s");
+    model.setAvailableTimeframes({1000, 60000});
+    EXPECT_FALSE(model.timeframeAvailable(100));
+    EXPECT_EQ(model.timeframeMs(), 1000);
+    EXPECT_EQ(timeframe.size(), 3);
+    emit model.controlsMenu()->aboutToShow();
+    EXPECT_FALSE(model.controlsMenu()->findChild<QMenu *>("controlsTimeframes")->actions()[0]->isEnabled());
 }
 
 // The list a server with the production default (60000) and 100/1000 configured now
 // advertises (ServerChartConfig.ServedTimeframesAreEveryConfiguredTimeframeTheServerAnswers).
-TEST(ChartToolbar, OneSecondIsSelectableWhenTheServerAdvertisesIt) {
-    TopToolbar toolbar;
-    auto *combo = toolbar.findChild<QComboBox *>("chartTimeframeCombo");
-    ASSERT_TRUE(combo);
-    auto *model = qobject_cast<QStandardItemModel *>(combo->model());
-    ASSERT_TRUE(model);
-    toolbar.setAvailableTimeframes({100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000});
-    for (int i = 0; i < combo->count(); ++i) {
-        EXPECT_TRUE(model->item(i)->isEnabled()) << combo->itemText(i).toStdString();
-        EXPECT_TRUE(combo->itemData(i, Qt::ToolTipRole).toString().isEmpty()) << combo->itemText(i).toStdString();
-    }
-    EXPECT_EQ(combo->currentText(), "1s");
+TEST(ChartHeader, OneSecondIsSelectableWhenTheServerAdvertisesIt) {
+    HeaderStripModel model;
+    model.setAvailableTimeframes({100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000});
+    for (const auto &ms : model.timeframes()) EXPECT_TRUE(model.timeframeAvailable(ms.toLongLong())) << ms.toLongLong();
+    EXPECT_TRUE(model.unavailableTimeframes().isEmpty());
+    EXPECT_EQ(model.timeframeMs(), 1000);
 }
 
-TEST(ChartToolbar, NarrowTickMenuRetainsUnavailableValueAndResolutionWarning) {
-    TopToolbar toolbar;
-    QSignalSpy requests(&toolbar, &TopToolbar::tickPresetRequested);
-    TopToolbar::TickSelectorState state;
+// The tick menu keeps a locked value no loaded data builds (checked, disabled) and the
+// resolution warning; the strip marks the warning and the complete menu says why the
+// tick is off.
+TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledReason) {
+    StripView strip(1920);
+    auto &model = strip.model;
+    QSignalSpy requests(&model, &HeaderStripModel::tickPresetRequested);
+    auto &help = TooltipHelp::instance();
+    const auto restore = qScopeGuard([&] { help.setExplanatory(false); });
+    chartheader::TickSelectorState state;
     state.enabled = true;
     state.manual = true;
     state.manualUnits = 15;
     state.drawnUnits = 15;
     state.offeredUnits = {10, 20};
     state.indicator = "Locked tick $0.15: columns are veiled";
-    auto *tickMenu = toolbar.controlsMenu()->findChild<QMenu *>("controlsTick");
-    ASSERT_TRUE(tickMenu);
+    auto *tickMenu = model.tickMenu();
     for (bool manual : {true, false}) {
         SCOPED_TRACE(manual ? "Manual" : "Auto");
         state.manual = manual;
-        toolbar.setTickSelectorState(state);
-        emit toolbar.controlsMenu()->aboutToShow();
+        model.setTickSelectorState(state);
+        emit model.controlsMenu()->aboutToShow();
         auto *unavailable = menuAction(tickMenu, "controlsTickPreset", 1);
         ASSERT_TRUE(unavailable);
         EXPECT_EQ(unavailable->text(), "$0.15 (unavailable)");
-        EXPECT_TRUE(toolbar.tickPresetCombo()->toolTip().contains("$0.15 (unavailable)"));
+        EXPECT_EQ(model.presetText(), "$0.15 (unavailable)");
+        help.setExplanatory(true);
+        EXPECT_TRUE(model.tickToolTip().contains("$0.15 (unavailable)"));
+        help.setExplanatory(false);
         EXPECT_TRUE(unavailable->isChecked());
         EXPECT_FALSE(unavailable->isEnabled());
-        EXPECT_EQ(unavailable->toolTip(), toolbar.tickPresetCombo()->itemData(1, Qt::ToolTipRole).toString());
+        EXPECT_EQ(unavailable->toolTip(), "No loaded data builds this tick; its columns are veiled.");
         unavailable->trigger();
         EXPECT_TRUE(requests.isEmpty());
         auto *warning = menuAction(tickMenu, "controlsTickIndicator");
@@ -663,6 +1122,9 @@ TEST(ChartToolbar, NarrowTickMenuRetainsUnavailableValueAndResolutionWarning) {
         EXPECT_EQ(warning->text(), state.indicator);
         EXPECT_FALSE(warning->isEnabled());
         EXPECT_EQ(tickMenu->menuAction()->toolTip(), state.indicator);
+        settleViews();
+        EXPECT_EQ(strip.control("headerTick")->property("warnText").toString(), "!");
+        EXPECT_EQ(strip.control("headerTick")->property("tag").toString(), manual ? "" : "AUTO");
     }
     auto *offered = menuAction(tickMenu, "controlsTickPreset", 0);
     ASSERT_TRUE(offered);
@@ -675,8 +1137,8 @@ TEST(ChartToolbar, NarrowTickMenuRetainsUnavailableValueAndResolutionWarning) {
     // that same value selectable, without duplicating its menu entry.
     state.offeredUnits = {10, 15, 20};
     state.indicator.clear();
-    toolbar.setTickSelectorState(state);
-    emit toolbar.controlsMenu()->aboutToShow();
+    model.setTickSelectorState(state);
+    emit model.controlsMenu()->aboutToShow();
     EXPECT_EQ(tickMenu->findChildren<QAction *>("controlsTickPreset").size(), 3);
     auto *current = menuAction(tickMenu, "controlsTickPreset", 1);
     ASSERT_TRUE(current);
@@ -684,416 +1146,147 @@ TEST(ChartToolbar, NarrowTickMenuRetainsUnavailableValueAndResolutionWarning) {
     EXPECT_TRUE(current->isChecked());
     EXPECT_TRUE(current->isEnabled());
     EXPECT_TRUE(tickMenu->findChildren<QAction *>("controlsTickIndicator").isEmpty());
-    EXPECT_FALSE(tickMenu->menuAction()->toolTip().contains("veiled")); // Qt falls back to the action text.
+    settleViews();
+    EXPECT_TRUE(strip.control("headerTick")->property("warnText").toString().isEmpty());
+
+    // No chart, then no tick layer: disabled, with the reason.
+    model.setTickSelectorState({false, "No chart is attached", false, 0, 0, {}, 100, {}});
+    settleViews();
+    EXPECT_FALSE(strip.control("headerTick")->isEnabled());
+    EXPECT_TRUE(model.tickToolTip().contains("No chart"));
+    model.setModeState({false, false, false, false, true});
+    emit model.controlsMenu()->aboutToShow();
+    EXPECT_FALSE(tickMenu->menuAction()->isEnabled());
+    EXPECT_TRUE(tickMenu->menuAction()->toolTip().contains("Enable the heatmap"));
 }
 
-TEST(ChartToolbar, QuietTickPresetTooltipNamesTheTickOnlyWhenElidedAndKeepsTheVeil) {
-    // W-0188: quiet, the preset tooltip repeats the tick only while the combo elides it,
-    // and always keeps the veil warning; the Auto/Manual explanation is learning-mode help.
+// Quiet, the tick tooltip keeps the veil warning only; the Auto/Manual explanation is
+// learning-mode help. A layer that is off says why in both.
+TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
     auto &help = TooltipHelp::instance();
     help.setExplanatory(false);
     const auto restore = qScopeGuard([&] { help.setExplanatory(false); });
-    TopToolbar toolbar;
-    TopToolbar::TickSelectorState state;
+    HeaderStripModel model;
+    QSignalSpy changed(&model, &HeaderStripModel::tickChanged);
+    chartheader::TickSelectorState state;
     state.enabled = true;
     state.drawnUnits = 10;
     state.offeredUnits = {10, 20};
-    toolbar.setTickSelectorState(state);
-    toolbar.resize(1920, 48);
-    toolbar.show(); // resize events reach only a visible combo
-    QCoreApplication::processEvents();
-    auto *combo = toolbar.tickPresetCombo();
-    ASSERT_TRUE(combo->isVisible());
-    combo->setFixedWidth(240); // wide: "$0.1" is drawn whole
-    EXPECT_TRUE(combo->toolTip().isEmpty()) << combo->toolTip().toStdString();
+    model.setTickSelectorState(state);
+    EXPECT_TRUE(model.tickToolTip().isEmpty()) << model.tickToolTip().toStdString();
+    const int before = changed.size();
     help.setExplanatory(true);
-    EXPECT_EQ(combo->toolTip(), "$0.1\nDrawn tick $0.1 (Auto). Pick a preset to lock it (Manual).");
+    EXPECT_GT(changed.size(), before) << "the strip re-reads the tooltip when the mode changes";
+    EXPECT_EQ(model.tickToolTip(), "$0.1\nDrawn tick $0.1 (Auto). Pick a preset to lock it (Manual).");
     help.setExplanatory(false);
     state.indicator = "Drawn tick $0.1: columns are veiled";
-    toolbar.setTickSelectorState(state);
-    EXPECT_EQ(combo->toolTip(), "Drawn tick $0.1: columns are veiled");
-    combo->setFixedWidth(24); // narrow: the drawn text is elided, so the tooltip names it
-    EXPECT_EQ(combo->toolTip(), "$0.1\nDrawn tick $0.1: columns are veiled");
-    state.indicator.clear();
-    toolbar.setTickSelectorState(state);
-    EXPECT_EQ(combo->toolTip(), "$0.1");
-    combo->setFixedWidth(240); // widening again drops the repeat
-    EXPECT_TRUE(combo->toolTip().isEmpty()) << combo->toolTip().toStdString();
-    toolbar.setModeState({false, false, false, false, false}); // no heatmap or footprint
-    EXPECT_EQ(combo->toolTip(), "Enable the heatmap or footprint layer to change its tick");
+    model.setTickSelectorState(state);
+    EXPECT_EQ(model.tickToolTip(), "Drawn tick $0.1: columns are veiled");
+    model.setModeState({false, false, false, false, false}); // no heatmap or footprint
+    EXPECT_EQ(model.tickToolTip(), "Enable the heatmap or footprint layer to change its tick");
     help.setExplanatory(true);
-    EXPECT_EQ(combo->toolTip(), "Enable the heatmap or footprint layer to change its tick");
+    EXPECT_EQ(model.tickToolTip(), "Enable the heatmap or footprint layer to change its tick");
 }
 
-TEST(ChartToolbar, RealOverflowRestoresInlineControlsAcrossWidthModeAndFontChanges) {
-    TopToolbar toolbar;
-    toolbar.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
-    toolbar.show();
-    const QFont original = toolbar.font();
-    for (int fontSize : {11, 18, 11}) {
-        QFont font = original;
-        font.setPointSize(fontSize);
-        toolbar.setFont(font);
-        for (const Mode mode : {Mode{}, Mode{false, false, true, false, true},
-                               Mode{false, false, false, true, false}}) {
-            toolbar.setModeState(mode);
-            for (int width : {420, 480, 960, 1920, 480, 1920}) {
-                SCOPED_TRACE(::testing::Message() << "font=" << fontSize << " width=" << width << " tpo=" << mode.tpo);
-                toolbar.resize(width, 48);
-                QTest::qWait(20);
-                ASSERT_EQ(toolbar.width(), width);
-                EXPECT_TRUE(toolbar.symbolSearch()->isVisible());
-                EXPECT_TRUE(toolbar.chartMenuButton()->isVisible());
-                auto *native = toolbar.findChild<QToolButton *>("qt_toolbar_ext_button");
-                ASSERT_TRUE(native);
-                EXPECT_FALSE(native->isVisible()) << "only the explicit overflow may appear";
-                for (auto *button : toolbar.findChildren<QToolButton *>()) EXPECT_NE(button->text(), "Controls");
-                auto *tickLabel = toolbar.findChild<QLabel *>("chartTickLabel");
-                EXPECT_EQ(tickLabel->isVisible(), toolbar.tickModeCombo()->isVisible());
-                EXPECT_EQ(tickLabel->isVisible(), toolbar.tickPresetCombo()->isVisible());
-                EXPECT_EQ(toolbar.rangeSlider()->isVisible(), toolbar.rangeLabel()->isVisible());
-                EXPECT_EQ(toolbar.shownControls(), TopToolbar::controlVisibility(mode)) << "availability includes overflow";
-                if (toolbar.controlsButton()->isVisible()) {
-                    EXPECT_GE(toolbar.chartMenuButton()->geometry().right(), width - 12);
-                    EXPECT_LT(toolbar.controlsButton()->geometry().right(), toolbar.chartMenuButton()->geometry().left());
-                    useOverflow(toolbar, [&](QMenu *menu) {
-                        EXPECT_NE(menu, toolbar.controlsMenu());
-                        EXPECT_FALSE(menu->actions().contains(toolbar.findChild<QAction *>("chartScreenshotAction")));
-                        for (auto *action : menu->actions()) EXPECT_NE(action->text(), "Quick Search");
-                    });
-                } else {
-                    EXPECT_GE(width, 960);
-                    EXPECT_TRUE(toolbar.tickModeCombo()->isVisible());
-                    EXPECT_EQ(toolbar.tickModeCombo()->isEnabled(), mode.heatmap || mode.footprint);
-                    EXPECT_EQ(toolbar.tpoSessionCombo()->isVisible(), mode.tpo || mode.volumeProfile);
-                }
-                const QRect buttonRect = toolbar.controlsButton()->geometry();
-                const bool overflow = toolbar.controlsButton()->isVisible();
-                QTest::qWait(20);
-                EXPECT_EQ(toolbar.controlsButton()->geometry(), buttonRect);
-                EXPECT_EQ(toolbar.controlsButton()->isVisible(), overflow);
-            }
-        }
-    }
-    for (int width = 420; width < 1920; width += 7) toolbar.resize(width, 48);
-    toolbar.resize(1920, 48);
-    QTest::qWait(30);
-    EXPECT_FALSE(toolbar.controlsButton()->isVisible());
+// The search field: the symbol button opens it focused with its text selected; Enter
+// submits the trimmed upper-case text; Escape closes it without submitting.
+TEST(ChartHeader, SearchFieldSubmitsOnEnterAndClosesOnEscape) {
+    StripView strip(1146);
+    strip.activate();
+    QSignalSpy submitted(&strip.model, &HeaderStripModel::symbolSubmitted);
+    strip.click("headerSymbol");
+    ASSERT_TRUE(strip.model.searchOpen());
+    settleViews();
+    auto *field = strip.strip()->findChild<QQuickItem *>("headerSymbolField");
+    ASSERT_TRUE(field);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
+    EXPECT_EQ(field->property("selectedText").toString(), "BTC-USD");
+    typeInto(strip.view, "  eth-usd ");
+    EXPECT_EQ(field->property("text").toString(), "  eth-usd ");
+    QTest::keyClick(&strip.view, Qt::Key_Return);
+    ASSERT_EQ(submitted.size(), 1);
+    EXPECT_EQ(submitted[0][0].toString(), "ETH-USD");
+    EXPECT_EQ(strip.model.symbol(), "ETH-USD");
+    EXPECT_FALSE(strip.model.searchOpen());
+    settleViews();
+    EXPECT_TRUE(strip.control("headerSymbol"));
+
+    strip.model.openSearch(); // the quick-search command
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
+    EXPECT_EQ(field->property("selectedText").toString(), "ETH-USD");
+    typeInto(strip.view, "sol");
+    strip.model.setSymbolText("DOGE-USD"); // a programmatic change shows, without submitting
+    settleViews();
+    EXPECT_EQ(field->property("text").toString(), "DOGE-USD");
+    QTest::keyClick(&strip.view, Qt::Key_Escape);
+    EXPECT_FALSE(strip.model.searchOpen());
+    EXPECT_EQ(submitted.size(), 1);
+    EXPECT_EQ(strip.model.symbol(), "DOGE-USD");
 }
 
-// TB-3: fixed slots in a fixed order. Switching modes moves nothing outside the
-// mode-specific slot, and the actions stay pinned right.
-TEST(ChartToolbar, ModeSwitchesNeverMoveTheSharedSlots) {
-    TopToolbar toolbar;
-    toolbar.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
-    toolbar.resize(3200, 44);
-    toolbar.show();
-    QToolButton *fullscreen = nullptr;
-    for (auto *button : toolbar.findChildren<QToolButton *>())
-        if (button->defaultAction() == toolbar.findChild<QAction *>("chartFullscreenAction")) fullscreen = button;
-    ASSERT_TRUE(fullscreen);
-    auto *timeframe = toolbar.findChild<QComboBox *>("chartTimeframeCombo");
-    const QList<QWidget *> shared{timeframe, toolbar.tickModeCombo(), toolbar.tickPresetCombo(),
-                                  toolbar.chartTypeCombo(), fullscreen, toolbar.chartMenuButton()};
-    auto x = [&](QWidget *w) { return w->mapTo(&toolbar, QPoint(0, 0)).x(); };
-    std::optional<QList<int>> first;
-    for (const Mode mode : {Mode{}, Mode{false, false, true, false, true}, Mode{false, true, false, false, true},
-                           Mode{false, false, false, true, false}, Mode{true, false, true, true, true},
-                           Mode{false, true, false, false, false}}) {
-        SCOPED_TRACE(::testing::Message() << "heatmap=" << mode.heatmap << " tpo=" << mode.tpo << " candles=" << mode.candles);
-        toolbar.setModeState(mode);
-        QTest::qWait(20);
-        ASSERT_FALSE(toolbar.controlsButton()->isVisible());
-        QList<int> at;
-        for (auto *w : shared) {
-            EXPECT_TRUE(w->isVisible());
-            at << x(w);
-        }
-        if (!first) first = at;
-        EXPECT_EQ(at, *first);
-        // symbol, modes, timeframe, tick, style, mode-specific, actions
-        EXPECT_LT(x(toolbar.subscribeButton()), x(toolbar.findChild<QToolButton *>("chartHeatmapButton")));
-        EXPECT_LT(x(toolbar.findChild<QToolButton *>("chartVolumeProfileButton")), x(timeframe));
-        EXPECT_LT(x(timeframe), x(toolbar.tickModeCombo()));
-        EXPECT_LT(x(toolbar.tickPresetCombo()), x(toolbar.chartTypeCombo()));
-        for (QWidget *specific : QList<QWidget *>{toolbar.rangeSlider(), toolbar.tpoSessionCombo(), toolbar.tpoLayoutCombo()})
-            if (specific->isVisible()) {
-                EXPECT_GT(x(specific), x(toolbar.chartTypeCombo()));
-                EXPECT_LT(x(specific), x(fullscreen));
-            }
-    }
+// In the chart scene, Escape returns keyboard focus to the chart (its shortcuts work
+// again) and a press on the chart closes an open search.
+TEST(ChartHeader, SearchReturnsFocusToTheChart) {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view.status(), QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+    HeaderStripModel model;
+    auto *shell = view.rootObject();
+    auto *area = shell->findChild<QQuickItem *>("chartArea");
+    ASSERT_TRUE(area);
+    view.resize(1146, 500);
+    view.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&view));
+    settleViews();
+    EXPECT_EQ(area->y(), 0) << "no model: no strip";
+    shell->setProperty("headerModel", QVariant::fromValue<QObject *>(&model));
+    settleViews();
+    EXPECT_EQ(area->y(), 41) << "the strip sits above the chart";
+    EXPECT_EQ(area->height(), 500 - 41);
+    view.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
+    model.openSearch();
+    auto *field = shell->findChild<QQuickItem *>("headerSymbolField");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
+    QTest::keyClick(&view, Qt::Key_Escape);
+    EXPECT_FALSE(model.searchOpen());
+    EXPECT_TRUE(shell->hasActiveFocus()) << "the chart's keys work again";
+    model.openSearch();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
+    QTest::mouseClick(&view, Qt::LeftButton, {}, QPoint(400, 300));
+    settleViews();
+    EXPECT_FALSE(model.searchOpen());
+    EXPECT_TRUE(shell->hasActiveFocus());
 }
 
-// TB-3: at the default width the heatmap keeps its liquidity range inline, and a
-// hidden slot never sits behind the overflow beside a blank that would hold it.
-TEST(ChartToolbar, DefaultWidthKeepsTheLiquidityRangeAndLeavesNoBlankBesideOverflow) {
-    TopToolbar toolbar;
-    toolbar.setTickSelectorState({true, {}, false, 500, 0, {100, 500, 1000}, 100, {}});
-    toolbar.setLiquidityRange(1e-9, 12, 6.7e-08, 9.41);
-    toolbar.show();
-    toolbar.resize(3200, 44);
+TEST(ChartHeader, OpenOverflowEditorSurvivesFitChangesAndRebuildsAfterHide) {
+    HeaderStripModel model;
+    model.setOverflow(false, true);
+    model.openMenu("overflow", nullptr);
+    auto *menu = model.overflowMenu();
+    ASSERT_TRUE(menu->isVisible());
+    auto *entry = qobject_cast<QWidgetAction *>(menuAction(menu, "overflowLiquidityRange"));
+    ASSERT_TRUE(entry);
+    QPointer<QWidget> editor = entry->defaultWidget();
+    ASSERT_TRUE(editor);
+    const auto before = menuEntries(menu);
+    model.setModeState({false, true, false, false, true}); // footprint: no heatmap controls
+    model.setOverflow(true, true);
     QTest::qWait(20);
-    const int unconstrained = toolbar.sizeHint().width();
-    toolbar.resize(1146, 44); // the brief's capture width (D1)
-    QTest::qWait(20);
-    EXPECT_TRUE(toolbar.rangeSlider()->isVisible()) << "full width needed=" << unconstrained;
-    EXPECT_TRUE(toolbar.rangeLabel()->isVisible());
-    QToolButton *fullscreen = nullptr;
-    for (auto *button : toolbar.findChildren<QToolButton *>())
-        if (button->defaultAction() == toolbar.findChild<QAction *>("chartFullscreenAction")) fullscreen = button;
-    ASSERT_TRUE(fullscreen);
-    auto *stretch = toolbar.findChild<QWidget *>("chartToolbarStretch");
-    ASSERT_TRUE(stretch);
-    // Narrowing until the large liquidity slot overflows refills the space with the smaller actions.
-    const int full = toolbar.sizeHint().width();
-    bool sawRangeHidden = false;
-    for (int width = full; width > 500 && !sawRangeHidden; width -= 3) {
-        toolbar.resize(width, 44);
-        QCoreApplication::processEvents();
-        if (toolbar.controlsButton()->isVisible() && !fullscreen->isVisible())
-            EXPECT_LT(stretch->width(), fullscreen->sizeHint().width() + 2 * toolbar.style()->pixelMetric(QStyle::PM_ToolBarItemSpacing))
-                << "width=" << width;
-        if (!toolbar.rangeSlider()->isVisible()) {
-            sawRangeHidden = true;
-            EXPECT_TRUE(fullscreen->isVisible()) << "width=" << width << ": the blank holds the action";
-        }
-    }
-    EXPECT_TRUE(sawRangeHidden);
-}
-
-// TB-3: current-mode controls outrank a slot the mode leaves disabled.
-TEST(ChartToolbar, OverflowHidesDisabledSlotsBeforeCurrentModeControls) {
-    TopToolbar toolbar;
-    toolbar.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
-    toolbar.setModeState({false, false, true, false, true}); // TPO with candles: the tick slot is disabled
-    toolbar.resize(3200, 44);
-    toolbar.show();
-    QTest::qWait(20);
-    ASSERT_TRUE(toolbar.tickModeCombo()->isVisible());
-    ASSERT_FALSE(toolbar.tickModeCombo()->isEnabled());
-    const int full = toolbar.sizeHint().width();
-    bool sawTickHidden = false;
-    for (int width = full; width > 400; width -= 3) {
-        toolbar.resize(width, 44);
-        QCoreApplication::processEvents();
-        if (!toolbar.tickModeCombo()->isVisible()) sawTickHidden = true;
-        if (!toolbar.tpoLayoutCombo()->isVisible() || !toolbar.tpoSessionCombo()->isVisible()) {
-            EXPECT_FALSE(toolbar.tickModeCombo()->isVisible()) << "width=" << width;
-            break;
-        }
-    }
-    EXPECT_TRUE(sawTickHidden);
-}
-
-TEST(ChartToolbar, OverflowAppearsOnlyBelowExactSizeHintBoundary) {
-    TopToolbar toolbar;
-    toolbar.show();
-    for (const Mode mode : {Mode{}, Mode{true, true, true, true, true},
-                           Mode{false, true, false, false, false}}) {
-        toolbar.setModeState(mode);
-        toolbar.resize(3200, 44);
-        QTest::qWait(20);
-        ASSERT_FALSE(toolbar.controlsButton()->isVisible());
-        const int fullWidth = toolbar.sizeHint().width();
-        SCOPED_TRACE(::testing::Message() << "full width=" << fullWidth);
-        toolbar.resize(fullWidth, 44);
-        QTest::qWait(20);
-        ASSERT_EQ(toolbar.width(), fullWidth);
-        EXPECT_FALSE(toolbar.controlsButton()->isVisible());
-        EXPECT_TRUE(toolbar.controlsButton()->menu()->isEmpty());
-        toolbar.resize(fullWidth - 1, 44);
-        QTest::qWait(20);
-        ASSERT_EQ(toolbar.width(), fullWidth - 1);
-        EXPECT_TRUE(toolbar.controlsButton()->isVisible());
-        EXPECT_FALSE(toolbar.controlsButton()->menu()->isEmpty());
-        toolbar.resize(fullWidth, 44);
-        QTest::qWait(20);
-        EXPECT_FALSE(toolbar.controlsButton()->isVisible());
-    }
-}
-
-TEST(ChartToolbar, OpenOverflowEditorSurvivesFitChangesAndRebuildsAfterHide) {
-    TopToolbar toolbar;
-    toolbar.show();
-    QTest::qWait(20);
-    toolbar.resize(280, 44);
-    QTest::qWait(20);
-    QPointer<QWidget> editor;
-    useOverflow(toolbar, [&](QMenu *menu) {
-        auto *entry = qobject_cast<QWidgetAction *>(menuAction(menu, "overflowLiquidityRange"));
-        ASSERT_TRUE(entry);
-        editor = entry->defaultWidget();
-        ASSERT_TRUE(editor);
-        const auto before = menuEntries(menu);
-        toolbar.setModeState({false, true, false, false, true}); // footprint: no heatmap controls
-        toolbar.setTickSelectorState({false, "No chart is attached", false, 0, 0, {}, 100, {}});
-        QFont larger = toolbar.font();
-        larger.setPointSize(larger.pointSize() + 1);
-        toolbar.setFont(larger);
-        QTest::qWait(20); // deliver the queued fit while the popup is open
-        EXPECT_TRUE(menu->isVisible());
-        ASSERT_TRUE(editor) << "fit must not delete the open QWidgetAction editor";
-        EXPECT_EQ(editor.data(), entry->defaultWidget());
-        EXPECT_EQ(menuEntries(menu), before) << "membership changes wait until the popup closes";
-    });
+    EXPECT_TRUE(menu->isVisible());
+    ASSERT_TRUE(editor) << "a fit change must not delete the open QWidgetAction editor";
+    EXPECT_EQ(menuEntries(menu), before) << "membership changes wait until the popup closes";
+    menu->hide();
     QTest::qWait(20); // aboutToHide rebuild happens after Qt marks it hidden
     EXPECT_FALSE(editor) << "the closed popup must rebuild the old editor";
-    const auto after = menuEntries(toolbar.controlsButton()->menu());
-    EXPECT_FALSE(after.contains("Liquidity range"));
-    useOverflow(toolbar, [&](QMenu *menu) {
-        EXPECT_FALSE(menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider"));
-    });
+    EXPECT_EQ(menuEntries(menu), QStringList{"Candle style"});
+    EXPECT_FALSE(menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider"));
 }
 
-TEST(ChartToolbar, OneHiddenControlIsTheOnlyOverflowEntry) {
-    TopToolbar toolbar;
-    ASSERT_GT(widthForOneHiddenControl(toolbar), 0);
-    // The overflow button takes the room the pinned action would free, so the
-    // first slot to overflow is the liquidity range; the action refills its blank.
-    useOverflow(toolbar, [&](QMenu *menu) {
-        EXPECT_EQ(menuEntries(menu), QStringList{"Liquidity range"});
-        EXPECT_EQ(menu->actions().size(), 1);
-    });
-    EXPECT_FALSE(toolbar.rangeSlider()->isVisible());
-    for (auto *button : toolbar.findChildren<QToolButton *>())
-        if (button->defaultAction() == toolbar.findChild<QAction *>("chartFullscreenAction")) EXPECT_TRUE(button->isVisible());
-}
-
-TEST(ChartToolbar, AllHiddenControlsKeepToolbarOrderAndSeparatorGroups) {
-    TopToolbar toolbar;
-    toolbar.setModeState({true, true, true, true, true});
-    toolbar.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
-    toolbar.show();
-    QTest::qWait(20);
-    toolbar.resize(220, 44);
-    QTest::qWait(20);
-    const QStringList expected{"Candles", "Heatmap", "Footprint", "TPO", "Volume profile", "|",
-        "Timeframe", "|", "Heatmap tick mode", "Heatmap tick size", "|", "Candle style", "|",
-        "Liquidity range", "TPO / volume profile session", "TPO layout", "|", "Fullscreen"};
-    QSignalSpy heatmap(&toolbar, &TopToolbar::heatmapToggled);
-    useOverflow(toolbar, [&](QMenu *menu) {
-        EXPECT_EQ(menuEntries(menu), expected);
-        auto *toggle = menuAction(menu, "controlsHeatmap");
-        ASSERT_TRUE(toggle);
-        EXPECT_TRUE(toggle->isCheckable());
-        EXPECT_TRUE(toggle->isChecked());
-        QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(toggle).center());
-    });
-    ASSERT_EQ(heatmap.size(), 1);
-    EXPECT_FALSE(heatmap[0][0].toBool());
-    toolbar.setLayerToggleStates(true, true, true, true);
-    useOverflow(toolbar, [&](QMenu *menu) { EXPECT_TRUE(menuAction(menu, "controlsHeatmap")->isChecked()); });
-    EXPECT_TRUE(toolbar.symbolSearch()->isVisible());
-    EXPECT_TRUE(toolbar.subscribeButton()->isVisible());
-    EXPECT_TRUE(toolbar.chartMenuButton()->isVisible());
-    for (auto *combo : {toolbar.tickModeCombo(), toolbar.tickPresetCombo(), toolbar.chartTypeCombo(),
-                       toolbar.tpoSessionCombo(), toolbar.tpoLayoutCombo()}) EXPECT_FALSE(combo->isVisible());
-    EXPECT_FALSE(toolbar.rangeSlider()->isVisible());
-}
-
-TEST(ChartToolbar, WideningRestoresInlineControlAndRemovesOverflowEntryPerChart) {
-    TopToolbar narrow, wide;
-    wide.resize(1920, 44);
-    wide.show();
-    ASSERT_GT(widthForOneHiddenControl(narrow), 0);
-    EXPECT_FALSE(wide.controlsButton()->isVisible());
-    auto *slider = narrow.rangeSlider();
-    EXPECT_FALSE(slider->isVisible());
-    EXPECT_EQ(menuEntries(narrow.controlsButton()->menu()), QStringList{"Liquidity range"});
-    narrow.resize(1920, 44);
-    QTest::qWait(20);
-    EXPECT_TRUE(slider->isVisible());
-    EXPECT_FALSE(narrow.controlsButton()->isVisible());
-    EXPECT_TRUE(narrow.controlsButton()->menu()->isEmpty());
-    EXPECT_FALSE(wide.controlsButton()->isVisible());
-}
-
-TEST(ChartToolbar, OverflowTickCombosKeepUnavailableValueAndDisabledReason) {
-    TopToolbar toolbar;
-    toolbar.show();
-    QTest::qWait(20);
-    toolbar.resize(280, 44);
-    toolbar.setTickSelectorState({true, {}, true, 15, 15, {10, 20}, 100, "Locked tick is veiled"});
-    QTest::qWait(20);
-    QSignalSpy ticks(&toolbar, &TopToolbar::tickPresetRequested);
-    useOverflow(toolbar, [&](QMenu *menu) {
-        auto *presets = menu->findChild<QMenu *>("overflowTickPreset");
-        ASSERT_TRUE(presets);
-        EXPECT_TRUE(presets->actions()[1]->isChecked());
-        EXPECT_FALSE(presets->actions()[1]->isEnabled());
-        EXPECT_TRUE(presets->actions()[1]->toolTip().contains("veiled"));
-        clickSubmenuEntry(menu, presets, presets->actions()[2]);
-    });
-    ASSERT_EQ(ticks.size(), 1);
-    EXPECT_EQ(ticks[0][0].toLongLong(), 20);
-    EXPECT_EQ(toolbar.tickPresetCombo()->currentData().toLongLong(), 20);
-    toolbar.setModeState({true, false, false, false, true});
-    toolbar.setTickSelectorState({false, "No chart is attached", false, 0, 0, {}, 100, {}});
-    QTest::qWait(20);
-    useOverflow(toolbar, [&](QMenu *menu) {
-        auto *mode = menu->findChild<QMenu *>("overflowTickMode");
-        ASSERT_TRUE(mode);
-        EXPECT_FALSE(mode->menuAction()->isEnabled());
-        EXPECT_EQ(mode->menuAction()->toolTip(), toolbar.tickModeCombo()->toolTip());
-        EXPECT_TRUE(mode->menuAction()->toolTip().contains("No chart"));
-    });
-    toolbar.setModeState({false, false, false, false, true});
-    QTest::qWait(20);
-    useCompleteMenu(toolbar, [&](QMenu *menu) {
-        auto *ticksMenu = menu->findChild<QMenu *>("controlsTick");
-        EXPECT_FALSE(ticksMenu->menuAction()->isEnabled());
-        EXPECT_TRUE(ticksMenu->menuAction()->toolTip().contains("Enable the heatmap"));
-    });
-}
-
-TEST(ChartToolbar, GearStaysRightmostAfterOverflowAndOwnsWorkspaceCommands) {
-    TopToolbar toolbar;
-    toolbar.resize(1920, 44);
-    toolbar.show();
-    QTest::qWait(20);
-    ASSERT_GE(toolbar.actions().size(), 4);
-    EXPECT_EQ(toolbar.widgetForAction(toolbar.actions()[0]), toolbar.symbolSearch());
-    EXPECT_EQ(toolbar.widgetForAction(toolbar.actions()[1]), toolbar.subscribeButton());
-    EXPECT_EQ(toolbar.widgetForAction(toolbar.actions().back()), toolbar.chartMenuButton());
-    for (int width : {120, 220, 420, 960, 1920}) {
-        toolbar.resize(width, 44);
-        QTest::qWait(20);
-        ASSERT_TRUE(toolbar.chartMenuButton()->isVisible())
-            << "requested=" << width << " actual=" << toolbar.width()
-            << " minimum=" << toolbar.minimumWidth() << " hint=" << toolbar.sizeHint().width();
-        if (width == 120) EXPECT_GT(toolbar.width(), width) << "Pinned controls enforce the chart's minimum width";
-        EXPECT_GE(toolbar.chartMenuButton()->geometry().right(), toolbar.width() - 12);
-        EXPECT_TRUE(toolbar.symbolSearch()->isVisible());
-        EXPECT_TRUE(toolbar.subscribeButton()->isVisible());
-        if (auto *extension = toolbar.findChild<QToolButton *>("qt_toolbar_ext_button"))
-            EXPECT_FALSE(extension->isVisible());
-        if (toolbar.controlsButton()->isVisible()) {
-            EXPECT_EQ(toolbar.widgetForAction(toolbar.actions()[toolbar.actions().size() - 2]), toolbar.controlsButton());
-            EXPECT_LT(toolbar.controlsButton()->geometry().right(), toolbar.chartMenuButton()->geometry().left());
-        }
-    }
-    emit toolbar.chartMenu()->aboutToShow();
-    QSignalSpy layouts(&toolbar, &TopToolbar::layoutsRequested);
-    QSignalSpy search(&toolbar, &TopToolbar::quickSearchRequested);
-    QSignalSpy shots(&toolbar, &TopToolbar::screenshotRequested);
-    for (auto *name : {"chartLayoutsAction", "chartQuickSearchAction", "chartScreenshotAction"}) {
-        auto *entry = menuAction(toolbar.chartMenu(), name);
-        ASSERT_TRUE(entry);
-        EXPECT_TRUE(entry->isVisible());
-        EXPECT_FALSE(entry->text().isEmpty());
-        EXPECT_FALSE(toolbar.actions().contains(entry));
-        for (auto *action : toolbar.actions()) {
-            auto *button = qobject_cast<QToolButton *>(toolbar.widgetForAction(action));
-            if (button) EXPECT_NE(button->defaultAction(), entry);
-        }
-        entry->trigger();
-    }
-    EXPECT_EQ(layouts.size(), 1);
-    EXPECT_EQ(search.size(), 1);
-    EXPECT_EQ(shots.size(), 1);
-}
-
-TEST(ChartToolbar, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindow) {
+TEST(ChartHeader, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindow) {
     QMainWindow window;
     auto *outside = new QLineEdit(&window);
     window.setCentralWidget(outside);
@@ -1103,240 +1296,114 @@ TEST(ChartToolbar, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWind
     window.show();
     window.raise();
     window.activateWindow();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, 2000));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
     QTest::qWait(40);
-    auto *toolbar = dock->toolbar();
+    auto *header = dock->header();
     auto *shortcut = dock->findChild<QShortcut *>("chartControlsShortcut");
     ASSERT_TRUE(shortcut);
     EXPECT_EQ(shortcut->context(), Qt::WidgetWithChildrenShortcut);
-    for (int width : {480, 1920}) {
-        toolbar->setFixedWidth(width);
-        QTest::qWait(20);
-        for (auto *target : {static_cast<QWidget *>(toolbar->symbolSearch()), static_cast<QWidget *>(toolbar->chartMenuButton())}) {
-            window.raise();
-            window.activateWindow();
-            ASSERT_TRUE(QTest::qWaitForWindowActive(&window, 2000));
-            SCOPED_TRACE(target->objectName().toStdString());
-            target->setFocus();
-            ASSERT_TRUE(QTest::qWaitFor([&] { return target->hasFocus(); }, 2000));
-            QTest::keyClick(target, Qt::Key_F10, Qt::ShiftModifier);
-            QTest::qWait(10);
-            EXPECT_TRUE(toolbar->controlsMenu()->isVisible());
-            EXPECT_NE(toolbar->controlsMenu(), toolbar->controlsButton()->menu());
-            EXPECT_EQ(menuEntries(toolbar->controlsMenu()).first(), "Candles");
-            EXPECT_TRUE(menuAction(toolbar->controlsMenu(), "chartQuickSearchAction"));
-            EXPECT_TRUE(menuAction(toolbar->controlsMenu(), "chartScreenshotAction"));
-            EXPECT_TRUE(toolbar->controlsMenu()->activeAction());
-            toolbar->controlsMenu()->hide();
-            QTest::qWait(20);
-        }
-        dock->qmlContainer()->setFocus();
-        dock->qquickView()->requestActivate();
-        ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == dock->qquickView(); }, 2000));
-        QTest::keyClick(dock->qquickView(), Qt::Key_F10, Qt::ShiftModifier);
-        QTest::qWait(10);
-        EXPECT_TRUE(toolbar->controlsMenu()->isVisible()) << "embedded QQuickView focus";
-        exerciseMenuKeyboard(toolbar->controlsMenu());
-        toolbar->controlsMenu()->hide();
-        QTest::qWait(20);
-    }
+    dock->qmlContainer()->setFocus();
+    dock->qquickView()->requestActivate();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == dock->qquickView(); }, kHangMs));
+    QTest::keyClick(dock->qquickView(), Qt::Key_F10, Qt::ShiftModifier);
+    QTest::qWait(10);
+    EXPECT_TRUE(header->controlsMenu()->isVisible()) << "embedded QQuickView focus";
+    EXPECT_NE(header->controlsMenu(), header->overflowMenu());
+    EXPECT_EQ(menuEntries(header->controlsMenu()).first(), "Candles");
+    EXPECT_TRUE(menuAction(header->controlsMenu(), "chartQuickSearchAction"));
+    EXPECT_TRUE(menuAction(header->controlsMenu(), "chartScreenshotAction"));
+    exerciseMenuKeyboard(header->controlsMenu());
+    header->controlsMenu()->hide();
+    QTest::qWait(20);
     window.raise();
     window.activateWindow();
     window.windowHandle()->requestActivate();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, 2000));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
     outside->setFocus();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return outside->hasFocus(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return outside->hasFocus(); }, kHangMs));
     QTest::keyClick(outside, Qt::Key_F10, Qt::ShiftModifier);
     QTest::qWait(10);
-    EXPECT_FALSE(toolbar->controlsMenu()->isVisible());
+    EXPECT_FALSE(header->controlsMenu()->isVisible());
 }
 
-TEST(ChartToolbar, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
-    TopToolbar toolbar;
-    toolbar.show();
-    QTest::qWait(20);
-    toolbar.resize(220, 44);
-    QTest::qWait(20);
-    useOverflow(toolbar, [&](QMenu *menu) { exerciseMenuKeyboard(menu); });
-    useOverflow(toolbar, [&](QMenu *menu) {
-        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
-        auto *entry = new QWidgetAction(menu);
-        auto *editor = new QLineEdit(menu);
-        entry->setDefaultWidget(editor);
-        menu->addAction(entry);
-        menu->setActiveAction(entry);
-        editor->setFocus();
-        ASSERT_TRUE(QTest::qWaitFor([&] { return editor->hasFocus(); }, 1000));
-        // Deliver through the popup window, which routes to its focused editor.
-        // Sending directly to the QLineEdit would bypass that production path.
-        for (int key : {Qt::Key_W, Qt::Key_A, Qt::Key_S, Qt::Key_D})
-            QTest::keyClick(menu->windowHandle(), static_cast<Qt::Key>(key));
-        EXPECT_EQ(editor->text(), "wasd");
-        EXPECT_TRUE(menu->isVisible());
-        EXPECT_TRUE(editor->hasFocus());
-        auto *slider = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
-        ASSERT_TRUE(slider);
-        slider->setFocus();
-        ASSERT_TRUE(QTest::qWaitFor([&] { return slider->hasFocus(); }, 1000));
-        auto *active = menu->activeAction();
-        QTest::keyClick(slider, Qt::Key_D);
-        EXPECT_TRUE(slider->hasFocus());
-        EXPECT_EQ(menu->activeAction(), active) << "WASD must not redirect an editor's ignored keys";
-        menu->setFocus();
-        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
-        menu->setActiveAction(menu->actions().first());
-        active = menu->activeAction();
-        // Reproduce mismatched popup/application focus even offscreen: an
-        // ignored key originating at an editor must not use the menu's focus.
-        QTest::keyClick(slider, Qt::Key_S);
-        EXPECT_EQ(menu->activeAction(), active) << "Use the editor receiver, not platform focus";
-        QTest::keyClick(menu, Qt::Key_S, Qt::ControlModifier);
-        EXPECT_EQ(menu->activeAction(), active);
-        ASSERT_TRUE(QApplication::focusWidget());
-        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
-        EXPECT_FALSE(menu->isVisible());
-    });
+TEST(ChartHeader, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
+    HeaderStripModel model;
+    model.setModeState({true, false, true, false, true});
+    model.setOverflow(true, true);
+    model.openMenu("overflow", nullptr);
+    auto *menu = model.overflowMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    auto *entry = new QWidgetAction(menu);
+    auto *editor = new QLineEdit(menu);
+    entry->setDefaultWidget(editor);
+    menu->addAction(entry);
+    menu->setActiveAction(entry);
+    editor->setFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return editor->hasFocus(); }, kHangMs));
+    // Deliver through the popup window, which routes to its focused editor. Sending
+    // directly to the QLineEdit would bypass that production path.
+    for (int key : {Qt::Key_W, Qt::Key_A, Qt::Key_S, Qt::Key_D})
+        QTest::keyClick(menu->windowHandle(), static_cast<Qt::Key>(key));
+    EXPECT_EQ(editor->text(), "wasd");
+    EXPECT_TRUE(menu->isVisible());
+    EXPECT_TRUE(editor->hasFocus());
+    auto *slider = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
+    ASSERT_TRUE(slider);
+    slider->setFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->hasFocus(); }, kHangMs));
+    auto *active = menu->activeAction();
+    QTest::keyClick(slider, Qt::Key_D);
+    EXPECT_TRUE(slider->hasFocus());
+    EXPECT_EQ(menu->activeAction(), active) << "WASD must not redirect an editor's ignored keys";
+    menu->setFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    menu->setActiveAction(menu->actions().first());
+    active = menu->activeAction();
+    // Reproduce mismatched popup/application focus even offscreen: an ignored key
+    // originating at an editor must not use the menu's focus.
+    QTest::keyClick(slider, Qt::Key_S);
+    EXPECT_EQ(menu->activeAction(), active) << "Use the editor receiver, not platform focus";
+    QTest::keyClick(menu, Qt::Key_S, Qt::ControlModifier);
+    EXPECT_EQ(menu->activeAction(), active);
+    ASSERT_TRUE(QApplication::focusWidget());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    EXPECT_FALSE(menu->isVisible());
+    // Arrows and WASD walk the overflow's submenus like the complete menu's.
+    model.openMenu("overflow", nullptr);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    menu->setActiveAction(menu->actions().first());
+    QTest::keyClick(menu->windowHandle(), Qt::Key_D);
+    auto *styles = menu->findChild<QMenu *>("controlsCandleStyles");
+    ASSERT_TRUE(styles);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return styles->isVisible(); }, kHangMs));
+    closeMenus();
 }
 
-TEST(ChartToolbar, OverflowDownTraversesSliderRowsWithoutEditingAndEscapeCloses) {
-    TopToolbar toolbar;
-    toolbar.show();
-    QTest::qWait(20);
-    toolbar.resize(220, 44);
-    toolbar.setModeState({true, false, false, false, true});
-    QTest::qWait(20);
-    useOverflow(toolbar, [&](QMenu *menu) {
-        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
-        auto *range = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
-        ASSERT_TRUE(range);
-        const double low = range->low();
-        const double high = range->high();
-        QList<QAction *> entries;
-        for (auto *action : menu->actions())
-            if (action->isVisible() && action->isEnabled() && !action->isSeparator()) entries << action;
-        ASSERT_GT(entries.size(), 2);
-        menu->setActiveAction(entries.first());
-        for (int i = 1; i < entries.size(); ++i) {
-            QTest::keyClick(menu->windowHandle(), Qt::Key_Down);
-            EXPECT_EQ(menu->activeAction(), entries[i]) << "row " << i;
-        }
-        EXPECT_EQ(menu->activeAction(), entries.last());
-        EXPECT_DOUBLE_EQ(range->low(), low);
-        EXPECT_DOUBLE_EQ(range->high(), high);
-        QTest::keyClick(menu->windowHandle(), Qt::Key_Escape);
-        EXPECT_FALSE(menu->isVisible());
-    });
-}
-
-// Opt-in own-widget captures only. This fixture has synthetic tick availability
-// and no transport/chart feed; production controls/settings supply the behavior.
-TEST(ChartToolbarFixture, NativeSyntheticScreenshots) {
-    const QString output = qEnvironmentVariable("SENTINEL_TOOLBAR_SHOTS");
-    if (output.isEmpty()) GTEST_SKIP() << "Opt-in synthetic fixture requires output path and root's native GUI slot";
-    if (QGuiApplication::platformName() == "offscreen" || QGuiApplication::platformName() == "minimal")
-        GTEST_SKIP() << "Native QWidget platform required for authorized fixture screenshots";
-    ASSERT_TRUE(QDir::isAbsolutePath(output));
-    ASSERT_TRUE(QDir().mkpath(output));
-    TempStore store;
-    HeatmapSettingsModel model(store.store, "synthetic-toolbar-fixture", store.config);
-    UnifiedGridRenderer renderer;
-    HeatmapChartControls controls(&model);
-    QWidget surface;
-    surface.setWindowTitle("Sentinel — synthetic toolbar fixture (no live feed)");
-    auto* layout = new QVBoxLayout(&surface);
-    layout->setContentsMargins(0, 0, 0, 0);
-    auto* label = new QLabel("SYNTHETIC TOOLBAR FIXTURE · no live feed", &surface);
-    layout->addWidget(label);
-    auto* toolbar = new TopToolbar(&surface);
-    layout->addWidget(toolbar);
-    controls.setToolbar(toolbar);
-    controls.setRenderer(&renderer);
-    toolbar->symbolSearch()->setText("ETH-USD");
-    toolbar->setBaseAssetSymbol("ETH-USD");
-    toolbar->setAvailableTimeframes({60'000, 300'000, 900'000});
-    toolbar->setTimeframeMs(300'000);
-    ASSERT_TRUE(model.apply({{"sensitivityMin", 0.125}, {"sensitivityMax", 12.5}, {"labelCurrency", "usd"}}, false).isEmpty());
-    const auto save = [&](const QString& name, QMenu* menu = nullptr) {
-        QTest::qWait(100);
-        const auto own = surface.grab();
-        if (!menu) return own.save(QDir(output).filePath(name + "-synthetic-fixture.png"));
-        const auto popup = menu->grab();
-        QPixmap composed(std::max(own.width(), popup.width()), own.height() + popup.height());
-        composed.setDevicePixelRatio(own.devicePixelRatio());
-        composed.fill(surface.palette().window().color());
-        QPainter painter(&composed);
-        painter.drawPixmap(0, 0, own);
-        painter.drawPixmap(0, int(own.height() / own.devicePixelRatio()), popup);
-        painter.end();
-        return composed.save(QDir(output).filePath(name + "-synthetic-fixture.png"));
-    };
-    for (const QString mode : {QString("heatmap"), QString("tpo"), QString("volume")}) {
-        if (mode == "heatmap") renderer.layers()->setHeatmapEnabled(true);
-        else if (mode == "tpo") renderer.layers()->setTpoEnabled(true);
-        else renderer.layers()->setVolumeProfileEnabled(true);
-        renderer.tpo()->setTpoSessionType(4);
-        renderer.tpo()->setTpoLayout("split");
-        QCoreApplication::processEvents();
-        controls.syncNow();
-        // MainWindow supplies this synchronization in production whenever the
-        // renderer's mutually exclusive layer state changes.
-        toolbar->setLayerToggleStates(renderer.layers()->heatmapEnabled(),
-                                      renderer.layers()->footprintEnabled(),
-                                      renderer.layers()->tpoEnabled(),
-                                      renderer.layers()->volumeProfileEnabled());
-        auto* controlsMenu = toolbar->controlsMenu();
-        emit controlsMenu->aboutToShow();
-        auto* heatmapAction = menuAction(controlsMenu, "controlsHeatmap");
-        auto* footprintAction = menuAction(controlsMenu, "controlsFootprint");
-        auto* tpoAction = menuAction(controlsMenu, "controlsTpo");
-        auto* volumeAction = menuAction(controlsMenu, "controlsVolumeProfile");
-        ASSERT_TRUE(heatmapAction);
-        ASSERT_TRUE(footprintAction);
-        ASSERT_TRUE(tpoAction);
-        ASSERT_TRUE(volumeAction);
-        EXPECT_EQ(heatmapAction->isChecked(), mode == "heatmap");
-        EXPECT_FALSE(footprintAction->isChecked());
-        EXPECT_EQ(tpoAction->isChecked(), mode == "tpo");
-        EXPECT_EQ(volumeAction->isChecked(), mode == "volume");
-        for (int width : {420, 480, 960, 1920}) {
-            surface.setFixedWidth(width);
-            surface.adjustSize();
-            surface.show();
-            surface.activateWindow();
-            QTest::qWait(100);
-            // Explicit synthetic availability: current locked $0.15 is retained
-            // but unavailable, while loaded data offers $0.10/$0.20/$0.50.
-            TopToolbar::TickSelectorState tick;
-            tick.enabled = true;
-            tick.manual = true;
-            tick.manualUnits = tick.drawnUnits = 15;
-            tick.offeredUnits = {10, 20, 50};
-            tick.indicator = "Synthetic resolution: locked $0.15 unavailable in loaded columns";
-            toolbar->setTickSelectorState(tick);
-            toolbar->setLiquidityRange(0.01, 100, model.settings().sensitivityMin, model.settings().sensitivityMax);
-            toolbar->symbolSearch()->setFocus(Qt::TabFocusReason);
-            const QString name = QString("toolbar-%1-%2").arg(mode).arg(width);
-            ASSERT_TRUE(save(name));
-            if (toolbar->controlsButton()->isVisible()) useOverflow(*toolbar, [&](QMenu *menu) {
-                menu->setFocus(Qt::TabFocusReason);
-                QTest::keyClick(menu, Qt::Key_Down);
-                ASSERT_TRUE(menu->activeAction());
-                ASSERT_TRUE(save(name + "-controls-keyboard", menu));
-                if (mode == "heatmap") {
-                    auto* ticks = menu->findChild<QMenu*>("overflowTickPreset");
-                    if (!ticks) return;
-                    menu->setActiveAction(ticks->menuAction());
-                    QTest::keyClick(menu, Qt::Key_Right);
-                    ticks->setFocus(Qt::TabFocusReason);
-                    QTest::keyClick(ticks, Qt::Key_Down);
-                    ASSERT_TRUE(ticks->activeAction());
-                    ASSERT_TRUE(save(name + "-tick-keyboard", ticks));
-                    ticks->hide();
-                }
-                menu->hide();
-            });
-        }
+TEST(ChartHeader, OverflowDownTraversesSliderRowsWithoutEditingAndEscapeCloses) {
+    HeaderStripModel model;
+    model.setModeState({true, false, true, false, true});
+    model.setOverflow(false, true); // the slider row first: Down never opens a submenu
+    model.openMenu("overflow", nullptr);
+    auto *menu = model.overflowMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    auto *range = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
+    ASSERT_TRUE(range);
+    const double low = range->low();
+    const double high = range->high();
+    QList<QAction *> entries;
+    for (auto *action : menu->actions())
+        if (action->isVisible() && action->isEnabled() && !action->isSeparator()) entries << action;
+    ASSERT_GT(entries.size(), 2);
+    menu->setActiveAction(entries.first());
+    for (int i = 1; i < entries.size(); ++i) {
+        QTest::keyClick(menu->windowHandle(), Qt::Key_Down);
+        EXPECT_EQ(menu->activeAction(), entries[i]) << "row " << i;
     }
+    EXPECT_EQ(menu->activeAction(), entries.last());
+    EXPECT_DOUBLE_EQ(range->low(), low);
+    EXPECT_DOUBLE_EQ(range->high(), high);
+    QTest::keyClick(menu->windowHandle(), Qt::Key_Escape);
+    EXPECT_FALSE(menu->isVisible());
 }
 
 class QmlRuntimeWarnings {
@@ -2151,30 +2218,40 @@ protected:
     TempStore t;
     std::unique_ptr<HeatmapSettingsModel> model = std::make_unique<HeatmapSettingsModel>(t.store, "main", t.config);
     std::unique_ptr<HeatmapChartControls> controls = std::make_unique<HeatmapChartControls>(model.get());
-    std::unique_ptr<TopToolbar> toolbar = std::make_unique<TopToolbar>();
+    std::unique_ptr<UnifiedGridRenderer> chart = std::make_unique<UnifiedGridRenderer>(); // attached: the strip is live
+    std::unique_ptr<StripView> strip = std::make_unique<StripView>(2400);
+    HeaderStripModel *header = &strip->model;
     void SetUp() override {
         model->selectSymbol("BTC-USD");
-        controls->setToolbar(toolbar.get());
-        toolbar->resize(2400, 40);
-        toolbar->show();
-        QCoreApplication::processEvents();
+        controls->setHeader(header);
+        chart->setActiveSymbol("BTC-USD");
+        controls->setRenderer(chart.get());
+        settleViews();
+    }
+    void TearDown() override {
+        controls.reset(); // before the header it holds
+        strip.reset();
+    }
+    QQuickItem *slider() const { return strip->control("headerLiquidityRange"); }
+    // The strip slider's x (scene) of a 0..1 track position (HRangeSlider: 6 px insets).
+    QPoint sliderPoint(double position) const {
+        auto *s = slider();
+        return s->mapToScene(QPointF(6 + position * (s->width() - 12), s->height() / 2)).toPoint();
     }
 };
 
-// A drag on the range slider applies process-only while it moves and persists on
+// A drag on the strip's range slider applies process-only while it moves and persists on
 // release; the model drives the handles otherwise.
 TEST_F(ChartControls, RangeSliderDragAppliesLiveAndPersistsOnRelease) {
-    auto *slider = toolbar->rangeSlider();
-    ASSERT_TRUE(slider->isVisible());
+    ASSERT_TRUE(slider());
     const double before = model->settings().sensitivityMin;
-    const QPoint low(int(slider->xOf(slider->low())), slider->height() / 2);
-    QTest::mousePress(slider, Qt::LeftButton, {}, low);
-    QMouseEvent move(QEvent::MouseMove, QPointF(low + QPoint(30, 0)), slider->mapToGlobal(QPointF(low + QPoint(30, 0))),
-                     Qt::NoButton, Qt::LeftButton, {});
-    QApplication::sendEvent(slider, &move);
+    const QPoint low = sliderPoint(header->liqLow());
+    QTest::mousePress(&strip->view, Qt::LeftButton, {}, low);
+    QTest::mouseMove(&strip->view, low + QPoint(15, 0));
+    QTest::mouseMove(&strip->view, low + QPoint(30, 0));
     EXPECT_GT(model->settings().sensitivityMin, before) << "applied while dragging";
     EXPECT_FALSE(t.reloadSensitivity("BTC-USD")) << "not persisted while dragging";
-    QTest::mouseRelease(slider, Qt::LeftButton, {}, low + QPoint(30, 0));
+    QTest::mouseRelease(&strip->view, Qt::LeftButton, {}, low + QPoint(30, 0));
     const double after = model->settings().sensitivityMin;
     EXPECT_GT(after, before);
     ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
@@ -2184,165 +2261,326 @@ TEST_F(ChartControls, RangeSliderDragAppliesLiveAndPersistsOnRelease) {
     EXPECT_LT(model->settings().sensitivityMin, model->settings().sensitivityMax);
     // The model (API, dialog) moves the handles.
     ASSERT_TRUE(model->apply({{"sensitivityMin", 0.2}, {"sensitivityMax", 20.0}}).isEmpty());
-    EXPECT_DOUBLE_EQ(slider->low(), 0.2);
-    EXPECT_DOUBLE_EQ(slider->high(), 20.0);
-    EXPECT_TRUE(toolbar->rangeLabel()->text().contains(QStringLiteral("0.2 \u2013 20")));
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), 0.2);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().high(), 20.0);
+    QCoreApplication::processEvents();
+    EXPECT_DOUBLE_EQ(slider()->property("low").toDouble(), header->liqLow());
+    EXPECT_TRUE(header->liqText().contains(QStringLiteral("0.2 – 20")));
+}
+
+// A drag Qt cancels (the slider hides under the pointer when the layers change) commits
+// the value shown so far as the final, persisted edit and ends the drag: later chart
+// syncs, presses and keys reach the range again.
+TEST_F(ChartControls, ACancelledRangeDragCommitsWhatItShowsAndEndsTheDrag) {
+    ASSERT_TRUE(slider());
+    QSignalSpy edits(header, &HeaderStripModel::liquidityRangeEdited);
+    const QPoint low = sliderPoint(header->liqLow());
+    QTest::mousePress(&strip->view, Qt::LeftButton, {}, low);
+    QTest::mouseMove(&strip->view, low + QPoint(15, 0));
+    QTest::mouseMove(&strip->view, low + QPoint(30, 0));
+    ASSERT_TRUE(header->liquidityRange().dragging());
+    const double shown = header->liquidityRange().low();
+    EXPECT_FALSE(t.reloadSensitivity("BTC-USD")) << "not persisted while dragging";
+    chart->layers()->setFootprintEnabled(true); // a mode change: the heatmap goes off, the range hides
+    chart->layers()->setHeatmapEnabled(false);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !strip->control("headerLiquidityRange"); }, kHangMs));
+    EXPECT_FALSE(header->liquidityRange().dragging()) << "the cancelled drag ended";
+    ASSERT_FALSE(edits.isEmpty());
+    EXPECT_TRUE(edits.last()[2].toBool()) << "committed as final";
+    EXPECT_DOUBLE_EQ(edits.last()[0].toDouble(), shown);
+    ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
+    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, shown) << "persisted";
+    QTest::mouseRelease(&strip->view, Qt::LeftButton, {}, low + QPoint(30, 0));
+    // The range follows the chart again, and a key edit goes through.
+    header->setLiquidityRange(0.01, 100, 0.2, 20);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), 0.2);
+    const int before = edits.size();
+    header->liquidityStep(0, 1, false);
+    EXPECT_EQ(edits.size(), before + 1);
 }
 
 // The low handle never passes the high one, and the ends always contain both.
-TEST_F(ChartControls, RangeSliderKeepsLowBelowHigh) {
-    auto *slider = toolbar->rangeSlider();
-    slider->setDomain(0.01, 100);
-    const QPoint low(int(slider->xOf(slider->low())), slider->height() / 2);
-    QTest::mousePress(slider, Qt::LeftButton, {}, low);
-    QTest::mouseRelease(slider, Qt::LeftButton, {}, QPoint(slider->width() - 1, slider->height() / 2));
-    EXPECT_LT(model->settings().sensitivityMin, model->settings().sensitivityMax);
-    EXPECT_GE(model->settings().sensitivityMax / model->settings().sensitivityMin, 1.0);
-    ASSERT_TRUE(model->apply({{"sensitivityMin", 1e-6}, {"sensitivityMax", 1e6}}).isEmpty());
-    EXPECT_LE(slider->endLo(), 1e-6);
-    EXPECT_GE(slider->endHi(), 1e6);
+// The range text sits in a fixed slot, and a drag holds the fit: near a fit boundary a
+// drag across values whose text grows or shrinks moves nothing, the handle stays under
+// the pointer. (Before, the fit flipped mid-drag and the strip jumped.)
+TEST_F(ChartControls, ADragNearAFitBoundaryMovesNothing) {
+    header->setLiquidityRange(0.01, 100000, 0.05, 50);
+    settleViews();
+    // The narrowest width that still shows the range inline.
+    int fits = 2400, hides = 300;
+    while (fits - hides > 1) {
+        const int mid = (fits + hides) / 2;
+        strip->resize(mid);
+        (strip->flag("showSpecific") ? fits : hides) = mid;
+    }
+    strip->resize(fits);
+    ASSERT_TRUE(strip->flag("showSpecific"));
+    auto *label = strip->control("headerLiquidityText");
+    ASSERT_TRUE(label);
+    // The slot: the label's width does not follow the value's text.
+    const double slot = label->width();
+    header->setLiquidityRange(0.01, 100000, 0.0000123, 50);
+    settleViews();
+    EXPECT_EQ(label->width(), slot) << header->liqText().toStdString();
+    header->setLiquidityRange(0.01, 100000, 0.05, 50);
+    settleViews();
+    auto state = [&] {
+        return std::tuple{strip->flag("showTfAll"), strip->flag("showTfSome"), strip->flag("showStyle"),
+                          strip->flag("showSpecific"), slider()->mapToScene(QPointF(0, 0)).x()};
+    };
+    const auto before = state();
+    QSignalSpy edits(header, &HeaderStripModel::liquidityRangeEdited);
+    const QPoint high = sliderPoint(header->liqHigh());
+    QTest::mousePress(&strip->view, Qt::LeftButton, {}, high);
+    int moves = 0;
+    QSet<int> lengths;
+    for (int dx = 1; dx <= 40; ++dx, ++moves) { // the high end's text: "50", "61.2", "1,240", ...
+        QTest::mouseMove(&strip->view, high + QPoint(dx, 0));
+        settleViews();
+        lengths << int(header->liqText().size());
+        EXPECT_EQ(state(), before) << "dx=" << dx << " text=" << header->liqText().toStdString();
+    }
+    for (int dx = 40; dx >= -60; --dx, ++moves) {
+        QTest::mouseMove(&strip->view, high + QPoint(dx, 0));
+        settleViews();
+        lengths << int(header->liqText().size());
+        EXPECT_EQ(state(), before) << "dx=" << dx << " text=" << header->liqText().toStdString();
+    }
+    EXPECT_GT(lengths.size(), 1) << "the drag crossed texts of different lengths";
+    header->setBaseAssetSymbol("FARTCOIN-USD"); // the slot widens mid-drag: the fit still holds
+    settleViews();
+    EXPECT_EQ(state(), before) << "the fit holds until the drag ends";
+    strip->resize(fits + 300); // a resize mid-drag: still held
+    EXPECT_EQ(state(), before) << "the fit holds through a resize";
+    auto shown = [&] {
+        return std::tuple{strip->flag("noOverflow"), strip->flag("showTfAll"), strip->flag("showTfSome"),
+                          strip->flag("showStyle"), strip->flag("showSpecific")};
+    };
+    auto live = [&] {
+        return std::tuple{strip->flag("noOverflowLive"), strip->flag("fitsAll"), strip->flag("showTfSomeLive"),
+                          strip->flag("showStyleLive"), strip->flag("showSpecificLive")};
+    };
+    EXPECT_NE(shown(), live()) << "the wider strip would fit differently";
+    QTest::mouseRelease(&strip->view, Qt::LeftButton, {}, high + QPoint(-60, 0));
+    settleViews();
+    EXPECT_FALSE(header->liquidityDragging());
+    EXPECT_EQ(shown(), live()) << "the fit catches up after the release";
+    const auto inlineEdits = edits.size();
+    // The overflow menu's slider holds the fit too, and frees it on release and on detach.
+    strip->resize(900);
+    ASSERT_TRUE(header->modeSpecificInOverflow());
+    header->openMenu("overflow", strip->control("headerMore"));
+    auto *menuSlider = header->overflowMenu()->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
+    ASSERT_TRUE(menuSlider);
+    auto dragMenuSlider = [&](int dx) {
+        const QPoint from(int(menuSlider->xOf(menuSlider->high())), menuSlider->height() / 2);
+        QTest::mousePress(menuSlider, Qt::LeftButton, {}, from);
+        QMouseEvent move(QEvent::MouseMove, QPointF(from + QPoint(dx, 0)), menuSlider->mapToGlobal(QPointF(from + QPoint(dx, 0))),
+                         Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(menuSlider, &move);
+        settleViews();
+        return from + QPoint(dx, 0);
+    };
+    QPoint at = dragMenuSlider(-15);
+    ASSERT_TRUE(header->liquidityDragging()) << "an overflow drag counts";
+    const auto held = shown();
+    strip->resize(2400);
+    EXPECT_EQ(shown(), held) << "held during an overflow drag";
+    QTest::mouseRelease(menuSlider, Qt::LeftButton, {}, at);
+    settleViews();
+    EXPECT_FALSE(header->liquidityDragging());
+    EXPECT_EQ(shown(), live()) << "free after the overflow release";
+    strip->resize(900);
+    if (!header->overflowMenu()->isVisible()) header->openMenu("overflow", strip->control("headerMore"));
+    at = dragMenuSlider(-15);
+    ASSERT_TRUE(header->liquidityDragging());
+    strip->resize(2400);
+    controls->setRenderer(nullptr); // the detach snap-back frees it too
+    settleViews();
+    EXPECT_FALSE(header->liquidityDragging());
+    EXPECT_EQ(shown(), live()) << "free after the detach";
+    QTest::mouseRelease(menuSlider, Qt::LeftButton, {}, at);
+    controls->setRenderer(chart.get());
+    closeMenus();
+    // At most one process-only edit per pointer move, one final at the release.
+    int finals = 0;
+    for (qsizetype i = 0; i < inlineEdits; ++i) finals += edits[i][2].toBool();
+    EXPECT_EQ(finals, 1);
+    EXPECT_LE(inlineEdits - finals, moves);
+    std::cout << "[header-drag] moves=" << moves << " liveEdits=" << inlineEdits - finals << " finals=" << finals << std::endl;
 }
 
+TEST_F(ChartControls, RangeSliderKeepsLowBelowHigh) {
+    header->setLiquidityRange(0.01, 100, 0.05, 50);
+    header->liquidityPress(0, header->liqLow());
+    header->liquidityRelease(1.0);
+    EXPECT_LT(model->settings().sensitivityMin, model->settings().sensitivityMax);
+    EXPECT_GE(model->settings().sensitivityMax / model->settings().sensitivityMin, LiquidityRangeScale::kMinRatio * 0.999);
+    ASSERT_TRUE(model->apply({{"sensitivityMin", 1e-6}, {"sensitivityMax", 1e6}}).isEmpty());
+    EXPECT_LE(header->liquidityRange().endLo(), 1e-6);
+    EXPECT_GE(header->liquidityRange().endHi(), 1e6);
+}
+
+// The strip slider takes Tab focus; Home/End pick a handle, arrows step it in base-asset
+// values and persist each step.
 TEST_F(ChartControls, RangeSliderKeyboardEditsBaseAssetValuesAndPersists) {
-    auto *slider = toolbar->rangeSlider();
-    toolbar->setBaseAssetSymbol("ETH-USD");
-    EXPECT_TRUE(slider->toolTip().contains("ETH per cell"));
-    EXPECT_TRUE(toolbar->rangeLabel()->text().endsWith(" ETH"));
-    EXPECT_EQ(slider->focusPolicy(), Qt::StrongFocus);
-    QSignalSpy edits(slider, &LiquidityRangeSlider::rangeEdited);
-    const double before = slider->low();
-    slider->setFocus();
-    QTest::keyClick(slider, Qt::Key_Home);
-    QTest::keyClick(slider, Qt::Key_Right);
+    header->setBaseAssetSymbol("ETH-USD");
+    EXPECT_TRUE(header->liqToolTip().contains("ETH per cell"));
+    EXPECT_TRUE(header->liqText().endsWith(" ETH"));
+    EXPECT_TRUE(slider()->activeFocusOnTab());
+    QSignalSpy edits(header, &HeaderStripModel::liquidityRangeEdited);
+    const double before = header->liquidityRange().low();
+    strip->activate();
+    slider()->forceActiveFocus();
+    QTest::keyClick(&strip->view, Qt::Key_Home);
+    QTest::keyClick(&strip->view, Qt::Key_Right);
     ASSERT_EQ(edits.size(), 1);
-    EXPECT_GT(slider->low(), before);
+    EXPECT_GT(header->liquidityRange().low(), before);
     EXPECT_TRUE(edits.at(0).at(2).toBool());
     ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
-    EXPECT_EQ(t.reloadSensitivity("BTC-USD")->min, slider->low());
-    const double highBefore = slider->high();
-    QTest::keyClick(slider, Qt::Key_End);
-    QTest::keyClick(slider, Qt::Key_Left);
-    EXPECT_LT(slider->high(), highBefore);
-    EXPECT_GE(slider->high() / slider->low(), LiquidityRangeSlider::kMinRatio);
+    EXPECT_EQ(t.reloadSensitivity("BTC-USD")->min, header->liquidityRange().low());
+    const double highBefore = header->liquidityRange().high();
+    QTest::keyClick(&strip->view, Qt::Key_End);
+    QTest::keyClick(&strip->view, Qt::Key_Left);
+    EXPECT_LT(header->liquidityRange().high(), highBefore);
+    EXPECT_GE(header->liquidityRange().high() / header->liquidityRange().low(), LiquidityRangeScale::kMinRatio);
 }
 
 TEST_F(ChartControls, RangeSliderKeepsItsDragDomainWhileDataChanges) {
-    auto *slider = toolbar->rangeSlider();
-    slider->setDomain(0.01, 100);
-    const double lo = slider->endLo(), hi = slider->endHi();
-    const QPoint handle(int(slider->xOf(slider->low())), slider->height() / 2);
-    QTest::mousePress(slider, Qt::LeftButton, {}, handle);
-    slider->setDomain(1e-6, 1e6);
-    EXPECT_DOUBLE_EQ(slider->endLo(), lo);
-    EXPECT_DOUBLE_EQ(slider->endHi(), hi);
-    QTest::mouseRelease(slider, Qt::LeftButton, {}, handle + QPoint(8, 0));
-    EXPECT_LE(slider->endLo(), 1e-6);
-    EXPECT_GE(slider->endHi(), 1e6);
+    header->setLiquidityRange(0.01, 100, 0.05, 50);
+    const double lo = header->liquidityRange().endLo(), hi = header->liquidityRange().endHi();
+    header->liquidityPress(0, header->liqLow());
+    header->setLiquidityRange(1e-6, 1e6, 0.05, 50);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().endLo(), lo);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().endHi(), hi);
+    header->liquidityRelease(header->liqLow() + 0.05);
+    header->setLiquidityRange(1e-6, 1e6, model->settings().sensitivityMin, model->settings().sensitivityMax);
+    EXPECT_LE(header->liquidityRange().endLo(), 1e-6);
+    EXPECT_GE(header->liquidityRange().endHi(), 1e6);
 }
 
-TEST_F(ChartControls, HiddenComboSubmenusRoundTripInlineAndChartState) {
+// Candle style and TPO session behind ">>" reach the chart, and follow it.
+TEST_F(ChartControls, HiddenChoicesRoundTripOverflowAndChartState) {
     UnifiedGridRenderer renderer;
     renderer.layers()->setTpoEnabled(true);
     controls->setRenderer(&renderer);
-    toolbar->resize(280, 44);
-    QTest::qWait(20);
-    ASSERT_FALSE(toolbar->chartTypeCombo()->isVisible());
-    ASSERT_FALSE(toolbar->tpoSessionCombo()->isVisible());
-    QSignalSpy styles(toolbar.get(), &TopToolbar::chartTypeSelected);
-    QSignalSpy sessions(toolbar.get(), &TopToolbar::tpoSessionSelected);
-    useOverflow(*toolbar, [&](QMenu *menu) {
-        ASSERT_NE(menu, toolbar->controlsMenu()) << "choose the hidden control from the extension, not the complete keyboard menu";
-        auto *stylesMenu = menu->findChild<QMenu *>("controlsCandleStyles");
-        ASSERT_TRUE(stylesMenu);
-        EXPECT_TRUE(stylesMenu->actions()[toolbar->chartTypeCombo()->currentIndex()]->isChecked());
-        clickSubmenuEntry(menu, stylesMenu, stylesMenu->actions()[1]);
-    });
+    strip->resize(640);
+    ASSERT_TRUE(header->candleStyleInOverflow());
+    ASSERT_TRUE(header->modeSpecificInOverflow());
+    QSignalSpy styles(header, &HeaderStripModel::candleStyleSelected);
+    QSignalSpy sessions(header, &HeaderStripModel::tpoSessionSelected);
+    strip->click("headerMore");
+    auto *menu = header->overflowMenu();
+    ASSERT_TRUE(menu->isVisible());
+    auto *stylesMenu = menu->findChild<QMenu *>("controlsCandleStyles");
+    ASSERT_TRUE(stylesMenu);
+    EXPECT_TRUE(stylesMenu->actions()[header->candleStyle()]->isChecked());
+    clickSubmenuEntry(menu, stylesMenu, stylesMenu->actions()[1]);
+    closeMenus();
     EXPECT_EQ(styles.size(), 1);
-    EXPECT_EQ(toolbar->chartTypeCombo()->currentIndex(), 1);
+    EXPECT_EQ(header->candleStyle(), 1);
     EXPECT_EQ(renderer.candles()->candleStyle(), 1);
-    useOverflow(*toolbar, [&](QMenu *menu) {
-        auto *sessionsMenu = menu->findChild<QMenu *>("controlsTpoSession");
-        ASSERT_TRUE(sessionsMenu);
-        clickSubmenuEntry(menu, sessionsMenu, sessionsMenu->actions()[1]);
-    });
+    strip->click("headerMore");
+    auto *sessionsMenu = menu->findChild<QMenu *>("controlsTpoSession");
+    ASSERT_TRUE(sessionsMenu);
+    clickSubmenuEntry(menu, sessionsMenu, sessionsMenu->actions()[1]);
+    closeMenus();
     EXPECT_EQ(sessions.size(), 1);
-    EXPECT_EQ(toolbar->tpoSessionCombo()->currentData().toInt(), 1);
+    EXPECT_EQ(header->tpoSessionType(), 1);
     EXPECT_EQ(renderer.tpo()->tpoSessionType(), 1);
-    toolbar->chartTypeCombo()->setCurrentIndex(2);
-    EXPECT_EQ(renderer.candles()->candleStyle(), 2);
-    toolbar->tpoSessionCombo()->setCurrentIndex(2);
-    emit toolbar->tpoSessionCombo()->activated(2);
-    EXPECT_EQ(renderer.tpo()->tpoSessionType(), 2);
-    useOverflow(*toolbar, [&](QMenu *menu) {
-        EXPECT_TRUE(menu->findChild<QMenu *>("controlsCandleStyles")->actions()[2]->isChecked());
-        EXPECT_TRUE(menu->findChild<QMenu *>("controlsTpoSession")->actions()[2]->isChecked());
-    });
     renderer.candles()->setCandleStyle(0);
     renderer.tpo()->setTpoSessionType(4);
     controls->syncNow();
-    useOverflow(*toolbar, [&](QMenu *menu) {
-        EXPECT_EQ(toolbar->chartTypeCombo()->currentIndex(), 0);
-        EXPECT_EQ(toolbar->tpoSessionCombo()->currentData().toInt(), 4);
-        EXPECT_TRUE(menu->findChild<QMenu *>("controlsCandleStyles")->actions()[0]->isChecked());
-        EXPECT_TRUE(menu->findChild<QMenu *>("controlsTpoSession")->actions()[4]->isChecked());
-    });
+    EXPECT_EQ(header->candleStyle(), 0);
+    EXPECT_EQ(header->tpoSessionType(), 4);
+    emit menu->aboutToShow();
+    EXPECT_TRUE(menu->findChild<QMenu *>("controlsCandleStyles")->actions()[0]->isChecked());
+    EXPECT_TRUE(menu->findChild<QMenu *>("controlsTpoSession")->actions()[4]->isChecked());
+    EXPECT_EQ(styles.size(), 1) << "chart synchronization must not emit user choices";
 }
 
-TEST_F(ChartControls, OverflowSlidersDragAndShareInlineAndChartState) {
-    toolbar->resize(280, 44);
+TEST_F(ChartControls, OverflowSliderDragsAndSharesTheStripsAndTheChartsState) {
+    strip->resize(640);
+    ASSERT_TRUE(header->modeSpecificInOverflow());
+    QSignalSpy ranges(header, &HeaderStripModel::liquidityRangeEdited);
+    header->openMenu("overflow", strip->control("headerMore"));
+    auto *menu = header->overflowMenu();
+    QPointer<LiquidityRangeSlider> slider = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
+    auto *label = menu->findChild<QLabel *>("overflowRangeLabel");
+    ASSERT_TRUE(slider && label);
+    EXPECT_TRUE(menu->findChildren<QDoubleSpinBox *>().isEmpty());
+    EXPECT_EQ(label->text(), header->liqText());
+    EXPECT_DOUBLE_EQ(slider->low(), header->liquidityRange().low());
+    EXPECT_DOUBLE_EQ(slider->high(), header->liquidityRange().high());
+    EXPECT_DOUBLE_EQ(slider->endLo(), header->liquidityRange().endLo());
+    EXPECT_DOUBLE_EQ(slider->endHi(), header->liquidityRange().endHi());
+    const auto previous = t.reloadSensitivity("BTC-USD");
+    const QPoint start(int(slider->xOf(slider->low())), slider->height() / 2);
+    const QPoint target = start + QPoint(30, 0);
+    QTest::mousePress(slider, Qt::LeftButton, {}, start);
+    ASSERT_TRUE(slider->dragging());
+    QMouseEvent move(QEvent::MouseMove, QPointF(target), slider->mapToGlobal(QPointF(target)), Qt::NoButton,
+                     Qt::LeftButton, {});
+    QApplication::sendEvent(slider, &move);
     QTest::qWait(20);
-    QSignalSpy ranges(toolbar.get(), &TopToolbar::liquidityRangeEdited);
-    useOverflow(*toolbar, [&](QMenu *menu) {
-        QPointer<LiquidityRangeSlider> slider = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
-        auto *label = menu->findChild<QLabel *>("overflowRangeLabel");
-        ASSERT_TRUE(slider && label);
-        EXPECT_TRUE(menu->findChildren<QDoubleSpinBox *>().isEmpty());
-        EXPECT_EQ(slider->size(), toolbar->rangeSlider()->size());
-        EXPECT_EQ(label->text(), toolbar->rangeLabel()->text());
-        EXPECT_DOUBLE_EQ(slider->low(), toolbar->rangeSlider()->low());
-        EXPECT_DOUBLE_EQ(slider->high(), toolbar->rangeSlider()->high());
-        EXPECT_DOUBLE_EQ(slider->endLo(), toolbar->rangeSlider()->endLo());
-        EXPECT_DOUBLE_EQ(slider->endHi(), toolbar->rangeSlider()->endHi());
-        const auto previous = t.reloadSensitivity("BTC-USD");
-        const QPoint start(int(slider->xOf(slider->low())), slider->height() / 2);
-        const QPoint target = start + QPoint(30, 0);
-        QTest::mousePress(slider, Qt::LeftButton, {}, start);
-        ASSERT_TRUE(slider->dragging());
-        QMouseEvent move(QEvent::MouseMove, QPointF(target), slider->mapToGlobal(QPointF(target)),
-                         Qt::NoButton, Qt::LeftButton, {});
-        QApplication::sendEvent(slider, &move);
-        QTest::qWait(20);
-        ASSERT_TRUE(slider) << "fit updates during a live drag must keep the editor";
-        EXPECT_TRUE(menu->isVisible()) << "the QWidgetAction must allow mouse dragging";
-        EXPECT_GT(model->settings().sensitivityMin, previous ? previous->min : 0.05);
-        EXPECT_EQ(bool(t.reloadSensitivity("BTC-USD")), bool(previous)) << "drag is process-only until release";
-        EXPECT_DOUBLE_EQ(toolbar->rangeSlider()->low(), slider->low());
-        EXPECT_EQ(label->text(), toolbar->rangeLabel()->text());
-        QTest::mouseRelease(slider, Qt::LeftButton, {}, target);
-        EXPECT_FALSE(slider->dragging());
-        EXPECT_TRUE(menu->isVisible());
-        ASSERT_FALSE(ranges.isEmpty());
-        EXPECT_TRUE(ranges.last()[2].toBool());
-        ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
-        EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, slider->low());
-        const int edits = ranges.size();
-        ASSERT_TRUE(model->apply({{"sensitivityMin", 0.3}, {"sensitivityMax", 30.0}}).isEmpty());
-        EXPECT_DOUBLE_EQ(slider->low(), 0.3);
-        EXPECT_DOUBLE_EQ(slider->high(), 30);
-        EXPECT_EQ(label->text(), toolbar->rangeLabel()->text());
-        EXPECT_EQ(ranges.size(), edits) << "model synchronization must not emit user edits";
-        toolbar->rangeSlider()->setValues(0.4, 40);
-        emit toolbar->rangeSlider()->rangeEdited(0.4, 40, true);
-        EXPECT_DOUBLE_EQ(slider->low(), 0.4);
-        EXPECT_DOUBLE_EQ(slider->high(), 40);
-        EXPECT_DOUBLE_EQ(model->settings().sensitivityMin, 0.4);
-        ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
-        EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->max, 40);
-        toolbar->setBaseAssetSymbol("ETH-USD");
-        EXPECT_EQ(label->text(), toolbar->rangeLabel()->text());
-        EXPECT_TRUE(label->text().endsWith(" ETH"));
-        EXPECT_TRUE(slider->toolTip().contains("ETH per cell"));
-    });
+    ASSERT_TRUE(slider) << "updates during a live drag must keep the editor";
+    EXPECT_TRUE(menu->isVisible()) << "the QWidgetAction must allow mouse dragging";
+    EXPECT_GT(model->settings().sensitivityMin, previous ? previous->min : 0.05);
+    EXPECT_EQ(bool(t.reloadSensitivity("BTC-USD")), bool(previous)) << "drag is process-only until release";
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), slider->low());
+    EXPECT_EQ(label->text(), header->liqText());
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, target);
+    EXPECT_FALSE(slider->dragging());
+    EXPECT_TRUE(menu->isVisible());
+    ASSERT_FALSE(ranges.isEmpty());
+    EXPECT_TRUE(ranges.last()[2].toBool());
+    ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
+    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, slider->low());
+    const int edits = ranges.size();
+    ASSERT_TRUE(model->apply({{"sensitivityMin", 0.3}, {"sensitivityMax", 30.0}}).isEmpty());
+    EXPECT_DOUBLE_EQ(slider->low(), 0.3);
+    EXPECT_DOUBLE_EQ(slider->high(), 30);
+    EXPECT_EQ(label->text(), header->liqText());
+    EXPECT_EQ(ranges.size(), edits) << "model synchronization must not emit user edits";
+    header->liquidityStep(0, 1, false); // a strip edit moves the menu's slider too
+    EXPECT_DOUBLE_EQ(slider->low(), header->liquidityRange().low());
+    EXPECT_DOUBLE_EQ(model->settings().sensitivityMin, header->liquidityRange().low());
+    header->setBaseAssetSymbol("ETH-USD");
+    EXPECT_EQ(label->text(), header->liqText());
+    EXPECT_TRUE(label->text().endsWith(" ETH"));
+    EXPECT_TRUE(slider->toolTip().contains("ETH per cell"));
+    // The chart detaching mid-drag (owner decision): the drag is ignored, the range snaps
+    // back to its value at the drag's start, nothing is committed or persisted, the slider
+    // is blocked, a late release does nothing, and a sync after reattaching is accepted.
+    const double startLow = slider->low(), startHigh = slider->high();
+    const auto stored = t.reloadSensitivity("BTC-USD");
+    ASSERT_TRUE(stored);
+    const QPoint from(int(slider->xOf(slider->low())), slider->height() / 2);
+    QTest::mousePress(slider, Qt::LeftButton, {}, from);
+    QMouseEvent drag(QEvent::MouseMove, QPointF(from + QPoint(20, 0)), slider->mapToGlobal(QPointF(from + QPoint(20, 0))),
+                     Qt::NoButton, Qt::LeftButton, {});
+    QApplication::sendEvent(slider, &drag);
+    ASSERT_TRUE(slider->dragging());
+    ASSERT_NE(slider->low(), startLow);
+    const int beforeDetach = ranges.size();
+    controls->setRenderer(nullptr);
+    EXPECT_FALSE(slider->dragging());
+    EXPECT_FALSE(slider->isEnabled()) << "blocked while detached";
+    EXPECT_DOUBLE_EQ(slider->low(), startLow);
+    EXPECT_DOUBLE_EQ(slider->high(), startHigh);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), startLow);
+    EXPECT_DOUBLE_EQ(model->settings().sensitivityMin, startLow) << "the chart's range is back too";
+    for (int i = beforeDetach; i < ranges.size(); ++i) EXPECT_FALSE(ranges[i][2].toBool()) << "no final edit";
+    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, stored->min) << "nothing persisted";
+    const int afterDetach = ranges.size();
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, from + QPoint(20, 0));
+    EXPECT_EQ(ranges.size(), afterDetach) << "the late release is ignored";
+    EXPECT_DOUBLE_EQ(slider->low(), startLow);
+    controls->setRenderer(chart.get());
+    header->setLiquidityRange(0.01, 100, 0.25, 25);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), 0.25) << "a chart sync is accepted after reattaching";
+    EXPECT_DOUBLE_EQ(slider->low(), 0.25);
+    closeMenus();
 }
 
 TEST_F(ChartControls, GearMovedCommandsSurviveHostRebuildWithoutVisibleDuplicates) {
@@ -2353,115 +2591,119 @@ TEST_F(ChartControls, GearMovedCommandsSurviveHostRebuildWithoutVisibleDuplicate
     hooks.screenshot = [] {};
     for (int pass = 0; pass < 2; ++pass) {
         controls->setMenuHooks(hooks);
-        emit toolbar->chartMenu()->aboutToShow();
-        const auto entries = menuEntries(toolbar->chartMenu());
+        emit header->chartMenu()->aboutToShow();
+        const auto entries = menuEntries(header->chartMenu());
         EXPECT_EQ(entries.count("Layouts"), 1);
         EXPECT_EQ(entries.count("Quick Search"), 1);
         EXPECT_EQ(entries.count("Screenshot"), 1);
         EXPECT_FALSE(entries.contains("Save chart screenshot"));
-        auto *layouts = menuAction(toolbar->chartMenu(), "chartLayoutsAction");
+        auto *layouts = menuAction(header->chartMenu(), "chartLayoutsAction");
         ASSERT_TRUE(layouts);
         ASSERT_TRUE(layouts->menu());
         EXPECT_TRUE(menuAction(layouts->menu(), "chartMenuSaveLayout")->isEnabled());
-        useGear(*toolbar, [&](QMenu *menu) {
-            menu->setActiveAction(layouts);
-            QTest::keyClick(menu, Qt::Key_Right);
-            ASSERT_TRUE(layouts->menu()->isVisible());
-            auto *save = menuAction(layouts->menu(), "chartMenuSaveLayout");
-            layouts->menu()->setActiveAction(save);
-            QTest::keyClick(layouts->menu(), Qt::Key_Return);
-        });
+        strip->click("headerSettings");
+        auto *menu = header->chartMenu();
+        ASSERT_TRUE(menu->isVisible());
+        menu->setActiveAction(layouts);
+        QTest::keyClick(menu, Qt::Key_Right);
+        ASSERT_TRUE(layouts->menu()->isVisible());
+        layouts->menu()->setActiveAction(menuAction(layouts->menu(), "chartMenuSaveLayout"));
+        QTest::keyClick(layouts->menu(), Qt::Key_Return);
+        closeMenus();
         EXPECT_EQ(saves, pass + 1);
-        QSignalSpy shots(toolbar.get(), &TopToolbar::screenshotRequested);
-        useGear(*toolbar, [&](QMenu *menu) {
-            auto *shot = menuAction(menu, "chartScreenshotAction");
-            ASSERT_TRUE(shot);
-            QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(shot).center());
-        });
+        QSignalSpy shots(header, &HeaderStripModel::screenshotRequested);
+        strip->click("headerSettings");
+        auto *shot = menuAction(menu, "chartScreenshotAction");
+        ASSERT_TRUE(shot);
+        QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(shot).center());
+        closeMenus();
         EXPECT_EQ(shots.size(), 1);
-        for (auto *action : toolbar->actions()) {
-            auto *button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
-            if (button && button->defaultAction()) EXPECT_FALSE(entries.contains(button->defaultAction()->text()));
-        }
     }
 }
 
 TEST_F(ChartControls, CompleteKeyboardMenuSharesPersistedLabelsAndRebuiltLayoutHooks) {
     UnifiedGridRenderer renderer;
     controls->setRenderer(&renderer);
-    toolbar->resize(480, 44);
-    QTest::qWait(20);
+    strip->resize(480);
     int saved = 0, restored = 0;
+    auto useCompleteMenu = [&](const std::function<void(QMenu *)> &inspect) {
+        header->showControlsMenu();
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(header->controlsMenu()->isVisible());
+        inspect(header->controlsMenu());
+        closeMenus();
+    };
     for (int pass = 0; pass < 2; ++pass) {
         HeatmapChartControls::MenuHooks hooks;
         hooks.saveLayout = [&] { ++saved; };
         hooks.restoreLayout = [&] { ++restored; };
         controls->setMenuHooks(hooks); // destroys/rebuilds the gear's owned actions
-        useCompleteMenu(*toolbar, [&](QMenu *menu) {
+        useCompleteMenu([&](QMenu *menu) {
             auto *layouts = menu->findChild<QMenu *>("controlsLayouts");
             auto *save = menuAction(menu, "chartMenuSaveLayout");
-            EXPECT_EQ(save, menuAction(toolbar->chartMenu(), "chartMenuSaveLayout"));
+            EXPECT_EQ(save, menuAction(header->chartMenu(), "chartMenuSaveLayout"));
             clickSubmenuEntry(menu, layouts, save);
         });
         EXPECT_EQ(saved, pass + 1);
-        useCompleteMenu(*toolbar, [&](QMenu *menu) {
+        useCompleteMenu([&](QMenu *menu) {
             auto *layouts = menu->findChild<QMenu *>("controlsLayouts");
             clickSubmenuEntry(menu, layouts, menuAction(menu, "chartMenuRestoreLayout"));
         });
         EXPECT_EQ(restored, pass + 1);
         const bool before = model->settings().showLabels;
-        useCompleteMenu(*toolbar, [&](QMenu *menu) {
+        useCompleteMenu([&](QMenu *menu) {
             auto *labels = menu->findChild<QMenu *>("controlsLabels");
             auto *toggle = menuAction(menu, "chartMenuLabels");
-            EXPECT_EQ(toggle, menuAction(toolbar->chartMenu(), "chartMenuLabels"));
+            EXPECT_EQ(toggle, menuAction(header->chartMenu(), "chartMenuLabels"));
             EXPECT_EQ(toggle->isChecked(), before);
             clickSubmenuEntry(menu, labels, toggle);
         });
         EXPECT_EQ(model->settings().showLabels, !before);
         EXPECT_EQ(t.reload().showLabels, !before);
-        useCompleteMenu(*toolbar, [&](QMenu *menu) {
+        useCompleteMenu([&](QMenu *menu) {
             auto *labels = menu->findChild<QMenu *>("controlsLabels");
             menu->setActiveAction(labels->menuAction());
             QTest::keyClick(menu, Qt::Key_Right);
-            auto *currency = toolbar->chartMenu()->findChild<QMenu *>("chartMenuCurrency");
+            auto *currency = header->chartMenu()->findChild<QMenu *>("chartMenuCurrency");
             clickSubmenuEntry(labels, currency, menuAction(menu, pass ? "chartMenuCurrencyAsset" : "chartMenuCurrencyUsd"));
         });
         EXPECT_EQ(model->settings().labelCurrency, pass ? "asset" : "usd");
         EXPECT_EQ(t.reload().labelCurrency, model->settings().labelCurrency);
-        useCompleteMenu(*toolbar, [&](QMenu *menu) {
+        useCompleteMenu([&](QMenu *menu) {
             auto *labels = menu->findChild<QMenu *>("controlsLabels");
             menu->setActiveAction(labels->menuAction());
             QTest::keyClick(menu, Qt::Key_Right);
-            auto *sizes = toolbar->chartMenu()->findChild<QMenu *>("chartMenuLabelSize");
+            auto *sizes = header->chartMenu()->findChild<QMenu *>("chartMenuLabelSize");
             clickSubmenuEntry(labels, sizes, sizes->actions().last());
         });
         EXPECT_EQ(t.reload().textMinPx, model->settings().textMinPx);
         EXPECT_EQ(t.reload().textMaxPx, model->settings().textMaxPx);
     }
-    toolbar->resize(1920, 44);
-    QTest::qWait(20);
-    EXPECT_FALSE(toolbar->controlsButton()->isVisible());
-    EXPECT_EQ(toolbar->labelsButton()->isChecked(), model->settings().showLabels);
-    EXPECT_EQ(toolbar->liquidityModeCombo()->currentIndex(), model->settings().labelCurrency == "usd" ? 1 : 0);
 }
 
-TEST_F(ChartControls, CandleStyleMenuAndComboReachTheExistingRenderer) {
+TEST_F(ChartControls, CandleStyleMenuReachesTheExistingRenderer) {
     UnifiedGridRenderer renderer;
     controls->setRenderer(&renderer);
-    toolbar->chartTypeCombo()->setCurrentIndex(1);
-    EXPECT_EQ(renderer.candles()->candleStyle(), 1);
-    auto *styles = toolbar->controlsMenu()->findChild<QMenu *>("controlsCandleStyles");
+    strip->click("headerCandleStyle");
+    auto *styles = header->controlsMenu()->findChild<QMenu *>("controlsCandleStyles");
     ASSERT_TRUE(styles);
+    ASSERT_TRUE(styles->isVisible()) << "the strip opens the candle style list";
+    styles->actions().at(1)->trigger();
+    closeMenus();
+    EXPECT_EQ(renderer.candles()->candleStyle(), 1);
+    EXPECT_EQ(header->candleStyle(), 1);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(strip->control("headerCandleStyle")->property("text").toString(), "Hollow");
     styles->actions().at(2)->trigger();
     EXPECT_EQ(renderer.candles()->candleStyle(), 2);
-    EXPECT_EQ(toolbar->chartTypeCombo()->currentIndex(), 2);
     renderer.candles()->setCandleStyle(0);
     QCoreApplication::processEvents();
-    EXPECT_EQ(toolbar->chartTypeCombo()->currentIndex(), 0);
+    EXPECT_EQ(header->candleStyle(), 0);
     controls->setRenderer(nullptr);
-    emit toolbar->controlsMenu()->aboutToShow();
+    emit header->controlsMenu()->aboutToShow();
     EXPECT_FALSE(styles->menuAction()->isEnabled());
-    EXPECT_FALSE(toolbar->chartTypeCombo()->isEnabled());
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(strip->control("headerCandleStyle")->isEnabled());
 }
 
 TEST_F(ChartControls, GearPaletteAndLayoutActionsPersistAndUseHostHooks) {
@@ -2473,7 +2715,7 @@ TEST_F(ChartControls, GearPaletteAndLayoutActionsPersistAndUseHostHooks) {
     hooks.resetLayout = [&] { ++resets; };
     hooks.openSettings = [&](const QString &tab) { openedTab = tab; };
     controls->setMenuHooks(hooks);
-    auto *gear = toolbar->chartMenu();
+    auto *gear = header->chartMenu();
     EXPECT_EQ(gear->findChildren<QMenu *>("chartMenuLayouts").size(), 1) << "rebuilt menus discard old submenus";
     menuAction(gear, "chartMenuSaveLayout")->trigger();
     menuAction(gear, "chartMenuRestoreLayout")->trigger();
@@ -2499,9 +2741,8 @@ TEST_F(ChartControls, ChartMenuRoundTripsTheLabelSettings) {
     hooks.openSettings = [&](const QString &name) { ++opened; tab = name; };
     hooks.screenshot = [&] { ++shots; };
     controls->setMenuHooks(hooks);
-    QMenu *menu = toolbar->chartMenu();
+    QMenu *menu = header->chartMenu();
     ASSERT_TRUE(menu);
-    EXPECT_EQ(toolbar->chartMenuButton()->menu(), menu);
     menuAction(menu, "chartMenuSettings")->trigger();
     EXPECT_EQ(opened, 1);
     EXPECT_EQ(tab, "Chart");
@@ -2528,11 +2769,8 @@ TEST_F(ChartControls, ChartMenuRoundTripsTheLabelSettings) {
     EXPECT_FALSE(saved.showLabels);
     EXPECT_EQ(saved.labelCurrency, "asset");
     EXPECT_EQ(saved.textMaxPx, 22);
-    // The toolbar shows them.
-    EXPECT_FALSE(toolbar->labelsButton()->isChecked());
-    EXPECT_EQ(toolbar->liquidityModeCombo()->currentText(), "Asset");
 
-    // The other way: an API-style patch shows in the menu and the toolbar.
+    // The other way: an API-style patch shows in the menu.
     ASSERT_TRUE(model->apply({{"showLabels", true}, {"labelCurrency", "usd"}, {"textMinPx", 13.0}, {"textMaxPx", 18.0}})
                     .isEmpty());
     emit menu->aboutToShow();
@@ -2540,9 +2778,7 @@ TEST_F(ChartControls, ChartMenuRoundTripsTheLabelSettings) {
     EXPECT_TRUE(menuAction(menu, "chartMenuCurrencyUsd")->isChecked());
     EXPECT_FALSE(menuAction(menu, "chartMenuCurrencyAsset")->isChecked());
     EXPECT_TRUE(menuAction(menu, "chartMenuLabelSizePreset", 1)->isChecked());
-    EXPECT_TRUE(toolbar->labelsButton()->isChecked());
-    EXPECT_EQ(toolbar->liquidityModeCombo()->currentText(), "USD");
-    // Appearance edits now live in the gear, reachable at narrow widths.
+    // Appearance edits live in the gear, reachable at narrow widths.
     menuAction(menu, "chartMenuLabels")->trigger();
     EXPECT_FALSE(model->settings().showLabels);
     menuAction(menu, "chartMenuCurrencyAsset")->trigger();
@@ -2556,11 +2792,11 @@ TEST_F(ChartControls, GearHasOneSettingsDialogEntry) {
     HeatmapChartControls::MenuHooks hooks;
     hooks.openSettings = [&](const QString &tab) { opened << tab; };
     controls->setMenuHooks(hooks);
-    emit toolbar->chartMenu()->aboutToShow();
-    const auto entries = menuEntries(toolbar->chartMenu());
+    emit header->chartMenu()->aboutToShow();
+    const auto entries = menuEntries(header->chartMenu());
     EXPECT_EQ(entries.filter(QRegularExpression("settings\\.\\.\\.$", QRegularExpression::CaseInsensitiveOption)),
               QStringList{"Chart settings..."});
-    for (auto *action : toolbar->chartMenu()->actions())
+    for (auto *action : header->chartMenu()->actions())
         if (!action->menu() && !action->isSeparator() && action->text().endsWith("settings...")) action->trigger();
     EXPECT_EQ(opened, QStringList{"Chart"});
 }
@@ -2569,9 +2805,9 @@ TEST_F(ChartControls, GearHasOneSettingsDialogEntry) {
 // by a separator on both sides.
 TEST_F(ChartControls, GearGroupsEachOverlaySwitchWithItsParameters) {
     controls->setMenuHooks({});
-    emit toolbar->chartMenu()->aboutToShow();
+    emit header->chartMenu()->aboutToShow();
     QList<QAction *> shown;
-    for (auto *action : toolbar->chartMenu()->actions()) if (action->isVisible()) shown << action;
+    for (auto *action : header->chartMenu()->actions()) if (action->isVisible()) shown << action;
     auto at = [&](const QString &name) {
         for (int i = 0; i < shown.size(); ++i)
             if (shown[i]->objectName() == name || (shown[i]->menu() && shown[i]->menu()->objectName() == name)) return i;
@@ -2599,12 +2835,12 @@ TEST_F(ChartControls, GearGroupsEachOverlaySwitchWithItsParameters) {
 // hidden in other chart modes), and the currency stays an appearance entry.
 TEST_F(ChartControls, LabelsToggleAndCurrencyAreAlwaysInTheAppearanceMenu) {
     controls->syncNow();
-    EXPECT_FALSE(toolbar->shownControls().liquidity) << "currency is secondary appearance, not primary-strip chrome";
-    emit toolbar->chartMenu()->aboutToShow();
-    auto* labels = menuAction(toolbar->chartMenu(), "chartMenuLabels");
+    EXPECT_FALSE(header->shownControls().liquidity) << "currency is secondary appearance, not strip chrome";
+    emit header->chartMenu()->aboutToShow();
+    auto* labels = menuAction(header->chartMenu(), "chartMenuLabels");
     ASSERT_TRUE(labels);
     EXPECT_TRUE(labels->isVisible());
-    auto* currency = toolbar->chartMenu()->findChild<QMenu*>("chartMenuCurrency");
+    auto* currency = header->chartMenu()->findChild<QMenu*>("chartMenuCurrency");
     ASSERT_TRUE(currency);
     EXPECT_TRUE(currency->menuAction()->isVisible());
     EXPECT_TRUE(currency->menuAction()->isEnabled());
@@ -2613,12 +2849,12 @@ TEST_F(ChartControls, LabelsToggleAndCurrencyAreAlwaysInTheAppearanceMenu) {
     ASSERT_TRUE(asset && usd);
     asset->trigger();
     EXPECT_EQ(model->settings().labelCurrency, "asset");
-    emit toolbar->chartMenu()->aboutToShow();
+    emit header->chartMenu()->aboutToShow();
     EXPECT_TRUE(asset->isChecked());
     EXPECT_FALSE(usd->isChecked());
     usd->trigger();
     EXPECT_EQ(model->settings().labelCurrency, "usd");
-    emit toolbar->chartMenu()->aboutToShow();
+    emit header->chartMenu()->aboutToShow();
     EXPECT_TRUE(usd->isChecked());
     EXPECT_FALSE(asset->isChecked());
 }
@@ -2697,7 +2933,7 @@ protected:
     TempStore t;
     std::unique_ptr<HeatmapSettingsModel> model;
     std::unique_ptr<HeatmapChartControls> controls;
-    std::unique_ptr<TopToolbar> toolbar;
+    std::unique_ptr<HeaderStripModel> header;
     const int64_t viewLo = epoch + 2 * kHourMs;
     void SetUp() override {
         if (const QString why = lab::gpuUnavailableReason(); !why.isEmpty())
@@ -2718,8 +2954,8 @@ protected:
                                   {"crossfadeMs", 0}}, false)
                         .isEmpty());
         controls = std::make_unique<HeatmapChartControls>(model.get());
-        toolbar = std::make_unique<TopToolbar>();
-        controls->setToolbar(toolbar.get());
+        header = std::make_unique<HeaderStripModel>();
+        controls->setHeader(header.get());
         controls->setRenderer(ugr);
         ASSERT_TRUE(layer().manualTickLocked());
         ASSERT_EQ(layer().manualTickUnits(), 100);
@@ -2798,7 +3034,7 @@ TEST_F(ChartLabels, LabelsDrawOnColouredCellsAtTheDrawnTick) {
     ASSERT_TRUE(range.valid);
     EXPECT_GT(range.lo, 0.0);
     EXPECT_LE(range.hi, 0.6);
-    EXPECT_DOUBLE_EQ(toolbar->rangeSlider()->endHi(), std::max(range.hi, 1.0 * 1.25));
+    EXPECT_DOUBLE_EQ(header->liquidityRange().endHi(), std::max(range.hi, 1.0 * 1.25));
     // The low handle above every cell hides every label with the colour.
     ASSERT_TRUE(model->apply({{"sensitivityMin", 0.9}, {"sensitivityMax", 2.0}}, false).isEmpty());
     ASSERT_TRUE(pump(2000, [&] { return ugr->gpuLabelLayout().stats().labels == 0; }));
@@ -2969,41 +3205,41 @@ TEST_F(ChartLabels, ASymbolSwitchMidRequestDropsTheOldSymbolsLabels) {
     EXPECT_GE(layer().labelsForFrame()->key.serial, layer().labelCounters().epoch);
 }
 
-// The toolbar follows the chart's layers (TPO hides the heatmap-only controls),
+// The header follows the chart's layers (TPO hides the heatmap-only controls),
 // and the appearance menu drives the model's label currency.
-TEST_F(ChartLabels, ToolbarFollowsTheChartsLayers) {
+TEST_F(ChartLabels, HeaderFollowsTheChartsLayers) {
     pump(300, [] { return false; });
-    EXPECT_TRUE(toolbar->shownControls().rangeSlider);
-    EXPECT_TRUE(toolbar->shownControls().tickSelector);
-    EXPECT_FALSE(toolbar->shownControls().tpoSession);
+    EXPECT_TRUE(header->shownControls().rangeSlider);
+    EXPECT_TRUE(header->shownControls().tickSelector);
+    EXPECT_FALSE(header->shownControls().tpoSession);
     ugr->layers()->setTpoEnabled(true); // exclusive today: the heatmap goes off
     pump(300, [] { return false; });
-    auto shown = toolbar->shownControls();
+    auto shown = header->shownControls();
     EXPECT_TRUE(shown.tickSelector) << "a fixed slot (TB-3)";
-    EXPECT_FALSE(toolbar->tickModeCombo()->isEnabled()) << "disabled while the heatmap and the footprint are off";
+    EXPECT_FALSE(header->modeState().tickLayerOn()) << "disabled while the heatmap and the footprint are off";
+    EXPECT_TRUE(header->tickToolTip().contains("Enable the heatmap or footprint layer"));
     EXPECT_FALSE(shown.rangeSlider);
     EXPECT_FALSE(shown.palette);
     EXPECT_FALSE(shown.liquidity);
     EXPECT_TRUE(shown.tpoSession);
     EXPECT_TRUE(shown.tpoLayout);
     // TPO controls drive the renderer and follow it.
-    const int split = toolbar->tpoLayoutCombo()->findData("split");
-    toolbar->tpoLayoutCombo()->setCurrentIndex(split);
-    emit toolbar->tpoLayoutCombo()->activated(split);
+    emit header->controlsMenu()->aboutToShow();
+    header->controlsMenu()->findChild<QMenu *>("controlsTpoLayout")->actions()[1]->trigger(); // Split
     EXPECT_EQ(ugr->tpo()->tpoLayout().toStdString(), "split");
     ugr->tpo()->setTpoLayout("collapsed"); // the dialog or the API: tpoStyleChanged, normal event processing
     pump(100, [] { return false; });
-    EXPECT_EQ(toolbar->tpoLayoutCombo()->currentData().toString(), "collapsed");
+    EXPECT_EQ(header->tpoLayoutId(), "collapsed");
     ugr->layers()->setHeatmapEnabled(true);
     pump(300, [] { return false; });
-    shown = toolbar->shownControls();
+    shown = header->shownControls();
     EXPECT_TRUE(shown.tickSelector);
     EXPECT_TRUE(shown.rangeSlider);
     EXPECT_FALSE(shown.tpoSession);
-    emit toolbar->chartMenu()->aboutToShow();
-    EXPECT_TRUE(menuAction(toolbar->chartMenu(), "chartMenuLabels")->isVisible()) << "the Labels toggle is always shown";
+    emit header->chartMenu()->aboutToShow();
+    EXPECT_TRUE(menuAction(header->chartMenu(), "chartMenuLabels")->isVisible()) << "the Labels toggle is always shown";
     EXPECT_FALSE(shown.liquidity) << "appearance stays in the gear menu";
-    auto *currency = toolbar->chartMenu()->findChild<QMenu *>("chartMenuCurrency");
+    auto *currency = header->chartMenu()->findChild<QMenu *>("chartMenuCurrency");
     ASSERT_TRUE(currency);
     EXPECT_TRUE(currency->menuAction()->isVisible());
     EXPECT_TRUE(currency->menuAction()->isEnabled());
@@ -3012,17 +3248,17 @@ TEST_F(ChartLabels, ToolbarFollowsTheChartsLayers) {
     asset->trigger();
     EXPECT_EQ(model->settings().labelCurrency, "asset");
     EXPECT_EQ(layer().settings().labelCurrency, "asset") << "the GPU labels follow the model";
-    emit toolbar->chartMenu()->aboutToShow();
+    emit header->chartMenu()->aboutToShow();
     EXPECT_TRUE(asset->isChecked());
     ASSERT_TRUE(model->apply({{"labelCurrency", "usd"}}, false).isEmpty());
     EXPECT_EQ(layer().settings().labelCurrency, "usd");
-    emit toolbar->chartMenu()->aboutToShow();
+    emit header->chartMenu()->aboutToShow();
     EXPECT_TRUE(menuAction(currency, "chartMenuCurrencyUsd")->isChecked());
     EXPECT_FALSE(asset->isChecked());
 }
 
 // Renderer state changed elsewhere (Agent API, another surface) shows in the
-// toolbar and the dialog through normal event processing (no explicit sync),
+// header and the dialog through normal event processing (no explicit sync),
 // without echoing back to the renderer.
 TEST_F(ChartLabels, RendererBackedControlsFollowTheRendererThroughEvents) {
     HeatmapSettingsDialog dialog(model.get(), ugr);
@@ -3033,14 +3269,14 @@ TEST_F(ChartLabels, RendererBackedControlsFollowTheRendererThroughEvents) {
     ugr->tpo()->setTpoLayout("split");
     pump(200, [] { return false; });
     EXPECT_EQ(dialog.findChild<QComboBox *>("candleStyle")->currentIndex(), 2);
-    EXPECT_EQ(toolbar->chartTypeCombo()->currentIndex(), 2);
-    EXPECT_EQ(toolbar->tpoLayoutCombo()->currentData().toString(), "split");
+    EXPECT_EQ(header->candleStyle(), 2);
+    EXPECT_EQ(header->tpoLayoutId(), "split");
     EXPECT_EQ(dialog.findChild<QComboBox *>("tpoLayout")->currentData().toString(), "split");
     EXPECT_EQ(styleSignals.count(), 1) << "no echo from the controls back to the renderer";
     ugr->candles()->setCandleStyle(0);
     pump(200, [] { return false; });
     EXPECT_EQ(dialog.findChild<QComboBox *>("candleStyle")->currentIndex(), 0);
-    EXPECT_EQ(toolbar->chartTypeCombo()->currentIndex(), 0);
+    EXPECT_EQ(header->candleStyle(), 0);
 }
 
 // The crossfade's last frame lays labels out with the previous frame's
@@ -3082,7 +3318,7 @@ TEST_F(ChartLabels, LabelsReturnAfterACrossfadeOnAnIdleChart) {
     })) << "labels stayed hidden after the crossfade on an idle chart";
 }
 
-// Lifecycle: the settings dialog, the chart menu and the toolbar stay usable when
+// Lifecycle: the settings dialog, the chart menu and the header stay usable when
 // the chart (renderer) is destroyed under them.
 TEST_F(ChartLabels, DialogAndMenuSurviveTheRendererBeingDestroyed) {
     HeatmapSettingsDialog dialog(model.get(), ugr);
@@ -3098,14 +3334,15 @@ TEST_F(ChartLabels, DialogAndMenuSurviveTheRendererBeingDestroyed) {
     EXPECT_FALSE(model->settings().showLabels);
     dialog.findChild<QComboBox *>("candleStyle")->setCurrentIndex(2);
     controls->syncNow();
-    emit toolbar->chartMenu()->aboutToShow();
-    menuAction(toolbar->chartMenu(), "chartMenuCandleStylePreset", 1)->trigger();
-    EXPECT_FALSE(menuAction(toolbar->chartMenu(), "chartMenuCandleStylePreset", 1)->isEnabled()) << "no chart";
-    emit toolbar->chartTypeCombo()->activated(2); // the toolbar's candle style with no chart
-    menuAction(toolbar->chartMenu(), "chartMenuCurrencyAsset")->trigger();
+    emit header->chartMenu()->aboutToShow();
+    menuAction(header->chartMenu(), "chartMenuCandleStylePreset", 1)->trigger();
+    EXPECT_FALSE(menuAction(header->chartMenu(), "chartMenuCandleStylePreset", 1)->isEnabled()) << "no chart";
+    emit header->controlsMenu()->aboutToShow();
+    header->controlsMenu()->findChild<QMenu *>("controlsCandleStyles")->actions()[2]->trigger(); // the header's style, no chart
+    menuAction(header->chartMenu(), "chartMenuCurrencyAsset")->trigger();
     EXPECT_EQ(model->settings().labelCurrency, "asset");
-    emit toolbar->tpoLayoutCombo()->activated(1);
-    emit toolbar->rangeSlider()->rangeEdited(0.01, 2.0, true);
+    header->controlsMenu()->findChild<QMenu *>("controlsTpoLayout")->actions()[1]->trigger();
+    emit header->liquidityRangeEdited(0.01, 2.0, true);
     EXPECT_DOUBLE_EQ(model->settings().sensitivityMax, 2.0);
     dialog.refreshFromRenderer();
     dialog.close();
@@ -3161,7 +3398,7 @@ int main(int argc, char **argv) {
     qmlRegisterType<TimeAxisModel>("Sentinel", 1, 0, "TimeAxisModel");
     qmlRegisterType<PriceAxisModel>("Sentinel", 1, 0, "PriceAxisModel");
     qml_register_types_Sentinel_Charts();
-    // Focus/toolbar tests need a real QQuickWindow but no GPU. Honor the
+    // Focus/header tests need a real QQuickWindow but no GPU. Honor the
     // explicit software request in sandboxed focused runs before Qt fixes it.
     if (qEnvironmentVariable("QT_QUICK_BACKEND") == "software")
         QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
@@ -3171,11 +3408,6 @@ int main(int argc, char **argv) {
     Q_INIT_RESOURCE(sentinel_svg_resources);
     ThemeManager::instance().initializeDefaults();
     ThemeManager::instance().applyTheme("dark", &app);
-    const QString fixtureFont = qEnvironmentVariable("SENTINEL_TOOLBAR_FONT");
-    if (!fixtureFont.isEmpty()) {
-        QSettings fixtureSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelGUI");
-        fixtureSettings.setValue("ui/fontFamily", fixtureFont);
-    }
     FontManager::instance().initialize(&app);
     ::testing::InitGoogleTest(&argc, argv);
     std::cout << "[sentinel] " << lab::describeRhi().toStdString() << std::endl;

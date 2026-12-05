@@ -7,6 +7,7 @@
 #include "models/DisplayTime.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
+#include "widgets/HeaderStripModel.hpp"
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include <QAction>
 #include <QActionGroup>
@@ -28,7 +29,7 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
     connect(m_indicatorTimer, &QTimer::timeout, this, &HeatmapChartControls::syncNow);
     connect(m_model, &heatmap::HeatmapSettingsModel::changed, this, &HeatmapChartControls::onModelChanged);
     DisplayTime::instance().setZone(DisplayTime::parse(m_model->settings().timeZone));
-    // A system zone change in Local mode reaches the cached toolbar text too.
+    // A system zone change in Local mode reaches the cached header text too.
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, &HeatmapChartControls::scheduleSync);
     connect(&PriceUnits::instance(), &PriceUnits::unitChanged, this, &HeatmapChartControls::scheduleSync);
     // The Manual tick memory follows the chart's symbol and timeframe.
@@ -188,25 +189,21 @@ void HeatmapChartControls::requestLadderWidth(int px) {
         sLog_Warning("Ladder width rejected: " << error);
 }
 
-void HeatmapChartControls::setToolbar(TopToolbar *toolbar) {
-    if (m_toolbar) disconnect(m_toolbar, nullptr, this, nullptr);
-    m_toolbar = toolbar;
-    if (!toolbar) return;
-    connect(toolbar, &TopToolbar::tickModeRequested, this, &HeatmapChartControls::requestTickMode);
-    connect(toolbar, &TopToolbar::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
-    connect(toolbar, &TopToolbar::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
-    connect(toolbar, &TopToolbar::labelsToggled, this, &HeatmapChartControls::requestLabels);
-    connect(toolbar, &TopToolbar::liquidityLabelModeChanged, this, [this](int mode) { requestLabelCurrency(mode == 1); });
-    connect(toolbar, &TopToolbar::candlesToggled, this, &HeatmapChartControls::scheduleSync);
-    connect(toolbar, &TopToolbar::tpoSessionSelected, this, [this](int session) {
+void HeatmapChartControls::setHeader(HeaderStripModel *header) {
+    if (m_header) disconnect(m_header, nullptr, this, nullptr);
+    m_header = header;
+    if (!header) return;
+    connect(header, &HeaderStripModel::tickModeRequested, this, &HeatmapChartControls::requestTickMode);
+    connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
+    connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
+    connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
+    connect(header, &HeaderStripModel::tpoSessionSelected, this, [this](int session) {
         if (m_renderer) m_renderer->tpo()->setTpoSessionType(session);
     });
-    connect(toolbar, &TopToolbar::tpoLayoutSelected, this, [this](const QString &layout) {
+    connect(header, &HeaderStripModel::tpoLayoutSelected, this, [this](const QString &layout) {
         if (m_renderer) m_renderer->tpo()->setTpoLayout(layout);
     });
-    connect(toolbar, &TopToolbar::chartTypeSelected, this, [this, toolbar](const QString &style) {
-        requestCandleStyle(toolbar->chartTypeCombo()->findText(style));
-    });
+    connect(header, &HeaderStripModel::candleStyleSelected, this, &HeatmapChartControls::requestCandleStyle);
     buildChartMenu();
     syncNow();
 }
@@ -216,15 +213,15 @@ void HeatmapChartControls::setMenuHooks(MenuHooks hooks) {
     buildChartMenu();
 }
 
-TopToolbar::ModeState HeatmapChartControls::modeState() const {
-    TopToolbar::ModeState mode;
+chartheader::ModeState HeatmapChartControls::modeState() const {
+    chartheader::ModeState mode;
     if (m_renderer) {
         mode.heatmap = m_renderer->layers()->heatmapEnabled();
         mode.footprint = m_renderer->layers()->footprintEnabled();
         mode.tpo = m_renderer->layers()->tpoEnabled();
         mode.volumeProfile = m_renderer->layers()->volumeProfileEnabled();
     }
-    mode.candles = m_toolbar ? m_toolbar->candlesChecked() : true;
+    mode.candles = m_header ? m_header->candlesChecked() : true;
     return mode;
 }
 
@@ -273,7 +270,7 @@ constexpr double kWallMultiples[] = {2, 3, 4, 6, 8};
 } // namespace
 
 void HeatmapChartControls::buildChartMenu() {
-    QMenu *menu = m_toolbar ? m_toolbar->chartMenu() : nullptr;
+    QMenu *menu = m_header ? m_header->chartMenu() : nullptr;
     if (!menu) return;
     menu->clear();
     // clear() removes actions but retains submenu QObjects. Rebuilding for host
@@ -412,7 +409,7 @@ void HeatmapChartControls::buildChartMenu() {
 }
 
 void HeatmapChartControls::refreshChartMenu() {
-    QMenu *menu = m_toolbar ? m_toolbar->chartMenu() : nullptr;
+    QMenu *menu = m_header ? m_header->chartMenu() : nullptr;
     if (!menu) return;
     const auto &s = m_model->settings();
     if (auto *palettes = menu->findChild<QMenu *>("chartMenuPalettes"))
@@ -458,7 +455,7 @@ void HeatmapChartControls::setDialog(HeatmapSettingsDialog *dialog) {
     if (m_dialog) disconnect(m_dialog, nullptr, this, nullptr);
     m_dialog = dialog;
     if (!dialog) return;
-    // One path for tick actions: the dialog's are the toolbar's.
+    // One path for tick actions: the dialog's are the header's.
     connect(dialog, &HeatmapSettingsDialog::tickModeRequested, this, &HeatmapChartControls::requestTickMode);
     connect(dialog, &HeatmapSettingsDialog::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     syncNow();
@@ -522,7 +519,7 @@ void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
     }
     applyLadderSettings();
     syncTelemetryVisibility();
-    syncNow(); // the toolbar and dialog follow every change at once (API, dialog, toolbar)
+    syncNow(); // the header and dialog follow every change at once (API, dialog, header)
 }
 
 void HeatmapChartControls::scheduleSync() {
@@ -534,8 +531,8 @@ void HeatmapChartControls::scheduleIndicator() {
     if (!m_indicatorTimer->isActive()) m_indicatorTimer->start();
 }
 
-TopToolbar::TickSelectorState HeatmapChartControls::tickSelectorState() const {
-    TopToolbar::TickSelectorState st;
+chartheader::TickSelectorState HeatmapChartControls::tickSelectorState() const {
+    chartheader::TickSelectorState st;
     const auto &s = m_model->settings();
     const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr;
     st.enabled = layer != nullptr;
@@ -561,9 +558,9 @@ void HeatmapChartControls::syncNow() {
     m_syncTimer->stop();
     m_indicatorTimer->stop();
     const auto st = tickSelectorState();
-    if (m_toolbar) {
-        m_toolbar->setTickSelectorState(st);
-        m_toolbar->setModeState(modeState());
+    if (m_header) {
+        m_header->setTickSelectorState(st);
+        m_header->setModeState(modeState());
         const auto &s = m_model->settings();
         const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr;
         const auto range = layer ? layer->liquidityRange() : heatmap::gpu::HeatmapGpuLayer::LiquidityRange{};
@@ -571,16 +568,11 @@ void HeatmapChartControls::syncNow() {
         // scaled to the symbol's display scale (non-BTC products) as the layer draws it.
         const auto drawn = layer ? layer->drawnSensitivity()
                                  : heatmap::gpu::HeatmapGpuLayer::SensitivityRange{s.sensitivityMin, s.sensitivityMax};
-        m_toolbar->setLiquidityRange(range.valid ? range.lo : 0, range.valid ? range.hi : 0, drawn.min, drawn.max);
-        m_toolbar->setLabelOptions(s.showLabels, s.labelCurrency == "usd");
-        m_toolbar->setColorPreset(QString::fromStdString(s.palettePreset));
-        m_toolbar->setChartAttached(bool(m_renderer));
+        m_header->setLiquidityRange(range.valid ? range.lo : 0, range.valid ? range.hi : 0, drawn.min, drawn.max);
+        m_header->setChartAttached(bool(m_renderer));
         if (m_renderer) {
-            m_toolbar->setTpoState(m_renderer->tpo()->tpoSessionType(), m_renderer->tpo()->tpoLayout());
-            if (auto *combo = m_toolbar->chartTypeCombo(); combo && combo->currentIndex() != m_renderer->candles()->candleStyle()) {
-                const QSignalBlocker block(combo);
-                combo->setCurrentIndex(m_renderer->candles()->candleStyle());
-            }
+            m_header->setTpoState(m_renderer->tpo()->tpoSessionType(), m_renderer->tpo()->tpoLayout());
+            m_header->setCandleStyle(m_renderer->candles()->candleStyle());
         }
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
@@ -616,22 +608,20 @@ QJsonObject HeatmapChartControls::uiState() const {
     QJsonArray presets;
     for (const int64_t u : st.offeredUnits) presets.append(qint64(u));
     QJsonObject toolbar{{"enabled", st.enabled}, {"mode", st.manual ? "manual" : "auto"},
-                        {"shownTickUnits", qint64(st.manual ? st.manualUnits : st.drawnUnits)},
+                        {"shownTickUnits", qint64(st.shownUnits())},
                         {"presets", presets}, {"veiled", !st.indicator.isEmpty()}};
-    if (m_toolbar) {
-        const auto shown = m_toolbar->shownControls();
+    if (m_header) {
+        const auto shown = m_header->shownControls();
         toolbar["shown"] = QJsonObject{{"tickSelector", shown.tickSelector}, {"palette", shown.palette},
                                        {"liquidity", shown.liquidity}, {"rangeSlider", shown.rangeSlider},
                                        {"candleStyle", shown.candleStyle},
                                        {"tpoSession", shown.tpoSession}, {"tpoLayout", shown.tpoLayout},
                                        {"labelsToggle", shown.labelsToggle}};
-        toolbar["liquidityRange"] = QJsonObject{{"low", m_toolbar->rangeSlider()->low()},
-                                                {"high", m_toolbar->rangeSlider()->high()},
-                                                {"endLo", m_toolbar->rangeSlider()->endLo()},
-                                                {"endHi", m_toolbar->rangeSlider()->endHi()}};
+        const auto &range = m_header->liquidityRange();
+        toolbar["liquidityRange"] = QJsonObject{{"low", range.low()}, {"high", range.high()},
+                                                {"endLo", range.endLo()}, {"endHi", range.endHi()}};
+        toolbar["presetText"] = m_header->presetText();
     }
-    if (m_toolbar && m_toolbar->tickPresetCombo())
-        toolbar["presetText"] = m_toolbar->tickPresetCombo()->currentText();
     const auto b = m_model->budgets();
     return {{"toolbar", toolbar},
             {"telemetryVisible", m_dock && m_dock->exposed()}, // on screen, not the preference

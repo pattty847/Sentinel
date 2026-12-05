@@ -4,11 +4,11 @@ class QFormLayout;
 // (Chart, Tick, Look, Budgets, Live, Debug) plus the chart's TPO controls. The
 // Chart tab holds the liquidity labels and the candle style. Changes apply
 // live through HeatmapSettingsModel::apply (persisted per chart) and the dialog
-// follows the model's changed() signal, so Agent API and toolbar changes show here.
+// follows the model's changed() signal, so Agent API and header changes show here.
 // Widgets carry objectNames equal to the setting keys (tests and inspection).
 #include "heatmap/HeatmapChartSettings.hpp"
 #include "config/ConfigTypes.hpp"
-#include "TopToolbar.hpp"
+#include "models/ChartHeaderRules.hpp"
 #include <QDialog>
 #include <QJsonObject>
 #include <QPointer>
@@ -61,10 +61,10 @@ public:
     HeatmapSettingsDialog(heatmap::HeatmapSettingsModel *model, UnifiedGridRenderer *renderer,
                           QWidget *parent = nullptr);
     void setRenderer(UnifiedGridRenderer *renderer);
-    // The chart's tick state, as the toolbar shows it (HeatmapChartControls): the
+    // The chart's tick state, as the header shows it (HeatmapChartControls): the
     // preset combo lists only the offered presets; a locked Manual tick no loaded
     // data builds shows as the current value, marked unavailable.
-    void setTickSelectorState(const TopToolbar::TickSelectorState &state);
+    void setTickSelectorState(const chartheader::TickSelectorState &state);
     // The TPO tab's Reset (the configured tpo.* values).
     void setTpoDefaults(const ClientTpoConfig &defaults) { m_tpoDefaults = defaults; }
     void refreshFromModel();
@@ -81,7 +81,7 @@ protected:
     void hideEvent(QHideEvent *event) override; // remembers the dialog's size
 
 signals:
-    // Tick actions go through the chart's controls, as the toolbar's do (a preset
+    // Tick actions go through the chart's controls, as the header's do (a preset
     // locks Manual and is remembered; entering Manual restores the remembered
     // tick or locks the drawn one).
     void tickModeRequested(bool manual);
@@ -105,7 +105,7 @@ private:
     heatmap::HeatmapSettingsModel *m_model = nullptr;
     QPointer<UnifiedGridRenderer> m_renderer;
     bool m_loading = false;
-    TopToolbar::TickSelectorState m_tickState;
+    chartheader::TickSelectorState m_tickState;
     ClientTpoConfig m_tpoDefaults;
 
     QTabWidget *m_tabs = nullptr;

@@ -1,24 +1,24 @@
 #pragma once
 // Binds one chart's HeatmapSettingsModel (the single source of truth) to its
 // chart and UI (S6c, GUI thread):
-// - model changed -> UnifiedGridRenderer (settings), the toolbar
+// - model changed -> UnifiedGridRenderer (settings), the header strip's
 //   tick selector, the settings dialog and the telemetry dock visibility;
-// - toolbar tick selector -> model (Auto/Manual, a preset locks Manual and is
+// - header tick selector -> model (Auto/Manual, a preset locks Manual and is
 //   remembered per symbol and timeframe);
-// - chart tick/preset changes -> toolbar and dialog at once; view and
+// - chart tick/preset changes -> header and dialog at once; view and
 //   data changes refresh the veil indicator at most every kIndicatorMs;
 // - the telemetry dock's 4 Hz provider (the layer's metrics + frame stats) and
 //   its showTelemetry visibility (View menu, close button, setting).
-// - the toolbar's mode (which controls the active layers show, TopToolbar::
-//   controlVisibility), the liquidity range slider and label options (S7b:
-//   per-symbol sensitivityMin/Max, showLabels, labelCurrency) and the TPO controls;
+// - the header's mode (which controls the active layers show,
+//   chartheader::controlVisibility), the liquidity range (S7b: per-symbol
+//   sensitivityMin/Max), the candle style and the TPO controls;
 // - the timeZone setting -> DisplayTime, the zone of every chart time label;
-// - the chart settings menu (the toolbar gear): one entry point for chart-level
+// - the chart settings menu (the header gear): one entry point for chart-level
 //   settings that exist (labels, label size, candle style, the settings dialog,
 //   screenshot, layouts, font). The host supplies the actions it owns (hooks).
 // Nothing here runs per frame.
 #include "render/heatmap/HeatmapSettingsModel.hpp"
-#include "widgets/TopToolbar.hpp"
+#include "models/ChartHeaderRules.hpp"
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -30,6 +30,7 @@
 
 class UnifiedGridRenderer;
 class HeatmapSettingsDialog;
+class HeaderStripModel;
 class HeatmapTelemetryDock;
 class QTimer;
 
@@ -41,7 +42,7 @@ public:
 
     heatmap::HeatmapSettingsModel *model() const { return m_model; }
     void setRenderer(UnifiedGridRenderer *renderer);
-    void setToolbar(TopToolbar *toolbar);
+    void setHeader(HeaderStripModel *header);
     void setDialog(HeatmapSettingsDialog *dialog);
     void setTelemetryDock(HeatmapTelemetryDock *dock);
 
@@ -56,18 +57,18 @@ public:
     // Rebuilds the chart menu's check states from the model and renderer (also on
     // every aboutToShow).
     void refreshChartMenu();
-    // The toolbar mode the chart implies now.
-    TopToolbar::ModeState modeState() const;
-    // Toolbar actions (the toolbar's signals call these).
+    // The header mode the chart implies now.
+    chartheader::ModeState modeState() const;
+    // Header actions (the header's signals call these).
     void requestLiquidityRange(double low, double high, bool persist);
     void requestLabels(bool show);
     void requestLabelCurrency(bool usd);
     void requestLabelSize(double minPx, double maxPx);
     void requestCandleStyle(int style);
 
-    // The toolbar state the chart implies now (also what the API reports).
-    TopToolbar::TickSelectorState tickSelectorState() const;
-    // Toolbar actions (the toolbar's signals call these).
+    // The tick selector state the chart implies now (also what the API reports).
+    chartheader::TickSelectorState tickSelectorState() const;
+    // Header actions (the header's signals call these).
     void requestTickMode(bool manual);
     void requestTickPreset(int64_t units);
     // Shows/hides the telemetry dock as the user asked (persisted showTelemetry).
@@ -103,7 +104,7 @@ private:
 
     heatmap::HeatmapSettingsModel *m_model = nullptr;
     QPointer<UnifiedGridRenderer> m_renderer;
-    QPointer<TopToolbar> m_toolbar;
+    QPointer<HeaderStripModel> m_header;
     QPointer<HeatmapSettingsDialog> m_dialog;
     QPointer<HeatmapTelemetryDock> m_dock;
     QTimer *m_syncTimer = nullptr;      // 0 ms: coalesces bursts of tick/preset signals
