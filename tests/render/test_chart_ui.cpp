@@ -443,6 +443,59 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
     EXPECT_FALSE(header->property("tipItem").value<QQuickItem *>());
 }
 
+// "On" is never a box. A layer that is on draws bright; the primary layer (the mode
+// controller's field, while that layer is on) draws amber over an amber underline; the
+// current timeframe gets a teal underline. Hover fills but keeps the ink, so it never
+// looks like "on"; a disabled control is dim and unmarked.
+TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
+    StripView strip(1920);
+    strip.model.setModeState({true, true, false, false, true}); // heatmap, footprint, candles
+    strip.model.setPrimaryField(1);
+    settleViews();
+    const auto mark = [&](const char *name) { return strip.control(name)->property("mark").toString(); };
+    const auto ink = [&](const char *name) { return strip.control(name)->property("ink").value<QColor>(); };
+    EXPECT_EQ(mark("headerFootprint"), "layer");
+    EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A"));
+    EXPECT_EQ(mark("headerHeatmap"), "") << "on, not primary";
+    EXPECT_EQ(ink("headerHeatmap"), QColor("#E6EDF3"));
+    EXPECT_EQ(mark("headerCandles"), "");
+    EXPECT_EQ(ink("headerTpo"), QColor("#9AA5B1")) << "off";
+    strip.model.setPrimaryField(2); // TPO is primary but off: nothing is marked
+    settleViews();
+    EXPECT_EQ(mark("headerFootprint"), "");
+    EXPECT_EQ(mark("headerTpo"), "");
+    EXPECT_EQ(ink("headerFootprint"), QColor("#E6EDF3"));
+    strip.model.setPrimaryField(1);
+    strip.model.setTimeframeMs(60000);
+    settleViews();
+    EXPECT_EQ(mark("headerTimeframe60000"), "choice");
+    EXPECT_EQ(mark("headerTimeframe300000"), "");
+    for (auto *item : strip.strip()->findChildren<QQuickItem *>()) {
+        if (item->objectName() == "mark" && item->isVisible()) {
+            const QRectF r = item->mapRectToItem(strip.strip(), QRectF(0, 0, item->width(), item->height()));
+            EXPECT_EQ(r.bottom(), 40) << "on the strip's bottom edge, above the 1 px edge line";
+            EXPECT_EQ(r.height(), 2);
+        }
+    }
+    for (const char *name : {"headerHeatmap", "headerFootprint", "headerTimeframe60000"}) {
+        auto *face = strip.control(name)->findChild<QQuickItem *>("face");
+        ASSERT_TRUE(face) << name;
+        EXPECT_EQ(face->property("color").value<QColor>().alpha(), 0) << name << ": no fill for on";
+    }
+    const QColor offInk = ink("headerTpo");
+    strip.control("headerTpo")->setProperty("forceState", "hover");
+    strip.control("headerFootprint")->setProperty("forceState", "hover");
+    settleViews();
+    EXPECT_EQ(ink("headerTpo"), offInk) << "hover keeps an off layer's ink";
+    EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A")) << "hover keeps the primary layer's ink";
+    EXPECT_EQ(mark("headerFootprint"), "layer");
+    strip.model.setChartAttached(false);
+    settleViews();
+    EXPECT_EQ(mark("headerFootprint"), "") << "disabled: no underline";
+    EXPECT_EQ(mark("headerTimeframe60000"), "");
+    EXPECT_EQ(ink("headerFootprint"), QColor("#4A525B"));
+}
+
 // The layer toggles, timeframes and actions reach the model's signals; a click does not
 // take keyboard focus from the chart.
 TEST(ChartHeader, ClicksReachTheModelsSignals) {
@@ -956,8 +1009,9 @@ TEST(ChartHeader, EachGlyphHasOneMeaning) {
     EXPECT_FALSE(strip.control("headerSettings")->property("chevron").toBool()) << "the gear draws no menu indicator";
 }
 
-// Captions name values that do not explain themselves; the timeframe and style do.
-TEST(ChartHeader, CaptionsLabelTickSessionAndLayoutOnly) {
+// Captions name values that do not explain themselves (BARS: "Candle" alone reads as the
+// layer); the timeframe does. They draw in capitals.
+TEST(ChartHeader, CaptionsLabelTickBarsSessionAndLayoutOnly) {
     StripView strip(3200);
     strip.model.setModeState({true, false, true, false, true});
     settleViews();
@@ -965,7 +1019,11 @@ TEST(ChartHeader, CaptionsLabelTickSessionAndLayoutOnly) {
     EXPECT_EQ(strip.control("headerTpoSession")->property("caption").toString(), "Session");
     EXPECT_EQ(strip.control("headerTpoLayout")->property("caption").toString(), "Layout");
     EXPECT_TRUE(strip.control("headerTimeframe60000")->property("caption").toString().isEmpty());
-    EXPECT_TRUE(strip.control("headerCandleStyle")->property("caption").toString().isEmpty());
+    EXPECT_EQ(strip.control("headerCandleStyle")->property("caption").toString(), "Bars");
+    for (auto *text : strip.control("headerTick")->findChildren<QQuickItem *>()) {
+        if (text->property("text").toString() != "Tick") continue;
+        EXPECT_EQ(text->property("font").value<QFont>().capitalization(), QFont::AllUppercase);
+    }
     strip.model.setModeState({true, false, false, false, true});
     settleViews();
     EXPECT_FALSE(strip.control("headerTpoSession"));
@@ -1244,8 +1302,8 @@ TEST(ChartHeader, SearchReturnsFocusToTheChart) {
     EXPECT_EQ(area->y(), 0) << "no model: no strip";
     shell->setProperty("headerModel", QVariant::fromValue<QObject *>(&model));
     settleViews();
-    EXPECT_EQ(area->y(), 41) << "the strip sits above the chart";
-    EXPECT_EQ(area->height(), 500 - 41);
+    EXPECT_EQ(area->y(), 44) << "the strip and its 3 px gutter sit above the chart";
+    EXPECT_EQ(area->height(), 500 - 44);
     view.requestActivate();
     ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
     model.openSearch();

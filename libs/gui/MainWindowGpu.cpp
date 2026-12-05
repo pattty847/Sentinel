@@ -828,6 +828,9 @@ void MainWindowGPU::connectMarketDataSignals() {
         // Candles toggled elsewhere (the Agent API layers route) show on the header too.
         connect(m_modeController, &ChartModeController::candlesEnabledChanged, m_header,
                 &HeaderStripModel::setCandlesChecked);
+        connect(m_modeController, &ChartModeController::primaryFieldChanged, m_header,
+                &HeaderStripModel::setPrimaryField, Qt::UniqueConnection);
+        m_header->setPrimaryField(m_modeController->primaryField());
     }
     if (m_modeController) {
         connect(m_modeController,

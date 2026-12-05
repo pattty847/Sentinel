@@ -17,6 +17,7 @@ Item {
     property bool footprint: false
     property bool tpo: false
     property bool volumeProfile: false
+    property int primaryField: 0             // ChartModeController::PrimaryField: 0 heatmap, 1 footprint, 2 TPO, 3 VP
     property bool tickAvailable: true
     property bool tickManual: false
     property string tickText: "$5"
@@ -134,7 +135,7 @@ Item {
     height: implicitHeight
 
     Rectangle { anchors.fill: parent; color: HeaderTokens.bg1 }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: HeaderTokens.line }
+    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: HeaderTokens.stripEdge }
     HDivider { id: div; visible: false }
     // The controls scroll when even the fixed ones do not fit; the actions keep
     // 2 x groupGap (16 px) clear of them (TOKENS.md).
@@ -197,7 +198,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -1
                         clip: true
                         color: HeaderTokens.text
-                        selectionColor: HeaderTokens.sel
+                        selectionColor: HeaderTokens.press
                         selectedTextColor: HeaderTokens.text
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.symbolPx; font.weight: Font.Medium
                         renderType: Text.NativeRendering
@@ -247,10 +248,10 @@ Item {
                 spacing: HeaderTokens.gap
                 enabled: root.chartAttached
                 HButton { objectName: "headerCandles"; segment: true; text: "Candles"; tip: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
-                HButton { objectName: "headerHeatmap"; segment: true; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
-                HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
-                HButton { objectName: "headerTpo"; segment: true; text: "TPO"; tip: "TPO"; checked: root.tpo; forceState: root.labForce.tpo || ""; onClicked: root.tpoToggled(!root.tpo) }
-                HButton { objectName: "headerVolumeProfile"; segment: true; text: "VP"; tip: "Volume profile"; checked: root.volumeProfile; forceState: root.labForce.vp || ""; onClicked: root.volumeProfileToggled(!root.volumeProfile) }
+                HButton { objectName: "headerHeatmap"; segment: true; primary: root.primaryField === 0; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
+                HButton { objectName: "headerFootprint"; segment: true; primary: root.primaryField === 1; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
+                HButton { objectName: "headerTpo"; segment: true; primary: root.primaryField === 2; text: "TPO"; tip: "TPO"; checked: root.tpo; forceState: root.labForce.tpo || ""; onClicked: root.tpoToggled(!root.tpo) }
+                HButton { objectName: "headerVolumeProfile"; segment: true; primary: root.primaryField === 3; text: "VP"; tip: "Volume profile"; checked: root.volumeProfile; forceState: root.labForce.vp || ""; onClicked: root.volumeProfileToggled(!root.volumeProfile) }
             }
             HDivider {}
             component TfRow: Row {
@@ -312,6 +313,7 @@ Item {
                 id: styleBtn
                 objectName: "headerCandleStyle"
                 visible: root.showStyle
+                caption: "Bars"
                 text: root.candleStyle; chevron: true; value: true
                 tip: root.styleTip
                 accessibleName: "Candle style"
@@ -328,11 +330,12 @@ Item {
                 Row {
                     visible: root.heatmap
                     spacing: HeaderTokens.captionGap
-                    Item { width: HeaderTokens.segPadX - HeaderTokens.captionGap; height: 1 }
                     Text {
+                        leftPadding: HeaderTokens.segPadX
                         text: "Liq"; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: 1
                         color: HeaderTokens.text3
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering
+                        font.capitalization: Font.AllUppercase; font.letterSpacing: HeaderTokens.captionSpacing
                     }
                     HRangeSlider {
                         objectName: "headerLiquidityRange"
@@ -420,7 +423,7 @@ Item {
         TfRow { id: rulerTfAll; model: root.timeframes; named: false }
         TfRow { id: rulerTfSome; model: root.tfFavourites; more: true; named: false }
         HButton { id: rulerTfOne; text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true }
-        HButton { id: rulerStyle; text: root.candleStyle; chevron: true; value: true }
+        HButton { id: rulerStyle; caption: "Bars"; text: root.candleStyle; chevron: true; value: true }
         HButton { id: rulerMore; icon: "more" }
         Row {
             id: rulerSpecific
@@ -428,8 +431,7 @@ Item {
             Row {
                 visible: root.heatmap
                 spacing: HeaderTokens.captionGap
-                Item { width: HeaderTokens.segPadX - HeaderTokens.captionGap; height: 1 }
-                Text { text: "Liq"; font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering }
+                Text { leftPadding: HeaderTokens.segPadX; text: "Liq"; font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering; font.capitalization: Font.AllUppercase; font.letterSpacing: HeaderTokens.captionSpacing }
                 Item { width: 130; height: 1 }
                 Item { width: liqLabel.width; height: 1 }
             }
@@ -446,7 +448,7 @@ Item {
         height: results.height + 8
         radius: HeaderTokens.popupRadius
         color: HeaderTokens.bg2
-        border.width: 1; border.color: HeaderTokens.line
+        border.width: 1; border.color: HeaderTokens.popupLine
         Column {
             id: results
             x: 4; y: 4; width: parent.width - 8
@@ -457,9 +459,7 @@ Item {
                     required property int index
                     width: results.width; height: 30
                     radius: HeaderTokens.radius
-                    color: index === root.searchIndex ? HeaderTokens.sel : "transparent"
-                    border.width: index === root.searchIndex ? 1 : 0
-                    border.color: HeaderTokens.selLine
+                    color: index === root.searchIndex ? HeaderTokens.menuHover : "transparent"
                     Text {
                         x: 8; anchors.verticalCenter: parent.verticalCenter; text: modelData.symbol
                         color: HeaderTokens.text
