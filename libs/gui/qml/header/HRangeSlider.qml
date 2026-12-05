@@ -12,6 +12,7 @@ Item {
     signal pressedAt(int handle, real position)
     signal movedTo(real position)
     signal releasedAt(real position)
+    signal dragCancelled()   // Qt took the grab away (the slider hid mid-drag)
     signal stepped(int handle, int direction, bool big)
     width: 130
     height: HeaderTokens.controlH
@@ -64,6 +65,7 @@ Item {
         onPressed: (m) => root.pressedAt(-1, root.positionAt(this, m.x))
         onPositionChanged: (m) => { if (pressed) root.movedTo(root.positionAt(this, m.x)) }
         onReleased: (m) => root.releasedAt(root.positionAt(this, m.x))
+        onCanceled: root.dragCancelled()
     }
     Repeater {
         model: 2
@@ -89,6 +91,7 @@ Item {
                 }
                 onPositionChanged: (m) => { if (pressed) root.movedTo(root.positionAt(this, m.x)) }
                 onReleased: (m) => root.releasedAt(root.positionAt(this, m.x))
+                onCanceled: root.dragCancelled()
             }
         }
     }

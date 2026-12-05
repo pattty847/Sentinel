@@ -63,6 +63,7 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QtQuickTest/quicktest.h>
 #include <QKeyEvent>
 #include <QSettings>
 #include <QTabWidget>
@@ -151,6 +152,9 @@ void closeMenus() {
 
 // The production strip (ChartHeader.qml over HeaderStrip.qml) in its own QQuickView,
 // bound to a model, at the top-left of the screen so global and scene points agree.
+// A hang timeout, not a deadline: these waits end as soon as their condition holds.
+constexpr int kHangMs = 10000;
+
 struct StripView;
 QList<StripView *> &liveViews() {
     static QList<StripView *> views;
@@ -172,7 +176,7 @@ struct StripView {
         view.setPosition(0, 0);
         view.resize(width, height);
         view.show();
-        EXPECT_TRUE(QTest::qWaitForWindowExposed(&view));
+        EXPECT_TRUE(QTest::qWaitForWindowExposed(&view, kHangMs));
         settleViews();
     }
     ~StripView() {
@@ -198,16 +202,19 @@ struct StripView {
         view.resize(width, view.height());
         settleViews();
     }
-    void settle() { QCoreApplication::processEvents(); }
+    void settle() { settleViews(); }
     void activate() {
         view.requestActivate();
-        ASSERT_TRUE(QTest::qWaitForWindowActive(&view, 2000));
+        ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
     }
 };
 
+// Until every live strip has laid out: a Row positions its children only when its
+// window polishes, so a read before that sees stale widths.
 void settleViews() {
     QCoreApplication::processEvents();
-    if (!liveViews().isEmpty()) QTest::qWait(30); // the render loop polishes on its next frame
+    for (auto *strip : liveViews()) EXPECT_TRUE(QQuickTest::qWaitForPolish(&strip->view, kHangMs));
+    QCoreApplication::processEvents();
 }
 
 void clickSubmenuEntry(QMenu *root, QMenu *submenu, QAction *entry) {
@@ -226,7 +233,7 @@ void clickSubmenuEntry(QMenu *root, QMenu *submenu, QAction *entry) {
 // QMenu: this catches the embedded QWindow popup focus failure.
 void exerciseMenuKeyboard(QMenu *root) {
     ASSERT_TRUE(root->isEnabled()) << "popup availability must not depend on the overflow button";
-    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, kHangMs));
     auto press = [](Qt::Key key) {
         auto *target = QApplication::focusWidget();
         ASSERT_TRUE(target);
@@ -247,7 +254,7 @@ void exerciseMenuKeyboard(QMenu *root) {
     ASSERT_TRUE(submenu);
     root->setActiveAction(submenu->menuAction());
     press(Qt::Key_Right);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, kHangMs));
     auto *subFirst = submenu->activeAction();
     ASSERT_TRUE(subFirst);
     press(Qt::Key_S);
@@ -256,14 +263,14 @@ void exerciseMenuKeyboard(QMenu *root) {
     EXPECT_EQ(submenu->activeAction(), subFirst);
     press(Qt::Key_A);
     EXPECT_FALSE(submenu->isVisible());
-    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, kHangMs));
     press(Qt::Key_D);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, kHangMs));
     press(Qt::Key_Escape);
     EXPECT_FALSE(submenu->isVisible());
-    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasFocus(); }, kHangMs));
     press(Qt::Key_Right);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible() && submenu->hasFocus(); }, kHangMs));
     auto *chosen = submenu->activeAction();
     ASSERT_TRUE(chosen);
     QSignalSpy triggered(chosen, &QAction::triggered);
@@ -502,6 +509,102 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
     strip.control("headerTick")->forceActiveFocus();
     QTest::keyClick(&strip.view, Qt::Key_Space);
     EXPECT_TRUE(strip.model.tickMenu()->isVisible()) << "Space opens the tick menu";
+}
+
+// With no chart attached only symbol search, layouts, fullscreen and settings stay live
+// (TOKENS.md): no other strip control, menu entry or invokable sends an intent.
+TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
+    StripView strip(640);
+    auto &model = strip.model;
+    model.setModeState({true, false, true, false, true});
+    model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    model.setChartAttached(false);
+    settleViews();
+    QList<std::shared_ptr<QSignalSpy>> forbidden;
+    for (const char *signal : {SIGNAL(primaryFieldRequested(int)), SIGNAL(heatmapToggled(bool)), SIGNAL(footprintToggled(bool)),
+                               SIGNAL(tpoToggled(bool)), SIGNAL(volumeProfileToggled(bool)), SIGNAL(candlesToggled(bool)),
+                               SIGNAL(timeframeSelected(qlonglong)), SIGNAL(candleStyleSelected(int)),
+                               SIGNAL(liquidityRangeSettingsRequested()), SIGNAL(screenshotRequested()),
+                               SIGNAL(tickModeRequested(bool)), SIGNAL(tickPresetRequested(qint64)),
+                               SIGNAL(liquidityRangeEdited(double,double,bool)), SIGNAL(tpoSessionSelected(int)),
+                               SIGNAL(tpoLayoutSelected(QString))})
+        forbidden << std::make_shared<QSignalSpy>(&model, signal);
+    auto quiet = [&](const char *what) {
+        for (const auto &spy : forbidden) EXPECT_TRUE(spy->isEmpty()) << what << " sent " << spy->signal().constData();
+    };
+    // Every strip control but the four live ones.
+    for (auto *item : strip.strip()->findChildren<QQuickItem *>()) {
+        const QString name = item->objectName();
+        if (!name.startsWith("header") || !item->isVisible() || name == "headerStrip" || name == "headerControls" ||
+            name == "headerSymbol" || name == "headerLayouts" || name == "headerFullscreen" || name == "headerSettings" ||
+            name == "headerSymbolField" || name == "headerLiquidityText")
+            continue;
+        SCOPED_TRACE(name.toStdString());
+        EXPECT_FALSE(item->isEnabled());
+        QTest::mouseClick(&strip.view, Qt::LeftButton, {}, strip.center(item));
+        item->forceActiveFocus();
+        QTest::keyClick(&strip.view, Qt::Key_Space);
+        QTest::keyClick(&strip.view, Qt::Key_Right);
+        closeMenus();
+    }
+    quiet("a strip control");
+    // Every entry of the complete menu but search, fullscreen and the settings-owned ones.
+    emit model.controlsMenu()->aboutToShow();
+    std::function<void(QMenu *)> triggerAll = [&](QMenu *menu) {
+        for (auto *action : menu->actions()) {
+            if (action->menu()) triggerAll(action->menu());
+            else if (!action->isSeparator()) action->trigger();
+        }
+    };
+    triggerAll(model.controlsMenu());
+    model.setOverflow(true, true);
+    triggerAll(model.overflowMenu());
+    quiet("a menu entry");
+    // The invokables refuse too.
+    model.toggleLayer("heatmap", false);
+    model.selectTimeframe(60000);
+    model.liquidityPress(0, 0.5);
+    model.liquidityRelease(0.6);
+    model.liquidityStep(0, 1, false);
+    model.requestScreenshot();
+    model.openMenu("tick", nullptr);
+    EXPECT_FALSE(model.tickMenu()->isVisible());
+    quiet("an invokable");
+    // The live four.
+    QSignalSpy fullscreen(&model, &HeaderStripModel::fullscreenToggled);
+    strip.click("headerFullscreen");
+    EXPECT_EQ(fullscreen.size(), 1);
+    strip.click("headerSettings");
+    EXPECT_TRUE(model.chartMenu()->isVisible());
+    closeMenus();
+    strip.click("headerSymbol");
+    EXPECT_TRUE(model.searchOpen());
+}
+
+// At the dock's narrowest width the fixed controls scroll; Tab scrolls each one into view.
+TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
+    StripView strip(480);
+    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    settleViews();
+    auto *row = strip.strip()->findChild<QQuickItem *>("headerControls");
+    ASSERT_TRUE(row);
+    ASSERT_GT(row->property("contentWidth").toReal(), row->width());
+    strip.activate();
+    strip.view.rootObject()->forceActiveFocus();
+    const QRectF clip = row->mapRectToScene(QRectF(0, 0, row->width(), row->height()));
+    int inside = 0;
+    for (int i = 0; i < 40; ++i) {
+        QTest::keyClick(&strip.view, Qt::Key_Tab);
+        settleViews();
+        auto *focused = strip.view.activeFocusItem();
+        ASSERT_TRUE(focused);
+        if (!row->isAncestorOf(focused)) continue;
+        ++inside;
+        const QRectF at = focused->mapRectToScene(QRectF(0, 0, focused->width(), focused->height()));
+        EXPECT_GE(at.left(), clip.left() - 0.5) << focused->objectName().toStdString();
+        EXPECT_LE(at.right(), clip.right() + 0.5) << focused->objectName().toStdString();
+    }
+    EXPECT_GT(inside, 5);
 }
 
 // Each menu opens under the strip control that asked, as a native QMenu: left-aligned
@@ -1004,7 +1107,7 @@ TEST(ChartHeader, SearchFieldSubmitsOnEnterAndClosesOnEscape) {
     settleViews();
     auto *field = strip.strip()->findChild<QQuickItem *>("headerSymbolField");
     ASSERT_TRUE(field);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
     EXPECT_EQ(field->property("selectedText").toString(), "BTC-USD");
     typeInto(strip.view, "  eth-usd ");
     EXPECT_EQ(field->property("text").toString(), "  eth-usd ");
@@ -1017,7 +1120,7 @@ TEST(ChartHeader, SearchFieldSubmitsOnEnterAndClosesOnEscape) {
     EXPECT_TRUE(strip.control("headerSymbol"));
 
     strip.model.openSearch(); // the quick-search command
-    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
     EXPECT_EQ(field->property("selectedText").toString(), "ETH-USD");
     typeInto(strip.view, "sol");
     strip.model.setSymbolText("DOGE-USD"); // a programmatic change shows, without submitting
@@ -1052,15 +1155,15 @@ TEST(ChartHeader, SearchReturnsFocusToTheChart) {
     EXPECT_EQ(area->y(), 41) << "the strip sits above the chart";
     EXPECT_EQ(area->height(), 500 - 41);
     view.requestActivate();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(&view, 2000));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
     model.openSearch();
     auto *field = shell->findChild<QQuickItem *>("headerSymbolField");
-    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
     QTest::keyClick(&view, Qt::Key_Escape);
     EXPECT_FALSE(model.searchOpen());
     EXPECT_TRUE(shell->hasActiveFocus()) << "the chart's keys work again";
     model.openSearch();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return field->hasActiveFocus(); }, kHangMs));
     QTest::mouseClick(&view, Qt::LeftButton, {}, QPoint(400, 300));
     settleViews();
     EXPECT_FALSE(model.searchOpen());
@@ -1101,7 +1204,7 @@ TEST(ChartHeader, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindo
     window.show();
     window.raise();
     window.activateWindow();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, 2000));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
     QTest::qWait(40);
     auto *header = dock->header();
     auto *shortcut = dock->findChild<QShortcut *>("chartControlsShortcut");
@@ -1109,7 +1212,7 @@ TEST(ChartHeader, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindo
     EXPECT_EQ(shortcut->context(), Qt::WidgetWithChildrenShortcut);
     dock->qmlContainer()->setFocus();
     dock->qquickView()->requestActivate();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == dock->qquickView(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == dock->qquickView(); }, kHangMs));
     QTest::keyClick(dock->qquickView(), Qt::Key_F10, Qt::ShiftModifier);
     QTest::qWait(10);
     EXPECT_TRUE(header->controlsMenu()->isVisible()) << "embedded QQuickView focus";
@@ -1123,9 +1226,9 @@ TEST(ChartHeader, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindo
     window.raise();
     window.activateWindow();
     window.windowHandle()->requestActivate();
-    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, 2000));
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
     outside->setFocus();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return outside->hasFocus(); }, 2000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return outside->hasFocus(); }, kHangMs));
     QTest::keyClick(outside, Qt::Key_F10, Qt::ShiftModifier);
     QTest::qWait(10);
     EXPECT_FALSE(header->controlsMenu()->isVisible());
@@ -1137,14 +1240,14 @@ TEST(ChartHeader, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
     model.setOverflow(true, true);
     model.openMenu("overflow", nullptr);
     auto *menu = model.overflowMenu();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
     auto *entry = new QWidgetAction(menu);
     auto *editor = new QLineEdit(menu);
     entry->setDefaultWidget(editor);
     menu->addAction(entry);
     menu->setActiveAction(entry);
     editor->setFocus();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return editor->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return editor->hasFocus(); }, kHangMs));
     // Deliver through the popup window, which routes to its focused editor. Sending
     // directly to the QLineEdit would bypass that production path.
     for (int key : {Qt::Key_W, Qt::Key_A, Qt::Key_S, Qt::Key_D})
@@ -1155,13 +1258,13 @@ TEST(ChartHeader, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
     auto *slider = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
     ASSERT_TRUE(slider);
     slider->setFocus();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->hasFocus(); }, kHangMs));
     auto *active = menu->activeAction();
     QTest::keyClick(slider, Qt::Key_D);
     EXPECT_TRUE(slider->hasFocus());
     EXPECT_EQ(menu->activeAction(), active) << "WASD must not redirect an editor's ignored keys";
     menu->setFocus();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
     menu->setActiveAction(menu->actions().first());
     active = menu->activeAction();
     // Reproduce mismatched popup/application focus even offscreen: an ignored key
@@ -1175,12 +1278,12 @@ TEST(ChartHeader, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
     EXPECT_FALSE(menu->isVisible());
     // Arrows and WASD walk the overflow's submenus like the complete menu's.
     model.openMenu("overflow", nullptr);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
     menu->setActiveAction(menu->actions().first());
     QTest::keyClick(menu->windowHandle(), Qt::Key_D);
     auto *styles = menu->findChild<QMenu *>("controlsCandleStyles");
     ASSERT_TRUE(styles);
-    EXPECT_TRUE(QTest::qWaitFor([&] { return styles->isVisible(); }, 1000));
+    EXPECT_TRUE(QTest::qWaitFor([&] { return styles->isVisible(); }, kHangMs));
     closeMenus();
 }
 
@@ -1190,7 +1293,7 @@ TEST(ChartHeader, OverflowDownTraversesSliderRowsWithoutEditingAndEscapeCloses) 
     model.setOverflow(false, true); // the slider row first: Down never opens a submenu
     model.openMenu("overflow", nullptr);
     auto *menu = model.overflowMenu();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, 1000));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
     auto *range = menu->findChild<LiquidityRangeSlider *>("overflowRangeSlider");
     ASSERT_TRUE(range);
     const double low = range->low();
@@ -2023,12 +2126,15 @@ protected:
     TempStore t;
     std::unique_ptr<HeatmapSettingsModel> model = std::make_unique<HeatmapSettingsModel>(t.store, "main", t.config);
     std::unique_ptr<HeatmapChartControls> controls = std::make_unique<HeatmapChartControls>(model.get());
+    std::unique_ptr<UnifiedGridRenderer> chart = std::make_unique<UnifiedGridRenderer>(); // attached: the strip is live
     std::unique_ptr<StripView> strip = std::make_unique<StripView>(2400);
     HeaderStripModel *header = &strip->model;
     void SetUp() override {
         model->selectSymbol("BTC-USD");
         controls->setHeader(header);
-        QCoreApplication::processEvents();
+        chart->setActiveSymbol("BTC-USD");
+        controls->setRenderer(chart.get());
+        settleViews();
     }
     void TearDown() override {
         controls.reset(); // before the header it holds
@@ -2068,6 +2174,37 @@ TEST_F(ChartControls, RangeSliderDragAppliesLiveAndPersistsOnRelease) {
     QCoreApplication::processEvents();
     EXPECT_DOUBLE_EQ(slider()->property("low").toDouble(), header->liqLow());
     EXPECT_TRUE(header->liqText().contains(QStringLiteral("0.2 – 20")));
+}
+
+// A drag Qt cancels (the slider hides under the pointer when the layers change) commits
+// the value shown so far as the final, persisted edit and ends the drag: later chart
+// syncs, presses and keys reach the range again.
+TEST_F(ChartControls, ACancelledRangeDragCommitsWhatItShowsAndEndsTheDrag) {
+    ASSERT_TRUE(slider());
+    QSignalSpy edits(header, &HeaderStripModel::liquidityRangeEdited);
+    const QPoint low = sliderPoint(header->liqLow());
+    QTest::mousePress(&strip->view, Qt::LeftButton, {}, low);
+    QTest::mouseMove(&strip->view, low + QPoint(15, 0));
+    QTest::mouseMove(&strip->view, low + QPoint(30, 0));
+    ASSERT_TRUE(header->liquidityRange().dragging());
+    const double shown = header->liquidityRange().low();
+    EXPECT_FALSE(t.reloadSensitivity("BTC-USD")) << "not persisted while dragging";
+    chart->layers()->setFootprintEnabled(true); // a mode change: the heatmap goes off, the range hides
+    chart->layers()->setHeatmapEnabled(false);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !strip->control("headerLiquidityRange"); }, kHangMs));
+    EXPECT_FALSE(header->liquidityRange().dragging()) << "the cancelled drag ended";
+    ASSERT_FALSE(edits.isEmpty());
+    EXPECT_TRUE(edits.last()[2].toBool()) << "committed as final";
+    EXPECT_DOUBLE_EQ(edits.last()[0].toDouble(), shown);
+    ASSERT_TRUE(t.reloadSensitivity("BTC-USD"));
+    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, shown) << "persisted";
+    QTest::mouseRelease(&strip->view, Qt::LeftButton, {}, low + QPoint(30, 0));
+    // The range follows the chart again, and a key edit goes through.
+    header->setLiquidityRange(0.01, 100, 0.2, 20);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), 0.2);
+    const int before = edits.size();
+    header->liquidityStep(0, 1, false);
+    EXPECT_EQ(edits.size(), before + 1);
 }
 
 // The low handle never passes the high one, and the ends always contain both.

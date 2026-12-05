@@ -198,7 +198,7 @@ void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &served
 
 void HeaderStripModel::selectTimeframe(qreal value) {
     const auto ms = int64_t(value);
-    if (ms == m_timeframeMs || !timeframeAvailable(ms) ||
+    if (!m_chartAttached || ms == m_timeframeMs || !timeframeAvailable(ms) ||
         std::find(std::begin(kTimeframesMs), std::end(kTimeframesMs), ms) == std::end(kTimeframesMs))
         return;
     m_timeframeMs = ms;
@@ -247,6 +247,7 @@ void HeaderStripModel::emitLayer(int field, bool on) {
 }
 
 void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
+    if (!m_chartAttached) return; // only search, layouts, fullscreen and settings stay live
     sLog_App("ui: header layer=" << layer.toStdString() << " checked=" << on);
     auto mode = m_mode;
     int field = -2;
@@ -264,9 +265,15 @@ void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
     else emitLayer(field, on);
 }
 
+// With no chart attached only symbol search, layouts, fullscreen and settings stay
+// live (TOKENS.md): every other strip control and menu entry is disabled, and the
+// invokables refuse. A drag in progress commits first.
 void HeaderStripModel::setChartAttached(bool attached) {
     if (m_chartAttached == attached) return;
+    if (!attached) liquidityCancel();
     m_chartAttached = attached;
+    if (m_overflowRangeSlider) m_overflowRangeSlider->setEnabled(attached);
+    refreshControlsMenu();
     emit chartAttachedChanged();
     emit candleStyleChanged();
 }
@@ -360,7 +367,7 @@ void HeaderStripModel::emitRangeEdit(bool final) {
 }
 
 void HeaderStripModel::liquidityPress(int handle, qreal position) {
-    if (m_range.dragging()) return;
+    if (!m_chartAttached || m_range.dragging()) return;
     if (handle < 0) m_range.press(position);
     else m_range.pressHandle(handle == 0 ? LiquidityRangeScale::Handle::Low : LiquidityRangeScale::Handle::High);
     if (m_range.moveTo(position)) emitRangeEdit(false);
@@ -378,7 +385,14 @@ void HeaderStripModel::liquidityRelease(qreal position) {
     emitRangeEdit(true);
 }
 
+void HeaderStripModel::liquidityCancel() {
+    if (!m_range.dragging()) return;
+    m_range.release();
+    emitRangeEdit(true);
+}
+
 void HeaderStripModel::liquidityStep(int handle, int direction, bool big) {
+    if (!m_chartAttached) return;
     const auto which = handle == 0 ? LiquidityRangeScale::Handle::Low : LiquidityRangeScale::Handle::High;
     if (m_range.step(which, direction, big)) emitRangeEdit(true);
 }
@@ -421,7 +435,9 @@ void HeaderStripModel::setFullscreen(bool fullscreen) {
 
 void HeaderStripModel::toggleFullscreen() { emit fullscreenToggled(); }
 
-void HeaderStripModel::requestScreenshot() { emit screenshotRequested(); }
+void HeaderStripModel::requestScreenshot() {
+    if (m_chartAttached) emit screenshotRequested();
+}
 
 // ------------------------------------------------------------------------ menus
 void HeaderStripModel::buildControlsMenu() {
@@ -514,6 +530,9 @@ void HeaderStripModel::refreshControlsMenu() {
     if (auto *layouts = m_chartMenu->findChild<QMenu *>("chartMenuLayouts"))
         for (auto *entry : layouts->actions()) m_layoutsMenu->addAction(entry);
     m_layoutsMenu->menuAction()->setEnabled(!m_layoutsMenu->isEmpty());
+    for (const char *name : {"controlsCandles", "controlsHeatmap", "controlsFootprint", "controlsTpo", "controlsVolumeProfile"})
+        action(name)->setEnabled(m_chartAttached);
+    m_screenshotAction->setEnabled(m_chartAttached);
     action("controlsCandles")->setChecked(m_mode.candles);
     action("controlsHeatmap")->setChecked(m_mode.heatmap);
     action("controlsFootprint")->setChecked(m_mode.footprint);
@@ -521,13 +540,16 @@ void HeaderStripModel::refreshControlsMenu() {
     action("controlsVolumeProfile")->setChecked(m_mode.volumeProfile);
     for (QAction *a : m_timeframesMenu->actions()) {
         const int64_t ms = a->data().toLongLong();
-        a->setEnabled(timeframeAvailable(ms));
+        a->setEnabled(m_chartAttached && timeframeAvailable(ms));
         a->setChecked(ms == m_timeframeMs);
         a->setToolTip(timeframeAvailable(ms) ? QString() : kUnservedTip);
     }
     m_stylesMenu->menuAction()->setEnabled(m_mode.candles && m_chartAttached);
     m_stylesMenu->menuAction()->setToolTip(candleStyleToolTip());
-    for (QAction *a : m_stylesMenu->actions()) a->setChecked(a->data().toInt() == m_candleStyle);
+    for (QAction *a : m_stylesMenu->actions()) {
+        a->setChecked(a->data().toInt() == m_candleStyle);
+        a->setEnabled(m_chartAttached);
+    }
     const auto visibility = chartheader::controlVisibility(m_mode);
     for (const auto &[menu, active, tip] : {
              std::tuple{m_sessionsMenu, visibility.tpoSession, QStringLiteral("TPO session (the volume profile follows it)")},
@@ -542,13 +564,14 @@ void HeaderStripModel::refreshControlsMenu() {
         }
     }
     const bool tickOn = m_mode.tickLayerOn();
-    m_tickMenu->menuAction()->setEnabled(tickOn && m_tick.enabled);
+    m_tickMenu->menuAction()->setEnabled(m_chartAttached && tickOn && m_tick.enabled);
     m_tickMenu->menuAction()->setToolTip(!tickOn ? kNoTickLayer : m_tick.enabled ? m_tick.indicator : m_tick.disabledReason);
     m_tickMenu->clear();
     QAction *autoTick = m_tickMenu->addAction("Auto tick");
     autoTick->setObjectName("controlsTickAuto");
     autoTick->setCheckable(true);
     autoTick->setChecked(!m_tick.manual);
+    autoTick->setEnabled(m_chartAttached);
     connect(autoTick, &QAction::triggered, this, [this] {
         sLog_App("ui: header tick mode=auto");
         emit tickModeRequested(false);
@@ -557,6 +580,7 @@ void HeaderStripModel::refreshControlsMenu() {
     manualTick->setObjectName("controlsTickManual");
     manualTick->setCheckable(true);
     manualTick->setChecked(m_tick.manual);
+    manualTick->setEnabled(m_chartAttached);
     connect(manualTick, &QAction::triggered, this, [this] {
         sLog_App("ui: header tick mode=manual");
         emit tickModeRequested(true);
@@ -570,7 +594,7 @@ void HeaderStripModel::refreshControlsMenu() {
         preset->setData(qlonglong(entry.units));
         preset->setCheckable(true);
         preset->setChecked(entry.current);
-        preset->setEnabled(entry.offered && !m_tick.offeredUnits.empty());
+        preset->setEnabled(m_chartAttached && entry.offered && !m_tick.offeredUnits.empty());
         preset->setToolTip(entry.toolTip);
         connect(preset, &QAction::triggered, this, [this, units = entry.units] {
             sLog_App("ui: header tick preset units=" << units);
@@ -584,7 +608,7 @@ void HeaderStripModel::refreshControlsMenu() {
         indicator->setToolTip(m_tick.indicator);
         indicator->setEnabled(false);
     }
-    m_rangeMenuAction->setEnabled(m_mode.heatmap);
+    m_rangeMenuAction->setEnabled(m_mode.heatmap && m_chartAttached);
     m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     m_rangeMenuAction->setToolTip(QStringLiteral("Edit base-asset cell sizes in Chart settings"));
     prepareControlsMenu(m_controlsMenu);
@@ -658,6 +682,7 @@ void HeaderStripModel::addOverflowRange() {
     slider->setBaseUnit(m_baseAsset);
     slider->setDomain(m_range.domainLo(), m_range.domainHi());
     slider->setValues(m_range.low(), m_range.high());
+    slider->setEnabled(m_chartAttached);
     values->addWidget(slider);
     m_overflowRangeSlider = slider;
     m_overflowRangeLabel = new QLabel(liqText(), row);
@@ -671,6 +696,7 @@ void HeaderStripModel::addOverflowRange() {
     m_overflowMenu->addAction(entry);
     // Edits take the strip's path: the same values, signal and persistence.
     connect(slider, &LiquidityRangeSlider::rangeEdited, row, [this](double low, double high, bool final) {
+        if (!m_chartAttached) return;
         m_range.setValues(low, high);
         emitRangeEdit(final);
     });
@@ -694,6 +720,7 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
         QMenu *layouts = m_chartMenu->findChild<QMenu *>("chartMenuLayouts");
         return popup(layouts, anchor, true);
     }
+    if (!m_chartAttached) return; // the rest act on the chart
     if (which == QLatin1String("overflow")) return popup(m_overflowMenu, anchor, false);
     // The submenus of the complete menu, opened on their own.
     refreshControlsMenu();

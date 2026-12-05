@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import "."
 
 // The in-window strip above the chart. State comes in as properties; user intent
@@ -61,6 +62,7 @@ Item {
     signal liquidityPressed(int handle, real position)
     signal liquidityMoved(real position)
     signal liquidityReleased(real position)
+    signal liquidityCancelled()
     signal liquidityStepped(int handle, int direction, bool big)
     signal tpoSessionMenuRequested(Item anchor)
     signal tpoLayoutMenuRequested(Item anchor)
@@ -133,6 +135,19 @@ Item {
         interactive: contentWidth > width
         flickableDirection: Flickable.HorizontalFlick
         boundsBehavior: Flickable.StopAtBounds
+        // Tab can land on a control the clip hides: scroll it into view.
+        readonly property Item focusedControl: Window.activeFocusItem
+        onFocusedControlChanged: reveal(focusedControl)
+        function reveal(item) {
+            for (let p = item; p; p = p.parent) {
+                if (p !== left) continue
+                const x = item.mapToItem(left, 0, 0).x
+                const room = Math.max(0, contentWidth - width)
+                if (x < contentX) contentX = Math.max(0, x)
+                else if (x + item.width > contentX + width) contentX = Math.min(room, x + item.width - width)
+                return
+            }
+        }
         Row {
             id: left
             y: (HeaderTokens.stripH - HeaderTokens.controlH) / 2
@@ -293,6 +308,7 @@ Item {
             Row {
                 id: specific
                 visible: root.showSpecific
+                enabled: root.chartAttached
                 spacing: HeaderTokens.groupGap
                 Row {
                     visible: root.heatmap
@@ -309,6 +325,7 @@ Item {
                         onPressedAt: (handle, position) => root.liquidityPressed(handle, position)
                         onMovedTo: (position) => root.liquidityMoved(position)
                         onReleasedAt: (position) => root.liquidityReleased(position)
+                        onDragCancelled: root.liquidityCancelled()
                         onStepped: (handle, direction, big) => root.liquidityStepped(handle, direction, big)
                     }
                     Text {
@@ -347,6 +364,7 @@ Item {
                 id: moreBtn
                 objectName: "headerMore"
                 visible: !root.noOverflow && !root.morePinned; icon: "more"
+                enabled: root.chartAttached
                 tip: "More chart controls"; accessibleName: "Hidden chart controls"
                 forceState: root.labForce.more || ""
                 onClicked: root.overflowRequested(this)
@@ -359,6 +377,7 @@ Item {
         x: controls.x + controls.width + HeaderTokens.gap
         y: (HeaderTokens.stripH - HeaderTokens.controlH) / 2
         visible: root.morePinned; icon: "more"
+        enabled: root.chartAttached
         tip: "More chart controls"; accessibleName: "Hidden chart controls"
         onClicked: root.overflowRequested(this)
     }

@@ -67,6 +67,7 @@ Item {
         onLiquidityPressed: (handle, position) => m.liquidityPress(handle, position)
         onLiquidityMoved: (position) => m.liquidityMove(position)
         onLiquidityReleased: (position) => m.liquidityRelease(position)
+        onLiquidityCancelled: m.liquidityCancel()
         onLiquidityStepped: (handle, direction, big) => m.liquidityStep(handle, direction, big)
         onTpoSessionMenuRequested: (anchor) => m.openMenu("tpoSession", anchor)
         onTpoLayoutMenuRequested: (anchor) => m.openMenu("tpoLayout", anchor)
