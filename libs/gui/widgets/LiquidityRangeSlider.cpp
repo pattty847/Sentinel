@@ -27,23 +27,18 @@ void LiquidityRangeSlider::setBaseUnit(const QString &unit) {
     refreshTip();
 }
 
-void LiquidityRangeSlider::shareScale(LiquidityRangeScale *scale) {
-    scale_ = scale ? scale : &own_;
-    refresh();
+void LiquidityRangeSlider::setDomain(double lo, double hi) {
+    if (scale_.setDomain(lo, hi)) update();
 }
 
-void LiquidityRangeSlider::refresh() {
+void LiquidityRangeSlider::setValues(double low, double high) {
+    if (!scale_.setValues(low, high)) return;
     refreshTip();
     update();
 }
 
-void LiquidityRangeSlider::setDomain(double lo, double hi) {
-    if (scale_->setDomain(lo, hi)) update();
-}
-
-void LiquidityRangeSlider::setValues(double low, double high) {
-    if (!scale_->setValues(low, high)) return;
-    refreshTip();
+void LiquidityRangeSlider::dropDrag() {
+    scale_.release();
     update();
 }
 
@@ -51,14 +46,14 @@ double LiquidityRangeSlider::trackLeft() const { return kHandleRadius + 1; }
 double LiquidityRangeSlider::trackRight() const { return std::max(trackLeft() + 1, width() - kHandleRadius - 1); }
 
 double LiquidityRangeSlider::xOf(double value) const {
-    return trackLeft() + scale_->positionOf(value) * (trackRight() - trackLeft());
+    return trackLeft() + scale_.positionOf(value) * (trackRight() - trackLeft());
 }
 
 double LiquidityRangeSlider::positionAt(double x) const {
     return std::clamp((x - trackLeft()) / (trackRight() - trackLeft()), 0.0, 1.0);
 }
 
-double LiquidityRangeSlider::valueAt(double x) const { return scale_->valueAt(positionAt(x)); }
+double LiquidityRangeSlider::valueAt(double x) const { return scale_.valueAt(positionAt(x)); }
 
 void LiquidityRangeSlider::paintEvent(QPaintEvent *) {
     QPainter p(this);
@@ -77,7 +72,7 @@ void LiquidityRangeSlider::paintEvent(QPaintEvent *) {
     p.drawRect(QRectF(xh, cy - 2, r - xh, 4));
     for (const auto &[x, handle] : {std::pair{xl, Handle::Low}, std::pair{xh, Handle::High}}) {
         p.setPen(QPen(theme::bg0(), 1.5));
-        p.setBrush(scale_->active() == handle || (hasFocus() && focusedHandle_ == handle) ? theme::text() : theme::text3());
+        p.setBrush(scale_.active() == handle || (hasFocus() && focusedHandle_ == handle) ? theme::text() : theme::text3());
         p.drawEllipse(QPointF(x, cy), kHandleRadius, kHandleRadius);
     }
     if (hasFocus()) {
@@ -90,7 +85,7 @@ void LiquidityRangeSlider::paintEvent(QPaintEvent *) {
 void LiquidityRangeSlider::mousePressEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton) return QWidget::mousePressEvent(event);
     const double x = event->position().x();
-    focusedHandle_ = scale_->press(positionAt(x));
+    focusedHandle_ = scale_.press(positionAt(x));
     setFocus(Qt::MouseFocusReason);
     moveActive(x);
     event->accept();
@@ -117,7 +112,7 @@ void LiquidityRangeSlider::keyPressEvent(QKeyEvent *event) {
     if (!direction) return QWidget::keyPressEvent(event);
     const bool big = event->modifiers() & Qt::ShiftModifier || event->key() == Qt::Key_PageUp ||
                      event->key() == Qt::Key_PageDown;
-    if (scale_->step(focusedHandle_, direction, big)) {
+    if (scale_.step(focusedHandle_, direction, big)) {
         refreshTip();
         update();
         emit rangeEdited(low(), high(), true);
@@ -144,7 +139,7 @@ void LiquidityRangeSlider::mouseMoveEvent(QMouseEvent *event) {
 void LiquidityRangeSlider::mouseReleaseEvent(QMouseEvent *event) {
     if (!dragging()) return QWidget::mouseReleaseEvent(event);
     moveActive(event->position().x());
-    scale_->release();
+    scale_.release();
     sLog_App("ui: liquidity range low=" << low() << " high=" << high());
     emit rangeEdited(low(), high(), true);
     update();
@@ -152,14 +147,14 @@ void LiquidityRangeSlider::mouseReleaseEvent(QMouseEvent *event) {
 }
 
 void LiquidityRangeSlider::moveActive(double x) {
-    const bool changed = scale_->moveTo(positionAt(x));
+    const bool changed = scale_.moveTo(positionAt(x));
     refreshTip();
     update();
     if (changed) emit rangeEdited(low(), high(), false);
 }
 
 void LiquidityRangeSlider::refreshTip() {
-    const QString tip = scale_->toolTip(baseUnit_);
+    const QString tip = scale_.toolTip(baseUnit_);
     setToolTip(tip);
     setAccessibleDescription(tip);
 }

@@ -22,6 +22,8 @@
 #include <QStringList>
 #include <QVariantList>
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 class QAction;
@@ -151,9 +153,8 @@ public:
     Q_INVOKABLE void liquidityPress(int handle, qreal position);
     Q_INVOKABLE void liquidityMove(qreal position);
     Q_INVOKABLE void liquidityRelease(qreal position);
-    // A drag ended without its release, in either editor (they share one scale): Qt
-    // cancelled it, the overflow menu closed or was rebuilt, or the chart detached.
-    // The value shown so far is the edit, committed as final and persisted once.
+    // Qt cancelled the drag (the slider hid under it): the value shown so far is the
+    // edit, committed as final like a release where the pointer last was.
     Q_INVOKABLE void liquidityCancel();
     Q_INVOKABLE void liquidityStep(int handle, int direction, bool big);
 
@@ -273,6 +274,7 @@ private:
     QAction *m_rangeMenuAction = nullptr;
     QPointer<LiquidityRangeSlider> m_overflowRangeSlider;
     QPointer<QLabel> m_overflowRangeLabel;
+    std::optional<std::pair<double, double>> m_overflowDragStart; // the range when an overflow drag began
     bool m_overflowMenuDirty = false;
     bool m_gearRefreshPending = false;
     bool m_dispatchingEditorKey = false;

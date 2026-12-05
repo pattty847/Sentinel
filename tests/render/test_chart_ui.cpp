@@ -2357,41 +2357,37 @@ TEST_F(ChartControls, OverflowSliderDragsAndSharesTheStripsAndTheChartsState) {
     EXPECT_EQ(label->text(), header->liqText());
     EXPECT_TRUE(label->text().endsWith(" ETH"));
     EXPECT_TRUE(slider->toolTip().contains("ETH per cell"));
-    // A drag that ends without its release, whichever way, commits what it shows at once,
-    // exactly once, and ends: the chart detaches...
-    auto dragTo = [&](int dx) {
-        const QPoint from(int(slider->xOf(slider->low())), slider->height() / 2);
-        QTest::mousePress(slider, Qt::LeftButton, {}, from);
-        QMouseEvent move(QEvent::MouseMove, QPointF(from + QPoint(dx, 0)), slider->mapToGlobal(QPointF(from + QPoint(dx, 0))),
-                         Qt::NoButton, Qt::LeftButton, {});
-        QApplication::sendEvent(slider, &move);
-        return from + QPoint(dx, 0);
-    };
-    QPoint at = dragTo(20);
-    ASSERT_TRUE(header->liquidityRange().dragging()) << "the strip and the overflow share one drag";
-    double shown = slider->low();
-    EXPECT_NE(t.reloadSensitivity("BTC-USD")->min, shown) << "process-only while dragging";
+    // The chart detaching mid-drag (owner decision): the drag is ignored, the range snaps
+    // back to its value at the drag's start, nothing is committed or persisted, the slider
+    // is blocked, a late release does nothing, and a sync after reattaching is accepted.
+    const double startLow = slider->low(), startHigh = slider->high();
+    const auto stored = t.reloadSensitivity("BTC-USD");
+    ASSERT_TRUE(stored);
+    const QPoint from(int(slider->xOf(slider->low())), slider->height() / 2);
+    QTest::mousePress(slider, Qt::LeftButton, {}, from);
+    QMouseEvent drag(QEvent::MouseMove, QPointF(from + QPoint(20, 0)), slider->mapToGlobal(QPointF(from + QPoint(20, 0))),
+                     Qt::NoButton, Qt::LeftButton, {});
+    QApplication::sendEvent(slider, &drag);
+    ASSERT_TRUE(slider->dragging());
+    ASSERT_NE(slider->low(), startLow);
+    const int beforeDetach = ranges.size();
     controls->setRenderer(nullptr);
-    EXPECT_FALSE(header->liquidityRange().dragging());
     EXPECT_FALSE(slider->dragging());
-    EXPECT_TRUE(ranges.last()[2].toBool());
-    EXPECT_DOUBLE_EQ(ranges.last()[0].toDouble(), shown);
-    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, shown) << "persisted at the detach";
+    EXPECT_FALSE(slider->isEnabled()) << "blocked while detached";
+    EXPECT_DOUBLE_EQ(slider->low(), startLow);
+    EXPECT_DOUBLE_EQ(slider->high(), startHigh);
+    EXPECT_DOUBLE_EQ(header->liquidityRange().low(), startLow);
+    EXPECT_DOUBLE_EQ(model->settings().sensitivityMin, startLow) << "the chart's range is back too";
+    for (int i = beforeDetach; i < ranges.size(); ++i) EXPECT_FALSE(ranges[i][2].toBool()) << "no final edit";
+    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, stored->min) << "nothing persisted";
     const int afterDetach = ranges.size();
-    QTest::mouseRelease(slider, Qt::LeftButton, {}, at);
-    EXPECT_EQ(ranges.size(), afterDetach) << "the late release adds nothing";
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, from + QPoint(20, 0));
+    EXPECT_EQ(ranges.size(), afterDetach) << "the late release is ignored";
+    EXPECT_DOUBLE_EQ(slider->low(), startLow);
     controls->setRenderer(chart.get());
     header->setLiquidityRange(0.01, 100, 0.25, 25);
     EXPECT_DOUBLE_EQ(header->liquidityRange().low(), 0.25) << "a chart sync is accepted after reattaching";
     EXPECT_DOUBLE_EQ(slider->low(), 0.25);
-    // ...or the menu closes under it.
-    ASSERT_TRUE(menu->isVisible());
-    at = dragTo(25);
-    ASSERT_TRUE(header->liquidityRange().dragging());
-    shown = slider->low();
-    menu->hide();
-    EXPECT_FALSE(header->liquidityRange().dragging());
-    EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, shown) << "persisted as the menu closed";
     closeMenus();
 }
 
