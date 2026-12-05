@@ -1072,6 +1072,7 @@ TEST(StreamServerBind, NativeAcceptedIpv6ZoneIdsAreHonoured) {
     QCoreApplication app(argc, argv);
     int exercised = 0;
     for (const auto& interface : QNetworkInterface::allInterfaces()) {
+        if (!interface.flags().testFlag(QNetworkInterface::IsUp)) continue;
         for (const auto& entry : interface.addressEntries()) {
             auto ip = entry.ip();
             if (ip.protocol() != QAbstractSocket::IPv6Protocol) continue;
@@ -1100,7 +1101,41 @@ TEST(StreamServerBind, NativeAcceptedIpv6ZoneIdsAreHonoured) {
             }
         }
     }
-    ASSERT_GT(exercised, 0) << "no local scoped IPv6 address accepted by native bind";
+    ASSERT_GT(exercised, 0) << "no scoped IPv6 address on an up interface accepted by native bind";
+}
+
+TEST(StreamServerBind, DownInterfaceAddressIsRejected) {
+    int argc = 1; char name[] = "bind-down"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    const auto upAddresses = QNetworkInterface::allAddresses();
+    for (const auto& interface : QNetworkInterface::allInterfaces()) {
+        if (interface.flags().testFlag(QNetworkInterface::IsUp)) continue;
+        for (const auto& entry : interface.addressEntries()) {
+            auto ip = entry.ip();
+            ip.setScopeId({});
+            const bool alsoOnUpInterface = std::any_of(upAddresses.begin(), upAddresses.end(),
+                                                        [&ip](auto up) {
+                                                            up.setScopeId({});
+                                                            return up == ip;
+                                                        });
+            if (alsoOnUpInterface) continue;
+            const auto text = ip.toString().toStdString();
+            beast::error_code ec;
+            const auto address = net::ip::make_address(text, ec);
+            if (ec || address.is_unspecified()) continue;
+            SCOPED_TRACE(interface.name().toStdString() + ": " + text);
+            ServerConfig config;
+            config.bindAddress = text;
+            try {
+                (void)SentinelStreamServer::validateBindAddress(config);
+                FAIL() << "address on a down interface was accepted";
+            } catch (const std::runtime_error& ex) {
+                EXPECT_STREQ(ex.what(), "server.bind_address is not assigned to a local interface");
+            }
+            return;
+        }
+    }
+    GTEST_SKIP() << "no parseable address unique to a down interface on this host";
 }
 
 TEST(StreamServerStartFailure, OccupiedPortReturnsFalseAndCanRetry) {
