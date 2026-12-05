@@ -414,7 +414,7 @@ void PaperTradingDock::buildManualTab(QWidget* parent) {
     auto* actionDivider = new QFrame(ticketFrame);
     actionDivider->setObjectName(QStringLiteral("paperActionDivider"));
     actionDivider->setFrameShape(QFrame::HLine);
-    actionDivider->setStyleSheet(QStringLiteral("color: %1;").arg(theme::line().name()));
+    actionDivider->setStyleSheet(QStringLiteral("color: %1;").arg(theme::divider().name()));
     ticketGrid->addWidget(actionDivider, 3, 0, 1, 4);
     ticketGrid->setRowMinimumHeight(3, 12);
     const QString actionStyle = QStringLiteral("QPushButton { background: transparent; color: %1; border: 1px solid %2; padding: 3px 8px; } QPushButton:disabled { color: %3; }")
@@ -540,11 +540,11 @@ void PaperTradingDock::buildAlgoTab(QWidget* parent) {
     m_startBtn = new QPushButton(QStringLiteral("▶ Start"), algoGroup);
     m_startBtn->setObjectName(QStringLiteral("paperAlgoStart"));
     m_startBtn->setStyleSheet(QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; padding: 3px 8px; } QPushButton:disabled { color: %4; border-color: %3; }")
-        .arg(theme::bg2().name(), theme::positive().name(), theme::line().name(), theme::textOff().name()));
+        .arg(theme::raised().name(), theme::positive().name(), theme::line().name(), theme::textOff().name()));
     m_stopBtn = new QPushButton(QStringLiteral("■ Stop"), algoGroup);
     m_stopBtn->setObjectName(QStringLiteral("paperAlgoStop"));
     m_stopBtn->setStyleSheet(QStringLiteral("QPushButton { background: %1; color: %2; border: 1px solid %3; padding: 3px 8px; } QPushButton:disabled { color: %4; border-color: %3; }")
-        .arg(theme::bg2().name(), kSmallSellText.name(), theme::line().name(), theme::textOff().name()));
+        .arg(theme::raised().name(), kSmallSellText.name(), theme::line().name(), theme::textOff().name()));
     m_stopBtn->setEnabled(false);
     btnRow->addWidget(m_startBtn);
     btnRow->addWidget(m_stopBtn);
@@ -680,7 +680,7 @@ void PaperTradingDock::buildBacktestTab(QWidget* parent) {
     m_btOutput = new QPlainTextEdit(parent);
     m_btOutput->setReadOnly(true);
     m_btOutput->setStyleSheet(
-        "QPlainTextEdit { background: #0f1218; color: #c0c8d4; border: 1px solid #222; }");
+        theme::themed("QPlainTextEdit { background: @surface; color: #c0c8d4; border: 1px solid @divider; }"));
     m_btOutput->setMinimumHeight(120);
     layout->addWidget(m_btOutput, 1);
 

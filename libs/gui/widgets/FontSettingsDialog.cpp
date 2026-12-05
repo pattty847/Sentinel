@@ -1,4 +1,5 @@
 #include "FontSettingsDialog.hpp"
+#include "../themes/ThemePalette.hpp"
 #include "../themes/FontManager.hpp"
 #include <QVBoxLayout>
 #include <QDialogButtonBox>
@@ -10,7 +11,7 @@ FontSettingsDialog::FontSettingsDialog(QWidget* parent)
     setWindowTitle("Font Settings");
     setModal(false);
     resize(320, 160);
-    setStyleSheet("QDialog { background-color: #1B1F24; }");
+    setStyleSheet(theme::themed("QDialog { background-color: @surface; }"));
     buildUi();
     refreshFonts();
 }

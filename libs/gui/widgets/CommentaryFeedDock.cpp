@@ -1,4 +1,5 @@
 #include "CommentaryFeedDock.hpp"
+#include "../themes/ThemePalette.hpp"
 #include <QVBoxLayout>
 #include <QScrollBar>
 #include <QDateTime>
@@ -19,7 +20,7 @@ void CommentaryFeedDock::buildUi() {
     
     m_messageDisplay = new QTextEdit(m_contentWidget);
     m_messageDisplay->setReadOnly(true);
-    m_messageDisplay->setStyleSheet("QTextEdit { background-color: #1a1a1a; color: #e0e0e0; font-family: monospace; }");
+    m_messageDisplay->setStyleSheet(theme::themed("QTextEdit { background-color: @surface; color: #e0e0e0; font-family: monospace; }"));
     
     layout->addWidget(m_messageDisplay);
     m_contentWidget->setLayout(layout);

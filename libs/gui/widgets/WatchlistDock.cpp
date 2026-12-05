@@ -172,7 +172,7 @@ void WatchlistDock::buildUi() {
         "QToolButton:hover { border-color:%4; }"
         "QToolButton:pressed { background:%5; }"
         "QToolButton:disabled { color:%6; border-color:%3; }")
-        .arg(theme::bg2().name(), theme::text().name(), theme::line().name(),
+        .arg(theme::raised().name(), theme::text().name(), theme::line().name(),
              theme::accent().name(), theme::sel().name(), theme::textOff().name());
     m_pinButton->setStyleSheet(actionStyle);
     m_addButton->setStyleSheet(actionStyle);
@@ -191,12 +191,12 @@ void WatchlistDock::buildUi() {
     m_tree->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_tree->setAlternatingRowColors(false);
     m_tree->setStyleSheet(QStringLiteral(
-        "QTreeView { background:#1a1a1a; alternate-background-color:#202020; color:#e0e0e0; }"
+        "QTreeView { background:%1; alternate-background-color:%2; color:#e0e0e0; }"
         "QTreeView::item { height:22px; }"
-        "QTreeView::item:hover { background:%1; }"
+        "QTreeView::item:hover { background:%3; }"
         "QTreeView::item:selected { background:#3a4652; color:#fff; }"
-        "QHeaderView::section { background:#252525; color:#aaa; border:none; padding:3px; }")
-            .arg(theme::bg2().name()));
+        "QHeaderView::section { background:%2; color:#aaa; border:none; padding:3px; }")
+            .arg(theme::surface().name(), theme::raised().name(), theme::hover().name()));
     tableChrome::header(m_tree->header());
     m_tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     m_tree->header()->setStretchLastSection(true);
@@ -260,9 +260,9 @@ void WatchlistDock::loadPreset(int index) {
         auto* name = new QStandardItem(entry.second);
         name->setForeground(QBrush(QColor("#aaa")));
         if (m_model->rowCount() % 2) {
-            // Composite bg2 at half opacity over bg1; full bg2 remains the hover cue.
-            const auto base = theme::bg1();
-            const auto hover = theme::bg2();
+            // Composite the hover fill at half opacity over the surface; the full fill remains the hover cue.
+            const auto base = theme::surface();
+            const auto hover = theme::hover();
             const QColor stripe((base.red() + hover.red() + 1) / 2,
                                 (base.green() + hover.green() + 1) / 2,
                                 (base.blue() + hover.blue() + 1) / 2);

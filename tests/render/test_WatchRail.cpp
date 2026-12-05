@@ -1,6 +1,7 @@
 #include "widgets/WatchlistDock.hpp"
 #include "themes/FontManager.hpp"
 #include "themes/ThemeManager.hpp"
+#include "themes/ThemePalette.hpp"
 #include "themes/WidgetToolTips.hpp"
 #include <QHelpEvent>
 #include <QToolTip>
@@ -106,6 +107,13 @@ TEST(WatchRail, ActiveRowPaintsOnlyTwoAccentPixelsAtTheLeft) {
     EXPECT_EQ(tree->model()->index(0, 0).data(Qt::FontRole).value<QFont>().weight(), QFont::Normal);
 }
 
+// An odd row's stripe: the hover fill at half opacity over the shell surface.
+QColor oddRowStripe() {
+    const QColor surface = theme::surface(), hover = theme::hover();
+    return QColor((surface.red() + hover.red() + 1) / 2, (surface.green() + hover.green() + 1) / 2,
+                  (surface.blue() + hover.blue() + 1) / 2);
+}
+
 TEST(WatchRail, StripesStopAfterTheLastFilledRow) {
     WatchlistDock dock;
     dock.resize(500, 600);
@@ -115,7 +123,7 @@ TEST(WatchRail, StripesStopAfterTheLastFilledRow) {
     EXPECT_FALSE(tree->alternatingRowColors());
     const auto image = tree->viewport()->grab().toImage();
     const auto odd = tree->visualRect(tree->model()->index(1, 1));
-    EXPECT_EQ(image.pixelColor(odd.right() - 6, odd.center().y()), QColor("#1e2228"));
+    EXPECT_EQ(image.pixelColor(odd.right() - 6, odd.center().y()), oddRowStripe());
     const auto last = tree->visualRect(tree->model()->index(tree->model()->rowCount() - 1, 0));
     const int y = last.bottom() + 10;
     ASSERT_LT(y + last.height(), image.height());
@@ -134,8 +142,8 @@ TEST(WatchRail, ActionsHaveAVisibleSurfaceAndReadableDisabledInk) {
     EXPECT_EQ(add->palette().color(QPalette::Active, QPalette::ButtonText), QColor("#E6EDF3"));
     for (auto* button : {pin, add}) {
         const auto pixels = button->grab().toImage();
-        EXPECT_EQ(pixels.pixelColor(2, button->height() / 2), QColor("#20252B"));
-        EXPECT_EQ(pixels.pixelColor(0, button->height() / 2), QColor("#2B3138"));
+        EXPECT_EQ(pixels.pixelColor(2, button->height() / 2), theme::raised());
+        EXPECT_EQ(pixels.pixelColor(0, button->height() / 2), theme::line());
     }
 }
 
@@ -154,18 +162,18 @@ TEST(WatchRail, HoverHighlightsTheRowAndTooltipStaysBesideIt) {
     QTest::mouseMove(tree->viewport(), first.center());
     QCoreApplication::processEvents();
     const auto pixels = tree->viewport()->grab().toImage();
-    EXPECT_EQ(pixels.pixelColor(first.right() - 6, first.center().y()), QColor("#20252B"));
+    EXPECT_EQ(pixels.pixelColor(first.right() - 6, first.center().y()), theme::hover());
     EXPECT_TRUE(tree->model()->index(0, 0).data(Qt::ToolTipRole).toString().isEmpty());
     // Quiet mode keeps refusal data; a pending marker alone has no tooltip.
     dock.setChartSwitchState("BTC-USD", {}, "ETH-USD", "Not in the current market catalog");
     const QRect tipRow = tree->visualRect(tree->model()->index(1, 0));
     const QPoint oddSample(tipRow.right() - 6, tipRow.center().y());
     const QColor restingOdd = tree->viewport()->grab().toImage().pixelColor(oddSample);
-    EXPECT_EQ(restingOdd, QColor("#1e2228"));
+    EXPECT_EQ(restingOdd, oddRowStripe());
     QTest::mouseMove(tree->viewport(), tipRow.center());
     QCoreApplication::processEvents();
     const QColor hoveredOdd = tree->viewport()->grab().toImage().pixelColor(oddSample);
-    EXPECT_EQ(hoveredOdd, QColor("#20252B"));
+    EXPECT_EQ(hoveredOdd, theme::hover());
     EXPECT_NE(hoveredOdd, restingOdd);
     auto* tips = WidgetToolTips::install(qApp);
     QHelpEvent help(QEvent::ToolTip, tipRow.center(), tree->viewport()->mapToGlobal(tipRow.center()));

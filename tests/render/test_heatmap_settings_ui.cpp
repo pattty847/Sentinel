@@ -2413,7 +2413,7 @@ TEST(HeatmapSettingsDialogLook, CheckedBoxShowsAWhiteTickOnTheSelectionFill) {
     EXPECT_GT(white, 4) << "white tick";
     box->setChecked(false);
     const QImage off = box->grab().toImage();
-    EXPECT_GT(countColor(off, indicator, theme::bg2()), area / 2) << "empty bg2 box";
+    EXPECT_GT(countColor(off, indicator, theme::raised()), area / 2) << "empty raised box";
     EXPECT_EQ(countColor(off, indicator, theme::sel()), 0);
 }
 
@@ -2590,7 +2590,7 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
     QCoreApplication::processEvents();
     auto *spin = child<QDoubleSpinBox>(dialog, "minRowPx");
     const QImage pixels = spin->grab().toImage();
-    EXPECT_EQ(pixels.pixelColor(3, spin->height() / 2), theme::bg2()) << "bg2 fill";
+    EXPECT_EQ(pixels.pixelColor(3, spin->height() / 2), theme::raised()) << "raised fill";
     EXPECT_EQ(pixels.pixelColor(spin->width() / 2, 0), theme::line()) << "line border";
 }
 

@@ -48,26 +48,17 @@ const QStringList kPalettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix",
 constexpr auto kSizeKey = "chartSettingsDialog/size";
 QSettings sizeSettings() { return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal"); }
 
-// The dialog's own stylesheet, written with @token names from ThemePalette.
-QString themed(QString qss) {
-    // Longer names first: @text3 before @text, @selLine before @sel.
-    const std::pair<const char *, QColor> tokens[] = {
-        {"@textOff", theme::textOff()}, {"@text3", theme::text3()}, {"@text", theme::text()},
-        {"@selLine", theme::selLine()}, {"@sel", theme::sel()},     {"@accent", theme::accent()},
-        {"@bg1", theme::bg1()},         {"@bg2", theme::bg2()},     {"@line", theme::line()},
-        {"@primary", theme::primary()}};
-    for (const auto &[name, color] : tokens) qss.replace(QLatin1String(name), color.name(QColor::HexRgb).toUpper());
-    return qss;
-}
+// The dialog's own stylesheet, written with @token names (theme::themed).
+using theme::themed;
 QString dialogStyle() {
     return themed(QStringLiteral(
-        "QDialog { background-color: @bg1; } QLabel, QCheckBox { color: #C9D4DD; }"
+        "QDialog { background-color: @surface; } QLabel, QCheckBox { color: #C9D4DD; }"
         // Checkboxes: an empty box when off, a white tick on the selection fill when on.
-        "QCheckBox::indicator { width: 14px; height: 14px; background: @bg2; border: 1px solid @line; border-radius: 3px; }"
+        "QCheckBox::indicator { width: 14px; height: 14px; background: @raised; border: 1px solid @line; border-radius: 3px; }"
         "QCheckBox::indicator:checked { background: @sel; border-color: @accent; image: url(:/svg/checkbox_tick.svg); }"
         "QCheckBox::indicator:disabled { border-color: @textOff; }"
         // Buttons: action by default; quiet (Reset, Log settings) is text only; Close is the one primary.
-        "QPushButton { background: @bg2; color: @text; border: 1px solid @line; border-radius: 3px; padding: 4px 10px; }"
+        "QPushButton { background: @raised; color: @text; border: 1px solid @line; border-radius: 3px; padding: 4px 10px; }"
         "QPushButton:hover { border-color: @selLine; }"
         "QPushButton:disabled { color: @textOff; }"
         "QPushButton[settingsRole=\"quiet\"] { background: transparent; border-color: transparent; color: @text3; padding: 2px 6px; }"
@@ -82,20 +73,20 @@ QString dialogStyle() {
         "QToolButton#settingsHelp:hover { color: @text; border-color: @selLine; }"
         "QLabel#settingsNote { color: @text3; }"
         // Fields: one look for combos and spin boxes, chevrons inside the border.
-        "QComboBox, QAbstractSpinBox { background: @bg2; color: @text; border: 1px solid @line; border-radius: 3px;"
+        "QComboBox, QAbstractSpinBox { background: @raised; color: @text; border: 1px solid @line; border-radius: 3px;"
         " padding: 0 22px 0 6px; }"
         "QComboBox:focus, QAbstractSpinBox:focus { border-color: @accent; }"
         "QComboBox:disabled, QAbstractSpinBox:disabled { color: @textOff; }"
         "QComboBox::drop-down { subcontrol-origin: border; subcontrol-position: center right; width: 20px; border: none; background: transparent; }"
         "QComboBox::down-arrow { image: url(:/svg/chevron_down.svg); width: 8px; height: 8px; }"
-        "QComboBox QAbstractItemView { background: @bg2; color: @text; border: 1px solid @line; selection-background-color: @sel; }"
+        "QComboBox QAbstractItemView { background: @raised; color: @text; border: 1px solid @popupLine; selection-background-color: @sel; }"
         "QAbstractSpinBox::up-button { subcontrol-origin: border; subcontrol-position: top right; width: 20px; border: none; background: transparent; }"
         "QAbstractSpinBox::down-button { subcontrol-origin: border; subcontrol-position: bottom right; width: 20px; border: none; background: transparent; }"
         "QAbstractSpinBox::up-arrow { image: url(:/svg/chevron_up.svg); width: 8px; height: 8px; }"
         "QAbstractSpinBox::down-arrow { image: url(:/svg/chevron_down.svg); width: 8px; height: 8px; }"
         // Tabs: one fixed width, so selecting a tab never moves the others.
-        "QTabBar::tab { width: 64px; padding: 6px 6px; background: @bg2; color: @text3; border: 1px solid @line; border-bottom: none; }"
-        "QTabBar::tab:selected { background: @bg1; color: @text; }"
+        "QTabBar::tab { width: 64px; padding: 6px 6px; background: @raised; color: @text3; border: 1px solid @line; border-bottom: none; }"
+        "QTabBar::tab:selected { background: @surface; color: @text; }"
         "QTabBar::tab:hover { color: @text; }"));
 }
 

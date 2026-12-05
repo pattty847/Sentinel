@@ -2,6 +2,7 @@
 #include "widgets/StockChartDock.hpp"
 #include "config/TooltipHelp.hpp"
 #include "widgets/SecFilingDock.hpp"
+#include "themes/ThemePalette.hpp"
 #include "render/CandlestickBatched.hpp"
 #include "themes/ThemeManager.hpp"
 #include "themes/FontManager.hpp"
@@ -249,7 +250,7 @@ TEST(StockResearch, RangeButtonsReadAtTheDimTokenAndUseTheSharedOnLook) {
         ++ranges;
         const QColor ink = button->palette().color(QPalette::Active, QPalette::ButtonText);
         EXPECT_EQ(ink, QColor("#93A1AF")) << button->text().toStdString();
-        const double a = luminance(ink), b = luminance(QColor("#20252B"));
+        const double a = luminance(ink), b = luminance(theme::raised()); // the button fill
         EXPECT_GE((std::max(a, b) + 0.05) / (std::min(a, b) + 0.05), 4.5);
         EXPECT_TRUE(button->styleSheet().contains("#2a4a6a") && button->styleSheet().contains("#3a6a9a"))
             << "checked range uses sel and selLine";

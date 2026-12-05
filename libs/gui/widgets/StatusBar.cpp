@@ -33,7 +33,7 @@ StatusBar::StatusBar(QWidget* parent) : QWidget(parent) {
         auto* line = new QFrame(this);
         line->setObjectName("statusSeparator");
         line->setFixedSize(1, 12);
-        line->setStyleSheet(QStringLiteral("background:%1;").arg(theme::line().name()));
+        line->setStyleSheet(QStringLiteral("background:%1;").arg(theme::divider().name()));
         layout->addWidget(line);
     };
     layout->addWidget(m_symbolLabel);
