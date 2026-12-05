@@ -73,6 +73,7 @@ Rectangle {
         z: 1
         model: root.headerModel
         focusTarget: root
+        gutterColor: root.color
     }
 
     Item {

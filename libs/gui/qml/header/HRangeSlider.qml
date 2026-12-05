@@ -50,13 +50,13 @@ Item {
         event.accepted = true
     }
 
-    Rectangle { id: track; anchors.verticalCenter: parent.verticalCenter; x: 6; width: parent.width - 12; height: 2; radius: 1; color: HeaderTokens.line }
+    Rectangle { id: track; anchors.verticalCenter: parent.verticalCenter; x: 6; width: parent.width - 12; height: 2; radius: 1; color: HeaderTokens.markOff }
     Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         x: Math.round(track.x + root.low * track.width)
         width: Math.round((root.high - root.low) * track.width)
         height: 2
-        color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
+        color: root.enabled ? HeaderTokens.onLayerMark : HeaderTokens.textOff
     }
     MouseArea { // the track: the nearer handle jumps to the press
         anchors.fill: parent

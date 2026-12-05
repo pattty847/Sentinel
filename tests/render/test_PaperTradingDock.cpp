@@ -1247,7 +1247,7 @@ TEST(PaperPolish, AlgoButtonsUseReadableDirectionAndDisabledColours) {
         const auto linear = [](double x) { return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); };
         return 0.2126 * linear(color.redF()) + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
     };
-    const double background = luminance(theme::bg2());
+    const double background = luminance(theme::raised()); // the buttons' fill
     for (const QColor ink : {theme::positive(), QColor("#FF8C82")})
         EXPECT_GE((luminance(ink) + 0.05) / (background + 0.05), 4.5);
 }

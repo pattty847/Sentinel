@@ -61,7 +61,7 @@ void SecFilingDock::buildUi() {
         "QPushButton:hover { border-color:%4; }"
         "QPushButton:pressed { background:%5; }"
         "QPushButton:disabled { background:transparent; color:%6; border-color:%3; }")
-        .arg(theme::bg2().name(), theme::text().name(), theme::line().name(),
+        .arg(theme::raised().name(), theme::text().name(), theme::line().name(),
              theme::accent().name(), theme::sel().name(), theme::textOff().name());
     for (auto* button : {m_fetchFilingsBtn, m_fetchInsiderBtn, m_fetchFinancialsBtn})
         button->setStyleSheet(actionStyle);

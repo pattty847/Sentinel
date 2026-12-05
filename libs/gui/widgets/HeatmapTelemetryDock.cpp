@@ -24,7 +24,7 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.fillRect(rect(), QColor("#1E1E1E"));
+        p.fillRect(rect(), theme::surface());
         p.setPen(QColor("#999999"));
         p.drawText(4, p.fontMetrics().ascent() + 2, "33.3 ms");
         p.drawText(4, height() - 4, "0 ms");
@@ -96,7 +96,7 @@ void HeatmapTelemetryDock::buildUi() {
     if (m_grid) return;
     auto *outer = new QVBoxLayout(m_contentWidget);
     outer->setContentsMargins(8, 8, 8, 8);
-    m_contentWidget->setStyleSheet("QWidget { background-color: #1E1E1E; }");
+    m_contentWidget->setStyleSheet(theme::themed("QWidget { background-color: @surface; }"));
     m_healthSummary = new QLabel("Initializing", m_contentWidget);
     m_healthSummary->setObjectName("telemetry.marketHealth");
     m_healthSummary->setWordWrap(true);

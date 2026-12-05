@@ -88,7 +88,7 @@ TEST(ShellChrome, SplittersKeepAOnePixelLineInsideAFivePixelHandle) {
         int lines = 0;
         for (int p = 0; p < 5; ++p) {
             const QColor pixel = orientation == Qt::Horizontal ? pixels.pixelColor(p, 20) : pixels.pixelColor(20, p);
-            if (pixel == QColor("#2B3138")) ++lines;
+            if (pixel == theme::divider()) ++lines;
         }
         QStringList samples;
         for (int p = 0; p < 5; ++p)
@@ -124,7 +124,7 @@ TEST(ShellChrome, SplittersKeepAOnePixelLineInsideAFivePixelHandle) {
         { QPainter painter(&pixels); host.style()->drawPrimitive(QStyle::PE_IndicatorDockWidgetResizeHandle, &option, &painter, &host); }
         int linePixels = 0;
         for (int p = 0; p < 5; ++p)
-            linePixels += (horizontal ? pixels.pixelColor(15, p) : pixels.pixelColor(p, 15)) == QColor("#2B3138");
+            linePixels += (horizontal ? pixels.pixelColor(15, p) : pixels.pixelColor(p, 15)) == theme::divider();
         EXPECT_EQ(linePixels, 1);
         pixels.fill(Qt::transparent);
         option.state |= QStyle::State_MouseOver;

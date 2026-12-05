@@ -3,6 +3,8 @@ import "."
 
 // The chart's header strip bound to its C++ model (HeaderStripModel). Without a model
 // the strip is hidden and takes no height. The owner shows tipItem's tooltip.
+// Under the strip's edge a 3 px gutter of plot background keeps heatmap cells off the
+// edge, so the strip's amber and teal underlines never read as data.
 Item {
     id: header
     property QtObject model: null
@@ -11,11 +13,20 @@ Item {
     readonly property alias tipItem: strip.tipItem
     readonly property alias tipPointer: strip.tipPointer
     visible: model !== null
-    height: visible ? strip.height : 0
+    property color gutterColor: HeaderTokens.bg0
+    height: visible ? strip.height + HeaderTokens.gutter : 0
 
     function returnFocus() { if (focusTarget) focusTarget.forceActiveFocus() }
 
     onModelChanged: if (model) model.setStrip(strip)
+
+    Rectangle {
+        objectName: "headerGutter"
+        y: strip.height
+        width: header.width
+        height: HeaderTokens.gutter
+        color: header.gutterColor
+    }
 
     HeaderStrip {
         id: strip
@@ -34,6 +45,7 @@ Item {
         footprint: m ? m.footprint : false
         tpo: m ? m.tpo : false
         volumeProfile: m ? m.volumeProfile : false
+        primaryField: m ? m.primaryField : 0
         chartAttached: m ? m.chartAttached : false
         tickAvailable: m ? m.tickAvailable : false
         tickManual: m ? m.tickManual : false

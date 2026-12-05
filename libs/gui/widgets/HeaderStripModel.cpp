@@ -235,6 +235,12 @@ void HeaderStripModel::setCandlesChecked(bool checked) {
     setModeState(mode);
 }
 
+void HeaderStripModel::setPrimaryField(int field) {
+    if (field == m_primaryField) return;
+    m_primaryField = field;
+    emit modeChanged();
+}
+
 void HeaderStripModel::emitLayer(int field, bool on) {
     switch (field) {
     case 0: emit heatmapToggled(on); break;

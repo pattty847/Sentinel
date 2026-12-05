@@ -15,7 +15,7 @@ inline void header(QHeaderView* view) {
     view->setStyleSheet(QStringLiteral(
         "QHeaderView::section { background:%1; color:%2; font-size:11px; font-weight:400; "
         "border:none; border-bottom:1px solid %3; padding:0px 4px; }")
-        .arg(theme::bg2().name(), theme::text3().name(), theme::line().name()));
+        .arg(theme::raised().name(), theme::text3().name(), theme::divider().name()));
 }
 inline void apply(QTableView* table) {
     auto* rows = table->verticalHeader();

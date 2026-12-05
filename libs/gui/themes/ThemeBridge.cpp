@@ -12,8 +12,8 @@ void ThemeBridge::applyTheme(const QString& themeId) {
 
 void ThemeBridge::applyDark() {
     m_bg = theme::chartBackground();
-    m_panel = QColor("#1B1F24");
-    m_panelAlt = QColor("#20252B");
+    m_panel = theme::surface();
+    m_panelAlt = theme::raised();
     m_border = theme::line();
     m_text = QColor("#D7DDE3");
     m_textDim = QColor("#93A1AF");

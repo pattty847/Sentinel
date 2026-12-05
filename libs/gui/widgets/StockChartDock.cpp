@@ -34,7 +34,7 @@ static QToolButton* makePeriodBtn(const QString& label, QWidget* parent) {
         "QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:0 6px; }"
         "QToolButton:checked { background:%4; color:%5; border-color:%6; }"
         "QToolButton:hover { color:%5; }")
-        .arg(theme::bg2().name(), theme::text3().name(), theme::line().name(),
+        .arg(theme::raised().name(), theme::text3().name(), theme::line().name(),
              theme::sel().name(), theme::text().name(), theme::selLine().name()));
     return btn;
 }
@@ -79,7 +79,7 @@ void StockChartDock::buildUi() {
     m_tickerInput->setMaxLength(10);
     m_tickerInput->setStyleSheet(QStringLiteral(
         "QLineEdit { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:2px 6px; }")
-        .arg(theme::bg2().name(), theme::text().name(), theme::line().name()));
+        .arg(theme::raised().name(), theme::text().name(), theme::line().name()));
     toolbar->addWidget(m_tickerInput);
 
     // Period buttons

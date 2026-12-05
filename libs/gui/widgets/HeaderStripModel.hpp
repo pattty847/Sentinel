@@ -46,6 +46,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
     Q_PROPERTY(bool tpo READ tpo NOTIFY modeChanged)
     Q_PROPERTY(bool volumeProfile READ volumeProfile NOTIFY modeChanged)
+    Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
     Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
     Q_PROPERTY(bool tickManual READ tickManual NOTIFY tickChanged)
@@ -117,6 +118,10 @@ public:
                               bool volumeProfileEnabled = false);
     bool candlesChecked() const { return m_mode.candles; }
     void setCandlesChecked(bool checked); // no signal
+    // The primary layer, as ChartModeController holds it (its PrimaryField values; -1 until
+    // the owner seeds it). The strip marks that layer while it is on. Owner state, no signal.
+    int primaryField() const { return m_primaryField; }
+    void setPrimaryField(int field);
     // Controls available for the active mode, including those moved into overflow.
     ControlVisibility shownControls() const { return chartheader::controlVisibility(m_mode); }
     Q_INVOKABLE void toggleLayer(const QString &layer, bool on);
@@ -252,6 +257,7 @@ private:
     std::vector<int64_t> m_served; // empty: every timeframe is served
     int64_t m_timeframeMs = 1000;
     ModeState m_mode;
+    int m_primaryField = -1; // none until the owner seeds it
     bool m_chartAttached = true;
     TickSelectorState m_tick;
     bool m_tickSet = false;

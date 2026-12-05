@@ -1,22 +1,25 @@
 pragma Singleton
 import QtQuick
 
-// Header strip tokens (TOKENS.md). Colours mirror libs/gui/themes/ThemePalette.hpp.
+// Header strip tokens (TOKENS.md).
 QtObject {
-    readonly property color bg0: "#0F1114"
-    readonly property color bg1: "#1B1F24"
-    readonly property color bg2: "#20252B"
-    readonly property color hover: "#2B323B"
-    readonly property color press: "#434C59"
-    readonly property color line: "#2B3138"
+    readonly property color bg0: "#0F1114"           // plot background, and the 3 px gutter under the strip
+    readonly property color bg1: "#0D0F12"           // the strip
+    readonly property color bg2: "#111418"           // pop-ups
+    readonly property color hover: "#262C34"
+    readonly property color press: "#363E49"
+    readonly property color line: "#1C2026"          // dividers inside the strip
+    readonly property color stripEdge: "#5E6670"     // the 1 px line under the strip
+    readonly property color popupLine: "#3A424C"     // pop-up border
+    readonly property color menuHover: "#252B33"     // hovered pop-up row
     readonly property color text: "#E6EDF3"
-    readonly property color text2: "#B6C2CF"
-    readonly property color text3: "#93A1AF"
-    readonly property color textOff: "#6E7580"
-    readonly property color sel: "#2A4A6A"
-    readonly property color selLine: "#3A6A9A"
-    readonly property color selHover: "#356088"
-    readonly property color selLineHover: "#4A80B8"
+    readonly property color text2: "#9AA5B1"
+    readonly property color text3: "#8A94A0"
+    readonly property color textOff: "#4A525B"
+    readonly property color onLayer: "#F2A33A"       // the primary layer's word
+    readonly property color onLayerMark: "#C58A1E"   // its underline
+    readonly property color onChoiceMark: "#0E9EB4"  // the current timeframe's underline
+    readonly property color markOff: "#2A2F36"       // the liquidity range's track outside the range
     readonly property color accent: "#00AAFF"
     readonly property color warn: "#E6C07B"
 
@@ -32,7 +35,10 @@ QtObject {
     readonly property int padX: 10
     readonly property int segPadX: 8
     readonly property int gap: 2
-    readonly property int captionGap: 6
+    readonly property int captionGap: 10   // caption to its value
+    readonly property int gutter: 3        // plot background under the strip
+    readonly property int markH: 2         // "on" underline
+    readonly property real captionSpacing: 0.8
     readonly property int groupGap: 8
     readonly property int sidePad: 8
     readonly property int iconPx: 16

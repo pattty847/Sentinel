@@ -1,73 +1,74 @@
 # Header strip tokens
 
-The in-window strip above the chart. Values live in `HeaderTokens.qml`; colours mirror
-`libs/gui/themes/ThemePalette.hpp` (the approved UI brief, section 5). New tokens are marked *new*.
+The in-window strip above the chart. Values live in `HeaderTokens.qml`; this is the one sheet.
 
 ## Colour
 
 | Token | Hex | Use |
 |---|---|---|
-| `bg0` | `#0F1114` | plot background; fill of the open search field |
-| `bg1` | `#1B1F24` | the strip |
-| `bg2` | `#20252B` | pop-up panels (search results) |
-| `hover` *new* | `#2B323B` | control fill on hover / open |
-| `press` *new* | `#434C59` | control fill while pressed |
-| `line` | `#2B3138` | strip bottom hairline, group dividers, slider track |
-| `text` | `#E6EDF3` | symbol, values (tick, style, range, session), anything "on" or hovered (14.0:1 on bg1) |
-| `text2` | `#B6C2CF` | toggles and choices that are off, icons (9.2:1) |
-| `text3` | `#93A1AF` | captions, tags (COINBASE, AUTO), drop-down chevrons at rest, slider range (6.3:1) |
-| `textOff` | `#6E7580` | disabled only (3.6:1) |
-| `sel` + `selLine` | `#2A4A6A` + `#3A6A9A` | the one "on" look: fill, plus a 1 px border on toggles |
-| `selHover` + `selLineHover` *new* | `#356088` + `#4A80B8` | "on" under the pointer |
-| `accent` | `#00AAFF` | focus ring and caret only; never a fill (too close to bid cyan) |
+| `bg0` | `#0F1114` | plot background; the 3 px gutter under the strip; the open search field |
+| `bg1` | `#0D0F12` | the strip (as dark as the plot) |
+| `bg2` | `#111418` | pop-ups (search results) |
+| `hover` | `#262C34` | control fill on hover / open |
+| `press` | `#363E49` | control fill while pressed; search-field selection |
+| `line` | `#1C2026` | group dividers inside the strip |
+| `stripEdge` | `#5E6670` | the 1 px line under the strip, the only edge between strip and chart |
+| `popupLine` | `#3A424C` | pop-up border |
+| `menuHover` | `#252B33` | hovered or current pop-up row |
+| `text` | `#E6EDF3` | symbol, values, anything on |
+| `text2` | `#9AA5B1` | layers and timeframes that are off, icons |
+| `text3` | `#8A94A0` | captions, tags, chevrons |
+| `textOff` | `#4A525B` | disabled only |
+| `onLayer` | `#F2A33A` | the primary layer's word |
+| `onLayerMark` | `#C58A1E` | its underline; the liquidity range's selected span |
+| `onChoiceMark` | `#0E9EB4` | the current timeframe's underline |
+| `markOff` | `#2A2F36` | the liquidity range's track outside the range |
+| `accent` | `#00AAFF` | focus ring and caret only; never a fill |
 | `warn` | `#E6C07B` | veiled-tick mark, with "!" |
 
-No bid cyan, ask amber, green or red in the strip: those belong to the data.
+Amber and teal appear only as thin marks (2 px underlines, the range span, one word), never as fills.
 
 ## Type
 
-Roboto Mono (bundled), native text rendering.
+Roboto Mono (bundled), native text rendering. All sizes sit on one baseline.
 
 | Role | Size | Weight | Colour |
 |---|---|---|---|
 | Symbol | 15 px | Medium | `text` |
-| Control | 13 px | Regular; Medium when on | `text2`; `text` when on, hovered or a value |
-| Caption | 11 px | Regular | `text3` |
+| Control | 13 px | Regular; Medium when on | see States |
+| Caption | 11 px, capitals, 0.8 px letter spacing | Regular | `text3` |
 
-All three sizes sit on one baseline.
+Captions: TICK, BARS (candle style), LIQ, SESSION, LAYOUT. A caption sits 10 px from its value.
 
 ## Spacing and shape
 
 | Token | Value |
 |---|---|
-| Strip height | 40 px + 1 px `line` at the bottom |
+| Strip height | 40 px + 1 px `stripEdge`, then a 3 px `bg0` gutter before the plot |
 | Control height | 28 px (6 px above and below) |
 | Radius | 4 px controls, 6 px pop-ups |
-| Text button padding | 10 px left/right; segments (timeframes, modes) 8 px |
-| Icon button | 28 x 28 px, 16 px icon drawn from straight lines on the pixel grid; stroke 1 px at 1x, 1.5 px on HiDPI |
-| Chevron | 9 x 5 px; `text3` at rest, `text` on hover, `textOff` disabled |
-| Range slider | 2 px `line` track, `text3` selected span, 12 px `text2` handles with a 1 px `bg1` ring |
-| Gap inside a group | 2 px; caption to its control 6 px, 8 px before a caption |
+| Text button padding | 10 px left/right; segments (timeframes, layers) 8 px |
+| Icon button | 28 x 28 px, 16 px icon from straight lines on the pixel grid; stroke 1 px at 1x, 1.5 px on HiDPI |
+| Chevron | 9 x 5 px; `text3` at rest, `text` on hover, `textOff` disabled; ">>" draws `text` |
+| Range slider | 130 px; 2 px `markOff` track, `onLayerMark` span, 12 px `text2` handles with a 1 px `bg1` ring |
+| Gap inside a group | 2 px |
 | Group divider | 1 x 16 px `line`, 8 px each side |
 | Strip side padding | 8 px |
-| Borders | 1 px only: toggle "on" (`selLine`), focus and open search field (`accent`), pop-up (`line`) |
-| Widths | whole pixels; actions keep 16 px clear of the scrolling controls |
+| Underline | 2 px, under the text, its bottom on the strip's bottom edge |
 
 ## States
 
-| State | Fill | Border | Text / icon |
-|---|---|---|---|
-| Rest | none | none | `text2` |
-| Hover, menu open | `hover` | none | `text` |
-| Pressed | `press` | none | `text` |
-| On: layer toggle | `sel` | `selLine` | `text`, Medium |
-| On: current timeframe | `sel` | none | `text`, Medium |
-| On + hover | `selHover` | `selLineHover` (toggles) | `text` |
-| Disabled | none | none | `textOff`; no hover |
-| Disabled + on (toggles) | none | `line` | `textOff` |
-| Keyboard focus | as above | 1 px `accent` ring | as above |
+| State | Look |
+|---|---|
+| Layer off / timeframe off | `text2`, Regular |
+| Layer on | `text`, Medium, no underline |
+| Primary layer (on, and the mode controller's primary field) | `onLayer`, Medium, `onLayerMark` underline |
+| Current timeframe | `text`, Medium, `onChoiceMark` underline |
+| Hover / pressed | fill `hover` / `press`; a layer, timeframe or icon keeps its ink, so hover never looks like on |
+| Disabled | `textOff`, no underline, no hover |
+| Keyboard focus | 1 px `accent` ring |
 
-Motion: hover fill fades 80 ms. Nothing else moves.
+There are no boxes for "on". Motion: hover fill fades 80 ms. Nothing else moves.
 
 ## Order and overflow
 

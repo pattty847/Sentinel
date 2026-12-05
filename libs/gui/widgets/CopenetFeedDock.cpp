@@ -1,4 +1,5 @@
 #include "CopenetFeedDock.hpp"
+#include "../themes/ThemePalette.hpp"
 #include <QDateTime>
 #include <QColor>
 #include <QScrollBar>
@@ -8,7 +9,7 @@ CopenetFeedDock::CopenetFeedDock(QWidget* parent)
 {
     // Set COPENET-specific styling
     m_messageDisplay->setStyleSheet(
-        "QTextEdit { background-color: #1a1a1a; color: #00ffff; font-family: monospace; }"
+        theme::themed("QTextEdit { background-color: @surface; color: #00ffff; font-family: monospace; }")
     );
 }
 

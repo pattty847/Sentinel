@@ -12,7 +12,8 @@ Item {
     property string warnText         // a warning mark after the text ("!"), warn ink
     property string tip              // tooltip text (shown by the strip's owner)
     property string accessibleName
-    property bool flat: false        // "on" without the border (single-choice rows)
+    property bool flat: false        // a single choice (timeframe): "on" is the teal mark
+    property bool primary: false     // the primary layer: "on" is the amber word and mark
     property bool value: false       // the text is a value: primary ink at rest
     property bool chevron: false
     property bool checked: false
@@ -23,8 +24,15 @@ Item {
 
     readonly property bool hovered: enabled && (mouse.containsMouse || forceState === "hover")
     readonly property bool pressed: enabled && (mouse.pressed || forceState === "pressed")
-    readonly property bool lit: checked || hovered || pressed
-    readonly property color ink: !enabled ? HeaderTokens.textOff : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
+    // Hover and press fill a layer, timeframe or icon but never change its ink, so hover
+    // never looks like "on"; a value's chevron still brightens.
+    readonly property bool keepsInk: segment || (!text && !dimText)
+    readonly property bool lit: checked || ((hovered || pressed) && !keepsInk)
+    readonly property color ink: !enabled ? HeaderTokens.textOff
+                               : checked && primary ? HeaderTokens.onLayer
+                               : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
+    // The 2 px underline on the strip's bottom edge: "layer" (primary), "choice" (current timeframe) or "".
+    readonly property string mark: !enabled || !checked || !segment ? "" : primary ? "layer" : flat ? "choice" : ""
     readonly property int padX: !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
 
@@ -36,7 +44,7 @@ Item {
     }
 
     implicitHeight: HeaderTokens.controlH
-    implicitWidth: (cap.visible ? HeaderTokens.segPadX + Math.ceil(cap.implicitWidth) + HeaderTokens.captionGap : 0) + face.width
+    implicitWidth: (cap.visible ? HeaderTokens.segPadX + Math.ceil(cap.implicitWidth) + HeaderTokens.captionGap - padX : 0) + face.width
     width: implicitWidth
     height: implicitHeight
     activeFocusOnTab: true
@@ -60,19 +68,29 @@ Item {
         color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
         font.family: HeaderTokens.family
         font.pixelSize: HeaderTokens.captionPx
+        font.capitalization: Font.AllUppercase
+        font.letterSpacing: HeaderTokens.captionSpacing
         renderType: Text.NativeRendering
     }
     Rectangle {
         id: face
+        objectName: "face"
         anchors.right: parent.right
         width: Math.ceil(content.implicitWidth) + 2 * root.padX
         height: parent.height
         radius: HeaderTokens.radius
-        color: root.checked && root.enabled ? (root.hovered ? HeaderTokens.selHover : HeaderTokens.sel)
-             : root.pressed ? HeaderTokens.press : root.hovered ? HeaderTokens.hover : "transparent"
-        border.width: root.checked && !root.flat ? 1 : 0
-        border.color: !root.enabled ? HeaderTokens.line : root.hovered ? HeaderTokens.selLineHover : HeaderTokens.selLine
+        color: root.pressed ? HeaderTokens.press : root.hovered ? HeaderTokens.hover : "transparent"
         Behavior on color { ColorAnimation { duration: HeaderTokens.hoverMs } }
+
+        Rectangle { // "on": an underline on the strip's bottom edge, under the text
+            objectName: "mark"
+            visible: root.mark.length > 0
+            x: root.padX
+            width: parent.width - 2 * root.padX
+            y: parent.height + (HeaderTokens.stripH - HeaderTokens.controlH) / 2 - height
+            height: HeaderTokens.markH
+            color: root.mark === "layer" ? HeaderTokens.onLayerMark : HeaderTokens.onChoiceMark
+        }
 
         Rectangle { // keyboard focus ring
             anchors.fill: parent
@@ -91,7 +109,8 @@ Item {
             HIcon {
                 visible: root.icon.length > 0
                 name: root.icon
-                color: root.strong && !root.lit ? HeaderTokens.text2 : root.ink
+                color: root.icon === "more" && root.enabled ? HeaderTokens.text
+                     : root.strong && !root.lit ? HeaderTokens.text2 : root.ink
                 y: 2
             }
             Text {

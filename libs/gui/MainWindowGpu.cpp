@@ -56,6 +56,7 @@
 #include "config/GuiConfigStore.hpp"
 #include "themes/ThemeBridge.hpp"
 #include "themes/ThemeManager.hpp"
+#include "themes/ThemePalette.hpp"
 #include <QQmlContext>
 #include <QMetaObject>
 #include <QDir>
@@ -343,7 +344,7 @@ void MainWindowGPU::setupUI() {
     statusBar()->addPermanentWidget(m_statusBar, 1);
     connect(statusBar(), &QStatusBar::messageChanged, m_statusBar, &StatusBar::setMessage);
     m_statusBar->setMessage(statusBar()->currentMessage());
-    statusBar()->setStyleSheet("QStatusBar { background-color: #1e1e1e; border-top: 1px solid #333; }");
+    statusBar()->setStyleSheet(theme::themed("QStatusBar { background-color: @surface; border-top: 1px solid @divider; }"));
     connect(this, &MainWindowGPU::symbolChanged, m_secDock, &SecFilingDock::onSymbolChanged);
     connect(this, &MainWindowGPU::symbolChanged, m_heatmapDock, &ChartDock::onSymbolChanged);
     if (m_orderBookDock) {
@@ -828,6 +829,9 @@ void MainWindowGPU::connectMarketDataSignals() {
         // Candles toggled elsewhere (the Agent API layers route) show on the header too.
         connect(m_modeController, &ChartModeController::candlesEnabledChanged, m_header,
                 &HeaderStripModel::setCandlesChecked);
+        connect(m_modeController, &ChartModeController::primaryFieldChanged, m_header,
+                &HeaderStripModel::setPrimaryField, Qt::UniqueConnection);
+        m_header->setPrimaryField(m_modeController->primaryField());
     }
     if (m_modeController) {
         connect(m_modeController,

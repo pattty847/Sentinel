@@ -1,4 +1,5 @@
 #include "MainWindowGpu.h"
+#include "ChartModeController.h"
 #include "../render/BookTopFixture.hpp"
 #include "config/GuiConfigStore.hpp"
 #include "config/TooltipHelp.hpp"
@@ -85,6 +86,7 @@ struct MainWindowSymbolLifecyclePeer {
         return window.m_agentApi->agentApiApplyControl("heatmap/settings", body);
     }
     static quint16 apiPort(const MainWindowGPU& window) { return window.m_agentApi->port(); }
+    static ChartModeController* modeController(const MainWindowGPU& window) { return window.m_modeController; }
     static void fireRetry(MainWindowGPU& window) {
         window.m_symbolSwitch->m_heldRetryTimer.stop();
         QMetaObject::invokeMethod(&window.m_symbolSwitch->m_heldRetryTimer, "timeout", Qt::DirectConnection);
@@ -256,7 +258,7 @@ TEST(ChartAgentPin, FixedSceneViewportBytes) {
     // The chart area under the header strip is the fixed 1000 x 600 scene.
     auto* header = chartRoot(renderer)->findChild<QQuickItem*>("chartHeader");
     ASSERT_TRUE(header);
-    EXPECT_EQ(header->height(), 41) << "the window binds the header strip";
+    EXPECT_EQ(header->height(), 44) << "the window binds the header strip (41 px) and its 3 px gutter";
     chartRoot(renderer)->setSize({1000, 600 + header->height()});
     renderer->view()->setTimeframe(60000);
     renderer->view()->setAutoPriceScale(false);
@@ -785,6 +787,23 @@ struct LocalApiPort {
     }
     ~LocalApiPort() { GuiConfigStore::instance().setClientConfig(saved); }
 };
+
+// The strip marks the primary layer the mode controller holds, however it changed:
+// from the strip's own layer toggle or from elsewhere.
+TEST(MainWindowLayers, HeaderMarksTheModeControllersPrimaryField) {
+    MainWindowGPU window;
+    auto* modes = MainWindowSymbolLifecyclePeer::modeController(window);
+    auto* dock = window.findChild<ChartDock*>();
+    ASSERT_TRUE(modes && dock && dock->header());
+    HeaderStripModel* header = dock->header();
+    EXPECT_EQ(HeaderStripModel().primaryField(), -1) << "a model knows no primary layer until it is seeded";
+    EXPECT_EQ(header->primaryField(), modes->primaryField()) << "the window seeds the controller's field";
+    header->toggleLayer("footprint", true);
+    EXPECT_EQ(modes->primaryField(), 1);
+    EXPECT_EQ(header->primaryField(), 1) << "the strip's toggle round-trips through the mode controller";
+    modes->setPrimaryField(ChartModeController::PrimaryField::TpoProfile);
+    EXPECT_EQ(header->primaryField(), 2);
+}
 
 TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
     MainWindowGPU window;
