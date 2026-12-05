@@ -548,6 +548,16 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
         closeMenus();
     }
     quiet("a strip control");
+    // Wide enough that nothing sits behind ">>": every inline control is off.
+    strip.resize(3200);
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerTimeframe60000", "headerTick", "headerCandleStyle",
+                             "headerLiquidityRange", "headerTpoSession", "headerTpoLayout", "headerScreenshot"}) {
+        ASSERT_TRUE(strip.control(name)) << name;
+        EXPECT_FALSE(strip.control(name)->isEnabled()) << name;
+    }
+    for (const char *name : {"headerSymbol", "headerLayouts", "headerFullscreen", "headerSettings"})
+        EXPECT_TRUE(strip.control(name)->isEnabled()) << name;
+    strip.resize(640);
     // Every entry of the complete menu but search, fullscreen and the settings-owned ones.
     emit model.controlsMenu()->aboutToShow();
     std::function<void(QMenu *)> triggerAll = [&](QMenu *menu) {
