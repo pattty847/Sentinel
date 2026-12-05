@@ -27,8 +27,8 @@ inline QColor error() { return QColor("#F07A6A"); }
 // The Qt Widgets shell (docks, tables, tabs, inputs, menus, dialogs, status bar): one
 // off-black ramp shared with the chart's header strip. The chart and its own chrome keep
 // bg0..line above; text roles are shared.
-inline QColor surface() { return QColor("#0D0F12"); }   // windows, docks, tables, tabs, status bar
-inline QColor raised() { return QColor("#111418"); }    // inputs, table headers, menus, tooltips
+inline QColor surface() { return QColor("#0A0B0D"); }   // windows, docks, tables, tabs, status bar
+inline QColor raised() { return QColor("#0E1013"); }    // inputs, table headers, menus, tooltips
 inline QColor hover() { return QColor("#262C34"); }
 inline QColor press() { return QColor("#363E49"); }
 inline QColor menuHover() { return QColor("#252B33"); } // hovered menu row
