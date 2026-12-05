@@ -23,11 +23,11 @@ void FontSettingsDialog::buildUi() {
     m_fontCombo->setObjectName("uiFontFamily");
     m_fontCombo->setAccessibleName("UI font family");
     m_fontCombo->setToolTip("Select UI font family");
-    m_fontCombo->setStyleSheet(
-        "QComboBox { background-color: #252A31; color: #E6EDF3; border: 1px solid #3A3F46; padding: 6px; }"
+    m_fontCombo->setStyleSheet(theme::themed(
+        "QComboBox { background-color: @raised; color: @text; border: 1px solid @line; padding: 6px; }"
         "QComboBox::drop-down { border: none; }"
-        "QComboBox QAbstractItemView { background-color: #1C1F24; color: #E6EDF3; selection-background-color: #2B5A7A; }"
-    );
+        "QComboBox QAbstractItemView { background-color: @raised; color: @text; border: 1px solid @popupLine;"
+        " selection-background-color: @menuHover; }"));
     layout->addWidget(m_fontCombo);
 
     m_previewLabel = new QLabel("Preview: Sentinel UI  0123456789", this);

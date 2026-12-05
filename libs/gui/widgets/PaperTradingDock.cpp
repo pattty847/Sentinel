@@ -1086,7 +1086,7 @@ void PaperTradingDock::onOrderUpdated(const trading::OrderUpdate& update) {
         }
     }
     const bool isAlgo = !update.algoId.empty();
-    const QColor rowColor = isAlgo ? QColor(20, 40, 60) : QColor(25, 25, 30);
+    const QColor rowColor = isAlgo ? QColor(20, 40, 60) : theme::surface(); // algo rows keep their blue
     QColor statusColor = QColor(210, 220, 240);
     switch (update.status) {
     case trading::OrderStatus::Filled:

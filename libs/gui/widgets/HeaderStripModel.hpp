@@ -118,8 +118,8 @@ public:
                               bool volumeProfileEnabled = false);
     bool candlesChecked() const { return m_mode.candles; }
     void setCandlesChecked(bool checked); // no signal
-    // The primary layer, as ChartModeController holds it (its PrimaryField values). The
-    // strip marks that layer while it is on. Owner state, no signal.
+    // The primary layer, as ChartModeController holds it (its PrimaryField values; -1 until
+    // the owner seeds it). The strip marks that layer while it is on. Owner state, no signal.
     int primaryField() const { return m_primaryField; }
     void setPrimaryField(int field);
     // Controls available for the active mode, including those moved into overflow.
@@ -257,7 +257,7 @@ private:
     std::vector<int64_t> m_served; // empty: every timeframe is served
     int64_t m_timeframeMs = 1000;
     ModeState m_mode;
-    int m_primaryField = 0;
+    int m_primaryField = -1; // none until the owner seeds it
     bool m_chartAttached = true;
     TickSelectorState m_tick;
     bool m_tickSet = false;

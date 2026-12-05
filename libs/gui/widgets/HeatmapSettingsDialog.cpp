@@ -177,9 +177,9 @@ SliderWithLabel makeSlider(QWidget *parent, int minVal, int maxVal, int defaultV
     slider->setValue(defaultVal);
     slider->setMinimumWidth(200);
     slider->setStyleSheet(
-        "QSlider::groove:horizontal { background: #252A31; height: 6px; border-radius: 3px; }"
-        "QSlider::handle:horizontal { background: #2B5A7A; width: 16px; height: 16px; margin: -5px 0; border-radius: 8px; }"
-        "QSlider::handle:horizontal:hover { background: #3472A0; }");
+        themed("QSlider::groove:horizontal { background: @hover; height: 6px; border-radius: 3px; }"
+               "QSlider::handle:horizontal { background: @primary; width: 16px; height: 16px; margin: -5px 0; border-radius: 8px; }"
+               "QSlider::handle:horizontal:hover { background: #3472A0; }"));
     auto *label = new QLabel(parent);
     label->setMinimumWidth(50);
     label->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -266,7 +266,7 @@ public:
 protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.fillRect(rect(), QColor("#151B21"));
+        p.fillRect(rect(), theme::raised()); // the shell around the sample candles
         if (!model_) return;
         const auto &s = model_->settings();
         const QColor up(QString::fromStdString(s.candleUpColor));

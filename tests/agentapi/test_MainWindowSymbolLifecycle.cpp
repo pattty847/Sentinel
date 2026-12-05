@@ -796,7 +796,8 @@ TEST(MainWindowLayers, HeaderMarksTheModeControllersPrimaryField) {
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_TRUE(modes && dock && dock->header());
     HeaderStripModel* header = dock->header();
-    EXPECT_EQ(header->primaryField(), modes->primaryField());
+    EXPECT_EQ(HeaderStripModel().primaryField(), -1) << "a model knows no primary layer until it is seeded";
+    EXPECT_EQ(header->primaryField(), modes->primaryField()) << "the window seeds the controller's field";
     header->toggleLayer("footprint", true);
     EXPECT_EQ(modes->primaryField(), 1);
     EXPECT_EQ(header->primaryField(), 1) << "the strip's toggle round-trips through the mode controller";
