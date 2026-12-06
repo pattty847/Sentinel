@@ -124,9 +124,11 @@ QString HeaderStripModel::symbolToolTip() const {
 }
 
 void HeaderStripModel::setSymbolText(const QString &symbol) {
-    if (symbol == m_symbol) return;
-    m_symbol = symbol;
-    emit symbolChanged();
+    if (symbol != m_symbol) {
+        m_symbol = symbol;
+        emit symbolChanged();
+    }
+    emit modeChanged();
 }
 
 void HeaderStripModel::openSearch() {
