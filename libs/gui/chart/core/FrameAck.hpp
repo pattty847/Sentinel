@@ -6,10 +6,10 @@
 namespace chart {
 
 // GUI writes controls; sync stamps/submits; afterRendering publishes completion.
+// The frame's viewportVersion is its captured camera's (FrameContextBuilder), not stamped here.
 class FrameAck {
     std::atomic<uint64_t> m_controlRevision{0};
     std::atomic<uint64_t> m_controlSelectionEpoch{0};
-    std::atomic<uint64_t> m_controlViewportVersion{0};
     std::atomic<uint64_t> m_renderedRevision{0};
     std::atomic<uint64_t> m_renderedFrameId{0};
     uint64_t m_nextFrameId = 0; // render thread only
@@ -17,9 +17,8 @@ class FrameAck {
     uint64_t m_pendingFrameId = 0; // render thread only
 
 public:
-    void setAgentControlRevision(uint64_t revision, uint64_t selectionEpoch, uint64_t viewportVersion) {
+    void setAgentControlRevision(uint64_t revision, uint64_t selectionEpoch) {
         m_controlSelectionEpoch.store(selectionEpoch, std::memory_order_release);
-        m_controlViewportVersion.store(viewportVersion, std::memory_order_release);
         m_controlRevision.store(revision, std::memory_order_release);
     }
     uint64_t renderedControlRevision() const { return m_renderedRevision.load(std::memory_order_acquire); }
@@ -27,7 +26,6 @@ public:
     void stamp(FrameContext& frame) {
         frame.controlRevision = m_controlRevision.load(std::memory_order_acquire);
         frame.selectionEpoch = m_controlSelectionEpoch.load(std::memory_order_acquire);
-        frame.viewportVersion = m_controlViewportVersion.load(std::memory_order_acquire);
         frame.frameId = ++m_nextFrameId;
     }
     void submitted(const FrameContext& frame) {

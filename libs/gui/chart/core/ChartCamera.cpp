@@ -21,8 +21,8 @@ chart_raster::RasterInputs ChartCamera::rasterInputs(const FrameViewportSnapshot
     if (!viewport.valid) return in;
     in.timeStart = viewport.timeStart;
     in.timeEnd = viewport.timeEnd;
-    in.minPrice = viewport.minPrice;
-    in.maxPrice = viewport.maxPrice;
+    in.minPrice = viewport.price.min;
+    in.maxPrice = viewport.price.max;
     in.dragLogicalPx = viewport.dragging ? viewport.panVisualOffset : QPointF();
     in.tfMs = static_cast<double>(session_.timeframeMs);
     in.tick = tick;
@@ -116,7 +116,7 @@ chart_raster::RasterCamera ChartCamera::intendedEndNow() const {
   double tick = environment_.drawnTick();
   if (tick > 0 && viewport.valid) {
     const int64_t units = ticks_.predictTickUnits(
-        {double(viewport.timeStart), double(viewport.timeEnd), viewport.minPrice, viewport.maxPrice});
+        {double(viewport.timeStart), double(viewport.timeEnd), viewport.price.min, viewport.price.max});
     if (units > 0) tick = heatmap::fromUnits(units, environment_.priceScale());
   }
   const auto surface = environment_.surface();
@@ -169,9 +169,9 @@ std::pair<double, double> ChartCamera::drawnTimeWindow(qint64 start, qint64 end,
   viewport.timeStart = start;
   viewport.timeEnd = end;
   viewport.dragging = false; // a drag is already in [start, end] (displayedTimeWindow)
-  if (!(viewport.maxPrice > viewport.minPrice)) { // the time window does not depend on price
-    viewport.minPrice = 0.0;
-    viewport.maxPrice = 1.0;
+  if (!(viewport.price.max > viewport.price.min)) { // the time window does not depend on price
+    viewport.price.min = 0.0;
+    viewport.price.max = 1.0;
   }
   if (anchorFracX) viewport.anchorFracX = *anchorFracX;
   const auto surface = environment_.surface();

@@ -76,7 +76,7 @@ std::pair<quint64, quint64> ChartAgentPort::rendered() const {
 
 void ChartAgentPort::setControlRevision(quint64 revision, quint64 selectionEpoch) const {
     if (!ack_) return;
-    ack_->setAgentControlRevision(revision, selectionEpoch, snapshot().viewportVersion.value_or(0));
+    ack_->setAgentControlRevision(revision, selectionEpoch);
     update_();
 }
 

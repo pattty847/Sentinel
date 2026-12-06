@@ -278,7 +278,7 @@ void UnifiedGridRenderer::componentComplete() {
 void UnifiedGridRenderer::clearData() {
   m_bubbles.clear();
   if (getViewState()) {
-    getViewState()->resetZoom();
+    getViewState()->clearPanVisualOffset();
   }
   m_feeds->clearData();
   update();
