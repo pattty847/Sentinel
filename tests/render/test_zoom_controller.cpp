@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <cmath>
 #include <limits>
+#include <random>
 
 namespace {
 struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
@@ -235,6 +236,72 @@ TEST_F(ZoomTest, AnAccumulatedZoomOutNeverDrawsRowsTheCoverageLoopSkips) {
         EXPECT_FALSE(c.zoomGlide().gliding()) << "the glide landed";
         EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 * end.tick / end.rowPx, 1e-6) << "on its end";
     }
+}
+
+// Price clicks read the maximum against the stored span (a glide's committed target), as
+// the commit applies it, so the commit never crops the span the rung search chose: Auto $2
+// (minRowPx 2, h 0.25) over a $400 view kept after the maximum fell to 256, clicks in and
+// out before and between glide frames (+1, +1, -1 first, then a seeded walk). No commit
+// shrinks the span a click chose.
+TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
+    const double H = 400;
+    env.tick = 2;
+    env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+        const double upp = (view.priceHi - view.priceLo) / H;
+        const auto all = [](int64_t) { return true; };
+        const int64_t pick = heatmap::autoTickUnitsIf(int64_t(std::llround(env.tick)), upp, all, {2, .25});
+        return heatmap::flooredTickUnitsIf(pick, int64_t(std::llround(env.tick)), upp, all, .25);
+    };
+    v.setViewport(0, 100000, 800, 1200);
+    v.setMaxSpans(0, 256);
+    std::mt19937 rng(20261206);
+    std::vector<int> clicks{1, 1, -1};
+    for (int i = 0; i < 60; ++i) clicks.push_back(rng() % 2 ? 1 : -1);
+    timer.now = 0;
+    for (size_t i = 0; i < clicks.size(); ++i) {
+        SCOPED_TRACE(testing::Message() << "click " << i << " (" << clicks[i] << ")");
+        const double before = v.getMaxPrice() - v.getMinPrice();
+        z.zoomPriceClicks(clicks[i], 100);
+        const double after = v.getMaxPrice() - v.getMinPrice();
+        EXPECT_EQ(v.priceSpanCropsForTest(), 0u) << "the commit kept the chosen span (" << after << ")";
+        EXPECT_LE(after, std::max(256.0, before) * (1 + 1e-12));
+        if (i >= 3 && rng() % 3 == 0) { // some glide frames in between, and a commit
+            timer.now += 24;
+            c.advanceFrame(timer.now);
+            if (c.glide().price.active) env.tick = c.glide().row.tick;
+        }
+    }
+}
+
+// A gesture's release reads its intended scale, not the frame the coverage clamp holds
+// back before a coarser tick commits: Manual $1 (h 0.25) over $400, four outward steps
+// of 0.6 (stored $3086.42; the clamp holds the frame at $2800 while $1 is drawn). The
+// release lands on the same rung whether or not the coarser tick committed first, and
+// never inward of the gesture.
+TEST_F(ZoomTest, AGestureReleaseDoesNotDependOnTheTickCommit) {
+    const double H = 400;
+    env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+        return heatmap::flooredTickUnitsIf(1, int64_t(std::llround(env.tick)), (view.priceHi - view.priceLo) / H,
+                                           [](int64_t) { return true; }, 0.25);
+    };
+    double landed[2] = {0, 0};
+    for (const bool committed : {false, true}) {
+        SCOPED_TRACE(committed ? "the coarser tick committed first" : "released before the commit");
+        c.zoomGlide().endZoomGlide();
+        env.tick = 1;
+        v.setViewport(0, 100000, 99'800, 100'200);
+        v.setMaxSpans(0, 262'144);
+        for (int i = 0; i < 4; ++i) z.zoomContinuous(0.6, 400, 200, false, true);
+        const double stored = v.getMaxPrice() - v.getMinPrice();
+        EXPECT_NEAR(stored, 400 / std::pow(0.6, 4), 1e-6);
+        if (committed)
+            env.tick = double(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}));
+        z.endZoomGesture();
+        c.zoomGlide().endZoomGlide();
+        landed[committed] = v.getMaxPrice() - v.getMinPrice();
+        EXPECT_GE(landed[committed], stored / chart_raster::kZoomStepRatio) << "not reversed inward";
+    }
+    EXPECT_DOUBLE_EQ(landed[0], landed[1]);
 }
 
 TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {

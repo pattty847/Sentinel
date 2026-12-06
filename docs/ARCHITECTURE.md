@@ -171,8 +171,9 @@ thread before a later frame draws it. Manual draws the locked preset, or with ro
 one device pixel the finest coarser preset with rows of one device pixel that still builds every row it
 builds; when none does, the finest such preset on the grids it builds on in view (`alignedToBuiltGrids`:
 $5 on a $1 source, never $2.50), else the plain floor: the floor wins over coverage (the choice, its
-memory and the header's tick stay; the indicator says "Showing $X: $Y rows would be under 1 px at this
-zoom", and "Some $Y data in view is veiled at $X" when the drawn tick does not keep its rows); rows no source builds veil (data never coarsens the view). `chooseTick`,
+memory and the header's tick stay; the indicator says "Showing $X: $Y rows are too thin at this
+zoom", and "Some $Y data in view is veiled at $X" when the drawn tick does not keep its rows, as the
+chooser decided over the merged history and live summary); rows no source builds veil (data never coarsens the view). `chooseTick`,
 `predictTickUnits` (the zoom rungs) and `solveAutoPriceFit` (the auto price scale) apply
 the same floor. When nothing coarser builds, the drawn tick is the plain one-pixel floor
 (the rows veil); Auto with nothing buildable in view keeps its tick, floored the same way. While
@@ -183,7 +184,9 @@ unless the requested tick is past the end of the preset ladder. A fit with a tic
 searched as a fixed point of the frame's prediction (`fitToPredictedTick`), so it lands on
 whole rows of the tick the frame draws; with no tick yet, or when the search finds none, the
 raw window stays (it rests free). A glide or gesture frame never draws rows thinner than the
-coverage loop covers (`withMinRows` until the coarser tick commits). The tile node does not
+coverage loop covers (`withMinRows` until the coarser tick commits); that clamp constrains only what
+the frame draws: clicks, gestures and their release read the unclamped camera
+(`ChartCamera::intendedCameraNow`) and the stored span, as the commit does. The tile node does not
 draw a held or fading bin of another tick whose rows are that thin; when the whole held
 picture is that thin it stops holding, and the target's ready spans and live bin draw (its
 pending spans draw loading). A tick or Auto/Manual change keeps the stored price bounds and

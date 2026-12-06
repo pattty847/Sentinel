@@ -212,6 +212,15 @@ public:
     LabelRequest postedLabelRequest() const { return labelsPosted_ ? postedLabels_ : LabelRequest{}; }
     // Tests: Frame::capture for the next frames (nullptr: none).
     void setCaptureForTest(std::shared_ptr<HeatmapCellCapture> capture) { capture_ = std::move(capture); }
+    // Tests: the chooser over a given snapshot and merged (history and live) summary, its
+    // tick committed at once (no controller).
+    void chooseTickForTest(std::shared_ptr<const SpanSet> snapshot, std::shared_ptr<const ResolutionSummary> merged,
+                           const ViewWindow &view) {
+        snapshot_ = std::move(snapshot);
+        resolution_ = std::move(merged);
+        setView(view, true);
+        tickUnits_ = chooseTick(view);
+    }
 
 signals:
     void symbolChanged();
@@ -273,6 +282,7 @@ private:
         bool operator==(const TickKey &) const = default;
     } tickKey_;
     int64_t chosenUnits_ = 0; // the tick chooseTick drew for tickKey_
+    bool chosenVeils_ = false; // a Manual tick drawn as chosenUnits_ does not keep the rows it builds
     // Reused by the tick checks (chooseTick, predictTickUnits, buildsTick): the GUI
     // thread, or the render thread while the GUI thread is blocked.
     mutable TickScratch tickScratch_;
@@ -322,6 +332,8 @@ private:
     void onLabelRetry();
     void resetLabels(bool newEpoch);
     int64_t chooseTick(const ViewWindow &view);
+    // The summary the chooser reads: history merged with the live window's columns.
+    const ResolutionSummary &currentSummary() const;
     // `requested` (the Manual choice or Auto's pick) with rows of at least one device px
     // in `view` (flooredTickUnitsIf; Manual: a preset that builds every row it builds, else
     // one on the grids it builds on, else the plain floor).

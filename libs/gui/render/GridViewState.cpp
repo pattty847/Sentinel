@@ -50,6 +50,7 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
     const double currentSpan = m_timeWindowValid ? m_maxPrice - m_minPrice : 0.0;
     if (const double bound = std::max(m_maxPriceSpan, currentSpan);
         !fitted && m_maxPriceSpan > 0 && priceMax - priceMin > bound) {
+        ++m_priceSpanCrops;
         const double centre = (priceMin + priceMax) * 0.5;
         priceMin = centre - bound * 0.5;
         priceMax = centre + bound * 0.5;

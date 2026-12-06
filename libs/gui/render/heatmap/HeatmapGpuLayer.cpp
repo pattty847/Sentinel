@@ -448,10 +448,11 @@ void HeatmapGpuLayer::refreshPresets() {
 
 // ------------------------------------------------------------------ frame
 int64_t HeatmapGpuLayer::chooseTick(const ViewWindow &view) {
-    if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return keptTickFor(view); // nothing built yet
-    // The history summary merged with the live window's columns (S5L-b
-    // latestResolution(); a live revision never replaces the SpanSet).
-    const ResolutionSummary &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
+    if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) { // nothing built yet
+        chosenVeils_ = false;
+        return keptTickFor(view);
+    }
+    const ResolutionSummary &summary = currentSummary();
     const double heightPx = heightPx_ * dpr_;
     const bool manual = manualTickLocked();
     TickKey key{snapshot_->version, &summary, view, heightPx, settings_.minRowPx, settings_.hysteresis, autoUnits_,
@@ -470,9 +471,19 @@ int64_t HeatmapGpuLayer::chooseTick(const ViewWindow &view) {
         requested = autoUnits_ > 0 ? autoUnits_ : tickUnits_;
     }
     chosenUnits_ = drawnTickFor(requested, manual, view, summary);
+    // The indicator reports this decision: a coarser Manual tick that does not keep its rows.
+    chosenVeils_ = manual && requested > 0 && chosenUnits_ > requested &&
+                   !keepsBuiltRows(summary, requested, chosenUnits_, view.timeLoMs, view.timeHiMs, view.priceLo,
+                                   view.priceHi, tickScratch_);
     key.current = autoUnits_;
     tickKey_ = key;
     return chosenUnits_;
+}
+
+// The history summary merged with the live window's columns (S5L-b latestResolution(); a
+// live revision never replaces the SpanSet). Requires a snapshot.
+const ResolutionSummary &HeatmapGpuLayer::currentSummary() const {
+    return resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
 }
 
 int64_t HeatmapGpuLayer::drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
@@ -562,7 +573,7 @@ void HeatmapGpuLayer::commitProposedTick() {
 
 int64_t HeatmapGpuLayer::predictTickUnits(const ViewWindow &view) const {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || !priceKnown_) return keptTickFor(view);
-    const ResolutionSummary &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
+    const ResolutionSummary &summary = currentSummary();
     if (manualTickLocked()) return drawnTickFor(isPresetUnits(manualUnits_) ? manualUnits_ : 0, true, view, summary);
     if (autoPriceTick_) return drawnTickFor(*autoPriceTick_, false, view, summary);
     const int64_t units = autoTickUnits(summary, autoUnits_, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi,
@@ -572,7 +583,7 @@ int64_t HeatmapGpuLayer::predictTickUnits(const ViewWindow &view) const {
 
 bool HeatmapGpuLayer::hasCurrentResolution() const {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return false;
-    const auto &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
+    const auto &summary = currentSummary();
     return summary.tfMs == tfMs_ && !summary.columns.empty();
 }
 
@@ -583,7 +594,7 @@ void HeatmapGpuLayer::armStartupTick() {
 
 bool HeatmapGpuLayer::buildsTick(int64_t units, const ViewWindow &candidate) const {
     if (!hasCurrentResolution()) return false;
-    const auto &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
+    const auto &summary = currentSummary();
     return buildsInView(summary, units, candidate.timeLoMs, candidate.timeHiMs, candidate.priceLo, candidate.priceHi,
                         tickScratch_);
 }
@@ -875,20 +886,16 @@ QString HeatmapGpuLayer::resolutionIndicator() const {
     const double scale = priceScale();
     const auto unit = PriceUnits::instance().unitFor(QString::fromStdString(symbol_));
     QStringList parts;
-    // Manual rows under one device pixel draw a coarser tick (flooredTickUnitsIf).
-    const double heightDev = heightPx_ * dpr_, span = view_.priceHi - view_.priceLo;
-    if (manualTickLocked() && manualUnits_ > 0 && tickUnits_ > manualUnits_ && heightDev > 0 && span > 0 &&
-        double(manualUnits_) * heightDev / (span * scale) < 1 + std::clamp(settings_.hysteresis, 0.0, 0.9)) {
-        parts << QStringLiteral("Showing %1: %2 rows would be under 1 px at this zoom.")
+    // A Manual tick drawn coarser (its rows too thin: flooredTickUnitsIf, with hysteresis),
+    // as the chooser decided it over the same summary.
+    if (manualTickLocked() && manualUnits_ > 0 && tickUnits_ > manualUnits_) {
+        parts << QStringLiteral("Showing %1: %2 rows are too thin at this zoom.")
                      .arg(money(fromUnits(tickUnits_, scale), unit), money(fromUnits(manualUnits_, scale), unit));
-        // No coarser tick with such rows keeps every row the Manual tick builds here.
-        TickScratch scratch;
-        if (!keepsBuiltRows(snapshot_->resolution, manualUnits_, tickUnits_, view_.timeLoMs, view_.timeHiMs,
-                            view_.priceLo, view_.priceHi, scratch))
+        if (chosenVeils_ && chosenUnits_ == tickUnits_)
             parts << QStringLiteral("Some %1 data in view is veiled at %2.")
                          .arg(money(fromUnits(manualUnits_, scale), unit), money(fromUnits(tickUnits_, scale), unit));
     }
-    const auto ranges = veiledRanges(snapshot_->resolution, tickUnits_, view_.timeLoMs, view_.timeHiMs, view_.priceLo,
+    const auto ranges = veiledRanges(currentSummary(), tickUnits_, view_.timeLoMs, view_.timeHiMs, view_.priceLo,
                                      view_.priceHi);
     if (!ranges.empty()) {
         int64_t start = INT64_MAX, end = INT64_MIN, lo = INT64_MAX, hi = INT64_MIN;
@@ -1059,7 +1066,7 @@ QVariantMap HeatmapGpuLayer::metrics() const {
     // The finest source tick in view (rule 4: what Auto can reach here).
     if (snapshot_ && snapshot_->tfMs == tfMs_) {
         int64_t finest = 0;
-        for (const auto &column : snapshot_->resolution.columns) {
+        for (const auto &column : currentSummary().columns) {
             if (!(double(column.startMs) < view_.timeHiMs && double(column.startMs + tfMs_) > view_.timeLoMs)) continue;
             for (const auto &source : column.sources)
                 if (source.state == BucketState::Present && source.commonUnits > 0 && !source.bands.empty())

@@ -67,6 +67,12 @@ double ZoomController::zoomOutLimit(double maximum, double current) {
   return maximum > 0 ? std::max(maximum, current) : maximum;
 }
 
+// The current span the maximum is read against: the stored one (a glide's committed
+// target), as GridViewState::setViewport applies it, so a commit never crops a chosen span.
+double ZoomController::storedPriceSpan() const {
+  return getViewState()->getMaxPrice() - getViewState()->getMinPrice();
+}
+
 double ZoomController::clampSpan(double span, double current, double maximum, double minimum, int clicks) {
   if (clicks < 0 && maximum > 0) span = std::min(span, zoomOutLimit(maximum, current));
   if (clicks > 0 && minimum > 0) span = std::max(span, std::min(current, minimum));
@@ -117,7 +123,7 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
   chart_raster::RowRung row = baseRow;
   if (price && environment_.drawnTick() > 0)
     row = chart_raster::rowRung(baseRow, clicks, int(H), getViewState()->minPriceSpan(),
-                                zoomOutLimit(getViewState()->maxPriceSpan(), drawn.drawnMaxPrice - drawn.drawnMinPrice),
+                                zoomOutLimit(getViewState()->maxPriceSpan(), storedPriceSpan()),
                                 controller_.camera().tickPredictor(tickStart, tickEnd, ap, fracY));
   row = clickPriceFallback(row, baseRow, clicks, price);
   const bool zoomTime = timeMoves, zoomPrice = price && !(row == baseRow);
@@ -188,7 +194,7 @@ void ZoomController::zoomClicks(int clicks, double x, double y, bool time, bool 
   // keeps price centred: its span zooms about the locked centre.
   price = price && !getViewState()->autoPriceScale();
   y = controller_.midLock().zoomAnchorY(y, height(), price);
-  const auto drawn = controller_.camera().rasterCameraNow(false); // what is on screen now (a glide in flight included)
+  const auto drawn = controller_.camera().intendedCameraNow(false); // the scale now (a glide in flight included)
   if (!time && !price) return;
   if (!drawn.valid) {
     // Nothing drawn yet (no tick or size): the stored view by the ratio, no glide.
@@ -275,7 +281,7 @@ void ZoomController::zoomContinuousFor(double factor, double x, double y, bool t
   // its stored bounds and its whole pixels.
   auto& glide = controller_.glide();
   const bool starting = !glide.gesture;
-  const auto cam = controller_.camera().rasterCameraNow(false);
+  const auto cam = controller_.camera().intendedCameraNow(false);
   if (!cam.valid) {
     if (!glide.gesture) zoomStoredView(factor, x, y, time, price); // nothing drawn yet
     return;
@@ -316,7 +322,7 @@ void ZoomController::endWheelGesture() {
 chart_raster::RowRung ZoomController::releasePriceRung(const chart_raster::RasterCamera& from,
                                                        const chart_raster::TickAt& tickAt) const {
   const double maximum = getViewState()->maxPriceSpan(), minimum = getViewState()->minPriceSpan();
-  const double current = getViewState()->getMaxPrice() - getViewState()->getMinPrice();
+  const double current = storedPriceSpan();
   const double bound = zoomOutLimit(maximum, current);
   const int H = int(from.heightDev);
   const auto row = chart_raster::nearestRowRung(from.pxPerPrice(), H, minimum, bound, tickAt);
@@ -330,7 +336,7 @@ void ZoomController::endZoomGesture() {
   if (settleTimer_) settleTimer_->stop();
   axisDragHeld_ = false;
   if (!controller_.glide().gesture) return;
-  const auto from = controller_.camera().rasterCameraNow(false); // the continuous camera on the gesture's axes, as drawn
+  const auto from = controller_.camera().intendedCameraNow(false); // the gesture's continuous camera (unclamped)
   const auto restBefore = controller_.camera().restCameraNow(false);
   controller_.glide().gesture = false;
   sLog_Probe("zoom.gesture", "end");

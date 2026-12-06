@@ -8,6 +8,7 @@
 // Benchmark: test_heatmap_tick_choice --gtest_also_run_disabled_tests
 //            --gtest_filter='HeatmapTickChoice.DISABLED_*'
 #include "SyntheticHmc2Fixture.hpp"
+#include "heatmap/HeatmapSpanPlanner.hpp"
 #include "lab/LabData.hpp"
 #include "lab/LabItem.hpp"
 #include "render/ChartRaster.hpp"
@@ -397,6 +398,64 @@ TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
     const ViewWindow empty{wide.timeLoMs - before, wide.timeHiMs - before, wide.priceLo, wide.priceHi};
     layer.setView(empty, true);
     expectDrawable(empty, "empty history");
+}
+
+// One source's minute columns on a native grid of `tick` units over the price units
+// [lo, end), for [t0, t1).
+heatmap::SparseColumns bandColumns(int64_t tick, int64_t lo, int64_t end, int64_t t0, int64_t t1) {
+    heatmap::SparseColumns out{"BTC-USD", "test", minute, t0, t1, {}, {}};
+    out.scannedRanges = {{t0, t1}};
+    for (int64_t t = t0; t < t1; t += minute) {
+        heatmap::NativeColumn n;
+        n.grid = {1, tick, 100};
+        n.observedMs = uint64_t(minute);
+        n.coverage[0] = {{lo / tick, end / tick - 1, uint64_t(minute)}};
+        n.coverage[1] = n.coverage[0];
+        out.columns.push_back({t, uint64_t(minute), 0, {n}});
+    }
+    return out;
+}
+
+// The resolution indicator reports the chooser's own decision over the merged (history
+// and live) summary: Manual $1 at $1,000 over 400 px draws $5. With $1 history over
+// [$99,000, $101,000) only, $5 keeps every $1 row: the notice says the rows are too thin.
+// When the newest (live) column holds only the band [$99,996, $100,004), no preset with
+// rows of 1 px keeps it ($5 is on its grid): the notice adds that the $1 data veils at $5.
+TEST(HeatmapTickChoice, TheIndicatorReportsTheChoosersDecisionOverTheMergedSummary) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("BTC-USD");
+    layer.setTimeframeMs(minute);
+    layer.setSurface(1500, 400, 1);
+    auto settings = layer.settings();
+    settings.tickMode = heatmap::TickMode::Manual;
+    settings.manualTick = 100;
+    settings.hysteresis = 0.25;
+    layer.setSettings(settings, true);
+    ASSERT_TRUE(layer.manualTickLocked());
+    const int64_t t0 = epoch, t1 = epoch + 3 * minute;
+    const ViewWindow view{double(t0), double(t1), 99'500, 100'500};
+    auto history = std::make_shared<heatmap::SpanSet>();
+    history->version = 1;
+    history->symbol = "BTC-USD";
+    history->tfMs = minute;
+    history->priceScale = 100;
+    history->priceScaleKnown = true;
+    history->resolution = heatmap::summarizeResolution(bandColumns(100, 9'900'000, 10'100'000, t0, t1 - minute),
+                                                       "any.history", minute, t0, t1 - minute);
+    auto plain = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
+    layer.chooseTickForTest(history, plain, view);
+    EXPECT_EQ(layer.tickUnits(), 500);
+    QString text = layer.resolutionIndicator();
+    EXPECT_TRUE(text.contains("rows are too thin at this zoom")) << text.toStdString();
+    EXPECT_FALSE(text.contains("veiled at")) << text.toStdString();
+    auto merged = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
+    heatmap::mergeResolution(*merged, heatmap::summarizeResolution(bandColumns(100, 9'999'600, 10'000'400, t1 - minute, t1),
+                                                                   "any.live", minute, t1 - minute, t1));
+    layer.chooseTickForTest(history, merged, view);
+    EXPECT_EQ(layer.tickUnits(), 500) << "$5 on the $1 grid";
+    text = layer.resolutionIndicator();
+    EXPECT_TRUE(text.contains("rows are too thin at this zoom")) << text.toStdString();
+    EXPECT_TRUE(text.contains("data in view is veiled at")) << text.toStdString();
 }
 
 TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
