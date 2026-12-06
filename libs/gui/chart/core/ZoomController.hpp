@@ -76,6 +76,7 @@ private:
     std::pair<int, int> columnLimits(double W, double tf) const;
     static double zoomOutLimit(double maximum, double current);
     double storedPriceSpan() const;
+    bool keepsDirection(chart_raster::RowRung row, int clicks, double heightDev) const;
     chart_raster::RowRung releasePriceRung(const chart_raster::RasterCamera& from,
                                            const chart_raster::TickAt& tickAt) const;
     static double clampTimeSpan(double span, double current, double maximum, double minimum);

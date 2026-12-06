@@ -103,6 +103,14 @@ chart_raster::RowRung ZoomController::clickPriceFallback(chart_raster::RowRung r
 
 // `drawn`: the scale the click steps from (unclamped); `shown`: the picture whose time and
 // price under the cursor stay put.
+// A click never moves the committed span against its direction (e.g. from a free view
+// wider than every rung inside the limit): false sends price back to its base.
+bool ZoomController::keepsDirection(chart_raster::RowRung row, int clicks, double heightDev) const {
+  const double span = row.tick < 0 ? -row.tick : row.rowPx > 0 ? heightDev * row.tick / row.rowPx : 0;
+  const double stored = storedPriceSpan();
+  return !(span > 0) || (clicks < 0 ? span >= stored * (1 - 1e-12) : span <= stored * (1 + 1e-12));
+}
+
 ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::RasterCamera& drawn,
     const chart_raster::RasterCamera& shown, int clicks, QPointF point, bool time, bool price) const {
   const double W = drawn.widthDev, H = drawn.heightDev, tf = double(controller_.session().timeframeMs);
@@ -129,11 +137,7 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
                                 zoomOutLimit(getViewState()->maxPriceSpan(), storedPriceSpan()),
                                 controller_.camera().tickPredictor(tickStart, tickEnd, ap, fracY));
   row = clickPriceFallback(row, baseRow, clicks, price);
-  // A click never moves the committed span against its direction (e.g. from a free view
-  // wider than every rung inside the limit): then price stays.
-  if (const double span = row.tick < 0 ? -row.tick : row.rowPx > 0 ? H * row.tick / row.rowPx : 0;
-      span > 0 && (clicks < 0 ? span < storedPriceSpan() * (1 - 1e-12) : span > storedPriceSpan() * (1 + 1e-12)))
-    row = baseRow;
+  if (!keepsDirection(row, clicks, H)) row = baseRow;
   const bool zoomTime = timeMoves, zoomPrice = price && !(row == baseRow);
   return {fracX, fracY, baseCol, baseRow, col, row, at, ap, zoomTime, zoomPrice};
 }
