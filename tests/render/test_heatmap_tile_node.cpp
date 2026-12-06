@@ -1128,6 +1128,7 @@ TEST(HeatmapTileNodeScene, AHeldPictureTooThinToDrawGivesWayToTheReadyTarget) {
         EXPECT_GT(drawnSpans(), 0u) << "the ready target span draws";
         EXPECT_FALSE(loadingOverFirstTile()) << "loading only where the target is pending";
         EXPECT_GE(stats.loadingSlots.load(), 1u) << "the pending span draws loading";
+        EXPECT_EQ(stats.fallbackSlots.load(), 0u) << "a too-thin old bin is no slot fallback (not kept)";
     }
     EXPECT_EQ(stats.missingDraws.load(), 0u);
 }

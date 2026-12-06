@@ -279,6 +279,20 @@ bool keepsBuiltRows(const ResolutionSummary &summary, int64_t fine, int64_t coar
     return true;
 }
 
+bool alignedToBuiltGrids(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo,
+                         double timeHi) {
+    bool any = false;
+    for (const auto &column : summary.columns) {
+        if (!inView(column, summary.tfMs, timeLo, timeHi)) continue;
+        for (const auto &source : column.sources) {
+            if (source.state != BucketState::Present || !buildsOn(fine, source.commonUnits)) continue;
+            if (!buildsOn(coarse, source.commonUnits)) return false;
+            any = true;
+        }
+    }
+    return any;
+}
+
 int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,
                       double priceLo, double priceHi, double heightPx, const AutoTickParams &params,
                       TickScratch &scratch) {

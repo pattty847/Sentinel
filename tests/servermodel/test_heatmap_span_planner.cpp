@@ -203,6 +203,42 @@ TEST(HeatmapSpanPlanner, ACoarserManualTickKeepsEveryRowTheManualTickBuilds) {
     EXPECT_TRUE(keepsBuiltRows(s, 100, 200, 5 * tf, 6 * tf, 94, 106, scratch));
 }
 
+// When no coarser preset with rows of one device px keeps the rows a Manual tick builds
+// (a $1 band [99996, 100004) only, narrower than any coarser bin), the floor still wins,
+// in order: a preset on the grid the Manual tick builds on ($5 on the $1 grid, never
+// $2.50), else the plain floor. The $1 data then veils at the drawn tick (the indicator
+// says so). Every result is a fixed point across a zoom and pan sweep, with and without
+// a coarse $10 source that keeps the band.
+TEST(HeatmapSpanPlanner, AManualFloorWithNoKeepingPresetTakesTheBuiltGridThenThePlainFloor) {
+    const auto band = summarizeResolution(data(100, 9'999'600, 10'000'400), "any.fine", tf, 0, 2 * tf);
+    TickScratch scratch;
+    auto drawn = [&](const ResolutionSummary &s, int64_t current, double lo, double hi, double t0, double t1) {
+        return flooredTickUnitsIf(100, current, (hi - lo) * 100 / 400, [&](int64_t p) {
+            return keepsBuiltRows(s, 100, p, t0, t1, lo, hi, scratch);
+        }, 0.25, [&](int64_t p) { return alignedToBuiltGrids(s, 100, p, t0, t1); });
+    };
+    EXPECT_EQ(drawn(band, 200, 99'500, 100'500, 0, 2 * tf), 500) << "$5 on the $1 grid, not $2.50";
+    EXPECT_FALSE(alignedToBuiltGrids(band, 100, 250, 0, 2 * tf));
+    EXPECT_TRUE(alignedToBuiltGrids(band, 100, 500, 0, 2 * tf));
+    EXPECT_FALSE(keepsBuiltRows(band, 100, 500, 0, 2 * tf, 99'500, 100'500, scratch)) << "veiled at $5: indicated";
+    EXPECT_FALSE(alignedToBuiltGrids(band, 100, 500, 5 * tf, 6 * tf)) << "no grid in view";
+    // A coarse $10 source over [99000, 101000) keeps the band: it is drawn instead.
+    auto kept = band;
+    mergeResolution(kept, summarizeResolution(data(1000, 9'900'000, 10'100'000), "any.coarse", tf, 0, 2 * tf));
+    EXPECT_EQ(drawn(kept, 200, 99'500, 100'500, 0, 2 * tf), 1000);
+    for (const ResolutionSummary *s : {&band, static_cast<const ResolutionSummary *>(&kept)}) {
+        int64_t current = 100;
+        for (int k = 0; k <= 400; ++k) {
+            const double span = 300 * std::pow(1.02, k < 200 ? k : 400 - k); // out, then in
+            const double centre = 100'000 + 3 * (k % 50);                     // and a pan
+            const double lo = centre - span / 2, hi = centre + span / 2;
+            current = drawn(*s, current, lo, hi, 0, 2 * tf);
+            EXPECT_GE(double(current) * 400 / ((hi - lo) * 100), 1.0 - 1e-9) << "span " << span;
+            EXPECT_EQ(drawn(*s, current, lo, hi, 0, 2 * tf), current) << "fixed point at span " << span;
+        }
+    }
+}
+
 TEST(HeatmapSpanPlanner, CoverageHolesCannotClaimTheFineBand) {
     auto fine = data(100, 9500, 10500);
     const auto coarse = data(500, 0, 20000);

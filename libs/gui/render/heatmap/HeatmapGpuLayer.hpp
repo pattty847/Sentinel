@@ -323,7 +323,8 @@ private:
     void resetLabels(bool newEpoch);
     int64_t chooseTick(const ViewWindow &view);
     // `requested` (the Manual choice or Auto's pick) with rows of at least one device px
-    // in `view` (flooredTickUnitsIf; Manual: a preset that builds every row it builds).
+    // in `view` (flooredTickUnitsIf; Manual: a preset that builds every row it builds, else
+    // one on the grids it builds on, else the plain floor).
     int64_t drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
                          const ResolutionSummary &summary) const;
     // The tick drawn while no snapshot of this symbol and timeframe is chosen from (or the

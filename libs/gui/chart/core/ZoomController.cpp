@@ -61,8 +61,14 @@ double ZoomController::clampPriceSpan(double span, double current, double maximu
   return clampSpan(span, current, maximum, minimum, span > current ? -1 : span < current ? 1 : 0);
 }
 
+// The maximum bounds zoom-outs only: a view already wider keeps its span (every route:
+// clicks, continuous updates, stored-view zoom, the gesture's release).
+double ZoomController::zoomOutLimit(double maximum, double current) {
+  return maximum > 0 ? std::max(maximum, current) : maximum;
+}
+
 double ZoomController::clampSpan(double span, double current, double maximum, double minimum, int clicks) {
-  if (clicks < 0 && maximum > 0) span = std::min(span, std::max(current, maximum));
+  if (clicks < 0 && maximum > 0) span = std::min(span, zoomOutLimit(maximum, current));
   if (clicks > 0 && minimum > 0) span = std::max(span, std::min(current, minimum));
   return span;
 }
@@ -110,7 +116,8 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
   const qint64 tickEnd = timeMoves ? targetStart + targetSpan : getViewState()->getVisibleTimeEnd();
   chart_raster::RowRung row = baseRow;
   if (price && environment_.drawnTick() > 0)
-    row = chart_raster::rowRung(baseRow, clicks, int(H), getViewState()->minPriceSpan(), getViewState()->maxPriceSpan(),
+    row = chart_raster::rowRung(baseRow, clicks, int(H), getViewState()->minPriceSpan(),
+                                zoomOutLimit(getViewState()->maxPriceSpan(), drawn.drawnMaxPrice - drawn.drawnMinPrice),
                                 controller_.camera().tickPredictor(tickStart, tickEnd, ap, fracY));
   row = clickPriceFallback(row, baseRow, clicks, price);
   const bool zoomTime = timeMoves, zoomPrice = price && !(row == baseRow);
@@ -302,6 +309,23 @@ void ZoomController::endWheelGesture() {
   endZoomGesture();
 }
 
+// The price rung a gesture's release settles on: the nearest whole-row rung inside the
+// limits, the maximum read as for every zoom (a view wider than it keeps its span). On such
+// a view, when the nearest rung lies outside it only because of the maximum, the release
+// keeps the gesture's view (never inward past that rung because of the limit).
+chart_raster::RowRung ZoomController::releasePriceRung(const chart_raster::RasterCamera& from,
+                                                       const chart_raster::TickAt& tickAt) const {
+  const double maximum = getViewState()->maxPriceSpan(), minimum = getViewState()->minPriceSpan();
+  const double current = getViewState()->getMaxPrice() - getViewState()->getMinPrice();
+  const double bound = zoomOutLimit(maximum, current);
+  const int H = int(from.heightDev);
+  const auto row = chart_raster::nearestRowRung(from.pxPerPrice(), H, minimum, bound, tickAt);
+  if (!(maximum > 0) || !(current > maximum)) return row;
+  const auto nearest = chart_raster::nearestRowRung(from.pxPerPrice(), H, minimum, 0, tickAt);
+  if (nearest.rowPx > 0 && double(H) * nearest.tick / nearest.rowPx > bound * (1 + 1e-12)) return {};
+  return row;
+}
+
 void ZoomController::endZoomGesture() {
   if (settleTimer_) settleTimer_->stop();
   axisDragHeld_ = false;
@@ -329,9 +353,7 @@ void ZoomController::endZoomGesture() {
   const qint64 tickStart = controller_.glide().gestureTime ? start : getViewState()->getVisibleTimeStart();
   const qint64 tickEnd = controller_.glide().gestureTime ? start + span : getViewState()->getVisibleTimeEnd();
   chart_raster::RowRung row{from.tick, from.rowPx};
-  if (price)
-    row = chart_raster::nearestRowRung(from.pxPerPrice(), int(H), getViewState()->minPriceSpan(),
-                                       getViewState()->maxPriceSpan(), controller_.camera().tickPredictor(tickStart, tickEnd, ap, fracY));
+  if (price) row = releasePriceRung(from, controller_.camera().tickPredictor(tickStart, tickEnd, ap, fracY));
   if (!setZoomRung(from, fracX, fracY, controller_.glide().gestureTime, col, price && row.rowPx > 0, row)) {
     emit updateRequested();
     return;

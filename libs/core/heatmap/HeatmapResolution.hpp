@@ -132,39 +132,51 @@ inline int64_t autoTickUnits(int64_t currentUnits, int64_t commonUnits, double u
 // ------------------------------------------------------------------ floor
 // The tick drawn for a requested one (the Manual choice, or Auto's pick) with a floor of
 // one device pixel per row. `current` is the tick drawn now, `unitsPerPx` price units per
-// device pixel of the view, `builds(p)` whether a coarser preset p may be drawn instead.
+// device pixel of the view. A coarser preset p is taken from the first tier that has one
+// with rows of at least 1 px: `builds(p)` (it may be drawn instead, e.g. it keeps every
+// row the requested tick builds), then `aligned(p)` (it is drawn wherever its bins are
+// whole, e.g. a multiple of the data's grid), then any preset (the rows veil). The floor
+// wins over coverage: no tier leaves rows under 1 px.
 // - Requested rows of at least 1 px: the requested tick.
-// - Finer: the finest preset above it that builds with rows of at least 1 px; when none
-//   builds, the finest preset with such rows (buildability only ever coarsens or veils,
-//   it never leaves rows under 1 px).
-// - A coarser current tick stays while its rows are at least 1 px (and it builds, or
-//   nothing does) and no finer candidate (the requested one included) has rows of 1 + h;
+// - Finer: the finest preset above it in that tier with rows of at least 1 px.
+// - A coarser current tick stays while its rows are at least 1 px and it is in that tier,
+//   and no finer candidate of the tier (the requested one included) has rows of 1 + h;
 //   then the finest such one.
-// A fixed point: re-evaluating at the same zoom returns the same tick. The whole ladder
-// is searched (no menu cap). Past its end the requested tick stays (rows under 1 px).
-template <class Builds>
+// A fixed point: re-evaluating at the same zoom returns the same tick (the tier is a fact
+// of the view, not of the current tick). The whole ladder is searched (no menu cap). Past
+// its end the requested tick stays (rows under 1 px).
+template <class Builds, class Aligned>
 inline int64_t flooredTickUnitsIf(int64_t requested, int64_t current, double unitsPerPx, Builds builds,
-                                  double hysteresis) {
+                                  double hysteresis, Aligned aligned) {
     if (!isPresetUnits(requested) || !std::isfinite(unitsPerPx) || !(unitsPerPx > 0)) return requested;
     const double h = std::isfinite(hysteresis) ? std::clamp(hysteresis, 0.0, 0.9) : 0.0;
     // Rows of exactly one pixel (a fit of P = 1) count as one pixel despite rounding.
     auto rows = [&](int64_t p) { return double(p) / unitsPerPx * (1 + 1e-9); };
-    auto search = [&](double minPx, bool anyPreset) {
+    enum Tier { Builds_, Aligned_, Any };
+    auto inTier = [&](int64_t p, Tier tier) {
+        return p == requested || tier == Any || (tier == Builds_ ? builds(p) : aligned(p));
+    };
+    auto search = [&](double minPx, Tier tier) {
         for (const auto p : presetLadderUnits())
-            if (p >= requested && rows(p) >= minPx && (p == requested || anyPreset || builds(p))) return p;
+            if (p >= requested && rows(p) >= minPx && inTier(p, tier)) return p;
         return int64_t{0};
     };
     const bool coarsened = current > requested && isPresetUnits(current) && rows(current) >= 1;
     if (!coarsened && rows(requested) >= 1) return requested;
-    const int64_t builtFloor = search(1, false);
-    auto atLeast = [&](double minPx) { return builtFloor > 0 ? search(minPx, false) : search(minPx, true); };
-    if (coarsened && (builtFloor == 0 || builds(current))) {
-        const int64_t finer = atLeast(1 + h);
+    const Tier tier = search(1, Builds_) > 0 ? Builds_ : search(1, Aligned_) > 0 ? Aligned_ : Any;
+    if (coarsened && inTier(current, tier)) {
+        const int64_t finer = search(1 + h, tier);
         return finer > 0 && finer < current ? finer : current;
     }
     if (rows(requested) >= 1) return requested;
-    const int64_t floor = atLeast(1);
+    const int64_t floor = search(1, tier);
     return floor > 0 ? floor : requested;
+}
+// Without an aligned tier: coarser presets that build, else the plain floor.
+template <class Builds>
+inline int64_t flooredTickUnitsIf(int64_t requested, int64_t current, double unitsPerPx, Builds builds,
+                                  double hysteresis) {
+    return flooredTickUnitsIf(requested, current, unitsPerPx, builds, hysteresis, [](int64_t) { return false; });
 }
 
 // ------------------------------------------------------------------ Manual

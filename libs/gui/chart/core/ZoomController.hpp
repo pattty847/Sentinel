@@ -74,6 +74,9 @@ private:
     double height() const;
     std::pair<double, double> zoomFrac(double x, double y) const;
     std::pair<int, int> columnLimits(double W, double tf) const;
+    static double zoomOutLimit(double maximum, double current);
+    chart_raster::RowRung releasePriceRung(const chart_raster::RasterCamera& from,
+                                           const chart_raster::TickAt& tickAt) const;
     static double clampTimeSpan(double span, double current, double maximum, double minimum);
     static double clampPriceSpan(double span, double current, double maximum, double minimum);
     static double clampSpan(double span, double current, double maximum, double minimum, int clicks);

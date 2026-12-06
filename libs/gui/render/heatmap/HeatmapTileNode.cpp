@@ -1443,8 +1443,12 @@ void HeatmapTileNode::prepare() {
         for (const auto &s : slots_) {
             const Draw *previous = nullptr;
             if (!s.ready)
-                for (const auto &d : held_)
-                    if (!d.live && d.tile == s.tile && d.tfMs == tf) { previous = &d; break; }
+                for (const auto &d : held_) {
+                    if (d.live || d.tile != s.tile || d.tfMs != tf) continue;
+                    if (const Bin *bin = findBin(d.bin); bin && tooThin(*bin)) continue; // never drawn: not kept
+                    previous = &d;
+                    break;
+                }
             if (s.ready && s.bin) {
                 now_.push_back({s.bin->id, s.tile, tf, false, s.content});
                 ++ready;

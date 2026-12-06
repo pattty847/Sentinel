@@ -168,6 +168,37 @@ TEST_F(ZoomTest, ContinuousZoomOnAViewWiderThanTheLimitKeepsItsDirection) {
     }
 }
 
+// A gesture's release settles on a view wider than the maximum as every other zoom route
+// does: $2 rows of 2 px over a $400 view kept after the maximum fell from 512 to 256; an
+// outward gesture keeps 400 and its release stays there (it used to settle on $2 rows of
+// 4 px, $200); an inward one settles on the nearest rung when it lies inside the gesture's
+// view, else keeps that view.
+TEST_F(ZoomTest, AGestureReleaseOnAViewWiderThanTheLimitKeepsItsDirection) {
+    env.tick = 2;
+    env.predict = [](const heatmap::gpu::ViewWindow&) { return int64_t(2); };
+    v.setViewport(0, 100000, 800, 1200);
+    v.setMaxSpans(0, 256);
+    ASSERT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 400);
+    z.zoomContinuous(0.99, 400, 200, false, true);
+    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "the outward gesture keeps the view";
+    z.endZoomGesture();
+    c.zoomGlide().endZoomGlide();
+    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "the release keeps it";
+    // A slight inward gesture: the nearest rung ($400) is outside its view only because of
+    // the maximum, so the release keeps the gesture's view.
+    z.zoomContinuous(1.01, 400, 200, false, true);
+    z.endZoomGesture();
+    c.zoomGlide().endZoomGlide();
+    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 1.01, 1e-6) << "not inward past the nearest rung";
+    v.setViewport(0, 100000, 800, 1200);
+    z.zoomContinuous(1.3, 400, 200, false, true);
+    z.endZoomGesture();
+    c.zoomGlide().endZoomGlide();
+    const double span = v.getMaxPrice() - v.getMinPrice();
+    EXPECT_LT(span, 400 / 1.3 + 1e-9) << "the inward release lands inside the gesture's view";
+    EXPECT_NEAR(400 * 2 / span, std::round(400 * 2 / span), 1e-9) << "on whole rows";
+}
+
 // An accumulated Manual zoom-out (the reviewer's case: H 400, Manual $1 rows of one pixel,
 // price $100,000; eleven clicks at once, or eleven before any frame, target $500 rows):
 // until the coarser tick commits, a frame drawn at $1 would need 9 cells per pixel. The

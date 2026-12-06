@@ -484,7 +484,9 @@ int64_t HeatmapGpuLayer::drawnTickFor(int64_t requested, bool manual, const View
         return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
             return keepsBuiltRows(summary, requested, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi,
                                   tickScratch_);
-        }, settings_.hysteresis);
+        }, settings_.hysteresis, [&](int64_t p) {
+            return alignedToBuiltGrids(summary, requested, p, view.timeLoMs, view.timeHiMs);
+        });
     }
     return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
         return buildsInView(summary, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi, tickScratch_);
@@ -876,9 +878,16 @@ QString HeatmapGpuLayer::resolutionIndicator() const {
     // Manual rows under one device pixel draw a coarser tick (flooredTickUnitsIf).
     const double heightDev = heightPx_ * dpr_, span = view_.priceHi - view_.priceLo;
     if (manualTickLocked() && manualUnits_ > 0 && tickUnits_ > manualUnits_ && heightDev > 0 && span > 0 &&
-        double(manualUnits_) * heightDev / (span * scale) < 1 + std::clamp(settings_.hysteresis, 0.0, 0.9))
+        double(manualUnits_) * heightDev / (span * scale) < 1 + std::clamp(settings_.hysteresis, 0.0, 0.9)) {
         parts << QStringLiteral("Showing %1: %2 rows would be under 1 px at this zoom.")
                      .arg(money(fromUnits(tickUnits_, scale), unit), money(fromUnits(manualUnits_, scale), unit));
+        // No coarser tick with such rows keeps every row the Manual tick builds here.
+        TickScratch scratch;
+        if (!keepsBuiltRows(snapshot_->resolution, manualUnits_, tickUnits_, view_.timeLoMs, view_.timeHiMs,
+                            view_.priceLo, view_.priceHi, scratch))
+            parts << QStringLiteral("Some %1 data in view is veiled at %2.")
+                         .arg(money(fromUnits(manualUnits_, scale), unit), money(fromUnits(tickUnits_, scale), unit));
+    }
     const auto ranges = veiledRanges(snapshot_->resolution, tickUnits_, view_.timeLoMs, view_.timeHiMs, view_.priceLo,
                                      view_.priceHi);
     if (!ranges.empty()) {
