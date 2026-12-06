@@ -4,7 +4,10 @@
 // pixels). The raster camera is what the chart draws: an integer number of device
 // pixels per heatmap row (P) and per column (C), row and column edges on device
 // pixel edges, the zoom anchor kept within half a device pixel, and a drag applied
-// as whole device pixels. computeRaster() is pure arithmetic (no allocation, any
+// as whole device pixels. Rows are whole pixels only when the stored price span is a
+// whole-row view of the tick (wholeRowView); any other stored span (a tick change, a
+// resize, an explicit window) rests free on the price axis: exactly the stored window,
+// fractional rows drawn with coverage. computeRaster() is pure arithmetic (no allocation, any
 // thread): the render thread runs it once per frame, the GUI thread evaluates it for
 // the axis models, hit tests and the pan commit with the same inputs.
 #pragma once
@@ -53,11 +56,12 @@ struct RasterCamera {
     double tfMs = 0, tick = 0;
     // The drawn window (exactly what is on screen).
     double drawnStartMs = 0, drawnEndMs = 0, drawnMinPrice = 0, drawnMaxPrice = 0;
-    // The camera's continuous form. At rest (free == false) these are exactly P, C, n
-    // and m. During a zoom transition (a glide between rungs, a pinch) the camera is
-    // free: fractional pixels per row and column and a fractional origin, drawn with
-    // coverage in linear light; rowPx/colPx/topRowIndex/leftColIndex are then the
-    // target rung's (rest) integers.
+    // The camera's continuous form. At rest on a whole-row view (free == false) these are
+    // exactly P, C, n and m. Otherwise the camera is free: fractional pixels per row (and,
+    // during a zoom transition such as a glide or a pinch, per column) and a fractional
+    // origin, drawn with coverage in linear light; rowPx/colPx/topRowIndex/leftColIndex
+    // are then the nearest rest integers (a glide's: its target rung's). A free rest
+    // camera keeps whole columns: colPxF == colPx, leftF == leftColIndex.
     bool free = false;
     double rowPxF = 0, colPxF = 0, topF = 0, leftF = 0;
     // Item-relative device pixels.
@@ -73,6 +77,13 @@ struct RasterCamera {
 // Whole device pixels covered by a logical length (layout sizes are exact, so a
 // product a hair under an integer still counts it).
 int devicePixels(double logical, double dpr);
+// A stored span drawn with whole rows may end this far (device px) from where the
+// stored window ends: far below anything visible, far above the rounding of stored
+// prices (a $0.025 span at $100,000 is exact to ~1e-9 of itself).
+inline constexpr double kWholeRowTolerancePx = 1e-4;
+// True when heightDev * tick / priceSpan is a whole number P >= 1 of device pixels per
+// row, within kWholeRowTolerancePx over the height: the stored span draws with whole rows.
+bool wholeRowView(int heightDev, double tick, double priceSpan);
 // The integer step rule: keep `previous` while |r - previous| <= 0.5 + kStepBandPx,
 // else round (at least 1, at most kMaxCellPx).
 int stepPixels(double r, int previous);

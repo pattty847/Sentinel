@@ -390,7 +390,7 @@ TEST(LadderBadges, TheFrameCapKeepsTheLargestWallsIncludingLowerBands) {
 TEST(LadderBadges, ACappedCaptureDrawsOnlyKnownRowsAndNoUnobservedAges) {
     for (const int mode : {0, 1, 2}) { // level cap, word budget, book band
         SCOPED_TRACE(mode);
-        BadgeRig rig(camera(90, 150));
+        BadgeRig rig(camera(88, 152)); // 5 px rows
         chart::BookLadderFeed feed(rig.layer.mailbox());
         feed.setPorts({[&] { MappingFrameContext f; f.raster = rig.cam; return f; }, {}, {}, {}, {}});
         feed.setEnabled(true);

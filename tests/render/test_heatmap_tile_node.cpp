@@ -357,7 +357,7 @@ struct RasterRows {
     }
 };
 
-// B1: one hot row in an otherwise empty grid at today's Auto regime (2.4 px per row),
+// B1: one hot row in an otherwise empty grid on a whole-row view of 2 px per row,
 // 300 sub-pixel drag offsets: the hot row is always P = 2 device pixels tall, never 3.
 TEST(HeatmapDisplayRaster, AnIsolatedRowKeepsItsHeightAtEveryDragOffset) {
     Headless gpu;
@@ -371,7 +371,7 @@ TEST(HeatmapDisplayRaster, AnIsolatedRowKeepsItsHeightAtEveryDragOffset) {
     int drawn = 0;
     std::set<int> heights;
     for (int i = 0; i < 300; ++i) {
-        const auto cam = chart_raster::computeRaster(fx.view(2.4, -0.3 * i), prev);
+        const auto cam = chart_raster::computeRaster(fx.view(2.0, -0.3 * i), prev);
         ASSERT_TRUE(cam.valid);
         ASSERT_EQ(cam.rowPx, 2) << "offset " << i;
         prev = cam.step();
@@ -408,7 +408,7 @@ TEST(HeatmapDisplayRaster, EveryDrawnRowHasTheSameHeight) {
         const uint32_t k = uint32_t(bin - 100'020);
         return validCell | (3000u + k * 2900u) | ((k % 2) ? 0x8000u : 0u);
     });
-    for (const auto [r, expected] : {std::pair{2.4, 2}, {3.3, 3}, {4.7, 5}}) {
+    for (const auto [r, expected] : {std::pair{2.0, 2}, {3.0, 3}, {5.0, 5}}) {
         for (int i = 0; i < 12; ++i) {
             const auto cam = chart_raster::computeRaster(fx.view(r, 0.37 * i), {});
             ASSERT_TRUE(cam.valid);

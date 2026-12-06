@@ -18,9 +18,34 @@ int stepPixels(double r, int previous) {
     return static_cast<int>(std::clamp(std::round(r), 1.0, double(kMaxCellPx)));
 }
 
+bool wholeRowView(int heightDev, double tick, double priceSpan) {
+    if (heightDev <= 0 || !std::isfinite(tick) || !(tick > 0) || !std::isfinite(priceSpan) || !(priceSpan > 0))
+        return false;
+    const double r = double(heightDev) * tick / priceSpan;
+    if (!std::isfinite(r)) return false;
+    const double whole = std::round(r);
+    // Drawing P rows instead of r moves the chart's far edge by H * |r - P| / r device px.
+    return whole >= 1 && whole <= double(kMaxCellPx) &&
+           double(heightDev) * std::abs(r - whole) / r <= kWholeRowTolerancePx;
+}
+
 int maxColumnPixels(double tfMs) {
     return static_cast<int>(std::clamp(std::floor(tfMs), 1.0, double(kMaxCellPx)));
 }
+
+namespace {
+// The drawn window and validity of a free camera from its continuous form.
+void finishFree(RasterCamera &cam) {
+    cam.free = true;
+    cam.drawnStartMs = cam.leftF * cam.tfMs / cam.colPxF;
+    cam.drawnEndMs = cam.drawnStartMs + double(cam.widthDev) * cam.tfMs / cam.colPxF;
+    cam.drawnMaxPrice = cam.topF * cam.tick / cam.rowPxF;
+    cam.drawnMinPrice = cam.drawnMaxPrice - double(cam.heightDev) * cam.tick / cam.rowPxF;
+    cam.valid = std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnEndMs) && std::isfinite(cam.drawnMinPrice) &&
+                std::isfinite(cam.drawnMaxPrice) && cam.drawnEndMs > cam.drawnStartMs &&
+                cam.drawnMaxPrice > cam.drawnMinPrice && cam.rowPxF > 0 && cam.colPxF > 0;
+}
+} // namespace
 
 RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     RasterCamera cam;
@@ -62,25 +87,19 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.colPxF = C;
     cam.topF = double(cam.topRowIndex);
     cam.leftF = double(cam.leftColIndex);
+    if (!wholeRowView(cam.heightDev, tick, priceSpan)) {
+        // Not a whole-row view: the price axis rests on exactly the stored window.
+        cam.rowPxF = rRow;
+        cam.topF = fracY * double(cam.heightDev) + anchorPrice * rRow / tick + double(std::llround(dragY));
+        finishFree(cam);
+        return cam;
+    }
     cam.valid = std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnEndMs) && std::isfinite(cam.drawnMinPrice) &&
                 std::isfinite(cam.drawnMaxPrice) && cam.drawnEndMs > cam.drawnStartMs &&
                 cam.drawnMaxPrice > cam.drawnMinPrice;
     return cam;
 }
 
-namespace {
-// The drawn window and validity of a free camera from its continuous form.
-void finishFree(RasterCamera &cam) {
-    cam.free = true;
-    cam.drawnStartMs = cam.leftF * cam.tfMs / cam.colPxF;
-    cam.drawnEndMs = cam.drawnStartMs + double(cam.widthDev) * cam.tfMs / cam.colPxF;
-    cam.drawnMaxPrice = cam.topF * cam.tick / cam.rowPxF;
-    cam.drawnMinPrice = cam.drawnMaxPrice - double(cam.heightDev) * cam.tick / cam.rowPxF;
-    cam.valid = std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnEndMs) && std::isfinite(cam.drawnMinPrice) &&
-                std::isfinite(cam.drawnMaxPrice) && cam.drawnEndMs > cam.drawnStartMs &&
-                cam.drawnMaxPrice > cam.drawnMinPrice && cam.rowPxF > 0 && cam.colPxF > 0;
-}
-} // namespace
 
 RasterCamera continuousRaster(const RasterInputs &in) {
     RasterCamera cam = computeRaster(in, {}); // the dimensions, tick and the nearest rest integers
@@ -143,7 +162,8 @@ bool sameTimeAxis(const RasterCamera &a, const RasterCamera &b) {
 
 bool samePriceAxis(const RasterCamera &a, const RasterCamera &b) {
     return a.valid && b.valid && a.tick == b.tick && a.rowPx == b.rowPx && a.topRowIndex == b.topRowIndex &&
-           a.heightDev == b.heightDev && a.dpr == b.dpr;
+           a.heightDev == b.heightDev && a.dpr == b.dpr && a.free == b.free &&
+           (!a.free || (a.rowPxF == b.rowPxF && a.topF == b.topF));
 }
 
 RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
@@ -242,7 +262,7 @@ bool panShift(const RasterInputs &committed, RasterStep previous, QPointF drag, 
     if (!dragged.valid) return false;
     const double kx = std::isfinite(drag.x()) ? double(std::llround(drag.x() * dragged.dpr)) : 0.0;
     const double ky = std::isfinite(drag.y()) ? double(std::llround(drag.y() * dragged.dpr)) : 0.0;
-    priceShift = ky * dragged.tick / dragged.rowPx;
+    priceShift = ky * dragged.tick / dragged.rowPxF;
     // Whole ms nearest the exact shift first, then its neighbours: the first that
     // keeps the dragged columns (a fraction of a ms is a fraction of a pixel).
     const double exact = -kx * dragged.tfMs / dragged.colPx;
@@ -254,7 +274,8 @@ bool panShift(const RasterInputs &committed, RasterStep previous, QPointF drag, 
         in.timeStart = committed.timeStart + candidate;
         in.timeEnd = committed.timeEnd + candidate;
         const RasterCamera after = computeRaster(in, dragged.step());
-        if (after.leftColIndex == dragged.leftColIndex && after.topRowIndex == dragged.topRowIndex) {
+        // A free price axis has no row index to keep: the shift is exact in price.
+        if (after.leftColIndex == dragged.leftColIndex && (dragged.free || after.topRowIndex == dragged.topRowIndex)) {
             timeShiftMs = candidate;
             return true;
         }
