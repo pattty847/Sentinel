@@ -62,10 +62,10 @@ std::optional<double> MidLock::target() const {
 }
 
 double MidLock::deadBand(double span) const {
-    // Half a drawn device pixel: the camera's whole pixels per row at its tick
-    // (hysteresis included). Before a camera exists, the stored window's scale.
-    if (const auto cam = controller_.camera().restCameraNow(false); cam.valid && cam.rowPx > 0 && cam.tick > 0)
-        return kDeadBandDevicePx * cam.tick / double(cam.rowPx);
+    // Half a drawn device pixel: the rest camera's pixels per row at its tick (whole rows,
+    // or a free axis's exact scale). Before a camera exists, the stored window's scale.
+    if (const auto cam = controller_.camera().restCameraNow(false); cam.valid && cam.rowPxF > 0 && cam.tick > 0)
+        return kDeadBandDevicePx * cam.tick / cam.rowPxF;
     const auto size = environment_.surface();
     const double heightDev = size.heightLogical * size.dpr;
     return heightDev > 0 ? kDeadBandDevicePx * span / heightDev : 0.0;

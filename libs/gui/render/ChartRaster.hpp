@@ -4,7 +4,10 @@
 // pixels). The raster camera is what the chart draws: an integer number of device
 // pixels per heatmap row (P) and per column (C), row and column edges on device
 // pixel edges, the zoom anchor kept within half a device pixel, and a drag applied
-// as whole device pixels. computeRaster() is pure arithmetic (no allocation, any
+// as whole device pixels. Rows are whole pixels only when the stored price span is a
+// whole-row view of the tick (wholeRowView); any other stored span (a tick change, a
+// resize, an explicit window) rests free on the price axis: exactly the stored window,
+// fractional rows drawn with coverage. computeRaster() is pure arithmetic (no allocation, any
 // thread): the render thread runs it once per frame, the GUI thread evaluates it for
 // the axis models, hit tests and the pan commit with the same inputs.
 #pragma once
@@ -37,9 +40,12 @@ struct RasterInputs {
     double anchorFracX = 0.5, anchorFracY = 0.5;
 };
 
-// Last frame's integers (0: none yet).
+// Last frame's rest camera (rowPx 0: none yet): its integers, and the price axis's
+// class (free or whole rows) at its tick and scale, which a translation keeps.
 struct RasterStep {
     int rowPx = 0, colPx = 0;
+    bool freePrice = false;
+    double tick = 0, storedRowPx = 0; // the stored span's px per row at that tick (not rounded)
     bool operator==(const RasterStep &) const = default;
 };
 
@@ -53,11 +59,12 @@ struct RasterCamera {
     double tfMs = 0, tick = 0;
     // The drawn window (exactly what is on screen).
     double drawnStartMs = 0, drawnEndMs = 0, drawnMinPrice = 0, drawnMaxPrice = 0;
-    // The camera's continuous form. At rest (free == false) these are exactly P, C, n
-    // and m. During a zoom transition (a glide between rungs, a pinch) the camera is
-    // free: fractional pixels per row and column and a fractional origin, drawn with
-    // coverage in linear light; rowPx/colPx/topRowIndex/leftColIndex are then the
-    // target rung's (rest) integers.
+    // The camera's continuous form. At rest on a whole-row view (free == false) these are
+    // exactly P, C, n and m. Otherwise the camera is free: fractional pixels per row (and,
+    // during a zoom transition such as a glide or a pinch, per column) and a fractional
+    // origin, drawn with coverage in linear light; rowPx/colPx/topRowIndex/leftColIndex
+    // are then the nearest rest integers (a glide's: its target rung's). A free rest
+    // camera keeps whole columns: colPxF == colPx, leftF == leftColIndex.
     bool free = false;
     double rowPxF = 0, colPxF = 0, topF = 0, leftF = 0;
     // Item-relative device pixels.
@@ -67,12 +74,37 @@ struct RasterCamera {
     double priceAtYDev(double y) const { return (topF - y) * tick / rowPxF; }
     double pxPerMs() const { return colPxF / tfMs; }
     double pxPerPrice() const { return rowPxF / tick; }
-    RasterStep step() const { return {rowPx, colPx}; }
+    // heightDev * tick / stored price span: the rest class's scale (a translation keeps it).
+    double storedRowPx = 0;
+    RasterStep step() const { return {rowPx, colPx, free, tick, storedRowPx}; }
 };
 
 // Whole device pixels covered by a logical length (layout sizes are exact, so a
 // product a hair under an integer still counts it).
 int devicePixels(double logical, double dpr);
+// A stored span drawn with whole rows may end this far (device px) from where the
+// stored window ends: far below anything visible, far above the rounding of stored
+// prices (a $0.025 span at $100,000 is exact to ~1e-9 of itself).
+inline constexpr double kWholeRowTolerancePx = 1e-4;
+// The coverage loop of heatmap_display.frag reads at most this many cells per axis for
+// one pixel (test_ChartRaster ties the two): a pixel footprint of n rows touches up to
+// ceil(n) + 1 cells, so the loop covers rows of at least 1/7 device px. A free rest is at
+// most 1/1.43 as thick as the whole rows a rest camera would draw for the same stored
+// view (stepPixels holds P = 2 down to r = 1.4), so a glide from it needs at most 1.43
+// times the footprint of the same glide from whole rows: eight covers that margin.
+inline constexpr int kCoverageCellsPerAxis = 8;
+// A price axis rests free only with rows of at least one device pixel, as thin as the
+// whole rows of a rest camera: a glide from it to a rung one preset away (ratio <= 2.5)
+// then draws rows of at least 0.4 px, inside the coverage loop. Finer stored spans rest
+// on whole rows of one pixel.
+inline constexpr double kMinFreeRowPx = 1.0;
+// True when heightDev * tick / priceSpan is a whole number P >= 1 of device pixels per
+// row, within tolerancePx over the height: the stored span draws with whole rows.
+bool wholeRowView(int heightDev, double tick, double priceSpan, double tolerancePx = kWholeRowTolerancePx);
+// The rest rule. At the previous step's tick and scale (a translation: a pan, a drag
+// commit, a follow-live step) the class is the previous step's. Otherwise the price axis
+// rests free when its rows are at least kMinFreeRowPx and it is no whole-row view.
+bool restsFree(int heightDev, double tick, double priceSpan, RasterStep previous);
 // The integer step rule: keep `previous` while |r - previous| <= 0.5 + kStepBandPx,
 // else round (at least 1, at most kMaxCellPx).
 int stepPixels(double r, int previous);

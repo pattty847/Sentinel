@@ -9,6 +9,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     chart::SurfaceFacts size{800, 400, 1};
     bool present = true;
     double tick = 1;
+    std::function<int64_t(const heatmap::gpu::ViewWindow&)> predict; // empty: always units 1
     bool attached() const override { return present; }
     chart::SurfaceFacts surface() const override { return size; }
     double drawnTick() const override { return tick; }
@@ -22,7 +23,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     int64_t oldestAvailableMs() const override { return 0; }
     double recentMidPrice() const override { return 100; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
-    int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 1; }
+    int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override { return predict ? predict(view) : 1; }
     bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return true; }
     int64_t autoTickState() const override { return 1; }
     heatmap::AutoTickParams autoTickParams() const override { return {1, .1}; }
@@ -83,6 +84,50 @@ struct ZoomTest : testing::Test {
         z.wheelZoom(angle, null, Qt::ScrollPhase(phase), precise, 400, 200, time, price, route);
     }
 };
+// The reviewer's batched clicks: device H 320, $5 drawn, Auto (minRowPx 0.5, h 0.9)
+// predicting every rung's tick, price resting free at 1.400001 px rows where whole rows
+// would hold P = 2. Two batched zoom-in clicks walk {$2, P 1} to {$1, P 1}; every glide
+// frame, drawn at the old tick or the committed one, keeps a pixel footprint the
+// coverage loop covers (ceil(rows per px) + 1 cells <= kCoverageCellsPerAxis).
+TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
+    const int H = 320;
+    env.size = {800, double(H), 1};
+    v.setViewportSize(800, H);
+    env.tick = 5;
+    env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+        const double unitsPerPx = (view.priceHi - view.priceLo) / double(H);
+        return heatmap::autoTickUnitsIf(int64_t(std::llround(env.tick)), unitsPerPx,
+                                        [](int64_t) { return true; }, {0.5, 0.9});
+    };
+    const double span = double(H) * 5 / 1.400001;
+    v.setViewport(0, 100000, 1000 - span / 2, 1000 + span / 2);
+    published.setStep({2, 8, false, 5, 2});
+    const auto rest = c.camera().restCameraNow(false);
+    ASSERT_TRUE(rest.free);
+    ASSERT_NEAR(rest.rowPxF, 1.400001, 1e-9);
+    published.setStep(rest.step());
+    z.zoomPriceClicks(2, 160);
+    ASSERT_TRUE(c.glide().price.active);
+    ASSERT_EQ(c.glide().row, (chart_raster::RowRung{1.0, 1})) << "two clicks walk to $1 rows of one pixel";
+    const double from = 5, to = c.glide().row.tick;
+    int widest = 0;
+    for (qint64 ms = 0; ms <= 2 * chart_raster::kZoomGlideMs; ++ms) {
+        if (ms == 4) env.tick = to; // the frame commits the predicted tick
+        timer.now = ms;
+        c.advanceFrame(ms);
+        const auto cam = c.camera().rasterCameraNow(false);
+        ASSERT_TRUE(cam.valid);
+        for (const double drawnTick : {from, to}) { // the world scale drawn at either tick
+            const double rowsPerPx = 1.0 / (cam.pxPerPrice() * drawnTick);
+            const int cells = int(std::ceil(rowsPerPx - 1e-9)) + 1;
+            widest = std::max(widest, cells);
+            EXPECT_LE(cells, chart_raster::kCoverageCellsPerAxis) << ms << " ms at $" << drawnTick;
+        }
+    }
+    EXPECT_FALSE(c.zoomGlide().gliding()) << "the glide landed";
+    EXPECT_GT(widest, 4) << "the scenario does reach past the former four-cell loop";
+}
+
 TEST(WheelInterpreterTest, EveryClassificationCombination) {
     using K = chart::WheelInterpreter::Kind;
     // Explicit truth table: columns are null/non-null pixels crossed with plain/precise.

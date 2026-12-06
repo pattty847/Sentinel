@@ -2041,9 +2041,20 @@ TEST_F(LadderShellGpu, BarsDrawInTheStripOnTheChartRows) {
         EXPECT_EQ(top, int(std::lround(cam.yDev(100'004))));
         EXPECT_EQ(bottom, int(std::lround(cam.yDev(100'003))));
     };
+    // A whole-row view of the $1 tick at this device pixel ratio (rows on pixel edges).
+    const auto wholeRows = [&] {
+        const auto cam = ugr->currentFrameContext().raster;
+        ASSERT_TRUE(cam.valid);
+        const double rows = std::max(1.0, std::round(cam.heightDev / 16.0));
+        auto *view = ugr->getViewState();
+        ugr->view()->setViewport(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), 100'000,
+                                 100'000 + cam.heightDev / rows);
+        render(4);
+        ASSERT_FALSE(ugr->currentFrameContext().raster.free);
+    };
     ugr->setLiveBook(book);
     ASSERT_TRUE(waitForBars()) << "the ladder never drew " << error.toStdString();
-    render(2);
+    wholeRows();
     check(1.0);
     ASSERT_TRUE(scene->setDevicePixelRatio(2.0, &error)) << error.toStdString();
     emit scene->window()->screenChanged(scene->window()->screen());
@@ -2051,6 +2062,7 @@ TEST_F(LadderShellGpu, BarsDrawInTheStripOnTheChartRows) {
     timer.start();
     while (timer.elapsed() < 3000 && ugr->currentFrameContext().raster.dpr != 2.0) render(1);
     render(6);
+    wholeRows();
     check(2.0);
     ugr->setActiveSymbol("ETH-USD"); // no ETH book ever arrives
     render(2);
@@ -2163,7 +2175,7 @@ TEST_P(LadderShellGpuPrimary, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan)
     // At rest on the stored span, at the committed tick.
     const auto restOnView = [&] {
         const auto cam = ugr->currentFrameContext().raster;
-        return cam.valid && !cam.free && cam.tick == ugr->gpuHeatmapLayer()->tickPrice() &&
+        return cam.valid && !ugr->zoomGliding() && cam.tick == ugr->gpuHeatmapLayer()->tickPrice() &&
                std::abs(cam.drawnMaxPrice - cam.drawnMinPrice - stored()) <= 0.02 * stored();
     };
     ASSERT_TRUE(until(restOnView)) << "the first view: " << describe();

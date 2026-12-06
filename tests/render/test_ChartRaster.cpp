@@ -1,11 +1,15 @@
-// Whole-pixel chart mapping: the raster camera (render/ChartRaster.hpp) puts row and column edges on
-// device pixel edges, moves a drag by whole device pixels, steps the integer pixels per
-// row/column with a 0.1 px band, keeps the zoom anchor across a step, follows the device
-// pixel ratio, never draws 0 px cells, commits a drag exactly as drawn (with
-// GridViewState) and fits price on integer pixels per row. Pure CPU.
+// Whole-pixel chart mapping: the raster camera (render/ChartRaster.hpp) puts column edges,
+// and row edges of a whole-row view, on device pixel edges; any other stored price span
+// rests free on exactly the stored window. It moves a drag by whole device pixels, steps
+// the integer pixels per row/column with a 0.1 px band, keeps the zoom anchor across a
+// step, follows the device pixel ratio, never draws 0 px cells, commits a drag exactly as
+// drawn (with GridViewState) and fits price on integer pixels per row. Pure CPU.
 #include "render/ChartRaster.hpp"
 #include "render/GridViewState.hpp"
 #include "heatmap/HeatmapSpanPlanner.hpp"
+#include "../support/TestPaths.hpp"
+#include <QFile>
+#include <regex>
 #include <iostream>
 #include <iomanip>
 
@@ -41,9 +45,9 @@ RasterInputs viewOf(double rowsPx, double colsPx, double tick, double tfMs, doub
     return in;
 }
 
-// A1: 2,000 random views (preset ticks across BTC/ETH/PEPE price scales, timeframes,
-// dpr 1 and 2, sizes, anchors, drags, hysteresis states): every row edge and every
-// column edge of the camera and of its TimeAxisMapping is on a whole device pixel.
+// A1: 2,000 random whole-row views (preset ticks across BTC/ETH/PEPE price scales,
+// timeframes, dpr 1 and 2, sizes, anchors, drags, hysteresis states): every row edge and
+// every column edge of the camera and of its TimeAxisMapping is on a whole device pixel.
 TEST(ChartRaster, A1_RowAndColumnEdgesLandOnDevicePixels) {
     std::mt19937_64 rng(20261008);
     auto uniform = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
@@ -58,7 +62,7 @@ TEST(ChartRaster, A1_RowAndColumnEdgesLandOnDevicePixels) {
         const double tf = double(tfs[rng() % 4]);
         const double dpr = (rng() % 2) ? 2.0 : 1.0;
         const double w = std::round(uniform(200, 2000) * 2) / 2, h = std::round(uniform(100, 1200) * 2) / 2;
-        auto in = viewOf(uniform(1.0, 40.0), uniform(1.0, 160.0), tick, tf, w, h, dpr,
+        auto in = viewOf(double(1 + rng() % 40), uniform(1.0, 160.0), tick, tf, w, h, dpr,
                          scale.price * uniform(0.9, 1.1), kEpoch + int64_t(uniform(0, 1e9)));
         in.anchorFracX = uniform(0, 1);
         in.anchorFracY = uniform(0, 1);
@@ -66,6 +70,7 @@ TEST(ChartRaster, A1_RowAndColumnEdgesLandOnDevicePixels) {
         const RasterStep prev{int(rng() % 4) ? int(rng() % 40) : 0, int(rng() % 4) ? int(rng() % 160) : 0};
         const RasterCamera cam = computeRaster(in, prev);
         ASSERT_TRUE(cam.valid) << "i=" << i;
+        ASSERT_FALSE(cam.free) << "i=" << i << " a whole-row view rests on whole rows";
         const TimeAxisMapping map = toMapping(cam);
         ASSERT_TRUE(map.valid);
         SCOPED_TRACE(testing::Message() << "i=" << i << " tick=" << tick << " tf=" << tf << " dpr=" << dpr
@@ -101,7 +106,7 @@ TEST(ChartRaster, A1_RowAndColumnEdgesLandOnDevicePixels) {
 // A2: a drag of 0.07 logical px steps at dpr 2 moves the picture by exactly
 // llround(drag * dpr) device pixels in m and n, P and C never change, every row is P tall.
 TEST(ChartRaster, A2_ADragMovesByWholeDevicePixels) {
-    const RasterInputs base = viewOf(2.4, 16.4, 1.0, double(kMinute), 640, 320, 2.0);
+    const RasterInputs base = viewOf(2.0, 16.4, 1.0, double(kMinute), 640, 320, 2.0);
     const RasterCamera still = computeRaster(base, {});
     ASSERT_TRUE(still.valid);
     ASSERT_EQ(still.rowPx, 2);
@@ -241,8 +246,9 @@ TEST(ChartRaster, A6_CellsAreAtLeastOneDevicePixel) {
 }
 
 // A7: GridViewState commits a drag through the raster camera's PanShift: the camera
-// after the release equals the camera during the drag (same m and n), for whole and
-// fractional device-pixel drags, horizontally and vertically.
+// after the release equals the camera during the drag (same m and n on whole rows, the
+// same price at every pixel on a free price axis), for whole and fractional
+// device-pixel drags, horizontally and vertically.
 struct RasterHost { // what UnifiedGridRenderer feeds the camera
     double tf = double(kMinute), tick = 1.0, w = 640, h = 320, dpr = 2.0;
     RasterStep step;
@@ -264,17 +270,18 @@ struct RasterHost { // what UnifiedGridRenderer feeds the camera
     }
 };
 TEST(ChartRaster, A7_AReleaseCommitsExactlyWhatTheDragDrew) {
+    for (const double rows : {2.0, 2.4})
     for (const QPointF drag : {QPointF(0, 3.5), QPointF(3.5, 0), QPointF(3.3, -3.3), QPointF(-1.65, 2.2),
                                QPointF(0.3, 0.3), QPointF(11.15, -7.45)}) {
-        SCOPED_TRACE(testing::Message() << "drag=" << drag.x() << "," << drag.y());
+        SCOPED_TRACE(testing::Message() << "rows=" << rows << " drag=" << drag.x() << "," << drag.y());
         RasterHost host;
         GridViewState v;
         v.setViewportSize(host.w, host.h);
         v.enableAutoScroll(false);
-        // r = 2.4 rows and 16.4 columns per device px (P = 2, C = 16).
+        // `rows` device px per row and 16.4 per column (P = 2, C = 16).
         const double heightDev = host.h * host.dpr, widthDev = host.w * host.dpr;
         const qint64 start = kEpoch + 7 * kMinute / 3 + 12'345;
-        v.setViewport(start, start + qint64(std::llround(widthDev * host.tf / 16.4)), 100'000 - heightDev / 2.4 + 0.37,
+        v.setViewport(start, start + qint64(std::llround(widthDev * host.tf / 16.4)), 100'000 - heightDev / rows + 0.37,
                       100'000.37);
         v.setRasterAnchor(0.37, 0.61);
         v.setPanShift([&](QPointF d, qint64 &timeShift, double &priceShift) {
@@ -284,15 +291,20 @@ TEST(ChartRaster, A7_AReleaseCommitsExactlyWhatTheDragDrew) {
             return true;
         });
         host.step = computeRaster(host.inputs(v, false), {}).step();
-        ASSERT_EQ(host.step, (RasterStep{2, 16}));
+        ASSERT_EQ(host.step.rowPx, 2);
+        ASSERT_EQ(host.step.colPx, 16);
+        ASSERT_EQ(host.step.freePrice, rows != 2.0);
         v.handlePanStart(QPointF(300, 150));
         v.handlePanMove(QPointF(300, 150) + drag);
         const RasterCamera during = computeRaster(host.inputs(v, true), host.step);
         v.handlePanEnd(true);
         ASSERT_FALSE(v.isDragging());
         const RasterCamera after = computeRaster(host.inputs(v, true), during.step());
+        EXPECT_EQ(after.free, rows != 2.0);
         EXPECT_EQ(after.leftColIndex, during.leftColIndex);
-        EXPECT_EQ(after.topRowIndex, during.topRowIndex);
+        if (!during.free) EXPECT_EQ(after.topRowIndex, during.topRowIndex);
+        EXPECT_NEAR(after.topF, during.topF, 1e-6);
+        EXPECT_NEAR(after.rowPxF, during.rowPxF, 1e-9);
         EXPECT_EQ(after.step(), during.step());
     }
 }
@@ -351,6 +363,7 @@ TEST(ChartRaster, A8_PriceFitsAreIntegerPixelSpans) {
         in.anchorFracY = uniform(0, 1);
         const RasterCamera cam = computeRaster(in, {int(rng() % 8), 0});
         ASSERT_TRUE(cam.valid);
+        EXPECT_FALSE(cam.free) << "i=" << i << " a fit rests on whole rows";
         EXPECT_EQ(cam.rowPx, int(std::round(rows)));
         EXPECT_NEAR(cam.drawnMaxPrice, hi, std::abs(hi) * 1e-12 + tick * 1e-9) << "i=" << i;
         EXPECT_NEAR(cam.drawnMinPrice, lo, std::abs(lo) * 1e-12 + tick * 1e-9) << "i=" << i;
@@ -359,6 +372,291 @@ TEST(ChartRaster, A8_PriceFitsAreIntegerPixelSpans) {
     EXPECT_FALSE(fitPriceToRows(lo, hi, 100, 0.0)) << "no tick: unchanged";
     EXPECT_EQ(lo, 1);
     EXPECT_EQ(hi, 2);
+}
+
+// ---------------------------------------------------------------- the rest rule
+// A whole-row view is heightDev * tick / span = P whole device px per row, to within
+// 1e-4 device px over the height.
+TEST(ChartRasterRest, WholeRowViewIsAWholeNumberOfRowsOverTheHeight) {
+    EXPECT_TRUE(wholeRowView(320, 5.0, 320 * 5.0 / 4));
+    EXPECT_TRUE(wholeRowView(320, 5.0, 320 * 5.0 / 4 * (1 + 1e-12))) << "stored-price rounding";
+    EXPECT_FALSE(wholeRowView(320, 5.0, 320 * 5.0 / 4 * (1 + 1e-6))) << "3.2e-4 px over the height";
+    EXPECT_TRUE(wholeRowView(320, 5.0, 320 * 5.0)) << "one px per row";
+    EXPECT_FALSE(wholeRowView(320, 5.0, 320 * 5.0 / 2.4));
+    EXPECT_FALSE(wholeRowView(320, 1.0, 640.0)) << "half a px per row is no whole row";
+    EXPECT_FALSE(wholeRowView(320, 0.0, 100.0));
+    EXPECT_FALSE(wholeRowView(320, 1.0, 0.0));
+    EXPECT_FALSE(wholeRowView(0, 1.0, 100.0));
+    // $0.01 rows of 40 px on a 100 px chart at $100,000: the stored prices round the
+    // span by ~1e-9 of itself, still a whole-row view.
+    const double hi = 100'000.0, lo = hi - 100 * 0.01 / 40;
+    EXPECT_TRUE(wholeRowView(100, 0.01, hi - lo));
+}
+
+// Any stored span that is not a whole-row view rests free on price: the drawn window is
+// exactly the stored one, the anchor exactly at its fraction, columns still whole.
+TEST(ChartRasterRest, AnOffRowSpanRestsOnExactlyTheStoredWindow) {
+    std::mt19937_64 rng(20261205);
+    auto uniform = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
+    const double ticks[] = {0.00000001, 0.01, 0.5, 1, 2.5, 25};
+    for (int i = 0; i < 2000; ++i) {
+        const double tick = ticks[rng() % 6];
+        const double top = tick < 1e-6 ? 0.00001 : 100'000.0;
+        const double dpr = (rng() % 2) ? 2.0 : 1.0;
+        const double rows = 1.0 + double(rng() % 30) + uniform(0.05, 0.95);
+        auto in = viewOf(rows, uniform(1.0, 60.0), tick, double(kMinute), 640.5, uniform(100, 900), dpr,
+                         top * uniform(0.9, 1.1));
+        in.anchorFracX = uniform(0, 1);
+        in.anchorFracY = uniform(0, 1);
+        const RasterStep prev{int(rng() % 4) ? int(rng() % 32) : 0, int(rng() % 4) ? int(rng() % 60) : 0};
+        const RasterCamera cam = computeRaster(in, prev);
+        ASSERT_TRUE(cam.valid) << "i=" << i;
+        SCOPED_TRACE(testing::Message() << "i=" << i << " tick=" << tick << " rows=" << rows << " dpr=" << dpr);
+        ASSERT_TRUE(cam.free);
+        const double span = in.maxPrice - in.minPrice, eps = 1e-9 * span + 4e-16 * std::abs(in.maxPrice);
+        EXPECT_NEAR(cam.drawnMaxPrice, in.maxPrice, eps);
+        EXPECT_NEAR(cam.drawnMinPrice, in.minPrice, eps);
+        EXPECT_NEAR(cam.yDev(in.maxPrice - in.anchorFracY * span), in.anchorFracY * cam.heightDev, 1e-6);
+        EXPECT_NEAR(cam.rowPxF, double(cam.heightDev) * tick / span, 1e-9 * cam.rowPxF);
+        EXPECT_EQ(cam.rowPx, stepPixels(cam.rowPxF, prev.rowPx)) << "the rest integers still step";
+        // The time axis is the whole-pixel rest axis, as on a whole-row view.
+        EXPECT_EQ(cam.colPxF, double(cam.colPx));
+        EXPECT_EQ(cam.leftF, double(cam.leftColIndex));
+        RasterInputs whole = in;
+        whole.minPrice = whole.maxPrice - cam.heightDev * tick / std::max(1.0, std::round(cam.rowPxF));
+        const RasterCamera rest = computeRaster(whole, prev);
+        EXPECT_EQ(cam.leftColIndex, rest.leftColIndex);
+        EXPECT_EQ(cam.colPx, rest.colPx);
+        EXPECT_NEAR(cam.drawnStartMs, rest.drawnStartMs, 1e-6);
+        EXPECT_NEAR(cam.drawnEndMs, rest.drawnEndMs, 1e-6);
+        const TimeAxisMapping map = toMapping(cam);
+        ASSERT_TRUE(map.valid);
+        EXPECT_DOUBLE_EQ(map.cellH * dpr, cam.rowPxF);
+        EXPECT_NEAR(map.priceToScreenY(in.maxPrice) * dpr, 0.0, 1e-6);
+        EXPECT_NEAR(map.priceToScreenY(in.minPrice) * dpr, double(cam.heightDev), 1e-6);
+    }
+}
+
+// A tick change never rescales what is drawn: one stored window at every preset tick
+// with rows of at least one device px (1.6 px to 160 px) draws within half a device
+// pixel of it at both edges. Finer rows rest on whole rows of one pixel
+// (AFreeRestHasRowsOfAtLeastOnePixel).
+TEST(ChartRasterRest, ATickChangeNeverRescalesTheDrawnWindow) {
+    for (const double dpr : {1.0, 2.0}) {
+        RasterInputs in = viewOf(4.0, 16, 5.0, double(kMinute), 640, 320, dpr);
+        in.maxPrice = 100'037.37;
+        in.minPrice = in.maxPrice - 403.3;
+        in.anchorFracY = 0.37;
+        RasterStep prev{};
+        for (const double tick : {2.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 100.0, 5.0, 2.0}) {
+            in.tick = tick;
+            const RasterCamera cam = computeRaster(in, prev);
+            ASSERT_TRUE(cam.valid);
+            SCOPED_TRACE(testing::Message() << "dpr=" << dpr << " tick=" << tick << " P=" << cam.rowPx);
+            EXPECT_NEAR(cam.yDev(in.maxPrice), 0.0, 0.5);
+            EXPECT_NEAR(cam.yDev(in.minPrice), double(cam.heightDev), 0.5);
+            EXPECT_NEAR(cam.pxPerPrice(), double(cam.heightDev) / (in.maxPrice - in.minPrice), 1e-9);
+            prev = cam.step();
+        }
+    }
+}
+
+// Rungs, pinch settles and fits are whole-row views: the camera then rests on whole rows,
+// and a glide landing on such a rung compares equal to the rest camera of its window.
+TEST(ChartRasterRest, RungsAndSettlesRestOnWholeRows) {
+    const TickAt fixed = [](double) { return 2.5; };
+    for (const double dpr : {1.0, 2.0})
+        for (const double h : {300.0, 517.5}) {
+            RasterInputs in = viewOf(3.0, 16, 2.5, double(kMinute), 640, h, dpr);
+            const int H = devicePixels(h, dpr);
+            in.anchorFracY = 0.42;
+            RowRung row{2.5, 3};
+            for (int click : {1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1}) {
+                const RowRung next = rowRung(row, click, H, 0, 0, fixed);
+                if (next == row) continue;
+                const double anchor = in.maxPrice - in.anchorFracY * (in.maxPrice - in.minPrice);
+                const double span = double(H) * next.tick / next.rowPx;
+                in.maxPrice = anchor + in.anchorFracY * span;
+                in.minPrice = in.maxPrice - span;
+                const RasterCamera cam = computeRaster(in, {row.rowPx, 16});
+                ASSERT_TRUE(cam.valid);
+                EXPECT_FALSE(cam.free) << "dpr=" << dpr << " h=" << h << " P=" << next.rowPx;
+                EXPECT_EQ(cam.rowPx, next.rowPx);
+                EXPECT_TRUE(samePriceAxis(cam, computeRaster(in, cam.step())));
+                row = next;
+            }
+            for (const double pxPerPrice : {0.37, 1.13, 2.61, 7.9}) {
+                const RowRung settle = nearestRowRung(pxPerPrice, H, 0, 0, fixed);
+                RasterInputs at = in;
+                at.minPrice = at.maxPrice - double(H) * settle.tick / settle.rowPx;
+                EXPECT_FALSE(computeRaster(at, {}).free) << "settle " << pxPerPrice;
+            }
+        }
+}
+
+// A price axis rests free only with rows of at least one device pixel. The coverage loop
+// reads kCoverageCellsPerAxis cells per axis: a glide between such a rest and a rung one
+// preset away (ratio <= 2.5), drawn at either tick, keeps rows of at least 0.4 px. The reviewer's case: a $10 rest at 0.34 px rows, a click to the $5
+// one-pixel rung; it used to rest free and glide at 0.17 px rows.
+TEST(ChartRasterRest, AFreeRestHasRowsOfAtLeastOnePixel) {
+    QFile shader(testpaths::qsource("libs/gui/render/heatmap/shaders/heatmap_display.frag"));
+    ASSERT_TRUE(shader.open(QIODevice::ReadOnly));
+    const std::string text = shader.readAll().toStdString();
+    const std::regex loop(R"(for \(int ([ij]) = 0; \1 < (\d+); \+\+\1\))");
+    int loops = 0;
+    for (auto it = std::sregex_iterator(text.begin(), text.end(), loop); it != std::sregex_iterator(); ++it) {
+        EXPECT_EQ(std::stoi((*it)[2]), kCoverageCellsPerAxis) << "heatmap_display.frag loop " << (*it)[1];
+        ++loops;
+    }
+    EXPECT_EQ(loops, 2) << "the coverage loop over columns and rows";
+    // n rows per pixel touch ceil(n) + 1 cells: the loop covers rows of 1/3 px, below 0.4.
+    EXPECT_LT(1.0 / double(kCoverageCellsPerAxis - 1), 1.0 / 2.5);
+    for (const double rows : {0.05, 0.2, 0.34, 0.5, 0.9, 0.999}) {
+        const RasterCamera cam = computeRaster(viewOf(rows, 16, 1.0, double(kMinute), 640, 320, 1.0), {});
+        ASSERT_TRUE(cam.valid);
+        EXPECT_FALSE(cam.free) << "rows " << rows;
+        EXPECT_EQ(cam.rowPx, 1) << "rows " << rows;
+    }
+    for (const double rows : {1.05, 1.5}) {
+        const RasterCamera cam = computeRaster(viewOf(rows, 16, 1.0, double(kMinute), 640, 320, 1.0), {});
+        EXPECT_TRUE(cam.free) << "rows " << rows;
+    }
+    // Glides from a rest (free or whole) to a rung one preset finer or coarser.
+    const int H = 320;
+    for (const double ratio : {2.0, 2.5})
+        for (const bool in : {true, false})
+            for (const double rows : {0.34, 1.0, 1.37, 2.4, 3.0}) {
+                const double from = 10.0, to = in ? from / ratio : from * ratio;
+                RasterInputs a = viewOf(rows, 16, from, double(kMinute), 640, H, 1.0);
+                a.anchorFracY = 0.5;
+                const RasterCamera start = computeRaster(a, {});
+                // The rung: whole rows of the new tick, at least one px, in the click's direction.
+                const double startScale = start.pxPerPrice();
+                int P = 1;
+                while (in ? double(P) / to <= startScale : double(P + 1) / to < startScale) ++P;
+                RasterInputs b = a;
+                b.tick = to;
+                const double centre = (a.minPrice + a.maxPrice) / 2, span = double(H) * to / P;
+                b.minPrice = centre - span / 2;
+                b.maxPrice = centre + span / 2;
+                const RasterCamera end = computeRaster(b, {});
+                ASSERT_FALSE(end.free);
+                for (double e = 0; e <= 1.0; e += 0.05) {
+                    const RasterCamera g = glideRaster(start, end, start.drawnStartMs, centre, e);
+                    for (const double tick : {from, to})
+                        EXPECT_GE(g.pxPerPrice() * tick, 1.0 / 2.5 - 1e-9)
+                            << "ratio " << ratio << (in ? " in" : " out") << " rows " << rows << " e " << e
+                            << " drawn at " << tick;
+                }
+            }
+}
+
+// The coverage margin: for the same stored view and previous step, a free rest's rows are
+// never thinner than 1 / 1.43 of the whole rows a rest camera would draw (stepPixels
+// holds P = 2 down to r = 1.4, never P = 3 at r < 2.4). Rows under one pixel rest whole
+// with the same P as such a camera.
+TEST(ChartRasterRest, AFreeRestIsAtMostOneAndAHalfTimesThinnerThanWholeRows) {
+    const int H = 320;
+    double worst = 0;
+    for (double r = 0.05; r <= 40.0; r += 0.0005)
+        for (int previous = 0; previous <= 42; ++previous) {
+            RasterInputs in = viewOf(r, 16, 1.0, double(kMinute), 640, H, 1.0);
+            const RasterCamera cam = computeRaster(in, {previous, 16});
+            ASSERT_TRUE(cam.valid);
+            const int wholeP = stepPixels(cam.storedRowPx, previous); // the rows of a whole-row rest
+            const double rows = cam.free ? cam.rowPxF : double(cam.rowPx);
+            if (!cam.free) EXPECT_EQ(cam.rowPx, wholeP) << "r " << r << " from " << previous;
+            worst = std::max(worst, double(wholeP) / rows);
+        }
+    EXPECT_LE(worst, 2.0 / 1.4 + 1e-3);
+    EXPECT_GT(worst, 1.4) << "the bound is reached near r = 1.4 from P = 2";
+    EXPECT_EQ(stepPixels(1.4001, 3), 1) << "P = 3 is not held there";
+    EXPECT_EQ(stepPixels(1.4001, 2), 2) << "P = 2 is held just above r = 1.4";
+}
+
+// A translation keeps the class (free or whole) of the previous step at its tick and
+// scale, whatever the commit's rounding does to the span. Both reviewer cases:
+// - dpr 2, H 320, $0.01, [99981.17, 100000.37], a 160 px drag: rows 0.333 px rest whole
+//   (under one pixel) before and after; it used to flip free -> whole (3x the scale).
+// - previous step free at 4 px rows of $0.01, H 320, dpr 1, [131071.57119997499,
+//   131072.3712] (1.0001e-5 px off whole rows), an 80 px drag: the top stays at y = 80.
+// - the first-round case 1.00002e-4 px off whole rows starts free and stays free.
+// - the mirror: [131071.57119975, 131072.3712] is 0.99996e-4 px off 4 px rows (whole); a
+//   5 px drag commits a span 1.0000019e-4 px off, and the class stays whole (the step
+//   keeps the stored scale, not the drawn P).
+TEST(ChartRasterRest, APanCommitNeverChangesTheClass) {
+    struct Case { double dpr, lo, hi, dragLogical; RasterStep previous; bool free; const char *label; };
+    const double finding4Rows = 320 * 0.01 / (131072.3712 - 131071.57119997499);
+    const Case cases[] = {
+        {2.0, 99981.17, 100000.37, 160, {}, false, "0.333 px rows"},
+        {1.0, 131071.57119997499, 131072.3712, 80, {4, 16, true, 0.01, finding4Rows}, true, "held free"},
+        {1.0, 131071.57119997499, 131072.3712, 80, {}, false, "whole by tolerance"},
+        {1.0, 99999.57119974999, 100000.3712, 160, {}, true, "free by tolerance"},
+        {1.0, 131071.57119975, 131072.3712, 5, {}, false, "whole by tolerance, 5 px drag"},
+    };
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.label);
+        RasterHost host;
+        host.tick = 0.01;
+        host.dpr = c.dpr;
+        host.h = 320;
+        GridViewState v;
+        v.setViewportSize(host.w, host.h);
+        v.enableAutoScroll(false);
+        const qint64 start = kEpoch + 12'345;
+        v.setViewport(start, start + 40 * kMinute, c.lo, c.hi);
+        v.setRasterAnchor(0.5, 0.5);
+        v.setPanShift([&](QPointF d, qint64 &timeShift, double &priceShift) {
+            int64_t t = 0;
+            if (!panShift(host.inputs(v, false), host.step, d, t, priceShift)) return false;
+            timeShift = t;
+            return true;
+        });
+        const RasterCamera before = computeRaster(host.inputs(v, false), c.previous);
+        ASSERT_EQ(before.free, c.free);
+        host.step = before.step();
+        const double top = v.getMaxPrice();
+        v.handlePanStart(QPointF(300, 0));
+        v.handlePanMove(QPointF(300, c.dragLogical));
+        const RasterCamera during = computeRaster(host.inputs(v, true), host.step);
+        EXPECT_EQ(during.free, c.free);
+        EXPECT_NEAR(std::abs(during.yDev(top) - before.yDev(top)), c.dragLogical * c.dpr, 0.5 + 1e-6);
+        v.handlePanEnd(true);
+        const RasterCamera after = computeRaster(host.inputs(v, true), during.step());
+        EXPECT_EQ(after.free, c.free) << "the class is the previous step's";
+        EXPECT_NEAR(after.yDev(top), during.yDev(top), 1e-6) << "no jump at the release";
+        EXPECT_NEAR(after.pxPerPrice(), during.pxPerPrice(), 1e-9 * during.pxPerPrice()) << "no scale change";
+    }
+    // The rule itself: the previous class at its tick and scale; any other scale decides.
+    const int H = 320;
+    const double off = H * 1.0 / 4 * (1 + 5e-5 / H), rOff = H * 1.0 / off; // 5e-5 px off 4 px rows
+    EXPECT_TRUE(restsFree(H, 1.0, off, {4, 16, true, 1.0, rOff}));
+    EXPECT_FALSE(restsFree(H, 1.0, off, {4, 16, false, 1.0, rOff}));
+    EXPECT_FALSE(restsFree(H, 1.0, off, {}));
+    EXPECT_FALSE(restsFree(H, 1.0, off, {4, 16, true, 2.0, rOff})) << "another tick decides";
+    EXPECT_FALSE(restsFree(H, 1.0, off, {4, 16, true, 1.0, rOff * 1.001})) << "another scale decides";
+    EXPECT_TRUE(restsFree(H, 1.0, H / 2.4, {2, 16, false, 1.0, 2.0})) << "a zoom to 2.4 px decides: free";
+}
+
+// Two cameras share a price axis only if both rest the same way: a free rest axis is
+// the same only at the same continuous scale and origin.
+TEST(ChartRasterRest, SamePriceAxisSeesAFreeRest) {
+    RasterInputs in = viewOf(2.4, 16, 1.0, double(kMinute), 640, 320, 1.0);
+    const RasterCamera a = computeRaster(in, {});
+    ASSERT_TRUE(a.free);
+    EXPECT_TRUE(samePriceAxis(a, computeRaster(in, {})));
+    RasterInputs nudged = in;
+    nudged.minPrice -= 0.01; // the same rest integers, another continuous scale
+    const RasterCamera b = computeRaster(nudged, {});
+    ASSERT_EQ(b.rowPx, a.rowPx);
+    ASSERT_EQ(b.topRowIndex, a.topRowIndex);
+    EXPECT_FALSE(samePriceAxis(a, b));
+    RasterInputs whole = in;
+    whole.minPrice = whole.maxPrice - 320.0 / 2;
+    const RasterCamera c = computeRaster(whole, {});
+    ASSERT_FALSE(c.free);
+    EXPECT_TRUE(samePriceAxis(c, computeRaster(whole, {})));
+    EXPECT_FALSE(samePriceAxis(a, c));
 }
 
 // ---------------------------------------------------------------- smooth zoom (A2)

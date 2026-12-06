@@ -347,6 +347,10 @@ protected:
     }
     // An explicit price window of `rowsPx` device px per row of the drawn tick
     // about its centre (auto price scale off), then two frames.
+    // The nearest whole-row view of the stored price span (rows on device pixel edges).
+    bool wholeRows() {
+        return setRows(std::max(1.0, std::round(drawn().heightDev * layer().tickPrice() / priceSpan())));
+    }
     bool setRows(double rowsPx) {
         const auto *view = ugr->getViewState();
         const double centre = (view->getMinPrice() + view->getMaxPrice()) * 0.5;
@@ -378,6 +382,17 @@ protected:
     // interior both cover (a margin away from every edge). The veil and loading
     // hatches are stripes in screen pixels by design (they never move with the
     // cells): hatch pixels are not compared; *compared counts the rest.
+    // The largest colour channel difference between `now` and `before` moved by (dx, dy).
+    static int shiftedDelta(const QImage &now, const QImage &before, int dx, int dy, int margin = 20) {
+        int delta = 0;
+        for (int y = margin; y < now.height() - margin; ++y)
+            for (int x = margin; x < now.width() - margin; ++x) {
+                const QRgb a = now.pixel(x, y), b = before.pixel(x - dx, y - dy);
+                delta = std::max({delta, std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)),
+                                  std::abs(qBlue(a) - qBlue(b)), std::abs(qAlpha(a) - qAlpha(b))});
+            }
+        return delta;
+    }
     static int shiftedDifferences(const QImage &now, const QImage &before, int dx, int dy, int margin = 20,
                                   int *compared = nullptr) {
         int differences = 0, n = 0;
@@ -424,9 +439,11 @@ TEST_F(UgrGpu, SettlesOnTheProductionPath) {
 TEST_F(UgrGpu, CandlesAlignWithHeatmapColumns) {
     noLabels();
     // 41.3 columns over 640 px (15.5 px each: drawn at 15), starting a third of a column
-    // in (not minute-aligned), $417 over 320 px (not a whole number of px per row).
+    // in (not minute-aligned), about $417 over 320 px on whole rows of the drawn tick.
     const int64_t lo = viewLo + minute / 3;
     ugr->view()->setViewport(lo, lo + 41 * minute + 3 * minute / 10, 99'900, 100'317);
+    ASSERT_TRUE(settle()) << error.toStdString();
+    ASSERT_TRUE(wholeRows()) << error.toStdString();
     ASSERT_TRUE(settle()) << error.toStdString();
     const double tick = layer().tickPrice();
     ASSERT_GT(tick, 0);
@@ -455,7 +472,7 @@ TEST_F(UgrGpu, CandlesAlignWithHeatmapColumns) {
         const auto cam = drawn();
         ASSERT_TRUE(mapping.valid && cam.valid);
         ASSERT_EQ(cam.colPx, 15);
-        EXPECT_FALSE(whole(drawn().heightDev * tick / priceSpan())) << "a fractional continuous row height";
+        EXPECT_FALSE(cam.free) << "whole rows";
         candles->setVisible(true);
         ASSERT_TRUE(frames(3)) << error.toStdString();
         const QImage withCandles = image;
@@ -623,7 +640,7 @@ TEST_F(UgrGpu, CandleBodyEdgesAtEveryColumnWidthAndDeviceRatio) {
 TEST_F(UgrGpu, APanMovesEveryLayerByTheSameWholePixels) {
     noLabels();
     const int64_t lo = viewLo + minute / 3;
-    ugr->view()->setViewport(lo, lo + 41 * minute + 3 * minute / 10, 99'900, 100'317); // fractional px per cell
+    ugr->view()->setViewport(lo, lo + 41 * minute + 3 * minute / 10, 99'900, 100'317); // fractional px per column
     CandleSeriesBuffer buffer;
     std::vector<CandleSeriesBuffer::CandleBar> bars;
     for (int64_t t = (lo / minute - 2) * minute; t < lo + 44 * minute; t += minute) {
@@ -641,6 +658,8 @@ TEST_F(UgrGpu, APanMovesEveryLayerByTheSameWholePixels) {
     TimeAxisModel timeAxis;
     priceAxis.setTarget(ugr);
     timeAxis.setTarget(ugr);
+    ASSERT_TRUE(settle()) << error.toStdString();
+    ASSERT_TRUE(wholeRows()) << error.toStdString(); // whole rows: labels on whole pixels
     ASSERT_TRUE(settle()) << error.toStdString();
     ASSERT_TRUE(frames(3)) << error.toStdString();
     const QImage base = image;
@@ -693,54 +712,76 @@ TEST_F(UgrGpu, APanMovesEveryLayerByTheSameWholePixels) {
     delete candles;
 }
 
-// A stored view zoomed in and out about one point (exact inverse
-// steps; direct API viewports snap to whole-pixel zoom rungs), the rows
-// oscillating around 2.5 px inside the step band (2.45 <-> 2.60): the
-// drawn rows never change; across 2.6 they step exactly once. The drawn rowPx (the
-// frame's raster camera: GET /api/v1/viewport `drawn.rowPx`) is the measured band
-// height of the picture.
-TEST_F(UgrGpu, AZoomInsideTheStepBandNeverOscillates) {
+// A stored price span that is no whole-row view of the drawn tick ($417 over 320 px)
+// rests free: the drawn price window is exactly the stored one, the heatmap, the candle
+// bodies and the price labels all map through that frame's camera, a drag moves the whole
+// picture by whole device pixels and its release keeps the picture.
+TEST_F(UgrGpu, AnOffRowSpanRestsFreeAndEveryLayerFollows) {
     noLabels();
-    gpuOn();
+    const int64_t lo = viewLo + minute / 3;
+    ugr->view()->setViewport(lo, lo + 41 * minute + 3 * minute / 10, 99'900, 100'317);
+    CandleSeriesBuffer buffer;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    const double open = 100'050.3, close = 100'151.7;
+    for (int64_t t = (lo / minute - 2) * minute; t < lo + 44 * minute; t += minute)
+        bars.push_back({t, t + minute, open, 100'250, 99'950, close, 1.0, true, 0, false});
+    buffer.applyHistory("BTC-USD", 60000, bars);
+    auto *candles = new CandlestickOverlayItem(scene->window()->contentItem());
+    candles->setSize(ugr->size());
+    candles->setMappingProvider(ugr);
+    candles->setCandleBuffer(&buffer);
+    candles->setSymbol("BTC-USD");
+    candles->setTimeframeMs(60000);
+    PriceAxisModel priceAxis;
+    priceAxis.setTarget(ugr);
     ASSERT_TRUE(settle()) << error.toStdString();
-    const double tick = layer().tickPrice();
-    ASSERT_GT(tick, 0);
-    ASSERT_TRUE(setRows(2.3));
-    ASSERT_EQ(drawn().rowPx, 2);
-    auto *view = ugr->getViewState();
-    auto zoomAbout = [&](double factor) { // the price span / factor about y = 100
-        const double frac = 100.0 / 320, at = view->getMaxPrice() - frac * priceSpan(), span = priceSpan() / factor;
-        ugr->view()->setViewport(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), at + frac * span - span,
-                         at + frac * span);
+    ASSERT_TRUE(frames(3)) << error.toStdString();
+    const QRgb body = QColor("#2EBD85").rgb();
+    std::vector<AxisModel::TickSnapshot> ticks;
+    auto check = [&](const char *label) {
+        SCOPED_TRACE(label);
+        const auto cam = drawn();
+        const auto frame = ugr->currentFrameContext();
+        ASSERT_TRUE(cam.valid);
+        EXPECT_TRUE(cam.free);
+        EXPECT_FALSE(ugr->zoomGliding());
+        EXPECT_EQ(cam.colPxF, double(cam.colPx)) << "columns stay whole";
+        const int64_t bucket = (lo / minute + 20) * minute;
+        const auto expected = bodyForFrame(frame, bucket, open, close);
+        const int x = int(std::floor((expected.x.lo + (expected.x.hi - expected.x.lo) * 0.25) * frame.surfaceDpr));
+        int top = -1, bottom = -1;
+        for (int y = 0; y < image.height(); ++y)
+            if (image.pixel(x, y) == body) {
+                if (top < 0) top = y;
+                bottom = y;
+            }
+        ASSERT_GE(top, 0) << "a candle body";
+        EXPECT_LE(std::abs(top - expected.y.lo * frame.surfaceDpr), 1.0) << "body top at this frame's rows";
+        EXPECT_LE(std::abs(bottom + 1 - expected.y.hi * frame.surfaceDpr), 1.0) << "body bottom at this frame's rows";
+        priceAxis.copyTicks(ticks);
+        ASSERT_FALSE(ticks.empty());
+        for (const auto &t : ticks)
+            EXPECT_NEAR(t.position, cam.yDev(t.value) / cam.dpr, 1e-6) << "price label " << t.value;
     };
-    auto rows = [&] { return drawn().heightDev * tick / priceSpan(); };
-    for (const auto [startRows, expectedChanges] : {std::pair{2.45, 0}, {2.52, 1}}) {
-        SCOPED_TRACE(testing::Message() << "rows " << startRows << " <-> " << startRows * 1.06);
-        ASSERT_TRUE(setRows(2.3));
-        ASSERT_TRUE(setRows(startRows));
-        ASSERT_EQ(drawn().rowPx, 2);
-        int changes = 0, last = 2;
-        double lowest = 1e9, highest = 0;
-        for (int i = 0; i < 50; ++i) {
-            zoomAbout(i % 2 ? 1 / 1.06 : 1.06);
-            ASSERT_TRUE(frames(2)) << error.toStdString();
-            ASSERT_EQ(layer().tickPrice(), tick) << "Auto keeps the tick";
-            const int P = drawn().rowPx;
-            changes += P != last;
-            last = P;
-            lowest = std::min(lowest, rows());
-            highest = std::max(highest, rows());
-            EXPECT_EQ(bandHeight(image), P) << "step " << i << ": drawn.rowPx is what the picture shows";
-        }
-        EXPECT_EQ(changes, expectedChanges);
-        EXPECT_GT(highest, startRows * 1.05);
-        if (expectedChanges == 0) {
-            EXPECT_LT(lowest, 2.5) << "the zoom crossed the half-integer";
-            EXPECT_GT(highest, 2.5);
-        } else {
-            EXPECT_GT(highest, 2.6) << "the zoom crossed the step";
-        }
-    }
+    const auto before = drawn();
+    EXPECT_NEAR(before.drawnMaxPrice, 100'317, 1e-6) << "exactly the stored window";
+    EXPECT_NEAR(before.drawnMinPrice, 99'900, 1e-6);
+    check("still");
+    const QImage base = image;
+    ugr->view()->beginPanAt(320, 160);
+    ugr->view()->updatePanAt(320 + 7.3, 160 + 4.6);
+    ASSERT_TRUE(frames(2)) << error.toStdString();
+    check("dragged");
+    // Fractional row edges blend with coverage: the moved picture matches to within one
+    // 8-bit level (the float coverage of an edge at another origin).
+    EXPECT_LE(shiftedDelta(image, base, 7, 5), 1) << "the drag moves the picture by whole pixels";
+    EXPECT_NEAR(drawn().topF - before.topF, 5.0, 1e-6);
+    const QImage dragged = image;
+    ugr->view()->endPanAt();
+    ASSERT_TRUE(frames(3)) << error.toStdString();
+    check("released");
+    EXPECT_LE(shiftedDelta(image, dragged, 0, 0), 1) << "the release does not move the picture";
+    delete candles;
 }
 
 // Wheel clicks at 30% of the height until the rows step 2 -> 3 (one
@@ -945,9 +986,9 @@ TEST_F(UgrGpu, AStaleTickProposalIsNeverCommitted) {
 }
 
 // A tick chosen at render time (here: Auto after a larger minimum row
-// height, no viewport change, candles and axis models otherwise idle) moves every layer
-// in the SAME frame: in the first frame that draws the new tick, the candle bodies and
-// the price axis labels are already at that frame's rows.
+// height, no viewport change, candles and axis models otherwise idle) keeps the drawn
+// price window, and every layer follows in the SAME frame: in the first frame that draws
+// the new tick, the candle bodies and the price axis labels are at that frame's rows.
 TEST_F(UgrGpu, ATickChangeMovesEveryLayerInTheSameFrame) {
     noLabels();
     const int64_t lo = viewLo + minute / 3;
@@ -987,9 +1028,12 @@ TEST_F(UgrGpu, ATickChangeMovesEveryLayerInTheSameFrame) {
         const auto frame = ugr->currentFrameContext();
         const int64_t bucket = (lo / minute + 20) * minute;
         const auto expected = bodyForFrame(frame, bucket, open, close);
-        const auto stale = bodyForFrame(previousFrame, bucket, open, close);
-        ASSERT_TRUE(expected.y.lo != stale.y.lo || expected.y.hi != stale.y.hi)
-            << "the first new-tick frame must distinguish a previous-tick candle";
+        // The stored span is no whole-row view of either tick: the price axis rests free
+        // on the stored window, so the tick change does not move the picture.
+        EXPECT_TRUE(cam.free);
+        EXPECT_NEAR(cam.drawnMaxPrice, ugr->getViewState()->getMaxPrice(), 1e-6);
+        EXPECT_NEAR(cam.drawnMinPrice, ugr->getViewState()->getMinPrice(), 1e-6);
+        EXPECT_NEAR(cam.pxPerPrice(), previousFrame.raster.pxPerPrice(), 1e-9);
         // Inside the body, beside the wick, in physical image coordinates.
         const int x = int(std::floor((expected.x.lo + (expected.x.hi - expected.x.lo) * 0.25) * frame.surfaceDpr));
         int top = -1, bottom = -1;
@@ -1274,15 +1318,16 @@ TEST(UgrCandleCpu, ATickChangeBodyOracleRejectsPreviousFrameGeometry) {
         chart_raster::RasterInputs in;
         in.timeStart = bucket - minute + minute / 3;
         in.timeEnd = in.timeStart + 41 * minute + 3 * minute / 10;
-        in.minPrice = 99'900;
         in.maxPrice = 100'317;
+        in.minPrice = in.maxPrice - 320 * dpr * 10 / 3; // 3 px rows of $10, 7.5 px of $25 (free)
         in.tfMs = minute;
         in.tick = 10;
         in.itemWidthLogical = 640;
         in.itemHeightLogical = 320;
         in.dpr = dpr;
         const auto previous = chart_raster::computeRaster(in, {});
-        in.tick = 20;
+        ASSERT_FALSE(previous.free);
+        in.tick = 25;
         const auto current = chart_raster::computeRaster(in, previous.step());
         const auto frameFor = [&](const chart_raster::RasterCamera& camera) {
             MappingFrameContext frame;
@@ -1385,42 +1430,95 @@ TEST_F(UgrGpu, AHighZoomReleaseKeepsTheDrawnColumns) {
 
 // Following live, the committed view advances by 0.3 device px
 // worth of time per frame (as followGpuLive moves it): between whole-pixel steps the
-// picture is byte-identical; at a step it translates by whole pixels; C is constant.
+// picture is unchanged; at a step it translates by whole pixels; C is constant. On whole
+// rows the pictures are byte-identical; on a price axis resting free (fractional rows
+// drawn with coverage) they match to within one 8-bit level.
 TEST_F(UgrGpu, FollowLiveMovesByWholePixelSteps) {
     noLabels();
-    ugr->view()->setViewport(viewLo, viewLo + 41 * minute + 3 * minute / 10, 99'900, 100'317); // 15.5 px columns
-    ugr->view()->enableAutoScroll(true);
-    ASSERT_TRUE(settle()) << error.toStdString();
-    ASSERT_TRUE(ugr->view()->autoScrollEnabled());
-    auto *view = ugr->getViewState();
-    const auto cam0 = drawn();
-    ASSERT_TRUE(cam0.valid);
-    ASSERT_EQ(cam0.colPx, 15);
-    const int64_t step = int64_t(std::llround(0.3 * double(minute) / cam0.colPx));
-    const qint64 s0 = view->getVisibleTimeStart(), e0 = view->getVisibleTimeEnd();
-    const double p0 = view->getMinPrice(), p1 = view->getMaxPrice();
-    QImage previous = image;
-    int64_t m = cam0.leftColIndex;
-    int identical = 0, steps = 0;
-    for (int i = 1; i <= 40; ++i) {
-        view->setViewport(s0 + i * step, e0 + i * step, p0, p1);
-        ASSERT_TRUE(frames(1)) << error.toStdString();
-        const auto cam = drawn();
-        ASSERT_TRUE(view->isAutoScrollEnabled());
-        EXPECT_EQ(cam.colPx, cam0.colPx) << "frame " << i;
-        const int k = int(cam.leftColIndex - m);
-        if (k == 0) {
-            EXPECT_EQ(image, previous) << "frame " << i << ": no whole-pixel step, yet the picture changed";
-            ++identical;
-        } else {
-            EXPECT_EQ(shiftedDifferences(image, previous, -k, 0), 0) << "frame " << i << ": not a " << k << " px move";
-            ++steps;
+    for (const bool free : {false, true}) {
+        SCOPED_TRACE(free ? "free rows" : "whole rows");
+        ugr->view()->setViewport(viewLo, viewLo + 41 * minute + 3 * minute / 10, 99'900, 100'317); // 15.5 px columns
+        ASSERT_TRUE(settle()) << error.toStdString();
+        if (!free) ASSERT_TRUE(wholeRows()) << error.toStdString();
+        ugr->view()->enableAutoScroll(true);
+        ASSERT_TRUE(settle()) << error.toStdString();
+        ASSERT_TRUE(ugr->view()->autoScrollEnabled());
+        auto *view = ugr->getViewState();
+        const auto cam0 = drawn();
+        ASSERT_TRUE(cam0.valid);
+        ASSERT_EQ(cam0.free, free);
+        ASSERT_EQ(cam0.colPx, 15);
+        const int64_t step = int64_t(std::llround(0.3 * double(minute) / cam0.colPx));
+        const qint64 s0 = view->getVisibleTimeStart(), e0 = view->getVisibleTimeEnd();
+        const double p0 = view->getMinPrice(), p1 = view->getMaxPrice();
+        const int tolerance = free ? 1 : 0;
+        QImage previous = image;
+        int64_t m = cam0.leftColIndex;
+        int identical = 0, steps = 0;
+        for (int i = 1; i <= 40; ++i) {
+            view->setViewport(s0 + i * step, e0 + i * step, p0, p1);
+            ASSERT_TRUE(frames(1)) << error.toStdString();
+            const auto cam = drawn();
+            ASSERT_TRUE(view->isAutoScrollEnabled());
+            EXPECT_EQ(cam.colPx, cam0.colPx) << "frame " << i;
+            EXPECT_EQ(cam.free, free) << "frame " << i;
+            const int k = int(cam.leftColIndex - m);
+            if (k == 0) {
+                EXPECT_LE(shiftedDelta(image, previous, 0, 0), tolerance)
+                    << "frame " << i << ": no whole-pixel step, yet the picture changed";
+                ++identical;
+            } else {
+                EXPECT_LE(shiftedDelta(image, previous, -k, 0), tolerance) << "frame " << i << ": not a " << k << " px move";
+                ++steps;
+            }
+            previous = image;
+            m = cam.leftColIndex;
         }
-        previous = image;
-        m = cam.leftColIndex;
+        EXPECT_GE(identical, 20);
+        EXPECT_GE(steps, 10);
+        ugr->view()->enableAutoScroll(false);
     }
-    EXPECT_GE(identical, 20);
-    EXPECT_GE(steps, 10);
+}
+
+// A time-only click glide while price rests free, and a horizontal drag committed before
+// it lands: the release translates the glide's end (no rebase), so it lands when the
+// plain glide does.
+TEST_F(UgrGpu, ATimeGlideOverAFreePriceKeepsItsEndAcrossADragCommit) {
+    noLabels();
+    const int64_t lo = viewLo + minute / 3;
+    manualZoomClock();
+    struct Landed { qint64 ms = -1; int rebases = 0; bool free = false; };
+    auto run = [&](bool drag) {
+        Landed out;
+        ugr->view()->setViewport(lo, lo + 41 * minute + 3 * minute / 10, 99'900, 100'317);
+        if (!settle()) return out;
+        out.free = drawn().free;
+        const qint64 t0 = clockMs;
+        const int rebases = ugr->glideRebasesForTest();
+        ugr->view()->zoomTimeClicks(1, 320);
+        if (drag) {
+            if (!frameAt(t0 + 40)) return out;
+            ugr->view()->beginPanAt(320, 160);
+            ugr->view()->updatePanAt(340, 160); // 20 px right
+            ugr->view()->endPanAt();
+        }
+        for (qint64 ms = 50; ms <= 400; ms += 10) {
+            if (!frameAt(t0 + ms)) return out;
+            if (!ugr->timeGliding()) {
+                out.ms = ms;
+                break;
+            }
+        }
+        out.rebases = ugr->glideRebasesForTest() - rebases;
+        EXPECT_FALSE(ugr->priceGliding()) << "a time click over a free price starts no price glide";
+        return out;
+    };
+    const Landed plain = run(false), dragged = run(true);
+    ASSERT_TRUE(plain.free && dragged.free) << "price rests free";
+    ASSERT_GE(plain.ms, 0) << error.toStdString();
+    ASSERT_GE(dragged.ms, 0) << error.toStdString();
+    EXPECT_EQ(dragged.rebases, 0) << "the release is a translation, not a retarget";
+    EXPECT_EQ(dragged.ms, plain.ms) << "the glide timing is unchanged";
 }
 
 // At the clamps the drawn cells are two logical px (owner 2026-11-10): zoomed out to
@@ -5023,7 +5121,7 @@ TEST_F(UgrGlide, AResizeRebasesTheGlide) {
     ASSERT_TRUE(glideOn(400)) << error.toStdString();
     EXPECT_FALSE(ugr->zoomGliding());
     EXPECT_EQ(drawn().widthDev, 600);
-    EXPECT_FALSE(drawn().free);
+    EXPECT_TRUE(drawn().free) << "the resized rows rest free on the stored window until the next zoom or fit";
 }
 
 // Rule B, a tick change the click did not predict (a Manual tick chosen mid-glide): the

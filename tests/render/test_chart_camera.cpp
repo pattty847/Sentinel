@@ -135,7 +135,9 @@ TEST_F(ChartCameraTest, GestureUsesContinuousCameraOnlyOnSelectedAxis) {
     auto drawn = controller.camera().rasterCameraNow(false);
     EXPECT_TRUE(drawn.free);
     EXPECT_DOUBLE_EQ(drawn.colPxF, 20000.0 / 975.0);
-    EXPECT_DOUBLE_EQ(drawn.rowPxF, 8);
+    // Price keeps the rest camera: a span of 39 is no whole-row view, so it rests free.
+    EXPECT_DOUBLE_EQ(drawn.rowPxF, controller.camera().restCameraNow(false).rowPxF);
+    EXPECT_DOUBLE_EQ(drawn.rowPxF, 320.0 / 39.0);
     glide.gestureTime = false;
     glide.gesturePrice = true;
     drawn = controller.camera().rasterCameraNow(false);
@@ -161,7 +163,8 @@ TEST_F(ChartCameraTest, NonHoldingGlideDrawsIntermediateProgress) {
 }
 
 TEST_F(ChartCameraTest, PanCommitsAtActiveGlideTickAndRungs) {
-    controller.viewPtr()->setViewport(1000, 1975, 100, 139);
+    // The stored price is the price glide's end: 17 px rows of the predicted $4 tick.
+    controller.viewPtr()->setViewport(1000, 1975, 100, 100 + 160.0 * 4 / 17);
     auto& glide = controller.glide();
     glide.time.active = glide.price.active = true;
     glide.time.end = glide.price.end = controller.camera().intendedEndNow();

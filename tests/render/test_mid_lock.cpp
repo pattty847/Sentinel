@@ -370,36 +370,36 @@ TEST_F(MidLockTest, ChartZoomResumesTheLockWithoutAMarketUpdate) {
     }
 }
 
-// The dead band is half a DRAWN device pixel (the camera's whole rows at its tick,
-// hysteresis included), not half a pixel of the stored window's scale.
+// The dead band is half a DRAWN device pixel: whole rows on a whole-row view, the free
+// axis's exact scale otherwise (never the rounded rows of the rest integers).
 TEST_F(MidLockTest, DeadBandFollowsTheDrawnRows) {
     lock.setEnabled(true);
-    const double s36 = 400 / 3.6; // 3.6 px per row stored: the camera draws 4
-    view.setViewport(0, 100000, 100 - s36 / 2, 100 + s36 / 2);
+    view.setViewport(0, 100000, 50, 150); // 4 px rows of 1 on 400 px
     book(100);
     settle();
+    ASSERT_FALSE(c.camera().restCameraNow(false).free);
     ASSERT_EQ(c.camera().restCameraNow(false).rowPx, 4);
     EXPECT_TRUE(wakesBy(0.13)) << "0.13 > half a drawn pixel (0.125)";
     EXPECT_FALSE(wakesBy(0.12));
-    // Hysteresis: 4.55 px per row stays 4 coming from 4 and 5 coming from 5.
-    const double s455 = 400 / 4.55;
-    const int col = c.camera().restCameraNow(false).colPx;
-    for (int previous : {4, 5}) {
+    // 3.6 px per row rests free: the band is 0.5 / 3.6 = 0.139, not 0.5 / 4 (the rest integer).
+    const double s36 = 400 / 3.6;
+    for (int previous : {3, 4}) {
         lock.setEnabled(false);
-        view.setViewport(0, 100000, 100 - s455 / 2, 100 + s455 / 2);
+        view.setViewport(0, 100000, 100 - s36 / 2, 100 + s36 / 2);
         lock.setEnabled(true);
-        published.setStep({previous, col});
-        ASSERT_EQ(c.camera().restCameraNow(false).rowPx, previous);
-        EXPECT_EQ(wakesBy(0.115), previous == 5) << "from " << previous << ": band " << 0.5 / previous;
+        published.setStep({previous, c.camera().restCameraNow(false).colPx, true});
+        ASSERT_TRUE(c.camera().restCameraNow(false).free);
+        EXPECT_TRUE(wakesBy(0.14)) << "from " << previous;
+        EXPECT_FALSE(wakesBy(0.135)) << "from " << previous;
     }
     published.setStep({});
-    // Tick 0.3 at 100 price on 400 px: 1.2 px per row draws 1 (band 0.15, stored 0.125).
+    // Tick 0.3 at 100 price on 400 px: 1.2 px per row rests free (band 0.125).
     lock.setEnabled(false);
     view.setViewport(0, 100000, 50, 150);
     lock.setEnabled(true);
     env.tick = 0.3;
-    EXPECT_FALSE(wakesBy(0.14));
-    EXPECT_TRUE(wakesBy(0.16));
+    EXPECT_FALSE(wakesBy(0.12));
+    EXPECT_TRUE(wakesBy(0.13));
     // DPR 2: 800 device px, 8 per row of 1: band 0.0625.
     env.tick = 1;
     env.size.dpr = 2;

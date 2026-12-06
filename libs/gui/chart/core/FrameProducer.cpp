@@ -47,7 +47,7 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
     if (cam.step() != previous) published.setStep(cam.step());
     const double priceSpan = in.maxPrice - in.minPrice;
     ticks.noteRaster(cam.rowPx, cam.colPx, priceSpan > 0 ? double(cam.heightDev) * cam.tick / priceSpan : 0.0);
-    const RasterSurface surface{cam.step(), cam.dpr, cam.tick, cam.widthDev, cam.heightDev};
+    const RasterSurface surface{{cam.rowPx, cam.colPx, cam.free}, cam.dpr, cam.tick, cam.widthDev, cam.heightDev};
     if (surface != announced_) {
         announced_ = surface;
         frame_.rasterChanged = true;
@@ -73,8 +73,8 @@ const ChartFrame& FrameProducer::produce(const FrameInputs& inputs, ITickAuthori
     // Every valid view chooses the tick, whatever layers are on: every layer and the
     // axes map through the raster camera at it, and the zoom ladder aims at the tick the
     // chooser predicts. A tick that only some layers keep current stays at the last
-    // chooser's zoom: the rest camera then clamps to one-pixel rows of it (a zoom out
-    // shows less than the stored view), and a later layer toggle jumps the chart.
+    // chooser's zoom: its rows then shrink below a pixel at a zoom out, and a later
+    // layer toggle re-ticks the chart.
     if (viewValid) {
         const QPointF drag = vp.dragging ? vp.panVisualOffset : QPointF();
         const double dt = -drag.x() * timeSpan / bounds.width(), dp = drag.y() * priceSpan / bounds.height();
