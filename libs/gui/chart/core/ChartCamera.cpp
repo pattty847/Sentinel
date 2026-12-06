@@ -40,6 +40,15 @@ chart_raster::RasterCamera glidePart(const chart_raster::RasterCamera& from, con
   return holding ? end : chart_raster::glideRaster(from, end, anchorTime, anchorPrice, progress);
 }
 
+// A frame never draws rows thinner than the display's coverage loop covers: before a
+// coarser tick commits, a zoom-out glide or gesture waits at that scale, its anchor kept.
+chart_raster::RasterCamera withinCoverage(const chart_raster::RasterCamera& drawn, const ZoomGlideState& glide,
+                                          const chart_raster::RasterInputs& in) {
+  const double anchor = glide.price.active ? glide.price.anchorPrice
+                                           : in.maxPrice - in.anchorFracY * (in.maxPrice - in.minPrice);
+  return chart_raster::withMinRows(drawn, 1.0 / double(chart_raster::kCoverageCellsPerAxis - 1), anchor);
+}
+
 Cameras camerasFor(const CameraInputs& camera) {
   const auto& in = camera.raster;
   const auto previous = camera.previous;
@@ -77,12 +86,7 @@ Cameras camerasFor(const CameraInputs& camera) {
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);
   c.drawn = chart_raster::composeAxes(timeCam, timeMoves, priceCam, priceMoves, c.rest);
-  // A frame never draws rows thinner than the display's coverage loop covers (before a
-  // coarser tick commits, a zoom-out glide waits at that scale, the anchor kept).
-  if (priceMoves)
-    c.drawn = chart_raster::withMinRows(
-        c.drawn, 1.0 / double(chart_raster::kCoverageCellsPerAxis - 1),
-        glide_.price.active ? glide_.price.anchorPrice : in.maxPrice - in.anchorFracY * (in.maxPrice - in.minPrice));
+  if (priceMoves) c.drawn = withinCoverage(c.drawn, glide_, in);
   if (c.drawn.free) {
     c.binView.emplace();
     c.binView->timeLo = std::min(timeLo, c.drawn.drawnStartMs);
