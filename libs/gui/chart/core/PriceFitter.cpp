@@ -87,17 +87,27 @@ std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 s
 }
 
 // The heatmap alone (no candles, no footprint): centred on the live price, zoomed until
-// the rows of the tick drawn there (the Manual tick, else the finest offered preset:
-// Auto draws it at that zoom) are as tall as the heatmap's text needs.
+// the rows of the tick drawn there are as tall as the heatmap's text needs. From the
+// Manual tick (or Auto's finest offered preset), the tick the frame would draw at that
+// zoom is taken until they agree (it only coarsens, a few steps at most).
 std::optional<std::pair<double, double>> PriceFitter::heatmapTextWindow() {
   const double centre = controller_.gpuLivePrice(), manual = environment_.manualTickPrice();
-  const double tick = manual > 0 ? manual : environment_.limits().finestTick;
+  double tick = manual > 0 ? manual : environment_.limits().finestTick;
   const auto size = environment_.surface();
   const int H = chart_raster::devicePixels(size.heightLogical, size.dpr);
-  const double rowPx = std::ceil(environment_.textRowLogicalPx() * size.dpr - 1e-9);
+  const double rowPx = std::ceil(environment_.textRowLogicalPx() * size.dpr - 1e-9), scale = environment_.priceScale();
   if (!(centre > 0) || !std::isfinite(centre) || !(tick > 0) || H <= 0 || !(rowPx >= 1)) return std::nullopt;
   if (manual <= 0 && ticks_.setAutoPriceTick(std::nullopt)) requestUpdate_();
-  const double span = double(H) * tick / rowPx;
+  const auto* view = controller_.viewPtr();
+  const heatmap::gpu::ViewWindow time{double(view->getVisibleTimeStart()), double(view->getVisibleTimeEnd()), 0, 0};
+  double span = double(H) * tick / rowPx;
+  for (int step = 0; step < 8 && scale > 0; ++step) {
+    const int64_t units = ticks_.predictTickUnits({time.timeLoMs, time.timeHiMs, centre - span * .5, centre + span * .5});
+    const double drawn = units > 0 ? heatmap::fromUnits(units, scale) : tick;
+    if (!(drawn > tick)) break;
+    tick = drawn;
+    span = double(H) * tick / rowPx;
+  }
   return std::make_pair(centre - span * .5, centre + span * .5);
 }
 

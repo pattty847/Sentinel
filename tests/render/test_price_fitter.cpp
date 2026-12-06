@@ -197,7 +197,7 @@ TEST_F(PriceFitterTest, SpanLimitsAndClamps) {
 TEST_F(PriceFitterTest, HeatmapAloneFitZoomsUntilTheTextIsReadable) {
     env.candlesShown = false;
     env.textRow = 17;
-    env.finest = 0.25;
+    env.finest = 1;
     controller.session().bookMid = 104;
     bar(1000, 90, 110); // candles exist but are not shown
     for (const double dpr : {1.0, 2.0}) {
@@ -205,8 +205,15 @@ TEST_F(PriceFitterTest, HeatmapAloneFitZoomsUntilTheTextIsReadable) {
         const auto fit = fitter.gpuFitPriceWindow(1000, 11000, false);
         ASSERT_TRUE(fit);
         EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 104);
-        EXPECT_NEAR(100 * dpr * 0.25 / (fit->second - fit->first), 17 * dpr, 1e-9) << "Auto: rows of the finest preset";
+        EXPECT_NEAR(100 * dpr * 1 / (fit->second - fit->first), 17 * dpr, 1e-9) << "Auto: rows of the finest preset";
     }
+    // Auto draws $5 there (the finest preset does not build): text-tall rows of $5.
+    env.size.dpr = 1;
+    env.predict = [](const heatmap::gpu::ViewWindow&) { return int64_t(5); };
+    const auto coarser = fitter.gpuFitPriceWindow(1000, 11000, false);
+    ASSERT_TRUE(coarser);
+    EXPECT_NEAR(100 * 5 / (coarser->second - coarser->first), 17, 1e-9) << "rows of the tick drawn there";
+    env.predict = nullptr;
     env.manual = true;
     env.tick = 5;
     env.size.dpr = 1;
