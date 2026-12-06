@@ -163,7 +163,11 @@ offered preset up to twice the price rounded up to a power of two (no maximum be
 price is known; the maximum bounds a zoom-out only: a span grows no wider than it or the
 current span on every zoom route (`ZoomController::zoomOutLimit`: clicks, continuous updates,
 stored-view zoom, a gesture's release, which on a wider view keeps its view rather than settle
-inward past the nearest rung), a fit is never cropped, and a new limit never moves the resting view). There is no auto-timeframe: a column is exactly the
+inward past the nearest rung), a fit is never cropped, and a new limit never moves the resting view). A
+continuous gesture joining price mid-glide adopts the drawn window as the stored one, uncropped
+even when wider than the maximum (`GridViewState::adoptShownPriceSpan`), so it then behaves as a
+resting view that wide; a click that ends a gesture steps from the gesture's view and never settles
+it against the click's direction. There is no auto-timeframe: a column is exactly the
 selected timeframe. The main chart's `FrameProducer` asks `HeatmapGpuLayer` to choose the tick for
 every valid view, regardless of enabled layers, using the current resolution
 summary. A changed tick is proposed during render sync and committed on the GUI
@@ -185,8 +189,9 @@ searched as a fixed point of the frame's prediction (`fitToPredictedTick`), so i
 whole rows of the tick the frame draws; with no tick yet, or when the search finds none, the
 raw window stays (it rests free). A glide or gesture frame never draws rows thinner than the
 coverage loop covers (`withMinRows` until the coarser tick commits); that clamp constrains only what
-the frame draws: clicks, gestures and their release read the unclamped camera
-(`ChartCamera::intendedCameraNow`) and the stored span, as the commit does. The tile node does not
+the frame draws (`Cameras`: `drawn = withinCoverage(intended)`): zoom scale accumulates on the
+unclamped camera (`ChartCamera::intendedCameraNow`) and the stored span, as the commit does,
+while the time and price under the cursor are read from the drawn picture. The tile node does not
 draw a held or fading bin of another tick whose rows are that thin; when the whole held
 picture is that thin it stops holding, and the target's ready spans and live bin draw (its
 pending spans draw loading). A tick or Auto/Manual change keeps the stored price bounds and

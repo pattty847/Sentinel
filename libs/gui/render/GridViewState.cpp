@@ -46,10 +46,12 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
     }
     // The maximum price span bounds a zoom-out: a new span grows no wider than the maximum
     // or the current span, whichever is wider (a view already wider stays, zooms in freely).
-    // A fit is never cropped.
-    const double currentSpan = m_timeWindowValid ? m_maxPrice - m_minPrice : 0.0;
+    // A fit is never cropped. A window a zoom gesture adopted from the screen counts as current.
+    // A span that only rounding widened (a pan shifting both bounds) is not a zoom-out.
+    const double currentSpan = std::max(m_timeWindowValid ? m_maxPrice - m_minPrice : 0.0, m_shownPriceSpan);
+    m_shownPriceSpan = 0.0;
     if (const double bound = std::max(m_maxPriceSpan, currentSpan);
-        !fitted && m_maxPriceSpan > 0 && priceMax - priceMin > bound) {
+        !fitted && m_maxPriceSpan > 0 && priceMax - priceMin > bound * (1 + 1e-12)) {
         ++m_priceSpanCrops;
         const double centre = (priceMin + priceMax) * 0.5;
         priceMin = centre - bound * 0.5;

@@ -3,6 +3,7 @@
 #include <QPointF>
 #include <QSizeF>
 #include <QElapsedTimer>
+#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -50,6 +51,10 @@ public:
     double maxPriceSpan() const { return m_maxPriceSpan; }
     // Price spans setViewport shrank to the zoom-out limit (tests: a zoom's chosen span is never cropped).
     uint64_t priceSpanCropsForTest() const { return m_priceSpanCrops; }
+    // A zoom gesture joining price from a window already on screen (a glide's frame, wider
+    // than its committed target) adopts that window: the next setViewport only reads `span`
+    // as the current one, so the maximum does not crop what is drawn.
+    void adoptShownPriceSpan(double span) { m_shownPriceSpan = std::isfinite(span) && span > 0 ? span : 0.0; }
     // Zoom-in floors (<= 0: none; the legacy renderer sets none). Only the zoom
     // handlers apply them: a zoom-in step stops at the minimum span, a direct
     // viewport is not widened. Setting them does not change the viewport.
@@ -153,6 +158,7 @@ private:
     double m_maxTimeSpanMs = 0.0;
     double m_maxPriceSpan = 0.0;
     uint64_t m_priceSpanCrops = 0;
+    double m_shownPriceSpan = 0.0; // adoptShownPriceSpan: read once by the next setViewport
     double m_minTimeSpanMs = 0.0;
     double m_minPriceSpan = 0.0;
 };

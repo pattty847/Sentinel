@@ -38,8 +38,9 @@ public:
     void zoomContinuous(double factor, double x, double y, bool time = true, bool price = true);
     // Zero timeout keeps an axis drag continuous until release or cancellation.
     void zoomContinuousFor(double factor, double x, double y, bool time, bool price, int settleMs);
-    // Explicit end: an axis drag's release or cancel (QML), a click. Settles the gesture.
-    void endZoomGesture();
+    // Explicit end: an axis drag's release or cancel (QML), a click. Settles the gesture;
+    // `clicks`: the direction of a click ending it, which the price release never opposes.
+    void endZoomGesture(int clicks = 0);
     // A wheel or pinch completed (scroll end, pinch end, settle timeout): settles the
     // gesture unless an axis drag is still held, which settles only at its release.
     void endWheelGesture();
@@ -58,6 +59,8 @@ signals:
 private:
     struct Axes { bool time, price; };
     bool canZoomContinuous(double factor) const;
+    void endGestureForClick(int clicks, bool time, bool price);
+    bool settlesPrice() const;
     void applyContinuousView(const chart_raster::RasterCamera& cam, const chart_raster::RasterCamera& shown,
                              double factor, double fracX, double fracY, Axes axes, Axes joins);
     struct ClickTarget {
@@ -78,7 +81,7 @@ private:
     double storedPriceSpan() const;
     bool keepsDirection(chart_raster::RowRung row, int clicks, double heightDev) const;
     chart_raster::RowRung releasePriceRung(const chart_raster::RasterCamera& from,
-                                           const chart_raster::TickAt& tickAt) const;
+                                           const chart_raster::TickAt& tickAt, int clicks) const;
     static double clampTimeSpan(double span, double current, double maximum, double minimum);
     double clampPriceSpan(double span, double current) const;
     static double clampSpan(double span, double current, double maximum, double minimum, int clicks);
