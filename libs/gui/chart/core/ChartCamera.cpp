@@ -86,7 +86,7 @@ Cameras camerasFor(const CameraInputs& camera) {
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);
   c.drawn = chart_raster::composeAxes(timeCam, timeMoves, priceCam, priceMoves, c.rest);
-  if (priceMoves) c.drawn = withinCoverage(c.drawn, glide_, in);
+  c.drawn = withinCoverage(c.drawn, glide_, in);
   if (c.drawn.free) {
     c.binView.emplace();
     c.binView->timeLo = std::min(timeLo, c.drawn.drawnStartMs);
