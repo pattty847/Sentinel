@@ -16,7 +16,9 @@ struct BinView {
 };
 
 struct Cameras {
-    chart_raster::RasterCamera rest, drawn;
+    // rest: the stored view at rest; intended: what the glide or gesture means this frame;
+    // drawn: the intended camera as a frame may draw it (the coverage clamp applied).
+    chart_raster::RasterCamera rest, intended, drawn;
     std::optional<BinView> binView;
 };
 
@@ -38,6 +40,9 @@ public:
     chart_raster::RasterInputs rasterInputs(const FrameViewportSnapshot& viewport, double tick,
                                            SurfaceFacts surface) const;
     chart_raster::RasterCamera rasterCameraNow(bool includeDrag = true) const;
+    // The camera a zoom reads (its scale and window before the coverage clamp, which only
+    // constrains what a frame draws).
+    chart_raster::RasterCamera intendedCameraNow(bool includeDrag = true) const;
     chart_raster::RasterCamera restCameraNow(bool includeDrag = true) const;
     chart_raster::RasterCamera intendedEndNow() const;
     std::pair<double, double> drawnTimeWindow(qint64 start, qint64 end,

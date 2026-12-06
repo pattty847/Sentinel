@@ -11,7 +11,7 @@ bool HeatmapChartPort::hasCurrentResolution() const { return layer_ && layer_->h
 bool HeatmapChartPort::priceScaleCurrent() const { return layer_ && layer_->priceScaleCurrent(); }
 SpanLimits HeatmapChartPort::limits() const {
     if (!layer_) return {};
-    return {layer_->minTimeSpanMs(), layer_->maxTimeSpanMs(), layer_->minPriceSpan(), layer_->maxPriceSpan()};
+    return {layer_->minTimeSpanMs(), layer_->maxTimeSpanMs(), layer_->finestOfferedTick()};
 }
 int64_t HeatmapChartPort::liveAnchorMs() const { return layer_ ? layer_->liveAnchorMs() : 0; }
 int64_t HeatmapChartPort::liveOpenEndMs() const { return layer_ ? layer_->liveOpenEndMs() : 0; }

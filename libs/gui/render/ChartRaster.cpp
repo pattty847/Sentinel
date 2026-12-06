@@ -202,6 +202,15 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
     return cam.valid ? cam : to;
 }
 
+RasterCamera withMinRows(RasterCamera cam, double minRowPx, double anchorPrice) {
+    if (!cam.valid || !(cam.rowPxF < minRowPx) || !(minRowPx > 0) || !std::isfinite(anchorPrice)) return cam;
+    const double y = cam.yDev(anchorPrice);
+    cam.rowPxF = minRowPx;
+    cam.topF = y + anchorPrice * minRowPx / cam.tick;
+    finishFree(cam);
+    return cam;
+}
+
 RasterCamera shiftedRaster(RasterCamera cam, double dxDev, double dyDev) {
     if (!cam.valid || (dxDev == 0.0 && dyDev == 0.0)) return cam;
     cam.leftF -= dxDev;
@@ -468,36 +477,36 @@ bool fitPriceToRows(double &lo, double &hi, int heightDev, double tick, int maxR
 
 std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDev, int64_t currentUnits,
                                              double priceScale, const heatmap::AutoTickParams &params,
-                                             const BuildsPriceWindow &builds, int maxRowPx) {
+                                             const BuildsPriceWindow &builds, int maxRowPx, int64_t drawnUnits) {
     const double span = hi - lo;
     if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(span) || !(span > 0) || heightDev <= 0 ||
         !std::isfinite(priceScale) || !(priceScale > 0) || !builds)
         return std::nullopt;
     // Auto's hysteresis sees only the raw candle+margin span. Eligibility sees
     // each candidate's actual containing fit, including all newly exposed rows.
-    const int64_t units = heatmap::autoTickUnitsIf(currentUnits, span * priceScale / heightDev,
-        [&](int64_t candidate) {
-            double low = lo, high = hi;
-            return fitPriceToRows(low, high, heightDev, heatmap::fromUnits(candidate, priceScale), maxRowPx) &&
-                   builds(candidate, low, high);
-        }, params);
+    const auto fits = [&](int64_t candidate) {
+        double low = lo, high = hi;
+        return fitPriceToRows(low, high, heightDev, heatmap::fromUnits(candidate, priceScale), maxRowPx) &&
+               builds(candidate, low, high);
+    };
+    const double unitsPerPx = span * priceScale / heightDev;
+    // Nothing builds for Auto: the tick it keeps (its state, else the drawn tick), floored as
+    // the frame floors it (the plain one-pixel floor).
+    int64_t pick = heatmap::autoTickUnitsIf(currentUnits, unitsPerPx, fits, params);
+    if (pick <= 0) pick = currentUnits > 0 ? currentUnits : drawnUnits;
+    int64_t units = heatmap::flooredTickUnitsIf(pick, drawnUnits, unitsPerPx, fits, params.hysteresis);
     if (units <= 0) return std::nullopt;
+    // A fixed point of the frame's own rule: with the tick published as the fitted one, the
+    // floor the frame applies over the fitted window (from the drawn tick) draws that tick.
+    double fitLo = lo, fitHi = hi;
+    const bool fitted = fitToPredictedTick(fitLo, fitHi, heightDev, priceScale, units, maxRowPx,
+        [&](int64_t published, double low, double high) {
+            return heatmap::flooredTickUnitsIf(published, drawnUnits, (high - low) * priceScale / heightDev,
+                [&](int64_t candidate) { return builds(candidate, low, high); }, params.hysteresis);
+        });
+    if (!fitted) return std::nullopt;
     const double tick = heatmap::fromUnits(units, priceScale);
-    if (!fitPriceToRows(lo, hi, heightDev, tick, maxRowPx)) return std::nullopt;
-    return AutoPriceFit{lo, hi, tick, units, int(std::llround(heightDev * tick / (hi - lo)))};
-}
-
-
-void fitPriceManualRows(double& lo, double& hi, int H, double tick) {
-    // Manual tick and auto scale off keep rounded-centre placement
-    // and the P=1 clamp, including the Manual maximum-span behavior.
-    const double priceSpan = hi - lo;
-    if (H > 0 && std::isfinite(tick) && tick > 0 && std::isfinite(priceSpan) && priceSpan > 0) {
-      const double P = std::clamp(std::floor(double(H) * tick / priceSpan), 1.0, double(chart_raster::kMaxCellPx));
-      const double fitted = double(H) * tick / P;
-      const double top = std::round(((lo + hi) * .5 + fitted * .5) * P / tick) * tick / P;
-      if (std::isfinite(top)) { hi = top; lo = top - fitted; }
-    }
+    return AutoPriceFit{fitLo, fitHi, tick, units, int(std::llround(heightDev * tick / (fitHi - fitLo)))};
 }
 
 } // namespace chart_raster

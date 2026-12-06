@@ -3,7 +3,8 @@
 // - Timeframe: chosen by the user only. A column is exactly the timeframe; zoom never
 //   changes it (there is no auto-timeframe). Time zoom-out clamps at one column per pixel.
 // - Tick: Auto (smallest preset at least minRowPx tall, with hysteresis) or Manual
-//   (a locked preset; never coarsens; price zoom-out clamps at one row per pixel).
+//   (a locked preset). Either is drawn with rows of at least one device pixel: a finer
+//   one draws the finest coarser buildable preset (flooredTickUnitsIf); the choice stays.
 // - Presets: {1, 2, 2.5, 5} x 10^k in price units, multiples of the common tick of
 //   the data in view. All tick arithmetic is in integer price units
 //   (price * priceScale), as recording::ladderTickUnits.
@@ -128,6 +129,56 @@ inline int64_t autoTickUnits(int64_t currentUnits, int64_t commonUnits, double u
                           [=](int64_t p) { return buildsOn(p, commonUnits); }, params);
 }
 
+// ------------------------------------------------------------------ floor
+// The tick drawn for a requested one (the Manual choice, or Auto's pick) with a floor of
+// one device pixel per row. `current` is the tick drawn now, `unitsPerPx` price units per
+// device pixel of the view. A coarser preset p is taken from the first tier that has one
+// with rows of at least 1 px: `builds(p)` (it may be drawn instead, e.g. it keeps every
+// row the requested tick builds), then `aligned(p)` (it is drawn wherever its bins are
+// whole, e.g. a multiple of the data's grid), then any preset (the rows veil). The floor
+// wins over coverage: no tier leaves rows under 1 px.
+// - Requested rows of at least 1 px: the requested tick.
+// - Finer: the finest preset above it in that tier with rows of at least 1 px.
+// - A coarser current tick stays while its rows are at least 1 px and it is in that tier,
+//   and no finer candidate of the tier (the requested one included) has rows of 1 + h;
+//   then the finest such one.
+// A fixed point: re-evaluating at the same zoom returns the same tick (the tier is a fact
+// of the view, not of the current tick). The whole ladder is searched (no menu cap). Past
+// its end the requested tick stays (rows under 1 px).
+template <class Builds, class Aligned>
+inline int64_t flooredTickUnitsIf(int64_t requested, int64_t current, double unitsPerPx, Builds builds,
+                                  double hysteresis, Aligned aligned) {
+    if (!isPresetUnits(requested) || !std::isfinite(unitsPerPx) || !(unitsPerPx > 0)) return requested;
+    const double h = std::isfinite(hysteresis) ? std::clamp(hysteresis, 0.0, 0.9) : 0.0;
+    // Rows of exactly one pixel (a fit of P = 1) count as one pixel despite rounding.
+    auto rows = [&](int64_t p) { return double(p) / unitsPerPx * (1 + 1e-9); };
+    enum Tier { Builds_, Aligned_, Any };
+    auto inTier = [&](int64_t p, Tier tier) {
+        return p == requested || tier == Any || (tier == Builds_ ? builds(p) : aligned(p));
+    };
+    auto search = [&](double minPx, Tier tier) {
+        for (const auto p : presetLadderUnits())
+            if (p >= requested && rows(p) >= minPx && inTier(p, tier)) return p;
+        return int64_t{0};
+    };
+    const bool coarsened = current > requested && isPresetUnits(current) && rows(current) >= 1;
+    if (!coarsened && rows(requested) >= 1) return requested;
+    const Tier tier = search(1, Builds_) > 0 ? Builds_ : search(1, Aligned_) > 0 ? Aligned_ : Any;
+    if (coarsened && inTier(current, tier)) {
+        const int64_t finer = search(1 + h, tier);
+        return finer > 0 && finer < current ? finer : current;
+    }
+    if (rows(requested) >= 1) return requested;
+    const int64_t floor = search(1, tier);
+    return floor > 0 ? floor : requested;
+}
+// Without an aligned tier: coarser presets that build, else the plain floor.
+template <class Builds>
+inline int64_t flooredTickUnitsIf(int64_t requested, int64_t current, double unitsPerPx, Builds builds,
+                                  double hysteresis) {
+    return flooredTickUnitsIf(requested, current, unitsPerPx, builds, hysteresis, [](int64_t) { return false; });
+}
+
 // ------------------------------------------------------------------ Manual
 // Presets offered to Manual, ascending, at most maxUnits: every preset that at
 // least one of the loaded native grids (given by their common ticks) can build.
@@ -149,11 +200,6 @@ inline double chartCells(double logicalPx) { return std::max(1.0, std::floor(log
 // Time zoom-out stops at one column per kMinChartCellLogicalPx logical px (spec rule 1).
 inline double maxTimeSpanMs(double widthLogical, int64_t tfMs) {
     return std::isfinite(widthLogical) && widthLogical > 0 && tfMs > 0 ? chartCells(widthLogical) * double(tfMs) : 0;
-}
-// Manual price zoom-out stops at one row per kMinChartCellLogicalPx logical px (spec rule 2).
-inline double maxManualPriceSpan(double heightLogical, double tick) {
-    return std::isfinite(heightLogical) && heightLogical > 0 && std::isfinite(tick) && tick > 0
-        ? chartCells(heightLogical) * tick : 0;
 }
 // Shrinks [lo, hi) about its centre so hi - lo <= maxSpan (no-op if maxSpan <= 0).
 inline void clampSpan(double &lo, double &hi, double maxSpan) {

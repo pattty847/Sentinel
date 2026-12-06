@@ -97,20 +97,20 @@ public:
     // continuous rows' height (device px) for metrics() (atomics; GUI-thread reads).
     void noteRaster(int rowPx, int colPx, double rowPxContinuous);
 
-    // Spec rules 1, 2 and 9 for the chart's GridViewState (0 = none): one column per
-    // kMinChartCellLogicalPx logical px; Manual: one row per kMinChartCellLogicalPx.
+    // Spec rules 1 and 9 for the chart's GridViewState (0 = none): one column per
+    // kMinChartCellLogicalPx logical px. Price limits are the chart's (PriceCameraLimits).
     double maxTimeSpanMs() const;
-    double maxPriceSpan() const;
     // The price scale is the active symbol's: false while the previous symbol's
     // snapshot is still the newest after a switch, or no snapshot exists yet, or the
     // symbol has no recorded availability (live only). The price-span limits are unknown
     // (0) until then: another symbol's scale must not size them.
     bool priceScaleCurrent() const;
-    // Zoom-in floors: kMinZoomColumns columns of the timeframe; kMinZoomRows rows of
-    // the Manual tick, or of the finest offered preset in Auto (0 = none yet).
-    static constexpr int kMinZoomColumns = 4, kMinZoomRows = 4;
+    // Zoom-in floor: kMinZoomColumns columns of the timeframe (0 = none yet).
+    static constexpr int kMinZoomColumns = 4;
     double minTimeSpanMs() const;
-    double minPriceSpan() const;
+    // The finest offered preset in price (a fact of the symbol's data, whatever the
+    // tick mode; 0 = none yet): the chart's price zoom-in floor is a few of its rows.
+    double finestOfferedTick() const;
     int64_t tfMs() const { return tfMs_; }
     const std::string &symbol() const { return symbol_; }
     bool manualMode() const { return manualMode_; }
@@ -212,6 +212,18 @@ public:
     LabelRequest postedLabelRequest() const { return labelsPosted_ ? postedLabels_ : LabelRequest{}; }
     // Tests: Frame::capture for the next frames (nullptr: none).
     void setCaptureForTest(std::shared_ptr<HeatmapCellCapture> capture) { capture_ = std::move(capture); }
+    // Tests: the chooser over a given snapshot and merged (history and live) summary, its
+    // tick committed at once (no controller).
+    void chooseTickForTest(std::shared_ptr<const SpanSet> snapshot, std::shared_ptr<const ResolutionSummary> merged,
+                           const ViewWindow &view) {
+        snapshot_ = std::move(snapshot);
+        resolution_ = std::move(merged);
+        setView(view, true);
+        const int64_t before = tickUnits_;
+        tickUnits_ = chooseTick(view);
+        publishNotice();
+        if (tickUnits_ != before) emit tickChanged();
+    }
 
 signals:
     void symbolChanged();
@@ -220,6 +232,7 @@ signals:
     void liveChanged();
     void frameRequested(); // startup tick needs a fresh render-thread proposal
     void tickChanged();     // the drawn tick or the mode changed
+    void noticeChanged();   // the resolution indicator's decision changed (tick unchanged)
     void presetsChanged();
     void limitsChanged();   // max/min time or price span changed
     void buildFailed(QString message);
@@ -269,15 +282,21 @@ private:
         const ResolutionSummary *set = nullptr;
         ViewWindow view;
         double heightPx = 0, minRowPx = 0, h = 0;
-        int64_t current = 0;
+        int64_t current = 0, drawn = 0, manual = 0, fit = 0;
         bool operator==(const TickKey &) const = default;
     } tickKey_;
+    int64_t chosenUnits_ = 0; // the tick chooseTick drew for tickKey_
+    bool chosenVeils_ = false; // a Manual tick drawn as chosenUnits_ does not keep the rows it builds
+    // The chooser's notice as published to the GUI thread (on change only), and for which tick.
+    std::pair<int64_t, bool> postedNotice_{0, false};
+    std::pair<int64_t, bool> shownNotice_{0, false};
+    void publishNotice();
     // Reused by the tick checks (chooseTick, predictTickUnits, buildsTick): the GUI
     // thread, or the render thread while the GUI thread is blocked.
     mutable TickScratch tickScratch_;
     uint64_t tickChanges_ = 0;
     uint64_t viewSerial_ = 0, renderedSerial_ = 0;
-    double lastMaxTime_ = -1, lastMaxPrice_ = -1, lastMinTime_ = -1, lastMinPrice_ = -1;
+    double lastMaxTime_ = -1, lastMinTime_ = -1, lastFinestTick_ = -1;
     struct ControllerStats {
         HeatmapSourceController::Stats stats;
         bool valid = false;
@@ -321,6 +340,17 @@ private:
     void onLabelRetry();
     void resetLabels(bool newEpoch);
     int64_t chooseTick(const ViewWindow &view);
+    // The summary the chooser reads: history merged with the live window's columns.
+    const ResolutionSummary &currentSummary() const;
+    // `requested` (the Manual choice or Auto's pick) with rows of at least one device px
+    // in `view` (flooredTickUnitsIf; Manual: a preset that builds every row it builds, else
+    // one on the grids it builds on, else the plain floor).
+    int64_t drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
+                         const ResolutionSummary &summary) const;
+    // The tick drawn while no snapshot of this symbol and timeframe is chosen from (or the
+    // price view is unknown): the kept tick with rows of at least one device px in `view`
+    // (the plain floor: nothing to build from).
+    int64_t keptTickFor(const ViewWindow &view) const;
     void restoreTick();
     void refreshPresets();
     void refreshStyle();

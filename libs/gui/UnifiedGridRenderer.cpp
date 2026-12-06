@@ -324,9 +324,7 @@ void UnifiedGridRenderer::setHeatmapChartSettings(const heatmap::HeatmapChartSet
                                                   bool explicitManualTick) {
   if (!m_layers.heatmap.gpu) return;
   m_layers.heatmap.gpu->setSettings(settings, explicitManualTick);
-  refitAutoPrice();
   m_bubbles.setSettings(settings, [this] { emit candles()->tradeBubbleSettingsChanged(); });
-  m_view->applyGpuLimits();
   update();
 }
 

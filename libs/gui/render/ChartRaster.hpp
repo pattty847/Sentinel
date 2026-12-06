@@ -16,6 +16,7 @@
 #include "TimeAxisMapping.hpp"
 
 #include <QPointF>
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -124,6 +125,9 @@ RasterCamera continuousRaster(const RasterInputs &in);
 // A `from` on another surface (another device pixel ratio) is first put on `to`'s.
 RasterCamera glideRaster(const RasterCamera &from, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
                          double e);
+// A drawn camera whose rows (device px at its tick) are thinner than minRowPx draws rows of
+// minRowPx instead, `anchorPrice` kept where it was drawn (free form).
+RasterCamera withMinRows(RasterCamera camera, double minRowPx, double anchorPrice);
 // A camera moved by whole device pixels (dx right, dy down), its free form included.
 RasterCamera shiftedRaster(RasterCamera camera, double dxDev, double dyDev);
 // A camera expressed on another surface (device pixel ratio and device size): the
@@ -193,10 +197,44 @@ int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, int colPx);
 // Tightest whole-row fit containing both margin edges. The top is clamped to
 // a containing pixel phase and rational edges are rounded outward. False leaves
 // the inputs unchanged (invalid input or no containing P >= 1 at this tick).
-void fitPriceManualRows(double& lo, double& hi, int H, double tick);
-
 // maxRowPx: rows are at most this many device px (the fit widens to H / maxRowPx rows).
 bool fitPriceToRows(double &lo, double &hi, int heightDev, double tick, int maxRowPx = kMaxCellPx);
+
+// The whole-row fit of [lo, hi] at a tick the frame draws over the fitted window:
+// predict(units, low, high) is the tick the frame draws over [low, high] with `units`
+// published as the fit's tick. From `units`, each candidate tick is fitted from its
+// tightest whole rows outwards (a wider window only ever predicts the same or a coarser
+// tick): the first window that predicts its own tick wins; a candidate predicted finer at
+// its widest, or coarser, moves on to a coarser one. True with lo, hi and units set.
+template <class Predict>
+bool fitToPredictedTick(double &lo, double &hi, int heightDev, double priceScale, int64_t &units, int maxRowPx,
+                        Predict predict) {
+    const auto &ladder = heatmap::presetLadderUnits();
+    auto next = [&](int64_t u) {
+        const auto it = std::upper_bound(ladder.begin(), ladder.end(), u);
+        return it == ladder.end() ? int64_t{0} : *it;
+    };
+    for (size_t step = 0; units > 0 && step < 4 * ladder.size(); ++step) {
+        const double tick = heatmap::fromUnits(units, priceScale);
+        int cap = maxRowPx;
+        int64_t move = 0;
+        for (int widen = 0; widen < 64 && !move; ++widen) {
+            double low = lo, high = hi;
+            if (!fitPriceToRows(low, high, heightDev, tick, cap)) { move = next(units); break; }
+            const int64_t drawn = predict(units, low, high);
+            if (drawn == units) {
+                lo = low, hi = high;
+                return true;
+            }
+            const int P = int(std::llround(double(heightDev) * tick / (high - low)));
+            if (drawn > units) move = drawn;
+            else if (P <= 1) move = next(units);
+            else cap = P - 1;
+        }
+        units = move ? move : next(units);
+    }
+    return false;
+}
 
 struct AutoPriceFit {
     double lo = 0, hi = 0, tick = 0;
@@ -208,9 +246,12 @@ using BuildsPriceWindow = std::function<bool(int64_t units, double lo, double hi
 // hysteresis is unchanged (P=1 is permitted). Check candidate buildability over
 // its own fit, never just the raw window. No iteration or retained fit state. Rows are
 // at most maxRowPx device px: a window a few ticks tall widens instead of drawing rows
-// a fifth of the chart high (no row finer than the tick is invented).
+// a fifth of the chart high (no row finer than the tick is invented). The tick has rows of
+// at least one device pixel over the raw span (flooredTickUnitsIf, from the drawn tick
+// drawnUnits), as the frame draws it.
 std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDev, int64_t currentUnits,
                                              double priceScale, const heatmap::AutoTickParams &params,
-                                             const BuildsPriceWindow &builds, int maxRowPx = kMaxCellPx);
+                                             const BuildsPriceWindow &builds, int maxRowPx = kMaxCellPx,
+                                             int64_t drawnUnits = 0);
 
 } // namespace chart_raster

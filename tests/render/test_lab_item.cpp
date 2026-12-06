@@ -196,8 +196,9 @@ TEST_F(LabItemTest, ARevisionRebuildsEveryChart) {
     ASSERT_FALSE(scene.renderFrame(&error).isNull());
 }
 
-// Spec rules 1, 2 and 9: Shift+wheel scales price only (macOS delivers it as a
-// horizontal delta); wheel zoom obeys the clamps.
+// Spec rules 1 and 9: Shift+wheel scales price only (macOS delivers it as a horizontal
+// delta); wheel zoom obeys the time clamp. A Manual tick no longer stops the price zoom-out:
+// its rows under one device pixel draw a coarser multiple of it.
 TEST_F(LabItemTest, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     lab::OffscreenQuick scene;
     QString error;
@@ -218,17 +219,17 @@ TEST_F(LabItemTest, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     item->wheelZoom(0, 120, true, 0.5, 0.5); // a mouse that keeps the vertical delta
     EXPECT_LT(span("priceSpan"), price1);
     EXPECT_DOUBLE_EQ(span("timeSpanMin"), time0);
-    // Manual $10: zoom-out stops at one row per two logical px (500 px -> $2500).
+    // Manual $10 at 500 px: past the former $2500 cap; the drawn rows stay at least 1 px.
     item->setManualTick(10);
-    for (int i = 0; i < 80; ++i) item->wheelZoom(-120, 0, true, 0.5, 0.5);
-    EXPECT_NEAR(span("priceSpan"), 2500, 1e-6);
+    for (int i = 0; i < 40; ++i) item->wheelZoom(-120, 0, true, 0.5, 0.5);
+    EXPECT_GT(span("priceSpan"), 2500 * 10);
+    for (int i = 0; i < 5; ++i) ASSERT_FALSE(scene.renderFrame(&error).isNull()) << error.toStdString();
+    EXPECT_DOUBLE_EQ(span("manualTick"), 10) << "the Manual choice stays";
+    EXPECT_GT(span("tick"), 10) << "a coarser tick draws";
+    EXPECT_GE(span("rowPx"), 1.0);
     // Plain wheel zoom-out stops at one column per two logical px (1000 px at 1 m).
     for (int i = 0; i < 80; ++i) item->wheelZoom(0, -120, false, 0.5, 0.5);
     EXPECT_LE(span("timeSpanMin"), 500 + 1e-9);
-    EXPECT_NEAR(span("priceSpan"), 2500, 1e-6) << "Manual price clamp holds for plain wheel too";
-    item->setManualMode(false); // Auto re-ticks instead of clamping
-    for (int i = 0; i < 10; ++i) item->wheelZoom(-120, 0, true, 0.5, 0.5);
-    EXPECT_GT(span("priceSpan"), 5000);
     delete item;
     ASSERT_FALSE(scene.renderFrame(&error).isNull());
 }

@@ -8,8 +8,10 @@
 // Benchmark: test_heatmap_tick_choice --gtest_also_run_disabled_tests
 //            --gtest_filter='HeatmapTickChoice.DISABLED_*'
 #include "SyntheticHmc2Fixture.hpp"
+#include "heatmap/HeatmapSpanPlanner.hpp"
 #include "lab/LabData.hpp"
 #include "lab/LabItem.hpp"
+#include "render/ChartRaster.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QGuiApplication>
 #include <QElapsedTimer>
@@ -279,7 +281,6 @@ TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
     EXPECT_TRUE(layer.manualTickLocked()) << "the memory update unlocked the drawn tick";
     EXPECT_EQ(layer.manualTickUnits(), tick);
     EXPECT_EQ(layer.predictTickUnits(zoomed), tick);
-    EXPECT_GT(layer.maxPriceSpan(), 0);
 
     const int64_t remembered = tick == 500 ? 1000 : 500;
     heatmap::ManualTickMemory named = other;
@@ -291,6 +292,174 @@ TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
 
 // Per changed view (miss: the view differs from the last frame's) and per repeated
 // view (hit: the TickKey cache), Auto then Manual, for a pan and a price zoom.
+// The three tick call sites agree, and no resting tick draws rows under one device pixel:
+// the render-time chooser (chooseTickForView, committed), the zoom ladder's prediction
+// (predictTickUnits) and the auto price fit (solveAutoPriceFit, published as the fitted
+// tick). Over a price zoom from $8 to about $80,000 at dpr 1 and 2, for a Manual tick at
+// the finest preset, Auto with minRowPx 0.5 and hysteresis 0.9, and Auto by default.
+TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
+    const auto &scenario = kScenarios[1];
+    const double centre = (scenario.start.priceLo + scenario.start.priceHi) / 2;
+    std::vector<ViewWindow> views;
+    for (double span = 8; span < 80'000; span *= 1.13)
+        views.push_back({scenario.start.timeLoMs, scenario.start.timeHiMs, centre - span / 2, centre + span / 2});
+    LoadedLayer loaded(scenario.tfMs, views);
+    ASSERT_TRUE(loaded.settle());
+    auto &layer = loaded.layer;
+    ASSERT_FALSE(layer.offeredTickUnits().empty());
+    const int64_t finest = layer.offeredTickUnits().front();
+    struct Mode { const char *name; bool manual; double minRowPx, h; };
+    for (const Mode mode : {Mode{"manual finest", true, 2, 0.25}, Mode{"auto 0.5/0.9", false, 0.5, 0.9},
+                            Mode{"auto default", false, 2, 0.25}})
+        for (const double dpr : {1.0, 2.0}) {
+            SCOPED_TRACE(testing::Message() << mode.name << " dpr " << dpr);
+            auto settings = layer.settings();
+            settings.tickMode = mode.manual ? heatmap::TickMode::Manual : heatmap::TickMode::Auto;
+            settings.manualTick = finest;
+            settings.minRowPx = mode.minRowPx;
+            settings.hysteresis = mode.h;
+            layer.setSettings(settings, mode.manual);
+            layer.setSurface(1500, 800, dpr);
+            const double heightDev = 800 * dpr, scale = layer.priceScale();
+            for (int pass = 0; pass < 2; ++pass) // out, then back in
+                for (size_t i = 0; i < views.size(); ++i) {
+                    const auto &v = views[pass ? views.size() - 1 - i : i];
+                    for (int k = 0; k < 3; ++k) {
+                        layer.chooseTickForView(v);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5); // the commit
+                    }
+                    const int64_t tick = layer.tickUnits();
+                    ASSERT_GT(tick, 0);
+                    const double rows = double(tick) * heightDev / ((v.priceHi - v.priceLo) * scale);
+                    EXPECT_GE(rows, 1.0 - 1e-9) << "span " << v.priceHi - v.priceLo << " tick " << tick;
+                    EXPECT_EQ(layer.predictTickUnits(v), tick) << "span " << v.priceHi - v.priceLo;
+                    if (mode.manual) {
+                        EXPECT_EQ(layer.manualTickUnits(), finest) << "the Manual choice stays";
+                        continue;
+                    }
+                    // The auto price fit over this window, published as the fitted tick.
+                    const auto fit = chart_raster::solveAutoPriceFit(
+                        v.priceLo, v.priceHi, int(heightDev), layer.autoTickState(), scale, {mode.minRowPx, mode.h},
+                        [&](int64_t units, double lo, double hi) {
+                            return layer.buildsTick(units, {v.timeLoMs, v.timeHiMs, lo, hi});
+                        }, chart_raster::kMaxCellPx, tick);
+                    if (!fit) continue;
+                    EXPECT_GE(fit->rowPx, 1);
+                    layer.setAutoPriceTick(fit->tickUnits);
+                    const ViewWindow fitted{v.timeLoMs, v.timeHiMs, fit->lo, fit->hi};
+                    EXPECT_EQ(layer.predictTickUnits(fitted), fit->tickUnits) << "span " << v.priceHi - v.priceLo;
+                    layer.setAutoPriceTick(std::nullopt);
+                }
+        }
+    // Lifecycle states in Auto (dpr 2): from the finest view, the stored window widens while
+    // no snapshot of the symbol and timeframe is chosen from yet (a timeframe switch pending;
+    // a symbol switch with a carried window, before the price view is known and after),
+    // and over empty history (time before the loaded data). The chooser and the predictor
+    // agree and draw rows of at least one device px (no tick: the camera draws rows of one
+    // device px of the stored span).
+    const double heightDev = 1600;
+    auto drawnRows = [&](int64_t tick, const ViewWindow &v) {
+        return tick > 0 ? double(tick) * heightDev / ((v.priceHi - v.priceLo) * layer.priceScale()) : 1.0;
+    };
+    auto settleOn = [&](const ViewWindow &v) {
+        for (int k = 0; k < 3; ++k) {
+            layer.chooseTickForView(v);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        }
+    };
+    const ViewWindow wide{scenario.start.timeLoMs, scenario.start.timeHiMs, centre - 20'000, centre + 20'000};
+    auto expectDrawable = [&](const ViewWindow &v, const char *state) {
+        SCOPED_TRACE(state);
+        EXPECT_GE(drawnRows(layer.predictTickUnits(v), v), 1.0 - 1e-9) << "the prediction";
+        settleOn(v);
+        const int64_t tick = layer.tickUnits();
+        EXPECT_GE(drawnRows(tick, v), 1.0 - 1e-9) << "the committed tick " << tick;
+        EXPECT_EQ(layer.predictTickUnits(v), tick);
+    };
+    auto fine = [&] {
+        layer.setView(views.front(), true);
+        settleOn(views.front());
+        return layer.tickUnits();
+    };
+    ASSERT_GT(fine(), 0);
+    layer.setTimeframeMs(5 * minute);
+    expectDrawable(wide, "timeframe switch pending");
+    layer.setTimeframeMs(scenario.tfMs);
+    ASSERT_TRUE(loaded.settle());
+    ASSERT_GT(fine(), 0);
+    layer.setSymbol("ETH-USD");
+    EXPECT_GE(drawnRows(layer.predictTickUnits(wide), wide), 1.0 - 1e-9) << "symbol switch, price unknown";
+    layer.setView(wide, true);
+    expectDrawable(wide, "symbol switch, carried window");
+    layer.setSymbol("BTC-USD");
+    ASSERT_TRUE(loaded.settle());
+    ASSERT_GT(fine(), 0);
+    const double before = 30 * kDays * kHourMs; // empty history: before the loaded data
+    const ViewWindow empty{wide.timeLoMs - before, wide.timeHiMs - before, wide.priceLo, wide.priceHi};
+    layer.setView(empty, true);
+    expectDrawable(empty, "empty history");
+}
+
+// One source's minute columns on a native grid of `tick` units over the price units
+// [lo, end), for [t0, t1).
+heatmap::SparseColumns bandColumns(int64_t tick, int64_t lo, int64_t end, int64_t t0, int64_t t1) {
+    heatmap::SparseColumns out{"BTC-USD", "test", minute, t0, t1, {}, {}};
+    out.scannedRanges = {{t0, t1}};
+    for (int64_t t = t0; t < t1; t += minute) {
+        heatmap::NativeColumn n;
+        n.grid = {1, tick, 100};
+        n.observedMs = uint64_t(minute);
+        n.coverage[0] = {{lo / tick, end / tick - 1, uint64_t(minute)}};
+        n.coverage[1] = n.coverage[0];
+        out.columns.push_back({t, uint64_t(minute), 0, {n}});
+    }
+    return out;
+}
+
+// The resolution indicator reports the chooser's own decision over the merged (history
+// and live) summary: Manual $1 at $1,000 over 400 px draws $5. With $1 history over
+// [$99,000, $101,000) only, $5 keeps every $1 row: the notice says the rows are too thin.
+// When the newest (live) column holds only the band [$99,996, $100,004), no preset with
+// rows of 1 px keeps it ($5 is on its grid): the notice adds that the $1 data veils at $5.
+TEST(HeatmapTickChoice, TheIndicatorReportsTheChoosersDecisionOverTheMergedSummary) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("BTC-USD");
+    layer.setTimeframeMs(minute);
+    layer.setSurface(1500, 400, 1);
+    auto settings = layer.settings();
+    settings.tickMode = heatmap::TickMode::Manual;
+    settings.manualTick = 100;
+    settings.hysteresis = 0.25;
+    layer.setSettings(settings, true);
+    ASSERT_TRUE(layer.manualTickLocked());
+    const int64_t t0 = epoch, t1 = epoch + 3 * minute;
+    const ViewWindow view{double(t0), double(t1), 99'500, 100'500};
+    auto history = std::make_shared<heatmap::SpanSet>();
+    history->version = 1;
+    history->symbol = "BTC-USD";
+    history->tfMs = minute;
+    history->priceScale = 100;
+    history->priceScaleKnown = true;
+    history->resolution = heatmap::summarizeResolution(bandColumns(100, 9'900'000, 10'100'000, t0, t1 - minute),
+                                                       "any.history", minute, t0, t1 - minute);
+    auto plain = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
+    layer.chooseTickForTest(history, plain, view);
+    QCoreApplication::processEvents(); // the notice's queued commit
+    EXPECT_EQ(layer.tickUnits(), 500);
+    QString text = layer.resolutionIndicator();
+    EXPECT_TRUE(text.contains("rows are too thin at this zoom")) << text.toStdString();
+    EXPECT_FALSE(text.contains("veiled at")) << text.toStdString();
+    auto merged = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
+    heatmap::mergeResolution(*merged, heatmap::summarizeResolution(bandColumns(100, 9'999'600, 10'000'400, t1 - minute, t1),
+                                                                   "any.live", minute, t1 - minute, t1));
+    layer.chooseTickForTest(history, merged, view);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(layer.tickUnits(), 500) << "$5 on the $1 grid";
+    text = layer.resolutionIndicator();
+    EXPECT_TRUE(text.contains("rows are too thin at this zoom")) << text.toStdString();
+    EXPECT_TRUE(text.contains("data in view is veiled at")) << text.toStdString();
+}
+
 TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
     constexpr int kViews = 300;
     for (const auto &scenario : kScenarios) {

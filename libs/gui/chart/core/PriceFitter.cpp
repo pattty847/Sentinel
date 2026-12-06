@@ -77,11 +77,11 @@ std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 s
   // The candles the window draws: the raster camera's time window (wider or narrower
   // than [start, end] by the column rounding), as the candle overlay selects them.
   const auto [drawnStart, drawnEnd] = controller_.camera().drawnTimeWindow(start, end, anchorFracX);
-  const auto [used, newestClose] = collectVisibleBars(tf, drawnStart, drawnEnd, lo, hi);
+  const auto used = collectVisibleBars(tf, drawnStart, drawnEnd, lo, hi).used;
   const bool onePrice = used && hi == lo;
   const double current = controller_.viewPtr()->getMaxPrice() - controller_.viewPtr()->getMinPrice();
   if (!centreAndSpan(range, used, current, candlesOnly)) return std::nullopt;
-  applySpanLimits(range, used, newestClose);
+  applySpanLimits(range);
   return snapToRows(range, {start, end, drawnStart, drawnEnd, onePrice, current});
 }
 
@@ -126,23 +126,13 @@ bool PriceFitter::centreAndSpan(PriceRange& range, size_t used, double current, 
   return true;
 }
 
-void PriceFitter::applySpanLimits(PriceRange& range, size_t used, double newestClose) const {
+void PriceFitter::applySpanLimits(PriceRange& range) const {
   auto& [lo, hi, centre, span] = range;
   if (!(span > 0) || !std::isfinite(span) || span > centre * 4) span = centre * 0.01; // e.g. a span from another symbol
   // A minimum span wider than the price itself is another symbol's (the layer's limits
-  // follow the new symbol's data a moment after a switch): not applied.
+  // follow the new symbol's data a moment after a switch): not applied. No tick crops
+  // the candles: the drawn tick coarsens instead (rows of at least one device pixel).
   if (const double minSpan = controller_.viewPtr()->minPriceSpan(); minSpan < centre) span = std::max(span, minSpan);
-  const double maxSpan = controller_.viewPtr()->maxPriceSpan();
-  if (maxSpan > 0 && span > maxSpan) {
-    // Manual tick: the user's tick stays (never Auto,
-    // never coarsened); the candles need more than one row per pixel, so show what
-    // the limit can, centred on the current price: book mid, last trade, newest close.
-    span = maxSpan;
-    if (used) {
-      const double now = controller_.session().bookMid > 0 ? controller_.session().bookMid : controller_.session().lastTrade > 0 ? controller_.session().lastTrade : newestClose;
-      if (now > 0) centre = now;
-    }
-  }
   lo = centre - span * 0.5;
   hi = centre + span * 0.5;
 }
@@ -165,9 +155,25 @@ std::pair<double, double> PriceFitter::snapToRows(PriceRange& range, const FitCo
     }
     solveAutoRows(range, context, H, tick);
   } else {
-    chart_raster::fitPriceManualRows(lo, hi, H, tick);
+    fitPredictedRows(range, context, H);
   }
   return std::make_pair(lo, hi);
+}
+
+// A Manual tick, or Auto without the auto price scale: whole rows of the tick the frame
+// draws over the fitted window, containing the margined candles (fitToPredictedTick from the
+// prediction over the raw window). Without such a fit the raw window stays: the frame still
+// draws rows of at least one device pixel over it, so it contains the candles.
+void PriceFitter::fitPredictedRows(PriceRange& range, const FitContext& context, int H) {
+  auto& [lo, hi, centre, span] = range;
+  const double scale = environment_.priceScale();
+  const auto predict = [&](double low, double high) {
+    return ticks_.predictTickUnits({context.drawnStart, context.drawnEnd, low, high});
+  };
+  int64_t units = predict(lo, hi);
+  if (units <= 0 || !(scale > 0)) return; // no tick yet: the raw window (rows of one pixel of it)
+  chart_raster::fitToPredictedTick(lo, hi, H, scale, units, chart_raster::kMaxCellPx,
+                                   [&](int64_t, double low, double high) { return predict(low, high); });
 }
 
 std::pair<double, double> PriceFitter::onePriceRows(double centre, double current) const {
@@ -213,7 +219,7 @@ void PriceFitter::solveAutoRows(PriceRange& range, const FitContext& context, in
   const auto fit = chart_raster::solveAutoPriceFit(lo, hi, H, ticks_.autoTickState(), environment_.priceScale(),
       {settings.minRowPx, settings.hysteresis}, [&](int64_t units, double low, double high) {
         return ticks_.buildsTick(units, {drawnStart, drawnEnd, low, high});
-      }, maxRowPx);
+      }, maxRowPx, heatmap::toUnits(tick, environment_.priceScale()));
   if (ticks_.setAutoPriceTick(fit ? std::optional(fit->tickUnits) : std::nullopt)) requestUpdate_();
   if (fit) {
     sLog_Probe("zoom.fit", "raw=[" << lo << ".." << hi << "] fit=[" << fit->lo << ".." << fit->hi
@@ -249,6 +255,28 @@ void PriceFitter::refitAutoPrice() {
   controller_.setGpuViewportSelf(controller_.viewPtr()->getVisibleTimeStart(), controller_.viewPtr()->getVisibleTimeEnd(), controller_.viewPtr()->getMinPrice(),
                      controller_.viewPtr()->getMaxPrice(), true);
   if (controller_.flags().priceKnown != known) controller_.syncGpuView();
+}
+
+bool PriceFitter::priceOutsideView() {
+  auto* view = controller_.viewPtr();
+  if (!view || !view->isTimeWindowValid()) return false;
+  const double low = view->getMinPrice(), high = view->getMaxPrice();
+  double lo = 0, hi = 0;
+  const auto [drawnStart, drawnEnd] = controller_.camera().drawnTimeWindow(view->getVisibleTimeStart(),
+                                                                          view->getVisibleTimeEnd());
+  const size_t used =
+      collectVisibleBars(std::max<int64_t>(1, controller_.session().timeframeMs), drawnStart, drawnEnd, lo, hi).used;
+  if (!used) lo = hi = controller_.gpuLivePrice();
+  return lo > 0 && (lo < low || hi > high);
+}
+
+double PriceFitter::newestClose() {
+  auto* view = controller_.viewPtr();
+  if (!view || !view->isTimeWindowValid()) return 0;
+  double lo = 0, hi = 0;
+  return collectVisibleBars(std::max<int64_t>(1, controller_.session().timeframeMs),
+                            double(view->getVisibleTimeStart()), double(view->getVisibleTimeEnd()), lo, hi)
+      .newestClose;
 }
 
 void PriceFitter::candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd) {

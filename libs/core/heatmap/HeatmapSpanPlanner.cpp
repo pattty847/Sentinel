@@ -256,6 +256,43 @@ bool buildsInView(const ResolutionSummary &summary, int64_t tick, double timeLo,
     return buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi, scratch);
 }
 
+bool keepsBuiltRows(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo, double timeHi,
+                    double priceLo, double priceHi, TickScratch &scratch) {
+    const auto rows = binsInView(priceLo, priceHi, summary.priceScale, fine);
+    if (!rows || coarse <= 0) return false;
+    auto &[builtFine, builtCoarse, unused, needed, lost] = scratch;
+    for (const auto &column : summary.columns) {
+        if (!inView(column, summary.tfMs, timeLo, timeHi)) continue;
+        builtFine.clear();
+        builtCoarse.clear();
+        for (const auto &source : column.sources) {
+            if (source.state != BucketState::Present) continue;
+            if (buildsOn(fine, source.commonUnits)) appendInward(source.bands, fine, builtFine);
+            if (buildsOn(coarse, source.commonUnits)) appendInward(source.bands, coarse, builtCoarse);
+        }
+        unite(builtFine);
+        unite(builtCoarse);
+        intersect(builtFine, std::span(&*rows, 1), needed);
+        subtract(needed, builtCoarse, lost);
+        if (!lost.empty()) return false;
+    }
+    return true;
+}
+
+bool alignedToBuiltGrids(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo,
+                         double timeHi) {
+    bool any = false;
+    for (const auto &column : summary.columns) {
+        if (!inView(column, summary.tfMs, timeLo, timeHi)) continue;
+        for (const auto &source : column.sources) {
+            if (source.state != BucketState::Present || !buildsOn(fine, source.commonUnits)) continue;
+            if (!buildsOn(coarse, source.commonUnits)) return false;
+            any = true;
+        }
+    }
+    return any;
+}
+
 int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,
                       double priceLo, double priceHi, double heightPx, const AutoTickParams &params,
                       TickScratch &scratch) {

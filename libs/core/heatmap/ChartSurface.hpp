@@ -1,9 +1,8 @@
 #pragma once
 
 namespace heatmap {
-// The thinnest chart cell, in logical px (owner 2026-11-10): time zoom-out stops at one
-// column per this width, a Manual tick at one row per this height (maxTimeSpanMs,
-// maxManualPriceSpan). The span limit is the only zoom-out limit; cameras add no floor.
+// The thinnest chart column, in logical px (owner 2026-11-10): time zoom-out stops at one
+// column per this width (maxTimeSpanMs). The span limit is the only time zoom-out limit.
 inline constexpr double kMinChartCellLogicalPx = 2;
 // The most columns supported in one view: full zoom-out on a surface up to
 // kMaxChartColumns * kMinChartCellLogicalPx (16384) logical px wide.

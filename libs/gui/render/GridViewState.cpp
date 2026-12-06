@@ -31,6 +31,7 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
         timeStart = static_cast<qint64>(std::llround(centre - static_cast<double>(timeLimit) * 0.5));
         timeEnd = timeStart + timeLimit;
     }
+    bool fitted = false;
     if (m_autoPriceScale && m_priceFit) {
         // Auto price scale: the price range follows the new time range, in this change
         // (during a drag, the range on screen).
@@ -40,12 +41,21 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
             hi > lo) {
             priceMin = lo;
             priceMax = hi;
+            fitted = true;
         }
     }
-    if (m_maxPriceSpan > 0 && priceMax - priceMin > m_maxPriceSpan) {
+    // The maximum price span bounds a zoom-out: a new span grows no wider than the maximum
+    // or the current span, whichever is wider (a view already wider stays, zooms in freely).
+    // A fit is never cropped. A window a zoom gesture adopted from the screen counts as current.
+    // A span that only rounding widened (a pan shifting both bounds) is not a zoom-out.
+    const double currentSpan = std::max(m_timeWindowValid ? m_maxPrice - m_minPrice : 0.0, m_shownPriceSpan);
+    m_shownPriceSpan = 0.0;
+    if (const double bound = std::max(m_maxPriceSpan, currentSpan);
+        !fitted && m_maxPriceSpan > 0 && priceMax - priceMin > bound * (1 + 1e-12)) {
+        ++m_priceSpanCrops;
         const double centre = (priceMin + priceMax) * 0.5;
-        priceMin = centre - m_maxPriceSpan * 0.5;
-        priceMax = centre + m_maxPriceSpan * 0.5;
+        priceMin = centre - bound * 0.5;
+        priceMax = centre + bound * 0.5;
     }
     bool changed = false;
     if (m_visibleTimeStart_ms != timeStart) {
@@ -86,7 +96,10 @@ void GridViewState::setMaxSpans(double maxTimeSpanMs, double maxPriceSpan) {
     if (time == m_maxTimeSpanMs && price == m_maxPriceSpan) return;
     m_maxTimeSpanMs = time;
     m_maxPriceSpan = price;
-    if (m_timeWindowValid) setViewport(m_visibleTimeStart_ms, m_visibleTimeEnd_ms, m_minPrice, m_maxPrice, true);
+    // A new price limit never moves the resting view; a time span over the new time limit
+    // shrinks (a narrower chart, a finer timeframe).
+    if (m_timeWindowValid && m_visibleTimeEnd_ms - m_visibleTimeStart_ms > timeSpanLimit(m_maxTimeSpanMs))
+        setViewport(m_visibleTimeStart_ms, m_visibleTimeEnd_ms, m_minPrice, m_maxPrice, true);
 }
 
 void GridViewState::setMinSpans(double minTimeSpanMs, double minPriceSpan) {

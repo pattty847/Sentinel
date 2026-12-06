@@ -3,6 +3,7 @@
 #include <QPointF>
 #include <QSizeF>
 #include <QElapsedTimer>
+#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -36,9 +37,11 @@ public:
     void setViewport(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax,
                      bool preservePlacement = false);
     uint64_t placementVersion() const { return m_placementVersion; }
-    // Spec rules 1, 2 and 9 (S6b, GPU heatmap): optional maximum spans (<= 0: none).
+    // Spec rules 1 and 9 (S6b, GPU heatmap): optional maximum spans (<= 0: none).
     // setViewport and every zoom handler apply them, so wheel, axis drags and the
-    // Agent API clamp the same way; setting them re-clamps the current viewport.
+    // Agent API clamp the same way. The price maximum bounds a zoom-out only: a span
+    // grows no wider than it or the current span, and a fit is never cropped. Setting
+    // them never moves the resting price; a time span over the new time limit shrinks.
     void setMaxSpans(double maxTimeSpanMs, double maxPriceSpan);
     // New limits and a new viewport as one change (one viewportVersion step): the
     // limits are not applied to the old viewport first. A timeframe switch uses it.
@@ -46,6 +49,12 @@ public:
                                 double maxTimeSpanMs, double maxPriceSpan);
     double maxTimeSpanMs() const { return m_maxTimeSpanMs; }
     double maxPriceSpan() const { return m_maxPriceSpan; }
+    // Price spans setViewport shrank to the zoom-out limit (tests: a zoom's chosen span is never cropped).
+    uint64_t priceSpanCropsForTest() const { return m_priceSpanCrops; }
+    // A zoom gesture joining price from a window already on screen (a glide's frame, wider
+    // than its committed target) adopts that window: the next setViewport only reads `span`
+    // as the current one, so the maximum does not crop what is drawn.
+    void adoptShownPriceSpan(double span) { m_shownPriceSpan = std::isfinite(span) && span > 0 ? span : 0.0; }
     // Zoom-in floors (<= 0: none; the legacy renderer sets none). Only the zoom
     // handlers apply them: a zoom-in step stops at the minimum span, a direct
     // viewport is not widened. Setting them does not change the viewport.
@@ -148,6 +157,8 @@ private:
     uint64_t m_placementVersion = 0;
     double m_maxTimeSpanMs = 0.0;
     double m_maxPriceSpan = 0.0;
+    uint64_t m_priceSpanCrops = 0;
+    double m_shownPriceSpan = 0.0; // adoptShownPriceSpan: read once by the next setViewport
     double m_minTimeSpanMs = 0.0;
     double m_minPriceSpan = 0.0;
 };

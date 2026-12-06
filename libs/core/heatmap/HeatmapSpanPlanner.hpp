@@ -135,6 +135,16 @@ bool buildsInView(const ResolutionSummary &summary, int64_t tickUnits, double ti
                   double priceLo, double priceHi);
 bool buildsInView(const ResolutionSummary &summary, int64_t tickUnits, double timeLoMs, double timeHiMs,
                   double priceLo, double priceHi, TickScratch &scratch);
+// True when `coarse` builds, in every column of the view, all the rows `fine` builds there
+// (each source's bands aligned inward to the tick's bins): drawing it instead of `fine`
+// veils nothing new. Allocates nothing once the scratch has grown.
+bool keepsBuiltRows(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo, double timeHi,
+                    double priceLo, double priceHi, TickScratch &scratch);
+// True when `coarse` is a whole multiple of every grid `fine` builds on in the view (each
+// present source in view whose common tick divides `fine`; at least one): it draws those
+// sources wherever its bins are whole and never on an incompatible grid.
+bool alignedToBuiltGrids(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo,
+                         double timeHi);
 // Auto tick over the summary: autoTickUnitsIf (slice-T hysteresis) restricted to
 // presets that buildsInView. heightPx is physical pixels. 0 when nothing builds.
 int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLoMs, double timeHiMs,

@@ -16,11 +16,12 @@ struct SurfaceFacts {
     double dpr = 1;
 };
 
+// The data's facts behind the zoom limits: time spans, and the finest offered preset in
+// price (0 = unknown). The price limits are PriceCameraLimits'.
 struct SpanLimits {
     double minTimeMs = 0;
     double maxTimeMs = 0;
-    double minPrice = 0;
-    double maxPrice = 0;
+    double finestTick = 0;
 };
 
 class IChartEnvironment {

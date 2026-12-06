@@ -505,7 +505,7 @@ TEST(HeatmapSettingsModelTest, PendingRangeAtWideZoomPostsNoLabelQuery) {
     settings.manualTick = 100;
     layer.setSettings(settings, true);
     const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 4 * kHourMs),
-                                        99'900, 100'300};
+                                        99'940, 100'260}; // $1 rows of one pixel: the Manual tick draws
     layer.setSurface(640, 320, 1);
     layer.setView(view, true);
     layer.setService(&lab::LabData::instance().service());

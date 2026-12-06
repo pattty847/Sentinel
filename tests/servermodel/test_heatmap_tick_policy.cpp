@@ -174,16 +174,14 @@ TEST(HeatmapTickPolicy, ManualTickIsRememberedPerSymbolAndTimeframe) {
     EXPECT_EQ(memory.entries().size(), 2u);
 }
 
-// Owner 2026-11-10: at least 2 logical px per column and per Manual row (logical sizes in).
-TEST(HeatmapTickPolicy, TwoLogicalPixelColumnAndRowClamps) {
+// Owner 2026-11-10: at least 2 logical px per column (logical sizes in). Price spans have
+// no tick-derived limit (PriceCameraLimits).
+TEST(HeatmapTickPolicy, TwoLogicalPixelColumnClampAndClampSpan) {
     EXPECT_DOUBLE_EQ(maxTimeSpanMs(1500, kMinuteMs), 750.0 * kMinuteMs);
     EXPECT_DOUBLE_EQ(maxTimeSpanMs(1500, kHourMs), 750.0 * kHourMs);
     EXPECT_DOUBLE_EQ(maxTimeSpanMs(1501, kMinuteMs), 750.0 * kMinuteMs) << "whole columns";
     EXPECT_EQ(maxTimeSpanMs(0, kMinuteMs), 0);
     EXPECT_DOUBLE_EQ(maxTimeSpanMs(1, kMinuteMs), 1.0 * kMinuteMs) << "at least one column";
-    EXPECT_DOUBLE_EQ(maxManualPriceSpan(880, 1), 440);
-    EXPECT_DOUBLE_EQ(maxManualPriceSpan(1760, 25), 22'000);
-    EXPECT_EQ(maxManualPriceSpan(880, 0), 0);
     double lo = 0, hi = 3000;
     clampSpan(lo, hi, 1000);
     EXPECT_DOUBLE_EQ(lo, 1000);
@@ -193,4 +191,88 @@ TEST(HeatmapTickPolicy, TwoLogicalPixelColumnAndRowClamps) {
     clampSpan(lo, hi, 0);    // no limit
     EXPECT_DOUBLE_EQ(hi - lo, 1000);
 }
+// The one-device-pixel floor (flooredTickUnitsIf). A requested tick with rows of at
+// least 1 px is drawn as it is; finer rows draw the finest coarser preset that builds
+// with rows of at least 1 px, from the whole ladder; a coarser drawn tick returns to a
+// finer one only at rows of 1 + h; re-evaluating is a fixed point.
+TEST(HeatmapTickPolicy, TheFloorDrawsRowsOfAtLeastOnePixel) {
+    const auto any = [](int64_t) { return true; };
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 0, uppFor(kDollar, 1.0), any, 0.25), kDollar) << "exactly one pixel";
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 0, uppFor(kDollar, 3.0), any, 0.25), kDollar);
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 0, uppFor(kDollar, 0.9), any, 0.25), 2 * kDollar) << "$2 rows of 1.8 px";
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 0, uppFor(kDollar, 0.45), any, 0.25), 250) << "$2.50 rows of 1.125 px";
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 0, uppFor(kDollar, 0.3), any, 0.25), 5 * kDollar);
+    // Far past the menu's cap (1000 x the finest): the whole ladder, 1e12 units.
+    const int64_t huge = flooredTickUnitsIf(1, 0, 3e11, any, 0.25);
+    EXPECT_GE(double(huge) / 3e11, 1.0);
+    EXPECT_LT(double(huge) / 3e11, 2.5 + 1e-9);
+    // Buildability: only multiples of $2.50 build.
+    const auto grid = [](int64_t p) { return p % 250 == 0; };
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 0, uppFor(kDollar, 0.9), grid, 0.25), 250);
+    // Not a preset: unchanged.
+    EXPECT_EQ(flooredTickUnitsIf(300, 0, 1000, any, 0.25), 300);
+}
+
+TEST(HeatmapTickPolicy, TheFloorHysteresisIsAFixedPoint) {
+    const auto any = [](int64_t) { return true; };
+    const double h = 0.25;
+    // Zoomed out: $1 rows of 0.8 px draw $2 (1.6 px). Zooming in, $2 stays until $1 rows
+    // reach 1.25 px; then $1 returns. Zooming out again, $1 stays down to 1 px.
+    int64_t drawn = 0;
+    std::vector<std::pair<double, int64_t>> steps;
+    for (double rows = 0.8; rows <= 1.6; rows += 0.01) {
+        const int64_t next = flooredTickUnitsIf(kDollar, drawn, uppFor(kDollar, rows), any, h);
+        EXPECT_EQ(flooredTickUnitsIf(kDollar, next, uppFor(kDollar, rows), any, h), next) << "fixed point at " << rows;
+        if (next != drawn) steps.push_back({rows, next});
+        drawn = next;
+    }
+    for (double rows = 1.6; rows >= 0.8; rows -= 0.01) {
+        const int64_t next = flooredTickUnitsIf(kDollar, drawn, uppFor(kDollar, rows), any, h);
+        EXPECT_EQ(flooredTickUnitsIf(kDollar, next, uppFor(kDollar, rows), any, h), next) << "fixed point at " << rows;
+        if (next != drawn) steps.push_back({rows, next});
+        drawn = next;
+    }
+    ASSERT_EQ(steps.size(), 3u);
+    EXPECT_EQ(steps[0].second, 2 * kDollar);
+    EXPECT_EQ(steps[1].second, kDollar);
+    EXPECT_GE(steps[1].first, 1 + h - 1e-9) << "back to $1 only at 1.25 px";
+    EXPECT_EQ(steps[2].second, 2 * kDollar);
+    EXPECT_LT(steps[2].first, 1.0) << "coarser only under one pixel";
+    EXPECT_GE(steps[2].first, 1.0 - 0.01 - 1e-9);
+    // A coarser drawn tick that no longer builds is replaced.
+    EXPECT_EQ(flooredTickUnitsIf(kDollar, 2 * kDollar, uppFor(kDollar, 0.9), [](int64_t p) { return p != 200; }, h),
+              250);
+}
+
+// Auto keeps its own rule (minRowPx 0.5, hysteresis 0.9 here) and the floor follows it:
+// over a slow zoom out and in, the drawn rows are never under one device pixel.
+TEST(HeatmapTickPolicy, AutoWithHalfPixelRowsNeverDrawsUnderOnePixel) {
+    const auto builds = [](int64_t p) { return buildsOn(p, 1); };
+    const AutoTickParams params{0.5, 0.9};
+    int64_t autoUnits = 0, drawn = 0;
+    int below = 0, checked = 0;
+    for (int k = 0; k <= 2000; ++k) {
+        const double upp = 0.01 * std::pow(1.01, k < 1000 ? k : 2000 - k); // out, then back in
+        autoUnits = autoTickUnitsIf(autoUnits, upp, builds, params);
+        drawn = flooredTickUnitsIf(autoUnits, drawn, upp, builds, params.hysteresis);
+        ++checked;
+        below += double(drawn) / upp < 1.0;
+        EXPECT_GE(drawn, autoUnits) << "never finer than Auto's pick";
+    }
+    EXPECT_EQ(below, 0) << "of " << checked;
+}
+
+// Buildability only coarsens: when no coarser preset builds (a Manual tick no source
+// builds in view, Auto with nothing built), the drawn tick is the plain one-pixel floor,
+// never rows under one pixel; it is a fixed point too.
+TEST(HeatmapTickPolicy, NothingBuildingNeverLeavesRowsUnderOnePixel) {
+    const auto none = [](int64_t) { return false; };
+    for (double rows = 0.05; rows < 1.0; rows += 0.01) {
+        const double upp = uppFor(kDollar, rows);
+        const int64_t drawn = flooredTickUnitsIf(kDollar, 0, upp, none, 0.25);
+        EXPECT_GE(double(drawn) / upp, 1.0 - 1e-9) << "rows " << rows;
+        EXPECT_EQ(flooredTickUnitsIf(kDollar, drawn, upp, none, 0.25), drawn) << "fixed point at " << rows;
+    }
+}
+
 } // namespace

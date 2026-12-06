@@ -14,7 +14,8 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     std::function<void(const char*)> effect = [](const char*) {};
     bool attached() const override { return present; }
     chart::SurfaceFacts surface() const override { return size; }
-    double drawnTick() const override { return 1; }
+    double tick = 1;
+    double drawnTick() const override { return tick; }
     double priceScale() const override { return 1; }
     bool manualTick() const override { return true; }
     bool hasCurrentResolution() const override { return true; }
@@ -103,7 +104,7 @@ TEST_F(CommandsTest, SetViewport) {
     pin(
         "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:auto,autoTick,update,follow,viewport,update,sink,update,sink,|"
         "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:update,sink,|"
-        "65000:115000:0x1.54p+6:0x1.0ep+7:0x1p-1:0x1p-1:5:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
+        "65000:115000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:5:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
         "10:5:0x1.9p+7:0x1.9p+6:0x1p-1:0x1p-1:6:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
     );
 }
@@ -301,22 +302,119 @@ TEST_F(CommandsTest, HeatmapLive) {
         "58000:158000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:4:110000001:0x0p+0:0x0p+0:live,update,autoTick,update,|");
 }
 TEST_F(CommandsTest, HeatmapTick) {
-    env.spanLimits = {1000, 50000, 10, 50}; cmd.onHeatmapTick(); snap();
+    env.spanLimits = {1000, 50000, 2.5}; cmd.onHeatmapTick(); snap();
     v.setAutoPriceScale(true); events.clear(); env.mid = 120; cmd.onHeatmapTick(); snap();
-    c.flags().limitsDeferred = true; env.spanLimits = {1000, 25000, 10, 25}; cmd.onHeatmapTick(); snap(); pin(
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,sink,tick,viewport,update,|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:100000000:0x0p+0:0x0p+0:autoTick,update,sink,tick,viewport,update,|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:100000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
+    c.flags().limitsDeferred = true; env.spanLimits = {1000, 25000, 2.5}; cmd.onHeatmapTick(); snap(); pin(
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:000000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:100000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:100000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
     );
 }
+struct FixedCandles final : chart::ICandleSource {
+    double lo = 120, hi = 130;
+    void visibleBars(const QString&, int64_t tf, int64_t start, int64_t end,
+                     std::vector<chart::CandleBar>& out) const override {
+        out.clear();
+        for (int64_t t = start; t < end; t += tf) {
+            chart::CandleBar bar;
+            bar.timeStartMs = t, bar.timeEndMs = t + tf, bar.low = lo, bar.high = hi, bar.open = lo, bar.close = hi;
+            out.push_back(bar);
+        }
+    }
+    int64_t oldestTimeMs(const QString&, int64_t) const override { return 0; }
+};
+// A tick or Auto/Manual change keeps the stored price bounds and the limits (limits are
+// the chart's, whatever the layer reports with the tick). With the auto price scale on,
+// only a price outside the view refits; with it off, nothing refits.
+TEST_F(CommandsTest, ATickChangeKeepsBoundsAndLimitsAndRefitsOnlyAPriceOutsideUnderAutoScale) {
+    FixedCandles candles;
+    c.priceFitter().setCandleSource(&candles);
+    c.session().bookMid = 100;
+    env.spanLimits = {1000, 50000, 2.5};
+    c.applyGpuLimits();
+    const double minSpan = v.minPriceSpan(), maxSpan = v.maxPriceSpan();
+    EXPECT_DOUBLE_EQ(minSpan, 10);
+    EXPECT_DOUBLE_EQ(maxSpan, 256);
+    auto bounds = [&] { return std::pair{v.getMinPrice(), v.getMaxPrice()}; };
+    const auto before = bounds();
+    env.spanLimits = {1000, 25000, 25}; // what a tick-derived limit used to change
+    cmd.onHeatmapTick();
+    EXPECT_EQ(bounds(), before);
+    EXPECT_EQ(v.minPriceSpan(), minSpan);
+    EXPECT_EQ(v.maxPriceSpan(), maxSpan);
+    v.setAutoPriceScale(true);
+    cmd.onHeatmapTick();
+    EXPECT_EQ(bounds(), before) << "the candles are inside: no refit";
+    candles.lo = 400, candles.hi = 410;
+    cmd.onHeatmapTick();
+    EXPECT_LE(v.getMinPrice(), 400) << "outside under the auto price scale: refit";
+    EXPECT_GE(v.getMaxPrice(), 410);
+    const auto refit = bounds();
+    v.setAutoPriceScale(false);
+    candles.lo = 600, candles.hi = 610;
+    cmd.onHeatmapTick();
+    EXPECT_EQ(bounds(), refit) << "auto price scale off: nothing refits";
+}
+
+// A new price limit never moves a resting view (the reviewer's case: auto price scale off,
+// $1 rows of one pixel over [0, 400] on 400 px; the book mid crosses $128 so the limit
+// halves from 512 to 256). It only bounds zoom-outs: the wider view stays, zooms in freely,
+// and a zoom-out on it does nothing.
+TEST_F(CommandsTest, ANewPriceLimitNeverMovesTheRestingView) {
+    c.flags().markPriceKnown();
+    v.setViewport(0, 100000, 0, 400);
+    c.livePlacement().setLiveBookTop(128.00, 128.02);
+    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 512);
+    const auto rest = c.camera().restCameraNow(false);
+    const uint64_t version = v.getViewportVersion();
+    c.livePlacement().setLiveBookTop(127.99, 128.01);
+    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 256);
+    EXPECT_EQ(v.getViewportVersion(), version) << "no viewport change";
+    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
+    EXPECT_DOUBLE_EQ(v.getMaxPrice(), 400);
+    EXPECT_EQ(c.camera().restCameraNow(false).free, rest.free) << "the rest class kept";
+    Request wider;
+    wider.priceMin = 0, wider.priceMax = 600;
+    ASSERT_TRUE(cmd.applyViewportRequest(wider).isEmpty());
+    EXPECT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 400) << "a zoom-out on a wider view does nothing";
+    Request narrower;
+    narrower.priceMin = 100, narrower.priceMax = 400;
+    ASSERT_TRUE(cmd.applyViewportRequest(narrower).isEmpty());
+    EXPECT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 300) << "zooms in freely";
+    Request out;
+    out.priceMin = 0, out.priceMax = 1000;
+    ASSERT_TRUE(cmd.applyViewportRequest(out).isEmpty());
+    EXPECT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 300) << "no zoom-out past the limit from inside it either";
+}
+
+// A completed fit is committed as fitted, never cropped by the maximum span (the reviewer's
+// case: reference $100, limit 256, candles 100..400, $1 rows on 400 px: the whole-row fit
+// [50, 450] used to be cut to [122, 378]).
+TEST_F(CommandsTest, ACommittedFitIsNeverCroppedByTheLimit) {
+    FixedCandles candles;
+    candles.lo = 100, candles.hi = 400;
+    c.priceFitter().setCandleSource(&candles);
+    c.flags().markPriceKnown();
+    c.session().bookMid = 100;
+    c.applyGpuLimits();
+    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 256);
+    Request fit;
+    fit.fit = "price";
+    ASSERT_TRUE(cmd.applyViewportRequest(fit).isEmpty());
+    EXPECT_DOUBLE_EQ(v.getMinPrice(), 50) << "the committed viewport";
+    EXPECT_DOUBLE_EQ(v.getMaxPrice(), 450);
+    EXPECT_FALSE(c.camera().restCameraNow(false).free) << "whole rows intact";
+    c.priceFitter().setCandleSource(nullptr);
+}
+
 TEST_F(CommandsTest, HeatmapLimits) {
-    env.spanLimits = {1000, 50000, 10, 50}; cmd.onHeatmapLimits(); snap();
+    env.spanLimits = {1000, 50000, 2.5}; cmd.onHeatmapLimits(); snap();
     c.priceFitter().priceCarry() = {.5, 1}; c.flags().reseedPrice = true;
     cmd.onHeatmapLimits(); snap(); v.setAutoPriceScale(true); events.clear(); env.mid = 120;
     cmd.onHeatmapLimits(); snap(); pin(
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:000100100:0x0p+0:0x0p+0:|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:100100000:0x0p+0:0x0p+0:autoTick,update,|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:000100100:0x0p+0:0x0p+0:|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:100100000:0x0p+0:0x0p+0:autoTick,update,|"
     );
 }
 }

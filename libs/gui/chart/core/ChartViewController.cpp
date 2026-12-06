@@ -61,8 +61,18 @@ void ChartViewController::symbolSwitched() {
 void ChartViewController::applyGpuLimits() {
     if (!environment_.attached() || flags().limitsDeferred) return;
     const auto limits = environment_.limits();
-    view_->setMinSpans(limits.minTimeMs, limits.minPrice);
-    view_->setMaxSpans(limits.maxTimeMs, limits.maxPrice);
+    const auto price = priceLimits();
+    view_->setMinSpans(limits.minTimeMs, price.minSpan);
+    view_->setMaxSpans(limits.maxTimeMs, price.maxSpan);
+}
+
+PriceSpanLimits ChartViewController::priceLimits() {
+    const PriceReferenceInputs inputs{flags().reseedPrice, priceFitter_.priceCarry().has_value(), session_.bookMid,
+                                      session_.lastTrade};
+    const double reference = referencePrice(
+        inputs, [this] { return environment_.attached() ? environment_.recentMidPrice() : 0.0; },
+        [this] { return priceFitter_.newestClose(); });
+    return priceSpanLimits(environment_.attached() ? environment_.limits().finestTick : 0.0, reference);
 }
 
 void ChartViewController::syncGpuView() {

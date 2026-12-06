@@ -40,13 +40,22 @@ chart_raster::RasterCamera glidePart(const chart_raster::RasterCamera& from, con
   return holding ? end : chart_raster::glideRaster(from, end, anchorTime, anchorPrice, progress);
 }
 
+// A frame never draws rows thinner than the display's coverage loop covers: before a
+// coarser tick commits, a zoom-out glide or gesture waits at that scale, its anchor kept.
+chart_raster::RasterCamera withinCoverage(const chart_raster::RasterCamera& drawn, const ZoomGlideState& glide,
+                                          const chart_raster::RasterInputs& in) {
+  const double anchor = glide.price.active ? glide.price.anchorPrice
+                                           : in.maxPrice - in.anchorFracY * (in.maxPrice - in.minPrice);
+  return chart_raster::withMinRows(drawn, 1.0 / double(chart_raster::kCoverageCellsPerAxis - 1), anchor);
+}
+
 Cameras camerasFor(const CameraInputs& camera) {
   const auto& in = camera.raster;
   const auto previous = camera.previous;
   const auto& glide_ = camera.glide;
   Cameras c;
   c.rest = chart_raster::computeRaster(in, previous);
-  c.drawn = c.rest;
+  c.intended = c.drawn = c.rest;
   if (!c.rest.valid) return c;
   const bool gestureTime = glide_.gesture && glide_.gestureTime, gesturePrice = glide_.gesture && glide_.gesturePrice;
   const bool timeMoves = gestureTime || glide_.time.active, priceMoves = gesturePrice || glide_.price.active;
@@ -76,7 +85,8 @@ Cameras camerasFor(const CameraInputs& camera) {
   };
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);
-  c.drawn = chart_raster::composeAxes(timeCam, timeMoves, priceCam, priceMoves, c.rest);
+  c.intended = chart_raster::composeAxes(timeCam, timeMoves, priceCam, priceMoves, c.rest);
+  c.drawn = withinCoverage(c.intended, glide_, in);
   if (c.drawn.free) {
     c.binView.emplace();
     c.binView->timeLo = std::min(timeLo, c.drawn.drawnStartMs);
@@ -95,6 +105,14 @@ chart_raster::RasterCamera ChartCamera::rasterCameraNow(bool includeDrag) const 
   const auto in = rasterInputs(viewport, environment_.drawnTick(), surface);
   const chart_raster::RasterStep previous = published_.step();
   return camerasFor({in, previous, glide_}).drawn;
+}
+
+chart_raster::RasterCamera ChartCamera::intendedCameraNow(bool includeDrag) const {
+  if (!environment_.attached()) return {};
+  auto viewport = FrameContextBuilder::viewportSnapshot(&view_);
+  if (!includeDrag) viewport.dragging = false;
+  const auto in = rasterInputs(viewport, environment_.drawnTick(), environment_.surface());
+  return camerasFor({in, published_.step(), glide_}).intended;
 }
 
 chart_raster::RasterCamera ChartCamera::restCameraNow(bool includeDrag) const {

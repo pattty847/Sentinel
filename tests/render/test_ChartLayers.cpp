@@ -654,9 +654,7 @@ TEST(ChartZoomLimit, FullZoomOutDrawsAtMostHalfTheLogicalWidthAtRestAndMidGlide)
         }
     }
 }
-TEST(ChartZoomLimit, ManualTickRowsStopAtTwoLogicalPixels) {
-    EXPECT_DOUBLE_EQ(heatmap::maxManualPriceSpan(880, 1), 440);
-    EXPECT_DOUBLE_EQ(heatmap::maxManualPriceSpan(880.5, 25), 440 * 25);
+TEST(ChartZoomLimit, ColumnsStopAtTwoLogicalPixels) {
     EXPECT_DOUBLE_EQ(heatmap::maxTimeSpanMs(1500.5, 60000), 750.0 * 60000);
 }
 TEST(ChartZoomLimit, EveryVisibleBarIsRetainedAndBinnedAtFullZoomOut) {

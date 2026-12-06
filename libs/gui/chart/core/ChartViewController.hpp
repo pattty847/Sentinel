@@ -5,6 +5,7 @@
 #include "chart/core/ViewCommands.hpp"
 #include "chart/core/LivePlacement.hpp"
 #include "chart/core/MidLock.hpp"
+#include "chart/core/PriceCameraLimits.hpp"
 #include "chart/core/PriceFitter.hpp"
 #include "chart/core/PriceCarryPolicy.hpp"
 #include "chart/core/TimeframeSwitch.hpp"
@@ -78,6 +79,8 @@ public:
                             const TimeAuthority& time, FrameContext::OverlayActivationSet overlays) const;
 
     void applyGpuLimits();
+    // The price zoom limits now (PriceCameraLimits): the data's finest preset and the price.
+    PriceSpanLimits priceLimits();
     void syncGpuView();
     void setGpuViewportSelf(qint64 start, qint64 end, double priceMin, double priceMax,
                             bool preservePlacement = false);

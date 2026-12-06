@@ -32,6 +32,11 @@ public:
     uint64_t autoPriceFitRevision() const { return autoPriceFitRevision_; }
     uint64_t autoPriceSolveCountForTest() const { return autoPriceSolveCount_; }
     void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd);
+    // The price is outside the stored view: the visible candles' extent (or the live price
+    // without candles) is not inside it.
+    bool priceOutsideView();
+    // The newest visible candle's close (0 none): the price reference without a live price.
+    double newestClose();
 
 private:
     struct PriceRange { double lo = 0, hi = 0, centre = 0, span = 0; };
@@ -44,8 +49,9 @@ private:
     };
     VisibleBars collectVisibleBars(int64_t tf, double drawnStart, double drawnEnd, double& lo, double& hi);
     bool centreAndSpan(PriceRange& range, size_t used, double current, bool candlesOnly) const;
-    void applySpanLimits(PriceRange& range, size_t used, double newestClose) const;
+    void applySpanLimits(PriceRange& range) const;
     std::pair<double, double> snapToRows(PriceRange& range, const FitContext& context);
+    void fitPredictedRows(PriceRange& range, const FitContext& context, int H);
     std::pair<double, double> onePriceRows(double centre, double current) const;
     int maxRowPx() const; // kMaxAutoRowPx in device px
     void solveAutoRows(PriceRange& range, const FitContext& context, int H, double tick);

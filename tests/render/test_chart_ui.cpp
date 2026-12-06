@@ -19,6 +19,7 @@
 #include "lab/LabData.hpp"
 #include "lab/OffscreenQuick.hpp"
 #include "lab/RhiBackend.hpp"
+#include "heatmap/HeatmapSpanPlanner.hpp"
 #include "mainwindow/HeatmapChartControls.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
 #include "mainwindow/AgentApiCodec.hpp"
@@ -2312,6 +2313,60 @@ protected:
 
 // A drag on the strip's range slider applies process-only while it moves and persists on
 // release; the model drives the handles otherwise.
+// The header's resolution notice follows the chooser's decision even when the tick does
+// not change: Manual $1 drawing $5 over $1,000 on 400 px; a live column holding only a
+// narrow $1 band arrives, the tick stays $5, and the header adds that $1 data veils.
+TEST_F(ChartControls, TheHeaderNoticeRefreshesWhenOnlyTheVeilChanges) {
+    constexpr int64_t tf = 60'000, t0 = 1'800'000'000'000, t1 = t0 + 3 * tf;
+    auto columns = [](int64_t lo, int64_t end, int64_t from, int64_t to) {
+        heatmap::SparseColumns out{"BTC-USD", "test", tf, from, to, {}, {}};
+        out.scannedRanges = {{from, to}};
+        for (int64_t t = from; t < to; t += tf) {
+            heatmap::NativeColumn n;
+            n.grid = {1, 100, 100};
+            n.observedMs = uint64_t(tf);
+            n.coverage[0] = {{lo / 100, end / 100 - 1, uint64_t(tf)}};
+            n.coverage[1] = n.coverage[0];
+            out.columns.push_back({t, uint64_t(tf), 0, {n}});
+        }
+        return out;
+    };
+    auto *layer = chart->gpuHeatmapLayer();
+    ASSERT_TRUE(layer);
+    layer->setSymbol("BTC-USD");
+    layer->setTimeframeMs(tf);
+    layer->setSurface(1500, 400, 1);
+    auto settings = layer->settings();
+    settings.tickMode = heatmap::TickMode::Manual;
+    settings.manualTick = 100;
+    settings.hysteresis = 0.25;
+    layer->setSettings(settings, true);
+    auto history = std::make_shared<heatmap::SpanSet>();
+    history->symbol = "BTC-USD";
+    history->tfMs = tf;
+    history->priceScale = 100;
+    history->priceScaleKnown = true;
+    history->resolution = heatmap::summarizeResolution(columns(9'900'000, 10'100'000, t0, t1 - tf), "h", tf, t0, t1 - tf);
+    const heatmap::gpu::ViewWindow view{double(t0), double(t1), 99'500, 100'500};
+    auto waitFor = [&](const char *text, bool present) {
+        for (int i = 0; i < 100 && header->tickWarning().contains(text) != present; ++i) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(5);
+        }
+        return header->tickWarning().contains(text) == present;
+    };
+    layer->chooseTickForTest(history, std::make_shared<heatmap::ResolutionSummary>(history->resolution), view);
+    ASSERT_EQ(layer->tickUnits(), 500);
+    ASSERT_TRUE(waitFor("rows are too thin", true)) << header->tickWarning().toStdString();
+    EXPECT_FALSE(header->tickWarning().contains("veiled at"));
+    auto merged = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
+    heatmap::mergeResolution(*merged, heatmap::summarizeResolution(columns(9'999'600, 10'000'400, t1 - tf, t1), "l",
+                                                                   tf, t1 - tf, t1));
+    layer->chooseTickForTest(history, merged, view);
+    EXPECT_EQ(layer->tickUnits(), 500) << "the tick stays";
+    EXPECT_TRUE(waitFor("veiled at", true)) << header->tickWarning().toStdString();
+}
+
 TEST_F(ChartControls, RangeSliderDragAppliesLiveAndPersistsOnRelease) {
     ASSERT_TRUE(slider());
     const double before = model->settings().sensitivityMin;
