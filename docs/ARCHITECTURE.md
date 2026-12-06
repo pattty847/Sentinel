@@ -153,14 +153,28 @@ ladder `{1, 2, 2.5, 5} x 10^k`, Auto (`autoTickUnits`: smallest preset that is a
 multiple of the common tick of the data in view and at least `minRowPx` tall;
 finer only at `minRowPx * (1 + h)`, coarser only below `minRowPx * (1 - h)`;
 stateful, a fixed point at any zoom), Manual preset offering (any preset some
-loaded grid can build), `ManualTickMemory` per (symbol, timeframe), and the
-clamps (time zoom-out one column per 2 logical px; Manual price zoom-out one
-row per 2 logical px, `kMinChartCellLogicalPx`). There is no auto-timeframe: a column is exactly the
+loaded grid can build), `ManualTickMemory` per (symbol, timeframe), the one-device-pixel
+floor (`flooredTickUnitsIf`: in both modes the drawn tick has rows of at least one device
+pixel; a finer request draws the finest coarser preset that builds with such rows, from
+the whole ladder; back to the finer one only at rows of `1 + h`; a fixed point) and the time
+clamp (zoom-out one column per 2 logical px, `kMinChartCellLogicalPx`). Price zoom limits do
+not read the tick: `PriceCameraLimits` (chart/core) allows spans from four rows of the finest
+offered preset up to twice the price rounded up to a power of two (no maximum before a
+price is known). There is no auto-timeframe: a column is exactly the
 selected timeframe. The main chart's `FrameProducer` asks `HeatmapGpuLayer` to choose the tick for
 every valid view, regardless of enabled layers, using the current resolution
 summary. A changed tick is proposed during render sync and committed on the GUI
-thread before a later frame draws it; Manual
-draws the locked preset and rows no source builds veil (it never coarsens).
+thread before a later frame draws it. Manual draws the locked preset, or with rows under
+one device pixel a coarser multiple of the grid it builds on (the choice, its memory and the
+header's tick stay; the indicator says "Showing $X: $Y rows would be under 1 px at this
+zoom"); rows no source builds veil (data never coarsens the view). `chooseTick`,
+`predictTickUnits` (the zoom rungs) and `solveAutoPriceFit` (the auto price scale) apply
+the same floor, so rungs and fits land on whole rows of the tick the frame draws. A tick or
+Auto/Manual change keeps the stored price bounds and the limits; with the auto price scale
+on, a price outside the view refits. A price fit contains the visible candles' high/low
+plus the margin, never cropped by a tick (candles load while hidden, so the footprint uses
+them too); with the heatmap alone (no candles, no footprint) it centres on the live price
+with rows of the drawn tick as tall as the heatmap text needs.
 Bins are keyed by span, tick, source passes and output scale; uncovered rows trigger re-binning.
 A pan inside the binned rows is a mapping change. A 150 ms crossfade (0 =
 hard switch) fades the previous picture out over the new one. The binner owns

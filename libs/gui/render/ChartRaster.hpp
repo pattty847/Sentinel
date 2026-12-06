@@ -193,8 +193,6 @@ int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, int colPx);
 // Tightest whole-row fit containing both margin edges. The top is clamped to
 // a containing pixel phase and rational edges are rounded outward. False leaves
 // the inputs unchanged (invalid input or no containing P >= 1 at this tick).
-void fitPriceManualRows(double& lo, double& hi, int H, double tick);
-
 // maxRowPx: rows are at most this many device px (the fit widens to H / maxRowPx rows).
 bool fitPriceToRows(double &lo, double &hi, int heightDev, double tick, int maxRowPx = kMaxCellPx);
 
@@ -208,9 +206,12 @@ using BuildsPriceWindow = std::function<bool(int64_t units, double lo, double hi
 // hysteresis is unchanged (P=1 is permitted). Check candidate buildability over
 // its own fit, never just the raw window. No iteration or retained fit state. Rows are
 // at most maxRowPx device px: a window a few ticks tall widens instead of drawing rows
-// a fifth of the chart high (no row finer than the tick is invented).
+// a fifth of the chart high (no row finer than the tick is invented). The tick has rows of
+// at least one device pixel over the raw span (flooredTickUnitsIf, from the drawn tick
+// drawnUnits), as the frame draws it.
 std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDev, int64_t currentUnits,
                                              double priceScale, const heatmap::AutoTickParams &params,
-                                             const BuildsPriceWindow &builds, int maxRowPx = kMaxCellPx);
+                                             const BuildsPriceWindow &builds, int maxRowPx = kMaxCellPx,
+                                             int64_t drawnUnits = 0);
 
 } // namespace chart_raster

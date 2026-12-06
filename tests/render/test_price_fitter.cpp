@@ -19,13 +19,19 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     bool manualTick() const override { return manual; }
     bool hasCurrentResolution() const override { return resolution; }
     bool priceScaleCurrent() const override { return true; }
-    chart::SpanLimits limits() const override { return {}; }
+    double finest = 0, textRow = 0;
+    bool candlesShown = true;
+    std::function<int64_t(const heatmap::gpu::ViewWindow&)> predict; // empty: units 1
+    chart::SpanLimits limits() const override { return {0, 0, finest}; }
+    bool fitsCandles() const override { return candlesShown; }
+    double manualTickPrice() const override { return manual ? tick : 0; }
+    double textRowLogicalPx() const override { return textRow; }
     int64_t liveAnchorMs() const override { return anchor; }
     int64_t liveOpenEndMs() const override { return anchor; }
     int64_t oldestAvailableMs() const override { return oldest; }
     double recentMidPrice() const override { return mid; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
-    int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 1; }
+    int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override { return predict ? predict(view) : 1; }
     bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return buildable; }
     int64_t autoTickState() const override { return 1; }
     heatmap::AutoTickParams autoTickParams() const override { return {1, .1}; }
@@ -152,28 +158,63 @@ TEST_F(PriceFitterTest, HundredMsFitIgnoresTradeFreeBuckets) {
     EXPECT_TRUE(fitter.gpuFitPriceWindow(1000, 11000, true));
 }
 
+// A Manual tick fits whole rows of the tick the frame draws: the Manual tick, or the
+// finest coarser preset with rows of at least one device pixel. The candles are never
+// cropped (7 px tall: $1 rows would be 0.31 px, $5 rows draw).
 TEST_F(PriceFitterTest, ManualRowRule) {
     env.manual = true;
+    env.predict = [this](const heatmap::gpu::ViewWindow& view) {
+        const double unitsPerPx = (view.priceHi - view.priceLo) / (env.size.heightLogical * env.size.dpr);
+        return heatmap::flooredTickUnitsIf(1, 0, unitsPerPx, [](int64_t) { return true; }, 0.1);
+    };
     bar(1000, 90, 110);
     expectFit(87.5, 112.5);
     env.size.heightLogical = 7;
-    expectFit(97, 104); // frozen P=1 clamp can crop
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(fit);
+    EXPECT_LE(fit->first, 90 - 20 * chart::PriceFitter::kFitPriceMargin);
+    EXPECT_GE(fit->second, 110 + 20 * chart::PriceFitter::kFitPriceMargin);
+    EXPECT_DOUBLE_EQ(fit->second - fit->first, 35) << "one 7 px row of $5";
     EXPECT_EQ(env.decisions, 0);
 }
 
+// The zoom-in floor widens a fit; no maximum span or tick crops it (the drawn tick
+// coarsens instead). Rows of $1 on 100 px.
 TEST_F(PriceFitterTest, SpanLimitsAndClamps) {
-    env.tick = 0; env.manual = true;
+    env.tick = 1; env.manual = true;
     bar(1000, 90, 110, 101);
     view.setMinSpans(0, 40);
-    expectFit(80, 120);
+    expectFit(75, 125); // 40 at 2.5 px rows: whole 2 px rows
     view.setMaxSpans(0, 10);
-    expectFit(96, 106);
-    controller.session().lastTrade = 102;
-    expectFit(97, 107);
     controller.session().bookMid = 103;
-    expectFit(98, 108);
+    expectFit(75, 125); // no maximum crops, nothing re-centres
     view.setMinSpans(0, 200); view.setMaxSpans(0, 0);
-    expectFit(88.8, 111.2); // stale minimum from a different symbol ignored
+    expectFit(87.5, 112.5); // stale minimum from a different symbol ignored
+}
+
+// The heatmap alone (no candles, no footprint): centred on the live price, zoomed until
+// the drawn tick's rows are the heatmap text's row height (whole device px).
+TEST_F(PriceFitterTest, HeatmapAloneFitZoomsUntilTheTextIsReadable) {
+    env.candlesShown = false;
+    env.textRow = 17;
+    env.finest = 0.25;
+    controller.session().bookMid = 104;
+    bar(1000, 90, 110); // candles exist but are not shown
+    for (const double dpr : {1.0, 2.0}) {
+        env.size.dpr = dpr;
+        const auto fit = fitter.gpuFitPriceWindow(1000, 11000, false);
+        ASSERT_TRUE(fit);
+        EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 104);
+        EXPECT_NEAR(100 * dpr * 0.25 / (fit->second - fit->first), 17 * dpr, 1e-9) << "Auto: rows of the finest preset";
+    }
+    env.manual = true;
+    env.tick = 5;
+    env.size.dpr = 1;
+    const auto manual = fitter.gpuFitPriceWindow(1000, 11000, false);
+    ASSERT_TRUE(manual);
+    EXPECT_NEAR(100 * 5 / (manual->second - manual->first), 17, 1e-9) << "Manual: rows of the Manual tick";
+    env.textRow = 0;
+    EXPECT_FALSE(fitter.gpuFitPriceWindow(1000, 11000, false)) << "no text rule: no fit";
 }
 
 TEST_F(PriceFitterTest, SnapToRowsAndFallback) {

@@ -301,22 +301,68 @@ TEST_F(CommandsTest, HeatmapLive) {
         "58000:158000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:4:110000001:0x0p+0:0x0p+0:live,update,autoTick,update,|");
 }
 TEST_F(CommandsTest, HeatmapTick) {
-    env.spanLimits = {1000, 50000, 10, 50}; cmd.onHeatmapTick(); snap();
+    env.spanLimits = {1000, 50000, 2.5}; cmd.onHeatmapTick(); snap();
     v.setAutoPriceScale(true); events.clear(); env.mid = 120; cmd.onHeatmapTick(); snap();
-    c.flags().limitsDeferred = true; env.spanLimits = {1000, 25000, 10, 25}; cmd.onHeatmapTick(); snap(); pin(
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,sink,tick,viewport,update,|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:100000000:0x0p+0:0x0p+0:autoTick,update,sink,tick,viewport,update,|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:100000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
+    c.flags().limitsDeferred = true; env.spanLimits = {1000, 25000, 2.5}; cmd.onHeatmapTick(); snap(); pin(
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:000000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:100000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:100000000:0x0p+0:0x0p+0:sink,tick,viewport,update,|"
     );
 }
+struct FixedCandles final : chart::ICandleSource {
+    double lo = 120, hi = 130;
+    void visibleBars(const QString&, int64_t tf, int64_t start, int64_t end,
+                     std::vector<chart::CandleBar>& out) const override {
+        out.clear();
+        for (int64_t t = start; t < end; t += tf) {
+            chart::CandleBar bar;
+            bar.timeStartMs = t, bar.timeEndMs = t + tf, bar.low = lo, bar.high = hi, bar.open = lo, bar.close = hi;
+            out.push_back(bar);
+        }
+    }
+    int64_t oldestTimeMs(const QString&, int64_t) const override { return 0; }
+};
+// A tick or Auto/Manual change keeps the stored price bounds and the limits (limits are
+// the chart's, whatever the layer reports with the tick). With the auto price scale on,
+// only a price outside the view refits; with it off, nothing refits.
+TEST_F(CommandsTest, ATickChangeKeepsBoundsAndLimitsAndRefitsOnlyAPriceOutsideUnderAutoScale) {
+    FixedCandles candles;
+    c.priceFitter().setCandleSource(&candles);
+    c.session().bookMid = 100;
+    env.spanLimits = {1000, 50000, 2.5};
+    c.applyGpuLimits();
+    const double minSpan = v.minPriceSpan(), maxSpan = v.maxPriceSpan();
+    EXPECT_DOUBLE_EQ(minSpan, 10);
+    EXPECT_DOUBLE_EQ(maxSpan, 256);
+    auto bounds = [&] { return std::pair{v.getMinPrice(), v.getMaxPrice()}; };
+    const auto before = bounds();
+    env.spanLimits = {1000, 25000, 25}; // what a tick-derived limit used to change
+    cmd.onHeatmapTick();
+    EXPECT_EQ(bounds(), before);
+    EXPECT_EQ(v.minPriceSpan(), minSpan);
+    EXPECT_EQ(v.maxPriceSpan(), maxSpan);
+    v.setAutoPriceScale(true);
+    cmd.onHeatmapTick();
+    EXPECT_EQ(bounds(), before) << "the candles are inside: no refit";
+    candles.lo = 400, candles.hi = 410;
+    cmd.onHeatmapTick();
+    EXPECT_LE(v.getMinPrice(), 400) << "outside under the auto price scale: refit";
+    EXPECT_GE(v.getMaxPrice(), 410);
+    const auto refit = bounds();
+    v.setAutoPriceScale(false);
+    candles.lo = 600, candles.hi = 610;
+    cmd.onHeatmapTick();
+    EXPECT_EQ(bounds(), refit) << "auto price scale off: nothing refits";
+}
+
 TEST_F(CommandsTest, HeatmapLimits) {
-    env.spanLimits = {1000, 50000, 10, 50}; cmd.onHeatmapLimits(); snap();
+    env.spanLimits = {1000, 50000, 2.5}; cmd.onHeatmapLimits(); snap();
     c.priceFitter().priceCarry() = {.5, 1}; c.flags().reseedPrice = true;
     cmd.onHeatmapLimits(); snap(); v.setAutoPriceScale(true); events.clear(); env.mid = 120;
     cmd.onHeatmapLimits(); snap(); pin(
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:000100100:0x0p+0:0x0p+0:|"
-        "25000:75000:0x1.2cp+6:0x1.f4p+6:0x1p-2:0x1.8p-1:3:100100000:0x0p+0:0x0p+0:autoTick,update,|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:000100100:0x0p+0:0x0p+0:|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:100100000:0x0p+0:0x0p+0:autoTick,update,|"
     );
 }
 }

@@ -2,6 +2,7 @@
 #include "chart/core/PublishedFrame.hpp"
 
 #include <gtest/gtest.h>
+#include <cmath>
 
 namespace {
 
@@ -19,14 +20,17 @@ struct FakeEnvironment final : chart::IChartEnvironment, chart::ITickOracle {
 
     bool attached() const override { return isAttached; }
     chart::SurfaceFacts surface() const override { return {}; }
-    double drawnTick() const override { return 0.0; }
+    double tick = 0.0;
+    bool manual = false;
+    double drawnTick() const override { return tick; }
     double priceScale() const override { return 0.0; }
-    bool manualTick() const override { return false; }
+    bool manualTick() const override { return manual; }
+    double manualTickPrice() const override { return manual ? tick : 0.0; }
     bool hasCurrentResolution() const override { return false; }
     bool priceScaleCurrent() const override { return false; }
     chart::SpanLimits limits() const override {
         ++limitsReads;
-        return {5.0, 1000.0, 0.25, 100.0};
+        return {5.0, 1000.0, 0.25};
     }
     int64_t liveAnchorMs() const override { return 0; }
     int64_t liveOpenEndMs() const override { return 0; }
@@ -79,6 +83,44 @@ TEST(ChartViewController, LivePriceUsesBookThenTradeThenRecentMidThenDetachedZer
     environment.isAttached = false;
     EXPECT_DOUBLE_EQ(controller.gpuLivePrice(), 0.0);
     EXPECT_EQ(environment.recentMidReads, 1);
+}
+
+// The price zoom limits (PriceCameraLimits): at most twice the price rounded up to a
+// power of two, at least four rows of the finest offered preset.
+TEST(PriceCameraLimits, TwiceThePowerOfTwoAboveThePriceAndFourFinestRows) {
+    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(100), 128);
+    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(128), 128);
+    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(128.01), 256);
+    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(0.00001), std::ldexp(1.0, -16));
+    EXPECT_DOUBLE_EQ(chart::powerOfTwoAtLeast(97'000), 131'072);
+    EXPECT_EQ(chart::powerOfTwoAtLeast(0), 0);
+    EXPECT_EQ(chart::powerOfTwoAtLeast(-5), 0);
+    EXPECT_EQ(chart::priceSpanLimits(0.25, 103), (chart::PriceSpanLimits{1.0, 256.0}));
+    EXPECT_EQ(chart::priceSpanLimits(0, 103), (chart::PriceSpanLimits{0, 256.0})) << "no data yet";
+    EXPECT_EQ(chart::priceSpanLimits(0.25, 0), (chart::PriceSpanLimits{1.0, 0})) << "no price yet: no limit";
+    for (double price = 1; price < 1e6; price *= 1.37) {
+        const double maxSpan = chart::priceSpanLimits(0.01, price).maxSpan;
+        EXPECT_GE(maxSpan, 2 * price);
+        EXPECT_LT(maxSpan, 4 * price);
+    }
+}
+
+// The limits the controller installs never read the tick or its mode.
+TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTickAndItsMode) {
+    FakeEnvironment environment;
+    FakeSink sink;
+    chart::PublishedFrame published;
+    chart::ChartViewController controller(environment, sink, environment, published);
+    controller.viewPtr()->setViewport(100, 200, 10.0, 20.0);
+    controller.session().bookMid = 97'000;
+    for (const bool manual : {false, true})
+        for (const double tick : {0.0, 0.01, 1.0, 25.0}) {
+            environment.manual = manual;
+            environment.tick = tick;
+            controller.applyGpuLimits();
+            EXPECT_DOUBLE_EQ(controller.viewPtr()->minPriceSpan(), 1.0) << manual << " " << tick;
+            EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << manual << " " << tick;
+        }
 }
 
 } // namespace

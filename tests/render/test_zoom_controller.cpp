@@ -89,6 +89,63 @@ struct ZoomTest : testing::Test {
 // would hold P = 2. Two batched zoom-in clicks walk {$2, P 1} to {$1, P 1}; every glide
 // frame, drawn at the old tick or the committed one, keeps a pixel footprint the
 // coverage loop covers (ceil(rows per px) + 1 cells <= kCoverageCellsPerAxis).
+// A fine Manual tick no longer caps the zoom-out (it stopped at floor(H / 2) rows of the
+// tick: $200 here). Clicks walk whole-row rungs of the drawn tick (the Manual $1, then
+// coarser presets with rows of at least one device px) out to twice the price rounded up
+// to a power of two ($2048 at $1000); only the last click or two before the limit, with no
+// rung left inside it, land between rungs (resting free, rows still at least one px).
+// Every glide frame stays inside the coverage loop.
+TEST_F(ZoomTest, AFineManualTickZoomsOutPastTheOldCapToTwiceThePrice) {
+    const double H = 400;
+    env.tick = 1;
+    env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+        const double unitsPerPx = (view.priceHi - view.priceLo) / H;
+        return heatmap::flooredTickUnitsIf(1, int64_t(std::llround(env.tick)), unitsPerPx,
+                                           [](int64_t) { return true; }, 0.25);
+    };
+    c.session().bookMid = 1000;
+    v.setViewport(0, 100000, 950, 1050);
+    c.applyGpuLimits();
+    const double maxSpan = v.maxPriceSpan();
+    ASSERT_DOUBLE_EQ(maxSpan, 2048);
+    double widest = 0;
+    int wholeRungs = 0, coarser = 0;
+    for (int click = 0; click < 40; ++click) {
+        const double from = env.tick, before = v.getMaxPrice() - v.getMinPrice();
+        timer.now = 0;
+        z.zoomPriceClicks(-1, 200);
+        if (v.getMaxPrice() - v.getMinPrice() == before) break; // at the limit
+        const double to = c.glide().price.active ? c.glide().row.tick : from;
+        env.tick = to; // the frame commits the predicted tick
+        for (qint64 ms = 0; ms <= chart_raster::kZoomGlideMs; ms += 5) { // every glide frame, at either tick
+            timer.now = ms;
+            c.advanceFrame(ms);
+            const auto cam = c.camera().rasterCameraNow(false);
+            ASSERT_TRUE(cam.valid);
+            for (const double drawnTick : {from, to})
+                EXPECT_LE(std::ceil(1.0 / (cam.pxPerPrice() * drawnTick) - 1e-9) + 1, chart_raster::kCoverageCellsPerAxis)
+                    << "click " << click << " at " << ms << " ms";
+        }
+        c.zoomGlide().endZoomGlide();
+        const double span = v.getMaxPrice() - v.getMinPrice();
+        widest = std::max(widest, span);
+        const double rows = H * env.tick / span;
+        EXPECT_GE(rows, 1.0 - 1e-9) << "click " << click;
+        if (std::abs(rows - std::round(rows)) <= 1e-9 * rows) {
+            ++wholeRungs;
+            EXPECT_EQ(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}), int64_t(env.tick))
+                << "click " << click << ": the frame draws the rung's tick";
+        } else {
+            EXPECT_GT(span * chart_raster::kZoomStepRatio * chart_raster::kZoomStepRatio, maxSpan) << "click " << click << ": only near the limit";
+        }
+        coarser += env.tick > 1;
+    }
+    EXPECT_GT(widest, std::floor(H / 2) * 1) << "past the old Manual cap";
+    EXPECT_DOUBLE_EQ(widest, maxSpan) << "out to the new bound";
+    EXPECT_GE(wholeRungs, 5); // 133, 200, 400 at $1, 500 at $2.50, 2000 at $10
+    EXPECT_GT(coarser, 0) << "rows of $1 under one pixel drew a coarser tick";
+}
+
 TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
     const int H = 320;
     env.size = {800, double(H), 1};

@@ -1,5 +1,6 @@
 #include "chart/shell/HeatmapChartPort.hpp"
 
+#include "chart/core/ChartTextRule.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 
 namespace chart {
@@ -11,12 +12,19 @@ bool HeatmapChartPort::hasCurrentResolution() const { return layer_ && layer_->h
 bool HeatmapChartPort::priceScaleCurrent() const { return layer_ && layer_->priceScaleCurrent(); }
 SpanLimits HeatmapChartPort::limits() const {
     if (!layer_) return {};
-    return {layer_->minTimeSpanMs(), layer_->maxTimeSpanMs(), layer_->minPriceSpan(), layer_->maxPriceSpan()};
+    return {layer_->minTimeSpanMs(), layer_->maxTimeSpanMs(), layer_->finestOfferedTick()};
 }
 int64_t HeatmapChartPort::liveAnchorMs() const { return layer_ ? layer_->liveAnchorMs() : 0; }
 int64_t HeatmapChartPort::liveOpenEndMs() const { return layer_ ? layer_->liveOpenEndMs() : 0; }
 int64_t HeatmapChartPort::oldestAvailableMs() const { return layer_ ? layer_->oldestAvailableMs() : 0; }
 double HeatmapChartPort::recentMidPrice() const { return layer_ ? layer_->recentMidPrice() : 0.0; }
+double HeatmapChartPort::manualTickPrice() const {
+    return layer_ && layer_->manualTickLocked() && heatmap::isPresetUnits(layer_->manualTickUnits())
+        ? heatmap::fromUnits(layer_->manualTickUnits(), layer_->priceScale()) : 0.0;
+}
+double HeatmapChartPort::textRowLogicalPx() const {
+    return layer_ ? chart::textRule(layer_->settings()).minCellHeight() + ChartTextRule::kHeightHysteresisPx : 0.0;
+}
 
 int64_t HeatmapChartPort::predictTickUnits(const heatmap::gpu::ViewWindow& view) const {
     return layer_ ? layer_->predictTickUnits(view) : 0;

@@ -63,8 +63,13 @@ void LabItem::itemChange(ItemChange change, const ItemChangeData &value) {
 int64_t LabItem::chooseTick() {
     if (!snapshot_ || snapshot_->tfMs != tfMs()) return tickUnits_; // the new tf has nothing built yet
     if (manualMode_) {
+        // Rows of at least one device pixel: a coarser multiple of the Manual tick.
         const int64_t units = heatmap::toUnits(manualTick_, priceScale());
-        return heatmap::isPresetUnits(units) ? units : tickUnits_;
+        const double unitsPerPx = (view_.priceHi - view_.priceLo) * priceScale() / (height() * devicePixelRatio());
+        return heatmap::isPresetUnits(units)
+            ? heatmap::flooredTickUnitsIf(units, tickUnits_, unitsPerPx, [units](int64_t p) { return p % units == 0; },
+                                          hysteresis_)
+            : tickUnits_;
     }
     // Auto: the history summary merged with the live window's columns (S5L-b
     // latestResolution(); a live revision never replaces the SpanSet).
@@ -316,13 +321,10 @@ void LabItem::setGpuCapBytes(uint64_t bytes) {
 }
 
 // ------------------------------------------------------------------ tick policy
-// Spec rules 1, 2 and 9: time zoom-out stops at one column per two logical px;
-// in Manual, price zoom-out stops at one row per two logical px.
+// Spec rules 1 and 9: time zoom-out stops at one column per two logical px.
 void LabItem::clampView() {
     if (!(width() > 0) || !(height() > 0)) return;
     heatmap::clampSpan(view_.timeLoMs, view_.timeHiMs, heatmap::maxTimeSpanMs(width(), tfMs()));
-    if (manualMode_ && priceKnown_)
-        heatmap::clampSpan(view_.priceLo, view_.priceHi, heatmap::maxManualPriceSpan(height(), manualTick_));
 }
 
 void LabItem::loadTickMemory() {
@@ -482,11 +484,7 @@ void LabItem::zoom(double steps, bool priceOnly, double anchorX, double anchorY)
     }
     const double priceSpan = view_.priceHi - view_.priceLo;
     const double finest = std::max(commonTickInView(), 0.01);
-    double desired = std::max(finest * 4, priceSpan * factor);
-    if (manualMode_) {
-        const double maximum = heatmap::maxManualPriceSpan(std::max(1.0, height()), manualTick_);
-        if (maximum > 0) desired = std::min(desired, maximum);
-    }
+    const double desired = std::max(finest * 4, priceSpan * factor);
     const double a = 1.0 - std::clamp(anchorY, 0.0, 1.0);
     const double center = view_.priceLo + a * priceSpan;
     view_.priceLo = center - a * desired;
@@ -528,7 +526,7 @@ QString LabItem::resolutionIndicator() const {
     }
     const double scale = priceScale();
     return QStringLiteral("Resolution: %1 unavailable at %2-%3 in %4 to %5 UTC (no source builds it there). "
-                          "Veiled, not coarsened.")
+                          "Veiled there.")
         .arg(money(heatmap::fromUnits(tickUnits_, scale)), money(heatmap::fromUnits(lo, scale)),
              money(heatmap::fromUnits(hi, scale)), utc(start), utc(end));
 }

@@ -468,36 +468,36 @@ bool fitPriceToRows(double &lo, double &hi, int heightDev, double tick, int maxR
 
 std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDev, int64_t currentUnits,
                                              double priceScale, const heatmap::AutoTickParams &params,
-                                             const BuildsPriceWindow &builds, int maxRowPx) {
+                                             const BuildsPriceWindow &builds, int maxRowPx, int64_t drawnUnits) {
     const double span = hi - lo;
     if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(span) || !(span > 0) || heightDev <= 0 ||
         !std::isfinite(priceScale) || !(priceScale > 0) || !builds)
         return std::nullopt;
     // Auto's hysteresis sees only the raw candle+margin span. Eligibility sees
     // each candidate's actual containing fit, including all newly exposed rows.
-    const int64_t units = heatmap::autoTickUnitsIf(currentUnits, span * priceScale / heightDev,
-        [&](int64_t candidate) {
-            double low = lo, high = hi;
-            return fitPriceToRows(low, high, heightDev, heatmap::fromUnits(candidate, priceScale), maxRowPx) &&
-                   builds(candidate, low, high);
-        }, params);
+    const auto fits = [&](int64_t candidate) {
+        double low = lo, high = hi;
+        return fitPriceToRows(low, high, heightDev, heatmap::fromUnits(candidate, priceScale), maxRowPx) &&
+               builds(candidate, low, high);
+    };
+    const double unitsPerPx = span * priceScale / heightDev;
+    int64_t units = heatmap::flooredTickUnitsIf(heatmap::autoTickUnitsIf(currentUnits, unitsPerPx, fits, params),
+                                                drawnUnits, unitsPerPx, fits, params.hysteresis);
     if (units <= 0) return std::nullopt;
-    const double tick = heatmap::fromUnits(units, priceScale);
-    if (!fitPriceToRows(lo, hi, heightDev, tick, maxRowPx)) return std::nullopt;
-    return AutoPriceFit{lo, hi, tick, units, int(std::llround(heightDev * tick / (hi - lo)))};
-}
-
-
-void fitPriceManualRows(double& lo, double& hi, int H, double tick) {
-    // Manual tick and auto scale off keep rounded-centre placement
-    // and the P=1 clamp, including the Manual maximum-span behavior.
-    const double priceSpan = hi - lo;
-    if (H > 0 && std::isfinite(tick) && tick > 0 && std::isfinite(priceSpan) && priceSpan > 0) {
-      const double P = std::clamp(std::floor(double(H) * tick / priceSpan), 1.0, double(chart_raster::kMaxCellPx));
-      const double fitted = double(H) * tick / P;
-      const double top = std::round(((lo + hi) * .5 + fitted * .5) * P / tick) * tick / P;
-      if (std::isfinite(top)) { hi = top; lo = top - fitted; }
+    double fitLo = lo, fitHi = hi;
+    if (!fitPriceToRows(fitLo, fitHi, heightDev, heatmap::fromUnits(units, priceScale), maxRowPx)) return std::nullopt;
+    // The frame judges the floor over the fitted (wider) window: one more pass there keeps
+    // the fitted rows whole rows of the tick it draws (the floor only coarsens with span).
+    const int64_t drawn = heatmap::flooredTickUnitsIf(units, drawnUnits, (fitHi - fitLo) * priceScale / heightDev,
+                                                      fits, params.hysteresis);
+    if (drawn != units) {
+        units = drawn;
+        fitLo = lo, fitHi = hi;
+        if (!fitPriceToRows(fitLo, fitHi, heightDev, heatmap::fromUnits(units, priceScale), maxRowPx))
+            return std::nullopt;
     }
+    const double tick = heatmap::fromUnits(units, priceScale);
+    return AutoPriceFit{fitLo, fitHi, tick, units, int(std::llround(heightDev * tick / (fitHi - fitLo)))};
 }
 
 } // namespace chart_raster

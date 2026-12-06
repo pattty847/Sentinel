@@ -10,6 +10,7 @@
 #include "SyntheticHmc2Fixture.hpp"
 #include "lab/LabData.hpp"
 #include "lab/LabItem.hpp"
+#include "render/ChartRaster.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QGuiApplication>
 #include <QElapsedTimer>
@@ -279,7 +280,6 @@ TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
     EXPECT_TRUE(layer.manualTickLocked()) << "the memory update unlocked the drawn tick";
     EXPECT_EQ(layer.manualTickUnits(), tick);
     EXPECT_EQ(layer.predictTickUnits(zoomed), tick);
-    EXPECT_GT(layer.maxPriceSpan(), 0);
 
     const int64_t remembered = tick == 500 ? 1000 : 500;
     heatmap::ManualTickMemory named = other;
@@ -291,6 +291,67 @@ TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
 
 // Per changed view (miss: the view differs from the last frame's) and per repeated
 // view (hit: the TickKey cache), Auto then Manual, for a pan and a price zoom.
+// The three tick call sites agree, and no resting tick draws rows under one device pixel:
+// the render-time chooser (chooseTickForView, committed), the zoom ladder's prediction
+// (predictTickUnits) and the auto price fit (solveAutoPriceFit, published as the fitted
+// tick). Over a price zoom from $8 to about $80,000 at dpr 1 and 2, for a Manual tick at
+// the finest preset, Auto with minRowPx 0.5 and hysteresis 0.9, and Auto by default.
+TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
+    const auto &scenario = kScenarios[1];
+    const double centre = (scenario.start.priceLo + scenario.start.priceHi) / 2;
+    std::vector<ViewWindow> views;
+    for (double span = 8; span < 80'000; span *= 1.13)
+        views.push_back({scenario.start.timeLoMs, scenario.start.timeHiMs, centre - span / 2, centre + span / 2});
+    LoadedLayer loaded(scenario.tfMs, views);
+    ASSERT_TRUE(loaded.settle());
+    auto &layer = loaded.layer;
+    ASSERT_FALSE(layer.offeredTickUnits().empty());
+    const int64_t finest = layer.offeredTickUnits().front();
+    struct Mode { const char *name; bool manual; double minRowPx, h; };
+    for (const Mode mode : {Mode{"manual finest", true, 2, 0.25}, Mode{"auto 0.5/0.9", false, 0.5, 0.9},
+                            Mode{"auto default", false, 2, 0.25}})
+        for (const double dpr : {1.0, 2.0}) {
+            SCOPED_TRACE(testing::Message() << mode.name << " dpr " << dpr);
+            auto settings = layer.settings();
+            settings.tickMode = mode.manual ? heatmap::TickMode::Manual : heatmap::TickMode::Auto;
+            settings.manualTick = finest;
+            settings.minRowPx = mode.minRowPx;
+            settings.hysteresis = mode.h;
+            layer.setSettings(settings, mode.manual);
+            layer.setSurface(1500, 800, dpr);
+            const double heightDev = 800 * dpr, scale = layer.priceScale();
+            for (int pass = 0; pass < 2; ++pass) // out, then back in
+                for (size_t i = 0; i < views.size(); ++i) {
+                    const auto &v = views[pass ? views.size() - 1 - i : i];
+                    for (int k = 0; k < 3; ++k) {
+                        layer.chooseTickForView(v);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5); // the commit
+                    }
+                    const int64_t tick = layer.tickUnits();
+                    ASSERT_GT(tick, 0);
+                    const double rows = double(tick) * heightDev / ((v.priceHi - v.priceLo) * scale);
+                    EXPECT_GE(rows, 1.0 - 1e-9) << "span " << v.priceHi - v.priceLo << " tick " << tick;
+                    EXPECT_EQ(layer.predictTickUnits(v), tick) << "span " << v.priceHi - v.priceLo;
+                    if (mode.manual) {
+                        EXPECT_EQ(layer.manualTickUnits(), finest) << "the Manual choice stays";
+                        continue;
+                    }
+                    // The auto price fit over this window, published as the fitted tick.
+                    const auto fit = chart_raster::solveAutoPriceFit(
+                        v.priceLo, v.priceHi, int(heightDev), layer.autoTickState(), scale, {mode.minRowPx, mode.h},
+                        [&](int64_t units, double lo, double hi) {
+                            return layer.buildsTick(units, {v.timeLoMs, v.timeHiMs, lo, hi});
+                        }, chart_raster::kMaxCellPx, tick);
+                    if (!fit) continue;
+                    EXPECT_GE(fit->rowPx, 1);
+                    layer.setAutoPriceTick(fit->tickUnits);
+                    const ViewWindow fitted{v.timeLoMs, v.timeHiMs, fit->lo, fit->hi};
+                    EXPECT_EQ(layer.predictTickUnits(fitted), fit->tickUnits) << "span " << v.priceHi - v.priceLo;
+                    layer.setAutoPriceTick(std::nullopt);
+                }
+        }
+}
+
 TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
     constexpr int kViews = 300;
     for (const auto &scenario : kScenarios) {

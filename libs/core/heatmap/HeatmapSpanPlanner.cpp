@@ -256,6 +256,17 @@ bool buildsInView(const ResolutionSummary &summary, int64_t tick, double timeLo,
     return buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi, scratch);
 }
 
+int64_t sharedGridUnits(const ResolutionSummary &summary, int64_t units, double timeLo, double timeHi) {
+    int64_t grid = 0;
+    for (const auto &column : summary.columns) {
+        if (!inView(column, summary.tfMs, timeLo, timeHi)) continue;
+        for (const auto &source : column.sources)
+            if (source.state == BucketState::Present && buildsOn(units, source.commonUnits))
+                grid = grid ? std::lcm(grid, source.commonUnits) : source.commonUnits;
+    }
+    return grid;
+}
+
 int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,
                       double priceLo, double priceHi, double heightPx, const AutoTickParams &params,
                       TickScratch &scratch) {

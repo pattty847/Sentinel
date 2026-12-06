@@ -313,6 +313,7 @@ void ViewCommands::onHeatmapSnapshot() {
         if ((!controller_.flags().priceKnown || controller_.flags().reseedPrice) && controller_.viewPtr()->isTimeWindowValid()) {
             if (const double mid = environment_.recentMidPrice(); mid > 0) controller_.livePlacement().seedGpuViewport(mid, mid);
         }
+        controller_.applyGpuLimits(); // the price limit follows the price (the decoded data's too)
         emit updateRequested();
 }
 
@@ -329,9 +330,12 @@ void ViewCommands::refitAfterHeatmapLive() {
 }
 
 void ViewCommands::onHeatmapTick() {
-        controller_.applyGpuLimits();
-        controller_.priceFitter().refitAutoPrice(); // the fit's min/max price spans follow the tick
-        controller_.syncGpuView();    // the drawn rows (and so the drawn price window) follow it too
+        // A tick or Auto/Manual change keeps the stored price bounds and the limits (the drawn
+        // rows follow the tick, the window stays). With the auto price scale on, a price
+        // outside the view refits.
+        if (controller_.viewPtr()->autoPriceScale() && controller_.priceFitter().priceOutsideView())
+            controller_.priceFitter().refitAutoPrice();
+        controller_.syncGpuView();    // the drawn rows follow the tick
         // Before the frame that draws the new tick: the axis models recalculate on
         // heatmapTickSizeChanged, the sibling overlays (candles, paper, algo) redraw on
         // viewportChanged; all of them sync with the new raster camera in that frame.

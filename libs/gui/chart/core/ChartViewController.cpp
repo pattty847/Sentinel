@@ -61,8 +61,18 @@ void ChartViewController::symbolSwitched() {
 void ChartViewController::applyGpuLimits() {
     if (!environment_.attached() || flags().limitsDeferred) return;
     const auto limits = environment_.limits();
-    view_->setMinSpans(limits.minTimeMs, limits.minPrice);
-    view_->setMaxSpans(limits.maxTimeMs, limits.maxPrice);
+    const auto price = priceLimits();
+    view_->setMinSpans(limits.minTimeMs, price.minSpan);
+    view_->setMaxSpans(limits.maxTimeMs, price.maxSpan);
+}
+
+PriceSpanLimits ChartViewController::priceLimits() {
+    // After a symbol switch the stored window is the previous symbol's until the new one is
+    // seeded or carried: no maximum from the new price until then.
+    const bool stale = flags().reseedPrice || priceFitter_.priceCarry().has_value();
+    const double live = stale ? 0.0 : gpuLivePrice();
+    return priceSpanLimits(environment_.attached() ? environment_.limits().finestTick : 0.0,
+                           stale || live > 0 ? live : priceFitter_.newestClose());
 }
 
 void ChartViewController::syncGpuView() {

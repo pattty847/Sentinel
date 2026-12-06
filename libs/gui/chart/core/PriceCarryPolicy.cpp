@@ -81,6 +81,7 @@ bool PriceCarryPolicy::apply(double now, bool liveOnly) {
         waitForScale();
     }
     controller_.setGpuViewportSelf(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), lo, hi, true);
+    if (confirmed) controller_.applyGpuLimits(); // the window is this symbol's now: its price limit
     return true;
 }
 

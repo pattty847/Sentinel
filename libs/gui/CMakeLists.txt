@@ -244,6 +244,7 @@ add_library(sentinel_chart_core STATIC
     chart/core/ChartCamera.cpp
     chart/core/ChartSession.hpp
     chart/core/PriceFitter.hpp
+    chart/core/PriceCameraLimits.hpp
     chart/core/PriceFitter.cpp
     chart/core/TimeframeSwitch.hpp
     chart/core/TimeframeSwitch.cpp

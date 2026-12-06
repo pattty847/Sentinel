@@ -15,7 +15,7 @@ void UnifiedGridRenderer::init() {
     m_clock.frame.start();
     m_timeAuthority.setActiveTimeframeMs(defaultTimeframeMs);
     m_layers.heatmap.initialize();
-    m_heatmapPort = std::make_unique<chart::HeatmapChartPort>(*this, *m_layers.heatmap.gpu);
+    m_heatmapPort = std::make_unique<chart::HeatmapChartPort>(*this, *m_layers.heatmap.gpu, m_visibility);
     m_view = std::make_unique<chart::ChartViewController>(*m_heatmapPort, *m_heatmapPort, *m_heatmapPort, m_frames.published, this);
     bindLivePlacement();
     bindTimeframeSwitch();

@@ -150,10 +150,11 @@ void TimeframeSwitch::apply(const TimeframeSwitchInputs& in, const TimeframeSwit
     auto& padding = controller_.livePlacement().followPadding();
     if (in.following) padding = plan.followPadding;
     const auto limits = environment_.limits();
-    view->setMinSpans(limits.minTimeMs, limits.minPrice);
+    const auto price = controller_.priceLimits();
+    view->setMinSpans(limits.minTimeMs, price.minSpan);
     view->setRasterAnchor(plan.anchorFracX, view->rasterAnchor().fracY);
     view->setViewportAndMaxSpans(plan.start, plan.end, view->getMinPrice(), view->getMaxPrice(),
-                                 limits.maxTimeMs, limits.maxPrice);
+                                 limits.maxTimeMs, price.maxSpan);
     if (in.following && padding) padding->placement = view->placementVersion();
 }
 } // namespace chart

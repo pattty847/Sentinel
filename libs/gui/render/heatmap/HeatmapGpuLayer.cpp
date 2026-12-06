@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QJsonArray>
+#include <QStringList>
 #include <QTimeZone>
 #include <algorithm>
 #include <cmath>
@@ -254,7 +255,10 @@ void HeatmapGpuLayer::setSettings(const HeatmapChartSettings &settings, bool exp
             manualUnits_ = remembered.value_or(tickUnits_);
         }
     }
-    if (wasManual != manualMode_) autoUnits_ = 0; // back to Auto: the rule resumes from the current zoom
+    if (wasManual != manualMode_) { // back to Auto: the rule resumes from the current zoom, not an older fit
+        autoUnits_ = 0;
+        autoPriceTick_.reset();
+    }
     if (previous.gpuCapBytes != settings.gpuCapBytes) postBudget();
     if (previous.liveMinIntervalMs != settings.liveMinIntervalMs) postLiveInterval();
     refreshStyle();
@@ -335,27 +339,19 @@ bool HeatmapGpuLayer::priceScaleCurrent() const {
     return snapshot_ && snapshot_->symbol == symbol_ && snapshot_->priceScaleKnown;
 }
 
-double HeatmapGpuLayer::maxPriceSpan() const {
-    if (!active_ || !manualTickLocked() || !isPresetUnits(manualUnits_) || !priceScaleCurrent()) return 0.0;
-    return maxManualPriceSpan(heightPx_, fromUnits(manualUnits_, priceScale()));
-}
-
 double HeatmapGpuLayer::minTimeSpanMs() const { return active_ && tfMs_ > 0 ? double(kMinZoomColumns) * double(tfMs_) : 0.0; }
 
-double HeatmapGpuLayer::minPriceSpan() const {
-    if (!active_ || !priceScaleCurrent()) return 0.0;
-    const int64_t units = manualTickLocked() && isPresetUnits(manualUnits_)
-                              ? manualUnits_ : (offered_.empty() ? 0 : offered_.front());
-    return units > 0 ? kMinZoomRows * fromUnits(units, priceScale()) : 0.0;
+double HeatmapGpuLayer::finestOfferedTick() const {
+    if (!active_ || !priceScaleCurrent() || offered_.empty()) return 0.0;
+    return fromUnits(offered_.front(), priceScale());
 }
 
 void HeatmapGpuLayer::noteLimits() {
-    const double time = maxTimeSpanMs(), price = maxPriceSpan(), minTime = minTimeSpanMs(), minPrice = minPriceSpan();
-    if (time == lastMaxTime_ && price == lastMaxPrice_ && minTime == lastMinTime_ && minPrice == lastMinPrice_) return;
+    const double time = maxTimeSpanMs(), minTime = minTimeSpanMs(), finest = finestOfferedTick();
+    if (time == lastMaxTime_ && minTime == lastMinTime_ && finest == lastFinestTick_) return;
     lastMaxTime_ = time;
-    lastMaxPrice_ = price;
     lastMinTime_ = minTime;
-    lastMinPrice_ = minPrice;
+    lastFinestTick_ = finest;
     emit limitsChanged();
 }
 
@@ -453,24 +449,44 @@ void HeatmapGpuLayer::refreshPresets() {
 // ------------------------------------------------------------------ frame
 int64_t HeatmapGpuLayer::chooseTick(const ViewWindow &view) {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return tickUnits_; // nothing built yet
-    if (manualTickLocked()) return isPresetUnits(manualUnits_) ? manualUnits_ : 0;
-    if (autoPriceTick_) {
-        autoUnits_ = *autoPriceTick_;
-        return autoUnits_;
-    }
-
-    // Auto: the history summary merged with the live window's columns (S5L-b
+    // The history summary merged with the live window's columns (S5L-b
     // latestResolution(); a live revision never replaces the SpanSet).
     const ResolutionSummary &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
     const double heightPx = heightPx_ * dpr_;
-    TickKey key{snapshot_->version, &summary, view, heightPx, settings_.minRowPx, settings_.hysteresis, autoUnits_};
-    if (key == tickKey_) return autoUnits_ > 0 ? autoUnits_ : tickUnits_;
-    const int64_t units = autoTickUnits(summary, autoUnits_, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi,
-                                        heightPx, {settings_.minRowPx, settings_.hysteresis}, tickScratch_);
-    if (units > 0) autoUnits_ = units;
+    const bool manual = manualTickLocked();
+    TickKey key{snapshot_->version, &summary, view, heightPx, settings_.minRowPx, settings_.hysteresis, autoUnits_,
+                tickUnits_, manual ? manualUnits_ : 0, autoPriceTick_.value_or(0)};
+    if (key == tickKey_) return chosenUnits_;
+    int64_t requested = 0;
+    if (manual) {
+        requested = isPresetUnits(manualUnits_) ? manualUnits_ : 0;
+    } else if (autoPriceTick_) {
+        requested = autoUnits_ = *autoPriceTick_;
+    } else {
+        const int64_t units = autoTickUnits(summary, autoUnits_, view.timeLoMs, view.timeHiMs, view.priceLo,
+                                            view.priceHi, heightPx, {settings_.minRowPx, settings_.hysteresis},
+                                            tickScratch_);
+        if (units > 0) autoUnits_ = units;
+        requested = autoUnits_ > 0 ? autoUnits_ : tickUnits_;
+    }
+    chosenUnits_ = drawnTickFor(requested, manual, view, summary);
     key.current = autoUnits_;
     tickKey_ = key;
-    return autoUnits_ > 0 ? autoUnits_ : tickUnits_;
+    return chosenUnits_;
+}
+
+int64_t HeatmapGpuLayer::drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
+                                      const ResolutionSummary &summary) const {
+    if (requested <= 0 || !(heightPx_ * dpr_ > 0)) return requested;
+    const double unitsPerPx = (view.priceHi - view.priceLo) * summary.priceScale / (heightPx_ * dpr_);
+    if (manual) {
+        const int64_t grid = sharedGridUnits(summary, requested, view.timeLoMs, view.timeHiMs);
+        return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx,
+                                  [grid](int64_t p) { return grid > 0 && p % grid == 0; }, settings_.hysteresis);
+    }
+    return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
+        return buildsInView(summary, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi, tickScratch_);
+    }, settings_.hysteresis);
 }
 
 void HeatmapGpuLayer::chooseTickForView(const ViewWindow &view) {
@@ -535,13 +551,12 @@ void HeatmapGpuLayer::commitProposedTick() {
 
 int64_t HeatmapGpuLayer::predictTickUnits(const ViewWindow &view) const {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || !priceKnown_) return tickUnits_;
-    if (manualTickLocked()) return isPresetUnits(manualUnits_) ? manualUnits_ : 0;
-    if (autoPriceTick_) return *autoPriceTick_;
-
     const ResolutionSummary &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
+    if (manualTickLocked()) return drawnTickFor(isPresetUnits(manualUnits_) ? manualUnits_ : 0, true, view, summary);
+    if (autoPriceTick_) return drawnTickFor(*autoPriceTick_, false, view, summary);
     const int64_t units = autoTickUnits(summary, autoUnits_, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi,
                                         heightPx_ * dpr_, {settings_.minRowPx, settings_.hysteresis}, tickScratch_);
-    return units > 0 ? units : autoUnits_ > 0 ? autoUnits_ : tickUnits_;
+    return drawnTickFor(units > 0 ? units : autoUnits_ > 0 ? autoUnits_ : tickUnits_, false, view, summary);
 }
 
 bool HeatmapGpuLayer::hasCurrentResolution() const {
@@ -846,22 +861,31 @@ double HeatmapGpuLayer::recentMidPrice() const {
 
 QString HeatmapGpuLayer::resolutionIndicator() const {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || tickUnits_ <= 0) return {};
-    const auto ranges = veiledRanges(snapshot_->resolution, tickUnits_, view_.timeLoMs, view_.timeHiMs, view_.priceLo,
-                                     view_.priceHi);
-    if (ranges.empty()) return {};
-    int64_t start = INT64_MAX, end = INT64_MIN, lo = INT64_MAX, hi = INT64_MIN;
-    for (const auto &r : ranges) {
-        start = std::min(start, r.startMs);
-        end = std::max(end, r.endMs);
-        lo = std::min(lo, r.price.lo);
-        hi = std::max(hi, r.price.end);
-    }
     const double scale = priceScale();
     const auto unit = PriceUnits::instance().unitFor(QString::fromStdString(symbol_));
-    return QStringLiteral("Resolution: %1 unavailable at %2-%3 in %4 (no source builds it there). "
-                          "Veiled, not coarsened.")
-        .arg(money(fromUnits(tickUnits_, scale), unit), money(fromUnits(lo, scale), unit), money(fromUnits(hi, scale), unit),
-             DisplayTime::instance().rangeText(start, end, QStringLiteral("MM-dd HH:mm")));
+    QStringList parts;
+    // Manual rows under one device pixel draw a coarser tick (flooredTickUnitsIf).
+    const double heightDev = heightPx_ * dpr_, span = view_.priceHi - view_.priceLo;
+    if (manualTickLocked() && manualUnits_ > 0 && tickUnits_ > manualUnits_ && heightDev > 0 && span > 0 &&
+        double(manualUnits_) * heightDev / (span * scale) < 1 + std::clamp(settings_.hysteresis, 0.0, 0.9))
+        parts << QStringLiteral("Showing %1: %2 rows would be under 1 px at this zoom.")
+                     .arg(money(fromUnits(tickUnits_, scale), unit), money(fromUnits(manualUnits_, scale), unit));
+    const auto ranges = veiledRanges(snapshot_->resolution, tickUnits_, view_.timeLoMs, view_.timeHiMs, view_.priceLo,
+                                     view_.priceHi);
+    if (!ranges.empty()) {
+        int64_t start = INT64_MAX, end = INT64_MIN, lo = INT64_MAX, hi = INT64_MIN;
+        for (const auto &r : ranges) {
+            start = std::min(start, r.startMs);
+            end = std::max(end, r.endMs);
+            lo = std::min(lo, r.price.lo);
+            hi = std::max(hi, r.price.end);
+        }
+        parts << QStringLiteral("Resolution: %1 unavailable at %2-%3 in %4 (no source builds it there). Veiled there.")
+                     .arg(money(fromUnits(tickUnits_, scale), unit), money(fromUnits(lo, scale), unit),
+                          money(fromUnits(hi, scale), unit),
+                          DisplayTime::instance().rangeText(start, end, QStringLiteral("MM-dd HH:mm")));
+    }
+    return parts.join(QLatin1Char(' '));
 }
 
 QJsonObject HeatmapGpuLayer::state() const {
