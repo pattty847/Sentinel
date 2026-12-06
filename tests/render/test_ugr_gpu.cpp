@@ -1022,7 +1022,8 @@ TEST_F(UgrGpu, AStaleTickProposalIsNeverCommitted) {
             EXPECT_NE(layer().tickUnits(), t0) << "control: the proposal commits";
             continue;
         }
-        EXPECT_EQ(layer().tickUnits(), t0) << "the stale Auto proposal is dropped";
+        // A symbol switch clears the tick (none until the new symbol's data chooses one).
+        EXPECT_EQ(layer().tickUnits(), change == Symbol ? 0 : t0) << "the stale Auto proposal is dropped";
         if (change == ManualTick) {
             ASSERT_TRUE(frames(3)) << error.toStdString();
             EXPECT_EQ(layer().tickUnits(), 500) << "the Manual tick is drawn next";
@@ -5043,9 +5044,10 @@ TEST_F(UgrZoomCpu, NewExtremeAtRestFitsOnceBeforeTickCommit) {
     std::cout << "CPU LIVE REST extreme changes=" << v->getViewportVersion() - version << "/1\n";
 }
 
-// An unavailable solve must still publish both time rungs and a plain fit.
-// Invalid row settings deterministically exercise the same no-decision fallback.
-TEST_F(UgrZoomCpu, NoDecisionStillPublishesClickAndGestureTimeRungs) {
+// Invalid row settings (Auto picks nothing): clicks and gestures still publish both time
+// rungs, and the fit keeps Auto's tick floored as the frame draws it (whole rows, no
+// unavailable-fit fallback).
+TEST_F(UgrZoomCpu, InvalidRowSettingsStillPublishClickAndGestureTimeRungs) {
     ASSERT_TRUE(chart.gpuHeatmapLayer()->hasCurrentResolution());
     AutoFitWarnings warnings;
     auto settings = chart.gpuHeatmapLayer()->settings();
@@ -5063,7 +5065,7 @@ TEST_F(UgrZoomCpu, NoDecisionStillPublishesClickAndGestureTimeRungs) {
     EXPECT_GT(v->getVisibleTimeEnd() - v->getVisibleTimeStart(), clicked);
     EXPECT_FALSE(chart.zoomGesturing());
     EXPECT_TRUE(chart.zoomGliding());
-    EXPECT_GT(AutoFitWarnings::count.load(), 0); // data-present failures still warn
+    EXPECT_EQ(AutoFitWarnings::count.load(), 0) << "the kept tick fits";
     const double span = v->getMaxPrice() - v->getMinPrice();
     EXPECT_NEAR(320 * chart.view()->heatmapTickSize() / span,
                 std::round(320 * chart.view()->heatmapTickSize() / span), 1e-8);
