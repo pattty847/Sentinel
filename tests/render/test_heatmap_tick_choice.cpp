@@ -444,6 +444,7 @@ TEST(HeatmapTickChoice, TheIndicatorReportsTheChoosersDecisionOverTheMergedSumma
                                                        "any.history", minute, t0, t1 - minute);
     auto plain = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
     layer.chooseTickForTest(history, plain, view);
+    QCoreApplication::processEvents(); // the notice's queued commit
     EXPECT_EQ(layer.tickUnits(), 500);
     QString text = layer.resolutionIndicator();
     EXPECT_TRUE(text.contains("rows are too thin at this zoom")) << text.toStdString();
@@ -452,6 +453,7 @@ TEST(HeatmapTickChoice, TheIndicatorReportsTheChoosersDecisionOverTheMergedSumma
     heatmap::mergeResolution(*merged, heatmap::summarizeResolution(bandColumns(100, 9'999'600, 10'000'400, t1 - minute, t1),
                                                                    "any.live", minute, t1 - minute, t1));
     layer.chooseTickForTest(history, merged, view);
+    QCoreApplication::processEvents();
     EXPECT_EQ(layer.tickUnits(), 500) << "$5 on the $1 grid";
     text = layer.resolutionIndicator();
     EXPECT_TRUE(text.contains("rows are too thin at this zoom")) << text.toStdString();

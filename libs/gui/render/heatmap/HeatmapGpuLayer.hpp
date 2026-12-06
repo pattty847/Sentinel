@@ -219,7 +219,10 @@ public:
         snapshot_ = std::move(snapshot);
         resolution_ = std::move(merged);
         setView(view, true);
+        const int64_t before = tickUnits_;
         tickUnits_ = chooseTick(view);
+        publishNotice();
+        if (tickUnits_ != before) emit tickChanged();
     }
 
 signals:
@@ -229,6 +232,7 @@ signals:
     void liveChanged();
     void frameRequested(); // startup tick needs a fresh render-thread proposal
     void tickChanged();     // the drawn tick or the mode changed
+    void noticeChanged();   // the resolution indicator's decision changed (tick unchanged)
     void presetsChanged();
     void limitsChanged();   // max/min time or price span changed
     void buildFailed(QString message);
@@ -283,6 +287,10 @@ private:
     } tickKey_;
     int64_t chosenUnits_ = 0; // the tick chooseTick drew for tickKey_
     bool chosenVeils_ = false; // a Manual tick drawn as chosenUnits_ does not keep the rows it builds
+    // The chooser's notice as published to the GUI thread (on change only), and for which tick.
+    std::pair<int64_t, bool> postedNotice_{0, false};
+    std::pair<int64_t, bool> shownNotice_{0, false};
+    void publishNotice();
     // Reused by the tick checks (chooseTick, predictTickUnits, buildsTick): the GUI
     // thread, or the render thread while the GUI thread is blocked.
     mutable TickScratch tickScratch_;

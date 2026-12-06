@@ -520,6 +520,7 @@ void HeatmapGpuLayer::chooseTickForView(const ViewWindow &view) {
     live_ = controller_->latestLive(); // pointer reads; the node uploads only a new version
     resolution_ = controller_->latestResolution();
     const int64_t tick = priceKnown_ ? chooseTick(view) : 0; // nothing to draw before the price view exists
+    publishNotice();
     // The drawn tick changes on the GUI thread (commitProposedTick), never here: the
     // chart then moves every layer that maps through the raster camera (axis models,
     // candles, paper and algo overlays) before the frame that draws the new rows, so no
@@ -542,6 +543,20 @@ void HeatmapGpuLayer::chooseTickForView(const ViewWindow &view) {
         QMetaObject::invokeMethod(controller_, [c = controller_, mode, units = tickUnits_] { c->setTickRequest(mode, units); },
                                   Qt::QueuedConnection);
     }
+}
+
+// The chooser's notice (render sync, GUI blocked) reaches the GUI thread through a queued
+// commit, as the tick does: only when it changes, so the indicator refreshes even when the
+// tick stays.
+void HeatmapGpuLayer::publishNotice() {
+    const std::pair<int64_t, bool> notice{chosenUnits_, chosenVeils_};
+    if (notice == postedNotice_) return;
+    postedNotice_ = notice;
+    QMetaObject::invokeMethod(this, [this, notice] {
+        if (notice == shownNotice_) return;
+        shownNotice_ = notice;
+        emit noticeChanged();
+    }, Qt::QueuedConnection);
 }
 
 void HeatmapGpuLayer::invalidateTickProposal() {
@@ -891,7 +906,7 @@ QString HeatmapGpuLayer::resolutionIndicator() const {
     if (manualTickLocked() && manualUnits_ > 0 && tickUnits_ > manualUnits_) {
         parts << QStringLiteral("Showing %1: %2 rows are too thin at this zoom.")
                      .arg(money(fromUnits(tickUnits_, scale), unit), money(fromUnits(manualUnits_, scale), unit));
-        if (chosenVeils_ && chosenUnits_ == tickUnits_)
+        if (shownNotice_.second && shownNotice_.first == tickUnits_)
             parts << QStringLiteral("Some %1 data in view is veiled at %2.")
                          .arg(money(fromUnits(manualUnits_, scale), unit), money(fromUnits(tickUnits_, scale), unit));
     }

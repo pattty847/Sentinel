@@ -58,8 +58,8 @@ signals:
 private:
     struct Axes { bool time, price; };
     bool canZoomContinuous(double factor) const;
-    void applyContinuousView(const chart_raster::RasterCamera& cam, double factor,
-                              double fracX, double fracY, Axes axes, Axes joins);
+    void applyContinuousView(const chart_raster::RasterCamera& cam, const chart_raster::RasterCamera& shown,
+                             double factor, double fracX, double fracY, Axes axes, Axes joins);
     struct ClickTarget {
         double fracX, fracY;
         int baseCol;
@@ -79,13 +79,13 @@ private:
     chart_raster::RowRung releasePriceRung(const chart_raster::RasterCamera& from,
                                            const chart_raster::TickAt& tickAt) const;
     static double clampTimeSpan(double span, double current, double maximum, double minimum);
-    static double clampPriceSpan(double span, double current, double maximum, double minimum);
+    double clampPriceSpan(double span, double current) const;
     static double clampSpan(double span, double current, double maximum, double minimum, int clicks);
     void postZoom(bool price);
     chart_raster::RowRung clickPriceFallback(chart_raster::RowRung row,
                                             chart_raster::RowRung baseRow, int clicks, bool price) const;
-    ClickTarget clickTarget(const chart_raster::RasterCamera& drawn, int clicks,
-                            QPointF point, bool time, bool price) const;
+    ClickTarget clickTarget(const chart_raster::RasterCamera& drawn, const chart_raster::RasterCamera& shown,
+                            int clicks, QPointF point, bool time, bool price) const;
     ChartViewController& controller_;
     IChartEnvironment& environment_;
     QPointF gestureAt_;

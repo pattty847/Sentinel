@@ -95,6 +95,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
             scheduleIndicator();
         });
         connect(layer, &Layer::liquidityRangeChanged, this, &HeatmapChartControls::scheduleIndicator);
+        connect(layer, &Layer::noticeChanged, this, &HeatmapChartControls::scheduleIndicator);
         connect(layer, &Layer::visibleLiquiditySampled, this,
                 [this](double lo, double hi) { fitVisibleLiquidity(lo, hi); });
     }
