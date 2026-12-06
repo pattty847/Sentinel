@@ -166,7 +166,7 @@ TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     ASSERT_TRUE(frame.ready);
     ASSERT_TRUE(frame.drawHeatmap);
     EXPECT_TRUE(frame.rasterChanged);
-    EXPECT_EQ(published.step(), (chart_raster::RasterStep{8, 20}));
+    EXPECT_EQ(published.step(), (chart_raster::RasterStep{8, 20, false, 2, 8}));
     EXPECT_EQ(ticks.chooses, 1);
     EXPECT_EQ(ticks.reads, 1);
     EXPECT_EQ(ticks.notes, 1);
@@ -200,7 +200,7 @@ TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     EXPECT_FALSE(produce().rasterChanged);
     ticks.tick = 4;
     EXPECT_TRUE(produce().rasterChanged);
-    EXPECT_EQ(published.step(), (chart_raster::RasterStep{16, 20}));
+    EXPECT_EQ(published.step(), (chart_raster::RasterStep{16, 20, false, 4, 16}));
     EXPECT_FALSE(produce().rasterChanged);
     inputs.camera.raster.dpr = 1;
     EXPECT_TRUE(produce().rasterChanged);
@@ -274,7 +274,7 @@ TEST_F(FrameProducerTest, InvalidCameraDoesNotChangeStepOrAnnounce) {
     EXPECT_FALSE(frame.context.raster.valid);
     EXPECT_FALSE(frame.drawHeatmap);
     EXPECT_FALSE(frame.rasterChanged);
-    EXPECT_EQ(published.step(), (chart_raster::RasterStep{8, 20}));
+    EXPECT_EQ(published.step(), (chart_raster::RasterStep{8, 20, false, 2, 8}));
     EXPECT_EQ(ticks.notes, 1);
     EXPECT_FALSE(published.current().viewportValid);
 }

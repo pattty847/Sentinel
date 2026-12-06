@@ -150,8 +150,9 @@ bool ChartCamera::panShift(QPointF drag, qint64& timeShiftMs, double& priceShift
   // uses the rest camera.
   double tick = environment_.drawnTick();
   if (glide_.price.active && glide_.price.end.valid) {
-    tick = glide_.price.end.tick;
-    previous.rowPx = glide_.price.end.rowPx;
+    const auto end = glide_.price.end.step();
+    tick = end.tick;
+    previous = {end.rowPx, previous.colPx, end.freePrice, end.tick, end.rowPxF};
   }
   if (glide_.time.active && glide_.time.end.valid) previous.colPx = glide_.time.end.colPx;
   const auto in = rasterInputs(viewport, tick, surface);

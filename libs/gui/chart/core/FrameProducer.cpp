@@ -47,7 +47,7 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
     if (cam.step() != previous) published.setStep(cam.step());
     const double priceSpan = in.maxPrice - in.minPrice;
     ticks.noteRaster(cam.rowPx, cam.colPx, priceSpan > 0 ? double(cam.heightDev) * cam.tick / priceSpan : 0.0);
-    const RasterSurface surface{cam.step(), cam.dpr, cam.tick, cam.widthDev, cam.heightDev};
+    const RasterSurface surface{{cam.rowPx, cam.colPx, cam.free}, cam.dpr, cam.tick, cam.widthDev, cam.heightDev};
     if (surface != announced_) {
         announced_ = surface;
         frame_.rasterChanged = true;

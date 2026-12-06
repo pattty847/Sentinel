@@ -40,10 +40,12 @@ struct RasterInputs {
     double anchorFracX = 0.5, anchorFracY = 0.5;
 };
 
-// Last frame's integers (0: none yet).
+// Last frame's rest camera (rowPx 0: none yet): its integers, and the price axis's
+// class (free or whole rows) at its tick and scale, which a translation keeps.
 struct RasterStep {
     int rowPx = 0, colPx = 0;
-    bool freePrice = false; // the price axis rested free (hysteresis for wholeRowView)
+    bool freePrice = false;
+    double tick = 0, rowPxF = 0;
     bool operator==(const RasterStep &) const = default;
 };
 
@@ -72,7 +74,7 @@ struct RasterCamera {
     double priceAtYDev(double y) const { return (topF - y) * tick / rowPxF; }
     double pxPerMs() const { return colPxF / tfMs; }
     double pxPerPrice() const { return rowPxF / tick; }
-    RasterStep step() const { return {rowPx, colPx, free}; }
+    RasterStep step() const { return {rowPx, colPx, free, tick, rowPxF}; }
 };
 
 // Whole device pixels covered by a logical length (layout sizes are exact, so a
@@ -82,22 +84,21 @@ int devicePixels(double logical, double dpr);
 // stored window ends: far below anything visible, far above the rounding of stored
 // prices (a $0.025 span at $100,000 is exact to ~1e-9 of itself).
 inline constexpr double kWholeRowTolerancePx = 1e-4;
-// Hysteresis around it: a camera that rested free becomes whole only within a tenth of
-// the tolerance, one that rested on whole rows stays whole up to ten times it, so the
-// rounding of a pan commit never flips the classification (and the drawn phase).
-inline constexpr double kWholeRowHysteresis = 10;
 // The coverage loop of heatmap_display.frag reads at most this many cells per axis for
-// one pixel (test_ChartRaster ties the two).
+// one pixel (test_ChartRaster ties the two): a pixel footprint of n rows touches up to
+// ceil(n) + 1 cells, so the loop covers rows of at least 1/3 device px.
 inline constexpr int kCoverageCellsPerAxis = 4;
-// A pixel footprint of n rows touches up to floor(n) + 2 cells at a fractional phase:
-// the loop covers every row only while a row is at least 1 / (cells - 1) device px. A
-// finer stored span does not rest free: it rests on whole rows of at least one pixel.
-inline constexpr double kMinFreeRowPx = 1.0 / double(kCoverageCellsPerAxis - 1);
+// A price axis rests free only with rows of at least one device pixel, as thin as the
+// whole rows of a rest camera: a glide from it to a rung one preset away (ratio <= 2.5)
+// then draws rows of at least 0.4 px, inside the coverage loop. Finer stored spans rest
+// on whole rows of one pixel.
+inline constexpr double kMinFreeRowPx = 1.0;
 // True when heightDev * tick / priceSpan is a whole number P >= 1 of device pixels per
 // row, within tolerancePx over the height: the stored span draws with whole rows.
 bool wholeRowView(int heightDev, double tick, double priceSpan, double tolerancePx = kWholeRowTolerancePx);
-// The rest rule: whole rows for a whole-row view (with kWholeRowHysteresis from the
-// previous step) or a row under kMinFreeRowPx; otherwise the price axis rests free.
+// The rest rule. At the previous step's tick and scale (a translation: a pan, a drag
+// commit, a follow-live step) the class is the previous step's. Otherwise the price axis
+// rests free when its rows are at least kMinFreeRowPx and it is no whole-row view.
 bool restsFree(int heightDev, double tick, double priceSpan, RasterStep previous);
 // The integer step rule: keep `previous` while |r - previous| <= 0.5 + kStepBandPx,
 // else round (at least 1, at most kMaxCellPx).

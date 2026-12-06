@@ -31,11 +31,11 @@ bool wholeRowView(int heightDev, double tick, double priceSpan, double tolerance
 
 bool restsFree(int heightDev, double tick, double priceSpan, RasterStep previous) {
     if (heightDev <= 0 || !(tick > 0) || !(priceSpan > 0)) return false;
-    if (!(double(heightDev) * tick / priceSpan >= kMinFreeRowPx)) return false;
-    const double tolerance = previous.rowPx <= 0 ? kWholeRowTolerancePx
-                             : previous.freePrice ? kWholeRowTolerancePx / kWholeRowHysteresis
-                                                  : kWholeRowTolerancePx * kWholeRowHysteresis;
-    return !wholeRowView(heightDev, tick, priceSpan, tolerance);
+    const double r = double(heightDev) * tick / priceSpan;
+    if (!std::isfinite(r)) return false;
+    if (previous.rowPx > 0 && previous.tick == tick && std::abs(r - previous.rowPxF) <= 1e-9 * r)
+        return previous.freePrice;
+    return r >= kMinFreeRowPx && !wholeRowView(heightDev, tick, priceSpan);
 }
 
 int maxColumnPixels(double tfMs) {

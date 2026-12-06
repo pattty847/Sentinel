@@ -233,6 +233,64 @@ TEST_F(PriceFitterTest, OnePriceFitAfterAResizeLandsOnWholeRows) {
     }
 }
 
+// Every fit route (auto rows, manual rows, one price) after a resize returns exactly
+// whole rows when its rows are at least one device px; the camera then rests on them.
+TEST_F(PriceFitterTest, EveryFitRouteRestsOnWholeRowsAfterAResize) {
+    enum Route { Auto, Manual, OnePrice };
+    for (const Route route : {Auto, Manual, OnePrice})
+        for (const int H : {320, 321, 643}) {
+            SCOPED_TRACE(testing::Message() << "route " << int(route) << " H=" << H);
+            candles.bars.clear();
+            env.manual = route == Manual;
+            env.size = {100, 320, 1};
+            view.setViewportSize(100, 320);
+            view.setViewport(1000, 11000, 20, 180); // 2 px rows of $1
+            if (route == OnePrice) bar(4000, 100, 100, 100, 1);
+            else bar(4000, 60, 140);
+            env.size.heightLogical = H;
+            view.setViewportSize(100, H);
+            const chart_raster::RasterStep resized{2, 16, H != 320, 1.0, double(H) / 160}; // free after a resize
+            const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+            ASSERT_TRUE(fit);
+            const double tick = route == Auto && env.decision ? double(*env.decision) : env.tick;
+            const double span = fit->second - fit->first, rows = double(H) * tick / span;
+            ASSERT_GE(rows, 1.0);
+            EXPECT_NEAR(rows, std::round(rows), 1e-9 * rows) << "exactly whole rows";
+            EXPECT_FALSE(chart_raster::restsFree(H, tick, span, resized));
+        }
+}
+
+// A one-price fit with rows under one pixel keeps the span: the camera rests on whole
+// rows of one pixel (never free), as a fit must leave it.
+TEST_F(PriceFitterTest, OnePriceFitUnderOnePixelRestsOnWholeRows) {
+    env.size = {100, 640, 1};
+    view.setViewportSize(100, 640);
+    view.setViewport(1000, 11000, -220, 420); // $640: 1 px rows
+    bar(4000, 100, 100, 100, 1);
+    env.size.heightLogical = 320;
+    view.setViewportSize(100, 320);
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(fit);
+    const double span = fit->second - fit->first;
+    EXPECT_DOUBLE_EQ(span, 640);
+    EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {1, 16, false, 1.0, 1.0}));
+    EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {}));
+}
+
+// A kept span a hair off whole rows (5e-5 px over the height, inside the tolerance)
+// becomes exactly whole: the fit never leaves a previously free camera free.
+TEST_F(PriceFitterTest, OnePriceFitSetsExactlyWholeRows) {
+    env.size = {100, 320, 1};
+    view.setViewportSize(100, 320);
+    view.setViewport(1000, 11000, 20, 180.000025);
+    bar(4000, 100, 100, 100, 1);
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(fit);
+    const double span = fit->second - fit->first;
+    EXPECT_NEAR(span, 160, 1e-9);
+    EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {2, 16, true, 1.0, 320 / 160.000025}));
+}
+
 TEST_F(PriceFitterTest, CandleDirtyRefitHook) {
     bar(1000, 80, 120);
     view.setPriceFit([this](qint64 a, qint64 b, double& lo, double& hi) {

@@ -186,11 +186,12 @@ std::pair<double, double> PriceFitter::onePriceRows(double centre, double curren
   if (!std::isfinite(row) || !(row > 0) || H <= 0) return std::make_pair(low, high);
   if (double(H) * row / (high - low) > maxRowPx() + 1e-9) {
     chart_raster::fitPriceToRows(low, high, H, row, maxRowPx());
-  } else if (const double rows = double(H) * row / (high - low);
-             rows >= 1 && !chart_raster::wholeRowView(H, row, high - low)) {
-    // A kept span that is no whole-row view (e.g. after a resize) widens about its centre
-    // to the nearest whole rows that contain it.
-    const double span = double(H) * row / std::floor(rows), mid = (low + high) * .5;
+  } else if (const double rows = double(H) * row / (high - low); rows >= 1) {
+    // The kept span becomes exactly whole rows about its centre (e.g. after a resize): the
+    // nearest whole P when it is one within the whole-row tolerance, else the whole rows
+    // that contain it.
+    const double P = chart_raster::wholeRowView(H, row, high - low) ? std::round(rows) : std::floor(rows);
+    const double span = double(H) * row / P, mid = (low + high) * .5;
     low = mid - span * .5;
     high = mid + span * .5;
   }
