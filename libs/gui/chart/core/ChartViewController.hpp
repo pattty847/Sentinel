@@ -56,6 +56,9 @@ public:
     PriceCarryPolicy& priceCarry() { return priceCarry_; }
     TimeframeSwitch& timeframeSwitch() { return timeframeSwitch_; }
     void setTimeframe(int next);
+    // After the shell switched the session, the heatmap layer and the overlays to a new
+    // symbol: the placement and the layer's view follow, and symbolChanged tells the feeds.
+    void symbolSwitched();
 
     PriceFitter& priceFitter() { return priceFitter_; }
 
@@ -83,6 +86,7 @@ public:
 signals:
     void liveRenderTick();
     void timeframeChanged(int next);
+    void symbolChanged();
 
 private:
     IChartEnvironment& environment_;

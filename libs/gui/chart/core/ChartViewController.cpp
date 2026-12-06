@@ -52,6 +52,12 @@ void ChartViewController::setTimeframe(int next) {
     emit timeframeChanged(next);
 }
 
+void ChartViewController::symbolSwitched() {
+    livePlacement_.symbolSwitched();
+    syncGpuView(); // the layer plans the inherited view for the new symbol
+    emit symbolChanged();
+}
+
 void ChartViewController::applyGpuLimits() {
     if (!environment_.attached() || flags().limitsDeferred) return;
     const auto limits = environment_.limits();

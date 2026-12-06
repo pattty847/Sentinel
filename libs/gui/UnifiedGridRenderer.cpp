@@ -296,14 +296,14 @@ void UnifiedGridRenderer::setActiveSymbol(const QString& symbol) {
   m_view->session().setSymbol(normalized);
   m_layers.text.refreshCandles();
   m_layers.ladderFeed.beginGeneration(); // no rows of the previous symbol survive the switch
-  // The controller switches heatmap spans; clearData() resets trade overlays.
-  // The next book top centres the new price.
+  // The controller switches heatmap spans; clearData() resets trade overlays; the next book top centres the price.
   m_view->priceCarry().stop(); // the live-only wait is per symbol
   // Reseed first: the layer's limitsChanged (setSymbol) must not apply a pending carry
   // before the new symbol has a price of its own.
   m_view->flags().reseedPrice = true;
   if (m_layers.heatmap.gpu) m_layers.heatmap.gpu->setSymbol(normalized.toStdString());
   clearData();
+  m_view->symbolSwitched();
   refitAutoPrice(); // auto price scale on: the new symbol's candles when already held
   if (getDataProcessor()) {
     QMetaObject::invokeMethod(getDataProcessor(),

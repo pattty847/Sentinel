@@ -262,6 +262,8 @@ bool LivePlacement::acceptTradeTime(int64_t timeMs) {
   return true;
 }
 
+void LivePlacement::symbolSwitched() { controller_.flags().pristine = false; }
+
 void LivePlacement::resize(double w) {
     if (controller_.flags().pristine && controller_.viewPtr() && controller_.viewPtr()->isTimeWindowValid() &&
         w > 0) {
