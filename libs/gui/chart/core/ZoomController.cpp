@@ -15,6 +15,13 @@ double continuousFactor(double delta) {
   return 1.0 + std::clamp(delta * kContinuousZoomPerUnit, -kContinuousZoomMaxStep, kContinuousZoomMaxStep);
 }
 using SettleTimer = PolicyTimer<IZoomTimer>;
+// A glide's start: the intended scale, placed so the cursor's time and price sit where the
+// drawn picture (a coverage-clamped frame included) shows them.
+chart_raster::RasterCamera anchoredStart(const chart_raster::RasterCamera& intended,
+                                         const chart_raster::RasterCamera& shown, double at, double ap) {
+  if (!intended.valid || !shown.valid) return intended;
+  return chart_raster::shiftedRaster(intended, shown.xDev(at) - intended.xDev(at), shown.yDev(ap) - intended.yDev(ap));
+}
 } // namespace
 
 ZoomController::ZoomController(ChartViewController& controller, IChartEnvironment& environment)
@@ -235,7 +242,7 @@ void ZoomController::zoomClicks(int clicks, double x, double y, bool time, bool 
   postZoom(zoomPrice);
   // A new glide from what is drawn on every axis whose end the click changed (the auto
   // price fit of the new time window included); the other axis is left as it is.
-  controller_.zoomGlide().startAxisGlides(drawn, restBefore, at, ap, false, false);
+  controller_.zoomGlide().startAxisGlides(anchoredStart(drawn, shown, at, ap), restBefore, at, ap, false, false);
 }
 
 // A click ends a gesture. On an axis the click zooms its rung replaces the release's (which
@@ -410,7 +417,7 @@ void ZoomController::endZoomGesture(int clicks) {
   }
   // The gesture's axes glide from their continuous camera to the rung; the other axis
   // is left as it is.
-  controller_.zoomGlide().startAxisGlides(from, restBefore, at, ap, controller_.glide().gestureTime, controller_.glide().gesturePrice);
+  controller_.zoomGlide().startAxisGlides(anchoredStart(from, shown, at, ap), restBefore, at, ap, controller_.glide().gestureTime, controller_.glide().gesturePrice);
 }
 
 void ZoomController::wheelZoom(int angle, bool pixelDeltaNull, int phase, bool precise,

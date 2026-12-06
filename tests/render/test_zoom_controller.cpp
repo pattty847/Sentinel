@@ -325,6 +325,35 @@ TEST_F(ZoomTest, AClickEndingAGestureNeverMovesAgainstItsDirection) {
     EXPECT_EQ(v.priceSpanCropsForTest(), 0u);
 }
 
+// A gesture on both axes ended by a price click: time settles on its nearest column rung
+// about the gesture's point, price takes the click's rung stepped from the gesture's view,
+// and the time and price under the cursor stay on every glide frame.
+TEST_F(ZoomTest, APriceClickEndingABothAxisGestureSettlesTimeAndStepsPrice) {
+    env.tick = 1;
+    timer.now = 0;
+    z.zoomContinuous(1.1, 400, 200, true, true);
+    ASSERT_TRUE(c.glide().gesture);
+    const double gesture = v.getMaxPrice() - v.getMinPrice();
+    const auto before = c.camera().rasterCameraNow(false);
+    const double price = before.priceAtYDev(200), time = before.timeAtXDev(400);
+    z.zoomPriceClicks(1, 200);
+    EXPECT_FALSE(c.glide().gesture);
+    EXPECT_EQ(v.priceSpanCropsForTest(), 0u);
+    EXPECT_LT(v.getMaxPrice() - v.getMinPrice(), gesture) << "price stepped inward of the gesture's view";
+    ASSERT_TRUE(c.glide().time.active) << "time settles";
+    ASSERT_GT(c.glide().colPx, 0);
+    EXPECT_EQ(v.getVisibleTimeEnd() - v.getVisibleTimeStart(), std::llround(800.0 * 1000 / c.glide().colPx))
+        << "on a whole-column rung";
+    for (qint64 ms = 0; ms <= 2 * chart_raster::kZoomGlideMs; ms += 5) {
+        timer.now = ms;
+        c.advanceFrame(ms);
+        const auto cam = c.camera().rasterCameraNow(false);
+        EXPECT_NEAR(cam.yDev(price), 200, 0.5) << ms << " ms";
+        EXPECT_NEAR(cam.xDev(time), 400, 0.5) << ms << " ms";
+    }
+    EXPECT_FALSE(c.zoomGlide().gliding());
+}
+
 // A gesture's release reads its intended scale, not the frame the coverage clamp holds
 // back before a coarser tick commits: Manual $1 (h 0.25) over $400, four outward steps
 // of 0.6 (stored $3086.42; the clamp holds the frame at $2800 while $1 is drawn). The
@@ -358,18 +387,21 @@ TEST_F(ZoomTest, AGestureReleaseDoesNotDependOnTheTickCommit) {
 
 // Interaction fuzz over the real policies (ZoomController, ZoomGlide, ChartCamera,
 // GridViewState, ViewCommands): 200 seeded sequences of 60 events (Auto default and a fine
-// Manual tick alternate) drawn from price clicks in and out (single and batched), continuous
-// gestures with a moving cursor and their release, axis-drag style held gestures, glide
-// frames of random dt, tick commits at random delays, maximum changes (the reference price
-// crossing powers of two both ways), pan drags and resizes. After every event:
+// Manual tick alternate; device pixel ratio 1 and 2 alternate in pairs) drawn from price
+// clicks in and out (single and batched), continuous gestures with a moving cursor and their
+// release, axis-drag style held gestures, glide frames of random dt, tick commits at random
+// delays, maximum changes (the reference price crossing powers of two both ways), pan drags
+// and resizes. Every fourth seed (Manual $1 at 100,000) leans outward and commits the tick
+// late, so the coverage clamp holds frames back. After every event:
 //  (i) no commit shrank a chosen span; the stored span grows past max(maximum, previous)
 //      only through a fit (none here) or a continuous step joining price, which adopts the
 //      drawn window (a glide frame wider than its target) and is judged against it;
 //  (ii) a limit change alone keeps the stored bounds;
-//  (iii) across a zoom event the price under the cursor moves at most 0.5 device px in the
-//      drawn frame, unless the coverage clamp limits that frame;
-//  (iv) every drawn frame's rows are inside the coverage loop, and a rest frame right after
-//      a tick commit has rows of at least one device px;
+//  (iii) across a zoom event (a click, a continuous step, a gesture's release) the price
+//      drawn under the cursor moves at most 0.5 device px in the drawn frame, clamped frames
+//      included;
+//  (iv) every drawn frame's rows are inside the coverage loop, and at rest right after a tick
+//      commit the committed tick over the stored span gives rows of at least one device px;
 //  (vi) a zoom-out never narrows the stored span and a zoom-in never widens it.
 // A gesture release's independence from the tick commit order is
 // AGestureReleaseDoesNotDependOnTheTickCommit; the rest rule's class stability under
@@ -380,22 +412,27 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
         auto uni = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
         auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
         const bool manual = seed % 2;
+        const double dpr = (seed / 2) % 2 ? 2 : 1;
         c.zoomGlide().endZoomGlide();
         if (c.glide().gesture) z.endZoomGesture();
         c.zoomGlide().endZoomGlide();
-        env.size = {800, 400, 1};
+        env.size = {800, 400, dpr};
         v.setViewportSize(800, 400);
         env.tick = manual ? 1 : 2;
         env.predict = [&, manual](const heatmap::gpu::ViewWindow& view) {
-            const double upp = (view.priceHi - view.priceLo) / env.size.heightLogical;
+            const double upp = (view.priceHi - view.priceLo) / (env.size.heightLogical * env.size.dpr); // per device px
             const auto all = [](int64_t) { return true; };
             const int64_t current = int64_t(std::llround(env.tick));
             const int64_t requested = manual ? 1 : heatmap::autoTickUnitsIf(current, upp, all, {2, .25});
             return heatmap::flooredTickUnitsIf(requested, current, upp, all, .25);
         };
-        c.session().bookMid = 1000;
+        // Every fourth seed (Manual $1) sits at 100,000, where an outward run outpaces the tick
+        // commit and the coverage clamp holds frames back.
+        const bool outward = seed % 4 == 3; // these seeds lean outward
+        const double centre = outward ? 100'000 : 1000;
+        c.session().bookMid = centre;
         v.setMaxSpans(0, 0);
-        v.setViewport(0, 100000, 800, 1200);
+        v.setViewport(0, 100000, centre - 200, centre + 200);
         c.applyGpuLimits();
         timer.now = 0;
         const uint64_t crops0 = v.priceSpanCropsForTest();
@@ -410,18 +447,19 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
             // committed target, uncropped even when wider than the maximum): it is the span
             // the step is judged against.
             const bool joins = !(c.glide().gesture && c.glide().gesturePrice);
+            const bool releases = c.glide().gesture; // a release keeps the last gesture point's price
             double from = before;
             int direction = 0; // +1 zoom-in, -1 zoom-out, 0 not a zoom
             bool limitOnly = false, committed = false;
             const int kind = pick(10);
             if (kind <= 1) { // clicks, single or batched
                 const int n = 1 + (pick(3) == 0 ? pick(3) : 0);
-                direction = pick(2) ? 1 : -1;
+                direction = pick(outward ? 3 : 2) == 1 ? 1 : -1;
                 y = uni(20, env.size.heightLogical - 20);
                 z.zoomPriceClicks(direction * n, y);
             } else if (kind <= 3) { // a continuous gesture step at a moving cursor
                 y = std::clamp(y + uni(-40, 40), 10.0, env.size.heightLogical - 10); // the cursor stays on the chart
-                const double factor = uni(0.8, 1.25);
+                const double factor = outward ? uni(0.5, 1.1) : uni(0.55, 1.25);
                 direction = factor > 1 ? 1 : -1;
                 if (joins && intendedBefore.valid) from = intendedBefore.heightDev / intendedBefore.pxPerPrice();
                 if (pick(3) == 0) z.zoomContinuousFor(factor, x, y, false, true, 0); // a held axis drag
@@ -431,12 +469,13 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
             } else if (kind == 5) { // glide frames
                 timer.now += qint64(uni(1, 60));
                 c.advanceFrame(timer.now);
-            } else if (kind == 6) { // the tick the frame chose commits
+            } else if (kind == 6) { // the tick the frame chose commits (late on the outward seeds)
+                if (outward && pick(4) != 0) continue;
                 env.tick = double(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}));
                 committed = !c.glide().gesture && !c.zoomGlide().gliding();
             } else if (kind == 7) { // the reference price crosses a power of two
-                static const double prices[] = {100, 128, 128.01, 256, 256.5, 700, 1000, 3000};
-                c.session().bookMid = prices[pick(8)];
+                static const double prices[] = {100, 128, 128.01, 256, 256.5, 700, 1000, 3000, 65'536, 100'000};
+                c.session().bookMid = outward ? prices[8 + pick(2)] : prices[pick(10)];
                 c.applyGpuLimits();
                 limitOnly = true;
             } else if (kind == 8) { // a pan drag
@@ -464,17 +503,16 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
             const auto clamped = [](const chart_raster::RasterCamera& a, const chart_raster::RasterCamera& b) {
                 return std::abs(a.pxPerPrice() - b.pxPerPrice()) > 1e-9 * a.pxPerPrice();
             };
-            if (direction != 0 && shownBefore.valid && !clamped(shownBefore, intendedBefore) && !clamped(shown, intended)) {
+            if ((direction != 0 || (kind == 4 && releases)) && shownBefore.valid) {
                 const double price = shownBefore.priceAtYDev(y * env.size.dpr);
                 ASSERT_NEAR(shown.yDev(price), y * env.size.dpr, 0.5 + 1e-6) << "(iii) the price under the cursor moved (event kind " << kind << ", gesture " << c.glide().gesture
-                    << ", gliding " << c.zoomGlide().gliding() << ", span " << before << " -> " << after << ")";
+                    << ", gliding " << c.zoomGlide().gliding() << ", span " << before << " -> " << after << ", clamped "
+                    << clamped(shownBefore, intendedBefore) << clamped(shown, intended) << ")";
             }
             ASSERT_LE(std::ceil(1.0 / (shown.pxPerPrice() * env.tick) - 1e-9) + 1, chart_raster::kCoverageCellsPerAxis)
                 << "(iv) rows the coverage loop skips";
-            if (committed) {
-                const auto rest = c.camera().restCameraNow(false);
-                ASSERT_GE(rest.pxPerPrice() * rest.tick, 1.0 - 1e-9) << "(iv) a rest frame under one device px";
-            }
+            if (committed) // the committed tick over the stored span, not the rasterised camera (its P = 1 fallback)
+                ASSERT_GE(env.size.heightLogical * dpr * env.tick / after, 1.0 - 1e-9) << "(iv) resting rows under one device px";
         }
     }
 }
@@ -501,6 +539,41 @@ TEST_F(ZoomTest, AContinuousStepInAClampedFrameAnchorsOnTheDrawnPicture) {
     const auto after = c.camera().rasterCameraNow(false);
     EXPECT_GT(after.pxPerPrice(), c.camera().intendedCameraNow(false).pxPerPrice() * 1.05) << "still clamped";
     EXPECT_NEAR(after.yDev(price), 100, 0.5) << "the drawn price under the cursor stays";
+}
+
+// A click in a coverage-clamped frame glides from the intended scale placed on the drawn
+// picture (the reviewer's replay): the continuous fixture's four 0.6 steps, released with
+// the coarser tick pending (stored $4000, the glide at progress zero, $1 drawn), then a
+// zoom-out click at y 100 (target $8000). The price drawn under the cursor stays within
+// half a device pixel on every frame (it used to jump 9.28 px on the first, starting the
+// glide from the intended camera's own origin), and after the coarser tick commits.
+TEST_F(ZoomTest, AClickInAClampedFrameKeepsTheDrawnPriceUnderTheCursor) {
+    const double H = 400;
+    env.tick = 1;
+    env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+        return heatmap::flooredTickUnitsIf(1, int64_t(std::llround(env.tick)), (view.priceHi - view.priceLo) / H,
+                                           [](int64_t) { return true; }, 0.25);
+    };
+    v.setViewport(0, 100000, 99'800, 100'200);
+    v.setMaxSpans(0, 262'144);
+    timer.now = 0;
+    for (int i = 0; i < 4; ++i) z.zoomContinuous(0.6, 400, 200, false, true);
+    z.endZoomGesture();
+    ASSERT_NEAR(v.getMaxPrice() - v.getMinPrice(), 4000, 1e-6);
+    const auto before = c.camera().rasterCameraNow(false);
+    const double price = before.priceAtYDev(100);
+    ASSERT_NEAR(price, 100700, 1e-6);
+    z.zoomPriceClicks(-1, 100);
+    ASSERT_NEAR(v.getMaxPrice() - v.getMinPrice(), 8000, 1e-6);
+    ASSERT_TRUE(c.glide().price.active);
+    for (qint64 ms = 0; ms <= 2 * chart_raster::kZoomGlideMs + 10; ms += 5) {
+        timer.now = ms;
+        c.advanceFrame(ms);
+        EXPECT_NEAR(c.camera().rasterCameraNow(false).yDev(price), 100, 0.5) << ms << " ms";
+    }
+    env.tick = double(env.predict({0, 100000, v.getMinPrice(), v.getMaxPrice()}));
+    c.advanceFrame(timer.now += 16);
+    EXPECT_NEAR(c.camera().rasterCameraNow(false).yDev(price), 100, 0.5) << "after the coarser tick commits";
 }
 
 TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
