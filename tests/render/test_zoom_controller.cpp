@@ -479,6 +479,30 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
     }
 }
 
+// The price under the cursor is read from the drawn picture, the scale from the intended
+// camera (the reviewer's replay): Manual $1 (h 0.25) over $400 at 100,000, four outward steps
+// of 0.6 at y 200 with the coarser tick pending (stored $3086.42, the clamp draws $2800).
+// A 0.99 step at y 100 keeps the price drawn there under the cursor (reading it from the
+// intended camera moved it 10.2 px while the frame stayed clamped).
+TEST_F(ZoomTest, AContinuousStepInAClampedFrameAnchorsOnTheDrawnPicture) {
+    const double H = 400;
+    env.tick = 1;
+    env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+        return heatmap::flooredTickUnitsIf(1, int64_t(std::llround(env.tick)), (view.priceHi - view.priceLo) / H,
+                                           [](int64_t) { return true; }, 0.25);
+    };
+    v.setViewport(0, 100000, 99'800, 100'200);
+    v.setMaxSpans(0, 262'144);
+    for (int i = 0; i < 4; ++i) z.zoomContinuous(0.6, 400, 200, false, true);
+    const auto before = c.camera().rasterCameraNow(false), intended = c.camera().intendedCameraNow(false);
+    ASSERT_GT(before.pxPerPrice(), intended.pxPerPrice() * 1.05) << "the frame is clamped";
+    const double price = before.priceAtYDev(100);
+    z.zoomContinuous(0.99, 400, 100, false, true);
+    const auto after = c.camera().rasterCameraNow(false);
+    EXPECT_GT(after.pxPerPrice(), c.camera().intendedCameraNow(false).pxPerPrice() * 1.05) << "still clamped";
+    EXPECT_NEAR(after.yDev(price), 100, 0.5) << "the drawn price under the cursor stays";
+}
+
 TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
     const int H = 320;
     env.size = {800, double(H), 1};
