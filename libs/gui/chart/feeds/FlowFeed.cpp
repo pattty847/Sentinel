@@ -203,6 +203,10 @@ void FlowFeed::bind(ChartViewController& view, const PublishedFrame& published,
     connect(&visibility, &LayerVisibility::layerVisibilityChanged, this, apply);
     apply();
     connect(view.viewPtr(), &GridViewState::viewportChanged, this, &FlowFeed::onFrameChanged);
+    connect(&view, &ChartViewController::symbolChanged, this, [this] { // withdraw the old symbol's cells now
+        selectSymbol();
+        onFrameChanged();
+    });
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &FlowFeed::onFrameChanged);
 }
 void FlowFeed::bindSource(IGridDataSource& source) {

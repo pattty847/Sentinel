@@ -157,6 +157,78 @@ TEST(GridViewStatePlacement, AnIdenticalExplicitWindowEndsThePreviousPlacement) 
     view.setViewport(300001, 900001, 89, 111, true); // automatic refit
     EXPECT_EQ(view.placementVersion(), placement + 1);
 }
+
+// The camera revision describes the camera (time and price bounds), not the surface.
+TEST(GridViewStateRevision, AResizeLeavesTheCameraRevision) {
+    View v;
+    Counter changed(v.state);
+    const uint64_t camera = v.state.getViewportVersion(), size = v.state.sizeRevision();
+    v.state.setViewportSize(1200, 700);
+    EXPECT_EQ(v.state.getViewportVersion(), camera);
+    EXPECT_EQ(v.state.sizeRevision(), size + 1);
+    EXPECT_EQ(changed.count(), 0);
+    v.state.setViewportSize(1200, 700);
+    EXPECT_EQ(v.state.sizeRevision(), size + 1) << "the same size: no change";
+    v.state.setViewportSize(0, 700);
+    EXPECT_EQ(v.state.sizeRevision(), size + 1) << "an empty surface is ignored";
+}
+
+// Every committed camera change advances the revision exactly once and emits
+// viewportChanged exactly once, with the revision already advanced in the handler;
+// a step that changes no bounds does neither.
+TEST(GridViewStateRevision, EveryPathPublishesOneRevisionPerSignal) {
+    View v;
+    int emitted = 0;
+    uint64_t seen = 0;
+    QObject::connect(&v.state, &GridViewState::viewportChanged, &v.state, [&] {
+        ++emitted;
+        seen = v.state.getViewportVersion();
+    });
+    const auto step = [&](const char* name, int expected, auto&& action) {
+        const uint64_t before = v.state.getViewportVersion();
+        const int emittedBefore = emitted;
+        action();
+        EXPECT_EQ(emitted - emittedBefore, expected) << name;
+        EXPECT_EQ(v.state.getViewportVersion() - before, uint64_t(expected)) << name;
+        if (expected) EXPECT_EQ(seen, v.state.getViewportVersion()) << name;
+    };
+    step("new bounds", 1, [&] { v.state.setViewport(0, 300 * kMinute, 100'000, 100'400); });
+    step("same bounds", 0, [&] { v.state.setViewport(0, 300 * kMinute, 100'000, 100'400); });
+    step("same bounds, kept placement", 0, [&] { v.state.setViewport(0, 300 * kMinute, 100'000, 100'400, true); });
+    step("limits reclamp", 1, [&] { v.state.setMaxSpans(200 * kMinute, 0); });
+    step("limits and view", 1, [&] { v.state.setViewportAndMaxSpans(0, 100 * kMinute, 100'000, 100'200, 0, 0); });
+    step("pan left", 1, [&] { v.state.panLeft(); });
+    step("pan right", 1, [&] { v.state.panRight(); });
+    step("pan up", 1, [&] { v.state.panUp(); });
+    step("pan down", 1, [&] { v.state.panDown(); });
+    step("resize", 0, [&] { v.state.setViewportSize(1200, 700); });
+    step("same size", 0, [&] { v.state.setViewportSize(1200, 700); });
+    step("drag move", 0, [&] {
+        v.state.handlePanStart(QPointF(500, 250));
+        v.state.handlePanMove(QPointF(400, 300));
+    });
+    step("drag release", 1, [&] { v.state.handlePanEnd(true); });
+    step("cancelled drag", 0, [&] {
+        v.state.handlePanStart(QPointF(500, 250));
+        v.state.handlePanMove(QPointF(400, 300));
+        v.state.handlePanEnd(false);
+    });
+    step("raster anchor", 0, [&] { v.state.setRasterAnchor(0.25, 0.75); });
+    // Auto price scale: the fit for the window on screen during a drag, and the
+    // committed window's fit again when the drag is cancelled.
+    v.state.setPriceFit([](qint64 start, qint64, double& lo, double& hi) {
+        lo = double(start) / 1e6;
+        hi = lo + 100;
+        return true;
+    });
+    step("auto price scale on", 0, [&] { v.state.setAutoPriceScale(true); });
+    step("refit", 1, [&] { v.state.setViewport(0, 100 * kMinute, 1, 2, true); });
+    step("drag fit", 1, [&] {
+        v.state.handlePanStart(QPointF(500, 250));
+        v.state.handlePanMove(QPointF(400, 250));
+    });
+    step("drag cancel refit", 1, [&] { v.state.handlePanEnd(false); });
+}
 } // namespace
 
 int main(int argc, char **argv) {

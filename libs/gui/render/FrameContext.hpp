@@ -5,6 +5,7 @@
 #include <cstdint>
 
 #include "ChartRaster.hpp"
+#include "chart/core/PaneCamera.hpp"
 #include "TimeAuthority.hpp"
 #include "TimeAxisMapping.hpp"
 
@@ -13,8 +14,7 @@ struct FrameViewportSnapshot {
     bool valid = false;
     qint64 timeStart = 0;
     qint64 timeEnd = 0;
-    double minPrice = 0.0;
-    double maxPrice = 0.0;
+    chart::PaneCameraSnapshot price; // the price range and the camera revision
     QPointF panVisualOffset;
     bool dragging = false;
     bool autoScrollEnabled = false;
@@ -27,7 +27,7 @@ struct FrameViewportSnapshot {
 struct FrameContext {
     uint64_t controlRevision = 0;
     uint64_t selectionEpoch = 0;
-    uint64_t viewportVersion = 0;
+    uint64_t viewportVersion = 0; // viewport.price.revision: the camera this frame draws
     uint64_t frameId = 0;
     struct OverlayActivationSet {
         bool heatmap = false;

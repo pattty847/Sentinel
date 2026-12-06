@@ -61,6 +61,9 @@ public:
     static bool matchesUtf8Product(QStringView symbol, std::string_view product);
     void onTrade(const std::string& product, double price, int64_t timeMs);
     void resize(double width);
+    // A symbol switch ends an untouched seed: the new symbol inherits a placed view, so
+    // a resize keeps its window and a timeframe switch keeps its columns.
+    void symbolSwitched();
     static int64_t liveEndCeil(int64_t x, int64_t tf);
 signals:
     void priceSourceChanged();

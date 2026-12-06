@@ -69,13 +69,15 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
     }
     
     m_timeWindowValid = true;
-    if (changed) {
-        ++m_viewportVersion;
-        sLog_Probe("viewport.set", "time=[" << timeStart << ".." << timeEnd << "]"
-                   << " price=[" << priceMin << ".." << priceMax << "]"
-                   << " version=" << m_viewportVersion);
-        emit viewportChanged();
-    }
+    if (changed) publishCamera();
+}
+
+void GridViewState::publishCamera() {
+    ++m_viewportVersion;
+    sLog_Probe("viewport.set", "time=[" << m_visibleTimeStart_ms << ".." << m_visibleTimeEnd_ms << "]"
+               << " price=[" << m_minPrice << ".." << m_maxPrice << "]"
+               << " version=" << m_viewportVersion);
+    emit viewportChanged();
 }
 
 void GridViewState::setMaxSpans(double maxTimeSpanMs, double maxPriceSpan) {
@@ -120,11 +122,10 @@ void GridViewState::setAutoPriceScale(bool enabled) {
 }
 
 void GridViewState::setViewportSize(double width, double height) {
-    if (width > 0 && height > 0) {
-        m_viewportWidth = width;
-        m_viewportHeight = height;
-        ++m_viewportVersion;
-    }
+    if (!(width > 0 && height > 0) || (width == m_viewportWidth && height == m_viewportHeight)) return;
+    m_viewportWidth = width;
+    m_viewportHeight = height;
+    ++m_sizeRevision;
 }
 
 void GridViewState::setRasterAnchor(double fracX, double fracY) {
@@ -212,15 +213,6 @@ void GridViewState::enableAutoScroll(bool enabled) {
         m_autoScrollEnabled = enabled;
         emit autoScrollEnabledChanged();
     }
-}
-
-void GridViewState::resetZoom() {
-    // Zoom is the viewport's spans (no relative factor to reset): this only drops a
-    // pending drag offset.
-    m_panVisualOffset = QPointF(0, 0);
-    
-    emit viewportChanged();
-    emit panVisualOffsetChanged();
 }
 
 void GridViewState::clearPanVisualOffset() {

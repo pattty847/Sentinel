@@ -97,7 +97,7 @@ TEST_F(FrameProducerTest, CapturedInputsSurviveGuiMutation) {
     controller.glide().gesture = controller.glide().gestureTime = true;
     const auto frame = produce();
     EXPECT_EQ(frame.context.viewport.timeStart, 1000);
-    EXPECT_DOUBLE_EQ(frame.context.viewport.minPrice, 100);
+    EXPECT_DOUBLE_EQ(frame.context.viewport.price.min, 100);
     EXPECT_DOUBLE_EQ(frame.context.raster.drawnStartMs, 1000);
     EXPECT_DOUBLE_EQ(frame.context.raster.drawnEndMs, 2000);
     EXPECT_DOUBLE_EQ(frame.context.raster.drawnMinPrice, 100);
@@ -321,17 +321,45 @@ TEST(MidLockAllocation, AdvanceAllocatesNothing) {
     std::printf("mid lock advance allocation count: %zu over %d frames\n", allocations, frames);
 }
 
+// A frame reports the revision of the camera it draws: a manual zoom after the last
+// Agent API control is the frame's revision, not the control's.
+TEST_F(FrameProducerTest, AFrameCarriesTheRevisionOfTheCameraItDraws) {
+    auto& view = *controller.viewPtr();
+    chart::FrameAck ack;
+    ack.setAgentControlRevision(1, 1);
+    controller.zoom().zoomStoredView(2, 50, 40, true, true); // a wheel click, no control
+    const auto zoomed = view.getViewportVersion();
+    ASSERT_NE(view.getVisibleTimeEnd() - view.getVisibleTimeStart(), 1000);
+    inputs = capture();
+    FrameContext frame = produce().context;
+    ack.stamp(frame);
+    EXPECT_EQ(frame.viewportVersion, zoomed);
+    EXPECT_EQ(frame.viewport.price.revision, zoomed);
+}
+
+// A resize changes the surface, not the camera: the next frame reports the same revision.
+TEST_F(FrameProducerTest, AResizedFrameKeepsTheCameraRevision) {
+    auto& view = *controller.viewPtr();
+    const auto revision = view.getViewportVersion();
+    view.setViewportSize(160, 120);
+    inputs = controller.frameInputs({0, 0, 160, 120}, 2, clock, time, {true, true, true});
+    const FrameContext frame = produce().context;
+    EXPECT_EQ(frame.viewportVersion, revision);
+    EXPECT_EQ(view.getViewportVersion(), revision);
+}
+
 TEST(FrameAckTest, ControlsSubmissionAndRenderedIdsStaySeparate) {
     chart::FrameAck ack;
     FrameContext frame;
-    ack.setAgentControlRevision(7, 8, 9);
+    frame.viewportVersion = 5; // the captured camera's: stamping leaves it
+    ack.setAgentControlRevision(7, 8);
     ack.stamp(frame);
     EXPECT_EQ(frame.controlRevision, 7);
     EXPECT_EQ(frame.selectionEpoch, 8);
-    EXPECT_EQ(frame.viewportVersion, 9);
+    EXPECT_EQ(frame.viewportVersion, 5);
     EXPECT_EQ(frame.frameId, 1);
     ack.submitted(frame);
-    ack.setAgentControlRevision(17, 18, 19);
+    ack.setAgentControlRevision(17, 18);
     EXPECT_EQ(ack.renderedControlRevision(), 0);
     EXPECT_EQ(ack.renderedFrameId(), 0);
     ack.rendered();
@@ -340,7 +368,7 @@ TEST(FrameAckTest, ControlsSubmissionAndRenderedIdsStaySeparate) {
     ack.stamp(frame);
     EXPECT_EQ(frame.controlRevision, 17);
     EXPECT_EQ(frame.selectionEpoch, 18);
-    EXPECT_EQ(frame.viewportVersion, 19);
+    EXPECT_EQ(frame.viewportVersion, 5);
     EXPECT_EQ(frame.frameId, 2);
     ack.rendered();
     EXPECT_EQ(ack.renderedFrameId(), 1);

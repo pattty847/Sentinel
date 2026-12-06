@@ -13,8 +13,7 @@ FrameViewportSnapshot viewportSnapshot(const GridViewState* viewState) {
     viewport.valid = true;
     viewport.timeStart = viewState->getVisibleTimeStart();
     viewport.timeEnd = viewState->getVisibleTimeEnd();
-    viewport.minPrice = viewState->getMinPrice();
-    viewport.maxPrice = viewState->getMaxPrice();
+    viewport.price = {viewState->getMinPrice(), viewState->getMaxPrice(), viewState->getViewportVersion()};
     viewport.panVisualOffset = viewState->getPanVisualOffset();
     viewport.dragging = viewState->isDragging();
     viewport.autoScrollEnabled = viewState->isAutoScrollEnabled();
@@ -44,6 +43,7 @@ FrameContext build(const QRectF& boundingRect,
     frame.presentationTimeMs = frame.time.nowPresentationMs;
     frame.overlays = overlays;
     frame.viewport = viewportSnapshot(viewState);
+    frame.viewportVersion = frame.viewport.price.revision;
     return frame;
 }
 

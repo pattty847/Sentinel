@@ -2252,6 +2252,35 @@ TEST_F(UgrGpu, PriceZoomTurnsAutoScaleOffAndTheRangeSurvivesATimeframeSwitch) {
     ugr->setCandleBuffer(nullptr);
 }
 
+// A symbol switch ends an untouched seed: the new symbol inherits a placed view. A
+// later resize keeps its time window (a seed would follow the width), and a sub-minute
+// timeframe switch before the new symbol's first trade keeps its columns like any
+// placed view.
+TEST_F(UgrGpu, ASymbolSwitchEndsTheUntouchedSeed) {
+    const auto *view = ugr->getViewState();
+    auto &controller = ugr->view()->controller();
+    ugr->view()->setTimeframe(1000);
+    ugr->view()->setViewport(viewLo, viewLo + 400 * 1000, 99'900, 100'300);
+    ugr->view()->enableAutoScroll(false);
+    controller.flags().pristine = true; // as a seeded view nobody touched
+    ugr->setActiveSymbol("ETH-USD");
+    EXPECT_FALSE(controller.flags().pristine);
+    const int64_t start = view->getVisibleTimeStart(), end = view->getVisibleTimeEnd();
+    ugr->setSize(QSizeF(800, 320));
+    EXPECT_EQ(view->getVisibleTimeStart(), start) << "a resize keeps the inherited window";
+    EXPECT_EQ(view->getVisibleTimeEnd(), end);
+    ASSERT_EQ(controller.session().lastTradeMs, 0) << "no trade of the new symbol yet";
+    ugr->view()->setTimeframe(5000);
+    const int64_t switchedStart = view->getVisibleTimeStart(), switchedEnd = view->getVisibleTimeEnd();
+    // The same timeframe switch from the same window, explicitly a placed view.
+    ugr->view()->setTimeframe(1000);
+    ugr->view()->setViewport(start, end, view->getMinPrice(), view->getMaxPrice());
+    controller.flags().pristine = false;
+    ugr->view()->setTimeframe(5000);
+    EXPECT_EQ(switchedStart, view->getVisibleTimeStart()) << "the columns are kept as for a placed view";
+    EXPECT_EQ(switchedEnd, view->getVisibleTimeEnd());
+}
+
 // A symbol switch keeps the state. On: the new symbol's candles fit. Off: the zoom is
 // carried as a percentage (span / price) with the current price at the same height,
 // here from BTC ~86k to a 0.00001 symbol. The time window (Now column, bar width) stays.

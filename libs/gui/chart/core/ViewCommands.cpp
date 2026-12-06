@@ -216,7 +216,7 @@ void ViewCommands::anchorExplicitViewport(qint64 timeStart, qint64 timeEnd, doub
 
 void ViewCommands::resetZoom() {
   if (controller_.viewPtr()) {
-    controller_.viewPtr()->resetZoom();
+    controller_.viewPtr()->clearPanVisualOffset(); // zoom is the stored spans: only a pending drag offset resets
     emit updateRequested();
   }
 }

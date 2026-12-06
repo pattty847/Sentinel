@@ -16,8 +16,8 @@ void FrameProducer::publishFrameContext(const FrameContext& frame, PublishedFram
     published.viewportValid = frame.viewport.valid;
     published.viewportTimeStart = frame.viewport.timeStart;
     published.viewportTimeEnd = frame.viewport.timeEnd;
-    published.viewportMinPrice = frame.viewport.minPrice;
-    published.viewportMaxPrice = frame.viewport.maxPrice;
+    published.viewportMinPrice = frame.viewport.price.min;
+    published.viewportMaxPrice = frame.viewport.price.max;
     published.viewportPanVisualOffset = frame.viewport.panVisualOffset;
     published.viewportDragging = frame.viewport.dragging;
     published.viewportAutoScrollEnabled = frame.viewport.autoScrollEnabled;
@@ -56,7 +56,8 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
 
 // Read captured inputs; keep step-read, conditional step-write and publish locks separate.
 // Shell notices remain raster then viewport; FrameAck stamps at sync, submits at
-// preparation and completes after rendering.
+// preparation and completes after rendering. The frame's viewportVersion comes with
+// its captured viewport (the camera it draws), never from the Agent API control.
 const ChartFrame& FrameProducer::produce(const FrameInputs& inputs, ITickAuthority& ticks, PublishedFrame& published) {
     frame_ = {};
     frame_.linePrice = inputs.linePrice;
@@ -65,7 +66,7 @@ const ChartFrame& FrameProducer::produce(const FrameInputs& inputs, ITickAuthori
     // Choose the tick for the continuous view (committed + an active drag at the
     // continuous scale): Auto decides on the continuous camera.
     const auto& vp = frame.viewport;
-    const double timeSpan = double(vp.timeEnd - vp.timeStart), priceSpan = vp.maxPrice - vp.minPrice;
+    const double timeSpan = double(vp.timeEnd - vp.timeStart), priceSpan = vp.price.max - vp.price.min;
     const QRectF& bounds = frame.surfaceBounds;
     const bool viewValid = vp.valid && inputs.timeframeMs > 0 && timeSpan > 0 && priceSpan > 0 && !bounds.isEmpty();
     frame_.drawHeatmap = frame.overlays.heatmap && viewValid;
@@ -77,8 +78,8 @@ const ChartFrame& FrameProducer::produce(const FrameInputs& inputs, ITickAuthori
     if (viewValid) {
         const QPointF drag = vp.dragging ? vp.panVisualOffset : QPointF();
         const double dt = -drag.x() * timeSpan / bounds.width(), dp = drag.y() * priceSpan / bounds.height();
-        ticks.chooseTickForView({double(vp.timeStart) + dt, double(vp.timeEnd) + dt, vp.minPrice + dp,
-                                       vp.maxPrice + dp});
+        ticks.chooseTickForView({double(vp.timeStart) + dt, double(vp.timeEnd) + dt, vp.price.min + dp,
+                                       vp.price.max + dp});
     }
     // Publish the raster camera and frame mapping at that tick, so rows follow
     // the drawn tick in heatmapTickSize and PriceAxisModel.

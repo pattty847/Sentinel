@@ -18,7 +18,11 @@ public:
     double getMaxPrice() const { return m_maxPrice; }
     double getViewportWidth() const { return m_viewportWidth; }
     double getViewportHeight() const { return m_viewportHeight; }
+    // The camera revision: advances once with every committed change of the stored
+    // view (time or price bounds), together with viewportChanged. The surface size
+    // has its own revision; a resize leaves the camera revision.
     uint64_t getViewportVersion() const { return m_viewportVersion; }
+    uint64_t sizeRevision() const { return m_sizeRevision; }
     
     QPointF getPanVisualOffset() const { return m_panVisualOffset; }
     bool isAutoScrollEnabled() const { return m_autoScrollEnabled; }
@@ -48,6 +52,8 @@ public:
     void setMinSpans(double minTimeSpanMs, double minPriceSpan);
     double minTimeSpanMs() const { return m_minTimeSpanMs; }
     double minPriceSpan() const { return m_minPriceSpan; }
+    // The surface size (logical px): advances sizeRevision when it changes; the
+    // camera (and its revision) stays.
     void setViewportSize(double width, double height);
     // Auto price scale (off by default,
     // the gpu renderer turns it on). While on, setViewport takes its price range from
@@ -97,7 +103,6 @@ public:
     void panDown();
     
     void enableAutoScroll(bool enabled);
-    void resetZoom();
     
     double calculateOptimalPriceResolution() const;
 
@@ -109,6 +114,9 @@ signals:
     void priceInteracted();
 
 private:
+    // Every committed camera change goes through here: the revision advances and
+    // viewportChanged is emitted together, once.
+    void publishCamera();
     // A drag's time shift for a window of spanMs (0 when not dragging).
     qint64 dragShiftMs(qint64 spanMs) const;
 
@@ -136,6 +144,7 @@ private:
     double m_panRemainderTimeMs = 0.0;
     QElapsedTimer m_interactionTimer;
     uint64_t m_viewportVersion = 1;
+    uint64_t m_sizeRevision = 0;
     uint64_t m_placementVersion = 0;
     double m_maxTimeSpanMs = 0.0;
     double m_maxPriceSpan = 0.0;
