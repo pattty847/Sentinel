@@ -494,11 +494,9 @@ TEST(ChartRasterRest, RungsAndSettlesRestOnWholeRows) {
         }
 }
 
-// A price axis rests free only with rows of at least one device pixel, so a resting row
-// is never thinner than a whole-row rest camera's. The coverage loop reads
-// kCoverageCellsPerAxis cells per axis (rows of at least 1/3 px): a glide between such
-// a rest and a rung one preset away (ratio <= 2.5), drawn at either tick, keeps rows of
-// at least 0.4 px. The reviewer's case: a $10 rest at 0.34 px rows, a click to the $5
+// A price axis rests free only with rows of at least one device pixel. The coverage loop
+// reads kCoverageCellsPerAxis cells per axis: a glide between such a rest and a rung one
+// preset away (ratio <= 2.5), drawn at either tick, keeps rows of at least 0.4 px. The reviewer's case: a $10 rest at 0.34 px rows, a click to the $5
 // one-pixel rung; it used to rest free and glide at 0.17 px rows.
 TEST(ChartRasterRest, AFreeRestHasRowsOfAtLeastOnePixel) {
     QFile shader(testpaths::qsource("libs/gui/render/heatmap/shaders/heatmap_display.frag"));
@@ -553,6 +551,29 @@ TEST(ChartRasterRest, AFreeRestHasRowsOfAtLeastOnePixel) {
             }
 }
 
+// The coverage margin: for the same stored view and previous step, a free rest's rows are
+// never thinner than 1 / 1.43 of the whole rows a rest camera would draw (stepPixels
+// holds P = 2 down to r = 1.4, never P = 3 at r < 2.4). Rows under one pixel rest whole
+// with the same P as such a camera.
+TEST(ChartRasterRest, AFreeRestIsAtMostOneAndAHalfTimesThinnerThanWholeRows) {
+    const int H = 320;
+    double worst = 0;
+    for (double r = 0.05; r <= 40.0; r += 0.0005)
+        for (int previous = 0; previous <= 42; ++previous) {
+            RasterInputs in = viewOf(r, 16, 1.0, double(kMinute), 640, H, 1.0);
+            const RasterCamera cam = computeRaster(in, {previous, 16});
+            ASSERT_TRUE(cam.valid);
+            const int wholeP = stepPixels(cam.storedRowPx, previous); // the rows of a whole-row rest
+            const double rows = cam.free ? cam.rowPxF : double(cam.rowPx);
+            if (!cam.free) EXPECT_EQ(cam.rowPx, wholeP) << "r " << r << " from " << previous;
+            worst = std::max(worst, double(wholeP) / rows);
+        }
+    EXPECT_LE(worst, 2.0 / 1.4 + 1e-3);
+    EXPECT_GT(worst, 1.4) << "the bound is reached near r = 1.4 from P = 2";
+    EXPECT_EQ(stepPixels(1.4001, 3), 1) << "P = 3 is not held there";
+    EXPECT_EQ(stepPixels(1.4001, 2), 2) << "P = 2 is held just above r = 1.4";
+}
+
 // A translation keeps the class (free or whole) of the previous step at its tick and
 // scale, whatever the commit's rounding does to the span. Both reviewer cases:
 // - dpr 2, H 320, $0.01, [99981.17, 100000.37], a 160 px drag: rows 0.333 px rest whole
@@ -560,6 +581,9 @@ TEST(ChartRasterRest, AFreeRestHasRowsOfAtLeastOnePixel) {
 // - previous step free at 4 px rows of $0.01, H 320, dpr 1, [131071.57119997499,
 //   131072.3712] (1.0001e-5 px off whole rows), an 80 px drag: the top stays at y = 80.
 // - the first-round case 1.00002e-4 px off whole rows starts free and stays free.
+// - the mirror: [131071.57119975, 131072.3712] is 0.99996e-4 px off 4 px rows (whole); a
+//   5 px drag commits a span 1.0000019e-4 px off, and the class stays whole (the step
+//   keeps the stored scale, not the drawn P).
 TEST(ChartRasterRest, APanCommitNeverChangesTheClass) {
     struct Case { double dpr, lo, hi, dragLogical; RasterStep previous; bool free; const char *label; };
     const double finding4Rows = 320 * 0.01 / (131072.3712 - 131071.57119997499);
@@ -568,6 +592,7 @@ TEST(ChartRasterRest, APanCommitNeverChangesTheClass) {
         {1.0, 131071.57119997499, 131072.3712, 80, {4, 16, true, 0.01, finding4Rows}, true, "held free"},
         {1.0, 131071.57119997499, 131072.3712, 80, {}, false, "whole by tolerance"},
         {1.0, 99999.57119974999, 100000.3712, 160, {}, true, "free by tolerance"},
+        {1.0, 131071.57119975, 131072.3712, 5, {}, false, "whole by tolerance, 5 px drag"},
     };
     for (const auto &c : cases) {
         SCOPED_TRACE(c.label);

@@ -33,7 +33,7 @@ bool restsFree(int heightDev, double tick, double priceSpan, RasterStep previous
     if (heightDev <= 0 || !(tick > 0) || !(priceSpan > 0)) return false;
     const double r = double(heightDev) * tick / priceSpan;
     if (!std::isfinite(r)) return false;
-    if (previous.rowPx > 0 && previous.tick == tick && std::abs(r - previous.rowPxF) <= 1e-9 * r)
+    if (previous.rowPx > 0 && previous.tick == tick && std::abs(r - previous.storedRowPx) <= 1e-9 * r)
         return previous.freePrice;
     return r >= kMinFreeRowPx && !wholeRowView(heightDev, tick, priceSpan);
 }
@@ -71,6 +71,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     const double tick = std::isfinite(in.tick) && in.tick > 0 ? in.tick : priceSpan / double(cam.heightDev);
     cam.tick = tick;
     const double rRow = double(cam.heightDev) * tick / priceSpan;
+    cam.storedRowPx = rRow;
     const double rCol = double(cam.widthDev) * in.tfMs / timeSpan;
     cam.rowPx = stepPixels(rRow, previous.rowPx);
     // At least one ms per device pixel (a column of tf ms is at most tf px): a drag of

@@ -45,7 +45,7 @@ struct RasterInputs {
 struct RasterStep {
     int rowPx = 0, colPx = 0;
     bool freePrice = false;
-    double tick = 0, rowPxF = 0;
+    double tick = 0, storedRowPx = 0; // the stored span's px per row at that tick (not rounded)
     bool operator==(const RasterStep &) const = default;
 };
 
@@ -74,7 +74,9 @@ struct RasterCamera {
     double priceAtYDev(double y) const { return (topF - y) * tick / rowPxF; }
     double pxPerMs() const { return colPxF / tfMs; }
     double pxPerPrice() const { return rowPxF / tick; }
-    RasterStep step() const { return {rowPx, colPx, free, tick, rowPxF}; }
+    // heightDev * tick / stored price span: the rest class's scale (a translation keeps it).
+    double storedRowPx = 0;
+    RasterStep step() const { return {rowPx, colPx, free, tick, storedRowPx}; }
 };
 
 // Whole device pixels covered by a logical length (layout sizes are exact, so a
@@ -86,8 +88,11 @@ int devicePixels(double logical, double dpr);
 inline constexpr double kWholeRowTolerancePx = 1e-4;
 // The coverage loop of heatmap_display.frag reads at most this many cells per axis for
 // one pixel (test_ChartRaster ties the two): a pixel footprint of n rows touches up to
-// ceil(n) + 1 cells, so the loop covers rows of at least 1/3 device px.
-inline constexpr int kCoverageCellsPerAxis = 4;
+// ceil(n) + 1 cells, so the loop covers rows of at least 1/7 device px. A free rest is at
+// most 1/1.43 as thick as the whole rows a rest camera would draw for the same stored
+// view (stepPixels holds P = 2 down to r = 1.4), so a glide from it needs at most 1.43
+// times the footprint of the same glide from whole rows: eight covers that margin.
+inline constexpr int kCoverageCellsPerAxis = 8;
 // A price axis rests free only with rows of at least one device pixel, as thin as the
 // whole rows of a rest camera: a glide from it to a rung one preset away (ratio <= 2.5)
 // then draws rows of at least 0.4 px, inside the coverage loop. Finer stored spans rest

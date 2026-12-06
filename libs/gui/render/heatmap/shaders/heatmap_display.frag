@@ -122,17 +122,19 @@ vec4 shade() {
     if (xlo >= fx && xhi <= fx + 1.0 && ylo >= fy && yhi <= fy + 1.0) return centreCell(fx, fy, clampCells);
     float firstCol = floor(xlo), firstRow = floor(ylo);
     float bidW = 0.0, askW = 0.0, dataW = 0.0, loadingW = 0.0, veilW = 0.0;
-    // Transitions keep cells at least about one device pixel (rungs have whole pixels
-    // >= 1 and the glide passes between them): at most two cells per axis. Four
-    // iterations per axis are a safety cap.
-    for (int i = 0; i < 4; ++i) {
+    // A pixel footprint n cells wide touches at most ceil(n) + 1 of them. Rests keep rows
+    // of at least one device pixel and glides between rungs rarely go below a third of
+    // one, so most frames touch two to four cells per axis. Eight iterations per axis
+    // (kCoverageCellsPerAxis in ChartRaster.hpp) cover a footprint of up to seven cells;
+    // the loops stop at its end, so a smaller footprint reads exactly the cells it touches.
+    for (int i = 0; i < 8; ++i) {
         float col = firstCol + float(i);
         if (col >= xhi) break;
         float wx = min(xhi, col + 1.0) - max(xlo, col);
         if (wx <= 0.0) continue;
         if (clampCells) col = clamp(col, 0.0, float(dims.x) - 1.0);
         else if (col < 0.0 || col >= float(dims.x)) continue;
-        for (int j = 0; j < 4; ++j) {
+        for (int j = 0; j < 8; ++j) {
             float row = firstRow + float(j);
             if (row >= yhi) break;
             float wy = min(yhi, row + 1.0) - max(ylo, row);
