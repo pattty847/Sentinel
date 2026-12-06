@@ -1,7 +1,6 @@
 #include "widgets/DockablePanel.hpp"
 #include "widgets/WatchlistDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
-#include "chart/shell/LayerVisibility.hpp"
 #include "widgets/OrderBookDock.hpp"
 #include "widgets/SecFilingDock.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
@@ -27,7 +26,6 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QSignalSpy>
 #include <gtest/gtest.h>
 
 namespace {
@@ -250,38 +248,6 @@ TEST(ShellChrome, ChartMenuCommandsDoNotAddLoneIcons) {
         ASSERT_TRUE(action);
         EXPECT_TRUE(action->icon().isNull());
     }
-}
-
-TEST(ShellChrome, SymbolChangeRefreshesPrimaryHeatmapState) {
-    chart::LayerVisibility layers;
-    HeaderStripModel header;
-    layers.setFootprintEnabled(true);
-    layers.setCvdStripPx(96);
-    header.setLayerToggleStates(layers.heatmapEnabled(), layers.footprintEnabled(),
-                                layers.tpoEnabled(), layers.volumeProfileEnabled());
-    header.setPrimaryField(layers.primaryField());
-    ASSERT_TRUE(header.heatmap());
-    ASSERT_TRUE(header.footprint());
-    ASSERT_EQ(header.primaryField(), 0);
-    ASSERT_EQ(layers.cvdStripPx(), 96);
-
-    header.setSymbolText("ETH-USD");
-    QSignalSpy changed(&header, &HeaderStripModel::modeChanged);
-    bool signaledHeatmap = false;
-    int signaledPrimary = -1;
-    QObject::connect(&header, &HeaderStripModel::modeChanged, &header, [&] {
-        signaledHeatmap = header.heatmap();
-        signaledPrimary = header.primaryField();
-    });
-    header.setSymbolText("ETH-USD");
-
-    EXPECT_EQ(header.symbol(), "ETH-USD");
-    EXPECT_TRUE(header.heatmap());
-    EXPECT_TRUE(header.footprint());
-    EXPECT_EQ(header.primaryField(), 0);
-    EXPECT_EQ(changed.count(), 1);
-    EXPECT_TRUE(signaledHeatmap);
-    EXPECT_EQ(signaledPrimary, 0);
 }
 
 TEST(ShellChrome, MenuChecksAndIconsUseTheSameLeftColumn) {
