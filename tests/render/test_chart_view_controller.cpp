@@ -123,4 +123,19 @@ TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTickAndItsMode) {
         }
 }
 
+TEST(PriceCameraLimits, TheZeroFloorMovesTheWindowUpWithItsSpan) {
+    double lo = -10, hi = 90;
+    chart::keepAboveZero(lo, hi);
+    EXPECT_EQ(lo, 0);
+    EXPECT_EQ(hi, 100);
+    lo = 5, hi = 50;
+    chart::keepAboveZero(lo, hi);
+    EXPECT_EQ(lo, 5);
+    EXPECT_EQ(hi, 50);
+    lo = -0.000002, hi = 0.000006; // a tiny symbol's units
+    chart::keepAboveZero(lo, hi);
+    EXPECT_EQ(lo, 0);
+    EXPECT_DOUBLE_EQ(hi, 0.000008);
+}
+
 } // namespace

@@ -1,5 +1,6 @@
 // GridViewState: viewport pan/zoom math; main GUI thread only.
 #include "GridViewState.hpp"
+#include "chart/core/PriceCameraLimits.hpp"
 #include "SentinelLogging.hpp"
 #include <algorithm>
 #include <cmath>
@@ -47,6 +48,7 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
         priceMin = centre - m_maxPriceSpan * 0.5;
         priceMax = centre + m_maxPriceSpan * 0.5;
     }
+    chart::keepAboveZero(priceMin, priceMax); // every route: zoom, fit, pan commit, API, limits
     bool changed = false;
     if (m_visibleTimeStart_ms != timeStart) {
         m_visibleTimeStart_ms = timeStart;
@@ -147,6 +149,9 @@ void GridViewState::handlePanMove(const QPointF& position) {
     QPointF delta = position - m_lastMousePos;
     if (m_autoPriceScale || m_priceLocked) delta.setY(0.0); // price owned by a policy: no vertical pan
     m_panVisualOffset += delta;
+    if (const double span = m_maxPrice - m_minPrice; span > 0 && m_viewportHeight > 0 &&
+                                                      m_panVisualOffset.y() < 4 - m_minPrice * m_viewportHeight / span)
+        m_panVisualOffset.setY(std::max(m_panVisualOffset.y(), panFloorY())); // near the zero floor
     m_lastMousePos = position;
     
     emit panVisualOffsetChanged();
@@ -159,6 +164,21 @@ void GridViewState::handlePanMove(const QPointF& position) {
         setViewport(m_visibleTimeStart_ms, m_visibleTimeEnd_ms, m_minPrice, m_maxPrice);
         sLog_Probe("viewport.dragfit", "us=" << cost.nsecsElapsed() / 1000.0 << " bumped=" << (m_viewportVersion != version));
     }
+}
+
+// The most a drag may move the window down: its bottom stops at zero, as at a limit. The
+// commit's own price shift (whole device pixels at the drawn scale) is checked, so the
+// release keeps exactly the picture the drag showed.
+double GridViewState::panFloorY() const {
+    const double span = m_maxPrice - m_minPrice;
+    if (!m_timeWindowValid || !(span > 0) || !(m_viewportHeight > 0) || !(m_minPrice >= 0)) return -INFINITY;
+    double y = -m_minPrice * m_viewportHeight / span;
+    for (int step = 0; step < 16 && m_panShift; ++step, y += 0.25) {
+        qint64 timeShift = 0;
+        double priceShift = 0.0;
+        if (!m_panShift(QPointF(0.0, y), timeShift, priceShift) || m_minPrice + priceShift >= -1e-9 * span) break;
+    }
+    return y;
 }
 
 void GridViewState::handlePanEnd(bool applyViewport) {

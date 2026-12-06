@@ -160,7 +160,9 @@ the whole ladder; back to the finer one only at rows of `1 + h`; a fixed point) 
 clamp (zoom-out one column per 2 logical px, `kMinChartCellLogicalPx`). Price zoom limits do
 not read the tick: `PriceCameraLimits` (chart/core) allows spans from four rows of the finest
 offered preset up to twice the price rounded up to a power of two (no maximum before a
-price is known). There is no auto-timeframe: a column is exactly the
+price is known), and never below zero: a window whose bottom would be under zero (zoom, fit,
+pan commit, Agent API bounds, a limit) moves up by the overshoot with its span kept, and a
+drag stops at zero like a limit (`keepAboveZero` in `GridViewState::setViewport`). There is no auto-timeframe: a column is exactly the
 selected timeframe. The main chart's `FrameProducer` asks `HeatmapGpuLayer` to choose the tick for
 every valid view, regardless of enabled layers, using the current resolution
 summary. A changed tick is proposed during render sync and committed on the GUI

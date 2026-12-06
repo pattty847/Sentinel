@@ -134,6 +134,7 @@ private:
     bool m_priceLocked = false;
     PriceFit m_priceFit;
     PanShift m_panShift;
+    double panFloorY() const;
     RasterAnchor m_rasterAnchor{1.0, 0.5}; // follow-live (the default) anchors the view end
 
     
