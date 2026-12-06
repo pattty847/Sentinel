@@ -3689,7 +3689,7 @@ TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsSnapshotsAtOnce) {
     record.bar.sellVol = 100; record.bar.buyVol = 200; record.bar.delta = 100;
     flow.receive(batch);
     cvd.receive(batch);
-    QTest::qWait(100);
+    flow.publishRows(); // the armed publication, now
     auto footprint = std::make_unique<chart::FlowSnapshot>();
     ASSERT_TRUE(flowLayer.mailbox().take(footprint));
     ASSERT_TRUE(footprint->valid) << "BTC-USD footprint shown";
@@ -3706,6 +3706,50 @@ TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsSnapshotsAtOnce) {
     const bool cvdPosted = cvdLayer.mailbox().take(series);
     EXPECT_TRUE(cvdPosted) << "the CVD feed withdrew BTC-USD";
     if (cvdPosted) EXPECT_EQ(series->series.count, 0);
+}
+
+// The CVD route on its own: the strip on, the footprint off (no coverage change from
+// another feed), no flow data and no camera change after the switch.
+TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsCvdOnItsOwn) {
+    UnifiedGridRenderer renderer;
+    renderer.setActiveSymbol("BTC-USD");
+    renderer.view()->setAutoPriceScale(false);
+    auto& controller = renderer.view()->controller();
+    chart::PublishedFrame published;
+    MappingFrameContext frame;
+    frame.activeTimeframeMs = 1000;
+    frame.raster.valid = true; frame.raster.tick = 1;
+    frame.raster.dpr = 1; frame.raster.tfMs = 1000; frame.raster.colPxF = 56; frame.raster.rowPxF = 12;
+    frame.raster.widthDev = 56; frame.raster.heightDev = 120;
+    frame.raster.drawnStartMs = 0; frame.raster.drawnEndMs = 2000;
+    frame.raster.drawnMinPrice = 95; frame.raster.drawnMaxPrice = 105;
+    chart::CvdLayer cvdLayer;
+    chart::CvdFeed cvd(cvdLayer.mailbox(), cvdLayer.presentation());
+    cvd.bind(controller, published, *renderer.layers(), *renderer.tpo());
+    cvd.setPorts({[&] { return frame; }, [&controller] { return controller.session().symbol; }, [] { return 0; }, [] {}});
+    ASSERT_FALSE(renderer.layers()->footprintEnabled());
+    renderer.layers()->setCvdStripPx(96);
+    ASSERT_EQ(cvdLayer.presentation().stripPx, 96);
+    auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
+    batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
+    for (int64_t start : {0, 1000}) {
+        auto& record = batch->bars.emplace_back();
+        record.bar.startMs = start; record.bar.timeframeMs = 1000;
+        record.bar.nativeTick = 1; record.bar.baseScale = 100; record.bar.lowRow = 100;
+        record.bar.rows = {{0, 100, 200}};
+        record.bar.sellVol = 100; record.bar.buyVol = 200; record.bar.delta = 100;
+    }
+    cvd.receive(batch);
+    cvd.publish(); // the armed publication, now
+    auto series = std::make_unique<chart::CvdSnapshot>();
+    std::unique_ptr<chart::CvdSnapshot> latest;
+    while (cvdLayer.mailbox().take(series)) latest = std::make_unique<chart::CvdSnapshot>(*series);
+    ASSERT_TRUE(latest);
+    ASSERT_GT(latest->series.count, 0) << "BTC-USD CVD shown";
+    renderer.setActiveSymbol("ETH-USD");
+    ASSERT_TRUE(cvdLayer.mailbox().take(series)) << "the CVD feed withdrew BTC-USD";
+    EXPECT_EQ(series->series.count, 0);
+    EXPECT_FALSE(cvdLayer.mailbox().take(series)) << "one withdrawal, nothing else posted";
 }
 
 TEST(FootprintCandles, DisabledFootprintMatchesOriginalGeometryAcrossStyles) {
