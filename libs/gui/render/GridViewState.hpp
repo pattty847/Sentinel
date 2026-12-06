@@ -3,7 +3,6 @@
 #include <QPointF>
 #include <QSizeF>
 #include <QElapsedTimer>
-#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -95,9 +94,6 @@ public:
     // none (the continuous scale applies).
     using PanShift = std::function<bool(QPointF dragLogicalPx, qint64& timeShiftMs, double& priceShift)>;
     void setPanShift(PanShift shift) { m_panShift = std::move(shift); }
-    // The lowest vertical drag offset (logical px) the current drag may reach: the zero
-    // floor, from the scale the commit uses (ChartCamera::panFloorY). Reset by handlePanStart.
-    void setPanFloor(double minOffsetY) { m_panFloorY = minOffsetY; }
     void handlePanStart(const QPointF& position);
     void handlePanMove(const QPointF& position);
     void handlePanEnd(bool applyViewport = true);
@@ -140,7 +136,6 @@ private:
     bool m_priceLocked = false;
     PriceFit m_priceFit;
     PanShift m_panShift;
-    double m_panFloorY = -INFINITY;
     RasterAnchor m_rasterAnchor{1.0, 0.5}; // follow-live (the default) anchors the view end
 
     

@@ -148,14 +148,6 @@ chart_raster::TickAt ChartCamera::tickPredictor(qint64 start, qint64 end, double
   };
 }
 
-double ChartCamera::panFloorY() const {
-  const auto rest = restCameraNow(false);
-  if (!rest.valid || !(rest.rowPxF > 0) || !(view_.getMinPrice() >= 0)) return -INFINITY;
-  const double pricePerDevicePx = rest.tick / rest.rowPxF;
-  const double above = std::min(view_.getMinPrice(), rest.drawnMinPrice);
-  return std::ceil(-std::max(above, 0.0) / pricePerDevicePx - 1e-9) / rest.dpr;
-}
-
 bool ChartCamera::panShift(QPointF drag, qint64& timeShiftMs, double& priceShift) const {
   if (!environment_.attached()) return false;
   auto viewport = FrameContextBuilder::viewportSnapshot(&view_);

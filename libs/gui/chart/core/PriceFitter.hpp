@@ -33,7 +33,7 @@ public:
     uint64_t autoPriceSolveCountForTest() const { return autoPriceSolveCount_; }
     void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd);
     // The price is outside the stored view: the visible candles' extent (or the live price
-    // without candles, or with the heatmap alone) is not inside it.
+    // without candles) is not inside it.
     bool priceOutsideView();
     // The newest visible candle's close (0 none): the price reference without a live price.
     double newestClose();
@@ -51,7 +51,6 @@ private:
     bool centreAndSpan(PriceRange& range, size_t used, double current, bool candlesOnly) const;
     void applySpanLimits(PriceRange& range) const;
     std::pair<double, double> snapToRows(PriceRange& range, const FitContext& context);
-    std::optional<std::pair<double, double>> heatmapTextWindow();
     void fitPredictedRows(PriceRange& range, const FitContext& context, int H);
     std::pair<double, double> onePriceRows(double centre, double current) const;
     int maxRowPx() const; // kMaxAutoRowPx in device px

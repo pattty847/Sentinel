@@ -1,6 +1,5 @@
 #include "chart/shell/HeatmapChartPort.hpp"
 
-#include "chart/core/ChartTextRule.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 
 namespace chart {
@@ -18,13 +17,6 @@ int64_t HeatmapChartPort::liveAnchorMs() const { return layer_ ? layer_->liveAnc
 int64_t HeatmapChartPort::liveOpenEndMs() const { return layer_ ? layer_->liveOpenEndMs() : 0; }
 int64_t HeatmapChartPort::oldestAvailableMs() const { return layer_ ? layer_->oldestAvailableMs() : 0; }
 double HeatmapChartPort::recentMidPrice() const { return layer_ ? layer_->recentMidPrice() : 0.0; }
-double HeatmapChartPort::manualTickPrice() const {
-    return layer_ && layer_->manualTickLocked() && heatmap::isPresetUnits(layer_->manualTickUnits())
-        ? heatmap::fromUnits(layer_->manualTickUnits(), layer_->priceScale()) : 0.0;
-}
-double HeatmapChartPort::textRowLogicalPx() const {
-    return layer_ ? chart::textRule(layer_->settings()).minCellHeight() + ChartTextRule::kHeightHysteresisPx : 0.0;
-}
 
 int64_t HeatmapChartPort::predictTickUnits(const heatmap::gpu::ViewWindow& view) const {
     return layer_ ? layer_->predictTickUnits(view) : 0;

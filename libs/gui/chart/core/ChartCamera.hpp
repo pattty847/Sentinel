@@ -43,9 +43,6 @@ public:
     std::pair<double, double> drawnTimeWindow(qint64 start, qint64 end,
                                             std::optional<double> anchorFracX = std::nullopt) const;
     bool panShift(QPointF drag, qint64& timeShiftMs, double& priceShift) const;
-    // The lowest vertical drag offset (logical px) that keeps the drawn and the committed
-    // window bottoms at or above zero: whole device pixels at the scale the commit uses.
-    double panFloorY() const;
     chart_raster::TickAt tickPredictor(qint64 start, qint64 end, double anchorPrice, double fracY) const;
 
 private:

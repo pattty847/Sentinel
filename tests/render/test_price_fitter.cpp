@@ -21,13 +21,9 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     bool manualTick() const override { return manual; }
     bool hasCurrentResolution() const override { return resolution; }
     bool priceScaleCurrent() const override { return true; }
-    double finest = 0, textRow = 0;
-    bool candlesShown = true;
+    double finest = 0;
     std::function<int64_t(const heatmap::gpu::ViewWindow&)> predict; // empty: units 1
     chart::SpanLimits limits() const override { return {0, 0, finest}; }
-    bool fitsCandles() const override { return candlesShown; }
-    double manualTickPrice() const override { return manual ? tick : 0; }
-    double textRowLogicalPx() const override { return textRow; }
     int64_t liveAnchorMs() const override { return anchor; }
     int64_t liveOpenEndMs() const override { return anchor; }
     int64_t oldestAvailableMs() const override { return oldest; }
@@ -194,37 +190,6 @@ TEST_F(PriceFitterTest, SpanLimitsAndClamps) {
     expectFit(87.5, 112.5); // stale minimum from a different symbol ignored
 }
 
-// The heatmap alone (no candles, no footprint): centred on the live price, zoomed until
-// the drawn tick's rows are the heatmap text's row height (whole device px).
-TEST_F(PriceFitterTest, HeatmapAloneFitZoomsUntilTheTextIsReadable) {
-    env.candlesShown = false;
-    env.textRow = 17;
-    env.finest = 1;
-    controller.session().bookMid = 104;
-    bar(1000, 90, 110); // candles exist but are not shown
-    for (const double dpr : {1.0, 2.0}) {
-        env.size.dpr = dpr;
-        const auto fit = fitter.gpuFitPriceWindow(1000, 11000, false);
-        ASSERT_TRUE(fit);
-        EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 104);
-        EXPECT_NEAR(100 * dpr * 1 / (fit->second - fit->first), 17 * dpr, 1e-9) << "Auto: rows of the finest preset";
-    }
-    // Auto draws $5 there (the finest preset does not build): text-tall rows of $5.
-    env.size.dpr = 1;
-    env.predict = [](const heatmap::gpu::ViewWindow&) { return int64_t(5); };
-    const auto coarser = fitter.gpuFitPriceWindow(1000, 11000, false);
-    ASSERT_TRUE(coarser);
-    EXPECT_NEAR(100 * 5 / (coarser->second - coarser->first), 17, 1e-9) << "rows of the tick drawn there";
-    env.manual = true;
-    env.tick = 5; // the frame draws the Manual $5 there
-    env.size.dpr = 1;
-    const auto manual = fitter.gpuFitPriceWindow(1000, 11000, false);
-    ASSERT_TRUE(manual);
-    EXPECT_NEAR(100 * 5 / (manual->second - manual->first), 17, 1e-9) << "Manual: rows of the Manual tick";
-    env.textRow = 0;
-    EXPECT_FALSE(fitter.gpuFitPriceWindow(1000, 11000, false)) << "no text rule: no fit";
-}
-
 TEST_F(PriceFitterTest, SnapToRowsAndFallback) {
     bar(1000, 90, 110);
     env.buildable = false;
@@ -387,32 +352,6 @@ TEST_F(PriceFitterTest, AManualFitIsAFixedPointOfThePrediction) {
     EXPECT_NEAR(rows, std::round(rows), 1e-9) << "whole rows of the tick the frame draws over the fit (" << drawn << ")";
     EXPECT_LE(fit->first, 9680 + 1e-6);
     EXPECT_GE(fit->second, 10320 - 1e-6);
-}
-
-// The heatmap-alone fit is one joint choice of tick and row height: rows of
-// max(text row, minRowPx * (1 + h)) of the finest tick the frame draws there. The
-// reviewer's case: H 400, price scale 100, finest $0.01, Auto minRowPx 32 and h 0.25,
-// text row 18: 40 px rows of $0.01 (it used to end at 18 px rows priced for $5, drawn $10).
-TEST_F(PriceFitterTest, TheHeatmapAloneFitIsAJointChoiceTheFrameKeeps) {
-    env.candlesShown = false;
-    env.scale = 100;
-    env.finest = 0.01;
-    env.textRow = 18;
-    env.autoParams = {32, 0.25};
-    env.size = {100, 400, 1};
-    view.setViewportSize(100, 400);
-    controller.session().bookMid = 104;
-    env.predict = [this](const heatmap::gpu::ViewWindow& v) {
-        const double unitsPerPx = (v.priceHi - v.priceLo) * env.scale / 400;
-        const auto all = [](int64_t) { return true; };
-        const int64_t pick = heatmap::autoTickUnitsIf(1, unitsPerPx, all, env.autoParams);
-        return heatmap::flooredTickUnitsIf(pick, 1, unitsPerPx, all, env.autoParams.hysteresis);
-    };
-    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, false);
-    ASSERT_TRUE(fit);
-    EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 104);
-    EXPECT_EQ(env.predict({1000, 11000, fit->first, fit->second}), 1) << "the frame keeps the finest tick";
-    EXPECT_NEAR(400 * 0.01 / (fit->second - fit->first), 40, 1e-9) << "rows of max(18, 32 * 1.25)";
 }
 
 TEST_F(PriceFitterTest, CandleDirtyRefitHook) {

@@ -41,12 +41,6 @@ public:
     virtual int64_t oldestAvailableMs() const = 0;
     virtual double recentMidPrice() const = 0;
     virtual std::optional<heatmap::gpu::ViewWindow> restView() const = 0;
-    // What a price fit contains: the candles' extent when candles or the footprint are
-    // shown; else (the heatmap alone) rows readable as heatmap text.
-    virtual bool fitsCandles() const { return true; }
-    // The Manual tick (0 in Auto) and the heatmap text's row height (logical px; 0 none).
-    virtual double manualTickPrice() const { return 0; }
-    virtual double textRowLogicalPx() const { return 0; }
 };
 
 class ITickAuthority {

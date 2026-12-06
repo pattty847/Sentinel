@@ -3812,7 +3812,7 @@ void identicalReturnToLive(UnifiedGridRenderer& chart, const std::function<void(
 
 TEST(HeatmapChartPortCpu, DetachedTickAuthorityIsSafe) {
     UnifiedGridRenderer chart;
-    chart::HeatmapChartPort port{chart, *chart.gpuHeatmapLayer(), *chart.layers()};
+    chart::HeatmapChartPort port{chart, *chart.gpuHeatmapLayer()};
     ASSERT_TRUE(port.attached());
     port.detach();
     ASSERT_FALSE(port.attached());

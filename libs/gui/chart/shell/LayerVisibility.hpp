@@ -17,9 +17,6 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(int primaryField READ primaryField NOTIFY primaryFieldChanged)
     Q_PROPERTY(bool heatmapLayerEnabled READ heatmapEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintLayerEnabled READ footprintEnabled NOTIFY layerVisibilityChanged)
-    // The candle overlay is shown (the chart mode's candles toggle; QML binds it). A price
-    // fit contains the candles when they or the footprint are shown.
-    Q_PROPERTY(bool candlesShown READ candlesShown WRITE setCandlesShown NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString footprintIntensity READ footprintIntensity WRITE writeFootprintIntensity NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString footprintCandle READ footprintCandle WRITE writeFootprintCandle NOTIFY layerVisibilityChanged)
     Q_PROPERTY(double footprintDustNotional READ footprintDustNotional WRITE writeFootprintDustNotional NOTIFY layerVisibilityChanged)
@@ -103,12 +100,6 @@ public:
     int primaryField() const { return primaryField_; }
     bool heatmapEnabled() const { return heatmap_; }
     bool footprintEnabled() const { return footprint_; }
-    bool candlesShown() const { return candles_; }
-    void setCandlesShown(bool shown) {
-        if (candles_ == shown) return;
-        candles_ = shown;
-        emit layerVisibilityChanged();
-    }
     QString footprintIntensity() const { return footprintWindowIntensity_ ? QStringLiteral("window") : QStringLiteral("bar"); }
     QString footprintCandle() const { return footprintSpine_ ? QStringLiteral("spine") : QStringLiteral("full"); }
     double footprintDustNotional() const { return footprintDust_; }
@@ -305,7 +296,6 @@ private:
     int primaryField_ = 0;
     bool heatmap_ = true;
     bool footprint_ = false;
-    bool candles_ = true;
     bool tpo_ = false;
     bool volumeProfile_ = false;
     bool ladder_ = false;

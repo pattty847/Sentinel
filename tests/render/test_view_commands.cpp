@@ -356,48 +356,6 @@ TEST_F(CommandsTest, ATickChangeKeepsBoundsAndLimitsAndRefitsOnlyAPriceOutsideUn
     EXPECT_EQ(bounds(), refit) << "auto price scale off: nothing refits";
 }
 
-// The zero floor: a price window never extends below zero; it moves up by the overshoot,
-// its span kept, on every route. A pan stops at zero like a limit, and its release keeps
-// exactly the dragged picture and its rest class; explicit bounds and a fit move up.
-TEST_F(CommandsTest, ThePriceWindowNeverExtendsBelowZero) {
-    // A pan (whole 4 px rows of $1: price $100 over 400 px).
-    const auto whole = c.camera().restCameraNow(false);
-    ASSERT_FALSE(whole.free);
-    cmd.beginPanAt(400, 300);
-    cmd.updatePanAt(400, 300 - 1000); // far below zero
-    const auto dragged = c.camera().rasterCameraNow(true);
-    EXPECT_GE(dragged.drawnMinPrice, -1e-9) << "the drag stops at zero";
-    EXPECT_LT(dragged.drawnMinPrice, 0.25 + 1e-9) << "within a device pixel of it";
-    cmd.endPanAt();
-    EXPECT_GE(v.getMinPrice(), 0.0);
-    EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 100, 1e-9) << "the span kept";
-    const auto released = c.camera().restCameraNow(false);
-    EXPECT_FALSE(released.free) << "the rest class kept";
-    EXPECT_NEAR(released.yDev(50), dragged.yDev(50), 1e-6) << "no release jump";
-    // Explicit bounds below zero move up, span kept; a whole-row span stays whole.
-    Request below;
-    below.priceMin = -60, below.priceMax = 40;
-    ASSERT_TRUE(cmd.applyViewportRequest(below).isEmpty());
-    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
-    EXPECT_DOUBLE_EQ(v.getMaxPrice(), 100);
-    EXPECT_FALSE(c.camera().restCameraNow(false).free);
-    // The same in a tiny symbol's price units.
-    below.priceMin = -0.00001, below.priceMax = 0.00003;
-    ASSERT_TRUE(cmd.applyViewportRequest(below).isEmpty());
-    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
-    EXPECT_NEAR(v.getMaxPrice(), 0.00004, 1e-18);
-    // A fit whose margin reaches below zero moves up.
-    FixedCandles candles;
-    candles.lo = 1, candles.hi = 100;
-    c.priceFitter().setCandleSource(&candles);
-    Request fit;
-    fit.fit = "price";
-    ASSERT_TRUE(cmd.applyViewportRequest(fit).isEmpty());
-    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
-    EXPECT_GE(v.getMaxPrice(), 100 + 99 * chart::PriceFitter::kFitPriceMargin);
-    c.priceFitter().setCandleSource(nullptr);
-}
-
 // A new price limit never moves a resting view (the reviewer's case: auto price scale off,
 // $1 rows of one pixel over [0, 400] on 400 px; the book mid crosses $128 so the limit
 // halves from 512 to 256). It only bounds zoom-outs: the wider view stays, zooms in freely,
@@ -447,26 +405,6 @@ TEST_F(CommandsTest, ACommittedFitIsNeverCroppedByTheLimit) {
     EXPECT_DOUBLE_EQ(v.getMaxPrice(), 450);
     EXPECT_FALSE(c.camera().restCameraNow(false).free) << "whole rows intact";
     c.priceFitter().setCandleSource(nullptr);
-}
-
-// A drag stops at zero from the scale the commit uses (the reviewer's case: H 400, $0.01,
-// [100000, 100000.039999992] resting on 100 px rows): no negative drawn window, no jump.
-TEST_F(CommandsTest, AZeroFloorDragStopsExactlyAtTheCommitsScale) {
-    env.tick = 0.01;
-    v.setViewport(0, 100000, 100000, 100000.039999992);
-    const auto rest = c.camera().restCameraNow(false);
-    ASSERT_FALSE(rest.free);
-    ASSERT_EQ(rest.rowPx, 100);
-    cmd.beginPanAt(400, 300);
-    cmd.updatePanAt(400, 300 - 2e9); // far past zero
-    const auto dragged = c.camera().rasterCameraNow(true);
-    EXPECT_GE(dragged.drawnMinPrice, 0.0);
-    EXPECT_LT(dragged.drawnMinPrice, 0.0001 + 1e-9) << "within a device pixel of zero";
-    cmd.endPanAt();
-    EXPECT_GE(v.getMinPrice(), 0.0);
-    const auto released = c.camera().restCameraNow(false);
-    EXPECT_NEAR(released.yDev(0.02), dragged.yDev(0.02), 1e-6) << "no release jump";
-    EXPECT_EQ(released.free, rest.free);
 }
 
 TEST_F(CommandsTest, HeatmapLimits) {

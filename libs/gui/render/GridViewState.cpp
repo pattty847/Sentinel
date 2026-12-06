@@ -1,6 +1,5 @@
 // GridViewState: viewport pan/zoom math; main GUI thread only.
 #include "GridViewState.hpp"
-#include "chart/core/PriceCameraLimits.hpp"
 #include "SentinelLogging.hpp"
 #include <algorithm>
 #include <cmath>
@@ -55,7 +54,6 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
         priceMin = centre - bound * 0.5;
         priceMax = centre + bound * 0.5;
     }
-    chart::keepAboveZero(priceMin, priceMax); // every route: zoom, fit, pan commit, API, limits
     bool changed = false;
     if (m_visibleTimeStart_ms != timeStart) {
         m_visibleTimeStart_ms = timeStart;
@@ -151,7 +149,6 @@ void GridViewState::handlePanStart(const QPointF& position) {
     m_initialMousePos = position;
     m_panVisualOffset = QPointF(0, 0);
     m_panRemainderTimeMs = 0.0;
-    m_panFloorY = -INFINITY;
 }
 
 void GridViewState::handlePanMove(const QPointF& position) {
@@ -160,7 +157,6 @@ void GridViewState::handlePanMove(const QPointF& position) {
     QPointF delta = position - m_lastMousePos;
     if (m_autoPriceScale || m_priceLocked) delta.setY(0.0); // price owned by a policy: no vertical pan
     m_panVisualOffset += delta;
-    m_panVisualOffset.setY(std::max(m_panVisualOffset.y(), m_panFloorY)); // the zero floor stops it
     m_lastMousePos = position;
     
     emit panVisualOffsetChanged();

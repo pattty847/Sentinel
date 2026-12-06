@@ -146,23 +146,6 @@ TEST_F(ZoomTest, AFineManualTickZoomsOutPastTheOldCapToTwiceThePrice) {
     EXPECT_GT(coarser, 0) << "rows of $1 under one pixel drew a coarser tick";
 }
 
-// At the zoom-out limit around the live price ($2048 around $1000 at 2x the price
-// rounded up to a power of two) the window would reach below zero: it rests with its
-// bottom at zero and its top grown by the shift.
-TEST_F(ZoomTest, TheZoomOutLimitAroundThePriceRestsOnZero) {
-    c.session().bookMid = 1000;
-    v.setViewport(0, 100000, 950, 1050);
-    c.applyGpuLimits();
-    ASSERT_DOUBLE_EQ(v.maxPriceSpan(), 2048);
-    for (int click = 0; click < 40; ++click) {
-        z.zoomPriceClicks(-1, 200);
-        c.zoomGlide().endZoomGlide();
-        EXPECT_GE(v.getMinPrice(), 0.0) << "click " << click;
-    }
-    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
-    EXPECT_DOUBLE_EQ(v.getMaxPrice(), 2048) << "the top grown by the shift";
-}
-
 // An accumulated Manual zoom-out (the reviewer's case: H 400, Manual $1 rows of one pixel,
 // price $100,000; eleven clicks at once, or eleven before any frame, target $500 rows):
 // until the coarser tick commits, a frame drawn at $1 would need 9 cells per pixel. The

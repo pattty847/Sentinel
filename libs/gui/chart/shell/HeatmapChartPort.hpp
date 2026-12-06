@@ -1,7 +1,6 @@
 #pragma once
 
 #include "chart/core/ChartPorts.hpp"
-#include "chart/shell/LayerVisibility.hpp"
 
 class UnifiedGridRenderer;
 
@@ -13,8 +12,8 @@ namespace chart {
 
 class HeatmapChartPort final : public IChartEnvironment, public ITickOracle, public IHeatmapViewSink, public ITickAuthority {
 public:
-    HeatmapChartPort(UnifiedGridRenderer& item, heatmap::gpu::HeatmapGpuLayer& layer, const LayerVisibility& layers)
-        : item_(item), layer_(&layer), layers_(layers) {}
+    HeatmapChartPort(UnifiedGridRenderer& item, heatmap::gpu::HeatmapGpuLayer& layer)
+        : item_(item), layer_(&layer) {}
 
     void detach() { layer_ = nullptr; }
     bool attached() const override { return layer_ != nullptr; }
@@ -32,9 +31,6 @@ public:
     int64_t oldestAvailableMs() const override;
     double recentMidPrice() const override;
     std::optional<heatmap::gpu::ViewWindow> restView() const override;
-    bool fitsCandles() const override { return layers_.candlesShown() || layers_.footprintEnabled(); }
-    double manualTickPrice() const override;
-    double textRowLogicalPx() const override;
 
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override;
     bool buildsTick(int64_t units, const heatmap::gpu::ViewWindow& view) const override;
@@ -51,7 +47,6 @@ public:
 private:
     UnifiedGridRenderer& item_;
     heatmap::gpu::HeatmapGpuLayer* layer_;
-    const LayerVisibility& layers_;
 };
 
 } // namespace chart

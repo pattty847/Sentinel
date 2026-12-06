@@ -25,7 +25,6 @@ struct FakeEnvironment final : chart::IChartEnvironment, chart::ITickOracle {
     double drawnTick() const override { return tick; }
     double priceScale() const override { return 0.0; }
     bool manualTick() const override { return manual; }
-    double manualTickPrice() const override { return manual ? tick : 0.0; }
     bool hasCurrentResolution() const override { return false; }
     bool priceScaleCurrent() const override { return false; }
     chart::SpanLimits limits() const override {
@@ -121,21 +120,6 @@ TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTickAndItsMode) {
             EXPECT_DOUBLE_EQ(controller.viewPtr()->minPriceSpan(), 1.0) << manual << " " << tick;
             EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << manual << " " << tick;
         }
-}
-
-TEST(PriceCameraLimits, TheZeroFloorMovesTheWindowUpWithItsSpan) {
-    double lo = -10, hi = 90;
-    chart::keepAboveZero(lo, hi);
-    EXPECT_EQ(lo, 0);
-    EXPECT_EQ(hi, 100);
-    lo = 5, hi = 50;
-    chart::keepAboveZero(lo, hi);
-    EXPECT_EQ(lo, 5);
-    EXPECT_EQ(hi, 50);
-    lo = -0.000002, hi = 0.000006; // a tiny symbol's units
-    chart::keepAboveZero(lo, hi);
-    EXPECT_EQ(lo, 0);
-    EXPECT_DOUBLE_EQ(hi, 0.000008);
 }
 
 // The price that sets the zoom-out limit: none while the window is another symbol's

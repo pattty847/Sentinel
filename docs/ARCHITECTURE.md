@@ -161,10 +161,7 @@ clamp (zoom-out one column per 2 logical px, `kMinChartCellLogicalPx`). Price zo
 not read the tick: `PriceCameraLimits` (chart/core) allows spans from four rows of the finest
 offered preset up to twice the price rounded up to a power of two (no maximum before a
 price is known; the maximum bounds a zoom-out only: a span grows no wider than it or the
-current span, a fit is never cropped, and a new limit never moves the resting view), and
-never below zero: a window whose bottom would be under zero (zoom, fit,
-pan commit, Agent API bounds, a limit) moves up by the overshoot with its span kept, and a
-drag stops at zero like a limit (`keepAboveZero` in `GridViewState::setViewport`). There is no auto-timeframe: a column is exactly the
+current span, a fit is never cropped, and a new limit never moves the resting view). There is no auto-timeframe: a column is exactly the
 selected timeframe. The main chart's `FrameProducer` asks `HeatmapGpuLayer` to choose the tick for
 every valid view, regardless of enabled layers, using the current resolution
 summary. A changed tick is proposed during render sync and committed on the GUI
@@ -181,9 +178,7 @@ thinner than the coverage loop covers (`withMinRows` until the coarser tick comm
 the tile node does not draw a held or fading bin of another tick whose rows are that thin. A tick or
 Auto/Manual change keeps the stored price bounds and the limits; with the auto price scale
 on, a price outside the view refits. A price fit contains the visible candles' high/low
-plus the margin, never cropped by a tick (candles load while hidden, so the footprint uses
-them too); with the heatmap alone (no candles, no footprint) it centres on the live price
-with rows of the drawn tick as tall as the heatmap text needs.
+plus the margin, never cropped by a tick.
 Bins are keyed by span, tick, source passes and output scale; uncovered rows trigger re-binning.
 A pan inside the binned rows is a mapping change. A 150 ms crossfade (0 =
 hard switch) fades the previous picture out over the new one. The binner owns

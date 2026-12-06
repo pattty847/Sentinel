@@ -71,7 +71,6 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
 std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 start, qint64 end,
                                                                      bool candlesOnly,
                                                                      std::optional<double> anchorFracX) {
-  if (environment_.attached() && !environment_.fitsCandles()) return heatmapTextWindow();
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   PriceRange range;
   auto& [lo, hi, centre, span] = range;
@@ -84,33 +83,6 @@ std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 s
   if (!centreAndSpan(range, used, current, candlesOnly)) return std::nullopt;
   applySpanLimits(range);
   return snapToRows(range, {start, end, drawnStart, drawnEnd, onePrice, current});
-}
-
-// The heatmap alone (no candles, no footprint): centred on the live price, rows of R device
-// px of the finest tick the frame draws there. R is the heatmap text's row height; in Auto
-// at least minRowPx * (1 + h), so Auto keeps that tick. From the Manual tick (Auto: the
-// finest offered preset) up the ladder, the first tick the frame's prediction draws over its
-// own window wins.
-std::optional<std::pair<double, double>> PriceFitter::heatmapTextWindow() {
-  const double centre = controller_.gpuLivePrice(), manual = environment_.manualTickPrice();
-  const double scale = environment_.priceScale(), first = manual > 0 ? manual : environment_.limits().finestTick;
-  const auto size = environment_.surface();
-  const int H = chart_raster::devicePixels(size.heightLogical, size.dpr);
-  const auto params = ticks_.autoTickParams();
-  const double textRows = std::ceil(environment_.textRowLogicalPx() * size.dpr - 1e-9);
-  const double rows = manual > 0 ? textRows : std::max(textRows, std::ceil(params.minRowPx * (1 + params.hysteresis) - 1e-9));
-  if (!(centre > 0) || !std::isfinite(centre) || !(first > 0) || !(scale > 0) || H <= 0 || !(textRows >= 1))
-    return std::nullopt;
-  if (manual <= 0 && ticks_.setAutoPriceTick(std::nullopt)) requestUpdate_();
-  const auto* view = controller_.viewPtr();
-  const double timeLo = double(view->getVisibleTimeStart()), timeHi = double(view->getVisibleTimeEnd());
-  const auto& ladder = heatmap::presetLadderUnits();
-  double span = 0;
-  for (auto it = std::lower_bound(ladder.begin(), ladder.end(), heatmap::toUnits(first, scale)); it != ladder.end(); ++it) {
-    span = double(H) * heatmap::fromUnits(*it, scale) / rows;
-    if (ticks_.predictTickUnits({timeLo, timeHi, centre - span * .5, centre + span * .5}) == *it) break;
-  }
-  return std::make_pair(centre - span * .5, centre + span * .5);
 }
 
 PriceFitter::VisibleBars PriceFitter::collectVisibleBars(int64_t tf, double drawnStart, double drawnEnd,
@@ -290,12 +262,10 @@ bool PriceFitter::priceOutsideView() {
   if (!view || !view->isTimeWindowValid()) return false;
   const double low = view->getMinPrice(), high = view->getMaxPrice();
   double lo = 0, hi = 0;
-  size_t used = 0;
-  if (!environment_.attached() || environment_.fitsCandles()) {
-    const auto [drawnStart, drawnEnd] = controller_.camera().drawnTimeWindow(view->getVisibleTimeStart(),
-                                                                            view->getVisibleTimeEnd());
-    used = collectVisibleBars(std::max<int64_t>(1, controller_.session().timeframeMs), drawnStart, drawnEnd, lo, hi).used;
-  }
+  const auto [drawnStart, drawnEnd] = controller_.camera().drawnTimeWindow(view->getVisibleTimeStart(),
+                                                                          view->getVisibleTimeEnd());
+  const size_t used =
+      collectVisibleBars(std::max<int64_t>(1, controller_.session().timeframeMs), drawnStart, drawnEnd, lo, hi).used;
   if (!used) lo = hi = controller_.gpuLivePrice();
   return lo > 0 && (lo < low || hi > high);
 }

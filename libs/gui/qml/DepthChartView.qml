@@ -138,12 +138,6 @@ Rectangle {
             }
         }
 
-        Binding {
-            target: unifiedGridRenderer.layers
-            property: "candlesShown"
-            value: root.showCandles
-        }
-
         CandlestickOverlayItem {
             id: candleOverlay
             parent: unifiedGridRenderer
