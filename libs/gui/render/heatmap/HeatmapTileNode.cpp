@@ -1,4 +1,5 @@
 #include "HeatmapTileNode.hpp"
+#include "render/ChartRaster.hpp"
 #include "chart/core/FrameProducer.hpp"
 #include "SentinelLogging.hpp"
 #include <QFile>
@@ -1371,6 +1372,16 @@ void HeatmapTileNode::prepare() {
     covered.clear();
     int64_t liveFrom = 0, liveEdgeE = 0, liveL = 0, liveEnd = 0;
     uint64_t liveDrawn = 0;
+    // A bin of another tick (a held, fallback or fading picture of the previous tick)
+    // whose rows are thinner than the display's coverage loop covers is not drawn: the
+    // loop would skip rows (chart_raster::kCoverageCellsPerAxis).
+    const double heightDev = std::abs(double((*projectionMatrix() * *matrix())(1, 1))) * rt->pixelSize().height() *
+                             frame_.rect.height() * 0.5;
+    const double viewSpan = frame_.view.priceHi - frame_.view.priceLo;
+    auto tooThin = [&](const Bin &bin) {
+        return !frame_.smoothZoomOut && bin.tick > 0 && heightDev > 0 &&
+               viewSpan / bin.tick / heightDev > double(chart_raster::kCoverageCellsPerAxis - 1);
+    };
     auto drawPicture = [&](const std::vector<Draw> &draws, float opacity, uint8_t layer) {
         for (const auto &d : draws)
             if (!findBin(d.bin)) ++missingDraws;
@@ -1383,7 +1394,7 @@ void HeatmapTileNode::prepare() {
                 liveEnd = bin.liveEndMs;
                 liveDrawn = bin.liveVersion;
             }
-            if (!(piece.hiMs > piece.loMs)) continue;
+            if (!(piece.hiMs > piece.loMs) || tooThin(bin)) continue;
             if (!rowsCover(bin) && binRows(bin, cb)) stats_->rebins.fetch_add(1);
             if (addBinDraw(updates, bin, opacity, piece.drawLoMs, piece.drawHiMs))
                 segments.push_back({piece.loMs, piece.hiMs, bin.id,

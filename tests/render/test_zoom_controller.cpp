@@ -163,6 +163,44 @@ TEST_F(ZoomTest, TheZoomOutLimitAroundThePriceRestsOnZero) {
     EXPECT_DOUBLE_EQ(v.getMaxPrice(), 2048) << "the top grown by the shift";
 }
 
+// An accumulated Manual zoom-out (the reviewer's case: H 400, Manual $1 rows of one pixel,
+// price $100,000; eleven clicks at once, or eleven before any frame, target $500 rows):
+// until the coarser tick commits, a frame drawn at $1 would need 9 cells per pixel. The
+// frame waits at the coverage loop's scale instead, then the glide lands on its end.
+TEST_F(ZoomTest, AnAccumulatedZoomOutNeverDrawsRowsTheCoverageLoopSkips) {
+    for (const bool batched : {false, true}) {
+        SCOPED_TRACE(batched ? "eleven calls before a frame" : "one call of eleven clicks");
+        env.tick = 1;
+        env.predict = [&](const heatmap::gpu::ViewWindow& view) {
+            return heatmap::flooredTickUnitsIf(1, int64_t(std::llround(env.tick)), (view.priceHi - view.priceLo) / 400,
+                                               [](int64_t) { return true; }, 0.25);
+        };
+        c.session().bookMid = 100'000;
+        c.zoomGlide().endZoomGlide();
+        v.setViewport(0, 100000, 99'800, 100'200);
+        c.applyGpuLimits();
+        timer.now = 0;
+        if (batched) for (int i = 0; i < 11; ++i) z.zoomPriceClicks(-1, 200);
+        else z.zoomPriceClicks(-11, 200);
+        ASSERT_TRUE(c.glide().price.active);
+        const auto end = c.glide().row;
+        EXPECT_GE(end.tick, 100) << "a coarse target tick";
+        int widest = 0;
+        for (qint64 ms = 0; ms <= 4 * chart_raster::kZoomGlideMs; ms += 4) {
+            if (ms == 32) env.tick = end.tick; // the coarser tick commits two frames in
+            timer.now = ms;
+            c.advanceFrame(ms);
+            const auto cam = c.camera().rasterCameraNow(false);
+            ASSERT_TRUE(cam.valid);
+            const int cells = int(std::ceil(1.0 / (cam.pxPerPrice() * env.tick) - 1e-9)) + 1;
+            widest = std::max(widest, cells);
+            EXPECT_LE(cells, chart_raster::kCoverageCellsPerAxis) << ms << " ms at $" << env.tick;
+        }
+        EXPECT_FALSE(c.zoomGlide().gliding()) << "the glide landed";
+        EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 * end.tick / end.rowPx, 1e-6) << "on its end";
+    }
+}
+
 TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
     const int H = 320;
     env.size = {800, double(H), 1};

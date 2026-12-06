@@ -3,6 +3,7 @@
 #include <QPointF>
 #include <QSizeF>
 #include <QElapsedTimer>
+#include <cmath>
 #include <functional>
 #include <utility>
 
@@ -36,9 +37,11 @@ public:
     void setViewport(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax,
                      bool preservePlacement = false);
     uint64_t placementVersion() const { return m_placementVersion; }
-    // Spec rules 1, 2 and 9 (S6b, GPU heatmap): optional maximum spans (<= 0: none).
+    // Spec rules 1 and 9 (S6b, GPU heatmap): optional maximum spans (<= 0: none).
     // setViewport and every zoom handler apply them, so wheel, axis drags and the
-    // Agent API clamp the same way; setting them re-clamps the current viewport.
+    // Agent API clamp the same way. The price maximum bounds a zoom-out only: a span
+    // grows no wider than it or the current span, and a fit is never cropped. Setting
+    // them never moves the resting price; a time span over the new time limit shrinks.
     void setMaxSpans(double maxTimeSpanMs, double maxPriceSpan);
     // New limits and a new viewport as one change (one viewportVersion step): the
     // limits are not applied to the old viewport first. A timeframe switch uses it.
@@ -92,6 +95,9 @@ public:
     // none (the continuous scale applies).
     using PanShift = std::function<bool(QPointF dragLogicalPx, qint64& timeShiftMs, double& priceShift)>;
     void setPanShift(PanShift shift) { m_panShift = std::move(shift); }
+    // The lowest vertical drag offset (logical px) the current drag may reach: the zero
+    // floor, from the scale the commit uses (ChartCamera::panFloorY). Reset by handlePanStart.
+    void setPanFloor(double minOffsetY) { m_panFloorY = minOffsetY; }
     void handlePanStart(const QPointF& position);
     void handlePanMove(const QPointF& position);
     void handlePanEnd(bool applyViewport = true);
@@ -134,7 +140,7 @@ private:
     bool m_priceLocked = false;
     PriceFit m_priceFit;
     PanShift m_panShift;
-    double panFloorY() const;
+    double m_panFloorY = -INFINITY;
     RasterAnchor m_rasterAnchor{1.0, 0.5}; // follow-live (the default) anchors the view end
 
     

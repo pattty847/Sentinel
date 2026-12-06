@@ -37,6 +37,23 @@ inline void keepAboveZero(double& lo, double& hi) {
     lo = 0;
 }
 
+// What sets the zoom-out limit: the price now. After a symbol switch the stored window
+// is the previous symbol's until it is seeded or carried (no limit until then, so the new
+// price never clamps the old window). Then the book mid, the last trade, the recording's
+// recent mid, the newest visible close: the first that is positive.
+struct PriceReferenceInputs {
+    bool reseedPending = false, carryPending = false;
+    double bookMid = 0, lastTrade = 0;
+};
+template <class RecentMid, class NewestClose>
+double referencePrice(const PriceReferenceInputs& in, RecentMid recentMid, NewestClose newestClose) {
+    if (in.reseedPending || in.carryPending) return 0;
+    if (in.bookMid > 0) return in.bookMid;
+    if (in.lastTrade > 0) return in.lastTrade;
+    if (const double mid = recentMid(); mid > 0) return mid;
+    return newestClose();
+}
+
 inline PriceSpanLimits priceSpanLimits(double finestTick, double referencePrice) {
     PriceSpanLimits limits;
     if (std::isfinite(finestTick) && finestTick > 0) limits.minSpan = kMinZoomRows * finestTick;

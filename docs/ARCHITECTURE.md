@@ -160,18 +160,25 @@ the whole ladder; back to the finer one only at rows of `1 + h`; a fixed point) 
 clamp (zoom-out one column per 2 logical px, `kMinChartCellLogicalPx`). Price zoom limits do
 not read the tick: `PriceCameraLimits` (chart/core) allows spans from four rows of the finest
 offered preset up to twice the price rounded up to a power of two (no maximum before a
-price is known), and never below zero: a window whose bottom would be under zero (zoom, fit,
+price is known; the maximum bounds a zoom-out only: a span grows no wider than it or the
+current span, a fit is never cropped, and a new limit never moves the resting view), and
+never below zero: a window whose bottom would be under zero (zoom, fit,
 pan commit, Agent API bounds, a limit) moves up by the overshoot with its span kept, and a
 drag stops at zero like a limit (`keepAboveZero` in `GridViewState::setViewport`). There is no auto-timeframe: a column is exactly the
 selected timeframe. The main chart's `FrameProducer` asks `HeatmapGpuLayer` to choose the tick for
 every valid view, regardless of enabled layers, using the current resolution
 summary. A changed tick is proposed during render sync and committed on the GUI
 thread before a later frame draws it. Manual draws the locked preset, or with rows under
-one device pixel a coarser multiple of the grid it builds on (the choice, its memory and the
+one device pixel the finest coarser preset that still builds every row it builds (the choice, its memory and the
 header's tick stay; the indicator says "Showing $X: $Y rows would be under 1 px at this
 zoom"); rows no source builds veil (data never coarsens the view). `chooseTick`,
 `predictTickUnits` (the zoom rungs) and `solveAutoPriceFit` (the auto price scale) apply
-the same floor, so rungs and fits land on whole rows of the tick the frame draws. A tick or
+the same floor, and every fit is a fixed point of the frame's prediction
+(`fitToPredictedTick`), so rungs and fits land on whole rows of the tick the frame draws.
+When nothing coarser builds, the drawn tick is the plain one-pixel floor (the rows veil):
+no resting tick draws rows under one device pixel. A glide or gesture frame never draws rows
+thinner than the coverage loop covers (`withMinRows` until the coarser tick commits), and
+the tile node does not draw a held or fading bin of another tick whose rows are that thin. A tick or
 Auto/Manual change keeps the stored price bounds and the limits; with the auto price scale
 on, a price outside the view refits. A price fit contains the visible candles' high/low
 plus the margin, never cropped by a tick (candles load while hidden, so the footprint uses

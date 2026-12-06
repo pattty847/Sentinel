@@ -230,6 +230,7 @@ void ViewCommands::beginPanAt(double x, double y) {
     sLog_Render("auto-scroll enabled=false reason=pan");
   }
   controller_.viewPtr()->handlePanStart(QPointF(x, y));
+  controller_.viewPtr()->setPanFloor(controller_.camera().panFloorY());
   emit updateRequested();
 }
 

@@ -86,27 +86,29 @@ std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 s
   return snapToRows(range, {start, end, drawnStart, drawnEnd, onePrice, current});
 }
 
-// The heatmap alone (no candles, no footprint): centred on the live price, zoomed until
-// the rows of the tick drawn there are as tall as the heatmap's text needs. From the
-// Manual tick (or Auto's finest offered preset), the tick the frame would draw at that
-// zoom is taken until they agree (it only coarsens, a few steps at most).
+// The heatmap alone (no candles, no footprint): centred on the live price, rows of R device
+// px of the finest tick the frame draws there. R is the heatmap text's row height; in Auto
+// at least minRowPx * (1 + h), so Auto keeps that tick. From the Manual tick (Auto: the
+// finest offered preset) up the ladder, the first tick the frame's prediction draws over its
+// own window wins.
 std::optional<std::pair<double, double>> PriceFitter::heatmapTextWindow() {
   const double centre = controller_.gpuLivePrice(), manual = environment_.manualTickPrice();
-  double tick = manual > 0 ? manual : environment_.limits().finestTick;
+  const double scale = environment_.priceScale(), first = manual > 0 ? manual : environment_.limits().finestTick;
   const auto size = environment_.surface();
   const int H = chart_raster::devicePixels(size.heightLogical, size.dpr);
-  const double rowPx = std::ceil(environment_.textRowLogicalPx() * size.dpr - 1e-9), scale = environment_.priceScale();
-  if (!(centre > 0) || !std::isfinite(centre) || !(tick > 0) || H <= 0 || !(rowPx >= 1)) return std::nullopt;
+  const auto params = ticks_.autoTickParams();
+  const double textRows = std::ceil(environment_.textRowLogicalPx() * size.dpr - 1e-9);
+  const double rows = manual > 0 ? textRows : std::max(textRows, std::ceil(params.minRowPx * (1 + params.hysteresis) - 1e-9));
+  if (!(centre > 0) || !std::isfinite(centre) || !(first > 0) || !(scale > 0) || H <= 0 || !(textRows >= 1))
+    return std::nullopt;
   if (manual <= 0 && ticks_.setAutoPriceTick(std::nullopt)) requestUpdate_();
   const auto* view = controller_.viewPtr();
-  const heatmap::gpu::ViewWindow time{double(view->getVisibleTimeStart()), double(view->getVisibleTimeEnd()), 0, 0};
-  double span = double(H) * tick / rowPx;
-  for (int step = 0; step < 8 && scale > 0; ++step) {
-    const int64_t units = ticks_.predictTickUnits({time.timeLoMs, time.timeHiMs, centre - span * .5, centre + span * .5});
-    const double drawn = units > 0 ? heatmap::fromUnits(units, scale) : tick;
-    if (!(drawn > tick)) break;
-    tick = drawn;
-    span = double(H) * tick / rowPx;
+  const double timeLo = double(view->getVisibleTimeStart()), timeHi = double(view->getVisibleTimeEnd());
+  const auto& ladder = heatmap::presetLadderUnits();
+  double span = 0;
+  for (auto it = std::lower_bound(ladder.begin(), ladder.end(), heatmap::toUnits(first, scale)); it != ladder.end(); ++it) {
+    span = double(H) * heatmap::fromUnits(*it, scale) / rows;
+    if (ticks_.predictTickUnits({timeLo, timeHi, centre - span * .5, centre + span * .5}) == *it) break;
   }
   return std::make_pair(centre - span * .5, centre + span * .5);
 }
@@ -187,28 +189,19 @@ std::pair<double, double> PriceFitter::snapToRows(PriceRange& range, const FitCo
 }
 
 // A Manual tick, or Auto without the auto price scale: whole rows of the tick the frame
-// draws over the fitted window (its prediction, rows of at least one device pixel),
-// containing the margined candles. The prediction is taken over the raw window, then once
-// more over the fit (the drawn tick only coarsens as the window widens).
+// draws over the fitted window, containing the margined candles (fitToPredictedTick from the
+// prediction over the raw window). Without such a fit the raw window stays: the frame still
+// draws rows of at least one device pixel over it, so it contains the candles.
 void PriceFitter::fitPredictedRows(PriceRange& range, const FitContext& context, int H) {
   auto& [lo, hi, centre, span] = range;
   const double scale = environment_.priceScale();
-  const auto tickOver = [&](double low, double high) {
-    const int64_t units = ticks_.predictTickUnits({context.drawnStart, context.drawnEnd, low, high});
-    return units > 0 && scale > 0 ? heatmap::fromUnits(units, scale) : environment_.drawnTick();
+  const auto predict = [&](double low, double high) {
+    return ticks_.predictTickUnits({context.drawnStart, context.drawnEnd, low, high});
   };
-  const auto fitAt = [&](double tick, double& low, double& high) {
-    low = lo, high = hi;
-    return tick > 0 && chart_raster::fitPriceToRows(low, high, H, tick);
-  };
-  double tick = tickOver(lo, hi), low = lo, high = hi;
-  if (!fitAt(tick, low, high)) { // rows of one pixel need a phase that fits: the next coarser tick
-    tick = tickOver(lo - (hi - lo), hi + (hi - lo));
-    if (!fitAt(tick, low, high)) return;
-  }
-  if (const double drawn = tickOver(low, high); drawn != tick && fitAt(drawn, low, high)) tick = drawn;
-  lo = low;
-  hi = high;
+  int64_t units = predict(lo, hi);
+  if (units <= 0 || !(scale > 0)) return; // no tick yet: the raw window (rows of one pixel of it)
+  chart_raster::fitToPredictedTick(lo, hi, H, scale, units, chart_raster::kMaxCellPx,
+                                   [&](int64_t, double low, double high) { return predict(low, high); });
 }
 
 std::pair<double, double> PriceFitter::onePriceRows(double centre, double current) const {

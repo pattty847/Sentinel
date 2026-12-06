@@ -477,12 +477,14 @@ int64_t HeatmapGpuLayer::chooseTick(const ViewWindow &view) {
 
 int64_t HeatmapGpuLayer::drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
                                       const ResolutionSummary &summary) const {
+    if (requested <= 0 && !offered_.empty()) requested = offered_.front(); // nothing chosen: the finest preset
     if (requested <= 0 || !(heightPx_ * dpr_ > 0)) return requested;
     const double unitsPerPx = (view.priceHi - view.priceLo) * summary.priceScale / (heightPx_ * dpr_);
     if (manual) {
-        const int64_t grid = sharedGridUnits(summary, requested, view.timeLoMs, view.timeHiMs);
-        return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx,
-                                  [grid](int64_t p) { return grid > 0 && p % grid == 0; }, settings_.hysteresis);
+        return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
+            return keepsBuiltRows(summary, requested, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi,
+                                  tickScratch_);
+        }, settings_.hysteresis);
     }
     return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
         return buildsInView(summary, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi, tickScratch_);

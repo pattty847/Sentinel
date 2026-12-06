@@ -262,4 +262,17 @@ TEST(HeatmapTickPolicy, AutoWithHalfPixelRowsNeverDrawsUnderOnePixel) {
     EXPECT_EQ(below, 0) << "of " << checked;
 }
 
+// Buildability only coarsens: when no coarser preset builds (a Manual tick no source
+// builds in view, Auto with nothing built), the drawn tick is the plain one-pixel floor,
+// never rows under one pixel; it is a fixed point too.
+TEST(HeatmapTickPolicy, NothingBuildingNeverLeavesRowsUnderOnePixel) {
+    const auto none = [](int64_t) { return false; };
+    for (double rows = 0.05; rows < 1.0; rows += 0.01) {
+        const double upp = uppFor(kDollar, rows);
+        const int64_t drawn = flooredTickUnitsIf(kDollar, 0, upp, none, 0.25);
+        EXPECT_GE(double(drawn) / upp, 1.0 - 1e-9) << "rows " << rows;
+        EXPECT_EQ(flooredTickUnitsIf(kDollar, drawn, upp, none, 0.25), drawn) << "fixed point at " << rows;
+    }
+}
+
 } // namespace

@@ -16,6 +16,7 @@
 #include "TimeAxisMapping.hpp"
 
 #include <QPointF>
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -124,6 +125,9 @@ RasterCamera continuousRaster(const RasterInputs &in);
 // A `from` on another surface (another device pixel ratio) is first put on `to`'s.
 RasterCamera glideRaster(const RasterCamera &from, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
                          double e);
+// A drawn camera whose rows (device px at its tick) are thinner than minRowPx draws rows of
+// minRowPx instead, `anchorPrice` kept where it was drawn (free form).
+RasterCamera withMinRows(RasterCamera camera, double minRowPx, double anchorPrice);
 // A camera moved by whole device pixels (dx right, dy down), its free form included.
 RasterCamera shiftedRaster(RasterCamera camera, double dxDev, double dyDev);
 // A camera expressed on another surface (device pixel ratio and device size): the
@@ -195,6 +199,42 @@ int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, int colPx);
 // the inputs unchanged (invalid input or no containing P >= 1 at this tick).
 // maxRowPx: rows are at most this many device px (the fit widens to H / maxRowPx rows).
 bool fitPriceToRows(double &lo, double &hi, int heightDev, double tick, int maxRowPx = kMaxCellPx);
+
+// The whole-row fit of [lo, hi] at a tick the frame draws over the fitted window:
+// predict(units, low, high) is the tick the frame draws over [low, high] with `units`
+// published as the fit's tick. From `units`, each candidate tick is fitted from its
+// tightest whole rows outwards (a wider window only ever predicts the same or a coarser
+// tick): the first window that predicts its own tick wins; a candidate predicted finer at
+// its widest, or coarser, moves on to a coarser one. True with lo, hi and units set.
+template <class Predict>
+bool fitToPredictedTick(double &lo, double &hi, int heightDev, double priceScale, int64_t &units, int maxRowPx,
+                        Predict predict) {
+    const auto &ladder = heatmap::presetLadderUnits();
+    auto next = [&](int64_t u) {
+        const auto it = std::upper_bound(ladder.begin(), ladder.end(), u);
+        return it == ladder.end() ? int64_t{0} : *it;
+    };
+    for (size_t step = 0; units > 0 && step < 4 * ladder.size(); ++step) {
+        const double tick = heatmap::fromUnits(units, priceScale);
+        int cap = maxRowPx;
+        int64_t move = 0;
+        for (int widen = 0; widen < 64 && !move; ++widen) {
+            double low = lo, high = hi;
+            if (!fitPriceToRows(low, high, heightDev, tick, cap)) { move = next(units); break; }
+            const int64_t drawn = predict(units, low, high);
+            if (drawn == units) {
+                lo = low, hi = high;
+                return true;
+            }
+            const int P = int(std::llround(double(heightDev) * tick / (high - low)));
+            if (drawn > units) move = drawn;
+            else if (P <= 1) move = next(units);
+            else cap = P - 1;
+        }
+        units = move ? move : next(units);
+    }
+    return false;
+}
 
 struct AutoPriceFit {
     double lo = 0, hi = 0, tick = 0;

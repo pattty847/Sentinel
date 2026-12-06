@@ -77,6 +77,12 @@ Cameras camerasFor(const CameraInputs& camera) {
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);
   c.drawn = chart_raster::composeAxes(timeCam, timeMoves, priceCam, priceMoves, c.rest);
+  // A frame never draws rows thinner than the display's coverage loop covers (before a
+  // coarser tick commits, a zoom-out glide waits at that scale, the anchor kept).
+  if (priceMoves)
+    c.drawn = chart_raster::withMinRows(
+        c.drawn, 1.0 / double(chart_raster::kCoverageCellsPerAxis - 1),
+        glide_.price.active ? glide_.price.anchorPrice : in.maxPrice - in.anchorFracY * (in.maxPrice - in.minPrice));
   if (c.drawn.free) {
     c.binView.emplace();
     c.binView->timeLo = std::min(timeLo, c.drawn.drawnStartMs);
@@ -136,6 +142,14 @@ chart_raster::TickAt ChartCamera::tickPredictor(qint64 start, qint64 end, double
     const int64_t units = ticks_.predictTickUnits(view);
     return units > 0 ? heatmap::fromUnits(units, environment_.priceScale()) : 0.0;
   };
+}
+
+double ChartCamera::panFloorY() const {
+  const auto rest = restCameraNow(false);
+  if (!rest.valid || !(rest.rowPxF > 0) || !(view_.getMinPrice() >= 0)) return -INFINITY;
+  const double pricePerDevicePx = rest.tick / rest.rowPxF;
+  const double above = std::min(view_.getMinPrice(), rest.drawnMinPrice);
+  return std::ceil(-std::max(above, 0.0) / pricePerDevicePx - 1e-9) / rest.dpr;
 }
 
 bool ChartCamera::panShift(QPointF drag, qint64& timeShiftMs, double& priceShift) const {

@@ -135,10 +135,11 @@ bool buildsInView(const ResolutionSummary &summary, int64_t tickUnits, double ti
                   double priceLo, double priceHi);
 bool buildsInView(const ResolutionSummary &summary, int64_t tickUnits, double timeLoMs, double timeHiMs,
                   double priceLo, double priceHi, TickScratch &scratch);
-// The grid a Manual tick builds on in the time range: the LCM of the common ticks of the
-// present sources that divide `units` (0: none). A preset that is a multiple of it builds
-// wherever `units` builds, so drawing it instead adds no veil. Allocates nothing.
-int64_t sharedGridUnits(const ResolutionSummary &summary, int64_t units, double timeLo, double timeHi);
+// True when `coarse` builds, in every column of the view, all the rows `fine` builds there
+// (each source's bands aligned inward to the tick's bins): drawing it instead of `fine`
+// veils nothing new. Allocates nothing once the scratch has grown.
+bool keepsBuiltRows(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo, double timeHi,
+                    double priceLo, double priceHi, TickScratch &scratch);
 // Auto tick over the summary: autoTickUnitsIf (slice-T hysteresis) restricted to
 // presets that buildsInView. heightPx is physical pixels. 0 when nothing builds.
 int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLoMs, double timeHiMs,

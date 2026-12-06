@@ -134,9 +134,12 @@ inline int64_t autoTickUnits(int64_t currentUnits, int64_t commonUnits, double u
 // one device pixel per row. `current` is the tick drawn now, `unitsPerPx` price units per
 // device pixel of the view, `builds(p)` whether a coarser preset p may be drawn instead.
 // - Requested rows of at least 1 px: the requested tick.
-// - Finer: the finest preset above it that builds with rows of at least 1 px.
-// - A coarser current tick stays while its rows are at least 1 px and no finer candidate
-//   (the requested one included) has rows of 1 + h; then the finest such one.
+// - Finer: the finest preset above it that builds with rows of at least 1 px; when none
+//   builds, the finest preset with such rows (buildability only ever coarsens or veils,
+//   it never leaves rows under 1 px).
+// - A coarser current tick stays while its rows are at least 1 px (and it builds, or
+//   nothing does) and no finer candidate (the requested one included) has rows of 1 + h;
+//   then the finest such one.
 // A fixed point: re-evaluating at the same zoom returns the same tick. The whole ladder
 // is searched (no menu cap). Past its end the requested tick stays (rows under 1 px).
 template <class Builds>
@@ -144,16 +147,22 @@ inline int64_t flooredTickUnitsIf(int64_t requested, int64_t current, double uni
                                   double hysteresis) {
     if (!isPresetUnits(requested) || !std::isfinite(unitsPerPx) || !(unitsPerPx > 0)) return requested;
     const double h = std::isfinite(hysteresis) ? std::clamp(hysteresis, 0.0, 0.9) : 0.0;
-    auto atLeast = [&](double minPx) {
+    // Rows of exactly one pixel (a fit of P = 1) count as one pixel despite rounding.
+    auto rows = [&](int64_t p) { return double(p) / unitsPerPx * (1 + 1e-9); };
+    auto search = [&](double minPx, bool anyPreset) {
         for (const auto p : presetLadderUnits())
-            if (p >= requested && double(p) / unitsPerPx >= minPx && (p == requested || builds(p))) return p;
+            if (p >= requested && rows(p) >= minPx && (p == requested || anyPreset || builds(p))) return p;
         return int64_t{0};
     };
-    if (current > requested && isPresetUnits(current) && double(current) / unitsPerPx >= 1 && builds(current)) {
+    const bool coarsened = current > requested && isPresetUnits(current) && rows(current) >= 1;
+    if (!coarsened && rows(requested) >= 1) return requested;
+    const int64_t builtFloor = search(1, false);
+    auto atLeast = [&](double minPx) { return builtFloor > 0 ? search(minPx, false) : search(minPx, true); };
+    if (coarsened && (builtFloor == 0 || builds(current))) {
         const int64_t finer = atLeast(1 + h);
         return finer > 0 && finer < current ? finer : current;
     }
-    if (double(requested) / unitsPerPx >= 1) return requested;
+    if (rows(requested) >= 1) return requested;
     const int64_t floor = atLeast(1);
     return floor > 0 ? floor : requested;
 }

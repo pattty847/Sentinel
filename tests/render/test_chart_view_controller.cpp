@@ -138,4 +138,43 @@ TEST(PriceCameraLimits, TheZeroFloorMovesTheWindowUpWithItsSpan) {
     EXPECT_DOUBLE_EQ(hi, 0.000008);
 }
 
+// The price that sets the zoom-out limit: none while the window is another symbol's
+// (reseed or carry pending), then the book mid, the last trade, the recording's recent
+// mid, the newest visible close.
+TEST(PriceCameraLimits, TheReferencePriceChain) {
+    int recentReads = 0, closeReads = 0;
+    auto recent = [&](double v) { return [&recentReads, v] { ++recentReads; return v; }; };
+    auto close = [&](double v) { return [&closeReads, v] { ++closeReads; return v; }; };
+    EXPECT_EQ(chart::referencePrice({true, false, 101, 102}, recent(103), close(104)), 0) << "reseed pending";
+    EXPECT_EQ(chart::referencePrice({false, true, 101, 102}, recent(103), close(104)), 0) << "carry pending";
+    EXPECT_EQ(chart::referencePrice({false, false, 101, 102}, recent(103), close(104)), 101) << "book mid";
+    EXPECT_EQ(chart::referencePrice({false, false, 0, 102}, recent(103), close(104)), 102) << "last trade";
+    EXPECT_EQ(recentReads, 0);
+    EXPECT_EQ(chart::referencePrice({false, false, 0, 0}, recent(103), close(104)), 103) << "recording mid";
+    EXPECT_EQ(closeReads, 0);
+    EXPECT_EQ(chart::referencePrice({false, false, 0, 0}, recent(0), close(104)), 104) << "newest close";
+    EXPECT_EQ(chart::referencePrice({false, false, 0, 0}, recent(0), close(0)), 0) << "nothing known";
+}
+
+// The controller installs the limit from that chain (book mid 97,000 -> 2 x 131,072; the
+// recording mid 103 when no live price -> 2 x 128).
+TEST(PriceCameraLimits, TheControllerLimitFollowsTheReferenceChain) {
+    FakeEnvironment environment;
+    FakeSink sink;
+    chart::PublishedFrame published;
+    chart::ChartViewController controller(environment, sink, environment, published);
+    controller.viewPtr()->setViewport(100, 200, 10.0, 20.0);
+    controller.applyGpuLimits();
+    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 256) << "the recording's recent mid";
+    controller.session().lastTrade = 600;
+    controller.applyGpuLimits();
+    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 2048) << "the last trade";
+    controller.session().bookMid = 97'000;
+    controller.applyGpuLimits();
+    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << "the book mid";
+    controller.flags().reseedPrice = true;
+    controller.applyGpuLimits();
+    EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 0) << "a symbol switch pending: no limit";
+}
+
 } // namespace

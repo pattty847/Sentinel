@@ -256,15 +256,27 @@ bool buildsInView(const ResolutionSummary &summary, int64_t tick, double timeLo,
     return buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi, scratch);
 }
 
-int64_t sharedGridUnits(const ResolutionSummary &summary, int64_t units, double timeLo, double timeHi) {
-    int64_t grid = 0;
+bool keepsBuiltRows(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo, double timeHi,
+                    double priceLo, double priceHi, TickScratch &scratch) {
+    const auto rows = binsInView(priceLo, priceHi, summary.priceScale, fine);
+    if (!rows || coarse <= 0) return false;
+    auto &[builtFine, builtCoarse, unused, needed, lost] = scratch;
     for (const auto &column : summary.columns) {
         if (!inView(column, summary.tfMs, timeLo, timeHi)) continue;
-        for (const auto &source : column.sources)
-            if (source.state == BucketState::Present && buildsOn(units, source.commonUnits))
-                grid = grid ? std::lcm(grid, source.commonUnits) : source.commonUnits;
+        builtFine.clear();
+        builtCoarse.clear();
+        for (const auto &source : column.sources) {
+            if (source.state != BucketState::Present) continue;
+            if (buildsOn(fine, source.commonUnits)) appendInward(source.bands, fine, builtFine);
+            if (buildsOn(coarse, source.commonUnits)) appendInward(source.bands, coarse, builtCoarse);
+        }
+        unite(builtFine);
+        unite(builtCoarse);
+        intersect(builtFine, std::span(&*rows, 1), needed);
+        subtract(needed, builtCoarse, lost);
+        if (!lost.empty()) return false;
     }
-    return grid;
+    return true;
 }
 
 int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,

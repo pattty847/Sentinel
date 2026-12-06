@@ -202,6 +202,15 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
     return cam.valid ? cam : to;
 }
 
+RasterCamera withMinRows(RasterCamera cam, double minRowPx, double anchorPrice) {
+    if (!cam.valid || !(cam.rowPxF < minRowPx) || !(minRowPx > 0) || !std::isfinite(anchorPrice)) return cam;
+    const double y = cam.yDev(anchorPrice);
+    cam.rowPxF = minRowPx;
+    cam.topF = y + anchorPrice * minRowPx / cam.tick;
+    finishFree(cam);
+    return cam;
+}
+
 RasterCamera shiftedRaster(RasterCamera cam, double dxDev, double dyDev) {
     if (!cam.valid || (dxDev == 0.0 && dyDev == 0.0)) return cam;
     cam.leftF -= dxDev;
@@ -484,18 +493,15 @@ std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDe
     int64_t units = heatmap::flooredTickUnitsIf(heatmap::autoTickUnitsIf(currentUnits, unitsPerPx, fits, params),
                                                 drawnUnits, unitsPerPx, fits, params.hysteresis);
     if (units <= 0) return std::nullopt;
+    // A fixed point of the frame's own rule: with the tick published as the fitted one, the
+    // floor the frame applies over the fitted window (from the drawn tick) draws that tick.
     double fitLo = lo, fitHi = hi;
-    if (!fitPriceToRows(fitLo, fitHi, heightDev, heatmap::fromUnits(units, priceScale), maxRowPx)) return std::nullopt;
-    // The frame judges the floor over the fitted (wider) window: one more pass there keeps
-    // the fitted rows whole rows of the tick it draws (the floor only coarsens with span).
-    const int64_t drawn = heatmap::flooredTickUnitsIf(units, drawnUnits, (fitHi - fitLo) * priceScale / heightDev,
-                                                      fits, params.hysteresis);
-    if (drawn != units) {
-        units = drawn;
-        fitLo = lo, fitHi = hi;
-        if (!fitPriceToRows(fitLo, fitHi, heightDev, heatmap::fromUnits(units, priceScale), maxRowPx))
-            return std::nullopt;
-    }
+    const bool fitted = fitToPredictedTick(fitLo, fitHi, heightDev, priceScale, units, maxRowPx,
+        [&](int64_t published, double low, double high) {
+            return heatmap::flooredTickUnitsIf(published, drawnUnits, (high - low) * priceScale / heightDev,
+                [&](int64_t candidate) { return builds(candidate, low, high); }, params.hysteresis);
+        });
+    if (!fitted) return std::nullopt;
     const double tick = heatmap::fromUnits(units, priceScale);
     return AutoPriceFit{fitLo, fitHi, tick, units, int(std::llround(heightDev * tick / (fitHi - fitLo)))};
 }

@@ -15,7 +15,9 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     bool attached() const override { return true; }
     chart::SurfaceFacts surface() const override { return size; }
     double drawnTick() const override { return tick; }
-    double priceScale() const override { return 1; }
+    double scale = 1;
+    heatmap::AutoTickParams autoParams{1, .1};
+    double priceScale() const override { return scale; }
     bool manualTick() const override { return manual; }
     bool hasCurrentResolution() const override { return resolution; }
     bool priceScaleCurrent() const override { return true; }
@@ -34,7 +36,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override { return predict ? predict(view) : 1; }
     bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return buildable; }
     int64_t autoTickState() const override { return 1; }
-    heatmap::AutoTickParams autoTickParams() const override { return {1, .1}; }
+    heatmap::AutoTickParams autoTickParams() const override { return autoParams; }
     bool setAutoPriceTick(std::optional<int64_t> units) override {
         ++decisions;
         const bool changed = decision != units;
@@ -213,9 +215,8 @@ TEST_F(PriceFitterTest, HeatmapAloneFitZoomsUntilTheTextIsReadable) {
     const auto coarser = fitter.gpuFitPriceWindow(1000, 11000, false);
     ASSERT_TRUE(coarser);
     EXPECT_NEAR(100 * 5 / (coarser->second - coarser->first), 17, 1e-9) << "rows of the tick drawn there";
-    env.predict = nullptr;
     env.manual = true;
-    env.tick = 5;
+    env.tick = 5; // the frame draws the Manual $5 there
     env.size.dpr = 1;
     const auto manual = fitter.gpuFitPriceWindow(1000, 11000, false);
     ASSERT_TRUE(manual);
@@ -337,6 +338,81 @@ TEST_F(PriceFitterTest, OnePriceFitSetsExactlyWholeRows) {
     const double span = fit->second - fit->first;
     EXPECT_NEAR(span, 160, 1e-9);
     EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {2, 16, true, 1.0, 320 / 160.000025}));
+}
+
+// A Manual tick that builds nowhere in view: the frame draws the plain one-pixel floor,
+// so the fit contains the candles on whole rows of it (it used to keep $0.01 rows of
+// 0.18 px and return the unsnapped window, which the rest camera then drew narrower).
+TEST_F(PriceFitterTest, AManualTickThatBuildsNowhereStillFitsTheCandles) {
+    env.manual = true;
+    env.scale = 100;
+    env.tick = 0.01;
+    env.size = {100, 400, 1};
+    view.setViewportSize(100, 400);
+    env.predict = [this](const heatmap::gpu::ViewWindow& v) {
+        const double unitsPerPx = (v.priceHi - v.priceLo) * env.scale / 400;
+        return heatmap::flooredTickUnitsIf(1, 1, unitsPerPx, [](int64_t) { return false; }, 0.25);
+    };
+    bar(4000, 100, 120);
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(fit);
+    EXPECT_LE(fit->first, 100 - 20 * chart::PriceFitter::kFitPriceMargin);
+    EXPECT_GE(fit->second, 120 + 20 * chart::PriceFitter::kFitPriceMargin);
+    const double tick = heatmap::fromUnits(env.predict({1000, 11000, fit->first, fit->second}), 100);
+    const double rows = 400 * tick / (fit->second - fit->first);
+    EXPECT_GE(rows, 1.0 - 1e-9);
+    EXPECT_NEAR(rows, std::round(rows), 1e-9) << "whole rows of the tick the frame draws";
+}
+
+// The Manual fit is a fixed point of the frame's prediction (the reviewer's case: H 400,
+// price scale 100, Manual $2 drawn at $5, h 0.25, margined [9680, 10320]; it used to return
+// $2.50 rows the frame then drew at $5).
+TEST_F(PriceFitterTest, AManualFitIsAFixedPointOfThePrediction) {
+    env.manual = true;
+    env.scale = 100;
+    env.tick = 5;
+    env.size = {100, 400, 1};
+    view.setViewportSize(100, 400);
+    view.setViewport(1000, 11000, 9000, 11000);
+    env.predict = [this](const heatmap::gpu::ViewWindow& v) {
+        const double unitsPerPx = (v.priceHi - v.priceLo) * env.scale / 400;
+        return heatmap::flooredTickUnitsIf(200, 500, unitsPerPx, [](int64_t) { return true; }, 0.25);
+    };
+    const double half = 320 / (1 + 2 * chart::PriceFitter::kFitPriceMargin);
+    bar(4000, 10000 - half, 10000 + half);
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(fit);
+    const int64_t drawn = env.predict({1000, 11000, fit->first, fit->second});
+    const double rows = 400 * heatmap::fromUnits(drawn, 100) / (fit->second - fit->first);
+    EXPECT_NEAR(rows, std::round(rows), 1e-9) << "whole rows of the tick the frame draws over the fit (" << drawn << ")";
+    EXPECT_LE(fit->first, 9680 + 1e-6);
+    EXPECT_GE(fit->second, 10320 - 1e-6);
+}
+
+// The heatmap-alone fit is one joint choice of tick and row height: rows of
+// max(text row, minRowPx * (1 + h)) of the finest tick the frame draws there. The
+// reviewer's case: H 400, price scale 100, finest $0.01, Auto minRowPx 32 and h 0.25,
+// text row 18: 40 px rows of $0.01 (it used to end at 18 px rows priced for $5, drawn $10).
+TEST_F(PriceFitterTest, TheHeatmapAloneFitIsAJointChoiceTheFrameKeeps) {
+    env.candlesShown = false;
+    env.scale = 100;
+    env.finest = 0.01;
+    env.textRow = 18;
+    env.autoParams = {32, 0.25};
+    env.size = {100, 400, 1};
+    view.setViewportSize(100, 400);
+    controller.session().bookMid = 104;
+    env.predict = [this](const heatmap::gpu::ViewWindow& v) {
+        const double unitsPerPx = (v.priceHi - v.priceLo) * env.scale / 400;
+        const auto all = [](int64_t) { return true; };
+        const int64_t pick = heatmap::autoTickUnitsIf(1, unitsPerPx, all, env.autoParams);
+        return heatmap::flooredTickUnitsIf(pick, 1, unitsPerPx, all, env.autoParams.hysteresis);
+    };
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, false);
+    ASSERT_TRUE(fit);
+    EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 104);
+    EXPECT_EQ(env.predict({1000, 11000, fit->first, fit->second}), 1) << "the frame keeps the finest tick";
+    EXPECT_NEAR(400 * 0.01 / (fit->second - fit->first), 40, 1e-9) << "rows of max(18, 32 * 1.25)";
 }
 
 TEST_F(PriceFitterTest, CandleDirtyRefitHook) {

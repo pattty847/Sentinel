@@ -67,12 +67,12 @@ void ChartViewController::applyGpuLimits() {
 }
 
 PriceSpanLimits ChartViewController::priceLimits() {
-    // After a symbol switch the stored window is the previous symbol's until the new one is
-    // seeded or carried: no maximum from the new price until then.
-    const bool stale = flags().reseedPrice || priceFitter_.priceCarry().has_value();
-    const double live = stale ? 0.0 : gpuLivePrice();
-    return priceSpanLimits(environment_.attached() ? environment_.limits().finestTick : 0.0,
-                           stale || live > 0 ? live : priceFitter_.newestClose());
+    const PriceReferenceInputs inputs{flags().reseedPrice, priceFitter_.priceCarry().has_value(), session_.bookMid,
+                                      session_.lastTrade};
+    const double reference = referencePrice(
+        inputs, [this] { return environment_.attached() ? environment_.recentMidPrice() : 0.0; },
+        [this] { return priceFitter_.newestClose(); });
+    return priceSpanLimits(environment_.attached() ? environment_.limits().finestTick : 0.0, reference);
 }
 
 void ChartViewController::syncGpuView() {

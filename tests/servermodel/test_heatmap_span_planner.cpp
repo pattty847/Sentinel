@@ -181,6 +181,28 @@ TEST(HeatmapSpanPlanner, ManualOffersEveryBuildablePresetAndNamesVeiledRanges) {
     EXPECT_TRUE(veiledRanges(s, 500, 0, 2 * tf, 94.5, 105.2).empty());
     EXPECT_TRUE(veiledRanges(s, 100, 0, 2 * tf, 96, 104).empty());
 }
+// A coarser Manual tick must still build every row the Manual tick builds (bands aligned
+// inward to each tick's bins). Fine $1 band [9500, 10500), deep $5 over [0, 20000): at 150
+// units per device px, $2 would lose [9500, 9600) and [10400, 10500) (the deep source
+// cannot build it); $5 keeps them. The floor then draws $5.
+TEST(HeatmapSpanPlanner, ACoarserManualTickKeepsEveryRowTheManualTickBuilds) {
+    const auto fine = data(100, 9500, 10500), coarse = data(500, 0, 20000);
+    const auto s = summary(fine, coarse);
+    TickScratch scratch;
+    EXPECT_FALSE(keepsBuiltRows(s, 100, 200, 0, 2 * tf, 94, 106, scratch));
+    EXPECT_FALSE(keepsBuiltRows(s, 100, 250, 0, 2 * tf, 94, 106, scratch));
+    EXPECT_TRUE(keepsBuiltRows(s, 100, 500, 0, 2 * tf, 94, 106, scratch));
+    EXPECT_TRUE(keepsBuiltRows(s, 100, 100, 0, 2 * tf, 94, 106, scratch));
+    const int64_t drawn = flooredTickUnitsIf(100, 0, 150, [&](int64_t p) {
+        return keepsBuiltRows(s, 100, p, 0, 2 * tf, 94, 106, scratch);
+    }, 0.25);
+    EXPECT_EQ(drawn, 500);
+    // Inside the band only the fine rows matter: $2 builds them all there.
+    EXPECT_TRUE(keepsBuiltRows(s, 100, 200, 0, 2 * tf, 96, 104, scratch));
+    // A Manual tick that builds nothing in view loses nothing: the plain floor.
+    EXPECT_TRUE(keepsBuiltRows(s, 100, 200, 5 * tf, 6 * tf, 94, 106, scratch));
+}
+
 TEST(HeatmapSpanPlanner, CoverageHolesCannotClaimTheFineBand) {
     auto fine = data(100, 9500, 10500);
     const auto coarse = data(500, 0, 20000);
