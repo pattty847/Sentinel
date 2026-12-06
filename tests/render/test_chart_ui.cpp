@@ -444,9 +444,8 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
     EXPECT_FALSE(header->property("tipItem").value<QQuickItem *>());
 }
 
-// "On" is never a box. Every on layer has an underline; the primary layer (the mode
-// controller's field, while that layer is on) has the amber word and underline.
-// Other on layers have neutral underlines, and the current timeframe has a teal one.
+// "On" is never a box. Every on layer has the amber word and underline, regardless
+// of the mode controller's primary field. The current timeframe has a teal underline.
 // Hover fills but keeps the ink; a disabled control is dim and unmarked.
 TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     StripView strip(1920);
@@ -461,29 +460,47 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(mark("headerFootprint"), "layer");
     EXPECT_EQ(markColor("headerFootprint"), QColor("#C58A1E"));
     EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A"));
-    EXPECT_EQ(mark("headerHeatmap"), "on");
-    EXPECT_EQ(markColor("headerHeatmap"), QColor("#8B929C"));
-    EXPECT_EQ(ink("headerHeatmap"), QColor("#E6EDF3"));
-    EXPECT_EQ(mark("headerCandles"), "on");
-    EXPECT_EQ(markColor("headerCandles"), QColor("#8B929C"));
+    EXPECT_EQ(mark("headerHeatmap"), "layer");
+    EXPECT_EQ(markColor("headerHeatmap"), QColor("#C58A1E"));
+    EXPECT_EQ(ink("headerHeatmap"), QColor("#F2A33A"));
+    EXPECT_EQ(mark("headerCandles"), "layer");
+    EXPECT_EQ(markColor("headerCandles"), QColor("#C58A1E"));
+    EXPECT_EQ(ink("headerCandles"), QColor("#F2A33A"));
     EXPECT_EQ(ink("headerTpo"), QColor("#9AA5B1")) << "off";
-    int amberMarks = 0;
+    int amberMarks = 0, greyMarks = 0;
     for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerTpo", "headerVolumeProfile"})
-        amberMarks += mark(name) == "layer";
-    EXPECT_EQ(amberMarks, 1);
-    strip.model.setPrimaryField(2); // TPO is primary but off: the on layers keep neutral marks
+        if (!mark(name).isEmpty()) {
+            amberMarks += markColor(name) == QColor("#C58A1E");
+            greyMarks += markColor(name) == QColor("#8B929C");
+        }
+    EXPECT_EQ(amberMarks, 3);
+    EXPECT_EQ(greyMarks, 0);
+    strip.model.setPrimaryField(2); // an off primary field changes no on-layer marks
     settleViews();
-    EXPECT_EQ(mark("headerFootprint"), "on");
-    EXPECT_EQ(mark("headerHeatmap"), "on");
-    EXPECT_EQ(mark("headerCandles"), "on");
-    EXPECT_EQ(mark("headerTpo"), "");
-    EXPECT_EQ(ink("headerFootprint"), QColor("#E6EDF3"));
-    strip.model.setPrimaryField(1);
-    strip.model.setModeState({false, true, false, false, true});
-    settleViews();
-    EXPECT_EQ(mark("headerHeatmap"), "") << "off: no underline";
-    EXPECT_EQ(mark("headerCandles"), "on");
     EXPECT_EQ(mark("headerFootprint"), "layer");
+    EXPECT_EQ(mark("headerHeatmap"), "layer");
+    EXPECT_EQ(mark("headerCandles"), "layer");
+    EXPECT_EQ(mark("headerTpo"), "");
+    EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A"));
+    strip.model.setPrimaryField(1);
+    strip.model.setModeState({true, false, false, false, true});
+    settleViews();
+    EXPECT_EQ(strip.model.primaryField(), 1);
+    EXPECT_EQ(mark("headerFootprint"), "") << "off: no underline";
+    EXPECT_EQ(ink("headerFootprint"), QColor("#9AA5B1")) << "off: dim word";
+    EXPECT_EQ(mark("headerCandles"), "layer");
+    EXPECT_EQ(mark("headerHeatmap"), "layer");
+    EXPECT_EQ(markColor("headerCandles"), QColor("#C58A1E"));
+    EXPECT_EQ(markColor("headerHeatmap"), QColor("#C58A1E"));
+    EXPECT_EQ(ink("headerCandles"), QColor("#F2A33A"));
+    EXPECT_EQ(ink("headerHeatmap"), QColor("#F2A33A"));
+    strip.model.setModeState({true, true, true, true, true});
+    settleViews();
+    for (const char *name : {"headerTpo", "headerVolumeProfile"}) {
+        EXPECT_EQ(mark(name), "layer") << name;
+        EXPECT_EQ(markColor(name), QColor("#C58A1E")) << name;
+        EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
+    }
     strip.model.setModeState({true, true, false, false, true});
     strip.model.setTimeframeMs(60000);
     settleViews();
@@ -507,7 +524,7 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     strip.control("headerFootprint")->setProperty("forceState", "hover");
     settleViews();
     EXPECT_EQ(ink("headerTpo"), offInk) << "hover keeps an off layer's ink";
-    EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A")) << "hover keeps the primary layer's ink";
+    EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A")) << "hover keeps an on layer's ink";
     EXPECT_EQ(mark("headerFootprint"), "layer");
     strip.model.setChartAttached(false);
     settleViews();

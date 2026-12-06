@@ -266,7 +266,6 @@ TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {
     ASSERT_TRUE(strip);
     strip->setWidth(1920);
     strip->setProperty("footprint", true);
-    strip->setProperty("primaryField", 1);
     QCoreApplication::processEvents();
 
     const auto control = [&](const char *name) { return strip->findChild<QQuickItem *>(name); };
@@ -277,22 +276,24 @@ TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {
     const auto markColor = [&](const char *name) {
         return control(name)->findChild<QQuickItem *>("mark")->property("color").value<QColor>();
     };
-    EXPECT_EQ(mark("headerCandles"), "on");
-    EXPECT_EQ(mark("headerHeatmap"), "on");
-    EXPECT_EQ(mark("headerFootprint"), "layer");
-    EXPECT_EQ(markColor("headerCandles"), QColor("#8B929C"));
-    EXPECT_EQ(markColor("headerHeatmap"), QColor("#8B929C"));
-    EXPECT_EQ(markColor("headerFootprint"), QColor("#C58A1E"));
-    int primaryMarks = 0;
-    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerTpo", "headerVolumeProfile"})
-        primaryMarks += mark(name) == "layer";
-    EXPECT_EQ(primaryMarks, 1);
+    const auto ink = [&](const char *name) { return control(name)->property("ink").value<QColor>(); };
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint"}) {
+        EXPECT_EQ(mark(name), "layer") << name;
+        EXPECT_EQ(markColor(name), QColor("#C58A1E")) << name;
+        EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
+        EXPECT_NE(markColor(name), QColor("#8B929C")) << name;
+    }
+    EXPECT_EQ(mark("headerTpo"), "");
+    EXPECT_EQ(mark("headerVolumeProfile"), "");
 
-    strip->setProperty("heatmap", false);
+    strip->setProperty("footprint", false);
     QCoreApplication::processEvents();
-    EXPECT_EQ(mark("headerHeatmap"), "");
-    EXPECT_EQ(mark("headerCandles"), "on");
-    EXPECT_EQ(mark("headerFootprint"), "layer");
+    EXPECT_EQ(mark("headerFootprint"), "");
+    for (const char *name : {"headerCandles", "headerHeatmap"}) {
+        EXPECT_EQ(mark(name), "layer") << name;
+        EXPECT_EQ(markColor(name), QColor("#C58A1E")) << name;
+        EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
+    }
 
     QQmlComponent timeframeComponent(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/header/HButton.qml"));
     ASSERT_EQ(timeframeComponent.status(), QQmlComponent::Ready) << timeframeComponent.errorString().toStdString();

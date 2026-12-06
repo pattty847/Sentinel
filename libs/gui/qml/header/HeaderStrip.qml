@@ -17,7 +17,6 @@ Item {
     property bool footprint: false
     property bool tpo: false
     property bool volumeProfile: false
-    property int primaryField: 0             // ChartModeController::PrimaryField: 0 heatmap, 1 footprint, 2 TPO, 3 VP
     property bool tickAvailable: true
     property bool tickManual: false
     property string tickText: "$5"
@@ -248,10 +247,10 @@ Item {
                 spacing: HeaderTokens.gap
                 enabled: root.chartAttached
                 HButton { objectName: "headerCandles"; segment: true; text: "Candles"; tip: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
-                HButton { objectName: "headerHeatmap"; segment: true; primary: root.primaryField === 0; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
-                HButton { objectName: "headerFootprint"; segment: true; primary: root.primaryField === 1; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
-                HButton { objectName: "headerTpo"; segment: true; primary: root.primaryField === 2; text: "TPO"; tip: "TPO"; checked: root.tpo; forceState: root.labForce.tpo || ""; onClicked: root.tpoToggled(!root.tpo) }
-                HButton { objectName: "headerVolumeProfile"; segment: true; primary: root.primaryField === 3; text: "VP"; tip: "Volume profile"; checked: root.volumeProfile; forceState: root.labForce.vp || ""; onClicked: root.volumeProfileToggled(!root.volumeProfile) }
+                HButton { objectName: "headerHeatmap"; segment: true; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
+                HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
+                HButton { objectName: "headerTpo"; segment: true; text: "TPO"; tip: "TPO"; checked: root.tpo; forceState: root.labForce.tpo || ""; onClicked: root.tpoToggled(!root.tpo) }
+                HButton { objectName: "headerVolumeProfile"; segment: true; text: "VP"; tip: "Volume profile"; checked: root.volumeProfile; forceState: root.labForce.vp || ""; onClicked: root.volumeProfileToggled(!root.volumeProfile) }
             }
             HDivider {}
             component TfRow: Row {

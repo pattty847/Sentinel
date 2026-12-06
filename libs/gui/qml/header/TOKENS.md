@@ -15,19 +15,18 @@ The in-window strip above the chart. Values live in `HeaderTokens.qml`; this is 
 | `stripEdge` | `#5E6670` | the 1 px line under the strip, the only edge between strip and chart |
 | `popupLine` | `#3A424C` | pop-up border |
 | `menuHover` | `#252B33` | hovered or current pop-up row |
-| `text` | `#E6EDF3` | symbol, values, anything on |
+| `text` | `#E6EDF3` | symbol, values, checked choices |
 | `text2` | `#9AA5B1` | layers and timeframes that are off, icons |
 | `text3` | `#8A94A0` | captions, tags, chevrons |
 | `textOff` | `#4A525B` | disabled only |
-| `onLayer` | `#F2A33A` | the primary layer's word |
-| `onLayerMark` | `#C58A1E` | its underline; the liquidity range's selected span |
-| `onMark` | `#8B929C` | other on layers' underlines |
+| `onLayer` | `#F2A33A` | every on layer's word |
+| `onLayerMark` | `#C58A1E` | every on layer's underline; the liquidity range's selected span |
 | `onChoiceMark` | `#0E9EB4` | the current timeframe's underline |
 | `markOff` | `#2A2F36` | the liquidity range's track outside the range |
 | `accent` | `#00AAFF` | focus ring and caret only; never a fill |
 | `warn` | `#E6C07B` | veiled-tick mark, with "!" |
 
-Amber, grey and teal marks are 2 px underlines; amber also marks the range span and primary word. None is a fill.
+Amber layer and teal timeframe marks are 2 px underlines; amber also marks the range span and every on layer's word. None is a fill.
 
 ## Type
 
@@ -62,8 +61,7 @@ Captions: TICK, BARS (candle style), LIQ, SESSION, LAYOUT. A caption sits 10 px 
 | State | Look |
 |---|---|
 | Layer off / timeframe off | `text2`, Regular |
-| Layer on, not primary | `text`, Medium, `onMark` underline |
-| Primary layer (on, and the mode controller's primary field) | `onLayer`, Medium, `onLayerMark` underline |
+| Layer on | `onLayer`, Medium, `onLayerMark` underline |
 | Current timeframe | `text`, Medium, `onChoiceMark` underline |
 | Hover / pressed | fill `hover` / `press`; a layer, timeframe or icon keeps its ink, so hover never looks like on |
 | Disabled | `textOff`, no underline, no hover |

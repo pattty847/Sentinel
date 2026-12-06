@@ -4,7 +4,7 @@ import "."
 // The chart's header strip bound to its C++ model (HeaderStripModel). Without a model
 // the strip is hidden and takes no height. The owner shows tipItem's tooltip.
 // Under the strip's edge a 3 px gutter of plot background keeps heatmap cells off the
-// edge, so the strip's amber, grey and teal underlines never read as data.
+// edge, so the strip's amber layer and teal timeframe underlines never read as data.
 Item {
     id: header
     property QtObject model: null
@@ -45,7 +45,6 @@ Item {
         footprint: m ? m.footprint : false
         tpo: m ? m.tpo : false
         volumeProfile: m ? m.volumeProfile : false
-        primaryField: m ? m.primaryField : 0
         chartAttached: m ? m.chartAttached : false
         tickAvailable: m ? m.tickAvailable : false
         tickManual: m ? m.tickManual : false
