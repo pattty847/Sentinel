@@ -18,7 +18,7 @@ int stepPixels(double r, int previous) {
     return static_cast<int>(std::clamp(std::round(r), 1.0, double(kMaxCellPx)));
 }
 
-bool wholeRowView(int heightDev, double tick, double priceSpan) {
+bool wholeRowView(int heightDev, double tick, double priceSpan, double tolerancePx) {
     if (heightDev <= 0 || !std::isfinite(tick) || !(tick > 0) || !std::isfinite(priceSpan) || !(priceSpan > 0))
         return false;
     const double r = double(heightDev) * tick / priceSpan;
@@ -26,7 +26,16 @@ bool wholeRowView(int heightDev, double tick, double priceSpan) {
     const double whole = std::round(r);
     // Drawing P rows instead of r moves the chart's far edge by H * |r - P| / r device px.
     return whole >= 1 && whole <= double(kMaxCellPx) &&
-           double(heightDev) * std::abs(r - whole) / r <= kWholeRowTolerancePx;
+           double(heightDev) * std::abs(r - whole) / r <= tolerancePx;
+}
+
+bool restsFree(int heightDev, double tick, double priceSpan, RasterStep previous) {
+    if (heightDev <= 0 || !(tick > 0) || !(priceSpan > 0)) return false;
+    if (!(double(heightDev) * tick / priceSpan >= kMinFreeRowPx)) return false;
+    const double tolerance = previous.rowPx <= 0 ? kWholeRowTolerancePx
+                             : previous.freePrice ? kWholeRowTolerancePx / kWholeRowHysteresis
+                                                  : kWholeRowTolerancePx * kWholeRowHysteresis;
+    return !wholeRowView(heightDev, tick, priceSpan, tolerance);
 }
 
 int maxColumnPixels(double tfMs) {
@@ -87,7 +96,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.colPxF = C;
     cam.topF = double(cam.topRowIndex);
     cam.leftF = double(cam.leftColIndex);
-    if (!wholeRowView(cam.heightDev, tick, priceSpan)) {
+    if (restsFree(cam.heightDev, tick, priceSpan, previous)) {
         // Not a whole-row view: the price axis rests on exactly the stored window.
         cam.rowPxF = rRow;
         cam.topF = fracY * double(cam.heightDev) + anchorPrice * rRow / tick + double(std::llround(dragY));
@@ -161,9 +170,12 @@ bool sameTimeAxis(const RasterCamera &a, const RasterCamera &b) {
 }
 
 bool samePriceAxis(const RasterCamera &a, const RasterCamera &b) {
-    return a.valid && b.valid && a.tick == b.tick && a.rowPx == b.rowPx && a.topRowIndex == b.topRowIndex &&
-           a.heightDev == b.heightDev && a.dpr == b.dpr && a.free == b.free &&
-           (!a.free || (a.rowPxF == b.rowPxF && a.topF == b.topF));
+    if (!a.valid || !b.valid || a.tick != b.tick || a.heightDev != b.heightDev || a.dpr != b.dpr || a.free != b.free)
+        return false;
+    // A free axis by its scale and origin (a translated end carries a commit's rounding).
+    if (a.free)
+        return std::abs(a.rowPxF - b.rowPxF) <= 1e-9 * a.rowPxF && std::abs(a.topF - b.topF) <= 1e-6;
+    return a.rowPx == b.rowPx && a.topRowIndex == b.topRowIndex;
 }
 
 RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
@@ -193,11 +205,11 @@ RasterCamera shiftedRaster(RasterCamera cam, double dxDev, double dyDev) {
     if (!cam.valid || (dxDev == 0.0 && dyDev == 0.0)) return cam;
     cam.leftF -= dxDev;
     cam.topF += dyDev;
+    cam.leftColIndex -= std::llround(dxDev);
+    cam.topRowIndex += std::llround(dyDev);
     if (cam.free) {
         finishFree(cam);
     } else {
-        cam.leftColIndex -= std::llround(dxDev);
-        cam.topRowIndex += std::llround(dyDev);
         cam.leftF = double(cam.leftColIndex);
         cam.topF = double(cam.topRowIndex);
         cam.drawnStartMs = double(cam.leftColIndex) * cam.tfMs / cam.colPx;

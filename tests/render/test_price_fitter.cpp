@@ -212,6 +212,27 @@ TEST_F(PriceFitterTest, OnePriceKeepsSpanAndTick) {
     EXPECT_EQ(env.decisions, 0);
 }
 
+// One price keeps the span, but a kept span that is no whole-row view (a resize from
+// 320 to 321 px under $1 rows of 2 px) widens about its centre to whole rows containing it.
+TEST_F(PriceFitterTest, OnePriceFitAfterAResizeLandsOnWholeRows) {
+    env.size = {100, 320, 1};
+    view.setViewportSize(100, 320);
+    view.setViewport(1000, 11000, 20, 180);
+    bar(4000, 100, 100, 100, 1);
+    env.size.heightLogical = 321;
+    view.setViewportSize(100, 321);
+    for (int i = 0; i < 2; ++i) {
+        const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+        ASSERT_TRUE(fit);
+        EXPECT_TRUE(chart_raster::wholeRowView(321, 1.0, fit->second - fit->first)) << "fit " << i;
+        EXPECT_DOUBLE_EQ(fit->second - fit->first, 321.0 / 2);
+        EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 100);
+        EXPECT_LE(fit->first, 20);
+        EXPECT_GE(fit->second, 180);
+        view.setViewport(1000, 11000, fit->first, fit->second);
+    }
+}
+
 TEST_F(PriceFitterTest, CandleDirtyRefitHook) {
     bar(1000, 80, 120);
     view.setPriceFit([this](qint64 a, qint64 b, double& lo, double& hi) {

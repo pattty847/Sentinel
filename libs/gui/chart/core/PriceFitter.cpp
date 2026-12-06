@@ -183,8 +183,17 @@ std::pair<double, double> PriceFitter::onePriceRows(double centre, double curren
   }
   // The row cap holds here too: a span kept from a taller zoom widens (whole rows).
   const int H = chart_raster::devicePixels(environment_.surface().heightLogical, environment_.surface().dpr);
-  if (std::isfinite(row) && row > 0 && H > 0 && double(H) * row / (high - low) > maxRowPx() + 1e-9)
+  if (!std::isfinite(row) || !(row > 0) || H <= 0) return std::make_pair(low, high);
+  if (double(H) * row / (high - low) > maxRowPx() + 1e-9) {
     chart_raster::fitPriceToRows(low, high, H, row, maxRowPx());
+  } else if (const double rows = double(H) * row / (high - low);
+             rows >= 1 && !chart_raster::wholeRowView(H, row, high - low)) {
+    // A kept span that is no whole-row view (e.g. after a resize) widens about its centre
+    // to the nearest whole rows that contain it.
+    const double span = double(H) * row / std::floor(rows), mid = (low + high) * .5;
+    low = mid - span * .5;
+    high = mid + span * .5;
+  }
   return std::make_pair(low, high);
 }
 

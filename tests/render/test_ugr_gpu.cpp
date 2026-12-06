@@ -1430,45 +1430,95 @@ TEST_F(UgrGpu, AHighZoomReleaseKeepsTheDrawnColumns) {
 
 // Following live, the committed view advances by 0.3 device px
 // worth of time per frame (as followGpuLive moves it): between whole-pixel steps the
-// picture is byte-identical; at a step it translates by whole pixels; C is constant.
+// picture is unchanged; at a step it translates by whole pixels; C is constant. On whole
+// rows the pictures are byte-identical; on a price axis resting free (fractional rows
+// drawn with coverage) they match to within one 8-bit level.
 TEST_F(UgrGpu, FollowLiveMovesByWholePixelSteps) {
     noLabels();
-    ugr->view()->setViewport(viewLo, viewLo + 41 * minute + 3 * minute / 10, 99'900, 100'317); // 15.5 px columns
-    ASSERT_TRUE(settle()) << error.toStdString();
-    ASSERT_TRUE(wholeRows()) << error.toStdString();
-    ugr->view()->enableAutoScroll(true);
-    ASSERT_TRUE(settle()) << error.toStdString();
-    ASSERT_TRUE(ugr->view()->autoScrollEnabled());
-    auto *view = ugr->getViewState();
-    const auto cam0 = drawn();
-    ASSERT_FALSE(cam0.free);
-    ASSERT_TRUE(cam0.valid);
-    ASSERT_EQ(cam0.colPx, 15);
-    const int64_t step = int64_t(std::llround(0.3 * double(minute) / cam0.colPx));
-    const qint64 s0 = view->getVisibleTimeStart(), e0 = view->getVisibleTimeEnd();
-    const double p0 = view->getMinPrice(), p1 = view->getMaxPrice();
-    QImage previous = image;
-    int64_t m = cam0.leftColIndex;
-    int identical = 0, steps = 0;
-    for (int i = 1; i <= 40; ++i) {
-        view->setViewport(s0 + i * step, e0 + i * step, p0, p1);
-        ASSERT_TRUE(frames(1)) << error.toStdString();
-        const auto cam = drawn();
-        ASSERT_TRUE(view->isAutoScrollEnabled());
-        EXPECT_EQ(cam.colPx, cam0.colPx) << "frame " << i;
-        const int k = int(cam.leftColIndex - m);
-        if (k == 0) {
-            EXPECT_EQ(image, previous) << "frame " << i << ": no whole-pixel step, yet the picture changed";
-            ++identical;
-        } else {
-            EXPECT_EQ(shiftedDifferences(image, previous, -k, 0), 0) << "frame " << i << ": not a " << k << " px move";
-            ++steps;
+    for (const bool free : {false, true}) {
+        SCOPED_TRACE(free ? "free rows" : "whole rows");
+        ugr->view()->setViewport(viewLo, viewLo + 41 * minute + 3 * minute / 10, 99'900, 100'317); // 15.5 px columns
+        ASSERT_TRUE(settle()) << error.toStdString();
+        if (!free) ASSERT_TRUE(wholeRows()) << error.toStdString();
+        ugr->view()->enableAutoScroll(true);
+        ASSERT_TRUE(settle()) << error.toStdString();
+        ASSERT_TRUE(ugr->view()->autoScrollEnabled());
+        auto *view = ugr->getViewState();
+        const auto cam0 = drawn();
+        ASSERT_TRUE(cam0.valid);
+        ASSERT_EQ(cam0.free, free);
+        ASSERT_EQ(cam0.colPx, 15);
+        const int64_t step = int64_t(std::llround(0.3 * double(minute) / cam0.colPx));
+        const qint64 s0 = view->getVisibleTimeStart(), e0 = view->getVisibleTimeEnd();
+        const double p0 = view->getMinPrice(), p1 = view->getMaxPrice();
+        const int tolerance = free ? 1 : 0;
+        QImage previous = image;
+        int64_t m = cam0.leftColIndex;
+        int identical = 0, steps = 0;
+        for (int i = 1; i <= 40; ++i) {
+            view->setViewport(s0 + i * step, e0 + i * step, p0, p1);
+            ASSERT_TRUE(frames(1)) << error.toStdString();
+            const auto cam = drawn();
+            ASSERT_TRUE(view->isAutoScrollEnabled());
+            EXPECT_EQ(cam.colPx, cam0.colPx) << "frame " << i;
+            EXPECT_EQ(cam.free, free) << "frame " << i;
+            const int k = int(cam.leftColIndex - m);
+            if (k == 0) {
+                EXPECT_LE(shiftedDelta(image, previous, 0, 0), tolerance)
+                    << "frame " << i << ": no whole-pixel step, yet the picture changed";
+                ++identical;
+            } else {
+                EXPECT_LE(shiftedDelta(image, previous, -k, 0), tolerance) << "frame " << i << ": not a " << k << " px move";
+                ++steps;
+            }
+            previous = image;
+            m = cam.leftColIndex;
         }
-        previous = image;
-        m = cam.leftColIndex;
+        EXPECT_GE(identical, 20);
+        EXPECT_GE(steps, 10);
+        ugr->view()->enableAutoScroll(false);
     }
-    EXPECT_GE(identical, 20);
-    EXPECT_GE(steps, 10);
+}
+
+// A time-only click glide while price rests free, and a horizontal drag committed before
+// it lands: the release translates the glide's end (no rebase), so it lands when the
+// plain glide does.
+TEST_F(UgrGpu, ATimeGlideOverAFreePriceKeepsItsEndAcrossADragCommit) {
+    noLabels();
+    const int64_t lo = viewLo + minute / 3;
+    manualZoomClock();
+    struct Landed { qint64 ms = -1; int rebases = 0; bool free = false; };
+    auto run = [&](bool drag) {
+        Landed out;
+        ugr->view()->setViewport(lo, lo + 41 * minute + 3 * minute / 10, 99'900, 100'317);
+        if (!settle()) return out;
+        out.free = drawn().free;
+        const qint64 t0 = clockMs;
+        const int rebases = ugr->glideRebasesForTest();
+        ugr->view()->zoomTimeClicks(1, 320);
+        if (drag) {
+            if (!frameAt(t0 + 40)) return out;
+            ugr->view()->beginPanAt(320, 160);
+            ugr->view()->updatePanAt(340, 160); // 20 px right
+            ugr->view()->endPanAt();
+        }
+        for (qint64 ms = 50; ms <= 400; ms += 10) {
+            if (!frameAt(t0 + ms)) return out;
+            if (!ugr->timeGliding()) {
+                out.ms = ms;
+                break;
+            }
+        }
+        out.rebases = ugr->glideRebasesForTest() - rebases;
+        EXPECT_FALSE(ugr->priceGliding()) << "a time click over a free price starts no price glide";
+        return out;
+    };
+    const Landed plain = run(false), dragged = run(true);
+    ASSERT_TRUE(plain.free && dragged.free) << "price rests free";
+    ASSERT_GE(plain.ms, 0) << error.toStdString();
+    ASSERT_GE(dragged.ms, 0) << error.toStdString();
+    EXPECT_EQ(dragged.rebases, 0) << "the release is a translation, not a retarget";
+    EXPECT_EQ(dragged.ms, plain.ms) << "the glide timing is unchanged";
 }
 
 // At the clamps the drawn cells are two logical px (owner 2026-11-10): zoomed out to
