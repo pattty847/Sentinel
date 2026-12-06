@@ -1071,6 +1071,67 @@ TEST(HeatmapTileNodeScene, ASpanWhoseSourcesAllFailedDoesNotHoldATransition) {
     EXPECT_FALSE(scene.host->stats->complete.load()) << "but the view is not complete";
 }
 
+// A tick change while one target span is still pending holds the old picture, unless the
+// old picture's rows are thinner than the display's coverage loop covers (it is not
+// drawn): then the target's ready spans draw and only the pending one draws loading,
+// never a frame of loading alone.
+TEST(HeatmapTileNodeScene, AHeldPictureTooThinToDrawGivesWayToTheReadyTarget) {
+    if (const QString why = lab::gpuUnavailableReason(); !why.isEmpty()) GTEST_SKIP() << "GPU case skipped: " << why.toStdString();
+    Scene scene;
+    ASSERT_TRUE(scene.create(QSize(300, 150))) << scene.error.toStdString();
+    FakeSpans spans;
+    const int64_t tile = firstTile();
+    const double tileLo = double(tiles::tileStartMs(tile, minute)), tileHi = double(tiles::tileEndMs(tile, minute));
+    auto &frame = scene.host->frame;
+    const auto bothTiles = spans.set(minute, {spans.both(minute, tile, visible()), spans.both(minute, tile + 1, visible(1))});
+    const auto firstOnly = spans.set(minute, {spans.both(minute, tile, visible())}); // tile + 1 pending
+    frame.spans = bothTiles;
+    frame.tfMs = minute;
+    frame.tickUnits = 100; // $1
+    frame.view = {tileLo, double(tiles::tileEndMs(tile + 1, minute)), 99'800, 100'200};
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(scene.frame());
+    ASSERT_TRUE(scene.host->stats->complete.load());
+    const auto &stats = *scene.host->stats;
+    auto drawnSpans = [&] {
+        size_t n = 0;
+        for (const auto &s : stats.segments()) n += s.kind == HeatmapTileStats::Segment::Span && s.layer == 0;
+        return n;
+    };
+    auto loadingOverFirstTile = [&] {
+        for (const auto &s : stats.segments())
+            if (s.kind == HeatmapTileStats::Segment::Loading && double(s.loMs) < tileHi && double(s.hiMs) > tileLo)
+                return true;
+        return false;
+    };
+    // Rows the loop covers ($1 to $2 over $400): the old picture holds.
+    frame.spans = firstOnly;
+    frame.tickUnits = 200;
+    for (int i = 0; i < 2; ++i) ASSERT_TRUE(scene.frame());
+    EXPECT_TRUE(stats.holding.load());
+    EXPECT_EQ(stats.drawnTickUnits.load(), 100);
+    EXPECT_GT(drawnSpans(), 0u) << "the held picture draws";
+    frame.spans = bothTiles;
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(scene.frame());
+    ASSERT_TRUE(stats.complete.load());
+    ASSERT_EQ(stats.drawnTickUnits.load(), 200);
+    // $2 rows over $8000 (13 or more rows per device px at dpr 1 and 2) -> $50: the held
+    // picture is too thin to draw.
+    frame.spans = firstOnly;
+    frame.tickUnits = 5000;
+    frame.view.priceLo = 96'000;
+    frame.view.priceHi = 104'000;
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(scene.frame());
+        SCOPED_TRACE(i);
+        EXPECT_FALSE(stats.holding.load()) << "the unusable old picture is not held";
+        EXPECT_EQ(stats.drawnTickUnits.load(), 5000);
+        EXPECT_GT(drawnSpans(), 0u) << "the ready target span draws";
+        EXPECT_FALSE(loadingOverFirstTile()) << "loading only where the target is pending";
+        EXPECT_GE(stats.loadingSlots.load(), 1u) << "the pending span draws loading";
+    }
+    EXPECT_EQ(stats.missingDraws.load(), 0u);
+}
+
 // A raised GPU cap is new free bytes even when nothing moves: the
 // node reports it, so suppressed prefetch can come back.
 TEST(HeatmapTileNodeScene, ARaisedCapIsReportedWithNothingMoving) {

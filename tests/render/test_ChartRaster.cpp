@@ -669,6 +669,28 @@ TEST(ChartRasterAutoFit, TheFitIsAFixedPointOfTheFramesFloor) {
     }
 }
 
+// With nothing buildable for Auto the fit uses the frame's plain one-pixel floor: whole
+// rows of the tick the frame draws (the reviewer's case: candles [100, 120] with the 6%
+// margin, H 400, price scale 100, previous tick $0.01: $0.10 rows over [90, 130]), and a
+// refit with unchanged extrema from that state returns the same window.
+TEST(ChartRasterAutoFit, NothingBuildableFitsTheFramesPlainFloor) {
+    const auto none = [](int64_t, double, double) { return false; };
+    const auto fit = solveAutoPriceFit(98.8, 121.2, 400, 0, 100, {2, 0.25}, none, kMaxCellPx, 1);
+    ASSERT_TRUE(fit);
+    EXPECT_EQ(fit->tickUnits, 10);
+    EXPECT_NEAR(fit->lo, 90, 1e-9);
+    EXPECT_NEAR(fit->hi, 130, 1e-9);
+    const int64_t drawn = heatmap::flooredTickUnitsIf(fit->tickUnits, 1, (fit->hi - fit->lo) * 100 / 400,
+                                                      [](int64_t) { return false; }, 0.25);
+    EXPECT_EQ(drawn, fit->tickUnits) << "the frame draws the fitted tick";
+    const auto refit = solveAutoPriceFit(98.8, 121.2, 400, fit->tickUnits, 100, {2, 0.25}, none, kMaxCellPx,
+                                         fit->tickUnits);
+    ASSERT_TRUE(refit);
+    EXPECT_EQ(refit->tickUnits, fit->tickUnits);
+    EXPECT_EQ(refit->lo, fit->lo) << "unchanged extrema: no change";
+    EXPECT_EQ(refit->hi, fit->hi);
+}
+
 // Two cameras share a price axis only if both rest the same way: a free rest axis is
 // the same only at the same continuous scale and origin.
 TEST(ChartRasterRest, SamePriceAxisSeesAFreeRest) {
@@ -1033,12 +1055,16 @@ TEST(ChartRasterZoom, A3EveryPresetAcrossTwoDecadesIsIdenticalAfterCommit) {
     std::cout << "D5 SWEEP identical=" << checked << " unavailable=" << unavailable << "\n";
 }
 
-TEST(ChartRasterZoom, A3NoBuildableFitReturnsNoDecision) {
+// Nothing buildable: Auto keeps its tick (rows of at least one pixel here), fitted to whole rows.
+TEST(ChartRasterZoom, A3NoBuildableFitKeepsAutosTick) {
     int checked = 0;
-    EXPECT_FALSE(solveAutoPriceFit(99950, 100050, 320, 100, 100, {},
-        [&](int64_t, double, double) { ++checked; return false; }));
+    const auto fit = solveAutoPriceFit(99950, 100050, 320, 100, 100, {},
+        [&](int64_t, double, double) { ++checked; return false; });
+    ASSERT_TRUE(fit);
+    EXPECT_EQ(fit->tickUnits, 100);
+    EXPECT_LE(fit->lo, 99950);
+    EXPECT_GE(fit->hi, 100050);
     EXPECT_GT(checked, 0);
-    EXPECT_LE(checked, 2 * int(heatmap::presetLadderUnits().size()) + 1);
 }
 
 TEST(ChartRasterZoom, A3FitsContainBothMarginEdgesIncludingThePixelPhase) {

@@ -146,6 +146,28 @@ TEST_F(ZoomTest, AFineManualTickZoomsOutPastTheOldCapToTwiceThePrice) {
     EXPECT_GT(coarser, 0) << "rows of $1 under one pixel drew a coarser tick";
 }
 
+// Continuous and stored-view zoom follow the click rule on a view wider than the maximum
+// (the reviewer's case: a $400 view kept after the limit fell from 512 to 256): a zoom-out
+// keeps it, a zoom-in shrinks it from there (it used to jump to 256 either way).
+TEST_F(ZoomTest, ContinuousZoomOnAViewWiderThanTheLimitKeepsItsDirection) {
+    for (const bool stored : {true, false}) {
+        SCOPED_TRACE(stored ? "stored view" : "continuous");
+        z.endZoomGesture();
+        v.setViewport(0, 100000, 800, 1200);
+        v.setMaxSpans(0, 256);
+        ASSERT_DOUBLE_EQ(v.getMaxPrice() - v.getMinPrice(), 400) << "the resting view stays";
+        auto zoom = [&](double factor) {
+            if (stored) z.zoomStoredView(factor, 400, 200, false, true);
+            else z.zoomContinuous(factor, 400, 200, false, true);
+        };
+        zoom(0.99);
+        EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400, 1e-9) << "a zoom-out does nothing";
+        zoom(1.01);
+        EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), 400 / 1.01, 1e-6) << "a zoom-in shrinks from the current span";
+        v.setMaxSpans(0, 0);
+    }
+}
+
 // An accumulated Manual zoom-out (the reviewer's case: H 400, Manual $1 rows of one pixel,
 // price $100,000; eleven clicks at once, or eleven before any frame, target $500 rows):
 // until the coarser tick commits, a frame drawn at $1 would need 9 cells per pixel. The

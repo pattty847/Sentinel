@@ -326,6 +326,10 @@ private:
     // in `view` (flooredTickUnitsIf; Manual: a preset that builds every row it builds).
     int64_t drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
                          const ResolutionSummary &summary) const;
+    // The tick drawn while no snapshot of this symbol and timeframe is chosen from (or the
+    // price view is unknown): the kept tick with rows of at least one device px in `view`
+    // (the plain floor: nothing to build from).
+    int64_t keptTickFor(const ViewWindow &view) const;
     void restoreTick();
     void refreshPresets();
     void refreshStyle();

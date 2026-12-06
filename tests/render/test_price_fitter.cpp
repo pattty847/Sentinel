@@ -194,10 +194,35 @@ TEST_F(PriceFitterTest, SnapToRowsAndFallback) {
     bar(1000, 90, 110);
     env.buildable = false;
     expectFit(87.5, 112.5);
-    EXPECT_FALSE(env.decision);
+    EXPECT_EQ(env.decision, 1) << "nothing builds: the kept tick (rows of at least 1 px) is the fitted one";
     env.resolution = false;
     expectFit(88.8, 111.2);
     EXPECT_EQ(env.decisions, 1);
+}
+
+// Auto with a current resolution but nothing buildable in view: the fit is whole rows of
+// the tick the frame draws there (the plain one-pixel floor of the kept tick: candles
+// [100, 120] with the margin over 400 px at $0.01 draw $0.10 rows, so [90, 130] at P = 1),
+// and a refit with the same extrema once that tick is drawn changes nothing.
+TEST_F(PriceFitterTest, AutoWithNothingBuildableFitsWholeRowsOfTheDrawnFloor) {
+    env.scale = 100;
+    env.tick = 0.01;
+    env.buildable = false;
+    env.autoParams = {2, .25};
+    env.size = {100, 400, 1};
+    view.setViewportSize(100, 400);
+    bar(1000, 100, 120);
+    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(fit);
+    EXPECT_NEAR(fit->first, 90, 1e-9);
+    EXPECT_NEAR(fit->second, 130, 1e-9);
+    EXPECT_EQ(env.decision, 10) << "$0.10 published as the fitted tick";
+    env.tick = 0.1; // the frame draws it
+    const auto refit = fitter.gpuFitPriceWindow(1000, 11000, true);
+    ASSERT_TRUE(refit);
+    EXPECT_EQ(refit->first, fit->first) << "unchanged extrema: no change";
+    EXPECT_EQ(refit->second, fit->second);
+    EXPECT_EQ(env.decision, 10);
 }
 
 TEST_F(PriceFitterTest, EmptyAndNaNCases) {

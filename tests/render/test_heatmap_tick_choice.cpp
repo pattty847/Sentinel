@@ -350,6 +350,53 @@ TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
                     layer.setAutoPriceTick(std::nullopt);
                 }
         }
+    // Lifecycle states in Auto (dpr 2): from the finest view, the stored window widens while
+    // no snapshot of the symbol and timeframe is chosen from yet (a timeframe switch pending;
+    // a symbol switch with a carried window, before the price view is known and after),
+    // and over empty history (time before the loaded data). The chooser and the predictor
+    // agree and draw rows of at least one device px (no tick: the camera draws rows of one
+    // device px of the stored span).
+    const double heightDev = 1600;
+    auto drawnRows = [&](int64_t tick, const ViewWindow &v) {
+        return tick > 0 ? double(tick) * heightDev / ((v.priceHi - v.priceLo) * layer.priceScale()) : 1.0;
+    };
+    auto settleOn = [&](const ViewWindow &v) {
+        for (int k = 0; k < 3; ++k) {
+            layer.chooseTickForView(v);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        }
+    };
+    const ViewWindow wide{scenario.start.timeLoMs, scenario.start.timeHiMs, centre - 20'000, centre + 20'000};
+    auto expectDrawable = [&](const ViewWindow &v, const char *state) {
+        SCOPED_TRACE(state);
+        EXPECT_GE(drawnRows(layer.predictTickUnits(v), v), 1.0 - 1e-9) << "the prediction";
+        settleOn(v);
+        const int64_t tick = layer.tickUnits();
+        EXPECT_GE(drawnRows(tick, v), 1.0 - 1e-9) << "the committed tick " << tick;
+        EXPECT_EQ(layer.predictTickUnits(v), tick);
+    };
+    auto fine = [&] {
+        layer.setView(views.front(), true);
+        settleOn(views.front());
+        return layer.tickUnits();
+    };
+    ASSERT_GT(fine(), 0);
+    layer.setTimeframeMs(5 * minute);
+    expectDrawable(wide, "timeframe switch pending");
+    layer.setTimeframeMs(scenario.tfMs);
+    ASSERT_TRUE(loaded.settle());
+    ASSERT_GT(fine(), 0);
+    layer.setSymbol("ETH-USD");
+    EXPECT_GE(drawnRows(layer.predictTickUnits(wide), wide), 1.0 - 1e-9) << "symbol switch, price unknown";
+    layer.setView(wide, true);
+    expectDrawable(wide, "symbol switch, carried window");
+    layer.setSymbol("BTC-USD");
+    ASSERT_TRUE(loaded.settle());
+    ASSERT_GT(fine(), 0);
+    const double before = 30 * kDays * kHourMs; // empty history: before the loaded data
+    const ViewWindow empty{wide.timeLoMs - before, wide.timeHiMs - before, wide.priceLo, wide.priceHi};
+    layer.setView(empty, true);
+    expectDrawable(empty, "empty history");
 }
 
 TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {

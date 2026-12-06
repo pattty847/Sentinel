@@ -170,15 +170,21 @@ one device pixel the finest coarser preset that still builds every row it builds
 header's tick stay; the indicator says "Showing $X: $Y rows would be under 1 px at this
 zoom"); rows no source builds veil (data never coarsens the view). `chooseTick`,
 `predictTickUnits` (the zoom rungs) and `solveAutoPriceFit` (the auto price scale) apply
-the same floor, and every fit is a fixed point of the frame's prediction
-(`fitToPredictedTick`), so rungs and fits land on whole rows of the tick the frame draws.
-When nothing coarser builds, the drawn tick is the plain one-pixel floor (the rows veil):
-no resting tick draws rows under one device pixel. A glide or gesture frame never draws rows
-thinner than the coverage loop covers (`withMinRows` until the coarser tick commits), and
-the tile node does not draw a held or fading bin of another tick whose rows are that thin. A tick or
-Auto/Manual change keeps the stored price bounds and the limits; with the auto price scale
-on, a price outside the view refits. A price fit contains the visible candles' high/low
-plus the margin, never cropped by a tick.
+the same floor. When nothing coarser builds, the drawn tick is the plain one-pixel floor
+(the rows veil); Auto with nothing buildable in view keeps its tick, floored the same way. While
+no snapshot of the symbol and timeframe is chosen from (a switch pending) the kept tick is
+floored the same way; a symbol switch clears the tick (none: the camera draws rows of one
+device pixel of the stored span). So a resting tick has rows of at least one device pixel
+unless the requested tick is past the end of the preset ladder. A fit with a tick is
+searched as a fixed point of the frame's prediction (`fitToPredictedTick`), so it lands on
+whole rows of the tick the frame draws; with no tick yet, or when the search finds none, the
+raw window stays (it rests free). A glide or gesture frame never draws rows thinner than the
+coverage loop covers (`withMinRows` until the coarser tick commits). The tile node does not
+draw a held or fading bin of another tick whose rows are that thin; when the whole held
+picture is that thin it stops holding, and the target's ready spans and live bin draw (its
+pending spans draw loading). A tick or Auto/Manual change keeps the stored price bounds and
+the limits; with the auto price scale on, a price outside the view refits. A price fit
+contains the visible candles' high/low plus the margin, never cropped by a tick.
 Bins are keyed by span, tick, source passes and output scale; uncovered rows trigger re-binning.
 A pan inside the binned rows is a mapping change. A 150 ms crossfade (0 =
 hard switch) fades the previous picture out over the new one. The binner owns

@@ -490,8 +490,11 @@ std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDe
                builds(candidate, low, high);
     };
     const double unitsPerPx = span * priceScale / heightDev;
-    int64_t units = heatmap::flooredTickUnitsIf(heatmap::autoTickUnitsIf(currentUnits, unitsPerPx, fits, params),
-                                                drawnUnits, unitsPerPx, fits, params.hysteresis);
+    // Nothing builds for Auto: the tick it keeps (its state, else the drawn tick), floored as
+    // the frame floors it (the plain one-pixel floor).
+    int64_t pick = heatmap::autoTickUnitsIf(currentUnits, unitsPerPx, fits, params);
+    if (pick <= 0) pick = currentUnits > 0 ? currentUnits : drawnUnits;
+    int64_t units = heatmap::flooredTickUnitsIf(pick, drawnUnits, unitsPerPx, fits, params.hysteresis);
     if (units <= 0) return std::nullopt;
     // A fixed point of the frame's own rule: with the tick published as the fitted one, the
     // floor the frame applies over the fitted window (from the drawn tick) draws that tick.

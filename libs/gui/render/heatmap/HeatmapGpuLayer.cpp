@@ -157,7 +157,7 @@ void HeatmapGpuLayer::destroyController() {
 
 void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     if (symbol_ == symbol) return;
-    const bool hadTick = manualMode_ && tickUnits_ > 0;
+    const bool hadTick = tickUnits_ > 0;
     if (!startupTickReady_) startupTickTimer_->stop();
     symbol_ = symbol;
     priceKnown_ = false;
@@ -169,12 +169,12 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     resetLabels(true); // the old symbol's labels never draw on the new picture
     refreshStyle();
     autoUnits_ = 0; // Auto evaluates fresh on the new symbol's data
-    if (manualMode_) {
-        tickUnits_ = 0;
-        postedTickUnits_ = -1;
-        tickKey_ = {};
-        invalidateTickProposal();
-    }
+    // The previous symbol's tick means nothing at the new price (its rows could be far under
+    // a pixel): none until the new symbol's data chooses one (rows of one pixel of the span).
+    tickUnits_ = 0;
+    postedTickUnits_ = -1;
+    tickKey_ = {};
+    invalidateTickProposal();
     offered_.clear();
     emit presetsChanged();
     restoreTick();
@@ -448,7 +448,7 @@ void HeatmapGpuLayer::refreshPresets() {
 
 // ------------------------------------------------------------------ frame
 int64_t HeatmapGpuLayer::chooseTick(const ViewWindow &view) {
-    if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return tickUnits_; // nothing built yet
+    if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return keptTickFor(view); // nothing built yet
     // The history summary merged with the live window's columns (S5L-b
     // latestResolution(); a live revision never replaces the SpanSet).
     const ResolutionSummary &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
@@ -489,6 +489,13 @@ int64_t HeatmapGpuLayer::drawnTickFor(int64_t requested, bool manual, const View
     return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
         return buildsInView(summary, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi, tickScratch_);
     }, settings_.hysteresis);
+}
+
+int64_t HeatmapGpuLayer::keptTickFor(const ViewWindow &view) const {
+    const double heightDev = heightPx_ * dpr_;
+    if (tickUnits_ <= 0 || !(heightDev > 0)) return tickUnits_;
+    const double unitsPerPx = (view.priceHi - view.priceLo) * priceScale() / heightDev;
+    return flooredTickUnitsIf(tickUnits_, tickUnits_, unitsPerPx, [](int64_t) { return false; }, settings_.hysteresis);
 }
 
 void HeatmapGpuLayer::chooseTickForView(const ViewWindow &view) {
@@ -552,7 +559,7 @@ void HeatmapGpuLayer::commitProposedTick() {
 }
 
 int64_t HeatmapGpuLayer::predictTickUnits(const ViewWindow &view) const {
-    if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || !priceKnown_) return tickUnits_;
+    if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || !priceKnown_) return keptTickFor(view);
     const ResolutionSummary &summary = resolution_ && resolution_->tfMs == tfMs_ ? *resolution_ : snapshot_->resolution;
     if (manualTickLocked()) return drawnTickFor(isPresetUnits(manualUnits_) ? manualUnits_ : 0, true, view, summary);
     if (autoPriceTick_) return drawnTickFor(*autoPriceTick_, false, view, summary);

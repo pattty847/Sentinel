@@ -48,10 +48,17 @@ std::pair<int, int> ZoomController::columnLimits(double W, double tf) const {
   return {minCol, maxCol};
 }
 
-double ZoomController::clampSpan(double span, double current, double maximum, double minimum) {
+// Time: the hard limits (setViewport shrinks a wider time span about its centre anyway).
+double ZoomController::clampTimeSpan(double span, double current, double maximum, double minimum) {
   if (maximum > 0) span = std::min(span, maximum);
   if (minimum > 0) span = std::max(span, std::min(current, minimum));
   return span;
+}
+
+// Continuous and stored-view price zoom: the click rule in the direction the span moves (a
+// view wider than the maximum never jumps to it: a zoom-out keeps it, a zoom-in shrinks it).
+double ZoomController::clampPriceSpan(double span, double current, double maximum, double minimum) {
+  return clampSpan(span, current, maximum, minimum, span > current ? -1 : span < current ? 1 : 0);
 }
 
 double ZoomController::clampSpan(double span, double current, double maximum, double minimum, int clicks) {
@@ -141,7 +148,7 @@ void ZoomController::zoomStoredView(double factor, double x, double y, bool time
   double lo = getViewState()->getMinPrice(), hi = getViewState()->getMaxPrice();
   if (time) {
     double span = double(end - start) / factor;
-    span = clampSpan(span, double(end - start), getViewState()->maxTimeSpanMs(), getViewState()->minTimeSpanMs());
+    span = clampTimeSpan(span, double(end - start), getViewState()->maxTimeSpanMs(), getViewState()->minTimeSpanMs());
     const double at = double(start) + fracX * double(end - start);
     const int64_t s = std::max<int64_t>(1, std::llround(span));
     start = std::llround(at - fracX * double(s));
@@ -149,7 +156,7 @@ void ZoomController::zoomStoredView(double factor, double x, double y, bool time
   }
   if (price && hi > lo) {
     double span = (hi - lo) / factor;
-    span = clampSpan(span, hi - lo, getViewState()->maxPriceSpan(), getViewState()->minPriceSpan());
+    span = clampPriceSpan(span, hi - lo, getViewState()->maxPriceSpan(), getViewState()->minPriceSpan());
     const double ap = hi - fracY * (hi - lo);
     hi = ap + fracY * span;
     lo = hi - span;
@@ -221,7 +228,7 @@ void ZoomController::applyContinuousView(const chart_raster::RasterCamera& cam, 
     // Inside the zoom limits (one column per pixel out; the zoom-in floor in).
     const double maxTime = getViewState()->maxTimeSpanMs(), minTime = getViewState()->minTimeSpanMs();
     double span = double(end - start) / factor;
-    span = clampSpan(span, double(end - start), maxTime, minTime);
+    span = clampTimeSpan(span, double(end - start), maxTime, minTime);
     const int64_t s = std::max<int64_t>(1, std::llround(span));
     start = std::llround(at - fracX * double(s));
     end = start + s;
@@ -229,7 +236,7 @@ void ZoomController::applyContinuousView(const chart_raster::RasterCamera& cam, 
   if (price) {
     const double maxPrice = getViewState()->maxPriceSpan(), minPrice = getViewState()->minPriceSpan();
     double span = (hi - lo) / factor;
-    span = clampSpan(span, hi - lo, maxPrice, minPrice);
+    span = clampPriceSpan(span, hi - lo, maxPrice, minPrice);
     hi = ap + fracY * span;
     lo = hi - span;
   }

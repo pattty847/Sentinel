@@ -1426,6 +1426,16 @@ void HeatmapTileNode::prepare() {
         }
         if (hi > lo) add(lo, hi);
     };
+    // A held picture of another tick too thin to draw would leave nothing on screen: the
+    // target's ready content (and its live bin) draws instead, as when nothing was held.
+    if (holding && std::all_of(held_.begin(), held_.end(), [&](const Draw &d) {
+            const Bin *bin = findBin(d.bin);
+            return !bin || tooThin(*bin);
+        })) {
+        holding = false;
+        drawnTf_ = tf;
+        drawnTick_ = tick;
+    }
     now_.clear();
     if (holding) {
         now_.assign(held_.begin(), held_.end());

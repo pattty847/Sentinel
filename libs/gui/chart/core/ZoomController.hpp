@@ -74,7 +74,8 @@ private:
     double height() const;
     std::pair<double, double> zoomFrac(double x, double y) const;
     std::pair<int, int> columnLimits(double W, double tf) const;
-    static double clampSpan(double span, double current, double maximum, double minimum);
+    static double clampTimeSpan(double span, double current, double maximum, double minimum);
+    static double clampPriceSpan(double span, double current, double maximum, double minimum);
     static double clampSpan(double span, double current, double maximum, double minimum, int clicks);
     void postZoom(bool price);
     chart_raster::RowRung clickPriceFallback(chart_raster::RowRung row,
