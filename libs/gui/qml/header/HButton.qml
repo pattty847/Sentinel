@@ -31,8 +31,8 @@ Item {
     readonly property color ink: !enabled ? HeaderTokens.textOff
                                : checked && primary ? HeaderTokens.onLayer
                                : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
-    // The 2 px underline on the strip's bottom edge: "layer" (primary), "choice" (current timeframe) or "".
-    readonly property string mark: !enabled || !checked || !segment ? "" : primary ? "layer" : flat ? "choice" : ""
+    // The 2 px underline: primary layer, current timeframe, or another on layer.
+    readonly property string mark: !enabled || !checked || !segment ? "" : primary ? "layer" : flat ? "choice" : "on"
     readonly property int padX: !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
 
@@ -89,7 +89,8 @@ Item {
             width: parent.width - 2 * root.padX
             y: parent.height + (HeaderTokens.stripH - HeaderTokens.controlH) / 2 - height
             height: HeaderTokens.markH
-            color: root.mark === "layer" ? HeaderTokens.onLayerMark : HeaderTokens.onChoiceMark
+            color: root.mark === "layer" ? HeaderTokens.onLayerMark
+                 : root.mark === "on" ? HeaderTokens.onMark : HeaderTokens.onChoiceMark
         }
 
         Rectangle { // keyboard focus ring

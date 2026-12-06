@@ -21,12 +21,13 @@ The in-window strip above the chart. Values live in `HeaderTokens.qml`; this is 
 | `textOff` | `#4A525B` | disabled only |
 | `onLayer` | `#F2A33A` | the primary layer's word |
 | `onLayerMark` | `#C58A1E` | its underline; the liquidity range's selected span |
+| `onMark` | `#8B929C` | other on layers' underlines |
 | `onChoiceMark` | `#0E9EB4` | the current timeframe's underline |
 | `markOff` | `#2A2F36` | the liquidity range's track outside the range |
 | `accent` | `#00AAFF` | focus ring and caret only; never a fill |
 | `warn` | `#E6C07B` | veiled-tick mark, with "!" |
 
-Amber and teal appear only as thin marks (2 px underlines, the range span, one word), never as fills.
+Amber, grey and teal marks are 2 px underlines; amber also marks the range span and primary word. None is a fill.
 
 ## Type
 
@@ -61,7 +62,7 @@ Captions: TICK, BARS (candle style), LIQ, SESSION, LAYOUT. A caption sits 10 px 
 | State | Look |
 |---|---|
 | Layer off / timeframe off | `text2`, Regular |
-| Layer on | `text`, Medium, no underline |
+| Layer on, not primary | `text`, Medium, `onMark` underline |
 | Primary layer (on, and the mode controller's primary field) | `onLayer`, Medium, `onLayerMark` underline |
 | Current timeframe | `text`, Medium, `onChoiceMark` underline |
 | Hover / pressed | fill `hover` / `press`; a layer, timeframe or icon keeps its ink, so hover never looks like on |
