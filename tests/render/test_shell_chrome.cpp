@@ -26,7 +26,13 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QQmlComponent>
+#include <QQmlEngine>
+#include <QQuickItem>
 #include <gtest/gtest.h>
+#include <memory>
+
+void qml_register_types_Sentinel_Charts();
 
 namespace {
 class Panel final : public DockablePanel {
@@ -250,6 +256,56 @@ TEST(ShellChrome, ChartMenuCommandsDoNotAddLoneIcons) {
     }
 }
 
+TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {
+    QQmlEngine engine;
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/header/HeaderStrip.qml"));
+    ASSERT_EQ(component.status(), QQmlComponent::Ready) << component.errorString().toStdString();
+    std::unique_ptr<QObject> root(component.create());
+    ASSERT_TRUE(root) << component.errorString().toStdString();
+    auto *strip = qobject_cast<QQuickItem *>(root.get());
+    ASSERT_TRUE(strip);
+    strip->setWidth(1920);
+    strip->setProperty("footprint", true);
+    QCoreApplication::processEvents();
+
+    const auto control = [&](const char *name) { return strip->findChild<QQuickItem *>(name); };
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerTpo",
+                             "headerVolumeProfile"})
+        ASSERT_TRUE(control(name)) << name;
+    const auto mark = [&](const char *name) { return control(name)->property("mark").toString(); };
+    const auto markColor = [&](const char *name) {
+        return control(name)->findChild<QQuickItem *>("mark")->property("color").value<QColor>();
+    };
+    const auto ink = [&](const char *name) { return control(name)->property("ink").value<QColor>(); };
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint"}) {
+        EXPECT_EQ(mark(name), "layer") << name;
+        EXPECT_EQ(markColor(name), QColor("#C58A1E")) << name;
+        EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
+        EXPECT_NE(markColor(name), QColor("#8B929C")) << name;
+    }
+    EXPECT_EQ(mark("headerTpo"), "");
+    EXPECT_EQ(mark("headerVolumeProfile"), "");
+
+    strip->setProperty("footprint", false);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(mark("headerFootprint"), "");
+    for (const char *name : {"headerCandles", "headerHeatmap"}) {
+        EXPECT_EQ(mark(name), "layer") << name;
+        EXPECT_EQ(markColor(name), QColor("#C58A1E")) << name;
+        EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
+    }
+
+    QQmlComponent timeframeComponent(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/header/HButton.qml"));
+    ASSERT_EQ(timeframeComponent.status(), QQmlComponent::Ready) << timeframeComponent.errorString().toStdString();
+    std::unique_ptr<QObject> timeframe(timeframeComponent.create());
+    ASSERT_TRUE(timeframe) << timeframeComponent.errorString().toStdString();
+    timeframe->setProperty("segment", true);
+    timeframe->setProperty("flat", true);
+    timeframe->setProperty("checked", true);
+    EXPECT_EQ(timeframe->property("mark").toString(), "choice");
+    EXPECT_EQ(timeframe->findChild<QQuickItem *>("mark")->property("color").value<QColor>(), QColor("#0E9EB4"));
+}
+
 TEST(ShellChrome, MenuChecksAndIconsUseTheSameLeftColumn) {
     QMenu menu;
     menu.setStyleSheet(DarkTheme().stylesheet());
@@ -336,6 +392,7 @@ int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     Q_INIT_RESOURCE(sentinel_svg_resources);
+    qml_register_types_Sentinel_Charts();
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());

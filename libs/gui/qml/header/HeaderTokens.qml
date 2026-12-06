@@ -1,7 +1,7 @@
 pragma Singleton
 import QtQuick
 
-// Header strip tokens (TOKENS.md).
+// Header strip tokens (TOKENS.md). Amber marks every on layer; teal marks the current timeframe.
 QtObject {
     readonly property color bg0: "#0F1114"           // plot background, and the 3 px gutter under the strip
     readonly property color bg1: "#0D0F12"           // the strip
@@ -16,8 +16,8 @@ QtObject {
     readonly property color text2: "#9AA5B1"
     readonly property color text3: "#8A94A0"
     readonly property color textOff: "#4A525B"
-    readonly property color onLayer: "#F2A33A"       // the primary layer's word
-    readonly property color onLayerMark: "#C58A1E"   // its underline
+    readonly property color onLayer: "#F2A33A"       // on layer words
+    readonly property color onLayerMark: "#C58A1E"   // on layer underlines
     readonly property color onChoiceMark: "#0E9EB4"  // the current timeframe's underline
     readonly property color markOff: "#2A2F36"       // the liquidity range's track outside the range
     readonly property color accent: "#00AAFF"

@@ -13,7 +13,6 @@ Item {
     property string tip              // tooltip text (shown by the strip's owner)
     property string accessibleName
     property bool flat: false        // a single choice (timeframe): "on" is the teal mark
-    property bool primary: false     // the primary layer: "on" is the amber word and mark
     property bool value: false       // the text is a value: primary ink at rest
     property bool chevron: false
     property bool checked: false
@@ -29,10 +28,10 @@ Item {
     readonly property bool keepsInk: segment || (!text && !dimText)
     readonly property bool lit: checked || ((hovered || pressed) && !keepsInk)
     readonly property color ink: !enabled ? HeaderTokens.textOff
-                               : checked && primary ? HeaderTokens.onLayer
+                               : checked && segment && !flat ? HeaderTokens.onLayer
                                : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
-    // The 2 px underline on the strip's bottom edge: "layer" (primary), "choice" (current timeframe) or "".
-    readonly property string mark: !enabled || !checked || !segment ? "" : primary ? "layer" : flat ? "choice" : ""
+    // The 2 px underline: amber for an on layer, teal for the current timeframe.
+    readonly property string mark: !enabled || !checked || !segment ? "" : flat ? "choice" : "layer"
     readonly property int padX: !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
 
