@@ -1,17 +1,9 @@
 #pragma once
-// The one time zone every chart time label uses (chart setting `timeZone`): UTC, the
-// default, or the machine's local zone with its daylight-saving rules. Every label a
-// user reads in the chart converts epoch milliseconds through here: the time-axis
-// tick labels and the boundaries their grid lands on, the CVD "since" text and the
-// heatmap resolution notice. Only labels change. What the data means stays UTC:
-// candle buckets, TPO and CVD session boundaries, recorded times, server requests,
-// logs and file names. A UTC-defined boundary keeps its instant and is only shown
-// in the active zone.
-//
-// Local mode follows the computer's zone: it is read when Local is selected and,
-// while Local is on, compared once a second (a cheap id read on a GUI-thread timer,
-// nothing per frame); a change re-labels at once. An injected zone (tests) wins.
-//
+// The chart's time zone (setting `timeZoneId`): "local" follows the system,
+// "UTC" or an IANA id pins a zone. Labels and calendar grid lines share its rules.
+// Data timestamps and candle buckets remain UTC epoch milliseconds.
+// Local is the default; system-zone changes are checked once a second on the GUI
+// thread, never per frame. Tests can inject Local's zone or its system-id source.
 // Process-wide like PriceUnits; HeatmapChartControls applies the chart setting.
 // GUI thread only (the transition cache is not locked).
 #include <QByteArray>
@@ -23,18 +15,14 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
-#include <string_view>
 
 class DisplayTime : public QObject {
     Q_OBJECT
 public:
-    enum class Zone { Utc, Local };
     static DisplayTime& instance();
-    // The setting's value: "local" is Local, anything else UTC.
-    static Zone parse(std::string_view value) { return value == "local" ? Zone::Local : Zone::Utc; }
-
-    Zone zone() const { return m_zone; }
-    void setZone(Zone zone);
+    QByteArray zoneId() const { return m_zoneId; }
+    bool setZone(const QByteArray& id); // rejects unknown ids without changing the zone
+    QTimeZone timeZone() const { return m_zoneId == "local" ? m_local : m_named; }
     // The zone Local mode uses; the system zone by default. Tests inject a fixed zone
     // so they never depend on the machine's; an invalid zone restores the system one.
     void setLocalZone(const QTimeZone& zone);
@@ -92,7 +80,8 @@ private:
     bool adoptSystemZone();
     // Far beyond any chart time (about 36 million years); keeps the arithmetic in range.
     static constexpr qint64 kBoundaryLimitMs = qint64(1) << 60;
-    Zone m_zone = Zone::Utc;
+    QByteArray m_zoneId = "local";
+    QTimeZone m_named;
     QTimeZone m_local;
     std::function<QByteArray()> m_systemZoneId;
     QByteArray m_systemId;

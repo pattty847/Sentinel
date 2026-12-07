@@ -137,6 +137,13 @@ target_link_libraries(test_TimeAxisModel PRIVATE GTest::gtest_main sentinel_gui_
 add_test(NAME TimeAxisModelTests COMMAND test_TimeAxisModel)
 set_tests_properties(PriceAxisModelTests TimeAxisModelTests PROPERTIES LABELS "render")
 
+# The calendar is QtCore-only and independent of the GUI singleton and rendering.
+add_executable(test_SessionCalendar test_SessionCalendar.cpp ../../libs/gui/models/SessionCalendar.cpp)
+target_include_directories(test_SessionCalendar PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_SessionCalendar PRIVATE GTest::gtest_main Qt6::Core)
+add_test(NAME SessionCalendarTests COMMAND test_SessionCalendar)
+set_tests_properties(SessionCalendarTests PROPERTIES LABELS "render")
+
 
 add_executable(test_TradeOverlay test_TradeOverlay.cpp test_TradeOverlayBudget.cpp)
 target_include_directories(test_TradeOverlay PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
@@ -266,6 +273,9 @@ target_include_directories(test_heatmap_settings_ui PRIVATE ${CMAKE_SOURCE_DIR}/
 target_link_libraries(test_heatmap_settings_ui PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Test Qt6::Widgets Qt6::Quick)
 add_test(NAME HeatmapSettingsUiTests COMMAND test_heatmap_settings_ui)
 set_tests_properties(HeatmapSettingsUiTests PROPERTIES LABELS "render;heatmap;ui" TIMEOUT 300)
+# This subset uses widgets and temporary settings only; no QRhi or socket is needed.
+add_test(NAME TimeZoneSettingsTests COMMAND test_heatmap_settings_ui "--gtest_filter=HeatmapSettingsDialogLook.TimeZone*")
+set_tests_properties(TimeZoneSettingsTests PROPERTIES LABELS "render;ui;fast" TIMEOUT 30)
 # Lab outputs never land inside the recording root (links, aliases, missing descendants).
 add_executable(test_lab_output_guard test_lab_output_guard.cpp)
 target_include_directories(test_lab_output_guard PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)

@@ -10,6 +10,8 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCompleter>
+#include <QLineEdit>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -462,7 +464,7 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
 
 QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
     if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
-                                "timeZone",
+                                "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
     if (tab == "Look")
@@ -1065,11 +1067,26 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     form->addRow(cvd);
 }
 void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
-    auto* zone = new QComboBox(page); zone->setObjectName("timeZone");
-    zone->addItem("UTC", "utc"); zone->addItem("Local", "local");
+    auto* zone = new QComboBox(page); zone->setObjectName("timeZoneId");
+    zone->setEditable(true);
+    zone->setInsertPolicy(QComboBox::NoInsert);
+    zone->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    zone->setMinimumContentsLength(24);
+    zone->setMaxVisibleItems(12);
+    for (const auto& id : heatmap::availableTimeZoneIds())
+        zone->addItem(id == "local" ? QStringLiteral("Local (system)") : id, id);
+    zone->lineEdit()->setPlaceholderText("Search time zones");
+    zone->setAccessibleName("Time zone");
+    zone->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    zone->completer()->setFilterMode(Qt::MatchContains);
+    zone->completer()->setCompletionMode(QCompleter::PopupCompletion);
     form->addRow("Time zone", zone);
-    describe(form, zone, "Show every chart time in UTC or in this computer's local time zone. Candles and sessions still start at their UTC times.");
-    connect(zone, &QComboBox::currentIndexChanged, this, [this, zone] { apply({{"timeZone", zone->currentData().toString()}}); });
+    describe(form, zone, "Search by city or region. Chart times and day, week and month grid lines follow this zone, including daylight saving.");
+    connect(zone, &QComboBox::activated, this, [this, zone](int index) {
+        if (index >= 0) apply({{"timeZoneId", zone->itemData(index).toString()}});
+    });
+    // Unmatched search text is never a setting; restore the saved choice on blur.
+    connect(zone->lineEdit(), &QLineEdit::editingFinished, this, [this] { refreshFromModel(); });
 }
 void HeatmapSettingsDialog::refreshFlowControls() {
     const auto values = heatmap::settingsJson(m_model->settings());
@@ -1158,7 +1175,7 @@ void HeatmapSettingsDialog::refreshFromModel() {
         widget->setValue(value);
     };
     refreshFlowControls();
-    if (auto *zone = findChild<QComboBox *>("timeZone")) { const QSignalBlocker block(zone); zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZone)))); }
+    if (auto *zone = findChild<QComboBox *>("timeZoneId")) { const QSignalBlocker block(zone); zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZoneId)))); }
     {
         const QSignalBlocker a(m_showLabels), b(m_labelCurrency);
         m_showLabels->setChecked(s.showLabels);

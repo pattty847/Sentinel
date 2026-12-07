@@ -25,14 +25,15 @@ qint64 utcMs(int y, int m, int d, int h, int min = 0) {
 
 class TimeAxisModelZone : public ::testing::Test {
 protected:
+    void SetUp() override { DisplayTime::instance().setZone("UTC"); }
     void TearDown() override {
-        DisplayTime::instance().setZone(DisplayTime::Zone::Utc);
+        DisplayTime::instance().setZone("UTC");
         DisplayTime::instance().setSystemZoneIdSource({});
         DisplayTime::instance().setLocalZone(QTimeZone());
     }
     static void local(const char* zone) {
         DisplayTime::instance().setLocalZone(QTimeZone(zone));
-        DisplayTime::instance().setZone(DisplayTime::Zone::Local);
+        DisplayTime::instance().setZone("local");
     }
     // 880 px: 11 labels at 80 px, so a 10-step range picks that step.
     std::vector<AxisModel::TickSnapshot> ticks(qint64 from, qint64 to) {
@@ -142,17 +143,40 @@ TEST_F(TimeAxisModelZone, ToggleRelabelsWithoutAnythingElseChanging) {
     ASSERT_FALSE(kolkata.empty());
     EXPECT_NE(labels(kolkata), labels(utc));
     for (const auto& t : kolkata) EXPECT_EQ(qint64(t.value) % kHour, 30 * kMinute);
-    DisplayTime::instance().setZone(DisplayTime::Zone::Utc);
+    DisplayTime::instance().setZone("UTC");
     EXPECT_EQ(labels(current()), labels(utc));
+}
+
+TEST_F(TimeAxisModelZone, NamedZoneLabelGoldenAndRuntimeChange) {
+    auto& time = DisplayTime::instance();
+    // Deliberately different from the selected named zone and the host's zone.
+    time.setLocalZone(QTimeZone("Asia/Tokyo"));
+    ASSERT_TRUE(time.setZone("America/New_York"));
+    const auto ny = ticks(utcMs(2026, 3, 8, 2), utcMs(2026, 3, 8, 12));
+    EXPECT_EQ(labels(ny), (QStringList{"21:00", "22:00", "23:00", "8 Mar", "01:00",
+                                      "03:00", "04:00", "05:00", "06:00", "07:00", "08:00"}));
+    EXPECT_EQ(time.zoneLabel(utcMs(2026, 3, 8, 6)), "UTC-5");
+    EXPECT_EQ(time.zoneLabel(utcMs(2026, 3, 8, 7)), "UTC-4");
+    ASSERT_TRUE(time.setZone("Asia/Kathmandu"));
+    EXPECT_EQ(time.format(utcMs(2026, 3, 8, 12), "yyyy-MM-dd HH:mm"), "2026-03-08 17:45");
+    EXPECT_EQ(time.zoneLabel(utcMs(2026, 3, 8, 12)), "UTC+5:45");
+    const auto kathmandu = current(); // same axis, no viewport or explicit recalculation
+    expectLocalGrid(kathmandu, "Asia/Kathmandu", kHour);
+    EXPECT_NE(labels(kathmandu), labels(ny));
+    for (const auto& tick : kathmandu) EXPECT_EQ(qint64(tick.value) % kHour, 15 * kMinute);
+    EXPECT_FALSE(time.setZone("Not/A_Zone"));
+    EXPECT_EQ(time.zoneId(), "Asia/Kathmandu");
+    EXPECT_EQ(labels(current()), labels(kathmandu));
 }
 
 TEST(DisplayTimeZone, LabelsStateTheActiveZone) {
     auto& time = DisplayTime::instance();
+    time.setZone("UTC");
     const qint64 winter = utcMs(2026, 1, 15, 12), summer = utcMs(2026, 7, 15, 12);
     EXPECT_EQ(time.zoneLabel(winter), "UTC");
     time.setLocalZone(QTimeZone("America/New_York"));
     EXPECT_EQ(time.zoneLabel(winter), "UTC") << "the local zone is unused in UTC mode";
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     EXPECT_EQ(time.zoneLabel(winter), "UTC-5");
     EXPECT_EQ(time.zoneLabel(summer), "UTC-4");
     EXPECT_EQ(time.format(summer, "HH:mm"), "08:00");
@@ -162,26 +186,25 @@ TEST(DisplayTimeZone, LabelsStateTheActiveZone) {
     time.setLocalZone(QTimeZone("Asia/Kathmandu"));
     EXPECT_EQ(time.zoneLabel(winter), "UTC+5:45");
     EXPECT_EQ(time.nextBoundary(utcMs(2026, 1, 15, 12), kHour), utcMs(2026, 1, 15, 12, 15)); // 18:00 local
-    time.setZone(DisplayTime::Zone::Utc);
+    time.setZone("UTC");
     time.setLocalZone(QTimeZone());
-    EXPECT_EQ(DisplayTime::parse("local"), DisplayTime::Zone::Local);
-    EXPECT_EQ(DisplayTime::parse("utc"), DisplayTime::Zone::Utc);
 }
 
 // A range across a daylight-saving change states each end's own offset, so two
 // different instants never print alike; within one offset (and in UTC) one suffix.
 TEST(DisplayTimeZone, RangeAcrossAChangeStatesBothOffsets) {
     auto& time = DisplayTime::instance();
+    time.setZone("UTC");
     const QString pattern = "MM-dd HH:mm";
     const qint64 fallFrom = utcMs(2026, 11, 1, 5), fallTo = utcMs(2026, 11, 1, 6);
     const qint64 springFrom = utcMs(2026, 3, 8, 6), springTo = utcMs(2026, 3, 8, 7);
     EXPECT_EQ(time.rangeText(fallFrom, fallTo, pattern), "11-01 05:00 to 11-01 06:00 UTC"); // the former UTC text
     time.setLocalZone(QTimeZone("America/New_York"));
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     EXPECT_EQ(time.rangeText(fallFrom, fallTo, pattern), "11-01 01:00 UTC-4 to 11-01 01:00 UTC-5");
     EXPECT_EQ(time.rangeText(springFrom, springTo, pattern), "03-08 01:00 UTC-5 to 03-08 03:00 UTC-4");
     EXPECT_EQ(time.rangeText(utcMs(2026, 7, 1, 12), utcMs(2026, 7, 1, 14), pattern), "07-01 08:00 to 07-01 10:00 UTC-4");
-    time.setZone(DisplayTime::Zone::Utc);
+    time.setZone("UTC");
     time.setLocalZone(QTimeZone());
     EXPECT_EQ(time.rangeText(springFrom, springTo, pattern), "03-08 06:00 to 03-08 07:00 UTC");
 }
@@ -191,10 +214,11 @@ TEST(DisplayTimeZone, RangeAcrossAChangeStatesBothOffsets) {
 // and an injected zone wins over the system one.
 TEST_F(TimeAxisModelZone, LocalFollowsASystemZoneChange) {
     auto& time = DisplayTime::instance();
+    time.setZone("UTC");
     QByteArray system = "America/New_York";
     time.setSystemZoneIdSource([&system] { return system; });
     time.setLocalZone(QTimeZone()); // follow the (fake) system zone
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     int changes = 0;
     const auto counter = QObject::connect(&time, &DisplayTime::zoneChanged, [&changes] { ++changes; });
     const auto newYork = ticks(utcMs(2026, 7, 1, 2), utcMs(2026, 7, 1, 12));
@@ -208,9 +232,9 @@ TEST_F(TimeAxisModelZone, LocalFollowsASystemZoneChange) {
     EXPECT_TRUE(labels(losAngeles).contains("1 Jul")) << labels(losAngeles).join(' ').toStdString();
     for (const auto& t : losAngeles)
         if (t.label == "1 Jul") EXPECT_EQ(qint64(t.value), utcMs(2026, 7, 1, 7)) << "Los Angeles midnight";
-    time.setZone(DisplayTime::Zone::Utc);
+    time.setZone("UTC");
     system = "Asia/Kolkata"; // changed while UTC is shown
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     EXPECT_EQ(time.zoneLabel(utcMs(2026, 7, 1, 0)), "UTC+5:30") << "selecting Local re-reads the system zone";
     time.setLocalZone(QTimeZone("Asia/Tokyo"));
     changes = 0;
@@ -226,8 +250,9 @@ TEST_F(TimeAxisModelZone, LocalFollowsASystemZoneChange) {
 // one-millisecond pieces: the next local hour is the transition instant itself.
 TEST(DisplayTimeZone, OffsetKeepingTransitionStillFindsTheHour) {
     auto& time = DisplayTime::instance();
+    time.setZone("UTC");
     time.setLocalZone(QTimeZone("Europe/Lisbon"));
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     const qint64 at = utcMs(1992, 9, 27, 1);
     EXPECT_EQ(time.nextBoundary(at - 501, kHour), at);
     EXPECT_EQ(time.zoneLabel(at - 501), "UTC+1");
@@ -236,7 +261,7 @@ TEST(DisplayTimeZone, OffsetKeepingTransitionStillFindsTheHour) {
     EXPECT_EQ(DisplayTime::segmentStart(at - 500, 3600, at, 3600), at - 500) << "a later transition is not the start";
     EXPECT_EQ(DisplayTime::segmentStart(at + 10, 3600, at, 3600), at);
     EXPECT_EQ(DisplayTime::segmentStart(at + 10, 3600, at, 7200), at + 10) << "a transition into another offset";
-    time.setZone(DisplayTime::Zone::Utc);
+    time.setZone("UTC");
     time.setLocalZone(QTimeZone());
 }
 
@@ -301,10 +326,9 @@ TEST_F(TimeAxisModelZone, CalendarStepsLandOnLocalBoundariesInEveryZone) {
     struct Case { Cal cal; qint64 rangeMs; };
     const Case cases[] = {{Cal::TwoDays, 21 * kDay}, {Cal::Week, 70 * kDay}, {Cal::TwoWeeks, 140 * kDay},
                           {Cal::Month, 280 * kDay}, {Cal::Quarter, 840 * kDay}, {Cal::Year, 2800 * kDay}};
-    for (const char* name : {"UTC", "America/New_York", "Asia/Kolkata"}) {
+    for (const char* name : {"UTC", "America/New_York", "Asia/Kathmandu"}) {
         const QTimeZone zone = QByteArray(name) == "UTC" ? QTimeZone::utc() : QTimeZone(name);
-        if (QByteArray(name) == "UTC") DisplayTime::instance().setZone(DisplayTime::Zone::Utc);
-        else local(name);
+        ASSERT_TRUE(DisplayTime::instance().setZone(name));
         // Starts that put the 2026 New York spring-forward and fall-back inside each view.
         for (const qint64 start : {utcMs(2026, 2, 20, 0), utcMs(2026, 10, 15, 0)})
             for (const auto& c : cases) {
@@ -421,15 +445,16 @@ TEST_F(TimeAxisModelZone, MillenniaStayWithinCapacityAndAnchored) {
 // boundary: the 2-day period starts on the next date that exists.
 TEST(DisplayTimeZone, SkippedDateMovesToTheNextExistingDate) {
     auto& time = DisplayTime::instance();
+    time.setZone("UTC");
     const QTimeZone apia("Pacific/Apia");
     time.setLocalZone(apia);
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     ASSERT_EQ(QDate(2011, 12, 30).toJulianDay() % 2, 0);
     ASSERT_FALSE(QDate(2011, 12, 30).startOfDay(apia).isValid());
     const qint64 after = QDateTime(QDate(2011, 12, 29), QTime(12, 0), apia).toMSecsSinceEpoch();
     EXPECT_EQ(time.nextCalendarBoundary(after, DisplayTime::Calendar::Days, 2),
               QDate(2011, 12, 31).startOfDay(apia).toMSecsSinceEpoch());
-    time.setZone(DisplayTime::Zone::Utc);
+    time.setZone("UTC");
     time.setLocalZone(QTimeZone());
 }
 

@@ -34,7 +34,7 @@ struct HeatmapChartSettings {
     std::string bubblePlacement = "individual";
     std::string bubblesOverFootprint = "over";
     std::string paperPositionStyle = "tag";
-    std::string timeZone = "utc"; // chart time labels: "utc" or "local" (DisplayTime)
+    std::string timeZoneId = "local"; // system local, UTC, or an IANA zone id (DisplayTime)
     // Liquidity labels (S7b, owner decision 1/2): on every coloured cell, all or none per
     // frame by the chart text rule below; USD (price x size) or the asset amount
     // ("usd" or "asset").

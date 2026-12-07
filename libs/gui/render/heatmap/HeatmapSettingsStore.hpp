@@ -3,9 +3,12 @@
 #include "config/ConfigTypes.hpp"
 #include <QJsonObject>
 #include <QSettings>
+#include <QStringList>
 #include <optional>
 
 namespace heatmap {
+// The settings/picker ids: Local and UTC first, then every available IANA id.
+QStringList availableTimeZoneIds();
 struct HeatmapBudgets;
 HeatmapChartSettings chartDefaults(const ClientHeatmapConfig &config);
 void clampSettings(HeatmapChartSettings &settings);

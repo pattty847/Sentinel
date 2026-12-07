@@ -1,5 +1,6 @@
 #include "HeatmapSettingsStore.hpp"
 #include <QDateTime>
+#include <QTimeZone>
 #include "HeatmapSourceController.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -9,6 +10,12 @@
 #include <variant>
 
 namespace heatmap {
+QStringList availableTimeZoneIds() {
+    QStringList ids{QStringLiteral("local"), QStringLiteral("UTC")};
+    for (const auto& id : QTimeZone::availableTimeZoneIds())
+        if (id != "UTC") ids.append(QString::fromUtf8(id));
+    return ids;
+}
 namespace {
 constexpr uint64_t MiB = 1ull << 20;
 const QStringList palettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
@@ -111,7 +118,7 @@ const std::vector<Def> &defs() {
         choice("bubblePlacement", &S::bubblePlacement, {"individual", "auto", "slot"}, "Trade bubbles at exchange time, per bar side at VWAP (slot), or chosen by column width (auto)."),
         choice("bubblesOverFootprint", &S::bubblesOverFootprint, {"over", "dim"}, "Keep trade bubbles at full opacity over footprint numbers, or dim them to 35%."),
         choice("paperPositionStyle", &S::paperPositionStyle, {"tag", "band"}, "Paper position as a compact PnL tag at the entry line, or a full-width entry-to-mark band."),
-        choice("timeZone", &S::timeZone, {"utc", "local"}, "Time zone of every chart time label: UTC, or this computer's local zone with its daylight-saving rules."),
+        choice("timeZoneId", &S::timeZoneId, availableTimeZoneIds(), "Chart time zone: local (system, default), UTC, or an IANA id. Labels and calendar grid lines follow its daylight-saving rules.", "Unknown timeZoneId; choose local, UTC, or an available IANA zone"),
         flag("showLabels", &S::showLabels, "Show liquidity sizes on heatmap cells where the text fits."),
         choice("labelCurrency", &S::labelCurrency, {"usd", "asset"}, "Liquidity labels as USD notional or base-asset size."),
         flag("labelCurrencySymbol", &S::labelCurrencySymbol, "Prefix USD liquidity labels with '$'."),

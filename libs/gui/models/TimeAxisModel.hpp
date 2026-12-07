@@ -11,7 +11,7 @@
  * appropriate precision.
  *
  * Labels and the grid's boundaries follow the chart's display time zone
- * (DisplayTime): in Local mode a 1h tick lands on a local hour and a 1d tick on a
+ * (DisplayTime): a 1h tick lands on an hour in the chosen zone and a 1d tick on a
  * local midnight. A zone change re-labels at once.
  *
  * Above one day the steps are calendar periods (2 days, 1 and 2 weeks, 1 and 3

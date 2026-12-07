@@ -32,7 +32,7 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
         if (auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr) layer->resetManualTick();
         syncNow();
     });
-    DisplayTime::instance().setZone(DisplayTime::parse(m_model->settings().timeZone));
+    DisplayTime::instance().setZone(QByteArray::fromStdString(m_model->settings().timeZoneId));
     // A system zone change in Local mode reaches the cached header text too.
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, &HeatmapChartControls::scheduleSync);
     connect(&PriceUnits::instance(), &PriceUnits::unitChanged, this, &HeatmapChartControls::scheduleSync);
@@ -505,7 +505,7 @@ void HeatmapChartControls::syncTelemetryVisibility() {
 
 void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
     const auto &s = m_model->settings();
-    DisplayTime::instance().setZone(DisplayTime::parse(s.timeZone)); // every chart time label re-labels at once
+    DisplayTime::instance().setZone(QByteArray::fromStdString(s.timeZoneId)); // every chart time label re-labels at once
     if (m_sensitivityContextUpdating) {
         if (m_renderer && m_renderer->gpuHeatmapLayer()) {
             m_renderer->gpuHeatmapLayer()->setSettings(s);

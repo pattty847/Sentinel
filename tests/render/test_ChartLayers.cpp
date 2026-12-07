@@ -1786,6 +1786,7 @@ TEST(CvdFeed, SubsecondChartUsesOneSecondFlow) {
 }
 
 TEST(CvdFeed, CoverageAndEachResetPeriodDetermineTheBaselineLabel) {
+    DisplayTime::instance().setZone("UTC");
     auto series = footprintSeries();
     auto frame = footprintFrame();
     constexpr int64_t hour = 3600000;
@@ -1822,7 +1823,7 @@ TEST(CvdFeed, BaselineClockFollowsTheDisplayZone) {
     frame.raster.drawnStartMs = 9 * hour; frame.raster.drawnEndMs = 9 * hour + 1000;
     auto& time = DisplayTime::instance();
     time.setLocalZone(QTimeZone("Asia/Kolkata"));
-    time.setZone(DisplayTime::Zone::Local);
+    time.setZone("local");
     chart::CvdSnapshot snapshot;
     chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::UtcDay, 4);
     EXPECT_STREQ(snapshot.label.data(), "CVD since 14:30 loaded");
@@ -1834,7 +1835,7 @@ TEST(CvdFeed, BaselineClockFollowsTheDisplayZone) {
     frame.raster.drawnStartMs = 86400000;
     chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::UtcDay, 4);
     EXPECT_STREQ(snapshot.label.data(), "CVD since UTC day");
-    time.setZone(DisplayTime::Zone::Utc);
+    time.setZone("UTC");
     time.setLocalZone(QTimeZone());
     chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::UtcDay, 4);
     EXPECT_STREQ(snapshot.label.data(), "CVD since UTC day");
