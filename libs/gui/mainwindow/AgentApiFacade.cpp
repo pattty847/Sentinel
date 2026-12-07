@@ -138,6 +138,7 @@ void AgentApiFacade::setupGuiApiServer() {
                                                         chartAgentPort().setControlRevision(revision, m_agentApiSelectionEpoch);
                                                     },
                                                     m_context.window);
+    m_guiApiServer->setProfileSnapshot([this] { return chartAgentPort().profileSnapshot(); });
     m_guiApiServer->setHeatmapSnapshot([this] { return agentApiHeatmapSnapshot(); });
     m_guiApiServer->setDocksSnapshot([this] { return m_context.docksSnapshot(); });
     // Window capture uses QWidget::grab with visible QQuickView images composited.

@@ -1,0 +1,118 @@
+#include "ProfileFixtures.hpp"
+#include "datasources/ProfileDataCache.hpp"
+#include "chart/feeds/ProfileFeed.hpp"
+#include <gtest/gtest.h>
+#include <QJsonArray>
+using namespace profile_fixture;
+
+TEST(ProfileDataCache, MoreThanEightSessionsKeepCompleteHistoryAndReuseFolds) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    std::vector<p::ProfileSpec> specs;
+    for (int i = 0; i < 12; ++i) {
+        specs.push_back({T + i*D, T + (i+1)*D});
+        for (auto t = T + i*D; t < T + (i+1)*D; t += H) put(chunks, t);
+    }
+    const auto first = cache.compose(Grid, specs, chunks);
+    ASSERT_EQ(first.profiles.size(), 12u);
+    EXPECT_EQ(first.slabCount, 12u * 96);
+    for (const auto& result : first.profiles) {
+        EXPECT_TRUE(result.profile->data().coverage.isComplete());
+        EXPECT_EQ(result.volume.total, 1440 * 5);
+        EXPECT_EQ(result.time.total, 96);
+    }
+    const auto second = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(first.folds, second.folds); EXPECT_EQ(first.builds, second.builds);
+    EXPECT_EQ(first.profiles.front().profile.get(), second.profiles.front().profile.get());
+}
+TEST(ProfileDataCache, RevisionsReplaceLiveAndSealedNeverResurrectsLive) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    const std::vector<p::ProfileSpec> specs{{T, T + H}};
+    for (auto t = T; t < T+H; t += M) cache.live("BTC-USD", {bar(t, 3), 9, false, false});
+    auto live = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(live.profiles[0].volume.total, 60 * 5);
+    EXPECT_TRUE(live.profiles[0].volume.coverage.building());
+    cache.live("BTC-USD", {bar(T, 4), 10, true, false});
+    cache.live("BTC-USD", {bar(T, 999), 9, true, false});
+    EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 60 * 5 + 1);
+    // Sealed data contains the canonical admitted late trades. Replace the
+    // provisional minute (do not add it); equality at the fence was excluded upstream.
+    put(chunks, T, 5);
+    const auto sealed = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(sealed.profiles[0].volume.total, 60 * 7);
+    EXPECT_TRUE(sealed.profiles[0].volume.coverage.isComplete());
+    EXPECT_EQ(sealed.profiles[0].volume.total - live.profiles[0].volume.total, 60 * 2); // admitted late volume only
+    EXPECT_NE(sealed.profiles[0].profile->data().revisions, live.profiles[0].profile->data().revisions);
+    cache.live("BTC-USD", {bar(T, 999), 1000, true, false});
+    EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 60 * 7);
+    chunks.hide(key(T)); cache.resetLive();
+    cache.live("BTC-USD", {bar(T, 999), 1001, true, false});
+    const auto hidden = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(hidden.profiles[0].volume.total, 0);
+    EXPECT_TRUE(hidden.profiles[0].volume.coverage.building());
+    put(chunks, T, 6, 2);
+    EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 60 * 8);
+}
+TEST(ProfileDataCache, MissingIsBuildingExplicitUnrecordedAndPartialAreHoles) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    put(chunks, T, 3, 1, f::chunks::Status::Unrecorded);
+    put(chunks, T + H, 3, 1, f::chunks::Status::Partial);
+    auto result = cache.compose(Grid, {{T, T + 3*H}}, chunks).profiles[0];
+    EXPECT_EQ(result.volume.coverage, (p::Coverage{0, 60, 60, 60}));
+    EXPECT_EQ(result.volume.total, 300); // preserve partial recorded volume
+    const auto json = chart::ProfileFeed::resultJson(result);
+    EXPECT_EQ(json["coverage"].toObject()["state"], "hole");
+    EXPECT_EQ(json["volume"].toObject()["total"].toInteger(), 300);
+    EXPECT_EQ(json["volume"].toObject()["valueArea"].toObject()["pocRow"].toInteger(), 5000);
+}
+TEST(ProfileDataCache, BudgetEvictsSealedLruButRetainsProvisionalSlabs) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    put(chunks, T); put(chunks, T + H);
+    cache.compose(Grid, {{T, T + 3*H}}, chunks);
+    const auto before = cache.bytes();
+    cache.setBudget(before / 2);
+    EXPECT_LE(cache.bytes(), before / 2);
+    EXPECT_GE(cache.size(), 4u); // the open hour cannot be evicted
+    cache.setBudget(0);
+    EXPECT_EQ(cache.size(), 4u);
+    EXPECT_GT(cache.bytes(), 0u);
+    const auto open = cache.compose(Grid, {{T + 2*H, T + 3*H}}, chunks);
+    EXPECT_EQ(open.builds, 12u); // all four provisional slabs were reused
+    cache.compose(Grid, {{T + 3*H, T + 4*H}}, chunks);
+    EXPECT_EQ(cache.size(), 4u); // cancelled provisional selection is discarded
+    cache.cancelSelection();
+    EXPECT_EQ(cache.size(), 0u);
+    EXPECT_EQ(cache.bytes(), 0u);
+}
+TEST(ProfileDataCache, SealedPrefixIsReusedWhenOnlyOpenTailChanges) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    put(chunks, T);
+    const auto a = cache.compose(Grid, {{T, T + H + 15*M}}, chunks);
+    cache.live("BTC-USD", {bar(T + H), 1, false, false});
+    const auto b = cache.compose(Grid, {{T, T + H + 15*M}}, chunks);
+    EXPECT_EQ(b.folds, a.folds + 1); // tail fold only, not the sealed hour
+    EXPECT_EQ(b.builds, a.builds + 1);
+    EXPECT_EQ(b.profiles[0].volume.total, a.profiles[0].volume.total + 5);
+    cache.resetLive();
+    const auto reset = cache.compose(Grid, {{T, T + H + 15*M}}, chunks);
+    EXPECT_EQ(reset.profiles[0].volume.total, 300);
+    EXPECT_EQ(reset.profiles[0].volume.coverage.live, 15);
+}
+TEST(ProfileDataCache, FrozenProductsAndUnknownProduct) {
+    const std::vector<int64_t> ticks{1000,20,1,1,1,2,1};
+    for (size_t i = 0; i < p::ProductTicks.size(); ++i) {
+        const auto grid = p::productGrid(p::ProductTicks[i].symbol);
+        ASSERT_TRUE(grid); EXPECT_EQ(grid->profileTick, ticks[i]);
+    }
+    EXPECT_FALSE(p::productGrid("UNKNOWN-USD"));
+}
+
+TEST(ProfileDataCache, DifferentTicksAndOffGridLatticesReuseIndependentSlabs) {
+    f::FlowChunkCache chunks; ProfileDataCache cache; put(chunks, T); put(chunks, T+H);
+    const auto first = cache.compose(Grid, {{T, T+H}}, chunks);
+    auto other = Grid; other.profileTick = 2000;
+    EXPECT_EQ(cache.compose(other, {{T, T+H}}, chunks).profiles[0].volume.valueArea->poc, 2500);
+    EXPECT_EQ(cache.compose(Grid, {{T+M, T+H+M}}, chunks).profiles[0].volume.total, 300);
+    const auto back = cache.compose(Grid, {{T, T+H}}, chunks);
+    EXPECT_EQ(back.builds, 12u);
+    EXPECT_EQ(back.profiles[0].volume, first.profiles[0].volume);
+}

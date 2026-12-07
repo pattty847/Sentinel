@@ -190,13 +190,13 @@ ParseResult RequestParser::feed(const QByteArray& bytes) {
                          path == "/api/v1/heatmap/settings" || path == "/api/v1/input" || path == "/api/v1/docks";
     const bool known = operation || control || path == "/api/v1/state" ||
                        path == "/api/v1/candles" || path == "/api/v1/book" ||
-                       path == "/api/v1/trades" || path == "/api/v1/heatmap/walls" || path == "/api/v1/heatmap/state" ||
+                       path == "/api/v1/trades" || path == "/api/v1/profiles" || path == "/api/v1/heatmap/walls" || path == "/api/v1/heatmap/state" ||
                        path == "/api/v1/screenshot" || path == "/screenshot" || path == "/api/v1/docks" ||
                        path == "/api/v1/schema";
     if (!known) return fail(404, "not_found", "Unknown route");
     const bool readable = operation || path == "/api/v1/state" || path == "/api/v1/viewport" ||
                           path == "/api/v1/candles" || path == "/api/v1/book" ||
-                          path == "/api/v1/trades" || path == "/api/v1/heatmap/walls" || path == "/api/v1/heatmap/state" ||
+                          path == "/api/v1/trades" || path == "/api/v1/profiles" || path == "/api/v1/heatmap/walls" || path == "/api/v1/heatmap/state" ||
                           path == "/api/v1/screenshot" || path == "/screenshot" || path == "/api/v1/docks" ||
                           path == "/api/v1/schema";
     if (!((parts[0] == "GET" && readable) || (parts[0] == "POST" && control)))
@@ -325,7 +325,7 @@ ValidationResult validateQuery(const Request& request, const QString& activeSymb
             return reject(422, "invalid_window", "windowMs exceeds 900000");
         return result;
     }
-    if (request.path == "/api/v1/state" || request.path == "/api/v1/viewport" || request.path == "/api/v1/heatmap/state") {
+    if (request.path == "/api/v1/state" || request.path == "/api/v1/viewport" || request.path == "/api/v1/heatmap/state" || request.path == "/api/v1/profiles") {
         for (const auto& item : query.queryItems()) {
             if (item.first != "symbol") return reject(400, "invalid_parameter", "Unknown query parameter");
         }

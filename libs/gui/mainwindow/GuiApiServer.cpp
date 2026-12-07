@@ -243,6 +243,17 @@ void GuiApiServer::handleRequest(QTcpSocket* socket) {
         } else respond(socket, 200, AgentApi::jsonBytes(AgentApi::envelope(state.meta, m_heatmapSnapshot())), "application/json");
         return;
     }
+    if (path == "/api/v1/profiles") {
+        const auto state = m_stateSnapshot();
+        const auto check = AgentApi::validateQuery(parsed.request, state.meta.symbol);
+        if (check.status != 200) {
+            respond(socket, check.status, AgentApi::jsonBytes(AgentApi::error(check.code, check.message)), "application/json");
+        } else {
+            const auto data = m_profileSnapshot ? m_profileSnapshot() : QJsonObject{{"status", "unavailable"}};
+            respond(socket, 200, AgentApi::jsonBytes(AgentApi::envelope(state.meta, data)), "application/json");
+        }
+        return;
+    }
     if (path == "/api/v1/viewport") {
         const auto snapshot = m_viewportSnapshot();
         const auto check = AgentApi::validateQuery(parsed.request, snapshot.meta.symbol);

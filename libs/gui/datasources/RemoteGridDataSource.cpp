@@ -31,6 +31,9 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     , m_candles(m_client, symbolPermitted, AgentHostMode::symbolAllowed, [this] { return candleNow(); }, this)
     , m_flow(m_client, flowPermitted, AgentHostMode::symbolAllowed,
              [this] { return m_connectionActive; }, [this] { return candleNow(); })
+    , m_profiles(m_flow.chunkService(), {flowPermitted, [this] { return m_connectionActive; },
+        [this](const QString& s) { return m_client.subscribeFlowLive(s.toStdString(), 60'000); },
+        [this](quint64 id) { m_client.unsubscribeFlowLive(id); }})
     , m_tpoHistory(m_client, symbolPermitted, [] { return QDateTime::currentMSecsSinceEpoch(); })
 {
     qRegisterMetaType<TpoSlice>("TpoSlice");
@@ -51,12 +54,12 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     connect(&m_client, &SentinelStreamClient::flowSecondsFailed, this,
             [this](quint64 id, const QString& message) { m_flow.failFlowSeconds(id, message); }, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::flowBarsReceived, this,
-            [this](SentinelStreamClient::FlowBatchPtr batch) { m_flow.onFlowBarsReceived(std::move(batch)); }, Qt::QueuedConnection);
+            [this](SentinelStreamClient::FlowBatchPtr batch) { m_profiles.onFlowBarsReceived(batch); m_flow.onFlowBarsReceived(std::move(batch)); }, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::flowLiveFailed, this,
-            [this](quint64 sub, const QString& message) { m_flow.onFlowLiveFailed(sub, message); }, Qt::QueuedConnection);
+            [this](quint64 sub, const QString& message) { m_profiles.onFlowLiveFailed(sub, message); m_flow.onFlowLiveFailed(sub, message); }, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::flowLiveDropped, this,
             [this](quint64 sub, const QString& symbol, int64_t tf, int64_t) {
-                m_flow.onFlowLiveDropped(sub, symbol, tf);
+                m_flow.onFlowLiveDropped(sub, symbol, tf); m_profiles.onFlowLiveDropped(sub, symbol, tf);
             }, Qt::QueuedConnection);
     connect(&m_flow, &FlowStreamController::flowBarsReceived, this, &IGridDataSource::flowBarsReceived);
     if (sentinel::logging::probeEnabled("client.mem")) { // no timer at all when the probe is off
@@ -119,6 +122,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
             [this]{
                 m_candles.beginDisconnect();
                 m_flow.onDisconnected();
+                m_profiles.onDisconnected();
                 m_candles.stopHistory();
                 m_books.onDisconnected();
                 m_candles.finishDisconnect();
@@ -174,6 +178,7 @@ void RemoteGridDataSource::subscribe(const QString& symbol) {
 
 void RemoteGridDataSource::unsubscribe(const QString& symbol) {
     m_flow.unsubscribe(symbol);
+    m_profiles.unsubscribe(symbol);
     m_books.unsubscribe(symbol);
 }
 
@@ -221,6 +226,7 @@ void RemoteGridDataSource::onSnapshotReceived(const QString& productId, const st
 void RemoteGridDataSource::onServerConfigReceived(const ServerConfig& config) {
     m_serverConfig = config;
     m_flow.onServerConfigReceived();
+    m_profiles.onServerConfigReceived();
     GuiConfigStore::instance().setServerConfig(config);
 }
 

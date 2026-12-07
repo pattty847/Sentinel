@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include "chart/feeds/FlowFeed.hpp"
+#include "chart/feeds/ProfileFeed.hpp"
 #include "chart/feeds/CvdFeed.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 
@@ -93,8 +94,12 @@ int64_t ChartAgentPort::cvdHistoryAnchor(int64_t start, int64_t timeframe) const
     return cvd_ ? cvd_->historyAnchor(start, timeframe) : -1;
 }
 void ChartAgentPort::bindFlowSource(IGridDataSource& source) const {
+    if (profiles_) profiles_->bindSource(source);
     if (flow_) flow_->bindSource(source);
     if (cvd_) cvd_->bindSource(source);
+}
+QJsonObject ChartAgentPort::profileSnapshot() const {
+    return profiles_ ? profiles_->snapshot() : QJsonObject{{"status", "unavailable"}};
 }
 QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};

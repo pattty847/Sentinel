@@ -60,6 +60,11 @@ set(GRID_CORE_SOURCES
     datasources/RemoteGridDataSource.cpp
     datasources/FlowStreamController.hpp
     datasources/FlowStreamController.cpp
+    datasources/ProfileStreamController.hpp
+    datasources/ProfileStreamController.cpp
+    datasources/ProfileDataCache.hpp
+    datasources/ProfileDataCache.cpp
+    datasources/ProfileSnapshot.hpp
     datasources/TpoHistoryController.hpp
     datasources/TpoHistoryController.cpp
     datasources/FlowSeriesBuffer.hpp
@@ -90,6 +95,7 @@ set(GRID_CORE_SOURCES
     chart/layers/CvdLayer.cpp
     chart/layers/FlowFooterLayer.cpp
     chart/feeds/FlowFeed.cpp
+    chart/feeds/ProfileFeed.cpp
     chart/layers/FootprintCellsLayer.cpp
     chart/feeds/BookLadderFeed.cpp
     chart/feeds/LadderTracker.cpp
@@ -504,6 +510,7 @@ target_include_directories(sentinel_gui_lib
 
 target_link_libraries(sentinel_gui_lib
     PUBLIC
+        sentinel_profile
         sentinel_chart_core
         sentinel_heatmap_gpu
         sentinel_core
