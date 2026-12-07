@@ -1,6 +1,7 @@
 project(sentinel_core)
 
 add_subdirectory(marketdata/analytics)
+add_subdirectory(profile)
 
 add_library(sentinel_core
     flow/FlowChunkCache.cpp
@@ -220,6 +221,7 @@ target_include_directories(sentinel_core PUBLIC
 target_link_libraries(sentinel_core
     PUBLIC
         sentinel_book_analytics
+        sentinel_profile
         Qt6::Core
         Boost::headers         # header-only components
         Boost::system          # required by beast

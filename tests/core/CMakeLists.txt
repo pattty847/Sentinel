@@ -1,5 +1,16 @@
 find_package(Qt6 REQUIRED COMPONENTS Core)
 
+# This target deliberately has no Qt dependency, including its scripted flow input.
+add_executable(test_profile_engine
+    test_profile_slab.cpp test_profile_fold.cpp test_profile_statistics.cpp
+    ${CMAKE_SOURCE_DIR}/libs/core/flow/FlowBarBuilder.cpp)
+target_link_libraries(test_profile_engine PRIVATE sentinel_profile GTest::gtest_main)
+set_target_properties(test_profile_engine PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+foreach(suite Slab Fold Statistics)
+    add_test(NAME Profile${suite}Tests COMMAND test_profile_engine --gtest_filter=Profile${suite}.*)
+    set_tests_properties(Profile${suite}Tests PROPERTIES LABELS "core;profile")
+endforeach()
+
 add_executable(test_flow_bar test_flow_bar.cpp)
 target_link_libraries(test_flow_bar PRIVATE sentinel_core GTest::gtest_main)
 add_test(NAME FlowBarTests COMMAND test_flow_bar)
