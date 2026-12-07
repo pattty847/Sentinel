@@ -5,6 +5,13 @@
 namespace sentinel::flow {
 namespace w = protocol::chunks;
 bool validWant(const FlowChunkWant& v) {
+    if (v.hours && (v.timeframeMs != heatmap::kMinuteMs || v.channel != "flow.rows" || v.padding ||
+        !std::is_sorted(v.hours->begin(), v.hours->end()) ||
+        std::adjacent_find(v.hours->begin(), v.hours->end()) != v.hours->end() ||
+        std::any_of(v.hours->begin(), v.hours->end(), [&](auto t) {
+            return t < recording::kHmc2MinMs || t > recording::kHmc2EndMs - heatmap::kHourMs ||
+                t % heatmap::kHourMs || t + heatmap::kHourMs <= v.fromMs || t >= v.toMs;
+        }))) return false;
     return w::validInstrument(v.instrument) && (v.channel == "flow.rows" || v.channel == "flow.summary") &&
         v.timeframeMs >= heatmap::kMinuteMs && v.timeframeMs <= heatmap::kDayMs &&
         v.timeframeMs % heatmap::kMinuteMs == 0 && heatmap::kDayMs % v.timeframeMs == 0 &&
@@ -23,6 +30,14 @@ std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Av
     const std::function<size_t(const w::Key&)>& estimate, size_t budget) {
     std::vector<PlannedFlowChunk> out;
     if (!validWant(v) || a.instrument != v.instrument || !a.channels.contains(v.channel)) return out;
+    if (v.hours) {
+        for (auto t : *v.hours) {
+            w::Key key{v.instrument, v.channel, heatmap::kMinuteMs, 1, t};
+            if (a.contains(key)) out.push_back({key, v.background ? 3 : 0, uint64_t(recording::kHmc2EndMs - t)});
+        }
+        std::reverse(out.begin(), out.end());
+        return out;
+    }
     const auto width = v.toMs - v.fromMs;
     const auto lo = std::max(recording::kHmc2MinMs, v.fromMs - (budget ? width * (v.pan < 0 ? 4 : 2) : 0));
     const auto hi = std::min(recording::kHmc2EndMs, v.toMs + (budget ? width * (v.pan > 0 ? 4 : 2) : 0));
@@ -65,6 +80,7 @@ std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Av
         if (n > budget - bytes) { paddingStopped = true; return true; }
         bytes += n; return false;
     });
+    if (v.background) for (auto& item : out) item.tier += 3;
     return out;
 }
 }

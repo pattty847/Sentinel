@@ -5,6 +5,7 @@ The GUI listens on `127.0.0.1` at `gui.api_port` (default `17100`). `api_port=0`
 | Method | Route | Result |
 |---|---|---|
 | GET | `/api/v1/state` | Connection, advertised server configuration, active layers, receive times (`lastReceivedAtMs`: `heatmap`, `candles`, `book`, `trades`, and since S8a the trade overlays `tpo`, `volumeProfile`; there is no `footprint` entry because the footprint is drawn from flow, not a pushed slice) and chart render statistics. |
+| GET | `/api/v1/profiles` | Visible calendar profiles: Time and Volume statistics, integer units and minute coverage. Data only; no profile drawing. |
 | GET | `/api/v1/viewport` | Active chart bounds, linked heatmap/candle timeframe, follow mode, auto price scale (`autoScale`), lock to mid (`lockMid`), dimensions, zoom, viewport version and the last frame's drawn window (`drawn`). |
 | GET | `/api/v1/docks` | Every available dock ID and its visible boolean. |
 | GET | `/api/v1/schema` | Every key accepted by `POST /api/v1/heatmap/settings` (`data.heatmapSettings`) and `POST /api/v1/layers` (`data.layers`): type, allowed `values` or `min`/`max` (with `outOfRange` clamped or rejected), built-in `default` (before client config), `persists` and a one-line `description`.<br>Generated from the tables that validate those two routes, so it is the reference for their keys; takes no query parameters. |
@@ -24,7 +25,7 @@ The GUI listens on `127.0.0.1` at `gui.api_port` (default `17100`). `api_port=0`
 | GET | `/api/v1/operations/<id>?waitMs=5000` | Current operation state; waits at most five seconds for a rendered frame. |
 | GET | `/screenshot?name=review&target=main` | Legacy screenshot route and response, retained for existing agents. |
 
-State, viewport, candles, book, trades and walls accept optional `symbol=<active-symbol>`; a different symbol returns `409`. `servedTimeframesMs` comes only from the server's advertisement. An older server that omits it yields `null`, distinct from an advertised empty array. Other unavailable configuration fields and unseen receive timestamps also yield `null`. `selectionEpoch` is a decimal string and advances when the active symbol or timeframe changes, or connection status changes. `sessionId` changes on each GUI run. `viewportVersion` is a decimal string when the viewport is valid; it is the chart camera's revision and advances once with every committed change of the stored time or price bounds (a user zoom or pan, an automatic fit or follow step, an Agent API control), not with a resize. A guarded screenshot's and an operation's `viewportVersion` is the revision when the control applied. An unknown viewport field is `null`.
+State, viewport, profiles, candles, book, trades and walls accept optional `symbol=<active-symbol>`; a different symbol returns `409`. `servedTimeframesMs` comes only from the server's advertisement. An older server that omits it yields `null`, distinct from an advertised empty array. Other unavailable configuration fields and unseen receive timestamps also yield `null`. `selectionEpoch` is a decimal string and advances when the active symbol or timeframe changes, or connection status changes. `sessionId` changes on each GUI run. `viewportVersion` is a decimal string when the viewport is valid; it is the chart camera's revision and advances once with every committed change of the stored time or price bounds (a user zoom or pan, an automatic fit or follow step, an Agent API control), not with a resize. A guarded screenshot's and an operation's `viewportVersion` is the revision when the control applied. An unknown viewport field is `null`.
 
 Viewport `startMs`/`endMs`/`priceMin`/`priceMax` and `zoom` are the stored (continuous) view that `POST /viewport` sets. `drawn` is what the last rendered frame drew (whole-pixel mapping, the raster camera): `{startMs, endMs, priceMin, priceMax, rowPx, colPx, dpr}`, where `rowPx`/`colPx` are the integer device pixels per heatmap row and per column and the bounds are the exact drawn window (ms and prices as numbers; `startMs`/`endMs` may be fractional). After a wheel or axis zoom the drawn time window differs from the stored one by up to the ratio of the continuous to the drawn pixels per column. With rows of at least one device pixel the drawn price window equals the stored one (to within half a device pixel at whole rows); such a stored span that is not a whole number of device pixels per row rests free, with `rowPx` its nearest whole pixels. A stored span finer than one device pixel per row draws whole rows of one pixel, so less than it stores (320 device px at a $1 tick: a stored $640 draws $320). During a zoom glide or gesture (smooth zoom) `drawn` is that transitional frame: fractional bounds, with `rowPx`/`colPx` the whole pixels of the stored view's rest camera (the glide's target). `drawn` is `null` before the first frame.
 
@@ -35,6 +36,50 @@ State `data.render` contains `frameP50Ms`, `frameP95Ms`, `rateHz`, and `idle`. D
 Successful state and viewport responses have `{"ok":true,"meta":{"sessionId":"...","symbol":"BTC-USD","selectionEpoch":"1","observedAtMs":1790596800000,"source":"gui-cache","stale":false,"coverage":"unknown","truncated":false},"data":{...}}`. Errors have `{"ok":false,"error":{"code":"not_found","message":"Unknown route"}}`. Screenshot success retains `{"ok":true,"path":"./screenshots/review.png","target":"main"}`. The v1 route also accepts `afterOperation=<id>&waitMs=0..5000`; it captures only after that operation renders, returning `408 render_timeout` if no frame arrives, `409 operation_not_rendered` if superseded, `409 connection_cap` on a server subscription refusal, `409 switch_timeout` after an unanswered subscribe, `409 disconnected` if the connection drops during a switch, and `404 unknown_operation` for an unknown ID. A guarded screenshot includes decimal-string `frameId`, `viewportVersion` and `selectionEpoch`. Screenshots are limited to one request per second (`429`).
 
 Requests must use HTTP/1.1 and a `Host` of `localhost` or `127.0.0.1`, with an optional port. A browser `Origin` is rejected. Headers are capped at 8 KiB and bodies at 16 KiB; POST controls require `Content-Type: application/json`. GET requests do not accept bodies. The server allows eight concurrent connections and closes stalled requests. Sockets and handlers currently run on the GUI thread; operation waits use short timer callbacks and do not block the event loop. PNG encoding/writing remains synchronous and can pause the GUI.
+
+## Profile data
+
+`GET /api/v1/profiles` uses the standard `ok/meta/data` envelope and accepts only optional
+`symbol=<active-symbol>`. The chart feed independently loads whole visible sessions plus one session
+on either side; the response includes only sessions intersecting the drawn viewport. There is no
+session-count cap. A read observes the current feed; it does not select another range or unit.
+
+`data.status` is `disabled` by default. Set process environment `SENTINEL_PROFILE_DATA=1` to enable
+this data consumer until the profile layer owns activation. Disabled feeds request no chunks and
+subscribe to no live stream. When enabled, status is `building` before the first publication,
+`ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
+`unknown_product: no frozen profile tick`; no tick is guessed. `unit` is `day` by default, and the feed
+also supports `week` and `month`; `zone` is the chart zone. No settings UI is added for profiles yet.
+
+Each `profiles[]` entry contains numeric `startMs`, `endMs` (exclusive), `periodLenMs` (900000),
+`tickUnits`, `priceScale`, `baseScale`, `time`, `volume`, and `coverage`. Both measure objects contain
+`total`, `unlocatedVolume`, `valueArea` (`pocRow`, `lowRow`, `highRow`), `extremes` and `initialBalance`
+(each `lowRow`, `highRow`). Empty ranges/areas are `null`. Rows are absolute and inclusive: a row's
+price interval is `[row * tickUnits / priceScale, (row + 1) * tickUnits / priceScale)`. POC centre is
+`(pocRow + 0.5) * tickUnits / priceScale`. Time total counts occupied period-rows; Volume total and
+unlocated volume are integer base units (divide by `baseScale`). Use an integer-preserving JSON
+parser for quantities beyond 2^53. Both measures use the same 70% paired-row value-area rule.
+
+Coverage has `state` (`complete`, `building`, `hole`) and numeric `completeMinutes`,
+`unrecordedMinutes`, `partialMinutes`, `buildingMinutes`. Sealed partial minutes preserve observed
+volume but count as holes. Holes take precedence when a profile also has building minutes; the
+counts expose both. Sessions before availability's oldest 1m rows are unrecorded holes. Missing
+chunks inside the recording range remain building until explicit recorded coverage arrives. Live
+revisions are provisional until canonical sealed rows replace them, including trades admitted
+before minute end + 300 seconds.
+
+`slabBytes`, `slabBudget`, `slabCount`, `chunkBytes` and `chunkWantedBytes` report cache accounting
+from the latest worker publication. The slab budget is independent of the shared 256 MiB chunk
+cache. Selected slabs stay resident; only unselected sealed slabs are LRU-evictable. A selection
+whose recorded slabs alone exceed the budget can exceed it. Pre-recording sessions retain only
+empty profile results, not minute slabs. Profile history wants at most 16 missing, listed hours
+at a time, below foreground demand, and releases them as soon as their sealed slabs are built.
+The shared fetcher still admits at most two requests at once. Failed or unavailable hours remain
+building and do not block older hours; terminal failures retry only on reconnect or a relevant
+availability change. Profile compositions never reset another consumer's failures.
+Slab validity uses availability, epoch/hash identity and revision/hide events, independently of
+chunk residency. These numbers exclude result arrays, temporary assembly allocations and allocator
+metadata, and are not process physical footprint.
 
 ## Controls and render ordering
 

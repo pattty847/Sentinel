@@ -36,6 +36,8 @@ public:
         return summary && !m_flowSummary.symbol().isEmpty() ? m_flowSummary : m_flowBuffer;
     }
 
+    sentinel::flow::FlowChunkClient& chunkService() { return *m_flowChunks; }
+
 signals:
     void flowBarsReceived(SentinelStreamClient::FlowBatchPtr batch);
 

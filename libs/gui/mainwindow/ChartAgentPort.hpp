@@ -6,19 +6,20 @@
 namespace chart { class ChartViewController; class PublishedFrame; class FrameAck; }
 
 class IGridDataSource;
-namespace chart { class CvdFeed; class FlowFeed; class LayerVisibility; class ChartTpoQml; }
+namespace chart { class ProfileFeed; class CvdFeed; class FlowFeed; class LayerVisibility; class ChartTpoQml; }
 class ChartAgentPort {
 public:
     ChartAgentPort() = default;
     ChartAgentPort(chart::ChartViewController& view, const chart::PublishedFrame& published,
                    chart::FrameAck& ack, std::function<void()> update,
                    chart::FlowFeed* flow = nullptr, chart::LayerVisibility* layers = nullptr, chart::CvdFeed* cvd = nullptr,
-                   chart::ChartTpoQml* tpo = nullptr)
+                   chart::ChartTpoQml* tpo = nullptr, chart::ProfileFeed* profiles = nullptr)
         : view_(&view), published_(&published), ack_(&ack), update_(std::move(update)), flow_(flow), layers_(layers), cvd_(cvd),
-          tpo_(tpo) {}
+          profiles_(profiles), tpo_(tpo) {}
     void bindFlowSource(IGridDataSource&) const;
     std::pair<int64_t, int64_t> flowViewWindow() const;
     int64_t cvdHistoryAnchor(int64_t start, int64_t timeframe) const;
+    QJsonObject profileSnapshot() const;
     QJsonObject footprintSettings() const;
     static QJsonObject footprintPatch(const QJsonObject&);
     void applyFootprintSettings(const QJsonObject&) const;
@@ -39,5 +40,6 @@ private:
     chart::FlowFeed* flow_ = nullptr;
     chart::LayerVisibility* layers_ = nullptr;
     chart::CvdFeed* cvd_ = nullptr;
+    chart::ProfileFeed* profiles_ = nullptr;
     chart::ChartTpoQml* tpo_ = nullptr;
 };

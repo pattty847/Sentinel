@@ -787,3 +787,43 @@ TEST_F(FlowFetch, KeyLeavingThePlanKeepsItsBackoffWhenWantedAgain) {
     EXPECT_EQ(std::count_if(transport.requests.begin(),transport.requests.end(),[](const auto& r) {
         return std::find(r.keys.begin(),r.keys.end(),key(19))!=r.keys.end(); }),2);
 }
+
+TEST_F(FlowFetch, BackgroundSparseHoursFollowEveryForegroundVisibleKey) {
+    auto profile = view(0,24); profile.padding=false; profile.background=true;
+    profile.hours=std::vector<int64_t>{T+22*H,T+23*H};
+    ASSERT_TRUE(fetch->want(3,profile));
+    auto footprint=view(0,4); footprint.padding=false; ASSERT_TRUE(fetch->want(1,footprint));
+    online(available(24));
+    ASSERT_EQ(transport.requests.size(),1u);
+    EXPECT_EQ(transport.requests[0].keys,(std::vector<w::Key>{key(3),key(2)}));
+    answer(transport.requests[0]); ASSERT_EQ(transport.requests.size(),2u);
+    EXPECT_EQ(transport.requests[1].keys,(std::vector<w::Key>{key(1),key(0)}));
+    answer(transport.requests[1]); ASSERT_EQ(transport.requests.size(),3u);
+    EXPECT_EQ(transport.requests[2].keys,(std::vector<w::Key>{key(23),key(22)}));
+    answer(transport.requests[2]);
+    profile.hours=std::vector<int64_t>{}; ASSERT_TRUE(fetch->want(3,profile)); drain();
+    EXPECT_EQ(fetch->stats().wanted,4u);
+    EXPECT_EQ(transport.subscriptions.back(),std::vector<std::string>{Id});
+}
+
+TEST_F(FlowFetch, NonRetryingBackgroundWantsPreserveFailuresAndUnchangedPlans) {
+    auto foreground=view(); foreground.padding=false;
+    fetch->want(1,foreground); online(available(24));
+    transport.failed({transport.requests.back().id,key(),"build_failed","terminal"}); drain();
+    ASSERT_TRUE(fetch->blocked(key()));
+    auto background=view(0,24); background.padding=false; background.background=true;
+    background.hours=std::vector<int64_t>{T+23*H};
+    fetch->want(3,background,false); drain();
+    answer(transport.requests.back());
+    const auto hits=fetch->stats().cacheHits;
+    for(int i=0;i<100;++i) { fetch->want(3,background,false); drain(); }
+    EXPECT_EQ(fetch->stats().cacheHits,hits); // identical wants do not replan/read the cache
+    background.hours=std::vector<int64_t>{T+22*H};
+    fetch->want(3,background,false); drain(); answer(transport.requests.back());
+    size_t attempts=0;
+    for(const auto& request:transport.requests) attempts+=std::count(request.keys.begin(),request.keys.end(),key());
+    EXPECT_EQ(attempts,1u); EXPECT_TRUE(fetch->blocked(key()));
+    transport.availability(available(24,2)); drain();
+    EXPECT_FALSE(fetch->blocked(key()));
+    EXPECT_GT(transport.requests.size(),3u); // a new epoch releases the terminal failure
+}

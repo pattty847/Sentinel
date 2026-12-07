@@ -46,7 +46,7 @@ inline size_t rows(const std::optional<RowRange>& extent) {
     return static_cast<size_t>(count);
 }
 inline Coverage combine(const Coverage& a, const Coverage& b) {
-    return {add(a.complete, b.complete), add(a.unrecorded, b.unrecorded), add(a.live, b.live)};
+    return {add(a.complete, b.complete), add(a.unrecorded, b.unrecorded), add(a.live, b.live), add(a.partial, b.partial)};
 }
 inline void appendFirstHour(std::vector<std::optional<RowRange>>& into,
                             const std::vector<std::optional<RowRange>>& from) {

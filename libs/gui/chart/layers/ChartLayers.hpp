@@ -7,6 +7,7 @@
 #include "chart/layers/LadderLayer.hpp"
 #include "chart/layers/PriceLineLayer.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
+#include "chart/feeds/ProfileFeed.hpp"
 #include "chart/layers/ChartLayerSet.hpp"
 namespace chart {
 struct ChartLayers {
@@ -21,13 +22,15 @@ struct ChartLayers {
     LayerRegistry registry;
     BookLadderFeed ladderFeed{ladder.mailbox()};
     FlowFeed flowFeed{footprintCells.mailbox()};
+    ProfileFeed profileFeed;
     CvdFeed cvdFeed{panes->cvd->mailbox(), panes->cvd->presentation()};
     void bindFlowFeeds(ChartViewController& view, const PublishedFrame& frames, LayerVisibility& visibility, ChartTpoQml& tpoSettings, CandleBufferSource& candles) {
+        profileFeed.bind(view);
         flowFeed.bind(view, frames, visibility, footprintCells.presentation());
         cvdFeed.bind(view, frames, visibility, tpoSettings);
         text.bindCandles(view, candles, visibility);
     }
-    void onFlowFrameChanged() { flowFeed.onFrameChanged(); cvdFeed.onFrameChanged(); }
+    void onFlowFrameChanged() { flowFeed.onFrameChanged(); cvdFeed.onFrameChanged(); profileFeed.onFrameChanged(); }
     ChartLayers() { registerChartLayers(registry, *this); }
 };
 } // namespace chart

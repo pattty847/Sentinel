@@ -28,7 +28,7 @@ void checkTotalVolume(const ProfileData& data) {
 }
 } // namespace
 
-Profile fold(const Grid& grid, const ProfileSpec& spec, std::span<const Slab> slabs) {
+Profile fold(const Grid& grid, const ProfileSpec& spec, std::span<const Slab* const> slabs) {
     detail::validateGrid(grid);
     detail::validateSpec(spec);
     ProfileData out;
@@ -36,7 +36,8 @@ Profile fold(const Grid& grid, const ProfileSpec& spec, std::span<const Slab> sl
     out.spec = spec;
     std::vector<const SlabData*> selected;
     for (const auto& slab : slabs) {
-        const auto& data = slab.data();
+        if (!slab) throw std::invalid_argument("null profile slab");
+        const auto& data = slab->data();
         if (data.key.periodStart >= spec.t0 && data.key.periodStart < spec.t1)
             selected.push_back(&data);
     }

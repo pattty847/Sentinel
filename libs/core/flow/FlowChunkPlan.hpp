@@ -9,10 +9,15 @@ struct FlowChunkWant {
     int64_t timeframeMs = 0, fromMs = 0, toMs = 0;
     int pan = 0; // negative older, positive newer
     bool padding = true; // anchor prefixes need only their exact interval
+    bool background = false; // after all foreground visible/padding demand
+    // Optional sparse 1m rows interest. Empty keeps availability subscribed
+    // without pinning bodies; consumers release hours after deriving their data.
+    std::optional<std::vector<int64_t>> hours = std::nullopt;
+    bool operator==(const FlowChunkWant&) const = default;
 };
 struct PlannedFlowChunk {
     protocol::chunks::Key key;
-    int tier = 0; // visible, pan side, opposite side
+    int tier = 0; // foreground visible/pan/opposite = 0/1/2; background adds 3
     uint64_t order = 0;
 };
 bool validWant(const FlowChunkWant&);

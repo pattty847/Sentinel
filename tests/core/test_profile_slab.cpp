@@ -43,7 +43,7 @@ TEST(ProfileSlab, ScriptedUnknownSidePrintsStayExactlyUnlocated) {
     EXPECT_EQ(d.extent, (RowRange{98, 103}));
     EXPECT_TRUE(d.occupied.front());
     EXPECT_EQ(d.buy.front() + d.sell.front(), 0);
-    const auto profile = fold(grid(), {0, DefaultPeriodLen}, std::span(&built, 1));
+    const auto profile = foldValues(grid(), {0, DefaultPeriodLen}, std::span(&built, 1));
     EXPECT_EQ(statistics(profile, Measure::Volume).unlocatedVolume, 12 * Base);
     EXPECT_EQ(statistics(profile, Measure::Volume).total, 9 * Base);
 }
@@ -99,7 +99,7 @@ TEST(ProfileSlab, CoverageDistinguishesEmptyRecordedHoleAndLiveMinutes) {
     EXPECT_EQ(built.data().coverage, (Coverage{12, 1, 2}));
     EXPECT_FALSE(built.data().extent);
     EXPECT_TRUE(built.data().buy.empty());
-    const auto p = fold(grid(), {-DefaultPeriodLen, 0}, std::span(&built, 1));
+    const auto p = foldValues(grid(), {-DefaultPeriodLen, 0}, std::span(&built, 1));
     const auto stats = statistics(p, Measure::Time);
     EXPECT_TRUE(stats.coverage.hasHoles());
     EXPECT_TRUE(stats.coverage.building());
@@ -148,4 +148,17 @@ TEST(ProfileSlab, RejectsBadTotalsAndIntegerOverflow) {
     EXPECT_THROW(buildSlab({grid(), 0}, input, 0), std::overflow_error);
     EXPECT_THROW(buildSlab({grid(), INT64_MAX - MinuteMs}, {}, 0), std::overflow_error);
     EXPECT_THROW(buildSlab({grid(0), 0}, input, 0), std::invalid_argument);
+}
+
+TEST(ProfileSlab, PartialSealedMinutesRetainVolumeAndMergeCoverage) {
+    const auto a = slab(0, {{100, 3, 2}}, DefaultPeriodLen, 0, 1, MinuteState::Partial);
+    const auto b = slab(DefaultPeriodLen, {{101, 4, 1}});
+    const Slab* pointers[]{&a, &b};
+    const auto whole = sentinel::profile::fold(grid(), {0, 2*DefaultPeriodLen}, pointers);
+    EXPECT_EQ(whole.data().coverage, (Coverage{15, 0, 0, 15}));
+    EXPECT_EQ(statistics(whole, Measure::Volume).total, 10);
+    EXPECT_TRUE(whole.data().coverage.hasHoles());
+    EXPECT_FALSE(whole.data().coverage.building());
+    EXPECT_EQ(whole, merge(sentinel::profile::fold(grid(), {0, DefaultPeriodLen}, pointers),
+                           sentinel::profile::fold(grid(), {DefaultPeriodLen, 2*DefaultPeriodLen}, pointers)));
 }

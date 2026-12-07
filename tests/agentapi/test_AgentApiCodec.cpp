@@ -882,3 +882,14 @@ TEST(AgentApiSchema, ClampDecisionsForStatesAPatchCannotProduce) {
     EXPECT_EQ(budgets.gpuCapBytes, 4096ull << 20); // clamps high, as clampSettings alone did (a patch used to wrap to the minimum)
     EXPECT_EQ(budgets.uploadBudgetBytes, 128ull << 20);
 }
+
+TEST(AgentApiProfiles, ReadOnlyActiveSymbolRoute) {
+    RequestParser parser;
+    const auto parsed = parser.feed("GET /api/v1/profiles?symbol=BTC-USD HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    ASSERT_EQ(parsed.kind, ParseResult::Kind::Complete);
+    EXPECT_EQ(validateQuery(parsed.request, "BTC-USD").status, 200);
+    EXPECT_EQ(validateQuery(parsed.request, "ETH-USD").status, 409);
+    EXPECT_EQ(validateQuery({"GET", "/api/v1/profiles", "guess=true"}, "BTC-USD").status, 400);
+    RequestParser write;
+    EXPECT_EQ(write.feed("POST /api/v1/profiles HTTP/1.1\r\nHost: localhost\r\n\r\n").status, 405);
+}

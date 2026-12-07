@@ -2,6 +2,7 @@
 #include "IGridDataSource.hpp"
 #include "CandleStreamController.hpp"
 #include "FlowStreamController.hpp"
+#include "ProfileStreamController.hpp"
 #include "TpoHistoryController.hpp"
 #include "../models/MarketHealth.hpp"
 #include <QDateTime>
@@ -27,6 +28,7 @@ public:
     const FlowSeriesBuffer& flowBuffer(bool summary = false) const {
         return m_flow.flowBuffer(summary);
     }
+    ProfileStreamController& profiles() { return m_profiles; }
     void requestTpoSelection(const QString& symbol, int64_t timeframeMs, int sessionType, int sessions) override;
     void setCandleHistoryViewport(const QString& symbol, int64_t timeframeMs,
                                  qint64 startMs, qint64 endMs) override;
@@ -63,6 +65,7 @@ private slots:
 private:
     friend struct CandleDataSourceTest;
     friend struct FlowDataSourceTest;
+    quint64 subscribeProfileFlowLive(const QString& symbol);
     void onL2UpdateReceivedAt(const QString& productId, const std::vector<BookLevelUpdate>& updates,
                               double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                               uint64_t bookVersion = 0);
@@ -73,6 +76,7 @@ private:
     CandleStreamController m_candles; // Destroy candles before their client dependency.
     // Destroy/join flow before candles, books, and their shared stream client.
     FlowStreamController m_flow;
+    ProfileStreamController m_profiles; // Destroy before the shared chunk service in m_flow.
     TpoHistoryController m_tpoHistory; // Destroy paging/timer before the stream client.
     bool m_connectionActive = false; // GUI-thread mirror of connected/disconnected signals
     qint64 m_candleClockOffsetMs = 0; // tests place the live edge next to their viewport

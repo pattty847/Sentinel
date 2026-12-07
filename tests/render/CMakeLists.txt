@@ -561,6 +561,12 @@ add_test(NAME DockFloatActionsTests COMMAND test_dock_float_actions)
 set_tests_properties(DockFloatActionsTests PROPERTIES LABELS "ui" TIMEOUT 60)
 set_tests_properties(ShellChromeTests PROPERTIES LABELS "ui" TIMEOUT 60)
 
+add_executable(test_ProfileData test_ProfileDataCache.cpp test_ProfileStreamController.cpp)
+target_include_directories(test_ProfileData PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_ProfileData PRIVATE GTest::gtest_main sentinel_gui_lib Qt6::Core)
+add_test(NAME ProfileDataTests COMMAND test_ProfileData)
+set_tests_properties(ProfileDataTests PROPERTIES LABELS "render;profile")
+
 sentinel_test_paths()
 
 # This policy target deliberately has no Qt dependency.

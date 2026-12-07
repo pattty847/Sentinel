@@ -15,7 +15,7 @@ std::vector<Slab> variedSlabs() {
     return out;
 }
 Profile slice(const std::vector<Slab>& slabs, int lo, int hi) {
-    return fold(grid(), {lo * DefaultPeriodLen, hi * DefaultPeriodLen}, slabs);
+    return foldValues(grid(), {lo * DefaultPeriodLen, hi * DefaultPeriodLen}, slabs);
 }
 // A canonical bit stream of every public field, excluding object padding and
 // vector addresses. Integer data above 2^53 must survive all grouping choices.
@@ -30,7 +30,7 @@ std::vector<uint64_t> bits(const Profile& profile) {
     out.push_back(p.grid.symbol.size());
     for (unsigned char c : p.grid.symbol) out.push_back(c);
     for (auto n : {p.grid.profileTick, p.grid.priceScale, p.grid.baseScale, p.spec.t0, p.spec.t1,
-                   p.spec.periodLen, p.unlocatedVolume, p.coverage.complete, p.coverage.unrecorded, p.coverage.live})
+                   p.spec.periodLen, p.unlocatedVolume, p.coverage.complete, p.coverage.unrecorded, p.coverage.live, p.coverage.partial})
         integer(n);
     range(p.extent);
     for (const auto* array : {&p.timeCount, &p.buy, &p.sell}) {
@@ -93,14 +93,14 @@ TEST(ProfileFold, DstLengthRangesFoldAsOrdinaryMilliseconds) {
         std::vector<Slab> slabs;
         for (int64_t t = start; t < end; t += DefaultPeriodLen)
             slabs.push_back(slab(t, {{100, 1, 0}, {102, 0, 2}}));
-        const auto full = fold(grid(), {start, end}, slabs);
+        const auto full = foldValues(grid(), {start, end}, slabs);
         const auto n = hours * 4;
         EXPECT_EQ(full.data().timeCount, (std::vector<int64_t>{n, n, n}));
         EXPECT_EQ(full.data().buy, (std::vector<int64_t>{n, 0, 0}));
         EXPECT_EQ(full.data().coverage.complete, hours * 60);
         EXPECT_EQ(statistics(full, Measure::Time).total, 3 * n);
         const auto cut = start + 12 * HourMs;
-        EXPECT_EQ(bits(merge(fold(grid(), {start, cut}, slabs), fold(grid(), {cut, end}, slabs))), bits(full));
+        EXPECT_EQ(bits(merge(foldValues(grid(), {start, cut}, slabs), foldValues(grid(), {cut, end}, slabs))), bits(full));
     }
 }
 
@@ -108,23 +108,23 @@ TEST(ProfileFold, ShortLastPeriodAndOffGridAnchorAreExplicit) {
     const int64_t start = -17 * MinuteMs;
     std::vector<Slab> slabs{slab(start, {{100, 1, 0}}), slab(start + DefaultPeriodLen, {{105, 2, 0}}, 7 * MinuteMs)};
     const ProfileSpec spec{start, start + 22 * MinuteMs};
-    const auto whole = fold(grid(), spec, slabs);
+    const auto whole = foldValues(grid(), spec, slabs);
     EXPECT_EQ(whole.data().coverage.complete, 22);
     EXPECT_EQ(whole.data().revisions.back().periodLen, 7 * MinuteMs);
-    EXPECT_EQ(merge(fold(grid(), {start, start + DefaultPeriodLen}, slabs),
-                    fold(grid(), {start + DefaultPeriodLen, spec.t1}, slabs)), whole);
-    EXPECT_THROW(fold(grid(), {start + MinuteMs, spec.t1}, slabs), std::invalid_argument);
+    EXPECT_EQ(merge(foldValues(grid(), {start, start + DefaultPeriodLen}, slabs),
+                    foldValues(grid(), {start + DefaultPeriodLen, spec.t1}, slabs)), whole);
+    EXPECT_THROW(foldValues(grid(), {start + MinuteMs, spec.t1}, slabs), std::invalid_argument);
     const auto tail = slab(spec.t1, {{106, 1, 0}});
-    const auto b = fold(grid(), {spec.t1, spec.t1 + DefaultPeriodLen}, std::span(&tail, 1));
+    const auto b = foldValues(grid(), {spec.t1, spec.t1 + DefaultPeriodLen}, std::span(&tail, 1));
     EXPECT_THROW(merge(whole, b), std::invalid_argument) << "rebuild the cut period before merging";
 }
 
 TEST(ProfileFold, RefusesGapsDuplicatesMixedGridsOverlapAndOverflow) {
     auto slabs = variedSlabs();
-    EXPECT_THROW(fold(grid(), {1, DefaultPeriodLen}, slabs), std::invalid_argument);
-    EXPECT_THROW(fold(grid(), {0, DefaultPeriodLen, 0}, slabs), std::invalid_argument);
-    EXPECT_THROW(fold(grid(), {DefaultPeriodLen, 0}, slabs), std::invalid_argument);
-    EXPECT_THROW(fold(grid(500), {0, 8 * DefaultPeriodLen}, slabs), std::invalid_argument);
+    EXPECT_THROW(foldValues(grid(), {1, DefaultPeriodLen}, slabs), std::invalid_argument);
+    EXPECT_THROW(foldValues(grid(), {0, DefaultPeriodLen, 0}, slabs), std::invalid_argument);
+    EXPECT_THROW(foldValues(grid(), {DefaultPeriodLen, 0}, slabs), std::invalid_argument);
+    EXPECT_THROW(foldValues(grid(500), {0, 8 * DefaultPeriodLen}, slabs), std::invalid_argument);
     EXPECT_THROW(merge(slice(slabs, 0, 2), slice(slabs, 1, 3)), std::invalid_argument);
     EXPECT_THROW(merge(slice(slabs, 0, 1), slice(slabs, 2, 3)), std::invalid_argument);
     slabs.pop_back();
@@ -134,4 +134,19 @@ TEST(ProfileFold, RefusesGapsDuplicatesMixedGridsOverlapAndOverflow) {
     slabs = {slab(0, {{100, INT64_MAX, 0}}), slab(DefaultPeriodLen, {{200, 1, 0}})};
     EXPECT_THROW(slice(slabs, 0, 2), std::overflow_error);
     EXPECT_THROW(merge(slice(slabs, 0, 1), slice(slabs, 1, 2)), std::overflow_error);
+}
+
+TEST(ProfileFold, BorrowsNoncontiguousSlabsFromSeveralCachedLattices) {
+    // A cache may hold the UTC lattice and a second, off-grid lattice at once.
+    const auto first = slab(0, {{100, 3, 0}});
+    const auto other = slab(MinuteMs, {{105, 7, 0}});
+    const auto second = slab(DefaultPeriodLen, {{110, 0, 5}});
+    const Slab* selected[] = {&second, &first};
+    const auto p = sentinel::profile::fold(grid(), {0, 2 * DefaultPeriodLen}, selected);
+    EXPECT_EQ(p, foldValues(grid(), {0, 2 * DefaultPeriodLen}, std::vector<Slab>{first, second}));
+    const Slab* offGrid[] = {&other};
+    EXPECT_EQ(statistics(sentinel::profile::fold(grid(), {MinuteMs, MinuteMs + DefaultPeriodLen}, offGrid),
+                         Measure::Volume).total, 7);
+    const Slab* nulls[] = {nullptr};
+    EXPECT_THROW(sentinel::profile::fold(grid(), {0, DefaultPeriodLen}, nulls), std::invalid_argument);
 }

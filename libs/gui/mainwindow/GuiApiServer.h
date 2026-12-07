@@ -30,6 +30,7 @@ public:
                           std::function<void(quint64)> publishRevision,
                           QObject* parent = nullptr);
 
+    void setProfileSnapshot(std::function<QJsonObject()> snapshot) { m_profileSnapshot = std::move(snapshot); }
     void setHeatmapSnapshot(std::function<QJsonObject()> snapshot) { m_heatmapSnapshot = std::move(snapshot); }
     void setDocksSnapshot(std::function<QJsonObject()> snapshot) { m_docksSnapshot = std::move(snapshot); }
     bool start(quint16 port, const QString& screenshotDir);
@@ -57,6 +58,7 @@ private:
     QString captureScreenshot(const QString& baseName, const QString& target, QString* error) const;
     QImage grabTargetImage(const QString& target, QString* error) const;
 
+    std::function<QJsonObject()> m_profileSnapshot;
     std::function<QJsonObject()> m_heatmapSnapshot;
     std::function<QJsonObject()> m_docksSnapshot;
     QTcpServer m_server;

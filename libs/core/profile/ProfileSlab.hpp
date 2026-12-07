@@ -9,6 +9,7 @@
 namespace sentinel::profile {
 // Supply every minute explicitly, in order. A null bar is a known empty minute
 // in the stated coverage state, never an inferred hole. Unrecorded requires null.
+// Partial carries recorded rows from an incompletely recorded, sealed minute.
 // Bar pointers are borrowed only during buildSlab; summary-only bars are refused.
 struct MinuteInput {
     int64_t startMs = 0;
