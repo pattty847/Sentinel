@@ -5,8 +5,8 @@
 #include <tuple>
 
 namespace chart {
-ViewCommands::ViewCommands(ChartViewController& controller, IChartEnvironment& environment, ITickOracle& ticks)
-    : controller_(controller), environment_(environment), ticks_(ticks) {}
+ViewCommands::ViewCommands(ChartViewController& controller, IChartEnvironment& environment)
+    : controller_(controller), environment_(environment) {}
 
 void ViewCommands::setAutoPriceScale(bool enabled) {
   if (!controller_.viewPtr()) return;
@@ -330,7 +330,7 @@ void ViewCommands::refitAfterHeatmapLive() {
 }
 
 void ViewCommands::onHeatmapTick() {
-        // A tick or Auto/Manual change keeps the stored price bounds and the limits (the drawn
+        // A tick change keeps the stored price bounds and the limits (the drawn
         // rows follow the tick, the window stays). With the auto price scale on, a price
         // outside the view refits.
         if (controller_.viewPtr()->autoPriceScale() && controller_.priceFitter().priceOutsideView())
@@ -354,10 +354,6 @@ void ViewCommands::onAutoPriceScaleChanged() {
     sLog_Render("auto price scale=" << controller_.viewPtr()->autoPriceScale());
     if (controller_.viewPtr()->autoPriceScale()) controller_.priceFitter().priceCarry().reset();
     emit autoPriceScaleChanged();
-}
-
-void ViewCommands::clearAutoPriceTick() {
-    if (!controller_.viewPtr()->autoPriceScale() && ticks_.setAutoPriceTick(std::nullopt)) emit updateRequested();
 }
 
 } // namespace chart

@@ -51,6 +51,8 @@ public:
     QString apply(const QJsonObject &patch, bool persist = true);
     // Restores the listed keys to their configured defaults (persisted).
     QString resetKeys(const QStringList &keys);
+    // Forget this context's choice; its layer resolves the reference default.
+    QString resetManualTick();
 
     // Named workspaces (the LayoutOrchestrator hooks); _last_session is ignored.
     void saveLayout(const QString &name);
@@ -72,6 +74,7 @@ signals:
     // tick choice (HeatmapGpuLayer::setSettings remembers it for the context).
     void changed(bool explicitManualTick);
     void budgetsChanged();
+    void manualTickReset();
 
 private:
     void refreshCurrentPrice();

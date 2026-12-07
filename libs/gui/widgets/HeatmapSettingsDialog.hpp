@@ -84,7 +84,6 @@ signals:
     // Tick actions go through the chart's controls, as the header's do (a preset
     // locks Manual and is remembered; entering Manual restores the remembered
     // tick or locks the drawn one).
-    void tickModeRequested(bool manual);
     void tickPresetRequested(qint64 units);
 
 private:
@@ -142,10 +141,7 @@ private:
     QCheckBox *m_showVolumeBars = nullptr;
     QSpinBox *m_volumeBandPercent = nullptr, *m_volumeOpacity = nullptr;
     // Tick
-    QComboBox *m_tickMode = nullptr;
     QComboBox *m_manualTick = nullptr;
-    QDoubleSpinBox *m_minRowPx = nullptr;
-    QDoubleSpinBox *m_hysteresis = nullptr;
     // Look
     QComboBox *m_palette = nullptr;
     QComboBox *m_paperPositionStyle = nullptr;

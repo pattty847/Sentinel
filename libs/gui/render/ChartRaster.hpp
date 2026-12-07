@@ -236,22 +236,4 @@ bool fitToPredictedTick(double &lo, double &hi, int heightDev, double priceScale
     return false;
 }
 
-struct AutoPriceFit {
-    double lo = 0, hi = 0, tick = 0;
-    int64_t tickUnits = 0;
-    int rowPx = 0;
-};
-using BuildsPriceWindow = std::function<bool(int64_t units, double lo, double hi)>;
-// D5: raw candle+margin span -> Auto tick -> containing fit. Auto's existing
-// hysteresis is unchanged (P=1 is permitted). Check candidate buildability over
-// its own fit, never just the raw window. No iteration or retained fit state. Rows are
-// at most maxRowPx device px: a window a few ticks tall widens instead of drawing rows
-// a fifth of the chart high (no row finer than the tick is invented). The tick has rows of
-// at least one device pixel over the raw span (flooredTickUnitsIf, from the drawn tick
-// drawnUnits), as the frame draws it.
-std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDev, int64_t currentUnits,
-                                             double priceScale, const heatmap::AutoTickParams &params,
-                                             const BuildsPriceWindow &builds, int maxRowPx = kMaxCellPx,
-                                             int64_t drawnUnits = 0);
-
 } // namespace chart_raster

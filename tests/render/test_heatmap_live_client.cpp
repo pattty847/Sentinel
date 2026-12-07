@@ -968,12 +968,14 @@ TEST_F(LiveClient, UnrelatedHistoryEventsDoNotDiscardLiveJobsOrBypassCadenceAndB
         EXPECT_EQ(c.stats().livePublications, 3u); // no live input changed
     }
 }
-TEST_F(LiveClient, WarmLiveFrameDoesNotReconcileSpansAndAutoHasUniqueSources) {
+TEST_F(LiveClient, WarmLiveFrameKeepsResolutionIdentityAndUniqueSources) {
     auto &c = chart(); settle(); upload(c); settle();
     send(tail(10, 10, 10, 1)); settle();
     const auto reconciles = c.stats().reconciles;
+    const auto resolution = c.latestResolution();
     send(tail(10, 10, 10, 2, 2000)); advance(c);
     EXPECT_EQ(c.stats().reconciles, reconciles);
+    EXPECT_EQ(c.latestResolution(), resolution) << "liquidity-only live updates keep resolution identity";
     cutoff = minute(11); ++chunkRevision;
     send(tail(10, 11, 11, 3)); settle(); advance(c);
     EXPECT_EQ(live(c).startMs, minute(10)); // history/live overlap until upload
@@ -982,7 +984,7 @@ TEST_F(LiveClient, WarmLiveFrameDoesNotReconcileSpansAndAutoHasUniqueSources) {
         for (const auto &s : column.sources) EXPECT_TRUE(names.insert(s.source).second) << column.startMs;
     }
     c.setView(symbol, 5 * kMinuteMs, base, minute(80));
-    ASSERT_TRUE(c.latestResolution()); // reset keeps historical Auto available
+    ASSERT_TRUE(c.latestResolution()); // reset keeps historical resolution available
     EXPECT_FALSE(c.latestResolution()->columns.empty());
     settle();
 }

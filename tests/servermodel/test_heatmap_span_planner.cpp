@@ -145,7 +145,7 @@ ResolutionSummary summary(const SparseColumns &fine, const SparseColumns &coarse
     mergeResolution(out, summarizeResolution(coarse, "any.coarse", tf, 0, 2 * tf));
     return out;
 }
-TEST(HeatmapSpanPlanner, AutoReachesTheFineTickOnlyWhenRowsInViewAreInsideTheBand) {
+TEST(HeatmapSpanPlanner, FineTickBuildsOnlyWhenRowsInViewAreInsideTheBand) {
     const auto fine = data(100, 9500, 10500), coarse = data(500, 0, 20000);
     const auto s = summary(fine, coarse);
     ASSERT_EQ(s.columns.size(), 2u);
@@ -153,20 +153,12 @@ TEST(HeatmapSpanPlanner, AutoReachesTheFineTickOnlyWhenRowsInViewAreInsideTheBan
     EXPECT_EQ(s.columns[0].sources[0].nativeTicks, (std::vector<int64_t>{100}));
     EXPECT_EQ(s.columns[0].sources[0].bands, (std::vector<PriceRange>{{9500, 10500}}));
     // Rows in view inside the fine band: $1 (100 units) is reachable.
-    EXPECT_EQ(autoTickUnits(s, 0, 0, 2 * tf, 96, 104, 100), 100);
     EXPECT_TRUE(buildsInView(s, 100, 0, 2 * tf, 95, 105));
     // Rows beyond the band: only presets the coarse source builds.
     EXPECT_FALSE(buildsInView(s, 100, 0, 2 * tf, 94, 104));
     EXPECT_FALSE(buildsInView(s, 200, 0, 2 * tf, 94, 104));
-    EXPECT_EQ(autoTickUnits(s, 100, 0, 2 * tf, 94, 104, 100), 500);
     // Rows outside every source (above the book) never block a tick.
     EXPECT_TRUE(buildsInView(s, 100, 0, 2 * tf, 99, 100) && buildsInView(s, 500, 0, 2 * tf, 190, 260));
-    EXPECT_EQ(autoTickUnits(s, 0, 0, 2 * tf, 250, 258, 100), 100);
-    // Same slice-T hysteresis: 2 -> 1 only when the finer row reaches 2.5 px.
-    EXPECT_EQ(autoTickUnits(s, 200, 0, 2 * tf, 96, 104, 19), 200);
-    EXPECT_EQ(autoTickUnits(s, 200, 0, 2 * tf, 96, 104, 20), 100);
-    // No loaded column in view: nothing to pick.
-    EXPECT_EQ(autoTickUnits(s, 0, 5 * tf, 6 * tf, 96, 104, 100), 0);
 }
 TEST(HeatmapSpanPlanner, ManualOffersEveryBuildablePresetAndNamesVeiledRanges) {
     const auto fine = data(100, 9500, 10500), coarse = data(500, 0, 20000);
@@ -243,10 +235,9 @@ TEST(HeatmapSpanPlanner, CoverageHolesCannotClaimTheFineBand) {
     auto fine = data(100, 9500, 10500);
     const auto coarse = data(500, 0, 20000);
     // Column 1 lost ask coverage of row $100: the hole is covered by the coarse
-    // source only, so $1 veils there and Auto cannot pick it.
+    // source only, so $1 veils there.
     fine.columns[1].native[0].coverage[1] = {{95, 99, tf}, {101, 104, tf}};
     const auto holed = summary(fine, coarse);
-    EXPECT_EQ(autoTickUnits(holed, 100, 0, 2 * tf, 96, 104, 100), 500);
     const auto veil = veiledRanges(holed, 100, 0, 2 * tf, 96, 104);
     ASSERT_EQ(veil.size(), 1u);
     EXPECT_EQ(veil.front(), (VeiledRange{tf, 2 * tf, {10000, 10100}}));
@@ -375,14 +366,7 @@ bool buildsInView(const ResolutionSummary &summary, int64_t tick, double timeLo,
     }
     return loaded;
 }
-int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,
-                      double priceLo, double priceHi, double heightPx, const AutoTickParams &params) {
-    if (!std::isfinite(heightPx) || !(heightPx > 0) || !(priceHi > priceLo) || summary.columns.empty()) return 0;
-    const double unitsPerPx = (priceHi - priceLo) * summary.priceScale / heightPx;
-    return autoTickUnitsIf(currentUnits, unitsPerPx, [&](int64_t tick) {
-        return reference::buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi);
-    }, params);
-}
+
 } // namespace reference
 
 // Seeded random summaries (overlapping, unsorted, empty and touching bands; gap and
@@ -394,7 +378,6 @@ TEST(HeatmapSpanPlanner, ScratchTickChoiceMatchesTheAllocatingAlgorithm) {
     auto real = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
     const int64_t commons[] = {1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 100, 1000};
     TickScratch scratch;
-    std::set<int64_t> autoTicks;
     size_t builds = 0, refusals = 0, rowsCompared = 0, veils = 0;
     for (int trial = 0; trial < 1500; ++trial) {
         ResolutionSummary summary{tf, trial % 5 ? 100.0 : 1000.0, {}};
@@ -424,14 +407,7 @@ TEST(HeatmapSpanPlanner, ScratchTickChoiceMatchesTheAllocatingAlgorithm) {
             const double height = view % 6 ? real(40, 2400) : (view % 4 ? 0.0 : std::nan(""));
             const auto &ladder = presetLadderUnits();
             const int64_t current = uniform(0, 3) ? ladder[size_t(uniform(0, 20))] : uniform(0, 777);
-            const AutoTickParams params{real(0.5, 6), real(-0.1, 0.95)};
-            const auto expected = reference::autoTickUnits(summary, current, timeLo, timeHi, priceLo, priceHi, height,
-                                                           params);
-            ASSERT_EQ(autoTickUnits(summary, current, timeLo, timeHi, priceLo, priceHi, height, params, scratch),
-                      expected) << "trial " << trial << " view " << view;
-            ASSERT_EQ(autoTickUnits(summary, current, timeLo, timeHi, priceLo, priceHi, height, params), expected);
-            autoTicks.insert(expected);
-            for (const int64_t tick : {ladder[size_t(uniform(0, 20))], current, expected}) {
+            for (const int64_t tick : {ladder[size_t(uniform(0, 20))], current, ladder[size_t(uniform(0, 20))]}) {
                 const bool want = reference::buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi);
                 ASSERT_EQ(buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi, scratch), want);
                 ASSERT_EQ(buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi), want);
@@ -448,11 +424,10 @@ TEST(HeatmapSpanPlanner, ScratchTickChoiceMatchesTheAllocatingAlgorithm) {
         }
     }
     // The inputs reach every branch: many ticks, both answers, non-empty veils.
-    EXPECT_GE(autoTicks.size(), 15u);
     EXPECT_GT(builds, 1000u);
     EXPECT_GT(refusals, 1000u);
     EXPECT_GT(veils, 1000u);
-    std::printf("differential: %zu auto ticks distinct, %zu builds, %zu refusals, %zu column rows compared\n",
-                autoTicks.size(), builds, refusals, rowsCompared);
+    std::printf("differential: %zu builds, %zu refusals, %zu column rows compared\n",
+                builds, refusals, rowsCompared);
 }
 } // namespace

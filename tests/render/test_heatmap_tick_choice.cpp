@@ -25,6 +25,7 @@
 #include <new>
 #include <set>
 #include <vector>
+#include <tuple>
 
 namespace {
 thread_local bool gCount = false;
@@ -96,6 +97,7 @@ public:
         layer.setTimeframeMs(tfMs);
         layer.setSurface(1500, 800, 1);
         layer.setView(extent_, true);
+        layer.setReferencePrice(100'000);
         layer.setService(&lab::LabData::instance().service());
         layer.setActive(true);
     }
@@ -256,10 +258,8 @@ TEST(HeatmapTickChoice, LabItemChangedViewsAllocateNothingAfterWarmUp) {
     delete node;
 }
 
-// Entering Manual with nothing remembered locks the drawn tick (a resolved
-// fallback). A tick-memory update that names nothing for this symbol and
-// timeframe keeps that lock; one that names a tick for them applies it.
-TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
+// An unrelated memory update keeps the reference default; a remembered choice wins.
+TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheReferenceDefault) {
     const auto &scenario = kScenarios[0];
     LoadedLayer loaded(scenario.tfMs, {scenario.start});
     auto &layer = loaded.layer;
@@ -268,7 +268,7 @@ TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
     const int64_t tick = layer.tickUnits();
     ASSERT_GT(tick, 0);
     auto settings = layer.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     layer.setSettings(settings);
     ASSERT_TRUE(layer.manualTickLocked());
     ASSERT_EQ(layer.manualTickUnits(), tick);
@@ -290,13 +290,10 @@ TEST(HeatmapTickChoice, TickMemoryUpdateKeepsTheResolvedManualFallback) {
     EXPECT_EQ(layer.manualTickUnits(), remembered);
 }
 
-// Per changed view (miss: the view differs from the last frame's) and per repeated
-// view (hit: the TickKey cache), Auto then Manual, for a pan and a price zoom.
-// The three tick call sites agree, and no resting tick draws rows under one device pixel:
+// The tick call sites agree, and no resting tick draws rows under one device pixel:
 // the render-time chooser (chooseTickForView, committed), the zoom ladder's prediction
-// (predictTickUnits) and the auto price fit (solveAutoPriceFit, published as the fitted
-// tick). Over a price zoom from $8 to about $80,000 at dpr 1 and 2, for a Manual tick at
-// the finest preset, Auto with minRowPx 0.5 and hysteresis 0.9, and Auto by default.
+// (predictTickUnits). Over a price zoom from $8 to about $80,000 at dpr 1 and 2,
+// the Manual tick is the finest preset.
 TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
     const auto &scenario = kScenarios[1];
     const double centre = (scenario.start.priceLo + scenario.start.priceHi) / 2;
@@ -308,50 +305,29 @@ TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
     auto &layer = loaded.layer;
     ASSERT_FALSE(layer.offeredTickUnits().empty());
     const int64_t finest = layer.offeredTickUnits().front();
-    struct Mode { const char *name; bool manual; double minRowPx, h; };
-    for (const Mode mode : {Mode{"manual finest", true, 2, 0.25}, Mode{"auto 0.5/0.9", false, 0.5, 0.9},
-                            Mode{"auto default", false, 2, 0.25}})
-        for (const double dpr : {1.0, 2.0}) {
-            SCOPED_TRACE(testing::Message() << mode.name << " dpr " << dpr);
-            auto settings = layer.settings();
-            settings.tickMode = mode.manual ? heatmap::TickMode::Manual : heatmap::TickMode::Auto;
-            settings.manualTick = finest;
-            settings.minRowPx = mode.minRowPx;
-            settings.hysteresis = mode.h;
-            layer.setSettings(settings, mode.manual);
-            layer.setSurface(1500, 800, dpr);
-            const double heightDev = 800 * dpr, scale = layer.priceScale();
-            for (int pass = 0; pass < 2; ++pass) // out, then back in
-                for (size_t i = 0; i < views.size(); ++i) {
-                    const auto &v = views[pass ? views.size() - 1 - i : i];
-                    for (int k = 0; k < 3; ++k) {
-                        layer.chooseTickForView(v);
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5); // the commit
-                    }
-                    const int64_t tick = layer.tickUnits();
-                    ASSERT_GT(tick, 0);
-                    const double rows = double(tick) * heightDev / ((v.priceHi - v.priceLo) * scale);
-                    EXPECT_GE(rows, 1.0 - 1e-9) << "span " << v.priceHi - v.priceLo << " tick " << tick;
-                    EXPECT_EQ(layer.predictTickUnits(v), tick) << "span " << v.priceHi - v.priceLo;
-                    if (mode.manual) {
-                        EXPECT_EQ(layer.manualTickUnits(), finest) << "the Manual choice stays";
-                        continue;
-                    }
-                    // The auto price fit over this window, published as the fitted tick.
-                    const auto fit = chart_raster::solveAutoPriceFit(
-                        v.priceLo, v.priceHi, int(heightDev), layer.autoTickState(), scale, {mode.minRowPx, mode.h},
-                        [&](int64_t units, double lo, double hi) {
-                            return layer.buildsTick(units, {v.timeLoMs, v.timeHiMs, lo, hi});
-                        }, chart_raster::kMaxCellPx, tick);
-                    if (!fit) continue;
-                    EXPECT_GE(fit->rowPx, 1);
-                    layer.setAutoPriceTick(fit->tickUnits);
-                    const ViewWindow fitted{v.timeLoMs, v.timeHiMs, fit->lo, fit->hi};
-                    EXPECT_EQ(layer.predictTickUnits(fitted), fit->tickUnits) << "span " << v.priceHi - v.priceLo;
-                    layer.setAutoPriceTick(std::nullopt);
+    for (const double dpr : {1.0, 2.0}) {
+        SCOPED_TRACE(testing::Message() << "Manual dpr " << dpr);
+        auto settings = layer.settings();
+        settings.manualTick = finest;
+        layer.setSettings(settings, true);
+        layer.setSurface(1500, 800, dpr);
+        const double heightDev = 800 * dpr, scale = layer.priceScale();
+        for (int pass = 0; pass < 2; ++pass) // out, then back in
+            for (size_t i = 0; i < views.size(); ++i) {
+                const auto &v = views[pass ? views.size() - 1 - i : i];
+                for (int k = 0; k < 3; ++k) {
+                    layer.chooseTickForView(v);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 5); // the commit
                 }
-        }
-    // Lifecycle states in Auto (dpr 2): from the finest view, the stored window widens while
+                const int64_t tick = layer.tickUnits();
+                ASSERT_GT(tick, 0);
+                const double rows = double(tick) * heightDev / ((v.priceHi - v.priceLo) * scale);
+                EXPECT_GE(rows, 1.0 - 1e-9) << "span " << v.priceHi - v.priceLo << " tick " << tick;
+                EXPECT_EQ(layer.predictTickUnits(v), tick) << "span " << v.priceHi - v.priceLo;
+                EXPECT_EQ(layer.manualTickUnits(), finest) << "the Manual choice stays";
+            }
+    }
+    // Lifecycle states in Manual (dpr 2): from the finest view, the stored window widens while
     // no snapshot of the symbol and timeframe is chosen from yet (a timeframe switch pending;
     // a symbol switch with a carried window, before the price view is known and after),
     // and over empty history (time before the loaded data). The chooser and the predictor
@@ -392,6 +368,7 @@ TEST(HeatmapTickChoice, TheCallSitesAgreeAndNoTickDrawsUnderOnePixel) {
     layer.setView(wide, true);
     expectDrawable(wide, "symbol switch, carried window");
     layer.setSymbol("BTC-USD");
+    layer.setReferencePrice(100'000);
     ASSERT_TRUE(loaded.settle());
     ASSERT_GT(fine(), 0);
     const double before = 30 * kDays * kHourMs; // empty history: before the loaded data
@@ -427,9 +404,8 @@ TEST(HeatmapTickChoice, TheIndicatorReportsTheChoosersDecisionOverTheMergedSumma
     layer.setTimeframeMs(minute);
     layer.setSurface(1500, 400, 1);
     auto settings = layer.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 100;
-    settings.hysteresis = 0.25;
     layer.setSettings(settings, true);
     ASSERT_TRUE(layer.manualTickLocked());
     const int64_t t0 = epoch, t1 = epoch + 3 * minute;
@@ -460,6 +436,142 @@ TEST(HeatmapTickChoice, TheIndicatorReportsTheChoosersDecisionOverTheMergedSumma
     EXPECT_TRUE(text.contains("data in view is veiled at")) << text.toStdString();
 }
 
+// The default must come from the latched reference, not the initial camera's zoom.
+TEST(HeatmapTickChoice, FreshSymbolAndTimeframeUseTheReferencePreset) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSurface(800, 800, 1);
+    for (const auto &[symbol, price, native, expected] : {
+             std::tuple{"BTC-USD", 46'500.0, int64_t(100), int64_t(500)},
+             std::tuple{"ETH-USD", 3'500.0, int64_t(5), int64_t(50)},
+             std::tuple{"COARSE-USD", 46'500.0, int64_t(1000), int64_t(1000)}}) {
+        layer.setSymbol(symbol);
+        for (const int64_t tf : {minute, 5 * minute}) {
+            layer.setTimeframeMs(tf);
+            auto snapshot = std::make_shared<heatmap::SpanSet>();
+            snapshot->version = uint64_t(tf);
+            snapshot->symbol = symbol;
+            snapshot->tfMs = tf;
+            snapshot->priceScale = 100;
+            snapshot->priceScaleKnown = true;
+            snapshot->resolution = {tf, 100, {{epoch, {{"test", heatmap::BucketState::Present,
+                                                       {native}, native, {{0, 100'000'000}}}}}}};
+            const ViewWindow view{double(epoch), double(epoch + tf), price - 10, price + 10};
+            if (tf == minute) {
+                layer.chooseTickForTest(snapshot, {}, view);
+                EXPECT_EQ(layer.tickUnits(), 0) << "no reference price: wait instead of choosing from zoom";
+            }
+            if (std::string_view(symbol) == "BTC-USD" && tf == minute) {
+                auto coarse = std::make_shared<heatmap::SpanSet>(*snapshot);
+                auto &source = coarse->resolution.columns.front().sources.front();
+                source.nativeTicks = {1000};
+                source.commonUnits = 1000;
+                layer.chooseTickForTest(coarse, {}, view);
+                layer.setReferencePrice(price);
+                EXPECT_EQ(layer.manualTickUnits(), 1000) << "only the coarse source has arrived";
+            }
+            layer.setReferencePrice(price);
+            // The second timeframe has live resolution only: the menu and default
+            // must use the merged summary even before history builds.
+            auto merged = std::make_shared<heatmap::ResolutionSummary>(snapshot->resolution);
+            if (tf == 5 * minute) snapshot->resolution.columns.clear();
+            layer.chooseTickForTest(snapshot, merged, view);
+            EXPECT_EQ(layer.manualTickUnits(), expected) << symbol << " tf=" << tf;
+            EXPECT_EQ(layer.tickUnits(), expected) << "draws at the reference preset at this zoom";
+            const auto offered = layer.offeredTickUnits();
+            EXPECT_NE(std::find(offered.begin(), offered.end(), expected), offered.end());
+            layer.setReferencePrice(price * 10);
+            EXPECT_EQ(layer.manualTickUnits(), expected) << "the reference is latched per symbol";
+        }
+    }
+}
+
+TEST(HeatmapTickChoice, RememberedManualTickWinsOverReferenceDefault) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("BTC-USD");
+    layer.setSurface(800, 800, 1);
+    heatmap::ManualTickMemory memory;
+    ASSERT_TRUE(memory.set("BTC-USD", minute, 200));
+    ASSERT_TRUE(memory.set("BTC-USD", 5 * minute, 1000));
+    layer.setTickMemory(memory);
+    layer.setReferencePrice(46'500);
+    for (const auto &[tf, expected] : {std::pair{minute, int64_t(200)}, std::pair{5 * minute, int64_t(1000)}}) {
+        layer.setTimeframeMs(tf);
+        auto snapshot = std::make_shared<heatmap::SpanSet>();
+        snapshot->symbol = "BTC-USD";
+        snapshot->tfMs = tf;
+        snapshot->priceScale = 100;
+        snapshot->priceScaleKnown = true;
+        snapshot->resolution = {tf, 100, {{epoch, {{"test", heatmap::BucketState::Present,
+                                                   {100}, 100, {{0, 100'000'000}}}}}}};
+        layer.chooseTickForTest(snapshot, {}, {double(epoch), double(epoch + tf), 46'490, 46'510});
+        EXPECT_EQ(layer.manualTickUnits(), expected);
+        EXPECT_EQ(layer.tickUnits(), expected);
+    }
+}
+
+// Repeated live notifications of one immutable resolution must not rebuild the
+// preset menu. A finer source arriving later must still replace a coarse default.
+TEST(HeatmapTickChoice, PresetsReuseResolutionAndStillResolveLateData) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("BTC-USD");
+    layer.setTimeframeMs(minute);
+    layer.setSurface(800, 800, 1);
+    layer.setReferencePrice(46'500);
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "BTC-USD";
+    snapshot->tfMs = minute;
+    snapshot->priceScale = 100;
+    snapshot->priceScaleKnown = true;
+    auto summary = std::make_shared<heatmap::ResolutionSummary>(heatmap::ResolutionSummary{
+        minute, 100, {{epoch, {{"live", heatmap::BucketState::Present, {1000}, 1000, {{0, 100'000'000}}}}}}});
+    const ViewWindow view{double(epoch), double(epoch + minute), 46'490, 46'510};
+    layer.chooseTickForTest(snapshot, summary, view);
+    ASSERT_EQ(layer.manualTickUnits(), 1000);
+    QCoreApplication::processEvents();
+    gAllocations = gBytes = 0;
+    gCount = true;
+    for (int i = 0; i < 100; ++i) layer.chooseTickForTest(snapshot, summary, view);
+    gCount = false;
+    EXPECT_EQ(gAllocations, 0u) << "unchanged resolution rebuilt presets";
+    auto finer = std::make_shared<heatmap::ResolutionSummary>(*summary);
+    finer->columns.front().sources.front().nativeTicks = {100};
+    finer->columns.front().sources.front().commonUnits = 100;
+    layer.chooseTickForTest(snapshot, finer, view);
+    EXPECT_EQ(layer.manualTickUnits(), 500);
+    EXPECT_EQ(layer.tickUnits(), 500);
+}
+
+TEST(HeatmapTickChoice, LateDefaultTieChoosesTheFinerPreset) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("TIE-USD");
+    layer.setTimeframeMs(minute);
+    layer.setSurface(800, 800, 1);
+    layer.setReferencePrice(46'500); // $5 * 75 price units/$ = 375, midway between 250 and 500
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "TIE-USD";
+    snapshot->tfMs = minute;
+    snapshot->priceScale = 75;
+    snapshot->priceScaleKnown = true;
+    snapshot->resolution = {minute, 75, {{epoch, {{"coarse", heatmap::BucketState::Present,
+                                                  {500}, 500, {{0, 100'000'000}}}}}}};
+    const ViewWindow view{double(epoch), double(epoch + minute), 46'490, 46'510};
+    layer.chooseTickForTest(snapshot, {}, view);
+    ASSERT_EQ(layer.manualTickUnits(), 500);
+    auto finer = std::make_shared<heatmap::ResolutionSummary>(snapshot->resolution);
+    finer->columns.front().sources.front().nativeTicks = {250};
+    finer->columns.front().sources.front().commonUnits = 250;
+    layer.chooseTickForTest(snapshot, finer, view);
+    EXPECT_EQ(layer.manualTickUnits(), 250);
+    EXPECT_EQ(layer.tickUnits(), 250);
+    heatmap::gpu::HeatmapGpuLayer fresh;
+    fresh.setSymbol("TIE-USD");
+    fresh.setTimeframeMs(minute);
+    fresh.setSurface(800, 800, 1);
+    fresh.setReferencePrice(46'500);
+    fresh.chooseTickForTest(snapshot, finer, view);
+    EXPECT_EQ(fresh.tickUnits(), 250) << "the same tie rule on first resolution";
+}
+
 TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
     constexpr int kViews = 300;
     for (const auto &scenario : kScenarios) {
@@ -472,11 +584,11 @@ TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
         std::printf("TICK_BENCH %s: %zu columns loaded, %zu in the first view\n", scenario.name,
                     loaded.presentColumns(),
                     size_t((scenario.start.timeHiMs - scenario.start.timeLoMs) / double(scenario.tfMs)));
-        for (const bool manual : {false, true}) {
-            if (manual) {
+        for (const int64_t preset : {100, 1000}) {
+            {
                 auto settings = loaded.layer.settings();
-                settings.tickMode = heatmap::TickMode::Manual;
-                settings.manualTick = 1000;
+
+                settings.manualTick = preset;
                 loaded.layer.setSettings(settings, true);
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
             }
@@ -490,7 +602,7 @@ TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
                     ticks.insert(loaded.layer.predictTickUnits(v));
                 }
                 const char *motion = views == &pan ? "pan" : "zoom";
-                const char *mode = manual ? "Manual" : "Auto";
+                const char *mode = "Manual";
                 report(scenario.name, motion, mode, "miss", miss);
                 report(scenario.name, motion, mode, "hit", hit);
                 std::printf("TICK_BENCH   distinct ticks over the %s: %zu\n", motion, ticks.size());

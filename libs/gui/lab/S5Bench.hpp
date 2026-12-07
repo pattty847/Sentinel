@@ -9,8 +9,7 @@ namespace lab {
 // timeframes 1m/5m/1h and fixed Manual ticks $1/$10/$100 it runs one session:
 //   cold and warm time to the first fully drawn frame; 20 small vertical pans;
 //   one large vertical pan (3 views); 20 small horizontal pans; one large
-//   horizontal pan (3 views back); a price zoom-out in Auto across a tick
-//   change; a revised newest chunk; a switch to another timeframe and back
+//   horizontal pan (3 views back); a revised newest chunk; a switch to another timeframe and back
 //   (the recent-tf tier);
 // then multi-chart memory and decodes with 1, 2 and 4 charts sharing the path.
 // Prints a table to stdout and writes all numbers to `jsonPath`.

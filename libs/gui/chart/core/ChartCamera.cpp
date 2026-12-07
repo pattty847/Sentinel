@@ -145,8 +145,8 @@ chart_raster::RasterCamera ChartCamera::intendedEndNow() const {
 
 chart_raster::TickAt ChartCamera::tickPredictor(qint64 start, qint64 end, double anchorPrice,
                                                        double fracY) const {
-  // The window a price span is drawn with: about the anchor (Auto judges the rows in
-  // view, so the window matters, not only its span).
+  // The window a price span is drawn with: about the anchor. The Manual floor
+  // preserves buildable rows in view, so the window matters, not only its span.
   return [this, start, end, anchorPrice, fracY](double span) -> double {
     if (!environment_.attached() || !(span > 0)) return 0.0;
     const double hi = anchorPrice + fracY * span;

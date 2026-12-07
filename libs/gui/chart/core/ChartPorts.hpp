@@ -32,8 +32,6 @@ public:
     virtual bool visible() const { return true; }
     virtual double drawnTick() const = 0;
     virtual double priceScale() const = 0;
-    virtual bool manualTick() const = 0;
-    virtual bool hasCurrentResolution() const = 0;
     virtual bool priceScaleCurrent() const = 0;
     virtual SpanLimits limits() const = 0;
     virtual int64_t liveAnchorMs() const = 0;
@@ -55,10 +53,6 @@ class ITickOracle {
 public:
     virtual ~ITickOracle() = default;
     virtual int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const = 0;
-    virtual bool buildsTick(int64_t units, const heatmap::gpu::ViewWindow&) const = 0;
-    virtual int64_t autoTickState() const = 0;
-    virtual heatmap::AutoTickParams autoTickParams() const = 0;
-    virtual bool setAutoPriceTick(std::optional<int64_t> units) = 0;
 };
 
 class IHeatmapViewSink {

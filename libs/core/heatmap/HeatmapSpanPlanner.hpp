@@ -6,8 +6,8 @@
 //   first and fills only its veiled cells with finer ones (owner decision 1).
 // - Source ids are data (ChunkCodec kChunkSources). Nothing here branches on them.
 // - Tick selection over the summary reuses the slice-T policy in
-//   HeatmapResolution.hpp (autoTickUnitsIf, manualPresetUnits).
-// - The tick checks (unbuildableRows, buildsInView, autoTickUnits) run on the
+//   HeatmapResolution.hpp (manualPresetUnits).
+// - The tick checks (unbuildableRows, buildsInView) run on the
 //   render path for every changed view: their TickScratch overloads reuse the
 //   caller's buffers and allocate nothing once those have grown. The overloads
 //   without one allocate: tests and one-off GUI-thread queries only, never a
@@ -88,16 +88,19 @@ struct SourceResolution {
     // every native constituent (binColumn's validity rule). Sorted, disjoint;
     // holes stay holes. For a banded source (today near) this is its band.
     std::vector<PriceRange> bands;
+    bool operator==(const SourceResolution &) const = default;
 };
 struct ColumnResolution {
     int64_t startMs = 0;
     std::vector<SourceResolution> sources; // present, gap or not-loaded sources
+    bool operator==(const ColumnResolution &) const = default;
 };
 // Tick-free: native ticks and band extents per column and source.
 struct ResolutionSummary {
     int64_t tfMs = 0;
     double priceScale = 100;
     std::vector<ColumnResolution> columns; // ascending startMs
+    bool operator==(const ResolutionSummary &) const = default;
 };
 // One source's columns in [startMs, endMs) (multiples of tfMs), composed at tfMs.
 ResolutionSummary summarizeResolution(const SparseColumns &composed, const std::string &source, int64_t tfMs,
@@ -145,13 +148,6 @@ bool keepsBuiltRows(const ResolutionSummary &summary, int64_t fine, int64_t coar
 // sources wherever its bins are whole and never on an incompatible grid.
 bool alignedToBuiltGrids(const ResolutionSummary &summary, int64_t fine, int64_t coarse, double timeLo,
                          double timeHi);
-// Auto tick over the summary: autoTickUnitsIf (slice-T hysteresis) restricted to
-// presets that buildsInView. heightPx is physical pixels. 0 when nothing builds.
-int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLoMs, double timeHiMs,
-                      double priceLo, double priceHi, double heightPx, const AutoTickParams &params = {});
-int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLoMs, double timeHiMs,
-                      double priceLo, double priceHi, double heightPx, const AutoTickParams &params,
-                      TickScratch &scratch);
 // Manual presets (<= maxUnits): every preset some loaded column of some source
 // with coverage can build (spec rule 4, option B).
 std::vector<int64_t> manualPresetUnits(const ResolutionSummary &summary, int64_t maxUnits);

@@ -767,11 +767,10 @@ void HeatmapSourceController::setView(const std::string &symbol, int64_t tfMs, d
     schedule();
 }
 
-void HeatmapSourceController::setTickRequest(TickMode mode, int64_t units) {
+void HeatmapSourceController::setTickRequest(int64_t units) {
     Q_ASSERT(QThread::currentThread() == thread());
-    tickMode_ = mode;
     tickUnits_ = units;
-    sLog_Probe("heatmap.controller.tick", "chart=" << chart_ << " mode=" << (mode == TickMode::Auto ? "auto" : "manual")
+    sLog_Probe("heatmap.controller.tick", "chart=" << chart_
                << " units=" << units);
 }
 
@@ -827,7 +826,9 @@ void HeatmapSourceController::mergeLatestResolution() {
             ++at;
         }
     }
-    latestResolution_ = std::move(summary);
+    // Liquidity updates do not change resolution. Preserve its identity so the
+    // GUI can skip preset scans (and the tick chooser can reuse its decision).
+    if (!latestResolution_ || *latestResolution_ != *summary) latestResolution_ = std::move(summary);
 }
 void HeatmapSourceController::invalidateLive() {
     liveDirty_ = true;

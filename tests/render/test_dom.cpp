@@ -2703,36 +2703,34 @@ TEST_F(DomDock, GroupingMenuFixedPersistsAndLinkFollowsTheHeatmapTick) {
         EXPECT_DOUBLE_EQ(reopened.fixedGroupTick(), 1.0);
     }
     dock.setGrouping(OrderBookDock::Grouping::Link);
-    dock.setHeatmapTick(100, 100, true); // $1 in cents
+    dock.setHeatmapTick(100, 100); // $1 in cents
     tick();
     EXPECT_EQ(model->group(), 10);
-    dock.setHeatmapTick(200, 100, true); // a locked heatmap tick applies at once
+    dock.setHeatmapTick(200, 100); // a locked heatmap tick applies at once
     tick();
     EXPECT_EQ(model->group(), 20);
     EXPECT_EQ(button->text(), "Link ▾");
     EXPECT_TRUE(dock.findChild<QLabel*>("domAggregation")->text().startsWith("Rows 2 USD"));
     EXPECT_FALSE(button->toolTip().contains("Row size 2")) << button->toolTip().toStdString(); // said once, by the label
-    dock.setHeatmapTick(50, 100, false); // heatmap Auto: the same hold
+    dock.setHeatmapTick(50, 100); // finer Manual ticks also apply immediately
     tick();
-    EXPECT_EQ(model->group(), 20);
-    tick(dom::GroupHold::HoldMs + 10);
     EXPECT_EQ(model->group(), 5);
-    dock.setHeatmapTick(25'000, 100, true); // $250: 2,500 levels, inside the 5,001-level band: exact
+    dock.setHeatmapTick(25'000, 100); // $250: 2,500 levels, inside the 5,001-level band: exact
     tick();
     EXPECT_EQ(model->group(), 2500);
     EXPECT_TRUE(button->toolTip().contains("Linked to the heatmap tick.")) << button->toolTip().toStdString();
-    dock.setHeatmapTick(20'000'000'000, 100, true); // $200,000,000: coarser than the whole book
+    dock.setHeatmapTick(20'000'000'000, 100); // $200,000,000: coarser than the whole book
     tick();
     EXPECT_EQ(model->group(), 5001);
     EXPECT_TRUE(button->toolTip().contains("coarser than the whole book (5001 server ticks): one row"))
         << button->toolTip().toStdString();
     EXPECT_FALSE(button->toolTip().contains("not a whole multiple"));
-    dock.setHeatmapTick(15, 100, true); // not a whole multiple (heatmap layer off): nearest, said in the tooltip
+    dock.setHeatmapTick(15, 100); // not a whole multiple (heatmap layer off): nearest, said in the tooltip
     tick();
     EXPECT_EQ(model->group(), 2);
     EXPECT_TRUE(button->toolTip().contains("not a whole multiple")) << button->toolTip().toStdString();
     EXPECT_TRUE(button->toolTip().contains("0.15"));
-    dock.setHeatmapTick(16, 100, true); // the same fallback size: the tooltip names the new tick
+    dock.setHeatmapTick(16, 100); // the same fallback size: the tooltip names the new tick
     tick();
     EXPECT_EQ(model->group(), 2);
     EXPECT_TRUE(button->toolTip().contains("0.16")) << button->toolTip().toStdString();
@@ -2764,26 +2762,26 @@ TEST_F(DomDock, QuietGroupingKeepsEveryLinkFallbackState) {
     };
     check("Row grouping", "Fixed.");
     dock.setGrouping(OrderBookDock::Grouping::Link);
-    dock.setHeatmapTick(0, 100, true);
+    dock.setHeatmapTick(0, 100);
     check("Row grouping · Linked: no heatmap tick yet",
           "Linked: no heatmap tick yet; the nearest offered size is used.");
-    dock.setHeatmapTick(15, 100, true);
+    dock.setHeatmapTick(15, 100);
     check("Row grouping · Linked: tick 0.15 is not a server-tick multiple",
           "Linked: the heatmap tick 0.15 is not a whole multiple of the server tick "
           "(heatmap layer off?); the nearest offered size is used.");
-    dock.setHeatmapTick(16, 100, true); // Same fallback group; the live tick must still refresh.
+    dock.setHeatmapTick(16, 100); // Same fallback group; the live tick must still refresh.
     check("Row grouping · Linked: tick 0.16 is not a server-tick multiple",
           "Linked: the heatmap tick 0.16 is not a whole multiple of the server tick "
           "(heatmap layer off?); the nearest offered size is used.");
-    dock.setHeatmapTick(100, 0.5, true);
+    dock.setHeatmapTick(100, 0.5);
     check("Row grouping · Linked: ticks cannot be compared exactly",
           "Linked: the heatmap tick 200 (price scale 0.5) and the server tick 0.1 cannot be "
           "compared exactly (a server tick with more than 9 decimals or a price scale "
           "above 1e+09); the nearest offered size is used.");
-    dock.setHeatmapTick(20'000'000'000, 100, true);
+    dock.setHeatmapTick(20'000'000'000, 100);
     check("Row grouping · Linked: tick 200000000 exceeds book; one row",
           "Linked: the heatmap tick 200000000 is coarser than the whole book (5001 server ticks): one row.");
-    dock.setHeatmapTick(100, 100, true);
+    dock.setHeatmapTick(100, 100);
     check("Row grouping", "Linked to the heatmap tick.");
     dock.setGrouping(OrderBookDock::Grouping::Auto);
     check("Row grouping", "Auto: the smallest size at which 60% of the 20 rows each side of the touch hold size; changes after 0.75 s.");

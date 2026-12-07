@@ -9,13 +9,11 @@
 
 namespace chartheader {
 
-// The heatmap tick selector (spec rules 2 and 4). Auto shows the drawn tick, Manual
-// the locked preset; the preset list is what some loaded data can build (rule 4
+// The heatmap tick selector shows the locked preset; the preset list is what some loaded data can build (rule 4
 // option B). Disabled (with reason) while no chart is attached.
 struct TickSelectorState {
     bool enabled = false;
     QString disabledReason;
-    bool manual = false;
     int64_t drawnUnits = 0;            // the tick drawn now (0: none yet)
     int64_t manualUnits = 0;           // the locked Manual preset
     std::vector<int64_t> offeredUnits; // presets some loaded data can build
@@ -23,8 +21,8 @@ struct TickSelectorState {
     QString indicator;                 // veiled availability (empty: none)
     sentinel::PriceDisplayUnit unit;   // the symbol's display unit (PEPE: x1M)
     bool operator==(const TickSelectorState &) const = default;
-    // The tick the selector shows: the locked preset in Manual, the drawn one in Auto.
-    int64_t shownUnits() const { return manual ? manualUnits : drawnUnits; }
+    // The tick the selector shows: the locked preset.
+    int64_t shownUnits() const { return manualUnits; }
 };
 
 // "$0.5"; in a scaled unit "0.01 x1M" (PEPE's 1e-8 tick); "-" for none.

@@ -5,18 +5,16 @@
 // The item owns the view and the tick policy:
 // - a column is exactly the selected timeframe; time zoom-out clamps at one
 //   column per two logical px (kMinChartCellLogicalPx);
-// - Auto tick (default): the smallest preset whose rows are at least minRowPx
-//   tall that the data builds on every row in view (the SpanSet's resolution
-//   summary), with hysteresis h; Manual: a locked preset, remembered per symbol
-//   and timeframe, price zoom-out clamped at one row per two logical px, never
-//   coarsened (unbuildable rows veil and the resolution indicator names them);
+// - a locked Manual preset, remembered per symbol and timeframe; fresh timeframes
+//   use the reference tick nearest an offered preset once the initial price is known;
+// - Manual's one-pixel fallback is unchanged;
 // - the tick is chosen in updatePaintNode (GUI blocked) and handed to the node in
 //   the same frame, then posted to the controller;
 // - a 150 ms crossfade on tick change (a setting turns it into a hard switch).
 // E4 (near-band seam): bandEdges() gives the edges of the finest source's
 // coverage band in view, drawn over the chart when showBandEdges is on.
 // Live edge (S5L-c): the controller's LiveSnapshot goes to the node with the
-// SpanSet in the same frame; Auto reads latestResolution() (history + live). In
+// SpanSet in the same frame. In
 // server mode the view follows the live edge until the user pans.
 #include "LabData.hpp"
 #include "heatmap/HeatmapResolution.hpp"
@@ -34,10 +32,7 @@ class LabItem : public QQuickItem {
     Q_OBJECT
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(int timeframeMinutes READ timeframeMinutes WRITE setTimeframeMinutes NOTIFY timeframeChanged)
-    Q_PROPERTY(bool manualMode READ manualMode WRITE setManualMode NOTIFY tickChanged)
     Q_PROPERTY(double manualTick READ manualTick WRITE setManualTick NOTIFY tickChanged)
-    Q_PROPERTY(double hysteresis READ hysteresis WRITE setHysteresis NOTIFY tickChanged)
-    Q_PROPERTY(double minRowPx READ minRowPx WRITE setMinRowPx NOTIFY tickChanged)
     Q_PROPERTY(bool crossfade READ crossfade WRITE setCrossfade NOTIFY tickChanged)
     Q_PROPERTY(QVariantList offeredTicks READ offeredTicks NOTIFY presetsChanged)
     Q_PROPERTY(bool showBandEdges READ showBandEdges WRITE setShowBandEdges NOTIFY bandEdgesChanged)
@@ -48,20 +43,13 @@ public:
     ~LabItem() override;
     QString status() const { return status_; }
     int timeframeMinutes() const { return timeframeMinutes_; }
-    bool manualMode() const { return manualMode_; }
     double manualTick() const { return manualTick_; }
-    double hysteresis() const { return hysteresis_; }
-    double minRowPx() const { return minRowPx_; }
     bool crossfade() const { return crossfade_; }
     QVariantList offeredTicks() const { return offeredTicks_; }
     bool showBandEdges() const { return showBandEdges_; }
     void setTimeframeMinutes(int minutes);
-    // true: lock the remembered tick for (symbol, timeframe), else the tick drawn now.
-    void setManualMode(bool manual);
-    // Locks this preset (switches to Manual) and remembers it for (symbol, timeframe).
+    // Locks this preset and remembers it for (symbol, timeframe).
     void setManualTick(double tick);
-    void setHysteresis(double h);
-    void setMinRowPx(double px);
     void setCrossfade(bool enabled);
     void setShowBandEdges(bool show);
     // Remember Manual ticks across runs (QSettings). Off for headless runs.
@@ -133,15 +121,12 @@ private:
     std::shared_ptr<heatmap::HeatmapCapacity> capacity_;
     std::shared_ptr<const heatmap::SpanSet> snapshot_;
     std::shared_ptr<const heatmap::LiveSnapshot> live_;
-    std::shared_ptr<const heatmap::ResolutionSummary> resolution_; // Auto: history + live
     bool followLive_ = false;
     std::shared_ptr<heatmap::gpu::HeatmapTileStats> tileStats_ = std::make_shared<heatmap::gpu::HeatmapTileStats>();
     QString status_ = QStringLiteral("Select a source");
     int timeframeMinutes_ = 1;
-    bool manualMode_ = false;
-    double manualTick_ = 0;
+    double manualTick_ = 0, referenceTick_ = 0;
     bool explicitTickPending_ = false;
-    double hysteresis_ = 0.25, minRowPx_ = 2;
     bool crossfade_ = true;
     bool showBandEdges_ = false;
     bool persistTickMemory_ = false;
@@ -151,17 +136,7 @@ private:
     uint64_t uploadBudget_ = kDefaultUploadBudgetBytes;
     uint64_t gpuCap_ = heatmap::HeatmapBudgets{}.gpuPerChart;
     // Tick state (written in updatePaintNode while the GUI thread is blocked).
-    int64_t tickUnits_ = 0, autoUnits_ = 0, postedTickUnits_ = -1;
-    bool postedManual_ = false;
-    struct TickKey {
-        uint64_t version = 0;
-        const heatmap::ResolutionSummary *set = nullptr;
-        heatmap::gpu::ViewWindow view;
-        double heightPx = 0, minRowPx = 0, h = 0;
-        int64_t current = 0;
-        bool operator==(const TickKey &) const = default;
-    } tickKey_;
-    heatmap::TickScratch tickScratch_; // reused by chooseTick (same thread contract)
+    int64_t tickUnits_ = 0, postedTickUnits_ = -1;
     uint64_t tickChanges_ = 0;
     uint64_t viewSerial_ = 0, renderedSerial_ = 0; // settled() needs a frame of the current view
     QElapsedTimer launched_, lastFrame_;
@@ -180,16 +155,15 @@ private:
     void onSnapshot();
     void onLive();
     void postView();
-    int64_t chooseTick(); // Auto/Manual; GUI state only (called with the GUI thread owning or blocked)
+    int64_t chooseTick(); // Manual floor; GUI state only (called with the GUI thread owning or blocked)
     void clampView();
     void rememberTick();
     void restoreTick();
-    double fallbackManualTick() const;
     void loadTickMemory();
     void refreshPresets();
     void initialisePrice();
     double commonTickInView() const;
-    // A view, timeframe, tick or mode change: post the view, repaint.
+    // A view, timeframe or tick change: post the view, repaint.
     void viewChanged();
 };
 } // namespace lab

@@ -15,15 +15,10 @@ ApplicationWindow {
     property var metrics: ({})
     property var frameHistory: []
     property string screenshotNotice: ""
-    readonly property var hysteresisPresets: [0, 0.15, 0.25, 0.4]
-    readonly property var minRowPresets: [1, 1.5, 2, 3, 4]
     function money(v) { return "$" + Number(v).toString() }
     function mb(v) { return ((v || 0) / 1048576).toFixed(1) + " MB" }
     function syncTickControls() {
-        tickMode.currentIndex = binLab.manualMode ? 1 : 0
         manualPreset.currentIndex = binLab.offeredTicks.indexOf(binLab.manualTick)
-        hysteresisBox.currentIndex = hysteresisPresets.indexOf(binLab.hysteresis)
-        minRowBox.currentIndex = minRowPresets.indexOf(binLab.minRowPx)
         crossfadeBox.checked = binLab.crossfade
         bandBox.checked = binLab.showBandEdges
     }
@@ -219,33 +214,11 @@ ApplicationWindow {
                 }
                 Label { text: "Tick"; color: "#aab7c0"; Layout.leftMargin: 10 }
                 ComboBox {
-                    id: tickMode
-                    model: ["Auto", "Manual"]
-                    Layout.preferredWidth: 100
-                    onActivated: binLab.manualMode = currentIndex === 1
-                }
-                ComboBox {
                     id: manualPreset
                     model: binLab.offeredTicks.map(function(v) { return root.money(v) })
-                    displayText: binLab.manualMode ? root.money(binLab.manualTick) : "preset"
+                    displayText: root.money(binLab.manualTick)
                     Layout.preferredWidth: 90
                     onActivated: binLab.manualTick = binLab.offeredTicks[currentIndex]
-                }
-                Label { text: "h"; color: "#aab7c0" }
-                ComboBox {
-                    id: hysteresisBox
-                    model: root.hysteresisPresets.map(function(v) { return String(v) })
-                    Layout.preferredWidth: 80
-                    enabled: !binLab.manualMode
-                    onActivated: binLab.hysteresis = root.hysteresisPresets[currentIndex]
-                }
-                Label { text: "Min row px"; color: "#aab7c0" }
-                ComboBox {
-                    id: minRowBox
-                    model: root.minRowPresets.map(function(v) { return String(v) })
-                    Layout.preferredWidth: 70
-                    enabled: !binLab.manualMode
-                    onActivated: binLab.minRowPx = root.minRowPresets[currentIndex]
                 }
                 CheckBox {
                     id: crossfadeBox
@@ -335,10 +308,7 @@ ApplicationWindow {
                         }
                     }
                     Label { text: "TICK"; color: "#a6e7e9"; font.bold: true; font.pixelSize: 12 }
-                    StatRow { name: "Mode"; value: root.metrics.mode || "—" }
                     StatRow { name: "Tick"; value: root.money(root.metrics.tick || 0) }
-                    StatRow { name: "h"; value: String(root.metrics.hysteresis) }
-                    StatRow { name: "Min row px"; value: String(root.metrics.minRowPx) }
                     StatRow { name: "Row height"; value: (root.metrics.rowPx || 0).toFixed(2) + " px" }
                     StatRow { name: "Finest tick in view"; value: root.money(root.metrics.commonTick || 0) }
                     StatRow { name: "Last re-bin (CPU submit)"; value: (root.metrics.lastBinMs || 0).toFixed(3) + " ms" }
@@ -390,7 +360,7 @@ ApplicationWindow {
                     StatRow { name: "Kernel"; value: root.metrics.kernel || "—" }
                     StatRow { name: "First painted"; value: (root.metrics.firstFrameMs || 0).toFixed(0) + " ms" }
                     Label {
-                        text: "A column is exactly the timeframe: zoom never changes it; time zoom-out stops at 1 column/px. Auto tick: smallest preset >= min row px that every row in view can build, hysteresis h. Manual: locked preset, zoom only scales, price zoom-out stops at 1 row/px, remembered per symbol + timeframe; rows no source builds are veiled, never coarsened. The coarsest source bins first; finer sources fill only its veil. Grey veil: unproven or unbuildable. Blue hatch: not loaded (or refused by the CPU ceiling). Yellow dashes: the near band edge (E4)."
+                        text: "A column is exactly the timeframe: zoom never changes it; time zoom-out stops at 1 column/px. Tick: locked preset, remembered per symbol + timeframe; a fresh choice starts at the reference tick nearest an offered preset; rows no source builds are veiled, never coarsened. The coarsest source bins first; finer sources fill only its veil. Grey veil: unproven or unbuildable. Blue hatch: not loaded (or refused by the CPU ceiling). Yellow dashes: the near band edge (E4)."
                         color: "#8198a6"; wrapMode: Text.WordWrap; Layout.fillWidth: true; font.pixelSize: 11
                     }
                 }

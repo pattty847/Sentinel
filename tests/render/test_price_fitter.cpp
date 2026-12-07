@@ -8,18 +8,14 @@ namespace {
 struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
     chart::SurfaceFacts size{100, 100, 1};
     double tick = 1, mid = 100;
-    bool manual = false, resolution = true, buildable = true;
     int64_t anchor = 10000, oldest = 1000;
-    std::optional<int64_t> decision;
-    int decisions = 0, updates = 0, syncs = 0;
+    int syncs = 0;
     bool attached() const override { return true; }
     chart::SurfaceFacts surface() const override { return size; }
     double drawnTick() const override { return tick; }
     double scale = 1;
-    heatmap::AutoTickParams autoParams{1, .1};
     double priceScale() const override { return scale; }
-    bool manualTick() const override { return manual; }
-    bool hasCurrentResolution() const override { return resolution; }
+
     bool priceScaleCurrent() const override { return true; }
     double finest = 0;
     std::function<int64_t(const heatmap::gpu::ViewWindow&)> predict; // empty: units 1
@@ -30,15 +26,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     double recentMidPrice() const override { return mid; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override { return predict ? predict(view) : 1; }
-    bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return buildable; }
-    int64_t autoTickState() const override { return 1; }
-    heatmap::AutoTickParams autoTickParams() const override { return autoParams; }
-    bool setAutoPriceTick(std::optional<int64_t> units) override {
-        ++decisions;
-        const bool changed = decision != units;
-        decision = units;
-        return changed;
-    }
+
     void setView(const heatmap::gpu::ViewWindow&, bool) override { ++syncs; }
 };
 struct Candles final : chart::ICandleSource {
@@ -67,7 +55,6 @@ struct PriceFitterTest : testing::Test {
         view.setViewport(1000, 11000, 90, 110);
         view.setAutoPriceScale(true);
         fitter.setCandleSource(&candles);
-        fitter.setRequestUpdate([this] { ++env.updates; });
     }
     void bar(qint64 start, double lo, double hi, double close = 100, double volume = 0) {
         chart::CandleBar b;
@@ -83,7 +70,7 @@ struct PriceFitterTest : testing::Test {
     }
 };
 
-TEST_F(PriceFitterTest, LiveStepSolvesAutoPriceOnce) {
+TEST_F(PriceFitterTest, LiveStepFitsPriceOnce) {
     bar(4000, 80, 120);
     view.setPriceFit([this](qint64 start, qint64 end, double &lo, double &hi) {
         return fitter.autoPriceFit(start, end, lo, hi);
@@ -91,11 +78,11 @@ TEST_F(PriceFitterTest, LiveStepSolvesAutoPriceOnce) {
     view.enableAutoScroll(true);
     env.anchor = 12000;
     controller.session().lastTradeMs = 11999;
-    const auto before = fitter.autoPriceSolveCountForTest();
+    const auto before = fitter.autoPriceFitRevision();
     controller.commands().onHeatmapLive();
     const double lo = view.getMinPrice(), hi = view.getMaxPrice();
     controller.commands().refitAfterHeatmapLive();
-    EXPECT_EQ(fitter.autoPriceSolveCountForTest() - before, 1);
+    EXPECT_EQ(fitter.autoPriceFitRevision() - before, 1);
     EXPECT_EQ(view.getVisibleTimeEnd(), 13000);
     EXPECT_DOUBLE_EQ(view.getMinPrice(), lo);
     EXPECT_DOUBLE_EQ(view.getMaxPrice(), hi);
@@ -105,12 +92,12 @@ TEST_F(PriceFitterTest, LiveStepSolvesAutoPriceOnce) {
     candles.bars.front().low = 70;
     controller.commands().onHeatmapLive();
     controller.commands().refitAfterHeatmapLive();
-    EXPECT_EQ(fitter.autoPriceSolveCountForTest() - before, 2);
+    EXPECT_EQ(fitter.autoPriceFitRevision() - before, 2);
     EXPECT_LT(view.getMinPrice(), lo);
     view.enableAutoScroll(false);
     controller.commands().onHeatmapLive();
     controller.commands().refitAfterHeatmapLive();
-    EXPECT_EQ(fitter.autoPriceSolveCountForTest() - before, 3);
+    EXPECT_EQ(fitter.autoPriceFitRevision() - before, 3);
 }
 
 TEST_F(PriceFitterTest, AutoVisibleBars) {
@@ -122,8 +109,6 @@ TEST_F(PriceFitterTest, AutoVisibleBars) {
     EXPECT_EQ(candles.from, 1000);
     EXPECT_EQ(candles.to, 11000);
     EXPECT_EQ(candles.interval, 1000);
-    EXPECT_EQ(env.decision, 1);
-    EXPECT_EQ(env.updates, 1);
 }
 
 // The fit sees what the overlay draws: at 100 ms trade-free buckets are not drawn, so
@@ -160,7 +145,7 @@ TEST_F(PriceFitterTest, HundredMsFitIgnoresTradeFreeBuckets) {
 // finest coarser preset with rows of at least one device pixel. The candles are never
 // cropped (7 px tall: $1 rows would be 0.31 px, $5 rows draw).
 TEST_F(PriceFitterTest, ManualRowRule) {
-    env.manual = true;
+
     env.predict = [this](const heatmap::gpu::ViewWindow& view) {
         const double unitsPerPx = (view.priceHi - view.priceLo) / (env.size.heightLogical * env.size.dpr);
         return heatmap::flooredTickUnitsIf(1, 0, unitsPerPx, [](int64_t) { return true; }, 0.1);
@@ -173,13 +158,13 @@ TEST_F(PriceFitterTest, ManualRowRule) {
     EXPECT_LE(fit->first, 90 - 20 * chart::PriceFitter::kFitPriceMargin);
     EXPECT_GE(fit->second, 110 + 20 * chart::PriceFitter::kFitPriceMargin);
     EXPECT_DOUBLE_EQ(fit->second - fit->first, 35) << "one 7 px row of $5";
-    EXPECT_EQ(env.decisions, 0);
+    EXPECT_EQ(env.tick, 1); // fitting preserves the Manual tick
 }
 
 // The zoom-in floor widens a fit; no maximum span or tick crops it (the drawn tick
 // coarsens instead). Rows of $1 on 100 px.
 TEST_F(PriceFitterTest, SpanLimitsAndClamps) {
-    env.tick = 1; env.manual = true;
+    env.tick = 1;
     bar(1000, 90, 110, 101);
     view.setMinSpans(0, 40);
     expectFit(75, 125); // 40 at 2.5 px rows: whole 2 px rows
@@ -192,42 +177,14 @@ TEST_F(PriceFitterTest, SpanLimitsAndClamps) {
 
 TEST_F(PriceFitterTest, SnapToRowsAndFallback) {
     bar(1000, 90, 110);
-    env.buildable = false;
     expectFit(87.5, 112.5);
-    EXPECT_EQ(env.decision, 1) << "nothing builds: the kept tick (rows of at least 1 px) is the fitted one";
-    env.resolution = false;
+    env.predict = [](const heatmap::gpu::ViewWindow&) { return int64_t(0); };
     expectFit(88.8, 111.2);
-    EXPECT_EQ(env.decisions, 1);
-}
-
-// Auto with a current resolution but nothing buildable in view: the fit is whole rows of
-// the tick the frame draws there (the plain one-pixel floor of the kept tick: candles
-// [100, 120] with the margin over 400 px at $0.01 draw $0.10 rows, so [90, 130] at P = 1),
-// and a refit with the same extrema once that tick is drawn changes nothing.
-TEST_F(PriceFitterTest, AutoWithNothingBuildableFitsWholeRowsOfTheDrawnFloor) {
-    env.scale = 100;
-    env.tick = 0.01;
-    env.buildable = false;
-    env.autoParams = {2, .25};
-    env.size = {100, 400, 1};
-    view.setViewportSize(100, 400);
-    bar(1000, 100, 120);
-    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(fit);
-    EXPECT_NEAR(fit->first, 90, 1e-9);
-    EXPECT_NEAR(fit->second, 130, 1e-9);
-    EXPECT_EQ(env.decision, 10) << "$0.10 published as the fitted tick";
-    env.tick = 0.1; // the frame draws it
-    const auto refit = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(refit);
-    EXPECT_EQ(refit->first, fit->first) << "unchanged extrema: no change";
-    EXPECT_EQ(refit->second, fit->second);
-    EXPECT_EQ(env.decision, 10);
 }
 
 TEST_F(PriceFitterTest, EmptyAndNaNCases) {
     EXPECT_FALSE(fitter.gpuFitPriceWindow(1000, 11000, true));
-    env.tick = 0; env.manual = true;
+    env.tick = 0;
     expectFit(90, 110, false);
     bar(1000, 0, 100);
     bar(2000, 110, 90);
@@ -237,50 +194,24 @@ TEST_F(PriceFitterTest, EmptyAndNaNCases) {
     env.mid = std::numeric_limits<double>::quiet_NaN();
     EXPECT_FALSE(fitter.gpuFitPriceWindow(1000, 11000, false));
     double lo = 3, hi = 4;
-    env.decision = 1;
     EXPECT_FALSE(fitter.autoPriceFit(1000, 11000, lo, hi));
     EXPECT_EQ(lo, 3); EXPECT_EQ(hi, 4);
-    EXPECT_FALSE(env.decision);
 }
 
 TEST_F(PriceFitterTest, OnePriceKeepsSpanAndTick) {
     bar(1000, 109, 109);
-    env.decision = 7;
     expectFit(99, 119);
-    EXPECT_EQ(env.decision, 7);
-    EXPECT_EQ(env.decisions, 0);
+    EXPECT_EQ(env.tick, 1); // fitting preserves the Manual tick
 }
 
-// One price keeps the span, but a kept span that is no whole-row view (a resize from
-// 320 to 321 px under $1 rows of 2 px) widens about its centre to whole rows containing it.
-TEST_F(PriceFitterTest, OnePriceFitAfterAResizeLandsOnWholeRows) {
-    env.size = {100, 320, 1};
-    view.setViewportSize(100, 320);
-    view.setViewport(1000, 11000, 20, 180);
-    bar(4000, 100, 100, 100, 1);
-    env.size.heightLogical = 321;
-    view.setViewportSize(100, 321);
-    for (int i = 0; i < 2; ++i) {
-        const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-        ASSERT_TRUE(fit);
-        EXPECT_TRUE(chart_raster::wholeRowView(321, 1.0, fit->second - fit->first)) << "fit " << i;
-        EXPECT_DOUBLE_EQ(fit->second - fit->first, 321.0 / 2);
-        EXPECT_DOUBLE_EQ((fit->first + fit->second) / 2, 100);
-        EXPECT_LE(fit->first, 20);
-        EXPECT_GE(fit->second, 180);
-        view.setViewport(1000, 11000, fit->first, fit->second);
-    }
-}
-
-// Every fit route (auto rows, manual rows, one price) after a resize returns exactly
+// Every Manual fit route (ranged candles or one price) after a resize returns exactly
 // whole rows when its rows are at least one device px; the camera then rests on them.
 TEST_F(PriceFitterTest, EveryFitRouteRestsOnWholeRowsAfterAResize) {
-    enum Route { Auto, Manual, OnePrice };
-    for (const Route route : {Auto, Manual, OnePrice})
+    enum Route { Manual, OnePrice };
+    for (const Route route : {Manual, OnePrice})
         for (const int H : {320, 321, 643}) {
             SCOPED_TRACE(testing::Message() << "route " << int(route) << " H=" << H);
             candles.bars.clear();
-            env.manual = route == Manual;
             env.size = {100, 320, 1};
             view.setViewportSize(100, 320);
             view.setViewport(1000, 11000, 20, 180); // 2 px rows of $1
@@ -291,7 +222,7 @@ TEST_F(PriceFitterTest, EveryFitRouteRestsOnWholeRowsAfterAResize) {
             const chart_raster::RasterStep resized{2, 16, H != 320, 1.0, double(H) / 160}; // free after a resize
             const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
             ASSERT_TRUE(fit);
-            const double tick = route == Auto && env.decision ? double(*env.decision) : env.tick;
+            const double tick = env.tick;
             const double span = fit->second - fit->first, rows = double(H) * tick / span;
             ASSERT_GE(rows, 1.0);
             EXPECT_NEAR(rows, std::round(rows), 1e-9 * rows) << "exactly whole rows";
@@ -299,42 +230,11 @@ TEST_F(PriceFitterTest, EveryFitRouteRestsOnWholeRowsAfterAResize) {
         }
 }
 
-// A one-price fit with rows under one pixel keeps the span: the camera rests on whole
-// rows of one pixel (never free), as a fit must leave it.
-TEST_F(PriceFitterTest, OnePriceFitUnderOnePixelRestsOnWholeRows) {
-    env.size = {100, 640, 1};
-    view.setViewportSize(100, 640);
-    view.setViewport(1000, 11000, -220, 420); // $640: 1 px rows
-    bar(4000, 100, 100, 100, 1);
-    env.size.heightLogical = 320;
-    view.setViewportSize(100, 320);
-    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(fit);
-    const double span = fit->second - fit->first;
-    EXPECT_DOUBLE_EQ(span, 640);
-    EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {1, 16, false, 1.0, 1.0}));
-    EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {}));
-}
-
-// A kept span a hair off whole rows (5e-5 px over the height, inside the tolerance)
-// becomes exactly whole: the fit never leaves a previously free camera free.
-TEST_F(PriceFitterTest, OnePriceFitSetsExactlyWholeRows) {
-    env.size = {100, 320, 1};
-    view.setViewportSize(100, 320);
-    view.setViewport(1000, 11000, 20, 180.000025);
-    bar(4000, 100, 100, 100, 1);
-    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(fit);
-    const double span = fit->second - fit->first;
-    EXPECT_NEAR(span, 160, 1e-9);
-    EXPECT_FALSE(chart_raster::restsFree(320, 1.0, span, {2, 16, true, 1.0, 320 / 160.000025}));
-}
-
 // A Manual tick that builds nowhere in view: the frame draws the plain one-pixel floor,
 // so the fit contains the candles on whole rows of it (it used to keep $0.01 rows of
 // 0.18 px and return the unsnapped window, which the rest camera then drew narrower).
 TEST_F(PriceFitterTest, AManualTickThatBuildsNowhereStillFitsTheCandles) {
-    env.manual = true;
+
     env.scale = 100;
     env.tick = 0.01;
     env.size = {100, 400, 1};
@@ -358,7 +258,7 @@ TEST_F(PriceFitterTest, AManualTickThatBuildsNowhereStillFitsTheCandles) {
 // price scale 100, Manual $2 drawn at $5, h 0.25, margined [9680, 10320]; it used to return
 // $2.50 rows the frame then drew at $5).
 TEST_F(PriceFitterTest, AManualFitIsAFixedPointOfThePrediction) {
-    env.manual = true;
+
     env.scale = 100;
     env.tick = 5;
     env.size = {100, 400, 1};
@@ -437,49 +337,11 @@ TEST_F(PriceFitterTest, NonWholeSecondIntervalsRemainMilliseconds) {
         env.oldest = 0;
         ASSERT_TRUE(fitter.gpuFitTimeWindow());
         EXPECT_EQ(candles.oldestInterval, tf);
-        const auto before = fitter.autoPriceSolveCountForTest();
+        const auto before = fitter.autoPriceFitRevision();
         fitter.candlesDirty("TEST", tf, 4000, 5000);
-        EXPECT_EQ(fitter.autoPriceSolveCountForTest(), before + 1);
+        EXPECT_EQ(fitter.autoPriceFitRevision(), before + 1);
         fitter.candlesDirty("TEST", tf == 100 ? 1000 : 2000, 4000, 5000);
-        EXPECT_EQ(fitter.autoPriceSolveCountForTest(), before + 1);
+        EXPECT_EQ(fitter.autoPriceFitRevision(), before + 1);
     }
 }
 } // namespace
-
-// Candles one tick tall (PEPE at its 1e-8 tick) fitted to rows of 89 px in a 100 px
-// chart. The auto price scale caps rows at kMaxAutoRowPx and widens the window instead.
-TEST_F(PriceFitterTest, AutoFitCapsRowHeight) {
-    bar(4000, 100, 101);
-    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(fit);
-    const double rowPx = env.size.heightLogical * env.tick / (fit->second - fit->first);
-    EXPECT_LE(rowPx, chart::PriceFitter::kMaxAutoRowPx + 1e-9);
-    EXPECT_NEAR(rowPx, std::round(rowPx), 1e-9); // still whole pixels per row
-    EXPECT_LE(fit->first, 100);
-    EXPECT_GE(fit->second, 101);
-    // Twice the device pixels: the cap is in logical px.
-    env.size.dpr = 2;
-    const auto hiDpi = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(hiDpi);
-    EXPECT_LE(env.size.heightLogical * env.tick / (hiDpi->second - hiDpi->first),
-              chart::PriceFitter::kMaxAutoRowPx + 1e-9);
-}
-
-// A window many rows tall is not touched by the cap.
-TEST_F(PriceFitterTest, AutoFitCapLeavesTallWindows) {
-    bar(4000, 80, 120);
-    expectFit(75, 125);
-}
-
-// All visible candles at one price keep the current span: a span from a taller zoom
-// (2 rows of 50 px here) must still widen to the row cap.
-TEST_F(PriceFitterTest, OnePriceFitCapsRowHeight) {
-    view.setViewport(1000, 11000, 99, 101); // 2 rows of tick 1 in 100 px
-    bar(4000, 100, 100, 100, 1);
-    bar(5000, 100, 100, 100, 1);
-    const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-    ASSERT_TRUE(fit);
-    EXPECT_LE(100.0 * env.tick / (fit->second - fit->first), chart::PriceFitter::kMaxAutoRowPx + 1e-9);
-    EXPECT_LE(fit->first, 100);
-    EXPECT_GE(fit->second, 100);
-}

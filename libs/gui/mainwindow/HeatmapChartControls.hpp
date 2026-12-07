@@ -3,7 +3,7 @@
 // chart and UI (S6c, GUI thread):
 // - model changed -> UnifiedGridRenderer (settings), the header strip's
 //   tick selector, the settings dialog and the telemetry dock visibility;
-// - header tick selector -> model (Auto/Manual, a preset locks Manual and is
+// - header tick selector -> model (a Manual preset is
 //   remembered per symbol and timeframe);
 // - chart tick/preset changes -> header and dialog at once; view and
 //   data changes refresh the veil indicator at most every kIndicatorMs;
@@ -69,7 +69,6 @@ public:
     // The tick selector state the chart implies now (also what the API reports).
     chartheader::TickSelectorState tickSelectorState() const;
     // Header actions (the header's signals call these).
-    void requestTickMode(bool manual);
     void requestTickPreset(int64_t units);
     // Shows/hides the telemetry dock as the user asked (persisted showTelemetry).
     void requestTelemetryVisible(bool visible);
@@ -79,10 +78,10 @@ public:
     void syncNow();
 
 signals:
-    // The tick the selector shows (Manual: the locked preset; Auto: the drawn tick) as
+    // The tick the selector shows (the locked Manual preset) as
     // integer price units at priceScale, 0 without a chart; emitted when it changes (the
     // DOM's Link grouping tests whole multiples on these integers).
-    void heatmapTickShown(qint64 units, double priceScale, bool manual);
+    void heatmapTickShown(qint64 units, double priceScale);
 
 private:
     void onModelChanged(bool explicitManualTick);
@@ -112,7 +111,6 @@ private:
     MenuHooks m_hooks;
     qint64 m_shownUnits = -1;
     double m_shownScale = 0;
-    bool m_shownManual = false;
     bool m_sensitivityContextUpdating = false;
     // The layer's symbol as a QString for PriceUnits (tickSelectorState runs on view changes).
     mutable std::string m_unitSymbol;

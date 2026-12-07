@@ -101,7 +101,6 @@ using namespace synthetic_hmc2;
 using heatmap::HeatmapChartSettings;
 using heatmap::HeatmapSettingsModel;
 using heatmap::HeatmapSettingsStore;
-using heatmap::TickMode;
 constexpr uint64_t MiB = 1ull << 20;
 
 // A temporary INI-backed store; reload() reads the file through a second
@@ -150,12 +149,11 @@ TEST(HeatmapSettingsModelTest, PersistsPerChart) {
     TempStore t;
     HeatmapSettingsModel main(t.store, "main", t.config), other(t.store, "other", t.config);
     QSignalSpy changed(&main, &HeatmapSettingsModel::changed);
-    ASSERT_TRUE(main.apply({{"palettePreset", "Ocean"}, {"crossfadeMs", 0}, {"minRowPx", 3.0}}).isEmpty());
+    ASSERT_TRUE(main.apply({{"palettePreset", "Ocean"}, {"crossfadeMs", 0}}).isEmpty());
     EXPECT_EQ(changed.count(), 1);
     const auto saved = t.reload();
     EXPECT_EQ(saved.palettePreset, "Ocean");
     EXPECT_EQ(saved.crossfadeMs, 0);
-    EXPECT_EQ(saved.minRowPx, 3.0);
     EXPECT_EQ(t.reload("other"), other.defaultSettings()); // per chart
     // A later persisted patch saves its own fields.
     ASSERT_TRUE(main.apply({{"opacity", 0.5}}).isEmpty());
@@ -347,7 +345,7 @@ TEST(HeatmapSettingsModelTest, ChartControlsSaveTheCurrentCellQueryRange) {
                                         100'000, 100'180};
     renderer.view()->setViewport(qint64(view.timeLoMs), qint64(view.timeHiMs), view.priceLo, view.priceHi);
     EXPECT_FALSE(t.store.loadSensitivity("BTC-USD"));
-    ASSERT_TRUE(model.apply({{"tickMode", "manual"}, {"manualTick", 100}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"manualTick", 100}}).isEmpty());
     auto *layer = renderer.gpuHeatmapLayer();
     ASSERT_TRUE(layer);
     std::optional<heatmap::HeatmapSettingsModel::VisibleLiquidity> sampled;
@@ -388,7 +386,7 @@ TEST(HeatmapSettingsModelTest, SnapshotOnlyViewPostsLabelsAndFitsWithoutBookOrTr
     renderer.view()->setTimeframe(int(minute));
     HeatmapChartControls controls(&model);
     controls.setRenderer(&renderer);
-    ASSERT_TRUE(model.apply({{"tickMode", "manual"}, {"manualTick", 100}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"manualTick", 100}}).isEmpty());
     renderer.view()->setAutoPriceScale(false);
     const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 2 * kHourMs + 10 * minute),
                                         100'000, 100'180};
@@ -421,7 +419,7 @@ TEST(HeatmapSettingsModelTest, RangeAppliedBeforeFirstSymbolStaysProcessOnly) {
     HeatmapSettingsModel model(t.store, "main", t.config);
     ASSERT_TRUE(t.store.saveManualTick("BTC-USD", minute, 100));
     ASSERT_TRUE(model.apply({{"sensitivityMin", 0.001}, {"sensitivityMax", 1.0},
-                             {"tickMode", "manual"}, {"manualTick", 100}}, false).isEmpty());
+                             {"manualTick", 100}}, false).isEmpty());
     UnifiedGridRenderer renderer;
     renderer.setActiveSymbol("BTC-USD");
     renderer.view()->setTimeframe(int(minute));
@@ -464,7 +462,7 @@ TEST(HeatmapSettingsModelTest, PendingRangeFrameLetsCellQuerySaveTheFirstFit) {
     layer.setSymbol("BTC-USD");
     layer.setTimeframeMs(minute);
     auto settings = model.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 100;
     layer.setSettings(settings, true);
     QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::visibleLiquiditySampled, &layer,
@@ -501,7 +499,7 @@ TEST(HeatmapSettingsModelTest, PendingRangeAtWideZoomPostsNoLabelQuery) {
     layer.setSymbol("BTC-USD");
     layer.setTimeframeMs(minute);
     auto settings = model.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 100;
     layer.setSettings(settings, true);
     const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 4 * kHourMs),
@@ -1839,10 +1837,8 @@ TEST(HeatmapSettingsModelTest, ProcessBudgetsValidateApplyAndPersist) {
 // ------------------------------------------------------------------ dialog
 HeatmapChartSettings nonDefaults() {
     HeatmapChartSettings s;
-    s.tickMode = TickMode::Manual;
+
     s.manualTick = 500;
-    s.minRowPx = 3.5;
-    s.hysteresis = 0.4;
     s.palettePreset = "Custom";
     s.bidGradient = {{0, "#000000"}, {0.5, "#103050"}, {1, "#40c0ff"}};
     s.askGradient = {{0, "#000000"}, {1, "#ff8000"}};
@@ -1865,13 +1861,13 @@ TEST(HeatmapSettingsDialogTest, EveryTabShowsTheModel) {
     t.store.saveSensitivity("BTC-USD", {0.2, 20});
     HeatmapSettingsModel model(t.store, "main", t.config);
     model.selectSymbol("BTC-USD");
+    ASSERT_TRUE(model.apply({{"manualTick", 500}}, false).isEmpty()); // explicit choice, not a chart default
     HeatmapSettingsDialog dialog(&model, nullptr);
     HeatmapChartControls controls(&model);
     controls.setDialog(&dialog);
     QStringList tabs;
     for (int i = 0; i < dialog.tabs()->count(); ++i) tabs << dialog.tabs()->tabText(i);
     EXPECT_EQ(tabs, (QStringList{"Chart", "Tick", "Look", "Budgets", "Live", "Debug", "TPO"}));
-    EXPECT_EQ(child<QComboBox>(dialog, "tickMode")->currentData().toString(), "manual");
     // No chart, so nothing offered: the locked $5 shows, marked unavailable, and
     // nothing is selectable.
     auto *preset = child<QComboBox>(dialog, "manualTick");
@@ -1879,8 +1875,6 @@ TEST(HeatmapSettingsDialogTest, EveryTabShowsTheModel) {
     EXPECT_EQ(preset->currentText(), "$5 (unavailable)");
     EXPECT_EQ(preset->count(), 1);
     EXPECT_FALSE(preset->isEnabled());
-    EXPECT_EQ(child<QDoubleSpinBox>(dialog, "minRowPx")->value(), 3.5);
-    EXPECT_EQ(child<QDoubleSpinBox>(dialog, "hysteresis")->value(), 0.4);
     EXPECT_EQ(child<QComboBox>(dialog, "palettePreset")->currentText(), "Custom");
     EXPECT_EQ(child<HeatmapGradientEditor>(dialog, "bidGradient")->stops(), nonDefaults().bidGradient);
     EXPECT_EQ(child<HeatmapGradientEditor>(dialog, "askGradient")->stops(), nonDefaults().askGradient);
@@ -2093,8 +2087,8 @@ TEST(HeatmapSettingsDialogTest, ShortDialogScrollsToLookControlsWithoutChangingP
     dialog.tabs()->setCurrentIndex(3);
 }
 
-// Only presets loaded data builds are offered; with nothing
-// loaded (Auto, no chart) the preset is an empty, disabled loading state.
+// Only presets loaded data builds are offered; without a chart, the stored
+// Manual preset remains visible but unavailable, with no selectable ladder.
 TEST(HeatmapSettingsDialogTest, NoAvailabilityOffersNoPresets) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
@@ -2102,13 +2096,16 @@ TEST(HeatmapSettingsDialogTest, NoAvailabilityOffersNoPresets) {
     HeatmapChartControls controls(&model);
     controls.setDialog(&dialog);
     auto *preset = child<QComboBox>(dialog, "manualTick");
-    EXPECT_EQ(preset->count(), 0); // no generic ladder, no chart-wide manualTick in Auto
+    EXPECT_EQ(preset->count(), 1); // the stored Manual choice, no generic ladder
+    EXPECT_EQ(preset->currentData().toLongLong(), model.settings().manualTick);
+    EXPECT_EQ(preset->currentText(), "$1 (unavailable)");
     EXPECT_FALSE(preset->isEnabled());
     EXPECT_FALSE(preset->placeholderText().isEmpty());
     // Offered presets become selectable; nothing else is added.
     chartheader::TickSelectorState st;
     st.enabled = true;
     st.drawnUnits = 1000;
+    st.manualUnits = 1000;
     st.offeredUnits = {1000, 2000, 5000};
     dialog.setTickSelectorState(st);
     EXPECT_EQ(preset->count(), 3);
@@ -2122,13 +2119,12 @@ TEST(HeatmapSettingsDialogTest, NoAvailabilityOffersNoPresets) {
 TEST(HeatmapSettingsDialogTest, DeepOnlyHistoryOffersOnlyItsPresets) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
-    ASSERT_TRUE(model.apply({{"tickMode", "manual"}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"manualTick", 100}}).isEmpty());
     ASSERT_EQ(model.settings().manualTick, 100); // the configured default, $1
     HeatmapSettingsDialog dialog(&model, nullptr);
     HeaderStripModel header;
     chartheader::TickSelectorState st;
     st.enabled = true;
-    st.manual = true;
     st.manualUnits = model.settings().manualTick;
     st.drawnUnits = 100;
     st.offeredUnits = heatmap::manualPresetUnits(std::vector<int64_t>{1000}, 1'000'000); // deep $10 grid
@@ -2204,18 +2200,14 @@ TEST(HeatmapSettingsDialogTest, EveryWidgetWritesItsSettingLiveAndSaved) {
     controls.setDialog(&dialog);
     QSignalSpy changed(&model, &HeatmapSettingsModel::changed);
     // Tick
-    child<QComboBox>(dialog, "tickMode")->setCurrentIndex(1);
     chartheader::TickSelectorState offered;
     offered.enabled = true;
-    offered.manual = true;
     offered.manualUnits = 100;
     offered.offeredUnits = {100, 200, 500, 1000, 2000};
     dialog.setTickSelectorState(offered); // as a chart with loaded data reports
     auto *manual = child<QComboBox>(dialog, "manualTick");
     manual->setCurrentIndex(manual->findData(qlonglong(2000)));
     emit manual->activated(manual->currentIndex());
-    child<QDoubleSpinBox>(dialog, "minRowPx")->setValue(4);
-    child<QDoubleSpinBox>(dialog, "hysteresis")->setValue(0.15);
     // Look
     child<QComboBox>(dialog, "palettePreset")->setCurrentText("Monochrome");
     child<HeatmapGradientEditor>(dialog, "askGradient")->setStopColor(1, "#ff0000"); // selects Custom
@@ -2234,10 +2226,7 @@ TEST(HeatmapSettingsDialogTest, EveryWidgetWritesItsSettingLiveAndSaved) {
     child<QCheckBox>(dialog, "showTelemetry")->setChecked(true);
 
     const auto &s = model.settings();
-    EXPECT_EQ(s.tickMode, TickMode::Manual);
     EXPECT_EQ(s.manualTick, 2000);
-    EXPECT_EQ(s.minRowPx, 4);
-    EXPECT_EQ(s.hysteresis, 0.15);
     EXPECT_EQ(s.palettePreset, "Custom");
     EXPECT_EQ(s.askGradient.back().color, "#ff0000");
     EXPECT_EQ(s.sensitivityMin, 0.5);
@@ -2251,12 +2240,15 @@ TEST(HeatmapSettingsDialogTest, EveryWidgetWritesItsSettingLiveAndSaved) {
     EXPECT_TRUE(s.showTelemetry);
     ASSERT_FALSE(applied.empty());
     EXPECT_EQ(applied.back().cpuCeiling, 2048 * MiB);
-    EXPECT_GE(changed.count(), 13); // live: each change reached listeners at once
+    EXPECT_EQ(changed.count(), 12); // one live notification per remaining chart-setting edit (CPU budget has its own signal)
     auto saved = s;
     saved.sensitivityMin = 0.05;
     saved.sensitivityMax = 50;
     saved.sensitivitySymbol.clear();
     saved.sensitivityReady = true;
+    saved.manualTick = HeatmapChartSettings{}.manualTick;
+    EXPECT_EQ(t.reloadTicks().get("BTC-USD", minute), 2000);
+    EXPECT_FALSE(t.settings.contains("heatmap/main/manualTick"));
     EXPECT_EQ(t.reload(), saved);
     ASSERT_TRUE(t.store.loadSensitivity("BTC-USD"));
     EXPECT_EQ(t.store.loadSensitivity("BTC-USD")->min, 0.5);
@@ -2307,18 +2299,56 @@ TEST(HeatmapSettingsDialogTest, ResetRestoresOnlyItsTab) {
     auto b = model.budgets();
     b.cpuCeiling = 2048 * MiB;
     ASSERT_TRUE(model.setBudgets(b).isEmpty());
-    HeatmapSettingsDialog dialog(&model, nullptr);
+    UnifiedGridRenderer renderer;
+    renderer.setSize({640, 320});
+    renderer.setActiveSymbol("BTC-USD");
+    renderer.view()->setTimeframe(int(minute));
+    HeatmapChartControls controls(&model);
+    controls.setRenderer(&renderer);
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    controls.setDialog(&dialog);
+    auto *layer = renderer.gpuHeatmapLayer();
+    layer->setReferencePrice(100'150); // the reference default is $10, not 100 raw units
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "BTC-USD";
+    snapshot->tfMs = minute;
+    snapshot->priceScale = 100;
+    snapshot->priceScaleKnown = true;
+    snapshot->resolution = {minute, 100, {{epoch, {{"test", heatmap::BucketState::Present,
+                                                  {100}, 100, {{0, 100'000'000}}}}}}};
+    const heatmap::gpu::ViewWindow view{double(epoch), double(epoch + minute), 100'140, 100'160};
+    layer->setSurface(640, 320, 1);
+    layer->chooseTickForTest(snapshot, {}, view);
+    ASSERT_EQ(layer->manualTickUnits(), 1000);
+    ASSERT_TRUE(t.store.saveManualTick("ETH-USD", minute, 50));
+    ASSERT_TRUE(t.store.saveManualTick("BTC-USD", 5 * minute, 2500));
     const auto d = model.defaultSettings();
     const auto click = [&](const char *name) { child<QPushButton>(dialog, name)->click(); };
 
-    click("resetTick");
+    for (const bool remembered : {false, true}) {
+        SCOPED_TRACE(remembered ? "remembered $20" : "reference $10");
+        if (remembered) controls.requestTickPreset(2000);
+        click("resetTick");
+        layer->chooseTickForTest(snapshot, {}, view);
+        EXPECT_FALSE(layer->tickMemory().get("BTC-USD", minute));
+        EXPECT_FALSE(model.manualTicks().get("BTC-USD", minute));
+        EXPECT_FALSE(t.reloadTicks().get("BTC-USD", minute));
+        EXPECT_FALSE(t.settings.contains("heatmap/manualTick/BTC-USD/60000"));
+        EXPECT_EQ(layer->manualTickUnits(), 1000);
+        EXPECT_EQ(layer->tickUnits(), 1000);
+        EXPECT_EQ(t.reloadTicks().get("ETH-USD", minute), 50);
+        EXPECT_EQ(t.reloadTicks().get("BTC-USD", 5 * minute), 2500);
+        heatmap::gpu::HeatmapGpuLayer restarted;
+        restarted.setSymbol("BTC-USD");
+        restarted.setTimeframeMs(minute);
+        restarted.setSurface(640, 320, 1);
+        restarted.setTickMemory(t.reloadTicks());
+        restarted.setReferencePrice(100'150);
+        restarted.chooseTickForTest(snapshot, {}, view);
+        EXPECT_EQ(restarted.tickUnits(), 1000) << "restart also uses the reference default";
+    }
     auto s = model.settings();
-    EXPECT_EQ(s.tickMode, d.tickMode);
-    EXPECT_EQ(s.manualTick, d.manualTick);
-    EXPECT_EQ(s.minRowPx, d.minRowPx);
-    EXPECT_EQ(s.hysteresis, d.hysteresis);
     EXPECT_EQ(s.palettePreset, "Custom"); // other tabs untouched
-    EXPECT_EQ(child<QDoubleSpinBox>(dialog, "minRowPx")->value(), d.minRowPx);
 
     click("resetLook");
     s = model.settings();
@@ -2346,7 +2376,10 @@ TEST(HeatmapSettingsDialogTest, ResetRestoresOnlyItsTab) {
     EXPECT_EQ(model.settings().showTelemetry, d.showTelemetry);
     auto pendingDefaults = d;
     pendingDefaults.sensitivityReady = false;
-    EXPECT_EQ(model.settings(), pendingDefaults);
+    pendingDefaults.sensitivitySymbol = "BTC-USD";
+    pendingDefaults.manualTick = 2000; // last explicit command payload; the resolved tick above is $10
+    EXPECT_EQ(model.settings(), pendingDefaults)
+        << QJsonDocument(heatmap::settingsJson(model.settings())).toJson().toStdString();
     EXPECT_EQ(t.reload(), d); // resets are saved
 }
 
@@ -2361,17 +2394,15 @@ TEST(HeatmapSettingsDialogTest, ApiChangesReachTheDialogAndHeader) {
     controls.setHeader(&header);
     controls.setDialog(&dialog);
     AgentApi::Request request{"POST", "/api/v1/heatmap/settings", {},
-                              R"({"palettePreset":"Fire","tickMode":"manual","manualTick":1000,"crossfadeMs":0,
+                              R"({"palettePreset":"Fire","manualTick":1000,"crossfadeMs":0,
                                   "liveMinIntervalMs":2000,"persist":false})"};
     const auto validated = AgentApi::validateControl(request, std::nullopt);
     ASSERT_EQ(validated.status, 200) << validated.message.toStdString();
     ASSERT_TRUE(model.apply(validated.body.heatmapSettings, validated.body.persistHeatmapSettings).isEmpty());
     EXPECT_EQ(child<QComboBox>(dialog, "palettePreset")->currentText(), "Fire");
-    EXPECT_EQ(child<QComboBox>(dialog, "tickMode")->currentData().toString(), "manual");
     EXPECT_EQ(child<QComboBox>(dialog, "manualTick")->currentData().toLongLong(), 1000);
     EXPECT_FALSE(child<QCheckBox>(dialog, "crossfadeOn")->isChecked());
     EXPECT_EQ(child<QSpinBox>(dialog, "liveMinIntervalMs")->value(), 2000);
-    EXPECT_TRUE(header.tickManual()); // Manual, shown though disabled (no GPU chart)
     EXPECT_FALSE(header.tickAvailable());
     EXPECT_EQ(header.tickSelectorState().shownUnits(), 1000);
     EXPECT_EQ(t.reload().palettePreset, "Electric"); // persist:false
@@ -2521,7 +2552,7 @@ TEST(HeatmapSettingsDialogLook, LongHelpSitsBehindAQuestionMarkPerGroup) {
         EXPECT_EQ(button->text(), "?");
         help << button->toolTip();
     }
-    for (const char *phrase : {"Their size grows with the cell", "Picking a preset locks Manual",
+    for (const char *phrase : {"Their size grows with the cell", "The tick is remembered per symbol and timeframe",
                                "at most the GPU cap", "each tier is 1..4096 MiB", "back off to at least 5 s",
                                "Theme and style are saved for every chart"})
         EXPECT_TRUE(help.join('\n').contains(phrase)) << phrase;
@@ -2539,11 +2570,7 @@ TEST(HeatmapSettingsDialogLook, PlainNamesAndAnAdvancedGroupForInternals) {
     for (const char *internal : {"Hysteresis", "Shader", "TPO Bracket", "TPO Session", "device pixels", "Live min",
                                  "(0–1)", "quote currency"})
         for (const auto &name : names) EXPECT_FALSE(name.contains(internal)) << name.toStdString();
-    auto *tick = child<QGroupBox>(dialog, "tickAdvanced");
-    ASSERT_TRUE(tick);
-    EXPECT_EQ(tick->title(), "Advanced");
-    EXPECT_TRUE(tick->isAncestorOf(child<QDoubleSpinBox>(dialog, "minRowPx")));
-    EXPECT_TRUE(tick->isAncestorOf(child<QDoubleSpinBox>(dialog, "hysteresis")));
+    EXPECT_FALSE(dialog.findChild<QGroupBox *>("tickAdvanced"));
     EXPECT_TRUE(child<QGroupBox>(dialog, "lookAdvanced")->title().startsWith("Advanced"));
     for (const char *key : {"footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
         auto *combo = child<QComboBox>(dialog, key);
@@ -2588,7 +2615,7 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
     dialog.tabs()->setCurrentIndex(1);
     dialog.show();
     QCoreApplication::processEvents();
-    auto *spin = child<QDoubleSpinBox>(dialog, "minRowPx");
+    auto *spin = child<QComboBox>(dialog, "manualTick");
     const QImage pixels = spin->grab().toImage();
     EXPECT_EQ(pixels.pixelColor(3, spin->height() / 2), theme::raised()) << "raised fill";
     EXPECT_EQ(pixels.pixelColor(spin->width() / 2, 0), theme::line()) << "line border";
@@ -3251,12 +3278,11 @@ TEST_F(HeatmapChartUi, TickSelectorIsDisabledWithoutAChartWithAReason) {
     EXPECT_TRUE((tickEnabled() && !header->tickSelectorState().offeredUnits.empty()));
 }
 
-TEST_F(HeatmapChartUi, AutoShowsTheDrawnTickAndPresetsFollowTheLoadedData) {
+TEST_F(HeatmapChartUi, ReferenceDefaultAndPresetsFollowTheLoadedData) {
     gpuOn();
     EXPECT_TRUE(layer().offeredTickUnits().empty()); // nothing loaded yet
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
-    EXPECT_EQ(int(header->tickManual()), 0);
     const int64_t drawn = layer().tickUnits();
     ASSERT_GT(drawn, 0);
     EXPECT_EQ(shownTick(), drawn);
@@ -3267,12 +3293,12 @@ TEST_F(HeatmapChartUi, AutoShowsTheDrawnTickAndPresetsFollowTheLoadedData) {
     EXPECT_EQ(comboUnits(), offered);
     EXPECT_EQ(offered.front(), 100);
     for (const int64_t u : offered) EXPECT_EQ(u % 100, 0) << u;
-    // Zooming out in price makes Auto coarser; the header follows the drawn tick.
+    // Zooming out coarsens only the drawn fallback; the header keeps the Manual choice.
     ugr->view()->setViewport(viewLo, viewHi, 95'000, 105'000);
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
     EXPECT_GT(layer().tickUnits(), drawn);
-    EXPECT_EQ(shownTick(), layer().tickUnits());
+    EXPECT_EQ(shownTick(), layer().manualTickUnits());
 }
 
 TEST_F(HeatmapChartUi, ManualLockIsRememberedPerSymbolAndTimeframe) {
@@ -3280,12 +3306,10 @@ TEST_F(HeatmapChartUi, ManualLockIsRememberedPerSymbolAndTimeframe) {
     ASSERT_TRUE(settle()) << error.toStdString();
     syncUi();
     pick(500);
-    EXPECT_EQ(model->settings().tickMode, TickMode::Manual);
     EXPECT_EQ(layer().manualTickUnits(), 500);
     ASSERT_TRUE(settle()) << error.toStdString();
     EXPECT_EQ(layer().tickUnits(), 500);
     syncUi();
-    EXPECT_EQ(int(header->tickManual()), 1);
     EXPECT_EQ(shownTick(), 500);
 
     ugr->view()->setTimeframe(int(5 * minute));
@@ -3381,13 +3405,10 @@ TEST(HeatmapSettingsDialogLook, TimeZoneRowWritesTheSetting) {
     EXPECT_FALSE(model.apply({{"timeZone", "America/New_York"}}).isEmpty());
 }
 
-// The dialog's tick actions are the header's. A preset
-// picked in Auto locks Manual at once (no remembered tick replaces it); entering
-// Manual restores the remembered tick, or locks the drawn one when none.
+// Dialog and header preset actions share the same symbol/timeframe memory.
 TEST_F(HeatmapChartUi, DialogTickActionsAreTheHeaders) {
     HeatmapSettingsDialog dialog(model.get(), ugr);
     controls->setDialog(&dialog);
-    auto *mode = child<QComboBox>(dialog, "tickMode");
     auto *preset = child<QComboBox>(dialog, "manualTick");
     const auto pickInDialog = [&](int64_t units) {
         const int index = preset->findData(qlonglong(units));
@@ -3400,42 +3421,20 @@ TEST_F(HeatmapChartUi, DialogTickActionsAreTheHeaders) {
     syncUi();
     pickInDialog(500); // remember $5 for BTC/1m
     EXPECT_EQ(layer().manualTickUnits(), 500);
-    mode->setCurrentIndex(0); // back to Auto
-    EXPECT_FALSE(layer().manualMode());
     syncUi();
-    pickInDialog(2000); // $20 in Auto: Manual $20, not the remembered $5
-    EXPECT_EQ(model->settings().tickMode, TickMode::Manual);
+    pickInDialog(2000); // the explicit $20 replaces the remembered $5
     EXPECT_EQ(layer().manualTickUnits(), 2000);
-    EXPECT_EQ(mode->currentIndex(), 1);
     EXPECT_EQ(temp->reloadTicks().get("BTC-USD", minute).value_or(0), 2000);
-    mode->setCurrentIndex(0);
-    mode->setCurrentIndex(1); // Manual again: the remembered $20
     EXPECT_EQ(layer().manualTickUnits(), 2000);
-    // 5m has nothing remembered: entering Manual from the dialog locks the drawn tick.
-    mode->setCurrentIndex(0);
+    // A fresh 5m view uses its reference default; selecting it records it explicitly.
     ugr->view()->setTimeframe(int(5 * minute));
     ASSERT_TRUE(settle()) << error.toStdString();
     const int64_t drawn = layer().tickUnits();
     ASSERT_GT(drawn, 0);
     ASSERT_NE(drawn, model->settings().manualTick); // the chart-wide value would differ
-    mode->setCurrentIndex(1);
     EXPECT_EQ(layer().manualTickUnits(), drawn);
+    pickInDialog(drawn);
     EXPECT_EQ(temp->reloadTicks().get("BTC-USD", 5 * minute).value_or(0), drawn);
-}
-
-TEST_F(HeatmapChartUi, EnteringManualLocksTheDrawnTick) {
-    gpuOn();
-    ASSERT_TRUE(settle()) << error.toStdString();
-    syncUi();
-    const int64_t drawn = layer().tickUnits();
-    ASSERT_GT(drawn, 0);
-    emit header->controlsMenu()->aboutToShow();
-    header->tickMenu()->findChild<QAction *>("controlsTickManual")->trigger();
-    EXPECT_EQ(model->settings().tickMode, TickMode::Manual);
-    EXPECT_EQ(layer().manualTickUnits(), drawn); // no jump
-    EXPECT_EQ(temp->reloadTicks().get("BTC-USD", minute).value_or(0), drawn);
-    syncUi();
-    EXPECT_EQ(shownTick(), drawn);
 }
 
 TEST_F(HeatmapChartUi, TelemetryDockShowsTheLayerAt4HzWithNoPerFrameWork) {
@@ -3452,7 +3451,9 @@ TEST_F(HeatmapChartUi, TelemetryDockShowsTheLayerAt4HzWithNoPerFrameWork) {
     ASSERT_TRUE(settle()) << error.toStdString();
     dock.refresh();
     EXPECT_FALSE(dock.disabledShown());
-    EXPECT_EQ(dock.valueText("mode"), "auto");
+    EXPECT_EQ(dock.findChild<QLabel*>("telemetry.mode"), nullptr);
+    EXPECT_EQ(dock.findChild<QLabel*>("telemetry.minRowPx"), nullptr);
+    EXPECT_EQ(dock.findChild<QLabel*>("telemetry.hysteresis"), nullptr);
     EXPECT_EQ(dock.valueText("tick"), chartheader::tickText(layer().tickUnits(), layer().priceScale()));
     EXPECT_NE(dock.valueText("residentBytes").left(6), "0.0 MB");
     EXPECT_EQ(dock.valueText("settled"), "yes");

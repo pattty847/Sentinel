@@ -301,7 +301,7 @@ TEST_F(SourceController, TwoChartsShareEveryChunkAndEverySpanBuild) {
     EXPECT_EQ(builds(*sa), builds(*sb));
     EXPECT_EQ(builds(*sa).size(), 10u);
     // A tick change never rebuilds (sources are tick-free).
-    a.setTickRequest(TickMode::Manual, 100);
+    a.setTickRequest(100);
     step();
     EXPECT_EQ(cache->stats().builds, 10u);
 }
@@ -445,7 +445,7 @@ TEST_F(SourceController, TightGpuBudgetEvictsOnlyLowerRanks) {
     for (size_t i = 1; i < panned->spans.size(); ++i) EXPECT_EQ(panned->spans[i].rank.distance, 1);
 }
 
-TEST_F(SourceController, AutoCrossesTheFineBandEdgeAndManualReportsTheVeil) {
+TEST_F(SourceController, ManualReportsTheVeilAcrossTheFineBandEdge) {
     auto &a = chart();
     view(a);
     settle();
@@ -455,9 +455,9 @@ TEST_F(SourceController, AutoCrossesTheFineBandEdgeAndManualReportsTheVeil) {
     EXPECT_EQ(summary.columns.size(), 5u * tiles::kTileColumns);
     const double lo = double(epoch), hi = double(epoch + tileMs);
     // Rows in view inside the fine band: $1. Beyond it: the coarse $5.
-    EXPECT_EQ(autoTickUnits(summary, 0, lo, hi, 96, 104, 100), 100);
-    EXPECT_EQ(autoTickUnits(summary, 100, lo, hi, 94, 104, 100), 500);
-    EXPECT_EQ(autoTickUnits(summary, 500, lo, hi, 96, 104, 100), 100);
+    EXPECT_TRUE(buildsInView(summary, 100, lo, hi, 96, 104));
+    EXPECT_FALSE(buildsInView(summary, 100, lo, hi, 94, 104));
+    EXPECT_TRUE(buildsInView(summary, 500, lo, hi, 94, 104));
     // Manual offers $1 (some loaded data builds it) and reports where it veils.
     const auto presets = manualPresetUnits(summary, 1000);
     EXPECT_EQ(presets, (std::vector<int64_t>{100, 200, 500, 1000}));
@@ -871,7 +871,6 @@ TEST_F(SourceController, BudgetsAreConfigurableAndATinyCpuTierKeepsOnlyTheView) 
     for (const auto *build : builds(*a.latestSnapshot())) claimed += build->bytes;
     EXPECT_EQ(cache->stats().claimedBytes, claimed); // counted once for two charts
 }
-
 
 // A decoded budget smaller than one chunk must not refetch forever.
 TEST_F(SourceController, ChunksLargerThanTheDecodedBudgetAreFetchedOnce) {

@@ -465,7 +465,6 @@ QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
                                 "timeZone",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
-    if (tab == "Tick") return {"tickMode", "manualTick", "minRowPx", "hysteresis"};
     if (tab == "Look")
         return {"palettePreset", "bidGradient", "askGradient", "opacity",
                 "crossfadeMs", "showBandEdges", "smoothZoomOut", "paperPositionStyle", "bubblesOverFootprint"};
@@ -531,11 +530,12 @@ QPushButton *HeatmapSettingsDialog::resetButton(const QString &tab, QWidget *par
     auto *button = new QPushButton("Reset " + tab + " to defaults", parent);
     button->setObjectName("reset" + tab);
     button->setProperty("settingsRole", "quiet");
-    button->setToolTip("Restore the configured defaults for " + tab + ". Use it to undo changes on this tab."
+    button->setToolTip(tab == "Tick" ? "Forget this symbol/timeframe's tick choice and return to its reference default."
+                      : "Restore the configured defaults for " + tab + ". Use it to undo changes on this tab."
                       + (tab == "Chart" ? " Candle style is not reset." : ""));
     connect(button, &QPushButton::clicked, this, [this, tab] {
         if (!m_model) return;
-        const auto error = m_model->resetKeys(tabKeys(tab));
+        const auto error = tab == "Tick" ? m_model->resetManualTick() : m_model->resetKeys(tabKeys(tab));
         QString budgetError;
         if (tab == "Budgets") budgetError = m_model->setBudgets(m_model->defaultBudgets());
         // Renderer-backed controls return to their configured values too.
@@ -756,46 +756,18 @@ void HeatmapSettingsDialog::addTextRuleControls(QFormLayout *form, QWidget *page
 QWidget *HeatmapSettingsDialog::buildTickTab() {
     auto *page = new QWidget(this);
     auto *form = new QFormLayout(page);
-    m_tickMode = new QComboBox(page);
-    m_tickMode->setObjectName("tickMode");
-    m_tickMode->addItem("Auto", "auto");
-    m_tickMode->addItem("Manual", "manual");
-    form->addRow("Tick mode", m_tickMode);
     m_manualTick = new QComboBox(page);
     m_manualTick->setObjectName("manualTick");
     form->addRow("Tick preset", m_manualTick);
-    addHelp(form, "GPU heatmap: Auto chooses a tick that keeps rows at least the minimum height; "
-                  "the switch margin (hysteresis) limits switching near that height. Picking a preset locks Manual. "
-                  "The choice is remembered per symbol and timeframe; entering Manual restores it or locks the drawn tick. "
-                  "Loaded data offers the presets. Columns that cannot build a locked tick are veiled.", page);
-    // Auto's tuning: internal, so it sits in an Advanced group.
-    auto *advanced = new QGroupBox("Advanced", page);
-    advanced->setObjectName("tickAdvanced");
-    auto *advancedForm = new QFormLayout(advanced);
-    m_minRowPx = doubleSpin(advanced, "minRowPx", 0.5, 32, 0.25, 2);
-    m_minRowPx->setSuffix(" px");
-    advancedForm->addRow("Min row height (Auto)", m_minRowPx);
-    m_hysteresis = doubleSpin(advanced, "hysteresis", 0, 0.9, 0.05, 2);
-    advancedForm->addRow("Switch margin (Auto)", m_hysteresis);
-    form->addRow(advanced);
-    describe(form, m_tickMode, "Auto adjusts GPU heatmap price rows as you zoom. Manual restores the tick remembered for this symbol and timeframe, or locks the drawn tick.");
-    describe(form, m_manualTick, "Presets some loaded data can build. Picking one locks Manual.");
-    describe(advancedForm, m_minRowPx, "Target minimum GPU heatmap row height in physical pixels (0.5-32) in Auto. Raise it for coarser, taller rows.");
-    describe(advancedForm, m_hysteresis, "Margin around Auto's row-height threshold (0-0.9; 0 = no margin). Raise it to reduce tick switching during small zoom changes.");
-
-    connect(m_tickMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-        if (m_loading) return;
-        emit tickModeRequested(index == 1);
-        refreshFromModel();
-    });
-    // activated: a user's pick, also of the tick shown now (locks it in Auto).
+    addHelp(form, "The tick is remembered per symbol and timeframe. A fresh selection starts at the symbol's "
+                  "reference tick, snapped to an offered preset. Columns that cannot build the tick are veiled.", page);
+    describe(form, m_manualTick, "Presets some loaded data can build. Picking one remembers it for this symbol and timeframe.");
+    // activated: an explicit user choice, including the preset already shown.
     connect(m_manualTick, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
         if (m_loading || index < 0) return;
         emit tickPresetRequested(m_manualTick->itemData(index).toLongLong());
         refreshFromModel();
     });
-    connect(m_minRowPx, &QDoubleSpinBox::valueChanged, this, [this](double v) { apply({{"minRowPx", v}}); });
-    connect(m_hysteresis, &QDoubleSpinBox::valueChanged, this, [this](double v) { apply({{"hysteresis", v}}); });
     return page;
 }
 
@@ -1185,12 +1157,6 @@ void HeatmapSettingsDialog::refreshFromModel() {
         const QSignalBlocker block(widget);
         widget->setValue(value);
     };
-    {
-        const QSignalBlocker block(m_tickMode);
-        m_tickMode->setCurrentIndex(s.tickMode == heatmap::TickMode::Manual ? 1 : 0);
-    }
-    set(m_minRowPx, s.minRowPx);
-    set(m_hysteresis, s.hysteresis);
     refreshFlowControls();
     if (auto *zone = findChild<QComboBox *>("timeZone")) { const QSignalBlocker block(zone); zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZone)))); }
     {

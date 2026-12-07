@@ -324,8 +324,7 @@ QJsonObject AgentApiFacade::agentApiHeatmapSnapshot() const {
     const QJsonValue missing(QJsonValue::Null);
     auto* renderer = m_context.renderer();
     const auto* layer = renderer ? renderer->gpuHeatmapLayer() : nullptr;
-    QJsonObject out{{"tickMode", s.tickMode == heatmap::TickMode::Auto ? "auto" : "manual"},
-        {"tickUnits", s.tickMode == heatmap::TickMode::Manual ? QJsonValue(qint64(s.manualTick)) : missing},
+    QJsonObject out{{"tickUnits", missing},
         {"offeredPresets", missing}, {"settled", missing}, {"drawnTimeframeMs", missing},
         {"drawnTickUnits", missing}, {"indicatorText", missing}, {"residentBytes", missing},
         {"gpuBytes", missing}, {"liveVersion", missing}, {"liveAgeMs", missing}, {"controllerStats", missing},

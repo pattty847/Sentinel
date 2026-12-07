@@ -1,5 +1,5 @@
 // Slice T: heatmap tick policy (interaction spec rules 1, 2 and 4).
-// Auto hysteresis never twitches, presets respect commonTick(), Manual presets and
+// Presets respect commonTick(), Manual presets and
 // per-(symbol, timeframe) memory, and the one column / one row per pixel clamps.
 #include "heatmap/HeatmapResolution.hpp"
 #include <gtest/gtest.h>
@@ -38,106 +38,7 @@ TEST(HeatmapTickPolicy, PresetsAreMultiplesOfTheCommonTick) {
     EXPECT_EQ(presetAtLeast(2001, 5 * kDollar), 2500) << "$25 is a multiple of $5";
     EXPECT_EQ(presetAtLeast(1, 0), 0);
     EXPECT_EQ(presetAtLeast(1, 3), 0) << "no ladder tick is a multiple of 3 units";
-    // Auto output over a wide zoom sweep is always a preset built by the common tick.
-    for (const int64_t common : {kDollar, 5 * kDollar, 10 * kDollar, int64_t(1)})
-        for (double upp = 0.01; upp < 1e6; upp *= 1.07) {
-            const int64_t t = autoTickUnits(0, common, upp, {2, 0.25});
-            ASSERT_GT(t, 0);
-            EXPECT_TRUE(isPresetUnits(t));
-            EXPECT_TRUE(buildsOn(t, common)) << t << " on " << common;
-            EXPECT_GE(double(t) / upp, 2.0 - 1e-9) << "fresh Auto rows are at least minRowPx";
-        }
-}
 
-TEST(HeatmapTickPolicy, ZeroHysteresisIsTheIdealTick) {
-    for (double span = 50; span < 200'000; span *= 1.13) {
-        const double heightPx = 880;
-        const double ideal = idealTick(80'000, 80'000 + span, heightPx, 2, 1, kScale);
-        const double upp = span * kScale / heightPx;
-        for (const int64_t current : {int64_t(0), kDollar, 10 * kDollar, 500 * kDollar})
-            EXPECT_EQ(autoTickUnits(current, kDollar, upp, {2, 0}), toUnits(ideal, kScale)) << span;
-    }
-}
-
-TEST(HeatmapTickPolicy, HysteresisThresholdsAreExact) {
-    const AutoTickParams p{2, 0.25};
-    // Coarser only below 2 * 0.75 = 1.5 px, then to the plain target.
-    EXPECT_EQ(autoTickUnits(kDollar, kDollar, uppFor(kDollar, 1.51), p), kDollar);
-    EXPECT_EQ(autoTickUnits(kDollar, kDollar, uppFor(kDollar, 1.49), p), 2 * kDollar);
-    // Finer only when the finer preset reaches 2 * 1.25 = 2.5 px.
-    EXPECT_EQ(autoTickUnits(2 * kDollar, kDollar, uppFor(kDollar, 2.49), p), 2 * kDollar);
-    EXPECT_EQ(autoTickUnits(2 * kDollar, kDollar, uppFor(kDollar, 2.51), p), kDollar);
-    // A big zoom-in jump goes straight to the finest preset that qualifies.
-    EXPECT_EQ(autoTickUnits(1000 * kDollar, kDollar, uppFor(kDollar, 3), p), kDollar);
-    // h is clamped to [0, 0.9]: h = 5 behaves as 0.9, not as "never coarsen".
-    EXPECT_EQ(autoTickUnits(kDollar, kDollar, uppFor(kDollar, 0.19), {2, 5}), 20 * kDollar);
-}
-
-TEST(HeatmapTickPolicy, AutoIsAFixedPointAndSkipsTicksTheViewCannotBuild) {
-    std::mt19937_64 rng(7);
-    std::uniform_real_distribution<double> logUpp(-2, 6);
-    std::uniform_int_distribution<size_t> pick(0, 30);
-    for (const double h : {0.0, 0.15, 0.25, 0.4})
-        for (int i = 0; i < 20'000; ++i) {
-            const double upp = std::pow(10.0, logUpp(rng));
-            const int64_t current = presetLadderUnits()[pick(rng)];
-            const int64_t next = autoTickUnits(current, kDollar, upp, {2, h});
-            ASSERT_GT(next, 0);
-            EXPECT_EQ(autoTickUnits(next, kDollar, upp, {2, h}), next) << "h=" << h << " upp=" << upp;
-        }
-    // $1 current tick after panning into $10-grid history: replaced at once.
-    const double upp = uppFor(kDollar, 40); // $1 rows 40 px
-    EXPECT_EQ(autoTickUnits(kDollar, 10 * kDollar, upp, {2, 0.25}), 10 * kDollar);
-    EXPECT_EQ(autoTickUnits(250, kDollar, uppFor(kDollar, 1.8), {2, 0.25}), 2 * kDollar)
-        << "$2.50 on a $1 grid is not buildable: evaluate fresh";
-}
-
-// Zoom through many thresholds with small wheel steps, then jitter one step
-// around every point where the tick changed. With h > 0 a jitter smaller than
-// the band never flips the tick; with h = 0 it flips every time (the twitch
-// the hysteresis exists to remove).
-struct Sweep { int inChanges = 0, outChanges = 0, jitterFlips = 0; bool monotonic = true; };
-Sweep sweep(double h, double step) {
-    const AutoTickParams p{2, h};
-    Sweep s;
-    int64_t tick = 0;
-    std::vector<double> changePoints;
-    // $1 rows from 0.001 px ($2500 ticks) to 100 px, then back out past the start
-    // (the hysteresis delays the last coarser steps by up to (1 + h) / (1 - h)).
-    double upp = uppFor(kDollar, 0.001);
-    tick = autoTickUnits(0, kDollar, upp, p);
-    for (; upp > uppFor(kDollar, 100); upp /= step) { // zoom in: rows grow
-        const int64_t next = autoTickUnits(tick, kDollar, upp, p);
-        if (next != tick) { ++s.inChanges; s.monotonic &= next < tick; changePoints.push_back(upp); tick = next; }
-    }
-    for (; upp < uppFor(kDollar, 0.0003); upp *= step) { // zoom out
-        const int64_t next = autoTickUnits(tick, kDollar, upp, p);
-        if (next != tick) { ++s.outChanges; s.monotonic &= next > tick; tick = next; }
-    }
-    for (const double point : changePoints) {
-        int64_t t = autoTickUnits(0, kDollar, point, p);
-        for (int i = 0; i < 10; ++i)
-            for (const double u : {point * step, point, point / step, point}) {
-                const int64_t next = autoTickUnits(t, kDollar, u, p);
-                s.jitterFlips += next != t;
-                t = next;
-            }
-    }
-    return s;
-}
-
-TEST(HeatmapTickPolicy, HysteresisNeverTwitchesUnderSmallZoomJitter) {
-    const double step = 1.02; // 2 % per wheel/trackpad step
-    for (const double h : {0.15, 0.25, 0.4}) {
-        const Sweep s = sweep(h, step);
-        EXPECT_TRUE(s.monotonic) << "h=" << h;
-        EXPECT_GE(s.inChanges, 10) << "sweep crosses many thresholds";
-        EXPECT_GE(s.outChanges, 10) << "h=" << h;
-        EXPECT_EQ(s.jitterFlips, 0) << "h=" << h;
-    }
-    const Sweep none = sweep(0, step);
-    EXPECT_TRUE(none.monotonic);
-    EXPECT_GT(none.jitterFlips, 0) << "without hysteresis a jitter at a threshold flips the tick";
 }
 
 TEST(HeatmapTickPolicy, ManualOffersPresetsForAnyPartOfTheLoadedData) {
@@ -244,26 +145,8 @@ TEST(HeatmapTickPolicy, TheFloorHysteresisIsAFixedPoint) {
               250);
 }
 
-// Auto keeps its own rule (minRowPx 0.5, hysteresis 0.9 here) and the floor follows it:
-// over a slow zoom out and in, the drawn rows are never under one device pixel.
-TEST(HeatmapTickPolicy, AutoWithHalfPixelRowsNeverDrawsUnderOnePixel) {
-    const auto builds = [](int64_t p) { return buildsOn(p, 1); };
-    const AutoTickParams params{0.5, 0.9};
-    int64_t autoUnits = 0, drawn = 0;
-    int below = 0, checked = 0;
-    for (int k = 0; k <= 2000; ++k) {
-        const double upp = 0.01 * std::pow(1.01, k < 1000 ? k : 2000 - k); // out, then back in
-        autoUnits = autoTickUnitsIf(autoUnits, upp, builds, params);
-        drawn = flooredTickUnitsIf(autoUnits, drawn, upp, builds, params.hysteresis);
-        ++checked;
-        below += double(drawn) / upp < 1.0;
-        EXPECT_GE(drawn, autoUnits) << "never finer than Auto's pick";
-    }
-    EXPECT_EQ(below, 0) << "of " << checked;
-}
-
 // Buildability only coarsens: when no coarser preset builds (a Manual tick no source
-// builds in view, Auto with nothing built), the drawn tick is the plain one-pixel floor,
+// builds in view), the drawn tick is the plain one-pixel floor,
 // never rows under one pixel; it is a fixed point too.
 TEST(HeatmapTickPolicy, NothingBuildingNeverLeavesRowsUnderOnePixel) {
     const auto none = [](int64_t) { return false; };

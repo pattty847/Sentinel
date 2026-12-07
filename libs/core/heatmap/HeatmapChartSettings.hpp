@@ -12,9 +12,9 @@ struct GradientStop {
     bool operator==(const GradientStop &) const = default;
 };
 struct HeatmapChartSettings {
-    TickMode tickMode = TickMode::Auto;
+    // Payload for explicit UI/API tick choices only; never a chart default or
+    // chart/layout setting. The layer owns the resolved tick and symbol/tf memory.
     int64_t manualTick = 100;
-    double minRowPx = 2, hysteresis = 0.25;
     int crossfadeMs = 150;
     bool showBandEdges = false;
     std::string palettePreset = "Electric"; // five legacy presets, or Custom

@@ -126,12 +126,20 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
         userEditedRange_ = true;
         if (persist && symbol == activeSymbol_ && !symbol.empty()) activeRangeSaved_ = true;
     }
-    const bool explicitTick = patch.contains("manualTick") && next.tickMode == TickMode::Manual;
+    const bool explicitTick = patch.contains("manualTick");
     if (next == settings_ && !explicitTick) return {};
     settings_ = std::move(next);
     sLog_App("Heatmap settings changed chart=" << chartId_ << " keys=" << patch.keys().join(',')
              << " persist=" << persist);
     emit changed(explicitTick);
+    return {};
+}
+
+QString HeatmapSettingsModel::resetManualTick() {
+    const Context context = context_ ? context_() : Context{};
+    if (context.symbol.empty() || context.tfMs <= 0) return QStringLiteral("Waiting for a symbol and timeframe");
+    store_.removeManualTick(context.symbol, context.tfMs);
+    emit manualTickReset();
     return {};
 }
 

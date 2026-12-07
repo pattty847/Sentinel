@@ -306,7 +306,7 @@ TEST(ChartHeader, ControlVisibilityRulesPerMode) {
          {true, false, false, true, true, false, false, false}},
     };
     StripView strip(3200);
-    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     for (const auto &c : cases) {
         SCOPED_TRACE(c.what);
         EXPECT_EQ(chartheader::controlVisibility(c.mode), c.shown);
@@ -571,7 +571,7 @@ TEST(ChartHeader, ClicksReachTheModelsSignals) {
 TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
     StripView strip(3200);
     strip.model.setModeState({true, false, true, false, true});
-    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     strip.settle();
     strip.activate();
     strip.view.rootObject()->forceActiveFocus();
@@ -611,7 +611,7 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
     StripView strip(640);
     auto &model = strip.model;
     model.setModeState({true, false, true, false, true});
-    model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     model.setChartAttached(false);
     settleViews();
     QList<std::shared_ptr<QSignalSpy>> forbidden;
@@ -619,7 +619,7 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
                                SIGNAL(tpoToggled(bool)), SIGNAL(volumeProfileToggled(bool)), SIGNAL(candlesToggled(bool)),
                                SIGNAL(timeframeSelected(qlonglong)), SIGNAL(candleStyleSelected(int)),
                                SIGNAL(liquidityRangeSettingsRequested()), SIGNAL(screenshotRequested()),
-                               SIGNAL(tickModeRequested(bool)), SIGNAL(tickPresetRequested(qint64)),
+                               SIGNAL(tickPresetRequested(qint64)),
                                SIGNAL(liquidityRangeEdited(double,double,bool)), SIGNAL(tpoSessionSelected(int)),
                                SIGNAL(tpoLayoutSelected(QString))})
         forbidden << std::make_shared<QSignalSpy>(&model, signal);
@@ -766,7 +766,7 @@ TEST(ChartHeader, TabWrapsInsideAFloatedChartWithNothingElseToFocus) {
 
 TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
     StripView strip(480);
-    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     settleViews();
     auto *row = strip.strip()->findChild<QQuickItem *>("headerControls");
     ASSERT_TRUE(row);
@@ -803,7 +803,7 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
     // As an attached chart would (the controls have no renderer here).
     strip.model.setChartAttached(true);
     strip.model.setModeState({true, false, false, false, true});
-    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     settleViews();
     settleViews();
     const std::vector<std::tuple<const char *, QMenu *, bool>> menus{
@@ -924,7 +924,7 @@ TEST(ChartHeader, AllHiddenControlsKeepStripOrderAndSeparatorGroups) {
 // mode-specific slot, and the actions stay pinned right.
 TEST(ChartHeader, ModeSwitchesNeverMoveTheSharedSlots) {
     StripView strip(3200);
-    strip.model.setTickSelectorState({true, {}, false, 10, 0, {10, 20}, 100, {}});
+    strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     const QStringList shared{"headerTimeframe100", "headerTick", "headerCandleStyle", "headerFullscreen", "headerSettings"};
     auto x = [&](const QString &name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
     std::optional<QList<double>> first;
@@ -1092,7 +1092,7 @@ TEST(ChartHeader, ControlsMenuReachesLayersTimeframeTickAndSearch) {
     HeaderStripModel model;
     QSignalSpy heatmap(&model, &HeaderStripModel::heatmapToggled);
     QSignalSpy timeframe(&model, &HeaderStripModel::timeframeSelected);
-    QSignalSpy tick(&model, &HeaderStripModel::tickModeRequested);
+    QSignalSpy tick(&model, &HeaderStripModel::tickPresetRequested);
     QSignalSpy search(&model, &HeaderStripModel::quickSearchRequested);
     auto *menu = model.controlsMenu();
     ASSERT_TRUE(menu);
@@ -1112,9 +1112,9 @@ TEST(ChartHeader, ControlsMenuReachesLayersTimeframeTickAndSearch) {
     state.drawnUnits = 10;
     model.setTickSelectorState(state);
     emit menu->aboutToShow();
-    menuAction(menu, "controlsTickManual")->trigger();
+    menuAction(menu, "controlsTickPreset", 0)->trigger();
     ASSERT_EQ(tick.size(), 1);
-    EXPECT_TRUE(tick.at(0).at(0).toBool());
+    EXPECT_EQ(tick.at(0).at(0).toLongLong(), 10);
     menuAction(menu, "chartQuickSearchAction")->trigger();
     EXPECT_EQ(search.size(), 1);
 }
@@ -1189,15 +1189,12 @@ TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledRea
     const auto restore = qScopeGuard([&] { help.setExplanatory(false); });
     chartheader::TickSelectorState state;
     state.enabled = true;
-    state.manual = true;
     state.manualUnits = 15;
     state.drawnUnits = 15;
     state.offeredUnits = {10, 20};
     state.indicator = "Locked tick $0.15: columns are veiled";
     auto *tickMenu = model.tickMenu();
-    for (bool manual : {true, false}) {
-        SCOPED_TRACE(manual ? "Manual" : "Auto");
-        state.manual = manual;
+    {
         model.setTickSelectorState(state);
         emit model.controlsMenu()->aboutToShow();
         auto *unavailable = menuAction(tickMenu, "controlsTickPreset", 1);
@@ -1219,7 +1216,7 @@ TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledRea
         EXPECT_EQ(tickMenu->menuAction()->toolTip(), state.indicator);
         settleViews();
         EXPECT_EQ(strip.control("headerTick")->property("warnText").toString(), "!");
-        EXPECT_EQ(strip.control("headerTick")->property("tag").toString(), manual ? "" : "AUTO");
+        EXPECT_EQ(strip.control("headerTick")->property("tag").toString(), "");
     }
     auto *offered = menuAction(tickMenu, "controlsTickPreset", 0);
     ASSERT_TRUE(offered);
@@ -1245,7 +1242,7 @@ TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledRea
     EXPECT_TRUE(strip.control("headerTick")->property("warnText").toString().isEmpty());
 
     // No chart, then no tick layer: disabled, with the reason.
-    model.setTickSelectorState({false, "No chart is attached", false, 0, 0, {}, 100, {}});
+    model.setTickSelectorState({false, "No chart is attached", 0, 0, {}, 100, {}});
     settleViews();
     EXPECT_FALSE(strip.control("headerTick")->isEnabled());
     EXPECT_TRUE(model.tickToolTip().contains("No chart"));
@@ -1255,7 +1252,7 @@ TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledRea
     EXPECT_TRUE(tickMenu->menuAction()->toolTip().contains("Enable the heatmap"));
 }
 
-// Quiet, the tick tooltip keeps the veil warning only; the Auto/Manual explanation is
+// Quiet, the tick tooltip keeps the veil warning only; the preset explanation is
 // learning-mode help. A layer that is off says why in both.
 TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
     auto &help = TooltipHelp::instance();
@@ -1266,13 +1263,14 @@ TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
     chartheader::TickSelectorState state;
     state.enabled = true;
     state.drawnUnits = 10;
+    state.manualUnits = 10;
     state.offeredUnits = {10, 20};
     model.setTickSelectorState(state);
     EXPECT_TRUE(model.tickToolTip().isEmpty()) << model.tickToolTip().toStdString();
     const int before = changed.size();
     help.setExplanatory(true);
     EXPECT_GT(changed.size(), before) << "the strip re-reads the tooltip when the mode changes";
-    EXPECT_EQ(model.tickToolTip(), "$0.1\nDrawn tick $0.1 (Auto). Pick a preset to lock it (Manual).");
+    EXPECT_EQ(model.tickToolTip(), "$0.1\nLocked tick $0.1. Presets: what some loaded data can build.");
     help.setExplanatory(false);
     state.indicator = "Drawn tick $0.1: columns are veiled";
     model.setTickSelectorState(state);
@@ -2001,7 +1999,7 @@ protected:
         ugr->setActiveSymbol("BTC-USD");
         ugr->view()->setTimeframe(int(minute));
         heatmap::HeatmapChartSettings settings;
-        settings.tickMode = heatmap::TickMode::Manual;
+
         settings.manualTick = 100; // $1 rows (the ladder bins on the heatmap's drawn rows)
         settings.sensitivityMin = 1000;
         settings.sensitivityMax = 2000;
@@ -2116,7 +2114,7 @@ TEST_F(LadderShellGpu, TpoOnlyAtFifteenMinutesZoomedOutKeepsTheStrip) {
     settings.showLabels = false;
     settings.sensitivityMin = 1000;
     settings.sensitivityMax = 2000;
-    ugr->setHeatmapChartSettings(settings, true); // Auto
+    ugr->setHeatmapChartSettings(settings, true); // Manual
     LiveOrderBook book("BTC-USD");
     book.initialize(90'000, 110'000, 0.01);
     std::vector<BookLevelUpdate> levels;
@@ -2189,7 +2187,7 @@ TEST_P(LadderShellGpuPrimary, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan)
     const int field = GetParam();
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
-    ugr->setHeatmapChartSettings(settings, true); // Auto
+    ugr->setHeatmapChartSettings(settings, true); // Manual
     ugr->layers()->setLadderEnabled(false);
     const auto until = [&](const std::function<bool()> &ready, int ms = 15'000) {
         QElapsedTimer timer;
@@ -2255,7 +2253,7 @@ INSTANTIATE_TEST_SUITE_P(TpoAndVolumeProfile, LadderShellGpuPrimary, testing::Va
 TEST_F(LadderShellGpu, TheCornerButtonsFitInsideTheAxisColumnAtANarrowAxis) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
-    ugr->setHeatmapChartSettings(settings, true); // auto tick: a wide span is allowed
+    ugr->setHeatmapChartSettings(settings, true); // Manual floor: a wide span is allowed
     const int64_t viewLo = epoch + 2 * kHourMs;
     ugr->view()->setViewport(viewLo, viewLo + 10 * minute, 60'000, 140'000);
     auto *buttons = shell->findChild<QQuickItem *>("axisCornerButtons");
@@ -2373,9 +2371,8 @@ TEST_F(ChartControls, TheHeaderNoticeRefreshesWhenOnlyTheVeilChanges) {
     layer->setTimeframeMs(tf);
     layer->setSurface(1500, 400, 1);
     auto settings = layer->settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 100;
-    settings.hysteresis = 0.25;
     layer->setSettings(settings, true);
     auto history = std::make_shared<heatmap::SpanSet>();
     history->symbol = "BTC-USD";
@@ -3111,7 +3108,7 @@ protected:
         ASSERT_TRUE(t.store.saveManualTick("BTC-USD", minute, 100));
         // Bright fixture colours (sizes 0.01..0.53), Manual $1, no crossfade unless a case asks.
         ASSERT_TRUE(model->apply({{"palettePreset", "Fire"}, {"sensitivityMin", 0.001},
-                                  {"sensitivityMax", 1.0}, {"tickMode", "manual"}, {"manualTick", 100},
+                                  {"sensitivityMax", 1.0}, {"manualTick", 100},
                                   {"crossfadeMs", 0}}, false)
                         .isEmpty());
         controls = std::make_unique<HeatmapChartControls>(model.get());
@@ -3328,7 +3325,7 @@ TEST_F(ChartLabels, LabelsNeverDrawForAnotherTickOrDuringACrossfade) {
     ASSERT_TRUE(model->apply({{"crossfadeMs", 600}}, false).isEmpty());
     zoomIn();
     ASSERT_TRUE(waitForLabels()) << error.toStdString();
-    ASSERT_TRUE(model->apply({{"tickMode", "manual"}, {"manualTick", 200}}, false).isEmpty());
+    ASSERT_TRUE(model->apply({{"manualTick", 200}}, false).isEmpty());
     bool sawCrossfade = false;
     ASSERT_TRUE(pump(20'000, [&] {
         const auto labels = layer().labelsForFrame();
@@ -3468,7 +3465,7 @@ TEST_F(ChartLabels, LabelsReturnAfterACrossfadeOnAnIdleChart) {
     };
     // Idle first: no frames are asked for.
     pumpOnRequest(500, [] { return false; });
-    ASSERT_TRUE(model->apply({{"tickMode", "manual"}, {"manualTick", 200}}, false).isEmpty());
+    ASSERT_TRUE(model->apply({{"manualTick", 200}}, false).isEmpty());
     bool faded = false;
     ASSERT_TRUE(pumpOnRequest(5000, [&] {
         faded = faded || layer().tileStats().crossfading.load();
@@ -3733,7 +3730,6 @@ TEST(FootprintKnobs, ChartAgentPortUpdatesSharedRenderLook) {
     EXPECT_FALSE(look->windowIntensity); EXPECT_TRUE(look->spineCandles); EXPECT_TRUE(look->numbers);
 }
 
-
 TEST(FootprintFlowFeed, VisibilityGatesAllFeedWork) {
     UnifiedGridRenderer renderer;
     chart::PublishedFrame published;
@@ -3909,7 +3905,6 @@ TEST(FootprintCandles, DisabledFootprintMatchesOriginalGeometryAcrossStyles) {
     baseline.setMappingProvider(nullptr); candidate.setMappingProvider(nullptr);
 }
 
-
 TEST(FootprintKnobs, ApiIntensityPersistsThroughSettingsModelAndChartControls) {
     TempStore store;
     HeatmapSettingsModel model(store.store, "main", store.config);
@@ -3930,7 +3925,6 @@ TEST(FootprintKnobs, ApiIntensityPersistsThroughSettingsModelAndChartControls) {
         }
     }
 }
-
 
 #include "render/ChartTextRenderer.hpp"
 TEST(FootprintSource, EnabledFootprintDrawsCellGeometryAsTheOnlyFootprintNode) {
@@ -3967,7 +3961,6 @@ TEST(FootprintSource, EnabledFootprintDrawsCellGeometryAsTheOnlyFootprintNode) {
     layers.registry.sync(frame);
     EXPECT_FALSE(layers.footprintCells.drawing());
 }
-
 
 TEST(FootprintFlowFeed, HiddenLodDoesNotArmOrPublishAndResumesFromSourceBuffer) {
     chart::FootprintCellsLayer layer;
@@ -4130,7 +4123,6 @@ TEST(FootprintKnobs, QmlWritesPersistAndProcessOnlyModelApplicationDoesNot) {
     ASSERT_TRUE(QQmlProperty::write(layers, "footprintIntensity", "bar"));
     EXPECT_EQ(store.reload().footprintIntensity, "bar") << "an explicit QML write persists even the process-only current value";
 }
-
 
 TEST(FootprintFlowFeed, PublicationWakesCandlesOnCoverageTransitionsIncludingReenable) {
     UnifiedGridRenderer renderer;

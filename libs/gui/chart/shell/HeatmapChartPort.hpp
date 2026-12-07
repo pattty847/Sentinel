@@ -22,8 +22,6 @@ public:
     bool visible() const override;
     double drawnTick() const override;
     double priceScale() const override;
-    bool manualTick() const override;
-    bool hasCurrentResolution() const override;
     bool priceScaleCurrent() const override;
     SpanLimits limits() const override;
     int64_t liveAnchorMs() const override;
@@ -33,10 +31,6 @@ public:
     std::optional<heatmap::gpu::ViewWindow> restView() const override;
 
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override;
-    bool buildsTick(int64_t units, const heatmap::gpu::ViewWindow& view) const override;
-    int64_t autoTickState() const override;
-    heatmap::AutoTickParams autoTickParams() const override;
-    bool setAutoPriceTick(std::optional<int64_t> units) override;
 
     void chooseTickForView(const heatmap::gpu::ViewWindow& view) override;
     double tickPrice() const override;

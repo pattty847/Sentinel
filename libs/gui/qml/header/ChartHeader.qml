@@ -47,7 +47,6 @@ Item {
         volumeProfile: m ? m.volumeProfile : false
         chartAttached: m ? m.chartAttached : false
         tickAvailable: m ? m.tickAvailable : false
-        tickManual: m ? m.tickManual : false
         tickText: m ? m.tickText : ""
         tickWarning: m ? m.tickWarning : ""
         tickTip: m ? m.tickToolTip : ""

@@ -294,7 +294,7 @@ struct SpanSnapshot {
 // draws with it and label windows record it, so labels match the picture on
 // screen (S7b); an upload acknowledgement (same keys) keeps it.
 uint64_t spanContentId(const SpanSnapshot &span);
-// Immutable and tick-free: the GUI thread picks the tick (Auto from `resolution`).
+// Immutable and tick-free: the GUI thread picks the Manual tick and its row floor.
 struct SpanSet {
     uint64_t version = 0; // per controller, increments on every publication
     uint64_t serial = 0;  // controller serial (symbol, tf or store change)
@@ -387,7 +387,7 @@ public:
     void setView(const std::string &symbol, int64_t tfMs, double timeLoMs, double timeHiMs);
     // The tick the GUI drew. Sources are tick-free, so this never rebuilds;
     // node residency uses it (S5c).
-    void setTickRequest(TickMode mode, int64_t units);
+    void setTickRequest(int64_t units);
     void setGpuBudget(size_t bytes);
     // The chart's liveMinIntervalMs setting (100..5000 ms; default kLiveMinIntervalMs):
     // the shortest spacing of live compositions. The slow-compose backoff stays
@@ -460,7 +460,6 @@ private:
     std::string symbol_;
     int64_t tfMs_ = 0;
     double timeLoMs_ = 0, timeHiMs_ = 0;
-    TickMode tickMode_ = TickMode::Auto;
     int64_t tickUnits_ = 0;
     double priceScale_ = 100;
     bool priceScaleKnown_ = false; // priceScale_ came from symbol_'s availability

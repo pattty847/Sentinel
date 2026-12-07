@@ -207,8 +207,8 @@ void AxisModel::updateTicksAndNotify() {
     bool positionChanged = false;
     bool labelChanged = false;
     bool majorChanged = false;
-    // Positions are whole device pixels (raster camera): any change is at least one
-    // device pixel and must redraw.
+    // Whole-pixel changes redraw; free-camera rounding can differ below this
+    // notification threshold. Always retain the current camera's values.
     const double kPosEps = 1e-6;
 
     const size_t count = std::min(m_ticksScratch.size(), m_ticks.size());
@@ -227,8 +227,8 @@ void AxisModel::updateTicksAndNotify() {
     }
 
     if (!positionChanged && !labelChanged && !majorChanged) {
-        // Nothing visible changed — restore previous state, skip emission
-        m_ticksScratch.swap(m_ticks);
+        // Keep the current camera's exact values; suppress only the notification.
+        // A tick-only change can alter free-camera rounding below kPosEps.
         return;
     }
 

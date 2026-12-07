@@ -1,4 +1,10 @@
 #pragma once
+// A fresh symbol/timeframe waits for its latched reference price and current offered
+// presets, then locks referenceTickFor(price) to the nearest offered preset (ties finer).
+// Waiting avoids a zoom-derived tick or another symbol's scale before the price is known.
+// A later loaded preset may bring the default closer to that fixed reference; zoom
+// never selects the default. Remembered Manual ticks win. The Manual fallback keeps its 0.25
+// switch margin; it is independent of the removed Auto tick settings.
 #include "HeatmapCellQuery.hpp"
 #include "LabelRetryPolicy.hpp"
 // The main chart's GPU heatmap layer: LabItem without view ownership. UnifiedGridRenderer owns one per
@@ -55,11 +61,11 @@ public:
     // The chart's committed view; priceKnown false while the price window is a
     // placeholder (cold start, symbol switch): nothing is drawn, no tick chosen.
     void setView(const ViewWindow &view, bool priceKnown);
-    // Chart surface (logical px) and device pixel ratio: clamps and Auto tick.
+    // Chart surface (logical px) and device pixel ratio: clamps and the row floor.
     void setSurface(double widthPx, double heightPx, double dpr);
     // Chart settings. A Manual tick comes from the settings only when
     // explicitManualTick (an explicit choice, remembered for symbol/timeframe);
-    // entering Manual otherwise restores the remembered tick (spec rule 2).
+    // otherwise the remembered tick or reference-price default stays.
     void setSettings(const HeatmapChartSettings &settings, bool explicitManualTick = false);
     const HeatmapChartSettings &settings() const { return settings_; }
     void setTone(PaletteTone tone);
@@ -75,7 +81,7 @@ public:
 
     // Render thread, GUI thread blocked (updatePaintNode), in this order each frame:
     // chooseTickForView takes the freshest snapshot and chooses the tick for the
-    // continuous view (committed + drag: Auto decides on the continuous camera);
+    // continuous view (committed + drag);
     // the chart then computes its raster camera at that tick, and prepareFrame
     // fills the node frame and posts labels for `drawnView`, the raster camera's
     // window (exactly what is on screen) over `rect`. prepareFrame returns false
@@ -91,14 +97,7 @@ public:
     // GUI thread: the tick a frame would choose for `view` now (the same rule and
     // state as chooseTickForView; nothing changes): the zoom ladder's target tick.
     int64_t predictTickUnits(const ViewWindow &view) const;
-    // GUI-thread inputs for the Auto-price fitter; candidate coverage includes
-    // its fitted margin. The frame commits the decision instead of re-deciding.
-    int64_t autoTickState() const { return autoUnits_; }
     bool hasCurrentResolution() const; // false during startup/symbol/timeframe transients
-    // The fitted tick decision, if any (distinct from the committed/drawn tick).
-    std::optional<int64_t> autoPriceTickUnits() const { return autoPriceTick_; }
-    bool buildsTick(int64_t units, const ViewWindow &candidate) const;
-    bool setAutoPriceTick(std::optional<int64_t> units); // true: schedule a frame even if bounds stayed
     // Render thread: the frame's drawn device pixels per row and column and the
     // continuous rows' height (device px) for metrics() (atomics; GUI-thread reads).
     void noteRaster(int rowPx, int colPx, double rowPxContinuous);
@@ -114,14 +113,13 @@ public:
     // Zoom-in floor: kMinZoomColumns columns of the timeframe (0 = none yet).
     static constexpr int kMinZoomColumns = 4;
     double minTimeSpanMs() const;
-    // The finest offered preset in price (a fact of the symbol's data, whatever the
-    // tick mode; 0 = none yet): the chart's price zoom-in floor is a few of its rows.
+    // The finest offered preset in price (a fact of the symbol's data; 0 = none yet): the chart's price zoom-in floor is a few of its rows.
     double finestOfferedTick() const;
     int64_t tfMs() const { return tfMs_; }
     const std::string &symbol() const { return symbol_; }
-    bool manualMode() const { return manualMode_; }
-    bool manualTickLocked() const { return manualMode_ && (!manualFallback_ || manualFallbackResolved_); }
+    bool manualTickLocked() const { return manualUnits_ > 0; }
     int64_t manualTickUnits() const { return manualUnits_; }
+    void resetManualTick();
     int64_t tickUnits() const { return tickUnits_; } // chosen for the last frame
     double priceScale() const;
     double tickPrice() const { return tickUnits_ > 0 ? fromUnits(tickUnits_, priceScale()) : 0.0; }
@@ -225,6 +223,8 @@ public:
                            const ViewWindow &view) {
         snapshot_ = std::move(snapshot);
         resolution_ = std::move(merged);
+        refreshPresets();
+        resolveDefaultTick();
         setView(view, true);
         const int64_t before = tickUnits_;
         tickUnits_ = chooseTick(view);
@@ -237,8 +237,8 @@ signals:
     void priceViewKnown();
     void snapshotChanged();
     void liveChanged();
-    void frameRequested(); // startup tick needs a fresh render-thread proposal
-    void tickChanged();     // the drawn tick or the mode changed
+    void frameRequested(); // style or default tick needs a fresh frame
+    void tickChanged();     // the drawn or requested tick changed
     void noticeChanged();   // the resolution indicator's decision changed (tick unchanged)
     void presetsChanged();
     void limitsChanged();   // max/min time or price span changed
@@ -273,24 +273,18 @@ private:
     int64_t lastLiveEndMs_ = 0; // newest open end seen for symbol_ (any timeframe)
     int64_t liveReceivedAtMs_ = 0;
     std::shared_ptr<HeatmapTileStats> tileStats_ = std::make_shared<HeatmapTileStats>();
-    bool manualMode_ = false;
-    bool manualFallback_ = false;
-    bool manualFallbackResolved_ = false;
-    int64_t manualUnits_ = 100;
+    int64_t manualUnits_ = 0;
     ManualTickMemory tickMemory_;
     std::vector<int64_t> offered_;
+    std::shared_ptr<const ResolutionSummary> presetResolution_; // keeps the scanned identity alive
     // Tick state (written in prepareFrame while the GUI thread is blocked).
-    int64_t tickUnits_ = 0, autoUnits_ = 0, postedTickUnits_ = -1;
-    bool postedManual_ = false;
-    std::optional<int64_t> autoPriceTick_; // fit policy input, not a retained click/window
-    QTimer *startupTickTimer_ = nullptr;
-    bool startupTickReady_ = false;
+    int64_t tickUnits_ = 0, postedTickUnits_ = -1;
     struct TickKey {
         uint64_t version = 0;
         const ResolutionSummary *set = nullptr;
         ViewWindow view;
-        double heightPx = 0, minRowPx = 0, h = 0;
-        int64_t current = 0, drawn = 0, manual = 0, fit = 0;
+        double heightPx = 0;
+        int64_t drawn = 0, manual = 0;
         bool operator==(const TickKey &) const = default;
     } tickKey_;
     int64_t chosenUnits_ = 0; // the tick chooseTick drew for tickKey_
@@ -299,7 +293,7 @@ private:
     std::pair<int64_t, bool> postedNotice_{0, false};
     std::pair<int64_t, bool> shownNotice_{0, false};
     void publishNotice();
-    // Reused by the tick checks (chooseTick, predictTickUnits, buildsTick): the GUI
+    // Reused by the tick checks (chooseTick, predictTickUnits): the GUI
     // thread, or the render thread while the GUI thread is blocked.
     mutable TickScratch tickScratch_;
     uint64_t tickChanges_ = 0;
@@ -329,7 +323,6 @@ private:
     // The tick policy generation (GUI thread: symbol, timeframe, settings, Manual memory)
     // and the one the pending proposal was chosen under; a mismatch drops the proposal.
     std::atomic<uint64_t> tickPolicy_{0}, proposedPolicy_{0};
-    void armStartupTick();
     void invalidateTickProposal();
     void commitProposedTick();
     std::atomic<double> rowPxContinuous_{0.0};
@@ -350,16 +343,17 @@ private:
     int64_t chooseTick(const ViewWindow &view);
     // The summary the chooser reads: history merged with the live window's columns.
     const ResolutionSummary &currentSummary() const;
-    // `requested` (the Manual choice or Auto's pick) with rows of at least one device px
+    // `requested` (the Manual choice) with rows of at least one device px
     // in `view` (flooredTickUnitsIf; Manual: a preset that builds every row it builds, else
     // one on the grids it builds on, else the plain floor).
-    int64_t drawnTickFor(int64_t requested, bool manual, const ViewWindow &view,
+    int64_t drawnTickFor(int64_t requested, const ViewWindow &view,
                          const ResolutionSummary &summary) const;
     // The tick drawn while no snapshot of this symbol and timeframe is chosen from (or the
     // price view is unknown): the kept tick with rows of at least one device px in `view`
     // (the plain floor: nothing to build from).
     int64_t keptTickFor(const ViewWindow &view) const;
     void restoreTick();
+    void resolveDefaultTick();
     void refreshPresets();
     void refreshStyle();
     void adoptDisplayScale(const SpanSet &snapshot);

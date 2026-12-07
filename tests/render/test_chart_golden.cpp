@@ -284,7 +284,7 @@ std::vector<Scene> scenes() {
         auto settings = heatmap::HeatmapChartSettings();
         settings.palettePreset = "Fire"; settings.sensitivityMin = 0.001; settings.sensitivityMax = 1;
         settings.showLabels = false;
-        settings.tickMode = heatmap::TickMode::Manual;
+
         settings.manualTick = 500;
         h.ugr->setHeatmapChartSettings(settings, true);
         h.settle("manual tick");
@@ -342,7 +342,7 @@ std::vector<Scene> scenes() {
         h.settle("vp", false);
         if (pixels(h.image) == plain) throw Failure("the volume profile drew nothing");
     }});
-    s.push_back({"08.footprint", [](Harness& h) { // cells source: 64 x 20 px cells with numbers
+    s.push_back({"08.footprint", [](Harness& h) { // 64 px columns, grouped at the reference $10 camera tick
         h.view(viewLo, viewLo + 10 * minute, 100'000, 100'016);
         h.settle("footprint viewport");
         h.ugr->layers()->setFootprintEnabled(true);
@@ -396,7 +396,7 @@ std::vector<Scene> scenes() {
         if (pixels(h.image) == plain) throw Failure("the CVD strip drew nothing");
     }});
     s.push_back({"09.labels", [](Harness& h) {
-        h.view(viewLo, viewLo + 10 * minute, 100'000, 100'016); // $1 cells of 64 x 20 px: room for labels
+        h.view(viewLo, viewLo + 10 * minute, 100'000, 100'016); // reference $10 cells: 64 px columns with room for labels
         h.setSettings(true, false);
         h.settle("labels", true, false, true);
     }});

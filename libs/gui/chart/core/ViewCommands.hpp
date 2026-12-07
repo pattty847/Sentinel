@@ -15,7 +15,7 @@ struct ViewportRequest {
 class ViewCommands : public QObject {
     Q_OBJECT
 public:
-    ViewCommands(ChartViewController& controller, IChartEnvironment& environment, ITickOracle& ticks);
+    ViewCommands(ChartViewController& controller, IChartEnvironment& environment);
     void setAutoPriceScale(bool enabled);
     // A user price action (price axis, explicit bounds): the auto price scale and the
     // lock to mid let go of price; the window stays where it is.
@@ -40,7 +40,6 @@ public:
     void onHeatmapTick();
     void onHeatmapLimits();
     void onAutoPriceScaleChanged();
-    void clearAutoPriceTick();
 signals:
     void heatmapTickSizeChanged();
     void viewportChanged();
@@ -63,6 +62,5 @@ private:
     uint64_t livePriceFitRevision_ = 0;
     ChartViewController& controller_;
     IChartEnvironment& environment_;
-    ITickOracle& ticks_;
 };
 } // namespace chart

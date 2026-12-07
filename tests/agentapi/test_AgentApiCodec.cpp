@@ -533,6 +533,19 @@ TEST(AgentApiHeatmap, SettingsPartialTypesAndGradientValidation) {
         R"({"bidGradient":[]})"}) EXPECT_EQ(check(bad).status, 422) << bad;
 }
 
+TEST(AgentApiHeatmap, AutoTickModeIsNeitherAcceptedNorEmitted) {
+    for (const char *body : {R"({"tickMode":"auto"})", R"({"tickMode":"manual"})",
+                             R"({"minRowPx":2})", R"({"hysteresis":0.25})"}) {
+        const auto result = validateControl({"POST", "/api/v1/heatmap/settings", {}, body}, {});
+        EXPECT_EQ(result.status, 422) << body;
+    }
+    for (const char *key : {"tickMode", "minRowPx", "hysteresis"}) {
+        EXPECT_FALSE(heatmap::settingsJson({}).contains(key)) << key;
+        EXPECT_FALSE(schemaJson()["heatmapSettings"].toObject().contains(key)) << key;
+    }
+    EXPECT_EQ(validateControl({"POST", "/api/v1/heatmap/settings", {}, R"({"manualTick":500})"}, {}).status, 200);
+}
+
 TEST(AgentApiHeatmap, CandleSettingsAreExposedAndValidated) {
     const auto check = [](const char *json) { return validateControl({"POST", "/api/v1/heatmap/settings", {}, json}, {}); };
     const auto valid = check(R"({"candleUpColor":"#2EBD85","candleDownColor":"#F6465D","candleWickColor":"auto","candleBodyOpacity":1,"candleWickWidth":1})");
@@ -647,7 +660,7 @@ TEST(AgentApiSchema, RouteIsAReadOnlyGetWithoutParameters) {
 TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem) {
     const auto settings = schemaJson()["heatmapSettings"].toObject();
     EXPECT_EQ(settings.keys(), heatmap::settingsJson({}).keys());
-    for (const char* key : {"tickMode", "manualTick", "minRowPx", "hysteresis", "crossfadeMs", "showBandEdges", "palettePreset",
+    for (const char* key : {"manualTick", "crossfadeMs", "showBandEdges", "palettePreset",
              "bidGradient", "askGradient", "sensitivityMin", "sensitivityMax", "opacity", "smoothZoomOut", "gpuCapBytes",
              "uploadBudgetBytes", "prefetchTiles", "liveMinIntervalMs", "showTelemetry", "showTrades", "tradesAboveCandles", "showPriceLine",
              "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZone", "showLabels", "labelCurrency", "labelCurrencySymbol",
@@ -754,10 +767,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
     const QJsonArray grad1{QJsonObject{{"position", 0}, {"color", "#111111"}}, QJsonObject{{"position", 1}, {"color", "#222222"}}};
     const QJsonArray grad2{QJsonObject{{"position", 0}, {"color", "#333333"}}, QJsonObject{{"position", 1}, {"color", "#444444"}}};
     const std::vector<Case> cases{
-        {"tickMode", "manual", [](S& s) { s.tickMode = heatmap::TickMode::Manual; }},
         {"manualTick", 250, [](S& s) { s.manualTick = 250; }},
-        {"minRowPx", 3, [](S& s) { s.minRowPx = 3; }},
-        {"hysteresis", 0.5, [](S& s) { s.hysteresis = 0.5; }},
         {"crossfadeMs", 300, [](S& s) { s.crossfadeMs = 300; }},
         {"showBandEdges", true, [](S& s) { s.showBandEdges = true; }},
         {"palettePreset", "Fire", [](S& s) { s.palettePreset = "Fire"; }},
@@ -848,10 +858,6 @@ TEST(AgentApiSchema, ClampDecisionsForStatesAPatchCannotProduce) {
         heatmap::clampSettings(dust);
         EXPECT_EQ(dust.footprintDustNotional, 2500); // non-finite falls back to the default
     }
-    S mode;
-    mode.tickMode = static_cast<heatmap::TickMode>(7);
-    ASSERT_TRUE(heatmap::applySettingsPatch(mode, {{"opacity", 0.5}}).isEmpty());
-    EXPECT_EQ(mode.tickMode, heatmap::TickMode::Auto); // as clampSettings alone always did (a patch used to give Manual)
     S budgets;
     budgets.gpuCapBytes = std::numeric_limits<uint64_t>::max();
     budgets.uploadBudgetBytes = std::numeric_limits<uint64_t>::max();

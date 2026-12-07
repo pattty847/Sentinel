@@ -58,7 +58,7 @@ QString symbolFromSegment(QString value) {
 // table, so the API reference cannot drift from what the store accepts.
 using S = HeatmapChartSettings;
 using Field = std::variant<bool S::*, int S::*, int64_t S::*, uint64_t S::*, double S::*, std::string S::*,
-                           std::vector<GradientStop> S::*, TickMode S::*>;
+                           std::vector<GradientStop> S::*>;
 enum class Kind { Boolean, Integer, Number, Choice, Color, Gradient };
 constexpr double kInf = std::numeric_limits<double>::infinity();
 struct Def {
@@ -89,10 +89,7 @@ Def stops(const char *k, std::vector<GradientStop> S::*f, const char *d) {
 }
 const std::vector<Def> &defs() {
     static const std::vector<Def> table{
-        choice("tickMode", &S::tickMode, {"auto", "manual"}, "Auto picks the heatmap tick from zoom; manual locks manualTick."),
-        integer("manualTick", &S::manualTick, 1, 1e12, "Manual heatmap tick in integer price units (price x priceScale), raised to a 1/2/2.5/5 x 10^k preset."),
-        number("minRowPx", &S::minRowPx, 0.5, 32, "Auto tick: target minimum heatmap row height in physical pixels."),
-        number("hysteresis", &S::hysteresis, 0, 0.9, "Auto tick: margin around the row-height threshold that reduces tick switching."),
+        integer("manualTick", &S::manualTick, 1, 1e12, "Explicit Manual tick choice in integer price units (price x priceScale), raised to a 1/2/2.5/5 x 10^k preset. Saved only for the current symbol/timeframe."),
         integer("crossfadeMs", &S::crossfadeMs, 0, 2000, "Blend old and new heatmap rows over this many milliseconds on a tick change; 0 switches at once."),
         flag("showBandEdges", &S::showBandEdges, "Draw the recorded book band edges on the heatmap."),
         choice("palettePreset", &S::palettePreset, palettes, "Heatmap colour scale; Custom uses bidGradient and askGradient.", "Unknown palettePreset"),
@@ -171,7 +168,6 @@ QJsonValue read(const Def &def, const S &s) {
         [&](double S::*f) { return QJsonValue(s.*f); },
         [&](std::string S::*f) { return QJsonValue(QString::fromStdString(s.*f)); },
         [&](std::vector<GradientStop> S::*f) { return QJsonValue(gradientJson(s.*f)); },
-        [&](TickMode S::*f) { return QJsonValue(s.*f == TickMode::Auto ? "auto" : "manual"); },
     }, def.field);
 }
 // v has passed checkValue for def; numeric limits are applied afterwards by clampSettings.
@@ -184,7 +180,6 @@ void write(const Def &def, S &s, const QJsonValue &v) {
         [&](double S::*f) { s.*f = v.toDouble(); },
         [&](std::string S::*f) { s.*f = v.toString().toStdString(); },
         [&](std::vector<GradientStop> S::*f) { s.*f = gradient(v); },
-        [&](TickMode S::*f) { s.*f = v == "manual" ? TickMode::Manual : TickMode::Auto; },
     }, def.field);
 }
 bool colorOk(const Def &def, const QString &v) { return def.values.contains(v) || candleColor.match(v).hasMatch(); }
@@ -201,7 +196,6 @@ void clampField(const Def &def, S &s, const S &d) {
             if (def.kind == Kind::Choice ? !def.values.contains(v) : !colorOk(def, v)) s.*f = d.*f;
         },
         [&](std::vector<GradientStop> S::*f) { if (!validGradient(gradientJson(s.*f))) s.*f = d.*f; },
-        [&](TickMode S::*f) { if (s.*f != TickMode::Auto && s.*f != TickMode::Manual) s.*f = d.*f; },
     }, def.field);
 }
 QString joinOr(const QStringList &values) {
@@ -232,10 +226,6 @@ void clampSettings(HeatmapChartSettings &s) {
 }
 HeatmapChartSettings chartDefaults(const ClientHeatmapConfig &c) {
     HeatmapChartSettings s;
-    s.tickMode = c.tickMode == "manual" ? TickMode::Manual : TickMode::Auto;
-    s.manualTick = c.manualTick;
-    s.minRowPx = c.minRowPx;
-    s.hysteresis = c.hysteresis;
     s.crossfadeMs = c.crossfadeMs;
     s.showBandEdges = c.showBandEdges;
     s.palettePreset = c.palettePreset;
@@ -300,7 +290,7 @@ HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, Heatmap
     const auto schema = settingsJson(defaults);
     QJsonObject patch;
     for (auto it = schema.begin(); it != schema.end(); ++it) {
-        if (it.key() == "sensitivityMin" || it.key() == "sensitivityMax") continue;
+        if (it.key() == "manualTick" || it.key() == "sensitivityMin" || it.key() == "sensitivityMax") continue;
         if (!settings_->contains(prefix + it.key())) continue;
         const QJsonValue value = QJsonValue::fromVariant(settings_->value(prefix + it.key()));
         // QSettings INI can return scalar strings. Decode against the schema;
@@ -326,7 +316,7 @@ void HeatmapSettingsStore::saveAt(const QString &prefix, HeatmapChartSettings va
     clampSettings(value);
     const auto json = settingsJson(value);
     for (auto it = json.begin(); it != json.end(); ++it) {
-        if (it.key() == "sensitivityMin" || it.key() == "sensitivityMax") {
+        if (it.key() == "manualTick" || it.key() == "sensitivityMin" || it.key() == "sensitivityMax") {
             settings_->remove(prefix + it.key());
             continue;
         }
@@ -353,9 +343,8 @@ QString HeatmapSettingsStore::applyChartPatch(const QString &id, HeatmapChartSet
         auto saved = load(id, defaults);
         if (const auto error = applySettingsPatch(saved, patch); !error.isEmpty()) return error;
         save(id, saved);
-        // Merely entering Manual must not overwrite this symbol/tf's remembered
-        // choice with a chart-wide default (or a previous process-only override).
-        if (next.tickMode == TickMode::Manual && patch.contains("manualTick"))
+        // Only an explicit tick choice updates the symbol/timeframe memory.
+        if (patch.contains("manualTick"))
             saveManualTick(symbol, tfMs, next.manualTick);
         if (!symbol.empty() && (patch.contains("sensitivityMin") || patch.contains("sensitivityMax"))) {
             auto range = sensitivity.value_or(SensitivityRange{next.sensitivityMin, next.sensitivityMax,
@@ -402,6 +391,9 @@ bool HeatmapSettingsStore::saveManualTick(const std::string &symbol, int64_t tf,
     if (!check.set(symbol, tf, units)) return false;
     settings_->setValue("heatmap/manualTick/" + segment(QString::fromStdString(symbol)) + "/" + QString::number(tf), qint64(units));
     return true;
+}
+void HeatmapSettingsStore::removeManualTick(const std::string &symbol, int64_t tf) {
+    settings_->remove("heatmap/manualTick/" + segment(QString::fromStdString(symbol)) + "/" + QString::number(tf));
 }
 std::optional<HeatmapSettingsStore::SensitivityRange> HeatmapSettingsStore::loadSensitivity(const std::string &symbol) const {
     if (symbol.empty()) return std::nullopt;
