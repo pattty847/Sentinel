@@ -79,7 +79,6 @@ private:
     CvdMailbox& mailbox_;
     CvdPresentation& presentation_;
     CvdFeedPorts ports_;
-    std::function<void()> refreshAvailability_;
     FlowBufferAccess buffer_;
     QTimer timer_;
     QMetaObject::Connection sourceConnection_;

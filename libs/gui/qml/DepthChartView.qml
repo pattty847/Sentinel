@@ -85,8 +85,8 @@ Rectangle {
         PaneLayoutQml {
             id: paneLayout
             availableHeight: chartArea.height - timeAxisChrome.height
-            cvdHeight: unifiedGridRenderer.layers.flowDataAvailable ? unifiedGridRenderer.layers.cvdStripPx : 0
-            footerEnabled: unifiedGridRenderer.layers.flowDataAvailable && unifiedGridRenderer.layers.flowFooter
+            cvdHeight: unifiedGridRenderer.layers.cvdStripPx
+            footerEnabled: unifiedGridRenderer.layers.flowFooter
         }
 
         ChartPaneItem {
@@ -115,7 +115,7 @@ Rectangle {
         Rectangle {
             objectName: "flowFooterDivider"
             y: flowFooterPane.y - 1
-            width: chartArea.width
+            width: unifiedGridRenderer.width
             height: 1
             visible: flowFooterPane.visible
             color: "#2B3138"
@@ -146,6 +146,13 @@ Rectangle {
                         unifiedGridRenderer.view.endPanAt()
                         unifiedGridRenderer.view.fitPriceToData()
                     }
+                }
+                PinchHandler {
+                    target: null
+                    onScaleChanged: function(delta) {
+                        if (active) unifiedGridRenderer.view.zoomTimePinch(delta, centroid.position.x)
+                    }
+                    onActiveChanged: if (!active) unifiedGridRenderer.view.endPinchGesture()
                 }
                 WheelHandler {
                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad

@@ -26,6 +26,14 @@ void ChartViewQml::zoomPriceWheel(int angleDelta, int pixelDelta, int phase, dou
   controller_->zoom().zoomPriceWheel(angleDelta, pixelDelta, phase, y);
 }
 
+void ChartViewQml::zoomTimePinch(double factor, double x) {
+  controller_->zoom().zoomContinuousFor(factor, x, 0, true, false, ZoomController::kGestureSafetyMs);
+}
+
+void ChartViewQml::endPinchGesture() {
+  controller_->zoom().endWheelGesture();
+}
+
 void ChartViewQml::zoomTimeDrag(double delta, double x) {
   controller_->zoom().zoomTimeDrag(delta, x);
 }

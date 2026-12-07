@@ -1,5 +1,6 @@
 #pragma once
 
+#include "chart/core/FlowFooter.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -27,6 +28,9 @@ struct PaneExtent {
 // Only the flexible pane consumes spare space. Stored heights survive a small host.
 class PaneLayout {
 public:
+    static constexpr double kPriceMinimum = 80;
+    static constexpr double kFooterHeight = 55;
+    static_assert(kFooterHeight == FlowFooterLayout::height);
     explicit PaneLayout(double divider = 1) : divider_(divider) {}
     const auto& panes() const { return panes_; }
     double divider() const { return divider_; }
@@ -36,9 +40,10 @@ public:
         return true;
     }
     // Fixed flow composition: remove the footer before shrinking CVD. A short
-    // chart reserves price's minimum even when an indicator's preferred size cannot fit.
+    // chart gives price its minimum first, or the whole host when even that cannot fit.
     static std::vector<PaneExtent> flowPanes(double height, double cvd, bool footer) {
-        constexpr double priceMin = 80, footerHeight = 55;
+        const double priceMin = std::min(kPriceMinimum, std::max(0.0, height));
+        constexpr double footerHeight = kFooterHeight;
         cvd = std::max(0.0, cvd);
         const double cvdSpace = cvd > 0 ? cvd + 1 : 0;
         footer = footer && height >= priceMin + cvdSpace + footerHeight + 1;

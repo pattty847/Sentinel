@@ -9,7 +9,6 @@
 namespace chart {
 class LayerVisibility : public QObject {
     Q_OBJECT
-    Q_PROPERTY(bool flowDataAvailable READ flowDataAvailable NOTIFY flowDataAvailableChanged)
     Q_PROPERTY(bool flowFooter READ flowFooter WRITE writeFlowFooter NOTIFY layerVisibilityChanged)
     Q_PROPERTY(int cvdStripPx READ cvdStripPx WRITE writeCvdStripPx NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString cvdReset READ cvdReset WRITE writeCvdReset NOTIFY layerVisibilityChanged)
@@ -37,12 +36,6 @@ public:
     std::function<void(std::string_view, bool, bool)> report;
     std::function<void()> requestUpdate;
 
-    bool flowDataAvailable() const { return flowDataAvailable_; }
-    void setFlowDataAvailable(bool available) {
-        if (flowDataAvailable_ == available) return;
-        flowDataAvailable_ = available;
-        emit flowDataAvailableChanged();
-    }
     bool flowFooter() const { return flowFooter_; }
     void setFlowFooter(bool enabled) {
         if (flowFooter_ == enabled) return;
@@ -283,7 +276,6 @@ public:
         changed("tpo", enabled);
     }
 signals:
-    void flowDataAvailableChanged();
     void cvdHistoryChanged();
     void footprintSettingsRequested(const QJsonObject& patch);
     void primaryFieldChanged();
@@ -294,7 +286,7 @@ private:
         option = value;
         changed(name, value);
     }
-    bool flowFooter_ = false, flowDataAvailable_ = false;
+    bool flowFooter_ = false;
     int cvdStrip_ = 0;
     CvdReset cvdReset_ = CvdReset::Day;
     QString cvdFillAnchor_ = QStringLiteral("auto");

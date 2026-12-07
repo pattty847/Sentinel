@@ -498,7 +498,7 @@ TEST(AgentApiHeatmap, NewRoutesAndStrictInputKinds) {
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "symbol=ETH-USD", {}}, "BTC-USD").status, 409);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "bad=1", {}}, "BTC-USD").status, 400);
     for (const char *kind : {"wheel", "dragStart", "dragMove", "dragEnd", "click", "doubleClick"}) {
-        for (const char *target : {"chart", "priceAxis", "timeAxis"}) {
+        for (const char *target : {"chart", "priceAxis", "timeAxis", "cvd", "footer"}) {
             QJsonObject body{{"kind", kind}, {"target", target}, {"x", 10.5}, {"y", 20}, {"modifiers", QJsonArray{"shift", "alt"}}};
             if (QString(kind) == "wheel") body["deltaY"] = -120;
             const auto out = validateControl({"POST", "/api/v1/input", {}, QJsonDocument(body).toJson()}, {});

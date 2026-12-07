@@ -1,6 +1,7 @@
 #include "AgentApiInput.hpp"
 #include <QCoreApplication>
 #include <QMouseEvent>
+#include <QQuickItem>
 #include <QThread>
 #include <QTimer>
 #include <QWheelEvent>
@@ -8,6 +9,13 @@
 #include <cmath>
 
 namespace AgentApi {
+namespace {
+QRectF namedRegion(QQuickView& view, const char* name) {
+    auto* root = view.rootObject() ? view.rootObject() : view.contentItem();
+    auto* item = root->findChild<QQuickItem*>(QLatin1String(name));
+    return item && item->isVisible() ? item->mapRectToScene(item->boundingRect()) : QRectF{};
+}
+} // namespace
 InputDispatcher::InputDispatcher() : dragTimer_(std::make_unique<QTimer>()) {
     dragTimer_->setSingleShot(true);
     dragTimer_->setInterval(kDefaultDragTimeoutMs);
@@ -38,8 +46,11 @@ ControlApply InputDispatcher::apply(QQuickView *view, const QRectF &chart, const
     if (QThread::currentThread() != view->thread()) return fail(503, "input_unavailable", "Input requires the GUI thread");
     QRectF region = chart;
     if (c.target == "priceAxis") region = {chart.right(), chart.top(), view->width() - chart.right(), chart.height()};
-    else if (c.target == "timeAxis") region = {chart.left(), chart.bottom(), chart.width(), view->height() - chart.bottom()};
+    else if (c.target == "timeAxis") region = namedRegion(*view, "timeAxisText");
+    else if (c.target == "cvd") region = namedRegion(*view, "cvdPane");
+    else if (c.target == "footer") region = namedRegion(*view, "flowFooterPane");
     else if (c.target != "chart") return fail(422, "invalid_target", "Unknown input target");
+    if (!region.isValid()) return fail(503, "input_unavailable", "Input target is hidden or unavailable");
     if (!std::isfinite(c.x) || !std::isfinite(c.y) || c.x < 0 || c.y < 0 || c.x >= region.width() || c.y >= region.height())
         return fail(422, "invalid_position", "Input lies outside the target region");
     const bool continuing = c.kind == "dragMove" || c.kind == "dragEnd";

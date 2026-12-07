@@ -4405,7 +4405,6 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     auto* footer = shell->findChild<QQuickItem*>("flowFooterPane"); ASSERT_TRUE(footer);
     auto* time = shell->findChild<QQuickItem*>("timeAxisText"); ASSERT_TRUE(time);
     renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
-    renderer->layers()->setFlowDataAvailable(true);
     QCoreApplication::processEvents();
     EXPECT_EQ(cvd->height(), 96);
     EXPECT_EQ(footer->height(), chart::FlowFooterLayout::height);
@@ -4421,9 +4420,6 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     buffer.applyHistory("PANE-TEST", 1000, {{1000, 2000, 100, 110, 90, 100, 1}});
     renderer->setCandleBuffer(&buffer);
     renderer->onViewChanged(1000, 3000, 80, 120);
-    auto& look = renderer->paneRenderSource()->cvd->presentation();
-    look.hasData = true; look.dataTimeframeMs = 1000; look.dataReset = look.reset;
-    renderer->layers()->setFlowDataAvailable(true);
     renderer->view()->fitPriceToData();
     const auto camera = renderer->rasterCameraNow();
     ASSERT_TRUE(camera.valid);
@@ -4441,16 +4437,40 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     for (auto* divider : shell->findChildren<QQuickItem*>("flowFooterDivider"))
         visibleDividers += divider->isVisible();
     EXPECT_EQ(visibleDividers, 1);
-    renderer->layers()->setFlowDataAvailable(false);
+    auto* divider = shell->findChild<QQuickItem*>("flowFooterDivider"); ASSERT_TRUE(divider);
+    EXPECT_EQ(divider->width(), renderer->width()) << "both pane dividers span the price canvas";
+    renderer->layers()->setCvdStripPx(0); renderer->layers()->setFlowFooter(false);
     EXPECT_EQ(cvd->height(), 0);
     EXPECT_EQ(footer->height(), 0);
     EXPECT_EQ(renderer->height(), time->y());
-    renderer->layers()->setFlowDataAvailable(true);
-    for (double available : {200., 160., 100., 80.}) {
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    for (double available : {200., 160., 100., 80., 64., 1., 0.}) {
         shell->setProperty("height", available + time->height());
         EXPECT_EQ(footer->height(), 0);
-        EXPECT_GE(renderer->height(), 80);
+        EXPECT_GE(renderer->height(), std::min(80.0, available));
+        EXPECT_LE(renderer->y() + renderer->height(), time->y());
         EXPECT_LE(cvd->y() + cvd->height(), time->y());
         EXPECT_LE(footer->y() + footer->height(), time->y());
+    }
+}
+
+TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    engine.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject*>(nullptr));
+    engine.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject*>(nullptr));
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_TRUE(component.isReady()) << component.errorString().toStdString();
+    std::unique_ptr<QObject> shell(component.create()); ASSERT_TRUE(shell);
+    shell->setProperty("width", 960); shell->setProperty("height", 110);
+    auto* renderer = shell->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    auto* time = shell->findChild<QQuickItem*>("timeAxisText"); ASSERT_TRUE(time);
+    for (double height : {110., 105., 100.}) {
+        shell->setProperty("height", height);
+        EXPECT_EQ(renderer->height(), time->y());
+        EXPECT_EQ(time->y() + time->height(), height);
+        EXPECT_EQ(shell->findChild<QQuickItem*>("cvdPane")->height(), 0);
+        EXPECT_EQ(shell->findChild<QQuickItem*>("flowFooterPane")->height(), 0);
     }
 }

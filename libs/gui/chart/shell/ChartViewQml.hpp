@@ -52,6 +52,8 @@ public:
     Q_INVOKABLE void endZoomGesture();
     Q_INVOKABLE void zoomTimeWheel(int angleDelta, int pixelDelta, int phase, double x);
     Q_INVOKABLE void zoomPriceWheel(int angleDelta, int pixelDelta, int phase, double y);
+    Q_INVOKABLE void zoomTimePinch(double factor, double x);
+    Q_INVOKABLE void endPinchGesture();
     Q_INVOKABLE void zoomTimeDrag(double delta, double x);
     Q_INVOKABLE void zoomPriceDrag(double delta, double y);
     Q_INVOKABLE void zoomTimeClicks(int clicks, double x);

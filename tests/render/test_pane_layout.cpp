@@ -127,3 +127,13 @@ TEST(PaneLayout, FlowCompositionDropsFooterBeforeClampingCvdAndNeverCoversTimeAx
     EXPECT_EQ(footerOnly[1].height, 55);
     EXPECT_EQ(PaneLayout::flowPanes(135, 0, true).size(), 1u);
 }
+
+TEST(PaneLayout, BelowThePriceMinimumOnlyPriceUsesAllRemainingSpace) {
+    for (double height : {79.5, 64., 1., 0., -1.}) {
+        const auto panes = PaneLayout::flowPanes(height, 96, true);
+        ASSERT_EQ(panes.size(), 1u);
+        EXPECT_EQ(panes[0].id, 1u);
+        EXPECT_EQ(panes[0].top, 0);
+        EXPECT_EQ(panes[0].height, std::max(0.0, height));
+    }
+}
