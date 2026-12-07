@@ -51,7 +51,8 @@ public:
     CvdReset cvdResetRule() const { return cvdReset_; }
     QString cvdReset() const {
         if (cvdReset_ == CvdReset::Visible) return QStringLiteral("visible");
-        return cvdReset_ == CvdReset::UtcDay ? QStringLiteral("utcDay") : QStringLiteral("tpoSession");
+        if (cvdReset_ == CvdReset::Day) return QStringLiteral("day");
+        return cvdReset_ == CvdReset::Week ? QStringLiteral("week") : QStringLiteral("session");
     }
     QString cvdStyle() const { return cvdArea_ ? QStringLiteral("area") : QStringLiteral("line"); }
     QString cvdFillAnchor() const { return cvdFillAnchor_; }
@@ -63,14 +64,18 @@ public:
         if (gateChanged) emit cvdHistoryChanged();
     }
     void setCvdReset(const QString& value) {
-        if (value != "visible" && value != "utcDay" && value != "tpoSession") return;
-        const auto reset = value == "visible" ? CvdReset::Visible : value == "utcDay" ? CvdReset::UtcDay : CvdReset::TpoSession;
+        if (value != "visible" && value != "day" && value != "week" && value != "session") return;
+        const auto reset = value == "visible" ? CvdReset::Visible :
+            value == "day" ? CvdReset::Day : value == "week" ? CvdReset::Week : CvdReset::Session;
         if (cvdReset_ == reset) return;
         cvdReset_ = reset; changed("cvdReset", true);
         if (cvdStrip_ > 0 || flowFooter_) emit cvdHistoryChanged();
     }
     void refreshCvdSessionHistory() {
-        if ((cvdStrip_ > 0 || flowFooter_) && cvdReset_ == CvdReset::TpoSession) emit cvdHistoryChanged();
+        if (cvdReset_ == CvdReset::Session) refreshCvdHistory();
+    }
+    void refreshCvdHistory() {
+        if ((cvdStrip_ > 0 || flowFooter_) && cvdReset_ != CvdReset::Visible) emit cvdHistoryChanged();
     }
     void setCvdStyle(const QString& value) {
         if (value != "line" && value != "area") return;
@@ -283,7 +288,7 @@ private:
     }
     bool flowFooter_ = false;
     int cvdStrip_ = 0;
-    CvdReset cvdReset_ = CvdReset::Visible;
+    CvdReset cvdReset_ = CvdReset::Day;
     QString cvdFillAnchor_ = QStringLiteral("auto");
     bool cvdArea_ = false;
     double footprintDust_ = 2500;

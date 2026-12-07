@@ -138,7 +138,7 @@ const std::vector<Def> &defs() {
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
         integer("cvdStripPx", &S::cvdStripPx, 0, 400, "Cumulative volume delta strip height in logical pixels; 0 hides it."),
-        choice("cvdReset", &S::cvdReset, {"visible", "utcDay", "tpoSession"}, "Where CVD starts from zero: the view's left edge, the UTC day, or the selected session open. Calendar sessions follow timeZoneId; named regional sessions retain fixed UTC opens."),
+        choice("cvdReset", &S::cvdReset, {"visible", "day", "week", "session"}, "Where CVD starts from zero: the visible window, midnight, Monday midnight, or the selected TPO session. Day, week and calendar sessions follow timeZoneId; named regional sessions retain fixed UTC opens."),
         choice("cvdStyle", &S::cvdStyle, {"line", "area"}, "CVD drawn as a line or a filled area."),
         choice("cvdFillAnchor", &S::cvdFillAnchor, {"auto", "zero", "edge", "none"}, "What the CVD area fills to: auto, zero, the plot-band edge, or nothing (line only)."),
         choice("footprintIntensity", &S::footprintIntensity, {"bar", "window"}, "Footprint fill length scaled to the bar's or the visible window's largest cell."),
@@ -312,9 +312,9 @@ HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, Heatmap
             if (value != "true" && value != "false") continue;
             decoded = value == "true";
         }
-        if (it.key() == "cvdReset" && decoded == "none") decoded = QStringLiteral("visible");
         auto check = defaults;
         if (applySettingsPatch(check, {{it.key(), decoded}}).isEmpty()) patch[it.key()] = decoded;
+        else if (it.key() == "cvdReset") patch[it.key()] = QString::fromStdString(HeatmapChartSettings{}.cvdReset);
     }
     applySettingsPatch(defaults, patch);
     return defaults;

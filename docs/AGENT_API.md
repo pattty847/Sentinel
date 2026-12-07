@@ -104,7 +104,7 @@ curl -s 'http://127.0.0.1:17100/api/v1/screenshot?name=wheel&target=heatmap&afte
 
 `paperPositionStyle` is a per-chart look setting on `POST /api/v1/heatmap/settings`: `"tag"` (default) shows a compact side, size and live PnL pill on the visible entry line; `"band"` restores full-width entry-to-mark PnL shading. The tag hides when entry is off-screen. Both values apply live and are returned in `heatmap/state.settings`.
 
-`timeZoneId` is a per-chart setting on the same endpoint: `"local"` (default, follows the GUI computer's zone), `"UTC"`, or an available IANA ID such as `"America/New_York"`. `GET /api/v1/schema` lists the accepted IDs. It changes chart labels and hour/day/week/month grid boundaries live, including DST transitions and Monday week starts. Settings > Chart > Time zone provides a searchable picker; the setting persists across restarts. The replaced `timeZone` key is rejected by the API and ignored in stored profiles (which start in Local). Candle buckets and every timestamp the API returns remain UTC epoch milliseconds. CVD `tpoSession` uses this zone for the selected 24 h/day, week or month calendar session and re-requests its history prefix when the zone changes. Named regional sessions retain their fixed UTC opens; `utcDay` remains explicitly UTC and `visible` remains anchored to the visible window.
+`timeZoneId` is a per-chart setting on the same endpoint: `"local"` (default, follows the GUI computer's zone), `"UTC"`, or an available IANA ID such as `"America/New_York"`. `GET /api/v1/schema` lists the accepted IDs. It changes chart labels and hour/day/week/month grid boundaries live, including DST transitions and Monday week starts. Settings > Chart > Time zone provides a searchable picker; the setting persists across restarts. The replaced `timeZone` key is rejected by the API and ignored in stored profiles (which start in Local). Candle buckets and every timestamp the API returns remain UTC epoch milliseconds. CVD `day` (default), `week`, and calendar-type `session` resets use this zone and re-request their history prefix when the zone changes. Named regional sessions retain their fixed UTC opens; `visible` remains anchored to the visible window. Pick UTC as the chart zone for UTC day/week resets.
 
 `bubblesOverFootprint` is a per-chart Look setting on the same endpoint: `"over"` (default) keeps trade bubble opacity unchanged; `"dim"` multiplies bubble fill and ring alpha by 0.35 while the renderer draws footprint numbers. Both values apply live and appear in `heatmap/state.settings`. `"under"` is unavailable because the fixed chart depth order (INV-113) already puts bubbles below chart text; moving them behind the footprint cell plane would change that order.
 
@@ -121,7 +121,7 @@ in `GET /api/v1/state` under `layers`. QML exposes them on
 | `footprintDustNotional` | finite nonnegative quote amount, 2500 | Footprint → Dust threshold (quote) |
 | `flowFooter` | boolean, false | Order flow → Show flow footer |
 | `cvdStripPx` | integer 0..400, 0 | Order flow → Strip height |
-| `cvdReset` | `visible` (default), `utcDay`, `tpoSession` | Order flow → Resets at |
+| `cvdReset` | `visible`, `day` (default), `week`, `session` | Order flow → Resets at |
 | `cvdStyle` | `line` (default), `area` | Order flow → Style |
 | `cvdFillAnchor` | `auto` (default), `zero`, `edge`, `none` | Order flow → Area fill anchor |
 
@@ -166,7 +166,7 @@ curl -s -H 'Content-Type: application/json' -d '{"footprint":true,"footprintInte
 | --- | --- | --- |
 | `flowFooter` | Boolean; per-bar DELTA / CUM / VOL footer | `false` |
 | `cvdStripPx` | Integer logical px, clamped to 0..400 by API and QML setters; 0 disables. Drawing also clamps to surface height. | `0` |
-| `cvdReset` | `visible`, `utcDay`, `tpoSession` | `visible` |
+| `cvdReset` | `visible`, `day`, `week`, `session` | `day` |
 | `cvdStyle` | `line`, `area` | `line` |
 | `cvdFillAnchor` | `auto`, `zero`, `edge`, `none` | `auto` |
 
@@ -188,22 +188,29 @@ bars after a lookup of the left edge; this mode needs no extra history.
 All modes use base asset units, autoscale visible values together with zero, and
 replace the forming bar's previous value.
 
-`utcDay` and `tpoSession` sum loaded bars from their reset boundary, including bars
-outside the viewport. `tpoSession` uses the configured `tpo.tpoSessionType` and
-resets at its session open. The 24 h/day, Monday week and calendar month use
-`SessionCalendar` in `timeZoneId`, including 23/25-hour DST days; named regional
-sessions keep their fixed UTC opens. Accumulation continues until the next open,
-including outside named-session hours. Changing the chart zone requests a new
-calendar-session history anchor and rejects a prefix with the old boundary. Only
-these two modes, while the strip or footer is enabled, request summary chunks
-from the earliest drawn bucket's reset boundary. The prefix has no fetch padding;
-it is folded into a cached scalar cumulative sum, rather than retained as GUI bars.
-The composed drawn window includes a screen of margin on each side, within the
-8,194-bucket surface limit. Panning inside a fully loaded reset period preserves
-its baseline. Until history reaches the boundary, the label says “CVD since HH:MM
-loaded” (with a date across days), in the chart time zone. Complete calendar
-sessions say “CVD since session start”. Complete coverage of earlier empty buckets
-counts as loaded. Each visible reset period tracks its own loaded start.
+`day`, `week` and `session` sum loaded bars from their reset boundary, including
+bars outside the viewport. Day (the default) starts at midnight in `timeZoneId`;
+Week starts Monday 00:00 there. Session uses the configured `tpo.tpoSessionType`:
+24 h/day, week and month use `SessionCalendar` in the chart zone, including
+23/25-hour DST days. Named regional sessions keep their fixed UTC opens.
+Accumulation continues until the next open, including outside named-session hours.
+Changing the chart zone requests a new calendar history anchor and rejects a
+prefix with the old boundary. The API accepts exactly `visible`, `day`, `week`,
+`session`. Removed `utcDay`, `tpoSession` and `none` values are rejected by the API
+and ignored in stored profiles, falling back to the default Day without migration.
+For UTC calendar resets, select UTC as the chart zone.
+
+The three period modes request summary chunks from the earliest drawn bucket's
+reset boundary while the strip or footer is enabled. The prefix has no fetch
+padding; it is folded into a cached scalar cumulative sum, rather than retained
+as GUI bars. The composed drawn window includes a screen of margin on each side,
+within the 8,194-bucket surface limit. Panning inside a fully loaded reset period
+preserves its baseline. Complete coverage says “CVD since day start”, “CVD since
+week start”, or “CVD since session start”; Visible window says “CVD since view
+start”. Until history reaches the boundary, the label names the mode and loaded
+start, e.g. “CVD day since HH:MM loaded” (with a date across days), in the chart
+zone. Complete coverage of earlier empty buckets counts as loaded. Each visible
+reset period tracks its own loaded start.
 
 One-second flow (also used by subsecond charts) temporarily reads bounded FHE1
 pages backed by server RAM and journal replay. Its retained window, including the
@@ -251,8 +258,9 @@ On an isolated lab at port 17116 (each command is process-only):
 ```sh
 curl -s -H 'Content-Type: application/json' -d '{"cvdStripPx":96,"persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
 curl -s -H 'Content-Type: application/json' -d '{"cvdReset":"visible","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
-curl -s -H 'Content-Type: application/json' -d '{"cvdReset":"utcDay","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
-curl -s -H 'Content-Type: application/json' -d '{"cvdReset":"tpoSession","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
+curl -s -H 'Content-Type: application/json' -d '{"cvdReset":"day","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
+curl -s -H 'Content-Type: application/json' -d '{"cvdReset":"week","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
+curl -s -H 'Content-Type: application/json' -d '{"cvdReset":"session","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
 curl -s -H 'Content-Type: application/json' -d '{"cvdStyle":"area","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
 curl -s -H 'Content-Type: application/json' -d '{"cvdStyle":"line","persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings
 curl -s -H 'Content-Type: application/json' -d '{"cvdStripPx":0,"persist":false}' http://127.0.0.1:17116/api/v1/heatmap/settings

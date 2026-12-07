@@ -1593,7 +1593,7 @@ TEST(FlowSettingsDialog, EveryControlAppliesPersistsAndResets) {
     HeatmapSettingsDialog dialog(&model, nullptr);
     const QJsonObject patch{{"footprintIntensity", "window"},
         {"footprintCandle", "full"}, {"footprintNumbers", false}, {"footprintDustNotional", 123.45},
-        {"flowFooter", true}, {"cvdStripPx", 128}, {"cvdReset", "utcDay"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"}};
+        {"flowFooter", true}, {"cvdStripPx", 128}, {"cvdReset", "week"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"}};
     for (auto it = patch.begin(); it != patch.end(); ++it) {
         const auto name = it.key().toUtf8();
         if (it->isString()) {
@@ -2580,10 +2580,10 @@ TEST(HeatmapSettingsDialogLook, PlainNamesAndAnAdvancedGroupForInternals) {
             EXPECT_NE(combo->itemText(i), combo->itemData(i).toString()) << key << " shows its raw value";
     }
     auto *reset = child<QComboBox>(dialog, "cvdReset");
-    EXPECT_EQ(reset->itemText(reset->findData("utcDay")), "UTC day");
+    EXPECT_EQ(reset->itemText(reset->findData("day")), "Day");
     // The keys stay: picking a plain name still writes the setting value.
-    reset->setCurrentIndex(reset->findData("tpoSession"));
-    EXPECT_EQ(model.settings().cvdReset, "tpoSession");
+    reset->setCurrentIndex(reset->findData("session"));
+    EXPECT_EQ(model.settings().cvdReset, "session");
 }
 
 // SET-5: one field style: every combo and spin box outside a table is one height
@@ -3463,6 +3463,41 @@ TEST(HeatmapSettingsDialogLook, TimeZoneSettingsReachDisplayTimeWithoutRenderer)
     EXPECT_EQ(display.format(0, "HH:mm"), "05:30"); // before Nepal's 1986 offset change
 }
 
+TEST(HeatmapSettingsDialogLook, TimeZoneCvdModesDefaultAndRestart) {
+    TempStore t;
+    EXPECT_EQ(t.reload().cvdReset, "day");
+    for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
+        t.settings.setValue("heatmap/main/cvdReset", removed);
+        EXPECT_EQ(t.reload().cvdReset, "day") << removed;
+        t.settings.setValue("heatmap/main/cvdReset", "week");
+        t.settings.setValue("layouts/lab/heatmap/main/cvdReset", removed);
+        EXPECT_EQ(t.store.restoreLayout("lab", "main", t.config).cvdReset, "day") << removed;
+    }
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    EXPECT_EQ(renderer.layers()->cvdReset(), "day");
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto* reset = child<QComboBox>(dialog, "cvdReset");
+    ASSERT_TRUE(reset);
+    EXPECT_EQ(reset->count(), 4);
+    EXPECT_EQ(reset->currentData().toString(), "day");
+    const QStringList values{"visible", "day", "week", "session"};
+    const QStringList labels{"Visible window", "Day", "Week", "Session"};
+    for (int i = 0; i < values.size(); ++i) {
+        EXPECT_EQ(reset->itemData(i).toString(), values[i]);
+        EXPECT_EQ(reset->itemText(i), labels[i]);
+        reset->setCurrentIndex(i); controls.syncNow();
+        EXPECT_EQ(QString::fromStdString(model.settings().cvdReset), values[i]);
+        EXPECT_EQ(renderer.layers()->cvdReset(), values[i]);
+        t.settings.sync();
+        QSettings restarted(t.settings.fileName(), QSettings::IniFormat);
+        HeatmapSettingsStore store(restarted);
+        HeatmapSettingsModel reopened(store, "main", t.config);
+        EXPECT_EQ(QString::fromStdString(reopened.settings().cvdReset), values[i]);
+    }
+}
+
 TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
     auto& display = DisplayTime::instance();
     const auto before = display.zoneId();
@@ -3470,12 +3505,14 @@ TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
     ASSERT_TRUE(display.setZone("UTC"));
     TempStore store;
     HeatmapSettingsModel model(store.store, "main", store.config);
-    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}, {"cvdReset", "tpoSession"}, {"flowFooter", true}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}, {"cvdReset", "session"}, {"flowFooter", true}}).isEmpty());
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
     const auto at = QDateTime(QDate(2026, 3, 8), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
     const auto midnight = at - 12 * 3600000;
-    for (const int type : {4, 5, 6}) {
+    for (const auto& [mode, type] : {std::pair{"day", 0}, {"day", 5}, {"week", 0}, {"week", 6},
+                                    {"session", 4}, {"session", 5}, {"session", 6}}) {
+        ASSERT_TRUE(model.apply({{"cvdReset", mode}}).isEmpty()); controls.syncNow();
         renderer.tpo()->setTpoSessionType(type);
         ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
         const auto utcAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
@@ -3483,7 +3520,7 @@ TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
         ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty()); controls.syncNow();
         EXPECT_EQ(history.count(), 1) << type;
         EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), utcAnchor + 5 * 3600000) << type;
-        if (type == 4) EXPECT_EQ(utcAnchor, midnight);
+        if (QString(mode) == "day" || (QString(mode) == "session" && type == 4)) EXPECT_EQ(utcAnchor, midnight);
     }
     // A named session's anchor does not change with the display zone.
     renderer.tpo()->setTpoSessionType(0);

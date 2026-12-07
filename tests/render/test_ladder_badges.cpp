@@ -1129,7 +1129,7 @@ TEST(LadderBadges, EnabledCvdWithoutDataLeavesBottomPillsInPlace) {
     EXPECT_EQ(rig.pills()[0].rect, original);
     rig.cvdData(); rig.draw();
     EXPECT_EQ(rig.pills()[0].rect.bottom(), original.bottom() - 96);
-    rig.cvd.reset = chart::CvdReset::UtcDay; rig.draw(); // wait for the matching reset data
+    rig.cvd.reset = chart::CvdReset::Week; rig.draw(); // wait for the matching reset data
     EXPECT_EQ(rig.pills()[0].rect, original);
     rig.cvdData(); rig.draw();
     EXPECT_EQ(rig.pills()[0].rect.bottom(), original.bottom() - 96);

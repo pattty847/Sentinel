@@ -17,12 +17,12 @@ enum class CvdFillAnchor { Auto, Zero, Edge, None };
 struct CvdPresentation {
     int stripPx = 0;
     bool flowFooter = false;
-    CvdReset reset = CvdReset::Visible;
+    CvdReset reset = CvdReset::Day;
     bool area = false;
     CvdFillAnchor fillAnchor = CvdFillAnchor::Auto;
     // GUI mailbox publication, read only during render sync (GUI is blocked).
     int64_t dataTimeframeMs = 0;
-    CvdReset dataReset = CvdReset::Visible;
+    CvdReset dataReset = CvdReset::Day;
     bool hasData = false;
     bool matches(int64_t timeframeMs) const {
         return hasData && dataReset == reset &&
@@ -40,7 +40,7 @@ struct CvdSnapshot {
     CvdSeries series;
     std::array<FlowFooterTotals, CvdSeries::kCapacity> totals{};
     int64_t timeframeMs = 0;
-    CvdReset reset = CvdReset::Visible;
+    CvdReset reset = CvdReset::Day;
     std::array<char, 80> label{};
     // The base asset the footer's values are in ("BTC" for BTC-USD): up to 20 characters,
     // the symbol rule's limit per side (AgentApiCodec, MainWindowGpu).

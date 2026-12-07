@@ -48,11 +48,10 @@ void footerTotals(CvdSnapshot& out, const FlowSeriesBuffer::Series& source) {
                   double(bar.sellVol) / bar.baseScale + double(bar.buyVol) / bar.baseScale, true};
     }
 }
-void baselineLabel(CvdSnapshot& out, int sessionType) {
-    const char* label = out.reset == CvdReset::Visible ? "CVD since view start" :
-        out.reset == CvdReset::UtcDay ? "CVD since UTC day" : "CVD since TPO session";
-    if (cvdFollowsChartZone(out.reset, sessionType)) label = "CVD since session start";
-    std::snprintf(out.label.data(), out.label.size(), "%s", label);
+void baselineLabel(CvdSnapshot& out) {
+    const char* mode = out.reset == CvdReset::Visible ? "view" : out.reset == CvdReset::Day ? "day" :
+        out.reset == CvdReset::Week ? "week" : "session";
+    std::snprintf(out.label.data(), out.label.size(), "CVD since %s start", mode);
     const auto loaded = out.series.incompleteStart();
     if (out.reset == CvdReset::Visible || loaded < 0 || !out.series.count) return;
     // Partial coverage is always labelled in the chart's chosen zone.
@@ -60,7 +59,7 @@ void baselineLabel(CvdSnapshot& out, int sessionType) {
     const auto last = DisplayTime::instance().at(out.series.points[size_t(out.series.count - 1)].timeMs);
     const auto text = at.toString(at.date() == last.date() ? QStringLiteral("HH:mm") : QStringLiteral("yyyy-MM-dd HH:mm")).toLatin1();
     // The shared atlas has no parentheses; keep its default texture unchanged.
-    std::snprintf(out.label.data(), out.label.size(), "CVD since %s loaded", text.constData());
+    std::snprintf(out.label.data(), out.label.size(), "CVD %s since %s loaded", mode, text.constData());
 }
 } // namespace
 CvdMailbox::CvdMailbox(CvdPresentation* presentation) : presentation_(presentation), back_(std::make_unique<CvdSnapshot>()), pending_(std::make_unique<CvdSnapshot>()) {}
@@ -109,7 +108,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, &tpo] {
         onFrameChanged();
         if (cvdFollowsChartZone(presentation_.reset, tpo.tpoSessionType()))
-            visibility.refreshCvdSessionHistory();
+            visibility.refreshCvdHistory();
     });
     apply();
 }
@@ -184,7 +183,7 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
     if (reset == CvdReset::Visible) {
         buildVisible(out, source, cam.drawnStartMs, cam.drawnEndMs);
         footerTotals(out, source);
-        baselineLabel(out, sessionType);
+        baselineLabel(out);
         return;
     }
     CvdResetBoundary resetBoundary(reset, sessionType, DisplayTime::instance().timeZone());
@@ -206,7 +205,7 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
         out.series.push(time, double(bar.delta) / bar.baseScale, boundary, visible, from);
     }
     footerTotals(out, source);
-    baselineLabel(out, sessionType);
+    baselineLabel(out);
 }
 void CvdFeed::publish() {
     timing_.start();

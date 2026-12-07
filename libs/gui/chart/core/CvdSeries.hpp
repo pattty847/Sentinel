@@ -7,7 +7,7 @@
 #include <limits>
 
 namespace chart {
-enum class CvdReset { Visible, UtcDay, TpoSession };
+enum class CvdReset { Visible, Day, Week, Session };
 struct CvdPoint {
     int64_t timeMs = 0, resetMs = 0;
     double value = 0;
@@ -17,7 +17,7 @@ struct CvdScale {
     double min = 0, max = 0;
     double fraction(double value) const { return (value - min) / (max - min); }
 };
-// Day/session resets consume loaded history; visible mode consumes only bars
+// Calendar/session resets consume loaded history; visible mode consumes only bars
 // starting inside the drawn window. Repeated forming times replace their value.
 class CvdSeries {
 public:
@@ -26,13 +26,6 @@ public:
     std::array<CvdPoint, kCapacity> points{};
     int count = 0;
     int overflow = 0; // visible points refused because the series was full
-    static int64_t resetStart(int64_t time, CvdReset rule, int64_t tpoStart) {
-        if (rule == CvdReset::Visible) return time;
-        if (rule == CvdReset::TpoSession) return tpoStart;
-        constexpr int64_t day = 86400000;
-        const auto remainder = time % day;
-        return time - remainder - (remainder < 0 ? day : 0);
-    }
     void clear() { count = 0; overflow = 0; started_ = false; total_ = prefix_ = 0; }
     bool push(int64_t time, double delta, int64_t reset, bool visible, int64_t loadedFrom = -1) {
         if (!std::isfinite(delta) || (started_ && time < lastTime_)) return false;

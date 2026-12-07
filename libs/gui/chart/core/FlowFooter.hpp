@@ -68,7 +68,7 @@ inline void footerUnit(const char* unit, char (&out)[kFooterUnitGlyphs + 1]) {
     out[n] = '\0';
 }
 inline const char* footerResetLabel(CvdReset reset) {
-    return reset == CvdReset::Visible ? "view" : reset == CvdReset::UtcDay ? "day" : "sess";
+    return reset == CvdReset::Visible ? "view" : reset == CvdReset::Day ? "day" : reset == CvdReset::Week ? "week" : "sess";
 }
 inline bool footerPill(double delta) { return std::isfinite(delta) && std::abs(delta) >= .01; }
 // Footer values in the chart number format; DELTA and CUM carry a '+' on positives.

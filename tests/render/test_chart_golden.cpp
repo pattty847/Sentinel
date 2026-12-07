@@ -14,6 +14,7 @@
 #include "SyntheticHmc2Fixture.hpp"
 #include "GoldenFlowSource.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
+#include "models/DisplayTime.hpp"
 #include "datasources/CandleSeriesBuffer.hpp"
 #include "lab/LabData.hpp"
 #include "lab/OffscreenQuick.hpp"
@@ -39,6 +40,7 @@
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QSettings>
+#include <QScopeGuard>
 #include <rhi/qrhi.h>
 #include <chrono>
 #include <cmath>
@@ -384,6 +386,10 @@ std::vector<Scene> scenes() {
         if (pixels(h.image) == plain) throw Failure("the footprint bands drew nothing");
     }});
     s.push_back({"15.cvd-strip", [](Harness& h) { // the cumulative-delta strip under the chart, with its value gutter
+        auto& display = DisplayTime::instance();
+        const auto before = display.zoneId();
+        const auto restore = qScopeGuard([&] { display.setZone(before); });
+        display.setZone("America/New_York"); // deterministic calendar default and partial-history clock
         useViewport(h);
         h.ugr->layers()->setCvdStripPx(80);
         GoldenFlowSource source;
