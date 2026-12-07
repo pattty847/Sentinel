@@ -1,3 +1,4 @@
+#include "../support/FixedDisplayTime.hpp"
 #include <gtest/gtest.h>
 #include "datasources/FlowSeriesBuffer.hpp"
 #include "datasources/FlowTimingProbe.hpp"
@@ -9,10 +10,12 @@
 #include "protocol/SentinelStreamClientParseHelpers.hpp"
 #include <future>
 #include "chart/core/CvdHistory.hpp"
+#include "models/DisplayTime.hpp"
 #include "datasources/RemoteGridDataSource.hpp"
 #include <QCoreApplication>
 #include <QEvent>
 #include <QEventLoop>
+#include <QScopeGuard>
 
 namespace {
 using Client = SentinelStreamClient;
@@ -275,6 +278,9 @@ TEST(FlowTimingProbe, ReportsCacheFetchAndLiveWithVisibleLatency) {
     EXPECT_EQ(filled->live, 1u); EXPECT_FALSE(filled->fetched);
 }
 TEST(FlowSeriesBuffer, SummaryPrefixKeepsCvdAndFooterStableAcrossPans) {
+    const auto before = DisplayTime::instance().zoneId();
+    const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
+    DisplayTime::instance().setZone("UTC");
     f::FlowChunkCache cache; f::FlowChunkView state; FlowSeriesBuffer buffer;
     for (int h=0; h<24; ++h) cacheHour(cache, h);
     auto first = std::make_unique<chart::CvdSnapshot>();
@@ -287,7 +293,7 @@ TEST(FlowSeriesBuffer, SummaryPrefixKeepsCvdAndFooterStableAcrossPans) {
         for (const auto& [time, record] : series->bars) EXPECT_TRUE(record.bar.rows.empty());
         MappingFrameContext frame; frame.activeTimeframeMs = H; frame.raster.valid = true;
         frame.raster.drawnStartMs = double(want.fromMs); frame.raster.drawnEndMs = double(want.toMs);
-        chart::CvdFeed::build(out, *series, frame, chart::CvdReset::UtcDay, 4);
+        chart::CvdFeed::build(out, *series, frame, chart::CvdReset::Day, 4);
     };
     build(2, *first); build(3, *pan);
     ASSERT_EQ(first->series.count, 2); ASSERT_EQ(pan->series.count, 2);
@@ -377,6 +383,10 @@ TEST_F(FlowDataSourceTest, OwnershipMetadataIsBoundedAndHostScoped) {
 TEST_F(FlowDataSourceTest, DestructionJoinsServiceBeforeStreamClient) { checkDestructionOrder(); }
 
 TEST_F(FlowDataSourceTest, CvdSecondBarsRespectCapAndLabelActualLoadedTime) {
+    auto& display = DisplayTime::instance();
+    const auto before = display.zoneId();
+    const auto restore = qScopeGuard([&] { display.setZone(before); });
+    display.setZone("UTC"); // this fixture pins a UTC clock, independent of the default and host
     ready(); now(T+20*H); select("BTC-USD", 1000, T+12*H, T+15*H);
     source.setFlowViewport("BTC-USD",1000,T+12*H,T+15*H,T,true); settle();
     for (int i=0; i<40 && secondFlight(); ++i) secondPage();
@@ -387,8 +397,8 @@ TEST_F(FlowDataSourceTest, CvdSecondBarsRespectCapAndLabelActualLoadedTime) {
     auto out=std::make_unique<chart::CvdSnapshot>(); MappingFrameContext frame;
     frame.activeTimeframeMs=1000; frame.raster.valid=true;
     frame.raster.drawnStartMs=T+12*H; frame.raster.drawnEndMs=T+15*H;
-    chart::CvdFeed::build(*out,*series,frame,chart::CvdReset::UtcDay,4);
-    EXPECT_STREQ(out->label.data(),"CVD since 12:43 loaded");
+    chart::CvdFeed::build(*out,*series,frame,chart::CvdReset::Day,4);
+    EXPECT_STREQ(out->label.data(),"CVD day since 12:43 loaded");
     EXPECT_TRUE(out->totals[0].valid); EXPECT_EQ(out->totals[0].delta,1);
 }
 TEST_F(FlowDataSourceTest, ColdSecondReplayRejectsPreviousSelectionAndDuplicatePages) {

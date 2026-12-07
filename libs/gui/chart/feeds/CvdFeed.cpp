@@ -49,17 +49,17 @@ void footerTotals(CvdSnapshot& out, const FlowSeriesBuffer::Series& source) {
     }
 }
 void baselineLabel(CvdSnapshot& out) {
-    const char* label = out.reset == CvdReset::Visible ? "CVD since view start" :
-        out.reset == CvdReset::UtcDay ? "CVD since UTC day" : "CVD since TPO session";
-    std::snprintf(out.label.data(), out.label.size(), "%s", label);
+    const char* mode = out.reset == CvdReset::Visible ? "view" : out.reset == CvdReset::Day ? "day" :
+        out.reset == CvdReset::Week ? "week" : "session";
+    std::snprintf(out.label.data(), out.label.size(), "CVD since %s start", mode);
     const auto loaded = out.series.incompleteStart();
     if (out.reset == CvdReset::Visible || loaded < 0 || !out.series.count) return;
-    // The display zone's clock; the reset boundary itself stays UTC-defined.
+    // Partial coverage is always labelled in the chart's chosen zone.
     const auto at = DisplayTime::instance().at(loaded);
     const auto last = DisplayTime::instance().at(out.series.points[size_t(out.series.count - 1)].timeMs);
     const auto text = at.toString(at.date() == last.date() ? QStringLiteral("HH:mm") : QStringLiteral("yyyy-MM-dd HH:mm")).toLatin1();
     // The shared atlas has no parentheses; keep its default texture unchanged.
-    std::snprintf(out.label.data(), out.label.size(), "CVD since %s loaded", text.constData());
+    std::snprintf(out.label.data(), out.label.size(), "CVD %s since %s loaded", mode, text.constData());
 }
 } // namespace
 CvdMailbox::CvdMailbox(CvdPresentation* presentation) : presentation_(presentation), back_(std::make_unique<CvdSnapshot>()), pending_(std::make_unique<CvdSnapshot>()) {}
@@ -105,7 +105,11 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     connect(view.viewPtr(), &GridViewState::viewportChanged, this, &CvdFeed::onFrameChanged);
     connect(&view, &ChartViewController::symbolChanged, this, &CvdFeed::onFrameChanged); // selects the symbol
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &CvdFeed::onFrameChanged);
-    connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, &CvdFeed::onFrameChanged);
+    connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, &tpo] {
+        onFrameChanged();
+        if (cvdFollowsChartZone(presentation_.reset, tpo.tpoSessionType()))
+            visibility.refreshCvdHistory();
+    });
     apply();
 }
 void CvdFeed::bindSource(IGridDataSource& source) {
@@ -169,7 +173,7 @@ void CvdFeed::reportTiming(const FlowSeriesBuffer::Series* series, const Mapping
 }
 int64_t CvdFeed::historyAnchor(int64_t start, int64_t timeframe) const {
     return cvdHistoryAnchor(start, timeframe, presentation_.stripPx || presentation_.flowFooter, presentation_.reset,
-                            ports_.sessionType ? ports_.sessionType() : 4);
+                            ports_.sessionType ? ports_.sessionType() : 4, DisplayTime::instance().timeZone());
 }
 void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
                     const MappingFrameContext& frame, CvdReset reset, int sessionType) {
@@ -182,9 +186,10 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
         baselineLabel(out);
         return;
     }
+    CvdResetBoundary resetBoundary(reset, sessionType, DisplayTime::instance().timeZone());
     int64_t period = std::numeric_limits<int64_t>::min(), from = 0;
     if (source.anchorMs >= 0 && source.prefixThroughMs > source.anchorMs) {
-        const auto prefixPeriod = cvdResetBoundary(source.prefixThroughMs - 1, reset, sessionType);
+        const auto prefixPeriod = resetBoundary.at(source.prefixThroughMs - 1);
         if (prefixPeriod == source.anchorMs) {
             period = prefixPeriod;
             from = source.loadedFromMs;
@@ -194,7 +199,7 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
     for (const auto& [time, record] : source.bars) {
         const auto& bar = record.bar;
         if (bar.baseScale <= 0 || bar.timeframeMs != out.timeframeMs) continue;
-        const auto boundary = cvdResetBoundary(time, reset, sessionType);
+        const auto boundary = resetBoundary.at(time);
         if (boundary != period) { period = boundary; from = loadedStart(source, time, boundary); }
         const bool visible = double(time) < cam.drawnEndMs && double(time) + out.timeframeMs > cam.drawnStartMs;
         out.series.push(time, double(bar.delta) / bar.baseScale, boundary, visible, from);

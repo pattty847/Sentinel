@@ -6,6 +6,8 @@
 // test_ugr_gpu) on the selected QRhi backend and skip with the reason when it
 // cannot create one: a skipped case is no result. Header/menu cases need no GPU.
 // Every QSettings is a temporary INI file (never the owner's).
+#include "../support/FixedDisplayTime.hpp"
+#include "models/DisplayTime.hpp"
 #include <QScopeGuard>
 #include "../support/TestPaths.hpp"
 #include "UnifiedGridRenderer.h"
@@ -4207,7 +4209,7 @@ TEST(CvdKnobs, QmlAndAgentPortPersistAndProcessOnlyChangesStayLocal) {
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
     auto* layers = renderer.layers();
-    EXPECT_EQ(layers->cvdStripPx(), 0); EXPECT_EQ(layers->cvdReset(), "visible"); EXPECT_EQ(layers->cvdStyle(), "line");
+    EXPECT_EQ(layers->cvdStripPx(), 0); EXPECT_EQ(layers->cvdReset(), "day"); EXPECT_EQ(layers->cvdStyle(), "line");
     EXPECT_EQ(layers->cvdFillAnchor(), "auto");
     ASSERT_TRUE(QQmlProperty::write(layers, "cvdStripPx", 96));
     ASSERT_TRUE(QQmlProperty::write(layers, "cvdReset", "visible"));
@@ -4219,7 +4221,7 @@ TEST(CvdKnobs, QmlAndAgentPortPersistAndProcessOnlyChangesStayLocal) {
     auto saved = store.reload();
     EXPECT_EQ(saved.cvdStripPx, 96); EXPECT_EQ(saved.cvdReset, "visible"); EXPECT_EQ(saved.cvdStyle, "area");
     EXPECT_EQ(saved.cvdFillAnchor, "edge");
-    const QJsonObject patch{{"cvdStripPx", 128}, {"cvdReset", "tpoSession"}, {"cvdStyle", "line"}, {"cvdFillAnchor", "none"}};
+    const QJsonObject patch{{"cvdStripPx", 128}, {"cvdReset", "session"}, {"cvdStyle", "line"}, {"cvdFillAnchor", "none"}};
     ASSERT_TRUE(model.apply(ChartAgentPort::footprintPatch(patch), false).isEmpty()); controls.syncNow();
     for (auto it = patch.begin(); it != patch.end(); ++it) EXPECT_EQ(renderer.agentPort().footprintSettings()[it.key()], it.value());
     saved = store.reload();
@@ -4237,7 +4239,7 @@ TEST(CvdKnobs, QmlAndAgentPortPersistAndProcessOnlyChangesStayLocal) {
 TEST(CvdFeed, RemoteHistoryAndFormingReplacementWorkWithoutFootprintAtAnyZoom) {
     RemoteGridDataSource source("127.0.0.1", "1");
     chart::CvdLayer layer;
-    layer.presentation().reset = chart::CvdReset::UtcDay;
+    layer.presentation().reset = chart::CvdReset::Day;
     chart::CvdFeed feed(layer.mailbox(), layer.presentation());
     MappingFrameContext frame;
     frame.activeTimeframeMs = 1000;
@@ -4272,8 +4274,9 @@ TEST(CvdKnobs, BothApiRoutesPersistAllStyleFields) {
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
     for (const char* path : {"/api/v1/layers", "/api/v1/heatmap/settings"}) {
         for (const char* body : {R"({"flowFooter":true,"cvdStripPx":96,"cvdReset":"visible","cvdStyle":"area","cvdFillAnchor":"edge"})",
-                                R"({"flowFooter":false,"cvdStripPx":0,"cvdReset":"utcDay","cvdStyle":"line","cvdFillAnchor":"none"})",
-                                R"({"cvdStripPx":64,"cvdReset":"tpoSession","cvdStyle":"area","cvdFillAnchor":"auto"})"}) {
+                                R"({"flowFooter":false,"cvdStripPx":0,"cvdReset":"day","cvdStyle":"line","cvdFillAnchor":"none"})",
+                                R"({"cvdReset":"week"})",
+                                R"({"cvdStripPx":64,"cvdReset":"session","cvdStyle":"area","cvdFillAnchor":"auto"})"}) {
             const auto validated = AgentApi::validateControl({"POST", path, {}, body}, std::nullopt);
             ASSERT_EQ(validated.status, 200);
             const auto patch = validated.body.layers.isEmpty() ? validated.body.heatmapSettings
@@ -4290,7 +4293,7 @@ TEST(CvdKnobs, BothApiRoutesPersistAllStyleFields) {
 
 TEST(CvdFeed, FallbackAccumulatesWhileOffAndCanEnableWithoutAnotherBatch) {
     chart::CvdLayer layer;
-    layer.presentation().reset = chart::CvdReset::UtcDay;
+    layer.presentation().reset = chart::CvdReset::Day;
     chart::CvdFeed feed(layer.mailbox(), layer.presentation());
     MappingFrameContext frame;
     frame.activeTimeframeMs = 1000; frame.raster.valid = true;
@@ -4330,22 +4333,24 @@ TEST(CvdKnobs, HeightClampsAndPersistsOnQmlAndBothApiRoutes) {
     direct.cvdStripPx = INT_MAX; heatmap::clampSettings(direct); EXPECT_EQ(direct.cvdStripPx, 400);
 }
 
-TEST(CvdKnobs, RemovedResetIsRejectedByQmlAndNormalisedOnlyOnLoad) {
+TEST(CvdKnobs, RemovedResetIsRejectedByQmlAndIgnoredOnLoad) {
     TempStore store;
-    EXPECT_EQ(store.reload().cvdReset, "visible");
-    store.settings.setValue("heatmap/main/cvdReset", "none");
-    EXPECT_EQ(store.reload().cvdReset, "visible");
-    // A saved layout must also choose the default, even over a current day reset.
-    store.settings.setValue("heatmap/main/cvdReset", "utcDay");
-    store.settings.setValue("layouts/lab/heatmap/main/cvdReset", "none");
-    EXPECT_EQ(store.store.restoreLayout("lab", "main", store.config).cvdReset, "visible");
+    EXPECT_EQ(store.reload().cvdReset, "day");
+    for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
+        store.settings.setValue("heatmap/main/cvdReset", removed);
+        EXPECT_EQ(store.reload().cvdReset, "day");
+        store.settings.setValue("layouts/lab/heatmap/main/cvdReset", removed);
+        EXPECT_EQ(store.store.restoreLayout("lab", "main", store.config).cvdReset, "day");
+    }
     HeatmapSettingsModel model(store.store, "main", store.config);
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
-    EXPECT_EQ(renderer.layers()->cvdReset(), "visible");
-    ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "cvdReset", "utcDay")); controls.syncNow();
-    ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "cvdReset", "none")); controls.syncNow();
-    EXPECT_EQ(renderer.layers()->cvdReset(), "utcDay"); EXPECT_EQ(store.reload().cvdReset, "utcDay");
+    EXPECT_EQ(renderer.layers()->cvdReset(), "day");
+    ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "cvdReset", "week")); controls.syncNow();
+    for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
+        ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "cvdReset", removed)); controls.syncNow();
+        EXPECT_EQ(renderer.layers()->cvdReset(), "week"); EXPECT_EQ(store.reload().cvdReset, "week");
+    }
 }
 
 TEST(FlowFooterKnob, QmlPersistsAgentPatchIsReportedAndRestoreKeepsIt) {
@@ -4366,15 +4371,18 @@ TEST(FlowFooterKnob, QmlPersistsAgentPatchIsReportedAndRestoreKeepsIt) {
 }
 
 TEST(FlowFooterKnob, FooterAloneExtendsHistoryAndResetChangesRequestHistory) {
+    const auto before = DisplayTime::instance().zoneId();
+    const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
+    DisplayTime::instance().setZone("UTC");
     UnifiedGridRenderer renderer;
     auto* visibility = renderer.layers();
     QSignalSpy history(visibility, &chart::LayerVisibility::cvdHistoryChanged);
-    visibility->setCvdReset("utcDay");
+    visibility->setCvdReset("day");
     EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(3600000, 1000), -1);
     visibility->setFlowFooter(true);
     EXPECT_EQ(history.count(), 1);
     EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(3600000, 1000), 0);
-    visibility->setCvdReset("tpoSession"); EXPECT_EQ(history.count(), 2);
+    visibility->setCvdReset("session"); EXPECT_EQ(history.count(), 2);
     visibility->refreshCvdSessionHistory(); EXPECT_EQ(history.count(), 3);
     visibility->setFlowFooter(false);
     EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(3600000, 1000), -1);

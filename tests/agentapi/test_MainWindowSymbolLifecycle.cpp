@@ -1,3 +1,5 @@
+#include "../support/FixedDisplayTime.hpp"
+#include "models/DisplayTime.hpp"
 #include "MainWindowGpu.h"
 #include "ChartModeController.h"
 #include "../render/BookTopFixture.hpp"
@@ -1336,6 +1338,8 @@ TEST(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
 }
 
 TEST(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnchor) {
+    const auto before = DisplayTime::instance().zoneId();
+    const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -1356,14 +1360,16 @@ TEST(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnch
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_TRUE(captured->flowRequests.back().rows);
     renderer->layers()->setFootprintEnabled(false); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_FALSE(captured->flowRequests.back().rows);
+    DisplayTime::instance().setZone("UTC");
+    renderer->layers()->setCvdReset("visible");
     captured->flowRequests.clear();
     renderer->layers()->setCvdStripPx(96); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, -1);
     EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);
     EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
-    renderer->layers()->setCvdReset("utcDay"); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    renderer->layers()->setCvdReset("day"); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, day);
-    renderer->layers()->setCvdReset("tpoSession"); renderer->tpo()->setTpoSessionType(0);
+    renderer->layers()->setCvdReset("session"); renderer->tpo()->setTpoSessionType(0);
     QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, day + 13 * hour);
     captured->flowRequests.clear(); renderer->tpo()->setTpoSessionType(1);

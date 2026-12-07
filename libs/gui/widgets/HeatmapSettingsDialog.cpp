@@ -10,6 +10,8 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QCompleter>
+#include <QLineEdit>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -91,7 +93,8 @@ QString dialogStyle() {
 }
 
 // Fields: one height and three widths (the smallest that fits the longest
-// choice or value), except inside tables, which size their own cells.
+// choice or value), except the searchable time zone, which fits its IANA IDs,
+// and tables, which size their own cells.
 constexpr int kFieldHeight = 24, kFieldChrome = 30; // 6 px inset, 22 px chevrons, 2 px border
 constexpr int kFieldWidths[] = {64, 96, 128};
 int fieldTextWidth(const QWidget *field) {
@@ -114,6 +117,9 @@ void sizeField(QWidget *field) {
     int width = kFieldWidths[std::size(kFieldWidths) - 1];
     for (int w : kFieldWidths)
         if (need <= w) { width = w; break; }
+    // The editable combo also reserves space inside its line edit; leave room
+    // for those insets and the cursor as well as the outer field chrome.
+    if (field->objectName() == "timeZoneId") width = std::max(width, need + kFieldChrome);
     field->setFixedSize(width, kFieldHeight);
 }
 void applyFieldStyle(QWidget *page) {
@@ -462,7 +468,7 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
 
 QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
     if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
-                                "timeZone",
+                                "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
     if (tab == "Look")
@@ -1058,18 +1064,34 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     height->setSuffix(" px"); height->setSpecialValueText("Off"); rows->addRow("Strip height", height);
     describe(rows, height, "Cumulative volume delta strip height in pixels. Zero hides the strip.");
     connect(height, &QSpinBox::valueChanged, this, [this](int value) { apply({{"cvdStripPx", value}}); });
-    combo(rows, cvd, "cvdReset", "Resets at", {{"UTC day", "utcDay"}, {"Visible window", "visible"}, {"TPO session", "tpoSession"}}, "Anchor cumulative delta at UTC midnight, the visible window, or the TPO session open.");
+    combo(rows, cvd, "cvdReset", "Resets at", {{"Visible window", "visible"}, {"Day", "day"}, {"Week", "week"}, {"Session", "session"}}, "Visible window starts at the first visible bar. Day starts at midnight and Week at Monday midnight in the chart time zone. Session uses the TPO selection: calendar days, weeks and months follow the chart time zone; named regional sessions keep their fixed UTC opens.");
     combo(rows, cvd, "cvdStyle", "Style", {{"Line", "line"}, {"Area", "area"}}, "Draw cumulative volume delta as a line or a filled area around zero.");
     combo(rows, cvd, "cvdFillAnchor", "Area fill anchor", {{"Auto", "auto"}, {"Zero", "zero"}, {"Plot edge", "edge"}, {"None", "none"}},
           "Auto fills to zero when crossed, or to the near plot edge for one-sign data. Edge also fills to zero when crossed. None draws the line only.");
     form->addRow(cvd);
 }
 void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
-    auto* zone = new QComboBox(page); zone->setObjectName("timeZone");
-    zone->addItem("UTC", "utc"); zone->addItem("Local", "local");
+    auto* zone = new QComboBox(page); zone->setObjectName("timeZoneId");
+    zone->setEditable(true);
+    zone->setInsertPolicy(QComboBox::NoInsert);
+    zone->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    zone->setMaxVisibleItems(12);
+    for (const auto& id : heatmap::availableTimeZoneIds())
+        zone->addItem(id == "local" ? QStringLiteral("Local (system)") : id, id);
+    zone->lineEdit()->setPlaceholderText("Search time zones");
+    zone->setAccessibleName("Time zone");
+    zone->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    zone->completer()->setFilterMode(Qt::MatchContains);
+    zone->completer()->setCompletionMode(QCompleter::PopupCompletion);
     form->addRow("Time zone", zone);
-    describe(form, zone, "Show every chart time in UTC or in this computer's local time zone. Candles and sessions still start at their UTC times.");
-    connect(zone, &QComboBox::currentIndexChanged, this, [this, zone] { apply({{"timeZone", zone->currentData().toString()}}); });
+    describe(form, zone, "Search by city or region. Chart times and day, week and month grid lines follow this zone, including daylight saving. Unavailable zones fall back to Local (system).");
+    connect(zone, &QComboBox::currentIndexChanged, zone, [zone] { zone->lineEdit()->setCursorPosition(0); });
+    connect(zone, &QComboBox::activated, this, [this, zone](int index) {
+        if (index >= 0) apply({{"timeZoneId", zone->itemData(index).toString()}});
+        zone->lineEdit()->setCursorPosition(0); // also when reselecting the saved choice
+    });
+    // Unmatched search text is never a setting; restore the saved choice on blur.
+    connect(zone->lineEdit(), &QLineEdit::editingFinished, this, [this] { refreshFromModel(); });
 }
 void HeatmapSettingsDialog::refreshFlowControls() {
     const auto values = heatmap::settingsJson(m_model->settings());
@@ -1158,7 +1180,11 @@ void HeatmapSettingsDialog::refreshFromModel() {
         widget->setValue(value);
     };
     refreshFlowControls();
-    if (auto *zone = findChild<QComboBox *>("timeZone")) { const QSignalBlocker block(zone); zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZone)))); }
+    if (auto *zone = findChild<QComboBox *>("timeZoneId")) {
+        const QSignalBlocker block(zone);
+        zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZoneId))));
+        zone->lineEdit()->setCursorPosition(0);
+    }
     {
         const QSignalBlocker a(m_showLabels), b(m_labelCurrency);
         m_showLabels->setChecked(s.showLabels);

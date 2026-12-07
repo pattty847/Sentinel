@@ -4,6 +4,7 @@
 // Widgets run offscreen; every QSettings is a temporary INI file (never the
 // owner's). GPU cases (a UnifiedGridRenderer over the synthetic HMC2 recording,
 // as test_ugr_gpu) skip with the reason when no QRhi can be created.
+#include "../support/FixedDisplayTime.hpp"
 #include "UnifiedGridRenderer.h"
 #include "../support/TestPaths.hpp"
 #include "config/TooltipHelp.hpp"
@@ -41,6 +42,8 @@
 #include <QStandardItemModel>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCompleter>
+#include <QLineEdit>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -1591,7 +1594,7 @@ TEST(FlowSettingsDialog, EveryControlAppliesPersistsAndResets) {
     HeatmapSettingsDialog dialog(&model, nullptr);
     const QJsonObject patch{{"footprintIntensity", "window"},
         {"footprintCandle", "full"}, {"footprintNumbers", false}, {"footprintDustNotional", 123.45},
-        {"flowFooter", true}, {"cvdStripPx", 128}, {"cvdReset", "utcDay"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"}};
+        {"flowFooter", true}, {"cvdStripPx", 128}, {"cvdReset", "week"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"}};
     for (auto it = patch.begin(); it != patch.end(); ++it) {
         const auto name = it.key().toUtf8();
         if (it->isString()) {
@@ -2578,15 +2581,15 @@ TEST(HeatmapSettingsDialogLook, PlainNamesAndAnAdvancedGroupForInternals) {
             EXPECT_NE(combo->itemText(i), combo->itemData(i).toString()) << key << " shows its raw value";
     }
     auto *reset = child<QComboBox>(dialog, "cvdReset");
-    EXPECT_EQ(reset->itemText(reset->findData("utcDay")), "UTC day");
+    EXPECT_EQ(reset->itemText(reset->findData("day")), "Day");
     // The keys stay: picking a plain name still writes the setting value.
-    reset->setCurrentIndex(reset->findData("tpoSession"));
-    EXPECT_EQ(model.settings().cvdReset, "tpoSession");
+    reset->setCurrentIndex(reset->findData("session"));
+    EXPECT_EQ(model.settings().cvdReset, "session");
 }
 
 // SET-5: one field style: every combo and spin box outside a table is one height
-// and one of three widths, on a bg2 fill.
-TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
+// and one of three widths, on a bg2 fill; the searchable zone fits full IANA IDs.
+TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidthsExceptTimeZone) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     UnifiedGridRenderer renderer;
@@ -2608,6 +2611,10 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
         EXPECT_EQ(field->minimumHeight(), 24);
         EXPECT_EQ(field->maximumHeight(), 24);
         EXPECT_EQ(field->minimumWidth(), field->maximumWidth());
+        if (field->objectName() == "timeZoneId") {
+            EXPECT_GE(field->minimumWidth(), field->fontMetrics().horizontalAdvance("America/Argentina/Buenos_Aires") + 30);
+            continue;
+        }
         EXPECT_TRUE(field->minimumWidth() == 64 || field->minimumWidth() == 96 || field->minimumWidth() == 128)
             << field->minimumWidth();
     }
@@ -3349,6 +3356,7 @@ TEST_F(HeatmapChartUi, TheHeaderNamesVeiledAvailability) {
 // The Time zone setting re-labels the resolution notice at once, through the chart's
 // controls (no restart), and states the active zone; UTC returns the original text.
 TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
+    ASSERT_TRUE(model->apply({{"timeZoneId", "UTC"}}).isEmpty());
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     pick(100);
@@ -3358,13 +3366,13 @@ TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
     const QString utc = layer().resolutionIndicator();
     ASSERT_TRUE(utc.contains(" UTC (")) << utc.toStdString();
     DisplayTime::instance().setLocalZone(QTimeZone("Asia/Kolkata"));
-    ASSERT_TRUE(model->apply({{"timeZone", "local"}}).isEmpty());
+    ASSERT_TRUE(model->apply({{"timeZoneId", "local"}}).isEmpty());
     syncUi();
     const QString local = layer().resolutionIndicator();
     EXPECT_TRUE(local.contains(" UTC+5:30 (")) << local.toStdString();
     EXPECT_NE(local.section(" in ", 1), utc.section(" in ", 1)) << "the times are local";
     EXPECT_EQ(header->tickWarning(), local);
-    ASSERT_TRUE(model->apply({{"timeZone", "utc"}}).isEmpty());
+    ASSERT_TRUE(model->apply({{"timeZoneId", "UTC"}}).isEmpty());
     syncUi();
     EXPECT_EQ(layer().resolutionIndicator(), utc);
     // A system zone change in Local mode reaches the cached header text through the
@@ -3373,7 +3381,7 @@ TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
     system = "America/New_York";
     DisplayTime::instance().setSystemZoneIdSource([] { return system; });
     DisplayTime::instance().setLocalZone(QTimeZone()); // follow the (fake) system zone
-    ASSERT_TRUE(model->apply({{"timeZone", "local"}}).isEmpty());
+    ASSERT_TRUE(model->apply({{"timeZoneId", "local"}}).isEmpty());
     syncUi();
     ASSERT_TRUE(header->tickWarning().contains(" UTC-")) << header->tickWarning().toStdString();
     system = "Asia/Kolkata";
@@ -3381,28 +3389,220 @@ TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
     syncUi(); // pumps events only
     EXPECT_TRUE(header->tickWarning().contains(" UTC+5:30 (")) << header->tickWarning().toStdString();
     EXPECT_EQ(header->tickWarning(), layer().resolutionIndicator());
-    ASSERT_TRUE(model->apply({{"timeZone", "utc"}}).isEmpty());
+    ASSERT_TRUE(model->apply({{"timeZoneId", "UTC"}}).isEmpty());
     DisplayTime::instance().setSystemZoneIdSource({});
     DisplayTime::instance().setLocalZone(QTimeZone());
 }
 
-// The Chart tab's Time zone row writes the setting under plain names.
-TEST(HeatmapSettingsDialogLook, TimeZoneRowWritesTheSetting) {
+// Selected zone names fit without horizontal scrolling, including long IANA IDs.
+TEST(HeatmapSettingsDialogLook, TimeZoneSelectedTextFitsAndStartsAtTheLeftEdge) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
-    auto *zone = child<QComboBox>(dialog, "timeZone");
+    auto* zone = child<QComboBox>(dialog, "timeZoneId");
+    ASSERT_TRUE(zone && zone->lineEdit());
+    EXPECT_EQ(zone->lineEdit()->cursorPosition(), 0); // initial Local selection
+    EXPECT_GE(zone->minimumWidth(), zone->fontMetrics().horizontalAdvance("Local (system)") + 30);
+    dialog.show();
+    QCoreApplication::processEvents();
+    const auto margins = zone->lineEdit()->textMargins();
+    const int textWidth = zone->lineEdit()->contentsRect().width() - margins.left() - margins.right() - 4;
+    for (int index = 0; index < zone->count(); ++index)
+        EXPECT_GE(textWidth, zone->lineEdit()->fontMetrics().horizontalAdvance(zone->itemText(index)))
+            << zone->itemText(index).toStdString();
+    for (const auto* id : {"UTC", "America/Argentina/Buenos_Aires", "local"}) {
+        SCOPED_TRACE(id);
+        const int index = zone->findData(id);
+        ASSERT_GE(index, 0);
+        zone->setCurrentIndex(index);
+        emit zone->activated(index);
+        QCoreApplication::processEvents();
+        const auto text = zone->itemText(index);
+        EXPECT_EQ(zone->lineEdit()->text(), text);
+        EXPECT_EQ(zone->lineEdit()->cursorPosition(), 0);
+        zone->lineEdit()->setCursorPosition(text.size()); // a scrolled edit before an API/model refresh
+        dialog.refreshFromModel();
+        EXPECT_EQ(zone->lineEdit()->cursorPosition(), 0);
+    }
+}
+
+// The picker offers the full IANA set and filters without committing search text.
+TEST(HeatmapSettingsDialogLook, TimeZonePickerSearchAndRestart) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *zone = child<QComboBox>(dialog, "timeZoneId");
     ASSERT_TRUE(zone);
-    EXPECT_EQ(zone->currentData().toString(), "utc");
-    EXPECT_EQ(zone->itemText(zone->findData("local")), "Local");
-    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Chart").contains("timeZone"));
-    zone->setCurrentIndex(zone->findData("local"));
-    EXPECT_EQ(model.settings().timeZone, "local");
-    EXPECT_EQ(t.reload().timeZone, "local");
-    ASSERT_TRUE(model.apply({{"timeZone", "utc"}}).isEmpty());
+    EXPECT_EQ(zone->currentData().toString(), "local");
+    EXPECT_EQ(zone->itemText(0), "Local (system)");
+    EXPECT_EQ(zone->itemText(1), "UTC");
+    for (const auto& id : QTimeZone::availableTimeZoneIds())
+        EXPECT_GE(zone->findData(QString::fromUtf8(id)), 0) << id.constData();
+    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Chart").contains("timeZoneId"));
+    ASSERT_TRUE(zone->isEditable());
+    zone->lineEdit()->selectAll();
+    QTest::keyClicks(zone->lineEdit(), "kAtHmAnDu");
+    auto* completer = zone->completer();
+    ASSERT_TRUE(completer);
+    EXPECT_EQ(completer->completionCount(), 1);
+    EXPECT_EQ(completer->currentCompletion(), "Asia/Kathmandu");
+    EXPECT_EQ(model.settings().timeZoneId, "local") << "searching does not save";
+    const int index = zone->findData("Asia/Kathmandu");
+    ASSERT_GE(index, 0);
+    zone->setCurrentIndex(index);
+    emit zone->activated(index);
+    EXPECT_EQ(model.settings().timeZoneId, "Asia/Kathmandu");
+    t.settings.sync();
+    QSettings restarted(t.settings.fileName(), QSettings::IniFormat);
+    HeatmapSettingsStore store(restarted);
+    HeatmapSettingsModel reopened(store, "main", t.config);
+    HeatmapSettingsDialog reopenedDialog(&reopened, nullptr);
+    EXPECT_EQ(reopened.settings().timeZoneId, "Asia/Kathmandu");
+    EXPECT_EQ(child<QComboBox>(reopenedDialog, "timeZoneId")->currentData().toString(), "Asia/Kathmandu");
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty());
     dialog.refreshFromModel();
-    EXPECT_EQ(zone->currentData().toString(), "utc");
-    EXPECT_FALSE(model.apply({{"timeZone", "America/New_York"}}).isEmpty());
+    EXPECT_EQ(zone->currentData().toString(), "UTC");
+    EXPECT_FALSE(model.apply({{"timeZoneId", "Not/A_Zone"}}).isEmpty());
+    EXPECT_EQ(model.settings().timeZoneId, "UTC");
+    zone->lineEdit()->selectAll();
+    QTest::keyClicks(zone->lineEdit(), "no-such-zone");
+    EXPECT_EQ(completer->completionCount(), 0);
+    emit zone->lineEdit()->editingFinished();
+    EXPECT_EQ(zone->currentText(), "UTC");
+    EXPECT_EQ(model.settings().timeZoneId, "UTC");
+}
+
+TEST(HeatmapSettingsDialogLook, TimeZoneDefaultsLocalAndDeletesOldKey) {
+    TempStore t;
+    EXPECT_EQ(t.reload().timeZoneId, "local");
+    t.settings.setValue("heatmap/main/timeZone", "utc");
+    EXPECT_EQ(t.reload().timeZoneId, "local");
+    EXPECT_FALSE(t.settings.contains("heatmap/main/timeZone"));
+    const auto current = t.reload();
+    t.settings.setValue("heatmap/main/timeZone", "utc");
+    t.store.save("main", current);
+    EXPECT_FALSE(t.settings.contains("heatmap/main/timeZone"));
+    t.settings.setValue("layouts/lab/heatmap/main/timeZone", "utc");
+    t.store.restoreLayout("lab", "main", t.config);
+    EXPECT_FALSE(t.settings.contains("layouts/lab/heatmap/main/timeZone"));
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    EXPECT_FALSE(model.apply({{"timeZone", "utc"}}).isEmpty());
+    EXPECT_EQ(heatmap::settingsSchema()["timeZoneId"].toObject()["default"].toString(), "local");
+}
+
+TEST(HeatmapSettingsDialogLook, TimeZoneSettingsReachDisplayTimeWithoutRenderer) {
+    TempStore t;
+    auto& display = DisplayTime::instance();
+    display.setLocalZone(QTimeZone("Asia/Tokyo"));
+    const auto cleanup = qScopeGuard([&display] {
+        display.setZone("UTC");
+        display.setLocalZone(QTimeZone());
+    });
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapChartControls controls(&model);
+    EXPECT_EQ(display.zoneId(), "local");
+    EXPECT_EQ(display.timeZone().id(), "Asia/Tokyo");
+    ASSERT_TRUE(model.apply({{"timeZoneId", "Asia/Kathmandu"}}).isEmpty());
+    controls.syncNow();
+    EXPECT_EQ(display.zoneId(), "Asia/Kathmandu");
+    EXPECT_EQ(display.format(0, "HH:mm"), "05:30"); // before Nepal's 1986 offset change
+}
+
+TEST(HeatmapSettingsDialogLook, TimeZoneUnavailableBackendFallsBackAndPersistsLocal) {
+    auto& display = DisplayTime::instance();
+    ASSERT_TRUE(display.setZone("UTC"));
+    display.setNamedZoneResolver([](const QByteArray& id) {
+        return id == "America/New_York" ? QTimeZone{} : QTimeZone(id);
+    });
+    const auto cleanup = qScopeGuard([&] { display.setNamedZoneResolver({}); display.setZone("UTC"); });
+    ASSERT_TRUE(heatmap::availableTimeZoneIds().contains("America/New_York"));
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty());
+    HeatmapChartControls controls(&model); // failure when opening a saved profile
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    EXPECT_EQ(display.zoneId(), "local");
+    EXPECT_EQ(model.settings().timeZoneId, "local");
+    EXPECT_EQ(t.reload().timeZoneId, "local");
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty()); // runtime API/picker change
+    EXPECT_EQ(display.zoneId(), "local");
+    EXPECT_EQ(model.settings().timeZoneId, "local");
+    EXPECT_EQ(t.reload().timeZoneId, "local");
+    EXPECT_EQ(child<QComboBox>(dialog, "timeZoneId")->currentData().toString(), "local");
+}
+
+TEST(HeatmapSettingsDialogLook, TimeZoneCvdModesDefaultAndRestart) {
+    TempStore t;
+    EXPECT_EQ(t.reload().cvdReset, "day");
+    for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
+        t.settings.setValue("heatmap/main/cvdReset", removed);
+        EXPECT_EQ(t.reload().cvdReset, "day") << removed;
+        t.settings.setValue("heatmap/main/cvdReset", "week");
+        t.settings.setValue("layouts/lab/heatmap/main/cvdReset", removed);
+        EXPECT_EQ(t.store.restoreLayout("lab", "main", t.config).cvdReset, "day") << removed;
+    }
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    EXPECT_EQ(renderer.layers()->cvdReset(), "day");
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto* reset = child<QComboBox>(dialog, "cvdReset");
+    ASSERT_TRUE(reset);
+    EXPECT_EQ(reset->count(), 4);
+    EXPECT_EQ(reset->currentData().toString(), "day");
+    const QStringList values{"visible", "day", "week", "session"};
+    const QStringList labels{"Visible window", "Day", "Week", "Session"};
+    for (int i = 0; i < values.size(); ++i) {
+        EXPECT_EQ(reset->itemData(i).toString(), values[i]);
+        EXPECT_EQ(reset->itemText(i), labels[i]);
+        reset->setCurrentIndex(i); controls.syncNow();
+        EXPECT_EQ(QString::fromStdString(model.settings().cvdReset), values[i]);
+        EXPECT_EQ(renderer.layers()->cvdReset(), values[i]);
+        t.settings.sync();
+        QSettings restarted(t.settings.fileName(), QSettings::IniFormat);
+        HeatmapSettingsStore store(restarted);
+        HeatmapSettingsModel reopened(store, "main", t.config);
+        EXPECT_EQ(QString::fromStdString(reopened.settings().cvdReset), values[i]);
+    }
+}
+
+TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
+    auto& display = DisplayTime::instance();
+    const auto before = display.zoneId();
+    const auto cleanup = qScopeGuard([&] { display.setZone(before); });
+    ASSERT_TRUE(display.setZone("UTC"));
+    TempStore store;
+    HeatmapSettingsModel model(store.store, "main", store.config);
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}, {"cvdReset", "session"}, {"flowFooter", true}}).isEmpty());
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
+    const auto at = QDateTime(QDate(2026, 3, 8), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    const auto midnight = at - 12 * 3600000;
+    for (const auto& [mode, type] : {std::pair{"day", 0}, {"day", 5}, {"week", 0}, {"week", 6},
+                                    {"session", 4}, {"session", 5}, {"session", 6}}) {
+        ASSERT_TRUE(model.apply({{"cvdReset", mode}}).isEmpty()); controls.syncNow();
+        renderer.tpo()->setTpoSessionType(type);
+        ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
+        const auto utcAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
+        QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);
+        ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty()); controls.syncNow();
+        EXPECT_EQ(history.count(), 1) << type;
+        EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), utcAnchor + 5 * 3600000) << type;
+        if (QString(mode) == "day" || (QString(mode) == "session" && type == 4)) EXPECT_EQ(utcAnchor, midnight);
+    }
+    // A named session's anchor does not change with the display zone.
+    renderer.tpo()->setTpoSessionType(0);
+    const auto namedAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
+    QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);
+    ASSERT_TRUE(model.apply({{"timeZoneId", "Asia/Kathmandu"}}).isEmpty()); controls.syncNow();
+    EXPECT_EQ(history.count(), 0);
+    EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), namedAnchor);
+    // Visible mode still has no history prefix.
+    ASSERT_TRUE(model.apply({{"cvdReset", "visible"}}).isEmpty()); controls.syncNow(); history.clear();
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
+    EXPECT_EQ(history.count(), 0);
+    EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), -1);
 }
 
 // Dialog and header preset actions share the same symbol/timeframe memory.

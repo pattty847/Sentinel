@@ -14,6 +14,7 @@
 #include "SyntheticHmc2Fixture.hpp"
 #include "GoldenFlowSource.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
+#include "models/DisplayTime.hpp"
 #include "datasources/CandleSeriesBuffer.hpp"
 #include "lab/LabData.hpp"
 #include "lab/OffscreenQuick.hpp"
@@ -385,6 +386,7 @@ std::vector<Scene> scenes() {
     }});
     s.push_back({"15.cvd-strip", [](Harness& h) { // the cumulative-delta strip under the chart, with its value gutter
         useViewport(h);
+        h.ugr->layers()->setCvdReset("visible"); // this scene exercises the original view-relative strip
         h.ugr->layers()->setCvdStripPx(80);
         GoldenFlowSource source;
         h.ugr->agentPort().bindFlowSource(source);
@@ -450,6 +452,8 @@ int main(int argc, char** argv) {
     }
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+    DisplayTime::instance().setLocalZone(QTimeZone::utc());
+    DisplayTime::instance().setZone("UTC"); // goldens never inherit the host's zone
     QString error;
     lab::selectQuickSceneGraph(&error);
     Q_INIT_RESOURCE(sentinel_ui_fonts);

@@ -1,5 +1,6 @@
 #include "HeatmapSettingsStore.hpp"
 #include <QDateTime>
+#include <QTimeZone>
 #include "HeatmapSourceController.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -9,6 +10,12 @@
 #include <variant>
 
 namespace heatmap {
+QStringList availableTimeZoneIds() {
+    QStringList ids{QStringLiteral("local"), QStringLiteral("UTC")};
+    for (const auto& id : QTimeZone::availableTimeZoneIds())
+        if (id != "UTC") ids.append(QString::fromUtf8(id));
+    return ids;
+}
 namespace {
 constexpr uint64_t MiB = 1ull << 20;
 const QStringList palettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
@@ -111,7 +118,7 @@ const std::vector<Def> &defs() {
         choice("bubblePlacement", &S::bubblePlacement, {"individual", "auto", "slot"}, "Trade bubbles at exchange time, per bar side at VWAP (slot), or chosen by column width (auto)."),
         choice("bubblesOverFootprint", &S::bubblesOverFootprint, {"over", "dim"}, "Keep trade bubbles at full opacity over footprint numbers, or dim them to 35%."),
         choice("paperPositionStyle", &S::paperPositionStyle, {"tag", "band"}, "Paper position as a compact PnL tag at the entry line, or a full-width entry-to-mark band."),
-        choice("timeZone", &S::timeZone, {"utc", "local"}, "Time zone of every chart time label: UTC, or this computer's local zone with its daylight-saving rules."),
+        choice("timeZoneId", &S::timeZoneId, availableTimeZoneIds(), "Chart time zone: local (system, default), UTC, or an IANA id. Labels and calendar grid lines follow its daylight-saving rules.", "Unknown timeZoneId; choose local, UTC, or an available IANA zone"),
         flag("showLabels", &S::showLabels, "Show liquidity sizes on heatmap cells where the text fits."),
         choice("labelCurrency", &S::labelCurrency, {"usd", "asset"}, "Liquidity labels as USD notional or base-asset size."),
         flag("labelCurrencySymbol", &S::labelCurrencySymbol, "Prefix USD liquidity labels with '$'."),
@@ -131,7 +138,7 @@ const std::vector<Def> &defs() {
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
         integer("cvdStripPx", &S::cvdStripPx, 0, 400, "Cumulative volume delta strip height in logical pixels; 0 hides it."),
-        choice("cvdReset", &S::cvdReset, {"visible", "utcDay", "tpoSession"}, "Where CVD starts from zero: the view's left edge, the UTC day, or the TPO session open."),
+        choice("cvdReset", &S::cvdReset, {"visible", "day", "week", "session"}, "Where CVD starts from zero: the visible window, midnight, Monday midnight, or the selected TPO session. Day, week and calendar sessions follow timeZoneId; named regional sessions retain fixed UTC opens."),
         choice("cvdStyle", &S::cvdStyle, {"line", "area"}, "CVD drawn as a line or a filled area."),
         choice("cvdFillAnchor", &S::cvdFillAnchor, {"auto", "zero", "edge", "none"}, "What the CVD area fills to: auto, zero, the plot-band edge, or nothing (line only)."),
         choice("footprintIntensity", &S::footprintIntensity, {"bar", "window"}, "Footprint fill length scaled to the bar's or the visible window's largest cell."),
@@ -287,6 +294,7 @@ QJsonObject settingsSchema() {
 HeatmapSettingsStore::HeatmapSettingsStore() = default;
 HeatmapSettingsStore::HeatmapSettingsStore(QSettings &settings) : settings_(&settings) {}
 HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, HeatmapChartSettings defaults) const {
+    settings_->remove(prefix + "timeZone");
     const auto schema = settingsJson(defaults);
     QJsonObject patch;
     for (auto it = schema.begin(); it != schema.end(); ++it) {
@@ -305,14 +313,15 @@ HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, Heatmap
             if (value != "true" && value != "false") continue;
             decoded = value == "true";
         }
-        if (it.key() == "cvdReset" && decoded == "none") decoded = QStringLiteral("visible");
         auto check = defaults;
         if (applySettingsPatch(check, {{it.key(), decoded}}).isEmpty()) patch[it.key()] = decoded;
+        else if (it.key() == "cvdReset") patch[it.key()] = QString::fromStdString(HeatmapChartSettings{}.cvdReset);
     }
     applySettingsPatch(defaults, patch);
     return defaults;
 }
 void HeatmapSettingsStore::saveAt(const QString &prefix, HeatmapChartSettings value) {
+    settings_->remove(prefix + "timeZone");
     clampSettings(value);
     const auto json = settingsJson(value);
     for (auto it = json.begin(); it != json.end(); ++it) {

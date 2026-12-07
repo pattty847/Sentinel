@@ -34,7 +34,7 @@ struct HeatmapChartSettings {
     std::string bubblePlacement = "individual";
     std::string bubblesOverFootprint = "over";
     std::string paperPositionStyle = "tag";
-    std::string timeZone = "utc"; // chart time labels: "utc" or "local" (DisplayTime)
+    std::string timeZoneId = "local"; // system local, UTC, or an IANA zone id (DisplayTime)
     // Liquidity labels (S7b, owner decision 1/2): on every coloured cell, all or none per
     // frame by the chart text rule below; USD (price x size) or the asset amount
     // ("usd" or "asset").
@@ -57,7 +57,7 @@ struct HeatmapChartSettings {
     // Cumulative volume delta strip; height in logical px, 0..400 (0 disables).
     bool flowFooter = false;
     int cvdStripPx = 0;
-    std::string cvdReset = "visible", cvdStyle = "line", cvdFillAnchor = "auto";
+    std::string cvdReset = "day", cvdStyle = "line", cvdFillAnchor = "auto";
     // Flow-backed footprint presentation.
     std::string footprintIntensity = "bar";
     std::string footprintCandle = "spine";

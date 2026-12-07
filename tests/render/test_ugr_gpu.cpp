@@ -3,6 +3,7 @@
 // local configurator; the real recording is never touched). GPU cases use the
 // selected QRhi backend (lab::OffscreenQuick) and skip with the reason when it
 // cannot create one: a skipped case is no result.
+#include "../support/FixedDisplayTime.hpp"
 #include "chart/core/PriceFitter.hpp"
 #include "../support/TestPaths.hpp"
 #include "UnifiedGridRenderer.h"

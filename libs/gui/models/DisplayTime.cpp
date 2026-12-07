@@ -1,4 +1,5 @@
 #include "DisplayTime.hpp"
+#include "SessionCalendar.hpp"
 #include <QCoreApplication>
 #include <cstdlib>
 #include <utility>
@@ -39,18 +40,32 @@ DisplayTime::DisplayTime() : m_systemZoneId([] { return QTimeZone::systemTimeZon
     connect(&m_systemPoll, &QTimer::timeout, this, &DisplayTime::refreshSystemZone);
 }
 
-void DisplayTime::setZone(Zone zone) {
-    if (m_zone == zone) return;
-    m_zone = zone;
-    if (m_zone == Zone::Local) adoptSystemZone(); // the zone the computer has now
-    m_cacheValid = false;
-    // Only Local mode reads the system zone, so only Local mode watches it.
-    if (m_zone == Zone::Utc) m_systemPoll.stop();
-    else if (auto *app = QCoreApplication::instance()) { // no timers without an event loop (plain unit tests)
+bool DisplayTime::setZone(const QByteArray& id) {
+    if (id == m_zoneId && (id != "local" || m_systemPoll.isActive())) return true;
+    const QTimeZone named = m_namedZoneResolver ? m_namedZoneResolver(id) : QTimeZone(id);
+    if (id != "local" && !named.isValid()) return false;
+    const bool changed = m_zoneId != id;
+    m_zoneId = id;
+    m_named = named;
+    const bool systemChanged = id == "local" && adoptSystemZone();
+    if (changed || systemChanged) invalidateCaches();
+    // Also start the poll on the first application of the default Local setting.
+    if (id != "local") m_systemPoll.stop();
+    else if (auto *app = QCoreApplication::instance()) {
         if (!m_quitHooked) m_quitHooked = bool(connect(app, &QCoreApplication::aboutToQuit, &m_systemPoll, &QTimer::stop));
-        m_systemPoll.start();
+        if (!m_systemPoll.isActive()) m_systemPoll.start();
     }
-    emit zoneChanged();
+    if (changed || systemChanged) emit zoneChanged();
+    return true;
+}
+
+void DisplayTime::setNamedZoneResolver(std::function<QTimeZone(const QByteArray&)> resolver) {
+    m_namedZoneResolver = std::move(resolver);
+}
+
+void DisplayTime::invalidateCaches() {
+    m_cacheValid = false;
+    m_calendarCache = {};
 }
 
 void DisplayTime::setLocalZone(const QTimeZone& zone) {
@@ -59,8 +74,8 @@ void DisplayTime::setLocalZone(const QTimeZone& zone) {
     if (m_injected) m_local = zone;
     else { m_systemId.clear(); adoptSystemZone(); }
     if (m_local == before) return;
-    m_cacheValid = false;
-    if (m_zone == Zone::Local) emit zoneChanged();
+    invalidateCaches();
+    if (m_zoneId == "local") emit zoneChanged();
 }
 
 void DisplayTime::setSystemZoneIdSource(std::function<QByteArray()> source) {
@@ -74,36 +89,40 @@ bool DisplayTime::adoptSystemZone() {
     m_systemId = id;
     const QTimeZone zone(id);
     m_local = zone.isValid() ? zone : QTimeZone::systemTimeZone();
-    m_cacheValid = false;
+    invalidateCaches();
     return true;
 }
 
 bool DisplayTime::refreshSystemZone() {
     if (!adoptSystemZone()) return false;
-    if (m_zone == Zone::Local) emit zoneChanged();
+    if (m_zoneId == "local") emit zoneChanged();
     return true;
 }
 
 QDateTime DisplayTime::at(qint64 ms) const {
-    return m_zone == Zone::Utc ? QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC)
-                               : QDateTime::fromMSecsSinceEpoch(ms, m_local);
+    return QDateTime::fromMSecsSinceEpoch(ms, timeZone());
 }
 
 DisplayTime::Segment DisplayTime::segmentAt(qint64 ms) const {
-    if (m_zone == Zone::Utc) return {};
+    if (m_zoneId == "UTC") return {};
     if (m_cacheValid && ms >= m_cache.from && ms < m_cache.to) return m_cache;
     const QDateTime utc = QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC);
+    const auto zone = timeZone();
     Segment segment;
-    segment.offsetSeconds = m_local.offsetFromUtc(utc);
-    if (!m_local.hasTransitions()) return segment; // a fixed offset, or a backend without rules
+    segment.offsetSeconds = zone.offsetFromUtc(utc);
+    if (!zone.hasTransitions()) { // a fixed offset, or a backend without rules
+        m_cache = segment;
+        m_cacheValid = true;
+        return segment;
+    }
     // previousTransition is strictly before its argument, and a backend may compare in
     // whole seconds: ask one second later and accept the transition only if it is not
     // after `ms` and leads into this offset (else the segment starts at `ms`, which is
     // still correct). A later one can keep the offset (a DST relabel, Lisbon 1992).
-    const auto previous = m_local.previousTransition(utc.addSecs(1));
+    const auto previous = zone.previousTransition(utc.addSecs(1));
     segment.from = previous.atUtc.isValid()
         ? segmentStart(ms, segment.offsetSeconds, previous.atUtc.toMSecsSinceEpoch(), previous.offsetFromUtc) : ms;
-    const auto next = m_local.nextTransition(utc);
+    const auto next = zone.nextTransition(utc);
     if (next.atUtc.isValid()) segment.to = next.atUtc.toMSecsSinceEpoch();
     if (ms < segment.from || ms >= segment.to) return {ms, ms + 1, segment.offsetSeconds}; // inconsistent rules: no cache
     m_cache = segment;
@@ -112,7 +131,7 @@ DisplayTime::Segment DisplayTime::segmentAt(qint64 ms) const {
 }
 
 QString DisplayTime::zoneLabel(qint64 ms) const {
-    if (m_zone == Zone::Utc) return QStringLiteral("UTC");
+    if (m_zoneId == "UTC") return QStringLiteral("UTC");
     const int offset = offsetSeconds(ms);
     if (offset == 0) return QStringLiteral("UTC");
     const int minutes = std::abs(offset) / 60;
@@ -124,7 +143,23 @@ QString DisplayTime::zoneLabel(qint64 ms) const {
 qint64 DisplayTime::nextCalendarBoundary(qint64 afterMs, Calendar unit, int count) const {
     if (count <= 0) return afterMs + 1;
     if (afterMs > kBoundaryLimitMs || afterMs < -kBoundaryLimitMs) return std::numeric_limits<qint64>::max();
-    const QTimeZone zone = m_zone == Zone::Utc ? QTimeZone::utc() : m_local;
+    if (count == 1) {
+        if (unit == Calendar::Days) {
+            const auto segment = segmentAt(afterMs);
+            constexpr qint64 day = 86400000;
+            const qint64 offset = qint64(segment.offsetSeconds) * 1000;
+            const qint64 start = floorDiv(afterMs + offset, day) * day - offset;
+            // No calendar conversion for whole days inside a constant-offset
+            // segment. A midnight fold or gap takes the calendar path below.
+            if (start >= segment.from && start + day < segment.to) return start + day;
+        }
+        const auto period = unit == Calendar::Days ? SessionCalendar::Unit::Day :
+            unit == Calendar::Weeks ? SessionCalendar::Unit::Week : SessionCalendar::Unit::Month;
+        auto& range = m_calendarCache[size_t(period)];
+        if (!range.contains(afterMs)) range = SessionCalendar(timeZone()).containing(afterMs, period);
+        if (range.isValid()) return range.endMs;
+    }
+    const QTimeZone zone = timeZone();
     QDate date = at(afterMs).date();
     for (int tries = 0; tries < 8; ++tries) {
         QDate start = periodStartOnOrAfter(date, unit, count);
@@ -133,12 +168,12 @@ qint64 DisplayTime::nextCalendarBoundary(qint64 afterMs, Calendar unit, int coun
         // none: the period starts on the next date that exists.
         QDateTime begin = start.startOfDay(zone);
         for (int skipped = 0; skipped < 3 && !begin.isValid(); ++skipped) begin = (start = start.addDays(1)).startOfDay(zone);
-        if (!begin.isValid()) return std::numeric_limits<qint64>::max();
+        if (!begin.isValid()) break;
         const qint64 ms = begin.toMSecsSinceEpoch();
         if (ms > afterMs) return ms;
         date = start.addDays(1);
     }
-    return std::numeric_limits<qint64>::max();
+    return afterMs + 86400000; // bounded progress if a backend cannot resolve this calendar date
 }
 
 QString DisplayTime::rangeText(qint64 startMs, qint64 endMs, const QString& pattern) const {
@@ -151,6 +186,7 @@ QString DisplayTime::rangeText(qint64 startMs, qint64 endMs, const QString& patt
 qint64 DisplayTime::nextBoundary(qint64 afterMs, qint64 stepMs) const {
     if (stepMs <= 0) return afterMs + 1;
     if (afterMs > kBoundaryLimitMs || afterMs < -kBoundaryLimitMs || stepMs > kBoundaryLimitMs) return std::numeric_limits<qint64>::max();
+    if (stepMs == 86400000) return nextCalendarBoundary(afterMs, Calendar::Days, 1);
     qint64 from = afterMs + 1;
     // Within one offset segment the boundaries are k * step - offset; a candidate past
     // the segment's end belongs to the next offset, so start again there.

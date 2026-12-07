@@ -611,14 +611,31 @@ TEST(AgentApiControls, FootprintSourceIsAnUnknownFieldOnBothRoutes) {
             EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 422) << path << " " << body;
 }
 
+TEST(AgentApiControls, CvdResetHasExactlyFourModesAndDefaultsToDay) {
+    const QJsonArray modes{"visible", "day", "week", "session"};
+    const auto schema = heatmap::settingsSchema()["cvdReset"].toObject();
+    EXPECT_EQ(schema["values"].toArray(), modes);
+    EXPECT_EQ(schema["default"].toString(), "day");
+    for (const auto* path : {"/api/v1/layers", "/api/v1/heatmap/settings"}) {
+        for (const auto mode : modes) {
+            const auto body = QJsonDocument(QJsonObject{{"cvdReset", mode}}).toJson();
+            EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 200) << mode.toString().toStdString();
+        }
+        for (const auto* mode : {"utcDay", "tpoSession", "none", "Day", "month", ""}) {
+            const auto body = QJsonDocument(QJsonObject{{"cvdReset", mode}}).toJson();
+            EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 422) << mode;
+        }
+    }
+}
+
 TEST(AgentApiControls, CvdKnobsValidateBothRoutesAtomically) {
     for (const auto* path : {"/api/v1/layers", "/api/v1/heatmap/settings"}) {
-        for (const auto* body : {R"({"cvdStripPx":0,"cvdReset":"utcDay","cvdStyle":"line","cvdFillAnchor":"auto"})",
+        for (const auto* body : {R"({"cvdStripPx":0,"cvdReset":"day","cvdStyle":"line","cvdFillAnchor":"auto"})",
                                 R"({"cvdStripPx":128,"cvdReset":"visible","cvdStyle":"area","cvdFillAnchor":"edge"})",
-                                R"({"cvdReset":"tpoSession","cvdFillAnchor":"none"})", R"({"flowFooter":true})", R"({"flowFooter":false})"})
+                                R"({"cvdReset":"session","cvdFillAnchor":"none"})", R"({"flowFooter":true})", R"({"flowFooter":false})"})
             EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 200);
         for (const auto* body : {R"({"cvdStripPx":1.5})", R"({"cvdStripPx":true})",
-                                R"({"cvdReset":"none"})", R"({"cvdReset":"day"})", R"({"cvdReset":1})",
+                                R"({"cvdReset":"none"})", R"({"cvdReset":"utcDay"})", R"({"cvdReset":1})",
                                 R"({"flowFooter":1})", R"({"flowFooter":"true"})", R"({"cvdStyle":"bars"})", R"({"cvdStyle":false})",
                                 R"({"cvdFillAnchor":"outside"})", R"({"cvdFillAnchor":false})"})
             EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 422);
@@ -663,7 +680,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
     for (const char* key : {"manualTick", "crossfadeMs", "showBandEdges", "palettePreset",
              "bidGradient", "askGradient", "sensitivityMin", "sensitivityMax", "opacity", "smoothZoomOut", "gpuCapBytes",
              "uploadBudgetBytes", "prefetchTiles", "liveMinIntervalMs", "showTelemetry", "showTrades", "tradesAboveCandles", "showPriceLine",
-             "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZone", "showLabels", "labelCurrency", "labelCurrencySymbol",
+             "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZoneId", "showLabels", "labelCurrency", "labelCurrencySymbol",
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
              "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintIntensity", "footprintCandle",
@@ -789,7 +806,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"bubblePlacement", "slot", [](S& s) { s.bubblePlacement = "slot"; }},
         {"bubblesOverFootprint", "dim", [](S& s) { s.bubblesOverFootprint = "dim"; }},
         {"paperPositionStyle", "band", [](S& s) { s.paperPositionStyle = "band"; }},
-        {"timeZone", "local", [](S& s) { s.timeZone = "local"; }},
+        {"timeZoneId", "Asia/Kathmandu", [](S& s) { s.timeZoneId = "Asia/Kathmandu"; }},
         {"showLabels", false, [](S& s) { s.showLabels = false; }},
         {"labelCurrency", "asset", [](S& s) { s.labelCurrency = "asset"; }},
         {"labelCurrencySymbol", true, [](S& s) { s.labelCurrencySymbol = true; }},
@@ -808,7 +825,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"volumeOpacity", 0.8, [](S& s) { s.volumeOpacity = 0.8; }},
         {"flowFooter", true, [](S& s) { s.flowFooter = true; }},
         {"cvdStripPx", 96, [](S& s) { s.cvdStripPx = 96; }},
-        {"cvdReset", "utcDay", [](S& s) { s.cvdReset = "utcDay"; }},
+        {"cvdReset", "week", [](S& s) { s.cvdReset = "week"; }},
         {"cvdStyle", "area", [](S& s) { s.cvdStyle = "area"; }},
         {"cvdFillAnchor", "edge", [](S& s) { s.cvdFillAnchor = "edge"; }},
         {"footprintIntensity", "window", [](S& s) { s.footprintIntensity = "window"; }},
