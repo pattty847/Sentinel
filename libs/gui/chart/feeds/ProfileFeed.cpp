@@ -21,7 +21,7 @@ QJsonObject statsJson(const p::Statistics& s) {
 }
 }
 namespace chart {
-ProfileFeed::ProfileFeed() {
+ProfileFeed::ProfileFeed() : enabled_(qEnvironmentVariable("SENTINEL_PROFILE_DATA") == "1") {
     timer_.setSingleShot(true);
     connect(&timer_, &QTimer::timeout, this, &ProfileFeed::refresh);
 }
@@ -49,10 +49,16 @@ void ProfileFeed::bindSource(IGridDataSource& source) {
     setController(remote ? &remote->profiles() : nullptr);
 }
 void ProfileFeed::setUnit(SessionCalendar::Unit unit) { unit_ = unit; refresh(); }
-void ProfileFeed::onFrameChanged() { if (!timer_.isActive()) timer_.start(0); }
+void ProfileFeed::setEnabled(bool enabled) {
+    if (enabled_ == enabled) return;
+    enabled_ = enabled;
+    if (!enabled_) { timer_.stop(); if (controller_) controller_->clearSelection(); }
+    else refresh();
+}
+void ProfileFeed::onFrameChanged() { if (enabled_ && !timer_.isActive()) timer_.start(0); }
 void ProfileFeed::refresh() {
     timer_.stop();
-    if (!controller_ || !ports_.symbol || !ports_.window || !ports_.zone) return;
+    if (!enabled_ || !controller_ || !ports_.symbol || !ports_.window || !ports_.zone) return;
     const auto [from, to] = ports_.window();
     controller_->setViewport(ports_.symbol(), from, to, ports_.zone(), unit_);
 }
@@ -68,6 +74,7 @@ QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {
             {"buildingMinutes", qint64(c.live)}}}};
 }
 QJsonObject ProfileFeed::snapshot() {
+    if (!enabled_) return {{"status", "disabled"}, {"profiles", QJsonArray{}}};
     if (!controller_ || !ports_.window || !ports_.zone) return {{"status", "unavailable"}, {"profiles", QJsonArray{}}};
     const auto data = controller_->snapshot();
     const auto [from, to] = ports_.window();

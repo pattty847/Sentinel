@@ -44,8 +44,10 @@ Requests must use HTTP/1.1 and a `Host` of `localhost` or `127.0.0.1`, with an o
 on either side; the response includes only sessions intersecting the drawn viewport. There is no
 session-count cap. A read observes the current feed; it does not select another range or unit.
 
-`data.status` is `building` before the first publication, `ready` when numerical results are available
-(their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
+`data.status` is `disabled` by default. Set process environment `SENTINEL_PROFILE_DATA=1` to enable
+this data consumer until the profile layer owns activation. Disabled feeds request no chunks and
+subscribe to no live stream. When enabled, status is `building` before the first publication,
+`ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
 `unknown_product: no frozen profile tick`; no tick is guessed. `unit` is `day` by default, and the feed
 also supports `week` and `month`; `zone` is the chart zone. No settings UI is added for profiles yet.
 
@@ -61,14 +63,19 @@ parser for quantities beyond 2^53. Both measures use the same 70% paired-row val
 Coverage has `state` (`complete`, `building`, `hole`) and numeric `completeMinutes`,
 `unrecordedMinutes`, `partialMinutes`, `buildingMinutes`. Sealed partial minutes preserve observed
 volume but count as holes. Holes take precedence when a profile also has building minutes; the
-counts expose both. Missing chunks are building until explicit recorded coverage arrives; absence
-from availability alone never proves a hole. Live revisions are provisional until canonical sealed
-rows replace them, including trades admitted before minute end + 300 seconds.
+counts expose both. Sessions before availability's oldest 1m rows are unrecorded holes. Missing
+chunks inside the recording range remain building until explicit recorded coverage arrives. Live
+revisions are provisional until canonical sealed rows replace them, including trades admitted
+before minute end + 300 seconds.
 
 `slabBytes`, `slabBudget`, `slabCount`, `chunkBytes` and `chunkWantedBytes` report cache accounting
 from the latest worker publication. The slab budget is independent of the shared 256 MiB chunk
-cache. Provisional slabs and wanted chunks can exceed their respective budgets; sealed slabs are
-LRU-evictable. These numbers exclude result arrays, temporary assembly allocations and allocator
+cache. Selected slabs stay resident; only unselected sealed slabs are LRU-evictable. A selection
+whose recorded slabs alone exceed the budget can exceed it. Pre-recording sessions retain only
+empty profile results, not minute slabs. Profile history requests at most two missing, listed hours
+at a time, below foreground demand, and releases them as soon as their sealed slabs are built.
+Slab validity uses availability, epoch/hash identity and revision/hide events, independently of
+chunk residency. These numbers exclude result arrays, temporary assembly allocations and allocator
 metadata, and are not process physical footprint.
 
 ## Controls and render ordering

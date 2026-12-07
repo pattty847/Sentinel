@@ -21,11 +21,14 @@ public:
     void setPorts(Ports ports) { ports_ = std::move(ports); }
     void setController(ProfileStreamController*);
     void setUnit(SessionCalendar::Unit);
+    void setEnabled(bool);
+    bool enabled() const { return enabled_; }
     void onFrameChanged();
     void refresh();
     QJsonObject snapshot();
     static QJsonObject resultJson(const ProfileResult&);
 private:
+    bool enabled_ = false;
     Ports ports_;
     QPointer<ProfileStreamController> controller_;
     SessionCalendar::Unit unit_ = SessionCalendar::Unit::Day;

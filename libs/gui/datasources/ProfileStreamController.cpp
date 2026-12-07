@@ -3,12 +3,28 @@
 #include "servermodel/Hmc2Store.hpp"
 #include "SentinelLogging.hpp"
 #include "LogString.hpp"
-#include <QSemaphore>
+#include <QCoreApplication>
+#include <QPointer>
 #include <atomic>
 namespace p = sentinel::profile;
 namespace f = sentinel::flow;
 namespace w = protocol::chunks;
-namespace { std::atomic<quint64> nextWant{3}; }
+namespace {
+std::atomic<quint64> nextWant{3};
+// The worker never dereferences a GUI receiver. Its weak pointer is examined
+// only after this relay reaches the GUI event loop, including during teardown.
+template<class F> void post(QPointer<ProfileStreamController> target, F action) {
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [target, action = std::move(action)] {
+        if (target) action(*target);
+    }, Qt::QueuedConnection);
+}
+f::FlowChunkWant interest(const p::Grid& grid, const std::vector<p::ProfileSpec>& ranges,
+                          std::vector<int64_t> hours = {}) {
+    return {"coinbase:" + grid.symbol, "flow.rows", p::MinuteMs,
+        std::max<int64_t>(recording::kHmc2MinMs, ranges.front().t0),
+        std::min<int64_t>(recording::kHmc2EndMs, ranges.back().t1), 0, false, true, std::move(hours)};
+}
+}
 
 ProfileStreamController::ProfileStreamController(f::FlowChunkClient& service, Hooks hooks, size_t budget)
     : service_(service), hooks_(std::move(hooks)), work_(std::make_shared<ProfileDataCache>(budget)),
@@ -20,8 +36,13 @@ ProfileStreamController::ProfileStreamController(f::FlowChunkClient& service, Ho
     auto& fetch = service_.fetcher();
     const auto changed = [this](const w::Key& key) {
         if (key.instrument == "coinbase:" + symbol_.toStdString() && key.channel == "flow.rows" &&
-            key.levelMs == p::MinuteMs) schedule();
+            key.levelMs == p::MinuteMs) { schedule(); timer_.start(0); }
     };
+    const auto invalidate = [weak = std::weak_ptr(work_)](const w::Key& key) {
+        if (auto work = weak.lock()) work->invalidate(key);
+    };
+    hidden_ = connect(&fetch, &f::FlowChunkFetcher::chunkHidden, &fetch, invalidate, Qt::DirectConnection);
+    revised_ = connect(&fetch, &f::FlowChunkFetcher::chunkRevised, &fetch, invalidate, Qt::DirectConnection);
     connect(&fetch, &f::FlowChunkFetcher::chunkStored, this, changed, Qt::QueuedConnection);
     connect(&fetch, &f::FlowChunkFetcher::chunkHidden, this, changed, Qt::QueuedConnection);
     connect(&fetch, &f::FlowChunkFetcher::chunkRevised, this, changed, Qt::QueuedConnection);
@@ -34,7 +55,7 @@ ProfileStreamController::ProfileStreamController(f::FlowChunkClient& service, Ho
         startLive(); schedule();
     }, Qt::QueuedConnection);
     connect(&fetch, &f::FlowChunkFetcher::storeCleared, this, [this] {
-        ++generation_; resetLive(true); availabilityReady_ = false;
+        advance(); resetLive(true); availabilityReady_ = false;
         service_.queued([work = work_](auto&) { work->clear(); });
         snapshot_ = std::make_shared<const ProfileSnapshot>();
         emit profilesChanged(); schedule();
@@ -43,10 +64,11 @@ ProfileStreamController::ProfileStreamController(f::FlowChunkClient& service, Ho
 ProfileStreamController::~ProfileStreamController() {
     timer_.stop(); retry_.stop();
     if (subscription_) hooks_.unsubscribe(subscription_);
-    QSemaphore drained;
-    service_.queued([id = wantId_, &drained](auto& fetch) { fetch.release(id); drained.release(); });
-    drained.acquire();
+    token_->store(UINT64_MAX);
+    disconnect(hidden_); disconnect(revised_);
+    service_.queued([id = wantId_, work = std::move(work_)](auto& fetch) { work->cancelSelection(); fetch.release(id); });
 }
+void ProfileStreamController::advance() { token_->store(++generation_); }
 std::vector<p::ProfileSpec> ProfileStreamController::specs(int64_t from, int64_t to,
                                                          const QTimeZone& zone, SessionCalendar::Unit unit) {
     std::vector<p::ProfileSpec> out;
@@ -63,42 +85,35 @@ std::vector<p::ProfileSpec> ProfileStreamController::specs(int64_t from, int64_t
 }
 void ProfileStreamController::setViewport(const QString& symbol, int64_t from, int64_t to,
                                           const QTimeZone& zone, SessionCalendar::Unit unit) {
+    const bool allowed = hooks_.permitted(symbol);
+    if (allowed && symbol == symbol_ && zone == zone_ && unit == unit_ && specs_.size() >= 3 && to > from &&
+        from >= specs_[1].t0 && from < specs_[1].t1 &&
+        to > specs_[specs_.size()-2].t0 && to <= specs_[specs_.size()-2].t1) return;
+    ++calendarBuilds_;
     auto ranges = specs(from, to, zone, unit);
     const auto grid = p::productGrid(symbol.toStdString());
-    const bool allowed = hooks_.permitted(symbol);
     if (!grid || !allowed) ranges.clear();
     if (symbol == symbol_ && ranges == specs_) return;
     const bool selectionChanged = symbol != symbol_;
-    ++generation_;
+    advance();
     if (selectionChanged || ranges.empty()) { resetLive(true); availabilityReady_ = false; }
-    symbol_ = symbol; specs_ = std::move(ranges);
-    auto empty = std::make_shared<ProfileSnapshot>(); empty->symbol = symbol.toStdString();
-    if (!grid) empty->error = "unknown_product: no frozen profile tick";
-    else if (!allowed) empty->error = "profile symbol is not permitted";
-    else if (specs_.empty()) empty->error = "profile viewport or calendar is unavailable";
-    snapshot_ = std::move(empty); emit profilesChanged();
+    symbol_ = symbol; specs_ = std::move(ranges); zone_ = zone; unit_ = unit;
+    if (selectionChanged || specs_.empty()) {
+        auto empty = std::make_shared<ProfileSnapshot>(); empty->symbol = symbol.toStdString();
+        if (!grid) empty->error = "unknown_product: no frozen profile tick";
+        else if (!allowed) empty->error = "profile symbol is not permitted";
+        else if (specs_.empty()) empty->error = "profile viewport or calendar is unavailable";
+        snapshot_ = std::move(empty); emit profilesChanged();
+    }
     const auto id = wantId_;
     if (specs_.empty()) service_.queued([id, work = work_](auto& fetch) {
         work->cancelSelection(); fetch.release(id);
     });
-    else {
-        f::FlowChunkWant want{"coinbase:" + symbol.toStdString(), "flow.rows", p::MinuteMs,
-            std::max<int64_t>(recording::kHmc2MinMs, specs_.front().t0),
-            std::min<int64_t>(recording::kHmc2EndMs, specs_.back().t1), 0, false};
-        service_.queued([this, id, want, work = work_, generation = generation_](auto& fetch) {
-            fetch.want(id, want);
-            const auto availability = fetch.availability(want.instrument);
-            if (availability) work->retention(want.instrument.substr(9), availability->liveFromMs);
-            QMetaObject::invokeMethod(this, [this, generation, ready = bool(availability)] {
-                if (generation != generation_) return;
-                availabilityReady_ = ready; startLive();
-            }, Qt::QueuedConnection);
-        });
-    }
+    else service_.queued([id, want = interest(*grid, specs_)](auto& fetch) { fetch.want(id, want); });
     schedule(); startLive();
 }
 void ProfileStreamController::clearSelection() {
-    ++generation_; resetLive(true); availabilityReady_ = false;
+    advance(); resetLive(true); availabilityReady_ = false;
     symbol_.clear(); specs_.clear(); timer_.stop(); dirty_ = false;
     snapshot_ = std::make_shared<const ProfileSnapshot>();
     service_.queued([id = wantId_, work = work_](auto& fetch) { work->cancelSelection(); fetch.release(id); });
@@ -117,19 +132,33 @@ void ProfileStreamController::refresh() {
     composing_ = true; dirty_ = false;
     const auto generation = generation_;
     const auto grid = *p::productGrid(symbol_.toStdString());
-    service_.queued([this, work = work_, cache = &service_.cache(), generation, grid, ranges = specs_](auto&) {
-        auto out = std::make_shared<ProfileSnapshot>();
-        try { *out = work->compose(grid, ranges, *cache); }
+    service_.queued([target = QPointer(this), work = work_, cache = &service_.cache(), token = token_,
+                     id = wantId_, generation, grid, ranges = specs_](auto& fetch) {
+        std::shared_ptr<ProfileSnapshot> out;
+        const auto a = fetch.availability("coinbase:" + grid.symbol);
+        const auto cancelled = [&] { return token->load() != generation; };
+        try {
+            if (cancelled()) throw ProfileCompositionCancelled{};
+            if (a) work->availability(*a);
+            if (work->knows(grid.symbol))
+                out = std::make_shared<ProfileSnapshot>(work->compose(grid, ranges, *cache, cancelled));
+            if (cancelled()) throw ProfileCompositionCancelled{};
+            fetch.want(id, interest(grid, ranges, a ? work->pendingHours() : std::vector<int64_t>{}));
+            if (out) { out->chunkBytes = cache->stats().bytes; out->chunkWantedBytes = cache->stats().wantedBytes; }
+        } catch (const ProfileCompositionCancelled&) { out.reset(); }
         catch (const std::exception& e) {
-            out->symbol = grid.symbol; out->error = e.what();
+            out = std::make_shared<ProfileSnapshot>(); out->symbol = grid.symbol; out->error = e.what();
             sLog_Warning("Profile assembly refused symbol=" << sentinel::logging::logString(grid.symbol)
                          << " reason=" << sentinel::logging::logString(e.what(), 256));
         }
-        QMetaObject::invokeMethod(this, [this, generation, out = std::move(out)] {
-            composing_ = false;
-            if (generation == generation_) { snapshot_ = out; emit profilesChanged(); }
-            if (dirty_) schedule();
-        }, Qt::QueuedConnection);
+        post(target, [generation, ready = bool(a), out = std::move(out)](auto& self) {
+            self.composing_ = false;
+            if (generation == self.generation_) {
+                self.availabilityReady_ = ready; self.startLive();
+                if (out) { self.snapshot_ = out; emit self.profilesChanged(); }
+            }
+            if (self.dirty_) self.schedule();
+        });
     });
 }
 void ProfileStreamController::resetLive(bool unsubscribe) {
@@ -145,7 +174,7 @@ void ProfileStreamController::startLive() {
 }
 void ProfileStreamController::onDisconnected() {
     configReady_ = availabilityReady_ = false;
-    ++generation_; resetLive(false); schedule();
+    advance(); resetLive(false); schedule();
 }
 void ProfileStreamController::onServerConfigReceived() { configReady_ = true; startLive(); schedule(); }
 void ProfileStreamController::onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr batch) {

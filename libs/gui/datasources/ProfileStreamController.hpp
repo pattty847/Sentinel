@@ -4,10 +4,11 @@
 #include "protocol/SentinelStreamClient.hpp"
 #include "models/SessionCalendar.hpp"
 #include <QTimer>
+#include <atomic>
 
 // GUI-thread consumer of a shared FlowChunkClient. All slab assembly/folds run
-// on that service's worker. Destroy this consumer before the service; its final
-// queue barrier retires publications before QObject teardown. IDs 1/2 belong to
+// on that service's worker. Cancellation is checked between slabs; publications
+// use a GUI relay with a weak receiver, so destruction never waits for a fold. IDs 1/2 belong to
 // FlowStreamController; each profile consumer allocates its own ID starting at 3.
 class ProfileStreamController final : public QObject {
     Q_OBJECT
@@ -37,6 +38,7 @@ signals:
     void profilesChanged();
 private:
     friend struct ProfileStreamControllerTest;
+    void advance();
     void refresh();
     void startLive();
     void resetLive(bool unsubscribe);
@@ -46,7 +48,11 @@ private:
     std::shared_ptr<ProfileDataCache> work_;
     ProfileSnapshotPtr snapshot_ = std::make_shared<const ProfileSnapshot>();
     const quint64 wantId_;
-    quint64 generation_ = 0, subscription_ = 0;
+    quint64 generation_ = 0, subscription_ = 0, calendarBuilds_ = 0;
+    std::shared_ptr<std::atomic<quint64>> token_ = std::make_shared<std::atomic<quint64>>(0);
+    QMetaObject::Connection hidden_, revised_;
+    QTimeZone zone_;
+    SessionCalendar::Unit unit_ = SessionCalendar::Unit::Day;
     QString symbol_;
     std::vector<sentinel::profile::ProfileSpec> specs_;
     QTimer timer_, retry_;

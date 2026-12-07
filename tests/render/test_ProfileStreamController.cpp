@@ -12,6 +12,7 @@ public:
     explicit FakeTransport(QObject* parent) : Transport(parent) {}
     quint64 next = 0;
     bool answer = true;
+    size_t accountedBytes = 0;
     std::vector<w::Key> requested;
     std::vector<quint64> forgotten;
     std::vector<std::pair<quint64, w::Key>> pending;
@@ -19,7 +20,12 @@ public:
         const auto id = ++next;
         for (const auto t : starts) {
             auto key = k; key.startMs = t; requested.push_back(key);
-            if (answer) QMetaObject::invokeMethod(this, [this, id, key] { emit received(id, reply(key)); }, Qt::QueuedConnection);
+            if (answer) QMetaObject::invokeMethod(this, [this, id, key] { auto r = reply(key);
+                if (accountedBytes) {
+                    auto copy = std::make_shared<f::chunks::FlowChunk>(f::chunks::decode(r->frame.payload, key, 60, r->frame.epoch)); copy->storageBytes = accountedBytes;
+                    auto owned = std::make_shared<w::Reply>(*r); owned->body = copy; r = owned;
+                }
+                emit received(id, r); }, Qt::QueuedConnection);
             else pending.emplace_back(id, key);
         }
         return id;
@@ -57,6 +63,8 @@ struct ProfileStreamControllerTest : testing::Test {
     void select(int64_t from = T, int64_t to = T + 12*D) {
         controller.setViewport("BTC-USD", from, to, QTimeZone("UTC"));
     }
+    quint64 calendarBuilds() const { return controller.calendarBuilds_; }
+    void forceRefresh(ProfileStreamController& c) { c.refresh(); }
     quint64 sub() const { return controller.subscription_; }
     void live(int64_t t, int64_t amount = 3, quint64 id = 0) {
         auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
@@ -90,7 +98,7 @@ TEST_F(ProfileStreamControllerTest, LoadsFourteenSessionsAndScrollsWithoutChangi
     });
     select(T + 30*D, T + 31*D); settle();
     worker([&](auto& fetch) {
-        EXPECT_EQ(fetch.stats().wanted, 73u); // three padded days plus consumer 1's hour
+        EXPECT_EQ(fetch.stats().wanted, 3u); // two missing hours plus consumer 1's hour
         // The shared scheduler lets its two admitted replies finish. Pending
         // stale demand is cancelled immediately; none may be requested next.
         const auto pending = std::exchange(transport->pending, {});
@@ -137,7 +145,7 @@ TEST_F(ProfileStreamControllerTest, FeedReportsOnlyVisibleSessionsAndUsesCalenda
     chart::ProfileFeed feed;
     int64_t from = T, to = T+12*D;
     feed.setPorts({[] { return QString("BTC-USD"); }, [&] { return std::pair{from,to}; }, [] { return QTimeZone("UTC"); }});
-    feed.setController(&controller); ready(); settle();
+    feed.setEnabled(true); feed.setController(&controller); ready(); settle();
     EXPECT_EQ(feed.snapshot()["profiles"].toArray().size(), 12);
     feed.setUnit(SessionCalendar::Unit::Week); settle();
     EXPECT_EQ(feed.snapshot()["unit"], "week");
@@ -165,4 +173,117 @@ TEST_F(ProfileStreamControllerTest, DetachingFeedReleasesOnlyItsOwnWantAndLiveSu
     EXPECT_EQ(sub(), 0u); EXPECT_EQ(unsubscribed.back(), old);
     worker([&](auto& fetch) { EXPECT_EQ(fetch.stats().wanted, 1u); });
     EXPECT_TRUE(controller.snapshot()->profiles.empty());
+}
+
+TEST_F(ProfileStreamControllerTest, FeedIsDisabledUntilAConsumerEnablesIt) {
+    qunsetenv("SENTINEL_PROFILE_DATA");
+    chart::ProfileFeed feed;
+    feed.setPorts({[] { return QString("BTC-USD"); }, [] { return std::pair{T,T+160*D}; }, [] { return QTimeZone("UTC"); }});
+    feed.setController(&controller); ready(); feed.onFrameChanged(); settle();
+    EXPECT_EQ(feed.snapshot()["status"], "disabled"); EXPECT_EQ(sub(), 0u);
+    worker([&](auto& fetch) { EXPECT_EQ(fetch.stats().wanted, 0u); EXPECT_TRUE(transport->requested.empty()); });
+    feed.setEnabled(true); settle(); EXPECT_NE(sub(), 0u);
+    feed.setEnabled(false); settle(); EXPECT_EQ(sub(), 0u);
+    EXPECT_EQ(feed.snapshot()["status"], "disabled");
+    worker([&](auto& fetch) { EXPECT_EQ(fetch.stats().wanted, 0u); });
+}
+TEST_F(ProfileStreamControllerTest, PanWithinEdgeSessionsReusesCalendarAndSelectionKeepsPublishedSnapshot) {
+    select(T+H, T+12*D-H); ready();
+    const auto before = calendarBuilds();
+    for (int n=1; n<1000; ++n) select(T+H+n, T+12*D-H+n);
+    EXPECT_EQ(calendarBuilds(), before);
+    const auto published = controller.snapshot(); ASSERT_FALSE(published->profiles.empty());
+    select(T+D, T+13*D);
+    EXPECT_EQ(controller.snapshot(), published); // keep the last immutable publication until replacement
+    EXPECT_EQ(calendarBuilds(), before+1);
+}
+TEST_F(ProfileStreamControllerTest, EnabledFarZoomBoundsPinnedBytesAndKeepsFootprintAndSelectedSlabs) {
+    constexpr size_t ChunkBytes = 4ull<<20; // force cache pressure with small deterministic bodies
+    auto peakPinned = std::make_shared<size_t>(0), peakWants = std::make_shared<size_t>(0);
+    worker([&](auto& fetch) {
+        transport->accountedBytes = ChunkBytes; service.cache().setBudget(12ull<<20);
+        fetch.want(1, {"coinbase:BTC-USD", "flow.rows", M, T, T+H, 0, false});
+        QObject::connect(&fetch, &f::FlowChunkFetcher::chunkStored, &fetch, [peakPinned, peakWants, chunks = &service.cache(), fetcher = &fetch](const auto&) {
+            *peakPinned = std::max(*peakPinned, chunks->stats().wantedBytes);
+            *peakWants = std::max(*peakWants, fetcher->stats().wanted);
+        }, Qt::DirectConnection);
+    });
+    chart::ProfileFeed feed; int64_t from = T-148*D, to = T+12*D;
+    feed.setPorts({[] { return QString("BTC-USD"); }, [&] { return std::pair{from,to}; }, [] { return QTimeZone("UTC"); }});
+    feed.setEnabled(true); feed.setController(&controller);
+    worker([&](auto&) { transport->connected(); transport->availability(available(T,T+12*D,T+12*D)); });
+    controller.onServerConfigReceived();
+    auto recorded = [&] {
+        const auto s = controller.snapshot();
+        return std::count_if(s->profiles.begin(),s->profiles.end(),[](const auto& r){return r.volume.coverage.isComplete();});
+    };
+    const auto deadline = std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    while (recorded()!=12 && std::chrono::steady_clock::now()<deadline) settle();
+    ASSERT_EQ(recorded(),12);
+    const auto loaded = controller.snapshot();
+    worker([&](auto& fetch) {
+        EXPECT_LE(*peakWants, 3u); EXPECT_LE(*peakPinned, 12ull<<20); EXPECT_LE(service.cache().stats().bytes, 12ull<<20);
+        EXPECT_EQ(service.cache().stats().wantedBytes, ChunkBytes);
+        EXPECT_EQ(fetch.stats().wanted,1u); EXPECT_TRUE(service.cache().read(key(T)));
+        EXPECT_FALSE(service.cache().inspect(key(T+6*D))); // slabs outlive actual eviction
+    });
+    from = T-838*D; feed.refresh(); settle(); // 850 visible sessions, plus padding
+    const auto zoom = controller.snapshot(); ASSERT_EQ(zoom->profiles.size(),852u);
+    EXPECT_LE(zoom->slabBytes,64ull<<20); EXPECT_EQ(zoom->builds,loaded->builds);
+    EXPECT_EQ(zoom->profiles.front().volume.coverage.unrecorded,1440);
+    EXPECT_FALSE(zoom->profiles.front().volume.coverage.building());
+    const auto stored = zoom->profiles[839].profile;
+    EXPECT_TRUE(stored->data().coverage.isComplete());
+    live(T+12*D);
+    const auto updated = controller.snapshot();
+    EXPECT_LE(updated->builds,zoom->builds+4); // only the live hour, never the selected recorded days
+    EXPECT_EQ(updated->profiles[839].profile, stored);
+    worker([&](auto&) { EXPECT_TRUE(service.cache().read(key(T))); });
+}
+TEST_F(ProfileStreamControllerTest, DestructionAbandonsQueuedWorkWithoutWaitingForWorker) {
+    auto extra = std::make_unique<ProfileStreamController>(service, ProfileStreamController::Hooks{
+        [](const QString&){return true;}, []{return false;}, [](const QString&){return 0u;}, [](quint64){}});
+    std::promise<void> started, destroyed;
+    auto departed = destroyed.get_future().share(); std::atomic<bool> timedOut{false};
+    service.queued([&](auto&) {
+        started.set_value();
+        // Generous deadlock escape only: old synchronous destruction cannot
+        // notify this worker, so it reaches the timeout and fails the assertion.
+        timedOut = departed.wait_for(std::chrono::seconds(20)) != std::future_status::ready;
+    });
+    ASSERT_EQ(started.get_future().wait_for(std::chrono::seconds(30)),std::future_status::ready);
+    extra->setViewport("BTC-USD",T-838*D,T+12*D,QTimeZone("UTC")); forceRefresh(*extra);
+    extra.reset(); destroyed.set_value(); worker(); QCoreApplication::processEvents();
+    EXPECT_FALSE(timedOut);
+}
+
+TEST_F(ProfileStreamControllerTest, NoMinuteSlabsBeforeFirstAvailability) {
+    select(T-838*D,T+12*D); settle();
+    EXPECT_TRUE(controller.snapshot()->profiles.empty());
+    EXPECT_EQ(controller.snapshot()->slabCount,0u);
+    worker([&](auto& fetch) { EXPECT_EQ(fetch.stats().wanted,0u); });
+}
+TEST_F(ProfileStreamControllerTest, RevisionAndHiddenSignalsInvalidateEvictedSourceHours) {
+    select(T,T+H); ready(T-D,T+2*D);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    while(!complete(3) && std::chrono::steady_clock::now()<deadline) settle();
+    ASSERT_TRUE(complete(3));
+    worker([&](auto&) { service.cache().setBudget(0); transport->answer=false; });
+    for (bool hidden : {false,true}) {
+        const auto before=controller.snapshot();
+        worker([&](auto& fetch) {
+            ASSERT_FALSE(service.cache().inspect(key(T)));
+            if(hidden) fetch.chunkHidden(key(T)); else fetch.chunkRevised(key(T));
+        });
+        settle();
+        EXPECT_TRUE(controller.snapshot()->profiles[1].volume.coverage.building());
+        EXPECT_GT(controller.snapshot()->builds,before->builds);
+        worker([&](auto&) {
+            const auto pending=std::exchange(transport->pending,{});
+            ASSERT_EQ(pending.size(),1u); EXPECT_EQ(pending[0].second,key(T));
+            transport->received(pending[0].first,reply(key(T),5));
+        });
+        settle(); EXPECT_TRUE(complete(3));
+        EXPECT_EQ(controller.snapshot()->profiles[1].volume.total,1440*5+120);
+    }
 }

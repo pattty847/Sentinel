@@ -78,10 +78,11 @@ void ProfileDataCache::retention(const std::string& symbol, int64_t from) {
 }
 void ProfileDataCache::clear() {
     slabs_.clear(); lru_.clear(); results_.clear(); live_.clear(); liveRevisions_.clear();
+    selected_.clear(); pending_.clear(); availability_.clear(); invalidations_.clear();
     retiredHours_.clear(); liveFrom_.clear(); bytes_ = 0;
 }
 void ProfileDataCache::cancelSelection() {
-    resetLive(); results_.clear(); discardProvisional({});
+    resetLive(); results_.clear(); selected_.clear(); pending_.clear(); discardProvisional({}); evict();
 }
 void ProfileDataCache::discardProvisional(const std::set<Key>& selected) {
     for (auto it = slabs_.begin(); it != slabs_.end();) {
@@ -95,7 +96,7 @@ void ProfileDataCache::evict() {
     for (auto it = lru_.end(); bytes_ > budget_ && it != lru_.begin();) {
         --it;
         const auto node = slabs_.find(*it);
-        if (node->second.slab->data().coverage.building()) continue;
+        if (selected_.contains(node->first) || node->second.slab->data().coverage.building()) continue;
         bytes_ -= node->second.bytes;
         slabs_.erase(node); it = lru_.erase(it);
     }
@@ -103,35 +104,60 @@ void ProfileDataCache::evict() {
 std::shared_ptr<const p::Slab> ProfileDataCache::slab(const p::Grid& grid, int64_t start, int64_t len,
                                                     f::FlowChunkCache& chunks) {
     const Key key{grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, start, len};
+    const auto old = slabs_.find(key);
+    const auto available = availability_.find(grid.symbol);
+    const auto* a = available == availability_.end() ? nullptr : &available->second;
+    const auto before = oldest(grid.symbol);
     std::vector<Source> sources;
     std::map<int64_t, f::FlowChunkCache::Body> bodies;
     for (auto h = hourOf(start); h < start + len; h += p::HourMs) {
         const protocol::chunks::Key ck{"coinbase:" + grid.symbol, "flow.rows", p::MinuteMs, 1, h};
         const auto entry = chunks.inspect(ck);
-        auto body = chunks.read(ck);
+        const auto epoch = a ? a->epoch(ck) : entry ? entry->epoch : 0;
+        const bool listed = a ? a->contains(ck) : bool(entry);
+        const auto invalidation = invalidations_.find({grid.symbol, h});
+        const auto stamp = invalidation == invalidations_.end() ? 0 : invalidation->second;
         const auto liveRevision = liveRevisions_.find({grid.symbol, h});
-        sources.push_back({h, entry ? entry->hash : 0, entry ? entry->epoch : 0,
-                           liveRevision == liveRevisions_.end() ? 0 : liveRevision->second, bool(body)});
-        if (body) {
-            bodies[h] = std::move(body);
-            if (h + p::HourMs > liveFrom_[grid.symbol]) retiredHours_.insert({grid.symbol, h});
+        Source source; source.hour = h; source.epoch = epoch; source.listed = listed;
+        source.invalidation = stamp; source.unrecordedBefore = std::clamp(before, h, h + p::HourMs);
+        if (entry && !entry->hidden && listed && entry->epoch == epoch) {
+            source.hash = entry->hash; source.readable = true; bodies[h] = entry->body;
+        } else if (!entry && a && listed && old != slabs_.end()) {
+            // Availability has no per-key hashes. Within one listed epoch the
+            // build's hash remains authoritative until a revision/hide event.
+            for (const auto& previous : old->second.sources)
+                if (previous.hour == h && previous.readable && previous.epoch == epoch && previous.invalidation == stamp) {
+                    source.hash = previous.hash; source.readable = true; break;
+                }
         }
+        if (!source.readable && liveRevision != liveRevisions_.end()) source.liveRevision = liveRevision->second;
+        sources.push_back(source);
     }
-    const auto old = slabs_.find(key);
     if (old != slabs_.end() && old->second.sources == sources) {
+        for (const auto& source : sources) if (source.listed && !source.readable) pending_.insert(source.hour);
         lru_.splice(lru_.begin(), lru_, old->second.lru);
         return old->second.slab;
+    }
+    // A changed slab must be reconstructed from all of its source hours. A
+    // remembered hash validates an unchanged slab, but is not a decoded body.
+    for (auto& source : sources) {
+        if (bodies.contains(source.hour)) {
+            if (source.hour + p::HourMs > liveFrom_[grid.symbol]) retiredHours_.insert({grid.symbol, source.hour});
+        } else {
+            source.readable = false; source.hash = 0;
+            if (source.listed) pending_.insert(source.hour);
+        }
     }
     std::vector<std::optional<f::FlowBar>> bars(size_t(len / p::MinuteMs));
     std::vector<p::MinuteInput> input;
     for (int64_t t = start; t < start + len; t += p::MinuteMs) {
         auto& bar = bars[size_t((t - start) / p::MinuteMs)];
-        auto coverage = p::MinuteState::Live;
+        auto coverage = t < before ? p::MinuteState::Unrecorded : p::MinuteState::Live;
         if (const auto body = bodies.find(hourOf(t)); body != bodies.end()) {
             coverage = state(*body->second, t);
             bar = minuteBar(*body->second, t);
             live_.erase({grid.symbol, t});
-        } else if (!retiredHours_.contains({grid.symbol, hourOf(t)})) {
+        } else if (coverage == p::MinuteState::Live && !retiredHours_.contains({grid.symbol, hourOf(t)})) {
             const auto live = live_.find({grid.symbol, t});
             if (live != live_.end()) bar = live->second.bar;
         }
@@ -150,6 +176,7 @@ std::shared_ptr<const p::Slab> ProfileDataCache::slab(const p::Grid& grid, int64
 ProfileResult ProfileDataCache::fold(const p::Grid& grid, const p::ProfileSpec& spec,
                                     const std::vector<const p::Slab*>& slabs) {
     auto& held = results_[{grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, spec.t0, spec.t1 - spec.t0}];
+    if (held.unrecorded) held = {};
     const auto rev = revisions(slabs);
     if (held.result.profile && held.result.profile->data().revisions == rev) return held.result;
     const auto end = std::find_if(slabs.begin(), slabs.end(), [](auto* s) { return s->data().coverage.building(); });
@@ -170,28 +197,72 @@ ProfileResult ProfileDataCache::fold(const p::Grid& grid, const p::ProfileSpec& 
     return held.result;
 }
 ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector<p::ProfileSpec>& specs,
-                                          f::FlowChunkCache& chunks) {
+                                          f::FlowChunkCache& chunks, const std::function<bool()>& cancelled) {
     ProfileSnapshot out; out.symbol = grid.symbol;
-    std::set<Key> selected, sessions;
+    selected_.clear(); pending_.clear();
+    std::set<Key> sessions;
     for (const auto& spec : specs) {
+        if (cancelled && cancelled()) throw ProfileCompositionCancelled{};
         if (spec.periodLen <= 0 || spec.periodLen % p::MinuteMs || spec.t0 % p::MinuteMs ||
             spec.t1 % p::MinuteMs || spec.t0 < 0 || spec.t1 <= spec.t0)
             throw std::invalid_argument("invalid profile cache range");
         sessions.emplace(grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, spec.t0, spec.t1 - spec.t0);
+        if (spec.t1 <= oldest(grid.symbol)) {
+            out.profiles.push_back(unrecorded(grid, spec));
+            continue;
+        }
         std::vector<std::shared_ptr<const p::Slab>> owners;
         std::vector<const p::Slab*> pointers;
         for (auto t = spec.t0; t < spec.t1; t += spec.periodLen) {
+            if (cancelled && cancelled()) throw ProfileCompositionCancelled{};
             const auto len = std::min(spec.periodLen, spec.t1 - t);
-            selected.emplace(grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, t, len);
+            selected_.emplace(grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, t, len);
             owners.push_back(slab(grid, t, len, chunks)); pointers.push_back(owners.back().get());
         }
         out.profiles.push_back(fold(grid, spec, pointers));
     }
     std::erase_if(results_, [&](const auto& e) { return !sessions.contains(e.first); });
-    discardProvisional(selected);
+    discardProvisional(selected_);
     evict();
     out.slabBytes = bytes_; out.slabBudget = budget_; out.slabCount = slabs_.size();
     out.chunkBytes = chunks.stats().bytes; out.chunkWantedBytes = chunks.stats().wantedBytes;
     out.folds = folds_; out.builds = builds_;
     return out;
+}
+
+void ProfileDataCache::availability(const protocol::chunks::Availability& a) {
+    const auto symbol = a.instrument.substr(9);
+    availability_[symbol] = a; retention(symbol, a.liveFromMs);
+}
+void ProfileDataCache::invalidate(const protocol::chunks::Key& key) {
+    if (key.channel == "flow.rows" && key.levelMs == p::MinuteMs)
+        invalidations_[{key.instrument.substr(9), key.startMs}] = ++revision_;
+}
+int64_t ProfileDataCache::oldest(const std::string& symbol) const {
+    const auto a = availability_.find(symbol);
+    if (a == availability_.end()) return 0;
+    const protocol::chunks::Key key{"coinbase:" + symbol, "flow.rows", p::MinuteMs, 1, 0};
+    const auto* level = a->second.level(key);
+    return level && level->oldestMs ? *level->oldestMs : a->second.liveFromMs;
+}
+std::vector<int64_t> ProfileDataCache::pendingHours(size_t limit) const {
+    std::vector<int64_t> out;
+    for (auto it = pending_.rbegin(); it != pending_.rend() && out.size() < limit; ++it) out.push_back(*it);
+    std::reverse(out.begin(), out.end()); return out;
+}
+ProfileResult ProfileDataCache::unrecorded(const p::Grid& grid, const p::ProfileSpec& spec) {
+    auto& held = results_[{grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, spec.t0, spec.t1 - spec.t0}];
+    if (held.unrecorded) return held.result;
+    std::vector<p::Slab> slabs;
+    for (auto t = spec.t0; t < spec.t1; t += spec.periodLen) {
+        const auto len = std::min(spec.periodLen, spec.t1 - t);
+        std::vector<p::MinuteInput> input;
+        for (auto m = t; m < t + len; m += p::MinuteMs) input.push_back({m, p::MinuteState::Unrecorded, nullptr});
+        slabs.push_back(p::buildSlab({grid, t, len}, input, ++revision_));
+    }
+    std::vector<const p::Slab*> pointers;
+    for (const auto& slab : slabs) pointers.push_back(&slab);
+    auto profile = std::make_shared<const p::Profile>(p::fold(grid, spec, pointers)); ++folds_;
+    held = {{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume)}, {}, true};
+    return held.result;
 }

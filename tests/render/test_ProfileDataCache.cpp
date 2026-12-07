@@ -70,10 +70,10 @@ TEST(ProfileDataCache, BudgetEvictsSealedLruButRetainsProvisionalSlabs) {
     cache.compose(Grid, {{T, T + 3*H}}, chunks);
     const auto before = cache.bytes();
     cache.setBudget(before / 2);
-    EXPECT_LE(cache.bytes(), before / 2);
+    EXPECT_EQ(cache.bytes(), before); // selected sealed slabs cannot be evicted
     EXPECT_GE(cache.size(), 4u); // the open hour cannot be evicted
     cache.setBudget(0);
-    EXPECT_EQ(cache.size(), 4u);
+    EXPECT_EQ(cache.size(), 12u);
     EXPECT_GT(cache.bytes(), 0u);
     const auto open = cache.compose(Grid, {{T + 2*H, T + 3*H}}, chunks);
     EXPECT_EQ(open.builds, 12u); // all four provisional slabs were reused
@@ -115,4 +115,38 @@ TEST(ProfileDataCache, DifferentTicksAndOffGridLatticesReuseIndependentSlabs) {
     const auto back = cache.compose(Grid, {{T, T+H}}, chunks);
     EXPECT_EQ(back.builds, 12u);
     EXPECT_EQ(back.profiles[0].volume, first.profiles[0].volume);
+}
+
+TEST(ProfileDataCache, SealedIdentitySurvivesChunkEvictionButNotEpochRevisionOrHide) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    const std::vector<p::ProfileSpec> specs{{T, T+H}};
+    auto a = available(T, T+2*H); cache.availability(a); put(chunks, T);
+    const auto sealed = cache.compose(Grid, specs, chunks);
+    chunks.setBudget(0); ASSERT_FALSE(chunks.inspect(key(T)));
+    auto warm = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(warm.profiles[0].profile, sealed.profiles[0].profile);
+    EXPECT_EQ(warm.builds, sealed.builds); EXPECT_TRUE(cache.pendingHours().empty());
+    cache.invalidate(key(T)); // chunkRevised / chunkHidden also invalidate absent bodies
+    auto missing = cache.compose(Grid, specs, chunks);
+    EXPECT_TRUE(missing.profiles[0].volume.coverage.building());
+    EXPECT_EQ(cache.pendingHours(), std::vector<int64_t>{T});
+    chunks.setBudget(1<<20); put(chunks, T, 5);
+    EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 420);
+    chunks.setBudget(0);
+    cache.availability(available(T, T+2*H, T, 2));
+    EXPECT_TRUE(cache.compose(Grid, specs, chunks).profiles[0].volume.coverage.building());
+    chunks.setBudget(1<<20); put(chunks, T, 6, 2);
+    EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 480);
+    chunks.hide(key(T)); cache.invalidate(key(T));
+    EXPECT_TRUE(cache.compose(Grid, specs, chunks).profiles[0].volume.coverage.building());
+    chunks.setBudget(0);
+    EXPECT_TRUE(cache.compose(Grid, specs, chunks).profiles[0].volume.coverage.building());
+    cache.availability(available(T+H, T+2*H, T+2*H, 2));
+    EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.coverage.unrecorded, 60);
+}
+TEST(ProfileDataCache, AbandonedCompositionStopsBetweenSlabs) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    int checks = 0;
+    EXPECT_THROW(cache.compose(Grid, {{T,T+120*D}}, chunks, [&] { return ++checks > 10; }), ProfileCompositionCancelled);
+    EXPECT_LE(cache.size(), 10u);
 }

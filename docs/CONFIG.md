@@ -452,3 +452,10 @@ Use `--root`, `--symbol`, `--symbols`, `--block-ms`, `--block-bytes`, `--fsync-b
 `--zstd-level`, `--duration`, `--key-file`, `--jwt` and `--ca-bundle` to override
 the other defaults. The launchd plist passes none of the queue or metrics options. See [the capture runbook](RAW_CAPTURE.md) for detached startup,
 SIGTERM shutdown, offline verification and the RAWL2 format.
+
+### Profile data consumer
+
+`SENTINEL_PROFILE_DATA=1` enables the data-only session-profile feed for the process. It is off
+by default; unset or any other value keeps it off. With no enabled consumer it makes no history
+requests or live subscription, and `GET /api/v1/profiles` reports `disabled`. There is no settings
+UI or drawing yet; the profile layer will own activation when introduced.
