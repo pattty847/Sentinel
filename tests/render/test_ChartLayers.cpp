@@ -1717,6 +1717,65 @@ TEST(CvdFeed, SumsAllLoadedBarsAndRespectsTpoOpenAndBaseScale) {
     EXPECT_EQ(snapshot.series.points[1].value, 10);
 }
 
+TEST(CvdFeed, CalendarDayAccumulationResetsAtNormalAndDstLocalMidnight) {
+    auto& display = DisplayTime::instance();
+    const auto before = display.zoneId();
+    ASSERT_TRUE(display.setZone("America/New_York"));
+    auto source = footprintSeries();
+    auto frame = footprintFrame();
+    for (const auto date : {QDate(2026, 2, 10), QDate(2026, 3, 8)}) {
+        const auto start = QDateTime(date, QTime(5, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        const auto end = QDateTime(date.addDays(1), QTime(date.month() == 3 ? 4 : 5, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+        source.bars.clear();
+        for (const auto time : {start - 1000, start, end - 1000, end}) {
+            auto& bar = source.bars[time].bar;
+            bar.startMs = time; bar.timeframeMs = 1000; bar.baseScale = 1; bar.delta = 5;
+        }
+        frame.raster.drawnStartMs = start - 1000; frame.raster.drawnEndMs = end + 1000;
+        chart::CvdSnapshot snapshot;
+        chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::TpoSession, 4);
+        EXPECT_EQ(snapshot.series.count, 4);
+        EXPECT_EQ(snapshot.series.points[1].resetMs, start);
+        EXPECT_EQ(snapshot.series.points[1].value, 5);
+        EXPECT_EQ(snapshot.series.points[2].resetMs, start);
+        EXPECT_EQ(snapshot.series.points[2].value, 10);
+        EXPECT_EQ(snapshot.series.points[3].resetMs, end);
+        EXPECT_EQ(snapshot.series.points[3].value, 5);
+    }
+    display.setZone(before);
+}
+
+TEST(CvdFeed, RuntimeZoneChangeRejectsOldPrefixThenUsesReanchoredHistory) {
+    auto& display = DisplayTime::instance();
+    const auto before = display.zoneId();
+    ASSERT_TRUE(display.setZone("UTC"));
+    const auto at = QDateTime(QDate(2026, 3, 8), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    auto source = footprintSeries(); source.bars.clear();
+    auto& bar = source.bars[at].bar;
+    bar.startMs = at; bar.timeframeMs = 1000; bar.baseScale = 1; bar.delta = 3;
+    source.anchorMs = at - 12 * 3600000; source.loadedFromMs = source.anchorMs;
+    source.prefixThroughMs = at; source.prefixDelta = 1000;
+    auto frame = footprintFrame(); frame.raster.drawnStartMs = at; frame.raster.drawnEndMs = at + 1000;
+    chart::CvdSnapshot snapshot;
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::TpoSession, 4);
+    EXPECT_EQ(snapshot.series.count, 1);
+    EXPECT_EQ(snapshot.series.points[0].value, 1003);
+    EXPECT_STREQ(snapshot.label.data(), "CVD since session start");
+    EXPECT_TRUE(display.setZone("America/New_York"));
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::TpoSession, 4);
+    const auto localStart = at - 7 * 3600000; // midnight was 05:00Z, before spring-forward
+    EXPECT_EQ(snapshot.series.points[0].resetMs, localStart);
+    EXPECT_EQ(snapshot.series.points[0].value, 3) << "the old UTC prefix must not leak into the local session";
+    EXPECT_EQ(snapshot.series.incompleteStart(), at);
+    EXPECT_STREQ(snapshot.label.data(), "CVD since 08:00 loaded");
+    source.anchorMs = localStart; source.loadedFromMs = localStart; source.prefixDelta = 20;
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::TpoSession, 4);
+    EXPECT_EQ(snapshot.series.points[0].value, 23);
+    EXPECT_EQ(snapshot.series.incompleteStart(), -1);
+    EXPECT_STREQ(snapshot.label.data(), "CVD since session start");
+    display.setZone(before);
+}
+
 TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     QTemporaryDir cache;
     QString error;

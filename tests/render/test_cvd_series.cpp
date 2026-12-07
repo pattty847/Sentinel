@@ -81,13 +81,61 @@ TEST(CvdSeries, AutoscaleExcludesPointsOutsideTheCurrentCamera) {
 }
 
 #include "chart/core/CvdHistory.hpp"
+#include <QDateTime>
+namespace {
+int64_t utcMs(int month, int day, int hour = 0) {
+    return QDateTime(QDate(2026, month, day), QTime(hour, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+}
+}
 TEST(CvdHistory, ResetAnchorsUseEarliestVisibleBarAndOffLeavesWindowAlone) {
     constexpr int64_t hour = 3600000;
-    EXPECT_EQ(cvdHistoryAnchor(12 * hour, 60000, 96, CvdReset::UtcDay, 4), 0);
-    EXPECT_EQ(cvdHistoryAnchor(14 * hour, 60000, 96, CvdReset::TpoSession, 0), 13 * hour);
-    EXPECT_EQ(cvdHistoryAnchor(12 * hour, 60000, 0, CvdReset::UtcDay, 4), -1);
-    EXPECT_EQ(cvdHistoryAnchor(12 * hour, 60000, 96, CvdReset::Visible, 4), -1);
-    EXPECT_EQ(cvdHistoryAnchor(86400000 + 5, 100, 96, CvdReset::UtcDay, 4), 86400000);
+    EXPECT_EQ(cvdHistoryAnchor(12 * hour, 60000, 96, CvdReset::UtcDay, 4, QTimeZone::utc()), 0);
+    EXPECT_EQ(cvdHistoryAnchor(14 * hour, 60000, 96, CvdReset::TpoSession, 0, QTimeZone::utc()), 13 * hour);
+    EXPECT_EQ(cvdHistoryAnchor(12 * hour, 60000, 0, CvdReset::UtcDay, 4, QTimeZone::utc()), -1);
+    EXPECT_EQ(cvdHistoryAnchor(12 * hour, 60000, 96, CvdReset::Visible, 4, QTimeZone::utc()), -1);
+    EXPECT_EQ(cvdHistoryAnchor(86400000 + 5, 100, 96, CvdReset::UtcDay, 4, QTimeZone::utc()), 86400000);
+}
+TEST(CvdHistory, CalendarDayResetsAtNewYorkMidnight) {
+    const QTimeZone zone("America/New_York");
+    CvdResetBoundary boundary(CvdReset::TpoSession, 4, zone);
+    const auto start = utcMs(2, 10, 5), end = utcMs(2, 11, 5);
+    EXPECT_EQ(boundary.at(start - 1), utcMs(2, 9, 5));
+    EXPECT_EQ(boundary.at(start), start);
+    EXPECT_EQ(boundary.at(end - 1), start);
+    EXPECT_EQ(boundary.at(end), end);
+    EXPECT_EQ(cvdHistoryAnchor(utcMs(2, 10, 18) + 99, 60000, 96, CvdReset::TpoSession, 4, zone), start);
+}
+TEST(CvdHistory, CalendarDayResetsAfter23HoursAtSpringForward) {
+    const QTimeZone zone("America/New_York");
+    CvdResetBoundary boundary(CvdReset::TpoSession, 4, zone);
+    const auto start = utcMs(3, 8, 5), end = utcMs(3, 9, 4);
+    EXPECT_EQ(boundary.at(start), start);
+    EXPECT_EQ(boundary.at(end - 1), start);
+    EXPECT_EQ(boundary.at(end), end);
+    EXPECT_EQ(end - start, 23 * 3600000);
+    EXPECT_EQ(cvdHistoryAnchor(utcMs(3, 8, 18), 60000, 96, CvdReset::TpoSession, 4, zone), start);
+}
+TEST(CvdHistory, CalendarWeekAndMonthUseLocalStartsAcrossDst) {
+    const QTimeZone zone("America/New_York");
+    CvdResetBoundary week(CvdReset::TpoSession, 5, zone), month(CvdReset::TpoSession, 6, zone);
+    EXPECT_EQ(week.at(utcMs(3, 9, 4) - 1), utcMs(3, 2, 5));
+    EXPECT_EQ(week.at(utcMs(3, 9, 4)), utcMs(3, 9, 4));
+    EXPECT_EQ(month.at(utcMs(4, 1, 4) - 1), utcMs(3, 1, 5));
+    EXPECT_EQ(month.at(utcMs(4, 1, 4)), utcMs(4, 1, 4));
+    EXPECT_EQ(cvdHistoryAnchor(utcMs(3, 8, 18), 60000, 96, CvdReset::TpoSession, 5, zone), utcMs(3, 2, 5));
+    EXPECT_EQ(cvdHistoryAnchor(utcMs(3, 8, 18), 60000, 96, CvdReset::TpoSession, 6, zone), utcMs(3, 1, 5));
+}
+TEST(CvdHistory, NamedSessionsAndExplicitUtcDayKeepTheirUtcOpens) {
+    const int opens[] = {13, 8, 0, 22};
+    for (const auto& zone : {QTimeZone("America/New_York"), QTimeZone("Asia/Kathmandu")}) {
+        for (int type = 0; type < 4; ++type) {
+            CvdResetBoundary boundary(CvdReset::TpoSession, type, zone);
+            // NY still opens at 13:00 UTC even in summer; this is a legacy named session.
+            EXPECT_EQ(boundary.at(utcMs(7, 1, 23)), utcMs(7, 1, opens[type]));
+        }
+        EXPECT_EQ(CvdResetBoundary(CvdReset::UtcDay, 4, zone).at(utcMs(7, 1, 12)), utcMs(7, 1));
+        EXPECT_EQ(CvdResetBoundary(CvdReset::Visible, 4, zone).at(utcMs(7, 1, 12)), utcMs(7, 1, 12));
+    }
 }
 TEST(CvdSeries, EveryVisibleResetPeriodTracksItsOwnLoadedStart) {
     CvdSeries series;

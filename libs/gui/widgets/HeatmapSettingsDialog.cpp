@@ -1060,7 +1060,7 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     height->setSuffix(" px"); height->setSpecialValueText("Off"); rows->addRow("Strip height", height);
     describe(rows, height, "Cumulative volume delta strip height in pixels. Zero hides the strip.");
     connect(height, &QSpinBox::valueChanged, this, [this](int value) { apply({{"cvdStripPx", value}}); });
-    combo(rows, cvd, "cvdReset", "Resets at", {{"UTC day", "utcDay"}, {"Visible window", "visible"}, {"TPO session", "tpoSession"}}, "Anchor cumulative delta at UTC midnight, the visible window, or the TPO session open.");
+    combo(rows, cvd, "cvdReset", "Resets at", {{"UTC day", "utcDay"}, {"Visible window", "visible"}, {"Session start", "tpoSession"}}, "Session start uses the TPO session selection: day, Monday week and month follow the chart time zone. Named regional sessions keep their fixed UTC opens.");
     combo(rows, cvd, "cvdStyle", "Style", {{"Line", "line"}, {"Area", "area"}}, "Draw cumulative volume delta as a line or a filled area around zero.");
     combo(rows, cvd, "cvdFillAnchor", "Area fill anchor", {{"Auto", "auto"}, {"Zero", "zero"}, {"Plot edge", "edge"}, {"None", "none"}},
           "Auto fills to zero when crossed, or to the near plot edge for one-sign data. Edge also fills to zero when crossed. None draws the line only.");

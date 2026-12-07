@@ -3463,6 +3463,42 @@ TEST(HeatmapSettingsDialogLook, TimeZoneSettingsReachDisplayTimeWithoutRenderer)
     EXPECT_EQ(display.format(0, "HH:mm"), "05:30"); // before Nepal's 1986 offset change
 }
 
+TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
+    auto& display = DisplayTime::instance();
+    const auto before = display.zoneId();
+    const auto cleanup = qScopeGuard([&] { display.setZone(before); });
+    ASSERT_TRUE(display.setZone("UTC"));
+    TempStore store;
+    HeatmapSettingsModel model(store.store, "main", store.config);
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}, {"cvdReset", "tpoSession"}, {"flowFooter", true}}).isEmpty());
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
+    const auto at = QDateTime(QDate(2026, 3, 8), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    const auto midnight = at - 12 * 3600000;
+    for (const int type : {4, 5, 6}) {
+        renderer.tpo()->setTpoSessionType(type);
+        ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
+        const auto utcAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
+        QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);
+        ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty()); controls.syncNow();
+        EXPECT_EQ(history.count(), 1) << type;
+        EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), utcAnchor + 5 * 3600000) << type;
+        if (type == 4) EXPECT_EQ(utcAnchor, midnight);
+    }
+    // A named session's anchor does not change with the display zone.
+    renderer.tpo()->setTpoSessionType(0);
+    const auto namedAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
+    QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);
+    ASSERT_TRUE(model.apply({{"timeZoneId", "Asia/Kathmandu"}}).isEmpty()); controls.syncNow();
+    EXPECT_EQ(history.count(), 0);
+    EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), namedAnchor);
+    // Visible mode still has no history prefix.
+    ASSERT_TRUE(model.apply({{"cvdReset", "visible"}}).isEmpty()); controls.syncNow(); history.clear();
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
+    EXPECT_EQ(history.count(), 0);
+    EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), -1);
+}
+
 // Dialog and header preset actions share the same symbol/timeframe memory.
 TEST_F(HeatmapChartUi, DialogTickActionsAreTheHeaders) {
     HeatmapSettingsDialog dialog(model.get(), ugr);

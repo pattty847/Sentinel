@@ -104,7 +104,7 @@ curl -s 'http://127.0.0.1:17100/api/v1/screenshot?name=wheel&target=heatmap&afte
 
 `paperPositionStyle` is a per-chart look setting on `POST /api/v1/heatmap/settings`: `"tag"` (default) shows a compact side, size and live PnL pill on the visible entry line; `"band"` restores full-width entry-to-mark PnL shading. The tag hides when entry is off-screen. Both values apply live and are returned in `heatmap/state.settings`.
 
-`timeZoneId` is a per-chart setting on the same endpoint: `"local"` (default, follows the GUI computer's zone), `"UTC"`, or an available IANA ID such as `"America/New_York"`. `GET /api/v1/schema` lists the accepted IDs. It changes chart labels and hour/day/week/month grid boundaries live, including DST transitions and Monday week starts. Settings > Chart > Time zone provides a searchable picker; the setting persists across restarts. The replaced `timeZone` key is rejected by the API and ignored in stored profiles (which start in Local). Candle buckets and every timestamp the API returns remain UTC epoch milliseconds.
+`timeZoneId` is a per-chart setting on the same endpoint: `"local"` (default, follows the GUI computer's zone), `"UTC"`, or an available IANA ID such as `"America/New_York"`. `GET /api/v1/schema` lists the accepted IDs. It changes chart labels and hour/day/week/month grid boundaries live, including DST transitions and Monday week starts. Settings > Chart > Time zone provides a searchable picker; the setting persists across restarts. The replaced `timeZone` key is rejected by the API and ignored in stored profiles (which start in Local). Candle buckets and every timestamp the API returns remain UTC epoch milliseconds. CVD `tpoSession` uses this zone for the selected 24 h/day, week or month calendar session and re-requests its history prefix when the zone changes. Named regional sessions retain their fixed UTC opens; `utcDay` remains explicitly UTC and `visible` remains anchored to the visible window.
 
 `bubblesOverFootprint` is a per-chart Look setting on the same endpoint: `"over"` (default) keeps trade bubble opacity unchanged; `"dim"` multiplies bubble fill and ring alpha by 0.35 while the renderer draws footprint numbers. Both values apply live and appear in `heatmap/state.settings`. `"under"` is unavailable because the fixed chart depth order (INV-113) already puts bubbles below chart text; moving them behind the footprint cell plane would change that order.
 
@@ -190,16 +190,20 @@ replace the forming bar's previous value.
 
 `utcDay` and `tpoSession` sum loaded bars from their reset boundary, including bars
 outside the viewport. `tpoSession` uses the configured `tpo.tpoSessionType` and
-resets at its session open; accumulation continues until the next open, including
-outside session hours. Only these two modes, while the strip or footer is enabled, request summary chunks
+resets at its session open. The 24 h/day, Monday week and calendar month use
+`SessionCalendar` in `timeZoneId`, including 23/25-hour DST days; named regional
+sessions keep their fixed UTC opens. Accumulation continues until the next open,
+including outside named-session hours. Changing the chart zone requests a new
+calendar-session history anchor and rejects a prefix with the old boundary. Only
+these two modes, while the strip or footer is enabled, request summary chunks
 from the earliest drawn bucket's reset boundary. The prefix has no fetch padding;
 it is folded into a cached scalar cumulative sum, rather than retained as GUI bars.
 The composed drawn window includes a screen of margin on each side, within the
 8,194-bucket surface limit. Panning inside a fully loaded reset period preserves
 its baseline. Until history reaches the boundary, the label says “CVD since HH:MM
-loaded” (with a date across days); display time uses UTC or Local while reset
-boundaries stay UTC-defined. Complete coverage of earlier empty buckets counts as
-loaded. Each visible reset period tracks its own loaded start.
+loaded” (with a date across days), in the chart time zone. Complete calendar
+sessions say “CVD since session start”. Complete coverage of earlier empty buckets
+counts as loaded. Each visible reset period tracks its own loaded start.
 
 One-second flow (also used by subsecond charts) temporarily reads bounded FHE1
 pages backed by server RAM and journal replay. Its retained window, including the

@@ -138,7 +138,7 @@ const std::vector<Def> &defs() {
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
         integer("cvdStripPx", &S::cvdStripPx, 0, 400, "Cumulative volume delta strip height in logical pixels; 0 hides it."),
-        choice("cvdReset", &S::cvdReset, {"visible", "utcDay", "tpoSession"}, "Where CVD starts from zero: the view's left edge, the UTC day, or the TPO session open."),
+        choice("cvdReset", &S::cvdReset, {"visible", "utcDay", "tpoSession"}, "Where CVD starts from zero: the view's left edge, the UTC day, or the selected session open. Calendar sessions follow timeZoneId; named regional sessions retain fixed UTC opens."),
         choice("cvdStyle", &S::cvdStyle, {"line", "area"}, "CVD drawn as a line or a filled area."),
         choice("cvdFillAnchor", &S::cvdFillAnchor, {"auto", "zero", "edge", "none"}, "What the CVD area fills to: auto, zero, the plot-band edge, or nothing (line only)."),
         choice("footprintIntensity", &S::footprintIntensity, {"bar", "window"}, "Footprint fill length scaled to the bar's or the visible window's largest cell."),

@@ -9,10 +9,12 @@
 #include "protocol/SentinelStreamClientParseHelpers.hpp"
 #include <future>
 #include "chart/core/CvdHistory.hpp"
+#include "models/DisplayTime.hpp"
 #include "datasources/RemoteGridDataSource.hpp"
 #include <QCoreApplication>
 #include <QEvent>
 #include <QEventLoop>
+#include <QScopeGuard>
 
 namespace {
 using Client = SentinelStreamClient;
@@ -377,6 +379,10 @@ TEST_F(FlowDataSourceTest, OwnershipMetadataIsBoundedAndHostScoped) {
 TEST_F(FlowDataSourceTest, DestructionJoinsServiceBeforeStreamClient) { checkDestructionOrder(); }
 
 TEST_F(FlowDataSourceTest, CvdSecondBarsRespectCapAndLabelActualLoadedTime) {
+    auto& display = DisplayTime::instance();
+    const auto before = display.zoneId();
+    const auto restore = qScopeGuard([&] { display.setZone(before); });
+    display.setZone("UTC"); // this fixture pins a UTC clock, independent of the default and host
     ready(); now(T+20*H); select("BTC-USD", 1000, T+12*H, T+15*H);
     source.setFlowViewport("BTC-USD",1000,T+12*H,T+15*H,T,true); settle();
     for (int i=0; i<40 && secondFlight(); ++i) secondPage();
