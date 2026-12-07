@@ -3189,15 +3189,19 @@ TEST_F(ChartLabels, LabelsDrawOnColouredCellsAtTheDrawnTick) {
     EXPECT_LE(uint64_t(request.columns) * request.rows, heatmap::gpu::HeatmapGpuLayer::kMaxLabelCells);
     EXPECT_LE(request.firstBucket, viewLo / minute);
     EXPECT_GE(request.firstBucket + int64_t(request.columns), (viewLo + 10 * minute) / minute);
-    // The slider's ends follow the window's liquidity.
+    // The slider's ends follow the window's liquidity, at the reference tick (tick
+    // brightness: the fixture's ~$100,000 price makes it $10, so these $1 cells, at most
+    // 0.6 each, read as 0.6 / (0.1^k) there).
     pump(400, [] { return false; });
+    const double factor = heatmap::gpu::tickSizeFactor(labels->grid.tick, layer().drawStyle().tick);
+    ASSERT_GT(factor, 0.0);
     const auto range = layer().liquidityRange();
     ASSERT_TRUE(range.valid);
     EXPECT_GT(range.lo, 0.0);
-    EXPECT_LE(range.hi, 0.6);
+    EXPECT_LE(range.hi, 0.6 / factor);
     EXPECT_DOUBLE_EQ(header->liquidityRange().endHi(), std::max(range.hi, 1.0 * 1.25));
     // The low handle above every cell hides every label with the colour.
-    ASSERT_TRUE(model->apply({{"sensitivityMin", 0.9}, {"sensitivityMax", 2.0}}, false).isEmpty());
+    ASSERT_TRUE(model->apply({{"sensitivityMin", 0.9 / factor}, {"sensitivityMax", 2.0 / factor}}, false).isEmpty());
     ASSERT_TRUE(pump(2000, [&] { return ugr->gpuLabelLayout().stats().labels == 0; }));
     // Labels off: none drawn (the request still runs for the slider's ends).
     ASSERT_TRUE(model->apply({{"sensitivityMin", 0.001}, {"sensitivityMax", 1.0}, {"showLabels", false}}, false).isEmpty());

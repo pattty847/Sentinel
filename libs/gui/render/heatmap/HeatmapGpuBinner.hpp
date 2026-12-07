@@ -35,6 +35,7 @@
 // precise kernel stays (and is logged).
 #include "HeatmapBinGrid.hpp"
 #include "HeatmapGpuSource.hpp"
+#include "HeatmapPalette.hpp"
 #include <QMatrix4x4>
 #include <QRectF>
 #include <QString>
@@ -72,8 +73,11 @@ inline Cell decodeCell(uint32_t word) {
 }
 
 struct DrawStyle {
-    float codeFloor = 6000, codeRange = 24000; // recording-mode palette normalization
+    float codeFloor = 6000, codeRange = 24000; // recording-mode palette normalization at the reference tick
     float opacity = 1;                         // premultiplied: scales colour and alpha
+    TickBrightness tick;                       // how the window follows the drawn tick (HeatmapPalette.hpp)
+    // The window of a grid drawn at `tickPrice`.
+    CodeWindow windowAt(double tickPrice) const { return windowAtTick({codeFloor, codeRange}, tickPrice, tick); }
 };
 
 enum class KernelVariant { Fast, Precise };

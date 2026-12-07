@@ -73,6 +73,7 @@ void HeatmapLayer::submitLabels(const ChartFrame& snapshot, LayerNodeContext& co
     style.currencySymbol = settings.labelCurrencySymbol;
     style.rule = chart::textRule(settings);
     style.window = {gpu->drawStyle().codeFloor, gpu->drawStyle().codeRange};
+    style.tick = gpu->drawStyle().tick;
     style.palette = gpu->palette();
     m_gpuLabels.layout(labels, context.atlas, frame.mapping, frame.surfaceDpr, style,
                        m_heatmapLabelGlyphs, &m_gpuLabelColumns);

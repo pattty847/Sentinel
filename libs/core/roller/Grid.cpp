@@ -53,6 +53,13 @@ Grid gridForTicks(const nlohmann::json& metadata, double near, double deep, cons
     return grid;
 }
 }
+double nearestOneTwoFive(double target) {
+    if (!std::isfinite(target) || target <= 0) return 0;
+    const auto decade = std::pow(10.0, std::floor(std::log10(target)));
+    double tick = decade;
+    for (double m : {2.,5.,10.}) if (std::abs(m * decade - target) <= std::abs(tick - target)) tick = m * decade;
+    return tick;
+}
 std::optional<Grid> priceIndependentGrid(const nlohmann::json& metadata, const nlohmann::json& overrides) {
     if (metadata.at("product_id") != "BTC-USD") return {};
     return gridForTicks(metadata, 1, 5, overrides);
@@ -64,10 +71,7 @@ Grid deriveGrid(const nlohmann::json& metadata, double price, const nlohmann::js
     if (fixed) grid = *fixed;
     else {
         const auto quote = decimal(metadata.at("quote_increment").get<std::string>());
-        const auto target = price * 0.0001;
-        const auto decade = std::pow(10.0, std::floor(std::log10(target)));
-        double tick = decade;
-        for (double m : {2.,5.,10.}) if (std::abs(m * decade - target) <= std::abs(tick - target)) tick = m * decade;
+        double tick = nearestOneTwoFive(price * 0.0001);
         tick = std::ceil(std::max(tick, quote) / quote - 1e-9) * quote;
         grid = gridForTicks(metadata, tick, next125(next125(tick)), overrides);
     }

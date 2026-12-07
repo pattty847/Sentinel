@@ -16,6 +16,7 @@
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -238,6 +239,39 @@ TEST_F(HeatmapPlumbing, AdvertisedGridFixesLayerScaleAndWindowAcrossPansAndLabel
             previous = magnitude;
         }
     }
+}
+
+// Tick brightness: the first known reference price of a symbol latches its reference
+// tick into the frame's style; later prices (panning, a moving market) never move it,
+// and a symbol switch forgets it until the new symbol's price arrives.
+TEST_F(HeatmapPlumbing, ReferenceTickLatchesPerSymbolIntoTheDrawStyle) {
+    FakeChunkTransport *transport = nullptr;
+    HeatmapDataService service([&](QObject *) { return transport = new FakeChunkTransport; });
+    gpu::HeatmapGpuLayer layer;
+    layer.setService(&service);
+    layer.setActive(true);
+    layer.setSymbol("BTC-USD");
+    const gpu::CodeWindow reference{layer.drawStyle().codeFloor, layer.drawStyle().codeRange};
+    EXPECT_EQ(layer.drawStyle().tick.referenceTick, 0) << "no price yet: no correction";
+    EXPECT_EQ(layer.drawStyle().windowAt(50).floor, reference.floor);
+    layer.setReferencePrice(0);
+    EXPECT_EQ(layer.referenceTick(), 0);
+    layer.setReferencePrice(90'000);
+    EXPECT_DOUBLE_EQ(layer.referenceTick(), 10);
+    layer.setReferencePrice(140'000);
+    layer.setReferencePrice(40'000); // a later price of another step ($5) is ignored
+    EXPECT_DOUBLE_EQ(layer.referenceTick(), 10) << "latched";
+    gpu::HeatmapTileNode::Frame frame;
+    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    EXPECT_EQ(frame.style.tick, (gpu::TickBrightness{10, gpu::tickBrightnessExponent(), layer.displayScale().codesPerOctave}));
+    EXPECT_EQ(frame.style.codeFloor, reference.floor) << "the style keeps the reference window";
+    EXPECT_FLOAT_EQ(frame.style.windowAt(100).floor - reference.floor,
+                    float(gpu::tickBrightnessExponent() * std::log2(10.0) * layer.displayScale().codesPerOctave));
+    layer.setSymbol("ETH-USD");
+    EXPECT_EQ(layer.referenceTick(), 0) << "the new symbol has no reference until its price";
+    layer.setReferencePrice(3'500);
+    EXPECT_DOUBLE_EQ(layer.referenceTick(), 0.5);
+    EXPECT_DOUBLE_EQ(layer.drawStyle().tick.referenceTick, 0.5);
 }
 
 TEST_F(HeatmapPlumbing, LateDisplayScaleAdoptionInvalidatesDefaultScaleLabels) {

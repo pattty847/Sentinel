@@ -110,7 +110,7 @@ bool HeatmapLabelLayout::wanted(const LabelCells &cells, const Window &w, int64_
     const size_t row = size_t(grid.firstBin + int64_t(grid.rows) - 1 - b); // LabelCells: highest price first
     const size_t column = size_t(c - grid.firstBucket), index = row * grid.columns + column;
     if (runOfCell_[0][index] < 0) return false;
-    if (!(float(cells.cells[index].word & 0x7fffu) - style.window.floor > 0.0f)) return false;
+    if (!(float(cells.cells[index].word & 0x7fffu) - window_.floor > 0.0f)) return false;
     if (columns && (columns->size() != grid.columns || !(*columns)[column])) {
         if (count) ++stats_.unmatched;
         return false;
@@ -212,7 +212,7 @@ void HeatmapLabelLayout::place(const LabelCells &cells, const Window &w, double 
             }
             QColor color = QColor::fromRgba(kLightText);
             if (palette) {
-                const auto rgba = legacyRecordingColor(uint16_t(word & 0xffffu), style.window, *palette);
+                const auto rgba = legacyRecordingColor(uint16_t(word & 0xffffu), window_, *palette);
                 if (0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2] > 0.55f) color = QColor::fromRgba(kDarkText);
             }
             for (uint32_t k = run.first; k < run.first + run.count; ++k) {
@@ -265,6 +265,7 @@ void HeatmapLabelLayout::layout(const std::shared_ptr<const LabelCells> &cells, 
     edges(*cells, w, mapping, dpr);
     minScale_ = style.rule.minPx / double(atlas.fontPx());
     dpr_ = dpr;
+    window_ = windowAtTick(style.window, grid.tick, style.tick); // the cells' tick, as the node draws them
     decide(*cells, w, atlas, dpr, mapping.drawRect, style, columns);
     if (!stats_.wanted) return;
     if (!fit_.on) {

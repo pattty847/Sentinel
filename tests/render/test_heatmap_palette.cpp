@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <regex>
 #include <string>
 #include <utility>
@@ -102,6 +104,101 @@ TEST(HeatmapPalette, CpuLinearSamplingMatchesTheTexelCentreFormula) {
             EXPECT_FLOAT_EQ(actual[3], opacity);
         }
     }
+}
+
+// Tick brightness: the reference tick is the {1,2,5}x10^k step nearest one basis
+// point of the reference price (arithmetic distance, ties upward), as the roller's
+// near tick before its product overrides.
+TEST(HeatmapTickBrightness, ReferenceTickIsTheStepNearestOneBasisPoint) {
+    EXPECT_DOUBLE_EQ(referenceTickFor(90'000), 10) << "BTC: 9 -> $10";
+    EXPECT_DOUBLE_EQ(referenceTickFor(3'500), 0.5) << "ETH: 0.35 -> $0.5";
+    EXPECT_DOUBLE_EQ(referenceTickFor(0.40), 0.00005) << "DOGE: 0.00004 -> 0.00005";
+    EXPECT_DOUBLE_EQ(referenceTickFor(200), 0.02) << "SOL: 0.02 -> $0.02";
+    EXPECT_DOUBLE_EQ(referenceTickFor(15'000), 2) << "tie 1.5 between $1 and $2: upward";
+    EXPECT_DOUBLE_EQ(referenceTickFor(35'000), 5) << "tie 3.5 between $2 and $5: upward";
+    EXPECT_DOUBLE_EQ(referenceTickFor(25'000), 2) << "2.5 is nearer $2";
+    EXPECT_DOUBLE_EQ(referenceTickFor(95'000), 10) << "9.5 is nearer $10 than $5";
+    for (const double unknown : {0.0, -1.0, std::nan(""), double(INFINITY)})
+        EXPECT_EQ(referenceTickFor(unknown), 0) << unknown << ": no reference, no correction";
+}
+
+// Both ends shift by k * log2(T / Tref) * codesPerOctave codes; the range stays.
+TEST(HeatmapTickBrightness, TheWindowShiftsByKOctavesPerDoublingOfTheTick) {
+    const CodeWindow reference = codeWindow(0.05, 50);
+    const TickBrightness brightness{10, 0.7, 819};
+    for (const auto &[ratio, shift] : {std::pair{1.0, 0.0}, std::pair{2.5, 757.8613767989248},
+                                       std::pair{10.0, 1904.4613767989247}, std::pair{0.5, -573.3}}) {
+        SCOPED_TRACE(ratio);
+        const CodeWindow w = windowAtTick(reference, 10 * ratio, brightness);
+        EXPECT_FLOAT_EQ(w.floor - reference.floor, float(shift));
+        EXPECT_NEAR(w.floor, reference.floor + 0.7 * std::log2(ratio) * 819, 1e-3);
+        EXPECT_EQ(w.range, reference.range);
+        EXPECT_NEAR(tickSizeFactor(10 * ratio, brightness), std::pow(ratio, 0.7), 1e-12);
+    }
+    EXPECT_EQ(windowAtTick(reference, 10, brightness).floor, reference.floor) << "T = Tref: no shift at all";
+    // The display scale's octave decides the codes of a doubling.
+    EXPECT_FLOAT_EQ(windowAtTick(reference, 20, {10, 1.0, 500}).floor - reference.floor, 500.0f);
+}
+
+// k = 0, an unknown reference tick or no drawn tick reproduce the uncorrected window bit for bit.
+TEST(HeatmapTickBrightness, NoCorrectionIsTheOldWindowBitForBit) {
+    const CodeWindow reference = codeWindow(0.013, 7.7);
+    auto same = [&](CodeWindow w) {
+        return std::memcmp(&w.floor, &reference.floor, sizeof(float)) == 0 &&
+               std::memcmp(&w.range, &reference.range, sizeof(float)) == 0;
+    };
+    for (const double tick : {0.00005, 0.5, 1.0, 2.5, 10.0, 250.0, 1e6}) {
+        SCOPED_TRACE(tick);
+        EXPECT_TRUE(same(windowAtTick(reference, tick, {10, 0.0, 819}))) << "k = 0";
+        EXPECT_TRUE(same(windowAtTick(reference, tick, {0, 0.7, 819}))) << "reference tick unknown";
+        EXPECT_EQ(tickSizeFactor(tick, {10, 0.0, 819}), 1.0);
+    }
+    for (const double tick : {0.0, -1.0, std::nan(""), double(INFINITY)})
+        EXPECT_TRUE(same(windowAtTick(reference, tick, {10, 0.7, 819}))) << tick;
+}
+
+// The point of the correction, on the CPU reference: a book drawn at T = 10 Tref whose
+// cells sum (T / Tref)^k times the size colours as the same book at the reference tick.
+TEST(HeatmapTickBrightness, ACoarserTickOfTheScaledBookColoursAsTheReference) {
+    const auto palette = makePalette(legacyDefaultGradients(), {});
+    const CodeWindow reference = codeWindow(0.05, 50);
+    const TickBrightness brightness{10, 0.7, 819};
+    for (const double ratio : {0.5, 2.5, 10.0, 25.0}) {
+        const CodeWindow drawn = windowAtTick(reference, 10 * ratio, brightness);
+        const double factor = tickSizeFactor(10 * ratio, brightness);
+        for (const double size : {0.08, 0.5, 3.0, 20.0}) {
+            SCOPED_TRACE(std::to_string(ratio) + " x, size " + std::to_string(size));
+            const auto want = legacyRecordingColor(recording::encodeSize(size), reference, *palette);
+            const auto got = legacyRecordingColor(recording::encodeSize(size * factor), drawn, *palette);
+            for (int c = 0; c < 4; ++c) EXPECT_NEAR(got[c], want[c], 2.0 / 255) << c;
+            if (ratio > 1) { // uncorrected, the coarser tick reads brighter
+                const auto raw = legacyRecordingColor(recording::encodeSize(size * factor), reference, *palette);
+                EXPECT_GT(raw[0] + raw[1] + raw[2], want[0] + want[1] + want[2]);
+            }
+        }
+    }
+}
+
+// SENTINEL_HEATMAP_TICK_BRIGHTNESS: a finite number in [0, 1.5]; anything else is the default.
+TEST(HeatmapTickBrightness, EnvValueParsing) {
+    bool valid = false;
+    EXPECT_EQ(parseTickBrightness(nullptr, &valid), kDefaultTickBrightness);
+    EXPECT_TRUE(valid) << "unset";
+    EXPECT_EQ(parseTickBrightness("", &valid), kDefaultTickBrightness);
+    EXPECT_TRUE(valid) << "empty";
+    for (const auto &[text, k] : {std::pair{"0", 0.0}, std::pair{"0.35", 0.35}, std::pair{"1.5", 1.5},
+                                  std::pair{"1", 1.0}, std::pair{"7e-1", 0.7}}) {
+        EXPECT_DOUBLE_EQ(parseTickBrightness(text, &valid), k) << text;
+        EXPECT_TRUE(valid) << text;
+    }
+    for (const char *text : {"abc", "1.6", "-0.1", "nan", "inf", "0.5x", " ", "0.7 ", "1e9"}) {
+        EXPECT_EQ(parseTickBrightness(text, &valid), kDefaultTickBrightness) << text;
+        EXPECT_FALSE(valid) << text;
+    }
+    EXPECT_EQ(kDefaultTickBrightness, 0.7);
+    const double k = tickBrightnessExponent();
+    EXPECT_EQ(k, tickBrightnessExponent()) << "read once";
+    EXPECT_EQ(k, parseTickBrightness(std::getenv("SENTINEL_HEATMAP_TICK_BRIGHTNESS")));
 }
 
 // A4 parity mutation: restore the old mapping in the display shader.

@@ -361,6 +361,44 @@ TEST_F(LabelLayout, OnlyColouredCellsGetLabels) {
     EXPECT_EQ(layout.stats().labels, 0u);
 }
 
+// Tick brightness: a label describes cells of its own tick ($1 here), so the wanted
+// test uses that tick's colour window (DrawStyle::windowAt), exactly as the node colours
+// those cells; the reference window (style.window) would label cells drawn dark.
+TEST_F(LabelLayout, WantedCellsUseTheWindowOfTheLabelsTick) {
+    auto cells = window(8, 4, 0, [](uint32_t x, uint32_t) -> uint32_t {
+        static constexpr std::array<uint16_t, 4> codes{5800, 6400, 7000, 9000};
+        return tiles::cellWord(tiles::kCellValid, codes[x % 4]);
+    });
+    ASSERT_DOUBLE_EQ(cells->grid.tick, 1.0);
+    const QRectF rect(0, 0, 8 * 80, 4 * 40);
+    struct Case {
+        TickBrightness tick;
+        size_t labels;
+        const char *what;
+    };
+    // Floors: 6000 at the reference tick; T = 2 Tref shifts it up 573.3 codes (6573.3),
+    // T = Tref / 2 down (5426.7).
+    for (const Case c : {Case{{1.0, 0.7, 819}, 24, "T = Tref: 6400, 7000 and 9000"},
+                         Case{{0.5, 0.7, 819}, 16, "T = 2 Tref: 6400 is dark at this tick"},
+                         Case{{2.0, 0.7, 819}, 32, "T = Tref / 2: 5800 is coloured at this tick"},
+                         Case{{0.5, 0.0, 819}, 24, "k = 0: the reference window"},
+                         Case{{0.0, 0.7, 819}, 24, "reference tick unknown: the reference window"}}) {
+        SCOPED_TRACE(c.what);
+        auto s = style(6000);
+        s.tick = c.tick;
+        HeatmapLabelLayout fresh;
+        fresh.layout(cells, atlas(), fit(rect, 8, 4), 1.0, s, glyphs);
+        EXPECT_EQ(fresh.stats().wanted, c.labels);
+        EXPECT_EQ(fresh.stats().labels, c.labels);
+        const float floor = windowAtTick({6000, 24000}, cells->grid.tick, c.tick).floor; // as DrawStyle::windowAt
+        for (const auto &[anchor, n] : labels(glyphs)) {
+            const auto x = uint32_t(anchor.first / 80);
+            EXPECT_GT(float(std::array<uint16_t, 4>{5800, 6400, 7000, 9000}[x % 4]) - floor, 0.0f)
+                << "a label only on a cell the node colours, column " << x;
+        }
+    }
+}
+
 // The chart text rule: text grows with the cells from 13 to 18 px in whole logical
 // pixels and needs 2 px on each side; never smaller than 13 px.
 TEST_F(LabelLayout, SizeGrowsFrom13To18InWholePixels) {

@@ -732,11 +732,18 @@ TEST(HeatmapTileNodeScene, PresetPaletteMatchesTheLegacyColourForEachCode) {
     frame.tfMs = minute;
     frame.tickUnits = 1000; // $10: 10 buckets x 10 bins of 20 x 10 px
     frame.view = {double(first), double(first + 10 * minute), 99'950, 100'050};
-    const CodeWindow window = codeWindow(0.01, 5);
-    frame.style.codeFloor = window.floor;
-    frame.style.codeRange = window.range;
+    const CodeWindow reference = codeWindow(0.01, 5);
+    frame.style.codeFloor = reference.floor;
+    frame.style.codeRange = reference.range;
     const PaletteTone tone{1.05f, 1.15f, 0.01f};
-    for (const char *preset : {"Fire", "Ocean"}) {
+    // Tick brightness: with a reference tick of $4 the $10 grid is 2.5 Tref, and the node
+    // colours it with that tick's window (757.9 codes up), as legacyRecordingColor does.
+    for (const auto &[preset, brightness] : {std::pair{"Fire", TickBrightness{}},
+                                             std::pair{"Ocean", TickBrightness{}},
+                                             std::pair{"Fire", TickBrightness{4, 0.7, 819}}}) {
+        frame.style.tick = brightness;
+        const CodeWindow window = windowAtTick(reference, 10, brightness);
+        if (brightness.exponent > 0) EXPECT_NEAR(window.floor - reference.floor, 757.86, 0.01);
         frame.palette = makePalette(*presetGradients(preset), tone);
         frame.capture = std::make_shared<HeatmapCellCapture>();
         for (int i = 0; i < 4; ++i) ASSERT_TRUE(scene.frame()) << scene.error.toStdString();
@@ -777,6 +784,57 @@ TEST(HeatmapTileNodeScene, PresetPaletteMatchesTheLegacyColourForEachCode) {
         EXPECT_GT(bids, 0) << preset;
         std::cout << "[palette] " << preset << " cells compared=" << compared << " worst channel delta=" << worst << std::endl;
     }
+}
+
+// Tick brightness: the colour window belongs to the grid being drawn. Across a tick
+// change the held picture, then the fading one, keep the window of their own tick, and
+// the incoming picture gets its own: one frame window for both would flash the crossfade.
+TEST(HeatmapTileNodeScene, EachPictureOfATickChangeKeepsTheWindowOfItsTick) {
+    if (const QString why = lab::gpuUnavailableReason(); !why.isEmpty()) GTEST_SKIP() << "GPU case skipped: " << why.toStdString();
+    Scene scene;
+    ASSERT_TRUE(scene.create(QSize(400, 200))) << scene.error.toStdString();
+    FakeSpans spans;
+    const int64_t tile = firstTile();
+    auto &frame = scene.host->frame;
+    const auto both = spans.set(minute, {spans.both(minute, tile, visible()), spans.both(minute, tile + 1, visible(1))});
+    const auto firstOnly = spans.set(minute, {spans.both(minute, tile, visible())}); // tile + 1 pending: a hold
+    frame.spans = both;
+    frame.tfMs = minute;
+    frame.tickUnits = 500; // $5 = Tref
+    frame.crossfadeMs = 60'000; // the fade outlasts the scenario
+    frame.view = {double(tiles::tileStartMs(tile, minute)), double(tiles::tileEndMs(tile + 1, minute)), 99'800, 100'200};
+    const CodeWindow reference = codeWindow(0.01, 5);
+    frame.style.codeFloor = reference.floor;
+    frame.style.codeRange = reference.range;
+    frame.style.tick = {5.0, 0.7, 819};
+    const float atFive = frame.style.windowAt(5.0).floor, atTen = frame.style.windowAt(10.0).floor;
+    ASSERT_EQ(atFive, reference.floor);
+    ASSERT_NEAR(atTen - atFive, 573.3, 0.01);
+    const auto &stats = *scene.host->stats;
+    // Floors of the span pieces drawn last frame, by layer (0: current or held).
+    auto floors = [&](uint8_t layer) {
+        std::set<float> out;
+        for (const auto &seg : stats.segments())
+            if (seg.kind != HeatmapTileStats::Segment::Loading && seg.layer == layer) out.insert(seg.codeFloor);
+        return out;
+    };
+    for (int i = 0; i < 4; ++i) ASSERT_TRUE(scene.frame()) << scene.error.toStdString();
+    ASSERT_TRUE(stats.complete.load());
+    EXPECT_EQ(floors(0), std::set<float>{atFive});
+    // $5 -> $10 while a visible span is pending: the $5 picture holds, coloured at $5.
+    frame.tickUnits = 1000;
+    frame.spans = firstOnly;
+    for (int i = 0; i < 2; ++i) ASSERT_TRUE(scene.frame());
+    ASSERT_TRUE(stats.holding.load());
+    EXPECT_EQ(floors(0), std::set<float>{atFive}) << "the held $5 picture keeps its window";
+    // $10 ready: it draws at its window while the $5 picture fades out at its own.
+    frame.spans = both;
+    for (int i = 0; i < 3; ++i) ASSERT_TRUE(scene.frame());
+    ASSERT_EQ(stats.drawnTickUnits.load(), 1000);
+    ASSERT_GE(stats.fadingLayers.load(), 1u);
+    EXPECT_EQ(floors(0), std::set<float>{atTen}) << "the incoming $10 picture";
+    EXPECT_EQ(floors(1), std::set<float>{atFive}) << "the outgoing $5 picture";
+    EXPECT_EQ(stats.missingDraws.load(), 0u);
 }
 
 // B1 carry-over (a): an A -> B -> C tick change under a GPU cap tighter than the

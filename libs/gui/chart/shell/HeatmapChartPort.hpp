@@ -43,6 +43,7 @@ public:
     void noteRaster(int rowPx, int colPx, double rowPxContinuous) override;
 
     void setView(const heatmap::gpu::ViewWindow& drawn, bool priceKnown) override;
+    void setReferencePrice(double price) override;
 
 private:
     UnifiedGridRenderer& item_;

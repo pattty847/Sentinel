@@ -28,7 +28,7 @@ QString LiquidityRangeScale::rangeText(const QString &unit) const {
 }
 
 QString LiquidityRangeScale::toolTip(const QString &unit) const {
-    return QStringLiteral("Liquidity range (log scale, %3 per cell)\n"
+    return QStringLiteral("Liquidity range (log scale, %3 per cell at the reference tick)\n"
                           "Low %1: smaller cells get no colour and no label\n"
                           "High %2: colour saturates at and above it\n"
                           "Home/End selects a handle; arrows adjust; Space switches handle")

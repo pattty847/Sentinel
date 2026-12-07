@@ -794,8 +794,8 @@ bool HeatmapTileNode::ensurePipeline(QRhiRenderPassDescriptor *pass, int samples
     return true;
 }
 
-bool HeatmapTileNode::addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, float opacity, double loMs,
-                                 double hiMs) {
+bool HeatmapTileNode::addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window, float opacity,
+                                 double loMs, double hiMs) {
     if (bin.drawnFrame == frameNo_) return false; // one uniform block per bin and frame
     QRectF r;
     ViewWindow sub;
@@ -827,7 +827,7 @@ bool HeatmapTileNode::addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, flo
         p.dims[0] = block.grid.columns; p.dims[1] = block.grid.rows;
         p.dims[2] = kClampRows | (frame_.smoothZoomOut ? 2u : 0u) |
                     (frame_.coverageGamma != 0.0f ? 4u : 0u);
-        p.style[0] = frame_.style.codeFloor; p.style[1] = frame_.style.codeRange; p.style[2] = opacity * frame_.style.opacity;
+        p.style[0] = window.floor; p.style[1] = window.range; p.style[2] = opacity * frame_.style.opacity;
         const auto &tone = palette().tone;
         p.tone[0] = tone.gamma; p.tone[1] = tone.contrast; p.tone[2] = tone.floor;
         p.tone[3] = frame_.smoothZoomOut ? chart::FrameProducer::kCoverageGamma : frame_.coverageGamma;
@@ -1396,10 +1396,14 @@ void HeatmapTileNode::prepare() {
             }
             if (!(piece.hiMs > piece.loMs) || tooThin(bin)) continue;
             if (!rowsCover(bin) && binRows(bin, cb)) stats_->rebins.fetch_add(1);
-            if (addBinDraw(updates, bin, opacity, piece.drawLoMs, piece.drawHiMs))
+            // The colour window of this grid's own tick: a held or fading picture of
+            // another tick keeps its brightness (HeatmapPalette.hpp, tick brightness).
+            const CodeWindow window = frame_.style.windowAt(bin.tick);
+            if (addBinDraw(updates, bin, window, opacity, piece.drawLoMs, piece.drawHiMs))
                 segments.push_back({piece.loMs, piece.hiMs, bin.id,
                                     piece.live ? HeatmapTileStats::Segment::Live : HeatmapTileStats::Segment::Span,
-                                    layer, opacity, piece.live ? bin.liveVersion : 0, piece.live ? 0 : piece.content});
+                                    layer, opacity, piece.live ? bin.liveVersion : 0, piece.live ? 0 : piece.content,
+                                    window.floor});
             if (layer == 0) {
                 covered.emplace_back(piece.loMs, piece.hiMs);
                 if (piece.live) noteLiveDrawn(bin);

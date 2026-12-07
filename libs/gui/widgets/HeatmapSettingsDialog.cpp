@@ -822,8 +822,10 @@ QWidget *HeatmapSettingsDialog::buildLookTab() {
     form->addRow("Ask gradient (Custom)", m_askGradient);
     m_sensitivityMin = doubleSpin(page, "sensitivityMin", 0.0001, 1e12, 0.01, 4);
     m_sensitivityMax = doubleSpin(page, "sensitivityMax", 0.0001, 1e15, 1, 4);
-    m_sensitivityMin->setToolTip("Base-asset size for this symbol. Cells below this size have no colour or label.");
-    m_sensitivityMax->setToolTip("Base-asset size for this symbol where colour saturates.");
+    m_sensitivityMin->setToolTip("Base-asset size for this symbol at its reference tick (about one basis point of "
+                                 "price). Cells below this size have no colour or label.");
+    m_sensitivityMax->setToolTip("Base-asset size for this symbol at its reference tick (about one basis point of "
+                                 "price) where colour saturates.");
     form->addRow("Range low (base asset)", m_sensitivityMin);
     form->addRow("Range high (base asset)", m_sensitivityMax);
     auto *resetSensitivity = new QPushButton("Reset range to auto", page);

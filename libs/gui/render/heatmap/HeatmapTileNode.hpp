@@ -22,7 +22,8 @@
 //   the last drawn picture (held) keeps drawing until every visible span of the
 //   new target is ready; a tick change then crossfades the old picture out over
 //   crossfadeMs (a later change starts another fading layer; earlier layers finish
-//   their own fade). A span whose content changed (revision, a new source) keeps
+//   their own fade). Every bin is coloured with the window of its own tick
+//   (DrawStyle::windowAt), so a held or fading picture never flashes. A span whose content changed (revision, a new source) keeps
 //   drawing its previous bin until the new one is ready (slot fallback).
 // - Retention (B1 carry-over (a)). Content that is drawn (current, held, fading,
 //   slot fallback) is never freed, together with the sources its bins came from;
@@ -126,6 +127,7 @@ struct HeatmapTileStats {
         // is (a slot fallback keeps the id of the content it shows); 0 for a
         // partial bin. Labels match it (S7b).
         uint64_t content = 0;
+        float codeFloor = 0; // the colour window's floor this piece was drawn with (its bin's tick)
     };
     // Bin ids drawn in the last frame (current, held, fading) and resident bin ids.
     std::vector<uint64_t> drawnIds() const {
@@ -362,7 +364,8 @@ private:
     bool ensurePipeline(QRhiRenderPassDescriptor *pass, int samples);
     bool ensurePalette(QRhiCommandBuffer *cb);
     const HeatmapPalette &palette() const;
-    bool addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, float opacity, double loMs, double hiMs);
+    bool addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window, float opacity, double loMs,
+                    double hiMs);
     bool addLoadingDraw(QRhiResourceUpdateBatch *updates, int64_t loMs, int64_t hiMs);
     bool addLoadingSlot();
     bool subRect(double loMs, double hiMs, QRectF *rect, ViewWindow *sub) const; // [loMs, hiMs) in view

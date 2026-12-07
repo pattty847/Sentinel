@@ -11,7 +11,8 @@
 //   helpers), snaps them to DEVICE pixels and culls into a reserved vector: no QString,
 //   no text measuring and no allocation per frame.
 // - A label is wanted on every coloured cell: valid and above the range filter's low
-//   handle exactly as heatmap_display.frag colours it (code - codeFloor > 0), in a
+//   handle exactly as heatmap_display.frag colours it (code - codeFloor > 0, with the
+//   window of the tick the labels describe: LabelStyle::tick, DrawStyle::windowAt), in a
 //   column that shows the picture the labels describe, in a row at least the rule's hard
 //   minimum tall (minPx + 2 * padPx), and whose smallest box is placeable: the narrowest
 //   form at minPx, placed by the same function as drawing (placeLabel, the snapped quad
@@ -56,7 +57,8 @@ struct LabelStyle {
     bool usd = true;
     bool currencySymbol = false;
     chart::ChartTextRule rule;      // sizes and padding, logical px
-    CodeWindow window;              // the colour mapping (DrawStyle codeFloor/codeRange)
+    CodeWindow window;              // the colour mapping at the reference tick (DrawStyle codeFloor/codeRange)
+    TickBrightness tick;            // how it follows the labels' tick (DrawStyle::tick)
     std::shared_ptr<const HeatmapPalette> palette; // text colour (nullptr: always light)
     size_t maxGlyphs = kLabelMaxGlyphs;
 };
@@ -133,6 +135,7 @@ private:
     double unitScale_ = 0;               // this frame's font size per atlas px
     double minScale_ = 0;                // the rule's smallest size per atlas px
     double dpr_ = 1;                     // this frame's device pixel ratio
+    CodeWindow window_;                  // this frame's colour window (the labels' tick)
     chart::ChartTextFit fit_;
     struct Scope { // what the decision belongs to: symbol, timeframe, tick, currency mode
         std::string asset;

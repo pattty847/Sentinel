@@ -1,7 +1,11 @@
 #include "HeatmapPalette.hpp"
+#include "roller/Grid.hpp"
 #include "servermodel/RecordingCodec.hpp"
+#include "LogString.hpp"
+#include "SentinelLogging.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace heatmap::gpu {
 namespace {
@@ -126,6 +130,58 @@ CodeWindow codeWindow(double sensitivityMin, double sensitivityMax, double sizeF
     const float lo = float(recording::encodeSize(sensitivityMin, scale));
     const float hi = float(recording::encodeSize(sensitivityMax, scale));
     return {lo, std::max(hi - lo, 1.0f)};
+}
+
+double parseTickBrightness(const char *value, bool *valid) {
+    if (valid) *valid = true;
+    if (!value || !*value) return kDefaultTickBrightness;
+    char *end = nullptr;
+    const double k = std::strtod(value, &end);
+    if (end != value && *end == '\0' && std::isfinite(k) && k >= 0 && k <= kMaxTickBrightness) return k;
+    if (valid) *valid = false;
+    return kDefaultTickBrightness;
+}
+
+double tickBrightnessExponent() {
+    static const double k = [] {
+        const char *value = std::getenv("SENTINEL_HEATMAP_TICK_BRIGHTNESS");
+        bool valid = true;
+        const double parsed = parseTickBrightness(value, &valid);
+        if (!valid)
+            sLog_Warning("heatmap tick brightness: SENTINEL_HEATMAP_TICK_BRIGHTNESS="
+                         << sentinel::logging::logString(value) << " is not a number in [0, " << kMaxTickBrightness
+                         << "]; k=" << parsed);
+        else
+            sLog_Render("heatmap tick brightness: k=" << parsed << (value && *value ? " (env)" : " (default)"));
+        return parsed;
+    }();
+    return k;
+}
+
+double referenceTickFor(double referencePrice) {
+    if (!std::isfinite(referencePrice) || !(referencePrice > 0)) return 0;
+    return sentinel::roller::nearestOneTwoFive(referencePrice * 0.0001);
+}
+
+namespace {
+// k * log2(tick / Tref): the correction in octaves of size (0: none).
+double tickOctaves(double tick, const TickBrightness &brightness) {
+    if (brightness.exponent == 0 || !(brightness.referenceTick > 0) || !std::isfinite(brightness.referenceTick) ||
+        !(tick > 0) || !std::isfinite(tick))
+        return 0;
+    const double octaves = brightness.exponent * std::log2(tick / brightness.referenceTick);
+    return std::isfinite(octaves) ? octaves : 0;
+}
+} // namespace
+
+CodeWindow windowAtTick(CodeWindow reference, double tick, const TickBrightness &brightness) {
+    const double octaves = tickOctaves(tick, brightness);
+    if (octaves == 0) return reference;
+    return {reference.floor + float(octaves * brightness.codesPerOctave), reference.range};
+}
+
+double tickSizeFactor(double tick, const TickBrightness &brightness) {
+    return std::exp2(tickOctaves(tick, brightness));
 }
 
 recording::SizeScale displaySizeScale(double recordingFloor) {
