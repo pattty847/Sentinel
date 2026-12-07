@@ -258,8 +258,8 @@ TEST_F(HeatmapPlumbing, ReferenceTickLatchesPerSymbolIntoTheDrawStyle) {
     EXPECT_EQ(layer.referenceTick(), 0);
     layer.setReferencePrice(90'000);
     EXPECT_DOUBLE_EQ(layer.referenceTick(), 10);
-    layer.setReferencePrice(40'000); // a later price of another step ($5) is ignored
     layer.setReferencePrice(140'000);
+    layer.setReferencePrice(40'000); // a later price of another step ($5) is ignored
     EXPECT_DOUBLE_EQ(layer.referenceTick(), 10) << "latched";
     gpu::HeatmapTileNode::Frame frame;
     ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
