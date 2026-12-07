@@ -126,7 +126,7 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
         userEditedRange_ = true;
         if (persist && symbol == activeSymbol_ && !symbol.empty()) activeRangeSaved_ = true;
     }
-    const bool explicitTick = patch.contains("manualTick") && next.tickMode == TickMode::Manual;
+    const bool explicitTick = patch.contains("manualTick");
     if (next == settings_ && !explicitTick) return {};
     settings_ = std::move(next);
     sLog_App("Heatmap settings changed chart=" << chartId_ << " keys=" << patch.keys().join(',')

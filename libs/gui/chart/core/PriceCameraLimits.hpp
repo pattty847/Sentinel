@@ -1,6 +1,6 @@
 #pragma once
-// The price camera's zoom limits, free of the heatmap tick and its mode (owner decisions
-// 2026-12-05): a tick or Auto/Manual change never changes them.
+// The price camera's zoom limits, free of the heatmap tick (owner decisions
+// 2026-12-05): a tick change never changes them.
 // - Zoom-out: a span of at most twice the price rounded up to a power of two (2x to 4x
 //   the price; the power of two keeps the limit still while the price moves). 0 (no
 //   limit) before a price is known: the effective tick (rows of at least one device px

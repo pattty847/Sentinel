@@ -156,8 +156,6 @@ public:
         appendInt(line, "priceGliding", chart.priceGliding());
         appendInt(line, "zoomGesturing", chart.zoomGesturing());
         appendInt(line, "glideRebases", chart.glideRebasesForTest());
-        const auto tick = chart.gpuHeatmapLayer()->autoPriceTickUnits();
-        appendInt(line, "autoPriceTickUnits", tick.value_or(-1));
         output += line + "\n";
     }
     void advance(qint64 delta, const char* name) { clock += delta; step(name); }

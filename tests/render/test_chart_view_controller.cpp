@@ -9,10 +9,6 @@ namespace {
 
 struct FakeEnvironment final : chart::IChartEnvironment, chart::ITickOracle {
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 0; }
-    bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return false; }
-    int64_t autoTickState() const override { return 0; }
-    heatmap::AutoTickParams autoTickParams() const override { return {}; }
-    bool setAutoPriceTick(std::optional<int64_t>) override { return false; }
 
     bool isAttached = true;
     mutable int limitsReads = 0;
@@ -22,11 +18,9 @@ struct FakeEnvironment final : chart::IChartEnvironment, chart::ITickOracle {
     bool attached() const override { return isAttached; }
     chart::SurfaceFacts surface() const override { return {}; }
     double tick = 0.0;
-    bool manual = false;
     double drawnTick() const override { return tick; }
     double priceScale() const override { return 0.0; }
-    bool manualTick() const override { return manual; }
-    bool hasCurrentResolution() const override { return false; }
+
     bool priceScaleCurrent() const override { return false; }
     chart::SpanLimits limits() const override {
         ++limitsReads;
@@ -109,20 +103,18 @@ TEST(PriceCameraLimits, TwiceThePowerOfTwoAboveThePriceAndFourFinestRows) {
 }
 
 // The limits the controller installs never read the tick or its mode.
-TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTickAndItsMode) {
+TEST(PriceCameraLimits, TheControllerLimitsIgnoreTheTick) {
     FakeEnvironment environment;
     FakeSink sink;
     chart::PublishedFrame published;
     chart::ChartViewController controller(environment, sink, environment, published);
     controller.viewPtr()->setViewport(100, 200, 10.0, 20.0);
     controller.session().bookMid = 97'000;
-    for (const bool manual : {false, true})
         for (const double tick : {0.0, 0.01, 1.0, 25.0}) {
-            environment.manual = manual;
             environment.tick = tick;
             controller.applyGpuLimits();
-            EXPECT_DOUBLE_EQ(controller.viewPtr()->minPriceSpan(), 1.0) << manual << " " << tick;
-            EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << manual << " " << tick;
+            EXPECT_DOUBLE_EQ(controller.viewPtr()->minPriceSpan(), 1.0) << tick;
+            EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 262'144) << tick;
         }
 }
 

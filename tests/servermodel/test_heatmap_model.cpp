@@ -332,12 +332,6 @@ TEST_F(HeatmapModel, CoarseScannedGapsSupersedeMinutesAndCompositionRemainsAssoc
 }
 
 TEST(HeatmapResolution, PriceLadderAndLayer) {
-    EXPECT_EQ(heatmap::idealTick(100, 200, 100, 2), 2);
-    EXPECT_EQ(heatmap::idealTick(100, 225, 100, 2), 5);
-    EXPECT_EQ(heatmap::idealTick(100, 225, 100, 2, 0.5), 2.5);
-    EXPECT_EQ(heatmap::idealTick(100, 225, 100, 2, 5), 5);
-    EXPECT_EQ(heatmap::idealTick(100, 200, 0, 2), 0);
-    EXPECT_EQ(heatmap::idealTick(100, 200, 100, INFINITY), 0);
     EXPECT_EQ(heatmap::layerFor(2, 5, 16 * minute), "near");
     EXPECT_EQ(heatmap::layerFor(5, 5, minute), "deep");
     EXPECT_EQ(heatmap::layerFor(1, 5, hour), "deep");

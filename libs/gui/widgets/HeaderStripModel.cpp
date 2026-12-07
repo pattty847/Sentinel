@@ -320,12 +320,10 @@ QString HeaderStripModel::tickToolTip() const {
     // A slot whose layer is off stays in place, disabled, and says why.
     if (!m_mode.tickLayerOn()) return kNoTickLayer;
     if (!m_tick.enabled) return m_tick.disabledReason;
-    QString tip = m_tick.manual ? QStringLiteral("Locked tick %1. Presets: what some loaded data can build.")
-                                      .arg(chartheader::tickText(m_tick.manualUnits, m_tick.priceScale, m_tick.unit))
-                                : QStringLiteral("Drawn tick %1 (Auto). Pick a preset to lock it (Manual).")
-                                      .arg(chartheader::tickText(m_tick.drawnUnits, m_tick.priceScale, m_tick.unit));
+    QString tip = QStringLiteral("Locked tick %1. Presets: what some loaded data can build.")
+                      .arg(chartheader::tickText(m_tick.manualUnits, m_tick.priceScale, m_tick.unit));
     if (!m_tick.indicator.isEmpty()) tip += QStringLiteral("\n") + m_tick.indicator;
-    // Quiet tooltips keep the live state (the veil indicator); the Auto/Manual
+    // Quiet tooltips keep the live state (the veil indicator); the preset
     // explanation needs learning mode. The strip never elides the tick.
     return TooltipHelp::instance().text(m_tick.indicator, presetText() + QStringLiteral("\n") + tip);
 }
@@ -597,25 +595,6 @@ void HeaderStripModel::refreshControlsMenu() {
     m_tickMenu->menuAction()->setEnabled(m_chartAttached && tickOn && m_tick.enabled);
     m_tickMenu->menuAction()->setToolTip(!tickOn ? kNoTickLayer : m_tick.enabled ? m_tick.indicator : m_tick.disabledReason);
     m_tickMenu->clear();
-    QAction *autoTick = m_tickMenu->addAction("Auto tick");
-    autoTick->setObjectName("controlsTickAuto");
-    autoTick->setCheckable(true);
-    autoTick->setChecked(!m_tick.manual);
-    autoTick->setEnabled(m_chartAttached);
-    connect(autoTick, &QAction::triggered, this, [this] {
-        sLog_App("ui: header tick mode=auto");
-        emit tickModeRequested(false);
-    });
-    QAction *manualTick = m_tickMenu->addAction("Manual tick");
-    manualTick->setObjectName("controlsTickManual");
-    manualTick->setCheckable(true);
-    manualTick->setChecked(m_tick.manual);
-    manualTick->setEnabled(m_chartAttached);
-    connect(manualTick, &QAction::triggered, this, [this] {
-        sLog_App("ui: header tick mode=manual");
-        emit tickModeRequested(true);
-    });
-    m_tickMenu->addSeparator();
     // Every offered preset, plus a retained current tick that loaded data cannot
     // build: it remains visible and checked, but cannot be selected.
     for (const auto &entry : chartheader::tickPresetEntries(m_tick)) {

@@ -111,14 +111,12 @@ void UnifiedGridRenderer::bindViewReactions(ReactionPhase phase) {
   } else if (phase == ReactionPhase::ViewState) {
     connect(getViewState(), &GridViewState::autoPriceScaleChanged, commands, &chart::ViewCommands::onAutoPriceScaleChanged, Qt::DirectConnection);
   } else {
-    connect(getViewState(), &GridViewState::autoPriceScaleChanged, commands, &chart::ViewCommands::clearAutoPriceTick, Qt::DirectConnection);
     connect(m_layers.heatmap.gpu.get(), &heatmap::gpu::HeatmapGpuLayer::snapshotChanged, this, &UnifiedGridRenderer::refitAutoPrice);
     connect(m_layers.heatmap.gpu.get(), &heatmap::gpu::HeatmapGpuLayer::liveChanged, commands, &chart::ViewCommands::refitAfterHeatmapLive);
   }
 }
 
 void UnifiedGridRenderer::bindLivePlacement() {
-  m_view->priceFitter().setRequestUpdate([this] { update(); });
   auto& live = m_view->livePlacement();
   connect(&live, &chart::LivePlacement::liveRenderTick, this, &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
   connect(&live, &chart::LivePlacement::autoScrollEnabledChanged, view(), &chart::ChartViewQml::autoScrollEnabledChanged, Qt::DirectConnection);

@@ -14,8 +14,7 @@ struct CameraPort final : chart::IChartEnvironment, chart::ITickOracle, chart::I
     chart::SurfaceFacts surface() const override { return {100, 80, 2}; }
     double drawnTick() const override { return 2; }
     double priceScale() const override { return 100; }
-    bool manualTick() const override { return false; }
-    bool hasCurrentResolution() const override { return true; }
+
     bool priceScaleCurrent() const override { return true; }
     chart::SpanLimits limits() const override { return {}; }
     int64_t liveAnchorMs() const override { return 0; }
@@ -27,10 +26,7 @@ struct CameraPort final : chart::IChartEnvironment, chart::ITickOracle, chart::I
         predictedView = view;
         return 400;
     }
-    bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return true; }
-    int64_t autoTickState() const override { return 200; }
-    heatmap::AutoTickParams autoTickParams() const override { return {}; }
-    bool setAutoPriceTick(std::optional<int64_t>) override { return false; }
+
     void setView(const heatmap::gpu::ViewWindow&, bool) override {}
 };
 

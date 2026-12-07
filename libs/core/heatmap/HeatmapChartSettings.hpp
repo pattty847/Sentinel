@@ -12,9 +12,7 @@ struct GradientStop {
     bool operator==(const GradientStop &) const = default;
 };
 struct HeatmapChartSettings {
-    TickMode tickMode = TickMode::Auto;
     int64_t manualTick = 100;
-    double minRowPx = 2, hysteresis = 0.25;
     int crossfadeMs = 150;
     bool showBandEdges = false;
     std::string palettePreset = "Electric"; // five legacy presets, or Custom

@@ -767,11 +767,10 @@ void HeatmapSourceController::setView(const std::string &symbol, int64_t tfMs, d
     schedule();
 }
 
-void HeatmapSourceController::setTickRequest(TickMode mode, int64_t units) {
+void HeatmapSourceController::setTickRequest(int64_t units) {
     Q_ASSERT(QThread::currentThread() == thread());
-    tickMode_ = mode;
     tickUnits_ = units;
-    sLog_Probe("heatmap.controller.tick", "chart=" << chart_ << " mode=" << (mode == TickMode::Auto ? "auto" : "manual")
+    sLog_Probe("heatmap.controller.tick", "chart=" << chart_
                << " units=" << units);
 }
 

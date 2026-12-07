@@ -2,8 +2,7 @@
 // Heatmap resolution policy: whole-pixel columns and buildable price-tick presets.
 // - Timeframe: chosen by the user only. A column is exactly the timeframe; zoom never
 //   changes it (there is no auto-timeframe). Time zoom-out clamps at one column per pixel.
-// - Tick: Auto (smallest preset at least minRowPx tall, with hysteresis) or Manual
-//   (a locked preset). Either is drawn with rows of at least one device pixel: a finer
+// - Tick: a locked Manual preset, drawn with rows of at least one device pixel: a finer
 //   one draws the finest coarser buildable preset (flooredTickUnitsIf); the choice stays.
 // - Presets: {1, 2, 2.5, 5} x 10^k in price units, multiples of the common tick of
 //   the data in view. All tick arithmetic is in integer price units
@@ -24,24 +23,12 @@
 #include <vector>
 
 namespace heatmap {
-// The smallest price-ladder tick that is at least minRowPx tall (no hysteresis).
-// Defaults retain the BTC-USD near-grid policy; callers with other instruments
-// supply their grid. The legacy page path (RecordingBandPolicy) uses this.
-inline double idealTick(double minPrice, double maxPrice, double heightPx, double minRowPx,
-                        double finestTick = 1.0, double priceScale = 100.0) {
-    if (!std::isfinite(minPrice) || !std::isfinite(maxPrice) || maxPrice <= minPrice ||
-        !std::isfinite(heightPx) || heightPx <= 0 || !std::isfinite(minRowPx) || minRowPx <= 0 ||
-        !std::isfinite(finestTick) || finestTick <= 0 || !std::isfinite(priceScale) || priceScale <= 0 ||
-        finestTick * priceScale >= 0x1p63) return 0;
-    return recording::ladderTick((maxPrice - minPrice) / heightPx * minRowPx, finestTick, priceScale);
-}
 // Migration only (near/deep HMC2 layers); not a product rule.
 inline std::string_view layerFor(double tick, double deepTick, int64_t tfMs) {
     return tfMs >= kHourMs || tick >= deepTick ? "deep" : "near";
 }
 
 // ------------------------------------------------------------------ presets
-enum class TickMode : uint8_t { Auto, Manual };
 
 // Every preset {1, 2, 2.5, 5} x 10^k that is a whole number of price units, ascending.
 inline const std::vector<int64_t> &presetLadderUnits() {
@@ -88,49 +75,11 @@ inline double fromUnits(int64_t units, double priceScale) {
     return priceScale > 0 ? double(units) / priceScale : 0;
 }
 
-// ------------------------------------------------------------------ Auto
-struct AutoTickParams {
-    double minRowPx = 2;      // physical pixels
-    double hysteresis = 0.25; // h, clamped to [0, 0.9]
-};
-
-// Auto tick, stateful: `currentUnits` is the tick drawn now (0 = none yet, which
-// evaluates fresh). `unitsPerPx` is price units per physical pixel of the view.
-// Rows of tick T are T / unitsPerPx pixels tall.
-// - Target: the smallest preset (multiple of commonUnits) whose rows are >= minRowPx.
-// - Step finer only to a preset whose rows are >= minRowPx * (1 + h).
-// - Step coarser only when the current rows fall below minRowPx * (1 - h); then
-//   take the target. A current tick the data in view cannot build is replaced by
-//   the target at once (Auto may skip to the finest compatible preset).
-// With h = 0 this is the plain target (idealTick). For h > 0 the result is a fixed
-// point: re-evaluating at the same zoom never changes it, and a zoom that stays
-// inside the hysteresis band around a threshold never flips it.
-// The predicate overload shares the slice-T hysteresis with multi-source policy.
-// Eligibility need not be one LCM: a fine source may cover just the rows in view.
-template <class Builds>
-inline int64_t autoTickUnitsIf(int64_t currentUnits, double unitsPerPx, Builds builds,
-                               const AutoTickParams &params = {}) {
-    if (!std::isfinite(unitsPerPx) || !(unitsPerPx > 0) || !std::isfinite(params.minRowPx) ||
-        !(params.minRowPx > 0)) return 0;
-    auto atLeast = [&](double minimum) {
-        for (const auto p : presetLadderUnits()) if (double(p) >= minimum && builds(p)) return p;
-        return int64_t{0};
-    };
-    const double h = std::isfinite(params.hysteresis) ? std::clamp(params.hysteresis, 0.0, 0.9) : 0.0;
-    const int64_t target = atLeast(params.minRowPx * unitsPerPx);
-    if (!isPresetUnits(currentUnits) || !builds(currentUnits)) return target;
-    if (double(currentUnits) / unitsPerPx < params.minRowPx * (1 - h)) return target;
-    const int64_t finer = atLeast(params.minRowPx * (1 + h) * unitsPerPx);
-    return finer > 0 && finer < currentUnits ? finer : currentUnits;
-}
-inline int64_t autoTickUnits(int64_t currentUnits, int64_t commonUnits, double unitsPerPx,
-                             const AutoTickParams &params = {}) {
-    return autoTickUnitsIf(currentUnits, unitsPerPx,
-                          [=](int64_t p) { return buildsOn(p, commonUnits); }, params);
-}
+// Manual one-pixel fallback: retain the default switch margin independently of settings.
+inline constexpr double kTickFloorMargin = 0.25;
 
 // ------------------------------------------------------------------ floor
-// The tick drawn for a requested one (the Manual choice, or Auto's pick) with a floor of
+// The tick drawn for a requested one (the Manual choice) with a floor of
 // one device pixel per row. `current` is the tick drawn now, `unitsPerPx` price units per
 // device pixel of the view. A coarser preset p is taken from the first tier that has one
 // with rows of at least 1 px: `builds(p)` (it may be drawn instead, e.g. it keeps every

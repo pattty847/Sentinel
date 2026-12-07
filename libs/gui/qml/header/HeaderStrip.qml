@@ -18,7 +18,6 @@ Item {
     property bool tpo: false
     property bool volumeProfile: false
     property bool tickAvailable: true
-    property bool tickManual: false
     property string tickText: "$5"
     property string tickWarning: ""
     property string candleStyle: "Candle"
@@ -299,7 +298,6 @@ Item {
                 caption: "Tick"
                 text: root.tickText
                 warnText: root.tickWarning.length ? "!" : ""
-                tag: root.tickManual ? "" : "AUTO"
                 tip: root.tickTip
                 accessibleName: "Heatmap tick"
                 chevron: true; value: true

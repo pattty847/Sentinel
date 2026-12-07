@@ -199,11 +199,8 @@ void HeatmapTelemetryDock::buildUi() {
     m_grid->addWidget(m_graph, 2, 0, 1, 2);
 
     addSection("TICK");
-    addRow("Mode", "mode", [](const QVariantMap &m) { return text(m, "mode"); });
     addRow("Tick", "tick", [](const QVariantMap &m) { return money(num(m, "tick")); });
     addRow("Manual tick", "manualTick", [](const QVariantMap &m) { return money(num(m, "manualTick")); });
-    addRow("h", "hysteresis", [](const QVariantMap &m) { return QString::number(num(m, "hysteresis")); });
-    addRow("Min row px", "minRowPx", [](const QVariantMap &m) { return QString::number(num(m, "minRowPx")); });
     addRow("Row height", "rowPx", [](const QVariantMap &m) { return QString::number(num(m, "rowPx"), 'f', 2) + " px"; });
     addRow("Finest tick in view", "commonTick", [](const QVariantMap &m) { return money(num(m, "commonTick")); });
     addRow("Last re-bin (CPU submit)", "lastBinMs", [](const QVariantMap &m) { return ms(m, "lastBinMs", 3); });

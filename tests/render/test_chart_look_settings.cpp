@@ -25,8 +25,7 @@ struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatm
     chart::SurfaceFacts surface() const override { return {}; }
     double drawnTick() const override { return 0; }
     double priceScale() const override { return 0; }
-    bool manualTick() const override { return false; }
-    bool hasCurrentResolution() const override { return false; }
+
     bool priceScaleCurrent() const override { return false; }
     chart::SpanLimits limits() const override { return {}; }
     int64_t liveAnchorMs() const override { return 0; }
@@ -35,10 +34,7 @@ struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatm
     double recentMidPrice() const override { return 0; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 0; }
-    bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return false; }
-    int64_t autoTickState() const override { return 0; }
-    heatmap::AutoTickParams autoTickParams() const override { return {}; }
-    bool setAutoPriceTick(std::optional<int64_t>) override { return false; }
+
     void setView(const heatmap::gpu::ViewWindow&, bool) override {}
 };
 

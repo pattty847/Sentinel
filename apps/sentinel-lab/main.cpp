@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i)
         headless |= QByteArray(argv[i]) == "--bench" || QByteArray(argv[i]) == "--screenshot" ||
                     QByteArray(argv[i]) == "--s5-bench" ||
-                    QByteArray(argv[i]) == "--tick-sweep" || QByteArray(argv[i]) == "--tick-change-frames";
+                    QByteArray(argv[i]) == "--tick-change-frames";
     // Offscreen unless set: Vulkan needs a real platform plugin (QT_QPA_PLATFORM=windows|xcb).
     if (headless && qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
 #ifdef Q_OS_WIN
@@ -52,14 +52,10 @@ int main(int argc, char **argv) {
     parser.addOption({"tf", "Exact timeframe in minutes (1, 5, 15, 60, 240, 1440, or custom)", "minutes", "1"});
     parser.addOption({"screenshot", "Render the lab item offscreen (real scene graph) once settled, save PNG", "path"});
     parser.addOption({"pan-columns", "With --screenshot: pan by this many (fractional) columns first", "columns", "0"});
-    parser.addOption({"tick-mode", "Price tick mode: auto (default) or manual", "mode", "auto"});
-    parser.addOption({"tick", "Manual tick in price units, a {1, 2, 2.5, 5} x 10^k preset (implies manual)", "price"});
-    parser.addOption({"hysteresis", "Auto tick hysteresis h (0..0.9; lab presets 0, 0.15, 0.25, 0.4)", "h", "0.25"});
-    parser.addOption({"min-row-px", "Auto: smallest row height in physical pixels", "px", "2"});
+    parser.addOption({"tick", "Manual tick in price units, a {1, 2, 2.5, 5} x 10^k preset", "price"});
     parser.addOption({"zoom-rows-px", "Once loaded: zoom price so one commonTick() row is this many physical px", "px"});
     parser.addOption({"no-crossfade", "Hard switch at a tick change (default: 150 ms crossfade, spec rule 8)"});
-    parser.addOption({"tick-sweep", "Headless E1: zoom through row heights for each h, log every tick change (JSON)"});
-    parser.addOption({"tick-change-frames", "Headless E2: force an Auto tick change, save ~25 ms frames for 300 ms", "dir"});
+    parser.addOption({"tick-change-frames", "Headless E2: select a coarser Manual tick, save ~25 ms frames for 300 ms", "dir"});
     parser.addOption({"charts", "Lab charts side by side (1-4); extra charts show 5m, 1h, 15m of the same symbol", "n", "1"});
     parser.addOption({"s5-bench", "Headless S5c bench of the production path vs the B1 hybrid numbers; prints a table, writes JSON", "json"});
     parser.addOption({"s5-quick", "With --s5-bench: a reduced matrix (1x only, 1m and 1h)"});
@@ -101,18 +97,10 @@ int main(int argc, char **argv) {
     options.layer = layer;
     options.synthetic = synthetic;
     options.tfMinutes = tf;
-    const QString mode = parser.value("tick-mode");
-    if (mode != "auto" && mode != "manual") return 2;
-    options.manual = mode == "manual";
     if (parser.isSet("tick")) {
         options.tick = parser.value("tick").toDouble(&ok);
         if (!ok || !(options.tick > 0)) return 2;
     }
-    options.hysteresis = parser.value("hysteresis").toDouble(&ok);
-    if (!ok || options.hysteresis < 0 || options.hysteresis > 0.9) return 2;
-    options.hysteresisSet = parser.isSet("hysteresis");
-    options.minRowPx = parser.value("min-row-px").toDouble(&ok);
-    if (!ok || options.minRowPx < 0.5 || options.minRowPx > 32) return 2;
     if (parser.isSet("zoom-rows-px")) {
         options.zoomRowsPx = parser.value("zoom-rows-px").toDouble(&ok);
         if (!ok || !(options.zoomRowsPx > 0)) return 2;
@@ -161,7 +149,6 @@ int main(int argc, char **argv) {
     }
     if (parser.isSet("s5-bench")) return lab::runS5Bench(parser.value("s5-bench"), parser.isSet("s5-quick"));
     if (parser.isSet("bench")) return lab::runBench(hours, layer, synthetic, tf);
-    if (parser.isSet("tick-sweep")) return lab::runTickSweep(options);
     if (parser.isSet("tick-change-frames")) return lab::runTickChangeSequence(options, parser.value("tick-change-frames"));
     if (parser.isSet("screenshot")) return lab::runScreenshot(options, parser.value("screenshot"));
     const auto rhi = lab::selectedRhiBackend();

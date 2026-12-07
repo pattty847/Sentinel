@@ -261,28 +261,7 @@ QJsonObject runSession(const Case &c, double price) {
         }
     }
     reset();
-    // 7. Auto tick: price zoom-out until the tick changes; latency of that step.
-    {
-        item->setManualMode(false);
-        waitFor(scene, settled, Clock::now());
-        const double from = metric(item, "tick");
-        QJsonObject j{{"from_tick", from}};
-        for (int i = 0; i < 40; ++i) {
-            const auto w = step([&] { item->zoom(-1, true, 0.5, 0.5); });
-            const double tick = metric(item, "tick");
-            if (tick != from) {
-                j = w.json();
-                j["from_tick"] = from;
-                j["to_tick"] = tick;
-                j["zoom_steps"] = i + 1;
-                break;
-            }
-        }
-        out["zoom_tick_change"] = j;
-        item->setManualTick(c.tick);
-    }
-    reset();
-    // 8. A revised newest chunk (a new generation of each source's newest chunk):
+    // 7. A revised newest chunk (a new generation of each source's newest chunk):
     // until the visible spans show the new builds, fully drawn.
     {
         const auto start = Clock::now();
@@ -307,7 +286,7 @@ QJsonObject runSession(const Case &c, double price) {
         out["revise"] = j;
     }
     trackPeak();
-    // 9. Recent timeframe: to another timeframe (settled), then back.
+    // 8. Recent timeframe: to another timeframe (settled), then back.
     {
         const int other = c.tfMinutes == 5 ? 1 : 5;
         const auto away = step([&] { item->setTimeframeMinutes(other); });
@@ -347,7 +326,7 @@ QJsonObject runMultiChart(int count) {
         tfList.append(tfs[i]);
     }
     const auto start = Clock::now();
-    for (auto *item : scene.items) item->loadReal(24); // Auto tick, default views
+    for (auto *item : scene.items) item->loadReal(24); // reference tick, default views
     const auto w = waitFor(scene, [&] {
         return std::all_of(scene.items.begin(), scene.items.end(), [](LabItem *i) { return i->settled(); });
     }, start);

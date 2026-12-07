@@ -638,59 +638,6 @@ TEST(ChartRasterRest, APanCommitNeverChangesTheClass) {
     EXPECT_TRUE(restsFree(H, 1.0, H / 2.4, {2, 16, false, 1.0, 2.0})) << "a zoom to 2.4 px decides: free";
 }
 
-// The auto price fit returns a fixed point of the frame's rule: publishing its tick, the
-// frame's floor over the fitted window draws that tick. The reviewer's case: H 400, price
-// scale 100, raw [9680, 10320], Auto state 2.00, drawn 5.00, minRowPx 1, h 0.25 (it used to
-// return 2.50 while the frame drew 5.00); and random cases.
-TEST(ChartRasterAutoFit, TheFitIsAFixedPointOfTheFramesFloor) {
-    const auto all = [](int64_t, double, double) { return true; };
-    auto frameDraws = [](const AutoPriceFit& fit, int heightDev, int64_t drawn, double h) {
-        return heatmap::flooredTickUnitsIf(fit.tickUnits, drawn, (fit.hi - fit.lo) * 100 / heightDev,
-                                           [](int64_t) { return true; }, h);
-    };
-    const auto fit = solveAutoPriceFit(9680, 10320, 400, 200, 100, {1, 0.25}, all, kMaxCellPx, 500);
-    ASSERT_TRUE(fit);
-    EXPECT_EQ(frameDraws(*fit, 400, 500, 0.25), fit->tickUnits);
-    EXPECT_EQ(fit->tickUnits, 500);
-    std::mt19937_64 rng(6);
-    auto uniform = [&](double lo, double hi) { return std::uniform_real_distribution<double>(lo, hi)(rng); };
-    const int64_t ticks[] = {100, 200, 250, 500, 1000, 2000, 2500};
-    for (int i = 0; i < 3000; ++i) {
-        const int H = 200 + int(rng() % 1000);
-        const double span = uniform(5, 3000), lo = 10000 - span / 2;
-        const double minRowPx = uniform(0.5, 8), h = uniform(0, 0.9);
-        const int64_t state = ticks[rng() % 7], drawn = ticks[rng() % 7];
-        const auto f = solveAutoPriceFit(lo, lo + span, H, state, 100, {minRowPx, h}, all, kMaxCellPx, drawn);
-        if (!f) continue;
-        EXPECT_EQ(frameDraws(*f, H, drawn, h), f->tickUnits) << "i=" << i;
-        EXPECT_GE(f->rowPx, 1);
-        EXPECT_LE(f->lo, lo);
-        EXPECT_GE(f->hi, lo + span);
-    }
-}
-
-// With nothing buildable for Auto the fit uses the frame's plain one-pixel floor: whole
-// rows of the tick the frame draws (the reviewer's case: candles [100, 120] with the 6%
-// margin, H 400, price scale 100, previous tick $0.01: $0.10 rows over [90, 130]), and a
-// refit with unchanged extrema from that state returns the same window.
-TEST(ChartRasterAutoFit, NothingBuildableFitsTheFramesPlainFloor) {
-    const auto none = [](int64_t, double, double) { return false; };
-    const auto fit = solveAutoPriceFit(98.8, 121.2, 400, 0, 100, {2, 0.25}, none, kMaxCellPx, 1);
-    ASSERT_TRUE(fit);
-    EXPECT_EQ(fit->tickUnits, 10);
-    EXPECT_NEAR(fit->lo, 90, 1e-9);
-    EXPECT_NEAR(fit->hi, 130, 1e-9);
-    const int64_t drawn = heatmap::flooredTickUnitsIf(fit->tickUnits, 1, (fit->hi - fit->lo) * 100 / 400,
-                                                      [](int64_t) { return false; }, 0.25);
-    EXPECT_EQ(drawn, fit->tickUnits) << "the frame draws the fitted tick";
-    const auto refit = solveAutoPriceFit(98.8, 121.2, 400, fit->tickUnits, 100, {2, 0.25}, none, kMaxCellPx,
-                                         fit->tickUnits);
-    ASSERT_TRUE(refit);
-    EXPECT_EQ(refit->tickUnits, fit->tickUnits);
-    EXPECT_EQ(refit->lo, fit->lo) << "unchanged extrema: no change";
-    EXPECT_EQ(refit->hi, fit->hi);
-}
-
 // Two cameras share a price axis only if both rest the same way: a free rest axis is
 // the same only at the same continuous scale and origin.
 TEST(ChartRasterRest, SamePriceAxisSeesAFreeRest) {
@@ -742,7 +689,7 @@ TEST(ChartRasterZoom, EveryColumnClickMovesAWholePixelRung) {
 // Price rungs land on whole px per row at the tick the chart draws there. With one
 // tick: P -> next whole P toward x1.25. With an Auto-like tick (finer rows switch the
 // tick when rows grow past 2x its minimum), a click across the switch lands on the
-// predicted tick (2 px -> 4 px, as TapeSurf's Auto tick shows).
+// predicted tick.
 TEST(ChartRasterZoom, PriceClicksLandOnWholeRowsAtThePredictedTick) {
     const int H = 600;
     const TickAt fixed = [](double) { return 5.0; };
@@ -763,22 +710,6 @@ TEST(ChartRasterZoom, PriceClicksLandOnWholeRowsAtThePredictedTick) {
         r = next;
     }
     EXPECT_EQ(r.rowPx, 1) << "zoom-out ends at one row per pixel";
-    // Auto: $10 rows below 4 px switch to $5 rows... modelled as: span s -> the finest
-    // tick in {1, 2, 5, 10} whose rows are at least 2 px.
-    const TickAt autoTick = [&](double span) {
-        for (const double t : {1.0, 2.0, 5.0, 10.0})
-            if (double(H) * t / span >= 2.0 - 1e-9) return t;
-        return 10.0;
-    };
-    RowRung a{10.0, 3}; // $10 rows of 3 px (span $2000)
-    const RowRung in = rowRung(a, 1, H, 0, 0, autoTick);
-    // x1.25 aims at 3.75 px of $10 = 1.875 px of $5: Auto draws $5 there only from 2 px.
-    EXPECT_EQ(in.tick, autoTick(double(H) * in.tick / in.rowPx)) << "the rung is drawn at its tick";
-    EXPECT_GT(double(in.rowPx) / in.tick, 3.0 / 10.0) << "zoomed in";
-    RowRung b{5.0, 3};
-    const RowRung outB = rowRung(b, -1, H, 0, 0, autoTick);
-    EXPECT_EQ(outB.tick, autoTick(double(H) * outB.tick / outB.rowPx));
-    EXPECT_LT(double(outB.rowPx) / outB.tick, 3.0 / 5.0) << "zoomed out";
     // The limits: a span beyond maxSpan is no rung.
     const RowRung limited = rowRung({5.0, 2}, -1, H, 0, double(H) * 5.0 / 2.0, fixed);
     EXPECT_EQ(limited, (RowRung{5.0, 2})) << "at the zoom-out limit: no step";
@@ -947,178 +878,12 @@ TEST(ChartRasterZoom, FollowShiftsByWholeBucketsOutsideOneDrawnPixel) {
 // a price span of 180. The previous, valid fit is 200 at tick 2.5 / P=4.
 // For every span in [180, 200], Auto chooses tick 2. Its adjacent whole-row
 // spans are 160 (clips) and 213 1/3 (widens): relaxed T2 must choose the latter.
-const BuildsPriceWindow allTicksBuild = [](int64_t, double, double) { return true; };
-
-TEST(ChartRasterZoom, A3RawSpanFitSurvivesTheAutoStateCommit) {
-    const auto fit = solveAutoPriceFit(99661, 100339, 576, 200, 100, {}, allTicksBuild);
-    ASSERT_TRUE(fit);
-    EXPECT_EQ(fit->tickUnits, 200);
-    EXPECT_EQ(fit->rowPx, 1); // unchanged hysteresis allows P=1
-    EXPECT_EQ(fit->lo, 99424);
-    EXPECT_EQ(fit->hi, 100576);
-    const auto repeated = solveAutoPriceFit(99661, 100339, 576, fit->tickUnits, 100, {}, allTicksBuild);
-    ASSERT_TRUE(repeated);
-    EXPECT_EQ(repeated->tickUnits, fit->tickUnits);
-    EXPECT_EQ(repeated->lo, fit->lo);
-    EXPECT_EQ(repeated->hi, fit->hi);
-}
-
-TEST(ChartRasterZoom, A3ResolutionBoundaryChoosesTheTightestContainingFit) {
-    using namespace heatmap;
-    ResolutionSummary summary;
-    summary.tfMs = kMinute;
-    summary.priceScale = 100;
-    for (int i = 0; i < 10; ++i) {
-        const int64_t common = i == 0 || i == 9 ? 250 : 1;
-        summary.columns.push_back({i * kMinute,
-            {{"fixture", BucketState::Present, {common}, common, {{0, 20000000}}}}});
-    }
-    auto solve = [&](double need, int64_t current, int begin, int end) {
-        return solveAutoPriceFit(100000 - need / 2, 100000 + need / 2, 320, current, 100, {},
-            [&](int64_t units, double lo, double hi) {
-                return buildsInView(summary, units, begin * kMinute, end * kMinute, lo, hi);
-            });
-    };
-    const auto narrow = solve(180, 250, 1, 9);
-    ASSERT_TRUE(narrow);
-    EXPECT_EQ(narrow->tick, 2);
-    EXPECT_EQ(narrow->rowPx, 3);
-    EXPECT_NEAR(narrow->hi - narrow->lo, 640.0 / 3, 1e-9);
-    GridViewState view;
-    int64_t current = 200;
-    view.setPriceFit([&](qint64 start, qint64 end, double& lo, double& hi) {
-        const auto fit = solve(190, current, int(start / kMinute), int(end / kMinute));
-        if (!fit) return false;
-        lo = fit->lo;
-        hi = fit->hi;
-        return true;
-    });
-    view.setAutoPriceScale(true);
-    view.setViewport(kMinute, 9 * kMinute, narrow->lo, narrow->hi);
-    ASSERT_NEAR(view.getMaxPrice() - view.getMinPrice(), 640.0 / 3, 1e-9);
-    view.setViewport(0, 10 * kMinute, view.getMinPrice(), view.getMaxPrice()); // click out
-    ASSERT_EQ(view.getMaxPrice() - view.getMinPrice(), 200); // no previous-span floor
-    const auto version = view.getViewportVersion();
-    const double lo = view.getMinPrice(), hi = view.getMaxPrice();
-    current = 250; // commit, then an interior revision: raw extrema are unchanged
-    for (int event = 0; event < 2; ++event) {
-        view.setViewport(0, 10 * kMinute, lo, hi);
-        EXPECT_EQ(view.getViewportVersion(), version);
-        EXPECT_EQ(view.getMinPrice(), lo);
-        EXPECT_EQ(view.getMaxPrice(), hi);
-    }
-}
-
-TEST(ChartRasterZoom, A3BuildabilityIncludesEachCandidatesFittedMargin) {
-    using namespace heatmap;
-    ResolutionSummary summary;
-    summary.tfMs = kMinute;
-    summary.priceScale = 100;
-    summary.columns.push_back({0, {
-        {"fine", BucketState::Present, {1}, 1, {{9995000, 10005000}}},
-        {"coarse", BucketState::Present, {100}, 100, {{0, 20000000}}}}});
-    constexpr double lo = 99958.9, hi = 100041.1;
-    ASSERT_EQ(autoTickUnits(summary, 50, 0, kMinute, lo, hi, 320), 50);
-    const auto fit = solveAutoPriceFit(lo, hi, 320, 50, 100, {},
-        [&](int64_t units, double low, double high) {
-            return buildsInView(summary, units, 0, kMinute, low, high);
-        });
-    ASSERT_TRUE(fit);
-    EXPECT_EQ(fit->tickUnits, 100);
-    EXPECT_TRUE(buildsInView(summary, fit->tickUnits, 0, kMinute, fit->lo, fit->hi));
-}
-
-TEST(ChartRasterZoom, A3EveryPresetAcrossTwoDecadesIsIdenticalAfterCommit) {
-    size_t checked = 0, unavailable = 0;
-    for (const int H : {320, 576, 901}) {
-        for (const int64_t current : heatmap::presetLadderUnits()) {
-            for (int i = 0; i <= 2000; ++i) {
-                // 2001 logarithmic points over two decades, relative to each
-                // preset: raw row heights 20 down to .2, crossing both thresholds.
-                const double span = H * double(current) * .05 * std::pow(100.0, i / 2000.0);
-                const double centre = span * 3.00123;
-                const double lo = centre - span / 2, hi = centre + span / 2;
-                const auto fit = solveAutoPriceFit(lo, hi, H, current, 1, {}, allTicksBuild);
-                if (!fit) { ++unavailable; continue; } // beyond the largest offered preset
-                const auto repeated = solveAutoPriceFit(lo, hi, H, fit->tickUnits, 1, {}, allTicksBuild);
-                ASSERT_TRUE(repeated) << H << " current=" << current << " i=" << i;
-                ASSERT_EQ(repeated->tickUnits, fit->tickUnits) << H << " current=" << current << " i=" << i;
-                ASSERT_EQ(repeated->lo, fit->lo) << H << " current=" << current << " i=" << i;
-                ASSERT_EQ(repeated->hi, fit->hi) << H << " current=" << current << " i=" << i;
-                ASSERT_LE(fit->lo, lo);
-                ASSERT_GE(fit->hi, hi);
-                ++checked;
-            }
-        }
-    }
-    EXPECT_GT(checked, 300000u);
-    std::cout << "D5 SWEEP identical=" << checked << " unavailable=" << unavailable << "\n";
-}
 
 // Nothing buildable: Auto keeps its tick (rows of at least one pixel here), fitted to whole rows.
-TEST(ChartRasterZoom, A3NoBuildableFitKeepsAutosTick) {
-    int checked = 0;
-    const auto fit = solveAutoPriceFit(99950, 100050, 320, 100, 100, {},
-        [&](int64_t, double, double) { ++checked; return false; });
-    ASSERT_TRUE(fit);
-    EXPECT_EQ(fit->tickUnits, 100);
-    EXPECT_LE(fit->lo, 99950);
-    EXPECT_GE(fit->hi, 100050);
-    EXPECT_GT(checked, 0);
-}
-
-TEST(ChartRasterZoom, A3FitsContainBothMarginEdgesIncludingThePixelPhase) {
-    std::mt19937_64 rng(20261009);
-    for (int i = 0; i < 1000; ++i) {
-        const double scale = i % 2 ? 100 : 1e10;
-        const double centre = i % 2 ? 100000.00123 : .00001000123;
-        const int64_t current = heatmap::presetLadderUnits()[4 + rng() % 12];
-        const double tick = heatmap::fromUnits(current, scale);
-        const double span = tick * (20 + rng() % 500);
-        const int H = 320 + int(rng() % 481);
-        const auto fit = solveAutoPriceFit(centre - span / 2, centre + span / 2, H, current, scale, {}, allTicksBuild);
-        ASSERT_TRUE(fit) << i;
-        EXPECT_LE(fit->lo, centre - span / 2);
-        EXPECT_GE(fit->hi, centre + span / 2);
-        EXPECT_NEAR(H * fit->tick / (fit->hi - fit->lo), fit->rowPx, 1e-5);
-    }
-}
 
 // Keep the original diagnostic's synthetic 8% margin for comparison. Renderer
 // integration uses production kFitPriceMargin (6%), unchanged.
-TEST(ChartRasterZoom, A3Trace) {
-    constexpr int H = 320;
-    int C = 160;
-    int64_t tick = 50;
-    const auto flags = std::cout.flags();
-    const auto precision = std::cout.precision();
-    std::cout << std::fixed << std::setprecision(5);
-    for (int click = 0; click < 16; ++click) {
-        const int direction = click < 8 ? -1 : 1;
-        C = columnRung(C, direction, 1, 160);
-        double lo = 100000, hi = 100000;
-        for (int i = -64; i < 64; ++i) {
-            if (i < 320.0 / C && i + 1 > -320.0 / C) {
-                const double radius = 8 + 7 * std::max(std::abs(i), std::abs(i + 1));
-                lo = std::min(lo, 100000 - radius);
-                hi = std::max(hi, 100000 + radius);
-            }
-        }
-        const double margin = (hi - lo) * .08;
-        const auto fit = solveAutoPriceFit(lo - margin, hi + margin, H, tick, 100, {}, allTicksBuild);
-        ASSERT_TRUE(fit);
-        tick = fit->tickUnits;
-        const auto repeated = solveAutoPriceFit(lo - margin, hi + margin, H, tick, 100, {}, allTicksBuild);
-        ASSERT_TRUE(repeated);
-        EXPECT_EQ(repeated->lo, fit->lo);
-        EXPECT_EQ(repeated->hi, fit->hi);
-        std::cout << "D5 " << (direction < 0 ? "out" : "in") << click % 8 + 1 << " minutes=" << 640.0 / C
-                  << " candles=[" << lo << "," << hi << "] final=[" << fit->lo << "," << fit->hi
-                  << "] tick=" << fit->tick << " P=" << fit->rowPx << "\n";
-    }
-    std::cout.flags(flags);
-    std::cout.precision(precision);
-}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1129,15 +894,3 @@ int main(int argc, char **argv) {
 
 // A window one tick tall: rows of up to H px uncapped; at most maxRowPx with the cap,
 // still whole px per row and containing the window.
-TEST(ChartRasterAutoFit, CapsRowHeight) {
-    const auto builds = [](int64_t, double, double) { return true; };
-    const auto free = chart_raster::solveAutoPriceFit(100.0, 101.0, 900, 1, 1.0, {1, .1}, builds);
-    ASSERT_TRUE(free);
-    EXPECT_GT(free->rowPx, 32);
-    const auto capped = chart_raster::solveAutoPriceFit(100.0, 101.0, 900, 1, 1.0, {1, .1}, builds, 32);
-    ASSERT_TRUE(capped);
-    EXPECT_LE(capped->rowPx, 32);
-    EXPECT_DOUBLE_EQ(capped->hi - capped->lo, 900.0 / capped->rowPx);
-    EXPECT_LE(capped->lo, 100.0);
-    EXPECT_GE(capped->hi, 101.0);
-}

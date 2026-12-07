@@ -49,7 +49,6 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
     Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
-    Q_PROPERTY(bool tickManual READ tickManual NOTIFY tickChanged)
     Q_PROPERTY(QString tickText READ tickButtonText NOTIFY tickChanged)
     Q_PROPERTY(QString tickWarning READ tickWarning NOTIFY tickChanged)
     Q_PROPERTY(QString tickToolTip READ tickToolTip NOTIFY tickChanged)
@@ -134,7 +133,6 @@ public:
     void setTickSelectorState(const TickSelectorState &state);
     const TickSelectorState &tickSelectorState() const { return m_tick; }
     bool tickAvailable() const { return m_tick.enabled; }
-    bool tickManual() const { return m_tick.manual; }
     QString tickButtonText() const;
     QString tickWarning() const { return m_tick.indicator; }
     QString tickToolTip() const;
@@ -216,7 +214,6 @@ signals:
     void liquidityRangeSettingsRequested();
     void fullscreenToggled();
     void screenshotRequested();
-    void tickModeRequested(bool manual);    // user changed Auto/Manual
     void tickPresetRequested(qint64 units); // user picked a preset (locks Manual)
     void liquidityRangeEdited(double low, double high, bool final);
     void tpoSessionSelected(int sessionType);

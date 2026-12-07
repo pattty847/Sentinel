@@ -78,11 +78,10 @@ std::optional<std::pair<double, double>> PriceFitter::gpuFitPriceWindow(qint64 s
   // than [start, end] by the column rounding), as the candle overlay selects them.
   const auto [drawnStart, drawnEnd] = controller_.camera().drawnTimeWindow(start, end, anchorFracX);
   const auto used = collectVisibleBars(tf, drawnStart, drawnEnd, lo, hi).used;
-  const bool onePrice = used && hi == lo;
   const double current = controller_.viewPtr()->getMaxPrice() - controller_.viewPtr()->getMinPrice();
   if (!centreAndSpan(range, used, current, candlesOnly)) return std::nullopt;
   applySpanLimits(range);
-  return snapToRows(range, {start, end, drawnStart, drawnEnd, onePrice, current});
+  return snapToRows(range, {drawnStart, drawnEnd});
 }
 
 PriceFitter::VisibleBars PriceFitter::collectVisibleBars(int64_t tf, double drawnStart, double drawnEnd,
@@ -139,28 +138,12 @@ void PriceFitter::applySpanLimits(PriceRange& range) const {
 
 std::pair<double, double> PriceFitter::snapToRows(PriceRange& range, const FitContext& context) {
   auto& [lo, hi, centre, span] = range;
-  const auto& [start, end, drawnStart, drawnEnd, onePrice, current] = context;
-  // Whole pixels per row (raster camera): the fitted span is heightDev * tick / P for
-  // an integer P, its top on a row edge, so the drawn window equals the fitted one
-  // (no snap crops the candles). Before a tick is drawn the span stays.
-  const double dpr = environment_.surface().dpr;
-  const int H = chart_raster::devicePixels(environment_.surface().heightLogical, dpr);
-  const double tick = environment_.attached() ? environment_.drawnTick() : 0.0;
-  if (controller_.viewPtr()->autoPriceScale() && environment_.attached() && !environment_.manualTick()) {
-    // Startup and symbol/timeframe switches can lack a current resolution; a fit
-    // needs it, while a failed solve after resolution arrives warrants a warning.
-    if (!environment_.hasCurrentResolution()) return std::make_pair(lo, hi);
-    if (onePrice && current > 0 && std::isfinite(current)) {
-      return onePriceRows(centre, current);
-    }
-    solveAutoRows(range, context, H, tick);
-  } else {
-    fitPredictedRows(range, context, H);
-  }
+  const int H = chart_raster::devicePixels(environment_.surface().heightLogical, environment_.surface().dpr);
+  fitPredictedRows(range, context, H);
   return std::make_pair(lo, hi);
 }
 
-// A Manual tick, or Auto without the auto price scale: whole rows of the tick the frame
+// Whole rows of the Manual tick the frame
 // draws over the fitted window, containing the margined candles (fitToPredictedTick from the
 // prediction over the raw window). Without such a fit the raw window stays: the frame still
 // draws rows of at least one device pixel over it, so it contains the candles.
@@ -176,69 +159,11 @@ void PriceFitter::fitPredictedRows(PriceRange& range, const FitContext& context,
                                    [&](int64_t, double low, double high) { return predict(low, high); });
 }
 
-std::pair<double, double> PriceFitter::onePriceRows(double centre, double current) const {
-  // One price (hi == lo) has no new scale information. Keep the span and
-  // leave the tick decision/proposal untouched; translate by drawn whole rows.
-  double low = controller_.viewPtr()->getMinPrice(), high = controller_.viewPtr()->getMaxPrice();
-  const double row = environment_.drawnTick();
-  const double margin = current * kFitPriceMargin;
-  if ((centre <= low + margin || centre >= high - margin) && std::isfinite(row) && row > 0) {
-    const double shift = std::round((centre - (low + high) * .5) / row) * row;
-    low += shift;
-    high += shift;
-  }
-  // The row cap holds here too: a span kept from a taller zoom widens (whole rows).
-  const int H = chart_raster::devicePixels(environment_.surface().heightLogical, environment_.surface().dpr);
-  if (!std::isfinite(row) || !(row > 0) || H <= 0) return std::make_pair(low, high);
-  if (double(H) * row / (high - low) > maxRowPx() + 1e-9) {
-    chart_raster::fitPriceToRows(low, high, H, row, maxRowPx());
-  } else if (const double rows = double(H) * row / (high - low); rows >= 1) {
-    // The kept span becomes exactly whole rows about its centre (e.g. after a resize): the
-    // nearest whole P when it is one within the whole-row tolerance, else the whole rows
-    // that contain it.
-    const double P = chart_raster::wholeRowView(H, row, high - low) ? std::round(rows) : std::floor(rows);
-    const double span = double(H) * row / P, mid = (low + high) * .5;
-    low = mid - span * .5;
-    high = mid + span * .5;
-  }
-  return std::make_pair(low, high);
-}
-
-int PriceFitter::maxRowPx() const {
-  return std::max(1, int(std::floor(kMaxAutoRowPx * environment_.surface().dpr)));
-}
-
-void PriceFitter::solveAutoRows(PriceRange& range, const FitContext& context, int H, double tick) {
-  auto& [lo, hi, centre, span] = range;
-  const auto& [start, end, drawnStart, drawnEnd, onePrice, current] = context;
-  // Solve from the raw candle bounds and check coverage for each candidate's
-  // fitted window; publish its tick before setViewport notifies the renderer.
-  const auto &settings = ticks_.autoTickParams();
-  const int maxRowPx = this->maxRowPx();
-  ++autoPriceSolveCount_;
-  const auto fit = chart_raster::solveAutoPriceFit(lo, hi, H, ticks_.autoTickState(), environment_.priceScale(),
-      {settings.minRowPx, settings.hysteresis}, [&](int64_t units, double low, double high) {
-        return ticks_.buildsTick(units, {drawnStart, drawnEnd, low, high});
-      }, maxRowPx, heatmap::toUnits(tick, environment_.priceScale()));
-  if (ticks_.setAutoPriceTick(fit ? std::optional(fit->tickUnits) : std::nullopt)) requestUpdate_();
-  if (fit) {
-    sLog_Probe("zoom.fit", "raw=[" << lo << ".." << hi << "] fit=[" << fit->lo << ".." << fit->hi
-               << "] tick=" << fit->tick << " P=" << fit->rowPx);
-    lo = fit->lo;
-    hi = fit->hi;
-  } else {
-    sLog_Warning("auto price fit unavailable; publishing plain fit time=[" << start << ".." << end
-                 << "] raw=[" << lo << ".." << hi << "]");
-    chart_raster::fitPriceToRows(lo, hi, H, tick, maxRowPx);
-  }
-}
-
 bool PriceFitter::autoPriceFit(qint64 start, qint64 end, double& priceMin, double& priceMax) {
   ++autoPriceFitRevision_;
   if (!environment_.attached() || !controller_.viewPtr()) return false;
   const auto window = gpuFitPriceWindow(start, end, true);
   if (!window) {
-    if (ticks_.setAutoPriceTick(std::nullopt)) requestUpdate_();
     return false; // no visible candle: the given price stays
   }
   std::tie(priceMin, priceMax) = *window;

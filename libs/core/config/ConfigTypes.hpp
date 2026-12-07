@@ -156,9 +156,7 @@ inline std::string recordingSourceProblem(const ServerConfig& config) {
 }
 
 struct ClientHeatmapConfig {
-    std::string tickMode = "auto";
     int64_t manualTick = 100;
-    double minRowPx = 2, hysteresis = 0.25;
     int crossfadeMs = 150;
     bool showBandEdges = false;
     std::string palettePreset = "Electric";

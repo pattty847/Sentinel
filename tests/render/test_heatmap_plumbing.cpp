@@ -52,21 +52,17 @@ protected:
         return a;
     }
 };
-TEST_F(HeatmapPlumbing, ServiceShutdownForgetsPendingAutoPriceTick) {
+TEST_F(HeatmapPlumbing, ServiceShutdownForgetsController) {
     gpu::HeatmapGpuLayer layer;
     auto service = std::make_unique<HeatmapDataService>([](QObject *) { return new FakeChunkTransport; });
     layer.setService(service.get());
     layer.setActive(true);
     ASSERT_NE(layer.controller(), nullptr);
-    ASSERT_TRUE(layer.setAutoPriceTick(500));
-    ASSERT_FALSE(layer.setAutoPriceTick(500));
     service.reset();
     EXPECT_EQ(layer.service(), nullptr);
     EXPECT_EQ(layer.controller(), nullptr);
-    EXPECT_TRUE(layer.setAutoPriceTick(500)) << "the old decision must have been forgotten";
     service = std::make_unique<HeatmapDataService>([](QObject *) { return new FakeChunkTransport; });
     layer.setService(service.get());
-    EXPECT_TRUE(layer.setAutoPriceTick(500)) << "a service swap clears a decision even without a controller";
 }
 
 TEST_F(HeatmapPlumbing, ZoomOutSmoothingPersistsAndReachesTheFrame) {
@@ -180,7 +176,7 @@ TEST_F(HeatmapPlumbing, AdvertisedGridFixesLayerScaleAndWindowAcrossPansAndLabel
             if (!layer.prepareFrame(frame, QRectF(0, 0, 640, 320), view)) return std::nullopt;
             drainGui(service);
         }
-        settings.tickMode = TickMode::Manual;
+
         settings.manualTick = 100;
         layer.setSettings(settings, true);
         const gpu::ViewWindow final = reversePans ? first : second;
@@ -283,7 +279,7 @@ TEST_F(HeatmapPlumbing, LateDisplayScaleAdoptionInvalidatesDefaultScaleLabels) {
     layer.setSymbol("PEPE-USD");
     layer.setSurface(640, 320, 1);
     HeatmapChartSettings settings;
-    settings.tickMode = TickMode::Manual;
+
     settings.manualTick = 100;
     layer.setSettings(settings, true);
     auto a = availability();
@@ -402,8 +398,8 @@ TEST_F(HeatmapPlumbing, SettingsRoundTripWorkspaceAndSharedTickMemory) {
     QSettings ini(dir.filePath("test.ini"), QSettings::IniFormat);
     HeatmapSettingsStore store(ini);
     auto s = chartDefaults({});
-    ASSERT_TRUE(applySettingsPatch(s, {{"tickMode", "manual"}, {"manualTick", 250},
-        {"minRowPx", 3.5}, {"hysteresis", 0.4}, {"crossfadeMs", 0}, {"showBandEdges", true},
+    ASSERT_TRUE(applySettingsPatch(s, {{"manualTick", 250},
+        {"crossfadeMs", 0}, {"showBandEdges", true},
         {"palettePreset", "Custom"}, {"bidGradient", QJsonArray{QJsonObject{{"position", 0}, {"color", "#112233"}}, QJsonObject{{"position", 1}, {"color", "#aabbccdd"}}}},
         {"sensitivityMin", 100}, {"sensitivityMax", 1000}, {"opacity", 0.6},
         {"gpuCapBytes", 64 * 1048576}, {"uploadBudgetBytes", 2 * 1048576}, {"prefetchTiles", 3},
@@ -442,7 +438,7 @@ TEST_F(HeatmapPlumbing, RetiredSavedKeyPreservesChartAndWorkspaceSettings) {
     QSettings reread(dir.filePath("test.ini"), QSettings::IniFormat);
     HeatmapSettingsStore store(reread);
     auto expected = chartDefaults({});
-    expected.tickMode = TickMode::Manual;
+
     expected.manualTick = 250;
     expected.opacity = 0.6;
     EXPECT_EQ(store.load("main", {}), expected);
@@ -462,17 +458,17 @@ TEST_F(HeatmapPlumbing, DefaultsComeFromYamlAndEveryNumericFieldClamps) {
     QSettings ini(dir.filePath("test.ini"), QSettings::IniFormat);
     HeatmapSettingsStore store(ini);
     auto s = store.load("main", config.heatmap);
-    EXPECT_EQ(s.tickMode, TickMode::Manual); EXPECT_EQ(s.manualTick, 250);
-    EXPECT_EQ(s.minRowPx, 4); EXPECT_EQ(s.hysteresis, 0.6); EXPECT_EQ(s.crossfadeMs, 350);
+    EXPECT_EQ(s.manualTick, 250);
+    EXPECT_EQ(s.crossfadeMs, 350);
     EXPECT_TRUE(s.showBandEdges); EXPECT_EQ(s.palettePreset, "Fire"); EXPECT_EQ(s.opacity, 0.7);
     EXPECT_EQ(s.sensitivityMin, 1); EXPECT_EQ(s.sensitivityMax, 100); EXPECT_EQ(s.gpuCapBytes, 64ull << 20);
     EXPECT_EQ(s.uploadBudgetBytes, 2ull << 20); EXPECT_EQ(s.prefetchTiles, 3); EXPECT_EQ(s.liveMinIntervalMs, 800);
     EXPECT_TRUE(s.showTelemetry); EXPECT_EQ(store.loadBudgets(config.heatmap).cpuCeiling, 64ull << 20);
     EXPECT_EQ(s.bidGradient.front().color, "#123456"); EXPECT_EQ(s.bidGradient.back().color, "#abcdef");
-    ASSERT_TRUE(applySettingsPatch(s, {{"manualTick", 37}, {"minRowPx", -1}, {"hysteresis", 7},
+    ASSERT_TRUE(applySettingsPatch(s, {{"manualTick", 37},
         {"crossfadeMs", -10}, {"sensitivityMin", -5}, {"sensitivityMax", -6}, {"opacity", 2},
         {"gpuCapBytes", -1}, {"uploadBudgetBytes", 999999999}, {"prefetchTiles", 99}, {"liveMinIntervalMs", 0}}).isEmpty());
-    EXPECT_EQ(s.manualTick, 50); EXPECT_EQ(s.minRowPx, 0.5); EXPECT_EQ(s.hysteresis, 0.9);
+    EXPECT_EQ(s.manualTick, 50);
     EXPECT_EQ(s.crossfadeMs, 0); EXPECT_EQ(s.sensitivityMin, 1e-9); EXPECT_GT(s.sensitivityMax, s.sensitivityMin);
     EXPECT_EQ(s.opacity, 1); EXPECT_EQ(s.gpuCapBytes, 1ull << 20); EXPECT_EQ(s.uploadBudgetBytes, s.gpuCapBytes);
     EXPECT_EQ(s.prefetchTiles, 16); EXPECT_EQ(s.liveMinIntervalMs, 100);
@@ -480,13 +476,11 @@ TEST_F(HeatmapPlumbing, DefaultsComeFromYamlAndEveryNumericFieldClamps) {
     EXPECT_FALSE(applySettingsPatch(s, {{"opacity", "wrong"}, {"crossfadeMs", 100}}).isEmpty()); // atomic: crossfadeMs stays
     EXPECT_EQ(s, before);
     s.opacity = std::numeric_limits<double>::quiet_NaN();
-    s.minRowPx = std::numeric_limits<double>::infinity();
     clampSettings(s);
-    EXPECT_EQ(s.opacity, 1); EXPECT_EQ(s.minRowPx, 2);
+    EXPECT_EQ(s.opacity, 1);
     ini.setValue("heatmap/main/opacity", "bad");
     ini.setValue("heatmap/main/minRowPx", 6);
     EXPECT_EQ(store.load("main", config.heatmap).opacity, 0.7);
-    EXPECT_EQ(store.load("main", config.heatmap).minRowPx, 6) << "the other saved fields still load";
     ini.setValue("heatmap/budgets/cpuCeiling", 1);
     EXPECT_TRUE(store.loadBudgets(config.heatmap).valid());
 }
@@ -547,19 +541,55 @@ TEST_F(HeatmapPlumbing, LastSessionNeverOverwritesLiveSettingsOrSnapshotsOverrid
     EXPECT_EQ(current.opacity, 1); // explicit named workspace still restores
     EXPECT_EQ(store.load("main", {}).opacity, 1);
 }
-TEST_F(HeatmapPlumbing, EnteringManualAlonePreservesTheRememberedSymbolTick) {
+TEST_F(HeatmapPlumbing, UnrelatedSettingsPreserveTheRememberedSymbolTick) {
     QTemporaryDir dir;
     QSettings ini(dir.filePath("test.ini"), QSettings::IniFormat);
     HeatmapSettingsStore store(ini);
     ASSERT_TRUE(store.saveManualTick("BTC-USD", kMinuteMs, 2500));
     auto current = store.load("main", {});
-    ASSERT_TRUE(store.applyChartPatch("main", current, {{"tickMode", "manual"}}, true, {}, "BTC-USD", kMinuteMs).isEmpty());
+    ASSERT_TRUE(store.applyChartPatch("main", current, {{"opacity", 0.5}}, true, {}, "BTC-USD", kMinuteMs).isEmpty());
     EXPECT_EQ(store.loadManualTicks().get("BTC-USD", kMinuteMs), 2500);
     ASSERT_TRUE(store.applyChartPatch("main", current, {{"manualTick", 5000}}, true, {}, "BTC-USD", kMinuteMs).isEmpty());
     EXPECT_EQ(store.loadManualTicks().get("BTC-USD", kMinuteMs), 5000);
     ASSERT_TRUE(store.applyChartPatch("main", current, {{"manualTick", 250}}, false, {}, "BTC-USD", kMinuteMs).isEmpty());
     EXPECT_EQ(current.manualTick, 250);
     EXPECT_EQ(store.loadManualTicks().get("BTC-USD", kMinuteMs), 5000);
+}
+
+TEST_F(HeatmapPlumbing, RetiredAutoTickKeysAreIgnoredAndNeverWritten) {
+    QTemporaryDir dir;
+    const QString path = dir.filePath("ticks.ini");
+    {
+        QSettings ini(path, QSettings::IniFormat);
+        HeatmapSettingsStore store(ini);
+        store.save("fresh", {});
+        store.saveLayout("fresh-workspace", "fresh", {});
+        for (const QString &key : ini.allKeys()) {
+            const auto field = key.section('/', -1);
+            EXPECT_NE(field, "tickMode");
+            EXPECT_NE(field, "minRowPx");
+            EXPECT_NE(field, "hysteresis");
+        }
+        for (const auto &prefix : {QString("heatmap/main/"), QString("layouts/work/heatmap/main/")}) {
+            ini.setValue(prefix + "tickMode", "auto");
+            ini.setValue(prefix + "minRowPx", "not a number");
+            ini.setValue(prefix + "hysteresis", 0.9);
+            ini.setValue(prefix + "manualTick", 500);
+            ini.setValue(prefix + "opacity", 0.6);
+        }
+        ini.sync();
+        ASSERT_EQ(ini.status(), QSettings::NoError);
+    }
+    QSettings ini(path, QSettings::IniFormat);
+    HeatmapSettingsStore store(ini);
+    auto expected = chartDefaults({});
+    expected.manualTick = 500;
+    expected.opacity = 0.6;
+    EXPECT_EQ(store.load("main", {}), expected);
+    EXPECT_EQ(store.restoreLayout("work", "main", {}), expected);
+    EXPECT_EQ(ini.status(), QSettings::NoError);
+    for (const char *key : {"tickMode", "minRowPx", "hysteresis"})
+        EXPECT_FALSE(settingsJson(store.load("main", {})).contains(key)) << key;
 }
 TEST_F(HeatmapPlumbing, LabBudgetsAreInjectedAndCacheClearsDoNotReadConfiguration) {
     QTemporaryDir dir;

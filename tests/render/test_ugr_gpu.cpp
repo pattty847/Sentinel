@@ -787,9 +787,8 @@ TEST_F(UgrGpu, AnOffRowSpanRestsFreeAndEveryLayerFollows) {
 // A tick or Auto/Manual change through the shell's settings route (the one the
 // settings model's controls call: UnifiedGridRenderer::setHeatmapChartSettings, the
 // layer, its tickChanged, ViewCommands) keeps the stored price bounds and the limits, and
-// the drawn price window stays the stored one: Auto -> Manual at the finest preset,
-// Manual preset -> preset, Manual -> Auto, at dpr 1 and 2.
-TEST_F(UgrGpu, ATickOrModeChangeKeepsTheStoredBoundsAndTheDrawnWindow) {
+// the drawn price window stays the stored one across Manual presets, at dpr 1 and 2.
+TEST_F(UgrGpu, ATickChangeKeepsTheStoredBoundsAndTheDrawnWindow) {
     noLabels();
     for (const double dpr : {1.0, 2.0}) {
         SCOPED_TRACE(testing::Message() << "dpr " << dpr);
@@ -806,16 +805,12 @@ TEST_F(UgrGpu, ATickOrModeChangeKeepsTheStoredBoundsAndTheDrawnWindow) {
         const double minSpan = view->minPriceSpan(), maxSpan = view->maxPriceSpan();
         ASSERT_FALSE(layer().offeredTickUnits().empty());
         const int64_t finest = layer().offeredTickUnits().front();
-        struct Step { const char *name; heatmap::TickMode mode; int64_t units; };
-        for (const Step step : {Step{"auto -> manual finest", heatmap::TickMode::Manual, finest},
-                                Step{"manual $5", heatmap::TickMode::Manual, 500},
-                                Step{"manual $25", heatmap::TickMode::Manual, 2500},
-                                Step{"manual $1", heatmap::TickMode::Manual, 100},
-                                Step{"manual -> auto", heatmap::TickMode::Auto, 100}}) {
+        struct Step { const char *name; int64_t units; };
+        for (const Step step : {Step{"finest preset", finest}, Step{"manual $5", 500},
+                                Step{"manual $25", 2500}, Step{"manual $1", 100}}) {
             SCOPED_TRACE(step.name);
-            settings.tickMode = step.mode;
             settings.manualTick = step.units;
-            ugr->setHeatmapChartSettings(settings, step.mode == heatmap::TickMode::Manual);
+            ugr->setHeatmapChartSettings(settings, true);
             ASSERT_TRUE(settle()) << error.toStdString();
             EXPECT_EQ(view->getMinPrice(), minPrice) << "the stored bounds stay";
             EXPECT_EQ(view->getMaxPrice(), maxPrice);
@@ -987,7 +982,7 @@ TEST_F(UgrGpu, AutoScaleWheelWithoutAFitKeepsThePrice) {
 
 // A tick proposal queued by a frame is dropped when the tick
 // policy changes before the GUI thread commits it (a Manual tick chosen, a timeframe or
-// symbol switch): the stale Auto tick is never drawn.
+// symbol switch): the stale tick is never drawn.
 TEST_F(UgrGpu, AStaleTickProposalIsNeverCommitted) {
     enum Change { None, ManualTick, Timeframe, Symbol };
     for (const Change change : {None, ManualTick, Timeframe, Symbol}) {
@@ -1001,15 +996,15 @@ TEST_F(UgrGpu, AStaleTickProposalIsNeverCommitted) {
         const int64_t t0 = layer().tickUnits();
         auto coarse = brightSettings();
         coarse.showLabels = false;
-        coarse.minRowPx = 12; // Auto picks a coarser tick in the next frame
-        ugr->setHeatmapChartSettings(coarse);
+        coarse.manualTick = 2500; // a coarser Manual preset in the next frame
+        ugr->setHeatmapChartSettings(coarse, true);
         ugr->update();
         image = scene->renderFrame(&error); // the frame that proposes; its commit is queued
         ASSERT_FALSE(image.isNull()) << error.toStdString();
         ASSERT_EQ(layer().tickUnits(), t0) << "the proposing frame draws the committed tick";
         if (change == ManualTick) {
             auto manual = coarse;
-            manual.tickMode = heatmap::TickMode::Manual;
+
             manual.manualTick = 500; // $5
             ugr->setHeatmapChartSettings(manual, true);
         } else if (change == Timeframe) {
@@ -1023,7 +1018,7 @@ TEST_F(UgrGpu, AStaleTickProposalIsNeverCommitted) {
             continue;
         }
         // A symbol switch clears the tick (none until the new symbol's data chooses one).
-        EXPECT_EQ(layer().tickUnits(), change == Symbol ? 0 : t0) << "the stale Auto proposal is dropped";
+        EXPECT_EQ(layer().tickUnits(), change == Symbol || change == Timeframe ? 0 : t0) << "the stale proposal is dropped";
         if (change == ManualTick) {
             ASSERT_TRUE(frames(3)) << error.toStdString();
             EXPECT_EQ(layer().tickUnits(), 500) << "the Manual tick is drawn next";
@@ -1032,8 +1027,8 @@ TEST_F(UgrGpu, AStaleTickProposalIsNeverCommitted) {
     }
 }
 
-// A tick chosen at render time (here: Auto after a larger minimum row
-// height, no viewport change, candles and axis models otherwise idle) keeps the drawn
+// A Manual tick chosen at render time (no viewport change,
+// candles and axis models otherwise idle) keeps the drawn
 // price window, and every layer follows in the SAME frame: in the first frame that draws
 // the new tick, the candle bodies and the price axis labels are at that frame's rows.
 TEST_F(UgrGpu, ATickChangeMovesEveryLayerInTheSameFrame) {
@@ -1061,8 +1056,8 @@ TEST_F(UgrGpu, ATickChangeMovesEveryLayerInTheSameFrame) {
     const uint64_t version = ugr->getViewState()->getViewportVersion();
     auto settings = brightSettings();
     settings.showLabels = false;
-    settings.minRowPx = 12; // Auto re-ticks coarser at the next frame ($10 rows are 7.7 px)
-    ugr->setHeatmapChartSettings(settings);
+    settings.manualTick = 2500; // a coarser Manual preset, with no viewport change
+    ugr->setHeatmapChartSettings(settings, true);
     const QRgb body = QColor("#2EBD85").rgb();
     bool seen = false;
     std::vector<AxisModel::TickSnapshot> ticks;
@@ -1918,7 +1913,7 @@ TEST_F(UgrGpu, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     EXPECT_EQ(timeSpan(), time0);
     // Manual $10: past the former $1600 cap (one row per two logical px) up to the limit.
     auto manual = brightSettings();
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000;
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_GT(view->maxPriceSpan(), 1600);
@@ -2001,7 +1996,7 @@ TEST_F(UgrGpu, NodeWorkGetsItsFramesWithoutOutsideRedraws) {
     // A tick change with a long crossfade.
     auto s = brightSettings();
     s.crossfadeMs = 400;
-    s.tickMode = heatmap::TickMode::Manual;
+
     s.manualTick = 500; // $5
     ugr->setHeatmapChartSettings(s, true);
     const auto &stats = layer().tileStats();
@@ -2104,7 +2099,7 @@ TEST_F(UgrGpu, PriceAxisFitLandsTheVisibleCandlesInView) {
 TEST_F(UgrGpu, PriceAxisFitUnderAFineManualTickContainsTheCandles) {
     gpuOn();
     auto manual = brightSettings();
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000;
     ugr->setHeatmapChartSettings(manual, true);
     const auto *view = ugr->getViewState();
@@ -2124,7 +2119,7 @@ TEST_F(UgrGpu, PriceAxisFitUnderAFineManualTickContainsTheCandles) {
     EXPECT_LE(view->getMinPrice(), lo - margin + 1e-6) << "the lowest low, with the margin";
     EXPECT_GE(view->getMaxPrice(), hi + margin - 1e-6) << "the highest high, with the margin";
     ASSERT_TRUE(settle()) << error.toStdString();
-    EXPECT_EQ(layer().manualMode(), true);
+    EXPECT_EQ(layer().manualTickLocked(), true);
     EXPECT_EQ(layer().manualTickUnits(), 1000) << "the Manual choice stays";
     EXPECT_GT(layer().tickUnits(), 1000) << "a coarser tick draws";
     const auto cam = drawn();
@@ -2579,7 +2574,7 @@ TEST_F(UgrGpu, ViewportRequestsResolveFlagsAndCommitOnce) {
 TEST_F(UgrGpu, SymbolSwitchCarryAcrossPriceScalesAndUnpricedSwitches) {
     gpuOn();
     auto manual = brightSettings();
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000; // $10 on BTC: the price limit is the price's, not the tick's
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(settle()) << error.toStdString();
@@ -2707,7 +2702,7 @@ TEST_F(UgrGpu, FitRequestsAreAllOrNothing) {
 TEST_F(UgrGpu, CarryWaitsForTheScaleWhenNoSnapshotExistsYet) {
     gpuOn();
     auto manual = brightSettings();
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000;
     ugr->setHeatmapChartSettings(manual, true);
     auto *view = ugr->getViewState();
@@ -2740,7 +2735,7 @@ TEST_F(UgrGpu, CarryWaitsForTheScaleWhenNoSnapshotExistsYet) {
 TEST_F(UgrGpu, LiveOnlySymbolCarryAppliesAfterTheWait) {
     gpuOn();
     auto manual = brightSettings();
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000;
     ugr->setHeatmapChartSettings(manual, true);
     auto *view = ugr->getViewState();
@@ -3315,20 +3310,24 @@ TEST_F(UgrGpu, APriceOnlyZoomPredictsTheTickOverTheStoredTime) {
 }
 
 // Glide contract: the glide's end is fixed at the click, at the tick and
-// rung the click chose; the Auto tick for it commits only after the first frame
+// rung the click chose; the Manual floor tick for it commits only after the first frame
 // proposed it. With the first frame 50, 60, 100, 130 or 200 ms after the click the
 // drawn scale only grows, never passes the rung's, and lands on the rung (a first frame
 // after the glide's end holds the end until the tick commits).
-TEST_F(UgrGpu, AnAutoTickCommitMidGlideKeepsTheGlideMonotonic) {
+TEST_F(UgrGpu, AManualFloorCommitMidGlideKeepsTheGlideMonotonic) {
     noLabels();
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
     view->setAutoPriceScale(false);
-    // Minutes 120..123: the near $1 band covers $99,830..$100,200 (fine data, Auto
-    // picks $1, $2, $5 or $10 by the rows).
+    // Minutes 120..123: the near $1 band covers $99,830..$100,200.
+    // The Manual floor coarsens the requested $1 tick only below one pixel.
+    auto manual = brightSettings();
+    manual.showLabels = false;
+    manual.manualTick = 100;
+    ugr->setHeatmapChartSettings(manual, true);
     const int64_t s = epoch + 120 * minute, e = s + 4 * minute;
-    auto wide = [&] { // a coarse Auto state, then the start view
+    auto wide = [&] { // a coarse Manual floor, then the start view
         view->setRasterAnchor(1.0, 0.5);
         ugr->view()->setViewport(s, e, 99'000, 101'000);
         return settle();
@@ -3362,7 +3361,7 @@ TEST_F(UgrGpu, AnAutoTickCommitMidGlideKeepsTheGlideMonotonic) {
         ugr->view()->zoomPriceClicks(1, 160);
         ASSERT_TRUE(settle()) << error.toStdString();
     }
-    ASSERT_TRUE(found) << "no zoom-in whose Auto tick change overshoots at the old tick";
+    ASSERT_TRUE(found) << "no zoom-in whose Manual floor change overshoots at the old tick";
     const double targetScale = target.rowPx / target.tick;
     manualZoomClock();
     for (const qint64 delay : {50, 60, 100, 130, 200}) {
@@ -3476,7 +3475,7 @@ TEST_F(UgrGpu, BatchedNotchesLandOnTheSingleClickRungs) {
     view->setAutoPriceScale(false);
     auto manual = brightSettings();
     manual.showLabels = false;
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000; // $10: rows of a fixed tick
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(settle()) << error.toStdString();
@@ -3576,7 +3575,7 @@ TEST_F(UgrGpu, NoTradeMinuteToSecondKeepsEndUntilTheFirstTrade) {
     EXPECT_EQ(ugr->getViewState()->getVisibleTimeEnd(), expectedEnd);
 }
 
-// A drag released before the target's Auto tick commits. The price
+// A drag released before the target's Manual floor tick commits. The price
 // glide's end is at the predicted tick ($2 rows) while the frame still draws the old one;
 // the pan commit is solved against that end, so the landed view is the undragged one
 // moved by exactly the dragged 160 device px, with no rebase and the same landing time.
@@ -3874,7 +3873,8 @@ protected:
         chart.view()->setTimeframe(int(minute));
         auto settings = brightSettings();
         settings.showLabels = false;
-        chart.setHeatmapChartSettings(settings);
+        settings.manualTick = 100; // $1; wide fits exercise the Manual one-pixel floor
+        chart.setHeatmapChartSettings(settings, true);
         chart.setZoomClockForTest([&] { return clock; });
         std::vector<CandleSeriesBuffer::CandleBar> bars;
         for (int i = -60; i < 60; ++i) {
@@ -3974,7 +3974,7 @@ TEST_F(UgrZoomCpu, LiveChangedFitsOnceAndRefitsWithoutFollowShift) {
     live->columns.scannedRanges = {{live->columns.startMs, live->columns.endMs}};
     auto *layer = chart.gpuHeatmapLayer();
     EXPECT_FALSE(layer->hasCurrentResolution()) << "the fixture must need live columns for its tick";
-    EXPECT_EQ(layer->tickUnits(), 0);
+    EXPECT_EQ(layer->tickUnits(), 100) << "the remembered Manual tick can draw before live resolution arrives";
     service.onData([&] { transport->replyLive(transport->liveRequests.back().id, live); });
     ASSERT_TRUE(waitFor([&] {
         return layer->liveOpenEndMs() == centre + minute && layer->hasCurrentResolution() && layer->tickUnits() > 0;
@@ -3985,9 +3985,9 @@ TEST_F(UgrZoomCpu, LiveChangedFitsOnceAndRefitsWithoutFollowShift) {
     v->enableAutoScroll(true);
     v->setAutoPriceScale(true);
     auto &fitter = chart.view()->controller().priceFitter();
-    const auto before = fitter.autoPriceSolveCountForTest();
+    const auto before = fitter.autoPriceFitRevision();
     layer->liveChanged();
-    EXPECT_EQ(fitter.autoPriceSolveCountForTest() - before, 1);
+    EXPECT_EQ(fitter.autoPriceFitRevision() - before, 1);
     ASSERT_GT(v->getVisibleTimeEnd(), centre);
     const auto end = v->getVisibleTimeEnd();
     const double high = v->getMaxPrice();
@@ -3995,196 +3995,22 @@ TEST_F(UgrZoomCpu, LiveChangedFitsOnceAndRefitsWithoutFollowShift) {
     candles.applyUpdate("BTC-USD", 60000,
                         {centre, centre + minute, 100150, 100350, 100130, 100150, 1, false, 0, false}, 1, false);
     candles.blockSignals(blocked);
-    const auto beforeRefit = fitter.autoPriceSolveCountForTest();
+    const auto beforeRefit = fitter.autoPriceFitRevision();
     layer->liveChanged();
-    EXPECT_EQ(fitter.autoPriceSolveCountForTest() - beforeRefit, 1);
+    EXPECT_EQ(fitter.autoPriceFitRevision() - beforeRefit, 1);
     EXPECT_EQ(v->getVisibleTimeEnd(), end);
     EXPECT_GT(v->getMaxPrice(), high);
     chart.setHeatmapService(nullptr);
 }
 
-TEST_F(UgrZoomCpu, ControllerDestroyJudgesAutoTickFreshOnNextFrame) {
-    heatmap::gpu::HeatmapGpuLayer layer;
-    const heatmap::gpu::ViewWindow view{double(centre - 2 * minute), double(centre + 2 * minute), 100120, 100180};
-    layer.setSymbol("BTC-USD");
-    layer.setTimeframeMs(minute);
-    layer.setSurface(640, 320, 1);
-    layer.setView(view, true);
-    layer.setService(&lab::LabData::instance().service());
-    layer.setActive(true);
-    ASSERT_TRUE(waitFor([&] {
-        layer.chooseTickForView(view);
-        return layer.hasCurrentResolution() && layer.predictTickUnits(view) > 0;
-    }));
-    const auto fresh = layer.predictTickUnits(view);
-    const auto stale = fresh == 500 ? 1000 : 500;
-    layer.setAutoPriceTick(stale);
-    EXPECT_EQ(layer.predictTickUnits(view), stale);
-    layer.setActive(false);
-    layer.setActive(true);
-    ASSERT_TRUE(waitFor([&] {
-        layer.chooseTickForView(view);
-        return layer.hasCurrentResolution() && layer.predictTickUnits(view) > 0;
-    }));
-    EXPECT_EQ(layer.predictTickUnits(view), fresh);
-}
-
-TEST(UgrTickCpu, StartupSnapshotCommitsOnlySettledAutoTick) {
-    heatmap::gpu::HeatmapGpuLayer layer;
-    const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 3 * kHourMs),
-                                        100120, 100180};
-    std::vector<int64_t> committed;
-    QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::tickChanged, &layer,
-                     [&] { committed.push_back(layer.tickUnits()); });
-    bool scripted = false;
-    QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::snapshotChanged, &layer, [&] {
-        if (scripted || !layer.hasCurrentResolution()) return;
-        scripted = true;
-        for (const int64_t units : {100, 500, 100}) {
-            layer.setAutoPriceTick(units);
-            layer.chooseTickForView(view);
-            QCoreApplication::sendPostedEvents(&layer, QEvent::MetaCall);
-        }
-    });
-    layer.setSymbol("BTC-USD");
-    layer.setTimeframeMs(minute);
-    layer.setSurface(640, 320, 1);
-    layer.setView(view, true);
-    layer.setService(&lab::LabData::instance().service());
-    layer.setActive(true);
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while ((!scripted || committed.empty()) && elapsed.elapsed() < 10'000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    ASSERT_TRUE(scripted);
-    ASSERT_EQ(committed.size(), 1u);
-    EXPECT_EQ(committed.front(), 100);
-    layer.setService(nullptr);
-}
-
-TEST(UgrTickCpu, RepeatedSnapshotsDoNotExtendTheFirstTickHold) {
-    // Counts snapshots, not milliseconds: the hold (90 ms) and the snapshot timer (30 ms)
-    // start together, so a hold that snapshots do not re-arm commits while they still
-    // arrive, and one that each snapshot re-arms commits only after the last of ten.
-    // QTimer fires overdue timers in deadline order, so a loaded host cannot reorder that.
-    heatmap::gpu::HeatmapGpuLayer layer;
-    const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 3 * kHourMs),
-                                        100120, 100180};
-    int sentAtFirstCommit = -1;
-    int sent = 0;
-    QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::tickChanged, &layer,
-                     [&] { if (sentAtFirstCommit < 0) sentAtFirstCommit = sent; });
-    QTimer snapshots;
-    QObject::connect(&snapshots, &QTimer::timeout, &layer, [&] {
-        if (++sent > 10) { snapshots.stop(); return; }
-        QMetaObject::invokeMethod(layer.controller(), "snapshotChanged", Qt::QueuedConnection);
-    });
-    bool scripted = false;
-    QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::snapshotChanged, &layer, [&] {
-        if (scripted || !layer.hasCurrentResolution()) return;
-        scripted = true;
-        layer.setAutoPriceTick(100);
-        layer.chooseTickForView(view);
-        QCoreApplication::sendPostedEvents(&layer, QEvent::MetaCall);
-        snapshots.start(30);
-    });
-    layer.setSymbol("BTC-USD");
-    layer.setTimeframeMs(minute);
-    layer.setSurface(640, 320, 1);
-    layer.setView(view, true);
-    layer.setService(&lab::LabData::instance().service());
-    layer.setActive(true);
-    QElapsedTimer hang; // bounds a hang only; the assertions below never read time
-    hang.start();
-    while ((!scripted || snapshots.isActive() || sentAtFirstCommit < 0) && hang.elapsed() < 30'000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    ASSERT_TRUE(scripted);
-    ASSERT_EQ(sent, 11);
-    ASSERT_GE(sentAtFirstCommit, 0) << "the startup hold never committed a tick";
-    EXPECT_LT(sentAtFirstCommit, 10) << "ten 30 ms snapshots must not postpone the initial tick";
-    layer.setService(nullptr);
-}
-
-TEST(UgrTickCpu, SymbolAndTimeframeChangesCancelTheStartupHold) {
-    const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 3 * kHourMs),
-                                        100120, 100180};
-    for (const bool changeSymbol : {true, false}) {
-        heatmap::gpu::HeatmapGpuLayer layer;
-        int frameRequests = 0;
-        QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::frameRequested, &layer,
-                         [&] { ++frameRequests; });
-        bool changed = false;
-        qint64 changedAt = -1;
-        QElapsedTimer elapsed;
-        elapsed.start();
-        QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::snapshotChanged, &layer, [&] {
-            if (changed || !layer.hasCurrentResolution()) return;
-            changed = true;
-            changedAt = elapsed.elapsed();
-            layer.setAutoPriceTick(100);
-            layer.chooseTickForView(view);
-            // Disconnect before draining queued deliveries and changing the view:
-            // a new-view snapshot would legitimately arm a fresh startup hold.
-            QObject::disconnect(layer.controller(), nullptr, &layer, nullptr);
-            QCoreApplication::sendPostedEvents(&layer, QEvent::MetaCall);
-            if (changeSymbol) layer.setSymbol("TINY-USD");
-            else layer.setTimeframeMs(5 * minute);
-        });
-        layer.setSymbol("BTC-USD");
-        layer.setTimeframeMs(minute);
-        layer.setSurface(640, 320, 1);
-        layer.setView(view, true);
-        layer.setService(&lab::LabData::instance().service());
-        layer.setActive(true);
-        while ((!changed || elapsed.elapsed() - changedAt < 150) && elapsed.elapsed() < 10'000)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        EXPECT_TRUE(changed);
-        EXPECT_EQ(frameRequests, 0) << (changeSymbol ? "symbol" : "timeframe");
-        layer.setService(nullptr);
-    }
-}
-
-TEST(UgrTickCpu, ExpiredInvalidProposalRequestsOnlyAFrame) {
-    heatmap::gpu::HeatmapGpuLayer layer;
-    const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 3 * kHourMs),
-                                        100120, 100180};
-    int snapshotSignals = 0, frameRequests = 0;
-    QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::frameRequested, &layer,
-                     [&] { ++frameRequests; });
-    bool scripted = false;
-    QObject::connect(&layer, &heatmap::gpu::HeatmapGpuLayer::snapshotChanged, &layer, [&] {
-        ++snapshotSignals;
-        if (scripted || !layer.hasCurrentResolution()) return;
-        scripted = true;
-        layer.setAutoPriceTick(100);
-        layer.chooseTickForView(view);
-        QCoreApplication::sendPostedEvents(&layer, QEvent::MetaCall);
-        layer.setAutoPriceTick(500); // invalidates the queued 100; no new frame has chosen 500 yet
-    });
-    layer.setSymbol("BTC-USD");
-    layer.setTimeframeMs(minute);
-    layer.setSurface(640, 320, 1);
-    layer.setView(view, true);
-    layer.setService(&lab::LabData::instance().service());
-    layer.setActive(true);
-    QElapsedTimer elapsed;
-    elapsed.start();
-    while ((!scripted || !frameRequests) && elapsed.elapsed() < 10'000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-    ASSERT_TRUE(scripted);
-    EXPECT_EQ(frameRequests, 1);
-    EXPECT_EQ(snapshotSignals, 1) << "the timer must not report a synthetic data snapshot";
-    layer.setService(nullptr);
-}
-
-TEST(UgrTickCpu, ManualTickBypassesStartupHold) {
+TEST(UgrTickCpu, ManualTickCommitsFromFirstSnapshot) {
     heatmap::gpu::HeatmapGpuLayer layer;
     const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 3 * kHourMs),
                                         100120, 100180};
     layer.setSymbol("BTC-USD");
     layer.setTimeframeMs(minute);
     auto settings = layer.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 500;
     layer.setSettings(settings, true);
     std::vector<int64_t> committed;
@@ -4220,7 +4046,7 @@ TEST(UgrTickCpu, ManualTickNeverCarriesAcrossSymbolOrTimeframe) {
     layer.setSurface(640, 320, 1);
     layer.setView(view, true);
     auto settings = layer.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 2000;
     layer.setSettings(settings);
     heatmap::ManualTickMemory memory;
@@ -4250,21 +4076,20 @@ TEST(UgrTickCpu, ManualTickNeverCarriesAcrossSymbolOrTimeframe) {
     heatmap::gpu::HeatmapTileNode::Frame firstFallbackFrame;
     ASSERT_TRUE(layer.prepareFrame(firstFallbackFrame, QRectF(0, 0, 640, 320), view));
     EXPECT_EQ(firstFallbackFrame.tickUnits, 0);
+    layer.setReferencePrice(100000);
     ASSERT_TRUE(pump(minute));
     const auto firstSnapshot = layer.snapshot();
     ASSERT_TRUE(firstSnapshot);
-    const int64_t firstAutomatic = heatmap::autoTickUnits(firstSnapshot->resolution, 0, view.timeLoMs,
-                                                          view.timeHiMs, view.priceLo, view.priceHi, 320,
-                                                          {settings.minRowPx, settings.hysteresis});
-    ASSERT_GT(firstAutomatic, 0);
-    EXPECT_EQ(layer.tickUnits(), firstAutomatic);
+    const int64_t referencePreset = 1000; // referenceTickFor(100000) is $10
+    ASSERT_GT(referencePreset, 0);
+    EXPECT_EQ(layer.tickUnits(), referencePreset);
     EXPECT_FALSE(layer.tickMemory().get("BTC-USD", minute));
     EXPECT_TRUE(layer.manualTickLocked());
     const heatmap::gpu::ViewWindow zoomed{view.timeLoMs + minute, view.timeLoMs + 2 * minute, 100140, 100145};
     layer.chooseTickForView(zoomed);
     QCoreApplication::sendPostedEvents(&layer, QEvent::MetaCall);
-    EXPECT_EQ(layer.tickUnits(), firstAutomatic);
-    EXPECT_EQ(layer.predictTickUnits(zoomed), firstAutomatic);
+    EXPECT_EQ(layer.tickUnits(), referencePreset);
+    EXPECT_EQ(layer.predictTickUnits(zoomed), referencePreset);
     EXPECT_FALSE(layer.tickMemory().get("BTC-USD", minute));
     layer.setSettings(settings, true);
     layer.chooseTickForView(view);
@@ -4291,6 +4116,7 @@ TEST(UgrTickCpu, ManualTickNeverCarriesAcrossSymbolOrTimeframe) {
     ASSERT_TRUE(pump(minute));
     EXPECT_EQ(layer.tickUnits(), 2000);
 
+    layer.setReferencePrice(100000);
     layer.setTimeframeMs(5 * minute);
     EXPECT_EQ(layer.manualTickUnits(), 0);
     EXPECT_EQ(layer.tickUnits(), 0);
@@ -4302,12 +4128,10 @@ TEST(UgrTickCpu, ManualTickNeverCarriesAcrossSymbolOrTimeframe) {
     ASSERT_TRUE(pump(5 * minute));
     const auto snapshot = layer.snapshot();
     ASSERT_TRUE(snapshot);
-    const int64_t automatic = heatmap::autoTickUnits(snapshot->resolution, 0, view.timeLoMs, view.timeHiMs,
-                                                     view.priceLo, view.priceHi, 320,
-                                                     {settings.minRowPx, settings.hysteresis});
-    ASSERT_GT(automatic, 0);
-    EXPECT_EQ(layer.tickUnits(), automatic);
-    EXPECT_EQ(layer.manualTickUnits(), automatic);
+    const int64_t defaultPreset = 1000;
+    ASSERT_GT(defaultPreset, 0);
+    EXPECT_EQ(layer.tickUnits(), defaultPreset);
+    EXPECT_EQ(layer.manualTickUnits(), defaultPreset);
     EXPECT_TRUE(layer.manualTickLocked());
     EXPECT_FALSE(layer.tickMemory().get("BTC-USD", 5 * minute));
 
@@ -4319,16 +4143,17 @@ TEST(UgrTickCpu, ManualTickNeverCarriesAcrossSymbolOrTimeframe) {
     layer.setService(nullptr);
 }
 
-TEST(UgrTickCpu, TinyWithoutMemoryHoldsItsFirstAutoTick) {
+TEST(UgrTickCpu, TinyWithoutMemoryHoldsItsReferenceTick) {
     heatmap::gpu::HeatmapGpuLayer layer;
     const heatmap::gpu::ViewWindow view{double(epoch + 2 * kHourMs), double(epoch + 3 * kHourMs),
                                         0.000009, 0.000011};
     layer.setSymbol("TINY-USD");
+    layer.setReferencePrice(0.00001);
     layer.setTimeframeMs(minute);
     layer.setSurface(640, 320, 1);
     layer.setView(view, true);
     auto settings = layer.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     layer.setSettings(settings);
     layer.setService(&lab::LabData::instance().service());
     layer.setActive(true);
@@ -4360,7 +4185,7 @@ TEST(UgrTickCpu, VisibleLiquidityUsesCurrentCellsOutsideTheColourWindow) {
     layer.setSurface(640, 320, 1);
     layer.setView(view, true);
     auto settings = layer.settings();
-    settings.tickMode = heatmap::TickMode::Manual;
+
     settings.manualTick = 100;
     settings.sensitivityMin = 0.4;
     settings.sensitivityMax = 0.5;
@@ -4424,7 +4249,7 @@ protected:
     enum Route { Chart, TimeAxis, PriceAxis };
     void resetWheelView() {
         auto settings = brightSettings();
-        settings.tickMode = heatmap::TickMode::Manual;
+
         settings.manualTick = 1000; // $10
         chart.setHeatmapChartSettings(settings, true);
         chart.view()->setAutoPriceScale(false);
@@ -4761,7 +4586,10 @@ TEST_F(UgrWheelCpu, UnphasedSystemSourceAndPixelPartialAnglesStayContinuous) {
     }
 }
 
-TEST_F(UgrZoomCpu, AutoFitTickCommitsDoNotRetargetSixteenClicks) {
+TEST_F(UgrZoomCpu, ManualFloorCommitsDoNotRetargetSixteenClicks) {
+    // Zooming time out reveals enough candle range to cross the Manual one-pixel floor.
+    candles.applyUpdate("BTC-USD", 60000,
+        {centre + 8 * minute, centre + 9 * minute, 100150, 100550, 99750, 100150, 1, false, 0, false}, 1, false);
     int commits = 0;
     for (int i = 0; i < 16; ++i) {
         SCOPED_TRACE(i);
@@ -4772,10 +4600,13 @@ TEST_F(UgrZoomCpu, AutoFitTickCommitsDoNotRetargetSixteenClicks) {
         checkSettle();
         commits += chart.view()->heatmapTickSize() != tick;
     }
-    EXPECT_GT(commits, 0) << "must exercise an actual Auto tick commit";
+    EXPECT_GT(commits, 0) << "must exercise an actual Manual floor commit";
 }
 
 TEST_F(UgrZoomCpu, PinchAndTrackpadSettleWithASolvedFit) {
+    // Zooming time out reveals enough candle range to cross the Manual one-pixel floor.
+    candles.applyUpdate("BTC-USD", 60000,
+        {centre + 8 * minute, centre + 9 * minute, 100150, 100550, 99750, 100150, 1, false, 0, false}, 1, false);
     for (bool pinch : {false, true}) {
         chart.view()->setViewport(centre - 2 * minute, centre + 2 * minute, 100125, 100175);
         chart.view()->setAutoPriceScale(true);
@@ -4797,7 +4628,7 @@ TEST_F(UgrZoomCpu, PinchAndTrackpadSettleWithASolvedFit) {
         }
         EXPECT_FALSE(chart.zoomGesturing());
         checkSettle();
-        EXPECT_NE(chart.view()->heatmapTickSize(), tickBefore) << "settle must exercise an Auto tick commit";
+        EXPECT_NE(chart.view()->heatmapTickSize(), tickBefore) << "settle must exercise a Manual floor commit";
     }
 }
 
@@ -4816,50 +4647,9 @@ TEST_F(UgrZoomCpu, AWidthChangeInvalidatesTheSolvedCandleWindow) {
     EXPECT_GE(v->getMaxPrice(), 100206);
 }
 
-TEST_F(UgrZoomCpu, SurfaceAndAutoModeChangesRefreshTheTickDecision) {
-    auto* v = chart.getViewState();
-    chart.setHeight(576);
-    auto* layer = chart.gpuHeatmapLayer();
-    const auto& settings = layer->settings();
-    const auto fit = chart_raster::solveAutoPriceFit(100150 - 22 * 1.12, 100150 + 22 * 1.12, 576,
-        layer->autoTickState(), layer->priceScale(), {settings.minRowPx, settings.hysteresis},
-        [&](int64_t units, double lo, double hi) {
-            return layer->buildsTick(units, {double(v->getVisibleTimeStart()), double(v->getVisibleTimeEnd()), lo, hi});
-        }, int(chart::PriceFitter::kMaxAutoRowPx)); // dpr 1
-    ASSERT_TRUE(fit);
-    EXPECT_EQ(v->getMinPrice(), fit->lo);
-    EXPECT_EQ(v->getMaxPrice(), fit->hi);
-    for (int i = 0; i < 30; ++i) frame();
-    EXPECT_EQ(chart.gpuHeatmapLayer()->tickUnits(), fit->tickUnits);
-    chart.view()->setAutoPriceScale(false);
-    chart.view()->setViewport(centre - 2 * minute, centre + 2 * minute, 99000, 101000);
-    const auto expected = chart.gpuHeatmapLayer()->predictTickUnits(
-        {double(v->getVisibleTimeStart()), double(v->getVisibleTimeEnd()), 99000, 101000});
-    EXPECT_NE(expected, fit->tickUnits) << "auto-scale-off must judge the stored span again";
-    for (int i = 0; i < 30; ++i) frame();
-    EXPECT_EQ(chart.gpuHeatmapLayer()->tickUnits(), expected);
-}
-
-// Capture just the diagnostic under test; preserve the normal test/run logging.
-class AutoFitWarnings {
-public:
-    AutoFitWarnings() {
-        count = 0;
-        previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context, const QString& message) {
-            if (type == QtWarningMsg && message.contains("auto price fit unavailable")) ++count;
-            if (previous) previous(type, context, message);
-        });
-    }
-    ~AutoFitWarnings() { qInstallMessageHandler(previous); }
-    static inline std::atomic<int> count{0};
-private:
-    static inline QtMessageHandler previous = nullptr;
-};
-
 TEST_F(UgrZoomCpu, SymbolSwitchBeforeFirstSnapshotPublishesRawBoundsSilently) {
     candles.applyHistory("A3-NO-SNAPSHOT", 60000,
         {{centre, centre + minute, 100150, 100170, 100130, 100150, 1, false, 0, false}});
-    AutoFitWarnings warnings;
     chart.setActiveSymbol("A3-NO-SNAPSHOT");
     auto* layer = chart.gpuHeatmapLayer();
     ASSERT_FALSE(layer->hasCurrentResolution());
@@ -4874,7 +4664,6 @@ TEST_F(UgrZoomCpu, SymbolSwitchBeforeFirstSnapshotPublishesRawBoundsSilently) {
         EXPECT_EQ(v->getMaxPrice(), hi);
         EXPECT_FALSE(layer->hasCurrentResolution());
     }
-    EXPECT_EQ(AutoFitWarnings::count.load(), 0);
 }
 
 TEST_F(UgrZoomCpu, SinglePrintStaircaseFitsBothPricesWithMargin) {
@@ -4900,97 +4689,19 @@ TEST_F(UgrZoomCpu, SymbolSwitchToOnePriceLeavesTheTickDecisionToTheFrame) {
     candles.applyHistory("TINY-USD", 60000,
         {{centre, centre + minute, price, price, price, price, 1, false, 0, false}});
     chart.setActiveSymbol("TINY-USD");
-    EXPECT_FALSE(layer->autoPriceTickUnits());
     ASSERT_TRUE(waitFor([&] { return layer->hasCurrentResolution(); }));
-    EXPECT_FALSE(layer->autoPriceTickUnits());
     auto* v = chart.getViewState();
-    const auto& settings = layer->settings();
-    const auto expected = heatmap::autoTickUnits(layer->snapshot()->resolution, layer->autoTickState(),
-        v->getVisibleTimeStart(), v->getVisibleTimeEnd(), v->getMinPrice(), v->getMaxPrice(), 320,
-        {settings.minRowPx, settings.hysteresis});
+    const auto expected = layer->predictTickUnits({double(v->getVisibleTimeStart()), double(v->getVisibleTimeEnd()),
+                                                  v->getMinPrice(), v->getMaxPrice()});
     ASSERT_GT(expected, 0);
     EXPECT_NE(expected, oldTick); // the old symbol's tick must not be pinned
-    // Queue the frame's Auto proposal, then refit before its queued commit runs.
+    // Queue the frame's Manual floor proposal, then refit before its queued commit runs.
     layer->chooseTickForView({double(v->getVisibleTimeStart()), double(v->getVisibleTimeEnd()),
                              v->getMinPrice(), v->getMaxPrice()});
     candles.applyUpdate("TINY-USD", 60000,
         {centre, centre + minute, price, price, price, price, 2, false, 0, false}, 1, false);
-    EXPECT_FALSE(layer->autoPriceTickUnits());
     QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    EXPECT_EQ(layer->tickUnits(), expected) << "the refit must not cancel the pending Auto proposal";
-    EXPECT_FALSE(layer->autoPriceTickUnits());
-}
-
-TEST_F(UgrZoomCpu, FlatCandlesKeepSpanAndTickAcrossRevisionsTranslationsAndClicks) {
-    auto* v = chart.getViewState();
-    const auto version = v->getViewportVersion();
-    const double lo = v->getMinPrice(), hi = v->getMaxPrice(), span = hi - lo;
-    const auto tick = chart.gpuHeatmapLayer()->autoPriceTickUnits();
-    const double row = chart.gpuHeatmapLayer()->tickPrice();
-    CandleSeriesBuffer flat;
-    flat.applyHistory("BTC-USD", 60000,
-        {{centre, centre + minute, 100150, 100150, 100150, 100150, 1, false, 0, false}});
-    chart.setCandleBuffer(&flat);
-    checkSettle();
-    for (int i = 1; i <= 16; ++i) {
-        flat.applyUpdate("BTC-USD", 60000,
-            {centre, centre + minute, 100150, 100150, 100150, 100150, double(i), false, 0, false}, i, false);
-        frame();
-        EXPECT_EQ(v->getViewportVersion(), version);
-        EXPECT_EQ(v->getMinPrice(), lo);
-        EXPECT_EQ(v->getMaxPrice(), hi);
-        EXPECT_EQ(chart.gpuHeatmapLayer()->autoPriceTickUnits(), tick);
-    }
-    chart.view()->zoomClicks(-1, 320, 160);
-    checkSettle();
-    EXPECT_EQ(v->getMinPrice(), lo);
-    EXPECT_EQ(v->getMaxPrice(), hi);
-    EXPECT_EQ(chart.gpuHeatmapLayer()->autoPriceTickUnits(), tick);
-
-    // An outside point and a point in the edge margin each cause one whole-row
-    // translation; neither adds margin to the stored span or chooses a new tick.
-    for (int i = 0; i < 2; ++i) {
-        const double low = v->getMinPrice(), high = v->getMaxPrice();
-        const double price = i == 0 ? high + 2 * span : high - .03 * span;
-        const double shift = std::round((price - (low + high) * .5) / row) * row;
-        const auto before = v->getViewportVersion();
-        flat.applyUpdate("BTC-USD", 60000,
-            {centre, centre + minute, price, price, price, price, 20. + i, false, 0, false}, 20 + i, false);
-        EXPECT_EQ(v->getViewportVersion(), before + 1);
-        EXPECT_EQ(v->getMinPrice(), low + shift);
-        EXPECT_EQ(v->getMaxPrice(), high + shift);
-        EXPECT_EQ(v->getMaxPrice() - v->getMinPrice(), span);
-        EXPECT_EQ(chart.gpuHeatmapLayer()->autoPriceTickUnits(), tick);
-        checkSettle();
-    }
-    const double price = (v->getMinPrice() + v->getMaxPrice()) * .5;
-    flat.applyUpdate("BTC-USD", 60000,
-        {centre, centre + minute, price, price + span, price - span, price, 30, false, 0, false}, 30, false);
-    EXPECT_GT(v->getMaxPrice() - v->getMinPrice(), span); // first range resumes normal fitting
-    checkSettle();
-    chart.setCandleBuffer(&candles);
-}
-
-TEST_F(UgrZoomCpu, ClickIntoAFlatWindowKeepsTheStoredSpanAndPendingTick) {
-    chart.view()->setViewport(centre - 5 * minute, centre + 5 * minute, 100100, 100200);
-    chart.view()->setAutoPriceScale(true);
-    checkSettle();
-    CandleSeriesBuffer flat;
-    flat.applyHistory("BTC-USD", 60000, {
-        {centre, centre + minute, 100150, 100150, 100150, 100150, 1, false, 0, false},
-        {centre + 4 * minute, centre + 5 * minute, 100150, 100400, 99900, 100150, 1, false, 0, false}});
-    chart.setCandleBuffer(&flat); // the extreme selects a new tick, not committed yet
-    auto* v = chart.getViewState();
-    const double lo = v->getMinPrice(), hi = v->getMaxPrice();
-    const auto tick = chart.gpuHeatmapLayer()->autoPriceTickUnits();
-    ASSERT_NE(tick, chart.gpuHeatmapLayer()->tickUnits());
-    chart.view()->zoomClicks(1, 320, 160); // 10m -> 8m: the ranged candle leaves the view
-    ASSERT_EQ(v->getVisibleTimeEnd(), centre + 4 * minute);
-    EXPECT_EQ(v->getMinPrice(), lo);
-    EXPECT_EQ(v->getMaxPrice(), hi);
-    EXPECT_EQ(chart.gpuHeatmapLayer()->autoPriceTickUnits(), tick);
-    checkSettle();
-    chart.setCandleBuffer(&candles);
+    EXPECT_EQ(layer->tickUnits(), expected) << "the refit must not cancel the pending Manual floor proposal";
 }
 
 TEST_F(UgrZoomCpu, SixteenLiveRevisionsAfterClicksDoNotRefit) {
@@ -5023,17 +4734,18 @@ TEST_F(UgrZoomCpu, NewExtremeDuringGlideRebasesOnceBeforeTickCommit) {
     const auto version = v->getViewportVersion();
     const int rebases = chart.glideRebasesForTest();
     const double tick = chart.view()->heatmapTickSize();
+    // The widened fit crosses the Manual one-pixel floor.
     candles.applyUpdate("BTC-USD", 60000,
-        {centre, centre + minute, 100150, 100350, 100143, 100150, 1, false, 0, false}, 1, false);
+        {centre, centre + minute, 100150, 100450, 100143, 100150, 1, false, 0, false}, 1, false);
     EXPECT_EQ(v->getViewportVersion(), version + 1);
     chart.updatePolish(); // observe the revised end before the frame's tick proposal
     EXPECT_EQ(chart.glideRebasesForTest(), rebases + 1);
-    EXPECT_GE(v->getMaxPrice(), 100350 + (100350 - 100121) * .06);
+    EXPECT_GE(v->getMaxPrice(), 100450 + (100450 - 100121) * .06);
     checkSettle();
     EXPECT_NE(chart.view()->heatmapTickSize(), tick);
     const auto settled = v->getViewportVersion();
     candles.applyUpdate("BTC-USD", 60000,
-        {centre, centre + minute, 100150, 100350, 100143, 100151, 2, false, 0, false}, 2, false);
+        {centre, centre + minute, 100150, 100450, 100143, 100151, 2, false, 0, false}, 2, false);
     EXPECT_EQ(v->getViewportVersion(), settled);
     EXPECT_EQ(chart.glideRebasesForTest(), rebases + 1);
 }
@@ -5044,41 +4756,15 @@ TEST_F(UgrZoomCpu, NewExtremeAtRestFitsOnceBeforeTickCommit) {
     auto* v = chart.getViewState();
     const auto version = v->getViewportVersion();
     const double tick = chart.view()->heatmapTickSize();
+    // The widened fit crosses the Manual one-pixel floor.
     candles.applyUpdate("BTC-USD", 60000,
-        {centre, centre + minute, 100150, 100350, 100143, 100150, 1, false, 0, false}, 1, false);
+        {centre, centre + minute, 100150, 100450, 100143, 100150, 1, false, 0, false}, 1, false);
     EXPECT_EQ(v->getViewportVersion(), version + 1);
-    EXPECT_GE(v->getMaxPrice(), 100350 + (100350 - 100121) * .06);
+    EXPECT_GE(v->getMaxPrice(), 100450 + (100450 - 100121) * .06);
     checkSettle();
     EXPECT_NE(chart.view()->heatmapTickSize(), tick);
     EXPECT_EQ(v->getViewportVersion(), version + 1);
     std::cout << "CPU LIVE REST extreme changes=" << v->getViewportVersion() - version << "/1\n";
-}
-
-// Invalid row settings (Auto picks nothing): clicks and gestures still publish both time
-// rungs, and the fit keeps Auto's tick floored as the frame draws it (whole rows, no
-// unavailable-fit fallback).
-TEST_F(UgrZoomCpu, InvalidRowSettingsStillPublishClickAndGestureTimeRungs) {
-    ASSERT_TRUE(chart.gpuHeatmapLayer()->hasCurrentResolution());
-    AutoFitWarnings warnings;
-    auto settings = chart.gpuHeatmapLayer()->settings();
-    settings.minRowPx = 0; // invalid policy input: the solver returns no decision
-    chart.setHeatmapChartSettings(settings);
-    auto* v = chart.getViewState();
-    const auto before = v->getVisibleTimeEnd() - v->getVisibleTimeStart();
-    chart.view()->zoomClicks(-1, 320, 160);
-    EXPECT_GT(v->getVisibleTimeEnd() - v->getVisibleTimeStart(), before);
-    EXPECT_TRUE(chart.zoomGliding());
-    for (int i = 0; i < 30; ++i) frame();
-    const auto clicked = v->getVisibleTimeEnd() - v->getVisibleTimeStart();
-    chart.view()->zoomContinuous(.83, 320, 160, true, false);
-    chart.view()->endZoomGesture();
-    EXPECT_GT(v->getVisibleTimeEnd() - v->getVisibleTimeStart(), clicked);
-    EXPECT_FALSE(chart.zoomGesturing());
-    EXPECT_TRUE(chart.zoomGliding());
-    EXPECT_EQ(AutoFitWarnings::count.load(), 0) << "the kept tick fits";
-    const double span = v->getMaxPrice() - v->getMinPrice();
-    EXPECT_NEAR(320 * chart.view()->heatmapTickSize() / span,
-                std::round(320 * chart.view()->heatmapTickSize() / span), 1e-8);
 }
 
 // The sources that can change a glide's end, one row each (the contracts are in
@@ -5161,7 +4847,7 @@ TEST_F(UgrGlide, AResizeRebasesTheGlide) {
 TEST_F(UgrGlide, ATickChangeMidGlideRebasesAndLands) {
     auto manual = brightSettings();
     manual.showLabels = false;
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000; // $10
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(startBothAxes()) << error.toStdString();
@@ -5209,7 +4895,7 @@ TEST_F(UgrGlide, AConstantScaleRefitMidGlideContinuesFromTheDrawnRows) {
     manualZoomClock();
     auto manual = brightSettings();
     manual.showLabels = false;
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000; // $10: the refit keeps the tick
     ugr->setHeatmapChartSettings(manual, true);
     gpuOn();
@@ -5380,7 +5066,7 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     view->setAutoPriceScale(false);
     auto manual = brightSettings();
     manual.showLabels = false;
-    manual.tickMode = heatmap::TickMode::Manual;
+
     manual.manualTick = 1000; // $10: no longer a price limit (it was $1,600 over 320 px)
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(settle()) << error.toStdString();
@@ -5563,16 +5249,18 @@ TEST(UgrInput, InputRouteReachesTheChartAndAxisAreasOncePerWheel) {
     ASSERT_EQ(apply("doubleClick", "priceAxis", 20, 200), 200);
     EXPECT_EQ(changes - before, 1) << "price axis double-click: one change";
     EXPECT_TRUE(ugr->view()->autoPriceScale()) << "the price-axis double-click turns it on";
-    // With resolution, Auto chooses the tick and the fit widens to whole rows
-    // at it. Before resolution, the raw bounds are exact.
+    // With resolution, the fit widens to whole rows at the Manual tick
+    // or its one-pixel floor. Before resolution, the raw bounds are exact.
     auto checkPriceFit = [&] {
         auto* layer = ugr->gpuHeatmapLayer();
         const double rawLo = 100'800 - 400 * UnifiedGridRenderer::kFitPriceMargin;
         const double rawHi = 101'200 + 400 * UnifiedGridRenderer::kFitPriceMargin;
         if (layer->hasCurrentResolution()) {
-            ASSERT_TRUE(layer->autoPriceTickUnits());
+            const auto predicted = layer->predictTickUnits({double(state->getVisibleTimeStart()),
+                double(state->getVisibleTimeEnd()), state->getMinPrice(), state->getMaxPrice()});
+            ASSERT_GT(predicted, 0);
             const double P = chart_raster::devicePixels(ugr->height(), dpr) *
-                             double(*layer->autoPriceTickUnits()) / layer->priceScale() / priceSpan();
+                             double(predicted) / layer->priceScale() / priceSpan();
             EXPECT_NEAR(P, std::round(P), 1e-8);
             EXPECT_GE(P, 1);
             EXPECT_LE(state->getMinPrice(), rawLo);

@@ -17,8 +17,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     double tick = 1;
     double drawnTick() const override { return tick; }
     double priceScale() const override { return 1; }
-    bool manualTick() const override { return true; }
-    bool hasCurrentResolution() const override { return true; }
+
     bool priceScaleCurrent() const override { return true; }
     chart::SpanLimits limits() const override { return spanLimits; }
     int64_t liveAnchorMs() const override { return live; }
@@ -27,10 +26,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     double recentMidPrice() const override { return mid; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 1; }
-    bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return true; }
-    int64_t autoTickState() const override { return 1; }
-    heatmap::AutoTickParams autoTickParams() const override { return {1, .1}; }
-    bool setAutoPriceTick(std::optional<int64_t>) override { effect("autoTick"); return true; }
+
     void setView(const heatmap::gpu::ViewWindow&, bool) override { effect("sink"); }
 };
 struct CommandsTest : testing::Test {
@@ -57,11 +53,9 @@ struct CommandsTest : testing::Test {
         QObject::connect(&cmd, &chart::ViewCommands::heatmapTickSizeChanged, &c, [effect] { effect("tick"); });
         QObject::connect(&cmd, &chart::ViewCommands::viewportChanged, &c, [effect] { effect("viewport"); });
         env.effect = effect;
-        c.priceFitter().setRequestUpdate([effect] { effect("update"); });
         QObject::connect(&v, &GridViewState::viewportChanged, &c, [this, effect] { effect("viewport"); cmd.onViewportChanged(); });
         QObject::connect(&cmd, &chart::ViewCommands::autoPriceScaleChanged, &c, [effect] { effect("auto"); });
         QObject::connect(&v, &GridViewState::autoPriceScaleChanged, &cmd, &chart::ViewCommands::onAutoPriceScaleChanged);
-        QObject::connect(&v, &GridViewState::autoPriceScaleChanged, &cmd, &chart::ViewCommands::clearAutoPriceTick);
         QObject::connect(&v, &GridViewState::autoScrollEnabledChanged, &c, [effect] { effect("follow"); });
         QObject::connect(&v, &GridViewState::panVisualOffsetChanged, &c, [effect] { effect("pan"); });
         QObject::connect(&v, &GridViewState::priceInteracted, &c, [this, effect] { effect("price"); c.priceCarry().priceInteracted(); });
@@ -102,7 +96,7 @@ TEST_F(CommandsTest, SetViewport) {
     cmd.setViewport(-10000, 190000, 10, 210); snap();
     cmd.setViewport(10, 5, 200, 100); snap(); // preserve the existing invalid-bound behavior
     pin(
-        "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:auto,autoTick,update,follow,viewport,update,sink,update,sink,|"
+        "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:auto,follow,viewport,update,sink,update,sink,|"
         "1000:101000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:3:001000000:0x0p+0:0x0p+0:update,sink,|"
         "65000:115000:0x1.ep+5:0x1.4p+7:0x1p-1:0x1p-1:5:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
         "10:5:0x1.9p+7:0x1.9p+6:0x1p-1:0x1p-1:6:001000000:0x0p+0:0x0p+0:viewport,update,sink,update,sink,|"
@@ -117,18 +111,18 @@ TEST_F(CommandsTest, RequestFlags) {
     }
     pin(
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:000000000:0x0p+0:0x0p+0:sink,update,|"
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:101000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:011000000:0x0p+0:0x0p+0:auto,autoTick,update,follow,viewport,update,sink,sink,live,update,|"
-        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:111000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,live,update,|"
-        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:001000000:0x0p+0:0x0p+0:auto,autoTick,update,follow,sink,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:101000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:011000000:0x0p+0:0x0p+0:auto,follow,viewport,update,sink,sink,live,update,|"
+        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:111000000:0x0p+0:0x0p+0:auto,sink,live,update,|"
+        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:001000000:0x0p+0:0x0p+0:auto,follow,sink,update,|"
         "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:001000000:0x0p+0:0x0p+0:sink,update,|"
         "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:001000000:0x0p+0:0x0p+0:sink,update,|"
         "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:001000000:0x0p+0:0x0p+0:sink,update,|"
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:viewport,update,sink,sink,update,|"
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:101000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:101000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:101000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:101000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:auto,sink,update,|"
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:sink,update,|"
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:sink,update,|"
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:4:001000000:0x0p+0:0x0p+0:sink,update,|"
@@ -167,10 +161,10 @@ TEST_F(CommandsTest, RequestWindows) {
     pin(
         "1000:100000:0x1.9p+5:0x1.2cp+7:0x1p-1:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,sink,update,|"
         "1000:95000:0x1.2cp+6:0x1.2cp+7:0x1p-1:0x1p-1:4:000000000:0x0p+0:0x0p+0:viewport,update,sink,sink,update,|"
-        "1000:95000:0x1.ep+5:0x1.18p+7:0x1p-1:0x1p-1:5:101000000:0x0p+0:0x0p+0:auto,autoTick,update,viewport,update,sink,sink,update,|"
-        "13520:107520:0x1.ep+5:0x1.18p+7:0x1p+0:0x1p-1:6:111000000:0x0p+0:0x0p+0:follow,autoTick,update,viewport,update,sink,sink,live,update,|"
-        "13520:107520:0x1.ep+5:0x1.18p+7:0x1p+0:0x1p-1:6:111000000:0x0p+0:0x0p+0:autoTick,update,sink,live,update,|"
-        "13520:107520:0x1.ep+5:0x1.18p+7:0x1p+0:0x1p-1:6:111000000:0x0p+0:0x0p+0:autoTick,update,sink,live,update,|"
+        "1000:95000:0x1.ep+5:0x1.18p+7:0x1p-1:0x1p-1:5:101000000:0x0p+0:0x0p+0:auto,viewport,update,sink,sink,update,|"
+        "13520:107520:0x1.ep+5:0x1.18p+7:0x1p+0:0x1p-1:6:111000000:0x0p+0:0x0p+0:follow,viewport,update,sink,sink,live,update,|"
+        "13520:107520:0x1.ep+5:0x1.18p+7:0x1p+0:0x1p-1:6:111000000:0x0p+0:0x0p+0:sink,live,update,|"
+        "13520:107520:0x1.ep+5:0x1.18p+7:0x1p+0:0x1p-1:6:111000000:0x0p+0:0x0p+0:sink,live,update,|"
     );
 }
 TEST_F(CommandsTest, RequestFits) {
@@ -181,10 +175,10 @@ TEST_F(CommandsTest, RequestFits) {
     EXPECT_EQ(cmd.applyViewportRequest(r), "fit_unavailable"); snap();
     pin(
         "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,sink,update,|"
-        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:autoTick,update,sink,update,|"
-        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:4:111010000:0x0p+0:0x0p+0:follow,autoTick,update,viewport,update,sink,sink,live,update,|"
-        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111000000:0x0p+0:0x0p+0:autoTick,update,viewport,update,sink,sink,update,|"
+        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:sink,update,|"
+        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:4:111010000:0x0p+0:0x0p+0:follow,viewport,update,sink,sink,live,update,|"
+        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111000000:0x0p+0:0x0p+0:viewport,update,sink,sink,update,|"
         "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111000000:0x0p+0:0x0p+0:|"
     );
 }
@@ -199,8 +193,8 @@ TEST_F(CommandsTest, FitView) {
     pin(
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:000000000:0x0p+0:0x0p+0:|"
         "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,sink,update,|"
-        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:autoTick,update,sink,update,|"
+        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:sink,update,|"
         "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:|"
         "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000000:0x0p+0:0x0p+0:|"
         "9999:107826:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:101000001:0x0p+0:0x0p+0:|"
@@ -214,9 +208,9 @@ TEST_F(CommandsTest, ResetView) {
     v.handlePanStart({0,0}); EXPECT_FALSE(cmd.resetView()); snap();
     pin(
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:000000000:0x0p+0:0x0p+0:|"
-        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:111010000:0x0p+0:0x0p+0:auto,follow,autoTick,update,viewport,update,sink,sink,live,update,|"
-        "63200:103200:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111010000:0x0p+0:0x0p+0:autoTick,update,viewport,update,sink,sink,live,update,|"
-        "63200:103200:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111010000:0x0p+0:0x0p+0:autoTick,update,sink,live,update,|"
+        "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:3:111010000:0x0p+0:0x0p+0:auto,follow,viewport,update,sink,sink,live,update,|"
+        "63200:103200:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111010000:0x0p+0:0x0p+0:viewport,update,sink,sink,live,update,|"
+        "63200:103200:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111010000:0x0p+0:0x0p+0:sink,live,update,|"
         "63200:103200:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1p-1:5:111010001:0x0p+0:0x0p+0:|"
     );
 }
@@ -224,8 +218,8 @@ TEST_F(CommandsTest, AutoPriceScale) {
     cmd.setAutoPriceScale(true); snap(); cmd.setAutoPriceScale(false); snap();
     env.mid = 0; cmd.setAutoPriceScale(true); snap();
     pin(
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1p-1:2:101000000:0x0p+0:0x0p+0:auto,autoTick,update,sink,update,|"
-        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1p-1:2:001000000:0x0p+0:0x0p+0:auto,autoTick,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1p-1:2:101000000:0x0p+0:0x0p+0:auto,sink,update,|"
+        "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1p-1:2:001000000:0x0p+0:0x0p+0:auto,|"
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1p-1:2:101000000:0x0p+0:0x0p+0:auto,|"
     );
 }
@@ -276,7 +270,7 @@ TEST_F(CommandsTest, PanGesture) {
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:2:000000001:0x1.4p+4:0x1.4p+3:pan,update,|"
         "-2500:97500:0x1.a4p+5:0x1.31p+7:0x1p+0:0x1.8p-1:3:000000000:0x1.4p+4:0x1.4p+3:viewport,update,sink,price,update,|"
         "-2500:97500:0x1.a4p+5:0x1.31p+7:0x1p+0:0x1.8p-1:3:000000000:0x1.4p+4:0x1.4p+3:update,|"
-        "-2813:97187:0x1.a4p+5:0x1.31p+7:0x1p+0:0x1.8p-1:4:100000000:0x1.3333333333333p+1:0x0p+0:update,pan,autoTick,update,update,autoTick,update,viewport,update,sink,update,|"
+        "-2813:97187:0x1.a4p+5:0x1.31p+7:0x1p+0:0x1.8p-1:4:100000000:0x1.3333333333333p+1:0x0p+0:update,pan,update,viewport,update,sink,update,|"
     );
 }
 TEST_F(CommandsTest, HeatmapSnapshot) {
@@ -298,8 +292,8 @@ TEST_F(CommandsTest, HeatmapLive) {
     pin(
         "0:100000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:2:000000000:0x0p+0:0x0p+0:live,update,|"
         "8000:108000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:3:010000000:0x0p+0:0x0p+0:viewport,update,sink,live,live,update,|"
-        "58000:158000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:4:110000000:0x0p+0:0x0p+0:autoTick,update,viewport,update,sink,live,live,update,|"
-        "58000:158000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:4:110000001:0x0p+0:0x0p+0:live,update,autoTick,update,|");
+        "58000:158000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:4:110000000:0x0p+0:0x0p+0:viewport,update,sink,live,live,update,|"
+        "58000:158000:0x1.9p+5:0x1.2cp+7:0x1p+0:0x1.8p-1:4:110000001:0x0p+0:0x0p+0:live,update,|");
 }
 TEST_F(CommandsTest, HeatmapTick) {
     env.spanLimits = {1000, 50000, 2.5}; cmd.onHeatmapTick(); snap();
@@ -414,7 +408,7 @@ TEST_F(CommandsTest, HeatmapLimits) {
     cmd.onHeatmapLimits(); snap(); pin(
         "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:000000000:0x0p+0:0x0p+0:viewport,update,sink,|"
         "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:000100100:0x0p+0:0x0p+0:|"
-        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:100100000:0x0p+0:0x0p+0:autoTick,update,|"
+        "25000:75000:0x1.9p+5:0x1.2cp+7:0x1p-2:0x1.8p-1:3:100100000:0x0p+0:0x0p+0:|"
     );
 }
 }

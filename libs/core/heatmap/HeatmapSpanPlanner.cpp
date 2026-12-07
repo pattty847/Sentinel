@@ -293,21 +293,6 @@ bool alignedToBuiltGrids(const ResolutionSummary &summary, int64_t fine, int64_t
     return any;
 }
 
-int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,
-                      double priceLo, double priceHi, double heightPx, const AutoTickParams &params,
-                      TickScratch &scratch) {
-    if (!std::isfinite(heightPx) || !(heightPx > 0) || !(priceHi > priceLo) || summary.columns.empty()) return 0;
-    const double unitsPerPx = (priceHi - priceLo) * summary.priceScale / heightPx;
-    return autoTickUnitsIf(currentUnits, unitsPerPx, [&](int64_t tick) {
-        return buildsInView(summary, tick, timeLo, timeHi, priceLo, priceHi, scratch);
-    }, params);
-}
-int64_t autoTickUnits(const ResolutionSummary &summary, int64_t currentUnits, double timeLo, double timeHi,
-                      double priceLo, double priceHi, double heightPx, const AutoTickParams &params) {
-    TickScratch scratch;
-    return autoTickUnits(summary, currentUnits, timeLo, timeHi, priceLo, priceHi, heightPx, params, scratch);
-}
-
 std::vector<int64_t> manualPresetUnits(const ResolutionSummary &summary, int64_t maxUnits) {
     std::vector<int64_t> commons;
     for (const auto &column : summary.columns)

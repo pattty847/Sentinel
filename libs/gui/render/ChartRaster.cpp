@@ -110,7 +110,6 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     return cam;
 }
 
-
 RasterCamera continuousRaster(const RasterInputs &in) {
     RasterCamera cam = computeRaster(in, {}); // the dimensions, tick and the nearest rest integers
     if (!cam.valid) return cam;
@@ -360,7 +359,7 @@ RowRung bestRung(double aim, int heightDev, double minSpan, double maxSpan, cons
     double bestScore = 1e300;
     double candidates[6] = {currentTick, tickAt(double(heightDev) / aim), 0, 0, 0, 0};
     int count = 2;
-    // The ticks the neighbouring rungs would be drawn with (Auto's hysteresis).
+    // The ticks the neighbouring rungs would be drawn with (the Manual row floor).
     for (int pass = 0; pass < 2 && count < 6; ++pass) {
         const double t = candidates[pass];
         if (!(t > 0)) continue;
@@ -473,40 +472,6 @@ bool fitPriceToRows(double &lo, double &hi, int heightDev, double tick, int maxR
         }
     }
     return false;
-}
-
-std::optional<AutoPriceFit> solveAutoPriceFit(double lo, double hi, int heightDev, int64_t currentUnits,
-                                             double priceScale, const heatmap::AutoTickParams &params,
-                                             const BuildsPriceWindow &builds, int maxRowPx, int64_t drawnUnits) {
-    const double span = hi - lo;
-    if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(span) || !(span > 0) || heightDev <= 0 ||
-        !std::isfinite(priceScale) || !(priceScale > 0) || !builds)
-        return std::nullopt;
-    // Auto's hysteresis sees only the raw candle+margin span. Eligibility sees
-    // each candidate's actual containing fit, including all newly exposed rows.
-    const auto fits = [&](int64_t candidate) {
-        double low = lo, high = hi;
-        return fitPriceToRows(low, high, heightDev, heatmap::fromUnits(candidate, priceScale), maxRowPx) &&
-               builds(candidate, low, high);
-    };
-    const double unitsPerPx = span * priceScale / heightDev;
-    // Nothing builds for Auto: the tick it keeps (its state, else the drawn tick), floored as
-    // the frame floors it (the plain one-pixel floor).
-    int64_t pick = heatmap::autoTickUnitsIf(currentUnits, unitsPerPx, fits, params);
-    if (pick <= 0) pick = currentUnits > 0 ? currentUnits : drawnUnits;
-    int64_t units = heatmap::flooredTickUnitsIf(pick, drawnUnits, unitsPerPx, fits, params.hysteresis);
-    if (units <= 0) return std::nullopt;
-    // A fixed point of the frame's own rule: with the tick published as the fitted one, the
-    // floor the frame applies over the fitted window (from the drawn tick) draws that tick.
-    double fitLo = lo, fitHi = hi;
-    const bool fitted = fitToPredictedTick(fitLo, fitHi, heightDev, priceScale, units, maxRowPx,
-        [&](int64_t published, double low, double high) {
-            return heatmap::flooredTickUnitsIf(published, drawnUnits, (high - low) * priceScale / heightDev,
-                [&](int64_t candidate) { return builds(candidate, low, high); }, params.hysteresis);
-        });
-    if (!fitted) return std::nullopt;
-    const double tick = heatmap::fromUnits(units, priceScale);
-    return AutoPriceFit{fitLo, fitHi, tick, units, int(std::llround(heightDev * tick / (fitHi - fitLo)))};
 }
 
 } // namespace chart_raster

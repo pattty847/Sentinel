@@ -699,7 +699,6 @@ void OrderBookDock::setGrouping(Grouping mode, double fixedTick)
     m_groupMode = mode;
     if (mode == Grouping::Fixed) m_fixedTick = fixedTick;
     m_autoHold.reset();
-    m_linkHold.reset();
     QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
     settings.setValue("OrderBookDock/grouping", mode == Grouping::Fixed ? "fixed" : mode == Grouping::Link ? "link" : "auto");
     if (mode == Grouping::Fixed) settings.setValue("OrderBookDock/groupTick", fixedTick);
@@ -708,13 +707,12 @@ void OrderBookDock::setGrouping(Grouping mode, double fixedTick)
     updateGroupButton();
 }
 
-void OrderBookDock::setHeatmapTick(qint64 units, double priceScale, bool manual)
+void OrderBookDock::setHeatmapTick(qint64 units, double priceScale)
 {
-    if (units == m_linkUnits && priceScale == m_linkScale && manual == m_linkManual) return;
+    if (units == m_linkUnits && priceScale == m_linkScale) return;
     m_linkUnits = units;
     m_linkScale = priceScale;
     m_linkTick = units > 0 && priceScale > 0 ? double(units) / priceScale : 0; // display only
-    m_linkManual = manual;
     if (m_groupMode == Grouping::Link) m_dirty = true;
 }
 
@@ -803,7 +801,6 @@ void OrderBookDock::updateGrouping(const LiveOrderBook& book)
     if (native != m_groupNative) { // a new product or server grid: no held size carries over
         m_groupNative = native;
         m_autoHold.reset();
-        m_linkHold.reset();
     }
     m_choices = dom::groupChoices(native, bid > 0 && ask > 0 ? (bid + ask) / 2 : bid + ask);
     int64_t group = 1;
@@ -818,8 +815,7 @@ void OrderBookDock::updateGrouping(const LiveOrderBook& book)
             link = {m_bandLevels, false, dom::LinkGroup::Fallback::WholeBook};
         m_linkExact = link.exact;
         m_linkFallback = link.fallback;
-        if (m_linkManual) m_linkHold.reset(); // a locked heatmap tick applies at once
-        group = m_linkHold.step(link.group, now);
+        group = link.group; // the locked heatmap tick applies at once
     } else {
         const dom::AutoBook view{book.getBids(), book.getAsks(), std::llround(top.minPrice / native),
             m_groupBids.empty() ? -1 : std::ptrdiff_t(m_groupBids.front().first),

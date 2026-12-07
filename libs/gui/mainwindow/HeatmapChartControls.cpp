@@ -194,7 +194,6 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     if (m_header) disconnect(m_header, nullptr, this, nullptr);
     m_header = header;
     if (!header) return;
-    connect(header, &HeaderStripModel::tickModeRequested, this, &HeatmapChartControls::requestTickMode);
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
     connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
@@ -457,7 +456,6 @@ void HeatmapChartControls::setDialog(HeatmapSettingsDialog *dialog) {
     m_dialog = dialog;
     if (!dialog) return;
     // One path for tick actions: the dialog's are the header's.
-    connect(dialog, &HeatmapSettingsDialog::tickModeRequested, this, &HeatmapChartControls::requestTickMode);
     connect(dialog, &HeatmapSettingsDialog::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     syncNow();
 }
@@ -534,11 +532,9 @@ void HeatmapChartControls::scheduleIndicator() {
 
 chartheader::TickSelectorState HeatmapChartControls::tickSelectorState() const {
     chartheader::TickSelectorState st;
-    const auto &s = m_model->settings();
     const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr;
     st.enabled = layer != nullptr;
-    st.manual = layer ? layer->manualMode() : s.tickMode == heatmap::TickMode::Manual;
-    st.manualUnits = layer ? layer->manualTickUnits() : s.manualTick;
+    st.manualUnits = layer ? layer->manualTickUnits() : m_model->settings().manualTick;
     if (!layer) {
         st.disabledReason = QStringLiteral("No chart is attached");
         return st;
@@ -577,29 +573,16 @@ void HeatmapChartControls::syncNow() {
         }
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
-    const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manual ? st.manualUnits : st.drawnUnits) : 0;
-    if (shown != m_shownUnits || st.priceScale != m_shownScale || st.manual != m_shownManual) {
+    const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manualUnits) : 0;
+    if (shown != m_shownUnits || st.priceScale != m_shownScale) {
         m_shownUnits = shown;
         m_shownScale = st.priceScale;
-        m_shownManual = st.manual;
-        emit heatmapTickShown(qint64(shown), st.priceScale, st.manual);
+        emit heatmapTickShown(qint64(shown), st.priceScale);
     }
 }
 
-void HeatmapChartControls::requestTickMode(bool manual) {
-    QJsonObject patch{{"tickMode", manual ? "manual" : "auto"}};
-    // Entering Manual with nothing remembered for this symbol and timeframe locks
-    // the tick drawn now (no jump); a remembered choice wins (spec rule 2).
-    const auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr;
-    if (manual && layer && !layer->manualMode() && layer->tickUnits() > 0 &&
-        !layer->tickMemory().get(layer->symbol(), layer->tfMs()))
-        patch["manualTick"] = qint64(layer->tickUnits());
-    if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Tick mode rejected: " << error);
-    syncNow();
-}
-
 void HeatmapChartControls::requestTickPreset(int64_t units) {
-    if (const auto error = m_model->apply({{"tickMode", "manual"}, {"manualTick", qint64(units)}}); !error.isEmpty())
+    if (const auto error = m_model->apply({{"manualTick", qint64(units)}}); !error.isEmpty())
         sLog_Warning("Tick preset rejected: " << error);
     syncNow();
 }
@@ -608,7 +591,7 @@ QJsonObject HeatmapChartControls::uiState() const {
     const auto st = tickSelectorState();
     QJsonArray presets;
     for (const int64_t u : st.offeredUnits) presets.append(qint64(u));
-    QJsonObject toolbar{{"enabled", st.enabled}, {"mode", st.manual ? "manual" : "auto"},
+    QJsonObject toolbar{{"enabled", st.enabled},
                         {"shownTickUnits", qint64(st.shownUnits())},
                         {"presets", presets}, {"veiled", !st.indicator.isEmpty()}};
     if (m_header) {

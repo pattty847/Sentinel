@@ -15,8 +15,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     chart::SurfaceFacts surface() const override { return size; }
     double drawnTick() const override { return tick; }
     double priceScale() const override { return 1; }
-    bool manualTick() const override { return true; }
-    bool hasCurrentResolution() const override { return true; }
+
     bool priceScaleCurrent() const override { return true; }
     chart::SpanLimits limits() const override { return {}; }
     int64_t liveAnchorMs() const override { return 100000; }
@@ -25,10 +24,7 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     double recentMidPrice() const override { return 100; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
     int64_t predictTickUnits(const heatmap::gpu::ViewWindow& view) const override { return predict ? predict(view) : 1; }
-    bool buildsTick(int64_t, const heatmap::gpu::ViewWindow&) const override { return true; }
-    int64_t autoTickState() const override { return 1; }
-    heatmap::AutoTickParams autoTickParams() const override { return {1, .1}; }
-    bool setAutoPriceTick(std::optional<int64_t>) override { return false; }
+
     void setView(const heatmap::gpu::ViewWindow&, bool) override {}
 };
 struct Timer {
@@ -85,7 +81,7 @@ struct ZoomTest : testing::Test {
         z.wheelZoom(angle, null, Qt::ScrollPhase(phase), precise, 400, 200, time, price, route);
     }
 };
-// The reviewer's batched clicks: device H 320, $5 drawn, Auto (minRowPx 0.5, h 0.9)
+// Batched clicks: device H 320, $5 drawn, Manual $1 and its one-pixel floor
 // predicting every rung's tick, price resting free at 1.400001 px rows where whole rows
 // would hold P = 2. Two batched zoom-in clicks walk {$2, P 1} to {$1, P 1}; every glide
 // frame, drawn at the old tick or the committed one, keeps a pixel footprint the
@@ -239,8 +235,8 @@ TEST_F(ZoomTest, AnAccumulatedZoomOutNeverDrawsRowsTheCoverageLoopSkips) {
 }
 
 // Price clicks read the maximum against the stored span (a glide's committed target), as
-// the commit applies it, so the commit never crops the span the rung search chose: Auto $2
-// (minRowPx 2, h 0.25) over a $400 view kept after the maximum fell to 256, clicks in and
+// the commit applies it, so the commit never crops the span the rung search chose: Manual $2
+// over a $400 view kept after the maximum fell to 256, clicks in and
 // out before and between glide frames (+1, +1, -1 first, then a seeded walk). No commit
 // shrinks the span a click chose.
 TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
@@ -249,7 +245,7 @@ TEST_F(ZoomTest, AClickCommitsExactlyTheRungItsSearchChose) {
     env.predict = [&](const heatmap::gpu::ViewWindow& view) {
         const double upp = (view.priceHi - view.priceLo) / H;
         const auto all = [](int64_t) { return true; };
-        const int64_t pick = heatmap::autoTickUnitsIf(int64_t(std::llround(env.tick)), upp, all, {2, .25});
+        const int64_t pick = 2; // locked Manual tick
         return heatmap::flooredTickUnitsIf(pick, int64_t(std::llround(env.tick)), upp, all, .25);
     };
     v.setViewport(0, 100000, 800, 1200);
@@ -386,12 +382,12 @@ TEST_F(ZoomTest, AGestureReleaseDoesNotDependOnTheTickCommit) {
 }
 
 // Interaction fuzz over the real policies (ZoomController, ZoomGlide, ChartCamera,
-// GridViewState, ViewCommands): 200 seeded sequences of 60 events (Auto default and a fine
-// Manual tick alternate; device pixel ratio 1 and 2 alternate in pairs) drawn from price
+// GridViewState, ViewCommands): 200 seeded sequences of 60 events (two Manual
+// presets alternate; device pixel ratio 1 and 2 alternate in pairs) drawn from price
 // clicks in and out (single and batched), continuous gestures with a moving cursor and their
 // release, axis-drag style held gestures, glide frames of random dt, tick commits at random
 // delays, maximum changes (the reference price crossing powers of two both ways), pan drags
-// and resizes. Every fourth seed (Manual $1 at 100,000) leans outward and commits the tick
+// Manual preset changes and resizes. Every fourth seed (Manual $1 at 100,000) leans outward and commits the tick
 // late, so the coverage clamp holds frames back. After every event:
 //  (i) no commit shrank a chosen span; the stored span grows past max(maximum, previous)
 //      only through a fit (none here) or a continuous step joining price, which adopts the
@@ -411,19 +407,18 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
         std::mt19937 rng(uint32_t(seed) * 2654435761u + 17);
         auto uni = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
         auto pick = [&](int n) { return int(rng() % uint32_t(n)); };
-        const bool manual = seed % 2;
+        int64_t requested = seed % 2 ? 1 : 2;
         const double dpr = (seed / 2) % 2 ? 2 : 1;
         c.zoomGlide().endZoomGlide();
         if (c.glide().gesture) z.endZoomGesture();
         c.zoomGlide().endZoomGlide();
         env.size = {800, 400, dpr};
         v.setViewportSize(800, 400);
-        env.tick = manual ? 1 : 2;
-        env.predict = [&, manual](const heatmap::gpu::ViewWindow& view) {
+        env.tick = double(requested);
+        env.predict = [&](const heatmap::gpu::ViewWindow& view) {
             const double upp = (view.priceHi - view.priceLo) / (env.size.heightLogical * env.size.dpr); // per device px
             const auto all = [](int64_t) { return true; };
             const int64_t current = int64_t(std::llround(env.tick));
-            const int64_t requested = manual ? 1 : heatmap::autoTickUnitsIf(current, upp, all, {2, .25});
             return heatmap::flooredTickUnitsIf(requested, current, upp, all, .25);
         };
         // Every fourth seed (Manual $1) sits at 100,000, where an outward run outpaces the tick
@@ -451,7 +446,7 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
             double from = before;
             int direction = 0; // +1 zoom-in, -1 zoom-out, 0 not a zoom
             bool limitOnly = false, committed = false;
-            const int kind = pick(10);
+            const int kind = pick(11);
             if (kind <= 1) { // clicks, single or batched
                 const int n = 1 + (pick(3) == 0 ? pick(3) : 0);
                 direction = pick(outward ? 3 : 2) == 1 ? 1 : -1;
@@ -483,6 +478,9 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
                 c.commands().beginPanAt(400, 200);
                 c.commands().updatePanAt(400 + uni(-50, 50), 200 + uni(-80, 80));
                 c.commands().endPanAt();
+            } else if (kind == 10) { // a new locked Manual preset, committed by a later frame
+                static const int64_t presets[] = {1, 2, 5, 10};
+                requested = presets[pick(4)];
             } else { // a resize
                 const double h = std::round(uni(300, 500));
                 env.size.heightLogical = h;
@@ -583,8 +581,8 @@ TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
     env.tick = 5;
     env.predict = [&](const heatmap::gpu::ViewWindow& view) {
         const double unitsPerPx = (view.priceHi - view.priceLo) / double(H);
-        return heatmap::autoTickUnitsIf(int64_t(std::llround(env.tick)), unitsPerPx,
-                                        [](int64_t) { return true; }, {0.5, 0.9});
+        return heatmap::flooredTickUnitsIf(1, int64_t(std::llround(env.tick)), unitsPerPx,
+                                          [](int64_t) { return true; }, .25);
     };
     const double span = double(H) * 5 / 1.400001;
     v.setViewport(0, 100000, 1000 - span / 2, 1000 + span / 2);
@@ -593,9 +591,9 @@ TEST_F(ZoomTest, BatchedPriceClicksKeepEveryGlideFrameInsideTheCoverageLoop) {
     ASSERT_TRUE(rest.free);
     ASSERT_NEAR(rest.rowPxF, 1.400001, 1e-9);
     published.setStep(rest.step());
-    z.zoomPriceClicks(2, 160);
+    z.zoomPriceClicks(3, 160);
     ASSERT_TRUE(c.glide().price.active);
-    ASSERT_EQ(c.glide().row, (chart_raster::RowRung{1.0, 1})) << "two clicks walk to $1 rows of one pixel";
+    ASSERT_EQ(c.glide().row, (chart_raster::RowRung{1.0, 2})) << "three clicks return to the Manual $1 preset at two pixels";
     const double from = 5, to = c.glide().row.tick;
     int widest = 0;
     for (qint64 ms = 0; ms <= 2 * chart_raster::kZoomGlideMs; ++ms) {

@@ -62,29 +62,13 @@ void LabItem::itemChange(ItemChange change, const ItemChangeData &value) {
 // ------------------------------------------------------------------ frame
 int64_t LabItem::chooseTick() {
     if (!snapshot_ || snapshot_->tfMs != tfMs()) return tickUnits_; // the new tf has nothing built yet
-    if (manualMode_) {
-        // Rows of at least one device pixel: a coarser multiple of the Manual tick.
-        const int64_t units = heatmap::toUnits(manualTick_, priceScale());
-        const double unitsPerPx = (view_.priceHi - view_.priceLo) * priceScale() / (height() * devicePixelRatio());
-        return heatmap::isPresetUnits(units)
-            ? heatmap::flooredTickUnitsIf(units, tickUnits_, unitsPerPx, [units](int64_t p) { return p % units == 0; },
-                                          hysteresis_)
-            : tickUnits_;
-    }
-    // Auto: the history summary merged with the live window's columns (S5L-b
-    // latestResolution(); a live revision never replaces the SpanSet).
-    const heatmap::ResolutionSummary &summary =
-        resolution_ && resolution_->tfMs == tfMs() ? *resolution_ : snapshot_->resolution;
-    const double heightPx = height() * devicePixelRatio();
-    TickKey key{snapshot_->version, &summary, view_, heightPx, minRowPx_, hysteresis_, autoUnits_};
-    if (key == tickKey_) return autoUnits_ > 0 ? autoUnits_ : tickUnits_;
-    const int64_t units = heatmap::autoTickUnits(summary, autoUnits_, view_.timeLoMs, view_.timeHiMs,
-                                                 view_.priceLo, view_.priceHi, heightPx, {minRowPx_, hysteresis_},
-                                                 tickScratch_);
-    if (units > 0) autoUnits_ = units;
-    key.current = autoUnits_;
-    tickKey_ = key;
-    return autoUnits_ > 0 ? autoUnits_ : tickUnits_;
+    // Keep the Manual one-pixel fallback and its switch margin.
+    const int64_t units = heatmap::toUnits(manualTick_, priceScale());
+    const double unitsPerPx = (view_.priceHi - view_.priceLo) * priceScale() / (height() * devicePixelRatio());
+    return heatmap::isPresetUnits(units)
+        ? heatmap::flooredTickUnitsIf(units, tickUnits_, unitsPerPx, [units](int64_t p) { return p % units == 0; },
+                                      heatmap::kTickFloorMargin)
+        : 0;
 }
 
 QSGNode *LabItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
@@ -94,20 +78,17 @@ QSGNode *LabItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     if (controller_) {
         if (auto latest = controller_->latestSnapshot(); latest && latest != snapshot_) snapshot_ = std::move(latest);
         live_ = controller_->latestLive(); // pointer reads; the node uploads only a new version
-        resolution_ = controller_->latestResolution();
     }
     const int64_t tick = priceKnown_ ? chooseTick() : 0; // nothing to draw before the price view exists
     if (tick != tickUnits_) {
         tickUnits_ = tick;
         ++tickChanges_;
-        sLog_Probe("lab.tick", "tf=" << tfMs() << " units=" << tick << " mode=" << (manualMode_ ? "manual" : "auto"));
+        sLog_Probe("lab.tick", "tf=" << tfMs() << " units=" << tick);
         QMetaObject::invokeMethod(this, [this] { emit tickChanged(); }, Qt::QueuedConnection);
     }
-    if (controller_ && (tickUnits_ != postedTickUnits_ || manualMode_ != postedManual_)) {
+    if (controller_ && (tickUnits_ != postedTickUnits_)) {
         postedTickUnits_ = tickUnits_;
-        postedManual_ = manualMode_;
-        const auto mode = manualMode_ ? heatmap::TickMode::Manual : heatmap::TickMode::Auto;
-        QMetaObject::invokeMethod(controller_, [c = controller_, mode, units = tickUnits_] { c->setTickRequest(mode, units); },
+        QMetaObject::invokeMethod(controller_, [c = controller_, units = tickUnits_] { c->setTickRequest(units); },
                                   Qt::QueuedConnection);
     }
     heatmap::gpu::HeatmapTileNode::Frame frame;
@@ -183,6 +164,8 @@ void LabItem::loadReal(int hours) {
             view_ = *pendingView_;
             pendingView_.reset();
             priceKnown_ = true;
+            if (!(referenceTick_ > 0))
+                referenceTick_ = heatmap::gpu::referenceTickFor((view_.priceLo + view_.priceHi) / 2);
         } else {
             const int64_t tf = tfMs();
             // Server mode: the open minute (the live edge) is in view too.
@@ -230,6 +213,7 @@ void LabItem::onSnapshot() {
     if (!snapshot_) return;
     if (!priceKnown_) initialisePrice();
     refreshPresets();
+    restoreTick();
     if (initialRowPx_ > 0 && priceKnown_ && commonTickInView() > 0) {
         const double px = initialRowPx_;
         initialRowPx_ = 0;
@@ -271,6 +255,7 @@ void LabItem::initialisePrice() {
     view_.priceLo = initialPriceSpan_ > 0 ? price - initialPriceSpan_ / 2 : price * 0.98;
     view_.priceHi = initialPriceSpan_ > 0 ? price + initialPriceSpan_ / 2 : price * 1.02;
     priceKnown_ = true;
+    if (!(referenceTick_ > 0)) referenceTick_ = heatmap::gpu::referenceTickFor(price);
     clampView();
     viewChanged();
 }
@@ -352,55 +337,32 @@ void LabItem::rememberTick() {
                       qlonglong(units));
 }
 
-// Manual: the tick remembered for (symbol, timeframe) wins; with none, keep the
-// locked tick and remember it for this (symbol, timeframe).
+// Remembered choices win; otherwise use the reference tick nearest an offered preset.
 void LabItem::restoreTick() {
-    if (!manualMode_) return;
     if (explicitTickPending_) {
+        if (!snapshot_ || snapshot_->tfMs != tfMs()) return;
         explicitTickPending_ = false;
         rememberTick();
-    } else if (const auto units = tickMemory_.get(symbol(), tfMs())) {
-        const double tick = heatmap::fromUnits(*units, priceScale());
-        if (tick != manualTick_) { manualTick_ = tick; emit tickChanged(); }
-    } else {
-        if (!heatmap::isPresetUnits(heatmap::toUnits(manualTick_, priceScale()))) {
-            manualTick_ = fallbackManualTick();
-            emit tickChanged();
-        }
-        rememberTick();
     }
+    double tick = 0;
+    if (const auto units = tickMemory_.get(symbol(), tfMs())) {
+        tick = heatmap::fromUnits(*units, priceScale());
+    } else if (referenceTick_ > 0 && !offeredTicks_.isEmpty()) {
+        tick = std::min_element(offeredTicks_.begin(), offeredTicks_.end(), [this](const auto &a, const auto &b) {
+            return std::abs(a.toDouble() - referenceTick_) < std::abs(b.toDouble() - referenceTick_);
+        })->toDouble();
+    }
+    if (tick != manualTick_) { manualTick_ = tick; emit tickChanged(); }
     clampView();
-}
-
-// The tick drawn now if it is a preset, else the finest preset the loaded data builds.
-double LabItem::fallbackManualTick() const {
-    if (heatmap::isPresetUnits(tickUnits_)) return heatmap::fromUnits(tickUnits_, priceScale());
-    if (!offeredTicks_.isEmpty()) return offeredTicks_.front().toDouble();
-    return 1.0;
 }
 
 void LabItem::setTimeframeMinutes(int minutes) {
     if (minutes < 1 || minutes > 1440 || timeframeMinutes_ == minutes) return;
     timeframeMinutes_ = minutes;
-    autoUnits_ = 0; // Auto evaluates fresh on the new timeframe's data
     restoreTick(); // Manual: this timeframe's remembered tick
     clampView();
     emit timeframeChanged();
     // The old picture keeps drawing (node hold) until the new timeframe's spans are ready.
-    viewChanged();
-}
-
-void LabItem::setManualMode(bool manual) {
-    if (manualMode_ == manual) return;
-    manualMode_ = manual;
-    if (manual) {
-        const auto remembered = tickMemory_.get(symbol(), tfMs());
-        manualTick_ = remembered ? heatmap::fromUnits(*remembered, priceScale()) : fallbackManualTick();
-        rememberTick();
-    }
-    autoUnits_ = 0; // back to Auto: the rule resumes from the current zoom
-    clampView();
-    emit tickChanged();
     viewChanged();
 }
 
@@ -411,8 +373,7 @@ void LabItem::setManualTick(double tick) {
         emit tickChanged();
         return;
     }
-    const bool changed = !manualMode_ || tick != manualTick_;
-    manualMode_ = true;
+    const bool changed = tick != manualTick_;
     manualTick_ = tick;
     if (!loaded_) explicitTickPending_ = true;
     else rememberTick();
@@ -421,18 +382,6 @@ void LabItem::setManualTick(double tick) {
     viewChanged();
 }
 
-void LabItem::setHysteresis(double h) {
-    if (!std::isfinite(h) || h < 0 || h > 0.9 || h == hysteresis_) return;
-    hysteresis_ = h;
-    emit tickChanged();
-    viewChanged();
-}
-void LabItem::setMinRowPx(double px) {
-    if (!std::isfinite(px) || px < 0.5 || px > 32 || px == minRowPx_) return;
-    minRowPx_ = px;
-    emit tickChanged();
-    viewChanged();
-}
 void LabItem::setCrossfade(bool enabled) {
     if (crossfade_ == enabled) return;
     crossfade_ = enabled;
@@ -599,8 +548,7 @@ QVariantMap LabItem::metrics() const {
     const auto data = LabData::instance().stats();
     QVariantMap m{{"fps", frameMs_ > 0 ? 1000.0 / frameMs_ : 0.0}, {"frameMs", frameMs_},
                   {"firstFrameMs", firstFrameMs_}, {"timeframeMinutes", timeframeMinutes_},
-                  {"mode", manualMode_ ? QStringLiteral("manual") : QStringLiteral("auto")},
-                  {"tick", tick}, {"manualTick", manualTick_}, {"hysteresis", hysteresis_}, {"minRowPx", minRowPx_},
+                  {"tick", tick}, {"manualTick", manualTick_},
                   {"crossfadeMs", crossfade_ ? kCrossfadeMs : 0.0}, {"crossfading", s.crossfading.load()},
                   {"holding", s.holding.load()}, {"commonTick", commonTickInView()},
                   {"tickChanges", qulonglong(tickChanges_)},

@@ -121,7 +121,7 @@ int runBench(int hours, const QString &layer, uint32_t synthetic, int tfMinutes)
                 view.timeLoMs = view.timeHiMs - timeSpan;
                 view.priceLo = mid - priceSpan / 2;
                 view.priceHi = mid + priceSpan / 2;
-                const double tick = heatmap::idealTick(view.priceLo, view.priceHi, heightPx, 2.0, finest, gpu.priceScale);
+                const double tick = finest; // benchmark the native grid at every zoom
                 const auto grid = heatmap::gpu::planGrid(view, gpu.tfMs, tick);
                 if (!grid) throw std::runtime_error("bench grid out of range");
                 auto &level = levels[size_t(li)];
@@ -191,11 +191,8 @@ int runBench(int hours, const QString &layer, uint32_t synthetic, int tfMinutes)
 }
 
 void applyTickOptions(LabItem &item, const LabRunOptions &options) {
-    item.setHysteresis(options.hysteresis);
-    item.setMinRowPx(options.minRowPx);
     item.setCrossfade(options.crossfade);
     if (options.tick > 0) item.setManualTick(options.tick);
-    else if (options.manual) item.setManualMode(true);
     if (options.zoomRowsPx > 0) item.setInitialRowPx(options.zoomRowsPx);
     item.setShowBandEdges(options.bandEdges);
     if (options.gpuCapBytes) item.setGpuCapBytes(options.gpuCapBytes);
@@ -276,10 +273,9 @@ void annotate(QImage &image, const QVariantMap &m, const QString &indicator, con
     QFont font(QStringLiteral("Menlo"));
     font.setPixelSize(15);
     painter.setFont(font);
-    const QString line = QStringLiteral("mode=%1  tick=%2  h=%3  minRowPx=%4  rows=%5px  tf=%6m  last re-bin=%7 ms  "
-                                        "resident=%8 MB  refused spans=%9  tick changes=%10")
-        .arg(m.value("mode").toString(), money(m.value("tick").toDouble()))
-        .arg(m.value("hysteresis").toDouble()).arg(m.value("minRowPx").toDouble())
+    const QString line = QStringLiteral("tick=%1  rows=%2px  tf=%3m  last re-bin=%4 ms  "
+                                        "resident=%5 MB  refused spans=%6  tick changes=%7")
+        .arg(money(m.value("tick").toDouble()))
         .arg(m.value("rowPx").toDouble(), 0, 'f', 2).arg(m.value("timeframeMinutes").toInt())
         .arg(m.value("lastBinMs").toDouble(), 0, 'f', 3)
         .arg(m.value("residentBytes").toDouble() / 1048576.0, 0, 'f', 1).arg(m.value("refusedSpans").toInt())
@@ -295,11 +291,6 @@ void annotate(QImage &image, const QVariantMap &m, const QString &indicator, con
     if (!indicator.isEmpty()) box(8 + fm.height() + 14, indicator, QColor(0xf0, 0xb4, 0x6a));
 }
 
-double median(std::vector<double> v) {
-    if (v.empty()) return 0;
-    std::sort(v.begin(), v.end());
-    return v[v.size() / 2];
-}
 } // namespace
 
 int runScreenshot(const LabRunOptions &options, const QString &path) {
@@ -344,90 +335,6 @@ int runScreenshot(const LabRunOptions &options, const QString &path) {
     return 0;
 }
 
-int runTickSweep(const LabRunOptions &options) {
-    HeadlessLab lab;
-    LabRunOptions base = options;
-    base.manual = false;
-    base.tick = 0;
-    base.zoomRowsPx = 0;
-    base.crossfade = false;
-    if (!lab.start(base, QSize(1500, 880)) || !lab.settle(120'000)) {
-        print({{"error", lab.error}});
-        return 2;
-    }
-    auto *item = lab.item;
-    const std::vector<double> hs = options.hysteresisSet ? std::vector<double>{options.hysteresis}
-                                                         : std::vector<double>{0, 0.15, 0.25, 0.4};
-    // Row heights of one commonTick() row, physical px: 0.02 .. 40, 3 % per step
-    // (a fine trackpad zoom; a wheel notch is 12 %).
-    constexpr double kStep = 1.03, kLo = 0.02, kHi = 40;
-    QJsonArray summaries;
-    for (const double h : hs) {
-        item->setHysteresis(h);
-        item->zoomToRowPx(kLo);
-        for (int i = 0; i < 3; ++i) if (!lab.frame()) return 2;
-        struct Change { double rowPx; double to; };
-        std::vector<Change> inChanges;
-        std::vector<double> binMs, gpuMs;
-        int outChanges = 0, jitterFlips = 0;
-        bool monotonic = true;
-        double tick = item->metrics().value("tick").toDouble();
-        // 0 unchanged, -1 finer, +1 coarser, 2 render failure.
-        auto step = [&](double px, const char *phase) -> int {
-            item->zoomToRowPx(px);
-            if (!lab.frame()) return 2;
-            const auto m = item->metrics();
-            const double next = m.value("tick").toDouble();
-            if (next == tick) return 0;
-            const double ms = m.value("lastBinMs").toDouble();
-            if (!lab.frame()) return 2; // GPU time is reported one frame late
-            const double gpu = item->metrics().value("gpuFrameMs").toDouble();
-            binMs.push_back(ms);
-            gpuMs.push_back(gpu);
-            print({{"h", h}, {"phase", phase}, {"common_row_px", px}, {"from", tick}, {"to", next},
-                   {"new_row_px", m.value("rowPx").toDouble()}, {"rebin_submit_ms", ms}, {"gpu_frame_ms", gpu}});
-            const int direction = next < tick ? -1 : 1;
-            tick = next;
-            return direction;
-        };
-        for (double px = kLo; px <= kHi; px *= kStep) {
-            const int d = step(px, "in");
-            if (d == 2) return 2;
-            if (d == 1) monotonic = false;
-            if (d == -1) inChanges.push_back({px, tick});
-        }
-        for (double px = kHi; px >= kLo / 3; px /= kStep) {
-            const int d = step(px, "out");
-            if (d == 2) return 2;
-            if (d == -1) monotonic = false;
-            if (d == 1) ++outChanges;
-        }
-        // Jitter one step either side of every zoom-in change point.
-        for (const auto &c : inChanges) {
-            item->zoomToRowPx(c.rowPx);
-            if (!lab.frame()) return 2;
-            tick = item->metrics().value("tick").toDouble();
-            for (int i = 0; i < 10; ++i)
-                for (const double px : {c.rowPx * kStep, c.rowPx, c.rowPx / kStep, c.rowPx}) {
-                    const int d = step(px, "jitter");
-                    if (d == 2) return 2;
-                    jitterFlips += d != 0;
-                }
-        }
-        const QJsonObject summary{{"h", h}, {"changes_in", int(inChanges.size())}, {"changes_out", outChanges},
-                                  {"jitter_flips", jitterFlips}, {"monotonic", monotonic},
-                                  {"rebin_submit_ms_median", median(binMs)},
-                                  {"rebin_submit_ms_max", binMs.empty() ? 0 : *std::max_element(binMs.begin(), binMs.end())},
-                                  {"gpu_frame_ms_median", median(gpuMs)},
-                                  {"gpu_frame_ms_max", gpuMs.empty() ? 0 : *std::max_element(gpuMs.begin(), gpuMs.end())}};
-        print(QJsonObject{{"summary", summary}});
-        summaries.append(summary);
-    }
-    const auto m = item->metrics();
-    print({{"sweep", summaries}, {"hours", options.hours}, {"timeframe_minutes", options.tfMinutes}, {"min_row_px", options.minRowPx},
-           {"step", kStep}, {"errors", m.value("errors").toDouble()}});
-    return 0;
-}
 int runTickChangeSequence(const LabRunOptions &options, const QString &dir) {
     QString why;
     if (!labOutputAllowed(dir, &why)) { // before the run; again before mkpath and each frame
@@ -450,10 +357,7 @@ int runTickChangeSequence(const LabRunOptions &options, const QString &dir) {
     }
     auto *item = lab.item;
     const double before = item->metrics().value("tick").toDouble();
-    // Common-tick rows shrink 5x: Auto rows fall below minRowPx * (1 - h) for any h <= 0.4.
-    const double common = item->metrics().value("commonTick").toDouble();
-    const double rowPx = item->metrics().value("rowPx").toDouble() * common / std::max(before, 1e-12);
-    item->zoomToRowPx(rowPx / 5);
+    item->setManualTick(before * 5);
     QElapsedTimer timer;
     timer.start();
     QJsonArray frames;
@@ -464,7 +368,7 @@ int runTickChangeSequence(const LabRunOptions &options, const QString &dir) {
         if (ms < next) continue;
         const auto m = item->metrics();
         QImage image = lab.image.convertToFormat(QImage::Format_RGBA8888);
-        annotate(image, m, QStringLiteral("t=%1 ms after the zoom  crossfading=%2")
+        annotate(image, m, QStringLiteral("t=%1 ms after the tick change  crossfading=%2")
                                .arg(ms).arg(m.value("crossfading").toBool() ? "yes" : "no"));
         const QString path = QStringLiteral("%1/tick-change-%2ms.png").arg(dir).arg(ms, 3, 10, QLatin1Char('0'));
         if (!labOutputAllowed(path, &why)) { print({{"error", why}}); return 2; }

@@ -78,7 +78,7 @@ SparseColumns composeChunks(std::span<const std::shared_ptr<const StoredChunk>> 
 // Order-independent identity of the chunk versions a derived object was built from.
 uint64_t combineGenerations(std::span<const std::shared_ptr<const StoredChunk>> chunks);
 // LCM of the native tick units of every column in [startMs, endMs) (0 if none).
-// Auto tick input computed from native chunks: the same set of ticks as the
+// Resolution computed from native chunks: the same set of ticks as the
 // composed columns touching the range (commonTickInView).
 int64_t commonUnitsIn(std::span<const std::shared_ptr<const StoredChunk>> chunks, double startMs, double endMs,
                       int64_t tfMs);

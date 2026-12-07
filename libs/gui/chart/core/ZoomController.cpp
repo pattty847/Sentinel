@@ -132,7 +132,7 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
                                               : getViewState()->getVisibleTimeEnd() - getViewState()->getVisibleTimeStart();
   const double at = shown.timeAtXDev(fracX * W), ap = shown.priceAtYDev(fracY * H);
   const qint64 targetStart = std::llround(at - fracX * double(targetSpan));
-  // Auto's tick for a price rung is predicted over exactly the time bounds this click
+  // The Manual tick and its floor for a price rung are predicted over exactly the time bounds this click
   // commits (the frame chooses the tick over the stored view): the target's when time
   // zooms, else the stored bounds unchanged (not the drawn columns).
   const bool timeMoves = time && col != baseCol;

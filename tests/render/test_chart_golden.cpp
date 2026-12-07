@@ -284,7 +284,7 @@ std::vector<Scene> scenes() {
         auto settings = heatmap::HeatmapChartSettings();
         settings.palettePreset = "Fire"; settings.sensitivityMin = 0.001; settings.sensitivityMax = 1;
         settings.showLabels = false;
-        settings.tickMode = heatmap::TickMode::Manual;
+
         settings.manualTick = 500;
         h.ugr->setHeatmapChartSettings(settings, true);
         h.settle("manual tick");

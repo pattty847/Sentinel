@@ -38,7 +38,7 @@ Item {
         Scene { id: tpoScene; width: 1500; chartH: 120; strip.heatmap: false; strip.tpo: true; strip.timeframeMs: 1800000
                 strip.timeframes: [60000, 300000, 900000, 1800000, 3600000, 14400000, 86400000] }
         Scene { id: layersOn; width: 1500; chartH: 120; strip.footprint: true }
-        Scene { id: states; width: 1500; chartH: 120; strip.footprint: true; strip.candles: false; strip.tickManual: true; strip.tickText: "$2.5"
+        Scene { id: states; width: 1500; chartH: 120; strip.footprint: true; strip.candles: false; strip.tickText: "$2.5"
                 strip.labForce: ({ symbol: "hover", tpo: "hover", tf300000: "pressed", tf3600000: "focus", heatmap: "hover", camera: "hover", gear: "pressed" }) }
         Scene { id: off; width: 1500; chartH: 120; strip.chartAttached: false; strip.heatmap: false; strip.candles: false }
     }
