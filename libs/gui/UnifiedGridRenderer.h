@@ -95,7 +95,7 @@ public:
     const chart::ChartDebugQml* debug() const { return &m_qml.debug; }
     ChartAgentPort agentPort();
     chart::FootprintPresentation* footprintPresentation() override { return &m_layers.footprintCells.presentation(); }
-    const chart::CvdPresentation* cvdPresentation() const override { return &m_layers.cvd.presentation(); }
+    std::shared_ptr<PaneRenderSource> paneRenderSource() const override { return m_layers.panes; }
     QObject* footprintNotifications() override { return &m_visibility; }
     explicit UnifiedGridRenderer(QQuickItem* parent = nullptr);
     ~UnifiedGridRenderer();

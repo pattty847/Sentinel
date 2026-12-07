@@ -5,7 +5,6 @@
 #include "render/ChartTextRenderer.hpp"
 #include "render/AxisTextService.hpp"
 #include <memory>
-#include <array>
 #include <mutex>
 
 namespace chart {
@@ -13,16 +12,14 @@ class HeatmapLayer;
 class LadderLayer;
 class FootprintCellsLayer;
 class VolumeProfileLayer;
-class CvdLayer;
-class FlowFooterLayer;
 class ChartViewController;
 class CandleBufferSource;
 class LayerVisibility;
 class ChartTextLayer final : public IChartLayer {
 public:
     ChartTextLayer(HeatmapLayer& heatmap, LadderLayer& ladder, FootprintCellsLayer& footprint,
-                   VolumeProfileLayer& vp, CvdLayer& cvd, FlowFooterLayer& footer)
-        : heatmap_(heatmap), ladder_(ladder), footprint_(footprint), vp_(vp), cvd_(cvd), footer_(footer) {
+                   VolumeProfileLayer& vp, ChartTextAtlas& sharedAtlas)
+        : atlas(sharedAtlas), heatmap_(heatmap), ladder_(ladder), footprint_(footprint), vp_(vp) {
         emptyGlyphs_.reserve(128);
     }
     std::string_view name() const override { return "text"; }
@@ -38,14 +35,13 @@ public:
     void buildMsdfAtlas();
     QString getMsdfAtlasMemory() const;
     const std::vector<ChartGlyphInstance>& emptyGlyphs() const { return emptyGlyphs_; }
-    ChartTextAtlas atlas;
+    ChartTextAtlas& atlas;
     bool atlasBuilt = false;
     ChartTextRenderer renderer;
     std::unique_ptr<AxisTextService> axes;
 private:
     void submitOverlayLabels(const ChartFrame&, LayerNodeContext&);
     void submitEmptyLabels(const ChartFrame&, LayerNodeContext&);
-    std::array<QRectF, kFootprintMaxBars + 1> occlusion_{};
     std::vector<ChartGlyphInstance> emptyGlyphs_;
     std::mutex candleMutex_;
     std::vector<CandleBar> captureCandles_, pendingCandles_, candles_;
@@ -59,7 +55,5 @@ private:
     LadderLayer& ladder_;
     FootprintCellsLayer& footprint_;
     VolumeProfileLayer& vp_;
-    CvdLayer& cvd_;
-    FlowFooterLayer& footer_;
 };
 } // namespace chart

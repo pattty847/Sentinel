@@ -9,7 +9,8 @@ class QTimer;
 
 namespace AgentApi {
 // GUI thread only. Coordinates are logical pixels relative to the named region.
-// The chart rect is supplied by the host renderer, not hard-coded axis widths.
+// The chart rect is supplied by the host renderer. Panes and the bottom time
+// gutter use their named scene items, so indicator heights never alter axis routing.
 // A drag that receives no dragMove/dragEnd within the drag timeout is released
 // at its last position (an agent that dies mid-drag never leaves a pressed button).
 class InputDispatcher {

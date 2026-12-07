@@ -82,6 +82,108 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: chartHeader.height
 
+        PaneLayoutQml {
+            id: paneLayout
+            availableHeight: chartArea.height - timeAxisChrome.height
+            cvdHeight: unifiedGridRenderer.layers.cvdStripPx
+            footerEnabled: unifiedGridRenderer.layers.flowFooter
+        }
+
+        ChartPaneItem {
+            id: cvdPane
+            objectName: "cvdPane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Cvd
+            y: paneLayout.cvdTop
+            width: chartArea.width
+            height: paneLayout.actualCvdHeight
+            gutterWidth: root.priceAxisColumnPx
+            visible: height > 0
+            z: 1
+        }
+        ChartPaneItem {
+            id: flowFooterPane
+            objectName: "flowFooterPane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Footer
+            y: paneLayout.footerTop
+            width: chartArea.width
+            height: paneLayout.footerHeight
+            visible: height > 0
+            z: 1
+        }
+        Rectangle {
+            objectName: "flowFooterDivider"
+            y: flowFooterPane.y - 1
+            width: unifiedGridRenderer.width
+            height: 1
+            visible: flowFooterPane.visible
+            color: "#2B3138"
+            z: 1
+        }
+        // Both flow surfaces use the existing time pan/zoom and fit commands.
+        Repeater {
+            model: [cvdPane, flowFooterPane]
+            Item {
+                required property var modelData
+                x: modelData.x
+                y: modelData.y
+                width: modelData.width
+                height: modelData.height
+                visible: modelData.visible
+                z: 2
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton
+                    preventStealing: true
+                    onPressed: function(mouse) { unifiedGridRenderer.view.beginPanAt(mouse.x, 0) }
+                    onPositionChanged: function(mouse) {
+                        if (pressed) unifiedGridRenderer.view.updatePanAt(mouse.x, 0)
+                    }
+                    onReleased: unifiedGridRenderer.view.endPanAt()
+                    onCanceled: unifiedGridRenderer.view.endPanAt()
+                    onDoubleClicked: {
+                        unifiedGridRenderer.view.endPanAt()
+                        unifiedGridRenderer.view.fitPriceToData()
+                    }
+                }
+                PinchHandler {
+                    target: null
+                    onScaleChanged: function(delta) {
+                        if (active) unifiedGridRenderer.view.zoomTimePinch(delta, centroid.position.x)
+                    }
+                    onActiveChanged: if (!active) unifiedGridRenderer.view.endPinchGesture()
+                }
+                WheelHandler {
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    target: null
+                    onWheel: function(event) {
+                        unifiedGridRenderer.view.zoomTimeWheel(event.angleDelta.y, event.pixelDelta.y,
+                                                               event.phase, event.x)
+                        event.accepted = true
+                    }
+                }
+            }
+        }
+        Rectangle {
+            objectName: "indicatorAxisChrome"
+            anchors.right: parent.right
+            y: paneLayout.priceHeight
+            width: root.priceAxisColumnPx
+            height: Math.max(0, timeAxisChrome.y - y)
+            color: priceAxisChrome.color
+        }
+        ChartPaneItem {
+            objectName: "timeAxisText"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.TimeAxis
+            x: unifiedGridRenderer.x
+            y: timeAxisChrome.y
+            width: unifiedGridRenderer.width
+            height: timeAxisChrome.height
+            z: 1
+        }
+
         Connections {
             target: unifiedGridRenderer.view
             function onViewportChanged() {}
@@ -106,7 +208,7 @@ Rectangle {
             objectName: "ladderStrip"
             anchors.right: priceAxisChrome.left
             anchors.top: parent.top
-            anchors.bottom: timeAxisChrome.top
+            height: paneLayout.priceHeight
             width: unifiedGridRenderer.layers.ladderWidthPx
             visible: width > 0
             color: root.color
@@ -118,10 +220,12 @@ Rectangle {
         UnifiedGridRenderer {
             id: unifiedGridRenderer
             objectName: "unifiedGridRenderer"
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
             anchors.rightMargin: priceAxisChrome.width + ladderStrip.width
-            anchors.bottomMargin: timeAxisChrome.height
-            // No clip here: the renderer draws the price/time axis text into the gutters.
+            height: paneLayout.priceHeight
+            // Price text and the book ladder draw into the price pane's right gutter.
             visible: true
             priceAxisSource: priceAxisModel
             timeAxisSource: timeAxisModel
@@ -644,7 +748,7 @@ Rectangle {
             objectName: "priceAxisChrome"
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.bottom: axisCorner.top
+            height: paneLayout.priceHeight
             width: root.priceAxisColumnPx
             color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
             Rectangle {

@@ -7,6 +7,8 @@
 #include <QRectF>
 #include <QtPlugin>
 #include <cstdint>
+#include <memory>
+struct PaneRenderSource;
 
 struct MappingFrameContext {
     QRectF surfaceBounds;
@@ -33,12 +35,12 @@ struct MappingFrameContext {
     chart_raster::RasterCamera raster;
 };
 
-namespace chart { struct FootprintPresentation; struct CvdPresentation; }
+namespace chart { struct FootprintPresentation; }
 class ITimeAxisMappingProvider {
 public:
     virtual ~ITimeAxisMappingProvider() = default;
     virtual chart::FootprintPresentation* footprintPresentation() { return nullptr; }
-    virtual const chart::CvdPresentation* cvdPresentation() const { return nullptr; }
+    virtual std::shared_ptr<PaneRenderSource> paneRenderSource() const { return {}; }
     virtual QObject* footprintNotifications() { return nullptr; }
     virtual QObject* viewNotifications() = 0;
     virtual MappingFrameContext currentFrameContext() const = 0;

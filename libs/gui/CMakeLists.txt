@@ -162,6 +162,7 @@ set(GRID_CORE_SOURCES
     render/ChartTextNode.cpp
     render/ChartTextRenderer.hpp
     render/ChartTextRenderer.cpp
+    render/TimeAxisText.cpp
     render/heatmap/HeatmapLabelLayout.hpp
     render/heatmap/HeatmapLabelLayout.cpp
     render/CandlestickBatched.hpp
@@ -375,6 +376,9 @@ qt6_add_qml_module(sentinel_gui_lib
     NO_PLUGIN
     SOURCES
         render/ChartTheme.hpp
+        render/ChartPaneItem.hpp
+        render/ChartPaneItem.cpp
+        chart/shell/PaneLayoutQml.hpp
         render/TradeBubbleOverlayItem.hpp
         render/TradeBubbleOverlayItem.cpp
         render/CandlestickOverlayItem.hpp
@@ -493,6 +497,7 @@ qt_add_shaders(sentinel_gui_lib heatmap_shaders
 target_include_directories(sentinel_gui_lib
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/render
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/chart/shell
 )
 
 # Dependencies found in root CMakeLists.txt via vcpkg

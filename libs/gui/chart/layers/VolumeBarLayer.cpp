@@ -39,11 +39,6 @@ void VolumeBarLayer::capture(const MappingFrameContext& frame, std::span<const C
     dirty_ = true;
     render();
 }
-void VolumeBarLayer::setBottomInset(double inset) {
-    if (inset_ == inset) return;
-    inset_ = inset; dirty_ = true;
-    render();
-}
 void VolumeBarLayer::clear() {
     bars_.clear(); dirty_ = true;
     render();
@@ -58,7 +53,7 @@ void VolumeBarLayer::render() {
         maximum = std::max(maximum, bar.volume); ++count;
     }
     auto* geometry = node_->geometry();
-    const double height = std::max(0.0, frame_.surfaceBounds.height() - inset_);
+    const double height = std::max(0.0, frame_.surfaceBounds.height());
     if (!frame_.viewportValid || !frame_.mapping.valid || height <= 0) count = 0;
     candle_pixels::setGeometryCount(*geometry, capacity_, count * 6);
     auto* out = geometry->vertexDataAsColoredPoint2D();

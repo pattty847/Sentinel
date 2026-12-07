@@ -1,14 +1,12 @@
 #pragma once
 #include "chart/layers/IChartLayer.hpp"
-#include "chart/layers/PaneChartLayer.hpp"
 #include "render/VolumeProfileRenderer.hpp"
 #include "render/TpoOverlayRenderer.hpp"
 #include <QString>
 
 namespace chart {
-class VolumeProfileLayer final : public PaneChartLayer {
+class VolumeProfileLayer final : public IChartLayer {
 public:
-    using PaneChartLayer::PaneChartLayer;
     std::string_view name() const override { return "VP"; }
     void onRootRebuilt() override { renderer.onRootRebuilt(); }
     void updateNodes(const ChartFrame&, LayerNodeContext&) override;
@@ -28,11 +26,10 @@ private:
     VolumeProfileState::Snapshot snap_;
 };
 class HeatmapLayer;
-class TpoLayer final : public PaneChartLayer {
+class TpoLayer final : public IChartLayer {
 public:
     // `text`: the layer whose chart settings carry the text rule for the letters.
-    explicit TpoLayer(const CvdPresentation* presentation, const HeatmapLayer* text = nullptr)
-        : PaneChartLayer(presentation), text_(text) {}
+    explicit TpoLayer(const HeatmapLayer* text = nullptr) : text_(text) {}
     std::string_view name() const override { return "TPO"; }
     void onRootRebuilt() override { renderer.onRootRebuilt(); }
     void updateNodes(const ChartFrame&, LayerNodeContext&) override;

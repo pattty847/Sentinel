@@ -104,6 +104,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     });
     connect(view.viewPtr(), &GridViewState::viewportChanged, this, &CvdFeed::onFrameChanged);
     connect(&view, &ChartViewController::symbolChanged, this, &CvdFeed::onFrameChanged); // selects the symbol
+    connect(&view, &ChartViewController::timeframeChanged, this, &CvdFeed::onFrameChanged);
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &CvdFeed::onFrameChanged);
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, &tpo] {
         onFrameChanged();

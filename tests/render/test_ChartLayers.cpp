@@ -2,7 +2,12 @@
 #include "models/DisplayTime.hpp"
 #include "../support/TestPaths.hpp"
 #include <QTimeZone>
+#include <QGuiApplication>
 #include "chart/layers/ChartLayers.hpp"
+#include "chart/layers/CvdLayer.hpp"
+#include "chart/layers/FlowFooterLayer.hpp"
+#include "chart/core/PublishedFrame.hpp"
+#include "render/ChartPaneItem.hpp"
 #include "themes/ThemePalette.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "chart/feeds/TradeOverlaySequence.hpp"
@@ -1237,11 +1242,11 @@ TEST(FootprintCells, NumbersLayoutIsBoundedAndAllocatesNothingAfterWarmup) {
     frame.context.raster.rowPxF = 24; // one row per band, tall enough for 18 px with its padding
     frame.context.raster.topF = 102 * frame.context.raster.rowPxF;
     const auto large = chart::ChartTextRule::clamped(18, 18, 2);
-    layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context, 0, large);
+    layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context, large);
     EXPECT_EQ(layer.glyphCount(), 0u);
     EXPECT_FALSE(layer.textFit().on);
     // Each value prints per value: 5 and 123k, and that text fits the default rule.
-    layer.submitLabels(frame, context, 0, chart::ChartTextRule{});
+    layer.submitLabels(frame, context, chart::ChartTextRule{});
     EXPECT_EQ(layer.glyphCount(), 5u) << "5 and 123k at the default rule";
     EXPECT_TRUE(layer.textFit().on);
     // A new timeframe (or tick, or a symbol switch through invalid data) forgets the decision.
@@ -1249,7 +1254,7 @@ TEST(FootprintCells, NumbersLayoutIsBoundedAndAllocatesNothingAfterWarmup) {
     other.context.time.activeTimeframeMs = 5000;
     layer.sync(other);
     EXPECT_EQ(layer.textFit(), chart::ChartTextFit{});
-    layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context, 0, chart::ChartTextRule{});
+    layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context, chart::ChartTextRule{});
     EXPECT_TRUE(layer.textFit().on);
     layer.presentation().numbers = false;
     layer.sync(frame); layer.submitLabels(frame, context);
@@ -1517,40 +1522,31 @@ TEST(FootprintCells, FlatBinningReusesStorageAndWindowMaximumExcludesOverscan) {
     EXPECT_EQ(out->barCount, 2);
 }
 
-TEST(CvdLayer, LazyContainerKeepsDefaultTreeAndInsertsBeforeText) {
+TEST(CvdLayer, EnabledIndicatorsNeverEnterThePriceRegistry) {
     chart::ChartLayers layers;
-    layers.cvd.presentation().reset = chart::CvdReset::Visible;
     layers.heatmap.initialize();
     RegistryScene scene(layers.registry);
     auto& root = *scene.foreground->firstChild();
-    ASSERT_EQ(root.childCount(), 2);
-    auto* textRoot = root.lastChild();
     ChartTextRenderer text; ChartTextAtlas atlas;
     chart::LayerNodeContext context{nullptr, &root, text, atlas, false};
-    auto frame = footprintChartFrame();
+    const auto frame = footprintChartFrame();
     layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    EXPECT_EQ(root.childCount(), 2); EXPECT_EQ(root.lastChild(), textRoot);
-    layers.cvd.presentation().stripPx = 50;
-    EXPECT_FALSE(layers.cvd.presentation().drawable(1000));
-    chart::CvdFeed::build(layers.cvd.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
-    layers.cvd.mailbox().post();
-    EXPECT_TRUE(layers.cvd.presentation().drawable(1000));
-    EXPECT_FALSE(layers.cvd.presentation().drawable(60000));
+    const auto count = root.childCount();
+    auto& data = *layers.panes->cvd;
+    data.presentation().reset = chart::CvdReset::Visible;
+    data.presentation().stripPx = 50; data.presentation().flowFooter = true;
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    data.mailbox().post();
     layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    ASSERT_EQ(root.childCount(), 3); EXPECT_EQ(root.lastChild(), textRoot);
-    EXPECT_EQ(root.childAtIndex(1)->type(), QSGNode::OpacityNodeType);
-    EXPECT_TRUE(layers.cvd.drawing());
-    layers.cvd.presentation().stripPx = 0;
-    layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    EXPECT_FALSE(layers.cvd.drawing());
-    EXPECT_EQ(static_cast<QSGOpacityNode*>(root.childAtIndex(1))->opacity(), 0);
+    EXPECT_EQ(root.childCount(), count);
+    EXPECT_TRUE(data.presentation().drawable(1000));
 }
 TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Day;
     layer.presentation().stripPx = 50;
     auto frame = footprintChartFrame();
-    frame.context.surfaceBounds = {0, 0, 112, 100}; // excludes the time axis and price gutter
+    frame.context.surfaceBounds = {0, 50, 112, 50}; // the pane owns this rectangle
     frame.context.itemBounds = {0, 0, 160, 120}; frame.context.rightGutterPx = 48;
     frame.context.overlays.footprint = false;
     auto series = footprintSeries();
@@ -1586,6 +1582,7 @@ TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     }
     EXPECT_TRUE(green); EXPECT_TRUE(red);
     layer.presentation().stripPx = 1; layer.presentation().area = false;
+    frame.context.surfaceBounds = {0, 99, 112, 1};
     layer.sync(frame); layer.updateNodes(frame, context);
     for (int i = 0; i < layer.vertexCount(); ++i) {
         EXPECT_GE(vertices[i].y, 99); EXPECT_LE(vertices[i].y, 100);
@@ -1600,7 +1597,7 @@ std::vector<CvdVertex> cvdAreaVertices(const std::array<double, 3>& values, char
     layer.presentation().area = area;
     layer.presentation().fillAnchor = anchor;
     auto frame = footprintChartFrame();
-    frame.context.surfaceBounds = {0, 0, 300, 100};
+    frame.context.surfaceBounds = {0, double(100 - stripPx), 300, double(stripPx)};
     frame.context.itemBounds = frame.context.surfaceBounds;
     frame.context.raster.widthDev = 300;
     frame.context.raster.drawnEndMs = 3000;
@@ -1826,8 +1823,8 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Visible;
     layer.presentation().stripPx = 80;
-    auto frame = footprintChartFrame(); frame.context.surfaceBounds.setWidth(400);
-    frame.context.itemBounds = frame.context.surfaceBounds;
+    auto frame = footprintChartFrame(); frame.context.surfaceBounds = {0, 0, 400, 80};
+    frame.context.itemBounds = frame.context.surfaceBounds; frame.context.rightGutterPx = 56;
     auto labelledSeries = footprintSeries();
     labelledSeries.bars[1000] = labelledSeries.bars[0];
     labelledSeries.bars[1000].bar.startMs = 1000;
@@ -1853,6 +1850,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     for (int height : {20, 21, 39, 40, 58, 59, 77, 78, 80}) {
         SCOPED_TRACE(height);
         layer.presentation().stripPx = height;
+        frame.context.surfaceBounds.setHeight(height);
         layer.sync(frame); layer.updateNodes(frame, context);
         text.beginFrame(root.get(), nullptr, atlas);
         layer.submitLabels(frame, context);
@@ -1994,35 +1992,25 @@ TEST(FlowFooter, TotalsAndCumulativeShareEveryResetAndIgnoreMissingBars) {
     }
 }
 
-TEST(FlowFooter, DefaultNodesAreIdenticalAndEnabledNodesAreLazyBeforeText) {
-    chart::ChartLayers layers;
-    layers.heatmap.initialize();
-    RegistryScene scene(layers.registry);
-    auto& root = *scene.foreground->firstChild();
-    auto* textRoot = root.lastChild();
-    auto frame = footprintChartFrame(); frame.context.surfaceBounds.setHeight(200);
-    ChartTextRenderer text; ChartTextAtlas atlas;
-    chart::LayerNodeContext context{nullptr, &root, text, atlas, false};
-    layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    EXPECT_EQ(root.childCount(), 2); EXPECT_EQ(layers.flowFooter.createContainer(), nullptr);
-    layers.cvd.presentation().reset = chart::CvdReset::Visible;
-    layers.cvd.presentation().flowFooter = true;
-    chart::CvdFeed::build(layers.cvd.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
-    layers.cvd.mailbox().post(); layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    EXPECT_EQ(root.childCount(), 3); EXPECT_EQ(root.lastChild(), textRoot);
-    EXPECT_TRUE(layers.flowFooter.drawing()); EXPECT_FALSE(layers.cvd.drawing());
-    layers.cvd.presentation().stripPx = 60;
-    layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    EXPECT_EQ(root.childCount(), 4);
-    EXPECT_EQ(layers.flowFooter.bounds().bottom(), layers.cvd.strip().top());
-    EXPECT_EQ(layers.flowFooter.bounds().top(), 85);
-    EXPECT_EQ(layers.cvd.presentation().bottomInset(1000, 200), 115);
-    layers.cvd.presentation().flowFooter = false;
-    layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
-    EXPECT_FALSE(layers.flowFooter.drawing());
-    EXPECT_EQ(static_cast<QSGOpacityNode*>(root.childAtIndex(2))->opacity(), 0);
+TEST(FlowFooter, SharedMailboxDoesNotRequireACvdLayerOrItsSync) {
+    auto data = std::make_shared<chart::CvdState>();
+    data->presentation().reset = chart::CvdReset::Visible;
+    data->presentation().flowFooter = true;
+    chart::CvdFeed::build(data->mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    data->mailbox().post();
+    chart::FlowFooterLayer footer(data);
+    auto frame = paneFrame(footprintFrame(), {0, 0, 400, chart::FlowFooterLayout::height});
+    footer.sync(frame);
+    EXPECT_TRUE(footer.drawing());
+    EXPECT_EQ(data->revision(), 1u);
+    EXPECT_EQ(footer.bounds(), frame.context.surfaceBounds);
+    EXPECT_EQ(data->presentation().stripPx, 0);
+    footer.sync(frame);
+    EXPECT_EQ(data->revision(), 1u);
+    data->presentation().flowFooter = false;
+    footer.sync(frame);
+    EXPECT_FALSE(footer.drawing());
 }
-
 TEST(FlowFooter, FreshDataPanAndLabelsAllocateNothingAfterWarmup) {
     QTemporaryDir cache;
     QString error;
@@ -2035,7 +2023,7 @@ TEST(FlowFooter, FreshDataPanAndLabelsAllocateNothingAfterWarmup) {
     ASSERT_TRUE(atlas.build(params));
     chart::CvdLayer cvd;
     cvd.presentation().reset = chart::CvdReset::Visible;
-    chart::FlowFooterLayer footer(cvd);
+    chart::FlowFooterLayer footer(cvd.state());
     cvd.presentation().flowFooter = true; cvd.presentation().stripPx = 60;
     auto frame = footprintChartFrame(); frame.context.surfaceBounds = {0, 0, 400, 220};
     auto source = footprintSeries();
@@ -2083,11 +2071,7 @@ TEST(FlowFooter, FreshDataPanAndLabelsAllocateNothingAfterWarmup) {
     std::unique_ptr<QSGNode> cellsRoot(cells.createContainer());
     cells.updateNodes(frame, context); cells.submitLabels(frame, context);
     const auto fullCount = cells.glyphCount(); ASSERT_GT(fullCount, 0u);
-    const double inset = cvd.presentation().stripPx + chart::FlowFooterLayout::height;
-    cells.submitLabels(frame, context, inset);
-    for (const auto& glyph : cells.glyphs()) EXPECT_LE(glyph.rect.bottom(), frame.context.surfaceBounds.bottom() - inset);
-    cells.submitLabels(frame, context, frame.context.surfaceBounds.height());
-    EXPECT_EQ(cells.glyphCount(), 0u);
+    for (const auto& glyph : cells.glyphs()) EXPECT_LE(glyph.rect.bottom(), frame.context.surfaceBounds.bottom());
     cells.submitLabels(frame, context);
     EXPECT_EQ(cells.glyphCount(), fullCount);
 }
@@ -2162,7 +2146,7 @@ TEST(FlowFooter, RowsShareOneColumnGridBesideAFixedLabelGutter) {
     ASSERT_TRUE(atlas.build(params));
     chart::CvdLayer cvd;
     cvd.presentation().reset = chart::CvdReset::Visible;
-    chart::FlowFooterLayer footer(cvd);
+    chart::FlowFooterLayer footer(cvd.state());
     cvd.presentation().flowFooter = true;
     auto frame = footprintChartFrame(); frame.context.surfaceBounds = {0, 0, 400, 220};
     auto source = footprintSeries();
@@ -2233,7 +2217,7 @@ TEST(FlowFooter, FooterOnlyGutterNamesTheResetAndFitsLongUnits) {
         SCOPED_TRACE(c.tail);
         chart::CvdLayer cvd;
     cvd.presentation().reset = chart::CvdReset::Visible;
-        chart::FlowFooterLayer footer(cvd);
+        chart::FlowFooterLayer footer(cvd.state());
         cvd.presentation().flowFooter = true; cvd.presentation().stripPx = 0; cvd.presentation().reset = c.reset;
         auto frame = footprintChartFrame(); frame.context.surfaceBounds = {0, 0, 600, 220};
         auto feedFrame = footprintFrame(); feedFrame.raster.drawnEndMs = 6000;
@@ -2275,7 +2259,7 @@ TEST(FlowFooter, PanAndMagnitudeChangesKeepTheSameAbsoluteColumnPhase) {
     params.fontPx = 64; params.charset = " 0123456789.+-<>kMBDELTACUMVO";
     ASSERT_TRUE(atlas.build(params));
     chart::CvdLayer cvd;
-    cvd.presentation().reset = chart::CvdReset::Visible; chart::FlowFooterLayer footer(cvd);
+    cvd.presentation().reset = chart::CvdReset::Visible; chart::FlowFooterLayer footer(cvd.state());
     cvd.presentation().flowFooter = true;
     auto source = footprintSeries();
     for (int i = 0; i <= 12; ++i) {
@@ -2345,7 +2329,7 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
     params.fontPx = 64; params.charset = " 0123456789.+-<>kMBDELTACUMVO";
     ASSERT_TRUE(atlas.build(params));
     chart::CvdLayer cvd;
-    cvd.presentation().reset = chart::CvdReset::Visible; chart::FlowFooterLayer footer(cvd);
+    cvd.presentation().reset = chart::CvdReset::Visible; chart::FlowFooterLayer footer(cvd.state());
     cvd.presentation().flowFooter = true;
     auto source = footprintSeries();
     const auto delta = [](int i) { return (i % 2 ? -1 : 1) * (i + 1) * 100LL; }; // +-1 .. +-13
@@ -2388,33 +2372,17 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
     EXPECT_GT(upText, 0); EXPECT_GT(downText, 0);
 }
 
-TEST(FlowFooter, TpoAndVpSubtreesRespectTheCombinedPaneWithoutAllocating) {
-    chart::CvdPresentation presentation;
-    chart::VolumeProfileLayer vp(&presentation); chart::TpoLayer tpo(&presentation);
-    auto frame = footprintChartFrame();
+TEST(PricePane, ProfileContainersHaveNoIndicatorExclusion) {
+    chart::VolumeProfileLayer vp; chart::TpoLayer tpo;
+    const auto frame = footprintChartFrame();
     ChartTextRenderer text; ChartTextAtlas atlas;
-    for (chart::PaneChartLayer* layer : {static_cast<chart::PaneChartLayer*>(&vp), static_cast<chart::PaneChartLayer*>(&tpo)}) {
-        presentation.stripPx = 0; presentation.flowFooter = false;
+    for (chart::IChartLayer* layer : {static_cast<chart::IChartLayer*>(&vp), static_cast<chart::IChartLayer*>(&tpo)}) {
         std::unique_ptr<QSGNode> root(layer->createContainer());
         auto* label = new QSGNode; root->appendChildNode(label);
         chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
         layer->sync(frame); layer->updateNodes(frame, context);
         EXPECT_EQ(label->parent(), root.get());
-        presentation.hasData = true; presentation.dataTimeframeMs = 1000;
-        for (const auto strip : {0, 60}) {
-            presentation.flowFooter = true; presentation.stripPx = strip;
-            footprintAllocations = 0; footprintCounting = true;
-            layer->sync(frame); layer->updateNodes(frame, context);
-            footprintCounting = false;
-            EXPECT_EQ(footprintAllocations.load(), 0u);
-            ASSERT_EQ(root->firstChild()->type(), QSGNode::ClipNodeType);
-            auto* clip = static_cast<QSGClipNode*>(root->firstChild());
-            EXPECT_EQ(label->parent(), clip);
-            EXPECT_EQ(clip->clipRect().bottom(), frame.context.surfaceBounds.bottom() - strip - chart::FlowFooterLayout::height);
-        }
-        presentation.flowFooter = false; presentation.stripPx = 0;
-        layer->sync(frame); layer->updateNodes(frame, context);
-        EXPECT_EQ(label->parent(), root.get());
+        EXPECT_NE(root->type(), QSGNode::ClipNodeType);
     }
 }
 
@@ -2452,7 +2420,7 @@ private:
     QString formatLabel(double) const override { return {}; }
 };
 }
-TEST(CvdLayer, PriceLabelRectsStopAboveStripAndReturnToFullHeightWhenHidden) {
+TEST(PricePane, PriceLabelsUseTheirOwnHeight) {
     ChartTextAtlas atlas;
     ChartTextAtlas::BuildParams params;
     params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
@@ -2460,36 +2428,15 @@ TEST(CvdLayer, PriceLabelRectsStopAboveStripAndReturnToFullHeightWhenHidden) {
     ASSERT_TRUE(atlas.build(params));
     CvdPriceTicks ticks;
     AxisTextService axes(atlas); axes.setPriceAxisSource(&ticks);
-    chart::CvdLayer layer;
-    layer.presentation().reset = chart::CvdReset::Visible; layer.bindAxes(&axes);
-    auto frame = footprintChartFrame();
-    frame.context.surfaceBounds = frame.context.itemBounds = QRectF(0, 0, 400, 200);
     ChartTextRenderer text;
-    chart::LayerNodeContext context{nullptr, nullptr, text, atlas, false};
-    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
-    layer.mailbox().post(); layer.presentation().stripPx = 80; layer.sync(frame);
-    std::unique_ptr<QSGNode> root(layer.createContainer()); context.root = root.get();
-    for (int stripHeight : {80, 0, 80, 0}) {
-        layer.presentation().stripPx = stripHeight; layer.sync(frame); layer.updateNodes(frame, context);
-        const auto safe = AxisLayout::priceLabelRect(400, 200, 0, axes.renderPriceAxisWidth(), axes.pricePaneTop());
-        EXPECT_EQ(safe.bottom(), 200 - stripHeight);
+    std::unique_ptr<QSGNode> root(text.createRoot());
+    for (int height : {120, 200, 120, 200}) {
+        const auto safe = AxisLayout::priceLabelRect(400, height, 0, axes.renderPriceAxisWidth());
+        EXPECT_EQ(safe.bottom(), height);
         text.beginFrame(root.get(), nullptr, atlas);
-        axes.submitAxisText(text, atlas, 400, 200);
-        EXPECT_EQ(text.submittedGlyphs(), stripHeight ? 1 : 3);
+        axes.submitAxisText(text, atlas, 400, height);
+        EXPECT_EQ(text.submittedGlyphs(), height == 120 ? 1 : 3);
         text.endFrame();
-        int belowStrip = 0, accepted = 0;
-        for (int y = 0; y < 200; ++y) {
-            ChartTextRun run; run.text = "$12.3"; run.anchor = {safe.left() + 1, double(y)};
-            run.hAlign = ChartTextRun::HorizontalAlign::Left;
-            run.scale = 13.0f / atlas.fontPx(); run.useStableMetrics = true; run.pixelSnap = true;
-            QRectF rect;
-            if (!AxisLayout::runFitsRect(atlas, run, safe, &rect)) continue;
-            ++accepted;
-            if (stripHeight) EXPECT_FALSE(rect.intersects(layer.gutter()));
-            if (rect.top() > 120) ++belowStrip;
-        }
-        EXPECT_GT(accepted, 0);
-        if (stripHeight) EXPECT_EQ(belowStrip, 0); else EXPECT_GT(belowStrip, 0);
     }
 }
 
@@ -2508,6 +2455,7 @@ TEST(CvdLayer, LastLabelTracksCurveEndpointAndClampsClearOfExtrema) {
     layer.presentation().stripPx = 100;
     auto frame = footprintChartFrame();
     frame.context.surfaceBounds.setWidth(400); frame.context.itemBounds = frame.context.surfaceBounds;
+    frame.context.rightGutterPx = 56;
     frame.context.raster.drawnEndMs = 3000;
     layer.sync(frame);
     std::unique_ptr<QSGNode> root(layer.createContainer());
@@ -2525,6 +2473,7 @@ TEST(CvdLayer, LastLabelTracksCurveEndpointAndClampsClearOfExtrema) {
             const double value = fraction * 20 - 10;
             snapshot.series.push(2000, value - 10, 0, true);
             layer.mailbox().post(); layer.presentation().stripPx = height;
+            frame.context.surfaceBounds.setHeight(height);
             layer.sync(frame); layer.updateNodes(frame, context);
             text.beginFrame(root.get(), nullptr, atlas); layer.submitLabels(frame, context);
             char formatted[24]; chart::CvdGutterValues::format(value, formatted);
@@ -2603,8 +2552,7 @@ chart::ChartFrame priceLineFrame(double lastTrade) {
     return frame;
 }
 struct PriceLineHarness {
-    chart::CvdPresentation cvd;
-    chart::PriceLineLayer layer{&cvd, chart::price_line::Style{}};
+    chart::PriceLineLayer layer{chart::price_line::Style{}};
     std::unique_ptr<QSGNode> root{layer.createContainer()};
     ChartTextRenderer text;
     ChartTextAtlas atlas;
@@ -2686,17 +2634,16 @@ TEST(PriceLineLayer, APriceMoveOnlyTranslatesAndOffOrNoPriceDoesNoWork) {
     EXPECT_EQ(h.layer.meshBuilds(), 1u);
 }
 
-TEST(PriceLineLayer, StopsAboveTheCvdStrip) {
+TEST(PriceLineLayer, UsesTheFullPricePane) {
     PriceLineHarness h;
-    h.draw(priceLineFrame(72)); // y = 56
-    EXPECT_TRUE(h.layer.shown());
-    h.cvd.stripPx = 30; // plot bottom 50
-    h.cvd.hasData = true;
-    h.cvd.dataTimeframeMs = 1000;
     h.draw(priceLineFrame(72));
-    EXPECT_FALSE(h.layer.shown());
-    h.draw(priceLineFrame(80)); // y = 40
     EXPECT_TRUE(h.layer.shown());
+    EXPECT_EQ(h.rowY(), 56);
+    auto smaller = priceLineFrame(72);
+    smaller.context.raster.heightDev = 50;
+    smaller.context.surfaceBounds.setHeight(50);
+    h.draw(smaller);
+    EXPECT_FALSE(h.layer.shown());
 }
 
 TEST(PriceLineLayer, AsksForAFrameOnlyForANewPriceTheLineCanShow) {
@@ -2717,23 +2664,237 @@ TEST(PriceLineLayer, AsksForAFrameOnlyForANewPriceTheLineCanShow) {
 
 TEST(PriceLineLayer, DrawsAcrossTheVolumeBarsTheyOverlayThePricePane) {
     // Volume bars sit in the bottom ~22% of the price pane on the same price rows: a price
-    // there is a visible price, so the line draws (above the bars). Only the CVD strip and
-    // the flow footer, separate panes, end the plot.
+    // there is a visible price, so the line draws above the bars through the pane bottom.
     PriceLineHarness h;
     h.draw(priceLineFrame(62)); // y = 76 of 80: inside the bottom 22% (y > 62.4)
     ASSERT_TRUE(h.layer.shown());
     EXPECT_DOUBLE_EQ(h.rowY(), 76);
 }
 
-TEST(PriceLineLayer, PricesUnderTheCvdStripAskForNoFrame) {
+TEST(PriceLineLayer, PricesOutsideItsOwnPaneAskForNoFrame) {
     PriceLineHarness h;
-    h.cvd.stripPx = 30; // plot bottom 50: prices above 75 are drawable
-    h.cvd.hasData = true;
-    h.cvd.dataTimeframeMs = 1000;
-    h.draw(priceLineFrame(72)); // y = 56, under the strip
+    auto frame = priceLineFrame(72);
+    frame.context.raster.heightDev = 50;
+    frame.context.surfaceBounds.setHeight(50);
+    h.draw(frame);
     ASSERT_FALSE(h.layer.shown());
-    EXPECT_FALSE(h.layer.needsFrame(71)) << "still under the strip";
-    EXPECT_FALSE(h.layer.needsFrame(72.5)) << "still under the strip";
-    EXPECT_FALSE(h.layer.needsFrame(75)) << "y = 50, the strip's top edge";
-    EXPECT_TRUE(h.layer.needsFrame(80)) << "above the strip";
+    EXPECT_FALSE(h.layer.needsFrame(71));
+    EXPECT_FALSE(h.layer.needsFrame(72.5));
+    EXPECT_FALSE(h.layer.needsFrame(75));
+    EXPECT_TRUE(h.layer.needsFrame(80));
+}
+
+TEST(PaneFrames, PublishedPanAndGlideColumnsMatchCandlesInBothPanes) {
+    ChartTextAtlas atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64; params.charset = " 0123456789.+-<>kMBDELTACUMVOLview";
+    ASSERT_TRUE(atlas.build(params));
+    chart::PublishedFrame published;
+    for (const int tf : {100, 1000, 60000}) for (const double dpr : {1., 2.}) {
+        const int dataTf = std::max(1000, tf);
+        auto source = std::make_shared<chart::CvdState>();
+        auto& look = source->presentation();
+        look.stripPx = 96; look.flowFooter = true; look.reset = chart::CvdReset::Visible;
+        auto& data = source->mailbox().back();
+        data.timeframeMs = dataTf; data.reset = look.reset; data.series.count = 5;
+        for (int i = 0; i < 5; ++i) {
+            data.series.points[size_t(i)] = {int64_t(i) * dataTf, int64_t(i) * dataTf, double(i + 1), 0};
+            data.totals[size_t(i)] = {1, 2, true};
+        }
+        source->mailbox().post();
+        chart::CvdLayer cvd(source);
+        chart::FlowFooterLayer footer(source);
+        std::unique_ptr<QSGNode> cvdRoot, footerRoot;
+        ChartTextRenderer cvdText, footerText;
+        const auto start = chart_raster::computeRaster({0, 6 * dataTf, 90, 110, {}, double(tf), 1, 900, 400, dpr}, {});
+        const auto target = chart_raster::computeRaster({0, 5 * dataTf, 90, 110, {13.25, 0}, double(tf), 1, 900, 400, dpr}, {});
+        for (const double progress : {0., .125, .5, .875, 1.}) {
+            MappingFrameContext mapping;
+            mapping.activeTimeframeMs = tf; mapping.surfaceDpr = dpr; mapping.surfaceBounds = {0, 0, 900, 400};
+            mapping.raster = chart_raster::glideRaster(start, target, 3 * dataTf, 100, progress);
+            mapping.mapping = chart_raster::toMapping(mapping.raster);
+            published.publish(mapping);
+            auto c = paneFrame(published.current(), {0, 0, 900, 96}, 80);
+            auto f = paneFrame(published.current(), {0, 0, 900, chart::FlowFooterLayout::height});
+            footer.sync(f); cvd.sync(c); // footer first: no layer ordering dependency
+            if (!cvdRoot) cvdRoot.reset(cvd.createContainer());
+            if (!footerRoot) footerRoot.reset(footer.createContainer());
+            chart::LayerNodeContext cc{nullptr, cvdRoot.get(), cvdText, atlas, true};
+            chart::LayerNodeContext fc{nullptr, footerRoot.get(), footerText, atlas, true};
+            cvd.updateNodes(c, cc); footer.updateNodes(f, fc);
+            ASSERT_TRUE(cvd.drawing()); ASSERT_GE(footer.columnCount(), 3);
+            EXPECT_EQ(c.context.surfaceBounds.height(), 96);
+            EXPECT_EQ(f.context.surfaceBounds.height(), chart::FlowFooterLayout::height);
+            EXPECT_DOUBLE_EQ(c.context.raster.colPxF, mapping.raster.colPxF);
+            EXPECT_DOUBLE_EQ(f.context.raster.leftF, mapping.raster.leftF);
+            const auto* cv = static_cast<QSGGeometryNode*>(cvdRoot->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+            const auto* fv = static_cast<QSGGeometryNode*>(footerRoot->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+            // Each unconnected CVD segment ends at its bucket centre. Footer pills
+            // start with a fan centre, after the background's six vertices.
+            for (int i = 1; i < 4; ++i) {
+                const double time = (i + .5) * dataTf;
+                const double candle = mapping.mapping.timeToScreenX(time);
+                bool curveMatches = false, footerMatches = false;
+                for (int v = 12; v < cvd.vertexCount(); ++v) curveMatches |= std::abs(cv[v].x - candle) < .001;
+                for (int v = 6; v < 6 + footer.columnCount() * 36; v += 36)
+                    footerMatches |= std::abs(fv[v].x - candle) < .001;
+                EXPECT_TRUE(curveMatches) << "tf=" << tf << " progress=" << progress << " x=" << candle;
+                EXPECT_TRUE(footerMatches) << "tf=" << tf << " progress=" << progress << " x=" << candle;
+            }
+            EXPECT_GT(cvd.camera().revision, 0u);
+            EXPECT_LE(cvd.camera().min, 1);
+            EXPECT_GE(cvd.camera().max, 4);
+        }
+    }
+}
+
+namespace {
+class PaneProvider final : public QObject, public ITimeAxisMappingProvider {
+public:
+    std::shared_ptr<PaneRenderSource> source = std::make_shared<PaneRenderSource>();
+    std::shared_ptr<PaneRenderSource> paneRenderSource() const override { return source; }
+    MappingFrameContext currentFrameContext() const override { return source->mapping; }
+    TimeAxisMapping currentTimeAxisMapping() const override { return source->mapping.mapping; }
+    QObject* viewNotifications() override { return this; }
+};
+class PaneTestItem : public ChartPaneItem {
+public:
+    using ChartPaneItem::updatePaintNode;
+};
+}
+TEST(PaneFrames, ItemsReadAfterSyncAndSurviveRootWindowAndProviderReplacement) {
+    int argc = 1;
+    char name[] = "pane-lifecycle";
+    char* argv[] = {name, nullptr};
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    QQuickWindow first, second;
+    PaneTestItem item;
+    auto provider = std::make_unique<PaneProvider>();
+    provider->source->mapping = footprintFrame();
+    auto& data = *provider->source->cvd;
+    data.presentation().stripPx = 96; data.presentation().reset = chart::CvdReset::Visible;
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    data.mailbox().post();
+    item.setParentItem(first.contentItem()); item.setSize({280, 96}); item.setGutterWidth(80);
+    item.setMappingProvider(provider.get());
+    std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+    ASSERT_TRUE(root);
+    // Publication after this item's sync is still used by the same frame.
+    provider->source->mapping.raster.leftF = 7.25;
+    first.afterSynchronizing();
+    ASSERT_EQ(root->firstChild()->type(), QSGNode::OpacityNodeType);
+    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild()->firstChild())->geometry();
+    const auto* vertices = geometry->vertexDataAsColoredPoint2D();
+    EXPECT_NEAR(vertices[20].x, 42.75, .001); // end of the first 1s segment
+    item.setParentItem(second.contentItem());
+    std::unique_ptr<QSGNode> replacement(item.updatePaintNode(nullptr, nullptr));
+    root.reset(); // destruction in the old window must not clear the new link
+    second.afterSynchronizing();
+    ASSERT_EQ(replacement->firstChild()->type(), QSGNode::OpacityNodeType);
+    provider.reset();
+    replacement.reset(item.updatePaintNode(replacement.release(), nullptr));
+    EXPECT_EQ(replacement, nullptr);
+    second.afterSynchronizing();
+    item.setParentItem(nullptr);
+}
+
+TEST(CvdLayer, ActualPaneBoundsOwnThePlotAndResizeDoesNotReviseTheValueCamera) {
+    chart::CvdLayer layer;
+    layer.presentation().stripPx = 80; layer.presentation().reset = chart::CvdReset::Visible;
+    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    layer.mailbox().post();
+    auto frame = paneFrame(footprintFrame(), {0, 0, 400, 120}, 72);
+    layer.sync(frame);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    layer.updateNodes(frame, context);
+    EXPECT_EQ(layer.strip(), frame.context.surfaceBounds);
+    EXPECT_EQ(layer.gutter(), QRectF(400, 0, 72, 120));
+    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    const auto* vertices = geometry->vertexDataAsColoredPoint2D();
+    for (int i = 0; i < 6; ++i) EXPECT_LE(vertices[i].x, 400) << "background must leave gutter chrome visible";
+    const auto camera = layer.camera();
+    frame.context.surfaceBounds.setHeight(24);
+    layer.sync(frame); layer.updateNodes(frame, context);
+    EXPECT_EQ(layer.strip(), frame.context.surfaceBounds);
+    EXPECT_EQ(layer.camera().revision, camera.revision);
+}
+
+TEST(PricePane, TimeTextIsSubmittedOnlyByTheTimeAxisPane) {
+    ChartTextAtlas atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 123";
+    ASSERT_TRUE(atlas.build(params));
+    auto time = std::make_shared<TimeAxisText>();
+    CvdPriceTicks ticks;
+    AxisTextService axes(atlas, nullptr, time);
+    axes.setTimeAxisSource(&ticks);
+    ChartTextRenderer priceText, timeText;
+    std::unique_ptr<QSGNode> priceRoot(priceText.createRoot()), timeRoot(timeText.createRoot());
+    priceText.beginFrame(priceRoot.get(), nullptr, atlas);
+    axes.submitAxisText(priceText, atlas, 400, 300);
+    EXPECT_EQ(priceText.submittedGlyphs(), 0);
+    timeText.beginFrame(timeRoot.get(), nullptr, atlas);
+    time->submit(timeText, atlas, {0, 0, 400, 24});
+    EXPECT_EQ(timeText.submittedGlyphs(), 3);
+    for (const auto& glyph : time->glyphs) {
+        EXPECT_GE(glyph.rect.top(), 0);
+        EXPECT_LE(glyph.rect.bottom(), 24);
+    }
+}
+
+TEST(PaneFrames, IdleSyncReusesAllPaneTextAndGeometryUntilAnInputChanges) {
+    int argc = 1; char name[] = "pane-idle"; char* argv[] = {name, nullptr};
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    auto& data = *provider.source->cvd;
+    data.presentation().stripPx = 96; data.presentation().flowFooter = true;
+    data.presentation().reset = chart::CvdReset::Visible;
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    data.mailbox().post();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.+-kMBDELTACUMVOLviewsincetr";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    const std::vector<TimeAxisText::Tick> ticks{{100, "123"}};
+    provider.source->timeText->publish(ticks, .25f);
+    for (auto kind : {ChartPaneItem::Cvd, ChartPaneItem::Footer, ChartPaneItem::TimeAxis}) {
+        PaneTestItem item;
+        item.setParentItem(window.contentItem()); item.setKind(kind);
+        item.setSize({400, kind == ChartPaneItem::TimeAxis ? 24. : 96.});
+        item.setMappingProvider(&provider);
+        std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+        window.afterSynchronizing();
+        const auto count = chart_panes::drawCount(root.get());
+        ASSERT_EQ(count, 1u);
+        for (int i = 0; i < 10; ++i) {
+            provider.source->timeText->publish(ticks, .25f); // unchanged publication stays idle
+            window.afterSynchronizing();
+        }
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count);
+        provider.source->mapping.raster.leftF += .25;
+        window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 1);
+        item.setHeight(item.height() + 1);
+        root.reset(item.updatePaintNode(root.release(), nullptr)); window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 2);
+        if (kind == ChartPaneItem::TimeAxis) {
+            provider.source->timeText->publish(ticks, .30f);
+        } else {
+            chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+            data.mailbox().post();
+        }
+        window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 3);
+        window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 3);
+        item.setParentItem(nullptr);
+    }
 }

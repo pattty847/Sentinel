@@ -7,9 +7,15 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <QMouseEvent>
+#include <QQuickItem>
 #include <gtest/gtest.h>
 
 namespace {
+struct TimeGutter : QQuickItem {
+    explicit TimeGutter(QQuickView& view) : QQuickItem(view.contentItem()) {
+        setObjectName("timeAxisText"); setPosition({0, 450}); setSize({600, 30});
+    }
+};
 struct Events : QObject {
     int wheels = 0, presses = 0, moves = 0, releases = 0;
     QPointF position, releasePosition;
@@ -77,6 +83,7 @@ TEST(AgentApiInput, BoundsAndDragSequenceAreValidatedBeforeSending) {
     Events events;
     view.installEventFilter(&events);
     AgentApi::InputDispatcher dispatcher;
+    TimeGutter gutter(view);
     AgentApi::InputCommand c{"wheel", "chart", 600, 10, 120, {}};
     EXPECT_EQ(dispatcher.apply(&view, {0, 0, 600, 450}, c).status, 422);
     EXPECT_EQ(events.wheels, 0);
@@ -102,6 +109,7 @@ TEST(AgentApiInput, AnAbandonedDragIsReleasedAfterTheTimeout) {
     view.installEventFilter(&events);
     AgentApi::InputDispatcher dispatcher;
     dispatcher.setDragTimeoutMs(50);
+    TimeGutter gutter(view);
     AgentApi::InputCommand c{"dragStart", "timeAxis", 100, 10, 0, {}};
     ASSERT_EQ(dispatcher.apply(&view, {0, 0, 600, 450}, c).status, 200);
     c = {"dragMove", "timeAxis", 120, 12, 0, {}};
@@ -123,6 +131,32 @@ TEST(AgentApiInput, AnAbandonedDragIsReleasedAfterTheTimeout) {
     c.kind = "dragEnd";
     EXPECT_EQ(dispatcher.apply(&view, {0, 0, 600, 450}, c).status, 200);
     EXPECT_EQ(events.releases, 2);
+}
+TEST(AgentApiInput, PaneTargetsAndBottomTimeGutterUseTheirActualRegions) {
+    QQuickView view; view.resize(640, 600);
+    Events events; view.installEventFilter(&events);
+    AgentApi::InputDispatcher dispatcher;
+    QQuickItem host(view.contentItem()); host.setPosition({0, 20});
+    QQuickItem cvd(&host), footer(&host), time(&host);
+    cvd.setObjectName("cvdPane"); cvd.setPosition({0, 457}); cvd.setSize({640, 80});
+    footer.setObjectName("flowFooterPane"); footer.setPosition({0, 401}); footer.setSize({640, 55});
+    time.setObjectName("timeAxisText"); time.setPosition({0, 537}); time.setSize({600, 43});
+    for (const auto& [target, item] : {std::pair{"cvd", &cvd}, {"footer", &footer}, {"timeAxis", &time}}) {
+        SCOPED_TRACE(target);
+        AgentApi::InputCommand c{"wheel", target, 11, 25, 120, {}};
+        ASSERT_EQ(dispatcher.apply(&view, {0, 20, 600, 400}, c).status, 200);
+        EXPECT_EQ(events.position, item->mapToScene({11, 25}));
+        const auto wheels = events.wheels;
+        c.y = item->height();
+        EXPECT_EQ(dispatcher.apply(&view, {0, 20, 600, 400}, c).status, 422);
+        EXPECT_EQ(events.wheels, wheels);
+        c.y = 5; item->setVisible(false);
+        EXPECT_EQ(dispatcher.apply(&view, {0, 20, 600, 400}, c).status, 503);
+        EXPECT_EQ(events.wheels, wheels);
+        item->setVisible(true); item->setY(item->y() - 60);
+        ASSERT_EQ(dispatcher.apply(&view, {0, 20, 600, 340}, c).status, 200);
+        EXPECT_EQ(events.position, item->mapToScene({11, 5}));
+    }
 }
 TEST(AgentApiWallsRoute, GpuReturns200ValidatesPeriodAndKeepsSelectionEpoch409) {
     AgentApi::StateSnapshot state; state.meta.symbol = "BTC-USD"; state.meta.selectionEpoch = 1;

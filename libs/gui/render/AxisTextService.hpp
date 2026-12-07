@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "AxisLayout.hpp"
+#include "TimeAxisText.hpp"
+#include <memory>
 #include "ChartTextAtlas.hpp"
 #include "ChartTextRenderer.hpp"
 #include "models/AxisModel.hpp"
@@ -31,7 +33,8 @@ public:
         int timeAxisHeightPx = 30;
     };
 
-    explicit AxisTextService(const ChartTextAtlas& atlas, QObject* parent = nullptr);
+    explicit AxisTextService(const ChartTextAtlas& atlas, QObject* parent = nullptr,
+                             std::shared_ptr<TimeAxisText> timeText = std::make_shared<TimeAxisText>());
     static QColor textColor();
 
     void setPriceAxisSource(QObject* source);
@@ -48,9 +51,6 @@ public:
                         qreal canvasHeight,
                         qreal priceGutter = 0.0); // price labels start this far right of the canvas
 
-    // Render-thread pane state; CvdLayer updates it before axis text is submitted.
-    void setPricePaneTop(double top) { m_pricePaneTop = top; }
-    double pricePaneTop() const { return m_pricePaneTop; }
     int renderPriceAxisWidth() const;
 
     QObject* priceAxisSource() const { return m_priceAxisSource; }
@@ -76,7 +76,7 @@ private:
     void refreshAxisTickSnapshot(AxisModel* model,
                                  std::vector<AxisTickSnapshot>& storage);
 
-    double m_pricePaneTop = -1;
+    std::shared_ptr<TimeAxisText> m_timeText;
     const ChartTextAtlas& m_atlas;
 
     AxisModel* m_priceAxisSource = nullptr;

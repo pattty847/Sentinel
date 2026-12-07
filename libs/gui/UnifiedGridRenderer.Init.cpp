@@ -27,7 +27,7 @@ void UnifiedGridRenderer::init() {
         sLog_Warning("GPU heatmap span build failed: " << message);
     });
     m_layers.text.buildMsdfAtlas();
-    m_layers.text.axes = std::make_unique<AxisTextService>(m_layers.text.atlas, this);
+    m_layers.text.axes = std::make_unique<AxisTextService>(m_layers.text.atlas, this, m_layers.panes->timeText);
     connect(m_layers.text.axes.get(), &AxisTextService::axisSourcesChanged,
             this, &UnifiedGridRenderer::axisSourcesChanged);
     connect(m_layers.text.axes.get(), &AxisTextService::layoutChanged,

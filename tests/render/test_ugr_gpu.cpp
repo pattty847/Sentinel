@@ -5564,6 +5564,8 @@ TEST(LocalChunkTransportFaults, ARuntimeErrorBecomesAFailedReplyAndTheWorkerSurv
 }
 } // namespace
 
+void qml_register_types_Sentinel_Charts();
+
 int main(int argc, char **argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
@@ -5576,73 +5578,35 @@ int main(int argc, char **argv) {
     qmlRegisterType<AlgoOverlayRenderer>("Sentinel", 1, 0, "AlgoOverlayRenderer");
     qmlRegisterType<PaperTradeOverlayModel>("Sentinel", 1, 0, "PaperTradeOverlayModel");
     qmlRegisterType<PaperTradeOverlayRenderer>("Sentinel", 1, 0, "PaperTradeOverlayRenderer");
-    qmlRegisterModule("Sentinel.Charts", 1, 0);
-    qmlRegisterType<CandlestickBatched>("Sentinel.Charts", 1, 0, "CandlestickBatched");
-    qmlRegisterType<TradeBubbleOverlayItem>("Sentinel.Charts", 1, 0, "TradeBubbleOverlayItem");
-    qmlRegisterType<CandlestickOverlayItem>("Sentinel.Charts", 1, 0, "CandlestickOverlayItem");
-    qmlRegisterType<VolumeBarOverlayItem>("Sentinel.Charts", 1, 0, "VolumeBarOverlayItem");
+    qml_register_types_Sentinel_Charts();
     ::testing::InitGoogleTest(&argc, argv);
     std::cout << "[sentinel] " << lab::describeRhi().toStdString() << std::endl;
     configureFixture();
     return RUN_ALL_TESTS();
 }
 
-#include "render/ChartPaneClip.hpp"
-TEST(UgrCandleCpu, DockedPaneClipsEveryStyleWithoutChangingGeometryOrPriceMapping) {
-    class Provider : public CandleTickFrameProvider {
-    public:
-        chart::CvdPresentation pane;
-        const chart::CvdPresentation* cvdPresentation() const override { return &pane; }
-    } provider;
+// Price overlays now receive the price pane's real surface; there is no secondary clip.
+TEST(UgrCandleCpu, CandleGeometryUsesThePriceSurfaceAtEveryStyle) {
+    CandleTickFrameProvider provider;
     auto& frame = provider.frame;
     frame.activeTimeframeMs = 1000; frame.viewportValid = true;
     frame.viewportTimeStart = 1000; frame.viewportTimeEnd = 4000;
     frame.currentBoundaryStartMs = 4000; frame.surfaceDpr = 1;
-    frame.surfaceBounds = {0, 0, 300, 180};
-    frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, 180, 1}, {});
-    frame.mapping = chart_raster::toMapping(frame.raster);
-    provider.pane.hasData = true; provider.pane.dataTimeframeMs = 1000;
     CandleSeriesBuffer buffer;
-    buffer.applyHistory("BTC-USD", 1000, {{1000, 2000, 96, 103, 95, 97, 1},
-        {2000, 3000, 97, 103, 95, 96, 1}, {3000, 4000, 96, 102, 95, 98, 1}});
-    QQuickWindow window;
+    buffer.applyHistory("BTC-USD", 1000, {{1000, 2000, 96, 103, 95, 97, 1}});
     CandleTickGeometryItem candles;
-    candles.setParentItem(window.contentItem());
-    candles.setSize({300, 180}); candles.setSymbol("BTC-USD"); candles.setTimeframeMs(1000);
+    candles.setSymbol("BTC-USD"); candles.setTimeframeMs(1000);
     candles.setCandleBuffer(&buffer); candles.setMappingProvider(&provider);
     std::unique_ptr<QSGNode> root;
-    for (int style : {0, 1, 2}) {
-        candles.setCandleStyle(style);
+    for (int height : {180, 100}) for (int style : {0, 1, 2}) {
+        frame.surfaceBounds = {0, 0, 300, double(height)};
+        frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, double(height), 1}, {});
+        frame.mapping = chart_raster::toMapping(frame.raster);
+        candles.setSize({300, double(height)}); candles.setCandleStyle(style);
         root.reset(candles.updatePaintNode(root.release(), nullptr));
         ASSERT_EQ(root->childCount(), 2);
-        std::array<QByteArray, 2> original;
-        std::array<QSGGeometry*, 2> geometry;
-        for (int i = 0; i < 2; ++i) {
-            geometry[i] = static_cast<QSGGeometryNode*>(root->childAtIndex(i))->geometry();
-            original[i] = QByteArray(static_cast<const char*>(geometry[i]->vertexData()), geometry[i]->vertexCount() * sizeof(QSGGeometry::ColoredPoint2D));
-        }
-        for (int strip : {0, 60}) {
-            provider.pane.flowFooter = true; provider.pane.stripPx = strip;
-            window.afterSynchronizing(); // no dirty candle or new candle data
-            ASSERT_EQ(root->childCount(), 1);
-            ASSERT_EQ(root->firstChild()->type(), QSGNode::ClipNodeType);
-            auto* clip = static_cast<QSGClipNode*>(root->firstChild());
-            EXPECT_EQ(clip->clipRect().bottom(), 180 - strip - chart::FlowFooterLayout::height);
-            bool excluded = false;
-            for (int i = 0; i < 2; ++i) {
-                EXPECT_EQ(std::memcmp(original[i].constData(), geometry[i]->vertexData(), size_t(original[i].size())), 0);
-                auto* vertices = geometry[i]->vertexDataAsColoredPoint2D();
-                for (int v = 0; v < geometry[i]->vertexCount(); ++v) excluded |= vertices[v].y > clip->clipRect().bottom();
-            }
-            EXPECT_TRUE(excluded);
-        }
-        provider.pane.flowFooter = false; provider.pane.stripPx = 0;
-        window.afterSynchronizing();
-        ASSERT_EQ(root->childCount(), 2);
-        for (int i = 0; i < 2; ++i)
-            EXPECT_EQ(std::memcmp(original[i].constData(), geometry[i]->vertexData(), size_t(original[i].size())), 0);
+        EXPECT_EQ(root->firstChild()->type(), QSGNode::GeometryNodeType);
     }
-    candles.setParentItem(nullptr);
 }
 
 namespace {
@@ -5655,12 +5619,8 @@ public:
         frame.surfaceBounds = {0, 0, 300, 180};
         frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, 180, 1}, {});
         frame.mapping = chart_raster::toMapping(frame.raster);
-        pane.hasData = true; pane.dataTimeframeMs = 1000;
-        pane.flowFooter = true; pane.stripPx = 60;
         tradeBubbleRenderFrame()->mapping = frame.mapping;
     }
-    chart::CvdPresentation pane;
-    const chart::CvdPresentation* cvdPresentation() const override { return &pane; }
 };
 class BubbleLifecycleItem : public TradeBubbleOverlayItem {
 public:
@@ -5686,9 +5646,9 @@ TEST(UgrCandleCpu, PaneLifecycleSurvivesAttachedItemWindowAndRendererTeardown) {
         for (auto* embedded = bubbleRoot->firstChild()->firstChild(); embedded; embedded = embedded->firstChild())
             EXPECT_FALSE(embedded->flags().testFlag(QSGNode::OwnedByParent));
         for (bool enabled : {true, false, true}) {
-            provider->pane.flowFooter = enabled; provider->pane.stripPx = enabled ? 60 : 0;
+            candles->setVisible(enabled);
             window->afterSynchronizing();
-            EXPECT_EQ(candleRoot->childCount(), enabled ? 1 : volumeOnly ? 3 : 2);
+            EXPECT_EQ(candleRoot->childCount(), volumeOnly ? 3 : 2);
         }
         if (order == 0) {
             candles.reset(); candleRoot.reset(); // attached item dies before its window/root
@@ -5712,33 +5672,6 @@ TEST(UgrCandleCpu, PaneLifecycleSurvivesAttachedItemWindowAndRendererTeardown) {
     }
 }
 
-TEST(TradeLayerNodes, PaneContainersTransferAndDestroyChildrenExactlyOnce) {
-    class CountedNode : public QSGNode {
-    public:
-        explicit CountedNode(int& destroyed) : destroyed_(destroyed) {}
-        ~CountedNode() override { ++destroyed_; }
-    private:
-        int& destroyed_;
-    };
-    for (int repeat = 0; repeat < 32; ++repeat) for (bool clipped : {false, true}) {
-        int destroyed = 0;
-        auto scene = std::make_unique<QSGNode>();
-        auto* pane = new ChartPaneClip;
-        scene->appendChildNode(pane);
-        for (int i = 0; i < 3; ++i) pane->content()->appendChildNode(new CountedNode(destroyed));
-        for (double inset : {115.0, 0.0, 55.0, 0.0, clipped ? 115.0 : 0.0}) {
-            pane->sync({0, 0, 300, 180}, inset);
-            EXPECT_EQ(pane->content()->childCount(), 3);
-            if (inset > 0) EXPECT_FALSE(pane->content()->flags().testFlag(QSGNode::OwnedByParent));
-            for (auto* child = pane->content()->firstChild(); child; child = child->nextSibling())
-                EXPECT_TRUE(child->flags().testFlag(QSGNode::OwnedByParent));
-            EXPECT_EQ(destroyed, 0);
-        }
-        if (repeat % 2) delete pane;
-        scene.reset();
-        EXPECT_EQ(destroyed, 3);
-    }
-}
 
 namespace {
 class VolumeGeometryItem : public VolumeBarOverlayItem {
@@ -5747,8 +5680,6 @@ public:
 };
 class VolumeFrameProvider : public CandleTickFrameProvider {
 public:
-    chart::CvdPresentation pane;
-    const chart::CvdPresentation* cvdPresentation() const override { return &pane; }
 };
 struct VolumeCpuScene {
     VolumeFrameProvider provider;
@@ -5818,45 +5749,39 @@ TEST(UgrCandleCpu, VolumeBarsUsePremultipliedDirectionColoursAndIndependentOpaci
         EXPECT_EQ(v[i * 6].b, c.blue() * 115 / 255);
     }
 }
-TEST(UgrCandleCpu, VolumeBarsFollowPaneInsetAfterSyncWithoutCandleUpdates) {
+TEST(UgrCandleCpu, VolumeBarsFollowThePricePaneSurfaceWithoutNewCandles) {
     VolumeCpuScene scene(100, 2, 50);
-    auto& pane = scene.provider.pane;
-    pane.hasData = true; pane.dataTimeframeMs = 1000;
     auto* geometry = scene.geometry();
     auto* storage = geometry->vertexData();
-    for (bool footer : {false, true}) for (int strip : {0, 60, 400}) {
-        pane.flowFooter = footer; pane.stripPx = strip;
-        scene.window.afterSynchronizing();
+    for (double height : {200., 140., 80.}) {
+        auto& frame = scene.provider.frame;
+        frame.surfaceBounds.setHeight(height);
+        frame.mapping.drawRect.setHeight(height);
+        scene.volume.setHeight(height);
+        scene.update();
         EXPECT_EQ(scene.geometry(), geometry);
         EXPECT_EQ(geometry->vertexData(), storage);
-        const double bottom = 200 - pane.bottomInset(100, 200);
-        if (bottom <= 0) { EXPECT_EQ(geometry->vertexCount(), 0); continue; }
         ASSERT_EQ(geometry->vertexCount(), 18);
         const auto* v = geometry->vertexDataAsColoredPoint2D();
-        EXPECT_FLOAT_EQ(v[7].y, bottom);
-        EXPECT_FLOAT_EQ(v[6].y, bottom * 0.78);
+        EXPECT_FLOAT_EQ(v[7].y, height);
+        EXPECT_FLOAT_EQ(v[6].y, height * 0.78);
     }
-    pane.hasData = false; scene.window.afterSynchronizing();
-    EXPECT_FLOAT_EQ(geometry->vertexDataAsColoredPoint2D()[7].y, 200);
 }
 TEST(UgrCandleCpu, VolumeBarsRetainGeometryAndAllocateNothingAfterWarmup) {
     VolumeCpuScene scene(1000, 1, 50);
     auto* geometry = scene.geometry();
     auto* storage = geometry->vertexData();
-    // Warm both the item dirty path and the inset-only callback.
+    // Warm the item dirty path.
     scene.volume.setVolumeBandPercent(23); scene.update();
-    scene.provider.pane.hasData = true; scene.provider.pane.dataTimeframeMs = 1000;
-    scene.provider.pane.stripPx = 60; scene.window.afterSynchronizing();
     gAllocations = 0; gCountAllocations = true;
     for (int i = 0; i < 100; ++i) {
         scene.update();
         scene.volume.setVolumeBandPercent(i % 2 ? 22 : 23); scene.update();
-        scene.provider.pane.stripPx = i % 2 ? 60 : 0; scene.window.afterSynchronizing();
     }
     gCountAllocations = false;
     EXPECT_EQ(gAllocations, 0u);
     EXPECT_EQ(geometry->vertexData(), storage);
-    std::printf("volume steady-state allocations: %zu over 100 unchanged, dirty and inset frames\n", gAllocations);
+    std::printf("volume steady-state allocations: %zu over 100 unchanged and dirty frames\n", gAllocations);
 }
 TEST(UgrCandleCpu, VolumeBarsClearOnInvalidSelectionAndIgnoreNonpositiveVolume) {
     VolumeCpuScene scene(1000, 1, 50);
@@ -5896,4 +5821,264 @@ TEST(UgrCandleCpu, VolumeBarsKeepMovingC1EdgesContinuousAndUseTheNewVisibleMaxim
     ASSERT_EQ(scene.geometry()->vertexCount(), 6);
     v = scene.geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[0].y, 156); EXPECT_FLOAT_EQ(v[1].y, 200);
+}
+
+namespace {
+constexpr qint64 paneViewLo = epoch + 2 * kHourMs, paneViewHi = paneViewLo + 40 * minute;
+void loadPaneInputView(QQuickView& view) {
+    view.rootContext()->setContextProperty("uiTheme", nullptr);
+    view.rootContext()->setContextProperty("dataSource", nullptr);
+    view.rootContext()->setContextProperty("chartModeController", nullptr);
+    view.engine()->addImportPath("qrc:/qt/qml");
+    view.setSource(QUrl::fromLocalFile(testpaths::qsource("libs/gui/qml/DepthChartView.qml")));
+    ASSERT_EQ(view.status(), QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+    view.resize(1000, 600); view.rootObject()->setSize({1000, 600});
+    QCoreApplication::processEvents();
+}
+void paneMouse(QQuickView& view, QEvent::Type type, QPointF at) {
+    const bool release = type == QEvent::MouseButtonRelease;
+    QMouseEvent e(type, at, view.mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                  release ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    static ulong timestamp = 1000;
+    e.setTimestamp(timestamp += 50);
+    QCoreApplication::sendEvent(&view, &e);
+}
+class SubmittedPaneRenderer : public UnifiedGridRenderer {
+public:
+    using UnifiedGridRenderer::UnifiedGridRenderer;
+    using UnifiedGridRenderer::updatePaintNode;
+    using UnifiedGridRenderer::updatePolish;
+};
+}
+TEST(UgrInput, FlowPanesRouteTimeOnlyWheelPanAndDoubleClickFit) {
+    QQuickView view;
+    loadPaneInputView(view); ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->setHeatmapService(&lab::LabData::instance().service());
+    renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    auto& look = renderer->paneRenderSource()->cvd->presentation();
+    look.hasData = true; look.dataTimeframeMs = 60000; look.dataReset = look.reset;
+    CandleSeriesBuffer candles;
+    for (qint64 t = epoch; t < epoch + 4 * kHourMs; t += minute)
+        candles.applyHistory("BTC-USD", 60000, {{t, t + minute, 100'100, 100'200, 100'000, 100'100, 1}});
+    renderer->setCandleBuffer(&candles);
+    for (const char* name : {"cvdPane", "flowFooterPane"}) {
+        auto* pane = view.rootObject()->findChild<QQuickItem*>(name); ASSERT_TRUE(pane);
+        ASSERT_GT(pane->height(), 0);
+        SCOPED_TRACE(name);
+        renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+        renderer->view()->setAutoPriceScale(false);
+        auto* state = renderer->getViewState();
+        const double low = state->getMinPrice(), high = state->getMaxPrice();
+        const auto span = state->getVisibleTimeEnd() - state->getVisibleTimeStart();
+        const auto at = pane->mapToScene({300, pane->height() / 2});
+        int changes = 0;
+        auto connection = QObject::connect(state, &GridViewState::viewportChanged, state, [&] { ++changes; });
+        QWheelEvent wheel(at, view.mapToGlobal(at), {0, 2}, {0, 120}, Qt::NoButton, Qt::ShiftModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(&view, &wheel);
+        EXPECT_EQ(changes, 1);
+        EXPECT_LT(state->getVisibleTimeEnd() - state->getVisibleTimeStart(), span);
+        EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
+        const auto start = state->getVisibleTimeStart();
+        paneMouse(view, QEvent::MouseButtonPress, at);
+        paneMouse(view, QEvent::MouseMove, at + QPointF(40, 12));
+        paneMouse(view, QEvent::MouseButtonRelease, at + QPointF(40, 12));
+        EXPECT_NE(state->getVisibleTimeStart(), start);
+        EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
+        paneMouse(view, QEvent::MouseButtonPress, at);
+        paneMouse(view, QEvent::MouseButtonRelease, at);
+        paneMouse(view, QEvent::MouseButtonPress, at); // Qt delivers a second press before double-click
+        paneMouse(view, QEvent::MouseButtonDblClick, at);
+        paneMouse(view, QEvent::MouseButtonRelease, at);
+        EXPECT_TRUE(renderer->view()->autoPriceScale());
+        EXPECT_LT(state->getMaxPrice() - state->getMinPrice(), high - low);
+        QObject::disconnect(connection);
+        // Cocoa's shared device can remain TouchPad-typed even for a later mouse notch.
+        const QPointingDevice pad("shared Cocoa wheel", 127, QInputDevice::DeviceType::TouchPad,
+            QPointingDevice::PointerType::Finger,
+            QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll, 2, 0);
+        renderer->view()->setAutoPriceScale(false);
+        const double fittedLow = state->getMinPrice(), fittedHigh = state->getMaxPrice();
+        auto send = [&](int angle, int pixels, Qt::ScrollPhase phase, Qt::MouseEventSource source) {
+            QWheelEvent event(at, view.mapToGlobal(at), {0, pixels}, {0, angle}, Qt::NoButton,
+                              Qt::NoModifier, phase, false, source, &pad);
+            QCoreApplication::sendEvent(&view, &event);
+        };
+        send(0, 0, Qt::ScrollBegin, Qt::MouseEventSynthesizedBySystem);
+        const auto beforeScroll = state->getViewportVersion();
+        send(30, 15, Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem);
+        EXPECT_GT(state->getViewportVersion(), beforeScroll);
+        EXPECT_TRUE(renderer->zoomGesturing());
+        send(0, 0, Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem);
+        EXPECT_FALSE(renderer->zoomGesturing());
+        const auto afterScroll = state->getViewportVersion();
+        send(120, 2, Qt::NoScrollPhase, Qt::MouseEventNotSynthesized);
+        EXPECT_EQ(state->getViewportVersion(), afterScroll + 1);
+        EXPECT_FALSE(renderer->zoomGesturing());
+        EXPECT_EQ(state->getMinPrice(), fittedLow); EXPECT_EQ(state->getMaxPrice(), fittedHigh);
+    }
+    renderer->setCandleBuffer(nullptr);
+}
+TEST(UgrInput, PaneMappingAdvancesOnlyWhenPriceNodesAreSubmitted) {
+    QQuickWindow window;
+    SubmittedPaneRenderer renderer(window.contentItem());
+    renderer.setSize({640, 320});
+    renderer.setHeatmapService(&lab::LabData::instance().service());
+    renderer.setActiveSymbol("BTC-USD"); renderer.view()->setTimeframe(60000);
+    renderer.view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    qint64 clock = 1000;
+    renderer.setZoomClockForTest([&] { return clock; });
+    window.beforeSynchronizing();
+    const auto source = renderer.paneRenderSource();
+    EXPECT_FALSE(source->mapping.raster.valid);
+    std::unique_ptr<QSGNode> root(renderer.updatePaintNode(nullptr, nullptr));
+    const auto submitted = source->mapping.raster;
+    ASSERT_TRUE(submitted.valid);
+    EXPECT_EQ(submitted.colPxF, renderer.currentFrameContext().raster.colPxF);
+    renderer.view()->zoomClicks(1, 320, 160, true, false);
+    clock += 65;
+    renderer.updatePolish();
+    window.beforeSynchronizing(); // prepares glide inputs, without a dirty-item submission
+    EXPECT_NE(renderer.currentFrameContext().raster.colPxF, submitted.colPxF);
+    EXPECT_EQ(source->mapping.raster.colPxF, submitted.colPxF);
+    root.reset(renderer.updatePaintNode(root.release(), nullptr));
+    EXPECT_EQ(source->mapping.raster.colPxF, renderer.currentFrameContext().raster.colPxF);
+    EXPECT_NE(source->mapping.raster.colPxF, submitted.colPxF);
+    renderer.setParentItem(nullptr);
+}
+TEST(UgrInput, FlowSelectionAndLoadingNeverResizeEnabledPanes) {
+    QQuickView view;
+    view.rootContext()->setContextProperty("uiTheme", nullptr);
+    view.rootContext()->setContextProperty("dataSource", nullptr);
+    QmlSceneController scene(&view);
+    scene.loadQmlSource();
+    ASSERT_TRUE(scene.isValid()) << view.errors().value(0).toString().toStdString();
+    view.resize(1000, 600); view.rootObject()->setSize({1000, 600});
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->setHeatmapService(&lab::LabData::instance().service());
+    renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    GoldenFlowSource source;
+    renderer->agentPort().bindFlowSource(source);
+    auto& look = renderer->paneRenderSource()->cvd->presentation();
+    auto* cvd = view.rootObject()->findChild<QQuickItem*>("cvdPane"); ASSERT_TRUE(cvd);
+    auto* footer = view.rootObject()->findChild<QQuickItem*>("flowFooterPane"); ASSERT_TRUE(footer);
+    auto deliver = [&](const QString& symbol, int tf) {
+        view.beforeSynchronizing();
+        auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
+        batch->symbol = symbol; batch->timeframeMs = tf;
+        for (qint64 t = paneViewLo; t < paneViewHi; t += tf) {
+            auto& bar = batch->bars.emplace_back().bar;
+            bar.startMs = t; bar.timeframeMs = tf; bar.baseScale = 1; bar.nativeTick = 1;
+            bar.delta = 2; bar.buyVol = 3; bar.sellVol = 1;
+        }
+        source.flowBarsReceived(batch);
+        QElapsedTimer deadline; deadline.start();
+        while (!look.matches(tf) && deadline.elapsed() < 5000) {
+            view.beforeSynchronizing();
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        EXPECT_TRUE(look.matches(tf));
+    };
+    deliver("BTC-USD", 60000);
+    ASSERT_EQ(cvd->height(), 96); ASSERT_EQ(footer->height(), 55);
+    const double priceHeight = renderer->height();
+    int heightChanges = 0;
+    auto watch = QObject::connect(renderer, &QQuickItem::heightChanged, renderer, [&] { ++heightChanges; });
+    auto sync = QObject::connect(&view, &QQuickWindow::beforeSynchronizing, renderer,
+                                [&] { EXPECT_EQ(renderer->height(), priceHeight); }, Qt::DirectConnection);
+    renderer->view()->setTimeframe(300000);
+    EXPECT_FALSE(look.matches(300000));
+    EXPECT_EQ(renderer->height(), priceHeight); EXPECT_EQ(cvd->height(), 96); EXPECT_EQ(footer->height(), 55);
+    deliver("BTC-USD", 300000);
+    renderer->setActiveSymbol("ETH-USD");
+    EXPECT_FALSE(look.matches(300000));
+    EXPECT_EQ(renderer->height(), priceHeight); EXPECT_EQ(cvd->height(), 96); EXPECT_EQ(footer->height(), 55);
+    deliver("ETH-USD", 300000);
+    const auto at = cvd->mapToScene({300, 40});
+    paneMouse(view, QEvent::MouseButtonPress, at);
+    ASSERT_TRUE(renderer->getViewState()->isDragging());
+    renderer->layers()->setCvdReset("visible");
+    EXPECT_FALSE(look.matches(300000));
+    EXPECT_TRUE(renderer->getViewState()->isDragging());
+    deliver("ETH-USD", 300000);
+    EXPECT_TRUE(renderer->getViewState()->isDragging());
+    paneMouse(view, QEvent::MouseButtonRelease, at);
+    EXPECT_EQ(heightChanges, 0) << "including transient frames while history is unavailable";
+    QObject::disconnect(watch); QObject::disconnect(sync);
+}
+
+TEST(UgrInput, NativePinchOverBothFlowPanesZoomsOnlyTime) {
+    QQuickView view;
+    loadPaneInputView(view); ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->setHeatmapService(&lab::LabData::instance().service());
+    renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    const QPointingDevice pad("native pinch", 128, QInputDevice::DeviceType::TouchPad,
+        QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 2, 0);
+    for (const char* name : {"cvdPane", "flowFooterPane"}) {
+        SCOPED_TRACE(name);
+        renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+        auto* state = renderer->getViewState();
+        auto* pane = view.rootObject()->findChild<QQuickItem*>(name); ASSERT_TRUE(pane);
+        const auto at = pane->mapToScene({300, pane->height() / 2});
+        auto pinch = [&](Qt::NativeGestureType type, double value) {
+            QNativeGestureEvent event(type, &pad, 2, at, at, view.mapToGlobal(at), value, {});
+            QCoreApplication::sendEvent(&view, &event);
+        };
+        const auto span = state->getVisibleTimeEnd() - state->getVisibleTimeStart();
+        const double low = state->getMinPrice(), high = state->getMaxPrice();
+        pinch(Qt::BeginNativeGesture, 0);
+        pinch(Qt::ZoomNativeGesture, .2);
+        EXPECT_LT(state->getVisibleTimeEnd() - state->getVisibleTimeStart(), span);
+        EXPECT_TRUE(renderer->zoomGesturing());
+        EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
+        pinch(Qt::EndNativeGesture, 0);
+        EXPECT_LT(state->getVisibleTimeEnd() - state->getVisibleTimeStart(), span);
+        EXPECT_FALSE(renderer->zoomGesturing());
+        EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
+    }
+}
+
+TEST(UgrInput, ApiPaneTargetsKeepTimeAxisDoubleClickOnTheBottomGutter) {
+    QQuickView view;
+    loadPaneInputView(view); ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->setHeatmapService(&lab::LabData::instance().service());
+    renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    CandleSeriesBuffer candles;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (qint64 t = epoch; t < epoch + 4 * kHourMs; t += minute)
+        bars.push_back({t, t + minute, 100'100, 100'200, 100'000, 100'100, 1});
+    candles.applyHistory("BTC-USD", 60000, bars); renderer->setCandleBuffer(&candles);
+    QElapsedTimer deadline; deadline.start();
+    while (renderer->gpuHeatmapLayer()->liveAnchorMs() <= 0 && deadline.elapsed() < 5000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    ASSERT_GT(renderer->gpuHeatmapLayer()->liveAnchorMs(), 0);
+    AgentApi::InputDispatcher input;
+    auto apply = [&](const char* kind, const char* target, double y, int delta = 0) {
+        const auto chart = renderer->mapRectToScene(renderer->boundingRect());
+        return input.apply(&view, chart, {kind, target, 300, y, delta, {}}).status;
+    };
+    for (const char* target : {"footer", "cvd"}) {
+        renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+        ASSERT_EQ(apply("wheel", target, 25, 120), 200);
+        EXPECT_EQ(renderer->getViewState()->getMinPrice(), 99'900);
+        EXPECT_EQ(renderer->getViewState()->getMaxPrice(), 100'300);
+        ASSERT_EQ(apply("doubleClick", target, 5), 200);
+        EXPECT_TRUE(renderer->view()->autoPriceScale());
+        EXPECT_FALSE(renderer->view()->autoScrollEnabled()) << "pane fits price, not the live time window";
+    }
+    renderer->view()->setAutoPriceScale(false);
+    ASSERT_EQ(apply("doubleClick", "timeAxis", 5), 200);
+    EXPECT_TRUE(renderer->view()->autoScrollEnabled()) << "timeAxis must reset, not hit the footer";
+    EXPECT_TRUE(renderer->view()->autoPriceScale());
+    renderer->setCandleBuffer(nullptr);
 }

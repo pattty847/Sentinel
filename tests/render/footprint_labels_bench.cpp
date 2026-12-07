@@ -170,17 +170,24 @@ int main(int argc, char** argv) {
     chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
     layer.sync(frame);
     layer.updateNodes(frame, context);
-    layer.submitLabels(frame, context, 0);
+    layer.submitLabels(frame, context);
     if (layer.glyphCount() == 0) { std::cerr << "no numbers drawn\n"; return 1; }
-    // Alternate the bottom inset (no number is near the bottom) so every frame re-lays the labels.
+    // Alternate the pane height (no number is near the bottom) so every frame re-lays the labels.
     constexpr int kWarm = 50, kFrames = 400;
-    for (int i = 0; i < kWarm; ++i) layer.submitLabels(frame, context, (i & 1) * 0.5);
+    const double height = frame.context.surfaceBounds.height();
+    for (int i = 0; i < kWarm; ++i) {
+        frame.context.surfaceBounds.setHeight(height - (i & 1) * 0.5);
+        layer.updateNodes(frame, context);
+        layer.submitLabels(frame, context);
+    }
     std::vector<double> micros;
     micros.reserve(kFrames);
     const uint64_t before = allocations.load();
     for (int i = 0; i < kFrames; ++i) {
+        frame.context.surfaceBounds.setHeight(height - (i & 1) * 0.5);
+        layer.updateNodes(frame, context);
         const auto t0 = std::chrono::steady_clock::now();
-        layer.submitLabels(frame, context, (i & 1) * 0.5);
+        layer.submitLabels(frame, context);
         micros.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
     }
     const uint64_t allocated = allocations.load() - before;

@@ -462,7 +462,7 @@ ControlValidation validateControl(const Request& request, const std::optional<QL
         for (auto it = obj.begin(); it != obj.end(); ++it)
             if (!keys.contains(it.key())) return reject("invalid_field", "Unknown input field");
         const QStringList kinds{"wheel", "dragStart", "dragMove", "dragEnd", "click", "doubleClick"};
-        const QStringList targets{"chart", "priceAxis", "timeAxis"};
+        const QStringList targets{"chart", "priceAxis", "timeAxis", "cvd", "footer"};
         if (!obj["kind"].isString() || !kinds.contains(obj["kind"].toString())) return reject("invalid_kind", "Unknown input kind");
         if (!obj["target"].isString() || !targets.contains(obj["target"].toString())) return reject("invalid_target", "Unknown input target");
         for (const char *key : {"x", "y"})

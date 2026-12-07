@@ -29,8 +29,9 @@ bool envIntValue(const char *name, int &out) {
 }
 } // namespace
 
-AxisTextService::AxisTextService(const ChartTextAtlas& atlas, QObject* parent)
+AxisTextService::AxisTextService(const ChartTextAtlas& atlas, QObject* parent, std::shared_ptr<TimeAxisText> timeText)
     : QObject(parent)
+    , m_timeText(std::move(timeText))
     , m_atlas(atlas)
 {
 }
@@ -193,6 +194,11 @@ void AxisTextService::refreshAxisLayout() {
             nextTimeAxisHeight};
     }
 
+    {
+        std::lock_guard snapshotLock(m_axisSnapshotMutex);
+        m_timeText->publish(m_timeAxisTicks, axisScale);
+    }
+
     const bool changed =
         !qFuzzyCompare(m_effectiveAxisLabelPx + 1.0,
                        static_cast<double>(resolvedLabelPx) + 1.0) ||
@@ -227,12 +233,10 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
         !qEnvironmentVariableIsSet("SENTINEL_CHART_TEXT_NO_PIXEL_SNAP");
 
     std::vector<AxisTickSnapshot> priceTicks;
-    std::vector<AxisTickSnapshot> timeTicks;
     AxisLayoutSnapshot axisLayout;
     {
         std::lock_guard<std::mutex> lock(m_axisSnapshotMutex);
         priceTicks = m_priceAxisTicks;
-        timeTicks = m_timeAxisTicks;
     }
     {
         std::lock_guard<std::mutex> lock(m_axisLayoutMutex);
@@ -251,16 +255,11 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
         if (chartTextDebugTimer.elapsed() > 1000) {
             const QString firstPrice = priceTicks.empty() ? QStringLiteral("<none>")
                                                           : priceTicks.front().label;
-            const QString firstTime = timeTicks.empty() ? QStringLiteral("<none>")
-                                                        : timeTicks.front().label;
             sLog_Probe("text.axis",
-                QString("snapshot: price=%1 firstPrice=%2 time=%3 "
-                        "firstTime=%4 atlasFontPx=%5 pxRange=%6 padding=%7 "
-                        "lineHeight=%8 scale=%9 snap=%10")
+                QString("snapshot: price=%1 firstPrice=%2 atlasFontPx=%3 pxRange=%4 padding=%5 "
+                        "lineHeight=%6 scale=%7 snap=%8")
                     .arg(static_cast<int>(priceTicks.size()))
                     .arg(firstPrice)
-                    .arg(static_cast<int>(timeTicks.size()))
-                    .arg(firstTime)
                     .arg(atlas.fontPx())
                     .arg(atlas.pxRange(), 0, 'f', 2)
                     .arg(atlas.paddingPx())
@@ -314,29 +313,17 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
                 logSample("price", priceTicks.front().label,
                           QPointF(canvasWidth + priceGutter + 6.0, priceTicks.front().position));
             }
-            if (!timeTicks.empty()) {
-                logSample("time", timeTicks.front().label,
-                          QPointF(timeTicks.front().position,
-                                  canvasHeight + axisLayout.timeAxisHeightPx * 0.5));
-            }
             chartTextDebugTimer.restart();
         }
     }
 
-    const qreal timeInsetTop = 2.0;
-    const qreal timeInsetBottom = 2.0;
     const QRectF priceSafeRect = AxisLayout::priceLabelRect(
-        canvasWidth, canvasHeight, priceGutter, axisLayout.priceAxisWidthPx, m_pricePaneTop);
-    const QRectF timeSafeRect(
-        0.0, canvasHeight + timeInsetTop, canvasWidth,
-        std::max(0.0, static_cast<double>(axisLayout.timeAxisHeightPx) -
-                          (timeInsetTop + timeInsetBottom)));
+        canvasWidth, canvasHeight, priceGutter, axisLayout.priceAxisWidthPx);
     const qreal priceAnchorX = priceSafeRect.left();
     const qreal stableMetricCenterOffset =
         0.5 * static_cast<qreal>(atlas.glyphTopPx() +
                                  atlas.glyphBottomPx()) *
         static_cast<qreal>(axisLayout.axisScale);
-    const qreal timeAnchorY = timeSafeRect.center().y();
     const QColor axisColor = textColor();
     for (const auto &tick : priceTicks) {
         ChartTextRun run;
@@ -355,25 +342,6 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
         if (runRect.top() < priceSafeRect.top() ||
             runRect.bottom() > priceSafeRect.bottom() ||
             runRect.right() > priceSafeRect.right()) {
-            continue;
-        }
-        renderer.submitRun(run, ChartTextRenderer::Priority::High);
-    }
-    for (const auto &tick : timeTicks) {
-        ChartTextRun run;
-        run.text = tick.label;
-        run.anchor = QPointF(tick.position, timeAnchorY);
-        run.color = axisColor;
-        run.scale = axisLayout.axisScale;
-        run.hAlign = ChartTextRun::HorizontalAlign::Center;
-        run.vAlign = ChartTextRun::VerticalAlign::Center;
-        run.useStableMetrics = true;
-        run.pixelSnap = axisPixelSnap;
-        QRectF runRect;
-        if (!ChartTextLayout::measureRunRect(atlas, run, runRect)) {
-            continue;
-        }
-        if (!AxisLabelFit::inside(runRect.left(), runRect.right(), timeSafeRect.left(), timeSafeRect.right())) {
             continue;
         }
         renderer.submitRun(run, ChartTextRenderer::Priority::High);

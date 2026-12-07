@@ -46,6 +46,7 @@ QSGNode* UnifiedGridRenderer::updateGpuPaintNode(QSGNode* oldNode, FrameContext&
     m_layers.registry.updateNodes(sync, {window(), root, m_layers.text.renderer, m_layers.text.atlas,
                                          m_layers.text.atlasBuilt, profile ? &m_frameProfiler : nullptr});
     m_bubbles.publish(frame.mapping, m_layers.footprintCells.drawingNumbers());
+    m_layers.panes->mapping = m_frames.published.current();
     m_frames.ack.submitted(frame);
     if (profile) {
         const QString report = m_frameProfiler.endFrame();
@@ -53,7 +54,6 @@ QSGNode* UnifiedGridRenderer::updateGpuPaintNode(QSGNode* oldNode, FrameContext&
     }
     return root;
 }
-
 
 QSGNode* UnifiedGridRenderer::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData* data) {
     Q_UNUSED(data)
