@@ -38,16 +38,17 @@ TEST(FlowFooterPolicy, ThinningIsNonOverlappingAndAnchoredAcrossOneBarPan) {
     }
     EXPECT_FALSE(FlowFooterLayout::selected(0, 0, 1));
 }
-TEST(FlowFooterPolicy, ThreeRowsStayAboveStripAndTooSmallSurfacesSuppressFooter) {
-    const auto layout = FlowFooterLayout::place(10, 310, 96);
+TEST(FlowFooterPolicy, ThreeRowsOccupyTheirOwnPaneAndTooSmallSurfacesSuppressFooter) {
+    const auto layout = FlowFooterLayout::place(10, 65);
     ASSERT_TRUE(layout.fits);
-    EXPECT_EQ(layout.bottom, 214);
+    EXPECT_EQ(layout.top, 10);
+    EXPECT_EQ(layout.bottom, 65);
     EXPECT_EQ(layout.bottom - layout.top, 55);
     for (int row = 0; row < 3; ++row) {
         EXPECT_GE(layout.rowTop(row), layout.top);
         EXPECT_LE(layout.rowTop(row) + FlowFooterLayout::textPx, layout.bottom);
     }
-    EXPECT_FALSE(FlowFooterLayout::place(10, 110, 96).fits);
+    EXPECT_FALSE(FlowFooterLayout::place(10, 64).fits);
 }
 
 // Principle 8: a nonzero delta never reads as zero; below a cent it has no pill.

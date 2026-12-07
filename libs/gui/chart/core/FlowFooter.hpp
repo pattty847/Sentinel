@@ -12,18 +12,15 @@ struct FlowFooterTotals {
     double delta = 0, volume = 0;
     bool valid = false;
 };
-// Logical text size and padding also define the shared bottom exclusion area: the chart
-// text rule's defaults (a fixed band other layers reserve, so it does not follow the
-// live textMinPx/textPadPx settings).
+// A fixed text-table pane uses the chart text rule's default size and padding.
 struct FlowFooterLayout {
     static constexpr double textPx = ChartTextRule::kDefaultMinPx, padding = ChartTextRule::kDefaultPadPx;
     static constexpr double rowHeight = textPx + 2 * padding;
     static constexpr double height = 3 * rowHeight + 2 * padding;
     double top = 0, bottom = 0;
     bool fits = false;
-    static FlowFooterLayout place(double surfaceTop, double surfaceBottom, double stripHeight) {
-        const double bottom = surfaceBottom - std::max(0.0, stripHeight);
-        return {bottom - height, bottom, bottom - height >= surfaceTop};
+    static FlowFooterLayout place(double surfaceTop, double surfaceBottom) {
+        return {surfaceTop, surfaceTop + height, surfaceBottom - surfaceTop >= height};
     }
     double rowTop(int row) const { return top + padding + row * rowHeight; }
     static int64_t stride(double barWidth, double labelWidth) {

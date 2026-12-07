@@ -3,7 +3,6 @@
 #include "chart/core/ChartFrame.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "render/ChartTextRenderer.hpp"
-#include "render/AxisTextService.hpp"
 #include <QSGOpacityNode>
 #include <QSGGeometryNode>
 #include <QSGVertexColorMaterial>
@@ -66,7 +65,7 @@ void signedSegment(Vertex*& out, QPointF a, QPointF b, double zero, const QRectF
     } else segment(out, a, b, zero, ink);
 }
 }
-CvdLayer::CvdLayer() : current_(std::make_unique<CvdSnapshot>()) { glyphs_.reserve(128); }
+CvdLayer::CvdLayer(std::shared_ptr<CvdState> state) : state_(std::move(state)) { glyphs_.reserve(128); }
 void CvdLayer::onRootRebuilt() {
     gate_ = nullptr; node_ = nullptr; vertices_ = 0; reserved_ = false; dirty_ = true;
 }
@@ -84,10 +83,11 @@ QSGNode* CvdLayer::createContainer() {
     return gate_;
 }
 void CvdLayer::sync(const ChartFrame& frame) {
-    captured_ = presentation_;
+    state_->sync();
+    captured_ = state_->presentation();
+    current_ = &state_->current();
     if (!(capturedStyle_ == style_)) { capturedStyle_ = style_; dirty_ = true; }
-    bottomInset_ = frame.context.raster.valid ? captured_.bottomInset(frame.context.time.activeTimeframeMs, frame.context.surfaceBounds.height()) : 0;
-    if (mailbox_.take(current_)) { dirty_ = true; ++revision_; }
+    if (revision_ != state_->revision()) { dirty_ = true; revision_ = state_->revision(); }
     drawing_ = captured_.stripPx > 0 && frame.context.raster.valid && frame.context.raster.dpr > 0 &&
         current_->timeframeMs == std::max<int64_t>(1000, frame.context.time.activeTimeframeMs) && current_->reset == captured_.reset &&
         current_->series.count > 0;
@@ -106,6 +106,8 @@ void CvdLayer::geometry(const ChartFrame& frame) {
     const bool area = captured_.area && captured_.fillAnchor != CvdFillAnchor::None;
     scale_ = plotScale(current_->series.scale(frame.context.raster.drawnStartMs, frame.context.raster.drawnEndMs,
                                                current_->timeframeMs), values_, area, sign != 0);
+    camera_.fit(scale_.min, scale_.max);
+    scale_ = {camera_.snapshot().min, camera_.snapshot().max};
     const CvdStripLayout layout{strip_.height(), capturedStyle_};
     const double stroke = layout.stroke();
     const Ink ink{area, area ? sign : 0, stroke,
@@ -137,11 +139,7 @@ void CvdLayer::geometry(const ChartFrame& frame) {
 }
 void CvdLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     strip_ = frame.context.surfaceBounds;
-    const double height = std::min(double(captured_.stripPx), strip_.height());
-    strip_.setTop(strip_.bottom() - height);
-    const double axisWidth = axes_ ? axes_->renderPriceAxisWidth() : AxisLayout::kPriceAxisMinWidthPx;
-    gutter_ = {frame.context.itemBounds.right() + frame.context.rightGutterPx, strip_.top(), axisWidth, height};
-    if (axes_) axes_->setPricePaneTop(drawing_ && !strip_.isEmpty() ? strip_.top() : -1);
+    gutter_ = {frame.context.itemBounds.right(), strip_.top(), frame.context.rightGutterPx, strip_.height()};
     if (!gate_) return;
     gate_->setOpacity(drawing_ && !strip_.isEmpty() ? 1 : 0);
     if (!drawing_ || strip_.isEmpty()) return;

@@ -423,9 +423,8 @@ TEST(TradeBubbles, SettingsRoundTripPerChartAndTransientPatchesStayTransient) {
 }
 
 #include "render/TradeBubbleOverlayItem.hpp"
-#include "chart/feeds/CvdFeed.hpp"
 #include <cstring>
-TEST(TradeBubbles, DockedPaneClipsWithoutChangingMappingOrMeshAndAllocatesNothing) {
+TEST(TradeBubbles, UsesThePublishedPriceRectangleAtEveryAppendInterval) {
     auto tape = std::make_shared<Tape>();
     tape->append({1500,105,2,AggressorSide::Buy});
     trade_bubbles::RenderLink link;
@@ -434,32 +433,17 @@ TEST(TradeBubbles, DockedPaneClipsWithoutChangingMappingOrMeshAndAllocatesNothin
     f.mapping = mapping(); f.enabled = true;
     f.options = {chart::bubbles::Mode::Individual,{0,210},1};
     TradeBubbleNode node; link.node = &node;
-    chart::CvdPresentation pane; link.presentation = &pane;
-    pane.dataTimeframeMs = 1000; pane.hasData = true;
-    link.sync();
-    ASSERT_GT(node.usedVertexCount(), 0);
-    const QByteArray before(static_cast<const char*>(node.geometry()->vertexData()), node.usedVertexCount() * 14 * sizeof(float));
-    const auto builds = node.rebuildCount();
-    EXPECT_EQ(node.clipRect(), f.mapping.drawRect);
-    for (const int strip : {0, 60}) {
-        pane.flowFooter = true; pane.stripPx = strip;
+    for (const double interval : {100., 1000., 60000.}) {
+        f.mapping.appendMs = interval;
+        link.sync();
+        EXPECT_EQ(node.clipRect(), f.mapping.drawRect);
+        const auto builds = node.rebuildCount();
         allocations = 0; countAllocations = true;
         link.sync(); link.sync();
         countAllocations = false;
         EXPECT_EQ(allocations, 0u);
         EXPECT_EQ(node.rebuildCount(), builds);
-        EXPECT_EQ(node.clipRect().bottom(), f.mapping.drawRect.bottom() - strip - chart::FlowFooterLayout::height);
-        EXPECT_EQ(std::memcmp(before.constData(), node.geometry()->vertexData(), size_t(before.size())), 0);
-        const auto* vertices = static_cast<const float*>(node.geometry()->vertexData());
-        bool covered = false;
-        for (int i = 0; i < node.usedVertexCount(); ++i) {
-            covered |= vertices[i * 14 + 1] > node.clipRect().bottom();
-        }
-        EXPECT_TRUE(covered) << "the fixture must exercise the excluded part of the bubble";
     }
-    pane.flowFooter = false; pane.stripPx = 0; link.sync();
-    EXPECT_EQ(node.clipRect(), f.mapping.drawRect);
-    EXPECT_EQ(std::memcmp(before.constData(), node.geometry()->vertexData(), size_t(before.size())), 0);
 }
 
 TEST(TradeBubbleStyle, FreshStoreUsesOwnerDefaultsAndDirectionTokens) {

@@ -82,6 +82,56 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: chartHeader.height
 
+        PaneLayoutQml {
+            id: paneLayout
+            availableHeight: chartArea.height - timeAxisChrome.height
+            cvdHeight: unifiedGridRenderer.layers.cvdStripPx
+            footerEnabled: unifiedGridRenderer.layers.flowFooter
+        }
+
+        ChartPaneItem {
+            id: cvdPane
+            objectName: "cvdPane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Cvd
+            y: paneLayout.cvdTop
+            width: chartArea.width
+            height: paneLayout.actualCvdHeight
+            gutterWidth: root.priceAxisColumnPx
+            visible: height > 0
+            z: 1
+        }
+        ChartPaneItem {
+            id: flowFooterPane
+            objectName: "flowFooterPane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Footer
+            y: paneLayout.footerTop
+            width: chartArea.width
+            height: paneLayout.footerHeight
+            visible: height > 0
+            z: 1
+        }
+        Repeater {
+            model: [cvdPane, flowFooterPane]
+            Rectangle {
+                required property var modelData
+                y: modelData.y - 1
+                width: chartArea.width
+                height: 1
+                visible: modelData.visible
+                color: "#2B3138"
+                z: 1
+            }
+        }
+        ChartPaneItem {
+            objectName: "timeAxisText"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.TimeAxis
+            anchors.fill: timeAxisChrome
+            z: 1
+        }
+
         Connections {
             target: unifiedGridRenderer.view
             function onViewportChanged() {}
@@ -106,7 +156,7 @@ Rectangle {
             objectName: "ladderStrip"
             anchors.right: priceAxisChrome.left
             anchors.top: parent.top
-            anchors.bottom: timeAxisChrome.top
+            height: paneLayout.priceHeight
             width: unifiedGridRenderer.layers.ladderWidthPx
             visible: width > 0
             color: root.color
@@ -118,10 +168,12 @@ Rectangle {
         UnifiedGridRenderer {
             id: unifiedGridRenderer
             objectName: "unifiedGridRenderer"
-            anchors.fill: parent
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
             anchors.rightMargin: priceAxisChrome.width + ladderStrip.width
-            anchors.bottomMargin: timeAxisChrome.height
-            // No clip here: the renderer draws the price/time axis text into the gutters.
+            height: paneLayout.priceHeight
+            // Price text and the book ladder draw into the price pane's right gutter.
             visible: true
             priceAxisSource: priceAxisModel
             timeAxisSource: timeAxisModel
@@ -644,7 +696,7 @@ Rectangle {
             objectName: "priceAxisChrome"
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.bottom: axisCorner.top
+            height: paneLayout.priceHeight
             width: root.priceAxisColumnPx
             color: Qt.rgba(0.05, 0.05, 0.1, 0.85)
             Rectangle {

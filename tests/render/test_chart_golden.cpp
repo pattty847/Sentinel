@@ -10,6 +10,8 @@
 // A mismatch dumps PNGs to $SENTINEL_GOLDEN_OUT_DIR (ctest sets <build>/golden-out); a hand run
 // without it uses <build>/golden-out too, found from the executable (<build>/tests/render).
 #include "UnifiedGridRenderer.h"
+#include "render/ChartPaneItem.hpp"
+#include "chart/core/PaneLayout.hpp"
 #include "../support/TestPaths.hpp"
 #include "SyntheticHmc2Fixture.hpp"
 #include "GoldenFlowSource.hpp"
@@ -384,9 +386,27 @@ std::vector<Scene> scenes() {
         if (h.ugr->footprintPresentation()->previous != chart::FootprintStage::Cells) throw Failure("scene 14 is not the Cells stage");
         if (pixels(h.image) == plain) throw Failure("the footprint bands drew nothing");
     }});
-    s.push_back({"15.cvd-strip", [](Harness& h) { // the cumulative-delta strip under the chart, with its value gutter
+    s.push_back({"15.cvd-strip", [](Harness& h) { // price, CVD with its own gutter, then the fixed flow table
         useViewport(h);
-        h.ugr->layers()->setCvdReset("visible"); // this scene exercises the original view-relative strip
+        chart::PaneLayout layout;
+        layout.setPanes({{1, 0, 80, true, true}, {2, 80, 24, false, true}, {3, 55, 55, false, false}});
+        const auto panes = layout.layout(320);
+        h.ugr->setSize({584, panes[0].height});
+        h.candles->setSize(h.ugr->size());
+        for (auto* volume : h.ugr->findChildren<VolumeBarOverlayItem*>()) volume->setSize(h.ugr->size());
+        for (int i = 1; i < 3; ++i) {
+            auto* pane = new ChartPaneItem(h.scene.window()->contentItem());
+            pane->setMappingProvider(h.ugr);
+            pane->setKind(i == 1 ? ChartPaneItem::Cvd : ChartPaneItem::Footer);
+            pane->setPosition({0, panes[size_t(i)].top});
+            pane->setSize({640, panes[size_t(i)].height});
+            pane->setGutterWidth(56);
+        }
+        QObject::connect(h.scene.window(), &QQuickWindow::beforeRendering, h.scene.window(), [&h] {
+            QMetaObject::invokeMethod(h.scene.window(), "afterSynchronizing", Qt::DirectConnection);
+        }, Qt::DirectConnection);
+        h.ugr->layers()->setCvdReset("visible");
+        h.ugr->layers()->setFlowFooter(true);
         h.ugr->layers()->setCvdStripPx(80);
         GoldenFlowSource source;
         h.ugr->agentPort().bindFlowSource(source);
@@ -395,7 +415,7 @@ std::vector<Scene> scenes() {
         source.deliver(viewLo - minute, 42, 99'950, 300);
         waitForFlow(h);
         h.settle("cvd");
-        if (pixels(h.image) == plain) throw Failure("the CVD strip drew nothing");
+        if (pixels(h.image) == plain) throw Failure("the CVD and footer panes drew nothing");
     }});
     s.push_back({"09.labels", [](Harness& h) {
         h.view(viewLo, viewLo + 10 * minute, 100'000, 100'016); // reference $10 cells: 64 px columns with room for labels

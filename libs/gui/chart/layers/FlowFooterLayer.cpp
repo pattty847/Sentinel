@@ -47,7 +47,7 @@ void pill(Vertex*& out, const QRectF& r, QColor color) {
     }
 }
 }
-FlowFooterLayer::FlowFooterLayer(const CvdLayer& cvd) : cvd_(cvd) { glyphs_.reserve(kGlyphs); }
+FlowFooterLayer::FlowFooterLayer(std::shared_ptr<CvdState> state) : state_(std::move(state)) { glyphs_.reserve(kGlyphs); }
 void FlowFooterLayer::onRootRebuilt() {
     gate_ = nullptr; node_ = nullptr; reserved_ = false; vertices_ = 0; built_ = false;
 }
@@ -66,13 +66,12 @@ QSGNode* FlowFooterLayer::createContainer() {
     return gate_;
 }
 void FlowFooterLayer::sync(const ChartFrame& frame) {
-    captured_ = cvd_.presentation();
-    const auto& snapshot = cvd_.current();
+    state_->sync();
+    captured_ = state_->presentation();
+    const auto& snapshot = state_->current();
     const auto& surface = frame.context.surfaceBounds;
-    const double strip = captured_.drawable(frame.context.time.activeTimeframeMs) ? std::min(double(captured_.stripPx), surface.height()) : 0;
-    layout_ = FlowFooterLayout::place(surface.top(), surface.bottom(), strip);
+    layout_ = FlowFooterLayout::place(surface.top(), surface.bottom());
     bounds_ = {surface.left(), layout_.top, surface.width(), FlowFooterLayout::height};
-    bottomInset_ = captured_.bottomInset(frame.context.time.activeTimeframeMs, surface.height());
     drawing_ = captured_.flowFooter && captured_.matches(frame.context.time.activeTimeframeMs) &&
         snapshot.reset == captured_.reset && snapshot.timeframeMs == captured_.dataTimeframeMs &&
         validGeometry(frame) && layout_.fits && surface.width() > 0;
@@ -108,7 +107,7 @@ void FlowFooterLayer::measureAtlas(const ChartTextAtlas& atlas) {
     spaceWidth_ = measure(" ", atlas);
 }
 void FlowFooterLayer::column(int index, double x, double width, const ChartTextAtlas& atlas, Vertex*& out) {
-    const auto& snapshot = cvd_.current();
+    const auto& snapshot = state_->current();
     const auto& totals = snapshot.totals[size_t(index)];
     const double values[] = {totals.delta, snapshot.series.points[size_t(index)].value, totals.volume};
     if (footerPill(totals.delta)) {
@@ -125,7 +124,7 @@ void FlowFooterLayer::column(int index, double x, double width, const ChartTextA
 }
 // The gutter: DELTA / CUM / VOL, the unit once after DELTA and the CUM reset rule.
 double FlowFooterLayer::gutterWidth(const ChartTextAtlas& atlas) {
-    const auto& snapshot = cvd_.current();
+    const auto& snapshot = state_->current();
     footerUnit(snapshot.unit.data(), unit_);
     const double delta = deltaLabelWidth_ + (unit_[0] ? spaceWidth_ + measure(unit_, atlas) : 0);
     const double cum = cumLabelWidth_ + spaceWidth_ + measure(footerResetLabel(snapshot.reset), atlas);
@@ -140,11 +139,11 @@ void FlowFooterLayer::drawGutter(double width, const ChartTextAtlas& atlas) {
         text(names[row], {x, layout_.rowTop(row), width, FlowFooterLayout::textPx}, atlas, color, false);
     if (unit_[0])
         text(unit_, {x + deltaLabelWidth_ + spaceWidth_, layout_.rowTop(0), width, FlowFooterLayout::textPx}, atlas, color, false);
-    text(footerResetLabel(cvd_.current().reset), {x + cumLabelWidth_ + spaceWidth_, layout_.rowTop(1), width, FlowFooterLayout::textPx},
+    text(footerResetLabel(state_->current().reset), {x + cumLabelWidth_ + spaceWidth_, layout_.rowTop(1), width, FlowFooterLayout::textPx},
          atlas, color, false);
 }
 void FlowFooterLayer::drawColumns(const ChartFrame& frame, const ChartTextAtlas& atlas, Vertex*& out) {
-    const auto& snapshot = cvd_.current();
+    const auto& snapshot = state_->current();
     const auto& cam = frame.context.raster;
     measureAtlas(atlas);
     const double width = labelWidth_;
@@ -167,7 +166,7 @@ void FlowFooterLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& con
     gate_->setOpacity(show ? 1 : 0);
     if (!show) { glyphs_.clear(); columns_ = 0; built_ = false; return; }
     const auto& cam = frame.context.raster;
-    const Key next{cvd_.snapshotRevision(), context.atlas.image().cacheKey(), bounds_,
+    const Key next{state_->revision(), context.atlas.image().cacheKey(), bounds_,
                    cam.leftF, cam.colPxF, cam.tfMs, cam.dpr, cam.drawnStartMs, cam.drawnEndMs};
     if (built_ && key_ == next) return;
     key_ = next; built_ = true; glyphs_.clear(); columns_ = 0;

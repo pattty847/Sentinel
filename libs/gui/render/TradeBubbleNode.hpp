@@ -24,7 +24,6 @@ public:
     QSGGeometry* geometry() { return &geometry_; }
     const QSGGeometry* geometry() const { return &geometry_; }
     void clear();
-    void setBottomInset(double inset) { bottomInset_ = inset; }
     QRectF clipRect() const { return clip_.clipRect(); }
     int usedVertexCount() const { return usedVertexCount_; }
     uint64_t rebuildCount() const { return rebuildCount_; }
@@ -48,7 +47,6 @@ private:
     chart::bubbles::Options options_;
     bool enabled_ = false;
     float opacityScale_ = 1;
-    double bottomInset_ = 0;
     int usedVertexCount_ = 0;
     trade_bubbles::StyleModel style_;
 };

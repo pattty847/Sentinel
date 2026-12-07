@@ -1,7 +1,6 @@
 #pragma once
 #include "chart/layers/TradeLayers.hpp"
-#include "chart/layers/CvdLayer.hpp"
-#include "chart/layers/FlowFooterLayer.hpp"
+#include "render/PaneRenderSource.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
 #include "chart/layers/HeatmapLayer.hpp"
 #include "chart/layers/ChartTextLayer.hpp"
@@ -13,19 +12,17 @@ namespace chart {
 struct ChartLayers {
     HeatmapLayer heatmap;
     FootprintCellsLayer footprintCells;
-    CvdLayer cvd;
-    VolumeProfileLayer vp{&cvd.presentation()};
-    TpoLayer tpo{&cvd.presentation(), &heatmap};
-    FlowFooterLayer flowFooter{cvd};
-    LadderLayer ladder{&cvd.presentation()};
-    PriceLineLayer priceLine{&cvd.presentation()};
-    ChartTextLayer text{heatmap, ladder, footprintCells, vp, cvd, flowFooter};
+    std::shared_ptr<PaneRenderSource> panes = std::make_shared<PaneRenderSource>();
+    VolumeProfileLayer vp;
+    TpoLayer tpo{&heatmap};
+    LadderLayer ladder;
+    PriceLineLayer priceLine;
+    ChartTextLayer text{heatmap, ladder, footprintCells, vp, panes->atlas};
     LayerRegistry registry;
     BookLadderFeed ladderFeed{ladder.mailbox()};
     FlowFeed flowFeed{footprintCells.mailbox()};
-    CvdFeed cvdFeed{cvd.mailbox(), cvd.presentation()};
+    CvdFeed cvdFeed{panes->cvd->mailbox(), panes->cvd->presentation()};
     void bindFlowFeeds(ChartViewController& view, const PublishedFrame& frames, LayerVisibility& visibility, ChartTpoQml& tpoSettings, CandleBufferSource& candles) {
-        cvd.bindAxes(text.axes.get());
         flowFeed.bind(view, frames, visibility, footprintCells.presentation());
         cvdFeed.bind(view, frames, visibility, tpoSettings);
         text.bindCandles(view, candles, visibility);

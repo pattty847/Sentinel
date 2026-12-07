@@ -314,11 +314,13 @@ set_tests_properties(HeatmapCellQueryTests PROPERTIES LABELS "render;heatmap")
 add_executable(heatmap_cell_query_bench heatmap_cell_query_bench.cpp)
 target_link_libraries(heatmap_cell_query_bench PRIVATE sentinel_heatmap_gpu)
 
-# Footprint numbers per changed frame (no GPU, not a ctest): footprint_labels_bench.
+# Footprint numbers per changed frame (no GPU); CTest checks successful output, not timing.
 add_executable(footprint_labels_bench footprint_labels_bench.cpp)
 set_target_properties(footprint_labels_bench PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 target_include_directories(footprint_labels_bench PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(footprint_labels_bench PRIVATE sentinel_gui_lib)
+add_test(NAME FootprintLabelsSmokeTests COMMAND footprint_labels_bench)
+set_tests_properties(FootprintLabelsSmokeTests PROPERTIES LABELS "render" TIMEOUT 30)
 
 # compile only CPU sources, link QtCore (no GPU required).
 add_executable(test_heatmap_source_controller
@@ -560,3 +562,11 @@ set_tests_properties(DockFloatActionsTests PROPERTIES LABELS "ui" TIMEOUT 60)
 set_tests_properties(ShellChromeTests PROPERTIES LABELS "ui" TIMEOUT 60)
 
 sentinel_test_paths()
+
+# This policy target deliberately has no Qt dependency.
+add_executable(test_pane_layout test_pane_layout.cpp)
+set_target_properties(test_pane_layout PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(test_pane_layout PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_pane_layout PRIVATE GTest::gtest_main)
+add_test(NAME PaneLayoutTests COMMAND test_pane_layout)
+set_tests_properties(PaneLayoutTests PROPERTIES LABELS "render;fast")

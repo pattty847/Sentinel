@@ -5587,62 +5587,28 @@ int main(int argc, char **argv) {
     return RUN_ALL_TESTS();
 }
 
-#include "render/ChartPaneClip.hpp"
-TEST(UgrCandleCpu, DockedPaneClipsEveryStyleWithoutChangingGeometryOrPriceMapping) {
-    class Provider : public CandleTickFrameProvider {
-    public:
-        chart::CvdPresentation pane;
-        const chart::CvdPresentation* cvdPresentation() const override { return &pane; }
-    } provider;
+// Price overlays now receive the price pane's real surface; there is no secondary clip.
+TEST(UgrCandleCpu, CandleGeometryUsesThePriceSurfaceAtEveryStyle) {
+    CandleTickFrameProvider provider;
     auto& frame = provider.frame;
     frame.activeTimeframeMs = 1000; frame.viewportValid = true;
     frame.viewportTimeStart = 1000; frame.viewportTimeEnd = 4000;
     frame.currentBoundaryStartMs = 4000; frame.surfaceDpr = 1;
-    frame.surfaceBounds = {0, 0, 300, 180};
-    frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, 180, 1}, {});
-    frame.mapping = chart_raster::toMapping(frame.raster);
-    provider.pane.hasData = true; provider.pane.dataTimeframeMs = 1000;
     CandleSeriesBuffer buffer;
-    buffer.applyHistory("BTC-USD", 1000, {{1000, 2000, 96, 103, 95, 97, 1},
-        {2000, 3000, 97, 103, 95, 96, 1}, {3000, 4000, 96, 102, 95, 98, 1}});
-    QQuickWindow window;
+    buffer.applyHistory("BTC-USD", 1000, {{1000, 2000, 96, 103, 95, 97, 1}});
     CandleTickGeometryItem candles;
-    candles.setParentItem(window.contentItem());
-    candles.setSize({300, 180}); candles.setSymbol("BTC-USD"); candles.setTimeframeMs(1000);
+    candles.setSymbol("BTC-USD"); candles.setTimeframeMs(1000);
     candles.setCandleBuffer(&buffer); candles.setMappingProvider(&provider);
     std::unique_ptr<QSGNode> root;
-    for (int style : {0, 1, 2}) {
-        candles.setCandleStyle(style);
+    for (int height : {180, 100}) for (int style : {0, 1, 2}) {
+        frame.surfaceBounds = {0, 0, 300, double(height)};
+        frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, double(height), 1}, {});
+        frame.mapping = chart_raster::toMapping(frame.raster);
+        candles.setSize({300, double(height)}); candles.setCandleStyle(style);
         root.reset(candles.updatePaintNode(root.release(), nullptr));
         ASSERT_EQ(root->childCount(), 2);
-        std::array<QByteArray, 2> original;
-        std::array<QSGGeometry*, 2> geometry;
-        for (int i = 0; i < 2; ++i) {
-            geometry[i] = static_cast<QSGGeometryNode*>(root->childAtIndex(i))->geometry();
-            original[i] = QByteArray(static_cast<const char*>(geometry[i]->vertexData()), geometry[i]->vertexCount() * sizeof(QSGGeometry::ColoredPoint2D));
-        }
-        for (int strip : {0, 60}) {
-            provider.pane.flowFooter = true; provider.pane.stripPx = strip;
-            window.afterSynchronizing(); // no dirty candle or new candle data
-            ASSERT_EQ(root->childCount(), 1);
-            ASSERT_EQ(root->firstChild()->type(), QSGNode::ClipNodeType);
-            auto* clip = static_cast<QSGClipNode*>(root->firstChild());
-            EXPECT_EQ(clip->clipRect().bottom(), 180 - strip - chart::FlowFooterLayout::height);
-            bool excluded = false;
-            for (int i = 0; i < 2; ++i) {
-                EXPECT_EQ(std::memcmp(original[i].constData(), geometry[i]->vertexData(), size_t(original[i].size())), 0);
-                auto* vertices = geometry[i]->vertexDataAsColoredPoint2D();
-                for (int v = 0; v < geometry[i]->vertexCount(); ++v) excluded |= vertices[v].y > clip->clipRect().bottom();
-            }
-            EXPECT_TRUE(excluded);
-        }
-        provider.pane.flowFooter = false; provider.pane.stripPx = 0;
-        window.afterSynchronizing();
-        ASSERT_EQ(root->childCount(), 2);
-        for (int i = 0; i < 2; ++i)
-            EXPECT_EQ(std::memcmp(original[i].constData(), geometry[i]->vertexData(), size_t(original[i].size())), 0);
+        EXPECT_EQ(root->firstChild()->type(), QSGNode::GeometryNodeType);
     }
-    candles.setParentItem(nullptr);
 }
 
 namespace {
@@ -5655,12 +5621,8 @@ public:
         frame.surfaceBounds = {0, 0, 300, 180};
         frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, 180, 1}, {});
         frame.mapping = chart_raster::toMapping(frame.raster);
-        pane.hasData = true; pane.dataTimeframeMs = 1000;
-        pane.flowFooter = true; pane.stripPx = 60;
         tradeBubbleRenderFrame()->mapping = frame.mapping;
     }
-    chart::CvdPresentation pane;
-    const chart::CvdPresentation* cvdPresentation() const override { return &pane; }
 };
 class BubbleLifecycleItem : public TradeBubbleOverlayItem {
 public:
@@ -5686,9 +5648,9 @@ TEST(UgrCandleCpu, PaneLifecycleSurvivesAttachedItemWindowAndRendererTeardown) {
         for (auto* embedded = bubbleRoot->firstChild()->firstChild(); embedded; embedded = embedded->firstChild())
             EXPECT_FALSE(embedded->flags().testFlag(QSGNode::OwnedByParent));
         for (bool enabled : {true, false, true}) {
-            provider->pane.flowFooter = enabled; provider->pane.stripPx = enabled ? 60 : 0;
+            candles->setVisible(enabled);
             window->afterSynchronizing();
-            EXPECT_EQ(candleRoot->childCount(), enabled ? 1 : volumeOnly ? 3 : 2);
+            EXPECT_EQ(candleRoot->childCount(), volumeOnly ? 3 : 2);
         }
         if (order == 0) {
             candles.reset(); candleRoot.reset(); // attached item dies before its window/root
@@ -5712,33 +5674,6 @@ TEST(UgrCandleCpu, PaneLifecycleSurvivesAttachedItemWindowAndRendererTeardown) {
     }
 }
 
-TEST(TradeLayerNodes, PaneContainersTransferAndDestroyChildrenExactlyOnce) {
-    class CountedNode : public QSGNode {
-    public:
-        explicit CountedNode(int& destroyed) : destroyed_(destroyed) {}
-        ~CountedNode() override { ++destroyed_; }
-    private:
-        int& destroyed_;
-    };
-    for (int repeat = 0; repeat < 32; ++repeat) for (bool clipped : {false, true}) {
-        int destroyed = 0;
-        auto scene = std::make_unique<QSGNode>();
-        auto* pane = new ChartPaneClip;
-        scene->appendChildNode(pane);
-        for (int i = 0; i < 3; ++i) pane->content()->appendChildNode(new CountedNode(destroyed));
-        for (double inset : {115.0, 0.0, 55.0, 0.0, clipped ? 115.0 : 0.0}) {
-            pane->sync({0, 0, 300, 180}, inset);
-            EXPECT_EQ(pane->content()->childCount(), 3);
-            if (inset > 0) EXPECT_FALSE(pane->content()->flags().testFlag(QSGNode::OwnedByParent));
-            for (auto* child = pane->content()->firstChild(); child; child = child->nextSibling())
-                EXPECT_TRUE(child->flags().testFlag(QSGNode::OwnedByParent));
-            EXPECT_EQ(destroyed, 0);
-        }
-        if (repeat % 2) delete pane;
-        scene.reset();
-        EXPECT_EQ(destroyed, 3);
-    }
-}
 
 namespace {
 class VolumeGeometryItem : public VolumeBarOverlayItem {
@@ -5747,8 +5682,6 @@ public:
 };
 class VolumeFrameProvider : public CandleTickFrameProvider {
 public:
-    chart::CvdPresentation pane;
-    const chart::CvdPresentation* cvdPresentation() const override { return &pane; }
 };
 struct VolumeCpuScene {
     VolumeFrameProvider provider;
@@ -5818,45 +5751,39 @@ TEST(UgrCandleCpu, VolumeBarsUsePremultipliedDirectionColoursAndIndependentOpaci
         EXPECT_EQ(v[i * 6].b, c.blue() * 115 / 255);
     }
 }
-TEST(UgrCandleCpu, VolumeBarsFollowPaneInsetAfterSyncWithoutCandleUpdates) {
+TEST(UgrCandleCpu, VolumeBarsFollowThePricePaneSurfaceWithoutNewCandles) {
     VolumeCpuScene scene(100, 2, 50);
-    auto& pane = scene.provider.pane;
-    pane.hasData = true; pane.dataTimeframeMs = 1000;
     auto* geometry = scene.geometry();
     auto* storage = geometry->vertexData();
-    for (bool footer : {false, true}) for (int strip : {0, 60, 400}) {
-        pane.flowFooter = footer; pane.stripPx = strip;
-        scene.window.afterSynchronizing();
+    for (double height : {200., 140., 80.}) {
+        auto& frame = scene.provider.frame;
+        frame.surfaceBounds.setHeight(height);
+        frame.mapping.drawRect.setHeight(height);
+        scene.volume.setHeight(height);
+        scene.update();
         EXPECT_EQ(scene.geometry(), geometry);
         EXPECT_EQ(geometry->vertexData(), storage);
-        const double bottom = 200 - pane.bottomInset(100, 200);
-        if (bottom <= 0) { EXPECT_EQ(geometry->vertexCount(), 0); continue; }
         ASSERT_EQ(geometry->vertexCount(), 18);
         const auto* v = geometry->vertexDataAsColoredPoint2D();
-        EXPECT_FLOAT_EQ(v[7].y, bottom);
-        EXPECT_FLOAT_EQ(v[6].y, bottom * 0.78);
+        EXPECT_FLOAT_EQ(v[7].y, height);
+        EXPECT_FLOAT_EQ(v[6].y, height * 0.78);
     }
-    pane.hasData = false; scene.window.afterSynchronizing();
-    EXPECT_FLOAT_EQ(geometry->vertexDataAsColoredPoint2D()[7].y, 200);
 }
 TEST(UgrCandleCpu, VolumeBarsRetainGeometryAndAllocateNothingAfterWarmup) {
     VolumeCpuScene scene(1000, 1, 50);
     auto* geometry = scene.geometry();
     auto* storage = geometry->vertexData();
-    // Warm both the item dirty path and the inset-only callback.
+    // Warm the item dirty path.
     scene.volume.setVolumeBandPercent(23); scene.update();
-    scene.provider.pane.hasData = true; scene.provider.pane.dataTimeframeMs = 1000;
-    scene.provider.pane.stripPx = 60; scene.window.afterSynchronizing();
     gAllocations = 0; gCountAllocations = true;
     for (int i = 0; i < 100; ++i) {
         scene.update();
         scene.volume.setVolumeBandPercent(i % 2 ? 22 : 23); scene.update();
-        scene.provider.pane.stripPx = i % 2 ? 60 : 0; scene.window.afterSynchronizing();
     }
     gCountAllocations = false;
     EXPECT_EQ(gAllocations, 0u);
     EXPECT_EQ(geometry->vertexData(), storage);
-    std::printf("volume steady-state allocations: %zu over 100 unchanged, dirty and inset frames\n", gAllocations);
+    std::printf("volume steady-state allocations: %zu over 100 unchanged and dirty frames\n", gAllocations);
 }
 TEST(UgrCandleCpu, VolumeBarsClearOnInvalidSelectionAndIgnoreNonpositiveVolume) {
     VolumeCpuScene scene(1000, 1, 50);

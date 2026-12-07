@@ -15,6 +15,7 @@
 #include "marketdata/model/TradeData.h"
 #include "datasources/RemoteGridDataSource.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
+#include "chart/layers/CvdLayer.hpp"
 #include "SentinelLogging.hpp"
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
@@ -4386,4 +4387,44 @@ TEST(FlowFooterKnob, FooterAloneExtendsHistoryAndResetChangesRequestHistory) {
     visibility->refreshCvdSessionHistory(); EXPECT_EQ(history.count(), 3);
     visibility->setFlowFooter(false);
     EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(3600000, 1000), -1);
+}
+
+TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    engine.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject*>(nullptr));
+    engine.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject*>(nullptr));
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_TRUE(component.isReady()) << component.errorString().toStdString();
+    std::unique_ptr<QObject> shell(component.create());
+    ASSERT_TRUE(shell);
+    shell->setProperty("width", 960); shell->setProperty("height", 640);
+    auto* renderer = shell->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    auto* priceAxis = shell->findChild<QQuickItem*>("priceAxisChrome"); ASSERT_TRUE(priceAxis);
+    auto* cvd = shell->findChild<QQuickItem*>("cvdPane"); ASSERT_TRUE(cvd);
+    auto* footer = shell->findChild<QQuickItem*>("flowFooterPane"); ASSERT_TRUE(footer);
+    auto* time = shell->findChild<QQuickItem*>("timeAxisText"); ASSERT_TRUE(time);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(cvd->height(), 96);
+    EXPECT_EQ(footer->height(), chart::FlowFooterLayout::height);
+    EXPECT_EQ(cvd->y(), renderer->height() + 1);
+    EXPECT_EQ(footer->y(), cvd->y() + cvd->height() + 1);
+    EXPECT_EQ(time->y(), footer->y() + footer->height());
+    EXPECT_EQ(priceAxis->height(), renderer->height());
+    for (auto* overlay : renderer->findChildren<CandlestickOverlayItem*>()) EXPECT_EQ(overlay->size(), renderer->size());
+    auto* bubbles = shell->findChild<QQuickItem*>("tradeBubbleOverlay"); ASSERT_TRUE(bubbles);
+    EXPECT_EQ(bubbles->size(), renderer->size());
+    CandleSeriesBuffer buffer;
+    renderer->setActiveSymbol("PANE-TEST"); renderer->view()->setTimeframe(1000);
+    buffer.applyHistory("PANE-TEST", 1000, {{1000, 2000, 100, 110, 90, 100, 1}});
+    renderer->setCandleBuffer(&buffer);
+    renderer->onViewChanged(1000, 3000, 80, 120);
+    renderer->view()->fitPriceToData();
+    const auto camera = renderer->rasterCameraNow();
+    ASSERT_TRUE(camera.valid);
+    const double centre = (camera.yDev(90) + camera.yDev(110)) / (2 * camera.dpr);
+    EXPECT_NEAR(centre, renderer->height() * .5, 1.0);
+    EXPECT_LT(centre, time->y() * .5 - 50) << "W-0244: fitting must not centre across indicator panes";
+    renderer->setCandleBuffer(nullptr);
 }

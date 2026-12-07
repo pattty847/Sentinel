@@ -20,7 +20,7 @@ public:
     void sync(const ChartFrame&) override;
     void updateNodes(const ChartFrame&, LayerNodeContext&) override;
     // Numbers follow the chart text rule: all of this frame's numbers or none.
-    void submitLabels(const ChartFrame&, LayerNodeContext&, double bottomInset = 0, const ChartTextRule& rule = {});
+    void submitLabels(const ChartFrame&, LayerNodeContext&, const ChartTextRule& rule = {});
     const ChartTextFit& textFit() const { return fit_; }
     FlowMailbox& mailbox() { return mailbox_; }
     FootprintPresentation& presentation() { return presentation_; }
@@ -52,9 +52,9 @@ private:
         std::array<std::array<char, 16>, kNumberForms> text; // this frame's text per form
         std::array<uint8_t, kNumberForms> length;
     };
-    bool collectNumbers(const ChartFrame&, double bottomInset);
+    bool collectNumbers(const ChartFrame&);
     bool measureNumbers(ChartTextDemand&, double& cellW, double& cellH);
-    void labels(const ChartFrame&, const ChartTextAtlas&, double bottomInset, const ChartTextRule&);
+    void labels(const ChartFrame&, const ChartTextAtlas&, const ChartTextRule&);
     double normaliser(const FlowColumn&) const;
     void number(const Number&, const ChartTextAtlas&, double dpr);
     QRectF cardRect(const ChartFrame&, const FlowColumn&) const;
@@ -71,7 +71,6 @@ private:
     bool drawing_ = false, reserved_ = false, built_ = false, labelsDirty_ = true;
     Key key_;
     qint64 atlasKey_ = 0;
-    double labelBottomInset_ = 0;
     std::vector<ChartGlyphInstance> glyphs_;
     std::vector<Number> numbers_;
     ChartTextRule labelRule_;

@@ -6,7 +6,6 @@ GPU-batched candlestick overlay (demo data only).
 #include "chart/core/FootprintLod.hpp"
 #include "CandlePixelGeometry.hpp"
 #include "PremultipliedColor.hpp"
-#include "ChartPaneClip.hpp"
 #include "chart/layers/VolumeBarLayer.hpp"
 #include <QQuickWindow>
 #include "../chart/core/CandleInterval.hpp"
@@ -23,10 +22,9 @@ GPU-batched candlestick overlay (demo data only).
 
 namespace {
 
-class CandleOverlayNode final : public ChartPaneClip {
+class CandleOverlayNode final : public QSGNode {
 public:
-    explicit CandleOverlayNode(std::shared_ptr<ChartPaneClipLink> state, bool volumeOnly) : pane(std::move(state)) {
-        pane->node = this;
+    explicit CandleOverlayNode(bool volumeOnly) {
         wickNode = new QSGGeometryNode();
         bodyNode = new QSGGeometryNode();
 
@@ -53,15 +51,10 @@ public:
         if (volumeOnly) {
             volume = std::make_unique<chart::VolumeBarLayer>();
             appendChildNode(volume->createContainer());
-            pane->syncInset = [this](double inset) { volume->setBottomInset(inset); };
         }
     }
 
-    ~CandleOverlayNode() override {
-        if (pane->node == this) { pane->node = nullptr; pane->syncInset = {}; }
-    }
     std::unique_ptr<chart::VolumeBarLayer> volume;
-    std::shared_ptr<ChartPaneClipLink> pane;
     QSGGeometryNode* wickNode = nullptr;
     QSGGeometryNode* bodyNode = nullptr;
     QSGGeometry* wickGeometry = nullptr;
@@ -198,25 +191,11 @@ bool mappingChanged(const TimeAxisMapping& a, const TimeAxisMapping& b) {
 
 CandlestickOverlayItem::CandlestickOverlayItem(QQuickItem* parent) : CandlestickOverlayItem(parent, false) {}
 CandlestickOverlayItem::CandlestickOverlayItem(QQuickItem* parent, bool volumeOnly)
-    : QQuickItem(parent), m_pane(std::make_shared<ChartPaneClipLink>()), m_volumeOnly(volumeOnly) {
+    : QQuickItem(parent), m_volumeOnly(volumeOnly) {
     setFlag(ItemHasContents, true);
     setZ(chart::depth(volumeOnly ? chart::ChartDepth::Volume : chart::ChartDepth::Candles));
-    connect(this, &QQuickItem::windowChanged, this, [this] { connectPaneWindow(); });
 }
-CandlestickOverlayItem::~CandlestickOverlayItem() {
-    // QQuickItem emits windowChanged after the derived members are destroyed.
-    disconnect(this, &QQuickItem::windowChanged, this, nullptr);
-    disconnect(m_paneSync);
-}
-void CandlestickOverlayItem::connectPaneWindow() {
-    disconnect(m_paneSync);
-    const auto* presentation = m_pane->presentation;
-    m_pane = std::make_shared<ChartPaneClipLink>();
-    m_pane->presentation = presentation;
-    update();
-    if (window()) m_paneSync = connect(window(), &QQuickWindow::afterSynchronizing, window(),
-        [pane = m_pane] { pane->sync(); }, Qt::DirectConnection);
-}
+CandlestickOverlayItem::~CandlestickOverlayItem() = default;
 
 QObject* CandlestickOverlayItem::candleBuffer() const {
     return static_cast<QObject*>(m_candleBuffer.data());
@@ -254,7 +233,6 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     }
     m_mappingProviderObject = provider;
     m_mappingProvider = qobject_cast<ITimeAxisMappingProvider*>(provider);
-    m_pane->presentation = m_mappingProvider ? m_mappingProvider->cvdPresentation() : nullptr;
     m_lastBoundarySequence = std::numeric_limits<qint64>::min();
     if (m_mappingProviderObject) {
         m_mappingDestroyConn = connect(provider, &QObject::destroyed, this,
@@ -414,9 +392,8 @@ void CandlestickOverlayItem::onPanVisualOffsetChanged() {
 
 QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     auto* root = static_cast<CandleOverlayNode*>(oldNode);
-    if (root && root->pane != m_pane) { delete root; root = nullptr; }
     if (!root) {
-        root = new CandleOverlayNode(m_pane, m_volumeOnly);
+        root = new CandleOverlayNode(m_volumeOnly);
     }
 
     if (!m_mappingProvider || m_timeframeMs <= 0) {
@@ -428,8 +405,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     }
 
     const MappingFrameContext frame = m_mappingProvider->currentFrameContext();
-    m_pane->surface = frame.surfaceBounds; m_pane->timeframeMs = frame.activeTimeframeMs;
-    m_pane->sync();
     const TimeAxisMapping mapping = frame.mapping;
     const auto snap = candle_pixels::axisSnap(frame.raster);
     auto* footprint = m_mappingProvider->footprintPresentation();

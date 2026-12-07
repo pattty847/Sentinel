@@ -237,12 +237,11 @@ void FootprintCellsLayer::number(const Number& value, const ChartTextAtlas& atla
     }
 }
 // Numbers this frame wants: sides above the dust threshold whose whole band and half
-// column are on screen above the bottom inset. A clipped edge band shows no number.
+// column fit inside the price pane. A clipped edge band shows no number.
 // False: more numbers than kMaxNumbers, so none is drawn.
-bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame, double bottomInset) {
+bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame) {
     numbers_.clear();
     auto textBounds = frame.context.surfaceBounds;
-    textBounds.setBottom(textBounds.bottom() - bottomInset);
     const auto& cam = frame.context.raster;
     for (int b = 0; b < current_->barCount; ++b) {
         const auto& bar = current_->bars[size_t(b)];
@@ -300,9 +299,9 @@ bool FootprintCellsLayer::measureNumbers(ChartTextDemand& demand, double& cellW,
 // All or none (ChartTextRule): the longest wanted number of each form against the
 // narrowest box and the shortest band decides the size and form of every number; a form
 // whose numbers exceed the glyph budget is not used.
-void FootprintCellsLayer::labels(const ChartFrame& frame, const ChartTextAtlas& atlas, double bottomInset,
+void FootprintCellsLayer::labels(const ChartFrame& frame, const ChartTextAtlas& atlas,
                                  const ChartTextRule& rule) {
-    const bool collected = collectNumbers(frame, bottomInset);
+    const bool collected = collectNumbers(frame);
     if (collected && numbers_.empty()) return; // nothing wanted: keep the decision for the next frame
     ChartTextDemand demand;
     double cellW = 0, cellH = 0;
@@ -316,7 +315,7 @@ void FootprintCellsLayer::labels(const ChartFrame& frame, const ChartTextAtlas& 
     if (!fit_.on) return;
     for (const auto& n : numbers_) number(n, atlas, dpr);
 }
-void FootprintCellsLayer::submitLabels(const ChartFrame& frame, LayerNodeContext& context, double bottomInset,
+void FootprintCellsLayer::submitLabels(const ChartFrame& frame, LayerNodeContext& context,
                                        const ChartTextRule& rule) {
     if (!drawing_ || !context.atlasReady) {
         glyphs_.clear(); labelsDirty_ = true;
@@ -333,9 +332,9 @@ void FootprintCellsLayer::submitLabels(const ChartFrame& frame, LayerNodeContext
         return;
     }
     const auto atlasKey = context.atlas.image().cacheKey();
-    if (labelsDirty_ || atlasKey_ != atlasKey || labelBottomInset_ != bottomInset || !(labelRule_ == rule)) {
-        glyphs_.clear(); labels(frame, context.atlas, bottomInset, rule);
-        labelBottomInset_ = bottomInset; labelRule_ = rule;
+    if (labelsDirty_ || atlasKey_ != atlasKey || !(labelRule_ == rule)) {
+        glyphs_.clear(); labels(frame, context.atlas, rule);
+        labelRule_ = rule;
         atlasKey_ = atlasKey; labelsDirty_ = false;
     }
     context.text.submitGlyphs(glyphs_, ChartTextRenderer::Priority::Low);

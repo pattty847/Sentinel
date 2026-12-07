@@ -83,7 +83,6 @@ void TradeBubbleNode::sync(const trade_bubbles::Tape& tape, const TimeAxisMappin
                           float opacityScale) {
     const auto look = trade_bubbles::clamped(style);
     auto clip = m.drawRect;
-    if (bottomInset_ > 0) clip.setHeight(std::max(0.0, clip.height() - bottomInset_));
     if (clip_.clipRect() != clip) {
         clip_.setClipRect(clip);
         QSGGeometry::updateRectGeometry(&clipGeometry_, clip);

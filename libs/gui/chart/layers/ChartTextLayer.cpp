@@ -6,8 +6,6 @@
 #include "chart/layers/LadderLayer.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
 #include "chart/layers/TradeLayers.hpp"
-#include "chart/layers/CvdLayer.hpp"
-#include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/layers/RenderSequence.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "chart/core/ChartViewController.hpp"
@@ -136,8 +134,6 @@ void ChartTextLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& cont
                                             frame.context.itemBounds.height(), frame.context.rightGutterPx); },
         [&] {
             submitOverlayLabels(frame, context);
-            cvd_.submitLabels(frame, context);
-            footer_.submitLabels(frame, context);
             ladder_.submitLabels(frame, context);
         },
         [&](int stage) {
@@ -148,17 +144,8 @@ void ChartTextLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& cont
 
 void ChartTextLayer::submitOverlayLabels(const ChartFrame& frame, LayerNodeContext& context) {
     const auto cards = footprint_.cards();
-    static_assert(FlowSnapshot::kMaxBars + 1 == std::tuple_size_v<decltype(occlusion_)>);
-    std::copy(cards.begin(), cards.end(), occlusion_.begin());
-    size_t count = cards.size();
-    const double inset = cvd_.bottomInset();
-    if (inset > 0) {
-        auto box = frame.context.surfaceBounds;
-        box.setTop(box.bottom() - inset);
-        occlusion_[count++] = box;
-    }
-    heatmap_.submitLabels(frame, context, {occlusion_.data(), count});
-    footprint_.submitLabels(frame, context, inset, heatmap_.textRule());
+    heatmap_.submitLabels(frame, context, cards);
+    footprint_.submitLabels(frame, context, heatmap_.textRule());
     submitEmptyLabels(frame, context);
 }
 
@@ -170,7 +157,7 @@ void ChartTextLayer::submitEmptyLabels(const ChartFrame& frame, LayerNodeContext
     const int lines = int(!footprint.isEmpty()) + int(!vp.isEmpty());
     if (!lines) return;
     const auto bounds = frame.context.surfaceBounds;
-    const double bottom = bounds.bottom() - cvd_.bottomInset();
+    const double bottom = bounds.bottom();
     if (bounds.width() <= 0 || bottom <= bounds.top()) return;
     const auto makeRun = [&](const QString& label, double y) {
         ChartTextRun run;

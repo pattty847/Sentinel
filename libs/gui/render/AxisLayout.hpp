@@ -18,9 +18,9 @@ constexpr int kTimeAxisMinHeightPx = 24;
 constexpr int kTimeAxisMaxHeightPx = 40;
 constexpr int kAxisDimensionHysteresisPx = 4;
 
-// A negative pane top means no bottom pane. Coordinates remain in chart space.
+// Price labels occupy the full price-pane height.
 QRectF priceLabelRect(double canvasWidth, double canvasHeight, double gutter,
-                      double axisWidth, double paneTop = -1);
+                      double axisWidth);
 int clampAxisLabelPx(int px);
 int resolveAutoAxisLabelPx(double logicalDpiY);
 int resolveEffectiveAxisLabelPx(double logicalDpiY,

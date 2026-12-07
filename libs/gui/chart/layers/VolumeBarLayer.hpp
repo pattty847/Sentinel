@@ -23,7 +23,6 @@ public:
     QSGNode* createContainer() override;
     void updateNodes(const ChartFrame&, LayerNodeContext&) override { render(); }
     void capture(const MappingFrameContext&, std::span<const CandleOverlayBar>, const Style&);
-    void setBottomInset(double);
     void clear();
     void render();
 private:
@@ -32,7 +31,6 @@ private:
     std::vector<CandleOverlayBar> bars_;
     QSGGeometryNode* node_ = nullptr;
     int capacity_ = 0;
-    double inset_ = 0;
     bool dirty_ = true;
 };
 } // namespace chart

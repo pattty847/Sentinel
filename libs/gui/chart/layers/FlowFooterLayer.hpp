@@ -1,12 +1,15 @@
 #pragma once
-#include "chart/layers/CvdLayer.hpp"
+#include "chart/layers/IChartLayer.hpp"
+#include "chart/feeds/CvdState.hpp"
 #include "render/ChartTextPrimitives.hpp"
 #include <QSGGeometry>
 
+class QSGOpacityNode;
+class QSGGeometryNode;
 namespace chart {
 class FlowFooterLayer final : public IChartLayer {
 public:
-    explicit FlowFooterLayer(const CvdLayer& cvd);
+    explicit FlowFooterLayer(std::shared_ptr<CvdState> state);
     std::string_view name() const override { return "flowFooter"; }
     void onRootRebuilt() override;
     QSGNode* createContainer() override;
@@ -15,7 +18,6 @@ public:
     void submitLabels(const ChartFrame&, LayerNodeContext&);
     bool drawing() const { return drawing_; }
     QRectF bounds() const { return bounds_; }
-    double bottomInset() const { return bottomInset_; }
     int64_t columnStride() const { return stride_; }
     int columnCount() const { return columns_; }
     const auto& glyphs() const { return glyphs_; }
@@ -43,13 +45,12 @@ private:
     char unit_[kFooterUnitGlyphs + 1] = {};
     int64_t stride_ = 1;
     void column(int index, double x, double width, const ChartTextAtlas&, Vertex*&);
-    const CvdLayer& cvd_;
+    std::shared_ptr<CvdState> state_;
     CvdPresentation captured_;
     QSGOpacityNode* gate_ = nullptr;
     QSGGeometryNode* node_ = nullptr;
     QRectF bounds_;
     FlowFooterLayout layout_;
-    double bottomInset_ = 0;
     bool drawing_ = false, reserved_ = false;
     int columns_ = 0, vertices_ = 0;
     std::vector<ChartGlyphInstance> glyphs_;

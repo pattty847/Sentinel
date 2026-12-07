@@ -7,7 +7,6 @@ class QSGOpacityNode;
 class QSGGeometryNode;
 
 namespace chart {
-struct CvdPresentation;
 // A dotted horizontal line at the newest trade price (ChartFrame::linePrice) across the
 // price plot: round dots (the trade bubble shader, one quad each) in one mesh under a
 // gate. The mesh is rebuilt only when the pattern changes (plot width, device pixel
@@ -17,8 +16,7 @@ struct CvdPresentation;
 // candles and bubbles, below every label.
 class PriceLineLayer final : public IChartLayer {
 public:
-    explicit PriceLineLayer(const CvdPresentation* cvd = nullptr,
-                            price_line::Style style = price_line::styleFromEnvironment());
+    explicit PriceLineLayer(price_line::Style style = price_line::styleFromEnvironment());
     ~PriceLineLayer() override;
     std::string_view name() const override { return "priceLine"; }
     void onRootRebuilt() override;
@@ -30,7 +28,7 @@ public:
     bool enabled() const { return enabled_; }
     // GUI thread, on a trade of the chart's symbol: true when a frame would move, show or
     // hide the line (on, a price the last frame did not draw, and the line drawn or the
-    // price inside the last frame's drawable prices, the price plot above any CVD strip). Repeats of one price ask once.
+    // price inside the last frame's drawable prices, the price pane). Repeats of one price ask once.
     bool needsFrame(double price);
     // Observers (tests).
     const price_line::Style& style() const { return style_; }
@@ -45,7 +43,6 @@ private:
     void placeRow(double centreYDev, double dpr);
     void show(const price_line::Dots& dots, double dpr);
     void hide();
-    const CvdPresentation* cvd_ = nullptr;
     price_line::Style style_;
     // GUI-thread values, read and written only while the GUI thread is blocked in sync.
     bool enabled_ = true;

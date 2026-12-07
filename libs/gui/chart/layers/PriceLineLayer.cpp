@@ -1,6 +1,5 @@
 #include "chart/layers/PriceLineLayer.hpp"
 #include "chart/core/ChartFrame.hpp"
-#include "chart/feeds/CvdFeed.hpp"
 #include "render/CandlePixelGeometry.hpp"
 #include "render/TradeBubbleNode.hpp"
 #include "themes/ThemePalette.hpp"
@@ -15,18 +14,9 @@ namespace {
 using Vertex = trade_bubble_mesh::Vertex;
 constexpr int kVerticesPerDot = 6;
 
-// The price plot's bottom in device px: above the CVD strip and the flow footer. The
-// volume bars are not subtracted: they overlay the price pane on its own price rows, so a
-// price there is a visible price and the line draws above the bars.
-double plotBottomDev(const CvdPresentation* cvd, const ChartFrame& frame) {
-    const auto& cam = frame.context.raster;
-    const int64_t tf = frame.context.time.activeTimeframeMs;
-    const double inset = cvd && cvd->matches(tf) ? cvd->bottomInset(tf, frame.context.surfaceBounds.height()) : 0;
-    return double(cam.heightDev) - inset * cam.dpr;
-}
 }
 
-PriceLineLayer::PriceLineLayer(const CvdPresentation* cvd, price_line::Style style) : cvd_(cvd), style_(style) {}
+PriceLineLayer::PriceLineLayer(price_line::Style style) : style_(style) {}
 PriceLineLayer::~PriceLineLayer() = default;
 
 void PriceLineLayer::onRootRebuilt() {
@@ -67,7 +57,7 @@ void PriceLineLayer::sync(const ChartFrame& frame) {
     // them, with the line hidden, asks for no frame.
     const auto& cam = frame.context.raster;
     const bool mapped = cam.valid && cam.rowPxF > 0 && cam.tick > 0;
-    viewMin_ = mapped ? cam.priceAtYDev(plotBottomDev(cvd_, frame)) : 0;
+    viewMin_ = mapped ? cam.priceAtYDev(double(cam.heightDev)) : 0;
     viewMax_ = mapped ? cam.priceAtYDev(0) : 0;
 }
 
@@ -81,7 +71,7 @@ void PriceLineLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     if (!gate_) return;
     const auto& cam = frame.context.raster;
     const auto dots = drawEnabled_
-        ? price_line::layout(cam, frame.linePrice, plotBottomDev(cvd_, frame), style_, candle_pixels::axisSnap(cam).y)
+        ? price_line::layout(cam, frame.linePrice, double(cam.heightDev), style_, candle_pixels::axisSnap(cam).y)
         : price_line::Dots{};
     if (dots.count > 0) show(dots, cam.dpr);
     else hide();

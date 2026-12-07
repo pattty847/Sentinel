@@ -109,15 +109,13 @@ bool LadderBadges::prepareAtlas(const ChartTextAtlas* atlas) {
     return true;
 }
 
-void LadderBadges::layout(const LadderSnapshot& s, const FrameContext& f, const ChartTextAtlas* atlas,
-                          double bottomInset) {
+void LadderBadges::layout(const LadderSnapshot& s, const FrameContext& f, const ChartTextAtlas* atlas) {
     pills_.clear();
     glyphs_.clear();
     stats_ = {};
     if (!s.radar || !(f.raster.dpr > 0) || !prepareAtlas(atlas)) return;
     auto bounds = f;
-    if (bottomInset > 0) bounds.surfaceBounds.setHeight(std::max(0.0, f.surfaceBounds.height() - bottomInset));
-    placeEdges(s, bounds, bottomInset <= 0 || bounds.surfaceBounds.height() >= kPillH + 2 * kEdgeInsetPx);
+    placeEdges(s, bounds, bounds.surfaceBounds.height() >= kPillH + 2 * kEdgeInsetPx);
     placeRows(s, bounds);
     for (const BadgePill& p : pills_) compose(p);
     stats_.glyphs = int(glyphs_.size());

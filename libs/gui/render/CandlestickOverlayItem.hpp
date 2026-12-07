@@ -18,7 +18,6 @@ Threading: Update on GUI thread; rendering on render thread.
 #include "../datasources/CandleSeriesBuffer.hpp"
 
 
-struct ChartPaneClipLink;
 struct CandleOverlayBar {
     qint64 timeStartMs = 0;
     qint64 timeEndMs = 0;
@@ -99,9 +98,6 @@ private slots:
     void onPanVisualOffsetChanged();
 
 private:
-    void connectPaneWindow();
-    std::shared_ptr<ChartPaneClipLink> m_pane;
-    QMetaObject::Connection m_paneSync;
     void connectCandleSignals();
     void disconnectCandleSignals();
     void markGeometryDirty();

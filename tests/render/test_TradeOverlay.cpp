@@ -1140,7 +1140,7 @@ TEST_F(TradeOverlay, VolumeProfileReportsBarsDroppedAtTheIndexLimitOnce) {
 }
 
 TEST_F(TradeOverlay, VolumeProfileBarsClipToThePlotWithoutAPaneClip) {
-    // With the CVD pane off, PaneChartLayer adds no clip node: bars straddling the top or
+    // Profile containers have no indicator exclusion: bars straddling the top or
     // bottom of the plot must be clipped by the renderer, as the VA band and POC are.
     VolumeProfileRenderer renderer;
     QSGNode root;
