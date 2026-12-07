@@ -32,7 +32,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     , m_flow(m_client, flowPermitted, AgentHostMode::symbolAllowed,
              [this] { return m_connectionActive; }, [this] { return candleNow(); })
     , m_profiles(m_flow.chunkService(), {flowPermitted, [this] { return m_connectionActive; },
-        [this](const QString& s) { return m_client.subscribeFlowLive(s.toStdString(), 60'000); },
+        [this](const QString& s) { return subscribeProfileFlowLive(s); },
         [this](quint64 id) { m_client.unsubscribeFlowLive(id); }})
     , m_tpoHistory(m_client, symbolPermitted, [] { return QDateTime::currentMSecsSinceEpoch(); })
 {
@@ -292,6 +292,11 @@ void RemoteGridDataSource::onPnlSnapshotReceived(const trading::PnlSnapshot& sna
 }
 
 RemoteGridDataSource::~RemoteGridDataSource() = default;
+
+quint64 RemoteGridDataSource::subscribeProfileFlowLive(const QString& symbol) {
+    if (!flowPermitted(symbol)) return 0;
+    return m_client.subscribeFlowLive(symbol.toStdString(), 60'000);
+}
 
 void RemoteGridDataSource::subscribeFlowLive(const QString& symbol, int64_t timeframeMs) {
     m_flow.subscribeFlowLive(symbol, timeframeMs);

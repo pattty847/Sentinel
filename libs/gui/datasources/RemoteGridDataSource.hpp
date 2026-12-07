@@ -65,6 +65,7 @@ private slots:
 private:
     friend struct CandleDataSourceTest;
     friend struct FlowDataSourceTest;
+    quint64 subscribeProfileFlowLive(const QString& symbol);
     void onL2UpdateReceivedAt(const QString& productId, const std::vector<BookLevelUpdate>& updates,
                               double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                               uint64_t bookVersion = 0);
