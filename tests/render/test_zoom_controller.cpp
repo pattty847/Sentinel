@@ -81,6 +81,43 @@ struct ZoomTest : testing::Test {
         z.wheelZoom(angle, null, Qt::ScrollPhase(phase), precise, 400, 200, time, price, route);
     }
 };
+// The stored minutes differ from the rounded drawn columns. A fixed Manual tick
+// must still be predicted over the window the price-only operation will commit.
+TEST_F(ZoomTest, PriceOnlyPredictionUsesStoredTime) {
+    env.size = {640, 320, 1};
+    env.tick = 1;
+    c.session().timeframeMs = 60'000;
+    v.setViewportSize(640, 320);
+    const qint64 start = 120 * 60'000, end = 149 * 60'000;
+    for (const bool gesture : {false, true}) {
+        SCOPED_TRACE(gesture ? "price axis drag" : "price axis click");
+        c.zoomGlide().endZoomGlide();
+        v.setRasterAnchor(1.0, 0.5);
+        v.setViewport(start, end, 100'080.5, 100'080.5 + 320.0 / 35);
+        const auto before = c.camera().rasterCameraNow(false);
+        ASSERT_EQ(before.colPx, 22);
+        ASSERT_LT(before.drawnStartMs, double(start));
+        int predictions = 0;
+        env.predict = [&](const heatmap::gpu::ViewWindow& window) {
+            ++predictions;
+            EXPECT_EQ(window.timeLoMs, double(start));
+            EXPECT_EQ(window.timeHiMs, double(end));
+            return int64_t(1);
+        };
+        if (gesture) {
+            z.zoomPriceDrag(240, 160);
+            z.endZoomGesture();
+        } else {
+            z.zoomPriceClicks(1, 160);
+        }
+        EXPECT_GT(predictions, 0);
+        EXPECT_EQ(v.getVisibleTimeStart(), start);
+        EXPECT_EQ(v.getVisibleTimeEnd(), end);
+        EXPECT_LT(v.getMaxPrice() - v.getMinPrice(), 320.0 / 35);
+        env.predict = {};
+    }
+}
+
 // Batched clicks: device H 320, $5 drawn, Manual $1 and its one-pixel floor
 // predicting every rung's tick, price resting free at 1.400001 px rows where whole rows
 // would hold P = 2. Two batched zoom-in clicks walk {$2, P 1} to {$1, P 1}; every glide

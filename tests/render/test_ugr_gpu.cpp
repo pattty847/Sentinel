@@ -317,7 +317,7 @@ protected:
         QCoreApplication::sendEvent(scene->window(), &event);
     }
     // The chart's tick prediction for a price span over [start, end) about ap at fracY
-    // (ChartCamera::tickPredictor): what Auto (or Manual) draws there.
+    // (ChartCamera::tickPredictor): the Manual tick, including its one-pixel floor.
     chart_raster::TickAt tickOver(qint64 start, qint64 end, double ap, double fracY) const {
         return [this, start, end, ap, fracY](double span) {
             const double hi = ap + fracY * span;
@@ -3264,14 +3264,16 @@ TEST_F(UgrGpu, AKeptFollowLivePaddingIsHonoredByTheNextUpdate) {
     EXPECT_EQ(ugr->currentTimeAxisMapping().timeToScreenX(nowCentre(5 * minute)), x);
 }
 
-// A price-only zoom predicts Auto's tick over the time bounds it commits
-// (the stored ones), not over the drawn columns. Mixed resolution: in minutes 120..148
-// the near $1 band covers $100,080..$100,090, in minutes 119 and 149 only the deep $10
-// rows do. The stored window is minutes 120..149, the drawn one (22 px columns, the
-// view end anchored) reaches into minute 119: Auto draws $1, a prediction over the
-// drawn columns says $10 and puts the rung on a span that is no whole row at $1.
+// A price-only zoom keeps its stored time bounds and lands on whole rows of the
+// explicit Manual $1 tick. Its 22 px drawn columns reach outside the stored minutes;
+// the extra deep-only column cannot build $1 and is veiled, without changing the tick.
+// ZoomTest.PriceOnlyPredictionUsesStoredTime checks the oracle's exact time bounds.
 TEST_F(UgrGpu, APriceOnlyZoomPredictsTheTickOverTheStoredTime) {
     noLabels();
+    auto manual = brightSettings();
+    manual.showLabels = false;
+    manual.manualTick = 100;
+    ugr->setHeatmapChartSettings(manual, true);
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
@@ -3286,9 +3288,9 @@ TEST_F(UgrGpu, APriceOnlyZoomPredictsTheTickOverTheStoredTime) {
         const auto before = drawn();
         ASSERT_EQ(before.colPx, 22);
         ASSERT_LT(before.drawnStartMs, double(s)) << "the drawn columns reach minute 119";
-        ASSERT_EQ(layer().tickUnits(), 100) << "Auto draws $1 over the stored minutes";
-        ASSERT_EQ(layer().predictTickUnits({before.drawnStartMs, before.drawnEndMs, lo, hi}), 1000)
-            << "over the drawn columns only the $10 rows build";
+        ASSERT_EQ(layer().tickUnits(), 100) << "the explicit Manual tick is $1";
+        ASSERT_EQ(layer().predictTickUnits({before.drawnStartMs, before.drawnEndMs, lo, hi}), 100)
+            << "an unbuildable edge keeps the Manual tick";
         if (gesture) {
             for (int i = 0; i < 3; ++i) {
                 ugr->view()->zoomPriceDrag(240, 160);
@@ -3320,11 +3322,11 @@ TEST_F(UgrGpu, AManualFloorCommitMidGlideKeepsTheGlideMonotonic) {
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
     view->setAutoPriceScale(false);
-    // Minutes 120..123: the near $1 band covers $99,830..$100,200.
-    // The Manual floor coarsens the requested $1 tick only below one pixel.
+    // Request $0.50 explicitly, including its normal veil on the recording's $1 grid.
+    // Its floor can move $2.50 -> $2, whose non-integral ratio exposes the overshoot.
     auto manual = brightSettings();
     manual.showLabels = false;
-    manual.manualTick = 100;
+    manual.manualTick = 50;
     ugr->setHeatmapChartSettings(manual, true);
     const int64_t s = epoch + 120 * minute, e = s + 4 * minute;
     auto wide = [&] { // a coarse Manual floor, then the start view
@@ -3334,7 +3336,7 @@ TEST_F(UgrGpu, AManualFloorCommitMidGlideKeepsTheGlideMonotonic) {
     };
     ASSERT_TRUE(wide()) << error.toStdString();
     view->setRasterAnchor(1.0, 0.5);
-    ugr->view()->setViewport(s, e, 99'840, 100'190);
+    ugr->view()->setViewport(s, e, 99'680, 100'320);
     ASSERT_TRUE(settle()) << error.toStdString();
     // Click in until the next click's rung changes the tick and the old tick would draw
     // the target with a larger scale than the rung's (the overshoot that reverses).
@@ -3585,29 +3587,33 @@ TEST_F(UgrGpu, APanReleasedBeforeThePredictedTickCommitsMovesTheEndExactly) {
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
     view->setAutoPriceScale(false);
+    auto manual = brightSettings();
+    manual.showLabels = false;
+    manual.manualTick = 50; // $0.50; the Manual floor changes independently of the reference default
+    ugr->setHeatmapChartSettings(manual, true);
     const int64_t s = epoch + 120 * minute, e = s + 4 * minute;
     auto wide = [&] {
         view->setRasterAnchor(1.0, 0.5);
         ugr->view()->setViewport(s, e, 99'000, 101'000);
         return settle();
     };
-    // Astra's case: $5 rows of 6 px (1.2 px/$) at the bottom of the near band; a click
-    // near the bottom targets $2 rows of 3 px (1.5 px/$), which the old $5 tick draws at
-    // 8 px (1.6 px/$) until the tick commits. The target moved 160 px up in price stays
-    // inside the band.
-    const double startLo = 99'835, startHi = startLo + 320.0 * 5 / 6, oldTick = 5, clickY = 310;
+    // $0.50 is below one pixel in this window. The floor holds $2.50 (1 px),
+    // then a click targets $2 (2 px). The old tick would round that target to 3 px,
+    // overshooting its scale until the tick commits. A pan must translate the end.
+    const double startLo = 99'680, startHi = 100'320, oldTick = 2.5, clickY = 310;
     ASSERT_TRUE(wide()) << error.toStdString();
     view->setRasterAnchor(1.0, 0.5);
     ugr->view()->setViewport(s, e, startLo, startHi);
     ASSERT_TRUE(settle()) << error.toStdString();
     ASSERT_EQ(drawn().tick, oldTick);
-    ASSERT_EQ(drawn().rowPx, 6);
+    ASSERT_EQ(drawn().rowPx, 1);
     const auto cam0 = drawn();
     const chart_raster::RowRung target = chart_raster::rowRung(
         {cam0.tick, cam0.rowPx}, 1, cam0.heightDev, view->minPriceSpan(), view->maxPriceSpan(),
         tickOver(s, e, cam0.priceAtYDev(clickY * cam0.dpr), clickY / 320));
-    ASSERT_EQ(target, (chart_raster::RowRung{2.0, 3}));
-    ASSERT_EQ(chart_raster::stepPixels(320.0 * 5 / (320.0 * 2 / 3), 6), 8) << "the old tick draws the target at 8 px";
+    ASSERT_EQ(target, (chart_raster::RowRung{2.0, 2}));
+    ASSERT_EQ(chart_raster::stepPixels(320.0 * oldTick / (320.0 * 2 / 2), 1), 3)
+        << "the old tick draws the target at 3 px (1.2 px/$), past the target's 1 px/$";
     manualZoomClock();
     struct Landed { chart_raster::RasterCamera cam; qint64 ms = -1; int rebases = 0; };
     auto run = [&](bool drag) {

@@ -3402,7 +3402,9 @@ TEST_F(HeatmapChartUi, TelemetryDockShowsTheLayerAt4HzWithNoPerFrameWork) {
     ASSERT_TRUE(settle()) << error.toStdString();
     dock.refresh();
     EXPECT_FALSE(dock.disabledShown());
-    EXPECT_EQ(dock.valueText("mode"), "auto");
+    EXPECT_EQ(dock.findChild<QLabel*>("telemetry.mode"), nullptr);
+    EXPECT_EQ(dock.findChild<QLabel*>("telemetry.minRowPx"), nullptr);
+    EXPECT_EQ(dock.findChild<QLabel*>("telemetry.hysteresis"), nullptr);
     EXPECT_EQ(dock.valueText("tick"), chartheader::tickText(layer().tickUnits(), layer().priceScale()));
     EXPECT_NE(dock.valueText("residentBytes").left(6), "0.0 MB");
     EXPECT_EQ(dock.valueText("settled"), "yes");

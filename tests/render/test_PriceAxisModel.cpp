@@ -116,3 +116,49 @@ TEST(PriceAxisModel, DecimalPlacesFollowStepAndPricesUseGrouping) {
     expectGrid(quarters, .25);
     EXPECT_EQ(quarters.front().label, QStringLiteral("0.25"));
 }
+
+// Tick-only changes can round the same free price window differently. Keep the
+// current camera's exact positions even when no visible role needs notification.
+TEST(PriceAxisModel, TickOnlyChangeKeepsExactCurrentCameraPositions) {
+    struct Camera final : chart::IChartCameraSource {
+        GridViewState view;
+        chart_raster::RasterCamera raster;
+        chart_raster::RasterCamera rasterCameraNow(bool = true) const override { return raster; }
+        GridViewState* getViewState() const override { return const_cast<GridViewState*>(&view); }
+        double chartWidth() const override { return 640; }
+        double chartHeight() const override { return 320; }
+        void connectCameraChanged(QObject*, std::function<void()>) override {}
+    } camera;
+    struct Axis final : PriceAxisModel {
+        explicit Axis(Camera& camera) {
+            m_renderer = &camera;
+            setViewportSize(640, 320);
+            setGridViewState(&camera.view);
+        }
+    } axis(camera);
+    chart_raster::RasterInputs in{1'000, 2'000, 99'900, 100'317, {}, 100, 10, 640, 320, 1};
+    camera.raster = chart_raster::computeRaster(in, {});
+    camera.view.setViewport(in.timeStart, in.timeEnd, in.minPrice, in.maxPrice);
+    axis.setProperty("tickSize", 1.0);
+    std::vector<AxisModel::TickSnapshot> before, after;
+    axis.copyTicks(before);
+    ASSERT_FALSE(before.empty());
+    int notifications = 0;
+    QObject::connect(&axis, &QAbstractItemModel::dataChanged, [&] { ++notifications; });
+    in.tick = 25;
+    camera.raster = chart_raster::computeRaster(in, camera.raster.step());
+    ASSERT_TRUE(camera.raster.free);
+    axis.recalculateTicks();
+    axis.copyTicks(after);
+    ASSERT_EQ(after.size(), before.size());
+    bool roundingChanged = false;
+    for (size_t i = 0; i < after.size(); ++i) {
+        EXPECT_EQ(after[i].value, before[i].value);
+        EXPECT_EQ(after[i].label, before[i].label);
+        const double expected = camera.raster.yDev(after[i].value) / camera.raster.dpr;
+        roundingChanged |= expected != before[i].position;
+        EXPECT_DOUBLE_EQ(after[i].position, expected);
+    }
+    EXPECT_TRUE(roundingChanged) << "exercise the tick-dependent rounding of a free camera";
+    EXPECT_EQ(notifications, 0) << "subpixel rounding does not churn QML bindings";
+}
