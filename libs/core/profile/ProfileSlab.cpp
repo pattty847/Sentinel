@@ -60,6 +60,7 @@ std::optional<RowRange> ingest(const flow::FlowBar& bar, const Grid& grid, Rows&
 void cover(Coverage& coverage, const MinuteInput& minute) {
     switch (minute.state) {
     case MinuteState::Complete: ++coverage.complete; break;
+    case MinuteState::Partial: ++coverage.partial; break;
     case MinuteState::Live: ++coverage.live; break;
     case MinuteState::Unrecorded:
         if (minute.bar) throw std::invalid_argument("unrecorded minute contains a bar");

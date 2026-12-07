@@ -6,7 +6,7 @@ using namespace profile_test;
 TEST(ProfileStatistics, TimeAndVolumeChooseDifferentPocsOnTheSameAccumulators) {
     std::vector<Slab> slabs{slab(0, {{100, 1, 0}}), slab(DefaultPeriodLen, {{100, 0, 1}}),
                             slab(2 * DefaultPeriodLen, {{100, 1, 0}, {104, 100, 0}})};
-    const auto p = fold(grid(), {0, 3 * DefaultPeriodLen}, slabs);
+    const auto p = foldValues(grid(), {0, 3 * DefaultPeriodLen}, slabs);
     const auto before = p.data();
     const auto time = statistics(p, Measure::Time), volume = statistics(p, Measure::Volume);
     ASSERT_TRUE(time.valueArea);
@@ -60,7 +60,7 @@ TEST(ProfileStatistics, ValueAreaIncludesGapsAndAnUnpairedEdgeWithoutFloatingPoi
               (ValueArea{103, 103, 105}));
     // Just above 2^53: ceil(total*0.7) must remain integer-exact.
     const auto s = slab(0, {{100, 6'305'039'478'318'695LL, 0}, {101, 2'702'159'776'422'298LL, 0}});
-    const auto p = fold(grid(), {0, DefaultPeriodLen}, std::span(&s, 1));
+    const auto p = foldValues(grid(), {0, DefaultPeriodLen}, std::span(&s, 1));
     const auto stats = statistics(p, Measure::Volume);
     EXPECT_EQ(stats.total, 9'007'199'254'740'993LL);
     EXPECT_EQ(stats.valueArea, (ValueArea{100, 100, 101}));
@@ -73,7 +73,7 @@ TEST(ProfileStatistics, InitialBalanceUsesFirstHourPriceLevels) {
         slab(30 * MinuteMs, {{96, 1, 0}}, 30 * MinuteMs),
         slab(HourMs, {{90, 1, 0}, {99, 1, 0}}, 30 * MinuteMs),
         slab(90 * MinuteMs, {{93, 1, 0}}, 30 * MinuteMs)};
-    const auto p = fold(grid(), {0, 2 * HourMs, 30 * MinuteMs}, slabs);
+    const auto p = foldValues(grid(), {0, 2 * HourMs, 30 * MinuteMs}, slabs);
     for (const auto measure : {Measure::Time, Measure::Volume}) {
         const auto stats = statistics(p, measure);
         EXPECT_EQ(stats.initialBalance, (RowRange{94, 96}));
@@ -96,7 +96,7 @@ TEST(ProfileStatistics, InitialBalanceIsExactlyFirstHourForAnyMinutePeriod) {
                     input[(b.startMs - start) / MinuteMs].bar = &b;
             slabs.push_back(buildSlab({grid(), start, static_cast<int64_t>(input.size()) * MinuteMs}, input, 0));
         }
-        const auto p = fold(grid(), {0, end, period}, slabs);
+        const auto p = foldValues(grid(), {0, end, period}, slabs);
         for (const auto measure : {Measure::Time, Measure::Volume})
             EXPECT_EQ(statistics(p, measure).initialBalance, (RowRange{94, 106})) << period;
     }
@@ -104,14 +104,14 @@ TEST(ProfileStatistics, InitialBalanceIsExactlyFirstHourForAnyMinutePeriod) {
 
 TEST(ProfileStatistics, UnknownOnlyAndEmptyRangesHaveNoVolumePoc) {
     const auto s = slab(0, {{100, 0, 0}, {104, 0, 0}}, DefaultPeriodLen, 7);
-    const auto p = fold(grid(), {0, DefaultPeriodLen}, std::span(&s, 1));
+    const auto p = foldValues(grid(), {0, DefaultPeriodLen}, std::span(&s, 1));
     const auto v = statistics(p, Measure::Volume);
     EXPECT_FALSE(v.valueArea);
     EXPECT_FALSE(v.extremes);
     EXPECT_EQ(v.initialBalance, (RowRange{100, 104}));
     EXPECT_EQ(v.unlocatedVolume, 7);
     EXPECT_EQ(statistics(p, Measure::Time).valueArea->poc, 102);
-    const auto empty = fold(grid(), {0, 0}, {});
+    const auto empty = foldValues(grid(), {0, 0}, {});
     EXPECT_FALSE(statistics(empty, Measure::Time).valueArea);
     EXPECT_FALSE(statistics(empty, Measure::Time).initialBalance);
     EXPECT_THROW(statistics(empty, static_cast<Measure>(10)), std::invalid_argument);

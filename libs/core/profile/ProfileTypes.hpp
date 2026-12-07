@@ -30,10 +30,10 @@ struct RowRange {
     int64_t lowRow = 0, highRow = 0; // Inclusive absolute rows, floor(price / tick).
     bool operator==(const RowRange&) const = default;
 };
-enum class MinuteState { Complete, Unrecorded, Live };
+enum class MinuteState { Complete, Unrecorded, Live, Partial };
 struct Coverage {
-    int64_t complete = 0, unrecorded = 0, live = 0;
-    bool hasHoles() const { return unrecorded != 0; }
+    int64_t complete = 0, unrecorded = 0, live = 0, partial = 0;
+    bool hasHoles() const { return unrecorded != 0 || partial != 0; }
     bool building() const { return live != 0; }
     bool isComplete() const { return !hasHoles() && !building(); }
     bool operator==(const Coverage&) const = default;

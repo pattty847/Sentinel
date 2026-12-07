@@ -45,12 +45,18 @@ inline Slab slab(int64_t start, const std::vector<PrintRow>& rows, int64_t durat
     if (!rows.empty()) input.front().bar = &source;
     return buildSlab({grid(), start, duration}, input, revision);
 }
+// Test fixtures own contiguous values; production caches pass borrowed pointers directly.
+inline Profile foldValues(const Grid& grid, const ProfileSpec& spec, std::span<const Slab> slabs) {
+    std::vector<const Slab*> pointers;
+    for (const auto& slab : slabs) pointers.push_back(&slab);
+    return sentinel::profile::fold(grid, spec, pointers);
+}
 inline Profile weighted(const std::vector<int>& weights) {
     std::vector<Slab> slabs;
     for (size_t i = 0; i < weights.size(); ++i)
         for (int n = 0; n < weights[i]; ++n)
             slabs.push_back(slab(static_cast<int64_t>(slabs.size()) * DefaultPeriodLen,
                                  {{100 + static_cast<int64_t>(i), 1, 0}}));
-    return fold(grid(), {0, static_cast<int64_t>(slabs.size()) * DefaultPeriodLen}, slabs);
+    return foldValues(grid(), {0, static_cast<int64_t>(slabs.size()) * DefaultPeriodLen}, slabs);
 }
 } // namespace profile_test
