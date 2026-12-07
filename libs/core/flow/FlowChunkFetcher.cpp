@@ -34,16 +34,22 @@ size_t FlowChunkFetcher::estimate(const Key& key) const {
     const auto e = cache_.inspect(key);
     return e ? std::max<size_t>(1, e->body->storageBytes) : flowChunkEstimate(key);
 }
-bool FlowChunkFetcher::want(ChartId chart, FlowChunkWant want) {
+bool FlowChunkFetcher::want(ChartId chart, FlowChunkWant want, bool retryFailures) {
     Q_ASSERT(thread() == QThread::currentThread());
     if (!validWant(want)) return false;
+    const auto previous = charts_.find(chart);
+    if (!retryFailures && previous != charts_.end() && previous->second == want) return true;
     std::set<std::string> ids{want.instrument};
     for (const auto& [id, view] : charts_) if (id != chart) ids.insert(view.instrument);
     if (ids.size() > 8) return false;
     charts_[chart] = std::move(want);
-    for (auto& [key, d] : demands_)
+    if (retryFailures) for (auto& [key, d] : demands_)
         if (key.instrument == charts_[chart].instrument && key.channel == charts_[chart].channel) d.failed = false;
     subscribe(); replan(); return true;
+}
+bool FlowChunkFetcher::blocked(const Key& key) const {
+    const auto d = demands_.find(key);
+    return unavailable_.contains(key) || (d != demands_.end() && d->second.failed);
 }
 void FlowChunkFetcher::release(ChartId chart) {
     Q_ASSERT(thread() == QThread::currentThread());
@@ -144,6 +150,10 @@ void FlowChunkFetcher::onAvailability(w::Availability a) {
         return k.instrument == a.instrument && a.contains(k) &&
             (old == availability_.end() || !old->second.contains(k) || old->second.epoch(k) != a.epoch(k));
     });
+    for (auto& [key, demand] : demands_)
+        if (key.instrument == a.instrument && a.contains(key) &&
+            (old == availability_.end() || !old->second.contains(key) || old->second.epoch(key) != a.epoch(key)))
+            demand.failed = false;
     for (const auto& key : cache_.apply(a)) emit chunkHidden(key);
     availability_[a.instrument] = a;
     // Retained chart wants count as current demand after a seal/epoch change.

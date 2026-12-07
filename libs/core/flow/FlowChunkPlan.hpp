@@ -13,6 +13,7 @@ struct FlowChunkWant {
     // Optional sparse 1m rows interest. Empty keeps availability subscribed
     // without pinning bodies; consumers release hours after deriving their data.
     std::optional<std::vector<int64_t>> hours = std::nullopt;
+    bool operator==(const FlowChunkWant&) const = default;
 };
 struct PlannedFlowChunk {
     protocol::chunks::Key key;

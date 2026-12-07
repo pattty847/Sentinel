@@ -3,6 +3,7 @@
 #include "chart/feeds/ProfileFeed.hpp"
 #include <QCoreApplication>
 #include <QJsonArray>
+#include <QEvent>
 #include <gtest/gtest.h>
 #include <future>
 using namespace profile_fixture;
@@ -13,6 +14,8 @@ public:
     quint64 next = 0;
     bool answer = true;
     size_t accountedBytes = 0;
+    uint64_t epoch = 1;
+    std::map<w::Key, QString> failures;
     std::vector<w::Key> requested;
     std::vector<quint64> forgotten;
     std::vector<std::pair<quint64, w::Key>> pending;
@@ -20,7 +23,11 @@ public:
         const auto id = ++next;
         for (const auto t : starts) {
             auto key = k; key.startMs = t; requested.push_back(key);
-            if (answer) QMetaObject::invokeMethod(this, [this, id, key] { auto r = reply(key);
+            if (answer) QMetaObject::invokeMethod(this, [this, id, key] {
+                if (const auto failure=failures.find(key); failure!=failures.end()) {
+                    emit failed({id,key,failure->second,"injected terminal failure"}); return;
+                }
+                auto r = reply(key,3,epoch);
                 if (accountedBytes) {
                     auto copy = std::make_shared<f::chunks::FlowChunk>(f::chunks::decode(r->frame.payload, key, 60, r->frame.epoch)); copy->storageBytes = accountedBytes;
                     auto owned = std::make_shared<w::Reply>(*r); owned->body = copy; r = owned;
@@ -65,6 +72,8 @@ struct ProfileStreamControllerTest : testing::Test {
     }
     quint64 calendarBuilds() const { return controller.calendarBuilds_; }
     void forceRefresh(ProfileStreamController& c) { c.refresh(); }
+    bool refreshScheduled() const { return controller.timer_.isActive(); }
+    int refreshInterval() const { return controller.timer_.interval(); }
     quint64 sub() const { return controller.subscription_; }
     void live(int64_t t, int64_t amount = 3, quint64 id = 0) {
         auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
@@ -98,7 +107,7 @@ TEST_F(ProfileStreamControllerTest, LoadsFourteenSessionsAndScrollsWithoutChangi
     });
     select(T + 30*D, T + 31*D); settle();
     worker([&](auto& fetch) {
-        EXPECT_EQ(fetch.stats().wanted, 3u); // two missing hours plus consumer 1's hour
+        EXPECT_EQ(fetch.stats().wanted, 17u); // sixteen missing hours plus consumer 1's hour
         // The shared scheduler lets its two admitted replies finish. Pending
         // stale demand is cancelled immediately; none may be requested next.
         const auto pending = std::exchange(transport->pending, {});
@@ -201,7 +210,7 @@ TEST_F(ProfileStreamControllerTest, EnabledFarZoomBoundsPinnedBytesAndKeepsFootp
     constexpr size_t ChunkBytes = 4ull<<20; // force cache pressure with small deterministic bodies
     auto peakPinned = std::make_shared<size_t>(0), peakWants = std::make_shared<size_t>(0);
     worker([&](auto& fetch) {
-        transport->accountedBytes = ChunkBytes; service.cache().setBudget(12ull<<20);
+        transport->accountedBytes = ChunkBytes; service.cache().setBudget(68ull<<20);
         fetch.want(1, {"coinbase:BTC-USD", "flow.rows", M, T, T+H, 0, false});
         QObject::connect(&fetch, &f::FlowChunkFetcher::chunkStored, &fetch, [peakPinned, peakWants, chunks = &service.cache(), fetcher = &fetch](const auto&) {
             *peakPinned = std::max(*peakPinned, chunks->stats().wantedBytes);
@@ -222,7 +231,7 @@ TEST_F(ProfileStreamControllerTest, EnabledFarZoomBoundsPinnedBytesAndKeepsFootp
     ASSERT_EQ(recorded(),12);
     const auto loaded = controller.snapshot();
     worker([&](auto& fetch) {
-        EXPECT_LE(*peakWants, 3u); EXPECT_LE(*peakPinned, 12ull<<20); EXPECT_LE(service.cache().stats().bytes, 12ull<<20);
+        EXPECT_LE(*peakWants, 17u); EXPECT_LE(*peakPinned, 68ull<<20); EXPECT_LE(service.cache().stats().bytes, 68ull<<20);
         EXPECT_EQ(service.cache().stats().wantedBytes, ChunkBytes);
         EXPECT_EQ(fetch.stats().wanted,1u); EXPECT_TRUE(service.cache().read(key(T)));
         EXPECT_FALSE(service.cache().inspect(key(T+6*D))); // slabs outlive actual eviction
@@ -286,4 +295,74 @@ TEST_F(ProfileStreamControllerTest, RevisionAndHiddenSignalsInvalidateEvictedSou
         settle(); EXPECT_TRUE(complete(3));
         EXPECT_EQ(controller.snapshot()->profiles[1].volume.total,1440*5+120);
     }
+}
+
+TEST_F(ProfileStreamControllerTest, TerminalAndUnavailableHoursDoNotStallOlderHistoryOrRetryFootprint) {
+    const auto footprint=key(T-5*D);
+    const auto newest=T+2*D-H;
+    worker([&](auto& fetch) {
+        transport->failures[footprint]="build_failed";
+        // A whole background batch is blocked, including an unavailable newest
+        // hour and a permanently failed next-newest hour.
+        for(int i=0;i<16;++i) transport->failures[key(newest-i*H)] = i%2 ? "build_failed" : "unavailable";
+        fetch.want(1,{footprint.instrument,"flow.rows",M,footprint.startMs,footprint.startMs+H,0,false});
+        fetch.want(2,{footprint.instrument,"flow.rows",M,newest-H,newest+H,0,false});
+    });
+    ready(T-5*D,T+2*D);
+    worker([&](auto& fetch) { EXPECT_TRUE(fetch.blocked(footprint)); });
+    select(T,T+H);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now()<deadline) {
+        settle();
+        const auto s=controller.snapshot();
+        if(s->profiles.size()==3 && s->profiles.front().volume.coverage.isComplete()) break;
+    }
+    ASSERT_EQ(controller.snapshot()->profiles.size(),3u);
+    EXPECT_TRUE(controller.snapshot()->profiles.front().volume.coverage.isComplete());
+    EXPECT_TRUE(controller.snapshot()->profiles.back().volume.coverage.building());
+    for(int i=0;i<5;++i) settle(); // 120 further composes with unchanged terminal failures
+    worker([&](auto& fetch) {
+        for(const auto& [key,code]:transport->failures)
+            EXPECT_EQ(std::count(transport->requested.begin(),transport->requested.end(),key),1) << key.startMs;
+        EXPECT_TRUE(fetch.blocked(footprint));
+        EXPECT_EQ(fetch.stats().wanted,3u); // only existing consumers retain their failed demands
+    });
+    // A new store epoch can recover the failed profile hours without a pan.
+    worker([&](auto&) { transport->failures.clear(); transport->epoch=2; transport->availability(available(T-5*D,T+2*D,T,2)); });
+    settle();
+    worker([&](auto&) { EXPECT_GT(std::count(transport->requested.begin(),transport->requested.end(),key(newest)),1); });
+}
+TEST_F(ProfileStreamControllerTest, FailedRepliesWakeTheDebouncedComposerWithoutALiveBatch) {
+    worker([&](auto&) { transport->answer=false; });
+    select(T,T+H); ready(T,T+H);
+    ASSERT_FALSE(refreshScheduled());
+    worker([&](auto&) {
+        ASSERT_EQ(transport->pending.size(),1u);
+        const auto [id,k]=transport->pending.front();
+        transport->failed({id,k,"build_failed","permanent"});
+    });
+    // Drain queued signals without delivering timer events: a failure must
+    // schedule composition, but must not bypass the 50 ms arrival debounce.
+    for(int i=0;i<12;++i) { worker(); QCoreApplication::sendPostedEvents(nullptr,QEvent::MetaCall); }
+    EXPECT_TRUE(refreshScheduled()); EXPECT_EQ(refreshInterval(),50);
+    settle();
+    worker([&](auto& fetch) { EXPECT_EQ(fetch.stats().wanted,0u); EXPECT_EQ(transport->requested.size(),1u); });
+}
+TEST_F(ProfileStreamControllerTest, StoredRepliesBatchSixteenHoursAndRevalidateOnlyThoseSources) {
+    worker([&](auto&) { transport->answer=false; });
+    select(T,T+120*D); ready(T-D,T+121*D);
+    ASSERT_FALSE(refreshScheduled());
+    const auto before=controller.snapshot();
+    worker([&](auto& fetch) {
+        EXPECT_EQ(fetch.stats().wanted,16u);
+        ASSERT_FALSE(transport->pending.empty());
+        const auto [id,k]=transport->pending.front();
+        transport->received(id,reply(k));
+    });
+    for(int i=0;i<12;++i) { worker(); QCoreApplication::sendPostedEvents(nullptr,QEvent::MetaCall); }
+    EXPECT_TRUE(refreshScheduled()); EXPECT_EQ(refreshInterval(),50);
+    EXPECT_EQ(controller.snapshot(),before); // no publication before the debounce
+    forceRefresh(controller); worker(); QCoreApplication::sendPostedEvents(nullptr,QEvent::MetaCall);
+    EXPECT_EQ(controller.snapshot()->revalidations,before->revalidations+4);
+    EXPECT_EQ(controller.snapshot()->builds,before->builds+4);
 }

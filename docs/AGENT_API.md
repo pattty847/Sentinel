@@ -72,8 +72,11 @@ before minute end + 300 seconds.
 from the latest worker publication. The slab budget is independent of the shared 256 MiB chunk
 cache. Selected slabs stay resident; only unselected sealed slabs are LRU-evictable. A selection
 whose recorded slabs alone exceed the budget can exceed it. Pre-recording sessions retain only
-empty profile results, not minute slabs. Profile history requests at most two missing, listed hours
+empty profile results, not minute slabs. Profile history wants at most 16 missing, listed hours
 at a time, below foreground demand, and releases them as soon as their sealed slabs are built.
+The shared fetcher still admits at most two requests at once. Failed or unavailable hours remain
+building and do not block older hours; terminal failures retry only on reconnect or a relevant
+availability change. Profile compositions never reset another consumer's failures.
 Slab validity uses availability, epoch/hash identity and revision/hide events, independently of
 chunk residency. These numbers exclude result arrays, temporary assembly allocations and allocator
 metadata, and are not process physical footprint.

@@ -50,7 +50,7 @@ private:
     const quint64 wantId_;
     quint64 generation_ = 0, subscription_ = 0, calendarBuilds_ = 0;
     std::shared_ptr<std::atomic<quint64>> token_ = std::make_shared<std::atomic<quint64>>(0);
-    QMetaObject::Connection hidden_, revised_;
+    QMetaObject::Connection hidden_, revised_, stored_, failed_;
     QTimeZone zone_;
     SessionCalendar::Unit unit_ = SessionCalendar::Unit::Day;
     QString symbol_;

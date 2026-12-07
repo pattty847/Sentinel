@@ -36,7 +36,7 @@ TEST(ProfileDataCache, RevisionsReplaceLiveAndSealedNeverResurrectsLive) {
     EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 60 * 5 + 1);
     // Sealed data contains the canonical admitted late trades. Replace the
     // provisional minute (do not add it); equality at the fence was excluded upstream.
-    put(chunks, T, 5);
+    put(chunks, T, 5); cache.sourceChanged(key(T));
     const auto sealed = cache.compose(Grid, specs, chunks);
     EXPECT_EQ(sealed.profiles[0].volume.total, 60 * 7);
     EXPECT_TRUE(sealed.profiles[0].volume.coverage.isComplete());
@@ -44,12 +44,12 @@ TEST(ProfileDataCache, RevisionsReplaceLiveAndSealedNeverResurrectsLive) {
     EXPECT_NE(sealed.profiles[0].profile->data().revisions, live.profiles[0].profile->data().revisions);
     cache.live("BTC-USD", {bar(T, 999), 1000, true, false});
     EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 60 * 7);
-    chunks.hide(key(T)); cache.resetLive();
+    chunks.hide(key(T)); cache.invalidate(key(T)); cache.resetLive();
     cache.live("BTC-USD", {bar(T, 999), 1001, true, false});
     const auto hidden = cache.compose(Grid, specs, chunks);
     EXPECT_EQ(hidden.profiles[0].volume.total, 0);
     EXPECT_TRUE(hidden.profiles[0].volume.coverage.building());
-    put(chunks, T, 6, 2);
+    put(chunks, T, 6, 2); cache.sourceChanged(key(T));
     EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 60 * 8);
 }
 TEST(ProfileDataCache, MissingIsBuildingExplicitUnrecordedAndPartialAreHoles) {
@@ -130,12 +130,12 @@ TEST(ProfileDataCache, SealedIdentitySurvivesChunkEvictionButNotEpochRevisionOrH
     auto missing = cache.compose(Grid, specs, chunks);
     EXPECT_TRUE(missing.profiles[0].volume.coverage.building());
     EXPECT_EQ(cache.pendingHours(), std::vector<int64_t>{T});
-    chunks.setBudget(1<<20); put(chunks, T, 5);
+    chunks.setBudget(1<<20); put(chunks, T, 5); cache.sourceChanged(key(T));
     EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 420);
     chunks.setBudget(0);
     cache.availability(available(T, T+2*H, T, 2));
     EXPECT_TRUE(cache.compose(Grid, specs, chunks).profiles[0].volume.coverage.building());
-    chunks.setBudget(1<<20); put(chunks, T, 6, 2);
+    chunks.setBudget(1<<20); put(chunks, T, 6, 2); cache.sourceChanged(key(T));
     EXPECT_EQ(cache.compose(Grid, specs, chunks).profiles[0].volume.total, 480);
     chunks.hide(key(T)); cache.invalidate(key(T));
     EXPECT_TRUE(cache.compose(Grid, specs, chunks).profiles[0].volume.coverage.building());
@@ -149,4 +149,56 @@ TEST(ProfileDataCache, AbandonedCompositionStopsBetweenSlabs) {
     int checks = 0;
     EXPECT_THROW(cache.compose(Grid, {{T,T+120*D}}, chunks, [&] { return ++checks > 10; }), ProfileCompositionCancelled);
     EXPECT_LE(cache.size(), 10u);
+}
+
+TEST(ProfileDataCache, OnlyChangedHoursRevalidateSlabsAndRefoldTheirSessions) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    std::vector<p::ProfileSpec> specs;
+    for (int i = 0; i < 120; ++i) specs.push_back({T+i*D, T+(i+1)*D});
+    cache.availability(available(T,T+120*D));
+    const auto first = cache.compose(Grid,specs,chunks);
+    EXPECT_EQ(first.revalidations,120u*96);
+    const auto same = cache.compose(Grid,specs,chunks);
+    EXPECT_EQ(same.revalidations,first.revalidations);
+    put(chunks,T+60*D); cache.sourceChanged(key(T+60*D));
+    const auto arrived = cache.compose(Grid,specs,chunks);
+    EXPECT_EQ(arrived.revalidations,first.revalidations+4);
+    EXPECT_EQ(arrived.builds,first.builds+4);
+    EXPECT_GT(arrived.profiles[60].volume.total,0);
+    EXPECT_EQ(arrived.profiles[59].profile,first.profiles[59].profile);
+    cache.live("BTC-USD",{bar(T+119*D),1,false,false});
+    const auto live = cache.compose(Grid,specs,chunks);
+    EXPECT_EQ(live.revalidations,arrived.revalidations+4);
+    EXPECT_GT(live.profiles[119].volume.total,0);
+    EXPECT_EQ(live.profiles[60].profile,arrived.profiles[60].profile);
+}
+TEST(ProfileDataCache, InvalidationsFollowOnlyTheSelectedInstrument) {
+    ProfileDataCache cache; cache.follow("BTC-USD");
+    cache.invalidate(key(T)); EXPECT_EQ(cache.invalidationCount(),1u);
+    for (int i=0;i<100;++i) {
+        auto foreign=key(T+i*H); foreign.instrument="coinbase:EXOTIC-"+std::to_string(i);
+        cache.invalidate(foreign);
+    }
+    EXPECT_EQ(cache.invalidationCount(),1u);
+    cache.follow("ETH-USD"); EXPECT_EQ(cache.invalidationCount(),0u);
+    cache.invalidate(key(T)); EXPECT_EQ(cache.invalidationCount(),0u);
+    cache.cancelSelection(); EXPECT_EQ(cache.invalidationCount(),0u);
+}
+TEST(ProfileDataCache, PendingSkipsBlockedHoursAndRemembersFailuresUntilReseal) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    cache.availability(available(T,T+D)); cache.compose(Grid,{{T,T+D}},chunks);
+    auto pending=cache.pendingHours(16,[&](int64_t hour){return hour==T+23*H;});
+    ASSERT_EQ(pending.size(),16u); EXPECT_EQ(pending.back(),T+22*H);
+    cache.failed(key(T+22*H));
+    for(int i=0;i<100;++i) {
+        cache.compose(Grid,{{T,T+D}},chunks);
+        pending=cache.pendingHours(16,[&](int64_t hour){return hour==T+23*H;});
+        ASSERT_EQ(pending.size(),16u); EXPECT_EQ(pending.back(),T+21*H);
+    }
+    cache.availability(available(T,T+D)); // identical availability is not permission to retry
+    EXPECT_EQ(cache.pendingHours(16,[](int64_t hour){return hour==T+23*H;}).back(),T+21*H);
+    cache.availability(available(T,T+D,T,2));
+    EXPECT_EQ(cache.pendingHours(16,[](int64_t hour){return hour==T+23*H;}).back(),T+22*H);
+    cache.failed(key(T+22*H)); cache.resetFailures();
+    EXPECT_EQ(cache.pendingHours(16,[](int64_t hour){return hour==T+23*H;}).back(),T+22*H);
 }

@@ -38,7 +38,10 @@ public:
     ~FlowChunkFetcher() override;
     // Full replacement of this chart's previous interest. Returns false without
     // changing it for invalid input or a ninth distinct instrument.
-    bool want(ChartId, FlowChunkWant);
+    // Background consumers preserve terminal failures, including other charts'.
+    // Identical non-retrying wants are no-ops. Foreground explicit retry is unchanged.
+    bool want(ChartId, FlowChunkWant, bool retryFailures = true);
+    bool blocked(const Key&) const; // unavailable or a terminal request failure
     void release(ChartId);
     void hostChanged();
     void pump();

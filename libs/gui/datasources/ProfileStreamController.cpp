@@ -36,11 +36,20 @@ ProfileStreamController::ProfileStreamController(f::FlowChunkClient& service, Ho
     auto& fetch = service_.fetcher();
     const auto changed = [this](const w::Key& key) {
         if (key.instrument == "coinbase:" + symbol_.toStdString() && key.channel == "flow.rows" &&
-            key.levelMs == p::MinuteMs) { schedule(); timer_.start(0); }
+            key.levelMs == p::MinuteMs) { schedule(); }
     };
     const auto invalidate = [weak = std::weak_ptr(work_)](const w::Key& key) {
         if (auto work = weak.lock()) work->invalidate(key);
     };
+    stored_ = connect(&fetch, &f::FlowChunkFetcher::chunkStored, &fetch,
+        [weak = std::weak_ptr(work_)](const w::Key& key) {
+            if (auto work = weak.lock()) work->sourceChanged(key);
+        }, Qt::DirectConnection);
+    failed_ = connect(&fetch, &f::FlowChunkFetcher::chunkFailed, &fetch,
+        [weak = std::weak_ptr(work_)](const w::Key& key) {
+            if (auto work = weak.lock()) work->failed(key);
+        }, Qt::DirectConnection);
+    connect(&fetch, &f::FlowChunkFetcher::chunkFailed, this, changed, Qt::QueuedConnection);
     hidden_ = connect(&fetch, &f::FlowChunkFetcher::chunkHidden, &fetch, invalidate, Qt::DirectConnection);
     revised_ = connect(&fetch, &f::FlowChunkFetcher::chunkRevised, &fetch, invalidate, Qt::DirectConnection);
     connect(&fetch, &f::FlowChunkFetcher::chunkStored, this, changed, Qt::QueuedConnection);
@@ -65,7 +74,7 @@ ProfileStreamController::~ProfileStreamController() {
     timer_.stop(); retry_.stop();
     if (subscription_) hooks_.unsubscribe(subscription_);
     token_->store(UINT64_MAX);
-    disconnect(hidden_); disconnect(revised_);
+    disconnect(hidden_); disconnect(revised_); disconnect(stored_); disconnect(failed_);
     service_.queued([id = wantId_, work = std::move(work_)](auto& fetch) { work->cancelSelection(); fetch.release(id); });
 }
 void ProfileStreamController::advance() { token_->store(++generation_); }
@@ -109,7 +118,9 @@ void ProfileStreamController::setViewport(const QString& symbol, int64_t from, i
     if (specs_.empty()) service_.queued([id, work = work_](auto& fetch) {
         work->cancelSelection(); fetch.release(id);
     });
-    else service_.queued([id, want = interest(*grid, specs_)](auto& fetch) { fetch.want(id, want); });
+    else service_.queued([id, work = work_, want = interest(*grid, specs_)](auto& fetch) {
+        work->follow(want.instrument.substr(9)); fetch.want(id, want, false);
+    });
     schedule(); startLive();
 }
 void ProfileStreamController::clearSelection() {
@@ -143,7 +154,13 @@ void ProfileStreamController::refresh() {
             if (work->knows(grid.symbol))
                 out = std::make_shared<ProfileSnapshot>(work->compose(grid, ranges, *cache, cancelled));
             if (cancelled()) throw ProfileCompositionCancelled{};
-            fetch.want(id, interest(grid, ranges, a ? work->pendingHours() : std::vector<int64_t>{}));
+            const auto blocked = [&](int64_t hour) {
+                const w::Key key{"coinbase:" + grid.symbol, "flow.rows", p::MinuteMs, 1, hour};
+                if (!fetch.blocked(key)) return false;
+                work->failed(key); return true;
+            };
+            fetch.want(id, interest(grid, ranges, a ? work->pendingHours(ProfileDataCache::PendingBatch, blocked)
+                                                  : std::vector<int64_t>{}), false);
             if (out) { out->chunkBytes = cache->stats().bytes; out->chunkWantedBytes = cache->stats().wantedBytes; }
         } catch (const ProfileCompositionCancelled&) { out.reset(); }
         catch (const std::exception& e) {
@@ -174,7 +191,9 @@ void ProfileStreamController::startLive() {
 }
 void ProfileStreamController::onDisconnected() {
     configReady_ = availabilityReady_ = false;
-    advance(); resetLive(false); schedule();
+    advance(); resetLive(false);
+    service_.queued([work = work_](auto&) { work->resetFailures(); });
+    schedule();
 }
 void ProfileStreamController::onServerConfigReceived() { configReady_ = true; startLive(); schedule(); }
 void ProfileStreamController::onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr batch) {
