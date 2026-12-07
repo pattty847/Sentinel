@@ -196,10 +196,7 @@ void AxisTextService::refreshAxisLayout() {
 
     {
         std::lock_guard snapshotLock(m_axisSnapshotMutex);
-        std::lock_guard timeLock(m_timeText->mutex);
-        m_timeText->ticks.clear();
-        for (const auto& tick : m_timeAxisTicks) m_timeText->ticks.push_back({tick.position, tick.label});
-        m_timeText->scale = axisScale;
+        m_timeText->publish(m_timeAxisTicks, axisScale);
     }
 
     const bool changed =

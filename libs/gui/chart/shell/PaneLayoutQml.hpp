@@ -1,6 +1,5 @@
 #pragma once
 #include "chart/core/PaneLayout.hpp"
-#include "chart/core/FlowFooter.hpp"
 #include <QObject>
 #include <QtQml/qqmlregistration.h>
 
@@ -45,14 +44,9 @@ private:
         return {id, 0, 0};
     }
     void rebuild() {
-        std::vector<PaneSpec> panes{{1, 0, 80, true, true}};
-        if (cvd_ > 0) panes.push_back({2, cvd_, std::min(cvd_, 24.0), false, true});
-        if (footer_) panes.push_back({3, FlowFooterLayout::height, FlowFooterLayout::height, false, false});
-        layout_.setPanes(std::move(panes));
-        extents_ = layout_.layout(height_);
+        extents_ = PaneLayout::flowPanes(height_, cvd_, footer_);
         emit changed();
     }
-    PaneLayout layout_;
     std::vector<PaneExtent> extents_;
     double height_ = 0, cvd_ = 0;
     bool footer_ = false;

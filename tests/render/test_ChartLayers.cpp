@@ -2813,6 +2813,9 @@ TEST(CvdLayer, ActualPaneBoundsOwnThePlotAndResizeDoesNotReviseTheValueCamera) {
     layer.updateNodes(frame, context);
     EXPECT_EQ(layer.strip(), frame.context.surfaceBounds);
     EXPECT_EQ(layer.gutter(), QRectF(400, 0, 72, 120));
+    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    const auto* vertices = geometry->vertexDataAsColoredPoint2D();
+    for (int i = 0; i < 6; ++i) EXPECT_LE(vertices[i].x, 400) << "background must leave gutter chrome visible";
     const auto camera = layer.camera();
     frame.context.surfaceBounds.setHeight(24);
     layer.sync(frame); layer.updateNodes(frame, context);
@@ -2841,5 +2844,57 @@ TEST(PricePane, TimeTextIsSubmittedOnlyByTheTimeAxisPane) {
     for (const auto& glyph : time->glyphs) {
         EXPECT_GE(glyph.rect.top(), 0);
         EXPECT_LE(glyph.rect.bottom(), 24);
+    }
+}
+
+TEST(PaneFrames, IdleSyncReusesAllPaneTextAndGeometryUntilAnInputChanges) {
+    int argc = 1; char name[] = "pane-idle"; char* argv[] = {name, nullptr};
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    auto& data = *provider.source->cvd;
+    data.presentation().stripPx = 96; data.presentation().flowFooter = true;
+    data.presentation().reset = chart::CvdReset::Visible;
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    data.mailbox().post();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.+-kMBDELTACUMVOLviewsincetr";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    const std::vector<TimeAxisText::Tick> ticks{{100, "123"}};
+    provider.source->timeText->publish(ticks, .25f);
+    for (auto kind : {ChartPaneItem::Cvd, ChartPaneItem::Footer, ChartPaneItem::TimeAxis}) {
+        PaneTestItem item;
+        item.setParentItem(window.contentItem()); item.setKind(kind);
+        item.setSize({400, kind == ChartPaneItem::TimeAxis ? 24. : 96.});
+        item.setMappingProvider(&provider);
+        std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+        window.afterSynchronizing();
+        const auto count = chart_panes::drawCount(root.get());
+        ASSERT_EQ(count, 1u);
+        for (int i = 0; i < 10; ++i) {
+            provider.source->timeText->publish(ticks, .25f); // unchanged publication stays idle
+            window.afterSynchronizing();
+        }
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count);
+        provider.source->mapping.raster.leftF += .25;
+        window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 1);
+        item.setHeight(item.height() + 1);
+        root.reset(item.updatePaintNode(root.release(), nullptr)); window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 2);
+        if (kind == ChartPaneItem::TimeAxis) {
+            provider.source->timeText->publish(ticks, .30f);
+        } else {
+            chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+            data.mailbox().post();
+        }
+        window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 3);
+        window.afterSynchronizing();
+        EXPECT_EQ(chart_panes::drawCount(root.get()), count + 3);
+        item.setParentItem(nullptr);
     }
 }

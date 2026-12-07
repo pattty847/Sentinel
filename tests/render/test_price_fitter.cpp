@@ -1,5 +1,4 @@
 #include "chart/core/PriceFitter.hpp"
-#include "chart/core/PaneLayout.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
 #include <gtest/gtest.h>
@@ -346,25 +345,3 @@ TEST_F(PriceFitterTest, NonWholeSecondIntervalsRemainMilliseconds) {
     }
 }
 } // namespace
-
-TEST_F(PriceFitterTest, PaneHeightFitsAndCentresCandlesAboveIndicators) {
-    chart::PaneLayout panes;
-    ASSERT_TRUE(panes.setPanes({{1, 0, 80, true, true}, {2, 96, 24, false, true}, {3, 55, 55, false, false}}));
-    bar(2000, 90, 110, 100, 1);
-    for (double total : {300., 600., 900.}) {
-        const double priceHeight = panes.layout(total).front().height;
-        env.size = {600, priceHeight, 1};
-        view.setViewportSize(600, priceHeight);
-        const auto fit = fitter.gpuFitPriceWindow(1000, 11000, true);
-        ASSERT_TRUE(fit);
-        view.setViewport(1000, 11000, fit->first, fit->second);
-        const auto camera = controller.camera().rasterCameraNow();
-        ASSERT_TRUE(camera.valid);
-        const double centre = (camera.yDev(90) + camera.yDev(110)) / (2 * camera.dpr);
-        EXPECT_NEAR(centre, priceHeight / 2, 1.0);
-        EXPECT_LT(camera.yDev(110), camera.yDev(90));
-        EXPECT_GE(camera.yDev(110), 0);
-        EXPECT_LE(camera.yDev(90), priceHeight);
-        EXPECT_GT(total / 2 - centre, 75) << "the former full-height fit centres inside the reserved space";
-    }
-}

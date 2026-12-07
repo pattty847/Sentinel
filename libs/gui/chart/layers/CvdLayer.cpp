@@ -97,7 +97,7 @@ void CvdLayer::geometry(const ChartFrame& frame) {
     auto* begin = geom->vertexDataAsColoredPoint2D();
     auto* out = begin;
     auto background = theme::bg0(); background.setAlphaF(capturedStyle_.fillAlpha);
-    auto panel = strip_; panel.setRight(gutter_.right());
+    const auto panel = strip_;
     quad(out, panel, background);
     quad(out, {panel.left(), panel.top(), panel.width(), std::min(capturedStyle_.dividerPx, panel.height())}, theme::line());
     values_ = CvdGutterValues::visible(current_->series, frame.context.raster.drawnStartMs,

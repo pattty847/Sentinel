@@ -86,6 +86,9 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
                    LayerVisibility& visibility, ChartTpoQml& tpo) {
     ports_ = {[&published] { return published.current(); }, [&view] { return view.session().symbol; },
               [&tpo] { return tpo.tpoSessionType(); }, [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); }};
+    refreshAvailability_ = [this, &visibility, &view] {
+        visibility.setFlowDataAvailable(presentation_.matches(view.session().timeframeMs));
+    };
     const auto apply = [this, &visibility] {
         presentation_.stripPx = visibility.cvdStripPx();
         presentation_.flowFooter = visibility.flowFooter();
@@ -104,6 +107,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     });
     connect(view.viewPtr(), &GridViewState::viewportChanged, this, &CvdFeed::onFrameChanged);
     connect(&view, &ChartViewController::symbolChanged, this, &CvdFeed::onFrameChanged); // selects the symbol
+    connect(&view, &ChartViewController::timeframeChanged, this, &CvdFeed::onFrameChanged);
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &CvdFeed::onFrameChanged);
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, &tpo] {
         onFrameChanged();
@@ -129,6 +133,7 @@ void CvdFeed::selectSymbol() {
 }
 void CvdFeed::onFrameChanged() {
     selectSymbol();
+    if (refreshAvailability_) refreshAvailability_();
     if (!presentation_.stripPx && !presentation_.flowFooter) { timer_.stop(); return; }
     if (!timer_.isActive()) timer_.start(67);
 }
@@ -228,6 +233,7 @@ void CvdFeed::publish() {
                          << sentinel::log_throttle::Suppressed{suppressed});
     }
     mailbox_.post();
+    if (refreshAvailability_) refreshAvailability_();
     if (ports_.update) ports_.update();
 }
 } // namespace chart

@@ -109,3 +109,21 @@ TEST(PaneLayout, ResizingCompressedNeighboursKeepsEveryOtherPaneInPlace) {
         EXPECT_NEAR(after[i].height, before[i].height, 1e-10);
     }
 }
+
+TEST(PaneLayout, FlowCompositionDropsFooterBeforeClampingCvdAndNeverCoversTimeAxis) {
+    const auto full = PaneLayout::flowPanes(300, 96, true);
+    ASSERT_EQ(full.size(), 3u);
+    EXPECT_EQ(full[0].id, 1u); EXPECT_EQ(full[1].id, 3u); EXPECT_EQ(full[2].id, 2u);
+    EXPECT_EQ(full[1].height, 55);
+    for (const double height : {232., 200., 160., 100., 80.}) {
+        const auto panes = PaneLayout::flowPanes(height, 96, true);
+        EXPECT_GE(panes.front().height, 80);
+        EXPECT_LE(panes.back().top + panes.back().height, height);
+        EXPECT_EQ(panes.size(), height > 81 ? 2u : 1u);
+        for (const auto& pane : panes) EXPECT_NE(pane.id, 3u);
+    }
+    const auto footerOnly = PaneLayout::flowPanes(136, 0, true);
+    ASSERT_EQ(footerOnly.size(), 2u);
+    EXPECT_EQ(footerOnly[1].height, 55);
+    EXPECT_EQ(PaneLayout::flowPanes(135, 0, true).size(), 1u);
+}

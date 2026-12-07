@@ -4405,12 +4405,13 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     auto* footer = shell->findChild<QQuickItem*>("flowFooterPane"); ASSERT_TRUE(footer);
     auto* time = shell->findChild<QQuickItem*>("timeAxisText"); ASSERT_TRUE(time);
     renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    renderer->layers()->setFlowDataAvailable(true);
     QCoreApplication::processEvents();
     EXPECT_EQ(cvd->height(), 96);
     EXPECT_EQ(footer->height(), chart::FlowFooterLayout::height);
-    EXPECT_EQ(cvd->y(), renderer->height() + 1);
-    EXPECT_EQ(footer->y(), cvd->y() + cvd->height() + 1);
-    EXPECT_EQ(time->y(), footer->y() + footer->height());
+    EXPECT_EQ(footer->y(), renderer->height() + 1);
+    EXPECT_EQ(cvd->y(), footer->y() + footer->height() + 1);
+    EXPECT_EQ(time->y(), cvd->y() + cvd->height());
     EXPECT_EQ(priceAxis->height(), renderer->height());
     for (auto* overlay : renderer->findChildren<CandlestickOverlayItem*>()) EXPECT_EQ(overlay->size(), renderer->size());
     auto* bubbles = shell->findChild<QQuickItem*>("tradeBubbleOverlay"); ASSERT_TRUE(bubbles);
@@ -4420,6 +4421,9 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     buffer.applyHistory("PANE-TEST", 1000, {{1000, 2000, 100, 110, 90, 100, 1}});
     renderer->setCandleBuffer(&buffer);
     renderer->onViewChanged(1000, 3000, 80, 120);
+    auto& look = renderer->paneRenderSource()->cvd->presentation();
+    look.hasData = true; look.dataTimeframeMs = 1000; look.dataReset = look.reset;
+    renderer->layers()->setFlowDataAvailable(true);
     renderer->view()->fitPriceToData();
     const auto camera = renderer->rasterCameraNow();
     ASSERT_TRUE(camera.valid);
@@ -4427,4 +4431,26 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     EXPECT_NEAR(centre, renderer->height() * .5, 1.0);
     EXPECT_LT(centre, time->y() * .5 - 50) << "W-0244: fitting must not centre across indicator panes";
     renderer->setCandleBuffer(nullptr);
+    renderer->layers()->setLadderEnabled(true);
+    EXPECT_EQ(time->width(), renderer->width());
+    auto* chrome = shell->findChild<QQuickItem*>("indicatorAxisChrome"); ASSERT_TRUE(chrome);
+    EXPECT_EQ(chrome->property("color"), priceAxis->property("color"));
+    EXPECT_EQ(chrome->y(), priceAxis->height());
+    EXPECT_EQ(chrome->y() + chrome->height(), time->y());
+    int visibleDividers = 0;
+    for (auto* divider : shell->findChildren<QQuickItem*>("flowFooterDivider"))
+        visibleDividers += divider->isVisible();
+    EXPECT_EQ(visibleDividers, 1);
+    renderer->layers()->setFlowDataAvailable(false);
+    EXPECT_EQ(cvd->height(), 0);
+    EXPECT_EQ(footer->height(), 0);
+    EXPECT_EQ(renderer->height(), time->y());
+    renderer->layers()->setFlowDataAvailable(true);
+    for (double available : {200., 160., 100., 80.}) {
+        shell->setProperty("height", available + time->height());
+        EXPECT_EQ(footer->height(), 0);
+        EXPECT_GE(renderer->height(), 80);
+        EXPECT_LE(cvd->y() + cvd->height(), time->y());
+        EXPECT_LE(footer->y() + footer->height(), time->y());
+    }
 }

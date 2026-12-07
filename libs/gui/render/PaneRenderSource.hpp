@@ -5,7 +5,7 @@
 #include "TimeAxisText.hpp"
 
 // Retained by each pane root across provider/window replacement. No QObject is
-// reachable from here. The shell publishes before item sync; panes consume after
+// reachable from here. The shell publishes only when it submits its nodes; panes consume after
 // all item syncs, while the GUI is still blocked (the bubbles item's protocol).
 struct PaneRenderSource {
     MappingFrameContext mapping;

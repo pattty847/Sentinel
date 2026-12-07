@@ -5564,6 +5564,8 @@ TEST(LocalChunkTransportFaults, ARuntimeErrorBecomesAFailedReplyAndTheWorkerSurv
 }
 } // namespace
 
+void qml_register_types_Sentinel_Charts();
+
 int main(int argc, char **argv) {
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
@@ -5576,11 +5578,7 @@ int main(int argc, char **argv) {
     qmlRegisterType<AlgoOverlayRenderer>("Sentinel", 1, 0, "AlgoOverlayRenderer");
     qmlRegisterType<PaperTradeOverlayModel>("Sentinel", 1, 0, "PaperTradeOverlayModel");
     qmlRegisterType<PaperTradeOverlayRenderer>("Sentinel", 1, 0, "PaperTradeOverlayRenderer");
-    qmlRegisterModule("Sentinel.Charts", 1, 0);
-    qmlRegisterType<CandlestickBatched>("Sentinel.Charts", 1, 0, "CandlestickBatched");
-    qmlRegisterType<TradeBubbleOverlayItem>("Sentinel.Charts", 1, 0, "TradeBubbleOverlayItem");
-    qmlRegisterType<CandlestickOverlayItem>("Sentinel.Charts", 1, 0, "CandlestickOverlayItem");
-    qmlRegisterType<VolumeBarOverlayItem>("Sentinel.Charts", 1, 0, "VolumeBarOverlayItem");
+    qml_register_types_Sentinel_Charts();
     ::testing::InitGoogleTest(&argc, argv);
     std::cout << "[sentinel] " << lab::describeRhi().toStdString() << std::endl;
     configureFixture();
@@ -5823,4 +5821,165 @@ TEST(UgrCandleCpu, VolumeBarsKeepMovingC1EdgesContinuousAndUseTheNewVisibleMaxim
     ASSERT_EQ(scene.geometry()->vertexCount(), 6);
     v = scene.geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[0].y, 156); EXPECT_FLOAT_EQ(v[1].y, 200);
+}
+
+namespace {
+constexpr qint64 paneViewLo = epoch + 2 * kHourMs, paneViewHi = paneViewLo + 40 * minute;
+void loadPaneInputView(QQuickView& view) {
+    view.rootContext()->setContextProperty("uiTheme", nullptr);
+    view.rootContext()->setContextProperty("dataSource", nullptr);
+    view.rootContext()->setContextProperty("chartModeController", nullptr);
+    view.engine()->addImportPath("qrc:/qt/qml");
+    view.setSource(QUrl::fromLocalFile(testpaths::qsource("libs/gui/qml/DepthChartView.qml")));
+    ASSERT_EQ(view.status(), QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+    view.resize(1000, 600); view.rootObject()->setSize({1000, 600});
+    QCoreApplication::processEvents();
+}
+void paneMouse(QQuickView& view, QEvent::Type type, QPointF at) {
+    const bool release = type == QEvent::MouseButtonRelease;
+    QMouseEvent e(type, at, view.mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                  release ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    static ulong timestamp = 1000;
+    e.setTimestamp(timestamp += 50);
+    QCoreApplication::sendEvent(&view, &e);
+}
+class SubmittedPaneRenderer : public UnifiedGridRenderer {
+public:
+    using UnifiedGridRenderer::UnifiedGridRenderer;
+    using UnifiedGridRenderer::updatePaintNode;
+    using UnifiedGridRenderer::updatePolish;
+};
+}
+TEST(UgrInput, FlowPanesRouteTimeOnlyWheelPanAndDoubleClickFit) {
+    QQuickView view;
+    loadPaneInputView(view); ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->setHeatmapService(&lab::LabData::instance().service());
+    renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    auto& look = renderer->paneRenderSource()->cvd->presentation();
+    look.hasData = true; look.dataTimeframeMs = 60000; look.dataReset = look.reset;
+    renderer->layers()->setFlowDataAvailable(true);
+    CandleSeriesBuffer candles;
+    for (qint64 t = epoch; t < epoch + 4 * kHourMs; t += minute)
+        candles.applyHistory("BTC-USD", 60000, {{t, t + minute, 100'100, 100'200, 100'000, 100'100, 1}});
+    renderer->setCandleBuffer(&candles);
+    for (const char* name : {"cvdPane", "flowFooterPane"}) {
+        auto* pane = view.rootObject()->findChild<QQuickItem*>(name); ASSERT_TRUE(pane);
+        ASSERT_GT(pane->height(), 0);
+        SCOPED_TRACE(name);
+        renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+        renderer->view()->setAutoPriceScale(false);
+        auto* state = renderer->getViewState();
+        const double low = state->getMinPrice(), high = state->getMaxPrice();
+        const auto span = state->getVisibleTimeEnd() - state->getVisibleTimeStart();
+        const auto at = pane->mapToScene({300, pane->height() / 2});
+        int changes = 0;
+        auto connection = QObject::connect(state, &GridViewState::viewportChanged, state, [&] { ++changes; });
+        QWheelEvent wheel(at, view.mapToGlobal(at), {0, 2}, {0, 120}, Qt::NoButton, Qt::ShiftModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(&view, &wheel);
+        EXPECT_EQ(changes, 1);
+        EXPECT_LT(state->getVisibleTimeEnd() - state->getVisibleTimeStart(), span);
+        EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
+        const auto start = state->getVisibleTimeStart();
+        paneMouse(view, QEvent::MouseButtonPress, at);
+        paneMouse(view, QEvent::MouseMove, at + QPointF(40, 12));
+        paneMouse(view, QEvent::MouseButtonRelease, at + QPointF(40, 12));
+        EXPECT_NE(state->getVisibleTimeStart(), start);
+        EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
+        paneMouse(view, QEvent::MouseButtonPress, at);
+        paneMouse(view, QEvent::MouseButtonRelease, at);
+        paneMouse(view, QEvent::MouseButtonPress, at); // Qt delivers a second press before double-click
+        paneMouse(view, QEvent::MouseButtonDblClick, at);
+        paneMouse(view, QEvent::MouseButtonRelease, at);
+        EXPECT_TRUE(renderer->view()->autoPriceScale());
+        EXPECT_LT(state->getMaxPrice() - state->getMinPrice(), high - low);
+        QObject::disconnect(connection);
+        // Cocoa's shared device can remain TouchPad-typed even for a later mouse notch.
+        const QPointingDevice pad("shared Cocoa wheel", 127, QInputDevice::DeviceType::TouchPad,
+            QPointingDevice::PointerType::Finger,
+            QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll, 2, 0);
+        renderer->view()->setAutoPriceScale(false);
+        const double fittedLow = state->getMinPrice(), fittedHigh = state->getMaxPrice();
+        auto send = [&](int angle, int pixels, Qt::ScrollPhase phase, Qt::MouseEventSource source) {
+            QWheelEvent event(at, view.mapToGlobal(at), {0, pixels}, {0, angle}, Qt::NoButton,
+                              Qt::NoModifier, phase, false, source, &pad);
+            QCoreApplication::sendEvent(&view, &event);
+        };
+        send(0, 0, Qt::ScrollBegin, Qt::MouseEventSynthesizedBySystem);
+        const auto beforeScroll = state->getViewportVersion();
+        send(30, 15, Qt::ScrollUpdate, Qt::MouseEventSynthesizedBySystem);
+        EXPECT_GT(state->getViewportVersion(), beforeScroll);
+        EXPECT_TRUE(renderer->zoomGesturing());
+        send(0, 0, Qt::ScrollEnd, Qt::MouseEventSynthesizedBySystem);
+        EXPECT_FALSE(renderer->zoomGesturing());
+        const auto afterScroll = state->getViewportVersion();
+        send(120, 2, Qt::NoScrollPhase, Qt::MouseEventNotSynthesized);
+        EXPECT_EQ(state->getViewportVersion(), afterScroll + 1);
+        EXPECT_FALSE(renderer->zoomGesturing());
+        EXPECT_EQ(state->getMinPrice(), fittedLow); EXPECT_EQ(state->getMaxPrice(), fittedHigh);
+    }
+    renderer->setCandleBuffer(nullptr);
+}
+TEST(UgrInput, PaneMappingAdvancesOnlyWhenPriceNodesAreSubmitted) {
+    QQuickWindow window;
+    SubmittedPaneRenderer renderer(window.contentItem());
+    renderer.setSize({640, 320});
+    renderer.setHeatmapService(&lab::LabData::instance().service());
+    renderer.setActiveSymbol("BTC-USD"); renderer.view()->setTimeframe(60000);
+    renderer.view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    qint64 clock = 1000;
+    renderer.setZoomClockForTest([&] { return clock; });
+    window.beforeSynchronizing();
+    const auto source = renderer.paneRenderSource();
+    EXPECT_FALSE(source->mapping.raster.valid);
+    std::unique_ptr<QSGNode> root(renderer.updatePaintNode(nullptr, nullptr));
+    const auto submitted = source->mapping.raster;
+    ASSERT_TRUE(submitted.valid);
+    EXPECT_EQ(submitted.colPxF, renderer.currentFrameContext().raster.colPxF);
+    renderer.view()->zoomClicks(1, 320, 160, true, false);
+    clock += 65;
+    renderer.updatePolish();
+    window.beforeSynchronizing(); // prepares glide inputs, without a dirty-item submission
+    EXPECT_NE(renderer.currentFrameContext().raster.colPxF, submitted.colPxF);
+    EXPECT_EQ(source->mapping.raster.colPxF, submitted.colPxF);
+    root.reset(renderer.updatePaintNode(root.release(), nullptr));
+    EXPECT_EQ(source->mapping.raster.colPxF, renderer.currentFrameContext().raster.colPxF);
+    EXPECT_NE(source->mapping.raster.colPxF, submitted.colPxF);
+    renderer.setParentItem(nullptr);
+}
+TEST(UgrInput, FlowAvailabilityTracksMatchingPublicationAndSymbolWithdrawal) {
+    QQuickView view;
+    view.rootContext()->setContextProperty("uiTheme", nullptr);
+    view.rootContext()->setContextProperty("dataSource", nullptr);
+    QmlSceneController scene(&view); // production registers both PaneLayoutQml and ChartPaneItem
+    scene.loadQmlSource();
+    ASSERT_TRUE(scene.isValid()) << view.errors().value(0).toString().toStdString();
+    view.resize(1000, 600); view.rootObject()->setSize({1000, 600});
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>(); ASSERT_TRUE(renderer);
+    renderer->setHeatmapService(&lab::LabData::instance().service());
+    renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
+    view.beforeSynchronizing();
+    GoldenFlowSource source;
+    renderer->agentPort().bindFlowSource(source);
+    EXPECT_FALSE(renderer->layers()->flowDataAvailable());
+    source.deliver(paneViewLo, 40, 100'000, 3);
+    QElapsedTimer deadline; deadline.start();
+    while (!renderer->layers()->flowDataAvailable() && deadline.elapsed() < 5000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    ASSERT_TRUE(renderer->layers()->flowDataAvailable());
+    auto* cvd = view.rootObject()->findChild<QQuickItem*>("cvdPane"); ASSERT_TRUE(cvd);
+    EXPECT_EQ(cvd->height(), 96);
+    renderer->view()->setTimeframe(300000);
+    EXPECT_FALSE(renderer->layers()->flowDataAvailable());
+    EXPECT_EQ(cvd->height(), 0);
+    renderer->view()->setTimeframe(60000);
+    EXPECT_TRUE(renderer->layers()->flowDataAvailable());
+    renderer->setActiveSymbol("ETH-USD");
+    EXPECT_FALSE(renderer->layers()->flowDataAvailable());
+    EXPECT_EQ(cvd->height(), 0);
 }

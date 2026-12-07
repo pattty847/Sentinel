@@ -28,6 +28,7 @@ struct CvdPresentation {
         return hasData && dataReset == reset &&
             dataTimeframeMs == std::max<int64_t>(1000, timeframeMs);
     }
+    bool operator==(const CvdPresentation&) const = default;
     bool drawable(int64_t timeframeMs) const { return stripPx > 0 && matches(timeframeMs); }
 
 };
@@ -78,6 +79,7 @@ private:
     CvdMailbox& mailbox_;
     CvdPresentation& presentation_;
     CvdFeedPorts ports_;
+    std::function<void()> refreshAvailability_;
     FlowBufferAccess buffer_;
     QTimer timer_;
     QMetaObject::Connection sourceConnection_;

@@ -3,8 +3,13 @@
 #include <QPointer>
 #include <QtQml/qqmlregistration.h>
 #include <memory>
+#include <cstdint>
 
-namespace chart_panes { struct Link; }
+namespace chart_panes {
+struct Link;
+// Render-thread diagnostic for a retained pane root (no GUI object access).
+uint64_t drawCount(const QSGNode*);
+}
 // One retained scene-graph item per indicator/time-axis pane. Provider binding is
 // GUI-only; the render callback captures a plain link, never the item or provider.
 class ChartPaneItem : public QQuickItem {

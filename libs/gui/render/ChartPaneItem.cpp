@@ -5,6 +5,7 @@
 #include "FrameProfiler.hpp"
 #include "SentinelLogging.hpp"
 #include <QQuickWindow>
+#include <array>
 
 namespace chart_panes {
 class Root;
@@ -38,18 +39,42 @@ public:
         auto frame = paneFrame(source.mapping, plot, gutter_);
         frame.context.itemBounds.setWidth(bounds_.width() - gutter_);
         if (profile) profiler_.mark(FrameProfiler::Context);
-        draw(frame, source);
+        if (changed(frame, source)) draw(frame, source);
         if (profile) {
             profiler_.mark(FrameProfiler::TextEnd);
             const auto report = profiler_.endFrame();
             if (!report.isEmpty()) sLog_Render(report << " pane=" << name());
         }
     }
+    uint64_t drawCount() const { return draws_; }
 private:
+    struct Key {
+        QRectF bounds;
+        double gutter, plotWidth;
+        qint64 atlas, timeframe;
+        uint64_t revision;
+        chart::CvdPresentation look;
+        std::array<double, 6> time;
+        bool valid;
+        bool operator==(const Key&) const = default;
+    };
+    bool changed(const chart::ChartFrame& frame, const PaneRenderSource& source) {
+        source.cvd->sync();
+        const auto& cam = frame.context.raster;
+        const bool timeAxis = kind_ == ChartPaneItem::TimeAxis;
+        const Key next{bounds_, gutter_, frame.context.surfaceBounds.width(), source.atlas.image().cacheKey(),
+            frame.context.time.activeTimeframeMs, timeAxis ? source.timeText->revision : source.cvd->revision(),
+            timeAxis ? chart::CvdPresentation{} : source.cvd->presentation(),
+            {cam.leftF, cam.colPxF, double(cam.tfMs), cam.dpr, cam.drawnStartMs, cam.drawnEndMs}, cam.valid};
+        if (draws_ && next == key_) return false;
+        key_ = next;
+        return true;
+    }
     const char* name() const {
         return kind_ == ChartPaneItem::Cvd ? "cvd" : kind_ == ChartPaneItem::Footer ? "footer" : "timeAxis";
     }
     void draw(const chart::ChartFrame& frame, const PaneRenderSource& source) {
+        ++draws_;
         text_.beginFrame(textRoot_, window_, source.atlas);
         if (layer_) {
             layer_->sync(frame);
@@ -76,8 +101,11 @@ private:
     QRectF bounds_;
     double gutter_ = 0;
     FrameProfiler profiler_;
+    Key key_{};
+    uint64_t draws_ = 0;
 };
 void Link::sync() const { if (root && visible) root->sync(); }
+uint64_t drawCount(const QSGNode* node) { return static_cast<const Root*>(node)->drawCount(); }
 } // namespace chart_panes
 
 ChartPaneItem::ChartPaneItem(QQuickItem* parent) : QQuickItem(parent), link_(std::make_shared<chart_panes::Link>()) {

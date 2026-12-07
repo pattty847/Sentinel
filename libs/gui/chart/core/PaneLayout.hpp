@@ -35,6 +35,22 @@ public:
         panes_ = std::move(panes);
         return true;
     }
+    // Fixed flow composition: remove the footer before shrinking CVD. A short
+    // chart reserves price's minimum even when an indicator's preferred size cannot fit.
+    static std::vector<PaneExtent> flowPanes(double height, double cvd, bool footer) {
+        constexpr double priceMin = 80, footerHeight = 55;
+        cvd = std::max(0.0, cvd);
+        const double cvdSpace = cvd > 0 ? cvd + 1 : 0;
+        footer = footer && height >= priceMin + cvdSpace + footerHeight + 1;
+        const double remaining = std::max(0.0, height - priceMin - (footer ? footerHeight + 1 : 0));
+        cvd = std::min(cvd, std::max(0.0, remaining - 1));
+        PaneLayout layout;
+        std::vector<PaneSpec> panes{{1, 0, priceMin, true, true}};
+        if (footer) panes.push_back({3, footerHeight, footerHeight, false, false});
+        if (cvd > 0) panes.push_back({2, cvd, std::min(cvd, 24.0), false, true});
+        layout.setPanes(std::move(panes));
+        return layout.layout(height);
+    }
     std::vector<PaneExtent> layout(double height) const {
         std::vector<PaneExtent> out;
         if (panes_.empty()) return out;

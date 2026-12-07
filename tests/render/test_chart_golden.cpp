@@ -189,6 +189,11 @@ struct Harness {
         volume->setTimeframeMs(60000);
         QObject::connect(candles, &QQuickItem::visibleChanged, volume,
                          [volume, this] { volume->setVisible(candles->isVisible()); });
+        // QQuickRenderControl::sync() does not emit afterSynchronizing (the window render loops do), so the
+        // bubble node would never take the frame's data: deliver it between sync and render, as a loop would.
+        QObject::connect(scene.window(), &QQuickWindow::beforeRendering, scene.window(), [this] {
+            QMetaObject::invokeMethod(scene.window(), "afterSynchronizing", Qt::DirectConnection);
+        }, Qt::DirectConnection);
     }
     void addBubbles() {
         bubbles = new TradeBubbleOverlayItem; // parented after construction, as QML does: the item connects on windowChanged
@@ -196,11 +201,6 @@ struct Harness {
         bubbles->setSize(ugr->size());
         bubbles->setRenderer(ugr);
         bubbles->setZ(chart::depth(chart::ChartDepth::BubblesAbove));
-        // QQuickRenderControl::sync() does not emit afterSynchronizing (the window render loops do), so the
-        // bubble node would never take the frame's data: deliver it between sync and render, as a loop would.
-        QObject::connect(scene.window(), &QQuickWindow::beforeRendering, scene.window(), [this] {
-            QMetaObject::invokeMethod(scene.window(), "afterSynchronizing", Qt::DirectConnection);
-        }, Qt::DirectConnection);
     }
     ~Harness() {
         candles->setCandleBuffer(nullptr);
@@ -386,10 +386,10 @@ std::vector<Scene> scenes() {
         if (h.ugr->footprintPresentation()->previous != chart::FootprintStage::Cells) throw Failure("scene 14 is not the Cells stage");
         if (pixels(h.image) == plain) throw Failure("the footprint bands drew nothing");
     }});
-    s.push_back({"15.cvd-strip", [](Harness& h) { // price, CVD with its own gutter, then the fixed flow table
+    s.push_back({"15.cvd-strip", [](Harness& h) { // price, fixed flow table, then CVD with its own gutter
         useViewport(h);
         chart::PaneLayout layout;
-        layout.setPanes({{1, 0, 80, true, true}, {2, 80, 24, false, true}, {3, 55, 55, false, false}});
+        layout.setPanes({{1, 0, 80, true, true}, {3, 55, 55, false, false}, {2, 80, 24, false, true}});
         const auto panes = layout.layout(320);
         h.ugr->setSize({584, panes[0].height});
         h.candles->setSize(h.ugr->size());
@@ -397,14 +397,11 @@ std::vector<Scene> scenes() {
         for (int i = 1; i < 3; ++i) {
             auto* pane = new ChartPaneItem(h.scene.window()->contentItem());
             pane->setMappingProvider(h.ugr);
-            pane->setKind(i == 1 ? ChartPaneItem::Cvd : ChartPaneItem::Footer);
+            pane->setKind(i == 1 ? ChartPaneItem::Footer : ChartPaneItem::Cvd);
             pane->setPosition({0, panes[size_t(i)].top});
             pane->setSize({640, panes[size_t(i)].height});
             pane->setGutterWidth(56);
         }
-        QObject::connect(h.scene.window(), &QQuickWindow::beforeRendering, h.scene.window(), [&h] {
-            QMetaObject::invokeMethod(h.scene.window(), "afterSynchronizing", Qt::DirectConnection);
-        }, Qt::DirectConnection);
         h.ugr->layers()->setCvdReset("visible");
         h.ugr->layers()->setFlowFooter(true);
         h.ugr->layers()->setCvdStripPx(80);

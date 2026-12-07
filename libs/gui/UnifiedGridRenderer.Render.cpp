@@ -22,7 +22,6 @@ void UnifiedGridRenderer::prepareSyncFrame() {
         m_clock.frame, m_timeAuthority, {m_visibility.heatmapEnabled(), m_visibility.footprintEnabled(), m_visibility.tpoEnabled(), m_visibility.volumeProfileEnabled(), double(m_visibility.ladderWidthPx())});
     if (profile) m_frameProfiler.mark(FrameProfiler::Context);
     const auto& frame = m_frames.producer.produce(inputs, *m_heatmapPort, m_frames.published);
-    m_layers.panes->mapping = m_frames.published.current();
     if (frame.rasterChanged) {
         const auto& cam = frame.rest;
         const auto& in = inputs.camera.raster;
@@ -47,6 +46,7 @@ QSGNode* UnifiedGridRenderer::updateGpuPaintNode(QSGNode* oldNode, FrameContext&
     m_layers.registry.updateNodes(sync, {window(), root, m_layers.text.renderer, m_layers.text.atlas,
                                          m_layers.text.atlasBuilt, profile ? &m_frameProfiler : nullptr});
     m_bubbles.publish(frame.mapping, m_layers.footprintCells.drawingNumbers());
+    m_layers.panes->mapping = m_frames.published.current();
     m_frames.ack.submitted(frame);
     if (profile) {
         const QString report = m_frameProfiler.endFrame();
