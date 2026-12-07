@@ -4402,6 +4402,16 @@ TEST(UgrTickCpu, VisibleLiquidityUsesCurrentCellsOutsideTheColourWindow) {
     EXPECT_DOUBLE_EQ(range.hi, expectedHi);
     EXPECT_LT(range.lo, settings.sensitivityMin);
     EXPECT_GT(range.hi, settings.sensitivityMax);
+    // Tick brightness: the ends are at the reference tick (the sensitivity's terms). A
+    // reference price of 5,000 makes Tref $0.5, so these $1 cells divide by 2^k.
+    layer.setReferencePrice(5'000);
+    ASSERT_DOUBLE_EQ(layer.referenceTick(), 0.5);
+    const double factor = heatmap::gpu::tickSizeFactor(1.0, layer.drawStyle().tick);
+    EXPECT_NEAR(factor, std::pow(2.0, heatmap::gpu::tickBrightnessExponent()), 1e-12);
+    const auto scaled = layer.visibleLiquidityRange();
+    ASSERT_TRUE(scaled.valid);
+    EXPECT_DOUBLE_EQ(scaled.lo, expectedLo / factor);
+    EXPECT_DOUBLE_EQ(scaled.hi, expectedHi / factor);
     layer.setSymbol("TINY-USD");
     EXPECT_FALSE(layer.visibleLiquidityRange().valid);
     layer.setService(nullptr);

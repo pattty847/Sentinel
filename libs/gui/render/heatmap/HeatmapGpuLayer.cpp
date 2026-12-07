@@ -166,6 +166,7 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     autoPriceTick_.reset();
     invalidateTickProposal();
     lastLiveEndMs_ = 0;
+    referenceTick_ = 0; // the new symbol's price latches its own
     resetLabels(true); // the old symbol's labels never draw on the new picture
     refreshStyle();
     autoUnits_ = 0; // Auto evaluates fresh on the new symbol's data
@@ -275,6 +276,17 @@ void HeatmapGpuLayer::setTone(PaletteTone tone) {
     palette_ = makePalette(gradientsFor(settings_), tone_);
 }
 
+void HeatmapGpuLayer::setReferencePrice(double price) {
+    if (referenceTick_ > 0 || symbol_.empty()) return;
+    const double tick = referenceTickFor(price);
+    if (!(tick > 0)) return;
+    referenceTick_ = tick;
+    refreshStyle();
+    sLog_Render("heatmap reference tick: symbol=" << symbol_ << " price=" << price << " tick=" << tick
+                << " k=" << style_.tick.exponent);
+    emit frameRequested();
+}
+
 void HeatmapGpuLayer::setTickMemory(const ManualTickMemory &memory) {
     tickMemory_ = memory;
     invalidateTickProposal();
@@ -297,6 +309,7 @@ void HeatmapGpuLayer::refreshStyle() {
     style_.codeFloor = window.floor;
     style_.codeRange = window.range;
     style_.opacity = float(std::clamp(settings_.opacity, 0.0, 1.0));
+    style_.tick = {referenceTick_, tickBrightnessExponent(), displayScale_.codesPerOctave};
 }
 
 void HeatmapGpuLayer::adoptDisplayScale(const SpanSet &snapshot) {
@@ -840,7 +853,10 @@ HeatmapGpuLayer::LiquidityRange HeatmapGpuLayer::visibleLiquidityRange() const {
         }
     }
     range.valid = std::isfinite(range.lo) && range.hi > range.lo;
-    if (!range.valid) range = {};
+    if (!range.valid) return {};
+    const double factor = tickSizeFactor(tick, style_.tick);
+    range.lo /= factor;
+    range.hi /= factor;
     return range;
 }
 

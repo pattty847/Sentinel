@@ -63,6 +63,12 @@ public:
     void setSettings(const HeatmapChartSettings &settings, bool explicitManualTick = false);
     const HeatmapChartSettings &settings() const { return settings_; }
     void setTone(PaletteTone tone);
+    // The chart's reference price (PriceCameraLimits referencePrice; 0 = unknown). The
+    // first positive one after a symbol change latches the symbol's reference tick
+    // (referenceTickFor): the tick the sensitivity window applies at, which panning,
+    // zooming and later prices never move (HeatmapPalette.hpp, tick brightness).
+    void setReferencePrice(double price);
+    double referenceTick() const { return referenceTick_; }
     // Process-wide Manual tick memory (owner decision 5), loaded by the host.
     void setTickMemory(const ManualTickMemory &memory);
     const ManualTickMemory &tickMemory() const { return tickMemory_; }
@@ -195,7 +201,8 @@ public:
     std::shared_ptr<const HeatmapPalette> palette() const { return palette_; }
     // The liquidity (base-asset quantity, as sensitivityMin/Max) of valid cells
     // in the visible view from the latest current label result: the range slider's
-    // ends. valid false until one arrived; kept while the label gate is closed.
+    // ends. Like the sensitivity, at the reference tick: cell sizes divided by
+    // (T / Tref)^k. valid false until one arrived; kept while the label gate is closed.
     struct LiquidityRange {
         double lo = 0, hi = 0;
         bool valid = false;
@@ -256,6 +263,7 @@ private:
     PaletteTone tone_;
     std::shared_ptr<const HeatmapPalette> palette_;
     DrawStyle style_;
+    double referenceTick_ = 0; // latched per symbol (setReferencePrice); 0 = unknown
     recording::SizeScale displayScale_;
     bool displayScaleKnown_ = false;
     std::shared_ptr<const SpanSet> snapshot_;

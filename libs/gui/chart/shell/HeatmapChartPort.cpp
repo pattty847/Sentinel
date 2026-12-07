@@ -35,6 +35,9 @@ bool HeatmapChartPort::setAutoPriceTick(std::optional<int64_t> units) {
 void HeatmapChartPort::setView(const heatmap::gpu::ViewWindow& drawn, bool priceKnown) {
     if (layer_) layer_->setView(drawn, priceKnown);
 }
+void HeatmapChartPort::setReferencePrice(double price) {
+    if (layer_) layer_->setReferencePrice(price);
+}
 
 void HeatmapChartPort::chooseTickForView(const heatmap::gpu::ViewWindow& view) {
     if (layer_) layer_->chooseTickForView(view);

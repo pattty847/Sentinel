@@ -78,9 +78,13 @@ public:
     FrameInputs frameInputs(const QRectF& bounds, double dpr, const QElapsedTimer& clock,
                             const TimeAuthority& time, FrameContext::OverlayActivationSet overlays) const;
 
+    // Installs the zoom limits and gives the heatmap the reference price they use
+    // (IHeatmapViewSink::setReferencePrice).
     void applyGpuLimits();
     // The price zoom limits now (PriceCameraLimits): the data's finest preset and the price.
     PriceSpanLimits priceLimits();
+    // The reference price now (PriceCameraLimits referencePrice; 0 = unknown).
+    double referencePriceNow();
     void syncGpuView();
     void setGpuViewportSelf(qint64 start, qint64 end, double priceMin, double priceMax,
                             bool preservePlacement = false);

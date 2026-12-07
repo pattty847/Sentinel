@@ -195,6 +195,8 @@ The process-only `--api-port N` override moves the Agent API off `gui.api_port` 
 
 The palette (`palette_preset`, or `Custom` with `bid_gradient`/`ask_gradient`) and `sensitivity_min`/`sensitivity_max` are chart settings (S6b): `HeatmapTileNode` samples a 512-texel palette image with the tone mapping `heatmap.gamma`, `contrast` and `shader_floor` (the retired legacy renderer's colours, matched in S6). The chart menu's Heatmap palette entries write `palettePreset`.
 
+**Tick brightness.** `sensitivity_min`/`sensitivity_max` apply at the symbol's reference tick: the {1,2,5}x10^k step nearest one basis point of its reference price (the price the chart's zoom-out limit uses), latched for the symbol on its first known price (BTC near $90,000 -> $10, ETH near $3,500 -> $0.5). A coarser tick sums the sizes of the finer rows it covers, so a picture drawn at tick T is coloured with the window scaled by (T / Tref)^k in size (both ends shift by k octaves per doubling of the tick; the range stays). Each picture of a tick crossfade or hold, and the labels, use the window of their own tick; the liquidity slider's ends are converted to the reference tick. k defaults to 0.7; `SENTINEL_HEATMAP_TICK_BRIGHTNESS` (a number in [0, 1.5], read once at start; anything else keeps 0.7 and logs a warning) sets it, and 0 colours every tick with the uncorrected window. Before a reference price is known there is no correction.
+
 On first use, per-chart defaults come from the client YAML keys below (also supported under `client.heatmap`). Persisted values override those defaults. `HeatmapSettingsStore` uses `QSettings("Sentinel", "SentinelTerminal")`, `heatmap/<chartId>/<field>` with camelCase field names; the main chart ID is `main`. Named layout save/restore snapshots the persisted model under `layouts/<name>/heatmap/<chartId>/<field>`. `_last_session` never saves or restores heatmap settings, preventing stale close-time snapshots from overwriting live changes after a crash. Agent API patches with `persist:false` affect only that process and are excluded from later unrelated persisted patches and named snapshots. Shared manual tick choices live under `heatmap/manualTick/<symbol>/<timeframeMs>` and are independent of layouts. Names are escaped as path segments. Malformed stored fields fall back to their configured defaults.
 
 | YAML key | Default | Validation / meaning |
@@ -207,8 +209,8 @@ On first use, per-chart defaults come from the client YAML keys below (also supp
 | `show_band_edges` | false | Boolean; retained in config and settings storage, with no main-chart effect or settings-dialog control. The lab has its own band-edge toggle. |
 | `palette_preset` | `Electric` | `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, `Custom` |
 | `bid_gradient`, `ask_gradient` | black-to-cyan / black-to-orange | 2..16 `{position, color}` stops; strictly increasing positions, first 0 and last 1; `#RRGGBB` or `#RRGGBBAA` |
-| `sensitivity_min` | 0.05 | 10^-9..10^12, base quantity |
-| `sensitivity_max` | 50 | 10^-9..10^15; raised to twice min when <= min |
+| `sensitivity_min` | 0.05 | 10^-9..10^12, base quantity at the reference tick |
+| `sensitivity_max` | 50 | 10^-9..10^15; raised to twice min when <= min; at the reference tick |
 | `opacity` | 1 | 0..1 |
 | `gpu_cap_bytes` | 335544320 (320 MiB) | Integer 1 MiB..4 GiB per chart |
 | `upload_budget_bytes` | 8388608 (8 MiB) | Integer 1..min(128 MiB, GPU cap) |

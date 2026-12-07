@@ -11,6 +11,9 @@ struct Grid {
     nlohmann::json instrument;
     recording::RecorderConfig config(const std::filesystem::path& root) const;
 };
+// The {1,2,5}x10^k step nearest `target` (arithmetic distance; ties upward);
+// 0 for a non-positive or non-finite target.
+double nearestOneTwoFive(double target);
 // Reference = latest snapshot at/before the day's start, otherwise the first
 // snapshot in the day. Nearest 1-2-5 step (arithmetic distance; ties upward).
 // Near and deep share the derived tick unless overridden; BTC retains $1/$5.

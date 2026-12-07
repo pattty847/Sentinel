@@ -65,6 +65,9 @@ class IHeatmapViewSink {
 public:
     virtual ~IHeatmapViewSink() = default;
     virtual void setView(const heatmap::gpu::ViewWindow& drawn, bool priceKnown) = 0;
+    // The chart's reference price (PriceCameraLimits referencePrice; 0 = unknown): the
+    // heatmap latches its reference tick per symbol from the first positive one.
+    virtual void setReferencePrice(double) {}
 };
 
 using CandleBar = CandleSeriesBuffer::CandleBar;

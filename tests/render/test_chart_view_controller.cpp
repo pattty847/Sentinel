@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 #include <cmath>
+#include <vector>
 
 namespace {
 
@@ -43,7 +44,9 @@ struct FakeEnvironment final : chart::IChartEnvironment, chart::ITickOracle {
 
 struct FakeSink final : chart::IHeatmapViewSink {
     int setViewCalls = 0;
+    std::vector<double> references;
     void setView(const heatmap::gpu::ViewWindow&, bool) override { ++setViewCalls; }
+    void setReferencePrice(double price) override { references.push_back(price); }
 };
 
 TEST(ChartViewController, DetachedEnvironmentDoesNotApplyLimitsOrPublishView) {
@@ -61,6 +64,7 @@ TEST(ChartViewController, DetachedEnvironmentDoesNotApplyLimitsOrPublishView) {
     EXPECT_EQ(controller.viewPtr()->minTimeSpanMs(), 0.0);
     EXPECT_EQ(controller.viewPtr()->maxTimeSpanMs(), 0.0);
     EXPECT_EQ(sink.setViewCalls, 0);
+    EXPECT_TRUE(sink.references.empty());
 }
 
 TEST(ChartViewController, LivePriceUsesBookThenTradeThenRecentMidThenDetachedZero) {
@@ -159,6 +163,8 @@ TEST(PriceCameraLimits, TheControllerLimitFollowsTheReferenceChain) {
     controller.flags().reseedPrice = true;
     controller.applyGpuLimits();
     EXPECT_DOUBLE_EQ(controller.viewPtr()->maxPriceSpan(), 0) << "a symbol switch pending: no limit";
+    // The heatmap gets the same reference price (its tick brightness latches the first).
+    EXPECT_EQ(sink.references, (std::vector<double>{103, 600, 97'000, 0}));
 }
 
 } // namespace
