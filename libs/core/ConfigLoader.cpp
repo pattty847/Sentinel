@@ -246,7 +246,6 @@ void parseClientConfig(const std::string& filePath, ClientConfig& cfg) {
     }
 
     if (heatmapNode) {
-        readScalar(heatmapNode, "manual_tick", cfg.heatmap.manualTick);
         readScalar(heatmapNode, "crossfade_ms", cfg.heatmap.crossfadeMs);
         readScalar(heatmapNode, "show_band_edges", cfg.heatmap.showBandEdges);
         readScalar(heatmapNode, "palette_preset", cfg.heatmap.palettePreset);

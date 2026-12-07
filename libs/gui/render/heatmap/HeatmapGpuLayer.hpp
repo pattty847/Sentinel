@@ -119,6 +119,7 @@ public:
     const std::string &symbol() const { return symbol_; }
     bool manualTickLocked() const { return manualUnits_ > 0; }
     int64_t manualTickUnits() const { return manualUnits_; }
+    void resetManualTick();
     int64_t tickUnits() const { return tickUnits_; } // chosen for the last frame
     double priceScale() const;
     double tickPrice() const { return tickUnits_ > 0 ? fromUnits(tickUnits_, priceScale()) : 0.0; }
@@ -275,6 +276,7 @@ private:
     int64_t manualUnits_ = 0;
     ManualTickMemory tickMemory_;
     std::vector<int64_t> offered_;
+    std::shared_ptr<const ResolutionSummary> presetResolution_; // keeps the scanned identity alive
     // Tick state (written in prepareFrame while the GUI thread is blocked).
     int64_t tickUnits_ = 0, postedTickUnits_ = -1;
     struct TickKey {

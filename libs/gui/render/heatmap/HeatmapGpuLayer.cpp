@@ -80,6 +80,7 @@ void HeatmapGpuLayer::forgetService() {
     snapshot_.reset();
     live_.reset();
     resolution_.reset();
+    presetResolution_.reset();
     resetLabels(false);
     service_ = nullptr;
     serviceHook_ = 0;
@@ -131,6 +132,7 @@ void HeatmapGpuLayer::destroyController() {
     snapshot_.reset();
     live_.reset();
     resolution_.reset();
+    presetResolution_.reset();
     tickUnits_ = 0;
     proposedTickUnits_.store(0, std::memory_order_relaxed);
     postedTickUnits_ = -1;
@@ -159,6 +161,7 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     tickKey_ = {};
     invalidateTickProposal();
     offered_.clear();
+    presetResolution_.reset();
     emit presetsChanged();
     restoreTick();
     if (hadTick) emit tickChanged();
@@ -176,6 +179,7 @@ void HeatmapGpuLayer::setTimeframeMs(int64_t tfMs) {
     postedTickUnits_ = -1;
     tickKey_ = {};
     offered_.clear();
+    presetResolution_.reset();
     emit presetsChanged();
     restoreTick();
     if (hadTick) emit tickChanged();
@@ -280,6 +284,14 @@ void HeatmapGpuLayer::adoptDisplayScale(const SpanSet &snapshot) {
     }
 }
 
+void HeatmapGpuLayer::resetManualTick() {
+    tickMemory_.erase(symbol_, tfMs_);
+    invalidateTickProposal();
+    restoreTick();
+    noteLimits();
+    emit frameRequested();
+}
+
 void HeatmapGpuLayer::restoreTick() {
     const int64_t next = tickMemory_.get(symbol_, tfMs_).value_or(0);
     if (next != manualUnits_) {
@@ -298,7 +310,10 @@ void HeatmapGpuLayer::resolveDefaultTick() {
     });
     // Sources arrive separately. A coarse first page must not lock out a closer
     // reference preset arriving later; losing coverage never moves the chosen default.
-    if (manualUnits_ > 0 && std::abs(double(manualUnits_) - target) <= std::abs(double(*nearest) - target)) return;
+    const double distance = std::abs(double(*nearest) - target);
+    const double previousDistance = std::abs(double(manualUnits_) - target);
+    if (manualUnits_ > 0 && (previousDistance < distance ||
+                            (previousDistance == distance && manualUnits_ <= *nearest))) return;
     manualUnits_ = *nearest;
     invalidateTickProposal();
     emit tickChanged();
@@ -412,8 +427,14 @@ int64_t HeatmapGpuLayer::oldestAvailableMs() const {
 
 void HeatmapGpuLayer::refreshPresets() {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return;
+    // The controller preserves this immutable identity across liquidity-only live
+    // updates. Holding its owner prevents address reuse from hiding a later grid.
+    auto resolution = resolution_ && resolution_->tfMs == tfMs_ ? resolution_
+        : std::shared_ptr<const ResolutionSummary>(snapshot_, &snapshot_->resolution);
+    if (resolution == presetResolution_) return;
+    presetResolution_ = std::move(resolution);
     int64_t finest = 0;
-    const auto &summary = currentSummary();
+    const auto &summary = *presetResolution_;
     for (const auto &column : summary.columns)
         for (const auto &source : column.sources)
             if (source.commonUnits > 0) finest = finest ? std::min(finest, source.commonUnits) : source.commonUnits;

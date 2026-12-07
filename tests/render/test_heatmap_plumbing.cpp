@@ -407,6 +407,7 @@ TEST_F(HeatmapPlumbing, SettingsRoundTripWorkspaceAndSharedTickMemory) {
     store.save("main", s);
     s.sensitivityMin = 0.05;
     s.sensitivityMax = 50;
+    s.manualTick = HeatmapChartSettings{}.manualTick; // choice payload is not a layout setting
     store.saveLayout("work", "main", {});
     store.save("main", {});
     EXPECT_EQ(store.restoreLayout("work", "main", {}), s);
@@ -439,10 +440,8 @@ TEST_F(HeatmapPlumbing, RetiredSavedKeyPreservesChartAndWorkspaceSettings) {
     HeatmapSettingsStore store(reread);
     auto expected = chartDefaults({});
 
-    expected.manualTick = 250;
     expected.opacity = 0.6;
     EXPECT_EQ(store.load("main", {}), expected);
-    expected.manualTick = 500;
     expected.opacity = 0.4;
     EXPECT_EQ(store.restoreLayout("work", "main", {}), expected);
     EXPECT_EQ(store.load("main", {}), expected);
@@ -458,7 +457,7 @@ TEST_F(HeatmapPlumbing, DefaultsComeFromYamlAndEveryNumericFieldClamps) {
     QSettings ini(dir.filePath("test.ini"), QSettings::IniFormat);
     HeatmapSettingsStore store(ini);
     auto s = store.load("main", config.heatmap);
-    EXPECT_EQ(s.manualTick, 250);
+    EXPECT_EQ(s.manualTick, HeatmapChartSettings{}.manualTick) << "manual_tick no longer supplies a chart default";
     EXPECT_EQ(s.crossfadeMs, 350);
     EXPECT_TRUE(s.showBandEdges); EXPECT_EQ(s.palettePreset, "Fire"); EXPECT_EQ(s.opacity, 0.7);
     EXPECT_EQ(s.sensitivityMin, 1); EXPECT_EQ(s.sensitivityMax, 100); EXPECT_EQ(s.gpuCapBytes, 64ull << 20);
@@ -556,6 +555,25 @@ TEST_F(HeatmapPlumbing, UnrelatedSettingsPreserveTheRememberedSymbolTick) {
     EXPECT_EQ(store.loadManualTicks().get("BTC-USD", kMinuteMs), 5000);
 }
 
+TEST_F(HeatmapPlumbing, ManualTickPersistsOnlyInSymbolTimeframeMemory) {
+    QTemporaryDir dir;
+    QSettings ini(dir.filePath("test.ini"), QSettings::IniFormat);
+    HeatmapSettingsStore store(ini);
+    auto settings = chartDefaults({});
+    ASSERT_TRUE(store.applyChartPatch("main", settings, {{"manualTick", 500}, {"opacity", 0.7}},
+                                      true, {}, "BTC-USD", kMinuteMs).isEmpty());
+    store.saveLayout("work", "main", {});
+    EXPECT_FALSE(ini.contains("heatmap/main/manualTick"));
+    EXPECT_FALSE(ini.contains("layouts/work/heatmap/main/manualTick"));
+    EXPECT_EQ(store.loadManualTicks().get("BTC-USD", kMinuteMs), 500);
+    ini.setValue("heatmap/main/manualTick", 2500);
+    ini.setValue("layouts/work/heatmap/main/manualTick", 5000);
+    EXPECT_EQ(store.load("main", {}).manualTick, chartDefaults({}).manualTick) << "old chart key is ignored";
+    EXPECT_EQ(store.restoreLayout("work", "main", {}).manualTick, chartDefaults({}).manualTick);
+    EXPECT_EQ(store.loadManualTicks().get("BTC-USD", kMinuteMs), 500);
+    EXPECT_EQ(store.load("main", {}).opacity, 0.7);
+}
+
 TEST_F(HeatmapPlumbing, RetiredAutoTickKeysAreIgnoredAndNeverWritten) {
     QTemporaryDir dir;
     const QString path = dir.filePath("ticks.ini");
@@ -583,7 +601,6 @@ TEST_F(HeatmapPlumbing, RetiredAutoTickKeysAreIgnoredAndNeverWritten) {
     QSettings ini(path, QSettings::IniFormat);
     HeatmapSettingsStore store(ini);
     auto expected = chartDefaults({});
-    expected.manualTick = 500;
     expected.opacity = 0.6;
     EXPECT_EQ(store.load("main", {}), expected);
     EXPECT_EQ(store.restoreLayout("work", "main", {}), expected);

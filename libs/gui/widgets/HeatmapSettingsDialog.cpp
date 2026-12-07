@@ -465,7 +465,6 @@ QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
                                 "timeZone",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
-    if (tab == "Tick") return {"manualTick"};
     if (tab == "Look")
         return {"palettePreset", "bidGradient", "askGradient", "opacity",
                 "crossfadeMs", "showBandEdges", "smoothZoomOut", "paperPositionStyle", "bubblesOverFootprint"};
@@ -531,11 +530,12 @@ QPushButton *HeatmapSettingsDialog::resetButton(const QString &tab, QWidget *par
     auto *button = new QPushButton("Reset " + tab + " to defaults", parent);
     button->setObjectName("reset" + tab);
     button->setProperty("settingsRole", "quiet");
-    button->setToolTip("Restore the configured defaults for " + tab + ". Use it to undo changes on this tab."
+    button->setToolTip(tab == "Tick" ? "Forget this symbol/timeframe's tick choice and return to its reference default."
+                      : "Restore the configured defaults for " + tab + ". Use it to undo changes on this tab."
                       + (tab == "Chart" ? " Candle style is not reset." : ""));
     connect(button, &QPushButton::clicked, this, [this, tab] {
         if (!m_model) return;
-        const auto error = m_model->resetKeys(tabKeys(tab));
+        const auto error = tab == "Tick" ? m_model->resetManualTick() : m_model->resetKeys(tabKeys(tab));
         QString budgetError;
         if (tab == "Budgets") budgetError = m_model->setBudgets(m_model->defaultBudgets());
         // Renderer-backed controls return to their configured values too.

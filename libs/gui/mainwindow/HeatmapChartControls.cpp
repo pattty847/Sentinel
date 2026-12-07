@@ -28,6 +28,10 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
     m_indicatorTimer->setInterval(kIndicatorMs);
     connect(m_indicatorTimer, &QTimer::timeout, this, &HeatmapChartControls::syncNow);
     connect(m_model, &heatmap::HeatmapSettingsModel::changed, this, &HeatmapChartControls::onModelChanged);
+    connect(m_model, &heatmap::HeatmapSettingsModel::manualTickReset, this, [this] {
+        if (auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr) layer->resetManualTick();
+        syncNow();
+    });
     DisplayTime::instance().setZone(DisplayTime::parse(m_model->settings().timeZone));
     // A system zone change in Local mode reaches the cached header text too.
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, &HeatmapChartControls::scheduleSync);

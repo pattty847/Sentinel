@@ -509,6 +509,69 @@ TEST(HeatmapTickChoice, RememberedManualTickWinsOverReferenceDefault) {
     }
 }
 
+// Repeated live notifications of one immutable resolution must not rebuild the
+// preset menu. A finer source arriving later must still replace a coarse default.
+TEST(HeatmapTickChoice, PresetsReuseResolutionAndStillResolveLateData) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("BTC-USD");
+    layer.setTimeframeMs(minute);
+    layer.setSurface(800, 800, 1);
+    layer.setReferencePrice(46'500);
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "BTC-USD";
+    snapshot->tfMs = minute;
+    snapshot->priceScale = 100;
+    snapshot->priceScaleKnown = true;
+    auto summary = std::make_shared<heatmap::ResolutionSummary>(heatmap::ResolutionSummary{
+        minute, 100, {{epoch, {{"live", heatmap::BucketState::Present, {1000}, 1000, {{0, 100'000'000}}}}}}});
+    const ViewWindow view{double(epoch), double(epoch + minute), 46'490, 46'510};
+    layer.chooseTickForTest(snapshot, summary, view);
+    ASSERT_EQ(layer.manualTickUnits(), 1000);
+    QCoreApplication::processEvents();
+    gAllocations = gBytes = 0;
+    gCount = true;
+    for (int i = 0; i < 100; ++i) layer.chooseTickForTest(snapshot, summary, view);
+    gCount = false;
+    EXPECT_EQ(gAllocations, 0u) << "unchanged resolution rebuilt presets";
+    auto finer = std::make_shared<heatmap::ResolutionSummary>(*summary);
+    finer->columns.front().sources.front().nativeTicks = {100};
+    finer->columns.front().sources.front().commonUnits = 100;
+    layer.chooseTickForTest(snapshot, finer, view);
+    EXPECT_EQ(layer.manualTickUnits(), 500);
+    EXPECT_EQ(layer.tickUnits(), 500);
+}
+
+TEST(HeatmapTickChoice, LateDefaultTieChoosesTheFinerPreset) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("TIE-USD");
+    layer.setTimeframeMs(minute);
+    layer.setSurface(800, 800, 1);
+    layer.setReferencePrice(46'500); // $5 * 75 price units/$ = 375, midway between 250 and 500
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "TIE-USD";
+    snapshot->tfMs = minute;
+    snapshot->priceScale = 75;
+    snapshot->priceScaleKnown = true;
+    snapshot->resolution = {minute, 75, {{epoch, {{"coarse", heatmap::BucketState::Present,
+                                                  {500}, 500, {{0, 100'000'000}}}}}}};
+    const ViewWindow view{double(epoch), double(epoch + minute), 46'490, 46'510};
+    layer.chooseTickForTest(snapshot, {}, view);
+    ASSERT_EQ(layer.manualTickUnits(), 500);
+    auto finer = std::make_shared<heatmap::ResolutionSummary>(snapshot->resolution);
+    finer->columns.front().sources.front().nativeTicks = {250};
+    finer->columns.front().sources.front().commonUnits = 250;
+    layer.chooseTickForTest(snapshot, finer, view);
+    EXPECT_EQ(layer.manualTickUnits(), 250);
+    EXPECT_EQ(layer.tickUnits(), 250);
+    heatmap::gpu::HeatmapGpuLayer fresh;
+    fresh.setSymbol("TIE-USD");
+    fresh.setTimeframeMs(minute);
+    fresh.setSurface(800, 800, 1);
+    fresh.setReferencePrice(46'500);
+    fresh.chooseTickForTest(snapshot, finer, view);
+    EXPECT_EQ(fresh.tickUnits(), 250) << "the same tie rule on first resolution";
+}
+
 TEST(HeatmapTickChoice, DISABLED_ChangedViewCost) {
     constexpr int kViews = 300;
     for (const auto &scenario : kScenarios) {

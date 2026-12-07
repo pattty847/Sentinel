@@ -42,6 +42,7 @@ public:
                                       const ClientHeatmapConfig &defaults);
     ManualTickMemory loadManualTicks() const;
     bool saveManualTick(const std::string &symbol, int64_t tfMs, int64_t units);
+    void removeManualTick(const std::string &symbol, int64_t tfMs);
     std::optional<SensitivityRange> loadSensitivity(const std::string &symbol) const;
     bool saveSensitivity(const std::string &symbol, SensitivityRange range);
     void removeSensitivity(const std::string &symbol);

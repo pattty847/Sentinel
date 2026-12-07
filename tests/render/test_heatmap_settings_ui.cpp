@@ -1861,6 +1861,7 @@ TEST(HeatmapSettingsDialogTest, EveryTabShowsTheModel) {
     t.store.saveSensitivity("BTC-USD", {0.2, 20});
     HeatmapSettingsModel model(t.store, "main", t.config);
     model.selectSymbol("BTC-USD");
+    ASSERT_TRUE(model.apply({{"manualTick", 500}}, false).isEmpty()); // explicit choice, not a chart default
     HeatmapSettingsDialog dialog(&model, nullptr);
     HeatmapChartControls controls(&model);
     controls.setDialog(&dialog);
@@ -2245,6 +2246,9 @@ TEST(HeatmapSettingsDialogTest, EveryWidgetWritesItsSettingLiveAndSaved) {
     saved.sensitivityMax = 50;
     saved.sensitivitySymbol.clear();
     saved.sensitivityReady = true;
+    saved.manualTick = HeatmapChartSettings{}.manualTick;
+    EXPECT_EQ(t.reloadTicks().get("BTC-USD", minute), 2000);
+    EXPECT_FALSE(t.settings.contains("heatmap/main/manualTick"));
     EXPECT_EQ(t.reload(), saved);
     ASSERT_TRUE(t.store.loadSensitivity("BTC-USD"));
     EXPECT_EQ(t.store.loadSensitivity("BTC-USD")->min, 0.5);
@@ -2295,13 +2299,55 @@ TEST(HeatmapSettingsDialogTest, ResetRestoresOnlyItsTab) {
     auto b = model.budgets();
     b.cpuCeiling = 2048 * MiB;
     ASSERT_TRUE(model.setBudgets(b).isEmpty());
-    HeatmapSettingsDialog dialog(&model, nullptr);
+    UnifiedGridRenderer renderer;
+    renderer.setSize({640, 320});
+    renderer.setActiveSymbol("BTC-USD");
+    renderer.view()->setTimeframe(int(minute));
+    HeatmapChartControls controls(&model);
+    controls.setRenderer(&renderer);
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    controls.setDialog(&dialog);
+    auto *layer = renderer.gpuHeatmapLayer();
+    layer->setReferencePrice(100'150); // the reference default is $10, not 100 raw units
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "BTC-USD";
+    snapshot->tfMs = minute;
+    snapshot->priceScale = 100;
+    snapshot->priceScaleKnown = true;
+    snapshot->resolution = {minute, 100, {{epoch, {{"test", heatmap::BucketState::Present,
+                                                  {100}, 100, {{0, 100'000'000}}}}}}};
+    const heatmap::gpu::ViewWindow view{double(epoch), double(epoch + minute), 100'140, 100'160};
+    layer->setSurface(640, 320, 1);
+    layer->chooseTickForTest(snapshot, {}, view);
+    ASSERT_EQ(layer->manualTickUnits(), 1000);
+    ASSERT_TRUE(t.store.saveManualTick("ETH-USD", minute, 50));
+    ASSERT_TRUE(t.store.saveManualTick("BTC-USD", 5 * minute, 2500));
     const auto d = model.defaultSettings();
     const auto click = [&](const char *name) { child<QPushButton>(dialog, name)->click(); };
 
-    click("resetTick");
+    for (const bool remembered : {false, true}) {
+        SCOPED_TRACE(remembered ? "remembered $20" : "reference $10");
+        if (remembered) controls.requestTickPreset(2000);
+        click("resetTick");
+        layer->chooseTickForTest(snapshot, {}, view);
+        EXPECT_FALSE(layer->tickMemory().get("BTC-USD", minute));
+        EXPECT_FALSE(model.manualTicks().get("BTC-USD", minute));
+        EXPECT_FALSE(t.reloadTicks().get("BTC-USD", minute));
+        EXPECT_FALSE(t.settings.contains("heatmap/manualTick/BTC-USD/60000"));
+        EXPECT_EQ(layer->manualTickUnits(), 1000);
+        EXPECT_EQ(layer->tickUnits(), 1000);
+        EXPECT_EQ(t.reloadTicks().get("ETH-USD", minute), 50);
+        EXPECT_EQ(t.reloadTicks().get("BTC-USD", 5 * minute), 2500);
+        heatmap::gpu::HeatmapGpuLayer restarted;
+        restarted.setSymbol("BTC-USD");
+        restarted.setTimeframeMs(minute);
+        restarted.setSurface(640, 320, 1);
+        restarted.setTickMemory(t.reloadTicks());
+        restarted.setReferencePrice(100'150);
+        restarted.chooseTickForTest(snapshot, {}, view);
+        EXPECT_EQ(restarted.tickUnits(), 1000) << "restart also uses the reference default";
+    }
     auto s = model.settings();
-    EXPECT_EQ(s.manualTick, d.manualTick);
     EXPECT_EQ(s.palettePreset, "Custom"); // other tabs untouched
 
     click("resetLook");
@@ -2330,7 +2376,10 @@ TEST(HeatmapSettingsDialogTest, ResetRestoresOnlyItsTab) {
     EXPECT_EQ(model.settings().showTelemetry, d.showTelemetry);
     auto pendingDefaults = d;
     pendingDefaults.sensitivityReady = false;
-    EXPECT_EQ(model.settings(), pendingDefaults);
+    pendingDefaults.sensitivitySymbol = "BTC-USD";
+    pendingDefaults.manualTick = 2000; // last explicit command payload; the resolved tick above is $10
+    EXPECT_EQ(model.settings(), pendingDefaults)
+        << QJsonDocument(heatmap::settingsJson(model.settings())).toJson().toStdString();
     EXPECT_EQ(t.reload(), d); // resets are saved
 }
 

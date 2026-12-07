@@ -88,16 +88,19 @@ struct SourceResolution {
     // every native constituent (binColumn's validity rule). Sorted, disjoint;
     // holes stay holes. For a banded source (today near) this is its band.
     std::vector<PriceRange> bands;
+    bool operator==(const SourceResolution &) const = default;
 };
 struct ColumnResolution {
     int64_t startMs = 0;
     std::vector<SourceResolution> sources; // present, gap or not-loaded sources
+    bool operator==(const ColumnResolution &) const = default;
 };
 // Tick-free: native ticks and band extents per column and source.
 struct ResolutionSummary {
     int64_t tfMs = 0;
     double priceScale = 100;
     std::vector<ColumnResolution> columns; // ascending startMs
+    bool operator==(const ResolutionSummary &) const = default;
 };
 // One source's columns in [startMs, endMs) (multiples of tfMs), composed at tfMs.
 ResolutionSummary summarizeResolution(const SparseColumns &composed, const std::string &source, int64_t tfMs,

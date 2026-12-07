@@ -826,7 +826,9 @@ void HeatmapSourceController::mergeLatestResolution() {
             ++at;
         }
     }
-    latestResolution_ = std::move(summary);
+    // Liquidity updates do not change resolution. Preserve its identity so the
+    // GUI can skip preset scans (and the tick chooser can reuse its decision).
+    if (!latestResolution_ || *latestResolution_ != *summary) latestResolution_ = std::move(summary);
 }
 void HeatmapSourceController::invalidateLive() {
     liveDirty_ = true;

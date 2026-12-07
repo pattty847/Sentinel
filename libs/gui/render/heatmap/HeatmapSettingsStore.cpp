@@ -89,7 +89,7 @@ Def stops(const char *k, std::vector<GradientStop> S::*f, const char *d) {
 }
 const std::vector<Def> &defs() {
     static const std::vector<Def> table{
-        integer("manualTick", &S::manualTick, 1, 1e12, "Manual heatmap tick in integer price units (price x priceScale), raised to a 1/2/2.5/5 x 10^k preset."),
+        integer("manualTick", &S::manualTick, 1, 1e12, "Explicit Manual tick choice in integer price units (price x priceScale), raised to a 1/2/2.5/5 x 10^k preset. Saved only for the current symbol/timeframe."),
         integer("crossfadeMs", &S::crossfadeMs, 0, 2000, "Blend old and new heatmap rows over this many milliseconds on a tick change; 0 switches at once."),
         flag("showBandEdges", &S::showBandEdges, "Draw the recorded book band edges on the heatmap."),
         choice("palettePreset", &S::palettePreset, palettes, "Heatmap colour scale; Custom uses bidGradient and askGradient.", "Unknown palettePreset"),
@@ -226,7 +226,6 @@ void clampSettings(HeatmapChartSettings &s) {
 }
 HeatmapChartSettings chartDefaults(const ClientHeatmapConfig &c) {
     HeatmapChartSettings s;
-    s.manualTick = c.manualTick;
     s.crossfadeMs = c.crossfadeMs;
     s.showBandEdges = c.showBandEdges;
     s.palettePreset = c.palettePreset;
@@ -291,7 +290,7 @@ HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, Heatmap
     const auto schema = settingsJson(defaults);
     QJsonObject patch;
     for (auto it = schema.begin(); it != schema.end(); ++it) {
-        if (it.key() == "sensitivityMin" || it.key() == "sensitivityMax") continue;
+        if (it.key() == "manualTick" || it.key() == "sensitivityMin" || it.key() == "sensitivityMax") continue;
         if (!settings_->contains(prefix + it.key())) continue;
         const QJsonValue value = QJsonValue::fromVariant(settings_->value(prefix + it.key()));
         // QSettings INI can return scalar strings. Decode against the schema;
@@ -317,7 +316,7 @@ void HeatmapSettingsStore::saveAt(const QString &prefix, HeatmapChartSettings va
     clampSettings(value);
     const auto json = settingsJson(value);
     for (auto it = json.begin(); it != json.end(); ++it) {
-        if (it.key() == "sensitivityMin" || it.key() == "sensitivityMax") {
+        if (it.key() == "manualTick" || it.key() == "sensitivityMin" || it.key() == "sensitivityMax") {
             settings_->remove(prefix + it.key());
             continue;
         }
@@ -392,6 +391,9 @@ bool HeatmapSettingsStore::saveManualTick(const std::string &symbol, int64_t tf,
     if (!check.set(symbol, tf, units)) return false;
     settings_->setValue("heatmap/manualTick/" + segment(QString::fromStdString(symbol)) + "/" + QString::number(tf), qint64(units));
     return true;
+}
+void HeatmapSettingsStore::removeManualTick(const std::string &symbol, int64_t tf) {
+    settings_->remove("heatmap/manualTick/" + segment(QString::fromStdString(symbol)) + "/" + QString::number(tf));
 }
 std::optional<HeatmapSettingsStore::SensitivityRange> HeatmapSettingsStore::loadSensitivity(const std::string &symbol) const {
     if (symbol.empty()) return std::nullopt;

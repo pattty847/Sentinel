@@ -135,6 +135,14 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
     return {};
 }
 
+QString HeatmapSettingsModel::resetManualTick() {
+    const Context context = context_ ? context_() : Context{};
+    if (context.symbol.empty() || context.tfMs <= 0) return QStringLiteral("Waiting for a symbol and timeframe");
+    store_.removeManualTick(context.symbol, context.tfMs);
+    emit manualTickReset();
+    return {};
+}
+
 QString HeatmapSettingsModel::resetKeys(const QStringList &keys) {
     const auto defaults = settingsJson(defaultSettings());
     QJsonObject patch;

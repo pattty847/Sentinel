@@ -156,7 +156,6 @@ inline std::string recordingSourceProblem(const ServerConfig& config) {
 }
 
 struct ClientHeatmapConfig {
-    int64_t manualTick = 100;
     int crossfadeMs = 150;
     bool showBandEdges = false;
     std::string palettePreset = "Electric";
