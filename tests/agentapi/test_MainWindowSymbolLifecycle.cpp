@@ -1,3 +1,4 @@
+#include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
 #include "MainWindowGpu.h"
 #include "ChartModeController.h"

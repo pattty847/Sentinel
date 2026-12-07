@@ -20,8 +20,11 @@ public:
             return SessionManager::sessionContaining(time, static_cast<SessionManager::SessionType>(sessionType_)).startMs;
         if (!range_.contains(time)) {
             range_ = calendar_.containing(time, unit());
+            // A backend failure must not turn a period reset into a reset on
+            // every bar. Retain the former UTC calendar semantics as fallback.
+            if (!range_.isValid()) range_ = SessionCalendar(QTimeZone::utc()).containing(time, unit());
         }
-        return range_.isValid() ? range_.startMs : time;
+        return range_.startMs; // even an unrepresentable UTC date has a stable zero anchor
     }
 private:
     SessionCalendar::Unit unit() const {

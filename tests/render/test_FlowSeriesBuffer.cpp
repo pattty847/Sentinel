@@ -1,3 +1,4 @@
+#include "../support/FixedDisplayTime.hpp"
 #include <gtest/gtest.h>
 #include "datasources/FlowSeriesBuffer.hpp"
 #include "datasources/FlowTimingProbe.hpp"

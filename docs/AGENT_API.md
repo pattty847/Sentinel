@@ -104,7 +104,7 @@ curl -s 'http://127.0.0.1:17100/api/v1/screenshot?name=wheel&target=heatmap&afte
 
 `paperPositionStyle` is a per-chart look setting on `POST /api/v1/heatmap/settings`: `"tag"` (default) shows a compact side, size and live PnL pill on the visible entry line; `"band"` restores full-width entry-to-mark PnL shading. The tag hides when entry is off-screen. Both values apply live and are returned in `heatmap/state.settings`.
 
-`timeZoneId` is a per-chart setting on the same endpoint: `"local"` (default, follows the GUI computer's zone), `"UTC"`, or an available IANA ID such as `"America/New_York"`. `GET /api/v1/schema` lists the accepted IDs. It changes chart labels and hour/day/week/month grid boundaries live, including DST transitions and Monday week starts. Settings > Chart > Time zone provides a searchable picker; the setting persists across restarts. The replaced `timeZone` key is rejected by the API and ignored in stored profiles (which start in Local). Candle buckets and every timestamp the API returns remain UTC epoch milliseconds. CVD `day` (default), `week`, and calendar-type `session` resets use this zone and re-request their history prefix when the zone changes. Named regional sessions retain their fixed UTC opens; `visible` remains anchored to the visible window. Pick UTC as the chart zone for UTC day/week resets.
+`timeZoneId` is a per-chart setting on the same endpoint: `"local"` (default, follows the GUI computer's zone), `"UTC"`, or an available IANA ID such as `"America/New_York"`. `GET /api/v1/schema` lists the accepted IDs. It changes chart labels and hour/day/week/month grid boundaries live, including DST transitions and Monday week starts. Settings > Chart > Time zone provides a searchable picker; the setting persists across restarts. The replaced `timeZone` key is rejected by the API and deleted from stored profiles on load/save (which start in Local). Candle buckets and every timestamp the API returns remain UTC epoch milliseconds. CVD `day` (default), `week`, and calendar-type `session` resets use this zone and re-request their history prefix when the zone changes. Named regional sessions retain their fixed UTC opens; `visible` remains anchored to the visible window. Pick UTC as the chart zone for UTC day/week resets.
 
 `bubblesOverFootprint` is a per-chart Look setting on the same endpoint: `"over"` (default) keeps trade bubble opacity unchanged; `"dim"` multiplies bubble fill and ring alpha by 0.35 while the renderer draws footprint numbers. Both values apply live and appear in `heatmap/state.settings`. `"under"` is unavailable because the fixed chart depth order (INV-113) already puts bubbles below chart text; moving them behind the footprint cell plane would change that order.
 
@@ -199,6 +199,8 @@ prefix with the old boundary. The API accepts exactly `visible`, `day`, `week`,
 `session`. Removed `utcDay`, `tpoSession` and `none` values are rejected by the API
 and ignored in stored profiles, falling back to the default Day without migration.
 For UTC calendar resets, select UTC as the chart zone.
+
+Candle buckets stay UTC and each bar belongs to the period containing its open time, so on bars of 2 h and longer a Day/Week CVD reset can land one bar after the local grid line; in Session mode calendar types reset in the chart zone while server-built TPO profiles still start at UTC midnight until the profile cutover.
 
 The three period modes request summary chunks from the earliest drawn bucket's
 reset boundary while the strip or footer is enabled. The prefix has no fetch

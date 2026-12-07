@@ -91,6 +91,7 @@ private:
     double currentSymbolPrice() const;
     void fitVisibleLiquidity(double lo, double hi);
     void syncTelemetryVisibility();
+    void applyTimeZone();
     // The persisted ladder toggle and width reach the layers only when they change, so a
     // process-only Agent API layer patch survives unrelated settings changes.
     void applyLadderSettings();

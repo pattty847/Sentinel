@@ -6,6 +6,7 @@
 // test_ugr_gpu) on the selected QRhi backend and skip with the reason when it
 // cannot create one: a skipped case is no result. Header/menu cases need no GPU.
 // Every QSettings is a temporary INI file (never the owner's).
+#include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
 #include <QScopeGuard>
 #include "../support/TestPaths.hpp"

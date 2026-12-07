@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include "SessionCalendar.hpp"
 
 class DisplayTime : public QObject {
     Q_OBJECT
@@ -22,6 +23,9 @@ public:
     static DisplayTime& instance();
     QByteArray zoneId() const { return m_zoneId; }
     bool setZone(const QByteArray& id); // rejects unknown ids without changing the zone
+    // Resolver for new named-zone selections; tests can simulate a listed ID
+    // unavailable in the backend. Empty restores QTimeZone's resolver.
+    void setNamedZoneResolver(std::function<QTimeZone(const QByteArray&)> resolver);
     QTimeZone timeZone() const { return m_zoneId == "local" ? m_local : m_named; }
     // The zone Local mode uses; the system zone by default. Tests inject a fixed zone
     // so they never depend on the machine's; an invalid zone restores the system one.
@@ -77,6 +81,7 @@ private:
         int offsetSeconds = 0;
     };
     Segment segmentAt(qint64 ms) const;
+    void invalidateCaches();
     bool adoptSystemZone();
     // Far beyond any chart time (about 36 million years); keeps the arithmetic in range.
     static constexpr qint64 kBoundaryLimitMs = qint64(1) << 60;
@@ -84,10 +89,12 @@ private:
     QTimeZone m_named;
     QTimeZone m_local;
     std::function<QByteArray()> m_systemZoneId;
+    std::function<QTimeZone(const QByteArray&)> m_namedZoneResolver;
     QByteArray m_systemId;
     bool m_injected = false;
     bool m_quitHooked = false;
     QTimer m_systemPoll;
     mutable Segment m_cache;
     mutable bool m_cacheValid = false;
+    mutable std::array<SessionCalendar::Range, 3> m_calendarCache{};
 };

@@ -16,7 +16,11 @@ QDateTime firstInstant(QDate date, const QTimeZone& zone) {
     // startOfDay handles a skipped midnight. Some zones skipped an entire date
     // (Apia, 2011-12-30); that date contributes no instants to its period.
     for (int skipped = 0; skipped < 3 && date.isValid(); ++skipped, date = date.addDays(1)) {
-        const auto start = date.startOfDay(zone);
+        auto start = date.startOfDay(zone);
+        // Some backends choose the second midnight of a fold in startOfDay.
+        // A period must include both occurrences (Havana, 2020-11-01).
+        const QDateTime midnight(date, QTime(0, 0), zone, QDateTime::TransitionResolution::RelativeToBefore);
+        if (midnight.isValid() && midnight.date() == date && (!start.isValid() || midnight < start)) start = midnight;
         if (start.isValid()) return start;
     }
     return {};

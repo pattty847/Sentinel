@@ -40,7 +40,6 @@
 #include <QQuickWindow>
 #include <QTemporaryDir>
 #include <QSettings>
-#include <QScopeGuard>
 #include <rhi/qrhi.h>
 #include <chrono>
 #include <cmath>
@@ -386,11 +385,8 @@ std::vector<Scene> scenes() {
         if (pixels(h.image) == plain) throw Failure("the footprint bands drew nothing");
     }});
     s.push_back({"15.cvd-strip", [](Harness& h) { // the cumulative-delta strip under the chart, with its value gutter
-        auto& display = DisplayTime::instance();
-        const auto before = display.zoneId();
-        const auto restore = qScopeGuard([&] { display.setZone(before); });
-        display.setZone("America/New_York"); // deterministic calendar default and partial-history clock
         useViewport(h);
+        h.ugr->layers()->setCvdReset("visible"); // this scene exercises the original view-relative strip
         h.ugr->layers()->setCvdStripPx(80);
         GoldenFlowSource source;
         h.ugr->agentPort().bindFlowSource(source);
@@ -456,6 +452,8 @@ int main(int argc, char** argv) {
     }
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
+    DisplayTime::instance().setLocalZone(QTimeZone::utc());
+    DisplayTime::instance().setZone("UTC"); // goldens never inherit the host's zone
     QString error;
     lab::selectQuickSceneGraph(&error);
     Q_INIT_RESOURCE(sentinel_ui_fonts);

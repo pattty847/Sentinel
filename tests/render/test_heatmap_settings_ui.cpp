@@ -4,6 +4,7 @@
 // Widgets run offscreen; every QSettings is a temporary INI file (never the
 // owner's). GPU cases (a UnifiedGridRenderer over the synthetic HMC2 recording,
 // as test_ugr_gpu) skip with the reason when no QRhi can be created.
+#include "../support/FixedDisplayTime.hpp"
 #include "UnifiedGridRenderer.h"
 #include "../support/TestPaths.hpp"
 #include "config/TooltipHelp.hpp"
@@ -3435,11 +3436,19 @@ TEST(HeatmapSettingsDialogLook, TimeZonePickerSearchAndRestart) {
     EXPECT_EQ(model.settings().timeZoneId, "UTC");
 }
 
-TEST(HeatmapSettingsDialogLook, TimeZoneDefaultsLocalAndIgnoresOldKey) {
+TEST(HeatmapSettingsDialogLook, TimeZoneDefaultsLocalAndDeletesOldKey) {
     TempStore t;
     EXPECT_EQ(t.reload().timeZoneId, "local");
     t.settings.setValue("heatmap/main/timeZone", "utc");
     EXPECT_EQ(t.reload().timeZoneId, "local");
+    EXPECT_FALSE(t.settings.contains("heatmap/main/timeZone"));
+    const auto current = t.reload();
+    t.settings.setValue("heatmap/main/timeZone", "utc");
+    t.store.save("main", current);
+    EXPECT_FALSE(t.settings.contains("heatmap/main/timeZone"));
+    t.settings.setValue("layouts/lab/heatmap/main/timeZone", "utc");
+    t.store.restoreLayout("lab", "main", t.config);
+    EXPECT_FALSE(t.settings.contains("layouts/lab/heatmap/main/timeZone"));
     HeatmapSettingsModel model(t.store, "main", t.config);
     EXPECT_FALSE(model.apply({{"timeZone", "utc"}}).isEmpty());
     EXPECT_EQ(heatmap::settingsSchema()["timeZoneId"].toObject()["default"].toString(), "local");
@@ -3461,6 +3470,30 @@ TEST(HeatmapSettingsDialogLook, TimeZoneSettingsReachDisplayTimeWithoutRenderer)
     controls.syncNow();
     EXPECT_EQ(display.zoneId(), "Asia/Kathmandu");
     EXPECT_EQ(display.format(0, "HH:mm"), "05:30"); // before Nepal's 1986 offset change
+}
+
+TEST(HeatmapSettingsDialogLook, TimeZoneUnavailableBackendFallsBackAndPersistsLocal) {
+    auto& display = DisplayTime::instance();
+    ASSERT_TRUE(display.setZone("UTC"));
+    display.setNamedZoneResolver([](const QByteArray& id) {
+        return id == "America/New_York" ? QTimeZone{} : QTimeZone(id);
+    });
+    const auto cleanup = qScopeGuard([&] { display.setNamedZoneResolver({}); display.setZone("UTC"); });
+    ASSERT_TRUE(heatmap::availableTimeZoneIds().contains("America/New_York"));
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty());
+    HeatmapChartControls controls(&model); // failure when opening a saved profile
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    EXPECT_EQ(display.zoneId(), "local");
+    EXPECT_EQ(model.settings().timeZoneId, "local");
+    EXPECT_EQ(t.reload().timeZoneId, "local");
+    ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty()); // runtime API/picker change
+    EXPECT_EQ(display.zoneId(), "local");
+    EXPECT_EQ(model.settings().timeZoneId, "local");
+    EXPECT_EQ(t.reload().timeZoneId, "local");
+    EXPECT_EQ(child<QComboBox>(dialog, "timeZoneId")->currentData().toString(), "local");
 }
 
 TEST(HeatmapSettingsDialogLook, TimeZoneCvdModesDefaultAndRestart) {

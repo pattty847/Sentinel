@@ -76,8 +76,8 @@ TEST(CvdSeries, AutoscaleExcludesPointsOutsideTheCurrentCamera) {
 #include "chart/core/CvdHistory.hpp"
 #include <QDateTime>
 namespace {
-int64_t utcMs(int month, int day, int hour = 0) {
-    return QDateTime(QDate(2026, month, day), QTime(hour, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+int64_t utcMs(int month, int day, int hour = 0, int year = 2026) {
+    return QDateTime(QDate(year, month, day), QTime(hour, 0), QTimeZone::UTC).toMSecsSinceEpoch();
 }
 }
 TEST(CvdHistory, ResetAnchorsUseEarliestVisibleBarAndOffLeavesWindowAlone) {
@@ -127,6 +127,32 @@ TEST(CvdHistory, NamedSessionsKeepTheirUtcOpens) {
             EXPECT_EQ(boundary.at(utcMs(7, 1, 23)), utcMs(7, 1, opens[type]));
         }
         EXPECT_EQ(CvdResetBoundary(CvdReset::Visible, 4, zone).at(utcMs(7, 1, 12)), utcMs(7, 1, 12));
+    }
+}
+
+TEST(CvdHistory, InvalidCalendarFallsBackToUtcPeriodsInsteadOfResettingEveryBar) {
+    const QTimeZone invalid("Not/A_Zone");
+    for (const auto reset : {CvdReset::Day, CvdReset::Week, CvdReset::Session}) {
+        CvdResetBoundary boundary(reset, 6, invalid);
+        const auto expected = reset == CvdReset::Day ? utcMs(3, 8) :
+            reset == CvdReset::Week ? utcMs(3, 2) : utcMs(3, 1);
+        EXPECT_EQ(boundary.at(utcMs(3, 8, 12)), expected);
+        EXPECT_EQ(boundary.at(utcMs(3, 8, 12) + 60000), expected);
+    }
+}
+
+TEST(CvdHistory, HavanaFoldAnd2026RulesKeepBothMidnightsInOneDay) {
+    const QTimeZone zone("America/Havana");
+    for (const auto reset : {CvdReset::Day, CvdReset::Session}) {
+        CvdResetBoundary boundary(reset, 4, zone);
+        for (const int year : {2020, 2026}) {
+            const auto offset = year == 2020 ? -5 * 3600 :
+                zone.offsetFromUtc(QDateTime::fromMSecsSinceEpoch(utcMs(11, 2, 12, year), QTimeZone::UTC));
+            const auto end = utcMs(11, 2, 0, year) - offset * 1000LL;
+            for (const auto at : {utcMs(11, 1, 4, year), utcMs(11, 1, 5, year), int64_t(end - 1)})
+                EXPECT_EQ(boundary.at(at), utcMs(11, 1, 4, year));
+            EXPECT_EQ(boundary.at(end), end);
+        }
     }
 }
 

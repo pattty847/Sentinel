@@ -2,7 +2,9 @@
 // as they were; Local mode labels local clock times and puts 1h/4h/1d ticks on local
 // hours and midnights, across a daylight-saving change and in a 30-minute-offset
 // zone. The zone is injected, never the machine's.
+#include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
+#include "models/SessionCalendar.hpp"
 #include "models/TimeAxisModel.hpp"
 #include "render/GridViewState.hpp"
 #include "render/AxisLabelFit.hpp"
@@ -10,9 +12,11 @@
 #include <gtest/gtest.h>
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QTimeZone>
 
 #include <algorithm>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -72,6 +76,78 @@ TEST_F(TimeAxisModelZone, UtcGridAndLabelsAreUtc) {
     for (const auto& t : list) EXPECT_EQ(qint64(t.value) % kHour, 0);
     EXPECT_TRUE(labels(list).contains("8 Mar")); // the date label at UTC midnight
     EXPECT_TRUE(labels(list).contains("21:00"));
+}
+
+TEST_F(TimeAxisModelZone, DaySteppingMatchesUncachedCalendarAcrossZonesAndTransitions) {
+    auto& time = DisplayTime::instance();
+    for (const auto* zone : {"America/New_York", "Asia/Kathmandu", "UTC", "Australia/Lord_Howe"}) {
+        ASSERT_TRUE(time.setZone(zone));
+        const SessionCalendar calendar{QTimeZone(zone)};
+        std::vector<qint64> instants, expected;
+        for (auto at = utcMs(2026, 1, 1, 0); at < utcMs(2027, 1, 1, 0); at += 6 * kHour)
+            instants.push_back(at);
+        QElapsedTimer timer; timer.start();
+        for (const auto at : instants) expected.push_back(calendar.containing(at, SessionCalendar::Unit::Day).endMs);
+        const auto uncachedNs = timer.nsecsElapsed();
+        timer.restart();
+        std::vector<qint64> actual;
+        for (const auto at : instants) actual.push_back(time.nextBoundary(at, kDay));
+        const auto steppedNs = timer.nsecsElapsed();
+        EXPECT_EQ(actual, expected) << zone;
+        // Evidence only: machine speed is not a pass/fail threshold.
+        std::cout << "day-step zone=" << zone << " calls=" << instants.size()
+                  << " uncached_ns=" << uncachedNs << " stepped_ns=" << steppedNs << '\n';
+        for (size_t i = instants.size(); i-- > 0;) // reverse pan and exact boundaries
+            EXPECT_EQ(time.nextBoundary(expected[i] - 1, kDay), expected[i]);
+    }
+}
+
+TEST_F(TimeAxisModelZone, FoldAndSkippedMidnightDoNotStopOrDuplicateDayTicks) {
+    auto& time = DisplayTime::instance();
+    ASSERT_TRUE(time.setZone("America/Havana"));
+    for (const int year : {2020, 2026}) {
+        const auto offset = year == 2020 ? -5 * 3600 :
+            time.timeZone().offsetFromUtc(QDateTime::fromMSecsSinceEpoch(utcMs(year, 11, 2, 12), QTimeZone::UTC));
+        const auto first = utcMs(year, 11, 1, 4), next = utcMs(year, 11, 2, 0) - offset * 1000LL;
+        EXPECT_EQ(time.nextBoundary(first - 1, kDay), first);
+        for (const auto at : {first, first + kHour / 2, first + kHour, first + 3 * kHour / 2})
+            EXPECT_EQ(time.nextBoundary(at, kDay), next);
+    }
+    ASSERT_TRUE(time.setZone("America/Santiago"));
+    const auto skipped = utcMs(2026, 9, 6, 4);
+    EXPECT_EQ(time.nextBoundary(skipped - 1, kDay), skipped);
+    EXPECT_EQ(time.nextBoundary(skipped, kDay), utcMs(2026, 9, 7, 3));
+}
+
+TEST_F(TimeAxisModelZone, CachedCalendarPeriodsMatchUncachedAfterZoneChanges) {
+    auto& time = DisplayTime::instance();
+    const auto at = utcMs(2026, 3, 1, 2); // different month/day across these zones
+    for (const auto* zone : {"America/New_York", "Asia/Kathmandu", "UTC", "America/New_York"}) {
+        ASSERT_TRUE(time.setZone(zone));
+        const SessionCalendar calendar{QTimeZone(zone)};
+        for (const auto& [unit, period] : {
+                 std::pair{DisplayTime::Calendar::Days, SessionCalendar::Unit::Day},
+                 {DisplayTime::Calendar::Weeks, SessionCalendar::Unit::Week},
+                 {DisplayTime::Calendar::Months, SessionCalendar::Unit::Month}}) {
+            const auto expected = calendar.containing(at, period).endMs;
+            for (const auto instant : {at, at + 1000, at - 1000})
+                EXPECT_EQ(time.nextCalendarBoundary(instant, unit, 1), expected);
+        }
+    }
+    time.setLocalZone(QTimeZone("America/New_York"));
+    ASSERT_TRUE(time.setZone("local"));
+    EXPECT_EQ(time.nextCalendarBoundary(at, DisplayTime::Calendar::Months, 1), utcMs(2026, 3, 1, 5));
+    time.setLocalZone(QTimeZone("Asia/Kathmandu"));
+    EXPECT_EQ(time.nextCalendarBoundary(at, DisplayTime::Calendar::Months, 1), utcMs(2026, 3, 31, 18, 15));
+}
+
+TEST_F(TimeAxisModelZone, CalendarSteppingMakesProgressAcrossPeriods) {
+    auto& time = DisplayTime::instance();
+    ASSERT_TRUE(time.setZone("America/New_York"));
+    const auto at = utcMs(2026, 3, 8, 12);
+    EXPECT_EQ(time.nextCalendarBoundary(at, DisplayTime::Calendar::Days, 1), utcMs(2026, 3, 9, 4));
+    EXPECT_EQ(time.nextCalendarBoundary(at, DisplayTime::Calendar::Weeks, 1), utcMs(2026, 3, 9, 4));
+    EXPECT_EQ(time.nextCalendarBoundary(at, DisplayTime::Calendar::Months, 1), utcMs(2026, 4, 1, 4));
 }
 
 TEST_F(TimeAxisModelZone, LocalHoursSkipTheSpringForwardHourInNewYork) {

@@ -2,6 +2,7 @@
 #include "ChartAgentPort.hpp"
 #include "PerformanceMonitor.hpp"
 #include "SentinelLogging.hpp"
+#include "LogString.hpp"
 #include "UnifiedGridRenderer.h"
 #include "models/PriceUnits.hpp"
 #include "models/DisplayTime.hpp"
@@ -32,7 +33,7 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
         if (auto *layer = m_renderer ? m_renderer->gpuHeatmapLayer() : nullptr) layer->resetManualTick();
         syncNow();
     });
-    DisplayTime::instance().setZone(QByteArray::fromStdString(m_model->settings().timeZoneId));
+    applyTimeZone();
     // A system zone change in Local mode reaches the cached header text too.
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, &HeatmapChartControls::scheduleSync);
     connect(&PriceUnits::instance(), &PriceUnits::unitChanged, this, &HeatmapChartControls::scheduleSync);
@@ -503,9 +504,20 @@ void HeatmapChartControls::syncTelemetryVisibility() {
     if (want) m_dock->raise();
 }
 
+void HeatmapChartControls::applyTimeZone() {
+    auto& display = DisplayTime::instance();
+    const auto id = QByteArray::fromStdString(m_model->settings().timeZoneId);
+    if (display.setZone(id)) return;
+    sLog_Warning("Chart time zone unavailable id=" << sentinel::logging::logString(id.toStdString())
+                 << "; using Local (system)");
+    display.setZone("local");
+    if (const auto error = m_model->apply({{"timeZoneId", "local"}}); !error.isEmpty())
+        sLog_Warning("Chart time zone fallback rejected: " << error);
+}
+
 void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
+    applyTimeZone(); // labels, calendar resets and the saved setting agree
     const auto &s = m_model->settings();
-    DisplayTime::instance().setZone(QByteArray::fromStdString(s.timeZoneId)); // every chart time label re-labels at once
     if (m_sensitivityContextUpdating) {
         if (m_renderer && m_renderer->gpuHeatmapLayer()) {
             m_renderer->gpuHeatmapLayer()->setSettings(s);

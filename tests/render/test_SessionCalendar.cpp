@@ -70,8 +70,26 @@ TEST(SessionCalendar, RuntimeZoneChangeRecomputesAllPeriods) {
 TEST(SessionCalendar, SkippedMidnightAndSkippedDateHaveNoPhantomSession) {
     const SessionCalendar havana(QTimeZone("America/Havana"));
     expectRange(havana, utc(2026, 3, 8, 12), Unit::Day, utc(2026, 3, 8, 5), utc(2026, 3, 9, 4));
+    const SessionCalendar santiago(QTimeZone("America/Santiago"));
+    expectRange(santiago, utc(2026, 9, 6, 12), Unit::Day, utc(2026, 9, 6, 4), utc(2026, 9, 7, 3));
     const SessionCalendar apia(QTimeZone("Pacific/Apia"));
     expectRange(apia, utc(2011, 12, 30, 9), Unit::Day, utc(2011, 12, 29, 10), utc(2011, 12, 30, 10));
     EXPECT_EQ(QDateTime::fromMSecsSinceEpoch(apia.neighbours(utc(2011, 12, 30, 9), Unit::Day)[2].startMs,
                                            apia.zone()).date(), QDate(2011, 12, 31));
+}
+
+TEST(SessionCalendar, HavanaMidnightFoldAnd2026RulesUseTheFirstMidnight) {
+    const QTimeZone zone("America/Havana");
+    const SessionCalendar calendar(zone);
+    // 2020 pins a historical midnight fold. New tzdata keeps Cuba on UTC-4 in
+    // November 2026; older backends still predict a fold on 2026-11-01.
+    for (const int year : {2020, 2026}) {
+        const auto offset = year == 2020 ? -5 * 3600 :
+            zone.offsetFromUtc(QDateTime::fromMSecsSinceEpoch(utc(year, 11, 2, 12), QTimeZone::UTC));
+        ASSERT_TRUE(offset == -5 * 3600 || offset == -4 * 3600);
+        for (const auto instant : {utc(year, 11, 1, 4, 30), utc(year, 11, 1, 5, 30)}) {
+            expectRange(calendar, instant, Unit::Day, utc(year, 11, 1, 4), utc(year, 11, 2) - offset * 1000LL);
+            expectRange(calendar, instant, Unit::Month, utc(year, 11, 1, 4), utc(year, 12, 1) - offset * 1000LL);
+        }
+    }
 }

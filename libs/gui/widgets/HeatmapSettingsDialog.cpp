@@ -1081,7 +1081,7 @@ void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
     zone->completer()->setFilterMode(Qt::MatchContains);
     zone->completer()->setCompletionMode(QCompleter::PopupCompletion);
     form->addRow("Time zone", zone);
-    describe(form, zone, "Search by city or region. Chart times and day, week and month grid lines follow this zone, including daylight saving.");
+    describe(form, zone, "Search by city or region. Chart times and day, week and month grid lines follow this zone, including daylight saving. Unavailable zones fall back to Local (system).");
     connect(zone, &QComboBox::activated, this, [this, zone](int index) {
         if (index >= 0) apply({{"timeZoneId", zone->itemData(index).toString()}});
     });

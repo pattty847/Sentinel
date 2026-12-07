@@ -1,3 +1,4 @@
+#include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
 #include "../support/TestPaths.hpp"
 #include <QTimeZone>
