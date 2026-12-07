@@ -93,7 +93,8 @@ QString dialogStyle() {
 }
 
 // Fields: one height and three widths (the smallest that fits the longest
-// choice or value), except inside tables, which size their own cells.
+// choice or value), except the searchable time zone, which fits its IANA IDs,
+// and tables, which size their own cells.
 constexpr int kFieldHeight = 24, kFieldChrome = 30; // 6 px inset, 22 px chevrons, 2 px border
 constexpr int kFieldWidths[] = {64, 96, 128};
 int fieldTextWidth(const QWidget *field) {
@@ -116,6 +117,9 @@ void sizeField(QWidget *field) {
     int width = kFieldWidths[std::size(kFieldWidths) - 1];
     for (int w : kFieldWidths)
         if (need <= w) { width = w; break; }
+    // The editable combo also reserves space inside its line edit; leave room
+    // for those insets and the cursor as well as the outer field chrome.
+    if (field->objectName() == "timeZoneId") width = std::max(width, need + kFieldChrome);
     field->setFixedSize(width, kFieldHeight);
 }
 void applyFieldStyle(QWidget *page) {
@@ -1070,8 +1074,7 @@ void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
     auto* zone = new QComboBox(page); zone->setObjectName("timeZoneId");
     zone->setEditable(true);
     zone->setInsertPolicy(QComboBox::NoInsert);
-    zone->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    zone->setMinimumContentsLength(24);
+    zone->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     zone->setMaxVisibleItems(12);
     for (const auto& id : heatmap::availableTimeZoneIds())
         zone->addItem(id == "local" ? QStringLiteral("Local (system)") : id, id);
@@ -1082,8 +1085,10 @@ void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
     zone->completer()->setCompletionMode(QCompleter::PopupCompletion);
     form->addRow("Time zone", zone);
     describe(form, zone, "Search by city or region. Chart times and day, week and month grid lines follow this zone, including daylight saving. Unavailable zones fall back to Local (system).");
+    connect(zone, &QComboBox::currentIndexChanged, zone, [zone] { zone->lineEdit()->setCursorPosition(0); });
     connect(zone, &QComboBox::activated, this, [this, zone](int index) {
         if (index >= 0) apply({{"timeZoneId", zone->itemData(index).toString()}});
+        zone->lineEdit()->setCursorPosition(0); // also when reselecting the saved choice
     });
     // Unmatched search text is never a setting; restore the saved choice on blur.
     connect(zone->lineEdit(), &QLineEdit::editingFinished, this, [this] { refreshFromModel(); });
@@ -1175,7 +1180,11 @@ void HeatmapSettingsDialog::refreshFromModel() {
         widget->setValue(value);
     };
     refreshFlowControls();
-    if (auto *zone = findChild<QComboBox *>("timeZoneId")) { const QSignalBlocker block(zone); zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZoneId)))); }
+    if (auto *zone = findChild<QComboBox *>("timeZoneId")) {
+        const QSignalBlocker block(zone);
+        zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZoneId))));
+        zone->lineEdit()->setCursorPosition(0);
+    }
     {
         const QSignalBlocker a(m_showLabels), b(m_labelCurrency);
         m_showLabels->setChecked(s.showLabels);

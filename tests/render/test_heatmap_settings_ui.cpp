@@ -2588,8 +2588,8 @@ TEST(HeatmapSettingsDialogLook, PlainNamesAndAnAdvancedGroupForInternals) {
 }
 
 // SET-5: one field style: every combo and spin box outside a table is one height
-// and one of three widths, on a bg2 fill.
-TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
+// and one of three widths, on a bg2 fill; the searchable zone fits full IANA IDs.
+TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidthsExceptTimeZone) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     UnifiedGridRenderer renderer;
@@ -2611,6 +2611,10 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndThreeWidths) {
         EXPECT_EQ(field->minimumHeight(), 24);
         EXPECT_EQ(field->maximumHeight(), 24);
         EXPECT_EQ(field->minimumWidth(), field->maximumWidth());
+        if (field->objectName() == "timeZoneId") {
+            EXPECT_GE(field->minimumWidth(), field->fontMetrics().horizontalAdvance("America/Argentina/Buenos_Aires") + 30);
+            continue;
+        }
         EXPECT_TRUE(field->minimumWidth() == 64 || field->minimumWidth() == 96 || field->minimumWidth() == 128)
             << field->minimumWidth();
     }
@@ -3388,6 +3392,38 @@ TEST_F(HeatmapChartUi, TimeZoneSettingRelabelsTheResolutionNotice) {
     ASSERT_TRUE(model->apply({{"timeZoneId", "UTC"}}).isEmpty());
     DisplayTime::instance().setSystemZoneIdSource({});
     DisplayTime::instance().setLocalZone(QTimeZone());
+}
+
+// Selected zone names fit without horizontal scrolling, including long IANA IDs.
+TEST(HeatmapSettingsDialogLook, TimeZoneSelectedTextFitsAndStartsAtTheLeftEdge) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto* zone = child<QComboBox>(dialog, "timeZoneId");
+    ASSERT_TRUE(zone && zone->lineEdit());
+    EXPECT_EQ(zone->lineEdit()->cursorPosition(), 0); // initial Local selection
+    EXPECT_GE(zone->minimumWidth(), zone->fontMetrics().horizontalAdvance("Local (system)") + 30);
+    dialog.show();
+    QCoreApplication::processEvents();
+    const auto margins = zone->lineEdit()->textMargins();
+    const int textWidth = zone->lineEdit()->contentsRect().width() - margins.left() - margins.right() - 4;
+    for (int index = 0; index < zone->count(); ++index)
+        EXPECT_GE(textWidth, zone->lineEdit()->fontMetrics().horizontalAdvance(zone->itemText(index)))
+            << zone->itemText(index).toStdString();
+    for (const auto* id : {"UTC", "America/Argentina/Buenos_Aires", "local"}) {
+        SCOPED_TRACE(id);
+        const int index = zone->findData(id);
+        ASSERT_GE(index, 0);
+        zone->setCurrentIndex(index);
+        emit zone->activated(index);
+        QCoreApplication::processEvents();
+        const auto text = zone->itemText(index);
+        EXPECT_EQ(zone->lineEdit()->text(), text);
+        EXPECT_EQ(zone->lineEdit()->cursorPosition(), 0);
+        zone->lineEdit()->setCursorPosition(text.size()); // a scrolled edit before an API/model refresh
+        dialog.refreshFromModel();
+        EXPECT_EQ(zone->lineEdit()->cursorPosition(), 0);
+    }
 }
 
 // The picker offers the full IANA set and filters without committing search text.
