@@ -5,6 +5,7 @@
 #include <tuple>
 namespace sentinel::flow {
 namespace w = protocol::chunks;
+constexpr int kBackgroundTier = 3; // planFlowChunks adds 3 to every background tier
 FlowChunkFetcher::FlowChunkFetcher(FlowChunkCache& c, w::Transport& t, QObject* p)
     : FlowChunkFetcher(c, t, Options{}, p) {}
 FlowChunkFetcher::FlowChunkFetcher(FlowChunkCache& c, w::Transport& t, Options o, QObject* p)
@@ -102,7 +103,7 @@ void FlowChunkFetcher::replan(bool countCacheHits) {
             }
             d.wanted = true; wanted.insert(item.key);
             if (current(item.key)) {
-                cache_.read(item.key);
+                if (item.tier < kBackgroundTier) cache_.read(item.key);
                 if (countCacheHits) { ++stats_.cacheHits; ++burst_.hits; }
             }
         }
@@ -236,11 +237,12 @@ void FlowChunkFetcher::received(quint64 id, w::ReplyPtr reply) {
     // the new epoch. Keep the old drawn body and retry against current rules.
     if (f.epoch != a->second.epoch(key)) { retire({id, key, "busy", "epoch changed during request"}, false); return; }
     const auto previous = cache_.inspect(key);
+    const auto at = d.tier >= kBackgroundTier ? FlowChunkCache::Insert::Cold : FlowChunkCache::Insert::Warm;
     if (f.kind == w::Kind::NotModified && d.held && d.held->hash == f.contentHash &&
         d.held->body->key == f.key) {
-        cache_.put(key, d.held->body, f.epoch, f.contentHash); ++stats_.notModified;
+        cache_.put(key, d.held->body, f.epoch, f.contentHash, at); ++stats_.notModified;
     } else if (f.kind == w::Kind::Chunk && reply->body && reply->body->key == f.key && reply->body->epoch == f.epoch) {
-        cache_.put(key, reply->body, f.epoch, f.contentHash); ++stats_.bodies;
+        cache_.put(key, reply->body, f.epoch, f.contentHash, at); ++stats_.bodies;
     } else { retire({id, key, "malformed", "invalid decoded chunk or not_modified without held body"}, false); return; }
     burst_.bytes += reply->wireBytes; burst_.chunkReplyRttSum += options_.nowMs() - r->second.start;
     d.attempts = 0; d.due = 0; holdLevel_ = 0;

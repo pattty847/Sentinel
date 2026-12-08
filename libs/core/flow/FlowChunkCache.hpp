@@ -3,6 +3,7 @@
 // metadata/LRU; bodies are immutable. Epoch confirmation changes entry metadata,
 // never a previously published body's epoch. Hidden bodies are inspectable for
 // revalidation but read() cannot expose them. Wanted entries survive pressure.
+// Cold (background) puts enter at the LRU cold end and keep an existing entry's position.
 #include "protocol/ChunkClientWire.hpp"
 #include <list>
 #include <mutex>
@@ -13,10 +14,11 @@ public:
     using Key = protocol::chunks::Key;
     using Body = std::shared_ptr<const chunks::FlowChunk>;
     struct Entry { Body body; uint64_t epoch = 0, hash = 0; bool stale = false, hidden = false; };
+    enum class Insert { Warm, Cold }; // Warm: LRU front. Cold: cold end, existing keeps its place.
     explicit FlowChunkCache(size_t budget = 256ull << 20) : budget_(budget) {}
     Body read(const Key&); // touch LRU, hidden -> nullptr
     std::optional<Entry> inspect(const Key&) const;
-    void put(const Key&, Body, uint64_t epoch, uint64_t hash);
+    void put(const Key&, Body, uint64_t epoch, uint64_t hash, Insert = Insert::Warm);
     bool confirm(const Key&, uint64_t hash, uint64_t epoch);
     bool hide(const Key&);
     // Returns keys newly hidden; stale held chunks remain readable.
