@@ -3443,8 +3443,7 @@ TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
     // The Session reset follows the market profile session (day, week, month).
     for (const auto& [mode, type] : {std::pair{"day", "day"}, {"day", "week"}, {"week", "day"}, {"week", "month"},
                                     {"session", "day"}, {"session", "week"}, {"session", "month"}}) {
-        ASSERT_TRUE(model.apply({{"cvdReset", mode}}).isEmpty()); controls.syncNow();
-        renderer.candles()->profiles.setSession(type);
+        ASSERT_TRUE(model.apply({{"cvdReset", mode}, {"profileSession", type}}).isEmpty()); controls.syncNow();
         ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
         const auto utcAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
         QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);

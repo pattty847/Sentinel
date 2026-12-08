@@ -17,6 +17,8 @@ Item {
     property bool footprint: false
     property bool profiles: false
     property string profileMeasure: "Time"
+    property string profileSquares: "15m"
+    property string profileSession: "Day"
     property bool tickAvailable: true
     property string tickText: "$5"
     property string tickWarning: ""
@@ -56,6 +58,8 @@ Item {
     signal footprintToggled(bool on)
     signal profilesToggled(bool on)
     signal profileMeasureMenuRequested(Item anchor)
+    signal profileSquaresMenuRequested(Item anchor)
+    signal profileSessionMenuRequested(Item anchor)
     signal tickMenuRequested(Item anchor)
     signal candleStyleMenuRequested(Item anchor)
     signal liquidityPressed(int handle, real position)
@@ -251,6 +255,20 @@ Item {
                     caption: "Measure"; text: root.profileMeasure; chevron: true; value: true
                     tip: "Profile measure: Time (TPO) or Volume"; accessibleName: "Profile measure"
                     onClicked: root.profileMeasureMenuRequested(this)
+                }
+                HButton {
+                    objectName: "headerProfileSquares"
+                    visible: root.profiles
+                    caption: "Squares"; text: root.profileSquares; chevron: true; value: true
+                    tip: "TPO square width: 15 or 30 minutes"; accessibleName: "Profile squares"
+                    onClicked: root.profileSquaresMenuRequested(this)
+                }
+                HButton {
+                    objectName: "headerProfileSession"
+                    visible: root.profiles
+                    caption: "Session"; text: root.profileSession; chevron: true; value: true
+                    tip: "Profile session: a day, a week from Monday or a month in the chart time zone"; accessibleName: "Profile session"
+                    onClicked: root.profileSessionMenuRequested(this)
                 }
             }
             HDivider {}

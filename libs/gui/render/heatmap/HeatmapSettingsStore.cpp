@@ -149,6 +149,8 @@ const std::vector<Def> &defs() {
         integer("ladderWidthPx", &S::ladderWidthPx, 60, 240, "Book ladder strip width in logical pixels."),
         flag("showWallRadar", &S::showWallRadar, "Mark walls on the book ladder (needs showLadder)."),
         number("wallMultiple", &S::wallMultiple, 1.5, 20, "Wall threshold as a multiple of the side's median nonempty bin near the touch."),
+        choice("profileSquares", &S::profileSquares, {"15m", "30m"}, "Market profile square width: 15 or 30 minutes. 30-minute squares fold the engine's 15-minute periods; switching never refetches."),
+        choice("profileSession", &S::profileSession, {"day", "week", "month"}, "Market profile session in the chart time zone: a calendar day, a week from Monday, or a month. The CVD Session reset follows it."),
     };
     return table;
 }

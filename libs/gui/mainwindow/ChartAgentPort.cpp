@@ -10,6 +10,7 @@
 #include <cmath>
 #include "chart/feeds/FlowFeed.hpp"
 #include "chart/feeds/ProfileFeed.hpp"
+#include "chart/shell/ProfileLookSettings.hpp"
 #include "chart/feeds/CvdFeed.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 
@@ -105,8 +106,11 @@ void ChartAgentPort::applyProfileLook(const QJsonObject& patch) const {
     if (profiles_ && patch.contains("profileMeasure")) profiles_->setMeasure(patch["profileMeasure"].toString());
 }
 QJsonObject ChartAgentPort::profileLook() const {
+    const auto* look = profiles_ ? profiles_->lookSettings() : nullptr;
     return {{"profiles", layers_ && layers_->profilesEnabled()},
-            {"profileMeasure", profiles_ ? profiles_->measure() : QStringLiteral("time")}};
+            {"profileMeasure", profiles_ ? profiles_->measure() : QStringLiteral("time")},
+            {"profileSquares", look ? look->squares() : QStringLiteral("15m")},
+            {"profileSession", look ? look->session() : QStringLiteral("day")}};
 }
 QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};

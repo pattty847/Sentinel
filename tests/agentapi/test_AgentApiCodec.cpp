@@ -740,7 +740,8 @@ TEST(AgentApiSchema, LayersSchemaListsExactlyTheAcceptedKeys) {
     const auto schema = schemaJson();
     const auto layers = schema["layers"].toObject();
     const auto settings = schema["heatmapSettings"].toObject();
-    QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "ladder", "wallRadar",
+    QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "profileSquares", "profileSession",
+                         "ladder", "wallRadar",
                          "tpoTheme", "tpoPreset", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor",
                          "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
     expected.sort();
@@ -834,6 +835,8 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"ladderWidthPx", 180, [](S& s) { s.ladderWidthPx = 180; }},
         {"showWallRadar", true, [](S& s) { s.showWallRadar = true; }},
         {"wallMultiple", 6, [](S& s) { s.wallMultiple = 6; }},
+        {"profileSquares", "30m", [](S& s) { s.profileSquares = "30m"; }},
+        {"profileSession", "week", [](S& s) { s.profileSession = "week"; }},
     };
     // Documented cross-key limits: each also changes the named other field.
     const std::vector<Case> crossKey{
@@ -904,4 +907,14 @@ TEST(AgentApiProfiles, ValidatesAndDescribesLayerControls) {
     EXPECT_EQ(schema["profileMeasure"].toObject()["default"].toString(), "time");
     EXPECT_TRUE(isLayerKey("profileMeasure", LayerKeyKind::ProfileLook));
     EXPECT_FALSE(isLayerKey("profileMeasure", LayerKeyKind::TpoLook));
+    // The MP squares and session are saved chart settings, readable and settable as layers keys.
+    EXPECT_EQ(post(R"({"profileSquares":"30m","profileSession":"week"})").status, 200);
+    EXPECT_EQ(post(R"({"profileSession":"month"})").status, 200);
+    EXPECT_EQ(post(R"({"profileSquares":"20m"})").status, 422);
+    EXPECT_EQ(post(R"({"profileSession":"london"})").status, 422) << "named sessions come later";
+    EXPECT_EQ(schema["profileSquares"].toObject()["default"].toString(), "15m");
+    EXPECT_EQ(schema["profileSession"].toObject()["default"].toString(), "day");
+    EXPECT_TRUE(schema["profileSquares"].toObject()["persists"].toBool());
+    EXPECT_TRUE(isLayerKey("profileSquares", LayerKeyKind::Setting));
+    EXPECT_TRUE(isLayerKey("profileSession", LayerKeyKind::Setting));
 }

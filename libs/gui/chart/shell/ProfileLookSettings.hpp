@@ -14,6 +14,7 @@ class ProfileLookSettings final : public QObject {
     Q_PROPERTY(QString look READ look WRITE setLook NOTIFY changed)
     Q_PROPERTY(int periodMinutes READ periodMinutes WRITE setPeriodMinutes NOTIFY changed)
     Q_PROPERTY(QString session READ session WRITE setSession NOTIFY changed)
+    Q_PROPERTY(QString squares READ squares WRITE setSquares NOTIFY changed)
 public:
     explicit ProfileLookSettings(profile_render::Presentation& presentation) : presentation_(presentation) {}
     QString measure() const { return presentation_.measure == profile_render::Measure::Time ? "time" : "volume"; }
@@ -36,6 +37,12 @@ public:
         if ((minutes != 15 && minutes != 30) || minutes == periodMinutes()) return;
         presentation_.periodMs = int64_t(minutes) * 60000;
         emit changed();
+    }
+    // The same width as the header and settings name it: "15m" or "30m".
+    QString squares() const { return periodMinutes() == 30 ? QStringLiteral("30m") : QStringLiteral("15m"); }
+    void setSquares(const QString& value) {
+        if (value == "15m") setPeriodMinutes(15);
+        else if (value == "30m") setPeriodMinutes(30);
     }
     // The calendar session each profile covers in the chart time zone: "day" (default),
     // "week" (from Monday) or "month". A change asks the feed for new sessions.

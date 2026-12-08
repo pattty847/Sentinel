@@ -46,6 +46,8 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
     Q_PROPERTY(bool profiles READ profiles NOTIFY profilesChanged)
     Q_PROPERTY(QString profileMeasure READ profileMeasureText NOTIFY profilesChanged)
+    Q_PROPERTY(QString profileSquares READ profileSquaresText NOTIFY profilesChanged)
+    Q_PROPERTY(QString profileSession READ profileSessionText NOTIFY profilesChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
     Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
@@ -110,6 +112,14 @@ public:
     void setProfileState(bool enabled, const QString& measure);
     bool profiles() const { return m_profiles; }
     QString profileMeasureText() const { return m_profileMeasure == QLatin1String("volume") ? "Volume" : "Time"; }
+    // The MP squares ("15m", "30m") and session ("day", "week", "month") the chart draws.
+    void setProfileLook(const QString& squares, const QString& session); // no signal
+    QString profileSquares() const { return m_profileSquares; }
+    QString profileSession() const { return m_profileSession; }
+    QString profileSquaresText() const { return m_profileSquares; }
+    QString profileSessionText() const {
+        return m_profileSession == QLatin1String("week") ? "Week" : m_profileSession == QLatin1String("month") ? "Month" : "Day";
+    }
     void setModeState(const ModeState &mode);
     const ModeState &modeState() const { return m_mode; }
     void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled);
@@ -179,7 +189,7 @@ public:
     QMenu *overflowMenu() const { return m_overflowMenu; }
     QMenu *tickMenu() const { return m_tickMenu; }
     // Opens a menu under the strip control that asked: "chart", "layouts", "tick",
-    // "timeframes", "candleStyle", "profileMeasure", "overflow".
+    // "timeframes", "candleStyle", "profileMeasure", "profileSquares", "profileSession", "overflow".
     Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
     // The complete keyboard menu at the strip's right edge.
     void showControlsMenu();
@@ -198,6 +208,8 @@ signals:
     void footprintToggled(bool enabled);
     void profilesToggled(bool enabled);
     void profileMeasureSelected(const QString& measure);
+    void profileSquaresSelected(const QString& squares);
+    void profileSessionSelected(const QString& session);
     void candlesToggled(bool enabled);
     void timeframeSelected(qlonglong timeframeMs);
     void candleStyleSelected(int style);
@@ -250,6 +262,8 @@ private:
     int m_candleStyle = 0;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
+    QString m_profileSquares = QStringLiteral("15m");
+    QString m_profileSession = QStringLiteral("day");
     LiquidityRangeScale m_range;
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;

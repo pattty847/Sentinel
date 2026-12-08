@@ -300,7 +300,10 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
             s.footprintLayer = renderer->layers()->footprintEnabled();
             s.footprintSettings = chartAgentPort().footprintSettings();
             s.profilesLayer = renderer->layers()->profilesEnabled();
-            s.profileMeasure = chartAgentPort().profileLook()["profileMeasure"].toString();
+            const auto profileLook = chartAgentPort().profileLook();
+            s.profileMeasure = profileLook["profileMeasure"].toString();
+            s.profileSquares = profileLook["profileSquares"].toString();
+            s.profileSession = profileLook["profileSession"].toString();
             s.tpoTheme = renderer->tpo()->tpoTheme();
             s.ladderLayer = renderer->layers()->ladderEnabled();
             s.wallRadarLayer = renderer->layers()->wallRadarEnabled();

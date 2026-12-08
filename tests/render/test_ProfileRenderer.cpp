@@ -543,6 +543,14 @@ TEST(ProfileSettings, AgentPortSwitchesMeasureAndReportsWithoutEnablingFeed) {
     EXPECT_EQ(port.profileLook()["profileMeasure"].toString(), "volume");
     port.applyProfileLook({{"profileMeasure", "invalid"}}); EXPECT_EQ(look.profiles.measure(), "volume");
     port.applyProfileLook({{"profileMeasure", "time"}}); EXPECT_EQ(look.profiles.measure(), "time");
+    EXPECT_EQ(port.profileLook()["profileSquares"].toString(), "15m");
+    EXPECT_EQ(port.profileLook()["profileSession"].toString(), "day");
+    look.profiles.setSquares("30m"); look.profiles.setSession("month");
+    EXPECT_EQ(layers.profiles.presentation().periodMs, 30 * 60'000) << "30-minute squares fold the engine periods";
+    EXPECT_EQ(port.profileLook()["profileSquares"].toString(), "30m");
+    EXPECT_EQ(port.profileLook()["profileSession"].toString(), "month");
+    look.profiles.setSquares("20m"); look.profiles.setSession("london");
+    EXPECT_EQ(look.profiles.squares(), "30m"); EXPECT_EQ(look.profiles.session(), "month");
 }
 TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresAfterThePrimaryLayers) {
     HeaderStripModel header;

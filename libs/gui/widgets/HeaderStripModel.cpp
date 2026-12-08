@@ -454,12 +454,27 @@ void HeaderStripModel::buildControlsMenu() {
     auto* profiles = m_controlsMenu->addAction("Profiles (new)");
     profiles->setObjectName("controlsProfiles"); profiles->setCheckable(true);
     connect(profiles, &QAction::triggered, this, [this](bool on) { emit profilesToggled(on); });
-    auto* measure = menuNamed(m_controlsMenu, "Profile measure", "controlsProfileMeasure");
-    for (const auto& value : {QStringLiteral("time"), QStringLiteral("volume")}) {
-        auto* action = measure->addAction(value == "time" ? "Time" : "Volume");
-        action->setCheckable(true); action->setData(value);
-        connect(action, &QAction::triggered, this, [this, value] { emit profileMeasureSelected(value); });
-    }
+    // The MP menus (the strip's Measure, Squares and Session); refreshControlsMenu disables
+    // every entry while no chart is attached.
+    using Entries = std::initializer_list<std::pair<const char*, const char*>>;
+    const auto choices = [this](const char* title, const char* name, Entries entries,
+                                void (HeaderStripModel::*selected)(const QString&)) {
+        auto* menu = menuNamed(m_controlsMenu, title, name);
+        for (const auto& [value, text] : entries) {
+            auto* action = menu->addAction(text);
+            action->setCheckable(true); action->setData(QString::fromLatin1(value));
+            connect(action, &QAction::triggered, this, [this, selected, choice = QString::fromLatin1(value)] {
+                sLog_App("ui: header profile choice=" << choice.toStdString());
+                emit (this->*selected)(choice);
+            });
+        }
+    };
+    choices("Profile measure", "controlsProfileMeasure", {{"time", "Time"}, {"volume", "Volume"}},
+            &HeaderStripModel::profileMeasureSelected);
+    choices("Profile squares", "controlsProfileSquares", {{"15m", "15 min"}, {"30m", "30 min"}},
+            &HeaderStripModel::profileSquaresSelected);
+    choices("Profile session", "controlsProfileSession", {{"day", "Day"}, {"week", "Week"}, {"month", "Month"}},
+            &HeaderStripModel::profileSessionSelected);
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");
@@ -519,9 +534,16 @@ void HeaderStripModel::refreshControlsMenu() {
     action("controlsFootprint")->setChecked(m_mode.footprint);
     action("controlsProfiles")->setChecked(m_profiles);
     action("controlsProfiles")->setEnabled(m_chartAttached);
-    auto* measure = m_controlsMenu->findChild<QMenu*>("controlsProfileMeasure");
-    measure->setEnabled(m_chartAttached);
-    for (auto* entry : measure->actions()) entry->setChecked(entry->data().toString() == m_profileMeasure);
+    for (const auto& [name, current] : {std::pair<const char*, const QString*>{"controlsProfileMeasure", &m_profileMeasure},
+                                        {"controlsProfileSquares", &m_profileSquares},
+                                        {"controlsProfileSession", &m_profileSession}}) {
+        auto* menu = m_controlsMenu->findChild<QMenu*>(name);
+        menu->setEnabled(m_chartAttached);
+        for (auto* entry : menu->actions()) {
+            entry->setChecked(entry->data().toString() == *current);
+            entry->setEnabled(m_chartAttached);
+        }
+    }
     for (QAction *a : m_timeframesMenu->actions()) {
         const int64_t ms = a->data().toLongLong();
         a->setEnabled(m_chartAttached && timeframeAvailable(ms));
@@ -682,6 +704,10 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
     if (which == QLatin1String("candleStyle")) return popup(m_stylesMenu, anchor, false);
     if (which == QLatin1String("profileMeasure"))
         return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileMeasure"), anchor, false);
+    if (which == QLatin1String("profileSquares"))
+        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSquares"), anchor, false);
+    if (which == QLatin1String("profileSession"))
+        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSession"), anchor, false);
 }
 
 void HeaderStripModel::showLayoutsMenu() { openMenu(QStringLiteral("layouts"), control("headerLayouts")); }
@@ -792,6 +818,13 @@ bool HeaderStripModel::eventFilter(QObject *watched, QEvent *event) {
         });
     }
     return QObject::eventFilter(watched, event);
+}
+
+void HeaderStripModel::setProfileLook(const QString& squares, const QString& session) {
+    if (m_profileSquares == squares && m_profileSession == session) return;
+    m_profileSquares = squares; m_profileSession = session;
+    refreshControlsMenu();
+    emit profilesChanged();
 }
 
 void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {

@@ -85,6 +85,7 @@ void ProfileFeed::setLookSettings(ProfileLookSettings* look) {
     connect(look_, &ProfileLookSettings::sessionChanged, this, [this] { if (look_) setUnit(look_->unit()); });
     setUnit(look_->unit());
 }
+const ProfileLookSettings* ProfileFeed::lookSettings() const { return look_; }
 QString ProfileFeed::measure() const { return look_ ? look_->measure() : QStringLiteral("time"); }
 void ProfileFeed::setMeasure(const QString& value) { if (look_) look_->setMeasure(value); }
 QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {

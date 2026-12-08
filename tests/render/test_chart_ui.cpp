@@ -475,6 +475,64 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     EXPECT_EQ(mark(), "");
 }
 
+// The retired TPO and VP toggles are gone. While MP is on, its Squares and Session menus sit
+// beside Measure; a click opens each menu under its control and a choice reaches the model.
+TEST(ChartHeader, MpOffersSquaresAndSessionMenusAndTheOldTpoVpControlsAreGone) {
+    StripView strip(1920);
+    strip.model.setChartAttached(true);
+    settleViews();
+    for (const char *retired : {"headerTpo", "headerVolumeProfile", "headerTpoSession", "headerTpoLayout"})
+        EXPECT_FALSE(strip.control(retired)) << retired;
+    for (const char *name : {"headerProfileSquares", "headerProfileSession"})
+        EXPECT_FALSE(strip.control(name)) << name << " is hidden while MP is off";
+    strip.click("headerProfiles");
+    ASSERT_TRUE(strip.model.profiles());
+    ASSERT_TRUE(strip.control("headerProfileSquares"));
+    ASSERT_TRUE(strip.control("headerProfileSession"));
+    EXPECT_EQ(strip.control("headerProfileSquares")->property("caption").toString(), "Squares");
+    EXPECT_EQ(strip.control("headerProfileSquares")->property("text").toString(), "15m");
+    EXPECT_EQ(strip.control("headerProfileSession")->property("caption").toString(), "Session");
+    EXPECT_EQ(strip.control("headerProfileSession")->property("text").toString(), "Day");
+    const auto x = [&](const char *name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
+    EXPECT_LT(x("headerProfileMeasure"), x("headerProfileSquares"));
+    EXPECT_LT(x("headerProfileSquares"), x("headerProfileSession"));
+    EXPECT_LT(x("headerProfileSession"), x("headerTimeframe100"));
+
+    QSignalSpy squares(&strip.model, &HeaderStripModel::profileSquaresSelected);
+    QSignalSpy sessions(&strip.model, &HeaderStripModel::profileSessionSelected);
+    auto *squaresMenu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileSquares");
+    auto *sessionMenu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileSession");
+    ASSERT_TRUE(squaresMenu && sessionMenu);
+    strip.click("headerProfileSquares");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return squaresMenu->isVisible(); }, kHangMs)) << "a click opens the Squares menu";
+    EXPECT_EQ(menuEntries(squaresMenu), (QStringList{"15 min", "30 min"}));
+    EXPECT_TRUE(squaresMenu->actions()[0]->isChecked());
+    squaresMenu->actions()[1]->trigger();
+    closeMenus();
+    ASSERT_EQ(squares.size(), 1);
+    EXPECT_EQ(squares[0][0].toString(), "30m");
+    strip.click("headerProfileSession");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return sessionMenu->isVisible(); }, kHangMs)) << "a click opens the Session menu";
+    EXPECT_EQ(menuEntries(sessionMenu), (QStringList{"Day", "Week", "Month"}));
+    sessionMenu->actions()[1]->trigger();
+    closeMenus();
+    ASSERT_EQ(sessions.size(), 1);
+    EXPECT_EQ(sessions[0][0].toString(), "week");
+
+    strip.model.setProfileLook("30m", "week"); // what the chart draws: the strip follows
+    settleViews();
+    EXPECT_EQ(strip.control("headerProfileSquares")->property("text").toString(), "30m");
+    EXPECT_EQ(strip.control("headerProfileSession")->property("text").toString(), "Week");
+    emit strip.model.controlsMenu()->aboutToShow();
+    EXPECT_TRUE(squaresMenu->actions()[1]->isChecked());
+    EXPECT_TRUE(sessionMenu->actions()[1]->isChecked());
+    EXPECT_EQ(squares.size(), 1) << "chart synchronization sends no user choice";
+    strip.model.setChartAttached(false);
+    emit strip.model.controlsMenu()->aboutToShow();
+    sessionMenu->actions()[2]->trigger();
+    EXPECT_EQ(sessions.size(), 1) << "no chart, no choice";
+}
+
 // Hover fills but keeps the ink; a disabled control is dim and unmarked.
 TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     StripView strip(1920);
@@ -645,7 +703,9 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
     settleViews();
     QList<std::shared_ptr<QSignalSpy>> forbidden;
     for (const char *signal : {SIGNAL(primaryFieldRequested(int)), SIGNAL(heatmapToggled(bool)), SIGNAL(footprintToggled(bool)),
-                               SIGNAL(profilesToggled(bool)), SIGNAL(candlesToggled(bool)),
+                               SIGNAL(profilesToggled(bool)), SIGNAL(profileMeasureSelected(QString)),
+                               SIGNAL(profileSquaresSelected(QString)), SIGNAL(profileSessionSelected(QString)),
+                               SIGNAL(candlesToggled(bool)),
                                SIGNAL(timeframeSelected(qlonglong)), SIGNAL(candleStyleSelected(int)),
                                SIGNAL(liquidityRangeSettingsRequested()), SIGNAL(screenshotRequested()),
                                SIGNAL(tickPresetRequested(qint64)),
@@ -2629,6 +2689,45 @@ TEST_F(ChartControls, RangeSliderKeepsItsDragDomainWhileDataChanges) {
     header->setLiquidityRange(1e-6, 1e6, model->settings().sensitivityMin, model->settings().sensitivityMax);
     EXPECT_LE(header->liquidityRange().endLo(), 1e-6);
     EXPECT_GE(header->liquidityRange().endHi(), 1e6);
+}
+
+// The header's MP Squares and Session reach the chart through the saved chart settings:
+// 30-minute squares fold the cached 15-minute periods (the feed's sessions stay), a week
+// session is a new calendar selection, and both survive a restart.
+TEST_F(ChartControls, ProfileSquaresAndSessionReachTheChartAndPersist) {
+    auto &profiles = chart->candles()->profiles;
+    EXPECT_EQ(profiles.periodMinutes(), 15) << "fresh profile: 15-minute squares";
+    EXPECT_EQ(profiles.session(), "day") << "fresh profile: day sessions";
+    EXPECT_FALSE(chart->layers()->profilesEnabled()) << "fresh profile: MP is off";
+    header->toggleLayer("profiles", true);
+    settleViews();
+    emit header->controlsMenu()->aboutToShow();
+    header->controlsMenu()->findChild<QMenu *>("controlsProfileSquares")->actions()[1]->trigger(); // 30 min
+    EXPECT_EQ(model->settings().profileSquares, "30m");
+    EXPECT_EQ(profiles.periodMinutes(), 30);
+    EXPECT_EQ(chart->agentPort().profileLook()["profileSquares"].toString(), "30m");
+    header->controlsMenu()->findChild<QMenu *>("controlsProfileSession")->actions()[1]->trigger(); // Week
+    EXPECT_EQ(model->settings().profileSession, "week");
+    EXPECT_EQ(profiles.session(), "week");
+    EXPECT_EQ(profiles.unit(), SessionCalendar::Unit::Week);
+    controls->syncNow();
+    EXPECT_EQ(header->profileSquaresText(), "30m");
+    EXPECT_EQ(header->profileSessionText(), "Week");
+
+    const auto saved = t.reload();
+    EXPECT_EQ(saved.profileSquares, "30m");
+    EXPECT_EQ(saved.profileSession, "week");
+    // A restart: a new model on the same store and a new chart get the saved choices.
+    controls.reset();
+    model = std::make_unique<HeatmapSettingsModel>(t.store, "main", t.config);
+    controls = std::make_unique<HeatmapChartControls>(model.get());
+    UnifiedGridRenderer restarted;
+    controls->setHeader(header);
+    controls->setRenderer(&restarted);
+    EXPECT_EQ(restarted.candles()->profiles.periodMinutes(), 30);
+    EXPECT_EQ(restarted.candles()->profiles.session(), "week");
+    EXPECT_EQ(header->profileSquaresText(), "30m");
+    controls->setRenderer(nullptr);
 }
 
 // Candle style behind ">>" reaches the chart, and follows it.

@@ -45,6 +45,8 @@ Item {
         footprint: m ? m.footprint : false
         profiles: m ? m.profiles : false
         profileMeasure: m ? m.profileMeasure : "Time"
+        profileSquares: m ? m.profileSquares : "15m"
+        profileSession: m ? m.profileSession : "Day"
         chartAttached: m ? m.chartAttached : false
         tickAvailable: m ? m.tickAvailable : false
         tickText: m ? m.tickText : ""
@@ -72,6 +74,8 @@ Item {
         onFootprintToggled: (on) => m.toggleLayer("footprint", on)
         onProfilesToggled: (on) => m.toggleLayer("profiles", on)
         onProfileMeasureMenuRequested: (anchor) => m.openMenu("profileMeasure", anchor)
+        onProfileSquaresMenuRequested: (anchor) => m.openMenu("profileSquares", anchor)
+        onProfileSessionMenuRequested: (anchor) => m.openMenu("profileSession", anchor)
         onTickMenuRequested: (anchor) => m.openMenu("tick", anchor)
         onCandleStyleMenuRequested: (anchor) => m.openMenu("candleStyle", anchor)
         onLiquidityPressed: (handle, position) => m.liquidityPress(handle, position)

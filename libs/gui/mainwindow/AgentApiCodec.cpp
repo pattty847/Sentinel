@@ -72,6 +72,8 @@ const std::vector<LayerDef>& layerDefs() {
         {"footprint", LayerKind::Toggle, false, false, {}, "Footprint cells primary layer, this session."},
         {"profiles", LayerKind::Toggle, false, false, {}, "Calendar profile blocks, this session; owns the profile feed."},
         {"profileMeasure", LayerKind::ProfileLook, "time", false, {"time", "volume"}, "Profile blocks measure; uses the same accumulated data without fetching or folding."},
+        {"profileSquares", LayerKind::Setting},
+        {"profileSession", LayerKind::Setting},
         {"ladder", LayerKind::Toggle, false, false, {}, "Chart-edge book ladder strip, this session; the saved choice is showLadder in heatmap settings."},
         {"wallRadar", LayerKind::Toggle, false, false, {}, "Wall marks on the ladder, this session; works only while ladder is on and does not turn it on."},
         {"tpoTheme", LayerKind::Look, QString::fromStdString(tpo.theme), true, {"rainbow", "calm", "sage", "indigo"}, "Market profile square colours across the session; default from client config."},
@@ -651,6 +653,8 @@ QJsonObject stateJson(const StateSnapshot& s) {
             {"wallRadar", boolean(s.wallRadarLayer)},
             {"profiles", boolean(s.profilesLayer)},
             {"profileMeasure", s.profileMeasure ? QJsonValue(*s.profileMeasure) : QJsonValue()},
+            {"profileSquares", s.profileSquares ? QJsonValue(*s.profileSquares) : QJsonValue()},
+            {"profileSession", s.profileSession ? QJsonValue(*s.profileSession) : QJsonValue()},
             {"tpoTheme", s.tpoTheme ? QJsonValue(*s.tpoTheme) : QJsonValue()}}}
     };
     return envelope(s.meta, data);
