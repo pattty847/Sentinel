@@ -52,7 +52,7 @@ public:
     static QColor profilePoc() { return QColor("#e5b66a"); }
     std::function<bool()> tradesAboveCandlesSource;
     bool tradesAboveCandles() const { return tradesAboveCandlesSource ? tradesAboveCandlesSource() : true; }
-    enum class Notice { TpoConfig, TpoStyle, Gamma, Contrast, ShaderFloor, CandleStyle, CandleAppearance };
+    enum class Notice { TpoStyle, Gamma, Contrast, ShaderFloor, CandleStyle, CandleAppearance };
     explicit ChartLookSettings(ChartLayers& layers);
     std::function<void()> requestUpdate, onViewportChanged;
     std::function<void(float, float, float)> applyTone;
@@ -72,10 +72,6 @@ public:
     bool showVolumeBars() const { return showVolumeBars_; }
     double volumeBandPercent() const { return volumeBandPercent_; }
     double volumeOpacity() const { return volumeOpacity_; }
-    int tpoTimeframeMs() const { return tpoTimeframeMs_; }
-    int tpoSessionType() const { return tpoSessionType_; }
-    int tpoSessions() const;
-    QString tpoLayout() const;
     QString tpoTheme() const;
     QString tpoPreset() const;
     tpo::StyleModel tpoLook() const;
@@ -92,9 +88,6 @@ public:
     void setPriceLine(const heatmap::HeatmapChartSettings& settings);
     bool showPriceLine() const;
     void applyTpoConfig(const ClientTpoConfig& config);
-    void setTpoTimeframeMs(int timeframeMs);
-    void setTpoSessionType(int sessionType);
-    void setTpoLayout(const QString& layout);
     void setTpoTheme(const QString& theme);
     void setTpoPreset(const QString& preset);
     void setTpoLook(const tpo::StyleModel& look);
@@ -130,8 +123,7 @@ private:
     int candleMaxBodyPx_ = 71;
     bool showVolumeBars_ = true;
     double volumeBandPercent_ = 22, volumeOpacity_ = 0.45;
-    int tpoTimeframeMs_ = 1800000;
-    int tpoSessionType_ = 4;
+    tpo::StyleModel tpoLook_ = tpo::presetStyle(tpo::Preset::Letters);
     tpo::Theme tpoConfigTheme_ = tpo::Theme::Rainbow;
     std::shared_ptr<TpoStyleStore> tpoStore_;
 };

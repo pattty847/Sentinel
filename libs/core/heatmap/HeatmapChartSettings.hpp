@@ -70,6 +70,11 @@ struct HeatmapChartSettings {
     // median row size are drawn as walls; 1.5..20.
     bool showWallRadar = false;
     double wallMultiple = 4;
+    // Market profile (MP, the header's MP menus): the TPO square width ("15m" or "30m";
+    // the engine keeps 15-minute periods and folds them) and the calendar session
+    // ("day", "week" from Monday, "month") in the chart time zone.
+    std::string profileSquares = "15m";
+    std::string profileSession = "day";
     bool operator==(const HeatmapChartSettings &) const = default;
 };
 } // namespace heatmap

@@ -34,9 +34,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     , m_profiles(m_flow.chunkService(), {flowPermitted, [this] { return m_connectionActive; },
         [this](const QString& s) { return subscribeProfileFlowLive(s); },
         [this](quint64 id) { m_client.unsubscribeFlowLive(id); }})
-    , m_tpoHistory(m_client, symbolPermitted, [] { return QDateTime::currentMSecsSinceEpoch(); })
 {
-    qRegisterMetaType<TpoSlice>("TpoSlice");
     qRegisterMetaType<BookDelta>("BookDelta");
     qRegisterMetaType<std::vector<BookDelta>>("BookDeltaVector");
     qRegisterMetaType<trading::OrderUpdate>("trading::OrderUpdate");
@@ -82,15 +80,6 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
             this, &RemoteGridDataSource::onSnapshotReceived, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::l2UpdateReceived,
             this, &RemoteGridDataSource::onL2UpdateReceived, Qt::QueuedConnection);
-    connect(&m_client, &SentinelStreamClient::tpoSliceReceived,
-            this, &RemoteGridDataSource::onTpoSliceReceived, Qt::QueuedConnection);
-    // Queued after the chunk's slices, so pacing never outruns their delivery.
-    connect(&m_client, &SentinelStreamClient::tpoHistoryChunkReceived,
-            &m_tpoHistory, &TpoHistoryController::onChunk, Qt::QueuedConnection);
-    connect(&m_client, &SentinelStreamClient::tpoHistoryFailed,
-            &m_tpoHistory, &TpoHistoryController::onFailure, Qt::QueuedConnection);
-    connect(&m_client, &SentinelStreamClient::volumeProfileSliceReceived,
-            this, &RemoteGridDataSource::onVolumeProfileSliceReceived, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::candleBarUpdateReceived,
             this, &RemoteGridDataSource::onCandleBarUpdateReceived, Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::candleBarClosedReceived,
@@ -129,11 +118,7 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
                 m_marketHealth.setTransport(MarketHealth::Transport::Reconnecting);
                 const bool wasConnected = m_connectionActive;
                 m_connectionActive = false;
-                if (wasConnected) {
-                    // Local reset only: the disconnected server session has no jobs to cancel.
-                    m_tpoHistory.onDisconnected();
-                    emit connectionStatusChanged(false);
-                }
+                if (wasConnected) emit connectionStatusChanged(false);
             },
             Qt::QueuedConnection);
     connect(&m_client, &SentinelStreamClient::subscriptionRefused,
@@ -197,11 +182,6 @@ void RemoteGridDataSource::setCandleHistoryViewport(const QString& symbol, int64
     m_candles.setCandleHistoryViewport(symbol, timeframeMs, startMs, endMs);
 }
 
-void RemoteGridDataSource::requestTpoSelection(const QString& symbol, int64_t timeframeMs,
-                                               int sessionType, int sessions) {
-    m_tpoHistory.requestTpoSelection(symbol, timeframeMs, sessionType, sessions);
-}
-
 void RemoteGridDataSource::sendTradeCommand(const trading::TradeCommand& command) {
     // --agent-host: the one place every TradeCommand passes (dock buttons, shortcuts, the chart's
     // TP/SL controls that /api/v1/input can reach). An agent-run GUI never trades.
@@ -242,14 +222,6 @@ void RemoteGridDataSource::onL2UpdateReceivedAt(const QString& productId,
                                                 double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                                                 uint64_t bookVersion) {
     m_books.onL2UpdateReceivedAt(productId, updates, tickSize, deliveryGeneration, nowMs, bookVersion);
-}
-
-void RemoteGridDataSource::onTpoSliceReceived(const TpoSlice& slice) {
-    emit tpoSliceReceived(slice);
-}
-
-void RemoteGridDataSource::onVolumeProfileSliceReceived(const VolumeProfileSlice& slice) {
-    emit volumeProfileSliceReceived(slice);
 }
 
 void RemoteGridDataSource::onCandleBarUpdateReceived(const QString &symbol, int64_t timeframeMs, int64_t bucketStartMs, int64_t seq,

@@ -25,7 +25,6 @@
 #include "marketdata/model/TradeData.h"
 #include "render/CandlestickOverlayItem.hpp"
 #include "chart/layers/ChartStack.hpp"
-#include "render/DataProcessor.hpp"
 #include "render/TradeBubbleOverlayItem.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "servermodel/Hmc2Store.hpp"
@@ -268,12 +267,6 @@ struct Scene {
     std::function<void(Harness&)> run;
 };
 
-TradeOverlayGrid gridOf(int64_t start, int64_t end, double maxPrice, double tick) {
-    TradeOverlayGrid g;
-    g.startMs = start; g.endMs = end; g.maxPrice = maxPrice; g.tick = tick; g.generation = 1;
-    return g;
-}
-
 void rest(Harness& h) {
     h.view(viewLo, viewHi, 99'900, 100'300);
     h.ugr->view()->setAutoPriceScale(true);
@@ -312,40 +305,6 @@ std::vector<Scene> scenes() {
         h.ugr->view()->enableAutoScroll(true);
         h.ugr->followLiveForTest(epoch + 2 * kHourMs + 45 * minute);
         h.settle("follow live");
-    }});
-    for (const char* layout : {"split", "collapsed"}) {
-        s.push_back({layout[0] == 's' ? "06a.tpo-split" : "06b.tpo-collapsed", [layout](Harness& h) {
-            useViewport(h);
-            h.ugr->tpo()->setTpoLayout(layout);
-            h.ugr->layers()->setTpoEnabled(true);
-            h.settle("tpo plain", false);
-            const QByteArray plain = pixels(h.image);
-            const auto grid = gridOf(viewLo, viewLo + 24 * kHourMs, 100'300, 10);
-            for (int x = 0; x < 12; ++x) {
-                QByteArray letters(40, '\0');
-                for (int r = 4 + x; r < 30 - x / 2; ++r) letters[r] = char('A' + (r + x) % 6);
-                emit h.ugr->getDataProcessor()->tpoColumnReady(x, 288, 40, letters, grid.startMs, grid.endMs, 5 * minute, grid);
-            }
-            h.settle("tpo", false);
-            if (pixels(h.image) == plain) throw Failure("the TPO columns drew nothing");
-        }});
-    }
-    s.push_back({"07.volume-profile", [](Harness& h) {
-        useViewport(h);
-        h.ugr->layers()->setVolumeProfileEnabled(true);
-        h.settle("vp plain", false);
-        const QByteArray plain = pixels(h.image);
-        std::vector<float> bins(40);
-        for (int i = 0; i < 40; ++i) bins[size_t(i)] = float(20 + 180 * std::exp(-0.5 * std::pow((i - 18) / 6.0, 2)));
-        VolumeProfileState::Snapshot snap;
-        snap.sessionStartMs = viewLo; snap.sessionEndMs = viewLo + 24 * kHourMs;
-        snap.minPrice = 99'900; snap.maxPrice = 100'300; snap.tickSize = 10; snap.gridHeight = 40;
-        snap.va.valid = true; snap.va.pocRow = 18; snap.va.vahRow = 12; snap.va.valRow = 25;
-        snap.va.pocPrice = 100'300 - 18.5 * 10; snap.va.vahPrice = 100'300 - 12 * 10; snap.va.valPrice = 100'300 - 26 * 10;
-        snap.va.totalVolume = 4000; snap.generation = 1;
-        emit h.ugr->getDataProcessor()->volumeProfileReady(bins, snap);
-        h.settle("vp", false);
-        if (pixels(h.image) == plain) throw Failure("the volume profile drew nothing");
     }});
     s.push_back({"08.footprint", [](Harness& h) { // 64 px columns, grouped at the reference $10 camera tick
         h.view(viewLo, viewLo + 10 * minute, 100'000, 100'016);

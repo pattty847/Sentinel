@@ -1,5 +1,6 @@
 #pragma once
 #include "render/profile/ProfileState.hpp"
+#include "models/SessionCalendar.hpp"
 #include <QObject>
 
 namespace chart {
@@ -12,6 +13,8 @@ class ProfileLookSettings final : public QObject {
     Q_PROPERTY(QColor pocColor READ pocColor WRITE setPocColor NOTIFY changed)
     Q_PROPERTY(QString look READ look WRITE setLook NOTIFY changed)
     Q_PROPERTY(int periodMinutes READ periodMinutes WRITE setPeriodMinutes NOTIFY changed)
+    Q_PROPERTY(QString session READ session WRITE setSession NOTIFY changed)
+    Q_PROPERTY(QString squares READ squares WRITE setSquares NOTIFY changed)
 public:
     explicit ProfileLookSettings(profile_render::Presentation& presentation) : presentation_(presentation) {}
     QString measure() const { return presentation_.measure == profile_render::Measure::Time ? "time" : "volume"; }
@@ -35,7 +38,27 @@ public:
         presentation_.periodMs = int64_t(minutes) * 60000;
         emit changed();
     }
-    // The TPO style the old overlay uses (its style store) and the buy/sell bar colours.
+    // The same width as the header and settings name it: "15m" or "30m".
+    QString squares() const { return periodMinutes() == 30 ? QStringLiteral("30m") : QStringLiteral("15m"); }
+    void setSquares(const QString& value) {
+        if (value == "15m") setPeriodMinutes(15);
+        else if (value == "30m") setPeriodMinutes(30);
+    }
+    // The calendar session each profile covers in the chart time zone: "day" (default),
+    // "week" (from Monday) or "month". A change asks the feed for new sessions.
+    SessionCalendar::Unit unit() const { return unit_; }
+    QString session() const {
+        return unit_ == SessionCalendar::Unit::Week ? "week" : unit_ == SessionCalendar::Unit::Month ? "month" : "day";
+    }
+    void setSession(const QString& value) {
+        if (value != "day" && value != "week" && value != "month") return;
+        if (value == session()) return;
+        unit_ = value == "week" ? SessionCalendar::Unit::Week
+              : value == "month" ? SessionCalendar::Unit::Month : SessionCalendar::Unit::Day;
+        emit sessionChanged();
+        emit changed();
+    }
+    // The TPO style (its style store) and the buy/sell bar colours.
     void setTpoLook(const tpo::StyleModel& look, const tpo::Rgba& buy, const tpo::Rgba& sell) {
         if (presentation_.tpoLook == look && presentation_.buyColor == buy && presentation_.sellColor == sell) return;
         presentation_.tpoLook = look; presentation_.buyColor = buy; presentation_.sellColor = sell;
@@ -49,6 +72,7 @@ public:
     void setPocColor(const QColor& value) { setColor(2, value); }
 signals:
     void changed();
+    void sessionChanged();
 private:
     void setColor(size_t index, const QColor& value) {
         if (!value.isValid() || presentation_.colors[index] == value) return;
@@ -56,5 +80,6 @@ private:
         emit changed();
     }
     profile_render::Presentation& presentation_;
+    SessionCalendar::Unit unit_ = SessionCalendar::Unit::Day;
 };
 } // namespace chart

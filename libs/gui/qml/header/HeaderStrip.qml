@@ -15,10 +15,10 @@ Item {
     property bool candles: true
     property bool heatmap: true
     property bool footprint: false
-    property bool tpo: false
-    property bool volumeProfile: false
     property bool profiles: false
     property string profileMeasure: "Time"
+    property string profileSquares: "15m"
+    property string profileSession: "Day"
     property bool tickAvailable: true
     property string tickText: "$5"
     property string tickWarning: ""
@@ -28,8 +28,6 @@ Item {
     property string liqText: ""
     property string liqSlotText: ""        // the widest text the range can show: its fixed slot
     property bool fitFrozen: false         // a slider drag holds the fit where it is
-    property string tpoSession: "New York"
-    property string tpoLayout: "Split"
     property bool chartAttached: true
     property bool fullscreen: false
     // Tooltips the owner supplies (live state); fixed ones are written below.
@@ -58,10 +56,10 @@ Item {
     signal candlesToggled(bool on)
     signal heatmapToggled(bool on)
     signal footprintToggled(bool on)
-    signal tpoToggled(bool on)
-    signal volumeProfileToggled(bool on)
     signal profilesToggled(bool on)
     signal profileMeasureMenuRequested(Item anchor)
+    signal profileSquaresMenuRequested(Item anchor)
+    signal profileSessionMenuRequested(Item anchor)
     signal tickMenuRequested(Item anchor)
     signal candleStyleMenuRequested(Item anchor)
     signal liquidityPressed(int handle, real position)
@@ -69,8 +67,6 @@ Item {
     signal liquidityReleased(real position)
     signal liquidityCancelled()
     signal liquidityStepped(int handle, int direction, bool big)
-    signal tpoSessionMenuRequested(Item anchor)
-    signal tpoLayoutMenuRequested(Item anchor)
     signal overflowRequested(Item anchor)
     signal layoutsRequested(Item anchor)
     signal screenshotRequested()
@@ -94,7 +90,7 @@ Item {
         field.forceActiveFocus()
     }
     readonly property bool tickLayerOn: heatmap || footprint
-    readonly property bool specificOn: heatmap || tpo || volumeProfile
+    readonly property bool specificOn: heatmap
     // Fit (TOKENS.md): timeframes collapse first, then candle style, then the mode-specific group leave.
     readonly property real avail: width - 2 * HeaderTokens.sidePad - actions.width - 2 * HeaderTokens.groupGap
     // A hidden group measures 0 (its children are not visible), so the fit measures the
@@ -252,8 +248,6 @@ Item {
                 HButton { objectName: "headerCandles"; segment: true; text: "Candles"; tip: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
                 HButton { objectName: "headerHeatmap"; segment: true; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
                 HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
-                HButton { objectName: "headerTpo"; segment: true; text: "TPO"; tip: "TPO"; checked: root.tpo; forceState: root.labForce.tpo || ""; onClicked: root.tpoToggled(!root.tpo) }
-                HButton { objectName: "headerVolumeProfile"; segment: true; text: "VP"; tip: "Volume profile"; checked: root.volumeProfile; forceState: root.labForce.vp || ""; onClicked: root.volumeProfileToggled(!root.volumeProfile) }
                 HButton { objectName: "headerProfiles"; segment: true; text: "MP"; tip: "Market profile from the trade feed (TPO and volume)"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
                 HButton {
                     objectName: "headerProfileMeasure"
@@ -261,6 +255,20 @@ Item {
                     caption: "Measure"; text: root.profileMeasure; chevron: true; value: true
                     tip: "Profile measure: Time (TPO) or Volume"; accessibleName: "Profile measure"
                     onClicked: root.profileMeasureMenuRequested(this)
+                }
+                HButton {
+                    objectName: "headerProfileSquares"
+                    visible: root.profiles
+                    caption: "Squares"; text: root.profileSquares; chevron: true; value: true
+                    tip: "TPO square width: 15 or 30 minutes"; accessibleName: "Profile squares"
+                    onClicked: root.profileSquaresMenuRequested(this)
+                }
+                HButton {
+                    objectName: "headerProfileSession"
+                    visible: root.profiles
+                    caption: "Session"; text: root.profileSession; chevron: true; value: true
+                    tip: "Profile session: a day, a week from Monday or a month in the chart time zone"; accessibleName: "Profile session"
+                    onClicked: root.profileSessionMenuRequested(this)
                 }
             }
             HDivider {}
@@ -374,20 +382,6 @@ Item {
                         }
                     }
                 }
-                HButton {
-                    objectName: "headerTpoSession"
-                    visible: root.tpo || root.volumeProfile; enabled: root.chartAttached
-                    caption: "Session"; text: root.tpoSession; chevron: true; value: true
-                    tip: "TPO session (the volume profile follows it)"; accessibleName: "TPO and volume profile session"
-                    onClicked: root.tpoSessionMenuRequested(this)
-                }
-                HButton {
-                    objectName: "headerTpoLayout"
-                    visible: root.tpo; enabled: root.chartAttached
-                    caption: "Layout"; text: root.tpoLayout; chevron: true; value: true
-                    tip: "TPO layout"; accessibleName: "TPO layout"
-                    onClicked: root.tpoLayoutMenuRequested(this)
-                }
             }
             Item { width: HeaderTokens.gap; height: 1; visible: !root.noOverflow && !root.morePinned }
             HButton {
@@ -444,8 +438,6 @@ Item {
                 Item { width: 130; height: 1 }
                 Item { width: liqLabel.width; height: 1 }
             }
-            HButton { visible: root.tpo || root.volumeProfile; caption: "Session"; text: root.tpoSession; chevron: true; value: true }
-            HButton { visible: root.tpo; caption: "Layout"; text: root.tpoLayout; chevron: true; value: true }
         }
     }
 

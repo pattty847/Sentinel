@@ -64,7 +64,6 @@ public:
         std::function<HeatmapSettingsDialog*()> openSettingsDialog;
         std::function<bool(const QString&)> selectSymbol;
         std::function<void(int)> selectTimeframe;
-        std::function<void(const QString&)> requestTpoHistory;
         std::function<std::optional<bool>()> candlesEnabled;
         std::function<void(bool)> setCandlesEnabled;
         std::function<void(const QString&, bool)> setLayerEnabled;
@@ -85,8 +84,6 @@ public:
     void timeframeChanged();
     void candlesReceived();
     void bookReceived();
-    void tpoReceived();
-    void volumeProfileReceived();
     void tradeReceived(const Trade& trade);
 
     AgentApi::ControlApply agentApiApplyControl(const QString& kind, const AgentApi::ControlBody& body);
@@ -104,7 +101,6 @@ private:
     QString m_agentApiSessionId;
     quint64 m_agentApiSelectionEpoch = 1;
     std::optional<qint64> m_candlesReceivedAtMs, m_bookReceivedAtMs, m_tradesReceivedAtMs;
-    std::optional<qint64> m_tpoReceivedAtMs, m_volumeProfileReceivedAtMs;
     AgentApi::TradeTape m_agentApiTradeTape;
     AgentApi::InputDispatcher m_agentInput;
     std::unique_ptr<GuiApiServer> m_guiApiServer;

@@ -29,6 +29,7 @@ public:
     void refresh();
     ProfileSnapshotPtr data() const;
     void setLookSettings(ProfileLookSettings*);
+    const ProfileLookSettings* lookSettings() const;
     QString measure() const;
     void setMeasure(const QString&);
     QJsonObject snapshot();

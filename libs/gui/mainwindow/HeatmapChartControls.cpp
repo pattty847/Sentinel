@@ -85,7 +85,6 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
         if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Footprint settings rejected: " << error);
     });
     connect(renderer->layers(), &chart::LayerVisibility::layerVisibilityChanged, this, &HeatmapChartControls::scheduleSync);
-    connect(renderer->tpo(), &chart::ChartTpoQml::tpoConfigChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, &HeatmapChartControls::scheduleSync);
     connect(&renderer->candles()->profiles, &chart::ProfileLookSettings::changed, this, &HeatmapChartControls::scheduleSync);
@@ -109,6 +108,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     if (m_dock) setTelemetryDock(m_dock); // the provider reads the new renderer
     m_appliedLadder.reset();
     applyLadderSettings();
+    applyProfileSettings();
     updateSensitivityContext();
     if (const auto range = renderer->gpuHeatmapLayer()->visibleLiquidityRange(); range.valid)
         fitVisibleLiquidity(range.lo, range.hi);
@@ -171,6 +171,14 @@ void HeatmapChartControls::applyLadderSettings() {
     layers->setLayerEnabled("ladder", s.showLadder);
 }
 
+void HeatmapChartControls::applyProfileSettings() {
+    if (!m_renderer) return;
+    const auto &s = m_model->settings();
+    auto &profiles = m_renderer->candles()->profiles;
+    profiles.setSquares(QString::fromStdString(s.profileSquares));
+    profiles.setSession(QString::fromStdString(s.profileSession));
+}
+
 void HeatmapChartControls::requestLadder(bool on) {
     if (m_renderer) m_renderer->layers()->setLayerEnabled("ladder", on); // also when the setting already says so
     if (const auto error = m_model->apply({{"showLadder", on}}); !error.isEmpty())
@@ -210,11 +218,14 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::profileMeasureSelected, this, [this](const QString& measure) {
         if (m_renderer) m_renderer->candles()->profiles.setMeasure(measure);
     });
-    connect(header, &HeaderStripModel::tpoSessionSelected, this, [this](int session) {
-        if (m_renderer) m_renderer->tpo()->setTpoSessionType(session);
+    // Squares and session are saved chart settings; the model change applies them.
+    connect(header, &HeaderStripModel::profileSquaresSelected, this, [this](const QString& squares) {
+        if (const auto error = m_model->apply({{"profileSquares", squares}}); !error.isEmpty())
+            sLog_Warning("Profile squares rejected: " << error);
     });
-    connect(header, &HeaderStripModel::tpoLayoutSelected, this, [this](const QString &layout) {
-        if (m_renderer) m_renderer->tpo()->setTpoLayout(layout);
+    connect(header, &HeaderStripModel::profileSessionSelected, this, [this](const QString& session) {
+        if (const auto error = m_model->apply({{"profileSession", session}}); !error.isEmpty())
+            sLog_Warning("Profile session rejected: " << error);
     });
     connect(header, &HeaderStripModel::candleStyleSelected, this, &HeatmapChartControls::requestCandleStyle);
     buildChartMenu();
@@ -231,8 +242,6 @@ chartheader::ModeState HeatmapChartControls::modeState() const {
     if (m_renderer) {
         mode.heatmap = m_renderer->layers()->heatmapEnabled();
         mode.footprint = m_renderer->layers()->footprintEnabled();
-        mode.tpo = m_renderer->layers()->tpoEnabled();
-        mode.volumeProfile = m_renderer->layers()->volumeProfileEnabled();
     }
     mode.candles = m_header ? m_header->candlesChecked() : true;
     return mode;
@@ -541,6 +550,7 @@ void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
         m_renderer->candles()->setPriceLine(s);
     }
     applyLadderSettings();
+    applyProfileSettings();
     syncTelemetryVisibility();
     syncNow(); // the header and dialog follow every change at once (API, dialog, header)
 }
@@ -593,10 +603,8 @@ void HeatmapChartControls::syncNow() {
         m_header->setChartAttached(bool(m_renderer));
         m_header->setProfileState(m_renderer && m_renderer->layers()->profilesEnabled(),
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
-        if (m_renderer) {
-            m_header->setTpoState(m_renderer->tpo()->tpoSessionType(), m_renderer->tpo()->tpoLayout());
-            m_header->setCandleStyle(m_renderer->candles()->candleStyle());
-        }
+        m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
+        if (m_renderer) m_header->setCandleStyle(m_renderer->candles()->candleStyle());
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
     const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manualUnits) : 0;
@@ -625,7 +633,6 @@ QJsonObject HeatmapChartControls::uiState() const {
         toolbar["shown"] = QJsonObject{{"tickSelector", shown.tickSelector}, {"palette", shown.palette},
                                        {"liquidity", shown.liquidity}, {"rangeSlider", shown.rangeSlider},
                                        {"candleStyle", shown.candleStyle},
-                                       {"tpoSession", shown.tpoSession}, {"tpoLayout", shown.tpoLayout},
                                        {"labelsToggle", shown.labelsToggle}};
         const auto &range = m_header->liquidityRange();
         toolbar["liquidityRange"] = QJsonObject{{"low", range.low()}, {"high", range.high()},

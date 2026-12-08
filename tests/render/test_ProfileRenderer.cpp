@@ -454,7 +454,7 @@ TEST(ProfileControls, HeaderToggleEnablesTheFeed) {
     header.toggleLayer("profiles", true);
     EXPECT_TRUE(header.profiles()); EXPECT_EQ(changed.count(), 1);
     EXPECT_TRUE(visibility.profilesEnabled()); EXPECT_TRUE(layers.profileFeed.enabled());
-    EXPECT_FALSE(header.tpo());
+    EXPECT_EQ(header.modeState(), chartheader::ModeState{}) << "profiles never change the primary layer modes";
     header.toggleLayer("profiles", false);
     EXPECT_FALSE(layers.profileFeed.enabled());
     header.setChartAttached(false); header.toggleLayer("profiles", true);
@@ -473,7 +473,7 @@ TEST(ProfileLayer, DefaultOffToggleOwnsFeedAndLazyContainer) {
     layers.profiles.sync(frame());
     std::unique_ptr<QSGNode> root(layers.profiles.createContainer()); ASSERT_NE(root, nullptr);
     visibility.setProfilesEnabled(false); EXPECT_FALSE(layers.profileFeed.enabled());
-    EXPECT_TRUE(layers.registry.precedes("TPO", "profiles"));
+    EXPECT_TRUE(layers.registry.precedes("footprintCells", "profiles"));
     EXPECT_TRUE(layers.registry.precedes("profiles", "priceLine"));
 }
 TEST(ProfileLayer, ViewDiesBeforeFeedWithLayerStillAlive) {
@@ -543,8 +543,16 @@ TEST(ProfileSettings, AgentPortSwitchesMeasureAndReportsWithoutEnablingFeed) {
     EXPECT_EQ(port.profileLook()["profileMeasure"].toString(), "volume");
     port.applyProfileLook({{"profileMeasure", "invalid"}}); EXPECT_EQ(look.profiles.measure(), "volume");
     port.applyProfileLook({{"profileMeasure", "time"}}); EXPECT_EQ(look.profiles.measure(), "time");
+    EXPECT_EQ(port.profileLook()["profileSquares"].toString(), "15m");
+    EXPECT_EQ(port.profileLook()["profileSession"].toString(), "day");
+    look.profiles.setSquares("30m"); look.profiles.setSession("month");
+    EXPECT_EQ(layers.profiles.presentation().periodMs, 30 * 60'000) << "30-minute squares fold the engine periods";
+    EXPECT_EQ(port.profileLook()["profileSquares"].toString(), "30m");
+    EXPECT_EQ(port.profileLook()["profileSession"].toString(), "month");
+    look.profiles.setSquares("20m"); look.profiles.setSession("london");
+    EXPECT_EQ(look.profiles.squares(), "30m"); EXPECT_EQ(look.profiles.session(), "month");
 }
-TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresNextToTpo) {
+TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresAfterThePrimaryLayers) {
     HeaderStripModel header;
     header.setChartAttached(true);
     auto* menu = header.controlsMenu();
@@ -553,7 +561,9 @@ TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresNextToTpo) {
     ASSERT_NE(toggle, nullptr); ASSERT_NE(measure, nullptr);
     EXPECT_EQ(toggle->text(), "Profiles (new)"); EXPECT_FALSE(toggle->isChecked());
     const auto actions = menu->actions();
-    EXPECT_EQ(actions[actions.indexOf(toggle) - 1]->objectName(), "controlsTpo");
+    EXPECT_EQ(actions[actions.indexOf(toggle) - 1]->objectName(), "controlsFootprint");
+    for (const char* retired : {"controlsTpo", "controlsVolumeProfile", "controlsTpoSession", "controlsTpoLayout"})
+        EXPECT_EQ(menu->findChild<QObject*>(retired), nullptr) << retired;
     QSignalSpy enabled(&header, &HeaderStripModel::profilesToggled);
     QSignalSpy selected(&header, &HeaderStripModel::profileMeasureSelected);
     toggle->trigger(); ASSERT_EQ(enabled.count(), 1); EXPECT_TRUE(enabled[0][0].toBool());

@@ -3,6 +3,7 @@
 #include "chart/core/FlowFooter.hpp"
 #include "chart/feeds/FeedTiming.hpp"
 #include "chart/feeds/FlowBufferAccess.hpp"
+#include "models/SessionCalendar.hpp"
 #include "render/ITimeAxisMappingProvider.hpp"
 #include <QTimer>
 #include <memory>
@@ -11,7 +12,7 @@ namespace chart {
 class ChartViewController;
 class PublishedFrame;
 class LayerVisibility;
-class ChartTpoQml;
+class ProfileLookSettings;
 // Edge uses the plot band only for one-sign visible data; crossing zero fills to zero.
 enum class CvdFillAnchor { Auto, Zero, Edge, None };
 struct CvdPresentation {
@@ -57,24 +58,25 @@ private:
 struct CvdFeedPorts {
     std::function<MappingFrameContext()> frame;
     std::function<QString()> symbol;
-    std::function<int()> sessionType;
+    std::function<SessionCalendar::Unit()> sessionUnit;
     std::function<void()> update;
 };
 class CvdFeed final : public QObject {
 public:
     CvdFeed(CvdMailbox&, CvdPresentation&);
-    void bind(ChartViewController&, const PublishedFrame&, LayerVisibility&, ChartTpoQml&);
+    void bind(ChartViewController&, const PublishedFrame&, LayerVisibility&, ProfileLookSettings&);
     void bindSource(IGridDataSource&);
     void setPorts(CvdFeedPorts ports) { ports_ = std::move(ports); }
     void onFrameChanged();
     void receive(SentinelStreamClient::FlowBatchPtr);
     void publish();
     int64_t historyAnchor(int64_t start, int64_t timeframe) const;
-    static void build(CvdSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, CvdReset, int sessionType);
+    static void build(CvdSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, CvdReset, SessionCalendar::Unit session);
     // flow.timing: a hash of every published point and footer field (probe only).
     static uint64_t contentSignature(const CvdSnapshot&);
 private:
     void selectSymbol();
+    SessionCalendar::Unit sessionUnit() const;
     void reportTiming(const FlowSeriesBuffer::Series*, const MappingFrameContext&);
     CvdMailbox& mailbox_;
     CvdPresentation& presentation_;

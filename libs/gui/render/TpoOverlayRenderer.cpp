@@ -1,12 +1,11 @@
 /*
  * Sentinel – TpoOverlayRenderer
  *
- * Market profile overlay: coloured letter cells + MSDF letters per session.
- * See the header for the layout modes and the rebuild contract.
+ * The profile layer's TPO look: coloured squares + MSDF letters per session.
+ * See the header for the session split and the rebuild contract.
  */
-// Draw each session with vertex-colour cells and MSDF letters, supporting split
-// and collapsed profiles with per-period palettes. Compute POC/value area on the
-// displayed rows; panning should only change the transform.
+// Draw each session with vertex-colour cells and MSDF letters with per-period palettes.
+// Levels come from the engine on the fixed tick; panning should only change the transform.
 #include "TpoOverlayRenderer.hpp"
 
 #include "ChartTextAtlas.hpp"
@@ -34,14 +33,11 @@ public:
 };
 
 namespace {
-// Collapsed cells are at most this wide relative to their height, and never
-// wider than kMaxCollapsedCellW: a zoomed-in price axis must not balloon the profile.
+// Rows stop merging once a square is narrower than this share of its height: coarser rows
+// would only make taller, narrower squares.
 constexpr double kCollapsedAspect = 0.85;
-constexpr double kMaxCollapsedCellW = 16.0;
 // Display rows are never shorter than this.
 constexpr double kMinRowPx = 3.0;
-// Collapsed profiles use at most this share of their session's width.
-constexpr double kCollapsedSessionFill = 0.96;
 
 const QColor kDarkText(18, 22, 28);
 // Tag chips: horizontal padding and the gap to the plot's right edge (px).
@@ -106,30 +102,10 @@ void writeQuad(QSGGeometry::ColoredPoint2D* v, float x0, float y0, float x1, flo
 TpoOverlayRenderer::TpoOverlayRenderer() = default;
 TpoOverlayRenderer::~TpoOverlayRenderer() = default;
 
-// ─────────────────────────────────────────────────────────────────────────────
-//  GUI thread
-// ─────────────────────────────────────────────────────────────────────────────
-
-void TpoOverlayRenderer::enqueue(PendingUpload upload) {
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    m_pendingUploads.push_back(std::move(upload));
-}
-
 void TpoOverlayRenderer::setStyle(const Style& style) {
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    m_pendingStyle = style;
-    m_pendingStyle.rowPx = std::clamp(style.rowPx, 4.0, 64.0);
-    m_pendingStyle.maxSessions = std::clamp(style.maxSessions, 1, 8);
+    m_style = style;
+    m_style.rowPx = std::clamp(style.rowPx, 4.0, 64.0);
 }
-
-TpoOverlayRenderer::Style TpoOverlayRenderer::style() const {
-    std::lock_guard<std::mutex> lock(m_pendingMutex);
-    return m_pendingStyle;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-//  Render thread
-// ─────────────────────────────────────────────────────────────────────────────
 
 void TpoOverlayRenderer::onRootRebuilt() {
     // The old scene graph (and every node below m_root) was deleted with the root.
@@ -149,8 +125,6 @@ void TpoOverlayRenderer::onRootRebuilt() {
         session.cells = nullptr;
         session.lightText = nullptr;
         session.darkText = nullptr;
-        session.approxLightText = nullptr;
-        session.approxDarkText = nullptr;
         session.histogram = nullptr;
         session.statsText = nullptr;
         session.histogramCapacity = 0;
@@ -173,8 +147,6 @@ void TpoOverlayRenderer::dropSessionNodes(Session& session) {
     session.cells = nullptr;
     session.lightText = nullptr;
     session.darkText = nullptr;
-    session.approxLightText = nullptr;
-    session.approxDarkText = nullptr;
     session.histogram = nullptr;
     session.statsText = nullptr;
     session.histogramCapacity = 0;
@@ -187,93 +159,13 @@ void TpoOverlayRenderer::clearSessions() {
         dropSessionNodes(session);
     }
     m_sessions.clear();
-    m_textFit = {}; // a new grid (symbol, tick) or session layout decides its letters afresh
-}
-
-void TpoOverlayRenderer::applyUploads(std::vector<PendingUpload>& uploads, int maxSessions) {
-    for (auto& upload : uploads) {
-        const auto& g = upload.grid;
-        if (upload.gridWidth <= 0 || upload.gridHeight <= 0 || upload.x < 0 ||
-            upload.x >= upload.gridWidth || upload.letters.size() != upload.gridHeight ||
-            g.endMs <= g.startMs || !std::isfinite(g.maxPrice) || !std::isfinite(g.tick) ||
-            g.tick <= 0.0 || g.maxPrice <= 0.0) {
-            sLog_RenderN(1000, "TPO upload dropped: x=" << upload.x << " periods=" << upload.gridWidth
-                         << " rows=" << upload.gridHeight << " letters=" << upload.letters.size());
-            continue;
-        }
-        if (g.generation != m_grid.generation || g.maxPrice != m_grid.maxPrice ||
-            g.tick != m_grid.tick || upload.gridHeight != m_gridRows) {
-            if (!m_sessions.empty()) {
-                sLog_Render("TPO grid changed: generation " << m_grid.generation << "->" << g.generation
-                            << " maxPrice=" << g.maxPrice << " tick=" << g.tick
-                            << " rows=" << upload.gridHeight);
-            }
-            clearSessions();
-            m_grid = g;
-            m_gridRows = upload.gridHeight;
-        }
-        auto it = m_sessions.find(g.startMs);
-        if (it == m_sessions.end() && !m_sessions.empty()) {
-            // A different session type or bracket: sessions overlap or periods differ.
-            bool foreign = false;
-            for (const auto& [start, other] : m_sessions) {
-                if ((upload.periodMs > 0 && other.periodMs != upload.periodMs) ||
-                    (g.startMs < other.endMs && other.startMs < g.endMs)) {
-                    foreign = true;
-                    break;
-                }
-            }
-            if (foreign) {
-                sLog_Render("TPO session layout changed: clearing " << m_sessions.size()
-                            << " sessions for start=" << g.startMs << " end=" << g.endMs
-                            << " periodMs=" << upload.periodMs);
-                clearSessions();
-            }
-        }
-        if (it == m_sessions.end()) {
-            if (static_cast<int>(m_sessions.size()) >= maxSessions &&
-                g.startMs < m_sessions.begin()->first) {
-                continue;  // older than every retained session
-            }
-            Session session;
-            session.startMs = g.startMs;
-            session.endMs = g.endMs;
-            it = m_sessions.emplace(g.startMs, std::move(session)).first;
-        }
-        Session& session = it->second;
-        if (session.periods != upload.gridWidth) {
-            session.periods = upload.gridWidth;
-            session.rowsByPeriod.resize(static_cast<size_t>(upload.gridWidth));
-            session.approximate.resize(static_cast<size_t>(upload.gridWidth), 0);
-        }
-        session.approximate[static_cast<size_t>(upload.x)] = upload.approximate ? 1 : 0;
-        session.periodMs = upload.periodMs > 0
-            ? upload.periodMs
-            : (session.endMs - session.startMs) / std::max(1, session.periods);
-        auto& rows = session.rowsByPeriod[static_cast<size_t>(upload.x)];
-        rows.clear();
-        const char* letters = upload.letters.constData();
-        for (int row = 0; row < upload.gridHeight; ++row) {
-            if (letters[row] != '\0') {
-                rows.push_back(row);
-            }
-        }
-        ++session.dataVersion;
-    }
-    while (static_cast<int>(m_sessions.size()) > maxSessions) {
-        dropSessionNodes(m_sessions.begin()->second);
-        m_sessions.erase(m_sessions.begin());
-    }
+    m_textFit = {}; // a new tick or top row decides its letters afresh
 }
 
 void TpoOverlayRenderer::setScene(const SceneInput& scene) {
-    m_sceneMode = true;
-    if (scene.tick != m_grid.tick || scene.topAbs != m_sceneTop) {
+    if (scene.tick != m_tick || scene.topAbs != m_sceneTop) {
         clearSessions();
-        m_grid = {};
-        m_grid.tick = scene.tick;
-        m_grid.maxPrice = static_cast<double>(scene.topAbs) * scene.tick;
-        m_gridRows = 1;
+        m_tick = scene.tick;
         m_sceneTop = scene.topAbs;
     }
     for (auto it = m_sessions.begin(); it != m_sessions.end();) {
@@ -292,7 +184,6 @@ void TpoOverlayRenderer::setScene(const SceneInput& scene) {
         session.periodMs = input->periodMs;
         session.periods = static_cast<int>(input->rowsByPeriod.size());
         session.rowsByPeriod = input->rowsByPeriod;
-        session.approximate.assign(input->rowsByPeriod.size(), 0);
         session.input = input;
         ++session.dataVersion;
     }
@@ -338,25 +229,16 @@ void TpoOverlayRenderer::ensureSessionNodes(Session& session) {
     session.cells = colorNode();
     session.lightText = new ChartTextNode();
     session.darkText = new ChartTextNode();
-    session.approxLightText = new ChartTextNode();
-    session.approxDarkText = new ChartTextNode();
-    session.transform->appendChildNode(session.cells);
-    if (session.input) {
-        session.histogram = colorNode();
-        session.transform->appendChildNode(session.histogram);
-    }
-    for (ChartTextNode* node : {session.lightText, session.darkText, session.approxLightText, session.approxDarkText})
+    session.histogram = colorNode();
+    session.statsText = new ChartTextNode();
+    for (QSGNode* node : std::initializer_list<QSGNode*>{session.cells, session.histogram, session.lightText,
+                                                         session.darkText, session.statsText})
         session.transform->appendChildNode(node);
-    if (session.input) {
-        session.statsText = new ChartTextNode();
-        session.transform->appendChildNode(session.statsText);
-    }
     m_sessionsRoot->appendChildNode(session.transform);
     session.cellCapacity = 0;
     session.hasBuilt = false;
     session.lastTx = std::numeric_limits<double>::quiet_NaN();
     session.lastTy = std::numeric_limits<double>::quiet_NaN();
-    session.lastLevelTx = std::numeric_limits<double>::quiet_NaN();
 }
 
 void TpoOverlayRenderer::appendGlyph(std::vector<ChartGlyphInstance>& out,
@@ -401,13 +283,11 @@ void TpoOverlayRenderer::appendLetter(std::vector<ChartGlyphInstance>& out, cons
     out.push_back(instance);
 }
 
-void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, const Style& style,
-                                        const ChartTextAtlas& atlas, double basePx, double periodPx,
-                                        int64_t topAbs, float textFontPx) {
+void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
+                                        double basePx, int64_t topAbs, float textFontPx) {
     const tpo::ProfileRows& profile = session.profile;
     const tpo::ValueArea& va = profile.valueArea();
     const tpo::StyleModel& look = key.look;
-    const bool split = key.layout == tpo::Layout::Split;
     const double cellW = key.cellW;
     const double cellH = key.cellH;
     const float gap = static_cast<float>(look.cells.width);
@@ -418,11 +298,6 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
     };
     const float minCell = static_cast<float>(1.0 / key.dpr);
     const int group = profile.group();
-
-    int lastPeriod = -1;
-    for (int p = session.periods - 1; p >= 0; --p) {
-        if (!session.rowsByPeriod[static_cast<size_t>(p)].empty()) { lastPeriod = p; break; }
-    }
 
     const int quads = look.cells.visible ? profile.totalTpos() : 0;
     QSGGeometry* geometry = session.cells->geometry();
@@ -439,15 +314,12 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
     const double capMid = (capGlyph.bounds.top() + capGlyph.bounds.bottom()) * 0.5;
     session.lightGlyphs.clear();
     session.darkGlyphs.clear();
-    session.approxLightGlyphs.clear();
-    session.approxDarkGlyphs.clear();
 
     auto rowTop = [&](int row) {
         const int64_t g = profile.minGroup() + row;
         return static_cast<double>(topAbs - (g + 1) * group) * basePx;
     };
 
-    double widest = 0.0;
     for (int row = 0; row < profile.rows(); ++row) {
         if (profile.count(row) == 0) {
             continue;
@@ -463,54 +335,41 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
         const bool poc = row == va.poc;
         int k = 0;
         profile.forEachPeriod(row, [&](int period) {
-            const double left = split ? period * periodPx : k * cellW;
+            const double left = k * cellW;
             const float x0 = static_cast<float>(edge(left, key.snapX));
             const float x1 = static_cast<float>(edge(left + cellW - gapX, key.snapX));
             const tpo::Rgba color = tpo::cellColor(look, period, session.periods, inVa, poc);
-            const bool approximate = session.approximate[static_cast<size_t>(period)] != 0;
             if (look.cells.visible && written + 6 <= session.cellCapacity) {
-                tpo::Rgba fill = color;
-                if (approximate) fill.a = static_cast<uint8_t>(std::lround(fill.a * kApproximateOpacity));
-                writeQuad(v + written, x0, y0, std::max(x0 + minCell, x1), std::max(y0 + minCell, y1), fill);
+                writeQuad(v + written, x0, y0, std::max(x0 + minCell, x1), std::max(y0 + minCell, y1), color);
                 written += 6;
             }
             if (key.text) {
                 const bool dark = look.cells.visible && tpo::prefersDarkText(color);
-                auto& glyphs = approximate ? (dark ? session.approxDarkGlyphs : session.approxLightGlyphs)
-                                           : (dark ? session.darkGlyphs : session.lightGlyphs);
-                appendLetter(glyphs, atlas, tpo::letterForPeriod(period),
+                appendLetter(dark ? session.darkGlyphs : session.lightGlyphs, atlas, tpo::letterForPeriod(period),
                              left + cellW * 0.5, letterBaseline, fontScale, key.dpr);
             }
             ++k;
         });
-        widest = std::max(widest, k * cellW);
     }
     if (written < session.cellCapacity) {
         std::memset(static_cast<void*>(v + written), 0,
                     sizeof(QSGGeometry::ColoredPoint2D) * static_cast<size_t>(session.cellCapacity - written));
     }
     session.cells->markDirty(QSGNode::DirtyGeometry);
-    session.profileWidthPx = split ? (lastPeriod + 1) * periodPx : widest;
     rebuildLevels(session, key, topAbs, basePx);
-    if (session.histogram) rebuildHistogram(session, key, atlas, topAbs, basePx);
+    rebuildHistogram(session, key, atlas, topAbs, basePx);
 
     session.lightText->updateGeometry(session.lightGlyphs);
     session.darkText->updateGeometry(session.darkGlyphs);
-    session.approxLightText->updateGeometry(session.approxLightGlyphs);
-    session.approxDarkText->updateGeometry(session.approxDarkGlyphs);
 
     session.textAlpha = key.text ? static_cast<float>(look.letters.opacity) : 0.0f;
-    const double approxAlpha = session.textAlpha * kApproximateOpacity;
     session.lightText->setColor(qcolor(look.letters.color, session.textAlpha));
-    session.approxLightText->setColor(qcolor(look.letters.color, approxAlpha));
     QColor dark = kDarkText;
     dark.setAlphaF(session.textAlpha);
     session.darkText->setColor(dark);
-    dark.setAlphaF(approxAlpha);
-    session.approxDarkText->setColor(dark);
 
     sLog_Probe("tpo.build", "session=" << session.startMs << " periods=" << session.periods
-               << " layout=" << tpo::layoutName(key.layout) << " theme=" << tpo::themeName(look.theme)
+               << " theme=" << tpo::themeName(look.theme)
                << " group=" << group << " rows=" << profile.rows() << " tpos=" << profile.totalTpos()
                << " maxCount=" << profile.maxCount() << " poc=" << va.poc
                << " va=[" << va.low << ".." << va.high << "]"
@@ -524,8 +383,7 @@ void TpoOverlayRenderer::rebuildLevels(Session& session, const LayoutKey& key, i
     const tpo::ProfileRows& profile = session.profile;
     const tpo::ValueArea& va = profile.valueArea();
     const tpo::LevelLines lines = tpo::levelLines(profile, look);
-    const double reach = look.reach == tpo::LineReach::Session || key.tpoShare > 0.0 ? key.sessionPx
-                                                                                    : session.profileWidthPx;
+    const double reach = key.sessionPx;  // level lines and the value area span the session
     const auto snap = [&key](double logical) { return std::round(logical * key.dpr) / key.dpr; };
     const float x1 = static_cast<float>(key.snapX ? snap(reach) : reach);
     const double minPx = 1.0 / key.dpr;
@@ -731,7 +589,7 @@ TpoOverlayRenderer::TagKey TpoOverlayRenderer::tagKey(const Session* tagged, con
     for (int i = 0; i < lines.count; ++i) {
         const auto& line = lines.lines[static_cast<size_t>(i)];
         key.levels[static_cast<size_t>(i)] = line.level;
-        key.ys[static_cast<size_t>(i)] = bounds.top() + mapping.priceToScreenY(line.ticks * m_grid.tick);
+        key.ys[static_cast<size_t>(i)] = bounds.top() + mapping.priceToScreenY(line.ticks * m_tick);
     }
     return key;
 }
@@ -794,38 +652,27 @@ TpoOverlayRenderer::SessionNodes TpoOverlayRenderer::sessionNodesForTest(int64_t
 void TpoOverlayRenderer::ensureProfile(Session& session, int64_t topAbs, int group) {
     if (session.profileVersion == session.dataVersion && session.profileGroup == group) return;
     session.profile.build(session.rowsByPeriod, topAbs, group, tpo::initialBalancePeriods(session.periodMs));
-    if (session.input && session.input->levels) session.profile.fixLevels(*session.input->levels);
+    if (session.input->levels) session.profile.fixLevels(*session.input->levels);
     session.profileVersion = session.dataVersion;
     session.profileGroup = group;
 }
 
 int TpoOverlayRenderer::chooseRowGroup(double basePx, double pxPerMs, int64_t topAbs,
                                        const Style& style) {
-    // Rows grow (1-2-2.5-5 ticks) until they reach style.rowPx, unless the cells
-    // are already width-bound: collapsed cells by session width / widest row,
-    // split cells by the period width. Coarser rows would then only make taller,
-    // narrower cells, so the profile keeps its finer rows instead.
+    // Rows grow (1-2-2.5-5 ticks) until they reach style.rowPx, unless the squares are
+    // already width-bound by the session split. Coarser rows would then only make taller,
+    // narrower squares, so the profile keeps its finer rows instead.
     int group = tpo::rowGroupFor(basePx, kMinRowPx);
     for (int guard = 0; guard < 64; ++guard) {
         const double cellH = basePx * group;
         if (cellH >= style.rowPx) {
             return group;
         }
-        double widthCap = style.tpoShare > 0.0 ? std::numeric_limits<double>::infinity() : kMaxCollapsedCellW;
+        double widthCap = std::numeric_limits<double>::infinity();
         for (auto& [start, session] : m_sessions) {
             if (session.periods <= 0) continue;
-            if (style.layout == tpo::Layout::Split) {
-                widthCap = std::min(widthCap, static_cast<double>(session.periodMs) * pxPerMs);
-                continue;
-            }
             ensureProfile(session, topAbs, group);
-            if (style.tpoShare > 0.0) {
-                widthCap = std::min(widthCap, splitCellW(session, pxPerMs, style));
-                continue;
-            }
-            const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
-            widthCap = std::min(widthCap, sessionPx * kCollapsedSessionFill /
-                                              std::max(1, session.profile.maxCount()));
+            widthCap = std::min(widthCap, splitCellW(session, pxPerMs, style));
         }
         if (widthCap < cellH * kCollapsedAspect) {
             return group;
@@ -845,19 +692,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
     if (!window || !parentNode) {
         return;
     }
-    Style style;
-    {
-        std::lock_guard<std::mutex> lock(m_pendingMutex);
-        m_drain.swap(m_pendingUploads);
-        style = m_pendingStyle;
-    }
-    m_style = style;
-    if (!m_drain.empty()) {
-        applyUploads(m_drain, style.maxSessions);
-        m_drain.clear();
-    } else if (!m_sceneMode && static_cast<int>(m_sessions.size()) > style.maxSessions) {
-        applyUploads(m_drain, style.maxSessions);
-    }
+    const Style& style = m_style;
 
     // Created on the first frame so the TPO subtree keeps its place below chart text.
     ensureRoot(parentNode);
@@ -869,7 +704,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         return snap ? std::round(logical * scale) / scale : logical;
     };
     const bool viewValid = mapping.valid && viewEndMs > viewStartMs &&
-        !surfaceBounds.isEmpty() && m_grid.tick > 0.0;
+        !surfaceBounds.isEmpty() && m_tick > 0.0;
     const bool visible = drawTpo && viewValid && !m_sessions.empty();
     const double opacity = visible ? 1.0 : 0.0;
     if (m_opacity->opacity() != opacity) {
@@ -913,49 +748,37 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
 
     const double pxPerMs = camera.pxPerMs() / scale;
     const double pxPerPrice = camera.pxPerPrice() / scale;
-    const double basePx = m_grid.tick * pxPerPrice;
-    const int64_t topAbs = std::llround(m_grid.maxPrice / m_grid.tick);
+    const double basePx = m_tick * pxPerPrice;
+    const int64_t topAbs = m_sceneTop;
     uint64_t dataVersions = 0;
     for (const auto& [start, session] : m_sessions) dataVersions += session.dataVersion;
     const GroupKey groupKey{quantize(basePx), quantize(pxPerMs * 3'600'000.0), dataVersions,
-                            style.layout, quantize(style.rowPx), m_sessions.size()};
+                            quantize(style.rowPx), m_sessions.size()};
     if (!(groupKey == m_groupKey)) {
         m_group = chooseRowGroup(basePx, pxPerMs, topAbs, style);
         m_groupKey = groupKey;
     }
     const int group = m_group;
     const double cellH = basePx * group;
-    const double anchorY = surfaceBounds.top() + mapping.priceToScreenY(static_cast<double>(topAbs) * m_grid.tick);
+    const double anchorY = surfaceBounds.top() + mapping.priceToScreenY(static_cast<double>(topAbs) * m_tick);
     const auto& capGlyph = atlas.glyph(QChar('A'));
     const double advanceRatio = (atlasReady && atlas.fontPx() > 0 && capGlyph.advance > 0.0f)
         ? capGlyph.advance / atlas.fontPx() : 0.6;
 
-    // Profiles depend on data and row grouping only. Collapsed cells share one
-    // width across sessions, so every profile reads on the same scale; it depends
-    // on zoom and the widest row of any retained session, never on panning.
-    double collapsedCellW = std::min(cellH * kCollapsedAspect, kMaxCollapsedCellW);
+    // Profiles depend on data and row grouping only, never on panning.
     for (auto& [start, session] : m_sessions) {
-        if (session.periods <= 0) {
-            continue;
-        }
-        ensureProfile(session, topAbs, group);
-        const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
-        collapsedCellW = std::min(collapsedCellW,
-                                  sessionPx * kCollapsedSessionFill / std::max(1, session.profile.maxCount()));
+        if (session.periods > 0) ensureProfile(session, topAbs, group);
     }
 
     // One letter decision per frame for every session: all letters or none
     // (chart::ChartTextRule): a letter's advance at the rule's size plus its padding must
-    // fit the narrowest cell, the size plus padding the row. The style's letter width caps
-    // the size (chart::tpoLetterPx). Below the smallest cell, cells draw without letters.
+    // fit the narrowest square, the size plus padding the row. The style's letter width caps
+    // the size (chart::tpoLetterPx). Below the smallest square, squares draw without letters.
     double letterCellW = std::numeric_limits<double>::infinity();
     for (const auto& [start, session] : m_sessions) {
         if (session.periods <= 0) continue;
-        const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
-        letterCellW = std::min(letterCellW, style.tpoShare > 0.0 ? splitCellW(session, pxPerMs, style)
-            : std::max(style.layout == tpo::Layout::Collapsed ? collapsedCellW : periodPx, 1.0));
+        letterCellW = std::min(letterCellW, splitCellW(session, pxPerMs, style));
     }
-    const bool split = style.tpoShare > 0.0;
     const bool lettersWanted = textAvailable && style.look.letters.visible && std::isfinite(letterCellW);
     m_textFit = chart::tpoLetterFit(m_textFit, {letterCellW, cellH, scale, m_textRule}, advanceRatio, lettersWanted);
     const double fontPx = chart::tpoLetterPx(m_textFit, m_textRule, style.look.letters.width);
@@ -967,9 +790,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
             continue;
         }
         if (textAvailable) {
-            for (ChartTextNode* node : {session.lightText, session.darkText,
-                                        session.approxLightText, session.approxDarkText, session.statsText}) {
-                if (!node) continue;
+            for (ChartTextNode* node : {session.lightText, session.darkText, session.statsText}) {
                 node->setSharedAtlasTexture(m_root->texture);
                 node->setPxRange(atlas.pxRange());
             }
@@ -979,9 +800,6 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         const bool onScreen = endX > surfaceBounds.left() && startX < surfaceBounds.right();
         if (onScreen) tagged = &session;
 
-        const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
-        const double cellW = split ? splitCellW(session, pxPerMs, style)
-            : std::max(style.layout == tpo::Layout::Collapsed ? collapsedCellW : periodPx, 1.0);
         const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
 
         LayoutKey key;
@@ -989,52 +807,40 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.group = group;
         // Quantized sizes leave cells behind the continuous camera during a glide.
         // Exact sizes are stable at rest and rebuild only as the drawn scale changes.
-        key.cellW = cellW;
+        key.cellW = splitCellW(session, pxPerMs, style);
         key.cellH = cellH;
         // Candle and TPO geometry caches must include both snap axes and DPR, even
         // when the mapped world bounds are unchanged.
         key.dpr = scale;
         key.snapX = snapX;
         key.snapY = snapY;
-        key.layout = style.layout;
         key.look = style.look;
-        key.sessionPx = style.look.reach == tpo::LineReach::Session || split ? sessionPx : 0.0;
+        key.sessionPx = sessionPx;
         key.text = m_textFit.on;
         key.textPx = fontPx;
-        if (split) {
-            key.tpoShare = style.tpoShare;
-            key.buyColor = style.buyColor;
-            key.sellColor = style.sellColor;
-            key.stats = textAvailable;
-        }
+        key.tpoShare = style.tpoShare;
+        key.buyColor = style.buyColor;
+        key.sellColor = style.sellColor;
+        key.stats = textAvailable;
         if (onScreen && (!session.hasBuilt || !(key == session.built))) {
-            rebuildSession(session, key, style, atlas, basePx, periodPx, topAbs,
-                           static_cast<float>(fontPx));
+            rebuildSession(session, key, atlas, basePx, topAbs, static_cast<float>(fontPx));
             session.built = key;
             session.hasBuilt = true;
         }
 
-        double anchorX = startX;
-        if (style.layout == tpo::Layout::Collapsed && !split && startX < surfaceBounds.left()) {
-            // Keep the profile readable while its session is on screen.
-            anchorX = std::max(startX, std::min(surfaceBounds.left(), endX - session.profileWidthPx));
-        }
-        const double tx = edge(anchorX, snapX);
+        // Squares and level lines share the session-start anchor.
+        const double tx = edge(startX, snapX);
         const double ty = edge(anchorY, snapY);
-        const double levelTx = style.look.reach == tpo::LineReach::Session ? edge(startX, snapX) : tx;
         if (tx != session.lastTx || ty != session.lastTy) {
             setTransform(session.transform, tx, ty);
+            setTransform(session.levelTransform, tx, ty);
             session.lastTx = tx;
+            session.lastTy = ty;
         }
-        if (levelTx != session.lastLevelTx || ty != session.lastTy) {
-            setTransform(session.levelTransform, levelTx, ty);
-            session.lastLevelTx = levelTx;
-        }
-        session.lastTy = ty;
     }
     updateTags(atlas, tagKey(tagged, mapping, atlasReady && atlas.isBuilt() && atlas.fontPx() > 0, surfaceBounds));
 
-    sLog_Probe("tpo.frame", "sessions=" << m_sessions.size() << " layout=" << tpo::layoutName(style.layout)
+    sLog_Probe("tpo.frame", "sessions=" << m_sessions.size()
                << " basePx=" << basePx << " group=" << group << " cellH=" << cellH
                << " view=[" << viewStartMs << ".." << viewEndMs << "]");
 }

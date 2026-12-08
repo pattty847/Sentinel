@@ -1,7 +1,7 @@
 /*
  * Sentinel – TpoProfileModel
  *
- * Pure (Qt-free) market profile math for the TPO overlay:
+ * Pure (Qt-free) market profile math for the profile layer's TPO look:
  *   - session-relative period letters (A..Z, a..z, then repeat),
  *   - display row grouping by zoom (1-2-5 steps of the trade grid tick),
  *   - per display row period sets, TPO counts, POC, the 70% value area and the
@@ -21,42 +21,9 @@
 #include <array>
 #include <bit>
 #include <cstdint>
-#include <string_view>
 #include <vector>
 
 namespace tpo {
-
-enum class Layout : int { Split = 0, Collapsed = 1 };
-
-Layout parseLayout(std::string_view name, Layout fallback);
-const char* layoutName(Layout layout);
-
-// Session names used by config: ny, london, asia, australia, h24, w1, m1.
-// Returns a SessionManager::SessionType value, or fallback for unknown names.
-int parseSessionType(std::string_view name, int fallback);
-const char* sessionTypeName(int sessionType);
-
-// Letter bracket for a session: requestedMs when it partitions the nominal
-// session (and a UTC day, for multi-day sessions) into at most 2048 periods,
-// otherwise the largest valid standard bracket below it (or the smallest valid).
-int64_t resolvePeriodMs(int sessionType, int64_t requestedMs);
-
-// One TPO history request: complete periods ending at endMs.
-struct HistoryPage {
-    int64_t endMs = 0;
-    int count = 0;
-};
-// History requests, newest first: the current session (only completed periods;
-// the forming one arrives live) and then whole earlier sessions, until `sessions`
-// sessions or `maxPages` pages (see historyPageBudget). A page spans at most 7
-// days and 512 periods (the server's candle and column budgets). An earlier
-// session is included only when all of its pages fit.
-std::vector<HistoryPage> historyPages(int sessionType, int64_t periodMs, int64_t nowMs,
-                                      int sessions, int maxPages);
-// Hard cap on pages per history run (pages are paced one at a time).
-constexpr int kMaxHistoryPages = 64;
-// Pages needed for `sessions` whole sessions, capped at kMaxHistoryPages.
-int historyPageBudget(int sessionType, int64_t periodMs, int sessions);
 
 // Session-relative letter: A..Z for periods 0..25, a..z for 26..51, then repeats.
 char letterForPeriod(int period);

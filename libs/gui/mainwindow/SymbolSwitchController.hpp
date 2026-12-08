@@ -65,7 +65,7 @@ public:
         std::function<void()> supersede;
         std::function<void(const QString&)> complete;
         std::function<void(const QString&, const QString&, const QString&)> fail;
-        std::function<void(const QString&)> activated, configuredHistory, tpoHistory;
+        std::function<void(const QString&)> activated, configuredHistory;
     };
 
     explicit SymbolSwitchController(Sink sink, int symbolSwitchTimeoutMs = 4800);

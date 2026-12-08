@@ -78,8 +78,6 @@ TEST(AgentApiFacade, ConnectionEdgesAdvanceEpochBeforeWindowAssignment) {
 void receiveAll(AgentApiFacade& api, const QString& symbol) {
     api.candlesReceived();
     api.bookReceived();
-    api.tpoReceived();
-    api.volumeProfileReceived();
     Trade trade;
     trade.product_id = symbol.toStdString();
     trade.trade_id = "trade-1";
@@ -92,8 +90,6 @@ void expectReceived(const AgentApi::StateSnapshot& s, bool present) {
     EXPECT_EQ(s.candlesReceivedAtMs.has_value(), present);
     EXPECT_EQ(s.bookReceivedAtMs.has_value(), present);
     EXPECT_EQ(s.tradesReceivedAtMs.has_value(), present);
-    EXPECT_EQ(s.tpoReceivedAtMs.has_value(), present);
-    EXPECT_EQ(s.volumeProfileReceivedAtMs.has_value(), present);
 }
 
 TEST(AgentApiFacade, SelectionAndConnectionResetAllReceiveStampsAndExcludeOldTrades) {
@@ -123,8 +119,6 @@ TEST(AgentApiFacade, SelectionAndConnectionResetAllReceiveStampsAndExcludeOldTra
     EXPECT_EQ(unchanged.candlesReceivedAtMs, before.candlesReceivedAtMs);
     EXPECT_EQ(unchanged.bookReceivedAtMs, before.bookReceivedAtMs);
     EXPECT_EQ(unchanged.tradesReceivedAtMs, before.tradesReceivedAtMs);
-    EXPECT_EQ(unchanged.tpoReceivedAtMs, before.tpoReceivedAtMs);
-    EXPECT_EQ(unchanged.volumeProfileReceivedAtMs, before.volumeProfileReceivedAtMs);
     api.connectionChanged(false);
     fake.connected = false;
     expectReceived(api.agentApiStateSnapshot(), false);
@@ -141,8 +135,6 @@ TEST(AgentApiFacade, TimeframeResetsOnlyCandlesAndAdvancesEpoch) {
     EXPECT_FALSE(after.candlesReceivedAtMs);
     EXPECT_EQ(after.bookReceivedAtMs, before.bookReceivedAtMs);
     EXPECT_EQ(after.tradesReceivedAtMs, before.tradesReceivedAtMs);
-    EXPECT_EQ(after.tpoReceivedAtMs, before.tpoReceivedAtMs);
-    EXPECT_EQ(after.volumeProfileReceivedAtMs, before.volumeProfileReceivedAtMs);
     EXPECT_TRUE(api.agentApiTradesSnapshot(60000, 100).trades.empty());
 }
 

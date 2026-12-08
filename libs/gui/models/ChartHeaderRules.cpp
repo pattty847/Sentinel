@@ -58,8 +58,6 @@ ControlVisibility controlVisibility(const ModeState &mode) {
     v.tickSelector = true;
     v.rangeSlider = mode.heatmap;
     v.candleStyle = true;
-    v.tpoSession = mode.tpo || mode.volumeProfile;
-    v.tpoLayout = mode.tpo;
     return v;
 }
 

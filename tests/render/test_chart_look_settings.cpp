@@ -38,7 +38,7 @@ struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatm
     void setView(const heatmap::gpu::ViewWindow&, bool) override {}
 };
 
-TEST(ChartTextLayer, CandleCaptureFollowsFootprintAndVolumeProfileVisibility) {
+TEST(ChartTextLayer, CandleCaptureFollowsFootprintVisibility) {
     Ports ports;
     chart::PublishedFrame published;
     chart::ChartViewController view(ports, ports, ports, published);
@@ -55,46 +55,38 @@ TEST(ChartTextLayer, CandleCaptureFollowsFootprintAndVolumeProfileVisibility) {
     EXPECT_EQ(layers.text.candleRefreshCount(), 0u);
     visibility.setFootprintEnabled(true);
     EXPECT_EQ(layers.text.candleRefreshCount(), 1u);
-    visibility.setVolumeProfileEnabled(true);
-    EXPECT_EQ(layers.text.candleRefreshCount(), 1u) << "switching between active overlays is not a new capture";
-    visibility.setVolumeProfileEnabled(false);
+    visibility.setProfilesEnabled(true);
+    EXPECT_EQ(layers.text.candleRefreshCount(), 1u) << "the market profile draws no empty-state text";
+    visibility.setFootprintEnabled(false);
     view.viewPtr()->setViewport(2000, 3000, 95, 105);
     EXPECT_EQ(layers.text.candleRefreshCount(), 1u);
-    visibility.setVolumeProfileEnabled(true);
+    visibility.setFootprintEnabled(true);
     EXPECT_EQ(layers.text.candleRefreshCount(), 2u);
 }
 
-TEST(ChartLookSettings, TpoConfigAndStyleKeepNoticeOrder) {
+TEST(ChartLookSettings, TpoThemeAndStyleKeepNoticeOrderAndReachTheProfiles) {
     chart::ChartLayers layers;
     chart::ChartLookSettings look(layers);
     std::vector<std::string> calls;
-    QSignalSpy configSignals(&look.tpo, &chart::ChartTpoQml::tpoConfigChanged);
     QSignalSpy styleSignals(&look.tpo, &chart::ChartTpoQml::tpoStyleChanged);
-    QObject::connect(&look.tpo, &chart::ChartTpoQml::tpoConfigChanged, [&] { calls.push_back("config"); });
     QObject::connect(&look.tpo, &chart::ChartTpoQml::tpoStyleChanged, [&] { calls.push_back("style"); });
     look.requestUpdate = [&] { calls.push_back("update"); };
     ClientTpoConfig config;
-    config.layout = "split"; config.theme = "sage"; config.session = "ny";
-    config.periodMinutes = 15; config.sessions = 3; config.rowPx = 20;
+    config.theme = "sage";
     look.applyTpoConfig(config);
-    EXPECT_EQ(look.tpoLayout(), "split");
     EXPECT_EQ(look.tpoTheme(), "sage");
-    EXPECT_EQ(look.tpoSessions(), 3);
-    EXPECT_EQ(calls, (std::vector<std::string>{"config", "update"}));
+    EXPECT_EQ(layers.profiles.presentation().tpoLook.theme, tpo::Theme::Sage) << "the market profile draws the TPO look";
+    EXPECT_EQ(calls, (std::vector<std::string>{"update", "style", "update"}));
     calls.clear();
-    look.setTpoLayout("collapsed");
-    EXPECT_EQ(calls, (std::vector<std::string>{"update", "style"}));
+    look.applyTpoConfig(config);
+    EXPECT_EQ(calls, (std::vector<std::string>{"update"})) << "an unchanged look is no notice";
     calls.clear();
     look.setTpoTheme("calm");
     EXPECT_EQ(calls, (std::vector<std::string>{"update", "style"}));
+    EXPECT_EQ(layers.profiles.presentation().tpoLook.theme, tpo::Theme::Calm);
     calls.clear();
-    look.setTpoLayout("unknown");
+    look.setTpoTheme("unknown");
     EXPECT_TRUE(calls.empty());
-    look.setTpoSessionType(99);
-    EXPECT_EQ(look.tpoSessionType(), 4);
-    look.setTpoTimeframeMs(3'600'000);
-    EXPECT_EQ(look.tpoTimeframeMs(), 3'600'000);
-    EXPECT_EQ(configSignals.count(), 3);
     EXPECT_EQ(styleSignals.count(), 2);
 }
 

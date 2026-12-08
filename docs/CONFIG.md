@@ -222,8 +222,8 @@ On first use, per-chart defaults come from the client YAML keys below (also supp
 | (settings only) `candleBodyOpacity` | 1 | 0..1; 1 is fully opaque. |
 | (settings only) `candleWickWidth` | 1 | Integer 1..3 device pixels, independent of zoom and display scale. |
 | (settings only) `paperPositionStyle` | `tag` | `tag` shows a compact position/PnL pill at a visible entry line; `band` restores the shaded entry-to-mark PnL band. The tag hides when the entry is off-screen. The Look tab and Agent API update it live. |
-| (settings only) `timeZoneId` | `local` | `local` (follows the system), `UTC`, or any IANA ID from Qt's available time zones, e.g. `America/New_York` or `Asia/Kathmandu`. Sets every chart time label and hour/day/week/month grid boundary, with DST rules (weeks start Monday; days may have 23 or 25 hours). Settings > Chart offers a searchable picker and saves the choice across restarts; the Agent API applies it live. The old `timeZone` key is deleted on load/save, so older profiles start in Local. Candle buckets, recorded timestamps and API timestamps remain UTC epoch milliseconds. The resolution notice states the active UTC offset. CVD Day (default), Week and calendar-type Session resets follow this zone; a zone change requests a new history anchor. Named regional sessions keep their fixed UTC opens. Choose UTC here for UTC day/week resets. |
-| (settings only) `cvdReset` | `day` | Exactly `visible`, `day`, `week`, `session`, shown in Order flow > Resets at as Visible window, Day, Week, Session. Visible window starts at zero on its first bar. Day starts at midnight in `timeZoneId`; Week starts Monday 00:00 there. Session uses the TPO selection: 24 h/day, week and month are calendar periods in the chart zone; named regional sessions keep fixed UTC opens. Calendar resets honor DST. The strip names its active mode, including when history is partial. The removed `utcDay`, `tpoSession` and `none` values are ignored on load (fresh/default profiles use Day) and rejected by the API; there is no migration. |
+| (settings only) `timeZoneId` | `local` | `local` (follows the system), `UTC`, or any IANA ID from Qt's available time zones, e.g. `America/New_York` or `Asia/Kathmandu`. Sets every chart time label and hour/day/week/month grid boundary, with DST rules (weeks start Monday; days may have 23 or 25 hours). Settings > Chart offers a searchable picker and saves the choice across restarts; the Agent API applies it live. The old `timeZone` key is deleted on load/save, so older profiles start in Local. Candle buckets, recorded timestamps and API timestamps remain UTC epoch milliseconds. The resolution notice states the active UTC offset. CVD Day (default), Week and Session resets follow this zone; a zone change requests a new history anchor. Choose UTC here for UTC day/week resets. |
+| (settings only) `cvdReset` | `day` | Exactly `visible`, `day`, `week`, `session`, shown in Order flow > Resets at as Visible window, Day, Week, Session. Visible window starts at zero on its first bar. Day starts at midnight in `timeZoneId`; Week starts Monday 00:00 there. Session starts with the market profile session (`profileSession`: day, week or month, calendar periods in the chart zone). Calendar resets honor DST. The strip names its active mode, including when history is partial. The removed `utcDay`, `tpoSession` and `none` values are ignored on load (fresh/default profiles use Day) and rejected by the API; there is no migration. |
 | (settings only) `showPriceLine` | true | Boolean; a dotted line across the price plot at the last trade price (Settings > Chart "Live price line"; the Agent API updates it live). Round dots of the theme text colour, 2 px wide every 4 px (logical), snapped to device pixels; hidden until the chart symbol's first trade, when the price is outside the visible prices, and over the CVD strip and flow footer. Process-only look knobs: `SENTINEL_PRICE_LINE_DOT_PX` (0.5..16), `SENTINEL_PRICE_LINE_GAP_PX` (1..64), `SENTINEL_PRICE_LINE_ALPHA` (0..1), read at startup; an invalid value keeps the default. |
 | (settings only) `bubblesOverFootprint` | `over` | `over` keeps trade bubble fill and ring opacity unchanged; `dim` multiplies both alpha values by 0.35 only while footprint numbers are drawn. The Look tab and Agent API update it live. |
 | `candle_body_fraction` / `candleBodyFraction` | 0.85 | YAML default / per-chart setting. Body share of a column, clamped to 0.3..1.0. |
@@ -247,11 +247,11 @@ Snapped candle bodies use whole device-pixel edges; a moving time axis keeps con
 
 **Liquidity labels and the range filter (S7b, GPU renderer).** A label shows on every coloured cell (valid and above the low end of the liquidity range, exactly as the shader colours it) under the chart text rule (`libs/gui/chart/core/ChartTextRule.hpp`): once per frame the widest label of the visible coloured cells decides for all of them. The text grows with the cells from `textMinPx` to `textMaxPx` in whole logical pixels and needs `textPadPx` on each side; when it does not fit, every label steps to the compact form (two significant digits) and, if that still does not fit at `textMinPx`, the frame shows no labels at all, never a subset. Turning text on, growing it and going back to the full form need 3 px of spare cell width (hysteresis); shrinking and hiding are immediate. The same rule decides footprint numbers and TPO letters. Text (`formatChartNumber`, shared with footprint numbers, the flow footer, the CVD gutter and wall badges): at most three significant digits with k/M/B/T, trailing zeros dropped (`$11k`, `$1.2M`, `$1.24M`), leading zero kept, at most three decimals below 1, `<0.001` for a nonzero value that rounds to zero, never an exponent; the asset amount is the number only (`12.5`, `0.358`), owner decision 2026-10-02. Labels draw only on columns that show exactly the picture they were computed from (the node's drawn span content and live version, and this frame's target); a column in a transition (a live version paging in, a span revision in slot fallback, a crossfade or hold) shows none until both agree. The chart header's two-handle range slider (log scale) writes `sensitivityMin` (low handle: smaller cells get no colour and no label) and `sensitivityMax` (high handle: colour saturation); its ends span the liquidity of the current label window (5th percentile to maximum), widened to the handles, and hold while zoomed out past the 16,000-cell label window. A drag applies for this process while it moves and is saved on release. Label text and the window are computed off the GUI thread (HeatmapCellQuery); the chart only lays out reused glyph runs per frame.
 
-Candle buckets stay UTC and each bar belongs to the period containing its open time, so on bars of 2 h and longer a Day/Week CVD reset can land one bar after the local grid line; in Session mode calendar types reset in the chart zone while server-built TPO profiles still start at UTC midnight until the profile cutover.
+Candle buckets stay UTC and each bar belongs to the period containing its open time, so on bars of 2 h and longer a Day/Week CVD reset can land one bar after the local grid line; in Session mode the reset follows the market profile session in the chart zone.
 
-**Chart menu and header modes.** The chart header's gear opens the chart menu: Chart settings / Heatmap settings (the dialog's Chart and Look tabs), Order book ladder and Ladder width (60, 90, 120, 180, 240 px), Wall radar and Wall threshold (2, 3, 4, 6, 8 x the side median), Liquidity labels, Label currency, Label size presets (13-15, 13-18, 16-22 px), Candle style, Save chart screenshot (the chart's own scene grab into `gui.screenshot_dir`, as the camera button), Layouts (save, restore, reset) and Font. The header strip keeps the tick selector and candle style in every mode (disabled while their layers are off) and shows the liquidity range with the heatmap layer, TPO session with TPO or the volume profile and TPO layout with TPO; palette and label appearance live in the chart menu.
+**Chart menu and header modes.** The chart header's gear opens the chart menu: Chart settings / Heatmap settings (the dialog's Chart and Look tabs), Order book ladder and Ladder width (60, 90, 120, 180, 240 px), Wall radar and Wall threshold (2, 3, 4, 6, 8 x the side median), Liquidity labels, Label currency, Label size presets (13-15, 13-18, 16-22 px), Candle style, Save chart screenshot (the chart's own scene grab into `gui.screenshot_dir`, as the camera button), Layouts (save, restore, reset) and Font. The header strip keeps the tick selector and candle style in every mode (disabled while their layers are off) and shows the liquidity range with the heatmap layer; while MP is on its Measure, Squares and Session menus sit beside the MP toggle; palette and label appearance live in the chart menu.
 
-**Settings UI (S6c).** The chart's Chart Settings dialog (header gear > Chart settings) has tabs Chart (labels and Candles with a live preview), Tick, Look, Budgets, Live, Debug (and TPO for the chart's TPO controls). Candle colours, opacity, body fraction, maximum body width, and wick width persist under `heatmap/<chartId>/` with the other chart settings; body fraction and maximum width also accept YAML defaults or settings patches. Candle style remains a session control. Dialog changes apply at once and are saved per chart (the Debug tab holds the telemetry toggle). The footer's Reset restores the current tab's YAML/config defaults, except Tick: it forgets the active symbol/timeframe's remembered choice and returns to the reference default; Log settings is in the Debug tab. The Budgets tab also edits the process RAM tiers (`heatmap/budgets/...`, every chart, applied to the running data service at once and saved only when it accepts them). The header's tick menu offers Manual presets beside the timeframe and writes `manualTick`; a preset picked there is remembered under `heatmap/manualTick/<symbol>/<timeframeMs>`. The dialog, header, telemetry dock and Agent API all go through one `HeatmapSettingsModel` per chart, so a change from any of them shows in the others. Tone mapping (gamma/contrast/shader floor) stays a session control in the Look tab, as before.
+**Settings UI (S6c).** The chart's Chart Settings dialog (header gear > Chart settings) has tabs Chart (labels and Candles with a live preview), Tick, Look, Budgets, Live, Debug (and TPO for the market profile's TPO look). Candle colours, opacity, body fraction, maximum body width, and wick width persist under `heatmap/<chartId>/` with the other chart settings; body fraction and maximum width also accept YAML defaults or settings patches. Candle style remains a session control. Dialog changes apply at once and are saved per chart (the Debug tab holds the telemetry toggle). The footer's Reset restores the current tab's YAML/config defaults, except Tick: it forgets the active symbol/timeframe's remembered choice and returns to the reference default; Log settings is in the Debug tab. The Budgets tab also edits the process RAM tiers (`heatmap/budgets/...`, every chart, applied to the running data service at once and saved only when it accepts them). The header's tick menu offers Manual presets beside the timeframe and writes `manualTick`; a preset picked there is remembered under `heatmap/manualTick/<symbol>/<timeframeMs>`. The dialog, header, telemetry dock and Agent API all go through one `HeatmapSettingsModel` per chart, so a change from any of them shows in the others. Tone mapping (gamma/contrast/shader floor) stays a session control in the Look tab, as before.
 
 Non-finite stored/config numbers fall back to model defaults. The API requires finite numbers and correct types before clamping. Example custom gradient:
 
@@ -288,36 +288,43 @@ trading:
 
 See the default files `config/server_config.yaml` and `config/client_config.yaml` for every key and comment. Override only what you need in the `.server_config.yaml` / `.client_config.yaml` copies.
 
-## TPO (market profile)
+## Market profile (MP)
 
-Client-only look and session selection for the TPO layer (`tpo:` in `client_config.yaml`):
+The market profile is built from flow data (`ProfileStreamController`, the engine in
+`libs/core/profile`); the server-built TPO and volume profile are no longer requested or read. Its
+TPO look is configured here (`tpo:` in `client_config.yaml`):
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `layout` | `collapsed` | `collapsed`: each price row's letters pack left-to-right from the session start (one profile per session; it sticks to the plot's left edge while its session is on screen). `split`: every period keeps its own time column, aligned with candles. |
-| `theme` | `rainbow` | `rainbow`: cell colour walks red to violet across the session's periods. `calm`: single blue hue. `sage`: single green hue. `indigo`: indigo `#2e2a78` to sky `#8fc0ff`. A theme saved from Settings or the Agent API wins over this key. |
-| `session` | `h24` | `ny`, `london`, `asia`, `australia`, `h24`, `w1` (7 days from Monday 00:00 UTC) or `m1` (calendar month, UTC). |
-| `period_minutes` | `30` | Letter bracket. It must divide the session (for `w1`/`m1`, a UTC day) into at most 2048 periods; otherwise the largest valid standard bracket (15, 30, 60, 120, 240, 480, 1440 minutes) below it is used. |
-| `sessions` | `5` | Sessions shown: the current one plus earlier ones (1-8). History is requested newest first in pages of at most 7 days and 512 periods, one page in flight at a time (the next page is sent when the reply arrives; a failed or silent page is skipped after an error or 45 s and cancelled on the server). The page budget covers every configured session, capped at 64 pages. Re-requesting the selection that is already loading is a no-op. |
-| `row_px` | `13` | Price rows (trade grid ticks) merge in 1-2-5 steps until a row is at least this tall. POC and value area are computed on the merged rows. |
+| `theme` | `rainbow` | `rainbow`: square colour walks red to violet across the session's periods. `calm`: single blue hue. `sage`: single green hue. `indigo`: indigo `#2e2a78` to sky `#8fc0ff`. A theme saved from Settings or the Agent API wins over this key. |
+
+The removed `tpo.layout`, `tpo.session`, `tpo.period_minutes`, `tpo.sessions` and `tpo.row_px`
+keys are ignored if present, like other unrecognized YAML keys; there is no migration. The
+squares and the session are chart settings, chosen in the chart header's MP menus while MP is on
+and saved per chart under `heatmap/<chartId>/`:
+
+| Setting | Default | Meaning |
+|---------|---------|---------|
+| `profileSquares` | `15m` | `15m` or `30m`: the width of a TPO square. The engine keeps 15-minute periods; 30-minute squares fold two of them, so switching never refetches. Statistics stay on the engine's periods. |
+| `profileSession` | `day` | `day`, `week` (from Monday 00:00) or `month`: the calendar session each profile covers in the chart time zone (`timeZoneId`). A change selects new sessions from the cached data. |
+
+The MP toggle and its measure (`time` or `volume`) are session-only: a fresh profile starts with
+MP off.
 
 Letters are session-relative: `A`-`Z`, then `a`-`z`, then repeat. They fade out
-when a cell is too small to read; the coloured cells remain.
+when a square is too small to read; the coloured squares remain.
 
 **Style.** The rest of the TPO look is one style model (`libs/gui/chart/core/TpoStyle.hpp`),
 edited in Chart Settings > TPO and saved for every chart under `tpo/style/<key>` in the GUI
-settings (keys `theme`, `reach` and `<element>.color|opacity|visible|width`). Elements: `cells`
-(fill opacity, default 95%, and the gap between cells, default 1 px from 6 px cells), `letters`
+settings (keys `theme` and `<element>.color|opacity|visible|width`). Elements: `cells`
+(fill opacity, default 95%, and the gap between squares, default 1 px from 6 px squares), `letters`
 (on; off draws blocks), `outsideVa` (rows outside the 70% value area keep 55% brightness),
 `valueArea` (an optional band behind the value area), the level lines `poc`, `vah`, `val`, `ibh`,
-`ibl` (IB = the high and low of the session's first hour on the trade grid's own price levels, so
-zoom never moves it; with brackets longer than an hour, or not dividing it, IBH/IBL are not
-drawn), and `tags` (level tags at the plot's right edge for the newest session on screen). The POC row and line default to neutral white. Level lines sit under the
-cells and reach across the profile (`reach: profile`) or the whole session (`session`).
-Presets: `letters` (default), `blocks` (letters off), `extended` (lines across the session) and
-`indigo` (the indigo theme). With TPO on and no heatmap or footprint, candles draw behind the
-profile; with footprint on they stay on top. Reset in the TPO tab forgets the saved style. `m1` needs a server
-that accepts session type 6.
+`ibl` (IB = the high and low of the session's first hour on the profile tick), and `tags` (level
+tags at the plot's right edge for the newest session on screen). The POC row and line default to
+neutral white. Level lines sit under the squares and reach across the session. Presets: `letters`
+(default), `blocks` (letters off) and `indigo` (the indigo theme). Reset in the TPO
+tab forgets the saved style.
 
 ## Related documentation
 
@@ -413,7 +420,7 @@ no longer read or written. Deploying this change requires the owner present.
 
 ## Trade overlays
 
-TPO and volume profile use an independent trade grid. Footprint cells use the
+Server-built TPO and volume profile (no client reads them; they go in the server cutover) use an independent trade grid. Footprint cells use the
 flow grid. The server advertises these settings as `trade_overlays` in `server_config`:
 
 ```yaml
@@ -455,15 +462,16 @@ SIGTERM shutdown, offline verification and the RAWL2 format.
 
 ### Profile blocks
 
-The chart controls menu offers **Profiles (new)** beside the old TPO layer. It is independently
+The chart controls menu offers **Profiles (new)** after the primary layers (the header's **MP**). It is
 OFF by default and owns activation of `ProfileFeed`: disabling it releases its history wants and
 live subscription. `GET /api/v1/profiles` reports `disabled` while off. The standalone data feed
 still accepts `SENTINEL_PROFILE_DATA=1` for data-only consumers; an attached chart layer overrides
 that initial value with its own toggle.
 
-`ChartLookSettings.profiles` holds `measure` (`time` by default, or `volume`) and the outside,
-value-area and POC colours. The layer and measure are session-only and available through
-`POST /api/v1/layers` as `profiles` and `profileMeasure`. Changing measure uses the same immutable
+`ChartLookSettings.profiles` holds `measure` (`time` by default, or `volume`), the square width,
+the session and the outside, value-area and POC colours. The layer and measure are session-only and
+available through `POST /api/v1/layers` as `profiles` and `profileMeasure`; `profileSquares` and
+`profileSession` are saved chart settings (above). Changing measure uses the same immutable
 accumulators and does not refetch or refold. Statistics always use the frozen product tick.
 Time packs one block for each occupied period at each row, left from its calendar-session start.
 Volume draws continuous bars, normalized so the largest row spans the session's period count.
@@ -474,4 +482,4 @@ colour. Hole-only sessions retain normal colours with no hatch. A building sessi
 hatches its live right edge at the end of its newest minute with trade data, without dimming its
 body. This edge comes from the profile snapshot and does not depend on a rendering clock. Empty
 sessions draw nothing, including future sessions. Coverage state remains available in `/profiles`.
-Drawing is clipped to the price pane. The old TPO and volume-profile paths are unchanged.
+Drawing is clipped to the price pane.

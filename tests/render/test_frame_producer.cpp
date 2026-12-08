@@ -226,8 +226,8 @@ TEST_F(FrameProducerTest, ContinuousDragChoosesTickBeforeRasterAlsoWithTheHeatma
 
 // Every layer and the axes map through the raster camera at the drawn tick, and the zoom
 // ladder aims at the tick the chooser predicts: every valid view chooses it, whatever
-// layers are on. The footprint (W-0160) and the ladder strip (W-0177) bin on it; with TPO
-// or VP primary, or candles only, nothing else keeps it current, and a zoom out drew
+// layers are on. The footprint (W-0160) and the ladder strip (W-0177) bin on it; with only
+// the market profile or candles on, nothing else keeps it current, and a zoom out drew
 // one-pixel rows of the last chooser's tick (less than the stored view).
 TEST_F(FrameProducerTest, EveryValidViewChoosesTheTickWhateverLayersAreOn) {
     using Overlays = FrameContext::OverlayActivationSet;
@@ -235,12 +235,10 @@ TEST_F(FrameProducerTest, EveryValidViewChoosesTheTickWhateverLayersAreOn) {
         const char* name;
         Overlays overlays;
     } cases[] = {
-        {"heatmap", {true, false, false, false, 0}},
-        {"footprint without the heatmap", {false, true, false, false, 0}},
-        {"TPO with the ladder strip", {false, false, true, false, 64}},
-        {"TPO only", {false, false, true, false, 0}},
-        {"volume profile only", {false, false, false, true, 0}},
-        {"candles only", {false, false, false, false, 0}},
+        {"heatmap", {true, false, 0}},
+        {"footprint without the heatmap", {false, true, 0}},
+        {"no primary layer with the ladder strip", {false, false, 64}},
+        {"candles only", {false, false, 0}},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);

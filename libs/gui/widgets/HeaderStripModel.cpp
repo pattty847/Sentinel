@@ -26,12 +26,6 @@
 namespace {
 constexpr int64_t kTimeframesMs[] = {100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000};
 constexpr const char *kCandleStyles[] = {"Candle", "Hollow", "Line"};
-struct Choice {
-    const char *name;
-    int id;
-};
-constexpr Choice kTpoSessions[] = {{"New York", 0}, {"London", 1}, {"Asia", 2}, {"Australia", 3},
-                                   {"24H", 4},      {"1W", 5},     {"1M", 6}};
 const QString kUnservedTip = QStringLiteral("Not built yet: larger timeframes will be rolled up from 1m");
 const QString kNoTickLayer = QStringLiteral("Enable the heatmap or footprint layer to change its tick");
 
@@ -210,22 +204,18 @@ void HeaderStripModel::selectTimeframe(qreal value) {
 void HeaderStripModel::setModeState(const ModeState &mode) {
     if (mode == m_mode) return;
     m_mode = mode;
-    // The overflow lists the active mode's hidden controls (the slider, TPO choices).
+    // The overflow lists the active mode's hidden controls (the liquidity slider).
     if (m_styleInOverflow || m_specificInOverflow) refreshOverflowMenu();
     emit modeChanged();
     emit tickChanged(); // the tick's availability and tooltip follow the layers
     emit candleStyleChanged();
 }
 
-void HeaderStripModel::setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled, bool tpoEnabled,
-                                            bool volumeProfileEnabled) {
-    sLog_Probe("ui.layers", "header sync heatmap=" << heatmapEnabled << " footprint=" << footprintEnabled
-                                                   << " tpo=" << tpoEnabled << " volumeProfile=" << volumeProfileEnabled);
+void HeaderStripModel::setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled) {
+    sLog_Probe("ui.layers", "header sync heatmap=" << heatmapEnabled << " footprint=" << footprintEnabled);
     auto mode = m_mode;
     mode.heatmap = heatmapEnabled;
     mode.footprint = footprintEnabled;
-    mode.tpo = tpoEnabled;
-    mode.volumeProfile = volumeProfileEnabled;
     setModeState(mode);
 }
 
@@ -245,8 +235,6 @@ void HeaderStripModel::emitLayer(int field, bool on) {
     switch (field) {
     case 0: emit heatmapToggled(on); break;
     case 1: emit footprintToggled(on); break;
-    case 2: emit tpoToggled(on); break;
-    case 3: emit volumeProfileToggled(on); break;
     default: return;
     }
     if (on) emit primaryFieldRequested(field);
@@ -263,12 +251,11 @@ void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
     auto mode = m_mode;
     int field = -2;
     const std::pair<const char *, bool ModeState::*> layers[] = {
-        {"candles", &ModeState::candles}, {"heatmap", &ModeState::heatmap}, {"footprint", &ModeState::footprint},
-        {"tpo", &ModeState::tpo}, {"volumeProfile", &ModeState::volumeProfile}};
-    for (int i = 0; i < 5; ++i)
+        {"candles", &ModeState::candles}, {"heatmap", &ModeState::heatmap}, {"footprint", &ModeState::footprint}};
+    for (int i = 0; i < 3; ++i)
         if (layer == QLatin1String(layers[i].first)) {
             mode.*layers[i].second = on;
-            field = i - 1; // the primary fields: heatmap 0, footprint 1, TPO 2, volume profile 3
+            field = i - 1; // the primary fields: heatmap 0, footprint 1
         }
     if (field < -1) return; // not a layer
     setModeState(mode);
@@ -430,29 +417,6 @@ void HeaderStripModel::liquidityStep(int handle, int direction, bool big) {
     if (m_range.step(which, direction, big)) emitRangeEdit(true);
 }
 
-// ------------------------------------------------------------------------- TPO
-QString HeaderStripModel::tpoSessionText() const {
-    for (const auto &session : kTpoSessions)
-        if (session.id == m_tpoSession) return QString::fromLatin1(session.name);
-    return {};
-}
-
-QString HeaderStripModel::tpoLayoutText() const {
-    return m_tpoLayout == QLatin1String("split") ? QStringLiteral("Split") : QStringLiteral("Collapsed");
-}
-
-void HeaderStripModel::setTpoState(int sessionType, const QString &layout) {
-    const bool knownSession = std::any_of(std::begin(kTpoSessions), std::end(kTpoSessions),
-                                          [sessionType](const Choice &session) { return session.id == sessionType; });
-    const bool knownLayout = layout == QLatin1String("collapsed") || layout == QLatin1String("split");
-    const int session = knownSession ? sessionType : m_tpoSession;
-    const QString next = knownLayout ? layout : m_tpoLayout;
-    if (session == m_tpoSession && next == m_tpoLayout) return;
-    m_tpoSession = session;
-    m_tpoLayout = next;
-    emit tpoChanged();
-}
-
 // --------------------------------------------------------------------- actions
 QString HeaderStripModel::fullscreenToolTip() const {
     return m_fullscreen ? QStringLiteral("Exit fullscreen (F11)") : QStringLiteral("Enter fullscreen (F11)");
@@ -480,25 +444,37 @@ void HeaderStripModel::buildControlsMenu() {
         action->setCheckable(true);
         connect(action, &QAction::triggered, this, [this, key] {
             const ModeState &m = m_mode;
-            const bool on = key == "candles" ? m.candles : key == "heatmap" ? m.heatmap : key == "footprint" ? m.footprint
-                          : key == "tpo" ? m.tpo : m.volumeProfile;
+            const bool on = key == "candles" ? m.candles : key == "heatmap" ? m.heatmap : m.footprint;
             toggleLayer(key, !on);
         });
     };
     layer("controlsCandles", "Candles", "candles");
     layer("controlsHeatmap", "Heatmap", "heatmap");
     layer("controlsFootprint", "Footprint", "footprint");
-    layer("controlsTpo", "TPO", "tpo");
     auto* profiles = m_controlsMenu->addAction("Profiles (new)");
     profiles->setObjectName("controlsProfiles"); profiles->setCheckable(true);
     connect(profiles, &QAction::triggered, this, [this](bool on) { emit profilesToggled(on); });
-    auto* measure = menuNamed(m_controlsMenu, "Profile measure", "controlsProfileMeasure");
-    for (const auto& value : {QStringLiteral("time"), QStringLiteral("volume")}) {
-        auto* action = measure->addAction(value == "time" ? "Time" : "Volume");
-        action->setCheckable(true); action->setData(value);
-        connect(action, &QAction::triggered, this, [this, value] { emit profileMeasureSelected(value); });
-    }
-    layer("controlsVolumeProfile", "Volume profile", "volumeProfile");
+    // The MP menus (the strip's Measure, Squares and Session); refreshControlsMenu disables
+    // every entry while no chart is attached.
+    using Entries = std::initializer_list<std::pair<const char*, const char*>>;
+    const auto choices = [this](const char* title, const char* name, Entries entries,
+                                void (HeaderStripModel::*selected)(const QString&)) {
+        auto* menu = menuNamed(m_controlsMenu, title, name);
+        for (const auto& [value, text] : entries) {
+            auto* action = menu->addAction(text);
+            action->setCheckable(true); action->setData(QString::fromLatin1(value));
+            connect(action, &QAction::triggered, this, [this, selected, choice = QString::fromLatin1(value)] {
+                sLog_App("ui: header profile choice=" << choice.toStdString());
+                emit (this->*selected)(choice);
+            });
+        }
+    };
+    choices("Profile measure", "controlsProfileMeasure", {{"time", "Time"}, {"volume", "Volume"}},
+            &HeaderStripModel::profileMeasureSelected);
+    choices("Profile squares", "controlsProfileSquares", {{"15m", "15 min"}, {"30m", "30 min"}},
+            &HeaderStripModel::profileSquaresSelected);
+    choices("Profile session", "controlsProfileSession", {{"day", "Day"}, {"week", "Week"}, {"month", "Month"}},
+            &HeaderStripModel::profileSessionSelected);
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");
@@ -518,28 +494,6 @@ void HeaderStripModel::buildControlsMenu() {
         connect(action, &QAction::triggered, this, [this, i] {
             setCandleStyle(i);
             emit candleStyleSelected(i);
-        });
-    }
-    m_sessionsMenu = menuNamed(m_controlsMenu, "TPO / volume profile session", "controlsTpoSession");
-    for (const auto &session : kTpoSessions) {
-        QAction *action = m_sessionsMenu->addAction(session.name);
-        action->setData(session.id);
-        action->setCheckable(true);
-        connect(action, &QAction::triggered, this, [this, id = session.id] {
-            sLog_App("ui: header tpo session=" << id);
-            setTpoState(id, m_tpoLayout);
-            emit tpoSessionSelected(id);
-        });
-    }
-    m_tpoLayoutsMenu = menuNamed(m_controlsMenu, "TPO layout", "controlsTpoLayout");
-    for (const auto &[text, id] : {std::pair{"Collapsed", "collapsed"}, std::pair{"Split", "split"}}) {
-        QAction *action = m_tpoLayoutsMenu->addAction(text);
-        action->setData(QString::fromLatin1(id));
-        action->setCheckable(true);
-        connect(action, &QAction::triggered, this, [this, layout = QString::fromLatin1(id)] {
-            sLog_App("ui: header tpo layout=" << layout.toStdString());
-            setTpoState(m_tpoSession, layout);
-            emit tpoLayoutSelected(layout);
         });
     }
     m_tickMenu = menuNamed(m_controlsMenu, "Heatmap tick", "controlsTick");
@@ -572,19 +526,24 @@ void HeaderStripModel::refreshControlsMenu() {
     if (auto *layouts = m_chartMenu->findChild<QMenu *>("chartMenuLayouts"))
         for (auto *entry : layouts->actions()) m_layoutsMenu->addAction(entry);
     m_layoutsMenu->menuAction()->setEnabled(!m_layoutsMenu->isEmpty());
-    for (const char *name : {"controlsCandles", "controlsHeatmap", "controlsFootprint", "controlsTpo", "controlsVolumeProfile"})
+    for (const char *name : {"controlsCandles", "controlsHeatmap", "controlsFootprint"})
         action(name)->setEnabled(m_chartAttached);
     m_screenshotAction->setEnabled(m_chartAttached);
     action("controlsCandles")->setChecked(m_mode.candles);
     action("controlsHeatmap")->setChecked(m_mode.heatmap);
     action("controlsFootprint")->setChecked(m_mode.footprint);
-    action("controlsTpo")->setChecked(m_mode.tpo);
     action("controlsProfiles")->setChecked(m_profiles);
     action("controlsProfiles")->setEnabled(m_chartAttached);
-    auto* measure = m_controlsMenu->findChild<QMenu*>("controlsProfileMeasure");
-    measure->setEnabled(m_chartAttached);
-    for (auto* entry : measure->actions()) entry->setChecked(entry->data().toString() == m_profileMeasure);
-    action("controlsVolumeProfile")->setChecked(m_mode.volumeProfile);
+    for (const auto& [name, current] : {std::pair<const char*, const QString*>{"controlsProfileMeasure", &m_profileMeasure},
+                                        {"controlsProfileSquares", &m_profileSquares},
+                                        {"controlsProfileSession", &m_profileSession}}) {
+        auto* menu = m_controlsMenu->findChild<QMenu*>(name);
+        menu->setEnabled(m_chartAttached);
+        for (auto* entry : menu->actions()) {
+            entry->setChecked(entry->data().toString() == *current);
+            entry->setEnabled(m_chartAttached);
+        }
+    }
     for (QAction *a : m_timeframesMenu->actions()) {
         const int64_t ms = a->data().toLongLong();
         a->setEnabled(m_chartAttached && timeframeAvailable(ms));
@@ -596,19 +555,6 @@ void HeaderStripModel::refreshControlsMenu() {
     for (QAction *a : m_stylesMenu->actions()) {
         a->setChecked(a->data().toInt() == m_candleStyle);
         a->setEnabled(m_chartAttached);
-    }
-    const auto visibility = chartheader::controlVisibility(m_mode);
-    for (const auto &[menu, active, tip] : {
-             std::tuple{m_sessionsMenu, visibility.tpoSession, QStringLiteral("TPO session (the volume profile follows it)")},
-             std::tuple{m_tpoLayoutsMenu, visibility.tpoLayout, QStringLiteral("TPO layout")}}) {
-        menu->menuAction()->setEnabled(active && m_chartAttached);
-        menu->menuAction()->setToolTip(!active ? "Enable the corresponding chart layer to use this control"
-                                       : !m_chartAttached ? "No chart renderer is attached" : tip);
-        for (auto *entry : menu->actions()) {
-            entry->setChecked(menu == m_sessionsMenu ? entry->data().toInt() == m_tpoSession
-                                                     : entry->data().toString() == m_tpoLayout);
-            entry->setEnabled(active && m_chartAttached);
-        }
     }
     const bool tickOn = m_mode.tickLayerOn();
     m_tickMenu->menuAction()->setEnabled(m_chartAttached && tickOn && m_tick.enabled);
@@ -670,7 +616,7 @@ void HeaderStripModel::setOverflow(bool candleStyle, bool modeSpecific) {
 }
 
 // The ">>" menu lists, in strip order, what the strip has no room for: candle style,
-// then the mode-specific group (liquidity range, TPO session, TPO layout).
+// then the mode-specific group (the liquidity range).
 void HeaderStripModel::refreshOverflowMenu() {
     if (m_overflowMenu->isVisible()) {
         m_overflowMenuDirty = true;
@@ -689,11 +635,9 @@ void HeaderStripModel::refreshOverflowMenu() {
     };
     if (m_styleInOverflow) choices(m_stylesMenu, m_stylesMenu->menuAction()->isEnabled());
     const auto visibility = chartheader::controlVisibility(m_mode);
-    if (m_specificInOverflow && (visibility.rangeSlider || visibility.tpoSession)) {
+    if (m_specificInOverflow && visibility.rangeSlider) {
         if (!m_overflowMenu->isEmpty()) m_overflowMenu->addSeparator();
-        if (visibility.rangeSlider) addOverflowRange();
-        if (visibility.tpoSession) choices(m_sessionsMenu, m_sessionsMenu->menuAction()->isEnabled());
-        if (visibility.tpoLayout) choices(m_tpoLayoutsMenu, m_tpoLayoutsMenu->menuAction()->isEnabled());
+        addOverflowRange();
     }
     prepareControlsMenu(m_overflowMenu);
 }
@@ -758,10 +702,12 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
     if (which == QLatin1String("tick")) return popup(m_tickMenu, anchor, false);
     if (which == QLatin1String("timeframes")) return popup(m_timeframesMenu, anchor, false);
     if (which == QLatin1String("candleStyle")) return popup(m_stylesMenu, anchor, false);
-    if (which == QLatin1String("tpoSession")) return popup(m_sessionsMenu, anchor, false);
-    if (which == QLatin1String("tpoLayout")) return popup(m_tpoLayoutsMenu, anchor, false);
     if (which == QLatin1String("profileMeasure"))
         return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileMeasure"), anchor, false);
+    if (which == QLatin1String("profileSquares"))
+        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSquares"), anchor, false);
+    if (which == QLatin1String("profileSession"))
+        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSession"), anchor, false);
 }
 
 void HeaderStripModel::showLayoutsMenu() { openMenu(QStringLiteral("layouts"), control("headerLayouts")); }
@@ -872,6 +818,13 @@ bool HeaderStripModel::eventFilter(QObject *watched, QEvent *event) {
         });
     }
     return QObject::eventFilter(watched, event);
+}
+
+void HeaderStripModel::setProfileLook(const QString& squares, const QString& session) {
+    if (m_profileSquares == squares && m_profileSession == session) return;
+    m_profileSquares = squares; m_profileSession = session;
+    refreshControlsMenu();
+    emit profilesChanged();
 }
 
 void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {

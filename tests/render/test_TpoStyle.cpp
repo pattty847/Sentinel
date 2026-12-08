@@ -17,8 +17,7 @@ TEST(TpoStyle, DefaultPresetCarriesTheOwnerLabPicks) {
     EXPECT_DOUBLE_EQ(s.cells.opacity, 0.95);        // T2: 95% over candles
     EXPECT_TRUE(s.outsideVa.visible);               // T3: outside rows dimmed
     EXPECT_LT(s.outsideVa.opacity, 1.0);
-    EXPECT_EQ(s.reach, LineReach::Profile);         // T4: lines across the profile
-    EXPECT_TRUE(s.tags.visible);                    //     with tags
+    EXPECT_TRUE(s.tags.visible);                    // T4: level lines with tags
     for (const Element* level : {&s.poc, &s.vah, &s.val, &s.ibh, &s.ibl}) {
         EXPECT_TRUE(level->visible);
         EXPECT_GT(level->width, 0.0);
@@ -35,11 +34,6 @@ TEST(TpoStyle, PresetsChangeOnlyTheirOwnProperties) {
     blocks.letters.visible = true;
     EXPECT_EQ(blocks, base);
 
-    StyleModel extended = presetStyle(Preset::Extended, Theme::Sage);
-    EXPECT_EQ(extended.reach, LineReach::Session);
-    extended.reach = LineReach::Profile;
-    EXPECT_EQ(extended, base);
-
     const StyleModel indigo = presetStyle(Preset::Indigo, Theme::Sage);
     EXPECT_EQ(indigo.theme, Theme::Indigo);
     EXPECT_EQ(indigo, presetStyle(Preset::Letters, Theme::Indigo));
@@ -47,7 +41,7 @@ TEST(TpoStyle, PresetsChangeOnlyTheirOwnProperties) {
 
 TEST(TpoStyle, MatchPresetFindsUneditedPresetsOnly) {
     Preset found = Preset::Letters;
-    for (const Preset p : {Preset::Letters, Preset::Blocks, Preset::Extended, Preset::Indigo}) {
+    for (const Preset p : {Preset::Letters, Preset::Blocks, Preset::Indigo}) {
         ASSERT_TRUE(matchPreset(presetStyle(p, Theme::Calm), found)) << presetName(p);
         if (p != Preset::Letters) EXPECT_EQ(found, p);
     }
@@ -60,12 +54,12 @@ TEST(TpoStyle, NamesRoundTrip) {
     for (const Theme t : {Theme::Rainbow, Theme::Calm, Theme::Sage, Theme::Indigo})
         EXPECT_EQ(parseTheme(themeName(t), Theme::Calm == t ? Theme::Sage : Theme::Calm), t);
     EXPECT_EQ(parseTheme("turquoise", Theme::Sage), Theme::Sage);
-    EXPECT_EQ(parseReach(reachName(LineReach::Session), LineReach::Profile), LineReach::Session);
     Preset p = Preset::Letters;
-    EXPECT_TRUE(parsePreset("extended", p));
-    EXPECT_EQ(p, Preset::Extended);
+    EXPECT_TRUE(parsePreset("blocks", p));
+    EXPECT_EQ(p, Preset::Blocks);
     EXPECT_FALSE(parsePreset("split", p));
-    EXPECT_EQ(p, Preset::Extended);
+    EXPECT_FALSE(parsePreset("extended", p)) << "the Extended levels preset is gone";
+    EXPECT_EQ(p, Preset::Blocks);
 }
 
 TEST(TpoStyle, CellColourFollowsThemeValueAreaAndPoc) {
@@ -117,7 +111,7 @@ TEST(TpoStyle, HexColours) {
 }
 
 TEST(TpoStyle, KeyValuesRoundTripEveryProperty) {
-    StyleModel s = presetStyle(Preset::Extended, Theme::Indigo);
+    StyleModel s = presetStyle(Preset::Blocks, Theme::Indigo);
     s.cells.width = 0.0;
     s.letters.width = 15.0;
     s.valueArea.visible = true;
@@ -127,7 +121,7 @@ TEST(TpoStyle, KeyValuesRoundTripEveryProperty) {
     s.ibl.visible = false;
     s.tags.width = 14.5;
     const KeyValues values = toKeyValues(s);
-    EXPECT_EQ(values.size(), 2u + 10u * 4u);
+    EXPECT_EQ(values.size(), 1u + 10u * 4u);
     EXPECT_EQ(fromKeyValues(values, presetStyle(Preset::Letters)), s);
 }
 

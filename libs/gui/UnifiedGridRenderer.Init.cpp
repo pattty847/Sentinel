@@ -35,7 +35,6 @@ void UnifiedGridRenderer::init() {
     connect(m_layers.text.axes.get(), &AxisTextService::needsUpdate,
             this, [this]() { update(); });
     m_layers.text.axes->refreshAxisLayout();
-    m_feeds = std::make_unique<chart::TradeOverlayFeeds>(m_layers, this, [this] { update(); });
     applyClientConfig(store.clientConfig());
     if (store.hasServerConfig()) {
         applyServerConfig(store.serverConfig());
@@ -44,8 +43,6 @@ void UnifiedGridRenderer::init() {
             [this](const ClientConfig& config) { applyClientConfig(config); });
     connect(&store, &GuiConfigStore::serverConfigUpdated, this,
             [this](const ServerConfig& config) { applyServerConfig(config); });
-    m_feeds->connectDataProcessorSignals();
-    m_feeds->startThread();
     if (width() > 0 && height() > 0) {
         getViewState()->setViewportSize(width(), height());
     }
@@ -69,9 +66,8 @@ void UnifiedGridRenderer::init() {
     chart::bindLadder({*this, m_layers, m_visibility, *getViewState(), m_frames.published,
                        [this](double bid, double ask) { m_view->livePlacement().setLiveBookTop(bid, ask); }});
     connect(this, &UnifiedGridRenderer::rasterChanged, &m_layers.ladderFeed, &chart::BookLadderFeed::onFrameChanged);
-    m_layers.bindFlowFeeds(*m_view, m_frames.published, m_visibility, m_look.tpo, m_candleSource);
+    m_layers.bindFlowFeeds(*m_view, m_frames.published, m_visibility, m_look.profiles, m_candleSource);
     connect(this, &UnifiedGridRenderer::rasterChanged, &m_layers.cvdFeed, [this] { m_layers.onFlowFrameChanged(); });
-    m_feeds->startProcessing();
     // Bootstrap the GPU view from the service or live price.
     m_layers.heatmap.gpu->setSymbol(m_view->session().symbol.toStdString());
     m_layers.heatmap.gpu->setTimeframeMs(m_view->session().timeframeMs);

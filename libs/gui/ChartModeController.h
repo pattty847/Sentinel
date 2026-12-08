@@ -14,9 +14,7 @@ class ChartModeController : public QObject {
 public:
     enum class PrimaryField {
         Heatmap = 0,
-        FootprintCells = 1,
-        TpoProfile = 2,
-        VolumeProfile = 3
+        FootprintCells = 1
     };
     Q_ENUM(PrimaryField)
 

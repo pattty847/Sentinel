@@ -22,8 +22,6 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(double footprintDustNotional READ footprintDustNotional WRITE writeFootprintDustNotional NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintNumbers READ footprintNumbers WRITE writeFootprintNumbers NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool profilesLayerEnabled READ profilesEnabled WRITE setProfilesEnabled NOTIFY layerVisibilityChanged)
-    Q_PROPERTY(bool tpoLayerEnabled READ tpoEnabled NOTIFY layerVisibilityChanged)
-    Q_PROPERTY(bool volumeProfileLayerEnabled READ volumeProfileEnabled NOTIFY layerVisibilityChanged)
     // The book ladder strip (independent of the primary field; off by default).
     Q_PROPERTY(bool ladderLayerEnabled READ ladderEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(int ladderWidthPx READ ladderWidthPx NOTIFY layerVisibilityChanged)
@@ -144,8 +142,6 @@ public:
     }
     bool profilesEnabled() const { return profiles_; }
     Q_INVOKABLE void setProfilesEnabled(bool enabled) { setLayerEnabled("profiles", enabled); }
-    bool tpoEnabled() const { return tpo_; }
-    bool volumeProfileEnabled() const { return volumeProfile_; }
     bool ladderEnabled() const { return ladder_; }
     int ladderWidthPx() const { return ladder_ ? ladderWidth_ : 0; }
     // The strip width while the ladder is on, clamped to [kLadderMinWidthPx, kLadderMaxWidthPx].
@@ -173,25 +169,8 @@ public:
     void setPrimaryField(int field) {
         if (primaryField_ == field) return;
         primaryField_ = field;
-        if (field == 0) {
-            heatmap_ = true;
-            tpo_ = false;
-            volumeProfile_ = false;
-        } else if (field == 1) {
-            footprint_ = true;
-            tpo_ = false;
-            volumeProfile_ = false;
-        } else if (field == 2) {
-            tpo_ = true;
-            heatmap_ = false;
-            footprint_ = false;
-            volumeProfile_ = false;
-        } else if (field == 3) {
-            volumeProfile_ = true;
-            tpo_ = false;
-            heatmap_ = false;
-            footprint_ = false;
-        }
+        if (field == 0) heatmap_ = true;
+        else if (field == 1) footprint_ = true;
         if (report) report("primaryField", false, false);
         if (requestUpdate) requestUpdate();
         emit primaryFieldChanged();
@@ -205,8 +184,6 @@ public:
         if (name == "heatmap") layer = &heatmap_;
         else if (name == "footprint") layer = &footprint_;
         else if (name == "profiles") layer = &profiles_;
-        else if (name == "tpo") layer = &tpo_;
-        else if (name == "volumeProfile") layer = &volumeProfile_;
         else if (name == "ladder") layer = &ladder_;
         else if (name == "wallRadar") layer = &wallRadar_;
         if (!layer || *layer == enabled) return;
@@ -217,67 +194,22 @@ public:
     Q_INVOKABLE void setLadderEnabled(bool enabled) { setLayerEnabled("ladder", enabled); }
     Q_INVOKABLE void setWallRadarEnabled(bool enabled) { setLayerEnabled("wallRadar", enabled); }
 
-    Q_INVOKABLE void setVolumeProfileEnabled(bool enabled) {
-        const bool newHeatmapEnabled = enabled ? false : heatmap_;
-        const bool newFootprintEnabled = enabled ? false : footprint_;
-        const bool newTpoEnabled = enabled ? false : tpo_;
-        if (volumeProfile_ == enabled && heatmap_ == newHeatmapEnabled &&
-            footprint_ == newFootprintEnabled && tpo_ == newTpoEnabled) return;
-        volumeProfile_ = enabled;
-        if (enabled) {
-            heatmap_ = false;
-            footprint_ = false;
-            tpo_ = false;
-        }
-        changed("volumeProfile", enabled);
-    }
-
     Q_INVOKABLE void setHeatmapEnabled(bool enabled) {
-        const bool newTpoEnabled = enabled ? false : tpo_;
-        const bool newVpEnabled = enabled ? false : volumeProfile_;
-        if (heatmap_ == enabled && tpo_ == newTpoEnabled && volumeProfile_ == newVpEnabled) {
+        if (heatmap_ == enabled) {
             if (report) report("heatmap", enabled, true);
             return;
         }
         heatmap_ = enabled;
-        if (enabled) {
-            tpo_ = false;
-            volumeProfile_ = false;
-        }
         changed("heatmap", enabled);
     }
 
     Q_INVOKABLE void setFootprintEnabled(bool enabled) {
-        const bool newTpoEnabled = enabled ? false : tpo_;
-        const bool newVpEnabled = enabled ? false : volumeProfile_;
-        if (footprint_ == enabled && tpo_ == newTpoEnabled && volumeProfile_ == newVpEnabled) {
+        if (footprint_ == enabled) {
             if (report) report("footprint", enabled, true);
             return;
         }
         footprint_ = enabled;
-        if (enabled) {
-            tpo_ = false;
-            volumeProfile_ = false;
-        }
         changed("footprint", enabled);
-    }
-
-    Q_INVOKABLE void setTpoEnabled(bool enabled) {
-        const bool newHeatmapEnabled = enabled ? false : heatmap_;
-        const bool newFootprintEnabled = enabled ? false : footprint_;
-        const bool newVolumeProfileEnabled = enabled ? false : volumeProfile_;
-        if (tpo_ == enabled && heatmap_ == newHeatmapEnabled &&
-            footprint_ == newFootprintEnabled && volumeProfile_ == newVolumeProfileEnabled) {
-            if (report) report("tpo", enabled, true);
-            return;
-        }
-        tpo_ = enabled;
-        if (enabled) {
-            heatmap_ = false;
-            footprint_ = false;
-            volumeProfile_ = false;
-        }
-        changed("tpo", enabled);
     }
 signals:
     void cvdHistoryChanged();
@@ -305,9 +237,7 @@ private:
     int primaryField_ = 0;
     bool heatmap_ = true;
     bool footprint_ = false;
-    bool tpo_ = false;
     bool profiles_ = false;
-    bool volumeProfile_ = false;
     bool ladder_ = false;
     int ladderWidth_ = kLadderWidthPx;
     bool wallRadar_ = false;

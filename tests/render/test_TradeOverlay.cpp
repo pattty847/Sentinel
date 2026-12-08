@@ -6,28 +6,11 @@
 #include <QTemporaryDir>
 #include "protocol/SentinelStreamClientParseHelpers.hpp"
 #include "servermodel/TradeOverlayPublisher.hpp"
-#include "protocol/SentinelStreamClient.hpp"
-#include "render/TradeOverlayMapping.hpp"
-#include "render/VolumeProfileRenderer.hpp"
-
-#include <QSGGeometryNode>
 #include <cmath>
 #include <map>
 #include <utility>
 #include <tuple>
-#include "render/TpoStreamState.hpp"
-#include "render/DataProcessor.hpp"
 
-struct TradeOverlayWireTest {
-    static void receive(SentinelStreamClient& client, const nlohmann::json& msg) {
-        const auto type = msg.at("type");
-        if (type == "trade") client.handleTradeMessage(msg);
-        else if (type == "tpo_slice") client.handleTpoSliceMessage(msg);
-        else if (type == "tpo_history_chunk") client.handleTpoHistoryChunkMessage(msg);
-        else if (type == "volume_profile_slice") client.handleVolumeProfileSliceMessage(msg);
-    }
-    static void expectTpo(SentinelStreamClient& client, const std::string& id) { client.m_expectedTpoRequestId = id; }
-};
 struct TradeOverlayModelTest {
     static void seed(ServerDataModel& model, const std::string& symbol,
                      std::deque<ServerDataModel::RetainedTradeSample> trades) {
@@ -320,23 +303,6 @@ TEST_F(TradeOverlay, CadenceClosesPreviousThenRefreshesFormingWithoutBacklog) {
     EXPECT_EQ(liveBuckets(180001, 0, 60000, 30000), (std::vector<int64_t>{150000}));
     EXPECT_EQ(kRefreshMs, 1000);
 }
-TEST_F(TradeOverlay, WireRoundTripRetainsOwnGridAndHalfOpenTradeBuckets) {
-    const auto result = build(request(), tape()); ASSERT_TRUE(result.error.empty()) << result.error;
-    SentinelStreamClient client("127.0.0.1", "0");
-    std::vector<TpoSlice> tpo;
-    std::vector<VolumeProfileSlice> vp;
-    QObject::connect(&client, &SentinelStreamClient::tpoSliceReceived, &client, [&](auto s) { tpo.push_back(s); });
-    QObject::connect(&client, &SentinelStreamClient::volumeProfileSliceReceived, &client, [&](auto s) { vp.push_back(s); });
-    for (const auto& message : result.messages) {
-        const auto json = nlohmann::json::parse(message);
-        EXPECT_TRUE(json.at("type") == "tpo_slice" || json.at("type") == "volume_profile_slice");
-        TradeOverlayWireTest::receive(client, json);
-    }
-    ASSERT_EQ(result.messages.size(), 2u); ASSERT_EQ(tpo.size(), 1); ASSERT_EQ(vp.size(), 1);
-    EXPECT_EQ(tpo[0].letters[2], 'A'); EXPECT_EQ(tpo[0].letters[4], 'A');
-    EXPECT_DOUBLE_EQ(tpo[0].tickSize, 2); EXPECT_DOUBLE_EQ(vp[0].tickSize, 2);
-    EXPECT_DOUBLE_EQ(vp[0].totalVolume, 9);
-}
 TEST_F(TradeOverlay, TpoHistoryRetainsGridAndHalfOpenBuckets) {
     auto q = request(); q.kind = Kind::TpoHistory; q.nowMs = day + 1800001;
     const auto result = build(q, tape()); ASSERT_TRUE(result.error.empty());
@@ -356,16 +322,6 @@ TEST_F(TradeOverlay, InvalidGridAndTradeBudgetNeverYieldPartialMessages) {
     std::vector<ServerDataModel::RetainedTradeSample> tooMany(kMaxTrades + 1);
     EXPECT_FALSE(build(q, tooMany).error.empty());
     q.tpoMs = 70000; EXPECT_FALSE(build(q, tape()).error.empty());
-}
-TEST_F(TradeOverlay, MappingUsesOwnBandAndClipsOnCommonViewport) {
-    TradeOverlayGrid grid{60000, 180000, 120, 2, 1};
-    const auto m = mapTradeOverlay(grid, 2, 10, 0, 240000, 90, 130, {0,0,800,400});
-    EXPECT_EQ(m.draw, QRectF(200,100,400,200)); EXPECT_EQ(m.source, QRectF(0,0,2,10));
-    // Heatmap dimensions, tick, placement and bands are deliberately absent from this API.
-    const auto zoom = mapTradeOverlay(grid, 2, 10, 90000,150000,105,115,{0,0,800,400});
-    EXPECT_EQ(zoom.draw, QRectF(0,0,800,400)); EXPECT_EQ(zoom.source, QRectF(.5,2.5,1,5));
-    const auto disjoint = mapTradeOverlay(grid, 2,10,0,30000,90,130,{0,0,800,400});
-    EXPECT_TRUE(disjoint.draw.isEmpty());
 }
 TEST_F(TradeOverlay, AdvertisedOverlayGridIsIndependentOfRetention) {
     const auto config = protocol::clientparse::parseServerConfig({
@@ -440,12 +396,6 @@ TEST_F(TradeOverlay, ClosedSessionKeepsFirstHistoryPeriodAndSuppressesExtraLiveP
         }
         EXPECT_EQ(tpoCount, now == day + 22 * hour ? 1 : 0);
     }
-    TpoStreamState state; state.setSessionType(static_cast<int>(q.session));
-    ASSERT_TRUE(state.ingestSlice(day + 21 * hour, day + 22 * hour, hour, 9, 10, QByteArray(10, 'I')));
-    const auto before = state.snapshot();
-    EXPECT_FALSE(state.ingestSlice(day + 22 * hour, day + 23 * hour, hour, 9, 10, QByteArray(10, 'J')));
-    EXPECT_EQ(state.snapshot().lastSliceStartMs, before.lastSliceStartMs);
-    EXPECT_EQ(state.snapshot().pendingUploads, before.pendingUploads);
 }
 
 TEST_F(TradeOverlay, CandleHistoryFillsOlderPeriodsAndPartialRetentionMinuteOnOwnGrid) {
@@ -473,27 +423,26 @@ TEST_F(TradeOverlay, CandleHistoryFillsOlderPeriodsAndPartialRetentionMinuteOnOw
     const auto history = build(q, {{retainedFrom, 109, 1, AggressorSide::Buy},
                                   {day + 21 * hour, 111, 2, AggressorSide::Sell}}, candles.candles, retainedFrom);
     ASSERT_TRUE(history.error.empty()) << history.error;
-    SentinelStreamClient client("127.0.0.1", "0");
-    TradeOverlayWireTest::expectTpo(client, "tpo-1-0");
-    std::vector<TpoSlice> columns;
-    QObject::connect(&client, &SentinelStreamClient::tpoSliceReceived, &client, [&](auto s) { columns.push_back(s); });
-    TradeOverlayWireTest::receive(client, nlohmann::json::parse(history.messages.at(0)));
-    ASSERT_EQ(columns.size(), 9);
-    EXPECT_EQ(columns[0].letters[1], 'A'); EXPECT_EQ(columns[0].letters[3], 'A');
-    EXPECT_EQ(columns[6].letters[2], 'G');
-    EXPECT_EQ(columns[7].letters[1], 'H'); EXPECT_EQ(columns[7].letters[5], 'H');
-    EXPECT_EQ(columns[8].letters[1], '\0'); EXPECT_EQ(columns[8].letters[4], 'I');
-    EXPECT_DOUBLE_EQ(columns[0].maxPrice, 120); EXPECT_DOUBLE_EQ(columns[0].tickSize, 2);
+    const auto chunk = nlohmann::json::parse(history.messages.at(0));
+    ASSERT_EQ(chunk["columns"].size(), 9);
+    const auto letters = [&](int column) {
+        return QByteArray::fromBase64(QByteArray::fromStdString(chunk["columns"][column]["letters"].get<std::string>()));
+    };
+    EXPECT_EQ(letters(0)[1], 'A'); EXPECT_EQ(letters(0)[3], 'A');
+    EXPECT_EQ(letters(6)[2], 'G');
+    EXPECT_EQ(letters(7)[1], 'H'); EXPECT_EQ(letters(7)[5], 'H');
+    EXPECT_EQ(letters(8)[1], '\0'); EXPECT_EQ(letters(8)[4], 'I');
+    EXPECT_DOUBLE_EQ(chunk["columns"][0]["max_price"].get<double>(), 120);
+    EXPECT_DOUBLE_EQ(chunk["columns"][0]["tick_size"].get<double>(), 2);
     // Tape covering the whole requested window needs no REST work.
     EXPECT_TRUE(fetchTpoCandles(q, day + 13 * hour, [](auto, auto, auto, auto) {
         ADD_FAILURE() << "unnecessary candle fetch"; return CandleFetchResult{};
     }).candles.empty());
 }
 
-// Periods whose letters come from REST candles carry `approximate` from the server
-// builder through the wire codec and the client store to the renderer upload; trade
+// Periods whose letters come from REST candles carry `approximate` on the wire; trade
 // periods and live slices do not.
-TEST_F(TradeOverlay, CandlePeriodsAreMarkedApproximateFromServerToClientColumns) {
+TEST_F(TradeOverlay, CandlePeriodsAreMarkedApproximateOnTheWire) {
     constexpr int64_t hour = 3600000;
     auto q = request(); q.kind = Kind::TpoHistory; q.session = SessionManager::SessionType::NY;
     q.tpoMs = hour; q.nowMs = day + 23 * hour; q.count = 9; q.requestId = "tpo-approx";
@@ -512,24 +461,6 @@ TEST_F(TradeOverlay, CandlePeriodsAreMarkedApproximateFromServerToClientColumns)
     for (int i = 0; i < 9; ++i)
         EXPECT_EQ(chunk["columns"][i].value("approximate", false), i < 8) << "server column " << i;
 
-    SentinelStreamClient client("127.0.0.1", "0");
-    TradeOverlayWireTest::expectTpo(client, "tpo-approx");
-    DataProcessor processor;
-    QObject::connect(&client, &SentinelStreamClient::tpoSliceReceived, &processor, &DataProcessor::onTpoSliceReceived);
-    std::vector<TpoSlice> slices;
-    QObject::connect(&client, &SentinelStreamClient::tpoSliceReceived, &client, [&](auto s) { slices.push_back(s); });
-    std::map<int, bool> columns;
-    QObject::connect(&processor, &DataProcessor::tpoColumnReady, &processor,
-                     [&](int x, int, int, QByteArray, int64_t, int64_t, int64_t, TradeOverlayGrid, bool approximate) {
-                         columns[x] = approximate;
-                     });
-    TradeOverlayWireTest::receive(client, chunk);
-    ASSERT_EQ(slices.size(), 9u);
-    ASSERT_EQ(columns.size(), 9u);
-    for (int i = 0; i < 9; ++i) {
-        EXPECT_EQ(slices[size_t(i)].approximate, i < 8) << "decoded slice " << i;
-        EXPECT_EQ(columns.at(i), i < 8) << "client column " << i;
-    }
 
     // Live slices are built from trades: never approximate. A live slice that replaces
     // a candle period with the same letters still re-uploads it as exact.
@@ -544,19 +475,6 @@ TEST_F(TradeOverlay, CandlePeriodsAreMarkedApproximateFromServerToClientColumns)
         EXPECT_EQ(j.value("approximate", true), false);
     }
     EXPECT_GT(liveSlices, 0);
-    TpoStreamState state; state.setSessionType(static_cast<int>(SessionManager::SessionType::NY));
-    const QByteArray letters(10, 'H');
-    std::vector<TpoStreamState::PendingUpload> uploads;
-    ASSERT_TRUE(state.ingestSlice(day + 20 * hour, day + 21 * hour, hour, 9, 10, letters, true));
-    state.takePendingUploads(uploads);
-    ASSERT_EQ(uploads.size(), 1u); EXPECT_TRUE(uploads[0].approximate);
-    ASSERT_TRUE(state.ingestSlice(day + 20 * hour, day + 21 * hour, hour, 9, 10, letters, false));
-    state.takePendingUploads(uploads);
-    ASSERT_EQ(uploads.size(), 1u) << "same letters, new provenance: re-upload";
-    EXPECT_FALSE(uploads[0].approximate);
-    ASSERT_TRUE(state.ingestSlice(day + 20 * hour, day + 21 * hour, hour, 9, 10, letters, false));
-    state.takePendingUploads(uploads);
-    EXPECT_TRUE(uploads.empty()) << "unchanged column: no upload";
 }
 
 TEST_F(TradeOverlay, RestartWithoutTradesBackfillsClosedSessionAndAnchorsGridFromCandles) {
@@ -804,440 +722,4 @@ TEST_F(TradeOverlay, VolumeProfileFollowsIntradayTpoSessionsAndFallsBackToUtcDay
         EXPECT_EQ(m["session_end_ms"], day + 22 * hour);
     }
     EXPECT_TRUE(sawVp);
-}
-
-TEST_F(TradeOverlay, TpoHistoryChunkWithoutTheInFlightRequestIdIsDroppedBeforeAnySlice) {
-    auto q = request(); q.kind = Kind::TpoHistory; q.nowMs = day + 1800001; q.requestId = "tpo-3-0";
-    const auto history = build(q, tape()); ASSERT_TRUE(history.error.empty());
-    auto chunk = nlohmann::json::parse(history.messages.at(0));
-    SentinelStreamClient client("127.0.0.1", "0");
-    int slices = 0; QStringList replies;
-    QObject::connect(&client, &SentinelStreamClient::tpoSliceReceived, &client, [&](auto) { ++slices; });
-    QObject::connect(&client, &SentinelStreamClient::tpoHistoryChunkReceived, &client,
-                     [&](const QString&, const QString& id, qint64, int, qint64, int) { replies << id; });
-    TradeOverlayWireTest::expectTpo(client, "tpo-3-1");
-    TradeOverlayWireTest::receive(client, chunk);           // stale id
-    chunk.erase("request_id");
-    TradeOverlayWireTest::receive(client, chunk);           // untagged
-    EXPECT_EQ(slices, 0); EXPECT_TRUE(replies.isEmpty());
-    chunk["request_id"] = "tpo-3-1";
-    TradeOverlayWireTest::receive(client, chunk);
-    EXPECT_EQ(slices, 2); EXPECT_EQ(replies, QStringList{"tpo-3-1"});
-    TradeOverlayWireTest::receive(client, chunk);           // a duplicate is no longer expected
-    EXPECT_EQ(slices, 2);
-}
-
-TEST_F(TradeOverlay, LiveTradeWirePreservesExchangeTimeAndNormalizesMakerSide) {
-    SentinelStreamClient client("127.0.0.1", "0");
-    Trade received{};
-    int count = 0;
-    QObject::connect(&client, &SentinelStreamClient::tradeReceived, &client,
-                     [&](const Trade& t) { received = t; ++count; });
-    nlohmann::json message{{"type","trade"},{"product_id","BTC-USD"},{"price",100.0},
-        {"size",2.0},{"side","sell"},{"time","2026-10-03T12:34:56.789123Z"},{"trade_id","123"}};
-    TradeOverlayWireTest::receive(client,message);
-    ASSERT_EQ(count,1);
-    EXPECT_EQ(received.product_id,"BTC-USD");
-    EXPECT_EQ(received.trade_id,"123");
-    EXPECT_EQ(received.price,100); EXPECT_EQ(received.size,2);
-    EXPECT_EQ(std::chrono::duration_cast<std::chrono::milliseconds>(received.timestamp.time_since_epoch()).count(),1791030896789LL);
-    EXPECT_EQ(received.side,AggressorSide::Buy);
-    message["side"]="buy";
-    TradeOverlayWireTest::receive(client,message);
-    EXPECT_EQ(received.side,AggressorSide::Sell);
-    message["side_basis"]="aggressor";
-    TradeOverlayWireTest::receive(client,message);
-    EXPECT_EQ(received.side,AggressorSide::Buy);
-    message["side"]="unknown"; message["time"]="bad";
-    TradeOverlayWireTest::receive(client,message);
-    EXPECT_EQ(received.side,AggressorSide::Unknown);
-    EXPECT_EQ(received.timestamp.time_since_epoch().count(),0);
-}
-
-TEST_F(TradeOverlay, VolumeProfileDrawsOnlyFilledBarsAndReusesStorage) {
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = 8;
-    const std::vector<float> bins{1, 2, 3, 4, 5, 6, 7, 8};
-    const QRectF surface(20, 30, 800, 400);
-    renderer.render(&root, true, surface, 100, 108, bins, snap, 1.0, true);
-    auto* bars = static_cast<QSGGeometryNode*>(root.firstChild()->nextSibling());
-    auto* geometry = bars->geometry();
-    const auto* storage = geometry->vertexData();
-    const auto* indices = geometry->indexData();
-
-    // Exercise first allocation, fewer visible bins, disjoint prices, layer
-    // off/on, and a new (smaller) profile grid. Unused triangles must never
-    // connect zeroed spare vertices to a live bar.
-    const auto check = [&](int filledBars) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        ASSERT_EQ(geometry->vertexCount(), filledBars * 4);
-        ASSERT_EQ(geometry->indexCount(), filledBars * 6);
-#endif
-        const auto* vertices = geometry->vertexDataAsColoredPoint2D();
-        const auto* drawnIndices = geometry->indexDataAsUShort();
-        for (int i = 0; i < geometry->indexCount(); i += 3) {
-            const auto a = drawnIndices[i], b = drawnIndices[i+1], c = drawnIndices[i+2];
-            ASSERT_LT(a, geometry->vertexCount());
-            ASSERT_LT(b, geometry->vertexCount());
-            ASSERT_LT(c, geometry->vertexCount());
-            if (i >= filledBars * 6) {
-                EXPECT_EQ(a, b);
-                EXPECT_EQ(b, c); // Qt < 6.10 retains capacity as degenerate triangles.
-                continue;
-            }
-            for (auto index : {a, b, c}) {
-                EXPECT_GE(vertices[index].x, surface.left());
-                EXPECT_LE(vertices[index].x, surface.right());
-                EXPECT_TRUE(std::isfinite(vertices[index].y));
-            }
-        }
-        EXPECT_EQ(geometry->vertexData(), storage);
-        EXPECT_EQ(geometry->indexData(), indices);
-        EXPECT_EQ(root.childCount(), 3);
-    };
-    check(8);
-    renderer.render(&root, true, surface, 99, 103.5, bins, snap, 1.0, true);
-    check(4);
-    renderer.render(&root, true, surface, 110, 118, bins, snap, 1.0, true);
-    check(0);
-    renderer.render(&root, false, surface, 100, 108, bins, snap, 1.0, true);
-    check(0);
-    snap.gridHeight = 2;
-    const std::vector<float> smaller{3, 5};
-    renderer.render(&root, true, surface, 100, 108, smaller, snap, 1.0, true);
-    check(2);
-}
-
-TEST_F(TradeOverlay, VolumeProfileClearsInvalidValueAreaAndRetainsGrownBuffers) {
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = 4097; // exceeds the initial allocation by one bin
-    snap.va.valid = true;
-    snap.va.valPrice = 100;
-    snap.va.vahPrice = 110;
-    snap.va.pocPrice = 105;
-    const std::vector<float> bins(4097, 1);
-    const QRectF surface(20, 30, 800, 400);
-    renderer.render(&root, true, surface, 99, 4200, bins, snap, 1.0, true);
-    auto* va = static_cast<QSGGeometryNode*>(root.firstChild());
-    auto* bars = static_cast<QSGGeometryNode*>(va->nextSibling());
-    auto* poc = static_cast<QSGGeometryNode*>(bars->nextSibling());
-    const auto* storage = bars->geometry()->vertexData();
-    const auto* indices = bars->geometry()->indexData();
-    snap.va.valid = false;
-    snap.gridHeight = 2;
-    renderer.render(&root, true, surface, 99, 4200, {1, 2}, snap, 1.0, true);
-    const auto hidden = [](QSGGeometry* geometry) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        EXPECT_EQ(geometry->vertexCount(), 0);
-        EXPECT_EQ(geometry->indexCount(), 0);
-#else
-        const auto* data = geometry->indexDataAsUShort();
-        for (int i = 0; i < geometry->indexCount(); ++i) EXPECT_EQ(data[i], 0);
-#endif
-    };
-    hidden(va->geometry());
-    hidden(poc->geometry());
-    renderer.render(&root, false, surface, 99, 4200, bins, snap, 1.0, true);
-    hidden(bars->geometry());
-    snap.gridHeight = 4097;
-    renderer.render(&root, true, surface, 99, 4200, bins, snap, 1.0, true);
-    EXPECT_EQ(bars->geometry()->vertexData(), storage);
-    EXPECT_EQ(bars->geometry()->indexData(), indices);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    EXPECT_EQ(bars->geometry()->vertexCount(), 4097 * 4);
-    EXPECT_EQ(bars->geometry()->indexCount(), 4097 * 6);
-#endif
-}
-
-
-TEST_F(TradeOverlay, VolumeProfileValueAreaPinsSeventyPercentRangeAndTranslucentGreen) {
-    // Top-to-bottom rows: total 100, POC row 3 (40), then row 2 (20),
-    // then row 4 (15). The smallest contiguous expansion reaching 70%
-    // contains 75 and stops before either next neighbouring row (10).
-    const std::vector<float> bins{1, 10, 20, 40, 15, 10, 3, 1};
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 5;
-    snap.gridHeight = int(bins.size());
-    snap.va = VolumeProfileState::computeValueArea(bins, snap.minPrice, snap.tickSize);
-    ASSERT_TRUE(snap.va.valid);
-    EXPECT_DOUBLE_EQ(snap.va.totalVolume, 100);
-    EXPECT_EQ(snap.va.pocRow, 3);
-    EXPECT_EQ(snap.va.vahRow, 2);
-    EXPECT_EQ(snap.va.valRow, 4);
-    EXPECT_DOUBLE_EQ(snap.va.pocPrice, 122.5);
-    EXPECT_DOUBLE_EQ(snap.va.vahPrice, 130);
-    EXPECT_DOUBLE_EQ(snap.va.valPrice, 115);
-
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    const QRectF surface(20, 30, 800, 400);
-    const auto check = [&](double priceMin, double priceMax, float top, float bottom) {
-        renderer.render(&root, true, surface, priceMin, priceMax, bins, snap, 1.0, true);
-        auto* va = static_cast<QSGGeometryNode*>(root.firstChild());
-        auto* geometry = va->geometry();
-        ASSERT_EQ(geometry->vertexCount(), 4);
-        ASSERT_EQ(geometry->indexCount(), 6);
-        const auto* v = geometry->vertexDataAsColoredPoint2D();
-        for (int i = 0; i < 4; ++i) {
-            EXPECT_FLOAT_EQ(v[i].x, i % 2 == 0 ? 724 : 820);
-            EXPECT_FLOAT_EQ(v[i].y, i < 2 ? top : bottom);
-            // QSGVertexColorMaterial consumes premultiplied RGBA. Alpha 60
-            // is 24% opacity; original green (60,200,100) becomes (14,47,23).
-            EXPECT_EQ(v[i].r, 14);
-            EXPECT_EQ(v[i].g, 47);
-            EXPECT_EQ(v[i].b, 23);
-            EXPECT_EQ(v[i].a, 60);
-        }
-        auto* bars = static_cast<QSGGeometryNode*>(va->nextSibling());
-        const auto* barVertices = bars->geometry()->vertexDataAsColoredPoint2D();
-        // 120..125: the bins touching the view (115..120, 125..130) clip to no height.
-        const int visibleBars = priceMin == 100 ? 8 : 1;
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        EXPECT_EQ(bars->geometry()->vertexCount(), visibleBars * 4);
-#endif
-        for (int i = 0; i < visibleBars * 4; ++i) {
-            EXPECT_EQ(barVertices[i].r, 100 * int(barVertices[i].a) / 255);
-            EXPECT_EQ(barVertices[i].g, 160 * int(barVertices[i].a) / 255);
-            EXPECT_EQ(barVertices[i].b, 220 * int(barVertices[i].a) / 255);
-        }
-        auto* poc = static_cast<QSGGeometryNode*>(bars->nextSibling());
-        const auto* pocVertices = poc->geometry()->vertexDataAsColoredPoint2D();
-        for (int i = 0; i < 4; ++i) {
-            EXPECT_EQ(pocVertices[i].r, 240);
-            EXPECT_EQ(pocVertices[i].g, 202);
-            EXPECT_EQ(pocVertices[i].b, 0);
-            EXPECT_EQ(pocVertices[i].a, 240);
-        }
-        const auto* idx = geometry->indexDataAsUShort();
-        const quint16 expected[]{0, 1, 2, 1, 3, 2};
-        for (int i = 0; i < 6; ++i) EXPECT_EQ(idx[i], expected[i]);
-    };
-    check(100, 140, 130, 280); // VA is fully visible.
-    check(120, 125, 30, 430); // Both VA edges clip to the surface.
-    renderer.setVaColor(QColor(40, 180, 240, 128));
-    renderer.render(&root, true, surface, 100, 140, bins, snap, 1.0, true);
-    const auto* v = static_cast<QSGGeometryNode*>(root.firstChild())->geometry()->vertexDataAsColoredPoint2D();
-    for (int i = 0; i < 4; ++i) {
-        EXPECT_EQ(v[i].r, 20);
-        EXPECT_EQ(v[i].g, 90);
-        EXPECT_EQ(v[i].b, 120);
-        EXPECT_EQ(v[i].a, 128);
-    }
-}
-
-
-TEST_F(TradeOverlay, VolumeProfileClipsValueAreaAndPocAndHidesDisjointRects) {
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 5;
-    snap.gridHeight = 8;
-    const std::vector<float> bins{1, 10, 20, 40, 15, 10, 3, 1};
-    snap.va = VolumeProfileState::computeValueArea(bins, 100, 5);
-    const QRectF surface(20, 30, 800, 400);
-    const auto checkRect = [&](QSGGeometryNode* node, float top, float bottom) {
-        const auto* g = node->geometry();
-        ASSERT_EQ(g->vertexCount(), 4);
-        ASSERT_EQ(g->indexCount(), 6);
-        const auto* v = g->vertexDataAsColoredPoint2D();
-        for (int i = 0; i < 4; ++i) {
-            EXPECT_FLOAT_EQ(v[i].y, i < 2 ? top : bottom);
-            EXPECT_GE(v[i].x, surface.left());
-            EXPECT_LE(v[i].x, surface.right());
-        }
-    };
-    const auto hidden = [](QSGGeometryNode* node) {
-        const auto* g = node->geometry();
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        EXPECT_EQ(g->vertexCount(), 0);
-        EXPECT_EQ(g->indexCount(), 0);
-#else
-        const auto* idx = g->indexDataAsUShort();
-        for (int i = 0; i < g->indexCount(); ++i) EXPECT_EQ(idx[i], 0);
-#endif
-    };
-    renderer.render(&root, true, surface, 100, 122.5, bins, snap, 1.0, true);
-    auto* va = static_cast<QSGGeometryNode*>(root.firstChild());
-    auto* poc = static_cast<QSGGeometryNode*>(va->nextSibling()->nextSibling());
-    checkRect(va, 30, 163);
-    checkRect(poc, 30, 31); // POC centred on the top edge.
-    renderer.render(&root, true, surface, 122.5, 140, bins, snap, 1.0, true);
-    checkRect(va, 258, 430);
-    checkRect(poc, 428, 430); // POC centred on the bottom edge.
-    for (const auto view : {std::pair{140.0, 160.0}, std::pair{80.0, 100.0}}) {
-        renderer.render(&root, true, surface, view.first, view.second, bins, snap, 1.0, true);
-        hidden(va);
-        hidden(poc);
-    }
-    renderer.render(&root, true, surface, 100, 140, bins, snap, 1.0, true);
-    checkRect(va, 130, 280); // Restores the retained geometry after hiding.
-    checkRect(poc, 203, 206);
-}
-
-TEST_F(TradeOverlay, VolumeProfileCapsBarsAtUnsignedShortIndexLimit) {
-    constexpr int maxBars = 16384;
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = maxBars + 1;
-    const std::vector<float> bins(maxBars + 1, 1);
-    const QRectF surface(20, 30, 800, 400);
-    renderer.render(&root, true, surface, 100, 100.0 + static_cast<double>(bins.size()), bins, snap, 1.0, true);
-    auto* g = static_cast<QSGGeometryNode*>(root.firstChild()->nextSibling())->geometry();
-    ASSERT_EQ(g->vertexCount(), maxBars * 4);
-    ASSERT_EQ(g->indexCount(), maxBars * 6);
-    const auto* idx = g->indexDataAsUShort();
-    for (int bar = 0; bar < maxBars; ++bar) {
-        const int first = bar * 4;
-        const int expected[]{first, first+1, first+2, first+1, first+3, first+2};
-        for (int i = 0; i < 6; ++i) EXPECT_EQ(int(idx[bar * 6 + i]), expected[i]);
-    }
-    EXPECT_EQ(idx[maxBars * 6 - 2], 65535);
-}
-
-namespace {
-QStringList* g_vpLog = nullptr;
-void captureVpLog(QtMsgType, const QMessageLogContext&, const QString& message) {
-    if (g_vpLog && message.contains("Volume profile")) g_vpLog->append(message);
-}
-}
-
-TEST_F(TradeOverlay, VolumeProfileReportsBarsDroppedAtTheIndexLimitOnce) {
-    constexpr int maxBars = 16384;
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = maxBars + 3;
-    const std::vector<float> bins(size_t(maxBars + 3), 1);
-    const QRectF surface(20, 30, 800, 400);
-    QStringList log;
-    g_vpLog = &log;
-    const auto previous = qInstallMessageHandler(captureVpLog);
-    renderer.render(&root, true, surface, 100, 100.0 + double(bins.size()), bins, snap, 1.0, true);
-    renderer.render(&root, true, surface, 99, 100.0 + double(bins.size()), bins, snap, 1.0, true); // rebuilt, still capped
-    snap.gridHeight = 4;
-    renderer.render(&root, true, surface, 100, 104, {1, 2, 3, 4}, snap, 1.0, true); // under the cap
-    qInstallMessageHandler(previous);
-    g_vpLog = nullptr;
-    ASSERT_EQ(log.size(), 1) << log.join('\n').toStdString();
-    EXPECT_TRUE(log[0].contains("visible=16387")) << log[0].toStdString();
-    EXPECT_TRUE(log[0].contains("drawn=16384")) << log[0].toStdString();
-    EXPECT_TRUE(log[0].contains("dropped=3")) << log[0].toStdString();
-}
-
-TEST_F(TradeOverlay, VolumeProfileBarsClipToThePlotWithoutAPaneClip) {
-    // Profile containers have no indicator exclusion: bars straddling the top or
-    // bottom of the plot must be clipped by the renderer, as the VA band and POC are.
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = 8;
-    const std::vector<float> bins{1, 2, 3, 4, 5, 6, 7, 8};
-    const QRectF surface(20, 30, 800, 400);
-    for (bool snapY : {true, false}) {
-        SCOPED_TRACE(snapY);
-        renderer.render(&root, true, surface, 100.5, 107.5, bins, snap, 1.0, snapY);
-        auto* bars = static_cast<QSGGeometryNode*>(root.firstChild()->nextSibling());
-        const auto* g = bars->geometry();
-        const auto* v = g->vertexDataAsColoredPoint2D();
-        const auto* idx = g->indexDataAsUShort();
-        int drawn = 0;
-        float top = 1e9f, bottom = -1e9f;
-        for (int i = 0; i < g->indexCount(); i += 3) {
-            if (idx[i] == idx[i + 1] && idx[i + 1] == idx[i + 2]) continue; // degenerate spare
-            ++drawn;
-            for (int k = 0; k < 3; ++k) {
-                const float y = v[idx[i + k]].y;
-                EXPECT_GE(y, surface.top());
-                EXPECT_LE(y, surface.bottom());
-                top = std::min(top, y); bottom = std::max(bottom, y);
-            }
-        }
-        EXPECT_EQ(drawn, 16) << "all 8 bins, the two partial edge bins included";
-        EXPECT_FLOAT_EQ(top, float(surface.top()));
-        EXPECT_FLOAT_EQ(bottom, float(surface.bottom()));
-        renderer.render(&root, true, surface, 100, 108, bins, snap, 1.0, snapY); // reset the cache key
-    }
-}
-
-TEST_F(TradeOverlay, VolumeProfileDropsBarsClippedToNoHeightOnAFractionalPlotOrigin) {
-    // Plot at y = 30.25: bin 107..108 lies above a 100..107 view; its bottom edge snaps
-    // to 30, above the plot. Clamping must not leave an inverted bar (30.25 -> 30).
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = 8;
-    const std::vector<float> bins{1, 2, 3, 4, 5, 6, 7, 8};
-    const QRectF surface(20, 30.25, 800, 400);
-    renderer.render(&root, true, surface, 100, 107, bins, snap, 1.0, true);
-    const auto* g = static_cast<QSGGeometryNode*>(root.firstChild()->nextSibling())->geometry();
-    const auto* v = g->vertexDataAsColoredPoint2D();
-    const auto* idx = g->indexDataAsUShort();
-    int drawn = 0;
-    for (int i = 0; i < g->indexCount(); i += 6) {
-        if (idx[i] == idx[i + 1] && idx[i + 1] == idx[i + 2]) continue; // degenerate spare
-        ++drawn;
-        const auto& topLeft = v[idx[i]];
-        const auto& bottomLeft = v[idx[i + 2]];
-        EXPECT_GT(bottomLeft.y, topLeft.y) << "bar " << i / 6;
-        EXPECT_GE(topLeft.y, float(surface.top()));
-        EXPECT_LE(bottomLeft.y, float(surface.bottom()));
-    }
-    EXPECT_EQ(drawn, 7) << "bins 100..107 draw; 107..108 has no height left";
-}
-
-TEST_F(TradeOverlay, VolumeProfileEdgesUseDevicePixelsOnlyAtRest) {
-    VolumeProfileRenderer renderer;
-    QSGNode root;
-    VolumeProfileState::Snapshot snap;
-    snap.minPrice = 100;
-    snap.tickSize = 1;
-    snap.gridHeight = 8;
-    snap.va.valid = true;
-    snap.va.vahPrice = 106;
-    snap.va.valPrice = 102;
-    snap.va.pocPrice = 104.5;
-    const std::vector<float> bins(8, 1);
-    const QRectF surface(0, 0, 800, 400);
-    for (double dpr : {1.0, 2.0}) {
-        for (bool free : {false, true}) {
-            SCOPED_TRACE(::testing::Message() << "dpr=" << dpr << " free=" << free);
-            renderer.render(&root, true, surface, 99.3, 109.1, bins, snap, dpr, !free);
-            const auto y = [&](double price) { return (109.1 - price) / 9.8 * 400; };
-            const auto edge = [&](double value) { return free ? value : std::floor(value * dpr) / dpr; };
-            auto* va = static_cast<QSGGeometryNode*>(root.firstChild());
-            auto* bars = static_cast<QSGGeometryNode*>(va->nextSibling());
-            auto* poc = static_cast<QSGGeometryNode*>(bars->nextSibling());
-            const auto check = [&](QSGGeometryNode* node, int offset, double top, double bottom) {
-                const auto* v = node->geometry()->vertexDataAsColoredPoint2D() + offset;
-                EXPECT_FLOAT_EQ(v[0].y, edge(top));
-                EXPECT_FLOAT_EQ(v[2].y, edge(bottom));
-                if (!free) {
-                    EXPECT_FLOAT_EQ(v[0].y * dpr, std::round(v[0].y * dpr));
-                    EXPECT_FLOAT_EQ(v[2].y * dpr, std::round(v[2].y * dpr));
-                }
-            };
-            check(va, 0, y(106), y(102));
-            for (int i = 0; i < 8; ++i) check(bars, 4 * i, y(108 - i), y(107 - i));
-            check(poc, 0, y(104.5) - 1.5, y(104.5) + 1.5);
-        }
-    }
 }

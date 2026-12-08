@@ -43,10 +43,10 @@ Item {
         candles: m ? m.candles : false
         heatmap: m ? m.heatmap : false
         footprint: m ? m.footprint : false
-        tpo: m ? m.tpo : false
-        volumeProfile: m ? m.volumeProfile : false
         profiles: m ? m.profiles : false
         profileMeasure: m ? m.profileMeasure : "Time"
+        profileSquares: m ? m.profileSquares : "15m"
+        profileSession: m ? m.profileSession : "Day"
         chartAttached: m ? m.chartAttached : false
         tickAvailable: m ? m.tickAvailable : false
         tickText: m ? m.tickText : ""
@@ -61,8 +61,6 @@ Item {
         fitFrozen: m ? m.liquidityDragging : false
         liqTip: m ? m.liqToolTip : ""
         liqTextTip: m ? m.liqTextToolTip : ""
-        tpoSession: m ? m.tpoSession : ""
-        tpoLayout: m ? m.tpoLayout : ""
         fullscreen: m ? m.fullscreen : false
         fullscreenTip: m ? m.fullscreenToolTip : ""
 
@@ -74,10 +72,10 @@ Item {
         onCandlesToggled: (on) => m.toggleLayer("candles", on)
         onHeatmapToggled: (on) => m.toggleLayer("heatmap", on)
         onFootprintToggled: (on) => m.toggleLayer("footprint", on)
-        onTpoToggled: (on) => m.toggleLayer("tpo", on)
-        onVolumeProfileToggled: (on) => m.toggleLayer("volumeProfile", on)
         onProfilesToggled: (on) => m.toggleLayer("profiles", on)
         onProfileMeasureMenuRequested: (anchor) => m.openMenu("profileMeasure", anchor)
+        onProfileSquaresMenuRequested: (anchor) => m.openMenu("profileSquares", anchor)
+        onProfileSessionMenuRequested: (anchor) => m.openMenu("profileSession", anchor)
         onTickMenuRequested: (anchor) => m.openMenu("tick", anchor)
         onCandleStyleMenuRequested: (anchor) => m.openMenu("candleStyle", anchor)
         onLiquidityPressed: (handle, position) => m.liquidityPress(handle, position)
@@ -85,8 +83,6 @@ Item {
         onLiquidityReleased: (position) => m.liquidityRelease(position)
         onLiquidityCancelled: m.liquidityCancel()
         onLiquidityStepped: (handle, direction, big) => m.liquidityStep(handle, direction, big)
-        onTpoSessionMenuRequested: (anchor) => m.openMenu("tpoSession", anchor)
-        onTpoLayoutMenuRequested: (anchor) => m.openMenu("tpoLayout", anchor)
         onOverflowRequested: (anchor) => m.openMenu("overflow", anchor)
         onLayoutsRequested: (anchor) => m.openMenu("layouts", anchor)
         onScreenshotRequested: m.requestScreenshot()

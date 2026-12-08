@@ -34,7 +34,7 @@ constexpr std::array<ElementSpec, TpoStyleEditor::kElements> kSpecs{{
     {"outsideVa", "Outside value area", &tpo::StyleModel::outsideVa, false, true, false, "", 0,
      "Dim the rows outside the 70% value area. Opacity is the brightness they keep."},
     {"valueArea", "Value area band", &tpo::StyleModel::valueArea, true, true, false, "", 0,
-     "A band behind the value-area rows, across the level-line reach."},
+     "A band behind the value-area rows, across the session."},
     {"poc", "POC", &tpo::StyleModel::poc, true, true, true, " px", 8,
      "Point of control: the colour of the POC row and its line."},
     {"vah", "VAH", &tpo::StyleModel::vah, true, true, true, " px", 8, "Value-area high line."},
@@ -45,8 +45,8 @@ constexpr std::array<ElementSpec, TpoStyleEditor::kElements> kSpecs{{
      "Tags at the plot's right edge for the newest session. Colour is the text; opacity is the chip."},
 }};
 
-const std::array<std::pair<const char*, const char*>, 4> kPresetItems{{
-    {"Letters", "letters"}, {"Blocks", "blocks"}, {"Extended levels", "extended"}, {"Indigo", "indigo"}}};
+const std::array<std::pair<const char*, const char*>, 3> kPresetItems{{
+    {"Letters", "letters"}, {"Blocks", "blocks"}, {"Indigo", "indigo"}}};
 } // namespace
 
 TpoStyleEditor::TpoStyleEditor(QWidget* parent) : QWidget(parent) {
@@ -59,14 +59,7 @@ TpoStyleEditor::TpoStyleEditor(QWidget* parent) : QWidget(parent) {
     m_preset->addItem("Custom", "custom");
     m_preset->setToolTip("Pick a starting look. Editing any property below makes it Custom; the theme stays.");
     form->addRow("Preset", m_preset);
-    m_reach = new QComboBox(this);
-    m_reach->setObjectName("tpoStyle.reach");
-    m_reach->addItem("Profile width", "profile");
-    m_reach->addItem("Whole session", "session");
-    m_reach->setToolTip("POC, VAH, VAL, IBH and IBL lines run across the profile or across the whole session.");
-    form->addRow("Level lines", m_reach);
-    for (QWidget* field : {static_cast<QWidget*>(m_preset), static_cast<QWidget*>(m_reach)})
-        if (QWidget* label = form->labelForField(field)) label->setToolTip(field->toolTip());
+    if (QWidget* label = form->labelForField(m_preset)) label->setToolTip(m_preset->toolTip());
     layout->addLayout(form);
 
     auto* grid = new QGridLayout();
@@ -80,7 +73,6 @@ TpoStyleEditor::TpoStyleEditor(QWidget* parent) : QWidget(parent) {
         const QString key = m_preset->itemData(index).toString();
         if (key != "custom") emit presetChosen(key);
     });
-    connect(m_reach, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] { readControls(); });
     setStyleModel(tpo::presetStyle(tpo::Preset::Letters));
 }
 
@@ -144,10 +136,6 @@ void TpoStyleEditor::showColor(QToolButton* button, const tpo::Rgba& color) {
 void TpoStyleEditor::setStyleModel(const tpo::StyleModel& style) {
     m_loading = true;
     m_style = style;
-    {
-        const QSignalBlocker block(m_reach);
-        m_reach->setCurrentIndex(style.reach == tpo::LineReach::Session ? 1 : 0);
-    }
     for (int i = 0; i < kElements; ++i) {
         const tpo::Element& element = style.*(kSpecs[static_cast<size_t>(i)].field);
         const Row& row = m_rows[static_cast<size_t>(i)];
@@ -163,7 +151,6 @@ void TpoStyleEditor::setStyleModel(const tpo::StyleModel& style) {
 
 void TpoStyleEditor::readControls() {
     if (m_loading) return;
-    m_style.reach = m_reach->currentIndex() == 1 ? tpo::LineReach::Session : tpo::LineReach::Profile;
     for (int i = 0; i < kElements; ++i) {
         const ElementSpec& spec = kSpecs[static_cast<size_t>(i)];
         tpo::Element& element = m_style.*(spec.field);

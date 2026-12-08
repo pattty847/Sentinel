@@ -10,7 +10,6 @@
 #include "render/ChartPaneItem.hpp"
 #include "themes/ThemePalette.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
-#include "chart/feeds/TradeOverlaySequence.hpp"
 #include <gtest/gtest.h>
 #include "render/FrameContextBuilder.hpp"
 #include <QElapsedTimer>
@@ -69,82 +68,36 @@ struct RegistryScene {
           profiles(registry.createOutputRoot(chart::LayerPlane::Profiles)),
           foreground(registry.createOutputRoot(chart::LayerPlane::Foreground)) {}
 };
-TEST(ChartLayerSet, RegistersHeatmapFootprintCellsVpTpoLadderText) {
+TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     chart::ChartLayers layers;
     ASSERT_TRUE(layers.registry.precedes("heatmap", "text"));
-    EXPECT_TRUE(layers.registry.precedes("TPO", "ladder"));
+    EXPECT_TRUE(layers.registry.precedes("profiles", "ladder"));
     // The price line: above the fields and candles (foreground plane), below the ladder badges and every label.
     EXPECT_TRUE(layers.registry.precedes("priceLine", "ladder"));
     EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
-    EXPECT_FALSE(layers.registry.precedes("ladder", "TPO"));
+    EXPECT_FALSE(layers.registry.precedes("ladder", "profiles"));
     layers.heatmap.initialize();
     RegistryScene scene(layers.registry);
     EXPECT_EQ(scene.fields->childCount(), 2);
-    EXPECT_EQ(scene.profiles->firstChild()->childCount(), 2);
+    EXPECT_EQ(scene.profiles->firstChild()->childCount(), 0) << "the market profile container is lazy: none while it is off";
     EXPECT_EQ(scene.foreground->firstChild()->childCount(), 2) << "the price line is lazy: no node before a price";
     EXPECT_EQ(scene.foreground->firstChild()->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(layers.priceLine.mesh(), nullptr);
     EXPECT_EQ(scene.fields->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(scene.fields->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
 }
-struct Processor {
-    Calls& calls;
-    ~Processor() { calls.push_back("destroy processor"); }
-    void stopProcessing() { calls.push_back("stop direct"); }
-};
-struct Thread {
-    Calls& calls;
-    bool running = true, waitSucceeds = true;
-    ~Thread() { calls.push_back("destroy thread"); }
-    bool isRunning() { return running; }
-    void quit() { calls.push_back("quit"); }
-    bool wait(int ms) { calls.push_back("wait " + std::to_string(ms)); return waitSucceeds; }
-    void terminate() { calls.push_back("terminate"); }
-};
-Calls teardown(bool running, bool waitSucceeds) {
-    Calls calls;
-    auto processor = std::make_unique<Processor>(calls);
-    auto thread = std::make_unique<Thread>(calls, running, waitSucceeds);
-    chart::teardownTradeOverlayFeeds(processor, thread,
-        [&](Processor*) { calls.push_back("stop blocking"); },
-        [&](Processor*) { calls.push_back("disconnect"); });
-    return calls;
-}
-TEST(TradeOverlayFeeds, TeardownStopsBeforeDisconnectAndJoin) {
-    EXPECT_EQ(teardown(true, true), (Calls{"stop blocking", "disconnect", "quit", "wait 5000",
-                                          "destroy processor", "destroy thread"}));
-    EXPECT_EQ(teardown(true, false), (Calls{"stop blocking", "disconnect", "quit", "wait 5000", "terminate",
-                                           "wait 1000", "destroy processor", "destroy thread"}));
-    EXPECT_EQ(teardown(false, true), (Calls{"stop direct", "disconnect", "destroy processor", "destroy thread"}));
-}
-struct Mailbox {
-    Calls& calls;
-    std::string name;
-    void clearPending() { calls.push_back("clear " + name); }
-};
-TEST(TradeOverlayFeeds, ClearQueuesProcessorBeforeMailbox) {
-    Calls calls;
-    auto processor = std::make_unique<Processor>(calls);
-    Mailbox vp{calls, "VP"};
-    chart::clearTradeOverlayFeeds(processor, vp, [&](Processor*) { calls.push_back("queue clear"); });
-    EXPECT_EQ(calls, (Calls{"queue clear", "clear VP"}));
-    processor.reset(); calls.clear();
-    chart::clearTradeOverlayFeeds(processor, vp, [&](Processor*) { ADD_FAILURE(); });
-    EXPECT_EQ(calls, (Calls{"clear VP"}));
-}
 } // namespace
 
 TEST(FrameContextBuilder, CapturesEveryOverlayFlag) {
     QElapsedTimer clock;
     TimeAuthority time;
-    for (int bits = 0; bits < 16; ++bits) {
-        const FrameContext::OverlayActivationSet flags{bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
+    for (int bits = 0; bits < 4; ++bits) {
+        const FrameContext::OverlayActivationSet flags{bool(bits & 1), bool(bits & 2), double(bits * 8)};
         const auto frame = FrameContextBuilder::build({}, 1, clock, time, nullptr, flags);
         EXPECT_EQ(frame.overlays.heatmap, flags.heatmap);
         EXPECT_EQ(frame.overlays.footprint, flags.footprint);
-        EXPECT_EQ(frame.overlays.tpo, flags.tpo);
-        EXPECT_EQ(frame.overlays.volumeProfile, flags.volumeProfile);
+        EXPECT_EQ(frame.overlays.ladderPx, flags.ladderPx);
     }
 }
 TEST(HeatmapLabelSequence, DrawSignature) {
@@ -723,7 +676,7 @@ TEST(CvdFeed, DayAndSessionKeepTheNewestPointAtFullZoomOutFromRetainedHistory) {
     const auto frame = widestFrame(double(newest / 60000 + 1 - heatmap::kMaxChartColumns) - .5);
     for (auto reset : {chart::CvdReset::Day, chart::CvdReset::Session}) {
         auto snapshot = std::make_unique<chart::CvdSnapshot>();
-        chart::CvdFeed::build(*snapshot, *series, frame, reset, 4);
+        chart::CvdFeed::build(*snapshot, *series, frame, reset, SessionCalendar::Unit::Day);
         const auto& points = snapshot->series;
         ASSERT_EQ(points.count, heatmap::kMaxChartColumns + 1) << "8193 visible bars";
         EXPECT_EQ(points.overflow, 0);
@@ -966,50 +919,6 @@ TEST(FootprintEmptyState, MessageRequiresProvenEmptyVisibleWindow) {
     frame.context.overlays.footprint = false;
     EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
 }
-TEST(VolumeProfileEmptyState, LoadingEmptyAndVisibleDataHaveDistinctResults) {
-    chart::VolumeProfileLayer layer;
-    QSGNode root;
-    ChartTextRenderer text;
-    ChartTextAtlas atlas;
-    chart::LayerNodeContext context{nullptr, &root, text, atlas, false};
-    auto frame = footprintChartFrame();
-    frame.context.overlays.volumeProfile = true;
-    frame.context.mapping.viewMinPrice = 95;
-    frame.context.mapping.viewMaxPrice = 105;
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
-    VolumeProfileState::Snapshot snap;
-    snap.sessionStartMs = 500; snap.sessionEndMs = 1500;
-    snap.minPrice = 95; snap.tickSize = 1; snap.gridHeight = 10;
-    layer.renderer.enqueue({}, snap);
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: no trade data for this window");
-    layer.renderer.enqueue(std::vector<float>(10, 0), snap);
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: no trade data for this window");
-    layer.renderer.enqueue(std::vector<float>(10, 1), snap);
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
-    ASSERT_EQ(root.childCount(), 3);
-    auto* bars = static_cast<QSGGeometryNode*>(root.firstChild()->nextSibling())->geometry();
-    EXPECT_NE(bars->indexDataAsUShort()[0], bars->indexDataAsUShort()[1]);
-    frame.context.raster.drawnStartMs = 3000; frame.context.raster.drawnEndMs = 5000;
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty()) << "the current-session bars still draw on a past window";
-    EXPECT_NE(bars->indexDataAsUShort()[0], bars->indexDataAsUShort()[1]);
-    frame.context.mapping.viewMinPrice = 200; frame.context.mapping.viewMaxPrice = 210;
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: current session only");
-    layer.renderer.enqueue(std::vector<float>(10, 0), snap);
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: current session only");
-    layer.renderer.enqueue(std::vector<float>(10, 1), snap);
-    frame.context.raster.drawnStartMs = 0; frame.context.raster.drawnEndMs = 2000;
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty()) << "profile volume exists outside this price range";
-    frame.context.overlays.volumeProfile = false;
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
-}
 TEST(ChartEmptyStateText, EmptyLabelsUseMsdfAndAvoidVisibleCandles) {
     QTemporaryDir cache;
     QString error;
@@ -1064,29 +973,6 @@ TEST(ChartEmptyStateText, EmptyLabelsUseMsdfAndAvoidVisibleCandles) {
     layers.footprintCells.mailbox().back().windowState = chart::FlowSnapshot::WindowState::Loading;
     layers.footprintCells.mailbox().post();
     layers.footprintCells.sync(frame);
-    layers.text.updateNodes(frame, context);
-    EXPECT_TRUE(layers.text.emptyGlyphs().empty());
-
-    frame.context.overlays.footprint = false;
-    frame.context.overlays.volumeProfile = true;
-    frame.context.mapping.viewMinPrice = 95;
-    frame.context.mapping.viewMaxPrice = 105;
-    VolumeProfileState::Snapshot snap;
-    snap.sessionStartMs = 500; snap.sessionEndMs = 1500;
-    snap.minPrice = 95; snap.tickSize = 1; snap.gridHeight = 10;
-    std::unique_ptr<QSGNode> vpRoot(layers.vp.createContainer());
-    chart::LayerNodeContext vpContext{nullptr, vpRoot.get(), layers.text.renderer, atlas, true};
-    layers.vp.renderer.enqueue(std::vector<float>(10, 0), snap);
-    for (double dpr : {1.0, 2.0}) {
-        frame.context.surfaceDpr = dpr;
-        frame.context.raster.dpr = dpr;
-        layers.vp.updateNodes(frame, vpContext);
-        layers.text.updateNodes(frame, context);
-        EXPECT_GT(layers.text.emptyGlyphs().size(), 30u);
-        EXPECT_EQ(layers.text.emptyGlyphs().size(), size_t(layers.text.renderer.submittedGlyphs()));
-    }
-    layers.vp.renderer.enqueue(std::vector<float>(10, 1), snap);
-    layers.vp.updateNodes(frame, vpContext);
     layers.text.updateNodes(frame, context);
     EXPECT_TRUE(layers.text.emptyGlyphs().empty());
 }
@@ -1456,9 +1342,9 @@ TEST(FootprintCells, CollectionOverflowAndGlyphBudgetDrawNone) {
 TEST(FootprintSource, CellsAreTheOnlyFootprintLayerAndNeedNoSourceSetting) {
     chart::ChartLayers layers;
     EXPECT_FALSE(layers.registry.precedes("footprint", "footprintCells"));
-    EXPECT_FALSE(layers.registry.precedes("footprint", "VP"));
+    EXPECT_FALSE(layers.registry.precedes("footprint", "profiles"));
     EXPECT_TRUE(layers.registry.precedes("heatmap", "footprintCells"));
-    EXPECT_TRUE(layers.registry.precedes("footprintCells", "VP"));
+    EXPECT_TRUE(layers.registry.precedes("footprintCells", "profiles"));
     auto frame = footprintChartFrame();
     auto& look = layers.footprintCells.presentation();
     look.enabled = true;
@@ -1535,7 +1421,7 @@ TEST(CvdLayer, EnabledIndicatorsNeverEnterThePriceRegistry) {
     auto& data = *layers.panes->cvd;
     data.presentation().reset = chart::CvdReset::Visible;
     data.presentation().stripPx = 50; data.presentation().flowFooter = true;
-    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     data.mailbox().post();
     layers.registry.sync(frame); layers.registry.updateNodes(frame, context);
     EXPECT_EQ(root.childCount(), count);
@@ -1552,7 +1438,7 @@ TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     auto series = footprintSeries();
     series.bars[1000] = series.bars[0]; series.bars[1000].bar.startMs = 1000;
     series.bars[1000].bar.delta = -600;
-    chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Day, SessionCalendar::Unit::Day);
     layer.mailbox().post(); layer.sync(frame);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
@@ -1565,7 +1451,7 @@ TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     const auto lineVertex = vertices[19];
     layer.presentation().area = true;
     for (int i = 0; i < 2; ++i) {
-        chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Day, 4);
+        chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Day, SessionCalendar::Unit::Day);
         layer.mailbox().post();
         footprintAllocations = 0; footprintCounting = true;
         layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
@@ -1697,23 +1583,23 @@ TEST(CvdLayer, CrossingZeroKeepsZeroFillAndNoneUsesLineGeometry) {
         EXPECT_EQ(none[i].a, line[i].a);
     }
 }
-TEST(CvdFeed, SumsAllLoadedBarsAndRespectsTpoOpenAndBaseScale) {
+TEST(CvdFeed, SumsAllLoadedBarsAndRespectsSessionOpenAndBaseScale) {
     auto source = footprintSeries();
     auto frame = footprintFrame();
     frame.raster.drawnStartMs = 1000;
     source.bars[1000] = source.bars[0]; source.bars[1000].bar.startMs = 1000;
     source.bars[1000].bar.baseScale = 50;
     chart::CvdSnapshot snapshot;
-    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     ASSERT_EQ(snapshot.series.count, 1); EXPECT_EQ(snapshot.series.points[0].value, 9);
-    const int64_t open = 13 * 3600000;
+    const int64_t open = 86400000; // the second UTC calendar day
     source.bars.clear();
     for (auto time : {open - 1000, open, open + 1000}) {
         auto& bar = source.bars[time].bar;
         bar.startMs = time; bar.timeframeMs = 1000; bar.baseScale = 1; bar.delta = 5;
     }
     frame.raster.drawnStartMs = open; frame.raster.drawnEndMs = open + 2000;
-    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Session, 0);
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Session, SessionCalendar::Unit::Day);
     ASSERT_EQ(snapshot.series.count, 2); EXPECT_EQ(snapshot.series.points[0].value, 5);
     EXPECT_EQ(snapshot.series.points[1].value, 10);
 }
@@ -1735,7 +1621,7 @@ TEST(CvdFeed, CalendarDayAccumulationResetsAtNormalAndDstLocalMidnight) {
         }
         frame.raster.drawnStartMs = start - 1000; frame.raster.drawnEndMs = end + 1000;
         chart::CvdSnapshot snapshot;
-        chart::CvdFeed::build(snapshot, source, frame, reset, 4);
+        chart::CvdFeed::build(snapshot, source, frame, reset, SessionCalendar::Unit::Day);
         EXPECT_EQ(snapshot.series.count, 4);
         EXPECT_EQ(snapshot.series.points[1].resetMs, start);
         EXPECT_EQ(snapshot.series.points[1].value, 5);
@@ -1762,21 +1648,21 @@ TEST(CvdFeed, RuntimeZoneChangeRejectsOldPrefixThenUsesReanchoredHistory) {
         const auto localStart = source.anchorMs + 5 * 3600000;
         auto frame = footprintFrame(); frame.raster.drawnStartMs = at; frame.raster.drawnEndMs = at + 1000;
         chart::CvdSnapshot snapshot;
-        chart::CvdFeed::build(snapshot, source, frame, reset, 4);
+        chart::CvdFeed::build(snapshot, source, frame, reset, SessionCalendar::Unit::Day);
         EXPECT_EQ(snapshot.series.count, 1);
         EXPECT_EQ(snapshot.series.points[0].value, 1003);
         const char* mode = reset == chart::CvdReset::Day ? "day" : reset == chart::CvdReset::Week ? "week" : "session";
         const auto fullLabel = std::string("CVD since ") + mode + " start";
         EXPECT_STREQ(snapshot.label.data(), fullLabel.c_str());
         EXPECT_TRUE(display.setZone("America/New_York"));
-        chart::CvdFeed::build(snapshot, source, frame, reset, 4);
+        chart::CvdFeed::build(snapshot, source, frame, reset, SessionCalendar::Unit::Day);
         EXPECT_EQ(snapshot.series.points[0].resetMs, localStart);
         EXPECT_EQ(snapshot.series.points[0].value, 3) << "the old UTC prefix must not leak into the local period";
         EXPECT_EQ(snapshot.series.incompleteStart(), at);
         const auto partialLabel = std::string("CVD ") + mode + " since 08:00 loaded";
         EXPECT_STREQ(snapshot.label.data(), partialLabel.c_str());
         source.anchorMs = localStart; source.loadedFromMs = localStart; source.prefixDelta = 20;
-        chart::CvdFeed::build(snapshot, source, frame, reset, 4);
+        chart::CvdFeed::build(snapshot, source, frame, reset, SessionCalendar::Unit::Day);
         EXPECT_EQ(snapshot.series.points[0].value, 23);
         EXPECT_EQ(snapshot.series.incompleteStart(), -1);
         EXPECT_STREQ(snapshot.label.data(), fullLabel.c_str());
@@ -1796,12 +1682,12 @@ TEST(CvdFeed, WeekResetsOnLocalMondayAndVisibleKeepsItsFirstBarAtZero) {
     }
     auto frame = footprintFrame(); frame.raster.drawnStartMs = monday - 1000; frame.raster.drawnEndMs = monday + 2000;
     chart::CvdSnapshot snapshot;
-    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Week, 0);
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Week, SessionCalendar::Unit::Day);
     ASSERT_EQ(snapshot.series.count, 3);
     EXPECT_EQ(snapshot.series.points[1].resetMs, monday);
     EXPECT_EQ(snapshot.series.points[1].value, 5);
     EXPECT_EQ(snapshot.series.points[2].value, 10);
-    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Visible, 0);
+    chart::CvdFeed::build(snapshot, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     EXPECT_EQ(snapshot.series.points[0].value, 0);
     EXPECT_EQ(snapshot.series.points[1].value, 5);
     EXPECT_EQ(snapshot.series.points[2].value, 10);
@@ -1828,7 +1714,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     auto labelledSeries = footprintSeries();
     labelledSeries.bars[1000] = labelledSeries.bars[0];
     labelledSeries.bars[1000].bar.startMs = 1000;
-    chart::CvdFeed::build(layer.mailbox().back(), labelledSeries, footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(layer.mailbox().back(), labelledSeries, footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     layer.mailbox().post(); layer.sync(frame);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text;
@@ -1863,7 +1749,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     }
     for (int i = 0; i < 2; ++i) {
         auto series = footprintSeries(); series.bars[0].bar.delta += i + 1;
-        chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Visible, 4);
+        chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
         layer.mailbox().post();
         footprintAllocations = 0; footprintCounting = true;
         layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
@@ -1875,7 +1761,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
 TEST(CvdFeed, SubsecondChartUsesOneSecondFlow) {
     auto frame = footprintFrame(); frame.activeTimeframeMs = 100;
     chart::CvdSnapshot snapshot;
-    chart::CvdFeed::build(snapshot, footprintSeries(), frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, footprintSeries(), frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_EQ(snapshot.timeframeMs, 1000); ASSERT_EQ(snapshot.series.count, 1);
     EXPECT_EQ(snapshot.series.points[0].value, 3);
 }
@@ -1889,22 +1775,22 @@ TEST(CvdFeed, CoverageAndEachResetPeriodDetermineTheBaselineLabel) {
     record.bar.startMs = 9 * hour; series.bars[9 * hour] = record;
     frame.raster.drawnStartMs = 9 * hour; frame.raster.drawnEndMs = 9 * hour + 1000;
     chart::CvdSnapshot snapshot;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD day since 09:00 loaded");
     series.coverage[0] = {0, 9 * hour, SentinelStreamClient::FlowStatus::Complete};
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD since day start");
     series.coverage[0].status = SentinelStreamClient::FlowStatus::Building;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD day since 09:00 loaded");
     record.bar.startMs = 86400000; series.bars[record.bar.startMs] = record;
     frame.raster.drawnEndMs = 86401000;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD day since 1970-01-01 09:00 loaded");
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD since view start");
     frame.raster.drawnStartMs = 86400000;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD since day start");
 }
 
@@ -1920,19 +1806,19 @@ TEST(CvdFeed, BaselineClockFollowsTheDisplayZone) {
     time.setLocalZone(QTimeZone("Asia/Kolkata"));
     time.setZone("local");
     chart::CvdSnapshot snapshot;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD day since 14:30 loaded");
     record.bar.startMs = 86400000; series.bars[record.bar.startMs] = record;
     frame.raster.drawnEndMs = 86401000;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD day since 1970-01-01 14:30 loaded");
     series.coverage[0] = {0, 86400000, SentinelStreamClient::FlowStatus::Complete};
     frame.raster.drawnStartMs = 86400000;
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD since day start");
     time.setZone("UTC");
     time.setLocalZone(QTimeZone());
-    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, 4);
+    chart::CvdFeed::build(snapshot, series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(snapshot.label.data(), "CVD since day start");
 }
 
@@ -1945,17 +1831,17 @@ TEST(CvdFeed, VisibleStartsInsideDrawnWindowAndReanchorsOnPan) {
     }
     frame.raster.drawnStartMs = 500; frame.raster.drawnEndMs = 6000;
     chart::CvdSnapshot first, panned;
-    chart::CvdFeed::build(first, source, frame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(first, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     ASSERT_EQ(first.series.count, 5);
     EXPECT_EQ(first.series.points[0].timeMs, 1000); EXPECT_EQ(first.series.points[0].value, 0);
     EXPECT_EQ(first.series.points[4].value, 18); EXPECT_STREQ(first.label.data(), "CVD since view start");
     frame.raster.drawnStartMs = 2500;
-    chart::CvdFeed::build(panned, source, frame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(panned, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     ASSERT_EQ(panned.series.count, 3); EXPECT_EQ(panned.series.points[0].timeMs, 3000);
     EXPECT_EQ(panned.series.points[0].value, 0);
     for (int i = 0; i < 3; ++i) EXPECT_EQ(first.series.points[size_t(i + 2)].value - panned.series.points[size_t(i)].value, 7);
     source.bars[5000].bar.delta = -2;
-    chart::CvdFeed::build(panned, source, frame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(panned, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     ASSERT_EQ(panned.series.count, 3); EXPECT_EQ(panned.series.points[2].value, 4);
 }
 
@@ -1979,7 +1865,7 @@ TEST(FlowFooter, TotalsAndCumulativeShareEveryResetAndIgnoreMissingBars) {
     cvd.presentation().flowFooter = true;
     for (const auto reset : {chart::CvdReset::Visible, chart::CvdReset::Day, chart::CvdReset::Week, chart::CvdReset::Session}) {
         cvd.presentation().reset = reset;
-        chart::CvdFeed::build(cvd.mailbox().back(), source, frame, reset, 0);
+        chart::CvdFeed::build(cvd.mailbox().back(), source, frame, reset, SessionCalendar::Unit::Day);
         cvd.mailbox().post(); cvd.sync(footprintChartFrame());
         const auto& s = cvd.current();
         ASSERT_EQ(s.series.count, 2);
@@ -1987,7 +1873,7 @@ TEST(FlowFooter, TotalsAndCumulativeShareEveryResetAndIgnoreMissingBars) {
         EXPECT_TRUE(s.totals[0].valid); EXPECT_TRUE(s.totals[1].valid);
         EXPECT_EQ(s.totals[0].delta, 3); EXPECT_EQ(s.totals[0].volume, 5);
         EXPECT_EQ(s.totals[1].delta, -.5); EXPECT_EQ(s.totals[1].volume, 1.5);
-        const double anchor = reset == chart::CvdReset::Visible ? 0 : reset != chart::CvdReset::Session ? 6 : 3;
+        const double anchor = reset == chart::CvdReset::Visible ? 0 : 6; // a Day session is the UTC day
         EXPECT_EQ(s.series.points[0].value, anchor); EXPECT_EQ(s.series.points[1].value, anchor - .5);
     }
 }
@@ -1996,7 +1882,7 @@ TEST(FlowFooter, SharedMailboxDoesNotRequireACvdLayerOrItsSync) {
     auto data = std::make_shared<chart::CvdState>();
     data->presentation().reset = chart::CvdReset::Visible;
     data->presentation().flowFooter = true;
-    chart::CvdFeed::build(data->mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(data->mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     data->mailbox().post();
     chart::FlowFooterLayer footer(data);
     auto frame = paneFrame(footprintFrame(), {0, 0, 400, chart::FlowFooterLayout::height});
@@ -2029,7 +1915,7 @@ TEST(FlowFooter, FreshDataPanAndLabelsAllocateNothingAfterWarmup) {
     auto source = footprintSeries();
     for (int i = 1; i < 4; ++i) { source.bars[i * 1000] = source.bars[0]; source.bars[i * 1000].bar.startMs = i * 1000; }
     auto feedFrame = footprintFrame(); feedFrame.raster.drawnEndMs = 4000;
-    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     cvd.mailbox().post(); cvd.sync(frame); footer.sync(frame);
     std::unique_ptr<QSGNode> root(footer.createContainer());
     ChartTextRenderer text;
@@ -2052,7 +1938,7 @@ TEST(FlowFooter, FreshDataPanAndLabelsAllocateNothingAfterWarmup) {
     }
     for (int i = 0; i < 4; ++i) {
         source.bars[1000].bar.delta += 10;
-        chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, 4);
+        chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
         cvd.mailbox().post(); frame.context.raster.leftF += .1;
         footprintAllocations = 0; footprintCounting = true;
         text.beginFrame(root.get(), nullptr, atlas);
@@ -2081,7 +1967,7 @@ TEST(FlowFooter, FooterOnlyPublishesRetainedFlowWithTheSelectedCvdAnchor) {
     cvd.presentation().reset = chart::CvdReset::Visible;
     chart::CvdFeed feed(cvd.mailbox(), cvd.presentation());
     auto frame = footprintFrame(); frame.raster.drawnStartMs = 1000;
-    feed.setPorts({[&] { return frame; }, [] { return QStringLiteral("BTC-USD"); }, [] { return 4; }, [] {}});
+    feed.setPorts({[&] { return frame; }, [] { return QStringLiteral("BTC-USD"); }, [] { return SessionCalendar::Unit::Day; }, [] {}});
     auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
     batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
     for (int i = 0; i < 2; ++i) {
@@ -2109,7 +1995,7 @@ TEST(FlowFooter, UnitFollowsASymbolSwitchWithTheWholeBaseAsset) {
     cvd.presentation().reset = chart::CvdReset::Visible;
     chart::CvdFeed feed(cvd.mailbox(), cvd.presentation());
     QString symbol = QStringLiteral("BTC-USD");
-    feed.setPorts({[] { return footprintFrame(); }, [&] { return symbol; }, [] { return 4; }, [] {}});
+    feed.setPorts({[] { return footprintFrame(); }, [&] { return symbol; }, [] { return SessionCalendar::Unit::Day; }, [] {}});
     cvd.presentation().flowFooter = true;
     feed.publish(); cvd.sync(footprintChartFrame());
     EXPECT_STREQ(cvd.current().unit.data(), "BTC");
@@ -2153,7 +2039,7 @@ TEST(FlowFooter, RowsShareOneColumnGridBesideAFixedLabelGutter) {
     source.bars[0].bar.sellVol = 50; source.bars[0].bar.buyVol = 350; // delta 3, volume 4
     for (int i = 1; i < 4; ++i) { source.bars[i * 1000] = source.bars[0]; source.bars[i * 1000].bar.startMs = i * 1000; }
     auto feedFrame = footprintFrame(); feedFrame.raster.drawnEndMs = 4000;
-    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     cvd.mailbox().back().unit = {'B', 'T', 'C'};
     cvd.mailbox().post(); cvd.sync(frame); footer.sync(frame);
     std::unique_ptr<QSGNode> root(footer.createContainer());
@@ -2221,7 +2107,7 @@ TEST(FlowFooter, FooterOnlyGutterNamesTheResetAndFitsLongUnits) {
         cvd.presentation().flowFooter = true; cvd.presentation().stripPx = 0; cvd.presentation().reset = c.reset;
         auto frame = footprintChartFrame(); frame.context.surfaceBounds = {0, 0, 600, 220};
         auto feedFrame = footprintFrame(); feedFrame.raster.drawnEndMs = 6000;
-        chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, c.reset, 4);
+        chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, c.reset, SessionCalendar::Unit::Day);
         cvd.mailbox().back().unit = {};
         std::copy_n(c.unit, std::strlen(c.unit), cvd.mailbox().back().unit.begin());
         cvd.mailbox().post(); cvd.sync(frame); footer.sync(frame);
@@ -2278,7 +2164,7 @@ TEST(FlowFooter, PanAndMagnitudeChangesKeepTheSameAbsoluteColumnPhase) {
         frame.context.raster.drawnStartMs = pan * 1000;
         frame.context.raster.drawnEndMs = (pan + 12) * 1000;
         auto feedFrame = footprintFrame(); feedFrame.raster = frame.context.raster;
-        chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, 4);
+        chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
         cvd.mailbox().post(); cvd.sync(frame); footer.sync(frame);
         if (!root) root.reset(footer.createContainer());
         context.root = root.get(); footer.updateNodes(frame, context);
@@ -2305,7 +2191,7 @@ TEST(FlowFooter, PanAndMagnitudeChangesKeepTheSameAbsoluteColumnPhase) {
     }
     for (auto& [time, record] : source.bars) { record.bar.delta = 1; record.bar.baseScale = 1000; }
     auto feedFrame = footprintFrame(); feedFrame.raster = frame.context.raster;
-    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     cvd.mailbox().post(); cvd.sync(frame); footer.sync(frame); footer.updateNodes(frame, context);
     auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
@@ -2342,7 +2228,7 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
     frame.context.raster.colPxF = 90; frame.context.raster.leftF = 0;
     frame.context.raster.drawnStartMs = 0; frame.context.raster.drawnEndMs = 13000;
     auto feedFrame = footprintFrame(); feedFrame.raster = frame.context.raster;
-    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(cvd.mailbox().back(), source, feedFrame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     cvd.mailbox().post(); cvd.sync(frame); footer.sync(frame);
     std::unique_ptr<QSGNode> root(footer.createContainer());
     ChartTextRenderer text;
@@ -2372,26 +2258,12 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
     EXPECT_GT(upText, 0); EXPECT_GT(downText, 0);
 }
 
-TEST(PricePane, ProfileContainersHaveNoIndicatorExclusion) {
-    chart::VolumeProfileLayer vp; chart::TpoLayer tpo;
-    const auto frame = footprintChartFrame();
-    ChartTextRenderer text; ChartTextAtlas atlas;
-    for (chart::IChartLayer* layer : {static_cast<chart::IChartLayer*>(&vp), static_cast<chart::IChartLayer*>(&tpo)}) {
-        std::unique_ptr<QSGNode> root(layer->createContainer());
-        auto* label = new QSGNode; root->appendChildNode(label);
-        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
-        layer->sync(frame); layer->updateNodes(frame, context);
-        EXPECT_EQ(label->parent(), root.get());
-        EXPECT_NE(root->type(), QSGNode::ClipNodeType);
-    }
-}
-
 TEST(CvdLayer, OpaqueThemePanelDividerAndLineDefaultsReachGeometry) {
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Visible;
     layer.presentation().stripPx = 80;
     auto frame = footprintChartFrame();
-    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     layer.mailbox().post(); layer.sync(frame);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
@@ -2775,7 +2647,7 @@ TEST(PaneFrames, ItemsReadAfterSyncAndSurviveRootWindowAndProviderReplacement) {
     provider->source->mapping = footprintFrame();
     auto& data = *provider->source->cvd;
     data.presentation().stripPx = 96; data.presentation().reset = chart::CvdReset::Visible;
-    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     data.mailbox().post();
     item.setParentItem(first.contentItem()); item.setSize({280, 96}); item.setGutterWidth(80);
     item.setMappingProvider(provider.get());
@@ -2803,7 +2675,7 @@ TEST(PaneFrames, ItemsReadAfterSyncAndSurviveRootWindowAndProviderReplacement) {
 TEST(CvdLayer, ActualPaneBoundsOwnThePlotAndResizeDoesNotReviseTheValueCamera) {
     chart::CvdLayer layer;
     layer.presentation().stripPx = 80; layer.presentation().reset = chart::CvdReset::Visible;
-    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     layer.mailbox().post();
     auto frame = paneFrame(footprintFrame(), {0, 0, 400, 120}, 72);
     layer.sync(frame);
@@ -2857,7 +2729,7 @@ TEST(PaneFrames, IdleSyncReusesAllPaneTextAndGeometryUntilAnInputChanges) {
     auto& data = *provider.source->cvd;
     data.presentation().stripPx = 96; data.presentation().flowFooter = true;
     data.presentation().reset = chart::CvdReset::Visible;
-    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+    chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
     data.mailbox().post();
     ChartTextAtlas::BuildParams params;
     params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
@@ -2888,7 +2760,7 @@ TEST(PaneFrames, IdleSyncReusesAllPaneTextAndGeometryUntilAnInputChanges) {
         if (kind == ChartPaneItem::TimeAxis) {
             provider.source->timeText->publish(ticks, .30f);
         } else {
-            chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, 4);
+            chart::CvdFeed::build(data.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Visible, SessionCalendar::Unit::Day);
             data.mailbox().post();
         }
         window.afterSynchronizing();

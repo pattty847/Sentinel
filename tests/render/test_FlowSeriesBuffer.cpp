@@ -293,7 +293,7 @@ TEST(FlowSeriesBuffer, SummaryPrefixKeepsCvdAndFooterStableAcrossPans) {
         for (const auto& [time, record] : series->bars) EXPECT_TRUE(record.bar.rows.empty());
         MappingFrameContext frame; frame.activeTimeframeMs = H; frame.raster.valid = true;
         frame.raster.drawnStartMs = double(want.fromMs); frame.raster.drawnEndMs = double(want.toMs);
-        chart::CvdFeed::build(out, *series, frame, chart::CvdReset::Day, 4);
+        chart::CvdFeed::build(out, *series, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
     };
     build(2, *first); build(3, *pan);
     ASSERT_EQ(first->series.count, 2); ASSERT_EQ(pan->series.count, 2);
@@ -397,7 +397,7 @@ TEST_F(FlowDataSourceTest, CvdSecondBarsRespectCapAndLabelActualLoadedTime) {
     auto out=std::make_unique<chart::CvdSnapshot>(); MappingFrameContext frame;
     frame.activeTimeframeMs=1000; frame.raster.valid=true;
     frame.raster.drawnStartMs=T+12*H; frame.raster.drawnEndMs=T+15*H;
-    chart::CvdFeed::build(*out,*series,frame,chart::CvdReset::Day,4);
+    chart::CvdFeed::build(*out,*series,frame,chart::CvdReset::Day, SessionCalendar::Unit::Day);
     EXPECT_STREQ(out->label.data(),"CVD day since 12:43 loaded");
     EXPECT_TRUE(out->totals[0].valid); EXPECT_EQ(out->totals[0].delta,1);
 }

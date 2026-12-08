@@ -457,8 +457,7 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
         });
         connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, [this] {
             if (!m_renderer) return;
-            const QSignalBlocker a(m_tpoLayoutCombo), b(m_tpoThemeCombo);
-            m_tpoLayoutCombo->setCurrentIndex(std::max(0, m_tpoLayoutCombo->findData(m_renderer->tpo()->tpoLayout())));
+            const QSignalBlocker block(m_tpoThemeCombo);
             m_tpoThemeCombo->setCurrentIndex(std::max(0, m_tpoThemeCombo->findData(m_renderer->tpo()->tpoTheme())));
             m_tpoStyleEditor->setStyleModel(m_renderer->tpo()->tpoLook());
         });
@@ -976,23 +975,6 @@ QWidget *HeatmapSettingsDialog::buildDebugTab() {
 QWidget *HeatmapSettingsDialog::buildTpoTab() {
     auto *page = new QWidget(this);
     auto *form = new QFormLayout(page);
-    m_tpoTimeframeCombo = new QComboBox(page);
-    m_tpoTimeframeCombo->addItem("15m", 900000);
-    m_tpoTimeframeCombo->addItem("30m", 1800000);
-    m_tpoTimeframeCombo->addItem("1h", 3600000);
-    m_tpoTimeframeCombo->addItem("4h", 14400000);
-    m_tpoTimeframeCombo->addItem("1D", 86400000);
-    form->addRow("Bracket (this session)", m_tpoTimeframeCombo);
-    m_tpoSessionCombo = new QComboBox(page);
-    for (const auto &[name, id] : std::initializer_list<std::pair<const char *, int>>{
-             {"New York", 0}, {"London", 1}, {"Asia", 2}, {"Australia", 3}, {"24H", 4}, {"1W", 5}, {"1M", 6}})
-        m_tpoSessionCombo->addItem(name, id);
-    form->addRow("Session (this session)", m_tpoSessionCombo);
-    m_tpoLayoutCombo = new QComboBox(page);
-    m_tpoLayoutCombo->setObjectName("tpoLayout");
-    m_tpoLayoutCombo->addItem("Collapsed", "collapsed");
-    m_tpoLayoutCombo->addItem("Split", "split");
-    form->addRow("Layout (this session)", m_tpoLayoutCombo);
     m_tpoThemeCombo = new QComboBox(page);
     m_tpoThemeCombo->setObjectName("tpoTheme");
     m_tpoThemeCombo->addItem("Rainbow", "rainbow");
@@ -1003,20 +985,8 @@ QWidget *HeatmapSettingsDialog::buildTpoTab() {
     m_tpoStyleEditor = new TpoStyleEditor(page);
     m_tpoStyleEditor->setObjectName("tpoStyleEditor");
     form->addRow(m_tpoStyleEditor);
-    addHelp(form, "Bracket, session and layout apply to this session. Theme and style are saved for every chart.", page);
-    describe(form, m_tpoTimeframeCombo, "Time covered by each TPO letter (15 minutes to 1 day). Use shorter brackets for more detail. A bracket that does not divide the session evenly, or gives too many columns, is changed to the nearest one that does. This session only.");
-    describe(form, m_tpoSessionCombo, "Group TPO letters into a regional session, UTC day, week or month. Change it to compare profiles over that trading window; this session only.");
-    describe(form, m_tpoLayoutCombo, "Collapsed packs each price row into a profile; Split keeps brackets in separate time columns. Use Split to follow the session's sequence, this session only.");
-    describe(form, m_tpoThemeCombo, "Choose the TPO cell colours across the session. The value area, POC and level lines are set below.");
-    connect(m_tpoTimeframeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (m_renderer && idx >= 0 && !m_loading) m_renderer->tpo()->setTpoTimeframeMs(m_tpoTimeframeCombo->itemData(idx).toInt());
-    });
-    connect(m_tpoSessionCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (m_renderer && idx >= 0 && !m_loading) m_renderer->tpo()->setTpoSessionType(m_tpoSessionCombo->itemData(idx).toInt());
-    });
-    connect(m_tpoLayoutCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
-        if (m_renderer && idx >= 0 && !m_loading) m_renderer->tpo()->setTpoLayout(m_tpoLayoutCombo->itemData(idx).toString());
-    });
+    addHelp(form, "The market profile (MP) squares. Theme and style are saved for every chart; squares and session are in the chart header while MP is on.", page);
+    describe(form, m_tpoThemeCombo, "Choose the market profile square colours across the session. The value area, POC and level lines are set below.");
     connect(m_tpoThemeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
         if (m_renderer && idx >= 0 && !m_loading) m_renderer->tpo()->setTpoTheme(m_tpoThemeCombo->itemData(idx).toString());
     });
@@ -1064,7 +1034,7 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     height->setSuffix(" px"); height->setSpecialValueText("Off"); rows->addRow("Strip height", height);
     describe(rows, height, "Cumulative volume delta strip height in pixels. Zero hides the strip.");
     connect(height, &QSpinBox::valueChanged, this, [this](int value) { apply({{"cvdStripPx", value}}); });
-    combo(rows, cvd, "cvdReset", "Resets at", {{"Visible window", "visible"}, {"Day", "day"}, {"Week", "week"}, {"Session", "session"}}, "Visible window starts at the first visible bar. Day starts at midnight and Week at Monday midnight in the chart time zone. Session uses the TPO selection: calendar days, weeks and months follow the chart time zone; named regional sessions keep their fixed UTC opens.");
+    combo(rows, cvd, "cvdReset", "Resets at", {{"Visible window", "visible"}, {"Day", "day"}, {"Week", "week"}, {"Session", "session"}}, "Visible window starts at the first visible bar. Day starts at midnight and Week at Monday midnight in the chart time zone. Session starts with the market profile session (the header Session while MP is on): a calendar day, week or month in the chart time zone.");
     combo(rows, cvd, "cvdStyle", "Style", {{"Line", "line"}, {"Area", "area"}}, "Draw cumulative volume delta as a line or a filled area around zero.");
     combo(rows, cvd, "cvdFillAnchor", "Area fill anchor", {{"Auto", "auto"}, {"Zero", "zero"}, {"Plot edge", "edge"}, {"None", "none"}},
           "Auto fills to zero when crossed, or to the near plot edge for one-sign data. Edge also fills to zero when crossed. None draws the line only.");
@@ -1277,9 +1247,6 @@ void HeatmapSettingsDialog::refreshFromRenderer() {
     m_contrastLabel->setText(QString::number(m_renderer->candles()->contrast(), 'f', 2));
     m_floorLabel->setText(QString::number(m_renderer->candles()->shaderFloor(), 'f', 3));
     m_candleStyle->setCurrentIndex(std::clamp(m_renderer->candles()->candleStyle(), 0, 2));
-    if (const int i = m_tpoTimeframeCombo->findData(m_renderer->tpo()->tpoTimeframeMs()); i >= 0) m_tpoTimeframeCombo->setCurrentIndex(i);
-    if (const int i = m_tpoSessionCombo->findData(m_renderer->tpo()->tpoSessionType()); i >= 0) m_tpoSessionCombo->setCurrentIndex(i);
-    m_tpoLayoutCombo->setCurrentIndex(std::max(0, m_tpoLayoutCombo->findData(m_renderer->tpo()->tpoLayout())));
     m_tpoThemeCombo->setCurrentIndex(std::max(0, m_tpoThemeCombo->findData(m_renderer->tpo()->tpoTheme())));
     m_tpoStyleEditor->setStyleModel(m_renderer->tpo()->tpoLook());
     m_loading = was;

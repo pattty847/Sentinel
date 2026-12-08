@@ -138,7 +138,7 @@ const std::vector<Def> &defs() {
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
         integer("cvdStripPx", &S::cvdStripPx, 0, 400, "Cumulative volume delta strip height in logical pixels; 0 hides it."),
-        choice("cvdReset", &S::cvdReset, {"visible", "day", "week", "session"}, "Where CVD starts from zero: the visible window, midnight, Monday midnight, or the selected TPO session. Day, week and calendar sessions follow timeZoneId; named regional sessions retain fixed UTC opens."),
+        choice("cvdReset", &S::cvdReset, {"visible", "day", "week", "session"}, "Where CVD starts from zero: the visible window, midnight, Monday midnight, or the start of the market profile session (profileSession: day, week or month). All follow timeZoneId."),
         choice("cvdStyle", &S::cvdStyle, {"line", "area"}, "CVD drawn as a line or a filled area."),
         choice("cvdFillAnchor", &S::cvdFillAnchor, {"auto", "zero", "edge", "none"}, "What the CVD area fills to: auto, zero, the plot-band edge, or nothing (line only)."),
         choice("footprintIntensity", &S::footprintIntensity, {"bar", "window"}, "Footprint fill length scaled to the bar's or the visible window's largest cell."),
@@ -149,6 +149,8 @@ const std::vector<Def> &defs() {
         integer("ladderWidthPx", &S::ladderWidthPx, 60, 240, "Book ladder strip width in logical pixels."),
         flag("showWallRadar", &S::showWallRadar, "Mark walls on the book ladder (needs showLadder)."),
         number("wallMultiple", &S::wallMultiple, 1.5, 20, "Wall threshold as a multiple of the side's median nonempty bin near the touch."),
+        choice("profileSquares", &S::profileSquares, {"15m", "30m"}, "Market profile square width: 15 or 30 minutes. 30-minute squares fold the engine's 15-minute periods; switching never refetches."),
+        choice("profileSession", &S::profileSession, {"day", "week", "month"}, "Market profile session in the chart time zone: a calendar day, a week from Monday, or a month. The CVD Session reset follows it."),
     };
     return table;
 }

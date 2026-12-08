@@ -1,6 +1,7 @@
 #include "ProfileFixtures.hpp"
 #include "datasources/ProfileStreamController.hpp"
 #include "chart/feeds/ProfileFeed.hpp"
+#include "chart/shell/ProfileLookSettings.hpp"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QEvent>
@@ -71,6 +72,7 @@ struct ProfileStreamControllerTest : testing::Test {
         controller.setViewport("BTC-USD", from, to, QTimeZone("UTC"));
     }
     quint64 calendarBuilds() const { return controller.calendarBuilds_; }
+    std::vector<sentinel::profile::ProfileSpec> specs() const { return controller.specs_; }
     void forceRefresh(ProfileStreamController& c) { c.refresh(); }
     bool refreshScheduled() const { return controller.timer_.isActive(); }
     int refreshInterval() const { return controller.timer_.interval(); }
@@ -162,6 +164,34 @@ TEST_F(ProfileStreamControllerTest, FeedReportsOnlyVisibleSessionsAndUsesCalenda
     feed.setUnit(SessionCalendar::Unit::Month); settle();
     EXPECT_EQ(feed.snapshot()["unit"], "month");
     EXPECT_EQ(feed.snapshot()["profiles"].toArray().size(), 1);
+}
+// The header's MP choices reach the feed through the look settings: 30-minute squares are a
+// fold of the cached 15-minute periods (no new selection, no new request), a week session
+// selects new calendar specs.
+TEST_F(ProfileStreamControllerTest, FeedFollowsTheLookSettingsSessionAndSquaresNeverRefetch) {
+    chart::ProfileFeed feed;
+    profile_render::Presentation presentation;
+    chart::ProfileLookSettings look(presentation);
+    feed.setLookSettings(&look);
+    int64_t from = T, to = T+12*D;
+    feed.setPorts({[] { return QString("BTC-USD"); }, [&] { return std::pair{from,to}; }, [] { return QTimeZone("UTC"); }});
+    feed.setEnabled(true); feed.setController(&controller); ready(); settle();
+    EXPECT_EQ(feed.snapshot()["unit"], "day");
+    const auto builds = calendarBuilds();
+    const auto selected = specs();
+    look.setSquares("30m"); feed.onFrameChanged(); settle();
+    EXPECT_EQ(presentation.periodMs, 30 * M);
+    EXPECT_EQ(calendarBuilds(), builds) << "squares never select new sessions";
+    EXPECT_TRUE(specs() == selected) << "squares keep the feed's want: the engine folds cached periods";
+    EXPECT_EQ(feed.snapshot()["unit"], "day");
+    look.setSession("week"); settle();
+    EXPECT_EQ(feed.snapshot()["unit"], "week");
+    EXPECT_GT(calendarBuilds(), builds);
+    EXPECT_FALSE(specs() == selected) << "a week session is a new selection";
+    const auto profiles = feed.snapshot()["profiles"].toArray();
+    ASSERT_EQ(profiles.size(), 2);
+    for (const auto& p : profiles)
+        EXPECT_EQ(p.toObject()["endMs"].toInteger() - p.toObject()["startMs"].toInteger(), 7*D);
 }
 TEST(ProfileCalendarSpecs, DstAndFractionalZonePadWholeSessions) {
     const auto t = QDateTime(QDate(2026, 3, 8), QTime(12,0), QTimeZone("America/New_York")).toMSecsSinceEpoch();
