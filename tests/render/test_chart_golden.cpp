@@ -416,9 +416,11 @@ std::vector<Scene> scenes() {
     using Look = profile_render::Look;
     struct ProfileScene {
         const char* name; int days; double priceSpan; bool partial; Measure measure; Look look = Look::Blocks;
+        bool split = false; // the day as its Asia, London and New York sessions
     };
-    // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, stats,
-    // histogram split) over one and two sessions, and its far-zoom fallback to blocks.
+    // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, title,
+    // histogram split) over one and two sessions, and its far-zoom fallback to blocks. 24: the
+    // trading-session split, close enough for the per-profile level labels.
     const ProfileScene profiles[]{
         {"16.profiles-normal", 1, 400, false, Measure::Time},
         {"17.profiles-subpixel", 1, 16000, false, Measure::Time},
@@ -427,7 +429,8 @@ std::vector<Scene> scenes() {
         {"20.profiles-volume", 1, 400, false, Measure::Volume},
         {"21.profiles-tpo-split", 1, 400, false, Measure::Time, Look::Tpo},
         {"22.profiles-tpo-sessions", 2, 400, true, Measure::Time, Look::Tpo},
-        {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo}};
+        {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo},
+        {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
         static std::list<std::string> names;
@@ -452,8 +455,9 @@ std::vector<Scene> scenes() {
             auto settings = heatmap::HeatmapChartSettings();
             settings.manualTick = profile.priceSpan > 1000 ? 100000 : 1000;
             h.ugr->setHeatmapChartSettings(settings, true);
-            const auto start = profile_scene::Start - (profile.partial ? profile_scene::Day : 0);
-            h.view(start, start + profile.days * profile_scene::Day,
+            const auto start = profile.split ? profile_scene::Start + 6 * kHourMs
+                                             : profile_scene::Start - (profile.partial ? profile_scene::Day : 0);
+            h.view(start, profile.split ? profile_scene::Start + 22 * kHourMs : start + profile.days * profile_scene::Day,
                    99960, 99960 + profile.priceSpan);
             if (!h.scene.setDevicePixelRatio(dpr, &h.error)) throw Failure("profile DPR: " + h.error.toStdString());
             emit h.scene.window()->screenChanged(h.scene.window()->screen());
@@ -467,6 +471,7 @@ std::vector<Scene> scenes() {
                 throw Failure("profile subpixel scene has full-pixel rows");
             auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure, profile.look);
             item->setSize(h.ugr->size()); item->setZ(chart::depth(chart::ChartDepth::Profiles));
+            if (profile.split) item->publish(profile_scene::sessionsSnapshot());
             h.settle("profiles", false);
             if (pixels(plain) == pixels(h.image))
             {
@@ -484,9 +489,17 @@ std::vector<Scene> scenes() {
                 const bool far = profile.days > 3;
                 if (item->layer().squares() == far)
                     throw Failure(far ? "far zoom kept the squares" : "TPO look fell back to blocks");
-                if (!far) {
+                if (!far && !profile.split) {
                     const auto view = item->layer().tpo().sessionViewForTest(profile_scene::Start);
                     if (!view || view->histogramBars == 0) throw Failure("TPO split drew no histogram");
+                    if (!view->title) throw Failure("TPO day profile drew no title");
+                }
+                for (const auto t : {profile_scene::Start + 8 * kHourMs, profile_scene::Start + 14 * kHourMs + 30 * minute}) {
+                    if (!profile.split) break;
+                    const auto view = item->layer().tpo().sessionViewForTest(t);
+                    if (!view || view->histogramBars == 0) throw Failure("trading session drew no histogram");
+                    if (!view->title) throw Failure("trading session drew no title");
+                    if (view->levelLabels == 0) throw Failure("trading session drew no level labels");
                 }
             }
             if (profile.priceSpan > 1000) {

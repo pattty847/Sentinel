@@ -836,7 +836,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"showWallRadar", true, [](S& s) { s.showWallRadar = true; }},
         {"wallMultiple", 6, [](S& s) { s.wallMultiple = 6; }},
         {"profileSquares", "30m", [](S& s) { s.profileSquares = "30m"; }},
-        {"profileSession", "week", [](S& s) { s.profileSession = "week"; }},
+        {"profileSession", "sessions", [](S& s) { s.profileSession = "sessions"; }},
     };
     // Documented cross-key limits: each also changes the named other field.
     const std::vector<Case> crossKey{
@@ -911,7 +911,8 @@ TEST(AgentApiProfiles, ValidatesAndDescribesLayerControls) {
     EXPECT_EQ(post(R"({"profileSquares":"30m","profileSession":"week"})").status, 200);
     EXPECT_EQ(post(R"({"profileSession":"month"})").status, 200);
     EXPECT_EQ(post(R"({"profileSquares":"20m"})").status, 422);
-    EXPECT_EQ(post(R"({"profileSession":"london"})").status, 422) << "named sessions come later";
+    EXPECT_EQ(post(R"({"profileSession":"sessions"})").status, 200) << "Asia, London, New York back to back";
+    EXPECT_EQ(post(R"({"profileSession":"london"})").status, 422) << "one session type at a time: the split, not one city";
     EXPECT_EQ(schema["profileSquares"].toObject()["default"].toString(), "15m");
     EXPECT_EQ(schema["profileSession"].toObject()["default"].toString(), "day");
     EXPECT_TRUE(schema["profileSquares"].toObject()["persists"].toBool());

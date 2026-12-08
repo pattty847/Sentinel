@@ -415,6 +415,68 @@ TEST(ProfileScene, UnchangedFramesDoNotReconcileAndCachedConversionsOwnTheirSour
     all.reset();
     EXPECT_FALSE(held.expired());
 }
+namespace {
+// Parses a title value such as "+1.2K", "-35.50" or "315" back to a number.
+double titleNumber(const std::string& text) {
+    double multiplier = 1;
+    std::string digits = text;
+    if (!digits.empty() && std::string("KMB").find(digits.back()) != std::string::npos) {
+        multiplier = digits.back() == 'K' ? 1e3 : digits.back() == 'M' ? 1e6 : 1e9;
+        digits.pop_back();
+    }
+    return std::stod(digits) * multiplier;
+}
+// Half the last printed digit: four decimals under 1, two under 1000, then one of K/M/B.
+double printed(double v) {
+    v = std::abs(v);
+    return v < 1 ? 0.00005 : v < 1000 ? 0.005 : v < 1e6 ? 50 : v < 1e9 ? 5e4 : 5e7;
+}
+}
+TEST(ProfileScene, TitleCarriesNameTpoCountVolumeDeltaAndRotationFromTheEngineResult) {
+    auto result = profile_scene::result();
+    result.title = "London";
+    const auto& d = result.profile->data();
+    const double base = double(d.grid.baseScale);
+    // Independent of the title code: squares from the period runs, delta from the rows,
+    // rotation by hand over each period's low and high.
+    size_t squares = 0;
+    int rotation = 0;
+    std::optional<std::pair<int64_t, int64_t>> last;
+    for (const auto& period : *result.periods) {
+        for (const auto& run : period.rows) squares += size_t(run.highRow - run.lowRow + 1);
+        if (period.rows.empty()) continue;
+        const std::pair range{period.rows.front().lowRow, period.rows.back().highRow};
+        if (last) rotation += (range.second > last->second) - (range.second < last->second) +
+                              (range.first > last->first) - (range.first < last->first);
+        last = range;
+    }
+    double buy = 0, sell = 0;
+    for (size_t i = 0; i < d.buy.size(); ++i) { buy += double(d.buy[i]); sell += double(d.sell[i]); }
+    ASSERT_GT(buy, sell) << "the fixture's buyers trade twice the sellers' volume";
+    const auto input = pr::tpoSession(result, pr::Measure::Time, p::DefaultPeriodLen, 20000, 1);
+    const auto& title = input->title;
+    EXPECT_EQ(title.name, "London");
+    ASSERT_EQ(title.lines.size(), 4u);
+    EXPECT_EQ(title.lines[0].label, "TPO");
+    EXPECT_EQ(title.lines[0].value, std::to_string(squares));
+    EXPECT_EQ(title.lines[1].label, "V");
+    EXPECT_NEAR(titleNumber(title.lines[1].value), double(result.volume.total) / base,
+                printed(double(result.volume.total) / base));
+    EXPECT_EQ(title.lines[2].label, "D");
+    EXPECT_EQ(title.lines[2].value.front(), '+');
+    EXPECT_EQ(title.lines[2].tone, 1) << "buyers' delta takes the buy colour";
+    EXPECT_NEAR(titleNumber(title.lines[2].value), (buy - sell) / base, printed((buy - sell) / base));
+    EXPECT_GT(titleNumber(title.lines[2].value), 0) << "never rounded to a bare zero";
+    EXPECT_EQ(title.lines[3].label, "R/F");
+    EXPECT_EQ(titleNumber(title.lines[3].value), rotation);
+    EXPECT_EQ(title.lines[0].tone + title.lines[1].tone + title.lines[3].tone, 0);
+    // Thirty-minute squares count the squares drawn, not the engine's 15-minute cells.
+    const auto wide = pr::tpoSession(result, pr::Measure::Time, 30 * p::MinuteMs, 20000, 2);
+    size_t drawn = 0;
+    for (const auto& rows : wide->rowsByPeriod) drawn += rows.size();
+    EXPECT_EQ(wide->title.lines[0].value, std::to_string(drawn));
+    EXPECT_LT(drawn, squares);
+}
 TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
     chart::ChartLayers layers; chart::LayerVisibility visibility;
     int updates = 0;
@@ -551,6 +613,9 @@ TEST(ProfileSettings, AgentPortSwitchesMeasureAndReportsWithoutEnablingFeed) {
     EXPECT_EQ(port.profileLook()["profileSession"].toString(), "month");
     look.profiles.setSquares("20m"); look.profiles.setSession("london");
     EXPECT_EQ(look.profiles.squares(), "30m"); EXPECT_EQ(look.profiles.session(), "month");
+    look.profiles.setSession("sessions");
+    EXPECT_EQ(look.profiles.unit(), SessionCalendar::Unit::Sessions);
+    EXPECT_EQ(port.profileLook()["profileSession"].toString(), "sessions");
 }
 TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresAfterThePrimaryLayers) {
     HeaderStripModel header;

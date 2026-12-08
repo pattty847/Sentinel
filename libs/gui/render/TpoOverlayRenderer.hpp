@@ -44,7 +44,9 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  *
  * Session split: each row's squares, one period wide, pack left-to-right from the session
  * start in the session's left Style::tpoShare, squeezed only when the longest row would
- * reach the volume histogram drawn in the rest; plus an initial-balance bar and a stats box.
+ * reach the volume histogram drawn in the rest; plus an initial-balance bar, a title block
+ * above the profile (its name and numbers) and, where the gap before the session is wide
+ * enough, small POC/VAH/VAL labels at the left end of its level lines.
  *
  * Every look comes from tpo::StyleModel (chart/core/TpoStyle.hpp): cell fill,
  * letters, the value-area rule, and the POC/VAH/VAL/IBH/IBL lines. Level lines
@@ -80,6 +82,18 @@ public:
         return std::max(0.0, sessionPx * tpoShare - kSplitTpoGapSquares * periodPx);
     }
 
+    // Title block above a profile: its name, then label/value lines. A value with a tone
+    // draws in the buy (+1) or sell (-1) colour.
+    struct TitleLine {
+        std::string label, value;
+        int tone = 0;
+        bool operator==(const TitleLine&) const = default;
+    };
+    struct Title {
+        std::string name;
+        std::vector<TitleLine> lines;
+        bool operator==(const Title&) const = default;
+    };
     // Neutral session input of the scene path. Rows are base rows below the scene's top
     // row: base row i is the absolute fixed-tick row L = topAbs - i - 1.
     struct SessionInput {
@@ -88,7 +102,7 @@ public:
         std::optional<tpo::FixedLevels> levels;  // the engine's levels on the fixed tick
         int64_t volumeLowAbs = 0;                // absolute row of buy[0] and sell[0]
         std::vector<double> buy, sell;           // per fixed-tick row
-        std::vector<std::pair<std::string, std::string>> stats; // stats box: label, value
+        Title title;
         uint64_t version = 0;                    // differs whenever any field differs
     };
     struct SceneInput {
@@ -144,7 +158,9 @@ public:
         int maxCount = 0;
         // Session-local px: the slot, the leftmost bar start and the leftmost bar end.
         double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
-        bool statsBox = false;
+        bool title = false;    // the title block fit and was drawn
+        int levelLabels = 0;   // POC/VAH/VAL labels drawn at the lines' left end
+        QRectF titleRect;      // session-local px
     };
     std::optional<SessionView> sessionViewForTest(int64_t sessionStartMs) const;
 
@@ -162,7 +178,7 @@ private:
         double textPx = 0.0;
         double tpoShare = 0.0;
         tpo::Rgba buyColor, sellColor;
-        bool stats = false;
+        bool annotate = false; // text is available: title block and level labels
         bool operator==(const LayoutKey&) const = default;
     };
 
@@ -193,13 +209,18 @@ private:
         std::vector<ChartGlyphInstance> lightGlyphs;
         std::vector<ChartGlyphInstance> darkGlyphs;
         std::shared_ptr<const SessionInput> input;
-        QSGGeometryNode* histogram = nullptr;  // volume bars, IB bar, stats box
-        ChartTextNode* statsText = nullptr;
+        QSGGeometryNode* histogram = nullptr;  // volume bars, IB bar
         int histogramCapacity = 0;
         int histogramBars = 0;
-        bool statsBox = false;
         double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
-        std::vector<ChartGlyphInstance> statsGlyphs;
+        // Title block and level labels: their backgrounds, then the text (title, the toned
+        // value, label text on light and on dark chips).
+        QSGGeometryNode* annotations = nullptr;
+        std::array<ChartTextNode*, 4> annotationText{};
+        std::array<std::vector<ChartGlyphInstance>, 4> annotationGlyphs;
+        bool title = false;
+        int levelLabels = 0;
+        QRectF titleRect;
     };
 
     struct GroupKey {
@@ -223,8 +244,9 @@ private:
 
     void ensureProfile(Session& session, int64_t topAbs, int group);
     void rebuildLevels(Session& session, const LayoutKey& key, int64_t topAbs, double basePx);
-    void rebuildHistogram(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
-                          int64_t topAbs, double basePx);
+    void rebuildHistogram(Session& session, const LayoutKey& key, int64_t topAbs, double basePx);
+    void rebuildAnnotations(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
+                            int64_t topAbs, double basePx);
     double splitCellW(const Session& session, double pxPerMs, const Style& style) const;
     TagKey tagKey(const Session* tagged, const TimeAxisMapping& mapping, bool metrics, const QRectF& bounds) const;
     void updateTags(const ChartTextAtlas& atlas, const TagKey& key);

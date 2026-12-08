@@ -44,17 +44,15 @@ public:
         if (value == "15m") setPeriodMinutes(15);
         else if (value == "30m") setPeriodMinutes(30);
     }
-    // The calendar session each profile covers in the chart time zone: "day" (default),
-    // "week" (from Monday) or "month". A change asks the feed for new sessions.
+    // The session each profile covers: "day" (default), "week" (from Monday) or "month" in the
+    // chart time zone, or "sessions" (Asia, London, New York on their cities' clocks). A change
+    // asks the feed for new sessions.
     SessionCalendar::Unit unit() const { return unit_; }
-    QString session() const {
-        return unit_ == SessionCalendar::Unit::Week ? "week" : unit_ == SessionCalendar::Unit::Month ? "month" : "day";
-    }
+    QString session() const { return QString::fromLatin1(SessionCalendar::unitName(unit_)); }
     void setSession(const QString& value) {
-        if (value != "day" && value != "week" && value != "month") return;
-        if (value == session()) return;
-        unit_ = value == "week" ? SessionCalendar::Unit::Week
-              : value == "month" ? SessionCalendar::Unit::Month : SessionCalendar::Unit::Day;
+        const auto unit = SessionCalendar::unitFromName(value);
+        if (!unit || *unit == unit_) return;
+        unit_ = *unit;
         emit sessionChanged();
         emit changed();
     }

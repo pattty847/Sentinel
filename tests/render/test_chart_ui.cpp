@@ -513,7 +513,7 @@ TEST(ChartHeader, MpOffersSquaresAndSessionMenusAndTheOldTpoVpControlsAreGone) {
     EXPECT_EQ(squares[0][0].toString(), "30m");
     strip.click("headerProfileSession");
     ASSERT_TRUE(QTest::qWaitFor([&] { return sessionMenu->isVisible(); }, kHangMs)) << "a click opens the Session menu";
-    EXPECT_EQ(menuEntries(sessionMenu), (QStringList{"Day", "Week", "Month"}));
+    EXPECT_EQ(menuEntries(sessionMenu), (QStringList{"Day", "Week", "Month", "Sessions"}));
     sessionMenu->actions()[1]->trigger();
     closeMenus();
     ASSERT_EQ(sessions.size(), 1);
@@ -2727,6 +2727,46 @@ TEST_F(ChartControls, ProfileSquaresAndSessionReachTheChartAndPersist) {
     EXPECT_EQ(restarted.candles()->profiles.periodMinutes(), 30);
     EXPECT_EQ(restarted.candles()->profiles.session(), "week");
     EXPECT_EQ(header->profileSquaresText(), "30m");
+    controls->setRenderer(nullptr);
+}
+
+// "Sessions" (Asia, London, New York back to back) is a fourth Session choice: it reaches the
+// profile feed, the CVD Session reset, the Agent API and the header, and survives a restart.
+TEST_F(ChartControls, SessionsSplitReachesTheChartCvdAndApiAndPersists) {
+    auto &profiles = chart->candles()->profiles;
+    header->toggleLayer("profiles", true);
+    settleViews();
+    emit header->controlsMenu()->aboutToShow();
+    auto *menu = header->controlsMenu()->findChild<QMenu *>("controlsProfileSession");
+    ASSERT_TRUE(menu);
+    ASSERT_EQ(menu->actions().size(), 4);
+    EXPECT_EQ(menu->actions()[3]->text(), "Sessions");
+    menu->actions()[3]->trigger();
+    EXPECT_EQ(model->settings().profileSession, "sessions");
+    EXPECT_EQ(profiles.session(), "sessions");
+    EXPECT_EQ(profiles.unit(), SessionCalendar::Unit::Sessions);
+    EXPECT_EQ(chart->agentPort().profileLook()["profileSession"].toString(), "sessions");
+    controls->syncNow();
+    EXPECT_EQ(header->profileSessionText(), "Sessions");
+    emit header->controlsMenu()->aboutToShow();
+    EXPECT_TRUE(menu->actions()[3]->isChecked());
+    // The CVD Session reset starts at the containing trading session, whatever the chart zone.
+    ASSERT_TRUE(model->apply({{"cvdReset", "session"}, {"flowFooter", true}}).isEmpty());
+    controls->syncNow();
+    const auto at = QDateTime(QDate(2026, 3, 10), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    const auto londonOpen = QDateTime(QDate(2026, 3, 10), QTime(8, 0), QTimeZone::UTC).toMSecsSinceEpoch();
+    EXPECT_EQ(chart->agentPort().cvdHistoryAnchor(at, 60000), londonOpen);
+
+    EXPECT_EQ(t.reload().profileSession, "sessions");
+    controls.reset();
+    model = std::make_unique<HeatmapSettingsModel>(t.store, "main", t.config);
+    controls = std::make_unique<HeatmapChartControls>(model.get());
+    UnifiedGridRenderer restarted;
+    controls->setHeader(header);
+    controls->setRenderer(&restarted);
+    EXPECT_EQ(restarted.candles()->profiles.session(), "sessions");
+    EXPECT_EQ(restarted.candles()->profiles.unit(), SessionCalendar::Unit::Sessions);
+    EXPECT_EQ(header->profileSessionText(), "Sessions");
     controls->setRenderer(nullptr);
 }
 

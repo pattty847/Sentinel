@@ -164,6 +164,23 @@ TEST_F(ProfileStreamControllerTest, FeedReportsOnlyVisibleSessionsAndUsesCalenda
     feed.setUnit(SessionCalendar::Unit::Month); settle();
     EXPECT_EQ(feed.snapshot()["unit"], "month");
     EXPECT_EQ(feed.snapshot()["profiles"].toArray().size(), 1);
+    EXPECT_EQ(feed.snapshot()["profiles"].toArray()[0].toObject()["title"], "Dec 2026");
+    // The split: three back-to-back sessions a day, each folded over its own range and titled.
+    feed.setUnit(SessionCalendar::Unit::Sessions); settle();
+    EXPECT_EQ(feed.snapshot()["unit"], "sessions");
+    const auto split = feed.snapshot()["profiles"].toArray();
+    ASSERT_EQ(split.size(), 37) << "Asia from Nov 30 22:00 UTC through the Asia session that opens Dec 12";
+    const QStringList names{"Asia", "London", "New York"};
+    for (qsizetype i = 0; i < split.size(); ++i) {
+        const auto p = split[i].toObject();
+        EXPECT_EQ(p["title"].toString(), names[i % 3]) << i;
+        if (i) EXPECT_EQ(p["startMs"].toInteger(), split[i - 1].toObject()["endMs"].toInteger()) << "back to back";
+        const auto length = p["endMs"].toInteger() - p["startMs"].toInteger();
+        EXPECT_EQ(p["periods"].toObject()["count"].toInteger(), length / (15 * M)) << "15-minute periods from the session start";
+    }
+    EXPECT_EQ(split[0].toObject()["startMs"].toInteger(), T - 2*H); // 17:00 New York
+    EXPECT_EQ(split[1].toObject()["startMs"].toInteger(), T + 8*H); // 08:00 London
+    EXPECT_EQ(split[2].toObject()["startMs"].toInteger(), T + 14*H + 30*M); // 09:30 New York
 }
 // The header's MP choices reach the feed through the look settings: 30-minute squares are a
 // fold of the cached 15-minute periods (no new selection, no new request), a week session

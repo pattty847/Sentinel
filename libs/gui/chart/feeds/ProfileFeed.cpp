@@ -98,7 +98,7 @@ QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {
             traded += !period.rows.empty();
             for (const auto& run : period.rows) occupied += run.highRow - run.lowRow + 1;
         }
-    return {{"startMs", qint64(d.spec.t0)}, {"endMs", qint64(d.spec.t1)}, {"periodLenMs", qint64(d.spec.periodLen)},
+    return {{"title", QString::fromStdString(result.title)}, {"startMs", qint64(d.spec.t0)}, {"endMs", qint64(d.spec.t1)}, {"periodLenMs", qint64(d.spec.periodLen)},
         {"tickUnits", qint64(d.grid.profileTick)}, {"priceScale", qint64(d.grid.priceScale)}, {"baseScale", qint64(d.grid.baseScale)},
         {"time", statsJson(result.time)}, {"volume", statsJson(result.volume)},
         {"periods", QJsonObject{{"count", qint64(result.periods ? result.periods->size() : 0)},
@@ -119,7 +119,7 @@ QJsonObject ProfileFeed::snapshot() {
     }
     return {{"status", data->error.empty() ? (profiles.empty() ? "building" : "ready") : "unavailable"},
         {"error", QString::fromStdString(data->error)}, {"profiles", profiles},
-        {"unit", unit_ == SessionCalendar::Unit::Week ? "week" : unit_ == SessionCalendar::Unit::Month ? "month" : "day"},
+        {"unit", SessionCalendar::unitName(unit_)},
         {"zone", QString::fromUtf8(ports_.zone().id())},
         {"slabBytes", qint64(data->slabBytes)}, {"slabBudget", qint64(data->slabBudget)}, {"slabCount", qint64(data->slabCount)},
         {"chunkBytes", qint64(data->chunkBytes)}, {"chunkWantedBytes", qint64(data->chunkWantedBytes)}};

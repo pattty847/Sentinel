@@ -112,13 +112,15 @@ public:
     void setProfileState(bool enabled, const QString& measure);
     bool profiles() const { return m_profiles; }
     QString profileMeasureText() const { return m_profileMeasure == QLatin1String("volume") ? "Volume" : "Time"; }
-    // The MP squares ("15m", "30m") and session ("day", "week", "month") the chart draws.
+    // The MP squares ("15m", "30m") and session ("day", "week", "month", "sessions") the chart draws.
     void setProfileLook(const QString& squares, const QString& session); // no signal
     QString profileSquares() const { return m_profileSquares; }
     QString profileSession() const { return m_profileSession; }
     QString profileSquaresText() const { return m_profileSquares; }
     QString profileSessionText() const {
-        return m_profileSession == QLatin1String("week") ? "Week" : m_profileSession == QLatin1String("month") ? "Month" : "Day";
+        if (m_profileSession == QLatin1String("week")) return "Week";
+        if (m_profileSession == QLatin1String("month")) return "Month";
+        return m_profileSession == QLatin1String("sessions") ? "Sessions" : "Day";
     }
     void setModeState(const ModeState &mode);
     const ModeState &modeState() const { return m_mode; }

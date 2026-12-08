@@ -8,11 +8,6 @@
 namespace profile_render {
 namespace p = sentinel::profile;
 namespace {
-int decimals(double tick) {
-    int d = 0;
-    while (d < 8 && std::abs(tick * std::pow(10.0, d) - std::round(tick * std::pow(10.0, d))) > 1e-6) ++d;
-    return d;
-}
 std::string number(double value, int places) {
     char buffer[64];
     std::snprintf(buffer, sizeof buffer, "%.*f", places, value);
@@ -24,7 +19,8 @@ std::string compact(double value) {
         if (std::abs(value) < 1000.0) break;
         value /= 1000.0; suffix = s;
     }
-    return number(value, *suffix ? 1 : 2) + suffix;
+    // Under one base unit (a quiet session of a high-priced coin) keep four decimals.
+    return number(value, *suffix ? 1 : std::abs(value) < 1.0 ? 4 : 2) + suffix;
 }
 int sign(int64_t a, int64_t b) { return a > b ? 1 : a < b ? -1 : 0; }
 }
@@ -43,19 +39,20 @@ int rotationFactor(const std::vector<ProfilePeriod>& periods) {
     return out;
 }
 
-std::vector<std::pair<std::string, std::string>> statsLines(const ProfileResult& result, Measure measure) {
-    if (!result.profile) return {};
+TpoOverlayRenderer::Title profileTitle(const ProfileResult& result, size_t tpoCount) {
+    TpoOverlayRenderer::Title out{result.title, {}};
+    if (!result.profile) return out;
     const auto& d = result.profile->data();
-    const double tick = double(d.grid.profileTick) / d.grid.priceScale;
-    const int places = decimals(tick);
-    std::vector<std::pair<std::string, std::string>> out;
-    const auto& extremes = result.time.extremes;
-    out.push_back({"Range", extremes ? number(double(extremes->highRow - extremes->lowRow + 1) * tick, places) : "-"});
-    out.push_back({"Volume", compact(double(result.volume.total) / d.grid.baseScale)});
-    const auto& va = (measure == Measure::Time ? result.time : result.volume).valueArea;
-    out.push_back({"VA width", va ? number(double(va->highRow - va->lowRow + 1) * tick, places) : "-"});
+    const double scale = double(d.grid.baseScale);
+    int64_t buy = 0, sell = 0;
+    for (const auto v : d.buy) buy += v;
+    for (const auto v : d.sell) sell += v;
+    const int64_t delta = buy - sell;
     const int rotation = result.periods ? rotationFactor(*result.periods) : 0;
-    out.push_back({"Rotation", (rotation > 0 ? "+" : "") + std::to_string(rotation)});
+    out.lines.push_back({"TPO", std::to_string(tpoCount)});
+    out.lines.push_back({"V", compact(double(result.volume.total) / scale)});
+    out.lines.push_back({"D", (delta > 0 ? "+" : "") + compact(double(delta) / scale), sign(delta, 0)});
+    out.lines.push_back({"R/F", (rotation > 0 ? "+" : "") + std::to_string(rotation)});
     return out;
 }
 
@@ -107,9 +104,9 @@ std::shared_ptr<TpoOverlayRenderer::SessionInput> tpoSession(const ProfileResult
         out->buy.assign(d.buy.begin(), d.buy.end());
         out->sell.assign(d.sell.begin(), d.sell.end());
     }
-    out->stats = statsLines(result, measure);
     size_t occupied = 0;
     for (const auto& rows : out->rowsByPeriod) occupied += rows.size();
+    out->title = profileTitle(result, occupied);
     sLog_Probe("profile.tpo", "session=" << out->startMs << " engine=" << (result.periods ? result.periods->size() : 0)
                << " periods=" << count << " occupied=" << occupied << " top=" << topAbs
                << " poc=" << (out->levels ? out->levels->pocAbs : -1));
@@ -149,7 +146,8 @@ bool TpoScene::update(const ProfileSnapshotPtr& snapshot, double drawnStartMs, d
     for (size_t i = first; i < last; ++i) {
         const auto& r = snapshot->profiles[i];
         const auto found = std::find_if(cache_.begin(), cache_.end(), [&](const Cached& c) {
-            return c.source == r.profile && c.measure == measure && c.periodMs == periodMs;
+            return c.source == r.profile && c.measure == measure && c.periodMs == periodMs &&
+                   c.input->title.name == r.title;
         });
         next_.push_back(found != cache_.end() ? std::move(*found)
             : Cached{r.profile, measure, periodMs, tpoSession(r, measure, periodMs, scene_.topAbs, ++version_)});

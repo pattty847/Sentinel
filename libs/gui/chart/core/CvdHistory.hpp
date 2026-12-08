@@ -6,7 +6,8 @@ namespace chart {
 // Every period reset is a calendar period in the chart zone; only Visible is not.
 inline bool cvdFollowsChartZone(CvdReset reset) { return reset != CvdReset::Visible; }
 // One cursor per fold: resolve a calendar range once per period, not once per
-// bar. The Session reset uses the profile's session unit (day, week or month).
+// bar. The Session reset uses the profile's session unit (day, week, month or the
+// trading sessions).
 class CvdResetBoundary {
 public:
     CvdResetBoundary(CvdReset reset, SessionCalendar::Unit session, const QTimeZone& zone)
@@ -15,9 +16,13 @@ public:
         if (reset_ == CvdReset::Visible) return time;
         if (!range_.contains(time)) {
             range_ = calendar_.containing(time, unit());
-            // A backend failure must not turn a period reset into a reset on
-            // every bar. Retain the former UTC calendar semantics as fallback.
-            if (!range_.isValid()) range_ = SessionCalendar(QTimeZone::utc()).containing(time, unit());
+            // A backend failure must not turn a period reset into a reset on every bar.
+            // Retain the former UTC calendar semantics as fallback (UTC days when the
+            // trading sessions' city zones are missing).
+            if (!range_.isValid()) {
+                const auto fallback = unit() == SessionCalendar::Unit::Sessions ? SessionCalendar::Unit::Day : unit();
+                range_ = SessionCalendar(QTimeZone::utc()).containing(time, fallback);
+            }
         }
         return range_.startMs; // even an unrepresentable UTC date has a stable zero anchor
     }

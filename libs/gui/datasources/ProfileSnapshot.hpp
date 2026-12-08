@@ -38,6 +38,7 @@ struct ProfileResult {
     // Per-period occupancy for the TPO look; per-row buy/sell is profile->data().
     // Immutable and rebuilt with the profile whenever any slab revision changes.
     ProfilePeriods periods;
+    std::string title; // the calendar's name for the range: "London", "Tue 1 Dec", ...
 };
 struct ProfileSnapshot {
     std::string symbol, error;

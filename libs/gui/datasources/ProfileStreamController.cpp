@@ -107,6 +107,9 @@ void ProfileStreamController::setViewport(const QString& symbol, int64_t from, i
     advance();
     if (selectionChanged || ranges.empty()) { resetLive(true); availabilityReady_ = false; }
     symbol_ = symbol; specs_ = std::move(ranges); zone_ = zone; unit_ = unit;
+    titles_.clear();
+    const SessionCalendar calendar(zone);
+    for (const auto& spec : specs_) titles_.push_back(calendar.title({spec.t0, spec.t1}, unit).toStdString());
     if (selectionChanged || specs_.empty()) {
         auto empty = std::make_shared<ProfileSnapshot>(); empty->symbol = symbol.toStdString();
         if (!grid) empty->error = "unknown_product: no frozen profile tick";
@@ -144,15 +147,17 @@ void ProfileStreamController::refresh() {
     const auto generation = generation_;
     const auto grid = *p::productGrid(symbol_.toStdString());
     service_.queued([target = QPointer(this), work = work_, cache = &service_.cache(), token = token_,
-                     id = wantId_, generation, grid, ranges = specs_](auto& fetch) {
+                     id = wantId_, generation, grid, ranges = specs_, titles = titles_](auto& fetch) {
         std::shared_ptr<ProfileSnapshot> out;
         const auto a = fetch.availability("coinbase:" + grid.symbol);
         const auto cancelled = [&] { return token->load() != generation; };
         try {
             if (cancelled()) throw ProfileCompositionCancelled{};
             if (a) work->availability(*a);
-            if (work->knows(grid.symbol))
+            if (work->knows(grid.symbol)) {
                 out = std::make_shared<ProfileSnapshot>(work->compose(grid, ranges, *cache, cancelled));
+                for (size_t i = 0; i < out->profiles.size() && i < titles.size(); ++i) out->profiles[i].title = titles[i];
+            }
             if (cancelled()) throw ProfileCompositionCancelled{};
             const auto blocked = [&](int64_t hour) {
                 const w::Key key{"coinbase:" + grid.symbol, "flow.rows", p::MinuteMs, 1, hour};
