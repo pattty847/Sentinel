@@ -123,6 +123,7 @@ TEST(ProfileGeometry, SubpixelPocOccupiesOneFullColourPixel) {
 TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     const auto scene = snapshot(true);
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    look.clock = [] { return Start + Day / 2; }; // wall clock inside the building day
     auto f = frame();
     f.context.raster = chart_raster::continuousRaster({Start - Day, Start + 2 * Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 2});
@@ -145,29 +146,42 @@ TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 72);
     EXPECT_EQ(cache.rebuilds(), 3u); // metadata-only publication changes uniforms, not row arrays
 }
-TEST(ProfileRenderer, OnlyTheLiveSessionCarriesTheLiveMarkWhileHistoryLoads) {
-    // Cold load: an older session still receiving its history chunks reads as building with
-    // trades up to a minute in its middle; the live day after it has no trades yet. Neither
-    // may draw the full-height live mark (the loading flash); loaded trades never make a session live.
-    auto loading = std::make_shared<ProfileSnapshot>(); loading->symbol = "BTC-USD";
-    loading->profiles.push_back(profile_scene::result(Start - Day, Coverage::Building));
-    loading->profiles.back().live = false;
-    loading->profiles.push_back(profile_scene::result(Start, Coverage::Empty));
-    loading->profiles.back().live = true;
+namespace {
+// Yesterday and today as calendar sessions; both read as building with trades (a cold load or a
+// reconnect while yesterday's history chunks still arrive). Marks per session for a wall clock.
+std::vector<double> liveMarks(int64_t now, bool todayTraded) {
+    auto scene = std::make_shared<ProfileSnapshot>(); scene->symbol = "BTC-USD";
+    scene->profiles.push_back(profile_scene::result(Start - Day, Coverage::Building));
+    scene->profiles.push_back(profile_scene::result(Start, todayTraded ? Coverage::Building : Coverage::Empty));
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    look.clock = [now] { return now; };
     auto f = frame();
     f.context.raster = chart_raster::continuousRaster({Start - Day, Start + Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
-    cache.update(loading, look, f.context);
-    ASSERT_EQ(cache.entries().size(), 2u);
-    EXPECT_LT(cache.entries()[0].projection.liveEdge, 0) << "loading history is not live";
-    EXPECT_LT(cache.entries()[1].projection.liveEdge, 0) << "the live day has no trade to mark yet";
-    auto live = std::make_shared<ProfileSnapshot>(*loading);
-    live->profiles[1] = profile_scene::result(Start, Coverage::Building);
-    cache.update(live, look, f.context);
-    ASSERT_EQ(cache.entries().size(), 2u);
-    EXPECT_LT(cache.entries()[0].projection.liveEdge, 0);
-    EXPECT_GE(cache.entries()[1].projection.liveEdge, 0) << "the live session keeps its mark";
+    cache.update(scene, look, f.context);
+    std::vector<double> out;
+    for (const auto& entry : cache.entries()) out.push_back(entry.projection.liveEdge);
+    return out;
+}
+}
+TEST(ProfileRenderer, OnlyTheSessionHoldingTheWallClockCarriesTheLiveMark) {
+    // 01:10 into today (the data layer's live-from may sit six hours back, in yesterday): only
+    // today may be marked; yesterday never, though it holds trades and reads as building.
+    const auto earlyToday = Start + 70 * p::MinuteMs;
+    auto marks = liveMarks(earlyToday, true);
+    ASSERT_EQ(marks.size(), 2u);
+    EXPECT_LT(marks[0], 0) << "yesterday is never live after midnight";
+    EXPECT_GE(marks[1], 0) << "today, which holds the wall clock, keeps its mark";
+    // Reconnect with live state cleared, or today without a trade yet: no mark anywhere.
+    marks = liveMarks(earlyToday, false);
+    ASSERT_EQ(marks.size(), 2u);
+    EXPECT_LT(marks[0], 0);
+    EXPECT_LT(marks[1], 0) << "no trade today: nothing to mark";
+    // The clock crossing midnight moves eligibility to the new day.
+    marks = liveMarks(Start - p::MinuteMs, true);
+    EXPECT_GE(marks[0], 0); EXPECT_LT(marks[1], 0);
+    marks = liveMarks(Start + p::MinuteMs, true);
+    EXPECT_LT(marks[0], 0); EXPECT_GE(marks[1], 0);
 }
 TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     namespace pf = profile_fixture;
@@ -187,6 +201,7 @@ TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
     chart::ProfileLayer layer; layer.presentation().enabled = true; layer.mailbox().post(publication);
     layer.presentation().look = pr::Look::Blocks; // the GPU block path; the TPO look has its own tests
+    layer.presentation().clock = [latest] { return latest + p::MinuteMs; };
     layer.sync(f);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;

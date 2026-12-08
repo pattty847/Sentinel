@@ -38,9 +38,6 @@ struct ProfileResult {
     // Per-period occupancy for the TPO look; per-row buy/sell is profile->data().
     // Immutable and rebuilt with the profile whenever any slab revision changes.
     ProfilePeriods periods;
-    // The session holding the data layer's live edge (the newest live-stream minute, else the
-    // sealed/live boundary). Only it is live; loaded trades never make a session live.
-    bool live = false;
 };
 struct ProfileSnapshot {
     std::string symbol, error;

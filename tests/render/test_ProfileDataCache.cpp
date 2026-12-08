@@ -293,21 +293,3 @@ TEST(ProfileDataCache, PeriodOccupancyEqualsDirectFoldAndFollowsSealedReplacemen
     EXPECT_EQ(json["occupiedRows"].toInt(), 4); // one row per period after sealing
     EXPECT_EQ(carried(building), foldedPeriods(live, p::MinuteState::Live)); // published snapshots stay immutable
 }
-TEST(ProfileDataCache, OnlyTheSessionAtTheLiveEdgeIsLiveNotTheNewestLoadedTrades) {
-    f::FlowChunkCache chunks; ProfileDataCache cache;
-    // Recorded through the end of day 1; the live stream starts at day 2, which has no trades yet.
-    cache.availability(available(T, T + 2 * D, T + 2 * D));
-    for (auto t = T + D - 3 * H; t < T + D; t += H) put(chunks, t);
-    const std::vector<p::ProfileSpec> specs{{T, T + D}, {T + D, T + 2 * D}, {T + 2 * D, T + 3 * D}};
-    auto out = cache.compose(Grid, specs, chunks);
-    ASSERT_EQ(out.profiles.size(), 3u);
-    EXPECT_FALSE(out.profiles[0].live);
-    EXPECT_GT(out.profiles[0].lastDataMinuteEndMs, 0) << "the history session holds the newest loaded trade";
-    EXPECT_FALSE(out.profiles[1].live);
-    EXPECT_TRUE(out.profiles[2].live) << "the live-from day is live even before its first trade";
-    cache.live("BTC-USD", {bar(T + 2 * D + 5 * M), 1, false, false});
-    out = cache.compose(Grid, specs, chunks);
-    EXPECT_TRUE(out.profiles[2].live);
-    EXPECT_EQ(out.profiles[2].lastDataMinuteEndMs, T + 2 * D + 6 * M);
-    EXPECT_FALSE(out.profiles[0].live);
-}

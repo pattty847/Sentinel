@@ -18,6 +18,7 @@ public:
         setFlag(ItemHasContents, true);
         auto& p = layer_.presentation(); p.enabled = true; p.measure = measure; p.look = look;
         p.buyColor = {38, 166, 154, 255}; p.sellColor = {239, 83, 80, 255};
+        p.clock = [] { return profile_scene::Start + profile_scene::Day / 2; }; // the fixture's live day
         if (look == profile_render::Look::Tpo) {
             ChartTextAtlas::BuildParams params;
             params.fontFamily = "Roboto Mono"; params.fontPx = 64; params.pxRange = 4.0f;

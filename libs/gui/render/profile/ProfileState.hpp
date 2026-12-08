@@ -2,6 +2,7 @@
 #include "ProfileGeometry.hpp"
 #include "chart/core/TpoStyle.hpp"
 #include <QColor>
+#include <functional>
 #include <mutex>
 
 namespace profile_render {
@@ -19,6 +20,9 @@ struct Presentation {
     int64_t periodMs = sentinel::profile::DefaultPeriodLen; // TPO square width (15 or 30 min)
     tpo::StyleModel tpoLook = tpo::presetStyle(tpo::Preset::Letters);
     tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
+    // Wall clock (epoch ms) that picks the live session: the calendar session containing now.
+    // Empty means QDateTime::currentMSecsSinceEpoch(); tests and goldens inject one.
+    std::function<int64_t()> clock;
 };
 class Mailbox {
 public:
