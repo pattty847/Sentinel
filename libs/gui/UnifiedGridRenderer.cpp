@@ -13,7 +13,6 @@
 #include "chart/shell/ChartDebugText.hpp"
 #include "chart/shell/ChartInputRouter.hpp"
 #include "servermodel/RecordingCodec.hpp"
-#include "../core/servermodel/SessionManager.hpp"
 #include <QDateTime>
 #include <QImage>
 #include <tuple>

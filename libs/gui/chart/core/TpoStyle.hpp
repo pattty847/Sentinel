@@ -23,8 +23,7 @@
  *   tags       level tags at the plot's right edge for the newest session.
  *              colour: tag text; opacity: tag chip alpha; width: text size px.
  *
- * Level lines are drawn under the cells and reach across the profile width
- * (LineReach::Profile) or the whole session (LineReach::Session).
+ * Level lines are drawn under the cells and span the whole session.
  */
 #pragma once
 
@@ -42,8 +41,7 @@ struct Rgba {
 };
 
 enum class Theme : int { Rainbow = 0, Calm = 1, Sage = 2, Indigo = 3 };
-enum class LineReach : int { Profile = 0, Session = 1 };
-enum class Preset : int { Letters = 0, Blocks = 1, Extended = 2, Indigo = 3 };
+enum class Preset : int { Letters = 0, Blocks = 1, Indigo = 2 };
 
 struct Element {
     Rgba color;
@@ -55,15 +53,12 @@ struct Element {
 
 struct StyleModel {
     Theme theme = Theme::Rainbow;
-    LineReach reach = LineReach::Profile;
     Element cells, letters, outsideVa, valueArea, poc, vah, val, ibh, ibl, tags;
     bool operator==(const StyleModel&) const = default;
 };
 
 Theme parseTheme(std::string_view name, Theme fallback);
 const char* themeName(Theme theme);
-LineReach parseReach(std::string_view name, LineReach fallback);
-const char* reachName(LineReach reach);
 bool parsePreset(std::string_view name, Preset& out);
 const char* presetName(Preset preset);
 
@@ -86,7 +81,7 @@ constexpr Rgba kChartBackground{15, 17, 20, 255};
 bool parseHexColor(std::string_view text, Rgba& out);
 std::string hexColor(const Rgba& color);
 
-// Flat key/value form for settings ("theme", "reach", "<element>.<property>").
+// Flat key/value form for settings ("theme", "<element>.<property>").
 using KeyValues = std::vector<std::pair<std::string, std::string>>;
 KeyValues toKeyValues(const StyleModel& style);
 // Applies every known, valid key over base; unknown keys and bad values are skipped.

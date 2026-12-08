@@ -1,5 +1,5 @@
 #pragma once
-// TPO style editor: a preset picker, the level-line reach and one row per
+// TPO style editor: a preset picker and one row per
 // style element (show, colour, opacity, width), TradingView-style. It edits a
 // tpo::StyleModel and reports every change; it never touches the renderer.
 #include "chart/core/TpoStyle.hpp"
@@ -40,7 +40,6 @@ private:
 
     tpo::StyleModel m_style;
     QComboBox* m_preset = nullptr;
-    QComboBox* m_reach = nullptr;
     std::array<Row, kElements> m_rows{};
     bool m_loading = false;
 };

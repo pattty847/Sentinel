@@ -85,13 +85,9 @@ CvdFeed::CvdFeed(CvdMailbox& mailbox, CvdPresentation& presentation) : mailbox_(
 void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
                    LayerVisibility& visibility, ProfileLookSettings& profiles) {
     // The Session reset follows the profile session: a calendar day, week or month in the chart zone.
-    const auto sessionType = [&profiles] {
-        const auto unit = profiles.unit();
-        return int(unit == SessionCalendar::Unit::Week ? SessionManager::SessionType::W1
-                   : unit == SessionCalendar::Unit::Month ? SessionManager::SessionType::M1 : SessionManager::SessionType::H24);
-    };
     ports_ = {[&published] { return published.current(); }, [&view] { return view.session().symbol; },
-              sessionType, [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); }};
+              [&profiles] { return profiles.unit(); },
+              [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); }};
     const auto apply = [this, &visibility] {
         presentation_.stripPx = visibility.cvdStripPx();
         presentation_.flowFooter = visibility.flowFooter();
@@ -112,9 +108,9 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     connect(&view, &ChartViewController::symbolChanged, this, &CvdFeed::onFrameChanged); // selects the symbol
     connect(&view, &ChartViewController::timeframeChanged, this, &CvdFeed::onFrameChanged);
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &CvdFeed::onFrameChanged);
-    connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, sessionType] {
+    connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility] {
         onFrameChanged();
-        if (cvdFollowsChartZone(presentation_.reset, sessionType()))
+        if (cvdFollowsChartZone(presentation_.reset))
             visibility.refreshCvdHistory();
     });
     apply();
@@ -178,12 +174,15 @@ void CvdFeed::reportTiming(const FlowSeriesBuffer::Series* series, const Mapping
                << " drawn=[" << FeedTiming::bucket(frame.raster.drawnStartMs, 1) << ".."
                << FeedTiming::bucket(frame.raster.drawnEndMs, 1) << ")");
 }
+SessionCalendar::Unit CvdFeed::sessionUnit() const {
+    return ports_.sessionUnit ? ports_.sessionUnit() : SessionCalendar::Unit::Day;
+}
 int64_t CvdFeed::historyAnchor(int64_t start, int64_t timeframe) const {
     return cvdHistoryAnchor(start, timeframe, presentation_.stripPx || presentation_.flowFooter, presentation_.reset,
-                            ports_.sessionType ? ports_.sessionType() : 4, DisplayTime::instance().timeZone());
+                            sessionUnit(), DisplayTime::instance().timeZone());
 }
 void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
-                    const MappingFrameContext& frame, CvdReset reset, int sessionType) {
+                    const MappingFrameContext& frame, CvdReset reset, SessionCalendar::Unit session) {
     out.series.clear(); out.timeframeMs = frame.activeTimeframeMs > 0 ? std::max<int64_t>(1000, frame.activeTimeframeMs) : 0; out.reset = reset;
     const auto& cam = frame.raster;
     if (!cam.valid || out.timeframeMs <= 0) return;
@@ -193,7 +192,7 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
         baselineLabel(out);
         return;
     }
-    CvdResetBoundary resetBoundary(reset, sessionType, DisplayTime::instance().timeZone());
+    CvdResetBoundary resetBoundary(reset, session, DisplayTime::instance().timeZone());
     int64_t period = std::numeric_limits<int64_t>::min(), from = 0;
     if (source.anchorMs >= 0 && source.prefixThroughMs > source.anchorMs) {
         const auto prefixPeriod = resetBoundary.at(source.prefixThroughMs - 1);
@@ -224,7 +223,7 @@ void CvdFeed::publish() {
     const FlowSeriesBuffer::Series* series = nullptr;
     if (presentation_.stripPx || presentation_.flowFooter) {
         series = buffer_.series(symbol_, out.timeframeMs);
-        if (series) build(out, *series, frame, presentation_.reset, ports_.sessionType ? ports_.sessionType() : 4);
+        if (series) build(out, *series, frame, presentation_.reset, sessionUnit());
     }
     reportTiming(series, frame);
     if (out.series.overflow) {

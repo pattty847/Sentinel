@@ -3870,7 +3870,7 @@ TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsSnapshotsAtOnce) {
     chart::CvdLayer cvdLayer;
     chart::CvdFeed cvd(cvdLayer.mailbox(), cvdLayer.presentation());
     cvd.bind(controller, published, *renderer.layers(), renderer.candles()->profiles);
-    cvd.setPorts({[&] { return frame; }, symbol, [] { return 0; }, [] {}});
+    cvd.setPorts({[&] { return frame; }, symbol, [] { return SessionCalendar::Unit::Day; }, [] {}});
     renderer.layers()->setFootprintEnabled(true);
     auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
     batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
@@ -3918,7 +3918,7 @@ TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsCvdOnItsOwn) {
     chart::CvdLayer cvdLayer;
     chart::CvdFeed cvd(cvdLayer.mailbox(), cvdLayer.presentation());
     cvd.bind(controller, published, *renderer.layers(), renderer.candles()->profiles);
-    cvd.setPorts({[&] { return frame; }, [&controller] { return controller.session().symbol; }, [] { return 0; }, [] {}});
+    cvd.setPorts({[&] { return frame; }, [&controller] { return controller.session().symbol; }, [] { return SessionCalendar::Unit::Day; }, [] {}});
     ASSERT_FALSE(renderer.layers()->footprintEnabled());
     renderer.layers()->setCvdStripPx(96);
     ASSERT_EQ(cvdLayer.presentation().stripPx, 96);
@@ -4332,7 +4332,7 @@ TEST(CvdFeed, RemoteHistoryAndFormingReplacementWorkWithoutFootprintAtAnyZoom) {
     frame.activeTimeframeMs = 1000;
     frame.raster = chart_raster::computeRaster({1000, 2000, 95, 105, {}, 1000, 1, 10, 20, 1}, {});
     QString symbol = "BTC-USD";
-    feed.setPorts({[&] { return frame; }, [&] { return symbol; }, [] { return 4; }, [] {}});
+    feed.setPorts({[&] { return frame; }, [&] { return symbol; }, [] { return SessionCalendar::Unit::Day; }, [] {}});
     feed.bindSource(source);
     auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
     batch->symbol = symbol; batch->timeframeMs = 1000;
@@ -4385,7 +4385,7 @@ TEST(CvdFeed, FallbackAccumulatesWhileOffAndCanEnableWithoutAnotherBatch) {
     MappingFrameContext frame;
     frame.activeTimeframeMs = 1000; frame.raster.valid = true;
     frame.raster.drawnStartMs = 1000; frame.raster.drawnEndMs = 2000;
-    feed.setPorts({[&] { return frame; }, [] { return QStringLiteral("BTC-USD"); }, [] { return 4; }, [] {}});
+    feed.setPorts({[&] { return frame; }, [] { return QStringLiteral("BTC-USD"); }, [] { return SessionCalendar::Unit::Day; }, [] {}});
     auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
     batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
     for (int i = 0; i < 2; ++i) {

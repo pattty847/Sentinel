@@ -1314,7 +1314,7 @@ TEST(TpoSettings, DialogStartsFromTheCurrentStyleAndEditsOneProperty) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     UnifiedGridRenderer ugr;
-    auto restored = tpo::presetStyle(tpo::Preset::Extended, tpo::Theme::Sage);
+    auto restored = tpo::presetStyle(tpo::Preset::Blocks, tpo::Theme::Sage);
     restored.poc.color = {246, 70, 93, 255};
     restored.cells.width = 0.0;
     ugr.tpo()->setTpoLook(restored);
@@ -1326,9 +1326,8 @@ TEST(TpoSettings, DialogStartsFromTheCurrentStyleAndEditsOneProperty) {
     auto expected = restored;
     expected.vah.visible = false;
     EXPECT_EQ(ugr.tpo()->tpoLook(), expected);
-    auto* reach = dialog.findChild<QComboBox*>("tpoStyle.reach");
-    ASSERT_TRUE(reach);
-    EXPECT_EQ(reach->currentData().toString(), "session");
+    EXPECT_FALSE(dialog.findChild<QCheckBox*>("tpoStyle.letters.visible")->isChecked());
+    EXPECT_FALSE(dialog.findChild<QComboBox*>("tpoStyle.reach")) << "level lines always span the session";
 }
 
 TEST(TpoAgentPort, LookFieldsGoThroughTheChartPort) {

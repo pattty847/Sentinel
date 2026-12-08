@@ -3,6 +3,7 @@
 #include "chart/core/FlowFooter.hpp"
 #include "chart/feeds/FeedTiming.hpp"
 #include "chart/feeds/FlowBufferAccess.hpp"
+#include "models/SessionCalendar.hpp"
 #include "render/ITimeAxisMappingProvider.hpp"
 #include <QTimer>
 #include <memory>
@@ -57,7 +58,7 @@ private:
 struct CvdFeedPorts {
     std::function<MappingFrameContext()> frame;
     std::function<QString()> symbol;
-    std::function<int()> sessionType;
+    std::function<SessionCalendar::Unit()> sessionUnit;
     std::function<void()> update;
 };
 class CvdFeed final : public QObject {
@@ -70,11 +71,12 @@ public:
     void receive(SentinelStreamClient::FlowBatchPtr);
     void publish();
     int64_t historyAnchor(int64_t start, int64_t timeframe) const;
-    static void build(CvdSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, CvdReset, int sessionType);
+    static void build(CvdSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, CvdReset, SessionCalendar::Unit session);
     // flow.timing: a hash of every published point and footer field (probe only).
     static uint64_t contentSignature(const CvdSnapshot&);
 private:
     void selectSymbol();
+    SessionCalendar::Unit sessionUnit() const;
     void reportTiming(const FlowSeriesBuffer::Series*, const MappingFrameContext&);
     CvdMailbox& mailbox_;
     CvdPresentation& presentation_;

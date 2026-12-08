@@ -15,9 +15,8 @@ template <class E> struct Named {
 
 constexpr std::array<Named<Theme>, 4> kThemes{{
     {"rainbow", Theme::Rainbow}, {"calm", Theme::Calm}, {"sage", Theme::Sage}, {"indigo", Theme::Indigo}}};
-constexpr std::array<Named<LineReach>, 2> kReaches{{{"profile", LineReach::Profile}, {"session", LineReach::Session}}};
-constexpr std::array<Named<Preset>, 4> kPresets{{
-    {"letters", Preset::Letters}, {"blocks", Preset::Blocks}, {"extended", Preset::Extended}, {"indigo", Preset::Indigo}}};
+constexpr std::array<Named<Preset>, 3> kPresets{{
+    {"letters", Preset::Letters}, {"blocks", Preset::Blocks}, {"indigo", Preset::Indigo}}};
 
 template <class E, size_t N> bool lookup(const std::array<Named<E>, N>& table, std::string_view name, E& out) {
     for (const auto& entry : table) {
@@ -51,7 +50,6 @@ Element element(Rgba color, double opacity, bool visible, double width) {
 StyleModel lettersPreset(Theme theme) {
     StyleModel s;
     s.theme = theme;
-    s.reach = LineReach::Profile;
     s.cells = element({0, 0, 0, 255}, 0.95, true, 1.0);
     s.letters = element({240, 243, 247, 255}, 1.0, true, 13.0);
     s.outsideVa = element(kChartBackground, 0.55, true, 0.0);
@@ -142,23 +140,17 @@ Theme parseTheme(std::string_view name, Theme fallback) {
     return lookup(kThemes, name, out) ? out : fallback;
 }
 const char* themeName(Theme theme) { return nameOf(kThemes, theme); }
-LineReach parseReach(std::string_view name, LineReach fallback) {
-    LineReach out = fallback;
-    return lookup(kReaches, name, out) ? out : fallback;
-}
-const char* reachName(LineReach reach) { return nameOf(kReaches, reach); }
 bool parsePreset(std::string_view name, Preset& out) { return lookup(kPresets, name, out); }
 const char* presetName(Preset preset) { return nameOf(kPresets, preset); }
 
 StyleModel presetStyle(Preset preset, Theme theme) {
     StyleModel s = lettersPreset(preset == Preset::Indigo ? Theme::Indigo : theme);
     if (preset == Preset::Blocks) s.letters.visible = false;
-    if (preset == Preset::Extended) s.reach = LineReach::Session;
     return s;
 }
 
 bool matchPreset(const StyleModel& style, Preset& out) {
-    for (const Preset preset : {Preset::Indigo, Preset::Letters, Preset::Blocks, Preset::Extended}) {
+    for (const Preset preset : {Preset::Indigo, Preset::Letters, Preset::Blocks}) {
         if (presetStyle(preset, style.theme) == style) {
             out = preset;
             return true;
@@ -216,7 +208,7 @@ std::string hexColor(const Rgba& color) {
 }
 
 KeyValues toKeyValues(const StyleModel& style) {
-    KeyValues out{{"theme", themeName(style.theme)}, {"reach", reachName(style.reach)}};
+    KeyValues out{{"theme", themeName(style.theme)}};
     for (const auto& entry : kElements) {
         const Element& e = style.*(entry.value);
         const std::string prefix = std::string(entry.name) + ".";
@@ -232,10 +224,6 @@ StyleModel fromKeyValues(const KeyValues& values, StyleModel base) {
     for (const auto& [key, value] : values) {
         if (key == "theme") {
             base.theme = parseTheme(value, base.theme);
-            continue;
-        }
-        if (key == "reach") {
-            base.reach = parseReach(value, base.reach);
             continue;
         }
         const size_t dot = key.find('.');

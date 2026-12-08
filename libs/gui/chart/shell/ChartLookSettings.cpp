@@ -141,7 +141,7 @@ bool ChartLookSettings::applyTpoLook(const tpo::StyleModel& look) {
     tpoLook_ = look;
     syncProfileTpo();
     sLog_Render("TPO style: preset=" << tpoPreset() << " theme=" << tpo::themeName(look.theme)
-                << " letters=" << look.letters.visible << " reach=" << tpo::reachName(look.reach));
+                << " letters=" << look.letters.visible);
     update();
     changed(Notice::TpoStyle);
     return true;

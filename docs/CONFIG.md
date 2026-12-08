@@ -222,7 +222,7 @@ On first use, per-chart defaults come from the client YAML keys below (also supp
 | (settings only) `candleBodyOpacity` | 1 | 0..1; 1 is fully opaque. |
 | (settings only) `candleWickWidth` | 1 | Integer 1..3 device pixels, independent of zoom and display scale. |
 | (settings only) `paperPositionStyle` | `tag` | `tag` shows a compact position/PnL pill at a visible entry line; `band` restores the shaded entry-to-mark PnL band. The tag hides when the entry is off-screen. The Look tab and Agent API update it live. |
-| (settings only) `timeZoneId` | `local` | `local` (follows the system), `UTC`, or any IANA ID from Qt's available time zones, e.g. `America/New_York` or `Asia/Kathmandu`. Sets every chart time label and hour/day/week/month grid boundary, with DST rules (weeks start Monday; days may have 23 or 25 hours). Settings > Chart offers a searchable picker and saves the choice across restarts; the Agent API applies it live. The old `timeZone` key is deleted on load/save, so older profiles start in Local. Candle buckets, recorded timestamps and API timestamps remain UTC epoch milliseconds. The resolution notice states the active UTC offset. CVD Day (default), Week and calendar-type Session resets follow this zone; a zone change requests a new history anchor. Named regional sessions keep their fixed UTC opens. Choose UTC here for UTC day/week resets. |
+| (settings only) `timeZoneId` | `local` | `local` (follows the system), `UTC`, or any IANA ID from Qt's available time zones, e.g. `America/New_York` or `Asia/Kathmandu`. Sets every chart time label and hour/day/week/month grid boundary, with DST rules (weeks start Monday; days may have 23 or 25 hours). Settings > Chart offers a searchable picker and saves the choice across restarts; the Agent API applies it live. The old `timeZone` key is deleted on load/save, so older profiles start in Local. Candle buckets, recorded timestamps and API timestamps remain UTC epoch milliseconds. The resolution notice states the active UTC offset. CVD Day (default), Week and Session resets follow this zone; a zone change requests a new history anchor. Choose UTC here for UTC day/week resets. |
 | (settings only) `cvdReset` | `day` | Exactly `visible`, `day`, `week`, `session`, shown in Order flow > Resets at as Visible window, Day, Week, Session. Visible window starts at zero on its first bar. Day starts at midnight in `timeZoneId`; Week starts Monday 00:00 there. Session starts with the market profile session (`profileSession`: day, week or month, calendar periods in the chart zone). Calendar resets honor DST. The strip names its active mode, including when history is partial. The removed `utcDay`, `tpoSession` and `none` values are ignored on load (fresh/default profiles use Day) and rejected by the API; there is no migration. |
 | (settings only) `showPriceLine` | true | Boolean; a dotted line across the price plot at the last trade price (Settings > Chart "Live price line"; the Agent API updates it live). Round dots of the theme text colour, 2 px wide every 4 px (logical), snapped to device pixels; hidden until the chart symbol's first trade, when the price is outside the visible prices, and over the CVD strip and flow footer. Process-only look knobs: `SENTINEL_PRICE_LINE_DOT_PX` (0.5..16), `SENTINEL_PRICE_LINE_GAP_PX` (1..64), `SENTINEL_PRICE_LINE_ALPHA` (0..1), read at startup; an invalid value keeps the default. |
 | (settings only) `bubblesOverFootprint` | `over` | `over` keeps trade bubble fill and ring opacity unchanged; `dim` multiplies both alpha values by 0.35 only while footprint numbers are drawn. The Look tab and Agent API update it live. |
@@ -316,14 +316,14 @@ when a square is too small to read; the coloured squares remain.
 
 **Style.** The rest of the TPO look is one style model (`libs/gui/chart/core/TpoStyle.hpp`),
 edited in Chart Settings > TPO and saved for every chart under `tpo/style/<key>` in the GUI
-settings (keys `theme`, `reach` and `<element>.color|opacity|visible|width`). Elements: `cells`
+settings (keys `theme` and `<element>.color|opacity|visible|width`). Elements: `cells`
 (fill opacity, default 95%, and the gap between squares, default 1 px from 6 px squares), `letters`
 (on; off draws blocks), `outsideVa` (rows outside the 70% value area keep 55% brightness),
 `valueArea` (an optional band behind the value area), the level lines `poc`, `vah`, `val`, `ibh`,
 `ibl` (IB = the high and low of the session's first hour on the profile tick), and `tags` (level
 tags at the plot's right edge for the newest session on screen). The POC row and line default to
 neutral white. Level lines sit under the squares and reach across the session. Presets: `letters`
-(default), `blocks` (letters off), `extended` and `indigo` (the indigo theme). Reset in the TPO
+(default), `blocks` (letters off) and `indigo` (the indigo theme). Reset in the TPO
 tab forgets the saved style.
 
 ## Related documentation

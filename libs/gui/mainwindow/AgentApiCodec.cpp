@@ -77,7 +77,7 @@ const std::vector<LayerDef>& layerDefs() {
         {"ladder", LayerKind::Toggle, false, false, {}, "Chart-edge book ladder strip, this session; the saved choice is showLadder in heatmap settings."},
         {"wallRadar", LayerKind::Toggle, false, false, {}, "Wall marks on the ladder, this session; works only while ladder is on and does not turn it on."},
         {"tpoTheme", LayerKind::Look, QString::fromStdString(tpo.theme), true, {"rainbow", "calm", "sage", "indigo"}, "Market profile square colours across the session; default from client config."},
-        {"tpoPreset", LayerKind::Look, "letters", true, {"letters", "blocks", "extended", "indigo"}, "Market profile TPO style preset; keeps the current theme unless the preset names its own. Reads back custom after a Settings edit."},
+        {"tpoPreset", LayerKind::Look, "letters", true, {"letters", "blocks", "indigo"}, "Market profile TPO style preset; keeps the current theme unless the preset names its own. Reads back custom after a Settings edit."},
         {"flowFooter", LayerKind::Setting},
         {"cvdStripPx", LayerKind::Setting},
         {"cvdReset", LayerKind::Setting},
