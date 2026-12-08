@@ -440,7 +440,7 @@ TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
     EXPECT_GE(layer.node()->profiles().entries()[0].projection.liveEdge, 0);
     const int before = updates;
     now = Start + Day + 1; // midnight passes with no publication and no input
-    QTRY_VERIFY_WITH_TIMEOUT(updates > before, 2000);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return updates > before; }, 2000));
     layer.sync(f); layer.updateNodes(f, context);
     EXPECT_LT(layer.node()->profiles().entries()[0].projection.liveEdge, 0) << "yesterday's mark is gone";
 }
