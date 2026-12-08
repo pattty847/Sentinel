@@ -294,7 +294,7 @@ TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
     // and the longest reaches the slot's left edge, 2.5 squares after the widest TPO row.
     EXPECT_NEAR(view->slotRight, 640 - TpoOverlayRenderer::kSplitEndGapSquares * periodPx, 0.5);
     EXPECT_NEAR(view->slotLeft, 640 * pr::kTpoShare, 0.5);
-    EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight);
+    EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight) << "every bar ends at the right anchor";
     EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft) << "the session's longest bar fills the slot";
     EXPECT_GE(view->slotLeft - view->cellW * view->maxCount, 2 * periodPx);
     EXPECT_GT(TpoOverlayRenderer::kSplitEndGapSquares, TpoOverlayRenderer::kSplitTpoGapSquares)

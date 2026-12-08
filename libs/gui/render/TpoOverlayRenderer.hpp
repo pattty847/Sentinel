@@ -175,7 +175,8 @@ public:
         int group = 0;
         int histogramBars = 0;
         int maxCount = 0;
-        double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;  // session-local px
+        // Session-local px: the slot, the leftmost bar start and the leftmost bar end.
+        double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
         bool statsBox = false;
     };
     std::optional<SessionView> sessionViewForTest(int64_t sessionStartMs) const;

@@ -618,7 +618,7 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
     const tpo::ValueArea& va = profile.valueArea();
     session.histogramBars = 0;
     session.slotLeft = slotLeft; session.slotRight = slotRight;
-    session.barsLeft = slotRight; session.barsRight = slotLeft;
+    session.barsLeft = slotRight; session.barsRight = slotRight;
     if (slotW >= 2.0 && longest > 0.0) {
         for (int row = 0; row < rows; ++row) {
             const double buy = m_rowBuy[static_cast<size_t>(row)], sell = m_rowSell[static_cast<size_t>(row)];
@@ -637,7 +637,7 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
             if (sell > 0.0) quad(xs, y0, slotRight, y1, sellColor);
             ++session.histogramBars;
             session.barsLeft = std::min(session.barsLeft, xb);
-            session.barsRight = std::max(session.barsRight, slotRight);
+            session.barsRight = std::min(session.barsRight, sell > 0.0 ? slotRight : xs); // every bar's right end
             if (poc) {
                 // The POC bar carries a frame in the POC colour across the whole slot.
                 const tpo::Rgba frame = tpo::elementColor(look.poc);
