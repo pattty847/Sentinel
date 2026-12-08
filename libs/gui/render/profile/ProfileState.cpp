@@ -9,11 +9,6 @@ void VisibleProfiles::update(const ProfileSnapshotPtr& snapshot, const Presentat
     visited_ = 0;
     if (!look.enabled || !snapshot || !camera.valid || pane.isEmpty()) { entries_.clear(); return; }
     const auto& profiles = snapshot->profiles;
-    // Only the session holding the newest traded minute is live. An older session reads as
-    // building while its history chunks are still arriving; marking its newest loaded minute
-    // drew a full-height strip that swept across the pane as the chunks filled in.
-    int64_t newest = 0;
-    for (const auto& r : profiles) newest = std::max(newest, r.lastDataMinuteEndMs);
     auto it = std::lower_bound(profiles.begin(), profiles.end(), camera.drawnStartMs,
         [](const ProfileResult& r, double t) { return double(r.profile->data().spec.t1) <= t; });
     size_t used = 0;
@@ -27,7 +22,9 @@ void VisibleProfiles::update(const ProfileSnapshotPtr& snapshot, const Presentat
             entries_.insert(entries_.begin() + used, std::move(entry));
         }
         auto& entry = entries_[used++];
-        const auto edge = it->lastDataMinuteEndMs == newest ? it->lastDataMinuteEndMs : 0;
+        // Only the live session is marked. An older session reads as building while its history
+        // chunks arrive; marking its newest loaded minute drew a strip sweeping across the pane.
+        const auto edge = it->live ? it->lastDataMinuteEndMs : 0;
         entry.projection = project(entry.rows, entry.source->data().spec, frame, edge);
     }
     entries_.resize(used);

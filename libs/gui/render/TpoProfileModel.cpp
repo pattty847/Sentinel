@@ -238,9 +238,12 @@ void ProfileRows::fixLevels(const FixedLevels& levels) {
     const auto display = [this](int64_t abs) {
         return static_cast<int>(std::clamp<int64_t>(floorDiv(abs, m_group) - m_minGroup, 0, m_rows - 1));
     };
-    m_va.poc = display(levels.pocAbs);
-    m_va.low = display(levels.vaLowAbs);
-    m_va.high = display(levels.vaHighAbs);
+    m_va = {};
+    if (levels.hasValueArea) {
+        m_va.poc = display(levels.pocAbs);
+        m_va.low = display(levels.vaLowAbs);
+        m_va.high = display(levels.vaHighAbs);
+    }
     m_ib = levels.ib;
     m_fixed = levels;
     m_hasFixed = true;
@@ -267,10 +270,12 @@ LevelLines levelLines(const ProfileRows& profile, const StyleModel& style) {
     };
     const ValueArea& va = profile.valueArea();
     const InitialBalance& ib = profile.initialBalance();
-    if (const FixedLevels* fixed = profile.fixedLevels(); fixed && va.valid()) {
+    if (const FixedLevels* fixed = profile.fixedLevels()) {
+        if (va.valid()) {
         add(Level::Poc, static_cast<double>(fixed->pocAbs) + 0.5);
         add(Level::Vah, static_cast<double>(fixed->vaHighAbs + 1));
         add(Level::Val, static_cast<double>(fixed->vaLowAbs));
+        }
     } else if (va.valid()) {
         add(Level::Poc, rowBottom(va.poc) + group * 0.5);
         add(Level::Vah, rowBottom(va.high) + group);

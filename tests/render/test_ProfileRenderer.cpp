@@ -145,21 +145,29 @@ TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 72);
     EXPECT_EQ(cache.rebuilds(), 3u); // metadata-only publication changes uniforms, not row arrays
 }
-TEST(ProfileRenderer, OnlyTheNewestSessionCarriesTheLiveMarkWhileHistoryLoads) {
-    // An older session whose chunks are still arriving reads as building with a newest data
-    // minute in its middle; it must not draw the full-height live mark (the loading flash).
+TEST(ProfileRenderer, OnlyTheLiveSessionCarriesTheLiveMarkWhileHistoryLoads) {
+    // Cold load: an older session still receiving its history chunks reads as building with
+    // trades up to a minute in its middle; the live day after it has no trades yet. Neither
+    // may draw the full-height live mark (the loading flash); loaded trades never make a session live.
     auto loading = std::make_shared<ProfileSnapshot>(); loading->symbol = "BTC-USD";
     loading->profiles.push_back(profile_scene::result(Start - Day, Coverage::Building));
-    loading->profiles.push_back(profile_scene::result(Start, Coverage::Building));
+    loading->profiles.back().live = false;
+    loading->profiles.push_back(profile_scene::result(Start, Coverage::Empty));
+    loading->profiles.back().live = true;
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
-    const auto cam = camera(640, 240, 1, 2);
-    auto f = frame(cam);
+    auto f = frame();
     f.context.raster = chart_raster::continuousRaster({Start - Day, Start + Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
     cache.update(loading, look, f.context);
     ASSERT_EQ(cache.entries().size(), 2u);
     EXPECT_LT(cache.entries()[0].projection.liveEdge, 0) << "loading history is not live";
-    EXPECT_GE(cache.entries()[1].projection.liveEdge, 0) << "the newest session keeps its live mark";
+    EXPECT_LT(cache.entries()[1].projection.liveEdge, 0) << "the live day has no trade to mark yet";
+    auto live = std::make_shared<ProfileSnapshot>(*loading);
+    live->profiles[1] = profile_scene::result(Start, Coverage::Building);
+    cache.update(live, look, f.context);
+    ASSERT_EQ(cache.entries().size(), 2u);
+    EXPECT_LT(cache.entries()[0].projection.liveEdge, 0);
+    EXPECT_GE(cache.entries()[1].projection.liveEdge, 0) << "the live session keeps its mark";
 }
 TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     namespace pf = profile_fixture;
@@ -323,6 +331,73 @@ TEST(ProfileLayer, FarZoomFallsBackToBlocksAndTpoStaysInsideThePricePane) {
     EXPECT_EQ(clip->clipRect(), QRectF(35, 45, 580, 215));
     ASSERT_EQ(clip->childCount(), 2); // blocks node, then the TPO subtree
     EXPECT_EQ(run.root->childCount(), 1);
+}
+TEST(ProfileLayer, VolumeWithoutEngineValueAreaDrawsNoPocOrValueArea) {
+    // Unknown-side prints only: the engine has a Time POC/VA but no Volume one.
+    const auto grid = *p::productGrid("BTC-USD");
+    std::vector<p::Slab> slabs;
+    std::vector<sentinel::flow::FlowBar> bars(96);
+    for (int period = 0; period < 96; ++period) {
+        auto& bar = bars[size_t(period)];
+        const auto t = Start + period * p::DefaultPeriodLen;
+        bar.startMs = t; bar.timeframeMs = p::MinuteMs; bar.nativeTick = 10;
+        bar.priceScale = grid.priceScale; bar.baseScale = grid.baseScale;
+        const int low = period % 5, high = 8 + period % 7;
+        bar.lowRow = 10000 + low; bar.low = double(bar.lowRow) * 10; bar.high = (10000 + high) * 10.;
+        bar.count = 2; bar.baseVolume = 7;
+        for (int row = low; row <= high; ++row) bar.rows.push_back({uint16_t(row - low), 0, 0, 1, 1});
+        std::vector<p::MinuteInput> minutes;
+        for (int m = 0; m < 15; ++m) minutes.push_back({t + m * p::MinuteMs, p::MinuteState::Complete, m == 0 ? &bar : nullptr});
+        slabs.push_back(p::buildSlab({grid, t, p::DefaultPeriodLen}, minutes, 1));
+    }
+    std::vector<const p::Slab*> borrowed;
+    for (const auto& slab : slabs) borrowed.push_back(&slab);
+    auto profile = std::make_shared<const p::Profile>(p::fold(grid, {Start, Start + Day, p::DefaultPeriodLen}, borrowed));
+    ProfileResult result{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume),
+                         Start + Day, profilePeriods(borrowed)};
+    ASSERT_TRUE(result.time.valueArea); ASSERT_FALSE(result.volume.valueArea);
+    auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
+    snapshot->profiles.push_back(result);
+    TpoRun volume(snapshot, pr::Measure::Volume); volume.draw(frame(camera(640, 240, 1, 1, 200)));
+    const auto view = volume.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->lines.count, 2) << "only the engine IB; no POC/VAH/VAL from the display model";
+    EXPECT_EQ(view->lines.lines[0].level, tpo::Level::Ibh);
+    TpoRun time(snapshot, pr::Measure::Time); time.draw(frame(camera(640, 240, 1, 1, 200)));
+    EXPECT_EQ(time.layer.tpo().sessionViewForTest(Start)->lines.count, 5);
+}
+TEST(ProfileLayer, SquaresAndBlocksSwitchWithHysteresis) {
+    // One day across `width` px: a 15-minute period is width / 96 px.
+    TpoRun run(snapshot());
+    const auto at = [&](double periodPx) {
+        run.draw(frame(camera(periodPx * 96, 240)));
+        return run.layer.squares();
+    };
+    EXPECT_FALSE(at(2.9)) << "enters squares only at 3 px";
+    EXPECT_TRUE(at(3.1));
+    EXPECT_TRUE(at(2.9)) << "stays in squares just under the entry width";
+    EXPECT_TRUE(at(2.6));
+    EXPECT_FALSE(at(2.4)) << "leaves below 2.5 px";
+    EXPECT_FALSE(at(2.9)) << "stays in blocks until 3 px again";
+    EXPECT_TRUE(at(3.05));
+}
+TEST(ProfileScene, UnchangedFramesDoNotReconcileAndCachedConversionsOwnTheirSource) {
+    auto all = std::make_shared<ProfileSnapshot>(); all->symbol = "BTC-USD";
+    for (int i = 0; i < 5; ++i) all->profiles.push_back(profile_scene::result(Start + (i - 2) * Day));
+    std::weak_ptr<const p::Profile> held = all->profiles[2].profile;
+    pr::TpoScene scene;
+    ASSERT_TRUE(scene.update(all, Start + 1, Start + Day - 1, pr::Measure::Time, p::DefaultPeriodLen));
+    const auto reconciles = scene.reconciles(), conversions = scene.conversions();
+    for (int pan = 0; pan < 10; ++pan) // pans inside one session: nothing to reconcile
+        EXPECT_FALSE(scene.update(all, Start + pan * p::HourMs, Start + pan * p::HourMs + 6 * p::HourMs,
+                                  pr::Measure::Time, p::DefaultPeriodLen));
+    EXPECT_EQ(scene.reconciles(), reconciles);
+    EXPECT_TRUE(scene.update(all, Start + 1, Start + 2 * Day - 1, pr::Measure::Time, p::DefaultPeriodLen));
+    EXPECT_EQ(scene.conversions(), conversions + 1) << "only the session that entered converts";
+    // Publications that arrive while the squares are inactive (blocks, layer off) never reach the
+    // scene; the cached conversion keeps its source alive, so no new profile can take its address.
+    all.reset();
+    EXPECT_FALSE(held.expired());
 }
 TEST(ProfileControls, HeaderToggleEnablesTheFeed) {
     HeaderStripModel header; header.setChartAttached(true);

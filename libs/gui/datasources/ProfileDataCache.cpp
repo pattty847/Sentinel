@@ -250,6 +250,11 @@ ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector
         }
         out.profiles.push_back(fold(grid, spec, pointers));
     }
+    const auto liveAt = liveEdge(grid.symbol);
+    for (auto& result : out.profiles) {
+        const auto& spec = result.profile->data().spec;
+        result.live = liveAt > 0 && spec.t0 <= liveAt && liveAt < spec.t1;
+    }
     if (dirtyAll_) {
         std::erase_if(results_, [&](const auto& e) { return !sessions.contains(e.first); });
         discardProvisional(selected_);
@@ -262,6 +267,14 @@ ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector
     return out;
 }
 
+int64_t ProfileDataCache::liveEdge(const std::string& symbol) const {
+    const auto from = liveFrom_.find(symbol);
+    int64_t edge = from == liveFrom_.end() ? 0 : from->second;
+    const auto newest = live_.upper_bound({symbol, INT64_MAX});
+    if (newest != live_.begin() && std::prev(newest)->first.first == symbol)
+        edge = std::max(edge, std::prev(newest)->first.second);
+    return edge;
+}
 bool ProfileDataCache::dirty(int64_t from, int64_t to) const {
     const auto it = dirtyHours_.lower_bound(hourOf(from));
     return dirtyAll_ || (it != dirtyHours_.end() && *it < to);

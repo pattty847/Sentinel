@@ -101,11 +101,14 @@ struct InitialBalance {
 
 // Value area, POC and initial balance computed elsewhere on the fixed price tick
 // (absolute low indices L, see above). They never depend on the display grouping.
+// hasValueArea false: the measure has no POC/VA (e.g. Volume over unknown-side prints only);
+// none is drawn, and the model's own never stands in for it. The IB is independent.
 struct FixedLevels {
+    bool hasValueArea = true;
     int64_t pocAbs = 0, vaLowAbs = 0, vaHighAbs = 0;
     InitialBalance ib;
     bool operator==(const FixedLevels& o) const {
-        return pocAbs == o.pocAbs && vaLowAbs == o.vaLowAbs && vaHighAbs == o.vaHighAbs &&
+        return hasValueArea == o.hasValueArea && pocAbs == o.pocAbs && vaLowAbs == o.vaLowAbs && vaHighAbs == o.vaHighAbs &&
             ib.present == o.ib.present && (!ib.present || (ib.lowAbs == o.ib.lowAbs && ib.highAbs == o.ib.highAbs));
     }
 };

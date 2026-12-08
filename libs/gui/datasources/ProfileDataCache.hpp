@@ -80,6 +80,7 @@ private:
     ProfileResult fold(const sentinel::profile::Grid&, const sentinel::profile::ProfileSpec&,
                        const std::vector<const sentinel::profile::Slab*>&);
     bool dirty(int64_t from, int64_t to) const;
+    int64_t liveEdge(const std::string& symbol) const;
     int64_t oldest(const std::string&) const;
     ProfileResult unrecorded(const sentinel::profile::Grid&, const sentinel::profile::ProfileSpec&);
     void evict();

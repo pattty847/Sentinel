@@ -88,17 +88,20 @@ std::shared_ptr<TpoOverlayRenderer::SessionInput> tpoSession(const ProfileResult
             if (span[i]) for (auto row = span[i]->lowRow; row <= span[i]->highRow; ++row)
                 out->rowsByPeriod[i].push_back(int(topAbs - row - 1));
     }
+    // The engine's levels always replace the display model's own, even when this measure has
+    // no value area: then none is drawn (never the model's Time-derived one).
     const auto& stats = measure == Measure::Time ? result.time : result.volume;
+    tpo::FixedLevels levels;
+    levels.hasValueArea = bool(stats.valueArea);
     if (stats.valueArea) {
-        tpo::FixedLevels levels;
         levels.pocAbs = stats.valueArea->poc;
         levels.vaLowAbs = stats.valueArea->lowRow;
         levels.vaHighAbs = stats.valueArea->highRow;
-        if (const auto& ib = result.time.initialBalance) {
-            levels.ib.present = true; levels.ib.lowAbs = ib->lowRow; levels.ib.highAbs = ib->highRow;
-        }
-        out->levels = levels;
     }
+    if (const auto& ib = result.time.initialBalance) {
+        levels.ib.present = true; levels.ib.lowAbs = ib->lowRow; levels.ib.highAbs = ib->highRow;
+    }
+    out->levels = levels;
     if (d.extent) {
         out->volumeLowAbs = d.extent->lowRow;
         out->buy.assign(d.buy.begin(), d.buy.end());
@@ -115,18 +118,26 @@ std::shared_ptr<TpoOverlayRenderer::SessionInput> tpoSession(const ProfileResult
 
 bool TpoScene::update(const ProfileSnapshotPtr& snapshot, double drawnStartMs, double drawnEndMs,
                       Measure measure, int64_t periodMs) {
-    std::vector<const ProfileResult*> visible;
-    double tick = 0;
-    int64_t low = INT64_MAX, high = INT64_MIN;
+    size_t first = 0, last = 0;
     if (snapshot) {
-        for (const auto& r : snapshot->profiles) {
-            if (!r.profile) continue;
-            const auto& d = r.profile->data();
-            if (double(d.spec.t1) <= drawnStartMs || double(d.spec.t0) >= drawnEndMs) continue;
-            visible.push_back(&r);
-            tick = double(d.grid.profileTick) / d.grid.priceScale;
-            if (d.extent) { low = std::min(low, d.extent->lowRow); high = std::max(high, d.extent->highRow); }
-        }
+        const auto& profiles = snapshot->profiles;
+        const auto begin = std::lower_bound(profiles.begin(), profiles.end(), drawnStartMs,
+            [](const ProfileResult& r, double t) { return !r.profile || double(r.profile->data().spec.t1) <= t; });
+        first = size_t(begin - profiles.begin());
+        last = first;
+        while (last < profiles.size() && profiles[last].profile &&
+               double(profiles[last].profile->data().spec.t0) < drawnEndMs) ++last;
+    }
+    if (snapshot == snapshot_ && first == first_ && last == last_ && measure == measure_ && periodMs == periodMs_)
+        return false;
+    snapshot_ = snapshot; first_ = first; last_ = last; measure_ = measure; periodMs_ = periodMs;
+    ++reconciles_;
+    double tick = scene_.tick;
+    int64_t low = INT64_MAX, high = INT64_MIN;
+    for (size_t i = first; i < last; ++i) {
+        const auto& d = snapshot->profiles[i].profile->data();
+        tick = double(d.grid.profileTick) / d.grid.priceScale;
+        if (d.extent) { low = std::min(low, d.extent->lowRow); high = std::max(high, d.extent->highRow); }
     }
     // The top row stays put until the data leaves it, so retained sessions keep their geometry.
     if (tick != scene_.tick || (high >= low && (high >= scene_.topAbs || scene_.topAbs - low > (1 << 22)))) {
@@ -134,19 +145,22 @@ bool TpoScene::update(const ProfileSnapshotPtr& snapshot, double drawnStartMs, d
         scene_.tick = tick;
         scene_.topAbs = high >= low ? (high / 512 + 2) * 512 : 0;
     }
-    std::vector<std::shared_ptr<const TpoOverlayRenderer::SessionInput>> sessions;
-    std::map<Key, std::shared_ptr<const TpoOverlayRenderer::SessionInput>> kept;
-    for (const auto* r : visible) {
-        const Key key{r->profile.get(), measure, periodMs};
-        auto found = cache_.find(key);
-        auto input = found != cache_.end() ? found->second
-                                           : tpoSession(*r, measure, periodMs, scene_.topAbs, ++version_);
-        kept[key] = input;
-        sessions.push_back(std::move(input));
+    next_.clear();
+    for (size_t i = first; i < last; ++i) {
+        const auto& r = snapshot->profiles[i];
+        const auto found = std::find_if(cache_.begin(), cache_.end(), [&](const Cached& c) {
+            return c.source == r.profile && c.measure == measure && c.periodMs == periodMs;
+        });
+        next_.push_back(found != cache_.end() ? std::move(*found)
+            : Cached{r.profile, measure, periodMs, tpoSession(r, measure, periodMs, scene_.topAbs, ++version_)});
     }
-    cache_.swap(kept);
-    if (sessions == scene_.sessions) return false;
-    scene_.sessions = std::move(sessions);
-    return true;
+    cache_.swap(next_);
+    bool changed = scene_.sessions.size() != cache_.size();
+    scene_.sessions.resize(cache_.size());
+    for (size_t i = 0; i < cache_.size(); ++i) {
+        changed |= scene_.sessions[i] != cache_[i].input;
+        scene_.sessions[i] = cache_[i].input;
+    }
+    return changed;
 }
 } // namespace profile_render

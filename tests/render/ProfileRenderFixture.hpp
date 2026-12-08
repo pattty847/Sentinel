@@ -44,7 +44,7 @@ inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage:
     for (const auto& slab : slabs) borrowed.push_back(&slab);
     auto profile = std::make_shared<const p::Profile>(p::fold(grid, {start, start + Day, p::DefaultPeriodLen}, borrowed));
     return {profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume),
-            lastDataMinuteEndMs, profilePeriods(borrowed)};
+            lastDataMinuteEndMs, profilePeriods(borrowed), coverage == Coverage::Building};
 }
 inline ProfileSnapshotPtr snapshot(bool partial = false, bool seal = false) {
     auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
