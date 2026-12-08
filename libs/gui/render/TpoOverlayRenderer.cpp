@@ -48,6 +48,12 @@ const QColor kDarkText(18, 22, 28);
 constexpr double kTagPadPx = 4.0;
 constexpr double kTagMarginPx = 4.0;
 constexpr int kTagVertices = 5 * 6;
+// Session split: gap on each side of the histogram slot, the dimming of bars other than
+// the POC's, and the stats box text (px).
+constexpr double kHistogramDim = 0.62;
+constexpr double kStatsFontPx = 10.0;
+constexpr double kStatsPadPx = 5.0;
+constexpr double kStatsGapPx = 6.0;
 
 QColor qcolor(const tpo::Rgba& c, double alpha) {
     return QColor(c.r, c.g, c.b, static_cast<int>(std::lround(std::clamp(alpha, 0.0, 1.0) * 255.0)));
@@ -145,6 +151,9 @@ void TpoOverlayRenderer::onRootRebuilt() {
         session.darkText = nullptr;
         session.approxLightText = nullptr;
         session.approxDarkText = nullptr;
+        session.histogram = nullptr;
+        session.statsText = nullptr;
+        session.histogramCapacity = 0;
         session.cellCapacity = 0;
         session.hasBuilt = false;
     }
@@ -166,6 +175,9 @@ void TpoOverlayRenderer::dropSessionNodes(Session& session) {
     session.darkText = nullptr;
     session.approxLightText = nullptr;
     session.approxDarkText = nullptr;
+    session.histogram = nullptr;
+    session.statsText = nullptr;
+    session.histogramCapacity = 0;
     session.cellCapacity = 0;
     session.hasBuilt = false;
 }
@@ -254,6 +266,38 @@ void TpoOverlayRenderer::applyUploads(std::vector<PendingUpload>& uploads, int m
     }
 }
 
+void TpoOverlayRenderer::setScene(const SceneInput& scene) {
+    m_sceneMode = true;
+    if (scene.tick != m_grid.tick || scene.topAbs != m_sceneTop) {
+        clearSessions();
+        m_grid = {};
+        m_grid.tick = scene.tick;
+        m_grid.maxPrice = static_cast<double>(scene.topAbs) * scene.tick;
+        m_gridRows = 1;
+        m_sceneTop = scene.topAbs;
+    }
+    for (auto it = m_sessions.begin(); it != m_sessions.end();) {
+        const bool kept = std::any_of(scene.sessions.begin(), scene.sessions.end(),
+            [&](const auto& input) { return input && input->startMs == it->first; });
+        if (kept) { ++it; continue; }
+        dropSessionNodes(it->second);
+        it = m_sessions.erase(it);
+    }
+    for (const auto& input : scene.sessions) {
+        if (!input || input->endMs <= input->startMs || input->periodMs <= 0) continue;
+        Session& session = m_sessions[input->startMs];
+        if (session.input && session.input->version == input->version) continue;
+        session.startMs = input->startMs;
+        session.endMs = input->endMs;
+        session.periodMs = input->periodMs;
+        session.periods = static_cast<int>(input->rowsByPeriod.size());
+        session.rowsByPeriod = input->rowsByPeriod;
+        session.approximate.assign(input->rowsByPeriod.size(), 0);
+        session.input = input;
+        ++session.dataVersion;
+    }
+}
+
 void TpoOverlayRenderer::ensureRoot(QSGNode* parentNode) {
     if (m_root) {
         return;
@@ -297,8 +341,16 @@ void TpoOverlayRenderer::ensureSessionNodes(Session& session) {
     session.approxLightText = new ChartTextNode();
     session.approxDarkText = new ChartTextNode();
     session.transform->appendChildNode(session.cells);
+    if (session.input) {
+        session.histogram = colorNode();
+        session.transform->appendChildNode(session.histogram);
+    }
     for (ChartTextNode* node : {session.lightText, session.darkText, session.approxLightText, session.approxDarkText})
         session.transform->appendChildNode(node);
+    if (session.input) {
+        session.statsText = new ChartTextNode();
+        session.transform->appendChildNode(session.statsText);
+    }
     m_sessionsRoot->appendChildNode(session.transform);
     session.cellCapacity = 0;
     session.hasBuilt = false;
@@ -440,6 +492,7 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
     session.cells->markDirty(QSGNode::DirtyGeometry);
     session.profileWidthPx = split ? (lastPeriod + 1) * periodPx : widest;
     rebuildLevels(session, key, topAbs, basePx);
+    if (session.histogram) rebuildHistogram(session, key, atlas, topAbs, basePx);
 
     session.lightText->updateGeometry(session.lightGlyphs);
     session.darkText->updateGeometry(session.darkGlyphs);
@@ -471,7 +524,8 @@ void TpoOverlayRenderer::rebuildLevels(Session& session, const LayoutKey& key, i
     const tpo::ProfileRows& profile = session.profile;
     const tpo::ValueArea& va = profile.valueArea();
     const tpo::LevelLines lines = tpo::levelLines(profile, look);
-    const double reach = look.reach == tpo::LineReach::Session ? key.sessionPx : session.profileWidthPx;
+    const double reach = look.reach == tpo::LineReach::Session || key.tpoShare > 0.0 ? key.sessionPx
+                                                                                    : session.profileWidthPx;
     const auto snap = [&key](double logical) { return std::round(logical * key.dpr) / key.dpr; };
     const float x1 = static_cast<float>(key.snapX ? snap(reach) : reach);
     const double minPx = 1.0 / key.dpr;
@@ -500,6 +554,169 @@ void TpoOverlayRenderer::rebuildLevels(Session& session, const LayoutKey& key, i
         written += 6;
     }
     session.levels->markDirty(QSGNode::DirtyGeometry);
+}
+
+double TpoOverlayRenderer::splitCellW(const Session& session, double pxPerMs, const Style& style) const {
+    // One period wide; squeezed only when the session's longest row would reach the histogram.
+    const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
+    const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
+    const double fit = splitTpoWidth(sessionPx, periodPx, style.tpoShare) / std::max(1, session.profile.maxCount());
+    return std::max(std::min(periodPx, fit), 1.0);
+}
+
+void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
+                                          int64_t topAbs, double basePx) {
+    const SessionInput& in = *session.input;
+    const tpo::ProfileRows& profile = session.profile;
+    const tpo::StyleModel& look = key.look;
+    const int group = profile.group();
+    const double cellH = key.cellH;
+    const double gapY = cellH >= 6.0 ? look.cells.width : 0.0;
+    const double minPx = 1.0 / key.dpr;
+    const auto snap = [&key](double logical, bool on) { return on ? std::round(logical * key.dpr) / key.dpr : logical; };
+    const auto rowTop = [&](int row) {
+        return static_cast<double>(topAbs - (profile.minGroup() + row + 1) * group) * basePx;
+    };
+
+    // Buy and sell per display row, summed over the fixed-tick rows it groups.
+    const int rows = profile.rows();
+    m_rowBuy.assign(static_cast<size_t>(std::max(0, rows)), 0.0);
+    m_rowSell.assign(static_cast<size_t>(std::max(0, rows)), 0.0);
+    double longest = 0.0;
+    for (size_t i = 0; i < in.buy.size() && i < in.sell.size(); ++i) {
+        const int64_t abs = in.volumeLowAbs + static_cast<int64_t>(i);
+        const int64_t row = tpo::floorDiv(abs, group) - profile.minGroup();
+        if (row < 0 || row >= rows) continue;
+        m_rowBuy[static_cast<size_t>(row)] += in.buy[i];
+        m_rowSell[static_cast<size_t>(row)] += in.sell[i];
+    }
+    for (int row = 0; row < rows; ++row)
+        longest = std::max(longest, m_rowBuy[static_cast<size_t>(row)] + m_rowSell[static_cast<size_t>(row)]);
+
+    const int needed = (2 * std::max(0, rows) + 6) * 6;
+    QSGGeometry* geometry = session.histogram->geometry();
+    if (needed > session.histogramCapacity) {
+        session.histogramCapacity = needed + needed / 4;
+        geometry->allocate(session.histogramCapacity);
+    }
+    auto* v = geometry->vertexDataAsColoredPoint2D();
+    int written = 0;
+    const auto quad = [&](double x0, double y0, double x1, double y1, const tpo::Rgba& c) {
+        if (written + 6 > session.histogramCapacity) return;
+        writeQuad(v + written, static_cast<float>(x0), static_cast<float>(y0),
+                  static_cast<float>(std::max(x1, x0 + minPx)), static_cast<float>(std::max(y1, y0 + minPx)), c);
+        written += 6;
+    };
+
+    // Bars anchored at the slot's right edge grow left toward the TPO, so the two peaks face
+    // each other; the longest bar of this session fills the slot.
+    const double periodPx = key.sessionPx * static_cast<double>(session.periodMs) /
+                            static_cast<double>(std::max<int64_t>(1, session.endMs - session.startMs));
+    const double slotLeft = snap(key.sessionPx * key.tpoShare, key.snapX);
+    const double slotRight = snap(key.sessionPx - kSplitEndGapSquares * periodPx, key.snapX);
+    const double slotW = slotRight - slotLeft;
+    const tpo::ValueArea& va = profile.valueArea();
+    session.histogramBars = 0;
+    session.slotLeft = slotLeft; session.slotRight = slotRight;
+    session.barsLeft = slotRight; session.barsRight = slotRight;
+    if (slotW >= 2.0 && longest > 0.0) {
+        for (int row = 0; row < rows; ++row) {
+            const double buy = m_rowBuy[static_cast<size_t>(row)], sell = m_rowSell[static_cast<size_t>(row)];
+            if (!(buy + sell > 0.0)) continue;
+            const bool poc = row == va.poc;
+            const double y0 = snap(rowTop(row), key.snapY);
+            const double y1 = snap(rowTop(row) + cellH - gapY, key.snapY);
+            const double xs = snap(slotRight - sell / longest * slotW, key.snapX);
+            const double xb = snap(slotRight - (buy + sell) / longest * slotW, key.snapX);
+            tpo::Rgba buyColor = key.buyColor, sellColor = key.sellColor;
+            if (!poc) {
+                buyColor.a = static_cast<uint8_t>(std::lround(buyColor.a * kHistogramDim));
+                sellColor.a = static_cast<uint8_t>(std::lround(sellColor.a * kHistogramDim));
+            }
+            if (buy > 0.0) quad(xb, y0, xs, y1, buyColor);
+            if (sell > 0.0) quad(xs, y0, slotRight, y1, sellColor);
+            ++session.histogramBars;
+            session.barsLeft = std::min(session.barsLeft, xb);
+            session.barsRight = std::min(session.barsRight, sell > 0.0 ? slotRight : xs); // every bar's right end
+            if (poc) {
+                // The POC bar carries a frame in the POC colour across the whole slot.
+                const tpo::Rgba frame = tpo::elementColor(look.poc);
+                const double w = std::max(minPx, 1.0);
+                quad(slotLeft - w, y0 - w, slotRight + w, y0, frame);
+                quad(slotLeft - w, y1, slotRight + w, y1 + w, frame);
+                quad(slotLeft - w, y0, slotLeft, y1, frame);
+                quad(slotRight, y0, slotRight + w, y1, frame);
+            }
+        }
+    }
+
+    // Initial balance: a bar on the profile's left edge over the first hour's range.
+    const tpo::InitialBalance& ib = profile.initialBalance();
+    if (ib.valid() && look.ibh.visible) {
+        tpo::Rgba color = look.ibh.color;
+        color.a = 230;
+        const double top = snap(static_cast<double>(topAbs - (ib.highAbs + 1)) * basePx, key.snapY);
+        const double bottom = snap(static_cast<double>(topAbs - ib.lowAbs) * basePx, key.snapY);
+        const double width = std::clamp(key.cellW * 0.25, std::max(minPx, 2.0), 4.0);
+        quad(-width - minPx, top, -minPx, bottom, color);
+    }
+
+    // Stats box under the profile, inside the TPO part of the session.
+    session.statsGlyphs.clear();
+    session.statsBox = false;
+    if (key.stats && !in.stats.empty() && rows > 0 && atlas.fontPx() > 0) {
+        const double scale = kStatsFontPx / atlas.fontPx();
+        const auto textWidth = [&](const std::string& text) {
+            double w = 0.0;
+            for (const char c : text) w += atlas.glyph(QChar(c)).advance * scale;
+            return w;
+        };
+        double labelW = 0.0, valueW = 0.0;
+        for (const auto& [label, value] : in.stats) {
+            labelW = std::max(labelW, textWidth(label));
+            valueW = std::max(valueW, textWidth(value));
+        }
+        const double lineH = std::round(kStatsFontPx * 1.3);
+        const double boxW = std::ceil(labelW + valueW + 3 * kStatsPadPx);
+        const double boxH = lineH * static_cast<double>(in.stats.size()) + kStatsPadPx;
+        if (boxW <= splitTpoWidth(key.sessionPx, periodPx, key.tpoShare)) {
+            const double left = 0.0;
+            const double top = snap(rowTop(0) + cellH + kStatsGapPx, true);
+            tpo::Rgba bg = tpo::kChartBackground;
+            bg.a = 225;
+            quad(left, top, left + boxW, top + boxH, bg);
+            const auto put = [&](const std::string& text, double x, double centreY) {
+                for (const char c : text) {
+                    const double advance = atlas.glyph(QChar(c)).advance * scale;
+                    appendGlyph(session.statsGlyphs, atlas, c, static_cast<float>(x + advance * 0.5),
+                                static_cast<float>(centreY), static_cast<float>(scale));
+                    x += advance;
+                }
+            };
+            for (size_t i = 0; i < in.stats.size(); ++i) {
+                const double centreY = top + kStatsPadPx * 0.5 + lineH * (static_cast<double>(i) + 0.5);
+                put(in.stats[i].first, left + kStatsPadPx, centreY);
+                put(in.stats[i].second, left + boxW - kStatsPadPx - textWidth(in.stats[i].second), centreY);
+            }
+            session.statsBox = true;
+        }
+    }
+    if (written < session.histogramCapacity) {
+        std::memset(static_cast<void*>(v + written), 0,
+                    sizeof(QSGGeometry::ColoredPoint2D) * static_cast<size_t>(session.histogramCapacity - written));
+    }
+    session.histogram->markDirty(QSGNode::DirtyGeometry);
+    session.statsText->updateGeometry(session.statsGlyphs);
+    session.statsText->setColor(qcolor(look.letters.color, 0.9));
+}
+
+std::optional<TpoOverlayRenderer::SessionView> TpoOverlayRenderer::sessionViewForTest(int64_t sessionStartMs) const {
+    const auto it = m_sessions.find(sessionStartMs);
+    if (it == m_sessions.end() || !it->second.hasBuilt) return std::nullopt;
+    const Session& s = it->second;
+    return SessionView{tpo::levelLines(s.profile, s.built.look), s.built.cellW, s.built.group,
+                       s.histogramBars, s.profile.maxCount(), s.slotLeft, s.slotRight, s.barsLeft, s.barsRight,
+                       s.statsBox};
 }
 
 TpoOverlayRenderer::TagKey TpoOverlayRenderer::tagKey(const Session* tagged, const TimeAxisMapping& mapping,
@@ -577,6 +794,7 @@ TpoOverlayRenderer::SessionNodes TpoOverlayRenderer::sessionNodesForTest(int64_t
 void TpoOverlayRenderer::ensureProfile(Session& session, int64_t topAbs, int group) {
     if (session.profileVersion == session.dataVersion && session.profileGroup == group) return;
     session.profile.build(session.rowsByPeriod, topAbs, group, tpo::initialBalancePeriods(session.periodMs));
+    if (session.input && session.input->levels) session.profile.fixLevels(*session.input->levels);
     session.profileVersion = session.dataVersion;
     session.profileGroup = group;
 }
@@ -593,7 +811,7 @@ int TpoOverlayRenderer::chooseRowGroup(double basePx, double pxPerMs, int64_t to
         if (cellH >= style.rowPx) {
             return group;
         }
-        double widthCap = kMaxCollapsedCellW;
+        double widthCap = style.tpoShare > 0.0 ? std::numeric_limits<double>::infinity() : kMaxCollapsedCellW;
         for (auto& [start, session] : m_sessions) {
             if (session.periods <= 0) continue;
             if (style.layout == tpo::Layout::Split) {
@@ -601,6 +819,10 @@ int TpoOverlayRenderer::chooseRowGroup(double basePx, double pxPerMs, int64_t to
                 continue;
             }
             ensureProfile(session, topAbs, group);
+            if (style.tpoShare > 0.0) {
+                widthCap = std::min(widthCap, splitCellW(session, pxPerMs, style));
+                continue;
+            }
             const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
             widthCap = std::min(widthCap, sessionPx * kCollapsedSessionFill /
                                               std::max(1, session.profile.maxCount()));
@@ -633,7 +855,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
     if (!m_drain.empty()) {
         applyUploads(m_drain, style.maxSessions);
         m_drain.clear();
-    } else if (static_cast<int>(m_sessions.size()) > style.maxSessions) {
+    } else if (!m_sceneMode && static_cast<int>(m_sessions.size()) > style.maxSessions) {
         applyUploads(m_drain, style.maxSessions);
     }
 
@@ -730,8 +952,10 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
     for (const auto& [start, session] : m_sessions) {
         if (session.periods <= 0) continue;
         const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
-        letterCellW = std::min(letterCellW, std::max(style.layout == tpo::Layout::Collapsed ? collapsedCellW : periodPx, 1.0));
+        letterCellW = std::min(letterCellW, style.tpoShare > 0.0 ? splitCellW(session, pxPerMs, style)
+            : std::max(style.layout == tpo::Layout::Collapsed ? collapsedCellW : periodPx, 1.0));
     }
+    const bool split = style.tpoShare > 0.0;
     const bool lettersWanted = textAvailable && style.look.letters.visible && std::isfinite(letterCellW);
     m_textFit = chart::tpoLetterFit(m_textFit, {letterCellW, cellH, scale, m_textRule}, advanceRatio, lettersWanted);
     const double fontPx = chart::tpoLetterPx(m_textFit, m_textRule, style.look.letters.width);
@@ -744,7 +968,8 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         }
         if (textAvailable) {
             for (ChartTextNode* node : {session.lightText, session.darkText,
-                                        session.approxLightText, session.approxDarkText}) {
+                                        session.approxLightText, session.approxDarkText, session.statsText}) {
+                if (!node) continue;
                 node->setSharedAtlasTexture(m_root->texture);
                 node->setPxRange(atlas.pxRange());
             }
@@ -755,7 +980,8 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         if (onScreen) tagged = &session;
 
         const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
-        const double cellW = std::max(style.layout == tpo::Layout::Collapsed ? collapsedCellW : periodPx, 1.0);
+        const double cellW = split ? splitCellW(session, pxPerMs, style)
+            : std::max(style.layout == tpo::Layout::Collapsed ? collapsedCellW : periodPx, 1.0);
         const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
 
         LayoutKey key;
@@ -772,9 +998,15 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.snapY = snapY;
         key.layout = style.layout;
         key.look = style.look;
-        key.sessionPx = style.look.reach == tpo::LineReach::Session ? sessionPx : 0.0;
+        key.sessionPx = style.look.reach == tpo::LineReach::Session || split ? sessionPx : 0.0;
         key.text = m_textFit.on;
         key.textPx = fontPx;
+        if (split) {
+            key.tpoShare = style.tpoShare;
+            key.buyColor = style.buyColor;
+            key.sellColor = style.sellColor;
+            key.stats = textAvailable;
+        }
         if (onScreen && (!session.hasBuilt || !(key == session.built))) {
             rebuildSession(session, key, style, atlas, basePx, periodPx, topAbs,
                            static_cast<float>(fontPx));
@@ -783,7 +1015,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         }
 
         double anchorX = startX;
-        if (style.layout == tpo::Layout::Collapsed && startX < surfaceBounds.left()) {
+        if (style.layout == tpo::Layout::Collapsed && !split && startX < surfaceBounds.left()) {
             // Keep the profile readable while its session is on screen.
             anchorX = std::max(startX, std::min(surfaceBounds.left(), endX - session.profileWidthPx));
         }

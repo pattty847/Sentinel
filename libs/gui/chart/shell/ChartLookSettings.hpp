@@ -114,6 +114,7 @@ signals:
 private:
     void changed(Notice notice);
     bool applyTpoLook(const tpo::StyleModel& look);
+    void syncProfileTpo();
     void update() { if (requestUpdate) requestUpdate(); }
     ChartLayers& layers_;
     double gamma_ = 1.05;

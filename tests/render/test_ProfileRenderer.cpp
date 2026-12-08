@@ -16,6 +16,10 @@
 #include <QMenu>
 #include "widgets/HeaderStripModel.hpp"
 #include <QSignalSpy>
+#include <QTest>
+#include <QQuickWindow>
+#include <QSGClipNode>
+#include <set>
 #include <gtest/gtest.h>
 
 using namespace profile_scene;
@@ -120,6 +124,7 @@ TEST(ProfileGeometry, SubpixelPocOccupiesOneFullColourPixel) {
 TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     const auto scene = snapshot(true);
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    look.clock = [] { return Start + Day / 2; }; // wall clock inside the building day
     auto f = frame();
     f.context.raster = chart_raster::continuousRaster({Start - Day, Start + 2 * Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 2});
@@ -142,6 +147,43 @@ TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 72);
     EXPECT_EQ(cache.rebuilds(), 3u); // metadata-only publication changes uniforms, not row arrays
 }
+namespace {
+// Yesterday and today as calendar sessions; both read as building with trades (a cold load or a
+// reconnect while yesterday's history chunks still arrive). Marks per session for a wall clock.
+std::vector<double> liveMarks(int64_t now, bool todayTraded) {
+    auto scene = std::make_shared<ProfileSnapshot>(); scene->symbol = "BTC-USD";
+    scene->profiles.push_back(profile_scene::result(Start - Day, Coverage::Building));
+    scene->profiles.push_back(profile_scene::result(Start, todayTraded ? Coverage::Building : Coverage::Empty));
+    pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    look.clock = [now] { return now; };
+    auto f = frame();
+    f.context.raster = chart_raster::continuousRaster({Start - Day, Start + Day, 99960, 100360,
+        {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
+    cache.update(scene, look, f.context);
+    std::vector<double> out;
+    for (const auto& entry : cache.entries()) out.push_back(entry.projection.liveEdge);
+    return out;
+}
+}
+TEST(ProfileRenderer, OnlyTheSessionHoldingTheWallClockCarriesTheLiveMark) {
+    // 01:10 into today (the data layer's live-from may sit six hours back, in yesterday): only
+    // today may be marked; yesterday never, though it holds trades and reads as building.
+    const auto earlyToday = Start + 70 * p::MinuteMs;
+    auto marks = liveMarks(earlyToday, true);
+    ASSERT_EQ(marks.size(), 2u);
+    EXPECT_LT(marks[0], 0) << "yesterday is never live after midnight";
+    EXPECT_GE(marks[1], 0) << "today, which holds the wall clock, keeps its mark";
+    // Reconnect with live state cleared, or today without a trade yet: no mark anywhere.
+    marks = liveMarks(earlyToday, false);
+    ASSERT_EQ(marks.size(), 2u);
+    EXPECT_LT(marks[0], 0);
+    EXPECT_LT(marks[1], 0) << "no trade today: nothing to mark";
+    // The clock crossing midnight moves eligibility to the new day.
+    marks = liveMarks(Start - p::MinuteMs, true);
+    EXPECT_GE(marks[0], 0); EXPECT_LT(marks[1], 0);
+    marks = liveMarks(Start + p::MinuteMs, true);
+    EXPECT_LT(marks[0], 0); EXPECT_GE(marks[1], 0);
+}
 TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     namespace pf = profile_fixture;
     ProfileDataCache producer; pf::f::FlowChunkCache chunks;
@@ -159,6 +201,8 @@ TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     ASSERT_LT(f.context.presentationTimeMs, Start); // real GUI fallback is process uptime, not epoch
     f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
     chart::ProfileLayer layer; layer.presentation().enabled = true; layer.mailbox().post(publication);
+    layer.presentation().look = pr::Look::Blocks; // the GPU block path; the TPO look has its own tests
+    layer.presentation().clock = [latest] { return latest + p::MinuteMs; };
     layer.sync(f);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
@@ -183,6 +227,7 @@ TEST(ProfileGeometry, CommonBlockUnitAndPartialCoverage) {
 }
 TEST(ProfileLayer, ClipsQuadAndSceneGraphToPricePane) {
     chart::ProfileLayer layer; layer.presentation().enabled = true;
+    layer.presentation().look = pr::Look::Blocks;
     layer.mailbox().post(snapshot());
     auto f = frame(camera(640, 240, 2));
     f.context.surfaceBounds = {15, 20, 640, 240}; f.context.itemBounds = {35, 45, 580, 215};
@@ -207,6 +252,213 @@ TEST(ProfileLayer, ClipsQuadAndSceneGraphToPricePane) {
     EXPECT_FALSE(rect.intersects(QRectF(0, 260, 700, 55))); // footer
     EXPECT_FALSE(rect.intersects(QRectF(0, 315, 700, 80))); // CVD
     EXPECT_FALSE(rect.intersects(QRectF(615, 20, 60, 240))); // price axis
+}
+namespace {
+struct TpoRun {
+    chart::ProfileLayer layer;
+    QQuickWindow window;
+    std::unique_ptr<QSGNode> root;
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    explicit TpoRun(ProfileSnapshotPtr snapshot, pr::Measure measure = pr::Measure::Time) {
+        layer.presentation().enabled = true; layer.presentation().measure = measure;
+        layer.mailbox().post(std::move(snapshot));
+    }
+    void draw(const chart::ChartFrame& f) {
+        layer.sync(f);
+        if (!root) root.reset(layer.createContainer());
+        chart::LayerNodeContext context{&window, root.get(), text, atlas, false};
+        layer.updateNodes(f, context);
+    }
+};
+}
+TEST(ProfileLayer, TpoLookKeepsEngineStatisticsAtThreeZooms) {
+    const auto result = profile_scene::result();
+    for (const auto measure : {pr::Measure::Time, pr::Measure::Volume}) {
+        const auto& va = *(measure == pr::Measure::Time ? result.time : result.volume).valueArea;
+        const auto& ib = *result.time.initialBalance;
+        TpoRun run(snapshot(), measure);
+        std::set<int> groups;
+        for (const auto& cam : {camera(), camera(1280, 240, 1, 1, 4000), camera(640, 480, 2, 1, 160)}) {
+            run.draw(frame(cam));
+            ASSERT_TRUE(run.layer.squares());
+            EXPECT_TRUE(run.layer.node()->profiles().entries().empty()) << "no blocks under the squares";
+            const auto view = run.layer.tpo().sessionViewForTest(Start);
+            ASSERT_TRUE(view);
+            groups.insert(view->group);
+            const auto& lines = view->lines;
+            ASSERT_EQ(lines.count, 5);
+            EXPECT_DOUBLE_EQ(lines.lines[0].ticks, double(va.poc) + 0.5);
+            EXPECT_DOUBLE_EQ(lines.lines[1].ticks, double(va.highRow + 1));
+            EXPECT_DOUBLE_EQ(lines.lines[2].ticks, double(va.lowRow));
+            EXPECT_DOUBLE_EQ(lines.lines[3].ticks, double(ib.highRow + 1));
+            EXPECT_DOUBLE_EQ(lines.lines[4].ticks, double(ib.lowRow));
+            EXPECT_GT(view->histogramBars, 0);
+        }
+        EXPECT_GT(groups.size(), 1u) << "the zooms must exercise different row groupings";
+    }
+}
+TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
+    const auto cam = camera(); // one day over 640 px: a 15-minute period is 6.67 px
+    const double periodPx = 640.0 / 96;
+    const double tpoPx = 640.0 * pr::kTpoShare - TpoOverlayRenderer::kSplitTpoGapSquares * periodPx;
+    auto partial = std::make_shared<ProfileSnapshot>(); partial->symbol = "BTC-USD";
+    partial->profiles.push_back(profile_scene::result(Start, Coverage::Building)); // 48 periods so far
+    TpoRun shortRun(partial); shortRun.draw(frame(cam));
+    auto view = shortRun.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(view);
+    ASSERT_LE(view->maxCount * periodPx, tpoPx);
+    EXPECT_DOUBLE_EQ(view->cellW, periodPx);
+    TpoRun fullRun(snapshot()); fullRun.draw(frame(cam));
+    view = fullRun.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(view);
+    ASSERT_GT(view->maxCount * periodPx, tpoPx);
+    EXPECT_LT(view->cellW, periodPx);
+    EXPECT_NEAR(view->cellW * view->maxCount, tpoPx, 1e-9) << "the longest row ends where the histogram slot begins";
+    // Mirrored histogram: bars hang from the right anchor, four squares before the session end,
+    // and the longest reaches the slot's left edge, 2.5 squares after the widest TPO row.
+    EXPECT_NEAR(view->slotRight, 640 - TpoOverlayRenderer::kSplitEndGapSquares * periodPx, 0.5);
+    EXPECT_NEAR(view->slotLeft, 640 * pr::kTpoShare, 0.5);
+    EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight) << "every bar ends at the right anchor";
+    EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft) << "the session's longest bar fills the slot";
+    EXPECT_GE(view->slotLeft - view->cellW * view->maxCount, 2 * periodPx);
+    EXPECT_GT(TpoOverlayRenderer::kSplitEndGapSquares, TpoOverlayRenderer::kSplitTpoGapSquares)
+        << "the gap to the next session reads clearly larger than the TPO-histogram gap";
+    // Thirty-minute squares: twice as wide, statistics unchanged.
+    TpoRun wide(partial); wide.layer.presentation().periodMs = 30 * p::MinuteMs; wide.draw(frame(cam));
+    const auto wideView = wide.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(wideView);
+    EXPECT_DOUBLE_EQ(wideView->cellW, 2 * periodPx);
+    EXPECT_EQ(wideView->lines, shortRun.layer.tpo().sessionViewForTest(Start)->lines);
+}
+TEST(ProfileLayer, FarZoomFallsBackToBlocksAndTpoStaysInsideThePricePane) {
+    TpoRun run(snapshot());
+    auto far = frame(camera(640, 240, 1, 12)); // 12 days: a period is 0.56 px
+    far.context.surfaceBounds = {15, 20, 640, 240}; far.context.itemBounds = {35, 45, 580, 215};
+    run.draw(far);
+    EXPECT_FALSE(run.layer.squares());
+    EXPECT_EQ(run.layer.node()->profiles().entries().size(), 1u);
+    auto near = frame(camera());
+    near.context.surfaceBounds = far.context.surfaceBounds; near.context.itemBounds = far.context.itemBounds;
+    run.draw(near);
+    EXPECT_TRUE(run.layer.squares());
+    EXPECT_TRUE(run.layer.node()->profiles().entries().empty());
+    // Squares, letters, histogram and stats all hang below the layer's pane clip.
+    auto* clip = static_cast<QSGClipNode*>(run.root->firstChild());
+    EXPECT_EQ(clip->clipRect(), QRectF(35, 45, 580, 215));
+    ASSERT_EQ(clip->childCount(), 2); // blocks node, then the TPO subtree
+    EXPECT_EQ(run.root->childCount(), 1);
+}
+TEST(ProfileLayer, VolumeWithoutEngineValueAreaDrawsNoPocOrValueArea) {
+    // Unknown-side prints only: the engine has a Time POC/VA but no Volume one.
+    const auto grid = *p::productGrid("BTC-USD");
+    std::vector<p::Slab> slabs;
+    std::vector<sentinel::flow::FlowBar> bars(96);
+    for (int period = 0; period < 96; ++period) {
+        auto& bar = bars[size_t(period)];
+        const auto t = Start + period * p::DefaultPeriodLen;
+        bar.startMs = t; bar.timeframeMs = p::MinuteMs; bar.nativeTick = 10;
+        bar.priceScale = grid.priceScale; bar.baseScale = grid.baseScale;
+        const int low = period % 5, high = 8 + period % 7;
+        bar.lowRow = 10000 + low; bar.low = double(bar.lowRow) * 10; bar.high = (10000 + high) * 10.;
+        bar.count = 2; bar.baseVolume = 7;
+        for (int row = low; row <= high; ++row) bar.rows.push_back({uint16_t(row - low), 0, 0, 1, 1});
+        std::vector<p::MinuteInput> minutes;
+        for (int m = 0; m < 15; ++m) minutes.push_back({t + m * p::MinuteMs, p::MinuteState::Complete, m == 0 ? &bar : nullptr});
+        slabs.push_back(p::buildSlab({grid, t, p::DefaultPeriodLen}, minutes, 1));
+    }
+    std::vector<const p::Slab*> borrowed;
+    for (const auto& slab : slabs) borrowed.push_back(&slab);
+    auto profile = std::make_shared<const p::Profile>(p::fold(grid, {Start, Start + Day, p::DefaultPeriodLen}, borrowed));
+    ProfileResult result{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume),
+                         Start + Day, profilePeriods(borrowed)};
+    ASSERT_TRUE(result.time.valueArea); ASSERT_FALSE(result.volume.valueArea);
+    auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
+    snapshot->profiles.push_back(result);
+    TpoRun volume(snapshot, pr::Measure::Volume); volume.draw(frame(camera(640, 240, 1, 1, 200)));
+    const auto view = volume.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(view);
+    ASSERT_EQ(view->lines.count, 2) << "only the engine IB; no POC/VAH/VAL from the display model";
+    EXPECT_EQ(view->lines.lines[0].level, tpo::Level::Ibh);
+    TpoRun time(snapshot, pr::Measure::Time); time.draw(frame(camera(640, 240, 1, 1, 200)));
+    EXPECT_EQ(time.layer.tpo().sessionViewForTest(Start)->lines.count, 5);
+}
+TEST(ProfileLayer, SquaresAndBlocksSwitchWithHysteresis) {
+    // One day across `width` px: a 15-minute period is width / 96 px.
+    TpoRun run(snapshot());
+    const auto at = [&](double periodPx) {
+        run.draw(frame(camera(periodPx * 96, 240)));
+        return run.layer.squares();
+    };
+    EXPECT_FALSE(at(2.9)) << "enters squares only at 3 px";
+    EXPECT_TRUE(at(3.1));
+    EXPECT_TRUE(at(2.9)) << "stays in squares just under the entry width";
+    EXPECT_TRUE(at(2.6));
+    EXPECT_FALSE(at(2.4)) << "leaves below 2.5 px";
+    EXPECT_FALSE(at(2.9)) << "stays in blocks until 3 px again";
+    EXPECT_TRUE(at(3.05));
+}
+TEST(ProfileScene, UnchangedFramesDoNotReconcileAndCachedConversionsOwnTheirSource) {
+    auto all = std::make_shared<ProfileSnapshot>(); all->symbol = "BTC-USD";
+    for (int i = 0; i < 5; ++i) all->profiles.push_back(profile_scene::result(Start + (i - 2) * Day));
+    std::weak_ptr<const p::Profile> held = all->profiles[2].profile;
+    pr::TpoScene scene;
+    ASSERT_TRUE(scene.update(all, Start + 1, Start + Day - 1, pr::Measure::Time, p::DefaultPeriodLen));
+    const auto reconciles = scene.reconciles(), conversions = scene.conversions();
+    for (int pan = 0; pan < 10; ++pan) // pans inside one session: nothing to reconcile
+        EXPECT_FALSE(scene.update(all, Start + pan * p::HourMs, Start + pan * p::HourMs + 6 * p::HourMs,
+                                  pr::Measure::Time, p::DefaultPeriodLen));
+    EXPECT_EQ(scene.reconciles(), reconciles);
+    EXPECT_TRUE(scene.update(all, Start + 1, Start + 2 * Day - 1, pr::Measure::Time, p::DefaultPeriodLen));
+    EXPECT_EQ(scene.conversions(), conversions + 1) << "only the session that entered converts";
+    // Publications that arrive while the squares are inactive (blocks, layer off) never reach the
+    // scene; the cached conversion keeps its source alive, so no new profile can take its address.
+    all.reset();
+    EXPECT_FALSE(held.expired());
+}
+TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
+    chart::ChartLayers layers; chart::LayerVisibility visibility;
+    int updates = 0;
+    visibility.requestUpdate = [&updates] { ++updates; };
+    auto& layer = layers.profiles;
+    int64_t now = Start + Day - 30; // 30 ms before midnight, nothing else happens
+    layer.presentation().clock = [&now] { return now; };
+    layer.presentation().look = pr::Look::Blocks;
+    layer.bind(layers.profileFeed, visibility);
+    visibility.setProfilesEnabled(true);
+    auto scene = std::make_shared<ProfileSnapshot>(); scene->symbol = "BTC-USD";
+    scene->profiles.push_back(profile_scene::result(Start, Coverage::Building));
+    layer.mailbox().post(scene);
+    layer.armLiveBoundary(scene);
+    ASSERT_TRUE(layer.liveBoundaryArmed());
+    const auto f = frame();
+    layer.sync(f);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    layer.updateNodes(f, context);
+    ASSERT_EQ(layer.node()->profiles().entries().size(), 1u);
+    EXPECT_GE(layer.node()->profiles().entries()[0].projection.liveEdge, 0);
+    const int before = updates;
+    now = Start + Day + 1; // midnight passes with no publication and no input
+    ASSERT_TRUE(QTest::qWaitFor([&] { return updates > before; }, 2000));
+    layer.sync(f); layer.updateNodes(f, context);
+    EXPECT_LT(layer.node()->profiles().entries()[0].projection.liveEdge, 0) << "yesterday's mark is gone";
+}
+TEST(ProfileControls, HeaderToggleEnablesTheFeed) {
+    HeaderStripModel header; header.setChartAttached(true);
+    chart::ChartLayers layers; chart::LayerVisibility visibility;
+    layers.profiles.bind(layers.profileFeed, visibility);
+    // HeatmapChartControls::setHeader forwards the toggle to the layer set.
+    QObject::connect(&header, &HeaderStripModel::profilesToggled, &visibility, &chart::LayerVisibility::setProfilesEnabled);
+    QSignalSpy changed(&header, &HeaderStripModel::profilesChanged);
+    header.toggleLayer("profiles", true);
+    EXPECT_TRUE(header.profiles()); EXPECT_EQ(changed.count(), 1);
+    EXPECT_TRUE(visibility.profilesEnabled()); EXPECT_TRUE(layers.profileFeed.enabled());
+    EXPECT_FALSE(header.tpo());
+    header.toggleLayer("profiles", false);
+    EXPECT_FALSE(layers.profileFeed.enabled());
+    header.setChartAttached(false); header.toggleLayer("profiles", true);
+    EXPECT_FALSE(layers.profileFeed.enabled()) << "no chart, no toggle";
 }
 TEST(ProfileLayer, DefaultOffToggleOwnsFeedAndLazyContainer) {
     chart::ChartLayers layers;

@@ -255,6 +255,11 @@ void HeaderStripModel::emitLayer(int field, bool on) {
 void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
     if (!m_chartAttached) return; // only search, layouts, fullscreen and settings stay live
     sLog_App("ui: header layer=" << layer.toStdString() << " checked=" << on);
+    if (layer == QLatin1String("profiles")) { // independent of the primary layer modes
+        setProfileState(on, m_profileMeasure);
+        emit profilesToggled(on);
+        return;
+    }
     auto mode = m_mode;
     int field = -2;
     const std::pair<const char *, bool ModeState::*> layers[] = {
@@ -755,6 +760,8 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
     if (which == QLatin1String("candleStyle")) return popup(m_stylesMenu, anchor, false);
     if (which == QLatin1String("tpoSession")) return popup(m_sessionsMenu, anchor, false);
     if (which == QLatin1String("tpoLayout")) return popup(m_tpoLayoutsMenu, anchor, false);
+    if (which == QLatin1String("profileMeasure"))
+        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileMeasure"), anchor, false);
 }
 
 void HeaderStripModel::showLayoutsMenu() { openMenu(QStringLiteral("layouts"), control("headerLayouts")); }
@@ -871,4 +878,5 @@ void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {
     if (m_profiles == enabled && m_profileMeasure == measure) return;
     m_profiles = enabled; m_profileMeasure = measure;
     refreshControlsMenu();
+    emit profilesChanged();
 }

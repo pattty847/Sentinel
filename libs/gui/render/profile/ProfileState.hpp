@@ -1,13 +1,28 @@
 #pragma once
 #include "ProfileGeometry.hpp"
+#include "chart/core/TpoStyle.hpp"
 #include <QColor>
+#include <functional>
 #include <mutex>
 
 namespace profile_render {
+// Tpo: the TPO look (squares, letters, levels, IB, histogram) once a period is at least
+// kSquaresEnterPx wide, back to blocks only below kSquaresLeavePx (no flicker at the edge).
+// Blocks: always the GPU blocks.
+enum class Look { Tpo, Blocks };
+inline constexpr double kSquaresEnterPx = 3.0, kSquaresLeavePx = 2.5;
+inline constexpr double kTpoShare = 2.0 / 3.0;
 struct Presentation {
     bool enabled = false;
     Measure measure = Measure::Time;
     std::array<QColor, 3> colors;
+    Look look = Look::Tpo;
+    int64_t periodMs = sentinel::profile::DefaultPeriodLen; // TPO square width (15 or 30 min)
+    tpo::StyleModel tpoLook = tpo::presetStyle(tpo::Preset::Letters);
+    tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
+    // Wall clock (epoch ms) that picks the live session: the calendar session containing now.
+    // Empty means QDateTime::currentMSecsSinceEpoch(); tests and goldens inject one.
+    std::function<int64_t()> clock;
 };
 class Mailbox {
 public:

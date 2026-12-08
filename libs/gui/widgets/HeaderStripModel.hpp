@@ -46,6 +46,8 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
     Q_PROPERTY(bool tpo READ tpo NOTIFY modeChanged)
     Q_PROPERTY(bool volumeProfile READ volumeProfile NOTIFY modeChanged)
+    Q_PROPERTY(bool profiles READ profiles NOTIFY profilesChanged)
+    Q_PROPERTY(QString profileMeasure READ profileMeasureText NOTIFY profilesChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
     Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
@@ -112,6 +114,8 @@ public:
     void setProfileState(bool enabled, const QString& measure);
     bool tpo() const { return m_mode.tpo; }
     bool volumeProfile() const { return m_mode.volumeProfile; }
+    bool profiles() const { return m_profiles; }
+    QString profileMeasureText() const { return m_profileMeasure == QLatin1String("volume") ? "Volume" : "Time"; }
     void setModeState(const ModeState &mode);
     const ModeState &modeState() const { return m_mode; }
     void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled, bool tpoEnabled,
@@ -234,6 +238,7 @@ signals:
     void candleStyleChanged();
     void rangeChanged();
     void tpoChanged();
+    void profilesChanged();
     void fullscreenChanged();
 
 protected:

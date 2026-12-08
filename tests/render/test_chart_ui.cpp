@@ -449,6 +449,40 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
 
 // "On" is never a box. Every on layer has the amber word and underline, regardless
 // of the mode controller's primary field. The current timeframe has a teal underline.
+// The trade-feed profiles toggle sits next to TPO and VP and marks like them; its
+// measure choice appears only while it is on.
+TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
+    StripView strip(1920);
+    strip.model.setChartAttached(true);
+    strip.model.setModeState({true, true, false, false, true});
+    settleViews();
+    auto *toggle = strip.control("headerProfiles");
+    ASSERT_TRUE(toggle);
+    const auto mark = [&] { return toggle->property("mark").toString(); };
+    const auto ink = [&] { return toggle->property("ink").value<QColor>(); };
+    EXPECT_EQ(mark(), "");
+    EXPECT_EQ(ink(), QColor("#9AA5B1")) << "off: dim word";
+    EXPECT_EQ(strip.control("headerProfileMeasure"), nullptr) << "hidden while profiles are off";
+    QSignalSpy toggled(&strip.model, &HeaderStripModel::profilesToggled);
+    strip.click("headerProfiles");
+    ASSERT_EQ(toggled.count(), 1);
+    EXPECT_TRUE(toggled[0][0].toBool());
+    EXPECT_TRUE(strip.model.profiles());
+    EXPECT_EQ(mark(), "layer");
+    EXPECT_EQ(toggle->findChild<QQuickItem *>("mark")->property("color").value<QColor>(), QColor("#C58A1E"));
+    EXPECT_EQ(ink(), QColor("#F2A33A"));
+    ASSERT_TRUE(strip.control("headerProfileMeasure"));
+    EXPECT_EQ(strip.control("headerProfileMeasure")->property("text").toString(), "Time");
+    strip.model.setProfileState(true, "volume");
+    settleViews();
+    EXPECT_EQ(strip.control("headerProfileMeasure")->property("text").toString(), "Volume");
+    EXPECT_FALSE(strip.model.tpo()) << "profiles never change the primary layer modes";
+    strip.click("headerProfiles");
+    ASSERT_EQ(toggled.count(), 2);
+    EXPECT_FALSE(toggled[1][0].toBool());
+    EXPECT_EQ(mark(), "");
+}
+
 // Hover fills but keeps the ink; a disabled control is dim and unmarked.
 TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     StripView strip(1920);
@@ -591,7 +625,7 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
         lastX = x;
     }
     const QStringList expected{"headerSymbol", "headerCandles", "headerHeatmap", "headerFootprint", "headerTpo",
-                               "headerVolumeProfile", "headerTimeframe100", "headerTimeframe1000",
+                               "headerVolumeProfile", "headerProfiles", "headerTimeframe100", "headerTimeframe1000",
                                "headerTimeframe60000", "headerTimeframe300000", "headerTimeframe900000",
                                "headerTimeframe3600000", "headerTimeframe14400000", "headerTimeframe86400000",
                                "headerTick", "headerCandleStyle", "headerLiquidityRange", "headerTpoSession",
@@ -795,7 +829,7 @@ TEST(ChartHeader, TabScrollsEachControlIntoViewAtTheNarrowestDock) {
 // Each menu opens under the strip control that asked, as a native QMenu: left-aligned
 // under drop-downs, right-aligned under the gear and layouts.
 TEST(ChartHeader, MenusOpenUnderTheirControl) {
-    StripView strip(780); // inside the offscreen screen, so no menu is moved to fit
+    StripView strip(790); // inside the offscreen screen (no menu is moved to fit), every fixed control shown
     HeatmapChartControls::MenuHooks hooks;
     hooks.saveLayout = [] {};
     TempStore t;

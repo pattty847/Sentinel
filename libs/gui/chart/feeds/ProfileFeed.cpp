@@ -84,9 +84,17 @@ QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {
     const auto& d = result.profile->data();
     const auto& c = d.coverage;
     const QString state = c.hasHoles() ? "hole" : c.building() ? "building" : "complete";
+    qint64 traded = 0, occupied = 0;
+    if (result.periods)
+        for (const auto& period : *result.periods) {
+            traded += !period.rows.empty();
+            for (const auto& run : period.rows) occupied += run.highRow - run.lowRow + 1;
+        }
     return {{"startMs", qint64(d.spec.t0)}, {"endMs", qint64(d.spec.t1)}, {"periodLenMs", qint64(d.spec.periodLen)},
         {"tickUnits", qint64(d.grid.profileTick)}, {"priceScale", qint64(d.grid.priceScale)}, {"baseScale", qint64(d.grid.baseScale)},
         {"time", statsJson(result.time)}, {"volume", statsJson(result.volume)},
+        {"periods", QJsonObject{{"count", qint64(result.periods ? result.periods->size() : 0)},
+                                {"traded", traded}, {"occupiedRows", occupied}}},
         {"coverage", QJsonObject{{"state", state}, {"completeMinutes", qint64(c.complete)},
             {"unrecordedMinutes", qint64(c.unrecorded)}, {"partialMinutes", qint64(c.partial)},
             {"buildingMinutes", qint64(c.live)}}}};

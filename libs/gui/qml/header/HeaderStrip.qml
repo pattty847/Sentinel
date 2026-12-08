@@ -17,6 +17,8 @@ Item {
     property bool footprint: false
     property bool tpo: false
     property bool volumeProfile: false
+    property bool profiles: false
+    property string profileMeasure: "Time"
     property bool tickAvailable: true
     property string tickText: "$5"
     property string tickWarning: ""
@@ -58,6 +60,8 @@ Item {
     signal footprintToggled(bool on)
     signal tpoToggled(bool on)
     signal volumeProfileToggled(bool on)
+    signal profilesToggled(bool on)
+    signal profileMeasureMenuRequested(Item anchor)
     signal tickMenuRequested(Item anchor)
     signal candleStyleMenuRequested(Item anchor)
     signal liquidityPressed(int handle, real position)
@@ -250,6 +254,14 @@ Item {
                 HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
                 HButton { objectName: "headerTpo"; segment: true; text: "TPO"; tip: "TPO"; checked: root.tpo; forceState: root.labForce.tpo || ""; onClicked: root.tpoToggled(!root.tpo) }
                 HButton { objectName: "headerVolumeProfile"; segment: true; text: "VP"; tip: "Volume profile"; checked: root.volumeProfile; forceState: root.labForce.vp || ""; onClicked: root.volumeProfileToggled(!root.volumeProfile) }
+                HButton { objectName: "headerProfiles"; segment: true; text: "MP"; tip: "Market profile from the trade feed (TPO and volume)"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
+                HButton {
+                    objectName: "headerProfileMeasure"
+                    visible: root.profiles
+                    caption: "Measure"; text: root.profileMeasure; chevron: true; value: true
+                    tip: "Profile measure: Time (TPO) or Volume"; accessibleName: "Profile measure"
+                    onClicked: root.profileMeasureMenuRequested(this)
+                }
             }
             HDivider {}
             component TfRow: Row {

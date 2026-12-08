@@ -6,6 +6,7 @@
 #include "render/heatmap/HeatmapSettingsStore.hpp"
 #include "servermodel/SessionManager.hpp"
 #include "SentinelLogging.hpp"
+#include <QSignalBlocker>
 #include <algorithm>
 #include <cmath>
 
@@ -15,6 +16,7 @@ ChartLookSettings::ChartLookSettings(ChartLayers& layers) : profiles(layers.prof
     profiles.setValueAreaColor(profileValueArea());
     profiles.setPocColor(profilePoc());
     layers.profileFeed.setLookSettings(&profiles);
+    syncProfileTpo();
     connect(&profiles, &ProfileLookSettings::changed, this, [this] { update(); });
 }
 void ChartLookSettings::setInitialTone(const ClientConfig& config) {
@@ -111,6 +113,7 @@ void ChartLookSettings::applyTpoConfig(const ClientTpoConfig& config) {
     style.rowPx = config.rowPx;
     style.maxSessions = config.sessions;
     layers_.tpo.renderer.setStyle(style);
+    syncProfileTpo();
     const int sessionType = tpo::parseSessionType(config.session, 4);
     const int period = static_cast<int>(tpo::resolvePeriodMs(
         sessionType, static_cast<int64_t>(std::max(1, config.periodMinutes)) * 60000));
@@ -183,6 +186,7 @@ bool ChartLookSettings::applyTpoLook(const tpo::StyleModel& look) {
     if (style.look == look) return false;
     style.look = look;
     layers_.tpo.renderer.setStyle(style);
+    syncProfileTpo();
     sLog_Render("TPO style: preset=" << tpoPreset() << " theme=" << tpo::themeName(look.theme)
                 << " letters=" << look.letters.visible << " reach=" << tpo::reachName(look.reach));
     update();
@@ -191,6 +195,15 @@ bool ChartLookSettings::applyTpoLook(const tpo::StyleModel& look) {
 }
 
 void ChartLookSettings::setTpoStyleStore(std::shared_ptr<TpoStyleStore> store) { tpoStore_ = std::move(store); }
+
+void ChartLookSettings::syncProfileTpo() {
+    const auto rgba = [](const QColor& c) {
+        return tpo::Rgba{uint8_t(c.red()), uint8_t(c.green()), uint8_t(c.blue()), 255};
+    };
+    // Every caller requests its own update, after its notices.
+    const QSignalBlocker quiet(&profiles);
+    profiles.setTpoLook(tpoLook(), rgba(footprintBuyAggr()), rgba(footprintSellAggr()));
+}
 
 tpo::StyleModel ChartLookSettings::tpoLook() const { return layers_.tpo.renderer.style().look; }
 

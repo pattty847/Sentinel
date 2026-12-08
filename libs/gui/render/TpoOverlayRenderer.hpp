@@ -8,10 +8,15 @@
 
 #include <QByteArray>
 #include <QRectF>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 class ChartTextAtlas;
@@ -59,8 +64,16 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  * QSGTransformNode; cells and glyphs are rebuilt only when that session's data,
  * the row grouping, the cell size (zoom), the layout or the theme change.
  *
- * Threading: enqueue()/setStyle() on the GUI thread; everything else on the
- * render thread inside updatePaintNode.
+ * Input: one neutral session shape (start, end, period, occupied base rows per period).
+ * The server wire path fills it from enqueue(); the profile layer hands sessions of the
+ * trade-flow engine through setScene(), with the engine's fixed-tick levels (which then
+ * replace ProfileRows' own value area and initial balance) and per-row buy/sell volume.
+ * Scene sessions use the session split when Style::tpoShare > 0: squares one period wide
+ * packed from the session start in its left share, squeezed only when the longest row would
+ * reach the volume histogram drawn in the rest, plus an initial-balance bar and a stats box.
+ *
+ * Threading: enqueue()/setStyle() on the GUI thread; everything else (setScene included) on
+ * the render thread inside updatePaintNode.
  */
 class TpoOverlayRenderer {
 public:
@@ -83,7 +96,39 @@ public:
         tpo::StyleModel look = tpo::presetStyle(tpo::Preset::Letters);
         double rowPx = 13.0;    // minimum display row height before rows merge
         int maxSessions = 5;
+        // Session split for scene sessions; 0 keeps the classic split/collapsed layouts.
+        double tpoShare = 0.0;
+        tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
     };
+
+    // Session split, in squares (period widths): the gap between the TPO's widest row and the
+    // histogram slot, and between the histogram's right anchor and the session end.
+    static constexpr double kSplitTpoGapSquares = 2.5;
+    static constexpr double kSplitEndGapSquares = 4.0;
+    // Width the TPO squares may fill: its share of the session minus the gap to the histogram.
+    static double splitTpoWidth(double sessionPx, double periodPx, double tpoShare) {
+        return std::max(0.0, sessionPx * tpoShare - kSplitTpoGapSquares * periodPx);
+    }
+
+    // Neutral session input of the scene path. Rows are base rows below the scene's top
+    // row: base row i is the absolute fixed-tick row L = topAbs - i - 1.
+    struct SessionInput {
+        int64_t startMs = 0, endMs = 0, periodMs = 0;
+        std::vector<std::vector<int>> rowsByPeriod;
+        std::optional<tpo::FixedLevels> levels;  // the engine's levels on the fixed tick
+        int64_t volumeLowAbs = 0;                // absolute row of buy[0] and sell[0]
+        std::vector<double> buy, sell;           // per fixed-tick row
+        std::vector<std::pair<std::string, std::string>> stats; // stats box: label, value
+        uint64_t version = 0;                    // differs whenever any field differs
+    };
+    struct SceneInput {
+        double tick = 0.0;   // price of one base row
+        int64_t topAbs = 0;  // absolute row just above every session's highest row
+        std::vector<std::shared_ptr<const SessionInput>> sessions;  // ascending start
+    };
+    // Render thread, before render(). Replaces the retained sessions with the scene's; a
+    // session whose version is unchanged keeps its built geometry.
+    void setScene(const SceneInput& scene);
 
     TpoOverlayRenderer();
     ~TpoOverlayRenderer();
@@ -123,6 +168,18 @@ public:
         const QSGGeometryNode* levelGeometry = nullptr;
     };
     SessionNodes sessionNodesForTest(int64_t sessionStartMs) const;
+    // Scene sessions: the drawn level lines (ticks, absolute rows) and square width (px).
+    struct SessionView {
+        tpo::LevelLines lines;
+        double cellW = 0.0;
+        int group = 0;
+        int histogramBars = 0;
+        int maxCount = 0;
+        // Session-local px: the slot, the leftmost bar start and the leftmost bar end.
+        double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
+        bool statsBox = false;
+    };
+    std::optional<SessionView> sessionViewForTest(int64_t sessionStartMs) const;
 
 private:
     struct LayoutKey {
@@ -134,9 +191,12 @@ private:
         bool snapX = true, snapY = true;
         tpo::Layout layout = tpo::Layout::Collapsed;
         tpo::StyleModel look;
-        double sessionPx = 0.0;  // session width; only when level lines reach the session
+        double sessionPx = 0.0;  // session width; when level lines or the split use it
         bool text = false;
         double textPx = 0.0;
+        double tpoShare = 0.0;
+        tpo::Rgba buyColor, sellColor;
+        bool stats = false;
         bool operator==(const LayoutKey&) const = default;
     };
 
@@ -174,6 +234,15 @@ private:
         std::vector<ChartGlyphInstance> darkGlyphs;
         std::vector<ChartGlyphInstance> approxLightGlyphs;
         std::vector<ChartGlyphInstance> approxDarkGlyphs;
+        // Scene path only.
+        std::shared_ptr<const SessionInput> input;
+        QSGGeometryNode* histogram = nullptr;  // volume bars, IB bar, stats box
+        ChartTextNode* statsText = nullptr;
+        int histogramCapacity = 0;
+        int histogramBars = 0;
+        bool statsBox = false;
+        double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
+        std::vector<ChartGlyphInstance> statsGlyphs;
     };
 
     struct GroupKey {
@@ -198,6 +267,9 @@ private:
 
     void ensureProfile(Session& session, int64_t topAbs, int group);
     void rebuildLevels(Session& session, const LayoutKey& key, int64_t topAbs, double basePx);
+    void rebuildHistogram(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
+                          int64_t topAbs, double basePx);
+    double splitCellW(const Session& session, double pxPerMs, const Style& style) const;
     TagKey tagKey(const Session* tagged, const TimeAxisMapping& mapping, bool metrics, const QRectF& bounds) const;
     void updateTags(const ChartTextAtlas& atlas, const TagKey& key);
     int chooseRowGroup(double basePx, double pxPerMs, int64_t topAbs, const Style& style);
@@ -242,4 +314,7 @@ private:
     int m_group = 1;
     chart::ChartTextRule m_textRule;
     chart::ChartTextFit m_textFit;
+    bool m_sceneMode = false;
+    int64_t m_sceneTop = 0;
+    std::vector<double> m_rowBuy, m_rowSell;  // histogram scratch, reused
 };
