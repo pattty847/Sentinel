@@ -827,3 +827,72 @@ TEST_F(FlowFetch, NonRetryingBackgroundWantsPreserveFailuresAndUnchangedPlans) {
     EXPECT_FALSE(fetch->blocked(key()));
     EXPECT_GT(transport.requests.size(),3u); // a new epoch releases the terminal failure
 }
+
+TEST(FlowChunkCache, ColdPutsAreEvictedBeforeWarmUnwantedChunks) {
+    const auto one=body(key())->body->storageBytes;
+    f::FlowChunkCache cache(4*one);
+    for (int h:{0,1}) { const auto r=body(key(h)); cache.put(key(h),r->body,1,r->frame.contentHash); }
+    for (int h=10;h<16;++h) {
+        const auto r=body(key(h)); ASSERT_EQ(r->body->storageBytes,one);
+        cache.put(key(h),r->body,1,r->frame.contentHash,f::FlowChunkCache::Insert::Cold);
+    }
+    EXPECT_TRUE(cache.inspect(key(0))); EXPECT_TRUE(cache.inspect(key(1)));
+    EXPECT_EQ(cache.stats().entries,4u); EXPECT_LE(cache.stats().bytes,4*one);
+    EXPECT_TRUE(cache.inspect(key(10))); EXPECT_TRUE(cache.inspect(key(11))); // older cold entries kept their place
+}
+
+TEST(FlowChunkCache, ColdRePutKeepsAnExistingEntrysPosition) {
+    const auto one=body(key())->body->storageBytes;
+    f::FlowChunkCache cache(3*one);
+    for (int h:{0,1,2}) { const auto r=body(key(h)); cache.put(key(h),r->body,1,r->frame.contentHash); } // LRU 2,1,0
+    const auto revised=body(key(1),1,200); ASSERT_EQ(revised->body->storageBytes,one);
+    cache.put(key(1),revised->body,1,revised->frame.contentHash,f::FlowChunkCache::Insert::Cold);
+    EXPECT_EQ(cache.inspect(key(1))->hash,revised->frame.contentHash);
+    const auto d=body(key(3)); cache.put(key(3),d->body,1,d->frame.contentHash);
+    // Not moved to the cold end: 0, not 1, is evicted first.
+    EXPECT_FALSE(cache.inspect(key(0))); EXPECT_TRUE(cache.inspect(key(1)));
+    const auto e=body(key(4)); cache.put(key(4),e->body,1,e->frame.contentHash);
+    // Not moved to the front either: 1 goes before the older warm 2.
+    EXPECT_FALSE(cache.inspect(key(1))); EXPECT_TRUE(cache.inspect(key(2)));
+    EXPECT_EQ(cache.stats().bytes,3*one);
+}
+
+TEST_F(FlowFetch, BackgroundHistoryDoesNotFlushReleasedForegroundChunks) {
+    const auto one=body(key())->body->storageBytes;
+    cache.setBudget(4*one); online(available(24));
+    auto profile=view(0,24); profile.padding=false; profile.background=true;
+    profile.hours=std::vector<int64_t>{}; fetch->want(3,profile,false); // keeps availability subscribed
+    auto footprint=view(0,2); footprint.padding=false; fetch->want(1,footprint); drain();
+    ASSERT_EQ(transport.requests.size(),1u); answer(transport.requests[0]);
+    fetch->release(1); drain(); // recently viewed, unwanted, still cached
+    ASSERT_TRUE(cache.inspect(key(0))); ASSERT_TRUE(cache.inspect(key(1)));
+    for (int h=10;h<20;h+=2) { // pending batches, each released once the next is wanted
+        profile.hours=std::vector<int64_t>{T+h*H,T+(h+1)*H}; ASSERT_TRUE(fetch->want(3,profile,false)); drain();
+        const auto r=transport.requests.back(); ASSERT_EQ(r.keys.size(),2u); answer(r);
+        EXPECT_TRUE(cache.inspect(key(h))); EXPECT_TRUE(cache.inspect(key(h+1)));
+    }
+    profile.hours=std::vector<int64_t>{}; fetch->want(3,profile,false); drain();
+    EXPECT_TRUE(cache.read(key(0))); EXPECT_TRUE(cache.read(key(1)));
+    EXPECT_LE(cache.stats().bytes,4*one);
+}
+
+TEST_F(FlowFetch, BackgroundCacheHitDoesNotWarmItsKey) {
+    const auto one=body(key())->body->storageBytes;
+    cache.setBudget(3*one); online(available(24));
+    auto profile=view(0,24); profile.padding=false; profile.background=true;
+    profile.hours=std::vector<int64_t>{}; fetch->want(3,profile,false); // keeps availability subscribed
+    auto footprint=view(0,2); footprint.padding=false; fetch->want(1,footprint); drain();
+    answer(transport.requests.back()); fetch->release(1); drain();
+    profile.hours=std::vector<int64_t>{T+10*H}; fetch->want(3,profile,false); drain();
+    answer(transport.requests.back()); ASSERT_TRUE(cache.inspect(key(10)));
+    const auto hits=fetch->stats().cacheHits;
+    const auto requests=transport.requests.size();
+    fetch->want(3,profile); drain(); // retrying want replans: a cache hit on hour 10
+    EXPECT_EQ(fetch->stats().cacheHits,hits+1); EXPECT_EQ(transport.requests.size(),requests);
+    profile.hours=std::vector<int64_t>{}; fetch->want(3,profile,false); drain();
+    // A new foreground chunk pushes the cache over budget: the background hour goes first.
+    auto next=view(2,3); next.padding=false; fetch->want(1,next); drain();
+    answer(transport.requests.back()); fetch->release(1); drain();
+    EXPECT_FALSE(cache.inspect(key(10)));
+    EXPECT_TRUE(cache.inspect(key(0))); EXPECT_TRUE(cache.inspect(key(1))); EXPECT_TRUE(cache.inspect(key(2)));
+}

@@ -9,6 +9,8 @@
 // all new admissions until another reply arrives or the hold expires
 // (kBusyHoldMs doubling per refused round to kBusyHoldMaxMs); a stored reply
 // ends the hold and resets its length.
+// Background-only demand (best tier >= 3) stores cold and its cache hits do not
+// touch the LRU, so background history never pushes out recently viewed chunks.
 #include "FlowChunkCache.hpp"
 #include "FlowChunkPlan.hpp"
 #include "protocol/ChunkClientTransport.hpp"

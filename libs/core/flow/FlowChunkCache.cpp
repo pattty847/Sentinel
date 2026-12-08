@@ -19,16 +19,19 @@ std::optional<FlowChunkCache::Entry> FlowChunkCache::inspect(const Key& key) con
     const auto it = entries_.find(key);
     return it == entries_.end() ? std::nullopt : std::optional(it->second.value);
 }
-void FlowChunkCache::put(const Key& key, Body body, uint64_t epoch, uint64_t hash) {
+void FlowChunkCache::put(const Key& key, Body body, uint64_t epoch, uint64_t hash, Insert at) {
     if (!body) return;
     std::lock_guard lock(mutex_);
+    ++generation_; bytes_ += body->storageBytes;
     if (auto it = entries_.find(key); it != entries_.end()) {
         bytes_ -= it->second.value.body->storageBytes;
-        lru_.erase(it->second.lru); entries_.erase(it);
+        if (at == Insert::Warm) lru_.splice(lru_.begin(), lru_, it->second.lru);
+        it->second.value = {std::move(body), epoch, hash, false, false};
+    } else {
+        const auto lru = lru_.insert(at == Insert::Warm ? lru_.begin() : lru_.end(), key);
+        entries_.emplace(key, Node{{std::move(body), epoch, hash, false, false}, lru});
     }
-    ++generation_;
-    lru_.push_front(key); bytes_ += body->storageBytes;
-    entries_.emplace(key, Node{{std::move(body), epoch, hash, false, false}, lru_.begin()}); evict();
+    evict();
 }
 bool FlowChunkCache::confirm(const Key& key, uint64_t hash, uint64_t epoch) {
     std::lock_guard lock(mutex_);
