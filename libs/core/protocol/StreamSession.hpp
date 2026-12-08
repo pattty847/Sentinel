@@ -1,10 +1,9 @@
 #pragma once
-// Keep chunk, candle and overlay history work on production workers.
+// Keep chunk, trade and candle history work on production workers.
 // RecordingPage and LiveBuilder are test-only oracles, never serving paths.
 
 #include "SentinelStreamServer.hpp"
 #include "SentinelLogging.hpp"
-#include "../servermodel/TradeOverlayPublisher.hpp"
 #include "SentinelStreamProtocol.hpp"
 #include "FlowHistoryPage.hpp"
 #include "RecordingCapability.hpp"
@@ -82,9 +81,7 @@ inline nlohmann::json buildServerConfigPayload(const ServerConfig& cfg, bool rec
         if (candleHistoryFromMemory(tf) || candleHistoryFromRest(tf)) servedTimeframes.push_back(tf);
     }
     payload["trade_overlays"] = {
-        {"retention_columns", cfg.tradeOverlays.retentionColumns},
-        {"grid_height", cfg.tradeOverlays.gridHeight},
-        {"tick_size", cfg.tradeOverlays.tickSize}};
+        {"retention_columns", cfg.tradeOverlays.retentionColumns}};
     payload["chart"] = {
         {"timeframes_ms", cfg.chart.timeframesMs},
         {"served_timeframes_ms", servedTimeframes}
@@ -197,7 +194,7 @@ class Session : public std::enable_shared_from_this<Session> {
     // fewer than kMaxChunkJobs are building and queued chunk replies hold less than
     // kMaxChunkBytes; anything else gets an explicit Busy error frame. One reply
     // (at most 16 MiB) can overshoot the byte budget per admitted job. Half of the
-    // server-wide history pool (8), so one session cannot starve candle/TPO history.
+    // server-wide history pool (8), so one session cannot starve candle history.
     static constexpr size_t kMaxChunkJobs = 4U;
     static constexpr size_t kMaxChunkBytes = 32U * 1024U * 1024U;
     size_t chunkJobs_ = 0;
@@ -307,34 +304,7 @@ class Session : public std::enable_shared_from_this<Session> {
 
     void beginClose(const char* reason);
 
-    struct OverlayState {
-        trade_overlay::Request request;
-        uint64_t generation = 0;
-        std::string lastLiveError;
-        std::shared_ptr<std::atomic_bool> cancelled = std::make_shared<std::atomic_bool>(false);
-    };
-    std::map<std::string, OverlayState> overlays_;
-    std::deque<trade_overlay::Request> overlayHistory_;
-    // Cancel flags of queued/running TPO history requests, by request_id. Bounded
-    // by the history queue (8) plus the running job; erased on completion/cancel.
-    std::map<std::string, std::shared_ptr<std::atomic_bool>> tpoRequestCancel_;
-    net::steady_timer overlayTimer_{ws_.get_executor()};
     net::steady_timer availabilityTimer_{ws_.get_executor()};
-    bool overlayBusy_ = false;
-    size_t overlayCursor_ = 0;
-    uint64_t nextOverlayGeneration_ = 1;
-    bool overlayHistoryTurn_ = true;
-
-    OverlayState& overlayState(const std::string& symbol);
-    trade_overlay::StopRequested overlayStopRequested(const std::string& symbol,
-                                                      std::shared_ptr<std::atomic_bool> request = {});
-    std::shared_ptr<std::atomic_bool> tpoRequestFlag(const std::string& requestId) const;
-    void cancelOverlayHistory(const nlohmann::json& j);
-    void armOverlayTimer();
-    void send_overlay_error(const std::string& symbol, const std::string& requestId, const std::string& message);
-    void send_overlay_publish_error(const trade_overlay::Request& q, const std::string& message);
-    void requestOverlayHistory(const nlohmann::json& j);
-    void pumpOverlays();
 
     std::shared_ptr<recording::ChunkService> chunkService() const;
     static std::string chunkEnvelope(uint64_t req, const std::vector<uint8_t>& body);

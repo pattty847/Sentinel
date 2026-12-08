@@ -50,7 +50,7 @@ set(_sentinel_fast_tests
     ProtocolValidationTests SentinelStreamClientParseHelperTests
     RecordingHistoryWireTests CoinbaseRestDeadlineTests
     CaptureRoutingTests TradingCoreTests AlgoTradingTests
-    TimeframeAggregatorTests HmcolFormatTests SessionManagerTests
+    TimeframeAggregatorTests HmcolFormatTests
     RecordingCodecTests BookRecorderTests
     HeatmapTickPolicyTests LiveBookTickTests HeatmapTileTests
     RecordingPageTests PriceLadderTests

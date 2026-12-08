@@ -51,6 +51,17 @@ struct ShadowServerTestAccess {
   static ServerDataModel &model(SentinelServerApp &app) {
     return *app.m_serverModel;
   }
+  static size_t retainedTradesAt(const ServerDataModel &model, int64_t exchangeMs, double price) {
+    // Inspect the tape directly: the history coverage floor can hide a duplicate
+    // restored execution and must not weaken the restore-gate assertion.
+    std::lock_guard lock(model.m_tradeMutex);
+    const auto it = model.m_recentTrades.find("PEPE-USD");
+    if (it == model.m_recentTrades.end()) return 0;
+    return std::count_if(it->second.begin(), it->second.end(), [&](const auto &trade) {
+      return trade.timestampMs >= exchangeMs - 1 && trade.timestampMs < exchangeMs + 1 &&
+             std::abs(trade.price - price) < 1e-12;
+    });
+  }
   static std::string metrics(SentinelServerApp &app) {
     return app.m_metrics.render();
   }
@@ -3642,9 +3653,8 @@ TEST_F(ShadowTest, JournalLiveFeedServerTradesCarryTheAggressorSide) {
   ASSERT_TRUE(eventuallyQt([&] { return !s.trades.empty() && s.bars > 0; }));
   EXPECT_EQ(s.trades.front().trade_id, "p1");
   EXPECT_EQ(s.trades.front().side, AggressorSide::Sell);
-  std::vector<ServerDataModel::RetainedTradeSample> retained;
-  ASSERT_TRUE(s.model().collectOverlayTrades("PEPE-USD", Epoch + 64000,
-                                               Epoch + 66000, 100, retained));
+  const auto retained = s.model().tradeHistorySnapshot(
+      "PEPE-USD", Epoch + 64000, Epoch + 66000, 100).rows;
   ASSERT_EQ(retained.size(), 1u);
   EXPECT_EQ(retained.front().side, AggressorSide::Sell);
 }
@@ -4416,11 +4426,7 @@ struct RestoreServer : JournalServer {
                          [&](const Trade &x) { return x.trade_id == id; });
   }
   size_t retainedTradesAt(int64_t exchangeMs, double price) {
-    std::vector<ServerDataModel::RetainedTradeSample> out;
-    model().collectOverlayTrades("PEPE-USD", Epoch + exchangeMs - 1,
-                                   Epoch + exchangeMs + 1, 100, out);
-    return std::count_if(out.begin(), out.end(),
-                         [&](const auto &f) { return std::abs(f.price - price) < 1e-12; });
+    return ShadowServerTestAccess::retainedTradesAt(model(), Epoch + exchangeMs, price);
   }
   bool has(const std::string &line) {
     return metrics().find(line + "\n") != std::string::npos;

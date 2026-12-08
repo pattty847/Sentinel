@@ -79,7 +79,6 @@ add_library(sentinel_core
     marketdata/model/TradeData.h
     servermodel/ServerDataModel.hpp
     servermodel/ServerDataModel.cpp
-    servermodel/TradeOverlayPublisher.cpp
     servermodel/SymbolHotData.hpp
     Crc32.hpp
     Crc32.cpp
@@ -138,7 +137,6 @@ add_library(sentinel_core
     protocol/StreamSessionCandles.cpp
     protocol/StreamSessionFlow.cpp
     protocol/StreamSessionHeatmap.cpp
-    protocol/StreamSessionOverlays.cpp
     protocol/StreamSessionTrading.cpp
     protocol/FlowHistoryPage.hpp
     protocol/FlowHistoryPage.cpp
@@ -192,7 +190,6 @@ if(SENTINEL_STREAM_COMPILE_POOL)
             protocol/StreamSessionCandles.cpp
             protocol/StreamSessionFlow.cpp
             protocol/StreamSessionHeatmap.cpp
-            protocol/StreamSessionOverlays.cpp
             protocol/StreamSessionTrading.cpp
             PROPERTY JOB_POOL_COMPILE "${SENTINEL_STREAM_COMPILE_POOL}")
     else()

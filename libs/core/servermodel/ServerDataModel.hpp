@@ -8,7 +8,6 @@
 #include "flow/FlowBarBuilder.hpp"
 #include "flow/FlowScales.hpp"
 #include "roller/Grid.hpp"
-#include "OverlayTradeSelection.hpp"
 #include <map>
 #include <set>
 #include <unordered_map>
@@ -35,8 +34,6 @@
 #include "../marketdata/model/TradeData.h"
 #include "../config/ConfigTypes.hpp"
 #include "../roller/CandleRestore.hpp"
-
-namespace trade_overlay { struct Request; struct LiveSnapshot; }
 
 namespace sentinel::metrics { class MetricsRegistry; }
 
@@ -130,16 +127,6 @@ public:
     // and post the result behind preceding live callbacks on the session executor
     // to seed a selection without racing its next live event.
     std::optional<OHLCVBar> formingCandle(const std::string& symbol, int64_t timeframeMs) const;
-    // Newest is for TPO history only: retainedFromMs becomes the complete-tape
-    // cutoff for candle fallback; budgetExceeded reports a truncated selection.
-    bool collectOverlayTrades(const std::string& symbol, int64_t startMs, int64_t endMs,
-                              size_t limit, std::vector<RetainedTradeSample>& out,
-                              int64_t* retainedFromMs = nullptr,
-                              OverlayTradeBudget budget = OverlayTradeBudget::Reject,
-                              bool* budgetExceeded = nullptr,
-                              size_t* heapOperations = nullptr) const;
-    // Worker-only O(rows) snapshot: scan under the tape lock, encode after release.
-    trade_overlay::LiveSnapshot collectLiveOverlay(const trade_overlay::Request& request) const;
     virtual int64_t exchangeNowMs() const;
     recording::LiveService* recordingLive() const { return m_recordingLive.get(); }
     // The journal roller is attached.
@@ -221,7 +208,6 @@ signals:
     void barClosed(const QString& symbol, int64_t timeframeMs, const OHLCVBar& bar);
     void barUpdated(const QString& symbol, int64_t timeframeMs, const OHLCVBar& bar);
     void liveRollupsUpdated(const QString& symbol, const std::vector<TimeframeBar>& bars);
-
 
 private:
     void updateExchangeOffsetMs(int64_t exchangeMs);
@@ -324,7 +310,6 @@ private:
     void publishCoarse(const std::string& symbol, FlowProduct& product, FlowDay& day);
     void publishFlowBar(const std::string& symbol, int64_t tf, const sentinel::flow::FlowBar& bar,
                         uint32_t revision, bool closed, bool complete, bool initialOnly);
-
 
     // Slots are invoked on the main thread; subsystems assume single-threaded access.
     mutable std::shared_mutex m_mutex;

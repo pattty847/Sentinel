@@ -26,23 +26,11 @@ target_link_libraries(test_crc32 PRIVATE
 add_test(NAME Crc32Tests COMMAND test_crc32)
 set_tests_properties(Crc32Tests PROPERTIES LABELS "servermodel")
 
-add_executable(test_session_manager test_session_manager.cpp)
-target_include_directories(test_session_manager PRIVATE
-    ${CMAKE_SOURCE_DIR}/libs/core
-)
-target_link_libraries(test_session_manager PRIVATE
-    GTest::gtest_main
-)
-add_test(NAME SessionManagerTests COMMAND test_session_manager)
-set_tests_properties(SessionManagerTests PROPERTIES LABELS "servermodel")
-
 add_custom_target(servermodel_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -L servermodel
-    DEPENDS test_timeframe_aggregator test_crc32 test_session_manager test_TradeOverlay
+    DEPENDS test_timeframe_aggregator test_crc32
     COMMENT "Running servermodel persistence tests"
 )
-
-message(STATUS "Servermodel tests configured (9 test suites)")
 
 add_executable(test_recording_codec test_recording_codec.cpp)
 target_include_directories(test_recording_codec PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
@@ -329,7 +317,7 @@ add_dependencies(servermodel_tests test_history_pools)
 # eligible for the remaining workers in a mixed build.
 if(SENTINEL_STREAM_COMPILE_POOL)
     set_property(TARGET
-        test_timeframe_aggregator test_crc32 test_session_manager test_recording_codec
+        test_timeframe_aggregator test_crc32 test_recording_codec
         test_book_recorder test_hmc2_store hmc2_dump test_heatmap_model test_heatmap_tick_policy
         test_live_book_tick test_heatmap_tiles test_recording_chunks test_recording_page
         test_recording_live test_price_ladder test_chunk_fetcher test_heatmap_span_planner

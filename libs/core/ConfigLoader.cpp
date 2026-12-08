@@ -136,8 +136,6 @@ void parseServerConfig(const std::string& filePath, ServerConfig& cfg) {
         if (serverRoot["trade_overlays"]) {
             const auto node = serverRoot["trade_overlays"];
             readScalar(node, "retention_columns", cfg.tradeOverlays.retentionColumns);
-            readScalar(node, "grid_height", cfg.tradeOverlays.gridHeight);
-            readScalar(node, "tick_size", cfg.tradeOverlays.tickSize);
         }
         if (serverRoot["orderbook"]) {
             auto ob = serverRoot["orderbook"];

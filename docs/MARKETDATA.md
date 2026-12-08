@@ -13,7 +13,7 @@ Coinbase Advanced Trade `market_trades.side` names the resting maker. The
 once for engine consumers. The server consumes `JournalFeed`, which independently
 flips the raw maker side once; `JournalTradeEventSource` does the same for backtests. Unknown stays unknown.
 Flow-bar delta is positive for buy aggressors and negative for sell
-aggressors; candle, TPO, and volume profile calculations ignore side. Live
+aggressors; candle calculations ignore side. Live
 stream `trade` messages carry `side_basis: "aggressor"` so clients use `side`
 without another flip. An unmarked older stream carries Coinbase maker side.
 
@@ -272,7 +272,7 @@ Trades use exchange-time, UTC-aligned half-open buckets and the shared
 `flow::FlowBarBuilder`. Its 4,096-id window protects against reconnect resends;
 unknown aggressor side contributes to total volume/count only. The native grid
 is supplied by the recorder for that UTC day, with decimal base-increment
-precision and a quote-volume scale of 100,000,000. The existing TPO/VP tape remains.
+precision and a quote-volume scale of 100,000,000. The retained execution tape also serves trade-history replies.
 At midnight or restart, provisional trades can arrive before the durable roller's
 day-grid callback. The model holds them until that authoritative grid arrives;
 it never uses the preceding day's grid. Each product's hold is capped at 4 MiB
@@ -517,12 +517,8 @@ History uses binary chunks requested by `heatmap_chunk_request`, with the raw
 live tail on `heatmap_live_subscribe` (contracts below). The legacy HMCL
 `heatmap_slice`, JSON/base64 history pages and band-projected live views are
 removed. The server never opens or changes existing `data/heatmap` archives.
-The bounded history worker pool remains shared by chunks, candle history
-and trade overlays; shutdown joins it before destroying I/O.
-
-## Volume profile stream
-
-`volume_profile_slice` carries `schema_version` for the volume profile family. Session boundaries are Unix milliseconds in `session_start_ms` and `session_end_ms`. No client reads it since the profile cutover (the market profile is built from `flow.rows`); the client drops it unread. The server sends it until the server cutover.
+Bounded disk and network history pools serve chunks, flow/trade history and
+candle history; shutdown joins them before destroying I/O.
 
 ## File layout
 
@@ -548,15 +544,13 @@ libs/core/marketdata/
 
 The internal stream server (`SentinelStreamServer`) serves only `wss://` (default `wss://127.0.0.1:8080`): every session is TLS, and the stream listener will not start without a loadable certificate and private key (`tls.cert_file` / `tls.key_file`, defaulting to `certs/sentinel-server.crt` and `.key`). A listener failure is logged while the server process continues recording. The stream is encrypted, and the client always verifies the certificate chain against `client.server.ca_file`; it does not install a hostname-verification callback. A client without a loadable CA file does not connect.
 
-**Encrypted:** `server_config`, binary heatmap chunks and raw live tails, l2 snapshots/updates, `market_trades`, candle and TPO history, `trade_command`, `order_update`, `position_update`, and control messages (e.g. `subscribe`).
+**Encrypted:** `server_config`, binary heatmap chunks and raw live tails, l2 snapshots/updates, `market_trades`, candle history, `trade_command`, `order_update`, `position_update`, and control messages (e.g. `subscribe`).
 
 **Client → Server message types:** `subscribe`, `unsubscribe`, `candle_live_select`,
 `flow_history_request`, `trade_history_request`, `flow_live_subscribe`,
 `flow_live_unsubscribe`, `heatmap_live_subscribe`, `heatmap_live_unsubscribe`,
 `chunk_request`, `chunk_availability_subscribe`, `heatmap_chunk_request`,
-`tpo_history_request`, `tpo_history_cancel`, `candle_history_request`,
-`trade_command`, and `algo_command`. The current client sends neither TPO history message;
-the server accepts them until the server cutover.
+`candle_history_request`, `trade_command`, and `algo_command`.
 
 A JSON object with an unsupported, missing, or non-string `type` receives exactly
 one JSON text reply. For example, `{"type":"screener_request"}` receives:
@@ -766,7 +760,7 @@ Requests and availability are JSON text frames; chunk replies are binary WebSock
 - **Sealed and open:** sealed 1m chunks never change and are served from the shared byte-bounded LRU (256 MiB) as exact bytes; sealed 1h/1d chunks are cached by the rollup store and, like 1m, never change for a running GUI (see "Changed content" above). Open 1m chunks are rebuilt per request and carry `committedThroughMs` plus a revision: `1 + complete level buckets before the cutoff`. Content is a function of that cutoff, so a later revision is never older data. The client keeps the newest state per key (sealed beats open; open `(revision, committedThroughMs)` never goes back) and reports an older reply as a local `superseded` error, because two server workers can finish the same key out of order.
 - **Cutoffs:** 1m uses the recorder's minute watermark when it records the series in this process; otherwise, with t = now - 5 min (a freshly started series publishes its first watermark within about a minute), minutes before t's UTC minute are committed. 1h and 1d use the rollup store's built interval.
 - **Availability (server -> client):** `{"type":"heatmap_availability","symbol":..,"chunk_wire_version":3,"sources":{"hmc2.deep":{"migration_only":true,"oldest_ms":..,"latest_ms":..,"grids":[{"config_hash":"<hex>","row_tick_units":..,"price_scale":..,"size_floor":..,"codes_per_octave":..}],"levels":[{"level_ms":60000,"chunk_span_ms":3600000,"oldest_ms":..,"latest_ms":..,"committed_through_ms":..}]}}}`. `oldest_ms`/`latest_ms` are persisted bucket starts; `grids` holds the newest 1m record's native grid. A source is listed when it has recorded minutes; its levels are 1m, then 1h and 1d where the rollup store advertises them. The client reads each level only inside its `[oldest_ms, committed_through_ms)` (`tiles::chunksFor`: the coarsest level dividing the timeframe, finer levels at the edges, minutes for the open tail). Sent on every `subscribe` (when recording is available) and pushed again when a minute cutoff or the rollup generation changes (checked once a second, built on a history worker). The client reads `chunk_wire_version` before any other field and refuses a message whose version differs from its own (a v2 message lacks the v3 fields), signalling the mismatch that clears the fetcher's cache and stops fetching. The version lives in the availability message's own `chunk_wire_version` (`ChunkWire.hpp`); on a mismatch, the client refuses the message before parsing its other fields, and the fetcher clears its cache and stops fetching.
-- **Budgets:** per session at most 4 chunk jobs building (half of the server-wide eight-job history pool, so one session cannot starve candle/TPO history) and 32 MiB of chunk replies queued; a start beyond either gets an explicit `busy` error, never a silent drop. A full server pool is also `busy`. Chunk replies are accounted separately from the 16 MiB slow-client write limit; immediate refusals use the ordinary limit. One admitted reply can overshoot the byte budget by at most one frame (16 MiB).
+- **Budgets:** per session at most 4 chunk jobs building (half of the server-wide eight-job history pool, so one session cannot starve other local history) and 32 MiB of chunk replies queued; a start beyond either gets an explicit `busy` error, never a silent drop. A full server pool is also `busy`. Chunk replies are accounted separately from the 16 MiB slow-client write limit; immediate refusals use the ordinary limit. One admitted reply can overshoot the byte budget by at most one frame (16 MiB).
 - **Client (`SentinelStreamClient`):** `requestHeatmapChunks(symbol, source, levelMs, starts, haveHash)` returns the `req`. Binary frames are decoded on a dedicated one-thread pool (FIFO, off the network thread), with at most 256 queued/running frames and a 64 MiB decode backlog (both limits include work from invalidated connections until it retires); overflow is refused as `client_overloaded`. Frames shorter than the 14-byte envelope header are refused inline as `malformed`, without posting decode work. Admission refusals are coalesced to one notification per reason until a decode completes (or a new connection starts), so rejection cannot itself enqueue an unbounded error backlog. Signals: `heatmapChunkReceived(req, shared const ChunkFrame)` for `chunk` and `not_modified`, `heatmapChunkFailed(error)` for server errors and the local codes `malformed` (the decoder rejects hostile input before allocating), `superseded` and `client_overloaded`, and `heatmapAvailabilityReceived`. Disconnect invalidates outstanding binary decodes immediately. The connection epoch is checked after decoding under the same lock that clears ordering state and publishes success/error signals, so even a decode already running cannot publish or repopulate ordering state across disconnect/reconnect. Consumers connect these signals with `Qt::QueuedConnection`. No client-side request budget yet: the S5 controller paces requests.
 - **Teardown:** jobs hold only a weak session reference; a reply for a closed or destroyed session is discarded, and `stop()` joins running builds.
 
@@ -902,11 +896,7 @@ legacy producers can still cause duplicate bubbles on reconnect.
 History sources today:
 - `ServerDataModel::m_recentTrades`: server-global RAM, retention
   `clamp(2 * maxConfiguredTimeframe * max(1024, retentionColumns), 5 min, 24 h)`;
-  `collectOverlayTrades` copies bounded windows for TPO history only;
-  `collectLiveOverlay` aggregates the retained tape without copying raw trades.
-- `TradeOverlayPublisher`: VP aggregates and TPO letters; TPO's older
-  REST-candle range fallback contains no individual executions, sizes or sides.
-  `trade_overlay` is also the error context, not a raw-row response family.
+  `tradeHistorySnapshot` copies a bounded window for trade-history replies.
 - `JournalTradeEventSource`: recorded trades come from RAWL2 only, with preserved
   trade IDs, millisecond time, aggressor sides and capture gaps. The CLI also
   imports CSV. There is no binary tick logger/reader or legacy history fallback.
@@ -951,110 +941,20 @@ retained) and drops the rest; live and history resends of a
 retained nonempty ID occupy one row. The GUI does not request these pages
 automatically yet.
 
-## Independent trade-overlay publication
+## Market profile and footprint data
 
-The current client neither requests nor reads these overlays: the market profile is built from
-sealed `flow.rows` chunks and live flow, and the client counts `tpo_*` and `volume_profile_*`
-messages and drops them unread, without a warning per message. This section describes the server,
-which keeps publishing to every subscriber until the server cutover.
+The market profile is built by the client from sealed `flow.rows` chunks and live
+flow. Footprint cells use the same sources. Neither feature has a separate server
+profile grid, publisher, history request or REST candle fill. Removed profile
+requests receive the ordinary `unknown_type` response described above.
 
-Footprint cells consume sealed `flow.rows` chunks and `flow_bar` previews; there is no separate
-footprint publisher, config, slice or history wire family. TPO and volume profile
-run independently of `heatmap_slice` callbacks.
-A session timer dispatches at most one overlay job per second, with one job in
-flight per session, up to eight pending history requests and sixteen overlay
-symbols. Live symbols rotate; pending history alternates with live work so neither
-can monopolize a session. Jobs use the bounded history pool (two workers, eight
-jobs globally). Trade snapshotting, sorting, aggregation and wire encoding run
-there, never on the network executor or recording live callback. Only immutable
-bounded replies return to the session executor. Closing/unsubscribing discards
-late replies, and selection generations prevent obsolete grids from publishing.
-
-Live jobs stream-aggregate the requested retained-tape window directly into one
-VP array and at most two TPO letter arrays (at most 2,048 rows each). They do not
-materialize, sort, truncate or cap a raw-trade snapshot: a session exceeding
-250,000 trades still contributes every retained, valid, in-grid trade through
-`now_ms` to VP. The timestamp-sorted tape is located with binary searches at the
-requested window boundaries; aggregation then takes O(trades in the session
-window + rows) time per publish, with O(log retained trades) boundary lookup and
-O(rows) additional memory. The scan runs on the history worker under
-`m_tradeMutex`, which is shared by all symbols; JSON/base64 encoding runs after
-releasing the mutex. The already-retained model tape is not duplicated. An
-initially unanchored grid uses the last trade before the window end (last arrival
-wins timestamp ties), without an extra scan.
-
-There is no running VP cache: each publish rebuilds for its symbol, current
-session, tick and price grid. Session rollover excludes the preceding session;
-grid/tick or symbol changes rebuild exactly from that symbol's retained tape.
-Late and out-of-order arrivals, including trades sharing a timestamp, contribute
-on the next refresh if still retained and inside the requested window. Restart
-starts from the new process's retained tape, with no carried-over aggregates;
-this does not recover trades lost before restart or before the retention cutoff.
-Aggregation preserves double-precision volume sums and float32 wire bins.
-
-Every job produces at most 8 MiB. TPO history alone copies at most 250,000 trades
-inside its requested half-open time window. Trades outside that window do not
-consume the budget; only matching trades are sorted. TPO history keeps the newest
-250,000 trades by exchange timestamp and extends the existing approximate
-candle-range fallback through the last omitted timestamp (including timestamp
-ties at candle boundaries). The seven-day candle input budget remains in force,
-and each limited page logs its symbol, window and kept trade count. History pages
-contain at most 512 columns. A failed job or worker-queue refusal, including Live,
-sends an `error` with context `trade_overlay` and the symbol; history errors also
-echo their request ID. Per client and symbol, identical consecutive Live errors
-are sent only once; a changed error sends again, and a successful Live publish
-clears the remembered error. Live
-refreshes coalesce until the next timer turn and retry after failures. A live
-refresh sends the forming bucket and, when a boundary was crossed, the preceding
-closed bucket. Long stalls do not enqueue a bucket backlog; older ranges use
-TPO history requests. TPO letters and brackets align to its own session open. TPO history ends at session close,
-and live TPO never publishes periods outside the session. VP aggregates the current
-TPO session, or the UTC day for W1/M1.
-
-The `tpo_slice`, `volume_profile_slice`, and `tpo_history_chunk` wire families
-carry self-describing grid metadata. TPO history requests
-may additionally specify `price_min`, `tick_size`, and `rows`; defaults come from
-`trade_overlays`, independently of heatmap settings. History and live publications
-share the selected overlay grid. Weekly (`session_type` 5) and monthly (6, the
-UTC calendar month) TPO columns use the same rows at a 5x / 10x coarser tick,
-centred on that grid and aligned to their own tick (`tpoGridFor`), so a whole
-week or month fits; VP keeps the base grid. A W1/M1 TPO history page spans at most 7 days.
-W1 is the crypto week: 7 days from Monday 00:00 UTC. `tpo_history_request`
-requires a unique `request_id` string (1-64 characters; a request without one is
-rejected). The server echoes it on the `tpo_history_chunk` and on `trade_overlay`
-errors for that request. `tpo_history_cancel` (`symbol`, `request_id`) drops a queued page or
-stops a running one between REST calls; a cancelled page gets no reply.
-TPO candle fallback uses the coarsest Coinbase granularity that divides the TPO
-period and is aligned with the session open (for example `THIRTY_MINUTE` for
-30-minute periods, so a 7-day page is one REST call); every candle lies inside
-one period, so each period's range is exactly the high/low of its candles.
-The live volume profile follows the TPO session when that session is 24 hours or
-shorter (NY, London, Asia, Australia, H24); for W1 and M1 it covers the current
-UTC day, because the live trade tape is retained for at most 24 hours.
-
-Live overlays derive from the retained server trade tape.
-TPO history additionally approximates older price rows from REST candle high/low
-ranges before the complete selected tape, including a partially covered boundary
-candle. This covers both pre-retention time and trades omitted by the budget. With
-no retained tape (for example after restart), candles cover the entire requested
-history window. Each TPO column (`tpo_slice`, and every `tpo_history_chunk` column)
-carries `approximate`: true when any of its letters come from a candle range, false
-when they all come from trades (absent = false). Fetches run on the history worker, in pages of at most 350 candles;
-fetch errors fail the request explicitly. Every REST call has one 10-second total
-network deadline covering DNS, connect, TLS and HTTP, including any auth fallback.
-Timeouts return a failed result and log a warning. Overlay jobs check cancellation
-before and after each page; shutdown, unsubscribe and selection changes prevent
-additional page fetches. An in-flight page may use the remaining request deadline. Candle history uses
-the same joined history pool, so server shutdown cannot destroy the REST client
-while a fetch is running. Successful DNS endpoints are fresh for five minutes
-and remain usable while a shared refresh is pending; an uncached request waits
-for resolver capacity within its own deadline.
-Candle ranges and retained trades map
-onto the same independent overlay grid, anchored from a candle close when no
-trade is available. This preserves session history without introducing persisted
-trade-history storage for these overlays. VP has no observations outside the
-retained tape; an empty profile does not establish complete historical coverage.
-
+Candle history retains its REST path on the joined network history pool. Every
+REST call has one 10-second total network deadline covering DNS, connect, TLS and
+HTTP, including any auth fallback. Timeouts return a failed result and log a
+warning. Successful DNS endpoints are fresh for five minutes and remain usable
+while a shared refresh is pending; an uncached request waits for resolver capacity
+within its own deadline. Shutdown joins the workers before destroying the REST
+client.
 
 ### Server feed admission and lifecycle (D-b2b)
 

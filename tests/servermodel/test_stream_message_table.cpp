@@ -151,16 +151,6 @@ struct StreamMessageTableTest : testing::Test {
         message("heatmap_chunk_request", {{"req", 6}, {"symbol", "BTC-USD"}, {"source", "hmc2.deep"},
                 {"level_ms", 60000}, {"starts", {recording::kHmc2MinMs}}},
             [&](Session&) { chunkRefusal(6, "recording chunks unavailable"); });
-        message("tpo_history_request", {{"symbol", "BTC-USD"}, {"request_id", "page"},
-                {"timeframe_ms", 1800000}, {"count", 1}}, [&](Session& s) {
-            ASSERT_EQ(s.overlayHistory_.size(), 1u);
-            EXPECT_EQ(s.overlayHistory_.front().requestId, "page");
-            EXPECT_TRUE(s.tpoRequestCancel_.contains("page"));
-        }, [](Session& s) { s.subscriptions_.insert("BTC-USD"); });
-        auto cancelled = std::make_shared<std::atomic_bool>(false);
-        message("tpo_history_cancel", {{"symbol", "BTC-USD"}, {"request_id", "page"}}, [&](Session& s) {
-            EXPECT_TRUE(cancelled->load()); EXPECT_TRUE(s.tpoRequestCancel_.empty());
-        }, [&](Session& s) { s.tpoRequestCancel_["page"] = cancelled; });
         message("candle_history_request", {{"symbol", "BTC-USD"}, {"timeframe_ms", 1000},
                 {"end_time_ms", 60000}, {"limit", 1}}, [&](Session&) {
             ASSERT_EQ(frames.size(), 1u);
@@ -339,6 +329,15 @@ void StreamMessageTableTest::checkHundredUnknown() {
         EXPECT_FALSE(s.subscriptions_.contains("BTC-USD"));
         EXPECT_EQ(frames.size(), 100u);
     });
+}
+
+TEST_F(StreamMessageTableTest, RemovedProfileRequestsUseUnknownTypeResponseAndKeepSessionUsable) {
+    // Assemble the retired names so the source audit can require no old wire literals.
+    for (const std::string suffix : {"request", "cancel"}) {
+        const auto type = std::string("tpo_") + "history_" + suffix;
+        unsupported({{"type", type}, {"symbol", "BTC-USD"}, {"request_id", "stale"},
+                     {"timeframe_ms", 1800000}, {"count", 1}}, unknownError(type));
+    }
 }
 
 TEST_F(StreamMessageTableTest, MalformedNonObjectsAndThrowingHandlersKeepTheirNoReplyBehavior) { checkNonObjectsAndExceptions(); }
