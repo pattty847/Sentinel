@@ -50,7 +50,6 @@ constexpr double kTagMarginPx = 4.0;
 constexpr int kTagVertices = 5 * 6;
 // Session split: gap on each side of the histogram slot, the dimming of bars other than
 // the POC's, and the stats box text (px).
-constexpr double kHistogramGapPx = 4.0;
 constexpr double kHistogramDim = 0.62;
 constexpr double kStatsFontPx = 10.0;
 constexpr double kStatsPadPx = 5.0;
@@ -561,7 +560,7 @@ double TpoOverlayRenderer::splitCellW(const Session& session, double pxPerMs, co
     // One period wide; squeezed only when the session's longest row would reach the histogram.
     const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
     const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
-    const double fit = sessionPx * style.tpoShare / std::max(1, session.profile.maxCount());
+    const double fit = splitTpoWidth(sessionPx, periodPx, style.tpoShare) / std::max(1, session.profile.maxCount());
     return std::max(std::min(periodPx, fit), 1.0);
 }
 
@@ -609,12 +608,17 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
         written += 6;
     };
 
-    // Bars in the right part of the session; the longest bar of this session fills the slot.
-    const double slotLeft = snap(key.sessionPx * key.tpoShare + kHistogramGapPx, key.snapX);
-    const double slotRight = snap(key.sessionPx - kHistogramGapPx, key.snapX);
+    // Bars anchored at the slot's right edge grow left toward the TPO, so the two peaks face
+    // each other; the longest bar of this session fills the slot.
+    const double periodPx = key.sessionPx * static_cast<double>(session.periodMs) /
+                            static_cast<double>(std::max<int64_t>(1, session.endMs - session.startMs));
+    const double slotLeft = snap(key.sessionPx * key.tpoShare, key.snapX);
+    const double slotRight = snap(key.sessionPx - kSplitEndGapSquares * periodPx, key.snapX);
     const double slotW = slotRight - slotLeft;
     const tpo::ValueArea& va = profile.valueArea();
     session.histogramBars = 0;
+    session.slotLeft = slotLeft; session.slotRight = slotRight;
+    session.barsLeft = slotRight; session.barsRight = slotLeft;
     if (slotW >= 2.0 && longest > 0.0) {
         for (int row = 0; row < rows; ++row) {
             const double buy = m_rowBuy[static_cast<size_t>(row)], sell = m_rowSell[static_cast<size_t>(row)];
@@ -622,16 +626,18 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
             const bool poc = row == va.poc;
             const double y0 = snap(rowTop(row), key.snapY);
             const double y1 = snap(rowTop(row) + cellH - gapY, key.snapY);
-            const double xb = snap(slotLeft + buy / longest * slotW, key.snapX);
-            const double xs = snap(slotLeft + (buy + sell) / longest * slotW, key.snapX);
+            const double xs = snap(slotRight - sell / longest * slotW, key.snapX);
+            const double xb = snap(slotRight - (buy + sell) / longest * slotW, key.snapX);
             tpo::Rgba buyColor = key.buyColor, sellColor = key.sellColor;
             if (!poc) {
                 buyColor.a = static_cast<uint8_t>(std::lround(buyColor.a * kHistogramDim));
                 sellColor.a = static_cast<uint8_t>(std::lround(sellColor.a * kHistogramDim));
             }
-            if (buy > 0.0) quad(slotLeft, y0, xb, y1, buyColor);
-            if (sell > 0.0) quad(xb, y0, xs, y1, sellColor);
+            if (buy > 0.0) quad(xb, y0, xs, y1, buyColor);
+            if (sell > 0.0) quad(xs, y0, slotRight, y1, sellColor);
             ++session.histogramBars;
+            session.barsLeft = std::min(session.barsLeft, xb);
+            session.barsRight = std::max(session.barsRight, slotRight);
             if (poc) {
                 // The POC bar carries a frame in the POC colour across the whole slot.
                 const tpo::Rgba frame = tpo::elementColor(look.poc);
@@ -673,7 +679,7 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
         const double lineH = std::round(kStatsFontPx * 1.3);
         const double boxW = std::ceil(labelW + valueW + 3 * kStatsPadPx);
         const double boxH = lineH * static_cast<double>(in.stats.size()) + kStatsPadPx;
-        if (boxW <= key.sessionPx * key.tpoShare) {
+        if (boxW <= splitTpoWidth(key.sessionPx, periodPx, key.tpoShare)) {
             const double left = 0.0;
             const double top = snap(rowTop(0) + cellH + kStatsGapPx, true);
             tpo::Rgba bg = tpo::kChartBackground;
@@ -709,7 +715,8 @@ std::optional<TpoOverlayRenderer::SessionView> TpoOverlayRenderer::sessionViewFo
     if (it == m_sessions.end() || !it->second.hasBuilt) return std::nullopt;
     const Session& s = it->second;
     return SessionView{tpo::levelLines(s.profile, s.built.look), s.built.cellW, s.built.group,
-                       s.histogramBars, s.profile.maxCount(), s.statsBox};
+                       s.histogramBars, s.profile.maxCount(), s.slotLeft, s.slotRight, s.barsLeft, s.barsRight,
+                       s.statsBox};
 }
 
 TpoOverlayRenderer::TagKey TpoOverlayRenderer::tagKey(const Session* tagged, const TimeAxisMapping& mapping,

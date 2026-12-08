@@ -1,5 +1,6 @@
 #include "ProfileDataCache.hpp"
 #include "flow/FlowRowStep.hpp"
+#include "SentinelLogging.hpp"
 #include <algorithm>
 
 namespace p = sentinel::profile;
@@ -213,6 +214,7 @@ ProfileResult ProfileDataCache::fold(const p::Grid& grid, const p::ProfileSpec& 
     }
     held.result = {value, p::statistics(*value, p::Measure::Time), p::statistics(*value, p::Measure::Volume),
                    lastDataMinuteEnd(slabs), profilePeriods(slabs)};
+    sLog_Probe("profile.fold", "t0=" << spec.t0 << " slabs=" << slabs.size() << " periods=" << held.result.periods->size());
     return held.result;
 }
 ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector<p::ProfileSpec>& specs,

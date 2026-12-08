@@ -49,14 +49,18 @@ session-count cap. A read observes the current feed; it does not select another 
 `{"profileMeasure":"volume"}` or `{"profileMeasure":"time"}` changes only the presentation, without
 fetching or folding. Read both fields in `GET /api/v1/state` under `data.layers` (also in the layers
 control reply). These two choices are session-only. The chart controls menu offers **Profiles (new)**
-next to TPO and **Profile measure** with Time and Volume. Disabled feeds request no chunks and
+next to TPO and **Profile measure** with Time and Volume; the header strip has the same toggle as
+**MP** after VP, and a **Measure** menu next to it while the layer is on. The layer draws the TPO
+look (squares one 15-minute period wide, letters, level lines, initial-balance bar, stats box) with a
+buy/sell volume histogram per session, and the GPU blocks when a period is under 3 px. Disabled feeds request no chunks and
 subscribe to no live stream. When enabled, status is `building` before the first publication,
 `ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
 `unknown_product: no frozen profile tick`; no tick is guessed. `unit` is `day` by default, and the feed
 also supports `week` and `month`; `zone` is the chart zone. The renderer uses calendar days; the old TPO/VP controls remain independent.
 
 Each `profiles[]` entry contains numeric `startMs`, `endMs` (exclusive), `periodLenMs` (900000),
-`tickUnits`, `priceScale`, `baseScale`, `time`, `volume`, and `coverage`. Both measure objects contain
+`tickUnits`, `priceScale`, `baseScale`, `time`, `volume`, `coverage` and `periods` (`count` of
+15-minute periods, `traded` periods with rows, `occupiedRows` summed over periods). Both measure objects contain
 `total`, `unlocatedVolume`, `valueArea` (`pocRow`, `lowRow`, `highRow`), `extremes` and `initialBalance`
 (each `lowRow`, `highRow`). Empty ranges/areas are `null`. Rows are absolute and inclusive: a row's
 price interval is `[row * tickUnits / priceScale, (row + 1) * tickUnits / priceScale)`. POC centre is

@@ -288,5 +288,8 @@ TEST(ProfileDataCache, PeriodOccupancyEqualsDirectFoldAndFollowsSealedReplacemen
     for (auto t = T; t < T + H; t += M) recorded.push_back(bar(t));
     EXPECT_EQ(carried(sealed), foldedPeriods(recorded, p::MinuteState::Complete));
     EXPECT_NE(carried(sealed), carried(building));
+    const auto json = chart::ProfileFeed::resultJson(sealed)["periods"].toObject();
+    EXPECT_EQ(json["count"].toInt(), 4); EXPECT_EQ(json["traded"].toInt(), 4);
+    EXPECT_EQ(json["occupiedRows"].toInt(), 4); // one row per period after sealing
     EXPECT_EQ(carried(building), foldedPeriods(live, p::MinuteState::Live)); // published snapshots stay immutable
 }

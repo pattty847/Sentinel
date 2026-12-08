@@ -8,6 +8,7 @@
 
 #include <QByteArray>
 #include <QRectF>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -100,6 +101,15 @@ public:
         tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
     };
 
+    // Session split, in squares (period widths): the gap between the TPO's widest row and the
+    // histogram slot, and between the histogram's right anchor and the session end.
+    static constexpr double kSplitTpoGapSquares = 2.5;
+    static constexpr double kSplitEndGapSquares = 4.0;
+    // Width the TPO squares may fill: its share of the session minus the gap to the histogram.
+    static double splitTpoWidth(double sessionPx, double periodPx, double tpoShare) {
+        return std::max(0.0, sessionPx * tpoShare - kSplitTpoGapSquares * periodPx);
+    }
+
     // Neutral session input of the scene path. Rows are base rows below the scene's top
     // row: base row i is the absolute fixed-tick row L = topAbs - i - 1.
     struct SessionInput {
@@ -165,6 +175,7 @@ public:
         int group = 0;
         int histogramBars = 0;
         int maxCount = 0;
+        double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;  // session-local px
         bool statsBox = false;
     };
     std::optional<SessionView> sessionViewForTest(int64_t sessionStartMs) const;
@@ -229,6 +240,7 @@ private:
         int histogramCapacity = 0;
         int histogramBars = 0;
         bool statsBox = false;
+        double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
         std::vector<ChartGlyphInstance> statsGlyphs;
     };
 

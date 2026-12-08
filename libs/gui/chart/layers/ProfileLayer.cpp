@@ -5,6 +5,7 @@
 #include "chart/layers/HeatmapLayer.hpp"
 #include "render/CandlePixelGeometry.hpp"
 #include "render/profile/ProfileNode.hpp"
+#include "SentinelLogging.hpp"
 
 namespace chart {
 void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
@@ -49,6 +50,8 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& contex
     const auto& camera = frame.context.raster;
     const double periodPx = camera.valid && camera.dpr > 0 ? camera.pxPerMs() / camera.dpr * double(captured_.periodMs) : 0.0;
     squares_ = captured_.enabled && captured_.look == profile_render::Look::Tpo && periodPx >= profile_render::kSquaresMinPx;
+    sLog_Probe("profile.layer", "periodPx=" << periodPx << " squares=" << squares_ << " dpr=" << camera.dpr
+               << " periodMs=" << captured_.periodMs);
     node_->update(squares_ ? ProfileSnapshotPtr{} : current_, captured_, frame.context);
     if (squares_ && scene_.update(current_, camera.drawnStartMs, camera.drawnEndMs, captured_.measure, captured_.periodMs))
         tpo_.setScene(scene_.scene());

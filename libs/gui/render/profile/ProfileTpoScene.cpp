@@ -1,4 +1,5 @@
 #include "ProfileTpoScene.hpp"
+#include "SentinelLogging.hpp"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -104,6 +105,11 @@ std::shared_ptr<TpoOverlayRenderer::SessionInput> tpoSession(const ProfileResult
         out->sell.assign(d.sell.begin(), d.sell.end());
     }
     out->stats = statsLines(result, measure);
+    size_t occupied = 0;
+    for (const auto& rows : out->rowsByPeriod) occupied += rows.size();
+    sLog_Probe("profile.tpo", "session=" << out->startMs << " engine=" << (result.periods ? result.periods->size() : 0)
+               << " periods=" << count << " occupied=" << occupied << " top=" << topAbs
+               << " poc=" << (out->levels ? out->levels->pocAbs : -1));
     return out;
 }
 

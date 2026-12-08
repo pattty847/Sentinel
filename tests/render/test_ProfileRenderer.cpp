@@ -145,6 +145,22 @@ TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 72);
     EXPECT_EQ(cache.rebuilds(), 3u); // metadata-only publication changes uniforms, not row arrays
 }
+TEST(ProfileRenderer, OnlyTheNewestSessionCarriesTheLiveMarkWhileHistoryLoads) {
+    // An older session whose chunks are still arriving reads as building with a newest data
+    // minute in its middle; it must not draw the full-height live mark (the loading flash).
+    auto loading = std::make_shared<ProfileSnapshot>(); loading->symbol = "BTC-USD";
+    loading->profiles.push_back(profile_scene::result(Start - Day, Coverage::Building));
+    loading->profiles.push_back(profile_scene::result(Start, Coverage::Building));
+    pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    const auto cam = camera(640, 240, 1, 2);
+    auto f = frame(cam);
+    f.context.raster = chart_raster::continuousRaster({Start - Day, Start + Day, 99960, 100360,
+        {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
+    cache.update(loading, look, f.context);
+    ASSERT_EQ(cache.entries().size(), 2u);
+    EXPECT_LT(cache.entries()[0].projection.liveEdge, 0) << "loading history is not live";
+    EXPECT_GE(cache.entries()[1].projection.liveEdge, 0) << "the newest session keeps its live mark";
+}
 TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     namespace pf = profile_fixture;
     ProfileDataCache producer; pf::f::FlowChunkCache chunks;
@@ -259,7 +275,8 @@ TEST(ProfileLayer, TpoLookKeepsEngineStatisticsAtThreeZooms) {
 }
 TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
     const auto cam = camera(); // one day over 640 px: a 15-minute period is 6.67 px
-    const double periodPx = 640.0 / 96, tpoPx = 640.0 * pr::kTpoShare;
+    const double periodPx = 640.0 / 96;
+    const double tpoPx = 640.0 * pr::kTpoShare - TpoOverlayRenderer::kSplitTpoGapSquares * periodPx;
     auto partial = std::make_shared<ProfileSnapshot>(); partial->symbol = "BTC-USD";
     partial->profiles.push_back(profile_scene::result(Start, Coverage::Building)); // 48 periods so far
     TpoRun shortRun(partial); shortRun.draw(frame(cam));
@@ -273,6 +290,15 @@ TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
     ASSERT_GT(view->maxCount * periodPx, tpoPx);
     EXPECT_LT(view->cellW, periodPx);
     EXPECT_NEAR(view->cellW * view->maxCount, tpoPx, 1e-9) << "the longest row ends where the histogram slot begins";
+    // Mirrored histogram: bars hang from the right anchor, four squares before the session end,
+    // and the longest reaches the slot's left edge, 2.5 squares after the widest TPO row.
+    EXPECT_NEAR(view->slotRight, 640 - TpoOverlayRenderer::kSplitEndGapSquares * periodPx, 0.5);
+    EXPECT_NEAR(view->slotLeft, 640 * pr::kTpoShare, 0.5);
+    EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight);
+    EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft) << "the session's longest bar fills the slot";
+    EXPECT_GE(view->slotLeft - view->cellW * view->maxCount, 2 * periodPx);
+    EXPECT_GT(TpoOverlayRenderer::kSplitEndGapSquares, TpoOverlayRenderer::kSplitTpoGapSquares)
+        << "the gap to the next session reads clearly larger than the TPO-histogram gap";
     // Thirty-minute squares: twice as wide, statistics unchanged.
     TpoRun wide(partial); wide.layer.presentation().periodMs = 30 * p::MinuteMs; wide.draw(frame(cam));
     const auto wideView = wide.layer.tpo().sessionViewForTest(Start);
