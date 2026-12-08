@@ -3,7 +3,9 @@
 
 namespace profile_render {
 void VisibleProfiles::update(const ProfileSnapshotPtr& snapshot, const Presentation& look,
-                             const chart_raster::RasterCamera& camera, const QRectF& pane) {
+                             const FrameContext& frame) {
+    const auto& camera = frame.raster;
+    const auto pane = frame.surfaceBounds.intersected(frame.itemBounds);
     visited_ = 0;
     if (!look.enabled || !snapshot || !camera.valid || pane.isEmpty()) { entries_.clear(); return; }
     const auto& profiles = snapshot->profiles;
@@ -20,7 +22,7 @@ void VisibleProfiles::update(const ProfileSnapshotPtr& snapshot, const Presentat
             entries_.insert(entries_.begin() + used, std::move(entry));
         }
         auto& entry = entries_[used++];
-        entry.projection = project(entry.rows, entry.source->data().spec, camera, pane);
+        entry.projection = project(entry.rows, entry.source->data().spec, frame);
     }
     entries_.resize(used);
 }

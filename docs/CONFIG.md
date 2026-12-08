@@ -469,5 +469,8 @@ Time packs one block for each occupied period at each row, left from its calenda
 Volume draws continuous bars, normalized so the largest row spans the session's period count.
 All visible sessions share a time-derived 15-minute block width. The one-device-pixel gap fades
 linearly between block widths of 6 and 2 device pixels, disappearing below 2. Thin rows blend by
-their exact pixel coverage. Building or hole coverage dims the rows and hatches the left session
-edge. Drawing is clipped to the price pane. The old TPO and volume-profile paths are unchanged.
+their exact pixel coverage, except a subpixel POC occupies its centre's device pixel at full POC
+colour. Hole-only sessions retain normal colours with no hatch. A building session with data
+hatches its live right edge (the frame's presentation time), without dimming its body. Empty
+sessions draw nothing, including future sessions. Coverage state remains available in `/profiles`.
+Drawing is clipped to the price pane. The old TPO and volume-profile paths are unchanged.

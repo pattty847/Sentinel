@@ -10,7 +10,7 @@ class ProfileNode final : public QSGRenderNode {
 public:
     ProfileNode();
     ~ProfileNode() override;
-    void update(const ProfileSnapshotPtr&, const Presentation&, const chart_raster::RasterCamera&, const QRectF&);
+    void update(const ProfileSnapshotPtr&, const Presentation&, const FrameContext&);
     void prepare() override;
     void render(const RenderState*) override;
     void releaseResources() override;

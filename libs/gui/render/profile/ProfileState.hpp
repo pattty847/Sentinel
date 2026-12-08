@@ -32,7 +32,7 @@ struct Entry {
 };
 class VisibleProfiles {
 public:
-    void update(const ProfileSnapshotPtr&, const Presentation&, const chart_raster::RasterCamera&, const QRectF&);
+    void update(const ProfileSnapshotPtr&, const Presentation&, const FrameContext&);
     const std::vector<Entry>& entries() const { return entries_; }
     uint64_t rebuilds() const { return rebuilds_; }
     size_t visited() const { return visited_; }

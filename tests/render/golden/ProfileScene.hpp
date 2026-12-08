@@ -20,11 +20,13 @@ public:
                     chart::ChartLookSettings::profilePoc()};
         layer_.mailbox().post(profile_scene::snapshot(partial));
     }
+    void publish(ProfileSnapshotPtr snapshot) { layer_.mailbox().post(std::move(snapshot)); update(); }
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override {
         const auto source = mapping_.currentFrameContext();
         chart::ChartFrame frame;
         frame.context.surfaceBounds = source.surfaceBounds;
+        frame.context.presentationTimeMs = profile_scene::Start + profile_scene::Day / 2;
         frame.context.itemBounds = boundingRect();
         frame.context.raster = source.raster;
         layer_.sync(frame);

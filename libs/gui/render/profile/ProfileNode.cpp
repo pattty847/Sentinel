@@ -28,9 +28,9 @@ struct ProfileNode::Slot {
 ProfileNode::ProfileNode() = default;
 ProfileNode::~ProfileNode() { releaseResources(); }
 void ProfileNode::update(const ProfileSnapshotPtr& snapshot, const Presentation& look,
-                         const chart_raster::RasterCamera& camera, const QRectF& pane) {
-    pane_ = pane; look_ = look;
-    profiles_.update(snapshot, look, camera, pane);
+                         const FrameContext& frame) {
+    pane_ = frame.surfaceBounds.intersected(frame.itemBounds); look_ = look;
+    profiles_.update(snapshot, look, frame);
 }
 void ProfileNode::clearGpu() { pipeline_.reset(); slots_.clear(); prepared_ = false; }
 void ProfileNode::releaseResources() {
@@ -88,7 +88,7 @@ void ProfileNode::prepare() {
         rhi_->addCleanupCallback(this, [this](QRhi*) { clearGpu(); rhi_ = nullptr; });
     }
     const auto& entries = profiles_.entries();
-    if (entries.empty()) { clearGpu(); return; }
+    if (entries.empty()) return; // retain the pipeline and buffers across an empty viewport
     while (slots_.size() < entries.size()) slots_.push_back(std::make_unique<Slot>());
     // Match cached GPU rows across a pan that adds/removes a session at either edge.
     for (size_t i = 0; i < entries.size(); ++i) {
@@ -118,13 +118,14 @@ void ProfileNode::prepare() {
         p.mapping[2] = float(projection.row); p.mapping[3] = float(projection.rows);
         p.style[0] = float(gapPixels(projection.blockPx) / std::max(projection.blockPx, 1e-9));
         p.style[1] = float(inheritedOpacity()); p.style[2] = float(projection.blockPx);
+        p.style[3] = float(projection.liveEdge);
         for (size_t c = 0; c < 3; ++c) {
             const auto color = look_.colors[c]; const float a = float(color.alphaF());
             p.colors[c][0] = float(color.redF()) * a; p.colors[c][1] = float(color.greenF()) * a;
             p.colors[c][2] = float(color.blueF()) * a; p.colors[c][3] = a;
         }
         p.dims[0] = uint32_t(e.rows.values.size()); p.dims[1] = look_.measure == Measure::Volume;
-        p.dims[2] = e.rows.partial;
+        p.dims[2] = e.rows.poc;
         updates->updateDynamicBuffer(slot.params.get(), 0, sizeof(p), &p);
     }
     cb->resourceUpdate(updates);

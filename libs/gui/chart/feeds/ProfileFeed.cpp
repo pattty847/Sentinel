@@ -26,7 +26,10 @@ ProfileFeed::ProfileFeed() : enabled_(qEnvironmentVariable("SENTINEL_PROFILE_DAT
     timer_.setSingleShot(true);
     connect(&timer_, &QTimer::timeout, this, &ProfileFeed::refresh);
 }
-ProfileFeed::~ProfileFeed() { if (controller_) controller_->clearSelection(); }
+ProfileFeed::~ProfileFeed() {
+    disconnect(changed_); // clearSelection emits; the bound chart view may already be gone
+    if (controller_) controller_->clearSelection();
+}
 void ProfileFeed::setController(ProfileStreamController* controller) {
     if (controller_ && controller_ != controller) controller_->clearSelection();
     disconnect(changed_);

@@ -9,7 +9,7 @@ Rows buildRows(const ProfileResult& result, Measure measure) {
     const auto& d = result.profile->data();
     out.tick = double(d.grid.profileTick) / d.grid.priceScale;
     out.periods = std::ceil(double(d.spec.t1 - d.spec.t0) / d.spec.periodLen);
-    out.partial = !d.coverage.isComplete();
+    out.building = d.coverage.building();
     if (!d.extent) return out;
     out.highPrice = (double(d.extent->highRow) + 1) * out.tick;
     const auto& va = (measure == Measure::Time ? result.time : result.volume).valueArea;
@@ -21,7 +21,7 @@ Rows buildRows(const ProfileResult& result, Measure measure) {
         const auto row = d.extent->lowRow + int64_t(i);
         auto category = RowClass::Outside;
         if (va && row >= va->lowRow && row <= va->highRow) category = RowClass::ValueArea;
-        if (va && row == va->poc) category = RowClass::Poc;
+        if (va && row == va->poc) { category = RowClass::Poc; out.poc = uint32_t(out.values.size() + 1); }
         const double width = measure == Measure::Time ? double(d.timeCount[i]) :
             maxVolume > 0 ? (double(d.buy[i]) + double(d.sell[i])) / maxVolume * out.periods : 0;
         out.values.push_back({float(width), uint32_t(category)});
@@ -30,22 +30,27 @@ Rows buildRows(const ProfileResult& result, Measure measure) {
 }
 double gapPixels(double blockWidth) { return std::clamp((blockWidth - 2) / 4, 0.0, 1.0); }
 Projection project(const Rows& rows, const sentinel::profile::ProfileSpec& spec,
-                   const chart_raster::RasterCamera& camera, const QRectF& pane) {
+                   const FrameContext& frame) {
     Projection p;
-    if (!camera.valid || !(camera.dpr > 0) || pane.isEmpty() || !(rows.tick > 0)) return p;
+    const auto& camera = frame.raster;
+    const auto& surface = frame.surfaceBounds;
+    const auto pane = surface.intersected(frame.itemBounds);
+    if (!camera.valid || !(camera.dpr > 0) || pane.isEmpty() || rows.values.empty() || !(rows.tick > 0)) return p;
     p.blockPx = camera.pxPerMs() * spec.periodLen;
     p.rowPx = camera.pxPerPrice() * rows.tick;
     if (!(p.blockPx > 0) || !(p.rowPx > 0) || !std::isfinite(p.blockPx + p.rowPx)) return {};
-    const double x = pane.left() + camera.xDev(double(spec.t0)) / camera.dpr;
-    const double end = pane.left() + camera.xDev(double(spec.t1)) / camera.dpr;
-    const double y = pane.top() + camera.yDev(rows.highPrice) / camera.dpr;
+    const double x = surface.left() + camera.xDev(double(spec.t0)) / camera.dpr;
+    const double end = surface.left() + camera.xDev(double(spec.t1)) / camera.dpr;
+    const double y = surface.top() + camera.yDev(rows.highPrice) / camera.dpr;
     if (!std::isfinite(x + end + y)) return {};
-    // Cover the full pane height so even an empty, partial session can mark its edge.
+    // Keep the quad full-height; only the clip, never the mapping origin, uses the pane.
     p.rect = QRectF(x, pane.top(), end - x, pane.height()).intersected(pane);
     p.column = (p.rect.left() - x) * camera.dpr / p.blockPx;
     p.columns = p.rect.width() * camera.dpr / p.blockPx;
     p.row = (p.rect.top() - y) * camera.dpr / p.rowPx;
     p.rows = p.rect.height() * camera.dpr / p.rowPx;
+    if (rows.building && frame.presentationTimeMs > spec.t0 && frame.presentationTimeMs < spec.t1)
+        p.liveEdge = double(frame.presentationTimeMs - spec.t0) / spec.periodLen;
     return p;
 }
 namespace {
@@ -67,6 +72,17 @@ std::array<double, 3> coverage(std::span<const Row> rows, Measure measure, doubl
         const double x = integral(box.right(), row.width, gap, measure) - integral(box.left(), row.width, gap, measure);
         out[std::min(row.category, 2u)] += x * y / (box.width() * box.height());
     }
+    return out;
+}
+std::array<double, 3> pixelCoverage(const Rows& rows, Measure measure, double gap, const QRectF& box) {
+    auto out = coverage(rows.values, measure, gap, box);
+    if (box.isEmpty() || box.height() <= 1 || !rows.poc || rows.poc > rows.values.size()) return out;
+    const double centre = double(rows.poc) - 0.5;
+    if (centre < box.top() || centre >= box.bottom()) return out;
+    const auto& poc = rows.values[rows.poc - 1];
+    const double x = (integral(box.right(), poc.width, gap, measure) - integral(box.left(), poc.width, gap, measure)) / box.width();
+    for (auto& value : out) value *= 1 - x;
+    out[size_t(RowClass::Poc)] += x;
     return out;
 }
 } // namespace profile_render

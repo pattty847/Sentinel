@@ -44,6 +44,6 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
         QSGGeometry::updateRectGeometry(clip_->geometry(), pane);
         clip_->markDirty(QSGNode::DirtyGeometry);
     }
-    node_->update(current_, captured_, frame.context.raster, pane);
+    node_->update(current_, captured_, frame.context);
 }
 } // namespace chart

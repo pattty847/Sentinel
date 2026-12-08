@@ -37,16 +37,25 @@ struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatm
 chart::ChartFrame frame(const chart_raster::RasterCamera& cam = camera()) {
     chart::ChartFrame f; f.context.raster = cam;
     f.context.surfaceBounds = {0, 0, 640, 240}; f.context.itemBounds = f.context.surfaceBounds;
+    f.context.presentationTimeMs = Start + Day / 2;
     return f;
 }
 TEST(ProfileGeometry, StatisticsClassesStayFixedAtThreeZooms) {
     const auto result = profile_scene::result();
     for (const auto measure : {pr::Measure::Time, pr::Measure::Volume}) {
-        const auto data = pr::buildRows(result, measure);
         const auto& va = (measure == pr::Measure::Time ? result.time : result.volume).valueArea;
         ASSERT_TRUE(va);
+        pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true; look.measure = measure;
+        const auto publication = snapshot();
+        double lastBlock = 0, lastRow = 0;
         for (const auto& cam : {camera(), camera(640, 240, 1, 4, 4000), camera(640, 240, 2, 12, 16000)}) {
-            const auto projection = pr::project(data, result.profile->data().spec, cam, {0, 0, 640, 240});
+            // Same zoom-dependent entry point as ProfileNode, including cached rows.
+            cache.update(publication, look, frame(cam).context);
+            ASSERT_EQ(cache.entries().size(), 1u);
+            const auto& data = cache.entries()[0].rows;
+            const auto& projection = cache.entries()[0].projection;
+            EXPECT_NE(projection.blockPx, lastBlock); EXPECT_NE(projection.rowPx, lastRow);
+            lastBlock = projection.blockPx; lastRow = projection.rowPx;
             ASSERT_TRUE(projection.valid());
             for (size_t r = 0; r < data.values.size(); ++r) {
                 const auto absolute = result.profile->data().extent->highRow - int64_t(r);
@@ -84,14 +93,59 @@ TEST(ProfileGeometry, PeriodGapFadesAndVolumeStaysContinuous) {
     EXPECT_NEAR(pr::coverage({&row, 1}, pr::Measure::Time, 1. / 6, {0, 0, 3, 1})[0], 5. / 6, 1e-12);
     EXPECT_DOUBLE_EQ(pr::coverage({&row, 1}, pr::Measure::Volume, 1. / 6, {0, 0, 3, 1})[0], 1);
 }
+TEST(ProfileGeometry, SubpixelPocOccupiesOneFullColourPixel) {
+    pr::Rows rows; rows.values.assign(11, {4, uint32_t(pr::RowClass::ValueArea)});
+    rows.poc = 5; rows.values[4].category = uint32_t(pr::RowClass::Poc);
+    for (const double height : {0.8, 0.07, 0.0004, 1.0, 2.0}) {
+        for (const double phase : {0.0, 0.37, 0.99}) {
+            int promoted = 0;
+            for (int pixel = -1; pixel < int(std::ceil(phase + rows.values.size() * height)) + 1; ++pixel) {
+                const QRectF box(0, (pixel - phase) / height, 1, 1 / height);
+                const auto base = pr::coverage(rows.values, pr::Measure::Time, 0, box);
+                const auto actual = pr::pixelCoverage(rows, pr::Measure::Time, 0, box);
+                const double centre = phase + 4.5 * height;
+                if (height < 1 && pixel <= centre && centre < pixel + 1) {
+                    EXPECT_DOUBLE_EQ(actual[2], 1); EXPECT_DOUBLE_EQ(actual[1], 0); ++promoted;
+                } else EXPECT_EQ(actual, base);
+            }
+            EXPECT_EQ(promoted, height < 1 ? 1 : 0);
+        }
+    }
+    // The readability rule does not extend the POC horizontally past its row bar.
+    EXPECT_DOUBLE_EQ(pr::pixelCoverage(rows, pr::Measure::Volume, 0, {5, 0, 1, 10})[2], 0);
+}
+TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
+    const auto scene = snapshot(true);
+    pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    auto f = frame();
+    f.context.raster = chart_raster::continuousRaster({Start - Day, Start + 2 * Day, 99960, 100360,
+        {}, double(p::DefaultPeriodLen), 10, 640, 240, 2});
+    cache.update(scene, look, f.context);
+    ASSERT_EQ(cache.entries().size(), 3u);
+    const auto& hole = cache.entries()[0]; const auto& live = cache.entries()[1]; const auto& empty = cache.entries()[2];
+    EXPECT_TRUE(hole.source->data().coverage.hasHoles()); EXPECT_FALSE(hole.rows.building);
+    EXPECT_TRUE(hole.projection.valid()); EXPECT_LT(hole.projection.liveEdge, 0);
+    EXPECT_TRUE(live.rows.building); EXPECT_TRUE(live.source->data().coverage.hasHoles());
+    EXPECT_DOUBLE_EQ(live.projection.liveEdge, 48); // noon: right edge, not session start
+    EXPECT_TRUE(empty.rows.values.empty()); EXPECT_FALSE(empty.projection.valid());
+    EXPECT_LT(empty.projection.liveEdge, 0);
+    EXPECT_EQ(chart::ProfileFeed::resultJson({hole.source, {}, {}})["coverage"].toObject()["state"].toString(), "hole");
+    f.context.presentationTimeMs = Start + 3 * Day / 4;
+    cache.update(scene, look, f.context);
+    EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 72);
+    EXPECT_EQ(cache.rebuilds(), 3u); // the edge moves through uniforms, without rebuilding rows
+    f.context.presentationTimeMs = Start + Day;
+    cache.update(scene, look, f.context);
+    EXPECT_LT(cache.entries()[1].projection.liveEdge, 0); // an old building publication is not live
+}
 TEST(ProfileGeometry, CommonBlockUnitAndPartialCoverage) {
-    auto complete = profile_scene::result(), partial = profile_scene::result(Start, true);
+    auto complete = profile_scene::result(), partial = profile_scene::result(Start, Coverage::Building);
     auto rows = pr::buildRows(complete, pr::Measure::Time), building = pr::buildRows(partial, pr::Measure::Time);
-    EXPECT_FALSE(rows.partial); EXPECT_TRUE(building.partial);
+    EXPECT_FALSE(rows.building); EXPECT_TRUE(building.building);
     const auto cam = camera(640, 240, 2, 2);
-    auto first = pr::project(rows, complete.profile->data().spec, cam, {0, 0, 640, 240});
+    auto first = pr::project(rows, complete.profile->data().spec, frame(cam).context);
     auto spec = complete.profile->data().spec; spec.t0 += Day; spec.t1 += Day;
-    auto second = pr::project(rows, spec, cam, {0, 0, 640, 240});
+    auto second = pr::project(rows, spec, frame(cam).context);
     EXPECT_DOUBLE_EQ(first.blockPx, second.blockPx);
     EXPECT_NEAR(second.rect.left() - first.rect.left(), 320, 1e-6);
 }
@@ -99,18 +153,25 @@ TEST(ProfileLayer, ClipsQuadAndSceneGraphToPricePane) {
     chart::ProfileLayer layer; layer.presentation().enabled = true;
     layer.mailbox().post(snapshot());
     auto f = frame(camera(640, 240, 2));
-    f.context.surfaceBounds = {15, 20, 640, 240}; f.context.itemBounds = {15, 20, 600, 240};
+    f.context.surfaceBounds = {15, 20, 640, 240}; f.context.itemBounds = {35, 45, 580, 215};
     layer.sync(f);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
     chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
     layer.updateNodes(f, context);
     auto* clip = static_cast<QSGClipNode*>(root->firstChild());
-    EXPECT_TRUE(clip->isRectangular()); EXPECT_EQ(clip->clipRect(), QRectF(15, 20, 600, 240));
+    EXPECT_TRUE(clip->isRectangular()); EXPECT_EQ(clip->clipRect(), QRectF(35, 45, 580, 215));
     ASSERT_EQ(layer.node()->profiles().entries().size(), 1u);
     const auto& rect = layer.node()->profiles().entries()[0].projection.rect;
     EXPECT_TRUE(clip->clipRect().contains(rect));
     EXPECT_LE(rect.right(), 615); EXPECT_LE(rect.bottom(), 260);
+    const auto& entry = layer.node()->profiles().entries()[0];
+    const auto& projection = entry.projection;
+    const auto& cam = f.context.raster;
+    const double sourceX = f.context.surfaceBounds.left() + cam.xDev(Start) / cam.dpr;
+    const double sourceY = f.context.surfaceBounds.top() + cam.yDev(entry.rows.highPrice) / cam.dpr;
+    EXPECT_NEAR(projection.column, (rect.left() - sourceX) * cam.dpr / projection.blockPx, 1e-10);
+    EXPECT_NEAR(projection.row, (rect.top() - sourceY) * cam.dpr / projection.rowPx, 1e-10);
     EXPECT_FALSE(rect.intersects(QRectF(0, 260, 700, 55))); // footer
     EXPECT_FALSE(rect.intersects(QRectF(0, 315, 700, 80))); // CVD
     EXPECT_FALSE(rect.intersects(QRectF(615, 20, 60, 240))); // price axis
@@ -131,25 +192,56 @@ TEST(ProfileLayer, DefaultOffToggleOwnsFeedAndLazyContainer) {
     EXPECT_TRUE(layers.registry.precedes("TPO", "profiles"));
     EXPECT_TRUE(layers.registry.precedes("profiles", "priceLine"));
 }
+TEST(ProfileLayer, ViewDiesBeforeFeedWithLayerStillAlive) {
+    class Transport final : public protocol::chunks::Transport {
+    public:
+        using protocol::chunks::Transport::Transport;
+        quint64 request(const protocol::chunks::Key&, std::vector<int64_t>, std::vector<std::optional<uint64_t>>) override { return 0; }
+        void subscribe(const std::vector<std::string>&) override {}
+        void forget(quint64) override {}
+    };
+    sentinel::flow::FlowChunkClient service{[](QObject* parent) { return new Transport(parent); }};
+    ProfileStreamController controller{service, {[](const QString&) { return false; }, [] { return false; }, {}, {}}};
+    Ports ports; chart::PublishedFrame published; chart::LayerVisibility visibility; QObject observer;
+    bool viewDestroyed = false; int lateReads = 0, lateRelays = 0;
+    {
+        // Real shell order: view dies first; ChartLayers then destroys feed before layer.
+        chart::ChartLayers layers;
+        chart::ChartViewController view(ports, ports, ports, published);
+        auto& feed = layers.profileFeed;
+        view.session().symbol = "BTC-USD";
+        feed.setController(&controller); feed.bind(view); layers.profiles.bind(feed, visibility);
+        visibility.setProfilesEnabled(true);
+        QObject::connect(&feed, &chart::ProfileFeed::profilesChanged, &observer, [&] { if (viewDestroyed) ++lateRelays; });
+        QObject::connect(&view, &QObject::destroyed, &observer, [&] {
+            viewDestroyed = true;
+            // Tombstone the dead view port: detect the exact unsafe read deterministically,
+            // without requiring freed QString storage to crash on every allocator.
+            feed.setPorts({[&] { ++lateReads; return QStringLiteral("BTC-USD"); }, {}, {}});
+        });
+    }
+    EXPECT_TRUE(viewDestroyed); EXPECT_EQ(lateRelays, 0); EXPECT_EQ(lateReads, 0);
+    EXPECT_TRUE(controller.snapshot()->profiles.empty());
+}
 TEST(ProfileRenderer, VisibleOnlyAndRevisionCacheSurvivePanZoom) {
     auto all = std::make_shared<ProfileSnapshot>();
     // Sorted history much larger than the visible window. No render-time fold.
     for (int i = 0; i < 120; ++i) all->profiles.push_back(profile_scene::result(Start + (i - 60) * Day));
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
-    auto cam = camera(); cache.update(all, look, cam, {0, 0, 640, 240});
+    auto cam = camera(); cache.update(all, look, frame(cam).context);
     EXPECT_EQ(cache.visited(), 1u); EXPECT_EQ(cache.rebuilds(), 1u);
     const auto* rows = cache.entries()[0].rows.values.data();
     for (int i = 0; i < 3; ++i) {
         cam = camera(640, 240, 1, 1, 400 * (i + 1));
-        cache.update(all, look, cam, {0, 0, 640, 240});
+        cache.update(all, look, frame(cam).context);
         EXPECT_EQ(cache.rebuilds(), 1u); EXPECT_EQ(cache.entries()[0].rows.values.data(), rows);
     }
-    all->profiles[60] = profile_scene::result(Start, true, 2);
-    cache.update(all, look, cam, {0, 0, 640, 240}); EXPECT_EQ(cache.rebuilds(), 2u);
-    EXPECT_TRUE(cache.entries()[0].rows.partial);
+    all->profiles[60] = profile_scene::result(Start, Coverage::Building, 2);
+    cache.update(all, look, frame(cam).context); EXPECT_EQ(cache.rebuilds(), 2u);
+    EXPECT_TRUE(cache.entries()[0].rows.building);
     look.measure = pr::Measure::Volume;
-    cache.update(all, look, cam, {0, 0, 640, 240}); EXPECT_EQ(cache.rebuilds(), 3u);
-    look.enabled = false; cache.update(all, look, cam, {0, 0, 640, 240}); EXPECT_TRUE(cache.entries().empty());
+    cache.update(all, look, frame(cam).context); EXPECT_EQ(cache.rebuilds(), 3u);
+    look.enabled = false; cache.update(all, look, frame(cam).context); EXPECT_TRUE(cache.entries().empty());
 }
 TEST(ProfileSettings, AgentPortSwitchesMeasureAndReportsWithoutEnablingFeed) {
     chart::ChartLayers layers; chart::ChartLookSettings look(layers); chart::LayerVisibility visibility;
