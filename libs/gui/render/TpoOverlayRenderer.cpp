@@ -47,12 +47,12 @@ constexpr int kTagVertices = 5 * 6;
 // Session split: the dimming of histogram bars other than the POC's.
 constexpr double kHistogramDim = 0.62;
 // Title block above the profile: text size, padding and the gap to the profile's top (px).
-constexpr double kTitleFontPx = 10.0;
+constexpr double kTitleFontPx = 12.0;
 constexpr double kTitlePadPx = 5.0;
 constexpr double kTitleGapPx = 6.0;
 // Level labels left of the session start: text size, chip padding and the gap kept to the
 // initial-balance bar (px). Shown only when the chip fits the previous session's end gap.
-constexpr double kLabelFontPx = 9.0;
+constexpr double kLabelFontPx = 11.0;
 constexpr double kLabelPadPx = 3.0;
 constexpr double kLabelGapPx = 3.0;
 constexpr int kAnnotationVertices = 4 * 6;  // title background + three label chips
