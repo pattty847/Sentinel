@@ -1,4 +1,8 @@
 #include "ProfileRenderFixture.hpp"
+#include "ProfileFixtures.hpp"
+#include "datasources/ProfileDataCache.hpp"
+#include "render/FrameContextBuilder.hpp"
+#include <QElapsedTimer>
 #include "chart/layers/ChartLayers.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
@@ -37,7 +41,6 @@ struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatm
 chart::ChartFrame frame(const chart_raster::RasterCamera& cam = camera()) {
     chart::ChartFrame f; f.context.raster = cam;
     f.context.surfaceBounds = {0, 0, 640, 240}; f.context.itemBounds = f.context.surfaceBounds;
-    f.context.presentationTimeMs = Start + Day / 2;
     return f;
 }
 TEST(ProfileGeometry, StatisticsClassesStayFixedAtThreeZooms) {
@@ -126,26 +129,55 @@ TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     EXPECT_TRUE(hole.source->data().coverage.hasHoles()); EXPECT_FALSE(hole.rows.building);
     EXPECT_TRUE(hole.projection.valid()); EXPECT_LT(hole.projection.liveEdge, 0);
     EXPECT_TRUE(live.rows.building); EXPECT_TRUE(live.source->data().coverage.hasHoles());
-    EXPECT_DOUBLE_EQ(live.projection.liveEdge, 48); // noon: right edge, not session start
+    EXPECT_DOUBLE_EQ(live.projection.liveEdge, 47 + 1. / 15); // last fixture bar: 11:45, ends at 11:46
     EXPECT_TRUE(empty.rows.values.empty()); EXPECT_FALSE(empty.projection.valid());
     EXPECT_LT(empty.projection.liveEdge, 0);
     EXPECT_EQ(chart::ProfileFeed::resultJson({hole.source, {}, {}})["coverage"].toObject()["state"].toString(), "hole");
     f.context.presentationTimeMs = Start + 3 * Day / 4;
     cache.update(scene, look, f.context);
+    EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 47 + 1. / 15); // clock cannot move data
+    auto advanced = std::make_shared<ProfileSnapshot>(*scene);
+    advanced->profiles[1].lastDataMinuteEndMs = Start + 3 * Day / 4;
+    cache.update(advanced, look, f.context);
     EXPECT_DOUBLE_EQ(cache.entries()[1].projection.liveEdge, 72);
-    EXPECT_EQ(cache.rebuilds(), 3u); // the edge moves through uniforms, without rebuilding rows
-    f.context.presentationTimeMs = Start + Day;
-    cache.update(scene, look, f.context);
-    EXPECT_LT(cache.entries()[1].projection.liveEdge, 0); // an old building publication is not live
+    EXPECT_EQ(cache.rebuilds(), 3u); // metadata-only publication changes uniforms, not row arrays
+}
+TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
+    namespace pf = profile_fixture;
+    ProfileDataCache producer; pf::f::FlowChunkCache chunks;
+    const auto latest = Start + 3 * p::HourMs + 7 * p::MinuteMs;
+    producer.live("BTC-USD", {pf::bar(latest, 3, 2, 100120), 1, false, false});
+    auto publication = std::make_shared<const ProfileSnapshot>(producer.compose(pf::Grid, {{Start, Start + Day}}, chunks));
+    ASSERT_EQ(publication->profiles.size(), 1u);
+    ASSERT_EQ(publication->profiles[0].lastDataMinuteEndMs, latest + p::MinuteMs);
+    TimeAuthority time; time.setActiveTimeframeMs(p::DefaultPeriodLen);
+    QElapsedTimer clock; clock.start();
+    GridViewState view; view.setViewport(Start, Start + Day, 99960, 100360);
+    chart::ChartFrame f;
+    f.context = FrameContextBuilder::build({0, 0, 640, 240}, 1, clock, time, &view, {});
+    ASSERT_FALSE(f.context.time.hasEvent);
+    ASSERT_LT(f.context.presentationTimeMs, Start); // real GUI fallback is process uptime, not epoch
+    f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
+    chart::ProfileLayer layer; layer.presentation().enabled = true; layer.mailbox().post(publication);
+    layer.sync(f);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    for (const auto measure : {pr::Measure::Time, pr::Measure::Volume}) {
+        layer.presentation().measure = measure; layer.sync(f); layer.updateNodes(f, context);
+        ASSERT_EQ(layer.node()->profiles().entries().size(), 1u);
+        EXPECT_DOUBLE_EQ(layer.node()->profiles().entries()[0].projection.liveEdge,
+                         double(latest + p::MinuteMs - Start) / p::DefaultPeriodLen);
+    }
 }
 TEST(ProfileGeometry, CommonBlockUnitAndPartialCoverage) {
     auto complete = profile_scene::result(), partial = profile_scene::result(Start, Coverage::Building);
     auto rows = pr::buildRows(complete, pr::Measure::Time), building = pr::buildRows(partial, pr::Measure::Time);
     EXPECT_FALSE(rows.building); EXPECT_TRUE(building.building);
     const auto cam = camera(640, 240, 2, 2);
-    auto first = pr::project(rows, complete.profile->data().spec, frame(cam).context);
+    auto first = pr::project(rows, complete.profile->data().spec, frame(cam).context, complete.lastDataMinuteEndMs);
     auto spec = complete.profile->data().spec; spec.t0 += Day; spec.t1 += Day;
-    auto second = pr::project(rows, spec, frame(cam).context);
+    auto second = pr::project(rows, spec, frame(cam).context, complete.lastDataMinuteEndMs);
     EXPECT_DOUBLE_EQ(first.blockPx, second.blockPx);
     EXPECT_NEAR(second.rect.left() - first.rect.left(), 320, 1e-6);
 }

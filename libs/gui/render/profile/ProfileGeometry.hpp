@@ -24,10 +24,10 @@ struct Projection {
     QRectF rect; // already intersected with the price pane, including the right gutter exclusion
     double column = 0, columns = 0, row = 0, rows = 0;
     double blockPx = 0, rowPx = 0;
-    double liveEdge = -1; // column at presentation time; -1 means no live mark
+    double liveEdge = -1; // column at the newest data minute's end; -1 means no live mark
     bool valid() const { return !rect.isEmpty() && blockPx > 0 && rowPx > 0; }
 };
-Projection project(const Rows&, const sentinel::profile::ProfileSpec&, const FrameContext&);
+Projection project(const Rows&, const sentinel::profile::ProfileSpec&, const FrameContext&, int64_t lastDataMinuteEndMs);
 // Base analytic box filter, per class. Every intersecting row contributes.
 std::array<double, 3> coverage(std::span<const Row>, Measure, double gapFraction,
                                const QRectF& footprint);

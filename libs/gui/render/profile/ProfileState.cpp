@@ -22,7 +22,7 @@ void VisibleProfiles::update(const ProfileSnapshotPtr& snapshot, const Presentat
             entries_.insert(entries_.begin() + used, std::move(entry));
         }
         auto& entry = entries_[used++];
-        entry.projection = project(entry.rows, entry.source->data().spec, frame);
+        entry.projection = project(entry.rows, entry.source->data().spec, frame, it->lastDataMinuteEndMs);
     }
     entries_.resize(used);
 }

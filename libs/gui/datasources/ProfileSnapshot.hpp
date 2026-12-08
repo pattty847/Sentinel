@@ -5,6 +5,7 @@
 struct ProfileResult {
     std::shared_ptr<const sentinel::profile::Profile> profile;
     sentinel::profile::Statistics time, volume;
+    int64_t lastDataMinuteEndMs = 0; // exclusive epoch-ms end of newest traded minute; 0 when empty
 };
 struct ProfileSnapshot {
     std::string symbol, error;

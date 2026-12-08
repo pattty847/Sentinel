@@ -26,7 +26,6 @@ protected:
         const auto source = mapping_.currentFrameContext();
         chart::ChartFrame frame;
         frame.context.surfaceBounds = source.surfaceBounds;
-        frame.context.presentationTimeMs = profile_scene::Start + profile_scene::Day / 2;
         frame.context.itemBounds = boundingRect();
         frame.context.raster = source.raster;
         layer_.sync(frame);

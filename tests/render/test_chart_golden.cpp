@@ -502,11 +502,22 @@ std::vector<Scene> scenes() {
             item->setSize(h.ugr->size()); item->setZ(chart::depth(chart::ChartDepth::Profiles));
             h.settle("profiles", false);
             if (pixels(plain) == pixels(h.image)) throw Failure("profile blocks drew nothing");
+            if (profile.priceSpan > 1000) {
+                const auto data = profile_scene::result();
+                const double tick = double(data.profile->data().grid.profileTick) / data.profile->data().grid.priceScale;
+                const int y = int(std::floor(camera.yDev((double(data.time.valueArea->poc) + 0.5) * tick)));
+                bool fullPoc = false;
+                if (y >= 0 && y < 185 * dpr) for (int x = 0; x < 584 * dpr; ++x)
+                    fullPoc |= h.image.pixelColor(x, y) == chart::ChartLookSettings::profilePoc() &&
+                               h.image.pixel(x, y) != plain.pixel(x, y);
+                if (!fullPoc) throw Failure("subpixel profile has no full-colour POC pixel");
+            }
             if (profile.partial) {
                 const auto marked = h.image;
                 item->publish(profile_scene::snapshot(true, true));
                 h.settle("profiles same rows with complete coverage", false);
-                const double edge = camera.xDev(profile_scene::Start + profile_scene::Day / 2);
+                const auto building = profile_scene::result(profile_scene::Start, profile_scene::Coverage::Building);
+                const double edge = camera.xDev(building.lastDataMinuteEndMs);
                 int edgePixels = 0;
                 for (int y = 0; y < marked.height(); ++y) for (int x = 0; x < marked.width(); ++x) {
                     if (marked.pixel(x, y) == h.image.pixel(x, y)) continue;

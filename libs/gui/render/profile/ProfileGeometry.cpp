@@ -30,7 +30,7 @@ Rows buildRows(const ProfileResult& result, Measure measure) {
 }
 double gapPixels(double blockWidth) { return std::clamp((blockWidth - 2) / 4, 0.0, 1.0); }
 Projection project(const Rows& rows, const sentinel::profile::ProfileSpec& spec,
-                   const FrameContext& frame) {
+                   const FrameContext& frame, int64_t lastDataMinuteEndMs) {
     Projection p;
     const auto& camera = frame.raster;
     const auto& surface = frame.surfaceBounds;
@@ -49,8 +49,8 @@ Projection project(const Rows& rows, const sentinel::profile::ProfileSpec& spec,
     p.columns = p.rect.width() * camera.dpr / p.blockPx;
     p.row = (p.rect.top() - y) * camera.dpr / p.rowPx;
     p.rows = p.rect.height() * camera.dpr / p.rowPx;
-    if (rows.building && frame.presentationTimeMs > spec.t0 && frame.presentationTimeMs < spec.t1)
-        p.liveEdge = double(frame.presentationTimeMs - spec.t0) / spec.periodLen;
+    if (rows.building && lastDataMinuteEndMs > spec.t0 && lastDataMinuteEndMs <= spec.t1)
+        p.liveEdge = double(lastDataMinuteEndMs - spec.t0) / spec.periodLen;
     return p;
 }
 namespace {

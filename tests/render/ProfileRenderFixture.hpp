@@ -10,6 +10,7 @@ enum class Coverage { Complete, Building, Hole, Empty };
 inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage::Complete, uint64_t revision = 1, bool seal = false) {
     const auto grid = *p::productGrid("BTC-USD");
     std::vector<p::Slab> slabs;
+    int64_t lastDataMinuteEndMs = 0;
     for (int period = 0; period < 96; ++period) {
         const auto t = start + period * p::DefaultPeriodLen;
         sentinel::flow::FlowBar bar;
@@ -34,6 +35,7 @@ inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage:
         if (coverage == Coverage::Empty) state = p::MinuteState::Live;
         if (seal) state = p::MinuteState::Complete;
         const bool recorded = coverage != Coverage::Empty && (coverage != Coverage::Building || period < 48);
+        if (recorded) lastDataMinuteEndMs = t + p::MinuteMs;
         for (int m = 0; m < 15; ++m)
             minutes.push_back({t + m * p::MinuteMs, state, m == 0 && recorded ? &bar : nullptr});
         slabs.push_back(p::buildSlab({grid, t, p::DefaultPeriodLen}, minutes, revision));
@@ -41,7 +43,7 @@ inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage:
     std::vector<const p::Slab*> borrowed;
     for (const auto& slab : slabs) borrowed.push_back(&slab);
     auto profile = std::make_shared<const p::Profile>(p::fold(grid, {start, start + Day, p::DefaultPeriodLen}, borrowed));
-    return {profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume)};
+    return {profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume), lastDataMinuteEndMs};
 }
 inline ProfileSnapshotPtr snapshot(bool partial = false, bool seal = false) {
     auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
