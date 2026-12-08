@@ -6,6 +6,7 @@
 #include "render/heatmap/HeatmapSettingsStore.hpp"
 #include "servermodel/SessionManager.hpp"
 #include "SentinelLogging.hpp"
+#include <QSignalBlocker>
 #include <algorithm>
 #include <cmath>
 
@@ -199,6 +200,8 @@ void ChartLookSettings::syncProfileTpo() {
     const auto rgba = [](const QColor& c) {
         return tpo::Rgba{uint8_t(c.red()), uint8_t(c.green()), uint8_t(c.blue()), 255};
     };
+    // Every caller requests its own update, after its notices.
+    const QSignalBlocker quiet(&profiles);
     profiles.setTpoLook(tpoLook(), rgba(footprintBuyAggr()), rgba(footprintSellAggr()));
 }
 
