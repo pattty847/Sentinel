@@ -141,6 +141,41 @@ TEST(TpoProfileModel, InitialBalanceUsesPriceLevelsNotDisplayRows) {
     EXPECT_EQ(ibl, (std::vector<double>{94.0, 94.0, 94.0}));
 }
 
+TEST(TpoProfileModel, FixedLevelsOverrideOwnValueAreaAndNeverMoveWithGrouping) {
+    // topAbs = 100: base row i is L = 99 - i. Counts make the model's own POC L=90,
+    // while the fixed levels (another measure on the fixed tick) put it at L=95.
+    std::vector<std::vector<int>> rowsByPeriod{{9}, {9}, {9}, {4, 5, 6, 7, 8, 9}, {3, 4}};
+    FixedLevels fixed;
+    fixed.pocAbs = 95; fixed.vaLowAbs = 93; fixed.vaHighAbs = 96;
+    fixed.ib.present = true; fixed.ib.lowAbs = 92; fixed.ib.highAbs = 95;
+    const StyleModel style = presetStyle(Preset::Letters);
+    std::vector<LevelLines> seen;
+    for (const int group : {1, 2, 5}) {
+        ProfileRows profile;
+        profile.build(rowsByPeriod, 100, group, 2);
+        ASSERT_EQ(profile.minGroup() + profile.valueArea().poc, floorDiv(90, group)) << group;
+        profile.fixLevels(fixed);
+        ASSERT_NE(profile.fixedLevels(), nullptr);
+        const auto& va = profile.valueArea();
+        EXPECT_EQ(profile.minGroup() + va.poc, floorDiv(95, group)) << group;
+        EXPECT_EQ(profile.minGroup() + va.low, floorDiv(93, group)) << group;
+        EXPECT_EQ(profile.minGroup() + va.high, floorDiv(96, group)) << group;
+        EXPECT_EQ(profile.initialBalance().lowAbs, 92);
+        EXPECT_EQ(profile.initialBalance().highAbs, 95);
+        seen.push_back(levelLines(profile, style));
+        profile.build(rowsByPeriod, 100, group, 2);
+        EXPECT_EQ(profile.fixedLevels(), nullptr) << "a rebuild forgets the previous levels";
+    }
+    for (const auto& lines : seen) {
+        ASSERT_EQ(lines.count, 5);
+        EXPECT_DOUBLE_EQ(lines.lines[0].ticks, 95.5); // centre of the fixed POC row
+        EXPECT_DOUBLE_EQ(lines.lines[1].ticks, 97.0); // top of L=96
+        EXPECT_DOUBLE_EQ(lines.lines[2].ticks, 93.0); // bottom of L=93
+        EXPECT_DOUBLE_EQ(lines.lines[3].ticks, 96.0);
+        EXPECT_DOUBLE_EQ(lines.lines[4].ticks, 92.0);
+    }
+}
+
 TEST(TpoProfileModel, LevelLinesSitOnTheirRowsInPriorityOrder) {
     // L=96..99 with counts 1, 3, 2, 1.
     std::vector<std::vector<int>> rowsByPeriod(3);

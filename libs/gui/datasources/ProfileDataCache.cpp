@@ -211,7 +211,8 @@ ProfileResult ProfileDataCache::fold(const p::Grid& grid, const p::ProfileSpec& 
         value = std::make_shared<const p::Profile>(p::merge(*held.prefix, tail));
         ++folds_;
     }
-    held.result = {value, p::statistics(*value, p::Measure::Time), p::statistics(*value, p::Measure::Volume), lastDataMinuteEnd(slabs)};
+    held.result = {value, p::statistics(*value, p::Measure::Time), p::statistics(*value, p::Measure::Volume),
+                   lastDataMinuteEnd(slabs), profilePeriods(slabs)};
     return held.result;
 }
 ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector<p::ProfileSpec>& specs,
@@ -329,6 +330,7 @@ ProfileResult ProfileDataCache::unrecorded(const p::Grid& grid, const p::Profile
     std::vector<const p::Slab*> pointers;
     for (const auto& slab : slabs) pointers.push_back(&slab);
     auto profile = std::make_shared<const p::Profile>(p::fold(grid, spec, pointers)); ++folds_;
-    held = {{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume)}, {}, true};
+    held = {{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume), 0,
+             profilePeriods(pointers)}, {}, true};
     return held.result;
 }

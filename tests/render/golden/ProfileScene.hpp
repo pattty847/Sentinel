@@ -12,10 +12,19 @@
 class GoldenProfileItem final : public QQuickItem {
 public:
     GoldenProfileItem(QQuickItem* parent, const ITimeAxisMappingProvider& mapping,
-                      bool partial, profile_render::Measure measure)
+                      bool partial, profile_render::Measure measure,
+                      profile_render::Look look = profile_render::Look::Blocks)
         : QQuickItem(parent), mapping_(mapping) {
         setFlag(ItemHasContents, true);
-        auto& p = layer_.presentation(); p.enabled = true; p.measure = measure;
+        auto& p = layer_.presentation(); p.enabled = true; p.measure = measure; p.look = look;
+        p.buyColor = {38, 166, 154, 255}; p.sellColor = {239, 83, 80, 255};
+        if (look == profile_render::Look::Tpo) {
+            ChartTextAtlas::BuildParams params;
+            params.fontFamily = "Roboto Mono"; params.fontPx = 64; params.pxRange = 4.0f;
+            params.charset = QStringLiteral(" 0123456789.+-,:/<>$%kMBABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+            params.resourceFont = QStringLiteral(":/fonts/RobotoMono/RobotoMono-Regular.ttf");
+            atlasReady_ = atlas_.build(params);
+        }
         p.colors = {chart::ChartLookSettings::profileOutside(), chart::ChartLookSettings::profileValueArea(),
                     chart::ChartLookSettings::profilePoc()};
         layer_.mailbox().post(profile_scene::snapshot(partial));
@@ -28,9 +37,10 @@ protected:
         frame.context.surfaceBounds = source.surfaceBounds;
         frame.context.itemBounds = boundingRect();
         frame.context.raster = source.raster;
+        frame.context.surfaceDpr = source.surfaceDpr;
         layer_.sync(frame);
         if (!old) { layer_.onRootRebuilt(); old = layer_.createContainer(); }
-        chart::LayerNodeContext context{window(), old, text_, atlas_, false};
+        chart::LayerNodeContext context{window(), old, text_, atlas_, atlasReady_};
         layer_.updateNodes(frame, context);
         return old;
     }
@@ -39,4 +49,8 @@ private:
     chart::ProfileLayer layer_;
     ChartTextRenderer text_;
     ChartTextAtlas atlas_;
+    bool atlasReady_ = false;
+public:
+    bool atlasReady() const { return atlasReady_; }
+    const chart::ProfileLayer& layer() const { return layer_; }
 };

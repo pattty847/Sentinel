@@ -227,3 +227,66 @@ TEST(ProfileDataCache, PendingSkipsBlockedHoursAndRemembersFailuresUntilReseal) 
     cache.failed(key(T+22*H)); cache.resetFailures();
     EXPECT_EQ(cache.pendingHours(16,[](int64_t hour){return hour==T+23*H;}).back(),T+22*H);
 }
+namespace {
+// Occupied fixed-tick rows of each 15-minute period, from folding that period's
+// own slab built directly from the same minute bars.
+std::vector<std::vector<p::RowRange>> foldedPeriods(const std::vector<f::FlowBar>& bars, p::MinuteState state) {
+    std::vector<std::vector<p::RowRange>> out;
+    for (size_t first = 0; first < bars.size(); first += 15) {
+        std::vector<p::MinuteInput> minutes;
+        for (size_t m = first; m < first + 15; ++m) minutes.push_back({bars[m].startMs, state, &bars[m]});
+        const auto slab = p::buildSlab({Grid, bars[first].startMs, 15 * M}, minutes, 1);
+        const p::Slab* borrowed[] = {&slab};
+        const auto folded = p::fold(Grid, {bars[first].startMs, bars[first].startMs + 15 * M}, borrowed);
+        const auto& d = folded.data();
+        std::vector<p::RowRange> runs;
+        for (size_t i = 0; i < d.timeCount.size(); ++i) {
+            if (!d.timeCount[i]) continue;
+            const auto row = d.extent->lowRow + int64_t(i);
+            if (!runs.empty() && runs.back().highRow + 1 == row) runs.back().highRow = row;
+            else runs.push_back({row, row});
+        }
+        out.push_back(runs);
+    }
+    return out;
+}
+std::vector<std::vector<p::RowRange>> carried(const ProfileResult& r) {
+    std::vector<std::vector<p::RowRange>> out;
+    if (!r.periods) return out;
+    for (const auto& period : *r.periods) out.push_back(period.rows);
+    return out;
+}
+}
+TEST(ProfileDataCache, PeriodOccupancyEqualsDirectFoldAndFollowsSealedReplacement) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    const std::vector<p::ProfileSpec> specs{{T, T + H}};
+    std::vector<f::FlowBar> live;
+    for (auto t = T; t < T + H; t += M) {
+        const auto minute = (t - T) / M;
+        live.push_back(bar(t, 3, 2, 50000 + (minute * 3 % 7) * 10 + (minute / 15) * 40));
+        cache.live("BTC-USD", {live.back(), 1, false, false});
+    }
+    const auto building = cache.compose(Grid, specs, chunks).profiles[0];
+    ASSERT_TRUE(building.periods);
+    ASSERT_EQ(building.periods->size(), 4u);
+    EXPECT_EQ(carried(building), foldedPeriods(live, p::MinuteState::Live));
+    for (size_t i = 0; i < 4; ++i) {
+        EXPECT_EQ((*building.periods)[i].startMs, T + int64_t(i) * 15 * M);
+        EXPECT_EQ((*building.periods)[i].lengthMs, 15 * M);
+    }
+    // Period occupancy re-adds to the profile's own Time counts, row for row.
+    const auto& d = building.profile->data();
+    std::vector<int64_t> counts(d.timeCount.size());
+    for (const auto& period : *building.periods)
+        for (const auto& run : period.rows)
+            for (auto row = run.lowRow; row <= run.highRow; ++row) ++counts[size_t(row - d.extent->lowRow)];
+    EXPECT_EQ(counts, d.timeCount);
+
+    put(chunks, T); cache.sourceChanged(key(T)); // sealed replaces every live minute at one row
+    const auto sealed = cache.compose(Grid, specs, chunks).profiles[0];
+    std::vector<f::FlowBar> recorded;
+    for (auto t = T; t < T + H; t += M) recorded.push_back(bar(t));
+    EXPECT_EQ(carried(sealed), foldedPeriods(recorded, p::MinuteState::Complete));
+    EXPECT_NE(carried(sealed), carried(building));
+    EXPECT_EQ(carried(building), foldedPeriods(live, p::MinuteState::Live)); // published snapshots stay immutable
+}

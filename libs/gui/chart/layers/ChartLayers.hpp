@@ -23,7 +23,7 @@ struct ChartLayers {
     LayerRegistry registry;
     BookLadderFeed ladderFeed{ladder.mailbox()};
     FlowFeed flowFeed{footprintCells.mailbox()};
-    ProfileLayer profiles;
+    ProfileLayer profiles{&heatmap};
     ProfileFeed profileFeed;
     CvdFeed cvdFeed{panes->cvd->mailbox(), panes->cvd->presentation()};
     void bindFlowFeeds(ChartViewController& view, const PublishedFrame& frames, LayerVisibility& visibility, ChartTpoQml& tpoSettings, CandleBufferSource& candles) {

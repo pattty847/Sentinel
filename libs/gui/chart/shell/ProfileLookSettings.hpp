@@ -10,6 +10,8 @@ class ProfileLookSettings final : public QObject {
     Q_PROPERTY(QColor outsideColor READ outsideColor WRITE setOutsideColor NOTIFY changed)
     Q_PROPERTY(QColor valueAreaColor READ valueAreaColor WRITE setValueAreaColor NOTIFY changed)
     Q_PROPERTY(QColor pocColor READ pocColor WRITE setPocColor NOTIFY changed)
+    Q_PROPERTY(QString look READ look WRITE setLook NOTIFY changed)
+    Q_PROPERTY(int periodMinutes READ periodMinutes WRITE setPeriodMinutes NOTIFY changed)
 public:
     explicit ProfileLookSettings(profile_render::Presentation& presentation) : presentation_(presentation) {}
     QString measure() const { return presentation_.measure == profile_render::Measure::Time ? "time" : "volume"; }
@@ -17,6 +19,26 @@ public:
         if (value != "time" && value != "volume") return;
         if (value == measure()) return;
         presentation_.measure = value == "time" ? profile_render::Measure::Time : profile_render::Measure::Volume;
+        emit changed();
+    }
+    // "tpo" (squares, letters, histogram; blocks when zoomed far out) or "blocks".
+    QString look() const { return presentation_.look == profile_render::Look::Tpo ? "tpo" : "blocks"; }
+    void setLook(const QString& value) {
+        if ((value != "tpo" && value != "blocks") || value == look()) return;
+        presentation_.look = value == "tpo" ? profile_render::Look::Tpo : profile_render::Look::Blocks;
+        emit changed();
+    }
+    // TPO square width: 15 (default) or 30 minutes; statistics stay on the engine's periods.
+    int periodMinutes() const { return int(presentation_.periodMs / 60000); }
+    void setPeriodMinutes(int minutes) {
+        if ((minutes != 15 && minutes != 30) || minutes == periodMinutes()) return;
+        presentation_.periodMs = int64_t(minutes) * 60000;
+        emit changed();
+    }
+    // The TPO style the old overlay uses (its style store) and the buy/sell bar colours.
+    void setTpoLook(const tpo::StyleModel& look, const tpo::Rgba& buy, const tpo::Rgba& sell) {
+        if (presentation_.tpoLook == look && presentation_.buyColor == buy && presentation_.sellColor == sell) return;
+        presentation_.tpoLook = look; presentation_.buyColor = buy; presentation_.sellColor = sell;
         emit changed();
     }
     QColor outsideColor() const { return presentation_.colors[0]; }

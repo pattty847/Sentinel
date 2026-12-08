@@ -2,6 +2,8 @@
 #include "chart/feeds/ProfileFeed.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 #include "chart/core/ChartFrame.hpp"
+#include "chart/layers/HeatmapLayer.hpp"
+#include "render/CandlePixelGeometry.hpp"
 #include "render/profile/ProfileNode.hpp"
 
 namespace chart {
@@ -18,7 +20,7 @@ void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
     apply();
     mailbox_.post(feed.data());
 }
-void ProfileLayer::onRootRebuilt() { gate_ = nullptr; clip_ = nullptr; node_ = nullptr; }
+void ProfileLayer::onRootRebuilt() { gate_ = nullptr; clip_ = nullptr; node_ = nullptr; tpo_.onRootRebuilt(); }
 QSGNode* ProfileLayer::createContainer() {
     if (!captured_.enabled) return nullptr;
     gate_ = new QSGOpacityNode;
@@ -35,7 +37,7 @@ void ProfileLayer::sync(const ChartFrame&) {
     captured_ = presentation_;
     mailbox_.take(current_);
 }
-void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
+void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& context) {
     if (!gate_) return;
     const auto pane = frame.context.surfaceBounds.intersected(frame.context.itemBounds);
     gate_->setOpacity(captured_.enabled ? 1 : 0);
@@ -44,6 +46,27 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
         QSGGeometry::updateRectGeometry(clip_->geometry(), pane);
         clip_->markDirty(QSGNode::DirtyGeometry);
     }
-    node_->update(current_, captured_, frame.context);
+    const auto& camera = frame.context.raster;
+    const double periodPx = camera.valid && camera.dpr > 0 ? camera.pxPerMs() / camera.dpr * double(captured_.periodMs) : 0.0;
+    squares_ = captured_.enabled && captured_.look == profile_render::Look::Tpo && periodPx >= profile_render::kSquaresMinPx;
+    node_->update(squares_ ? ProfileSnapshotPtr{} : current_, captured_, frame.context);
+    if (squares_ && scene_.update(current_, camera.drawnStartMs, camera.drawnEndMs, captured_.measure, captured_.periodMs))
+        tpo_.setScene(scene_.scene());
+    applyStyle();
+    tpo_.setTextRule(text_ ? text_->textRule() : ChartTextRule{});
+    const auto snap = candle_pixels::axisSnap(camera);
+    tpo_.render(context.window, clip_, squares_, context.atlas, context.atlasReady, camera,
+                frame.context.surfaceDpr, snap.x, snap.y, frame.context.surfaceBounds);
+}
+void ProfileLayer::applyStyle() {
+    TpoOverlayRenderer::Style style;
+    style.layout = tpo::Layout::Collapsed;
+    style.look = captured_.tpoLook;
+    style.tpoShare = profile_render::kTpoShare;
+    style.buyColor = captured_.buyColor;
+    style.sellColor = captured_.sellColor;
+    if (styled_ && style.look == style_.look && style.buyColor == style_.buyColor && style.sellColor == style_.sellColor) return;
+    style_ = style; styled_ = true;
+    tpo_.setStyle(style);
 }
 } // namespace chart

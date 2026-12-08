@@ -453,14 +453,22 @@ std::vector<Scene> scenes() {
         emit h.scene.window()->screenChanged(h.scene.window()->screen());
         h.settle("dpr 2");
     }});
-    struct ProfileScene { const char* name; int days; double priceSpan; bool partial; profile_render::Measure measure; };
     using Measure = profile_render::Measure;
+    using Look = profile_render::Look;
+    struct ProfileScene {
+        const char* name; int days; double priceSpan; bool partial; Measure measure; Look look = Look::Blocks;
+    };
+    // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, stats,
+    // histogram split) over one and two sessions, and its far-zoom fallback to blocks.
     const ProfileScene profiles[]{
         {"16.profiles-normal", 1, 400, false, Measure::Time},
         {"17.profiles-subpixel", 1, 16000, false, Measure::Time},
         {"18.profiles-narrow", 12, 400, false, Measure::Time},
         {"19.profiles-partial", 3, 400, true, Measure::Time},
-        {"20.profiles-volume", 1, 400, false, Measure::Volume}};
+        {"20.profiles-volume", 1, 400, false, Measure::Volume},
+        {"21.profiles-tpo-split", 1, 400, false, Measure::Time, Look::Tpo},
+        {"22.profiles-tpo-sessions", 2, 400, true, Measure::Time, Look::Tpo},
+        {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
         static std::list<std::string> names;
@@ -498,10 +506,30 @@ std::vector<Scene> scenes() {
                 throw Failure("profile narrow scene still has column gaps");
             if (profile.priceSpan > 1000 && camera.pxPerPrice() * 10 >= 1)
                 throw Failure("profile subpixel scene has full-pixel rows");
-            auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure);
+            auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure, profile.look);
             item->setSize(h.ugr->size()); item->setZ(chart::depth(chart::ChartDepth::Profiles));
             h.settle("profiles", false);
-            if (pixels(plain) == pixels(h.image)) throw Failure("profile blocks drew nothing");
+            if (pixels(plain) == pixels(h.image))
+            {
+                std::string info;
+                for (const auto t : {profile_scene::Start - profile_scene::Day, profile_scene::Start, profile_scene::Start + profile_scene::Day}) {
+                    const auto v = item->layer().tpo().sessionViewForTest(t);
+                    info += v ? " built(cellW=" + std::to_string(v->cellW) + ",bars=" + std::to_string(v->histogramBars) + ",max=" + std::to_string(v->maxCount) + ")" : " none";
+                }
+                const auto cam = h.ugr->currentFrameContext().raster;
+                info += " drawn=" + std::to_string(cam.drawnStartMs) + ".." + std::to_string(cam.drawnEndMs) + " dpr=" + std::to_string(cam.dpr);
+                throw Failure(std::string("profile drew nothing; squares=") + (item->layer().squares() ? "yes" : "no") + info);
+            }
+            if (profile.look == Look::Tpo) {
+                if (!item->atlasReady()) throw Failure("TPO golden atlas did not build");
+                const bool far = profile.days > 3;
+                if (item->layer().squares() == far)
+                    throw Failure(far ? "far zoom kept the squares" : "TPO look fell back to blocks");
+                if (!far) {
+                    const auto view = item->layer().tpo().sessionViewForTest(profile_scene::Start);
+                    if (!view || view->histogramBars == 0) throw Failure("TPO split drew no histogram");
+                }
+            }
             if (profile.priceSpan > 1000) {
                 const auto data = profile_scene::result();
                 const double tick = double(data.profile->data().grid.profileTick) / data.profile->data().grid.priceScale;
@@ -512,7 +540,7 @@ std::vector<Scene> scenes() {
                                h.image.pixel(x, y) != plain.pixel(x, y);
                 if (!fullPoc) throw Failure("subpixel profile has no full-colour POC pixel");
             }
-            if (profile.partial) {
+            if (profile.partial && profile.look == Look::Blocks) {
                 const auto marked = h.image;
                 item->publish(profile_scene::snapshot(true, true));
                 h.settle("profiles same rows with complete coverage", false);

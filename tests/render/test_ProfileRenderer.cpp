@@ -16,6 +16,9 @@
 #include <QMenu>
 #include "widgets/HeaderStripModel.hpp"
 #include <QSignalSpy>
+#include <QQuickWindow>
+#include <QSGClipNode>
+#include <set>
 #include <gtest/gtest.h>
 
 using namespace profile_scene;
@@ -159,6 +162,7 @@ TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     ASSERT_LT(f.context.presentationTimeMs, Start); // real GUI fallback is process uptime, not epoch
     f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
     chart::ProfileLayer layer; layer.presentation().enabled = true; layer.mailbox().post(publication);
+    layer.presentation().look = pr::Look::Blocks; // the GPU block path; the TPO look has its own tests
     layer.sync(f);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
@@ -183,6 +187,7 @@ TEST(ProfileGeometry, CommonBlockUnitAndPartialCoverage) {
 }
 TEST(ProfileLayer, ClipsQuadAndSceneGraphToPricePane) {
     chart::ProfileLayer layer; layer.presentation().enabled = true;
+    layer.presentation().look = pr::Look::Blocks;
     layer.mailbox().post(snapshot());
     auto f = frame(camera(640, 240, 2));
     f.context.surfaceBounds = {15, 20, 640, 240}; f.context.itemBounds = {35, 45, 580, 215};
@@ -207,6 +212,107 @@ TEST(ProfileLayer, ClipsQuadAndSceneGraphToPricePane) {
     EXPECT_FALSE(rect.intersects(QRectF(0, 260, 700, 55))); // footer
     EXPECT_FALSE(rect.intersects(QRectF(0, 315, 700, 80))); // CVD
     EXPECT_FALSE(rect.intersects(QRectF(615, 20, 60, 240))); // price axis
+}
+namespace {
+struct TpoRun {
+    chart::ProfileLayer layer;
+    QQuickWindow window;
+    std::unique_ptr<QSGNode> root;
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    explicit TpoRun(ProfileSnapshotPtr snapshot, pr::Measure measure = pr::Measure::Time) {
+        layer.presentation().enabled = true; layer.presentation().measure = measure;
+        layer.mailbox().post(std::move(snapshot));
+    }
+    void draw(const chart::ChartFrame& f) {
+        layer.sync(f);
+        if (!root) root.reset(layer.createContainer());
+        chart::LayerNodeContext context{&window, root.get(), text, atlas, false};
+        layer.updateNodes(f, context);
+    }
+};
+}
+TEST(ProfileLayer, TpoLookKeepsEngineStatisticsAtThreeZooms) {
+    const auto result = profile_scene::result();
+    for (const auto measure : {pr::Measure::Time, pr::Measure::Volume}) {
+        const auto& va = *(measure == pr::Measure::Time ? result.time : result.volume).valueArea;
+        const auto& ib = *result.time.initialBalance;
+        TpoRun run(snapshot(), measure);
+        std::set<int> groups;
+        for (const auto& cam : {camera(), camera(1280, 240, 1, 1, 4000), camera(640, 480, 2, 1, 160)}) {
+            run.draw(frame(cam));
+            ASSERT_TRUE(run.layer.squares());
+            EXPECT_TRUE(run.layer.node()->profiles().entries().empty()) << "no blocks under the squares";
+            const auto view = run.layer.tpo().sessionViewForTest(Start);
+            ASSERT_TRUE(view);
+            groups.insert(view->group);
+            const auto& lines = view->lines;
+            ASSERT_EQ(lines.count, 5);
+            EXPECT_DOUBLE_EQ(lines.lines[0].ticks, double(va.poc) + 0.5);
+            EXPECT_DOUBLE_EQ(lines.lines[1].ticks, double(va.highRow + 1));
+            EXPECT_DOUBLE_EQ(lines.lines[2].ticks, double(va.lowRow));
+            EXPECT_DOUBLE_EQ(lines.lines[3].ticks, double(ib.highRow + 1));
+            EXPECT_DOUBLE_EQ(lines.lines[4].ticks, double(ib.lowRow));
+            EXPECT_GT(view->histogramBars, 0);
+        }
+        EXPECT_GT(groups.size(), 1u) << "the zooms must exercise different row groupings";
+    }
+}
+TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
+    const auto cam = camera(); // one day over 640 px: a 15-minute period is 6.67 px
+    const double periodPx = 640.0 / 96, tpoPx = 640.0 * pr::kTpoShare;
+    auto partial = std::make_shared<ProfileSnapshot>(); partial->symbol = "BTC-USD";
+    partial->profiles.push_back(profile_scene::result(Start, Coverage::Building)); // 48 periods so far
+    TpoRun shortRun(partial); shortRun.draw(frame(cam));
+    auto view = shortRun.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(view);
+    ASSERT_LE(view->maxCount * periodPx, tpoPx);
+    EXPECT_DOUBLE_EQ(view->cellW, periodPx);
+    TpoRun fullRun(snapshot()); fullRun.draw(frame(cam));
+    view = fullRun.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(view);
+    ASSERT_GT(view->maxCount * periodPx, tpoPx);
+    EXPECT_LT(view->cellW, periodPx);
+    EXPECT_NEAR(view->cellW * view->maxCount, tpoPx, 1e-9) << "the longest row ends where the histogram slot begins";
+    // Thirty-minute squares: twice as wide, statistics unchanged.
+    TpoRun wide(partial); wide.layer.presentation().periodMs = 30 * p::MinuteMs; wide.draw(frame(cam));
+    const auto wideView = wide.layer.tpo().sessionViewForTest(Start);
+    ASSERT_TRUE(wideView);
+    EXPECT_DOUBLE_EQ(wideView->cellW, 2 * periodPx);
+    EXPECT_EQ(wideView->lines, shortRun.layer.tpo().sessionViewForTest(Start)->lines);
+}
+TEST(ProfileLayer, FarZoomFallsBackToBlocksAndTpoStaysInsideThePricePane) {
+    TpoRun run(snapshot());
+    auto far = frame(camera(640, 240, 1, 12)); // 12 days: a period is 0.56 px
+    far.context.surfaceBounds = {15, 20, 640, 240}; far.context.itemBounds = {35, 45, 580, 215};
+    run.draw(far);
+    EXPECT_FALSE(run.layer.squares());
+    EXPECT_EQ(run.layer.node()->profiles().entries().size(), 1u);
+    auto near = frame(camera());
+    near.context.surfaceBounds = far.context.surfaceBounds; near.context.itemBounds = far.context.itemBounds;
+    run.draw(near);
+    EXPECT_TRUE(run.layer.squares());
+    EXPECT_TRUE(run.layer.node()->profiles().entries().empty());
+    // Squares, letters, histogram and stats all hang below the layer's pane clip.
+    auto* clip = static_cast<QSGClipNode*>(run.root->firstChild());
+    EXPECT_EQ(clip->clipRect(), QRectF(35, 45, 580, 215));
+    ASSERT_EQ(clip->childCount(), 2); // blocks node, then the TPO subtree
+    EXPECT_EQ(run.root->childCount(), 1);
+}
+TEST(ProfileControls, HeaderToggleEnablesTheFeed) {
+    HeaderStripModel header; header.setChartAttached(true);
+    chart::ChartLayers layers; chart::LayerVisibility visibility;
+    layers.profiles.bind(layers.profileFeed, visibility);
+    // HeatmapChartControls::setHeader forwards the toggle to the layer set.
+    QObject::connect(&header, &HeaderStripModel::profilesToggled, &visibility, &chart::LayerVisibility::setProfilesEnabled);
+    QSignalSpy changed(&header, &HeaderStripModel::profilesChanged);
+    header.toggleLayer("profiles", true);
+    EXPECT_TRUE(header.profiles()); EXPECT_EQ(changed.count(), 1);
+    EXPECT_TRUE(visibility.profilesEnabled()); EXPECT_TRUE(layers.profileFeed.enabled());
+    EXPECT_FALSE(header.tpo());
+    header.toggleLayer("profiles", false);
+    EXPECT_FALSE(layers.profileFeed.enabled());
+    header.setChartAttached(false); header.toggleLayer("profiles", true);
+    EXPECT_FALSE(layers.profileFeed.enabled()) << "no chart, no toggle";
 }
 TEST(ProfileLayer, DefaultOffToggleOwnsFeedAndLazyContainer) {
     chart::ChartLayers layers;
