@@ -67,7 +67,6 @@ The client parses JSON by `type` and dispatches to handler methods. Each handler
 | `flow_bar` / `flow_history_chunk` | `handleBinaryMessage` (worker decode) | `flowBarsReceived` | FlowSeriesBuffer → FlowFeed → footprint cells; live FLB1/base64 and history FHE1/FLB1 |
 | `heatmap_availability` | (inline) | `heatmapAvailabilityReceived` | Recorded heatmap sources and levels |
 | `heatmap_slice`, `heatmap_history_chunk`, `heatmap_recording_live` | none | none | Retired legacy heatmap (S8a): dropped silently, no per-frame warning, until the server stops sending them (S8b) |
-| `tpo_*`, `volume_profile_*` | none | none | Retired server-built TPO and volume profile: counted (`retiredOverlayDropCount()`) and dropped unread, no per-message warning. The market profile is built from flow data (`ProfileStreamController`); servers keep sending these until the server cutover |
 | `candle_history_chunk` | `handleCandleHistoryChunkMessage` | `candleHistoryReceived` | OHLCV history |
 | `candle_bar_update` / `candle_bar_closed` | `handleCandleBarMessage` | `candleBarUpdateReceived` / `candleBarClosedReceived` | Live candles |
 
@@ -88,6 +87,7 @@ The client enforces protocol guardrails before emitting. Invalid messages are dr
 
 1. **Schema version** — Each JSON message family (candle, server_config) has a supported schema version. Mismatches or missing `schema_version` cause a drop.
 2. **Binary envelopes** — Heatmap chunks and flow frames are checked by their own decoders before any signal.
+3. **Unknown types** — Unhandled JSON message types use the ordinary unknown-type drop with a throttled warning. The market profile is built from flow data (`ProfileStreamController`); it has no separate server wire family.
 
 Drop reasons are logged with throttling (`kSchemaLogThrottleMs` = 2 s per reason) to avoid log spam.
 

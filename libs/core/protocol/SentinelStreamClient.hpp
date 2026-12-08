@@ -139,8 +139,6 @@ public:
     void subscribeChunkAvailability(const std::vector<std::string>& instruments);
     bool isConnected() const { return m_isConnected.load(); }
     uint64_t chunkRejectedCount() const { return m_chunkRejected.load(); }
-    // Retired TPO and volume-profile overlay messages an older server sent and the client dropped.
-    uint64_t retiredOverlayDropCount() const { return m_retiredOverlayDrops.load(); }
     void requestTradeHistory(quint64 req, const std::string& symbol, int64_t startMs, int64_t endMs);
     void requestFlowSeconds(quint64 req, const std::string& symbol, int64_t endMs, int limit);
     quint64 subscribeFlowLive(const std::string& symbol, int64_t timeframeMs);
@@ -313,7 +311,6 @@ private:
     std::mutex m_chunkOrderMutex;
     std::map<quint64, std::vector<protocol::chunks::Key>> m_chunkRequests; // same mutex
     std::atomic<uint64_t> m_chunkRejected{0};
-    std::atomic<uint64_t> m_retiredOverlayDrops{0};
     std::string m_chunkSubscription; // strand only, retained across reconnect
     bool m_acceptChunkFrames = true; // guarded by m_chunkOrderMutex
     // Decoder dependency also lets tests pause an in-progress decode deterministically.

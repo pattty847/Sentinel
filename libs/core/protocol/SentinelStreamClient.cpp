@@ -792,13 +792,6 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
         const auto msg = nlohmann::json::parse(msgStr);
         const std::string typeStr = msg.value("type", "unknown");
         if (typeStr == "candle_live_selected") return; // selection barrier; no GUI state to mutate
-        // Servers from before the profile cutover push TPO and volume-profile overlays
-        // (tpo_*, volume_profile_*) to every subscriber. Profiles come from flow data now:
-        // those families are counted and dropped unread, without a log line per message.
-        if (typeStr.starts_with("tpo_") || typeStr.starts_with("volume_profile_")) {
-            m_retiredOverlayDrops.fetch_add(1, std::memory_order_relaxed);
-            return;
-        }
         if (typeStr == "chunk_availability") {
             try { emit chunkAvailabilityReceived(protocol::chunks::parseAvailability(msg)); }
             catch (const std::exception& e) {

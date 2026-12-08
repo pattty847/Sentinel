@@ -10,9 +10,6 @@
 #include <map>
 #include <set>
 #include <QtGlobal>
-#if defined(__APPLE__)
-#include <malloc/malloc.h>
-#endif
 
 using namespace std::chrono_literals;
 namespace beast = boost::beast;
@@ -55,7 +52,6 @@ struct SentinelStreamClientWriteTest : testing::Test {
     std::atomic_bool stallRead{false};
     std::atomic<unsigned> dropHandshakes{0};
     std::atomic<unsigned> accepts{0}, serverHandshakes{0};
-    std::vector<std::string> pushed; // sent before each ack; set before the client connects
     struct Peer : std::enable_shared_from_this<Peer> {
         beast::websocket::stream<beast::ssl_stream<beast::tcp_stream>> ws;
         beast::flat_buffer buffer;
@@ -73,16 +69,13 @@ struct SentinelStreamClientWriteTest : testing::Test {
                 self->buffer.consume(self->buffer.size());
                 // Exercise simultaneous TLS reads/writes, as the live server
                 // sends traffic while processing subscription commands.
-                self->reply(0);
+                self->reply();
             });
         }
-        // The fixture's pushed frames, then the ack, then the next read.
-        void reply(size_t next) {
-            const std::string& frame = next < owner.pushed.size() ? owner.pushed[next] : ack;
-            ws.async_write(net::buffer(frame), [self = shared_from_this(), next](beast::error_code ec, size_t) {
+        void reply() {
+            ws.async_write(net::buffer(ack), [self = shared_from_this()](beast::error_code ec, size_t) {
                 if (ec) return;
-                if (next < self->owner.pushed.size()) self->reply(next + 1);
-                else self->read();
+                self->read();
             });
         }
     };
@@ -475,97 +468,6 @@ TEST_F(SentinelStreamClientWriteTest, UnrelatedCaFailsTheHandshake) {
     c.disconnectFromServer();
     EXPECT_EQ(ups.load(), 0u);
     EXPECT_EQ(serverHandshakes.load(), 0u);
-}
-
-namespace {
-std::mutex g_logMutex;
-QStringList g_overlayLogs;
-// Warnings about the retired overlay families, from any thread.
-void overlayLogHandler(QtMsgType type, const QMessageLogContext&, const QString& message) {
-    if (type == QtDebugMsg || type == QtInfoMsg) return;
-    if (!message.contains("tpo", Qt::CaseInsensitive) && !message.contains("volume_profile") &&
-        !message.contains("unhandled type")) return;
-    std::lock_guard lock(g_logMutex);
-    g_overlayLogs << message;
-}
-size_t heapInUse() {
-#if defined(__APPLE__)
-    malloc_statistics_t stats{};
-    malloc_zone_statistics(nullptr, &stats);
-    return stats.size_in_use;
-#else
-    return 0;
-#endif
-}
-std::vector<std::string> oldServerOverlayFrames() {
-    const auto letters = QByteArray(16, 'A').toBase64().toStdString();
-    const auto bins = QByteArray(16 * 4, '\0').toBase64().toStdString();
-    const nlohmann::json column{{"time_start", 1800000}, {"time_end", 3600000}, {"min_price", 100.0},
-                                {"max_price", 132.0}, {"tick_size", 2.0}, {"letters", letters}};
-    nlohmann::json slice{{"type", "tpo_slice"}, {"schema_version", 1}, {"symbol", "BTC-USD"},
-                         {"timeframe_ms", 1800000}, {"session_type", 4}, {"grid_width", 48}, {"grid_height", 16},
-                         {"format", "tpo_ascii"}, {"encoding", "base64"}};
-    slice.update(column);
-    const nlohmann::json chunk{{"type", "tpo_history_chunk"}, {"schema_version", 1}, {"symbol", "BTC-USD"},
-                               {"timeframe_ms", 1800000}, {"session_type", 4}, {"grid_width", 48},
-                               {"grid_height", 16}, {"format", "tpo_ascii"}, {"encoding", "base64"},
-                               {"request_id", "tpo-1-0"}, {"columns", nlohmann::json::array({column, column})}};
-    const nlohmann::json profile{{"type", "volume_profile_slice"}, {"schema_version", 1}, {"symbol", "BTC-USD"},
-                                 {"session_start_ms", 0}, {"session_end_ms", 86400000}, {"grid_height", 16},
-                                 {"min_price", 100.0}, {"max_price", 132.0}, {"tick_size", 2.0},
-                                 {"total_volume", 9.0}, {"volume_bins", bins}};
-    return {slice.dump(), chunk.dump(), profile.dump()};
-}
-} // namespace
-
-// Until the server cutover an old server pushes TPO and volume-profile overlays to every
-// subscriber. The client builds profiles from flow data: it drops those frames unread,
-// with no warning per frame and nothing kept, and never sends an overlay request.
-TEST_F(SentinelStreamClientWriteTest, OldServerTpoAndVolumeProfileFramesAreDroppedUnread) {
-    pushed = oldServerOverlayFrames();
-    {
-        std::lock_guard lock(g_logMutex);
-        g_overlayLogs.clear();
-    }
-    const auto previous = qInstallMessageHandler(overlayLogHandler);
-    const auto restore = qScopeGuard([previous] { qInstallMessageHandler(previous); });
-    auto c = client();
-    std::atomic<unsigned> acks{0}, errors{0};
-    QObject::connect(c.get(), &SentinelStreamClient::subscriptionAcknowledged, c.get(), [&](const QString&) { ++acks; },
-                     Qt::DirectConnection);
-    QObject::connect(c.get(), &SentinelStreamClient::errorOccurred, c.get(), [&](const QString&) { ++errors; },
-                     Qt::DirectConnection);
-    c->connectToServer();
-    ASSERT_TRUE(connected(*c));
-    c->subscribe("BTC-USD");
-    // The ack follows the pushed frames on the same stream, so they were handled first.
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (acks == 0 && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
-    ASSERT_GE(acks.load(), 1u);
-    EXPECT_GE(c->retiredOverlayDropCount(), pushed.size());
-    c->disconnectFromServer();
-    EXPECT_EQ(errors.load(), 0u);
-
-    // Many more frames keep nothing: the count grows, the heap does not.
-    const auto dropped = c->retiredOverlayDropCount();
-    for (const auto& frame : pushed) deliver(*c, frame); // warm any lazy state
-    const size_t before = heapInUse();
-    constexpr int kRounds = 10000;
-    for (int i = 0; i < kRounds; ++i)
-        for (const auto& frame : pushed) deliver(*c, frame);
-    const size_t after = heapInUse();
-    EXPECT_EQ(c->retiredOverlayDropCount(), dropped + (kRounds + 1) * pushed.size());
-    EXPECT_LT(after > before ? after - before : 0, size_t(256) << 10) << "heap grew while dropping overlay frames";
-    {
-        std::lock_guard lock(g_logMutex);
-        EXPECT_TRUE(g_overlayLogs.isEmpty()) << g_overlayLogs.join("\n").toStdString();
-    }
-    std::lock_guard lock(mutex);
-    ASSERT_FALSE(messages.empty());
-    for (const auto& message : messages) {
-        const auto type = nlohmann::json::parse(message).value("type", std::string{});
-        EXPECT_FALSE(type.starts_with("tpo_") || type.starts_with("volume_profile")) << message;
-    }
 }
 
 TEST_F(SentinelStreamClientWriteTest, LiveTradeWirePreservesExchangeTimeAndNormalizesMakerSide) {
