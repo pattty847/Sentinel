@@ -94,7 +94,6 @@ public:
     LiveOrderBook book;
     void subscribe(const QString&) override {}
     void unsubscribe(const QString&) override {}
-    void requestTpoSelection(const QString&, int64_t, int, int) override {}
     void setCandleHistoryViewport(const QString&, int64_t, qint64, qint64) override {}
     void sendTradeCommand(const trading::TradeCommand& cmd) override {
         trades.push_back(cmd);

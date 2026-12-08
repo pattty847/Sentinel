@@ -25,7 +25,7 @@
 #include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/CandlePixelGeometry.hpp"
-#include "render/DataProcessor.hpp"
+#include "render/profile/ProfileNode.hpp"
 #include <QSGClipNode>
 #include <typeinfo>
 #include "render/PaperTradeOverlayModel.hpp"
@@ -1710,29 +1710,13 @@ TEST_F(UgrGpu, ComesBackAfterTheQRhiIsRecreated) {
     EXPECT_EQ(layer().tileStats().errors.load(), 0u);
 }
 
-// Overlays keep their QSGNode hosting on the gpu root: TPO letters draw (after the
-// gated tile node, so on top of it), and the gate blocks the tile node while the
-// heatmap layer is off.
-TEST_F(UgrGpu, TpoOverlayDrawsOnTopOfTheGpuRoot) {
+// Overlays keep their QSGNode hosting on the gpu root after the gated tile node (so on
+// top of it), and the gate blocks the tile node while the heatmap layer is off.
+TEST_F(UgrGpu, HeatmapOffGatesTheTileNodeUnderTheOverlays) {
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
-    ugr->layers()->setTpoEnabled(true); // the heatmap layer goes off (existing layer rule)
+    ugr->layers()->setHeatmapEnabled(false);
     ASSERT_TRUE(frames(5)) << error.toStdString();
-    const QImage plain = image;
-    TradeOverlayGrid grid;
-    grid.startMs = viewLo - 30 * minute;
-    grid.endMs = grid.startMs + 24 * kHourMs;
-    grid.maxPrice = 100'300;
-    grid.tick = 10;
-    grid.generation = 1;
-    QByteArray letters(40, '\0');
-    for (int r = 10; r < 30; ++r) letters[r] = 'A';
-    emit ugr->getDataProcessor()->tpoColumnReady(0, 48, 40, letters, grid.startMs, grid.endMs, 30 * minute, grid);
-    ASSERT_TRUE(frames(5)) << error.toStdString();
-    int changed = 0;
-    for (int y = 0; y < 320; y += 2)
-        for (int x = 0; x < 640; x += 2) changed += image.pixel(x, y) != plain.pixel(x, y);
-    EXPECT_GT(changed, 200) << "the TPO profile draws on the gpu root";
     QSGNode *root = paintRoot(ugr);
     ASSERT_TRUE(root && root->firstChild());
     EXPECT_EQ(root->firstChild()->type(), QSGNode::OpacityNodeType) << "the tile node is the first (bottom) child";
@@ -1750,13 +1734,13 @@ template <class Node> bool hasNode(QSGNode* node) {
 
 std::string tradeLayerNodeName(QSGNode* node, QSGNode* textRoot) {
     if (node == textRoot) return "text";
+    if (hasNode<profile_render::ProfileNode>(node)) return "profiles";
     if (node->type() == QSGNode::OpacityNodeType) {
         if (node->childCount() == 1 && node->firstChild()->type() == QSGNode::GeometryNodeType)
             return "footprintCells";
         return hasNode<QSGClipNode>(node) ? "ladder" : "unknown";
     }
-    if (hasNode<QSGClipNode>(node)) return "TPO";
-    return hasNode<QSGGeometryNode>(node) ? "VP" : "unknown";
+    return "unknown";
 }
 
 std::vector<std::string> tradeLayerOrder(QSGNode* fields, QSGNode* profiles, QSGNode* foreground) {
@@ -1767,7 +1751,7 @@ std::vector<std::string> tradeLayerOrder(QSGNode* fields, QSGNode* profiles, QSG
     }
     return order;
 }
-const std::vector<std::string> expectedTradeLayers{"heatmap", "footprintCells", "VP", "TPO", "ladder", "text"};
+const std::vector<std::string> expectedTradeLayers{"heatmap", "footprintCells", "profiles", "ladder", "text"};
 
 TEST_F(UgrGpu, LateEnableKeepsRegistryOrderAndTextLast) {
     gpuOn();
@@ -1784,10 +1768,7 @@ TEST_F(UgrGpu, LateEnableKeepsRegistryOrderAndTextLast) {
     auto* foreground = paintRoot(textItem)->firstChild();
     ASSERT_TRUE(root && profiles && foreground);
     ASSERT_TRUE(hasNode<ChartTextNode>(foreground->lastChild()));
-    ugr->layers()->setVolumeProfileEnabled(true);
-    VolumeProfileState::Snapshot vp;
-    vp.minPrice = 99'900; vp.maxPrice = 100'300; vp.tickSize = 10; vp.gridHeight = 40;
-    emit ugr->getDataProcessor()->volumeProfileReady(std::vector<float>(40, 1.0f), vp);
+    ugr->layers()->setProfilesEnabled(true); // the market profile's container is lazy
     ASSERT_TRUE(frames(5)) << error.toStdString();
     ugr->layers()->setFootprintEnabled(true);
     ASSERT_TRUE(frames(5)) << error.toStdString();
@@ -1809,8 +1790,8 @@ TEST(TradeLayerNodes, LateEnableKeepsRegistryOrderAndTextLast) {
     context.surfaceBounds = QRectF(0, 0, 640, 320);
     context.mapping.viewStartMs = 0; context.mapping.viewEndMs = 60000;
     context.mapping.viewMinPrice = 100; context.mapping.viewMaxPrice = 200;
-    const auto frame = [&](bool enableVp, bool enableFootprint) {
-        context.overlays.volumeProfile = enableVp;
+    const auto frame = [&](bool enableProfiles, bool enableFootprint) {
+        layers.profiles.presentation().enabled = enableProfiles;
         context.overlays.footprint = enableFootprint;
         layers.registry.sync(snapshotFrame);
         layers.registry.updateNodes(snapshotFrame, {&window, root.get(), text, atlas, false});
@@ -1818,20 +1799,16 @@ TEST(TradeLayerNodes, LateEnableKeepsRegistryOrderAndTextLast) {
     frame(false, false);
     auto* textRoot = foreground->firstChild()->lastChild();
     textRoot->appendChildNode(new ChartTextNode());
-    VolumeProfileState::Snapshot snapshot;
-    snapshot.minPrice = 100; snapshot.maxPrice = 200; snapshot.tickSize = 10; snapshot.gridHeight = 10;
-    layers.vp.renderer.enqueue(std::vector<float>(10, 1.0f), snapshot);
-    for (bool heatmap : {false, true}) for (bool footprint : {false, true}) for (bool tpo : {false, true}) {
+    for (bool heatmap : {false, true}) for (bool footprint : {false, true}) {
         context.overlays.heatmap = heatmap;
-        context.overlays.tpo = tpo;
         frame(true, footprint);
         EXPECT_EQ(tradeLayerOrder(root.get(), profiles->firstChild(), foreground->firstChild()), expectedTradeLayers);
-        EXPECT_EQ(profiles->firstChild()->childCount(), 2) << "VP and TPO stay in the profile plane in every mix";
+        EXPECT_EQ(profiles->firstChild()->childCount(), 1) << "the market profile stays in the profile plane in every mix";
         EXPECT_TRUE(hasNode<ChartTextNode>(textRoot));
     }
 }
 
-TEST(TradeLayerNodes, FixedHeatmapVpLabelsStructure) {
+TEST(TradeLayerNodes, FixedHeatmapLabelsStructure) {
     QQuickWindow window;
     chart::ChartLayers layers;
     layers.heatmap.initialize();
@@ -1844,10 +1821,6 @@ TEST(TradeLayerNodes, FixedHeatmapVpLabelsStructure) {
     frame.context.surfaceBounds = QRectF(0, 0, 640, 320);
     frame.context.mapping.viewStartMs = 0; frame.context.mapping.viewEndMs = 60000;
     frame.context.mapping.viewMinPrice = 100; frame.context.mapping.viewMaxPrice = 200;
-    frame.context.overlays.volumeProfile = true;
-    VolumeProfileState::Snapshot snapshot;
-    snapshot.minPrice = 100; snapshot.maxPrice = 200; snapshot.tickSize = 10; snapshot.gridHeight = 10;
-    layers.vp.renderer.enqueue(std::vector<float>(10, 1.0f), snapshot);
     layers.registry.sync(frame);
     layers.registry.updateNodes(frame, {&window, root.get(), text, atlas, false});
     auto* textRoot = foreground->firstChild()->lastChild();
@@ -5411,14 +5384,13 @@ TEST(UgrInput, EveryLayerMixHasFieldsVolumeCandlesProfilesBubblesThenText) {
     for (auto* item : {static_cast<QQuickItem*>(volume), static_cast<QQuickItem*>(candles), static_cast<QQuickItem*>(bubbles), profiles, text})
         EXPECT_EQ(item->parentItem(), chart);
     const auto candleDepth = candles->z();
-    const std::array<const char*, 4> names{"heatmap", "footprint", "tpo", "volumeProfile"};
-    for (int mix = 0; mix < 16; ++mix) {
+    const std::array<const char*, 3> names{"heatmap", "footprint", "profiles"};
+    for (int mix = 0; mix < 8; ++mix) {
         SCOPED_TRACE(mix);
         for (int i = 0; i < names.size(); ++i) chart->layers()->setLayerEnabled(names[i], bool(mix & (1 << i)));
         EXPECT_EQ(chart->layers()->heatmapEnabled(), bool(mix & 1));
         EXPECT_EQ(chart->layers()->footprintEnabled(), bool(mix & 2));
-        EXPECT_EQ(chart->layers()->tpoEnabled(), bool(mix & 4));
-        EXPECT_EQ(chart->layers()->volumeProfileEnabled(), bool(mix & 8));
+        EXPECT_EQ(chart->layers()->profilesEnabled(), bool(mix & 4));
         for (bool above : {true, false}) {
             heatmap::HeatmapChartSettings settings;
             settings.tradesAboveCandles = above;

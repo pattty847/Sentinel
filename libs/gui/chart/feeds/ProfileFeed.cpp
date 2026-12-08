@@ -77,7 +77,14 @@ ProfileSnapshotPtr ProfileFeed::data() const {
     if (ports_.symbol && data->symbol != ports_.symbol().toStdString()) return {};
     return data;
 }
-void ProfileFeed::setLookSettings(ProfileLookSettings* look) { look_ = look; }
+void ProfileFeed::setLookSettings(ProfileLookSettings* look) {
+    if (look_) disconnect(look_, nullptr, this, nullptr);
+    look_ = look;
+    if (!look_) return;
+    // The session unit selects new calendar specs; squares and measure re-fold cached data.
+    connect(look_, &ProfileLookSettings::sessionChanged, this, [this] { if (look_) setUnit(look_->unit()); });
+    setUnit(look_->unit());
+}
 QString ProfileFeed::measure() const { return look_ ? look_->measure() : QStringLiteral("time"); }
 void ProfileFeed::setMeasure(const QString& value) { if (look_) look_->setMeasure(value); }
 QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {

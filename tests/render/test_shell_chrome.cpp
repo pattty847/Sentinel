@@ -269,8 +269,7 @@ TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {
     QCoreApplication::processEvents();
 
     const auto control = [&](const char *name) { return strip->findChild<QQuickItem *>(name); };
-    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerTpo",
-                             "headerVolumeProfile"})
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerProfiles"})
         ASSERT_TRUE(control(name)) << name;
     const auto mark = [&](const char *name) { return control(name)->property("mark").toString(); };
     const auto markColor = [&](const char *name) {
@@ -283,8 +282,9 @@ TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {
         EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
         EXPECT_NE(markColor(name), QColor("#8B929C")) << name;
     }
-    EXPECT_EQ(mark("headerTpo"), "");
-    EXPECT_EQ(mark("headerVolumeProfile"), "");
+    EXPECT_EQ(mark("headerProfiles"), "");
+    EXPECT_FALSE(control("headerTpo")) << "the retired TPO toggle is gone";
+    EXPECT_FALSE(control("headerVolumeProfile")) << "the retired VP toggle is gone";
 
     strip->setProperty("footprint", false);
     QCoreApplication::processEvents();

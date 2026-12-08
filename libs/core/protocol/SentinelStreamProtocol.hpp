@@ -23,8 +23,6 @@ constexpr size_t kTradeHistoryMaxIdBytes = 128;
 constexpr size_t kTradeHistoryMaxFrameBytes = 48 * 1024 * 1024;
 constexpr int kTpoSchemaVersion = 1;
 constexpr int kVolumeProfileSchemaVersion = 1;
-constexpr int kMaxGridHeight = 65536;
-constexpr int kMaxPayloadBytes = 262144; // 256 KiB
 }
 
 // Applies to live flow_bar messages after the client has observed a history page.
@@ -72,10 +70,6 @@ enum class MessageType {
     FlowHistoryChunk,
     TradeHistoryRequest,
     TradeHistoryChunk,
-    TpoSlice,
-    TpoHistoryRequest,
-    TpoHistoryChunk,
-    VolumeProfileSlice,
     TickDelta, // Maybe for later
     TradeCommand,
     AlgoCommand,
@@ -112,10 +106,6 @@ inline std::string toString(MessageType t) {
         case MessageType::TradeHistoryRequest: return "trade_history_request";
         case MessageType::TradeHistoryChunk: return "trade_history_chunk";
         case MessageType::FlowBar: return "flow_bar";
-        case MessageType::TpoSlice: return "tpo_slice";
-        case MessageType::TpoHistoryRequest: return "tpo_history_request";
-        case MessageType::TpoHistoryChunk: return "tpo_history_chunk";
-        case MessageType::VolumeProfileSlice: return "volume_profile_slice";
         case MessageType::TradeCommand: return "trade_command";
         case MessageType::AlgoCommand: return "algo_command";
         case MessageType::OrderUpdate: return "order_update";
@@ -151,10 +141,6 @@ inline MessageType fromString(const std::string& s) {
     if (s == "trade_history_request") return MessageType::TradeHistoryRequest;
     if (s == "trade_history_chunk") return MessageType::TradeHistoryChunk;
     if (s == "flow_bar") return MessageType::FlowBar;
-    if (s == "tpo_slice") return MessageType::TpoSlice;
-    if (s == "tpo_history_request") return MessageType::TpoHistoryRequest;
-    if (s == "tpo_history_chunk") return MessageType::TpoHistoryChunk;
-    if (s == "volume_profile_slice") return MessageType::VolumeProfileSlice;
     if (s == "trade_command") return MessageType::TradeCommand;
     if (s == "algo_command") return MessageType::AlgoCommand;
     if (s == "order_update") return MessageType::OrderUpdate;

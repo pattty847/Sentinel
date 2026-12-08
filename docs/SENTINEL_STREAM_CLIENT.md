@@ -5,7 +5,7 @@ The `SentinelStreamClient` (`libs/core/protocol/SentinelStreamClient.cpp`) is th
 ## Role in the Architecture
 
 ```
-WebSocket → SentinelStreamClient → RemoteGridDataSource → DataProcessor → UnifiedGridRenderer → GPU
+WebSocket → SentinelStreamClient → RemoteGridDataSource → chart feeds → UnifiedGridRenderer → GPU
 ```
 
 - **Server** streams chart data as JSON/base64 messages and binary envelopes. Footprint cells use the flow stream and flow history; there is no footprint wire family.
@@ -40,7 +40,6 @@ Writes (subscribe, history requests, trade commands) are posted to `m_strand` an
 | `unsubscribe(symbol)` | `unsubscribe` | Unsubscribe |
 | `requestHeatmapChunks(...)` | `heatmap_chunk_request` | Recorded heatmap chunks (binary replies) |
 | `subscribeHeatmapLive(...)` / `unsubscribeHeatmapLive(...)` | `heatmap_live_subscribe` / `heatmap_live_unsubscribe` | The live raw tail |
-| `requestTpoHistory(...)` | `tpo_history_request` | Historical TPO slices |
 | `selectLiveCandle(symbol, timeframeMs)` | `candle_live_select` | Replace the one live 1m+ candle selection; timeframe below 1m disables it |
 | `requestCandleHistory(...)` | `candle_history_request` | OHLCV candle history |
 | `sendTradeCommand(...)` | `trade_command` | Order placement / modification |
@@ -68,9 +67,7 @@ The client parses JSON by `type` and dispatches to handler methods. Each handler
 | `flow_bar` / `flow_history_chunk` | `handleBinaryMessage` (worker decode) | `flowBarsReceived` | FlowSeriesBuffer → FlowFeed → footprint cells; live FLB1/base64 and history FHE1/FLB1 |
 | `heatmap_availability` | (inline) | `heatmapAvailabilityReceived` | Recorded heatmap sources and levels |
 | `heatmap_slice`, `heatmap_history_chunk`, `heatmap_recording_live` | none | none | Retired legacy heatmap (S8a): dropped silently, no per-frame warning, until the server stops sending them (S8b) |
-| `tpo_slice` | `handleTpoSliceMessage` | `tpoSliceReceived` | TPO letters → GPU |
-| `tpo_history_chunk` | `handleTpoHistoryChunkMessage` | `tpoSliceReceived` (per column) | Historical TPO |
-| `volume_profile_slice` | `handleVolumeProfileSliceMessage` | `volumeProfileSliceReceived` | Volume profile bins |
+| `tpo_*`, `volume_profile_*` | none | none | Retired server-built TPO and volume profile: counted (`retiredOverlayDropCount()`) and dropped unread, no per-message warning. The market profile is built from flow data (`ProfileStreamController`); servers keep sending these until the server cutover |
 | `candle_history_chunk` | `handleCandleHistoryChunkMessage` | `candleHistoryReceived` | OHLCV history |
 | `candle_bar_update` / `candle_bar_closed` | `handleCandleBarMessage` | `candleBarUpdateReceived` / `candleBarClosedReceived` | Live candles |
 
@@ -89,11 +86,8 @@ The client parses JSON by `type` and dispatches to handler methods. Each handler
 
 The client enforces protocol guardrails before emitting. Invalid messages are dropped with throttled warnings.
 
-1. **Schema version** — Each message family (heatmap, candle, TPO, volume_profile, server_config) has a supported schema version. Mismatches or missing `schema_version` cause a drop.
-2. **Grid height** — Must be ≤ `SentinelProtocol::kMaxGridHeight` (65536).
-3. **Payload size** — Base64-decoded payloads must be ≤ `SentinelProtocol::kMaxPayloadBytes` (256 KiB). Estimate is checked before decode; actual size is checked after.
-4. **Base64 decode** — Uses `QByteArray::fromBase64(..., AbortOnBase64DecodingErrors)`. Empty or invalid decode causes a drop.
-5. **Shape validation** — TPO/volume_profile slices validate expected byte counts.
+1. **Schema version** — Each JSON message family (candle, server_config) has a supported schema version. Mismatches or missing `schema_version` cause a drop.
+2. **Binary envelopes** — Heatmap chunks and flow frames are checked by their own decoders before any signal.
 
 Drop reasons are logged with throttling (`kSchemaLogThrottleMs` = 2 s per reason) to avoid log spam.
 
@@ -101,9 +95,8 @@ Drop reasons are logged with throttling (`kSchemaLogThrottleMs` = 2 s per reason
 
 Slices emitted by the client are already in formats suitable for GPU upload:
 
-- **HeatmapSlice** — `column` (u8 intensity), `liquidityColumn` (u16), `liquidityScale`; grid metadata (min/max price, tick size, time range).
-- **TpoSlice** — `letters` (ASCII TPO per level).
-- **VolumeProfileSlice** — `volumeBinsF32` (float per bin); POC, VAH, VAL.
+- **HeatmapChunk** — decoded recorded heatmap chunk envelopes.
+- **FlowBatch** — decoded flow bars (footprint, CVD and the market profile).
 
 No per-cell CPU rendering occurs in the client. The render pipeline uploads these buffers to textures and samples them on GPU.
 
@@ -112,7 +105,7 @@ No per-cell CPU rendering occurs in the client. The render pipeline uploads thes
 - **Boost.Beast** — WebSocket over TLS (`websocket::stream<ssl_stream<tcp_stream>>`).
 - **nlohmann/json** — JSON parsing.
 - **Qt** — `QObject`, signals, `QByteArray`, `qRegisterMetaType` for cross-thread signals.
-- **ProtocolValidation** — `extractSchemaVersion`, `isGridHeightValid`, `isPayloadSizeValid`, `estimateBase64DecodedBytes`.
+- **ProtocolValidation** — `extractSchemaVersion`, `isSchemaCompatible`.
 - **SentinelStreamClientParseHelpers** — `parseServerConfig`, `parseCandleBar`, `parseOrderBookLevels`, `parseL2Updates`.
 
 ## Related Documentation

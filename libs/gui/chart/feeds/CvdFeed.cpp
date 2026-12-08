@@ -2,7 +2,7 @@
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
 #include "chart/shell/LayerVisibility.hpp"
-#include "chart/shell/ChartTpoQml.hpp"
+#include "chart/shell/ProfileLookSettings.hpp"
 #include "datasources/IGridDataSource.hpp"
 #include "render/GridViewState.hpp"
 #include "chart/core/CvdHistory.hpp"
@@ -83,9 +83,15 @@ CvdFeed::CvdFeed(CvdMailbox& mailbox, CvdPresentation& presentation) : mailbox_(
     connect(&timer_, &QTimer::timeout, this, &CvdFeed::publish);
 }
 void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
-                   LayerVisibility& visibility, ChartTpoQml& tpo) {
+                   LayerVisibility& visibility, ProfileLookSettings& profiles) {
+    // The Session reset follows the profile session: a calendar day, week or month in the chart zone.
+    const auto sessionType = [&profiles] {
+        const auto unit = profiles.unit();
+        return int(unit == SessionCalendar::Unit::Week ? SessionManager::SessionType::W1
+                   : unit == SessionCalendar::Unit::Month ? SessionManager::SessionType::M1 : SessionManager::SessionType::H24);
+    };
     ports_ = {[&published] { return published.current(); }, [&view] { return view.session().symbol; },
-              [&tpo] { return tpo.tpoSessionType(); }, [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); }};
+              sessionType, [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); }};
     const auto apply = [this, &visibility] {
         presentation_.stripPx = visibility.cvdStripPx();
         presentation_.flowFooter = visibility.flowFooter();
@@ -98,7 +104,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
         onFrameChanged();
     };
     connect(&visibility, &LayerVisibility::layerVisibilityChanged, this, apply);
-    connect(&tpo, &ChartTpoQml::tpoConfigChanged, this, [this, &visibility] {
+    connect(&profiles, &ProfileLookSettings::sessionChanged, this, [this, &visibility] {
         onFrameChanged();
         visibility.refreshCvdSessionHistory();
     });
@@ -106,9 +112,9 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     connect(&view, &ChartViewController::symbolChanged, this, &CvdFeed::onFrameChanged); // selects the symbol
     connect(&view, &ChartViewController::timeframeChanged, this, &CvdFeed::onFrameChanged);
     connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, this, &CvdFeed::onFrameChanged);
-    connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, &tpo] {
+    connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, [this, &visibility, sessionType] {
         onFrameChanged();
-        if (cvdFollowsChartZone(presentation_.reset, tpo.tpoSessionType()))
+        if (cvdFollowsChartZone(presentation_.reset, sessionType()))
             visibility.refreshCvdHistory();
     });
     apply();

@@ -32,8 +32,6 @@ struct FrameContext {
     struct OverlayActivationSet {
         bool heatmap = false;
         bool footprint = false;
-        bool tpo = false;
-        bool volumeProfile = false;
         double ladderPx = 0.0; // the book ladder's strip width (0: off)
     };
     TimeAuthority::Snapshot time;

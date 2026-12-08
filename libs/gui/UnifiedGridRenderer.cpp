@@ -5,7 +5,6 @@
 #include "SentinelLogging.hpp"
 #include "config/GuiConfigStore.hpp"
 #include "datasources/CandleSeriesBuffer.hpp"
-#include "render/DataProcessor.hpp"
 #include "render/GridViewState.hpp"
 #include "render/FrameContextBuilder.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
@@ -54,17 +53,13 @@ UnifiedGridRenderer::UnifiedGridRenderer(QQuickItem *parent)
     if (field == "primaryField") {
       sLog_Render("layers: primaryField=" << m_visibility.primaryField()
                   << " -> heatmap=" << m_visibility.heatmapEnabled()
-                  << " footprint=" << m_visibility.footprintEnabled()
-                  << " tpo=" << m_visibility.tpoEnabled()
-                  << " volumeProfile=" << m_visibility.volumeProfileEnabled() << " ladder=" << m_visibility.ladderEnabled());
+                  << " footprint=" << m_visibility.footprintEnabled() << " ladder=" << m_visibility.ladderEnabled());
     } else if (unchanged) {
       sLog_Render("layers: set " << field.data() << "=" << enabled << " unchanged");
     } else {
       sLog_Render("layers: set " << field.data() << "=" << enabled
                   << " -> heatmap=" << m_visibility.heatmapEnabled()
-                  << " footprint=" << m_visibility.footprintEnabled()
-                  << " tpo=" << m_visibility.tpoEnabled()
-                  << " volumeProfile=" << m_visibility.volumeProfileEnabled() << " ladder=" << m_visibility.ladderEnabled());
+                  << " footprint=" << m_visibility.footprintEnabled() << " ladder=" << m_visibility.ladderEnabled());
     }
   };
   m_visibility.requestUpdate = [this] { update(); };
@@ -130,10 +125,6 @@ void UnifiedGridRenderer::bindTimeframeSwitch() {
   connect(m_view.get(), &chart::ChartViewController::liveRenderTick, this,
           &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
   connect(m_view.get(), &chart::ChartViewController::timeframeChanged, this, [this](int tf) {
-    if (getDataProcessor()) {
-      QMetaObject::invokeMethod(getDataProcessor(),
-          [this, tf]() { getDataProcessor()->setTimeframe(tf); }, Qt::QueuedConnection);
-    }
     update();
     emit view()->timeframeChanged();
   }, Qt::DirectConnection);
@@ -196,9 +187,6 @@ UnifiedGridRenderer::~UnifiedGridRenderer() {
   if (m_connections.screenChanged) disconnect(m_connections.screenChanged);
   if (m_heatmapPort) m_heatmapPort->detach();
   m_layers.heatmap.gpu.reset(); // destroys its controller on the heatmap-data thread
-  // Queued processor callbacks may still use getDataProcessor() until the join.
-  m_feeds->shutdown();
-  m_feeds.reset();
 }
 
 void UnifiedGridRenderer::onTradeReceived(const Trade &trade) {
@@ -278,7 +266,6 @@ void UnifiedGridRenderer::clearData() {
   if (getViewState()) {
     getViewState()->clearPanVisualOffset();
   }
-  m_feeds->clearData();
   update();
 }
 
@@ -294,7 +281,7 @@ void UnifiedGridRenderer::setActiveSymbol(const QString& symbol) {
   m_view->session().setSymbol(normalized);
   m_layers.text.refreshCandles();
   m_layers.ladderFeed.beginGeneration(); // no rows of the previous symbol survive the switch
-  // The controller switches heatmap spans; clearData() resets trade overlays; the next book top centres the price.
+  // The controller switches heatmap spans; clearData() resets trade bubbles; the next book top centres the price.
   m_view->priceCarry().stop(); // the live-only wait is per symbol
   // Reseed first: the layer's limitsChanged (setSymbol) must not apply a pending carry
   // before the new symbol has a price of its own.
@@ -303,13 +290,6 @@ void UnifiedGridRenderer::setActiveSymbol(const QString& symbol) {
   clearData();
   m_view->symbolSwitched();
   refitAutoPrice(); // auto price scale on: the new symbol's candles when already held
-  if (getDataProcessor()) {
-    QMetaObject::invokeMethod(getDataProcessor(),
-                              [processor = getDataProcessor(), normalized]() {
-                                processor->setActiveSymbol(normalized);
-                              },
-                              Qt::QueuedConnection);
-  }
 }
 // ── GPU heatmap renderer ──
 void UnifiedGridRenderer::setHeatmapService(heatmap::HeatmapDataService* service) {

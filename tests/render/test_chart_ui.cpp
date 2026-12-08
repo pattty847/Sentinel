@@ -298,15 +298,10 @@ TEST(ChartHeader, ControlVisibilityRulesPerMode) {
     };
     // All chart modes share one renderer.
     const std::vector<Case> cases{
-        {"heatmap + candles", {true, false, false, false, true},
-         {true, false, false, true, true, false, false, false}},
-        {"tpo", {false, false, true, false, true}, {true, false, false, false, true, true, true, false}},
-        {"volume profile", {false, false, false, true, false},
-         {true, false, false, false, true, true, false, false}},
-        {"footprint only", {false, true, false, false, false},
-         {true, false, false, false, true, false, false, false}},
-        {"heatmap + footprint, no candles", {true, true, false, false, false},
-         {true, false, false, true, true, false, false, false}},
+        {"heatmap + candles", {true, false, true}, {true, false, false, true, true, false}},
+        {"candles only", {false, false, true}, {true, false, false, false, true, false}},
+        {"footprint only", {false, true, false}, {true, false, false, false, true, false}},
+        {"heatmap + footprint, no candles", {true, true, false}, {true, false, false, true, true, false}},
     };
     StripView strip(3200);
     strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
@@ -323,8 +318,6 @@ TEST(ChartHeader, ControlVisibilityRulesPerMode) {
         if (!tickOn) EXPECT_TRUE(strip.model.tickToolTip().contains("Enable the heatmap or footprint layer"));
         if (!c.mode.candles) EXPECT_TRUE(strip.model.candleStyleToolTip().contains("Enable candles"));
         EXPECT_EQ(strip.model.shownControls(), c.shown) << "the model applies the rules";
-        EXPECT_EQ(bool(strip.control("headerTpoSession")), c.shown.tpoSession);
-        EXPECT_EQ(bool(strip.control("headerTpoLayout")), c.shown.tpoLayout);
         EXPECT_EQ(bool(strip.control("headerLiquidityRange")), c.shown.rangeSlider);
         EXPECT_TRUE(strip.control("headerTick"));
         EXPECT_TRUE(strip.control("headerCandleStyle"));
@@ -416,14 +409,13 @@ TEST(ChartHeader, SymbolTooltipNamesTheFullSymbolAndProgrammaticChangesDoNotSubm
 // tooltip of the control under the pointer, enabled or not (a disabled control says why).
 TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
     StripView strip(3200, 200);
-    strip.model.setModeState({true, false, true, false, false}); // candles off: style disabled
+    strip.model.setModeState({true, false, false}); // candles off: style disabled
     strip.model.setFullscreen(false);
     settleViews();
     const std::vector<std::pair<const char *, QString>> tips{
         {"headerCandles", "Candles"}, {"headerHeatmap", "Heatmap"}, {"headerFootprint", "Footprint"},
-        {"headerTpo", "TPO"}, {"headerVolumeProfile", "Volume profile"},
+        {"headerProfiles", "Market profile from the trade feed (TPO and volume)"},
         {"headerCandleStyle", "Enable candles to change their style"},
-        {"headerTpoSession", "TPO session (the volume profile follows it)"}, {"headerTpoLayout", "TPO layout"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart screenshot"},
         {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
         {"headerSymbol", "BTC-USD"}, {"headerLiquidityRange", strip.model.liqToolTip()},
@@ -449,12 +441,12 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
 
 // "On" is never a box. Every on layer has the amber word and underline, regardless
 // of the mode controller's primary field. The current timeframe has a teal underline.
-// The trade-feed profiles toggle sits next to TPO and VP and marks like them; its
+// The trade-feed profiles toggle (MP) sits after the layers and marks like them; its
 // measure choice appears only while it is on.
 TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     StripView strip(1920);
     strip.model.setChartAttached(true);
-    strip.model.setModeState({true, true, false, false, true});
+    strip.model.setModeState({true, true, true});
     settleViews();
     auto *toggle = strip.control("headerProfiles");
     ASSERT_TRUE(toggle);
@@ -476,7 +468,7 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     strip.model.setProfileState(true, "volume");
     settleViews();
     EXPECT_EQ(strip.control("headerProfileMeasure")->property("text").toString(), "Volume");
-    EXPECT_FALSE(strip.model.tpo()) << "profiles never change the primary layer modes";
+    EXPECT_EQ(strip.model.modeState(), (Mode{true, true, true})) << "profiles never change the primary layer modes";
     strip.click("headerProfiles");
     ASSERT_EQ(toggled.count(), 2);
     EXPECT_FALSE(toggled[1][0].toBool());
@@ -486,7 +478,7 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
 // Hover fills but keeps the ink; a disabled control is dim and unmarked.
 TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     StripView strip(1920);
-    strip.model.setModeState({true, true, false, false, true}); // heatmap, footprint, candles
+    strip.model.setModeState({true, true, true}); // heatmap, footprint, candles
     strip.model.setPrimaryField(1);
     settleViews();
     const auto mark = [&](const char *name) { return strip.control(name)->property("mark").toString(); };
@@ -503,24 +495,24 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(mark("headerCandles"), "layer");
     EXPECT_EQ(markColor("headerCandles"), QColor("#C58A1E"));
     EXPECT_EQ(ink("headerCandles"), QColor("#F2A33A"));
-    EXPECT_EQ(ink("headerTpo"), QColor("#9AA5B1")) << "off";
+    EXPECT_EQ(ink("headerProfiles"), QColor("#9AA5B1")) << "off";
     int amberMarks = 0, greyMarks = 0;
-    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerTpo", "headerVolumeProfile"})
+    for (const char *name : {"headerCandles", "headerHeatmap", "headerFootprint", "headerProfiles"})
         if (!mark(name).isEmpty()) {
             amberMarks += markColor(name) == QColor("#C58A1E");
             greyMarks += markColor(name) == QColor("#8B929C");
         }
     EXPECT_EQ(amberMarks, 3);
     EXPECT_EQ(greyMarks, 0);
-    strip.model.setPrimaryField(2); // an off primary field changes no on-layer marks
+    strip.model.setPrimaryField(0); // another primary field changes no on-layer marks
     settleViews();
     EXPECT_EQ(mark("headerFootprint"), "layer");
     EXPECT_EQ(mark("headerHeatmap"), "layer");
     EXPECT_EQ(mark("headerCandles"), "layer");
-    EXPECT_EQ(mark("headerTpo"), "");
+    EXPECT_EQ(mark("headerProfiles"), "");
     EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A"));
     strip.model.setPrimaryField(1);
-    strip.model.setModeState({true, false, false, false, true});
+    strip.model.setModeState({true, false, true});
     settleViews();
     EXPECT_EQ(strip.model.primaryField(), 1);
     EXPECT_EQ(mark("headerFootprint"), "") << "off: no underline";
@@ -531,14 +523,15 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(markColor("headerHeatmap"), QColor("#C58A1E"));
     EXPECT_EQ(ink("headerCandles"), QColor("#F2A33A"));
     EXPECT_EQ(ink("headerHeatmap"), QColor("#F2A33A"));
-    strip.model.setModeState({true, true, true, true, true});
+    strip.model.setModeState({true, true, true});
+    strip.model.setProfileState(true, "time");
     settleViews();
-    for (const char *name : {"headerTpo", "headerVolumeProfile"}) {
+    for (const char *name : {"headerFootprint", "headerProfiles"}) {
         EXPECT_EQ(mark(name), "layer") << name;
         EXPECT_EQ(markColor(name), QColor("#C58A1E")) << name;
         EXPECT_EQ(ink(name), QColor("#F2A33A")) << name;
     }
-    strip.model.setModeState({true, true, false, false, true});
+    strip.model.setProfileState(false, "time");
     strip.model.setTimeframeMs(60000);
     settleViews();
     EXPECT_EQ(mark("headerTimeframe60000"), "choice");
@@ -556,11 +549,11 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
         ASSERT_TRUE(face) << name;
         EXPECT_EQ(face->property("color").value<QColor>().alpha(), 0) << name << ": no fill for on";
     }
-    const QColor offInk = ink("headerTpo");
-    strip.control("headerTpo")->setProperty("forceState", "hover");
+    const QColor offInk = ink("headerProfiles");
+    strip.control("headerProfiles")->setProperty("forceState", "hover");
     strip.control("headerFootprint")->setProperty("forceState", "hover");
     settleViews();
-    EXPECT_EQ(ink("headerTpo"), offInk) << "hover keeps an off layer's ink";
+    EXPECT_EQ(ink("headerProfiles"), offInk) << "hover keeps an off layer's ink";
     EXPECT_EQ(ink("headerFootprint"), QColor("#F2A33A")) << "hover keeps an on layer's ink";
     EXPECT_EQ(mark("headerFootprint"), "layer");
     strip.model.setChartAttached(false);
@@ -607,7 +600,7 @@ TEST(ChartHeader, ClicksReachTheModelsSignals) {
 // Tab walks the strip's controls left to right; Space and Return activate them.
 TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
     StripView strip(3200);
-    strip.model.setModeState({true, false, true, false, true});
+    strip.model.setModeState({true, false, true});
     strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     strip.settle();
     strip.activate();
@@ -624,13 +617,12 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
         EXPECT_GT(x, lastX) << focused->objectName().toStdString();
         lastX = x;
     }
-    const QStringList expected{"headerSymbol", "headerCandles", "headerHeatmap", "headerFootprint", "headerTpo",
-                               "headerVolumeProfile", "headerProfiles", "headerTimeframe100", "headerTimeframe1000",
+    const QStringList expected{"headerSymbol", "headerCandles", "headerHeatmap", "headerFootprint",
+                               "headerProfiles", "headerTimeframe100", "headerTimeframe1000",
                                "headerTimeframe60000", "headerTimeframe300000", "headerTimeframe900000",
                                "headerTimeframe3600000", "headerTimeframe14400000", "headerTimeframe86400000",
-                               "headerTick", "headerCandleStyle", "headerLiquidityRange", "headerTpoSession",
-                               "headerTpoLayout", "headerLayouts", "headerScreenshot", "headerFullscreen",
-                               "headerSettings"};
+                               "headerTick", "headerCandleStyle", "headerLiquidityRange", "headerLayouts",
+                               "headerScreenshot", "headerFullscreen", "headerSettings"};
     EXPECT_EQ(order, expected);
     QSignalSpy heatmap(&strip.model, &HeaderStripModel::heatmapToggled);
     strip.control("headerHeatmap")->forceActiveFocus();
@@ -647,18 +639,17 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
 TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
     StripView strip(640);
     auto &model = strip.model;
-    model.setModeState({true, false, true, false, true});
+    model.setModeState({true, false, true});
     model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     model.setChartAttached(false);
     settleViews();
     QList<std::shared_ptr<QSignalSpy>> forbidden;
     for (const char *signal : {SIGNAL(primaryFieldRequested(int)), SIGNAL(heatmapToggled(bool)), SIGNAL(footprintToggled(bool)),
-                               SIGNAL(tpoToggled(bool)), SIGNAL(volumeProfileToggled(bool)), SIGNAL(candlesToggled(bool)),
+                               SIGNAL(profilesToggled(bool)), SIGNAL(candlesToggled(bool)),
                                SIGNAL(timeframeSelected(qlonglong)), SIGNAL(candleStyleSelected(int)),
                                SIGNAL(liquidityRangeSettingsRequested()), SIGNAL(screenshotRequested()),
                                SIGNAL(tickPresetRequested(qint64)),
-                               SIGNAL(liquidityRangeEdited(double,double,bool)), SIGNAL(tpoSessionSelected(int)),
-                               SIGNAL(tpoLayoutSelected(QString))})
+                               SIGNAL(liquidityRangeEdited(double,double,bool))})
         forbidden << std::make_shared<QSignalSpy>(&model, signal);
     auto quiet = [&](const char *what) {
         for (const auto &spy : forbidden) EXPECT_TRUE(spy->isEmpty()) << what << " sent " << spy->signal().constData();
@@ -682,7 +673,7 @@ TEST(ChartHeader, NoChartLeavesOnlySearchLayoutsFullscreenAndSettingsLive) {
     // Wide enough that nothing sits behind ">>": every inline control is off.
     strip.resize(3200);
     for (const char *name : {"headerCandles", "headerHeatmap", "headerTimeframe60000", "headerTick", "headerCandleStyle",
-                             "headerLiquidityRange", "headerTpoSession", "headerTpoLayout", "headerScreenshot"}) {
+                             "headerLiquidityRange", "headerProfiles", "headerScreenshot"}) {
         ASSERT_TRUE(strip.control(name)) << name;
         EXPECT_FALSE(strip.control(name)->isEnabled()) << name;
     }
@@ -839,7 +830,7 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
     controls.setMenuHooks(hooks);
     // As an attached chart would (the controls have no renderer here).
     strip.model.setChartAttached(true);
-    strip.model.setModeState({true, false, false, false, true});
+    strip.model.setModeState({true, false, true});
     strip.model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
     settleViews();
     settleViews();
@@ -867,7 +858,7 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
 }
 
 // The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, the
-// mode-specific group outlasts candle style, and ">>" lists exactly what left, in strip order.
+// mode-specific group is kept first while it fits, and ">>" lists exactly what left, in strip order.
 TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
     StripView strip(1920);
     strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
@@ -876,8 +867,8 @@ TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
         int width;
         bool all, some, style, specific;
     };
-    for (const Level level : {Level{1920, true, false, true, true}, Level{1146, false, true, true, false},
-                              Level{900, false, false, false, false}}) {
+    for (const Level level : {Level{1920, true, false, true, true}, Level{1146, false, false, false, true},
+                              Level{900, false, false, true, false}}) {
         SCOPED_TRACE(level.width);
         strip.resize(level.width);
         EXPECT_EQ(strip.flag("showTfAll"), level.all);
@@ -892,7 +883,7 @@ TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
         if (!level.specific) expected << (expected.isEmpty() ? QStringList{} : QStringList{"|"}) << "Liquidity range";
         EXPECT_EQ(menuEntries(strip.model.overflowMenu()), expected);
         // Symbol, layers, timeframe and tick never leave.
-        for (const char *name : {"headerSymbol", "headerCandles", "headerVolumeProfile", "headerTimeframeMenu", "headerTick"})
+        for (const char *name : {"headerSymbol", "headerCandles", "headerProfiles", "headerTimeframeMenu", "headerTick"})
             if (level.width < 1920 || QString(name) != "headerTimeframeMenu") EXPECT_TRUE(strip.control(name)) << name;
     }
 }
@@ -914,7 +905,7 @@ int lastOverflowWidth(StripView &strip) {
 // ">>" appears exactly where the strip stops fitting, and lists something.
 TEST(ChartHeader, OverflowAppearsOnlyBelowTheExactFitBoundary) {
     StripView strip(3200);
-    for (const Mode mode : {Mode{}, Mode{true, true, true, true, true}, Mode{false, true, false, false, false}}) {
+    for (const Mode mode : {Mode{}, Mode{true, true, true}, Mode{false, true, false}}) {
         strip.model.setModeState(mode);
         const int boundary = lastOverflowWidth(strip);
         SCOPED_TRACE(::testing::Message() << "first width with >>: " << boundary);
@@ -946,15 +937,9 @@ TEST(ChartHeader, OneHiddenGroupIsTheOnlyOverflowEntryAndWideningRestoresIt) {
 // Everything that can leave, in strip order and groups.
 TEST(ChartHeader, AllHiddenControlsKeepStripOrderAndSeparatorGroups) {
     StripView strip(640);
-    strip.model.setModeState({true, true, true, true, true});
+    strip.model.setModeState({true, true, true});
     settleViews();
-    EXPECT_EQ(menuEntries(strip.model.overflowMenu()),
-              (QStringList{"Candle style", "|", "Liquidity range", "TPO / volume profile session", "TPO layout"}));
-    QSignalSpy sessions(&strip.model, &HeaderStripModel::tpoSessionSelected);
-    strip.model.overflowMenu()->findChild<QMenu *>("controlsTpoSession")->actions()[2]->trigger();
-    ASSERT_EQ(sessions.size(), 1);
-    EXPECT_EQ(sessions[0][0].toInt(), 2);
-    EXPECT_EQ(strip.model.tpoSessionText(), "Asia");
+    EXPECT_EQ(menuEntries(strip.model.overflowMenu()), (QStringList{"Candle style", "|", "Liquidity range"}));
 }
 
 // Fixed slots in a fixed order. Switching modes moves nothing outside the
@@ -965,10 +950,10 @@ TEST(ChartHeader, ModeSwitchesNeverMoveTheSharedSlots) {
     const QStringList shared{"headerTimeframe100", "headerTick", "headerCandleStyle", "headerFullscreen", "headerSettings"};
     auto x = [&](const QString &name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
     std::optional<QList<double>> first;
-    for (const Mode mode : {Mode{}, Mode{false, false, true, false, true}, Mode{false, true, false, false, true},
-                           Mode{false, false, false, true, false}, Mode{true, false, true, true, true},
-                           Mode{false, true, false, false, false}}) {
-        SCOPED_TRACE(::testing::Message() << "heatmap=" << mode.heatmap << " tpo=" << mode.tpo << " candles=" << mode.candles);
+    for (const Mode mode : {Mode{}, Mode{false, false, true}, Mode{false, true, true},
+                           Mode{false, false, false}, Mode{true, true, true}, Mode{false, true, false}}) {
+        SCOPED_TRACE(::testing::Message() << "heatmap=" << mode.heatmap << " footprint=" << mode.footprint
+                                          << " candles=" << mode.candles);
         strip.model.setModeState(mode);
         settleViews();
         ASSERT_TRUE(strip.flag("noOverflow"));
@@ -981,14 +966,13 @@ TEST(ChartHeader, ModeSwitchesNeverMoveTheSharedSlots) {
         EXPECT_EQ(at, *first);
         // symbol, modes, timeframe, tick, style, mode-specific, actions
         EXPECT_LT(x("headerSymbol"), x("headerCandles"));
-        EXPECT_LT(x("headerVolumeProfile"), x("headerTimeframe100"));
+        EXPECT_LT(x("headerProfiles"), x("headerTimeframe100"));
         EXPECT_LT(x("headerTimeframe86400000"), x("headerTick"));
         EXPECT_LT(x("headerTick"), x("headerCandleStyle"));
-        for (const char *specific : {"headerLiquidityRange", "headerTpoSession", "headerTpoLayout"})
-            if (strip.control(specific)) {
-                EXPECT_GT(x(specific), x("headerCandleStyle"));
-                EXPECT_LT(x(specific), x("headerLayouts"));
-            }
+        if (strip.control("headerLiquidityRange")) {
+            EXPECT_GT(x("headerLiquidityRange"), x("headerCandleStyle"));
+            EXPECT_LT(x("headerLiquidityRange"), x("headerLayouts"));
+        }
     }
 }
 
@@ -1049,7 +1033,7 @@ TEST(ChartHeader, NarrowChartKeepsTheActionsClearAndTheControlsScroll) {
 // A feature that does not exist has no strip, overflow or menu entry.
 TEST(ChartHeader, IndicatorsStayHiddenUntilTheFeatureExists) {
     StripView strip(400);
-    strip.model.setModeState({true, true, true, true, true});
+    strip.model.setModeState({true, true, true});
     settleViews();
     auto named = [](const QList<QAction *> &actions) {
         return std::any_of(actions.begin(), actions.end(), [](QAction *action) {
@@ -1085,23 +1069,22 @@ TEST(ChartHeader, EachGlyphHasOneMeaning) {
 
 // Captions name values that do not explain themselves (BARS: "Candle" alone reads as the
 // layer); the timeframe does. They draw in capitals.
-TEST(ChartHeader, CaptionsLabelTickBarsSessionAndLayoutOnly) {
+TEST(ChartHeader, CaptionsLabelTickBarsAndTheProfileMenusOnly) {
     StripView strip(3200);
-    strip.model.setModeState({true, false, true, false, true});
+    strip.model.setModeState({true, false, true});
+    strip.model.setProfileState(true, "time");
     settleViews();
     EXPECT_EQ(strip.control("headerTick")->property("caption").toString(), "Tick");
-    EXPECT_EQ(strip.control("headerTpoSession")->property("caption").toString(), "Session");
-    EXPECT_EQ(strip.control("headerTpoLayout")->property("caption").toString(), "Layout");
+    EXPECT_EQ(strip.control("headerProfileMeasure")->property("caption").toString(), "Measure");
     EXPECT_TRUE(strip.control("headerTimeframe60000")->property("caption").toString().isEmpty());
     EXPECT_EQ(strip.control("headerCandleStyle")->property("caption").toString(), "Bars");
     for (auto *text : strip.control("headerTick")->findChildren<QQuickItem *>()) {
         if (text->property("text").toString() != "Tick") continue;
         EXPECT_EQ(text->property("font").value<QFont>().capitalization(), QFont::AllUppercase);
     }
-    strip.model.setModeState({true, false, false, false, true});
+    strip.model.setProfileState(false, "time");
     settleViews();
-    EXPECT_FALSE(strip.control("headerTpoSession"));
-    EXPECT_FALSE(strip.control("headerTpoLayout"));
+    EXPECT_FALSE(strip.control("headerProfileMeasure"));
 }
 
 // Appearance (palette, label visibility and currency) stays in the gear; fullscreen
@@ -1283,7 +1266,7 @@ TEST(ChartHeader, TickMenuRetainsUnavailableValueResolutionWarningAndDisabledRea
     settleViews();
     EXPECT_FALSE(strip.control("headerTick")->isEnabled());
     EXPECT_TRUE(model.tickToolTip().contains("No chart"));
-    model.setModeState({false, false, false, false, true});
+    model.setModeState({false, false, true});
     emit model.controlsMenu()->aboutToShow();
     EXPECT_FALSE(tickMenu->menuAction()->isEnabled());
     EXPECT_TRUE(tickMenu->menuAction()->toolTip().contains("Enable the heatmap"));
@@ -1312,7 +1295,7 @@ TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
     state.indicator = "Drawn tick $0.1: columns are veiled";
     model.setTickSelectorState(state);
     EXPECT_EQ(model.tickToolTip(), "Drawn tick $0.1: columns are veiled");
-    model.setModeState({false, false, false, false, false}); // no heatmap or footprint
+    model.setModeState({false, false, false}); // no heatmap or footprint
     EXPECT_EQ(model.tickToolTip(), "Enable the heatmap or footprint layer to change its tick");
     help.setExplanatory(true);
     EXPECT_EQ(model.tickToolTip(), "Enable the heatmap or footprint layer to change its tick");
@@ -1403,7 +1386,7 @@ TEST(ChartHeader, OpenOverflowEditorSurvivesFitChangesAndRebuildsAfterHide) {
     QPointer<QWidget> editor = entry->defaultWidget();
     ASSERT_TRUE(editor);
     const auto before = menuEntries(menu);
-    model.setModeState({false, true, false, false, true}); // footprint: no heatmap controls
+    model.setModeState({false, true, true}); // footprint: no heatmap controls
     model.setOverflow(true, true);
     QTest::qWait(20);
     EXPECT_TRUE(menu->isVisible());
@@ -1458,7 +1441,7 @@ TEST(ChartHeader, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindo
 
 TEST(ChartHeader, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
     HeaderStripModel model;
-    model.setModeState({true, false, true, false, true});
+    model.setModeState({true, false, true});
     model.setOverflow(true, true);
     model.openMenu("overflow", nullptr);
     auto *menu = model.overflowMenu();
@@ -1511,8 +1494,8 @@ TEST(ChartHeader, OverflowKeyboardFocusArrowsWasdAndEditorTyping) {
 
 TEST(ChartHeader, OverflowDownTraversesSliderRowsWithoutEditingAndEscapeCloses) {
     HeaderStripModel model;
-    model.setModeState({true, false, true, false, true});
-    model.setOverflow(false, true); // the slider row first: Down never opens a submenu
+    model.setModeState({true, false, true});
+    model.setOverflow(false, true); // only the slider row: Down never edits it
     model.openMenu("overflow", nullptr);
     auto *menu = model.overflowMenu();
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
@@ -1523,13 +1506,10 @@ TEST(ChartHeader, OverflowDownTraversesSliderRowsWithoutEditingAndEscapeCloses) 
     QList<QAction *> entries;
     for (auto *action : menu->actions())
         if (action->isVisible() && action->isEnabled() && !action->isSeparator()) entries << action;
-    ASSERT_GT(entries.size(), 2);
+    ASSERT_EQ(entries.size(), 1) << "the liquidity range is the mode-specific group's only entry";
     menu->setActiveAction(entries.first());
-    for (int i = 1; i < entries.size(); ++i) {
-        QTest::keyClick(menu->windowHandle(), Qt::Key_Down);
-        EXPECT_EQ(menu->activeAction(), entries[i]) << "row " << i;
-    }
-    EXPECT_EQ(menu->activeAction(), entries.last());
+    for (int i = 0; i < 3; ++i) QTest::keyClick(menu->windowHandle(), Qt::Key_Down);
+    EXPECT_EQ(menu->activeAction(), entries.first());
     EXPECT_DOUBLE_EQ(range->low(), low);
     EXPECT_DOUBLE_EQ(range->high(), high);
     QTest::keyClick(menu->windowHandle(), Qt::Key_Escape);
@@ -2141,12 +2121,12 @@ TEST_F(LadderShellGpu, BarsDrawInTheStripOnTheChartRows) {
     EXPECT_EQ(barPixels(), 0) << "no BTC rows survive the symbol switch";
 }
 
-// TPO as the primary field turns the heatmap and the footprint off. With the ladder on,
+// With the heatmap and the footprint off (candles or the market profile only) and the ladder on,
 // the frame still chooses the drawn tick (the ladder bins on it): a pinch out on 15m keeps
 // the strip and the rest camera follows the stored view. With the tick kept from the
 // close zoom ($1 rows) the pinch drew more rows than a ladder snapshot holds and the
 // strip vanished, and the rest camera could not show more than 610 one-pixel rows.
-TEST_F(LadderShellGpu, TpoOnlyAtFifteenMinutesZoomedOutKeepsTheStrip) {
+TEST_F(LadderShellGpu, NoGridLayerAtFifteenMinutesZoomedOutKeepsTheStrip) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
     settings.sensitivityMin = 1000;
@@ -2162,7 +2142,8 @@ TEST_F(LadderShellGpu, TpoOnlyAtFifteenMinutesZoomedOutKeepsTheStrip) {
     book.applyUpdates(levels, std::chrono::system_clock::now(), nullptr);
     ugr->setLiveBook(book);
     ASSERT_TRUE(waitForBars()) << "the ladder never drew " << error.toStdString();
-    ugr->layers()->setPrimaryField(2);
+    ugr->layers()->setHeatmapEnabled(false);
+    ugr->layers()->setFootprintEnabled(false);
     ASSERT_FALSE(ugr->layers()->heatmapEnabled());
     ASSERT_FALSE(ugr->layers()->footprintEnabled());
     // Bounded waits on what is observable (timeframe data, the committed tick, the ladder
@@ -2218,10 +2199,7 @@ TEST_F(LadderShellGpu, TpoOnlyAtFifteenMinutesZoomedOutKeepsTheStrip) {
 // clamped to 610 one-pixel $1 rows), and turning the ladder on afterwards changes
 // neither the drawn tick nor the vertical span (it used to choose the tick at that moment
 // and jump the chart).
-class LadderShellGpuPrimary : public LadderShellGpu, public testing::WithParamInterface<int> {};
-
-TEST_P(LadderShellGpuPrimary, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
-    const int field = GetParam();
+TEST_F(LadderShellGpu, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
     ugr->setHeatmapChartSettings(settings, true); // Manual
@@ -2258,7 +2236,8 @@ TEST_P(LadderShellGpuPrimary, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan)
     ugr->layers()->setLadderEnabled(false);
     ASSERT_TRUE(until([&] { return restOnView() && ugr->gpuHeatmapLayer()->hasCurrentResolution(); }))
         << "the close view on the heatmap: " << describe();
-    ugr->layers()->setPrimaryField(field);
+    ugr->layers()->setHeatmapEnabled(false); // candles and the market profile only
+    ugr->layers()->setFootprintEnabled(false);
     ASSERT_FALSE(ugr->layers()->heatmapEnabled());
     ASSERT_FALSE(ugr->layers()->footprintEnabled());
     ASSERT_EQ(ugr->layers()->ladderWidthPx(), 0);
@@ -2282,8 +2261,6 @@ TEST_P(LadderShellGpuPrimary, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan)
                 0.01 * (before.drawnMaxPrice - before.drawnMinPrice))
         << "the ladder toggle keeps the vertical span";
 }
-INSTANTIATE_TEST_SUITE_P(TpoAndVolumeProfile, LadderShellGpuPrimary, testing::Values(2, 3),
-                         [](const testing::TestParamInfo<int>& info) { return info.param == 2 ? "Tpo" : "VolumeProfile"; });
 
 // Short price labels (whole dollars at a wide price span) measure a price axis narrower
 // than the corner's P/L/M buttons: the column widens to hold them, inside the corner.
@@ -2654,16 +2631,14 @@ TEST_F(ChartControls, RangeSliderKeepsItsDragDomainWhileDataChanges) {
     EXPECT_GE(header->liquidityRange().endHi(), 1e6);
 }
 
-// Candle style and TPO session behind ">>" reach the chart, and follow it.
+// Candle style behind ">>" reaches the chart, and follows it.
 TEST_F(ChartControls, HiddenChoicesRoundTripOverflowAndChartState) {
     UnifiedGridRenderer renderer;
-    renderer.layers()->setTpoEnabled(true);
     controls->setRenderer(&renderer);
     strip->resize(640);
     ASSERT_TRUE(header->candleStyleInOverflow());
     ASSERT_TRUE(header->modeSpecificInOverflow());
     QSignalSpy styles(header, &HeaderStripModel::candleStyleSelected);
-    QSignalSpy sessions(header, &HeaderStripModel::tpoSessionSelected);
     strip->click("headerMore");
     auto *menu = header->overflowMenu();
     ASSERT_TRUE(menu->isVisible());
@@ -2675,22 +2650,11 @@ TEST_F(ChartControls, HiddenChoicesRoundTripOverflowAndChartState) {
     EXPECT_EQ(styles.size(), 1);
     EXPECT_EQ(header->candleStyle(), 1);
     EXPECT_EQ(renderer.candles()->candleStyle(), 1);
-    strip->click("headerMore");
-    auto *sessionsMenu = menu->findChild<QMenu *>("controlsTpoSession");
-    ASSERT_TRUE(sessionsMenu);
-    clickSubmenuEntry(menu, sessionsMenu, sessionsMenu->actions()[1]);
-    closeMenus();
-    EXPECT_EQ(sessions.size(), 1);
-    EXPECT_EQ(header->tpoSessionType(), 1);
-    EXPECT_EQ(renderer.tpo()->tpoSessionType(), 1);
     renderer.candles()->setCandleStyle(0);
-    renderer.tpo()->setTpoSessionType(4);
     controls->syncNow();
     EXPECT_EQ(header->candleStyle(), 0);
-    EXPECT_EQ(header->tpoSessionType(), 4);
     emit menu->aboutToShow();
     EXPECT_TRUE(menu->findChild<QMenu *>("controlsCandleStyles")->actions()[0]->isChecked());
-    EXPECT_TRUE(menu->findChild<QMenu *>("controlsTpoSession")->actions()[4]->isChecked());
     EXPECT_EQ(styles.size(), 1) << "chart synchronization must not emit user choices";
 }
 
@@ -3404,14 +3368,14 @@ TEST_F(ChartLabels, ASymbolSwitchMidRequestDropsTheOldSymbolsLabels) {
     EXPECT_GE(layer().labelsForFrame()->key.serial, layer().labelCounters().epoch);
 }
 
-// The header follows the chart's layers (TPO hides the heatmap-only controls),
+// The header follows the chart's layers (no heatmap hides the heatmap-only controls),
 // and the appearance menu drives the model's label currency.
 TEST_F(ChartLabels, HeaderFollowsTheChartsLayers) {
     pump(300, [] { return false; });
     EXPECT_TRUE(header->shownControls().rangeSlider);
     EXPECT_TRUE(header->shownControls().tickSelector);
-    EXPECT_FALSE(header->shownControls().tpoSession);
-    ugr->layers()->setTpoEnabled(true); // exclusive today: the heatmap goes off
+    ugr->layers()->setHeatmapEnabled(false);
+    ugr->layers()->setFootprintEnabled(false);
     pump(300, [] { return false; });
     auto shown = header->shownControls();
     EXPECT_TRUE(shown.tickSelector) << "a fixed slot (TB-3)";
@@ -3420,21 +3384,11 @@ TEST_F(ChartLabels, HeaderFollowsTheChartsLayers) {
     EXPECT_FALSE(shown.rangeSlider);
     EXPECT_FALSE(shown.palette);
     EXPECT_FALSE(shown.liquidity);
-    EXPECT_TRUE(shown.tpoSession);
-    EXPECT_TRUE(shown.tpoLayout);
-    // TPO controls drive the renderer and follow it.
-    emit header->controlsMenu()->aboutToShow();
-    header->controlsMenu()->findChild<QMenu *>("controlsTpoLayout")->actions()[1]->trigger(); // Split
-    EXPECT_EQ(ugr->tpo()->tpoLayout().toStdString(), "split");
-    ugr->tpo()->setTpoLayout("collapsed"); // the dialog or the API: tpoStyleChanged, normal event processing
-    pump(100, [] { return false; });
-    EXPECT_EQ(header->tpoLayoutId(), "collapsed");
     ugr->layers()->setHeatmapEnabled(true);
     pump(300, [] { return false; });
     shown = header->shownControls();
     EXPECT_TRUE(shown.tickSelector);
     EXPECT_TRUE(shown.rangeSlider);
-    EXPECT_FALSE(shown.tpoSession);
     emit header->chartMenu()->aboutToShow();
     EXPECT_TRUE(menuAction(header->chartMenu(), "chartMenuLabels")->isVisible()) << "the Labels toggle is always shown";
     EXPECT_FALSE(shown.liquidity) << "appearance stays in the gear menu";
@@ -3465,12 +3419,11 @@ TEST_F(ChartLabels, RendererBackedControlsFollowTheRendererThroughEvents) {
     pump(100, [] { return false; });
     QSignalSpy styleSignals(ugr->candles(), &chart::ChartLookSettings::candleStyleChanged);
     ugr->candles()->setCandleStyle(2);
-    ugr->tpo()->setTpoLayout("split");
+    ugr->tpo()->setTpoTheme("sage");
     pump(200, [] { return false; });
     EXPECT_EQ(dialog.findChild<QComboBox *>("candleStyle")->currentIndex(), 2);
     EXPECT_EQ(header->candleStyle(), 2);
-    EXPECT_EQ(header->tpoLayoutId(), "split");
-    EXPECT_EQ(dialog.findChild<QComboBox *>("tpoLayout")->currentData().toString(), "split");
+    EXPECT_EQ(dialog.findChild<QComboBox *>("tpoTheme")->currentData().toString(), "sage");
     EXPECT_EQ(styleSignals.count(), 1) << "no echo from the controls back to the renderer";
     ugr->candles()->setCandleStyle(0);
     pump(200, [] { return false; });
@@ -3540,7 +3493,7 @@ TEST_F(ChartLabels, DialogAndMenuSurviveTheRendererBeingDestroyed) {
     header->controlsMenu()->findChild<QMenu *>("controlsCandleStyles")->actions()[2]->trigger(); // the header's style, no chart
     menuAction(header->chartMenu(), "chartMenuCurrencyAsset")->trigger();
     EXPECT_EQ(model->settings().labelCurrency, "asset");
-    header->controlsMenu()->findChild<QMenu *>("controlsTpoLayout")->actions()[1]->trigger();
+    header->controlsMenu()->findChild<QMenu *>("controlsProfileMeasure")->actions()[1]->trigger();
     emit header->liquidityRangeEdited(0.01, 2.0, true);
     EXPECT_DOUBLE_EQ(model->settings().sensitivityMax, 2.0);
     dialog.refreshFromRenderer();
@@ -3817,7 +3770,7 @@ TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsSnapshotsAtOnce) {
     flow.setPorts({[&] { return frame; }, symbol, [] {}});
     chart::CvdLayer cvdLayer;
     chart::CvdFeed cvd(cvdLayer.mailbox(), cvdLayer.presentation());
-    cvd.bind(controller, published, *renderer.layers(), *renderer.tpo());
+    cvd.bind(controller, published, *renderer.layers(), renderer.candles()->profiles);
     cvd.setPorts({[&] { return frame; }, symbol, [] { return 0; }, [] {}});
     renderer.layers()->setFootprintEnabled(true);
     auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
@@ -3865,7 +3818,7 @@ TEST(FootprintFlowFeed, ASymbolSwitchWithdrawsTheOldSymbolsCvdOnItsOwn) {
     frame.raster.drawnMinPrice = 95; frame.raster.drawnMaxPrice = 105;
     chart::CvdLayer cvdLayer;
     chart::CvdFeed cvd(cvdLayer.mailbox(), cvdLayer.presentation());
-    cvd.bind(controller, published, *renderer.layers(), *renderer.tpo());
+    cvd.bind(controller, published, *renderer.layers(), renderer.candles()->profiles);
     cvd.setPorts({[&] { return frame; }, [&controller] { return controller.session().symbol; }, [] { return 0; }, [] {}});
     ASSERT_FALSE(renderer.layers()->footprintEnabled());
     renderer.layers()->setCvdStripPx(96);

@@ -25,7 +25,7 @@ public:
     QJsonObject footprintSettings() const;
     static QJsonObject footprintPatch(const QJsonObject&);
     void applyFootprintSettings(const QJsonObject&) const;
-    // TPO look fields of a layers patch (tpoLayout, tpoTheme, tpoPreset) and their state.
+    // TPO look fields of a layers patch (tpoTheme, tpoPreset) and their state.
     static bool isTpoLookKey(const QString& key);
     void applyTpoLook(const QJsonObject& patch) const;
     QJsonObject tpoLook() const;

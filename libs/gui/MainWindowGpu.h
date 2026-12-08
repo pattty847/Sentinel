@@ -97,7 +97,6 @@ private:
     void propagateSymbolChange(const QString& symbol);
     bool canRequestConfiguredHistoryForSymbol(const QString& symbol) const;
     void requestConfiguredHistoryForSymbol(const QString& symbol);
-    void requestTpoHistoryForSymbol(const QString& symbol);
     void requestCandleHistoryForSymbol(const QString& symbol);
     bool validateComponents();
     LayoutOrchestrator::DockWidgets getDockWidgets() const;

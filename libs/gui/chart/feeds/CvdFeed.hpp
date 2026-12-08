@@ -11,7 +11,7 @@ namespace chart {
 class ChartViewController;
 class PublishedFrame;
 class LayerVisibility;
-class ChartTpoQml;
+class ProfileLookSettings;
 // Edge uses the plot band only for one-sign visible data; crossing zero fills to zero.
 enum class CvdFillAnchor { Auto, Zero, Edge, None };
 struct CvdPresentation {
@@ -63,7 +63,7 @@ struct CvdFeedPorts {
 class CvdFeed final : public QObject {
 public:
     CvdFeed(CvdMailbox&, CvdPresentation&);
-    void bind(ChartViewController&, const PublishedFrame&, LayerVisibility&, ChartTpoQml&);
+    void bind(ChartViewController&, const PublishedFrame&, LayerVisibility&, ProfileLookSettings&);
     void bindSource(IGridDataSource&);
     void setPorts(CvdFeedPorts ports) { ports_ = std::move(ports); }
     void onFrameChanged();

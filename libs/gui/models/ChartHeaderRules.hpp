@@ -50,17 +50,15 @@ std::vector<TickPresetEntry> tickPresetEntries(const TickSelectorState &state);
 //   are off (the footprint bins on the tick), candle style while candles are off;
 // - liquidity range: heatmap is on;
 // - palette, label visibility and label currency: the gear menu, leaving the strip
-//   for navigation and data controls;
-// - TPO session: TPO or volume profile is on (the profile follows the TPO session);
-//   TPO layout: TPO is on.
+//   for navigation and data controls.
 struct ModeState {
-    bool heatmap = true, footprint = false, tpo = false, volumeProfile = false, candles = true;
+    bool heatmap = true, footprint = false, candles = true;
     bool operator==(const ModeState &) const = default;
     bool tickLayerOn() const { return heatmap || footprint; }
 };
 struct ControlVisibility {
     bool tickSelector = false, palette = false, liquidity = false, rangeSlider = false;
-    bool candleStyle = false, tpoSession = false, tpoLayout = false;
+    bool candleStyle = false;
     bool labelsToggle = false;
     bool operator==(const ControlVisibility &) const = default;
 };

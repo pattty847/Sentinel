@@ -65,8 +65,6 @@ set(GRID_CORE_SOURCES
     datasources/ProfileDataCache.hpp
     datasources/ProfileDataCache.cpp
     datasources/ProfileSnapshot.hpp
-    datasources/TpoHistoryController.hpp
-    datasources/TpoHistoryController.cpp
     datasources/FlowSeriesBuffer.hpp
     datasources/FlowSeriesBuffer.cpp
     datasources/FlowTimingProbe.hpp
@@ -86,7 +84,6 @@ set(GRID_CORE_SOURCES
     chart/shell/ChartInputRouter.cpp
     chart/layers/ChartLayerSet.cpp
     chart/layers/VolumeBarLayer.cpp
-    chart/layers/TradeLayers.cpp
     chart/layers/LadderLayer.cpp
     chart/layers/PriceLineLayer.cpp
     chart/layers/LadderBadges.cpp
@@ -106,7 +103,6 @@ set(GRID_CORE_SOURCES
     chart/feeds/BookLadderFeed.cpp
     chart/feeds/LadderTracker.cpp
     chart/shell/LadderBinding.cpp
-    chart/feeds/TradeOverlayFeeds.cpp
     chart/shell/HeatmapChartPort.hpp
     chart/shell/HeatmapChartPort.cpp
     chart/shell/ChartViewQml.hpp
@@ -143,18 +139,10 @@ set(GRID_CORE_SOURCES
     models/LiquidityRangeScale.cpp
 
     # New modular render architecture (V2)
-    render/DataProcessor.hpp
-    render/DataProcessor.cpp
-    render/TpoStreamState.hpp
-    render/TpoStreamState.cpp
     render/TpoOverlayRenderer.hpp
     render/TpoOverlayRenderer.cpp
     render/TpoProfileModel.hpp
     render/TpoProfileModel.cpp
-    render/VolumeProfileState.hpp
-    render/VolumeProfileState.cpp
-    render/VolumeProfileRenderer.hpp
-    render/VolumeProfileRenderer.cpp
     render/CandlestickOverlayItem.hpp
     render/CandlestickOverlayItem.cpp
     render/ITimeAxisMappingProvider.hpp

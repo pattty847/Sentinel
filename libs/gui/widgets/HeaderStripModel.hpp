@@ -5,10 +5,10 @@
 // object turns them into the signals the main window and the chart controls handle.
 //
 // - Setters called by the app (setTimeframeMs, setModeState, setTickSelectorState,
-//   setLiquidityRange, setTpoState, setCandleStyle, setSymbolText, ...) never emit an
+//   setLiquidityRange, setProfileState, setCandleStyle, setSymbolText, ...) never emit an
 //   intent signal; only user actions do.
 // - Menus stay native QMenus, popped up under the strip control that opens them: the
-//   gear (chart menu), layouts, tick, timeframes, candle style, TPO session and layout,
+//   gear (chart menu), layouts, tick, timeframes, candle style, the profile menus,
 //   the ">>" overflow (what the strip has no room for) and the complete keyboard menu
 //   (Shift+F10). The overflow entries come from the strip's fit, which reports what it
 //   moved behind ">>" (setOverflow).
@@ -44,8 +44,6 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool candles READ candles NOTIFY modeChanged)
     Q_PROPERTY(bool heatmap READ heatmap NOTIFY modeChanged)
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
-    Q_PROPERTY(bool tpo READ tpo NOTIFY modeChanged)
-    Q_PROPERTY(bool volumeProfile READ volumeProfile NOTIFY modeChanged)
     Q_PROPERTY(bool profiles READ profiles NOTIFY profilesChanged)
     Q_PROPERTY(QString profileMeasure READ profileMeasureText NOTIFY profilesChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
@@ -63,8 +61,6 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool liquidityDragging READ liquidityDragging NOTIFY rangeChanged)
     Q_PROPERTY(QString liqTextToolTip READ liqTextToolTip NOTIFY rangeChanged)
     Q_PROPERTY(QString liqToolTip READ liqToolTip NOTIFY rangeChanged)
-    Q_PROPERTY(QString tpoSession READ tpoSessionText NOTIFY tpoChanged)
-    Q_PROPERTY(QString tpoLayout READ tpoLayoutText NOTIFY tpoChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
 public:
@@ -112,14 +108,11 @@ public:
     bool heatmap() const { return m_mode.heatmap; }
     bool footprint() const { return m_mode.footprint; }
     void setProfileState(bool enabled, const QString& measure);
-    bool tpo() const { return m_mode.tpo; }
-    bool volumeProfile() const { return m_mode.volumeProfile; }
     bool profiles() const { return m_profiles; }
     QString profileMeasureText() const { return m_profileMeasure == QLatin1String("volume") ? "Volume" : "Time"; }
     void setModeState(const ModeState &mode);
     const ModeState &modeState() const { return m_mode; }
-    void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled, bool tpoEnabled,
-                              bool volumeProfileEnabled = false);
+    void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled);
     bool candlesChecked() const { return m_mode.candles; }
     void setCandlesChecked(bool checked); // no signal
     // The primary layer, as ChartModeController holds it (its PrimaryField values; -1 until
@@ -130,7 +123,7 @@ public:
     ControlVisibility shownControls() const { return chartheader::controlVisibility(m_mode); }
     Q_INVOKABLE void toggleLayer(const QString &layer, bool on);
 
-    // A chart renderer is attached (candle style and TPO act on it).
+    // A chart renderer is attached (candle style and the profile menus act on it).
     bool chartAttached() const { return m_chartAttached; }
     void setChartAttached(bool attached);
 
@@ -173,13 +166,6 @@ public:
     Q_INVOKABLE void liquidityCancel();
     Q_INVOKABLE void liquidityStep(int handle, int direction, bool big);
 
-    // ---- TPO (session type id; layout "collapsed" or "split")
-    int tpoSessionType() const { return m_tpoSession; }
-    QString tpoLayoutId() const { return m_tpoLayout; }
-    QString tpoSessionText() const;
-    QString tpoLayoutText() const;
-    void setTpoState(int sessionType, const QString &layout); // no signal
-
     // ---- actions
     bool fullscreen() const { return m_fullscreen; }
     QString fullscreenToolTip() const;
@@ -193,7 +179,7 @@ public:
     QMenu *overflowMenu() const { return m_overflowMenu; }
     QMenu *tickMenu() const { return m_tickMenu; }
     // Opens a menu under the strip control that asked: "chart", "layouts", "tick",
-    // "timeframes", "candleStyle", "tpoSession", "tpoLayout", "overflow".
+    // "timeframes", "candleStyle", "profileMeasure", "overflow".
     Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
     // The complete keyboard menu at the strip's right edge.
     void showControlsMenu();
@@ -210,10 +196,8 @@ signals:
     void primaryFieldRequested(int field);
     void heatmapToggled(bool enabled);
     void footprintToggled(bool enabled);
-    void tpoToggled(bool enabled);
     void profilesToggled(bool enabled);
     void profileMeasureSelected(const QString& measure);
-    void volumeProfileToggled(bool enabled);
     void candlesToggled(bool enabled);
     void timeframeSelected(qlonglong timeframeMs);
     void candleStyleSelected(int style);
@@ -223,8 +207,6 @@ signals:
     void screenshotRequested();
     void tickPresetRequested(qint64 units); // user picked a preset (locks Manual)
     void liquidityRangeEdited(double low, double high, bool final);
-    void tpoSessionSelected(int sessionType);
-    void tpoLayoutSelected(const QString &layout);
     // The strip moves keyboard focus into the open search field.
     void searchFocusRequested();
 
@@ -237,7 +219,6 @@ signals:
     void tickChanged();
     void candleStyleChanged();
     void rangeChanged();
-    void tpoChanged();
     void profilesChanged();
     void fullscreenChanged();
 
@@ -269,8 +250,6 @@ private:
     int m_candleStyle = 0;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
-    int m_tpoSession = 0;
-    QString m_tpoLayout = QStringLiteral("collapsed");
     LiquidityRangeScale m_range;
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;
@@ -285,8 +264,6 @@ private:
     QMenu *m_layoutsMenu = nullptr;
     QMenu *m_timeframesMenu = nullptr;
     QMenu *m_stylesMenu = nullptr;
-    QMenu *m_sessionsMenu = nullptr;
-    QMenu *m_tpoLayoutsMenu = nullptr;
     QAction *m_layoutsAction = nullptr;
     QAction *m_quickSearchAction = nullptr;
     QAction *m_screenshotAction = nullptr;

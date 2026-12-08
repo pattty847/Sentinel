@@ -6,7 +6,6 @@
 #include "LogString.hpp"
 #include "ProtocolValidation.hpp"
 #include "SentinelStreamClientParseHelpers.hpp"
-#include "VolumeProfileSlice.hpp"
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QRandomGenerator>
@@ -18,24 +17,9 @@ namespace {
 
 constexpr qint64 kSchemaLogThrottleMs = 2000;
 
-// Check kMaxGridHeight and kMaxPayloadBytes before allocating/decoding payloads;
-// malformed dimensions must not turn into unbounded memory requests.
 enum class DropReason : int {
     ServerSchema = 0,
     CandleSchema,
-    TpoSchema,
-    TpoGridHeight,
-    TpoPayloadEstimate,
-    TpoPayloadDecoded,
-    TpoBase64Decode,
-    VolumeProfileSchema,
-    VolumeProfileGridHeight,
-    VolumeProfilePayloadEstimate,
-    VolumeProfilePayloadDecoded,
-    VolumeProfileBase64Decode,
-    VolumeProfileSliceMeta,
-    TpoSliceMeta,
-    TpoPayloadShape,
     UnknownType,
     Count
 };
@@ -90,75 +74,6 @@ bool validateFamilySchema(const nlohmann::json& msg,
     return true;
 }
 
-bool validateGridHeight(const char* messageType, int gridHeight, DropReason reason) {
-    if (!protocol::validation::isGridHeightValid(gridHeight)) {
-        logDroppedMessage(reason,
-                          QString("Dropping %1: grid_height=%2 out of bounds (max=%3)")
-                              .arg(QString::fromUtf8(messageType))
-                              .arg(gridHeight)
-                              .arg(protocol::SentinelProtocol::kMaxGridHeight));
-        return false;
-    }
-    return true;
-}
-
-size_t estimateBase64DecodedBytes(const std::string& encoded) {
-    return protocol::validation::estimateBase64DecodedBytes(encoded);
-}
-
-bool validateEncodedPayloadEstimate(const char* messageType,
-                                    const char* fieldName,
-                                    const std::string& encoded,
-                                    DropReason reason) {
-    const size_t estimated = estimateBase64DecodedBytes(encoded);
-    if (!protocol::validation::isPayloadSizeValid(estimated)) {
-        logDroppedMessage(reason,
-                          QString("Dropping %1: %2 estimated decode bytes=%3 exceeds max=%4")
-                              .arg(QString::fromUtf8(messageType))
-                              .arg(QString::fromUtf8(fieldName))
-                              .arg(static_cast<qulonglong>(estimated))
-                              .arg(protocol::SentinelProtocol::kMaxPayloadBytes));
-        return false;
-    }
-    return true;
-}
-
-bool decodeBase64WithGuardrails(const char* messageType,
-                                const char* fieldName,
-                                const std::string& encoded,
-                                DropReason estimateReason,
-                                DropReason decodeReason,
-                                DropReason payloadReason,
-                                QByteArray& out) {
-    out.clear();
-    if (encoded.empty()) {
-        return true;
-    }
-    if (!validateEncodedPayloadEstimate(messageType, fieldName, encoded, estimateReason)) {
-        return false;
-    }
-    const QByteArray decoded = QByteArray::fromBase64(QByteArray::fromStdString(encoded),
-                                                      QByteArray::AbortOnBase64DecodingErrors);
-    if (decoded.isEmpty()) {
-        logDroppedMessage(decodeReason,
-                          QString("Dropping %1: %2 failed base64 decode")
-                              .arg(QString::fromUtf8(messageType))
-                              .arg(QString::fromUtf8(fieldName)));
-        return false;
-    }
-    if (decoded.size() > protocol::SentinelProtocol::kMaxPayloadBytes) {
-        logDroppedMessage(payloadReason,
-                          QString("Dropping %1: %2 decoded bytes=%3 exceeds max=%4")
-                              .arg(QString::fromUtf8(messageType))
-                              .arg(QString::fromUtf8(fieldName))
-                              .arg(decoded.size())
-                              .arg(protocol::SentinelProtocol::kMaxPayloadBytes));
-        return false;
-    }
-    out = decoded;
-    return true;
-}
-
 } // namespace
 
 SentinelStreamClient::SentinelStreamClient(const std::string& host, const std::string& port,
@@ -193,7 +108,6 @@ SentinelStreamClient::SentinelStreamClient(const std::string& host, const std::s
     qRegisterMetaType<std::vector<OrderBookLevel>>("OrderBookLevelVector");
     qRegisterMetaType<FlowBatchPtr>("SentinelStreamClient::FlowBatchPtr");
     qRegisterMetaType<TradeHistoryPtr>("SentinelStreamClient::TradeHistoryPtr");
-    qRegisterMetaType<TpoSlice>("TpoSlice");
     qRegisterMetaType<CandleBar>("CandleBar");
     qRegisterMetaType<QVector<CandleBar>>("QVector<CandleBar>");
     qRegisterMetaType<ServerConfig>("ServerConfig");
@@ -314,7 +228,6 @@ void SentinelStreamClient::run() {
         m_ws->read_message_max(protocol::SentinelProtocol::kTradeHistoryMaxFrameBytes);
         m_buffer.consume(m_buffer.size());
         m_writeQueue.clear(); // never replay ambiguous writes or obsolete requests
-        m_expectedTpoRequestId.clear();
         m_attemptFailed = false;
         {
             std::lock_guard lock(m_chunkOrderMutex);
@@ -703,52 +616,6 @@ void SentinelStreamClient::unsubscribeFlowLive(quint64 sub) {
     });
 }
 
-void SentinelStreamClient::requestTpoHistory(const std::string& symbol,
-                                             int64_t timeframeMs,
-                                             int sessionType,
-                                             int64_t endTimeMs,
-                                             int count,
-                                             const std::string& requestId) {
-    if (symbol.empty() || timeframeMs <= 0 || count <= 0 || requestId.empty() || requestId.size() > 64) {
-        sLog_Warning("TPO history request not sent: invalid args symbol=" << symbol
-                     << " tfMs=" << timeframeMs << " count=" << count << " requestId=" << requestId);
-        return;
-    }
-    sLog_Data("TPO history request: symbol=" << symbol << " tfMs=" << timeframeMs
-              << " sessionType=" << sessionType << " end=" << endTimeMs << " count=" << count
-              << " requestId=" << requestId);
-    nlohmann::json msg = {
-        {"type", "tpo_history_request"},
-        {"symbol", symbol},
-        {"timeframe_ms", timeframeMs},
-        {"session_type", sessionType},
-        {"end_time", endTimeMs},
-        {"count", count},
-        {"request_id", requestId}
-    };
-    std::string str = msg.dump();
-    net::post(m_strand, [this, requestId, payload = std::move(str)]() mutable {
-        m_expectedTpoRequestId = requestId;
-        m_writeQueue.push_back(std::move(payload));
-        if (m_isConnected && m_writeQueue.size() == 1) {
-            doWrite();
-        }
-    });
-}
-
-void SentinelStreamClient::cancelTpoHistory(const std::string& symbol, const std::string& requestId) {
-    if (symbol.empty() || requestId.empty()) return;
-    std::string str = nlohmann::json{{"type", "tpo_history_cancel"}, {"symbol", symbol},
-                                     {"request_id", requestId}}.dump();
-    net::post(m_strand, [this, requestId, payload = std::move(str)]() mutable {
-        if (m_expectedTpoRequestId == requestId) m_expectedTpoRequestId.clear();
-        m_writeQueue.push_back(std::move(payload));
-        if (m_isConnected && m_writeQueue.size() == 1) {
-            doWrite();
-        }
-    });
-}
-
 void SentinelStreamClient::selectLiveCandle(const std::string& symbol, int64_t timeframeMs) {
     const int64_t tf = symbol.empty() || timeframeMs < 60000 ? 0 : timeframeMs;
     const std::string selectedSymbol = tf ? normalizedDefaultSymbols({symbol}).front() : std::string{};
@@ -925,6 +792,13 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
         const auto msg = nlohmann::json::parse(msgStr);
         const std::string typeStr = msg.value("type", "unknown");
         if (typeStr == "candle_live_selected") return; // selection barrier; no GUI state to mutate
+        // Servers from before the profile cutover push TPO and volume-profile overlays
+        // (tpo_*, volume_profile_*) to every subscriber. Profiles come from flow data now:
+        // those families are counted and dropped unread, without a log line per message.
+        if (typeStr.starts_with("tpo_") || typeStr.starts_with("volume_profile_")) {
+            m_retiredOverlayDrops.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         if (typeStr == "chunk_availability") {
             try { emit chunkAvailabilityReceived(protocol::chunks::parseAvailability(msg)); }
             catch (const std::exception& e) {
@@ -976,12 +850,6 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
             case protocol::MessageType::CandleBarClosed:
                 handleCandleBarMessage(type, msg);
                 return;
-            case protocol::MessageType::TpoSlice:
-                handleTpoSliceMessage(msg);
-                return;
-            case protocol::MessageType::TpoHistoryChunk:
-                handleTpoHistoryChunkMessage(msg);
-                return;
             case protocol::MessageType::OrderUpdate:
                 handleOrderUpdateMessage(msg);
                 return;
@@ -990,9 +858,6 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
                 return;
             case protocol::MessageType::RiskOrderUpdate:
                 handleRiskOrderUpdateMessage(msg);
-                return;
-            case protocol::MessageType::VolumeProfileSlice:
-                handleVolumeProfileSliceMessage(msg);
                 return;
             case protocol::MessageType::CoinbaseLatency:
                 handleCoinbaseLatencyMessage(msg);
@@ -1016,15 +881,6 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
                      msg.value("code", "") == "upstream_unavailable")) {
                     emit subscriptionRefused(QString::fromStdString(msg.value("symbol", "")),
                         msg.value("max_connections", 0), QString::fromStdString(msg.value("message", "")));
-                }
-                if (msg.value("context", "") == "trade_overlay" &&
-                    msg.contains("request_id") && msg["request_id"].is_string() &&
-                    !m_expectedTpoRequestId.empty() &&
-                    msg["request_id"].get<std::string>() == m_expectedTpoRequestId) {
-                    m_expectedTpoRequestId.clear();
-                    emit tpoHistoryFailed(QString::fromStdString(msg.value("symbol", "")),
-                                          QString::fromStdString(msg["request_id"].get<std::string>()),
-                                          QString::fromStdString(msg.value("message", "")));
                 }
                 if (msg.value("context", "") == "candle_history_request") {
                     emit candleHistoryFailed(QString::fromStdString(msg.value("symbol", "")));
@@ -1244,258 +1100,6 @@ void SentinelStreamClient::handleRiskOrderUpdateMessage(const nlohmann::json& ms
     if (!update.symbol.empty()) {
         emit riskOrderUpdated(update);
     }
-}
-
-void SentinelStreamClient::handleTpoSliceMessage(const nlohmann::json& msg) {
-    if (!validateFamilySchema(msg,
-                              "tpo",
-                              protocol::SentinelProtocol::kTpoSchemaVersion,
-                              DropReason::TpoSchema)) {
-        return;
-    }
-    const std::string symbol = msg.value("symbol", "");
-    if (symbol.empty()) {
-        return;
-    }
-    const int64_t startMs = msg.value("time_start", static_cast<int64_t>(0));
-    const int64_t endMs = msg.value("time_end", static_cast<int64_t>(0));
-    const int64_t timeframeMs = msg.value("timeframe_ms", static_cast<int64_t>(0));
-    const int sessionType = msg.value("session_type", 4);
-    const int gridWidth = msg.value("grid_width", 0);
-    const int gridHeight = msg.value("grid_height", 0);
-    const double minPrice = msg.value("min_price", 0.0);
-    const double maxPrice = msg.value("max_price", 0.0);
-    const double tickSize = msg.value("tick_size", 0.0);
-    const std::string format = msg.value("format", "tpo_ascii");
-    const std::string encoded = msg.value("letters", "");
-
-    if (!validateGridHeight("tpo_slice", gridHeight, DropReason::TpoGridHeight)) {
-        return;
-    }
-    if (startMs <= 0 || endMs <= startMs || timeframeMs <= 0 || maxPrice <= minPrice || tickSize <= 0.0) {
-        logDroppedMessage(DropReason::TpoSliceMeta,
-                          QString("Dropping tpo_slice: invalid metadata symbol=%1 start=%2 end=%3 tf=%4 tick=%5 range=[%6,%7]")
-                              .arg(QString::fromStdString(symbol))
-                              .arg(startMs)
-                              .arg(endMs)
-                              .arg(timeframeMs)
-                              .arg(tickSize, 0, 'g', 8)
-                              .arg(minPrice, 0, 'g', 8)
-                              .arg(maxPrice, 0, 'g', 8));
-        return;
-    }
-
-    QByteArray letters;
-    if (!decodeBase64WithGuardrails("tpo_slice",
-                                    "letters",
-                                    encoded,
-                                    DropReason::TpoPayloadEstimate,
-                                    DropReason::TpoBase64Decode,
-                                    DropReason::TpoPayloadDecoded,
-                                    letters)) {
-        return;
-    }
-    if (letters.size() != gridHeight) {
-        logDroppedMessage(DropReason::TpoPayloadShape,
-                          QString("Dropping tpo_slice: letters bytes=%1 expected=%2 symbol=%3")
-                              .arg(letters.size())
-                              .arg(gridHeight)
-                              .arg(QString::fromStdString(symbol)));
-        return;
-    }
-
-    TpoSlice slice;
-    slice.symbol = QString::fromStdString(symbol);
-    slice.bucketStartMs = startMs;
-    slice.bucketEndMs = endMs;
-    slice.timeframeMs = timeframeMs;
-    slice.sessionType = sessionType;
-    slice.gridWidth = gridWidth;
-    slice.gridHeight = gridHeight;
-    slice.minPrice = minPrice;
-    slice.maxPrice = maxPrice;
-    slice.tickSize = tickSize;
-    slice.format = QString::fromStdString(format);
-    slice.letters = std::move(letters);
-    slice.approximate = msg.value("approximate", false);
-    emit tpoSliceReceived(slice);
-}
-
-void SentinelStreamClient::handleTpoHistoryChunkMessage(const nlohmann::json& msg) {
-    if (!validateFamilySchema(msg,
-                              "tpo",
-                              protocol::SentinelProtocol::kTpoSchemaVersion,
-                              DropReason::TpoSchema)) {
-        return;
-    }
-    const std::string symbol = msg.value("symbol", "");
-    if (symbol.empty()) {
-        return;
-    }
-    const int64_t timeframeMs = msg.value("timeframe_ms", static_cast<int64_t>(0));
-    const int sessionType = msg.value("session_type", 4);
-    const int gridWidth = msg.value("grid_width", 0);
-    const int gridHeight = msg.value("grid_height", 0);
-    const std::string encoding = msg.value("encoding", "base64");
-    const auto columns = msg.value("columns", nlohmann::json::array());
-
-    if (!validateGridHeight("tpo_history_chunk", gridHeight, DropReason::TpoGridHeight)) {
-        return;
-    }
-    if (!columns.is_array()) {
-        sLog_Warning("Dropping tpo_history_chunk: columns is not an array, symbol=" << symbol
-                     << " tfMs=" << timeframeMs);
-        return;
-    }
-
-    int emitted = 0;
-    int skipped = 0;
-    int64_t lastEndMs = 0;
-    const std::string requestId = (msg.contains("request_id") && msg["request_id"].is_string())
-        ? msg["request_id"].get<std::string>() : std::string{};
-    // Only the in-flight page is accepted; stale, cancelled or untagged replies
-    // are dropped before any slice reaches the GUI.
-    if (requestId.empty() || requestId != m_expectedTpoRequestId) {
-        sLog_DataN(5000, "Dropping tpo_history_chunk: request_id=" << requestId
-                   << " expected=" << m_expectedTpoRequestId << " symbol=" << symbol);
-        return;
-    }
-    m_expectedTpoRequestId.clear();
-    for (const auto& item : columns) {
-        const int64_t startMs = item.value("time_start", static_cast<int64_t>(0));
-        const int64_t endMs = item.value("time_end", static_cast<int64_t>(0));
-        const double minPrice = item.value("min_price", 0.0);
-        const double maxPrice = item.value("max_price", 0.0);
-        const double tickSize = item.value("tick_size", 0.0);
-        const std::string format = item.value("format", "tpo_ascii");
-        const std::string encoded = item.value("letters", "");
-        if (startMs <= 0 || endMs <= startMs || timeframeMs <= 0 || maxPrice <= minPrice || tickSize <= 0.0) {
-            ++skipped;
-            continue;
-        }
-        QByteArray letters;
-        if (!encoded.empty() && encoding == "base64") {
-            if (!decodeBase64WithGuardrails("tpo_history_chunk",
-                                            "letters",
-                                            encoded,
-                                            DropReason::TpoPayloadEstimate,
-                                            DropReason::TpoBase64Decode,
-                                            DropReason::TpoPayloadDecoded,
-                                            letters)) {
-                return;
-            }
-        }
-        if (letters.size() != gridHeight) {
-            ++skipped;
-            continue;
-        }
-        TpoSlice slice;
-        slice.symbol = QString::fromStdString(symbol);
-        slice.bucketStartMs = startMs;
-        slice.bucketEndMs = endMs;
-        slice.timeframeMs = timeframeMs;
-        slice.sessionType = sessionType;
-        slice.gridWidth = gridWidth;
-        slice.gridHeight = gridHeight;
-        slice.minPrice = minPrice;
-        slice.maxPrice = maxPrice;
-        slice.tickSize = tickSize;
-        slice.format = QString::fromStdString(format);
-        slice.letters = std::move(letters);
-        slice.approximate = item.value("approximate", false);
-        emit tpoSliceReceived(slice);
-        ++emitted;
-        lastEndMs = std::max(lastEndMs, endMs);
-    }
-    sLog_Data("TPO history recv: symbol=" << symbol << " tfMs=" << timeframeMs
-              << " sessionType=" << sessionType << " columns=" << columns.size()
-              << " emitted=" << emitted << " requestId=" << requestId);
-    emit tpoHistoryChunkReceived(QString::fromStdString(symbol), QString::fromStdString(requestId),
-                                 timeframeMs, sessionType, lastEndMs, emitted);
-    if (skipped > 0) {
-        sLog_Warning("TPO history recv: skipped " << skipped
-                     << " columns with invalid metadata or letter count, symbol=" << symbol
-                     << " tfMs=" << timeframeMs << " gridHeight=" << gridHeight);
-    }
-}
-
-void SentinelStreamClient::handleVolumeProfileSliceMessage(const nlohmann::json& msg) {
-    if (!validateFamilySchema(msg,
-                              "volume_profile",
-                              protocol::SentinelProtocol::kVolumeProfileSchemaVersion,
-                              DropReason::VolumeProfileSchema)) {
-        return;
-    }
-    const std::string symbol = msg.value("symbol", "");
-    if (symbol.empty()) {
-        return;
-    }
-    const auto session = protocol::clientparse::parseVolumeProfileSessionBounds(msg);
-    const int64_t sessionStartMs = session.startMs;
-    const int64_t sessionEndMs = session.endMs;
-    const int     sessionType    = msg.value("session_type",     4);
-    const double  minPrice       = msg.value("min_price",        0.0);
-    const double  maxPrice       = msg.value("max_price",        0.0);
-    const double  tickSize       = msg.value("tick_size",        0.0);
-    const int     gridHeight     = msg.value("grid_height",      0);
-    const double  totalVolume    = msg.value("total_volume",     0.0);
-    const double  pocPrice       = msg.value("poc_price",        0.0);
-    const double  vahPrice       = msg.value("vah_price",        0.0);
-    const double  valPrice       = msg.value("val_price",        0.0);
-    const std::string encoded    = msg.value("volume_bins",      "");
-
-    if (!validateGridHeight("volume_profile_slice", gridHeight, DropReason::VolumeProfileGridHeight)) {
-        return;
-    }
-    if (!session.valid() || maxPrice <= minPrice || tickSize <= 0.0) {
-        logDroppedMessage(DropReason::VolumeProfileSliceMeta,
-                          QString("Dropping volume_profile_slice: invalid metadata symbol=%1 session=[%2..%3] tick=%4 range=[%5,%6]")
-                              .arg(QString::fromStdString(symbol))
-                              .arg(sessionStartMs)
-                              .arg(sessionEndMs)
-                              .arg(tickSize, 0, 'g', 8)
-                              .arg(minPrice, 0, 'g', 8)
-                              .arg(maxPrice, 0, 'g', 8));
-        return;
-    }
-
-    QByteArray bins;
-    if (!encoded.empty()) {
-        if (!decodeBase64WithGuardrails("volume_profile_slice",
-                                        "volume_bins",
-                                        encoded,
-                                        DropReason::VolumeProfilePayloadEstimate,
-                                        DropReason::VolumeProfileBase64Decode,
-                                        DropReason::VolumeProfilePayloadDecoded,
-                                        bins)) {
-            return;
-        }
-    }
-
-    const int expectedBytes = gridHeight * static_cast<int>(sizeof(float));
-    if (!bins.isEmpty() && bins.size() != expectedBytes) {
-        logDroppedMessage(DropReason::VolumeProfilePayloadDecoded,
-                          QString("Dropping volume_profile_slice: bins bytes=%1 expected=%2")
-                              .arg(bins.size())
-                              .arg(expectedBytes));
-        return;
-    }
-
-    VolumeProfileSlice slice;
-    slice.symbol         = QString::fromStdString(symbol);
-    slice.sessionStartMs = sessionStartMs;
-    slice.sessionEndMs   = sessionEndMs;
-    slice.sessionType    = sessionType;
-    slice.minPrice       = minPrice;
-    slice.maxPrice       = maxPrice;
-    slice.tickSize       = tickSize;
-    slice.gridHeight     = gridHeight;
-    slice.totalVolume    = totalVolume;
-    slice.pocPrice       = pocPrice;
-    slice.vahPrice       = vahPrice;
-    slice.valPrice       = valPrice;
-    slice.volumeBinsF32  = std::move(bins);
-    emit volumeProfileSliceReceived(slice);
 }
 
 void SentinelStreamClient::handleCoinbaseLatencyMessage(const nlohmann::json& msg) {

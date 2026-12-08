@@ -9,7 +9,6 @@ class GoldenFlowSource final : public IGridDataSource {
 public:
     void subscribe(const QString&) override {}
     void unsubscribe(const QString&) override {}
-    void requestTpoSelection(const QString&, int64_t, int, int) override {}
     void setCandleHistoryViewport(const QString&, int64_t, qint64, qint64) override {}
     void sendTradeCommand(const trading::TradeCommand&) override {}
     void sendAlgoCommand(const std::string&, const std::string&, const std::string&, const trading::AlgoParams&,

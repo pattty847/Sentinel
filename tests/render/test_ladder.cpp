@@ -403,11 +403,11 @@ struct KeptTick final : chart::ITickAuthority {
 };
 } // namespace
 
-TEST(LadderFeed, TpoOnlyAtFifteenMinutesZoomedOutKeepsTheStrip) {
+TEST(LadderFeed, NoPrimaryLayerAtFifteenMinutesZoomedOutKeepsTheStrip) {
     constexpr int64_t tf = 15 * 60'000, t0 = 1'795'000'000'000 / tf * tf;
     chart::FrameInputs inputs;
     auto& context = inputs.context;
-    context.overlays = {false, false, true, false, 72};
+    context.overlays = {false, false, 72};
     context.rightGutterPx = 72;
     context.itemBounds = context.surfaceBounds = QRectF(0, 0, 640, 320);
     context.surfaceDpr = 1;

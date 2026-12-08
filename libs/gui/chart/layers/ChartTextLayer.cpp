@@ -5,7 +5,6 @@
 #include "chart/layers/HeatmapLayer.hpp"
 #include "chart/layers/LadderLayer.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
-#include "chart/layers/TradeLayers.hpp"
 #include "chart/layers/RenderSequence.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "chart/core/ChartViewController.hpp"
@@ -81,7 +80,7 @@ void ChartTextLayer::bindCandles(ChartViewController& view, CandleBufferSource& 
     QObject::connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, &view, refresh);
     QObject::connect(&view, &ChartViewController::timeframeChanged, &view, refresh);
     auto onVisibility = [this, &visibility] {
-        const bool enabled = visibility.footprintEnabled() || visibility.volumeProfileEnabled();
+        const bool enabled = visibility.footprintEnabled();
         const bool wasEnabled = candleCaptureEnabled_;
         candleCaptureEnabled_ = enabled;
         if (enabled && !wasEnabled) refreshCandles();
@@ -153,9 +152,7 @@ void ChartTextLayer::submitEmptyLabels(const ChartFrame& frame, LayerNodeContext
     emptyGlyphs_.clear();
     if (!context.atlasReady || context.atlas.fontPx() <= 0) return;
     const QString footprint = footprint_.emptyStateText(frame);
-    const QString vp = vp_.emptyStateText(frame);
-    const int lines = int(!footprint.isEmpty()) + int(!vp.isEmpty());
-    if (!lines) return;
+    if (footprint.isEmpty()) return;
     const auto bounds = frame.context.surfaceBounds;
     const double bottom = bounds.bottom();
     if (bounds.width() <= 0 || bottom <= bounds.top()) return;
@@ -172,12 +169,9 @@ void ChartTextLayer::submitEmptyLabels(const ChartFrame& frame, LayerNodeContext
     const std::array<double, 4> bands{bounds.top() + height * 0.5, bounds.top() + height * 0.25,
                                        bounds.top() + height * 0.75, bounds.top() + 18.0};
     for (const double band : bands) {
-        const auto first = makeRun(footprint.isEmpty() ? vp : footprint, band - (lines == 2 ? 10.0 : 0.0));
-        const auto second = makeRun(vp, band + 10.0);
-        if (!fitsEmptyRun(frame.context, context.atlas, first, candles_, candleEnd_, bottom)) continue;
-        if (lines == 2 && !fitsEmptyRun(frame.context, context.atlas, second, candles_, candleEnd_, bottom)) continue;
-        ChartTextLayout::appendRun(context.atlas, first, emptyGlyphs_);
-        if (lines == 2) ChartTextLayout::appendRun(context.atlas, second, emptyGlyphs_);
+        const auto run = makeRun(footprint, band);
+        if (!fitsEmptyRun(frame.context, context.atlas, run, candles_, candleEnd_, bottom)) continue;
+        ChartTextLayout::appendRun(context.atlas, run, emptyGlyphs_);
         break;
     }
     context.text.submitGlyphs(emptyGlyphs_, ChartTextRenderer::Priority::High);

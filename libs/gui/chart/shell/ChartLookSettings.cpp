@@ -4,7 +4,6 @@
 #include "chart/shell/TpoStyleStore.hpp"
 #include "render/AxisTextService.hpp"
 #include "render/heatmap/HeatmapSettingsStore.hpp"
-#include "servermodel/SessionManager.hpp"
 #include "SentinelLogging.hpp"
 #include <QSignalBlocker>
 #include <algorithm>
@@ -104,59 +103,15 @@ void ChartLookSettings::setPriceLine(const heatmap::HeatmapChartSettings& settin
 bool ChartLookSettings::showPriceLine() const { return layers_.priceLine.enabled(); }
 
 void ChartLookSettings::applyTpoConfig(const ClientTpoConfig& config) {
-    TpoOverlayRenderer::Style style = layers_.tpo.renderer.style();
-    style.layout = tpo::parseLayout(config.layout, tpo::Layout::Collapsed);
     tpoConfigTheme_ = tpo::parseTheme(config.theme, tpo::Theme::Rainbow);
     const auto saved = tpoStore_ ? tpoStore_->load() : std::nullopt;
-    if (saved) style.look = *saved;
-    else style.look.theme = tpoConfigTheme_;
-    style.rowPx = config.rowPx;
-    style.maxSessions = config.sessions;
-    layers_.tpo.renderer.setStyle(style);
-    syncProfileTpo();
-    const int sessionType = tpo::parseSessionType(config.session, 4);
-    const int period = static_cast<int>(tpo::resolvePeriodMs(
-        sessionType, static_cast<int64_t>(std::max(1, config.periodMinutes)) * 60000));
-    if (sessionType != tpoSessionType_ || period != tpoTimeframeMs_) {
-        tpoSessionType_ = sessionType;
-        tpoTimeframeMs_ = period;
-        changed(Notice::TpoConfig);
-    }
-    sLog_Render("TPO config: layout=" << tpo::layoutName(style.layout)
-                << " theme=" << tpo::themeName(style.look.theme)
-                << " preset=" << tpoPreset() << " saved=" << saved.has_value()
-                << " session=" << tpo::sessionTypeName(sessionType)
-                << " periodMs=" << period << " sessions=" << layers_.tpo.renderer.style().maxSessions
-                << " rowPx=" << layers_.tpo.renderer.style().rowPx);
+    auto look = tpoLook_;
+    if (saved) look = *saved;
+    else look.theme = tpoConfigTheme_;
+    applyTpoLook(look);
+    sLog_Render("TPO config: theme=" << tpo::themeName(tpoLook_.theme)
+                << " preset=" << tpoPreset() << " saved=" << saved.has_value());
     update();
-}
-
-void ChartLookSettings::setTpoTimeframeMs(int timeframeMs) {
-    const int resolved = static_cast<int>(tpo::resolvePeriodMs(tpoSessionType_, timeframeMs));
-    if (tpoTimeframeMs_ == resolved) return;
-    tpoTimeframeMs_ = resolved;
-    changed(Notice::TpoConfig);
-}
-
-void ChartLookSettings::setTpoSessionType(int sessionType) {
-    const int clamped = (sessionType >= 0 &&
-                         sessionType <= static_cast<int>(SessionManager::SessionType::M1)) ? sessionType : 4;
-    const int period = static_cast<int>(tpo::resolvePeriodMs(clamped, tpoTimeframeMs_));
-    if (tpoSessionType_ == clamped && tpoTimeframeMs_ == period) return;
-    tpoSessionType_ = clamped;
-    tpoTimeframeMs_ = period;
-    changed(Notice::TpoConfig);
-}
-
-void ChartLookSettings::setTpoLayout(const QString& layout) {
-    auto style = layers_.tpo.renderer.style();
-    const auto next = tpo::parseLayout(layout.toStdString(), style.layout);
-    if (next == style.layout) return;
-    style.layout = next;
-    layers_.tpo.renderer.setStyle(style);
-    sLog_Render("TPO layout=" << tpo::layoutName(next));
-    update();
-    changed(Notice::TpoStyle);
 }
 
 void ChartLookSettings::setTpoTheme(const QString& theme) {
@@ -182,10 +137,8 @@ void ChartLookSettings::resetTpoLook() {
 }
 
 bool ChartLookSettings::applyTpoLook(const tpo::StyleModel& look) {
-    auto style = layers_.tpo.renderer.style();
-    if (style.look == look) return false;
-    style.look = look;
-    layers_.tpo.renderer.setStyle(style);
+    if (tpoLook_ == look) return false;
+    tpoLook_ = look;
     syncProfileTpo();
     sLog_Render("TPO style: preset=" << tpoPreset() << " theme=" << tpo::themeName(look.theme)
                 << " letters=" << look.letters.visible << " reach=" << tpo::reachName(look.reach));
@@ -205,22 +158,16 @@ void ChartLookSettings::syncProfileTpo() {
     profiles.setTpoLook(tpoLook(), rgba(footprintBuyAggr()), rgba(footprintSellAggr()));
 }
 
-tpo::StyleModel ChartLookSettings::tpoLook() const { return layers_.tpo.renderer.style().look; }
+tpo::StyleModel ChartLookSettings::tpoLook() const { return tpoLook_; }
 
 QString ChartLookSettings::tpoPreset() const {
     tpo::Preset preset = tpo::Preset::Letters;
     return tpo::matchPreset(tpoLook(), preset) ? QString::fromLatin1(tpo::presetName(preset)) : QStringLiteral("custom");
 }
 
-QString ChartLookSettings::tpoLayout() const {
-    return QString::fromLatin1(tpo::layoutName(layers_.tpo.renderer.style().layout));
-}
-
 QString ChartLookSettings::tpoTheme() const {
     return QString::fromLatin1(tpo::themeName(tpoLook().theme));
 }
-
-int ChartLookSettings::tpoSessions() const { return layers_.tpo.renderer.style().maxSessions; }
 
 // After the extra tone sync, apply view settings, refresh axes, then apply TPO
 // config before reacting to the viewport; observers depend on this order.
@@ -252,7 +199,6 @@ void ChartLookSettings::applyServerConfig(const ServerConfig& config, ChartViewC
 
 void chart::ChartLookSettings::changed(Notice notice) {
     switch (notice) {
-      case Notice::TpoConfig: emit tpo.tpoConfigChanged(); break;
       case Notice::TpoStyle: emit tpo.tpoStyleChanged(); break;
       case Notice::Gamma: emit heatmapGammaChanged(); break;
       case Notice::Contrast: emit heatmapContrastChanged(); break;

@@ -35,11 +35,11 @@ Item {
         Scene { id: tight; width: 900; chartH: 120 }
         Scene { id: search; width: 1146; strip.searchOpen: true; strip.searchText: "SOL"; strip.searchResults: lab.found
                 strip.labForce: ({ caret: "on" }) }
-        Scene { id: tpoScene; width: 1500; chartH: 120; strip.heatmap: false; strip.tpo: true; strip.timeframeMs: 1800000
+        Scene { id: profileScene; width: 1500; chartH: 120; strip.heatmap: false; strip.profiles: true; strip.timeframeMs: 1800000
                 strip.timeframes: [60000, 300000, 900000, 1800000, 3600000, 14400000, 86400000] }
         Scene { id: layersOn; width: 1500; chartH: 120; strip.footprint: true }
         Scene { id: states; width: 1500; chartH: 120; strip.footprint: true; strip.candles: false; strip.tickText: "$2.5"
-                strip.labForce: ({ symbol: "hover", tpo: "hover", tf300000: "pressed", tf3600000: "focus", heatmap: "hover", camera: "hover", gear: "pressed" }) }
+                strip.labForce: ({ symbol: "hover", profiles: "hover", tf300000: "pressed", tf3600000: "focus", heatmap: "hover", camera: "hover", gear: "pressed" }) }
         Scene { id: off; width: 1500; chartH: 120; strip.chartAttached: false; strip.heatmap: false; strip.candles: false }
     }
     function shoot(list) {
@@ -50,7 +50,7 @@ Item {
     Timer {
         interval: 500; running: true
         onTriggered: lab.shoot([[full, "1-full-1920"], [narrow, "2-docked-1146"], [tight, "3-tight-900"], [search, "4-search-open"],
-                                [tpoScene, "5-tpo-mode"], [layersOn, "6-multiple-layers-on"], [states, "7-states"],
+                                [profileScene, "5-profile-mode"], [layersOn, "6-multiple-layers-on"], [states, "7-states"],
                                 [off, "8-disabled"]])
     }
 }

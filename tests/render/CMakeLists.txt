@@ -89,12 +89,6 @@ target_link_libraries(test_CandleStreamController PRIVATE GTest::gtest_main sent
 add_test(NAME CandleStreamControllerTests COMMAND test_CandleStreamController)
 set_tests_properties(CandleStreamControllerTests PROPERTIES LABELS "render")
 
-add_executable(test_TpoHistoryController test_TpoHistoryController.cpp)
-target_include_directories(test_TpoHistoryController PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
-target_link_libraries(test_TpoHistoryController PRIVATE GTest::gtest_main sentinel_gui_lib Qt6::Core)
-add_test(NAME TpoHistoryControllerTests COMMAND test_TpoHistoryController)
-set_tests_properties(TpoHistoryControllerTests PROPERTIES LABELS "render;fast")
-
 add_executable(test_FlowStreamController test_FlowStreamController.cpp)
 target_include_directories(test_FlowStreamController PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_FlowStreamController PRIVATE GTest::gtest_main sentinel_gui_lib Qt6::Core)

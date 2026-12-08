@@ -11,15 +11,14 @@ namespace chart {
 class HeatmapLayer;
 class LadderLayer;
 class FootprintCellsLayer;
-class VolumeProfileLayer;
 class ChartViewController;
 class CandleBufferSource;
 class LayerVisibility;
 class ChartTextLayer final : public IChartLayer {
 public:
     ChartTextLayer(HeatmapLayer& heatmap, LadderLayer& ladder, FootprintCellsLayer& footprint,
-                   VolumeProfileLayer& vp, ChartTextAtlas& sharedAtlas)
-        : atlas(sharedAtlas), heatmap_(heatmap), ladder_(ladder), footprint_(footprint), vp_(vp) {
+                   ChartTextAtlas& sharedAtlas)
+        : atlas(sharedAtlas), heatmap_(heatmap), ladder_(ladder), footprint_(footprint) {
         emptyGlyphs_.reserve(128);
     }
     std::string_view name() const override { return "text"; }
@@ -54,6 +53,5 @@ private:
     HeatmapLayer& heatmap_;
     LadderLayer& ladder_;
     FootprintCellsLayer& footprint_;
-    VolumeProfileLayer& vp_;
 };
 } // namespace chart

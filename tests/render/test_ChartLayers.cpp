@@ -10,7 +10,6 @@
 #include "render/ChartPaneItem.hpp"
 #include "themes/ThemePalette.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
-#include "chart/feeds/TradeOverlaySequence.hpp"
 #include <gtest/gtest.h>
 #include "render/FrameContextBuilder.hpp"
 #include <QElapsedTimer>
@@ -69,82 +68,36 @@ struct RegistryScene {
           profiles(registry.createOutputRoot(chart::LayerPlane::Profiles)),
           foreground(registry.createOutputRoot(chart::LayerPlane::Foreground)) {}
 };
-TEST(ChartLayerSet, RegistersHeatmapFootprintCellsVpTpoLadderText) {
+TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     chart::ChartLayers layers;
     ASSERT_TRUE(layers.registry.precedes("heatmap", "text"));
-    EXPECT_TRUE(layers.registry.precedes("TPO", "ladder"));
+    EXPECT_TRUE(layers.registry.precedes("profiles", "ladder"));
     // The price line: above the fields and candles (foreground plane), below the ladder badges and every label.
     EXPECT_TRUE(layers.registry.precedes("priceLine", "ladder"));
     EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
-    EXPECT_FALSE(layers.registry.precedes("ladder", "TPO"));
+    EXPECT_FALSE(layers.registry.precedes("ladder", "profiles"));
     layers.heatmap.initialize();
     RegistryScene scene(layers.registry);
     EXPECT_EQ(scene.fields->childCount(), 2);
-    EXPECT_EQ(scene.profiles->firstChild()->childCount(), 2);
+    EXPECT_EQ(scene.profiles->firstChild()->childCount(), 0) << "the market profile container is lazy: none while it is off";
     EXPECT_EQ(scene.foreground->firstChild()->childCount(), 2) << "the price line is lazy: no node before a price";
     EXPECT_EQ(scene.foreground->firstChild()->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(layers.priceLine.mesh(), nullptr);
     EXPECT_EQ(scene.fields->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(scene.fields->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
 }
-struct Processor {
-    Calls& calls;
-    ~Processor() { calls.push_back("destroy processor"); }
-    void stopProcessing() { calls.push_back("stop direct"); }
-};
-struct Thread {
-    Calls& calls;
-    bool running = true, waitSucceeds = true;
-    ~Thread() { calls.push_back("destroy thread"); }
-    bool isRunning() { return running; }
-    void quit() { calls.push_back("quit"); }
-    bool wait(int ms) { calls.push_back("wait " + std::to_string(ms)); return waitSucceeds; }
-    void terminate() { calls.push_back("terminate"); }
-};
-Calls teardown(bool running, bool waitSucceeds) {
-    Calls calls;
-    auto processor = std::make_unique<Processor>(calls);
-    auto thread = std::make_unique<Thread>(calls, running, waitSucceeds);
-    chart::teardownTradeOverlayFeeds(processor, thread,
-        [&](Processor*) { calls.push_back("stop blocking"); },
-        [&](Processor*) { calls.push_back("disconnect"); });
-    return calls;
-}
-TEST(TradeOverlayFeeds, TeardownStopsBeforeDisconnectAndJoin) {
-    EXPECT_EQ(teardown(true, true), (Calls{"stop blocking", "disconnect", "quit", "wait 5000",
-                                          "destroy processor", "destroy thread"}));
-    EXPECT_EQ(teardown(true, false), (Calls{"stop blocking", "disconnect", "quit", "wait 5000", "terminate",
-                                           "wait 1000", "destroy processor", "destroy thread"}));
-    EXPECT_EQ(teardown(false, true), (Calls{"stop direct", "disconnect", "destroy processor", "destroy thread"}));
-}
-struct Mailbox {
-    Calls& calls;
-    std::string name;
-    void clearPending() { calls.push_back("clear " + name); }
-};
-TEST(TradeOverlayFeeds, ClearQueuesProcessorBeforeMailbox) {
-    Calls calls;
-    auto processor = std::make_unique<Processor>(calls);
-    Mailbox vp{calls, "VP"};
-    chart::clearTradeOverlayFeeds(processor, vp, [&](Processor*) { calls.push_back("queue clear"); });
-    EXPECT_EQ(calls, (Calls{"queue clear", "clear VP"}));
-    processor.reset(); calls.clear();
-    chart::clearTradeOverlayFeeds(processor, vp, [&](Processor*) { ADD_FAILURE(); });
-    EXPECT_EQ(calls, (Calls{"clear VP"}));
-}
 } // namespace
 
 TEST(FrameContextBuilder, CapturesEveryOverlayFlag) {
     QElapsedTimer clock;
     TimeAuthority time;
-    for (int bits = 0; bits < 16; ++bits) {
-        const FrameContext::OverlayActivationSet flags{bool(bits & 1), bool(bits & 2), bool(bits & 4), bool(bits & 8)};
+    for (int bits = 0; bits < 4; ++bits) {
+        const FrameContext::OverlayActivationSet flags{bool(bits & 1), bool(bits & 2), double(bits * 8)};
         const auto frame = FrameContextBuilder::build({}, 1, clock, time, nullptr, flags);
         EXPECT_EQ(frame.overlays.heatmap, flags.heatmap);
         EXPECT_EQ(frame.overlays.footprint, flags.footprint);
-        EXPECT_EQ(frame.overlays.tpo, flags.tpo);
-        EXPECT_EQ(frame.overlays.volumeProfile, flags.volumeProfile);
+        EXPECT_EQ(frame.overlays.ladderPx, flags.ladderPx);
     }
 }
 TEST(HeatmapLabelSequence, DrawSignature) {
@@ -966,50 +919,6 @@ TEST(FootprintEmptyState, MessageRequiresProvenEmptyVisibleWindow) {
     frame.context.overlays.footprint = false;
     EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
 }
-TEST(VolumeProfileEmptyState, LoadingEmptyAndVisibleDataHaveDistinctResults) {
-    chart::VolumeProfileLayer layer;
-    QSGNode root;
-    ChartTextRenderer text;
-    ChartTextAtlas atlas;
-    chart::LayerNodeContext context{nullptr, &root, text, atlas, false};
-    auto frame = footprintChartFrame();
-    frame.context.overlays.volumeProfile = true;
-    frame.context.mapping.viewMinPrice = 95;
-    frame.context.mapping.viewMaxPrice = 105;
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
-    VolumeProfileState::Snapshot snap;
-    snap.sessionStartMs = 500; snap.sessionEndMs = 1500;
-    snap.minPrice = 95; snap.tickSize = 1; snap.gridHeight = 10;
-    layer.renderer.enqueue({}, snap);
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: no trade data for this window");
-    layer.renderer.enqueue(std::vector<float>(10, 0), snap);
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: no trade data for this window");
-    layer.renderer.enqueue(std::vector<float>(10, 1), snap);
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
-    ASSERT_EQ(root.childCount(), 3);
-    auto* bars = static_cast<QSGGeometryNode*>(root.firstChild()->nextSibling())->geometry();
-    EXPECT_NE(bars->indexDataAsUShort()[0], bars->indexDataAsUShort()[1]);
-    frame.context.raster.drawnStartMs = 3000; frame.context.raster.drawnEndMs = 5000;
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty()) << "the current-session bars still draw on a past window";
-    EXPECT_NE(bars->indexDataAsUShort()[0], bars->indexDataAsUShort()[1]);
-    frame.context.mapping.viewMinPrice = 200; frame.context.mapping.viewMaxPrice = 210;
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: current session only");
-    layer.renderer.enqueue(std::vector<float>(10, 0), snap);
-    layer.updateNodes(frame, context);
-    EXPECT_EQ(layer.emptyStateText(frame), "Volume profile: current session only");
-    layer.renderer.enqueue(std::vector<float>(10, 1), snap);
-    frame.context.raster.drawnStartMs = 0; frame.context.raster.drawnEndMs = 2000;
-    layer.updateNodes(frame, context);
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty()) << "profile volume exists outside this price range";
-    frame.context.overlays.volumeProfile = false;
-    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
-}
 TEST(ChartEmptyStateText, EmptyLabelsUseMsdfAndAvoidVisibleCandles) {
     QTemporaryDir cache;
     QString error;
@@ -1064,29 +973,6 @@ TEST(ChartEmptyStateText, EmptyLabelsUseMsdfAndAvoidVisibleCandles) {
     layers.footprintCells.mailbox().back().windowState = chart::FlowSnapshot::WindowState::Loading;
     layers.footprintCells.mailbox().post();
     layers.footprintCells.sync(frame);
-    layers.text.updateNodes(frame, context);
-    EXPECT_TRUE(layers.text.emptyGlyphs().empty());
-
-    frame.context.overlays.footprint = false;
-    frame.context.overlays.volumeProfile = true;
-    frame.context.mapping.viewMinPrice = 95;
-    frame.context.mapping.viewMaxPrice = 105;
-    VolumeProfileState::Snapshot snap;
-    snap.sessionStartMs = 500; snap.sessionEndMs = 1500;
-    snap.minPrice = 95; snap.tickSize = 1; snap.gridHeight = 10;
-    std::unique_ptr<QSGNode> vpRoot(layers.vp.createContainer());
-    chart::LayerNodeContext vpContext{nullptr, vpRoot.get(), layers.text.renderer, atlas, true};
-    layers.vp.renderer.enqueue(std::vector<float>(10, 0), snap);
-    for (double dpr : {1.0, 2.0}) {
-        frame.context.surfaceDpr = dpr;
-        frame.context.raster.dpr = dpr;
-        layers.vp.updateNodes(frame, vpContext);
-        layers.text.updateNodes(frame, context);
-        EXPECT_GT(layers.text.emptyGlyphs().size(), 30u);
-        EXPECT_EQ(layers.text.emptyGlyphs().size(), size_t(layers.text.renderer.submittedGlyphs()));
-    }
-    layers.vp.renderer.enqueue(std::vector<float>(10, 1), snap);
-    layers.vp.updateNodes(frame, vpContext);
     layers.text.updateNodes(frame, context);
     EXPECT_TRUE(layers.text.emptyGlyphs().empty());
 }
@@ -1456,9 +1342,9 @@ TEST(FootprintCells, CollectionOverflowAndGlyphBudgetDrawNone) {
 TEST(FootprintSource, CellsAreTheOnlyFootprintLayerAndNeedNoSourceSetting) {
     chart::ChartLayers layers;
     EXPECT_FALSE(layers.registry.precedes("footprint", "footprintCells"));
-    EXPECT_FALSE(layers.registry.precedes("footprint", "VP"));
+    EXPECT_FALSE(layers.registry.precedes("footprint", "profiles"));
     EXPECT_TRUE(layers.registry.precedes("heatmap", "footprintCells"));
-    EXPECT_TRUE(layers.registry.precedes("footprintCells", "VP"));
+    EXPECT_TRUE(layers.registry.precedes("footprintCells", "profiles"));
     auto frame = footprintChartFrame();
     auto& look = layers.footprintCells.presentation();
     look.enabled = true;
@@ -2370,20 +2256,6 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
         EXPECT_NE(glyph.color, theme::negative()) << "below 4.5:1 on its pill";
     }
     EXPECT_GT(upText, 0); EXPECT_GT(downText, 0);
-}
-
-TEST(PricePane, ProfileContainersHaveNoIndicatorExclusion) {
-    chart::VolumeProfileLayer vp; chart::TpoLayer tpo;
-    const auto frame = footprintChartFrame();
-    ChartTextRenderer text; ChartTextAtlas atlas;
-    for (chart::IChartLayer* layer : {static_cast<chart::IChartLayer*>(&vp), static_cast<chart::IChartLayer*>(&tpo)}) {
-        std::unique_ptr<QSGNode> root(layer->createContainer());
-        auto* label = new QSGNode; root->appendChildNode(label);
-        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
-        layer->sync(frame); layer->updateNodes(frame, context);
-        EXPECT_EQ(label->parent(), root.get());
-        EXPECT_NE(root->type(), QSGNode::ClipNodeType);
-    }
 }
 
 TEST(CvdLayer, OpaqueThemePanelDividerAndLineDefaultsReachGeometry) {

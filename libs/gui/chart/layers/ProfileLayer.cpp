@@ -88,7 +88,6 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& contex
 }
 void ProfileLayer::applyStyle() {
     TpoOverlayRenderer::Style style;
-    style.layout = tpo::Layout::Collapsed;
     style.look = captured_.tpoLook;
     style.tpoShare = profile_render::kTpoShare;
     style.buyColor = captured_.buyColor;

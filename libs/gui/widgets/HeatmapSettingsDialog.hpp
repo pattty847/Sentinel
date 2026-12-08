@@ -65,7 +65,7 @@ public:
     // preset combo lists only the offered presets; a locked Manual tick no loaded
     // data builds shows as the current value, marked unavailable.
     void setTickSelectorState(const chartheader::TickSelectorState &state);
-    // The TPO tab's Reset (the configured tpo.* values).
+    // The TPO tab's Reset (the configured tpo.theme).
     void setTpoDefaults(const ClientTpoConfig &defaults) { m_tpoDefaults = defaults; }
     void refreshFromModel();
     void refreshFromRenderer();
@@ -171,9 +171,6 @@ private:
     // Debug
     QCheckBox *m_showTelemetry = nullptr;
     // TPO (renderer state, not chart settings)
-    QComboBox *m_tpoTimeframeCombo = nullptr;
-    QComboBox *m_tpoSessionCombo = nullptr;
-    QComboBox *m_tpoLayoutCombo = nullptr;
     QComboBox *m_tpoThemeCombo = nullptr;
     class TpoStyleEditor *m_tpoStyleEditor = nullptr;
 };

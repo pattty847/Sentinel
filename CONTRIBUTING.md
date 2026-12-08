@@ -111,7 +111,6 @@ Reviewers of any `libs/gui/UnifiedGridRenderer*` or `libs/gui/chart/**` diff rej
 ## Hot paths (treat like live wires)
 
 Changes here require performance caution and small diffs:
-- `DataProcessor`
 - `BookRecorder` (every book message on the recorder worker)
 - `HeatmapGpuLayer` and `HeatmapGpuBinner` (render thread, every frame)
 - QSG geometry updates

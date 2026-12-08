@@ -291,7 +291,6 @@ void SymbolSwitchController::acknowledgeHeld() {
     resetRetry();
     if (pendingSymbol().isEmpty()) m_sink.clearMessage();
     m_sink.configuredHistory(m_sink.currentSymbol());
-    m_sink.tpoHistory(m_sink.currentSymbol());
 }
 
 void SymbolSwitchController::refuse(const QString& symbol) {

@@ -132,7 +132,6 @@ public:
     }
     void subscribe(const QString&) override {}
     void unsubscribe(const QString&) override {}
-    void requestTpoSelection(const QString&, int64_t, int, int) override {}
     void setCandleHistoryViewport(const QString& symbol, int64_t tfMs, qint64 start, qint64 end) override {
         requests.push_back({symbol, tfMs, start, end});
     }
@@ -802,8 +801,8 @@ TEST(MainWindowLayers, HeaderMarksTheModeControllersPrimaryField) {
     header->toggleLayer("footprint", true);
     EXPECT_EQ(modes->primaryField(), 1);
     EXPECT_EQ(header->primaryField(), 1) << "the strip's toggle round-trips through the mode controller";
-    modes->setPrimaryField(ChartModeController::PrimaryField::TpoProfile);
-    EXPECT_EQ(header->primaryField(), 2);
+    modes->setPrimaryField(ChartModeController::PrimaryField::Heatmap);
+    EXPECT_EQ(header->primaryField(), 0);
 }
 
 TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
@@ -814,23 +813,22 @@ TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
     AgentApi::Request request;
     request.method = "POST";
     request.path = "/api/v1/layers";
-    request.body = R"({"volumeProfile":true})";
+    request.body = R"({"profiles":true})";
     const auto validated = AgentApi::validateControl(request, std::nullopt);
     ASSERT_EQ(validated.status, 200);
     const auto applied = MainWindowSymbolLifecyclePeer::applyLayers(window, validated.body);
     ASSERT_EQ(applied.status, 200);
-    EXPECT_TRUE(renderer->layers()->volumeProfileEnabled());
+    EXPECT_TRUE(renderer->layers()->profilesEnabled());
     EXPECT_TRUE(renderer->layers()->heatmapEnabled());
     EXPECT_TRUE(applied.data.value("layers").toObject().value("heatmap").toBool());
 
-    request.body = R"({"heatmap":true,"footprint":true,"tpo":true})";
+    request.body = R"({"heatmap":true,"footprint":true})";
     const auto mixed = AgentApi::validateControl(request, std::nullopt);
     ASSERT_EQ(mixed.status, 200);
     ASSERT_EQ(MainWindowSymbolLifecyclePeer::applyLayers(window, mixed.body).status, 200);
     EXPECT_TRUE(renderer->layers()->heatmapEnabled());
     EXPECT_TRUE(renderer->layers()->footprintEnabled());
-    EXPECT_TRUE(renderer->layers()->tpoEnabled());
-    EXPECT_TRUE(renderer->layers()->volumeProfileEnabled());
+    EXPECT_TRUE(renderer->layers()->profilesEnabled());
 
     request.body = R"({"footprint":false})";
     const auto disable = AgentApi::validateControl(request, std::nullopt);
@@ -838,8 +836,7 @@ TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
     ASSERT_EQ(MainWindowSymbolLifecyclePeer::applyLayers(window, disable.body).status, 200);
     EXPECT_FALSE(renderer->layers()->footprintEnabled());
     EXPECT_TRUE(renderer->layers()->heatmapEnabled());
-    EXPECT_TRUE(renderer->layers()->tpoEnabled());
-    EXPECT_TRUE(renderer->layers()->volumeProfileEnabled());
+    EXPECT_TRUE(renderer->layers()->profilesEnabled());
 
     EXPECT_FALSE(renderer->layers()->ladderEnabled()) << "the ladder is off by default";
     EXPECT_FALSE(applied.data.value("layers").toObject().value("ladder").toBool());
@@ -866,16 +863,16 @@ TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
         << "GET /api/v1/state reports it";
 }
 
-TEST(MainWindowLayers, PostVolumeProfileKeepsHeatmap) {
+TEST(MainWindowLayers, PostProfilesKeepsHeatmap) {
     LocalApiPort api;
     if (!api.port) GTEST_SKIP() << "Loopback sockets blocked by sandbox";
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
     renderer->layers()->setHeatmapEnabled(true);
-    const auto response = apiRequest(api.port, "POST", "/api/v1/layers", R"({"volumeProfile":true})");
+    const auto response = apiRequest(api.port, "POST", "/api/v1/layers", R"({"profiles":true})");
     ASSERT_TRUE(response.startsWith("HTTP/1.1 200")) << response.constData();
-    EXPECT_TRUE(renderer->layers()->volumeProfileEnabled());
+    EXPECT_TRUE(renderer->layers()->profilesEnabled());
     EXPECT_TRUE(renderer->layers()->heatmapEnabled());
     EXPECT_TRUE(responseField(response, "data").value("layers").toObject().value("heatmap").toBool());
 }
@@ -900,30 +897,29 @@ TEST(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
 
     struct Combination {
         const char* name;
-        bool heatmap, candles, footprint, tpo, volumeProfile, ladder;
+        bool heatmap, candles, footprint, profiles, ladder;
         bool volumeBars, bubbles;
         int cvdStripPx;
     };
-    // The four primary surfaces share chart depth and camera state. The last
-    // cases exercise their overlap with the independent candle/volume, CVD,
+    // The primary surfaces and the market profile share chart depth and camera state.
+    // The last cases exercise their overlap with the independent candle/volume, CVD,
     // bubble and ladder paths, then clear every layer after a populated frame.
     const Combination cases[] = {
-        {"empty", false, false, false, false, false, false, false, false, 0},
-        {"heatmap_candles", true, true, false, false, false, false, true, false, 0},
-        {"footprint_candles", false, true, true, false, false, false, true, true, 0},
-        {"heatmap_footprint", true, false, true, false, false, false, false, true, 0},
-        {"tpo", false, false, false, true, false, false, false, false, 0},
-        {"volume_profile", false, false, false, false, true, false, false, false, 0},
-        {"tpo_volume_profile", false, true, false, true, true, false, true, true, 96},
-        {"all_primary", true, true, true, true, true, false, true, true, 96},
-        {"all_with_ladder", true, true, true, true, true, true, true, true, 96},
-        {"ladder_cvd_only", false, false, false, false, false, true, false, false, 96},
-        {"cleared_again", false, false, false, false, false, false, false, false, 0},
+        {"empty", false, false, false, false, false, false, false, 0},
+        {"heatmap_candles", true, true, false, false, false, true, false, 0},
+        {"footprint_candles", false, true, true, false, false, true, true, 0},
+        {"heatmap_footprint", true, false, true, false, false, false, true, 0},
+        {"profiles", false, false, false, true, false, false, false, 0},
+        {"profiles_candles", false, true, false, true, false, true, true, 96},
+        {"all_primary", true, true, true, true, false, true, true, 96},
+        {"all_with_ladder", true, true, true, true, true, true, true, 96},
+        {"ladder_cvd_only", false, false, false, false, true, false, false, 96},
+        {"cleared_again", false, false, false, false, false, false, false, 0},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);
         const QJsonObject patch{{"heatmap", c.heatmap}, {"candles", c.candles},
-            {"footprint", c.footprint}, {"tpo", c.tpo}, {"volumeProfile", c.volumeProfile},
+            {"footprint", c.footprint}, {"profiles", c.profiles},
             {"ladder", c.ladder}, {"cvdStripPx", c.cvdStripPx}};
         const auto validated = AgentApi::validateControl({"POST", "/api/v1/layers", {},
             QJsonDocument(patch).toJson(QJsonDocument::Compact)}, std::nullopt);
@@ -1369,12 +1365,15 @@ TEST(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnch
     EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
     renderer->layers()->setCvdReset("day"); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, day);
-    renderer->layers()->setCvdReset("session"); renderer->tpo()->setTpoSessionType(0);
+    // Session follows the market profile session: day (default), week from Monday, month.
+    renderer->layers()->setCvdReset("session"); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+    EXPECT_EQ(captured->flowRequests.back().anchor, day);
+    captured->flowRequests.clear(); renderer->candles()->profiles.setSession("week");
     QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    EXPECT_EQ(captured->flowRequests.back().anchor, day + 13 * hour);
-    captured->flowRequests.clear(); renderer->tpo()->setTpoSessionType(1);
+    ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, day - 4 * 24 * hour);
+    captured->flowRequests.clear(); renderer->candles()->profiles.setSession("month");
     QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
-    ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, day + 8 * hour);
+    ASSERT_FALSE(captured->flowRequests.empty()); EXPECT_EQ(captured->flowRequests.back().anchor, day - 14 * 24 * hour);
     renderer->layers()->setCvdStripPx(0); QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
     EXPECT_EQ(captured->flowRequests.back().anchor, -1);
     EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);

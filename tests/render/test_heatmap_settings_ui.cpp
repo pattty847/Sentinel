@@ -15,7 +15,6 @@
 #include "chart/core/FootprintLod.hpp"
 #include "render/TpoOverlayRenderer.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
-#include "render/VolumeProfileRenderer.hpp"
 #include "render/ChartTextAtlas.hpp"
 #include "render/ChartTextNode.hpp"
 #include "lab/LabData.hpp"
@@ -944,33 +943,37 @@ TEST(CandleStyleTest, SmallColumnWidthsMatchWhenTimeAxisLands) {
     }
 }
 
+// One scene session of the profile layer's TPO look: occupied base rows per period below
+// the scene's top row, the session's remaining periods empty.
+std::shared_ptr<TpoOverlayRenderer::SessionInput> sceneSession(qint64 start, qint64 end, qint64 period,
+                                                               std::vector<std::vector<int>> rows) {
+    auto session = std::make_shared<TpoOverlayRenderer::SessionInput>();
+    session->startMs = start;
+    session->endMs = end;
+    session->periodMs = period;
+    session->rowsByPeriod = std::move(rows);
+    session->rowsByPeriod.resize(size_t((end - start) / period));
+    session->version = 1;
+    return session;
+}
+
 // Run the renderer's retained scene graph geometry on the CPU. The independent
-// trade-grid tick and non-bucket session/period times exercise fractional local
+// profile tick and non-bucket session/period times exercise fractional local
 // edges even when the chart camera itself is at rest.
 void checkTpoPixelGeometry(bool timeFree, bool priceFree, bool hold = false) {
     for (double dpr : {1.0, 1.25, 1.5, 2.0}) {
-        for (auto layout : {tpo::Layout::Collapsed, tpo::Layout::Split}) {
-            SCOPED_TRACE(::testing::Message() << "dpr=" << dpr << " split=" << (layout == tpo::Layout::Split)
-                                            << " time=" << timeFree << " price=" << priceFree << " hold=" << hold);
+        {
+            SCOPED_TRACE(::testing::Message() << "dpr=" << dpr << " time=" << timeFree << " price=" << priceFree
+                                              << " hold=" << hold);
             TpoOverlayRenderer renderer;
             TpoOverlayRenderer::Style style;
-            style.layout = layout;
             style.rowPx = 4;
             renderer.setStyle(style);
             constexpr qint64 tf = 60'000, start = 600'123, period = 73'111;
-            constexpr double tradeTick = 0.7324, gridTop = 109.86;
+            constexpr double tradeTick = 0.7324;
             const std::vector<std::vector<int>> rows{{0, 3}, {0, 2}};
-            for (int p = 0; p < 2; ++p) {
-                TpoOverlayRenderer::PendingUpload upload;
-                upload.x = p;
-                upload.gridWidth = 2;
-                upload.gridHeight = 8;
-                upload.periodMs = period;
-                upload.grid = {start, start + 2 * period, gridTop, tradeTick, 1};
-                upload.letters = QByteArray(8, '\0');
-                for (int row : rows[p]) upload.letters[row] = 'A' + p;
-                renderer.enqueue(std::move(upload));
-            }
+            // Twenty periods: the squares keep their period width beside the histogram slot.
+            renderer.setScene({tradeTick, 150, {sceneSession(start, start + 20 * period, period, rows)}});
             chart_raster::RasterInputs in;
             in.timeStart = 560'000;
             in.timeEnd = in.timeStart + 32 * tf;
@@ -1024,7 +1027,7 @@ void checkTpoPixelGeometry(bool timeFree, bool priceFree, bool hold = false) {
             const auto edge = [&](double value, bool snapAxis) { return snapAxis ? std::round(value * dpr) / dpr : value; };
             const double basePx = tradeTick * camera.pxPerPrice() / dpr;
             const double periodPx = period * camera.pxPerMs() / dpr;
-            const double cellW = layout == tpo::Layout::Split ? periodPx : std::min(basePx * 0.85, 16.0);
+            const double cellW = periodPx;
             const double tx = edge(mapping.timeToScreenX(start), snapX);
             // Use the absolute trade-bin anchor that the renderer projects;
             // the decimal gridTop can differ by an ulp at a rounding tie.
@@ -1053,8 +1056,8 @@ void checkTpoPixelGeometry(bool timeFree, bool priceFree, bool hold = false) {
             for (int row = 0; row < profile.rows(); ++row) {
                 const double top = (150 - (profile.minGroup() + row + 1)) * basePx;
                 int k = 0;
-                profile.forEachPeriod(row, [&](int p) {
-                    const double left = layout == tpo::Layout::Split ? p * periodPx : k * cellW;
+                profile.forEachPeriod(row, [&](int) {
+                    const double left = k * cellW;
                     checkQuad(written, left, top, left + cellW - 1, top + basePx - 1);
                     written += 6;
                     ++k;
@@ -1079,7 +1082,7 @@ void checkTpoPixelGeometry(bool timeFree, bool priceFree, bool hold = false) {
 TEST(TpoPixelGeometry, SnapsTranslationsAndCellEdgesAtRest) { checkTpoPixelGeometry(false, false); }
 TEST(TpoPixelGeometry, KeepsFractionalGlideMappingAndLandsOnRestGeometry) { checkTpoPixelGeometry(true, true); }
 
-// Actual candle and VP submission for the two composed-axis cases. Expectations
+// Actual candle submission for the two composed-axis cases. Expectations
 // classify the axis under test independently of the production snap helper.
 void checkIndependentAxisGeometry(bool timeFree) {
     for (double dpr : {1.0, 1.25, 1.5, 2.0}) {
@@ -1147,33 +1150,6 @@ void checkIndependentAxisGeometry(bool timeFree) {
                 EXPECT_FLOAT_EQ(v[2].x, atRest.x.hi);
             }
         }
-        VolumeProfileRenderer vp;
-        QSGNode vpRoot;
-        VolumeProfileState::Snapshot profile;
-        profile.minPrice = 100.23;
-        profile.tickSize = 0.731;
-        profile.gridHeight = 8;
-        profile.va.valid = true;
-        profile.va.vahPrice = 105.73;
-        profile.va.valPrice = 101.29;
-        profile.va.pocPrice = 103.57;
-        const std::vector<float> bins(8, 1);
-        vp.render(&vpRoot, true, mapping.drawRect, mapping.viewMinPrice, mapping.viewMaxPrice, bins, profile, dpr, snap.y);
-        const auto edge = [&](double y) { return timeFree ? std::floor(y * dpr) / dpr : y; };
-        const auto check = [&](QSGGeometryNode* node, int offset, double top, double bottom) {
-            const auto* v = node->geometry()->vertexDataAsColoredPoint2D() + offset;
-            EXPECT_NEAR(v[0].y, edge(top), 1e-5);
-            EXPECT_NEAR(v[2].y, edge(bottom), 1e-5);
-        };
-        auto* va = static_cast<QSGGeometryNode*>(vpRoot.firstChild());
-        auto* bars = static_cast<QSGGeometryNode*>(va->nextSibling());
-        auto* poc = static_cast<QSGGeometryNode*>(bars->nextSibling());
-        check(va, 0, mapping.priceToScreenY(profile.va.vahPrice), mapping.priceToScreenY(profile.va.valPrice));
-        const double gridTop = profile.minPrice + 8 * profile.tickSize;
-        for (int i = 0; i < 8; ++i)
-            check(bars, i * 4, mapping.priceToScreenY(gridTop - i * profile.tickSize),
-                  mapping.priceToScreenY(gridTop - (i+1) * profile.tickSize));
-        check(poc, 0, mapping.priceToScreenY(profile.va.pocPrice) - 1.5, mapping.priceToScreenY(profile.va.pocPrice) + 1.5);
     }
 }
 TEST(PixelAxisGeometry, TimeOnlyGlideKeepsPriceGeometrySnapped) {
@@ -1190,19 +1166,9 @@ TEST(TpoPixelGeometry, MinimumCellIsOneDevicePixelAtFractionalDpr) {
     for (double dpr : {1.25, 1.5}) {
         TpoOverlayRenderer renderer;
         TpoOverlayRenderer::Style style;
-        style.layout = tpo::Layout::Collapsed;
         style.rowPx = 4;
         renderer.setStyle(style);
-        for (int p = 0; p < 2; ++p) {
-            TpoOverlayRenderer::PendingUpload upload;
-            upload.x = p;
-            upload.gridWidth = 2;
-            upload.gridHeight = 1;
-            upload.periodMs = 1;
-            upload.grid = {600'123, 600'125, 109.86, 0.7324, 1};
-            upload.letters = QByteArray(1, 'A' + p);
-            renderer.enqueue(std::move(upload));
-        }
+        renderer.setScene({0.7324, 150, {sceneSession(600'123, 600'125, 1, {{0}, {0}})}});
         chart_raster::RasterInputs in;
         in.timeStart = 560'000;
         in.timeEnd = in.timeStart + 32 * 60'000;
@@ -1291,19 +1257,14 @@ TEST(TpoTags, FollowTheVisibleSessionAtCurrentPrices) {
     constexpr qint64 older = 100 * day, newer = older + day;
     constexpr double tick = 1.0, top = 200.0;
     // Older session around 150-160, newer around 120-130: different levels.
+    TpoOverlayRenderer::SceneInput scene{tick, 200, {}};
     for (const auto& [start, lo] : {std::pair<qint64, int>{older, 40}, std::pair<qint64, int>{newer, 70}}) {
-        for (int p = 0; p < 6; ++p) {
-            TpoOverlayRenderer::PendingUpload upload;
-            upload.x = p;
-            upload.gridWidth = 48;
-            upload.gridHeight = 100;
-            upload.periodMs = period;
-            upload.grid = {start, start + day, top, tick, 1};
-            upload.letters = QByteArray(100, '\0');
-            for (int row = lo + p; row < lo + 6 + p / 2; ++row) upload.letters[row] = char('A' + p);
-            renderer.enqueue(std::move(upload));
-        }
+        std::vector<std::vector<int>> rows(6);
+        for (int p = 0; p < 6; ++p)
+            for (int row = lo + p; row < lo + 6 + p / 2; ++row) rows[size_t(p)].push_back(row);
+        scene.sessions.push_back(sceneSession(start, start + day, period, std::move(rows)));
     }
+    renderer.setScene(scene);
     QQuickWindow window;
     QSGNode root;
     const QRectF surface(0, 0, 640, 320);
@@ -1348,101 +1309,6 @@ TEST(TpoTags, FollowTheVisibleSessionAtCurrentPrices) {
     EXPECT_EQ(renderer.tagsForTest().count, 0) << "no session on screen: no tags";
 }
 
-// Periods built from REST candles draw the same cells and letters at
-// kApproximateOpacity; trade periods are untouched.
-TEST(TpoApproximate, CandlePeriodsDrawCellsAndLettersDimmed) {
-    ChartTextAtlas atlas;
-    ChartTextAtlas::BuildParams params;
-    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
-    params.fontPx = 48;
-    params.charset = QStringLiteral("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
-    ASSERT_TRUE(atlas.build(params));
-    constexpr qint64 hour = 3'600'000, day = 24 * hour, period = 30 * 60'000, start = 100 * day;
-    constexpr double tick = 1.0, top = 200.0;
-    // Periods A and B from candles, C from trades, all on base rows 40..49 (prices 151..160).
-    auto feed = [&](TpoOverlayRenderer& renderer, bool flagged) {
-        for (int p = 0; p < 3; ++p) {
-            TpoOverlayRenderer::PendingUpload upload;
-            upload.x = p;
-            upload.gridWidth = 48;
-            upload.gridHeight = 100;
-            upload.periodMs = period;
-            upload.grid = {start, start + day, top, tick, 1};
-            upload.letters = QByteArray(100, '\0');
-            for (int row = 40; row < 50; ++row) upload.letters[row] = char('A' + p);
-            upload.approximate = flagged && p < 2;
-            renderer.enqueue(std::move(upload));
-        }
-    };
-    chart_raster::RasterInputs in;
-    in.timeStart = start - hour;
-    in.timeEnd = start + 4 * hour;
-    in.minPrice = 140;
-    in.maxPrice = 170;
-    in.tfMs = period;
-    in.tick = 1;
-    in.itemWidthLogical = 640;
-    in.itemHeightLogical = 320;
-    in.dpr = 1.0;
-    const auto camera = chart_raster::computeRaster(in, {});
-    const QRectF surface(0, 0, 640, 320);
-    // Letters need the atlas uploaded as a texture, so a real scene graph: an offscreen
-    // QRhi window when one can be created; otherwise only the cells are checked.
-    QQuickWindow plainWindow;
-    QQuickWindow* window = &plainWindow;
-    std::unique_ptr<lab::OffscreenQuick> scene;
-    QString error;
-    if (lab::gpuUnavailableReason().isEmpty()) {
-        scene = std::make_unique<lab::OffscreenQuick>();
-        if (scene->create(QSize(640, 320), &error) && !scene->renderFrame(&error).isNull()) window = scene->window();
-        else scene.reset();
-    }
-    QSGNode approxRoot, plainRoot;
-    TpoOverlayRenderer approx, plain;
-    TpoOverlayRenderer::Style style;
-    style.layout = tpo::Layout::Split;
-    for (auto* r : {&approx, &plain}) r->setStyle(style);
-    feed(approx, true);
-    feed(plain, false);
-    approx.render(window, &approxRoot, true, atlas, true, camera, 1.0, true, true, surface);
-    plain.render(window, &plainRoot, true, atlas, true, camera, 1.0, true, true, surface);
-
-    // Split cells: row by row, periods in order (A, B, C).
-    const auto* cells = approx.sessionNodesForTest(start).cellGeometry;
-    const auto* plainCells = plain.sessionNodesForTest(start).cellGeometry;
-    ASSERT_TRUE(cells && plainCells);
-    const auto* v = cells->geometry()->vertexDataAsColoredPoint2D();
-    const auto* pv = plainCells->geometry()->vertexDataAsColoredPoint2D();
-    int quads = 0;
-    for (int q = 0; q * 6 < cells->geometry()->vertexCount() && pv[q * 6].a != 0; ++q, ++quads) {
-        const int p = q % 3;
-        const int expected = p < 2 ? int(std::lround(pv[q * 6].a * TpoOverlayRenderer::kApproximateOpacity)) : pv[q * 6].a;
-        EXPECT_EQ(int(v[q * 6].a), expected) << "quad " << q << " period " << p;
-    }
-    EXPECT_GE(quads, 9) << "three periods on at least three display rows";
-
-    // Letters: approximate periods use their own text nodes at the reduced alpha.
-    const QSGNode* transform = approx.sessionNodesForTest(start).cells;
-    ASSERT_TRUE(transform);
-    std::vector<const ChartTextNode*> text;
-    for (auto* child = transform->firstChild(); child; child = child->nextSibling())
-        if (auto* node = dynamic_cast<const ChartTextNode*>(child)) text.push_back(node);
-    ASSERT_EQ(text.size(), 4u) << "light, dark, approximate light, approximate dark";
-    const auto alpha = [](const ChartTextNode* node) {
-        return static_cast<const ChartTextMaterial*>(node->material())->color().w();
-    };
-    const auto drawn = [](const ChartTextNode* node) { return node->geometry()->vertexCount() > 0 && !node->vertexIsZero(0); };
-    if (scene) {
-        EXPECT_TRUE(drawn(text[0]) || drawn(text[1])) << "trade period letters";
-        EXPECT_TRUE(drawn(text[2]) || drawn(text[3])) << "candle period letters";
-        ASSERT_GT(alpha(text[0]), 0.0f);
-        EXPECT_NEAR(alpha(text[2]), alpha(text[0]) * TpoOverlayRenderer::kApproximateOpacity, 1e-3);
-        EXPECT_NEAR(alpha(text[3]), alpha(text[1]) * TpoOverlayRenderer::kApproximateOpacity, 1e-3);
-    } else {
-        std::cout << "GPU case skipped: TPO letter checks need an offscreen QRhi: " << error.toStdString() << std::endl;
-    }
-}
-
 // Settings opened over a restored non-default style shows it, and one edit keeps the rest.
 TEST(TpoSettings, DialogStartsFromTheCurrentStyleAndEditsOneProperty) {
     TempStore t;
@@ -1470,10 +1336,11 @@ TEST(TpoAgentPort, LookFieldsGoThroughTheChartPort) {
     const auto port = ugr.agentPort();
     EXPECT_TRUE(ChartAgentPort::isTpoLookKey("tpoPreset"));
     EXPECT_FALSE(ChartAgentPort::isTpoLookKey("tpo"));
-    port.applyTpoLook({{"tpoTheme", "calm"}, {"tpoPreset", "blocks"}, {"tpoLayout", "split"}});
+    EXPECT_FALSE(ChartAgentPort::isTpoLookKey("tpoLayout")) << "the old TPO layout is gone";
+    port.applyTpoLook({{"tpoTheme", "calm"}, {"tpoPreset", "blocks"}});
     EXPECT_EQ(ugr.tpo()->tpoPreset(), "blocks");
     EXPECT_EQ(ugr.tpo()->tpoTheme(), "calm");
-    EXPECT_EQ(port.tpoLook(), (QJsonObject{{"tpoLayout", "split"}, {"tpoTheme", "calm"}, {"tpoPreset", "blocks"}}));
+    EXPECT_EQ(port.tpoLook(), (QJsonObject{{"tpoTheme", "calm"}, {"tpoPreset", "blocks"}}));
 }
 
 TEST(CandleStyleTest, DefaultColoursOpacityAndGeometryCapacity) {
@@ -2170,23 +2037,17 @@ TEST(HeatmapSettingsDialogTest, ResetCoversRendererBackedControls) {
     ugr.candles()->setHeatmapGamma(2.5);
     ugr.candles()->setHeatmapContrast(3.0);
     ugr.candles()->setHeatmapShaderFloor(0.3);
-    ugr.tpo()->setTpoLayout("split");
     ugr.tpo()->setTpoTheme("sage");
-    ugr.tpo()->setTpoSessionType(0);
-    ugr.tpo()->setTpoTimeframeMs(3'600'000);
     HeatmapSettingsDialog dialog(&model, &ugr);
-    ClientTpoConfig tpo; // collapsed, rainbow, 24h, 30m
+    ClientTpoConfig tpo; // rainbow
     dialog.setTpoDefaults(tpo);
     child<QPushButton>(dialog, "resetLook")->click();
     EXPECT_NEAR(ugr.candles()->gamma(), 0.9, 1e-9);
     EXPECT_NEAR(ugr.candles()->contrast(), 1.4, 1e-9);
     EXPECT_NEAR(ugr.candles()->shaderFloor(), 0.02, 1e-9);
-    EXPECT_EQ(ugr.tpo()->tpoLayout(), "split"); // other tabs untouched
+    EXPECT_EQ(ugr.tpo()->tpoTheme(), "sage"); // other tabs untouched
     child<QPushButton>(dialog, "resetTPO")->click();
-    EXPECT_EQ(ugr.tpo()->tpoLayout(), "collapsed");
     EXPECT_EQ(ugr.tpo()->tpoTheme(), "rainbow");
-    EXPECT_EQ(ugr.tpo()->tpoSessionType(), 4);
-    EXPECT_EQ(ugr.tpo()->tpoTimeframeMs(), 30 * 60'000);
     EXPECT_NEAR(ugr.candles()->gamma(), 0.9, 1e-9);
 }
 
@@ -3579,26 +3440,21 @@ TEST(HeatmapSettingsDialogLook, TimeZoneChangeReanchorsCvdSessionHistory) {
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
     const auto at = QDateTime(QDate(2026, 3, 8), QTime(12, 0), QTimeZone::UTC).toMSecsSinceEpoch();
     const auto midnight = at - 12 * 3600000;
-    for (const auto& [mode, type] : {std::pair{"day", 0}, {"day", 5}, {"week", 0}, {"week", 6},
-                                    {"session", 4}, {"session", 5}, {"session", 6}}) {
+    // The Session reset follows the market profile session (day, week, month).
+    for (const auto& [mode, type] : {std::pair{"day", "day"}, {"day", "week"}, {"week", "day"}, {"week", "month"},
+                                    {"session", "day"}, {"session", "week"}, {"session", "month"}}) {
         ASSERT_TRUE(model.apply({{"cvdReset", mode}}).isEmpty()); controls.syncNow();
-        renderer.tpo()->setTpoSessionType(type);
+        renderer.candles()->profiles.setSession(type);
         ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
         const auto utcAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
         QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);
         ASSERT_TRUE(model.apply({{"timeZoneId", "America/New_York"}}).isEmpty()); controls.syncNow();
         EXPECT_EQ(history.count(), 1) << type;
         EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), utcAnchor + 5 * 3600000) << type;
-        if (QString(mode) == "day" || (QString(mode) == "session" && type == 4)) EXPECT_EQ(utcAnchor, midnight);
+        if (QString(mode) == "day" || (QString(mode) == "session" && QString(type) == "day")) EXPECT_EQ(utcAnchor, midnight);
     }
-    // A named session's anchor does not change with the display zone.
-    renderer.tpo()->setTpoSessionType(0);
-    const auto namedAnchor = renderer.agentPort().cvdHistoryAnchor(at, 60000);
+    // Visible mode has no history prefix.
     QSignalSpy history(renderer.layers(), &chart::LayerVisibility::cvdHistoryChanged);
-    ASSERT_TRUE(model.apply({{"timeZoneId", "Asia/Kathmandu"}}).isEmpty()); controls.syncNow();
-    EXPECT_EQ(history.count(), 0);
-    EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(at, 60000), namedAnchor);
-    // Visible mode still has no history prefix.
     ASSERT_TRUE(model.apply({{"cvdReset", "visible"}}).isEmpty()); controls.syncNow(); history.clear();
     ASSERT_TRUE(model.apply({{"timeZoneId", "UTC"}}).isEmpty()); controls.syncNow();
     EXPECT_EQ(history.count(), 0);

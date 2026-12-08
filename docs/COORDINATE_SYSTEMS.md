@@ -7,7 +7,7 @@ This document defines the coordinate spaces used by chart rendering and the cont
 | Space | Axes | Meaning | Produced / owned by |
 |-------|------|---------|---------------------|
 | **World** | `time_ms`, `price` | Market truth; independent of viewport and texture layout | `TimeAxisMapping` inputs and helpers |
-| **Grid / texture** | `column`, `row` | Ring-buffer and texture indexing (`gridWidth` × `gridHeight`) | Stream state and upload paths (`TpoStreamState`) |
+| **Grid / texture** | `column`, `row` | Fixed price rows of a data grid (flow rows, the profile tick) | The data layer (`FlowSeriesBuffer`, `ProfileDataCache`) |
 | **Screen** | `x`, `y` (pixels) | Final rendered coordinates in the QQuickItem draw area | Per-frame `drawRect` and `srcRect` mapping |
 
 ## 2. Single source of truth for world↔screen
@@ -17,7 +17,7 @@ This document defines the coordinate spaces used by chart rendering and the cont
 - **World → screen:** `timeToScreenX()`, `priceToScreenY()`
 - **Screen → world:** `screenXToTime()`, `screenYToPrice()`
 
-Any world-semantic renderer (candles, labels, volume profile price bands) must map through this authority. Do not implement ad-hoc world↔screen math when these helpers exist.
+Any world-semantic renderer (candles, labels, market profile rows) must map through this authority. Do not implement ad-hoc world↔screen math when these helpers exist.
 
 The mapping is the frame's raster camera (`render/ChartRaster.hpp`): its `view*` bounds are the drawn window, column edges sit on whole device pixels, and row edges do too when the stored price span is a whole-row view or finer than one device pixel per row (then rows of one pixel, a drawn window narrower than the stored one); otherwise the price axis is free: `cellH` is fractional, `rowPxDev` the nearest whole pixels, the drawn window the stored one (`rowPxDev`/`colPxDev` per row/column, `dpr`), and a drag is already baked in as whole device pixels. Never add `panVisualOffset` or the stored `GridViewState` bounds on top of it; GUI-thread code that needs the next frame's mapping uses `UnifiedGridRenderer::rasterCameraNow()`.
 
@@ -33,7 +33,7 @@ timeframe, rows at the drawn tick). The legacy ring heatmap went in S8a.
 
 **Footprint** is the geometry overlay `FootprintCellsLayer` (3.2): it bins flow bars onto the frame raster and owns no texture grid.
 
-**TPO (`TpoOverlayRenderer`)** is a geometry overlay: see 3.2.
+**Market profile (`ProfileLayer`, its TPO look `TpoOverlayRenderer`)** is a geometry overlay: see 3.2.
 
 ### 3.2 Geometry overlays
 
@@ -44,19 +44,14 @@ Use when primitives are sparse and semantic (bars, lines, labels) and must be in
 - X: `mapping.timeToScreenX(...)`; Y: `mapping.priceToScreenY(...)`.  
 - Does not use heatmap `timeOffset`.
 
-**TPO profiles (`TpoOverlayRenderer`)**  
+**Market profile, TPO look (`TpoOverlayRenderer`)**  
 - Contract: world-semantic per session, from `surfaceBounds` + view time/price, never the heatmap `drawRect`/`srcRect`.  
-- Geometry is built in session layout space: x from the session start (split: `period * periodPx`; collapsed: `k * cellW`), y from the top of the trade grid (`(topAbs - (G+1)*group) * tickPx`). A per-session `QSGTransformNode` translates it to the screen, so panning only changes the matrix.  
-- Split keeps the session X-domain `[sessionStartMs, sessionEndMs]`. Collapsed profiles anchor at the session start and stick to the plot's left edge while the session is still on screen.
+- Geometry is built in session layout space: x from the session start (`k * cellW`, the squares packed in the session's left share, the volume histogram in the rest), y from the scene's top profile row (`(topAbs - (G+1)*group) * tickPx`). A per-session `QSGTransformNode` translates it to the screen, so panning only changes the matrix.  
+- Each session keeps its X-domain `[sessionStartMs, sessionEndMs]`; level lines span it.
 
 **Labels / axis text**  
 - Contract: world-semantic placement with pixel-density constraints.  
 - Must use `TimeAxisMapping` and the label density policy.
-
-**Volume Profile (`VolumeProfileRenderer`)**  
-- Contract: price-domain geometry.  
-- Y mapping uses view min/max price and bin price levels.  
-- X anchoring is visual only (right/left/overlay); it must not change price-mapping semantics.
 
 ## 4. Decision table: texture-quad vs geometry
 
@@ -72,7 +67,6 @@ Use when primitives are sparse and semantic (bars, lines, labels) and must be in
 - Using heatmap shader `timeOffset` in candle or label mapping.
 - Using heatmap `srcRect.x` to drive session-timeline layers (e.g. TPO VerticalTimeline).
 - Implementing ad-hoc world↔screen math in overlays when `TimeAxisMapping` helpers exist.
-- Changing volume-profile anchoring in a way that alters its price-mapping semantics.
 
 ## 6. Implementation checklist for new overlays
 

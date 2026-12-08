@@ -39,12 +39,8 @@
 #include "chart/shell/ChartViewQml.hpp"
 #include "chart/shell/ChartDebugQml.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
-#include "chart/feeds/TradeOverlayFeeds.hpp"
 #include "chart/feeds/TradeBubbleFeed.hpp"
 #include "chart/shell/IChartCameraSource.hpp"
-#include "render/TpoOverlayRenderer.hpp"
-#include "render/VolumeProfileRenderer.hpp"
-class DataProcessor;
 namespace heatmap {
 class HeatmapDataService;
 class ManualTickMemory;
@@ -154,7 +150,6 @@ public:
     // End test hooks
 
 signals:
-    // TPO layout or theme changed (look only: no history request, unlike tpoConfigChanged).
     void axisSourcesChanged();
     void axisLayoutChanged();
     void candleBufferChanged();
@@ -195,10 +190,6 @@ private:
 private:
     void init();
 
-public:
-    DataProcessor* getDataProcessor() const { return m_feeds ? m_feeds->processor() : nullptr; }
-
-private:
     struct QmlObjects { chart::ChartViewQml view; chart::ChartDebugQml debug; } m_qml;
     FrameProfiler m_frameProfiler;
     TimeAuthority m_timeAuthority;
@@ -223,5 +214,4 @@ private:
     chart::CandleBufferSource m_candleSource;
     std::unique_ptr<chart::HeatmapChartPort> m_heatmapPort;
     std::unique_ptr<chart::ChartViewController> m_view;
-    std::unique_ptr<chart::TradeOverlayFeeds> m_feeds;
 };

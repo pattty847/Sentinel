@@ -522,7 +522,7 @@ and trade overlays; shutdown joins it before destroying I/O.
 
 ## Volume profile stream
 
-`volume_profile_slice` carries `schema_version` for the volume profile family. Session boundaries are Unix milliseconds in `session_start_ms` and `session_end_ms`. The client also accepts legacy `session_start` and `session_end` fields when the corresponding `*_ms` field is absent; the suffixed fields take precedence.
+`volume_profile_slice` carries `schema_version` for the volume profile family. Session boundaries are Unix milliseconds in `session_start_ms` and `session_end_ms`. No client reads it since the profile cutover (the market profile is built from `flow.rows`); the client drops it unread. The server sends it until the server cutover.
 
 ## File layout
 
@@ -555,7 +555,8 @@ The internal stream server (`SentinelStreamServer`) serves only `wss://` (defaul
 `flow_live_unsubscribe`, `heatmap_live_subscribe`, `heatmap_live_unsubscribe`,
 `chunk_request`, `chunk_availability_subscribe`, `heatmap_chunk_request`,
 `tpo_history_request`, `tpo_history_cancel`, `candle_history_request`,
-`trade_command`, and `algo_command`.
+`trade_command`, and `algo_command`. The current client sends neither TPO history message;
+the server accepts them until the server cutover.
 
 A JSON object with an unsupported, missing, or non-string `type` receives exactly
 one JSON text reply. For example, `{"type":"screener_request"}` receives:
@@ -799,10 +800,10 @@ publication. `FlowChunkView` composes on `flow-chunks`, using `flow.rows` for fo
 CVD/footer. The GUI's `FlowSeriesBuffer` retains the drawn range plus one screen of margin per side (at most 8,194 buckets), not historical
 pages or its own padding cache. The fetcher's padded immutable bodies survive pans and symbol/timeframe switches.
 
-`cvdHistoryAnchor` remains UTC midnight or the configured TPO session open for the earliest visible bucket;
+`cvdHistoryAnchor` is the day, week or market profile session open (in the chart zone) for the earliest visible bucket;
 visible-reset mode supplies no earlier anchor. A separate summary want covers anchor-to-view without padding. Composition caches and extends a running scalar prefix, invalidated by cache changes or relevant live changes, and folds
 that prefix into a scalar cumulative delta plus its loaded-start metadata; prefix bars are not retained in the GUI.
-Thus overlapping CVD values keep their baseline across pans within a reset period. Weekly/monthly TPO anchors
+Thus overlapping CVD values keep their baseline across pans within a reset period. Weekly/monthly session anchors
 remain supported. One-second CVD accumulates its retained RAM/journal replay window (at most 8,194 seconds) and labels its actual loaded start. The temporary `requestFlowSeconds` transport always sends `timeframe_ms=1000`; it cannot request coarser history. `FlowSecondHistory` permits one 512-second page in flight, waits 30 s for cold replay, retries failures at 100 ms..5 s, halves oversized pages, and never requests the live bucket or future seconds. Selection/replay resets reject prior request IDs.
 `flow.timing` reports view-to-visible-fill latency (`sinceLastChangeMs`, `sinceFirstChangeMs`) with `source=cache`,
 `fetch` or `live`, and counts sealed/live bars, including immediate cache hits. Feed build timings remain separate.
@@ -952,6 +953,11 @@ automatically yet.
 
 ## Independent trade-overlay publication
 
+The current client neither requests nor reads these overlays: the market profile is built from
+sealed `flow.rows` chunks and live flow, and the client counts `tpo_*` and `volume_profile_*`
+messages and drops them unread, without a warning per message. This section describes the server,
+which keeps publishing to every subscriber until the server cutover.
+
 Footprint cells consume sealed `flow.rows` chunks and `flow_bar` previews; there is no separate
 footprint publisher, config, slice or history wire family. TPO and volume profile
 run independently of `heatmap_slice` callbacks.
@@ -997,8 +1003,7 @@ contain at most 512 columns. A failed job or worker-queue refusal, including Liv
 sends an `error` with context `trade_overlay` and the symbol; history errors also
 echo their request ID. Per client and symbol, identical consecutive Live errors
 are sent only once; a changed error sends again, and a successful Live publish
-clears the remembered error. The current GUI client logs uncorrelated Live errors but
-does not display an overlay-specific status or disturb its history pager. Live
+clears the remembered error. Live
 refreshes coalesce until the next timer turn and retry after failures. A live
 refresh sends the forming bucket and, when a boundary was crossed, the preceding
 closed bucket. Long stalls do not enqueue a bucket backlog; older ranges use
@@ -1013,16 +1018,12 @@ may additionally specify `price_min`, `tick_size`, and `rows`; defaults come fro
 share the selected overlay grid. Weekly (`session_type` 5) and monthly (6, the
 UTC calendar month) TPO columns use the same rows at a 5x / 10x coarser tick,
 centred on that grid and aligned to their own tick (`tpoGridFor`), so a whole
-week or month fits; VP keeps the base grid. The GUI maps TPO session columns
-and VP prices through their own metadata and the common viewport. Clients page W1/M1 TPO history in windows of at most 7 days.
+week or month fits; VP keeps the base grid. A W1/M1 TPO history page spans at most 7 days.
 W1 is the crypto week: 7 days from Monday 00:00 UTC. `tpo_history_request`
 requires a unique `request_id` string (1-64 characters; a request without one is
 rejected). The server echoes it on the `tpo_history_chunk` and on `trade_overlay`
-errors for that request. The GUI keeps one page in flight and accepts only the
-chunk carrying that page's id; any other chunk is dropped before a slice is
-emitted. `tpo_history_cancel` (`symbol`, `request_id`) drops a queued page or
-stops a running one between REST calls; a cancelled page gets no reply. The GUI
-sends it for pages it abandons (45 s timeout) or supersedes (new selection).
+errors for that request. `tpo_history_cancel` (`symbol`, `request_id`) drops a queued page or
+stops a running one between REST calls; a cancelled page gets no reply.
 TPO candle fallback uses the coarsest Coinbase granularity that divides the TPO
 period and is aligned with the session open (for example `THIRTY_MINUTE` for
 30-minute periods, so a 7-day page is one REST call); every candle lies inside
@@ -1038,8 +1039,7 @@ candle. This covers both pre-retention time and trades omitted by the budget. Wi
 no retained tape (for example after restart), candles cover the entire requested
 history window. Each TPO column (`tpo_slice`, and every `tpo_history_chunk` column)
 carries `approximate`: true when any of its letters come from a candle range, false
-when they all come from trades (absent = false). The GUI draws approximate periods
-at reduced opacity. Fetches run on the history worker, in pages of at most 350 candles;
+when they all come from trades (absent = false). Fetches run on the history worker, in pages of at most 350 candles;
 fetch errors fail the request explicitly. Every REST call has one 10-second total
 network deadline covering DNS, connect, TLS and HTTP, including any auth fallback.
 Timeouts return a failed result and log a warning. Overlay jobs check cancellation

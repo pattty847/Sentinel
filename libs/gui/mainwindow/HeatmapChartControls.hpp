@@ -11,7 +11,7 @@
 //   its showTelemetry visibility (View menu, close button, setting).
 // - the header's mode (which controls the active layers show,
 //   chartheader::controlVisibility), the liquidity range (S7b: per-symbol
-//   sensitivityMin/Max), the candle style and the TPO controls;
+//   sensitivityMin/Max), the candle style and the profile (MP) menus;
 // - the timeZoneId setting -> DisplayTime, the zone of every chart time label;
 // - the chart settings menu (the header gear): one entry point for chart-level
 //   settings that exist (labels, label size, candle style, the settings dialog,

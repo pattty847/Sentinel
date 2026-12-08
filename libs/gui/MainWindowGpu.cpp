@@ -19,8 +19,6 @@
 #include "mainwindow/ChartAgentPort.hpp"
 #include "chart/shell/TpoStyleStore.hpp"
 #include "UnifiedGridRenderer.h"
-#include "render/DataProcessor.hpp"
-#include "render/TpoProfileModel.hpp"
 #include "SentinelLogging.hpp"
 #include "widgets/ChartDock.hpp"
 #include "widgets/StatusBar.hpp"
@@ -168,13 +166,9 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         if (m_qmlController) m_qmlController->updateSymbolInContext(symbol);
         propagateSymbolChange(symbol);
         if (m_header) m_header->setSymbolText(symbol);
-        if (m_connected) {
-            requestConfiguredHistoryForSymbol(symbol);
-            requestTpoHistoryForSymbol(symbol);
-        }
+        if (m_connected) requestConfiguredHistoryForSymbol(symbol);
     };
     symbolSink.configuredHistory = [this](const QString& symbol) { requestConfiguredHistoryForSymbol(symbol); };
-    symbolSink.tpoHistory = [this](const QString& symbol) { requestTpoHistoryForSymbol(symbol); };
     m_symbolSwitch = std::make_unique<SymbolSwitchController>(std::move(symbolSink), symbolSwitchTimeoutMs);
     setupUI();
     if (m_qquickView) {
@@ -372,31 +366,13 @@ void MainWindowGPU::setupUI() {
                 renderer->layers()->setFootprintEnabled(enabled);
             }
         });
-        connect(m_header, &HeaderStripModel::tpoToggled, this, [this](bool enabled) {
-            if (!m_qmlController) return;
-            if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
-                renderer->layers()->setTpoEnabled(enabled);
-            }
-            if (enabled && m_connected && m_symbolSwitch->subscribed()) {
-                requestTpoHistoryForSymbol(m_currentSymbol);
-            }
-        });
-        connect(m_header, &HeaderStripModel::volumeProfileToggled, this, [this](bool enabled) {
-            if (!m_qmlController) return;
-            if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
-                renderer->layers()->setVolumeProfileEnabled(enabled);
-            }
-            if (enabled && m_connected && m_symbolSwitch->subscribed()) {
-                requestTpoHistoryForSymbol(m_currentSymbol);
-            }
-        });
         connect(m_header, &HeaderStripModel::candlesToggled, this, [this](bool enabled) {
             if (m_modeController) {
                 m_modeController->setCandlesEnabled(enabled);
             }
         });
-        // Candle style, the tick selector, the liquidity range and TPO go through the
-        // chart settings model and renderer (HeatmapChartControls::setHeader).
+        // Candle style, the tick selector, the liquidity range and the profile menus go
+        // through the chart settings model and renderer (HeatmapChartControls::setHeader).
         connect(m_header, &HeaderStripModel::symbolSubmitted, this, &MainWindowGPU::onSubscribe);
         m_heatmapControls->setHeader(m_header);
         connect(m_header, &HeaderStripModel::liquidityRangeSettingsRequested, this, [this]() {
@@ -576,7 +552,6 @@ void MainWindowGPU::setupAgentApiFacade() {
     context.openSettingsDialog = [this] { return openHeatmapSettingsDialog(); };
     context.selectSymbol = [this](const QString& symbol) { return subscribeSymbol(symbol); };
     context.selectTimeframe = [this](int ms) { selectTimeframe(ms); };
-    context.requestTpoHistory = [this](const QString& symbol) { requestTpoHistoryForSymbol(symbol); };
     context.candlesEnabled = [this]() -> std::optional<bool> {
         return m_modeController ? std::optional<bool>(m_modeController->candlesEnabled()) : std::nullopt;
     };
@@ -623,11 +598,7 @@ void MainWindowGPU::selectTimeframe(int ms) {
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
     renderer->view()->setTimeframe(ms);
     if (m_header) m_header->setTimeframeMs(ms);
-    if (m_connected && m_symbolSwitch->subscribed()) {
-        requestCandleHistoryForSymbol(m_currentSymbol);
-        if (m_modeController && (m_modeController->primaryField() == 2 || m_modeController->primaryField() == 3))
-            requestTpoHistoryForSymbol(m_currentSymbol);
-    }
+    if (m_connected && m_symbolSwitch->subscribed()) requestCandleHistoryForSymbol(m_currentSymbol);
 }
 
 void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
@@ -654,33 +625,6 @@ void MainWindowGPU::requestConfiguredHistoryForSymbol(const QString& symbol) {
         return;
     }
     requestCandleHistoryForSymbol(symbol);
-}
-
-void MainWindowGPU::requestTpoHistoryForSymbol(const QString& symbol) {
-    if (!m_dataSource || symbol.isEmpty()) {
-        return;
-    }
-    int64_t timeframeMs = 1800000;
-    int sessionType = 4;
-    int sessions = 5;
-    if (m_qmlController) {
-        if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
-            timeframeMs = renderer->tpo()->tpoTimeframeMs();
-            sessionType = renderer->tpo()->tpoSessionType();
-            sessions = renderer->tpo()->tpoSessions();
-        }
-    }
-    timeframeMs = tpo::resolvePeriodMs(sessionType, timeframeMs);
-    if (m_qmlController) {
-        if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
-            if (auto* processor = renderer->getDataProcessor()) {
-                QMetaObject::invokeMethod(processor, [processor, timeframeMs, sessionType] {
-                    processor->setTpoSelection(timeframeMs, sessionType);
-                }, Qt::QueuedConnection);
-            }
-        }
-    }
-    m_dataSource->requestTpoSelection(symbol, timeframeMs, sessionType, sessions);
 }
 
 void MainWindowGPU::requestCandleHistoryForSymbol(const QString& symbol) {
@@ -810,17 +754,13 @@ void MainWindowGPU::connectMarketDataSignals() {
                  << " rendererTfMs=" << unifiedGridRenderer->view()->getCurrentTimeframe());
         auto* header = m_header;
         header->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
-                                      unifiedGridRenderer->layers()->footprintEnabled(),
-                                      unifiedGridRenderer->layers()->tpoEnabled(),
-                                      unifiedGridRenderer->layers()->volumeProfileEnabled());
+                                      unifiedGridRenderer->layers()->footprintEnabled());
         connect(unifiedGridRenderer->layers(),
                 &chart::LayerVisibility::layerVisibilityChanged,
                 this,
                 [header, unifiedGridRenderer]() {
                     header->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
-                                                  unifiedGridRenderer->layers()->footprintEnabled(),
-                                                  unifiedGridRenderer->layers()->tpoEnabled(),
-                                                  unifiedGridRenderer->layers()->volumeProfileEnabled());
+                                                  unifiedGridRenderer->layers()->footprintEnabled());
                 },
                 Qt::QueuedConnection);
     }
@@ -842,27 +782,12 @@ void MainWindowGPU::connectMarketDataSignals() {
         unifiedGridRenderer->layers()->setPrimaryField(m_modeController->primaryField());
     }
 
-    connect(unifiedGridRenderer->tpo(),
-            &chart::ChartTpoQml::tpoConfigChanged,
-            this,
-            [this]() {
-                if (!m_connected || !m_symbolSwitch->subscribed()) {
-                    return;
-                }
-                if (m_currentSymbol.isEmpty()) {
-                    return;
-                }
-                requestTpoHistoryForSymbol(m_currentSymbol);
-            },
-            Qt::QueuedConnection);
-
     unifiedGridRenderer->tpo()->setStyleStore(std::make_shared<chart::TpoStyleStore>());
     unifiedGridRenderer->applyClientConfig(GuiConfigStore::instance().clientConfig());
     if (GuiConfigStore::instance().hasServerConfig()) {
         unifiedGridRenderer->applyServerConfig(GuiConfigStore::instance().serverConfig());
     }
     
-    auto dataProcessor = unifiedGridRenderer->getDataProcessor();
     unifiedGridRenderer->setActiveSymbol(m_currentSymbol);
     // S6b: the GPU heatmap layer shares the process service (attached before the
     // stream client connected, INV-088).
@@ -872,27 +797,11 @@ void MainWindowGPU::connectMarketDataSignals() {
     // S6c: the controls apply the tick memory and settings, then keep the
     // chart, header, dialog and telemetry dock on the settings model.
     m_heatmapControls->setRenderer(unifiedGridRenderer);
-    if (dataProcessor) {
-        connect(m_dataSource.get(), &IGridDataSource::tpoSliceReceived,
-                dataProcessor, &DataProcessor::onTpoSliceReceived, Qt::QueuedConnection);
-        connect(m_dataSource.get(), &IGridDataSource::volumeProfileSliceReceived,
-                dataProcessor, &DataProcessor::onVolumeProfileSliceReceived, Qt::QueuedConnection);
-    }
     
     // Trade connection (simplified, assume UnifiedGridRenderer has a slot)
     connect(m_dataSource.get(), &IGridDataSource::tradeReceived,
             unifiedGridRenderer, &UnifiedGridRenderer::onTradeReceived, Qt::QueuedConnection);
     
-    // Agent API lastReceivedAtMs of the trade overlays (FM-079: they stay live on
-    // the server's trade-overlay publisher, without the legacy heatmap stream).
-    connect(m_dataSource.get(), &IGridDataSource::tpoSliceReceived, this,
-            [this](const TpoSlice& slice) {
-                if (slice.symbol == m_currentSymbol) m_agentApi->tpoReceived();
-            });
-    connect(m_dataSource.get(), &IGridDataSource::volumeProfileSliceReceived, this,
-            [this](const VolumeProfileSlice& slice) {
-                if (slice.symbol == m_currentSymbol) m_agentApi->volumeProfileReceived();
-            });
     connect(m_dataSource.get(), &IGridDataSource::tradeReceived, this,
             [this](const Trade& trade) {
                 m_agentApi->tradeReceived(trade);

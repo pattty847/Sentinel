@@ -29,8 +29,6 @@
 #include <functional>
 #include <unordered_map>
 #include "../flow/FlowBar.hpp"
-#include "TpoSlice.hpp"
-#include "VolumeProfileSlice.hpp"
 #include "../marketdata/model/TradeData.h"
 #include "TradeHistoryWire.hpp"
 #include "../config/ConfigTypes.hpp"
@@ -48,7 +46,6 @@ class SentinelStreamClient : public QObject {
     friend struct FlowWireClientTest;
     friend struct FlowChunkClientTest;
     friend struct FlowDataSourceTest;
-    friend struct TradeOverlayWireTest;
     friend struct CandleDataSourceTest;
     friend struct SentinelStreamClientWriteTest;
     friend struct HeatmapChunkWireTest;
@@ -142,21 +139,12 @@ public:
     void subscribeChunkAvailability(const std::vector<std::string>& instruments);
     bool isConnected() const { return m_isConnected.load(); }
     uint64_t chunkRejectedCount() const { return m_chunkRejected.load(); }
+    // Retired TPO and volume-profile overlay messages an older server sent and the client dropped.
+    uint64_t retiredOverlayDropCount() const { return m_retiredOverlayDrops.load(); }
     void requestTradeHistory(quint64 req, const std::string& symbol, int64_t startMs, int64_t endMs);
     void requestFlowSeconds(quint64 req, const std::string& symbol, int64_t endMs, int limit);
     quint64 subscribeFlowLive(const std::string& symbol, int64_t timeframeMs);
     void unsubscribeFlowLive(quint64 sub);
-    // requestId (required, 1..64 chars) is echoed on the reply chunk and on errors.
-    // Only the most recently requested id is accepted: a chunk with any other id
-    // (or none) is dropped before a single slice is emitted.
-    void requestTpoHistory(const std::string& symbol,
-                           int64_t timeframeMs,
-                           int sessionType,
-                           int64_t endTimeMs,
-                           int count,
-                           const std::string& requestId);
-    // Stops an abandoned or superseded page on the server; its reply, if any, is dropped.
-    void cancelTpoHistory(const std::string& symbol, const std::string& requestId);
     void requestCandleHistory(const std::string &symbol, int64_t timeframeMs, int64_t endTimeMs, int limit);
     // Replaces the one live 1m+ selection; tf < 1m disables it. Reissue after
     // reconnect, independently of history paging and symbol subscriptions.
@@ -202,13 +190,6 @@ signals:
     void tradeHistoryReceived(SentinelStreamClient::TradeHistoryPtr page);
     void tradeHistoryFailed(quint64 req, const QString& message);
     void flowLiveDropped(quint64 sub, const QString& symbol, int64_t timeframeMs, int64_t bucketStartMs);
-    void tpoSliceReceived(const TpoSlice& slice);
-    // After the in-flight tpo_history_chunk's slices were emitted (requestId always set).
-    void tpoHistoryChunkReceived(const QString& symbol, const QString& requestId, qint64 timeframeMs,
-                                 int sessionType, qint64 lastEndMs, int columns);
-    // A trade_overlay error that carries a TPO history request_id.
-    void tpoHistoryFailed(const QString& symbol, const QString& requestId, const QString& message);
-    void volumeProfileSliceReceived(const VolumeProfileSlice& slice);
     // Emitted from decode/admission threads; connect with a queued connection.
     // chunk->kind is Chunk or NotModified.
     void heatmapChunkReceived(quint64 requestId, SentinelStreamClient::HeatmapChunkPtr chunk);
@@ -268,12 +249,9 @@ private:
     void handleTradeMessage(const nlohmann::json& msg);
     void handleCandleHistoryChunkMessage(const nlohmann::json& msg);
     void handleCandleBarMessage(protocol::MessageType type, const nlohmann::json& msg);
-    void handleTpoSliceMessage(const nlohmann::json& msg);
-    void handleTpoHistoryChunkMessage(const nlohmann::json& msg);
     void handleOrderUpdateMessage(const nlohmann::json& msg);
     void handlePositionUpdateMessage(const nlohmann::json& msg);
     void handleRiskOrderUpdateMessage(const nlohmann::json& msg);
-    void handleVolumeProfileSliceMessage(const nlohmann::json& msg);
     void handleCoinbaseLatencyMessage(const nlohmann::json& msg);
     void handleAlgoOrderEventMessage(const nlohmann::json& msg);
     void handlePnlSnapshotMessage(const nlohmann::json& msg);
@@ -308,7 +286,6 @@ private:
     std::deque<std::string> m_writeQueue;
     // Strand-owned; a nonempty queue does not prove that a write is idle.
     bool m_writeInFlight = false;
-    std::string m_expectedTpoRequestId;  // strand-only: the one TPO history page accepted
     sentinel::log_throttle::Site m_unknownTypeErrorLogs;
     
     std::atomic<bool> m_running{false};
@@ -336,6 +313,7 @@ private:
     std::mutex m_chunkOrderMutex;
     std::map<quint64, std::vector<protocol::chunks::Key>> m_chunkRequests; // same mutex
     std::atomic<uint64_t> m_chunkRejected{0};
+    std::atomic<uint64_t> m_retiredOverlayDrops{0};
     std::string m_chunkSubscription; // strand only, retained across reconnect
     bool m_acceptChunkFrames = true; // guarded by m_chunkOrderMutex
     // Decoder dependency also lets tests pause an in-progress decode deterministically.

@@ -66,7 +66,6 @@ protected:
             events << "activate:" + symbol;
         };
         sink.configuredHistory = [this](const QString& symbol) { events << "history:" + symbol; };
-        sink.tpoHistory = [this](const QString& symbol) { events << "tpo:" + symbol; };
         controller = std::make_unique<SymbolSwitchController>(std::move(sink));
     }
     void TearDown() override {
@@ -202,7 +201,7 @@ TEST_F(SymbolSwitchControllerTest, ExistingLeaseAckMarksSubscribedWithoutActivat
     reconnectHeldSymbol();
     controller->subscriptionAcknowledged(" btc-usd ");
     EXPECT_TRUE(controller->subscribed());
-    EXPECT_EQ(events, (QStringList{"chart:BTC-USD|BTC-USD||", "clear", "history:BTC-USD", "tpo:BTC-USD", "chart:BTC-USD|||"}));
+    EXPECT_EQ(events, (QStringList{"chart:BTC-USD|BTC-USD||", "clear", "history:BTC-USD", "chart:BTC-USD|||"}));
     EXPECT_FALSE(SymbolSwitchControllerPeer::retryTimer(*controller).isActive());
 }
 
@@ -435,7 +434,7 @@ TEST_F(SymbolSwitchControllerTest, HeldAcknowledgementKeepsReplacementAndItsDead
     EXPECT_TRUE(controller->subscribed());
     EXPECT_EQ(controller->pendingSymbol(), "ETH-USD");
     EXPECT_EQ(SymbolSwitchControllerPeer::switchTimer(*controller).timerId(), deadline);
-    EXPECT_EQ(events, (QStringList{"chart:BTC-USD|ETH-USD||", "history:BTC-USD", "tpo:BTC-USD",
+    EXPECT_EQ(events, (QStringList{"chart:BTC-USD|ETH-USD||", "history:BTC-USD",
                                   "chart:BTC-USD|ETH-USD||"}));
 }
 

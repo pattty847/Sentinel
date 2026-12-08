@@ -64,8 +64,6 @@ void AgentApiFacade::timeframeChanged() {
 }
 void AgentApiFacade::candlesReceived() { m_candlesReceivedAtMs = QDateTime::currentMSecsSinceEpoch(); }
 void AgentApiFacade::bookReceived() { m_bookReceivedAtMs = QDateTime::currentMSecsSinceEpoch(); }
-void AgentApiFacade::tpoReceived() { m_tpoReceivedAtMs = QDateTime::currentMSecsSinceEpoch(); }
-void AgentApiFacade::volumeProfileReceived() { m_volumeProfileReceivedAtMs = QDateTime::currentMSecsSinceEpoch(); }
 
 AgentApiFacade::ServerConfig AgentApiFacade::resolveServerConfig() {
     const auto& clientConfig = GuiConfigStore::instance().clientConfig();
@@ -296,19 +294,14 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
     s.candlesReceivedAtMs = m_candlesReceivedAtMs;
     s.bookReceivedAtMs = m_bookReceivedAtMs;
     s.tradesReceivedAtMs = m_tradesReceivedAtMs;
-    s.tpoReceivedAtMs = m_tpoReceivedAtMs;
-    s.volumeProfileReceivedAtMs = m_volumeProfileReceivedAtMs;
     {
         if (auto* renderer = m_context.renderer()) {
             s.heatmapLayer = renderer->layers()->heatmapEnabled();
             s.footprintLayer = renderer->layers()->footprintEnabled();
             s.footprintSettings = chartAgentPort().footprintSettings();
-            s.tpoLayer = renderer->layers()->tpoEnabled();
             s.profilesLayer = renderer->layers()->profilesEnabled();
             s.profileMeasure = chartAgentPort().profileLook()["profileMeasure"].toString();
-            s.tpoLayout = renderer->tpo()->tpoLayout();
             s.tpoTheme = renderer->tpo()->tpoTheme();
-            s.volumeProfileLayer = renderer->layers()->volumeProfileEnabled();
             s.ladderLayer = renderer->layers()->ladderEnabled();
             s.wallRadarLayer = renderer->layers()->wallRadarEnabled();
         }
@@ -412,18 +405,13 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
             } else {
                 m_context.setLayerEnabled(it.key(), enabled);
             }
-            if (enabled && (it.key() == "tpo" || it.key() == "volumeProfile") && m_context.connected() && m_context.symbolSwitch()->subscribed())
-                m_context.requestTpoHistory(m_context.currentSymbol());
         }
-        if (header) header->setLayerToggleStates(renderer->layers()->heatmapEnabled(), renderer->layers()->footprintEnabled(),
-                                                  renderer->layers()->tpoEnabled(), renderer->layers()->volumeProfileEnabled());
+        if (header) header->setLayerToggleStates(renderer->layers()->heatmapEnabled(), renderer->layers()->footprintEnabled());
         const auto state = agentApiStateSnapshot();
         auto layerState = chartAgentPort().footprintSettings();
         const QJsonObject toggles{{"heatmap", state.heatmapLayer.value_or(false)},
                                           {"candles", state.candlesLayer.value_or(false)},
                                           {"footprint", state.footprintLayer.value_or(false)},
-                                          {"tpo", state.tpoLayer.value_or(false)},
-                                          {"volumeProfile", state.volumeProfileLayer.value_or(false)},
                                           {"ladder", state.ladderLayer.value_or(false)},
                                           {"wallRadar", state.wallRadarLayer.value_or(false)}};
         for (auto it = toggles.begin(); it != toggles.end(); ++it) layerState[it.key()] = it.value();
@@ -465,8 +453,6 @@ void AgentApiFacade::resetReceivedAt() {
     m_candlesReceivedAtMs.reset();
     m_bookReceivedAtMs.reset();
     m_tradesReceivedAtMs.reset();
-    m_tpoReceivedAtMs.reset();
-    m_volumeProfileReceivedAtMs.reset();
 }
 
 void AgentApiFacade::tradeReceived(const Trade& trade) {

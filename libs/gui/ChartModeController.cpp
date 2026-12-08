@@ -23,7 +23,7 @@ void ChartModeController::setPrimaryField(PrimaryField field) {
 
 void ChartModeController::setPrimaryField(int field) {
     if (field < static_cast<int>(PrimaryField::Heatmap) ||
-        field > static_cast<int>(PrimaryField::VolumeProfile)) {
+        field > static_cast<int>(PrimaryField::FootprintCells)) {
         return;
     }
     setPrimaryField(static_cast<PrimaryField>(field));

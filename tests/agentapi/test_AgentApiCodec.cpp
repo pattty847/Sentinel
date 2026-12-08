@@ -51,11 +51,13 @@ TEST(AgentApiControls, BodiesAndBounds) {
     EXPECT_EQ(check("/api/v1/viewport", R"({"lockMid":true,"autoScale":true})").code, "invalid_lock_mid");
     EXPECT_EQ(check("/api/v1/viewport", R"({"lockMid":true,"priceMin":1,"priceMax":2})").code, "invalid_lock_mid");
     EXPECT_EQ(check("/api/v1/viewport", R"({"lockMid":true,"fit":"time"})").code, "invalid_fit");
-    EXPECT_EQ(check("/api/v1/layers", R"({"heatmap":true,"candles":false,"tpo":true})").body.layers.size(), 3);
-    EXPECT_EQ(check("/api/v1/layers", R"({"tpo":1})").status, 422);
+    EXPECT_EQ(check("/api/v1/layers", R"({"heatmap":true,"candles":false,"profiles":true})").body.layers.size(), 3);
+    EXPECT_EQ(check("/api/v1/layers", R"({"profiles":1})").status, 422);
     EXPECT_EQ(check("/api/v1/layers", R"({"unknown":true})").status, 422);
-    EXPECT_EQ(check("/api/v1/layers", R"({"tpo":true,"tpoLayout":"split","tpoTheme":"calm"})").body.layers.size(), 3);
-    EXPECT_EQ(check("/api/v1/layers", R"({"tpoLayout":"sideways"})").status, 422);
+    // The retired TPO and volume-profile layers and the old TPO layout are unknown keys.
+    for (const char* retired : {R"({"tpo":true})", R"({"volumeProfile":true})", R"({"tpoLayout":"split"})"})
+        EXPECT_EQ(check("/api/v1/layers", retired).status, 422) << retired;
+    EXPECT_EQ(check("/api/v1/layers", R"({"profiles":true,"tpoTheme":"calm"})").body.layers.size(), 2);
     EXPECT_EQ(check("/api/v1/layers", R"({"tpoTheme":true})").status, 422);
     EXPECT_EQ(check("/api/v1/layers", R"({"tpoTheme":"indigo","tpoPreset":"blocks"})").body.layers.size(), 2);
     EXPECT_EQ(check("/api/v1/layers", R"({"tpoPreset":"custom"})").status, 422);
@@ -254,13 +256,9 @@ TEST(AgentApiCodec, EnvelopeAndUnknowns) {
     EXPECT_TRUE(heatmap.value("retentionColumns").isNull());
     EXPECT_EQ(heatmap.value("servedTimeframesMs").toArray().size(), 1);
     EXPECT_TRUE(data.value("lastReceivedAtMs").toObject().value("trades").isNull());
-    for (const char* overlay : {"tpo", "volumeProfile"})
-        EXPECT_TRUE(data.value("lastReceivedAtMs").toObject().value(overlay).isNull()) << overlay;
-    s.tpoReceivedAtMs = 12; s.volumeProfileReceivedAtMs = 13;
-    const auto received = stateJson(s).value("data").toObject().value("lastReceivedAtMs").toObject();
-    EXPECT_FALSE(received.contains("footprint"));
-    EXPECT_EQ(received.value("tpo").toInteger(), 12);
-    EXPECT_EQ(received.value("volumeProfile").toInteger(), 13);
+    const auto received = data.value("lastReceivedAtMs").toObject();
+    for (const char* retired : {"footprint", "tpo", "volumeProfile"})
+        EXPECT_FALSE(received.contains(retired)) << retired;
     EXPECT_TRUE(data.value("layers").toObject().value("heatmap").isNull());
     EXPECT_TRUE(data.value("layers").toObject().value("ladder").isNull());
     EXPECT_TRUE(data.value("layers").toObject().value("wallRadar").isNull());
@@ -742,7 +740,7 @@ TEST(AgentApiSchema, LayersSchemaListsExactlyTheAcceptedKeys) {
     const auto schema = schemaJson();
     const auto layers = schema["layers"].toObject();
     const auto settings = schema["heatmapSettings"].toObject();
-    QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "tpo", "volumeProfile", "ladder", "wallRadar", "tpoLayout",
+    QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "ladder", "wallRadar",
                          "tpoTheme", "tpoPreset", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor",
                          "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
     expected.sort();

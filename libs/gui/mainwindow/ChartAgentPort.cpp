@@ -132,13 +132,12 @@ bool ChartAgentPort::isTpoLookKey(const QString& key) {
 }
 void ChartAgentPort::applyTpoLook(const QJsonObject& patch) const {
     if (!tpo_) return;
-    if (patch.contains("tpoLayout")) tpo_->setTpoLayout(patch["tpoLayout"].toString());
     if (patch.contains("tpoTheme")) tpo_->setTpoTheme(patch["tpoTheme"].toString());
     if (patch.contains("tpoPreset")) tpo_->setTpoPreset(patch["tpoPreset"].toString());
 }
 QJsonObject ChartAgentPort::tpoLook() const {
     if (!tpo_) return {};
-    return {{"tpoLayout", tpo_->tpoLayout()}, {"tpoTheme", tpo_->tpoTheme()}, {"tpoPreset", tpo_->tpoPreset()}};
+    return {{"tpoTheme", tpo_->tpoTheme()}, {"tpoPreset", tpo_->tpoPreset()}};
 }
 
 QJsonObject ChartAgentPort::footprintPatch(const QJsonObject& patch) {
