@@ -6,8 +6,10 @@
 class IGridDataSource;
 namespace chart {
 class ChartViewController;
-// Data-only chart feed. No layer, render mailbox or old TPO/VP coupling.
+class ProfileLookSettings;
+// GUI-thread feed; immutable snapshots are published to the independent profile layer.
 class ProfileFeed final : public QObject {
+    Q_OBJECT
 public:
     struct Ports {
         std::function<QString()> symbol;
@@ -25,9 +27,17 @@ public:
     bool enabled() const { return enabled_; }
     void onFrameChanged();
     void refresh();
+    ProfileSnapshotPtr data() const;
+    void setLookSettings(ProfileLookSettings*);
+    QString measure() const;
+    void setMeasure(const QString&);
     QJsonObject snapshot();
     static QJsonObject resultJson(const ProfileResult&);
+signals:
+    void profilesChanged();
 private:
+    QPointer<ProfileLookSettings> look_;
+    QMetaObject::Connection changed_;
     bool enabled_ = false;
     Ports ports_;
     QPointer<ProfileStreamController> controller_;

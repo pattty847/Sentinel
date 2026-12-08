@@ -4,6 +4,7 @@
 #include "themes/ThemePalette.hpp"
 #include <QObject>
 #include "ChartTpoQml.hpp"
+#include "ProfileLookSettings.hpp"
 #include "chart/core/TpoStyle.hpp"
 #include <memory>
 #include <QString>
@@ -20,6 +21,7 @@ namespace chart { class TpoStyleStore; }
 namespace chart {
 class ChartLookSettings : public QObject {
     Q_OBJECT
+    Q_PROPERTY(chart::ProfileLookSettings* profiles READ profileSettings CONSTANT)
     Q_PROPERTY(double heatmapGamma READ gamma WRITE setHeatmapGamma NOTIFY heatmapGammaChanged)
     Q_PROPERTY(double heatmapContrast READ contrast WRITE setHeatmapContrast NOTIFY heatmapContrastChanged)
     Q_PROPERTY(double heatmapShaderFloor READ shaderFloor WRITE setHeatmapShaderFloor NOTIFY heatmapShaderFloorChanged)
@@ -43,10 +45,15 @@ public:
     static QColor footprintText() { return QColor(240, 244, 248); }
     static QColor footprintInkDark() { return QColor(11, 13, 16); }
     ChartTpoQml tpo{*this};
+    ProfileLookSettings profiles;
+    ProfileLookSettings* profileSettings() { return &profiles; }
+    static QColor profileOutside() { return QColor("#60798c"); }
+    static QColor profileValueArea() { return QColor("#8cabbc"); }
+    static QColor profilePoc() { return QColor("#e5b66a"); }
     std::function<bool()> tradesAboveCandlesSource;
     bool tradesAboveCandles() const { return tradesAboveCandlesSource ? tradesAboveCandlesSource() : true; }
     enum class Notice { TpoConfig, TpoStyle, Gamma, Contrast, ShaderFloor, CandleStyle, CandleAppearance };
-    explicit ChartLookSettings(ChartLayers& layers) : layers_(layers) {}
+    explicit ChartLookSettings(ChartLayers& layers);
     std::function<void()> requestUpdate, onViewportChanged;
     std::function<void(float, float, float)> applyTone;
 

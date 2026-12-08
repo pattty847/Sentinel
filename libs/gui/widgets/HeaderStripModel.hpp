@@ -109,6 +109,7 @@ public:
     bool candles() const { return m_mode.candles; }
     bool heatmap() const { return m_mode.heatmap; }
     bool footprint() const { return m_mode.footprint; }
+    void setProfileState(bool enabled, const QString& measure);
     bool tpo() const { return m_mode.tpo; }
     bool volumeProfile() const { return m_mode.volumeProfile; }
     void setModeState(const ModeState &mode);
@@ -206,6 +207,8 @@ signals:
     void heatmapToggled(bool enabled);
     void footprintToggled(bool enabled);
     void tpoToggled(bool enabled);
+    void profilesToggled(bool enabled);
+    void profileMeasureSelected(const QString& measure);
     void volumeProfileToggled(bool enabled);
     void candlesToggled(bool enabled);
     void timeframeSelected(qlonglong timeframeMs);
@@ -259,6 +262,8 @@ private:
     TickSelectorState m_tick;
     bool m_tickSet = false;
     int m_candleStyle = 0;
+    bool m_profiles = false;
+    QString m_profileMeasure = QStringLiteral("time");
     int m_tpoSession = 0;
     QString m_tpoLayout = QStringLiteral("collapsed");
     LiquidityRangeScale m_range;

@@ -51,6 +51,16 @@ std::vector<p::SlabRevision> revisions(std::span<const p::Slab* const> slabs) {
     for (const auto* s : slabs) out.push_back({s->data().key.periodStart, s->data().key.periodLen, s->data().revision});
     return out;
 }
+int64_t lastDataMinuteEnd(std::span<const p::Slab* const> slabs) {
+    // The cache supplies chronological slabs. Read retained minute extrema, so
+    // sealed data survives chunk eviction and empty live minutes cannot move the edge.
+    for (auto it = slabs.rbegin(); it != slabs.rend(); ++it) {
+        const auto& d = (*it)->data();
+        for (size_t minute = d.minuteExtremes.size(); minute-- > 0;)
+            if (d.minuteExtremes[minute]) return d.key.periodStart + int64_t(minute + 1) * p::MinuteMs;
+    }
+    return 0;
+}
 }
 void ProfileDataCache::live(const std::string& symbol, f::FlowViewBar bar) {
     const auto t = bar.bar.startMs;
@@ -201,7 +211,7 @@ ProfileResult ProfileDataCache::fold(const p::Grid& grid, const p::ProfileSpec& 
         value = std::make_shared<const p::Profile>(p::merge(*held.prefix, tail));
         ++folds_;
     }
-    held.result = {value, p::statistics(*value, p::Measure::Time), p::statistics(*value, p::Measure::Volume)};
+    held.result = {value, p::statistics(*value, p::Measure::Time), p::statistics(*value, p::Measure::Volume), lastDataMinuteEnd(slabs)};
     return held.result;
 }
 ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector<p::ProfileSpec>& specs,

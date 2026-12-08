@@ -15,6 +15,7 @@
 #include "../support/TestPaths.hpp"
 #include "SyntheticHmc2Fixture.hpp"
 #include "GoldenFlowSource.hpp"
+#include "golden/ProfileScene.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
 #include "models/DisplayTime.hpp"
 #include "datasources/CandleSeriesBuffer.hpp"
@@ -47,6 +48,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <list>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -451,6 +453,87 @@ std::vector<Scene> scenes() {
         emit h.scene.window()->screenChanged(h.scene.window()->screen());
         h.settle("dpr 2");
     }});
+    struct ProfileScene { const char* name; int days; double priceSpan; bool partial; profile_render::Measure measure; };
+    using Measure = profile_render::Measure;
+    const ProfileScene profiles[]{
+        {"16.profiles-normal", 1, 400, false, Measure::Time},
+        {"17.profiles-subpixel", 1, 16000, false, Measure::Time},
+        {"18.profiles-narrow", 12, 400, false, Measure::Time},
+        {"19.profiles-partial", 3, 400, true, Measure::Time},
+        {"20.profiles-volume", 1, 400, false, Measure::Volume}};
+    for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
+        // Scene names must outlive the Scene list (the existing entries use literals).
+        static std::list<std::string> names;
+        names.push_back(std::string(profile.name) + (dpr == 2 ? "-dpr2" : "-dpr1"));
+        s.push_back({names.back().c_str(), [profile, dpr](Harness& h) {
+            h.ugr->layers()->setLayerEnabled("heatmap", false);
+            h.candles->setVisible(false);
+            // Reserve a real footer, CVD pane and axis gutter; the new layer must
+            // change no pixel there, including the partial-session edge.
+            h.ugr->setSize({584, 185});
+            for (int kind = 0; kind < 2; ++kind) {
+                auto* pane = new ChartPaneItem(h.scene.window()->contentItem());
+                pane->setMappingProvider(h.ugr);
+                pane->setKind(kind == 0 ? ChartPaneItem::Footer : ChartPaneItem::Cvd);
+                pane->setPosition({0, kind == 0 ? 185. : 240.});
+                pane->setSize({640, kind == 0 ? 55. : 80.}); pane->setGutterWidth(56);
+            }
+            h.ugr->layers()->setCvdStripPx(80); h.ugr->layers()->setFlowFooter(true);
+            h.ugr->layers()->setCvdReset("visible");
+            GoldenFlowSource flow; h.ugr->agentPort().bindFlowSource(flow);
+            h.ugr->view()->setTimeframe(int(profile.days > 1 ? kHourMs : 15 * minute));
+            auto settings = heatmap::HeatmapChartSettings();
+            settings.manualTick = profile.priceSpan > 1000 ? 100000 : 1000;
+            h.ugr->setHeatmapChartSettings(settings, true);
+            const auto start = profile_scene::Start - (profile.partial ? profile_scene::Day : 0);
+            h.view(start, start + profile.days * profile_scene::Day,
+                   99960, 99960 + profile.priceSpan);
+            if (!h.scene.setDevicePixelRatio(dpr, &h.error)) throw Failure("profile DPR: " + h.error.toStdString());
+            emit h.scene.window()->screenChanged(h.scene.window()->screen());
+            flow.deliver(profile_scene::Start, 42, 100000, 16); waitForFlow(h);
+            h.settle("profiles plain", false);
+            const auto plain = h.image;
+            const auto camera = h.ugr->currentFrameContext().raster;
+            if (profile.days > 3 && camera.pxPerMs() * profile_scene::p::DefaultPeriodLen > 2)
+                throw Failure("profile narrow scene still has column gaps");
+            if (profile.priceSpan > 1000 && camera.pxPerPrice() * 10 >= 1)
+                throw Failure("profile subpixel scene has full-pixel rows");
+            auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure);
+            item->setSize(h.ugr->size()); item->setZ(chart::depth(chart::ChartDepth::Profiles));
+            h.settle("profiles", false);
+            if (pixels(plain) == pixels(h.image)) throw Failure("profile blocks drew nothing");
+            if (profile.priceSpan > 1000) {
+                const auto data = profile_scene::result();
+                const double tick = double(data.profile->data().grid.profileTick) / data.profile->data().grid.priceScale;
+                const int y = int(std::floor(camera.yDev((double(data.time.valueArea->poc) + 0.5) * tick)));
+                bool fullPoc = false;
+                if (y >= 0 && y < 185 * dpr) for (int x = 0; x < 584 * dpr; ++x)
+                    fullPoc |= h.image.pixelColor(x, y) == chart::ChartLookSettings::profilePoc() &&
+                               h.image.pixel(x, y) != plain.pixel(x, y);
+                if (!fullPoc) throw Failure("subpixel profile has no full-colour POC pixel");
+            }
+            if (profile.partial) {
+                const auto marked = h.image;
+                item->publish(profile_scene::snapshot(true, true));
+                h.settle("profiles same rows with complete coverage", false);
+                const auto building = profile_scene::result(profile_scene::Start, profile_scene::Coverage::Building);
+                const double edge = camera.xDev(building.lastDataMinuteEndMs);
+                int edgePixels = 0;
+                for (int y = 0; y < marked.height(); ++y) for (int x = 0; x < marked.width(); ++x) {
+                    if (marked.pixel(x, y) == h.image.pixel(x, y)) continue;
+                    if (x + 1 <= edge - 3 || x >= edge)
+                        throw Failure("partial profiles dimmed the body or marked a hole/empty session");
+                    ++edgePixels;
+                }
+                if (!edgePixels) throw Failure("building profile has no live right-edge mark");
+                item->publish(profile_scene::snapshot(true));
+                h.settle("profiles live marker restored", false);
+            }
+            for (int y = 0; y < h.image.height(); ++y) for (int x = 0; x < h.image.width(); ++x)
+                if ((x >= 584 * dpr || y >= 185 * dpr) && h.image.pixel(x, y) != plain.pixel(x, y))
+                    throw Failure("profile ink escaped the price pane");
+        }});
+    }
     return s;
 }
 

@@ -21,6 +21,7 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(QString footprintCandle READ footprintCandle WRITE writeFootprintCandle NOTIFY layerVisibilityChanged)
     Q_PROPERTY(double footprintDustNotional READ footprintDustNotional WRITE writeFootprintDustNotional NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintNumbers READ footprintNumbers WRITE writeFootprintNumbers NOTIFY layerVisibilityChanged)
+    Q_PROPERTY(bool profilesLayerEnabled READ profilesEnabled WRITE setProfilesEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool tpoLayerEnabled READ tpoEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool volumeProfileLayerEnabled READ volumeProfileEnabled NOTIFY layerVisibilityChanged)
     // The book ladder strip (independent of the primary field; off by default).
@@ -141,6 +142,8 @@ public:
         setFootprintNumbers(value);
         emit footprintSettingsRequested({{"footprintNumbers", value}});
     }
+    bool profilesEnabled() const { return profiles_; }
+    Q_INVOKABLE void setProfilesEnabled(bool enabled) { setLayerEnabled("profiles", enabled); }
     bool tpoEnabled() const { return tpo_; }
     bool volumeProfileEnabled() const { return volumeProfile_; }
     bool ladderEnabled() const { return ladder_; }
@@ -201,6 +204,7 @@ public:
         bool* layer = nullptr;
         if (name == "heatmap") layer = &heatmap_;
         else if (name == "footprint") layer = &footprint_;
+        else if (name == "profiles") layer = &profiles_;
         else if (name == "tpo") layer = &tpo_;
         else if (name == "volumeProfile") layer = &volumeProfile_;
         else if (name == "ladder") layer = &ladder_;
@@ -302,6 +306,7 @@ private:
     bool heatmap_ = true;
     bool footprint_ = false;
     bool tpo_ = false;
+    bool profiles_ = false;
     bool volumeProfile_ = false;
     bool ladder_ = false;
     int ladderWidth_ = kLadderWidthPx;

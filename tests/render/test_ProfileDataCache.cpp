@@ -97,6 +97,31 @@ TEST(ProfileDataCache, SealedPrefixIsReusedWhenOnlyOpenTailChanges) {
     EXPECT_EQ(reset.profiles[0].volume.total, 300);
     EXPECT_EQ(reset.profiles[0].volume.coverage.live, 15);
 }
+TEST(ProfileDataCache, LastDataMinuteTracksSparseLiveSealedAndEmptySessions) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    const std::vector<p::ProfileSpec> specs{{T, T + 3*H}, {T + 3*H, T + 4*H}};
+    put(chunks, T);
+    const auto sealed = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(sealed.profiles[0].lastDataMinuteEndMs, T + H);
+    EXPECT_EQ(sealed.profiles[1].lastDataMinuteEndMs, 0); // empty future Live coverage is not data
+    cache.live("BTC-USD", {bar(T + H + 7*M), 1, false, false});
+    cache.live("BTC-USD", {bar(T + H + 2*M), 2, false, false}); // arrival order is irrelevant
+    auto empty = bar(T + H + 20*M, 0, 0); empty.count = 0; empty.rows.clear();
+    cache.live("BTC-USD", {empty, 3, false, false});
+    const auto live = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(live.profiles[0].lastDataMinuteEndMs, T + H + 8*M); // exact minute, not period end
+    cache.resetLive();
+    const auto reset = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(reset.profiles[0].lastDataMinuteEndMs, T + H); // retained sealed prefix supplies the edge
+    chunks.setBudget(0);
+    const auto warm = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(warm.profiles[0].profile, reset.profiles[0].profile);
+    EXPECT_EQ(warm.profiles[0].lastDataMinuteEndMs, T + H);
+    EXPECT_EQ(warm.folds, reset.folds);
+    cache.invalidate(key(T));
+    const auto gone = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(gone.profiles[0].lastDataMinuteEndMs, 0); // invalidation cannot retain a stale edge
+}
 TEST(ProfileDataCache, FrozenProductsAndUnknownProduct) {
     const std::vector<int64_t> ticks{1000,20,1,1,1,2,1};
     for (size_t i = 0; i < p::ProductTicks.size(); ++i) {

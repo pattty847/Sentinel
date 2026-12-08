@@ -304,6 +304,8 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
             s.footprintLayer = renderer->layers()->footprintEnabled();
             s.footprintSettings = chartAgentPort().footprintSettings();
             s.tpoLayer = renderer->layers()->tpoEnabled();
+            s.profilesLayer = renderer->layers()->profilesEnabled();
+            s.profileMeasure = chartAgentPort().profileLook()["profileMeasure"].toString();
             s.tpoLayout = renderer->tpo()->tpoLayout();
             s.tpoTheme = renderer->tpo()->tpoTheme();
             s.volumeProfileLayer = renderer->layers()->volumeProfileEnabled();
@@ -401,9 +403,10 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         }
         auto* header = m_context.heatmapDock() ? m_context.heatmapDock()->header() : nullptr;
         chartAgentPort().applyTpoLook(body.layers);
+        chartAgentPort().applyProfileLook(body.layers);
         for (auto it = body.layers.begin(); it != body.layers.end(); ++it) {
             const bool enabled = it.value().toBool();
-            if (ChartAgentPort::isTpoLookKey(it.key())) continue;
+            if (ChartAgentPort::isTpoLookKey(it.key()) || AgentApi::isLayerKey(it.key(), AgentApi::LayerKeyKind::ProfileLook)) continue;
             if (it.key() == "candles") {
                 m_context.setCandlesEnabled(enabled);
             } else {
@@ -426,6 +429,8 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         for (auto it = toggles.begin(); it != toggles.end(); ++it) layerState[it.key()] = it.value();
         const auto look = chartAgentPort().tpoLook();
         for (auto it = look.begin(); it != look.end(); ++it) layerState[it.key()] = it.value();
+        const auto profiles = chartAgentPort().profileLook();
+        for (auto it = profiles.begin(); it != profiles.end(); ++it) layerState[it.key()] = it.value();
         out.data["layers"] = layerState;
     }
     if (!out.viewportVersion) out.viewportVersion = chartAgentPort().snapshot(agentApiMetadata()).viewportVersion.value_or(0);

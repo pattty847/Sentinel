@@ -484,6 +484,15 @@ void HeaderStripModel::buildControlsMenu() {
     layer("controlsHeatmap", "Heatmap", "heatmap");
     layer("controlsFootprint", "Footprint", "footprint");
     layer("controlsTpo", "TPO", "tpo");
+    auto* profiles = m_controlsMenu->addAction("Profiles (new)");
+    profiles->setObjectName("controlsProfiles"); profiles->setCheckable(true);
+    connect(profiles, &QAction::triggered, this, [this](bool on) { emit profilesToggled(on); });
+    auto* measure = menuNamed(m_controlsMenu, "Profile measure", "controlsProfileMeasure");
+    for (const auto& value : {QStringLiteral("time"), QStringLiteral("volume")}) {
+        auto* action = measure->addAction(value == "time" ? "Time" : "Volume");
+        action->setCheckable(true); action->setData(value);
+        connect(action, &QAction::triggered, this, [this, value] { emit profileMeasureSelected(value); });
+    }
     layer("controlsVolumeProfile", "Volume profile", "volumeProfile");
     m_controlsMenu->addSeparator();
 
@@ -565,6 +574,11 @@ void HeaderStripModel::refreshControlsMenu() {
     action("controlsHeatmap")->setChecked(m_mode.heatmap);
     action("controlsFootprint")->setChecked(m_mode.footprint);
     action("controlsTpo")->setChecked(m_mode.tpo);
+    action("controlsProfiles")->setChecked(m_profiles);
+    action("controlsProfiles")->setEnabled(m_chartAttached);
+    auto* measure = m_controlsMenu->findChild<QMenu*>("controlsProfileMeasure");
+    measure->setEnabled(m_chartAttached);
+    for (auto* entry : measure->actions()) entry->setChecked(entry->data().toString() == m_profileMeasure);
     action("controlsVolumeProfile")->setChecked(m_mode.volumeProfile);
     for (QAction *a : m_timeframesMenu->actions()) {
         const int64_t ms = a->data().toLongLong();
@@ -851,4 +865,10 @@ bool HeaderStripModel::eventFilter(QObject *watched, QEvent *event) {
         });
     }
     return QObject::eventFilter(watched, event);
+}
+
+void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {
+    if (m_profiles == enabled && m_profileMeasure == measure) return;
+    m_profiles = enabled; m_profileMeasure = measure;
+    refreshControlsMenu();
 }

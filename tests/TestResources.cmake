@@ -59,7 +59,7 @@ set(_sentinel_fast_tests
     ChartViewControllerTests ChartCameraTests CandleIntervalTests CandleOverlayCpuTests
     PriceFitterTests LiveEdgeTests LivePlacementTests TimeframeCarryTests TimeframeSwitchTests
     ZoomControllerTests ViewCommandsTests FrameProducerTests ChartLayersTests
-    ChartLookSettingsTests LayerVisibilityTests ChartRenderSequenceTests
+    ChartLookSettingsTests LayerVisibilityTests ChartRenderSequenceTests ProfileRendererTests
     GridViewStateTests CandleBackfillStateTests CandleDataSourceTests
     CandleSeriesBufferTests AxisLayoutTests PriceAxisModelTests
     TpoProfileModelTests HeatmapCellQueryTests HeatmapLabelLayoutTests

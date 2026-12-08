@@ -453,9 +453,25 @@ Use `--root`, `--symbol`, `--symbols`, `--block-ms`, `--block-bytes`, `--fsync-b
 the other defaults. The launchd plist passes none of the queue or metrics options. See [the capture runbook](RAW_CAPTURE.md) for detached startup,
 SIGTERM shutdown, offline verification and the RAWL2 format.
 
-### Profile data consumer
+### Profile blocks
 
-`SENTINEL_PROFILE_DATA=1` enables the data-only session-profile feed for the process. It is off
-by default; unset or any other value keeps it off. With no enabled consumer it makes no history
-requests or live subscription, and `GET /api/v1/profiles` reports `disabled`. There is no settings
-UI or drawing yet; the profile layer will own activation when introduced.
+The chart controls menu offers **Profiles (new)** beside the old TPO layer. It is independently
+OFF by default and owns activation of `ProfileFeed`: disabling it releases its history wants and
+live subscription. `GET /api/v1/profiles` reports `disabled` while off. The standalone data feed
+still accepts `SENTINEL_PROFILE_DATA=1` for data-only consumers; an attached chart layer overrides
+that initial value with its own toggle.
+
+`ChartLookSettings.profiles` holds `measure` (`time` by default, or `volume`) and the outside,
+value-area and POC colours. The layer and measure are session-only and available through
+`POST /api/v1/layers` as `profiles` and `profileMeasure`. Changing measure uses the same immutable
+accumulators and does not refetch or refold. Statistics always use the frozen product tick.
+Time packs one block for each occupied period at each row, left from its calendar-session start.
+Volume draws continuous bars, normalized so the largest row spans the session's period count.
+All visible sessions share a time-derived 15-minute block width. The one-device-pixel gap fades
+linearly between block widths of 6 and 2 device pixels, disappearing below 2. Thin rows blend by
+their exact pixel coverage, except a subpixel POC occupies its centre's device pixel at full POC
+colour. Hole-only sessions retain normal colours with no hatch. A building session with data
+hatches its live right edge at the end of its newest minute with trade data, without dimming its
+body. This edge comes from the profile snapshot and does not depend on a rendering clock. Empty
+sessions draw nothing, including future sessions. Coverage state remains available in `/profiles`.
+Drawing is clipped to the price pane. The old TPO and volume-profile paths are unchanged.
