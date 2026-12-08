@@ -54,7 +54,7 @@ bool ProfileNode::allocate(Slot& slot, size_t count) {
     slot.bindings->setBindings({
         QRhiShaderResourceBinding::bufferLoad(0, QRhiShaderResourceBinding::FragmentStage, slot.rows.get()),
         QRhiShaderResourceBinding::uniformBuffer(1, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, slot.params.get())});
-    if (!slot.bindings->create()) { error("row bindings failed"); return false; }
+    if (!slot.bindings->create()) { slot.bindings.reset(); error("row bindings failed"); return false; }
     return true;
 }
 bool ProfileNode::pipeline(QRhiRenderTarget* target) {
