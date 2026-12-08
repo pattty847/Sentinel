@@ -28,7 +28,7 @@ This setting does not affect the Prometheus HTTP listener, which remains on `127
 
 **Server-authoritative (client cannot override):**
 
-- Chart timeframes and trade-overlay retention/grid
+- Chart timeframes and retained execution history
 - Order book tick size and band percent
 - Candle gating
 - Market data connection and TLS
@@ -291,7 +291,7 @@ See the default files `config/server_config.yaml` and `config/client_config.yaml
 ## Market profile (MP)
 
 The market profile is built from flow data (`ProfileStreamController`, the engine in
-`libs/core/profile`); the server-built TPO and volume profile are no longer requested or read. Its
+`libs/core/profile`); the server has no separate profile publisher. Its
 TPO look is configured here (`tpo:` in `client_config.yaml`):
 
 | Key | Default | Meaning |
@@ -418,28 +418,10 @@ These sections may be at the YAML root or under `server`. Server `heatmap.*` key
 are retired, with no aliases. Existing `data/heatmap` archives are untouched and
 no longer read or written. Deploying this change requires the owner present.
 
-## Trade overlays
-
-Server-built TPO and volume profile (no client reads them; they go in the server cutover) use an independent trade grid. Footprint cells use the
-flow grid. The server advertises these settings as `trade_overlays` in `server_config`:
-
-```yaml
-trade_overlays:
-  retention_columns: 8192
-  grid_height: 2048
-  tick_size: 5
-```
-
-The removed `footprint_timeframe_ms` and `grid_width` keys are ignored if present
-in an old config, like other unrecognized YAML keys; neither is advertised in
-`server_config`. Height is bounded to 2048. TPO uses its requested session and
-bracket duration, with at most 2048 session columns; the bracket must divide the session duration. Price rows descend
-from `max_price`, with `min_price = max_price - grid_height * tick_size`.
-The first successful publication anchors the grid on the latest retained trade
-(or a candle close for TPO history after restart), rounded to its own tick. The grid remains fixed for that subscription; requests
-may explicitly change `price_min`, `tick_size` and `rows`. Weekly and monthly TPO
-sessions use the same rows at a 5x / 10x tick, centred on this grid. Recording heatmap zoom,
-re-bands and tick changes do not change this grid.
+The `trade_overlays` section now contains only `retention_columns`, which controls
+the RAM tape used by trade-history replies and is advertised in `server_config`.
+The profile-only `grid_height` and `tick_size` settings have no readers or wire
+fields. Market profiles and footprint cells use recorded flow data.
 
 ## Standalone pristine capture
 

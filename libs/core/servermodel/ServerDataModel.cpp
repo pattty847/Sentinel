@@ -3,12 +3,8 @@
 // grid I/O, clock read, or hold allocation. Admission lateness is saved at arrival.
 // Forming candle snapshots run between model events and acquire only the
 // aggregator's shared state lock; they never alter candle publication.
-// Live VP/TPO scan the retained sorted session tape under m_tradeMutex using
-// lower_bound into O(rows) snapshots. The 250k trade cap is history-only; live
-// failures must produce edge-triggered trade_overlay errors.
 // Live/sealed flow comparisons re-bin rows to a common step; an hour chunk can
 // coarsen an otherwise equal minute because another minute is wide.
-#include "TradeOverlayPublisher.hpp"
 #include "ServerDataModel.hpp"
 #include "FlowStoreLag.hpp"
 #include "SentinelLogging.hpp"
@@ -554,53 +550,6 @@ std::vector<OHLCVBar> ServerDataModel::getHistory(const std::string& symbol, int
 std::optional<OHLCVBar> ServerDataModel::formingCandle(const std::string& symbol, int64_t timeframeMs) const {
     Q_ASSERT(QThread::currentThread() == thread());
     return m_aggregator ? m_aggregator->formingBar(symbol, timeframeMs) : std::nullopt;
-}
-
-trade_overlay::LiveSnapshot ServerDataModel::collectLiveOverlay(const trade_overlay::Request& request) const {
-    std::lock_guard lock(m_tradeMutex);
-    const auto it = m_recentTrades.find(request.symbol);
-    static const std::deque<RetainedTradeSample> empty;
-    return trade_overlay::aggregateLive(request, it == m_recentTrades.end() ? empty : it->second);
-}
-
-// Worker-only bounded snapshot. False means over budget, never a partial tape.
-bool ServerDataModel::collectOverlayTrades(const std::string& symbol, int64_t startMs,
-                                          int64_t endMs, size_t limit,
-                                          std::vector<RetainedTradeSample>& out,
-                                          int64_t* retainedFromMs, OverlayTradeBudget budget,
-                                          bool* budgetExceeded, size_t* heapOperations) const {
-    OverlayTradeSelection selection(startMs, endMs, limit, out, budget);
-    if (retainedFromMs) *retainedFromMs = 0;
-    if (budgetExceeded) *budgetExceeded = false;
-    if (heapOperations) *heapOperations = 0;
-    if (endMs <= startMs) return true;
-    {
-        std::lock_guard<std::mutex> lock(m_tradeMutex);
-        const auto it = m_recentTrades.find(symbol);
-        if (it == m_recentTrades.end()) return true;
-        if (budget == OverlayTradeBudget::Newest) {
-            // The tape is nearly chronological. Starting at the newest end
-            // avoids a heap replacement per trade while holding the ingest lock.
-            for (auto trade = it->second.rbegin(); trade != it->second.rend(); ++trade)
-                selection.add(*trade);
-        } else {
-            for (const auto& trade : it->second) {
-                if (!selection.add(trade)) {
-                    if (retainedFromMs) *retainedFromMs = selection.retainedFromMs();
-                    return false;
-                }
-            }
-        }
-    }
-    // Restore arrival order before the stable sort so timestamp ties remain
-    // identical to Reject when the whole window fits the budget.
-    if (budget == OverlayTradeBudget::Newest && !selection.budgetExceeded())
-        std::reverse(out.begin(), out.end());
-    selection.finish();
-    if (retainedFromMs) *retainedFromMs = selection.retainedFromMs();
-    if (budgetExceeded) *budgetExceeded = selection.budgetExceeded();
-    if (heapOperations) *heapOperations = selection.heapOperations();
-    return true;
 }
 
 ServerDataModel::TradeHistorySnapshot ServerDataModel::tradeHistorySnapshot(

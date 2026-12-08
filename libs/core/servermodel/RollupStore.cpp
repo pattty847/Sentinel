@@ -7,7 +7,6 @@
 // Running GUIs treat sealed 1m/1h/1d chunks as immutable. Tools rewriting closed-day
 // HMC2 minutes must invalidate that day's .shr rollups so serving rebuilds them.
 #include "RollupStore.hpp"
-#include "SessionManager.hpp"
 #include "../heatmap/TimeComposer.hpp"
 #include "SentinelLogging.hpp"
 #include <algorithm>
@@ -70,11 +69,33 @@ uint64_t fnv(uint64_t h, std::string_view s) {
 constexpr uint64_t kFnvSeed = 14695981039346656037ull;
 int64_t dayFloor(int64_t ms) { return floorDiv(ms, kDayMs) * kDayMs; }
 
+// Proleptic Gregorian calendar conversions (H. Hinnant's civil algorithms).
+// daysFromCivil(1970, 1, 1) == 0.
+inline int64_t daysFromCivil(int64_t y, int m, int d) {
+    y -= m <= 2 ? 1 : 0;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const int64_t yoe = y - era * 400;
+    const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+inline void civilFromDays(int64_t z, int64_t& y, int& m, int& d) {
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const int64_t doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    d = static_cast<int>(doy - (153 * mp + 2) / 5 + 1);
+    m = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
+    y = yoe + era * 400 + (m <= 2 ? 1 : 0);
+}
 
 std::string dayString(int64_t dayMs) {
     int64_t y = 0;
     int m = 0, d = 0;
-    SessionManager::detail::civilFromDays(floorDiv(dayMs, kDayMs), y, m, d);
+    civilFromDays(floorDiv(dayMs, kDayMs), y, m, d);
     char out[16];
     std::snprintf(out, sizeof out, "%04lld-%02d-%02d", static_cast<long long>(y), m, d);
     return out;
@@ -91,7 +112,7 @@ std::optional<int64_t> parseDay(std::string_view name) {
     };
     const int y = number(0, 4), m = number(5, 2), d = number(8, 2);
     if (y < 2000 || m < 1 || m > 12 || d < 1 || d > 31) return std::nullopt;
-    return SessionManager::detail::daysFromCivil(y, m, d) * kDayMs;
+    return daysFromCivil(y, m, d) * kDayMs;
 }
 // Size and modification time of a file; 0 when it does not exist.
 uint64_t fileIdentity(const std::filesystem::path& path) {

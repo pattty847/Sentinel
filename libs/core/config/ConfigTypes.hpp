@@ -22,9 +22,8 @@ struct ServerChartConfig {
 };
 
 struct ServerTradeOverlayConfig {
+    // Retained execution history used by trade-history replies.
     int retentionColumns = 5120;
-    int gridHeight = 2048;
-    double tickSize = 5.0;
 };
 
 struct ServerOrderBookConfig {

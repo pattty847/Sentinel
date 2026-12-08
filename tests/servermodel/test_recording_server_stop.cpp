@@ -1,6 +1,7 @@
 // Compile the private Session implementation here to exercise its actual queue
 // and close path without exposing transport internals in a production header.
 #include "protocol/StreamSession.hpp"
+#include "marketdata/rest/CoinbaseRestClient.hpp"
 #include "protocol/SentinelStreamServer.hpp"
 #include "protocol/ChunkWire.hpp"
 #include <QHostAddress>
@@ -312,72 +313,6 @@ struct RecordingServerStopTest {
         EXPECT_TRUE(error->write_queue_.empty());
         EXPECT_EQ(error->pendingWriteBytes_.load(), 0u);
     }
-    // Section 5/M8: domain cancels reach pagination; a cancelled TPO job has no reply.
-    static void checkOverlayCancels(SentinelStreamServer& server, ServerDataModel& model) {
-        server.m_running = true;
-        server.m_networkWorkers = std::make_unique<net::thread_pool>(2);
-        net::io_context ioc;
-        ssl::context tls(ssl::context::tls_server);
-        auto s = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
-        s->subscriptions_.insert("BTC-USD");
-        s->transportForTest_ = [](const auto&, bool, auto) {};
-        const nlohmann::json request{{"symbol", "BTC-USD"}, {"timeframe_ms", 60000},
-            {"count", 96}, {"end_time", 1791158400000LL}, {"request_id", "old"}};
-        s->requestOverlayHistory(request);
-        const auto stopped = s->overlayStopRequested("BTC-USD", s->tpoRequestFlag("old"));
-        const auto selectionStopped = s->overlayStopRequested("BTC-USD");
-        EXPECT_FALSE(stopped());
-        auto q = s->overlayHistory_.front();
-        q.nowMs = 1791244800000LL;
-        int fetches = 0;
-        auto fetch = [&](auto, auto, auto, auto) {
-            ++fetches;
-            s->cancelOverlayHistory({{"request_id", "old"}});
-            CandleFetchResult result; result.ok = true; result.candles.push_back({}); return result;
-        };
-        auto result = trade_overlay::fetchTpoCandles(q, 0, fetch, stopped);
-        EXPECT_EQ(fetches, 1);
-        EXPECT_FALSE(result.ok);
-        EXPECT_TRUE(result.candles.empty());
-        EXPECT_TRUE(stopped());
-        EXPECT_FALSE(selectionStopped());
-        auto next = request; next["request_id"] = "next";
-        s->requestOverlayHistory(next);
-        auto selected = next; selected["request_id"] = "selected"; selected["timeframe_ms"] = 300000;
-        fetches = 0;
-        result = trade_overlay::fetchTpoCandles(q, 0, [&](auto, auto, auto, auto) {
-            ++fetches; s->requestOverlayHistory(selected);
-            CandleFetchResult page; page.ok = true; page.candles.push_back({}); return page;
-        }, selectionStopped);
-        EXPECT_EQ(fetches, 1);
-        EXPECT_FALSE(result.ok);
-        EXPECT_TRUE(result.candles.empty());
-        EXPECT_TRUE(selectionStopped());
-        EXPECT_FALSE(s->overlayStopRequested("BTC-USD")());
-
-        // Occupy both workers so cancellation is guaranteed before this job begins.
-        std::promise<void> release, first, second;
-        auto gate = release.get_future().share();
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [&] { first.set_value(); gate.wait(); }));
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Network, [&] { second.set_value(); gate.wait(); }));
-        EXPECT_EQ(first.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
-        EXPECT_EQ(second.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
-        s->overlayHistory_.clear();
-        auto cancelled = selected; cancelled["request_id"] = "cancelled";
-        s->requestOverlayHistory(cancelled);
-        s->overlayHistoryTurn_ = true;
-        s->pumpOverlays();
-        EXPECT_TRUE(s->overlayBusy_);
-        s->cancelOverlayHistory({{"request_id", "cancelled"}});
-        release.set_value();
-        server.m_networkWorkers->join();
-        ioc.poll();
-        EXPECT_FALSE(s->overlayBusy_);
-        EXPECT_TRUE(s->write_queue_.empty());
-        EXPECT_EQ(s->pendingWriteBytes_.load(), 0u);
-        s->beginClose("overlay cancellation complete");
-        server.stop();
-    }
     static void checkOffloadPhases(SentinelStreamServer& server, ServerDataModel& model,
                                    bool close, bool expire, bool throws) {
         server.m_running = true;
@@ -423,177 +358,6 @@ struct RecordingServerStopTest {
         EXPECT_EQ(settled, expire ? 0 : 1);
         EXPECT_EQ(delivered, close || expire ? 0 : 1);
         server.stop();
-    }
-    static void checkClosedOverlaySettles(SentinelStreamServer& server, ServerDataModel& model) {
-        server.m_running = true;
-        server.m_diskWorkers = std::make_unique<net::thread_pool>(1);
-        net::io_context ioc;
-        ssl::context tls(ssl::context::tls_server);
-        auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
-        session->subscriptions_.insert("BTC-USD");
-        std::promise<void> release;
-        auto gate = release.get_future().share();
-        ASSERT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [gate] { gate.wait(); }));
-        session->pumpOverlays();
-        EXPECT_TRUE(session->overlayBusy_);
-        session->beginClose("overlay worker pending");
-        release.set_value();
-        server.m_diskWorkers->join();
-        ioc.poll();
-        EXPECT_FALSE(session->overlayBusy_);
-        EXPECT_TRUE(session->write_queue_.empty());
-        server.stop();
-    }
-    static void checkIndependentOverlays(SentinelStreamServer& server, ServerDataModel& model, double expectedVolume = 2) {
-        server.m_running = true;
-        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
-        net::io_context ioc;
-        ssl::context tls(ssl::context::tls_server);
-        auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
-        session->subscriptions_.insert("BTC-USD");
-        session->overlayState("BTC-USD");
-        session->write_queue_.push_back({"in-flight", false});
-        session->pendingWriteBytes_ = 9;
-        session->pumpOverlays();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        std::set<std::string> types;
-        bool tpoHasTrade = false;
-        double profileVolume = 0;
-        while (std::chrono::steady_clock::now() < deadline) {
-            ioc.restart(); ioc.poll();
-            for (const auto& write : session->write_queue_) {
-                if (write.payload == "in-flight") continue;
-                const auto message = nlohmann::json::parse(write.payload);
-                const auto type = message.value("type", "");
-                types.insert(type);
-                if (type == "volume_profile_slice") profileVolume = message.value("total_volume", 0.0);
-                if (type == "tpo_slice") {
-                    const auto letters = QByteArray::fromBase64(QByteArray::fromStdString(message.at("letters")));
-                    tpoHasTrade |= std::any_of(letters.begin(), letters.end(), [](char c) { return c != 0; });
-                }
-            }
-            if (types.contains("tpo_slice") &&
-                types.contains("volume_profile_slice")) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        EXPECT_EQ(types, (std::set<std::string>{"tpo_slice", "volume_profile_slice"}));
-        EXPECT_TRUE(types.contains("tpo_slice"));
-        EXPECT_TRUE(types.contains("volume_profile_slice"));
-        EXPECT_FALSE(types.contains("heatmap_slice"));
-        EXPECT_TRUE(tpoHasTrade);
-        EXPECT_DOUBLE_EQ(profileVolume, expectedVolume);
-        session->beginClose("overlay independence test");
-        server.stop();
-        ioc.restart(); ioc.poll();
-    }
-    static void checkLiveOverlayFailure(SentinelStreamServer& server, ServerDataModel& model, bool queueFull) {
-        server.m_running = true;
-        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
-        net::io_context ioc;
-        ssl::context tls(ssl::context::tls_server);
-        auto session = std::make_shared<Session>(tcp::socket(ioc), tls, model, &server);
-        session->subscriptions_.insert("BTC-USD");
-        auto& state = session->overlayState("BTC-USD");
-        state.request.grid.tick = 0; // Force a worker failure without sockets or REST.
-        session->write_queue_.push_back({"in-flight", false});
-        session->pendingWriteBytes_ = 9;
-        const auto pump = [&](bool refuse) {
-            if (refuse) server.m_pendingDiskTasks = 8;
-            session->pumpOverlays();
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-            while (session->overlayBusy_ && std::chrono::steady_clock::now() < deadline) {
-                ioc.restart(); ioc.poll();
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            }
-            EXPECT_FALSE(session->overlayBusy_);
-            // Immediate refusals also post their write onto the session executor.
-            ioc.restart(); ioc.poll();
-            if (refuse) server.m_pendingDiskTasks = 0;
-        };
-        const auto errors = [&] {
-            std::vector<nlohmann::json> result;
-            for (const auto& write : session->write_queue_) {
-                if (write.payload == "in-flight") continue;
-                auto message = nlohmann::json::parse(write.payload);
-                if (message["type"] == "error") result.push_back(std::move(message));
-            }
-            return result;
-        };
-        for (int i = 0; i < 3; ++i) pump(queueFull);
-        EXPECT_EQ(errors().size(), 1);
-        if (errors().size() == 1) {
-            const auto message = errors().front();
-            EXPECT_EQ(message["context"], "trade_overlay");
-            EXPECT_EQ(message["symbol"], "BTC-USD");
-            EXPECT_FALSE(message.contains("request_id"));
-            EXPECT_EQ(message["message"], queueFull ? "overlay worker queue full" : "overlay grid unavailable or invalid");
-        }
-        EXPECT_EQ(state.request.previousMs, 0);
-        // A different failure reports immediately, then also deduplicates.
-        for (int i = 0; i < 3; ++i) pump(!queueFull);
-        EXPECT_EQ(errors().size(), 2);
-        // A successful publish rearms the same error, for both failure paths.
-        state.request.grid = {32, 1, 120};
-        pump(false);
-        EXPECT_GT(state.request.previousMs, 0);
-        EXPECT_TRUE(state.lastLiveError.empty());
-        EXPECT_EQ(errors().size(), 2);
-        state.request.grid.tick = 0;
-        for (int i = 0; i < 3; ++i) pump(!queueFull);
-        EXPECT_EQ(errors().size(), 3);
-        session->beginClose("live overlay error test");
-        server.stop();
-        ioc.restart(); ioc.poll();
-    }
-    static void checkOverlayBounds(SentinelStreamServer& server, ServerDataModel& model) {
-        server.m_running = true;
-        server.m_diskWorkers = std::make_unique<net::thread_pool>(2);
-        std::promise<void> release, entered1, entered2;
-        auto gate = release.get_future().share();
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [&] { entered1.set_value(); gate.wait(); }));
-        EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [&] { entered2.set_value(); gate.wait(); }));
-        EXPECT_EQ(entered1.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
-        EXPECT_EQ(entered2.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
-        net::io_context ioc;
-        ssl::context ctx(ssl::context::tls_server);
-        auto session = std::make_shared<Session>(tcp::socket(ioc), ctx, model, &server);
-        session->subscriptions_.insert("BTC-USD");
-        session->overlayState("BTC-USD").request.grid.maxPrice = 120000;
-        const auto oldSelectionStopped = session->overlayStopRequested("BTC-USD");
-        EXPECT_FALSE(oldSelectionStopped());
-        session->requestOverlayHistory({{"symbol", "BTC-USD"}, {"timeframe_ms", 300000}, {"count", 2}, {"request_id", "selection"}});
-        EXPECT_TRUE(oldSelectionStopped());
-        const auto currentSelectionStopped = session->overlayStopRequested("BTC-USD");
-        EXPECT_FALSE(currentSelectionStopped());
-        server.m_running = false;
-        EXPECT_TRUE(currentSelectionStopped()); // shutdown is visible before executor drain
-        server.m_running = true;
-        session->overlayHistory_.clear();
-        session->write_queue_.push_back({"in-flight", false});
-        session->pendingWriteBytes_ = 9;
-        session->pumpOverlays();
-        EXPECT_TRUE(session->overlayBusy_);
-        EXPECT_EQ(server.m_pendingDiskTasks.load(), 3);
-        // A stalled worker never accumulates forming refreshes.
-        for (int i = 0; i < 100; ++i) session->pumpOverlays();
-        EXPECT_EQ(server.m_pendingDiskTasks.load(), 3);
-        nlohmann::json request = {{"symbol", "BTC-USD"}, {"timeframe_ms", 60000}, {"count", 2}};
-        for (int i = 0; i < 9; ++i) {
-            request["request_id"] = "bounded-" + std::to_string(i);
-            session->requestOverlayHistory(request);
-        }
-        EXPECT_EQ(session->overlayHistory_.size(), 8);
-        for (int i = 0; i < 5; ++i) EXPECT_TRUE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [] {}));
-        EXPECT_FALSE(server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, [] {})); // disk admission cap is eight
-        session->armOverlayTimer();
-        session->beginClose("overlay cancellation test");
-        EXPECT_TRUE(currentSelectionStopped());
-        EXPECT_TRUE(session->overlayHistory_.empty());
-        release.set_value();
-        server.m_diskWorkers->join(); // force the queued completion to race with the closed session
-        server.stop(); // joins scans/builds before owner/model destruction
-        ioc.run(); // late completion and cancelled timer must not publish
-        EXPECT_EQ(session->write_queue_.size(), 1);
     }
     static void checkCandlePages(ServerDataModel& model) {
         ServerConfig config;
@@ -749,15 +513,6 @@ TEST(RecordingServerStop, AdmissionLimitsHoldBeforeExecutorDrain) {
 }
 
 // Plan section 5: per-request and per-selection cancellation survive worker consolidation.
-TEST(TradeOverlayServer, DomainCancellationStopsPagingAndCancelledJobHasNoReply) {
-    int argc = 1; char name[] = "overlay-cancel"; char* argv[] = {name, nullptr};
-    QCoreApplication app(argc, argv);
-    ServerConfig config; config.recording.enabled = false; config.rollerShadow.enabled = false;
-    ServerDataModel model(config);
-    Authenticator auth("/nonexistent-overlay-credentials");
-    SentinelStreamServer server(model, auth, config, 0);
-    RecordingServerStopTest::checkOverlayCancels(server, model);
-}
 
 TEST(StreamOffload, PhasesKeepThreadLifetimeAndExceptionContract) {
     int argc = 1; char name[] = "offload-phases"; char* argv[] = {name, nullptr};
@@ -772,16 +527,6 @@ TEST(StreamOffload, PhasesKeepThreadLifetimeAndExceptionContract) {
                 SentinelStreamServer server(model, auth, config, 0);
                 RecordingServerStopTest::checkOffloadPhases(server, model, close, expire, throws);
             }
-}
-
-TEST(TradeOverlayServer, ClosedSessionStillSettlesWorkerBookkeeping) {
-    int argc = 1; char name[] = "overlay-settle"; char* argv[] = {name, nullptr};
-    QCoreApplication app(argc, argv);
-    ServerConfig config;
-    ServerDataModel model(config);
-    Authenticator auth("/private/tmp/sentinel-overlay-no-credentials");
-    SentinelStreamServer server(model, auth, config, 0);
-    RecordingServerStopTest::checkClosedOverlaySettles(server, model);
 }
 
 TEST(RecordingServerStop, ActiveDeliveryIsJoinedBeforeDelayedExecutorDrain) {
@@ -835,7 +580,6 @@ TEST(RecordingServerStop, ActiveDeliveryIsJoinedBeforeDelayedExecutorDrain) {
     executorRelease.set_value();
     EXPECT_EQ(stopped.wait_for(std::chrono::seconds(3)), std::future_status::ready);
 }
-
 
 TEST(RecordingServerStop, PrimarySourceCannotCreateARecorderOrLiveService) {
     int argc = 1;
@@ -893,17 +637,6 @@ TEST(RecordingServerStop, ActualServerStartStopStartRestoresLiveDelivery) {
         server.stop();
         EXPECT_FALSE(sub->active.load());
     }
-}
-
-TEST(TradeOverlayServer, BoundedWorkersHistoryAndCloseDiscardLatePublication) {
-    int argc = 1; char name[] = "overlay-queue"; char* argv[] = {name, nullptr};
-    QCoreApplication app(argc, argv);
-    ServerConfig config; config.recording.enabled = false;
-    ServerDataModel model(config);
-    QTemporaryDir dir;
-    Authenticator auth(dir.path().toStdString() + "/no-credentials");
-    SentinelStreamServer server(model, auth, config, 0);
-    RecordingServerStopTest::checkOverlayBounds(server, model);
 }
 
 TEST(RecordingServerStop, StalledCandleFetchIsJoinedBeforeServerDestruction) {
@@ -1365,14 +1098,8 @@ TEST(RecordingServerStop, AcceptRacingStopLeavesNoSessionBehind) {
     server.stop();
 }
 
-// Private retained-tape invariant, shared with the trade-overlay test fixture.
+// Trade-history retention is independent of the removed profile publishers.
 struct TradeOverlayModelTest {
-    static void seedBusy(ServerDataModel& model, int64_t now) {
-        std::lock_guard lock(model.m_tradeMutex);
-        auto& tape = model.m_recentTrades["BTC-USD"];
-        for (size_t i = 0; i <= trade_overlay::kMaxTrades; ++i)
-            tape.push_back({now - 1, 100, 2, AggressorSide::Buy});
-    }
     static int64_t retention(const ServerDataModel& model) { return model.m_tradeRetentionMs; }
 };
 
@@ -1395,7 +1122,7 @@ TEST(ServerChartConfig, NeutralKeysKeepDefaultsNormalizationAndRetention) {
         if (wrapped) file.write("server:\n");
         for (const auto& line : QByteArray("chart:\n  timeframes_ms: [2000, -1, 1000, 2000, 0]\n"
                 "  default_timeframe_ms: 3000\ntrade_overlays:\n  retention_columns: 2048\n"
-                "  grid_width: [ignored, removed]\n  grid_height: 17\n  footprint_timeframe_ms: [ignored, removed]\nrecording:\n  enabled: false\n").split('\n')) {
+                "recording:\n  enabled: false\n").split('\n')) {
             if (!line.isEmpty()) file.write(prefix + line + '\n');
         }
         file.close();
@@ -1404,7 +1131,6 @@ TEST(ServerChartConfig, NeutralKeysKeepDefaultsNormalizationAndRetention) {
         EXPECT_EQ(config.chart.timeframesMs, (std::vector<int64_t>{1000, 2000}));
         EXPECT_EQ(config.chart.defaultTimeframeMs, 3000);
         EXPECT_EQ(config.tradeOverlays.retentionColumns, 2048);
-        EXPECT_EQ(config.tradeOverlays.gridHeight, 17);
         ServerDataModel model(config);
         EXPECT_EQ(TradeOverlayModelTest::retention(model), 2 * 3000 * 2048);
         config.chart.defaultTimeframeMs = 0;
@@ -1426,9 +1152,7 @@ TEST(ServerChartConfig, WireUsesNeutralFieldsAndRetainsCapabilityFilter) {
     // Pin the complete config message: only these keys and values cross the wire.
     EXPECT_EQ(wire.dump(), (nlohmann::json{
         {"type", "server_config"}, {"schema_version", protocol::SentinelProtocol::kServerConfigSchemaVersion},
-        {"trade_overlays", {{"retention_columns", 8192},
-                            {"grid_height", config.tradeOverlays.gridHeight},
-                            {"tick_size", config.tradeOverlays.tickSize}}},
+        {"trade_overlays", {{"retention_columns", 8192}}},
         {"chart", {{"timeframes_ms", config.chart.timeframesMs},
                    {"served_timeframes_ms", {1000, 60000, 300000, 3600000, 5400000, 7200000}},
                    {"default_timeframe_ms", 60000}}},
@@ -1454,8 +1178,7 @@ TEST(ServerChartConfig, WireUsesNeutralFieldsAndRetainsCapabilityFilter) {
     EXPECT_EQ(wire.at("chart").at("served_timeframes_ms"),
               (std::vector<int64_t>{1000, 60000, 300000, 3600000, 5400000, 7200000}));
     EXPECT_EQ(wire.at("trade_overlays"), (nlohmann::json{
-        {"retention_columns", 8192},
-        {"grid_height", config.tradeOverlays.gridHeight}, {"tick_size", config.tradeOverlays.tickSize}}));
+        {"retention_columns", 8192}}));
     const auto& capability = wire.at("recording");
     EXPECT_TRUE(capability.at("available"));
     EXPECT_EQ(capability.at("layers"), (std::vector<std::string>{"near", "deep"}));
@@ -1485,67 +1208,4 @@ TEST(ServerChartConfig, ServedTimeframesAreEveryConfiguredTimeframeTheServerAnsw
     config.chart.defaultTimeframeMs = 60000;
     EXPECT_EQ(buildServerConfigPayload(config, true).at("chart").at("served_timeframes_ms"),
               (std::vector<int64_t>{100, 1000, 60000, 120000}));
-}
-
-TEST(TradeOverlayServer, RetainedTradesPublishOnlyTpoAndVolumeProfile) {
-    int argc = 1;
-    char name[] = "independent-overlays";
-    char* argv[] = {name, nullptr};
-    QCoreApplication app(argc, argv);
-    ServerConfig config;
-    config.recording.enabled = false;
-    config.tradeOverlays.gridHeight = 32;
-    config.tradeOverlays.tickSize = 1;
-    struct ClockModel : ServerDataModel {
-        using ServerDataModel::ServerDataModel;
-        int64_t exchangeNowMs() const override { return recording::kHmc2MinMs + 61000; }
-    } model(config);
-    EXPECT_EQ(model.metaObject()->indexOfSignal("heatmapSliceReady(HeatmapSlice)"), -1);
-    Trade trade{};
-    trade.product_id = "BTC-USD";
-    trade.price = 100;
-    trade.size = 2;
-    trade.side = AggressorSide::Buy;
-    trade.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(model.exchangeNowMs() - 1000));
-    model.onTrade(trade);
-    QTemporaryDir dir;
-    Authenticator auth(dir.path().toStdString() + "/no-credentials");
-    SentinelStreamServer server(model, auth, config, 0);
-    RecordingServerStopTest::checkIndependentOverlays(server, model);
-}
-
-TEST(TradeOverlayServer, LiveFailuresReachClientQueue) {
-    int argc = 1;
-    char name[] = "live-overlay-errors";
-    char* argv[] = {name, nullptr};
-    QCoreApplication app(argc, argv);
-    ServerConfig config;
-    config.recording.enabled = false;
-    ServerDataModel model(config);
-    QTemporaryDir dir;
-    Authenticator auth(dir.path().toStdString() + "/no-credentials");
-    for (bool queueFull : {false, true}) {
-        SentinelStreamServer server(model, auth, config, 0);
-        RecordingServerStopTest::checkLiveOverlayFailure(server, model, queueFull);
-    }
-}
-
-TEST(TradeOverlayServer, BusySessionPublishesFullVolumeThroughWorkerAndClientQueue) {
-    int argc = 1;
-    char name[] = "busy-live-overlay";
-    char* argv[] = {name, nullptr};
-    QCoreApplication app(argc, argv);
-    ServerConfig config;
-    config.recording.enabled = false;
-    config.tradeOverlays.gridHeight = 32;
-    config.tradeOverlays.tickSize = 1;
-    struct ClockModel : ServerDataModel {
-        using ServerDataModel::ServerDataModel;
-        int64_t exchangeNowMs() const override { return recording::kHmc2MinMs + 61000; }
-    } model(config);
-    TradeOverlayModelTest::seedBusy(model, model.exchangeNowMs());
-    QTemporaryDir dir;
-    Authenticator auth(dir.path().toStdString() + "/no-credentials");
-    SentinelStreamServer server(model, auth, config, 0);
-    RecordingServerStopTest::checkIndependentOverlays(server, model, 2 * (trade_overlay::kMaxTrades + 1));
 }

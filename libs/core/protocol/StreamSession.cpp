@@ -78,11 +78,9 @@ void Session::beginClose(const char* reason) {
     }
 
     disconnectModelSignals();
-    overlayTimer_.cancel();
     availabilityTimer_.cancel();
     candleTimer_.cancel();
     availability_.clear();
-    overlayHistory_.clear();
     for (const auto& [symbol, view] : rawViews_) view->active.store(false);
     rawViews_.clear();
     for (const auto& [id, view] : flowViews_) view->active.store(false);
@@ -140,19 +138,7 @@ void Session::dropSymbol(const std::string& symbol) {
         it->second->active.store(false);
         rawViews_.erase(it);
     }
-    if (const auto it = overlays_.find(symbol); it != overlays_.end())
-        it->second.cancelled->store(true);
-    overlays_.erase(symbol);
     availability_.erase(symbol);
-    std::erase_if(overlayHistory_, [&](const auto& q) {
-        if (q.symbol != symbol) return false;
-        // Queued pages never reach pumpOverlays(); release their cancel flags here.
-        if (const auto c = tpoRequestCancel_.find(q.requestId); c != tpoRequestCancel_.end()) {
-            c->second->store(true);
-            tpoRequestCancel_.erase(c);
-        }
-        return true;
-    });
     sLog_Data("Client unsubscribe: peer=" << peer_ << " symbol=" << sentinel::logging::logString(symbol)
               << " removed=" << removed << " subscriptions=" << subscriptions_.size());
 }
@@ -348,7 +334,6 @@ void Session::on_accept(beast::error_code ec) {
             });
         }
     }
-    armOverlayTimer();
     armAvailabilityTimer();
     do_read();
 }
@@ -401,8 +386,6 @@ void Session::handle_message(const std::string& msg) {
         {"chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleFlowChunkRequest(j); }},
         {"chunk_availability_subscribe", [](Session& s, const Json& j, const std::string&) { s.handleFlowAvailabilitySubscribe(j); }},
         {"heatmap_chunk_request", [](Session& s, const Json& j, const std::string&) { s.handleHeatmapChunkRequest(j); }},
-        {"tpo_history_request", [](Session& s, const Json& j, const std::string&) { s.requestOverlayHistory(j); }},
-        {"tpo_history_cancel", [](Session& s, const Json& j, const std::string&) { s.cancelOverlayHistory(j); }},
         {"candle_history_request", [](Session& s, const Json& j, const std::string&) { s.handleCandleHistoryRequest(j); }},
         {"trade_command", [](Session& s, const Json&, const std::string& msg) { s.handleTradeCommand(msg); }},
         {"algo_command", [](Session& s, const Json& j, const std::string&) { s.handleAlgoCommand(j); }},

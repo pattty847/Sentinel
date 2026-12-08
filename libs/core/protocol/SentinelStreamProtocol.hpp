@@ -21,8 +21,6 @@ constexpr int64_t kTradeHistoryMaxWindowMs = 3'600'000;
 constexpr uint32_t kTradeHistoryMaxTrades = 100'000;
 constexpr size_t kTradeHistoryMaxIdBytes = 128;
 constexpr size_t kTradeHistoryMaxFrameBytes = 48 * 1024 * 1024;
-constexpr int kTpoSchemaVersion = 1;
-constexpr int kVolumeProfileSchemaVersion = 1;
 }
 
 // Applies to live flow_bar messages after the client has observed a history page.

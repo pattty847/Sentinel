@@ -29,10 +29,6 @@ struct HeatmapChunkWireTest {
             recording::ChunkService::WatermarkFn{}, [] { return recording::kHmc2MinMs + 86'400'000; });
         server.m_running = true;
     }
-    static void liveOverlay(Session& session) {
-        session.overlayState("BTC-USD").request.grid = {32, 1, 120};
-        session.pumpOverlays();
-    }
     static bool disk(SentinelStreamServer& server, std::function<void()> job) {
         return server.submitHistoryTask(SentinelStreamServer::HistoryPool::Disk, std::move(job));
     }
@@ -189,29 +185,6 @@ TEST_F(HistoryPools, NetworkSaturationRefusesCandleButAcceptsDisk) {
     expectLocalReplies();
 }
 
-TEST_F(HistoryPools, GatedCandleRestLeavesLiveOverlayAvailable) {
-    ASSERT_NO_FATAL_FAILURE(blockRest());
-    Trade trade{};
-    trade.product_id = "BTC-USD";
-    trade.price = 100;
-    trade.size = 2;
-    trade.side = AggressorSide::Buy;
-    trade.timestamp = std::chrono::system_clock::time_point(std::chrono::milliseconds(model.exchangeNowMs()));
-    model.onTrade(trade);
-    HeatmapChunkWireTest::liveOverlay(*disk);
-    ASSERT_TRUE(until([&] { return diskFrames.size() >= 2; })) << "live overlay stalled behind gated REST";
-    std::set<std::string> types;
-    for (const auto& frame : diskFrames) {
-        const auto message = Json::parse(frame);
-        types.insert(message.at("type").get<std::string>());
-        EXPECT_EQ(message.at("symbol"), "BTC-USD");
-        if (message.at("type") == "volume_profile_slice") EXPECT_EQ(message.at("total_volume"), 2);
-    }
-    EXPECT_EQ(types, (std::set<std::string>{"tpo_slice", "volume_profile_slice"}));
-    for (auto& producer : producers)
-        EXPECT_EQ(producer.wait_for(0s), std::future_status::timeout);
-    EXPECT_TRUE(networkFrames.empty());
-}
 
 TEST_F(HistoryPools, StopJoinsBothPoolsWithBlockedJobs) {
     ASSERT_NO_FATAL_FAILURE(blockRest());

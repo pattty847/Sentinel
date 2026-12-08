@@ -59,8 +59,8 @@ buy/sell volume histogram per session, and the GPU blocks when a period is under
 subscribe to no live stream. When enabled, status is `building` before the first publication,
 `ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
 `unknown_product: no frozen profile tick`; no tick is guessed. `unit` follows `profileSession` (`day` by
-default, `week`, `month`); `zone` is the chart zone. The market profile is the only profile: the server-built
-TPO and volume profile are no longer requested.
+default, `week`, `month`); `zone` is the chart zone. The market profile is the only profile;
+the server has no separate profile publisher or REST candle fill.
 
 Each `profiles[]` entry contains numeric `startMs`, `endMs` (exclusive), `periodLenMs` (900000),
 `tickUnits`, `priceScale`, `baseScale`, `time`, `volume`, `coverage` and `periods` (`count` of
