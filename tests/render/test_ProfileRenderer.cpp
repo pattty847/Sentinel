@@ -16,6 +16,7 @@
 #include <QMenu>
 #include "widgets/HeaderStripModel.hpp"
 #include <QSignalSpy>
+#include <QTest>
 #include <QQuickWindow>
 #include <QSGClipNode>
 #include <set>
@@ -413,6 +414,35 @@ TEST(ProfileScene, UnchangedFramesDoNotReconcileAndCachedConversionsOwnTheirSour
     // scene; the cached conversion keeps its source alive, so no new profile can take its address.
     all.reset();
     EXPECT_FALSE(held.expired());
+}
+TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
+    chart::ChartLayers layers; chart::LayerVisibility visibility;
+    int updates = 0;
+    visibility.requestUpdate = [&updates] { ++updates; };
+    auto& layer = layers.profiles;
+    int64_t now = Start + Day - 30; // 30 ms before midnight, nothing else happens
+    layer.presentation().clock = [&now] { return now; };
+    layer.presentation().look = pr::Look::Blocks;
+    layer.bind(layers.profileFeed, visibility);
+    visibility.setProfilesEnabled(true);
+    auto scene = std::make_shared<ProfileSnapshot>(); scene->symbol = "BTC-USD";
+    scene->profiles.push_back(profile_scene::result(Start, Coverage::Building));
+    layer.mailbox().post(scene);
+    layer.armLiveBoundary(scene);
+    ASSERT_TRUE(layer.liveBoundaryArmed());
+    const auto f = frame();
+    layer.sync(f);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    layer.updateNodes(f, context);
+    ASSERT_EQ(layer.node()->profiles().entries().size(), 1u);
+    EXPECT_GE(layer.node()->profiles().entries()[0].projection.liveEdge, 0);
+    const int before = updates;
+    now = Start + Day + 1; // midnight passes with no publication and no input
+    QTRY_VERIFY_WITH_TIMEOUT(updates > before, 2000);
+    layer.sync(f); layer.updateNodes(f, context);
+    EXPECT_LT(layer.node()->profiles().entries()[0].projection.liveEdge, 0) << "yesterday's mark is gone";
 }
 TEST(ProfileControls, HeaderToggleEnablesTheFeed) {
     HeaderStripModel header; header.setChartAttached(true);

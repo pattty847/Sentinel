@@ -6,20 +6,44 @@
 #include "render/CandlePixelGeometry.hpp"
 #include "render/profile/ProfileNode.hpp"
 #include "SentinelLogging.hpp"
+#include <QDateTime>
+#include <climits>
 
 namespace chart {
 void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
     const auto apply = [this, &feed, &visibility] {
         presentation_.enabled = visibility.profilesEnabled();
         feed.setEnabled(presentation_.enabled);
+        armLiveBoundary(feed.data());
     };
     QObject::connect(&visibility, &LayerVisibility::layerVisibilityChanged, &connections_, apply);
     QObject::connect(&feed, &ProfileFeed::profilesChanged, &connections_, [this, &feed, visibility = QPointer<LayerVisibility>(&visibility)] {
         mailbox_.post(feed.data());
+        armLiveBoundary(feed.data());
+        if (visibility && visibility->requestUpdate) visibility->requestUpdate();
+    });
+    liveBoundary_.setSingleShot(true);
+    QObject::connect(&liveBoundary_, &QTimer::timeout, &connections_, [this, &feed, visibility = QPointer<LayerVisibility>(&visibility)] {
+        armLiveBoundary(feed.data());
         if (visibility && visibility->requestUpdate) visibility->requestUpdate();
     });
     apply();
     mailbox_.post(feed.data());
+}
+void ProfileLayer::armLiveBoundary(const ProfileSnapshotPtr& snapshot) {
+    // GUI thread. An idle chart must still redraw when the wall clock leaves the live session,
+    // so the live mark moves to the new day (or clears) at midnight without new data or input.
+    liveBoundary_.stop();
+    if (!presentation_.enabled || !snapshot) return;
+    const int64_t now = presentation_.clock ? presentation_.clock() : QDateTime::currentMSecsSinceEpoch();
+    for (const auto& r : snapshot->profiles) {
+        if (!r.profile) continue;
+        const auto& spec = r.profile->data().spec;
+        if (spec.t0 <= now && now < spec.t1) {
+            liveBoundary_.start(int(std::min<int64_t>(spec.t1 - now, INT_MAX)));
+            return;
+        }
+    }
 }
 void ProfileLayer::onRootRebuilt() { gate_ = nullptr; clip_ = nullptr; node_ = nullptr; tpo_.onRootRebuilt(); }
 QSGNode* ProfileLayer::createContainer() {

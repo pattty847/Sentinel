@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QSGClipNode>
 #include <QSGOpacityNode>
+#include <QTimer>
 
 namespace profile_render { class ProfileNode; }
 namespace chart {
@@ -30,6 +31,9 @@ public:
     const profile_render::ProfileNode* node() const { return node_; }
     const TpoOverlayRenderer& tpo() const { return tpo_; }
     bool squares() const { return squares_; }
+    bool liveBoundaryArmed() const { return liveBoundary_.isActive(); }
+    // Arms a single-shot redraw at the live session's end (see ProfileLayer.cpp).
+    void armLiveBoundary(const ProfileSnapshotPtr&);
 private:
     void applyStyle();
     const HeatmapLayer* text_ = nullptr;
@@ -43,6 +47,7 @@ private:
     profile_render::TpoScene scene_;
     TpoOverlayRenderer::Style style_;
     bool styled_ = false, squares_ = false;
+    QTimer liveBoundary_;
     QObject connections_; // destroyed first: no callback can outlive this layer
 };
 } // namespace chart
