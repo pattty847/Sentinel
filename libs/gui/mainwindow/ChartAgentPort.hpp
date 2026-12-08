@@ -20,6 +20,8 @@ public:
     std::pair<int64_t, int64_t> flowViewWindow() const;
     int64_t cvdHistoryAnchor(int64_t start, int64_t timeframe) const;
     QJsonObject profileSnapshot() const;
+    void applyProfileLook(const QJsonObject&) const;
+    QJsonObject profileLook() const;
     QJsonObject footprintSettings() const;
     static QJsonObject footprintPatch(const QJsonObject&);
     void applyFootprintSettings(const QJsonObject&) const;

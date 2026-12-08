@@ -62,6 +62,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     if (m_renderer) {
         disconnect(m_renderer, nullptr, this, nullptr);
         disconnect(m_renderer->layers(), nullptr, this, nullptr);
+        disconnect(&m_renderer->candles()->profiles, nullptr, this, nullptr);
     }
     m_renderer = renderer;
     if (!renderer) {
@@ -87,6 +88,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     connect(renderer->tpo(), &chart::ChartTpoQml::tpoConfigChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, &HeatmapChartControls::scheduleSync);
+    connect(&renderer->candles()->profiles, &chart::ProfileLookSettings::changed, this, &HeatmapChartControls::scheduleSync);
     if (auto *layer = renderer->gpuHeatmapLayer()) {
         using Layer = heatmap::gpu::HeatmapGpuLayer;
         connect(layer, &Layer::symbolChanged, this, &HeatmapChartControls::updateSensitivityContext);
@@ -202,6 +204,12 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
     connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
+    connect(header, &HeaderStripModel::profilesToggled, this, [this](bool enabled) {
+        if (m_renderer) m_renderer->layers()->setProfilesEnabled(enabled);
+    });
+    connect(header, &HeaderStripModel::profileMeasureSelected, this, [this](const QString& measure) {
+        if (m_renderer) m_renderer->candles()->profiles.setMeasure(measure);
+    });
     connect(header, &HeaderStripModel::tpoSessionSelected, this, [this](int session) {
         if (m_renderer) m_renderer->tpo()->setTpoSessionType(session);
     });
@@ -583,6 +591,8 @@ void HeatmapChartControls::syncNow() {
                                  : heatmap::gpu::HeatmapGpuLayer::SensitivityRange{s.sensitivityMin, s.sensitivityMax};
         m_header->setLiquidityRange(range.valid ? range.lo : 0, range.valid ? range.hi : 0, drawn.min, drawn.max);
         m_header->setChartAttached(bool(m_renderer));
+        m_header->setProfileState(m_renderer && m_renderer->layers()->profilesEnabled(),
+                                  m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         if (m_renderer) {
             m_header->setTpoState(m_renderer->tpo()->tpoSessionType(), m_renderer->tpo()->tpoLayout());
             m_header->setCandleStyle(m_renderer->candles()->candleStyle());

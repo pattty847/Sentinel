@@ -55,7 +55,7 @@ QJsonValue list(std::optional<QList<qint64>> values) {
 // POST /api/v1/layers keys. validateControl and GET /api/v1/schema read this table. A
 // Setting key is a heatmap chart setting: its validation, default and description come
 // from the settings table (heatmap::applySettingsPatch, heatmap::settingsSchema).
-enum class LayerKind { Toggle, Look, Setting };
+enum class LayerKind { Toggle, Look, Setting, ProfileLook };
 struct LayerDef {
     const char* key;
     LayerKind kind;
@@ -70,6 +70,8 @@ const std::vector<LayerDef>& layerDefs() {
         {"heatmap", LayerKind::Toggle, true, false, {}, "Heatmap primary layer, this session."},
         {"candles", LayerKind::Toggle, true, false, {}, "Candles, this session."},
         {"footprint", LayerKind::Toggle, false, false, {}, "Footprint cells primary layer, this session."},
+        {"profiles", LayerKind::Toggle, false, false, {}, "Calendar profile blocks, this session; owns the profile feed."},
+        {"profileMeasure", LayerKind::ProfileLook, "time", false, {"time", "volume"}, "Profile blocks measure; uses the same accumulated data without fetching or folding."},
         {"tpo", LayerKind::Toggle, false, false, {}, "TPO profile primary layer, this session."},
         {"volumeProfile", LayerKind::Toggle, false, false, {}, "Volume profile primary layer, this session."},
         {"ladder", LayerKind::Toggle, false, false, {}, "Chart-edge book ladder strip, this session; the saved choice is showLadder in heatmap settings."},
@@ -100,7 +102,9 @@ QString joinOr(const QStringList& values) {
 
 bool isLayerKey(const QString& key, LayerKeyKind kind) {
     const auto* def = findLayer(key);
-    return def && def->kind == (kind == LayerKeyKind::Setting ? LayerKind::Setting : LayerKind::Look);
+    const auto expected = kind == LayerKeyKind::Setting ? LayerKind::Setting :
+        kind == LayerKeyKind::ProfileLook ? LayerKind::ProfileLook : LayerKind::Look;
+    return def && def->kind == expected;
 }
 
 QJsonObject schemaJson() {
@@ -540,7 +544,7 @@ ControlValidation validateControl(const Request& request, const std::optional<QL
             if (def->kind == LayerKind::Setting) {
                 heatmap::HeatmapChartSettings settings;
                 error = heatmap::applySettingsPatch(settings, {{key, v}});
-            } else if (def->kind == LayerKind::Look) {
+            } else if (def->kind == LayerKind::Look || def->kind == LayerKind::ProfileLook) {
                 if (!v.isString() || !def->values.contains(v.toString())) error = key + " must be " + joinOr(def->values);
             } else if (!v.isBool()) error = "Layer values must be boolean";
             if (!error.isEmpty()) {
@@ -650,6 +654,8 @@ QJsonObject stateJson(const StateSnapshot& s) {
             {"footprintNumbers", s.footprintSettings.value("footprintNumbers")}, {"tpo", boolean(s.tpoLayer)},
             {"volumeProfile", boolean(s.volumeProfileLayer)}, {"ladder", boolean(s.ladderLayer)},
             {"wallRadar", boolean(s.wallRadarLayer)},
+            {"profiles", boolean(s.profilesLayer)},
+            {"profileMeasure", s.profileMeasure ? QJsonValue(*s.profileMeasure) : QJsonValue()},
             {"tpoLayout", s.tpoLayout ? QJsonValue(*s.tpoLayout) : QJsonValue()},
             {"tpoTheme", s.tpoTheme ? QJsonValue(*s.tpoTheme) : QJsonValue()}}}
     };

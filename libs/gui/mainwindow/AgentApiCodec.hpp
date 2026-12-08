@@ -41,7 +41,7 @@ ControlValidation validateControl(const Request& request, const std::optional<QL
                                   const QJsonObject& currentDocks = {});
 void applyAdvertisedServerConfig(StateSnapshot& snapshot, const ServerConfig& config);
 // POST /api/v1/layers keys that are heatmap chart settings, or TPO look strings.
-enum class LayerKeyKind { Setting, TpoLook };
+enum class LayerKeyKind { Setting, TpoLook, ProfileLook };
 bool isLayerKey(const QString& key, LayerKeyKind kind);
 // GET /api/v1/schema data: {heatmapSettings: {key: entry}, layers: {key: entry}}, generated from
 // the tables that validate POST /api/v1/heatmap/settings and POST /api/v1/layers.

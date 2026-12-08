@@ -576,3 +576,9 @@ target_include_directories(test_pane_layout PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui
 target_link_libraries(test_pane_layout PRIVATE GTest::gtest_main)
 add_test(NAME PaneLayoutTests COMMAND test_pane_layout)
 set_tests_properties(PaneLayoutTests PROPERTIES LABELS "render;fast")
+
+add_executable(test_ProfileRenderer test_ProfileRenderer.cpp)
+target_include_directories(test_ProfileRenderer PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_ProfileRenderer PRIVATE GTest::gtest sentinel_gui_lib Qt6::GuiPrivate Qt6::Test)
+add_test(NAME ProfileRendererTests COMMAND test_ProfileRenderer)
+set_tests_properties(ProfileRendererTests PROPERTIES LABELS "render;profile;fast")

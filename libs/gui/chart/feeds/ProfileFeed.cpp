@@ -1,4 +1,5 @@
 #include "ProfileFeed.hpp"
+#include "chart/shell/ProfileLookSettings.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "datasources/RemoteGridDataSource.hpp"
 #include "models/DisplayTime.hpp"
@@ -28,7 +29,10 @@ ProfileFeed::ProfileFeed() : enabled_(qEnvironmentVariable("SENTINEL_PROFILE_DAT
 ProfileFeed::~ProfileFeed() { if (controller_) controller_->clearSelection(); }
 void ProfileFeed::setController(ProfileStreamController* controller) {
     if (controller_ && controller_ != controller) controller_->clearSelection();
-    controller_ = controller; refresh();
+    disconnect(changed_);
+    controller_ = controller;
+    if (controller_) changed_ = connect(controller_, &ProfileStreamController::profilesChanged, this, &ProfileFeed::profilesChanged);
+    refresh(); emit profilesChanged();
 }
 void ProfileFeed::bind(ChartViewController& view) {
     ports_.symbol = [&view] { return view.session().symbol; };
@@ -53,7 +57,8 @@ void ProfileFeed::setEnabled(bool enabled) {
     if (enabled_ == enabled) return;
     enabled_ = enabled;
     if (!enabled_) { timer_.stop(); if (controller_) controller_->clearSelection(); }
-    else refresh();
+    else { refresh(); }
+    emit profilesChanged();
 }
 void ProfileFeed::onFrameChanged() { if (enabled_ && !timer_.isActive()) timer_.start(0); }
 void ProfileFeed::refresh() {
@@ -62,6 +67,16 @@ void ProfileFeed::refresh() {
     const auto [from, to] = ports_.window();
     controller_->setViewport(ports_.symbol(), from, to, ports_.zone(), unit_);
 }
+ProfileSnapshotPtr ProfileFeed::data() const {
+    if (!enabled_ || !controller_) return {};
+    const auto data = controller_->snapshot();
+    // The controller keeps the previous publication during a selection change.
+    if (ports_.symbol && data->symbol != ports_.symbol().toStdString()) return {};
+    return data;
+}
+void ProfileFeed::setLookSettings(ProfileLookSettings* look) { look_ = look; }
+QString ProfileFeed::measure() const { return look_ ? look_->measure() : QStringLiteral("time"); }
+void ProfileFeed::setMeasure(const QString& value) { if (look_) look_->setMeasure(value); }
 QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {
     const auto& d = result.profile->data();
     const auto& c = d.coverage;

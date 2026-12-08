@@ -5,6 +5,7 @@ void registerChartLayers(LayerRegistry& registry, ChartLayers& owned) {
     registry.add(owned.footprintCells, FrameProfiler::Overlays);
     registry.add(owned.vp, FrameProfiler::Overlays, LayerPlane::Profiles);
     registry.add(owned.tpo, FrameProfiler::Overlays, LayerPlane::Profiles);
+    registry.add(owned.profiles, FrameProfiler::Overlays, LayerPlane::Profiles);
     registry.add(owned.priceLine, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.ladder, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.text, FrameProfiler::TextEnd, LayerPlane::Foreground);

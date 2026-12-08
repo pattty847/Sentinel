@@ -1,5 +1,6 @@
 #pragma once
 #include "chart/layers/TradeLayers.hpp"
+#include "chart/layers/ProfileLayer.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
 #include "chart/layers/HeatmapLayer.hpp"
@@ -22,10 +23,12 @@ struct ChartLayers {
     LayerRegistry registry;
     BookLadderFeed ladderFeed{ladder.mailbox()};
     FlowFeed flowFeed{footprintCells.mailbox()};
+    ProfileLayer profiles;
     ProfileFeed profileFeed;
     CvdFeed cvdFeed{panes->cvd->mailbox(), panes->cvd->presentation()};
     void bindFlowFeeds(ChartViewController& view, const PublishedFrame& frames, LayerVisibility& visibility, ChartTpoQml& tpoSettings, CandleBufferSource& candles) {
         profileFeed.bind(view);
+        profiles.bind(profileFeed, visibility);
         flowFeed.bind(view, frames, visibility, footprintCells.presentation());
         cvdFeed.bind(view, frames, visibility, tpoSettings);
         text.bindCandles(view, candles, visibility);

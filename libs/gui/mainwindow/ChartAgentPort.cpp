@@ -101,6 +101,13 @@ void ChartAgentPort::bindFlowSource(IGridDataSource& source) const {
 QJsonObject ChartAgentPort::profileSnapshot() const {
     return profiles_ ? profiles_->snapshot() : QJsonObject{{"status", "unavailable"}};
 }
+void ChartAgentPort::applyProfileLook(const QJsonObject& patch) const {
+    if (profiles_ && patch.contains("profileMeasure")) profiles_->setMeasure(patch["profileMeasure"].toString());
+}
+QJsonObject ChartAgentPort::profileLook() const {
+    return {{"profiles", layers_ && layers_->profilesEnabled()},
+            {"profileMeasure", profiles_ ? profiles_->measure() : QStringLiteral("time")}};
+}
 QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};
     return {{"flowFooter", layers_->flowFooter()}, {"cvdStripPx", layers_->cvdStripPx()}, {"cvdReset", layers_->cvdReset()}, {"cvdStyle", layers_->cvdStyle()}, {"cvdFillAnchor", layers_->cvdFillAnchor()},

@@ -96,6 +96,11 @@ set(GRID_CORE_SOURCES
     chart/layers/FlowFooterLayer.cpp
     chart/feeds/FlowFeed.cpp
     chart/feeds/ProfileFeed.cpp
+    chart/layers/ProfileLayer.cpp
+    chart/shell/ProfileLookSettings.hpp
+    render/profile/ProfileGeometry.cpp
+    render/profile/ProfileState.cpp
+    render/profile/ProfileNode.cpp
     chart/layers/FootprintCellsLayer.cpp
     chart/feeds/BookLadderFeed.cpp
     chart/feeds/LadderTracker.cpp
@@ -571,3 +576,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(sentinel_lab_lib PRIVATE -Wall -Wextra -Wno-unused-parameter)
     target_compile_options(sentinel_heatmap_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
+
+qt_add_shaders(sentinel_gui_lib profile_shaders
+    GLSL "440"
+    HLSL 50
+    MSL 12
+    PREFIX "/profile"
+    BASE "render/profile"
+    FILES render/profile/profile.vert render/profile/profile.frag
+)

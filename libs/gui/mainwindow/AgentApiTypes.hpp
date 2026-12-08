@@ -102,6 +102,8 @@ struct StateSnapshot {
     std::optional<bool> footprintLayer;
     QJsonObject footprintSettings;
     std::optional<bool> tpoLayer;
+    std::optional<bool> profilesLayer;
+    std::optional<QString> profileMeasure;
     std::optional<bool> volumeProfileLayer;
     std::optional<bool> ladderLayer;
     std::optional<bool> wallRadarLayer;

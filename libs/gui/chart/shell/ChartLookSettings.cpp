@@ -10,6 +10,13 @@
 #include <cmath>
 
 namespace chart {
+ChartLookSettings::ChartLookSettings(ChartLayers& layers) : profiles(layers.profiles.presentation()), layers_(layers) {
+    profiles.setOutsideColor(profileOutside());
+    profiles.setValueAreaColor(profileValueArea());
+    profiles.setPocColor(profilePoc());
+    layers.profileFeed.setLookSettings(&profiles);
+    connect(&profiles, &ProfileLookSettings::changed, this, [this] { update(); });
+}
 void ChartLookSettings::setInitialTone(const ClientConfig& config) {
     gamma_ = config.heatmap.gamma;
     contrast_ = config.heatmap.contrast;

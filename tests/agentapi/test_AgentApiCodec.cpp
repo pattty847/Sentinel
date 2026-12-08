@@ -742,7 +742,7 @@ TEST(AgentApiSchema, LayersSchemaListsExactlyTheAcceptedKeys) {
     const auto schema = schemaJson();
     const auto layers = schema["layers"].toObject();
     const auto settings = schema["heatmapSettings"].toObject();
-    QStringList expected{"heatmap", "candles", "footprint", "tpo", "volumeProfile", "ladder", "wallRadar", "tpoLayout",
+    QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "tpo", "volumeProfile", "ladder", "wallRadar", "tpoLayout",
                          "tpoTheme", "tpoPreset", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor",
                          "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
     expected.sort();
@@ -892,4 +892,18 @@ TEST(AgentApiProfiles, ReadOnlyActiveSymbolRoute) {
     EXPECT_EQ(validateQuery({"GET", "/api/v1/profiles", "guess=true"}, "BTC-USD").status, 400);
     RequestParser write;
     EXPECT_EQ(write.feed("POST /api/v1/profiles HTTP/1.1\r\nHost: localhost\r\n\r\n").status, 405);
+}
+
+TEST(AgentApiProfiles, ValidatesAndDescribesLayerControls) {
+    using namespace AgentApi;
+    const auto post = [](const QByteArray& body) { return validateControl({"POST", "/api/v1/layers", {}, body}, std::nullopt); };
+    EXPECT_EQ(post(R"({"profiles":true,"profileMeasure":"volume"})").status, 200);
+    EXPECT_EQ(post(R"({"profileMeasure":"time"})").status, 200);
+    EXPECT_EQ(post(R"({"profiles":1})").status, 422);
+    EXPECT_EQ(post(R"({"profileMeasure":"letters"})").status, 422);
+    const auto schema = schemaJson()["layers"].toObject();
+    EXPECT_FALSE(schema["profiles"].toObject()["default"].toBool(true));
+    EXPECT_EQ(schema["profileMeasure"].toObject()["default"].toString(), "time");
+    EXPECT_TRUE(isLayerKey("profileMeasure", LayerKeyKind::ProfileLook));
+    EXPECT_FALSE(isLayerKey("profileMeasure", LayerKeyKind::TpoLook));
 }

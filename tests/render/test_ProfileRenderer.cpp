@@ -1,0 +1,197 @@
+#include "ProfileRenderFixture.hpp"
+#include "chart/layers/ChartLayers.hpp"
+#include "chart/shell/ChartLookSettings.hpp"
+#include "chart/shell/LayerVisibility.hpp"
+#include "chart/core/ChartFrame.hpp"
+#include "chart/core/PublishedFrame.hpp"
+#include "chart/core/FrameAck.hpp"
+#include "chart/core/ChartViewController.hpp"
+#include "mainwindow/ChartAgentPort.hpp"
+#include "render/profile/ProfileNode.hpp"
+#include <QApplication>
+#include <QMenu>
+#include "widgets/HeaderStripModel.hpp"
+#include <QSignalSpy>
+#include <gtest/gtest.h>
+
+using namespace profile_scene;
+namespace pr = profile_render;
+namespace {
+struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
+    bool attached() const override { return false; }
+    chart::SurfaceFacts surface() const override { return {}; }
+    double drawnTick() const override { return 0; }
+    double priceScale() const override { return 0; }
+
+    bool priceScaleCurrent() const override { return false; }
+    chart::SpanLimits limits() const override { return {}; }
+    int64_t liveAnchorMs() const override { return 0; }
+    int64_t liveOpenEndMs() const override { return 0; }
+    int64_t oldestAvailableMs() const override { return 0; }
+    double recentMidPrice() const override { return 0; }
+    std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
+    int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 0; }
+
+    void setView(const heatmap::gpu::ViewWindow&, bool) override {}
+};
+chart::ChartFrame frame(const chart_raster::RasterCamera& cam = camera()) {
+    chart::ChartFrame f; f.context.raster = cam;
+    f.context.surfaceBounds = {0, 0, 640, 240}; f.context.itemBounds = f.context.surfaceBounds;
+    return f;
+}
+TEST(ProfileGeometry, StatisticsClassesStayFixedAtThreeZooms) {
+    const auto result = profile_scene::result();
+    for (const auto measure : {pr::Measure::Time, pr::Measure::Volume}) {
+        const auto data = pr::buildRows(result, measure);
+        const auto& va = (measure == pr::Measure::Time ? result.time : result.volume).valueArea;
+        ASSERT_TRUE(va);
+        for (const auto& cam : {camera(), camera(640, 240, 1, 4, 4000), camera(640, 240, 2, 12, 16000)}) {
+            const auto projection = pr::project(data, result.profile->data().spec, cam, {0, 0, 640, 240});
+            ASSERT_TRUE(projection.valid());
+            for (size_t r = 0; r < data.values.size(); ++r) {
+                const auto absolute = result.profile->data().extent->highRow - int64_t(r);
+                const auto want = absolute == va->poc ? pr::RowClass::Poc :
+                    absolute >= va->lowRow && absolute <= va->highRow ? pr::RowClass::ValueArea : pr::RowClass::Outside;
+                EXPECT_EQ(data.values[r].category, uint32_t(want));
+            }
+        }
+    }
+}
+TEST(ProfileGeometry, SubpixelRowsConserveEveryRowsCoverage) {
+    // Thousands of rows per pixel, uneven phases, distinct classes; no sampling cap.
+    for (const double height : {0.4, 0.07, 0.0004}) {
+        std::vector<pr::Row> rows(101);
+        for (size_t r = 0; r < rows.size(); ++r) rows[r] = {2, uint32_t(r % 3)};
+        std::array<double, 3> total{};
+        for (int pixel = -1; pixel <= int(std::ceil(rows.size() * height + 0.37)); ++pixel) {
+            const double lo = (pixel - 0.37) / height;
+            const auto actual = pr::coverage(rows, pr::Measure::Time, 0, {0, lo, 1, 1 / height});
+            std::array<double, 3> expected{};
+            for (size_t r = 0; r < rows.size(); ++r) {
+                const double top = 0.37 + r * height;
+                expected[r % 3] += std::max(0.0, std::min(double(pixel + 1), top + height) - std::max(double(pixel), top));
+            }
+            for (size_t c = 0; c < 3; ++c) { EXPECT_NEAR(actual[c], expected[c], 1e-10); total[c] += actual[c]; }
+        }
+        for (size_t c = 0; c < 3; ++c) EXPECT_NEAR(total[c], (c < 2 ? 34 : 33) * height, 1e-10);
+    }
+}
+TEST(ProfileGeometry, PeriodGapFadesAndVolumeStaysContinuous) {
+    EXPECT_DOUBLE_EQ(pr::gapPixels(8), 1); EXPECT_DOUBLE_EQ(pr::gapPixels(6), 1);
+    EXPECT_DOUBLE_EQ(pr::gapPixels(4), .5); EXPECT_DOUBLE_EQ(pr::gapPixels(2), 0);
+    EXPECT_DOUBLE_EQ(pr::gapPixels(.1), 0);
+    const pr::Row row{3, 0};
+    EXPECT_NEAR(pr::coverage({&row, 1}, pr::Measure::Time, 1. / 6, {0, 0, 3, 1})[0], 5. / 6, 1e-12);
+    EXPECT_DOUBLE_EQ(pr::coverage({&row, 1}, pr::Measure::Volume, 1. / 6, {0, 0, 3, 1})[0], 1);
+}
+TEST(ProfileGeometry, CommonBlockUnitAndPartialCoverage) {
+    auto complete = profile_scene::result(), partial = profile_scene::result(Start, true);
+    auto rows = pr::buildRows(complete, pr::Measure::Time), building = pr::buildRows(partial, pr::Measure::Time);
+    EXPECT_FALSE(rows.partial); EXPECT_TRUE(building.partial);
+    const auto cam = camera(640, 240, 2, 2);
+    auto first = pr::project(rows, complete.profile->data().spec, cam, {0, 0, 640, 240});
+    auto spec = complete.profile->data().spec; spec.t0 += Day; spec.t1 += Day;
+    auto second = pr::project(rows, spec, cam, {0, 0, 640, 240});
+    EXPECT_DOUBLE_EQ(first.blockPx, second.blockPx);
+    EXPECT_NEAR(second.rect.left() - first.rect.left(), 320, 1e-6);
+}
+TEST(ProfileLayer, ClipsQuadAndSceneGraphToPricePane) {
+    chart::ProfileLayer layer; layer.presentation().enabled = true;
+    layer.mailbox().post(snapshot());
+    auto f = frame(camera(640, 240, 2));
+    f.context.surfaceBounds = {15, 20, 640, 240}; f.context.itemBounds = {15, 20, 600, 240};
+    layer.sync(f);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    layer.updateNodes(f, context);
+    auto* clip = static_cast<QSGClipNode*>(root->firstChild());
+    EXPECT_TRUE(clip->isRectangular()); EXPECT_EQ(clip->clipRect(), QRectF(15, 20, 600, 240));
+    ASSERT_EQ(layer.node()->profiles().entries().size(), 1u);
+    const auto& rect = layer.node()->profiles().entries()[0].projection.rect;
+    EXPECT_TRUE(clip->clipRect().contains(rect));
+    EXPECT_LE(rect.right(), 615); EXPECT_LE(rect.bottom(), 260);
+    EXPECT_FALSE(rect.intersects(QRectF(0, 260, 700, 55))); // footer
+    EXPECT_FALSE(rect.intersects(QRectF(0, 315, 700, 80))); // CVD
+    EXPECT_FALSE(rect.intersects(QRectF(615, 20, 60, 240))); // price axis
+}
+TEST(ProfileLayer, DefaultOffToggleOwnsFeedAndLazyContainer) {
+    chart::ChartLayers layers;
+    chart::LayerVisibility visibility;
+    chart::ChartLookSettings look(layers);
+    EXPECT_FALSE(visibility.profilesEnabled()); EXPECT_FALSE(layers.profileFeed.enabled());
+    layers.profiles.bind(layers.profileFeed, visibility);
+    layers.profiles.sync(frame());
+    EXPECT_EQ(layers.profiles.createContainer(), nullptr);
+    visibility.setProfilesEnabled(true);
+    EXPECT_TRUE(layers.profileFeed.enabled());
+    layers.profiles.sync(frame());
+    std::unique_ptr<QSGNode> root(layers.profiles.createContainer()); ASSERT_NE(root, nullptr);
+    visibility.setProfilesEnabled(false); EXPECT_FALSE(layers.profileFeed.enabled());
+    EXPECT_TRUE(layers.registry.precedes("TPO", "profiles"));
+    EXPECT_TRUE(layers.registry.precedes("profiles", "priceLine"));
+}
+TEST(ProfileRenderer, VisibleOnlyAndRevisionCacheSurvivePanZoom) {
+    auto all = std::make_shared<ProfileSnapshot>();
+    // Sorted history much larger than the visible window. No render-time fold.
+    for (int i = 0; i < 120; ++i) all->profiles.push_back(profile_scene::result(Start + (i - 60) * Day));
+    pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
+    auto cam = camera(); cache.update(all, look, cam, {0, 0, 640, 240});
+    EXPECT_EQ(cache.visited(), 1u); EXPECT_EQ(cache.rebuilds(), 1u);
+    const auto* rows = cache.entries()[0].rows.values.data();
+    for (int i = 0; i < 3; ++i) {
+        cam = camera(640, 240, 1, 1, 400 * (i + 1));
+        cache.update(all, look, cam, {0, 0, 640, 240});
+        EXPECT_EQ(cache.rebuilds(), 1u); EXPECT_EQ(cache.entries()[0].rows.values.data(), rows);
+    }
+    all->profiles[60] = profile_scene::result(Start, true, 2);
+    cache.update(all, look, cam, {0, 0, 640, 240}); EXPECT_EQ(cache.rebuilds(), 2u);
+    EXPECT_TRUE(cache.entries()[0].rows.partial);
+    look.measure = pr::Measure::Volume;
+    cache.update(all, look, cam, {0, 0, 640, 240}); EXPECT_EQ(cache.rebuilds(), 3u);
+    look.enabled = false; cache.update(all, look, cam, {0, 0, 640, 240}); EXPECT_TRUE(cache.entries().empty());
+}
+TEST(ProfileSettings, AgentPortSwitchesMeasureAndReportsWithoutEnablingFeed) {
+    chart::ChartLayers layers; chart::ChartLookSettings look(layers); chart::LayerVisibility visibility;
+    Ports ports; chart::PublishedFrame published; chart::FrameAck ack;
+    chart::ChartViewController view(ports, ports, ports, published);
+    ChartAgentPort port(view, published, ack, [] {}, nullptr, &visibility, nullptr, nullptr, &layers.profileFeed);
+    EXPECT_EQ(port.profileLook()["profileMeasure"].toString(), "time");
+    const auto result = profile_scene::result();
+    const auto time = pr::buildRows(result, pr::Measure::Time);
+    port.applyProfileLook({{"profileMeasure", "volume"}});
+    EXPECT_EQ(look.profiles.measure(), "volume"); EXPECT_FALSE(layers.profileFeed.enabled());
+    const auto volume = pr::buildRows(result, layers.profiles.presentation().measure);
+    ASSERT_EQ(time.values.size(), volume.values.size());
+    EXPECT_NE(time.values[21].width, volume.values[21].width);
+    EXPECT_EQ(port.profileLook()["profileMeasure"].toString(), "volume");
+    port.applyProfileLook({{"profileMeasure", "invalid"}}); EXPECT_EQ(look.profiles.measure(), "volume");
+    port.applyProfileLook({{"profileMeasure", "time"}}); EXPECT_EQ(look.profiles.measure(), "time");
+}
+TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresNextToTpo) {
+    HeaderStripModel header;
+    header.setChartAttached(true);
+    auto* menu = header.controlsMenu();
+    auto* toggle = menu->findChild<QAction*>("controlsProfiles");
+    auto* measure = menu->findChild<QMenu*>("controlsProfileMeasure");
+    ASSERT_NE(toggle, nullptr); ASSERT_NE(measure, nullptr);
+    EXPECT_EQ(toggle->text(), "Profiles (new)"); EXPECT_FALSE(toggle->isChecked());
+    const auto actions = menu->actions();
+    EXPECT_EQ(actions[actions.indexOf(toggle) - 1]->objectName(), "controlsTpo");
+    QSignalSpy enabled(&header, &HeaderStripModel::profilesToggled);
+    QSignalSpy selected(&header, &HeaderStripModel::profileMeasureSelected);
+    toggle->trigger(); ASSERT_EQ(enabled.count(), 1); EXPECT_TRUE(enabled[0][0].toBool());
+    ASSERT_EQ(measure->actions().size(), 2);
+    measure->actions()[1]->trigger(); ASSERT_EQ(selected.count(), 1); EXPECT_EQ(selected[0][0].toString(), "volume");
+    header.setProfileState(true, "volume");
+    EXPECT_TRUE(toggle->isChecked()); EXPECT_TRUE(measure->actions()[1]->isChecked());
+    EXPECT_FALSE(measure->actions()[0]->isChecked());
+    header.setChartAttached(false); EXPECT_FALSE(toggle->isEnabled()); EXPECT_FALSE(measure->isEnabled());
+}
+
+}
+int main(int argc, char** argv) {
+    qputenv("QT_QPA_PLATFORM", "offscreen"); qunsetenv("SENTINEL_PROFILE_DATA");
+    QApplication app(argc, argv);
+    ::testing::InitGoogleTest(&argc, argv); return RUN_ALL_TESTS();
+}

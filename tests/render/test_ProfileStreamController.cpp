@@ -366,3 +366,32 @@ TEST_F(ProfileStreamControllerTest, StoredRepliesBatchSixteenHoursAndRevalidateO
     EXPECT_EQ(controller.snapshot()->revalidations,before->revalidations+4);
     EXPECT_EQ(controller.snapshot()->builds,before->builds+4);
 }
+
+#include "chart/layers/ProfileLayer.hpp"
+#include "chart/shell/ProfileLookSettings.hpp"
+#include "chart/shell/LayerVisibility.hpp"
+TEST_F(ProfileStreamControllerTest, LayerMeasureSwitchNeverFetchesOrFolds) {
+    chart::ProfileFeed feed;
+    chart::ProfileLayer layer;
+    chart::ProfileLookSettings look(layer.presentation());
+    chart::LayerVisibility visibility;
+    feed.setLookSettings(&look);
+    feed.setPorts({[] { return QStringLiteral("BTC-USD"); }, [] { return std::pair{T, T + D}; }, [] { return QTimeZone::utc(); }});
+    feed.setController(&controller);
+    layer.bind(feed, visibility);
+    ready(T - D, T + 2 * D);
+    EXPECT_FALSE(feed.enabled());
+    visibility.setProfilesEnabled(true);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!complete(3) && std::chrono::steady_clock::now() < deadline) settle();
+    ASSERT_TRUE(complete(3));
+    const auto before = controller.snapshot();
+    size_t requests = 0; worker([&](auto&) { requests = transport->requested.size(); });
+    feed.setMeasure("volume"); settle();
+    EXPECT_EQ(layer.presentation().measure, p::Measure::Volume);
+    EXPECT_EQ(controller.snapshot()->folds, before->folds);
+    EXPECT_EQ(controller.snapshot()->builds, before->builds);
+    worker([&](auto&) { EXPECT_EQ(transport->requested.size(), requests); });
+    visibility.setProfilesEnabled(false);
+    EXPECT_FALSE(feed.enabled()); EXPECT_EQ(sub(), 0u); EXPECT_FALSE(feed.data());
+}

@@ -5,7 +5,7 @@ The GUI listens on `127.0.0.1` at `gui.api_port` (default `17100`). `api_port=0`
 | Method | Route | Result |
 |---|---|---|
 | GET | `/api/v1/state` | Connection, advertised server configuration, active layers, receive times (`lastReceivedAtMs`: `heatmap`, `candles`, `book`, `trades`, and since S8a the trade overlays `tpo`, `volumeProfile`; there is no `footprint` entry because the footprint is drawn from flow, not a pushed slice) and chart render statistics. |
-| GET | `/api/v1/profiles` | Visible calendar profiles: Time and Volume statistics, integer units and minute coverage. Data only; no profile drawing. |
+| GET | `/api/v1/profiles` | Visible calendar profiles: Time and Volume statistics, integer units and minute coverage. Numerical data for the optional Profiles (new) layer. |
 | GET | `/api/v1/viewport` | Active chart bounds, linked heatmap/candle timeframe, follow mode, auto price scale (`autoScale`), lock to mid (`lockMid`), dimensions, zoom, viewport version and the last frame's drawn window (`drawn`). |
 | GET | `/api/v1/docks` | Every available dock ID and its visible boolean. |
 | GET | `/api/v1/schema` | Every key accepted by `POST /api/v1/heatmap/settings` (`data.heatmapSettings`) and `POST /api/v1/layers` (`data.layers`): type, allowed `values` or `min`/`max` (with `outOfRange` clamped or rejected), built-in `default` (before client config), `persists` and a one-line `description`.<br>Generated from the tables that validate those two routes, so it is the reference for their keys; takes no query parameters. |
@@ -20,7 +20,7 @@ The GUI listens on `127.0.0.1` at `gui.api_port` (default `17100`). `api_port=0`
 | POST | `/api/v1/symbol` | JSON `{"symbol":"ETH-USD"}`; subscribes through the chart's symbol path. |
 | POST | `/api/v1/timeframe` | JSON with `heatmapTimeframeMs` and/or `candleTimeframeMs`; v1 links them and requires an advertised served timeframe. |
 | POST | `/api/v1/viewport` | JSON with paired `startMs,endMs`, paired `priceMin,priceMax`, `followLive`, `autoScale` (the auto price scale, the "A" toggle) and/or `lockMid` (lock to mid); or `{"fit":"time"|"price"|"both"|"default"}` (the axis double-click actions). |
-| POST | `/api/v1/layers` | Partial boolean map for `heatmap`, `candles`, `footprint`, `tpo`, `volumeProfile`, `ladder` (the chart-edge book ladder strip, independent of the primary layers, off by default), `wallRadar` (wall marks on the ladder; works only while `ladder` is on, off by default; this layer patch does not turn the ladder on); optional TPO look strings `tpoLayout` (`split`, `collapsed`), `tpoTheme` (`rainbow`, `calm`, `sage`, `indigo`) and `tpoPreset` (`letters`, `blocks`, `extended`, `indigo`; a preset keeps the current theme unless it names its own, and the theme and style are saved). The reply's `layers` reports all three (`tpoPreset` is `custom` after a Settings edit). |
+| POST | `/api/v1/layers` | Partial boolean map for `heatmap`, `candles`, `footprint`, `tpo`, `profiles` (Profiles (new), independent, default off), `volumeProfile`, `ladder` (the chart-edge book ladder strip, independent of the primary layers, off by default), `wallRadar` (wall marks on the ladder; works only while `ladder` is on, off by default; this layer patch does not turn the ladder on); optional `profileMeasure` (`time`, default; or `volume`, session-only); optional TPO look strings `tpoLayout` (`split`, `collapsed`), `tpoTheme` (`rainbow`, `calm`, `sage`, `indigo`) and `tpoPreset` (`letters`, `blocks`, `extended`, `indigo`; a preset keeps the current theme unless it names its own, and the theme and style are saved). The reply's `layers` reports all three (`tpoPreset` is `custom` after a Settings edit). |
 | POST | `/api/v1/docks` | `{"visible":{"orderBook":false,"watchlist":false}}` or `{"focus":"heatmap"}`; optional `persist` boolean. |
 | GET | `/api/v1/operations/<id>?waitMs=5000` | Current operation state; waits at most five seconds for a rendered frame. |
 | GET | `/screenshot?name=review&target=main` | Legacy screenshot route and response, retained for existing agents. |
@@ -44,12 +44,16 @@ Requests must use HTTP/1.1 and a `Host` of `localhost` or `127.0.0.1`, with an o
 on either side; the response includes only sessions intersecting the drawn viewport. There is no
 session-count cap. A read observes the current feed; it does not select another range or unit.
 
-`data.status` is `disabled` by default. Set process environment `SENTINEL_PROFILE_DATA=1` to enable
-this data consumer until the profile layer owns activation. Disabled feeds request no chunks and
+`data.status` is `disabled` by default. The chart's independent `profiles` layer owns feed activation:
+`POST /api/v1/layers` with `{"profiles":true}` enables it, and `{"profiles":false}` disables it.
+`{"profileMeasure":"volume"}` or `{"profileMeasure":"time"}` changes only the presentation, without
+fetching or folding. Read both fields in `GET /api/v1/state` under `data.layers` (also in the layers
+control reply). These two choices are session-only. The chart controls menu offers **Profiles (new)**
+next to TPO and **Profile measure** with Time and Volume. Disabled feeds request no chunks and
 subscribe to no live stream. When enabled, status is `building` before the first publication,
 `ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
 `unknown_product: no frozen profile tick`; no tick is guessed. `unit` is `day` by default, and the feed
-also supports `week` and `month`; `zone` is the chart zone. No settings UI is added for profiles yet.
+also supports `week` and `month`; `zone` is the chart zone. The renderer uses calendar days; the old TPO/VP controls remain independent.
 
 Each `profiles[]` entry contains numeric `startMs`, `endMs` (exclusive), `periodLenMs` (900000),
 `tickUnits`, `priceScale`, `baseScale`, `time`, `volume`, and `coverage`. Both measure objects contain
