@@ -6,6 +6,7 @@
 #include "protocol/FlowChunkWire.hpp"
 #include <QCoreApplication>
 #include <QStringList>
+#include <algorithm>
 #include <future>
 
 namespace f = sentinel::flow;
@@ -95,6 +96,12 @@ struct FlowStreamControllerTest : testing::Test {
         client.chunkAvailabilityReceived(w::parseAvailability(
             protocol::flowchunks::availability("coinbase:BTC-USD", snapshot)));
         settle();
+    }
+    void holdBtcAvailability() {
+        flow.m_flowChunks->queued([](auto& fetch) {
+            fetch.want(99, {"coinbase:BTC-USD", "flow.rows", M, T, T + H, 0});
+        });
+        barrier();
     }
     static f::FlowBar bar(int64_t time) {
         f::FlowBar b;
@@ -251,4 +258,54 @@ TEST_F(FlowStreamControllerTest, SelectionChangeKeepsRetirementButDropsLiveBars)
     ASSERT_NE(replayed, nullptr);
     EXPECT_FALSE(replayed->bars.contains(T));
     EXPECT_EQ(replayed->coverage.at(T).status, Client::FlowStatus::Building);
+}
+
+TEST_F(FlowStreamControllerTest, TimeframeSwitchStartsLiveFromSharedFetcherAvailability) {
+    holdBtcAvailability();
+    select("BTC-USD", M);
+    viewport(M);
+    settle();
+    available();
+    ASSERT_NE(sub(), 0u);
+    drain();
+
+    select("BTC-USD", 15*M);
+    flow.setFlowViewport("BTC-USD", 15*M, T, T + 2*H, -1, true);
+    settle(); // The other holder keeps the fetcher subscribed; no new availability arrives.
+
+    const auto messages = drain();
+    const auto live = std::find_if(messages.begin(), messages.end(), [](const auto& message) {
+        return message.value("type", "") == "flow_live_subscribe";
+    });
+    ASSERT_NE(live, messages.end());
+    EXPECT_EQ(live->at("symbol"), "BTC-USD");
+    EXPECT_EQ(live->at("timeframe_ms"), 900000);
+    EXPECT_NE(sub(), 0u);
+}
+
+TEST_F(FlowStreamControllerTest, SymbolSwitchStartsLiveFromSharedFetcherAvailability) {
+    holdBtcAvailability();
+    select("BTC-USD", M);
+    viewport(M);
+    settle();
+    available();
+    ASSERT_NE(sub(), 0u);
+    drain();
+
+    select("ETH-USD", M);
+    flow.setFlowViewport("ETH-USD", M, T, T + M, -1, true);
+    settle();
+    drain();
+    select("BTC-USD", M);
+    flow.setFlowViewport("BTC-USD", M, T, T + 2*H, -1, true);
+    settle();
+
+    const auto messages = drain();
+    const auto live = std::find_if(messages.begin(), messages.end(), [](const auto& message) {
+        return message.value("type", "") == "flow_live_subscribe";
+    });
+    ASSERT_NE(live, messages.end());
+    EXPECT_EQ(live->at("symbol"), "BTC-USD");
+    EXPECT_EQ(live->at("timeframe_ms"), M);
+    EXPECT_NE(sub(), 0u);
 }

@@ -182,10 +182,13 @@ void FlowStreamController::refreshFlowView() {
         composed.channel = "flow.summary";
         auto summary = work->summary.compose(*cache, composed, availability, anchor);
         QMetaObject::invokeMethod(this, [this, generation, symbol, tf = want.timeframeMs,
+                                        ready = bool(heldAvailability),
                                         picture = std::move(picture), summary = std::move(summary)]() mutable {
             m_flowComposing = false;
             if (m_flowDirty) m_flowViewTimer.start();
             if (generation != m_flowGeneration) return;
+            // Another shared-fetcher holder may retain availability without a new notification.
+            if (ready && !m_flowAvailabilityReady) { m_flowAvailabilityReady = true; startFlowLive(); }
             m_flowBuffer.replace(symbol, tf, std::move(picture));
             m_flowSummary.replace(symbol, tf, std::move(summary));
             if (m_flowProbe.on())
