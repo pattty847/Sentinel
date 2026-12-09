@@ -155,8 +155,8 @@ void Session::handleCandleHistoryRequest(const nlohmann::json& j) {
                                                      << " limit=" << limit << " candles=" << arr.size());
             return candleHistoryChunk(symbol, timeframeMs, startTimeMs, endTimeMs, std::move(arr)).dump();
         }, [] {}, [](Session&) {},
-        [symbol](Session& self, std::optional<std::string> payload, std::string error) {
-            if (!payload) self.send_error("candle_history_request", symbol, error);
+        [symbol](Session& self, std::optional<std::string> payload, HistoryError error) {
+            if (!payload) self.send_error("candle_history_request", symbol, error.wire);
             else if (!payload->empty()) self.do_write(std::move(*payload));
         });
     if (!queued) send_error("candle_history_request", symbol, "history worker queue is full");

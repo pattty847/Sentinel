@@ -273,6 +273,10 @@ class Session : public std::enable_shared_from_this<Session> {
     // Jobs cancelled before worker entry skip work and delivery, but still release
     // on the worker and settle on the strand. Shutdown skips cancelled queued builds.
     using HistoryPool = SentinelStreamServer::HistoryPool;
+    struct HistoryError {
+        std::string raw;
+        std::string wire;
+    };
     template <typename Work, typename Release, typename Settle, typename Deliver>
     bool offload(HistoryPool pool, Work work, Release release, Settle settle, Deliver deliver) {
         using Result = std::invoke_result_t<Work, std::stop_token>;
@@ -286,12 +290,15 @@ class Session : public std::enable_shared_from_this<Session> {
                 std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
                 std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
                 std::optional<Result> result;
-                std::string error;
+                HistoryError error;
                 const bool cancelled = combined.stop_requested();
                 if (!cancelled) {
                     try { result.emplace(work(combined.get_token())); }
-                    catch (const std::exception& e) { error = restErrorText(e); }
-                    catch (...) { error = "unknown history worker exception"; }
+                    catch (const std::exception& e) {
+                        error.raw = e.what();
+                        error.wire = sentinel::util::wireErrorText(e);
+                    }
+                    catch (...) { error.raw = error.wire = "unknown history worker exception"; }
                 }
                 release();
                 net::post(executor, [weak, cancelled, result = std::move(result), error = std::move(error),

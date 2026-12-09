@@ -4,12 +4,12 @@
 #include <exception>
 #include <string>
 
-namespace {
-inline std::string restErrorText(const std::exception& error) {
+namespace sentinel::util {
+inline std::string wireErrorText(const std::exception& error) {
     if (const auto* systemError = dynamic_cast<const boost::system::system_error*>(&error)) {
         const auto& code = systemError->code();
         return code.message() + " [" + code.category().name() + ":" + std::to_string(code.value()) + "]";
     }
     return error.what();
 }
-} // namespace
+} // namespace sentinel::util

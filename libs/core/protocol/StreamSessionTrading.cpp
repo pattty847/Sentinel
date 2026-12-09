@@ -96,7 +96,7 @@ void Session::handleTradeHistory(const nlohmann::json& j) {
             page.endMs > INT64_MAX - 60'000)
             throw std::invalid_argument("trade history window must be <= 3600000 ms (1 h)");
     } catch (const std::exception& e) {
-        do_write(refusedTradePage(std::move(page), restErrorText(e)), true);
+        do_write(refusedTradePage(std::move(page), sentinel::util::wireErrorText(e)), true);
         return;
     }
     if (chunkBytes_ >= kMaxChunkBytes ||
@@ -112,8 +112,8 @@ void Session::handleTradeHistory(const nlohmann::json& j) {
             return TradeHistoryPage::build(model, page, stop);
         }, [owner] { owner->m_tradeHistoryBusy.store(false, std::memory_order_release); },
         [](Session&) {},
-        [refusedPage](Session& self, std::optional<std::string> payload, std::string error) {
-            if (!payload) payload = refusedTradePage(refusedPage, error);
+        [refusedPage](Session& self, std::optional<std::string> payload, HistoryError error) {
+            if (!payload) payload = refusedTradePage(refusedPage, error.wire);
             if (!payload->empty()) self.onTradeHistoryReply(std::move(*payload));
         });
     if (!queued) do_write(refusedTradePage(refusedPage, "busy"), true);

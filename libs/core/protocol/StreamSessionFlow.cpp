@@ -31,9 +31,9 @@ bool Session::queueFlowChunkItem(const std::shared_ptr<recording::FlowChunkServi
             if (after) after(key);
             return Result{std::move(reply), std::move(payload)};
         }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
-        [service, batch, n, key](Session& self, std::optional<Result> result, std::string error) {
+        [service, batch, n, key](Session& self, std::optional<Result> result, HistoryError error) {
             if (!result) {
-                sLog_Warning("Flow chunk request failed instrument=" << sentinel::logging::logString(key.instrument) << " start=" << key.startMs << " error=" << sentinel::logging::logString(error, 256));
+                sLog_Warning("Flow chunk request failed instrument=" << sentinel::logging::logString(key.instrument) << " start=" << key.startMs << " error=" << sentinel::logging::logString(error.raw, 256));
                 recording::FlowChunkService::Reply reply;
                 reply.bytes = recording::FlowChunkService::error(key, heatmap::ChunkError::BuildFailed,
                                                                   "flow chunk build failed");
@@ -128,9 +128,9 @@ void Session::pushFlowAvailability(const std::string& id) {
             auto payload = snapshot ? protocol::flowchunks::availability(id, *snapshot).dump() : std::string{};
             return Result{std::move(snapshot), std::move(payload)};
         }, [] {}, [state](Session&) { state->busy = false; },
-        [service, id, state](Session& self, std::optional<Result> result, std::string error) {
+        [service, id, state](Session& self, std::optional<Result> result, HistoryError error) {
             if (!result) {
-                sLog_Warning("Flow chunk availability failed instrument=" << sentinel::logging::logString(id) << " error=" << sentinel::logging::logString(error, 256));
+                sLog_Warning("Flow chunk availability failed instrument=" << sentinel::logging::logString(id) << " error=" << sentinel::logging::logString(error.raw, 256));
                 return;
             }
             auto& [snapshot, payload] = *result;
@@ -202,8 +202,8 @@ void Session::queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHis
         }, [owner, replay] {
             if (replay) owner->m_flowReplayBusy.store(false, std::memory_order_release);
         }, [](Session& self) { self.flowHistoryBusy_ = false; },
-        [q](Session& self, std::optional<std::string> payload, std::string error) {
-            if (!payload) self.flowHistoryError(q, error);
+        [q](Session& self, std::optional<std::string> payload, HistoryError error) {
+            if (!payload) self.flowHistoryError(q, error.wire);
             else self.do_write(std::move(*payload), true);
         });
     if (!queued) {
@@ -236,7 +236,7 @@ void Session::handleFlowHistory(const nlohmann::json& j) {
         q.to = end / q.tf * q.tf + q.tf;
         q.from = std::max<int64_t>(0, q.to - limit * q.tf);
     } catch (const std::exception& e) {
-        do_write(flow_history::refused(q, restErrorText(e)), true);
+        do_write(flow_history::refused(q, sentinel::util::wireErrorText(e)), true);
         return;
     }
     if (flowHistoryBusy_) {
@@ -254,7 +254,7 @@ void Session::handleFlowHistory(const nlohmann::json& j) {
                 if (const auto session = weak.lock()) session->queueFlowHistory(q, std::move(snapshot));
             });
         } catch (const std::exception& e) {
-            net::post(self->ws_.get_executor(), [weak, q, error = restErrorText(e)] {
+            net::post(self->ws_.get_executor(), [weak, q, error = sentinel::util::wireErrorText(e)] {
                 if (const auto session = weak.lock()) {
                     session->flowHistoryBusy_ = false;
                     session->flowHistoryError(q, error);

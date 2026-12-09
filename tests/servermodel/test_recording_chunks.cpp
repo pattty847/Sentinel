@@ -161,6 +161,27 @@ TEST_F(ChunkTest, BuildFailureDoesNotPutBoostLocationOnWire) {
     ASSERT_EQ(frame.error, ChunkError::BuildFailed);
     test_support::expectCleanWireError(frame.message, error);
 }
+TEST_F(ChunkTest, RollupBuildFailureDoesNotPutBoostLocationOnWire) {
+    const auto error = test_support::locatedSystemError();
+    bool watermarkCalled = false;
+    RollupStore::Options options;
+    options.hmc2Root = root() / "hmc2";
+    options.root = root() / "rollups";
+    options.minuteThrough = [&](const std::string&, const std::string&) -> int64_t {
+        watermarkCalled = true;
+        throw error;
+    };
+    ChunkService service(options.hmc2Root, {}, [] { return epoch; });
+    service.attachRollups(std::make_shared<RollupStore>(std::move(options)));
+    const ChunkKey key{"BTC-USD", "hmc2.deep", kHourMs, epoch};
+    const auto wire = service.serve(key, 0);
+    ASSERT_TRUE(watermarkCalled);
+    ASSERT_TRUE(wire);
+    const auto frame = decodeChunk(*wire);
+    ASSERT_EQ(frame.kind, ChunkKind::Error);
+    ASSERT_EQ(frame.error, ChunkError::BuildFailed);
+    test_support::expectCleanWireError(frame.message, error);
+}
 TEST_F(ChunkTest, RoundTripGapsGridChangesCoverageAndOpenSealedState) {
     seed(); Hmc2Reader reader(root());
     ChunkKey first{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};
