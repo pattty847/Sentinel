@@ -50,31 +50,25 @@ QRectF inkBounds(const ChartTextAtlas& atlas, const std::string& text, double sc
 } // namespace
 
 std::string levelPrice(int64_t price2, const p::Grid& grid) {
-    // The tick's decimals, one more for a row centre between two of them. 128-bit
-    // intermediates: twice the price times 10^decimals can pass INT64_MAX (PEPE's 9 decimals)
-    // while the printed value itself fits.
+    // price = price2 / (2 * priceScale), printed by long division so nothing is multiplied by
+    // 10^decimals (twice a PEPE price times 10^9 passes INT64_MAX). The tick's decimals, plus
+    // one when the price is a centre between two ticks (the remainder is then not yet zero).
     int decimals = 0;
     for (int64_t step = grid.profileTick; decimals < 9 && step % grid.priceScale != 0; step *= 10) ++decimals;
-    __int128 scale = 1;
-    for (int i = 0; i < decimals; ++i) scale *= 10;
+    const int64_t unit = 2 * grid.priceScale;
     const bool negative = price2 < 0;
-    const __int128 twice = negative ? -__int128(price2) : __int128(price2);
-    if ((twice * scale) % (2 * __int128(grid.priceScale)) != 0) { ++decimals; scale *= 10; }
-    // Exact: twice * 10^decimals / (2 * priceScale) is whole by construction.
-    const __int128 value = twice * scale / (2 * __int128(grid.priceScale));
-    const auto digits = [](__int128 v) {
-        std::string out;
-        do { out.insert(out.begin(), char('0' + int(v % 10))); v /= 10; } while (v > 0);
-        return out;
-    };
-    auto whole = digits(value / scale);
-    for (auto i = int(whole.size()) - 3; i > 0; i -= 3) whole.insert(size_t(i), ",");
-    std::string out = negative ? "-" + whole : whole;
-    if (decimals) {
-        const auto fraction = digits(value % scale);
-        out += "." + std::string(size_t(decimals) - fraction.size(), '0') + fraction;
+    // Magnitude without negating INT64_MIN: quotient and remainder of the signed value.
+    int64_t whole = price2 / unit, rest = price2 % unit;
+    if (negative) { whole = -whole; rest = -rest; }
+    std::string fraction;
+    for (int i = 0; i < decimals || (i == decimals && rest != 0); ++i) {
+        rest *= 10; // rest < unit, so rest * 10 < 20 * priceScale
+        fraction += char('0' + rest / unit);
+        rest %= unit;
     }
-    return out;
+    auto digits = std::to_string(whole);
+    for (auto i = int(digits.size()) - 3; i > 0; i -= 3) digits.insert(size_t(i), ",");
+    return (negative ? "-" : "") + digits + (fraction.empty() ? "" : "." + fraction);
 }
 
 std::vector<LevelMark> layoutLevels(const ProfileSnapshot& snapshot, const Presentation& look, const LevelFrame& frame,

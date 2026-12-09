@@ -138,5 +138,8 @@ TEST(ProfileLevels, PriceContainmentIsExactAtTheInt64Limits) {
     EXPECT_TRUE(containsPrice(PriceRange{1, Max / 2 + 10}, 100));
     EXPECT_TRUE(containsPrice(PriceRange{Max / 2, Max}, Max - 1));
     EXPECT_FALSE(containsPrice(PriceRange{Max / 2 + 10, Max}, Max)) << "twice the low is above every int64";
+    EXPECT_TRUE(containsPrice(PriceRange{-5, -5}, -10)) << "negative prices: the same halving";
+    EXPECT_FALSE(containsPrice(PriceRange{-5, -5}, -9));
+    EXPECT_TRUE(containsPrice(PriceRange{-5, -4}, -9)) << "a centre between two units";
     EXPECT_FALSE(containsPrice(std::nullopt, 0));
 }

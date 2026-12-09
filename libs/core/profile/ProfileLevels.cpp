@@ -4,8 +4,12 @@
 
 namespace sentinel::profile {
 bool containsPrice(const std::optional<PriceRange>& range, int64_t price2) {
-    // Doubled extrema can pass INT64_MAX for accepted prices: compare in 128 bits.
-    return range && __int128(range->low) * 2 <= price2 && price2 <= __int128(range->high) * 2;
+    // Halve the level price instead of doubling the extrema (which can pass INT64_MAX):
+    // for integer low/high, 2*low <= p2 <=> low <= floor(p2/2) and p2 <= 2*high <=> ceil(p2/2) <= high.
+    if (!range) return false;
+    const auto floorHalf = price2 / 2 - (price2 % 2 < 0 ? 1 : 0);
+    const auto ceilHalf = floorHalf + (price2 - 2 * floorHalf); // remainder is 0 or 1; 2*floorHalf cannot overflow
+    return range->low <= floorHalf && ceilHalf <= range->high;
 }
 
 int64_t levelPrice2(Level level, int64_t row, int64_t tick) {

@@ -3773,6 +3773,23 @@ TEST_F(ChartLabels, DialogAndMenuSurviveTheRendererBeingDestroyed) {
 // Every icon in resources/svg is drawn somewhere (as ":/svg/<name>" in GUI code or
 // QML), and every .qrc under resources/ is built by CMake. A file nobody loads is
 // dead weight that reads like a live icon set.
+// MSVC (the windows-msvc-vs preset) has no 128-bit integer extension: product code must not
+// use it. The name is split here so this test does not match itself.
+TEST(PortableSource, NoCompilerSpecific128BitIntegers) {
+    const QString root = testpaths::qsource();
+    const QString banned = QStringLiteral("__int") + QStringLiteral("128");
+    QStringList hits;
+    for (const char* dir : {"libs", "apps", "tests"}) {
+        QDirIterator it(root + "/" + dir, {"*.cpp", "*.hpp", "*.h"}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            QFile file(it.next());
+            if (file.open(QIODevice::ReadOnly) && QString::fromUtf8(file.readAll()).contains(banned))
+                hits << file.fileName().mid(root.size() + 1);
+        }
+    }
+    EXPECT_TRUE(hits.isEmpty()) << hits.join(", ").toStdString();
+}
+
 TEST(IconResources, EverySvgIsUsedAndEveryQrcIsBuilt) {
     const QString root = testpaths::qsource();
     auto readAll = [&](const QStringList& dirs, const QStringList& patterns) {
