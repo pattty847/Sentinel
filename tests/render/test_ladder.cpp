@@ -100,17 +100,17 @@ struct Rig {
         layer.setRepublishRequest([this] { ++requests; });
     }
     void view(const chart_raster::RasterCamera& cam) { frame.raster = cam; }
-    chart::ChartFrame chartFrame(double gutter = 72) const {
+    chart::ChartFrame chartFrame(double ladderPx = 72) const {
         chart::ChartFrame f;
         f.context.raster = frame.raster;
-        f.context.rightGutterPx = gutter;
+        f.context.overlays.ladderPx = ladderPx;
         f.context.itemBounds = QRectF(0, 0, 640, frame.raster.heightDev / frame.raster.dpr);
         f.context.surfaceBounds = f.context.itemBounds;
         f.context.surfaceDpr = frame.raster.dpr;
         return f;
     }
-    const LadderSnapshot& sync(double gutter = 72) {
-        layer.sync(chartFrame(gutter));
+    const LadderSnapshot& sync(double ladderPx = 72) {
+        layer.sync(chartFrame(ladderPx));
         return layer.current();
     }
     // A delta, then the timer's work, then the render sync.
@@ -408,7 +408,6 @@ TEST(LadderFeed, NoPrimaryLayerAtFifteenMinutesZoomedOutKeepsTheStrip) {
     chart::FrameInputs inputs;
     auto& context = inputs.context;
     context.overlays = {false, false, 72};
-    context.rightGutterPx = 72;
     context.itemBounds = context.surfaceBounds = QRectF(0, 0, 640, 320);
     context.surfaceDpr = 1;
     context.viewport.valid = true;
@@ -526,8 +525,10 @@ TEST(LadderLayer, WarmedFramesAllocateNothingAndRewriteOnlyOnChange) {
     EXPECT_EQ(rig.layer.nodeCreations(), creations + 1);
 }
 
-// Bars are inside the strip and on the drawn rows at DPR 1 and 2.
-TEST(LadderLayer, BarsSitInTheStripOnTheDrawnRowsAtEveryDeviceRatio) {
+// Bars sit in the ladder zone at the pane's right edge, on the drawn rows, at DPR 1 and 2:
+// every bar ends at the pane's right edge (the price axis edge) and grows left by the
+// zone width times its size over the largest drawn size, bids and asks alike.
+TEST(LadderLayer, BarsGrowLeftFromThePaneEdgeOnTheDrawnRowsAtEveryDeviceRatio) {
     for (const double dpr : {1.0, 2.0}) {
         SCOPED_TRACE(dpr);
         Rig rig;
@@ -545,22 +546,105 @@ TEST(LadderLayer, BarsSitInTheStripOnTheDrawnRowsAtEveryDeviceRatio) {
         auto* gate = static_cast<QSGOpacityNode*>(root.firstChild());
         auto* clip = static_cast<QSGClipNode*>(gate->firstChild());
         auto* bars = static_cast<QSGGeometryNode*>(clip->firstChild());
-        EXPECT_EQ(clip->clipRect(), QRectF(640, 0, 72, 320));
+        EXPECT_EQ(clip->clipRect(), QRectF(640 - 72, 0, 72, 320)) << "the zone ends at the pane's right edge";
         const auto* v = bars->geometry()->vertexDataAsColoredPoint2D();
         const int n = rig.layer.vertexCount();
         ASSERT_EQ(n, 3 * 6) << "bins 1999 (bid), 2000 (bid), 2001 (ask)";
         const auto& cam = rig.frame.raster;
-        for (int i = 0; i < n; ++i) {
-            EXPECT_GE(v[i].x, 640.0f + chart::LadderLayer::kInsetPx);
-            EXPECT_LE(v[i].x, 712.0f - chart::LadderLayer::kInsetPx);
-        }
+        const float sizes[3] = {2, 1, 4}; // peak 4 (the ask)
         for (int q = 0; q < 3; ++q) {
             const int64_t k = 1999 + q;
-            float top = 1e9f, bottom = -1e9f;
-            for (int i = 0; i < 6; ++i) top = std::min(top, v[q * 6 + i].y), bottom = std::max(bottom, v[q * 6 + i].y);
+            float top = 1e9f, bottom = -1e9f, left = 1e9f, right = -1e9f;
+            for (int i = 0; i < 6; ++i) {
+                const auto& p = v[q * 6 + i];
+                top = std::min(top, p.y), bottom = std::max(bottom, p.y);
+                left = std::min(left, p.x), right = std::max(right, p.x);
+            }
+            EXPECT_FLOAT_EQ(right, 640.0f) << "bin " << k << " ends at the pane's right edge";
+            EXPECT_FLOAT_EQ(left, 640.0f - 72.0f * sizes[q] / 4.0f) << "bin " << k << " length proportional to size";
+            EXPECT_GE(left, 640.0f - 72.0f) << "never left of the scaled maximum";
             EXPECT_NEAR(top * dpr, cam.yDev((k + 1) * 0.05), 1e-3) << "bin " << k << " top on its heatmap row edge";
             EXPECT_NEAR(bottom * dpr, cam.yDev(k * 0.05), 1e-3) << "bin " << k;
             EXPECT_NEAR(top * dpr, std::round(top * dpr), 1e-3) << "row edges on device pixels";
+        }
+        // A wider zone: the same bars, longer, still ending at the edge.
+        rig.layer.updateNodes(rig.chartFrame(180), context);
+        EXPECT_EQ(clip->clipRect(), QRectF(640 - 180, 0, 180, 320));
+        for (int q = 0; q < 3; ++q) {
+            float left = 1e9f, right = -1e9f;
+            for (int i = 0; i < 6; ++i) left = std::min(left, v[q * 6 + i].x), right = std::max(right, v[q * 6 + i].x);
+            EXPECT_FLOAT_EQ(right, 640.0f);
+            EXPECT_FLOAT_EQ(left, 640.0f - 180.0f * sizes[q] / 4.0f);
+        }
+    }
+}
+
+// A bin holding both sides (the touch at a coarse tick): both bars end at the pane's edge at
+// their own lengths; the ask takes the upper half of the row and the bid the lower half, so
+// each shows in its own colour. A row under two device pixels cannot split: the shorter bar
+// draws over the longer one.
+TEST(LadderLayer, ABinWithBothSidesSplitsItsRowAskAboveBid) {
+    for (const double height : {320.0, 20.0}) { // 16 px rows; 1 px rows
+        SCOPED_TRACE(height);
+        Rig rig;
+        rig.view(camera(90, 110, 1, 1.0, height));
+        QSGNode root;
+        root.appendChildNode(rig.layer.createContainer());
+        ChartTextRenderer text;
+        ChartTextAtlas atlas;
+        chart::LayerNodeContext context{nullptr, &root, text, atlas, false};
+        auto& s = rig.layer.mailbox().back();
+        s = LadderSnapshot{};
+        s.valid = s.complete = true;
+        s.serverTick = 1;
+        s.group = 1;
+        s.binLo = 85;
+        s.rowCount = 31;
+        s.rows[size_t(96 - 85)].bid = 5;
+        s.rows[size_t(96 - 85)].ask = 2;
+        s.rows[size_t(97 - 85)].bid = 1;
+        s.rows[size_t(97 - 85)].ask = 4;
+        rig.layer.mailbox().post();
+        rig.sync();
+        rig.layer.updateNodes(rig.chartFrame(), context);
+        ASSERT_TRUE(rig.layer.drawing());
+        auto* bars = static_cast<QSGGeometryNode*>(root.firstChild()->firstChild()->firstChild());
+        ASSERT_EQ(rig.layer.vertexCount(), 4 * 6);
+        const auto* v = bars->geometry()->vertexDataAsColoredPoint2D();
+        struct Quad { float left, right, top, bottom; bool bid; };
+        const auto quad = [&](int q) {
+            Quad out{1e9f, -1e9f, 1e9f, -1e9f, v[q * 6].r == 0}; // bid cyan: no red
+            for (int i = 0; i < 6; ++i) {
+                const auto& p = v[q * 6 + i];
+                out.left = std::min(out.left, p.x), out.right = std::max(out.right, p.x);
+                out.top = std::min(out.top, p.y), out.bottom = std::max(out.bottom, p.y);
+            }
+            return out;
+        };
+        const auto& cam = rig.frame.raster;
+        for (const int64_t k : {96, 97}) {
+            SCOPED_TRACE(k);
+            const float bid = s.rows[size_t(k - 85)].bid, ask = s.rows[size_t(k - 85)].ask, peak = 5;
+            const float top = float(cam.yDev(double(k + 1))), bottom = float(cam.yDev(double(k)));
+            const Quad a = quad(int(k - 96) * 2), b = quad(int(k - 96) * 2 + 1);
+            EXPECT_FLOAT_EQ(a.right, 640.0f);
+            EXPECT_FLOAT_EQ(b.right, 640.0f);
+            if (height == 320.0) {
+                EXPECT_FALSE(a.bid) << "the ask first, in the upper half";
+                EXPECT_TRUE(b.bid);
+                EXPECT_FLOAT_EQ(a.left, 640.0f - 72.0f * ask / peak);
+                EXPECT_FLOAT_EQ(b.left, 640.0f - 72.0f * bid / peak);
+                EXPECT_FLOAT_EQ(a.top, top);
+                EXPECT_FLOAT_EQ(a.bottom, b.top) << "the halves meet";
+                EXPECT_FLOAT_EQ(b.bottom, bottom);
+                EXPECT_FLOAT_EQ(a.bottom, std::round(0.5f * (top + bottom))) << "on a device pixel";
+            } else {
+                EXPECT_EQ(a.bid, bid >= ask) << "the longer first, the shorter over it";
+                EXPECT_FLOAT_EQ(a.left, 640.0f - 72.0f * std::max(bid, ask) / peak);
+                EXPECT_FLOAT_EQ(b.left, 640.0f - 72.0f * std::min(bid, ask) / peak);
+                EXPECT_FLOAT_EQ(a.top, top);
+                EXPECT_FLOAT_EQ(b.bottom, bottom);
+            }
         }
     }
 }

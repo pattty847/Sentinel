@@ -682,7 +682,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
              "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintIntensity", "footprintCandle",
-             "footprintDustNotional", "footprintNumbers", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple"})
+             "footprintDustNotional", "footprintNumbers", "extendHeatmap", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple"})
         EXPECT_TRUE(settings.contains(key)) << key;
     // Raised by another key's value at the defaults (textMinPx 13, sensitivityMin 0.05), as their descriptions say.
     const QMap<QString, double> dependentMin{{"textMaxPx", 13}, {"sensitivityMax", 0.1}};
@@ -831,6 +831,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"footprintCandle", "full", [](S& s) { s.footprintCandle = "full"; }},
         {"footprintDustNotional", 100, [](S& s) { s.footprintDustNotional = 100; }},
         {"footprintNumbers", false, [](S& s) { s.footprintNumbers = false; }},
+        {"extendHeatmap", true, [](S& s) { s.extendHeatmap = true; }},
         {"showLadder", true, [](S& s) { s.showLadder = true; }},
         {"ladderWidthPx", 180, [](S& s) { s.ladderWidthPx = 180; }},
         {"showWallRadar", true, [](S& s) { s.showWallRadar = true; }},

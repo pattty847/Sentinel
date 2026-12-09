@@ -353,6 +353,67 @@ TEST_F(LiveNode, DrawClipCoversEachBucketOnceAndMatchesTheComposedOracle) {
     }
 }
 
+// The extension (Frame::extendLive, owner 2026-12-08): the newest live column drawn forward
+// from the live bin's end to the right edge of the rect, the empty future area. Off: that
+// area is the background. On: every pixel of it repeats, row by row, the newest column's
+// pixel just left of the live edge (same tick, rows, palette and brightness), nothing left
+// of the live edge changes, and a new live version (the open minute moves on) moves the
+// extension to the new end and its newest column, with no buffer created after the first.
+TEST_F(LiveNode, TheExtensionRepeatsTheNewestLiveColumnToTheRightEdge) {
+    const int64_t tf = minute, T = kEpoch + 2 * tiles::kTileColumns * tf;
+    const int64_t E = T - 3 * minute, L = T - 6 * minute;
+    const int64_t tileBefore = tiles::tileOfBucket(T / tf) - 1;
+    const int64_t viewLo = T - 24 * tf, viewHi = T + 16 * tf; // 40 columns of 12 px
+    frame().view.timeLoMs = double(viewLo);
+    frame().view.timeHiMs = double(viewHi);
+    const auto xOf = [&](int64_t t) { return int(std::lround(double(t - viewLo) / double(viewHi - viewLo) * 480.0)); };
+    const auto picture = [&](int64_t open, uint64_t version, bool extend) {
+        frame().extendLive = extend;
+        show(tf, {tileBefore, tileBefore + 1}, E, L, open, 25'000, version);
+        for (int i = 0; i < 8 && (i < 3 || stats().wantsFrame.load()); ++i) EXPECT_TRUE(render());
+        return scene->image.convertToFormat(QImage::Format_RGBA8888);
+    };
+    for (const int64_t open : {T + minute, T + 2 * minute}) {
+        SCOPED_TRACE(open - T);
+        const uint64_t version = uint64_t((open - T) / minute);
+        const int64_t liveEnd = open + minute;
+        const QImage off = picture(open, version, false);
+        EXPECT_EQ(stats().extendFromMs.load(), 0);
+        EXPECT_EQ(stats().extendBucket.load(), -1);
+        const int edge = xOf(liveEnd);
+        ASSERT_GT(edge, 0);
+        ASSERT_LT(edge + 12, off.width());
+        for (int y = 0; y < off.height(); ++y)
+            for (int x = edge; x < off.width(); ++x)
+                ASSERT_EQ(off.pixel(x, y), qRgba(0, 0, 0, 255)) << "off: the future area is empty at " << x << "," << y;
+        const uint64_t created = stats().liveBufferCreations.load();
+        const QImage on = picture(open, version, true);
+        EXPECT_EQ(stats().extendFromMs.load(), liveEnd);
+        EXPECT_EQ(stats().extendBucket.load(), liveEnd / tf - 1) << "the newest column";
+        EXPECT_EQ(stats().liveEndMs.load(), liveEnd);
+        int lit = 0, wrong = 0, moved = 0;
+        for (int y = 0; y < on.height(); ++y) {
+            // The newest column's 12 pixels of this row: one colour, or the two of a hatch
+            // (a veiled row of the partial open minute: screen-space stripes).
+            std::set<QRgb> newest;
+            for (int x = edge - 12; x < edge; ++x) newest.insert(on.pixel(x, y));
+            lit += newest.size() == 1 && (qRed(*newest.begin()) | qGreen(*newest.begin()) | qBlue(*newest.begin())) != 0;
+            std::set<QRgb> extended;
+            for (int x = edge; x < on.width(); ++x) {
+                wrong += !newest.count(on.pixel(x, y));
+                extended.insert(on.pixel(x, y));
+            }
+            wrong += extended.size() != newest.size(); // a hatch continues as a hatch
+            for (int x = 0; x < edge; ++x) moved += on.pixel(x, y) != off.pixel(x, y);
+        }
+        EXPECT_GT(lit, on.height() / 10) << "the newest column has data to repeat";
+        EXPECT_EQ(wrong, 0) << "every extension pixel repeats its row's newest-column colours";
+        EXPECT_EQ(moved, 0) << "nothing left of the live edge changes";
+        if (open == T + 2 * minute) EXPECT_EQ(stats().liveBufferCreations.load(), created) << "no new buffers";
+        EXPECT_EQ(stats().errors.load(), 0u);
+    }
+}
+
 // The live edge seam during a zoom transition (owner 2026-11-08: a bright one-pixel
 // line left of the now column). In coverage mode a pixel blends every cell under
 // its footprint from the grid of the quad that owns its centre; the span bin's

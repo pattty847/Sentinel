@@ -57,6 +57,13 @@
 //   start); span bins after that point give way to the live bin. Every bucket
 //   comes from exactly one bin, and a gap [E, L) draws loading. With no new
 //   version (disconnected) the last live bin stays drawn, frozen.
+// - Extension (Frame::extendLive). When the current picture's live bin draws through
+//   its end, its newest column is drawn again from that end to the right edge of the
+//   rect (the empty future area): one quad per row block whose column mapping is a
+//   single column, so it has the live column's tick, rows, palette and brightness, and
+//   follows each new live version with no work of its own. Each live block keeps a
+//   second uniform and binding set for it (made once, rebound with the block's cells).
+//   Held or fading pictures never extend.
 // Unprepared time inside the snapshot's availability draws the loading hatch, as
 // do visible spans the CPU ceiling refused (SpanSet::refused).
 #include "HeatmapGpuBinner.hpp"
@@ -148,6 +155,10 @@ struct HeatmapTileStats {
         std::scoped_lock lock(mutex);
         out.assign(drawnSegments.begin(), drawnSegments.end());
     }
+    // The extension the last frame drew (Frame::extendLive): from this time (the live
+    // bin's end) to the rect's right edge, repeating that bin's column `extendBucket`
+    // (absolute bucket index at drawnTfMs); 0 and -1 when none drew.
+    std::atomic<int64_t> extendFromMs{0}, extendBucket{-1};
     // (publish-to-draw ms, data age ms) per drawn live version, oldest first (bounded).
     std::vector<std::pair<double, double>> liveSamples() const {
         std::scoped_lock lock(mutex);
@@ -203,6 +214,7 @@ public:
         // The controller's latest live snapshot (nullptr: none; the last live bin
         // then stays only while a drawn picture holds it).
         std::shared_ptr<const LiveSnapshot> live;
+        bool extendLive = false; // draw the live bin's newest column to the rect's right edge
         std::shared_ptr<HeatmapCellCapture> capture; // tests only
     };
     explicit HeatmapTileNode(std::shared_ptr<HeatmapTileStats> stats = {});
@@ -366,6 +378,7 @@ private:
     const HeatmapPalette &palette() const;
     bool addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window, float opacity, double loMs,
                     double hiMs);
+    int64_t addExtendDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window); // its bucket, or -1
     bool addLoadingDraw(QRhiResourceUpdateBatch *updates, int64_t loMs, int64_t hiMs);
     bool addLoadingSlot();
     bool subRect(double loMs, double hiMs, QRectF *rect, ViewWindow *sub) const; // [loMs, hiMs) in view

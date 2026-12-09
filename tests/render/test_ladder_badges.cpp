@@ -1,6 +1,6 @@
 // Wall radar badges and edge pills (LadderBadges through LadderLayer): layout in
 // logical pixels on the drawn rows, edge pills by real price against the drawn window,
-// the badge node outside the strip's clip, the text stage, the text renderer's
+// the badge node outside the ladder zone's clip, the text stage, the text renderer's
 // reservation (zero tail, no allocation through endFrame on a real window).
 #include "chart/layers/ChartLayers.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
@@ -51,7 +51,8 @@ using chart::LadderRow;
 using chart::LadderSnapshot;
 using S = LadderSnapshot;
 constexpr int64_t kTf = 60'000;
-constexpr double kGutter = 120;
+constexpr double kLadderPx = 120; // the ladder zone: x 520..640 of the 640 px pane
+constexpr double kPillRight = 640 - kLadderPx - chart::kBadgeInsetPx;
 
 const ChartTextAtlas& atlas() {
     static ChartTextAtlas a = [] {
@@ -106,6 +107,7 @@ struct BadgeRig {
     chart_raster::RasterCamera cam;
     QQuickWindow* window = nullptr;
     bool atlasReady = true;
+    double paneWidth = 640;
     uint64_t serial = 0;
     explicit BadgeRig(const chart_raster::RasterCamera& c) : cam(c) { root.appendChildNode(layer.createContainer()); }
     // A fresh valid, complete radar snapshot covering bins [lo, lo + count) at bin 1.
@@ -138,8 +140,8 @@ struct BadgeRig {
         chart::ChartFrame f;
         f.context.raster = cam;
         f.context.time.activeTimeframeMs = int64_t(cam.tfMs);
-        f.context.rightGutterPx = kGutter;
-        f.context.itemBounds = QRectF(0, 0, 640, cam.heightDev / cam.dpr);
+        f.context.overlays.ladderPx = kLadderPx;
+        f.context.itemBounds = QRectF(0, 0, paneWidth, cam.heightDev / cam.dpr);
         f.context.surfaceBounds = f.context.itemBounds;
         f.context.surfaceDpr = cam.dpr;
         return f;
@@ -498,7 +500,7 @@ TEST(LadderBadges, ThinLayoutReusesReservedStorageWithoutAllocating) {
     EXPECT_GT(badges.stats().rowBadges, 0);
 }
 
-TEST(LadderBadges, AdjacentWallRowsGetSeparatePillsRightAlignedLeftOfTheStrip) {
+TEST(LadderBadges, AdjacentWallRowsGetSeparatePillsRightAlignedLeftOfTheLadderZone) {
     for (const double dpr : {1.0, 2.0}) {
         SCOPED_TRACE(dpr);
         BadgeRig rig(camera(90, 110, 1, dpr)); // 16 px rows
@@ -509,8 +511,8 @@ TEST(LadderBadges, AdjacentWallRowsGetSeparatePillsRightAlignedLeftOfTheStrip) {
         ASSERT_EQ(rig.pills().size(), 2u);
         const QRectF a = rig.pills()[0].rect, b = rig.pills()[1].rect;
         EXPECT_FALSE(a.intersects(b));
-        EXPECT_DOUBLE_EQ(a.right(), 640 - chart::kBadgeInsetPx);
-        EXPECT_DOUBLE_EQ(b.right(), 640 - chart::kBadgeInsetPx);
+        EXPECT_DOUBLE_EQ(a.right(), kPillRight);
+        EXPECT_DOUBLE_EQ(b.right(), kPillRight);
         EXPECT_LT(a.top(), b.top()) << "from the top: bin 100 first";
         EXPECT_NEAR(a.top() * dpr, std::round(a.top() * dpr), 1e-9) << "on device pixels";
         EXPECT_NEAR(rig.cam.yDev(100.5) / dpr, a.center().y(), 0.5) << "centred on its row";
@@ -549,7 +551,7 @@ TEST(LadderBadges, RowNotionalsEndAtTheSameXAcrossHistoryAndDpr) {
             const double glyphRight = glyphs[offset + count - 1].rect.right();
             if (i) EXPECT_NEAR(glyphRight, right, 1.0 / dpr);
             else right = glyphRight;
-            EXPECT_DOUBLE_EQ(pill.rect.right(), 640 - chart::kBadgeInsetPx);
+            EXPECT_DOUBLE_EQ(pill.rect.right(), kPillRight);
             EXPECT_LE(std::abs(pill.textLeft + sizeTextWidth(pill) -
                                (pill.rect.right() - chart::kBadgePadX)),
                       0.5 / dpr + 1e-9);
@@ -633,6 +635,37 @@ TEST(LadderBadges, ARowCutByTheEdgeOrUnderAnEdgePillHasNoBadge) {
     }
 }
 
+// The wall radar text moves with the ladder: right-aligned at the zone's left edge, so a
+// wall's longest bar ends where its badge begins, and wholly inside the price pane; a pane
+// too narrow to hold a pill left of the zone shows none (rather than text off the pane).
+TEST(LadderBadges, PillsStayInsideThePaneLeftOfTheLadderZone) {
+    for (const double width : {640.0, 140.0}) {
+        SCOPED_TRACE(width);
+        BadgeRig rig(camera(90, 110));
+        rig.paneWidth = width;
+        rig.snapshot();
+        rig.wall(100, S::kBid, 1'000);
+        rig.wall(96, S::kAsk, 12);
+        rig.candidate(S::kAsk, S::kAbove, 115, 100);
+        rig.candidate(S::kBid, S::kBelow, 80, 100);
+        rig.post();
+        ASSERT_TRUE(rig.layer.drawing());
+        const double zoneLeft = width - kLadderPx;
+        for (const auto& pill : rig.pills()) {
+            EXPECT_DOUBLE_EQ(pill.rect.right(), zoneLeft - chart::kBadgeInsetPx);
+            EXPECT_GE(pill.rect.left(), 0.0) << "inside the pane";
+            EXPECT_LE(pill.textLeft + sizeTextWidth(pill), zoneLeft);
+        }
+        if (width == 640.0) {
+            EXPECT_EQ(rig.rowBadges(), 2);
+            EXPECT_EQ(rig.layer.badges().stats().edgePills, 2);
+        } else {
+            EXPECT_TRUE(rig.pills().empty()) << "20 px left of the zone holds no pill";
+            EXPECT_EQ(rig.layer.badgeVertexCount(), 0);
+        }
+    }
+}
+
 TEST(LadderBadges, AtMost64RowBadgesFromTheTopTheRestCounted) {
     BadgeRig rig(camera(0, 80, 1, 1, 1280)); // 80 rows of 16 px
     rig.snapshot();
@@ -705,7 +738,7 @@ TEST(LadderBadges, EdgePillsStackAskNearestTheEdgeAndFollowTheCurrentWindow) {
         ASSERT_FALSE(tiny.pills().empty());
         EXPECT_EQ(text(tiny.pills()[0]), "$5.5k  +<0.001 x1K");
     }
-    for (const auto& pill : p) EXPECT_DOUBLE_EQ(pill.rect.right(), 640 - chart::kBadgeInsetPx);
+    for (const auto& pill : p) EXPECT_DOUBLE_EQ(pill.rect.right(), kPillRight);
     // Three filled pills (6 + 3) and one capped (6 + 18 outline).
     EXPECT_EQ(rig.layer.badgeVertexCount(), 3 * (6 + 3) + 6 + 18);
 
@@ -779,7 +812,7 @@ TEST(LadderBadges, ABidAboveTheWindowPointsUpAndAnEdgeKeepsTheNearerOfASide) {
 }
 
 // ------------------------------------------------------------ (18) nodes
-TEST(LadderBadges, TheBadgeNodeIsOutsideTheStripClipAndRecreatedWithTheRoot) {
+TEST(LadderBadges, TheBadgeNodeIsOutsideTheZoneClipAndRecreatedWithTheRoot) {
     BadgeRig rig(camera(90, 110));
     auto* gate = rig.gate();
     ASSERT_EQ(gate->childCount(), 2);

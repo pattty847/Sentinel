@@ -139,6 +139,11 @@ void LadderBadges::finishPill(BadgePill& p, double right, double top, double dpr
     p.textTop = snap(top + 0.5 * (kPillH - boxH_), dpr);
 }
 
+// Left of the ladder zone (the rightmost overlays.ladderPx of the pane), on a device pixel.
+double LadderBadges::pillRight(const FrameContext& f) {
+    return snap(f.itemBounds.right() - f.overlays.ladderPx - kBadgeInsetPx, f.raster.dpr);
+}
+
 namespace {
 // The nearest found wall per [top|bottom edge][side], by real price against this
 // frame's drawn window (the camera may have moved since the publish): on screen -> none.
@@ -185,7 +190,7 @@ BadgePill edgePill(const WallCandidate& c, int side, bool top, const chart_raste
 void LadderBadges::placeEdges(const LadderSnapshot& s, const FrameContext& f, bool bottomEdge) {
     const auto& cam = f.raster;
     const EdgeSlots slot = edgeSlots(s, cam);
-    const double right = snap(f.itemBounds.right() - kBadgeInsetPx, cam.dpr);
+    const double right = pillRight(f);
     for (int edge = 0; edge < 2; ++edge) {
         if (edge == 1 && !bottomEdge) continue;
         int stacked = 0; // the ask pill nearest the edge, the bid pill inward
@@ -196,6 +201,7 @@ void LadderBadges::placeEdges(const LadderSnapshot& s, const FrameContext& f, bo
             const double offset = kEdgeInsetPx + stacked * (kPillH + kPillGapPx);
             const double y = edge == 0 ? f.surfaceBounds.top() + offset : f.surfaceBounds.bottom() - offset - kPillH;
             finishPill(p, right, snap(y, cam.dpr), cam.dpr);
+            if (p.rect.left() < f.itemBounds.left()) continue; // a pane too narrow for it
             pills_.push_back(p);
             ++stacked;
             ++stats_.edgePills;
@@ -283,8 +289,8 @@ bool LadderBadges::placeRow(const LadderSnapshot& s, const FrameContext& f, int 
     BadgePill p;
     p.colour = ask ? (hot ? BadgePill::AskHot : BadgePill::Ask) : (hot ? BadgePill::BidHot : BadgePill::Bid);
     p.length = formatMoney(ask ? askUsd : bidUsd, p.text);
-    const double right = snap(f.itemBounds.right() - kBadgeInsetPx, cam.dpr);
-    finishPill(p, right, top, cam.dpr);
+    finishPill(p, pillRight(f), top, cam.dpr);
+    if (p.rect.left() < f.itemBounds.left()) return false;
     for (int j = 0; j < stats_.edgePills; ++j)
         if (pills_[size_t(j)].rect.intersects(p.rect)) return false; // already placed pills win
     pills_.push_back(p);

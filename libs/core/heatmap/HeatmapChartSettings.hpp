@@ -63,7 +63,11 @@ struct HeatmapChartSettings {
     std::string footprintCandle = "spine";
     double footprintDustNotional = 2500;
     bool footprintNumbers = true;
-    // Chart-edge book ladder strip (chart menu); width in logical px, 60..240.
+    // The heatmap's newest book column drawn forward from the live edge to the price axis
+    // (the header's Extend button, next to Heatmap); draws only with the heatmap layer.
+    bool extendHeatmap = false;
+    // Chart-edge book ladder (chart menu): bars over the price pane's right edge, at most
+    // ladderWidthPx logical px long (60..240).
     bool showLadder = false;
     int ladderWidthPx = 64;
     // Wall radar on the ladder (chart menu): bins at or above wallMultiple x the side's
