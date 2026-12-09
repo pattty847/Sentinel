@@ -823,8 +823,9 @@ TEST_F(CandleSelectionWire, MalformedSelectionRepliesWithErrorAndKeepsSessionUsa
     ASSERT_TRUE(peer.until("ack"));
     const auto sessions = RecordingServerStopTest::sessions(*fixture.server);
     ASSERT_EQ(sessions.size(), 1u);
+    // Deliberate distractor: selectionError must skip errors from other wire contexts.
     RecordingServerStopTest::send(*sessions.front(), {{"type", "error"},
-        {"context", "trade_overlay"}, {"message", "overlay grid unavailable or invalid"}});
+        {"context", "flow_live_subscribe"}, {"message", "flow availability not ready"}});
     const std::vector<Json> malformed{
         {{"type", "candle_live_select"}, {"selection", 3}},
         {{"type", "candle_live_select"}, {"selection", 3},
