@@ -160,7 +160,13 @@ keyboard pans, fits and automatic refits. Raster cameras also constrain their pr
 so drag previews, glides and resized surfaces never draw below zero. A drag consumes excess
 motion at the floor and responds immediately when reversed. Zooms keep the cursor anchor
 until the floor binds, then expand upward. The coverage clamp holds zero at the bottom
-while a coarser tick is pending. A gesture settles to its nearest rung about zero while
+while a coarser tick is pending. There is one accepted imperfection: only while coverage
+is clamped (rows thinner than 1/7 device pixel, with a coarser tick pending), a zoom that
+started above zero and reaches zero drops the picture to zero in one frame by at most
+`(1 - fracY) * H * (rho - 1)` device pixels. Here `fracY` is the cursor fraction from the
+top, `H` is the device-pixel height, and `rho` is the intended/clamped price-span ratio.
+The picture then holds until the tick commits. It never draws below zero; a zoom starting
+at the floor has no such artefact. A gesture settles to its nearest rung about zero while
 the shown view is floor-bound, and about the cursor after leaving the floor. Glide drags
 and their commits use the current surface's device pixels, even across a DPR change.
 MidLock's target respects the floor, so mid updates below it do not wake a settled spring.

@@ -379,6 +379,76 @@ TEST_F(PriceFloorTest, DelayedGlideTickKeepsZeroAtTheBottom) {
     glideFrames(0);
 }
 
+TEST_F(PriceFloorTest, CoverageFloorDropStaysWithinTheAcceptedBound) {
+    // The input updates the viewport directly; animation only advances through
+    // the shell's framePending gate, including after the pending tick commits.
+    const auto present = [this] {
+        now += 5;
+        if (c.framePending()) c.advanceFrame(now);
+        return frame();
+    };
+    for (double dpr : {1.0, 2.0}) {
+        for (double fracY : {.2, .5, .8}) {
+            for (double targetRatio : {1.25, 1.5, 2.0}) {
+                SCOPED_TRACE(testing::Message() << "dpr=" << dpr << " fracY=" << fracY << " rho=" << targetRatio);
+                env.size.dpr = dpr;
+                env.tick = 1e-9;
+                reset();
+                const double H = env.size.heightLogical * dpr, initialSpan = H * env.tick;
+                const double clampedSpan = 7 * initialSpan;
+                const double anchor = (1 - fracY) * targetRatio * clampedSpan;
+                const double y = fracY * env.size.heightLogical;
+                v.setViewport(0, 100000, anchor - (1 - fracY) * initialSpan, anchor + fracY * initialSpan);
+                present();
+                c.zoom().zoomContinuousFor(1.0 / 7, 400, y, false, true, 0);
+                present();
+                c.zoom().zoomContinuousFor(1.0 / 1.1, 400, y, false, true, 0);
+                const auto before = present();
+                const auto above = c.camera().intendedCameraNow(false);
+                ASSERT_GT(above.drawnMinPrice, 0);
+                ASSERT_GT(before.drawnMinPrice, 0);
+                ASSERT_LT(above.rowPxF, 1.0 / 7);
+                ASSERT_NEAR(before.drawnMaxPrice - before.drawnMinPrice, clampedSpan, 1e-17);
+
+                // Cross zero only after coverage has engaged. A tiny excess avoids
+                // a floating-point tie at the intended zero boundary.
+                c.zoom().zoomContinuousFor(1.1 / (targetRatio + 1e-10), 400, y, false, true, 0);
+                const auto after = present();
+                const auto intended = c.camera().intendedCameraNow(false);
+                ASSERT_DOUBLE_EQ(intended.drawnMinPrice, 0);
+                EXPECT_DOUBLE_EQ(after.drawnMinPrice, 0);
+                const double rho = (intended.drawnMaxPrice - intended.drawnMinPrice) / clampedSpan;
+                const double boundPx = (1 - fracY) * H * (rho - 1) + 1;
+                const double lowDropPx = (before.drawnMinPrice - after.drawnMinPrice) * before.pxPerPrice();
+                const double highDropPx = (before.drawnMaxPrice - after.drawnMaxPrice) * before.pxPerPrice();
+                EXPECT_GT(lowDropPx, 0);
+                EXPECT_LE(lowDropPx, boundPx);
+                EXPECT_NEAR(highDropPx, lowDropPx, 1e-8);
+                EXPECT_LE(highDropPx, boundPx);
+                for (int step = 0; step < 8; ++step) {
+                    const auto held = present();
+                    EXPECT_DOUBLE_EQ(held.drawnMinPrice, 0);
+                    EXPECT_DOUBLE_EQ(held.drawnMaxPrice, after.drawnMaxPrice);
+                }
+                commitTick();
+                const auto committed = present();
+                EXPECT_DOUBLE_EQ(committed.drawnMinPrice, 0);
+                EXPECT_DOUBLE_EQ(committed.priceAtYDev(committed.heightDev), 0);
+                EXPECT_NEAR(committed.drawnMaxPrice, intended.drawnMaxPrice, 1e-17);
+
+                c.zoom().endZoomGesture();
+                commitTick();
+                const auto end = c.camera().intendedEndNow();
+                for (int step = 0; step < 60; ++step) present();
+                EXPECT_FALSE(c.glide().price.active);
+                EXPECT_FALSE(c.framePending());
+                EXPECT_DOUBLE_EQ(frame().drawnMinPrice, 0);
+                EXPECT_NEAR(frame().drawnMaxPrice, end.drawnMaxPrice, 1e-17);
+            }
+        }
+    }
+}
+
 TEST_F(PriceFloorTest, FloorReleaseUsesNearestRungAndForgetsEarlierFloorContact) {
     for (bool leaveFloor : {false, true}) {
         reset();
