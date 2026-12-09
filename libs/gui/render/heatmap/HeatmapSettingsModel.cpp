@@ -1,15 +1,33 @@
 #include "HeatmapSettingsModel.hpp"
 #include "SentinelLogging.hpp"
+#include "config/AgentHostMode.hpp"
 #include <QDateTime>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace heatmap {
 namespace {
 constexpr double kBtcReferenceUsd = 100'000.0;
 constexpr double kAutoLowUsd = 0.05 * kBtcReferenceUsd;
 constexpr double kAutoHighUsd = 50.0 * kBtcReferenceUsd;
+// W-0425: agent screenshots need a visible-liquidity floor and less colour sensitivity.
+// Keep this profile here; the normal GUI's automatic range and settings are unchanged.
+constexpr double kAgentHostLowUsd = 50'000.0;
+constexpr double kAgentHostHighUsd = 10'000'000.0;
+constexpr double kAgentHostVisibleFloorFraction = 0.05;
+constexpr double kAgentHostVisibleHighScale = 2.0;
+std::pair<double, double> initialRange(double price) {
+    return AgentHostMode::active()
+        ? std::pair{kAgentHostLowUsd / price, kAgentHostHighUsd / price}
+        : std::pair{kAutoLowUsd / price, kAutoHighUsd / price};
+}
+std::pair<double, double> visibleRange(double lo, double hi) {
+    return AgentHostMode::active()
+        ? std::pair{std::max(lo, hi * kAgentHostVisibleFloorFraction), hi * kAgentHostVisibleHighScale}
+        : std::pair{lo, hi};
+}
 }
 QString validateBudgets(const HeatmapBudgets &b) {
     for (const size_t v : {b.decodedChunks, b.spanSources, b.cpuCeiling})
@@ -43,8 +61,9 @@ void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
         settings_.sensitivityReady = true;
     } else {
         activeRangeSaved_ = false;
-        settings_.sensitivityMin = inheritPendingEdit ? pendingMin : 0.05;
-        settings_.sensitivityMax = inheritPendingEdit ? pendingMax : 50;
+        const auto [low, high] = initialRange(kBtcReferenceUsd);
+        settings_.sensitivityMin = inheritPendingEdit ? pendingMin : low;
+        settings_.sensitivityMax = inheritPendingEdit ? pendingMax : high;
         settings_.sensitivityReady = inheritPendingEdit;
         userEditedRange_ = inheritPendingEdit;
     }
@@ -61,8 +80,9 @@ void HeatmapSettingsModel::notePrice(const std::string &symbol, double price) {
     if (activeSymbol_ != symbol || !std::isfinite(price) || price <= 0) return;
     currentPrice_ = price;
     if (settings_.sensitivityReady) return;
-    settings_.sensitivityMin = kAutoLowUsd / price;
-    settings_.sensitivityMax = kAutoHighUsd / price;
+    const auto [low, high] = initialRange(price);
+    settings_.sensitivityMin = low;
+    settings_.sensitivityMax = high;
     clampSettings(settings_);
     settings_.sensitivityReady = true;
     emit changed(false);
@@ -78,12 +98,13 @@ void HeatmapSettingsModel::noteVisibleLiquidity(const std::string &symbol, doubl
     if (symbol != activeSymbol_ || symbol.empty() || activeRangeSaved_ || userEditedRange_ ||
         !std::isfinite(lo) || !std::isfinite(hi) || lo <= 0 || hi <= lo) return;
     refreshCurrentPrice();
-    HeatmapSettingsStore::SensitivityRange range{lo, hi, HeatmapSettingsStore::RangeOrigin::Auto,
+    const auto [rangeLow, rangeHigh] = visibleRange(lo, hi);
+    HeatmapSettingsStore::SensitivityRange range{rangeLow, rangeHigh, HeatmapSettingsStore::RangeOrigin::Auto,
                                                   QDateTime::currentMSecsSinceEpoch(), currentPrice_};
     if (!store_.saveSensitivity(symbol, range)) return;
     activeRangeSaved_ = true;
-    settings_.sensitivityMin = lo;
-    settings_.sensitivityMax = hi;
+    settings_.sensitivityMin = rangeLow;
+    settings_.sensitivityMax = rangeHigh;
     settings_.sensitivityReady = true;
     emit changed(false);
 }
@@ -102,8 +123,9 @@ QString HeatmapSettingsModel::resetSensitivityToAuto() {
             if (activeRangeSaved_) return {};
         }
     }
-    settings_.sensitivityMin = 0.05;
-    settings_.sensitivityMax = 50;
+    const auto [low, high] = initialRange(kBtcReferenceUsd);
+    settings_.sensitivityMin = low;
+    settings_.sensitivityMax = high;
     if (currentPrice_ > 0) notePrice(activeSymbol_, currentPrice_);
     else emit changed(false);
     return {};

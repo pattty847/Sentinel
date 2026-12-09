@@ -8,6 +8,7 @@
 #include "UnifiedGridRenderer.h"
 #include "../support/TestPaths.hpp"
 #include "config/TooltipHelp.hpp"
+#include "config/AgentHostMode.hpp"
 #include "../servermodel/FakeChunkTransport.hpp"
 #include "render/heatmap/HeatmapDataService.hpp"
 #include "render/CandlestickOverlayItem.hpp"
@@ -78,6 +79,7 @@
 #include "render/TradeBubbleOverlayItem.hpp"
 #include "chart/layers/ChartStack.hpp"
 #include <QFile>
+#include <QFileInfo>
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQmlComponent>
@@ -149,6 +151,50 @@ QJsonArray stopsJson(std::initializer_list<std::pair<double, const char *>> stop
 }
 
 // ------------------------------------------------------------- persistence
+TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangingNormalDefaults) {
+    TempStore normal;
+    HeatmapSettingsModel normalModel(normal.store, "main", normal.config);
+    normalModel.selectSymbol("BTC-USD");
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 0.05);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 50.0);
+    normalModel.notePrice("BTC-USD", 200'000.0);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 0.025);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 25.0);
+    normalModel.noteVisibleLiquidity("BTC-USD", 1.0, 100.0);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 1.0);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 100.0);
+
+    QTemporaryDir session;
+    ASSERT_TRUE(session.isValid());
+    QString error;
+    ASSERT_TRUE(AgentHostMode::activate(session.path(), {}, &error)) << qPrintable(error);
+    const auto resetHost = qScopeGuard([] { AgentHostMode::resetForTests(); });
+    QSettings hostSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
+    EXPECT_TRUE(hostSettings.fileName().startsWith(QFileInfo(session.path()).canonicalFilePath() + "/settings/"));
+    HeatmapSettingsStore hostStore(hostSettings);
+    HeatmapSettingsModel hostModel(hostStore, "main", normal.config);
+    hostModel.selectSymbol("BTC-USD");
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 0.5);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 100.0);
+    hostModel.notePrice("BTC-USD", 200'000.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 0.25);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 50.0);
+    hostModel.noteVisibleLiquidity("BTC-USD", 1.0, 100.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 5.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 200.0);
+    auto normalLook = heatmap::settingsJson(normalModel.settings());
+    auto hostLook = heatmap::settingsJson(hostModel.settings());
+    for (const auto *key : {"sensitivityMin", "sensitivityMax"}) {
+        normalLook.remove(key);
+        hostLook.remove(key);
+    }
+    EXPECT_EQ(hostLook, normalLook);
+    ASSERT_TRUE(hostModel.apply({{"sensitivityMin", 2.0}, {"sensitivityMax", 80.0}}).isEmpty());
+    hostModel.noteVisibleLiquidity("BTC-USD", 1.0, 100.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 2.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 80.0);
+}
+
 TEST(HeatmapSettingsModelTest, PersistsPerChart) {
     TempStore t;
     HeatmapSettingsModel main(t.store, "main", t.config), other(t.store, "other", t.config);
