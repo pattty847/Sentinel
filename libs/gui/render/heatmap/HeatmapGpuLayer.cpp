@@ -598,6 +598,7 @@ bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &
 // ------------------------------------------------------------------ labels
 void HeatmapGpuLayer::resetLabels(bool newEpoch) {
     labelsPosted_ = false;
+    labelGateOpen_ = false;
     labelResultSeen_ = labelDropNoticed_ = false;
     postedLabels_ = {};
     notifiedLabels_.reset();
@@ -619,6 +620,7 @@ void HeatmapGpuLayer::resetLabels(bool newEpoch) {
 // crossfade) that is the picture about to be drawn, so its labels are ready when
 // the transition ends; labelsForFrame() draws them only once it is drawn.
 void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
+    labelGateOpen_ = false;
     if (!controller_ || !controller_->cellQuery() || !snapshot_ || !priceKnown_) return;
     // The posted request's result was dropped without a signal (HeatmapCellQuery::
     // cancel: CPU shedding, a failed re-want): ask again after the backoff.
@@ -637,6 +639,7 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
     const double c0 = std::floor(view.timeLoMs / double(tf)), c1 = std::ceil(view.timeHiMs / double(tf));
     const double r0 = std::max(0.0, std::floor(view.priceLo / price)), r1 = std::ceil(view.priceHi / price);
     if (!(c1 > c0) || !(r1 > r0) || c0 < 0 || (c1 - c0) * (r1 - r0) > double(kMaxLabelCells)) return; // gate closed
+    labelGateOpen_ = true;
     const bool live = live_ && live_->tfMs == tf && live_->symbol == symbol_;
     const auto &p = postedLabels_;
     if (labelsPosted_ && labelRequestCovers(p, {tf, tick, snapshot_->priceScale, snapshot_->version, live ? live_->version : 0},
@@ -681,7 +684,7 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
 }
 
 std::shared_ptr<const LabelCells> HeatmapGpuLayer::labelsForFrame() const {
-    if (!controller_ || !settings_.showLabels || !controller_->cellQuery()) return {};
+    if (!labelGateOpen_ || !controller_ || !settings_.showLabels || !controller_->cellQuery()) return {};
     // Re-read per frame: HeatmapCellQuery::cancel() drops its result without a
     // signal, so a held copy could outlive its picture.
     auto labels = controller_->cellQuery()->latestLabels();
@@ -703,7 +706,7 @@ size_t HeatmapGpuLayer::matchLabelColumns(const LabelCells &labels, std::vector<
 }
 
 bool HeatmapGpuLayer::labelsPending() const {
-    if (!controller_ || !settings_.showLabels || !controller_->cellQuery()) return false;
+    if (!labelGateOpen_ || !controller_ || !settings_.showLabels || !controller_->cellQuery()) return false;
     const auto labels = controller_->cellQuery()->latestLabels();
     return labels && labels->key.serial >= labelEpoch_ && labels->key.tfMs == tfMs_ &&
            labels->key.tickUnits == tickUnits_ && !labelsForFrame();
