@@ -70,18 +70,25 @@ void addIconChoice(QComboBox *combo, const QString &name, const QString &icon, c
     const int index = combo->count() - 1;
     combo->setItemData(index, name, Qt::ToolTipRole);
     combo->setItemData(index, name, Qt::AccessibleTextRole);
-    // The name this helper gave the combo, so a text item (a mixed combo) clears only that.
-    static constexpr char kNamed[] = "sentinelIconChoiceName";
+    // The helper owns the combo's accessible name only while the caller has not set one: it is
+    // empty or still the name the helper last gave. A caller's name (set before the choices or
+    // later) stays, and the current choice is announced in the accessible description instead
+    // (again only while that is empty or the helper's). A text choice clears what the helper set.
+    static constexpr char kNamed[] = "sentinelIconChoiceName", kDescribed[] = "sentinelIconChoiceDescription";
     const auto nameCurrent = [combo] {
         const bool iconOnly = combo->currentIndex() >= 0 && combo->currentText().isEmpty();
-        const QString given = combo->property(kNamed).toString();
-        if (iconOnly) {
-            const QString current = combo->currentData(Qt::AccessibleTextRole).toString();
-            combo->setAccessibleName(current);
-            combo->setProperty(kNamed, current);
-        } else if (!given.isEmpty() && combo->accessibleName() == given) {
-            combo->setAccessibleName(QString());
-            combo->setProperty(kNamed, QString());
+        const QString current = iconOnly ? combo->currentData(Qt::AccessibleTextRole).toString() : QString();
+        const QString named = combo->property(kNamed).toString(), described = combo->property(kDescribed).toString();
+        const bool ownsName = combo->accessibleName().isEmpty() || combo->accessibleName() == named;
+        const bool ownsDescription =
+            combo->accessibleDescription().isEmpty() || combo->accessibleDescription() == described;
+        const QString name = ownsName ? current : QString();
+        const QString description = ownsName ? QString() : current;
+        if (ownsName && combo->accessibleName() != name) combo->setAccessibleName(name);
+        combo->setProperty(kNamed, ownsName ? name : QString());
+        if (ownsDescription) {
+            if (combo->accessibleDescription() != description) combo->setAccessibleDescription(description);
+            combo->setProperty(kDescribed, description);
         }
     };
     if (!combo->property("sentinelIconChoiceHooked").toBool()) {

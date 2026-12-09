@@ -1065,6 +1065,47 @@ TEST(ChartHeader, AChoiceIsItsIconWhenItsSvgExistsElseItsName) {
     EXPECT_TRUE(dropped.accessibleName().isEmpty()) << "a text choice: the name given for the icon is cleared";
     dropped.setCurrentIndex(0);
     EXPECT_EQ(dropped.accessibleName(), "Tick");
+    EXPECT_TRUE(dropped.accessibleDescription().isEmpty()) << "the name announces the choice";
+}
+
+// The helper names an icon-only combo only while the caller has not: a name the caller set
+// before the choices, or later, survives every selection, and the current choice is then
+// announced in the accessible description. An unnamed combo still announces it as its name.
+TEST(ChartHeader, AnIconChoiceComboKeepsTheNameItsCallerGaveIt) {
+    const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
+    ASSERT_TRUE(drop.ok) << "the fixture resource";
+    const QString root = ":/test-header-icon-drop";
+    const auto fill = [&](QComboBox &combo) {
+        addIconChoice(&combo, "Tick", "tick", {}, root);
+        addIconChoice(&combo, "Palette", "palette", {}, root);
+        ASSERT_TRUE(combo.itemText(0).isEmpty() && combo.itemText(1).isEmpty()) << "both icon-only";
+    };
+    // Named before its choices.
+    QComboBox named;
+    named.setAccessibleName("Chart look");
+    fill(named);
+    EXPECT_EQ(named.accessibleName(), "Chart look");
+    EXPECT_EQ(named.accessibleDescription(), "Tick");
+    named.setCurrentIndex(1);
+    EXPECT_EQ(named.accessibleName(), "Chart look") << "a selection keeps the caller's name";
+    EXPECT_EQ(named.accessibleDescription(), "Palette");
+    // Renamed after the helper named it.
+    QComboBox renamed;
+    fill(renamed);
+    EXPECT_EQ(renamed.accessibleName(), "Tick");
+    renamed.setAccessibleName("Chart look");
+    renamed.setCurrentIndex(1);
+    EXPECT_EQ(renamed.accessibleName(), "Chart look") << "the later name survives the next selection";
+    EXPECT_EQ(renamed.accessibleDescription(), "Palette");
+    renamed.setCurrentIndex(0);
+    EXPECT_EQ(renamed.accessibleName(), "Chart look");
+    EXPECT_EQ(renamed.accessibleDescription(), "Tick");
+    // Unnamed: the current choice is the name.
+    QComboBox unnamed;
+    fill(unnamed);
+    unnamed.setCurrentIndex(1);
+    EXPECT_EQ(unnamed.accessibleName(), "Palette");
+    EXPECT_TRUE(unnamed.accessibleDescription().isEmpty());
 }
 
 // Settings > Chart > Candles > Style: each candle style is its colour icon, not its name (owner

@@ -36,9 +36,10 @@ QIcon headerMenuIcon(const QString &name, const QString &root = headerIconRoot()
 // 2026-12-09): appends `name` to `combo` as an icon-only item (headerMenuIcon(icon, root), at
 // menuIconPx, empty display text) with `name` as its tooltip and accessible text, or as a plain
 // text item while the SVG does not exist, so an icon added later is taken with no code change.
-// While the current item is icon-only the combo's accessible name is that item's name (the
-// closed combo shows no text a screen reader could read); it follows currentIndexChanged, so set
-// the index without a QSignalBlocker on the combo.
+// While the current item is icon-only the combo announces that item's name (the closed combo
+// shows no text a screen reader could read): as its accessible name, or as its accessible
+// description when the caller named the combo (that name is never overwritten). It follows
+// currentIndexChanged, so set the index without a QSignalBlocker on the combo.
 void addIconChoice(QComboBox *combo, const QString &name, const QString &icon, const QVariant &data = {},
                    const QString &root = headerIconRoot());
 
