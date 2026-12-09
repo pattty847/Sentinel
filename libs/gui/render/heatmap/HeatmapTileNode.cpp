@@ -22,6 +22,7 @@ struct alignas(16) DrawParams { // heatmap_display.vert/.frag uniform block
 };
 static_assert(sizeof(DrawParams) == 144);
 constexpr uint32_t kClampRows = 1;    // dims.z bit 0: rows beyond the grid repeat the sentinel rows
+constexpr uint32_t kOneColumn = 8;    // dims.z bit 3: every fragment is one whole column (the extension)
 constexpr uint32_t kBlockRows = 8192; // heatmap::tiles::kTileBlockRows (the binner allows 16384)
 constexpr uint32_t kMaxRows = 1u << 18;
 constexpr size_t kMaxSpareBuffers = 64;
@@ -898,8 +899,11 @@ int64_t HeatmapTileNode::addExtendDraw(QRhiResourceUpdateBatch *updates, Bin &bi
         }
         DrawParams p;
         if (!draw.params(p, block.grid, block.top, block.bottom, bin.tick)) continue;
-        p.mapping[0] = float(bucket - block.grid.firstBucket) + 0.5f; // the column's centre, for every x
+        // The column's centre for every x; the shader gives each fragment that one whole
+        // column's width (no zero-width footprint), so rows still blend during a zoom.
+        p.mapping[0] = float(bucket - block.grid.firstBucket) + 0.5f;
         p.mapping[1] = 0.0f;
+        p.dims[2] |= kOneColumn;
         updates->updateDynamicBuffer(block.extendParams.get(), 0, sizeof(p), &p);
         tileDraws_.push_back({block.extendBindings.get(), 1.0f});
         any = true;
@@ -1537,7 +1541,7 @@ void HeatmapTileNode::prepare() {
         if (liveBin) now_.push_back({liveBin->id, 0, tf, true, liveBin->liveVersion});
     }
     drawPicture(now_, 1.0f, 0);
-    const int64_t extendBucket = frame_.extendLive && extendBin
+    const int64_t extendBucket = frame_.extendLive && !holding && extendBin // never a held picture
         ? addExtendDraw(updates, *extendBin, frame_.style.windowAt(extendBin->tick)) : -1;
     const int64_t extendFrom = extendBucket >= 0 ? extendBin->liveEndMs : 0;
     std::sort(covered.begin(), covered.end());

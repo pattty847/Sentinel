@@ -414,6 +414,45 @@ TEST_F(LiveNode, TheExtensionRepeatsTheNewestLiveColumnToTheRightEdge) {
     }
 }
 
+// The extension during a zoom transition (coverage mode, review 2026-12-08): rows thinner
+// than a pixel blend vertically, and the extension's single column must keep a full
+// horizontal weight wherever its index sits in the live grid (here the newest of 23
+// columns: a zero-span footprint around 22.5 collapses in float32 and drew nothing).
+// Every extension pixel shows a colour of the newest column's interior on its row.
+TEST_F(LiveNode, TheExtensionKeepsItsRowsDuringAZoomTransition) {
+    const int64_t tf = minute, T = kEpoch + 2 * tiles::kTileColumns * tf;
+    const int64_t E = T - 3 * minute, L = T - 20 * minute, open = T + minute, liveEnd = open + minute;
+    const int64_t tileBefore = tiles::tileOfBucket(T / tf) - 1;
+    const int64_t viewLo = T - 24 * tf, viewHi = T + 16 * tf; // 40 columns of 12 px
+    frame().tickUnits = 100;                                    // $1 rows: two per pixel
+    frame().view = {double(viewLo), double(viewHi), 99'801.3, 100'201.3};
+    frame().coverageGamma = 2.2f;
+    frame().extendLive = true;
+    show(tf, {tileBefore, tileBefore + 1}, E, L, open, 25'000, 1);
+    for (int i = 0; i < 8 && (i < 3 || stats().wantsFrame.load()); ++i) ASSERT_TRUE(render());
+    ASSERT_EQ(stats().extendFromMs.load(), liveEnd);
+    ASSERT_GE(liveEnd / tf - 1 - L / tf, 17) << "the newest column sits far into the live grid";
+    const QImage on = scene->image.convertToFormat(QImage::Format_RGBA8888);
+    const int edge = int(std::lround(double(liveEnd - viewLo) / double(viewHi - viewLo) * 480.0));
+    const auto near = [](QRgb a, QRgb b) {
+        return std::abs(qRed(a) - qRed(b)) <= 2 && std::abs(qGreen(a) - qGreen(b)) <= 2 &&
+               std::abs(qBlue(a) - qBlue(b)) <= 2 && std::abs(qAlpha(a) - qAlpha(b)) <= 2;
+    };
+    int lit = 0, wrong = 0;
+    for (int y = 0; y < on.height(); ++y) {
+        std::vector<QRgb> newest;
+        for (int x = edge - 10; x < edge - 2; ++x) newest.push_back(on.pixel(x, y));
+        for (int x = edge + 1; x < on.width(); ++x) {
+            const QRgb c = on.pixel(x, y);
+            lit += c != qRgba(0, 0, 0, 255);
+            wrong += std::none_of(newest.begin(), newest.end(), [&](QRgb n) { return near(c, n); });
+        }
+    }
+    EXPECT_GT(lit, (on.width() - edge) * on.height() / 4) << "the extension draws during the zoom";
+    EXPECT_EQ(wrong, 0) << "every extension pixel shows its row's newest-column colour";
+    EXPECT_EQ(stats().errors.load(), 0u);
+}
+
 // The live edge seam during a zoom transition (owner 2026-11-08: a bright one-pixel
 // line left of the now column). In coverage mode a pixel blends every cell under
 // its footprint from the grid of the quad that owns its centre; the span bin's
@@ -1094,10 +1133,16 @@ TEST_F(LiveNode, ReturningToATickNeverMutatesALiveBinAFadingPictureDraws) {
 // content that is gone.
 struct RetentionRun {
     uint64_t framesDrawnNotResident = 0, fadingLiveFrames = 0, heldLiveFrames = 0, sameFrameLiveTick = 0;
+    // With Frame::extendLive: frames that extended before the switch; held frames that
+    // extended (by stats or by any lit pixel right of the held live end); and whether the
+    // extension came back once the 5m replacement became current.
+    uint64_t extendedBeforeSwitch = 0, heldExtended = 0, heldExtensionPixels = 0;
+    bool resumed = false;
 };
-RetentionRun runLiveRetention(Spans &spans, Scene &scene) {
+RetentionRun runLiveRetention(Spans &spans, Scene &scene, bool extend = false) {
     RetentionRun r;
     auto &f = scene.host->frame;
+    f.extendLive = extend;
     const auto &st = *scene.host->stats;
     const int64_t tf = minute, T = kEpoch + 2 * kTileMs, tile1 = tiles::tileOfBucket(T / tf) - 1;
     const int64_t open = T - 5 * minute;
@@ -1130,7 +1175,10 @@ RetentionRun runLiveRetention(Spans &spans, Scene &scene) {
         scene.frame();
         check();
         for (const auto &s : st.segments()) r.fadingLiveFrames += s.kind == Segment::Live && s.layer > 0;
+        r.extendedBeforeSwitch += st.extendFromMs.load() == open + minute;
     }
+    // The held live end (T - 4 min) on the 480 px rect over [T - 30 min, T].
+    const int heldEdge = int(std::ceil(double(open + minute - (T - 30 * minute)) / double(30 * minute) * 480.0));
     // Timeframe switch to 5m with nothing built yet: the 1m picture (with its live
     // bin) holds; the controller's live window is gone until it composes 5m.
     show(5 * minute, {}, nullptr);
@@ -1140,6 +1188,26 @@ RetentionRun runLiveRetention(Spans &spans, Scene &scene) {
         bool live = false;
         for (const auto &s : st.segments()) live = live || (s.kind == Segment::Live && s.layer == 0);
         r.heldLiveFrames += st.holding.load() && live;
+        if (!st.holding.load()) continue;
+        r.heldExtended += st.extendFromMs.load() != 0 || st.extendBucket.load() != -1;
+        const QImage image = scene.image.convertToFormat(QImage::Format_RGBA8888);
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = heldEdge + 1; x < image.width(); ++x) r.heldExtensionPixels += image.pixel(x, y) != qRgba(0, 0, 0, 255);
+    }
+    if (!extend) return r;
+    // The 5m replacement arrives (its spans and live window): it becomes current and extends.
+    const int64_t tf5 = 5 * minute, end5 = ceilTo(open + minute, tf5); // the 5m live end
+    spans.fake.availableEndMs = end5; // 5m spans compose whole 5m buckets
+    std::vector<FakeSpans::Span> five;
+    for (int64_t t = tiles::tileOfBucket((T - 30 * minute) / tf5); t <= tiles::tileOfBucket((T - 1) / tf5); ++t)
+        five.push_back(spans.span(tf5, t, open));
+    f.tfMs = tf5;
+    f.spans = spans.fake.set(tf5, std::move(five));
+    f.live = spans.live(tf5, end5 - 2 * tf5, open, 20'000, ++version);
+    for (int i = 0; i < 12 && !r.resumed; ++i) {
+        scene.frame();
+        check();
+        r.resumed = !st.holding.load() && st.extendFromMs.load() == end5;
     }
     return r;
 }
@@ -1164,6 +1232,19 @@ TEST_F(LiveNode, LiveBinIsRetainedThroughHeldAndFadingPictures) {
             << "without retention, the fading and held live bins are dropped";
     }
     HeatmapTileNode::setRetentionDisabledForTest(false);
+}
+
+// Held pictures never extend (review 2026-12-08): while a timeframe switch holds the old
+// picture, its live bin draws but nothing is drawn right of it; the extension returns
+// once the replacement is the current picture.
+TEST_F(LiveNode, AHeldPictureDoesNotExtendAndTheReplacementDoes) {
+    const auto r = runLiveRetention(spans, *scene, true);
+    EXPECT_EQ(r.heldLiveFrames, 4u) << "the held picture still draws the old live bin";
+    EXPECT_GT(r.extendedBeforeSwitch, 0u) << "the current picture extended before the switch";
+    EXPECT_EQ(r.heldExtended, 0u) << "no extension stats while holding";
+    EXPECT_EQ(r.heldExtensionPixels, 0u) << "nothing drawn right of the held live end";
+    EXPECT_TRUE(r.resumed) << "the current 5m picture extends again";
+    EXPECT_EQ(stats().errors.load(), 0u);
 }
 
 // ---------------------------------------------------------------- cost

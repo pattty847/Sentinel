@@ -103,8 +103,11 @@ vec4 shade() {
     // changes this mapping, so the picture translates by sub-bin amounts.
     float fc = mapping.x + uv.x * mapping.y;
     float fr = mapping.z + uv.y * mapping.w;
-    // Cells per pixel, taken before any divergent branch (derivatives).
-    float cpp = max(fwidth(fc), 1e-6);
+    // Cells per pixel, taken before any divergent branch (derivatives). A one-column draw
+    // (dims.z bit 3: the extension, mapping.y = 0) gives every fragment that whole column:
+    // fc is its centre, so the footprint [fc - 0.5, fc + 0.5] is exact at any column index.
+    float cppMapped = max(fwidth(fc), 1e-6);
+    float cpp = (dims.z & 8u) != 0u ? 1.0 : cppMapped;
     float rpp = max(fwidth(fr), 1e-6);
     float fx = floor(fc);
     float fy = floor(fr);
