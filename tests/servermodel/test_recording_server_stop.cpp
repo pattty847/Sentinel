@@ -341,11 +341,11 @@ struct RecordingServerStopTest {
             EXPECT_EQ(std::this_thread::get_id(), strandThread);
             EXPECT_EQ(self.closing_.load(), close);
             EXPECT_EQ(released, 1); ++settled;
-        }, [&](Session&, std::optional<int> value, std::string error) {
+        }, [&](Session&, std::optional<int> value, Session::HistoryError error) {
             EXPECT_EQ(std::this_thread::get_id(), strandThread);
             EXPECT_EQ(settled, 1); ++delivered;
-            if (throws) { EXPECT_FALSE(value); EXPECT_EQ(error, "offload failure"); }
-            else { ASSERT_TRUE(value); EXPECT_EQ(*value, 42); EXPECT_TRUE(error.empty()); }
+            if (throws) { EXPECT_FALSE(value); EXPECT_EQ(error.raw, "offload failure"); }
+            else { ASSERT_TRUE(value); EXPECT_EQ(*value, 42); EXPECT_TRUE(error.raw.empty()); }
         }));
         if (close) session->beginClose("offload test");
         if (expire) session.reset();

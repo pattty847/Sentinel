@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include "marketdata/rest/CoinbaseRestClient.hpp"
-#include "marketdata/rest/RestErrorText.hpp"
+#include "util/ErrorText.hpp"
 #include "marketdata/rest/RestResolver.hpp"
 #include <QTemporaryDir>
 #include <boost/asio.hpp>
@@ -130,8 +130,8 @@ TEST(CoinbaseRestErrorText, BoostLocationIsExcludedAndOtherExceptionTextIsUnchan
     boost::system::error_code located(net::error::connection_refused, boost::system::system_category(), &location);
     const boost::system::system_error error(located);
     ASSERT_NE(std::string(error.what()).find(".cpp"), std::string::npos);
-    EXPECT_EQ(restErrorText(error), located.message() + " [system:" + std::to_string(located.value()) + "]");
-    EXPECT_EQ(restErrorText(std::runtime_error("REST request deadline exceeded")), "REST request deadline exceeded");
+    EXPECT_EQ(sentinel::util::wireErrorText(error), located.message() + " [system:" + std::to_string(located.value()) + "]");
+    EXPECT_EQ(sentinel::util::wireErrorText(std::runtime_error("REST request deadline exceeded")), "REST request deadline exceeded");
 }
 
 TEST_F(CoinbaseRestDeadline, StalledTlsHandshakeReturnsByTotalDeadline) {

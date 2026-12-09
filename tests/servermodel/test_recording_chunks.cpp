@@ -5,6 +5,8 @@
 #include "servermodel/RecordingChunks.hpp"
 #include "servermodel/RecordingLive.hpp"
 #include "servermodel/RecordingPage.hpp"
+#include "servermodel/ChunkService.hpp"
+#include "../support/LocatedSystemError.hpp"
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <zstd.h>
@@ -146,6 +148,40 @@ protected:
         store.append(hourRecord());
     }
 };
+TEST_F(ChunkTest, BuildFailureDoesNotPutBoostLocationOnWire) {
+    const auto error = test_support::locatedSystemError();
+    ChunkService service(root(), [error](const std::string&, const std::string&) -> BookRecorder::Watermarks {
+        throw error;
+    }, [] { return epoch; });
+    const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};
+    const auto wire = service.serve(key, 0);
+    ASSERT_TRUE(wire);
+    const auto frame = decodeChunk(*wire);
+    ASSERT_EQ(frame.kind, ChunkKind::Error);
+    ASSERT_EQ(frame.error, ChunkError::BuildFailed);
+    test_support::expectCleanWireError(frame.message, error);
+}
+TEST_F(ChunkTest, RollupBuildFailureDoesNotPutBoostLocationOnWire) {
+    const auto error = test_support::locatedSystemError();
+    bool watermarkCalled = false;
+    RollupStore::Options options;
+    options.hmc2Root = root() / "hmc2";
+    options.root = root() / "rollups";
+    options.minuteThrough = [&](const std::string&, const std::string&) -> int64_t {
+        watermarkCalled = true;
+        throw error;
+    };
+    ChunkService service(options.hmc2Root, {}, [] { return epoch; });
+    service.attachRollups(std::make_shared<RollupStore>(std::move(options)));
+    const ChunkKey key{"BTC-USD", "hmc2.deep", kHourMs, epoch};
+    const auto wire = service.serve(key, 0);
+    ASSERT_TRUE(watermarkCalled);
+    ASSERT_TRUE(wire);
+    const auto frame = decodeChunk(*wire);
+    ASSERT_EQ(frame.kind, ChunkKind::Error);
+    ASSERT_EQ(frame.error, ChunkError::BuildFailed);
+    test_support::expectCleanWireError(frame.message, error);
+}
 TEST_F(ChunkTest, RoundTripGapsGridChangesCoverageAndOpenSealedState) {
     seed(); Hmc2Reader reader(root());
     ChunkKey first{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};

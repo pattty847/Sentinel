@@ -552,6 +552,10 @@ The internal stream server (`SentinelStreamServer`) serves only `wss://` (defaul
 `chunk_request`, `chunk_availability_subscribe`, `heatmap_chunk_request`,
 `candle_history_request`, `trade_command`, and `algo_command`.
 
+Exception-based stream refusals and chunk build errors send a Boost system error's
+useful code message plus `[category:value]`, without its source file and line.
+Server logs may retain the full exception text for diagnosis.
+
 A JSON object with an unsupported, missing, or non-string `type` receives exactly
 one JSON text reply. For example, `{"type":"screener_request"}` receives:
 

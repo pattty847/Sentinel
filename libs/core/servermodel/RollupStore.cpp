@@ -8,6 +8,7 @@
 // HMC2 minutes must invalidate that day's .shr rollups so serving rebuilds them.
 #include "RollupStore.hpp"
 #include "../heatmap/TimeComposer.hpp"
+#include "../util/ErrorText.hpp"
 #include "SentinelLogging.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -672,7 +673,7 @@ RollupStore::Reply RollupStore::serve(const ChunkKey& key, Hmc2Reader& reader) {
     } catch (const std::exception& e) {
         sLog_Error("Rollup serve failed symbol=" << key.symbol << " source=" << key.source << " level=" << key.levelMs
                    << " start=" << key.startMs << " error=" << e.what());
-        return {nullptr, heatmap::ChunkError::BuildFailed, e.what()};
+        return {nullptr, heatmap::ChunkError::BuildFailed, sentinel::util::wireErrorText(e)};
     }
 }
 

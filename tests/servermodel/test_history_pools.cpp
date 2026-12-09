@@ -43,7 +43,7 @@ struct HeatmapChunkWireTest {
                 EXPECT_NE(std::this_thread::get_id(), caller);
                 ++released;
             }, [&](Session&) { ++settled; },
-               [&](Session&, std::optional<int>, std::string) { ++delivered; }));
+               [&](Session&, std::optional<int>, Session::HistoryError) { ++delivered; }));
         }
     }
     static bool drained(SentinelStreamServer& server) {

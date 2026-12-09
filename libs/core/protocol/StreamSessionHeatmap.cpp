@@ -48,9 +48,9 @@ void Session::handleHeatmapChunkRequest(const nlohmann::json& j) {
             [service, key, have = q.haveHash[i], req = q.req](std::stop_token) {
                 return chunkEnvelope(req, *service->serve(key, have));
             }, [] {}, [](Session& self) { if (self.chunkJobs_) --self.chunkJobs_; },
-            [key, req = q.req](Session& self, std::optional<std::string> payload, std::string error) {
+            [key, req = q.req](Session& self, std::optional<std::string> payload, HistoryError error) {
                 if (!payload) {
-                    sLog_Warning("Heatmap chunk request failed: symbol=" << sentinel::logging::logString(key.symbol) << " error=" << sentinel::logging::logString(error, 256));
+                    sLog_Warning("Heatmap chunk request failed: symbol=" << sentinel::logging::logString(key.symbol) << " error=" << sentinel::logging::logString(error.raw, 256));
                     payload = chunkEnvelope(req, *recording::chunkErrorFrame(
                         key, heatmap::ChunkError::BuildFailed, "chunk build failed"));
                 }
@@ -87,9 +87,9 @@ void Session::pushAvailability(const std::string& symbol) {
         }, [] {}, [symbol](Session& self) {
             const auto it = self.availability_.find(symbol);
             if (it != self.availability_.end()) it->second.busy = false;
-        }, [symbol, fingerprint](Session& self, std::optional<std::string> payload, std::string error) mutable {
+        }, [symbol, fingerprint](Session& self, std::optional<std::string> payload, HistoryError error) mutable {
             if (!payload) {
-                sLog_Warning("Heatmap availability failed: symbol=" << sentinel::logging::logString(symbol) << " error=" << sentinel::logging::logString(error, 256));
+                sLog_Warning("Heatmap availability failed: symbol=" << sentinel::logging::logString(symbol) << " error=" << sentinel::logging::logString(error.raw, 256));
                 return;
             }
             self.onAvailability(symbol, std::move(fingerprint), std::move(*payload));

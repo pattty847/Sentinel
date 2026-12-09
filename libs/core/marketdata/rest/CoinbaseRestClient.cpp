@@ -1,5 +1,5 @@
 #include "CoinbaseRestClient.hpp"
-#include "RestErrorText.hpp"
+#include "../../util/ErrorText.hpp"
 #include "RestResolver.hpp"
 #include "../../SentinelLogging.hpp"
 #include <boost/beast/core.hpp>
@@ -238,7 +238,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         result.ok = true;
         return result;
     } catch (const std::exception& e) {
-        result.error = std::string(stage) + ": " + restErrorText(e);
+        result.error = std::string(stage) + ": " + sentinel::util::wireErrorText(e);
         sLog_Warning("REST " << label << " failed: path=" << publicPath << " error=" << result.error);
         return result;
     }
@@ -263,7 +263,7 @@ ProductMetadataResult CoinbaseRestClient::fetchProductMetadata(const std::string
         result.sourcePath = std::move(response.sourcePath);
         result.ok = true;
     } catch (const std::exception& e) {
-        result.error = restErrorText(e);
+        result.error = sentinel::util::wireErrorText(e);
     }
     return result;
 }
@@ -331,7 +331,7 @@ CandleFetchResult CoinbaseRestClient::fetchProductCandles(const std::string& pro
     } catch (const std::exception& e) {
         result.ok = false;
         result.candles.clear();
-        result.error = std::string("HTTP read: ") + restErrorText(e);
+        result.error = std::string("HTTP read: ") + sentinel::util::wireErrorText(e);
         sLog_Warning("REST candles failed: product=" << productId << " error=" << result.error);
         return result;
     }
@@ -468,7 +468,7 @@ CandleFetchResult CandleHistoryCache::fetch(const std::string& product, int64_t 
             try {
                 fetched = fetchRange();
             } catch (const std::exception& error) {
-                fetched = {false, restErrorText(error), {}};
+                fetched = {false, sentinel::util::wireErrorText(error), {}};
             } catch (...) {
                 fetched = {false, "candle history fetch threw", {}};
             }

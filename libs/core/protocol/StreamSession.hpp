@@ -7,6 +7,7 @@
 #include "SentinelStreamProtocol.hpp"
 #include "FlowHistoryPage.hpp"
 #include "RecordingCapability.hpp"
+#include "../util/ErrorText.hpp"
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core.hpp>
@@ -153,6 +154,10 @@ class Session : public std::enable_shared_from_this<Session> {
     // Empty in production. A test transport owns completion timing, just like
     // the socket; payload storage remains in the queue until it completes.
     std::function<void(const std::string&, bool, std::function<void(beast::error_code)>)> transportForTest_;
+    // Inject located exceptions at the three request catch boundaries in socket-free tests.
+    std::function<void()> beforeFlowHistoryParseForTest_;
+    std::function<void()> beforeFlowHistorySnapshotForTest_;
+    std::function<void()> beforeTradeHistoryParseForTest_;
     std::atomic_size_t pendingWriteBytes_{0};
     std::atomic_size_t pendingModelEvents_{0};
     std::atomic_bool closing_{false};
@@ -268,6 +273,10 @@ class Session : public std::enable_shared_from_this<Session> {
     // Jobs cancelled before worker entry skip work and delivery, but still release
     // on the worker and settle on the strand. Shutdown skips cancelled queued builds.
     using HistoryPool = SentinelStreamServer::HistoryPool;
+    struct HistoryError {
+        std::string raw;
+        std::string wire;
+    };
     template <typename Work, typename Release, typename Settle, typename Deliver>
     bool offload(HistoryPool pool, Work work, Release release, Settle settle, Deliver deliver) {
         using Result = std::invoke_result_t<Work, std::stop_token>;
@@ -281,12 +290,15 @@ class Session : public std::enable_shared_from_this<Session> {
                 std::stop_callback onClose(closeToken, [&] { combined.request_stop(); });
                 std::stop_callback onServer(serverToken, [&] { combined.request_stop(); });
                 std::optional<Result> result;
-                std::string error;
+                HistoryError error;
                 const bool cancelled = combined.stop_requested();
                 if (!cancelled) {
                     try { result.emplace(work(combined.get_token())); }
-                    catch (const std::exception& e) { error = e.what(); }
-                    catch (...) { error = "unknown history worker exception"; }
+                    catch (const std::exception& e) {
+                        error.raw = e.what();
+                        error.wire = sentinel::util::wireErrorText(e);
+                    }
+                    catch (...) { error.raw = error.wire = "unknown history worker exception"; }
                 }
                 release();
                 net::post(executor, [weak, cancelled, result = std::move(result), error = std::move(error),
