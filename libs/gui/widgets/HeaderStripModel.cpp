@@ -537,13 +537,8 @@ void HeaderStripModel::buildControlsMenu() {
         heading->setObjectName("headerProfileMenuSection");
         heading->setEnabled(false);
         if (icon) {
-            initHeaderIconResources();
-            // The heading is disabled; its icon keeps its colours (no greyed Disabled mode).
-            const QString file = headerIconPath(QString::fromLatin1(icon));
-            QIcon pictured;
-            pictured.addFile(file, {}, QIcon::Normal);
-            pictured.addFile(file, {}, QIcon::Disabled);
-            heading->setIcon(pictured);
+            // The heading is a disabled row: its icon draws dimmed (iconOffOpacity), as its text3 title.
+            heading->setIcon(headerMenuIcon(QString::fromLatin1(icon)));
             heading->setIconVisibleInMenu(true);
         }
         for (auto* action : m_controlsMenu->findChild<QMenu*>(name)->actions()) m_profileMenu->addAction(action);

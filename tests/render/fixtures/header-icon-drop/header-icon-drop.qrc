@@ -1,5 +1,5 @@
 <RCC>
-    <qresource prefix="/header-icons/color">
+    <qresource prefix="/test-header-icon-drop">
         <file>tick.svg</file>
         <file>palette.svg</file>
     </qresource>

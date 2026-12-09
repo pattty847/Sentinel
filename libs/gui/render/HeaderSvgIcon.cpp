@@ -32,7 +32,18 @@ QSvgRenderer *rendererFor(const QString &source) {
 }
 } // namespace
 
-QString headerIconPath(const QString &name) { return QStringLiteral(":/header-icons/color/%1.svg").arg(name); }
+namespace {
+QString &headerIconRoot() {
+    static QString root = QStringLiteral(":/header-icons/color");
+    return root;
+}
+} // namespace
+
+QString headerIconPath(const QString &name) { return QStringLiteral("%1/%2.svg").arg(headerIconRoot(), name); }
+
+void setHeaderIconRootForTests(const QString &root) {
+    headerIconRoot() = root.isEmpty() ? QStringLiteral(":/header-icons/color") : root;
+}
 
 QIcon headerMenuIcon(const QString &name) {
     initHeaderIconResources();

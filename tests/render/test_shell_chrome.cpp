@@ -479,7 +479,8 @@ TEST(ShellChrome, MenusDrawTheHeaderPopupLook) {
 }
 
 // A layer menu's icons: the colour SVG in its own colours, dimmed to iconOffOpacity while
-// disabled, drawn at device pixels for 1x and 2x. An icon whose SVG is not there is null.
+// disabled, drawn at device pixels for 1x and 2x. An icon whose SVG is not there is null, so
+// Tick and Palette have one exactly when the owner's SVG has been added.
 TEST(ShellChrome, MenuIconsAreTheColourSvg) {
     const QIcon icon = headerMenuIcon("candles-hollow");
     ASSERT_FALSE(icon.isNull());
@@ -494,8 +495,9 @@ TEST(ShellChrome, MenuIconsAreTheColourSvg) {
         EXPECT_EQ(icon.pixmap(QSize(16, 16), dpr, QIcon::Disabled).toImage().convertToFormat(dim.format()), dim)
             << "disabled: the same colours, dimmed";
     }
-    EXPECT_TRUE(headerMenuIcon("tick").isNull()) << "Tick is not drawn yet";
-    EXPECT_TRUE(headerMenuIcon("palette").isNull());
+    EXPECT_TRUE(headerMenuIcon("no-such-icon").isNull()) << "no SVG, no icon";
+    for (const char *drop : {"tick", "palette"}) // the owner's to draw: an icon once the SVG is there
+        EXPECT_EQ(headerMenuIcon(drop).isNull(), !QFile::exists(headerIconPath(drop))) << drop;
 }
 
 TEST(ShellChrome, MenuChevronsUseTheDimSixByEightAsset) {

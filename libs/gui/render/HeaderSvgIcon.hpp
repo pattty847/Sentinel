@@ -19,6 +19,10 @@ void initHeaderIconResources();
 // The resource path of a header icon: ":/header-icons/color/<name>.svg".
 QString headerIconPath(const QString &name);
 
+// Tests only: the folder headerIconPath reads instead of ":/header-icons/color" (an empty
+// string restores it), so a test's icons never sit on the production paths.
+void setHeaderIconRootForTests(const QString &root);
+
 // A menu entry's icon: the header SVG (headerIconPath) in its own colours, dimmed to
 // headertokens::iconOffOpacity while disabled, rasterised at 1x, 2x and every screen's device
 // pixel ratio so no pixmap is scaled. A null icon when the resource does not exist, so an

@@ -37,6 +37,7 @@
 #include "widgets/LiquidityRangeSlider.hpp"
 #include "widgets/ChartDock.hpp"
 #include "themes/ThemeManager.hpp"
+#include "themes/HeaderMenuStyle.hpp"
 #include "themes/WidgetToolTips.hpp"
 #include "themes/FontManager.hpp"
 #include "themes/ThemePalette.hpp"
@@ -893,7 +894,8 @@ TEST(ChartHeader, ARetiredIconStyleKeyIsIgnoredOnLoad) {
 }
 
 // MP's options menu: the Squares, Session and Naked levels headings carry the set's colour
-// icons (Measure has none in the set); the disabled headings keep the icons' colours.
+// icons (Measure has none in the set). A heading is a disabled row, so its icon draws as every
+// disabled menu icon: its colours at iconOffOpacity.
 TEST(ChartHeader, MpMenuSectionsCarryTheOwnersIcons) {
     HeaderStripModel model;
     QMenu *menu = model.profileMenu();
@@ -903,22 +905,28 @@ TEST(ChartHeader, MpMenuSectionsCarryTheOwnersIcons) {
         if (a->objectName() == "headerProfileMenuSection") headings[a->text()] = a;
     ASSERT_EQ(headings.keys(), (QStringList{"Measure", "Naked levels", "Session", "Squares"}));
     EXPECT_TRUE(headings["Measure"]->icon().isNull());
-    // Each icon's most saturated pixel, as the disabled heading draws it.
-    const auto saturation = [](const QIcon &icon) {
-        const QImage image = icon.pixmap(QSize(32, 32), QIcon::Disabled).toImage();
-        int best = 0;
-        for (int y = 0; y < image.height(); ++y)
-            for (int x = 0; x < image.width(); ++x)
-                if (qAlpha(image.pixel(x, y)) > 200) best = std::max(best, QColor(image.pixel(x, y)).hsvSaturation());
-        return best;
-    };
-    for (const char *name : {"Squares", "Session", "Naked levels"}) {
-        SCOPED_TRACE(name);
+    const std::map<QString, QString> files{{"Squares", "squares"}, {"Session", "sessions"}, {"Naked levels", "naked-levels"}};
+    for (const auto &[name, file] : files) {
+        SCOPED_TRACE(name.toStdString());
         QAction *heading = headings[name];
         ASSERT_FALSE(heading->icon().isNull());
         EXPECT_FALSE(heading->isEnabled());
         EXPECT_TRUE(heading->isIconVisibleInMenu());
-        EXPECT_GT(saturation(heading->icon()), 120) << "colour, not a greyed disabled icon";
+        // As the disabled heading draws it: every painted pixel dimmed, the colours kept.
+        const QImage drawn = heading->icon().pixmap(QSize(16, 16), 1.0, QIcon::Disabled).toImage();
+        const QImage want = HeaderSvgIcon::rasterize(headerIconPath(file), {16, 16}, headertokens::iconOffOpacity);
+        ASSERT_FALSE(want.isNull());
+        EXPECT_EQ(drawn.convertToFormat(want.format()), want) << "the colour SVG at iconOffOpacity";
+        int maxAlpha = 0, saturation = 0;
+        for (int y = 0; y < drawn.height(); ++y)
+            for (int x = 0; x < drawn.width(); ++x) {
+                const QColor c = drawn.pixelColor(x, y); // un-premultiplied
+                maxAlpha = std::max(maxAlpha, c.alpha());
+                if (c.alpha() > 60) saturation = std::max(saturation, c.hsvSaturation());
+            }
+        EXPECT_GT(maxAlpha, 0);
+        EXPECT_LE(maxAlpha, int(std::lround(headertokens::iconOffOpacity * 255)) + 1) << "dimmed, not full strength";
+        EXPECT_GT(saturation, 120) << "colour, not a greyed disabled icon";
     }
 }
 
@@ -976,18 +984,32 @@ TEST(ChartHeader, CheckedIconEntriesInTheLayerMenusShowTheAmberUnderline) {
     EXPECT_EQ(checked, 2 + 1) << "one candle style each pass, Extend once";
 }
 
-// Tick and Palette have no icon until the owner draws them; then dropping the SVG in
-// (resources/icons/header/color/tick.svg, palette.svg; TOKENS.md) is the whole change. Here the
-// SVGs come as a runtime resource at the same paths.
+// Tick and Palette take an icon exactly when the owner's SVG is there: dropping
+// resources/icons/header/color/tick.svg or palette.svg in (TOKENS.md) is the whole change, and
+// this holds before and after the drop. The present case uses SVGs from a test-only resource
+// folder (setHeaderIconRootForTests), never the production paths.
 TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
     {
         HeaderStripModel model;
-        EXPECT_FALSE(QFile::exists(headerIconPath("tick"))) << "not drawn yet";
+        EXPECT_EQ(model.tickMenu()->menuAction()->icon().isNull(), !QFile::exists(headerIconPath("tick")));
+        EXPECT_EQ(model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette")->menuAction()->icon().isNull(),
+                  !QFile::exists(headerIconPath("palette")));
+    }
+    // A folder with neither: no icon, no empty slot.
+    setHeaderIconRootForTests(":/test-header-icon-none");
+    {
+        HeaderStripModel model;
         EXPECT_TRUE(model.tickMenu()->menuAction()->icon().isNull());
         EXPECT_TRUE(model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette")->menuAction()->icon().isNull());
     }
+    // A folder with both.
     ASSERT_TRUE(QResource::registerResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC)));
-    const auto unregister = qScopeGuard([] { QResource::unregisterResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC)); });
+    setHeaderIconRootForTests(":/test-header-icon-drop");
+    const auto restore = qScopeGuard([] {
+        setHeaderIconRootForTests({});
+        QResource::unregisterResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
+    });
+    ASSERT_TRUE(QFile::exists(headerIconPath("tick")));
     HeaderStripModel model;
     const auto colourAt = [](const QIcon &icon) { return icon.pixmap(QSize(16, 16), 1.0).toImage().pixelColor(8, 8); };
     QAction *tick = model.tickMenu()->menuAction();
