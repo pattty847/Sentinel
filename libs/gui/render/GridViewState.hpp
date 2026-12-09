@@ -101,6 +101,9 @@ public:
     // none (the continuous scale applies).
     using PanShift = std::function<bool(QPointF dragLogicalPx, qint64& timeShiftMs, double& priceShift)>;
     void setPanShift(PanShift shift) { m_panShift = std::move(shift); }
+    // Lowest drag offset at the drawn scale, so excess motion at zero is consumed
+    // before the next delta (reversing a drag responds immediately).
+    void setPanFloor(std::function<double()> floor) { m_panFloor = std::move(floor); }
     void handlePanStart(const QPointF& position);
     void handlePanMove(const QPointF& position);
     void handlePanEnd(bool applyViewport = true);
@@ -143,6 +146,7 @@ private:
     bool m_priceLocked = false;
     PriceFit m_priceFit;
     PanShift m_panShift;
+    std::function<double()> m_panFloor;
     RasterAnchor m_rasterAnchor{1.0, 0.5}; // follow-live (the default) anchors the view end
 
     

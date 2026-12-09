@@ -134,12 +134,14 @@ void PriceFitter::applySpanLimits(PriceRange& range) const {
   if (const double minSpan = controller_.viewPtr()->minPriceSpan(); minSpan < centre) span = std::max(span, minSpan);
   lo = centre - span * 0.5;
   hi = centre + span * 0.5;
+  floorPriceWindow(lo, hi);
 }
 
 std::pair<double, double> PriceFitter::snapToRows(PriceRange& range, const FitContext& context) {
   auto& [lo, hi, centre, span] = range;
   const int H = chart_raster::devicePixels(environment_.surface().heightLogical, environment_.surface().dpr);
   fitPredictedRows(range, context, H);
+  floorPriceWindow(lo, hi);
   return std::make_pair(lo, hi);
 }
 
@@ -151,6 +153,7 @@ void PriceFitter::fitPredictedRows(PriceRange& range, const FitContext& context,
   auto& [lo, hi, centre, span] = range;
   const double scale = environment_.priceScale();
   const auto predict = [&](double low, double high) {
+    floorPriceWindow(low, high);
     return ticks_.predictTickUnits({context.drawnStart, context.drawnEnd, low, high});
   };
   int64_t units = predict(lo, hi);

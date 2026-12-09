@@ -152,6 +152,16 @@ for labels/walls.
 
 ### Heatmap tick and zoom contract (integration slice T)
 
+The price camera has an exact zero floor. Stored viewport bounds are doubles in price,
+while heatmap ticks use fixed-point integer units converted by the symbol's price scale.
+`floorPriceWindow` translates a window crossing zero upward without changing its span;
+`GridViewState::setViewport` applies it to every commit, including explicit/restored bounds,
+keyboard pans, fits and automatic refits. Raster cameras also constrain their price origin
+so drag previews, glides and resized surfaces never draw below zero. A drag consumes excess
+motion at the floor and responds immediately when reversed. Zooms keep the cursor anchor
+until the floor binds, then expand upward; a gesture that touched zero settles in its last
+input direction, preventing a release from undoing the zoom.
+
 `HeatmapResolution.hpp` holds the pure policy in integer price units: the preset
 ladder `{1, 2, 2.5, 5} x 10^k`, Manual preset offering (any preset some
 loaded grid can build), `ManualTickMemory` per (symbol, timeframe), the one-device-pixel

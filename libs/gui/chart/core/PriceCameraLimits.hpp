@@ -12,6 +12,15 @@
 
 namespace chart {
 
+// View bounds are doubles in price, not integer ticks. Translate an invalid window
+// without changing its scale; assigning zero makes the floor exact at every price scale.
+inline void floorPriceWindow(double& lo, double& hi) {
+    if (lo < 0 && hi > lo && std::isfinite(lo) && std::isfinite(hi)) {
+        hi -= lo;
+        lo = 0.0;
+    }
+}
+
 struct PriceSpanLimits {
     double minSpan = 0, maxSpan = 0;
     bool operator==(const PriceSpanLimits&) const = default;

@@ -295,6 +295,10 @@ void ZoomController::applyContinuousView(const chart_raster::RasterCamera& cam, 
   const auto anchor = getViewState()->rasterAnchor();
   getViewState()->setRasterAnchor(time ? fracX : anchor.fracX, price ? fracY : anchor.fracY);
   getViewState()->setViewport(start, end, lo, hi);
+  if (price) {
+    priceGestureDirection_ = factor > 1 ? 1 : -1;
+    priceGestureAtFloor_ = priceGestureAtFloor_ || shown.drawnMinPrice == 0 || getViewState()->getMinPrice() == 0;
+  }
   postZoom(price);
 }
 
@@ -327,6 +331,7 @@ void ZoomController::zoomContinuousFor(double factor, double x, double y, bool t
     return;
   }
   if (starting) {
+    priceGestureAtFloor_ = false;
     glide.gesture = true;
     glide.gestureTime = glide.gesturePrice = false;
     sLog_Probe("zoom.gesture", "begin");
@@ -361,6 +366,8 @@ void ZoomController::endWheelGesture() {
 // keeps the gesture's view (never inward past that rung because of the limit).
 chart_raster::RowRung ZoomController::releasePriceRung(const chart_raster::RasterCamera& from,
                                                        const chart_raster::TickAt& tickAt, int clicks) const {
+  // Once the floor yields the cursor, settling must not undo the user's zoom.
+  if (clicks == 0 && priceGestureAtFloor_) clicks = priceGestureDirection_;
   const double maximum = getViewState()->maxPriceSpan(), current = storedPriceSpan();
   // A click ending the gesture: the release never moves against the click's direction.
   const double minimum = clicks < 0 ? std::max(getViewState()->minPriceSpan(), current) : getViewState()->minPriceSpan();

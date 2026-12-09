@@ -2,6 +2,7 @@
 
 #include "chart/core/ChartSession.hpp"
 #include "chart/core/PublishedFrame.hpp"
+#include "chart/core/PriceCameraLimits.hpp"
 #include "render/FrameContextBuilder.hpp"
 #include "render/GridViewState.hpp"
 
@@ -78,10 +79,12 @@ Cameras camerasFor(const CameraInputs& camera) {
       timeLo = std::min({timeLo, from.drawnStartMs, end.drawnStartMs});
       timeHi = std::max({timeHi, from.drawnEndMs, end.drawnEndMs});
     } else {
-      priceLo = std::min({priceLo, from.drawnMinPrice, end.drawnMinPrice});
+      priceLo = std::max(0.0, std::min({priceLo, from.drawnMinPrice, end.drawnMinPrice}));
       priceHi = std::max({priceHi, from.drawnMaxPrice, end.drawnMaxPrice});
     }
-    return glidePart(from, end, g.anchorTime, g.anchorPrice, g.progress, g.holding);
+    // Translate the composed picture: clipping each endpoint first would change
+    // the drag distance as the glide approaches zero.
+    return chart_raster::shiftedRaster(glidePart(g.from, g.end, g.anchorTime, g.anchorPrice, g.progress, g.holding), dx, dy);
   };
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);
@@ -149,11 +152,17 @@ chart_raster::TickAt ChartCamera::tickPredictor(qint64 start, qint64 end, double
   // preserves buildable rows in view, so the window matters, not only its span.
   return [this, start, end, anchorPrice, fracY](double span) -> double {
     if (!environment_.attached() || !(span > 0)) return 0.0;
-    const double hi = anchorPrice + fracY * span;
-    const heatmap::gpu::ViewWindow view{double(start), double(end), hi - span, hi};
+    double hi = anchorPrice + fracY * span, lo = hi - span;
+    floorPriceWindow(lo, hi);
+    const heatmap::gpu::ViewWindow view{double(start), double(end), lo, hi};
     const int64_t units = ticks_.predictTickUnits(view);
     return units > 0 ? heatmap::fromUnits(units, environment_.priceScale()) : 0.0;
   };
+}
+
+double ChartCamera::panFloor() const {
+  const auto cam = rasterCameraNow(false);
+  return cam.valid ? -std::ceil(std::max(0.0, cam.topF - cam.heightDev)) / cam.dpr : 0.0;
 }
 
 bool ChartCamera::panShift(QPointF drag, qint64& timeShiftMs, double& priceShift) const {

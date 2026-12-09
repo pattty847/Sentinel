@@ -93,6 +93,8 @@ private:
     ChartViewController& controller_;
     IChartEnvironment& environment_;
     QPointF gestureAt_;
+    int priceGestureDirection_ = 0;
+    bool priceGestureAtFloor_ = false;
     std::unique_ptr<IZoomTimer> settleTimer_;
     // An axis drag (zero settle) is held from its first move to endZoomGesture.
     bool axisDragHeld_ = false;

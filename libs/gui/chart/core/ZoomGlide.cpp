@@ -132,13 +132,21 @@ void ZoomGlide::shiftTime(qint64 shift) {
 }
 
 void ZoomGlide::shiftBoth(double dx, double dy) {
-  // A glide in flight: the release commits the dragged whole pixels, so both of its
-  // ends move by them too (the picture stays where the drag left it).
-  for (AxisGlide* g : {&state_.time, &state_.price})
-    if (g->active) {
-      g->from = chart_raster::shiftedRaster(g->from, dx, dy);
-      g->end = chart_raster::shiftedRaster(g->end, dx, dy);
+  for (AxisGlide* g : {&state_.time, &state_.price}) {
+    if (!g->active) continue;
+    auto from = chart_raster::shiftedRaster(g->from, dx, dy);
+    const auto end = chart_raster::shiftedRaster(g->end, dx, dy);
+    if (g == &state_.price && (g->end.drawnMinPrice == 0 || from.drawnMinPrice == 0 || end.drawnMinPrice == 0)) {
+      // At zero, continue from the translated picture. Clipping translated endpoints
+      // before interpolation would change that picture when the drag commits.
+      from = chart_raster::shiftedRaster(glidePart(g->from, g->end, g->anchorTime, g->anchorPrice, g->progress, g->holding), dx, dy);
+      g->startMs = now_();
+      g->progress = 0;
+      g->holding = false;
     }
+    g->from = from;
+    g->end = end;
+  }
 }
 
 } // namespace chart
