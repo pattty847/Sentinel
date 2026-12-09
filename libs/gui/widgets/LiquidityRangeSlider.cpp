@@ -15,7 +15,6 @@
 
 namespace {
 constexpr double kHandleRadius = 6; // 12 px handles, as the strip's
-const QString kSwitchHandle = QStringLiteral("Switch handle");
 
 QMenu *menuOf(const QAction *action) {
     for (QObject *object : action->associatedObjects())
@@ -39,8 +38,8 @@ public:
     QString text(QAccessible::Text t) const override {
         auto *model = slider()->model();
         if (t == QAccessible::Name)
-            return slider()->focusedHandle() == 0 ? QStringLiteral("Liquidity range, low handle")
-                                                  : QStringLiteral("Liquidity range, high handle");
+            return slider()->focusedHandle() == 0 ? QStringLiteral("Liquidity range, low handle (press for the high handle)")
+                                                  : QStringLiteral("Liquidity range, high handle (press for the low handle)");
         if (t == QAccessible::Value && model) return model->liqText();
         if (t == QAccessible::Description && model) return model->liqToolTip();
         return QAccessibleWidget::text(t);
@@ -65,19 +64,23 @@ public:
         return slider()->model() ? QVariant(slider()->model()->liquidityRange().endLo()) : QVariant();
     }
     QVariant minimumStepSize() const override { return 0.0; } // log steps: increase/decrease
-    // Actions: the keyboard steps and the handle switch.
+    // Actions: the keyboard steps, and press for the handle switch. Only standard actions: Qt's
+    // Cocoa bridge (qcocoaaccessibility.mm, getTranslatedAction) drops a custom action name, so
+    // VoiceOver could not reach the high handle through one. Press is Space on a focused slider.
     QStringList actionNames() const override {
-        return QStringList{increaseAction(), decreaseAction(), kSwitchHandle} + QAccessibleWidget::actionNames();
+        return QStringList{increaseAction(), decreaseAction(), pressAction()} + QAccessibleWidget::actionNames();
     }
     QString localizedActionDescription(const QString &name) const override {
         if (name == increaseAction()) return QStringLiteral("Raise the focused handle one step");
         if (name == decreaseAction()) return QStringLiteral("Lower the focused handle one step");
-        if (name == kSwitchHandle) return QStringLiteral("Move the other handle");
+        if (name == pressAction())
+            return slider()->focusedHandle() == 0 ? QStringLiteral("Switch to the high handle")
+                                                  : QStringLiteral("Switch to the low handle");
         return QAccessibleWidget::localizedActionDescription(name);
     }
     void doAction(const QString &name) override {
         auto *model = slider()->model();
-        if (name == kSwitchHandle) return slider()->setFocusedHandle(1 - slider()->focusedHandle());
+        if (name == pressAction()) return slider()->setFocusedHandle(1 - slider()->focusedHandle());
         if (model && (name == increaseAction() || name == decreaseAction()))
             return model->liquidityStep(slider()->focusedHandle(), name == increaseAction() ? 1 : -1, false);
         QAccessibleWidget::doAction(name);

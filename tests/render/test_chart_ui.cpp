@@ -1395,10 +1395,13 @@ TEST(ChartHeader, IconStripHidesNothingTheWordStripKeptAtAnyWidth) {
                     if (const auto base = baseLevel.find(width); base != baseLevel.end())
                         EXPECT_GE(level, base->second) << "the timeframes show at least what the base strip showed";
                 } else {
-                    // Below the scroll threshold the controls scroll: Tab brings each one into view.
+                    // Below the scroll threshold the controls scroll: Tab brings each one into view,
+                    // the timeframe drop-down (the one timeframe control at these widths) too.
+                    EXPECT_EQ(timeframeLevel(icons), 0) << "one drop-down";
                     icons.activate();
                     icons.view.rootObject()->forceActiveFocus();
                     QSet<QString> reached;
+                    bool timeframeShownWhole = false;
                     for (int i = 0; i < 40; ++i) {
                         QTest::keyClick(&icons.view, Qt::Key_Tab);
                         settleViews();
@@ -1406,8 +1409,11 @@ TEST(ChartHeader, IconStripHidesNothingTheWordStripKeptAtAnyWidth) {
                         if (!focused || (!reached.isEmpty() && focused->objectName() == "headerSymbol")) break;
                         reached << focused->objectName();
                         EXPECT_TRUE(shownWhole(icons, focused)) << focused->objectName().toStdString() << " scrolled into view";
+                        if (focused->objectName() == "headerTimeframeMenu") timeframeShownWhole = shownWhole(icons, focused);
                     }
                     for (const char *name : kKeptControls) EXPECT_TRUE(reached.contains(name)) << name << " reached by Tab";
+                    EXPECT_TRUE(reached.contains("headerTimeframeMenu")) << "the timeframe drop-down reached by Tab";
+                    EXPECT_TRUE(timeframeShownWhole) << "the timeframe drop-down shown whole when focused";
                     controls->setProperty("contentX", 0);
                 }
                 ++compared;
@@ -2040,8 +2046,18 @@ TEST(ChartHeader, HeatmapMenuRangeRowTakesArrowStepsAndDownMovesOn) {
 // The liquidity row is a slider in the accessible tree: Qt shows a QWidgetAction as a leaf menu
 // item, so the row's own item holds the slider. The slider's value is the focused handle's
 // base-asset size; arrow keys and the increase/decrease actions change it (value-change
-// events), "Switch handle" moves to the other handle, a set value is a final edit.
+// events), press moves to the other handle, a set value is a final edit. It advertises only
+// actions Qt's Cocoa bridge translates, and both handles move through those alone: the bridge
+// drops any other action name, so VoiceOver could not use it.
 TEST(ChartHeader, TheLiquidityRowIsAnAccessibleSliderInTheMenuTree) {
+    // Qt 6.11.2, src/plugins/platforms/cocoa/qcocoaaccessibility.mm, getTranslatedAction: the Qt
+    // actions with an NSAccessibility action; qcocoaaccessibilityelement.mm exports only these.
+    const QStringList cocoaTranslated{QAccessibleActionInterface::pressAction(),
+                                      QAccessibleActionInterface::increaseAction(),
+                                      QAccessibleActionInterface::decreaseAction(),
+                                      QAccessibleActionInterface::showMenuAction(),
+                                      QAccessibleActionInterface::setFocusAction(),
+                                      QAccessibleActionInterface::toggleAction()};
     static QList<double> values;
     values.clear();
     const auto previousHandler = QAccessible::installUpdateHandler([](QAccessibleEvent *event) {
@@ -2081,7 +2097,7 @@ TEST(ChartHeader, TheLiquidityRowIsAnAccessibleSliderInTheMenuTree) {
     EXPECT_DOUBLE_EQ(value->currentValue().toDouble(), 0.05);
     EXPECT_DOUBLE_EQ(value->minimumValue().toDouble(), model.liquidityRange().endLo());
     EXPECT_DOUBLE_EQ(value->maximumValue().toDouble(), model.liquidityRange().endHi());
-    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, low handle");
+    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, low handle (press for the high handle)");
     EXPECT_EQ(slider->text(QAccessible::Value), model.liqText());
     // The keyboard, through the menu: Down reaches the row, Right steps the low handle.
     menu->setActiveAction(model.tickMenu()->menuAction());
@@ -2092,17 +2108,42 @@ TEST(ChartHeader, TheLiquidityRowIsAnAccessibleSliderInTheMenuTree) {
     EXPECT_GT(value->currentValue().toDouble(), 0.05);
     ASSERT_FALSE(values.isEmpty()) << "a value-change event";
     EXPECT_DOUBLE_EQ(values.last(), value->currentValue().toDouble());
-    // The actions.
+    // The actions: every advertised one is one the Cocoa bridge exports, and both handles move
+    // through advertised actions only (no direct name, as a macOS client sees them).
     QAccessibleActionInterface *actions = slider->actionInterface();
     ASSERT_TRUE(actions);
-    EXPECT_TRUE(actions->actionNames().contains(QAccessibleActionInterface::increaseAction()));
-    EXPECT_TRUE(actions->actionNames().contains(QAccessibleActionInterface::decreaseAction()));
+    const QStringList advertised = actions->actionNames();
+    for (const QString &name : advertised)
+        EXPECT_TRUE(cocoaTranslated.contains(name)) << name.toStdString() << " is dropped by the Cocoa bridge";
+    auto act = [&](const QString &name) {
+        if (!advertised.contains(name) || !cocoaTranslated.contains(name)) {
+            ADD_FAILURE() << name.toStdString() << " is not an action a macOS client can send";
+            return;
+        }
+        actions->doAction(name);
+    };
+    // The low handle: down one step.
     const double stepped = value->currentValue().toDouble();
-    actions->doAction(QAccessibleActionInterface::decreaseAction());
+    act(QAccessibleActionInterface::decreaseAction());
     EXPECT_LT(value->currentValue().toDouble(), stepped);
-    actions->doAction("Switch handle");
-    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, high handle");
+    EXPECT_DOUBLE_EQ(model.liquidityRange().low(), value->currentValue().toDouble());
+    const double low = model.liquidityRange().low();
+    // Press: the high handle, then down one step; the low handle stays.
+    act(QAccessibleActionInterface::pressAction());
+    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, high handle (press for the low handle)");
+    ASSERT_DOUBLE_EQ(value->currentValue().toDouble(), model.liquidityRange().high());
+    const double high = model.liquidityRange().high();
+    act(QAccessibleActionInterface::decreaseAction());
+    EXPECT_LT(model.liquidityRange().high(), high) << "the high handle moved through advertised actions";
     EXPECT_DOUBLE_EQ(value->currentValue().toDouble(), model.liquidityRange().high());
+    EXPECT_DOUBLE_EQ(model.liquidityRange().low(), low);
+    // Press again: back to the low handle, which rises.
+    act(QAccessibleActionInterface::pressAction());
+    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, low handle (press for the high handle)");
+    act(QAccessibleActionInterface::increaseAction());
+    EXPECT_GT(model.liquidityRange().low(), low);
+    act(QAccessibleActionInterface::pressAction());
+    ASSERT_EQ(slider->text(QAccessible::Name), "Liquidity range, high handle (press for the low handle)");
     value->setCurrentValue(20.0);
     EXPECT_NEAR(model.liquidityRange().high(), 20.0, 0.1);
     ASSERT_FALSE(edits.isEmpty());
