@@ -7,6 +7,7 @@
 // rebuilt only when the source, tint, size or device pixel ratio changes; nothing runs
 // per frame.
 #include <QColor>
+#include <QIcon>
 #include <QImage>
 #include <QQuickItem>
 #include <QSize>
@@ -16,6 +17,11 @@
 // Registers the icon resources (:/header-icons, a static library's resource): every user
 // calls it before loading one (idempotent).
 void initHeaderIconResources();
+
+// A menu entry's icon: the header SVG's mono variant (":/header-icons/mono/<name>.svg")
+// tinted to the menu's text colour (text3 while disabled; headertokens), rasterised at 1x, 2x
+// and every screen's device pixel ratio so no pixmap is scaled.
+QIcon headerMenuIcon(const QString &name);
 
 class HeaderSvgIcon : public QQuickItem {
     Q_OBJECT

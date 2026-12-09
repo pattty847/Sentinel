@@ -20,6 +20,7 @@
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include <QDateTime>
 #include <QDir>
+#include <QApplication>
 #include <QMenu>
 #include <QPainter>
 #include <QTabWidget>
@@ -213,6 +214,13 @@ void AgentApiFacade::setupGuiApiServer() {
             if (!header || !header->chartMenu()) {
                 if (error) *error = "toolbar_not_visible";
                 return {};
+            }
+            // A header menu a click opened (a layer chevron's, through /input target header):
+            // that popup as drawn, then closed so the GUI takes input again.
+            if (auto* open = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                const QImage image = open->grab().toImage();
+                while (QApplication::activePopupWidget()) QApplication::activePopupWidget()->close();
+                return image;
             }
             m_context.heatmapControls()->refreshChartMenu();
             header->chartMenu()->ensurePolished();

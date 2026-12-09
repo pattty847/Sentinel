@@ -49,6 +49,7 @@ ControlApply InputDispatcher::apply(QQuickView *view, const QRectF &chart, const
     else if (c.target == "timeAxis") region = namedRegion(*view, "timeAxisText");
     else if (c.target == "cvd") region = namedRegion(*view, "cvdPane");
     else if (c.target == "footer") region = namedRegion(*view, "flowFooterPane");
+    else if (c.target == "header") region = namedRegion(*view, "headerStrip");
     else if (c.target != "chart") return fail(422, "invalid_target", "Unknown input target");
     if (!region.isValid()) return fail(503, "input_unavailable", "Input target is hidden or unavailable");
     if (!std::isfinite(c.x) || !std::isfinite(c.y) || c.x < 0 || c.y < 0 || c.x >= region.width() || c.y >= region.height())

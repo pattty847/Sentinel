@@ -496,7 +496,7 @@ TEST(AgentApiHeatmap, NewRoutesAndStrictInputKinds) {
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "symbol=ETH-USD", {}}, "BTC-USD").status, 409);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "bad=1", {}}, "BTC-USD").status, 400);
     for (const char *kind : {"wheel", "dragStart", "dragMove", "dragEnd", "click", "doubleClick"}) {
-        for (const char *target : {"chart", "priceAxis", "timeAxis", "cvd", "footer"}) {
+        for (const char *target : {"chart", "priceAxis", "timeAxis", "cvd", "footer", "header"}) {
             QJsonObject body{{"kind", kind}, {"target", target}, {"x", 10.5}, {"y", 20}, {"modifiers", QJsonArray{"shift", "alt"}}};
             if (QString(kind) == "wheel") body["deltaY"] = -120;
             const auto out = validateControl({"POST", "/api/v1/input", {}, QJsonDocument(body).toJson()}, {});
@@ -683,7 +683,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
              "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintIntensity", "footprintCandle",
              "footprintDustNotional", "footprintNumbers", "extendHeatmap", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple",
-             "headerIconStyle"})
+             "candleStyle"})
         EXPECT_TRUE(settings.contains(key)) << key;
     // Raised by another key's value at the defaults (textMinPx 13, sensitivityMin 0.05), as their descriptions say.
     const QMap<QString, double> dependentMin{{"textMaxPx", 13}, {"sensitivityMax", 0.1}};
@@ -840,7 +840,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"profileSquares", "30m", [](S& s) { s.profileSquares = "30m"; }},
         {"profileSession", "sessions", [](S& s) { s.profileSession = "sessions"; }},
         {"profileNaked", "all", [](S& s) { s.profileNaked = "all"; }},
-        {"headerIconStyle", "monoAmber", [](S& s) { s.headerIconStyle = "monoAmber"; }},
+        {"candleStyle", "hollow", [](S& s) { s.candleStyle = "hollow"; }},
     };
     // Documented cross-key limits: each also changes the named other field.
     const std::vector<Case> crossKey{
@@ -899,21 +899,21 @@ TEST(AgentApiProfiles, ReadOnlyActiveSymbolRoute) {
     EXPECT_EQ(write.feed("POST /api/v1/profiles HTTP/1.1\r\nHost: localhost\r\n\r\n").status, 405);
 }
 
-// The header's layer icon style (the owner's A/B): a saved chart setting on the settings
-// route, three values, colorWhenOn by default.
-TEST(AgentApiSchema, HeaderIconStyleIsASavedChoiceOfThreeStyles) {
+// The candle style (the header's Candles menu): a saved chart setting on the settings route,
+// three values, candle by default.
+TEST(AgentApiSchema, CandleStyleIsASavedChoiceOfThreeStyles) {
     using namespace AgentApi;
     const auto post = [](const QByteArray& body) {
         return validateControl({"POST", "/api/v1/heatmap/settings", {}, body}, std::nullopt);
     };
-    for (const char* style : {"colorWhenOn", "monoAmber", "allColor"})
-        EXPECT_EQ(post(QByteArray(R"({"headerIconStyle":")") + style + "\"}").status, 200) << style;
-    EXPECT_EQ(post(R"({"headerIconStyle":"mono"})").status, 422);
-    EXPECT_EQ(post(R"({"headerIconStyle":1})").status, 422);
-    const auto e = schemaJson()["heatmapSettings"].toObject()["headerIconStyle"].toObject();
-    EXPECT_EQ(e["default"].toString(), "colorWhenOn");
+    for (const char* style : {"candle", "hollow", "line"})
+        EXPECT_EQ(post(QByteArray(R"({"candleStyle":")") + style + "\"}").status, 200) << style;
+    EXPECT_EQ(post(R"({"candleStyle":"Hollow"})").status, 422);
+    EXPECT_EQ(post(R"({"candleStyle":1})").status, 422);
+    const auto e = schemaJson()["heatmapSettings"].toObject()["candleStyle"].toObject();
+    EXPECT_EQ(e["default"].toString(), "candle");
     EXPECT_TRUE(e["persists"].toBool());
-    EXPECT_EQ(postSetting("headerIconStyle", "allColor"), QJsonValue("allColor"));
+    EXPECT_EQ(postSetting("candleStyle", "line"), QJsonValue("line"));
 }
 
 TEST(AgentApiProfiles, ValidatesAndDescribesLayerControls) {

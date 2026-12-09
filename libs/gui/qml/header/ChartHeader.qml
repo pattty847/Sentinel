@@ -42,27 +42,17 @@ Item {
         timeframeMs: m ? m.timeframeMs : 0
         candles: m ? m.candles : false
         heatmap: m ? m.heatmap : false
-        heatmapExtend: m ? m.heatmapExtend : false
         footprint: m ? m.footprint : false
         profiles: m ? m.profiles : false
-        profileTip: m ? m.profileTip : ""
-        chartAttached: m ? m.chartAttached : false
-        tickAvailable: m ? m.tickAvailable : false
-        tickText: m ? m.tickText : ""
+        candlesIcon: m ? m.candlesIcon : "candles"
         tickWarning: m ? m.tickWarning : ""
-        tickTip: m ? m.tickToolTip : ""
-        candleStyle: m ? m.candleStyle : ""
-        styleTip: m ? m.candleStyleToolTip : ""
-        liqLow: m ? m.liqLow : 0
-        liqHigh: m ? m.liqHigh : 1
-        liqText: m ? m.liqText : ""
-        liqSlotText: m ? m.liqSlotText : ""
-        fitFrozen: m ? m.liquidityDragging : false
-        liqTip: m ? m.liqToolTip : ""
-        liqTextTip: m ? m.liqTextToolTip : ""
+        chartAttached: m ? m.chartAttached : false
+        candlesMenuTip: m ? m.candlesMenuTip : ""
+        heatmapMenuTip: m ? m.heatmapMenuTip : ""
+        footprintMenuTip: m ? m.footprintMenuTip : ""
+        profileTip: m ? m.profileTip : ""
         fullscreen: m ? m.fullscreen : false
         fullscreenTip: m ? m.fullscreenToolTip : ""
-        iconStyle: m ? m.headerIconStyle : "colorWhenOn"
 
         onSearchRequested: m.openSearch()
         onSearchSubmitted: (text) => { m.submitSearch(text); header.returnFocus() }
@@ -71,29 +61,13 @@ Item {
         onTimeframeMenuRequested: (anchor) => m.openMenu("timeframes", anchor)
         onCandlesToggled: (on) => m.toggleLayer("candles", on)
         onHeatmapToggled: (on) => m.toggleLayer("heatmap", on)
-        onHeatmapExtendToggled: (on) => m.toggleLayer("heatmapExtend", on)
         onFootprintToggled: (on) => m.toggleLayer("footprint", on)
         onProfilesToggled: (on) => m.toggleLayer("profiles", on)
-        onProfileMenuRequested: (anchor) => m.openMenu("profile", anchor)
-        onTickMenuRequested: (anchor) => m.openMenu("tick", anchor)
-        onCandleStyleMenuRequested: (anchor) => m.openMenu("candleStyle", anchor)
-        onLiquidityPressed: (handle, position) => m.liquidityPress(handle, position)
-        onLiquidityMoved: (position) => m.liquidityMove(position)
-        onLiquidityReleased: (position) => m.liquidityRelease(position)
-        onLiquidityCancelled: m.liquidityCancel()
-        onLiquidityStepped: (handle, direction, big) => m.liquidityStep(handle, direction, big)
-        onOverflowRequested: (anchor) => m.openMenu("overflow", anchor)
+        onLayerMenuRequested: (layer, anchor) => m.openMenu(layer, anchor)
         onLayoutsRequested: (anchor) => m.openMenu("layouts", anchor)
         onScreenshotRequested: m.requestScreenshot()
         onFullscreenToggled: m.toggleFullscreen()
         onSettingsRequested: (anchor) => m.openMenu("chart", anchor)
-
-        // The fit reports what it moved behind ">>" so the overflow menu lists it.
-        readonly property bool styleHidden: !showStyle
-        readonly property bool specificHidden: specificOn && !showSpecific
-        onStyleHiddenChanged: if (m) m.setOverflow(styleHidden, specificHidden)
-        onSpecificHiddenChanged: if (m) m.setOverflow(styleHidden, specificHidden)
-        onMChanged: if (m) m.setOverflow(styleHidden, specificHidden)
 
         Connections {
             target: header.model

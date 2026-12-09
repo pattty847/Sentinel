@@ -11,10 +11,12 @@
 //   its showTelemetry visibility (View menu, close button, setting).
 // - the header's mode (which controls the active layers show,
 //   chartheader::controlVisibility), the liquidity range (S7b: per-symbol
-//   sensitivityMin/Max), the candle style and the profile (MP) menus;
+//   sensitivityMin/Max) and the layer menus' saved options: the candle style
+//   (candleStyle), the heatmap's Extend and palette, the footprint options and the
+//   profile (MP) choices;
 // - the timeZoneId setting -> DisplayTime, the zone of every chart time label;
 // - the chart settings menu (the header gear): one entry point for chart-level
-//   settings that exist (labels, label size, candle style, header icons, the settings dialog,
+//   settings that exist (labels, label size, overlays, the settings dialog,
 //   screenshot, layouts, font). The host supplies the actions it owns (hooks).
 // Nothing here runs per frame.
 #include "render/heatmap/HeatmapSettingsModel.hpp"
@@ -64,6 +66,7 @@ public:
     void requestLabels(bool show);
     void requestLabelCurrency(bool usd);
     void requestLabelSize(double minPx, double maxPx);
+    // 0 Candle, 1 Hollow, 2 Line: saved (candleStyle) and drawn.
     void requestCandleStyle(int style);
 
     // The tick selector state the chart implies now (also what the API reports).

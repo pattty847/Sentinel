@@ -1,5 +1,9 @@
 #include "HeaderSvgIcon.hpp"
+#include "themes/HeaderMenuStyle.hpp"
+#include <QGuiApplication>
 #include <QHash>
+#include <QPixmap>
+#include <QScreen>
 #include <QPainter>
 #include <QQuickWindow>
 #include <QSGImageNode>
@@ -7,6 +11,7 @@
 #include <QSvgRenderer>
 #include <cmath>
 #include <memory>
+#include <utility>
 
 static void initHeaderIconsOnce() { Q_INIT_RESOURCE(sentinel_header_icons); }
 
@@ -24,6 +29,26 @@ QSvgRenderer *rendererFor(const QString &source) {
     return it.value()->isValid() ? it.value().get() : nullptr;
 }
 } // namespace
+
+QIcon headerMenuIcon(const QString &name) {
+    initHeaderIconResources();
+    const QString source = QStringLiteral(":/header-icons/mono/%1.svg").arg(name);
+    QList<qreal> ratios{1.0, 2.0};
+    for (const QScreen *screen : QGuiApplication::screens())
+        if (!ratios.contains(screen->devicePixelRatio())) ratios << screen->devicePixelRatio();
+    QIcon icon;
+    for (const auto &[mode, colour] : {std::pair{QIcon::Normal, headertokens::text()}, std::pair{QIcon::Active, headertokens::text()},
+                                       std::pair{QIcon::Selected, headertokens::text()},
+                                       std::pair{QIcon::Disabled, headertokens::text3()}})
+        for (const qreal dpr : ratios) {
+            const int px = int(std::lround(headertokens::menuIconPx * dpr));
+            QImage image = HeaderSvgIcon::rasterize(source, {px, px}, colour);
+            if (image.isNull()) continue;
+            image.setDevicePixelRatio(dpr);
+            icon.addPixmap(QPixmap::fromImage(image), mode);
+        }
+    return icon;
+}
 
 HeaderSvgIcon::HeaderSvgIcon(QQuickItem *parent) : QQuickItem(parent) {
     initHeaderIconResources();

@@ -220,6 +220,7 @@ set(WIDGET_SOURCES
 
 set(THEME_SOURCES
     "themes/DarkTheme.cpp"
+    "themes/HeaderMenuStyle.cpp"
     "themes/WidgetToolTips.cpp"
     "themes/FontManager.cpp"
     "themes/ThemeBridge.cpp"
@@ -475,7 +476,8 @@ qt_add_resources(sentinel_gui_lib sentinel_svg_resources
 # An explicit list (no CONFIGURE_DEPENDS glob: it leaves the build graph dirty for every
 # affected-tests selection).
 set(SENTINEL_HEADER_ICON_NAMES
-    candles cvd delta extend footprint heatmap mp naked-levels orderbook sessions squares wall-radar watchlist)
+    candles candles-hollow candles-line cvd delta extend footprint heatmap mp naked-levels orderbook sessions squares
+    wall-radar watchlist)
 set(SENTINEL_HEADER_ICON_FILES)
 foreach(icon IN LISTS SENTINEL_HEADER_ICON_NAMES)
     list(APPEND SENTINEL_HEADER_ICON_FILES

@@ -7,14 +7,13 @@ Item {
     id: root
     property string text
     property string dimText          // dim prefix inside the button ("Auto" before "$5")
-    property string caption          // dim micro label left of the button
     property string icon
     // A layer button: the owner's SVG (resources/icons/header/<color|mono>/<layerIcon>.svg),
-    // drawn instead of text (TOKENS.md, Layer icons). `iconStyle` picks how on and off look.
+    // drawn instead of text (TOKENS.md, Layer icons): colour while on, mono while off.
     property string layerIcon
-    property string iconStyle: "colorWhenOn"   // "colorWhenOn", "monoAmber" or "allColor"
     property string tag              // dim micro label inside the button, after the text
     property string warnText         // a warning mark after the text ("!"), warn ink
+    property bool warnMark: false    // a small "!" at the top right, over the face (no width)
     property string tip              // tooltip text (shown by the strip's owner)
     property string accessibleName
     property bool flat: false        // a single choice (timeframe): "on" is the teal mark
@@ -33,17 +32,13 @@ Item {
     readonly property bool keepsInk: segment || (!text && !dimText)
     readonly property bool lit: checked || ((hovered || pressed) && !keepsInk)
     readonly property color ink: !enabled ? HeaderTokens.textOff
-                               : checked && segment && !flat ? HeaderTokens.onLayer
                                : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
     // The 2 px underline: amber for an on layer, teal for the current timeframe.
     readonly property string mark: !enabled || !checked || !segment ? "" : flat ? "choice" : "layer"
-    // Layer icons: colour while on (colorWhenOn), always (allColor) or never (monoAmber);
-    // a mono icon takes the ink (grey off, amber on, dim disabled). Disabled is always mono.
-    readonly property bool iconColor: layerIcon.length > 0 && enabled
-                                      && (iconStyle === "allColor" || (iconStyle === "colorWhenOn" && checked))
+    // Layer icons: colour while on; off and disabled a mono icon in the ink (grey off, dim disabled).
+    readonly property bool iconColor: layerIcon.length > 0 && enabled && checked
     readonly property string iconSource: layerIcon.length === 0 ? ""
         : ":/header-icons/" + (iconColor ? "color" : "mono") + "/" + layerIcon + ".svg"
-    readonly property real iconOpacity: iconColor && !checked ? HeaderTokens.layerIconOffOpacity : 1
     readonly property int padX: layerIcon.length > 0 ? (HeaderTokens.controlH - HeaderTokens.layerIconPx) / 2
                               : !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
@@ -56,7 +51,7 @@ Item {
     }
 
     implicitHeight: HeaderTokens.controlH
-    implicitWidth: (cap.visible ? HeaderTokens.segPadX + Math.ceil(cap.implicitWidth) + HeaderTokens.captionGap - padX : 0) + face.width
+    implicitWidth: face.width
     width: implicitWidth
     height: implicitHeight
     activeFocusOnTab: true
@@ -70,20 +65,6 @@ Item {
     Accessible.checked: root.checked
     Accessible.onPressAction: if (root.enabled) root.clicked()
 
-    Text {
-        id: cap
-        visible: root.caption.length > 0
-        text: root.caption
-        x: HeaderTokens.segPadX
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: 1   // shares the 13 px baseline
-        color: root.enabled ? HeaderTokens.text3 : HeaderTokens.textOff
-        font.family: HeaderTokens.family
-        font.pixelSize: HeaderTokens.captionPx
-        font.capitalization: Font.AllUppercase
-        font.letterSpacing: HeaderTokens.captionSpacing
-        renderType: Text.NativeRendering
-    }
     Rectangle {
         id: face
         objectName: "face"
@@ -125,7 +106,6 @@ Item {
                 source: root.iconSource
                 tinted: !root.iconColor
                 tint: root.ink
-                opacity: root.iconOpacity
             }
             HIcon {
                 visible: root.icon.length > 0
@@ -185,6 +165,18 @@ Item {
                 transform: Translate { x: -4; y: 2 }
                 color: !root.enabled ? HeaderTokens.textOff : root.lit ? HeaderTokens.text : HeaderTokens.text3
             }
+        }
+        Text { // the warn mark: over the face's top right, so the control keeps its width
+            objectName: "warnMark"
+            visible: root.warnMark
+            text: "!"
+            x: parent.width - width - 1
+            y: 1
+            color: root.enabled ? HeaderTokens.warn : HeaderTokens.textOff
+            font.family: HeaderTokens.family
+            font.pixelSize: HeaderTokens.captionPx
+            font.weight: Font.Bold
+            renderType: Text.NativeRendering
         }
         // A click does not take keyboard focus from the chart; Tab does.
         MouseArea {

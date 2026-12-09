@@ -20,8 +20,7 @@ Item {
         clip: true
         Image { y: strip.height + HeaderTokens.gutter - scene.cropY; source: lab.backdrop; smooth: false }
         Rectangle { width: parent.width; height: strip.height + HeaderTokens.gutter; color: HeaderTokens.bg0 } // strip + gutter, as ChartHeader
-        HeaderStrip { id: strip; width: parent.width; venue: "COINBASE"; liqText: "<0.0001 – 9.41 BTC"
-                     liqSlotText: "00000000 – 00000000 BTC" } // the slot the app reserves
+        HeaderStrip { id: strip; width: parent.width; venue: "COINBASE" }
     }
     readonly property var found: [
         { symbol: "SOL-USD", name: "Solana", venue: "COINBASE" },
@@ -38,8 +37,8 @@ Item {
         Scene { id: profileScene; width: 1500; chartH: 120; strip.heatmap: false; strip.profiles: true; strip.timeframeMs: 1800000
                 strip.timeframes: [60000, 300000, 900000, 1800000, 3600000, 14400000, 86400000] }
         Scene { id: layersOn; width: 1500; chartH: 120; strip.footprint: true }
-        Scene { id: states; width: 1500; chartH: 120; strip.footprint: true; strip.candles: false; strip.tickText: "$2.5"
-                strip.labForce: ({ symbol: "hover", profiles: "hover", tf300000: "pressed", tf3600000: "focus", heatmap: "hover", camera: "hover", gear: "pressed" }) }
+        Scene { id: states; width: 1500; chartH: 120; strip.footprint: true; strip.candles: false; strip.tickWarning: "veiled"
+                strip.labForce: ({ symbol: "hover", profiles: "hover", heatmapMenu: "hover", tf300000: "pressed", tf3600000: "focus", heatmap: "hover", camera: "hover", gear: "pressed" }) }
         Scene { id: off; width: 1500; chartH: 120; strip.chartAttached: false; strip.heatmap: false; strip.candles: false }
     }
     function shoot(list) {

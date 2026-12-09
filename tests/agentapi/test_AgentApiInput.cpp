@@ -137,11 +137,12 @@ TEST(AgentApiInput, PaneTargetsAndBottomTimeGutterUseTheirActualRegions) {
     Events events; view.installEventFilter(&events);
     AgentApi::InputDispatcher dispatcher;
     QQuickItem host(view.contentItem()); host.setPosition({0, 20});
-    QQuickItem cvd(&host), footer(&host), time(&host);
+    QQuickItem cvd(&host), footer(&host), time(&host), strip(&host);
+    strip.setObjectName("headerStrip"); strip.setPosition({0, -20}); strip.setSize({640, 41}); // the header strip
     cvd.setObjectName("cvdPane"); cvd.setPosition({0, 457}); cvd.setSize({640, 80});
     footer.setObjectName("flowFooterPane"); footer.setPosition({0, 401}); footer.setSize({640, 55});
     time.setObjectName("timeAxisText"); time.setPosition({0, 537}); time.setSize({600, 43});
-    for (const auto& [target, item] : {std::pair{"cvd", &cvd}, {"footer", &footer}, {"timeAxis", &time}}) {
+    for (const auto& [target, item] : {std::pair{"cvd", &cvd}, {"footer", &footer}, {"timeAxis", &time}, {"header", &strip}}) {
         SCOPED_TRACE(target);
         AgentApi::InputCommand c{"wheel", target, 11, 25, 120, {}};
         ASSERT_EQ(dispatcher.apply(&view, {0, 20, 600, 400}, c).status, 200);

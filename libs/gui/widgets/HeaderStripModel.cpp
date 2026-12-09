@@ -1,13 +1,16 @@
 // Menus pop up under the strip control that opens them; arrows/WASD navigate them
-// without taking keystrokes from an active editor (the overflow's range slider).
+// without taking keystrokes from an active editor (the Heatmap menu's range slider).
 #include "HeaderStripModel.hpp"
 #include "LiquidityRangeSlider.hpp"
 #include "../config/TooltipHelp.hpp"
 #include "LogString.hpp"
 #include "SentinelLogging.hpp"
+#include "models/LiquidityRangeScale.hpp"
 #include "render/HeaderSvgIcon.hpp"
+#include "themes/HeaderMenuStyle.hpp"
 #include <QAction>
 #include <QActionEvent>
+#include <QActionGroup>
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -27,8 +30,10 @@
 namespace {
 constexpr int64_t kTimeframesMs[] = {100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000};
 constexpr const char *kCandleStyles[] = {"Candle", "Hollow", "Line"};
+constexpr const char *kCandleIcons[] = {"candles", "candles-hollow", "candles-line"};
+// The footprint's dust threshold presets (quote); another saved value shows as its own row.
+constexpr double kDustPresets[] = {0, 500, 1000, 2500, 10000, 50000};
 const QString kUnservedTip = QStringLiteral("Not built yet: larger timeframes will be rolled up from 1m");
-const QString kNoTickLayer = QStringLiteral("Enable the heatmap or footprint layer to change its tick");
 
 QMenu *menuNamed(QMenu *parent, const QString &title, const char *name) {
     auto *menu = parent->addMenu(title);
@@ -36,32 +41,34 @@ QMenu *menuNamed(QMenu *parent, const QString &title, const char *name) {
     menu->setToolTipsVisible(true);
     return menu;
 }
+
+QMenu *topMenu(const char *name) {
+    auto *menu = new QMenu;
+    menu->setObjectName(name);
+    menu->setToolTipsVisible(true);
+    return menu;
+}
+
+QString dustText(double quote) {
+    return quote <= 0 ? QStringLiteral("Off") : LiquidityRangeScale::amountText(quote);
+}
 } // namespace
 
+const QStringList &HeaderStripModel::palettes() {
+    static const QStringList list{"Electric", "Fire", "Ocean", "Monochrome", "Matrix"};
+    return list;
+}
+
 HeaderStripModel::HeaderStripModel(QObject *parent) : QObject(parent) {
-    m_chartMenu = new QMenu;
-    m_chartMenu->setObjectName("chartMenu");
-    m_chartMenu->setToolTipsVisible(true);
+    m_chartMenu = topMenu("chartMenu");
     m_chartMenu->installEventFilter(this);
     connect(m_chartMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshGearCommands);
 
-    m_controlsMenu = new QMenu;
-    m_controlsMenu->setObjectName("chartControlsMenu");
-    m_controlsMenu->setToolTipsVisible(true);
-    // Only this menu tree: preserve the gear menu's existing theme policy.
-    m_controlsMenu->setStyleSheet("QMenu::item:disabled { color: #8FA3B8; }");
-    m_overflowMenu = new QMenu;
-    m_profileMenu = new QMenu;
-    m_profileMenu->setObjectName("headerProfileMenu");
-    m_profileMenu->setToolTipsVisible(true);
-    m_overflowMenu->setObjectName("chartOverflowMenu");
-    m_overflowMenu->setToolTipsVisible(true);
-    connect(m_overflowMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshOverflowMenu);
-    connect(m_overflowMenu, &QMenu::aboutToHide, this, [this] {
-        // aboutToHide fires before isVisible becomes false. Rebuild after the
-        // popup closes, outside any editor's mouse/key event handler.
-        if (m_overflowMenuDirty) QTimer::singleShot(0, this, &HeaderStripModel::refreshOverflowMenu);
-    });
+    m_controlsMenu = topMenu("chartControlsMenu");
+    m_profileMenu = topMenu("headerProfileMenu");
+    m_candlesMenu = topMenu("headerCandlesMenu");
+    m_heatmapMenu = topMenu("headerHeatmapMenu");
+    m_footprintMenu = topMenu("headerFootprintMenu");
 
     m_layoutsAction = new QAction("Layouts", this);
     m_layoutsAction->setToolTip("Save, restore or reset a workspace layout");
@@ -88,6 +95,7 @@ HeaderStripModel::HeaderStripModel(QObject *parent) : QObject(parent) {
     connect(m_controlsMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshControlsMenu);
     connect(&TooltipHelp::instance(), &TooltipHelp::changed, this, &HeaderStripModel::tickChanged);
     buildControlsMenu();
+    buildLayerMenus();
     refreshGearCommands();
 }
 
@@ -95,7 +103,9 @@ HeaderStripModel::~HeaderStripModel() {
     // The gear shares its actions with the complete menu: release them first.
     if (m_labelsMenu) m_labelsMenu->clear();
     if (m_layoutsMenu) m_layoutsMenu->clear();
-    delete m_overflowMenu;
+    delete m_candlesMenu;
+    delete m_heatmapMenu;
+    delete m_footprintMenu;
     delete m_profileMenu;
     delete m_controlsMenu;
     delete m_chartMenu;
@@ -209,11 +219,7 @@ void HeaderStripModel::selectTimeframe(qreal value) {
 void HeaderStripModel::setModeState(const ModeState &mode) {
     if (mode == m_mode) return;
     m_mode = mode;
-    // The overflow lists the active mode's hidden controls (the liquidity slider).
-    if (m_styleInOverflow || m_specificInOverflow) refreshOverflowMenu();
     emit modeChanged();
-    emit tickChanged(); // the tick's availability and tooltip follow the layers
-    emit candleStyleChanged();
 }
 
 void HeaderStripModel::setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled) {
@@ -275,29 +281,20 @@ void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
 
 // With no chart attached only symbol search, layouts, fullscreen and settings stay
 // live (TOKENS.md): every other strip control and menu entry is disabled, and the
-// invokables refuse. A drag in progress commits first.
+// invokables refuse. A range drag the detach interrupts is ignored (owner decision): the
+// range snaps back to its value at the press, process-only, nothing persisted, and the
+// drag ends so a later sync is accepted.
 void HeaderStripModel::setChartAttached(bool attached) {
     if (m_chartAttached == attached) return;
-    if (!attached) liquidityCancel();
-    // An overflow-slider drag the detach interrupts is ignored (owner decision): the
-    // range snaps back to its value at the drag's start, process-only, nothing is
-    // persisted, and the drag ends so a later sync is accepted.
-    if (!attached && m_overflowRangeSlider && m_overflowRangeSlider->dragging()) {
-        m_overflowRangeSlider->dropDrag();
-        emit rangeChanged(); // the fit is free again
-        if (m_overflowDragStart) {
-            const auto [low, high] = *m_overflowDragStart;
-            m_overflowDragStart.reset();
-            m_range.setValues(low, high);
-            m_overflowRangeSlider->setValues(low, high);
-            emitRangeEdit(false);
-        }
+    if (!attached && m_range.dragging()) {
+        m_range.release();
+        m_range.setValues(m_dragStart.first, m_dragStart.second);
+        emitRangeEdit(false);
     }
     m_chartAttached = attached;
-    if (m_overflowRangeSlider) m_overflowRangeSlider->setEnabled(attached);
     refreshControlsMenu();
+    refreshLayerMenus();
     emit chartAttachedChanged();
-    emit candleStyleChanged();
 }
 
 // ------------------------------------------------------------------------- tick
@@ -306,6 +303,7 @@ void HeaderStripModel::setTickSelectorState(const TickSelectorState &state) {
     m_tickSet = true;
     m_tick = state;
     emit tickChanged();
+    emit optionsChanged();
 }
 
 QString HeaderStripModel::tickButtonText() const {
@@ -319,85 +317,109 @@ QString HeaderStripModel::presetText() const {
 }
 
 QString HeaderStripModel::tickToolTip() const {
-    // A slot whose layer is off stays in place, disabled, and says why.
-    if (!m_mode.tickLayerOn()) return kNoTickLayer;
     if (!m_tick.enabled) return m_tick.disabledReason;
     QString tip = QStringLiteral("Locked tick %1. Presets: what some loaded data can build.")
                       .arg(chartheader::tickText(m_tick.manualUnits, m_tick.priceScale, m_tick.unit));
     if (!m_tick.indicator.isEmpty()) tip += QStringLiteral("\n") + m_tick.indicator;
     // Quiet tooltips keep the live state (the veil indicator); the preset
-    // explanation needs learning mode. The strip never elides the tick.
+    // explanation needs learning mode.
     return TooltipHelp::instance().text(m_tick.indicator, presetText() + QStringLiteral("\n") + tip);
 }
 
 // ----------------------------------------------------------------- candle style
 QString HeaderStripModel::candleStyleText() const { return QString::fromLatin1(kCandleStyles[m_candleStyle]); }
 
-QString HeaderStripModel::candleStyleToolTip() const {
-    return !m_chartAttached ? QStringLiteral("No chart is attached")
-           : m_mode.candles ? QStringLiteral("Candle style")
-                            : QStringLiteral("Enable candles to change their style");
+QString HeaderStripModel::candlesIcon() const { return QString::fromLatin1(kCandleIcons[m_candleStyle]); }
+
+QString HeaderStripModel::candlesMenuTip() const {
+    return QStringLiteral("Candle style: %1").arg(candleStyleText());
 }
 
 void HeaderStripModel::setCandleStyle(int style) {
     style = std::clamp(style, 0, 2);
     if (style == m_candleStyle) return;
     m_candleStyle = style;
+    for (QAction *a : m_stylesMenu->actions()) a->setChecked(a->data().toInt() == m_candleStyle);
     emit candleStyleChanged();
 }
 
+// ------------------------------------------------- heatmap and footprint options
+void HeaderStripModel::setPalettePreset(const QString &preset) {
+    if (m_palette == preset) return;
+    m_palette = preset;
+    refreshLayerMenus();
+    emit optionsChanged();
+}
+
+void HeaderStripModel::setFootprintOptions(const QString &intensity, const QString &candle, double dustNotional, bool numbers) {
+    if (m_footprintIntensity == intensity && m_footprintCandle == candle && m_footprintDust == dustNotional &&
+        m_footprintNumbers == numbers)
+        return;
+    m_footprintIntensity = intensity;
+    m_footprintCandle = candle;
+    m_footprintDust = dustNotional;
+    m_footprintNumbers = numbers;
+    refreshLayerMenus();
+    emit optionsChanged();
+}
+
+void HeaderStripModel::emitFootprint(const char *key, const QVariant &value) {
+    if (!m_chartAttached) return;
+    sLog_App("ui: header footprint option " << key << "=" << value.toString().toStdString());
+    emit footprintOptionSelected(QString::fromLatin1(key), value);
+}
+
+QString HeaderStripModel::heatmapMenuTip() const {
+    QString tip = QStringLiteral("Heatmap options: tick %1, liquidity %2, %3 palette, extend %4")
+                      .arg(tickButtonText(), liqText(), m_palette, m_heatmapExtend ? "on" : "off");
+    if (!m_tick.indicator.isEmpty()) tip += QStringLiteral("\n") + m_tick.indicator;
+    return tip;
+}
+
+QString HeaderStripModel::footprintMenuTip() const {
+    return QStringLiteral("Footprint options: tick %1, numbers %2, %3 volume scale, %4 candle, dust %5")
+        .arg(tickButtonText(), m_footprintNumbers ? "on" : "off",
+             m_footprintIntensity == QLatin1String("window") ? "visible window" : "per candle",
+             m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust));
+}
+
 // -------------------------------------------------------------- liquidity range
-bool HeaderStripModel::liquidityDragging() const {
-    return m_range.dragging() || (m_overflowRangeSlider && m_overflowRangeSlider->dragging());
-}
-
-QString HeaderStripModel::liqSlotText() const {
-    const auto chars = std::max<qsizetype>(8, LiquidityRangeScale::amountText(m_range.endHi()).size());
-    const QString amount(chars, QLatin1Char('0'));
-    return amount + QStringLiteral(" \u2013 ") + amount + QStringLiteral(" ") + m_baseAsset;
-}
-
 QString HeaderStripModel::liqTextToolTip() const {
     return QStringLiteral("Base-asset size per heatmap cell: %1").arg(liqText());
 }
 
 void HeaderStripModel::setLiquidityRange(double domainLo, double domainHi, double low, double high) {
-    if (m_range.dragging() || (m_overflowRangeSlider && m_overflowRangeSlider->dragging()))
-        return; // The user's drag in either surface owns the handles.
+    if (m_range.dragging()) return; // The user's drag owns the handles.
     const bool domain = m_range.setDomain(domainLo, domainHi);
     const bool values = m_range.setValues(low, high);
-    if (m_overflowRangeSlider) {
-        m_overflowRangeSlider->setDomain(domainLo, domainHi);
-        m_overflowRangeSlider->setValues(low, high);
-    }
-    if (m_overflowRangeLabel) m_overflowRangeLabel->setText(liqText());
+    if (!domain && !values) return;
+    if (m_rangeLabel) m_rangeLabel->setText(liqText());
     if (m_rangeMenuAction) m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
-    if (domain || values) emit rangeChanged();
+    emit rangeChanged();
+    emit optionsChanged();
 }
 
 void HeaderStripModel::setBaseAssetSymbol(const QString &symbol) {
     const QString base = symbol.section('-', 0, 0).trimmed().toUpper();
     if (base.isEmpty() || base == m_baseAsset) return;
     m_baseAsset = base;
-    if (m_overflowRangeSlider) m_overflowRangeSlider->setBaseUnit(base);
-    if (m_overflowRangeLabel) m_overflowRangeLabel->setText(liqText());
+    if (m_rangeLabel) m_rangeLabel->setText(liqText());
     emit rangeChanged();
+    emit optionsChanged();
 }
 
 void HeaderStripModel::emitRangeEdit(bool final) {
     if (final) sLog_App("ui: liquidity range low=" << m_range.low() << " high=" << m_range.high());
-    if (m_overflowRangeSlider && !m_overflowRangeSlider->dragging()) {
-        m_overflowRangeSlider->setDomain(m_range.domainLo(), m_range.domainHi());
-        m_overflowRangeSlider->setValues(m_range.low(), m_range.high());
-    }
-    if (m_overflowRangeLabel) m_overflowRangeLabel->setText(liqText());
+    if (m_rangeLabel) m_rangeLabel->setText(liqText());
     if (m_rangeMenuAction) m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     emit rangeChanged();
+    emit optionsChanged();
     emit liquidityRangeEdited(m_range.low(), m_range.high(), final);
 }
 
 void HeaderStripModel::liquidityPress(int handle, qreal position) {
     if (!m_chartAttached || m_range.dragging()) return;
+    m_dragStart = {m_range.low(), m_range.high()};
     if (handle < 0) m_range.press(position);
     else m_range.pressHandle(handle == 0 ? LiquidityRangeScale::Handle::Low : LiquidityRangeScale::Handle::High);
     if (m_range.moveTo(position)) emitRangeEdit(false);
@@ -523,18 +545,25 @@ void HeaderStripModel::buildControlsMenu() {
         action->setCheckable(true);
         connect(action, &QAction::triggered, this, [this, ms] { selectTimeframe(qreal(ms)); });
     }
+    // The candle styles: also the Candles layer menu's entries (shared actions).
     m_stylesMenu = menuNamed(m_controlsMenu, "Candle style", "controlsCandleStyles");
+    auto *styles = new QActionGroup(m_stylesMenu);
     for (int i = 0; i < 3; ++i) {
-        QAction *action = m_stylesMenu->addAction(kCandleStyles[i]);
+        QAction *action = m_stylesMenu->addAction(headerMenuIcon(QString::fromLatin1(kCandleIcons[i])), kCandleStyles[i]);
         action->setObjectName("controlsCandleStyle");
         action->setData(i);
         action->setCheckable(true);
+        action->setIconVisibleInMenu(true);
+        styles->addAction(action);
         connect(action, &QAction::triggered, this, [this, i] {
+            if (!m_chartAttached) return;
+            sLog_App("ui: header candle style=" << kCandleStyles[i]);
             setCandleStyle(i);
             emit candleStyleSelected(i);
         });
     }
-    m_tickMenu = menuNamed(m_controlsMenu, "Heatmap tick", "controlsTick");
+    // One tick menu: the heatmap's and the footprint's (the footprint bins on it).
+    m_tickMenu = menuNamed(m_controlsMenu, "Tick", "controlsTick");
     m_rangeMenuAction = m_controlsMenu->addAction(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     m_rangeMenuAction->setObjectName("controlsLiquidityRange");
     connect(m_rangeMenuAction, &QAction::triggered, this, &HeaderStripModel::liquidityRangeSettingsRequested);
@@ -545,6 +574,150 @@ void HeaderStripModel::buildControlsMenu() {
     m_controlsMenu->addAction(m_fullscreenAction);
     m_controlsMenu->addAction(m_screenshotAction);
     refreshControlsMenu();
+}
+
+// Each layer chevron's menu. Entries are shared where another menu offers the same choice
+// (the candle styles, the tick), so a pick anywhere shows everywhere.
+void HeaderStripModel::buildLayerMenus() {
+    for (auto *style : m_stylesMenu->actions()) m_candlesMenu->addAction(style);
+
+    m_extendAction = m_heatmapMenu->addAction(headerMenuIcon("extend"), "Extend");
+    m_extendAction->setObjectName("heatmapMenuExtend");
+    m_extendAction->setCheckable(true);
+    m_extendAction->setIconVisibleInMenu(true);
+    m_extendAction->setToolTip("Draw the newest book column forward from the live edge to the price axis");
+    connect(m_extendAction, &QAction::triggered, this, [this] { toggleLayer("heatmapExtend", !m_heatmapExtend); });
+    m_heatmapMenu->addMenu(m_tickMenu);
+    m_heatmapMenu->addSeparator();
+    addRangeRow();
+    m_heatmapMenu->addSeparator();
+    m_paletteMenu = menuNamed(m_heatmapMenu, "Palette", "heatmapMenuPalette");
+    auto *palettes = new QActionGroup(m_paletteMenu);
+    for (const QString &preset : HeaderStripModel::palettes()) {
+        QAction *action = m_paletteMenu->addAction(preset);
+        action->setObjectName("heatmapMenuPalettePreset");
+        action->setData(preset);
+        action->setCheckable(true);
+        palettes->addAction(action);
+        connect(action, &QAction::triggered, this, [this, preset] {
+            if (!m_chartAttached) return;
+            sLog_App("ui: header palette=" << preset.toStdString());
+            setPalettePreset(preset);
+            emit palettePresetSelected(preset);
+        });
+    }
+
+    m_footprintNumbersAction = m_footprintMenu->addAction("Numbers");
+    m_footprintNumbersAction->setObjectName("footprintMenuNumbers");
+    m_footprintNumbersAction->setCheckable(true);
+    m_footprintNumbersAction->setToolTip("Show bid and ask amounts when both columns fit");
+    connect(m_footprintNumbersAction, &QAction::triggered, this,
+            [this] { emitFootprint("footprintNumbers", !m_footprintNumbers); });
+    using Entries = std::initializer_list<std::pair<const char *, const char *>>;
+    const auto choices = [this](const char *title, const char *name, const char *key, Entries entries) {
+        auto *menu = menuNamed(m_footprintMenu, title, name);
+        auto *group = new QActionGroup(menu);
+        for (const auto &[value, text] : entries) {
+            QAction *action = menu->addAction(text);
+            action->setCheckable(true);
+            action->setData(QString::fromLatin1(value));
+            group->addAction(action);
+            connect(action, &QAction::triggered, this,
+                    [this, key, choice = QString::fromLatin1(value)] { emitFootprint(key, choice); });
+        }
+    };
+    choices("Volume scale", "footprintMenuIntensity", "footprintIntensity", {{"bar", "Per candle"}, {"window", "Visible window"}});
+    choices("Candle", "footprintMenuCandle", "footprintCandle", {{"spine", "Spine"}, {"full", "Full candle"}});
+    m_dustMenu = menuNamed(m_footprintMenu, "Dust threshold (quote)", "footprintMenuDust");
+    auto *dust = new QActionGroup(m_dustMenu);
+    for (const double quote : kDustPresets) {
+        QAction *action = m_dustMenu->addAction(dustText(quote));
+        action->setCheckable(true);
+        action->setData(quote);
+        dust->addAction(action);
+        connect(action, &QAction::triggered, this, [this, quote] { emitFootprint("footprintDustNotional", quote); });
+    }
+    // A saved value that is no preset (the settings dialog takes any): shown, checked, not a choice.
+    QAction *other = m_dustMenu->addAction(QString());
+    other->setObjectName("footprintMenuDustOther");
+    other->setCheckable(true);
+    other->setEnabled(false);
+    m_footprintMenu->addSeparator();
+    m_footprintMenu->addMenu(m_tickMenu);
+
+    for (QMenu *menu : {m_candlesMenu, m_heatmapMenu, m_footprintMenu}) {
+        connect(menu, &QMenu::aboutToShow, this, [this] {
+            refreshControlsMenu();
+            refreshLayerMenus();
+        });
+        prepareControlsMenu(menu);
+    }
+    refreshLayerMenus();
+}
+
+// The Heatmap menu's liquidity range: the strip slider's row, a title over the slider and
+// its value. Keyboard focus reaches the slider when the row becomes current.
+void HeaderStripModel::addRangeRow() {
+    auto *row = new QWidget(m_heatmapMenu);
+    row->setObjectName("heatmapMenuRangeRow");
+    auto *layout = new QVBoxLayout(row);
+    layout->setContentsMargins(30, 4, 14, 6);
+    layout->setSpacing(4);
+    auto *title = new QLabel("Liquidity range", row);
+    layout->addWidget(title);
+    auto *values = new QHBoxLayout;
+    values->setSpacing(10);
+    layout->addLayout(values);
+    m_rangeSlider = new LiquidityRangeSlider(this, row);
+    values->addWidget(m_rangeSlider);
+    m_rangeLabel = new QLabel(liqText(), row);
+    m_rangeLabel->setObjectName("heatmapMenuRangeText");
+    m_rangeLabel->setToolTip(liqTextToolTip());
+    m_rangeLabel->setStyleSheet(QStringLiteral("color: %1;").arg(headertokens::text2().name()));
+    values->addWidget(m_rangeLabel);
+    values->addStretch(1);
+    row->setFocusPolicy(Qt::StrongFocus);
+    row->setFocusProxy(m_rangeSlider);
+    m_rangeRow = new QWidgetAction(m_heatmapMenu);
+    m_rangeRow->setObjectName("heatmapMenuLiquidityRange");
+    m_rangeRow->setText("Liquidity range");
+    m_rangeRow->setDefaultWidget(row);
+    m_rangeSlider->setRow(m_rangeRow);
+    m_heatmapMenu->addAction(m_rangeRow);
+}
+
+void HeaderStripModel::refreshLayerMenus() {
+    if (!m_extendAction) return; // still building
+    m_extendAction->setChecked(m_heatmapExtend);
+    m_extendAction->setEnabled(m_chartAttached);
+    m_rangeRow->setEnabled(m_chartAttached);
+    if (m_rangeLabel) {
+        m_rangeLabel->setText(liqText());
+        m_rangeLabel->setToolTip(liqTextToolTip());
+    }
+    m_paletteMenu->menuAction()->setEnabled(m_chartAttached);
+    for (QAction *a : m_paletteMenu->actions()) a->setChecked(a->data().toString() == m_palette);
+    m_footprintNumbersAction->setChecked(m_footprintNumbers);
+    m_footprintNumbersAction->setEnabled(m_chartAttached);
+    for (const auto &[name, current] : {std::pair<const char *, const QString *>{"footprintMenuIntensity", &m_footprintIntensity},
+                                        {"footprintMenuCandle", &m_footprintCandle}}) {
+        auto *menu = m_footprintMenu->findChild<QMenu *>(name);
+        menu->menuAction()->setEnabled(m_chartAttached);
+        for (QAction *a : menu->actions()) a->setChecked(a->data().toString() == *current);
+    }
+    m_dustMenu->menuAction()->setEnabled(m_chartAttached);
+    bool preset = false;
+    for (QAction *a : m_dustMenu->actions()) {
+        if (a->objectName() == QLatin1String("footprintMenuDustOther")) {
+            a->setVisible(!preset);
+            a->setChecked(!preset);
+            a->setText(QStringLiteral("%1 (Chart settings)").arg(dustText(m_footprintDust)));
+            continue;
+        }
+        const bool current = a->data().toDouble() == m_footprintDust;
+        preset = preset || current;
+        a->setChecked(current);
+    }
 }
 
 void HeaderStripModel::refreshControlsMenu() {
@@ -589,15 +762,14 @@ void HeaderStripModel::refreshControlsMenu() {
         a->setChecked(ms == m_timeframeMs);
         a->setToolTip(timeframeAvailable(ms) ? QString() : kUnservedTip);
     }
-    m_stylesMenu->menuAction()->setEnabled(m_mode.candles && m_chartAttached);
-    m_stylesMenu->menuAction()->setToolTip(candleStyleToolTip());
+    // A layer's options are live while it is off.
+    m_stylesMenu->menuAction()->setEnabled(m_chartAttached);
     for (QAction *a : m_stylesMenu->actions()) {
         a->setChecked(a->data().toInt() == m_candleStyle);
         a->setEnabled(m_chartAttached);
     }
-    const bool tickOn = m_mode.tickLayerOn();
-    m_tickMenu->menuAction()->setEnabled(m_chartAttached && tickOn && m_tick.enabled);
-    m_tickMenu->menuAction()->setToolTip(!tickOn ? kNoTickLayer : m_tick.enabled ? m_tick.indicator : m_tick.disabledReason);
+    m_tickMenu->menuAction()->setEnabled(m_chartAttached && m_tick.enabled);
+    m_tickMenu->menuAction()->setToolTip(m_tick.enabled ? m_tick.indicator : m_tick.disabledReason);
     m_tickMenu->clear();
     // Every offered preset, plus a retained current tick that loaded data cannot
     // build: it remains visible and checked, but cannot be selected.
@@ -647,75 +819,6 @@ void HeaderStripModel::refreshGearCommands() {
         if (!m_chartMenu->actions().contains(command)) m_chartMenu->addAction(command);
 }
 
-void HeaderStripModel::setOverflow(bool candleStyle, bool modeSpecific) {
-    if (candleStyle == m_styleInOverflow && modeSpecific == m_specificInOverflow) return;
-    m_styleInOverflow = candleStyle;
-    m_specificInOverflow = modeSpecific;
-    refreshOverflowMenu();
-}
-
-// The ">>" menu lists, in strip order, what the strip has no room for: candle style,
-// then the mode-specific group (the liquidity range).
-void HeaderStripModel::refreshOverflowMenu() {
-    if (m_overflowMenu->isVisible()) {
-        m_overflowMenuDirty = true;
-        return; // Never destroy the editor a user is interacting with.
-    }
-    m_overflowMenuDirty = false;
-    refreshControlsMenu();
-    m_overflowMenu->clear();
-    qDeleteAll(m_overflowMenu->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly));
-    auto choices = [this](QMenu *source, bool enabled) {
-        auto *menu = menuNamed(m_overflowMenu, source->title(), source->objectName().toLatin1().constData());
-        menu->menuAction()->setEnabled(enabled);
-        menu->menuAction()->setToolTip(source->menuAction()->toolTip());
-        for (auto *entry : source->actions()) menu->addAction(entry);
-        connect(menu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshControlsMenu);
-    };
-    if (m_styleInOverflow) choices(m_stylesMenu, m_stylesMenu->menuAction()->isEnabled());
-    const auto visibility = chartheader::controlVisibility(m_mode);
-    if (m_specificInOverflow && visibility.rangeSlider) {
-        if (!m_overflowMenu->isEmpty()) m_overflowMenu->addSeparator();
-        addOverflowRange();
-    }
-    prepareControlsMenu(m_overflowMenu);
-}
-
-void HeaderStripModel::addOverflowRange() {
-    auto *row = new QWidget(m_overflowMenu);
-    auto *layout = new QVBoxLayout(row);
-    layout->addWidget(new QLabel("Liquidity range", row));
-    auto *values = new QHBoxLayout;
-    layout->addLayout(values);
-    auto *slider = new LiquidityRangeSlider(row);
-    slider->setObjectName("overflowRangeSlider");
-    slider->setFixedSize(120, 22);
-    slider->setBaseUnit(m_baseAsset);
-    slider->setDomain(m_range.domainLo(), m_range.domainHi());
-    slider->setValues(m_range.low(), m_range.high());
-    slider->setEnabled(m_chartAttached);
-    values->addWidget(slider);
-    m_overflowRangeSlider = slider;
-    m_overflowDragStart.reset(); // a new editor has no drag
-    m_overflowRangeLabel = new QLabel(liqText(), row);
-    m_overflowRangeLabel->setObjectName("overflowRangeLabel");
-    m_overflowRangeLabel->setToolTip(liqTextToolTip());
-    values->addWidget(m_overflowRangeLabel);
-    auto *entry = new QWidgetAction(m_overflowMenu);
-    entry->setObjectName("overflowLiquidityRange");
-    entry->setText("Liquidity range");
-    entry->setDefaultWidget(row);
-    m_overflowMenu->addAction(entry);
-    // Edits take the strip's path: the same values, signal and persistence.
-    connect(slider, &LiquidityRangeSlider::rangeEdited, row, [this](double low, double high, bool final) {
-        if (!m_chartAttached) return;
-        if (!final && !m_overflowDragStart) m_overflowDragStart = std::pair{m_range.low(), m_range.high()};
-        if (final) m_overflowDragStart.reset();
-        m_range.setValues(low, high);
-        emitRangeEdit(final);
-    });
-}
-
 void HeaderStripModel::popup(QMenu *menu, QQuickItem *anchor, bool alignRight) {
     if (!menu) return;
     if (!anchor) anchor = m_strip;
@@ -728,6 +831,18 @@ void HeaderStripModel::popup(QMenu *menu, QQuickItem *anchor, bool alignRight) {
     menu->popup(at);
 }
 
+QMenu *HeaderStripModel::layerMenu(const QString &which) {
+    QMenu *menu = which == QLatin1String("candles")     ? m_candlesMenu
+                  : which == QLatin1String("heatmap")   ? m_heatmapMenu
+                  : which == QLatin1String("footprint") ? m_footprintMenu
+                  : which == QLatin1String("profile")   ? m_profileMenu
+                                                        : nullptr;
+    if (!menu) return nullptr;
+    refreshControlsMenu();
+    refreshLayerMenus();
+    return menu;
+}
+
 void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
     if (which == QLatin1String("chart")) return popup(m_chartMenu, anchor, true);
     if (which == QLatin1String("layouts")) {
@@ -735,13 +850,11 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
         return popup(layouts, anchor, true);
     }
     if (!m_chartAttached) return; // the rest act on the chart
-    if (which == QLatin1String("overflow")) return popup(m_overflowMenu, anchor, false);
-    // The submenus of the complete menu, opened on their own.
-    refreshControlsMenu();
-    if (which == QLatin1String("tick")) return popup(m_tickMenu, anchor, false);
-    if (which == QLatin1String("timeframes")) return popup(m_timeframesMenu, anchor, false);
-    if (which == QLatin1String("candleStyle")) return popup(m_stylesMenu, anchor, false);
-    if (which == QLatin1String("profile")) return popup(m_profileMenu, anchor, false);
+    if (which == QLatin1String("timeframes")) {
+        refreshControlsMenu();
+        return popup(m_timeframesMenu, anchor, false);
+    }
+    if (QMenu *menu = layerMenu(which)) popup(menu, anchor, false);
 }
 
 void HeaderStripModel::showLayoutsMenu() { openMenu(QStringLiteral("layouts"), control("headerLayouts")); }
@@ -864,18 +977,14 @@ void HeaderStripModel::setProfileLook(const QString& squares, const QString& ses
 void HeaderStripModel::setHeatmapExtend(bool on) {
     if (m_heatmapExtend == on) return;
     m_heatmapExtend = on;
+    refreshLayerMenus();
     emit modeChanged();
+    emit optionsChanged();
 }
 
 QString HeaderStripModel::profileTip() const {
     return QStringLiteral("Market profile options: %1, %2 squares, %3, naked levels %4")
         .arg(profileMeasureText(), m_profileSquares, profileSessionText(), profileNakedText());
-}
-
-void HeaderStripModel::setHeaderIconStyle(const QString &style) {
-    if (m_headerIconStyle == style) return;
-    m_headerIconStyle = style;
-    emit headerIconStyleChanged();
 }
 
 void HeaderStripModel::setProfileNaked(const QString& naked) {

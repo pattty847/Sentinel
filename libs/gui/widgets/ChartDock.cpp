@@ -33,7 +33,7 @@ void ChartDock::buildUi() {
     mainLayout->setSpacing(0);
 
     m_header = new HeaderStripModel(this);
-    // Chart-scoped access also works when the full strip fits and » is hidden.
+    // Shift+F10: every chart control in one keyboard menu (chart-scoped).
     auto *controlsShortcut = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F10), m_contentWidget);
     controlsShortcut->setObjectName("chartControlsShortcut");
     controlsShortcut->setContext(Qt::WidgetWithChildrenShortcut);

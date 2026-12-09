@@ -1,5 +1,6 @@
 #include "DarkTheme.hpp"
 #include "ThemePalette.hpp"
+#include "HeaderMenuStyle.hpp"
 
 // Shell surfaces, lines and states come from ThemePalette as @tokens (theme::themed).
 QString DarkTheme::stylesheet() const {
@@ -163,55 +164,6 @@ QString DarkTheme::stylesheet() const {
 
         QMenuBar::item:pressed {
             background-color: @press;
-        }
-
-        /* Menus */
-        QMenu {
-            background-color: @raised;
-            color: #E8E8E8;
-            border: 1px solid @popupLine;
-        }
-
-        QMenu::item {
-            padding: 6px 24px 6px 24px;
-        }
-
-        QMenu::item:selected {
-            background-color: @menuHover;
-            color: #FFFFFF;
-        }
-
-        QMenu::indicator, QMenu::icon {
-            subcontrol-origin: padding;
-            subcontrol-position: center left;
-            left: 6px;
-        }
-        QMenu::icon { width: 14px; height: 14px; }
-
-        QMenu::indicator {
-            width: 12px;
-            height: 12px;
-            border: 1px solid @text3;
-            border-radius: 2px;
-            background: transparent;
-        }
-        QMenu::indicator:checked {
-            background: @sel;
-            border-color: @selLine;
-            image: url(:/svg/menu_check.svg);
-        }
-        QMenu::indicator:disabled { border-color: @textOff; }
-
-        QMenu::right-arrow {
-            image: url(:/svg/menu_chevron.svg);
-            width: 6px;
-            height: 8px;
-        }
-
-        QMenu::separator {
-            height: 1px;
-            background-color: @popupLine;
-            margin: 4px 8px;
         }
 
         /* Toolbars */
@@ -440,5 +392,5 @@ QString DarkTheme::stylesheet() const {
             padding: 4px 6px;
             font-size: 11px;
         }
-    )");
+    )") + headerMenuStyleSheet();
 }

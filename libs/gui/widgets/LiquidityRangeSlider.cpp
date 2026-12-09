@@ -1,122 +1,128 @@
 #include "LiquidityRangeSlider.hpp"
-#include "SentinelLogging.hpp"
-#include "themes/ThemePalette.hpp"
-#include <QMouseEvent>
-#include <QKeyEvent>
+#include "HeaderStripModel.hpp"
+#include "themes/HeaderMenuStyle.hpp"
+#include <QAction>
 #include <QFocusEvent>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <algorithm>
+#include <cmath>
+#include <utility>
 
 namespace {
-constexpr double kHandleRadius = 6;
+constexpr double kHandleRadius = 6; // 12 px handles, as the strip's
 } // namespace
 
-LiquidityRangeSlider::LiquidityRangeSlider(QWidget *parent) : QWidget(parent) {
+LiquidityRangeSlider::LiquidityRangeSlider(HeaderStripModel *model, QWidget *parent) : QWidget(parent), model_(model) {
     setObjectName("liquidityRangeSlider");
-    setMouseTracking(false);
     setCursor(Qt::PointingHandCursor);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    setFixedSize(sizeHint());
     setFocusPolicy(Qt::StrongFocus);
     setAccessibleName("Liquidity range, base-asset size per heatmap cell");
-    refreshTip();
+    if (model_) {
+        connect(model_, &HeaderStripModel::rangeChanged, this, [this] {
+            setToolTip(model_->liqToolTip());
+            update();
+        });
+        connect(model_, &HeaderStripModel::chartAttachedChanged, this, [this] {
+            if (!model_->chartAttached()) pressed_ = false; // the model dropped the drag (setChartAttached)
+            setEnabled(model_->chartAttached());
+        });
+        setToolTip(model_->liqToolTip());
+        setEnabled(model_->chartAttached());
+    }
 }
 
-void LiquidityRangeSlider::setBaseUnit(const QString &unit) {
-    if (unit.isEmpty() || unit == baseUnit_) return;
-    baseUnit_ = unit;
-    refreshTip();
-}
-
-void LiquidityRangeSlider::setDomain(double lo, double hi) {
-    if (scale_.setDomain(lo, hi)) update();
-}
-
-void LiquidityRangeSlider::setValues(double low, double high) {
-    if (!scale_.setValues(low, high)) return;
-    refreshTip();
-    update();
-}
-
-void LiquidityRangeSlider::dropDrag() {
-    scale_.release();
-    update();
-}
-
-double LiquidityRangeSlider::trackLeft() const { return kHandleRadius + 1; }
-double LiquidityRangeSlider::trackRight() const { return std::max(trackLeft() + 1, width() - kHandleRadius - 1); }
-
-double LiquidityRangeSlider::xOf(double value) const {
-    return trackLeft() + scale_.positionOf(value) * (trackRight() - trackLeft());
-}
-
+double LiquidityRangeSlider::trackLeft() const { return kHandleRadius; }
+double LiquidityRangeSlider::trackRight() const { return std::max(trackLeft() + 1, width() - kHandleRadius); }
+double LiquidityRangeSlider::xOf(double position) const { return trackLeft() + position * (trackRight() - trackLeft()); }
 double LiquidityRangeSlider::positionAt(double x) const {
     return std::clamp((x - trackLeft()) / (trackRight() - trackLeft()), 0.0, 1.0);
 }
 
-double LiquidityRangeSlider::valueAt(double x) const { return scale_.valueAt(positionAt(x)); }
+bool LiquidityRangeSlider::rowIsCurrent() const {
+    for (QWidget *p = parentWidget(); p; p = p->parentWidget())
+        if (auto *menu = qobject_cast<QMenu *>(p)) return !row_ || menu->activeAction() == row_;
+    return true;
+}
 
 void LiquidityRangeSlider::paintEvent(QPaintEvent *) {
+    if (!model_) return;
+    using namespace headertokens;
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
     const double cy = height() / 2.0;
-    const double l = trackLeft(), r = trackRight(), xl = xOf(low()), xh = xOf(high());
+    const double l = trackLeft(), r = trackRight();
+    const double xl = std::round(xOf(model_->liqLow())), xh = std::round(xOf(model_->liqHigh()));
     p.setPen(Qt::NoPen);
-    p.setBrush(theme::textOff()); // hidden below the low handle
-    p.drawRoundedRect(QRectF(l, cy - 2, r - l, 4), 2, 2);
-    QLinearGradient ramp(xl, 0, xh, 0); // colour ramp between the handles
-    ramp.setColorAt(0, theme::sel());
-    ramp.setColorAt(1, theme::accent());
-    p.setBrush(ramp);
-    p.drawRect(QRectF(xl, cy - 2, xh - xl, 4));
-    p.setBrush(theme::accent()); // saturated above the high handle
-    p.drawRect(QRectF(xh, cy - 2, r - xh, 4));
-    for (const auto &[x, handle] : {std::pair{xl, Handle::Low}, std::pair{xh, Handle::High}}) {
-        p.setPen(QPen(theme::bg0(), 1.5));
-        p.setBrush(scale_.active() == handle || (hasFocus() && focusedHandle_ == handle) ? theme::text() : theme::text3());
+    p.setBrush(markOff());
+    p.drawRect(QRectF(l, cy - 1, r - l, 2));
+    p.setBrush(isEnabled() ? onLayerMark() : textOff());
+    p.drawRect(QRectF(xl, cy - 1, xh - xl, 2));
+    for (const auto &[x, handle] : {std::pair{xl, 0}, std::pair{xh, 1}}) {
+        const bool lit = (pressed_ || hasFocus()) && focusedHandle_ == handle;
+        p.setPen(QPen(bg2(), 1));
+        p.setBrush(!isEnabled() ? textOff() : lit ? text() : text2());
         p.drawEllipse(QPointF(x, cy), kHandleRadius, kHandleRadius);
     }
-    if (hasFocus()) {
+    if (hasFocus()) { // keyboard focus ring
         p.setBrush(Qt::NoBrush);
-        p.setPen(QPen(theme::selLine(), 1));
-        p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 3, 3);
+        p.setPen(QPen(accent(), 1));
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
     }
 }
 
 void LiquidityRangeSlider::mousePressEvent(QMouseEvent *event) {
-    if (event->button() != Qt::LeftButton) return QWidget::mousePressEvent(event);
-    const double x = event->position().x();
-    focusedHandle_ = scale_.press(positionAt(x));
+    if (event->button() != Qt::LeftButton || !model_) return QWidget::mousePressEvent(event);
+    const double position = positionAt(event->position().x());
+    // The nearer handle takes the press (the model picks the same one).
+    focusedHandle_ = std::abs(position - model_->liqLow()) <= std::abs(position - model_->liqHigh()) ? 0 : 1;
+    pressed_ = true;
     setFocus(Qt::MouseFocusReason);
-    moveActive(x);
+    model_->liquidityPress(-1, position);
+    update();
     event->accept();
 }
 
+void LiquidityRangeSlider::mouseMoveEvent(QMouseEvent *event) {
+    if (!pressed_ || !model_) return QWidget::mouseMoveEvent(event);
+    model_->liquidityMove(positionAt(event->position().x()));
+    event->accept();
+}
+
+void LiquidityRangeSlider::mouseReleaseEvent(QMouseEvent *event) {
+    if (!pressed_ || !model_) return QWidget::mouseReleaseEvent(event);
+    pressed_ = false;
+    model_->liquidityRelease(positionAt(event->position().x()));
+    update();
+    event->accept();
+}
+
+void LiquidityRangeSlider::hideEvent(QHideEvent *event) {
+    QWidget::hideEvent(event);
+    if (!pressed_) return;
+    pressed_ = false;
+    if (model_) model_->liquidityCancel();
+}
+
 void LiquidityRangeSlider::keyPressEvent(QKeyEvent *event) {
-    if (dragging()) {
-        event->accept();
-        return; // The mouse owns this transaction until release.
-    }
-    if (event->key() == Qt::Key_Home || event->key() == Qt::Key_End || event->key() == Qt::Key_Space) {
-        if (event->key() == Qt::Key_Space)
-            focusedHandle_ = focusedHandle_ == Handle::Low ? Handle::High : Handle::Low;
-        else focusedHandle_ = event->key() == Qt::Key_Home ? Handle::Low : Handle::High;
+    if (pressed_) return event->accept(); // the mouse owns this edit until release
+    if (!model_ || !rowIsCurrent()) return event->ignore(); // the menu's current row is another one
+    const int key = event->key();
+    if (key == Qt::Key_Home || key == Qt::Key_End || key == Qt::Key_Space) {
+        focusedHandle_ = key == Qt::Key_Home ? 0 : key == Qt::Key_End ? 1 : 1 - focusedHandle_;
         update();
-        event->accept();
-        return;
+        return event->accept();
     }
-    int direction = 0;
-    if (event->key() == Qt::Key_Right || event->key() == Qt::Key_Up || event->key() == Qt::Key_PageUp)
-        direction = 1;
-    else if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Down || event->key() == Qt::Key_PageDown)
-        direction = -1;
-    if (!direction) return QWidget::keyPressEvent(event);
-    const bool big = event->modifiers() & Qt::ShiftModifier || event->key() == Qt::Key_PageUp ||
-                     event->key() == Qt::Key_PageDown;
-    if (scale_.step(focusedHandle_, direction, big)) {
-        refreshTip();
-        update();
-        emit rangeEdited(low(), high(), true);
-    }
+    const int direction = key == Qt::Key_Right || key == Qt::Key_PageUp     ? 1
+                          : key == Qt::Key_Left || key == Qt::Key_PageDown ? -1
+                                                                            : 0;
+    if (!direction) return event->ignore(); // Up, Down, Return, Escape: the menu's
+    const bool big = (event->modifiers() & Qt::ShiftModifier) || key == Qt::Key_PageUp || key == Qt::Key_PageDown;
+    model_->liquidityStep(focusedHandle_, direction, big);
     event->accept();
 }
 
@@ -128,33 +134,4 @@ void LiquidityRangeSlider::focusInEvent(QFocusEvent *event) {
 void LiquidityRangeSlider::focusOutEvent(QFocusEvent *event) {
     QWidget::focusOutEvent(event);
     update();
-}
-
-void LiquidityRangeSlider::mouseMoveEvent(QMouseEvent *event) {
-    if (!dragging()) return QWidget::mouseMoveEvent(event);
-    moveActive(event->position().x());
-    event->accept();
-}
-
-void LiquidityRangeSlider::mouseReleaseEvent(QMouseEvent *event) {
-    if (!dragging()) return QWidget::mouseReleaseEvent(event);
-    moveActive(event->position().x());
-    scale_.release();
-    sLog_App("ui: liquidity range low=" << low() << " high=" << high());
-    emit rangeEdited(low(), high(), true);
-    update();
-    event->accept();
-}
-
-void LiquidityRangeSlider::moveActive(double x) {
-    const bool changed = scale_.moveTo(positionAt(x));
-    refreshTip();
-    update();
-    if (changed) emit rangeEdited(low(), high(), false);
-}
-
-void LiquidityRangeSlider::refreshTip() {
-    const QString tip = scale_.toolTip(baseUnit_);
-    setToolTip(tip);
-    setAccessibleDescription(tip);
 }
