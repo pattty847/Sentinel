@@ -475,6 +475,10 @@ add_test(NAME QuickSceneGraphMainGuard
     COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_quick_scene_graph_main.cmake)
 set_tests_properties(QuickSceneGraphMainGuard PROPERTIES LABELS "render;fast;lint")
 
+add_test(NAME QtTestAssertionsInGtestGuard
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/check_qtest_assertions_in_gtest.cmake)
+set_tests_properties(QtTestAssertionsInGtestGuard PROPERTIES LABELS "render;fast;lint")
+
 add_executable(test_LayerVisibility test_layer_visibility.cpp)
 target_include_directories(test_LayerVisibility PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_LayerVisibility PRIVATE GTest::gtest_main sentinel_gui_lib)
