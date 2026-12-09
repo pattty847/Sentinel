@@ -2494,26 +2494,27 @@ TEST(HeatmapSettingsDialogLook, FieldsShareOneHeightAndPreferredWidths) {
     EXPECT_EQ(pixels.pixelColor(spin->width() / 2, 0), theme::line()) << "line border";
 }
 
-TEST(HeatmapSettingsDialogLook, FlowCombosFitEveryChoiceAfterLayout) {
+TEST(HeatmapSettingsDialogLook, EveryComboFitsEveryChoiceAndPagesFitTheViewport) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
+    dialog.resize(600, 720);
+    dialog.setTickSelectorState({}); // "No presets" is painted with no current item.
     dialog.show();
     QCoreApplication::processEvents();
 
-    for (const char *key : {"footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
-        auto *combo = child<QComboBox>(dialog, key);
-        ASSERT_NE(combo, nullptr);
+    const auto checkCombo = [](QComboBox *combo) {
+        SCOPED_TRACE(combo->objectName().toStdString());
         int longest = 0;
         for (int i = 0; i < combo->count(); ++i)
             longest = std::max(longest, combo->fontMetrics().horizontalAdvance(combo->itemText(i)));
+        longest = std::max(longest, combo->fontMetrics().horizontalAdvance(combo->placeholderText()));
         QStyleOptionComboBox option;
         option.initFrom(combo);
         option.editable = combo->isEditable();
         option.currentText = combo->currentText();
         const QRect textRect = combo->style()->subControlRect(QStyle::CC_ComboBox, &option,
                                                                QStyle::SC_ComboBoxEditField, combo);
-        SCOPED_TRACE(key);
         EXPECT_GE(combo->width(), longest);
         EXPECT_GE(textRect.width(), longest) << "combo width=" << combo->width()
                                               << " text rectangle=" << textRect.width();
@@ -2521,8 +2522,33 @@ TEST(HeatmapSettingsDialogLook, FlowCombosFitEveryChoiceAfterLayout) {
                                                                   QSize(longest, combo->height()), combo).width();
         EXPECT_GE(combo->width(), styledWidth) << "combo width=" << combo->width()
                                                << " styled width=" << styledWidth;
+    };
+
+    int checked = 0;
+    for (int tab = 0; tab < dialog.tabs()->count(); ++tab) {
+        dialog.tabs()->setCurrentIndex(tab);
+        QCoreApplication::processEvents();
+        auto *scroll = qobject_cast<QScrollArea *>(dialog.tabs()->widget(tab));
+        ASSERT_NE(scroll, nullptr);
+        auto *page = scroll->widget();
+        ASSERT_NE(page, nullptr);
+        SCOPED_TRACE(dialog.tabs()->tabText(tab).toStdString());
+        EXPECT_LE(page->minimumSizeHint().width(), scroll->viewport()->width());
+        for (auto *combo : page->findChildren<QComboBox *>()) {
+            bool inTable = false;
+            for (auto *parent = combo->parentWidget(); parent && parent != page; parent = parent->parentWidget())
+                inTable = inTable || qobject_cast<QAbstractItemView *>(parent);
+            if (inTable) continue;
+            checkCombo(combo);
+            ++checked;
+        }
     }
-    EXPECT_LE(dialog.width(), 600);
+    EXPECT_GT(checked, 10);
+
+    chartheader::TickSelectorState loading;
+    loading.enabled = true;
+    dialog.setTickSelectorState(loading); // Also cover the other empty-state placeholder.
+    checkCombo(child<QComboBox>(dialog, "manualTick"));
 }
 
 // SET-7: the dialog is resizable and opens at the size it was left at.

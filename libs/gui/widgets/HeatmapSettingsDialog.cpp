@@ -105,6 +105,7 @@ int fieldTextWidth(const QWidget *field) {
     const auto take = [&](const QString &text) { widest = std::max(widest, metrics.horizontalAdvance(text)); };
     if (auto *combo = qobject_cast<const QComboBox *>(field)) {
         for (int i = 0; i < combo->count(); ++i) take(combo->itemText(i));
+        take(combo->placeholderText());
     } else if (auto *spin = qobject_cast<const QSpinBox *>(field)) {
         for (int v : {spin->minimum(), spin->maximum()}) take(spin->prefix() + QString::number(v) + spin->suffix());
         take(spin->specialValueText());
