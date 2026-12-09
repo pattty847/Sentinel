@@ -1001,6 +1001,8 @@ struct ResourceRegistration {
 // this holds before and after the drop. The other cases build the model over a test-only icon
 // folder (its constructor's iconRoot), never the production paths.
 TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
+    initHeaderIconResources(); // the production paths as the app has them
+    const bool tickBefore = QFile::exists(headerIconPath("tick")), paletteBefore = QFile::exists(headerIconPath("palette"));
     const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
     {
         HeaderStripModel model;
@@ -1018,7 +1020,8 @@ TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
     ASSERT_TRUE(drop.ok) << "the fixture resource";
     const QString root = ":/test-header-icon-drop";
     ASSERT_TRUE(QFile::exists(headerIconPath("tick", root)));
-    ASSERT_FALSE(QFile::exists(headerIconPath("tick"))) << "not on the production path";
+    EXPECT_EQ(QFile::exists(headerIconPath("tick")), tickBefore) << "the fixture leaves the production paths as they were";
+    EXPECT_EQ(QFile::exists(headerIconPath("palette")), paletteBefore);
     HeaderStripModel model(nullptr, root);
     const auto colourAt = [](const QIcon &icon) { return icon.pixmap(QSize(16, 16), 1.0).toImage().pixelColor(8, 8); };
     QAction *tick = model.tickMenu()->menuAction();
