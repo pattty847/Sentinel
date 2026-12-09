@@ -55,8 +55,9 @@ are session-only; squares and session are saved chart settings (also under
 **Profile squares** and **Profile session**; the header strip has the same toggle as **MP**, with
 **Measure**, **Squares** and **Session** menus next to it while the layer is on. The layer draws the
 TPO look (squares one period wide, letters, level lines, initial-balance bar, a title block above
-each profile with its name, TPO count, volume, delta and rotation factor, and POC/VAH/VAL labels at
-the lines' left end when the gap before the session fits them) with a buy/sell volume histogram per session, and the GPU blocks when a period is under 3 px. Disabled feeds request no chunks and
+each profile with its name, TPO count, volume, delta and rotation factor, held inside the price
+pane when the profile reaches its edge, and POC/VAH/VAL labels at the lines' left end when the gap
+before the session fits them and the pane holds them whole) with a buy/sell volume histogram per session, and the GPU blocks when a period is under 3 px. Disabled feeds request no chunks and
 subscribe to no live stream. When enabled, status is `building` before the first publication,
 `ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
 `unknown_product: no frozen profile tick`; no tick is guessed. `unit` follows `profileSession` (`day` by
@@ -253,7 +254,12 @@ bars outside the viewport. Day (the default) starts at midnight in `timeZoneId`;
 Week starts Monday 00:00 there. Session follows the market profile session
 (`profileSession`): day, week and month use `SessionCalendar` in the chart zone, including
 23/25-hour DST days; sessions resets at each Asia, London and New York session start on those
-cities' clocks, whatever the chart zone.
+cities' clocks, whatever the chart zone. On bars up to 4 h, a reset inside a bar (New York's
+09:30 open on 1h bars, a +5:30 zone's midnight) starts at its exact minute: the bar's part
+before it, read from sealed 1h/1m summaries, ends the previous period's last point, and the
+bar's point shows only its part from the reset. Until those minutes are sealed (the live hour)
+the whole bar starts the new period. If the trading-session city zones are missing, CVD draws
+one running sum and labels the strip "CVD session calendar unavailable".
 Changing the chart zone requests a new calendar history anchor and rejects a
 prefix with the old boundary. The API accepts exactly `visible`, `day`, `week`,
 `session`. Removed `utcDay`, `tpoSession` and `none` values are rejected by the API

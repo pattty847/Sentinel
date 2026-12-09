@@ -127,7 +127,8 @@ public:
     std::vector<Request> requests;
     struct FlowRequest { int64_t start, end, anchor; bool rows; };
     std::vector<FlowRequest> flowRequests;
-    void setFlowViewport(const QString&, int64_t, int64_t start, int64_t end, int64_t anchor = -1, bool rows = false) override {
+    void setFlowViewport(const QString&, int64_t, int64_t start, int64_t end, int64_t anchor = -1, bool rows = false,
+                         std::vector<int64_t> = {}) override {
         flowRequests.push_back({start, end, anchor, rows});
     }
     void subscribe(const QString&) override {}

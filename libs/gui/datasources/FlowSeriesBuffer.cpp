@@ -81,6 +81,7 @@ void FlowSeriesBuffer::replace(const QString& symbol, int64_t tf, sentinel::flow
     auto& s = m_series[tf];
     s.anchorMs = snapshot.anchorMs; s.prefixThroughMs = snapshot.prefixThroughMs;
     s.loadedFromMs = snapshot.loadedFromMs; s.prefixDelta = snapshot.prefixDelta;
+    s.splitBefore = std::move(snapshot.splitBefore);
     for (auto& [time, bucket] : snapshot.buckets) {
         using S = sentinel::flow::chunks::Status;
         const auto status = bucket.status == S::Complete ? Status::Complete :

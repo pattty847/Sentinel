@@ -16,6 +16,7 @@ public:
     struct Series {
         int64_t anchorMs = -1, prefixThroughMs = 0, loadedFromMs = 0;
         double prefixDelta = 0;
+        std::map<int64_t, std::optional<double>> splitBefore; // see FlowViewSnapshot
         std::map<int64_t, Record> bars;
         std::map<int64_t, Range> coverage;
     };

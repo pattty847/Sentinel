@@ -181,8 +181,19 @@ int64_t CvdFeed::historyAnchor(int64_t start, int64_t timeframe) const {
     return cvdHistoryAnchor(start, timeframe, presentation_.stripPx || presentation_.flowFooter, presentation_.reset,
                             sessionUnit(), DisplayTime::instance().timeZone());
 }
+std::vector<int64_t> CvdFeed::historySplits(int64_t from, int64_t to, int64_t timeframe) const {
+    return cvdHistorySplits(from, to, timeframe, presentation_.stripPx || presentation_.flowFooter, presentation_.reset,
+                            sessionUnit(), DisplayTime::instance().timeZone(), historyAnchor(from, timeframe));
+}
+// A bar holding reset boundaries (sessions on 1h-4h bars, a +5:30 day on 1h bars) splits there:
+// its part before the first boundary extends the previous period's last point, and its point
+// starts the period of the last boundary with the bar's part from that boundary. A session
+// shorter than one bar is not drawn. The parts come from finer sealed summaries
+// (FlowViewSnapshot::splitBefore); while those are missing (the live hour), the whole bar
+// starts the new period.
 void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
-                    const MappingFrameContext& frame, CvdReset reset, SessionCalendar::Unit session) {
+                    const MappingFrameContext& frame, CvdReset reset, SessionCalendar::Unit session,
+                    const SessionCalendar::Cities& cities) {
     out.series.clear(); out.timeframeMs = frame.activeTimeframeMs > 0 ? std::max<int64_t>(1000, frame.activeTimeframeMs) : 0; out.reset = reset;
     const auto& cam = frame.raster;
     if (!cam.valid || out.timeframeMs <= 0) return;
@@ -192,7 +203,11 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
         baselineLabel(out);
         return;
     }
-    CvdResetBoundary resetBoundary(reset, session, DisplayTime::instance().timeZone());
+    CvdResetBoundary resetBoundary(reset, session, DisplayTime::instance().timeZone(), cities);
+    const auto before = [&](int64_t split) -> std::optional<double> {
+        const auto it = source.splitBefore.find(split);
+        return it == source.splitBefore.end() ? std::nullopt : it->second;
+    };
     int64_t period = std::numeric_limits<int64_t>::min(), from = 0;
     if (source.anchorMs >= 0 && source.prefixThroughMs > source.anchorMs) {
         const auto prefixPeriod = resetBoundary.at(source.prefixThroughMs - 1);
@@ -205,13 +220,28 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
     for (const auto& [time, record] : source.bars) {
         const auto& bar = record.bar;
         if (bar.baseScale <= 0 || bar.timeframeMs != out.timeframeMs) continue;
-        const auto boundary = resetBoundary.at(time);
-        if (boundary != period) { period = boundary; from = loadedStart(source, time, boundary); }
+        auto boundary = resetBoundary.at(time);
+        double delta = double(bar.delta) / bar.baseScale;
+        if (const auto inner = resetBoundary.inside(time, time + out.timeframeMs); !inner.empty()) {
+            if (const auto tail = before(inner.front()); tail && boundary == period) out.series.extendLast(*tail);
+            if (const auto head = before(inner.back())) delta -= *head;
+            boundary = inner.back();
+        }
+        if (boundary != period) {
+            period = boundary;
+            from = boundary == CvdResetBoundary::kNoReset ? source.loadedFromMs : loadedStart(source, time, boundary);
+        }
         const bool visible = double(time) < cam.drawnEndMs && double(time) + out.timeframeMs > cam.drawnStartMs;
-        out.series.push(time, double(bar.delta) / bar.baseScale, boundary, visible, from);
+        out.series.push(time, delta, boundary, visible, from);
     }
     footerTotals(out, source);
     baselineLabel(out);
+    if (resetBoundary.unavailable()) {
+        std::snprintf(out.label.data(), out.label.size(), "CVD session calendar unavailable");
+        static bool logged = false;
+        if (!std::exchange(logged, true))
+            sLog_Warning("CVD Session reset: trading-session city zones unavailable; no reset is drawn");
+    }
 }
 void CvdFeed::publish() {
     timing_.start();

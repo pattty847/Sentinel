@@ -210,6 +210,35 @@ TEST_F(ProfileStreamControllerTest, FeedFollowsTheLookSettingsSessionAndSquaresN
     for (const auto& p : profiles)
         EXPECT_EQ(p.toObject()["endMs"].toInteger() - p.toObject()["startMs"].toInteger(), 7*D);
 }
+// Honolulu (UTC-10) and Kiritimati (UTC+14) share every midnight: switching between them keeps
+// the folded ranges and numbers, and renames each day.
+TEST_F(ProfileStreamControllerTest, ZoneChangeWithTheSameRangesRetitlesWithoutRefolding) {
+    chart::ProfileFeed feed;
+    QTimeZone zone("Pacific/Honolulu");
+    const int64_t from = T + 7*D + 12*H, to = T + 7*D + 13*H; // 2026-12-08 12:00 UTC
+    feed.setPorts({[] { return QString("BTC-USD"); }, [&] { return std::pair{from, to}; }, [&] { return zone; }});
+    feed.setEnabled(true); feed.setController(&controller); ready(); settle();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!complete(3) && std::chrono::steady_clock::now() < deadline) settle();
+    ASSERT_TRUE(complete(3)) << "every fetch folded before the zone change";
+    const auto title = [&] {
+        for (const auto& p : feed.snapshot()["profiles"].toArray())
+            if (p.toObject()["startMs"].toInteger() <= from && from < p.toObject()["endMs"].toInteger())
+                return p.toObject()["title"].toString();
+        return QString();
+    };
+    ASSERT_EQ(title(), "Tue 8 Dec");
+    const auto selected = specs();
+    const auto folds = controller.snapshot()->folds;
+    const auto published = controller.snapshot()->profiles;
+    zone = QTimeZone("Pacific/Kiritimati"); feed.refresh(); settle();
+    EXPECT_TRUE(specs() == selected) << "the same UTC ranges";
+    EXPECT_EQ(title(), "Wed 9 Dec");
+    EXPECT_EQ(controller.snapshot()->folds, folds) << "no refold";
+    ASSERT_EQ(controller.snapshot()->profiles.size(), published.size());
+    for (size_t i = 0; i < published.size(); ++i)
+        EXPECT_EQ(controller.snapshot()->profiles[i].profile, published[i].profile) << "the same results";
+}
 TEST(ProfileCalendarSpecs, DstAndFractionalZonePadWholeSessions) {
     const auto t = QDateTime(QDate(2026, 3, 8), QTime(12,0), QTimeZone("America/New_York")).toMSecsSinceEpoch();
     const auto days = ProfileStreamController::specs(t, t+H, QTimeZone("America/New_York"), SessionCalendar::Unit::Day);

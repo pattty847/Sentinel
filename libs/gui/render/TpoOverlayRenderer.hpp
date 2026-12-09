@@ -158,10 +158,20 @@ public:
         int maxCount = 0;
         // Session-local px: the slot, the leftmost bar start and the leftmost bar end.
         double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
-        bool title = false;    // the title block fit and was drawn
+        bool title = false;    // the title block fits the session and the pane, and is drawn
         int levelLabels = 0;   // POC/VAH/VAL labels drawn at the lines' left end
-        QRectF titleRect;      // session-local px
+        QRectF titleRect;      // item coordinates, as last placed
+        std::array<QRectF, 3> labelRects{}; // item coordinates of the drawn labels
     };
+    // Item-coordinate top of a title block of height h whose natural top (just above its
+    // profile) is `natural`: there when the block fits the pane; otherwise stuck to the nearer
+    // pane edge, moved off the POC row [pocTop, pocBottom) when the pane has room on its other
+    // side; nullopt when the pane is shorter than the block.
+    static std::optional<double> titleTop(double natural, double h, double paneTop, double paneBottom,
+                                          double pocTop, double pocBottom);
+    // Render thread, before render(): the visible price pane the title and labels must fit
+    // (empty: the surface bounds).
+    void setPaneBounds(const QRectF& pane) { m_pane = pane; }
     std::optional<SessionView> sessionViewForTest(int64_t sessionStartMs) const;
 
 private:
@@ -213,14 +223,28 @@ private:
         int histogramCapacity = 0;
         int histogramBars = 0;
         double slotLeft = 0.0, slotRight = 0.0, barsLeft = 0.0, barsRight = 0.0;
-        // Title block and level labels: their backgrounds, then the text (title, the toned
-        // value, label text on light and on dark chips).
-        QSGGeometryNode* annotations = nullptr;
+        // Title block: built with the layout in its own origin, under its own transform, which
+        // every frame places inside the pane (titleTop). Text: title, toned value, then label
+        // text on light and on dark chips.
+        QSGTransformNode* titleTransform = nullptr;
+        QSGOpacityNode* titleOpacity = nullptr;
+        QSGGeometryNode* titleBackground = nullptr;
         std::array<ChartTextNode*, 4> annotationText{};
         std::array<std::vector<ChartGlyphInstance>, 4> annotationGlyphs;
         bool title = false;
-        int levelLabels = 0;
+        double titleNatural = 0.0, titleW = 0.0, titleH = 0.0, pocTop = 0.0, pocBottom = 0.0; // session-local px
         QRectF titleRect;
+        double titleTx = 0.0, titleTy = 0.0, titleAlpha = -1.0;
+        // Level labels: candidates built with the layout (session-local centre y, POC first);
+        // the chips drawn are those that fit the pane fully (labelMask), rebuilt when it changes.
+        QSGGeometryNode* labels = nullptr;
+        int labelCount = 0;
+        std::array<tpo::Level, 3> labelLevel{};
+        std::array<double, 3> labelY{};
+        double labelW = 0.0, labelH = 0.0, labelRight = 0.0;
+        unsigned labelMask = ~0u;
+        int levelLabels = 0;
+        std::array<QRectF, 3> labelRects{};
     };
 
     struct GroupKey {
@@ -247,11 +271,14 @@ private:
     void rebuildHistogram(Session& session, const LayoutKey& key, int64_t topAbs, double basePx);
     void rebuildAnnotations(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
                             int64_t topAbs, double basePx);
+    void rebuildLabels(Session& session, const ChartTextAtlas& atlas);
+    void placeAnnotations(Session& session, const ChartTextAtlas& atlas, double tx, double ty, const QRectF& pane);
     double splitCellW(const Session& session, double pxPerMs, const Style& style) const;
     TagKey tagKey(const Session* tagged, const TimeAxisMapping& mapping, bool metrics, const QRectF& bounds) const;
     void updateTags(const ChartTextAtlas& atlas, const TagKey& key);
     int chooseRowGroup(double basePx, double pxPerMs, int64_t topAbs, const Style& style);
     void clearSessions();
+    static void forgetSessionNodes(Session& session);
     void dropSessionNodes(Session& session);
     void ensureRoot(QSGNode* parentNode);
     void ensureSessionNodes(Session& session);
@@ -279,6 +306,7 @@ private:
     TagView m_tagView;
     bool m_hasTags = false;
     QRectF m_clipRect;
+    QRectF m_pane;
     GroupKey m_groupKey;
     int m_group = 1;
     chart::ChartTextRule m_textRule;

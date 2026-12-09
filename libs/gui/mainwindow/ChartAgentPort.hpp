@@ -19,6 +19,7 @@ public:
     void bindFlowSource(IGridDataSource&) const;
     std::pair<int64_t, int64_t> flowViewWindow() const;
     int64_t cvdHistoryAnchor(int64_t start, int64_t timeframe) const;
+    std::vector<int64_t> cvdHistorySplits(int64_t from, int64_t to, int64_t timeframe) const;
     QJsonObject profileSnapshot() const;
     void applyProfileLook(const QJsonObject&) const;
     QJsonObject profileLook() const;

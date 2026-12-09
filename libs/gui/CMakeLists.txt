@@ -141,6 +141,8 @@ set(GRID_CORE_SOURCES
     # New modular render architecture (V2)
     render/TpoOverlayRenderer.hpp
     render/TpoOverlayRenderer.cpp
+    render/TpoOverlayAnnotations.cpp
+    render/TpoOverlayDraw.hpp
     render/TpoProfileModel.hpp
     render/TpoProfileModel.cpp
     render/CandlestickOverlayItem.hpp

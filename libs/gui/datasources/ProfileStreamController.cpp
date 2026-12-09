@@ -102,14 +102,20 @@ void ProfileStreamController::setViewport(const QString& symbol, int64_t from, i
     auto ranges = specs(from, to, zone, unit);
     const auto grid = p::productGrid(symbol.toStdString());
     if (!grid || !allowed) ranges.clear();
-    if (symbol == symbol_ && ranges == specs_) return;
+    std::vector<std::string> titles;
+    const SessionCalendar calendar(zone);
+    for (const auto& spec : ranges) titles.push_back(calendar.title({spec.t0, spec.t1}, unit).toStdString());
+    if (symbol == symbol_ && ranges == specs_) {
+        // Same ranges in another zone (Honolulu and Kiritimati share midnight): only the names
+        // change. The published numbers stay; no fold, no fetch.
+        zone_ = zone; unit_ = unit;
+        if (titles != titles_) { titles_ = std::move(titles); retitle(); }
+        return;
+    }
     const bool selectionChanged = symbol != symbol_;
     advance();
     if (selectionChanged || ranges.empty()) { resetLive(true); availabilityReady_ = false; }
-    symbol_ = symbol; specs_ = std::move(ranges); zone_ = zone; unit_ = unit;
-    titles_.clear();
-    const SessionCalendar calendar(zone);
-    for (const auto& spec : specs_) titles_.push_back(calendar.title({spec.t0, spec.t1}, unit).toStdString());
+    symbol_ = symbol; specs_ = std::move(ranges); zone_ = zone; unit_ = unit; titles_ = std::move(titles);
     if (selectionChanged || specs_.empty()) {
         auto empty = std::make_shared<ProfileSnapshot>(); empty->symbol = symbol.toStdString();
         if (!grid) empty->error = "unknown_product: no frozen profile tick";
@@ -125,6 +131,20 @@ void ProfileStreamController::setViewport(const QString& symbol, int64_t from, i
         work->follow(want.instrument.substr(9)); fetch.want(id, want, false);
     });
     schedule(); startLive();
+}
+void ProfileStreamController::applyTitles(ProfileSnapshot& snapshot) const {
+    for (auto& result : snapshot.profiles) {
+        if (!result.profile) continue;
+        const auto& spec = result.profile->data().spec;
+        const auto it = std::find_if(specs_.begin(), specs_.end(), [&](const auto& s) { return s.t0 == spec.t0 && s.t1 == spec.t1; });
+        if (it != specs_.end()) result.title = titles_[size_t(it - specs_.begin())];
+    }
+}
+void ProfileStreamController::retitle() {
+    auto copy = std::make_shared<ProfileSnapshot>(*snapshot_);
+    applyTitles(*copy);
+    snapshot_ = std::move(copy);
+    emit profilesChanged();
 }
 void ProfileStreamController::clearSelection() {
     advance(); resetLive(true); availabilityReady_ = false;
@@ -147,17 +167,15 @@ void ProfileStreamController::refresh() {
     const auto generation = generation_;
     const auto grid = *p::productGrid(symbol_.toStdString());
     service_.queued([target = QPointer(this), work = work_, cache = &service_.cache(), token = token_,
-                     id = wantId_, generation, grid, ranges = specs_, titles = titles_](auto& fetch) {
+                     id = wantId_, generation, grid, ranges = specs_](auto& fetch) {
         std::shared_ptr<ProfileSnapshot> out;
         const auto a = fetch.availability("coinbase:" + grid.symbol);
         const auto cancelled = [&] { return token->load() != generation; };
         try {
             if (cancelled()) throw ProfileCompositionCancelled{};
             if (a) work->availability(*a);
-            if (work->knows(grid.symbol)) {
+            if (work->knows(grid.symbol))
                 out = std::make_shared<ProfileSnapshot>(work->compose(grid, ranges, *cache, cancelled));
-                for (size_t i = 0; i < out->profiles.size() && i < titles.size(); ++i) out->profiles[i].title = titles[i];
-            }
             if (cancelled()) throw ProfileCompositionCancelled{};
             const auto blocked = [&](int64_t hour) {
                 const w::Key key{"coinbase:" + grid.symbol, "flow.rows", p::MinuteMs, 1, hour};
@@ -177,7 +195,7 @@ void ProfileStreamController::refresh() {
             self.composing_ = false;
             if (generation == self.generation_) {
                 self.availabilityReady_ = ready; self.startLive();
-                if (out) { self.snapshot_ = out; emit self.profilesChanged(); }
+                if (out) { self.applyTitles(*out); self.snapshot_ = out; emit self.profilesChanged(); }
             }
             if (self.dirty_) self.schedule();
         });

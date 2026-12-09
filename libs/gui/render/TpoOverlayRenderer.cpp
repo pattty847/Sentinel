@@ -7,6 +7,7 @@
 // Draw each session with vertex-colour cells and MSDF letters with per-period palettes.
 // Levels come from the engine on the fixed tick; panning should only change the transform.
 #include "TpoOverlayRenderer.hpp"
+#include "TpoOverlayDraw.hpp"
 
 #include "ChartTextAtlas.hpp"
 #include "ChartTextNode.hpp"
@@ -32,6 +33,8 @@ public:
     QSGTexture* texture = nullptr;
 };
 
+using namespace tpo_draw;
+
 namespace {
 // Rows stop merging once a square is narrower than this share of its height: coarser rows
 // would only make taller, narrower squares.
@@ -39,70 +42,17 @@ constexpr double kCollapsedAspect = 0.85;
 // Display rows are never shorter than this.
 constexpr double kMinRowPx = 3.0;
 
-const QColor kDarkText(18, 22, 28);
 // Tag chips: horizontal padding and the gap to the plot's right edge (px).
 constexpr double kTagPadPx = 4.0;
 constexpr double kTagMarginPx = 4.0;
 constexpr int kTagVertices = 5 * 6;
 // Session split: the dimming of histogram bars other than the POC's.
 constexpr double kHistogramDim = 0.62;
-// Title block above the profile: text size, padding and the gap to the profile's top (px).
-constexpr double kTitleFontPx = 12.0;
-constexpr double kTitlePadPx = 5.0;
-constexpr double kTitleGapPx = 6.0;
-// Level labels left of the session start: text size, chip padding and the gap kept to the
-// initial-balance bar (px). Shown only when the chip fits the previous session's end gap.
-constexpr double kLabelFontPx = 11.0;
-constexpr double kLabelPadPx = 3.0;
-constexpr double kLabelGapPx = 3.0;
-constexpr int kAnnotationVertices = 4 * 6;  // title background + three label chips
-
-QColor qcolor(const tpo::Rgba& c, double alpha) {
-    return QColor(c.r, c.g, c.b, static_cast<int>(std::lround(std::clamp(alpha, 0.0, 1.0) * 255.0)));
-}
-
-QSGGeometryNode* colorNode() {
-    auto* node = new QSGGeometryNode();
-    auto* geometry = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0);
-    geometry->setDrawingMode(QSGGeometry::DrawTriangles);
-    geometry->setVertexDataPattern(QSGGeometry::DynamicPattern);
-    node->setGeometry(geometry);
-    node->setFlag(QSGNode::OwnsGeometry, true);
-    node->setMaterial(new QSGVertexColorMaterial());
-    node->setFlag(QSGNode::OwnsMaterial, true);
-    return node;
-}
-
-void setTransform(QSGTransformNode* node, double tx, double ty) {
-    QMatrix4x4 matrix;
-    matrix.translate(static_cast<float>(tx), static_cast<float>(ty));
-    node->setMatrix(matrix);
-    node->markDirty(QSGNode::DirtyMatrix);
-}
 
 int64_t quantize(double value) {
     return std::llround(value * 256.0);
 }
 
-void setVertex(QSGGeometry::ColoredPoint2D& v, float x, float y, const tpo::Rgba& c) {
-    // QSGVertexColorMaterial expects premultiplied colour.
-    const int a = c.a;
-    v.set(x, y,
-          static_cast<uchar>(c.r * a / 255),
-          static_cast<uchar>(c.g * a / 255),
-          static_cast<uchar>(c.b * a / 255),
-          static_cast<uchar>(a));
-}
-
-void writeQuad(QSGGeometry::ColoredPoint2D* v, float x0, float y0, float x1, float y1,
-               const tpo::Rgba& c) {
-    setVertex(v[0], x0, y0, c);
-    setVertex(v[1], x1, y0, c);
-    setVertex(v[2], x0, y1, c);
-    setVertex(v[3], x0, y1, c);
-    setVertex(v[4], x1, y0, c);
-    setVertex(v[5], x1, y1, c);
-}
 } // namespace
 
 TpoOverlayRenderer::TpoOverlayRenderer() = default;
@@ -125,41 +75,37 @@ void TpoOverlayRenderer::onRootRebuilt() {
     m_hasTags = false;
     m_clipRect = QRectF();
     for (auto& [start, session] : m_sessions) {
-        session.transform = nullptr;
-        session.levelTransform = nullptr;
-        session.levels = nullptr;
-        session.cells = nullptr;
-        session.lightText = nullptr;
-        session.darkText = nullptr;
-        session.histogram = nullptr;
-        session.annotations = nullptr;
-        session.annotationText = {};
-        session.histogramCapacity = 0;
-        session.cellCapacity = 0;
-        session.hasBuilt = false;
+        forgetSessionNodes(session);
     }
 }
 
+void TpoOverlayRenderer::forgetSessionNodes(Session& session) {
+    session.transform = nullptr;
+    session.levelTransform = nullptr;
+    session.titleTransform = nullptr;
+    session.titleOpacity = nullptr;
+    session.titleBackground = nullptr;
+    session.levels = nullptr;
+    session.cells = nullptr;
+    session.lightText = nullptr;
+    session.darkText = nullptr;
+    session.histogram = nullptr;
+    session.labels = nullptr;
+    session.annotationText = {};
+    session.histogramCapacity = 0;
+    session.cellCapacity = 0;
+    session.hasBuilt = false;
+}
+
 void TpoOverlayRenderer::dropSessionNodes(Session& session) {
-    for (QSGTransformNode* node : {session.transform, session.levelTransform}) {
+    for (QSGTransformNode* node : {session.transform, session.levelTransform, session.titleTransform}) {
         if (!node) continue;
         if (QSGNode* parent = node->parent()) {
             parent->removeChildNode(node);
         }
         delete node;  // deletes its geometry and text children (owned by parent)
     }
-    session.transform = nullptr;
-    session.levelTransform = nullptr;
-    session.levels = nullptr;
-    session.cells = nullptr;
-    session.lightText = nullptr;
-    session.darkText = nullptr;
-    session.histogram = nullptr;
-    session.annotations = nullptr;
-    session.annotationText = {};
-    session.histogramCapacity = 0;
-    session.cellCapacity = 0;
-    session.hasBuilt = false;
+    forgetSessionNodes(session);
 }
 
 void TpoOverlayRenderer::clearSessions() {
@@ -238,16 +184,24 @@ void TpoOverlayRenderer::ensureSessionNodes(Session& session) {
     session.lightText = new ChartTextNode();
     session.darkText = new ChartTextNode();
     session.histogram = colorNode();
-    session.annotations = colorNode();
-    session.annotations->geometry()->allocate(kAnnotationVertices);
+    session.labels = colorNode();
+    for (auto*& text : session.annotationText) text = new ChartTextNode();
     for (QSGNode* node : std::initializer_list<QSGNode*>{session.cells, session.histogram, session.lightText,
-                                                         session.darkText, session.annotations})
+                                                         session.darkText, session.labels,
+                                                         session.annotationText[2], session.annotationText[3]})
         session.transform->appendChildNode(node);
-    for (auto*& text : session.annotationText) {
-        text = new ChartTextNode();
-        session.transform->appendChildNode(text);
-    }
     m_sessionsRoot->appendChildNode(session.transform);
+    // The title sits above every session's squares, in its own pane-clamped transform.
+    session.titleTransform = new QSGTransformNode();
+    session.titleOpacity = new QSGOpacityNode();
+    session.titleBackground = colorNode();
+    session.titleTransform->appendChildNode(session.titleOpacity);
+    for (QSGNode* node : std::initializer_list<QSGNode*>{session.titleBackground, session.annotationText[0],
+                                                         session.annotationText[1]})
+        session.titleOpacity->appendChildNode(node);
+    m_sessionsRoot->appendChildNode(session.titleTransform);
+    session.titleAlpha = -1.0;
+    session.labelMask = ~0u;
     session.cellCapacity = 0;
     session.hasBuilt = false;
     session.lastTx = std::numeric_limits<double>::quiet_NaN();
@@ -539,134 +493,13 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
     session.histogram->markDirty(QSGNode::DirtyGeometry);
 }
 
-void TpoOverlayRenderer::rebuildAnnotations(Session& session, const LayoutKey& key, const ChartTextAtlas& atlas,
-                                            int64_t topAbs, double basePx) {
-    const SessionInput& in = *session.input;
-    const tpo::ProfileRows& profile = session.profile;
-    const tpo::StyleModel& look = key.look;
-    const double minPx = 1.0 / key.dpr;
-    const auto snap = [&key](double logical) { return std::round(logical * key.dpr) / key.dpr; };
-    auto* v = session.annotations->geometry()->vertexDataAsColoredPoint2D();
-    std::memset(static_cast<void*>(v), 0, sizeof(QSGGeometry::ColoredPoint2D) * kAnnotationVertices);
-    int written = 0;
-    const auto quad = [&](double x0, double y0, double x1, double y1, const tpo::Rgba& c) {
-        if (written + 6 > kAnnotationVertices) return;
-        writeQuad(v + written, static_cast<float>(x0), static_cast<float>(y0), static_cast<float>(x1),
-                  static_cast<float>(y1), c);
-        written += 6;
-    };
-    enum { TitleText, ToneText, LabelLight, LabelDark };
-    auto& glyphs = session.annotationGlyphs;
-    for (auto& g : glyphs) g.clear();
-    session.title = false;
-    session.levelLabels = 0;
-    session.titleRect = {};
-    const int rows = profile.rows();
-    const double periodPx = key.sessionPx * static_cast<double>(session.periodMs) /
-                            static_cast<double>(std::max<int64_t>(1, session.endMs - session.startMs));
-    const auto put = [&](std::vector<ChartGlyphInstance>& out, const std::string& text, double x, double centreY,
-                         double scale) {
-        for (const char c : text) {
-            const double advance = atlas.glyph(QChar(c)).advance * scale;
-            appendGlyph(out, atlas, c, static_cast<float>(x + advance * 0.5), static_cast<float>(centreY),
-                        static_cast<float>(scale));
-            x += advance;
-        }
-    };
-    if (key.annotate && rows > 0 && atlas.fontPx() > 0) {
-        // Title block above the profile's top row, from the session start; hidden when it would
-        // reach the session's end gap.
-        const double scale = kTitleFontPx / atlas.fontPx();
-        const auto width = [&](const std::string& text) {
-            double w = 0.0;
-            for (const char c : text) w += atlas.glyph(QChar(c)).advance * scale;
-            return w;
-        };
-        double labelW = 0.0, valueW = 0.0;
-        for (const auto& line : in.title.lines) {
-            labelW = std::max(labelW, width(line.label));
-            valueW = std::max(valueW, width(line.value));
-        }
-        const double space = width(" ");
-        const double boxW = std::ceil(std::max(width(in.title.name), labelW + space + valueW) + 2 * kTitlePadPx);
-        const double lineH = std::round(kTitleFontPx * 1.3);
-        const size_t lineCount = in.title.lines.size() + (in.title.name.empty() ? 0 : 1);
-        const double boxH = lineH * static_cast<double>(lineCount) + kTitlePadPx;
-        const double profileTop = static_cast<double>(topAbs - (profile.minGroup() + rows) * profile.group()) * basePx;
-        if (lineCount > 0 && boxW <= key.sessionPx - kSplitEndGapSquares * periodPx) {
-            const double bottom = snap(profileTop - kTitleGapPx);
-            const double top = bottom - boxH;
-            tpo::Rgba bg = tpo::kChartBackground;
-            bg.a = 225;
-            quad(0.0, top, boxW, bottom, bg);
-            double centreY = top + kTitlePadPx * 0.5 + lineH * 0.5;
-            if (!in.title.name.empty()) {
-                put(glyphs[TitleText], in.title.name, kTitlePadPx, centreY, scale);
-                centreY += lineH;
-            }
-            for (const auto& line : in.title.lines) {
-                put(glyphs[TitleText], line.label, kTitlePadPx, centreY, scale);
-                put(glyphs[line.tone != 0 ? ToneText : TitleText], line.value,
-                    boxW - kTitlePadPx - width(line.value), centreY, scale);
-                centreY += lineH;
-            }
-            session.title = true;
-            session.titleRect = QRectF(0.0, top, boxW, boxH);
-        }
-
-        // POC/VAH/VAL chips at the left end of the lines, right of the previous session's
-        // histogram (its end gap) and left of the initial-balance bar. Overlapping chips
-        // keep the higher priority one (POC, then VAH, then VAL).
-        const double labelScale = kLabelFontPx / atlas.fontPx();
-        const double advance = atlas.glyph(QChar('A')).advance * labelScale;
-        const double chipW = std::round(3 * advance + 2 * kLabelPadPx);
-        const double chipH = std::round(kLabelFontPx * 1.35);
-        const double ibW = std::clamp(key.cellW * 0.25, std::max(minPx, 2.0), 4.0) + minPx;
-        const double right = snap(-ibW - kLabelGapPx);
-        const tpo::LevelLines lines = tpo::levelLines(profile, look);
-        std::array<double, 5> ys{};
-        std::array<tpo::Level, 5> levels{};
-        int count = 0;
-        for (int i = 0; i < lines.count; ++i) {
-            const auto& line = lines.lines[static_cast<size_t>(i)];
-            if (line.level != tpo::Level::Poc && line.level != tpo::Level::Vah && line.level != tpo::Level::Val) continue;
-            levels[static_cast<size_t>(count)] = line.level;
-            ys[static_cast<size_t>(count++)] = (static_cast<double>(topAbs) - line.ticks) * basePx;
-        }
-        const bool fits = chipW + ibW + 2 * kLabelGapPx <= kSplitEndGapSquares * periodPx;
-        const unsigned kept = fits ? tpo::placeTags(ys, count, chipH, -std::numeric_limits<double>::infinity(),
-                                                    std::numeric_limits<double>::infinity()) : 0u;
-        for (int i = 0; i < count; ++i) {
-            if (!(kept & (1u << i))) continue;
-            const tpo::Level level = levels[static_cast<size_t>(i)];
-            const double top = snap(ys[static_cast<size_t>(i)] - chipH * 0.5);
-            tpo::Element style = tpo::levelElement(look, level);
-            style.opacity = look.tags.opacity;
-            const tpo::Rgba chip = tpo::elementColor(style);
-            quad(right - chipW, top, right, top + chipH, chip);
-            put(glyphs[tpo::prefersDarkText(chip) ? LabelDark : LabelLight], tpo::levelName(level),
-                right - chipW + kLabelPadPx, top + chipH * 0.5, labelScale);
-            ++session.levelLabels;
-        }
-    }
-    session.annotations->markDirty(QSGNode::DirtyGeometry);
-    const tpo::Rgba tone = in.title.lines.end() != std::find_if(in.title.lines.begin(), in.title.lines.end(),
-        [](const TitleLine& line) { return line.tone < 0; }) ? key.sellColor : key.buyColor;
-    const std::array<QColor, 4> colors{qcolor(look.letters.color, 0.9), qcolor(tone, 1.0),
-                                       qcolor(look.tags.color, 1.0), kDarkText};
-    for (size_t i = 0; i < session.annotationText.size(); ++i) {
-        session.annotationText[i]->updateGeometry(glyphs[i]);
-        session.annotationText[i]->setColor(colors[i]);
-    }
-}
-
 std::optional<TpoOverlayRenderer::SessionView> TpoOverlayRenderer::sessionViewForTest(int64_t sessionStartMs) const {
     const auto it = m_sessions.find(sessionStartMs);
     if (it == m_sessions.end() || !it->second.hasBuilt) return std::nullopt;
     const Session& s = it->second;
     return SessionView{tpo::levelLines(s.profile, s.built.look), s.built.cellW, s.built.group,
                        s.histogramBars, s.profile.maxCount(), s.slotLeft, s.slotRight, s.barsLeft, s.barsRight,
-                       s.title, s.levelLabels, s.titleRect};
+                       s.title, s.levelLabels, s.titleRect, s.labelRects};
 }
 
 TpoOverlayRenderer::TagKey TpoOverlayRenderer::tagKey(const Session* tagged, const TimeAxisMapping& mapping,
@@ -933,6 +766,8 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
             session.lastTx = tx;
             session.lastTy = ty;
         }
+        if (onScreen && session.hasBuilt)
+            placeAnnotations(session, atlas, tx, ty, m_pane.isEmpty() ? surfaceBounds : m_pane);
     }
     updateTags(atlas, tagKey(tagged, mapping, atlasReady && atlas.isBuilt() && atlas.fontPx() > 0, surfaceBounds));
 

@@ -477,6 +477,20 @@ TEST(ProfileScene, TitleCarriesNameTpoCountVolumeDeltaAndRotationFromTheEngineRe
     EXPECT_EQ(wide->title.lines[0].value, std::to_string(drawn));
     EXPECT_LT(drawn, squares);
 }
+TEST(ProfileLayer, TitleStaysWholeInsideThePaneAndOffThePocRow) {
+    const auto top = [](double natural, double pocTop = 500, double pocBottom = 510) {
+        return TpoOverlayRenderer::titleTop(natural, 80, 20, 200, pocTop, pocBottom);
+    };
+    EXPECT_EQ(top(50), 50.0) << "above its profile when the pane has room";
+    EXPECT_EQ(top(-40), 20.0) << "profile near the top: the block holds to the pane top";
+    EXPECT_EQ(top(-40, 60, 70), 76.0) << "the pane top would cover the POC row: just under it";
+    EXPECT_EQ(top(-40, 150, 160), 20.0) << "the POC row is below the block";
+    EXPECT_EQ(top(-40, 90, 130), 20.0) << "no room under a tall POC row: the pane top";
+    EXPECT_EQ(top(170), 120.0) << "profile below the pane: held to the pane bottom";
+    const auto none = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(top(-40, none, none), 20.0) << "no value area: nothing to keep clear";
+    EXPECT_FALSE(TpoOverlayRenderer::titleTop(0, 80, 20, 90, 0, 0)) << "a pane shorter than the block hides it";
+}
 TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
     chart::ChartLayers layers; chart::LayerVisibility visibility;
     int updates = 0;

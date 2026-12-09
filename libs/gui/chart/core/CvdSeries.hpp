@@ -47,6 +47,12 @@ public:
         }
         return true;
     }
+    // Adds the part of the next bar before a reset inside it to the newest point's period.
+    void extendLast(double delta) {
+        if (!started_ || !std::isfinite(delta) || !std::isfinite(total_ + delta)) return;
+        total_ += delta;
+        if (count && points[size_t(count - 1)].timeMs == lastTime_) points[size_t(count - 1)].value = total_;
+    }
     bool pushVisible(int64_t time, double delta, double from, double to) {
         if (double(time) < from || double(time) >= to || !std::isfinite(delta)) return false;
         const auto anchor = count ? points[0].timeMs : time;

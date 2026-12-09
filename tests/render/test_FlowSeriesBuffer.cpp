@@ -303,6 +303,128 @@ TEST(FlowSeriesBuffer, SummaryPrefixKeepsCvdAndFooterStableAcrossPans) {
     EXPECT_EQ(pan->series.points[0].loadedFromMs, T);
     EXPECT_TRUE(pan->totals[0].valid); EXPECT_EQ(pan->totals[0].delta, 1); EXPECT_EQ(pan->totals[0].volume, 1);
 }
+namespace {
+// 2026-03-10, between the US and UK DST changes: London opens 08:00 UTC, New York 13:30 UTC,
+// Asia 21:00 UTC. Every minute trades: +1 before 13:30, -2 until 21:00, +3 after.
+constexpr int64_t Mar10 = 1773100800000LL;
+int minuteDelta(int64_t t) { return t < Mar10 + 13*H + 30*M ? 1 : t < Mar10 + 21*H ? -2 : 3; }
+f::FlowBar signedCandle(int64_t time, int64_t tf, int64_t delta) {
+    auto b = candle(time, tf, 1);
+    b.buyVol = std::max<int64_t>(delta, 0); b.sellVol = std::max<int64_t>(-delta, 0);
+    b.baseVolume = b.quoteVolume = b.buyVol + b.sellVol; b.delta = delta;
+    b.rows = {{0, b.sellVol, b.buyVol, 0, 1}}; b.maxRowVol = b.baseVolume;
+    return b;
+}
+void put(f::FlowChunkCache& cache, int64_t level, int64_t start, const std::vector<f::FlowBar>& bars) {
+    const auto span = heatmap::chunkSpanMs(level);
+    const w::Key key{"coinbase:BTC-USD", "flow.rows", level, 1, start};
+    const auto data = f::chunks::fromBars(bars, level, start, uint32_t(span / level));
+    const auto bytes = f::chunks::encode(data);
+    cache.put(key, std::make_shared<const f::chunks::FlowChunk>(f::chunks::decode(bytes, key, uint16_t(span / level), 1)),
+              1, uint64_t(start / level));
+}
+// Sealed 1m hours and the 1h day of Mar10, as the server stores them; `skipHour` leaves one
+// minute hour out of the cache (a sealed hour not fetched yet).
+void cacheMar10(f::FlowChunkCache& cache, int skipHour = -1) {
+    std::vector<f::FlowBar> hours;
+    for (int h = 0; h < 24; ++h) {
+        std::vector<f::FlowBar> minutes;
+        int64_t sum = 0;
+        for (int m = 0; m < 60; ++m) {
+            const auto t = Mar10 + h*H + m*M;
+            minutes.push_back(signedCandle(t, M, minuteDelta(t))); sum += minuteDelta(t);
+        }
+        if (h != skipHour) put(cache, M, Mar10 + h*H, minutes);
+        hours.push_back(signedCandle(Mar10 + h*H, H, sum));
+    }
+    put(cache, H, Mar10, hours);
+}
+w::Availability mar10Availability() {
+    recording::FlowChunkStore::Snapshot s; s.epoch = 1; s.liveFromMs = Mar10 + D;
+    s.levels[0] = {{Mar10, Mar10 + D}}; s.levels[1] = {{Mar10, Mar10 + D}};
+    return w::parseAvailability(protocol::flowchunks::availability("coinbase:BTC-USD", s));
+}
+// The chart's own path: the CVD feed's anchor and splits, the planner's want, composition from
+// the cached chunks, the series buffer and the CVD fold.
+std::unique_ptr<chart::CvdSnapshot> sessionCvd(f::FlowChunkCache& cache, int64_t tf, int64_t from, int64_t to,
+                                                std::vector<f::PlannedFlowChunk>* planned = nullptr) {
+    const auto zone = QTimeZone::utc();
+    const auto unit = SessionCalendar::Unit::Sessions;
+    const auto anchor = chart::cvdHistoryAnchor(from, tf, 1, chart::CvdReset::Session, unit, zone);
+    f::FlowChunkWant want{"coinbase:BTC-USD", "flow.summary", tf, from, to, 0};
+    want.splits = chart::cvdHistorySplits(from, to, tf, 1, chart::CvdReset::Session, unit, zone, anchor);
+    if (planned) *planned = f::planFlowChunks(want, mar10Availability(), f::flowChunkEstimate);
+    f::FlowChunkView view; FlowSeriesBuffer buffer;
+    buffer.replace("BTC-USD", tf, view.compose(cache, want, mar10Availability(), anchor));
+    MappingFrameContext frame; frame.activeTimeframeMs = tf; frame.raster.valid = true;
+    frame.raster.drawnStartMs = double(from); frame.raster.drawnEndMs = double(to);
+    auto out = std::make_unique<chart::CvdSnapshot>();
+    chart::CvdFeed::build(*out, *buffer.series(tf), frame, chart::CvdReset::Session, unit);
+    return out;
+}
+std::vector<std::pair<int64_t, double>> points(const chart::CvdSnapshot& s) {
+    std::vector<std::pair<int64_t, double>> out;
+    for (int i = 0; i < s.series.count; ++i) out.push_back({s.series.points[size_t(i)].timeMs, s.series.points[size_t(i)].value});
+    return out;
+}
+}
+TEST(CvdSessionSplit, OneHourBarHoldingTheNewYorkOpenSplitsAtTheOpenMinute) {
+    f::FlowChunkCache cache; cacheMar10(cache);
+    std::vector<f::PlannedFlowChunk> planned;
+    const auto cvd = sessionCvd(cache, H, Mar10 + 10*H, Mar10 + 16*H, &planned);
+    // The 13:00 bar's minutes before 13:30 are planned with the view.
+    EXPECT_TRUE(std::any_of(planned.begin(), planned.end(), [](const auto& p) {
+        return p.key.levelMs == M && p.key.startMs == Mar10 + 13*H && p.tier == 0;
+    }));
+    // London from 08:00: +60 an hour; its last point (12:00) also holds 13:00-13:30 (+30).
+    // New York from 13:30: the 13:00 bar shows only its last half hour (-60), then -120 an hour.
+    using P = std::vector<std::pair<int64_t, double>>;
+    EXPECT_EQ(points(*cvd), (P{{Mar10 + 10*H, 180}, {Mar10 + 11*H, 240}, {Mar10 + 12*H, 330},
+                               {Mar10 + 13*H, -60}, {Mar10 + 14*H, -180}, {Mar10 + 15*H, -300}}));
+    EXPECT_EQ(cvd->series.points[3].resetMs, Mar10 + 13*H + 30*M) << "the New York period starts at its open";
+    EXPECT_EQ(cvd->totals[3].delta, -30) << "the footer keeps the whole bar";
+    // History before the view: a view starting inside New York reads the 13:00 bar's part from
+    // 13:30 only (the anchor is not on the bar grid).
+    const auto later = sessionCvd(cache, H, Mar10 + 15*H, Mar10 + 17*H);
+    EXPECT_EQ(points(*later), (P{{Mar10 + 15*H, -300}, {Mar10 + 16*H, -420}}));
+    // Until that minute hour is cached, the whole 13:00 bar starts New York (no guess).
+    f::FlowChunkCache missing; cacheMar10(missing, 13);
+    EXPECT_EQ(points(*sessionCvd(missing, H, Mar10 + 10*H, Mar10 + 16*H)),
+              (P{{Mar10 + 10*H, 180}, {Mar10 + 11*H, 240}, {Mar10 + 12*H, 300},
+                 {Mar10 + 13*H, -30}, {Mar10 + 14*H, -150}, {Mar10 + 15*H, -270}}));
+}
+TEST(CvdSessionSplit, FourHourBarsSplitAtTheNewYorkOpenAndTheAsiaStart) {
+    // A session is at least 5.5 h, so a 4 h bar holds at most one boundary; this day's 4 h bars
+    // hold two (12:00-16:00: 13:30; 20:00-24:00: 21:00), read from 1h and 1m summaries.
+    f::FlowChunkCache cache; cacheMar10(cache);
+    const auto cvd = sessionCvd(cache, 4*H, Mar10 + 8*H, Mar10 + 24*H);
+    using P = std::vector<std::pair<int64_t, double>>;
+    // London 08:00: 240, then +90 to 13:30. New York: -300 to 16:00, -480 to 20:00, -120 to
+    // 21:00 on its last point. Asia from 21:00: +3 a minute to midnight, 540.
+    EXPECT_EQ(points(*cvd), (P{{Mar10 + 8*H, 330}, {Mar10 + 12*H, -300}, {Mar10 + 16*H, -900},
+                               {Mar10 + 20*H, 540}}));
+    EXPECT_EQ(cvd->series.points[3].resetMs, Mar10 + 21*H);
+}
+TEST(CvdSessionSplit, MissingCityZonesDrawNoResetAndSayWhy) {
+    const SessionCalendar::Cities missing{QTimeZone("Not/A_Zone"), QTimeZone("Europe/London")};
+    chart::CvdResetBoundary boundary(chart::CvdReset::Session, SessionCalendar::Unit::Sessions, QTimeZone::utc(), missing);
+    EXPECT_EQ(boundary.at(Mar10), chart::CvdResetBoundary::kNoReset);
+    EXPECT_TRUE(boundary.unavailable());
+    EXPECT_TRUE(boundary.inside(Mar10, Mar10 + D).empty());
+    EXPECT_EQ(chart::cvdHistoryAnchor(Mar10 + 12*H, H, 1, chart::CvdReset::Session, SessionCalendar::Unit::Sessions,
+                                      QTimeZone::utc(), missing), -1) << "no history prefix for a calendar that is not there";
+    f::FlowChunkCache cache; cacheMar10(cache);
+    f::FlowChunkView view; FlowSeriesBuffer buffer;
+    f::FlowChunkWant want{"coinbase:BTC-USD", "flow.summary", H, Mar10 + 10*H, Mar10 + 16*H, 0};
+    buffer.replace("BTC-USD", H, view.compose(cache, want, mar10Availability()));
+    MappingFrameContext frame; frame.activeTimeframeMs = H; frame.raster.valid = true;
+    frame.raster.drawnStartMs = double(want.fromMs); frame.raster.drawnEndMs = double(want.toMs);
+    chart::CvdSnapshot out;
+    chart::CvdFeed::build(out, *buffer.series(H), frame, chart::CvdReset::Session, SessionCalendar::Unit::Sessions, missing);
+    ASSERT_EQ(out.series.count, 6);
+    EXPECT_EQ(out.series.points[5].value, 60 + 60 + 60 + (30 - 60) - 120 - 120) << "one running sum, never UTC days";
+    EXPECT_STREQ(out.label.data(), "CVD session calendar unavailable");
+}
 TEST_F(FlowDataSourceTest, NoDemandBeforeConfigAndNoChunkAtOrAfterLiveEdge) {
     select(); EXPECT_TRUE(requests().empty());
     client().connected(); settle(); requests();

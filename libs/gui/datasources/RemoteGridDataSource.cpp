@@ -277,6 +277,7 @@ void RemoteGridDataSource::unsubscribeFlowLive() {
     m_flow.unsubscribeFlowLive();
 }
 void RemoteGridDataSource::setFlowViewport(const QString& symbol, int64_t timeframeMs,
-                                           int64_t from, int64_t to, int64_t anchor, bool rows) {
-    m_flow.setFlowViewport(symbol, timeframeMs, from, to, anchor, rows);
+                                           int64_t from, int64_t to, int64_t anchor, bool rows,
+                                           std::vector<int64_t> splits) {
+    m_flow.setFlowViewport(symbol, timeframeMs, from, to, anchor, rows, std::move(splits));
 }

@@ -39,6 +39,8 @@ signals:
 private:
     friend struct ProfileStreamControllerTest;
     void advance();
+    void retitle(); // republishes the current results under the current titles_
+    void applyTitles(ProfileSnapshot&) const;
     void refresh();
     void startLive();
     void resetLive(bool unsubscribe);

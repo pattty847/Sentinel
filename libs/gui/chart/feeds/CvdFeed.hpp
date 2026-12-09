@@ -71,7 +71,11 @@ public:
     void receive(SentinelStreamClient::FlowBatchPtr);
     void publish();
     int64_t historyAnchor(int64_t start, int64_t timeframe) const;
-    static void build(CvdSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, CvdReset, SessionCalendar::Unit session);
+    // Reset boundaries inside chart bars around [from, to) (cvdHistorySplits).
+    std::vector<int64_t> historySplits(int64_t from, int64_t to, int64_t timeframe) const;
+    static void build(CvdSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, CvdReset,
+                      SessionCalendar::Unit session,
+                      const SessionCalendar::Cities& cities = SessionCalendar::Cities::standard());
     // flow.timing: a hash of every published point and footer field (probe only).
     static uint64_t contentSignature(const CvdSnapshot&);
 private:

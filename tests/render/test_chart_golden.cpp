@@ -420,7 +420,8 @@ std::vector<Scene> scenes() {
     };
     // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, title,
     // histogram split) over one and two sessions, and its far-zoom fallback to blocks. 24: the
-    // trading-session split, close enough for the per-profile level labels.
+    // trading-session split, close enough for the per-profile level labels; 25: the same with the
+    // profiles reaching the pane top, so the titles hold to the pane top.
     const ProfileScene profiles[]{
         {"16.profiles-normal", 1, 400, false, Measure::Time},
         {"17.profiles-subpixel", 1, 16000, false, Measure::Time},
@@ -430,7 +431,8 @@ std::vector<Scene> scenes() {
         {"21.profiles-tpo-split", 1, 400, false, Measure::Time, Look::Tpo},
         {"22.profiles-tpo-sessions", 2, 400, true, Measure::Time, Look::Tpo},
         {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo},
-        {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true}};
+        {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true},
+        {"25.profiles-tpo-session-split-top", 1, 380, false, Measure::Time, Look::Tpo, true}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
         static std::list<std::string> names;
@@ -500,6 +502,10 @@ std::vector<Scene> scenes() {
                     if (!view || view->histogramBars == 0) throw Failure("trading session drew no histogram");
                     if (!view->title) throw Failure("trading session drew no title");
                     if (view->levelLabels == 0) throw Failure("trading session drew no level labels");
+                    const QRectF pane(0, 0, 584, 185);
+                    if (!pane.contains(view->titleRect)) throw Failure("trading session title leaves the pane");
+                    for (int i = 0; i < view->levelLabels; ++i)
+                        if (!pane.contains(view->labelRects[size_t(i)])) throw Failure("level label leaves the pane");
                 }
             }
             if (profile.priceSpan > 1000) {
