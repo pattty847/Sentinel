@@ -620,6 +620,7 @@ void HeatmapGpuLayer::resetLabels(bool newEpoch) {
 // crossfade) that is the picture about to be drawn, so its labels are ready when
 // the transition ends; labelsForFrame() draws them only once it is drawn.
 void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
+    const bool wasOpen = labelGateOpen_;
     labelGateOpen_ = false;
     if (!controller_ || !controller_->cellQuery() || !snapshot_ || !priceKnown_) return;
     // The posted request's result was dropped without a signal (HeatmapCellQuery::
@@ -638,7 +639,14 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
         return;
     const double c0 = std::floor(view.timeLoMs / double(tf)), c1 = std::ceil(view.timeHiMs / double(tf));
     const double r0 = std::max(0.0, std::floor(view.priceLo / price)), r1 = std::ceil(view.priceHi / price);
-    if (!(c1 > c0) || !(r1 > r0) || c0 < 0 || (c1 - c0) * (r1 - r0) > double(kMaxLabelCells)) return; // gate closed
+    if (!(c1 > c0) || !(r1 > r0) || c0 < 0) return;
+    const double cols = c1 - c0, rows = r1 - r0;
+    const double cells = cols * rows;
+    // At fixed zoom, a fractional pan can add one overlapping row and column.
+    // Reopen with room for both so panning cannot close the gate again. A fixed
+    // 15000-cell reopen limit would still blink for 1000 x 15 -> 1001 x 16.
+    if (cells > double(kMaxLabelCells) ||
+        (!wasOpen && cells + rows + cols + 1 > double(kMaxLabelCells))) return;
     labelGateOpen_ = true;
     const bool live = live_ && live_->tfMs == tf && live_->symbol == symbol_;
     const auto &p = postedLabels_;
@@ -647,7 +655,6 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
         return; // the requested window still covers the view of the same picture
     // The view plus a margin on each side (pans inside it are layout only), at
     // most kMaxLabelCells cells.
-    const double cols = c1 - c0, rows = r1 - r0;
     const double margin = std::clamp((std::sqrt(double(kMaxLabelCells) / (cols * rows)) - 1) / 2, 0.0, 0.5);
     LabelRequest request;
     request.serial = ++labelSerial_;

@@ -32,6 +32,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QStandardPaths>
@@ -292,6 +293,26 @@ void countLabelLayout(QtMsgType, const QMessageLogContext &, const QString &mess
 }
 
 TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
+    // Probe filters and call sites cache their first decision. Isolate this test
+    // so another test's first probe cannot defeat its scoped environment setting.
+    if (!QCoreApplication::arguments().contains("--label-gate-child")) {
+        QProcess child;
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(),
+                    {"--gtest_filter=HeatmapLayer.VisibleCellGateSkipsLayoutAndRestoresLabels", "--label-gate-child"});
+        ASSERT_TRUE(child.waitForStarted(10'000)) << qPrintable(child.errorString());
+        ASSERT_TRUE(child.waitForFinished(60'000)) << qPrintable(child.errorString());
+        const auto output = child.readAllStandardOutput();
+        ASSERT_EQ(child.exitStatus(), QProcess::NormalExit) << output.constData();
+        EXPECT_EQ(child.exitCode(), 0) << output.constData();
+        return;
+    }
+    const auto previousProbes = qgetenv("SENTINEL_PROBES");
+    const auto restoreProbes = qScopeGuard([&] {
+        if (previousProbes.isNull()) qunsetenv("SENTINEL_PROBES");
+        else qputenv("SENTINEL_PROBES", previousProbes);
+    });
+    qputenv("SENTINEL_PROBES", "heatmap.labels.layout");
     ASSERT_TRUE(atlas().isBuilt());
     const auto previousHandler = qInstallMessageHandler(countLabelLayout);
     const auto restoreHandler = qScopeGuard([&] { qInstallMessageHandler(previousHandler); });
@@ -406,6 +427,49 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
     ASSERT_TRUE(waitForLabels());
     EXPECT_GT(gpu.postedLabelRequest().serial, request.serial);
     EXPECT_TRUE(gpu.state()["labels"].toObject()["drawing"].toBool());
+
+    // At fixed zoom, fractional time/price pans alternate between 15996 cells
+    // and an oversized window. Once closed, even the aligned steps stay closed.
+    for (const auto [panTime, panPrice] : {std::pair{true, false}, {false, true}, {true, true}}) {
+        SCOPED_TRACE(::testing::Message() << "panTime=" << panTime << " panPrice=" << panPrice);
+        draw(narrow);
+        ASSERT_TRUE(gpu.labelsForFrame());
+        ASSERT_FALSE(layer.labelGlyphs().empty());
+        const ViewWindow edge{narrow.timeLoMs, narrow.timeLoMs + 124 * minute, narrow.priceLo, narrow.priceLo + 129};
+        draw(edge); // 124 x 129 = 15996: admitted while already open
+        ASSERT_TRUE(gpu.labelsForFrame());
+        const auto edgePosted = gpu.labelCounters().posted;
+        const auto edgeCalls = labelLayoutCalls.load();
+        for (int step = 1; step <= 12; ++step) {
+            const double dx = panTime ? step * 0.25 * minute : 0;
+            const double dy = panPrice ? step * 0.25 : 0;
+            draw({edge.timeLoMs + dx, edge.timeHiMs + dx, edge.priceLo + dy, edge.priceHi + dy});
+            EXPECT_FALSE(gpu.labelsForFrame()) << "sub-cell step " << step;
+            EXPECT_FALSE(gpu.state()["labels"].toObject()["drawing"].toBool());
+            EXPECT_TRUE(layer.labelGlyphs().empty());
+            EXPECT_EQ(gpu.labelCounters().posted, edgePosted) << "no request while held closed below 16000";
+            EXPECT_EQ(labelLayoutCalls.load(), edgeCalls);
+        }
+        // One fewer row is still too close: 124 x 128 plus its pan margin > 16000.
+        draw({edge.timeLoMs, edge.timeHiMs, edge.priceLo, edge.priceLo + 128});
+        EXPECT_FALSE(gpu.labelsForFrame());
+        EXPECT_EQ(gpu.labelCounters().posted, edgePosted);
+        EXPECT_EQ(labelLayoutCalls.load(), edgeCalls);
+        // Two fewer rows reopen at the inclusive boundary: (124+1)*(127+1)=16000.
+        const ViewWindow reopened{edge.timeLoMs, edge.timeHiMs, edge.priceLo, edge.priceLo + 127};
+        draw(reopened);
+        EXPECT_TRUE(gpu.labelsForFrame()) << "reopens on the first safe frame";
+        EXPECT_EQ(gpu.labelCounters().posted, edgePosted) << "the existing request still covers the narrower view";
+        EXPECT_EQ(labelLayoutCalls.load(), edgeCalls + 1);
+        for (int step = 1; step <= 8; ++step) {
+            const double dx = step * 0.25 * minute, dy = step * 0.25;
+            draw({reopened.timeLoMs + dx, reopened.timeHiMs + dx, reopened.priceLo + dy, reopened.priceHi + dy});
+            EXPECT_TRUE(gpu.labelsForFrame()) << "safe zoom stays open at every pan phase";
+        }
+        draw(narrow);
+        EXPECT_TRUE(gpu.labelsForFrame());
+        EXPECT_FALSE(layer.labelGlyphs().empty()) << "glyphs return on the first narrow frame";
+    }
 }
 
 TEST_F(LabelLayout, CurrencySymbolToggleChangesOnlyUsdCellGlyphs) {
@@ -1140,7 +1204,6 @@ TEST(MsdfAtlasLayout, OneRowLayoutCacheIsNotReused) {
 } // namespace
 
 int main(int argc, char **argv) {
-    qputenv("SENTINEL_PROBES", "heatmap.labels.layout");
     QTemporaryDir home;
     if (!home.isValid()) return 1;
     qputenv("HOME", home.path().toUtf8());

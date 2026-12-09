@@ -163,7 +163,9 @@ public:
     // frame, the current SpanSet and live snapshot) only when its key changes: the
     // view leaves the requested window (the view plus a margin, at most
     // kMaxLabelCells cells) or a version changes. With more than kMaxLabelCells
-    // visible cells the gate is closed: nothing is posted or drawn. Labels are drawn only
+    // visible cells the gate is closed: nothing is posted or drawn. It reopens
+    // with room for one extra overlapping row and column (sub-cell pan hysteresis).
+    // Labels are drawn only
     // from the query's CURRENT result (re-read every frame: a cancelled query has
     // none) whose request belongs to this symbol (serial at or after the symbol
     // epoch) and whose timeframe and tick are both the drawn ones (the node's last
