@@ -42,15 +42,13 @@ struct TickPresetEntry {
 };
 std::vector<TickPresetEntry> tickPresetEntries(const TickSelectorState &state);
 
-// Fixed slots in a fixed order: symbol, modes, timeframe, tick, candle style,
-// mode-specific, then the actions pinned right. controlVisibility() is the ONE place
-// the rules live:
-// - tick and candle style always keep their slot, so a mode switch moves nothing to
-//   their right; the tick is disabled only while both the heatmap and the footprint
-//   are off (the footprint bins on the tick), candle style while candles are off;
+// Which chart controls the active layers use (the Agent API's ui.toolbar.shown).
+// controlVisibility() is the ONE place the rules live:
+// - tick and candle style: every mode (the header's layer menus set them while the layer
+//   is off);
 // - liquidity range: heatmap is on;
-// - palette, label visibility and label currency: the gear menu, leaving the strip
-//   for navigation and data controls.
+// - palette (the Heatmap menu), label visibility and label currency (the gear menu) are
+//   not counted.
 struct ModeState {
     bool heatmap = true, footprint = false, candles = true;
     bool operator==(const ModeState &) const = default;

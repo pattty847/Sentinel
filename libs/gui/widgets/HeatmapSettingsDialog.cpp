@@ -656,7 +656,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     m_candleStyle = new QComboBox(candles);
     m_candleStyle->setObjectName("candleStyle");
     m_candleStyle->addItems({"Candle", "Hollow", "Line"});
-    candleForm->addRow("Style (this session)", m_candleStyle);
+    candleForm->addRow("Style", m_candleStyle);
     m_candleUpColor = new QPushButton(candles);
     m_candleUpColor->setObjectName("candleUpColor");
     m_candleDownColor = new QPushButton(candles);
@@ -703,7 +703,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     TooltipHelp::instance().setToolTip(m_labelCurrencySymbol, {}, "Show a dollar sign before USD liquidity numbers in heatmap cells.");
     describe(form, m_tradesAboveCandles, m_tradesAboveCandles->toolTip());
     describe(form, m_showPriceLine, m_showPriceLine->toolTip());
-    describe(candleForm, m_candleStyle, "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view; this session only.");
+    describe(candleForm, m_candleStyle, "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view. Saved per chart; also in the header's Candles menu.");
     describe(candleForm, m_candleUpColor, "Choose the colour for candles that close at or above their open. Change it to make up bars easier to spot.");
     describe(candleForm, m_candleDownColor, "Choose the colour for candles that close below their open. Change it to make down bars easier to spot.");
     const QString wickHelp = "Use a fixed wick colour to separate highs and lows from candle bodies, or Use body colour to match each bar.";

@@ -4,7 +4,7 @@ import "."
 
 // The in-window strip above the chart. State comes in as properties; user intent
 // goes out as signals. A signal that opens a menu names the control it opens under.
-// Order and overflow: TOKENS.md.
+// Order and fit: TOKENS.md.
 Item {
     id: root
     property string symbol: "BTC-USD"
@@ -14,29 +14,18 @@ Item {
     property real timeframeMs: 60000
     property bool candles: true
     property bool heatmap: true
-    property bool heatmapExtend: false      // the heatmap's newest column drawn to the price axis
     property bool footprint: false
     property bool profiles: false
-    property string profileTip: ""
-    property bool tickAvailable: true
-    property string tickText: "$5"
-    property string tickWarning: ""
-    property string candleStyle: "Candle"
-    property real liqLow: 0
-    property real liqHigh: 1
-    property string liqText: ""
-    property string liqSlotText: ""        // the widest text the range can show: its fixed slot
-    property bool fitFrozen: false         // a slider drag holds the fit where it is
+    property string candlesIcon: "candles"   // the Candles icon shows the candle style
+    property string tickWarning: ""          // the veiled tick: a warn mark on the Heatmap chevron
     property bool chartAttached: true
     property bool fullscreen: false
-    // How the layer icons show on and off (HButton.iconStyle): the owner's A/B switch.
-    property string iconStyle: "colorWhenOn"
     // Tooltips the owner supplies (live state); fixed ones are written below.
     property string symbolTip
-    property string tickTip
-    property string styleTip
-    property string liqTip
-    property string liqTextTip
+    property string candlesMenuTip
+    property string heatmapMenuTip
+    property string footprintMenuTip
+    property string profileTip
     property string fullscreenTip
     // Symbol search (open: the symbol button becomes a field with results under it).
     property bool searchOpen: false
@@ -56,18 +45,10 @@ Item {
     signal timeframeMenuRequested(Item anchor)
     signal candlesToggled(bool on)
     signal heatmapToggled(bool on)
-    signal heatmapExtendToggled(bool on)
     signal footprintToggled(bool on)
     signal profilesToggled(bool on)
-    signal profileMenuRequested(Item anchor)
-    signal tickMenuRequested(Item anchor)
-    signal candleStyleMenuRequested(Item anchor)
-    signal liquidityPressed(int handle, real position)
-    signal liquidityMoved(real position)
-    signal liquidityReleased(real position)
-    signal liquidityCancelled()
-    signal liquidityStepped(int handle, int direction, bool big)
-    signal overflowRequested(Item anchor)
+    // A layer chevron: "candles", "heatmap", "footprint" or "profile" (MP), under `anchor`.
+    signal layerMenuRequested(string layer, Item anchor)
     signal layoutsRequested(Item anchor)
     signal screenshotRequested()
     signal fullscreenToggled()
@@ -89,48 +70,15 @@ Item {
         field.selectAll()
         field.forceActiveFocus()
     }
-    readonly property bool tickLayerOn: heatmap || footprint
-    readonly property bool specificOn: heatmap
-    // Fit (TOKENS.md): timeframes collapse first, then the mode-specific group, then candle style leave.
+    // Fit (TOKENS.md): only the timeframes shorten (all, the favourites, one drop-down);
+    // nothing else ever leaves the strip. Below the fixed controls' width they scroll.
     readonly property real avail: width - 2 * HeaderTokens.sidePad - actions.width - 2 * HeaderTokens.groupGap
-    // A hidden group measures 0 (its children are not visible), so the fit measures the
+    // A hidden row measures 0 (its children are not visible), so the fit measures the
     // always-shown copies in `rulers`; otherwise the fit flips back and forth at some widths.
-    readonly property real needBase: symbolSlot.width + div.width * 3 + layers.width + rulerTfOne.width + tickBtn.width
-    readonly property real wTf: rulerTfAll.width - rulerTfOne.width
-    readonly property real wTfSome: rulerTfSome.width - rulerTfOne.width
+    readonly property real needBase: symbolSlot.width + div.width * 2 + layers.width + rulerTfOne.width
     readonly property var tfFavourites: timeframes.filter(ms => ms === timeframeMs || [60000, 300000, 900000, 3600000].indexOf(ms) >= 0)
-    readonly property real wStyle: div.width + rulerStyle.width
-    readonly property real wSpecific: specificOn ? div.width + rulerSpecific.width : 0
-    // Timeframes shorten before anything moves behind ">>".
-    readonly property real wExtras: wStyle + wSpecific
-    readonly property bool fitsAll: needBase + wTf + wExtras <= avail
-    readonly property bool fitsSome: needBase + wTfSome + wExtras <= avail
-    readonly property bool noOverflowLive: fitsAll || fitsSome || needBase + wExtras <= avail
-    readonly property real spare: avail - needBase - rulerMore.width - HeaderTokens.gap
-    // Below the width of the fixed controls they scroll, and ">>" stays pinned at the
-    // scroll edge so what left for it is always one click away.
-    readonly property bool morePinnedLive: !noOverflowLive && needBase + rulerMore.width + HeaderTokens.gap > avail
-    // Candle style is kept first; the mode-specific group (the liquidity range) leaves first.
-    // With the narrower icon layers this puts behind ">>" only what the word strip put there
-    // (test IconStripHidesNothingTheWordStripKeptAtAnyWidth).
-    readonly property bool showStyleLive: noOverflowLive || wStyle <= spare
-    readonly property bool showSpecificLive: specificOn && (noOverflowLive || wSpecific <= spare - (showStyleLive ? wStyle : 0))
-    readonly property bool showTfSomeLive: !fitsAll && (fitsSome || (!noOverflowLive
-        && wTfSome <= spare - (showSpecificLive ? wSpecific : 0) - (showStyleLive ? wStyle : 0)))
-    // The fit the strip shows: the live one, held while a slider drag is in progress so
-    // nothing moves under the pointer.
-    property bool noOverflow: noOverflowLive
-    property bool morePinned: morePinnedLive
-    property bool showTfAll: fitsAll
-    property bool showSpecific: showSpecificLive
-    property bool showStyle: showStyleLive
-    property bool showTfSome: showTfSomeLive
-    Binding on noOverflow { value: root.noOverflowLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
-    Binding on morePinned { value: root.morePinnedLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
-    Binding on showTfAll { value: root.fitsAll; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
-    Binding on showSpecific { value: root.showSpecificLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
-    Binding on showStyle { value: root.showStyleLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
-    Binding on showTfSome { value: root.showTfSomeLive; when: !root.fitFrozen; restoreMode: Binding.RestoreNone }
+    readonly property bool showTfAll: needBase + rulerTfAll.width - rulerTfOne.width <= avail
+    readonly property bool showTfSome: !showTfAll && needBase + rulerTfSome.width - rulerTfOne.width <= avail
 
     implicitHeight: HeaderTokens.stripH + 1
     height: implicitHeight
@@ -144,7 +92,7 @@ Item {
         id: controls
         objectName: "headerControls"
         x: HeaderTokens.sidePad
-        width: Math.max(0, root.avail - (root.morePinned ? rulerMore.width + HeaderTokens.gap : 0))
+        width: Math.max(0, root.avail)
         height: HeaderTokens.stripH
         contentWidth: left.width
         contentHeight: height
@@ -244,33 +192,26 @@ Item {
                 }
             }
             HDivider {}
+            // Each layer: its icon (the owner's SVG; click toggles the layer) and a text-free
+            // chevron right after it that opens the layer's options, live while the layer is off.
+            // The old words are the tooltips and accessible names.
+            component LayerMenu: HButton {
+                required property string which
+                chevron: true; segment: true
+                onClicked: root.layerMenuRequested(which, this)
+            }
             Row {
                 id: layers
                 spacing: HeaderTokens.gap
                 enabled: root.chartAttached
-                // Icon buttons (the owner's SVGs); the old words are the tooltips and accessible names.
-                HButton { objectName: "headerCandles"; segment: true; layerIcon: "candles"; iconStyle: root.iconStyle; tip: "Candles"; accessibleName: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
-                HButton { objectName: "headerHeatmap"; segment: true; layerIcon: "heatmap"; iconStyle: root.iconStyle; tip: "Heatmap"; accessibleName: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
-                HButton { // always shown (a mode switch moves no slot); live only with the heatmap
-                    objectName: "headerHeatmapExtend"
-                    enabled: root.heatmap
-                    segment: true; layerIcon: "extend"; iconStyle: root.iconStyle; checked: root.heatmapExtend
-                    tip: "Extend the heatmap: draw the newest book column forward from the live edge to the price axis"
-                    accessibleName: "Extend heatmap"
-                    forceState: root.labForce.heatmapExtend || ""
-                    onClicked: root.heatmapExtendToggled(!root.heatmapExtend)
-                }
-                HButton { objectName: "headerFootprint"; segment: true; layerIcon: "footprint"; iconStyle: root.iconStyle; tip: "Footprint"; accessibleName: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
-                HButton { objectName: "headerProfiles"; segment: true; layerIcon: "mp"; iconStyle: root.iconStyle; tip: "Market profile from the trade feed (TPO and volume)"; accessibleName: "MP"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
-                // MP's options (Measure, Squares, Session, Naked levels) in one menu, shown while MP
-                // is on. A text-free chevron.
-                HButton {
-                    objectName: "headerProfileMenu"
-                    visible: root.profiles
-                    chevron: true; segment: true
-                    tip: root.profileTip; accessibleName: "Market profile options"
-                    onClicked: root.profileMenuRequested(this)
-                }
+                HButton { objectName: "headerCandles"; segment: true; layerIcon: root.candlesIcon; tip: "Candles"; accessibleName: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
+                LayerMenu { objectName: "headerCandlesMenu"; which: "candles"; tip: root.candlesMenuTip; accessibleName: "Candle options"; forceState: root.labForce.candlesMenu || "" }
+                HButton { objectName: "headerHeatmap"; segment: true; layerIcon: "heatmap"; tip: "Heatmap"; accessibleName: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
+                LayerMenu { objectName: "headerHeatmapMenu"; which: "heatmap"; tip: root.heatmapMenuTip; accessibleName: "Heatmap options"; warnMark: root.tickWarning.length > 0; forceState: root.labForce.heatmapMenu || "" }
+                HButton { objectName: "headerFootprint"; segment: true; layerIcon: "footprint"; tip: "Footprint"; accessibleName: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
+                LayerMenu { objectName: "headerFootprintMenu"; which: "footprint"; tip: root.footprintMenuTip; accessibleName: "Footprint options"; forceState: root.labForce.footprintMenu || "" }
+                HButton { objectName: "headerProfiles"; segment: true; layerIcon: "mp"; tip: "Market profile from the trade feed (TPO and volume)"; accessibleName: "MP"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
+                LayerMenu { objectName: "headerProfileMenu"; which: "profile"; tip: root.profileTip; accessibleName: "Market profile options"; forceState: root.labForce.profileMenu || "" }
             }
             HDivider {}
             component TfRow: Row {
@@ -312,99 +253,7 @@ Item {
                 text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true
                 onClicked: root.timeframeMenuRequested(this)
             }
-            HDivider {}
-            HButton {
-                id: tickBtn
-                objectName: "headerTick"
-                caption: "Tick"
-                text: root.tickText
-                warnText: root.tickWarning.length ? "!" : ""
-                tip: root.tickTip
-                accessibleName: "Heatmap tick"
-                chevron: true; value: true
-                enabled: root.chartAttached && root.tickLayerOn && root.tickAvailable
-                forceState: root.labForce.tick || ""
-                onClicked: root.tickMenuRequested(this)
-            }
-            HDivider { visible: root.showStyle }
-            HButton {
-                id: styleBtn
-                objectName: "headerCandleStyle"
-                visible: root.showStyle
-                caption: "Bars"
-                text: root.candleStyle; chevron: true; value: true
-                tip: root.styleTip
-                accessibleName: "Candle style"
-                enabled: root.chartAttached && root.candles
-                forceState: root.labForce.style || ""
-                onClicked: root.candleStyleMenuRequested(this)
-            }
-            HDivider { visible: root.showSpecific }
-            Row {
-                id: specific
-                visible: root.showSpecific
-                enabled: root.chartAttached
-                spacing: HeaderTokens.groupGap
-                Row {
-                    visible: root.heatmap
-                    spacing: HeaderTokens.captionGap
-                    Text {
-                        leftPadding: HeaderTokens.segPadX
-                        text: "Liq"; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: 1
-                        color: HeaderTokens.text3
-                        font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering
-                        font.capitalization: Font.AllUppercase; font.letterSpacing: HeaderTokens.captionSpacing
-                    }
-                    HRangeSlider {
-                        objectName: "headerLiquidityRange"
-                        low: root.liqLow; high: root.liqHigh; tip: root.liqTip
-                        onPressedAt: (handle, position) => root.liquidityPressed(handle, position)
-                        onMovedTo: (position) => root.liquidityMoved(position)
-                        onReleasedAt: (position) => root.liquidityReleased(position)
-                        onDragCancelled: root.liquidityCancelled()
-                        onStepped: (handle, direction, big) => root.liquidityStepped(handle, direction, big)
-                    }
-                    Text {
-                        id: liqLabel
-                        objectName: "headerLiquidityText"
-                        property string tip: root.liqTextTip
-                        text: root.liqText; anchors.verticalCenter: parent.verticalCenter
-                        // A fixed slot: the value's text never changes the strip's width.
-                        width: Math.max(Math.ceil(implicitWidth), Math.ceil(slotMetrics.advanceWidth))
-                        TextMetrics { id: slotMetrics; font: liqLabel.font; text: root.liqSlotText }
-                        color: HeaderTokens.text
-                        font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.controlPx; renderType: Text.NativeRendering
-                        MouseArea {
-                            id: liqHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            acceptedButtons: Qt.NoButton
-                            onContainsMouseChanged: containsMouse ? root.showTip(liqLabel, liqHover) : root.hideTip(liqLabel)
-                        }
-                    }
-                }
-            }
-            Item { width: HeaderTokens.gap; height: 1; visible: !root.noOverflow && !root.morePinned }
-            HButton {
-                id: moreBtn
-                objectName: "headerMore"
-                visible: !root.noOverflow && !root.morePinned; icon: "more"
-                enabled: root.chartAttached
-                tip: "More chart controls"; accessibleName: "Hidden chart controls"
-                forceState: root.labForce.more || ""
-                onClicked: root.overflowRequested(this)
-            }
         }
-    }
-
-    HButton {
-        objectName: "headerMore"
-        x: controls.x + controls.width + HeaderTokens.gap
-        y: (HeaderTokens.stripH - HeaderTokens.controlH) / 2
-        visible: root.morePinned; icon: "more"
-        enabled: root.chartAttached
-        tip: "More chart controls"; accessibleName: "Hidden chart controls"
-        onClicked: root.overflowRequested(this)
     }
 
     Row {
@@ -419,7 +268,7 @@ Item {
         HButton { objectName: "headerSettings"; icon: "settings"; tip: "Chart settings and appearance"; accessibleName: "Chart settings and appearance"; forceState: root.labForce.gear || ""; onClicked: root.settingsRequested(this) }
     }
 
-    Item { // the fit's rulers: the hideable groups as they would show, never drawn
+    Item { // the fit's rulers: the timeframe rows as they would show, never drawn
         id: rulers
         y: -1000
         opacity: 0
@@ -427,19 +276,6 @@ Item {
         TfRow { id: rulerTfAll; model: root.timeframes; named: false }
         TfRow { id: rulerTfSome; model: root.tfFavourites; more: true; named: false }
         HButton { id: rulerTfOne; text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true }
-        HButton { id: rulerStyle; caption: "Bars"; text: root.candleStyle; chevron: true; value: true }
-        HButton { id: rulerMore; icon: "more" }
-        Row {
-            id: rulerSpecific
-            spacing: HeaderTokens.groupGap
-            Row {
-                visible: root.heatmap
-                spacing: HeaderTokens.captionGap
-                Text { leftPadding: HeaderTokens.segPadX; text: "Liq"; font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering; font.capitalization: Font.AllUppercase; font.letterSpacing: HeaderTokens.captionSpacing }
-                Item { width: 130; height: 1 }
-                Item { width: liqLabel.width; height: 1 }
-            }
-        }
     }
 
     Rectangle { // search results, over the chart

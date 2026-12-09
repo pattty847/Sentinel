@@ -18,6 +18,16 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+// The saved candleStyle values, in ChartLookSettings' style order (0 Candle, 1 Hollow, 2 Line).
+constexpr const char *kCandleStyleKeys[] = {"candle", "hollow", "line"};
+int candleStyleIndex(const std::string &key) {
+    for (int i = 0; i < 3; ++i)
+        if (key == kCandleStyleKeys[i]) return i;
+    return 0;
+}
+} // namespace
+
 HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model, QObject *parent)
     : QObject(parent), m_model(model) {
     m_syncTimer = new QTimer(this);
@@ -72,6 +82,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     renderer->setHeatmapTickMemory(m_model->manualTicks());
     renderer->setHeatmapChartSettings(m_model->settings());
     renderer->candles()->setCandleAppearance(m_model->settings());
+    renderer->candles()->setCandleStyle(candleStyleIndex(m_model->settings().candleStyle));
     renderer->candles()->setPaperPositionStyle(m_model->settings());
     renderer->candles()->setPriceLine(m_model->settings());
     connect(renderer->view(), &chart::ChartViewQml::timeframeChanged, this, &HeatmapChartControls::scheduleSync);
@@ -86,7 +97,12 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     });
     connect(renderer->layers(), &chart::LayerVisibility::layerVisibilityChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, &HeatmapChartControls::scheduleSync);
-    connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, &HeatmapChartControls::scheduleSync);
+    // A style set on the chart itself (the settings dialog, QML) is the saved one too.
+    connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, [this] {
+        if (m_renderer && m_renderer->candles()->candleStyle() != candleStyleIndex(m_model->settings().candleStyle))
+            requestCandleStyle(m_renderer->candles()->candleStyle());
+        scheduleSync();
+    });
     connect(&renderer->candles()->profiles, &chart::ProfileLookSettings::changed, this, &HeatmapChartControls::scheduleSync);
     if (auto *layer = renderer->gpuHeatmapLayer()) {
         using Layer = heatmap::gpu::HeatmapGpuLayer;
@@ -127,6 +143,9 @@ void HeatmapChartControls::fitVisibleLiquidity(double lo, double hi) {
 void HeatmapChartControls::updateSensitivityContext() {
     if (!m_renderer || !m_renderer->gpuHeatmapLayer()) return;
     const auto &symbol = m_renderer->gpuHeatmapLayer()->symbol();
+    // A range drag belongs to the symbol it started on: end it before the context moves, so
+    // its values never land on the new symbol (restored, nothing persisted).
+    if (m_header && symbol != m_model->activeSymbol()) m_header->liquidityAbort();
     m_sensitivityContextUpdating = true;
     m_model->selectSymbol(symbol);
     m_model->notePrice(symbol, currentSymbolPrice());
@@ -237,6 +256,14 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
             sLog_Warning("Profile naked levels rejected: " << error);
     });
     connect(header, &HeaderStripModel::candleStyleSelected, this, &HeatmapChartControls::requestCandleStyle);
+    connect(header, &HeaderStripModel::palettePresetSelected, this, [this](const QString &preset) {
+        if (const auto error = m_model->apply({{"palettePreset", preset}}); !error.isEmpty())
+            sLog_Warning("Palette preset rejected: " << error);
+    });
+    connect(header, &HeaderStripModel::footprintOptionSelected, this, [this](const QString &key, const QVariant &value) {
+        if (const auto error = m_model->apply({{key, QJsonValue::fromVariant(value)}}); !error.isEmpty())
+            sLog_Warning("Footprint option rejected: " << error);
+    });
     buildChartMenu();
     syncNow();
 }
@@ -282,7 +309,9 @@ void HeatmapChartControls::requestLabelSize(double minPx, double maxPx) {
 }
 
 void HeatmapChartControls::requestCandleStyle(int style) {
-    if (m_renderer) m_renderer->candles()->setCandleStyle(std::clamp(style, 0, 2));
+    // Saved; the model change reaches the chart (onModelChanged).
+    if (const auto error = m_model->apply({{"candleStyle", kCandleStyleKeys[std::clamp(style, 0, 2)]}}); !error.isEmpty())
+        sLog_Warning("Candle style rejected: " << error);
     syncNow();
 }
 
@@ -295,10 +324,6 @@ struct SizePreset {
 };
 constexpr SizePreset kLabelSizes[] = {{"Small (13-15 px)", 13, 15}, {"Medium (13-18 px)", 13, 18},
                                       {"Large (16-22 px)", 16, 22}};
-const char *kCandleStyles[] = {"Candle", "Hollow", "Line"};
-// The owner's live A/B of the header's layer icons (headerIconStyle).
-constexpr std::pair<const char *, const char *> kHeaderIconStyles[] = {
-    {"colorWhenOn", "Colour when on"}, {"monoAmber", "Mono, amber when on"}, {"allColor", "Colour always"}};
 constexpr int kLadderWidths[] = {60, 90, 120, 180, 240};
 constexpr double kWallMultiples[] = {2, 3, 4, 6, 8};
 } // namespace
@@ -323,19 +348,6 @@ void HeatmapChartControls::buildChartMenu() {
     // One entry for the one settings dialog (MENU-2); its tabs reach the rest.
     add(menu, "Chart settings...", "chartMenuSettings",
         m_hooks.openSettings ? std::function<void()>([this] { m_hooks.openSettings("Chart"); }) : nullptr);
-    QMenu *palettes = menu->addMenu("Heatmap palette");
-    palettes->setObjectName("chartMenuPalettes");
-    auto *paletteGroup = new QActionGroup(palettes);
-    for (const QString &preset : {QStringLiteral("Electric"), QStringLiteral("Fire"), QStringLiteral("Ocean"),
-                                  QStringLiteral("Monochrome"), QStringLiteral("Matrix")}) {
-        QAction *a = add(palettes, preset, "chartMenuPalettePreset", [this, preset] {
-            if (const auto error = m_model->apply({{"palettePreset", preset}}); !error.isEmpty())
-                sLog_Warning("Palette preset rejected: " << error);
-        });
-        a->setCheckable(true);
-        a->setData(preset);
-        paletteGroup->addAction(a);
-    }
     // Each overlay switch heads one group with its parameters (MENU-4).
     menu->addSeparator();
     QAction *trades = add(menu, "Trades", "chartMenuTrades", [this] {
@@ -414,28 +426,6 @@ void HeatmapChartControls::buildChartMenu() {
         sizeGroup->addAction(a);
     }
     menu->addSeparator();
-    QMenu *candles = menu->addMenu("Candle style");
-    candles->setObjectName("chartMenuCandleStyle");
-    auto *candleGroup = new QActionGroup(candles);
-    for (int i = 0; i < 3; ++i) {
-        QAction *a = add(candles, kCandleStyles[i], "chartMenuCandleStylePreset", [this, i] { requestCandleStyle(i); });
-        a->setCheckable(true);
-        a->setData(i);
-        candleGroup->addAction(a);
-    }
-    QMenu *icons = menu->addMenu("Header icons");
-    icons->setObjectName("chartMenuHeaderIcons");
-    auto *iconGroup = new QActionGroup(icons);
-    for (const auto &[style, text] : kHeaderIconStyles) {
-        QAction *a = add(icons, text, "chartMenuHeaderIconStyle", [this, style = QString::fromLatin1(style)] {
-            if (const auto error = m_model->apply({{"headerIconStyle", style}}); !error.isEmpty())
-                sLog_Warning("Header icon style rejected: " << error);
-        });
-        a->setCheckable(true);
-        a->setData(QString::fromLatin1(style));
-        iconGroup->addAction(a);
-    }
-    menu->addSeparator();
     add(menu, "Save chart screenshot", "chartMenuScreenshot", hook(m_hooks.screenshot));
     QMenu *layouts = menu->addMenu("Layouts");
     layouts->setObjectName("chartMenuLayouts");
@@ -458,13 +448,9 @@ void HeatmapChartControls::refreshChartMenu() {
     QMenu *menu = m_header ? m_header->chartMenu() : nullptr;
     if (!menu) return;
     const auto &s = m_model->settings();
-    if (auto *palettes = menu->findChild<QMenu *>("chartMenuPalettes"))
-        palettes->menuAction()->setEnabled(modeState().heatmap);
     for (QAction *a : menu->findChildren<QAction *>()) {
         const QString name = a->objectName();
-        if (name == "chartMenuPalettePreset") {
-            a->setChecked(a->data().toString() == QString::fromStdString(s.palettePreset));
-        } else if (name == "chartMenuTelemetry") {
+        if (name == "chartMenuTelemetry") {
             a->setChecked(s.showTelemetry);
             a->setEnabled(bool(m_dock));
             a->setToolTip(m_dock ? "Show detailed heatmap diagnostics" : "Heatmap telemetry is unavailable without its dock");
@@ -490,11 +476,6 @@ void HeatmapChartControls::refreshChartMenu() {
         else if (name == "chartMenuLabelSizePreset") {
             const auto &p = kLabelSizes[a->data().toInt()];
             a->setChecked(p.minPx == s.textMinPx && p.maxPx == s.textMaxPx);
-        } else if (name == "chartMenuCandleStylePreset") {
-            a->setChecked(m_renderer && m_renderer->candles()->candleStyle() == a->data().toInt());
-            a->setEnabled(bool(m_renderer));
-        } else if (name == "chartMenuHeaderIconStyle") {
-            a->setChecked(a->data().toString() == QString::fromStdString(s.headerIconStyle));
         }
     }
 }
@@ -572,6 +553,7 @@ void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
     if (m_renderer) {
         m_renderer->setHeatmapChartSettings(s, explicitManualTick);
         m_renderer->candles()->setCandleAppearance(s);
+        m_renderer->candles()->setCandleStyle(candleStyleIndex(s.candleStyle));
         m_renderer->candles()->setPaperPositionStyle(s);
         m_renderer->candles()->setPriceLine(s);
     }
@@ -631,9 +613,11 @@ void HeatmapChartControls::syncNow() {
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
         m_header->setHeatmapExtend(s.extendHeatmap);
-        m_header->setHeaderIconStyle(QString::fromStdString(s.headerIconStyle));
         m_header->setProfileNaked(QString::fromStdString(s.profileNaked));
-        if (m_renderer) m_header->setCandleStyle(m_renderer->candles()->candleStyle());
+        m_header->setCandleStyle(candleStyleIndex(s.candleStyle));
+        m_header->setPalettePreset(QString::fromStdString(s.palettePreset));
+        m_header->setFootprintOptions(QString::fromStdString(s.footprintIntensity), QString::fromStdString(s.footprintCandle),
+                                      s.footprintDustNotional, s.footprintNumbers);
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
     const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manualUnits) : 0;

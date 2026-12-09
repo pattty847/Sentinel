@@ -1,5 +1,6 @@
 #include "ThemeManager.hpp"
 #include "DarkTheme.hpp"
+#include "HeaderMenuStyle.hpp"
 #include <QDebug>
 
 ThemeManager& ThemeManager::instance() {
@@ -21,6 +22,7 @@ bool ThemeManager::applyTheme(const QString& themeId, QApplication* app) {
     if (it == m_themes.end()) return false;
 
     app->setStyleSheet(it->second->stylesheet());
+    installHeaderMenuChrome(app);
     m_currentTheme = themeId;
     return true;
 }

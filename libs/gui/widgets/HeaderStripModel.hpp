@@ -5,33 +5,38 @@
 // object turns them into the signals the main window and the chart controls handle.
 //
 // - Setters called by the app (setTimeframeMs, setModeState, setTickSelectorState,
-//   setLiquidityRange, setProfileState, setCandleStyle, setSymbolText, ...) never emit an
-//   intent signal; only user actions do.
+//   setLiquidityRange, setProfileState, setCandleStyle, setPalettePreset,
+//   setFootprintOptions, setSymbolText, ...) never emit an intent signal; only user
+//   actions do.
 // - Menus stay native QMenus, popped up under the strip control that opens them: the
-//   gear (chart menu), layouts, tick, timeframes, candle style, the profile menus,
-//   the ">>" overflow (what the strip has no room for) and the complete keyboard menu
-//   (Shift+F10). The overflow entries come from the strip's fit, which reports what it
-//   moved behind ">>" (setOverflow).
-// - The liquidity range keeps LiquidityRangeScale's values, log mapping and drag and
-//   keyboard rules; the strip works in 0..1 track positions.
+//   gear (chart menu), layouts, timeframes, each layer's options menu (the chevron right
+//   of its icon: Candles, Heatmap, Footprint, MP) and the complete keyboard menu
+//   (Shift+F10). A layer's options are live while the layer is off.
+// - The tick is one submenu shared by the Heatmap and Footprint menus and the complete
+//   menu (the footprint bins on the heatmap's tick).
+// - The liquidity range (the Heatmap menu's slider row) keeps LiquidityRangeScale's
+//   values, log mapping and drag and keyboard rules; the slider works in 0..1 track
+//   positions through liquidityPress/Move/Release/Cancel/Step.
 #include "models/ChartHeaderRules.hpp"
 #include "models/LiquidityRangeScale.hpp"
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QVariantList>
 #include <cstdint>
-#include <optional>
 #include <utility>
 #include <vector>
 
 class QAction;
+class QActionGroup;
+class QLabel;
 class QMenu;
 class QQuickItem;
 class QWidget;
+class QWidgetAction;
 class LiquidityRangeSlider;
-class QLabel;
 
 class HeaderStripModel final : public QObject {
     Q_OBJECT
@@ -44,33 +49,29 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool candles READ candles NOTIFY modeChanged)
     Q_PROPERTY(bool heatmap READ heatmap NOTIFY modeChanged)
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
-    Q_PROPERTY(bool heatmapExtend READ heatmapExtend NOTIFY modeChanged)
     Q_PROPERTY(bool profiles READ profiles NOTIFY profilesChanged)
     Q_PROPERTY(QString profileTip READ profileTip NOTIFY profilesChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
-    Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
-    Q_PROPERTY(QString tickText READ tickButtonText NOTIFY tickChanged)
+    // The Candles layer icon: the current style's SVG name (candles, candles-hollow, candles-line).
+    Q_PROPERTY(QString candlesIcon READ candlesIcon NOTIFY candleStyleChanged)
+    Q_PROPERTY(QString candlesMenuTip READ candlesMenuTip NOTIFY candleStyleChanged)
+    // The tick's veil warning, marked on the Heatmap chevron (empty: none).
     Q_PROPERTY(QString tickWarning READ tickWarning NOTIFY tickChanged)
-    Q_PROPERTY(QString tickToolTip READ tickToolTip NOTIFY tickChanged)
-    Q_PROPERTY(QString candleStyle READ candleStyleText NOTIFY candleStyleChanged)
-    Q_PROPERTY(QString candleStyleToolTip READ candleStyleToolTip NOTIFY candleStyleChanged)
-    Q_PROPERTY(qreal liqLow READ liqLow NOTIFY rangeChanged)
-    Q_PROPERTY(qreal liqHigh READ liqHigh NOTIFY rangeChanged)
-    Q_PROPERTY(QString liqText READ liqText NOTIFY rangeChanged)
-    Q_PROPERTY(QString liqSlotText READ liqSlotText NOTIFY rangeChanged)
-    Q_PROPERTY(bool liquidityDragging READ liquidityDragging NOTIFY rangeChanged)
-    Q_PROPERTY(QString liqTextToolTip READ liqTextToolTip NOTIFY rangeChanged)
-    Q_PROPERTY(QString liqToolTip READ liqToolTip NOTIFY rangeChanged)
+    Q_PROPERTY(QString heatmapMenuTip READ heatmapMenuTip NOTIFY optionsChanged)
+    Q_PROPERTY(QString footprintMenuTip READ footprintMenuTip NOTIFY optionsChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
-    Q_PROPERTY(QString headerIconStyle READ headerIconStyle NOTIFY headerIconStyleChanged)
 public:
     using TickSelectorState = chartheader::TickSelectorState;
     using ModeState = chartheader::ModeState;
     using ControlVisibility = chartheader::ControlVisibility;
+    // The heatmap palettes the Heatmap menu offers (palettePreset).
+    static const QStringList &palettes();
 
-    explicit HeaderStripModel(QObject *parent = nullptr);
+    // `iconRoot`: the folder the menus take their icons from (headerIconRoot when empty, the
+    // owner's set; a test passes its own).
+    explicit HeaderStripModel(QObject *parent = nullptr, const QString &iconRoot = {});
     ~HeaderStripModel() override;
 
     // The strip item (HeaderStrip.qml) the menus anchor to and the screenshot grabs.
@@ -109,7 +110,7 @@ public:
     bool candles() const { return m_mode.candles; }
     bool heatmap() const { return m_mode.heatmap; }
     bool footprint() const { return m_mode.footprint; }
-    // The heatmap's Extend toggle (the saved extendHeatmap): owner state, no intent signal.
+    // The heatmap's Extend option (the saved extendHeatmap): owner state, no intent signal.
     bool heatmapExtend() const { return m_heatmapExtend; }
     void setHeatmapExtend(bool on);
     void setProfileState(bool enabled, const QString& measure);
@@ -119,7 +120,6 @@ public:
     void setProfileLook(const QString& squares, const QString& session); // no signal
     QString profileSquares() const { return m_profileSquares; }
     QString profileSession() const { return m_profileSession; }
-    QString profileSquaresText() const { return m_profileSquares; }
     QString profileSessionText() const {
         if (m_profileSession == QLatin1String("week")) return "Week";
         if (m_profileSession == QLatin1String("month")) return "Month";
@@ -143,11 +143,11 @@ public:
     // the owner seeds it). The strip marks that layer while it is on. Owner state, no signal.
     int primaryField() const { return m_primaryField; }
     void setPrimaryField(int field);
-    // Controls available for the active mode, including those moved into overflow.
+    // Controls available for the active mode.
     ControlVisibility shownControls() const { return chartheader::controlVisibility(m_mode); }
     Q_INVOKABLE void toggleLayer(const QString &layer, bool on);
 
-    // A chart renderer is attached (candle style and the profile menus act on it).
+    // A chart renderer is attached (every chart control and menu acts on it).
     bool chartAttached() const { return m_chartAttached; }
     void setChartAttached(bool attached);
 
@@ -164,8 +164,16 @@ public:
     // ---- candle style (0 Candle, 1 Hollow, 2 Line)
     int candleStyle() const { return m_candleStyle; }
     QString candleStyleText() const;
-    QString candleStyleToolTip() const;
+    QString candlesIcon() const;
+    QString candlesMenuTip() const;
     void setCandleStyle(int style); // no signal
+
+    // ---- heatmap and footprint options (owner state, no intent signal)
+    QString palettePreset() const { return m_palette; }
+    void setPalettePreset(const QString &preset);
+    void setFootprintOptions(const QString &intensity, const QString &candle, double dustNotional, bool numbers);
+    QString heatmapMenuTip() const;
+    QString footprintMenuTip() const;
 
     // ---- liquidity range (base-asset sizes)
     void setLiquidityRange(double domainLo, double domainHi, double low, double high);
@@ -174,21 +182,21 @@ public:
     qreal liqLow() const { return m_range.positionOf(m_range.low()); }
     qreal liqHigh() const { return m_range.positionOf(m_range.high()); }
     QString liqText() const { return m_range.rangeText(m_baseAsset); }
-    // The widest text the range can show (the strip's fixed slot): eight characters per
-    // amount ("0.000235", "<0.0001"), more only when the view's largest end needs them.
-    QString liqSlotText() const;
-    // A drag in either range slider (the strip's or the overflow menu's): the fit holds.
-    bool liquidityDragging() const;
     QString liqTextToolTip() const;
     QString liqToolTip() const { return m_range.toolTip(m_baseAsset); }
-    // The strip slider: handle 0 low, 1 high, -1 the nearer one; positions 0..1.
-    Q_INVOKABLE void liquidityPress(int handle, qreal position);
-    Q_INVOKABLE void liquidityMove(qreal position);
-    Q_INVOKABLE void liquidityRelease(qreal position);
-    // Qt cancelled the drag (the slider hid under it): the value shown so far is the
-    // edit, committed as final like a release where the pointer last was.
-    Q_INVOKABLE void liquidityCancel();
-    Q_INVOKABLE void liquidityStep(int handle, int direction, bool big);
+    // The slider: handle 0 low, 1 high, -1 the nearer one; positions 0..1.
+    void liquidityPress(int handle, qreal position);
+    void liquidityMove(qreal position);
+    void liquidityRelease(qreal position);
+    // The drag ended without a release (the menu closed under it): the value shown so far
+    // is the edit, committed as final like a release where the pointer last was. (A chart
+    // detach or symbol switch mid-drag instead restores the range at the press: liquidityAbort.)
+    void liquidityCancel();
+    void liquidityStep(int handle, int direction, bool big);
+    // Ends a drag without an edit: the range returns to its value at the press, process-only,
+    // nothing persisted (a chart detach, a symbol switch or Escape mid-drag). Emits
+    // liquidityDragAborted so the slider drops its press.
+    void liquidityAbort();
 
     // ---- actions
     bool fullscreen() const { return m_fullscreen; }
@@ -197,29 +205,28 @@ public:
     Q_INVOKABLE void toggleFullscreen();
     Q_INVOKABLE void requestScreenshot();
 
-    // ---- layer icons: "colorWhenOn", "monoAmber" or "allColor" (the saved headerIconStyle;
-    // owner state, no intent signal)
-    QString headerIconStyle() const { return m_headerIconStyle; }
-    void setHeaderIconStyle(const QString &style);
-
     // ---- menus
     QMenu *chartMenu() const { return m_chartMenu; }
     QMenu *controlsMenu() const { return m_controlsMenu; }
-    QMenu *overflowMenu() const { return m_overflowMenu; }
+    // The layer options menus (each layer chevron's).
+    QMenu *candlesMenu() const { return m_candlesMenu; }
+    QMenu *heatmapMenu() const { return m_heatmapMenu; }
+    QMenu *footprintMenu() const { return m_footprintMenu; }
     // MP's options: Measure, Squares, Session and Naked levels as sections of one menu (the
     // complete menu's profile submenus' own actions, shared).
     QMenu *profileMenu() const { return m_profileMenu; }
     QMenu *tickMenu() const { return m_tickMenu; }
-    // Opens a menu under the strip control that asked: "chart", "layouts", "tick",
-    // "timeframes", "candleStyle", "profileMeasure", "profile" (MP's one options menu), "overflow".
+    // A menu of the header's graph (gear, complete menu, layer menus and their submenus).
+    bool isHeaderMenu(const QMenu *menu) const;
+    // The layer menu a name opens ("candles", "heatmap", "footprint", "profile"), refreshed
+    // as it would show; null for another name.
+    QMenu *layerMenu(const QString &which);
+    // Opens a menu under the strip control that asked: "chart", "layouts", "timeframes",
+    // or a layer menu ("candles", "heatmap", "footprint", "profile").
     Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
     // The complete keyboard menu at the strip's right edge.
     void showControlsMenu();
     void showLayoutsMenu();
-    // What the strip moved behind ">>" (the strip's fit reports it).
-    Q_INVOKABLE void setOverflow(bool candleStyle, bool modeSpecific);
-    bool candleStyleInOverflow() const { return m_styleInOverflow; }
-    bool modeSpecificInOverflow() const { return m_specificInOverflow; }
 
 signals:
     // Intents (user actions only).
@@ -237,12 +244,17 @@ signals:
     void candlesToggled(bool enabled);
     void timeframeSelected(qlonglong timeframeMs);
     void candleStyleSelected(int style);
+    void palettePresetSelected(const QString &preset);
+    // A footprint option (footprintIntensity, footprintCandle, footprintDustNotional,
+    // footprintNumbers) and its new value.
+    void footprintOptionSelected(const QString &key, const QVariant &value);
     void layoutsRequested();
     void liquidityRangeSettingsRequested();
     void fullscreenToggled();
     void screenshotRequested();
     void tickPresetRequested(qint64 units); // user picked a preset (locks Manual)
     void liquidityRangeEdited(double low, double high, bool final);
+    void liquidityDragAborted();
     // The strip moves keyboard focus into the open search field.
     void searchFocusRequested();
 
@@ -256,23 +268,27 @@ signals:
     void candleStyleChanged();
     void rangeChanged();
     void profilesChanged();
+    void optionsChanged(); // a heatmap or footprint option, the tick or the range: the menu tooltips
     void fullscreenChanged();
-    void headerIconStyleChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     void buildControlsMenu();
+    void buildLayerMenus();
+    void addRangeRow();
     void refreshControlsMenu();
+    void refreshLayerMenus();
+    void refreshTickMenu();
+    void refreshTickEntry();
     void refreshGearCommands();
-    void refreshOverflowMenu();
-    void addOverflowRange();
     void prepareControlsMenu(QMenu *menu);
     void prepareControlsEditor(QWidget *editor);
     void popup(QMenu *menu, QQuickItem *anchor, bool alignRight);
     void emitRangeEdit(bool final);
     void emitLayer(int field, bool on);
+    void emitFootprint(const char *key, const QVariant &value);
 
     QPointer<QQuickItem> m_strip;
     QString m_symbol = QStringLiteral("BTC-USD");
@@ -282,40 +298,49 @@ private:
     ModeState m_mode;
     int m_primaryField = -1; // none until the owner seeds it
     bool m_chartAttached = true;
+    QString m_iconRoot; // the menus' icon folder (constructor)
     TickSelectorState m_tick;
     bool m_tickSet = false;
     int m_candleStyle = 0;
     bool m_heatmapExtend = false;
+    QString m_palette = QStringLiteral("Electric");
+    QString m_footprintIntensity = QStringLiteral("bar");
+    QString m_footprintCandle = QStringLiteral("spine");
+    double m_footprintDust = 2500;
+    bool m_footprintNumbers = true;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");
     QString m_profileSession = QStringLiteral("day");
     QString m_profileNaked = QStringLiteral("off");
     LiquidityRangeScale m_range;
+    std::pair<double, double> m_dragStart; // the range at the drag's press (a detach restores it)
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;
-    QString m_headerIconStyle = QStringLiteral("colorWhenOn");
-    bool m_styleInOverflow = false;
-    bool m_specificInOverflow = false;
 
     QMenu *m_chartMenu = nullptr;
     QMenu *m_profileMenu = nullptr;
     QMenu *m_controlsMenu = nullptr;
-    QMenu *m_overflowMenu = nullptr;
+    QMenu *m_candlesMenu = nullptr;
+    QMenu *m_heatmapMenu = nullptr;
+    QMenu *m_footprintMenu = nullptr;
     QMenu *m_tickMenu = nullptr;
+    QMenu *m_paletteMenu = nullptr;
+    QMenu *m_dustMenu = nullptr;
     QMenu *m_labelsMenu = nullptr;
     QMenu *m_layoutsMenu = nullptr;
     QMenu *m_timeframesMenu = nullptr;
     QMenu *m_stylesMenu = nullptr;
+    QAction *m_extendAction = nullptr;
+    QAction *m_footprintNumbersAction = nullptr;
     QAction *m_layoutsAction = nullptr;
     QAction *m_quickSearchAction = nullptr;
     QAction *m_screenshotAction = nullptr;
     QAction *m_fullscreenAction = nullptr;
     QAction *m_rangeMenuAction = nullptr;
-    QPointer<LiquidityRangeSlider> m_overflowRangeSlider;
-    QPointer<QLabel> m_overflowRangeLabel;
-    std::optional<std::pair<double, double>> m_overflowDragStart; // the range when an overflow drag began
-    bool m_overflowMenuDirty = false;
+    QWidgetAction *m_rangeRow = nullptr;
+    QPointer<LiquidityRangeSlider> m_rangeSlider;
+    QPointer<QLabel> m_rangeLabel;
     bool m_gearRefreshPending = false;
     bool m_dispatchingEditorKey = false;
 };

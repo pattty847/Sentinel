@@ -16,10 +16,9 @@ QtObject {
     readonly property color text2: "#9AA5B1"
     readonly property color text3: "#8A94A0"
     readonly property color textOff: "#4A525B"
-    readonly property color onLayer: "#F2A33A"       // on layer words
     readonly property color onLayerMark: "#C58A1E"   // on layer underlines
     readonly property color onChoiceMark: "#0E9EB4"  // the current timeframe's underline
-    readonly property color markOff: "#2A2F36"       // the liquidity range's track outside the range
+    readonly property color markOff: "#2A2F36"       // the liquidity range's track outside the range (Heatmap menu)
     readonly property color accent: "#00AAFF"
     readonly property color warn: "#E6C07B"
 
@@ -35,16 +34,14 @@ QtObject {
     readonly property int padX: 10
     readonly property int segPadX: 8
     readonly property int gap: 2
-    readonly property int captionGap: 10   // caption to its value
     readonly property int gutter: 3        // plot background under the strip
     readonly property int markH: 2         // "on" underline
-    readonly property real captionSpacing: 0.8
     readonly property int groupGap: 8
     readonly property int sidePad: 8
     readonly property int iconPx: 16
     readonly property int layerIconPx: 20          // layer buttons: the owner's SVGs in the 28 px control
-    readonly property real layerIconOffOpacity: 0.45   // allColor: an off layer's colour icon
     readonly property int hoverMs: 80
+    readonly property real iconOffOpacity: 0.35    // a disabled layer or menu icon: its colours, dimmed
 
     // 16 x 16 stroke icons.
     readonly property var icons: ({

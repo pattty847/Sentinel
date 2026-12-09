@@ -64,7 +64,7 @@ struct HeatmapChartSettings {
     double footprintDustNotional = 2500;
     bool footprintNumbers = true;
     // The heatmap's newest book column drawn forward from the live edge to the price axis
-    // (the header's Extend button, next to Heatmap); draws only with the heatmap layer.
+    // (the header's Heatmap menu, Extend); draws only with the heatmap layer.
     bool extendHeatmap = false;
     // Chart-edge book ladder (chart menu): bars over the price pane's right edge, at most
     // ladderWidthPx logical px long (60..240).
@@ -82,10 +82,9 @@ struct HeatmapChartSettings {
     // Naked levels carried right from each profile until price revisits them: "off", "poc",
     // or "all" (POC, VAH and VAL).
     std::string profileNaked = "off";
-    // How the header's layer icons show (owner A/B, the chart menu's "Header icons"):
-    // "colorWhenOn" colour while on and grey mono off, "monoAmber" mono amber on and grey
-    // off, "allColor" colour always, dimmed while off.
-    std::string headerIconStyle = "colorWhenOn";
+    // The candle style ("candle", "hollow" up candles, "line" through closes): the header's
+    // Candles menu; the Candles layer icon shows it.
+    std::string candleStyle = "candle";
     bool operator==(const HeatmapChartSettings &) const = default;
 };
 } // namespace heatmap

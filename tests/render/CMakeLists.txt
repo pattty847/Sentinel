@@ -346,6 +346,13 @@ find_package(Qt6 REQUIRED COMPONENTS QuickTest)
 add_executable(test_chart_ui test_chart_ui.cpp)
 target_include_directories(test_chart_ui PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_chart_ui PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Test Qt6::Widgets Qt6::Quick Qt6::QuickTest)
+# Tick and Palette icons as if the owner dropped them in: registered by one test at runtime under
+# a test-only prefix (the model's iconRoot), never on the production paths.
+qt_add_binary_resources(test_chart_ui_icon_drop "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/header-icon-drop/header-icon-drop.qrc"
+    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/header-icon-drop.rcc")
+add_dependencies(test_chart_ui test_chart_ui_icon_drop)
+target_compile_definitions(test_chart_ui PRIVATE
+    SENTINEL_HEADER_ICON_DROP_RCC="${CMAKE_CURRENT_BINARY_DIR}/header-icon-drop.rcc")
 add_test(NAME ChartUiTests COMMAND test_chart_ui)
 set_tests_properties(ChartUiTests PROPERTIES LABELS "render;heatmap;ui" TIMEOUT 300)
 
