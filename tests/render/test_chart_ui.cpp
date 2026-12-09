@@ -88,6 +88,7 @@
 #include <QPointer>
 #include <QRegularExpression>
 #include <gtest/gtest.h>
+#include <limits>
 #include <iostream>
 #include <algorithm>
 #include <functional>
@@ -497,7 +498,11 @@ TEST(ChartHeader, HeatmapExtendToggleSitsByHeatmapPersistsAndReachesTheLayer) {
     EXPECT_FALSE(extend->property("checked").toBool()) << "off by default";
     EXPECT_FALSE(settings.settings().extendHeatmap);
     EXPECT_FALSE(renderer.gpuHeatmapLayer()->settings().extendHeatmap);
-    const auto x = [&](const char *name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
+    const auto x = [&](const char *name) {
+        auto *item = strip.control(name);
+        EXPECT_TRUE(item) << name << " is not shown";
+        return item ? item->mapToScene(QPointF(0, 0)).x() : std::numeric_limits<double>::quiet_NaN();
+    };
     EXPECT_LT(x("headerHeatmap"), x("headerHeatmapExtend"));
     EXPECT_LT(x("headerHeatmapExtend"), x("headerFootprint"));
     strip.click("headerHeatmapExtend");
@@ -519,6 +524,8 @@ TEST(ChartHeader, HeatmapExtendToggleSitsByHeatmapPersistsAndReachesTheLayer) {
     EXPECT_FALSE(extend->isEnabled()) << "disabled while the heatmap is off";
     EXPECT_EQ(extend->property("mark").toString(), "") << "no underline while disabled";
     EXPECT_TRUE(settings.settings().extendHeatmap) << "the saved choice stays";
+}
+
 // Naked levels: a menu after Session while MP is on ("Naked" while off, else nPOC or nPOC+VA); a click opens it and a
 // choice reaches the model; the strip follows what the chart draws.
 TEST(ChartHeader, MpNakedLevelsMenuFollowsSessionAndStartsOff) {
@@ -529,10 +536,20 @@ TEST(ChartHeader, MpNakedLevelsMenuFollowsSessionAndStartsOff) {
     strip.click("headerProfiles");
     ASSERT_TRUE(strip.control("headerProfileNaked"));
     EXPECT_EQ(strip.control("headerProfileNaked")->property("text").toString(), "Naked");
-    const auto x = [&](const char *name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
-    ASSERT_TRUE(strip.control("headerTimeframe100")) << "every timeframe still fits at 1920 px with MP on";
+    const auto x = [&](const char *name) {
+        auto *item = strip.control(name);
+        EXPECT_TRUE(item) << name << " is not shown";
+        return item ? item->mapToScene(QPointF(0, 0)).x() : std::numeric_limits<double>::quiet_NaN();
+    };
+    // The owner's 1920 px monitor with Extend and MP's four menus shown: the strip is 61 px
+    // short of every timeframe, so (by the strip's fit order) the timeframe row shortens to
+    // the favourites plus its menu; nothing goes behind ">>". 2000 px shows every timeframe.
+    EXPECT_FALSE(strip.control("headerTimeframe100")) << "1920 px with MP on: 100ms is in the timeframe menu";
+    EXPECT_TRUE(strip.control("headerTimeframeMenu"));
+    for (const char *kept : {"headerTimeframe60000", "headerCandleStyle", "headerTick", "headerHeatmapExtend"})
+        EXPECT_TRUE(strip.control(kept)) << kept << " stays on the strip";
     EXPECT_LT(x("headerProfileSession"), x("headerProfileNaked"));
-    EXPECT_LT(x("headerProfileNaked"), x("headerTimeframe100"));
+    EXPECT_LT(x("headerProfileNaked"), x("headerTimeframe60000"));
     QSignalSpy naked(&strip.model, &HeaderStripModel::profileNakedSelected);
     auto *menu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileNaked");
     ASSERT_TRUE(menu);
@@ -568,10 +585,14 @@ TEST(ChartHeader, MpOffersSquaresAndSessionMenusAndTheOldTpoVpControlsAreGone) {
     EXPECT_EQ(strip.control("headerProfileSquares")->property("text").toString(), "15m");
     EXPECT_EQ(strip.control("headerProfileSession")->property("caption").toString(), "Session");
     EXPECT_EQ(strip.control("headerProfileSession")->property("text").toString(), "Day");
-    const auto x = [&](const char *name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
+    const auto x = [&](const char *name) {
+        auto *item = strip.control(name);
+        EXPECT_TRUE(item) << name << " is not shown";
+        return item ? item->mapToScene(QPointF(0, 0)).x() : std::numeric_limits<double>::quiet_NaN();
+    };
     EXPECT_LT(x("headerProfileMeasure"), x("headerProfileSquares"));
     EXPECT_LT(x("headerProfileSquares"), x("headerProfileSession"));
-    EXPECT_LT(x("headerProfileSession"), x("headerTimeframe100"));
+    EXPECT_LT(x("headerProfileSession"), x("headerTimeframe60000"));
 
     QSignalSpy squares(&strip.model, &HeaderStripModel::profileSquaresSelected);
     QSignalSpy sessions(&strip.model, &HeaderStripModel::profileSessionSelected);
