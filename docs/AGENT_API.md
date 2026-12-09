@@ -77,14 +77,17 @@ price interval is `[row * tickUnits / priceScale, (row + 1) * tickUnits / priceS
 `(pocRow + 0.5) * tickUnits / priceScale`. Time total counts occupied period-rows; Volume total and
 unlocated volume are integer base units (divide by `baseScale`). Use an integer-preserving JSON
 parser for quantities beyond 2^53. Both measures use the same 70% paired-row value-area rule.
-`naked` has `time` and `volume`, each with `poc`, `vah` and `val` (or `null`): `row`, `fromMs` (the
-profile's end), `toMs` and `end`. `touched`: `toMs` is the start of the first later minute whose
-low-high range contains the row. `open`: no loaded later minute touched it; `toMs` is the end of the
+`naked` has `time` and `volume`, each with `poc`, `vah` and `val` (or `null`): `row`, `price2` (twice
+the level's price in integer units: the POC row's centre, VAH's top edge, VAL's bottom edge; the price
+is `price2 / (2 * priceScale)`, the one drawn and tagged), `fromMs` (the profile's end), `toMs` and
+`end`. `touched`: `toMs` is the start of the first later minute whose exact traded low-high range
+contains that price (inclusive). `open`: no loaded later minute touched it; `toMs` is the end of the
 known data. `unresolved`: before any touch the scan met a minute it cannot see (unrecorded, partially
 recorded with no recorded trade, or not loaded yet); `toMs` is that minute's start. A partially
 recorded minute with trades counts by its recorded range. The scan reads only the published
 sessions' slabs (the visible window plus one session each side), never a summary or a fetch. The
-developing profile (ending after the newest traded minute) has no naked levels.
+levels are computed only while `profileNaked` is not `off`, and only for sessions the wall clock has
+finished. Profiles outside the published sessions are not scanned, so their lines are not drawn.
 
 Coverage has `state` (`complete`, `building`, `hole`) and numeric `completeMinutes`,
 `unrecordedMinutes`, `partialMinutes`, `buildingMinutes`. Sealed partial minutes preserve observed

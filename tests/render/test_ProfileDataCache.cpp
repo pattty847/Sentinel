@@ -316,6 +316,7 @@ TEST(ProfileDataCache, SessionsGetIndependentNakedLevelsOverLaterSlabs) {
     const auto json = chart::ProfileFeed::resultJson(out[1])["naked"].toObject()["time"].toObject()["poc"].toObject();
     EXPECT_EQ(json["end"].toString(), "touched");
     EXPECT_EQ(json["toMs"].toInteger(), T + 22*H);
+    EXPECT_EQ(json["price2"].toInteger(), 2 * 5'010'500) << "the London POC at $50,105 (row 5010's centre)";
 
     // A later hour that is not loaded yet sits between: Asia's line stops there, unresolved,
     // and is not called naked; London's own scan starts after it and is unaffected.

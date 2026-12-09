@@ -23,7 +23,7 @@ QJsonObject statsJson(const p::Statistics& s) {
 QJsonValue runJson(const std::optional<p::LevelRun>& run) {
     if (!run) return QJsonValue::Null;
     const char* end = run->end == p::LevelEnd::Touched ? "touched" : run->end == p::LevelEnd::Open ? "open" : "unresolved";
-    return QJsonObject{{"row", qint64(run->row)}, {"fromMs", qint64(run->fromMs)}, {"toMs", qint64(run->toMs)}, {"end", end}};
+    return QJsonObject{{"row", qint64(run->row)}, {"price2", qint64(run->price2)}, {"fromMs", qint64(run->fromMs)}, {"toMs", qint64(run->toMs)}, {"end", end}};
 }
 QJsonObject nakedJson(const p::NakedLevels& levels) {
     return {{"poc", runJson(levels.poc)}, {"vah", runJson(levels.vah)}, {"val", runJson(levels.val)}};
