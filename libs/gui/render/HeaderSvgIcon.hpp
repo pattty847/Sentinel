@@ -38,8 +38,12 @@ QIcon headerMenuIcon(const QString &name, const QString &root = headerIconRoot()
 // text item while the SVG does not exist, so an icon added later is taken with no code change.
 // While the current item is icon-only the combo announces that item's name (the closed combo
 // shows no text a screen reader could read): as its accessible name, or as its accessible
-// description when the caller named the combo (that name is never overwritten). It follows
+// description when the caller named the combo (that name is not overwritten). It follows
 // currentIndexChanged, so set the index without a QSignalBlocker on the combo.
+// Limit: the helper tells its own name or description from the caller's by text alone. A caller
+// that names or describes the combo must not use one of its choice names: a text equal to the
+// one the helper last set is taken as the helper's own and replaced or cleared on the next
+// selection (test AnIconChoiceComboTakesACallerNameEqualToAChoiceAsItsOwn).
 void addIconChoice(QComboBox *combo, const QString &name, const QString &icon, const QVariant &data = {},
                    const QString &root = headerIconRoot());
 

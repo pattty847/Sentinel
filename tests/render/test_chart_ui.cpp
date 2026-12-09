@@ -1108,6 +1108,33 @@ TEST(ChartHeader, AnIconChoiceComboKeepsTheNameItsCallerGaveIt) {
     EXPECT_TRUE(unnamed.accessibleDescription().isEmpty());
 }
 
+// The documented limit of addIconChoice (HeaderSvgIcon.hpp): ownership is told by text alone,
+// so a caller name or description equal to the choice name the helper last set is taken as the
+// helper's own and follows the selection. Pinned so that changing it is a deliberate decision.
+TEST(ChartHeader, AnIconChoiceComboTakesACallerNameEqualToAChoiceAsItsOwn) {
+    const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
+    ASSERT_TRUE(drop.ok) << "the fixture resource";
+    const QString root = ":/test-header-icon-drop";
+    QComboBox combo;
+    addIconChoice(&combo, "Tick", "tick", {}, root);
+    addIconChoice(&combo, "Palette", "palette", {}, root);
+    ASSERT_EQ(combo.accessibleName(), "Tick");
+    combo.setAccessibleName("Tick"); // the caller's, but the same text as the helper's
+    combo.setCurrentIndex(1);
+    EXPECT_EQ(combo.accessibleName(), "Palette") << "taken as the helper's own: replaced";
+    EXPECT_TRUE(combo.accessibleDescription().isEmpty());
+    // The same for a description: a caller-named combo whose description equals the choice.
+    QComboBox named;
+    named.setAccessibleName("Chart look");
+    addIconChoice(&named, "Tick", "tick", {}, root);
+    addIconChoice(&named, "Palette", "palette", {}, root);
+    ASSERT_EQ(named.accessibleDescription(), "Tick");
+    named.setAccessibleDescription("Tick");
+    named.setCurrentIndex(1);
+    EXPECT_EQ(named.accessibleName(), "Chart look");
+    EXPECT_EQ(named.accessibleDescription(), "Palette") << "taken as the helper's own: replaced";
+}
+
 // Settings > Chart > Candles > Style: each candle style is its colour icon, not its name (owner
 // 2026-12-09). The name is the choice's tooltip and accessible text, and while it is current the
 // closed combo's accessible name and quiet tooltip; a pick still reaches the chart and is saved
