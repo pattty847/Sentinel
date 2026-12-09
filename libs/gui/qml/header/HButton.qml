@@ -1,4 +1,5 @@
 import QtQuick
+import Sentinel.Charts
 import "."
 
 // One control for the whole strip: text button, icon button, toggle, drop-down.
@@ -8,6 +9,10 @@ Item {
     property string dimText          // dim prefix inside the button ("Auto" before "$5")
     property string caption          // dim micro label left of the button
     property string icon
+    // A layer button: the owner's SVG (resources/icons/header/<color|mono>/<layerIcon>.svg),
+    // drawn instead of text (TOKENS.md, Layer icons). `iconStyle` picks how on and off look.
+    property string layerIcon
+    property string iconStyle: "colorWhenOn"   // "colorWhenOn", "monoAmber" or "allColor"
     property string tag              // dim micro label inside the button, after the text
     property string warnText         // a warning mark after the text ("!"), warn ink
     property string tip              // tooltip text (shown by the strip's owner)
@@ -32,7 +37,15 @@ Item {
                                : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
     // The 2 px underline: amber for an on layer, teal for the current timeframe.
     readonly property string mark: !enabled || !checked || !segment ? "" : flat ? "choice" : "layer"
-    readonly property int padX: !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
+    // Layer icons: colour while on (colorWhenOn), always (allColor) or never (monoAmber);
+    // a mono icon takes the ink (grey off, amber on, dim disabled). Disabled is always mono.
+    readonly property bool iconColor: layerIcon.length > 0 && enabled
+                                      && (iconStyle === "allColor" || (iconStyle === "colorWhenOn" && checked))
+    readonly property string iconSource: layerIcon.length === 0 ? ""
+        : ":/header-icons/" + (iconColor ? "color" : "mono") + "/" + layerIcon + ".svg"
+    readonly property real iconOpacity: iconColor && !checked ? HeaderTokens.layerIconOffOpacity : 1
+    readonly property int padX: layerIcon.length > 0 ? (HeaderTokens.controlH - HeaderTokens.layerIconPx) / 2
+                              : !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
 
     // The nearest ancestor that shows tooltips (HeaderStrip.showTip).
@@ -105,6 +118,15 @@ Item {
             y: Math.round((parent.height - height) / 2)
             height: 20
             spacing: 6
+            HeaderSvgIcon {
+                objectName: "layerIcon"
+                visible: root.layerIcon.length > 0
+                width: HeaderTokens.layerIconPx; height: HeaderTokens.layerIconPx
+                source: root.iconSource
+                tinted: !root.iconColor
+                tint: root.ink
+                opacity: root.iconOpacity
+            }
             HIcon {
                 visible: root.icon.length > 0
                 name: root.icon

@@ -1,6 +1,7 @@
 #include "widgets/DockablePanel.hpp"
 #include "widgets/WatchlistDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
+#include "render/HeaderSvgIcon.hpp"
 #include "widgets/OrderBookDock.hpp"
 #include "widgets/SecFilingDock.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
@@ -254,6 +255,31 @@ TEST(ShellChrome, ChartMenuCommandsDoNotAddLoneIcons) {
         ASSERT_TRUE(action);
         EXPECT_TRUE(action->icon().isNull());
     }
+}
+
+// The mono icons ship white with partial opacity (MP's dim squares); a tint recolours every
+// painted pixel and keeps its alpha. The colour icons keep their own colours. Every layer
+// icon of the header exists in both sets.
+TEST(ShellChrome, HeaderIconTintKeepsAlphaAndEveryLayerIconExists) {
+    initHeaderIconResources();
+    for (const char *name : {"candles", "heatmap", "extend", "footprint", "mp", "sessions", "squares", "naked-levels"})
+        for (const char *set : {"color", "mono"})
+            EXPECT_FALSE(HeaderSvgIcon::rasterize(QString(":/header-icons/%1/%2.svg").arg(set, name), {20, 20}, {}).isNull())
+                << set << "/" << name;
+    const QColor amber("#F2A33A");
+    const QImage white = HeaderSvgIcon::rasterize(":/header-icons/mono/mp.svg", {24, 24}, {});
+    const QImage tinted = HeaderSvgIcon::rasterize(":/header-icons/mono/mp.svg", {24, 24}, amber);
+    ASSERT_FALSE(tinted.isNull());
+    // (2..3.5, 2..22) is the axis at 0.45 opacity; (5..7.5, 9..11.5) a full square.
+    const QColor axis = tinted.pixelColor(2, 12), square = tinted.pixelColor(6, 10);
+    EXPECT_NEAR(axis.alphaF(), 0.45, 0.02);
+    EXPECT_EQ(qAlpha(white.pixel(2, 12)), qAlpha(tinted.pixel(2, 12))) << "alpha kept";
+    EXPECT_EQ(square, amber);
+    EXPECT_NEAR(axis.red(), amber.red(), 3) << "un-premultiplied colour is the tint";
+    EXPECT_NEAR(axis.green(), amber.green(), 3);
+    EXPECT_NEAR(axis.blue(), amber.blue(), 3);
+    const QImage colour = HeaderSvgIcon::rasterize(":/header-icons/color/candles.svg", {24, 24}, {});
+    EXPECT_EQ(colour.pixelColor(4, 12), QColor("#F6465D")) << "the SVG's own red";
 }
 
 TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {

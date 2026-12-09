@@ -30,6 +30,7 @@
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
 #include "render/CandlestickBatched.hpp"
+#include "render/HeaderSvgIcon.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeaderStripModel.hpp"
 #include "widgets/QuickTabChain.hpp"
@@ -493,7 +494,8 @@ TEST(ChartHeader, HeatmapExtendToggleSitsByHeatmapPersistsAndReachesTheLayer) {
     auto *extend = strip.control("headerHeatmapExtend");
     ASSERT_TRUE(extend);
     EXPECT_TRUE(extend->isEnabled()) << "live while the heatmap is on";
-    EXPECT_EQ(extend->property("text").toString(), "Extend");
+    EXPECT_EQ(extend->property("layerIcon").toString(), "extend") << "an icon button";
+    EXPECT_EQ(extend->property("accessibleName").toString(), "Extend heatmap");
     EXPECT_FALSE(extend->property("checked").toBool()) << "off by default";
     EXPECT_FALSE(settings.settings().extendHeatmap);
     EXPECT_FALSE(renderer.gpuHeatmapLayer()->settings().extendHeatmap);
@@ -717,6 +719,213 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(mark("headerFootprint"), "") << "disabled: no underline";
     EXPECT_EQ(mark("headerTimeframe60000"), "");
     EXPECT_EQ(ink("headerFootprint"), QColor("#4A525B"));
+}
+
+// The layer buttons are the owner's icons (TOKENS.md, Layer icons): per style, on, off and
+// disabled each show the right SVG (colour or mono), tint and opacity; the old word is the
+// tooltip and the accessible name, and no button draws text. Every style keeps the amber
+// underline for on. The icon is rasterised at device pixels (20 px at 1x).
+TEST(ChartHeader, LayerButtonsShowTheirIconPerStateInEveryStyle) {
+    StripView strip(1920);
+    strip.model.setChartAttached(true);
+    strip.model.setModeState({true, false, true}); // heatmap and candles on, footprint off
+    strip.model.setHeatmapExtend(false);
+    settleViews();
+    struct Layer { const char *name, *icon, *tip, *accessible; };
+    const std::vector<Layer> layers{
+        {"headerCandles", "candles", "Candles", "Candles"},
+        {"headerHeatmap", "heatmap", "Heatmap", "Heatmap"},
+        {"headerHeatmapExtend", "extend",
+         "Extend the heatmap: draw the newest book column forward from the live edge to the price axis", "Extend heatmap"},
+        {"headerFootprint", "footprint", "Footprint", "Footprint"},
+        {"headerProfiles", "mp", "Market profile from the trade feed (TPO and volume)", "MP"}};
+    const auto icon = [&](const char *name) -> QQuickItem * {
+        auto *control = strip.control(name);
+        return control ? control->findChild<QQuickItem *>("layerIcon") : nullptr;
+    };
+    for (const auto &layer : layers) {
+        SCOPED_TRACE(layer.name);
+        auto *control = strip.control(layer.name);
+        ASSERT_TRUE(control);
+        ASSERT_TRUE(icon(layer.name)) << "an icon button";
+        EXPECT_TRUE(icon(layer.name)->isVisible());
+        EXPECT_TRUE(control->property("text").toString().isEmpty()) << "no word on the strip";
+        EXPECT_EQ(control->property("tip").toString(), layer.tip);
+        EXPECT_EQ(control->property("accessibleName").toString(), layer.accessible);
+        EXPECT_EQ(control->width(), 28) << "20 px icon in the 28 px control";
+        EXPECT_EQ(icon(layer.name)->width(), 20);
+        const int devicePx = int(std::lround(20 * strip.view.effectiveDevicePixelRatio()));
+        EXPECT_EQ(icon(layer.name)->property("rasterSize").toSize(), QSize(devicePx, devicePx)) << "device pixels";
+    }
+    const QColor grey("#9AA5B1"), amber("#F2A33A"), dim("#4A525B");
+    struct Look { QString variant; bool tinted; QColor tint; double opacity; };
+    const auto look = [&](const char *name, const char *file) {
+        auto *item = icon(name);
+        const QString source = item->property("source").toString();
+        EXPECT_TRUE(source.endsWith(QString("/%1.svg").arg(file))) << source.toStdString();
+        const QString variant = source.section('/', -2, -2);
+        return Look{variant, item->property("tinted").toBool(), item->property("tint").value<QColor>(),
+                    item->opacity()};
+    };
+    const auto expectLook = [&](const char *name, const char *file, const Look &want) {
+        SCOPED_TRACE(name);
+        const Look got = look(name, file);
+        EXPECT_EQ(got.variant, want.variant);
+        EXPECT_EQ(got.tinted, want.tinted);
+        if (want.tinted) EXPECT_EQ(got.tint, want.tint);
+        EXPECT_DOUBLE_EQ(got.opacity, want.opacity);
+    };
+    const auto mark = [&](const char *name) { return strip.control(name)->property("mark").toString(); };
+    struct Style { const char *name; Look on, off; };
+    for (const Style &style : {Style{"colorWhenOn", {"color", false, {}, 1}, {"mono", true, grey, 1}},
+                               Style{"monoAmber", {"mono", true, amber, 1}, {"mono", true, grey, 1}},
+                               Style{"allColor", {"color", false, {}, 1}, {"color", false, {}, 0.45}}}) {
+        SCOPED_TRACE(style.name);
+        strip.model.setHeaderIconStyle(style.name);
+        strip.model.setChartAttached(true);
+        strip.model.setModeState({true, false, true});
+        settleViews();
+        EXPECT_EQ(strip.strip()->property("iconStyle").toString(), style.name);
+        expectLook("headerCandles", "candles", style.on);
+        expectLook("headerHeatmap", "heatmap", style.on);
+        expectLook("headerFootprint", "footprint", style.off);
+        expectLook("headerProfiles", "mp", style.off);
+        expectLook("headerHeatmapExtend", "extend", style.off);
+        EXPECT_EQ(mark("headerCandles"), "layer") << "on keeps the amber underline";
+        EXPECT_EQ(mark("headerFootprint"), "");
+        // Disabled (Extend while the heatmap is off; every layer without a chart): dim mono.
+        strip.model.setModeState({false, false, true});
+        settleViews();
+        ASSERT_FALSE(strip.control("headerHeatmapExtend")->isEnabled());
+        expectLook("headerHeatmapExtend", "extend", {"mono", true, dim, 1});
+        strip.model.setChartAttached(false);
+        settleViews();
+        expectLook("headerCandles", "candles", {"mono", true, dim, 1});
+    }
+    strip.model.setHeaderIconStyle("colorWhenOn");
+    strip.model.setChartAttached(true);
+    settleViews();
+}
+
+// headerIconStyle is a saved chart setting: the chart menu's "Header icons" (one click from the
+// gear) and the settings route (the Agent API's path) switch the strip live; an unknown style
+// is refused; a restart (a new model over the same store) keeps it.
+TEST(ChartHeader, HeaderIconStyleIsSavedAndSwitchesLiveFromTheChartMenuAndTheApi) {
+    StripView strip(1920);
+    TempStore t;
+    HeatmapSettingsModel settings(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&settings);
+    controls.setRenderer(&renderer);
+    controls.setHeader(&strip.model);
+    settleViews();
+    const auto style = [](StripView &view) { return view.strip()->property("iconStyle").toString(); };
+    EXPECT_EQ(settings.settings().headerIconStyle, "colorWhenOn") << "the default";
+    EXPECT_EQ(style(strip), "colorWhenOn");
+    QMenu *chart = strip.model.chartMenu();
+    ASSERT_TRUE(chart);
+    QMenu *icons = chart->findChild<QMenu *>("chartMenuHeaderIcons");
+    ASSERT_TRUE(icons);
+    EXPECT_TRUE(chart->actions().contains(icons->menuAction())) << "a top-level entry of the gear's menu";
+    const auto checkedStyle = [&] {
+        emit chart->aboutToShow();
+        QStringList checked;
+        for (auto *a : icons->actions()) if (a->isChecked()) checked << a->data().toString();
+        return checked;
+    };
+    QStringList offered;
+    for (auto *a : icons->actions()) offered << a->data().toString();
+    EXPECT_EQ(offered, (QStringList{"colorWhenOn", "monoAmber", "allColor"}));
+    EXPECT_EQ(checkedStyle(), QStringList{"colorWhenOn"});
+    QAction *mono = nullptr;
+    for (auto *a : icons->actions()) if (a->data().toString() == "monoAmber") mono = a;
+    ASSERT_TRUE(mono);
+    mono->trigger();
+    settleViews();
+    EXPECT_EQ(settings.settings().headerIconStyle, "monoAmber");
+    EXPECT_EQ(t.reload().headerIconStyle, "monoAmber") << "saved";
+    EXPECT_EQ(style(strip), "monoAmber") << "live on the strip";
+    auto *candles = strip.control("headerCandles")->findChild<QQuickItem *>("layerIcon");
+    ASSERT_TRUE(candles);
+    EXPECT_EQ(candles->property("source").toString(), ":/header-icons/mono/candles.svg");
+    EXPECT_EQ(candles->property("tint").value<QColor>(), QColor("#F2A33A"));
+    EXPECT_EQ(checkedStyle(), QStringList{"monoAmber"});
+    ASSERT_TRUE(settings.apply({{"headerIconStyle", "allColor"}}).isEmpty());
+    settleViews();
+    EXPECT_EQ(style(strip), "allColor");
+    EXPECT_EQ(checkedStyle(), QStringList{"allColor"});
+    EXPECT_FALSE(settings.apply({{"headerIconStyle", "rainbow"}}).isEmpty()) << "unknown style refused";
+    EXPECT_FALSE(settings.apply({{"headerIconStyle", true}}).isEmpty()) << "wrong type refused";
+    settleViews();
+    EXPECT_EQ(style(strip), "allColor");
+    // Restart: a new model over the same saved settings, a new strip.
+    QSettings again(t.path, QSettings::IniFormat);
+    HeatmapSettingsStore store(again);
+    HeatmapSettingsModel restarted(store, "main", t.config);
+    EXPECT_EQ(restarted.settings().headerIconStyle, "allColor");
+    StripView second(1920);
+    HeatmapChartControls secondControls(&restarted);
+    secondControls.setHeader(&second.model);
+    settleViews();
+    EXPECT_EQ(style(second), "allColor");
+}
+
+// MP's options menu: the Squares, Session and Naked levels headings carry the set's colour
+// icons (Measure has none in the set); the disabled headings keep the icons' colours.
+TEST(ChartHeader, MpMenuSectionsCarryTheOwnersIcons) {
+    HeaderStripModel model;
+    QMenu *menu = model.profileMenu();
+    ASSERT_TRUE(menu);
+    QMap<QString, QAction *> headings;
+    for (auto *a : menu->actions())
+        if (a->objectName() == "headerProfileMenuSection") headings[a->text()] = a;
+    ASSERT_EQ(headings.keys(), (QStringList{"Measure", "Naked levels", "Session", "Squares"}));
+    EXPECT_TRUE(headings["Measure"]->icon().isNull());
+    // Each icon's most saturated pixel, as the disabled heading draws it.
+    const auto saturation = [](const QIcon &icon) {
+        const QImage image = icon.pixmap(QSize(32, 32), QIcon::Disabled).toImage();
+        int best = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                if (qAlpha(image.pixel(x, y)) > 200) best = std::max(best, QColor(image.pixel(x, y)).hsvSaturation());
+        return best;
+    };
+    for (const char *name : {"Squares", "Session", "Naked levels"}) {
+        SCOPED_TRACE(name);
+        QAction *heading = headings[name];
+        ASSERT_FALSE(heading->icon().isNull());
+        EXPECT_FALSE(heading->isEnabled());
+        EXPECT_TRUE(heading->isIconVisibleInMenu());
+        EXPECT_GT(saturation(heading->icon()), 120) << "colour, not a greyed disabled icon";
+    }
+}
+
+// Evidence shots, only with SENTINEL_HEADER_SHOT_DIR (skipped otherwise): the strip in each
+// icon style from its window, and MP's options menu open (QMenu::grab, the platform's own
+// menu painting; run with QT_QPA_PLATFORM=cocoa for the macOS look).
+TEST(ChartHeader, IconShotsForReview) {
+    const QString dir = qEnvironmentVariable("SENTINEL_HEADER_SHOT_DIR");
+    if (dir.isEmpty()) GTEST_SKIP() << "set SENTINEL_HEADER_SHOT_DIR to save the shots";
+    StripView strip(1280);
+    strip.model.setChartAttached(true);
+    strip.model.setModeState({true, false, true});
+    strip.model.setProfileState(true, "time");
+    strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
+    settleViews();
+    for (const char *style : {"colorWhenOn", "monoAmber", "allColor"}) {
+        strip.model.setHeaderIconStyle(style);
+        settleViews();
+        const QImage shot = strip.view.grabWindow();
+        ASSERT_FALSE(shot.isNull());
+        EXPECT_TRUE(shot.save(QDir(dir).filePath(QString("strip-%1-dpr%2.png").arg(style).arg(shot.devicePixelRatio()))));
+    }
+    strip.model.setHeaderIconStyle("colorWhenOn");
+    strip.click("headerProfileMenu");
+    QMenu *menu = strip.model.profileMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+    const QPixmap open = menu->grab();
+    EXPECT_TRUE(open.save(QDir(dir).filePath(QString("mp-menu-dpr%1.png").arg(open.devicePixelRatio()))));
+    closeMenus();
 }
 
 // The layer toggles, timeframes and actions reach the model's signals; a click does not
@@ -1015,23 +1224,23 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
     }
 }
 
-// The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, the
-// mode-specific group is kept first while it fits, and ">>" lists exactly what left, in strip order.
-// The brief's 1146 and 900 predate the heatmap's Extend toggle: the levels hold at those
-// widths plus its slot.
+// The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, candle style
+// is kept first while it fits, and ">>" lists exactly what left, in strip order.
+// With the icon layers (148 px) the levels at the owner's widths: 1146 keeps every group on
+// the strip (timeframes as one drop-down); 1100 (the first width with ">>", the four favourite
+// timeframes back in the room it leaves) and 900 move only the liquidity range behind ">>".
+// At 1280 the four favourites show with nothing behind ">>".
 TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
     StripView strip(1920);
     strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
     settleViews();
-    auto *extend = strip.control("headerHeatmapExtend");
-    ASSERT_TRUE(extend);
-    const int slot = int(std::ceil(extend->width() + 2)); // HeaderTokens.gap
     struct Level {
         int width;
         bool all, some, style, specific;
     };
-    for (const Level level : {Level{1920, true, false, true, true}, Level{1146 + slot, false, false, false, true},
-                              Level{900 + slot, false, false, true, false}}) {
+    for (const Level level : {Level{1920, true, false, true, true}, Level{1280, false, true, true, true},
+                              Level{1146, false, false, true, true}, Level{1100, false, true, true, false},
+                              Level{900, false, false, true, false}}) {
         SCOPED_TRACE(level.width);
         strip.resize(level.width);
         EXPECT_EQ(strip.flag("showTfAll"), level.all);
@@ -1065,6 +1274,98 @@ int lastOverflowWidth(StripView &strip) {
     return overflows;
 }
 
+// The layer icons (5 x 28 px + 4 x 2 px gaps) against the words they replaced, measured on
+// the same strip with the words put back (HButton segments with text, the old buttons):
+// 148 px instead of 332, so ">>" first shows 184 px narrower (heatmap modes 1284 -> 1100 px,
+// footprint only 906 -> 722 px). Owner's widths, heatmap and candles on, Extend shown:
+//   width  words (base c7a3b3b5)                   icons
+//   1920   everything                              everything
+//   1280   one timeframe drop-down, style in >>    four favourites, nothing in >>
+//   1146   four favourites, liquidity in >>        one drop-down, nothing in >>
+//   1100   liquidity in >>                         four favourites, liquidity in >>
+//   900    one drop-down, style and liquidity >>   one drop-down, liquidity in >>
+// (IconStripHidesNothingTheWordStripKeptAtAnyWidth sweeps every width.)
+TEST(ChartHeader, IconLayersAreNarrowerThanTheWordsAndTheStripFitsMore) {
+    StripView strip(1920);
+    strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
+    settleViews();
+    auto *layers = strip.control("headerCandles")->parentItem();
+    ASSERT_TRUE(layers);
+    struct Fit { int width; bool all, some, style, specific; };
+    const auto expectFits = [&](const std::vector<Fit> &fits) {
+        for (const Fit &f : fits) {
+            SCOPED_TRACE(f.width);
+            strip.resize(f.width);
+            EXPECT_EQ(strip.flag("showTfAll"), f.all);
+            EXPECT_EQ(strip.flag("showTfSome"), f.some);
+            EXPECT_EQ(strip.flag("showStyle"), f.style);
+            EXPECT_EQ(strip.flag("showSpecific"), f.specific);
+        }
+    };
+    const auto firstOverflow = [&](Mode mode) {
+        strip.model.setModeState(mode);
+        const int width = lastOverflowWidth(strip);
+        strip.model.setModeState({true, false, true});
+        strip.resize(1920);
+        return width;
+    };
+    EXPECT_EQ(layers->width(), 148);
+    EXPECT_EQ(firstOverflow({true, false, true}), 1100);
+    EXPECT_EQ(firstOverflow({false, true, false}), 722);
+    expectFits({{1920, true, false, true, true}, {1280, false, true, true, true},
+                {1146, false, false, true, true}, {900, false, false, true, false}});
+    for (const auto &[name, word] : std::vector<std::pair<const char *, const char *>>{
+             {"headerCandles", "Candles"}, {"headerHeatmap", "Heatmap"}, {"headerHeatmapExtend", "Extend"},
+             {"headerFootprint", "Footprint"}, {"headerProfiles", "MP"}}) {
+        strip.control(name)->setProperty("layerIcon", "");
+        strip.control(name)->setProperty("text", word);
+    }
+    strip.resize(1920);
+    EXPECT_EQ(layers->width(), 332) << "the words";
+    EXPECT_EQ(firstOverflow({true, false, true}), 1284);
+    EXPECT_EQ(firstOverflow({false, true, false}), 906);
+}
+
+// Nothing new collapses: at every width from 700 to 1920 px (step 20), in every layer mode
+// and with MP off and on, what the icon strip puts behind ">>" is a subset of what the word
+// strip put there at base c7a3b3b5 (measured with that commit's HeaderStrip.qml and the words
+// on the layer buttons; the words strip with today's fit rule would not be the base).
+TEST(ChartHeader, IconStripHidesNothingTheWordStripKeptAtAnyWidth) {
+    // The base word strip: below `both` style and the liquidity range were behind ">>", below
+    // `specific` the liquidity range, below `style` candle style alone (heatmap modes; without
+    // the heatmap there is no range and candle style left below `both`). MP adds 20 px.
+    const auto baseHidden = [](const Mode &mode, bool mp, int width) {
+        const int extra = mp ? 20 : 0;
+        if (!mode.heatmap) return std::pair{width <= 900 + extra, false};
+        if (width <= 920 + extra) return std::pair{true, true};
+        if (width <= 1160 + 2 * extra) return std::pair{false, true};
+        if (width <= 1280 + extra) return std::pair{true, false};
+        return std::pair{false, false};
+    };
+    StripView icons(1920);
+    icons.model.setLiquidityRange(0.01, 100, 0.05, 50);
+    int compared = 0, baseUsedMore = 0;
+    for (const Mode mode : {Mode{true, false, true}, Mode{true, true, true}, Mode{false, true, false}, Mode{false, false, true}})
+        for (const bool mp : {false, true}) {
+            icons.model.setModeState(mode);
+            icons.model.setProfileState(mp, "time");
+            for (int width = 700; width <= 1920; width += 20) {
+                SCOPED_TRACE(::testing::Message() << "width " << width << " heatmap=" << mode.heatmap
+                                                  << " footprint=" << mode.footprint << " candles=" << mode.candles
+                                                  << " mp=" << mp);
+                icons.resize(width);
+                const auto [baseStyle, baseSpecific] = baseHidden(mode, mp, width);
+                const bool style = icons.model.candleStyleInOverflow(), specific = icons.model.modeSpecificInOverflow();
+                EXPECT_TRUE(!style || baseStyle) << "candle style newly behind >>";
+                EXPECT_TRUE(!specific || baseSpecific) << "liquidity range newly behind >>";
+                ++compared;
+                baseUsedMore += (baseStyle && !style) || (baseSpecific && !specific);
+            }
+        }
+    EXPECT_EQ(compared, 8 * 62);
+    EXPECT_GT(baseUsedMore, 0) << "the icons keep groups on the strip that the words sent behind >>";
+}
+
 // ">>" appears exactly where the strip stops fitting, and lists something.
 TEST(ChartHeader, OverflowAppearsOnlyBelowTheExactFitBoundary) {
     StripView strip(3200);
@@ -1089,7 +1390,7 @@ TEST(ChartHeader, OneHiddenGroupIsTheOnlyOverflowEntryAndWideningRestoresIt) {
     const QStringList entries = menuEntries(narrow.model.overflowMenu());
     ASSERT_EQ(entries.size(), 1) << entries.join(",").toStdString();
     EXPECT_EQ(entries.first(), narrow.flag("showSpecific") ? "Candle style" : "Liquidity range")
-        << "the mode-specific group is kept first while it fits";
+        << "candle style is kept first while it fits";
     EXPECT_TRUE(wide.flag("noOverflow"));
     narrow.resize(1920);
     EXPECT_TRUE(narrow.flag("noOverflow"));
@@ -2134,6 +2435,91 @@ TEST(StockCandlesGpu, APannedCandleDoesNotPaintPastTheRightEdge) {
     EXPECT_GT(inside, 0) << "the candles draw inside the item";
     EXPECT_EQ(outside, 0) << "no candle pixel past the item's right edge";
     delete candles;
+    scene.renderFrame(&error);
+}
+
+// The header strip on the GPU in each icon style at 1x and 2x: every layer icon is
+// rasterised at device pixels and lands 1:1 on the frame (each opaque icon pixel equals the
+// SVG rendered at that pixel size, so nothing was scaled). SENTINEL_HEADER_SHOT_DIR saves
+// each frame as header-<style>-dpr<n>.png.
+TEST(ChartHeaderGpu, LayerIconsDrawAtDevicePixelsInEveryStyleAt1xAnd2x) {
+    if (const QString why = lab::gpuUnavailableReason(); !why.isEmpty())
+        GTEST_SKIP() << "GPU case skipped: " << why.toStdString();
+    lab::OffscreenQuick scene;
+    QString error;
+    const QSize logical(1280, 44);
+    ASSERT_TRUE(scene.create(logical, &error)) << error.toStdString();
+    scene.window()->setColor(QColor("#0F1114"));
+    HeaderStripModel model;
+    model.setModeState({true, false, true});
+    model.setProfileState(true, "time");
+    model.setHeatmapExtend(false);
+    model.setLiquidityRange(0.01, 100, 0.05, 50);
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/header/ChartHeader.qml"));
+    ASSERT_TRUE(component.isReady()) << component.errorString().toStdString();
+    std::unique_ptr<QQuickItem> header(qobject_cast<QQuickItem *>(component.create()));
+    ASSERT_TRUE(header);
+    header->setParentItem(scene.window()->contentItem());
+    header->setWidth(logical.width());
+    header->setProperty("model", QVariant::fromValue<QObject *>(&model));
+    const QString shots = qEnvironmentVariable("SENTINEL_HEADER_SHOT_DIR");
+    const auto render = [&] {
+        QImage image;
+        for (int i = 0; i < 4; ++i) {
+            QCoreApplication::processEvents();
+            image = scene.renderFrame(&error);
+        }
+        return image;
+    };
+    for (const double dpr : {1.0, 2.0}) {
+        ASSERT_TRUE(scene.setDevicePixelRatio(dpr, &error)) << error.toStdString();
+        emit scene.window()->screenChanged(scene.window()->screen());
+        for (const char *style : {"colorWhenOn", "monoAmber", "allColor"}) {
+            SCOPED_TRACE(::testing::Message() << style << " dpr " << dpr);
+            model.setHeaderIconStyle(style);
+            const QImage frame = render();
+            ASSERT_FALSE(frame.isNull()) << error.toStdString();
+            ASSERT_EQ(frame.width(), int(logical.width() * dpr));
+            if (!shots.isEmpty())
+                frame.save(QDir(shots).filePath(QString("header-%1-dpr%2.png").arg(style).arg(int(dpr))));
+            for (const char *name : {"headerCandles", "headerHeatmap", "headerHeatmapExtend", "headerFootprint", "headerProfiles"}) {
+                SCOPED_TRACE(name);
+                auto *button = model.control(name);
+                ASSERT_TRUE(button);
+                auto *icon = button->findChild<QQuickItem *>("layerIcon");
+                ASSERT_TRUE(icon);
+                const int px = int(20 * dpr);
+                ASSERT_EQ(icon->property("rasterSize").toSize(), QSize(px, px)) << "rasterised at device pixels";
+                const QPointF at = icon->mapToScene(QPointF(0, 0)) * dpr;
+                ASSERT_EQ(at, QPointF(std::round(at.x()), std::round(at.y()))) << "on whole device pixels";
+                const QImage want = HeaderSvgIcon::rasterize(
+                    icon->property("source").toString(), QSize(px, px),
+                    icon->property("tinted").toBool() ? icon->property("tint").value<QColor>() : QColor());
+                ASSERT_FALSE(want.isNull());
+                int opaque = 0, off = 0;
+                for (int y = 0; y < px; ++y)
+                    for (int x = 0; x < px; ++x) {
+                        const QRgb w = want.pixel(x, y);
+                        if (qAlpha(w) != 255) continue;
+                        ++opaque;
+                        const QRgb g = frame.pixel(int(at.x()) + x, int(at.y()) + y);
+                        const double o = icon->opacity();
+                        const QColor bg("#0D0F12");
+                        const auto near = [&](int got, int src, int back) {
+                            return std::abs(got - int(std::lround(src * o + back * (1 - o)))) <= 2;
+                        };
+                        if (!near(qRed(g), qRed(w), bg.red()) || !near(qGreen(g), qGreen(w), bg.green()) ||
+                            !near(qBlue(g), qBlue(w), bg.blue()))
+                            ++off;
+                    }
+                EXPECT_GE(opaque, 5 * dpr * dpr) << "the icon has solid pixels";
+                EXPECT_EQ(off, 0) << "every solid icon pixel is the SVG's own at device size (no scaling)";
+            }
+        }
+    }
+    header.reset();
     scene.renderFrame(&error);
 }
 

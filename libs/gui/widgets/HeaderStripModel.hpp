@@ -64,6 +64,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString liqToolTip READ liqToolTip NOTIFY rangeChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
+    Q_PROPERTY(QString headerIconStyle READ headerIconStyle NOTIFY headerIconStyleChanged)
 public:
     using TickSelectorState = chartheader::TickSelectorState;
     using ModeState = chartheader::ModeState;
@@ -196,6 +197,11 @@ public:
     Q_INVOKABLE void toggleFullscreen();
     Q_INVOKABLE void requestScreenshot();
 
+    // ---- layer icons: "colorWhenOn", "monoAmber" or "allColor" (the saved headerIconStyle;
+    // owner state, no intent signal)
+    QString headerIconStyle() const { return m_headerIconStyle; }
+    void setHeaderIconStyle(const QString &style);
+
     // ---- menus
     QMenu *chartMenu() const { return m_chartMenu; }
     QMenu *controlsMenu() const { return m_controlsMenu; }
@@ -251,6 +257,7 @@ signals:
     void rangeChanged();
     void profilesChanged();
     void fullscreenChanged();
+    void headerIconStyleChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -287,6 +294,7 @@ private:
     LiquidityRangeScale m_range;
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;
+    QString m_headerIconStyle = QStringLiteral("colorWhenOn");
     bool m_styleInOverflow = false;
     bool m_specificInOverflow = false;
 

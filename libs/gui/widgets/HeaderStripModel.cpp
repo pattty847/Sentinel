@@ -5,6 +5,7 @@
 #include "../config/TooltipHelp.hpp"
 #include "LogString.hpp"
 #include "SentinelLogging.hpp"
+#include "render/HeaderSvgIcon.hpp"
 #include <QAction>
 #include <QActionEvent>
 #include <QApplication>
@@ -487,14 +488,28 @@ void HeaderStripModel::buildControlsMenu() {
             &HeaderStripModel::profileSessionSelected);
     choices("Naked levels", "controlsProfileNaked", {{"off", "Off"}, {"poc", "nPOC"}, {"all", "nPOC+VA"}},
             &HeaderStripModel::profileNakedSelected);
-    // The strip's MP options button opens these four as sections of one menu.
-    for (const auto& [title, name] : Entries{{"Measure", "controlsProfileMeasure"}, {"Squares", "controlsProfileSquares"},
-                                              {"Session", "controlsProfileSession"}, {"Naked levels", "controlsProfileNaked"}}) {
+    // The strip's MP options button opens these four as sections of one menu; a section the
+    // owner's icon set draws (resources/icons/header) carries its colour icon.
+    struct Section { const char* title; const char* menu; const char* icon; };
+    for (const auto& [title, name, icon] : {Section{"Measure", "controlsProfileMeasure", nullptr},
+                                            Section{"Squares", "controlsProfileSquares", "squares"},
+                                            Section{"Session", "controlsProfileSession", "sessions"},
+                                            Section{"Naked levels", "controlsProfileNaked", "naked-levels"}}) {
         // A disabled title row, not addSection: the macOS style draws a section as a bare line.
         if (!m_profileMenu->isEmpty()) m_profileMenu->addSeparator();
         auto* heading = m_profileMenu->addAction(QString::fromLatin1(title));
         heading->setObjectName("headerProfileMenuSection");
         heading->setEnabled(false);
+        if (icon) {
+            initHeaderIconResources();
+            // The heading is disabled; its icon keeps its colours (no greyed Disabled mode).
+            const QString file = QStringLiteral(":/header-icons/color/%1.svg").arg(QLatin1String(icon));
+            QIcon pictured;
+            pictured.addFile(file, {}, QIcon::Normal);
+            pictured.addFile(file, {}, QIcon::Disabled);
+            heading->setIcon(pictured);
+            heading->setIconVisibleInMenu(true);
+        }
         for (auto* action : m_controlsMenu->findChild<QMenu*>(name)->actions()) m_profileMenu->addAction(action);
     }
     prepareControlsMenu(m_profileMenu); // popup focus handoff and W/S like every strip menu
@@ -855,6 +870,12 @@ void HeaderStripModel::setHeatmapExtend(bool on) {
 QString HeaderStripModel::profileTip() const {
     return QStringLiteral("Market profile options: %1, %2 squares, %3, naked levels %4")
         .arg(profileMeasureText(), m_profileSquares, profileSessionText(), profileNakedText());
+}
+
+void HeaderStripModel::setHeaderIconStyle(const QString &style) {
+    if (m_headerIconStyle == style) return;
+    m_headerIconStyle = style;
+    emit headerIconStyleChanged();
 }
 
 void HeaderStripModel::setProfileNaked(const QString& naked) {

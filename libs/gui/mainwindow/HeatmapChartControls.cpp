@@ -296,6 +296,9 @@ struct SizePreset {
 constexpr SizePreset kLabelSizes[] = {{"Small (13-15 px)", 13, 15}, {"Medium (13-18 px)", 13, 18},
                                       {"Large (16-22 px)", 16, 22}};
 const char *kCandleStyles[] = {"Candle", "Hollow", "Line"};
+// The owner's live A/B of the header's layer icons (headerIconStyle).
+constexpr std::pair<const char *, const char *> kHeaderIconStyles[] = {
+    {"colorWhenOn", "Colour when on"}, {"monoAmber", "Mono, amber when on"}, {"allColor", "Colour always"}};
 constexpr int kLadderWidths[] = {60, 90, 120, 180, 240};
 constexpr double kWallMultiples[] = {2, 3, 4, 6, 8};
 } // namespace
@@ -420,6 +423,18 @@ void HeatmapChartControls::buildChartMenu() {
         a->setData(i);
         candleGroup->addAction(a);
     }
+    QMenu *icons = menu->addMenu("Header icons");
+    icons->setObjectName("chartMenuHeaderIcons");
+    auto *iconGroup = new QActionGroup(icons);
+    for (const auto &[style, text] : kHeaderIconStyles) {
+        QAction *a = add(icons, text, "chartMenuHeaderIconStyle", [this, style = QString::fromLatin1(style)] {
+            if (const auto error = m_model->apply({{"headerIconStyle", style}}); !error.isEmpty())
+                sLog_Warning("Header icon style rejected: " << error);
+        });
+        a->setCheckable(true);
+        a->setData(QString::fromLatin1(style));
+        iconGroup->addAction(a);
+    }
     menu->addSeparator();
     add(menu, "Save chart screenshot", "chartMenuScreenshot", hook(m_hooks.screenshot));
     QMenu *layouts = menu->addMenu("Layouts");
@@ -478,6 +493,8 @@ void HeatmapChartControls::refreshChartMenu() {
         } else if (name == "chartMenuCandleStylePreset") {
             a->setChecked(m_renderer && m_renderer->candles()->candleStyle() == a->data().toInt());
             a->setEnabled(bool(m_renderer));
+        } else if (name == "chartMenuHeaderIconStyle") {
+            a->setChecked(a->data().toString() == QString::fromStdString(s.headerIconStyle));
         }
     }
 }
@@ -614,6 +631,7 @@ void HeatmapChartControls::syncNow() {
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
         m_header->setHeatmapExtend(s.extendHeatmap);
+        m_header->setHeaderIconStyle(QString::fromStdString(s.headerIconStyle));
         m_header->setProfileNaked(QString::fromStdString(s.profileNaked));
         if (m_renderer) m_header->setCandleStyle(m_renderer->candles()->candleStyle());
     }
