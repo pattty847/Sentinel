@@ -532,7 +532,7 @@ std::vector<Scene> scenes() {
     // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, title,
     // histogram split) over one and two sessions, and its far-zoom fallback to blocks. 24: the
     // trading-session split, close enough for the per-profile level labels; 25: the same with the
-    // profiles reaching the pane top, so the titles hold to the pane top. 26-27: naked levels over
+    // profiles reaching the pane top, so the titles hold to the pane top. 28-29: naked levels over
     // four drifting days: open, touched and unresolved lines with tags in blocks (all levels),
     // and the POC lines over squares.
     const ProfileScene profiles[]{
@@ -546,8 +546,8 @@ std::vector<Scene> scenes() {
         {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo},
         {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true},
         {"25.profiles-tpo-session-split-top", 1, 265, false, Measure::Time, Look::Tpo, true},
-        {"26.profiles-naked-far", 6, 800, false, Measure::Time, Look::Tpo, false, 120, profile_render::Naked::All},
-        {"27.profiles-naked-squares", 2, 800, false, Measure::Time, Look::Tpo, false, 36, profile_render::Naked::Poc}};
+        {"28.profiles-naked-far", 6, 800, false, Measure::Time, Look::Tpo, false, 120, profile_render::Naked::All},
+        {"29.profiles-naked-squares", 2, 800, false, Measure::Time, Look::Tpo, false, 36, profile_render::Naked::Poc}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
         static std::list<std::string> names;
