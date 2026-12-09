@@ -1,5 +1,6 @@
 #include "HeaderSvgIcon.hpp"
 #include "themes/HeaderMenuStyle.hpp"
+#include <QComboBox>
 #include <QFile>
 #include <QGuiApplication>
 #include <QHash>
@@ -55,6 +56,46 @@ QIcon headerMenuIcon(const QString &name, const QString &root) {
             icon.addPixmap(QPixmap::fromImage(image), mode);
         }
     return icon;
+}
+
+void addIconChoice(QComboBox *combo, const QString &name, const QString &icon, const QVariant &data,
+                   const QString &root) {
+    const QIcon pictured = headerMenuIcon(icon, root);
+    if (pictured.isNull()) {
+        combo->addItem(name, data);
+        return;
+    }
+    combo->setIconSize(QSize(headertokens::menuIconPx, headertokens::menuIconPx));
+    combo->addItem(pictured, QString(), data);
+    const int index = combo->count() - 1;
+    combo->setItemData(index, name, Qt::ToolTipRole);
+    combo->setItemData(index, name, Qt::AccessibleTextRole);
+    // The helper owns the combo's accessible name only while the caller has not set one: it is
+    // empty or still the name the helper last gave. A caller's name (set before the choices or
+    // later) stays, and the current choice is announced in the accessible description instead
+    // (again only while that is empty or the helper's). A text choice clears what the helper set.
+    static constexpr char kNamed[] = "sentinelIconChoiceName", kDescribed[] = "sentinelIconChoiceDescription";
+    const auto nameCurrent = [combo] {
+        const bool iconOnly = combo->currentIndex() >= 0 && combo->currentText().isEmpty();
+        const QString current = iconOnly ? combo->currentData(Qt::AccessibleTextRole).toString() : QString();
+        const QString named = combo->property(kNamed).toString(), described = combo->property(kDescribed).toString();
+        const bool ownsName = combo->accessibleName().isEmpty() || combo->accessibleName() == named;
+        const bool ownsDescription =
+            combo->accessibleDescription().isEmpty() || combo->accessibleDescription() == described;
+        const QString name = ownsName ? current : QString();
+        const QString description = ownsName ? QString() : current;
+        if (ownsName && combo->accessibleName() != name) combo->setAccessibleName(name);
+        combo->setProperty(kNamed, ownsName ? name : QString());
+        if (ownsDescription) {
+            if (combo->accessibleDescription() != description) combo->setAccessibleDescription(description);
+            combo->setProperty(kDescribed, description);
+        }
+    };
+    if (!combo->property("sentinelIconChoiceHooked").toBool()) {
+        combo->setProperty("sentinelIconChoiceHooked", true);
+        QObject::connect(combo, &QComboBox::currentIndexChanged, combo, nameCurrent);
+    }
+    nameCurrent();
 }
 
 HeaderSvgIcon::HeaderSvgIcon(QQuickItem *parent) : QQuickItem(parent) {

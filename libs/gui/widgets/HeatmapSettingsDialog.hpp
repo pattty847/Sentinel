@@ -76,6 +76,9 @@ public:
     // The size to open at: the saved size if it is a sane QSize (else 600x720),
     // clamped to the screen's available area.
     static QSize restoredSize(const QVariant &saved, const QRect &available);
+    // The fixed width a form field gets: 64, 96 or 128 px, a combo wider when its widest
+    // choice (text, icon or both) needs it. The dialog sizes every field with it; tests measure.
+    static int fieldWidth(QWidget *field);
 
 protected:
     void hideEvent(QHideEvent *event) override; // remembers the dialog's size

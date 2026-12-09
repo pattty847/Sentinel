@@ -10,7 +10,10 @@
 #include <QQuickItem>
 #include <QSize>
 #include <QString>
+#include <QVariant>
 #include <QtQml/qqmlregistration.h>
+
+class QComboBox;
 
 // Registers the icon resources (:/header-icons, a static library's resource): every user
 // calls it before loading one (idempotent).
@@ -28,6 +31,21 @@ QString headerIconPath(const QString &name, const QString &root = headerIconRoot
 // pixel ratio so no pixmap is scaled. A null icon when the resource does not exist, so an
 // entry can take an icon the moment its SVG is added (Tick, Palette: TOKENS.md).
 QIcon headerMenuIcon(const QString &name, const QString &root = headerIconRoot());
+
+// A choice that has an icon in the owner's set shows the icon, not its name (owner
+// 2026-12-09): appends `name` to `combo` as an icon-only item (headerMenuIcon(icon, root), at
+// menuIconPx, empty display text) with `name` as its tooltip and accessible text, or as a plain
+// text item while the SVG does not exist, so an icon added later is taken with no code change.
+// While the current item is icon-only the combo announces that item's name (the closed combo
+// shows no text a screen reader could read): as its accessible name, or as its accessible
+// description when the caller named the combo (that name is not overwritten). It follows
+// currentIndexChanged, so set the index without a QSignalBlocker on the combo.
+// Limit: the helper tells its own name or description from the caller's by text alone. A caller
+// that names or describes the combo must not use one of its choice names: a text equal to the
+// one the helper last set is taken as the helper's own and replaced or cleared on the next
+// selection (test AnIconChoiceComboTakesACallerNameEqualToAChoiceAsItsOwn).
+void addIconChoice(QComboBox *combo, const QString &name, const QString &icon, const QVariant &data = {},
+                   const QString &root = headerIconRoot());
 
 class HeaderSvgIcon : public QQuickItem {
     Q_OBJECT

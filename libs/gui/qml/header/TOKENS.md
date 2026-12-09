@@ -92,6 +92,12 @@ owner's style (24-unit grid, 1.5-unit strokes, the set's red `#F6465D` and green
 owner may replace them. MP's options menu shows the set's colour icons on its Squares, Session and
 Naked levels headings.
 
+A choice whose name has an icon in the set shows the icon instead of the name (owner 2026-12-09):
+`addIconChoice` (`HeaderSvgIcon.hpp`) makes a combo item icon-only at 16 px, with the name as its
+tooltip and accessible text and, while current, as the closed combo's accessible name. Without the
+SVG the item is the name, so adding the file is the whole change. Settings > Chart > Candles >
+Style uses it for Candle, Hollow and Line.
+
 ## Layer menus
 
 Each layer's chevron opens its options as a native QMenu under the chevron, live while the layer

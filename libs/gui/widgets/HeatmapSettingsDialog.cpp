@@ -2,6 +2,7 @@
 #include "../config/TooltipHelp.hpp"
 #include "TableChrome.hpp"
 #include "../UnifiedGridRenderer.h"
+#include "../render/HeaderSvgIcon.hpp"
 #include "../render/heatmap/HeatmapSettingsModel.hpp"
 #include "SentinelLogging.hpp"
 #include "TpoStyleEditor.hpp"
@@ -25,6 +26,7 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScreen>
@@ -43,6 +45,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace {
 constexpr uint64_t MiB = 1ull << 20, KiB = 1ull << 10;
@@ -99,12 +102,16 @@ QString dialogStyle() {
 // the searchable time zone also leaves room for its editor and IANA IDs.
 constexpr int kFieldHeight = 24, kFieldChrome = 30; // 6 px inset, 22 px chevrons, 2 px border
 constexpr int kFieldWidths[] = {64, 96, 128};
+// A combo item's content is its text plus, when it has one, its icon and the 4 px gap Qt puts
+// after it (QComboBox's own size hint): an icon-only choice (addIconChoice) is the icon alone.
 int fieldTextWidth(const QWidget *field) {
     const QFontMetrics metrics(field->font());
     int widest = 0;
     const auto take = [&](const QString &text) { widest = std::max(widest, metrics.horizontalAdvance(text)); };
     if (auto *combo = qobject_cast<const QComboBox *>(field)) {
-        for (int i = 0; i < combo->count(); ++i) take(combo->itemText(i));
+        for (int i = 0; i < combo->count(); ++i)
+            widest = std::max(widest, metrics.horizontalAdvance(combo->itemText(i))
+                                          + (combo->itemIcon(i).isNull() ? 0 : combo->iconSize().width() + 4));
         take(combo->placeholderText());
     } else if (auto *spin = qobject_cast<const QSpinBox *>(field)) {
         for (int v : {spin->minimum(), spin->maximum()}) take(spin->prefix() + QString::number(v) + spin->suffix());
@@ -115,7 +122,7 @@ int fieldTextWidth(const QWidget *field) {
     }
     return widest;
 }
-void sizeField(QWidget *field) {
+int formFieldWidth(QWidget *field) {
     const int textWidth = fieldTextWidth(field);
     int need = textWidth + kFieldChrome;
     auto *combo = qobject_cast<QComboBox *>(field);
@@ -135,8 +142,9 @@ void sizeField(QWidget *field) {
     // The editable combo also reserves space inside its line edit; leave room
     // for those insets and the cursor as well as the outer field chrome.
     if (field->objectName() == "timeZoneId") width = std::max(width, need + kFieldChrome);
-    field->setFixedSize(width, kFieldHeight);
+    return width;
 }
+void sizeField(QWidget *field) { field->setFixedSize(formFieldWidth(field), kFieldHeight); }
 void applyFieldStyle(QWidget *page) {
     for (auto *field : page->findChildren<QWidget *>()) {
         if (!qobject_cast<QComboBox *>(field) && !qobject_cast<QAbstractSpinBox *>(field)) continue;
@@ -469,7 +477,8 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
         // menu, Agent API) without echoing them back.
         connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, [this] {
             if (!m_renderer) return;
-            const QSignalBlocker block(m_candleStyle);
+            // m_loading, not a signal blocker: the combo's icon-only choice must still name itself.
+            const QScopedValueRollback loading(m_loading, true);
             m_candleStyle->setCurrentIndex(std::clamp(m_renderer->candles()->candleStyle(), 0, 2));
         });
         connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, [this] {
@@ -655,7 +664,8 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     auto *candleForm = new QFormLayout(candles);
     m_candleStyle = new QComboBox(candles);
     m_candleStyle->setObjectName("candleStyle");
-    m_candleStyle->addItems({"Candle", "Hollow", "Line"});
+    for (const auto &style : chartheader::kCandleStyles) // icons, the name as tooltip and accessible name
+        addIconChoice(m_candleStyle, style.name, style.icon);
     candleForm->addRow("Style", m_candleStyle);
     m_candleUpColor = new QPushButton(candles);
     m_candleUpColor->setObjectName("candleUpColor");
@@ -703,7 +713,14 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     TooltipHelp::instance().setToolTip(m_labelCurrencySymbol, {}, "Show a dollar sign before USD liquidity numbers in heatmap cells.");
     describe(form, m_tradesAboveCandles, m_tradesAboveCandles->toolTip());
     describe(form, m_showPriceLine, m_showPriceLine->toolTip());
-    describe(candleForm, m_candleStyle, "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view. Saved per chart; also in the header's Candles menu.");
+    const QString styleHelp = "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view. Saved per chart; also in the header's Candles menu.";
+    describe(candleForm, m_candleStyle, styleHelp);
+    // The closed combo shows only the style's icon: its quiet tooltip names the style.
+    const auto nameStyle = [this, styleHelp] {
+        TooltipHelp::instance().setToolTip(m_candleStyle, m_candleStyle->currentData(Qt::ToolTipRole).toString(), styleHelp);
+    };
+    connect(m_candleStyle, &QComboBox::currentIndexChanged, this, nameStyle);
+    nameStyle();
     describe(candleForm, m_candleUpColor, "Choose the colour for candles that close at or above their open. Change it to make up bars easier to spot.");
     describe(candleForm, m_candleDownColor, "Choose the colour for candles that close below their open. Change it to make down bars easier to spot.");
     const QString wickHelp = "Use a fixed wick colour to separate highs and lows from candle bodies, or Use body colour to match each bar.";
@@ -1275,6 +1292,8 @@ void HeatmapSettingsDialog::showStatus(const QString &text, bool error) {
 }
 
 QString HeatmapSettingsDialog::statusText() const { return m_status->text(); }
+
+int HeatmapSettingsDialog::fieldWidth(QWidget *field) { return formFieldWidth(field); }
 
 QSize HeatmapSettingsDialog::restoredSize(const QVariant &saved, const QRect &available) {
     constexpr int kMaxSide = 16384; // larger than any display: a corrupt value

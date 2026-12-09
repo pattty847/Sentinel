@@ -49,6 +49,7 @@
 #include <QDockWidget>
 #include <QSet>
 #include <QCheckBox>
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QStandardItemModel>
 #include <QDoubleSpinBox>
@@ -1033,6 +1034,172 @@ TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
     EXPECT_EQ(colourAt(tick->icon()), QColor("#2EBD85")) << "the dropped SVG, in its own colours";
     EXPECT_EQ(colourAt(palette->icon()), QColor("#F6465D"));
     EXPECT_TRUE(model.footprintMenu()->actions().contains(tick)) << "the one Tick entry, in every menu that has it";
+}
+
+// A choice with an icon in the owner's set shows the icon, not its name (owner 2026-12-09), and
+// a name with no SVG yet stays text until the SVG is added (no code change): addIconChoice over
+// the Tick/Palette drop fixture and over a folder with neither.
+TEST(ChartHeader, AChoiceIsItsIconWhenItsSvgExistsElseItsName) {
+    const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
+    ASSERT_TRUE(drop.ok) << "the fixture resource";
+    QComboBox none;
+    addIconChoice(&none, "Tick", "tick", 7, ":/test-header-icon-none");
+    EXPECT_EQ(none.itemText(0), "Tick") << "no SVG: the name";
+    EXPECT_TRUE(none.itemIcon(0).isNull());
+    EXPECT_EQ(none.itemData(0).toInt(), 7);
+    EXPECT_TRUE(none.accessibleName().isEmpty()) << "a text choice names itself";
+    QComboBox dropped;
+    addIconChoice(&dropped, "Tick", "tick", 7, ":/test-header-icon-drop");
+    addIconChoice(&dropped, "Fire", "no-such-icon", 8, ":/test-header-icon-drop");
+    EXPECT_TRUE(dropped.itemText(0).isEmpty()) << "the SVG: the icon alone";
+    ASSERT_FALSE(dropped.itemIcon(0).isNull());
+    EXPECT_EQ(dropped.itemIcon(0).pixmap(QSize(16, 16), 1.0).toImage().pixelColor(8, 8), QColor("#2EBD85"))
+        << "the dropped SVG, in its own colours";
+    EXPECT_EQ(dropped.iconSize(), QSize(16, 16)) << "drawn at the menu icon size";
+    EXPECT_EQ(dropped.itemData(0, Qt::ToolTipRole).toString(), "Tick");
+    EXPECT_EQ(dropped.itemData(0, Qt::AccessibleTextRole).toString(), "Tick");
+    EXPECT_EQ(dropped.itemData(0).toInt(), 7);
+    EXPECT_EQ(dropped.accessibleName(), "Tick") << "the closed combo shows no text: its name is the choice's";
+    dropped.setCurrentIndex(1);
+    EXPECT_EQ(dropped.currentText(), "Fire");
+    EXPECT_TRUE(dropped.accessibleName().isEmpty()) << "a text choice: the name given for the icon is cleared";
+    dropped.setCurrentIndex(0);
+    EXPECT_EQ(dropped.accessibleName(), "Tick");
+    EXPECT_TRUE(dropped.accessibleDescription().isEmpty()) << "the name announces the choice";
+}
+
+// The helper names an icon-only combo only while the caller has not: a name the caller set
+// before the choices, or later, survives every selection, and the current choice is then
+// announced in the accessible description. An unnamed combo still announces it as its name.
+TEST(ChartHeader, AnIconChoiceComboKeepsTheNameItsCallerGaveIt) {
+    const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
+    ASSERT_TRUE(drop.ok) << "the fixture resource";
+    const QString root = ":/test-header-icon-drop";
+    const auto fill = [&](QComboBox &combo) {
+        addIconChoice(&combo, "Tick", "tick", {}, root);
+        addIconChoice(&combo, "Palette", "palette", {}, root);
+        ASSERT_TRUE(combo.itemText(0).isEmpty() && combo.itemText(1).isEmpty()) << "both icon-only";
+    };
+    // Named before its choices.
+    QComboBox named;
+    named.setAccessibleName("Chart look");
+    fill(named);
+    EXPECT_EQ(named.accessibleName(), "Chart look");
+    EXPECT_EQ(named.accessibleDescription(), "Tick");
+    named.setCurrentIndex(1);
+    EXPECT_EQ(named.accessibleName(), "Chart look") << "a selection keeps the caller's name";
+    EXPECT_EQ(named.accessibleDescription(), "Palette");
+    // Renamed after the helper named it.
+    QComboBox renamed;
+    fill(renamed);
+    EXPECT_EQ(renamed.accessibleName(), "Tick");
+    renamed.setAccessibleName("Chart look");
+    renamed.setCurrentIndex(1);
+    EXPECT_EQ(renamed.accessibleName(), "Chart look") << "the later name survives the next selection";
+    EXPECT_EQ(renamed.accessibleDescription(), "Palette");
+    renamed.setCurrentIndex(0);
+    EXPECT_EQ(renamed.accessibleName(), "Chart look");
+    EXPECT_EQ(renamed.accessibleDescription(), "Tick");
+    // Unnamed: the current choice is the name.
+    QComboBox unnamed;
+    fill(unnamed);
+    unnamed.setCurrentIndex(1);
+    EXPECT_EQ(unnamed.accessibleName(), "Palette");
+    EXPECT_TRUE(unnamed.accessibleDescription().isEmpty());
+}
+
+// The documented limit of addIconChoice (HeaderSvgIcon.hpp): ownership is told by text alone,
+// so a caller name or description equal to the choice name the helper last set is taken as the
+// helper's own and follows the selection. Pinned so that changing it is a deliberate decision.
+TEST(ChartHeader, AnIconChoiceComboTakesACallerNameEqualToAChoiceAsItsOwn) {
+    const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
+    ASSERT_TRUE(drop.ok) << "the fixture resource";
+    const QString root = ":/test-header-icon-drop";
+    QComboBox combo;
+    addIconChoice(&combo, "Tick", "tick", {}, root);
+    addIconChoice(&combo, "Palette", "palette", {}, root);
+    ASSERT_EQ(combo.accessibleName(), "Tick");
+    combo.setAccessibleName("Tick"); // the caller's, but the same text as the helper's
+    combo.setCurrentIndex(1);
+    EXPECT_EQ(combo.accessibleName(), "Palette") << "taken as the helper's own: replaced";
+    EXPECT_TRUE(combo.accessibleDescription().isEmpty());
+    // The same for a description: a caller-named combo whose description equals the choice.
+    QComboBox named;
+    named.setAccessibleName("Chart look");
+    addIconChoice(&named, "Tick", "tick", {}, root);
+    addIconChoice(&named, "Palette", "palette", {}, root);
+    ASSERT_EQ(named.accessibleDescription(), "Tick");
+    named.setAccessibleDescription("Tick");
+    named.setCurrentIndex(1);
+    EXPECT_EQ(named.accessibleName(), "Chart look");
+    EXPECT_EQ(named.accessibleDescription(), "Palette") << "taken as the helper's own: replaced";
+}
+
+// Settings > Chart > Candles > Style: each candle style is its colour icon, not its name (owner
+// 2026-12-09). The name is the choice's tooltip and accessible text, and while it is current the
+// closed combo's accessible name and quiet tooltip; a pick still reaches the chart and is saved
+// under candleStyle.
+TEST(ChartHeader, SettingsCandleStyleChoicesAreIconsNamedForTooltipsAndScreenReaders) {
+    TempStore t;
+    HeatmapSettingsModel settings(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&settings);
+    controls.setRenderer(&renderer);
+    auto &help = TooltipHelp::instance();
+    const bool explanatory = help.explanatory();
+    help.setExplanatory(false);
+    QAccessible::setActive(true);
+    const auto restore = qScopeGuard([&] {
+        QAccessible::setActive(false);
+        help.setExplanatory(explanatory);
+    });
+    HeatmapSettingsDialog dialog(&settings, &renderer);
+    auto *combo = dialog.findChild<QComboBox *>("candleStyle");
+    ASSERT_TRUE(combo);
+    const QStringList names{"Candle", "Hollow", "Line"}, icons{"candles", "candles-hollow", "candles-line"};
+    ASSERT_EQ(combo->count(), 3);
+    const auto pixels = [](const QIcon &icon) { return icon.pixmap(QSize(16, 16), 1.0).toImage(); };
+    for (int i = 0; i < 3; ++i) {
+        SCOPED_TRACE(names[i].toStdString());
+        EXPECT_TRUE(combo->itemText(i).isEmpty()) << "no text";
+        ASSERT_FALSE(combo->itemIcon(i).isNull());
+        EXPECT_EQ(pixels(combo->itemIcon(i)), pixels(headerMenuIcon(icons[i]))) << "the header's colour icon";
+        EXPECT_EQ(combo->itemData(i, Qt::ToolTipRole).toString(), names[i]);
+        EXPECT_EQ(combo->itemData(i, Qt::AccessibleTextRole).toString(), names[i]);
+    }
+    // The open list reads each choice's name.
+    QAccessibleInterface *list = QAccessible::queryAccessibleInterface(combo->view());
+    ASSERT_TRUE(list);
+    QStringList read;
+    for (int i = 0; i < list->childCount(); ++i)
+        if (QAccessibleInterface *cell = list->child(i); cell && cell->role() == QAccessible::ListItem)
+            read << cell->text(QAccessible::Name);
+    EXPECT_EQ(read, names);
+    // The closed combo names its current style.
+    QAccessibleInterface *closed = QAccessible::queryAccessibleInterface(combo);
+    ASSERT_TRUE(closed);
+    EXPECT_EQ(combo->currentIndex(), 0);
+    EXPECT_EQ(combo->accessibleName(), "Candle");
+    EXPECT_EQ(closed->text(QAccessible::Name), "Candle");
+    EXPECT_EQ(combo->toolTip(), "Candle");
+    combo->setCurrentIndex(1);
+    EXPECT_EQ(closed->text(QAccessible::Name), "Hollow");
+    EXPECT_EQ(combo->toolTip(), "Hollow");
+    // The pick reaches the chart and is saved under the same key.
+    QCoreApplication::processEvents();
+    controls.syncNow();
+    EXPECT_EQ(renderer.candles()->candleStyle(), 1);
+    EXPECT_EQ(t.reload().candleStyle, "hollow");
+    combo->setCurrentIndex(2);
+    QCoreApplication::processEvents();
+    controls.syncNow();
+    EXPECT_EQ(t.reload().candleStyle, "line");
+    EXPECT_EQ(closed->text(QAccessible::Name), "Line");
+    // A chart change elsewhere shows here, named.
+    renderer.candles()->setCandleStyle(0);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(combo->currentIndex(), 0);
+    EXPECT_EQ(combo->accessibleName(), "Candle");
 }
 
 // Evidence shots, only with SENTINEL_HEADER_SHOT_DIR (skipped otherwise): the strip at 1920 and

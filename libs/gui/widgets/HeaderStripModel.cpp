@@ -26,11 +26,11 @@
 #include <QWindow>
 #include <algorithm>
 #include <functional>
+#include <iterator>
 
 namespace {
 constexpr int64_t kTimeframesMs[] = {100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000};
-constexpr const char *kCandleStyles[] = {"Candle", "Hollow", "Line"};
-constexpr const char *kCandleIcons[] = {"candles", "candles-hollow", "candles-line"};
+using chartheader::kCandleStyles;
 // The footprint's dust threshold presets (quote); another saved value shows as its own row.
 constexpr double kDustPresets[] = {0, 500, 1000, 2500, 10000, 50000};
 const QString kUnservedTip = QStringLiteral("Not built yet: larger timeframes will be rolled up from 1m");
@@ -334,9 +334,9 @@ QString HeaderStripModel::tickToolTip() const {
 }
 
 // ----------------------------------------------------------------- candle style
-QString HeaderStripModel::candleStyleText() const { return QString::fromLatin1(kCandleStyles[m_candleStyle]); }
+QString HeaderStripModel::candleStyleText() const { return QString::fromLatin1(kCandleStyles[m_candleStyle].name); }
 
-QString HeaderStripModel::candlesIcon() const { return QString::fromLatin1(kCandleIcons[m_candleStyle]); }
+QString HeaderStripModel::candlesIcon() const { return QString::fromLatin1(kCandleStyles[m_candleStyle].icon); }
 
 QString HeaderStripModel::candlesMenuTip() const {
     return QStringLiteral("Candle style: %1").arg(candleStyleText());
@@ -558,8 +558,9 @@ void HeaderStripModel::buildControlsMenu() {
     // The candle styles: also the Candles layer menu's entries (shared actions).
     m_stylesMenu = menuNamed(m_controlsMenu, "Candle style", "controlsCandleStyles");
     auto *styles = new QActionGroup(m_stylesMenu);
-    for (int i = 0; i < 3; ++i) {
-        QAction *action = m_stylesMenu->addAction(headerMenuIcon(QString::fromLatin1(kCandleIcons[i]), m_iconRoot), kCandleStyles[i]);
+    for (int i = 0; i < int(std::size(kCandleStyles)); ++i) {
+        QAction *action = m_stylesMenu->addAction(headerMenuIcon(QString::fromLatin1(kCandleStyles[i].icon), m_iconRoot),
+                                                  kCandleStyles[i].name);
         action->setObjectName("controlsCandleStyle");
         action->setData(i);
         action->setCheckable(true);
@@ -567,7 +568,7 @@ void HeaderStripModel::buildControlsMenu() {
         styles->addAction(action);
         connect(action, &QAction::triggered, this, [this, i] {
             if (!m_chartAttached) return;
-            sLog_App("ui: header candle style=" << kCandleStyles[i]);
+            sLog_App("ui: header candle style=" << kCandleStyles[i].name);
             setCandleStyle(i);
             emit candleStyleSelected(i);
         });
