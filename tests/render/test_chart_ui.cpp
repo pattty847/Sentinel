@@ -2238,7 +2238,8 @@ TEST(ChartTooltips, SharedQmlTooltipStaysBesidePointerAtRightEdge) {
             }
         }
     )", QUrl("test:chart-tooltip"));
-    QTRY_VERIFY_WITH_TIMEOUT(!component.isLoading(), 3000);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !component.isLoading(); }, 3000))
+        << "shared QML tooltip component to finish loading";
     ASSERT_TRUE(component.isReady()) << component.errorString().toStdString();
     std::unique_ptr<QObject> root(component.create());
     ASSERT_TRUE(root) << component.errorString().toStdString();
@@ -2284,7 +2285,8 @@ TEST(ChartTooltips, SharedQmlTooltipColoursComeFromTheTheme) {
             ChartToolTip { objectName: "tip"; parent: root; text: "x" }
         }
     )", QUrl("test:chart-tooltip-theme"));
-    QTRY_VERIFY_WITH_TIMEOUT(!component.isLoading(), 3000);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !component.isLoading(); }, 3000))
+        << "themed QML tooltip component to finish loading";
     ASSERT_TRUE(component.isReady()) << component.errorString().toStdString();
     std::unique_ptr<QObject> root(component.create());
     ASSERT_TRUE(root) << component.errorString().toStdString();
