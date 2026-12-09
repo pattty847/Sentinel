@@ -33,6 +33,8 @@
 #include <QStandardItemModel>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStyle>
+#include <QStyleOptionComboBox>
 #include <QTabWidget>
 #include <QTabBar>
 #include <QTableWidget>
@@ -92,9 +94,9 @@ QString dialogStyle() {
         "QTabBar::tab:hover { color: @text; }"));
 }
 
-// Fields: one height and three widths (the smallest that fits the longest
-// choice or value), except the searchable time zone, which fits its IANA IDs,
-// and tables, which size their own cells.
+// Fields share one height and three preferred widths. Combos may grow beyond
+// the largest width to fit every choice with their styled arrow and padding;
+// the searchable time zone also leaves room for its editor and IANA IDs.
 constexpr int kFieldHeight = 24, kFieldChrome = 30; // 6 px inset, 22 px chevrons, 2 px border
 constexpr int kFieldWidths[] = {64, 96, 128};
 int fieldTextWidth(const QWidget *field) {
@@ -113,10 +115,22 @@ int fieldTextWidth(const QWidget *field) {
     return widest;
 }
 void sizeField(QWidget *field) {
-    const int need = fieldTextWidth(field) + kFieldChrome;
+    const int textWidth = fieldTextWidth(field);
+    int need = textWidth + kFieldChrome;
+    auto *combo = qobject_cast<QComboBox *>(field);
+    if (combo) {
+        combo->ensurePolished();
+        QStyleOptionComboBox option;
+        option.initFrom(combo);
+        option.editable = combo->isEditable();
+        option.currentText = combo->currentText();
+        need = combo->style()->sizeFromContents(QStyle::CT_ComboBox, &option,
+                                                QSize(textWidth, kFieldHeight), combo).width();
+    }
     int width = kFieldWidths[std::size(kFieldWidths) - 1];
     for (int w : kFieldWidths)
         if (need <= w) { width = w; break; }
+    if (combo) width = std::max(width, need);
     // The editable combo also reserves space inside its line edit; leave room
     // for those insets and the cursor as well as the outer field chrome.
     if (field->objectName() == "timeZoneId") width = std::max(width, need + kFieldChrome);
@@ -434,6 +448,8 @@ HeatmapSettingsDialog::HeatmapSettingsDialog(heatmap::HeatmapSettingsModel *mode
     // After buildUi: rules select on object names and roles, which a widget
     // polished before it was named would miss.
     setStyleSheet(dialogStyle());
+    for (int i = 0; i < m_tabs->count(); ++i)
+        applyFieldStyle(static_cast<QScrollArea *>(m_tabs->widget(i))->widget());
     // Resizable; the size the user left it at comes back next time.
     resize(restoredSize(sizeSettings().value(kSizeKey), screen() ? screen()->availableGeometry() : QRect()));
     connect(&chart::TradeBubbleStyleChanges::instance(), &chart::TradeBubbleStyleChanges::changed,
@@ -492,7 +508,7 @@ void HeatmapSettingsDialog::buildUi() {
     m_tabs->addTab(scrollTab(buildDebugTab(), "debugSettingsScroll"), "Debug");
     m_tabs->addTab(scrollTab(buildTpoTab(), "tpoSettingsScroll"), "TPO");
     for (int i = 0; i < m_tabs->count(); ++i)
-        for (auto *pass : {applyFormGrid, applyFieldStyle}) pass(static_cast<QScrollArea *>(m_tabs->widget(i))->widget());
+        applyFormGrid(static_cast<QScrollArea *>(m_tabs->widget(i))->widget());
     for (int i = 0; i < m_tabs->count(); ++i)
         m_tabs->setTabToolTip(i, m_tabs->tabText(i) == "Budgets"
             ? QStringLiteral("Open memory settings. The GPU group is for this chart; the RAM group applies to all charts.")
