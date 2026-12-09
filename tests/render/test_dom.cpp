@@ -1365,7 +1365,8 @@ TEST_F(DomDock, QuietConnectedBookRetainsLastChangeAgeAndDetectsDisconnect) {
                status.section("last change ", 1).section(" s", 0, 0).toDouble() >= 60.0;
     };
     ASSERT_TRUE(QTest::qWaitFor([&] { return agedLive(); }, 2000))
-        << "the DOM freshness label to show an aged live book";
+        << "the DOM freshness label to show an aged live book (got: "
+        << label("domFreshness").toStdString() << ")";
     timer->stop();
     for (int i = 0; i < 100; ++i) {
         // Like the real replica: identical updates advance getLastUpdate but
