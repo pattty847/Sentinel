@@ -39,12 +39,6 @@ FrameContext build(const QRectF& boundingRect,
                                         chart_raster::devicePixels(boundingRect.height(), surfaceDpr) / surfaceDpr));
     frame.presentationTimeMs = clock ? clock() : QDateTime::currentMSecsSinceEpoch();
     frame.time.activeTimeframeMs = activeTimeframeMs;
-    if (activeTimeframeMs > 0) {
-        const int64_t now = frame.presentationTimeMs;
-        // Integer division truncates toward zero; boundaries floor, also before epoch.
-        frame.time.boundarySequence = now / activeTimeframeMs - (now % activeTimeframeMs < 0);
-        frame.time.currentBoundaryStartMs = frame.time.boundarySequence * activeTimeframeMs;
-    }
     frame.overlays = overlays;
     frame.viewport = viewportSnapshot(viewState);
     frame.viewportVersion = frame.viewport.price.revision;

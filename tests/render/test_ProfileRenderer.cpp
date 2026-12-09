@@ -202,7 +202,6 @@ TEST(ProfileLayer, DataMinuteEdgeWithEpochFrameClock) {
     f.context = FrameContextBuilder::build({0, 0, 640, 240}, 1, p::DefaultPeriodLen, layer.presentation().clock, &view, {});
     ASSERT_EQ(clockReads, 1);
     ASSERT_EQ(f.context.presentationTimeMs, latest + 2 * p::MinuteMs + 123);
-    ASSERT_EQ(f.context.time.currentBoundaryStartMs, Start + 3 * p::HourMs);
     f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
     layer.presentation().enabled = true; layer.mailbox().post(publication);
     layer.presentation().look = pr::Look::Blocks; // the GPU block path; the TPO look has its own tests

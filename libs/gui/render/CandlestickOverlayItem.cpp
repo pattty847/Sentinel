@@ -1,6 +1,6 @@
 /*
 Sentinel — CandlestickOverlayItem
-GPU-batched candlestick overlay (demo data only).
+GPU-batched candlestick overlay over server candles and covered interior gaps.
 */
 #include "CandlestickOverlayItem.hpp"
 #include "chart/core/FootprintLod.hpp"
@@ -137,32 +137,11 @@ void appendCarryBars(const CandleOverlayBar& from, qint64 until, int64_t timefra
     }
 }
 
-constexpr qint64 kCarryGraceMs = 1000;
-
-qint64 trailingCarryBoundary(const MappingFrameContext& frame) {
-    // Give exchange-timestamped trades 1 s to arrive before declaring a bucket quiet.
-    // This covers typical 50-200 ms delivery lag without delaying a minute chart by a full cadence.
-    if (frame.activeTimeframeMs <= 0 || frame.presentationTimeMs <= kCarryGraceMs) return 0;
-    const qint64 eligibleEnd = (frame.presentationTimeMs - kCarryGraceMs) / frame.activeTimeframeMs * frame.activeTimeframeMs;
-    return std::min(frame.currentBoundaryStartMs, eligibleEnd);
-}
-
-qint64 nextCarryDeadline(const MappingFrameContext& frame,
-                        const std::vector<CandleOverlayBar>& source, const CandleCoverage& coverage) {
-    const qint64 tf = frame.activeTimeframeMs;
-    // At 1 s, eligibility already coincides with the regular boundary repaint.
-    if (tf <= kCarryGraceMs || source.empty()) return 0;
-    qint64 bucket = std::max(trailingCarryBoundary(frame), source.back().timeStartMs + tf);
-    const qint64 covered = coverage.nextCovered(bucket);
-    if (covered >= frame.mapping.viewEndMs) return 0;
-    bucket += (covered - bucket + tf - 1) / tf * tf;
-    if (bucket >= frame.mapping.viewEndMs) return 0;
-    const qint64 deadline = bucket + tf + kCarryGraceMs;
-    return deadline > frame.presentationTimeMs ? deadline : 0;
-}
-
+// REST backfill can omit quiet buckets (CandleHistoryCache), and the aggregator
+// caps long jumps at 300 carried bars. Bridge only fetched gaps between received
+// bars. The server owns the live end, including flat bars.
 void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
-                         int64_t timeframeMs, qint64 trailingEndMs,
+                         int64_t timeframeMs,
                          const CandleCoverage& coverage,
                          int maxColumns, std::vector<CandleOverlayBar>& out) {
     out.clear();
@@ -183,12 +162,6 @@ void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
         appendCarryBars(source[i - 1], source[i].timeStartMs, timeframeMs, coverage, maxColumns,
                         syntheticBudget, out);
         pushBar(source[i]);
-    }
-
-    // The caller caps trailing fill to visible buckets whose ends have passed the grace.
-    if (trailingEndMs > 0 && !out.empty() && syntheticBudget > 0) {
-        const CandleOverlayBar anchor = out.back();
-        appendCarryBars(anchor, trailingEndMs, timeframeMs, coverage, maxColumns, syntheticBudget, out);
     }
 }
 
@@ -219,12 +192,6 @@ CandlestickOverlayItem::CandlestickOverlayItem(QQuickItem* parent, bool volumeOn
     : QQuickItem(parent), m_volumeOnly(volumeOnly) {
     setFlag(ItemHasContents, true);
     setZ(chart::depth(volumeOnly ? chart::ChartDepth::Volume : chart::ChartDepth::Candles));
-    m_carryRedraw.setSingleShot(true);
-    m_carryRedraw.setTimerType(Qt::PreciseTimer); // never wake before the grace expires
-    connect(&m_carryRedraw, &QTimer::timeout, this, [this] {
-        m_requestedCarryDeadlineMs = 0;
-        markGeometryDirty();
-    });
 }
 CandlestickOverlayItem::~CandlestickOverlayItem() = default;
 
@@ -240,7 +207,6 @@ void CandlestickOverlayItem::setCandleBuffer(QObject* buffer) {
     if (m_candleBuffer == buffer) {
         return;
     }
-    cancelCarryRedraw();
     disconnectCandleSignals();
     m_candleBuffer = qobject_cast<CandleSeriesBuffer*>(buffer);
     connectCandleSignals();
@@ -252,7 +218,6 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     if (m_mappingProviderObject == provider && (provider || !m_mappingProvider)) {
         return;
     }
-    cancelCarryRedraw();
     disconnect(m_mappingDestroyConn);
     disconnect(m_footprintConn);
     if (m_mappingViewportConn) {
@@ -266,7 +231,6 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     }
     m_mappingProviderObject = provider;
     m_mappingProvider = qobject_cast<ITimeAxisMappingProvider*>(provider);
-    m_lastBoundarySequence = std::numeric_limits<qint64>::min();
     if (m_mappingProviderObject) {
         m_mappingDestroyConn = connect(provider, &QObject::destroyed, this,
                                        [this] { setMappingProvider(nullptr); });
@@ -298,7 +262,6 @@ void CandlestickOverlayItem::setSymbol(const QString& symbol) {
     }
     sLog_Render("Candle overlay symbol: " << m_symbol << "->" << symbol << " tfMs=" << m_timeframeMs);
     m_symbol = symbol;
-    cancelCarryRedraw();
     markGeometryDirty();
     emit symbolChanged();
 }
@@ -309,8 +272,6 @@ void CandlestickOverlayItem::setTimeframeMs(int ms) {
     }
     sLog_Render("Candle overlay timeframe: tfMs=" << m_timeframeMs << "->" << ms << " symbol=" << m_symbol);
     m_timeframeMs = ms;
-    cancelCarryRedraw();
-    m_lastBoundarySequence = std::numeric_limits<qint64>::min();
     markGeometryDirty();
     emit timeframeMsChanged();
 }
@@ -425,31 +386,6 @@ void CandlestickOverlayItem::onPanVisualOffsetChanged() {
     markGeometryDirty();
 }
 
-void CandlestickOverlayItem::cancelCarryRedraw() {
-    ++m_carryTimerGeneration;
-    m_requestedCarryDeadlineMs = 0;
-    m_carryRedraw.stop();
-}
-
-void CandlestickOverlayItem::requestCarryRedraw(qint64 deadlineMs, qint64 frameTimeMs) {
-    if (deadlineMs == m_requestedCarryDeadlineMs) return;
-    m_requestedCarryDeadlineMs = deadlineMs;
-    const auto generation = m_carryTimerGeneration;
-    QElapsedTimer queuedAt;
-    queuedAt.start();
-    // updatePaintNode runs with the GUI thread blocked. Only the queued callback
-    // touches the QObject timer; its context and generation discard teardown/selection races.
-    QMetaObject::invokeMethod(this, [this, deadlineMs, frameTimeMs, generation, queuedAt] {
-        if (generation != m_carryTimerGeneration || deadlineMs != m_requestedCarryDeadlineMs) return;
-        m_carryRedraw.stop();
-        m_carryDeadlineMs = deadlineMs;
-        if (!deadlineMs) return;
-        // Use the frame's one wall-clock sample; monotonic time accounts only for queue delay.
-        const qint64 delay = deadlineMs - frameTimeMs - queuedAt.elapsed();
-        m_carryRedraw.start(static_cast<int>(std::clamp<qint64>(delay, 0, std::numeric_limits<int>::max())));
-    }, Qt::QueuedConnection);
-}
-
 QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     auto* root = static_cast<CandleOverlayNode*>(oldNode);
     if (!root) {
@@ -457,7 +393,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     }
 
     if (!m_mappingProvider || m_timeframeMs <= 0) {
-        requestCarryRedraw(0, 0);
         m_geometryDirty = true;
         root->setCounts(0, 0);
         root->wickNode->markDirty(QSGNode::DirtyGeometry);
@@ -484,7 +419,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         m_geometryDirty = true;
     }
     if (!mapping.valid || !frame.viewportValid) {
-        requestCarryRedraw(0, 0);
         m_geometryDirty = true;
         root->setCounts(0, 0);
         root->wickNode->markDirty(QSGNode::DirtyGeometry);
@@ -495,17 +429,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const QSizeF currentSize(width(), height());
     const qint64 expectedTfMs = m_timeframeMs;
     const bool cadenceMatches = (expectedTfMs > 0 && frame.activeTimeframeMs == expectedTfMs);
-    if (!cadenceMatches) requestCarryRedraw(0, 0);
-    const qint64 carryBoundary = trailingCarryBoundary(frame);
-    if (cadenceMatches && (frame.boundarySequence != m_lastBoundarySequence || carryBoundary != m_lastCarryBoundaryMs)) {
-        // The epoch wall-clock boundary advances even when there are no trades.
-        // Treat it as a geometry-affecting trigger for candle cadence continuity.
-        m_geometryDirty = true;
-    }
-    if (cadenceMatches) {
-        m_lastBoundarySequence = frame.boundarySequence;
-        m_lastCarryBoundaryMs = carryBoundary; // grace expiry can occur inside the same live bucket
-    }
     if (!m_geometryDirty && m_lastSize == currentSize) {
         return root;
     }
@@ -516,7 +439,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const qint64 timeStart = frame.viewportTimeStart;
     const qint64 timeEnd = frame.viewportTimeEnd;
     if (timeEnd <= timeStart) {
-        requestCarryRedraw(0, 0);
         return root;
     }
 
@@ -555,7 +477,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         }
     }
     if (!hasData) {
-        requestCarryRedraw(0, 0);
         sLog_Probe("candles.empty", "symbol=" << m_symbol << " tfMs=" << m_timeframeMs
                    << " view=[" << timeStart << ".." << timeEnd << "] buffer=" << (m_candleBuffer != nullptr));
         root->setCounts(0, 0);
@@ -596,13 +517,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const CandleCoverage* coveragePtr = m_candleBuffer ? m_candleBuffer->coverage(m_symbol, m_timeframeMs) : nullptr;
     const CandleCoverage& coverage = coveragePtr ? *coveragePtr : kNoCoverage;
     if (synthesize) {
-        const qint64 viewEnd = static_cast<qint64>(std::ceil(mapping.viewEndMs / tfMs) * tfMs);
-        buildContinuousBars(filtered, tfMs, std::min(carryBoundary, viewEnd), coverage, maxColumns, m_continuousCandles);
+        buildContinuousBars(filtered, tfMs, coverage, maxColumns, m_continuousCandles);
     }
     const auto& drawBars = synthesize ? m_continuousCandles : filtered;
-    requestCarryRedraw(synthesize && static_cast<int>(drawBars.size()) < maxColumns
-                          ? nextCarryDeadline(frame, filtered, coverage) : 0,
-                      frame.presentationTimeMs);
     const int visibleCount = static_cast<int>(drawBars.size());
     const int syntheticCount = std::max(0, visibleCount - baseVisibleCount);
 
@@ -623,7 +540,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
             const qint64 visFirst = (visibleCount > 0) ? drawBars.front().timeStartMs : 0;
             const qint64 visLast = (visibleCount > 0) ? drawBars.back().timeStartMs : 0;
             const bool autoScroll = frame.viewportAutoScrollEnabled;
-            sLog_Probe("candles.frame", QString("overlay: symbol=%1 tfMs=%2 view=[%3..%4] visible=%5 base_visible=%6 synthetic=%7 source=%8 cadence_match=%9 boundary_seq=%10 boundary_start=%11")
+            sLog_Probe("candles.frame", QString("overlay: symbol=%1 tfMs=%2 view=[%3..%4] visible=%5 base_visible=%6 synthetic=%7 source=%8 cadence_match=%9")
                        .arg(m_symbol)
                        .arg(m_timeframeMs)
                        .arg(timeStart)
@@ -632,9 +549,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
                        .arg(baseVisibleCount)
                        .arg(syntheticCount)
                        .arg(hasData ? "live" : "none")
-                       .arg(cadenceMatches ? "true" : "false")
-                       .arg(frame.boundarySequence)
-                       .arg(frame.currentBoundaryStartMs));
+                       .arg(cadenceMatches ? "true" : "false"));
             sLog_Probe("candles.frame", QString("mapping: dataStart=%1 appendMs=%2 gridWidth=%3 srcX=%4 srcW=%5 drawX=%6 drawW=%7")
                        .arg(static_cast<qint64>(mapping.dataStartMs))
                        .arg(static_cast<qint64>(mapping.appendMs))

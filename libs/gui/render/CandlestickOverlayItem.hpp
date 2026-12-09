@@ -8,11 +8,9 @@ Threading: Update on GUI thread; rendering on render thread.
 #include <QQuickItem>
 #include <QPointer>
 #include <QColor>
-#include <QTimer>
 #include <vector>
 #include <memory>
 #include <cstdint>
-#include <limits>
 #include <QtQml/qqmlregistration.h>
 #include "TimeAxisMapping.hpp"
 #include "ITimeAxisMappingProvider.hpp"
@@ -81,7 +79,6 @@ public:
     double volumeOpacity() const { return m_volumeOpacity; }
     void setVolumeBandPercent(double);
     void setVolumeOpacity(double);
-    qint64 carryRedrawDeadlineMs() const { return m_carryRedraw.isActive() ? m_carryDeadlineMs : 0; }
 
 signals:
     void candleBufferChanged();
@@ -103,14 +100,6 @@ private:
     void connectCandleSignals();
     void disconnectCandleSignals();
     void markGeometryDirty();
-    void cancelCarryRedraw();
-    void requestCarryRedraw(qint64 deadlineMs, qint64 frameTimeMs);
-
-    QTimer m_carryRedraw{this};
-    qint64 m_carryDeadlineMs = 0;
-    // Shared only during scene-graph synchronization, while the GUI thread is blocked.
-    qint64 m_requestedCarryDeadlineMs = 0;
-    uint64_t m_carryTimerGeneration = 0;
 
     QPointer<CandleSeriesBuffer> m_candleBuffer;
     QPointer<QObject> m_mappingProviderObject;
@@ -122,8 +111,6 @@ private:
     QMetaObject::Connection m_footprintConn;
     QMetaObject::Connection m_candleDirtyConn;
 
-    qint64 m_lastBoundarySequence = std::numeric_limits<qint64>::min();
-    qint64 m_lastCarryBoundaryMs = std::numeric_limits<qint64>::min();
     QSizeF m_lastSize;
     bool m_geometryDirty = true;
     TimeAxisMapping m_lastMapping;

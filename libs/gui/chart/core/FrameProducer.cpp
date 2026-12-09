@@ -8,8 +8,6 @@ void FrameProducer::publishFrameContext(const FrameContext& frame, PublishedFram
     published.surfaceDpr = frame.surfaceDpr;
     published.presentationTimeMs = frame.presentationTimeMs;
     published.activeTimeframeMs = frame.time.activeTimeframeMs;
-    published.currentBoundaryStartMs = frame.time.currentBoundaryStartMs;
-    published.boundarySequence = frame.time.boundarySequence;
     published.viewportValid = frame.viewport.valid;
     published.viewportTimeStart = frame.viewport.timeStart;
     published.viewportTimeEnd = frame.viewport.timeEnd;

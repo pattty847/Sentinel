@@ -85,14 +85,13 @@ struct FrameProducerTest : testing::Test {
     chart::ChartFrame produce() { return producer.produce(inputs, ticks, published); }
 };
 
-TEST(FrameContextBuilder, EpochClockSetsPresentationAndActiveBoundaryWithoutData) {
+TEST(FrameContextBuilder, EpochClockSetsPresentationWithoutData) {
     constexpr int64_t minute = 60'000, start = 1'796'083'200'000;
     const auto before = QDateTime::currentMSecsSinceEpoch();
     const auto wallFrame = FrameContextBuilder::build({}, 1, minute, {}, nullptr, {});
     const auto after = QDateTime::currentMSecsSinceEpoch();
     EXPECT_GE(wallFrame.presentationTimeMs, before);
     EXPECT_LE(wallFrame.presentationTimeMs, after);
-    EXPECT_EQ(wallFrame.time.currentBoundaryStartMs, wallFrame.presentationTimeMs / minute * minute);
     int64_t now = start + 2 * minute - 1;
     int reads = 0;
     const std::function<int64_t()> clock = [&] { ++reads; return now; };
@@ -102,30 +101,20 @@ TEST(FrameContextBuilder, EpochClockSetsPresentationAndActiveBoundaryWithoutData
     auto frame = capture(minute);
     EXPECT_EQ(reads, 1) << "one clock sample supplies all frame times";
     EXPECT_EQ(frame.presentationTimeMs, now);
-    EXPECT_EQ(frame.time.currentBoundaryStartMs, start + minute);
-    EXPECT_EQ(frame.time.boundarySequence, (start + minute) / minute);
     ++now;
     frame = capture(minute);
     EXPECT_EQ(frame.presentationTimeMs, now);
-    EXPECT_EQ(frame.time.currentBoundaryStartMs, now);
-    EXPECT_EQ(frame.time.boundarySequence, now / minute);
     frame = capture(5 * minute);
     EXPECT_EQ(frame.time.activeTimeframeMs, 5 * minute);
-    EXPECT_EQ(frame.time.currentBoundaryStartMs, start);
     // A corrected wall clock is sampled afresh; there is no elapsed-time extrapolation.
     now = start + 17;
     frame = capture(minute);
     EXPECT_EQ(frame.presentationTimeMs, now);
-    EXPECT_EQ(frame.time.currentBoundaryStartMs, start);
     now = -1;
     frame = capture(minute);
     EXPECT_EQ(frame.presentationTimeMs, -1);
-    EXPECT_EQ(frame.time.currentBoundaryStartMs, -minute);
-    EXPECT_EQ(frame.time.boundarySequence, -1);
     frame = capture(0);
     EXPECT_EQ(frame.presentationTimeMs, -1);
-    EXPECT_EQ(frame.time.currentBoundaryStartMs, 0);
-    EXPECT_EQ(frame.time.boundarySequence, 0);
 }
 
 TEST_F(FrameProducerTest, CapturedInputsSurviveGuiMutation) {
@@ -220,8 +209,6 @@ TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     EXPECT_EQ(context.activeTimeframeMs, 100);
     EXPECT_EQ(context.presentationTimeMs, frame.context.presentationTimeMs);
     EXPECT_EQ(context.presentationTimeMs, now);
-    EXPECT_EQ(context.currentBoundaryStartMs, 1'796'083'201'800);
-    EXPECT_EQ(context.boundarySequence, frame.context.time.boundarySequence);
     EXPECT_TRUE(context.viewportValid);
     EXPECT_EQ(context.viewportTimeStart, 1000);
     EXPECT_EQ(context.viewportTimeEnd, 2000);

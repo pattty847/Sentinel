@@ -35,8 +35,6 @@ struct FrameContext {
     };
     struct {
         int64_t activeTimeframeMs = 0;
-        int64_t currentBoundaryStartMs = 0; // epoch ms, floored to the active timeframe
-        int64_t boundarySequence = 0; // bucket index, used to invalidate candle geometry
     } time;
     QRectF itemBounds; // unsnapped item extent for axis text
     double rightGutterPx = 0.0; // logical px reserved right of the item before the axis (indicator panes)
