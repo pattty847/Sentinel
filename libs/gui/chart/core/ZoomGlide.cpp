@@ -132,14 +132,19 @@ void ZoomGlide::shiftTime(qint64 shift) {
 }
 
 void ZoomGlide::shiftBoth(double dx, double dy) {
+  const auto surface = camera_.restCameraNow(false);
+  const auto onSurface = [&surface](chart_raster::RasterCamera cam) {
+    return surface.valid ? chart_raster::onSurface(cam, surface.dpr, surface.widthDev, surface.heightDev) : cam;
+  };
   for (AxisGlide* g : {&state_.time, &state_.price}) {
     if (!g->active) continue;
-    auto from = chart_raster::shiftedRaster(g->from, dx, dy);
-    const auto end = chart_raster::shiftedRaster(g->end, dx, dy);
+    const auto baseFrom = onSurface(g->from), baseEnd = onSurface(g->end);
+    auto from = chart_raster::shiftedRaster(baseFrom, dx, dy);
+    const auto end = chart_raster::shiftedRaster(baseEnd, dx, dy);
     if (g == &state_.price && (g->end.drawnMinPrice == 0 || from.drawnMinPrice == 0 || end.drawnMinPrice == 0)) {
       // At zero, continue from the translated picture. Clipping translated endpoints
       // before interpolation would change that picture when the drag commits.
-      from = chart_raster::shiftedRaster(glidePart(g->from, g->end, g->anchorTime, g->anchorPrice, g->progress, g->holding), dx, dy);
+      from = chart_raster::shiftedRaster(glidePart(baseFrom, baseEnd, g->anchorTime, g->anchorPrice, g->progress, g->holding), dx, dy);
       g->startMs = now_();
       g->progress = 0;
       g->holding = false;

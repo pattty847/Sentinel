@@ -1,14 +1,17 @@
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <random>
+#include <utility>
 
 namespace {
 struct FloorEnvironment final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
     chart::SurfaceFacts size{800, 400, 1};
     double tick = 1e-8;
-    bool attached() const override { return true; }
+    bool present = true;
+    bool attached() const override { return present; }
     chart::SurfaceFacts surface() const override { return size; }
     double drawnTick() const override { return tick; }
     double priceScale() const override { return 1e9; }
@@ -90,13 +93,32 @@ struct PriceFloorTest : testing::Test {
         const auto end = c.camera().intendedEndNow();
         const int low = direction ? direction : end.drawnMinPrice >= before.drawnMinPrice ? 1 : -1;
         const int high = direction ? -direction : end.drawnMaxPrice >= before.drawnMaxPrice ? 1 : -1;
+        const double startSpan = before.drawnMaxPrice - before.drawnMinPrice;
+        const double endSpan = end.drawnMaxPrice - end.drawnMinPrice;
+        const double move = std::max(std::abs(end.drawnMinPrice - before.drawnMinPrice),
+                                     std::abs(end.drawnMaxPrice - before.drawnMaxPrice));
+        const qint64 remainingMs = std::max<qint64>(1, c.glide().price.deadlineMs - now);
+        const qint64 began = now;
+        const auto remaining = [remainingMs, began](qint64 time) {
+            const double t = std::clamp(1.0 - double(time - began) / remainingMs, 0.0, 1.0);
+            return t * t * t;
+        };
+        // Bound geometric scale plus anchor translation by this step's remaining
+        // cubic easing. The budget tends to zero at landing, catching a same-direction jump.
+        const double slope = std::max(startSpan, endSpan) * std::abs(std::log(endSpan / startSpan)) + move;
         SCOPED_TRACE(testing::Message() << "glide dir=" << direction << " from=[" << before.drawnMinPrice << ','
             << before.drawnMaxPrice << "] target=[" << v.getMinPrice() << ',' << v.getMaxPrice() << ']');
         for (int i = 0; i < 40; ++i) {
+            const double budget = (remaining(now) - remaining(now + 5)) * slope;
             now += 5;
             c.advanceFrame(now);
             const auto after = frame();
+            SCOPED_TRACE(testing::Message() << "frame=" << i << " active=" << c.glide().price.active
+                << " progress=" << c.glide().price.progress << " before=[" << before.drawnMinPrice << ','
+                << before.drawnMaxPrice << "] after=[" << after.drawnMinPrice << ',' << after.drawnMaxPrice << ']');
             monotone(before, after, low, high);
+            EXPECT_LE(std::abs(after.drawnMinPrice - before.drawnMinPrice), budget + 1e-17);
+            EXPECT_LE(std::abs(after.drawnMaxPrice - before.drawnMaxPrice), budget + 1e-17);
             before = after;
         }
     }
@@ -148,10 +170,7 @@ TEST_F(PriceFloorTest, InteractionFuzzNeverCrossesZeroOrReversesInput) {
                     monotone(before, after, dir, -dir);
                     c.zoom().endZoomGesture();
                     commitTick();
-                    // Away from zero the existing nearest-rung release may settle in
-                    // either direction. A gesture touching zero must keep its input direction.
-                    const int settle = after.drawnMinPrice == 0 ? dir : 0;
-                    glideFrames(settle);
+                    glideFrames(0); // nearest-rung release may settle in either direction
                 }
             } else if (kind == 3) {
                 candles.high = (1 + pick(20)) * 1e-6;
@@ -234,7 +253,7 @@ TEST_F(PriceFloorTest, CursorZoomYieldsAtFloorAndGrowsOnlyUpward) {
         if (continuous) {
             c.zoom().endZoomGesture();
             commitTick();
-            glideFrames(-1);
+            glideFrames(0);
         }
     }
 }
@@ -274,5 +293,182 @@ TEST_F(PriceFloorTest, RestoredBoundsAndKeyboardStepsPreserveSpanAtZero) {
     c.zoom().zoomStoredView(.5, 400, 360, false, true);
     EXPECT_DOUBLE_EQ(v.getMinPrice(), 0.0);
     EXPECT_DOUBLE_EQ(v.getMaxPrice(), 1e-6);
+}
+
+TEST_F(PriceFloorTest, DelayedTickInteractionFuzzKeepsTheFloorAndBoundsEachStep) {
+    for (uint32_t seed = 0; seed < 32; ++seed) {
+        SCOPED_TRACE(testing::Message() << "seed=" << seed);
+        std::mt19937 rng(40700 + seed);
+        env.size = {800, 300.0 + rng() % 201, seed % 2 ? 2.0 : 1.0};
+        reset();
+        env.tick = 1e-9; // deliberately keep a fine tick pending for several inputs
+        v.setViewport(0, 100000, 0, env.size.heightLogical * env.size.dpr * env.tick);
+        for (int step = 0; step < 64; ++step) {
+            SCOPED_TRACE(testing::Message() << "step=" << step);
+            const int direction = (step / 16) % 2 ? 1 : -1;
+            const auto before = frame();
+            const double oldSpan = before.drawnMaxPrice - before.drawnMinPrice;
+            const double y = env.size.heightLogical * (.2 + (rng() % 61) / 100.0);
+            c.zoom().zoomContinuousFor(direction > 0 ? 1.25 : .8, 400, y, false, true, 0);
+            const auto after = frame();
+            const auto intended = c.camera().intendedCameraNow(false);
+            monotone(before, after, direction, -direction);
+            EXPECT_LE(std::abs(after.drawnMinPrice - before.drawnMinPrice), .25 * oldSpan + 1e-17);
+            EXPECT_LE(std::abs(after.drawnMaxPrice - before.drawnMaxPrice), .25 * oldSpan + 1e-17);
+            if (intended.drawnMinPrice == 0) EXPECT_DOUBLE_EQ(after.drawnMinPrice, 0.0);
+            if (step % 13 == 12) {
+                commitTick();
+                const auto committed = frame();
+                // A tick commit can expose the outstanding zoom span held by coverage,
+                // but cannot translate zero or overshoot that intended window.
+                if (intended.drawnMinPrice == 0) EXPECT_DOUBLE_EQ(committed.drawnMinPrice, 0.0);
+                const double pending = std::abs(intended.drawnMaxPrice - after.drawnMaxPrice);
+                EXPECT_LE(std::abs(committed.drawnMaxPrice - after.drawnMaxPrice), pending + 1e-17);
+            }
+            ASSERT_FALSE(HasFailure());
+        }
+        c.zoom().endZoomGesture();
+        commitTick();
+        glideFrames(0); // nearest-rung settle: monotone and bounded toward that rung
+        c.zoom().zoomPriceClicks(-1, env.size.heightLogical / 2);
+        now += 5 + rng() % 20;
+        c.advanceFrame(now);
+        ASSERT_TRUE(c.glide().price.active);
+        c.commands().beginPanAt(400, 200);
+        auto before = frame();
+        double y = 200;
+        for (int step = 0; step < 8; ++step) {
+            const int direction = step < 4 ? -1 : 1;
+            const double delta = direction * double(20 + rng() % 100);
+            y += delta;
+            c.commands().updatePanAt(400, y);
+            const auto after = frame();
+            monotone(before, after, direction, direction);
+            const double budget = (std::abs(delta) * env.size.dpr + 1) / before.pxPerPrice();
+            EXPECT_LE(std::abs(after.drawnMinPrice - before.drawnMinPrice), budget);
+            EXPECT_LE(std::abs(after.drawnMaxPrice - before.drawnMaxPrice), budget);
+            before = after;
+        }
+        c.commands().endPanAt();
+        EXPECT_NEAR(frame().drawnMinPrice, before.drawnMinPrice, 1e-17);
+        EXPECT_NEAR(frame().drawnMaxPrice, before.drawnMaxPrice, 1e-17);
+        commitTick();
+        glideFrames(0);
+        ASSERT_FALSE(HasFailure());
+    }
+}
+
+TEST_F(PriceFloorTest, DelayedGlideTickKeepsZeroAtTheBottom) {
+    env.tick = 1e-9;
+    v.setViewport(0, 100000, 0, 4e-7);
+    c.zoom().zoomPriceClicks(-4, 200);
+    c.zoom().zoomPriceClicks(-4, 200);
+    int clampedFrames = 0;
+    for (int step = 0; step < 30; ++step) {
+        now += 5;
+        c.advanceFrame(now);
+        const auto intended = c.camera().intendedCameraNow(false);
+        const auto shown = frame();
+        EXPECT_DOUBLE_EQ(intended.drawnMinPrice, 0.0);
+        EXPECT_DOUBLE_EQ(shown.drawnMinPrice, 0.0);
+        clampedFrames += shown.pxPerPrice() > intended.pxPerPrice() * (1 + 1e-12);
+    }
+    EXPECT_GT(clampedFrames, 0);
+    commitTick();
+    EXPECT_DOUBLE_EQ(frame().drawnMinPrice, 0.0);
+    glideFrames(0);
+}
+
+TEST_F(PriceFloorTest, FloorReleaseUsesNearestRungAndForgetsEarlierFloorContact) {
+    for (bool leaveFloor : {false, true}) {
+        reset();
+        v.setViewport(0, 100000, 0, 1e-6); // four pixels per row
+        c.zoom().zoomContinuousFor(.99, 400, 200, false, true, 0);
+        if (leaveFloor) c.zoom().zoomContinuousFor(1.1, 400, 200, false, true, 0);
+        const auto before = frame();
+        const double fracY = leaveFloor ? .5 : 1.0;
+        const double anchor = before.priceAtYDev(fracY * before.heightDev);
+        const auto rung = chart_raster::nearestRowRung(before.pxPerPrice(), before.heightDev,
+            v.minPriceSpan(), v.maxPriceSpan(), c.camera().tickPredictor(0, 100000, anchor, fracY));
+        c.zoom().endZoomGesture();
+        EXPECT_NEAR(v.getMaxPrice() - v.getMinPrice(), before.heightDev * rung.tick / rung.rowPx, 1e-17);
+        if (leaveFloor) EXPECT_GT(v.getMinPrice(), 0.0);
+        else EXPECT_DOUBLE_EQ(v.getMinPrice(), 0.0);
+        glideFrames(0);
+        if (!leaveFloor) EXPECT_DOUBLE_EQ(frame().drawnMinPrice, 0.0);
+    }
+}
+
+TEST_F(PriceFloorTest, DragReleaseAcrossDprChangeKeepsTheComposedGlide) {
+    for (const auto [fromDpr, floorBound] : {std::pair{1.0, false}, {2.0, false}, {1.0, true}, {2.0, true}}) {
+        SCOPED_TRACE(testing::Message() << "fromDpr=" << fromDpr << " floor=" << floorBound);
+        env.size.dpr = fromDpr;
+        reset();
+        v.setViewport(0, 100000, floorBound ? 0 : 9e-6, floorBound ? 1e-6 : 1e-5);
+        c.zoom().zoomClicks(-1, 400, 200, true, true);
+        now += 10;
+        c.advanceFrame(now);
+        env.size.dpr = fromDpr == 1 ? 2 : 1;
+        now += 5;
+        c.advanceFrame(now); // the rebased end and its from now have different DPRs
+        c.commands().beginPanAt(400, 200);
+        const auto start = frame();
+        const double anchor = start.priceAtYDev(start.heightDev / 2.0);
+        c.commands().updatePanAt(407, 211);
+        const auto dragged = frame();
+        EXPECT_NEAR(dragged.yDev(anchor) - start.yDev(anchor), 11 * env.size.dpr, 1e-8);
+        c.commands().endPanAt();
+        const auto released = frame();
+        EXPECT_NEAR(released.drawnMinPrice, dragged.drawnMinPrice, 1e-17);
+        EXPECT_NEAR(released.drawnMaxPrice, dragged.drawnMaxPrice, 1e-17);
+        EXPECT_NEAR(released.drawnStartMs, dragged.drawnStartMs, 1e-8);
+        EXPECT_NEAR(released.drawnEndMs, dragged.drawnEndMs, 1e-8);
+    }
+}
+
+TEST_F(PriceFloorTest, InvalidCameraAllowsDownwardPanUsingStoredScale) {
+    env.present = false;
+    v.setViewport(0, 100000, 9e-6, 1e-5);
+    c.commands().beginPanAt(400, 200);
+    c.commands().updatePanAt(400, 190);
+    EXPECT_DOUBLE_EQ(v.getPanVisualOffset().y(), -10);
+    c.commands().endPanAt();
+    EXPECT_NEAR(v.getMinPrice(), 9e-6 - 10 * 1e-6 / 400, 1e-17);
+}
+
+TEST_F(PriceFloorTest, MidUpdatesBelowFloorDoNotWakeTheSpring) {
+    v.setViewport(0, 100000, 0, 1e-6);
+    c.flags().markPriceKnown();
+    c.session().bookMidValid = true;
+    c.session().bookMid = 2e-7;
+    int wakes = 0;
+    QObject::connect(&c.midLock(), &chart::MidLock::polishRequested, &c, [&] { ++wakes; });
+    c.midLock().setEnabled(true);
+    EXPECT_FALSE(c.midLock().moving());
+    for (double mid : {1e-7, 3e-7, 4e-7, 2e-7}) {
+        c.session().bookMid = mid;
+        c.midLock().targetChanged();
+        EXPECT_FALSE(c.midLock().moving());
+    }
+    EXPECT_EQ(wakes, 0);
+    c.session().bookMid = 8e-7;
+    c.midLock().targetChanged();
+    EXPECT_TRUE(c.midLock().moving());
+    EXPECT_EQ(wakes, 1);
+    for (int i = 0; i < 100 && c.midLock().moving(); ++i) c.midLock().advance(now += 16);
+    ASSERT_FALSE(c.midLock().moving());
+    ASSERT_GT(v.getMinPrice(), 0);
+    c.session().bookMid = 2e-7;
+    c.midLock().targetChanged();
+    for (int i = 0; i < 100 && c.midLock().moving(); ++i) {
+        c.midLock().advance(now += 16);
+        if (v.getMinPrice() == 0) EXPECT_FALSE(c.midLock().moving()) << "stop on the first floored window";
+    }
+    EXPECT_FALSE(c.midLock().moving());
+    EXPECT_DOUBLE_EQ(v.getMinPrice(), 0);
+    const int settledWakes = wakes;
+    c.session().bookMid = 3e-7;
+    c.midLock().targetChanged();
+    EXPECT_EQ(wakes, settledWakes);
 }
 } // namespace

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace chart {
 
@@ -73,7 +74,11 @@ Cameras camerasFor(const CameraInputs& camera) {
   auto axis = [&](const AxisGlide& g, bool time, bool gesture) {
     if (gesture) return continuous;
     if (!g.active) return c.rest;
-    const auto from = chart_raster::shiftedRaster(g.from, dx, dy), end = chart_raster::shiftedRaster(g.end, dx, dy);
+    // Drag offsets are pixels on this frame's surface, including a glide whose
+    // start was captured on another display. Release uses the same convention.
+    const auto baseFrom = chart_raster::onSurface(g.from, dpr, c.rest.widthDev, c.rest.heightDev);
+    const auto baseEnd = chart_raster::onSurface(g.end, dpr, c.rest.widthDev, c.rest.heightDev);
+    const auto from = chart_raster::shiftedRaster(baseFrom, dx, dy), end = chart_raster::shiftedRaster(baseEnd, dx, dy);
     // Bin the glide's whole extent (its start and its end) once, at its start.
     if (time) {
       timeLo = std::min({timeLo, from.drawnStartMs, end.drawnStartMs});
@@ -84,7 +89,7 @@ Cameras camerasFor(const CameraInputs& camera) {
     }
     // Translate the composed picture: clipping each endpoint first would change
     // the drag distance as the glide approaches zero.
-    return chart_raster::shiftedRaster(glidePart(g.from, g.end, g.anchorTime, g.anchorPrice, g.progress, g.holding), dx, dy);
+    return chart_raster::shiftedRaster(glidePart(baseFrom, baseEnd, g.anchorTime, g.anchorPrice, g.progress, g.holding), dx, dy);
   };
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);
@@ -162,7 +167,8 @@ chart_raster::TickAt ChartCamera::tickPredictor(qint64 start, qint64 end, double
 
 double ChartCamera::panFloor() const {
   const auto cam = rasterCameraNow(false);
-  return cam.valid ? -std::ceil(std::max(0.0, cam.topF - cam.heightDev)) / cam.dpr : 0.0;
+  return cam.valid ? -std::ceil(std::max(0.0, cam.topF - cam.heightDev)) / cam.dpr
+                   : -std::numeric_limits<double>::infinity();
 }
 
 bool ChartCamera::panShift(QPointF drag, qint64& timeShiftMs, double& priceShift) const {

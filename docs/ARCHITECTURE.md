@@ -159,8 +159,11 @@ while heatmap ticks use fixed-point integer units converted by the symbol's pric
 keyboard pans, fits and automatic refits. Raster cameras also constrain their price origin
 so drag previews, glides and resized surfaces never draw below zero. A drag consumes excess
 motion at the floor and responds immediately when reversed. Zooms keep the cursor anchor
-until the floor binds, then expand upward; a gesture that touched zero settles in its last
-input direction, preventing a release from undoing the zoom.
+until the floor binds, then expand upward. The coverage clamp holds zero at the bottom
+while a coarser tick is pending. A gesture settles to its nearest rung about zero while
+the shown view is floor-bound, and about the cursor after leaving the floor. Glide drags
+and their commits use the current surface's device pixels, even across a DPR change.
+MidLock's target respects the floor, so mid updates below it do not wake a settled spring.
 
 `HeatmapResolution.hpp` holds the pure policy in integer price units: the preset
 ladder `{1, 2, 2.5, 5} x 10^k`, Manual preset offering (any preset some

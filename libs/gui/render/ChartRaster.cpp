@@ -206,11 +206,12 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
     const double sx = std::exp(std::log(sx0) * (1.0 - e) + std::log(sx1) * e);
     const double sy = std::exp(std::log(sy0) * (1.0 - e) + std::log(sy1) * e);
     const double ax = from.xDev(anchorTimeMs) + (to.xDev(anchorTimeMs) - from.xDev(anchorTimeMs)) * e;
-    // A floor-bound target yields the cursor only when this frame reaches zero.
-    // Interpolating the target's displaced anchor would lift the bottom mid-glide
-    // then return it to zero, reversing a zoom-out on its last frames.
-    const double ay = to.drawnMinPrice <= 0 ? from.yDev(anchorPrice)
-        : from.yDev(anchorPrice) + (to.yDev(anchorPrice) - from.yDev(anchorPrice)) * e;
+    // Yield the cursor only if its target would cross zero. A target rounded down
+    // to zero still needs the ordinary subpixel anchor interpolation, or its last
+    // frame would jump from just above zero to the rounded resting origin.
+    const double ay0 = from.yDev(anchorPrice);
+    const bool yieldsToFloor = to.drawnMinPrice == 0 && ay0 + anchorPrice * sy1 <= to.heightDev;
+    const double ay = yieldsToFloor ? ay0 : ay0 + (to.yDev(anchorPrice) - ay0) * e;
     cam.colPxF = sx * to.tfMs;
     cam.rowPxF = sy * to.tick;
     cam.leftF = anchorTimeMs * sx - ax;
@@ -221,6 +222,9 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
 
 RasterCamera withMinRows(RasterCamera cam, double minRowPx, double anchorPrice) {
     if (!cam.valid || !(cam.rowPxF < minRowPx) || !(minRowPx > 0) || !std::isfinite(anchorPrice)) return cam;
+    // Coverage may hold the scale while a coarser tick is pending. At the floor,
+    // zero stays at the bottom; the cursor anchor has already yielded.
+    if (cam.drawnMinPrice == 0) anchorPrice = 0;
     const double y = cam.yDev(anchorPrice);
     cam.rowPxF = minRowPx;
     cam.topF = y + anchorPrice * minRowPx / cam.tick;
