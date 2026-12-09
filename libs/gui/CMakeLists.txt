@@ -472,9 +472,16 @@ qt_add_resources(sentinel_gui_lib sentinel_svg_resources
 
 # The header's layer icons (the owner's set, 24 x 24 viewBox): :/header-icons/{color,mono}/<name>.svg.
 # The mono set ships white and is tinted in the app (HeaderSvgIcon).
-file(GLOB SENTINEL_HEADER_ICON_FILES CONFIGURE_DEPENDS
-    "${CMAKE_SOURCE_DIR}/resources/icons/header/color/*.svg"
-    "${CMAKE_SOURCE_DIR}/resources/icons/header/mono/*.svg")
+# An explicit list (no CONFIGURE_DEPENDS glob: it leaves the build graph dirty for every
+# affected-tests selection).
+set(SENTINEL_HEADER_ICON_NAMES
+    candles cvd delta extend footprint heatmap mp naked-levels orderbook sessions squares wall-radar watchlist)
+set(SENTINEL_HEADER_ICON_FILES)
+foreach(icon IN LISTS SENTINEL_HEADER_ICON_NAMES)
+    list(APPEND SENTINEL_HEADER_ICON_FILES
+        "${CMAKE_SOURCE_DIR}/resources/icons/header/color/${icon}.svg"
+        "${CMAKE_SOURCE_DIR}/resources/icons/header/mono/${icon}.svg")
+endforeach()
 qt_add_resources(sentinel_gui_lib sentinel_header_icons
     PREFIX "/header-icons"
     BASE "${CMAKE_SOURCE_DIR}/resources/icons/header"
