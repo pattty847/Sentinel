@@ -43,6 +43,7 @@ public:
         return out;
     }
     bool unavailable() const { return unavailable_; }
+    bool resets() const { return reset_ != CvdReset::Visible; }
 private:
     SessionCalendar::Unit unit() const {
         if (reset_ == CvdReset::Day) return SessionCalendar::Unit::Day;
@@ -74,15 +75,14 @@ inline constexpr size_t kCvdMaxSplits = 256; // below the flow planner's kMaxFlo
 // those in [from - one screen, to + one screen), or only those in [from, to) when the padded
 // set is over kCvdMaxSplits. The flow composer reports each split bar's delta before the
 // boundary, so the CVD period starts at the boundary minute (CvdFeed::build).
-inline std::vector<int64_t> cvdHistorySplits(int64_t from, int64_t to, int64_t timeframe, int stripPx,
-                                             CvdReset reset, SessionCalendar::Unit session, const QTimeZone& zone,
-                                             int64_t anchor = -1) {
+inline std::vector<int64_t> cvdHistorySplits(int64_t from, int64_t to, int64_t timeframe, int64_t anchor,
+                                             const CvdResetBoundary& rule) {
     const auto tf = std::max<int64_t>(1000, timeframe);
-    if (stripPx <= 0 || reset == CvdReset::Visible || from < 0 || to <= from || tf > kCvdSplitMaxTimeframeMs) return {};
+    if (!rule.resets() || from < 0 || to <= from || tf > kCvdSplitMaxTimeframeMs) return {};
     const auto collect = [&](int64_t lo, int64_t hi) {
         std::vector<int64_t> out;
         if (anchor >= 0 && anchor % tf && anchor < lo) out.push_back(anchor);
-        for (const auto t : CvdResetBoundary(reset, session, zone).inside(lo - 1, hi))
+        for (const auto t : CvdResetBoundary(rule).inside(lo - 1, hi))
             if (t >= lo && t % tf) out.push_back(t);
         return out;
     };

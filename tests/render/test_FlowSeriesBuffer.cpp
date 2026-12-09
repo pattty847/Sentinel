@@ -352,7 +352,7 @@ std::unique_ptr<chart::CvdSnapshot> sessionCvd(f::FlowChunkCache& cache, int64_t
     const auto unit = SessionCalendar::Unit::Sessions;
     const auto anchor = chart::cvdHistoryAnchor(from, tf, 1, chart::CvdReset::Session, unit, zone);
     f::FlowChunkWant want{"coinbase:BTC-USD", "flow.summary", tf, from, to, 0};
-    want.splits = chart::cvdHistorySplits(from, to, tf, 1, chart::CvdReset::Session, unit, zone, anchor);
+    want.splits = chart::cvdHistorySplits(from, to, tf, anchor, {chart::CvdReset::Session, unit, zone});
     if (planned) *planned = f::planFlowChunks(want, mar10Availability(), f::flowChunkEstimate);
     f::FlowChunkView view; FlowSeriesBuffer buffer;
     buffer.replace("BTC-USD", tf, view.compose(cache, want, mar10Availability(), anchor));
