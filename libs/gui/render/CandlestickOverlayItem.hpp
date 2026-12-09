@@ -8,6 +8,7 @@ Threading: Update on GUI thread; rendering on render thread.
 #include <QQuickItem>
 #include <QPointer>
 #include <QColor>
+#include <QTimer>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -80,6 +81,7 @@ public:
     double volumeOpacity() const { return m_volumeOpacity; }
     void setVolumeBandPercent(double);
     void setVolumeOpacity(double);
+    qint64 carryRedrawDeadlineMs() const { return m_carryRedraw.isActive() ? m_carryDeadlineMs : 0; }
 
 signals:
     void candleBufferChanged();
@@ -101,6 +103,14 @@ private:
     void connectCandleSignals();
     void disconnectCandleSignals();
     void markGeometryDirty();
+    void cancelCarryRedraw();
+    void requestCarryRedraw(qint64 deadlineMs, qint64 frameTimeMs);
+
+    QTimer m_carryRedraw{this};
+    qint64 m_carryDeadlineMs = 0;
+    // Shared only during scene-graph synchronization, while the GUI thread is blocked.
+    qint64 m_requestedCarryDeadlineMs = 0;
+    uint64_t m_carryTimerGeneration = 0;
 
     QPointer<CandleSeriesBuffer> m_candleBuffer;
     QPointer<QObject> m_mappingProviderObject;

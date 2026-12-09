@@ -55,6 +55,7 @@
 #include <QSGGeometryNode>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QThread>
 #include <QtQml/qqml.h>
 #include <gtest/gtest.h>
 #include <private/qquickitem_p.h>
@@ -69,6 +70,7 @@
 #include <optional>
 #include <stdexcept>
 #include <tuple>
+#include <thread>
 #include <vector>
 #include <cstdlib>
 #include <new>
@@ -1106,6 +1108,145 @@ public:
     explicit CandleTickGeometryItem(bool volumeOnly = false) : CandlestickOverlayItem(nullptr, volumeOnly) {}
     using CandlestickOverlayItem::updatePaintNode;
 };
+
+struct QuietCarryTimerScene {
+    static constexpr int64_t start = 1'796'083'200'000;
+    int64_t tf = 60'000, now = 0;
+    GridViewState view;
+    CandleTickFrameProvider provider;
+    CandleSeriesBuffer buffer;
+    CandleTickGeometryItem candles;
+    std::unique_ptr<QSGNode> root;
+
+    explicit QuietCarryTimerScene(bool volumeOnly = false) : candles(volumeOnly) {
+        candles.setSize({640, 320}); candles.setSymbol("BTC-USD");
+        candles.setCandleBuffer(&buffer); candles.setMappingProvider(&provider);
+        setCadence(tf);
+    }
+    void setCadence(int64_t cadence) {
+        tf = cadence;
+        now = start + 2 * tf;
+        candles.setTimeframeMs(static_cast<int>(tf));
+        view.setViewport(start, start + 4 * tf, 90, 110);
+        auto& frame = provider.frame;
+        frame.viewportValid = true;
+        frame.viewportTimeStart = start; frame.viewportTimeEnd = start + 4 * tf;
+        frame.raster = chart_raster::computeRaster({start, start + 4 * tf, 90, 110, {},
+            double(tf), 1, 640, 320, 1}, {});
+        frame.mapping = chart_raster::toMapping(frame.raster);
+        buffer.applyHistory(candles.symbol(), tf, {{start, start + tf, 100, 104, 98, 102, 1}},
+                            start, start + 4 * tf);
+    }
+    QSGGeometry* paint() {
+        const auto context = FrameContextBuilder::build({0, 0, 640, 320}, 1, tf, [&] { return now; }, &view, {});
+        auto& frame = provider.frame;
+        frame.presentationTimeMs = context.presentationTimeMs;
+        frame.activeTimeframeMs = context.time.activeTimeframeMs;
+        frame.currentBoundaryStartMs = context.time.currentBoundaryStartMs;
+        frame.boundarySequence = context.time.boundarySequence;
+        root.reset(candles.updatePaintNode(root.release(), nullptr));
+        return static_cast<QSGGeometryNode*>(root->childAtIndex(1))->geometry();
+    }
+    void deliverArmRequest() { QCoreApplication::sendPostedEvents(&candles, QEvent::MetaCall); }
+};
+
+TEST(UgrCandleCpu, QuietCarryTimerRepaintsAtGraceExpiryWithoutViewportChange) {
+    QuietCarryTimerScene scene;
+    // Like scene-graph synchronization, block the GUI while the render thread prepares geometry.
+    std::thread render([&] { scene.paint(); });
+    render.join();
+    auto* timer = scene.candles.findChild<QTimer*>();
+    ASSERT_NE(timer, nullptr);
+    EXPECT_FALSE(timer->isActive()) << "render synchronization only queues the arm request";
+    scene.deliverArmRequest();
+    const qint64 deadline = scene.now + 1000;
+    ASSERT_EQ(scene.candles.carryRedrawDeadlineMs(), deadline);
+    EXPECT_EQ(timer->thread(), scene.candles.thread());
+    EXPECT_TRUE(timer->isSingleShot());
+    EXPECT_EQ(timer->timerType(), Qt::PreciseTimer);
+    EXPECT_GE(timer->interval(), 0); EXPECT_LE(timer->interval(), 1000);
+    ASSERT_EQ(scene.paint()->vertexCount(), 6) << "the just-completed quiet minute is still inside grace";
+    auto* item = QQuickItemPrivate::get(&scene.candles);
+    item->dirtyAttributes &= ~QQuickItemPrivate::Content; // Qt consumed the initial update
+    const auto viewportVersion = scene.view.getViewportVersion();
+    const auto mapping = scene.provider.frame.mapping;
+    scene.now = deadline; // the next frame samples this injected epoch, without changing the viewport
+    QEventLoop loop;
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    bool fired = false;
+    QObject::connect(timer, &QTimer::timeout, &loop, [&] {
+        fired = true;
+        EXPECT_EQ(QThread::currentThread(), scene.candles.thread());
+        loop.quit();
+    });
+    QObject::connect(&watchdog, &QTimer::timeout, &loop, &QEventLoop::quit);
+    watchdog.start(5000);
+    loop.exec();
+    ASSERT_TRUE(fired) << "the real single-shot timer must wake the idle item";
+    EXPECT_FALSE(timer->isActive());
+    EXPECT_NE(item->dirtyAttributes & QQuickItemPrivate::Content, 0u) << "timeout must call update()";
+    const auto* bodies = scene.paint();
+    ASSERT_EQ(bodies->vertexCount(), 12);
+    const auto carry = bodyForFrame(scene.provider.frame, scene.start + scene.tf, 102, 102);
+    const auto* vertices = bodies->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(vertices[6].x, carry.x.lo); EXPECT_FLOAT_EQ(vertices[8].x, carry.x.hi);
+    EXPECT_FLOAT_EQ(vertices[6].y, carry.y.lo); EXPECT_FLOAT_EQ(vertices[7].y, carry.y.hi);
+    EXPECT_EQ(scene.view.getViewportVersion(), viewportVersion);
+    EXPECT_EQ(scene.provider.frame.mapping.viewStartMs, mapping.viewStartMs);
+    EXPECT_EQ(scene.provider.frame.mapping.viewEndMs, mapping.viewEndMs);
+    scene.deliverArmRequest();
+    EXPECT_EQ(scene.candles.carryRedrawDeadlineMs(), deadline + scene.tf) << "the next quiet minute also gets a wakeup";
+}
+
+TEST(UgrCandleCpu, QuietCarryTimerFollowsSelectionAndStopsWhenNoVisibleFillIsDue) {
+    auto scene = std::make_unique<QuietCarryTimerScene>();
+    scene->paint(); scene->deliverArmRequest();
+    ASSERT_EQ(scene->candles.carryRedrawDeadlineMs(), scene->now + 1000);
+    scene->candles.setSymbol("ETH-USD");
+    EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), 0);
+    scene->setCadence(60'000);
+    scene->paint(); // queue an ETH arm request, then change selection before the GUI receives it
+    scene->candles.setSymbol("BTC-USD");
+    scene->deliverArmRequest();
+    EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), 0) << "a stale queued arm must be discarded";
+    scene->paint(); scene->deliverArmRequest();
+    ASSERT_EQ(scene->candles.carryRedrawDeadlineMs(), scene->now + 1000);
+    scene->candles.setTimeframeMs(30'000);
+    EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), 0);
+    scene->setCadence(30'000);
+    scene->paint(); scene->deliverArmRequest();
+    EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), scene->now + 1000);
+    for (const int64_t tf : {100, 1000}) {
+        scene->setCadence(tf);
+        scene->paint(); scene->deliverArmRequest();
+        EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), 0) << tf;
+    }
+    scene->setCadence(60'000);
+    scene->paint(); scene->deliverArmRequest();
+    ASSERT_GT(scene->candles.carryRedrawDeadlineMs(), 0);
+    scene->now += 1000 * scene->tf; // same drawn view, now far left of live
+    scene->paint(); scene->deliverArmRequest();
+    EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), 0) << "history has no trailing fill left to schedule";
+
+    scene->setCadence(60'000);
+    // A real candle in the latest bucket defers the wakeup to the next missing bucket.
+    scene->buffer.applyHistory("BTC-USD", scene->tf,
+        {{scene->start + scene->tf, scene->start + 2 * scene->tf, 102, 104, 98, 103, 1}});
+    scene->paint(); scene->deliverArmRequest();
+    EXPECT_EQ(scene->candles.carryRedrawDeadlineMs(), scene->now + scene->tf + 1000);
+    QPointer<QTimer> timer = scene->candles.findChild<QTimer*>();
+    ASSERT_TRUE(timer && timer->isActive());
+    scene->now += scene->tf + 1000;
+    scene->paint(); // teardown must also discard any queued replacement
+    scene.reset();
+    EXPECT_TRUE(timer.isNull());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+
+    QuietCarryTimerScene volume(true);
+    volume.paint(); volume.deliverArmRequest();
+    EXPECT_EQ(volume.candles.carryRedrawDeadlineMs(), 0) << "volume never synthesizes quiet bars";
+}
 
 // buildContinuousBars waits for late exchange trades, using the frame's single
 // epoch sample. Grace expiry must rebuild even inside the same live bucket.
