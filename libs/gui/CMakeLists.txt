@@ -405,7 +405,6 @@ qt6_add_qml_module(sentinel_gui_lib
         qml/header/HButton.qml
         qml/header/HDivider.qml
         qml/header/HIcon.qml
-        qml/header/HRangeSlider.qml
         qml/header/HeaderStrip.qml
         qml/header/HeaderTokens.qml
     RESOURCES

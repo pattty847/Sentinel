@@ -8,9 +8,17 @@
 //
 // Keys while its menu row is current: Left/Right step the focused handle (Shift, PageUp
 // and PageDown: a big step), Home/End/Space pick the handle; Up/Down and Return go on to
-// the menu. A drag the menu closes under is cancelled (committed where it was).
+// the menu. A drag the menu closes under is committed where it was; Escape during a drag
+// ends it unchanged (the range at the press, nothing persisted).
+//
+// Accessibility: one QAccessible::Slider whose value is the focused handle's base-asset size
+// (its name says which handle; Home/End/Space or the "Switch handle" action pick the other),
+// with the increase/decrease actions of the keyboard steps and the whole range as its value
+// text. Qt's menu tree shows a QWidgetAction as a leaf item, so the menu row
+// (LiquidityRangeRow) has its own accessible item whose one child is this slider.
 #include <QPointer>
 #include <QWidget>
+#include <QWidgetAction>
 
 class HeaderStripModel;
 class QAction;
@@ -22,6 +30,9 @@ public:
     // The menu row this slider is: keys edit only while the row is the menu's current one.
     void setRow(QAction *row) { row_ = row; }
     int focusedHandle() const { return focusedHandle_; }
+    void setFocusedHandle(int handle);
+    HeaderStripModel *model() const { return model_; }
+    QAction *row() const { return row_; }
     bool dragging() const { return pressed_; }
     // Track geometry (tests): the x of a 0..1 track position.
     double xOf(double position) const;
@@ -49,4 +60,15 @@ private:
     QPointer<QAction> row_;
     int focusedHandle_ = 0; // 0 low, 1 high
     bool pressed_ = false;
+};
+
+// The Heatmap menu's liquidity row: a QWidgetAction whose accessible item exposes its slider.
+class LiquidityRangeRow final : public QWidgetAction {
+    Q_OBJECT
+public:
+    LiquidityRangeRow(QObject *parent, LiquidityRangeSlider *slider);
+    LiquidityRangeSlider *slider() const { return slider_; }
+
+private:
+    QPointer<LiquidityRangeSlider> slider_;
 };

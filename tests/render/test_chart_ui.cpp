@@ -41,6 +41,7 @@
 #include "themes/FontManager.hpp"
 #include "themes/ThemePalette.hpp"
 #include "SyntheticHmc2Fixture.hpp"
+#include <QAccessible>
 #include <QAction>
 #include <QApplication>
 #include <QMainWindow>
@@ -1282,6 +1283,29 @@ int widestBelow(StripView &strip, int level) {
     return shorter;
 }
 
+// A control shown whole: inside the controls' clip (headerControls) for the controls, inside the
+// strip for the actions pinned right.
+bool shownWhole(const StripView &strip, QQuickItem *item) {
+    if (!item || !item->isVisible()) return false;
+    auto *controls = strip.strip()->findChild<QQuickItem *>("headerControls");
+    QQuickItem *clip = controls && controls->isAncestorOf(item) ? controls : strip.strip();
+    const QRectF view = clip->mapRectToScene(QRectF(0, 0, clip->width(), clip->height())).adjusted(-0.5, -0.5, 0.5, 0.5);
+    return view.contains(item->mapRectToScene(QRectF(0, 0, item->width(), item->height())));
+}
+
+// The timeframe level from the timeframe buttons shown whole: 2 every one, 1 the favourites and a
+// chevron, 0 one drop-down; -1 for anything else.
+int shownTimeframeLevel(const StripView &strip) {
+    int whole = 0;
+    for (const auto &ms : strip.model.timeframes())
+        whole += shownWhole(strip, strip.control("headerTimeframe" + QString::number(ms.toLongLong())));
+    const bool chevron = shownWhole(strip, strip.control("headerTimeframeMenu"));
+    if (whole == strip.model.timeframes().size() && !chevron) return 2;
+    if (whole >= 4 && whole < strip.model.timeframes().size() && chevron) return 1;
+    if (whole == 0 && chevron) return 0;
+    return -1;
+}
+
 // Every control the strip keeps at any width (TOKENS.md, Order and fit).
 const char *const kKeptControls[] = {"headerSymbol", "headerCandles", "headerCandlesMenu", "headerHeatmap",
                                      "headerHeatmapMenu", "headerFootprint", "headerFootprintMenu", "headerProfiles",
@@ -1344,6 +1368,8 @@ TEST(ChartHeader, IconStripHidesNothingTheWordStripKeptAtAnyWidth) {
     const std::map<int, int> baseLevel{{1920, 2}, {1280, 1}, {1140, 0}, {1100, 1}, {900, 0}};
     StripView icons(1920);
     icons.model.setLiquidityRange(0.01, 100, 0.05, 50);
+    auto *controls = icons.strip()->findChild<QQuickItem *>("headerControls");
+    ASSERT_TRUE(controls);
     int compared = 0, previous = -1;
     for (const Mode mode : {Mode{true, false, true}, Mode{true, true, true}, Mode{false, true, false}, Mode{false, false, true}})
         for (const bool mp : {false, true}) {
@@ -1356,12 +1382,34 @@ TEST(ChartHeader, IconStripHidesNothingTheWordStripKeptAtAnyWidth) {
                                                   << " mp=" << mp);
                 icons.resize(width);
                 EXPECT_FALSE(icons.control("headerMore")) << "nothing behind >>";
-                for (const char *name : kKeptControls) EXPECT_TRUE(icons.control(name)) << name;
-                const int level = timeframeLevel(icons);
-                EXPECT_GE(level, previous) << "the fit is monotonic in width";
-                previous = level;
-                if (const auto base = baseLevel.find(width); base != baseLevel.end())
-                    EXPECT_GE(level, base->second) << "the timeframes show at least what the base strip showed";
+                const QRectF clip = controls->mapRectToScene(QRectF(0, 0, controls->width(), controls->height()));
+                EXPECT_LE(clip.right() + 16, icons.globalRect(icons.control("headerLayouts")).left() + 0.5)
+                    << "the controls stay 16 px clear of the actions";
+                if (width >= kFitScroll) {
+                    for (const char *name : kKeptControls) EXPECT_TRUE(shownWhole(icons, icons.control(name))) << name;
+                    const int level = shownTimeframeLevel(icons);
+                    EXPECT_NE(level, -1) << "the timeframe buttons shown match no level";
+                    EXPECT_EQ(level, timeframeLevel(icons)) << "the buttons shown are the fit's level";
+                    EXPECT_GE(level, previous) << "the fit is monotonic in width";
+                    previous = level;
+                    if (const auto base = baseLevel.find(width); base != baseLevel.end())
+                        EXPECT_GE(level, base->second) << "the timeframes show at least what the base strip showed";
+                } else {
+                    // Below the scroll threshold the controls scroll: Tab brings each one into view.
+                    icons.activate();
+                    icons.view.rootObject()->forceActiveFocus();
+                    QSet<QString> reached;
+                    for (int i = 0; i < 40; ++i) {
+                        QTest::keyClick(&icons.view, Qt::Key_Tab);
+                        settleViews();
+                        auto *focused = icons.view.activeFocusItem();
+                        if (!focused || (!reached.isEmpty() && focused->objectName() == "headerSymbol")) break;
+                        reached << focused->objectName();
+                        EXPECT_TRUE(shownWhole(icons, focused)) << focused->objectName().toStdString() << " scrolled into view";
+                    }
+                    for (const char *name : kKeptControls) EXPECT_TRUE(reached.contains(name)) << name << " reached by Tab";
+                    controls->setProperty("contentX", 0);
+                }
                 ++compared;
             }
         }
@@ -1951,10 +1999,152 @@ TEST(ChartHeader, HeatmapMenuRangeRowTakesArrowStepsAndDownMovesOn) {
     EXPECT_EQ(menu->activeAction(), menu->findChild<QMenu *>("heatmapMenuPalette")->menuAction()) << "the Palette entry";
     EXPECT_DOUBLE_EQ(model.liquidityRange().low(), steppedLow) << "moving on does not edit";
     EXPECT_DOUBLE_EQ(model.liquidityRange().high(), steppedHigh);
+    auto *palettes = menu->findChild<QMenu *>("heatmapMenuPalette");
     press(Qt::Key_Right); // now the Palette entry: opens its submenu, no range edit
+    ASSERT_TRUE(QTest::qWaitFor([&] { return palettes->isVisible() && palettes->hasFocus(); }, kHangMs)) << "Right opens Palette";
     EXPECT_EQ(edits.size(), 2);
-    closeMenus();
-    EXPECT_FALSE(menu->isVisible());
+    press(Qt::Key_Escape);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !palettes->isVisible() && menu->hasFocus(); }, kHangMs)) << "Escape closes Palette";
+    EXPECT_TRUE(menu->isVisible());
+    // Escape with the slider focused (no drag) goes on to the menu: it closes.
+    menu->setActiveAction(model.tickMenu()->menuAction());
+    press(Qt::Key_Down);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->hasFocus(); }, kHangMs));
+    press(Qt::Key_Escape);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !menu->isVisible(); }, kHangMs)) << "Escape closes the menu";
+    // Escape during a drag ends the drag unchanged: the range at the press, nothing final.
+    model.openMenu("heatmap", nullptr);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    const double pressLow = model.liquidityRange().low(), pressHigh = model.liquidityRange().high();
+    const QPoint at(int(std::lround(slider->xOf(model.liqLow()))), slider->height() / 2);
+    QTest::mousePress(slider, Qt::LeftButton, {}, at);
+    QMouseEvent move(QEvent::MouseMove, QPointF(at + QPoint(25, 0)), slider->mapToGlobal(QPointF(at + QPoint(25, 0))),
+                     Qt::NoButton, Qt::LeftButton, {});
+    QApplication::sendEvent(slider, &move);
+    ASSERT_TRUE(model.liquidityRange().dragging());
+    ASSERT_NE(model.liquidityRange().low(), pressLow);
+    const int beforeEscape = edits.size();
+    QTest::keyClick(slider, Qt::Key_Escape);
+    EXPECT_FALSE(model.liquidityRange().dragging()) << "Escape ends the drag";
+    EXPECT_FALSE(slider->dragging());
+    EXPECT_DOUBLE_EQ(model.liquidityRange().low(), pressLow) << "the range at the press";
+    EXPECT_DOUBLE_EQ(model.liquidityRange().high(), pressHigh);
+    for (int i = beforeEscape; i < edits.size(); ++i) EXPECT_FALSE(edits[i][2].toBool()) << "no final edit";
+    EXPECT_TRUE(menu->isVisible()) << "the first Escape is the drag's";
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, at + QPoint(25, 0));
+    EXPECT_DOUBLE_EQ(model.liquidityRange().low(), pressLow) << "a late release does nothing";
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return !menu->isVisible(); }, kHangMs));
+}
+
+// The liquidity row is a slider in the accessible tree: Qt shows a QWidgetAction as a leaf menu
+// item, so the row's own item holds the slider. The slider's value is the focused handle's
+// base-asset size; arrow keys and the increase/decrease actions change it (value-change
+// events), "Switch handle" moves to the other handle, a set value is a final edit.
+TEST(ChartHeader, TheLiquidityRowIsAnAccessibleSliderInTheMenuTree) {
+    static QList<double> values;
+    values.clear();
+    const auto previousHandler = QAccessible::installUpdateHandler([](QAccessibleEvent *event) {
+        if (event->type() == QAccessible::ValueChanged && qobject_cast<LiquidityRangeSlider *>(event->object()))
+            values << static_cast<QAccessibleValueChangeEvent *>(event)->value().toDouble();
+    });
+    QAccessible::setActive(true);
+    const auto restore = qScopeGuard([&] {
+        QAccessible::installUpdateHandler(previousHandler);
+        QAccessible::setActive(false);
+        closeMenus();
+    });
+    HeaderStripModel model;
+    model.setLiquidityRange(0.01, 100, 0.05, 50);
+    model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
+    QSignalSpy edits(&model, &HeaderStripModel::liquidityRangeEdited);
+    model.openMenu("heatmap", nullptr);
+    QMenu *menu = model.heatmapMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    QAction *rowAction = menuAction(menu, "heatmapMenuLiquidityRange");
+    QAccessibleInterface *menuItem = QAccessible::queryAccessibleInterface(menu);
+    ASSERT_TRUE(menuItem);
+    QAccessibleInterface *row = nullptr;
+    for (int i = 0; i < menuItem->childCount(); ++i)
+        if (menuItem->child(i) && menuItem->child(i)->object() == rowAction) row = menuItem->child(i);
+    ASSERT_TRUE(row) << "the row is in the menu's accessible tree";
+    EXPECT_EQ(row->role(), QAccessible::MenuItem);
+    EXPECT_EQ(row->text(QAccessible::Name), "Liquidity range");
+    ASSERT_EQ(row->childCount(), 1) << "the row holds the slider";
+    QAccessibleInterface *slider = row->child(0);
+    ASSERT_TRUE(slider);
+    EXPECT_EQ(slider->role(), QAccessible::Slider);
+    EXPECT_EQ(slider->parent(), row);
+    EXPECT_EQ(menuItem->indexOfChild(row), menuItem->indexOfChild(slider->parent()));
+    QAccessibleValueInterface *value = slider->valueInterface();
+    ASSERT_TRUE(value);
+    EXPECT_DOUBLE_EQ(value->currentValue().toDouble(), 0.05);
+    EXPECT_DOUBLE_EQ(value->minimumValue().toDouble(), model.liquidityRange().endLo());
+    EXPECT_DOUBLE_EQ(value->maximumValue().toDouble(), model.liquidityRange().endHi());
+    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, low handle");
+    EXPECT_EQ(slider->text(QAccessible::Value), model.liqText());
+    // The keyboard, through the menu: Down reaches the row, Right steps the low handle.
+    menu->setActiveAction(model.tickMenu()->menuAction());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Down);
+    auto *widget = menu->findChild<LiquidityRangeSlider *>("liquidityRangeSlider");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return widget->hasFocus(); }, kHangMs));
+    QTest::keyClick(widget, Qt::Key_Right);
+    EXPECT_GT(value->currentValue().toDouble(), 0.05);
+    ASSERT_FALSE(values.isEmpty()) << "a value-change event";
+    EXPECT_DOUBLE_EQ(values.last(), value->currentValue().toDouble());
+    // The actions.
+    QAccessibleActionInterface *actions = slider->actionInterface();
+    ASSERT_TRUE(actions);
+    EXPECT_TRUE(actions->actionNames().contains(QAccessibleActionInterface::increaseAction()));
+    EXPECT_TRUE(actions->actionNames().contains(QAccessibleActionInterface::decreaseAction()));
+    const double stepped = value->currentValue().toDouble();
+    actions->doAction(QAccessibleActionInterface::decreaseAction());
+    EXPECT_LT(value->currentValue().toDouble(), stepped);
+    actions->doAction("Switch handle");
+    EXPECT_EQ(slider->text(QAccessible::Name), "Liquidity range, high handle");
+    EXPECT_DOUBLE_EQ(value->currentValue().toDouble(), model.liquidityRange().high());
+    value->setCurrentValue(20.0);
+    EXPECT_NEAR(model.liquidityRange().high(), 20.0, 0.1);
+    ASSERT_FALSE(edits.isEmpty());
+    EXPECT_TRUE(edits.last()[2].toBool()) << "a set value is a final edit";
+}
+
+// The Tick submenu is shared by the Heatmap, Footprint and complete menus: it lists the presets
+// of the moment each time it opens (not only when a parent opened), and its entry's state
+// follows the tick at once.
+TEST(ChartHeader, TheSharedTickMenuRefreshesWhenItOpens) {
+    HeaderStripModel model;
+    QMenu *tick = model.tickMenu();
+    model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
+    emit model.heatmapMenu()->aboutToShow();
+    EXPECT_EQ(menuEntries(tick), (QStringList{"$0.1", "$0.2"}));
+    // More data loaded while the Heatmap menu stays open.
+    model.setTickSelectorState({true, {}, 10, 10, {10, 20, 50}, 100, {}});
+    emit tick->aboutToShow();
+    EXPECT_EQ(menuEntries(tick), (QStringList{"$0.1", "$0.2", "$0.5"}));
+    QSignalSpy picks(&model, &HeaderStripModel::tickPresetRequested);
+    menuAction(tick, "controlsTickPreset", 2)->trigger();
+    ASSERT_EQ(picks.size(), 1);
+    EXPECT_EQ(picks[0][0].toLongLong(), 50) << "the units of the moment";
+    model.setTickSelectorState({false, "No chart is attached", 0, 0, {}, 100, {}});
+    EXPECT_FALSE(tick->menuAction()->isEnabled()) << "the entry follows the tick at once";
+    EXPECT_EQ(tick->menuAction()->toolTip(), "No chart is attached");
+}
+
+// The chartmenu screenshot target grabs only a menu of the header's graph.
+TEST(ChartHeader, TheHeaderKnowsItsMenuGraph) {
+    HeaderStripModel model;
+    for (QMenu *menu : {model.chartMenu(), model.controlsMenu(), model.candlesMenu(), model.heatmapMenu(),
+                        model.footprintMenu(), model.profileMenu(), model.tickMenu(),
+                        model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette"),
+                        model.footprintMenu()->findChild<QMenu *>("footprintMenuDust")}) {
+        ASSERT_TRUE(menu);
+        EXPECT_TRUE(model.isHeaderMenu(menu)) << menu->objectName().toStdString();
+    }
+    QMenu other;
+    other.addMenu("Sub");
+    EXPECT_FALSE(model.isHeaderMenu(&other));
+    EXPECT_FALSE(model.isHeaderMenu(nullptr));
 }
 
 class QmlRuntimeWarnings {
@@ -3054,6 +3244,43 @@ TEST_F(ChartControls, RangeSliderKeepsLowBelowHigh) {
     ASSERT_TRUE(model->apply({{"sensitivityMin", 1e-6}, {"sensitivityMax", 1e6}}).isEmpty());
     EXPECT_LE(header->liquidityRange().endLo(), 1e-6);
     EXPECT_GE(header->liquidityRange().endHi(), 1e6);
+}
+
+// A drag belongs to the symbol it started on: switching the chart's symbol mid-drag ends the drag
+// unchanged (the old symbol's range at the press, process-only); the release, or the menu
+// closing, that follows saves nothing, and the dragged values never land on the new symbol.
+TEST_F(ChartControls, ASymbolSwitchMidDragSavesNothingUnderTheNewSymbol) {
+    for (const bool closeMenu : {false, true}) {
+        SCOPED_TRACE(closeMenu ? "the menu closes" : "the pointer releases");
+        chart->setActiveSymbol("BTC-USD");
+        settleViews();
+        ASSERT_EQ(model->activeSymbol(), "BTC-USD");
+        ASSERT_TRUE(model->apply({{"sensitivityMin", 0.1}, {"sensitivityMax", 10.0}}).isEmpty());
+        const auto btc = t.reloadSensitivity("BTC-USD");
+        ASSERT_TRUE(btc);
+        auto *slider = openSlider();
+        ASSERT_TRUE(slider);
+        QSignalSpy edits(header, &HeaderStripModel::liquidityRangeEdited);
+        const QPoint from = sliderPoint(slider, header->liqLow());
+        QTest::mousePress(slider, Qt::LeftButton, {}, from);
+        moveTo(slider, from + QPoint(25, 0));
+        ASSERT_TRUE(header->liquidityRange().dragging());
+        const double dragged = header->liquidityRange().low();
+        ASSERT_NE(dragged, btc->min);
+        chart->setActiveSymbol("ETH-USD");
+        ASSERT_EQ(model->activeSymbol(), "ETH-USD");
+        EXPECT_FALSE(header->liquidityRange().dragging()) << "the switch ends the drag";
+        EXPECT_FALSE(slider->dragging()) << "the slider dropped its press";
+        if (closeMenu) header->heatmapMenu()->hide();
+        else QTest::mouseRelease(slider, Qt::LeftButton, {}, from + QPoint(25, 0));
+        QCoreApplication::processEvents();
+        for (const auto &edit : edits) EXPECT_FALSE(edit[2].toBool()) << "no final edit";
+        const auto eth = t.reloadSensitivity("ETH-USD");
+        EXPECT_TRUE(!eth || eth->min != dragged) << "BTC's drag is not saved under ETH";
+        EXPECT_NE(model->settings().sensitivityMin, dragged) << "nor applied to ETH";
+        EXPECT_DOUBLE_EQ(t.reloadSensitivity("BTC-USD")->min, btc->min) << "BTC keeps its saved range";
+        closeMenus();
+    }
 }
 
 // The Heatmap menu's slider: Home/End pick a handle, Left/Right step it in base-asset values

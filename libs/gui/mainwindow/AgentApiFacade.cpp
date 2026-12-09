@@ -216,10 +216,15 @@ void AgentApiFacade::setupGuiApiServer() {
                 return {};
             }
             // A header menu a click opened (a layer chevron's, through /input target header):
-            // that popup as drawn, then closed so the GUI takes input again.
-            if (auto* open = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            // that popup as drawn, then the header's popups closed so the GUI takes input again.
+            // Any other open menu is left alone.
+            const auto headerPopup = [header] {
+                auto* open = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                return header->isHeaderMenu(open) ? open : nullptr;
+            };
+            if (QMenu* open = headerPopup()) {
                 const QImage image = open->grab().toImage();
-                while (QApplication::activePopupWidget()) QApplication::activePopupWidget()->close();
+                while (QMenu* popup = headerPopup()) popup->close();
                 return image;
             }
             m_context.heatmapControls()->refreshChartMenu();

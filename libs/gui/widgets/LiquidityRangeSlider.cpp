@@ -1,6 +1,8 @@
 #include "LiquidityRangeSlider.hpp"
 #include "HeaderStripModel.hpp"
 #include "themes/HeaderMenuStyle.hpp"
+#include <QAccessible>
+#include <QAccessibleWidget>
 #include <QAction>
 #include <QFocusEvent>
 #include <QKeyEvent>
@@ -13,7 +15,158 @@
 
 namespace {
 constexpr double kHandleRadius = 6; // 12 px handles, as the strip's
+const QString kSwitchHandle = QStringLiteral("Switch handle");
+
+QMenu *menuOf(const QAction *action) {
+    for (QObject *object : action->associatedObjects())
+        if (auto *menu = qobject_cast<QMenu *>(object)) return menu;
+    return nullptr;
+}
+
+// The slider: one Slider, its value the focused handle's size.
+class SliderAccessible final : public QAccessibleWidget, public QAccessibleValueInterface {
+public:
+    explicit SliderAccessible(LiquidityRangeSlider *slider) : QAccessibleWidget(slider, QAccessible::Slider) {}
+    LiquidityRangeSlider *slider() const { return static_cast<LiquidityRangeSlider *>(widget()); }
+    void *interface_cast(QAccessible::InterfaceType type) override {
+        if (type == QAccessible::ValueInterface) return static_cast<QAccessibleValueInterface *>(this);
+        return QAccessibleWidget::interface_cast(type);
+    }
+    QAccessibleInterface *parent() const override {
+        if (QAction *row = slider()->row()) return QAccessible::queryAccessibleInterface(row);
+        return QAccessibleWidget::parent();
+    }
+    QString text(QAccessible::Text t) const override {
+        auto *model = slider()->model();
+        if (t == QAccessible::Name)
+            return slider()->focusedHandle() == 0 ? QStringLiteral("Liquidity range, low handle")
+                                                  : QStringLiteral("Liquidity range, high handle");
+        if (t == QAccessible::Value && model) return model->liqText();
+        if (t == QAccessible::Description && model) return model->liqToolTip();
+        return QAccessibleWidget::text(t);
+    }
+    // QAccessibleValueInterface: base-asset sizes on the ends of the track.
+    QVariant currentValue() const override {
+        auto *model = slider()->model();
+        if (!model) return {};
+        return slider()->focusedHandle() == 0 ? model->liquidityRange().low() : model->liquidityRange().high();
+    }
+    void setCurrentValue(const QVariant &value) override {
+        auto *model = slider()->model();
+        if (!model || !value.canConvert<double>()) return;
+        const double position = model->liquidityRange().positionOf(value.toDouble());
+        model->liquidityPress(slider()->focusedHandle(), position);
+        model->liquidityRelease(position);
+    }
+    QVariant maximumValue() const override {
+        return slider()->model() ? QVariant(slider()->model()->liquidityRange().endHi()) : QVariant();
+    }
+    QVariant minimumValue() const override {
+        return slider()->model() ? QVariant(slider()->model()->liquidityRange().endLo()) : QVariant();
+    }
+    QVariant minimumStepSize() const override { return 0.0; } // log steps: increase/decrease
+    // Actions: the keyboard steps and the handle switch.
+    QStringList actionNames() const override {
+        return QStringList{increaseAction(), decreaseAction(), kSwitchHandle} + QAccessibleWidget::actionNames();
+    }
+    QString localizedActionDescription(const QString &name) const override {
+        if (name == increaseAction()) return QStringLiteral("Raise the focused handle one step");
+        if (name == decreaseAction()) return QStringLiteral("Lower the focused handle one step");
+        if (name == kSwitchHandle) return QStringLiteral("Move the other handle");
+        return QAccessibleWidget::localizedActionDescription(name);
+    }
+    void doAction(const QString &name) override {
+        auto *model = slider()->model();
+        if (name == kSwitchHandle) return slider()->setFocusedHandle(1 - slider()->focusedHandle());
+        if (model && (name == increaseAction() || name == decreaseAction()))
+            return model->liquidityStep(slider()->focusedHandle(), name == increaseAction() ? 1 : -1, false);
+        QAccessibleWidget::doAction(name);
+    }
+};
+
+// The menu row: an item whose one child is the slider (Qt's own QWidgetAction item is a leaf).
+class RowAccessible final : public QAccessibleInterface {
+public:
+    explicit RowAccessible(LiquidityRangeRow *row) : row_(row) {}
+    bool isValid() const override { return row_ && row_->slider(); }
+    QObject *object() const override { return row_; }
+    QWindow *window() const override {
+        auto *menu = row_ ? menuOf(row_) : nullptr;
+        return menu ? menu->windowHandle() : nullptr;
+    }
+    QAccessibleInterface *parent() const override {
+        auto *menu = row_ ? menuOf(row_) : nullptr;
+        return menu ? QAccessible::queryAccessibleInterface(menu) : nullptr;
+    }
+    QAccessibleInterface *child(int index) const override {
+        return index == 0 && isValid() ? QAccessible::queryAccessibleInterface(row_->slider()) : nullptr;
+    }
+    int childCount() const override { return isValid() ? 1 : 0; }
+    int indexOfChild(const QAccessibleInterface *child) const override {
+        return isValid() && child && child->object() == row_->slider() ? 0 : -1;
+    }
+    QAccessibleInterface *childAt(int x, int y) const override {
+        auto *slider = child(0);
+        return slider && slider->rect().contains(x, y) ? slider : nullptr;
+    }
+    QString text(QAccessible::Text t) const override {
+        if (!row_) return {};
+        if (t == QAccessible::Name) return row_->text();
+        if (t == QAccessible::Value && row_->slider() && row_->slider()->model()) return row_->slider()->model()->liqText();
+        return {};
+    }
+    void setText(QAccessible::Text, const QString &) override {}
+    QRect rect() const override {
+        auto *menu = row_ ? menuOf(row_) : nullptr;
+        if (!menu) return {};
+        const QRect local = menu->actionGeometry(row_);
+        return QRect(menu->mapToGlobal(local.topLeft()), local.size());
+    }
+    QAccessible::Role role() const override { return QAccessible::MenuItem; }
+    QAccessible::State state() const override {
+        QAccessible::State s;
+        if (!row_) return s;
+        auto *menu = menuOf(row_);
+        s.disabled = !row_->isEnabled();
+        s.invisible = !menu || !menu->isVisible();
+        s.focusable = true;
+        s.active = menu && menu->activeAction() == row_;
+        return s;
+    }
+
+private:
+    QPointer<LiquidityRangeRow> row_;
+};
+
+QAccessibleInterface *accessibleFactory(const QString &className, QObject *object) {
+    if (className == QLatin1String("LiquidityRangeSlider"))
+        return new SliderAccessible(static_cast<LiquidityRangeSlider *>(object));
+    if (className == QLatin1String("LiquidityRangeRow")) return new RowAccessible(static_cast<LiquidityRangeRow *>(object));
+    return nullptr;
+}
+
+void installAccessibleFactory() {
+    static const bool installed = (QAccessible::installFactory(accessibleFactory), true);
+    (void)installed;
+}
 } // namespace
+
+LiquidityRangeRow::LiquidityRangeRow(QObject *parent, LiquidityRangeSlider *slider) : QWidgetAction(parent), slider_(slider) {
+    installAccessibleFactory();
+}
+
+void LiquidityRangeSlider::setFocusedHandle(int handle) {
+    handle = handle == 0 ? 0 : 1;
+    if (focusedHandle_ == handle) return;
+    focusedHandle_ = handle;
+    update();
+    if (QAccessible::isActive()) {
+        QAccessibleEvent name(this, QAccessible::NameChanged);
+        QAccessible::updateAccessibility(&name);
+        QAccessibleValueChangeEvent value(this, focusedHandle_ == 0 ? model_->liquidityRange().low() : model_->liquidityRange().high());
+        QAccessible::updateAccessibility(&value);
+    }
+}
 
 LiquidityRangeSlider::LiquidityRangeSlider(HeaderStripModel *model, QWidget *parent) : QWidget(parent), model_(model) {
     setObjectName("liquidityRangeSlider");
@@ -21,10 +174,19 @@ LiquidityRangeSlider::LiquidityRangeSlider(HeaderStripModel *model, QWidget *par
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     setFixedSize(sizeHint());
     setFocusPolicy(Qt::StrongFocus);
-    setAccessibleName("Liquidity range, base-asset size per heatmap cell");
+    installAccessibleFactory();
     if (model_) {
         connect(model_, &HeaderStripModel::rangeChanged, this, [this] {
             setToolTip(model_->liqToolTip());
+            update();
+            if (QAccessible::isActive()) {
+                const auto &range = model_->liquidityRange();
+                QAccessibleValueChangeEvent value(this, focusedHandle_ == 0 ? range.low() : range.high());
+                QAccessible::updateAccessibility(&value);
+            }
+        });
+        connect(model_, &HeaderStripModel::liquidityDragAborted, this, [this] {
+            pressed_ = false;
             update();
         });
         connect(model_, &HeaderStripModel::chartAttachedChanged, this, [this] {
@@ -79,7 +241,7 @@ void LiquidityRangeSlider::mousePressEvent(QMouseEvent *event) {
     if (event->button() != Qt::LeftButton || !model_) return QWidget::mousePressEvent(event);
     const double position = positionAt(event->position().x());
     // The nearer handle takes the press (the model picks the same one).
-    focusedHandle_ = std::abs(position - model_->liqLow()) <= std::abs(position - model_->liqHigh()) ? 0 : 1;
+    setFocusedHandle(std::abs(position - model_->liqLow()) <= std::abs(position - model_->liqHigh()) ? 0 : 1);
     pressed_ = true;
     setFocus(Qt::MouseFocusReason);
     model_->liquidityPress(-1, position);
@@ -109,12 +271,15 @@ void LiquidityRangeSlider::hideEvent(QHideEvent *event) {
 }
 
 void LiquidityRangeSlider::keyPressEvent(QKeyEvent *event) {
-    if (pressed_) return event->accept(); // the mouse owns this edit until release
+    if (pressed_) {
+        // The mouse owns this edit until release; Escape ends it unchanged.
+        if (event->key() == Qt::Key_Escape && model_) model_->liquidityAbort();
+        return event->accept();
+    }
     if (!model_ || !rowIsCurrent()) return event->ignore(); // the menu's current row is another one
     const int key = event->key();
     if (key == Qt::Key_Home || key == Qt::Key_End || key == Qt::Key_Space) {
-        focusedHandle_ = key == Qt::Key_Home ? 0 : key == Qt::Key_End ? 1 : 1 - focusedHandle_;
-        update();
+        setFocusedHandle(key == Qt::Key_Home ? 0 : key == Qt::Key_End ? 1 : 1 - focusedHandle_);
         return event->accept();
     }
     const int direction = key == Qt::Key_Right || key == Qt::Key_PageUp     ? 1

@@ -188,9 +188,13 @@ public:
     void liquidityRelease(qreal position);
     // The drag ended without a release (the menu closed under it): the value shown so far
     // is the edit, committed as final like a release where the pointer last was. (A chart
-    // detach mid-drag instead restores the range at the press: setChartAttached.)
+    // detach or symbol switch mid-drag instead restores the range at the press: liquidityAbort.)
     void liquidityCancel();
     void liquidityStep(int handle, int direction, bool big);
+    // Ends a drag without an edit: the range returns to its value at the press, process-only,
+    // nothing persisted (a chart detach, a symbol switch or Escape mid-drag). Emits
+    // liquidityDragAborted so the slider drops its press.
+    void liquidityAbort();
 
     // ---- actions
     bool fullscreen() const { return m_fullscreen; }
@@ -210,6 +214,8 @@ public:
     // complete menu's profile submenus' own actions, shared).
     QMenu *profileMenu() const { return m_profileMenu; }
     QMenu *tickMenu() const { return m_tickMenu; }
+    // A menu of the header's graph (gear, complete menu, layer menus and their submenus).
+    bool isHeaderMenu(const QMenu *menu) const;
     // The layer menu a name opens ("candles", "heatmap", "footprint", "profile"), refreshed
     // as it would show; null for another name.
     QMenu *layerMenu(const QString &which);
@@ -246,6 +252,7 @@ signals:
     void screenshotRequested();
     void tickPresetRequested(qint64 units); // user picked a preset (locks Manual)
     void liquidityRangeEdited(double low, double high, bool final);
+    void liquidityDragAborted();
     // The strip moves keyboard focus into the open search field.
     void searchFocusRequested();
 
@@ -271,6 +278,8 @@ private:
     void addRangeRow();
     void refreshControlsMenu();
     void refreshLayerMenus();
+    void refreshTickMenu();
+    void refreshTickEntry();
     void refreshGearCommands();
     void prepareControlsMenu(QMenu *menu);
     void prepareControlsEditor(QWidget *editor);

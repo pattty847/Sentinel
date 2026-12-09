@@ -143,6 +143,9 @@ void HeatmapChartControls::fitVisibleLiquidity(double lo, double hi) {
 void HeatmapChartControls::updateSensitivityContext() {
     if (!m_renderer || !m_renderer->gpuHeatmapLayer()) return;
     const auto &symbol = m_renderer->gpuHeatmapLayer()->symbol();
+    // A range drag belongs to the symbol it started on: end it before the context moves, so
+    // its values never land on the new symbol (restored, nothing persisted).
+    if (m_header && symbol != m_model->activeSymbol()) m_header->liquidityAbort();
     m_sensitivityContextUpdating = true;
     m_model->selectSymbol(symbol);
     m_model->notePrice(symbol, currentSymbolPrice());

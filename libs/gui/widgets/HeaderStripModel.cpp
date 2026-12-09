@@ -286,11 +286,7 @@ void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
 // drag ends so a later sync is accepted.
 void HeaderStripModel::setChartAttached(bool attached) {
     if (m_chartAttached == attached) return;
-    if (!attached && m_range.dragging()) {
-        m_range.release();
-        m_range.setValues(m_dragStart.first, m_dragStart.second);
-        emitRangeEdit(false);
-    }
+    if (!attached) liquidityAbort();
     m_chartAttached = attached;
     refreshControlsMenu();
     refreshLayerMenus();
@@ -302,6 +298,7 @@ void HeaderStripModel::setTickSelectorState(const TickSelectorState &state) {
     if (m_tickSet && state == m_tick) return;
     m_tickSet = true;
     m_tick = state;
+    refreshTickEntry();
     emit tickChanged();
     emit optionsChanged();
 }
@@ -443,6 +440,14 @@ void HeaderStripModel::liquidityCancel() {
     emitRangeEdit(true);
 }
 
+void HeaderStripModel::liquidityAbort() {
+    if (!m_range.dragging()) return;
+    m_range.release();
+    m_range.setValues(m_dragStart.first, m_dragStart.second);
+    emitRangeEdit(false);
+    emit liquidityDragAborted();
+}
+
 void HeaderStripModel::liquidityStep(int handle, int direction, bool big) {
     if (!m_chartAttached) return;
     const auto which = handle == 0 ? LiquidityRangeScale::Handle::Low : LiquidityRangeScale::Handle::High;
@@ -564,6 +569,8 @@ void HeaderStripModel::buildControlsMenu() {
     }
     // One tick menu: the heatmap's and the footprint's (the footprint bins on it).
     m_tickMenu = menuNamed(m_controlsMenu, "Tick", "controlsTick");
+    // Opened from any of its three parents, the tick lists the presets of the moment.
+    connect(m_tickMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshTickMenu);
     m_rangeMenuAction = m_controlsMenu->addAction(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     m_rangeMenuAction->setObjectName("controlsLiquidityRange");
     connect(m_rangeMenuAction, &QAction::triggered, this, &HeaderStripModel::liquidityRangeSettingsRequested);
@@ -678,7 +685,7 @@ void HeaderStripModel::addRangeRow() {
     values->addStretch(1);
     row->setFocusPolicy(Qt::StrongFocus);
     row->setFocusProxy(m_rangeSlider);
-    m_rangeRow = new QWidgetAction(m_heatmapMenu);
+    m_rangeRow = new LiquidityRangeRow(m_heatmapMenu, m_rangeSlider);
     m_rangeRow->setObjectName("heatmapMenuLiquidityRange");
     m_rangeRow->setText("Liquidity range");
     m_rangeRow->setDefaultWidget(row);
@@ -768,8 +775,23 @@ void HeaderStripModel::refreshControlsMenu() {
         a->setChecked(a->data().toInt() == m_candleStyle);
         a->setEnabled(m_chartAttached);
     }
+    refreshTickMenu();
+    m_rangeMenuAction->setEnabled(m_mode.heatmap && m_chartAttached);
+    m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
+    m_rangeMenuAction->setToolTip(QStringLiteral("Edit base-asset cell sizes in Chart settings"));
+    prepareControlsMenu(m_controlsMenu);
+}
+
+// The tick submenu's entry (in the Heatmap, Footprint and complete menus) follows the tick
+// state at once; its presets are rebuilt each time it opens (refreshTickMenu).
+void HeaderStripModel::refreshTickEntry() {
+    if (!m_tickMenu) return;
     m_tickMenu->menuAction()->setEnabled(m_chartAttached && m_tick.enabled);
     m_tickMenu->menuAction()->setToolTip(m_tick.enabled ? m_tick.indicator : m_tick.disabledReason);
+}
+
+void HeaderStripModel::refreshTickMenu() {
+    refreshTickEntry();
     m_tickMenu->clear();
     // Every offered preset, plus a retained current tick that loaded data cannot
     // build: it remains visible and checked, but cannot be selected.
@@ -793,10 +815,6 @@ void HeaderStripModel::refreshControlsMenu() {
         indicator->setToolTip(m_tick.indicator);
         indicator->setEnabled(false);
     }
-    m_rangeMenuAction->setEnabled(m_mode.heatmap && m_chartAttached);
-    m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
-    m_rangeMenuAction->setToolTip(QStringLiteral("Edit base-asset cell sizes in Chart settings"));
-    prepareControlsMenu(m_controlsMenu);
 }
 
 // The controller owns the settings menu and may rebuild it after binding hooks.
@@ -829,6 +847,19 @@ void HeaderStripModel::popup(QMenu *menu, QQuickItem *anchor, bool alignRight) {
         if (alignRight) at.setX(qRound(anchor->mapToGlobal(QPointF(anchor->width(), 0)).x()) - menu->sizeHint().width());
     }
     menu->popup(at);
+}
+
+bool HeaderStripModel::isHeaderMenu(const QMenu *menu) const {
+    if (!menu) return false;
+    std::function<bool(const QMenu *)> reaches = [&](const QMenu *root) {
+        if (root == menu) return true;
+        for (const QAction *action : root->actions())
+            if (action->menu() && action->menu() != root && reaches(action->menu())) return true;
+        return false;
+    };
+    for (const QMenu *root : {m_chartMenu, m_controlsMenu, m_candlesMenu, m_heatmapMenu, m_footprintMenu, m_profileMenu})
+        if (root && reaches(root)) return true;
+    return false;
 }
 
 QMenu *HeaderStripModel::layerMenu(const QString &which) {
