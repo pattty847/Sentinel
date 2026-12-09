@@ -17,10 +17,7 @@ Item {
     property bool heatmapExtend: false      // the heatmap's newest column drawn to the price axis
     property bool footprint: false
     property bool profiles: false
-    property string profileMeasure: "Time"
-    property string profileSquares: "15m"
-    property string profileSession: "Day"
-    property string profileNaked: "Off"
+    property string profileTip: ""
     property bool tickAvailable: true
     property string tickText: "$5"
     property string tickWarning: ""
@@ -60,10 +57,7 @@ Item {
     signal heatmapExtendToggled(bool on)
     signal footprintToggled(bool on)
     signal profilesToggled(bool on)
-    signal profileMeasureMenuRequested(Item anchor)
-    signal profileSquaresMenuRequested(Item anchor)
-    signal profileSessionMenuRequested(Item anchor)
-    signal profileNakedMenuRequested(Item anchor)
+    signal profileMenuRequested(Item anchor)
     signal tickMenuRequested(Item anchor)
     signal candleStyleMenuRequested(Item anchor)
     signal liquidityPressed(int handle, real position)
@@ -262,35 +256,14 @@ Item {
                 }
                 HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
                 HButton { objectName: "headerProfiles"; segment: true; text: "MP"; tip: "Market profile from the trade feed (TPO and volume)"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
+                // MP's options (Measure, Squares, Session, Naked levels) in one menu, shown while MP
+                // is on. Text-free chevron for now; `icon` takes the owner's SVG later.
                 HButton {
-                    objectName: "headerProfileMeasure"
+                    objectName: "headerProfileMenu"
                     visible: root.profiles
-                    caption: "Measure"; text: root.profileMeasure; chevron: true; value: true
-                    tip: "Profile measure: Time (TPO) or Volume"; accessibleName: "Profile measure"
-                    onClicked: root.profileMeasureMenuRequested(this)
-                }
-                HButton {
-                    objectName: "headerProfileSquares"
-                    visible: root.profiles
-                    caption: "Squares"; text: root.profileSquares; chevron: true; value: true
-                    tip: "TPO square width: 15 or 30 minutes"; accessibleName: "Profile squares"
-                    onClicked: root.profileSquaresMenuRequested(this)
-                }
-                HButton {
-                    objectName: "headerProfileSession"
-                    visible: root.profiles
-                    caption: "Session"; text: root.profileSession; chevron: true; value: true
-                    tip: "Profile session: a day, a week from Monday or a month in the chart time zone"; accessibleName: "Profile session"
-                    onClicked: root.profileSessionMenuRequested(this)
-                }
-                HButton {
-                    objectName: "headerProfileNaked"
-                    visible: root.profiles
-                    // No caption: the strip has no room for one beside every timeframe at 1920 px.
-                    text: root.profileNaked === "Off" ? "Naked" : "n" + root.profileNaked; chevron: true; value: true
-                    tip: "Naked levels: each profile's POC (or POC, VAH, VAL) carried right until price trades there again"
-                    accessibleName: "Profile naked levels"
-                    onClicked: root.profileNakedMenuRequested(this)
+                    chevron: true; segment: true
+                    tip: root.profileTip; accessibleName: "Market profile options"
+                    onClicked: root.profileMenuRequested(this)
                 }
             }
             HDivider {}

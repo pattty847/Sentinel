@@ -442,8 +442,8 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
 
 // "On" is never a box. Every on layer has the amber word and underline, regardless
 // of the mode controller's primary field. The current timeframe has a teal underline.
-// The trade-feed profiles toggle (MP) sits after the layers and marks like them; its
-// measure choice appears only while it is on.
+// The trade-feed profiles toggle (MP) sits after the layers and marks like them; its options
+// button names the current measure in its tooltip.
 TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     StripView strip(1920);
     strip.model.setChartAttached(true);
@@ -455,7 +455,6 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     const auto ink = [&] { return toggle->property("ink").value<QColor>(); };
     EXPECT_EQ(mark(), "");
     EXPECT_EQ(ink(), QColor("#9AA5B1")) << "off: dim word";
-    EXPECT_EQ(strip.control("headerProfileMeasure"), nullptr) << "hidden while profiles are off";
     QSignalSpy toggled(&strip.model, &HeaderStripModel::profilesToggled);
     strip.click("headerProfiles");
     ASSERT_EQ(toggled.count(), 1);
@@ -464,11 +463,11 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     EXPECT_EQ(mark(), "layer");
     EXPECT_EQ(toggle->findChild<QQuickItem *>("mark")->property("color").value<QColor>(), QColor("#C58A1E"));
     EXPECT_EQ(ink(), QColor("#F2A33A"));
-    ASSERT_TRUE(strip.control("headerProfileMeasure"));
-    EXPECT_EQ(strip.control("headerProfileMeasure")->property("text").toString(), "Time");
+    ASSERT_TRUE(strip.control("headerProfileMenu"));
+    EXPECT_TRUE(strip.control("headerProfileMenu")->property("tip").toString().contains("Time"));
     strip.model.setProfileState(true, "volume");
     settleViews();
-    EXPECT_EQ(strip.control("headerProfileMeasure")->property("text").toString(), "Volume");
+    EXPECT_TRUE(strip.control("headerProfileMenu")->property("tip").toString().contains("Volume"));
     EXPECT_EQ(strip.model.modeState(), (Mode{true, true, true})) << "profiles never change the primary layer modes";
     strip.click("headerProfiles");
     ASSERT_EQ(toggled.count(), 2);
@@ -526,107 +525,85 @@ TEST(ChartHeader, HeatmapExtendToggleSitsByHeatmapPersistsAndReachesTheLayer) {
     EXPECT_TRUE(settings.settings().extendHeatmap) << "the saved choice stays";
 }
 
-// Naked levels: a menu after Session while MP is on ("Naked" while off, else nPOC or nPOC+VA); a click opens it and a
-// choice reaches the model; the strip follows what the chart draws.
-TEST(ChartHeader, MpNakedLevelsMenuFollowsSessionAndStartsOff) {
+// MP's options are one menu behind a chevron right after MP, shown while MP is on. At the
+// owner's 1920 px with Extend shown and MP on, nothing shortens: every timeframe stays and
+// nothing goes behind ">>". The menu has Measure, Squares, Session and Naked levels sections;
+// a click opens it under its control and each pick reaches the model. The old per-choice
+// buttons and the retired TPO/VP toggles are gone.
+TEST(ChartHeader, MpOptionsMenuHoldsEverySectionAndFitsAt1920) {
     StripView strip(1920);
     strip.model.setChartAttached(true);
     settleViews();
-    EXPECT_FALSE(strip.control("headerProfileNaked")) << "hidden while MP is off";
-    strip.click("headerProfiles");
-    ASSERT_TRUE(strip.control("headerProfileNaked"));
-    EXPECT_EQ(strip.control("headerProfileNaked")->property("text").toString(), "Naked");
-    const auto x = [&](const char *name) {
-        auto *item = strip.control(name);
-        EXPECT_TRUE(item) << name << " is not shown";
-        return item ? item->mapToScene(QPointF(0, 0)).x() : std::numeric_limits<double>::quiet_NaN();
-    };
-    // The owner's 1920 px monitor with Extend and MP's four menus shown: the strip is 61 px
-    // short of every timeframe, so (by the strip's fit order) the timeframe row shortens to
-    // the favourites plus its menu; nothing goes behind ">>". 2000 px shows every timeframe.
-    EXPECT_FALSE(strip.control("headerTimeframe100")) << "1920 px with MP on: 100ms is in the timeframe menu";
-    EXPECT_TRUE(strip.control("headerTimeframeMenu"));
-    for (const char *kept : {"headerTimeframe60000", "headerCandleStyle", "headerTick", "headerHeatmapExtend"})
-        EXPECT_TRUE(strip.control(kept)) << kept << " stays on the strip";
-    EXPECT_LT(x("headerProfileSession"), x("headerProfileNaked"));
-    EXPECT_LT(x("headerProfileNaked"), x("headerTimeframe60000"));
-    QSignalSpy naked(&strip.model, &HeaderStripModel::profileNakedSelected);
-    auto *menu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileNaked");
-    ASSERT_TRUE(menu);
-    strip.click("headerProfileNaked");
-    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs)) << "a click opens the Naked menu";
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Off", "POC", "POC, VAH, VAL"}));
-    EXPECT_TRUE(menu->actions()[0]->isChecked());
-    menu->actions()[1]->trigger();
-    closeMenus();
-    ASSERT_EQ(naked.size(), 1);
-    EXPECT_EQ(naked[0][0].toString(), "poc");
-    strip.model.setProfileNaked("all");
-    settleViews();
-    EXPECT_EQ(strip.control("headerProfileNaked")->property("text").toString(), "nPOC+VA");
-    EXPECT_EQ(naked.size(), 1) << "chart synchronization sends no user choice";
-}
-
-// The retired TPO and VP toggles are gone. While MP is on, its Squares and Session menus sit
-// beside Measure; a click opens each menu under its control and a choice reaches the model.
-TEST(ChartHeader, MpOffersSquaresAndSessionMenusAndTheOldTpoVpControlsAreGone) {
-    StripView strip(1920);
-    strip.model.setChartAttached(true);
-    settleViews();
-    for (const char *retired : {"headerTpo", "headerVolumeProfile", "headerTpoSession", "headerTpoLayout"})
+    for (const char *retired : {"headerTpo", "headerVolumeProfile", "headerTpoSession", "headerTpoLayout",
+                                "headerProfileMeasure", "headerProfileSquares", "headerProfileSession", "headerProfileNaked"})
         EXPECT_FALSE(strip.control(retired)) << retired;
-    for (const char *name : {"headerProfileSquares", "headerProfileSession"})
-        EXPECT_FALSE(strip.control(name)) << name << " is hidden while MP is off";
+    EXPECT_FALSE(strip.control("headerProfileMenu")) << "hidden while MP is off";
     strip.click("headerProfiles");
     ASSERT_TRUE(strip.model.profiles());
-    ASSERT_TRUE(strip.control("headerProfileSquares"));
-    ASSERT_TRUE(strip.control("headerProfileSession"));
-    EXPECT_EQ(strip.control("headerProfileSquares")->property("caption").toString(), "Squares");
-    EXPECT_EQ(strip.control("headerProfileSquares")->property("text").toString(), "15m");
-    EXPECT_EQ(strip.control("headerProfileSession")->property("caption").toString(), "Session");
-    EXPECT_EQ(strip.control("headerProfileSession")->property("text").toString(), "Day");
+    for (const char *kept : {"headerTimeframe100", "headerTimeframe86400000", "headerCandleStyle", "headerTick",
+                             "headerHeatmapExtend", "headerProfileMenu"})
+        EXPECT_TRUE(strip.control(kept)) << kept << " stays on the strip at 1920 px with MP on";
+    EXPECT_FALSE(strip.control("headerTimeframeMenu")) << "the timeframe row does not shorten";
+    EXPECT_TRUE(strip.strip()->property("noOverflow").toBool()) << "nothing behind >>";
     const auto x = [&](const char *name) {
         auto *item = strip.control(name);
         EXPECT_TRUE(item) << name << " is not shown";
         return item ? item->mapToScene(QPointF(0, 0)).x() : std::numeric_limits<double>::quiet_NaN();
     };
-    EXPECT_LT(x("headerProfileMeasure"), x("headerProfileSquares"));
-    EXPECT_LT(x("headerProfileSquares"), x("headerProfileSession"));
-    EXPECT_LT(x("headerProfileSession"), x("headerTimeframe60000"));
+    EXPECT_LT(x("headerProfiles"), x("headerProfileMenu"));
+    EXPECT_LT(x("headerProfileMenu"), x("headerTimeframe100"));
+    EXPECT_TRUE(strip.control("headerProfileMenu")->property("caption").toString().isEmpty());
+    EXPECT_EQ(strip.control("headerProfileMenu")->property("tip").toString(),
+              "Market profile options: Time, 15m squares, Day, naked levels Off");
 
+    auto *menu = strip.model.profileMenu();
+    ASSERT_TRUE(menu);
+    QStringList sections;
+    for (auto *action : menu->actions())
+        if (action->objectName() == "headerProfileMenuSection") sections << action->text();
+    EXPECT_EQ(sections, (QStringList{"Measure", "Squares", "Session", "Naked levels"}));
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Measure", "Time", "Volume", "|", "Squares", "15 min", "30 min", "|",
+                                              "Session", "Day", "Week", "Month", "Sessions", "|",
+                                              "Naked levels", "Off", "nPOC", "nPOC+VA"}));
+    QSignalSpy measure(&strip.model, &HeaderStripModel::profileMeasureSelected);
     QSignalSpy squares(&strip.model, &HeaderStripModel::profileSquaresSelected);
-    QSignalSpy sessions(&strip.model, &HeaderStripModel::profileSessionSelected);
-    auto *squaresMenu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileSquares");
-    auto *sessionMenu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileSession");
-    ASSERT_TRUE(squaresMenu && sessionMenu);
-    strip.click("headerProfileSquares");
-    ASSERT_TRUE(QTest::qWaitFor([&] { return squaresMenu->isVisible(); }, kHangMs)) << "a click opens the Squares menu";
-    EXPECT_EQ(menuEntries(squaresMenu), (QStringList{"15 min", "30 min"}));
-    EXPECT_TRUE(squaresMenu->actions()[0]->isChecked());
-    squaresMenu->actions()[1]->trigger();
-    closeMenus();
-    ASSERT_EQ(squares.size(), 1);
-    EXPECT_EQ(squares[0][0].toString(), "30m");
-    strip.click("headerProfileSession");
-    ASSERT_TRUE(QTest::qWaitFor([&] { return sessionMenu->isVisible(); }, kHangMs)) << "a click opens the Session menu";
-    EXPECT_EQ(menuEntries(sessionMenu), (QStringList{"Day", "Week", "Month", "Sessions"}));
-    sessionMenu->actions()[1]->trigger();
-    closeMenus();
-    ASSERT_EQ(sessions.size(), 1);
-    EXPECT_EQ(sessions[0][0].toString(), "week");
+    QSignalSpy session(&strip.model, &HeaderStripModel::profileSessionSelected);
+    QSignalSpy naked(&strip.model, &HeaderStripModel::profileNakedSelected);
+    const auto pick = [&](const QString &text) {
+        strip.click("headerProfileMenu");
+        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs)) << "a click opens the MP menu";
+        QAction *found = nullptr;
+        for (auto *action : menu->actions()) if (action->text() == text) found = action;
+        ASSERT_TRUE(found) << text.toStdString();
+        EXPECT_TRUE(found->isEnabled());
+        found->trigger();
+        closeMenus();
+    };
+    pick("Volume");
+    pick("30 min");
+    pick("Week");
+    pick("nPOC");
+    ASSERT_EQ(measure.size(), 1); EXPECT_EQ(measure[0][0].toString(), "volume");
+    ASSERT_EQ(squares.size(), 1); EXPECT_EQ(squares[0][0].toString(), "30m");
+    ASSERT_EQ(session.size(), 1); EXPECT_EQ(session[0][0].toString(), "week");
+    ASSERT_EQ(naked.size(), 1); EXPECT_EQ(naked[0][0].toString(), "poc");
 
-    strip.model.setProfileLook("30m", "week"); // what the chart draws: the strip follows
+    // What the chart draws: the checks and the tooltip follow, and send no user choice.
+    strip.model.setProfileState(true, "volume");
+    strip.model.setProfileLook("30m", "week");
+    strip.model.setProfileNaked("all");
     settleViews();
-    EXPECT_EQ(strip.control("headerProfileSquares")->property("text").toString(), "30m");
-    EXPECT_EQ(strip.control("headerProfileSession")->property("text").toString(), "Week");
     emit strip.model.controlsMenu()->aboutToShow();
-    EXPECT_TRUE(squaresMenu->actions()[1]->isChecked());
-    EXPECT_TRUE(sessionMenu->actions()[1]->isChecked());
+    QStringList checked;
+    for (auto *action : menu->actions()) if (action->isChecked()) checked << action->text();
+    EXPECT_EQ(checked, (QStringList{"Volume", "30 min", "Week", "nPOC+VA"}));
+    EXPECT_EQ(strip.control("headerProfileMenu")->property("tip").toString(),
+              "Market profile options: Volume, 30m squares, Week, naked levels nPOC+VA");
     EXPECT_EQ(squares.size(), 1) << "chart synchronization sends no user choice";
     strip.model.setChartAttached(false);
     emit strip.model.controlsMenu()->aboutToShow();
-    sessionMenu->actions()[2]->trigger();
-    EXPECT_EQ(sessions.size(), 1) << "no chart, no choice";
+    for (auto *action : menu->actions())
+        if (!action->isSeparator()) EXPECT_FALSE(action->isEnabled()) << "no chart, no choice";
 }
 
 // Hover fills but keeps the ink; a disabled control is dim and unmarked.
@@ -1230,22 +1207,20 @@ TEST(ChartHeader, EachGlyphHasOneMeaning) {
 
 // Captions name values that do not explain themselves (BARS: "Candle" alone reads as the
 // layer); the timeframe does. They draw in capitals.
-TEST(ChartHeader, CaptionsLabelTickBarsAndTheProfileMenusOnly) {
+TEST(ChartHeader, CaptionsLabelTickAndBarsOnly) {
     StripView strip(3200);
     strip.model.setModeState({true, false, true});
     strip.model.setProfileState(true, "time");
     settleViews();
     EXPECT_EQ(strip.control("headerTick")->property("caption").toString(), "Tick");
-    EXPECT_EQ(strip.control("headerProfileMeasure")->property("caption").toString(), "Measure");
+    ASSERT_TRUE(strip.control("headerProfileMenu"));
+    EXPECT_TRUE(strip.control("headerProfileMenu")->property("caption").toString().isEmpty()) << "a chevron, no caption";
     EXPECT_TRUE(strip.control("headerTimeframe60000")->property("caption").toString().isEmpty());
     EXPECT_EQ(strip.control("headerCandleStyle")->property("caption").toString(), "Bars");
     for (auto *text : strip.control("headerTick")->findChildren<QQuickItem *>()) {
         if (text->property("text").toString() != "Tick") continue;
         EXPECT_EQ(text->property("font").value<QFont>().capitalization(), QFont::AllUppercase);
     }
-    strip.model.setProfileState(false, "time");
-    settleViews();
-    EXPECT_FALSE(strip.control("headerProfileMeasure"));
 }
 
 // Appearance (palette, label visibility and currency) stays in the gear; fullscreen
@@ -2848,7 +2823,7 @@ TEST_F(ChartControls, NakedLevelsReachTheChartAndApiAndPersist) {
     EXPECT_EQ(profiles.naked(), "poc");
     EXPECT_EQ(chart->agentPort().profileLook()["profileNaked"].toString(), "poc");
     controls->syncNow();
-    EXPECT_EQ(header->profileNakedText(), "POC");
+    EXPECT_EQ(header->profileNakedText(), "nPOC");
     EXPECT_EQ(t.reload().profileNaked, "poc");
     controls.reset();
     model = std::make_unique<HeatmapSettingsModel>(t.store, "main", t.config);
@@ -2857,7 +2832,7 @@ TEST_F(ChartControls, NakedLevelsReachTheChartAndApiAndPersist) {
     controls->setHeader(header);
     controls->setRenderer(&restarted);
     EXPECT_EQ(restarted.candles()->profiles.naked(), "poc");
-    EXPECT_EQ(header->profileNakedText(), "POC");
+    EXPECT_EQ(header->profileNakedText(), "nPOC");
     controls->setRenderer(nullptr);
 }
 

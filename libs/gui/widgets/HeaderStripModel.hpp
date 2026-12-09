@@ -46,10 +46,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
     Q_PROPERTY(bool heatmapExtend READ heatmapExtend NOTIFY modeChanged)
     Q_PROPERTY(bool profiles READ profiles NOTIFY profilesChanged)
-    Q_PROPERTY(QString profileMeasure READ profileMeasureText NOTIFY profilesChanged)
-    Q_PROPERTY(QString profileSquares READ profileSquaresText NOTIFY profilesChanged)
-    Q_PROPERTY(QString profileSession READ profileSessionText NOTIFY profilesChanged)
-    Q_PROPERTY(QString profileNaked READ profileNakedText NOTIFY profilesChanged)
+    Q_PROPERTY(QString profileTip READ profileTip NOTIFY profilesChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
     Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
@@ -131,9 +128,11 @@ public:
     void setProfileNaked(const QString& naked); // no signal
     QString profileNaked() const { return m_profileNaked; }
     QString profileNakedText() const {
-        if (m_profileNaked == QLatin1String("poc")) return "POC";
-        return m_profileNaked == QLatin1String("all") ? "POC+VA" : "Off";
+        if (m_profileNaked == QLatin1String("poc")) return "nPOC";
+        return m_profileNaked == QLatin1String("all") ? "nPOC+VA" : "Off";
     }
+    // The MP options button's tooltip: every current choice of its menu.
+    QString profileTip() const;
     void setModeState(const ModeState &mode);
     const ModeState &modeState() const { return m_mode; }
     void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled);
@@ -201,10 +200,12 @@ public:
     QMenu *chartMenu() const { return m_chartMenu; }
     QMenu *controlsMenu() const { return m_controlsMenu; }
     QMenu *overflowMenu() const { return m_overflowMenu; }
+    // MP's options: Measure, Squares, Session and Naked levels as sections of one menu (the
+    // complete menu's profile submenus' own actions, shared).
+    QMenu *profileMenu() const { return m_profileMenu; }
     QMenu *tickMenu() const { return m_tickMenu; }
     // Opens a menu under the strip control that asked: "chart", "layouts", "tick",
-    // "timeframes", "candleStyle", "profileMeasure", "profileSquares", "profileSession", "profileNaked",
-    // "overflow".
+    // "timeframes", "candleStyle", "profileMeasure", "profile" (MP's one options menu), "overflow".
     Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
     // The complete keyboard menu at the strip's right edge.
     void showControlsMenu();
@@ -290,6 +291,7 @@ private:
     bool m_specificInOverflow = false;
 
     QMenu *m_chartMenu = nullptr;
+    QMenu *m_profileMenu = nullptr;
     QMenu *m_controlsMenu = nullptr;
     QMenu *m_overflowMenu = nullptr;
     QMenu *m_tickMenu = nullptr;

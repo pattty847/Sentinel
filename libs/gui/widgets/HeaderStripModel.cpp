@@ -50,6 +50,9 @@ HeaderStripModel::HeaderStripModel(QObject *parent) : QObject(parent) {
     // Only this menu tree: preserve the gear menu's existing theme policy.
     m_controlsMenu->setStyleSheet("QMenu::item:disabled { color: #8FA3B8; }");
     m_overflowMenu = new QMenu;
+    m_profileMenu = new QMenu;
+    m_profileMenu->setObjectName("headerProfileMenu");
+    m_profileMenu->setToolTipsVisible(true);
     m_overflowMenu->setObjectName("chartOverflowMenu");
     m_overflowMenu->setToolTipsVisible(true);
     connect(m_overflowMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshOverflowMenu);
@@ -92,6 +95,7 @@ HeaderStripModel::~HeaderStripModel() {
     if (m_labelsMenu) m_labelsMenu->clear();
     if (m_layoutsMenu) m_layoutsMenu->clear();
     delete m_overflowMenu;
+    delete m_profileMenu;
     delete m_controlsMenu;
     delete m_chartMenu;
 }
@@ -481,8 +485,18 @@ void HeaderStripModel::buildControlsMenu() {
     choices("Profile session", "controlsProfileSession",
             {{"day", "Day"}, {"week", "Week"}, {"month", "Month"}, {"sessions", "Sessions"}},
             &HeaderStripModel::profileSessionSelected);
-    choices("Naked levels", "controlsProfileNaked", {{"off", "Off"}, {"poc", "POC"}, {"all", "POC, VAH, VAL"}},
+    choices("Naked levels", "controlsProfileNaked", {{"off", "Off"}, {"poc", "nPOC"}, {"all", "nPOC+VA"}},
             &HeaderStripModel::profileNakedSelected);
+    // The strip's MP options button opens these four as sections of one menu.
+    for (const auto& [title, name] : Entries{{"Measure", "controlsProfileMeasure"}, {"Squares", "controlsProfileSquares"},
+                                              {"Session", "controlsProfileSession"}, {"Naked levels", "controlsProfileNaked"}}) {
+        // A disabled title row, not addSection: the macOS style draws a section as a bare line.
+        if (!m_profileMenu->isEmpty()) m_profileMenu->addSeparator();
+        auto* heading = m_profileMenu->addAction(QString::fromLatin1(title));
+        heading->setObjectName("headerProfileMenuSection");
+        heading->setEnabled(false);
+        for (auto* action : m_controlsMenu->findChild<QMenu*>(name)->actions()) m_profileMenu->addAction(action);
+    }
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");
@@ -711,14 +725,7 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
     if (which == QLatin1String("tick")) return popup(m_tickMenu, anchor, false);
     if (which == QLatin1String("timeframes")) return popup(m_timeframesMenu, anchor, false);
     if (which == QLatin1String("candleStyle")) return popup(m_stylesMenu, anchor, false);
-    if (which == QLatin1String("profileMeasure"))
-        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileMeasure"), anchor, false);
-    if (which == QLatin1String("profileSquares"))
-        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSquares"), anchor, false);
-    if (which == QLatin1String("profileSession"))
-        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSession"), anchor, false);
-    if (which == QLatin1String("profileNaked"))
-        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileNaked"), anchor, false);
+    if (which == QLatin1String("profile")) return popup(m_profileMenu, anchor, false);
 }
 
 void HeaderStripModel::showLayoutsMenu() { openMenu(QStringLiteral("layouts"), control("headerLayouts")); }
@@ -842,6 +849,11 @@ void HeaderStripModel::setHeatmapExtend(bool on) {
     if (m_heatmapExtend == on) return;
     m_heatmapExtend = on;
     emit modeChanged();
+}
+
+QString HeaderStripModel::profileTip() const {
+    return QStringLiteral("Market profile options: %1, %2 squares, %3, naked levels %4")
+        .arg(profileMeasureText(), m_profileSquares, profileSessionText(), profileNakedText());
 }
 
 void HeaderStripModel::setProfileNaked(const QString& naked) {

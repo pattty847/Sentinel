@@ -72,7 +72,7 @@ There are no boxes for "on". Motion: hover fill fades 80 ms. Nothing else moves.
 ## Order and overflow
 
 Fixed order: symbol, layers (Heatmap's Extend toggle right after it, disabled while the heatmap
-is off; the market profile's menus while MP is on), timeframe, tick,
+is off; MP's options chevron right after MP while MP is on), timeframe, tick,
 candle style, mode-specific (the liquidity range), then actions pinned right (layouts, screenshot, fullscreen, settings). When the strip
 is too narrow, timeframes shorten first (all, then 1m 5m 15m 1h plus the current one and a "more"
 chevron, then one drop-down). Then whichever of the mode-specific group and candle style does not

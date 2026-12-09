@@ -745,7 +745,7 @@ TEST(ProfileControls, NakedLevelsMenuFollowsTheSessionMenu) {
     menu->actions()[1]->trigger();
     ASSERT_EQ(selected.count(), 1); EXPECT_EQ(selected[0][0].toString(), "poc");
     header.setProfileNaked("all");
-    EXPECT_EQ(header.profileNakedText(), "POC+VA");
+    EXPECT_EQ(header.profileNakedText(), "nPOC+VA");
     EXPECT_TRUE(menu->actions()[2]->isChecked());
     const auto actions = header.controlsMenu()->actions();
     const auto session = header.controlsMenu()->findChild<QMenu*>("controlsProfileSession")->menuAction();

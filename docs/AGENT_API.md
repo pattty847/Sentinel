@@ -54,7 +54,8 @@ in `GET /api/v1/state` under `data.layers` (also in the layers control reply). T
 are session-only; squares, session and naked levels are saved chart settings (also under
 `/api/v1/heatmap/settings`). The chart controls menu offers **Profiles (new)**, **Profile measure**,
 **Profile squares**, **Profile session** and **Naked levels**; the header strip has the same toggle as **MP**, with
-**Measure**, **Squares**, **Session** and **Naked** menus next to it while the layer is on. The layer draws the
+one options chevron right after it whose menu holds the same four as sections (Measure, Squares, Session,
+Naked levels). The layer draws the
 TPO look (squares one period wide, letters, level lines, initial-balance bar, a title block above
 each profile with its name, TPO count, volume, delta and rotation factor, held inside the price
 pane when the profile reaches its edge, and POC/VAH/VAL labels at the lines' left end when the gap
