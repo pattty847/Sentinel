@@ -69,7 +69,9 @@ public:
     // The heatmap palettes the Heatmap menu offers (palettePreset).
     static const QStringList &palettes();
 
-    explicit HeaderStripModel(QObject *parent = nullptr);
+    // `iconRoot`: the folder the menus take their icons from (headerIconRoot when empty, the
+    // owner's set; a test passes its own).
+    explicit HeaderStripModel(QObject *parent = nullptr, const QString &iconRoot = {});
     ~HeaderStripModel() override;
 
     // The strip item (HeaderStrip.qml) the menus anchor to and the screenshot grabs.
@@ -296,6 +298,7 @@ private:
     ModeState m_mode;
     int m_primaryField = -1; // none until the owner seeds it
     bool m_chartAttached = true;
+    QString m_iconRoot; // the menus' icon folder (constructor)
     TickSelectorState m_tick;
     bool m_tickSet = false;
     int m_candleStyle = 0;

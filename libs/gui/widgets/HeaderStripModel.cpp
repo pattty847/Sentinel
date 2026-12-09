@@ -44,8 +44,8 @@ QMenu *menuNamed(QMenu *parent, const QString &title, const char *name) {
 
 // A submenu entry's icon from the owner's set, once its SVG is there (headerMenuIcon is null
 // until then; TOKENS.md, Layer menus): Tick and Palette.
-void setEntryIcon(QMenu *menu, const char *icon) {
-    const QIcon pictured = headerMenuIcon(QString::fromLatin1(icon));
+void setEntryIcon(QMenu *menu, const char *icon, const QString &root) {
+    const QIcon pictured = headerMenuIcon(QString::fromLatin1(icon), root);
     if (pictured.isNull()) return;
     menu->menuAction()->setIcon(pictured);
     menu->menuAction()->setIconVisibleInMenu(true);
@@ -68,7 +68,8 @@ const QStringList &HeaderStripModel::palettes() {
     return list;
 }
 
-HeaderStripModel::HeaderStripModel(QObject *parent) : QObject(parent) {
+HeaderStripModel::HeaderStripModel(QObject *parent, const QString &iconRoot)
+    : QObject(parent), m_iconRoot(iconRoot.isEmpty() ? headerIconRoot() : iconRoot) {
     m_chartMenu = topMenu("chartMenu");
     m_chartMenu->installEventFilter(this);
     connect(m_chartMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshGearCommands);
@@ -538,7 +539,7 @@ void HeaderStripModel::buildControlsMenu() {
         heading->setEnabled(false);
         if (icon) {
             // The heading is a disabled row: its icon draws dimmed (iconOffOpacity), as its text3 title.
-            heading->setIcon(headerMenuIcon(QString::fromLatin1(icon)));
+            heading->setIcon(headerMenuIcon(QString::fromLatin1(icon), m_iconRoot));
             heading->setIconVisibleInMenu(true);
         }
         for (auto* action : m_controlsMenu->findChild<QMenu*>(name)->actions()) m_profileMenu->addAction(action);
@@ -558,7 +559,7 @@ void HeaderStripModel::buildControlsMenu() {
     m_stylesMenu = menuNamed(m_controlsMenu, "Candle style", "controlsCandleStyles");
     auto *styles = new QActionGroup(m_stylesMenu);
     for (int i = 0; i < 3; ++i) {
-        QAction *action = m_stylesMenu->addAction(headerMenuIcon(QString::fromLatin1(kCandleIcons[i])), kCandleStyles[i]);
+        QAction *action = m_stylesMenu->addAction(headerMenuIcon(QString::fromLatin1(kCandleIcons[i]), m_iconRoot), kCandleStyles[i]);
         action->setObjectName("controlsCandleStyle");
         action->setData(i);
         action->setCheckable(true);
@@ -573,7 +574,7 @@ void HeaderStripModel::buildControlsMenu() {
     }
     // One tick menu: the heatmap's and the footprint's (the footprint bins on it).
     m_tickMenu = menuNamed(m_controlsMenu, "Tick", "controlsTick");
-    setEntryIcon(m_tickMenu, "tick");
+    setEntryIcon(m_tickMenu, "tick", m_iconRoot);
     // Opened from any of its three parents, the tick lists the presets of the moment.
     connect(m_tickMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshTickMenu);
     m_rangeMenuAction = m_controlsMenu->addAction(QStringLiteral("Liquidity range: %1...").arg(liqText()));
@@ -593,7 +594,7 @@ void HeaderStripModel::buildControlsMenu() {
 void HeaderStripModel::buildLayerMenus() {
     for (auto *style : m_stylesMenu->actions()) m_candlesMenu->addAction(style);
 
-    m_extendAction = m_heatmapMenu->addAction(headerMenuIcon("extend"), "Extend");
+    m_extendAction = m_heatmapMenu->addAction(headerMenuIcon("extend", m_iconRoot), "Extend");
     m_extendAction->setObjectName("heatmapMenuExtend");
     m_extendAction->setCheckable(true);
     m_extendAction->setIconVisibleInMenu(true);
@@ -604,7 +605,7 @@ void HeaderStripModel::buildLayerMenus() {
     addRangeRow();
     m_heatmapMenu->addSeparator();
     m_paletteMenu = menuNamed(m_heatmapMenu, "Palette", "heatmapMenuPalette");
-    setEntryIcon(m_paletteMenu, "palette");
+    setEntryIcon(m_paletteMenu, "palette", m_iconRoot);
     auto *palettes = new QActionGroup(m_paletteMenu);
     for (const QString &preset : HeaderStripModel::palettes()) {
         QAction *action = m_paletteMenu->addAction(preset);

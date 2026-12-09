@@ -984,11 +984,24 @@ TEST(ChartHeader, CheckedIconEntriesInTheLayerMenusShowTheAmberUnderline) {
     EXPECT_EQ(checked, 2 + 1) << "one candle style each pass, Extend once";
 }
 
+// A runtime resource registered for one scope (unregistered on every exit, ASSERTs included).
+struct ResourceRegistration {
+    explicit ResourceRegistration(QString path) : path(std::move(path)), ok(QResource::registerResource(this->path)) {}
+    ~ResourceRegistration() {
+        if (ok) QResource::unregisterResource(path);
+    }
+    ResourceRegistration(const ResourceRegistration &) = delete;
+    ResourceRegistration &operator=(const ResourceRegistration &) = delete;
+    const QString path;
+    const bool ok;
+};
+
 // Tick and Palette take an icon exactly when the owner's SVG is there: dropping
 // resources/icons/header/color/tick.svg or palette.svg in (TOKENS.md) is the whole change, and
-// this holds before and after the drop. The present case uses SVGs from a test-only resource
-// folder (setHeaderIconRootForTests), never the production paths.
+// this holds before and after the drop. The other cases build the model over a test-only icon
+// folder (its constructor's iconRoot), never the production paths.
 TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
+    const ResourceRegistration drop(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
     {
         HeaderStripModel model;
         EXPECT_EQ(model.tickMenu()->menuAction()->icon().isNull(), !QFile::exists(headerIconPath("tick")));
@@ -996,21 +1009,17 @@ TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
                   !QFile::exists(headerIconPath("palette")));
     }
     // A folder with neither: no icon, no empty slot.
-    setHeaderIconRootForTests(":/test-header-icon-none");
     {
-        HeaderStripModel model;
+        HeaderStripModel model(nullptr, ":/test-header-icon-none");
         EXPECT_TRUE(model.tickMenu()->menuAction()->icon().isNull());
         EXPECT_TRUE(model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette")->menuAction()->icon().isNull());
     }
     // A folder with both.
-    ASSERT_TRUE(QResource::registerResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC)));
-    setHeaderIconRootForTests(":/test-header-icon-drop");
-    const auto restore = qScopeGuard([] {
-        setHeaderIconRootForTests({});
-        QResource::unregisterResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC));
-    });
-    ASSERT_TRUE(QFile::exists(headerIconPath("tick")));
-    HeaderStripModel model;
+    ASSERT_TRUE(drop.ok) << "the fixture resource";
+    const QString root = ":/test-header-icon-drop";
+    ASSERT_TRUE(QFile::exists(headerIconPath("tick", root)));
+    ASSERT_FALSE(QFile::exists(headerIconPath("tick"))) << "not on the production path";
+    HeaderStripModel model(nullptr, root);
     const auto colourAt = [](const QIcon &icon) { return icon.pixmap(QSize(16, 16), 1.0).toImage().pixelColor(8, 8); };
     QAction *tick = model.tickMenu()->menuAction();
     QAction *palette = model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette")->menuAction();

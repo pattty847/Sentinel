@@ -16,18 +16,18 @@
 // calls it before loading one (idempotent).
 void initHeaderIconResources();
 
-// The resource path of a header icon: ":/header-icons/color/<name>.svg".
-QString headerIconPath(const QString &name);
+// The owner's icon folder: ":/header-icons/color" (fixed; a test passes its own folder to the
+// functions below instead).
+QString headerIconRoot();
 
-// Tests only: the folder headerIconPath reads instead of ":/header-icons/color" (an empty
-// string restores it), so a test's icons never sit on the production paths.
-void setHeaderIconRootForTests(const QString &root);
+// The resource path of a header icon: "<root>/<name>.svg".
+QString headerIconPath(const QString &name, const QString &root = headerIconRoot());
 
 // A menu entry's icon: the header SVG (headerIconPath) in its own colours, dimmed to
 // headertokens::iconOffOpacity while disabled, rasterised at 1x, 2x and every screen's device
 // pixel ratio so no pixmap is scaled. A null icon when the resource does not exist, so an
 // entry can take an icon the moment its SVG is added (Tick, Palette: TOKENS.md).
-QIcon headerMenuIcon(const QString &name);
+QIcon headerMenuIcon(const QString &name, const QString &root = headerIconRoot());
 
 class HeaderSvgIcon : public QQuickItem {
     Q_OBJECT

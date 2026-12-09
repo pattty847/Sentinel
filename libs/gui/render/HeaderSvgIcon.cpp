@@ -32,22 +32,13 @@ QSvgRenderer *rendererFor(const QString &source) {
 }
 } // namespace
 
-namespace {
-QString &headerIconRoot() {
-    static QString root = QStringLiteral(":/header-icons/color");
-    return root;
-}
-} // namespace
+QString headerIconRoot() { return QStringLiteral(":/header-icons/color"); }
 
-QString headerIconPath(const QString &name) { return QStringLiteral("%1/%2.svg").arg(headerIconRoot(), name); }
+QString headerIconPath(const QString &name, const QString &root) { return QStringLiteral("%1/%2.svg").arg(root, name); }
 
-void setHeaderIconRootForTests(const QString &root) {
-    headerIconRoot() = root.isEmpty() ? QStringLiteral(":/header-icons/color") : root;
-}
-
-QIcon headerMenuIcon(const QString &name) {
+QIcon headerMenuIcon(const QString &name, const QString &root) {
     initHeaderIconResources();
-    const QString source = headerIconPath(name);
+    const QString source = headerIconPath(name, root);
     if (!QFile::exists(source)) return {};
     QList<qreal> ratios{1.0, 2.0};
     for (const QScreen *screen : QGuiApplication::screens())
