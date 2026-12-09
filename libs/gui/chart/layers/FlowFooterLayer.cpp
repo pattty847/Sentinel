@@ -125,21 +125,21 @@ void FlowFooterLayer::column(int index, double x, double width, const ChartTextA
 // The gutter: DELTA / CUM / VOL, the unit once after DELTA and the CUM reset rule.
 double FlowFooterLayer::gutterWidth(const ChartTextAtlas& atlas) {
     const auto& snapshot = state_->current();
-    footerUnit(snapshot.unit.data(), unit_);
+    footerUnit(drawing_ ? snapshot.unit.data() : "", unit_);
     const double delta = deltaLabelWidth_ + (unit_[0] ? spaceWidth_ + measure(unit_, atlas) : 0);
-    const double cum = cumLabelWidth_ + spaceWidth_ + measure(footerResetLabel(snapshot.reset), atlas);
+    const double cum = cumLabelWidth_ + spaceWidth_ + measure(footerResetLabel(captured_.reset), atlas);
     return std::max(delta, cum) + 2 * kGutterPad;
 }
 void FlowFooterLayer::drawGutter(double width, const ChartTextAtlas& atlas) {
     if (bounds_.width() < width) return;
     const char* names[] = {"DELTA", "CUM", "VOL"};
-    const QColor color = ChartLookSettings::footprintText();
+    const QColor color = drawing_ ? ChartLookSettings::footprintText() : theme::text3();
     const double x = bounds_.left() + kGutterPad;
     for (int row = 0; row < 3; ++row)
         text(names[row], {x, layout_.rowTop(row), width, FlowFooterLayout::textPx}, atlas, color, false);
     if (unit_[0])
         text(unit_, {x + deltaLabelWidth_ + spaceWidth_, layout_.rowTop(0), width, FlowFooterLayout::textPx}, atlas, color, false);
-    text(footerResetLabel(state_->current().reset), {x + cumLabelWidth_ + spaceWidth_, layout_.rowTop(1), width, FlowFooterLayout::textPx},
+    text(footerResetLabel(captured_.reset), {x + cumLabelWidth_ + spaceWidth_, layout_.rowTop(1), width, FlowFooterLayout::textPx},
          atlas, color, false);
 }
 void FlowFooterLayer::drawColumns(const ChartFrame& frame, const ChartTextAtlas& atlas, Vertex*& out) {
@@ -162,19 +162,26 @@ void FlowFooterLayer::drawColumns(const ChartFrame& frame, const ChartTextAtlas&
 }
 void FlowFooterLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& context) {
     if (!gate_) return;
-    const bool show = drawing_ && context.atlasReady && context.atlas.fontPx() > 0;
+    const bool show = captured_.flowFooter && layout_.fits && bounds_.width() > 0;
     gate_->setOpacity(show ? 1 : 0);
     if (!show) { glyphs_.clear(); columns_ = 0; built_ = false; return; }
     const auto& cam = frame.context.raster;
+    const bool atlasReady = context.atlasReady && context.atlas.fontPx() > 0;
     const Key next{state_->revision(), context.atlas.image().cacheKey(), bounds_,
-                   cam.leftF, cam.colPxF, cam.tfMs, cam.dpr, cam.drawnStartMs, cam.drawnEndMs};
+                   cam.leftF, cam.colPxF, cam.tfMs, cam.dpr, cam.drawnStartMs, cam.drawnEndMs, drawing_, atlasReady, captured_.reset};
     if (built_ && key_ == next) return;
     key_ = next; built_ = true; glyphs_.clear(); columns_ = 0;
     auto* geometry = node_->geometry();
     auto* begin = geometry->vertexDataAsColoredPoint2D();
     auto* out = begin;
     rectangle(out, bounds_, ChartLookSettings::chartBackground());
-    drawColumns(frame, context.atlas, out);
+    if (atlasReady) {
+        if (drawing_) drawColumns(frame, context.atlas, out);
+        else {
+            measureAtlas(context.atlas);
+            drawGutter(gutterWidth(context.atlas), context.atlas);
+        }
+    }
     const int used = int(out - begin);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     geometry->setVertexCount(used);
@@ -184,10 +191,11 @@ void FlowFooterLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& con
     vertices_ = used; geometry->markVertexDataDirty(); node_->markDirty(QSGNode::DirtyGeometry);
 }
 void FlowFooterLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
-    if (!drawing_ || glyphs_.empty() || !context.atlasReady) return;
+    if (!captured_.flowFooter || glyphs_.empty() || !context.atlasReady) return;
     if (!reserved_)
         reserved_ = context.text.reserve(ChartLookSettings::footprintText(), kGlyphs) &&
-            context.text.reserve(deltaText(1), kColumns * 6) && context.text.reserve(deltaText(-1), kColumns * 6);
+            context.text.reserve(deltaText(1), kColumns * 6) && context.text.reserve(deltaText(-1), kColumns * 6) &&
+            context.text.reserve(theme::text3(), 32);
     context.text.submitGlyphs(glyphs_, ChartTextRenderer::Priority::High);
 }
 } // namespace chart
