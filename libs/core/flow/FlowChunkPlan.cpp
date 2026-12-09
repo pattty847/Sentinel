@@ -12,11 +12,6 @@ bool validWant(const FlowChunkWant& v) {
             return t < recording::kHmc2MinMs || t > recording::kHmc2EndMs - heatmap::kHourMs ||
                 t % heatmap::kHourMs || t + heatmap::kHourMs <= v.fromMs || t >= v.toMs;
         }))) return false;
-    if (v.splits.size() > kMaxFlowSplits || !std::is_sorted(v.splits.begin(), v.splits.end()) ||
-        std::adjacent_find(v.splits.begin(), v.splits.end()) != v.splits.end() ||
-        std::any_of(v.splits.begin(), v.splits.end(), [](auto t) {
-            return t < recording::kHmc2MinMs || t > recording::kHmc2EndMs;
-        })) return false;
     return w::validInstrument(v.instrument) && (v.channel == "flow.rows" || v.channel == "flow.summary") &&
         v.timeframeMs >= heatmap::kMinuteMs && v.timeframeMs <= heatmap::kDayMs &&
         v.timeframeMs % heatmap::kMinuteMs == 0 && heatmap::kDayMs % v.timeframeMs == 0 &&
@@ -30,15 +25,6 @@ size_t flowChunkEstimate(const w::Key& key) {
     if (key.levelMs == heatmap::kMinuteMs) return 64ull << 10;
     if (key.levelMs == heatmap::kHourMs) return 320ull << 10;
     return 1280ull << 10;
-}
-std::vector<FlowChunkWant> flowSplitWants(const std::string& instrument, int64_t tf, int64_t split) {
-    std::vector<FlowChunkWant> out;
-    if (tf <= 0 || split % tf == 0) return out;
-    const auto from = split / tf * tf, hour = split / heatmap::kHourMs * heatmap::kHourMs;
-    if (from < hour) out.push_back({instrument, "flow.summary", heatmap::kHourMs, from, hour, 0, false});
-    if (std::max(from, hour) < split)
-        out.push_back({instrument, "flow.summary", heatmap::kMinuteMs, std::max(from, hour), split, 0, false});
-    return out;
 }
 std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Availability& a,
     const std::function<size_t(const w::Key&)>& estimate, size_t budget) {
@@ -81,14 +67,6 @@ std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Av
             if (cursor < interval.toMs) next.push_back({cursor, interval.toMs});
         }
         remaining = std::move(next);
-    }
-    for (const auto split : v.splits) {
-        if (split < lo || split >= hi) continue;
-        for (const auto& part : flowSplitWants(v.instrument, v.timeframeMs, split))
-            for (auto item : planFlowChunks(part, a, estimate, 0)) {
-                const bool held = std::any_of(out.begin(), out.end(), [&](const auto& o) { return o.key == item.key; });
-                if (!held) out.push_back({item.key, 0, item.order});
-            }
     }
     std::sort(out.begin(), out.end(), [](const auto& x, const auto& y) {
         return std::tie(x.tier, x.order, x.key) < std::tie(y.tier, y.order, y.key);

@@ -23,15 +23,7 @@ struct FlowViewSnapshot {
     int64_t anchorMs = -1, prefixThroughMs = 0, loadedFromMs = 0;
     double prefixDelta = 0;
     bool prefixComplete = false;
-    // For each requested split inside a composed bucket (not on the bucket grid): the base
-    // delta of that bucket before the split, from finer sealed summaries; nullopt while any
-    // of those minutes is not sealed or cached.
-    std::map<int64_t, std::optional<double>> splitBefore;
 };
-// Base delta of [split's bucket start, split) from cached sealed 1h/1m summaries; nullopt
-// unless every minute is covered.
-std::optional<double> flowDeltaBefore(FlowChunkCache&, const protocol::chunks::Availability&,
-                                      const std::string& instrument, int64_t timeframeMs, int64_t split);
 // One screen on each side of the drawn range, sharing the chart surface cap.
 FlowChunkWant paddedFlowView(FlowChunkWant);
 class FlowChunkView {

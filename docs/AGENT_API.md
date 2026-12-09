@@ -254,12 +254,13 @@ bars outside the viewport. Day (the default) starts at midnight in `timeZoneId`;
 Week starts Monday 00:00 there. Session follows the market profile session
 (`profileSession`): day, week and month use `SessionCalendar` in the chart zone, including
 23/25-hour DST days; sessions resets at each Asia, London and New York session start on those
-cities' clocks, whatever the chart zone. On bars up to 4 h, a reset inside a bar (New York's
-09:30 open on 1h bars, a +5:30 zone's midnight) starts at its exact minute: the bar's part
-before it, read from sealed 1h/1m summaries, ends the previous period's last point, and the
-bar's point shows only its part from the reset. Until those minutes are sealed (the live hour)
-the whole bar starts the new period. If the trading-session city zones are missing, CVD draws
-one running sum and labels the strip "CVD session calendar unavailable".
+cities' clocks, whatever the chart zone. CVD resets at bar level: a chart bar that contains a
+session start begins that session, and the whole bar counts to it (also while it is forming).
+That is exact on 30-minute or finer charts, where every session boundary (:00 or :30) is a bar
+edge, and approximate on 1h and coarser bars (the 1h bar holding New York's 09:30 open counts
+wholly to New York). Day, week and month keep their bars by bar start. If the trading-session
+city zones are missing, CVD draws one running sum and labels the strip "CVD session calendar
+unavailable".
 Changing the chart zone requests a new calendar history anchor and rejects a
 prefix with the old boundary. The API accepts exactly `visible`, `day`, `week`,
 `session`. Removed `utcDay`, `tpoSession` and `none` values are rejected by the API

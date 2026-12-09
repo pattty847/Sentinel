@@ -147,6 +147,7 @@ public:
         const QSGGeometryNode* cellGeometry = nullptr;
         const QSGTransformNode* levels = nullptr;
         const QSGGeometryNode* levelGeometry = nullptr;
+        const QSGTransformNode* title = nullptr;
     };
     SessionNodes sessionNodesForTest(int64_t sessionStartMs) const;
     // Scene sessions: the drawn level lines (ticks, absolute rows) and square width (px).

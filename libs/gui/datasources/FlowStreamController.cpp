@@ -3,7 +3,6 @@
 // reads GUI state: inputs are copied and publications are generation-fenced.
 #include "FlowStreamController.hpp"
 #include "SentinelLogging.hpp"
-#include "servermodel/Hmc2Store.hpp"
 #include <QDateTime>
 namespace f = sentinel::flow;
 namespace w = protocol::chunks;
@@ -94,9 +93,8 @@ void FlowStreamController::initializeFlow() {
         const auto symbol = m_flowSymbol;
         const auto tf = m_flowTimeframeMs, from = m_flowFrom, to = m_flowTo, anchor = m_flowAnchor;
         const auto rows = m_flowRows;
-        auto splits = m_flowSplits;
         unsubscribeFlowLive(); m_flowOwnership.clear(); m_flowOwnershipOrder.clear();
-        subscribeFlowLive(symbol, tf); setFlowViewport(symbol, tf, from, to, anchor, rows, std::move(splits));
+        subscribeFlowLive(symbol, tf); setFlowViewport(symbol, tf, from, to, anchor, rows);
     }, Qt::QueuedConnection);
 }
 void FlowStreamController::subscribeFlowLive(const QString& symbol, int64_t tf) {
@@ -130,7 +128,7 @@ void FlowStreamController::unsubscribeFlowLive() {
     if (m_flowSubscription) m_client.unsubscribeFlowLive(m_flowSubscription);
     ++m_flowGeneration;
     m_flowSubscription = 0; m_flowSymbol.clear(); m_flowTimeframeMs = 0;
-    m_flowFrom = m_flowTo = 0; m_flowPan = 0; m_flowAnchor = -1; m_flowSplits.clear();
+    m_flowFrom = m_flowTo = 0; m_flowPan = 0; m_flowAnchor = -1;
     m_flowAvailabilityReady = false;
     m_flowTimer.stop(); m_flowViewTimer.stop(); m_flowSecondsTimer.stop();
     m_flowBuffer.clear(); m_flowSummary.clear(); m_flowProbe.reset(); m_flowSeconds.reset();
@@ -141,20 +139,15 @@ void FlowStreamController::unsubscribeFlowLive() {
     });
 }
 void FlowStreamController::setFlowViewport(const QString& symbol, int64_t tf, int64_t from, int64_t to,
-                                          int64_t anchor, bool rows, std::vector<int64_t> splits) {
+                                          int64_t anchor, bool rows) {
     if (symbol != m_flowSymbol || tf != m_flowTimeframeMs || from < 0 || to <= from || !m_permitted(symbol)) return;
-    // Splits the planner would refuse are dropped: bar-level resets stay correct otherwise.
-    if (splits.size() > f::kMaxFlowSplits || !std::is_sorted(splits.begin(), splits.end()) ||
-        std::adjacent_find(splits.begin(), splits.end()) != splits.end()) splits.clear();
-    std::erase_if(splits, [](int64_t t) { return t < recording::kHmc2MinMs || t > recording::kHmc2EndMs; });
-    if (from == m_flowFrom && to == m_flowTo && anchor == m_flowAnchor && rows == m_flowRows &&
-        splits == m_flowSplits) return;
+    if (from == m_flowFrom && to == m_flowTo && anchor == m_flowAnchor && rows == m_flowRows) return;
     if (m_flowTo > m_flowFrom) {
         const auto moved = (from - m_flowFrom) + (to - m_flowTo);
         if (moved) m_flowPan = moved > 0 ? 1 : -1;
     }
     ++m_flowGeneration;
-    m_flowFrom = from; m_flowTo = to; m_flowAnchor = anchor; m_flowRows = rows; m_flowSplits = std::move(splits);
+    m_flowFrom = from; m_flowTo = to; m_flowAnchor = anchor; m_flowRows = rows;
     if (m_flowProbe.on()) m_flowProbe.viewChanged(symbol, tf, from, to, m_flowClock.elapsed());
     m_flowViewTimer.start();
 }
@@ -170,7 +163,6 @@ void FlowStreamController::refreshFlowView() {
     const bool rows = m_flowRows;
     f::FlowChunkWant want{"coinbase:" + symbol.toStdString(), rows ? "flow.rows" : "flow.summary",
                          m_flowTimeframeMs, m_flowFrom, m_flowTo, m_flowPan};
-    want.splits = m_flowSplits;
     auto* cache = &m_flowChunks->cache();
     m_flowChunks->queued([this, cache, work, generation, symbol, anchor, rows, want](auto& fetch) mutable {
         if (want.timeframeMs >= 60000 && work->wantGeneration != generation) {

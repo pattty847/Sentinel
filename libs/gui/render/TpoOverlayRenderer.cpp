@@ -92,6 +92,10 @@ void TpoOverlayRenderer::forgetSessionNodes(Session& session) {
     session.histogram = nullptr;
     session.labels = nullptr;
     session.annotationText = {};
+    // A new title transform starts at the identity: the next placement must set it.
+    session.titleTx = session.titleTy = std::numeric_limits<double>::quiet_NaN();
+    session.titleAlpha = -1.0;
+    session.labelMask = ~0u;
     session.histogramCapacity = 0;
     session.cellCapacity = 0;
     session.hasBuilt = false;
@@ -200,6 +204,7 @@ void TpoOverlayRenderer::ensureSessionNodes(Session& session) {
                                                          session.annotationText[1]})
         session.titleOpacity->appendChildNode(node);
     m_sessionsRoot->appendChildNode(session.titleTransform);
+    session.titleTx = session.titleTy = std::numeric_limits<double>::quiet_NaN();
     session.titleAlpha = -1.0;
     session.labelMask = ~0u;
     session.cellCapacity = 0;
@@ -571,7 +576,7 @@ TpoOverlayRenderer::SessionNodes TpoOverlayRenderer::sessionNodesForTest(int64_t
     const auto it = m_sessions.find(sessionStartMs);
     if (it == m_sessions.end()) return {};
     const Session& s = it->second;
-    return {s.transform, s.cells, s.levelTransform, s.levels};
+    return {s.transform, s.cells, s.levelTransform, s.levels, s.titleTransform};
 }
 
 void TpoOverlayRenderer::ensureProfile(Session& session, int64_t topAbs, int group) {

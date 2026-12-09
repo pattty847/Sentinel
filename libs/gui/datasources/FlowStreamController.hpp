@@ -25,7 +25,7 @@ public:
     void unsubscribeFlowLive();
     void unsubscribe(const QString& symbol);
     void setFlowViewport(const QString& symbol, int64_t timeframeMs, int64_t from, int64_t to,
-                         int64_t anchor = -1, bool rows = false, std::vector<int64_t> splits = {});
+                         int64_t anchor = -1, bool rows = false);
     void onDisconnected();
     void onServerConfigReceived();
     void onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr batch);
@@ -62,7 +62,6 @@ private:
     QElapsedTimer m_flowClock;
     QString m_flowSymbol;
     int64_t m_flowTimeframeMs = 0, m_flowFrom = 0, m_flowTo = 0, m_flowAnchor = -1;
-    std::vector<int64_t> m_flowSplits;
     quint64 m_flowSubscription = 0, m_flowGeneration = 0;
     bool m_flowConfigReady = false, m_flowAvailabilityReady = false, m_flowRows = false;
     int m_flowPan = 0, m_flowRetryMs = 100;

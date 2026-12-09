@@ -507,6 +507,22 @@ std::vector<Scene> scenes() {
                     for (int i = 0; i < view->levelLabels; ++i)
                         if (!pane.contains(view->labelRects[size_t(i)])) throw Failure("level label leaves the pane");
                 }
+                if (profile.split) {
+                    // Recreated nodes (a scene graph reset) place each title again, same camera. The
+                    // hashed frame stays the one before: a recreated atlas texture may shift a few
+                    // glyph edge pixels at dpr 1, which is not what this checks.
+                    const auto drawn = h.image;
+                    item->recreateRoot();
+                    h.settle("profiles after node recreation", false);
+                    for (const auto t : {profile_scene::Start + 8 * kHourMs, profile_scene::Start + 14 * kHourMs + 30 * minute}) {
+                        const auto view = item->layer().tpo().sessionViewForTest(t);
+                        const auto* title = item->layer().tpo().sessionNodesForTest(t).title;
+                        if (!view || !view->title || !title) throw Failure("recreated session has no title");
+                        const QPointF at = title->matrix().map(QPointF(0, 0));
+                        if (at != view->titleRect.topLeft()) throw Failure("recreated title node is not where it was placed");
+                    }
+                    h.image = drawn;
+                }
             }
             if (profile.priceSpan > 1000) {
                 const auto data = profile_scene::result();

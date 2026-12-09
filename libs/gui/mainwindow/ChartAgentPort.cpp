@@ -94,9 +94,6 @@ std::pair<int64_t, int64_t> ChartAgentPort::flowViewWindow() const {
 int64_t ChartAgentPort::cvdHistoryAnchor(int64_t start, int64_t timeframe) const {
     return cvd_ ? cvd_->historyAnchor(start, timeframe) : -1;
 }
-std::vector<int64_t> ChartAgentPort::cvdHistorySplits(int64_t from, int64_t to, int64_t timeframe) const {
-    return cvd_ ? cvd_->historySplits(from, to, timeframe) : std::vector<int64_t>{};
-}
 void ChartAgentPort::bindFlowSource(IGridDataSource& source) const {
     if (profiles_) profiles_->bindSource(source);
     if (flow_) flow_->bindSource(source);

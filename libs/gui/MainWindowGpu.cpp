@@ -643,7 +643,7 @@ void MainWindowGPU::requestCandleHistoryForSymbol(const QString& symbol) {
     const auto [flowFrom, flowTo] = renderer->agentPort().flowViewWindow();
     if (ready) m_dataSource->setFlowViewport(symbol, flowTf, flowFrom, flowTo,
         renderer->agentPort().cvdHistoryAnchor(flowFrom, flowTf),
-        renderer->layers()->footprintEnabled(), renderer->agentPort().cvdHistorySplits(flowFrom, flowTo, flowTf));
+        renderer->layers()->footprintEnabled());
 }
 
 void MainWindowGPU::closeEvent(QCloseEvent* event) {

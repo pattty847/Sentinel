@@ -61,26 +61,6 @@ void baselineLabel(CvdSnapshot& out) {
     // The shared atlas has no parentheses; keep its default texture unchanged.
     std::snprintf(out.label.data(), out.label.size(), "CVD %s since %s loaded", mode, text.constData());
 }
-// The resets inside one chart bar (see CvdFeed::build): returns the bar point's period and
-// leaves in `delta` its part from the last inner reset; the part before the first goes to
-// the previous period's last point when that period is `current`.
-struct BarResets {
-    CvdResetBoundary& boundary;
-    const FlowSeriesBuffer::Series& source;
-    int64_t timeframeMs;
-    std::optional<double> before(int64_t split) const {
-        const auto it = source.splitBefore.find(split);
-        return it == source.splitBefore.end() ? std::nullopt : it->second;
-    }
-    int64_t apply(CvdSeries& series, int64_t time, double& delta, int64_t current) {
-        const auto start = boundary.at(time);
-        const auto inner = boundary.inside(time, time + timeframeMs);
-        if (inner.empty()) return start;
-        if (const auto tail = before(inner.front()); tail && start == current) series.extendLast(*tail);
-        if (const auto head = before(inner.back())) delta -= *head;
-        return inner.back();
-    }
-};
 void unavailableLabel(CvdSnapshot& out) {
     std::snprintf(out.label.data(), out.label.size(), "CVD session calendar unavailable");
     static bool logged = false;
@@ -207,17 +187,10 @@ int64_t CvdFeed::historyAnchor(int64_t start, int64_t timeframe) const {
     return cvdHistoryAnchor(start, timeframe, presentation_.stripPx || presentation_.flowFooter, presentation_.reset,
                             sessionUnit(), DisplayTime::instance().timeZone());
 }
-std::vector<int64_t> CvdFeed::historySplits(int64_t from, int64_t to, int64_t timeframe) const {
-    if (!presentation_.stripPx && !presentation_.flowFooter) return {};
-    return cvdHistorySplits(from, to, timeframe, historyAnchor(from, timeframe),
-                            {presentation_.reset, sessionUnit(), DisplayTime::instance().timeZone()});
-}
-// A bar holding reset boundaries (sessions on 1h-4h bars, a +5:30 day on 1h bars) splits there:
-// its part before the first boundary extends the previous period's last point, and its point
-// starts the period of the last boundary with the bar's part from that boundary. A session
-// shorter than one bar is not drawn. The parts come from finer sealed summaries
-// (FlowViewSnapshot::splitBefore); while those are missing (the live hour), the whole bar
-// starts the new period.
+// CVD resets at bar level. Day, week and month periods hold the bars that start in them. With
+// the trading sessions, a chart bar that contains a session start begins that session: the whole
+// bar counts to the new session (CvdResetBoundary::bar). That is exact on 30-minute or finer
+// charts (every session boundary is on :00 or :30) and approximate on 1h and coarser bars.
 void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
                     const MappingFrameContext& frame, CvdReset reset, SessionCalendar::Unit session,
                     const SessionCalendar::Cities& cities) {
@@ -231,10 +204,9 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
         return;
     }
     CvdResetBoundary resetBoundary(reset, session, DisplayTime::instance().timeZone(), cities);
-    BarResets resets{resetBoundary, source, out.timeframeMs};
     int64_t period = std::numeric_limits<int64_t>::min(), from = 0;
     if (source.anchorMs >= 0 && source.prefixThroughMs > source.anchorMs) {
-        const auto prefixPeriod = resetBoundary.at(source.prefixThroughMs - 1);
+        const auto prefixPeriod = resetBoundary.prefix(source.prefixThroughMs, out.timeframeMs);
         if (prefixPeriod == source.anchorMs) {
             period = prefixPeriod;
             from = source.loadedFromMs;
@@ -244,14 +216,10 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
     for (const auto& [time, record] : source.bars) {
         const auto& bar = record.bar;
         if (bar.baseScale <= 0 || bar.timeframeMs != out.timeframeMs) continue;
-        double delta = double(bar.delta) / bar.baseScale;
-        const auto boundary = resets.apply(out.series, time, delta, period);
-        if (boundary != period) {
-            period = boundary;
-            from = boundary == CvdResetBoundary::kNoReset ? source.loadedFromMs : loadedStart(source, time, boundary);
-        }
+        const auto boundary = resetBoundary.bar(time, out.timeframeMs);
+        if (boundary != period) { period = boundary; from = loadedStart(source, time, boundary); }
         const bool visible = double(time) < cam.drawnEndMs && double(time) + out.timeframeMs > cam.drawnStartMs;
-        out.series.push(time, delta, boundary, visible, from);
+        out.series.push(time, double(bar.delta) / bar.baseScale, boundary, visible, from);
     }
     footerTotals(out, source);
     baselineLabel(out);

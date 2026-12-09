@@ -1,7 +1,6 @@
 #pragma once
 #include "CvdSeries.hpp"
 #include "../../models/SessionCalendar.hpp"
-#include <vector>
 
 namespace chart {
 // Every period reset is a calendar period in the chart zone; only Visible is not.
@@ -33,17 +32,20 @@ public:
         }
         return range_.startMs; // even an unrepresentable UTC date has a stable zero anchor
     }
-    // Reset boundaries strictly inside (t0, t1), in order.
-    std::vector<int64_t> inside(int64_t t0, int64_t t1) {
-        std::vector<int64_t> out;
-        if (reset_ == CvdReset::Visible || at(t0) == kNoReset) return out;
-        for (auto range = range_; range.isValid() && range.endMs < t1;
-             range = calendar_.containing(range.endMs, unit()))
-            out.push_back(range.endMs);
-        return out;
+    // The period of the chart bar [start, start + tf). Calendar periods: the one its start is
+    // in. Trading sessions: the session holding the bar's last millisecond, begun at the bar
+    // that contains its start, so a bar holding a session start counts wholly to that session.
+    int64_t bar(int64_t start, int64_t tf) {
+        if (!(reset_ == CvdReset::Session && session_ == SessionCalendar::Unit::Sessions)) return at(start);
+        const auto period = at(start + tf - 1);
+        return period == kNoReset ? period : period / tf * tf;
+    }
+    // The period of a history prefix that ends at `through`, a bar edge.
+    int64_t prefix(int64_t through, int64_t tf) {
+        if (!(reset_ == CvdReset::Session && session_ == SessionCalendar::Unit::Sessions)) return at(through - 1);
+        return bar(through - tf, tf);
     }
     bool unavailable() const { return unavailable_; }
-    bool resets() const { return reset_ != CvdReset::Visible; }
 private:
     SessionCalendar::Unit unit() const {
         if (reset_ == CvdReset::Day) return SessionCalendar::Unit::Day;
@@ -64,34 +66,7 @@ inline int64_t cvdHistoryAnchor(int64_t visibleStart, int64_t timeframe, int str
                                SessionCalendar::Cities cities = SessionCalendar::Cities::standard()) {
     if (stripPx <= 0 || reset == CvdReset::Visible || visibleStart < 0 || timeframe <= 0) return -1;
     const auto tf = std::max<int64_t>(1000, timeframe);
-    const auto start = CvdResetBoundary(reset, session, zone, std::move(cities)).at(visibleStart / tf * tf);
+    const auto start = CvdResetBoundary(reset, session, zone, std::move(cities)).bar(visibleStart / tf * tf, tf);
     return start == CvdResetBoundary::kNoReset ? -1 : std::max<int64_t>(0, start);
-}
-// Bars up to this long split at a reset inside them; longer bars hold several sessions and
-// keep bar-level resets.
-inline constexpr int64_t kCvdSplitMaxTimeframeMs = 4 * 3'600'000;
-inline constexpr size_t kCvdMaxSplits = 256; // below the flow planner's kMaxFlowSplits
-// Reset boundaries that fall inside chart bars: the anchor when it is off the bar grid, then
-// those in [from - one screen, to + one screen), or only those in [from, to) when the padded
-// set is over kCvdMaxSplits. The flow composer reports each split bar's delta before the
-// boundary, so the CVD period starts at the boundary minute (CvdFeed::build).
-inline std::vector<int64_t> cvdHistorySplits(int64_t from, int64_t to, int64_t timeframe, int64_t anchor,
-                                             const CvdResetBoundary& rule) {
-    const auto tf = std::max<int64_t>(1000, timeframe);
-    if (!rule.resets() || from < 0 || to <= from || tf > kCvdSplitMaxTimeframeMs) return {};
-    const auto collect = [&](int64_t lo, int64_t hi) {
-        std::vector<int64_t> out;
-        if (anchor >= 0 && anchor % tf && anchor < lo) out.push_back(anchor);
-        for (const auto t : CvdResetBoundary(rule).inside(lo - 1, hi))
-            if (t >= lo && t % tf) out.push_back(t);
-        return out;
-    };
-    const auto pad = to - from + tf;
-    auto out = collect(std::max<int64_t>(0, from - pad), to + pad);
-    if (out.size() > kCvdMaxSplits) {
-        out = collect(from, to);
-        out.resize(std::min(out.size(), kCvdMaxSplits));
-    }
-    return out;
 }
 } // namespace chart

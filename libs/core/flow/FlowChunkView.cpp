@@ -72,32 +72,6 @@ FlowViewBucket sealedBucket(Parts& parts, int64_t tf) {
     return out;
 }
 }
-std::optional<double> flowDeltaBefore(FlowChunkCache& cache, const protocol::chunks::Availability& availability,
-                                      const std::string& instrument, int64_t tf, int64_t split) {
-    double sum = 0;
-    int64_t covered = 0;
-    const auto parts = flowSplitWants(instrument, tf, split);
-    if (parts.empty()) return std::nullopt;
-    for (const auto& part : parts) {
-        for (const auto& item : planFlowChunks(part, availability, flowChunkEstimate, 0)) {
-            const auto body = cache.read(item.key);
-            if (!body) return std::nullopt;
-            const auto step = body->key.levelMs;
-            for (int slot = 0; slot < body->slotCount; ++slot) {
-                const auto time = body->key.startMs + slot * step;
-                if (time >= part.fromMs && time + step <= part.toMs && coverage(*body, slot) != Status::Building)
-                    covered += step;
-            }
-            for (size_t i = 0; i < body->bars; ++i) {
-                const auto time = body->key.startMs + body->slot[i] * step;
-                const auto& g = body->grids[body->grid.empty() ? 0 : body->grid[i]];
-                if (time >= part.fromMs && time + step <= part.toMs && g.baseScale > 0)
-                    sum += double(body->buyVol[i] - body->sellVol[i]) / g.baseScale;
-            }
-        }
-    }
-    return covered == split - split / tf * tf ? std::optional(sum) : std::nullopt;
-}
 FlowChunkWant paddedFlowView(FlowChunkWant want) {
     const auto tf = want.timeframeMs;
     if (tf < 1000 || want.fromMs < 0 || want.toMs <= want.fromMs || want.toMs > INT64_MAX - tf) return want;
@@ -141,10 +115,7 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
         (anchor >= 0 && want.fromMs - anchor > 32 * heatmap::kDayMs)) return out;
     const auto to = (want.toMs - 1) / tf * tf + tf;
     const auto from = std::max(want.fromMs / tf * tf, to - int64_t(heatmap::kMaxChartSurfaceBars) * tf);
-    // A reset inside a bucket starts the prefix at that bucket; only its part from the anchor counts.
-    auto scanFrom = anchor >= 0 ? std::min(from, anchor / tf * tf) : from;
-    const auto anchorBefore = anchor >= 0 && anchor % tf && anchor / tf * tf < from
-        ? flowDeltaBefore(cache, availability, want.instrument, tf, anchor) : std::nullopt;
+    auto scanFrom = anchor >= 0 ? std::min(from, (anchor + tf - 1) / tf * tf) : from;
     // This compositor has no second chunks. The separate one-second history
     // adapter owns journal replay; here only the live RAM window is available.
     if (tf == 1000 && !live_.empty()) scanFrom = std::max(scanFrom, std::min(from, live_.begin()->first));
@@ -155,7 +126,6 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
     out.prefixDelta = reuse ? prefix_.delta : 0; out.prefixComplete = !reuse || prefix_.complete;
     if (reuse) scanFrom = prefix_.through;
     auto scan = want; scan.fromMs = scanFrom; scan.toMs = to;
-    scan.splits.clear(); // split sub-chunks are read by flowDeltaBefore, never folded into buckets
     std::map<int64_t, Parts> parts;
     for (const auto& item : planFlowChunks(scan, availability, flowChunkEstimate, 0)) {
         if (auto body = cache.read(item.key)) collect(parts, *body, tf, scanFrom, to, want.channel == "flow.rows");
@@ -184,13 +154,9 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
             out.prefixComplete &= bucket.status == Status::Complete || bucket.status == Status::Unrecorded;
             if (bucket.status == Status::Building) out.loadedFromMs = time + tf;
             if (bucket.value && bucket.value->bar.baseScale > 0)
-                out.prefixDelta += double(bucket.value->bar.delta) / bucket.value->bar.baseScale -
-                    (time < anchor && anchorBefore ? *anchorBefore : 0.0);
+                out.prefixDelta += double(bucket.value->bar.delta) / bucket.value->bar.baseScale;
         } else out.buckets.emplace(time, std::move(bucket));
     }
-    for (const auto split : want.splits)
-        if (split % tf && split >= std::max(scanFrom, from) && split < to)
-            out.splitBefore[split] = flowDeltaBefore(cache, availability, want.instrument, tf, split);
     if (anchor >= 0) prefix_ = {want.instrument, anchor, tf, from, out.loadedFromMs,
                                 generation, out.prefixDelta, out.prefixComplete};
     return out;
