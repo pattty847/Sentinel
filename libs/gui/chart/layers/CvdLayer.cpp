@@ -181,6 +181,14 @@ void CvdLayer::addLabel(const char* text, const QRectF& box, const ChartTextAtla
         glyphs_.push_back(glyph); pen += g.advance * scale;
     }
 }
+void CvdLayer::addTitle(const ChartTextAtlas& atlas) {
+    const double pad = capturedStyle_.paddingPx, label = capturedStyle_.labelRowPx;
+    if (strip_.height() < label + 2 * pad) return;
+    const QRectF box{strip_.left() + 4, strip_.top() + pad, strip_.width() - 8, label};
+    const CvdStripLayout layout{strip_.height(), capturedStyle_};
+    if (drawing_ && layout.titleFits()) addLabel(current_->label.data(), box, atlas);
+    if (glyphs_.empty()) addLabel("CVD", box, atlas);
+}
 void CvdLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
     glyphs_.clear();
     if (captured_.stripPx <= 0 || strip_.isEmpty() || !context.atlasReady || context.atlas.fontPx() <= 0) return;
@@ -188,8 +196,7 @@ void CvdLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
         context.text.reserve(theme::text3(), 3);
     const double pad = capturedStyle_.paddingPx, label = capturedStyle_.labelRowPx;
     const CvdStripLayout layout{strip_.height(), capturedStyle_};
-    if (drawing_ ? layout.titleFits() : strip_.height() >= label + 2 * pad)
-        addLabel(drawing_ ? current_->label.data() : "CVD", {strip_.left() + 4, strip_.top() + pad, strip_.width() - 8, label}, context.atlas);
+    addTitle(context.atlas);
     if (drawing_ && values_.valid && layout.valueRows() > 0) {
         const auto box = gutter_.adjusted(4, pad, -4, -pad);
         char value[24];

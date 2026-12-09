@@ -43,6 +43,7 @@ private:
     void geometry(const ChartFrame&);
     void drawSeries(const ChartFrame&, QSGGeometry::ColoredPoint2D*&);
     void addLabel(const char*, const QRectF&, const ChartTextAtlas&);
+    void addTitle(const ChartTextAtlas&);
     std::shared_ptr<CvdState> state_;
     CvdPresentation captured_;
     const CvdSnapshot* current_ = nullptr;

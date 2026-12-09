@@ -1450,12 +1450,13 @@ protected:
             EXPECT_EQ(v.a, color.alpha());
         }
     }
-    void expectLabels(std::span<const ChartGlyphInstance> glyphs, std::string_view title, const QRectF& bounds) {
+    void expectLabels(std::span<const ChartGlyphInstance> glyphs, std::string_view title, const QRectF& bounds,
+                      QColor color = theme::text3()) {
         ASSERT_EQ(glyphs.size(), title.size());
         EXPECT_EQ(text.submittedGlyphs(), int(title.size()));
         for (size_t i = 0; i < title.size(); ++i) {
             EXPECT_EQ(glyphs[i].uv, atlas.glyph(QChar(title[i])).uv);
-            EXPECT_EQ(glyphs[i].color, theme::text3());
+            EXPECT_EQ(glyphs[i].color, color);
             EXPECT_TRUE(bounds.contains(glyphs[i].rect));
         }
     }
@@ -1500,14 +1501,49 @@ TEST_F(EmptyFlowPane, CvdKeepsChromeWhileWaitingForData) {
     layer.presentation().reset = chart::CvdReset::Day; paint();
     ASSERT_TRUE(layer.drawing());
     layer.mailbox().back().series.clear(); layer.mailbox().post(); expectEmpty(); // symbol withdrawal
-    frame.context.surfaceBounds.setHeight(32); expectEmpty(); // a title fits without value rows
+    frame.context.surfaceBounds.setHeight(32); expectEmpty(); // the short title fits in either data state
     footprintAllocations = 0; footprintCounting = true;
     paint();
     footprintCounting = false;
     EXPECT_EQ(footprintAllocations.load(), 0u);
+    frame.context.surfaceBounds.setHeight(0); paint(); // still enabled, but no actual pane extent
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
+    EXPECT_TRUE(layer.labelGlyphs().empty()); EXPECT_EQ(text.submittedGlyphs(), 0);
+    frame.context.surfaceBounds.setHeight(32); expectEmpty();
     layer.presentation().stripPx = 0; paint();
     EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
     EXPECT_EQ(text.submittedGlyphs(), 0);
+}
+TEST_F(EmptyFlowPane, CvdTitleSurvivesDataArrivalInShortPanes) {
+    chart::CvdLayer layer;
+    layer.presentation().stripPx = 96;
+    auto frame = paneFrame(footprintFrame(), {7, 13, 400, 96});
+    layer.sync(frame);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ASSERT_TRUE(root);
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    for (int height : {20, 21, 32, 77, 78, 80}) {
+        SCOPED_TRACE(height);
+        for (int width : {16, 80, 400}) {
+            SCOPED_TRACE(width);
+            frame.context.surfaceBounds.setSize({double(width), double(height)});
+            for (bool hasData : {false, true, false}) {
+                SCOPED_TRACE(hasData);
+                if (hasData) {
+                    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(),
+                                          chart::CvdReset::Day, SessionCalendar::Unit::Day);
+                } else layer.mailbox().back().series.clear();
+                layer.mailbox().post(); layer.sync(frame);
+                text.beginFrame(root.get(), nullptr, atlas);
+                layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+                const auto title = height < 21 || width < 80 ? "" :
+                    hasData && height >= 78 && width == 400 ? "CVDsincedaystart" : "CVD";
+                expectLabels(layer.labelGlyphs(), title, frame.context.surfaceBounds,
+                             hasData ? chart::ChartLookSettings::footprintText() : theme::text3());
+                EXPECT_EQ(layer.drawing(), hasData);
+            }
+        }
+    }
 }
 TEST_F(EmptyFlowPane, FooterKeepsChromeWhileWaitingForData) {
     auto data = std::make_shared<chart::CvdState>();
@@ -1558,6 +1594,11 @@ TEST_F(EmptyFlowPane, FooterKeepsChromeWhileWaitingForData) {
     paint();
     footprintCounting = false;
     EXPECT_EQ(footprintAllocations.load(), 0u);
+    frame.context.surfaceBounds.setHeight(chart::FlowFooterLayout::height - 1); paint();
+    EXPECT_FALSE(footer.drawing()); EXPECT_EQ(footer.columnCount(), 0);
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
+    EXPECT_TRUE(footer.glyphs().empty()); EXPECT_EQ(text.submittedGlyphs(), 0);
+    frame.context.surfaceBounds.setHeight(chart::FlowFooterLayout::height); expectEmpty();
     data->presentation().flowFooter = false; paint();
     EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
     EXPECT_EQ(text.submittedGlyphs(), 0);
@@ -1876,7 +1917,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
         text.beginFrame(root.get(), nullptr, atlas);
         layer.submitLabels(frame, context);
         const int values = height >= 59 ? 3 : height >= 40 ? 2 : height >= 21 ? 1 : 0;
-        const int titleGlyphs = height >= 78 ? int(titleCount) : 0;
+        const int titleGlyphs = height >= 78 ? int(titleCount) : height >= 21 ? 3 : 0;
         EXPECT_EQ(text.submittedGlyphs(), values + titleGlyphs);
         for (const auto& glyph : layer.labelGlyphs())
             EXPECT_TRUE(layer.strip().contains(glyph.rect) || layer.gutter().contains(glyph.rect));
