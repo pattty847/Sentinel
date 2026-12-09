@@ -394,6 +394,8 @@ qt6_add_qml_module(sentinel_gui_lib
         render/PaperTradeOverlayRenderer.cpp
         render/PaperTradeOverlayModel.hpp
         render/PaperTradeOverlayModel.cpp
+        render/HeaderSvgIcon.hpp
+        render/HeaderSvgIcon.cpp
     QML_FILES
         qml/ChartToolTip.qml
         qml/DepthChartView.qml
@@ -466,6 +468,18 @@ qt_add_resources(sentinel_gui_lib sentinel_svg_resources
     PREFIX "/svg"
     FILES
         ${SENTINEL_SVG_FILES}
+)
+
+# The header's layer icons (the owner's set, 24 x 24 viewBox): :/header-icons/{color,mono}/<name>.svg.
+# The mono set ships white and is tinted in the app (HeaderSvgIcon).
+file(GLOB SENTINEL_HEADER_ICON_FILES CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/resources/icons/header/color/*.svg"
+    "${CMAKE_SOURCE_DIR}/resources/icons/header/mono/*.svg")
+qt_add_resources(sentinel_gui_lib sentinel_header_icons
+    PREFIX "/header-icons"
+    BASE "${CMAKE_SOURCE_DIR}/resources/icons/header"
+    FILES
+        ${SENTINEL_HEADER_ICON_FILES}
 )
 
 # App icon: main.cpp sets it as the window and Dock icon (the GUI is not a macOS bundle).

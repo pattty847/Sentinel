@@ -82,6 +82,10 @@ struct HeatmapChartSettings {
     // Naked levels carried right from each profile until price revisits them: "off", "poc",
     // or "all" (POC, VAH and VAL).
     std::string profileNaked = "off";
+    // How the header's layer icons show (owner A/B, the chart menu's "Header icons"):
+    // "colorWhenOn" colour while on and grey mono off, "monoAmber" mono amber on and grey
+    // off, "allColor" colour always, dimmed while off.
+    std::string headerIconStyle = "colorWhenOn";
     bool operator==(const HeatmapChartSettings &) const = default;
 };
 } // namespace heatmap

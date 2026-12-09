@@ -29,6 +29,8 @@ Item {
     property bool fitFrozen: false         // a slider drag holds the fit where it is
     property bool chartAttached: true
     property bool fullscreen: false
+    // How the layer icons show on and off (HButton.iconStyle): the owner's A/B switch.
+    property string iconStyle: "colorWhenOn"
     // Tooltips the owner supplies (live state); fixed ones are written below.
     property string symbolTip
     property string tickTip
@@ -243,21 +245,22 @@ Item {
                 id: layers
                 spacing: HeaderTokens.gap
                 enabled: root.chartAttached
-                HButton { objectName: "headerCandles"; segment: true; text: "Candles"; tip: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
-                HButton { objectName: "headerHeatmap"; segment: true; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
+                // Icon buttons (the owner's SVGs); the old words are the tooltips and accessible names.
+                HButton { objectName: "headerCandles"; segment: true; layerIcon: "candles"; iconStyle: root.iconStyle; tip: "Candles"; accessibleName: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
+                HButton { objectName: "headerHeatmap"; segment: true; layerIcon: "heatmap"; iconStyle: root.iconStyle; tip: "Heatmap"; accessibleName: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
                 HButton { // always shown (a mode switch moves no slot); live only with the heatmap
                     objectName: "headerHeatmapExtend"
                     enabled: root.heatmap
-                    segment: true; text: "Extend"; checked: root.heatmapExtend
+                    segment: true; layerIcon: "extend"; iconStyle: root.iconStyle; checked: root.heatmapExtend
                     tip: "Extend the heatmap: draw the newest book column forward from the live edge to the price axis"
                     accessibleName: "Extend heatmap"
                     forceState: root.labForce.heatmapExtend || ""
                     onClicked: root.heatmapExtendToggled(!root.heatmapExtend)
                 }
-                HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
-                HButton { objectName: "headerProfiles"; segment: true; text: "MP"; tip: "Market profile from the trade feed (TPO and volume)"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
+                HButton { objectName: "headerFootprint"; segment: true; layerIcon: "footprint"; iconStyle: root.iconStyle; tip: "Footprint"; accessibleName: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
+                HButton { objectName: "headerProfiles"; segment: true; layerIcon: "mp"; iconStyle: root.iconStyle; tip: "Market profile from the trade feed (TPO and volume)"; accessibleName: "MP"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
                 // MP's options (Measure, Squares, Session, Naked levels) in one menu, shown while MP
-                // is on. Text-free chevron for now; `icon` takes the owner's SVG later.
+                // is on. A text-free chevron.
                 HButton {
                     objectName: "headerProfileMenu"
                     visible: root.profiles

@@ -62,6 +62,7 @@ Item {
         liqTextTip: m ? m.liqTextToolTip : ""
         fullscreen: m ? m.fullscreen : false
         fullscreenTip: m ? m.fullscreenToolTip : ""
+        iconStyle: m ? m.headerIconStyle : "colorWhenOn"
 
         onSearchRequested: m.openSearch()
         onSearchSubmitted: (text) => { m.submitSearch(text); header.returnFocus() }

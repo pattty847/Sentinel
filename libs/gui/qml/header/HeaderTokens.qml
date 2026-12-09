@@ -42,6 +42,8 @@ QtObject {
     readonly property int groupGap: 8
     readonly property int sidePad: 8
     readonly property int iconPx: 16
+    readonly property int layerIconPx: 20          // layer buttons: the owner's SVGs in the 28 px control
+    readonly property real layerIconOffOpacity: 0.45   // allColor: an off layer's colour icon
     readonly property int hoverMs: 80
 
     // 16 x 16 stroke icons.

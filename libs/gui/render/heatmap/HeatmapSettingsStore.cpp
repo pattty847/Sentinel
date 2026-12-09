@@ -153,6 +153,7 @@ const std::vector<Def> &defs() {
         choice("profileSquares", &S::profileSquares, {"15m", "30m"}, "Market profile square width: 15 or 30 minutes. 30-minute squares fold the engine's 15-minute periods; switching never refetches."),
         choice("profileSession", &S::profileSession, {"day", "week", "month", "sessions"}, "Market profile session: a calendar day, a week from Monday or a month in the chart time zone, or sessions: each day split back to back into Asia (17:00 New York to 08:00 London), London (to 09:30 New York) and New York (to 17:00 New York), on those cities' clocks with their DST. The CVD Session reset follows it."),
         choice("profileNaked", &S::profileNaked, {"off", "poc", "all"}, "Market profile naked levels: off, poc (each profile's POC) or all (POC, VAH and VAL), drawn right from the profile's end until a later minute trades at that price; dashed where loaded data has a gap before any revisit."),
+        choice("headerIconStyle", &S::headerIconStyle, {"colorWhenOn", "monoAmber", "allColor"}, "Header layer icons: colorWhenOn (colour while on, grey mono while off), monoAmber (mono, amber while on, grey while off) or allColor (colour always, dimmed while off). Disabled buttons are always dim mono; on layers keep the amber underline."),
     };
     return table;
 }

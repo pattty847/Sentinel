@@ -14,7 +14,7 @@
 //   sensitivityMin/Max), the candle style and the profile (MP) menus;
 // - the timeZoneId setting -> DisplayTime, the zone of every chart time label;
 // - the chart settings menu (the header gear): one entry point for chart-level
-//   settings that exist (labels, label size, candle style, the settings dialog,
+//   settings that exist (labels, label size, candle style, header icons, the settings dialog,
 //   screenshot, layouts, font). The host supplies the actions it owns (hooks).
 // Nothing here runs per frame.
 #include "render/heatmap/HeatmapSettingsModel.hpp"
