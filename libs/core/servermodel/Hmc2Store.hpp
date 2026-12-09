@@ -104,7 +104,9 @@ struct SeriesAvailability {
 // Worker-owned reusable read session; no writer lock, no GUI dependencies.
 // Debug builds assert use/destruction on the constructing thread.
 // Caches LRU metadata for 64 files, the active record, and a bounded 16-record
-// replay window (262144 entries max); never retains a requested series/range.
+// replay window (262144 * sizeof(Hmc2Entry) bytes of allocated entries/coverage,
+// 6 MiB with 24-byte entries); only the current record may exceed that budget.
+// Never retains a requested series/range.
 // File size/mtime and directory contents invalidate metadata/availability, including
 // appends by a writer in another process. Callback references expire on return.
 class Hmc2Reader {
@@ -122,7 +124,10 @@ class Hmc2Reader {
     // a collected candidate and immediately before its payload read, respectively.
     void beforeCandidateForTest(std::function<void()> hook);
     void beforeReadForTest(std::function<void()> hook);
-    struct Diagnostics { uint64_t indexedFrames = 0, directoryListings = 0, indexEvictions = 0; };
+    struct Diagnostics {
+        uint64_t indexedFrames = 0, directoryListings = 0, indexEvictions = 0;
+        uint64_t replayCapacityBytes = 0, retainedCapacityBytes = 0, replayRecords = 0;
+    };
     Diagnostics diagnosticsForTest() const;
   private:
     struct Impl;

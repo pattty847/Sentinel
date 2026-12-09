@@ -1326,6 +1326,154 @@ TEST_F(StoreTest, IndexEvictionIsLruAndListingIsReused) {
     EXPECT_EQ(reader.diagnosticsForTest().indexedFrames, before.indexedFrames + 1);
     EXPECT_EQ(reader.diagnosticsForTest().directoryListings, 1);
 }
+
+TEST_F(StoreTest, DeletionHeavyReplayBoundsRetainedCapacityAcrossFiles) {
+    constexpr size_t budget = 262144 * sizeof(Hmc2Entry);
+    constexpr size_t baseSize = 180000;
+    Hmc2Reader reader(root());
+    Hmc2Store store(root());
+    // Tiny, empty, and moderately reduced deltas exercise both compaction and
+    // capacity accounting when the allocation is kept (<= twice the size).
+    for (int day = 0; day < 9; ++day) {
+        SCOPED_TRACE(day);
+        auto r = record(day * int64_t{86400000});
+        r.entries.clear();
+        for (size_t row = 0; row < baseSize; ++row)
+            r.entries.push_back({static_cast<int64_t>(row), row % 2 != 0, 1000, 1100});
+        store.append(r);
+        const size_t survivors = day % 3 == 0 ? 8 : day % 3 == 1 ? 150000 : 0;
+        r.entries.resize(survivors);
+        r.bucketStartMs += 60000;
+        r.observedMs = 57000;
+        store.append(r);
+        const auto encoded = frames(Hmc2Store::filePath(root(), r.header, r.bucketStartMs));
+        ASSERT_EQ(encoded.size(), 2u);
+        ASSERT_EQ(rawPayload(encoded[1])[84], 1) << "fixture must exercise a delta";
+
+        ReadControl control;
+        size_t delivered = 0, currentBytes = 0;
+        auto result = reader.visit("BTC-USD", "deep", 60000, r.bucketStartMs, r.bucketStartMs + 60000,
+            [&](const Hmc2Record &got) {
+                ++delivered;
+                EXPECT_EQ(absolutePayload(got), absolutePayload(r));
+                EXPECT_TRUE(std::all_of(got.entries.begin(), got.entries.end(),
+                    [&](const auto &entry) { return entry.coveredMs == r.observedMs; }));
+                EXPECT_LE(got.entries.capacity(), 2 * got.entries.size());
+                currentBytes = got.entries.capacity() * sizeof(Hmc2Entry) +
+                               got.coverage.capacity() * sizeof(CoverageRun);
+                const auto d = reader.diagnosticsForTest();
+                EXPECT_LE(d.replayCapacityBytes, budget);
+                EXPECT_LE(d.retainedCapacityBytes, budget + currentBytes);
+                EXPECT_LE(d.replayRecords, 16u);
+            }, control);
+        EXPECT_EQ(result.status, ReadStatus::Complete);
+        ASSERT_EQ(delivered, 1u);
+        EXPECT_LE(reader.diagnosticsForTest().retainedCapacityBytes, budget + currentBytes);
+    }
+}
+
+TEST_F(StoreTest, ReplayChargesCoverageCapacityAndOnlyExemptsCurrentRecord) {
+    constexpr size_t budget = 262144 * sizeof(Hmc2Entry);
+    Hmc2Reader reader(root());
+    Hmc2Store store(root());
+    for (int file = 0; file < 5; ++file) {
+        SCOPED_TRACE(file);
+        auto r = record(file * int64_t{86400000});
+        r.header.tfMs = r.observedMs = 3600000;
+        r.entries.clear();
+        // Non-power-of-two counts expose unused coverage capacity. The fourth
+        // record exceeds the budget by itself; the fifth must release it.
+        const size_t count = file < 3 ? 65537 : file == 3 ? 262145 : 1;
+        for (size_t row = 0; row < count; ++row)
+            r.coverage.push_back({static_cast<int64_t>(2 * row), static_cast<int64_t>(2 * row), false, r.observedMs});
+        store.append(r);
+        auto visit = [&] {
+            ReadControl control;
+            size_t delivered = 0;
+            const auto result = reader.visit("BTC-USD", "deep", r.header.tfMs, r.bucketStartMs,
+                r.bucketStartMs + r.header.tfMs, [&](const Hmc2Record &got) {
+                    ++delivered;
+                    ASSERT_EQ(got.coverage.size(), count);
+                    EXPECT_TRUE(got.entries.empty());
+                    for (size_t j = 0; j < count; ++j) {
+                        ASSERT_EQ(got.coverage[j].lo, r.coverage[j].lo);
+                        ASSERT_EQ(got.coverage[j].hi, r.coverage[j].hi);
+                        ASSERT_EQ(got.coverage[j].isAsk, r.coverage[j].isAsk);
+                        ASSERT_EQ(got.coverage[j].coveredMs, r.coverage[j].coveredMs);
+                    }
+                    const auto currentBytes = got.coverage.capacity() * sizeof(CoverageRun) +
+                                              got.entries.capacity() * sizeof(Hmc2Entry);
+                    const auto d = reader.diagnosticsForTest();
+                    EXPECT_LE(d.replayCapacityBytes, budget);
+                    EXPECT_LE(d.retainedCapacityBytes, budget + currentBytes);
+                    if (file == 3) {
+                        EXPECT_GT(currentBytes, budget);
+                        EXPECT_EQ(d.replayRecords, 0u);
+                        EXPECT_EQ(d.retainedCapacityBytes, currentBytes);
+                    }
+                    if (file == 4) EXPECT_EQ(d.retainedCapacityBytes, currentBytes);
+                }, control);
+            EXPECT_EQ(result.status, ReadStatus::Complete);
+            EXPECT_EQ(delivered, 1u);
+        };
+        visit();
+        visit(); // exercise the cached record path too
+    }
+}
+
+// Opt in with --gtest_also_run_disabled_tests
+// --gtest_filter=StoreTest.DISABLED_LargeBaseDeltaReplayBenchmark.
+// Times a warm-file replay (index discovery excluded), not a decoded-cache hit.
+TEST_F(StoreTest, DISABLED_LargeBaseDeltaReplayBenchmark) {
+    constexpr size_t baseSize = 500000;
+    constexpr int iterations = 31;
+    for (size_t survivors : {size_t{8}, baseSize * 2 / 3, baseSize - 500}) {
+        auto r = record();
+        r.header.layer = "bench" + std::to_string(survivors);
+        r.entries.clear();
+        for (size_t row = 0; row < baseSize; ++row)
+            r.entries.push_back({static_cast<int64_t>(row), row % 2 != 0, 1000, 1100});
+        {
+            Hmc2Store store(root());
+            store.append(r);
+            r.entries.resize(survivors);
+            r.bucketStartMs += 60000;
+            store.append(r);
+        }
+        std::vector<double> samples;
+        size_t deltaCapacityBytes = 0;
+        for (int iteration = -1; iteration < iterations; ++iteration) {
+            Hmc2Reader reader(root());
+            // A non-overlapping range discovers the file index without decoding
+            // any records. Each measured visit must replay both base and delta.
+            ReadControl indexControl;
+            const auto indexed = reader.visit("BTC-USD", r.header.layer, 60000, kEpoch + 120000,
+                kEpoch + 180000, [](const Hmc2Record &) { ADD_FAILURE() << "unexpected record"; }, indexControl);
+            ASSERT_EQ(indexed.status, ReadStatus::Complete);
+            ReadControl control;
+            size_t delivered = 0;
+            const auto start = std::chrono::steady_clock::now();
+            const auto result = reader.visit("BTC-USD", r.header.layer, 60000, r.bucketStartMs,
+                r.bucketStartMs + 60000, [&](const Hmc2Record &got) {
+                    ++delivered;
+                    EXPECT_EQ(got.entries.size(), survivors);
+                    deltaCapacityBytes = got.entries.capacity() * sizeof(Hmc2Entry);
+                }, control);
+            const auto elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            ASSERT_EQ(result.status, ReadStatus::Complete);
+            ASSERT_EQ(delivered, 1u);
+            ASSERT_EQ(control.sourceRecords, 2u);
+            if (iteration >= 0) samples.push_back(elapsed);
+        }
+        std::sort(samples.begin(), samples.end());
+        std::cout << "HMC2 replay: base=" << baseSize << " survivors=" << survivors
+                  << " iterations=" << iterations << " median_ms=" << samples[iterations / 2]
+                  << " p90_ms=" << samples[iterations * 9 / 10]
+                  << " entry_bytes=" << sizeof(Hmc2Entry)
+                  << " delta_capacity_bytes=" << deltaCapacityBytes << '\n';
+    }
+}
 TEST_F(StoreTest, AvailabilitySkipsDeniedAndCorruptEdgeFiles) {
 #ifndef _WIN32
     Hmc2Store store(root());

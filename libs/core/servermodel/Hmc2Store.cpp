@@ -35,6 +35,10 @@ uint16_t writeSchema(const Hmc2Header &h) { return h.tfMs == 3'600'000 ? kHourSc
 constexpr int64_t kKeyframeMs = 15 * 60'000;
 constexpr size_t kMaxEntries = (kHmc2MaxRawLen - 93) / 5;
 constexpr size_t kMaxWriters = 64;
+constexpr size_t kReplayCapacityBytes = 262144 * sizeof(Hmc2Entry);
+size_t recordCapacityBytes(const Hmc2Record &record) {
+    return record.entries.capacity() * sizeof(Hmc2Entry) + record.coverage.capacity() * sizeof(CoverageRun);
+}
 constexpr size_t kPrefix = 14; // magic:u32, version:u16, length:u32, crc:u32
 constexpr uint32_t kMaxHeader = 65536;
 struct ReadIo : std::runtime_error {
@@ -382,6 +386,10 @@ Hmc2Record decodeRecord(const Hmc2Header &h, uint16_t schema, const Bytes &b, co
     }
     if (c.p != b.size())
         throw Corrupt("record trailing bytes");
+    // Deletions count toward the reserve bound. Compact only heavily reduced
+    // deltas: copy the survivors once, without another pass over the payload.
+    if (deltaRecord && r.entries.capacity() > 2 * r.entries.size())
+        std::vector<Hmc2Entry>(r.entries).swap(r.entries);
     if (schema != kHourSchema || h.tfMs != 3'600'000)
         for (auto &entry : r.entries)
             entry.coveredMs = r.observedMs;
@@ -675,12 +683,12 @@ struct Hmc2Reader::Impl {
     std::map<fs::path, Index> indexes;
     struct Replay { fs::path path; size_t at; std::shared_ptr<Hmc2Record> record; };
     std::deque<Replay> replay; // one bounded keyframe interval, useful for backward pages
-    size_t replayEntries = 0;
+    size_t replayCapacityBytes = 0;
     void remember(const fs::path &path, size_t at, const std::shared_ptr<Hmc2Record> &record) {
         replay.push_back({path, at, record});
-        replayEntries += record->entries.size() + record->coverage.size();
-        while (replay.size() > 16 || replayEntries > 262144) {
-            replayEntries -= replay.front().record->entries.size() + replay.front().record->coverage.size();
+        replayCapacityBytes += recordCapacityBytes(*record);
+        while (replay.size() > 16 || replayCapacityBytes > kReplayCapacityBytes) {
+            replayCapacityBytes -= recordCapacityBytes(*replay.front().record);
             replay.pop_front();
         }
         // File metadata must not pin 64 potentially maximal decoded frames.
@@ -722,7 +730,7 @@ struct Hmc2Reader::Impl {
     void forgetReplay(const fs::path &path) {
         std::erase_if(replay, [&](const auto &r) {
             if (r.path != path) return false;
-            replayEntries -= r.record->entries.size() + r.record->coverage.size();
+            replayCapacityBytes -= recordCapacityBytes(*r.record);
             return true;
         });
     }
@@ -952,7 +960,24 @@ void Hmc2Reader::beforeReadForTest(std::function<void()> hook) {
     impl_->assertOwner(); impl_->beforeRead = std::move(hook);
 }
 Hmc2Reader::Diagnostics Hmc2Reader::diagnosticsForTest() const {
-    impl_->assertOwner(); return impl_->diagnostics;
+    impl_->assertOwner();
+    auto result = impl_->diagnostics;
+    // Inspect ownership independently of the eviction counter, including index
+    // references and the current record when it is too large for replay.
+    std::set<const Hmc2Record *> records;
+    auto bytes = [](const Hmc2Record &r) {
+        return r.entries.capacity() * sizeof(Hmc2Entry) + r.coverage.capacity() * sizeof(CoverageRun);
+    };
+    for (const auto &cached : impl_->replay) {
+        result.replayCapacityBytes += bytes(*cached.record);
+        records.insert(cached.record.get());
+    }
+    for (const auto &[_, index] : impl_->indexes)
+        if (index.last) records.insert(index.last.get());
+    for (const auto *record : records)
+        result.retainedCapacityBytes += bytes(*record);
+    result.replayRecords = impl_->replay.size();
+    return result;
 }
 ScanResult Hmc2Reader::visit(const std::string &symbol, const std::string &layer, int64_t tf,
                            int64_t start, int64_t end, const std::function<void(const Hmc2Record &)> &visitor,
