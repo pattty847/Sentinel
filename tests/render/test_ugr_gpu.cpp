@@ -3931,11 +3931,23 @@ TEST_F(UgrZoomCpu, LiveChangedFitsOnceAndRefitsWithoutFollowShift) {
     source.levels.push_back({minute, kHourMs, centre, epoch, centre - minute});
     availability.sources.push_back(source);
     service.onData([&] { transport->push(availability); });
-    ASSERT_TRUE(waitFor([&] {
+    auto *layer = chart.gpuHeatmapLayer();
+    // Replacing the service clears the drawn tick but preserves Manual memory.
+    // Deliver the new snapshot without rendering: a subscription can become ready
+    // after a frame's tick selection, so it is not a tick-commit barrier.
+    const auto ready = [&] {
         bool subscribed = false;
         service.onData([&] { subscribed = !transport->liveRequests.empty(); });
-        return subscribed;
-    }));
+        return subscribed && layer->priceScaleCurrent();
+    };
+    QElapsedTimer startup;
+    startup.start();
+    while (!ready() && startup.elapsed() < 10'000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    ASSERT_TRUE(ready());
+    ASSERT_EQ(layer->manualTickUnits(), 100);
+    ASSERT_EQ(layer->tickUnits(), 0) << "the replacement service has not had a render sync yet";
+    frame(); // Select from the new snapshot and deliver the queued tick commit.
     auto live = std::make_shared<heatmap::ChunkFrame>();
     live->kind = heatmap::ChunkKind::LiveColumn;
     live->key = {"BTC-USD", source.id, minute, centre / kHourMs * kHourMs};
@@ -3952,8 +3964,7 @@ TEST_F(UgrZoomCpu, LiveChangedFitsOnceAndRefitsWithoutFollowShift) {
         live->columns.columns.push_back({t, minute, t >= centre ? recording::kProvisional : 0u, {std::move(column)}});
     }
     live->columns.scannedRanges = {{live->columns.startMs, live->columns.endMs}};
-    auto *layer = chart.gpuHeatmapLayer();
-    EXPECT_FALSE(layer->hasCurrentResolution()) << "the fixture must need live columns for its tick";
+    EXPECT_FALSE(layer->hasCurrentResolution()) << "the fixture must still be waiting for live resolution";
     EXPECT_EQ(layer->tickUnits(), 100) << "the remembered Manual tick can draw before live resolution arrives";
     service.onData([&] { transport->replyLive(transport->liveRequests.back().id, live); });
     ASSERT_TRUE(waitFor([&] {
