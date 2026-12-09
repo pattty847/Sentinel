@@ -395,9 +395,11 @@ void ZoomController::endZoomGesture(int clicks) {
     emit updateRequested();
     return;
   }
-  // Settle on the nearest rung about the last gesture point.
+  // Settle on the nearest rung about zero while the shown view is floor-bound;
+  // after leaving the floor the last gesture point owns the anchor again.
   const double W = from.widthDev, H = from.heightDev, tf = double(controller_.session().timeframeMs);
-  const auto [fracX, fracY] = zoomFrac(gestureAt_.x(), gestureAt_.y());
+  const auto [fracX, cursorFracY] = zoomFrac(gestureAt_.x(), gestureAt_.y());
+  const double fracY = shown.drawnMinPrice == 0 ? 1.0 : cursorFracY;
   const auto [minCol, maxCol] = columnLimits(W, tf);
   // An axis the gesture did not zoom keeps its drawn whole pixels.
   const int col = controller_.glide().gestureTime ? chart_raster::nearestColumnRung(from.colPxF, minCol, maxCol) : from.colPx;

@@ -432,7 +432,7 @@ TEST_F(ZoomTest, AGestureReleaseDoesNotDependOnTheTickCommit) {
 //  (ii) a limit change alone keeps the stored bounds;
 //  (iii) across a zoom event (a click, a continuous step, a gesture's release) the price
 //      drawn under the cursor moves at most 0.5 device px in the drawn frame, clamped frames
-//      included;
+//      included, unless the zero-price floor yields the cursor anchor;
 //  (iv) every drawn frame's rows are inside the coverage loop, and at rest right after a tick
 //      commit the committed tick over the stored span gives rows of at least one device px;
 //  (vi) a zoom-out never narrows the stored span and a zoom-in never widens it.
@@ -538,7 +538,9 @@ TEST_F(ZoomTest, InteractionFuzzKeepsTheLandingsInvariants) {
             const auto clamped = [](const chart_raster::RasterCamera& a, const chart_raster::RasterCamera& b) {
                 return std::abs(a.pxPerPrice() - b.pxPerPrice()) > 1e-9 * a.pxPerPrice();
             };
-            if ((direction != 0 || (kind == 4 && releases)) && shownBefore.valid) {
+            ASSERT_GE(shown.drawnMinPrice, 0.0) << "the zero-price floor";
+            if ((direction != 0 || (kind == 4 && releases)) && shownBefore.valid &&
+                shown.drawnMinPrice > 0 && intended.drawnMinPrice > 0) {
                 const double price = shownBefore.priceAtYDev(y * env.size.dpr);
                 ASSERT_NEAR(shown.yDev(price), y * env.size.dpr, 0.5 + 1e-6) << "(iii) the price under the cursor moved (event kind " << kind << ", gesture " << c.glide().gesture
                     << ", gliding " << c.zoomGlide().gliding() << ", span " << before << " -> " << after << ", clamped "

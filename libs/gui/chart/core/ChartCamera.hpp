@@ -48,6 +48,7 @@ public:
     std::pair<double, double> drawnTimeWindow(qint64 start, qint64 end,
                                             std::optional<double> anchorFracX = std::nullopt) const;
     bool panShift(QPointF drag, qint64& timeShiftMs, double& priceShift) const;
+    double panFloor() const;
     chart_raster::TickAt tickPredictor(qint64 start, qint64 end, double anchorPrice, double fracY) const;
 
 private:

@@ -1,6 +1,7 @@
 // GridViewState: viewport pan/zoom math; main GUI thread only.
 #include "GridViewState.hpp"
 #include "SentinelLogging.hpp"
+#include "chart/core/PriceCameraLimits.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -57,6 +58,7 @@ void GridViewState::setViewport(qint64 timeStart, qint64 timeEnd, double priceMi
         priceMin = centre - bound * 0.5;
         priceMax = centre + bound * 0.5;
     }
+    chart::floorPriceWindow(priceMin, priceMax);
     bool changed = false;
     if (m_visibleTimeStart_ms != timeStart) {
         m_visibleTimeStart_ms = timeStart;
@@ -161,6 +163,10 @@ void GridViewState::handlePanMove(const QPointF& position) {
     if (m_autoPriceScale || m_priceLocked) delta.setY(0.0); // price owned by a policy: no vertical pan
     m_panVisualOffset += delta;
     m_lastMousePos = position;
+    if (m_timeWindowValid && m_maxPrice > m_minPrice) {
+        const double floor = m_panFloor ? m_panFloor() : -m_minPrice * m_viewportHeight / (m_maxPrice - m_minPrice);
+        m_panVisualOffset.setY(std::max(m_panVisualOffset.y(), floor));
+    }
     
     emit panVisualOffsetChanged();
     // Auto price scale: the price follows the candles the drag reveals (TradingView),
