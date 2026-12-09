@@ -26,7 +26,7 @@ public:
         int64_t tfMs = 0;
     };
     HeatmapSettingsModel(HeatmapSettingsStore &store, QString chartId, ClientHeatmapConfig defaults,
-                         QObject *parent = nullptr);
+                         QObject *parent = nullptr, bool readableAgentHostDefaults = false);
 
     const HeatmapChartSettings &settings() const { return settings_; }
     HeatmapChartSettings defaultSettings() const { return chartDefaults(defaults_); }
@@ -81,6 +81,7 @@ private:
     HeatmapSettingsStore &store_;
     QString chartId_;
     ClientHeatmapConfig defaults_;
+    const bool readableAgentHostDefaults_ = false;
     HeatmapChartSettings settings_;
     HeatmapBudgets budgets_;
     std::function<Context()> context_;

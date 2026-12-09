@@ -170,6 +170,12 @@ TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangi
     EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 1.0);
     EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 100.0);
 
+    TempStore injected;
+    HeatmapSettingsModel injectedModel(injected.store, "agent", injected.config, nullptr, true);
+    injectedModel.selectSymbol("BTC-USD");
+    EXPECT_DOUBLE_EQ(injectedModel.settings().sensitivityMin, 0.5);
+    EXPECT_DOUBLE_EQ(injectedModel.settings().sensitivityMax, 100.0);
+
     QTemporaryDir session;
     ASSERT_TRUE(session.isValid());
     QString error;
@@ -181,7 +187,7 @@ TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangi
     QSettings hostSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
     EXPECT_TRUE(hostSettings.fileName().startsWith(QFileInfo(session.path()).canonicalFilePath() + "/settings/"));
     HeatmapSettingsStore hostStore(hostSettings);
-    HeatmapSettingsModel hostModel(hostStore, "main", normal.config);
+    HeatmapSettingsModel hostModel(hostStore, "main", normal.config, nullptr, true);
     hostModel.selectSymbol("BTC-USD");
     EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 0.5);
     EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 100.0);

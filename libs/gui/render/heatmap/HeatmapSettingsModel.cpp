@@ -1,6 +1,5 @@
 #include "HeatmapSettingsModel.hpp"
 #include "SentinelLogging.hpp"
-#include "config/AgentHostMode.hpp"
 #include <QDateTime>
 #include <QTimer>
 #include <algorithm>
@@ -18,13 +17,13 @@ constexpr double kAgentHostLowUsd = 50'000.0;
 constexpr double kAgentHostHighUsd = 10'000'000.0;
 constexpr double kAgentHostVisibleFloorFraction = 0.05;
 constexpr double kAgentHostVisibleHighScale = 2.0;
-std::pair<double, double> initialRange(double price) {
-    return AgentHostMode::active()
+std::pair<double, double> initialRange(double price, bool readableAgentHostDefaults) {
+    return readableAgentHostDefaults
         ? std::pair{kAgentHostLowUsd / price, kAgentHostHighUsd / price}
         : std::pair{kAutoLowUsd / price, kAutoHighUsd / price};
 }
-std::pair<double, double> visibleRange(double lo, double hi) {
-    return AgentHostMode::active()
+std::pair<double, double> visibleRange(double lo, double hi, bool readableAgentHostDefaults) {
+    return readableAgentHostDefaults
         ? std::pair{std::max(lo, hi * kAgentHostVisibleFloorFraction), hi * kAgentHostVisibleHighScale}
         : std::pair{lo, hi};
 }
@@ -38,8 +37,9 @@ QString validateBudgets(const HeatmapBudgets &b) {
 }
 
 HeatmapSettingsModel::HeatmapSettingsModel(HeatmapSettingsStore &store, QString chartId, ClientHeatmapConfig defaults,
-                                           QObject *parent)
-    : QObject(parent), store_(store), chartId_(std::move(chartId)), defaults_(std::move(defaults)) {
+                                           QObject *parent, bool readableAgentHostDefaults)
+    : QObject(parent), store_(store), chartId_(std::move(chartId)), defaults_(std::move(defaults)),
+      readableAgentHostDefaults_(readableAgentHostDefaults) {
     settings_ = store_.load(chartId_, defaults_);
     store_.removeLegacySensitivity(chartId_);
     settings_.sensitivityReady = false;
@@ -61,7 +61,7 @@ void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
         settings_.sensitivityReady = true;
     } else {
         activeRangeSaved_ = false;
-        const auto [low, high] = initialRange(kBtcReferenceUsd);
+        const auto [low, high] = initialRange(kBtcReferenceUsd, readableAgentHostDefaults_);
         settings_.sensitivityMin = inheritPendingEdit ? pendingMin : low;
         settings_.sensitivityMax = inheritPendingEdit ? pendingMax : high;
         settings_.sensitivityReady = inheritPendingEdit;
@@ -80,7 +80,7 @@ void HeatmapSettingsModel::notePrice(const std::string &symbol, double price) {
     if (activeSymbol_ != symbol || !std::isfinite(price) || price <= 0) return;
     currentPrice_ = price;
     if (settings_.sensitivityReady) return;
-    const auto [low, high] = initialRange(price);
+    const auto [low, high] = initialRange(price, readableAgentHostDefaults_);
     settings_.sensitivityMin = low;
     settings_.sensitivityMax = high;
     clampSettings(settings_);
@@ -98,7 +98,7 @@ void HeatmapSettingsModel::noteVisibleLiquidity(const std::string &symbol, doubl
     if (symbol != activeSymbol_ || symbol.empty() || activeRangeSaved_ || userEditedRange_ ||
         !std::isfinite(lo) || !std::isfinite(hi) || lo <= 0 || hi <= lo) return;
     refreshCurrentPrice();
-    const auto [rangeLow, rangeHigh] = visibleRange(lo, hi);
+    const auto [rangeLow, rangeHigh] = visibleRange(lo, hi, readableAgentHostDefaults_);
     HeatmapSettingsStore::SensitivityRange range{rangeLow, rangeHigh, HeatmapSettingsStore::RangeOrigin::Auto,
                                                   QDateTime::currentMSecsSinceEpoch(), currentPrice_};
     if (!store_.saveSensitivity(symbol, range)) return;
@@ -123,7 +123,7 @@ QString HeatmapSettingsModel::resetSensitivityToAuto() {
             if (activeRangeSaved_) return {};
         }
     }
-    const auto [low, high] = initialRange(kBtcReferenceUsd);
+    const auto [low, high] = initialRange(kBtcReferenceUsd, readableAgentHostDefaults_);
     settings_.sensitivityMin = low;
     settings_.sensitivityMax = high;
     if (currentPrice_ > 0) notePrice(activeSymbol_, currentPrice_);
