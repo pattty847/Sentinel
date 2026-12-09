@@ -432,7 +432,7 @@ std::vector<Scene> scenes() {
         {"22.profiles-tpo-sessions", 2, 400, true, Measure::Time, Look::Tpo},
         {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo},
         {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true},
-        {"25.profiles-tpo-session-split-top", 1, 380, false, Measure::Time, Look::Tpo, true}};
+        {"25.profiles-tpo-session-split-top", 1, 265, false, Measure::Time, Look::Tpo, true}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
         static std::list<std::string> names;
