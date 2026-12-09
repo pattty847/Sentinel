@@ -8,6 +8,7 @@
 #include "themes/DarkTheme.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include <QSplitter>
+#include <QFile>
 #include <QMenu>
 #include <QPainter>
 #include <QStyleOption>
@@ -259,30 +260,24 @@ TEST(ShellChrome, ChartMenuCommandsDoNotAddLoneIcons) {
     }
 }
 
-// The mono icons ship white with partial opacity (MP's dim squares); a tint recolours every
-// painted pixel and keeps its alpha. The colour icons keep their own colours. Every layer
-// icon of the header exists in both sets.
-TEST(ShellChrome, HeaderIconTintKeepsAlphaAndEveryLayerIconExists) {
+// Every header icon is the owner's colour SVG (the mono set is gone): rasterised in its own
+// colours, and dimmed (alpha scaled, colours kept) for a disabled control.
+TEST(ShellChrome, EveryHeaderIconIsTheColourSvgAndADisabledOneIsDimmed) {
     initHeaderIconResources();
     for (const char *name : {"candles", "candles-hollow", "candles-line", "heatmap", "extend", "footprint", "mp", "sessions",
-                             "squares", "naked-levels"})
-        for (const char *set : {"color", "mono"})
-            EXPECT_FALSE(HeaderSvgIcon::rasterize(QString(":/header-icons/%1/%2.svg").arg(set, name), {20, 20}, {}).isNull())
-                << set << "/" << name;
-    const QColor amber("#F2A33A");
-    const QImage white = HeaderSvgIcon::rasterize(":/header-icons/mono/mp.svg", {24, 24}, {});
-    const QImage tinted = HeaderSvgIcon::rasterize(":/header-icons/mono/mp.svg", {24, 24}, amber);
-    ASSERT_FALSE(tinted.isNull());
-    // (2..3.5, 2..22) is the axis at 0.45 opacity; (5..7.5, 9..11.5) a full square.
-    const QColor axis = tinted.pixelColor(2, 12), square = tinted.pixelColor(6, 10);
-    EXPECT_NEAR(axis.alphaF(), 0.45, 0.02);
-    EXPECT_EQ(qAlpha(white.pixel(2, 12)), qAlpha(tinted.pixel(2, 12))) << "alpha kept";
-    EXPECT_EQ(square, amber);
-    EXPECT_NEAR(axis.red(), amber.red(), 3) << "un-premultiplied colour is the tint";
-    EXPECT_NEAR(axis.green(), amber.green(), 3);
-    EXPECT_NEAR(axis.blue(), amber.blue(), 3);
-    const QImage colour = HeaderSvgIcon::rasterize(":/header-icons/color/candles.svg", {24, 24}, {});
+                             "squares", "naked-levels"}) {
+        EXPECT_EQ(headerIconPath(name), QString(":/header-icons/color/%1.svg").arg(name));
+        EXPECT_FALSE(HeaderSvgIcon::rasterize(headerIconPath(name), {20, 20}).isNull()) << name;
+        EXPECT_FALSE(QFile::exists(QString(":/header-icons/mono/%1.svg").arg(name))) << "no mono set: " << name;
+    }
+    const QImage colour = HeaderSvgIcon::rasterize(headerIconPath("candles"), {24, 24});
     EXPECT_EQ(colour.pixelColor(4, 12), QColor("#F6465D")) << "the SVG's own red";
+    const QImage dim = HeaderSvgIcon::rasterize(headerIconPath("candles"), {24, 24}, headertokens::iconOffOpacity);
+    const QColor dimRed = dim.pixelColor(4, 12);
+    EXPECT_NEAR(dimRed.alphaF(), headertokens::iconOffOpacity, 0.01) << "dimmed";
+    EXPECT_NEAR(dimRed.red(), 0xF6, 3) << "the colour kept (un-premultiplied)";
+    EXPECT_NEAR(dimRed.green(), 0x46, 3);
+    EXPECT_NEAR(dimRed.blue(), 0x5D, 3);
 }
 
 TEST(ShellChrome, EnabledChartLayersHaveUnderlines) {
@@ -363,11 +358,12 @@ TEST(ShellChrome, MenuChecksAndIconsUseTheSameLeftColumn) {
 }
 
 // A checkable entry with an icon (the Candles menu's styles, Extend): Qt draws the icon in place of
-// the check box, so a checked one shows a text3 frame on a press fill around its icon; an
-// unchecked one none. The icon itself is drawn whole at its size.
-TEST(ShellChrome, CheckedIconEntriesFrameTheirIcon) {
-    for (const bool checked : {false, true}) {
-        SCOPED_TRACE(checked);
+// the check box, so a checked one shows the header's "on", a 2 px onLayerMark underline under the
+// icon (textOff while disabled); an unchecked one none, and no frame or fill either way. The icon
+// itself is drawn whole at its size.
+TEST(ShellChrome, CheckedIconEntriesUnderlineTheirIcon) {
+    for (const auto &[checked, enabled] : {std::pair{false, true}, std::pair{true, true}, std::pair{true, false}}) {
+        SCOPED_TRACE(::testing::Message() << "checked=" << checked << " enabled=" << enabled);
         QMenu menu;
         menu.setStyleSheet(DarkTheme().stylesheet());
         QPixmap icon(16, 16);
@@ -375,23 +371,42 @@ TEST(ShellChrome, CheckedIconEntriesFrameTheirIcon) {
         auto *entry = menu.addAction(QIcon(icon), "Hollow");
         entry->setCheckable(true);
         entry->setChecked(checked);
+        entry->setEnabled(enabled);
         entry->setIconVisibleInMenu(true);
+        QIcon dimmed; // as headerMenuIcon: the disabled icon is the same red, dimmed
+        dimmed.addPixmap(icon, QIcon::Normal);
+        dimmed.addPixmap(icon, QIcon::Disabled);
+        entry->setIcon(dimmed);
         menu.show();
         menu.setActiveAction(nullptr);
         QCoreApplication::processEvents();
         const QImage pixels = menu.grab().toImage();
         const QRect row = menu.actionGeometry(entry);
-        int frame = 0, fill = 0, red = 0;
+        QRect red;
+        int frame = 0;
         for (int y = row.top(); y <= row.bottom(); ++y)
             for (int x = row.left(); x < row.left() + 40; ++x) {
                 const QColor c = pixels.pixelColor(x, y);
+                if (c == Qt::red) red = red.united(QRect(x, y, 1, 1));
                 frame += c == headertokens::text3();
-                fill += c == headertokens::press();
-                red += c == Qt::red;
             }
-        EXPECT_EQ(red, 16 * 16) << "the whole icon, unscaled";
-        EXPECT_EQ(frame >= 40, checked) << "a frame only when checked: " << frame;
-        EXPECT_EQ(fill >= 20, checked) << "a press fill only when checked: " << fill;
+        ASSERT_EQ(red.size(), QSize(16, 16)) << "the whole icon, unscaled";
+        EXPECT_EQ(frame, 0) << "no frame";
+        // The underline: the rows under the icon, as wide as the icon.
+        const QColor mark = enabled ? headertokens::onLayerMark() : headertokens::textOff();
+        int marked = 0, rows = 0;
+        for (int y = red.bottom() + 1; y <= red.bottom() + 6; ++y) {
+            int inRow = 0;
+            for (int x = red.left(); x <= red.right(); ++x) inRow += pixels.pixelColor(x, y) == mark;
+            marked += inRow;
+            rows += inRow == 16;
+        }
+        EXPECT_EQ(rows, checked ? 2 : 0) << "a 2 px underline the icon's width only when checked";
+        if (!checked) EXPECT_EQ(marked, 0);
+        int amber = 0; // nowhere else
+        for (int y = row.top(); y <= row.bottom(); ++y)
+            for (int x = row.left(); x <= row.right(); ++x) amber += pixels.pixelColor(x, y) == headertokens::onLayerMark();
+        EXPECT_EQ(amber, checked && enabled ? 32 : 0);
     }
 }
 
@@ -412,7 +427,6 @@ TEST(ShellChrome, HeaderMenuTokensAreTheQmlHeaderTokens) {
     using namespace headertokens;
     EXPECT_EQ(bg2(), qml("bg2"));
     EXPECT_EQ(menuHover(), qml("menuHover"));
-    EXPECT_EQ(press(), qml("press"));
     EXPECT_EQ(popupLine(), qml("popupLine"));
     EXPECT_EQ(line(), qml("line"));
     EXPECT_EQ(text(), qml("text"));
@@ -426,6 +440,7 @@ TEST(ShellChrome, HeaderMenuTokensAreTheQmlHeaderTokens) {
     EXPECT_EQ(popupRadius, tokens->property("popupRadius").toInt());
     EXPECT_EQ(radius, tokens->property("radius").toInt());
     EXPECT_EQ(menuIconPx, tokens->property("iconPx").toInt());
+    EXPECT_DOUBLE_EQ(iconOffOpacity, tokens->property("iconOffOpacity").toDouble());
 }
 
 // Every QMenu draws the header's off-black pop-up through the shell theme's one stylesheet:
@@ -463,28 +478,24 @@ TEST(ShellChrome, MenusDrawTheHeaderPopupLook) {
     EXPECT_EQ(separator, 1) << "a 1 px line separator";
 }
 
-// A layer menu's icons: the mono SVG tinted to the menu's text colour (text3 disabled), drawn
-// at device pixels for 1x and 2x.
-TEST(ShellChrome, MenuIconsAreTheMonoSvgTintedToTheMenuText) {
+// A layer menu's icons: the colour SVG in its own colours, dimmed to iconOffOpacity while
+// disabled, drawn at device pixels for 1x and 2x. An icon whose SVG is not there is null.
+TEST(ShellChrome, MenuIconsAreTheColourSvg) {
     const QIcon icon = headerMenuIcon("candles-hollow");
     ASSERT_FALSE(icon.isNull());
     for (const qreal dpr : {1.0, 2.0}) {
         SCOPED_TRACE(dpr);
+        const QSize px(int(16 * dpr), int(16 * dpr));
         const QPixmap normal = icon.pixmap(QSize(16, 16), dpr, QIcon::Normal);
-        EXPECT_EQ(normal.size(), QSize(int(16 * dpr), int(16 * dpr))) << "a device-pixel raster";
-        const QImage image = normal.toImage();
-        QSet<QRgb> opaque;
-        for (int y = 0; y < image.height(); ++y)
-            for (int x = 0; x < image.width(); ++x)
-                if (qAlpha(image.pixel(x, y)) == 255) opaque << (image.pixel(x, y) | 0xff000000u);
-        EXPECT_EQ(opaque, QSet<QRgb>{headertokens::text().rgb()}) << "every solid pixel is the menu text colour";
-        const QImage disabled = icon.pixmap(QSize(16, 16), dpr, QIcon::Disabled).toImage();
-        bool dim = false;
-        for (int y = 0; y < disabled.height() && !dim; ++y)
-            for (int x = 0; x < disabled.width() && !dim; ++x)
-                dim = qAlpha(disabled.pixel(x, y)) == 255 && QColor(disabled.pixel(x, y)) == headertokens::text3();
-        EXPECT_TRUE(dim) << "disabled: text3";
+        EXPECT_EQ(normal.size(), px) << "a device-pixel raster";
+        const QImage want = HeaderSvgIcon::rasterize(headerIconPath("candles-hollow"), px);
+        EXPECT_EQ(normal.toImage().convertToFormat(want.format()), want) << "the colour SVG itself";
+        const QImage dim = HeaderSvgIcon::rasterize(headerIconPath("candles-hollow"), px, headertokens::iconOffOpacity);
+        EXPECT_EQ(icon.pixmap(QSize(16, 16), dpr, QIcon::Disabled).toImage().convertToFormat(dim.format()), dim)
+            << "disabled: the same colours, dimmed";
     }
+    EXPECT_TRUE(headerMenuIcon("tick").isNull()) << "Tick is not drawn yet";
+    EXPECT_TRUE(headerMenuIcon("palette").isNull());
 }
 
 TEST(ShellChrome, MenuChevronsUseTheDimSixByEightAsset) {

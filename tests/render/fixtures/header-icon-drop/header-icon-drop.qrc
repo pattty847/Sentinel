@@ -1,0 +1,6 @@
+<RCC>
+    <qresource prefix="/header-icons/color">
+        <file>tick.svg</file>
+        <file>palette.svg</file>
+    </qresource>
+</RCC>

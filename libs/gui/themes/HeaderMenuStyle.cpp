@@ -27,18 +27,19 @@ QString headerMenuStyleSheet() {
             subcontrol-position: center left;
             left: 7px;
         }
-        /* An icon sits in the check box's column; a checkable entry with an icon (the candle
-           styles, Extend) shows its check as a frame around the icon (Qt draws the icon in
-           place of the box). */
+        /* An icon sits in the check box's column. Qt draws a checkable entry's icon in place
+           of its box (the candle styles, Extend), so a checked one shows the header's "on":
+           the 2 px onLayerMark underline under the icon (textOff while disabled). */
         QMenu::icon {
             width: @iconpx;
             height: @iconpx;
-            left: 4px;
-            padding: 2px;
-            border: 1px solid transparent;
-            border-radius: 4px;
+            left: 7px;
+            padding: 1px 0px 2px 0px;
+            border: none;
+            border-bottom: 2px solid transparent;
         }
-        QMenu::icon:checked { border-color: @text3; background-color: @press; }
+        QMenu::icon:checked { border-bottom-color: @onLayerMark; }
+        QMenu::icon:checked:disabled { border-bottom-color: @textOff; }
         QMenu::indicator {
             width: 12px;
             height: 12px;
@@ -63,7 +64,8 @@ QString headerMenuStyleSheet() {
     const std::pair<const char *, QString> tokens[] = {
         {"@popupRadius", QString::number(popupRadius)}, {"@radius", QString::number(radius)},
         {"@icon", QString::number(menuIconPx)},         {"@bg2", bg2().name().toUpper()},
-        {"@menuHover", menuHover().name().toUpper()},   {"@press", press().name().toUpper()},   {"@popupLine", popupLine().name().toUpper()},
+        {"@menuHover", menuHover().name().toUpper()},   {"@onLayerMark", onLayerMark().name().toUpper()},
+        {"@popupLine", popupLine().name().toUpper()},
         {"@line", line().name().toUpper()},             {"@textOff", textOff().name().toUpper()},
         {"@text3", text3().name().toUpper()},           {"@text", text().name().toUpper()}};
     for (const auto &[name, value] : tokens) qss.replace(QLatin1String(name), value);

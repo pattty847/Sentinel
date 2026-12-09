@@ -58,6 +58,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QQmlProperty>
+#include <QResource>
 #include <QVBoxLayout>
 #include <QToolButton>
 #include <QPainter>
@@ -477,7 +478,9 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     const auto mark = [&] { return toggle->property("mark").toString(); };
     const auto ink = [&] { return toggle->property("ink").value<QColor>(); };
     EXPECT_EQ(mark(), "");
-    EXPECT_EQ(ink(), QColor("#9AA5B1")) << "off: grey mono icon";
+    EXPECT_EQ(ink(), QColor("#9AA5B1")) << "off: text2 ink";
+    EXPECT_TRUE(toggle->findChild<QQuickItem *>("layerIcon")->property("source").toString().contains("/color/"))
+        << "off: the colour icon too (the underline alone says on)";
     ASSERT_TRUE(strip.control("headerProfileMenu")) << "MP's chevron shows while MP is off, like every layer's";
     QSignalSpy toggled(&strip.model, &HeaderStripModel::profilesToggled);
     strip.click("headerProfiles");
@@ -654,8 +657,7 @@ TEST(ChartHeader, MpOptionsMenuHoldsEverySectionAndFitsAt1920) {
         if (!action->isSeparator()) EXPECT_FALSE(action->isEnabled()) << "no chart, no choice";
 }
 
-// Hover fills but keeps the ink (text on, text2 off: the mono icon's tint); a disabled
-// control is dim and unmarked.
+// Hover fills but keeps the ink (text on, text2 off); a disabled control is dim and unmarked.
 TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     StripView strip(1920);
     strip.model.setModeState({true, true, true}); // heatmap, footprint, candles
@@ -696,7 +698,7 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     settleViews();
     EXPECT_EQ(strip.model.primaryField(), 1);
     EXPECT_EQ(mark("headerFootprint"), "") << "off: no underline";
-    EXPECT_EQ(ink("headerFootprint"), QColor("#9AA5B1")) << "off: grey mono icon";
+    EXPECT_EQ(ink("headerFootprint"), QColor("#9AA5B1")) << "off: text2 ink";
     EXPECT_EQ(mark("headerCandles"), "layer");
     EXPECT_EQ(mark("headerHeatmap"), "layer");
     EXPECT_EQ(markColor("headerCandles"), QColor("#C58A1E"));
@@ -743,9 +745,9 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(ink("headerFootprint"), QColor("#4A525B"));
 }
 
-// The layer buttons are the owner's icons (TOKENS.md, Layer icons): on, off and disabled each
-// show the right SVG (colour while on, mono in the ink while off or disabled); the old word is
-// the tooltip and the accessible name, and no button draws text. On keeps the amber underline.
+// The layer buttons are the owner's icons (TOKENS.md, Layer icons): always the colour SVG, on and
+// off alike (the amber underline alone says on), dimmed to iconOffOpacity while disabled; the old
+// word is the tooltip and the accessible name, and no button draws text.
 // The icon is rasterised at device pixels (20 px at 1x). The Candles icon shows the candle style.
 TEST(ChartHeader, LayerButtonsShowTheirIconPerState) {
     StripView strip(1920);
@@ -776,42 +778,40 @@ TEST(ChartHeader, LayerButtonsShowTheirIconPerState) {
         const int devicePx = int(std::lround(20 * strip.view.effectiveDevicePixelRatio()));
         EXPECT_EQ(icon(layer.name)->property("rasterSize").toSize(), QSize(devicePx, devicePx)) << "device pixels";
     }
-    const QColor grey("#9AA5B1"), dim("#4A525B");
-    const auto expectIcon = [&](const char *name, const QString &file, const char *variant, bool tinted, QColor tint = {}) {
+    const auto expectIcon = [&](const char *name, const QString &file, double opacity = 1.0) {
         SCOPED_TRACE(name);
         auto *item = icon(name);
-        EXPECT_EQ(item->property("source").toString(), QString(":/header-icons/%1/%2.svg").arg(variant, file));
-        EXPECT_EQ(item->property("tinted").toBool(), tinted);
-        if (tinted) EXPECT_EQ(item->property("tint").value<QColor>(), tint);
-        EXPECT_DOUBLE_EQ(item->opacity(), 1);
+        EXPECT_EQ(item->property("source").toString(), QString(":/header-icons/color/%1.svg").arg(file));
+        EXPECT_FALSE(item->property("tinted").isValid()) << "no tint: the SVG's own colours";
+        EXPECT_DOUBLE_EQ(item->opacity(), opacity);
     };
     const auto mark = [&](const char *name) { return strip.control(name)->property("mark").toString(); };
-    expectIcon("headerCandles", "candles", "color", false);
-    expectIcon("headerHeatmap", "heatmap", "color", false);
-    expectIcon("headerFootprint", "footprint", "mono", true, grey);
-    expectIcon("headerProfiles", "mp", "mono", true, grey);
-    EXPECT_EQ(mark("headerCandles"), "layer") << "on keeps the amber underline";
-    EXPECT_EQ(mark("headerFootprint"), "");
+    expectIcon("headerCandles", "candles");
+    expectIcon("headerHeatmap", "heatmap");
+    expectIcon("headerFootprint", "footprint"); // off: the same colour icon
+    expectIcon("headerProfiles", "mp");
+    EXPECT_EQ(mark("headerCandles"), "layer") << "on is the amber underline";
+    EXPECT_EQ(mark("headerFootprint"), "") << "off: no underline, the only difference";
     // The candle style picks the Candles icon, on and off.
     strip.model.setCandleStyle(1);
     settleViews();
-    expectIcon("headerCandles", "candles-hollow", "color", false);
+    expectIcon("headerCandles", "candles-hollow");
     strip.model.setCandleStyle(2);
     strip.model.setModeState({true, false, false});
     settleViews();
-    expectIcon("headerCandles", "candles-line", "mono", true, grey);
-    // Disabled (every layer without a chart): dim mono.
+    expectIcon("headerCandles", "candles-line");
+    // Disabled (every layer without a chart): the colour icon, dimmed.
     strip.model.setChartAttached(false);
     settleViews();
-    expectIcon("headerCandles", "candles-line", "mono", true, dim);
-    expectIcon("headerHeatmap", "heatmap", "mono", true, dim);
+    expectIcon("headerCandles", "candles-line", 0.35);
+    expectIcon("headerHeatmap", "heatmap", 0.35);
     strip.model.setChartAttached(true);
     strip.model.setCandleStyle(0);
     settleViews();
 }
 
 // The candle style is the Candles chevron's menu: Candle, Hollow and Line, checkable, each
-// with its icon (the mono SVG tinted to the menu's text). A pick reaches the chart, changes the
+// with its colour icon. A pick reaches the chart, changes the
 // Candles icon and is saved (candleStyle): a restart (a new model over the same store, a new
 // chart and strip) draws and shows it. The strip's "Bars" button and the gear's "Candle style"
 // submenu are gone.
@@ -922,6 +922,85 @@ TEST(ChartHeader, MpMenuSectionsCarryTheOwnersIcons) {
     }
 }
 
+// The longest horizontal run of onLayerMark (#C58A1E) pixels in an entry's icon column (its
+// left 30 px), in logical pixels: the checked-icon underline, which no icon draws.
+int amberRun(QMenu *menu, QAction *action) {
+    const QImage pixels = menu->grab().toImage();
+    const qreal dpr = pixels.devicePixelRatio();
+    const QRect row = menu->actionGeometry(action);
+    int best = 0;
+    for (int y = int(row.top() * dpr); y < int((row.bottom() + 1) * dpr); ++y) {
+        int run = 0;
+        for (int x = int(row.left() * dpr); x < int((row.left() + 30) * dpr); ++x) {
+            const QColor c = pixels.pixelColor(x, y);
+            const bool amber = std::abs(c.red() - 0xC5) <= 6 && std::abs(c.green() - 0x8A) <= 6 && std::abs(c.blue() - 0x1E) <= 6;
+            run = amber ? run + 1 : 0;
+            best = std::max(best, run);
+        }
+    }
+    return int(best / dpr);
+}
+
+// A checked checkable entry with an icon shows the header's "on" (TOKENS.md, Menus): Qt draws
+// the icon in place of the check box, so the icon gets the 2 px onLayerMark underline, and an
+// unchecked one none. Every such entry in the layer menus: the candle styles and Extend.
+TEST(ChartHeader, CheckedIconEntriesInTheLayerMenusShowTheAmberUnderline) {
+    const auto restore = qScopeGuard([] { closeMenus(); });
+    HeaderStripModel model;
+    model.setModeState({true, false, true});
+    model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
+    int seen = 0, checked = 0;
+    for (const bool extend : {false, true}) {
+        model.setHeatmapExtend(extend);
+        for (const char *which : {"candles", "heatmap", "footprint", "profile"}) {
+            SCOPED_TRACE(::testing::Message() << which << " extend=" << extend);
+            model.openMenu(which, nullptr);
+            QMenu *menu = which == QLatin1String("candles")     ? model.candlesMenu()
+                          : which == QLatin1String("heatmap")   ? model.heatmapMenu()
+                          : which == QLatin1String("footprint") ? model.footprintMenu()
+                                                                : model.profileMenu();
+            ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+            for (QAction *action : menu->actions()) {
+                if (!action->isCheckable() || action->icon().isNull() || !action->isIconVisibleInMenu()) continue;
+                SCOPED_TRACE(action->text().toStdString());
+                ++seen;
+                checked += action->isChecked();
+                const int run = amberRun(menu, action);
+                if (action->isChecked()) EXPECT_GE(run, 14) << "an amber underline under the icon";
+                else EXPECT_LT(run, 4) << "no underline when unchecked";
+            }
+            closeMenus();
+        }
+    }
+    EXPECT_EQ(seen, 2 * 4) << "three candle styles and Extend, in both passes";
+    EXPECT_EQ(checked, 2 + 1) << "one candle style each pass, Extend once";
+}
+
+// Tick and Palette have no icon until the owner draws them; then dropping the SVG in
+// (resources/icons/header/color/tick.svg, palette.svg; TOKENS.md) is the whole change. Here the
+// SVGs come as a runtime resource at the same paths.
+TEST(ChartHeader, TickAndPaletteTakeTheirIconWhenItsSvgIsAdded) {
+    {
+        HeaderStripModel model;
+        EXPECT_FALSE(QFile::exists(headerIconPath("tick"))) << "not drawn yet";
+        EXPECT_TRUE(model.tickMenu()->menuAction()->icon().isNull());
+        EXPECT_TRUE(model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette")->menuAction()->icon().isNull());
+    }
+    ASSERT_TRUE(QResource::registerResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC)));
+    const auto unregister = qScopeGuard([] { QResource::unregisterResource(QStringLiteral(SENTINEL_HEADER_ICON_DROP_RCC)); });
+    HeaderStripModel model;
+    const auto colourAt = [](const QIcon &icon) { return icon.pixmap(QSize(16, 16), 1.0).toImage().pixelColor(8, 8); };
+    QAction *tick = model.tickMenu()->menuAction();
+    QAction *palette = model.heatmapMenu()->findChild<QMenu *>("heatmapMenuPalette")->menuAction();
+    ASSERT_FALSE(tick->icon().isNull());
+    ASSERT_FALSE(palette->icon().isNull());
+    EXPECT_TRUE(tick->isIconVisibleInMenu());
+    EXPECT_TRUE(palette->isIconVisibleInMenu());
+    EXPECT_EQ(colourAt(tick->icon()), QColor("#2EBD85")) << "the dropped SVG, in its own colours";
+    EXPECT_EQ(colourAt(palette->icon()), QColor("#F6465D"));
+    EXPECT_TRUE(model.footprintMenu()->actions().contains(tick)) << "the one Tick entry, in every menu that has it";
+}
+
 // Evidence shots, only with SENTINEL_HEADER_SHOT_DIR (skipped otherwise): the strip at 1920 and
 // 1146 px and at the sweep's narrowest width (kNarrowestStrip), each layer menu open under its
 // chevron at 1920 px and the gear menu (QMenu::grab of the open popup, the app stylesheet; run
@@ -962,6 +1041,15 @@ TEST(ChartHeader, HeaderShotsForReview) {
         save(menu->grab(), QString("menu-%1").arg(QString(chevron).mid(6)));
         closeMenus();
     }
+    // Extend on (its checked icon's underline), as the owner would turn it on.
+    strip.model.heatmapMenu()->findChild<QAction *>("heatmapMenuExtend")->trigger();
+    settleViews();
+    strip.click("headerHeatmapMenu");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return strip.model.heatmapMenu()->isVisible(); }, kHangMs));
+    QTest::qWait(50);
+    EXPECT_TRUE(strip.model.heatmapMenu()->findChild<QAction *>("heatmapMenuExtend")->isChecked());
+    save(strip.model.heatmapMenu()->grab(), "menu-HeatmapMenu-extend-on");
+    closeMenus();
 }
 
 // The layer toggles, timeframes and actions reach the model's signals; a click does not
@@ -2778,9 +2866,7 @@ TEST(ChartHeaderGpu, LayerIconsDrawAtDevicePixelsAt1xAnd2x) {
                 ASSERT_EQ(icon->property("rasterSize").toSize(), QSize(px, px)) << "rasterised at device pixels";
                 const QPointF at = icon->mapToScene(QPointF(0, 0)) * dpr;
                 ASSERT_EQ(at, QPointF(std::round(at.x()), std::round(at.y()))) << "on whole device pixels";
-                const QImage want = HeaderSvgIcon::rasterize(
-                    icon->property("source").toString(), QSize(px, px),
-                    icon->property("tinted").toBool() ? icon->property("tint").value<QColor>() : QColor());
+                const QImage want = HeaderSvgIcon::rasterize(icon->property("source").toString(), QSize(px, px));
                 ASSERT_FALSE(want.isNull());
                 int opaque = 0, off = 0;
                 for (int y = 0; y < px; ++y)

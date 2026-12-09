@@ -1,5 +1,6 @@
 #include "HeaderSvgIcon.hpp"
 #include "themes/HeaderMenuStyle.hpp"
+#include <QFile>
 #include <QGuiApplication>
 #include <QHash>
 #include <QPixmap>
@@ -9,6 +10,7 @@
 #include <QSGImageNode>
 #include <QSGTexture>
 #include <QSvgRenderer>
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -30,19 +32,22 @@ QSvgRenderer *rendererFor(const QString &source) {
 }
 } // namespace
 
+QString headerIconPath(const QString &name) { return QStringLiteral(":/header-icons/color/%1.svg").arg(name); }
+
 QIcon headerMenuIcon(const QString &name) {
     initHeaderIconResources();
-    const QString source = QStringLiteral(":/header-icons/mono/%1.svg").arg(name);
+    const QString source = headerIconPath(name);
+    if (!QFile::exists(source)) return {};
     QList<qreal> ratios{1.0, 2.0};
     for (const QScreen *screen : QGuiApplication::screens())
         if (!ratios.contains(screen->devicePixelRatio())) ratios << screen->devicePixelRatio();
     QIcon icon;
-    for (const auto &[mode, colour] : {std::pair{QIcon::Normal, headertokens::text()}, std::pair{QIcon::Active, headertokens::text()},
-                                       std::pair{QIcon::Selected, headertokens::text()},
-                                       std::pair{QIcon::Disabled, headertokens::text3()}})
+    for (const auto &[mode, opacity] : {std::pair{QIcon::Normal, 1.0}, std::pair{QIcon::Active, 1.0},
+                                        std::pair{QIcon::Selected, 1.0},
+                                        std::pair{QIcon::Disabled, headertokens::iconOffOpacity}})
         for (const qreal dpr : ratios) {
             const int px = int(std::lround(headertokens::menuIconPx * dpr));
-            QImage image = HeaderSvgIcon::rasterize(source, {px, px}, colour);
+            QImage image = HeaderSvgIcon::rasterize(source, {px, px}, opacity);
             if (image.isNull()) continue;
             image.setDevicePixelRatio(dpr);
             icon.addPixmap(QPixmap::fromImage(image), mode);
@@ -62,21 +67,7 @@ void HeaderSvgIcon::setSource(const QString &source) {
     polish();
 }
 
-void HeaderSvgIcon::setTint(const QColor &tint) {
-    if (tint_ == tint) return;
-    tint_ = tint;
-    emit tintChanged();
-    polish();
-}
-
-void HeaderSvgIcon::setTinted(bool tinted) {
-    if (tinted_ == tinted) return;
-    tinted_ = tinted;
-    emit tintChanged();
-    polish();
-}
-
-QImage HeaderSvgIcon::rasterize(const QString &source, QSize pixels, const QColor &tint) {
+QImage HeaderSvgIcon::rasterize(const QString &source, QSize pixels, qreal opacity) {
     QSvgRenderer *renderer = source.isEmpty() || pixels.isEmpty() ? nullptr : rendererFor(source);
     if (!renderer) return {};
     QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
@@ -84,9 +75,9 @@ QImage HeaderSvgIcon::rasterize(const QString &source, QSize pixels, const QColo
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     renderer->render(&painter, QRectF(QPointF(0, 0), QSizeF(pixels)));
-    if (tint.isValid()) {
-        painter.setCompositionMode(QPainter::CompositionMode_SourceIn); // keeps each pixel's alpha
-        painter.fillRect(image.rect(), tint);
+    if (opacity < 1.0) { // scales every pixel (premultiplied): the colours stay, dimmed
+        painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+        painter.fillRect(image.rect(), QColor(0, 0, 0, int(std::lround(std::clamp(opacity, 0.0, 1.0) * 255))));
     }
     return image;
 }
@@ -94,7 +85,7 @@ QImage HeaderSvgIcon::rasterize(const QString &source, QSize pixels, const QColo
 void HeaderSvgIcon::updatePolish() {
     const qreal dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     const QSize pixels(int(std::lround(width() * dpr)), int(std::lround(height() * dpr)));
-    QImage next = rasterize(source_, pixels, tinted_ ? tint_ : QColor());
+    QImage next = rasterize(source_, pixels);
     next.setDevicePixelRatio(dpr);
     const bool sizeChanged = next.size() != image_.size();
     image_ = std::move(next);

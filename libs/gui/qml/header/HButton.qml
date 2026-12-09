@@ -8,8 +8,9 @@ Item {
     property string text
     property string dimText          // dim prefix inside the button ("Auto" before "$5")
     property string icon
-    // A layer button: the owner's SVG (resources/icons/header/<color|mono>/<layerIcon>.svg),
-    // drawn instead of text (TOKENS.md, Layer icons): colour while on, mono while off.
+    // A layer button: the owner's SVG (resources/icons/header/color/<layerIcon>.svg), drawn
+    // instead of text (TOKENS.md, Layer icons): always in colour; the amber underline alone
+    // says on, and a disabled one is dimmed (iconOffOpacity).
     property string layerIcon
     property string tag              // dim micro label inside the button, after the text
     property string warnText         // a warning mark after the text ("!"), warn ink
@@ -35,10 +36,7 @@ Item {
                                : lit || value || strong ? HeaderTokens.text : HeaderTokens.text2
     // The 2 px underline: amber for an on layer, teal for the current timeframe.
     readonly property string mark: !enabled || !checked || !segment ? "" : flat ? "choice" : "layer"
-    // Layer icons: colour while on; off and disabled a mono icon in the ink (grey off, dim disabled).
-    readonly property bool iconColor: layerIcon.length > 0 && enabled && checked
-    readonly property string iconSource: layerIcon.length === 0 ? ""
-        : ":/header-icons/" + (iconColor ? "color" : "mono") + "/" + layerIcon + ".svg"
+    readonly property string iconSource: layerIcon.length === 0 ? "" : ":/header-icons/color/" + layerIcon + ".svg"
     readonly property int padX: layerIcon.length > 0 ? (HeaderTokens.controlH - HeaderTokens.layerIconPx) / 2
                               : !text && !dimText ? (HeaderTokens.controlH - HeaderTokens.iconPx) / 2
                                                   : segment ? HeaderTokens.segPadX : HeaderTokens.padX
@@ -104,8 +102,7 @@ Item {
                 visible: root.layerIcon.length > 0
                 width: HeaderTokens.layerIconPx; height: HeaderTokens.layerIconPx
                 source: root.iconSource
-                tinted: !root.iconColor
-                tint: root.ink
+                opacity: root.enabled ? 1 : HeaderTokens.iconOffOpacity
             }
             HIcon {
                 visible: root.icon.length > 0

@@ -470,18 +470,25 @@ qt_add_resources(sentinel_gui_lib sentinel_svg_resources
         ${SENTINEL_SVG_FILES}
 )
 
-# The header's layer icons (the owner's set, 24 x 24 viewBox): :/header-icons/{color,mono}/<name>.svg.
-# The mono set ships white and is tinted in the app (HeaderSvgIcon).
+# The header's icons (the owner's set, 24 x 24 viewBox, in colour): :/header-icons/color/<name>.svg.
 # An explicit list (no CONFIGURE_DEPENDS glob: it leaves the build graph dirty for every
-# affected-tests selection).
+# affected-tests selection). The optional icons are menu entries the owner has yet to draw
+# (TOKENS.md, Layer menus): each is taken when its file exists, and the folder is a configure
+# dependency, so dropping the file in is the whole change (the next build reconfigures).
 set(SENTINEL_HEADER_ICON_NAMES
     candles candles-hollow candles-line cvd delta extend footprint heatmap mp naked-levels orderbook sessions squares
     wall-radar watchlist)
+set(SENTINEL_HEADER_OPTIONAL_ICON_NAMES tick palette)
+set(SENTINEL_HEADER_ICON_DIR "${CMAKE_SOURCE_DIR}/resources/icons/header/color")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SENTINEL_HEADER_ICON_DIR}")
+foreach(icon IN LISTS SENTINEL_HEADER_OPTIONAL_ICON_NAMES)
+    if(EXISTS "${SENTINEL_HEADER_ICON_DIR}/${icon}.svg")
+        list(APPEND SENTINEL_HEADER_ICON_NAMES ${icon})
+    endif()
+endforeach()
 set(SENTINEL_HEADER_ICON_FILES)
 foreach(icon IN LISTS SENTINEL_HEADER_ICON_NAMES)
-    list(APPEND SENTINEL_HEADER_ICON_FILES
-        "${CMAKE_SOURCE_DIR}/resources/icons/header/color/${icon}.svg"
-        "${CMAKE_SOURCE_DIR}/resources/icons/header/mono/${icon}.svg")
+    list(APPEND SENTINEL_HEADER_ICON_FILES "${SENTINEL_HEADER_ICON_DIR}/${icon}.svg")
 endforeach()
 qt_add_resources(sentinel_gui_lib sentinel_header_icons
     PREFIX "/header-icons"

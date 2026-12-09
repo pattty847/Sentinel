@@ -15,11 +15,11 @@ The in-window strip above the chart. Values live in `HeaderTokens.qml`; this is 
 | `stripEdge` | `#5E6670` | the 1 px line under the strip, the only edge between strip and chart |
 | `popupLine` | `#3A424C` | pop-up border |
 | `menuHover` | `#252B33` | hovered or current pop-up row |
-| `text` | `#E6EDF3` | symbol, values, checked choices, menu entries and their icons and check marks |
-| `text2` | `#9AA5B1` | layers and timeframes that are off (an off layer's mono icon), icons, the range's handles |
+| `text` | `#E6EDF3` | symbol, values, checked choices, menu entries and their check marks |
+| `text2` | `#9AA5B1` | timeframes that are off, icons, the range's handles |
 | `text3` | `#8A94A0` | tags, chevrons, menu check boxes, disabled menu entries and headings |
-| `textOff` | `#4A525B` | disabled only (a disabled layer's mono icon, a disabled menu check box) |
-| `onLayerMark` | `#C58A1E` | every on layer's underline; the liquidity range's selected span |
+| `textOff` | `#4A525B` | disabled only (a disabled menu check box, a disabled checked menu icon's underline) |
+| `onLayerMark` | `#C58A1E` | every on layer's underline, a checked menu icon's underline; the liquidity range's selected span |
 | `onChoiceMark` | `#0E9EB4` | the current timeframe's underline |
 | `markOff` | `#2A2F36` | the liquidity range's track outside the range |
 | `accent` | `#00AAFF` | focus ring and caret only; never a fill |
@@ -50,6 +50,7 @@ layer menus.
 | Text button padding | 10 px left/right; segments (timeframes, layers) 8 px |
 | Icon button | 28 x 28 px, 16 px icon from straight lines on the pixel grid; stroke 1 px at 1x, 1.5 px on HiDPI |
 | Layer button | 28 x 28 px, 20 px layer icon (4 px each side) |
+| Disabled icon | `iconOffOpacity` 0.35: a disabled layer or menu icon keeps its colours, dimmed |
 | Chevron | 9 x 5 px; `text3` at rest, `text` on hover, `textOff` disabled |
 | Layer chevron | 21 x 28 px, text-free, right after its layer icon (2 px gap); a warning adds an 11 px bold "!" over its top right, no width |
 | Range slider (Heatmap menu) | 130 px; 2 px `markOff` track, `onLayerMark` span, 12 px `text2` handles with a 1 px `bg2` ring |
@@ -62,12 +63,12 @@ layer menus.
 
 | State | Look |
 |---|---|
-| Layer off | its icon off (Layer icons below) |
+| Layer off | its colour icon, no underline (Layer icons below) |
 | Timeframe off | `text2`, Regular |
-| Layer on | its icon on (Layer icons below), `onLayerMark` underline |
+| Layer on | its colour icon, `onLayerMark` underline |
 | Current timeframe | `text`, Medium, `onChoiceMark` underline |
 | Hover / pressed | fill `hover` / `press`; a layer, timeframe or icon keeps its ink, so hover never looks like on |
-| Disabled | `textOff` (a layer: its mono icon in `textOff`), no underline, no hover |
+| Disabled | `textOff` (a layer: its colour icon at `iconOffOpacity`), no underline, no hover |
 | Keyboard focus | 1 px `accent` ring |
 
 There are no boxes for "on". Motion: hover fill fades 80 ms. Nothing else moves.
@@ -75,15 +76,15 @@ There are no boxes for "on". Motion: hover fill fades 80 ms. Nothing else moves.
 ## Layer icons
 
 The layer buttons (Candles, Heatmap, Footprint, MP) are icons, not words: the owner's SVG set in
-`resources/icons/header/{color,mono}` (24 x 24 viewBox, drawn at 20 px and rasterised at device
-pixels by `HeaderSvgIcon`). The old word is the tooltip and the accessible name. The mono set
-ships white and is tinted with the button's ink.
+`resources/icons/header/color` (24 x 24 viewBox, drawn at 20 px and rasterised at device pixels by
+`HeaderSvgIcon`). The old word is the tooltip and the accessible name. Icons are always in their
+own colours, in the strip and in the menus: the amber underline alone says on.
 
 | State | Icon |
 |---|---|
 | On | colour icon, `onLayerMark` underline |
-| Off | mono, `text2` |
-| Disabled | mono, `textOff` |
+| Off | colour icon, no underline |
+| Disabled | colour icon at `iconOffOpacity` (0.35), no underline |
 
 The Candles icon shows the candle style: `candles` (Candle), `candles-hollow` (Hollow),
 `candles-line` (Line). `candles-hollow` and `candles-line` are conductor placeholders drawn in the
@@ -104,7 +105,12 @@ is off (only a detached chart turns them off):
 | MP | Measure, Squares, Session, Naked levels (sections) |
 
 The tick is one submenu shared by the Heatmap and Footprint menus (the footprint bins on the
-heatmap's tick). The veiled-tick warning is the Heatmap chevron's "!" and the last line of its
+heatmap's tick).
+
+Tick and Palette have no icon yet. To give one an icon, add its SVG as
+`resources/icons/header/color/tick.svg` or `palette.svg`: 24 x 24 viewBox, in colour, drawn like
+the set (the menu shows it at 16 px). That file is the whole change: the build takes it when it
+exists (`libs/gui/CMakeLists.txt`, the optional icons) and the entry shows it. The veiled-tick warning is the Heatmap chevron's "!" and the last line of its
 tooltip. The gear keeps the chart-level settings (overlays, labels, layouts, screenshot, font).
 
 ## Menus
@@ -118,7 +124,8 @@ Every QMenu in the app is the header's pop-up, through one Qt stylesheet
 | Entry | 6 px above and below, text at 30 px; 4 px radius fill when current | `text`, `menuHover`, `radius` |
 | Disabled entry, section heading | text | `text3` |
 | Check box | 12 px, 1 px border, 2 px radius; checked: `text` border and check mark | `text3`, `text`; disabled `textOff` |
-| Icon | 16 px at the check box's column: the mono SVG tinted to the text | `text`; disabled `text3` |
+| Icon | 16 px at the check box's column: the colour SVG; disabled at `iconOffOpacity` | |
+| Checked icon | a checkable entry with an icon shows it in place of the box; checked: a 2 px underline the icon's width, 2 px under it (the strip's "on") | `onLayerMark`; disabled `textOff` |
 | Submenu arrow | 6 x 8 px, the shell's `menu_chevron.svg` (`#93A1AF`, near `text3`) | |
 | Separator | 1 px, 8 px from each side | `line` |
 

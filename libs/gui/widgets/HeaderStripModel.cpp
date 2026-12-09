@@ -42,6 +42,15 @@ QMenu *menuNamed(QMenu *parent, const QString &title, const char *name) {
     return menu;
 }
 
+// A submenu entry's icon from the owner's set, once its SVG is there (headerMenuIcon is null
+// until then; TOKENS.md, Layer menus): Tick and Palette.
+void setEntryIcon(QMenu *menu, const char *icon) {
+    const QIcon pictured = headerMenuIcon(QString::fromLatin1(icon));
+    if (pictured.isNull()) return;
+    menu->menuAction()->setIcon(pictured);
+    menu->menuAction()->setIconVisibleInMenu(true);
+}
+
 QMenu *topMenu(const char *name) {
     auto *menu = new QMenu;
     menu->setObjectName(name);
@@ -530,7 +539,7 @@ void HeaderStripModel::buildControlsMenu() {
         if (icon) {
             initHeaderIconResources();
             // The heading is disabled; its icon keeps its colours (no greyed Disabled mode).
-            const QString file = QStringLiteral(":/header-icons/color/%1.svg").arg(QLatin1String(icon));
+            const QString file = headerIconPath(QString::fromLatin1(icon));
             QIcon pictured;
             pictured.addFile(file, {}, QIcon::Normal);
             pictured.addFile(file, {}, QIcon::Disabled);
@@ -569,6 +578,7 @@ void HeaderStripModel::buildControlsMenu() {
     }
     // One tick menu: the heatmap's and the footprint's (the footprint bins on it).
     m_tickMenu = menuNamed(m_controlsMenu, "Tick", "controlsTick");
+    setEntryIcon(m_tickMenu, "tick");
     // Opened from any of its three parents, the tick lists the presets of the moment.
     connect(m_tickMenu, &QMenu::aboutToShow, this, &HeaderStripModel::refreshTickMenu);
     m_rangeMenuAction = m_controlsMenu->addAction(QStringLiteral("Liquidity range: %1...").arg(liqText()));
@@ -599,6 +609,7 @@ void HeaderStripModel::buildLayerMenus() {
     addRangeRow();
     m_heatmapMenu->addSeparator();
     m_paletteMenu = menuNamed(m_heatmapMenu, "Palette", "heatmapMenuPalette");
+    setEntryIcon(m_paletteMenu, "palette");
     auto *palettes = new QActionGroup(m_paletteMenu);
     for (const QString &preset : HeaderStripModel::palettes()) {
         QAction *action = m_paletteMenu->addAction(preset);

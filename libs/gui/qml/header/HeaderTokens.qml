@@ -41,6 +41,7 @@ QtObject {
     readonly property int iconPx: 16
     readonly property int layerIconPx: 20          // layer buttons: the owner's SVGs in the 28 px control
     readonly property int hoverMs: 80
+    readonly property real iconOffOpacity: 0.35    // a disabled layer or menu icon: its colours, dimmed
 
     // 16 x 16 stroke icons.
     readonly property var icons: ({
