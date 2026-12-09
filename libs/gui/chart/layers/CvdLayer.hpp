@@ -4,6 +4,7 @@
 #include "chart/feeds/CvdState.hpp"
 #include "chart/core/PaneCamera.hpp"
 #include "render/ChartTextPrimitives.hpp"
+#include <QSGGeometry>
 #include <span>
 class QSGOpacityNode;
 class QSGGeometryNode;
@@ -35,12 +36,14 @@ private:
     struct Key {
         double left = 0, column = 0, tf = 0, dpr = 0, start = 0, end = 0;
         QRectF strip, gutter;
-        bool area = false;
+        bool area = false, drawing = false;
         CvdFillAnchor fillAnchor = CvdFillAnchor::Auto;
         bool operator==(const Key&) const = default;
     };
     void geometry(const ChartFrame&);
+    void drawSeries(const ChartFrame&, QSGGeometry::ColoredPoint2D*&);
     void addLabel(const char*, const QRectF&, const ChartTextAtlas&);
+    void addTitle(const ChartTextAtlas&);
     std::shared_ptr<CvdState> state_;
     CvdPresentation captured_;
     const CvdSnapshot* current_ = nullptr;

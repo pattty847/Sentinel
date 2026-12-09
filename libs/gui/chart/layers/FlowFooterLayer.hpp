@@ -27,6 +27,8 @@ private:
         qint64 atlas = 0;
         QRectF bounds;
         double left = 0, column = 0, timeframe = 0, dpr = 0, start = 0, end = 0;
+        bool drawing = false, atlasReady = false;
+        CvdReset reset = CvdReset::Day;
         bool operator==(const Key&) const = default;
     };
     Key key_;

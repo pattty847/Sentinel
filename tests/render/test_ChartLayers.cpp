@@ -1427,6 +1427,182 @@ TEST(CvdLayer, EnabledIndicatorsNeverEnterThePriceRegistry) {
     EXPECT_EQ(root.childCount(), count);
     EXPECT_TRUE(data.presentation().drawable(1000));
 }
+class EmptyFlowPane : public testing::Test {
+protected:
+    QTemporaryDir cache;
+    HostSettingsGuard hostSettings;
+    ChartTextAtlas atlas;
+    ChartTextRenderer text;
+    void SetUp() override {
+        QString error;
+        ASSERT_TRUE(AgentHostMode::activate(cache.path(), {}, &error)) << error.toStdString();
+        ChartTextAtlas::BuildParams params;
+        params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+        params.fontPx = 64; params.charset = " 0123456789.+-<>kMBDELTACUMVOviewdaysnctrol";
+        ASSERT_TRUE(atlas.build(params));
+    }
+    void expectRectangle(const QSGGeometry::ColoredPoint2D* vertices, const QRectF& box, QColor color) {
+        int i = 0;
+        for (const auto p : {box.topLeft(), box.bottomLeft(), box.topRight(), box.topRight(), box.bottomLeft(), box.bottomRight()}) {
+            const auto& v = vertices[i++];
+            EXPECT_FLOAT_EQ(v.x, float(p.x())); EXPECT_FLOAT_EQ(v.y, float(p.y()));
+            EXPECT_EQ(v.r, color.red()); EXPECT_EQ(v.g, color.green()); EXPECT_EQ(v.b, color.blue());
+            EXPECT_EQ(v.a, color.alpha());
+        }
+    }
+    void expectLabels(std::span<const ChartGlyphInstance> glyphs, std::string_view title, const QRectF& bounds,
+                      QColor color = theme::text3()) {
+        ASSERT_EQ(glyphs.size(), title.size());
+        EXPECT_EQ(text.submittedGlyphs(), int(title.size()));
+        for (size_t i = 0; i < title.size(); ++i) {
+            EXPECT_EQ(glyphs[i].uv, atlas.glyph(QChar(title[i])).uv);
+            EXPECT_EQ(glyphs[i].color, color);
+            EXPECT_TRUE(bounds.contains(glyphs[i].rect));
+        }
+    }
+};
+TEST_F(EmptyFlowPane, CvdKeepsChromeWhileWaitingForData) {
+    chart::CvdLayer layer;
+    layer.presentation().stripPx = 96;
+    auto frame = paneFrame(footprintFrame(), {7, 13, 400, 96}, 56);
+    layer.sync(frame);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ASSERT_TRUE(root);
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    const auto paint = [&] {
+        layer.sync(frame); text.beginFrame(root.get(), nullptr, atlas);
+        layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+    };
+    const auto expectEmpty = [&] {
+        paint();
+        EXPECT_FALSE(layer.drawing());
+        EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 1);
+        ASSERT_EQ(layer.vertexCount(), 12) << "only background and divider; no zero line or stale curve";
+        const auto* vertices = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+        expectRectangle(vertices, frame.context.surfaceBounds, theme::bg0());
+        expectRectangle(vertices + 6, {7, 13, 400, 1}, theme::line());
+        expectLabels(layer.labelGlyphs(), "CVD", frame.context.surfaceBounds);
+        EXPECT_FALSE(layer.gutterValues().valid);
+    };
+    expectEmpty(); // cold load: no snapshot has been published
+    frame.context.raster.valid = false; frame.context.raster.dpr = 0;
+    expectEmpty(); // chrome does not need a time mapping
+    context.atlasReady = false; paint();
+    EXPECT_EQ(layer.vertexCount(), 12); EXPECT_EQ(text.submittedGlyphs(), 0);
+    context.atlasReady = true;
+    frame = paneFrame(footprintFrame(), {7, 13, 400, 96}, 56);
+    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Day, SessionCalendar::Unit::Day);
+    layer.mailbox().post(); paint();
+    ASSERT_TRUE(layer.drawing()); ASSERT_GT(layer.vertexCount(), 12);
+    frame.context.time.activeTimeframeMs = 60000; expectEmpty();
+    frame.context.time.activeTimeframeMs = 1000; paint();
+    ASSERT_TRUE(layer.drawing()); ASSERT_GT(layer.vertexCount(), 12);
+    layer.presentation().reset = chart::CvdReset::Week; expectEmpty();
+    layer.presentation().reset = chart::CvdReset::Day; paint();
+    ASSERT_TRUE(layer.drawing());
+    layer.mailbox().back().series.clear(); layer.mailbox().post(); expectEmpty(); // symbol withdrawal
+    frame.context.surfaceBounds.setHeight(32); expectEmpty(); // the short title fits in either data state
+    footprintAllocations = 0; footprintCounting = true;
+    paint();
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    frame.context.surfaceBounds.setHeight(0); paint(); // still enabled, but no actual pane extent
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
+    EXPECT_TRUE(layer.labelGlyphs().empty()); EXPECT_EQ(text.submittedGlyphs(), 0);
+    frame.context.surfaceBounds.setHeight(32); expectEmpty();
+    layer.presentation().stripPx = 0; paint();
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
+    EXPECT_EQ(text.submittedGlyphs(), 0);
+}
+TEST_F(EmptyFlowPane, CvdTitleSurvivesDataArrivalInShortPanes) {
+    chart::CvdLayer layer;
+    layer.presentation().stripPx = 96;
+    auto frame = paneFrame(footprintFrame(), {7, 13, 400, 96});
+    layer.sync(frame);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ASSERT_TRUE(root);
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    for (int height : {20, 21, 32, 77, 78, 80}) {
+        SCOPED_TRACE(height);
+        for (int width : {16, 80, 400}) {
+            SCOPED_TRACE(width);
+            frame.context.surfaceBounds.setSize({double(width), double(height)});
+            for (bool hasData : {false, true, false}) {
+                SCOPED_TRACE(hasData);
+                if (hasData) {
+                    chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(),
+                                          chart::CvdReset::Day, SessionCalendar::Unit::Day);
+                } else layer.mailbox().back().series.clear();
+                layer.mailbox().post(); layer.sync(frame);
+                text.beginFrame(root.get(), nullptr, atlas);
+                layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+                const auto title = height < 21 || width < 80 ? "" :
+                    hasData && height >= 78 && width == 400 ? "CVDsincedaystart" : "CVD";
+                expectLabels(layer.labelGlyphs(), title, frame.context.surfaceBounds,
+                             hasData ? chart::ChartLookSettings::footprintText() : theme::text3());
+                EXPECT_EQ(layer.drawing(), hasData);
+            }
+        }
+    }
+}
+TEST_F(EmptyFlowPane, FooterKeepsChromeWhileWaitingForData) {
+    auto data = std::make_shared<chart::CvdState>();
+    data->presentation().flowFooter = true;
+    chart::FlowFooterLayer footer(data);
+    auto frame = paneFrame(footprintFrame(), {7, 13, 400, chart::FlowFooterLayout::height});
+    footer.sync(frame);
+    std::unique_ptr<QSGNode> root(footer.createContainer());
+    ASSERT_TRUE(root);
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    const auto paint = [&] {
+        footer.sync(frame); text.beginFrame(root.get(), nullptr, atlas);
+        footer.updateNodes(frame, context); footer.submitLabels(frame, context);
+    };
+    const auto expectEmpty = [&](std::string_view title = "DELTACUMVOLday") {
+        paint();
+        EXPECT_FALSE(footer.drawing()); EXPECT_EQ(footer.columnCount(), 0);
+        EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 1);
+        const auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        EXPECT_EQ(geometry->vertexCount(), 6) << "background only, with no stale delta pills";
+#endif
+        expectRectangle(geometry->vertexDataAsColoredPoint2D(), footer.bounds(), theme::bg0());
+        expectLabels(footer.glyphs(), title, footer.bounds());
+    };
+    expectEmpty();
+    frame.context.raster.valid = false; frame.context.raster.dpr = 0;
+    expectEmpty();
+    context.atlasReady = false; paint();
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 1);
+    EXPECT_EQ(text.submittedGlyphs(), 0);
+    context.atlasReady = true;
+    frame = paneFrame(footprintFrame(), {7, 13, 400, chart::FlowFooterLayout::height});
+    auto source = footprintSeries();
+    source.bars[1000] = source.bars[0]; source.bars[1000].bar.startMs = 1000;
+    chart::CvdFeed::build(data->mailbox().back(), source, footprintFrame(), chart::CvdReset::Day, SessionCalendar::Unit::Day);
+    std::snprintf(data->mailbox().back().unit.data(), data->mailbox().back().unit.size(), "BTC");
+    data->mailbox().post(); paint();
+    ASSERT_TRUE(footer.drawing()); ASSERT_GT(footer.columnCount(), 0);
+    frame.context.time.activeTimeframeMs = 60000; expectEmpty();
+    frame.context.time.activeTimeframeMs = 1000; paint();
+    ASSERT_TRUE(footer.drawing()); ASSERT_GT(footer.columnCount(), 0);
+    data->presentation().reset = chart::CvdReset::Week; expectEmpty("DELTACUMVOLweek");
+    data->presentation().reset = chart::CvdReset::Day; paint();
+    ASSERT_TRUE(footer.drawing());
+    data->mailbox().back().series.clear(); data->mailbox().post(); expectEmpty();
+    footprintAllocations = 0; footprintCounting = true;
+    paint();
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    frame.context.surfaceBounds.setHeight(chart::FlowFooterLayout::height - 1); paint();
+    EXPECT_FALSE(footer.drawing()); EXPECT_EQ(footer.columnCount(), 0);
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
+    EXPECT_TRUE(footer.glyphs().empty()); EXPECT_EQ(text.submittedGlyphs(), 0);
+    frame.context.surfaceBounds.setHeight(chart::FlowFooterLayout::height); expectEmpty();
+    data->presentation().flowFooter = false; paint();
+    EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
+    EXPECT_EQ(text.submittedGlyphs(), 0);
+}
 TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Day;
@@ -1741,7 +1917,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
         text.beginFrame(root.get(), nullptr, atlas);
         layer.submitLabels(frame, context);
         const int values = height >= 59 ? 3 : height >= 40 ? 2 : height >= 21 ? 1 : 0;
-        const int titleGlyphs = height >= 78 ? int(titleCount) : 0;
+        const int titleGlyphs = height >= 78 ? int(titleCount) : height >= 21 ? 3 : 0;
         EXPECT_EQ(text.submittedGlyphs(), values + titleGlyphs);
         for (const auto& glyph : layer.labelGlyphs())
             EXPECT_TRUE(layer.strip().contains(glyph.rect) || layer.gutter().contains(glyph.rect));
@@ -1948,7 +2124,7 @@ TEST(FlowFooter, FreshDataPanAndLabelsAllocateNothingAfterWarmup) {
     }
     cvd.mailbox().back().series.clear(); cvd.mailbox().post();
     cvd.sync(frame); footer.sync(frame); footer.updateNodes(frame, context);
-    EXPECT_FALSE(footer.drawing()); EXPECT_EQ(footer.columnCount(), 0); EXPECT_TRUE(footer.glyphs().empty());
+    EXPECT_FALSE(footer.drawing()); EXPECT_EQ(footer.columnCount(), 0); EXPECT_FALSE(footer.glyphs().empty());
 
     chart::FootprintCellsLayer cells;
     cells.presentation().enabled = true; cells.presentation().dustNotional = 0;

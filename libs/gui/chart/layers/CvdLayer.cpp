@@ -100,6 +100,17 @@ void CvdLayer::geometry(const ChartFrame& frame) {
     const auto panel = strip_;
     quad(out, panel, background);
     quad(out, {panel.left(), panel.top(), panel.width(), std::min(capturedStyle_.dividerPx, panel.height())}, theme::line());
+    values_ = {};
+    if (drawing_) drawSeries(frame, out);
+    const int used = int(out - begin);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    geom->setVertexCount(used);
+#else
+    if (used < vertices_) std::memset(out, 0, size_t(vertices_ - used) * sizeof(Vertex));
+#endif
+    vertices_ = used; geom->markVertexDataDirty(); node_->markDirty(QSGNode::DirtyGeometry);
+}
+void CvdLayer::drawSeries(const ChartFrame& frame, Vertex*& out) {
     values_ = CvdGutterValues::visible(current_->series, frame.context.raster.drawnStartMs,
                                       frame.context.raster.drawnEndMs, current_->timeframeMs);
     const int sign = edgeSign(values_, captured_.fillAnchor);
@@ -129,22 +140,16 @@ void CvdLayer::geometry(const ChartFrame& frame) {
             signedSegment(out, {x(double(previous.timeMs) + current_->timeframeMs * 0.5), y(previous.value)}, b, zero, strip_, ink);
         } else signedSegment(out, {x(double(p.timeMs)), b.y()}, b, zero, strip_, ink);
     }
-    const int used = int(out - begin);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-    geom->setVertexCount(used);
-#else
-    if (used < vertices_) std::memset(out, 0, size_t(vertices_ - used) * sizeof(Vertex));
-#endif
-    vertices_ = used; geom->markVertexDataDirty(); node_->markDirty(QSGNode::DirtyGeometry);
 }
 void CvdLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     strip_ = frame.context.surfaceBounds;
     gutter_ = {frame.context.itemBounds.right(), strip_.top(), frame.context.rightGutterPx, strip_.height()};
     if (!gate_) return;
-    gate_->setOpacity(drawing_ && !strip_.isEmpty() ? 1 : 0);
-    if (!drawing_ || strip_.isEmpty()) return;
+    const bool visible = captured_.stripPx > 0 && !strip_.isEmpty();
+    gate_->setOpacity(visible ? 1 : 0);
+    if (!visible) return;
     const auto& cam = frame.context.raster;
-    const Key key{cam.leftF, cam.colPxF, cam.tfMs, cam.dpr, cam.drawnStartMs, cam.drawnEndMs, strip_, gutter_, captured_.area, captured_.fillAnchor};
+    const Key key{cam.leftF, cam.colPxF, cam.tfMs, cam.dpr, cam.drawnStartMs, cam.drawnEndMs, strip_, gutter_, captured_.area, drawing_, captured_.fillAnchor};
     if (!dirty_ && key == key_) return;
     key_ = key; dirty_ = false;
     geometry(frame);
@@ -172,19 +177,27 @@ void CvdLayer::addLabel(const char* text, const QRectF& box, const ChartTextAtla
         glyph.rect = QRectF(box.left() + (pen + g.bounds.left() * scale - bounds.left()),
                             box.top() + (box.height() - bounds.height()) / 2 + (g.bounds.top() * scale - bounds.top()),
                             g.bounds.width() * scale, g.bounds.height() * scale);
-        glyph.uv = g.uv; glyph.color = ChartLookSettings::footprintText();
+        glyph.uv = g.uv; glyph.color = drawing_ ? ChartLookSettings::footprintText() : theme::text3();
         glyphs_.push_back(glyph); pen += g.advance * scale;
     }
 }
+void CvdLayer::addTitle(const ChartTextAtlas& atlas) {
+    const double pad = capturedStyle_.paddingPx, label = capturedStyle_.labelRowPx;
+    if (strip_.height() < label + 2 * pad) return;
+    const QRectF box{strip_.left() + 4, strip_.top() + pad, strip_.width() - 8, label};
+    const CvdStripLayout layout{strip_.height(), capturedStyle_};
+    if (drawing_ && layout.titleFits()) addLabel(current_->label.data(), box, atlas);
+    if (glyphs_.empty()) addLabel("CVD", box, atlas);
+}
 void CvdLayer::submitLabels(const ChartFrame&, LayerNodeContext& context) {
-    if (!drawing_ || !context.atlasReady || context.atlas.fontPx() <= 0) return;
-    if (!reserved_) reserved_ = context.text.reserve(ChartLookSettings::footprintText(), 128);
     glyphs_.clear();
+    if (captured_.stripPx <= 0 || strip_.isEmpty() || !context.atlasReady || context.atlas.fontPx() <= 0) return;
+    if (!reserved_) reserved_ = context.text.reserve(ChartLookSettings::footprintText(), 128) &&
+        context.text.reserve(theme::text3(), 3);
     const double pad = capturedStyle_.paddingPx, label = capturedStyle_.labelRowPx;
     const CvdStripLayout layout{strip_.height(), capturedStyle_};
-    if (layout.titleFits())
-        addLabel(current_->label.data(), {strip_.left() + 4, strip_.top() + pad, strip_.width() - 8, label}, context.atlas);
-    if (values_.valid && layout.valueRows() > 0) {
+    addTitle(context.atlas);
+    if (drawing_ && values_.valid && layout.valueRows() > 0) {
         const auto box = gutter_.adjusted(4, pad, -4, -pad);
         char value[24];
         if (layout.valueRows() >= 2) {
