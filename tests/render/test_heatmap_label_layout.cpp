@@ -17,20 +17,30 @@
 #include "chart/layers/ChartLayers.hpp"
 #include "render/MsdfAtlas.hpp"
 #include "config/AgentHostMode.hpp"
+#include "HeatmapNodeFixtures.hpp"
+#include "../servermodel/FakeChunkTransport.hpp"
+#include "chart/core/ChartFrame.hpp"
+#include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QQuickWindow>
 #include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -277,6 +287,199 @@ protected:
     HeatmapLabelLayout layout;
     std::vector<ChartGlyphInstance> glyphs;
 };
+
+std::atomic<unsigned> labelLayoutCalls{0};
+void countLabelLayout(QtMsgType, const QMessageLogContext &, const QString &message) {
+    if (message.startsWith(QLatin1String("[heatmap.labels.layout]"))) ++labelLayoutCalls;
+}
+
+TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
+    // Probe filters and call sites cache their first decision. Isolate this test
+    // so another test's first probe cannot defeat its scoped environment setting.
+    if (!QCoreApplication::arguments().contains("--label-gate-child")) {
+        QProcess child;
+        auto childEnvironment = QProcessEnvironment::systemEnvironment();
+        childEnvironment.remove("GTEST_TOTAL_SHARDS");
+        childEnvironment.remove("GTEST_SHARD_INDEX");
+        childEnvironment.remove("GTEST_SHARD_STATUS_FILE");
+        child.setProcessEnvironment(childEnvironment);
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(),
+                    {"--gtest_filter=HeatmapLayer.VisibleCellGateSkipsLayoutAndRestoresLabels",
+                     "--gtest_color=no", "--label-gate-child"});
+        ASSERT_TRUE(child.waitForStarted(10'000)) << qPrintable(child.errorString());
+        ASSERT_TRUE(child.waitForFinished(180'000)) << qPrintable(child.errorString());
+        const auto output = child.readAllStandardOutput();
+        ASSERT_EQ(child.exitStatus(), QProcess::NormalExit) << output.constData();
+        EXPECT_EQ(child.exitCode(), 0) << output.constData();
+        EXPECT_EQ(output.count("[==========] 1 test from 1 test suite ran."), 1) << output.constData();
+        EXPECT_EQ(output.count("[  PASSED  ] 1 test."), 1) << output.constData();
+        return;
+    }
+    const auto previousProbes = qgetenv("SENTINEL_PROBES");
+    const auto restoreProbes = qScopeGuard([&] {
+        if (previousProbes.isNull()) qunsetenv("SENTINEL_PROBES");
+        else qputenv("SENTINEL_PROBES", previousProbes);
+    });
+    qputenv("SENTINEL_PROBES", "heatmap.labels.layout");
+    ASSERT_TRUE(atlas().isBuilt());
+    const auto previousHandler = qInstallMessageHandler(countLabelLayout);
+    const auto restoreHandler = qScopeGuard([&] { qInstallMessageHandler(previousHandler); });
+    labelLayoutCalls = 0;
+    FakeChunkTransport *transport = nullptr;
+    HeatmapDataService service([&](QObject *) { return transport = new FakeChunkTransport; });
+    chart::HeatmapLayer layer;
+    layer.initialize();
+    auto &gpu = *layer.gpu;
+    gpu.setService(&service);
+    gpu.setActive(true);
+    gpu.setSymbol("BTC-USD");
+    gpu.setSurface(640, 320, 1);
+    HeatmapChartSettings settings;
+    settings.manualTick = 100;
+    settings.sensitivityMin = 0.001;
+    settings.sensitivityMax = 1;
+    gpu.setSettings(settings, true);
+    const int64_t start = (nodefx::kEpoch / kHourMs) * kHourMs, end = start + kHourMs;
+    const ViewWindow narrow{double(start + 10 * minute), double(start + 20 * minute), 100'000, 100'016};
+    gpu.setView(narrow, true);
+    service.onData([&] {
+        const nodefx::Shape shape{99'980, 100'040, 99'980, 100'040, 100'000, false};
+        for (const auto &source : {nodefx::kCoarse, nodefx::kFine}) {
+            auto columns = std::make_shared<const SparseColumns>(nodefx::minuteColumns(source, start, end, 1, shape));
+            service.store().put({"BTC-USD", source, minute, start}, columns, {true, end, 1}, 1);
+        }
+        transport->goOnline();
+        transport->push(nodefx::availability(start, end));
+    });
+    QQuickWindow window; // CPU scene-graph inputs only: never shown or rendered by QRhi.
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text;
+    chart::LayerNodeContext context{&window, root.get(), text, atlas(), true};
+    chart::ChartFrame frame;
+    frame.drawHeatmap = true;
+    frame.context.surfaceBounds = {0, 0, 640, 320};
+    frame.context.surfaceDpr = 1;
+    auto draw = [&](const ViewWindow &view) {
+        auto &cam = frame.context.raster;
+        cam.valid = true;
+        cam.drawnStartMs = view.timeLoMs; cam.drawnEndMs = view.timeHiMs;
+        cam.drawnMinPrice = view.priceLo; cam.drawnMaxPrice = view.priceHi;
+        frame.context.mapping = mapping(frame.context.surfaceBounds, view.timeLoMs, view.timeHiMs,
+                                        view.priceLo, view.priceHi);
+        layer.updateNodes(frame, context);
+        layer.submitLabels(frame, context);
+    };
+    auto waitForLabels = [&] {
+        QElapsedTimer timeout;
+        timeout.start();
+        while (timeout.elapsed() < 10'000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            gpu.chooseTickForView(narrow);
+            const auto snapshot = gpu.snapshot();
+            if (!snapshot) continue;
+            // Supply the node's drawn-picture identity without a GPU backend.
+            auto stats = gpu.tileStatsPtr();
+            stats->drawnTfMs = minute;
+            stats->drawnTickUnits = gpu.tickUnits();
+            {
+                std::scoped_lock lock(stats->mutex);
+                stats->drawnSegments.clear();
+                for (const auto &span : snapshot->spans)
+                    stats->drawnSegments.push_back({span.id.startMs(), span.id.endMs(), 1,
+                        HeatmapTileStats::Segment::Span, 0, 1, 0, spanContentId(span)});
+            }
+            draw(narrow);
+            if (gpu.tickUnits() == 100 && !layer.labelGlyphs().empty()) return true;
+        }
+        return false;
+    };
+    ASSERT_TRUE(waitForLabels());
+    ASSERT_EQ(gpu.tickUnits(), 100);
+    ASSERT_GT(layer.labelLayout().stats().labels, 0u);
+    ASSERT_GT(labelLayoutCalls.load(), 0u) << "the existing layout probe must observe fit work";
+    ASSERT_TRUE(gpu.state()["labels"].toObject()["drawing"].toBool());
+    const auto cached = gpu.labelsForFrame();
+    ASSERT_TRUE(cached);
+    const auto posted = gpu.labelCounters().posted;
+    const auto calls = labelLayoutCalls.load();
+    // The committed view stays narrow, as during a glide. The drawn view overlaps
+    // 1001 columns x 16 rows, although its unrounded area is exactly 16000 cells.
+    const ViewWindow wide{narrow.timeLoMs + 0.25 * minute, narrow.timeLoMs + 1000.25 * minute,
+                          narrow.priceLo, narrow.priceHi};
+    unsigned labelChecks = 0;
+    layer.queueLabelCheck = [&] { ++labelChecks; };
+    for (int i = 0; i < 3; ++i) {
+        draw(wide);
+        EXPECT_FALSE(gpu.labelsForFrame());
+        EXPECT_FALSE(gpu.state()["labels"].toObject()["drawing"].toBool());
+        EXPECT_EQ(gpu.labelSignature(), 0u);
+        EXPECT_TRUE(layer.labelGlyphs().empty());
+        EXPECT_EQ(labelLayoutCalls.load(), calls) << "no column matching or fit pass above the gate";
+        layer.afterRendering();
+    }
+    EXPECT_EQ(labelChecks, 0u) << "a closed cell gate is not a pending transition";
+    EXPECT_EQ(gpu.labelCounters().posted, posted);
+    draw(narrow);
+    EXPECT_EQ(gpu.labelsForFrame(), cached);
+    EXPECT_FALSE(layer.labelGlyphs().empty()) << "cached labels return on the first narrow frame";
+    EXPECT_TRUE(gpu.state()["labels"].toObject()["drawing"].toBool());
+    EXPECT_EQ(labelLayoutCalls.load(), calls + 1);
+    // The boundary itself is still admitted; only strictly greater counts close it.
+    draw({narrow.timeLoMs, narrow.timeLoMs + 1000 * minute, narrow.priceLo, narrow.priceHi});
+    const auto request = gpu.postedLabelRequest();
+    EXPECT_EQ(uint64_t(request.columns) * request.rows, HeatmapGpuLayer::kMaxLabelCells);
+    EXPECT_TRUE(gpu.labelsForFrame());
+    // A shed result while wide still recovers via the existing request/retry path.
+    draw(wide);
+    service.onData([&] { gpu.controller()->cellQuery()->cancel(); });
+    ASSERT_TRUE(waitForLabels());
+    EXPECT_GT(gpu.postedLabelRequest().serial, request.serial);
+    EXPECT_TRUE(gpu.state()["labels"].toObject()["drawing"].toBool());
+
+    // At fixed zoom, fractional time/price pans alternate between 15996 cells
+    // and an oversized window. Once closed, even the aligned steps stay closed.
+    for (const auto [panTime, panPrice] : {std::pair{true, false}, {false, true}, {true, true}}) {
+        SCOPED_TRACE(::testing::Message() << "panTime=" << panTime << " panPrice=" << panPrice);
+        draw(narrow);
+        ASSERT_TRUE(gpu.labelsForFrame());
+        ASSERT_FALSE(layer.labelGlyphs().empty());
+        const ViewWindow edge{narrow.timeLoMs, narrow.timeLoMs + 124 * minute, narrow.priceLo, narrow.priceLo + 129};
+        draw(edge); // 124 x 129 = 15996: admitted while already open
+        ASSERT_TRUE(gpu.labelsForFrame());
+        const auto edgePosted = gpu.labelCounters().posted;
+        const auto edgeCalls = labelLayoutCalls.load();
+        for (int step = 1; step <= 12; ++step) {
+            const double dx = panTime ? step * 0.25 * minute : 0;
+            const double dy = panPrice ? step * 0.25 : 0;
+            draw({edge.timeLoMs + dx, edge.timeHiMs + dx, edge.priceLo + dy, edge.priceHi + dy});
+            EXPECT_FALSE(gpu.labelsForFrame()) << "sub-cell step " << step;
+            EXPECT_FALSE(gpu.state()["labels"].toObject()["drawing"].toBool());
+            EXPECT_TRUE(layer.labelGlyphs().empty());
+            EXPECT_EQ(gpu.labelCounters().posted, edgePosted) << "no request while held closed below 16000";
+            EXPECT_EQ(labelLayoutCalls.load(), edgeCalls);
+        }
+        // One fewer row is still too close: 124 x 128 plus its pan margin > 16000.
+        draw({edge.timeLoMs, edge.timeHiMs, edge.priceLo, edge.priceLo + 128});
+        EXPECT_FALSE(gpu.labelsForFrame());
+        EXPECT_EQ(gpu.labelCounters().posted, edgePosted);
+        EXPECT_EQ(labelLayoutCalls.load(), edgeCalls);
+        // Two fewer rows reopen at the inclusive boundary: (124+1)*(127+1)=16000.
+        const ViewWindow reopened{edge.timeLoMs, edge.timeHiMs, edge.priceLo, edge.priceLo + 127};
+        draw(reopened);
+        EXPECT_TRUE(gpu.labelsForFrame()) << "reopens on the first safe frame";
+        EXPECT_EQ(gpu.labelCounters().posted, edgePosted) << "the existing request still covers the narrower view";
+        EXPECT_EQ(labelLayoutCalls.load(), edgeCalls + 1);
+        for (int step = 1; step <= 8; ++step) {
+            const double dx = step * 0.25 * minute, dy = step * 0.25;
+            draw({reopened.timeLoMs + dx, reopened.timeHiMs + dx, reopened.priceLo + dy, reopened.priceHi + dy});
+            EXPECT_TRUE(gpu.labelsForFrame()) << "safe zoom stays open at every pan phase";
+        }
+        draw(narrow);
+        EXPECT_TRUE(gpu.labelsForFrame());
+        EXPECT_FALSE(layer.labelGlyphs().empty()) << "glyphs return on the first narrow frame";
+    }
+}
 
 TEST_F(LabelLayout, CurrencySymbolToggleChangesOnlyUsdCellGlyphs) {
     auto cells = window(1, 1);
