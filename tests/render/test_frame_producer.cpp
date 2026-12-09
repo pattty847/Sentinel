@@ -207,8 +207,6 @@ TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     EXPECT_EQ(context.surfaceBounds, QRectF(0, 0, 100, 80));
     EXPECT_DOUBLE_EQ(context.surfaceDpr, 2);
     EXPECT_EQ(context.activeTimeframeMs, 100);
-    EXPECT_EQ(context.presentationTimeMs, frame.context.presentationTimeMs);
-    EXPECT_EQ(context.presentationTimeMs, now);
     EXPECT_TRUE(context.viewportValid);
     EXPECT_EQ(context.viewportTimeStart, 1000);
     EXPECT_EQ(context.viewportTimeEnd, 2000);

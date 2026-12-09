@@ -13,7 +13,6 @@ struct PaneRenderSource;
 struct MappingFrameContext {
     QRectF surfaceBounds;
     double surfaceDpr = 1.0;
-    qint64 presentationTimeMs = 0; // epoch ms from the frame's wall clock
     qint64 activeTimeframeMs = 0;
 
     bool viewportValid = false;
