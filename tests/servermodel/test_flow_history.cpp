@@ -5,6 +5,7 @@
 #include "flow/FlowBarBuilder.hpp"
 #include "flow/FlowCodec.hpp"
 #include "flow/FlowCompose.hpp"
+#include "../support/LocatedSystemError.hpp"
 #include <gtest/gtest.h>
 #include <QCryptographicHash>
 #include <QFile>
@@ -32,6 +33,16 @@ struct HeatmapChunkWireTest {
     static void request(const std::shared_ptr<Session>& session, Json request) {
         net::post(session->ws_.get_executor(), [session, request = std::move(request)] {
             session->handleFlowHistory(request);
+        });
+    }
+    static void flowParseError(const std::shared_ptr<Session>& session, std::function<void()> throwError) {
+        net::post(session->ws_.get_executor(), [session, throwError = std::move(throwError)] {
+            session->beforeFlowHistoryParseForTest_ = throwError;
+        });
+    }
+    static void flowSnapshotError(const std::shared_ptr<Session>& session, std::function<void()> throwError) {
+        net::post(session->ws_.get_executor(), [session, throwError = std::move(throwError)] {
+            session->beforeFlowHistorySnapshotForTest_ = throwError;
         });
     }
     static bool submit(SentinelStreamServer& server, std::function<void()> task) {
@@ -257,6 +268,25 @@ TEST(FlowHistoryMerge, StoreOwnershipBeatsLargerLiveRevision) {
     EXPECT_FALSE(protocol::dropLiveFlowBar(Epoch, 4 * Hour, Epoch + Hour));
     EXPECT_FALSE(protocol::dropLiveFlowBar(Epoch + Hour, Hour, Epoch + Hour));
 }
+TEST_F(FlowHistory, ParseFailureDoesNotPutBoostLocationOnWire) {
+    connect();
+    const auto error = test_support::locatedSystemError();
+    ASSERT_NE(std::string(error.what()).find("/private/build/"), std::string::npos);
+    HeatmapChunkWireTest::flowParseError(session, [error] { throw error; });
+    const auto reply = request(Minute, Epoch, 1);
+    ASSERT_EQ(reply.header.at("status"), "refused");
+    test_support::expectCleanWireError(reply.header.at("error").get<std::string>(), error);
+}
+
+TEST_F(FlowHistory, SnapshotFailureDoesNotPutBoostLocationOnWire) {
+    connect();
+    const auto error = test_support::locatedSystemError();
+    HeatmapChunkWireTest::flowSnapshotError(session, [error] { throw error; });
+    const auto reply = request(Minute, Epoch, 1);
+    ASSERT_EQ(reply.header.at("type"), "error");
+    test_support::expectCleanWireError(reply.header.at("message").get<std::string>(), error);
+}
+
 TEST_F(FlowHistory, DetachesStoreAfterHistoryWorkersDrain) {
     connect();
     auto* heldStore = fixture->model->flowHistorySnapshot("BTC-USD", Minute, Epoch, Epoch + Minute).store;

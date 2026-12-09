@@ -1,5 +1,5 @@
 #include "CoinbaseRestClient.hpp"
-#include "RestErrorText.hpp"
+#include "../../util/ErrorText.hpp"
 #include "RestResolver.hpp"
 #include "../../SentinelLogging.hpp"
 #include <boost/beast/core.hpp>

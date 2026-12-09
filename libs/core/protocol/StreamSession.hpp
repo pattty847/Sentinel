@@ -7,6 +7,7 @@
 #include "SentinelStreamProtocol.hpp"
 #include "FlowHistoryPage.hpp"
 #include "RecordingCapability.hpp"
+#include "../util/ErrorText.hpp"
 #include <boost/asio/post.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/core.hpp>
@@ -153,6 +154,10 @@ class Session : public std::enable_shared_from_this<Session> {
     // Empty in production. A test transport owns completion timing, just like
     // the socket; payload storage remains in the queue until it completes.
     std::function<void(const std::string&, bool, std::function<void(beast::error_code)>)> transportForTest_;
+    // Inject located exceptions at the three request catch boundaries in socket-free tests.
+    std::function<void()> beforeFlowHistoryParseForTest_;
+    std::function<void()> beforeFlowHistorySnapshotForTest_;
+    std::function<void()> beforeTradeHistoryParseForTest_;
     std::atomic_size_t pendingWriteBytes_{0};
     std::atomic_size_t pendingModelEvents_{0};
     std::atomic_bool closing_{false};
@@ -285,7 +290,7 @@ class Session : public std::enable_shared_from_this<Session> {
                 const bool cancelled = combined.stop_requested();
                 if (!cancelled) {
                     try { result.emplace(work(combined.get_token())); }
-                    catch (const std::exception& e) { error = e.what(); }
+                    catch (const std::exception& e) { error = restErrorText(e); }
                     catch (...) { error = "unknown history worker exception"; }
                 }
                 release();

@@ -1,4 +1,5 @@
 #include "StreamSession.hpp"
+#include "../util/ErrorText.hpp"
 #include "SentinelLogging.hpp"
 #include "LogString.hpp"
 #include "FlowHistoryPage.hpp"
@@ -217,6 +218,7 @@ void Session::handleFlowHistory(const nlohmann::json& j) {
         if (!j.contains("req") || !j["req"].is_number_unsigned())
             throw std::invalid_argument("unsigned req is required");
         q.req = j.at("req").get<uint64_t>();
+        if (beforeFlowHistoryParseForTest_) beforeFlowHistoryParseForTest_();
         q.symbol = j.at("symbol").get<std::string>();
         sentinel::capture::validateSymbol(q.symbol);
         q.tf = int64Field(j, "timeframe_ms");
@@ -234,7 +236,7 @@ void Session::handleFlowHistory(const nlohmann::json& j) {
         q.to = end / q.tf * q.tf + q.tf;
         q.from = std::max<int64_t>(0, q.to - limit * q.tf);
     } catch (const std::exception& e) {
-        do_write(flow_history::refused(q, e.what()), true);
+        do_write(flow_history::refused(q, restErrorText(e)), true);
         return;
     }
     if (flowHistoryBusy_) {
@@ -246,12 +248,13 @@ void Session::handleFlowHistory(const nlohmann::json& j) {
         const auto self = weak.lock();
         if (!self || self->closing_.load()) return;
         try {
+            if (self->beforeFlowHistorySnapshotForTest_) self->beforeFlowHistorySnapshotForTest_();
             auto snapshot = self->model_.flowHistorySnapshot(q.symbol, q.tf, q.from, q.to);
             net::post(self->ws_.get_executor(), [weak, q, snapshot = std::move(snapshot)]() mutable {
                 if (const auto session = weak.lock()) session->queueFlowHistory(q, std::move(snapshot));
             });
         } catch (const std::exception& e) {
-            net::post(self->ws_.get_executor(), [weak, q, error = std::string(e.what())] {
+            net::post(self->ws_.get_executor(), [weak, q, error = restErrorText(e)] {
                 if (const auto session = weak.lock()) {
                     session->flowHistoryBusy_ = false;
                     session->flowHistoryError(q, error);

@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include "marketdata/rest/CoinbaseRestClient.hpp"
-#include "marketdata/rest/RestErrorText.hpp"
+#include "util/ErrorText.hpp"
 #include "marketdata/rest/RestResolver.hpp"
 #include <QTemporaryDir>
 #include <boost/asio.hpp>

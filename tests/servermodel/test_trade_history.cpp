@@ -1,5 +1,6 @@
 #include "CandleWireFixture.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
+#include "../support/LocatedSystemError.hpp"
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
 #include <QScopeGuard>
@@ -25,6 +26,11 @@ struct HeatmapChunkWireTest {
     static void request(std::shared_ptr<Session> session, nlohmann::json request) {
         net::post(session->ws_.get_executor(), [session, request = std::move(request)] {
             session->handleTradeHistory(request);
+        });
+    }
+    static void tradeParseError(const std::shared_ptr<Session>& session, std::function<void()> throwError) {
+        net::post(session->ws_.get_executor(), [session, throwError = std::move(throwError)] {
+            session->beforeTradeHistoryParseForTest_ = throwError;
         });
     }
     static std::shared_ptr<Session> additional(SentinelStreamServer& server, ServerDataModel& model,
@@ -203,6 +209,23 @@ TEST_F(TradeHistory, InvalidWindowsAndUnknownSymbolAreRefused) {
     EXPECT_EQ(request(1, Epoch, Epoch + 2 * Hour).status, "refused");
     EXPECT_EQ(request(2, Epoch, Epoch + 1000, "UNKNOWN").status, "refused");
     EXPECT_EQ(request(3, -1, Epoch).status, "refused");
+}
+
+TEST_F(TradeHistory, ParseFailureDoesNotPutBoostLocationOnWire) {
+    const auto error = test_support::locatedSystemError();
+    HeatmapChunkWireTest::tradeParseError(session, [error] { throw error; });
+    const auto page = request(1, Epoch, Epoch + 1000);
+    ASSERT_EQ(page.status, "refused");
+    test_support::expectCleanWireError(page.reason, error);
+}
+
+TEST_F(TradeHistory, WorkerFailureDoesNotPutBoostLocationOnWire) {
+    journal();
+    const auto error = test_support::locatedSystemError();
+    journalHook = [error](std::stop_token) { throw error; };
+    const auto page = request(1, Epoch, Epoch + 4000);
+    ASSERT_EQ(page.status, "refused");
+    test_support::expectCleanWireError(page.reason, error);
 }
 
 TEST_F(TradeHistory, TradeCountAboveCapIsRefused) {

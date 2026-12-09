@@ -1,4 +1,5 @@
 #include "StreamSession.hpp"
+#include "../util/ErrorText.hpp"
 #include "SentinelLogging.hpp"
 #include "LogString.hpp"
 #include "TradeHistoryWire.hpp"
@@ -82,6 +83,7 @@ void Session::handleTradeHistory(const nlohmann::json& j) {
     try {
         if (!j.at("req").is_number_unsigned()) throw std::invalid_argument("unsigned req is required");
         page.req = j.at("req").get<uint64_t>();
+        if (beforeTradeHistoryParseForTest_) beforeTradeHistoryParseForTest_();
         page.symbol = j.at("symbol").get<std::string>();
         sentinel::capture::validateSymbol(page.symbol);
         const auto& products = rollerProducts(owner_->serverConfig());
@@ -94,7 +96,7 @@ void Session::handleTradeHistory(const nlohmann::json& j) {
             page.endMs > INT64_MAX - 60'000)
             throw std::invalid_argument("trade history window must be <= 3600000 ms (1 h)");
     } catch (const std::exception& e) {
-        do_write(refusedTradePage(std::move(page), e.what()), true);
+        do_write(refusedTradePage(std::move(page), restErrorText(e)), true);
         return;
     }
     if (chunkBytes_ >= kMaxChunkBytes ||

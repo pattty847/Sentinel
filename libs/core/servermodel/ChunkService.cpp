@@ -1,5 +1,6 @@
 #include "ChunkService.hpp"
 #include "SentinelLogging.hpp"
+#include "../util/ErrorText.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -85,7 +86,7 @@ std::shared_ptr<const std::vector<uint8_t>> ChunkService::serve(const ChunkKey& 
     } catch (const std::exception& e) {
         sLog_Error("Chunk build failed: symbol=" << key.symbol << " source=" << key.source
                    << " level=" << key.levelMs << " start=" << key.startMs << " error=" << e.what());
-        try { return chunkErrorFrame(key, heatmap::ChunkError::BuildFailed, e.what()); }
+        try { return chunkErrorFrame(key, heatmap::ChunkError::BuildFailed, restErrorText(e)); }
         catch (...) { return chunkErrorFrame({}, heatmap::ChunkError::BuildFailed, "chunk build failed"); }
     }
 }
