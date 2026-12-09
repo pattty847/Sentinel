@@ -177,6 +177,7 @@ void HeatmapChartControls::applyProfileSettings() {
     auto &profiles = m_renderer->candles()->profiles;
     profiles.setSquares(QString::fromStdString(s.profileSquares));
     profiles.setSession(QString::fromStdString(s.profileSession));
+    profiles.setNaked(QString::fromStdString(s.profileNaked));
 }
 
 void HeatmapChartControls::requestLadder(bool on) {
@@ -230,6 +231,10 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::profileSessionSelected, this, [this](const QString& session) {
         if (const auto error = m_model->apply({{"profileSession", session}}); !error.isEmpty())
             sLog_Warning("Profile session rejected: " << error);
+    });
+    connect(header, &HeaderStripModel::profileNakedSelected, this, [this](const QString& naked) {
+        if (const auto error = m_model->apply({{"profileNaked", naked}}); !error.isEmpty())
+            sLog_Warning("Profile naked levels rejected: " << error);
     });
     connect(header, &HeaderStripModel::candleStyleSelected, this, &HeatmapChartControls::requestCandleStyle);
     buildChartMenu();
@@ -609,6 +614,7 @@ void HeatmapChartControls::syncNow() {
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
         m_header->setHeatmapExtend(s.extendHeatmap);
+        m_header->setProfileNaked(QString::fromStdString(s.profileNaked));
         if (m_renderer) m_header->setCandleStyle(m_renderer->candles()->candleStyle());
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);

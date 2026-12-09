@@ -27,6 +27,9 @@ public:
     bool enabled() const { return enabled_; }
     void onFrameChanged();
     void refresh();
+    // A session boundary passed with no new data: compose again so a finished session gets
+    // its naked levels.
+    void recompose() { if (enabled_ && controller_) controller_->recompose(); }
     ProfileSnapshotPtr data() const;
     void setLookSettings(ProfileLookSettings*);
     const ProfileLookSettings* lookSettings() const;
@@ -37,6 +40,7 @@ public:
 signals:
     void profilesChanged();
 private:
+    void applyLevels();
     QPointer<ProfileLookSettings> look_;
     QMetaObject::Connection changed_;
     bool enabled_ = false;

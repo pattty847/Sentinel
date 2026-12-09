@@ -1,6 +1,7 @@
 #include "ProfileDataCache.hpp"
 #include "flow/FlowRowStep.hpp"
 #include "SentinelLogging.hpp"
+#include <QDateTime>
 #include <algorithm>
 
 namespace p = sentinel::profile;
@@ -11,7 +12,8 @@ size_t slabBytes(const p::Slab& slab) {
     const auto& d = slab.data();
     return sizeof(slab) + d.key.grid.symbol.capacity() + d.occupied.capacity() / 8 +
         (d.buy.capacity() + d.sell.capacity()) * sizeof(int64_t) +
-        d.minuteExtremes.capacity() * sizeof(std::optional<p::RowRange>);
+        d.minuteExtremes.capacity() * sizeof(std::optional<p::RowRange>) + d.minuteStates.capacity() * sizeof(p::MinuteState) +
+        d.minutePrices.capacity() * sizeof(std::optional<p::PriceRange>);
 }
 p::MinuteState state(const f::chunks::FlowChunk& chunk, int64_t time) {
     const auto slot = (time - chunk.key.startMs) / p::MinuteMs;
@@ -250,6 +252,7 @@ ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector
         }
         out.profiles.push_back(fold(grid, spec, pointers));
     }
+    nakedLevels(grid, out);
     if (dirtyAll_) {
         std::erase_if(results_, [&](const auto& e) { return !sessions.contains(e.first); });
         discardProvisional(selected_);
@@ -258,10 +261,34 @@ ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector
     evict();
     out.slabBytes = bytes_; out.slabBudget = budget_; out.slabCount = slabs_.size();
     out.chunkBytes = chunks.stats().bytes; out.chunkWantedBytes = chunks.stats().wantedBytes;
-    out.folds = folds_; out.builds = builds_; out.revalidations = revalidations_;
+    out.folds = folds_; out.builds = builds_; out.revalidations = revalidations_; out.levelScans = levelScans_;
     return out;
 }
 
+void ProfileDataCache::nakedLevels(const p::Grid& grid, ProfileSnapshot& out) {
+    // Every compose, on this worker: a later revision anywhere can end an earlier line. The
+    // timeline is the selection's held slabs; a period with none (unrecorded) is unknown.
+    if (!levels_) return; // Naked off: no scan at all
+    std::vector<p::TimelinePeriod> timeline;
+    for (const auto& result : out.profiles) {
+        const auto& spec = result.profile->data().spec;
+        for (auto t = spec.t0; t < spec.t1; t += spec.periodLen) {
+            const auto len = std::min(spec.periodLen, spec.t1 - t);
+            const auto slab = slabs_.find({grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, t, len});
+            timeline.push_back({t, len, slab == slabs_.end() ? nullptr : slab->second.slab.get()});
+        }
+    }
+    // Only finished sessions: the wall clock is past their end (the developing session can
+    // hold a trade in its last minute, so the data's own edge is no proof it ended).
+    const auto now = clock_ ? clock_() : QDateTime::currentMSecsSinceEpoch();
+    for (auto& result : out.profiles) {
+        const auto end = result.profile->data().spec.t1;
+        if (end > now) continue;
+        result.nakedTime = p::nakedLevels(result.time, grid.profileTick, end, timeline);
+        result.nakedVolume = p::nakedLevels(result.volume, grid.profileTick, end, timeline);
+        levelScans_ += 2;
+    }
+}
 bool ProfileDataCache::dirty(int64_t from, int64_t to) const {
     const auto it = dirtyHours_.lower_bound(hourOf(from));
     return dirtyAll_ || (it != dirtyHours_.end() && *it < to);

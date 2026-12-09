@@ -12,6 +12,9 @@ namespace profile_render {
 enum class Look { Tpo, Blocks };
 inline constexpr double kSquaresEnterPx = 3.0, kSquaresLeavePx = 2.5;
 inline constexpr double kTpoShare = 2.0 / 3.0;
+// Naked levels drawn right of each finished profile (ProfileLevelNode): none, the POC, or
+// the POC with VAH and VAL.
+enum class Naked { Off, Poc, All };
 struct Presentation {
     bool enabled = false;
     Measure measure = Measure::Time;
@@ -20,6 +23,7 @@ struct Presentation {
     int64_t periodMs = sentinel::profile::DefaultPeriodLen; // TPO square width (15 or 30 min)
     tpo::StyleModel tpoLook = tpo::presetStyle(tpo::Preset::Letters);
     tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
+    Naked naked = Naked::Off;
     // Wall clock (epoch ms) that picks the live session: the calendar session containing now.
     // Empty means QDateTime::currentMSecsSinceEpoch(); tests and goldens inject one.
     std::function<int64_t()> clock;

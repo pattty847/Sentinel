@@ -79,6 +79,9 @@ struct HeatmapChartSettings {
     // ("day", "week" from Monday, "month") in the chart time zone.
     std::string profileSquares = "15m";
     std::string profileSession = "day";
+    // Naked levels carried right from each profile until price revisits them: "off", "poc",
+    // or "all" (POC, VAH and VAL).
+    std::string profileNaked = "off";
     bool operator==(const HeatmapChartSettings &) const = default;
 };
 } // namespace heatmap

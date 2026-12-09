@@ -7,6 +7,10 @@
 #include <QEvent>
 #include <gtest/gtest.h>
 #include <future>
+#include <QThread>
+#include <atomic>
+#include "chart/layers/ProfileLayer.hpp"
+#include "chart/shell/LayerVisibility.hpp"
 using namespace profile_fixture;
 namespace {
 class FakeTransport final : public w::Transport {
@@ -470,4 +474,45 @@ TEST_F(ProfileStreamControllerTest, LayerMeasureSwitchNeverFetchesOrFolds) {
     worker([&](auto&) { EXPECT_EQ(transport->requested.size(), requests); });
     visibility.setProfilesEnabled(false);
     EXPECT_FALSE(feed.enabled()); EXPECT_EQ(sub(), 0u); EXPECT_FALSE(feed.data());
+}
+TEST_F(ProfileStreamControllerTest, SessionEndOnAnIdleChartPublishesItsNakedLevels) {
+    // One clock for the layer and the worker. The day [T, T+D) is still running; then the
+    // clock passes its end with no trade, no viewport change and no manual compose.
+    auto now = std::make_shared<std::atomic<int64_t>>(T + D / 2);
+    const auto clock = [now] { return now->load(); };
+    chart::ProfileFeed feed;
+    chart::ProfileLayer layer;
+    layer.presentation().clock = clock;
+    controller.setClock(clock);
+    chart::ProfileLookSettings look(layer.presentation());
+    chart::LayerVisibility visibility;
+    feed.setLookSettings(&look);
+    feed.setPorts({[] { return QStringLiteral("BTC-USD"); }, [] { return std::pair{T, T + D}; }, [] { return QTimeZone::utc(); }});
+    feed.setController(&controller);
+    layer.bind(feed, visibility);
+    look.setNaked("poc");
+    ready(T - D, T + 2 * D);
+    visibility.setProfilesEnabled(true);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!complete(3) && std::chrono::steady_clock::now() < deadline) settle();
+    ASSERT_TRUE(complete(3));
+    const auto day = [&]() -> const ProfileResult* {
+        for (const auto& r : controller.snapshot()->profiles)
+            if (r.profile->data().spec.t0 == T) return &r;
+        return nullptr;
+    };
+    ASSERT_TRUE(day());
+    EXPECT_FALSE(day()->nakedTime.poc) << "running: no levels yet";
+    EXPECT_TRUE(controller.snapshot()->profiles.front().nakedTime.poc) << "the finished day before has its line";
+    // The boundary timer, armed 30 ms before the day's end, fires after the clock passed it.
+    now->store(T + D - 30);
+    layer.armLiveBoundary(feed.data());
+    ASSERT_TRUE(layer.liveBoundaryArmed());
+    now->store(T + D + 1);
+    const auto published = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!(day() && day()->nakedTime.poc) && std::chrono::steady_clock::now() < published) {
+        QCoreApplication::processEvents(); worker(); QThread::msleep(5); // no refresh() here
+    }
+    ASSERT_TRUE(day());
+    EXPECT_TRUE(day()->nakedTime.poc) << "the finished day's levels are published at its end";
 }

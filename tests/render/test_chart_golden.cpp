@@ -21,6 +21,8 @@
 #include "render/heatmap/HeatmapGpuSource.hpp"
 #include "GoldenFlowSource.hpp"
 #include "golden/ProfileScene.hpp"
+#include "render/profile/ProfileLevelNode.hpp"
+#include <set>
 #include "mainwindow/ChartAgentPort.hpp"
 #include "models/DisplayTime.hpp"
 #include "datasources/CandleSeriesBuffer.hpp"
@@ -524,11 +526,15 @@ std::vector<Scene> scenes() {
     struct ProfileScene {
         const char* name; int days; double priceSpan; bool partial; Measure measure; Look look = Look::Blocks;
         bool split = false; // the day as its Asia, London and New York sessions
+        int nakedBackHours = 0; // naked levels: the view starts this many hours before the fixture day
+        profile_render::Naked naked = profile_render::Naked::Off;
     };
     // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, title,
     // histogram split) over one and two sessions, and its far-zoom fallback to blocks. 24: the
     // trading-session split, close enough for the per-profile level labels; 25: the same with the
-    // profiles reaching the pane top, so the titles hold to the pane top.
+    // profiles reaching the pane top, so the titles hold to the pane top. 28-29: naked levels over
+    // four drifting days: open, touched and unresolved lines with tags in blocks (all levels),
+    // and the POC lines over squares.
     const ProfileScene profiles[]{
         {"16.profiles-normal", 1, 400, false, Measure::Time},
         {"17.profiles-subpixel", 1, 16000, false, Measure::Time},
@@ -539,7 +545,9 @@ std::vector<Scene> scenes() {
         {"22.profiles-tpo-sessions", 2, 400, true, Measure::Time, Look::Tpo},
         {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo},
         {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true},
-        {"25.profiles-tpo-session-split-top", 1, 265, false, Measure::Time, Look::Tpo, true}};
+        {"25.profiles-tpo-session-split-top", 1, 265, false, Measure::Time, Look::Tpo, true},
+        {"28.profiles-naked-far", 6, 800, false, Measure::Time, Look::Tpo, false, 120, profile_render::Naked::All},
+        {"29.profiles-naked-squares", 2, 800, false, Measure::Time, Look::Tpo, false, 36, profile_render::Naked::Poc}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
         static std::list<std::string> names;
@@ -565,6 +573,7 @@ std::vector<Scene> scenes() {
             settings.manualTick = profile.priceSpan > 1000 ? 100000 : 1000;
             h.ugr->setHeatmapChartSettings(settings, true);
             const auto start = profile.split ? profile_scene::Start + 6 * kHourMs
+                                             : profile.nakedBackHours ? profile_scene::Start - profile.nakedBackHours * kHourMs
                                              : profile_scene::Start - (profile.partial ? profile_scene::Day : 0);
             h.view(start, profile.split ? profile_scene::Start + 22 * kHourMs : start + profile.days * profile_scene::Day,
                    99960, 99960 + profile.priceSpan);
@@ -581,6 +590,7 @@ std::vector<Scene> scenes() {
             auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure, profile.look);
             item->setSize(h.ugr->size()); item->setZ(chart::depth(chart::ChartDepth::Profiles));
             if (profile.split) item->publish(profile_scene::sessionsSnapshot());
+            if (profile.nakedBackHours) { item->presentation().naked = profile.naked; item->publish(profile_scene::nakedSnapshot()); }
             h.settle("profiles", false);
             if (pixels(plain) == pixels(h.image))
             {
@@ -598,7 +608,7 @@ std::vector<Scene> scenes() {
                 const bool far = profile.days > 3;
                 if (item->layer().squares() == far)
                     throw Failure(far ? "far zoom kept the squares" : "TPO look fell back to blocks");
-                if (!far && !profile.split) {
+                if (!far && !profile.split && !profile.nakedBackHours) {
                     const auto view = item->layer().tpo().sessionViewForTest(profile_scene::Start);
                     if (!view || view->histogramBars == 0) throw Failure("TPO split drew no histogram");
                     if (!view->title) throw Failure("TPO day profile drew no title");
@@ -629,6 +639,28 @@ std::vector<Scene> scenes() {
                         if (at != view->titleRect.topLeft()) throw Failure("recreated title node is not where it was placed");
                     }
                     h.image = drawn;
+                }
+            }
+            if (profile.nakedBackHours) {
+                const auto* levels = item->layer().levels();
+                if (!levels) throw Failure("naked levels drew no node");
+                std::set<sentinel::profile::LevelEnd> ends;
+                int tags = 0;
+                for (const auto& mark : levels->marks()) {
+                    ends.insert(mark.end);
+                    if (mark.tag.isEmpty()) continue;
+                    ++tags;
+                    if (!QRectF(0, 0, 584, 185).contains(mark.tag)) throw Failure("naked level tag leaves the pane");
+                }
+                // Far: all three ends; squares (from mid day -2): the touched and the open line.
+                std::set<sentinel::profile::LevelEnd> want{sentinel::profile::LevelEnd::Touched, sentinel::profile::LevelEnd::Open};
+                if (profile.naked == profile_render::Naked::All) want.insert(sentinel::profile::LevelEnd::Unresolved);
+                if (ends != want || tags == 0) {
+                    std::string got;
+                    for (const auto& mark : levels->marks())
+                        got += " " + mark.text + "/" + std::to_string(int(mark.level)) + "/" + std::to_string(int(mark.end)) +
+                               (mark.tag.isEmpty() ? "" : "/tag");
+                    throw Failure("naked levels: unexpected line ends or no tag:" + got);
                 }
             }
             if (profile.priceSpan > 1000) {

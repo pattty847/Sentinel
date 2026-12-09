@@ -146,6 +146,15 @@ void ProfileStreamController::retitle() {
     snapshot_ = std::move(copy);
     emit profilesChanged();
 }
+void ProfileStreamController::setLevels(bool on) {
+    if (levels_ == on) return;
+    levels_ = on;
+    service_.queued([work = work_, on](auto&) { work->setLevels(on); });
+    schedule(); // recompose: cached folds are reused, only the scan runs
+}
+void ProfileStreamController::setClock(std::function<int64_t()> clock) {
+    service_.queued([work = work_, clock = std::move(clock)](auto&) { work->setClock(clock); });
+}
 void ProfileStreamController::clearSelection() {
     advance(); resetLive(true); availabilityReady_ = false;
     symbol_.clear(); specs_.clear(); timer_.stop(); dirty_ = false;

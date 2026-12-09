@@ -1,5 +1,6 @@
 #pragma once
 #include "profile/Profile.hpp"
+#include "profile/ProfileLevels.hpp"
 #include <memory>
 #include <span>
 
@@ -39,11 +40,14 @@ struct ProfileResult {
     // Immutable and rebuilt with the profile whenever any slab revision changes.
     ProfilePeriods periods;
     std::string title; // the calendar's name for the range: "London", "Tue 1 Dec", ...
+    // Per measure: the POC/VAH/VAL carried right from the profile's end over the snapshot's
+    // later slabs (ProfileLevels.hpp). Empty while Naked is off and for unfinished sessions.
+    sentinel::profile::NakedLevels nakedTime, nakedVolume;
 };
 struct ProfileSnapshot {
     std::string symbol, error;
     std::vector<ProfileResult> profiles; // includes the padding sessions
     size_t slabBytes = 0, slabBudget = 0, slabCount = 0, chunkBytes = 0, chunkWantedBytes = 0;
-    uint64_t folds = 0, builds = 0, revalidations = 0;
+    uint64_t folds = 0, builds = 0, revalidations = 0, levelScans = 0; // levelScans: per measure and profile
 };
 using ProfileSnapshotPtr = std::shared_ptr<const ProfileSnapshot>;

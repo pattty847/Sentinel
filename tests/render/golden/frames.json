@@ -35,7 +35,11 @@
             "25.profiles-tpo-session-split-top-dpr1": "0561bfea4d9c1f580566718658ddbe7e552e7020b96650713440065a40638fc5",
             "25.profiles-tpo-session-split-top-dpr2": "f643708c4bad14d8fdb3ed960fbd835a1dc0943080f3fbcef59a40f871b2ec0b",
             "26.ladder-radar": "b71dbfb949338b7f6b6c22ad59ce4a2a6eb02620212477a5384e075f8288176b",
-            "27.heatmap-extend": "002422cfc00cdc12da2432652cd3614cd7696ba1d42e5fc73c83a46533ad96b5"
+            "27.heatmap-extend": "002422cfc00cdc12da2432652cd3614cd7696ba1d42e5fc73c83a46533ad96b5",
+            "28.profiles-naked-far-dpr1": "955fd35be6a81fed862335a3a0b6707f098fa945bc19d306eacef79502c0a927",
+            "28.profiles-naked-far-dpr2": "eb06ca389b955f1cd002f63561323e59b443e1669c8636d5a7d6ea5587425bf5",
+            "29.profiles-naked-squares-dpr1": "8cf5d53e7c4ef04a5c9219ee83d68d6c8201b8f2ed61e4a30bb3f2ca4aaf4fba",
+            "29.profiles-naked-squares-dpr2": "8485260c78cad670ab60c19eb89ecc56cb9824c35e022d12209f257efa3e4219"
         }
     },
     "version": 1

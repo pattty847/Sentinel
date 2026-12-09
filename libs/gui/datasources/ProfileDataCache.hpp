@@ -34,6 +34,10 @@ public:
     ProfileSnapshot compose(const sentinel::profile::Grid&, const std::vector<sentinel::profile::ProfileSpec>&,
                             sentinel::flow::FlowChunkCache&, const std::function<bool()>& cancelled = {});
     size_t bytes() const { return bytes_; }
+    // Naked levels are scanned only while on (off by default); the clock picks the finished
+    // sessions (empty: the wall clock).
+    void setLevels(bool on) { levels_ = on; }
+    void setClock(std::function<int64_t()> clock) { clock_ = std::move(clock); }
     size_t size() const { return slabs_.size(); }
     void setBudget(size_t bytes);
 private:
@@ -74,7 +78,9 @@ private:
     std::set<HourKey> retiredHours_;
     std::map<std::string, int64_t> liveFrom_;
     size_t budget_, bytes_ = 0;
-    uint64_t revision_ = 0, folds_ = 0, builds_ = 0, revalidations_ = 0;
+    uint64_t revision_ = 0, folds_ = 0, builds_ = 0, revalidations_ = 0, levelScans_ = 0;
+    bool levels_ = false;
+    std::function<int64_t()> clock_;
     std::shared_ptr<const sentinel::profile::Slab> slab(const sentinel::profile::Grid&,
         int64_t start, int64_t len, sentinel::flow::FlowChunkCache&);
     ProfileResult fold(const sentinel::profile::Grid&, const sentinel::profile::ProfileSpec&,
@@ -83,5 +89,6 @@ private:
     int64_t oldest(const std::string&) const;
     ProfileResult unrecorded(const sentinel::profile::Grid&, const sentinel::profile::ProfileSpec&);
     void evict();
+    void nakedLevels(const sentinel::profile::Grid&, ProfileSnapshot&);
     void discardProvisional(const std::set<Key>& selected);
 };

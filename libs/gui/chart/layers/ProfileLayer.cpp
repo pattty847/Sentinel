@@ -4,12 +4,17 @@
 #include "chart/core/ChartFrame.hpp"
 #include "chart/layers/HeatmapLayer.hpp"
 #include "render/CandlePixelGeometry.hpp"
+#include "render/profile/ProfileLevelNode.hpp"
 #include "render/profile/ProfileNode.hpp"
 #include "SentinelLogging.hpp"
 #include <QDateTime>
 #include <climits>
 
 namespace chart {
+namespace {
+// Room left at the pane's right edge for the squares' POC/VAH/VAL tags (TpoOverlayRenderer).
+constexpr double kSquaresTagInsetPx = 44.0;
+}
 void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
     const auto apply = [this, &feed, &visibility] {
         presentation_.enabled = visibility.profilesEnabled();
@@ -24,6 +29,7 @@ void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
     });
     liveBoundary_.setSingleShot(true);
     QObject::connect(&liveBoundary_, &QTimer::timeout, &connections_, [this, &feed, visibility = QPointer<LayerVisibility>(&visibility)] {
+        feed.recompose(); // the finished session becomes eligible for naked levels
         armLiveBoundary(feed.data());
         if (visibility && visibility->requestUpdate) visibility->requestUpdate();
     });
@@ -32,7 +38,8 @@ void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
 }
 void ProfileLayer::armLiveBoundary(const ProfileSnapshotPtr& snapshot) {
     // GUI thread. An idle chart must still redraw when the wall clock leaves the live session,
-    // so the live mark moves to the new day (or clears) at midnight without new data or input.
+    // so the live mark moves to the new day (or clears) at midnight without new data or input,
+    // and the worker composes again so the finished session gets its naked levels.
     liveBoundary_.stop();
     if (!presentation_.enabled || !snapshot) return;
     const int64_t now = presentation_.clock ? presentation_.clock() : QDateTime::currentMSecsSinceEpoch();
@@ -45,7 +52,7 @@ void ProfileLayer::armLiveBoundary(const ProfileSnapshotPtr& snapshot) {
         }
     }
 }
-void ProfileLayer::onRootRebuilt() { gate_ = nullptr; clip_ = nullptr; node_ = nullptr; tpo_.onRootRebuilt(); }
+void ProfileLayer::onRootRebuilt() { gate_ = nullptr; clip_ = nullptr; node_ = nullptr; levels_ = nullptr; tpo_.onRootRebuilt(); }
 QSGNode* ProfileLayer::createContainer() {
     if (!captured_.enabled) return nullptr;
     gate_ = new QSGOpacityNode;
@@ -86,6 +93,10 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& contex
     const auto snap = candle_pixels::axisSnap(camera);
     tpo_.render(context.window, clip_, squares_, context.atlas, context.atlasReady, camera,
                 frame.context.surfaceDpr, snap.x, snap.y, frame.context.surfaceBounds);
+    // Appended after the squares' subtree (created on their first render), so lines draw on top.
+    if (!levels_) { levels_ = new profile_render::ProfileLevelNode; clip_->appendChildNode(levels_); }
+    levels_->update(current_, captured_, {&camera, frame.context.surfaceBounds, pane, squares_ ? kSquaresTagInsetPx : 0.0},
+                    context.window, context.atlas, context.atlasReady);
 }
 void ProfileLayer::applyStyle() {
     TpoOverlayRenderer::Style style;

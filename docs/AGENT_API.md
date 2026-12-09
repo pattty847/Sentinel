@@ -48,12 +48,14 @@ session-count cap. A read observes the current feed; it does not select another 
 `POST /api/v1/layers` with `{"profiles":true}` enables it, and `{"profiles":false}` disables it.
 `{"profileMeasure":"volume"}` or `{"profileMeasure":"time"}` changes only the presentation, without
 fetching or folding. `{"profileSquares":"30m"}` folds two engine periods into one square without a
-refetch; `{"profileSession":"week"}` (or `month`, `day`, `sessions`) selects new calendar sessions. Read all four
+refetch; `{"profileSession":"week"}` (or `month`, `day`, `sessions`) selects new calendar sessions;
+`{"profileNaked":"poc"}` (or `all`, `off`) draws naked levels without fetching or folding. Read all five
 in `GET /api/v1/state` under `data.layers` (also in the layers control reply). The toggle and measure
-are session-only; squares and session are saved chart settings (also under
+are session-only; squares, session and naked levels are saved chart settings (also under
 `/api/v1/heatmap/settings`). The chart controls menu offers **Profiles (new)**, **Profile measure**,
-**Profile squares** and **Profile session**; the header strip has the same toggle as **MP**, with
-**Measure**, **Squares** and **Session** menus next to it while the layer is on. The layer draws the
+**Profile squares**, **Profile session** and **Naked levels**; the header strip has the same toggle as **MP**, with
+one options chevron right after it whose menu holds the same four as sections (Measure, Squares, Session,
+Naked levels). The layer draws the
 TPO look (squares one period wide, letters, level lines, initial-balance bar, a title block above
 each profile with its name, TPO count, volume, delta and rotation factor, held inside the price
 pane when the profile reaches its edge, and POC/VAH/VAL labels at the lines' left end when the gap
@@ -75,6 +77,17 @@ price interval is `[row * tickUnits / priceScale, (row + 1) * tickUnits / priceS
 `(pocRow + 0.5) * tickUnits / priceScale`. Time total counts occupied period-rows; Volume total and
 unlocated volume are integer base units (divide by `baseScale`). Use an integer-preserving JSON
 parser for quantities beyond 2^53. Both measures use the same 70% paired-row value-area rule.
+`naked` has `time` and `volume`, each with `poc`, `vah` and `val` (or `null`): `row`, `price2` (twice
+the level's price in integer units: the POC row's centre, VAH's top edge, VAL's bottom edge; the price
+is `price2 / (2 * priceScale)`, the one drawn and tagged), `fromMs` (the profile's end), `toMs` and
+`end`. `touched`: `toMs` is the start of the first later minute whose exact traded low-high range
+contains that price (inclusive). `open`: no loaded later minute touched it; `toMs` is the end of the
+known data. `unresolved`: before any touch the scan met a minute it cannot see (unrecorded, partially
+recorded with no recorded trade, or not loaded yet); `toMs` is that minute's start. A partially
+recorded minute with trades counts by its recorded range. The scan reads only the published
+sessions' slabs (the visible window plus one session each side), never a summary or a fetch. The
+levels are computed only while `profileNaked` is not `off`, and only for sessions the wall clock has
+finished. Profiles outside the published sessions are not scanned, so their lines are not drawn.
 
 Coverage has `state` (`complete`, `building`, `hole`) and numeric `completeMinutes`,
 `unrecordedMinutes`, `partialMinutes`, `buildingMinutes`. Sealed partial minutes preserve observed

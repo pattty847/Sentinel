@@ -33,6 +33,11 @@ struct SlabData {
     uint64_t revision = 0;
     // Minute extrema preserve first-hour IB even when periodLen does not divide an hour.
     std::vector<std::optional<RowRange>> minuteExtremes;
+    // Each minute's coverage as supplied: tells a quiet recorded minute from a missing one.
+    std::vector<MinuteState> minuteStates;
+    // Each minute's exact traded low/high (rows lose the price inside a row) and their union.
+    std::vector<std::optional<PriceRange>> minutePrices;
+    std::optional<PriceRange> priceExtent;
     bool operator==(const SlabData&) const = default;
 };
 

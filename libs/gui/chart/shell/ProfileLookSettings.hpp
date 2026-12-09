@@ -15,6 +15,7 @@ class ProfileLookSettings final : public QObject {
     Q_PROPERTY(int periodMinutes READ periodMinutes WRITE setPeriodMinutes NOTIFY changed)
     Q_PROPERTY(QString session READ session WRITE setSession NOTIFY changed)
     Q_PROPERTY(QString squares READ squares WRITE setSquares NOTIFY changed)
+    Q_PROPERTY(QString naked READ naked WRITE setNaked NOTIFY changed)
 public:
     explicit ProfileLookSettings(profile_render::Presentation& presentation) : presentation_(presentation) {}
     QString measure() const { return presentation_.measure == profile_render::Measure::Time ? "time" : "volume"; }
@@ -43,6 +44,18 @@ public:
     void setSquares(const QString& value) {
         if (value == "15m") setPeriodMinutes(15);
         else if (value == "30m") setPeriodMinutes(30);
+    }
+    // Naked levels: "off" (default), "poc", or "all" (POC, VAH and VAL). Computed with every
+    // publication; switching only changes what is drawn.
+    QString naked() const {
+        return presentation_.naked == profile_render::Naked::Poc ? QStringLiteral("poc")
+             : presentation_.naked == profile_render::Naked::All ? QStringLiteral("all") : QStringLiteral("off");
+    }
+    void setNaked(const QString& value) {
+        if ((value != "off" && value != "poc" && value != "all") || value == naked()) return;
+        presentation_.naked = value == "poc" ? profile_render::Naked::Poc
+                            : value == "all" ? profile_render::Naked::All : profile_render::Naked::Off;
+        emit changed();
     }
     // The session each profile covers: "day" (default), "week" (from Monday) or "month" in the
     // chart time zone, or "sessions" (Asia, London, New York on their cities' clocks). A change

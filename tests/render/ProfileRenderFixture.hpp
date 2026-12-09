@@ -2,13 +2,16 @@
 #include "datasources/ProfileSnapshot.hpp"
 #include "profile/ProfileTicks.hpp"
 #include "render/ChartRaster.hpp"
+#include <deque>
 
 namespace profile_scene {
 namespace p = sentinel::profile;
 inline constexpr int64_t Start = 1796083200000LL, Day = 24 * p::HourMs;
 enum class Coverage { Complete, Building, Hole, Empty };
+// `rowShift` moves every row, `drift` moves period p's rows by a further drift * p / 96;
+// `keep` (stable addresses) receives the slabs for a later scan.
 inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage::Complete, uint64_t revision = 1, bool seal = false,
-                            int64_t end = 0) {
+                            int64_t end = 0, int rowShift = 0, std::deque<p::Slab>* keep = nullptr, int drift = 0) {
     if (end <= start) end = start + Day;
     const auto grid = *p::productGrid("BTC-USD");
     std::vector<p::Slab> slabs;
@@ -19,7 +22,8 @@ inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage:
         bar.startMs = t; bar.timeframeMs = p::MinuteMs;
         bar.nativeTick = 10; bar.priceScale = grid.priceScale; bar.baseScale = grid.baseScale;
         const int low = period % 9, high = 31 - period % 13;
-        bar.lowRow = 10000 + low; bar.low = double(bar.lowRow) * 10; bar.high = (10000 + high) * 10.;
+        const int shift = rowShift + drift * period / 96;
+        bar.lowRow = 10000 + shift + low; bar.low = double(bar.lowRow) * 10; bar.high = (10000 + shift + high) * 10.;
         bar.count = 2;
         for (int row = low; row <= high; ++row) {
             const int64_t v = row == 11 ? 500 : 1 + (row * 7 + period) % 20;
@@ -45,8 +49,31 @@ inline ProfileResult result(int64_t start = Start, Coverage coverage = Coverage:
     std::vector<const p::Slab*> borrowed;
     for (const auto& slab : slabs) borrowed.push_back(&slab);
     auto profile = std::make_shared<const p::Profile>(p::fold(grid, {start, end, p::DefaultPeriodLen}, borrowed));
-    return {profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume),
-            lastDataMinuteEndMs, profilePeriods(borrowed)};
+    ProfileResult out{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume),
+                      lastDataMinuteEndMs, profilePeriods(borrowed)};
+    if (keep) for (auto& slab : slabs) keep->push_back(std::move(slab));
+    return out;
+}
+// Four days drifting in price, with the engine's naked levels scanned over their slabs: the
+// second day trades above the first and has a partially recorded period (the first day's POC
+// stops there, unresolved), the third falls from above back through the second's POC (touched
+// mid-day) and the fourth trades far below (the third's POC stays open). The fourth is the
+// developing day: no levels of its own.
+inline ProfileSnapshotPtr nakedSnapshot() {
+    auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
+    std::deque<p::Slab> slabs;
+    const int shifts[]{0, 20, 45, -40}, drifts[]{0, 0, -40, 0};
+    for (int d = 0; d < 4; ++d)
+        snapshot->profiles.push_back(result(Start + (d - 3) * Day, d == 1 ? Coverage::Hole : Coverage::Complete, 1, false, 0, shifts[d], &slabs, drifts[d]));
+    std::vector<p::TimelinePeriod> timeline;
+    for (const auto& slab : slabs) timeline.push_back({slab.data().key.periodStart, slab.data().key.periodLen, &slab});
+    for (size_t d = 0; d + 1 < snapshot->profiles.size(); ++d) {
+        auto& r = snapshot->profiles[d];
+        const auto end = r.profile->data().spec.t1;
+        r.nakedTime = p::nakedLevels(r.time, r.profile->data().grid.profileTick, end, timeline);
+        r.nakedVolume = p::nakedLevels(r.volume, r.profile->data().grid.profileTick, end, timeline);
+    }
+    return snapshot;
 }
 inline ProfileSnapshotPtr snapshot(bool partial = false, bool seal = false) {
     auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";

@@ -110,7 +110,8 @@ QJsonObject ChartAgentPort::profileLook() const {
     return {{"profiles", layers_ && layers_->profilesEnabled()},
             {"profileMeasure", profiles_ ? profiles_->measure() : QStringLiteral("time")},
             {"profileSquares", look ? look->squares() : QStringLiteral("15m")},
-            {"profileSession", look ? look->session() : QStringLiteral("day")}};
+            {"profileSession", look ? look->session() : QStringLiteral("day")},
+            {"profileNaked", look ? look->naked() : QStringLiteral("off")}};
 }
 QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};

@@ -95,7 +95,7 @@ private:
     // The persisted ladder toggle and width reach the layers only when they change, so a
     // process-only Agent API layer patch survives unrelated settings changes.
     void applyLadderSettings();
-    // The saved market profile squares and session -> the chart's profile settings.
+    // The saved market profile squares, session and naked levels -> the chart's profile settings.
     void applyProfileSettings();
     void requestLadder(bool on);
     void requestLadderWidth(int px);

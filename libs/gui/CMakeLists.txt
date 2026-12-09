@@ -98,6 +98,7 @@ set(GRID_CORE_SOURCES
     render/profile/ProfileGeometry.cpp
     render/profile/ProfileState.cpp
     render/profile/ProfileNode.cpp
+    render/profile/ProfileLevelNode.cpp
     render/profile/ProfileTpoScene.cpp
     chart/layers/FootprintCellsLayer.cpp
     chart/feeds/BookLadderFeed.cpp

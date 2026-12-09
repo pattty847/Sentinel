@@ -293,3 +293,58 @@ TEST(ProfileDataCache, PeriodOccupancyEqualsDirectFoldAndFollowsSealedReplacemen
     EXPECT_EQ(json["occupiedRows"].toInt(), 4); // one row per period after sealing
     EXPECT_EQ(carried(building), foldedPeriods(live, p::MinuteState::Live)); // published snapshots stay immutable
 }
+TEST(ProfileDataCache, SessionsGetIndependentNakedLevelsOverLaterSlabs) {
+    // Asia trades $50,005, London $50,105, New York $50,205 except one hour back at $50,005; the
+    // next session trades $50,105. Each price is its $10 row's centre, where the POC is drawn. Each session's POC is scanned on its own over later slabs.
+    f::FlowChunkCache chunks; ProfileDataCache cache; cache.setLevels(true);
+    for (auto t = T; t < T + 8*H; t += H) put(chunks, t, 3, 1, f::chunks::Status::Complete, 50005);
+    for (auto t = T + 8*H; t < T + 14*H; t += H) put(chunks, t, 3, 1, f::chunks::Status::Complete, 50105);
+    for (auto t = T + 14*H; t < T + 22*H; t += H)
+        put(chunks, t, 3, 1, f::chunks::Status::Complete, t == T + 17*H ? 50005 : 50205);
+    for (auto t = T + 22*H; t < T + 24*H; t += H) put(chunks, t, 3, 1, f::chunks::Status::Complete, 50105);
+    const std::vector<p::ProfileSpec> specs{{T, T + 8*H}, {T + 8*H, T + 14*H}, {T + 14*H, T + 22*H}, {T + 22*H, T + 24*H}};
+    const auto out = cache.compose(Grid, specs, chunks).profiles;
+    ASSERT_EQ(out.size(), 4u);
+    using E = p::LevelEnd;
+    const auto R = [](int64_t row, int64_t from, int64_t to, E end) {
+        return p::LevelRun{row, p::levelPrice2(p::Level::Poc, row, Grid.profileTick), from, to, end};
+    };
+    EXPECT_EQ(out[0].nakedTime.poc, (R(5000, T + 8*H, T + 17*H, E::Touched)));
+    EXPECT_EQ(out[1].nakedTime.poc, (R(5010, T + 14*H, T + 22*H, E::Touched)));
+    EXPECT_EQ(out[2].nakedTime.poc, (R(5020, T + 22*H, T + 24*H, E::Open)));
+    EXPECT_EQ(out[0].nakedVolume.poc, out[0].nakedTime.poc); // one price per session: both measures agree
+    const auto json = chart::ProfileFeed::resultJson(out[1])["naked"].toObject()["time"].toObject()["poc"].toObject();
+    EXPECT_EQ(json["end"].toString(), "touched");
+    EXPECT_EQ(json["toMs"].toInteger(), T + 22*H);
+    EXPECT_EQ(json["price2"].toInteger(), 2 * 5'010'500) << "the London POC at $50,105 (row 5010's centre)";
+
+    // A later hour that is not loaded yet sits between: Asia's line stops there, unresolved,
+    // and is not called naked; London's own scan starts after it and is unaffected.
+    f::FlowChunkCache gap; ProfileDataCache gapCache; gapCache.setLevels(true);
+    gapCache.setClock([] { return T + 16*H - M; }); // the third session is still running
+    for (auto t = T; t < T + 14*H; t += H)
+        if (t != T + 10*H) put(gap, t, 3, 1, f::chunks::Status::Complete, t < T + 8*H ? 50005 : 50105);
+    put(gap, T + 14*H, 3, 1, f::chunks::Status::Complete, 50005);
+    const auto held = gapCache.compose(Grid, {{T, T + 8*H}, {T + 8*H, T + 14*H}, {T + 14*H, T + 16*H}}, gap).profiles;
+    EXPECT_EQ(held[0].nakedTime.poc, (R(5000, T + 8*H, T + 10*H, E::Unresolved)));
+    EXPECT_EQ(held[1].nakedTime.poc, (R(5010, T + 14*H, T + 15*H, E::Open))) << "open up to the live edge";
+    EXPECT_FALSE(held[2].nakedTime.poc) << "the session the wall clock is still in has no levels";
+}
+TEST(ProfileDataCache, NakedLevelsScanOnlyWhileOnAndOnlyForFinishedSessions) {
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    put(chunks, T, 3, 1, f::chunks::Status::Complete, 50005); // the second hour is live only
+    const std::vector<p::ProfileSpec> specs{{T, T + H}, {T + H, T + 2*H}};
+    auto off = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(off.levelScans, 0u) << "Naked off: no scan";
+    EXPECT_FALSE(off.profiles[0].nakedTime.poc);
+    cache.setLevels(true);
+    cache.setClock([] { return T + 2*H - M; }); // inside the second session's last minute
+    // A live trade in that last minute: the data's edge reaches the session's end, the clock does not.
+    cache.live("BTC-USD", {bar(T + 2*H - M, 3, 2, 50005), 1, false, false});
+    auto on = cache.compose(Grid, specs, chunks);
+    EXPECT_EQ(on.levelScans, 2u) << "the first session only, both measures";
+    EXPECT_TRUE(on.profiles[0].nakedTime.poc);
+    EXPECT_FALSE(on.profiles[1].nakedTime.poc) << "unfinished: no levels in its final minute";
+    cache.setClock([] { return T + 2*H; });
+    EXPECT_TRUE(cache.compose(Grid, specs, chunks).profiles[1].nakedTime.poc) << "finished at its end";
+}

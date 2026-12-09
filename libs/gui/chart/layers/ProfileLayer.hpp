@@ -8,7 +8,7 @@
 #include <QSGOpacityNode>
 #include <QTimer>
 
-namespace profile_render { class ProfileNode; }
+namespace profile_render { class ProfileNode; class ProfileLevelNode; }
 namespace chart {
 class ProfileFeed;
 class LayerVisibility;
@@ -29,6 +29,7 @@ public:
     profile_render::Presentation& presentation() { return presentation_; }
     profile_render::Mailbox& mailbox() { return mailbox_; }
     const profile_render::ProfileNode* node() const { return node_; }
+    const profile_render::ProfileLevelNode* levels() const { return levels_; }
     const TpoOverlayRenderer& tpo() const { return tpo_; }
     bool squares() const { return squares_; }
     bool liveBoundaryArmed() const { return liveBoundary_.isActive(); }
@@ -43,6 +44,7 @@ private:
     QSGOpacityNode* gate_ = nullptr;
     QSGClipNode* clip_ = nullptr;
     profile_render::ProfileNode* node_ = nullptr;
+    profile_render::ProfileLevelNode* levels_ = nullptr; // naked levels, above both looks
     TpoOverlayRenderer tpo_;
     profile_render::TpoScene scene_;
     TpoOverlayRenderer::Style style_;
