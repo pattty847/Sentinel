@@ -512,8 +512,6 @@ TEST(RecordingServerStop, AdmissionLimitsHoldBeforeExecutorDrain) {
     RecordingServerStopTest::checkAdmissionLimits(model);
 }
 
-// Plan section 5: per-request and per-selection cancellation survive worker consolidation.
-
 TEST(StreamOffload, PhasesKeepThreadLifetimeAndExceptionContract) {
     int argc = 1; char name[] = "offload-phases"; char* argv[] = {name, nullptr};
     QCoreApplication app(argc, argv);
@@ -1122,6 +1120,8 @@ TEST(ServerChartConfig, NeutralKeysKeepDefaultsNormalizationAndRetention) {
         if (wrapped) file.write("server:\n");
         for (const auto& line : QByteArray("chart:\n  timeframes_ms: [2000, -1, 1000, 2000, 0]\n"
                 "  default_timeframe_ms: 3000\ntrade_overlays:\n  retention_columns: 2048\n"
+                "  # Deliberately stale profile keys: unknown keys must still load.\n"
+                "  grid_height: 16\n  tick_size: 0.5\n"
                 "recording:\n  enabled: false\n").split('\n')) {
             if (!line.isEmpty()) file.write(prefix + line + '\n');
         }

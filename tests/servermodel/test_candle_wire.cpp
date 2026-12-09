@@ -824,7 +824,7 @@ TEST_F(CandleSelectionWire, MalformedSelectionRepliesWithErrorAndKeepsSessionUsa
     const auto sessions = RecordingServerStopTest::sessions(*fixture.server);
     ASSERT_EQ(sessions.size(), 1u);
     RecordingServerStopTest::send(*sessions.front(), {{"type", "error"},
-        {"context", "trade_overlay"}, {"message", "overlay grid unavailable or invalid"}});
+        {"context", "candle_live_select"}, {"message", "overlay grid unavailable or invalid"}});
     const std::vector<Json> malformed{
         {{"type", "candle_live_select"}, {"selection", 3}},
         {{"type", "candle_live_select"}, {"selection", 3},

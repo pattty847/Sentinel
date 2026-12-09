@@ -135,6 +135,26 @@ protected:
     }
 };
 
+TEST(RollupStoreDayKey, UsesUtcDatesAcrossLeapDayAndYearEnd) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    RollupStore::Options options;
+    options.hmc2Root = fs::path(temp.path().toStdString()) / "hmc2";
+    options.root = fs::path(temp.path().toStdString()) / "rollups";
+    options.minuteThrough = [](const std::string&, const std::string&) { return int64_t{0}; };
+    RollupStore store(std::move(options));
+
+    // Epoch milliseconds straddle the UTC midnight on each side of both boundaries.
+    const std::pair<int64_t, const char*> cases[] = {
+        {1835481599999, "2028-02-29.shr"},
+        {1835481600000, "2028-03-01.shr"},
+        {1861919999999, "2028-12-31.shr"},
+        {1861920000000, "2029-01-01.shr"},
+    };
+    for (const auto& [utcMs, expected] : cases)
+        EXPECT_EQ(store.filePath("BTC-USD", "near", hour, utcMs).filename().string(), expected) << utcMs;
+}
+
 std::shared_ptr<const StoredChunk> stored(SparseColumns columns, uint64_t generation) {
     auto chunk = std::make_shared<StoredChunk>();
     chunk->key = {columns.symbol, std::string(chunkSourceForHmc2Layer(columns.layer)->id), columns.tfMs,
