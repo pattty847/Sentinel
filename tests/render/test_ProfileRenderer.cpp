@@ -124,8 +124,8 @@ TEST(ProfileGeometry, SubpixelPocOccupiesOneFullColourPixel) {
 TEST(ProfileGeometry, OnlyRecordedBuildingSessionMarksItsLiveRightEdge) {
     const auto scene = snapshot(true);
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
-    look.clock = [] { return Start + Day / 2; }; // wall clock inside the building day
     auto f = frame();
+    f.context.presentationTimeMs = Start + Day / 2; // the captured wall clock is inside the building day
     f.context.raster = chart_raster::continuousRaster({Start - Day, Start + 2 * Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 2});
     cache.update(scene, look, f.context);
@@ -155,8 +155,8 @@ std::vector<double> liveMarks(int64_t now, bool todayTraded) {
     scene->profiles.push_back(profile_scene::result(Start - Day, Coverage::Building));
     scene->profiles.push_back(profile_scene::result(Start, todayTraded ? Coverage::Building : Coverage::Empty));
     pr::VisibleProfiles cache; pr::Presentation look; look.enabled = true;
-    look.clock = [now] { return now; };
     auto f = frame();
+    f.context.presentationTimeMs = now;
     f.context.raster = chart_raster::continuousRaster({Start - Day, Start + Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
     cache.update(scene, look, f.context);
@@ -193,10 +193,14 @@ TEST(ProfileLayer, DataMinuteEdgeWithEpochFrameClock) {
     ASSERT_EQ(publication->profiles.size(), 1u);
     ASSERT_EQ(publication->profiles[0].lastDataMinuteEndMs, latest + p::MinuteMs);
     chart::ProfileLayer layer;
-    layer.presentation().clock = [latest] { return latest + 2 * p::MinuteMs + 123; };
+    int clockReads = 0;
+    layer.presentation().clock = [latest, &clockReads] {
+        return ++clockReads == 1 ? latest + 2 * p::MinuteMs + 123 : Start + Day + 123;
+    };
     GridViewState view; view.setViewport(Start, Start + Day, 99960, 100360);
     chart::ChartFrame f;
     f.context = FrameContextBuilder::build({0, 0, 640, 240}, 1, p::DefaultPeriodLen, layer.presentation().clock, &view, {});
+    ASSERT_EQ(clockReads, 1);
     ASSERT_EQ(f.context.presentationTimeMs, latest + 2 * p::MinuteMs + 123);
     ASSERT_EQ(f.context.time.currentBoundaryStartMs, Start + 3 * p::HourMs);
     f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
@@ -211,7 +215,12 @@ TEST(ProfileLayer, DataMinuteEdgeWithEpochFrameClock) {
         ASSERT_EQ(layer.node()->profiles().entries().size(), 1u);
         EXPECT_DOUBLE_EQ(layer.node()->profiles().entries()[0].projection.liveEdge,
                          double(latest + p::MinuteMs - Start) / p::DefaultPeriodLen);
+        EXPECT_EQ(clockReads, 1) << "rendering must not sample the clock again, even across midnight";
     }
+    f.context.presentationTimeMs = Start + Day + 123;
+    layer.sync(f); layer.updateNodes(f, context);
+    EXPECT_LT(layer.node()->profiles().entries()[0].projection.liveEdge, 0);
+    EXPECT_EQ(clockReads, 1) << "the captured frame, not a new clock read, clears yesterday's mark";
 }
 TEST(ProfileGeometry, CommonBlockUnitAndPartialCoverage) {
     auto complete = profile_scene::result(), partial = profile_scene::result(Start, Coverage::Building);
@@ -505,7 +514,8 @@ TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
     layer.mailbox().post(scene);
     layer.armLiveBoundary(scene);
     ASSERT_TRUE(layer.liveBoundaryArmed());
-    const auto f = frame();
+    auto f = frame();
+    f.context.presentationTimeMs = now;
     layer.sync(f);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
@@ -516,6 +526,7 @@ TEST(ProfileLayer, IdleChartRedrawsWhenTheClockLeavesTheLiveSession) {
     const int before = updates;
     now = Start + Day + 1; // midnight passes with no publication and no input
     ASSERT_TRUE(QTest::qWaitFor([&] { return updates > before; }, 2000));
+    f.context.presentationTimeMs = now; // the requested redraw captures a new frame
     layer.sync(f); layer.updateNodes(f, context);
     EXPECT_LT(layer.node()->profiles().entries()[0].projection.liveEdge, 0) << "yesterday's mark is gone";
 }

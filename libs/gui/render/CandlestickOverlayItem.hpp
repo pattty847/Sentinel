@@ -113,6 +113,7 @@ private:
     QMetaObject::Connection m_candleDirtyConn;
 
     qint64 m_lastBoundarySequence = std::numeric_limits<qint64>::min();
+    qint64 m_lastCarryBoundaryMs = std::numeric_limits<qint64>::min();
     QSizeF m_lastSize;
     bool m_geometryDirty = true;
     TimeAxisMapping m_lastMapping;

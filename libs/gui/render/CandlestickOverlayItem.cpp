@@ -137,8 +137,17 @@ void appendCarryBars(const CandleOverlayBar& from, qint64 until, int64_t timefra
     }
 }
 
+qint64 trailingCarryBoundary(const MappingFrameContext& frame) {
+    // Give exchange-timestamped trades 1 s to arrive before declaring a bucket quiet.
+    // This covers typical 50-200 ms delivery lag without delaying a minute chart by a full cadence.
+    constexpr qint64 graceMs = 1000;
+    if (frame.activeTimeframeMs <= 0 || frame.presentationTimeMs <= graceMs) return 0;
+    const qint64 eligibleEnd = (frame.presentationTimeMs - graceMs) / frame.activeTimeframeMs * frame.activeTimeframeMs;
+    return std::min(frame.currentBoundaryStartMs, eligibleEnd);
+}
+
 void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
-                         int64_t timeframeMs, qint64 boundaryStartMs,
+                         int64_t timeframeMs, qint64 trailingEndMs,
                          const CandleCoverage& coverage,
                          int maxColumns, std::vector<CandleOverlayBar>& out) {
     out.clear();
@@ -161,10 +170,10 @@ void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
         pushBar(source[i]);
     }
 
-    // Only completed, covered buckets: the live bucket needs a real candle.
-    if (boundaryStartMs > 0 && !out.empty() && syntheticBudget > 0) {
+    // The caller caps trailing fill to visible buckets whose ends have passed the grace.
+    if (trailingEndMs > 0 && !out.empty() && syntheticBudget > 0) {
         const CandleOverlayBar anchor = out.back();
-        appendCarryBars(anchor, boundaryStartMs, timeframeMs, coverage, maxColumns, syntheticBudget, out);
+        appendCarryBars(anchor, trailingEndMs, timeframeMs, coverage, maxColumns, syntheticBudget, out);
     }
 }
 
@@ -434,13 +443,15 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const QSizeF currentSize(width(), height());
     const qint64 expectedTfMs = m_timeframeMs;
     const bool cadenceMatches = (expectedTfMs > 0 && frame.activeTimeframeMs == expectedTfMs);
-    if (cadenceMatches && frame.boundarySequence != m_lastBoundarySequence) {
+    const qint64 carryBoundary = trailingCarryBoundary(frame);
+    if (cadenceMatches && (frame.boundarySequence != m_lastBoundarySequence || carryBoundary != m_lastCarryBoundaryMs)) {
         // The epoch wall-clock boundary advances even when there are no trades.
         // Treat it as a geometry-affecting trigger for candle cadence continuity.
         m_geometryDirty = true;
     }
     if (cadenceMatches) {
         m_lastBoundarySequence = frame.boundarySequence;
+        m_lastCarryBoundaryMs = carryBoundary; // grace expiry can occur inside the same live bucket
     }
     if (!m_geometryDirty && m_lastSize == currentSize) {
         return root;
@@ -530,7 +541,8 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const CandleCoverage* coveragePtr = m_candleBuffer ? m_candleBuffer->coverage(m_symbol, m_timeframeMs) : nullptr;
     const CandleCoverage& coverage = coveragePtr ? *coveragePtr : kNoCoverage;
     if (synthesize) {
-        buildContinuousBars(filtered, tfMs, frame.currentBoundaryStartMs, coverage, maxColumns, m_continuousCandles);
+        const qint64 viewEnd = static_cast<qint64>(std::ceil(mapping.viewEndMs / tfMs) * tfMs);
+        buildContinuousBars(filtered, tfMs, std::min(carryBoundary, viewEnd), coverage, maxColumns, m_continuousCandles);
     }
     const auto& drawBars = synthesize ? m_continuousCandles : filtered;
     const int visibleCount = static_cast<int>(drawBars.size());
