@@ -31,7 +31,7 @@ struct CameraInputs {
 
 Cameras camerasFor(const CameraInputs& camera);
 chart_raster::RasterCamera glidePart(const chart_raster::RasterCamera& from, const chart_raster::RasterCamera& end,
-                                     double anchorTime, PriceAnchor priceAnchor, double progress, bool holding);
+                                     double anchorTime, double anchorPrice, double progress, bool holding);
 
 class ChartCamera {
 public:

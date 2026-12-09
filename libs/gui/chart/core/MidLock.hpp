@@ -31,9 +31,8 @@ public:
     bool enabled() const { return enabled_; }
     void setEnabled(bool on);
     void release(const char* reason);
-    // A price gesture/glide owns the picture while held; the pending spring resumes
-    // when it releases, without polling a coverage hold that is waiting for a tick.
-    bool moving() const { return moving_ && !held(); }
+    // True while the spring needs frames (the shell's polish loop runs).
+    bool moving() const { return moving_; }
     // A book top or trade arrived: wakes the spring when the target left the dead band.
     void targetChanged();
     void advance(qint64 nowMs);

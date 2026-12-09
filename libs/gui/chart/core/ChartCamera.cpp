@@ -38,33 +38,17 @@ chart_raster::RasterInputs ChartCamera::rasterInputs(const FrameViewportSnapshot
 
 // What a glide draws on its axis this frame (without a drag): its end while holding.
 chart_raster::RasterCamera glidePart(const chart_raster::RasterCamera& from, const chart_raster::RasterCamera& end,
-                                     double anchorTime, PriceAnchor anchor, double progress, bool holding) {
-  return holding ? end : chart_raster::glideRaster(from, end, anchorTime, anchor.price, progress, anchor.yLogical);
-}
-
-PriceAnchor coverageGlideAnchor(const AxisGlide& g, const chart_raster::RasterCamera& surface) {
-  auto anchor = g.priceAnchor;
-  const auto from = chart_raster::onSurface(g.from, surface.dpr, surface.widthDev, surface.heightDev);
-  const auto end = chart_raster::onSurface(g.end, surface.dpr, surface.widthDev, surface.heightDev);
-  const double firstRow = from.pxPerPrice() * surface.tick, lastRow = end.pxPerPrice() * surface.tick;
-  if (firstRow > chart_raster::kMinCoverageRowPx && lastRow < chart_raster::kMinCoverageRowPx) {
-    // Capture at the threshold, including subpixel landing interpolation. This is
-    // constant for the held portion, rather than following the floored intended view.
-    const double entry = std::log(chart_raster::kMinCoverageRowPx / firstRow) / std::log(lastRow / firstRow);
-    const auto shown = glidePart(from, end, g.anchorTime, anchor, entry, false);
-    anchor.price = shown.priceAtYDev(anchor.yLogical * surface.dpr);
-  }
-  return anchor;
+                                     double anchorTime, double anchorPrice, double progress, bool holding) {
+  return holding ? end : chart_raster::glideRaster(from, end, anchorTime, anchorPrice, progress);
 }
 
 // A frame never draws rows thinner than the display's coverage loop covers: before a
 // coarser tick commits, a zoom-out glide or gesture waits at that scale, its anchor kept.
 chart_raster::RasterCamera withinCoverage(const chart_raster::RasterCamera& drawn, const ZoomGlideState& glide,
                                           const chart_raster::RasterInputs& in) {
-  if (!drawn.valid || drawn.rowPxF >= chart_raster::kMinCoverageRowPx) return drawn;
-  const auto anchor = glide.gesture && glide.gesturePrice ? glide.gesturePriceAnchor : coverageGlideAnchor(glide.price, drawn);
-  const double dy = std::isfinite(in.dragLogicalPx.y()) ? double(std::llround(in.dragLogicalPx.y() * drawn.dpr)) : 0;
-  return chart_raster::withMinRows(drawn, chart_raster::kMinCoverageRowPx, anchor.price, anchor.yLogical * drawn.dpr + dy);
+  const double anchor = glide.price.active ? glide.price.anchorPrice
+                                           : in.maxPrice - in.anchorFracY * (in.maxPrice - in.minPrice);
+  return chart_raster::withMinRows(drawn, 1.0 / double(chart_raster::kCoverageCellsPerAxis - 1), anchor);
 }
 
 Cameras camerasFor(const CameraInputs& camera) {
@@ -105,7 +89,7 @@ Cameras camerasFor(const CameraInputs& camera) {
     }
     // Translate the composed picture: clipping each endpoint first would change
     // the drag distance as the glide approaches zero.
-    return chart_raster::shiftedRaster(glidePart(baseFrom, baseEnd, g.anchorTime, g.priceAnchor, g.progress, g.holding), dx, dy);
+    return chart_raster::shiftedRaster(glidePart(baseFrom, baseEnd, g.anchorTime, g.anchorPrice, g.progress, g.holding), dx, dy);
   };
   const auto timeCam = axis(glide_.time, true, gestureTime);
   const auto priceCam = axis(glide_.price, false, gesturePrice);

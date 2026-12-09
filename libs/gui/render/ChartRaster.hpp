@@ -94,7 +94,6 @@ inline constexpr double kWholeRowTolerancePx = 1e-4;
 // view (stepPixels holds P = 2 down to r = 1.4), so a glide from it needs at most 1.43
 // times the footprint of the same glide from whole rows: eight covers that margin.
 inline constexpr int kCoverageCellsPerAxis = 8;
-inline constexpr double kMinCoverageRowPx = 1.0 / double(kCoverageCellsPerAxis - 1);
 // A price axis rests free only with rows of at least one device pixel, as thin as the
 // whole rows of a rest camera: a glide from it to a rung one preset away (ratio <= 2.5)
 // then draws rows of at least 0.4 px, inside the coverage loop. Finer stored spans rest
@@ -124,14 +123,11 @@ RasterCamera continuousRaster(const RasterInputs &in);
 // and price) moves linearly from where `from` draws it to where `to` draws it, at
 // eased progress e. e >= 1 returns `to` exactly (the landing frame is the rest frame).
 // A `from` on another surface (another device pixel ratio) is first put on `to`'s.
-// A separate shown y preserves the cursor when `from` is an intended start whose
-// origin has already yielded to zero; ordinary raster glides use `from`'s own y.
 RasterCamera glideRaster(const RasterCamera &from, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
-                         double e, std::optional<double> shownAnchorYLogical = std::nullopt);
+                         double e);
 // A drawn camera whose rows (device px at its tick) are thinner than minRowPx draws rows of
-// minRowPx instead, keeping the captured shown price at its screen y (free form).
-// The anchor is independent of the intended camera's origin, which may have floored.
-RasterCamera withMinRows(RasterCamera camera, double minRowPx, double anchorPrice, double anchorYDev);
+// minRowPx instead, `anchorPrice` kept where it was drawn (free form).
+RasterCamera withMinRows(RasterCamera camera, double minRowPx, double anchorPrice);
 // A camera moved by whole device pixels (dx right, dy down), its free form included.
 RasterCamera shiftedRaster(RasterCamera camera, double dxDev, double dyDev);
 // A camera expressed on another surface (device pixel ratio and device size): the

@@ -242,8 +242,7 @@ void ZoomController::zoomClicks(int clicks, double x, double y, bool time, bool 
   postZoom(zoomPrice);
   // A new glide from what is drawn on every axis whose end the click changed (the auto
   // price fit of the new time window included); the other axis is left as it is.
-  controller_.zoomGlide().startAxisGlides(anchoredStart(drawn, shown, at, ap), restBefore, at,
-      {ap, shown.yDev(ap) / shown.dpr}, false, false);
+  controller_.zoomGlide().startAxisGlides(anchoredStart(drawn, shown, at, ap), restBefore, at, ap, false, false);
 }
 
 // A click ends a gesture. On an axis the click zooms its rung replaces the release's (which
@@ -292,7 +291,6 @@ void ZoomController::applyContinuousView(const chart_raster::RasterCamera& cam, 
     if (priceJoins) getViewState()->adoptShownPriceSpan(hi - lo);
     hi = ap + fracY * span;
     lo = hi - span;
-    controller_.glide().gesturePriceAnchor = PriceAnchor{ap, fracY * H / shown.dpr};
   }
   const auto anchor = getViewState()->rasterAnchor();
   getViewState()->setRasterAnchor(time ? fracX : anchor.fracX, price ? fracY : anchor.fracY);
@@ -421,8 +419,7 @@ void ZoomController::endZoomGesture(int clicks) {
   }
   // The gesture's axes glide from their continuous camera to the rung; the other axis
   // is left as it is.
-  controller_.zoomGlide().startAxisGlides(anchoredStart(from, shown, at, ap), restBefore, at,
-      {ap, shown.yDev(ap) / shown.dpr}, controller_.glide().gestureTime, controller_.glide().gesturePrice);
+  controller_.zoomGlide().startAxisGlides(anchoredStart(from, shown, at, ap), restBefore, at, ap, controller_.glide().gestureTime, controller_.glide().gesturePrice);
 }
 
 void ZoomController::wheelZoom(int angle, bool pixelDeltaNull, int phase, bool precise,

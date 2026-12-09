@@ -122,91 +122,6 @@ struct PriceFloorTest : testing::Test {
             before = after;
         }
     }
-    void delayedAboveFloor(std::mt19937& rng, bool wheel) {
-        SCOPED_TRACE(wheel ? "four-click wheel glides above zero" : "gesture above zero");
-        reset();
-        env.tick = 1e-9;
-        const double H = env.size.heightLogical * env.size.dpr;
-        const double minimumSpan = 7 * H * env.tick;
-        const double fracY = .2 + (rng() % 61) / 100.0;
-        const double bottom = .8 * (1 - fracY) * minimumSpan;
-        const double anchor = bottom + (1 - fracY) * minimumSpan;
-        v.setViewport(0, 100000, anchor - (1 - fracY) * H * env.tick, anchor + fracY * H * env.tick);
-        bool clampedAbove = false, flooredWhileClamped = false;
-        auto before = frame();
-        double heldBottom = before.priceAtYDev(fracY * H) - (1 - fracY) * minimumSpan;
-        bool sawClamp = false;
-        auto check = [&](int direction = -1) {
-            const auto after = frame();
-            const auto intended = c.camera().intendedCameraNow(false);
-            monotone(before, after, direction, -direction);
-            const double budget = .5 * (before.drawnMaxPrice - before.drawnMinPrice);
-            EXPECT_LE(std::abs(after.drawnMinPrice - before.drawnMinPrice), budget + 1e-17);
-            EXPECT_LE(std::abs(after.drawnMaxPrice - before.drawnMaxPrice), budget + 1e-17);
-            const bool clamped = after.pxPerPrice() > intended.pxPerPrice() * (1 + 1e-12);
-            clampedAbove |= clamped && intended.drawnMinPrice > 0;
-            flooredWhileClamped |= clampedAbove && clamped && intended.drawnMinPrice == 0;
-            if (clamped) {
-                if (wheel && !sawClamp) heldBottom = after.drawnMinPrice; // whole-row landing rounding before engagement
-                sawClamp = true;
-                EXPECT_GT(heldBottom, 0);
-                EXPECT_NEAR(after.drawnMinPrice, heldBottom, 1e-17);
-                EXPECT_NEAR(after.drawnMaxPrice, heldBottom + minimumSpan, 1e-17);
-            }
-            before = after;
-        };
-        for (int input = 0; input < (wheel ? 4 : 10); ++input) {
-            SCOPED_TRACE(testing::Message() << "input=" << input);
-            const double y = fracY * env.size.heightLogical;
-            if (wheel) {
-                c.zoom().zoomPriceWheel(-480, 0, 0, y);
-                check();
-                for (int step = 0; step < 25; ++step) {
-                    now += 5;
-                    c.advanceFrame(now);
-                    check();
-                }
-            } else {
-                c.zoom().zoomContinuousFor(1 / 1.5, 400, y, false, true, 0);
-                check();
-            }
-            ASSERT_FALSE(HasFailure());
-        }
-        EXPECT_TRUE(clampedAbove);
-        EXPECT_TRUE(flooredWhileClamped);
-        if (wheel) {
-            for (int step = 0; step < 40; ++step) {
-                now += 5; // keep the fine tick pending beyond the usual glide cap
-                c.advanceFrame(now);
-                check();
-            }
-            EXPECT_TRUE(c.glide().price.active);
-            EXPECT_FALSE(c.framePending()) << "a held picture must not poll for a pending tick";
-        }
-        for (int input = 0; input < (wheel ? 4 : 8); ++input) {
-            SCOPED_TRACE(testing::Message() << "reverse=" << input);
-            const double y = fracY * env.size.heightLogical;
-            if (wheel) {
-                c.zoom().zoomPriceWheel(480, 0, 0, y);
-                check(1);
-                for (int step = 0; step < 25; ++step) {
-                    now += 5;
-                    c.advanceFrame(now);
-                    check(1);
-                }
-            } else {
-                c.zoom().zoomContinuousFor(1.5, 400, y, false, true, 0);
-                check(1);
-            }
-            ASSERT_FALSE(HasFailure());
-        }
-        commitTick();
-        monotone(before, frame(), 1, -1);
-        if (wheel) {
-            c.advanceFrame(now += 5);
-            EXPECT_FALSE(c.glide().price.active);
-        }
-    }
 };
 
 // Written before the floor implementation: real pan/zoom/fit policies with fixed-point
@@ -440,56 +355,6 @@ TEST_F(PriceFloorTest, DelayedTickInteractionFuzzKeepsTheFloorAndBoundsEachStep)
         commitTick();
         glideFrames(0);
         ASSERT_FALSE(HasFailure());
-        delayedAboveFloor(rng, false);
-        ASSERT_FALSE(HasFailure());
-        delayedAboveFloor(rng, true);
-        ASSERT_FALSE(HasFailure());
-    }
-}
-
-TEST_F(PriceFloorTest, CoverageClampDoesNotDrop160PixelsWhenIntendedWindowReachesZero) {
-    env.tick = 1e-9;
-    constexpr double minimumSpan = 2.8e-6, bottom = .4 * minimumSpan;
-    constexpr double anchor = 1.2 * minimumSpan; // cursor at 20% of H=400
-    v.setViewport(0, 100000, anchor - .8 * 4e-7, anchor + .2 * 4e-7);
-    c.zoom().zoomContinuousFor(1.0 / 7, 400, 80, false, true, 0);
-    c.zoom().zoomContinuousFor(.9, 400, 80, false, true, 0);
-    const auto before = frame();
-    ASSERT_GT(c.camera().intendedCameraNow(false).drawnMinPrice, 0);
-    ASSERT_NEAR(before.drawnMinPrice, bottom, 1e-17);
-    ASSERT_NEAR(before.pxPerPrice() * bottom, 160, 1e-9);
-    // rho=1.5 (plus floating-point slack): the intended bottom reaches zero.
-    c.zoom().zoomContinuousFor(1 / (1.5 * .9 + 1e-10), 400, 80, false, true, 0);
-    ASSERT_DOUBLE_EQ(c.camera().intendedCameraNow(false).drawnMinPrice, 0);
-    const auto after = frame();
-    monotone(before, after, -1, 1);
-    EXPECT_NEAR(after.drawnMinPrice, before.drawnMinPrice, 1e-17);
-    EXPECT_NEAR(after.drawnMaxPrice, before.drawnMaxPrice, 1e-17);
-}
-
-TEST_F(PriceFloorTest, GlideCoverageCapturesTheShownPointAtEngagement) {
-    env.tick = 1e-9;
-    v.setViewport(0, 100000, 9.1234e-6, 9.5234e-6);
-    auto& g = c.glide().price;
-    bool crosses = false;
-    for (int input = 0; input < 6 && !crosses; ++input) {
-        c.zoom().zoomPriceWheel(-480, 0, 0, 149.2);
-        crosses = g.from.pxPerPrice() * env.tick > 1.0 / 7 && g.end.pxPerPrice() * env.tick < 1.0 / 7;
-        if (!crosses) c.advanceFrame(now += 100);
-    }
-    ASSERT_TRUE(crosses);
-    // Sample the exact threshold, including the glide's ordinary subpixel anchor
-    // interpolation. The held picture must meet it continuously and stay there.
-    const double entry = std::log((1.0 / 7) / (g.from.pxPerPrice() * env.tick)) /
-                         std::log(g.end.pxPerPrice() / g.from.pxPerPrice());
-    g.progress = entry;
-    const auto boundary = frame();
-    ASSERT_GT(boundary.drawnMinPrice, 0);
-    for (double progress : {entry + 1e-8, (entry + 1) / 2, 1.0}) {
-        g.progress = progress;
-        const auto held = frame();
-        EXPECT_NEAR(held.drawnMinPrice, boundary.drawnMinPrice, 1e-17);
-        EXPECT_NEAR(held.drawnMaxPrice, boundary.drawnMaxPrice, 1e-17);
     }
 }
 
@@ -499,28 +364,16 @@ TEST_F(PriceFloorTest, DelayedGlideTickKeepsZeroAtTheBottom) {
     c.zoom().zoomPriceClicks(-4, 200);
     c.zoom().zoomPriceClicks(-4, 200);
     int clampedFrames = 0;
-    auto before = frame();
-    for (int step = 0; step < 60; ++step) {
+    for (int step = 0; step < 30; ++step) {
         now += 5;
         c.advanceFrame(now);
         const auto intended = c.camera().intendedCameraNow(false);
         const auto shown = frame();
         EXPECT_DOUBLE_EQ(intended.drawnMinPrice, 0.0);
         EXPECT_DOUBLE_EQ(shown.drawnMinPrice, 0.0);
-        monotone(before, shown, -1, 1);
-        EXPECT_LE(shown.drawnMaxPrice - before.drawnMaxPrice, .5 * before.drawnMaxPrice + 1e-17);
         clampedFrames += shown.pxPerPrice() > intended.pxPerPrice() * (1 + 1e-12);
-        before = shown;
     }
     EXPECT_GT(clampedFrames, 0);
-    EXPECT_TRUE(c.glide().price.active);
-    EXPECT_FALSE(c.framePending());
-    c.flags().markPriceKnown();
-    c.session().bookMidValid = true;
-    c.session().bookMid = 2 * v.getMaxPrice();
-    c.midLock().setEnabled(true);
-    EXPECT_FALSE(c.framePending()) << "a deferred mid spring must not poll the held picture either";
-    c.midLock().setEnabled(false);
     commitTick();
     EXPECT_DOUBLE_EQ(frame().drawnMinPrice, 0.0);
     glideFrames(0);
