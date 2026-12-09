@@ -1,5 +1,6 @@
 #include "HeaderSvgIcon.hpp"
 #include "themes/HeaderMenuStyle.hpp"
+#include <QComboBox>
 #include <QFile>
 #include <QGuiApplication>
 #include <QHash>
@@ -55,6 +56,39 @@ QIcon headerMenuIcon(const QString &name, const QString &root) {
             icon.addPixmap(QPixmap::fromImage(image), mode);
         }
     return icon;
+}
+
+void addIconChoice(QComboBox *combo, const QString &name, const QString &icon, const QVariant &data,
+                   const QString &root) {
+    const QIcon pictured = headerMenuIcon(icon, root);
+    if (pictured.isNull()) {
+        combo->addItem(name, data);
+        return;
+    }
+    combo->setIconSize(QSize(headertokens::menuIconPx, headertokens::menuIconPx));
+    combo->addItem(pictured, QString(), data);
+    const int index = combo->count() - 1;
+    combo->setItemData(index, name, Qt::ToolTipRole);
+    combo->setItemData(index, name, Qt::AccessibleTextRole);
+    // The name this helper gave the combo, so a text item (a mixed combo) clears only that.
+    static constexpr char kNamed[] = "sentinelIconChoiceName";
+    const auto nameCurrent = [combo] {
+        const bool iconOnly = combo->currentIndex() >= 0 && combo->currentText().isEmpty();
+        const QString given = combo->property(kNamed).toString();
+        if (iconOnly) {
+            const QString current = combo->currentData(Qt::AccessibleTextRole).toString();
+            combo->setAccessibleName(current);
+            combo->setProperty(kNamed, current);
+        } else if (!given.isEmpty() && combo->accessibleName() == given) {
+            combo->setAccessibleName(QString());
+            combo->setProperty(kNamed, QString());
+        }
+    };
+    if (!combo->property("sentinelIconChoiceHooked").toBool()) {
+        combo->setProperty("sentinelIconChoiceHooked", true);
+        QObject::connect(combo, &QComboBox::currentIndexChanged, combo, nameCurrent);
+    }
+    nameCurrent();
 }
 
 HeaderSvgIcon::HeaderSvgIcon(QQuickItem *parent) : QQuickItem(parent) {

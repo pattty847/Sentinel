@@ -62,4 +62,14 @@ struct ControlVisibility {
 };
 ControlVisibility controlVisibility(const ModeState &mode);
 
+// The candle styles in ChartLookSettings' order (0 Candle, 1 Hollow, 2 Line): each one's name
+// and its icon in the owner's set (resources/icons/header/color/<icon>.svg). The header's
+// Candles menu and the settings dialog's Style combo both show them.
+struct CandleStyleChoice {
+    const char *name;
+    const char *icon;
+};
+inline constexpr CandleStyleChoice kCandleStyles[] = {
+    {"Candle", "candles"}, {"Hollow", "candles-hollow"}, {"Line", "candles-line"}};
+
 } // namespace chartheader

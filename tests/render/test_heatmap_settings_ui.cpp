@@ -64,6 +64,8 @@
 #include <QSpinBox>
 #include <QSlider>
 #include <QStyleOption>
+#include <QIcon>
+#include <QPixmap>
 #include <QStyle>
 #include <QLabel>
 #include <QToolButton>
@@ -2576,11 +2578,17 @@ TEST(HeatmapSettingsDialogLook, EveryComboFitsEveryChoiceAndPagesFitTheViewport)
     dialog.show();
     QCoreApplication::processEvents();
 
-    const auto checkCombo = [](QComboBox *combo) {
+    // A choice is its text plus its icon and Qt's 4 px gap; an icon-only choice is the icon.
+    int iconChoices = 0;
+    const auto checkCombo = [&iconChoices](QComboBox *combo) {
         SCOPED_TRACE(combo->objectName().toStdString());
         int longest = 0;
-        for (int i = 0; i < combo->count(); ++i)
-            longest = std::max(longest, combo->fontMetrics().horizontalAdvance(combo->itemText(i)));
+        for (int i = 0; i < combo->count(); ++i) {
+            const bool icon = !combo->itemIcon(i).isNull();
+            iconChoices += icon && combo->itemText(i).isEmpty();
+            longest = std::max(longest, combo->fontMetrics().horizontalAdvance(combo->itemText(i))
+                                            + (icon ? combo->iconSize().width() + 4 : 0));
+        }
         longest = std::max(longest, combo->fontMetrics().horizontalAdvance(combo->placeholderText()));
         QStyleOptionComboBox option;
         option.initFrom(combo);
@@ -2617,11 +2625,57 @@ TEST(HeatmapSettingsDialogLook, EveryComboFitsEveryChoiceAndPagesFitTheViewport)
         }
     }
     EXPECT_GT(checked, 10);
+    EXPECT_GE(iconChoices, 3) << "the candle Style combo's icon-only choices are measured";
+    {
+        auto *style = child<QComboBox>(dialog, "candleStyle");
+        QStyleOptionComboBox option;
+        option.initFrom(style);
+        const int need = style->style()->sizeFromContents(QStyle::CT_ComboBox, &option,
+                                                          QSize(style->iconSize().width() + 4, 24), style).width();
+        EXPECT_EQ(style->width(), need <= 64 ? 64 : need <= 96 ? 96 : 128)
+            << "icon-only: the narrowest preferred width that holds the icon (need " << need << ")";
+    }
 
     chartheader::TickSelectorState loading;
     loading.enabled = true;
     dialog.setTickSelectorState(loading); // Also cover the other empty-state placeholder.
     checkCombo(child<QComboBox>(dialog, "manualTick"));
+}
+
+// A choice's icon counts toward its combo's width (Qt draws it before the text, 4 px apart):
+// text that just fits a preferred width no longer fits once an icon goes in front of it, and
+// the field grows to hold both.
+TEST(HeatmapSettingsDialogLook, FieldWidthCountsAChoicesIcon) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *page = child<QComboBox>(dialog, "candleStyle")->parentWidget(); // the dialog's field style
+    QComboBox combo(page);
+    combo.setIconSize(QSize(16, 16));
+    combo.ensurePolished();
+    const auto styled = [&](int content) {
+        QStyleOptionComboBox option;
+        option.initFrom(&combo);
+        return combo.style()->sizeFromContents(QStyle::CT_ComboBox, &option, QSize(content, 24), &combo).width();
+    };
+    // The longest text that still fits 96 px with no icon.
+    QString text = "W";
+    while (styled(combo.fontMetrics().horizontalAdvance(text + "W")) <= 96) text += "W";
+    combo.addItem(text);
+    ASSERT_EQ(HeatmapSettingsDialog::fieldWidth(&combo), 96) << "the text alone fits 96 px";
+    const int withIcon = styled(combo.fontMetrics().horizontalAdvance(text) + 16 + 4);
+    ASSERT_GT(withIcon, 96);
+    QPixmap pixmap(16, 16);
+    pixmap.fill(Qt::red);
+    combo.setItemIcon(0, QIcon(pixmap));
+    EXPECT_GE(HeatmapSettingsDialog::fieldWidth(&combo), withIcon) << "icon and text both fit";
+    // Icon-only: the icon alone, in the narrowest preferred width that holds it.
+    combo.clear();
+    combo.addItem(QIcon(pixmap), QString());
+    const int iconOnly = styled(16 + 4);
+    EXPECT_GE(HeatmapSettingsDialog::fieldWidth(&combo), iconOnly) << "the icon is not clipped";
+    EXPECT_EQ(HeatmapSettingsDialog::fieldWidth(&combo), iconOnly <= 64 ? 64 : iconOnly <= 96 ? 96 : 128)
+        << "the narrowest preferred width that holds it";
 }
 
 // SET-7: the dialog is resizable and opens at the size it was left at.
