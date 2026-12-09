@@ -33,7 +33,10 @@ LevelRun revisit(int64_t row, int64_t fromMs, std::span<const TimelinePeriod> ti
                 out.end = LevelEnd::Touched;
                 return out;
             }
-            if (state == MinuteState::Unrecorded || state == MinuteState::Partial) return unresolved(t);
+            // A partially recorded minute with recorded trades counts by its recorded range: on
+            // recorded BTC days whole hours are Partial (a capture gap of seconds marks the
+            // hour), and calling every one of them unknown ends nearly every line within a day.
+            if (state == MinuteState::Unrecorded || (state == MinuteState::Partial && !range)) return unresolved(t);
             if (state == MinuteState::Live && !range) {
                 if (!pending) pending = t;
                 continue;

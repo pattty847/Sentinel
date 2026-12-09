@@ -56,9 +56,11 @@ TEST(ProfileLevels, DataGapsAreUnresolvedNeverNaked) {
     const std::vector<Slab> hole{periodSlab(P, {{0, {{110, 1}}}, {9, {{100, 1}}}}, MinuteState::Complete,
                                             {{4, MinuteState::Unrecorded}})};
     EXPECT_EQ(revisit(100, P, timeline(hole)), (LevelRun{100, P, P + 4 * MinuteMs, LevelEnd::Unresolved}));
-    // A partially recorded minute that misses the row is unknown; one that hits it is a touch.
-    const std::vector<Slab> partial{periodSlab(P, {{2, {{110, 1}}}}, MinuteState::Complete, {{2, MinuteState::Partial}})};
-    EXPECT_EQ(revisit(100, P, timeline(partial)), (LevelRun{100, P, P + 2 * MinuteMs, LevelEnd::Unresolved}));
+    // A partially recorded minute with no recorded trade is unknown; one with trades counts by
+    // its recorded range (a miss passes, a hit is a touch).
+    const std::vector<Slab> partial{periodSlab(P, {{2, {{110, 1}}}}, MinuteState::Complete,
+                                               {{2, MinuteState::Partial}, {6, MinuteState::Partial}})};
+    EXPECT_EQ(revisit(100, P, timeline(partial)), (LevelRun{100, P, P + 6 * MinuteMs, LevelEnd::Unresolved}));
     const std::vector<Slab> partialHit{periodSlab(P, {{2, {{100, 1}}}}, MinuteState::Complete, {{2, MinuteState::Partial}})};
     EXPECT_EQ(revisit(100, P, timeline(partialHit)).end, LevelEnd::Touched);
     // An unloaded stretch (live minutes without data) followed by data is a gap, not quiet.

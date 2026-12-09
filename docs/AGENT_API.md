@@ -80,7 +80,8 @@ parser for quantities beyond 2^53. Both measures use the same 70% paired-row val
 profile's end), `toMs` and `end`. `touched`: `toMs` is the start of the first later minute whose
 low-high range contains the row. `open`: no loaded later minute touched it; `toMs` is the end of the
 known data. `unresolved`: before any touch the scan met a minute it cannot see (unrecorded, partially
-recorded, or not loaded yet); `toMs` is that minute's start. The scan reads only the published
+recorded with no recorded trade, or not loaded yet); `toMs` is that minute's start. A partially
+recorded minute with trades counts by its recorded range. The scan reads only the published
 sessions' slabs (the visible window plus one session each side), never a summary or a fetch. The
 developing profile (ending after the newest traded minute) has no naked levels.
 

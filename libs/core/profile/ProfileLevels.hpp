@@ -2,9 +2,10 @@
 // Naked levels: a profile's POC (or VAH/VAL) price carried right from the profile's end until
 // the first later minute whose traded range [low, high] touches it. The scan reads only slabs
 // the caller already holds (their minute extrema and minute coverage), never a summary or a
-// fetch. A minute that is not known (unrecorded, partially recorded and missing the row, or a
-// past minute that has not loaded) ends the scan as Unresolved: a level is never called naked
-// across data it has not seen. Trailing minutes with no data yet (the live edge) leave it Open.
+// fetch. A minute that is not known (unrecorded, partially recorded with no recorded trade, or
+// a past minute that has not loaded) ends the scan as Unresolved: a level is never called
+// naked across a minute it has not seen. A partially recorded minute with trades counts by
+// its recorded low-high range. Trailing minutes with no data yet (the live edge) leave it Open.
 #include "ProfileSlab.hpp"
 #include "ProfileTypes.hpp"
 #include <span>
