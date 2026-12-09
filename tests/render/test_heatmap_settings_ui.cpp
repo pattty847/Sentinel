@@ -8,6 +8,7 @@
 #include "UnifiedGridRenderer.h"
 #include "../support/TestPaths.hpp"
 #include "config/TooltipHelp.hpp"
+#include "config/AgentHostMode.hpp"
 #include "../servermodel/FakeChunkTransport.hpp"
 #include "render/heatmap/HeatmapDataService.hpp"
 #include "render/CandlestickOverlayItem.hpp"
@@ -78,6 +79,7 @@
 #include "render/TradeBubbleOverlayItem.hpp"
 #include "chart/layers/ChartStack.hpp"
 #include <QFile>
+#include <QFileInfo>
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QQmlComponent>
@@ -106,6 +108,12 @@ using heatmap::HeatmapChartSettings;
 using heatmap::HeatmapSettingsModel;
 using heatmap::HeatmapSettingsStore;
 constexpr uint64_t MiB = 1ull << 20;
+QString isolatedSettingsPath;
+void restoreIsolatedSettings() {
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, isolatedSettingsPath);
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolatedSettingsPath);
+}
 
 // A temporary INI-backed store; reload() reads the file through a second
 // QSettings, as a restarted process would.
@@ -149,6 +157,71 @@ QJsonArray stopsJson(std::initializer_list<std::pair<double, const char *>> stop
 }
 
 // ------------------------------------------------------------- persistence
+TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangingNormalDefaults) {
+    TempStore normal;
+    HeatmapSettingsModel normalModel(normal.store, "main", normal.config);
+    normalModel.selectSymbol("BTC-USD");
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 0.05);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 50.0);
+    normalModel.notePrice("BTC-USD", 200'000.0);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 0.025);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 25.0);
+    normalModel.noteVisibleLiquidity("BTC-USD", 1.0, 100.0);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMin, 1.0);
+    EXPECT_DOUBLE_EQ(normalModel.settings().sensitivityMax, 100.0);
+
+    TempStore injected;
+    HeatmapSettingsModel injectedModel(injected.store, "agent", injected.config, nullptr, true);
+    injectedModel.selectSymbol("BTC-USD");
+    EXPECT_DOUBLE_EQ(injectedModel.settings().sensitivityMin, 0.5);
+    EXPECT_DOUBLE_EQ(injectedModel.settings().sensitivityMax, 100.0);
+
+    QTemporaryDir session;
+    ASSERT_TRUE(session.isValid());
+    QString error;
+    ASSERT_TRUE(AgentHostMode::activate(session.path(), {}, &error)) << qPrintable(error);
+    const auto resetHost = qScopeGuard([] {
+        AgentHostMode::resetForTests();
+        restoreIsolatedSettings();
+    });
+    QSettings hostSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
+    EXPECT_TRUE(hostSettings.fileName().startsWith(QFileInfo(session.path()).canonicalFilePath() + "/settings/"));
+    HeatmapSettingsStore hostStore(hostSettings);
+    HeatmapSettingsModel hostModel(hostStore, "main", normal.config, nullptr, true);
+    hostModel.selectSymbol("BTC-USD");
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 0.5);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 100.0);
+    hostModel.notePrice("BTC-USD", 200'000.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 0.25);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 50.0);
+    hostModel.noteVisibleLiquidity("BTC-USD", 1.0, 100.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 5.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 200.0);
+    auto normalLook = heatmap::settingsJson(normalModel.settings());
+    auto hostLook = heatmap::settingsJson(hostModel.settings());
+    for (const auto *key : {"sensitivityMin", "sensitivityMax"}) {
+        normalLook.remove(key);
+        hostLook.remove(key);
+    }
+    EXPECT_EQ(hostLook, normalLook);
+    hostModel.selectSymbol("ETH-USD");
+    ASSERT_TRUE(hostModel.apply({{"sensitivityMin", 2.0}, {"sensitivityMax", 80.0}}, false).isEmpty());
+    hostModel.noteVisibleLiquidity("ETH-USD", 1.0, 100.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMin, 2.0);
+    EXPECT_DOUBLE_EQ(hostModel.settings().sensitivityMax, 80.0);
+}
+
+TEST(HeatmapSettingsModelTest, AgentHostProfileRestoresTheSuiteSettingsPath) {
+    const auto restore = qScopeGuard([] { restoreIsolatedSettings(); });
+    ASSERT_EQ(QSettings::defaultFormat(), QSettings::IniFormat);
+    ASSERT_FALSE(isolatedSettingsPath.isEmpty());
+    for (const auto scope : {QSettings::UserScope, QSettings::SystemScope}) {
+        QSettings settings(QSettings::defaultFormat(), scope, "Sentinel", "SentinelTerminal");
+        EXPECT_TRUE(settings.fileName().startsWith(isolatedSettingsPath + "/"))
+            << qPrintable(settings.fileName());
+    }
+}
+
 TEST(HeatmapSettingsModelTest, PersistsPerChart) {
     TempStore t;
     HeatmapSettingsModel main(t.store, "main", t.config), other(t.store, "other", t.config);
@@ -3606,8 +3679,8 @@ TEST_F(HeatmapChartUi, LiveMinIntervalReachesTheController) {
 int main(int argc, char **argv) {
     // Renderer-owned style stores use the process default; keep these isolated too.
     QTemporaryDir styleSettings;
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, styleSettings.path());
+    isolatedSettingsPath = QFileInfo(styleSettings.path()).canonicalFilePath();
+    restoreIsolatedSettings();
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     Q_INIT_RESOURCE(sentinel_svg_resources); // the dialog's checkbox tick and field chevrons

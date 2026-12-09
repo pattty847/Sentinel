@@ -122,6 +122,8 @@ The GUI host defaults to the main checkout build. `scripts/dev/gui-shot.sh launc
 
 Under `--agent-host`, every successful dock change is written immediately to the dedicated `gui-host/profile/docks.ini` file and restored after the next hosted window installs its layout. All other QSettings start fresh in each `<session>/settings` directory; screenshots stay in `<session>/screenshots`. `scripts/dev/gui-shot.sh profile-reset` deletes only the dock file while the GUI is stopped, or `launch --fresh-profile` deletes it before starting. In the owner's normal GUI, dock API changes affect the current session; QSettings changes only when the request includes `"persist":true`. A transient dock API change is excluded from the normal `_last_session` layout saved at close unless the owner manually toggles that dock afterward.
 
+The agent-host heatmap look starts with a low-liquidity filter and a less sensitive colour range. Before a symbol's price is known, its range is 0.5 to 100 base-asset units; with a price, the range is $50,000 to $10,000,000 in notional, divided by that price. Once visible liquidity is measured, the low end is at least 5% of the visible high and the high end is twice the visible high; cells below the low end are hidden. These defaults apply only to fresh agent-host sessions. The owner's normal automatic range is unchanged. `POST /api/v1/heatmap/settings` can still change `sensitivityMin` and `sensitivityMax` afterward; saved per-symbol edits take precedence within that session. The settings file stays under `<session>/settings` and is never read from or written to the owner's preferences.
+
 ```sh
 scripts/dev/gui-shot.sh docks list
 scripts/dev/gui-shot.sh docks focus heatmap

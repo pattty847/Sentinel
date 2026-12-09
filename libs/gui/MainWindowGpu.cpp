@@ -127,7 +127,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         QString::fromStdString(clientConfig.server.port),
         QString::fromStdString(clientConfig.server.caFile));
     m_heatmapSettings = std::make_unique<heatmap::HeatmapSettingsModel>(m_heatmapSettingsStore, "main",
-                                                                         clientConfig.heatmap);
+                                                                         clientConfig.heatmap, nullptr,
+                                                                         AgentHostMode::active());
     m_heatmapControls = new HeatmapChartControls(m_heatmapSettings.get(), this);
     // Attach BEFORE connect: the adapter learns connection state only from the
     // signal, and subscribe immediately pushes availability. No chart/controller
