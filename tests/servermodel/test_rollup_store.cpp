@@ -12,10 +12,12 @@
 #include <QDateTime>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -136,6 +138,24 @@ protected:
 };
 
 TEST(RollupStoreDayKey, UsesUtcDatesAcrossLeapDayAndYearEnd) {
+    const bool hadTimeZone = qEnvironmentVariableIsSet("TZ");
+    const QByteArray oldTimeZone = qgetenv("TZ");
+    auto restoreTimeZone = qScopeGuard([&] {
+        if (hadTimeZone) qputenv("TZ", oldTimeZone);
+        else qunsetenv("TZ");
+#if defined(_WIN32)
+        _tzset();
+#else
+        tzset();
+#endif
+    });
+    ASSERT_TRUE(qputenv("TZ", "America/New_York"));
+#if defined(_WIN32)
+    _tzset();
+#else
+    tzset();
+#endif
+
     QTemporaryDir temp;
     ASSERT_TRUE(temp.isValid());
     RollupStore::Options options;
