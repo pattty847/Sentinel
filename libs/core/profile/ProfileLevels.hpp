@@ -39,6 +39,9 @@ struct NakedLevels {
     bool operator==(const NakedLevels&) const = default;
 };
 
+// Whether `range` (exact traded prices) contains the level price, inclusive. Exact for any
+// int64 prices.
+bool containsPrice(const std::optional<PriceRange>& range, int64_t price2);
 // `timeline` is chronological and contiguous-or-holed; a hole between entries is unknown.
 // The scan starts at the period containing fromMs (a binary search), walks minutes only in
 // slabs whose price extent contains the price or that are not complete, and skips the rest

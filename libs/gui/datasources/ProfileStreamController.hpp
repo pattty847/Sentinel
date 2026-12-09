@@ -28,6 +28,11 @@ public:
     void clearSelection();
     // Naked levels on or off: the worker scans revisits only while on.
     void setLevels(bool on);
+    // Compose again with unchanged inputs: a session finished by the clock alone (naked levels
+    // go only to finished sessions). Cached folds are reused.
+    void recompose() { schedule(); }
+    // The worker's clock for finished sessions (empty: the wall clock); tests inject one.
+    void setClock(std::function<int64_t()> clock);
     void unsubscribe(const QString& symbol);
     void onDisconnected();
     void onServerConfigReceived();

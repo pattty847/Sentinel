@@ -1,6 +1,7 @@
 #include "ProfileTestHelpers.hpp"
 #include "profile/ProfileLevels.hpp"
 #include <gtest/gtest.h>
+#include <limits>
 #include <map>
 
 using namespace profile_test;
@@ -131,3 +132,11 @@ TEST(ProfileLevels, TouchIsTheDrawnPriceInsideTheMinutesExactRangeNotTheRow) {
     EXPECT_EQ(scan(Level::Poc, below), (LevelRun{100, 20100, P, 2 * P, LevelEnd::Open}));
 }
 
+TEST(ProfileLevels, PriceContainmentIsExactAtTheInt64Limits) {
+    constexpr auto Max = std::numeric_limits<int64_t>::max();
+    // Doubling the high passes INT64_MAX; the price is still inside the range.
+    EXPECT_TRUE(containsPrice(PriceRange{1, Max / 2 + 10}, 100));
+    EXPECT_TRUE(containsPrice(PriceRange{Max / 2, Max}, Max - 1));
+    EXPECT_FALSE(containsPrice(PriceRange{Max / 2 + 10, Max}, Max)) << "twice the low is above every int64";
+    EXPECT_FALSE(containsPrice(std::nullopt, 0));
+}

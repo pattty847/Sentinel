@@ -29,6 +29,7 @@ void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
     });
     liveBoundary_.setSingleShot(true);
     QObject::connect(&liveBoundary_, &QTimer::timeout, &connections_, [this, &feed, visibility = QPointer<LayerVisibility>(&visibility)] {
+        feed.recompose(); // the finished session becomes eligible for naked levels
         armLiveBoundary(feed.data());
         if (visibility && visibility->requestUpdate) visibility->requestUpdate();
     });
@@ -37,7 +38,8 @@ void ProfileLayer::bind(ProfileFeed& feed, LayerVisibility& visibility) {
 }
 void ProfileLayer::armLiveBoundary(const ProfileSnapshotPtr& snapshot) {
     // GUI thread. An idle chart must still redraw when the wall clock leaves the live session,
-    // so the live mark moves to the new day (or clears) at midnight without new data or input.
+    // so the live mark moves to the new day (or clears) at midnight without new data or input,
+    // and the worker composes again so the finished session gets its naked levels.
     liveBoundary_.stop();
     if (!presentation_.enabled || !snapshot) return;
     const int64_t now = presentation_.clock ? presentation_.clock() : QDateTime::currentMSecsSinceEpoch();

@@ -3,11 +3,10 @@
 #include <algorithm>
 
 namespace sentinel::profile {
-namespace {
-bool contains(const std::optional<PriceRange>& range, int64_t price2) {
-    return range && 2 * range->low <= price2 && price2 <= 2 * range->high;
+bool containsPrice(const std::optional<PriceRange>& range, int64_t price2) {
+    // Doubled extrema can pass INT64_MAX for accepted prices: compare in 128 bits.
+    return range && __int128(range->low) * 2 <= price2 && price2 <= __int128(range->high) * 2;
 }
-} // namespace
 
 int64_t levelPrice2(Level level, int64_t row, int64_t tick) {
     const auto edge = level == Level::Vah ? detail::add(row, 1) : row;
@@ -36,7 +35,7 @@ LevelRun revisit(int64_t row, int64_t price2, int64_t fromMs, std::span<const Ti
         if (end <= cursor) continue;
         if (period.startMs > cursor || !period.slab) return unresolved(cursor);
         const auto& d = period.slab->data();
-        if (!pending && d.coverage.isComplete() && !contains(d.priceExtent, price2)) {
+        if (!pending && d.coverage.isComplete() && !containsPrice(d.priceExtent, price2)) {
             cursor = end;
             continue;
         }
@@ -45,7 +44,7 @@ LevelRun revisit(int64_t row, int64_t price2, int64_t fromMs, std::span<const Ti
             const auto t = period.startMs + int64_t(i) * MinuteMs;
             const auto& prices = d.minutePrices[i];
             const auto state = d.minuteStates[i];
-            if (contains(prices, price2)) {
+            if (containsPrice(prices, price2)) {
                 if (pending) return unresolved(t);
                 out.toMs = t;
                 out.end = LevelEnd::Touched;

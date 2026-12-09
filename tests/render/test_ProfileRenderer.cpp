@@ -667,6 +667,8 @@ TEST(ProfileLevels, PriceTextIsTheScannedPriceWithTheTickDecimals) {
     EXPECT_EQ(text(L::Poc, 12345, "ETH-USD"), "2,469.1");
     EXPECT_EQ(text(L::Poc, 12345, "SOL-USD"), "123.455") << "a centre between two ticks takes one more decimal";
     EXPECT_EQ(text(L::Val, 7, "DOGE-USD"), "0.00007");
+    EXPECT_EQ(text(L::Poc, 7, "PEPE-USD"), "0.000000075");
+    EXPECT_EQ(text(L::Poc, 5'000'000'000, "PEPE-USD"), "50.000000005") << "twice * 10^9 passes INT64_MAX";
 }
 TEST(ProfileLevels, LinesEndWhereTheScanEndedAndOpenOnesReachThePaneEdge) {
     using E = p::LevelEnd; using L = p::Level;
