@@ -43,6 +43,7 @@ void ProfileFeed::setController(ProfileStreamController* controller) {
     disconnect(changed_);
     controller_ = controller;
     if (controller_) changed_ = connect(controller_, &ProfileStreamController::profilesChanged, this, &ProfileFeed::profilesChanged);
+    applyLevels();
     refresh(); emit profilesChanged();
 }
 void ProfileFeed::bind(ChartViewController& view) {
@@ -91,7 +92,13 @@ void ProfileFeed::setLookSettings(ProfileLookSettings* look) {
     if (!look_) return;
     // The session unit selects new calendar specs; squares and measure re-fold cached data.
     connect(look_, &ProfileLookSettings::sessionChanged, this, [this] { if (look_) setUnit(look_->unit()); });
+    connect(look_, &ProfileLookSettings::changed, this, &ProfileFeed::applyLevels);
     setUnit(look_->unit());
+    applyLevels();
+}
+void ProfileFeed::applyLevels() {
+    // The worker scans naked levels only while they are drawn.
+    if (controller_) controller_->setLevels(look_ && look_->naked() != QLatin1String("off"));
 }
 const ProfileLookSettings* ProfileFeed::lookSettings() const { return look_; }
 QString ProfileFeed::measure() const { return look_ ? look_->measure() : QStringLiteral("time"); }

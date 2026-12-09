@@ -26,6 +26,8 @@ public:
     static std::vector<sentinel::profile::ProfileSpec> specs(int64_t from, int64_t to, const QTimeZone&,
                                                            SessionCalendar::Unit);
     void clearSelection();
+    // Naked levels on or off: the worker scans revisits only while on.
+    void setLevels(bool on);
     void unsubscribe(const QString& symbol);
     void onDisconnected();
     void onServerConfigReceived();
@@ -60,5 +62,6 @@ private:
     std::vector<std::string> titles_; // one per spec
     QTimer timer_, retry_;
     int retryMs_ = 100;
+    bool levels_ = false;
     bool configReady_ = false, availabilityReady_ = false, composing_ = false, dirty_ = false;
 };

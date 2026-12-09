@@ -30,6 +30,11 @@ struct RowRange {
     int64_t lowRow = 0, highRow = 0; // Inclusive absolute rows, floor(price / tick).
     bool operator==(const RowRange&) const = default;
 };
+// Inclusive traded prices in integer priceScale units.
+struct PriceRange {
+    int64_t low = 0, high = 0;
+    bool operator==(const PriceRange&) const = default;
+};
 enum class MinuteState { Complete, Unrecorded, Live, Partial };
 struct Coverage {
     int64_t complete = 0, unrecorded = 0, live = 0, partial = 0;

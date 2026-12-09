@@ -38,9 +38,10 @@ struct LevelFrame {
     QRectF surface, pane;
     double rightInsetPx = 0; // kept free at the pane's right edge (the squares' level tags)
 };
-// The price text of an absolute fixed-tick row's low edge, with thousands separators and the
-// tick's decimals: row 4765 on BTC's $10 tick -> "47,650".
-std::string levelPrice(int64_t row, const sentinel::profile::Grid& grid);
+// The text of a level price (LevelRun::price2, twice the price in integer units), with
+// thousands separators and the tick's decimals (one more for a centre between two ticks):
+// BTC row 4765's POC -> "47,655".
+std::string levelPrice(int64_t price2, const sentinel::profile::Grid& grid);
 // Lines and tag rects for the visible profiles; `tagWidth` measures a tag's text in px.
 std::vector<LevelMark> layoutLevels(const ProfileSnapshot&, const Presentation&, const LevelFrame&,
                                     const std::function<double(const std::string&)>& tagWidth);

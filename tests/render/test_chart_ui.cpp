@@ -587,6 +587,31 @@ TEST(ChartHeader, MpOptionsMenuHoldsEverySectionAndFitsAt1920) {
     ASSERT_EQ(squares.size(), 1); EXPECT_EQ(squares[0][0].toString(), "30m");
     ASSERT_EQ(session.size(), 1); EXPECT_EQ(session[0][0].toString(), "week");
     ASSERT_EQ(naked.size(), 1); EXPECT_EQ(naked[0][0].toString(), "poc");
+    // The keyboard through the real popup: it takes focus on the first choice (titles are
+    // not selectable), arrows and W/S move, Enter picks.
+    strip.activate();
+    strip.click("headerProfileMenu");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible() && menu->hasFocus(); }, kHangMs));
+    const auto press = [](Qt::Key key) {
+        auto *target = QApplication::focusWidget();
+        ASSERT_TRUE(target);
+        QTest::keyClick(target, key);
+        QTest::qWait(10);
+    };
+    ASSERT_TRUE(menu->activeAction());
+    EXPECT_EQ(menu->activeAction()->text(), "Time");
+    press(Qt::Key_Down);
+    EXPECT_EQ(menu->activeAction()->text(), "Volume");
+    press(Qt::Key_W);
+    EXPECT_EQ(menu->activeAction()->text(), "Time");
+    press(Qt::Key_S);
+    press(Qt::Key_S);
+    EXPECT_EQ(menu->activeAction()->text(), "15 min") << "the Squares title is skipped";
+    press(Qt::Key_Up);
+    press(Qt::Key_Return);
+    ASSERT_EQ(measure.size(), 2);
+    EXPECT_EQ(measure[1][0].toString(), "volume");
+    EXPECT_FALSE(menu->isVisible());
 
     // What the chart draws: the checks and the tooltip follow, and send no user choice.
     strip.model.setProfileState(true, "volume");

@@ -497,6 +497,7 @@ void HeaderStripModel::buildControlsMenu() {
         heading->setEnabled(false);
         for (auto* action : m_controlsMenu->findChild<QMenu*>(name)->actions()) m_profileMenu->addAction(action);
     }
+    prepareControlsMenu(m_profileMenu); // popup focus handoff and W/S like every strip menu
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");

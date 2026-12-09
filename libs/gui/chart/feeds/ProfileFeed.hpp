@@ -37,6 +37,7 @@ public:
 signals:
     void profilesChanged();
 private:
+    void applyLevels();
     QPointer<ProfileLookSettings> look_;
     QMetaObject::Connection changed_;
     bool enabled_ = false;

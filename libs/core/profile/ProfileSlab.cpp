@@ -14,7 +14,7 @@ struct Volumes { int64_t buy = 0, sell = 0; };
 using Rows = std::map<int64_t, Volumes>;
 
 std::optional<RowRange> ingest(const flow::FlowBar& bar, const Grid& grid, Rows& rows,
-                               int64_t& unlocated) {
+                               int64_t& unlocated, std::optional<PriceRange>& prices) {
     if (bar.timeframeMs != MinuteMs || bar.priceScale != grid.priceScale || bar.baseScale != grid.baseScale)
         throw std::invalid_argument("incompatible profile minute units or timeframe");
     const auto tick = flow::chunks::tickUnits(bar.nativeTick, bar.priceScale);
@@ -54,6 +54,7 @@ std::optional<RowRange> ingest(const flow::FlowBar& bar, const Grid& grid, Rows&
     if (buy != bar.buyVol || sell != bar.sellVol)
         throw std::invalid_argument("profile row volumes disagree with minute totals");
     unlocated = detail::add(unlocated, bar.baseVolume - buy - sell);
+    prices = PriceRange{*low, *high};
     return RowRange{recording::floorDiv(*low, grid.profileTick), recording::floorDiv(*high, grid.profileTick)};
 }
 
@@ -81,6 +82,7 @@ Slab buildSlab(const SlabKey& key, std::span<const MinuteInput> minutes, uint64_
     out.revision = revision;
     out.minuteExtremes.reserve(minutes.size());
     out.minuteStates.reserve(minutes.size());
+    out.minutePrices.reserve(minutes.size());
     Rows rows;
     int64_t start = key.periodStart, totalVolume = 0;
     for (const auto& minute : minutes) {
@@ -89,11 +91,15 @@ Slab buildSlab(const SlabKey& key, std::span<const MinuteInput> minutes, uint64_
         cover(out.coverage, minute);
         out.minuteStates.push_back(minute.state);
         std::optional<RowRange> extent;
+        std::optional<PriceRange> prices;
         if (minute.bar) {
-            extent = ingest(*minute.bar, key.grid, rows, out.unlocatedVolume);
+            extent = ingest(*minute.bar, key.grid, rows, out.unlocatedVolume, prices);
             totalVolume = detail::add(totalVolume, minute.bar->baseVolume);
         }
         out.minuteExtremes.push_back(extent);
+        out.minutePrices.push_back(prices);
+        if (prices) out.priceExtent = out.priceExtent
+            ? PriceRange{std::min(out.priceExtent->low, prices->low), std::max(out.priceExtent->high, prices->high)} : *prices;
         detail::include(out.extent, extent);
         start = detail::add(start, MinuteMs);
     }

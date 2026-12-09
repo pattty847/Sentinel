@@ -70,8 +70,8 @@ inline ProfileSnapshotPtr nakedSnapshot() {
     for (size_t d = 0; d + 1 < snapshot->profiles.size(); ++d) {
         auto& r = snapshot->profiles[d];
         const auto end = r.profile->data().spec.t1;
-        r.nakedTime = p::nakedLevels(r.time, end, timeline);
-        r.nakedVolume = p::nakedLevels(r.volume, end, timeline);
+        r.nakedTime = p::nakedLevels(r.time, r.profile->data().grid.profileTick, end, timeline);
+        r.nakedVolume = p::nakedLevels(r.volume, r.profile->data().grid.profileTick, end, timeline);
     }
     return snapshot;
 }

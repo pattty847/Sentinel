@@ -49,15 +49,17 @@ QRectF inkBounds(const ChartTextAtlas& atlas, const std::string& text, double sc
 }
 } // namespace
 
-std::string levelPrice(int64_t row, const p::Grid& grid) {
+std::string levelPrice(int64_t price2, const p::Grid& grid) {
+    // The tick's decimals, one more for a row centre between two of them.
     int decimals = 0;
     for (int64_t step = grid.profileTick; decimals < 9 && step % grid.priceScale != 0; step *= 10) ++decimals;
     int64_t scale = 1;
     for (int i = 0; i < decimals; ++i) scale *= 10;
-    // Exact integer arithmetic: units * 10^decimals / priceScale is whole by construction.
-    const auto units = row * grid.profileTick;
-    const bool negative = units < 0;
-    const auto value = (negative ? -units : units) * scale / grid.priceScale;
+    const bool negative = price2 < 0;
+    const auto twice = negative ? -price2 : price2;
+    if ((twice * scale) % (2 * grid.priceScale) != 0) { ++decimals; scale *= 10; }
+    // Exact integer arithmetic: twice * 10^decimals / (2 * priceScale) is whole by construction.
+    const auto value = twice * scale / (2 * grid.priceScale);
     auto whole = std::to_string(value / scale);
     for (auto i = int(whole.size()) - 3; i > 0; i -= 3) whole.insert(size_t(i), ",");
     std::string out = negative ? "-" + whole : whole;
@@ -86,20 +88,19 @@ std::vector<LevelMark> layoutLevels(const ProfileSnapshot& snapshot, const Prese
         const auto& naked = look.measure == Measure::Time ? it->nakedTime : it->nakedVolume;
         const std::array<std::pair<tpo::Level, const std::optional<p::LevelRun>*>, 3> runs{{
             {tpo::Level::Poc, &naked.poc}, {tpo::Level::Vah, &naked.vah}, {tpo::Level::Val, &naked.val}}};
-        const double tick = double(d.grid.profileTick) / double(d.grid.priceScale);
         for (const auto& [level, run] : runs) {
             if (!*run || (level != tpo::Level::Poc && look.naked != Naked::All)) continue;
             const auto& r = **run;
-            // POC on its row's centre, VAH on the top edge of its row, VAL on the bottom edge.
-            const double ticks = level == tpo::Level::Poc ? double(r.row) + 0.5
-                               : level == tpo::Level::Vah ? double(r.row + 1) : double(r.row);
+            // The one price the engine scanned (POC row centre, VAH top edge, VAL bottom edge):
+            // the line's height and the tag's number.
+            const double price = double(r.price2) / (2.0 * double(d.grid.priceScale));
             LevelMark mark{d.spec.t1, level, r.end, x(double(r.fromMs)),
-                           r.end == p::LevelEnd::Open ? frame.pane.right() : x(double(r.toMs)), y(ticks * tick), {}, {}};
+                           r.end == p::LevelEnd::Open ? frame.pane.right() : x(double(r.toMs)), y(price), {}, {}};
             mark.x0 = std::max(mark.x0, frame.pane.left());
             mark.x1 = std::min(mark.x1, frame.pane.right());
             if (!(mark.x1 > mark.x0) || mark.y < frame.pane.top() || mark.y > frame.pane.bottom()) continue;
             if (r.end != p::LevelEnd::Touched) {
-                mark.text = std::string(levelTag(level)) + " " + levelPrice(r.row, d.grid);
+                mark.text = std::string(levelTag(level)) + " " + levelPrice(r.price2, d.grid);
                 const double w = std::round(tagWidth(mark.text) + 2 * kTagPadPx);
                 const double right = r.end == p::LevelEnd::Open ? frame.pane.right() - frame.rightInsetPx - kEdgePx : mark.x1;
                 const QRectF tag(right - w, mark.y - chipH * 0.5, w, chipH);

@@ -655,22 +655,32 @@ TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresAfterThePrimaryL
     header.setChartAttached(false); EXPECT_FALSE(toggle->isEnabled()); EXPECT_FALSE(measure->isEnabled());
 }
 
-TEST(ProfileLevels, PriceTextUsesTheTickDecimalsAndThousandsSeparators) {
-    EXPECT_EQ(pr::levelPrice(4765, *p::productGrid("BTC-USD")), "47,650");
-    EXPECT_EQ(pr::levelPrice(12345, *p::productGrid("ETH-USD")), "2,469.0");
-    EXPECT_EQ(pr::levelPrice(12345, *p::productGrid("SOL-USD")), "123.45");
-    EXPECT_EQ(pr::levelPrice(7, *p::productGrid("DOGE-USD")), "0.00007");
+TEST(ProfileLevels, PriceTextIsTheScannedPriceWithTheTickDecimals) {
+    using L = p::Level;
+    const auto text = [](L level, int64_t row, const char* symbol) {
+        const auto grid = *p::productGrid(symbol);
+        return pr::levelPrice(p::levelPrice2(level, row, grid.profileTick), grid);
+    };
+    EXPECT_EQ(text(L::Poc, 4765, "BTC-USD"), "47,655") << "the row centre, as drawn";
+    EXPECT_EQ(text(L::Vah, 4765, "BTC-USD"), "47,660") << "the row's top edge";
+    EXPECT_EQ(text(L::Val, 4765, "BTC-USD"), "47,650") << "the row's bottom edge";
+    EXPECT_EQ(text(L::Poc, 12345, "ETH-USD"), "2,469.1");
+    EXPECT_EQ(text(L::Poc, 12345, "SOL-USD"), "123.455") << "a centre between two ticks takes one more decimal";
+    EXPECT_EQ(text(L::Val, 7, "DOGE-USD"), "0.00007");
 }
 TEST(ProfileLevels, LinesEndWhereTheScanEndedAndOpenOnesReachThePaneEdge) {
-    using R = p::LevelRun; using E = p::LevelEnd;
+    using E = p::LevelEnd; using L = p::Level;
+    const auto R = [](L level, int64_t row, int64_t from, int64_t to, E end) {
+        return p::LevelRun{row, p::levelPrice2(level, row, 1000), from, to, end};
+    };
     auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
     for (int i = 0; i < 3; ++i) snapshot->profiles.push_back(result(Start + (i - 2) * Day));
     // Day -2: touched six hours into the next day; Day -1: open; Day 0 (developing): none.
     // Volume carries other rows, so the measure picks its own lines.
-    snapshot->profiles[0].nakedTime.poc = R{10011, Start - Day, Start - Day + 6 * p::HourMs, E::Touched};
-    snapshot->profiles[0].nakedTime.vah = R{10025, Start - Day, Start - Day / 2, E::Unresolved};
-    snapshot->profiles[1].nakedTime.poc = R{10020, Start, Start + Day / 2, E::Open};
-    snapshot->profiles[1].nakedVolume.poc = R{10005, Start, Start + Day / 2, E::Open};
+    snapshot->profiles[0].nakedTime.poc = R(L::Poc, 10011, Start - Day, Start - Day + 6 * p::HourMs, E::Touched);
+    snapshot->profiles[0].nakedTime.vah = R(L::Vah, 10025, Start - Day, Start - Day / 2, E::Unresolved);
+    snapshot->profiles[1].nakedTime.poc = R(L::Poc, 10020, Start, Start + Day / 2, E::Open);
+    snapshot->profiles[1].nakedVolume.poc = R(L::Poc, 10005, Start, Start + Day / 2, E::Open);
     const auto cam = chart_raster::continuousRaster({Start - 2 * Day, Start + Day, 99960, 100360,
         {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
     const QRectF pane(0, 0, 640, 240);
@@ -688,7 +698,7 @@ TEST(ProfileLevels, LinesEndWhereTheScanEndedAndOpenOnesReachThePaneEdge) {
     EXPECT_DOUBLE_EQ(marks[0].x0, x(Start));
     EXPECT_DOUBLE_EQ(marks[0].x1, 640);
     EXPECT_DOUBLE_EQ(marks[0].y, y(100205)); // the POC row's centre
-    EXPECT_EQ(marks[0].text, "nPOC 100,200");
+    EXPECT_EQ(marks[0].text, "nPOC 100,205");
     EXPECT_FALSE(marks[0].tag.isEmpty());
     EXPECT_DOUBLE_EQ(marks[0].tag.right(), 640 - 2);
     EXPECT_EQ(marks[1].end, E::Touched);
@@ -700,14 +710,20 @@ TEST(ProfileLevels, LinesEndWhereTheScanEndedAndOpenOnesReachThePaneEdge) {
     EXPECT_EQ(marks[2].level, tpo::Level::Vah);
     EXPECT_EQ(marks[2].end, E::Unresolved);
     EXPECT_DOUBLE_EQ(marks[2].y, y(100260)); // VAH on its row's top edge
+    // Every tag names the price its line is drawn at.
+    for (const auto& mark : marks) {
+        if (mark.text.empty()) continue; // a touched line carries no text
+        auto number = QString::fromStdString(mark.text).section(' ', 1).remove(',');
+        EXPECT_DOUBLE_EQ(mark.y, y(number.toDouble())) << mark.text;
+    }
     EXPECT_DOUBLE_EQ(marks[2].tag.right(), x(Start - Day / 2)) << "an unresolved tag sits where the data ends";
     look.measure = pr::Measure::Volume;
     marks = pr::layoutLevels(*snapshot, look, frame, width);
     ASSERT_EQ(marks.size(), 1u);
-    EXPECT_EQ(marks[0].text, "nPOC 100,050");
+    EXPECT_EQ(marks[0].text, "nPOC 100,055");
     // Two open lines a row apart: the older one keeps its line but loses its overlapping tag.
     look.measure = pr::Measure::Time; look.naked = pr::Naked::Poc;
-    snapshot->profiles[0].nakedTime.poc = R{10021, Start - Day, Start, E::Open};
+    snapshot->profiles[0].nakedTime.poc = R(L::Poc, 10021, Start - Day, Start, E::Open);
     marks = pr::layoutLevels(*snapshot, look, frame, width);
     ASSERT_EQ(marks.size(), 2u);
     EXPECT_FALSE(marks[0].tag.isEmpty());
