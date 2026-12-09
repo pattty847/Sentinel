@@ -519,6 +519,35 @@ TEST(ChartHeader, HeatmapExtendToggleSitsByHeatmapPersistsAndReachesTheLayer) {
     EXPECT_FALSE(extend->isEnabled()) << "disabled while the heatmap is off";
     EXPECT_EQ(extend->property("mark").toString(), "") << "no underline while disabled";
     EXPECT_TRUE(settings.settings().extendHeatmap) << "the saved choice stays";
+// Naked levels: a menu after Session while MP is on ("Naked" while off, else nPOC or nPOC+VA); a click opens it and a
+// choice reaches the model; the strip follows what the chart draws.
+TEST(ChartHeader, MpNakedLevelsMenuFollowsSessionAndStartsOff) {
+    StripView strip(1920);
+    strip.model.setChartAttached(true);
+    settleViews();
+    EXPECT_FALSE(strip.control("headerProfileNaked")) << "hidden while MP is off";
+    strip.click("headerProfiles");
+    ASSERT_TRUE(strip.control("headerProfileNaked"));
+    EXPECT_EQ(strip.control("headerProfileNaked")->property("text").toString(), "Naked");
+    const auto x = [&](const char *name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
+    ASSERT_TRUE(strip.control("headerTimeframe100")) << "every timeframe still fits at 1920 px with MP on";
+    EXPECT_LT(x("headerProfileSession"), x("headerProfileNaked"));
+    EXPECT_LT(x("headerProfileNaked"), x("headerTimeframe100"));
+    QSignalSpy naked(&strip.model, &HeaderStripModel::profileNakedSelected);
+    auto *menu = strip.model.controlsMenu()->findChild<QMenu *>("controlsProfileNaked");
+    ASSERT_TRUE(menu);
+    strip.click("headerProfileNaked");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs)) << "a click opens the Naked menu";
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Off", "POC", "POC, VAH, VAL"}));
+    EXPECT_TRUE(menu->actions()[0]->isChecked());
+    menu->actions()[1]->trigger();
+    closeMenus();
+    ASSERT_EQ(naked.size(), 1);
+    EXPECT_EQ(naked[0][0].toString(), "poc");
+    strip.model.setProfileNaked("all");
+    settleViews();
+    EXPECT_EQ(strip.control("headerProfileNaked")->property("text").toString(), "nPOC+VA");
+    EXPECT_EQ(naked.size(), 1) << "chart synchronization sends no user choice";
 }
 
 // The retired TPO and VP toggles are gone. While MP is on, its Squares and Session menus sit
@@ -2779,6 +2808,35 @@ TEST_F(ChartControls, ProfileSquaresAndSessionReachTheChartAndPersist) {
     EXPECT_EQ(restarted.candles()->profiles.periodMinutes(), 30);
     EXPECT_EQ(restarted.candles()->profiles.session(), "week");
     EXPECT_EQ(header->profileSquaresText(), "30m");
+    controls->setRenderer(nullptr);
+}
+
+// Naked levels are a saved chart setting: off on a fresh profile, chosen in the header menu,
+// they reach the chart, the Agent API and the header, and survive a restart.
+TEST_F(ChartControls, NakedLevelsReachTheChartAndApiAndPersist) {
+    auto &profiles = chart->candles()->profiles;
+    EXPECT_EQ(profiles.naked(), "off") << "fresh profile: no naked levels";
+    EXPECT_EQ(chart->agentPort().profileLook()["profileNaked"].toString(), "off");
+    header->toggleLayer("profiles", true);
+    settleViews();
+    emit header->controlsMenu()->aboutToShow();
+    auto *menu = header->controlsMenu()->findChild<QMenu *>("controlsProfileNaked");
+    ASSERT_TRUE(menu);
+    menu->actions()[1]->trigger(); // POC
+    EXPECT_EQ(model->settings().profileNaked, "poc");
+    EXPECT_EQ(profiles.naked(), "poc");
+    EXPECT_EQ(chart->agentPort().profileLook()["profileNaked"].toString(), "poc");
+    controls->syncNow();
+    EXPECT_EQ(header->profileNakedText(), "POC");
+    EXPECT_EQ(t.reload().profileNaked, "poc");
+    controls.reset();
+    model = std::make_unique<HeatmapSettingsModel>(t.store, "main", t.config);
+    controls = std::make_unique<HeatmapChartControls>(model.get());
+    UnifiedGridRenderer restarted;
+    controls->setHeader(header);
+    controls->setRenderer(&restarted);
+    EXPECT_EQ(restarted.candles()->profiles.naked(), "poc");
+    EXPECT_EQ(header->profileNakedText(), "POC");
     controls->setRenderer(nullptr);
 }
 

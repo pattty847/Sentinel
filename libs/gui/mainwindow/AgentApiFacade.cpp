@@ -304,6 +304,7 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
             s.profileMeasure = profileLook["profileMeasure"].toString();
             s.profileSquares = profileLook["profileSquares"].toString();
             s.profileSession = profileLook["profileSession"].toString();
+            s.profileNaked = profileLook["profileNaked"].toString();
             s.tpoTheme = renderer->tpo()->tpoTheme();
             s.ladderLayer = renderer->layers()->ladderEnabled();
             s.wallRadarLayer = renderer->layers()->wallRadarEnabled();

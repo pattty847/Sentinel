@@ -22,12 +22,12 @@ inline f::FlowBar bar(int64_t t, int64_t buy = 3, int64_t sell = 2, int64_t row 
     return b;
 }
 inline w::ReplyPtr reply(const w::Key& k, int64_t buy = 3, uint64_t epoch = 1,
-                        f::chunks::Status coverage = f::chunks::Status::Complete) {
+                        f::chunks::Status coverage = f::chunks::Status::Complete, int64_t row = 50000) {
     auto r = std::make_shared<w::Reply>(); auto& frame = r->frame;
     frame.key = k; frame.epoch = epoch; frame.endMs = frame.committedThroughMs = k.startMs + H;
     std::vector<f::FlowBar> bars;
     if (coverage != f::chunks::Status::Unrecorded)
-        for (auto t = k.startMs; t < k.startMs + H; t += M) bars.push_back(bar(t, buy));
+        for (auto t = k.startMs; t < k.startMs + H; t += M) bars.push_back(bar(t, buy, 2, row));
     auto data = f::chunks::fromBars(bars, M, k.startMs, 60);
     data.coverage = {{0, 60, coverage}};
     frame.payload = f::chunks::encode(data); frame.contentHash = w::contentHash(frame);
@@ -36,8 +36,8 @@ inline w::ReplyPtr reply(const w::Key& k, int64_t buy = 3, uint64_t epoch = 1,
     return r;
 }
 inline void put(f::FlowChunkCache& cache, int64_t t, int64_t buy = 3, uint64_t epoch = 1,
-                f::chunks::Status status = f::chunks::Status::Complete) {
-    const auto r = reply(key(t), buy, epoch, status);
+                f::chunks::Status status = f::chunks::Status::Complete, int64_t row = 50000) {
+    const auto r = reply(key(t), buy, epoch, status, row);
     cache.put(key(t), r->body, epoch, r->frame.contentHash);
 }
 inline w::Availability available(int64_t from, int64_t to, int64_t liveFrom = T, uint64_t epoch = 1) {

@@ -293,3 +293,35 @@ TEST(ProfileDataCache, PeriodOccupancyEqualsDirectFoldAndFollowsSealedReplacemen
     EXPECT_EQ(json["occupiedRows"].toInt(), 4); // one row per period after sealing
     EXPECT_EQ(carried(building), foldedPeriods(live, p::MinuteState::Live)); // published snapshots stay immutable
 }
+TEST(ProfileDataCache, SessionsGetIndependentNakedLevelsOverLaterSlabs) {
+    // Asia trades $50,000, London $50,100, New York $50,200 except one hour back at $50,000; the
+    // next session trades $50,100. Each session's POC is scanned on its own over later slabs.
+    f::FlowChunkCache chunks; ProfileDataCache cache;
+    for (auto t = T; t < T + 8*H; t += H) put(chunks, t, 3, 1, f::chunks::Status::Complete, 50000);
+    for (auto t = T + 8*H; t < T + 14*H; t += H) put(chunks, t, 3, 1, f::chunks::Status::Complete, 50100);
+    for (auto t = T + 14*H; t < T + 22*H; t += H)
+        put(chunks, t, 3, 1, f::chunks::Status::Complete, t == T + 17*H ? 50000 : 50200);
+    for (auto t = T + 22*H; t < T + 24*H; t += H) put(chunks, t, 3, 1, f::chunks::Status::Complete, 50100);
+    const std::vector<p::ProfileSpec> specs{{T, T + 8*H}, {T + 8*H, T + 14*H}, {T + 14*H, T + 22*H}, {T + 22*H, T + 24*H}};
+    const auto out = cache.compose(Grid, specs, chunks).profiles;
+    ASSERT_EQ(out.size(), 4u);
+    using R = p::LevelRun; using E = p::LevelEnd;
+    EXPECT_EQ(out[0].nakedTime.poc, (R{5000, T + 8*H, T + 17*H, E::Touched}));
+    EXPECT_EQ(out[1].nakedTime.poc, (R{5010, T + 14*H, T + 22*H, E::Touched}));
+    EXPECT_EQ(out[2].nakedTime.poc, (R{5020, T + 22*H, T + 24*H, E::Open}));
+    EXPECT_EQ(out[0].nakedVolume.poc, out[0].nakedTime.poc); // one price per session: both measures agree
+    const auto json = chart::ProfileFeed::resultJson(out[1])["naked"].toObject()["time"].toObject()["poc"].toObject();
+    EXPECT_EQ(json["end"].toString(), "touched");
+    EXPECT_EQ(json["toMs"].toInteger(), T + 22*H);
+
+    // A later hour that is not loaded yet sits between: Asia's line stops there, unresolved,
+    // and is not called naked; London's own scan starts after it and is unaffected.
+    f::FlowChunkCache gap; ProfileDataCache gapCache;
+    for (auto t = T; t < T + 14*H; t += H)
+        if (t != T + 10*H) put(gap, t, 3, 1, f::chunks::Status::Complete, t < T + 8*H ? 50000 : 50100);
+    put(gap, T + 14*H, 3, 1, f::chunks::Status::Complete, 50000);
+    const auto held = gapCache.compose(Grid, {{T, T + 8*H}, {T + 8*H, T + 14*H}, {T + 14*H, T + 16*H}}, gap).profiles;
+    EXPECT_EQ(held[0].nakedTime.poc, (R{5000, T + 8*H, T + 10*H, E::Unresolved}));
+    EXPECT_EQ(held[1].nakedTime.poc, (R{5010, T + 14*H, T + 15*H, E::Open})) << "open up to the live edge";
+    EXPECT_FALSE(held[2].nakedTime.poc) << "the developing session has no later minutes";
+}

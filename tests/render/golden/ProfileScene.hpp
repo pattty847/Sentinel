@@ -30,6 +30,7 @@ public:
                     chart::ChartLookSettings::profilePoc()};
         layer_.mailbox().post(profile_scene::snapshot(partial));
     }
+    profile_render::Presentation& presentation() { return layer_.presentation(); }
     void publish(ProfileSnapshotPtr snapshot) { layer_.mailbox().post(std::move(snapshot)); update(); }
     // The next frame drops the layer's whole node tree and builds it again (as after a scene
     // graph reset), with the same data and camera.

@@ -80,12 +80,14 @@ Slab buildSlab(const SlabKey& key, std::span<const MinuteInput> minutes, uint64_
     out.key = key;
     out.revision = revision;
     out.minuteExtremes.reserve(minutes.size());
+    out.minuteStates.reserve(minutes.size());
     Rows rows;
     int64_t start = key.periodStart, totalVolume = 0;
     for (const auto& minute : minutes) {
         if (minute.startMs != start || (minute.bar && minute.bar->startMs != start))
             throw std::invalid_argument("unordered or misaligned profile minute");
         cover(out.coverage, minute);
+        out.minuteStates.push_back(minute.state);
         std::optional<RowRange> extent;
         if (minute.bar) {
             extent = ingest(*minute.bar, key.grid, rows, out.unlocatedVolume);

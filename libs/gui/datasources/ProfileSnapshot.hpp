@@ -1,5 +1,6 @@
 #pragma once
 #include "profile/Profile.hpp"
+#include "profile/ProfileLevels.hpp"
 #include <memory>
 #include <span>
 
@@ -39,6 +40,9 @@ struct ProfileResult {
     // Immutable and rebuilt with the profile whenever any slab revision changes.
     ProfilePeriods periods;
     std::string title; // the calendar's name for the range: "London", "Tue 1 Dec", ...
+    // Per measure: the POC/VAH/VAL carried right from the profile's end over the snapshot's
+    // later slabs (ProfileLevels.hpp). Empty for the developing profile and later ones.
+    sentinel::profile::NakedLevels nakedTime, nakedVolume;
 };
 struct ProfileSnapshot {
     std::string symbol, error;

@@ -481,6 +481,8 @@ void HeaderStripModel::buildControlsMenu() {
     choices("Profile session", "controlsProfileSession",
             {{"day", "Day"}, {"week", "Week"}, {"month", "Month"}, {"sessions", "Sessions"}},
             &HeaderStripModel::profileSessionSelected);
+    choices("Naked levels", "controlsProfileNaked", {{"off", "Off"}, {"poc", "POC"}, {"all", "POC, VAH, VAL"}},
+            &HeaderStripModel::profileNakedSelected);
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");
@@ -542,7 +544,8 @@ void HeaderStripModel::refreshControlsMenu() {
     action("controlsProfiles")->setEnabled(m_chartAttached);
     for (const auto& [name, current] : {std::pair<const char*, const QString*>{"controlsProfileMeasure", &m_profileMeasure},
                                         {"controlsProfileSquares", &m_profileSquares},
-                                        {"controlsProfileSession", &m_profileSession}}) {
+                                        {"controlsProfileSession", &m_profileSession},
+                                        {"controlsProfileNaked", &m_profileNaked}}) {
         auto* menu = m_controlsMenu->findChild<QMenu*>(name);
         menu->setEnabled(m_chartAttached);
         for (auto* entry : menu->actions()) {
@@ -714,6 +717,8 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
         return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSquares"), anchor, false);
     if (which == QLatin1String("profileSession"))
         return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileSession"), anchor, false);
+    if (which == QLatin1String("profileNaked"))
+        return popup(m_controlsMenu->findChild<QMenu *>("controlsProfileNaked"), anchor, false);
 }
 
 void HeaderStripModel::showLayoutsMenu() { openMenu(QStringLiteral("layouts"), control("headerLayouts")); }
@@ -837,6 +842,13 @@ void HeaderStripModel::setHeatmapExtend(bool on) {
     if (m_heatmapExtend == on) return;
     m_heatmapExtend = on;
     emit modeChanged();
+}
+
+void HeaderStripModel::setProfileNaked(const QString& naked) {
+    if (m_profileNaked == naked) return;
+    m_profileNaked = naked;
+    refreshControlsMenu();
+    emit profilesChanged();
 }
 
 void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {

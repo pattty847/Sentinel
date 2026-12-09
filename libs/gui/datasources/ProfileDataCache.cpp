@@ -11,7 +11,7 @@ size_t slabBytes(const p::Slab& slab) {
     const auto& d = slab.data();
     return sizeof(slab) + d.key.grid.symbol.capacity() + d.occupied.capacity() / 8 +
         (d.buy.capacity() + d.sell.capacity()) * sizeof(int64_t) +
-        d.minuteExtremes.capacity() * sizeof(std::optional<p::RowRange>);
+        d.minuteExtremes.capacity() * sizeof(std::optional<p::RowRange>) + d.minuteStates.capacity() * sizeof(p::MinuteState);
 }
 p::MinuteState state(const f::chunks::FlowChunk& chunk, int64_t time) {
     const auto slot = (time - chunk.key.startMs) / p::MinuteMs;
@@ -250,6 +250,7 @@ ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector
         }
         out.profiles.push_back(fold(grid, spec, pointers));
     }
+    nakedLevels(grid, out);
     if (dirtyAll_) {
         std::erase_if(results_, [&](const auto& e) { return !sessions.contains(e.first); });
         discardProvisional(selected_);
@@ -262,6 +263,27 @@ ProfileSnapshot ProfileDataCache::compose(const p::Grid& grid, const std::vector
     return out;
 }
 
+void ProfileDataCache::nakedLevels(const p::Grid& grid, ProfileSnapshot& out) const {
+    // Every compose, on this worker: a later revision anywhere can end an earlier line. The
+    // timeline is the selection's held slabs; a period with none (unrecorded) is unknown.
+    std::vector<p::TimelinePeriod> timeline;
+    int64_t newest = 0;
+    for (const auto& result : out.profiles) {
+        const auto& spec = result.profile->data().spec;
+        newest = std::max(newest, result.lastDataMinuteEndMs);
+        for (auto t = spec.t0; t < spec.t1; t += spec.periodLen) {
+            const auto len = std::min(spec.periodLen, spec.t1 - t);
+            const auto slab = slabs_.find({grid.symbol, grid.profileTick, grid.priceScale, grid.baseScale, t, len});
+            timeline.push_back({t, len, slab == slabs_.end() ? nullptr : slab->second.slab.get()});
+        }
+    }
+    for (auto& result : out.profiles) {
+        const auto end = result.profile->data().spec.t1;
+        if (end > newest) continue; // the developing profile has no later minutes yet
+        result.nakedTime = p::nakedLevels(result.time, end, timeline);
+        result.nakedVolume = p::nakedLevels(result.volume, end, timeline);
+    }
+}
 bool ProfileDataCache::dirty(int64_t from, int64_t to) const {
     const auto it = dirtyHours_.lower_bound(hourOf(from));
     return dirtyAll_ || (it != dirtyHours_.end() && *it < to);

@@ -48,6 +48,7 @@ Item {
         profileMeasure: m ? m.profileMeasure : "Time"
         profileSquares: m ? m.profileSquares : "15m"
         profileSession: m ? m.profileSession : "Day"
+        profileNaked: m ? m.profileNaked : "Off"
         chartAttached: m ? m.chartAttached : false
         tickAvailable: m ? m.tickAvailable : false
         tickText: m ? m.tickText : ""
@@ -78,6 +79,7 @@ Item {
         onProfileMeasureMenuRequested: (anchor) => m.openMenu("profileMeasure", anchor)
         onProfileSquaresMenuRequested: (anchor) => m.openMenu("profileSquares", anchor)
         onProfileSessionMenuRequested: (anchor) => m.openMenu("profileSession", anchor)
+        onProfileNakedMenuRequested: (anchor) => m.openMenu("profileNaked", anchor)
         onTickMenuRequested: (anchor) => m.openMenu("tick", anchor)
         onCandleStyleMenuRequested: (anchor) => m.openMenu("candleStyle", anchor)
         onLiquidityPressed: (handle, position) => m.liquidityPress(handle, position)

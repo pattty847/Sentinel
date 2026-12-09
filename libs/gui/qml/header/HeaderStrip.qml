@@ -20,6 +20,7 @@ Item {
     property string profileMeasure: "Time"
     property string profileSquares: "15m"
     property string profileSession: "Day"
+    property string profileNaked: "Off"
     property bool tickAvailable: true
     property string tickText: "$5"
     property string tickWarning: ""
@@ -62,6 +63,7 @@ Item {
     signal profileMeasureMenuRequested(Item anchor)
     signal profileSquaresMenuRequested(Item anchor)
     signal profileSessionMenuRequested(Item anchor)
+    signal profileNakedMenuRequested(Item anchor)
     signal tickMenuRequested(Item anchor)
     signal candleStyleMenuRequested(Item anchor)
     signal liquidityPressed(int handle, real position)
@@ -280,6 +282,15 @@ Item {
                     caption: "Session"; text: root.profileSession; chevron: true; value: true
                     tip: "Profile session: a day, a week from Monday or a month in the chart time zone"; accessibleName: "Profile session"
                     onClicked: root.profileSessionMenuRequested(this)
+                }
+                HButton {
+                    objectName: "headerProfileNaked"
+                    visible: root.profiles
+                    // No caption: the strip has no room for one beside every timeframe at 1920 px.
+                    text: root.profileNaked === "Off" ? "Naked" : "n" + root.profileNaked; chevron: true; value: true
+                    tip: "Naked levels: each profile's POC (or POC, VAH, VAL) carried right until price trades there again"
+                    accessibleName: "Profile naked levels"
+                    onClicked: root.profileNakedMenuRequested(this)
                 }
             }
             HDivider {}

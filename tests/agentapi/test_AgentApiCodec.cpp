@@ -741,7 +741,7 @@ TEST(AgentApiSchema, LayersSchemaListsExactlyTheAcceptedKeys) {
     const auto layers = schema["layers"].toObject();
     const auto settings = schema["heatmapSettings"].toObject();
     QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "profileSquares", "profileSession",
-                         "ladder", "wallRadar",
+                         "profileNaked", "ladder", "wallRadar",
                          "tpoTheme", "tpoPreset", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor",
                          "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
     expected.sort();
@@ -838,6 +838,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"wallMultiple", 6, [](S& s) { s.wallMultiple = 6; }},
         {"profileSquares", "30m", [](S& s) { s.profileSquares = "30m"; }},
         {"profileSession", "sessions", [](S& s) { s.profileSession = "sessions"; }},
+        {"profileNaked", "all", [](S& s) { s.profileNaked = "all"; }},
     };
     // Documented cross-key limits: each also changes the named other field.
     const std::vector<Case> crossKey{
@@ -919,4 +920,11 @@ TEST(AgentApiProfiles, ValidatesAndDescribesLayerControls) {
     EXPECT_TRUE(schema["profileSquares"].toObject()["persists"].toBool());
     EXPECT_TRUE(isLayerKey("profileSquares", LayerKeyKind::Setting));
     EXPECT_TRUE(isLayerKey("profileSession", LayerKeyKind::Setting));
+    // Naked levels: a saved setting too, off by default.
+    EXPECT_EQ(post(R"({"profileNaked":"poc"})").status, 200);
+    EXPECT_EQ(post(R"({"profileNaked":"all"})").status, 200);
+    EXPECT_EQ(post(R"({"profileNaked":true})").status, 422);
+    EXPECT_EQ(schema["profileNaked"].toObject()["default"].toString(), "off");
+    EXPECT_TRUE(schema["profileNaked"].toObject()["persists"].toBool());
+    EXPECT_TRUE(isLayerKey("profileNaked", LayerKeyKind::Setting));
 }

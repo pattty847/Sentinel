@@ -12,6 +12,7 @@
 #include "chart/core/ChartViewController.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
 #include "render/profile/ProfileNode.hpp"
+#include "render/profile/ProfileLevelNode.hpp"
 #include <QApplication>
 #include <QMenu>
 #include "widgets/HeaderStripModel.hpp"
@@ -345,7 +346,7 @@ TEST(ProfileLayer, FarZoomFallsBackToBlocksAndTpoStaysInsideThePricePane) {
     // Squares, letters, histogram and stats all hang below the layer's pane clip.
     auto* clip = static_cast<QSGClipNode*>(run.root->firstChild());
     EXPECT_EQ(clip->clipRect(), QRectF(35, 45, 580, 215));
-    ASSERT_EQ(clip->childCount(), 2); // blocks node, then the TPO subtree
+    ASSERT_EQ(clip->childCount(), 3); // blocks node, the TPO subtree, then the naked levels
     EXPECT_EQ(run.root->childCount(), 1);
 }
 TEST(ProfileLayer, VolumeWithoutEngineValueAreaDrawsNoPocOrValueArea) {
@@ -652,6 +653,103 @@ TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresAfterThePrimaryL
     EXPECT_TRUE(toggle->isChecked()); EXPECT_TRUE(measure->actions()[1]->isChecked());
     EXPECT_FALSE(measure->actions()[0]->isChecked());
     header.setChartAttached(false); EXPECT_FALSE(toggle->isEnabled()); EXPECT_FALSE(measure->isEnabled());
+}
+
+TEST(ProfileLevels, PriceTextUsesTheTickDecimalsAndThousandsSeparators) {
+    EXPECT_EQ(pr::levelPrice(4765, *p::productGrid("BTC-USD")), "47,650");
+    EXPECT_EQ(pr::levelPrice(12345, *p::productGrid("ETH-USD")), "2,469.0");
+    EXPECT_EQ(pr::levelPrice(12345, *p::productGrid("SOL-USD")), "123.45");
+    EXPECT_EQ(pr::levelPrice(7, *p::productGrid("DOGE-USD")), "0.00007");
+}
+TEST(ProfileLevels, LinesEndWhereTheScanEndedAndOpenOnesReachThePaneEdge) {
+    using R = p::LevelRun; using E = p::LevelEnd;
+    auto snapshot = std::make_shared<ProfileSnapshot>(); snapshot->symbol = "BTC-USD";
+    for (int i = 0; i < 3; ++i) snapshot->profiles.push_back(result(Start + (i - 2) * Day));
+    // Day -2: touched six hours into the next day; Day -1: open; Day 0 (developing): none.
+    // Volume carries other rows, so the measure picks its own lines.
+    snapshot->profiles[0].nakedTime.poc = R{10011, Start - Day, Start - Day + 6 * p::HourMs, E::Touched};
+    snapshot->profiles[0].nakedTime.vah = R{10025, Start - Day, Start - Day / 2, E::Unresolved};
+    snapshot->profiles[1].nakedTime.poc = R{10020, Start, Start + Day / 2, E::Open};
+    snapshot->profiles[1].nakedVolume.poc = R{10005, Start, Start + Day / 2, E::Open};
+    const auto cam = chart_raster::continuousRaster({Start - 2 * Day, Start + Day, 99960, 100360,
+        {}, double(p::DefaultPeriodLen), 10, 640, 240, 1});
+    const QRectF pane(0, 0, 640, 240);
+    const pr::LevelFrame frame{&cam, pane, pane, 0};
+    const auto width = [](const std::string& text) { return 6.0 * double(text.size()); };
+    pr::Presentation look;
+    EXPECT_TRUE(pr::layoutLevels(*snapshot, look, frame, width).empty()) << "off by default";
+    look.naked = pr::Naked::Poc;
+    const auto x = [&](int64_t t) { return cam.xDev(double(t)) / cam.dpr; };
+    const auto y = [&](double price) { return std::round(cam.yDev(price)); };
+    auto marks = pr::layoutLevels(*snapshot, look, frame, width);
+    ASSERT_EQ(marks.size(), 2u);
+    EXPECT_EQ(marks[0].profileEndMs, Start); // newest first
+    EXPECT_EQ(marks[0].end, E::Open);
+    EXPECT_DOUBLE_EQ(marks[0].x0, x(Start));
+    EXPECT_DOUBLE_EQ(marks[0].x1, 640);
+    EXPECT_DOUBLE_EQ(marks[0].y, y(100205)); // the POC row's centre
+    EXPECT_EQ(marks[0].text, "nPOC 100,200");
+    EXPECT_FALSE(marks[0].tag.isEmpty());
+    EXPECT_DOUBLE_EQ(marks[0].tag.right(), 640 - 2);
+    EXPECT_EQ(marks[1].end, E::Touched);
+    EXPECT_DOUBLE_EQ(marks[1].x1, x(Start - Day + 6 * p::HourMs)) << "ends at the touching minute";
+    EXPECT_TRUE(marks[1].tag.isEmpty()) << "a revisited line carries no tag";
+    look.naked = pr::Naked::All;
+    marks = pr::layoutLevels(*snapshot, look, frame, width);
+    ASSERT_EQ(marks.size(), 3u);
+    EXPECT_EQ(marks[2].level, tpo::Level::Vah);
+    EXPECT_EQ(marks[2].end, E::Unresolved);
+    EXPECT_DOUBLE_EQ(marks[2].y, y(100260)); // VAH on its row's top edge
+    EXPECT_DOUBLE_EQ(marks[2].tag.right(), x(Start - Day / 2)) << "an unresolved tag sits where the data ends";
+    look.measure = pr::Measure::Volume;
+    marks = pr::layoutLevels(*snapshot, look, frame, width);
+    ASSERT_EQ(marks.size(), 1u);
+    EXPECT_EQ(marks[0].text, "nPOC 100,050");
+    // Two open lines a row apart: the older one keeps its line but loses its overlapping tag.
+    look.measure = pr::Measure::Time; look.naked = pr::Naked::Poc;
+    snapshot->profiles[0].nakedTime.poc = R{10021, Start - Day, Start, E::Open};
+    marks = pr::layoutLevels(*snapshot, look, frame, width);
+    ASSERT_EQ(marks.size(), 2u);
+    EXPECT_FALSE(marks[0].tag.isEmpty());
+    EXPECT_TRUE(marks[1].tag.isEmpty());
+    EXPECT_DOUBLE_EQ(marks[1].x1, 640);
+    // The squares' own tags keep the pane's right edge.
+    marks = pr::layoutLevels(*snapshot, look, {&cam, pane, pane, 44}, width);
+    EXPECT_DOUBLE_EQ(marks[0].tag.right(), 640 - 44 - 2);
+}
+TEST(ProfileSettings, NakedLevelsAreOffByDefaultAndSwitchWithoutRefolding) {
+    chart::ChartLayers layers; chart::ChartLookSettings look(layers); chart::LayerVisibility visibility;
+    Ports ports; chart::PublishedFrame published; chart::FrameAck ack;
+    chart::ChartViewController view(ports, ports, ports, published);
+    ChartAgentPort port(view, published, ack, [] {}, nullptr, &visibility, nullptr, nullptr, &layers.profileFeed);
+    EXPECT_EQ(port.profileLook()["profileNaked"].toString(), "off");
+    EXPECT_EQ(layers.profiles.presentation().naked, pr::Naked::Off);
+    QSignalSpy changed(&look.profiles, &chart::ProfileLookSettings::changed);
+    QSignalSpy session(&look.profiles, &chart::ProfileLookSettings::sessionChanged);
+    look.profiles.setNaked("all");
+    EXPECT_EQ(layers.profiles.presentation().naked, pr::Naked::All);
+    EXPECT_EQ(port.profileLook()["profileNaked"].toString(), "all");
+    look.profiles.setNaked("vah"); EXPECT_EQ(look.profiles.naked(), "all");
+    look.profiles.setNaked("poc"); EXPECT_EQ(look.profiles.naked(), "poc");
+    EXPECT_EQ(changed.count(), 2); EXPECT_EQ(session.count(), 0) << "no new sessions, no fetch";
+}
+TEST(ProfileControls, NakedLevelsMenuFollowsTheSessionMenu) {
+    HeaderStripModel header;
+    header.setChartAttached(true);
+    auto* menu = header.controlsMenu()->findChild<QMenu*>("controlsProfileNaked");
+    ASSERT_NE(menu, nullptr);
+    ASSERT_EQ(menu->actions().size(), 3);
+    EXPECT_EQ(header.profileNakedText(), "Off");
+    EXPECT_TRUE(menu->actions()[0]->isChecked());
+    QSignalSpy selected(&header, &HeaderStripModel::profileNakedSelected);
+    menu->actions()[1]->trigger();
+    ASSERT_EQ(selected.count(), 1); EXPECT_EQ(selected[0][0].toString(), "poc");
+    header.setProfileNaked("all");
+    EXPECT_EQ(header.profileNakedText(), "POC+VA");
+    EXPECT_TRUE(menu->actions()[2]->isChecked());
+    const auto actions = header.controlsMenu()->actions();
+    const auto session = header.controlsMenu()->findChild<QMenu*>("controlsProfileSession")->menuAction();
+    EXPECT_EQ(actions[actions.indexOf(session) + 1], menu->menuAction());
 }
 
 }

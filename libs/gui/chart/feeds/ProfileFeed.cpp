@@ -20,6 +20,14 @@ QJsonObject statsJson(const p::Statistics& s) {
         {"lowRow", qint64(s.valueArea->lowRow)}, {"highRow", qint64(s.valueArea->highRow)}};
     return out;
 }
+QJsonValue runJson(const std::optional<p::LevelRun>& run) {
+    if (!run) return QJsonValue::Null;
+    const char* end = run->end == p::LevelEnd::Touched ? "touched" : run->end == p::LevelEnd::Open ? "open" : "unresolved";
+    return QJsonObject{{"row", qint64(run->row)}, {"fromMs", qint64(run->fromMs)}, {"toMs", qint64(run->toMs)}, {"end", end}};
+}
+QJsonObject nakedJson(const p::NakedLevels& levels) {
+    return {{"poc", runJson(levels.poc)}, {"vah", runJson(levels.vah)}, {"val", runJson(levels.val)}};
+}
 }
 namespace chart {
 ProfileFeed::ProfileFeed() : enabled_(qEnvironmentVariable("SENTINEL_PROFILE_DATA") == "1") {
@@ -101,6 +109,7 @@ QJsonObject ProfileFeed::resultJson(const ProfileResult& result) {
     return {{"title", QString::fromStdString(result.title)}, {"startMs", qint64(d.spec.t0)}, {"endMs", qint64(d.spec.t1)}, {"periodLenMs", qint64(d.spec.periodLen)},
         {"tickUnits", qint64(d.grid.profileTick)}, {"priceScale", qint64(d.grid.priceScale)}, {"baseScale", qint64(d.grid.baseScale)},
         {"time", statsJson(result.time)}, {"volume", statsJson(result.volume)},
+        {"naked", QJsonObject{{"time", nakedJson(result.nakedTime)}, {"volume", nakedJson(result.nakedVolume)}}},
         {"periods", QJsonObject{{"count", qint64(result.periods ? result.periods->size() : 0)},
                                 {"traded", traded}, {"occupiedRows", occupied}}},
         {"coverage", QJsonObject{{"state", state}, {"completeMinutes", qint64(c.complete)},

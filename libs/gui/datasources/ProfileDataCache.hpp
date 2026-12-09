@@ -83,5 +83,6 @@ private:
     int64_t oldest(const std::string&) const;
     ProfileResult unrecorded(const sentinel::profile::Grid&, const sentinel::profile::ProfileSpec&);
     void evict();
+    void nakedLevels(const sentinel::profile::Grid&, ProfileSnapshot&) const;
     void discardProvisional(const std::set<Key>& selected);
 };

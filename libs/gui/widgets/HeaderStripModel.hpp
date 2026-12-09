@@ -49,6 +49,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString profileMeasure READ profileMeasureText NOTIFY profilesChanged)
     Q_PROPERTY(QString profileSquares READ profileSquaresText NOTIFY profilesChanged)
     Q_PROPERTY(QString profileSession READ profileSessionText NOTIFY profilesChanged)
+    Q_PROPERTY(QString profileNaked READ profileNakedText NOTIFY profilesChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY modeChanged)
     Q_PROPERTY(bool chartAttached READ chartAttached NOTIFY chartAttachedChanged)
     Q_PROPERTY(bool tickAvailable READ tickAvailable NOTIFY tickChanged)
@@ -126,6 +127,13 @@ public:
         if (m_profileSession == QLatin1String("month")) return "Month";
         return m_profileSession == QLatin1String("sessions") ? "Sessions" : "Day";
     }
+    // The MP naked levels ("off", "poc", "all") the chart draws.
+    void setProfileNaked(const QString& naked); // no signal
+    QString profileNaked() const { return m_profileNaked; }
+    QString profileNakedText() const {
+        if (m_profileNaked == QLatin1String("poc")) return "POC";
+        return m_profileNaked == QLatin1String("all") ? "POC+VA" : "Off";
+    }
     void setModeState(const ModeState &mode);
     const ModeState &modeState() const { return m_mode; }
     void setLayerToggleStates(bool heatmapEnabled, bool footprintEnabled);
@@ -195,7 +203,8 @@ public:
     QMenu *overflowMenu() const { return m_overflowMenu; }
     QMenu *tickMenu() const { return m_tickMenu; }
     // Opens a menu under the strip control that asked: "chart", "layouts", "tick",
-    // "timeframes", "candleStyle", "profileMeasure", "profileSquares", "profileSession", "overflow".
+    // "timeframes", "candleStyle", "profileMeasure", "profileSquares", "profileSession", "profileNaked",
+    // "overflow".
     Q_INVOKABLE void openMenu(const QString &which, QQuickItem *anchor);
     // The complete keyboard menu at the strip's right edge.
     void showControlsMenu();
@@ -217,6 +226,7 @@ signals:
     void profileMeasureSelected(const QString& measure);
     void profileSquaresSelected(const QString& squares);
     void profileSessionSelected(const QString& session);
+    void profileNakedSelected(const QString& naked);
     void candlesToggled(bool enabled);
     void timeframeSelected(qlonglong timeframeMs);
     void candleStyleSelected(int style);
@@ -272,6 +282,7 @@ private:
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");
     QString m_profileSession = QStringLiteral("day");
+    QString m_profileNaked = QStringLiteral("off");
     LiquidityRangeScale m_range;
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;
