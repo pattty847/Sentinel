@@ -2150,6 +2150,80 @@ TEST(ChartHeader, TheLiquidityRowIsAnAccessibleSliderInTheMenuTree) {
     EXPECT_TRUE(edits.last()[2].toBool()) << "a set value is a final edit";
 }
 
+// A mouse drag owns the liquidity range until it ends: the accessible press (and the other
+// accessible edits) wait, as the keys do. A handle switch mid-drag would announce the high
+// handle while the drag still moves and commits the low one. After the release, or after
+// Escape ends the drag, press switches again.
+TEST(ChartHeader, TheLiquidityPressActionWaitsForAMouseDrag) {
+    const auto restore = qScopeGuard([] { closeMenus(); });
+    HeaderStripModel model;
+    model.setLiquidityRange(0.01, 100, 0.05, 50);
+    model.setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
+    model.openMenu("heatmap", nullptr);
+    QMenu *menu = model.heatmapMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->hasFocus(); }, kHangMs));
+    auto *slider = menu->findChild<LiquidityRangeSlider *>("liquidityRangeSlider");
+    ASSERT_TRUE(slider);
+    QAccessibleInterface *item = QAccessible::queryAccessibleInterface(slider);
+    ASSERT_TRUE(item);
+    QAccessibleActionInterface *actions = item->actionInterface();
+    QAccessibleValueInterface *value = item->valueInterface();
+    ASSERT_TRUE(actions && value);
+    ASSERT_TRUE(actions->actionNames().contains(QAccessibleActionInterface::pressAction()));
+    const QString lowName = "Liquidity range, low handle (press for the high handle)";
+    const QString highName = "Liquidity range, high handle (press for the low handle)";
+    auto pressLow = [&] { // a mouse press on the low handle
+        const QPoint at(int(std::lround(slider->xOf(model.liqLow()))), slider->height() / 2);
+        QTest::mousePress(slider, Qt::LeftButton, {}, at);
+        return at;
+    };
+    auto moveTo = [&](QPoint to) {
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), slider->mapToGlobal(QPointF(to)), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(slider, &move);
+    };
+    auto expectLow = [&](const char *when) {
+        EXPECT_EQ(slider->focusedHandle(), 0) << when;
+        EXPECT_EQ(item->text(QAccessible::Name), lowName) << when;
+        EXPECT_DOUBLE_EQ(value->currentValue().toDouble(), model.liquidityRange().low()) << when;
+    };
+    // A drag, then release.
+    const double high = model.liquidityRange().high();
+    const QPoint at = pressLow();
+    ASSERT_TRUE(slider->dragging());
+    actions->doAction(QAccessibleActionInterface::pressAction());
+    expectLow("press during the drag");
+    const double dragged = model.liquidityRange().low();
+    actions->doAction(QAccessibleActionInterface::increaseAction());
+    value->setCurrentValue(20.0);
+    EXPECT_TRUE(slider->dragging()) << "an accessible edit does not end the drag";
+    EXPECT_DOUBLE_EQ(model.liquidityRange().low(), dragged) << "no accessible edit during the drag";
+    EXPECT_DOUBLE_EQ(model.liquidityRange().high(), high);
+    moveTo(at + QPoint(25, 0));
+    expectLow("a move after the press");
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, at + QPoint(25, 0));
+    ASSERT_FALSE(slider->dragging());
+    EXPECT_GT(model.liquidityRange().low(), 0.05) << "the drag committed the low handle";
+    EXPECT_DOUBLE_EQ(model.liquidityRange().high(), high);
+    expectLow("after the release");
+    actions->doAction(QAccessibleActionInterface::pressAction());
+    EXPECT_EQ(slider->focusedHandle(), 1) << "press works again after the release";
+    EXPECT_EQ(item->text(QAccessible::Name), highName);
+    // A drag, then Escape (the drag ends unchanged).
+    const QPoint again = pressLow();
+    ASSERT_TRUE(slider->dragging());
+    expectLow("the mouse picked the low handle");
+    moveTo(again + QPoint(25, 0));
+    actions->doAction(QAccessibleActionInterface::pressAction());
+    expectLow("press during the second drag");
+    QTest::keyClick(slider, Qt::Key_Escape);
+    ASSERT_FALSE(slider->dragging());
+    expectLow("after Escape");
+    actions->doAction(QAccessibleActionInterface::pressAction());
+    EXPECT_EQ(slider->focusedHandle(), 1) << "press works again after Escape";
+    EXPECT_EQ(item->text(QAccessible::Name), highName);
+    QTest::mouseRelease(slider, Qt::LeftButton, {}, again + QPoint(25, 0));
+}
+
 // The Tick submenu is shared by the Heatmap, Footprint and complete menus: it lists the presets
 // of the moment each time it opens (not only when a parent opened), and its entry's state
 // follows the tick at once.

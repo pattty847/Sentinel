@@ -15,7 +15,8 @@
 // (its name says which handle; Home/End/Space or the press action pick the other), with the
 // increase/decrease actions of the keyboard steps and the whole range as its value text. It
 // advertises only actions Qt's Cocoa bridge translates (a test holds the list), so VoiceOver
-// can reach both handles. Qt's menu tree shows a QWidgetAction as a leaf item, so the menu row
+// can reach both handles. While a drag is on, its edits (press, increase, decrease, a set
+// value) do nothing, as the keys do. Qt's menu tree shows a QWidgetAction as a leaf item, so the menu row
 // (LiquidityRangeRow) has its own accessible item whose one child is this slider.
 #include <QPointer>
 #include <QWidget>

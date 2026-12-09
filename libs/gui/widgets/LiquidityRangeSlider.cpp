@@ -50,9 +50,16 @@ public:
         if (!model) return {};
         return slider()->focusedHandle() == 0 ? model->liquidityRange().low() : model->liquidityRange().high();
     }
+    // A drag (this slider's or the strip's) owns the range until it ends: the accessible edits wait,
+    // as every key but Escape does (keyPressEvent). A handle switch mid-drag would announce the
+    // other handle while the drag still moves and commits the pressed one.
+    bool dragging() const {
+        auto *model = slider()->model();
+        return slider()->dragging() || (model && model->liquidityRange().dragging());
+    }
     void setCurrentValue(const QVariant &value) override {
         auto *model = slider()->model();
-        if (!model || !value.canConvert<double>()) return;
+        if (!model || !value.canConvert<double>() || dragging()) return;
         const double position = model->liquidityRange().positionOf(value.toDouble());
         model->liquidityPress(slider()->focusedHandle(), position);
         model->liquidityRelease(position);
@@ -80,6 +87,8 @@ public:
     }
     void doAction(const QString &name) override {
         auto *model = slider()->model();
+        const bool edit = name == pressAction() || name == increaseAction() || name == decreaseAction();
+        if (edit && dragging()) return;
         if (name == pressAction()) return slider()->setFocusedHandle(1 - slider()->focusedHandle());
         if (model && (name == increaseAction() || name == decreaseAction()))
             return model->liquidityStep(slider()->focusedHandle(), name == increaseAction() ? 1 : -1, false);
