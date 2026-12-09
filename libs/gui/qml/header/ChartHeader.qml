@@ -42,6 +42,7 @@ Item {
         timeframeMs: m ? m.timeframeMs : 0
         candles: m ? m.candles : false
         heatmap: m ? m.heatmap : false
+        heatmapExtend: m ? m.heatmapExtend : false
         footprint: m ? m.footprint : false
         profiles: m ? m.profiles : false
         profileMeasure: m ? m.profileMeasure : "Time"
@@ -71,6 +72,7 @@ Item {
         onTimeframeMenuRequested: (anchor) => m.openMenu("timeframes", anchor)
         onCandlesToggled: (on) => m.toggleLayer("candles", on)
         onHeatmapToggled: (on) => m.toggleLayer("heatmap", on)
+        onHeatmapExtendToggled: (on) => m.toggleLayer("heatmapExtend", on)
         onFootprintToggled: (on) => m.toggleLayer("footprint", on)
         onProfilesToggled: (on) => m.toggleLayer("profiles", on)
         onProfileMeasureMenuRequested: (anchor) => m.openMenu("profileMeasure", anchor)

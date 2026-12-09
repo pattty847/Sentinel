@@ -475,6 +475,52 @@ TEST(ChartHeader, ProfilesToggleMarksLikeLayersAndOffersTheMeasure) {
     EXPECT_EQ(mark(), "");
 }
 
+// The heatmap's Extend toggle sits right after Heatmap, always shown (a mode switch moves no
+// slot) and enabled only while the heatmap is on.
+// A click saves extendHeatmap (off by default), which reaches the chart's heatmap layer; a
+// settings change from elsewhere (the Agent API's settings route) shows on the button.
+TEST(ChartHeader, HeatmapExtendToggleSitsByHeatmapPersistsAndReachesTheLayer) {
+    StripView strip(1920);
+    TempStore t;
+    HeatmapSettingsModel settings(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    ASSERT_TRUE(renderer.gpuHeatmapLayer());
+    HeatmapChartControls controls(&settings);
+    controls.setRenderer(&renderer);
+    controls.setHeader(&strip.model);
+    settleViews();
+    ASSERT_TRUE(strip.model.heatmap());
+    auto *extend = strip.control("headerHeatmapExtend");
+    ASSERT_TRUE(extend);
+    EXPECT_TRUE(extend->isEnabled()) << "live while the heatmap is on";
+    EXPECT_EQ(extend->property("text").toString(), "Extend");
+    EXPECT_FALSE(extend->property("checked").toBool()) << "off by default";
+    EXPECT_FALSE(settings.settings().extendHeatmap);
+    EXPECT_FALSE(renderer.gpuHeatmapLayer()->settings().extendHeatmap);
+    const auto x = [&](const char *name) { return strip.control(name)->mapToScene(QPointF(0, 0)).x(); };
+    EXPECT_LT(x("headerHeatmap"), x("headerHeatmapExtend"));
+    EXPECT_LT(x("headerHeatmapExtend"), x("headerFootprint"));
+    strip.click("headerHeatmapExtend");
+    EXPECT_TRUE(settings.settings().extendHeatmap);
+    EXPECT_TRUE(t.reload().extendHeatmap) << "saved";
+    EXPECT_TRUE(renderer.gpuHeatmapLayer()->settings().extendHeatmap) << "reaches the heatmap layer";
+    EXPECT_TRUE(extend->property("checked").toBool());
+    EXPECT_EQ(extend->property("mark").toString(), "layer");
+    EXPECT_TRUE(renderer.layers()->heatmapEnabled()) << "an option of the heatmap, not a layer switch";
+    ASSERT_TRUE(settings.apply({{"extendHeatmap", false}}).isEmpty());
+    settleViews();
+    EXPECT_FALSE(extend->property("checked").toBool());
+    EXPECT_FALSE(renderer.gpuHeatmapLayer()->settings().extendHeatmap);
+    strip.click("headerHeatmapExtend");
+    EXPECT_TRUE(t.reload().extendHeatmap);
+    renderer.layers()->setHeatmapEnabled(false);
+    settleViews();
+    ASSERT_EQ(strip.control("headerHeatmapExtend"), extend) << "still in its slot";
+    EXPECT_FALSE(extend->isEnabled()) << "disabled while the heatmap is off";
+    EXPECT_EQ(extend->property("mark").toString(), "") << "no underline while disabled";
+    EXPECT_TRUE(settings.settings().extendHeatmap) << "the saved choice stays";
+}
+
 // The retired TPO and VP toggles are gone. While MP is on, its Squares and Session menus sit
 // beside Measure; a click opens each menu under its control and a choice reaches the model.
 TEST(ChartHeader, MpOffersSquaresAndSessionMenusAndTheOldTpoVpControlsAreGone) {
@@ -675,7 +721,7 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
         EXPECT_GT(x, lastX) << focused->objectName().toStdString();
         lastX = x;
     }
-    const QStringList expected{"headerSymbol", "headerCandles", "headerHeatmap", "headerFootprint",
+    const QStringList expected{"headerSymbol", "headerCandles", "headerHeatmap", "headerHeatmapExtend", "headerFootprint",
                                "headerProfiles", "headerTimeframe100", "headerTimeframe1000",
                                "headerTimeframe60000", "headerTimeframe300000", "headerTimeframe900000",
                                "headerTimeframe3600000", "headerTimeframe14400000", "headerTimeframe86400000",
@@ -919,16 +965,21 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
 
 // The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, the
 // mode-specific group is kept first while it fits, and ">>" lists exactly what left, in strip order.
+// The brief's 1146 and 900 predate the heatmap's Extend toggle: the levels hold at those
+// widths plus its slot.
 TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
     StripView strip(1920);
     strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
     settleViews();
+    auto *extend = strip.control("headerHeatmapExtend");
+    ASSERT_TRUE(extend);
+    const int slot = int(std::ceil(extend->width() + 2)); // HeaderTokens.gap
     struct Level {
         int width;
         bool all, some, style, specific;
     };
-    for (const Level level : {Level{1920, true, false, true, true}, Level{1146, false, false, false, true},
-                              Level{900, false, false, true, false}}) {
+    for (const Level level : {Level{1920, true, false, true, true}, Level{1146 + slot, false, false, false, true},
+                              Level{900 + slot, false, false, true, false}}) {
         SCOPED_TRACE(level.width);
         strip.resize(level.width);
         EXPECT_EQ(strip.flag("showTfAll"), level.all);
@@ -1945,9 +1996,10 @@ TEST(ChartShell, LockToMidToggleReflectsDrivesAndReleases) {
     EXPECT_EQ(lock->property("color").value<QColor>(), off);
 }
 
-// The book ladder's strip sits between the chart and the price axis: the renderer
-// gives up the strip's width, the axis keeps its place and its controls.
-TEST(ChartShell, LadderStripReservesItsWidthBeforeThePriceAxis) {
+// The book ladder reserves no strip: the plot reaches the price axis with the ladder on or
+// off and at any ladder width (the bars draw over the plot's right edge), and the axis
+// keeps its place and its controls.
+TEST(ChartShell, TheLadderReservesNoStripThePlotReachesThePriceAxis) {
     QQmlEngine engine;
     engine.addImportPath("qrc:/qt/qml");
     engine.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
@@ -1960,50 +2012,41 @@ TEST(ChartShell, LadderStripReservesItsWidthBeforeThePriceAxis) {
     shell->setProperty("height", 640);
     QCoreApplication::processEvents();
     auto *renderer = shell->findChild<UnifiedGridRenderer *>("unifiedGridRenderer");
-    auto *strip = shell->findChild<QQuickItem *>("ladderStrip");
     auto *axis = shell->findChild<QQuickItem *>("priceAxisControl");
-    ASSERT_TRUE(renderer && strip && axis);
+    ASSERT_TRUE(renderer && axis);
+    EXPECT_FALSE(shell->findChild<QQuickItem *>("ladderStrip")) << "no strip item";
     const double width = renderer->width(), axisX = axis->x(), axisWidth = axis->width();
-    EXPECT_EQ(strip->width(), 0.0) << "off by default: no change";
     EXPECT_DOUBLE_EQ(renderer->x() + width, axisX);
     renderer->layers()->setLadderEnabled(true);
     QCoreApplication::processEvents();
-    const double gutter = chart::LayerVisibility::kLadderWidthPx;
-    EXPECT_DOUBLE_EQ(renderer->width(), width - gutter);
+    ASSERT_GT(renderer->layers()->ladderWidthPx(), 0);
+    EXPECT_DOUBLE_EQ(renderer->width(), width) << "the ladder takes no width from the plot";
+    EXPECT_DOUBLE_EQ(renderer->x() + renderer->width(), axisX) << "the plot still reaches the axis";
     EXPECT_DOUBLE_EQ(axis->x(), axisX) << "the price axis keeps its place";
     EXPECT_DOUBLE_EQ(axis->width(), axisWidth);
-    EXPECT_DOUBLE_EQ(strip->x(), renderer->x() + renderer->width());
-    EXPECT_DOUBLE_EQ(strip->x() + strip->width(), axisX);
-    EXPECT_TRUE(strip->isVisible());
     // The price-axis control still owns the axis area and still zooms price.
     renderer->view()->setViewport(1'000'000, 1'000'000 + 600'000, 100, 200);
     renderer->view()->setAutoPriceScale(true);
-    const QPointF axisCentre = axis->mapToItem(qobject_cast<QQuickItem *>(shell.get()), QPointF(axisWidth / 2, 100));
-    EXPECT_GT(axisCentre.x(), strip->x() + strip->width());
     QKeyEvent up(QEvent::KeyPress, Qt::Key_Up, Qt::NoModifier);
     QCoreApplication::sendEvent(axis, &up);
     EXPECT_FALSE(renderer->view()->autoPriceScale()) << "an axis zoom takes the price scale";
-    // Resize keeps the bindings.
+    // Resize and the width setting keep the plot at the axis.
     shell->setProperty("width", 1200);
     QCoreApplication::processEvents();
-    EXPECT_DOUBLE_EQ(renderer->width(), 1200 - axis->width() - gutter);
-    EXPECT_DOUBLE_EQ(strip->x() + strip->width(), axis->x());
+    EXPECT_DOUBLE_EQ(renderer->width(), 1200 - axis->width());
     EXPECT_DOUBLE_EQ(axis->x() + axis->width(), 1200);
-    // The width setting moves the strip and the plot edge.
     renderer->layers()->setLadderWidthPx(200);
     QCoreApplication::processEvents();
-    EXPECT_DOUBLE_EQ(strip->width(), 200);
-    EXPECT_DOUBLE_EQ(renderer->width(), 1200 - axis->width() - 200);
-    EXPECT_DOUBLE_EQ(strip->x() + strip->width(), axis->x());
+    EXPECT_EQ(renderer->layers()->ladderWidthPx(), 200);
+    EXPECT_DOUBLE_EQ(renderer->width(), 1200 - axis->width());
     renderer->layers()->setLadderEnabled(false);
     QCoreApplication::processEvents();
-    EXPECT_DOUBLE_EQ(renderer->width(), 1200 - axis->width()) << "off restores the width";
-    EXPECT_EQ(strip->width(), 0.0);
-    EXPECT_FALSE(strip->isVisible());
+    EXPECT_DOUBLE_EQ(renderer->width(), 1200 - axis->width());
 }
 
-// Rendered shell: bars only inside the strip, on the chart's rows, price labels
-// still in the axis, at DPR 1 and after a change to DPR 2; a symbol switch drops them.
+// Rendered shell: bars only inside the ladder zone at the plot's right edge, on the chart's
+// rows, price labels still in the axis, at DPR 1 and after a change to DPR 2; a symbol
+// switch drops them.
 namespace {
 // The plain bars: bid cyan and ask amber at 50% over the dark plot (black to bg0).
 bool barColour(QRgb c) {
@@ -2045,8 +2088,8 @@ TEST(StockCandlesGpu, APannedCandleDoesNotPaintPastTheRightEdge) {
 }
 
 // The production shell on Metal with the ladder on: $1 rows of a dark heatmap (every
-// fixture cell under the colour floor, no labels), so any bar colour outside the strip
-// is a leak.
+// fixture cell under the colour floor, no labels), so any bar colour outside the ladder
+// zone is a leak.
 class LadderShellGpu : public testing::Test {
 protected:
     std::unique_ptr<lab::OffscreenQuick> scene;
@@ -2109,14 +2152,14 @@ protected:
         while (timer.elapsed() < ms) {
             render(1);
             if (image.isNull()) return false;
-            for (int y = 0; y < image.height(); y += 2)
-                if (barColour(image.pixel(int(ugr->width()) + 36, y))) return true;
+            for (int y = 0; y < image.height(); y += 2) // just inside the plot's right edge
+                if (barColour(image.pixel(int(std::lround((ugr->width() - 2) * image.width() / 960.0)), y))) return true;
         }
         return false;
     }
 };
 
-TEST_F(LadderShellGpu, BarsDrawInTheStripOnTheChartRows) {
+TEST_F(LadderShellGpu, BarsDrawInTheZoneAtThePlotEdgeOnTheChartRows) {
     LiveOrderBook book("BTC-USD");
     book.initialize(99'900, 100'100, 0.01);
     const std::vector<BookLevelUpdate> levels{{true, 100'003.50, 2}, {true, 100'003.99, 1}, {false, 100'008.00, 3}};
@@ -2127,31 +2170,40 @@ TEST_F(LadderShellGpu, BarsDrawInTheStripOnTheChartRows) {
         ASSERT_TRUE(cam.valid);
         ASSERT_DOUBLE_EQ(cam.tick, 1.0);
         ASSERT_EQ(cam.dpr, dpr);
-        const int stripLo = int(std::lround(ugr->width() * dpr)), stripHi = int(std::lround((ugr->width() + chart::LayerVisibility::kLadderWidthPx) * dpr));
+        // The zone: the rightmost ladderWidthPx of the plot, ending at the price axis.
+        const int zoneHi = int(std::lround(ugr->width() * dpr));
+        const int zoneLo = int(std::lround((ugr->width() - chart::LayerVisibility::kLadderWidthPx) * dpr));
         const int height = int(std::lround(ugr->height() * dpr));
-        int bars = 0, outside = 0, labelsInStrip = 0, labelsInAxis = 0;
+        int bars = 0, outside = 0, labelsInZone = 0, labelsInAxis = 0, firstLabelX = image.width();
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < image.width(); ++x) {
                 const QRgb c = image.pixel(x, y);
-                const bool inStrip = x >= stripLo && x < stripHi;
-                if (barColour(c)) (inStrip ? bars : outside) += 1;
-                if (labelColour(c) && inStrip) ++labelsInStrip;
-                if (labelColour(c) && x >= stripHi) ++labelsInAxis;
+                const bool inZone = x >= zoneLo && x < zoneHi;
+                if (barColour(c)) (inZone ? bars : outside) += 1;
+                if (labelColour(c) && inZone) ++labelsInZone;
+                if (labelColour(c) && x >= zoneHi) ++labelsInAxis, firstLabelX = std::min(firstLabelX, x);
             }
-        EXPECT_GT(bars, 0) << "bars in the strip";
-        EXPECT_EQ(outside, 0) << "no bar outside the strip's clip";
-        EXPECT_EQ(labelsInStrip, 0) << "the price labels do not cover the strip";
+        EXPECT_LT(firstLabelX, zoneHi + int(16 * dpr)) << "the price labels start at the plot's edge (no gutter)";
+        EXPECT_GT(bars, 0) << "bars in the zone";
+        EXPECT_EQ(outside, 0) << "no bar outside the zone's clip";
+        EXPECT_EQ(labelsInZone, 0) << "the price labels do not cover the ladder";
         EXPECT_GT(labelsInAxis, 0) << "the price labels are drawn in the axis";
-        // The bid bar of bin $100,003 spans exactly that heatmap row.
-        const int column = (stripLo + stripHi) / 2 - int(4 * dpr);
-        int top = -1, bottom = -1;
-        for (int y = 0; y < height; ++y)
-            if (barColour(image.pixel(column, y)) && qGreen(image.pixel(column, y)) > 100) {
-                if (top < 0) top = y;
-                bottom = y + 1;
-            }
-        EXPECT_EQ(top, int(std::lround(cam.yDev(100'004))));
-        EXPECT_EQ(bottom, int(std::lround(cam.yDev(100'003))));
+        // Both sides are the largest drawn size (3): full-length bars from the axis edge.
+        // The bid bar of bin $100,003 spans exactly that heatmap row, both at the zone's
+        // left end and its right end (the axis edge).
+        const auto bid = [](QRgb c) { return barColour(c) && qRed(c) <= 24; };
+        for (const int column : {zoneLo + 1, zoneHi - 1}) {
+            SCOPED_TRACE(column);
+            int top = -1, bottom = -1;
+            for (int y = 0; y < height; ++y)
+                if (bid(image.pixel(column, y))) {
+                    if (top < 0) top = y;
+                    bottom = y + 1;
+                }
+            EXPECT_EQ(top, int(std::lround(cam.yDev(100'004))));
+            EXPECT_EQ(bottom, int(std::lround(cam.yDev(100'003))));
+        }
+        for (int y = 0; y < height; ++y) EXPECT_FALSE(barColour(image.pixel(zoneLo - 1, y))) << "y " << y;
     };
     // A whole-row view of the $1 tick at this device pixel ratio (rows on pixel edges).
     const auto wholeRows = [&] {
@@ -2257,8 +2309,8 @@ TEST_F(LadderShellGpu, NoGridLayerAtFifteenMinutesZoomedOutKeepsTheStrip) {
 // bins on the drawn tick, yet the frame still chooses it for the view. A pinch out on 15m
 // rests on the stored span (with the tick kept from the close zoom the rest camera
 // clamped to 610 one-pixel $1 rows), and turning the ladder on afterwards changes
-// neither the drawn tick nor the vertical span (it used to choose the tick at that moment
-// and jump the chart).
+// neither the drawn tick, the vertical span nor the plot width (it used to choose the tick
+// at that moment and jump the chart).
 TEST_F(LadderShellGpu, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
@@ -2313,9 +2365,10 @@ TEST_F(LadderShellGpu, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
     EXPECT_TRUE(until(restOnView)) << "the rest camera shows the stored span: " << describe();
     const auto before = ugr->currentFrameContext().raster;
     ugr->layers()->setLadderEnabled(true);
-    EXPECT_TRUE(until([&] { return ugr->currentFrameContext().raster.widthDev < before.widthDev && restOnView(); }))
-        << "the strip takes its width: " << describe();
+    render(4);
+    EXPECT_TRUE(until(restOnView)) << "after the ladder toggle: " << describe();
     const auto after = ugr->currentFrameContext().raster;
+    EXPECT_EQ(after.widthDev, before.widthDev) << "the ladder takes no width from the plot";
     EXPECT_DOUBLE_EQ(after.tick, before.tick) << "the ladder toggle keeps the drawn tick";
     EXPECT_NEAR(after.drawnMaxPrice - after.drawnMinPrice, before.drawnMaxPrice - before.drawnMinPrice,
                 0.01 * (before.drawnMaxPrice - before.drawnMinPrice))
@@ -2344,8 +2397,7 @@ TEST_F(LadderShellGpu, TheCornerButtonsFitInsideTheAxisColumnAtANarrowAxis) {
     EXPECT_DOUBLE_EQ(column.right(), shell->width());
     EXPECT_DOUBLE_EQ(row.left(), column.left() + 3) << "inside the corner, under the axis";
     EXPECT_DOUBLE_EQ(row.right(), column.right() - 3);
-    EXPECT_DOUBLE_EQ(ugr->x() + ugr->width() + ugr->layers()->ladderWidthPx(), column.left())
-        << "the plot gives up the extra width";
+    EXPECT_DOUBLE_EQ(ugr->x() + ugr->width(), column.left()) << "the plot gives up the extra width";
 }
 
 // The replica as production feeds it (RemoteGridDataSource, MainWindowGPU's forwarding):

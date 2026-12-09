@@ -14,6 +14,7 @@ Item {
     property real timeframeMs: 60000
     property bool candles: true
     property bool heatmap: true
+    property bool heatmapExtend: false      // the heatmap's newest column drawn to the price axis
     property bool footprint: false
     property bool profiles: false
     property string profileMeasure: "Time"
@@ -55,6 +56,7 @@ Item {
     signal timeframeMenuRequested(Item anchor)
     signal candlesToggled(bool on)
     signal heatmapToggled(bool on)
+    signal heatmapExtendToggled(bool on)
     signal footprintToggled(bool on)
     signal profilesToggled(bool on)
     signal profileMeasureMenuRequested(Item anchor)
@@ -247,6 +249,15 @@ Item {
                 enabled: root.chartAttached
                 HButton { objectName: "headerCandles"; segment: true; text: "Candles"; tip: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
                 HButton { objectName: "headerHeatmap"; segment: true; text: "Heatmap"; tip: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
+                HButton { // always shown (a mode switch moves no slot); live only with the heatmap
+                    objectName: "headerHeatmapExtend"
+                    enabled: root.heatmap
+                    segment: true; text: "Extend"; checked: root.heatmapExtend
+                    tip: "Extend the heatmap: draw the newest book column forward from the live edge to the price axis"
+                    accessibleName: "Extend heatmap"
+                    forceState: root.labForce.heatmapExtend || ""
+                    onClicked: root.heatmapExtendToggled(!root.heatmapExtend)
+                }
                 HButton { objectName: "headerFootprint"; segment: true; text: "Footprint"; tip: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
                 HButton { objectName: "headerProfiles"; segment: true; text: "MP"; tip: "Market profile from the trade feed (TPO and volume)"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
                 HButton {

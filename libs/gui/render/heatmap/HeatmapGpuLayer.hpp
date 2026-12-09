@@ -217,6 +217,9 @@ public:
     LabelRequest postedLabelRequest() const { return labelsPosted_ ? postedLabels_ : LabelRequest{}; }
     // Tests: Frame::capture for the next frames (nullptr: none).
     void setCaptureForTest(std::shared_ptr<HeatmapCellCapture> capture) { capture_ = std::move(capture); }
+    // Tests: the node draws this live snapshot instead of the controller's (nullptr: the
+    // controller's). Only the drawn picture: the tick choice and the live anchor keep theirs.
+    void setDrawnLiveForTest(std::shared_ptr<const LiveSnapshot> live) { drawnLiveForTest_ = std::move(live); }
     // Tests: the chooser over a given snapshot and merged (history and live) summary, its
     // tick committed at once (no controller).
     void chooseTickForTest(std::shared_ptr<const SpanSet> snapshot, std::shared_ptr<const ResolutionSummary> merged,
@@ -267,7 +270,7 @@ private:
     recording::SizeScale displayScale_;
     bool displayScaleKnown_ = false;
     std::shared_ptr<const SpanSet> snapshot_;
-    std::shared_ptr<const LiveSnapshot> live_;
+    std::shared_ptr<const LiveSnapshot> live_, drawnLiveForTest_;
     std::shared_ptr<const ResolutionSummary> resolution_;
     uint64_t lastLiveVersion_ = 0;
     int64_t lastLiveEndMs_ = 0; // newest open end seen for symbol_ (any timeframe)

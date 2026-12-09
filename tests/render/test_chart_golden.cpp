@@ -1,6 +1,6 @@
 // Slice S0b: Metal frame-hash golden of the main chart.
 //
-// Fifteen scenes, each on a fresh 640x320 lab::OffscreenQuick scene (UGR, a C++-built
+// Scenes, each on a fresh 640x320 lab::OffscreenQuick scene (UGR, a C++-built
 // CandlestickOverlayItem and a TradeBubbleOverlayItem), hashed only once the frame has
 // settled: SHA-256 of the RGBA readback plus an explicit, named, hex-float serialization
 // of the published mapping (never raw struct bytes). The manifest
@@ -14,6 +14,11 @@
 #include "chart/core/PaneLayout.hpp"
 #include "../support/TestPaths.hpp"
 #include "SyntheticHmc2Fixture.hpp"
+#include "HeatmapNodeFixtures.hpp"
+#include "chart/feeds/BookLadderFeed.hpp"
+#include "chart/shell/LayerVisibility.hpp"
+#include "heatmap/HeatmapSpanPlanner.hpp"
+#include "render/heatmap/HeatmapGpuSource.hpp"
 #include "GoldenFlowSource.hpp"
 #include "golden/ProfileScene.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
@@ -29,6 +34,7 @@
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "servermodel/Hmc2Store.hpp"
 #include <QByteArray>
+#include <numeric>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -152,6 +158,7 @@ struct Harness {
     CandlestickOverlayItem* candles = nullptr;
     TradeBubbleOverlayItem* bubbles = nullptr;
     CandleSeriesBuffer buffer;
+    std::unique_ptr<LiveOrderBook> book; // the ladder's replica (outlives the chart's feed timer)
     QString error;
     QImage image;
     qint64 clock = 1000;
@@ -221,6 +228,24 @@ struct Harness {
         ugr->setHeatmapChartSettings(s);
     }
     heatmap::gpu::HeatmapGpuLayer& layer() const { return *ugr->gpuHeatmapLayer(); }
+    // The book ladder on (with the wall radar): a deterministic book around $100,100 with a
+    // bid and an ask wall on screen, a bin holding both sides, and an ask wall above the view.
+    void ladder() {
+        ugr->layers()->setLadderEnabled(true);
+        ugr->layers()->setWallRadarEnabled(true);
+        book = std::make_unique<LiveOrderBook>("BTC-USD");
+        book->initialize(99'000, 101'000, 0.01);
+        std::vector<BookLevelUpdate> levels;
+        for (int i = 0; i < 60; ++i) {
+            levels.push_back({true, 100'099.0 - 4.0 * i, 0.4 + 0.1 * (i % 7)});
+            levels.push_back({false, 100'100.5 + 4.0 * i, 0.3 + 0.1 * (i % 5)});
+        }
+        levels.push_back({true, 100'020.0, 9.0});  // a bid wall
+        levels.push_back({false, 100'201.0, 8.0}); // an ask wall
+        levels.push_back({false, 100'480.0, 12.0}); // a wall above the view: an edge pill
+        book->applyUpdates(levels, std::chrono::system_clock::time_point(std::chrono::milliseconds(1)), nullptr);
+        ugr->setLiveBook(*book);
+    }
     void frame() {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
         ugr->update();
@@ -266,6 +291,34 @@ struct Scene {
     const char* name;
     std::function<void(Harness&)> run;
 };
+
+// A live window [L, L + 2 min) of two sources, as the controller would publish it (the
+// node fixtures' minutes; the lab fixture has no server, so no live edge of its own).
+std::shared_ptr<const heatmap::LiveSnapshot> goldenLive(int64_t L) {
+    auto out = std::make_shared<heatmap::LiveSnapshot>();
+    out->version = out->serial = 1;
+    out->symbol = "BTC-USD";
+    out->tfMs = out->resolution.tfMs = minute;
+    out->resolution.priceScale = 100;
+    for (const auto* source : {&nodefx::kCoarse, &nodefx::kFine}) {
+        heatmap::LiveSourceSnapshot live;
+        live.source = *source;
+        live.revision = 1;
+        live.startMs = L;
+        live.openEndMs = L + 2 * minute;
+        live.columns = std::make_shared<const heatmap::SparseColumns>(nodefx::minuteColumns(*source, L, L + 2 * minute));
+        live.gpu = std::make_shared<const heatmap::gpu::GpuSource>(heatmap::gpu::buildGpuSource(*live.columns));
+        const auto summary = heatmap::summarizeResolution(*live.columns, live.source, minute, L, L + 2 * minute, 100);
+        for (const auto& column : summary.columns)
+            for (const auto& c : column.sources)
+                if (c.commonUnits > 0) live.commonUnits = live.commonUnits ? std::lcm(live.commonUnits, c.commonUnits) : c.commonUnits;
+        heatmap::mergeResolution(out->resolution, summary);
+        out->sources.push_back(std::move(live));
+    }
+    std::sort(out->sources.begin(), out->sources.end(),
+              [](const auto& a, const auto& b) { return a.commonUnits > b.commonUnits; });
+    return out;
+}
 
 void rest(Harness& h) {
     h.view(viewLo, viewHi, 99'900, 100'300);
@@ -411,6 +464,60 @@ std::vector<Scene> scenes() {
         if (!h.scene.setDevicePixelRatio(2.0, &h.error)) throw Failure("dpr 2: " + h.error.toStdString());
         emit h.scene.window()->screenChanged(h.scene.window()->screen());
         h.settle("dpr 2");
+    }});
+    // The book ladder (owner 2026-12-08): every bar ends at the price pane's right edge and
+    // grows left, bids teal and asks gold, the both-sides bin split (ask above); the wall
+    // radar's badges and edge pill right-aligned left of the ladder zone, inside the pane.
+    s.push_back({"26.ladder-radar", [](Harness& h) {
+        useViewport(h);
+        const QImage plain = h.image;
+        h.ladder();
+        waitForFlow(h); // the feed's 67 ms timer
+        h.settle("ladder");
+        const int zone = int(std::lround((640 - chart::LayerVisibility::kLadderWidthPx) * h.image.devicePixelRatio()));
+        int inZone = 0;
+        for (int y = 0; y < h.image.height(); ++y)
+            for (int x = zone; x < h.image.width(); ++x) inZone += h.image.pixel(x, y) != plain.pixel(x, y);
+        if (!inZone) throw Failure("the ladder drew nothing in its zone");
+    }});
+    // The extension (owner 2026-12-08): the newest live column drawn from the live edge to the
+    // pane's right edge. Off: the future area is empty; on: only that area changes; with the
+    // heatmap layer off nothing draws there. Hashed with the ladder on over it (the extension
+    // sits with the heatmap, the ladder on top).
+    s.push_back({"27.heatmap-extend", [](Harness& h) {
+        const int64_t L = epoch + 4 * kHourMs, liveEnd = L + 2 * minute; // the recording ends at L
+        h.view(L - 30 * minute, L + 10 * minute, 99'900, 100'300);
+        h.layer().setDrawnLiveForTest(goldenLive(L));
+        h.settle("extend off");
+        const auto& st = h.layer().tileStats();
+        if (st.liveEndMs.load() != liveEnd) throw Failure("scene 27 drew no live bin to " + std::to_string(liveEnd));
+        if (st.extendFromMs.load() != 0) throw Failure("the extension drew while off");
+        const QImage off = h.image;
+        const auto cam = h.ugr->currentFrameContext().raster;
+        const int edge = int(std::lround(cam.xDev(double(liveEnd))));
+        if (edge <= 0 || edge + 8 >= off.width()) throw Failure("scene 27 has no future area");
+        auto settings = h.ugr->gpuHeatmapLayer()->settings();
+        settings.extendHeatmap = true;
+        h.ugr->setHeatmapChartSettings(settings);
+        h.settle("extend on");
+        if (st.extendFromMs.load() != liveEnd) throw Failure("the extension did not draw from the live end");
+        int right = 0;
+        for (int y = 0; y < off.height(); ++y)
+            for (int x = 0; x < off.width(); ++x) {
+                const bool changed = h.image.pixel(x, y) != off.pixel(x, y);
+                if (changed && x < edge) throw Failure("the extension changed a pixel left of the live edge");
+                right += changed;
+            }
+        if (!right) throw Failure("the extension drew nothing right of the live edge");
+        h.ugr->layers()->setLayerEnabled("heatmap", false);
+        h.settle("extend with the heatmap off", false);
+        for (int y = 0; y < off.height(); ++y)
+            for (int x = edge; x < off.width(); ++x)
+                if (h.image.pixel(x, y) != off.pixel(x, y)) throw Failure("the extension drew with the heatmap layer off");
+        h.ugr->layers()->setLayerEnabled("heatmap", true);
+        h.ladder();
+        waitForFlow(h);
+        h.settle("extend under the ladder");
     }});
     using Measure = profile_render::Measure;
     using Look = profile_render::Look;

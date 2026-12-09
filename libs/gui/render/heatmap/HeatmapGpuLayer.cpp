@@ -588,7 +588,7 @@ bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &
     frame.style = style_;
     frame.palette = palette_;
     frame.crossfadeMs = settings_.crossfadeMs;
-    frame.live = live_;
+    frame.live = drawnLiveForTest_ ? drawnLiveForTest_ : live_;
     frame.capture = capture_;
     renderedSerial_ = viewSerial_;
     postLabels(view);

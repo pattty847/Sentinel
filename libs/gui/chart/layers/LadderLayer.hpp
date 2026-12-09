@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <QRectF>
 
 class QSGOpacityNode;
 class QSGClipNode;
@@ -83,16 +84,27 @@ private:
     bool fresh_ = false;
 };
 
-// Plain bid and ask bars in the strip right of the item (the reserved gutter before
-// the price axis), on the heatmap's rows. Off: opacity 0, no geometry work.
+// The ladder's zone: the rightmost `width` logical px of the price pane, ending at the
+// item's right edge (the price axis edge), over the chart.
+inline QRectF ladderZone(double right, double width, const QRectF& surface) {
+    return {right - width, surface.top(), width, surface.height()};
+}
+
+// Plain bid and ask bars in the ladder zone at the right edge of the price pane, on the
+// heatmap's rows: every bar ends at the pane's right edge and grows left, its length the
+// zone width times its size over the largest drawn size (either side). A bin holding both
+// sides (the touch at a coarse tick) draws its ask in the upper half and its bid in the
+// lower half of the row (a row under two device pixels: the shorter bar over the longer).
+// Off: opacity 0, no
+// geometry work. The zone draws over the chart (the foreground plane: over candles and
+// the market profile), so no strip is reserved before the price axis.
 // With the wall radar on, also the wall badges and edge pills over the chart, left of
-// the strip (LadderBadges): their backgrounds and arrows in a second node outside the
-// strip's clip, their text through the text stage (submitLabels, between the text
+// the zone (LadderBadges): their backgrounds and arrows in a second node outside the
+// zone's clip, their text through the text stage (submitLabels, between the text
 // renderer's beginFrame and endFrame). The badges are laid out in the text stage, after
 // the heatmap's cell labels.
 class LadderLayer final : public IChartLayer {
 public:
-    static constexpr float kInsetPx = 2.0f;
     LadderLayer();
     ~LadderLayer() override;
     std::string_view name() const override { return "ladder"; }
@@ -121,7 +133,7 @@ public:
 private:
     struct Key {
         uint64_t serial = 0;
-        double topF = 0, rowPxF = 0, tick = 0, dpr = 0, left = 0, width = 0, top = 0, height = 0;
+        double topF = 0, rowPxF = 0, tick = 0, dpr = 0, right = 0, width = 0, top = 0, height = 0;
         const ChartTextAtlas* atlas = nullptr;
         bool operator==(const Key&) const = default;
     };
@@ -137,7 +149,7 @@ private:
     QSGOpacityNode* gate_ = nullptr;
     QSGClipNode* clip_ = nullptr;
     QSGGeometryNode* bars_ = nullptr;
-    QSGGeometryNode* badges_ = nullptr; // child of the gate, outside the strip's clip
+    QSGGeometryNode* badges_ = nullptr; // child of the gate, outside the zone's clip
     LadderBadges badgeLayout_;
     bool drawing_ = false, built_ = false, reserved_ = false, badgesBuilt_ = false;
     Key key_;

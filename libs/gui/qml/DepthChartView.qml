@@ -194,24 +194,10 @@ Rectangle {
         Rectangle {
             id: heatmapBackground
             anchors.fill: parent
-            anchors.rightMargin: root.priceAxisColumnPx + ladderStrip.width
+            anchors.rightMargin: root.priceAxisColumnPx
             anchors.bottomMargin: unifiedGridRenderer.timeAxisHeightPx
             color: root.color
             visible: true
-            z: 0
-        }
-
-        // The book ladder's strip between the chart and the price axis (inert; the
-        // renderer draws its bars here, on the chart's rows). Width 0 while it is off.
-        Rectangle {
-            id: ladderStrip
-            objectName: "ladderStrip"
-            anchors.right: priceAxisChrome.left
-            anchors.top: parent.top
-            height: paneLayout.priceHeight
-            width: unifiedGridRenderer.layers.ladderWidthPx
-            visible: width > 0
-            color: root.color
             z: 0
         }
 
@@ -223,9 +209,9 @@ Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.rightMargin: priceAxisChrome.width + ladderStrip.width
+            anchors.rightMargin: priceAxisChrome.width
             height: paneLayout.priceHeight
-            // Price text and the book ladder draw into the price pane's right gutter.
+            // The chart reaches the price axis; the book ladder draws over its right edge.
             visible: true
             priceAxisSource: priceAxisModel
             timeAxisSource: timeAxisModel

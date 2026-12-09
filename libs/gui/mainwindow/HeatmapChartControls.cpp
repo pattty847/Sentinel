@@ -212,6 +212,10 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
     connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
+    connect(header, &HeaderStripModel::heatmapExtendToggled, this, [this](bool on) {
+        if (const auto error = m_model->apply({{"extendHeatmap", on}}); !error.isEmpty())
+            sLog_Warning("Heatmap extend toggle rejected: " << error);
+    });
     connect(header, &HeaderStripModel::profilesToggled, this, [this](bool enabled) {
         if (m_renderer) m_renderer->layers()->setProfilesEnabled(enabled);
     });
@@ -604,6 +608,7 @@ void HeatmapChartControls::syncNow() {
         m_header->setProfileState(m_renderer && m_renderer->layers()->profilesEnabled(),
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
+        m_header->setHeatmapExtend(s.extendHeatmap);
         if (m_renderer) m_header->setCandleStyle(m_renderer->candles()->candleStyle());
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);

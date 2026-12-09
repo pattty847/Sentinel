@@ -32,6 +32,7 @@ void HeatmapLayer::updateNodes(const ChartFrame& sync, LayerNodeContext&) {
                                                       sync.binView->priceLo, sync.binView->priceHi};
     prepared_ = prepareHeatmap(sync.drawHeatmap, cam.valid,
         [&](auto& target) {
+            target.extendLive = gpu->settings().extendHeatmap; // the newest column to the axis
             return gpu->prepareFrame(target, frame.surfaceBounds,
                 {cam.drawnStartMs, cam.drawnEndMs, cam.drawnMinPrice, cam.drawnMaxPrice},
                 sync.coverageGamma, binView);

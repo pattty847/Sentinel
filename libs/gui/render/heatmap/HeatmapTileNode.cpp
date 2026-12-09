@@ -22,6 +22,7 @@ struct alignas(16) DrawParams { // heatmap_display.vert/.frag uniform block
 };
 static_assert(sizeof(DrawParams) == 144);
 constexpr uint32_t kClampRows = 1;    // dims.z bit 0: rows beyond the grid repeat the sentinel rows
+constexpr uint32_t kOneColumn = 8;    // dims.z bit 3: every fragment is one whole column (the extension)
 constexpr uint32_t kBlockRows = 8192; // heatmap::tiles::kTileBlockRows (the binner allows 16384)
 constexpr uint32_t kMaxRows = 1u << 18;
 constexpr size_t kMaxSpareBuffers = 64;
@@ -80,6 +81,10 @@ struct HeatmapTileNode::Bin {
         bool top = false, bottom = false;
         // Live bins: each pass's uniform and compute bindings, reused at 1 Hz.
         std::array<HeatmapGpuBinner::PassCache, kMaxSpanSources> passCaches;
+        // Live bins: the extension's uniform and bindings (Frame::extendLive).
+        std::unique_ptr<QRhiBuffer> extendParams;
+        std::unique_ptr<QRhiShaderResourceBindings> extendBindings;
+        QRhiBuffer *extendBoundTo = nullptr;
         uint64_t passFrame = 0; // frame whose passes used the caches
     };
     uint64_t id = 0;
@@ -103,7 +108,9 @@ struct HeatmapTileNode::Bin {
     std::shared_ptr<const LiveSnapshot> liveSnapshot;
     uint64_t bytes() const {
         uint64_t total = 0;
-        for (const auto &b : blocks) total += (b.cells ? b.cells->size() : 0) + (b.params ? b.params->size() : 0);
+        for (const auto &b : blocks)
+            total += (b.cells ? b.cells->size() : 0) + (b.params ? b.params->size() : 0) +
+                     (b.extendParams ? b.extendParams->size() : 0);
         return total;
     }
 };
@@ -794,49 +801,114 @@ bool HeatmapTileNode::ensurePipeline(QRhiRenderPassDescriptor *pass, int samples
     return true;
 }
 
+namespace {
+// One row block's draw over `sub` (its item rect `r`): the block's price rows clipped
+// to the view; the outer blocks extend to the view edges, where the clamped sentinel
+// rows repeat each column's outside state. False: none of its rows is in view.
+struct BlockDraw {
+    const HeatmapTileNode::Frame &frame;
+    const QMatrix4x4 &mvp;
+    const PaletteTone &tone;
+    const QRectF &r;
+    const ViewWindow &sub;
+    CodeWindow window;
+    float opacity;
+    bool params(DrawParams &p, const BinGrid &grid, bool top, bool bottom, double tick) const {
+        const auto &view = frame.view;
+        const double priceSpan = view.priceHi - view.priceLo;
+        const double lo = bottom ? view.priceLo : std::max(view.priceLo, double(grid.firstBin) * tick);
+        const double hi = top ? view.priceHi : std::min(view.priceHi, double(grid.firstBin + int64_t(grid.rows)) * tick);
+        if (!(hi > lo)) return false;
+        const double y0 = r.y() + (view.priceHi - hi) / priceSpan * r.height();
+        const double y1 = r.y() + (view.priceHi - lo) / priceSpan * r.height();
+        ViewWindow blockView = sub;
+        blockView.priceLo = lo;
+        blockView.priceHi = hi;
+        const auto mapping = mappingFor(grid, blockView);
+        p = DrawParams{};
+        std::memcpy(p.mvp, mvp.constData(), sizeof(p.mvp));
+        p.rect[0] = float(r.x()); p.rect[1] = float(y0); p.rect[2] = float(r.width()); p.rect[3] = float(y1 - y0);
+        p.mapping[0] = mapping.timeOffset; p.mapping[1] = mapping.timeSpan;
+        p.mapping[2] = mapping.priceOffset; p.mapping[3] = mapping.priceSpan;
+        p.dims[0] = grid.columns; p.dims[1] = grid.rows;
+        p.dims[2] = kClampRows | (frame.smoothZoomOut ? 2u : 0u) | (frame.coverageGamma != 0.0f ? 4u : 0u);
+        p.style[0] = window.floor; p.style[1] = window.range; p.style[2] = opacity * frame.style.opacity;
+        p.tone[0] = tone.gamma; p.tone[1] = tone.contrast; p.tone[2] = tone.floor;
+        p.tone[3] = frame.smoothZoomOut ? chart::FrameProducer::kCoverageGamma : frame.coverageGamma;
+        return true;
+    }
+};
+} // namespace
+
 bool HeatmapTileNode::addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window, float opacity,
                                  double loMs, double hiMs) {
     if (bin.drawnFrame == frameNo_) return false; // one uniform block per bin and frame
     QRectF r;
     ViewWindow sub;
     if (!subRect(loMs, hiMs, &r, &sub)) return false; // [loMs, hiMs): the draw clip (E, L)
-    const auto &view = frame_.view;
-    const double priceSpan = view.priceHi - view.priceLo;
-    if (!(priceSpan > 0)) return false;
+    if (!(frame_.view.priceHi - frame_.view.priceLo > 0)) return false;
     const QMatrix4x4 mvp = *projectionMatrix() * *matrix();
+    const BlockDraw draw{frame_, mvp, palette().tone, r, sub, window, opacity};
     bool any = false;
     for (uint32_t b = 0; b < bin.usedBlocks; ++b) {
         auto &block = bin.blocks[b];
-        // Price rows of this block; the outer blocks extend to the view edges,
-        // where the clamped sentinel rows repeat each column's outside state.
-        const double lo = block.bottom ? view.priceLo : std::max(view.priceLo, double(block.grid.firstBin) * bin.tick);
-        const double hi = block.top ? view.priceHi
-                                    : std::min(view.priceHi, double(block.grid.firstBin + int64_t(block.grid.rows)) * bin.tick);
-        if (!(hi > lo)) continue;
-        const double y0 = r.y() + (view.priceHi - hi) / priceSpan * r.height();
-        const double y1 = r.y() + (view.priceHi - lo) / priceSpan * r.height();
-        ViewWindow blockView = sub;
-        blockView.priceLo = lo;
-        blockView.priceHi = hi;
-        const auto mapping = mappingFor(block.grid, blockView);
-        DrawParams p{};
-        std::memcpy(p.mvp, mvp.constData(), sizeof(p.mvp));
-        p.rect[0] = float(r.x()); p.rect[1] = float(y0); p.rect[2] = float(r.width()); p.rect[3] = float(y1 - y0);
-        p.mapping[0] = mapping.timeOffset; p.mapping[1] = mapping.timeSpan;
-        p.mapping[2] = mapping.priceOffset; p.mapping[3] = mapping.priceSpan;
-        p.dims[0] = block.grid.columns; p.dims[1] = block.grid.rows;
-        p.dims[2] = kClampRows | (frame_.smoothZoomOut ? 2u : 0u) |
-                    (frame_.coverageGamma != 0.0f ? 4u : 0u);
-        p.style[0] = window.floor; p.style[1] = window.range; p.style[2] = opacity * frame_.style.opacity;
-        const auto &tone = palette().tone;
-        p.tone[0] = tone.gamma; p.tone[1] = tone.contrast; p.tone[2] = tone.floor;
-        p.tone[3] = frame_.smoothZoomOut ? chart::FrameProducer::kCoverageGamma : frame_.coverageGamma;
+        DrawParams p;
+        if (!draw.params(p, block.grid, block.top, block.bottom, bin.tick)) continue;
         updates->updateDynamicBuffer(block.params.get(), 0, sizeof(p), &p);
         tileDraws_.push_back({block.bindings.get(), opacity});
         any = true;
     }
     if (any) bin.drawnFrame = frameNo_;
     return any;
+}
+
+// The live bin's newest column from its end to the rect's right edge (Frame::extendLive):
+// each block's quad maps to that one column (no time span), so every fragment of the
+// quad samples it. Returns the absolute bucket drawn, or -1 when nothing is in view.
+int64_t HeatmapTileNode::addExtendDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window) {
+    const int64_t tf = bin.grid.tfMs;
+    if (!bin.live || tf <= 0 || !(frame_.view.priceHi - frame_.view.priceLo > 0)) return -1;
+    QRectF r;
+    ViewWindow sub;
+    if (!subRect(double(bin.liveEndMs), frame_.view.timeHiMs, &r, &sub)) return -1;
+    const int64_t bucket = std::min(bin.liveEndMs / tf, bin.grid.firstBucket + int64_t(bin.grid.columns)) - 1;
+    const auto fs = QRhiShaderResourceBinding::FragmentStage, vs = QRhiShaderResourceBinding::VertexStage;
+    const QMatrix4x4 mvp = *projectionMatrix() * *matrix();
+    const BlockDraw draw{frame_, mvp, palette().tone, r, sub, window, 1.0f};
+    bool any = false;
+    for (uint32_t b = 0; b < bin.usedBlocks; ++b) {
+        auto &block = bin.blocks[b];
+        if (!block.extendParams) {
+            block.extendParams.reset(rhi_->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(DrawParams)));
+            if (!block.extendParams->create()) {
+                block.extendParams.reset();
+                noteError(QStringLiteral("extension uniform allocation failed"));
+                return -1;
+            }
+            block.extendBoundTo = nullptr;
+            stats_->liveBufferCreations.fetch_add(1);
+        }
+        if (!block.extendBindings || block.extendBoundTo != block.cells.get()) {
+            if (!block.extendBindings) block.extendBindings.reset(rhi_->newShaderResourceBindings());
+            block.extendBindings->setBindings({QRhiShaderResourceBinding::bufferLoad(0, fs, block.cells.get()),
+                                               QRhiShaderResourceBinding::uniformBuffer(1, vs | fs, block.extendParams.get()),
+                                               QRhiShaderResourceBinding::sampledTexture(2, fs, paletteTex_.get(),
+                                                                                         paletteSampler_.get())});
+            if (!block.extendBindings->create()) { noteError(QStringLiteral("extension bindings failed")); return -1; }
+            block.extendBoundTo = block.cells.get();
+        }
+        DrawParams p;
+        if (!draw.params(p, block.grid, block.top, block.bottom, bin.tick)) continue;
+        // The column's centre for every x; the shader gives each fragment that one whole
+        // column's width (no zero-width footprint), so rows still blend during a zoom.
+        p.mapping[0] = float(bucket - block.grid.firstBucket) + 0.5f;
+        p.mapping[1] = 0.0f;
+        p.dims[2] |= kOneColumn;
+        updates->updateDynamicBuffer(block.extendParams.get(), 0, sizeof(p), &p);
+        tileDraws_.push_back({block.extendBindings.get(), 1.0f});
+        any = true;
+    }
+    return any ? bucket : -1;
 }
 
 bool HeatmapTileNode::addLoadingSlot() {
@@ -1372,6 +1444,7 @@ void HeatmapTileNode::prepare() {
     covered.clear();
     int64_t liveFrom = 0, liveEdgeE = 0, liveL = 0, liveEnd = 0;
     uint64_t liveDrawn = 0;
+    Bin *extendBin = nullptr; // the current picture's live bin when it draws through its end
     // A bin of another tick (a held, fallback or fading picture of the previous tick)
     // whose rows are thinner than the display's coverage loop covers is not drawn: the
     // loop would skip rows (chart_raster::kCoverageCellsPerAxis).
@@ -1407,6 +1480,7 @@ void HeatmapTileNode::prepare() {
             if (layer == 0) {
                 covered.emplace_back(piece.loMs, piece.hiMs);
                 if (piece.live) noteLiveDrawn(bin);
+                if (piece.live && piece.hiMs == bin.liveEndMs) extendBin = &bin;
             }
         }
         if (layer == 0) // E of the span where the live bin starts (telemetry)
@@ -1467,6 +1541,9 @@ void HeatmapTileNode::prepare() {
         if (liveBin) now_.push_back({liveBin->id, 0, tf, true, liveBin->liveVersion});
     }
     drawPicture(now_, 1.0f, 0);
+    const int64_t extendBucket = frame_.extendLive && !holding && extendBin // never a held picture
+        ? addExtendDraw(updates, *extendBin, frame_.style.windowAt(extendBin->tick)) : -1;
+    const int64_t extendFrom = extendBucket >= 0 ? extendBin->liveEndMs : 0;
     std::sort(covered.begin(), covered.end());
     for (const auto &s : slots_)
         if (s.expected) hatch(tiles::tileStartMs(s.tile, tf), tiles::tileEndMs(s.tile, tf));
@@ -1528,6 +1605,8 @@ void HeatmapTileNode::prepare() {
     stats_->liveEndMs.store(liveDrawn ? liveEnd : 0);
     stats_->liveDrawFromMs.store(liveDrawn ? liveFrom : 0);
     stats_->liveEdgeCompleteMs.store(liveDrawn ? liveEdgeE : 0);
+    stats_->extendFromMs.store(extendFrom);
+    stats_->extendBucket.store(extendBucket);
     stats_->liveSets.store(uint32_t(liveSets_.size()));
     if (frame_.capture) captureCells(cb);
     bool complete = !holding && tick > 0 && !slots_.empty() && tf == drawnTf_ && tick == drawnTick_;

@@ -248,6 +248,11 @@ void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
         emit profilesToggled(on);
         return;
     }
+    if (layer == QLatin1String("heatmapExtend")) { // a heatmap option, not a layer mode
+        setHeatmapExtend(on);
+        emit heatmapExtendToggled(on);
+        return;
+    }
     auto mode = m_mode;
     int field = -2;
     const std::pair<const char *, bool ModeState::*> layers[] = {
@@ -826,6 +831,12 @@ void HeaderStripModel::setProfileLook(const QString& squares, const QString& ses
     m_profileSquares = squares; m_profileSession = session;
     refreshControlsMenu();
     emit profilesChanged();
+}
+
+void HeaderStripModel::setHeatmapExtend(bool on) {
+    if (m_heatmapExtend == on) return;
+    m_heatmapExtend = on;
+    emit modeChanged();
 }
 
 void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {

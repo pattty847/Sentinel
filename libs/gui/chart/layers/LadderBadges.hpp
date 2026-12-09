@@ -1,7 +1,9 @@
 #pragma once
 // Wall radar text on the chart: one notional badge per wall row or thin-row band,
-// right-aligned at the ladder strip's left edge, and up to four arrow pills at the
-// drawn window's edges for the nearest wall per side beyond each edge.
+// right-aligned at the left edge of the ladder zone (LadderLayer.hpp: the zone's bars
+// grow left from the price axis edge, so a wall's longest bar ends where its badge
+// begins), and up to four arrow pills at the drawn window's edges for the nearest wall
+// per side beyond each edge. Every pill lies wholly inside the price pane.
 // Render thread (LadderLayer::submitLabels). Glyph templates are taken from the atlas once
 // per atlas; a layout composes fixed char buffers, so nothing allocates after the
 // constructor's reservations.
@@ -33,7 +35,7 @@ constexpr int kMaxBadgeVertices = kMaxBadges * 6 + kEdgePills * (6 + kArrowHollo
 constexpr double kBadgeFontPx = 12;
 constexpr double kBadgePadX = 5, kBadgePadY = 2;
 constexpr double kPillH = kBadgeFontPx + 2 * kBadgePadY; // thinner rows share bands of this height
-constexpr double kBadgeInsetPx = 4;                       // right edge of every pill, left of the strip
+constexpr double kBadgeInsetPx = 4;                       // right edge of every pill, left of the ladder zone
 constexpr double kEdgeInsetPx = 4;                        // edge pills from the surface's top and bottom
 constexpr double kPillGapPx = 2;                          // between stacked edge pills
 constexpr double kArrowPx = 8, kArrowGapPx = 4, kArrowStrokePx = 1.5;
@@ -100,6 +102,7 @@ private:
     bool overlapsRow(int index, double rowHeight, double spacing) const;
     bool placeRow(const LadderSnapshot& s, const FrameContext& f, int index);
     void finishPill(BadgePill& p, double right, double top, double dpr);
+    static double pillRight(const FrameContext& f);
     void compose(const BadgePill& p);
     std::array<UnitGlyph, 128> unit_{};
     const ChartTextAtlas* atlas_ = nullptr;

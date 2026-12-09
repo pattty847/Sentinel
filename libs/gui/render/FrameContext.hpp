@@ -32,11 +32,11 @@ struct FrameContext {
     struct OverlayActivationSet {
         bool heatmap = false;
         bool footprint = false;
-        double ladderPx = 0.0; // the book ladder's strip width (0: off)
+        double ladderPx = 0.0; // the book ladder zone's width at the pane's right edge (0: off)
     };
     TimeAuthority::Snapshot time;
     QRectF itemBounds; // unsnapped item extent for axis text
-    double rightGutterPx = 0.0; // logical px reserved right of the item before the price axis
+    double rightGutterPx = 0.0; // logical px reserved right of the item before the axis (indicator panes)
     QRectF surfaceBounds;
     double surfaceDpr = 1.0;
     qint64 presentationTimeMs = 0;

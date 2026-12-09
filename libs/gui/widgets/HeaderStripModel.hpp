@@ -44,6 +44,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool candles READ candles NOTIFY modeChanged)
     Q_PROPERTY(bool heatmap READ heatmap NOTIFY modeChanged)
     Q_PROPERTY(bool footprint READ footprint NOTIFY modeChanged)
+    Q_PROPERTY(bool heatmapExtend READ heatmapExtend NOTIFY modeChanged)
     Q_PROPERTY(bool profiles READ profiles NOTIFY profilesChanged)
     Q_PROPERTY(QString profileMeasure READ profileMeasureText NOTIFY profilesChanged)
     Q_PROPERTY(QString profileSquares READ profileSquaresText NOTIFY profilesChanged)
@@ -109,6 +110,9 @@ public:
     bool candles() const { return m_mode.candles; }
     bool heatmap() const { return m_mode.heatmap; }
     bool footprint() const { return m_mode.footprint; }
+    // The heatmap's Extend toggle (the saved extendHeatmap): owner state, no intent signal.
+    bool heatmapExtend() const { return m_heatmapExtend; }
+    void setHeatmapExtend(bool on);
     void setProfileState(bool enabled, const QString& measure);
     bool profiles() const { return m_profiles; }
     QString profileMeasureText() const { return m_profileMeasure == QLatin1String("volume") ? "Volume" : "Time"; }
@@ -207,6 +211,7 @@ signals:
     void quickSearchRequested();
     void primaryFieldRequested(int field);
     void heatmapToggled(bool enabled);
+    void heatmapExtendToggled(bool enabled);
     void footprintToggled(bool enabled);
     void profilesToggled(bool enabled);
     void profileMeasureSelected(const QString& measure);
@@ -262,6 +267,7 @@ private:
     TickSelectorState m_tick;
     bool m_tickSet = false;
     int m_candleStyle = 0;
+    bool m_heatmapExtend = false;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");

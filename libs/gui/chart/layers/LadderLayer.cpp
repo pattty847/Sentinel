@@ -79,10 +79,42 @@ void commitVertices(QSGGeometryNode* node, int used, int& previous) {
     node->markDirty(QSGNode::DirtyGeometry);
 }
 
+// A row holding both sides splits on the device pixel edge nearest its middle when each
+// half gets at least one device pixel; false when it cannot.
+bool splitRow(float yTop, float yBottom, float dpr, float& mid) {
+    mid = std::round(0.5f * (yTop + yBottom) * dpr) / dpr;
+    return mid - yTop >= 1.0f / dpr - 1e-4f && yBottom - mid >= 1.0f / dpr - 1e-4f;
+}
+
 void writeBar(QSGGeometry::ColoredPoint2D* v, float x0, float x1, float y0, float y1, Rgba c) {
     const float xs[kVerticesPerBar] = {x0, x1, x0, x0, x1, x1};
     const float ys[kVerticesPerBar] = {y0, y0, y1, y1, y0, y1};
     for (int i = 0; i < kVerticesPerBar; ++i) v[i].set(xs[i], ys[i], c.r, c.g, c.b, c.a);
+}
+// Bars end at the zone's right edge (the pane's) and grow left: zone width x size / peak.
+struct ZoneBars { float right, length, peak, dpr; };
+
+// One row's bars; returns how many. Both sides: the ask in the upper half, the bid in the
+// lower; one side, or a row too thin to split: the shorter bar over the longer.
+int writeRow(QSGGeometry::ColoredPoint2D* v, const LadderSnapshot& s, const LadderRow& row, const ZoneBars& z,
+             float yTop, float yBottom) {
+    int count = 0;
+    const auto bar = [&](bool bid, float y0, float y1) {
+        const float size = bid ? row.bid : row.ask;
+        if (!(size > 0)) return;
+        writeBar(v + (count++) * kVerticesPerBar, z.right - z.length * size / z.peak, z.right, y0, y1,
+                 barColour(s, row.flags, bid ? kBidColours : kAskColours));
+    };
+    float split = 0;
+    if (row.bid > 0 && row.ask > 0 && splitRow(yTop, yBottom, z.dpr, split)) {
+        bar(false, yTop, split);
+        bar(true, split, yBottom);
+        return count;
+    }
+    const bool bidFirst = row.bid >= row.ask;
+    bar(bidFirst, yTop, yBottom);
+    bar(!bidFirst, yTop, yBottom);
+    return count;
 }
 } // namespace
 
@@ -130,7 +162,7 @@ QSGNode* LadderLayer::createContainer() {
     bars_ = colouredNode(kMaxVertices);
     clip_->appendChildNode(bars_);
     gate_->appendChildNode(clip_);
-    badges_ = colouredNode(kMaxBadgeVertices); // over the chart: not under the strip's clip
+    badges_ = colouredNode(kMaxBadgeVertices); // left of the zone: not under its clip
     gate_->appendChildNode(badges_);
     vertices_ = 0;
     badgeVertices_ = 0;
@@ -141,7 +173,7 @@ QSGNode* LadderLayer::createContainer() {
 bool LadderLayer::drawable(const ChartFrame& frame) const {
     const auto& cam = frame.context.raster;
     const auto& s = *current_;
-    if (frame.context.rightGutterPx <= 0 || !cam.valid || !(cam.tick > 0) || !s.valid) return false;
+    if (frame.context.overlays.ladderPx <= 0 || !cam.valid || !(cam.tick > 0) || !s.valid) return false;
     if (s.rowCount <= 0 || std::abs(s.binPrice() - cam.tick) > 1e-9 * cam.tick) return false;
     return cam.drawnMaxPrice > double(s.binLo) * s.binPrice() &&
            cam.drawnMinPrice < double(s.binLo + s.rowCount) * s.binPrice();
@@ -151,7 +183,7 @@ void LadderLayer::sync(const ChartFrame& frame) {
     const auto& cam = frame.context.raster;
     if (mailbox_.take(current_, generation_)) generation_ = current_->generation;
     drawing_ = drawable(frame);
-    if (frame.context.rightGutterPx <= 0 || !cam.valid || !(cam.tick > 0)) return;
+    if (frame.context.overlays.ladderPx <= 0 || !cam.valid || !(cam.tick > 0)) return;
     // Built for another frame (tick, rows or drag): ask the feed once per snapshot.
     const auto window = ladderWindow(cam.drawnMinPrice, cam.drawnMaxPrice, cam.tick);
     const auto& s = *current_;
@@ -170,7 +202,7 @@ void LadderLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& context
     if (!drawing_) return;
     const auto& f = frame.context;
     const Key key{current_->serial, f.raster.topF, f.raster.rowPxF, f.raster.tick, f.raster.dpr,
-                  f.itemBounds.x() + f.itemBounds.width(), f.rightGutterPx, f.surfaceBounds.top(),
+                  f.itemBounds.x() + f.itemBounds.width(), f.overlays.ladderPx, f.surfaceBounds.top(),
                   f.surfaceBounds.height(), context.atlasReady ? &context.atlas : nullptr};
     if (built_ && key == key_) return;
     key_ = key;
@@ -182,10 +214,10 @@ void LadderLayer::rebuild(const ChartFrame& frame) {
     const auto& f = frame.context;
     const auto& cam = f.raster;
     const auto& s = *current_;
-    const QRectF strip(key_.left, f.surfaceBounds.top(), f.rightGutterPx, f.surfaceBounds.height());
-    if (clip_->clipRect() != strip) {
-        clip_->setClipRect(strip);
-        QSGGeometry::updateRectGeometry(clip_->geometry(), strip);
+    const QRectF zone = ladderZone(key_.right, key_.width, f.surfaceBounds);
+    if (clip_->clipRect() != zone) {
+        clip_->setClipRect(zone);
+        QSGGeometry::updateRectGeometry(clip_->geometry(), zone);
         clip_->markDirty(QSGNode::DirtyGeometry);
     }
     const double bin = s.binPrice();
@@ -194,8 +226,7 @@ void LadderLayer::rebuild(const ChartFrame& frame) {
     const int last = int(std::min<int64_t>(s.rowCount - 1, window.hi - s.binLo));
     float peak = 0;
     for (int i = first; i <= last; ++i) peak = std::max({peak, s.rows[size_t(i)].bid, s.rows[size_t(i)].ask});
-    const float x0 = float(strip.left()) + kInsetPx, x1 = float(strip.right()) - kInsetPx;
-    const float mid = 0.5f * (x0 + x1), half = std::max(0.0f, 0.5f * (x1 - x0));
+    const ZoneBars zoneBars{float(zone.right()), float(zone.width()), peak, float(cam.dpr)};
     auto* v = bars_->geometry()->vertexDataAsColoredPoint2D();
     int count = 0;
     for (int i = first; peak > 0 && i <= last; ++i) {
@@ -203,12 +234,7 @@ void LadderLayer::rebuild(const ChartFrame& frame) {
         const double k = double(s.binLo + i);
         const float yTop = float(f.surfaceBounds.top() + cam.yDev((k + 1) * bin) / cam.dpr);
         const float yBottom = float(f.surfaceBounds.top() + cam.yDev(k * bin) / cam.dpr);
-        if (row.bid > 0)
-            writeBar(v + (count++) * kVerticesPerBar, mid - half * row.bid / peak, mid, yTop, yBottom,
-                     barColour(s, row.flags, kBidColours));
-        if (row.ask > 0)
-            writeBar(v + (count++) * kVerticesPerBar, mid, mid + half * row.ask / peak, yTop, yBottom,
-                     barColour(s, row.flags, kAskColours));
+        count += writeRow(v + count * kVerticesPerBar, s, row, zoneBars, yTop, yBottom);
     }
     commitVertices(bars_, count * kVerticesPerBar, vertices_);
     ++dirtyMarks_;

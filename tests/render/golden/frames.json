@@ -33,7 +33,9 @@
             "24.profiles-tpo-session-split-dpr1": "7011c62bec9e8633e93665650b8052cbe8cd177f8cc9fd74eacb3736e3555b2e",
             "24.profiles-tpo-session-split-dpr2": "b0b54a98415f57f023a3037f94a19e1b522ac9fbef69a461ffd556750e4b6fdc",
             "25.profiles-tpo-session-split-top-dpr1": "0561bfea4d9c1f580566718658ddbe7e552e7020b96650713440065a40638fc5",
-            "25.profiles-tpo-session-split-top-dpr2": "f643708c4bad14d8fdb3ed960fbd835a1dc0943080f3fbcef59a40f871b2ec0b"
+            "25.profiles-tpo-session-split-top-dpr2": "f643708c4bad14d8fdb3ed960fbd835a1dc0943080f3fbcef59a40f871b2ec0b",
+            "26.ladder-radar": "b71dbfb949338b7f6b6c22ad59ce4a2a6eb02620212477a5384e075f8288176b",
+            "27.heatmap-extend": "002422cfc00cdc12da2432652cd3614cd7696ba1d42e5fc73c83a46533ad96b5"
         }
     },
     "version": 1
