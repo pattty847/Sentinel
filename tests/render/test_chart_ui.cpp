@@ -754,7 +754,8 @@ TEST(ChartHeader, LayerButtonsShowTheirIconPerStateInEveryStyle) {
         EXPECT_EQ(control->property("accessibleName").toString(), layer.accessible);
         EXPECT_EQ(control->width(), 28) << "20 px icon in the 28 px control";
         EXPECT_EQ(icon(layer.name)->width(), 20);
-        EXPECT_EQ(icon(layer.name)->property("rasterSize").toSize(), QSize(20, 20)) << "device pixels at 1x";
+        const int devicePx = int(std::lround(20 * strip.view.effectiveDevicePixelRatio()));
+        EXPECT_EQ(icon(layer.name)->property("rasterSize").toSize(), QSize(devicePx, devicePx)) << "device pixels";
     }
     const QColor grey("#9AA5B1"), amber("#F2A33A"), dim("#4A525B");
     struct Look { QString variant; bool tinted; QColor tint; double opacity; };
@@ -1223,12 +1224,12 @@ TEST(ChartHeader, MenusOpenUnderTheirControl) {
     }
 }
 
-// The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, the
-// mode-specific group is kept first while it fits, and ">>" lists exactly what left, in strip order.
+// The fit (TOKENS.md) at the widths the brief names: timeframes shorten first, candle style
+// is kept first while it fits, and ">>" lists exactly what left, in strip order.
 // With the icon layers (148 px) the levels at the owner's widths: 1146 keeps every group on
-// the strip (timeframes as one drop-down); 900 moves only the liquidity range behind ">>".
-// At 1280 the four favourite timeframes return; at 1100 (the first width with ">>") candle
-// style leaves first, the mode-specific group is kept.
+// the strip (timeframes as one drop-down); 1100 (the first width with ">>", the four favourite
+// timeframes back in the room it leaves) and 900 move only the liquidity range behind ">>".
+// At 1280 the four favourites show with nothing behind ">>".
 TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
     StripView strip(1920);
     strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
@@ -1238,7 +1239,7 @@ TEST(ChartHeader, OverflowLevelsAt1920And1146And900) {
         bool all, some, style, specific;
     };
     for (const Level level : {Level{1920, true, false, true, true}, Level{1280, false, true, true, true},
-                              Level{1146, false, false, true, true}, Level{1100, false, false, false, true},
+                              Level{1146, false, false, true, true}, Level{1100, false, true, true, false},
                               Level{900, false, false, true, false}}) {
         SCOPED_TRACE(level.width);
         strip.resize(level.width);
@@ -1277,11 +1278,13 @@ int lastOverflowWidth(StripView &strip) {
 // the same strip with the words put back (HButton segments with text, the old buttons):
 // 148 px instead of 332, so ">>" first shows 184 px narrower (heatmap modes 1284 -> 1100 px,
 // footprint only 906 -> 722 px). Owner's widths, heatmap and candles on, Extend shown:
-//   width  words                                   icons
+//   width  words (base c7a3b3b5)                   icons
 //   1920   everything                              everything
 //   1280   one timeframe drop-down, style in >>    four favourites, nothing in >>
 //   1146   four favourites, liquidity in >>        one drop-down, nothing in >>
+//   1100   liquidity in >>                         four favourites, liquidity in >>
 //   900    one drop-down, style and liquidity >>   one drop-down, liquidity in >>
+// (IconStripHidesNothingTheWordStripKeptAtAnyWidth sweeps every width.)
 TEST(ChartHeader, IconLayersAreNarrowerThanTheWordsAndTheStripFitsMore) {
     StripView strip(1920);
     strip.model.setLiquidityRange(0.01, 100, 0.05, 50);
@@ -1321,8 +1324,46 @@ TEST(ChartHeader, IconLayersAreNarrowerThanTheWordsAndTheStripFitsMore) {
     EXPECT_EQ(layers->width(), 332) << "the words";
     EXPECT_EQ(firstOverflow({true, false, true}), 1284);
     EXPECT_EQ(firstOverflow({false, true, false}), 906);
-    expectFits({{1920, true, false, true, true}, {1280, false, false, false, true},
-                {1146, false, true, true, false}, {900, false, false, false, false}});
+}
+
+// Nothing new collapses: at every width from 700 to 1920 px (step 20), in every layer mode
+// and with MP off and on, what the icon strip puts behind ">>" is a subset of what the word
+// strip put there at base c7a3b3b5 (measured with that commit's HeaderStrip.qml and the words
+// on the layer buttons; the words strip with today's fit rule would not be the base).
+TEST(ChartHeader, IconStripHidesNothingTheWordStripKeptAtAnyWidth) {
+    // The base word strip: below `both` style and the liquidity range were behind ">>", below
+    // `specific` the liquidity range, below `style` candle style alone (heatmap modes; without
+    // the heatmap there is no range and candle style left below `both`). MP adds 20 px.
+    const auto baseHidden = [](const Mode &mode, bool mp, int width) {
+        const int extra = mp ? 20 : 0;
+        if (!mode.heatmap) return std::pair{width <= 900 + extra, false};
+        if (width <= 920 + extra) return std::pair{true, true};
+        if (width <= 1160 + 2 * extra) return std::pair{false, true};
+        if (width <= 1280 + extra) return std::pair{true, false};
+        return std::pair{false, false};
+    };
+    StripView icons(1920);
+    icons.model.setLiquidityRange(0.01, 100, 0.05, 50);
+    int compared = 0, baseUsedMore = 0;
+    for (const Mode mode : {Mode{true, false, true}, Mode{true, true, true}, Mode{false, true, false}, Mode{false, false, true}})
+        for (const bool mp : {false, true}) {
+            icons.model.setModeState(mode);
+            icons.model.setProfileState(mp, "time");
+            for (int width = 700; width <= 1920; width += 20) {
+                SCOPED_TRACE(::testing::Message() << "width " << width << " heatmap=" << mode.heatmap
+                                                  << " footprint=" << mode.footprint << " candles=" << mode.candles
+                                                  << " mp=" << mp);
+                icons.resize(width);
+                const auto [baseStyle, baseSpecific] = baseHidden(mode, mp, width);
+                const bool style = icons.model.candleStyleInOverflow(), specific = icons.model.modeSpecificInOverflow();
+                EXPECT_TRUE(!style || baseStyle) << "candle style newly behind >>";
+                EXPECT_TRUE(!specific || baseSpecific) << "liquidity range newly behind >>";
+                ++compared;
+                baseUsedMore += (baseStyle && !style) || (baseSpecific && !specific);
+            }
+        }
+    EXPECT_EQ(compared, 8 * 62);
+    EXPECT_GT(baseUsedMore, 0) << "the icons keep groups on the strip that the words sent behind >>";
 }
 
 // ">>" appears exactly where the strip stops fitting, and lists something.
@@ -1349,7 +1390,7 @@ TEST(ChartHeader, OneHiddenGroupIsTheOnlyOverflowEntryAndWideningRestoresIt) {
     const QStringList entries = menuEntries(narrow.model.overflowMenu());
     ASSERT_EQ(entries.size(), 1) << entries.join(",").toStdString();
     EXPECT_EQ(entries.first(), narrow.flag("showSpecific") ? "Candle style" : "Liquidity range")
-        << "the mode-specific group is kept first while it fits";
+        << "candle style is kept first while it fits";
     EXPECT_TRUE(wide.flag("noOverflow"));
     narrow.resize(1920);
     EXPECT_TRUE(narrow.flag("noOverflow"));

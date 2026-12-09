@@ -91,7 +91,7 @@ Item {
     }
     readonly property bool tickLayerOn: heatmap || footprint
     readonly property bool specificOn: heatmap
-    // Fit (TOKENS.md): timeframes collapse first, then candle style, then the mode-specific group leave.
+    // Fit (TOKENS.md): timeframes collapse first, then the mode-specific group, then candle style leave.
     readonly property real avail: width - 2 * HeaderTokens.sidePad - actions.width - 2 * HeaderTokens.groupGap
     // A hidden group measures 0 (its children are not visible), so the fit measures the
     // always-shown copies in `rulers`; otherwise the fit flips back and forth at some widths.
@@ -110,8 +110,11 @@ Item {
     // Below the width of the fixed controls they scroll, and ">>" stays pinned at the
     // scroll edge so what left for it is always one click away.
     readonly property bool morePinnedLive: !noOverflowLive && needBase + rulerMore.width + HeaderTokens.gap > avail
-    readonly property bool showSpecificLive: specificOn && (noOverflowLive || wSpecific <= spare)
-    readonly property bool showStyleLive: noOverflowLive || wStyle <= spare - (showSpecificLive ? wSpecific : 0)
+    // Candle style is kept first; the mode-specific group (the liquidity range) leaves first.
+    // With the narrower icon layers this puts behind ">>" only what the word strip put there
+    // (test IconStripHidesNothingTheWordStripKeptAtAnyWidth).
+    readonly property bool showStyleLive: noOverflowLive || wStyle <= spare
+    readonly property bool showSpecificLive: specificOn && (noOverflowLive || wSpecific <= spare - (showStyleLive ? wStyle : 0))
     readonly property bool showTfSomeLive: !fitsAll && (fitsSome || (!noOverflowLive
         && wTfSome <= spare - (showSpecificLive ? wSpecific : 0) - (showStyleLive ? wStyle : 0)))
     // The fit the strip shows: the live one, held while a slider drag is in progress so

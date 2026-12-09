@@ -95,6 +95,6 @@ is off; MP's options chevron right after MP while MP is on), timeframe, tick,
 candle style, mode-specific (the liquidity range), then actions pinned right (layouts, screenshot, fullscreen, settings). When the strip
 is too narrow, timeframes shorten first (all, then 1m 5m 15m 1h plus the current one and a "more"
 chevron, then one drop-down). Then whichever of the mode-specific group and candle style does not
-fit moves behind ">>"; the mode-specific group is kept first. Symbol, layers, timeframe and tick
+fit moves behind ">>"; candle style is kept first. Symbol, layers, timeframe and tick
 never leave. While the search field is open the row makes room for it. With no chart attached only
 symbol search, layouts, fullscreen and settings stay live (search is how a chart gets attached).
