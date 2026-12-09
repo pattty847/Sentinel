@@ -82,6 +82,7 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& contex
         tpo_.setScene(scene_.scene());
     applyStyle();
     tpo_.setTextRule(text_ ? text_->textRule() : ChartTextRule{});
+    tpo_.setPaneBounds(pane); // titles and level labels stay whole inside the visible pane
     const auto snap = candle_pixels::axisSnap(camera);
     tpo_.render(context.window, clip_, squares_, context.atlas, context.atlasReady, camera,
                 frame.context.surfaceDpr, snap.x, snap.y, frame.context.surfaceBounds);

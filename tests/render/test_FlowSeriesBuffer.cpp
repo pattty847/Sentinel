@@ -434,3 +434,65 @@ TEST_F(FlowDataSourceTest, WireLiveBarReachesFootprintBinning) {
     ASSERT_EQ(out->barCount,1); ASSERT_EQ(out->cellCount,1);
     EXPECT_EQ(out->bars[0].delta,7); EXPECT_EQ(out->cells[0].askVol,7);
 }
+
+namespace {
+// 2026-03-10: New York opens at 13:30 UTC (between the US and UK DST changes).
+constexpr int64_t Mar10 = 1773100800000LL;
+FlowSeriesBuffer::Series bars(int64_t tf, int64_t from, int count) {
+    FlowSeriesBuffer::Series s;
+    for (int i = 0; i < count; ++i) {
+        Client::FlowRecord r; r.bar.startMs = from + i * tf; r.bar.timeframeMs = tf;
+        r.bar.baseScale = 1; r.bar.delta = i + 1; r.complete = true;
+        s.bars[r.bar.startMs] = r;
+        s.coverage[r.bar.startMs] = {r.bar.startMs, r.bar.startMs + tf, Status::Complete};
+    }
+    return s;
+}
+chart::CvdSnapshot fold(const FlowSeriesBuffer::Series& s, int64_t tf, chart::CvdReset reset, SessionCalendar::Unit unit,
+                        const SessionCalendar::Cities& cities = SessionCalendar::Cities::standard()) {
+    MappingFrameContext frame; frame.activeTimeframeMs = tf; frame.raster.valid = true;
+    frame.raster.drawnStartMs = double(s.bars.begin()->first); frame.raster.drawnEndMs = double(s.bars.rbegin()->first + tf);
+    chart::CvdSnapshot out;
+    chart::CvdFeed::build(out, s, frame, reset, unit, cities);
+    return out;
+}
+std::vector<std::pair<int64_t, double>> values(const chart::CvdSnapshot& s) {
+    std::vector<std::pair<int64_t, double>> out;
+    for (int i = 0; i < s.series.count; ++i) out.push_back({s.series.points[size_t(i)].timeMs, s.series.points[size_t(i)].value});
+    return out;
+}
+}
+// Declared rule: CVD resets at bar level. With the trading sessions, the 1h bar that contains
+// New York's 09:30 open (13:00 UTC) starts New York and counts wholly to it; on 30m bars the
+// reset is exactly at the open.
+TEST(CvdSessionReset, BarHoldingTheNewYorkOpenStartsNewYork) {
+    const auto before = DisplayTime::instance().zoneId();
+    const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
+    DisplayTime::instance().setZone("UTC");
+    using P = std::vector<std::pair<int64_t, double>>;
+    const auto hourly = fold(bars(H, Mar10 + 10*H, 5), H, chart::CvdReset::Session, SessionCalendar::Unit::Sessions);
+    // Bars 10:00..14:00 carry deltas 1..5. London: 1, 3, 6. New York from the 13:00 bar: 4, 9.
+    EXPECT_EQ(values(hourly), (P{{Mar10 + 10*H, 1}, {Mar10 + 11*H, 3}, {Mar10 + 12*H, 6}, {Mar10 + 13*H, 4}, {Mar10 + 14*H, 9}}));
+    EXPECT_EQ(hourly.series.points[3].resetMs, Mar10 + 13*H) << "New York begins at its bar";
+    EXPECT_EQ(chart::cvdHistoryAnchor(Mar10 + 14*H, H, 1, chart::CvdReset::Session, SessionCalendar::Unit::Sessions,
+                                      QTimeZone::utc()), Mar10 + 13*H) << "history from that bar";
+    const auto halfHourly = fold(bars(30*M, Mar10 + 12*H, 4), 30*M, chart::CvdReset::Session, SessionCalendar::Unit::Sessions);
+    // 12:00, 12:30, 13:00 London (1, 3, 6); 13:30 New York (4): exact at the open.
+    EXPECT_EQ(values(halfHourly), (P{{Mar10 + 12*H, 1}, {Mar10 + 12*H + 30*M, 3}, {Mar10 + 13*H, 6}, {Mar10 + 13*H + 30*M, 4}}));
+    // Day resets keep the bar-start rule: Kolkata's midnight (18:30 UTC) inside the 18:00 bar.
+    DisplayTime::instance().setZone("Asia/Kolkata");
+    const auto day = fold(bars(H, Mar10 + 17*H, 3), H, chart::CvdReset::Day, SessionCalendar::Unit::Sessions);
+    EXPECT_EQ(values(day), (P{{Mar10 + 17*H, 1}, {Mar10 + 18*H, 3}, {Mar10 + 19*H, 3}}));
+}
+TEST(CvdSessionReset, MissingCityZonesDrawNoResetAndSayWhy) {
+    const SessionCalendar::Cities missing{QTimeZone("Not/A_Zone"), QTimeZone("Europe/London")};
+    chart::CvdResetBoundary boundary(chart::CvdReset::Session, SessionCalendar::Unit::Sessions, QTimeZone::utc(), missing);
+    EXPECT_EQ(boundary.at(Mar10), chart::CvdResetBoundary::kNoReset);
+    EXPECT_TRUE(boundary.unavailable());
+    EXPECT_EQ(chart::cvdHistoryAnchor(Mar10 + 12*H, H, 1, chart::CvdReset::Session, SessionCalendar::Unit::Sessions,
+                                      QTimeZone::utc(), missing), -1) << "no history prefix for a calendar that is not there";
+    const auto out = fold(bars(H, Mar10 + 10*H, 6), H, chart::CvdReset::Session, SessionCalendar::Unit::Sessions, missing);
+    ASSERT_EQ(out.series.count, 6);
+    EXPECT_EQ(out.series.points[5].value, 21) << "one running sum, never UTC days";
+    EXPECT_STREQ(out.label.data(), "CVD session calendar unavailable");
+}

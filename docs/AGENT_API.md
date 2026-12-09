@@ -20,7 +20,7 @@ The GUI listens on `127.0.0.1` at `gui.api_port` (default `17100`). `api_port=0`
 | POST | `/api/v1/symbol` | JSON `{"symbol":"ETH-USD"}`; subscribes through the chart's symbol path. |
 | POST | `/api/v1/timeframe` | JSON with `heatmapTimeframeMs` and/or `candleTimeframeMs`; v1 links them and requires an advertised served timeframe. |
 | POST | `/api/v1/viewport` | JSON with paired `startMs,endMs`, paired `priceMin,priceMax`, `followLive`, `autoScale` (the auto price scale, the "A" toggle) and/or `lockMid` (lock to mid); or `{"fit":"time"|"price"|"both"|"default"}` (the axis double-click actions). |
-| POST | `/api/v1/layers` | Partial boolean map for `heatmap`, `candles`, `footprint`, `profiles` (the market profile, MP: independent, default off, session-only), `ladder` (the chart-edge book ladder strip, independent of the primary layers, off by default), `wallRadar` (wall marks on the ladder; works only while `ladder` is on, off by default; this layer patch does not turn the ladder on); optional `profileMeasure` (`time`, default; or `volume`, session-only); optional saved MP settings `profileSquares` (`15m`, default; or `30m`) and `profileSession` (`day`, default; `week` or `month`), the same keys as the heatmap settings; optional TPO look strings `tpoTheme` (`rainbow`, `calm`, `sage`, `indigo`) and `tpoPreset` (`letters`, `blocks`, `indigo`; a preset keeps the current theme unless it names its own, and the theme and style are saved). The reply's `layers` reports them all (`tpoPreset` is `custom` after a Settings edit). The retired `tpo`, `volumeProfile` and `tpoLayout` keys are rejected as unknown. |
+| POST | `/api/v1/layers` | Partial boolean map for `heatmap`, `candles`, `footprint`, `profiles` (the market profile, MP: independent, default off, session-only), `ladder` (the chart-edge book ladder strip, independent of the primary layers, off by default), `wallRadar` (wall marks on the ladder; works only while `ladder` is on, off by default; this layer patch does not turn the ladder on); optional `profileMeasure` (`time`, default; or `volume`, session-only); optional saved MP settings `profileSquares` (`15m`, default; or `30m`) and `profileSession` (`day`, default; `week`, `month` or `sessions`), the same keys as the heatmap settings; optional TPO look strings `tpoTheme` (`rainbow`, `calm`, `sage`, `indigo`) and `tpoPreset` (`letters`, `blocks`, `indigo`; a preset keeps the current theme unless it names its own, and the theme and style are saved). The reply's `layers` reports them all (`tpoPreset` is `custom` after a Settings edit). The retired `tpo`, `volumeProfile` and `tpoLayout` keys are rejected as unknown. |
 | POST | `/api/v1/docks` | `{"visible":{"orderBook":false,"watchlist":false}}` or `{"focus":"heatmap"}`; optional `persist` boolean. |
 | GET | `/api/v1/operations/<id>?waitMs=5000` | Current operation state; waits at most five seconds for a rendered frame. |
 | GET | `/screenshot?name=review&target=main` | Legacy screenshot route and response, retained for existing agents. |
@@ -48,21 +48,25 @@ session-count cap. A read observes the current feed; it does not select another 
 `POST /api/v1/layers` with `{"profiles":true}` enables it, and `{"profiles":false}` disables it.
 `{"profileMeasure":"volume"}` or `{"profileMeasure":"time"}` changes only the presentation, without
 fetching or folding. `{"profileSquares":"30m"}` folds two engine periods into one square without a
-refetch; `{"profileSession":"week"}` (or `month`, `day`) selects new calendar sessions. Read all four
+refetch; `{"profileSession":"week"}` (or `month`, `day`, `sessions`) selects new calendar sessions. Read all four
 in `GET /api/v1/state` under `data.layers` (also in the layers control reply). The toggle and measure
 are session-only; squares and session are saved chart settings (also under
 `/api/v1/heatmap/settings`). The chart controls menu offers **Profiles (new)**, **Profile measure**,
 **Profile squares** and **Profile session**; the header strip has the same toggle as **MP**, with
 **Measure**, **Squares** and **Session** menus next to it while the layer is on. The layer draws the
-TPO look (squares one period wide, letters, level lines, initial-balance bar, stats box) with a
-buy/sell volume histogram per session, and the GPU blocks when a period is under 3 px. Disabled feeds request no chunks and
+TPO look (squares one period wide, letters, level lines, initial-balance bar, a title block above
+each profile with its name, TPO count, volume, delta and rotation factor, held inside the price
+pane when the profile reaches its edge, and POC/VAH/VAL labels at the lines' left end when the gap
+before the session fits them and the pane holds them whole) with a buy/sell volume histogram per session, and the GPU blocks when a period is under 3 px. Disabled feeds request no chunks and
 subscribe to no live stream. When enabled, status is `building` before the first publication,
 `ready` when numerical results are available (their coverage may still be incomplete), or `unavailable` with `error`. Unknown products report
 `unknown_product: no frozen profile tick`; no tick is guessed. `unit` follows `profileSession` (`day` by
-default, `week`, `month`); `zone` is the chart zone. The market profile is the only profile;
+default, `week`, `month`, `sessions`); `zone` is the chart zone. The market profile is the only profile;
 the server has no separate profile publisher or REST candle fill.
 
-Each `profiles[]` entry contains numeric `startMs`, `endMs` (exclusive), `periodLenMs` (900000),
+Each `profiles[]` entry contains `title` (the name its title block shows: `Asia`, `London` or
+`New York` for sessions, else its date such as `Tue 1 Dec`, `Week 30 Nov`, `Dec 2026`), numeric
+`startMs`, `endMs` (exclusive), `periodLenMs` (900000),
 `tickUnits`, `priceScale`, `baseScale`, `time`, `volume`, `coverage` and `periods` (`count` of
 15-minute periods, `traded` periods with rows, `occupiedRows` summed over periods). Both measure objects contain
 `total`, `unlocatedVolume`, `valueArea` (`pocRow`, `lowRow`, `highRow`), `extremes` and `initialBalance`
@@ -249,7 +253,14 @@ replace the forming bar's previous value.
 bars outside the viewport. Day (the default) starts at midnight in `timeZoneId`;
 Week starts Monday 00:00 there. Session follows the market profile session
 (`profileSession`): day, week and month use `SessionCalendar` in the chart zone, including
-23/25-hour DST days.
+23/25-hour DST days; sessions resets at each Asia, London and New York session start on those
+cities' clocks, whatever the chart zone. CVD resets at bar level: a chart bar that contains a
+session start begins that session, and the whole bar counts to it (also while it is forming).
+That is exact on 30-minute or finer charts, where every session boundary (:00 or :30) is a bar
+edge, and approximate on 1h and coarser bars (the 1h bar holding New York's 09:30 open counts
+wholly to New York). Day, week and month keep their bars by bar start. If the trading-session
+city zones are missing, CVD draws one running sum and labels the strip "CVD session calendar
+unavailable".
 Changing the chart zone requests a new calendar history anchor and rejects a
 prefix with the old boundary. The API accepts exactly `visible`, `day`, `week`,
 `session`. Removed `utcDay`, `tpoSession` and `none` values are rejected by the API

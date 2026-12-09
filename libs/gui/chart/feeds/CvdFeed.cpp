@@ -61,6 +61,12 @@ void baselineLabel(CvdSnapshot& out) {
     // The shared atlas has no parentheses; keep its default texture unchanged.
     std::snprintf(out.label.data(), out.label.size(), "CVD %s since %s loaded", mode, text.constData());
 }
+void unavailableLabel(CvdSnapshot& out) {
+    std::snprintf(out.label.data(), out.label.size(), "CVD session calendar unavailable");
+    static bool logged = false;
+    if (!std::exchange(logged, true))
+        sLog_Warning("CVD Session reset: trading-session city zones unavailable; no reset is drawn");
+}
 } // namespace
 CvdMailbox::CvdMailbox(CvdPresentation* presentation) : presentation_(presentation), back_(std::make_unique<CvdSnapshot>()), pending_(std::make_unique<CvdSnapshot>()) {}
 void CvdMailbox::post() {
@@ -181,8 +187,13 @@ int64_t CvdFeed::historyAnchor(int64_t start, int64_t timeframe) const {
     return cvdHistoryAnchor(start, timeframe, presentation_.stripPx || presentation_.flowFooter, presentation_.reset,
                             sessionUnit(), DisplayTime::instance().timeZone());
 }
+// CVD resets at bar level. Day, week and month periods hold the bars that start in them. With
+// the trading sessions, a chart bar that contains a session start begins that session: the whole
+// bar counts to the new session (CvdResetBoundary::bar). That is exact on 30-minute or finer
+// charts (every session boundary is on :00 or :30) and approximate on 1h and coarser bars.
 void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
-                    const MappingFrameContext& frame, CvdReset reset, SessionCalendar::Unit session) {
+                    const MappingFrameContext& frame, CvdReset reset, SessionCalendar::Unit session,
+                    const SessionCalendar::Cities& cities) {
     out.series.clear(); out.timeframeMs = frame.activeTimeframeMs > 0 ? std::max<int64_t>(1000, frame.activeTimeframeMs) : 0; out.reset = reset;
     const auto& cam = frame.raster;
     if (!cam.valid || out.timeframeMs <= 0) return;
@@ -192,10 +203,10 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
         baselineLabel(out);
         return;
     }
-    CvdResetBoundary resetBoundary(reset, session, DisplayTime::instance().timeZone());
+    CvdResetBoundary resetBoundary(reset, session, DisplayTime::instance().timeZone(), cities);
     int64_t period = std::numeric_limits<int64_t>::min(), from = 0;
     if (source.anchorMs >= 0 && source.prefixThroughMs > source.anchorMs) {
-        const auto prefixPeriod = resetBoundary.at(source.prefixThroughMs - 1);
+        const auto prefixPeriod = resetBoundary.prefix(source.prefixThroughMs, out.timeframeMs);
         if (prefixPeriod == source.anchorMs) {
             period = prefixPeriod;
             from = source.loadedFromMs;
@@ -205,13 +216,14 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
     for (const auto& [time, record] : source.bars) {
         const auto& bar = record.bar;
         if (bar.baseScale <= 0 || bar.timeframeMs != out.timeframeMs) continue;
-        const auto boundary = resetBoundary.at(time);
+        const auto boundary = resetBoundary.bar(time, out.timeframeMs);
         if (boundary != period) { period = boundary; from = loadedStart(source, time, boundary); }
         const bool visible = double(time) < cam.drawnEndMs && double(time) + out.timeframeMs > cam.drawnStartMs;
         out.series.push(time, double(bar.delta) / bar.baseScale, boundary, visible, from);
     }
     footerTotals(out, source);
     baselineLabel(out);
+    if (resetBoundary.unavailable()) unavailableLabel(out);
 }
 void CvdFeed::publish() {
     timing_.start();

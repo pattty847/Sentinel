@@ -167,6 +167,28 @@ TEST(CvdHistory, DayAndWeekIgnoreProfileSessionAndUseNewYorkCalendar) {
         EXPECT_EQ(cvdHistoryAnchor(utcMs(3, 8, 18), 60000, 96, CvdReset::Visible, type, zone), -1);
     }
 }
+TEST(CvdHistory, SessionResetWithTradingSessionsStartsAtEachSessionWhateverTheChartZone) {
+    // 2026-03-10 sits between the US and UK DST changes: Asia from 21:00 UTC (17:00 New York),
+    // London from 08:00 UTC, New York from 13:30 UTC.
+    const auto at = [](int day, int hour, int minute = 0) { return utcMs(3, day, hour) + minute * 60000LL; };
+    for (const char* id : {"UTC", "America/New_York", "Asia/Kathmandu"}) {
+        const QTimeZone zone(id);
+        CvdResetBoundary boundary(CvdReset::Session, SessionCalendar::Unit::Sessions, zone);
+        int64_t previous = -1; int resets = 0;
+        for (int64_t t = at(9, 20); t < at(10, 22); t += 60000) { // one cursor across bars, as the fold does
+            const auto start = boundary.at(t);
+            if (start != previous) { ++resets; previous = start; }
+        }
+        EXPECT_EQ(resets, 5) << id << ": New York (from 13:30), Asia, London, New York, Asia";
+        for (const auto& [t, start] : {std::pair{at(10, 7, 59), at(9, 21)}, {at(10, 8), at(10, 8)},
+                                       {at(10, 13, 29), at(10, 8)}, {at(10, 13, 30), at(10, 13, 30)},
+                                       {at(10, 20, 59), at(10, 13, 30)}, {at(10, 21), at(10, 21)}})
+            EXPECT_EQ(CvdResetBoundary(CvdReset::Session, SessionCalendar::Unit::Sessions, zone).at(t), start) << id << " " << t;
+        EXPECT_EQ(cvdHistoryAnchor(at(10, 15), 60000, 96, CvdReset::Session, SessionCalendar::Unit::Sessions, zone), at(10, 13, 30)) << id;
+        // Day and Week resets ignore the profile's split.
+        EXPECT_EQ(CvdResetBoundary(CvdReset::Day, SessionCalendar::Unit::Sessions, QTimeZone::utc()).at(at(10, 15)), at(10, 0));
+    }
+}
 TEST(CvdHistory, EveryPeriodResetFollowsTheChartZone) {
     EXPECT_TRUE(cvdFollowsChartZone(CvdReset::Day));
     EXPECT_TRUE(cvdFollowsChartZone(CvdReset::Week));

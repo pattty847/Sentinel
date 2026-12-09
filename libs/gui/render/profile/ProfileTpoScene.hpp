@@ -11,9 +11,10 @@ using Measure = sentinel::profile::Measure;
 // Classic rotation factor: over consecutive non-empty periods, +1 for a higher high,
 // -1 for a lower high, and the same for the low; equal extremes count 0.
 int rotationFactor(const std::vector<ProfilePeriod>& periods);
-// Stats box lines: Range (traded price span), Volume (base units), VA width (of the
-// measure's value area) and Rotation.
-std::vector<std::pair<std::string, std::string>> statsLines(const ProfileResult&, Measure);
+// A profile's title block: its calendar name, then TPO (occupied squares at the drawn square
+// width, on the fixed tick), V (traded base volume), D (buy minus sell base volume, toned by
+// its sign) and R/F (rotation factor over the engine periods).
+TpoOverlayRenderer::Title profileTitle(const ProfileResult&, size_t tpoCount);
 std::shared_ptr<TpoOverlayRenderer::SessionInput> tpoSession(const ProfileResult&, Measure, int64_t periodMs,
                                                               int64_t topAbs, uint64_t version);
 class TpoScene {

@@ -164,6 +164,23 @@ TEST_F(ProfileStreamControllerTest, FeedReportsOnlyVisibleSessionsAndUsesCalenda
     feed.setUnit(SessionCalendar::Unit::Month); settle();
     EXPECT_EQ(feed.snapshot()["unit"], "month");
     EXPECT_EQ(feed.snapshot()["profiles"].toArray().size(), 1);
+    EXPECT_EQ(feed.snapshot()["profiles"].toArray()[0].toObject()["title"], "Dec 2026");
+    // The split: three back-to-back sessions a day, each folded over its own range and titled.
+    feed.setUnit(SessionCalendar::Unit::Sessions); settle();
+    EXPECT_EQ(feed.snapshot()["unit"], "sessions");
+    const auto split = feed.snapshot()["profiles"].toArray();
+    ASSERT_EQ(split.size(), 37) << "Asia from Nov 30 22:00 UTC through the Asia session that opens Dec 12";
+    const QStringList names{"Asia", "London", "New York"};
+    for (qsizetype i = 0; i < split.size(); ++i) {
+        const auto p = split[i].toObject();
+        EXPECT_EQ(p["title"].toString(), names[i % 3]) << i;
+        if (i) EXPECT_EQ(p["startMs"].toInteger(), split[i - 1].toObject()["endMs"].toInteger()) << "back to back";
+        const auto length = p["endMs"].toInteger() - p["startMs"].toInteger();
+        EXPECT_EQ(p["periods"].toObject()["count"].toInteger(), length / (15 * M)) << "15-minute periods from the session start";
+    }
+    EXPECT_EQ(split[0].toObject()["startMs"].toInteger(), T - 2*H); // 17:00 New York
+    EXPECT_EQ(split[1].toObject()["startMs"].toInteger(), T + 8*H); // 08:00 London
+    EXPECT_EQ(split[2].toObject()["startMs"].toInteger(), T + 14*H + 30*M); // 09:30 New York
 }
 // The header's MP choices reach the feed through the look settings: 30-minute squares are a
 // fold of the cached 15-minute periods (no new selection, no new request), a week session
@@ -192,6 +209,35 @@ TEST_F(ProfileStreamControllerTest, FeedFollowsTheLookSettingsSessionAndSquaresN
     ASSERT_EQ(profiles.size(), 2);
     for (const auto& p : profiles)
         EXPECT_EQ(p.toObject()["endMs"].toInteger() - p.toObject()["startMs"].toInteger(), 7*D);
+}
+// Honolulu (UTC-10) and Kiritimati (UTC+14) share every midnight: switching between them keeps
+// the folded ranges and numbers, and renames each day.
+TEST_F(ProfileStreamControllerTest, ZoneChangeWithTheSameRangesRetitlesWithoutRefolding) {
+    chart::ProfileFeed feed;
+    QTimeZone zone("Pacific/Honolulu");
+    const int64_t from = T + 7*D + 12*H, to = T + 7*D + 13*H; // 2026-12-08 12:00 UTC
+    feed.setPorts({[] { return QString("BTC-USD"); }, [&] { return std::pair{from, to}; }, [&] { return zone; }});
+    feed.setEnabled(true); feed.setController(&controller); ready(); settle();
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!complete(3) && std::chrono::steady_clock::now() < deadline) settle();
+    ASSERT_TRUE(complete(3)) << "every fetch folded before the zone change";
+    const auto title = [&] {
+        for (const auto& p : feed.snapshot()["profiles"].toArray())
+            if (p.toObject()["startMs"].toInteger() <= from && from < p.toObject()["endMs"].toInteger())
+                return p.toObject()["title"].toString();
+        return QString();
+    };
+    ASSERT_EQ(title(), "Tue 8 Dec");
+    const auto selected = specs();
+    const auto folds = controller.snapshot()->folds;
+    const auto published = controller.snapshot()->profiles;
+    zone = QTimeZone("Pacific/Kiritimati"); feed.refresh(); settle();
+    EXPECT_TRUE(specs() == selected) << "the same UTC ranges";
+    EXPECT_EQ(title(), "Wed 9 Dec");
+    EXPECT_EQ(controller.snapshot()->folds, folds) << "no refold";
+    ASSERT_EQ(controller.snapshot()->profiles.size(), published.size());
+    for (size_t i = 0; i < published.size(); ++i)
+        EXPECT_EQ(controller.snapshot()->profiles[i].profile, published[i].profile) << "the same results";
 }
 TEST(ProfileCalendarSpecs, DstAndFractionalZonePadWholeSessions) {
     const auto t = QDateTime(QDate(2026, 3, 8), QTime(12,0), QTimeZone("America/New_York")).toMSecsSinceEpoch();

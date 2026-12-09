@@ -93,3 +93,124 @@ TEST(SessionCalendar, HavanaMidnightFoldAnd2026RulesUseTheFirstMidnight) {
         }
     }
 }
+
+namespace {
+using Market = SessionCalendar::Market;
+// The three sessions owned by a New York date, as UTC instants.
+struct Split { qint64 asia, london, open, close; };
+void expectSplit(const SessionCalendar& calendar, const Split& s) {
+    const auto at = [&](qint64 ms) { return SessionCalendar::tradingSession(ms, SessionCalendar::Cities::standard()); };
+    EXPECT_EQ(at(s.asia), (SessionCalendar::TradingSession{{s.asia, s.london}, Market::Asia}));
+    EXPECT_EQ(at(s.london - 1), (SessionCalendar::TradingSession{{s.asia, s.london}, Market::Asia}));
+    EXPECT_EQ(at(s.london), (SessionCalendar::TradingSession{{s.london, s.open}, Market::London}));
+    EXPECT_EQ(at(s.open - 1).market, Market::London);
+    EXPECT_EQ(at(s.open), (SessionCalendar::TradingSession{{s.open, s.close}, Market::NewYork}));
+    EXPECT_EQ(at(s.close - 1).market, Market::NewYork);
+    EXPECT_EQ(at(s.close).market, Market::Asia);
+    expectRange(calendar, s.asia, Unit::Sessions, s.asia, s.london);
+    expectRange(calendar, s.london, Unit::Sessions, s.london, s.open);
+    expectRange(calendar, s.open, Unit::Sessions, s.open, s.close);
+}
+// Walks the sessions forward from `from` and checks they tile time: each starts where the
+// previous ended, holds every instant in it, and the markets rotate Asia, London, New York.
+void expectTiling(const SessionCalendar& calendar, qint64 from, qint64 to) {
+    auto range = calendar.containing(from, Unit::Sessions);
+    ASSERT_TRUE(range.isValid());
+    auto market = SessionCalendar::tradingSession(range.startMs, SessionCalendar::Cities::standard()).market;
+    int count = 0;
+    while (range.startMs < to) {
+        for (qint64 t = range.startMs; t < range.endMs; t += 15 * 60'000)
+            ASSERT_EQ(calendar.containing(t, Unit::Sessions), range) << t;
+        EXPECT_EQ(range.startMs % (30 * 60'000), 0) << "boundaries are on whole or half hours";
+        const auto next = calendar.containing(range.endMs, Unit::Sessions);
+        ASSERT_EQ(next.startMs, range.endMs) << "gap or overlap after " << range.startMs;
+        const auto nextMarket = SessionCalendar::tradingSession(next.startMs, SessionCalendar::Cities::standard()).market;
+        EXPECT_EQ(int(nextMarket), (int(market) + 1) % 3) << next.startMs;
+        range = next; market = nextMarket; ++count;
+    }
+    EXPECT_GT(count, 3);
+}
+}
+
+TEST(SessionCalendar, SessionsWinterAndSummerDays) {
+    const SessionCalendar calendar(QTimeZone::utc());
+    // Winter: New York UTC-5, London UTC+0.
+    expectSplit(calendar, {utc(2026, 1, 14, 22), utc(2026, 1, 15, 8), utc(2026, 1, 15, 14, 30), utc(2026, 1, 15, 22)});
+    // Summer: New York UTC-4, London UTC+1.
+    expectSplit(calendar, {utc(2026, 7, 14, 21), utc(2026, 7, 15, 7), utc(2026, 7, 15, 13, 30), utc(2026, 7, 15, 21)});
+    // Weekends split too.
+    expectSplit(calendar, {utc(2026, 1, 16, 22), utc(2026, 1, 17, 8), utc(2026, 1, 17, 14, 30), utc(2026, 1, 17, 22)});
+}
+
+TEST(SessionCalendar, SessionsFollowEachCitysDstInTheSpringGapWeeks) {
+    const SessionCalendar calendar(QTimeZone::utc());
+    // 2026-03-08: New York springs forward at 02:00; Asia began at the winter close.
+    expectSplit(calendar, {utc(2026, 3, 7, 22), utc(2026, 3, 8, 8), utc(2026, 3, 8, 13, 30), utc(2026, 3, 8, 21)});
+    // Between the changes London opens at 08:00 UTC, New York at 13:30 UTC: Asia 11 h, London 5.5 h.
+    expectSplit(calendar, {utc(2026, 3, 8, 21), utc(2026, 3, 9, 8), utc(2026, 3, 9, 13, 30), utc(2026, 3, 9, 21)});
+    expectSplit(calendar, {utc(2026, 3, 27, 21), utc(2026, 3, 28, 8), utc(2026, 3, 28, 13, 30), utc(2026, 3, 28, 21)});
+    // 2026-03-29: London springs forward at 01:00 UTC; London opens at 07:00 UTC from then on.
+    expectSplit(calendar, {utc(2026, 3, 28, 21), utc(2026, 3, 29, 7), utc(2026, 3, 29, 13, 30), utc(2026, 3, 29, 21)});
+    const auto asia = [&](int d) { const auto r = calendar.containing(utc(2026, 3, d, 3), Unit::Sessions); return r.endMs - r.startMs; };
+    const auto london = [&](int d) { const auto r = calendar.containing(utc(2026, 3, d, 9), Unit::Sessions); return r.endMs - r.startMs; };
+    EXPECT_EQ(asia(2), 10 * hour); EXPECT_EQ(london(2), 13 * hour / 2);
+    EXPECT_EQ(asia(10), 11 * hour); EXPECT_EQ(london(10), 11 * hour / 2);
+    EXPECT_EQ(asia(30), 10 * hour); EXPECT_EQ(london(30), 13 * hour / 2);
+    expectTiling(calendar, utc(2026, 3, 1), utc(2026, 4, 5));
+}
+
+TEST(SessionCalendar, SessionsFollowEachCitysDstInTheAutumnGapWeek) {
+    const SessionCalendar calendar(QTimeZone::utc());
+    // 2026-10-24: still summer time in both cities.
+    expectSplit(calendar, {utc(2026, 10, 23, 21), utc(2026, 10, 24, 7), utc(2026, 10, 24, 13, 30), utc(2026, 10, 24, 21)});
+    // 2026-10-25: London falls back at 01:00 UTC; Asia runs 11 h to the 08:00 UTC open.
+    expectSplit(calendar, {utc(2026, 10, 24, 21), utc(2026, 10, 25, 8), utc(2026, 10, 25, 13, 30), utc(2026, 10, 25, 21)});
+    // 2026-11-01: New York falls back at 06:00 UTC; its open and close move an hour later.
+    expectSplit(calendar, {utc(2026, 10, 31, 21), utc(2026, 11, 1, 8), utc(2026, 11, 1, 14, 30), utc(2026, 11, 1, 22)});
+    expectSplit(calendar, {utc(2026, 11, 1, 22), utc(2026, 11, 2, 8), utc(2026, 11, 2, 14, 30), utc(2026, 11, 2, 22)});
+    expectTiling(calendar, utc(2026, 10, 18), utc(2026, 11, 9));
+}
+
+TEST(SessionCalendar, SessionBoundariesIgnoreTheChartZoneButDayTitlesFollowIt) {
+    const auto instant = utc(2026, 3, 10, 12);
+    const SessionCalendar utcCalendar(QTimeZone::utc());
+    const auto expected = utcCalendar.neighbours(instant, Unit::Sessions);
+    ASSERT_TRUE(expected[1].isValid());
+    for (const char* id : {"Asia/Kathmandu", "America/Los_Angeles", "Australia/Sydney", "Asia/Tokyo"}) {
+        const SessionCalendar calendar{QTimeZone(id)};
+        EXPECT_EQ(calendar.neighbours(instant, Unit::Sessions), expected) << id;
+        EXPECT_EQ(calendar.title(expected[1], Unit::Sessions), "London") << id;
+    }
+    EXPECT_EQ(utcCalendar.title(expected[0], Unit::Sessions), "Asia");
+    EXPECT_EQ(utcCalendar.title(expected[2], Unit::Sessions), "New York");
+    // Day, week and month titles are dates in the chart zone.
+    const SessionCalendar tokyo(QTimeZone("Asia/Tokyo"));
+    const auto late = utc(2026, 3, 10, 20); // Tuesday in UTC, Wednesday in Tokyo
+    EXPECT_EQ(utcCalendar.title(utcCalendar.containing(late, Unit::Day), Unit::Day), "Tue 10 Mar");
+    EXPECT_EQ(tokyo.title(tokyo.containing(late, Unit::Day), Unit::Day), "Wed 11 Mar");
+    EXPECT_EQ(utcCalendar.title(utcCalendar.containing(late, Unit::Week), Unit::Week), "Week 9 Mar");
+    EXPECT_EQ(utcCalendar.title(utcCalendar.containing(late, Unit::Month), Unit::Month), "Mar 2026");
+}
+
+TEST(SessionCalendar, InjectedCityZonesDecideTheSplit) {
+    // Fixed offsets (no DST): the split never moves, even across the real DST weeks.
+    const SessionCalendar::Cities fixed{QTimeZone(-5 * 3600), QTimeZone(0)};
+    for (const int day : {8, 10, 29, 30}) {
+        const auto s = SessionCalendar::tradingSession(utc(2026, 3, day, 9), fixed);
+        EXPECT_EQ(s, (SessionCalendar::TradingSession{{utc(2026, 3, day, 8), utc(2026, 3, day, 14, 30)}, Market::London}));
+    }
+    const SessionCalendar calendar(QTimeZone::utc(), fixed);
+    EXPECT_EQ(calendar.containing(utc(2026, 3, 10, 3), Unit::Sessions),
+              (SessionCalendar::Range{utc(2026, 3, 9, 22), utc(2026, 3, 10, 8)}));
+    // A missing city zone yields no session rather than a guess.
+    EXPECT_FALSE(SessionCalendar::tradingSession(utc(2026, 3, 10, 3), {QTimeZone("Not/A_Zone"), QTimeZone(0)}).range.isValid());
+    EXPECT_FALSE(SessionCalendar(QTimeZone::utc(), {QTimeZone(0), QTimeZone()}).containing(utc(2026, 3, 10), Unit::Sessions).isValid());
+}
+
+TEST(SessionCalendar, UnitNamesRoundTrip) {
+    for (const auto unit : {Unit::Day, Unit::Week, Unit::Month, Unit::Sessions})
+        EXPECT_EQ(SessionCalendar::unitFromName(QString::fromLatin1(SessionCalendar::unitName(unit))), unit);
+    EXPECT_STREQ(SessionCalendar::unitName(Unit::Sessions), "sessions");
+    EXPECT_FALSE(SessionCalendar::unitFromName("london").has_value());
+    EXPECT_FALSE(SessionCalendar::unitFromName("Day").has_value());
+}

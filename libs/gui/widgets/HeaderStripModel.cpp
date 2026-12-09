@@ -473,7 +473,8 @@ void HeaderStripModel::buildControlsMenu() {
             &HeaderStripModel::profileMeasureSelected);
     choices("Profile squares", "controlsProfileSquares", {{"15m", "15 min"}, {"30m", "30 min"}},
             &HeaderStripModel::profileSquaresSelected);
-    choices("Profile session", "controlsProfileSession", {{"day", "Day"}, {"week", "Week"}, {"month", "Month"}},
+    choices("Profile session", "controlsProfileSession",
+            {{"day", "Day"}, {"week", "Week"}, {"month", "Month"}, {"sessions", "Sessions"}},
             &HeaderStripModel::profileSessionSelected);
     m_controlsMenu->addSeparator();
 

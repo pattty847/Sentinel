@@ -31,6 +31,9 @@ public:
         layer_.mailbox().post(profile_scene::snapshot(partial));
     }
     void publish(ProfileSnapshotPtr snapshot) { layer_.mailbox().post(std::move(snapshot)); update(); }
+    // The next frame drops the layer's whole node tree and builds it again (as after a scene
+    // graph reset), with the same data and camera.
+    void recreateRoot() { recreate_ = true; update(); }
 protected:
     QSGNode* updatePaintNode(QSGNode* old, UpdatePaintNodeData*) override {
         const auto source = mapping_.currentFrameContext();
@@ -40,8 +43,16 @@ protected:
         frame.context.raster = source.raster;
         frame.context.surfaceDpr = source.surfaceDpr;
         layer_.sync(frame);
-        if (!old) { layer_.onRootRebuilt(); old = layer_.createContainer(); }
-        chart::LayerNodeContext context{window(), old, text_, atlas_, atlasReady_};
+        // A plain root holds the layer's container, so a recreation swaps only the container.
+        if (!old) { old = new QSGNode; container_ = nullptr; }
+        if (recreate_ || !container_) {
+            if (container_) { old->removeChildNode(container_); delete container_; }
+            layer_.onRootRebuilt();
+            container_ = layer_.createContainer();
+            if (container_) old->appendChildNode(container_);
+            recreate_ = false;
+        }
+        chart::LayerNodeContext context{window(), container_, text_, atlas_, atlasReady_};
         layer_.updateNodes(frame, context);
         return old;
     }
@@ -51,6 +62,8 @@ private:
     ChartTextRenderer text_;
     ChartTextAtlas atlas_;
     bool atlasReady_ = false;
+    bool recreate_ = false;
+    QSGNode* container_ = nullptr;
 public:
     bool atlasReady() const { return atlasReady_; }
     const chart::ProfileLayer& layer() const { return layer_; }

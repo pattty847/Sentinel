@@ -213,7 +213,7 @@ ProfileResult ProfileDataCache::fold(const p::Grid& grid, const p::ProfileSpec& 
         ++folds_;
     }
     held.result = {value, p::statistics(*value, p::Measure::Time), p::statistics(*value, p::Measure::Volume),
-                   lastDataMinuteEnd(slabs), profilePeriods(slabs)};
+                   lastDataMinuteEnd(slabs), profilePeriods(slabs), {}};
     sLog_Probe("profile.fold", "t0=" << spec.t0 << " slabs=" << slabs.size() << " periods=" << held.result.periods->size());
     return held.result;
 }
@@ -333,6 +333,6 @@ ProfileResult ProfileDataCache::unrecorded(const p::Grid& grid, const p::Profile
     for (const auto& slab : slabs) pointers.push_back(&slab);
     auto profile = std::make_shared<const p::Profile>(p::fold(grid, spec, pointers)); ++folds_;
     held = {{profile, p::statistics(*profile, p::Measure::Time), p::statistics(*profile, p::Measure::Volume), 0,
-             profilePeriods(pointers)}, {}, true};
+             profilePeriods(pointers), {}}, {}, true};
     return held.result;
 }

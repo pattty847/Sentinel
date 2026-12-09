@@ -39,6 +39,8 @@ signals:
 private:
     friend struct ProfileStreamControllerTest;
     void advance();
+    void retitle(); // republishes the current results under the current titles_
+    void applyTitles(ProfileSnapshot&) const;
     void refresh();
     void startLive();
     void resetLive(bool unsubscribe);
@@ -55,6 +57,7 @@ private:
     SessionCalendar::Unit unit_ = SessionCalendar::Unit::Day;
     QString symbol_;
     std::vector<sentinel::profile::ProfileSpec> specs_;
+    std::vector<std::string> titles_; // one per spec
     QTimer timer_, retry_;
     int retryMs_ = 100;
     bool configReady_ = false, availabilityReady_ = false, composing_ = false, dirty_ = false;
