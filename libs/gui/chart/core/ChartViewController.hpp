@@ -73,7 +73,7 @@ public:
     // One frame of the view policies (a zoom glide, the lock's spring) and whether
     // another frame is needed (the shell's polish loop).
     void advanceFrame(qint64 now) { zoomGlide_.advanceZoomGlide(now); midLock_.advance(now); }
-    bool framePending() const { return glide_.time.active || glide_.price.active || midLock_.moving(); }
+    bool framePending() const { return zoomGlide_.needsFrame() || midLock_.moving(); }
 
     FrameInputs frameInputs(const QRectF& bounds, double dpr, const QElapsedTimer& clock,
                             const TimeAuthority& time, FrameContext::OverlayActivationSet overlays) const;

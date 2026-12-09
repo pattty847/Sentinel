@@ -147,7 +147,7 @@ TEST_F(ChartCameraTest, NonHoldingGlideDrawsIntermediateProgress) {
     g.from = controller.camera().restCameraNow(false);
     g.end = chart_raster::shiftedRaster(g.from, 20, 0);
     g.anchorTime = 1500;
-    g.anchorPrice = 120;
+    g.priceAnchor = {120, g.from.yDev(120) / g.from.dpr};
     g.progress = 0.25;
     auto drawn = controller.camera().rasterCameraNow(false);
     EXPECT_DOUBLE_EQ(drawn.drawnStartMs, 975);
@@ -197,7 +197,7 @@ TEST_F(ChartCameraTest, ZoomGlideStartAdvanceAndEndPreserveNotificationOrder) {
     QObject::connect(&policy, &chart::ZoomGlide::updateRequested, &policy, [&] { events += 'u'; }, Qt::DirectConnection);
     const auto before = controller.camera().restCameraNow(false);
     controller.viewPtr()->setViewport(1200, 2000, 104, 136);
-    policy.startAxisGlides(before, before, 1800, 120, false, false);
+    policy.startAxisGlides(before, before, 1800, {120, before.yDev(120) / before.dpr}, false, false);
     EXPECT_EQ(events, "rvpu");
     EXPECT_TRUE(controller.glide().time.active);
     EXPECT_TRUE(controller.glide().price.active);
@@ -225,7 +225,7 @@ TEST_F(ChartCameraTest, ZoomGlideHoldsPredictedTickThenRebasesAndCaps) {
     auto& policy = controller.zoomGlide();
     const auto before = controller.camera().restCameraNow(false);
     // Price uses a different tick in the predicted end, before a frame commits it.
-    policy.startAxisGlides(before, before, 1500, 120, true, true);
+    policy.startAxisGlides(before, before, 1500, {120, before.yDev(120) / before.dpr}, true, true);
     controller.advanceFrame(chart_raster::kZoomGlideMs);
     EXPECT_FALSE(controller.glide().time.active);
     EXPECT_TRUE(controller.glide().price.active);
@@ -245,7 +245,7 @@ TEST_F(ChartCameraTest, ZoomGlideHoldsPredictedTickThenRebasesAndCaps) {
 TEST_F(ChartCameraTest, ZoomGlideTranslationsMoveBothEndsWithoutRebase) {
     auto& policy = controller.zoomGlide();
     const auto before = controller.camera().restCameraNow(false);
-    policy.startAxisGlides(before, before, 1500, 120, true, true);
+    policy.startAxisGlides(before, before, 1500, {120, before.yDev(120) / before.dpr}, true, true);
     const auto original = controller.glide();
     policy.shiftTime(100);
     EXPECT_DOUBLE_EQ(controller.glide().time.from.drawnStartMs, original.time.from.drawnStartMs + 100);

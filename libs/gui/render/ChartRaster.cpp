@@ -193,7 +193,7 @@ bool samePriceAxis(const RasterCamera &a, const RasterCamera &b) {
 }
 
 RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
-                         double e) {
+                         double e, std::optional<double> shownAnchorYLogical) {
     if (!(e < 1.0) || !start.valid || !to.valid) return to;
     e = std::max(0.0, e);
     // A start on another surface (a move to a screen of another device pixel ratio
@@ -209,7 +209,7 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
     // Yield the cursor only if its target would cross zero. A target rounded down
     // to zero still needs the ordinary subpixel anchor interpolation, or its last
     // frame would jump from just above zero to the rounded resting origin.
-    const double ay0 = from.yDev(anchorPrice);
+    const double ay0 = shownAnchorYLogical ? *shownAnchorYLogical * to.dpr : from.yDev(anchorPrice);
     const bool yieldsToFloor = to.drawnMinPrice == 0 && ay0 + anchorPrice * sy1 <= to.heightDev;
     const double ay = yieldsToFloor ? ay0 : ay0 + (to.yDev(anchorPrice) - ay0) * e;
     cam.colPxF = sx * to.tfMs;
@@ -220,14 +220,17 @@ RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, doub
     return cam.valid ? cam : to;
 }
 
-RasterCamera withMinRows(RasterCamera cam, double minRowPx, double anchorPrice) {
-    if (!cam.valid || !(cam.rowPxF < minRowPx) || !(minRowPx > 0) || !std::isfinite(anchorPrice)) return cam;
-    // Coverage may hold the scale while a coarser tick is pending. At the floor,
-    // zero stays at the bottom; the cursor anchor has already yielded.
-    if (cam.drawnMinPrice == 0) anchorPrice = 0;
-    const double y = cam.yDev(anchorPrice);
+RasterCamera withMinRows(RasterCamera cam, double minRowPx, double anchorPrice, double anchorYDev) {
+    if (!cam.valid || !(cam.rowPxF < minRowPx) || !(minRowPx > 0) ||
+        !std::isfinite(anchorPrice) || !std::isfinite(anchorYDev)) return cam;
+    // Hold the shown point while the scale waits for a tick. Flooring the intended
+    // window must neither move this anchor nor replace it with price zero.
     cam.rowPxF = minRowPx;
-    cam.topF = y + anchorPrice * minRowPx / cam.tick;
+    cam.topF = anchorYDev + anchorPrice * minRowPx / cam.tick;
+    // Reconstructing a held zero origin from its cursor point can add a few ulps.
+    // Keep that zero exact without snapping any visible positive price interval.
+    if (std::abs(cam.topF - cam.heightDev) <= 8 * std::numeric_limits<double>::epsilon() * cam.heightDev)
+        cam.topF = cam.heightDev;
     finishFree(cam);
     return cam;
 }

@@ -27,7 +27,7 @@ void ZoomGlide::endZoomGlide(bool time, bool price) {
 // policy forwarding before the shell detaches the chart port.
 void ZoomGlide::startAxisGlides(const chart_raster::RasterCamera& drawn,
                                  const chart_raster::RasterCamera& restBefore, double anchorTime,
-                                 double anchorPrice, bool forceTime, bool forcePrice) {
+                                 PriceAnchor priceAnchor, bool forceTime, bool forcePrice) {
   const auto end = camera_.intendedEndNow();
   if (!end.valid || !drawn.valid) return;
   const qint64 now = now_();
@@ -39,10 +39,11 @@ void ZoomGlide::startAxisGlides(const chart_raster::RasterCamera& drawn,
     if (same && !force) return; // unchanged: a running glide keeps going, a rest axis stays
     g.active = true;
     g.holding = false;
+    g.coverageHold = false;
     g.from = drawn;
     g.end = end;
     g.anchorTime = anchorTime;
-    g.anchorPrice = anchorPrice;
+    g.priceAnchor = priceAnchor;
     g.beganMs = g.startMs = now;
     g.deadlineMs = now + chart_raster::kZoomGlideMs;
     g.progress = 0.0;
@@ -62,6 +63,26 @@ void ZoomGlide::startAxisGlides(const chart_raster::RasterCamera& drawn,
   emit updateRequested();
 }
 
+void ZoomGlide::rebaseAxisGlide(AxisGlide& g, bool time, const chart_raster::RasterCamera& intended, qint64 now, qint64 cap) {
+  auto anchor = g.priceAnchor;
+  if (!time) {
+    const auto shown = camera_.rasterCameraNow(false);
+    if (shown.valid) anchor.price = shown.priceAtYDev(anchor.yLogical * shown.dpr);
+  }
+  g.from = chart::glidePart(g.from, g.end, g.anchorTime, g.priceAnchor, g.progress, g.holding);
+  g.end = intended;
+  g.priceAnchor = anchor;
+  g.holding = g.coverageHold = false;
+  g.deadlineMs = std::min(cap, std::max(g.deadlineMs, now + chart_raster::kZoomGlideMs / 2));
+  g.startMs = now;
+  g.progress = 0.0;
+  ++state_.rebases;
+  if (time) state_.colPx = g.end.colPx;
+  else state_.row = {g.end.tick, g.end.rowPx};
+  sLog_Probe("zoom.glide", "rebased " << (time ? "time" : "price") << " to colPx=" << g.end.colPx << " rowPx="
+             << g.end.rowPx << "@" << g.end.tick << " dpr=" << g.end.dpr << " leftMs=" << g.deadlineMs - now);
+}
+
 // Wheel clicks set stored rungs while each axis glides independently. Translations
 // shift both ends; other target changes rebase with a cap of two glide durations.
 void ZoomGlide::advanceAxisGlide(AxisGlide& g, bool time, const chart_raster::RasterCamera& rest,
@@ -73,24 +94,14 @@ void ZoomGlide::advanceAxisGlide(AxisGlide& g, bool time, const chart_raster::Ra
   // predicted one) continues from what the last frame drew: no jump, no reverse
   // movement. A drag, a pan commit and a follow-live step move both ends instead.
   const bool same = time ? chart_raster::sameTimeAxis(intended, g.end) : chart_raster::samePriceAxis(intended, g.end);
-  if (intended.valid && !same) {
-    g.from = chart::glidePart(g.from, g.end, g.anchorTime, g.anchorPrice, g.progress, g.holding);
-    g.end = intended;
-    g.holding = false;
-    g.deadlineMs = std::min(cap, std::max(g.deadlineMs, now + chart_raster::kZoomGlideMs / 2));
-    g.startMs = now;
-    g.progress = 0.0;
-    ++state_.rebases;
-    if (time) state_.colPx = g.end.colPx;
-    else state_.row = {g.end.tick, g.end.rowPx};
-    sLog_Probe("zoom.glide", "rebased " << (time ? "time" : "price") << " to colPx=" << g.end.colPx << " rowPx="
-               << g.end.rowPx << "@" << g.end.tick << " dpr=" << g.end.dpr << " leftMs=" << g.deadlineMs - now);
-  }
-  // At the cap the frame lands on the current rest camera (as at rest).
+  if (intended.valid && !same) rebaseAxisGlide(g, time, intended, now, cap);
+  // At the cap, a fine tick can still hold coverage. Keep that picture until the
+  // tick commits, without polling for frames; landing on the fine rest would shrink it.
   if (now >= cap) {
-    g.active = false;
     g.progress = 1.0;
-    sLog_Probe("zoom.glide", "landed at the cap " << (time ? "time" : "price"));
+    g.coverageHold = !time && rest.valid && g.end.pxPerPrice() * rest.tick < chart_raster::kMinCoverageRowPx;
+    g.active = g.holding = g.coverageHold;
+    sLog_Probe("zoom.glide", "cap time=" << time << " holdingForCoverage=" << g.coverageHold);
     return;
   }
   const double t = double(now - g.startMs) / double(std::max<qint64>(1, g.deadlineMs - g.startMs));
@@ -133,6 +144,7 @@ void ZoomGlide::shiftTime(qint64 shift) {
 
 void ZoomGlide::shiftBoth(double dx, double dy) {
   const auto surface = camera_.restCameraNow(false);
+  const auto shown = chart_raster::shiftedRaster(camera_.rasterCameraNow(false), dx, dy);
   const auto onSurface = [&surface](chart_raster::RasterCamera cam) {
     return surface.valid ? chart_raster::onSurface(cam, surface.dpr, surface.widthDev, surface.heightDev) : cam;
   };
@@ -144,10 +156,16 @@ void ZoomGlide::shiftBoth(double dx, double dy) {
     if (g == &state_.price && (g->end.drawnMinPrice == 0 || from.drawnMinPrice == 0 || end.drawnMinPrice == 0)) {
       // At zero, continue from the translated picture. Clipping translated endpoints
       // before interpolation would change that picture when the drag commits.
-      from = chart_raster::shiftedRaster(glidePart(baseFrom, baseEnd, g->anchorTime, g->anchorPrice, g->progress, g->holding), dx, dy);
+      from = chart_raster::shiftedRaster(glidePart(baseFrom, baseEnd, g->anchorTime, g->priceAnchor, g->progress, g->holding), dx, dy);
       g->startMs = now_();
       g->progress = 0;
       g->holding = false;
+      g->coverageHold = false;
+      const auto anchor = g->priceAnchor;
+      g->priceAnchor = {anchor.price, shown.valid ? shown.yDev(anchor.price) / shown.dpr
+                                                : anchor.yLogical + dy / baseFrom.dpr};
+    } else {
+      g->priceAnchor.yLogical += dy / baseFrom.dpr;
     }
     g->from = from;
     g->end = end;
