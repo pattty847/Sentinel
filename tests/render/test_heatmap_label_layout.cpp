@@ -33,6 +33,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QQuickWindow>
 #include <QScopeGuard>
 #include <QStandardPaths>
@@ -297,14 +298,22 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
     // so another test's first probe cannot defeat its scoped environment setting.
     if (!QCoreApplication::arguments().contains("--label-gate-child")) {
         QProcess child;
+        auto childEnvironment = QProcessEnvironment::systemEnvironment();
+        childEnvironment.remove("GTEST_TOTAL_SHARDS");
+        childEnvironment.remove("GTEST_SHARD_INDEX");
+        childEnvironment.remove("GTEST_SHARD_STATUS_FILE");
+        child.setProcessEnvironment(childEnvironment);
         child.setProcessChannelMode(QProcess::MergedChannels);
         child.start(QCoreApplication::applicationFilePath(),
-                    {"--gtest_filter=HeatmapLayer.VisibleCellGateSkipsLayoutAndRestoresLabels", "--label-gate-child"});
+                    {"--gtest_filter=HeatmapLayer.VisibleCellGateSkipsLayoutAndRestoresLabels",
+                     "--gtest_color=no", "--label-gate-child"});
         ASSERT_TRUE(child.waitForStarted(10'000)) << qPrintable(child.errorString());
-        ASSERT_TRUE(child.waitForFinished(60'000)) << qPrintable(child.errorString());
+        ASSERT_TRUE(child.waitForFinished(180'000)) << qPrintable(child.errorString());
         const auto output = child.readAllStandardOutput();
         ASSERT_EQ(child.exitStatus(), QProcess::NormalExit) << output.constData();
         EXPECT_EQ(child.exitCode(), 0) << output.constData();
+        EXPECT_EQ(output.count("[==========] 1 test from 1 test suite ran."), 1) << output.constData();
+        EXPECT_EQ(output.count("[  PASSED  ] 1 test."), 1) << output.constData();
         return;
     }
     const auto previousProbes = qgetenv("SENTINEL_PROBES");
