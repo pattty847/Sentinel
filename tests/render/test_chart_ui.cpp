@@ -2174,15 +2174,16 @@ TEST_F(LadderShellGpu, BarsDrawInTheZoneAtThePlotEdgeOnTheChartRows) {
         const int zoneHi = int(std::lround(ugr->width() * dpr));
         const int zoneLo = int(std::lround((ugr->width() - chart::LayerVisibility::kLadderWidthPx) * dpr));
         const int height = int(std::lround(ugr->height() * dpr));
-        int bars = 0, outside = 0, labelsInZone = 0, labelsInAxis = 0;
+        int bars = 0, outside = 0, labelsInZone = 0, labelsInAxis = 0, firstLabelX = image.width();
         for (int y = 0; y < height; ++y)
             for (int x = 0; x < image.width(); ++x) {
                 const QRgb c = image.pixel(x, y);
                 const bool inZone = x >= zoneLo && x < zoneHi;
                 if (barColour(c)) (inZone ? bars : outside) += 1;
                 if (labelColour(c) && inZone) ++labelsInZone;
-                if (labelColour(c) && x >= zoneHi) ++labelsInAxis;
+                if (labelColour(c) && x >= zoneHi) ++labelsInAxis, firstLabelX = std::min(firstLabelX, x);
             }
+        EXPECT_LT(firstLabelX, zoneHi + int(16 * dpr)) << "the price labels start at the plot's edge (no gutter)";
         EXPECT_GT(bars, 0) << "bars in the zone";
         EXPECT_EQ(outside, 0) << "no bar outside the zone's clip";
         EXPECT_EQ(labelsInZone, 0) << "the price labels do not cover the ladder";
