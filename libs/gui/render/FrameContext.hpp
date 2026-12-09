@@ -6,7 +6,6 @@
 
 #include "ChartRaster.hpp"
 #include "chart/core/PaneCamera.hpp"
-#include "TimeAuthority.hpp"
 #include "TimeAxisMapping.hpp"
 
 /// Per-frame viewport snapshot captured from GridViewState.
@@ -34,12 +33,16 @@ struct FrameContext {
         bool footprint = false;
         double ladderPx = 0.0; // the book ladder zone's width at the pane's right edge (0: off)
     };
-    TimeAuthority::Snapshot time;
+    struct {
+        int64_t activeTimeframeMs = 0;
+        int64_t currentBoundaryStartMs = 0; // epoch ms, floored to the active timeframe
+        int64_t boundarySequence = 0; // bucket index, used to invalidate candle geometry
+    } time;
     QRectF itemBounds; // unsnapped item extent for axis text
     double rightGutterPx = 0.0; // logical px reserved right of the item before the axis (indicator panes)
     QRectF surfaceBounds;
     double surfaceDpr = 1.0;
-    qint64 presentationTimeMs = 0;
+    qint64 presentationTimeMs = 0; // epoch ms from the frame's wall clock
     FrameViewportSnapshot viewport;
     OverlayActivationSet overlays;
     TimeAxisMapping mapping;

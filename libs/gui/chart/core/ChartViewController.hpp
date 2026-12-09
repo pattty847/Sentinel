@@ -17,9 +17,8 @@
 #include <QObject>
 #include <QString>
 #include <cstdint>
+#include <functional>
 #include <memory>
-
-class QElapsedTimer;
 
 namespace chart {
 
@@ -75,8 +74,8 @@ public:
     void advanceFrame(qint64 now) { zoomGlide_.advanceZoomGlide(now); midLock_.advance(now); }
     bool framePending() const { return glide_.time.active || glide_.price.active || midLock_.moving(); }
 
-    FrameInputs frameInputs(const QRectF& bounds, double dpr, const QElapsedTimer& clock,
-                            const TimeAuthority& time, FrameContext::OverlayActivationSet overlays) const;
+    FrameInputs frameInputs(const QRectF& bounds, double dpr, int64_t activeTimeframeMs,
+                            const std::function<int64_t()>& clock, FrameContext::OverlayActivationSet overlays) const;
 
     // Installs the zoom limits and gives the heatmap the reference price they use
     // (IHeatmapViewSink::setReferencePrice).

@@ -25,6 +25,7 @@
 #include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/CandlePixelGeometry.hpp"
+#include "render/FrameContextBuilder.hpp"
 #include "render/profile/ProfileNode.hpp"
 #include <QSGClipNode>
 #include <typeinfo>
@@ -1105,6 +1106,51 @@ public:
     explicit CandleTickGeometryItem(bool volumeOnly = false) : CandlestickOverlayItem(nullptr, volumeOnly) {}
     using CandlestickOverlayItem::updatePaintNode;
 };
+
+// buildContinuousBars fills a covered quiet minute only after it closes. Drive it
+// with the real frame builder so the clock-to-overlay path cannot use a non-epoch boundary.
+TEST(UgrCandleCpu, EpochLiveBoundaryFillsCompletedQuietMinuteOnly) {
+    constexpr int64_t tf = 60'000, start = 1'796'083'200'000;
+    int64_t now = start + 2 * tf - 1;
+    const std::function<int64_t()> clock = [&] { return now; };
+    GridViewState view;
+    view.setViewport(start, start + 4 * tf, 90, 110);
+    CandleTickFrameProvider provider;
+    auto& frame = provider.frame;
+    frame.viewportValid = true;
+    frame.viewportTimeStart = start; frame.viewportTimeEnd = start + 4 * tf;
+    frame.raster = chart_raster::computeRaster({start, start + 4 * tf, 90, 110, {},
+        double(tf), 1, 640, 320, 1}, {});
+    frame.mapping = chart_raster::toMapping(frame.raster);
+    CandleSeriesBuffer buffer;
+    // The fetched page covers even the current bucket; coverage alone must not
+    // invent its candle. Only 00:00 traded, closing at 102.
+    buffer.applyHistory("BTC-USD", tf, {{start, start + tf, 100, 104, 98, 102, 1}}, start, start + 4 * tf);
+    CandleTickGeometryItem candles;
+    candles.setSize({640, 320}); candles.setSymbol("BTC-USD"); candles.setTimeframeMs(tf);
+    candles.setCandleBuffer(&buffer); candles.setMappingProvider(&provider);
+    std::unique_ptr<QSGNode> root;
+    const auto capture = [&] {
+        const auto context = FrameContextBuilder::build({0, 0, 640, 320}, 1, tf, clock, &view, {});
+        frame.presentationTimeMs = context.presentationTimeMs;
+        frame.activeTimeframeMs = context.time.activeTimeframeMs;
+        frame.currentBoundaryStartMs = context.time.currentBoundaryStartMs;
+        frame.boundarySequence = context.time.boundarySequence;
+        root.reset(candles.updatePaintNode(root.release(), nullptr));
+        return static_cast<QSGGeometryNode*>(root->childAtIndex(1))->geometry();
+    };
+    EXPECT_EQ(capture()->vertexCount(), 6) << "00:01 is still live: only the traded 00:00 candle";
+    ++now; // 00:02, no new bars or view changes: boundary invalidation must rebuild.
+    auto* bodies = capture();
+    ASSERT_EQ(bodies->vertexCount(), 12) << "the completed quiet 00:01 now carries the last close";
+    const auto expected = bodyForFrame(frame, start + tf, 102, 102);
+    const auto* vertices = bodies->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(vertices[6].x, expected.x.lo); EXPECT_FLOAT_EQ(vertices[8].x, expected.x.hi);
+    EXPECT_FLOAT_EQ(vertices[6].y, expected.y.lo); EXPECT_FLOAT_EQ(vertices[7].y, expected.y.hi);
+    now += tf;
+    EXPECT_EQ(capture()->vertexCount(), 18) << "00:02 also closed; the live 00:03 remains empty";
+}
+
 TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeometry) {
     CandleTickFrameProvider provider;
     auto& frame = provider.frame;

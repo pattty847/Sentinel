@@ -2,7 +2,6 @@
 #include "ProfileFixtures.hpp"
 #include "datasources/ProfileDataCache.hpp"
 #include "render/FrameContextBuilder.hpp"
-#include <QElapsedTimer>
 #include "chart/layers/ChartLayers.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
@@ -185,7 +184,7 @@ TEST(ProfileRenderer, OnlyTheSessionHoldingTheWallClockCarriesTheLiveMark) {
     marks = liveMarks(Start + p::MinuteMs, true);
     EXPECT_LT(marks[0], 0); EXPECT_GE(marks[1], 0);
 }
-TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
+TEST(ProfileLayer, DataMinuteEdgeWithEpochFrameClock) {
     namespace pf = profile_fixture;
     ProfileDataCache producer; pf::f::FlowChunkCache chunks;
     const auto latest = Start + 3 * p::HourMs + 7 * p::MinuteMs;
@@ -193,17 +192,16 @@ TEST(ProfileLayer, DataMinuteEdgeWithNoTimeAuthorityEvents) {
     auto publication = std::make_shared<const ProfileSnapshot>(producer.compose(pf::Grid, {{Start, Start + Day}}, chunks));
     ASSERT_EQ(publication->profiles.size(), 1u);
     ASSERT_EQ(publication->profiles[0].lastDataMinuteEndMs, latest + p::MinuteMs);
-    TimeAuthority time; time.setActiveTimeframeMs(p::DefaultPeriodLen);
-    QElapsedTimer clock; clock.start();
+    chart::ProfileLayer layer;
+    layer.presentation().clock = [latest] { return latest + 2 * p::MinuteMs + 123; };
     GridViewState view; view.setViewport(Start, Start + Day, 99960, 100360);
     chart::ChartFrame f;
-    f.context = FrameContextBuilder::build({0, 0, 640, 240}, 1, clock, time, &view, {});
-    ASSERT_FALSE(f.context.time.hasEvent);
-    ASSERT_LT(f.context.presentationTimeMs, Start); // real GUI fallback is process uptime, not epoch
+    f.context = FrameContextBuilder::build({0, 0, 640, 240}, 1, p::DefaultPeriodLen, layer.presentation().clock, &view, {});
+    ASSERT_EQ(f.context.presentationTimeMs, latest + 2 * p::MinuteMs + 123);
+    ASSERT_EQ(f.context.time.currentBoundaryStartMs, Start + 3 * p::HourMs);
     f.context.raster = camera(); // the shell supplies the raster after FrameContextBuilder
-    chart::ProfileLayer layer; layer.presentation().enabled = true; layer.mailbox().post(publication);
+    layer.presentation().enabled = true; layer.mailbox().post(publication);
     layer.presentation().look = pr::Look::Blocks; // the GPU block path; the TPO look has its own tests
-    layer.presentation().clock = [latest] { return latest + p::MinuteMs; };
     layer.sync(f);
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;

@@ -12,7 +12,6 @@
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <gtest/gtest.h>
 #include "render/FrameContextBuilder.hpp"
-#include <QElapsedTimer>
 #include <memory>
 #include <string>
 #include <vector>
@@ -90,11 +89,9 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
 } // namespace
 
 TEST(FrameContextBuilder, CapturesEveryOverlayFlag) {
-    QElapsedTimer clock;
-    TimeAuthority time;
     for (int bits = 0; bits < 4; ++bits) {
         const FrameContext::OverlayActivationSet flags{bool(bits & 1), bool(bits & 2), double(bits * 8)};
-        const auto frame = FrameContextBuilder::build({}, 1, clock, time, nullptr, flags);
+        const auto frame = FrameContextBuilder::build({}, 1, 1000, {}, nullptr, flags);
         EXPECT_EQ(frame.overlays.heatmap, flags.heatmap);
         EXPECT_EQ(frame.overlays.footprint, flags.footprint);
         EXPECT_EQ(frame.overlays.ladderPx, flags.ladderPx);

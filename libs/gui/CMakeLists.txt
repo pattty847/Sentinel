@@ -235,8 +235,6 @@ add_library(sentinel_chart_core STATIC
     render/GridViewState.hpp
     render/GridViewState.cpp
     render/TimeAxisMapping.hpp
-    render/TimeAuthority.hpp
-    render/TimeAuthority.cpp
     render/FrameContext.hpp
     render/FrameContextBuilder.hpp
     render/FrameContextBuilder.cpp

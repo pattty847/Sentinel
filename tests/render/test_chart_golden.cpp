@@ -84,7 +84,7 @@ void appendRect(std::string& out, const char* key, const QRectF& r) {
 }
 
 // Every field is written by name in a fixed order. No wall-clock fields (presentationTimeMs,
-// nowEventTimeMs, boundaries): they move with the clock, not with the picture.
+// boundaries): they move with the clock, not with the picture.
 std::string serializeFrame(const MappingFrameContext& f) {
     std::string s;
     appendRect(s, "surface", f.surfaceBounds);

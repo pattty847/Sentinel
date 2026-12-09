@@ -30,7 +30,6 @@
 #include "chart/core/FrameProducer.hpp"
 #include "chart/core/FrameAck.hpp"
 #include "render/FrameContext.hpp"
-#include "render/TimeAuthority.hpp"
 #include "chart/core/PublishedFrame.hpp"
 #include "chart/core/ChartViewController.hpp"
 // ── Overlay renderers (owned inline) ─────────────────────────────────────────
@@ -192,7 +191,7 @@ private:
 
     struct QmlObjects { chart::ChartViewQml view; chart::ChartDebugQml debug; } m_qml;
     FrameProfiler m_frameProfiler;
-    TimeAuthority m_timeAuthority;
+    int64_t m_activeTimeframeMs = 0;
     struct Connections {
         QMetaObject::Connection screenChanged, candleDirty;
         struct { QMetaObject::Connection beforeSync, afterRender; } render;

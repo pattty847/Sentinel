@@ -161,6 +161,7 @@ void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
         pushBar(source[i]);
     }
 
+    // Only completed, covered buckets: the live bucket needs a real candle.
     if (boundaryStartMs > 0 && !out.empty() && syntheticBudget > 0) {
         const CandleOverlayBar anchor = out.back();
         appendCarryBars(anchor, boundaryStartMs, timeframeMs, coverage, maxColumns, syntheticBudget, out);
@@ -434,7 +435,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const qint64 expectedTfMs = m_timeframeMs;
     const bool cadenceMatches = (expectedTfMs > 0 && frame.activeTimeframeMs == expectedTfMs);
     if (cadenceMatches && frame.boundarySequence != m_lastBoundarySequence) {
-        // Boundary progression comes from TimeAuthority and may advance with sparse/no-event windows.
+        // The epoch wall-clock boundary advances even when there are no trades.
         // Treat it as a geometry-affecting trigger for candle cadence continuity.
         m_geometryDirty = true;
     }
