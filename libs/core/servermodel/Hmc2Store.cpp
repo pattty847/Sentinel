@@ -363,6 +363,7 @@ Hmc2Record decodeRecord(const Hmc2Header &h, uint16_t schema, const Bytes &b, co
         const auto count = c.get<uint32_t>();
         if (count > (b.size() - c.p) / 21)
             throw Corrupt("coverage run count");
+        r.coverage.reserve(count);
         for (uint32_t j = 0; j < count; ++j) {
             CoverageRun run;
             run.lo = c.get<int64_t>();

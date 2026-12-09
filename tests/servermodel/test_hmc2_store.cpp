@@ -1329,11 +1329,13 @@ TEST_F(StoreTest, IndexEvictionIsLruAndListingIsReused) {
 
 TEST_F(StoreTest, DeletionHeavyReplayBoundsRetainedCapacityAcrossFiles) {
     constexpr size_t budget = 262144 * sizeof(Hmc2Entry);
-    constexpr size_t baseSize = 180000;
+    constexpr size_t baseSize = 130000;
     Hmc2Reader reader(root());
     Hmc2Store store(root());
     // Tiny, empty, and moderately reduced deltas exercise both compaction and
     // capacity accounting when the allocation is kept (<= twice the size).
+    // A 130000-row base plus a 100000-row delta fits by size, but their
+    // combined capacity is 130000 + 160000 entries, over the 262144 budget.
     for (int day = 0; day < 9; ++day) {
         SCOPED_TRACE(day);
         auto r = record(day * int64_t{86400000});
@@ -1341,7 +1343,7 @@ TEST_F(StoreTest, DeletionHeavyReplayBoundsRetainedCapacityAcrossFiles) {
         for (size_t row = 0; row < baseSize; ++row)
             r.entries.push_back({static_cast<int64_t>(row), row % 2 != 0, 1000, 1100});
         store.append(r);
-        const size_t survivors = day % 3 == 0 ? 8 : day % 3 == 1 ? 150000 : 0;
+        const size_t survivors = day % 3 == 0 ? 8 : day % 3 == 1 ? 100000 : 0;
         r.entries.resize(survivors);
         r.bucketStartMs += 60000;
         r.observedMs = 57000;
@@ -1359,6 +1361,7 @@ TEST_F(StoreTest, DeletionHeavyReplayBoundsRetainedCapacityAcrossFiles) {
                 EXPECT_TRUE(std::all_of(got.entries.begin(), got.entries.end(),
                     [&](const auto &entry) { return entry.coveredMs == r.observedMs; }));
                 EXPECT_LE(got.entries.capacity(), 2 * got.entries.size());
+                if (day % 3 == 1) EXPECT_GT(got.entries.capacity(), got.entries.size());
                 currentBytes = got.entries.capacity() * sizeof(Hmc2Entry) +
                                got.coverage.capacity() * sizeof(CoverageRun);
                 const auto d = reader.diagnosticsForTest();
@@ -1381,8 +1384,9 @@ TEST_F(StoreTest, ReplayChargesCoverageCapacityAndOnlyExemptsCurrentRecord) {
         auto r = record(file * int64_t{86400000});
         r.header.tfMs = r.observedMs = 3600000;
         r.entries.clear();
-        // Non-power-of-two counts expose unused coverage capacity. The fourth
-        // record exceeds the budget by itself; the fifth must release it.
+        // Reserve the validated count so the first three records fit together
+        // without growth slack. The fourth exceeds the budget by itself;
+        // the fifth must release it.
         const size_t count = file < 3 ? 65537 : file == 3 ? 262145 : 1;
         for (size_t row = 0; row < count; ++row)
             r.coverage.push_back({static_cast<int64_t>(2 * row), static_cast<int64_t>(2 * row), false, r.observedMs});
@@ -1394,6 +1398,7 @@ TEST_F(StoreTest, ReplayChargesCoverageCapacityAndOnlyExemptsCurrentRecord) {
                 r.bucketStartMs + r.header.tfMs, [&](const Hmc2Record &got) {
                     ++delivered;
                     ASSERT_EQ(got.coverage.size(), count);
+                    EXPECT_EQ(got.coverage.capacity(), count);
                     EXPECT_TRUE(got.entries.empty());
                     for (size_t j = 0; j < count; ++j) {
                         ASSERT_EQ(got.coverage[j].lo, r.coverage[j].lo);
@@ -1406,6 +1411,7 @@ TEST_F(StoreTest, ReplayChargesCoverageCapacityAndOnlyExemptsCurrentRecord) {
                     const auto d = reader.diagnosticsForTest();
                     EXPECT_LE(d.replayCapacityBytes, budget);
                     EXPECT_LE(d.retainedCapacityBytes, budget + currentBytes);
+                    if (file < 3) EXPECT_EQ(d.replayRecords, static_cast<size_t>(file + 1));
                     if (file == 3) {
                         EXPECT_GT(currentBytes, budget);
                         EXPECT_EQ(d.replayRecords, 0u);
