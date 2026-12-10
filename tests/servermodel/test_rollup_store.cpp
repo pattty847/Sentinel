@@ -1360,3 +1360,52 @@ TEST_F(RollupTest, WireCacheEvictedBorrowersRefundExactlyOnce) {
     wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
 }
 } // namespace
+
+namespace {
+TEST_F(RollupTest, WireCacheBorrowerPressurePreservesRemainingEntries) {
+    const ChunkKey first{"BTC-USD", "hmc2.deep", hour, day0}, small{first.symbol, first.source, hour, day0 + day};
+    auto o = options(); RollupStore largeProbe(o), smallProbe(o);
+    const auto makeLarge = [] { return std::make_shared<const std::vector<uint8_t>>(4096, 7); };
+    auto largeWire = makeLarge(), smallWire = std::make_shared<const std::vector<uint8_t>>(256, 8);
+    RollupStoreTestAccess::put(largeProbe, first, largeWire); RollupStoreTestAccess::put(smallProbe, small, smallWire);
+    o.cacheBytes = RollupStoreTestAccess::bytes(largeProbe) + RollupStoreTestAccess::bytes(smallProbe);
+    RollupStore store(o); auto borrowed = makeLarge(); RollupStoreTestAccess::put(store, first, borrowed);
+    auto unborrowed = std::make_shared<const std::vector<uint8_t>>(256, 8);
+    RollupStoreTestAccess::put(store, small, unborrowed); unborrowed.reset();
+    for (int d : {2, 3}) {
+        const ChunkKey next{first.symbol, first.source, hour, day0 + d * day};
+        auto wire = makeLarge(); RollupStoreTestAccess::put(store, next, wire);
+        EXPECT_FALSE(RollupStoreTestAccess::get(store, next));
+        EXPECT_TRUE(RollupStoreTestAccess::get(store, small));
+        EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    }
+    borrowed.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), RollupStoreTestAccess::bytes(smallProbe));
+}
+TEST_F(RollupTest, WireCacheRejectedEntriesAreNotCompacted) {
+    const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0};
+    for (size_t limit : {0u, 1u}) {
+        auto o = options(); o.cacheBytes = limit; RollupStore store(o);
+        std::vector<uint8_t> data(256, 7); data.reserve(1 << 20);
+        auto wire = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+        const auto* before = wire.get();
+        RollupStoreTestAccess::put(store, key, wire);
+        EXPECT_EQ(wire.get(), before); EXPECT_EQ(wire->capacity(), 1u << 20);
+        EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
+    }
+}
+TEST_F(RollupTest, ServeReturnsChargedOwnerForHourAndDay) {
+    Hmc2Reader reader(hmc2());
+    for (const auto level : {hour, day}) {
+        RollupStore store(options()); ASSERT_EQ(store.runPass().failed, 0u);
+        const ChunkKey key{"BTC-USD", "hmc2.deep", level, chunkStartOf(level, day0)};
+        auto served = store.serve(key, reader); ASSERT_TRUE(served.wire); ASSERT_FALSE(served.fallback);
+        const auto charge = RollupStoreTestAccess::bytes(store);
+        EXPECT_GE(charge, served.wire->capacity());
+        auto hit = store.serve(key, reader); ASSERT_TRUE(hit.wire);
+        EXPECT_EQ(hit.wire, served.wire);
+        EXPECT_FALSE(hit.wire.owner_before(served.wire));
+        EXPECT_FALSE(served.wire.owner_before(hit.wire)); // the accounting owner, not just identical data
+        EXPECT_EQ(RollupStoreTestAccess::bytes(store), charge);
+    }
+}
+} // namespace

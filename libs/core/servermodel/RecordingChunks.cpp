@@ -1,5 +1,6 @@
 #include "RecordingChunks.hpp"
 #include "../heatmap/RecordingLoader.hpp"
+#include "metrics/MetricsRegistry.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -8,28 +9,39 @@ struct WireCacheBudget::Allocation {
     std::shared_ptr<std::atomic<size_t>> counter;
     Bytes wire;
     size_t charged;
-    Allocation(std::shared_ptr<std::atomic<size_t>> count, Bytes bytes, size_t amount)
-        : counter(std::move(count)), wire(std::move(bytes)), charged(amount) {
+    sentinel::metrics::Gauge* gauge;
+    Allocation(std::shared_ptr<std::atomic<size_t>> count, Bytes bytes, size_t amount, sentinel::metrics::Gauge* metric)
+        : counter(std::move(count)), wire(std::move(bytes)), charged(amount), gauge(metric) {
         counter->fetch_add(charged, std::memory_order_relaxed);
+        if (gauge) gauge->add(double(charged));
     }
     ~Allocation() {
         wire.reset(); // free the buffer before making its budget available again
         counter->fetch_sub(charged, std::memory_order_relaxed);
+        if (gauge) gauge->add(-double(charged));
     }
 };
-void WireCacheBudget::compact(Bytes& wire) {
+bool WireCacheBudget::compact(Bytes& wire) {
     // Like the HMC2 replay cache, copy only when capacity is more than twice size.
-    if (wire->capacity() - wire->size() > wire->size())
+    if (wire->capacity() - wire->size() > wire->size()) {
         wire = std::make_shared<const std::vector<uint8_t>>(*wire);
+        return true;
+    }
+    return false;
 }
 size_t WireCacheBudget::charge(const Bytes& wire, size_t entryOverhead) {
     // Both shared allocations, including a control-block allowance for each.
     return wire->capacity() + sizeof(std::vector<uint8_t>) + sizeof(Allocation) +
            6 * sizeof(void*) + entryOverhead;
 }
+size_t WireCacheBudget::admissionCharge(const Bytes& wire, size_t entryOverhead) {
+    // Decide admission before allocating a compact copy; retain still charges actual capacity.
+    const auto slack = wire->capacity() - wire->size();
+    return charge(wire, entryOverhead) - (slack > wire->size() ? slack : 0);
+}
 WireCacheBudget::Bytes WireCacheBudget::retain(Bytes wire, size_t entryOverhead) {
     const auto amount = charge(wire, entryOverhead);
-    auto allocation = std::make_shared<Allocation>(counter_, std::move(wire), amount);
+    auto allocation = std::make_shared<Allocation>(counter_, std::move(wire), amount, gauge_);
     const auto* data = allocation->wire.get();
     return Bytes(std::move(allocation), data);
 }
@@ -112,18 +124,21 @@ void EncodedChunkLru::put(std::vector<uint8_t> encoded) {
     if (!frame.state.sealed)
         throw std::invalid_argument("only sealed recording chunks can be cached");
     auto wire = std::make_shared<const std::vector<uint8_t>>(std::move(encoded));
-    WireCacheBudget::compact(wire);
     // List node, hash node/bucket allowance, and the two copies of the key.
     const auto overhead = sizeof(Entry) + sizeof(decltype(entries_)::value_type) +
         8 * sizeof(void*) + 2 * (frame.key.symbol.capacity() + frame.key.source.capacity() + 2);
-    const auto charge = WireCacheBudget::charge(wire, overhead);
+    auto charge = WireCacheBudget::admissionCharge(wire, overhead);
     std::lock_guard lock(mutex_);
-    if (charge > maxBytes_) return;
+    if (!budget_.canAdmit(maxBytes_, charge, ownedBytes_)) return;
     if (auto it = entries_.find(frame.key); it != entries_.end()) {
+        ownedBytes_ -= it->second->charge;
         lru_.erase(it->second);
         entries_.erase(it);
     }
     while (!lru_.empty() && budget_.bytes() > maxBytes_ - charge) {
+        // An evicted borrower cannot fund this insert. Preserve the remaining LRU.
+        if (!budget_.canAdmit(maxBytes_, charge, ownedBytes_)) break;
+        ownedBytes_ -= lru_.back().charge;
         entries_.erase(lru_.back().key);
         lru_.pop_back();
     }
@@ -131,9 +146,13 @@ void EncodedChunkLru::put(std::vector<uint8_t> encoded) {
     // The per-entry allowance covers up to four buckets plus the two node links.
     if (entries_.bucket_count() > 4 * entries_.size()) entries_.rehash(2 * entries_.size());
     if (budget_.bytes() > maxBytes_ - charge) return;
-    lru_.push_front({frame.key, budget_.retain(std::move(wire), overhead)});
+    if (WireCacheBudget::compact(wire)) ++compactions_;
+    charge = WireCacheBudget::charge(wire, overhead);
+    if (charge > maxBytes_ || budget_.bytes() > maxBytes_ - charge) return;
+    lru_.push_front({frame.key, budget_.retain(std::move(wire), overhead), charge});
     try { entries_.emplace(frame.key, lru_.begin()); }
     catch (...) { lru_.pop_front(); throw; }
+    ownedBytes_ += charge;
 }
 std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::get(const ChunkKey& key) {
     std::lock_guard lock(mutex_);

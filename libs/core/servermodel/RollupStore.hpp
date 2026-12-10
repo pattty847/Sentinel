@@ -164,6 +164,7 @@ private:
         ChunkKey key;
         uint64_t identity = 0;
         std::shared_ptr<const std::vector<uint8_t>> wire;
+        size_t charge = 0;
     };
     Options options_;
     Counters counters_;
@@ -182,6 +183,7 @@ private:
     std::mutex cacheMutex_;
     std::list<CacheEntry> cache_;
     WireCacheBudget cacheBytes_;
+    size_t cacheOwnedBytes_ = 0; // under cacheMutex_
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;
     bool woken_ = false;

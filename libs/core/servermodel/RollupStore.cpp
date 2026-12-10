@@ -852,6 +852,7 @@ std::shared_ptr<const std::vector<uint8_t>> RollupStore::cached(const ChunkKey& 
     for (auto it = cache_.begin(); it != cache_.end(); ++it) {
         if (!(it->key == key)) continue;
         if (it->identity != identity) {
+            cacheOwnedBytes_ -= it->charge;
             cache_.erase(it);
             return {};
         }
@@ -861,20 +862,27 @@ std::shared_ptr<const std::vector<uint8_t>> RollupStore::cached(const ChunkKey& 
     return {};
 }
 void RollupStore::remember(const ChunkKey& key, uint64_t identity, std::shared_ptr<const std::vector<uint8_t>>& wire) {
-    WireCacheBudget::compact(wire);
     const auto overhead = sizeof(CacheEntry) + 2 * sizeof(void*) + key.symbol.capacity() + key.source.capacity() + 2;
-    const auto charge = WireCacheBudget::charge(wire, overhead);
+    auto charge = WireCacheBudget::admissionCharge(wire, overhead);
     std::lock_guard lock(cacheMutex_);
-    if (charge > options_.cacheBytes) return;
+    if (!cacheBytes_.canAdmit(options_.cacheBytes, charge, cacheOwnedBytes_)) return;
     for (auto it = cache_.begin(); it != cache_.end(); ++it)
         if (it->key == key) {
+            cacheOwnedBytes_ -= it->charge;
             cache_.erase(it);
             break;
         }
-    while (!cache_.empty() && cacheBytes_.bytes() > options_.cacheBytes - charge)
+    while (!cache_.empty() && cacheBytes_.bytes() > options_.cacheBytes - charge) {
+        if (!cacheBytes_.canAdmit(options_.cacheBytes, charge, cacheOwnedBytes_)) return;
+        cacheOwnedBytes_ -= cache_.back().charge;
         cache_.pop_back();
+    }
     if (cacheBytes_.bytes() > options_.cacheBytes - charge) return;
+    WireCacheBudget::compact(wire);
+    charge = WireCacheBudget::charge(wire, overhead);
+    if (charge > options_.cacheBytes || cacheBytes_.bytes() > options_.cacheBytes - charge) return;
     wire = cacheBytes_.retain(std::move(wire), overhead);
-    cache_.push_front({key, identity, wire});
+    cache_.push_front({key, identity, wire, charge});
+    cacheOwnedBytes_ += charge;
 }
 } // namespace recording

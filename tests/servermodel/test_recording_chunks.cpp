@@ -22,6 +22,11 @@
 #include <limits>
 #include <thread>
 
+namespace recording {
+struct EncodedChunkLruTestAccess {
+    static size_t compactions(const EncodedChunkLru& cache) { return cache.compactions_; }
+};
+}
 namespace {
 using namespace recording;
 using namespace heatmap;
@@ -749,5 +754,35 @@ TEST(ChunkWireCache, EvictedBorrowersRefundExactlyOnce) {
     EXPECT_EQ(cache.size(), 0u); EXPECT_EQ(cache.bytes(), charge);
     first.reset(); EXPECT_EQ(cache.bytes(), 0u);
     cache.put(wire); EXPECT_EQ(cache.bytes(), charge);
+}
+} // namespace
+
+namespace {
+TEST(ChunkWireCache, BorrowerPressurePreservesRemainingEntries) {
+    const auto makeLarge = [](int h) { auto wire = cacheWire(h); wire.reserve(wire.size() * 2); return wire; };
+    EncodedChunkLru largeProbe(1 << 20), smallProbe(1 << 20);
+    largeProbe.put(makeLarge(0)); smallProbe.put(cacheWire(1));
+    const auto limit = largeProbe.bytes() + smallProbe.bytes();
+    EncodedChunkLru cache(limit);
+    cache.put(makeLarge(0));
+    auto borrowed = cache.get(decodeChunk(cacheWire(0)).key); ASSERT_TRUE(borrowed);
+    cache.put(cacheWire(1));
+    for (int h : {2, 3}) {
+        cache.put(makeLarge(h));
+        EXPECT_FALSE(cache.get(decodeChunk(cacheWire(h)).key));
+        EXPECT_TRUE(cache.get(decodeChunk(cacheWire(1)).key));
+        EXPECT_EQ(cache.size(), 1u);
+        EXPECT_EQ(cache.bytes(), limit);
+    }
+    borrowed.reset(); EXPECT_EQ(cache.bytes(), smallProbe.bytes());
+}
+TEST(ChunkWireCache, RejectedEntriesAreNotCompacted) {
+    for (size_t limit : {0u, 1u}) {
+        EncodedChunkLru cache(limit);
+        auto wire = cacheWire(0); wire.reserve(1 << 20);
+        cache.put(std::move(wire));
+        EXPECT_EQ(cache.size(), 0u);
+        EXPECT_EQ(EncodedChunkLruTestAccess::compactions(cache), 0u);
+    }
 }
 } // namespace
