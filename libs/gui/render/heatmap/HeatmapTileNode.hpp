@@ -25,6 +25,8 @@
 //   their own fade). Every bin is coloured with the window of its own tick
 //   (DrawStyle::windowAt), so a held or fading picture never flashes. A span whose content changed (revision, a new source) keeps
 //   drawing its previous bin until the new one is ready (slot fallback).
+//   A retained bin from another symbol or price-scale domain only draws its
+//   existing rows while they cover the view; it never re-bins for the new domain.
 // - Retention (B1 carry-over (a)). Content that is drawn (current, held, fading,
 //   slot fallback) is never freed, together with the sources its bins came from;
 //   the node retires it itself when the transition ends. The controller never
@@ -227,6 +229,10 @@ public:
     StateFlags changedStates() const override { return ViewportState | ScissorState; }
     RenderingFlags flags() const override { return BoundedRectRendering | NoExternalRendering; }
     QRectF rect() const override { return frame_.rect; }
+
+    // Row reuse policy, also checked without a GPU. Display tick and timeframe
+    // changes within this price domain preserve retained-picture smooth zoom.
+    static bool canRebinRetained(const std::string &symbol, double priceScale, const Frame &frame);
 
     // Tests only: pretend the retention rules do not exist (the node then frees
     // everything the current target does not use, like the B1 node), so the
