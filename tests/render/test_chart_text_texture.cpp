@@ -93,13 +93,16 @@ TEST_F(ChartTextTextureTest, ColoursLayersAndIndependentChartsShareOneUploadWith
               << 'x' << atlas.image().height() << "; RGBA bytes=" << bytes * 4 << " -> "
               << bytes << "; saved=" << bytes * 3 << '\n';
 
-    ChartTextAtlas independent;
-    ASSERT_TRUE(independent.build(params()));
-    ASSERT_NE(independent.image().cacheKey(), atlas.image().cacheKey());
-    auto* direct = new ChartTextNode;
-    root->appendChildNode(direct);
-    direct->setAtlas(independent.image(), &window);
-    ASSERT_EQ(texture(direct), shared) << "independent chart loads of the same atlas share too";
+    // Explicit formats: coverage must not depend on which test first warms the PNG cache.
+    for (const auto format : {QImage::Format_RGB888, QImage::Format_RGB32}) {
+        const QImage independent = atlas.image().convertToFormat(format).copy();
+        ASSERT_EQ(independent.format(), format);
+        ASSERT_NE(independent.cacheKey(), atlas.image().cacheKey());
+        auto* direct = new ChartTextNode;
+        root->appendChildNode(direct);
+        direct->setAtlas(independent, &window);
+        ASSERT_EQ(texture(direct), shared) << "independent chart images share across formats";
+    }
 
     allocations = 0;
     counting = true;
@@ -108,6 +111,69 @@ TEST_F(ChartTextTextureTest, ColoursLayersAndIndependentChartsShareOneUploadWith
     EXPECT_EQ(allocations, 0u);
     EXPECT_EQ(textures(root.get()).size(), 1u);
     EXPECT_EQ(*textures(root.get()).begin(), shared);
+}
+
+TEST_F(ChartTextTextureTest, EqualImageIsComparedOnlyOnceAcrossNewNodes) {
+    const QImage source = atlas.image().convertToFormat(QImage::Format_RGB888);
+    const QImage independent = source.convertToFormat(QImage::Format_RGB32);
+    ASSERT_NE(source.cacheKey(), independent.cacheKey());
+    ASSERT_EQ(source.format(), QImage::Format_RGB888);
+    ASSERT_EQ(independent.format(), QImage::Format_RGB32);
+    ChartTextNode first;
+    first.setAtlas(source, &window);
+    ASSERT_NE(texture(&first), nullptr);
+    EXPECT_EQ(first.atlasPixelComparisons(), 0u);
+    std::array<ChartTextNode, 120> peers; // six nodes per session, twenty sessions
+    for (auto& peer : peers) {
+        peer.setAtlas(independent, &window);
+        ASSERT_EQ(texture(&peer), texture(&first));
+    }
+    EXPECT_EQ(first.atlasPixelComparisons(), 1u);
+    for (auto& peer : peers) peer.setAtlas(independent, &window);
+    EXPECT_EQ(first.atlasPixelComparisons(), 1u) << "warm binds do no further pixel comparisons";
+}
+
+TEST_F(ChartTextTextureTest, RejectedImageIsComparedOnlyOnceAcrossNewNodes) {
+    const QImage source = atlas.image().convertToFormat(QImage::Format_RGB888);
+    QImage different = source.copy();
+    const auto pixel = source.pixel(0, 0);
+    different.setPixelColor(0, 0, QColor(qRed(pixel) ^ 1, qGreen(pixel), qBlue(pixel)));
+    ChartTextNode first;
+    first.setAtlas(source, &window);
+    ASSERT_NE(texture(&first), nullptr);
+    std::array<ChartTextNode, 120> peers;
+    for (auto& peer : peers) {
+        peer.setAtlas(different, &window);
+        ASSERT_NE(texture(&peer), texture(&first));
+        ASSERT_EQ(texture(&peer), texture(&peers.front()));
+    }
+    EXPECT_EQ(first.atlasPixelComparisons(), 1u) << "cache rejected images as well as matches";
+    EXPECT_EQ(peers.front().atlasPixelComparisons(), 0u) << "the uploaded image is already known";
+}
+
+TEST_F(ChartTextTextureTest, TexturelessNodesAreBlockedWithoutLosingGeometry) {
+    ChartTextNode node;
+    QSGNode* sceneNode = &node; // use the scene graph's virtual blocking query
+    node.reserve(64);
+    node.updateGeometry(glyphs);
+    EXPECT_TRUE(sceneNode->isSubtreeBlocked());
+    node.setAtlas(atlas.image(), &window);
+    ASSERT_FALSE(sceneNode->isSubtreeBlocked());
+    const auto* vertices = node.geometry()->vertexData();
+    const auto vertexCount = node.geometry()->vertexCount();
+    ASSERT_GT(vertexCount, 0);
+    node.setAtlas({}, nullptr);
+    EXPECT_EQ(texture(&node), nullptr);
+    EXPECT_TRUE(sceneNode->isSubtreeBlocked());
+    node.updateGeometry(glyphs); // even retained or newly written quads cannot draw without a sampler
+    EXPECT_TRUE(sceneNode->isSubtreeBlocked());
+    node.setAtlas(atlas.image(), &window);
+    EXPECT_FALSE(sceneNode->isSubtreeBlocked());
+    EXPECT_EQ(node.geometry()->vertexData(), vertices);
+    EXPECT_EQ(node.geometry()->vertexCount(), vertexCount);
+    ASSERT_TRUE(QMetaObject::invokeMethod(&window, "sceneGraphInvalidated", Qt::DirectConnection));
+    EXPECT_TRUE(sceneNode->isSubtreeBlocked());
+    EXPECT_EQ(texture(&node), nullptr);
 }
 
 TEST(ChartTextTexture, SharedTextureMaterialsKeepAllShaderParametersDistinct) {
@@ -201,6 +267,7 @@ TEST_F(ChartTextTextureTest, WithdrawingAtlasClearsEveryRetainedBucket) {
     for (auto* node : nodes(root.get())) {
         EXPECT_EQ(texture(node), nullptr);
         EXPECT_TRUE(node->vertexIsZero(0));
+        EXPECT_TRUE(node->isSubtreeBlocked());
     }
 }
 
@@ -251,6 +318,12 @@ TEST_F(ChartTextTextureTest, ProfileTagsAndTpoUseTheChartUploadAcrossRebuildAndI
     drawProfiles();
     EXPECT_TRUE(old.isNull()) << "hidden TPO nodes must not retain the retired atlas";
     EXPECT_EQ(textures(root.get()).size(), 1u);
+    atlas = ChartTextAtlas{};
+    drawProfiles(); // hidden sessions still have retained glyphs, but must not draw them
+    for (auto* node : profileNodes) {
+        EXPECT_EQ(texture(node), nullptr);
+        EXPECT_TRUE(node->isSubtreeBlocked());
+    }
 }
 } // namespace
 

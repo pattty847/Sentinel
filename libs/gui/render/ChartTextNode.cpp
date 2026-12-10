@@ -23,12 +23,19 @@ public:
     }
     ~ChartTextTexture() { QObject::disconnect(invalidated); }
 
-    bool matches(const QImage& source) const {
-        if (image.size() != source.size()) return false;
-        if (image.format() == source.format()) return image == source;
-        // Fresh atlases are RGB888; PNG cache loads can be RGB32. Compare the
-        // same RGBA pixels on this cold path without changing either atlas/upload.
-        return image.convertToFormat(QImage::Format_RGBA8888) == source.convertToFormat(QImage::Format_RGBA8888);
+    bool matches(const QImage& source) {
+        const auto key = source.cacheKey();
+        for (const auto& [knownKey, equal] : imageMatches) if (knownKey == key) return equal;
+        bool equal = false;
+        if (image.size() == source.size()) {
+            ++pixelComparisons;
+            // Fresh atlases are RGB888; PNG cache loads can be RGB32. Compare
+            // RGBA pixels once per independent image, including rejected images.
+            equal = image.format() == source.format() ? image == source :
+                image.convertToFormat(QImage::Format_RGBA8888) == source.convertToFormat(QImage::Format_RGBA8888);
+        }
+        imageMatches.emplace_back(key, equal);
+        return equal;
     }
 
     void rebuild(const QImage& source) {
@@ -45,6 +52,9 @@ public:
         for (auto* node : nodes) node->setTexture(next.get());
         texture = std::move(next);
         image = source;
+        imageMatches.clear();
+        imageMatches.emplace_back(image.cacheKey(), true);
+        pixelComparisons = 0;
     }
 
     static std::shared_ptr<ChartTextTexture> acquire(const QImage& image, QQuickWindow* window) {
@@ -64,7 +74,13 @@ public:
     std::unique_ptr<QSGTexture> texture;
     std::vector<ChartTextNode*> nodes;
     QMetaObject::Connection invalidated;
+    std::vector<std::pair<qint64, bool>> imageMatches;
+    quint64 pixelComparisons = 0;
 };
+
+quint64 ChartTextNode::atlasPixelComparisons() const {
+    return m_atlasTexture ? m_atlasTexture->pixelComparisons : 0;
+}
 
 namespace {
 class ChartTextShader final : public QSGMaterialShader {
@@ -172,7 +188,9 @@ void ChartTextNode::releaseAtlas() {
 
 void ChartTextNode::setTexture(QSGTexture* texture) {
     if (m_texture == texture) return;
+    const bool wasBlocked = isSubtreeBlocked();
     m_texture = texture;
+    if (wasBlocked != isSubtreeBlocked()) markDirty(QSGNode::DirtySubtreeBlocked);
     m_texSubRect = texture ? texture->normalizedTextureSubRect() : QRectF(0.0, 0.0, 1.0, 1.0);
     updateMaterial();
 }

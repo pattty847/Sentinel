@@ -62,7 +62,10 @@ public:
     void reserve(int glyphs);
     int capacityGlyphs() const { return m_capacityGlyphs; } // tests
     bool hasTexture() const { return m_texture != nullptr; } // tests
+    quint64 atlasPixelComparisons() const; // tests: full image comparisons by this upload
     bool vertexIsZero(int glyphIndex) const;                  // tests: the glyph's six vertices
+    // Retain geometry across withdrawal/invalidation, but never submit a null sampler.
+    bool isSubtreeBlocked() const override { return m_texture == nullptr; }
 
 private:
     friend class ChartTextTexture;
