@@ -1,4 +1,5 @@
 #include "widgets/DockablePanel.hpp"
+#include "mainwindow/QmlSceneController.h"
 #include "widgets/WatchlistDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
 #include "render/HeaderSvgIcon.hpp"
@@ -35,8 +36,6 @@
 #include <QSet>
 #include <gtest/gtest.h>
 #include <memory>
-
-void qml_register_types_Sentinel_Charts();
 
 namespace {
 class Panel final : public DockablePanel {
@@ -559,7 +558,7 @@ int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     Q_INIT_RESOURCE(sentinel_svg_resources);
-    qml_register_types_Sentinel_Charts();
+    registerSentinelChartsTypes();
     QTemporaryDir settings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());

@@ -12,6 +12,7 @@
 #include "../support/TestPaths.hpp"
 #include "UnifiedGridRenderer.h"
 #include "config/TooltipHelp.hpp"
+#include "mainwindow/QmlSceneController.h"
 #include "marketdata/model/TradeData.h"
 #include "datasources/RemoteGridDataSource.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
@@ -100,7 +101,6 @@
 #include <cmath>
 #include <optional>
 
-void qml_register_types_Sentinel_Charts();
 QT_BEGIN_NAMESPACE
 inline void PrintTo(const QString &text, std::ostream *out) { *out << '"' << text.toStdString() << '"'; }
 QT_END_NAMESPACE
@@ -4807,7 +4807,7 @@ int main(int argc, char **argv) {
     qmlRegisterType<UnifiedGridRenderer>("Sentinel", 1, 0, "UnifiedGridRenderer");
     qmlRegisterType<TimeAxisModel>("Sentinel", 1, 0, "TimeAxisModel");
     qmlRegisterType<PriceAxisModel>("Sentinel", 1, 0, "PriceAxisModel");
-    qml_register_types_Sentinel_Charts();
+    registerSentinelChartsTypes();
     // Focus/header tests need a real QQuickWindow but no GPU. Honor the
     // explicit software request in sandboxed focused runs before Qt fixes it.
     if (qEnvironmentVariable("QT_QUICK_BACKEND") == "software")

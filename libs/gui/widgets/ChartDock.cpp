@@ -1,6 +1,7 @@
 #include "ChartDock.hpp"
 #include "HeaderStripModel.hpp"
 #include "QuickTabChain.hpp"
+#include "../mainwindow/QmlSceneController.h"
 #include <QQuickView>
 #include <QSurfaceFormat>
 #include <QSGRendererInterface>
@@ -46,6 +47,8 @@ void ChartDock::buildUi() {
         QSurfaceFormat::setDefaultFormat(format);
     }
 
+    // This engine exists before StockChartDock loads the first chart QML.
+    registerSentinelChartsTypes();
     m_qquickView = new QQuickView;
     m_qquickView->setPersistentSceneGraph(true);
     m_qquickView->setResizeMode(QQuickView::SizeRootObjectToView);

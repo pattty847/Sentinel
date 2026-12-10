@@ -1,6 +1,7 @@
 // Sentinel — StockChartDock
 #include "StockChartDock.hpp"
 #include "../config/TooltipHelp.hpp"
+#include "../mainwindow/QmlSceneController.h"
 
 #include "../themes/ThemePalette.hpp"
 #include <QVBoxLayout>
@@ -104,6 +105,8 @@ void StockChartDock::buildUi() {
     layout->addLayout(toolbar);
 
     // ── QML chart ─────────────────────────────────────────────────────────────
+    // Also support this dock as the first chart engine (e.g. a research window).
+    registerSentinelChartsTypes();
     m_quickView = new QQuickView;
     m_quickView->setPersistentSceneGraph(true);
     m_quickView->setResizeMode(QQuickView::SizeRootObjectToView);
