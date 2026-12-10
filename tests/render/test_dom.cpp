@@ -843,8 +843,10 @@ TEST(DomModel, BookWireVersionFencesOlderReadyAndUnavailableEvents) {
     QObject::connect(&source, &IGridDataSource::liveOrderBookUpdated, &source,
         [&](const QString& symbol, const std::vector<BookDelta>& deltas) {
             if (symbol != "DOGE-USD") return;
-            display.publish(book, trades, true);
-            if (book.getTickSize() == 0.0) {
+            // Withdrawal can destroy the replica; reacquire as the GUI readers do.
+            const auto& current = source.getDirectLiveOrderBook(symbol.toStdString());
+            display.publish(current, trades, true);
+            if (current.getTickSize() == 0.0) {
                 EXPECT_TRUE(deltas.empty());
                 EXPECT_EQ(display.rowCount(), 0);
                 ++withdrawals;
@@ -884,6 +886,8 @@ TEST(DomModel, BookWireVersionFencesOlderReadyAndUnavailableEvents) {
     QCoreApplication::sendPostedEvents(&source, QEvent::MetaCall);
     EXPECT_EQ(book.getBidCount(), 2u);
     source.unsubscribe("DOGE-USD");
+    EXPECT_EQ(withdrawals, 3);
+    EXPECT_EQ(display.rowCount(), 0);
 }
 
 TEST(DomModel, ExecutionsMatchReplicaTruncationAtDecimalBoundariesWithNonzeroOrigin) {

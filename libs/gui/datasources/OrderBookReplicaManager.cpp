@@ -132,14 +132,15 @@ void OrderBookReplicaManager::unsubscribe(const QString& symbol) {
     m_pendingBookSnapshots.erase(symbol.toStdString());
     m_lastSnapshotRequestMs.erase(symbol.toStdString());
     m_bookVersions.erase(symbol.toStdString());
-    // SymbolSubscriptionManager releases only the last lease, after synchronous
-    // activation of its replacement. MainWindowGPU::propagateSymbolChange calls
-    // setActiveSymbol -> BookLadderFeed::beginGeneration first: its GUI-thread raw
-    // pointer and timer are cleared. DOM/Agent API readers borrow only within a call;
-    // render-thread ladder mailboxes and heatmap live sources own copied data.
-    // Queued stream deliveries carry values, not book pointers, and both receive
-    // handlers reject inactive symbols before looking up or creating a replica.
+    // A pending subscription can be abandoned without activating a replacement.
+    // Erase before withdrawal: MainWindow's synchronous update handler re-points
+    // the current ladder at getDirectLiveOrderBook's static empty book and stops
+    // its timer before another read. Retained GUI-thread readers must handle this
+    // withdrawal synchronously; DOM/Agent API readers borrow only within a call.
+    // Render mailboxes own copied rows; queued stream deliveries carry values and
+    // both receive handlers reject inactive symbols before replica lookup/creation.
     m_replicaBooks.erase(symbol.toStdString());
+    emit liveOrderBookUpdated(symbol, {});
     const auto nowMs = QDateTime::currentMSecsSinceEpoch();
     scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);

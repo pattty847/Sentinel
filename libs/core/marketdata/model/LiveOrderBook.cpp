@@ -114,6 +114,8 @@ void LiveOrderBook::initialize(double min_price, double max_price, double tick_s
 
     size_t size = static_cast<size_t>(std::llround((max_price - min_price) / tick_size)) + 1;
 
+    // Re-snapshots reuse capacity, including when the band shrinks or tick coarsens.
+    // Only clear() or destruction releases that retained storage.
     m_bids.assign(size, 0.0);
     m_asks.assign(size, 0.0);
     m_bidPresent.assign((size + 63) / 64, 0);

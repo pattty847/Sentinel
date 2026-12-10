@@ -524,7 +524,7 @@ TEST_F(OrderBookReplicaManagerTest, UnsubscribeClearsStaleStateAndRejectsLaterDe
     snapshot("BTC-USD", 11);
     EXPECT_EQ(generation(), previousGeneration);
     EXPECT_TRUE(book().isEmpty());
-    EXPECT_TRUE(updates.empty());
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{{"BTC-USD", 0}}));
 }
 
 TEST_F(OrderBookReplicaManagerTest, ThreeSymbolVisitReleasesOnlyUnsubscribedBooksAndTheirCapacity) {
@@ -566,11 +566,10 @@ TEST_F(OrderBookReplicaManagerTest, ReleasedBookDropsQueuedAndLateSnapshotsAndDe
         }, Qt::QueuedConnection);
     books.subscribe("BTC-USD");
     snapshot();
-    size_t queuedReads = 0;
+    std::vector<size_t> queuedDeltaCounts;
     QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
-        [this, &queuedReads](const QString& symbol, const std::vector<BookDelta>& deltas) {
-            ++queuedReads;
-            EXPECT_FALSE(deltas.empty()); // The queued signal owns its values after release.
+        [this, &queuedDeltaCounts](const QString& symbol, const std::vector<BookDelta>& deltas) {
+            queuedDeltaCounts.push_back(deltas.size()); // Queued signals own their values after release.
             EXPECT_TRUE(book(symbol.toStdString()).isEmpty());
         }, Qt::QueuedConnection);
     l2(0, 2); // Queues a downstream update before release, like the DOM's dirty notification.
@@ -583,7 +582,7 @@ TEST_F(OrderBookReplicaManagerTest, ReleasedBookDropsQueuedAndLateSnapshotsAndDe
     client.snapshotReceived("BTC-USD", {{300, 11}}, {{301, 12}}, 0.1, generation(), "ready", 5);
     client.l2UpdateReceived("BTC-USD", {{true, 300, 13}}, 0.1, generation(), 6);
     QCoreApplication::sendPostedEvents(&books, QEvent::MetaCall);
-    EXPECT_EQ(queuedReads, 1u);
+    EXPECT_EQ(queuedDeltaCounts, (std::vector<size_t>{1, 0})); // Update, then withdrawal.
     EXPECT_EQ(events, afterRelease);
     EXPECT_TRUE(books.replicas().empty());
     EXPECT_TRUE(book().isEmpty());
@@ -625,6 +624,64 @@ TEST_F(OrderBookReplicaManagerTest, ReleasedSymbolResubscribesWithColdStorageThe
     EXPECT_DOUBLE_EQ(book().getAskVolume(), 2);
 }
 
+TEST_F(OrderBookReplicaManagerTest, UnsubscribeCurrentSymbolWithdrawsLadderBeforePublishOrPan) {
+    chart::LadderMailbox mailbox;
+    chart::BookLadderFeed ladder{mailbox};
+    MappingFrameContext frame;
+    frame.raster.valid = true;
+    frame.raster.tick = 0.1;
+    frame.raster.drawnMinPrice = 299;
+    frame.raster.drawnMaxPrice = 302;
+    std::pair<double, double> top;
+    ladder.setPorts({[&] { return frame; }, [&](double bid, double ask) { top = {bid, ask}; },
+                     {}, [] { return 0; }, {}});
+    ladder.setEnabled(true);
+    const auto* emptyBook = &book();
+    size_t withdrawals = 0;
+    // The same synchronous current-symbol re-read as MainWindow's update handler.
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &ladder,
+        [&](const QString& symbol, const std::vector<BookDelta>& deltas) {
+            if (symbol != "BTC-USD") return;
+            if (deltas.empty()) {
+                ++withdrawals;
+                ASSERT_EQ(&book(), emptyBook); // Erasure must precede notification.
+            }
+            ladder.publish(book());
+        });
+    books.subscribe("BTC-USD");
+    snapshot();
+    ASSERT_EQ(top, (std::pair{300.0, 301.0}));
+    ASSERT_TRUE(ladder.pending());
+    ladder.publishRows();
+    auto rendered = std::make_unique<chart::LadderSnapshot>();
+    ASSERT_TRUE(mailbox.take(rendered, ladder.generation()));
+    ASSERT_TRUE(rendered->valid);
+    const auto generationBeforeRelease = ladder.generation();
+
+    books.unsubscribe("BTC-USD"); // No setActiveSymbol/beginGeneration before or after release.
+    ASSERT_EQ(withdrawals, 1u); // Fail safely on the old code, before dereferencing its freed book.
+    EXPECT_EQ(ladder.generation(), generationBeforeRelease);
+    ASSERT_FALSE(ladder.pending());
+    EXPECT_EQ(top, (std::pair{0.0, 0.0}));
+    EXPECT_STREQ(ladder.lastReason(), "withdrawn");
+    ASSERT_TRUE(mailbox.take(rendered, ladder.generation()));
+    EXPECT_FALSE(rendered->valid);
+    ladder.publishRows();
+    EXPECT_STREQ(ladder.lastReason(), "book");
+
+    frame.raster.drawnMinPrice -= 1;
+    frame.raster.drawnMaxPrice -= 1;
+    QMetaObject::invokeMethod(&ladder, [&] { ladder.onFrameChanged(); }, Qt::QueuedConnection);
+    QCoreApplication::sendPostedEvents(&ladder, QEvent::MetaCall);
+    ASSERT_TRUE(ladder.pending());
+    ladder.publishRows();
+    EXPECT_STREQ(ladder.lastReason(), "book");
+    ASSERT_TRUE(mailbox.take(rendered, ladder.generation()));
+    EXPECT_FALSE(rendered->valid);
+    EXPECT_DOUBLE_EQ(rendered->bestBid, 0);
+    EXPECT_DOUBLE_EQ(rendered->bestAsk, 0);
+}
+
 TEST_F(OrderBookReplicaManagerTest, LastLeaseDetachesLadderBeforeReleaseAndQueuedRepublishIsSafe) {
     SymbolSubscriptionManager leases;
     chart::LadderMailbox mailbox;
@@ -637,6 +694,7 @@ TEST_F(OrderBookReplicaManagerTest, LastLeaseDetachesLadderBeforeReleaseAndQueue
     ladder.setPorts({[&] { return frame; }, {}, {}, [] { return 0; }, {}});
     ladder.setEnabled(true);
     const auto apply = [&](const QVector<SymbolSubscriptionManager::Action>& actions) {
+        const auto generationBeforeActions = ladder.generation();
         for (const auto& action : actions) {
             switch (action.kind) {
             case SymbolSubscriptionManager::Action::Subscribe: books.subscribe(action.symbol); break;
@@ -644,7 +702,12 @@ TEST_F(OrderBookReplicaManagerTest, LastLeaseDetachesLadderBeforeReleaseAndQueue
             case SymbolSubscriptionManager::Action::Activate:
                 if (action.consumer == "chart") ladder.beginGeneration();
                 break;
-            case SymbolSubscriptionManager::Action::Unsubscribe: books.unsubscribe(action.symbol); break;
+            case SymbolSubscriptionManager::Action::Unsubscribe:
+                ASSERT_GT(ladder.generation(), generationBeforeActions)
+                    << "Activate must detach the ladder before Unsubscribe";
+                ASSERT_FALSE(ladder.pending());
+                books.unsubscribe(action.symbol);
+                break;
             case SymbolSubscriptionManager::Action::Refused: break;
             }
         }
