@@ -3,7 +3,7 @@
 #include "ChartRaster.hpp"
 #include "GridViewState.hpp"
 
-#include <QElapsedTimer>
+#include <QDateTime>
 
 namespace FrameContextBuilder {
 
@@ -24,8 +24,8 @@ FrameViewportSnapshot viewportSnapshot(const GridViewState* viewState) {
 
 FrameContext build(const QRectF& boundingRect,
                    double dpr,
-                   const QElapsedTimer& frameClock,
-                   const TimeAuthority& timeAuthority,
+                   int64_t activeTimeframeMs,
+                   const std::function<int64_t()>& clock,
                    const GridViewState* viewState,
                    FrameContext::OverlayActivationSet overlays) {
     FrameContext frame;
@@ -37,9 +37,8 @@ FrameContext build(const QRectF& boundingRect,
     frame.surfaceBounds = QRectF(boundingRect.topLeft(),
                                  QSizeF(chart_raster::devicePixels(boundingRect.width(), surfaceDpr) / surfaceDpr,
                                         chart_raster::devicePixels(boundingRect.height(), surfaceDpr) / surfaceDpr));
-    const qint64 steadyNowMs = frameClock.isValid() ? frameClock.elapsed() : 0;
-    frame.time = timeAuthority.snapshot(steadyNowMs);
-    frame.presentationTimeMs = frame.time.nowPresentationMs;
+    frame.presentationTimeMs = clock ? clock() : QDateTime::currentMSecsSinceEpoch();
+    frame.time.activeTimeframeMs = activeTimeframeMs;
     frame.overlays = overlays;
     frame.viewport = viewportSnapshot(viewState);
     frame.viewportVersion = frame.viewport.price.revision;

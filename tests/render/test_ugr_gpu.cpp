@@ -25,6 +25,9 @@
 #include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/CandlePixelGeometry.hpp"
+#include "render/FrameContextBuilder.hpp"
+#include "chart/core/FrameProducer.hpp"
+#include "servermodel/TimeframeAggregator.hpp"
 #include "render/profile/ProfileNode.hpp"
 #include <QSGClipNode>
 #include <typeinfo>
@@ -1105,12 +1108,85 @@ public:
     explicit CandleTickGeometryItem(bool volumeOnly = false) : CandlestickOverlayItem(nullptr, volumeOnly) {}
     using CandlestickOverlayItem::updatePaintNode;
 };
+
+TEST(UgrCandleCpu, LiveQuietCandlesRenderExactlyTheAggregatorOutput) {
+    constexpr int64_t start = 1'796'083'200'000;
+    for (const int64_t tf : {1000, 60'000}) {
+        SCOPED_TRACE(tf);
+        CandleTickFrameProvider provider;
+        CandleSeriesBuffer buffer;
+        TimeframeAggregator server({tf});
+        int64_t seq = 0;
+        const auto deliver = [&](const QString& symbol, int64_t timeframe, const OHLCVBar& bar) {
+            if (timeframe != tf) return;
+            buffer.applyUpdate(symbol, tf, {bar.timestamp_ms, bar.timestamp_ms + tf,
+                bar.open, bar.high, bar.low, bar.close, bar.volume}, ++seq, bar.is_closed);
+        };
+        QObject::connect(&server, &TimeframeAggregator::barUpdated, &buffer, deliver);
+        QObject::connect(&server, &TimeframeAggregator::barClosed, &buffer, deliver);
+        server.onTrade({std::chrono::system_clock::time_point(std::chrono::milliseconds(start + 100)),
+            "BTC-USD", "first", AggressorSide::Buy, 100, 1});
+        server.onTrade({std::chrono::system_clock::time_point(std::chrono::milliseconds(start + 200)),
+            "BTC-USD", "last", AggressorSide::Buy, 102, 1});
+        int64_t now = start + 2 * tf;
+        server.advance("BTC-USD", now);
+        ASSERT_EQ(server.getHistory("BTC-USD", tf).size(), 2u);
+        const auto forming = server.formingBar("BTC-USD", tf);
+        ASSERT_TRUE(forming);
+        EXPECT_EQ(forming->timestamp_ms, now);
+        EXPECT_DOUBLE_EQ(forming->close, 102);
+        EXPECT_DOUBLE_EQ(forming->volume, 0);
+
+        CandleTickGeometryItem candles;
+        candles.setSize({640, 320}); candles.setSymbol("BTC-USD"); candles.setTimeframeMs(tf);
+        candles.setCandleBuffer(&buffer); candles.setMappingProvider(&provider);
+        GridViewState view; view.setViewport(start, start + 8 * tf, 90, 110);
+        struct Tick : chart::ITickAuthority {
+            void chooseTickForView(const heatmap::gpu::ViewWindow&) override {}
+            double tickPrice() const override { return 1; }
+            void noteRaster(int, int, double) override {}
+        } tick;
+        chart::FrameProducer producer;
+        chart::PublishedFrame published;
+        std::unique_ptr<QSGNode> root;
+        const auto paint = [&] {
+            chart::FrameInputs inputs;
+            inputs.context = FrameContextBuilder::build({0, 0, 640, 320}, 1, tf, [&] { return now; }, &view, {});
+            inputs.timeframeMs = tf;
+            inputs.camera.raster = {start, start + 8 * tf, 90, 110, {}, double(tf), 1, 640, 320, 1};
+            producer.produce(inputs, tick, published);
+            provider.frame = published.current();
+            root.reset(candles.updatePaintNode(root.release(), nullptr));
+            return static_cast<QSGGeometryNode*>(root->childAtIndex(1))->geometry();
+        };
+        ASSERT_EQ(paint()->vertexCount(), 3 * 6) << "one traded, one closed quiet, one forming quiet bar";
+        // Wall time may run ahead of delivered journal watermarks. A fresh geometry
+        // rebuild must still stop at the last received bar, even with open live coverage.
+        now += 3 * tf + tf / 2;
+        candles.setWickWidth(2);
+        EXPECT_EQ(paint()->vertexCount(), 3 * 6) << "the client clock cannot manufacture server bars";
+        server.advance("BTC-USD", now);
+        const auto history = server.getHistory("BTC-USD", tf);
+        ASSERT_EQ(history.size(), 5u);
+        auto* bodies = paint();
+        ASSERT_EQ(bodies->vertexCount(), (history.size() + 1) * 6);
+        const auto* vertices = bodies->vertexDataAsColoredPoint2D();
+        for (int i = 1; i <= 5; ++i) {
+            const auto expected = bodyForFrame(provider.frame, start + i * tf, 102, 102);
+            EXPECT_FLOAT_EQ(vertices[i * 6].x, expected.x.lo);
+            EXPECT_FLOAT_EQ(vertices[i * 6 + 2].x, expected.x.hi);
+            EXPECT_FLOAT_EQ(vertices[i * 6].y, expected.y.lo);
+            EXPECT_FLOAT_EQ(vertices[i * 6 + 1].y, expected.y.hi);
+        }
+    }
+}
+
 TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeometry) {
     CandleTickFrameProvider provider;
     auto& frame = provider.frame;
     frame.activeTimeframeMs = 1000; frame.viewportValid = true;
     frame.viewportTimeStart = 1000; frame.viewportTimeEnd = 3000;
-    frame.currentBoundaryStartMs = 3000; frame.surfaceDpr = 1;
+    frame.surfaceDpr = 1;
     frame.surfaceBounds = {0, 0, 200, 180};
     frame.raster = chart_raster::computeRaster({1000, 3000, 95, 105, {}, 1000, 1, 200, 180, 1}, {});
     frame.mapping = chart_raster::toMapping(frame.raster);
@@ -1163,8 +1239,9 @@ TEST(UgrCandleCpu, NonPositiveIntervalsClearExistingGeometry) {
     CandleSeriesBuffer buffer;
     constexpr qint64 bucket = 1'200'000;
     const CandleSeriesBuffer::CandleBar bar{bucket, bucket + 1000, 100, 110, 90, 105, 1, true, 0, false};
-    // Covered up to the live boundary: the carry bars give the line style a segment.
-    buffer.applyHistory("BTC-USD", 1000, {bar}, bucket, bucket + 5000);
+    // Two received bars give the line style a segment.
+    auto next = bar; next.timeStartMs += 1000; next.timeEndMs += 1000;
+    buffer.applyHistory("BTC-USD", 1000, {bar, next});
     candles.setSize({640, 320});
     candles.setMappingProvider(&provider);
     candles.setCandleBuffer(&buffer);
@@ -1180,7 +1257,6 @@ TEST(UgrCandleCpu, NonPositiveIntervalsClearExistingGeometry) {
     provider.frame.viewportTimeStart = in.timeStart;
     provider.frame.viewportTimeEnd = in.timeEnd;
     provider.frame.activeTimeframeMs = 1000;
-    provider.frame.currentBoundaryStartMs = bucket + 5000;
     const auto vertices = [](QSGNode* root) {
         int count = 0;
         for (auto* child = root->firstChild(); child; child = child->nextSibling())
@@ -1209,7 +1285,7 @@ TEST(UgrCandleCpu, NonPositiveIntervalsClearExistingGeometry) {
 }
 
 // 100 ms draws only traded buckets and synthesizes no quiet bars; whole seconds keep
-// the trade-free buckets and the synthesized carry bars (gaps and the live boundary).
+// the received trade-free buckets and covered interior carry bars.
 TEST(UgrCandleCpu, HundredMsDrawsOnlyTradedBucketsWholeSecondsKeepCarryBars) {
     constexpr qint64 bucket = 1'200'000;
     const auto counts = [](QSGNode* root) {
@@ -1232,7 +1308,7 @@ TEST(UgrCandleCpu, HundredMsDrawsOnlyTradedBucketsWholeSecondsKeepCarryBars) {
             bars.push_back({start, start + tf, open, std::max(open, close) + (volume > 0 ? 2 : 0),
                             std::min(open, close) - (volume > 0 ? 2 : 0), close, volume, true, 0, false});
         }
-        // The page proves its window up to the live boundary (slot 10).
+        // The page covers slot 9 too, but no received bar follows that empty bucket.
         buffer.applyHistory("BTC-USD", tf, bars, bucket, bucket + 10 * tf);
         candles.setSize({640, 320});
         candles.setMappingProvider(&provider);
@@ -1250,16 +1326,15 @@ TEST(UgrCandleCpu, HundredMsDrawsOnlyTradedBucketsWholeSecondsKeepCarryBars) {
         provider.frame.viewportTimeStart = in.timeStart;
         provider.frame.viewportTimeEnd = in.timeEnd;
         provider.frame.activeTimeframeMs = tf;
-        provider.frame.currentBoundaryStartMs = bucket + 10 * tf;
         QSGNode* root = candles.updatePaintNode(nullptr, nullptr);
         const auto [wicks, bodies] = counts(root);
         if (tf == 100) {
             EXPECT_EQ(wicks, 3) << "100 ms draws only the traded buckets";
             EXPECT_EQ(bodies, 3);
         } else {
-            // 7 buffered bars + gap slots 4 and 7 + slot 9 up to the live boundary.
-            EXPECT_EQ(wicks, 10) << "whole seconds keep trade-free and synthesized carry bars";
-            EXPECT_EQ(bodies, 10);
+            // 7 buffered bars + interior gap slots 4 and 7; nothing after the last bar.
+            EXPECT_EQ(wicks, 9) << "whole seconds keep trade-free and synthesized carry bars";
+            EXPECT_EQ(bodies, 9);
         }
         delete root;
     }
@@ -1295,7 +1370,6 @@ TEST(UgrCandleCpu, CarryBarsFillOnlyFetchedBuckets) {
     provider.frame.viewportTimeStart = in.timeStart;
     provider.frame.viewportTimeEnd = in.timeEnd;
     provider.frame.activeTimeframeMs = tf;
-    provider.frame.currentBoundaryStartMs = t0 + 101 * tf;
     ASSERT_GE(provider.frame.mapping.gridWidth, 101);
     QSGNode* root = candles.updatePaintNode(nullptr, nullptr);
     EXPECT_EQ(bodies(root), 2) << "an unfetched hole is not a quiet stretch";
@@ -1335,7 +1409,6 @@ TEST(UgrCandleCpu, LineBreaksAcrossUnfetchedSpans) {
     provider.frame.viewportTimeStart = in.timeStart;
     provider.frame.viewportTimeEnd = in.timeEnd;
     provider.frame.activeTimeframeMs = tf;
-    provider.frame.currentBoundaryStartMs = t0 + 101 * tf;
     QSGNode* root = candles.updatePaintNode(nullptr, nullptr);
     EXPECT_EQ(segments(root), 0) << "two closes 100 buckets apart, nothing fetched between";
     buffer.applyHistory("BTC-USD", tf, {}, t0 + tf, t0 + 100 * tf);
@@ -5574,7 +5647,7 @@ TEST(UgrCandleCpu, CandleGeometryUsesThePriceSurfaceAtEveryStyle) {
     auto& frame = provider.frame;
     frame.activeTimeframeMs = 1000; frame.viewportValid = true;
     frame.viewportTimeStart = 1000; frame.viewportTimeEnd = 4000;
-    frame.currentBoundaryStartMs = 4000; frame.surfaceDpr = 1;
+    frame.surfaceDpr = 1;
     CandleSeriesBuffer buffer;
     buffer.applyHistory("BTC-USD", 1000, {{1000, 2000, 96, 103, 95, 97, 1}});
     CandleTickGeometryItem candles;
@@ -5598,7 +5671,7 @@ public:
     PaneLifecycleProvider() {
         frame.activeTimeframeMs = 1000; frame.viewportValid = true;
         frame.viewportTimeStart = 1000; frame.viewportTimeEnd = 4000;
-        frame.currentBoundaryStartMs = 4000; frame.surfaceDpr = 1;
+        frame.surfaceDpr = 1;
         frame.surfaceBounds = {0, 0, 300, 180};
         frame.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 300, 180, 1}, {});
         frame.mapping = chart_raster::toMapping(frame.raster);
@@ -5674,7 +5747,7 @@ struct VolumeCpuScene {
         auto& f = provider.frame;
         f.activeTimeframeMs = tf; f.viewportValid = true;
         f.viewportTimeStart = tf; f.viewportTimeEnd = 4 * tf;
-        f.currentBoundaryStartMs = 4 * tf; f.surfaceDpr = dpr;
+        f.surfaceDpr = dpr;
         const double width = column * 3 / dpr;
         f.surfaceBounds = {0, 0, width, 200};
         f.raster = chart_raster::computeRaster({tf, 4 * tf, 95, 105, {}, double(tf), 1, width, 200, dpr}, {});

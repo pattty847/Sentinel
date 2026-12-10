@@ -2,7 +2,8 @@
 #include "chart/core/FrameProducer.hpp"
 #include "chart/core/FrameAck.hpp"
 #include "chart/core/PublishedFrame.hpp"
-#include <QElapsedTimer>
+#include "render/FrameContextBuilder.hpp"
+#include <QDateTime>
 #include <gtest/gtest.h>
 #include <cstdlib>
 #include <new>
@@ -66,8 +67,8 @@ struct FrameProducerTest : testing::Test {
     Environment environment;
     chart::PublishedFrame published;
     chart::ChartViewController controller{environment, environment, environment, published};
-    QElapsedTimer clock;
-    TimeAuthority time;
+    int64_t now = 1'796'083'201'875;
+    std::function<int64_t()> clock = [this] { return now; };
     TickFake ticks;
     chart::FrameInputs inputs;
     chart::FrameProducer producer;
@@ -76,15 +77,45 @@ struct FrameProducerTest : testing::Test {
         controller.viewPtr()->setAutoPriceScale(false);
         controller.viewPtr()->setViewportSize(100, 80);
         controller.viewPtr()->setViewport(1000, 2000, 100, 140);
-        time.setActiveTimeframeMs(100);
-        time.observeEventTime(1875, 0);
         inputs = capture();
     }
     chart::FrameInputs capture() {
-        return controller.frameInputs({0, 0, 100, 80}, 2, clock, time, {true, true, true});
+        return controller.frameInputs({0, 0, 100, 80}, 2, controller.session().timeframeMs, clock, {true, true, true});
     }
     chart::ChartFrame produce() { return producer.produce(inputs, ticks, published); }
 };
+
+TEST(FrameContextBuilder, EpochClockSetsPresentationWithoutData) {
+    constexpr int64_t minute = 60'000, start = 1'796'083'200'000;
+    const auto before = QDateTime::currentMSecsSinceEpoch();
+    const auto wallFrame = FrameContextBuilder::build({}, 1, minute, {}, nullptr, {});
+    const auto after = QDateTime::currentMSecsSinceEpoch();
+    EXPECT_GE(wallFrame.presentationTimeMs, before);
+    EXPECT_LE(wallFrame.presentationTimeMs, after);
+    int64_t now = start + 2 * minute - 1;
+    int reads = 0;
+    const std::function<int64_t()> clock = [&] { ++reads; return now; };
+    const auto capture = [&](int64_t tf) {
+        return FrameContextBuilder::build({}, 1, tf, clock, nullptr, {});
+    };
+    auto frame = capture(minute);
+    EXPECT_EQ(reads, 1) << "one clock sample supplies all frame times";
+    EXPECT_EQ(frame.presentationTimeMs, now);
+    ++now;
+    frame = capture(minute);
+    EXPECT_EQ(frame.presentationTimeMs, now);
+    frame = capture(5 * minute);
+    EXPECT_EQ(frame.time.activeTimeframeMs, 5 * minute);
+    // A corrected wall clock is sampled afresh; there is no elapsed-time extrapolation.
+    now = start + 17;
+    frame = capture(minute);
+    EXPECT_EQ(frame.presentationTimeMs, now);
+    now = -1;
+    frame = capture(minute);
+    EXPECT_EQ(frame.presentationTimeMs, -1);
+    frame = capture(0);
+    EXPECT_EQ(frame.presentationTimeMs, -1);
+}
 
 TEST_F(FrameProducerTest, CapturedInputsSurviveGuiMutation) {
     controller.viewPtr()->setViewport(3000, 5000, 200, 280);
@@ -176,12 +207,6 @@ TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     EXPECT_EQ(context.surfaceBounds, QRectF(0, 0, 100, 80));
     EXPECT_DOUBLE_EQ(context.surfaceDpr, 2);
     EXPECT_EQ(context.activeTimeframeMs, 100);
-    EXPECT_EQ(context.nowEventTimeMs, 1875);
-    EXPECT_EQ(context.presentationTimeMs, frame.context.presentationTimeMs);
-    EXPECT_EQ(context.currentBoundaryStartMs, 1800);
-    EXPECT_EQ(context.nextBoundaryStartMs, 1900);
-    EXPECT_EQ(context.boundarySequence, frame.context.time.boundarySequence);
-    EXPECT_TRUE(context.hasEventTime);
     EXPECT_TRUE(context.viewportValid);
     EXPECT_EQ(context.viewportTimeStart, 1000);
     EXPECT_EQ(context.viewportTimeEnd, 2000);
@@ -335,7 +360,7 @@ TEST_F(FrameProducerTest, AResizedFrameKeepsTheCameraRevision) {
     auto& view = *controller.viewPtr();
     const auto revision = view.getViewportVersion();
     view.setViewportSize(160, 120);
-    inputs = controller.frameInputs({0, 0, 160, 120}, 2, clock, time, {true, true, true});
+    inputs = controller.frameInputs({0, 0, 160, 120}, 2, controller.session().timeframeMs, clock, {true, true, true});
     const FrameContext frame = produce().context;
     EXPECT_EQ(frame.viewportVersion, revision);
     EXPECT_EQ(view.getViewportVersion(), revision);

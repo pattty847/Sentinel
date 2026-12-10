@@ -1,6 +1,6 @@
 /*
 Sentinel — CandlestickOverlayItem
-GPU-batched candlestick overlay (demo data only).
+GPU-batched candlestick overlay over server candles and covered interior gaps.
 */
 #include "CandlestickOverlayItem.hpp"
 #include "chart/core/FootprintLod.hpp"
@@ -137,8 +137,11 @@ void appendCarryBars(const CandleOverlayBar& from, qint64 until, int64_t timefra
     }
 }
 
+// REST backfill can omit quiet buckets (CandleHistoryCache), and the aggregator
+// caps long jumps at 300 carried bars. Bridge only fetched gaps between received
+// bars. The server owns the live end, including flat bars.
 void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
-                         int64_t timeframeMs, qint64 boundaryStartMs,
+                         int64_t timeframeMs,
                          const CandleCoverage& coverage,
                          int maxColumns, std::vector<CandleOverlayBar>& out) {
     out.clear();
@@ -159,11 +162,6 @@ void buildContinuousBars(const std::vector<CandleOverlayBar>& source,
         appendCarryBars(source[i - 1], source[i].timeStartMs, timeframeMs, coverage, maxColumns,
                         syntheticBudget, out);
         pushBar(source[i]);
-    }
-
-    if (boundaryStartMs > 0 && !out.empty() && syntheticBudget > 0) {
-        const CandleOverlayBar anchor = out.back();
-        appendCarryBars(anchor, boundaryStartMs, timeframeMs, coverage, maxColumns, syntheticBudget, out);
     }
 }
 
@@ -233,7 +231,6 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     }
     m_mappingProviderObject = provider;
     m_mappingProvider = qobject_cast<ITimeAxisMappingProvider*>(provider);
-    m_lastBoundarySequence = std::numeric_limits<qint64>::min();
     if (m_mappingProviderObject) {
         m_mappingDestroyConn = connect(provider, &QObject::destroyed, this,
                                        [this] { setMappingProvider(nullptr); });
@@ -275,7 +272,6 @@ void CandlestickOverlayItem::setTimeframeMs(int ms) {
     }
     sLog_Render("Candle overlay timeframe: tfMs=" << m_timeframeMs << "->" << ms << " symbol=" << m_symbol);
     m_timeframeMs = ms;
-    m_lastBoundarySequence = std::numeric_limits<qint64>::min();
     markGeometryDirty();
     emit timeframeMsChanged();
 }
@@ -433,14 +429,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const QSizeF currentSize(width(), height());
     const qint64 expectedTfMs = m_timeframeMs;
     const bool cadenceMatches = (expectedTfMs > 0 && frame.activeTimeframeMs == expectedTfMs);
-    if (cadenceMatches && frame.boundarySequence != m_lastBoundarySequence) {
-        // Boundary progression comes from TimeAuthority and may advance with sparse/no-event windows.
-        // Treat it as a geometry-affecting trigger for candle cadence continuity.
-        m_geometryDirty = true;
-    }
-    if (cadenceMatches) {
-        m_lastBoundarySequence = frame.boundarySequence;
-    }
     if (!m_geometryDirty && m_lastSize == currentSize) {
         return root;
     }
@@ -529,7 +517,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const CandleCoverage* coveragePtr = m_candleBuffer ? m_candleBuffer->coverage(m_symbol, m_timeframeMs) : nullptr;
     const CandleCoverage& coverage = coveragePtr ? *coveragePtr : kNoCoverage;
     if (synthesize) {
-        buildContinuousBars(filtered, tfMs, frame.currentBoundaryStartMs, coverage, maxColumns, m_continuousCandles);
+        buildContinuousBars(filtered, tfMs, coverage, maxColumns, m_continuousCandles);
     }
     const auto& drawBars = synthesize ? m_continuousCandles : filtered;
     const int visibleCount = static_cast<int>(drawBars.size());
@@ -552,7 +540,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
             const qint64 visFirst = (visibleCount > 0) ? drawBars.front().timeStartMs : 0;
             const qint64 visLast = (visibleCount > 0) ? drawBars.back().timeStartMs : 0;
             const bool autoScroll = frame.viewportAutoScrollEnabled;
-            sLog_Probe("candles.frame", QString("overlay: symbol=%1 tfMs=%2 view=[%3..%4] visible=%5 base_visible=%6 synthetic=%7 source=%8 cadence_match=%9 boundary_seq=%10 boundary_start=%11")
+            sLog_Probe("candles.frame", QString("overlay: symbol=%1 tfMs=%2 view=[%3..%4] visible=%5 base_visible=%6 synthetic=%7 source=%8 cadence_match=%9")
                        .arg(m_symbol)
                        .arg(m_timeframeMs)
                        .arg(timeStart)
@@ -561,9 +549,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
                        .arg(baseVisibleCount)
                        .arg(syntheticCount)
                        .arg(hasData ? "live" : "none")
-                       .arg(cadenceMatches ? "true" : "false")
-                       .arg(frame.boundarySequence)
-                       .arg(frame.currentBoundaryStartMs));
+                       .arg(cadenceMatches ? "true" : "false"));
             sLog_Probe("candles.frame", QString("mapping: dataStart=%1 appendMs=%2 gridWidth=%3 srcX=%4 srcW=%5 drawX=%6 drawW=%7")
                        .arg(static_cast<qint64>(mapping.dataStartMs))
                        .arg(static_cast<qint64>(mapping.appendMs))

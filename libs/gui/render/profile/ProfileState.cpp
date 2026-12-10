@@ -1,5 +1,4 @@
 #include "ProfileState.hpp"
-#include <QDateTime>
 #include <algorithm>
 
 namespace profile_render {
@@ -13,7 +12,7 @@ void VisibleProfiles::update(const ProfileSnapshotPtr& snapshot, const Presentat
     // The live session is the calendar session containing the wall clock now: never derived from
     // loaded trades or the data layer's live state (a session still receiving its history chunks
     // reads as building; marking it drew a strip that swept across the pane as chunks arrived).
-    const int64_t now = look.clock ? look.clock() : QDateTime::currentMSecsSinceEpoch();
+    const int64_t now = frame.presentationTimeMs;
     auto it = std::lower_bound(profiles.begin(), profiles.end(), camera.drawnStartMs,
         [](const ProfileResult& r, double t) { return double(r.profile->data().spec.t1) <= t; });
     size_t used = 0;

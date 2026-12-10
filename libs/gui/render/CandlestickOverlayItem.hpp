@@ -11,7 +11,6 @@ Threading: Update on GUI thread; rendering on render thread.
 #include <vector>
 #include <memory>
 #include <cstdint>
-#include <limits>
 #include <QtQml/qqmlregistration.h>
 #include "TimeAxisMapping.hpp"
 #include "ITimeAxisMappingProvider.hpp"
@@ -112,7 +111,6 @@ private:
     QMetaObject::Connection m_footprintConn;
     QMetaObject::Connection m_candleDirtyConn;
 
-    qint64 m_lastBoundarySequence = std::numeric_limits<qint64>::min();
     QSizeF m_lastSize;
     bool m_geometryDirty = true;
     TimeAxisMapping m_lastMapping;

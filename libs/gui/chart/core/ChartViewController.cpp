@@ -5,10 +5,10 @@ namespace chart {
 
 // Own camera and glide state here; rendering consumes captured CameraInputs and one BinView.
 // Preserve window-dependent effective DPR and pan each axis against its active glide endpoint.
-FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, const QElapsedTimer& clock,
-                                           const TimeAuthority& time, FrameContext::OverlayActivationSet overlays) const {
+FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, int64_t activeTimeframeMs,
+                                           const std::function<int64_t()>& clock, FrameContext::OverlayActivationSet overlays) const {
     FrameInputs inputs;
-    inputs.context = FrameContextBuilder::build(bounds, dpr, clock, time, view_.get(),
+    inputs.context = FrameContextBuilder::build(bounds, dpr, activeTimeframeMs, clock, view_.get(),
                                                 overlays);
     inputs.camera.raster = camera_.rasterInputs(inputs.context.viewport, 0, {bounds.width(), bounds.height(), dpr});
     inputs.camera.glide = glide_;

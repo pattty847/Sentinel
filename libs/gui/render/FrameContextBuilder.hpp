@@ -1,9 +1,9 @@
 #pragma once
 
 #include "FrameContext.hpp"
+#include <functional>
 
 class GridViewState;
-class QElapsedTimer;
 
 namespace FrameContextBuilder {
 
@@ -12,11 +12,12 @@ namespace FrameContextBuilder {
 FrameViewportSnapshot viewportSnapshot(const GridViewState* viewState);
 
 /// Assemble an immutable FrameContext from the current state of all data sources.
-/// Pure data read — no side effects.
+/// Samples the profile live-mark wall clock once (epoch ms). An empty callback uses
+/// QDateTime::currentMSecsSinceEpoch(), including before any market data arrives.
 FrameContext build(const QRectF& boundingRect,
                    double dpr,
-                   const QElapsedTimer& frameClock,
-                   const TimeAuthority& timeAuthority,
+                   int64_t activeTimeframeMs,
+                   const std::function<int64_t()>& clock,
                    const GridViewState* viewState,
                    FrameContext::OverlayActivationSet overlays);
 

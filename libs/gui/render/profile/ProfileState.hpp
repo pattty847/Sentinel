@@ -24,8 +24,8 @@ struct Presentation {
     tpo::StyleModel tpoLook = tpo::presetStyle(tpo::Preset::Letters);
     tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
     Naked naked = Naked::Off;
-    // Wall clock (epoch ms) that picks the live session: the calendar session containing now.
-    // Empty means QDateTime::currentMSecsSinceEpoch(); tests and goldens inject one.
+    // Epoch clock sampled by frame capture and the GUI-thread session-boundary timer.
+    // Rendering reads only frame.presentationTimeMs. Empty means QDateTime::currentMSecsSinceEpoch().
     std::function<int64_t()> clock;
 };
 class Mailbox {
