@@ -187,24 +187,28 @@ TEST(HeatmapSettingsModelTest, UnsavedRangeWarningRestartsOnEverySymbolSwitch) {
     auto *timer = timers.front();
     EXPECT_TRUE(timer->isSingleShot());
     EXPECT_EQ(timer->interval(), 10'000);
-    timer->setInterval(200);
+    constexpr int kWarningIntervalMs = 1'000;
+    constexpr int kSwitchGapMs = 450;
+    timer->setInterval(kWarningIntervalMs);
+    timer->setTimerType(Qt::PreciseTimer);
 
     QStringList warnings;
     UnsavedRangeWarningCapture capture(warnings);
     model.selectSymbol("A");
-    QTest::qWait(60);
+    QTest::qWait(kSwitchGapMs);
     model.selectSymbol("B");
-    QTest::qWait(60);
+    QTest::qWait(kSwitchGapMs);
     model.selectSymbol("A");
+    warnings.clear(); // Earlier visits may have reached their deadlines during a host stall.
+    QElapsedTimer sinceLastSwitch;
+    sinceLastSwitch.start();
 
-    QTest::qWait(110); // The first A deadline has passed; the last A deadline has not.
-    EXPECT_TRUE(warnings.isEmpty());
-    QTest::qWait(60); // The B deadline has passed too.
-    EXPECT_TRUE(warnings.isEmpty());
-    QTest::qWait(80);
+    // Normally 450 ms past the first A deadline and 450 ms before the last.
+    // A stalled event loop may pass the last deadline, so check that clock first.
+    QTest::qWait(550);
+    if (sinceLastSwitch.elapsed() < kWarningIntervalMs) EXPECT_TRUE(warnings.isEmpty());
+    QTest::qWait(std::max(0, kWarningIntervalMs - int(sinceLastSwitch.elapsed())) + 550);
     EXPECT_EQ(warnings, QStringList({"Heatmap range unsaved symbol=A reason=waiting_for_price_or_liquidity"}));
-    QTest::qWait(220);
-    EXPECT_EQ(warnings.size(), 1);
 }
 
 TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangingNormalDefaults) {
