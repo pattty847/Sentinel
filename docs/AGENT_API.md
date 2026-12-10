@@ -24,6 +24,15 @@ waits for that operation's rendered frame and saves a PNG under the hosted sessi
 Use `--settle` when the heatmap must finish its current update. Show or focus a hidden dock
 with `scripts/dev/gui-shot.sh docks show <id>` or `docks focus <id>` before capturing it.
 The [host client](../scripts/dev/gui-shot.sh) also accepts `api GET|POST <path> [json]`.
+Use `shot` for screenshots: the client's `api` command rejects any path containing
+`screenshot`.
+
+| Hosted GUI behavior | What the agent needs to know |
+| --- | --- |
+| Symbols | The host allows `BTC-USD`, `ETH-USD`, `SOL-USD`, `FARTCOIN-USD`, `PEPE-USD`, `DOGE-USD`, and `AVAX-USD` by default. `GUI_HOST_SYMBOLS` configures the list. A disallowed symbol returns `422 invalid_symbol`. |
+| Safety and lifetime | Hosted mode disables trade commands. The host runs one GUI session at a time and stops it after 1800 seconds idle by default (`GUI_HOST_TTL_S`). |
+| Dock profile | Hosted dock changes persist across sessions. Run `profile-reset` while stopped, or `launch --fresh-profile`, to clear that profile. |
+| Heatmap range | Before a price is known, the hosted sensitivity range is 0.5..100 base units. With a price, it starts at 50000/price..10000000/price. Once visible liquidity is measured, the low end is at least 5% of the visible high and the high end is twice that high. |
 
 ## Wire format and errors
 
@@ -36,6 +45,8 @@ state; they do not fetch history.
 Most successful replies use this envelope. `selectionEpoch`, operation IDs, frame IDs and
 viewport versions are decimal strings where present. `meta.coverage` is `complete`, `partial`
 or `unknown`; `meta.stale` follows the GUI connection. `meta.truncated` marks a limited result.
+`sessionId` changes on each GUI run. `selectionEpoch` advances when symbol, timeframe,
+or connection status changes; compare it across reads to detect a changed selection.
 
 ```json
 {"ok":true,"meta":{"sessionId":"...","symbol":"BTC-USD","selectionEpoch":"1",
@@ -89,10 +100,13 @@ the current defaults, full descriptions, accepted time zones, and numeric clamp 
 | `GET /api/v1/book` | Optional `levels` (default 20, max 200) and active `symbol`. | `bestBid`, `bestAsk`, `spread`, `bids`, `asks`, `bandLimited`, `band`, `receivedAtMs`, `scanLimited`. Bids and asks contain `[price, qty]` pairs. | `400 invalid_parameter`; `409 symbol_mismatch`; `422 invalid_parameter`, `invalid_levels`. |
 | `GET /api/v1/trades` | Optional `windowMs` (default 60000, max 900000), `limit` (default 100, max 1000), and active `symbol`. | `timeBasis:"received"`, newest-first `trades`, `summary`, `retentionLimited`. | `400 invalid_parameter`; `409 symbol_mismatch`; `422 invalid_parameter`, `invalid_limit`, `invalid_window`. |
 
-Trade rows contain `receivedAtMs`, nullable `eventTimeMs` and `id`, `side`, `price`, and
-`qty`. The summary covers all matches before the row limit: `count`, `buyQty`, `sellQty`,
-`unknownQty`, `deltaQty`, and nullable `vwap`. `meta.truncated` indicates omitted rows.
-Book prices, spread, band and receive time can be `null` until data arrives.
+| Snapshot | Reading the result |
+| --- | --- |
+| Candles | The query covers bar starts in `[startMs,endMs)`. It reads locally held bars without requesting history. `nextStartMs` is the next page's start or `null` when done. `meta.truncated` means more bars remain; coverage is `partial` with bars and `unknown` without them. |
+| Book | Prices are bucket starts on the product tick; quantities are rounded to 1e-8. A two-sided book can have a spread of zero. Each side scans at most 16,384 occupancy words. `scanLimited:true` with a null best price does not prove that side is empty. |
+| Trades | The GUI retains up to 10,000 rows for 15 minutes, by receive time. Rows have `receivedAtMs`, nullable `eventTimeMs` when the source timestamp is not positive, nullable `id` when empty, `side`, `price`, and `qty`. The summary covers all matches before the row limit: `count`, `buyQty`, `sellQty`, `unknownQty`, `deltaQty`, and nullable `vwap`. `meta.truncated` marks omitted rows. |
+
+Book best prices, spread, band and receive time can be `null` until data arrives.
 
 ## Viewport and selection
 
@@ -119,6 +133,14 @@ and `default` restores the live default view. A fit without the data it needs re
 on the book midpoint when possible. A timeframe change keeps the chart's time columns
 at the same on-screen width, subject to viewport limits.
 
+| Control | Current behavior |
+| --- | --- |
+| Explicit time bounds | Turn `followLive` off. |
+| Omitted price bounds | Keep the current price range when auto scale is off. With auto scale on, visible candles refit it; without visible candles the range stays put. |
+| `followLive:true` | Moves the time window to the live edge with its current span. Price follows the auto scale state above. |
+| `autoScale:true` | Auto scale starts on in the chart. Explicitly enabling it releases `lockMid` and fits visible candles; without candles it centers the current span on the live price, preferring book midpoint, then last trade, then recent decoded price. |
+| `lockMid` | Starts off. Enabling it turns auto scale off and centers on the book midpoint, falling back to the last trade for a one-sided book. |
+
 ## Heatmap
 
 | Operation | Request | `data` response | Additional errors |
@@ -144,10 +166,22 @@ Without bounds the query uses the visible time range and a price range extended 
 view height on each side. `priceMin` and `priceMax` select overlapping cells. `tick`
 must be positive and representable in source price units. `minQty` defaults to `0`
 and must be nonnegative. `limit` defaults to 20, max 100. The scan reads held data
-and caps work at 16 million cells. `range` reports the effective time and price range.
-Each wall has `rank`, `bucketStartMs`, `priceLow`, `priceHigh`, `side`, `qty`,
-`notional`, `forming`, `meanQty`, `firstSeenMs`, `lastSeenMs`, and `columns`.
-These are aggregated resting sizes per price cell and side, not individual orders.
+and caps work at 16 million candidate cells (time buckets times price bins, including
+unheld buckets). `range` reports `{from_ms,to_ms,priceMin,priceMax}` for the effective
+scan. `loadedRange` is the advertised recording availability, not a promise that the
+GUI holds those chunks.
+
+| Wall field | Meaning |
+| --- | --- |
+| `rank` | One-based rank by descending peak `qty`, then ascending peak bucket, price low, and side (bid first). |
+| `priceLow`, `priceHigh`, `side` | One price cell and `bid` or `ask`; each cell and side appears at most once. |
+| `qty`, `bucketStartMs`, `notional` | Peak aggregated resting size, the bucket of that peak, and peak size times the cell midpoint. |
+| `meanQty`, `columns` | Mean size over all recorded columns in the period (absent means zero); count of columns where qualifying size appears. |
+| `firstSeenMs`, `lastSeenMs`, `forming` | First and last qualifying buckets; `forming` is true if the peak is in the live bucket. |
+
+`meta.coverage` is `complete` when at least one column is recorded, none is missing,
+and no selected row is unknown; `partial` when some columns are recorded; otherwise
+`unknown`. Walls describe aggregated resting sizes, not individual orders.
 
 ### Heatmap setting keys
 
@@ -217,8 +251,9 @@ appear in `heatmap/state.settings`.
 | `flowFooter`, `cvdStripPx`, `cvdReset`, `cvdStyle`, `cvdFillAnchor` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
 | `footprintIntensity`, `footprintCandle`, `footprintDustNotional`, `footprintNumbers` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
 
-When the profile feed is disabled, its GET result has `status:"disabled"` and an
-empty array. With a feed, status is `building`, `ready`, or `unavailable`.
+In a hosted GUI, enable the feed with `POST /api/v1/layers` and `{"profiles":true}`.
+Until then, the GET result has `status:"disabled"` and an empty array. With a feed, status is
+`building`, `ready`, or `unavailable`.
 Available results include `unit`, `zone`, `slabBytes`, `slabBudget`, `slabCount`,
 `chunkBytes`, and `chunkWantedBytes`. The `profiles` array contains visible sessions.
 Each profile has `title`, `startMs`, `endMs`, `periodLenMs`, `tickUnits`, `priceScale`,
@@ -228,6 +263,13 @@ each hold `total`, `unlocatedVolume`, `extremes`, `initialBalance`, and `valueAr
 `periods` has `count`, `traded`, and `occupiedRows`. `coverage` has `state`,
 `completeMinutes`, `unrecordedMinutes`, `partialMinutes`, and `buildingMinutes`.
 Counts and price units are integers; use an integer-preserving JSON parser for large values.
+
+| Profile value | Shape and interpretation |
+| --- | --- |
+| `valueArea` | `null` or `{pocRow,lowRow,highRow}`. |
+| `extremes`, `initialBalance` | `null` or `{lowRow,highRow}`. Row bounds are inclusive. |
+| `naked.time/volume.poc/vah/val` | `null` or `{row,price2,fromMs,toMs,end}`. `end` is `touched`, `open`, or `unresolved`; a touch ends at the first later minute trading at that price, open reaches known data end, unresolved meets a data gap. |
+| Price units | Row `r` spans `[r*tickUnits/priceScale,(r+1)*tickUnits/priceScale)`. A naked level's price is `price2/(2*priceScale)`. Divide integer volume by `baseScale` for base units. |
 
 ## Docks and input
 
@@ -251,18 +293,25 @@ returns `input_unavailable`. Wheel `deltaY` is a nonzero integer in `-12000..120
 (120 is one notch); omit it for other kinds. `modifiers` is a distinct array of
 `shift`, `control`, `alt`, and `meta`. Drags use the left button; move and end require
 an active drag on the same target. The GUI releases an idle drag after 10 seconds.
+Wheel zoom glides to its rung over about 130 ms. An operation can acknowledge a frame
+mid-glide. Wait about 150 ms, or until `viewport.drawn` stops changing, before taking
+evidence of the settled view.
 
 ## Operations and screenshots
 
 | Operation | Request | Response | Additional errors |
 | --- | --- | --- | --- |
 | `GET /api/v1/operations/<id>` | Operation ID from a POST; optional `waitMs` (0..5000, default 0). | Envelope `data`: `operationId`, `status`, `viewportVersion`; `frameId` when rendered. | `400 invalid_parameter`; `422 invalid_wait`; `404 unknown_operation`; `409` with the failed operation's code. |
-| `GET /api/v1/screenshot` | Optional `name` (up to 80 ASCII letters, digits, `_`, `-`, `.`), `target`, `afterOperation`, `waitMs` (0..5000). | Flat JSON: `ok`, saved `path`, `target`, decimal-string `frameId`, `viewportVersion`, `selectionEpoch`. | `400 invalid_parameter`; `422 invalid_name`, `invalid_target`, `invalid_operation`, `invalid_wait`; `403 forbidden_in_agent_host`, `forbidden_path`; `404 unknown_operation`; `408 render_timeout`; `409 operation_not_rendered` or failed operation code; `429 screenshot_rate_limited`; `500 screenshot_failed`. |
+| `GET /api/v1/screenshot` | Optional `name` (up to 80 ASCII letters, digits, `_`, `-`, `.`), `target`, `afterOperation`, `waitMs` (0..5000, default 0). | Flat JSON: `ok`, saved `path`, `target`, decimal-string `frameId`, `viewportVersion`, `selectionEpoch`. | `400 invalid_parameter`; `422 invalid_name`, `invalid_target`, `invalid_operation`, `invalid_wait`; `403 forbidden_in_agent_host`, `forbidden_path`; `404 unknown_operation`; `408 render_timeout`; `409 operation_not_rendered` or failed operation code; `429 screenshot_rate_limited`; `500 screenshot_failed`. |
 | `GET /screenshot` | Optional `name` and `target` query values. | Same flat screenshot response. | `403 forbidden_in_agent_host`, `forbidden_path`; `422 invalid_target`; `429 screenshot_rate_limited`; `500 screenshot_failed`. |
 
-POSTs return `status:"applied"` when accepted, or `"pending"` while a symbol
-subscription is in flight. Poll the operation until `"rendered"`. An operation can
-also become `"superseded"`; failed symbol switches return their error on read.
+POSTs return IDs of the form `o<N>` with `status:"applied"` when accepted, or
+`"pending"` while a symbol subscription is in flight. Poll until `"rendered"`.
+Every new POST supersedes earlier `applied` or `pending` operations of the same kind.
+A guarded screenshot after a superseded ID returns `409 operation_not_rendered`.
+Failed symbol switches return their error on operation read. A switch can take about
+five seconds before `switch_timeout`. An offline symbol selection stays `pending`
+until reconnect; a failed switch restores the last working chart.
 `waitMs` waits for a rendered frame but returns the current `pending` or `applied`
 status if the wait expires. The server retains the newest 256 operations.
 An acknowledged frame orders the control and rendering. It does not promise complete
@@ -275,5 +324,11 @@ Other widget targets are `orderBook`, `watchlist`, `stockChart`, `paperTrading`,
 `main` is a screen-region target allowed only outside agent-host mode; agents must use
 the Sentinel widget targets above. `afterOperation` makes the v1 route wait for the
 operation's frame before capture. The process accepts at most one screenshot per second.
+The v1 route defaults `waitMs` to 0: a guarded shot still waiting for a frame returns
+`408 render_timeout` immediately. `gui-shot.sh shot --after` supplies `waitMs=5000`.
+`500 screenshot_failed` includes a cause in `error.message`: a hidden dock reports
+`<target>_not_visible`; other causes include `toolbar_not_visible`, `window_not_visible`,
+`settings_unavailable`, `widget_target_unavailable`, and `grab_failed`. The telemetry
+dock refreshes before capture.
 The `/screenshot` route does not support a frame guard; use `/api/v1/screenshot` or
 the host client's `shot --after` for frame evidence.
