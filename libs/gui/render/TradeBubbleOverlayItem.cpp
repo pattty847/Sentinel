@@ -72,7 +72,10 @@ void TradeBubbleOverlayItem::connectWindow() {
     update();
     if (!window()) return;
     // afterSynchronizing runs on the render thread while the GUI is blocked,
-    // before QSG batching. Capture only C++ render data, never a QObject graph.
+    // before QSG batching. Capture the shared C++ render link and this only to
+    // post a GUI-thread retry; the queued lambda also captures the retry delay.
+    // Both queued callbacks use this as context, so item destruction cancels them.
+    // The render thread never dereferences this.
     m_syncConnection = connect(window(), &QQuickWindow::afterSynchronizing, window(),
                               [this, link=m_link] {
         link->sync();
