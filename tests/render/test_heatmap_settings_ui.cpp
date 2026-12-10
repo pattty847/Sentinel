@@ -75,6 +75,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <gtest/gtest.h>
 #include <array>
 #include "render/TradeBubbleNode.hpp"
@@ -146,6 +147,25 @@ struct TempStore {
     }
 };
 
+class UnsavedRangeWarningCapture {
+public:
+    explicit UnsavedRangeWarningCapture(QStringList &messages) : previous_(qInstallMessageHandler(capture)) {
+        messages_ = &messages;
+    }
+    ~UnsavedRangeWarningCapture() {
+        qInstallMessageHandler(previous_);
+        messages_ = nullptr;
+    }
+
+private:
+    static inline QStringList *messages_ = nullptr;
+    QtMessageHandler previous_;
+    static void capture(QtMsgType type, const QMessageLogContext &, const QString &message) {
+        if (type == QtWarningMsg && message.startsWith(QLatin1String("Heatmap range unsaved symbol=")))
+            messages_->append(message);
+    }
+};
+
 template <class T> T *child(QWidget &parent, const char *name) {
     auto *w = parent.findChild<T *>(name);
     EXPECT_NE(w, nullptr) << name;
@@ -159,6 +179,34 @@ QJsonArray stopsJson(std::initializer_list<std::pair<double, const char *>> stop
 }
 
 // ------------------------------------------------------------- persistence
+TEST(HeatmapSettingsModelTest, UnsavedRangeWarningRestartsOnEverySymbolSwitch) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    const auto timers = model.findChildren<QTimer *>();
+    ASSERT_EQ(timers.size(), 1);
+    auto *timer = timers.front();
+    EXPECT_TRUE(timer->isSingleShot());
+    EXPECT_EQ(timer->interval(), 10'000);
+    timer->setInterval(200);
+
+    QStringList warnings;
+    UnsavedRangeWarningCapture capture(warnings);
+    model.selectSymbol("A");
+    QTest::qWait(60);
+    model.selectSymbol("B");
+    QTest::qWait(60);
+    model.selectSymbol("A");
+
+    QTest::qWait(110); // The first A deadline has passed; the last A deadline has not.
+    EXPECT_TRUE(warnings.isEmpty());
+    QTest::qWait(60); // The B deadline has passed too.
+    EXPECT_TRUE(warnings.isEmpty());
+    QTest::qWait(80);
+    EXPECT_EQ(warnings, QStringList({"Heatmap range unsaved symbol=A reason=waiting_for_price_or_liquidity"}));
+    QTest::qWait(220);
+    EXPECT_EQ(warnings.size(), 1);
+}
+
 TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangingNormalDefaults) {
     TempStore normal;
     HeatmapSettingsModel normalModel(normal.store, "main", normal.config);
