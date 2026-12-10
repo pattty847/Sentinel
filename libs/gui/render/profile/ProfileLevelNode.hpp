@@ -63,6 +63,7 @@ private:
         QRectF surface, pane;
         double inset = 0;
         bool text = false;
+        qint64 atlasKey = 0;
         bool operator==(const Key&) const = default;
     };
     void rebuild(const Presentation&, const LevelFrame&, const ChartTextAtlas&, bool text);

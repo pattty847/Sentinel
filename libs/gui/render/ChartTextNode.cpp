@@ -3,8 +3,68 @@
 #include <algorithm>
 
 #include <QMatrix4x4>
+#include <QPointer>
 #include <QQuickWindow>
 #include <cstring>
+
+// Render-thread only. A window's scene graph shares one upload of each atlas,
+// including independently built, identical chart atlases. Nodes retain it, so the
+// last node/root releases it; the registry holds only weak references. Invalidation
+// clears every material before deleting the texture, even if nodes outlive the RHI.
+class ChartTextTexture {
+public:
+    ChartTextTexture(const QImage& source, QQuickWindow* owner) : window(owner) {
+        rebuild(source);
+        invalidated = QObject::connect(owner, &QQuickWindow::sceneGraphInvalidated, owner, [this] {
+            for (auto* node : nodes) node->setTexture(nullptr);
+            texture.reset();
+            window = nullptr;
+        }, Qt::DirectConnection);
+    }
+    ~ChartTextTexture() { QObject::disconnect(invalidated); }
+
+    bool matches(const QImage& source) const {
+        if (image.size() != source.size()) return false;
+        if (image.format() == source.format()) return image == source;
+        // Fresh atlases are RGB888; PNG cache loads can be RGB32. Compare the
+        // same RGBA pixels on this cold path without changing either atlas/upload.
+        return image.convertToFormat(QImage::Format_RGBA8888) == source.convertToFormat(QImage::Format_RGBA8888);
+    }
+
+    void rebuild(const QImage& source) {
+        std::unique_ptr<QSGTexture> next(window->createTextureFromImage(source));
+        if (next && next->isAtlasTexture()) {
+            if (auto* own = next->removedFromAtlas(); own && own != next.get()) next.reset(own);
+        }
+        if (next) {
+            next->setFiltering(QSGTexture::Linear);
+            next->setMipmapFiltering(QSGTexture::None);
+            next->setHorizontalWrapMode(QSGTexture::ClampToEdge);
+            next->setVerticalWrapMode(QSGTexture::ClampToEdge);
+        }
+        for (auto* node : nodes) node->setTexture(next.get());
+        texture = std::move(next);
+        image = source;
+    }
+
+    static std::shared_ptr<ChartTextTexture> acquire(const QImage& image, QQuickWindow* window) {
+        static thread_local std::vector<std::weak_ptr<ChartTextTexture>> textures;
+        std::erase_if(textures, [](const auto& entry) { return entry.expired(); });
+        for (const auto& entry : textures) {
+            auto shared = entry.lock();
+            if (shared->window == window && shared->texture && shared->matches(image)) return shared;
+        }
+        auto shared = std::make_shared<ChartTextTexture>(image, window);
+        textures.push_back(shared);
+        return shared;
+    }
+
+    QImage image;
+    QPointer<QQuickWindow> window;
+    std::unique_ptr<QSGTexture> texture;
+    std::vector<ChartTextNode*> nodes;
+    QMetaObject::Connection invalidated;
+};
 
 namespace {
 class ChartTextShader final : public QSGMaterialShader {
@@ -81,6 +141,9 @@ int ChartTextMaterial::compare(const QSGMaterial* other) const {
     if (m_pxRange != rhs->m_pxRange) {
         return m_pxRange < rhs->m_pxRange ? -1 : 1;
     }
+    if (m_sdfBias != rhs->m_sdfBias) return m_sdfBias < rhs->m_sdfBias ? -1 : 1;
+    if (m_distanceSign != rhs->m_distanceSign) return m_distanceSign < rhs->m_distanceSign ? -1 : 1;
+    if (m_sprFloor != rhs->m_sprFloor) return m_sprFloor < rhs->m_sprFloor ? -1 : 1;
     return 0;
 }
 
@@ -97,57 +160,44 @@ ChartTextNode::ChartTextNode()
 }
 
 ChartTextNode::~ChartTextNode() {
-    if (m_ownsTexture) {
-        delete m_texture;
-    }
-    m_texture = nullptr;
+    releaseAtlas();
 }
 
-void ChartTextNode::setSharedAtlasTexture(QSGTexture* texture) {
-    if (m_texture == texture && !m_ownsTexture) {
-        return;
-    }
-    if (m_ownsTexture) {
-        delete m_texture;
-    }
+void ChartTextNode::releaseAtlas() {
+    setTexture(nullptr);
+    if (m_atlasTexture) std::erase(m_atlasTexture->nodes, this);
+    m_atlasTexture.reset();
+    m_imageKey = 0;
+}
+
+void ChartTextNode::setTexture(QSGTexture* texture) {
+    if (m_texture == texture) return;
     m_texture = texture;
-    m_ownsTexture = false;
-    m_atlasSize = texture ? texture->textureSize() : QSize();
     m_texSubRect = texture ? texture->normalizedTextureSubRect() : QRectF(0.0, 0.0, 1.0, 1.0);
     updateMaterial();
 }
 
 void ChartTextNode::setAtlas(const QImage& image, QQuickWindow* window) {
     if (!window || image.isNull()) {
+        releaseAtlas();
         return;
     }
-    if (!m_ownsTexture || !m_texture || m_atlasSize != image.size()) {
-        if (m_ownsTexture) {
-            delete m_texture;
+    if (m_atlasTexture && m_texture && m_atlasTexture->window == window) {
+        if (m_imageKey == image.cacheKey()) return;
+        // An identical rebuild refreshes the upload for all existing users too.
+        // A changed image gets its own upload until the old atlas's users rebind.
+        if (m_atlasTexture->matches(image)) {
+            if (m_atlasTexture->image.cacheKey() != image.cacheKey()) m_atlasTexture->rebuild(image);
+            m_imageKey = image.cacheKey();
+            return;
         }
-        m_ownsTexture = true;
-        m_texture = window->createTextureFromImage(image);
-        if (m_texture) {
-            m_texture->setFiltering(QSGTexture::Linear);
-            m_texture->setMipmapFiltering(QSGTexture::None);
-            m_texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
-            m_texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
-            if (m_texture->isAtlasTexture()) {
-                QSGTexture* nonAtlas = m_texture->removedFromAtlas();
-                if (nonAtlas && nonAtlas != m_texture) {
-                    delete m_texture;
-                    m_texture = nonAtlas;
-                    m_texture->setFiltering(QSGTexture::Linear);
-                    m_texture->setMipmapFiltering(QSGTexture::None);
-                    m_texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
-                    m_texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
-                }
-            }
-            m_texSubRect = m_texture->normalizedTextureSubRect();
-        }
-        m_atlasSize = image.size();
-        updateMaterial();
     }
+    auto shared = ChartTextTexture::acquire(image, window);
+    releaseAtlas();
+    m_atlasTexture = std::move(shared);
+    m_atlasTexture->nodes.push_back(this);
+    m_imageKey = image.cacheKey();
+    setTexture(m_atlasTexture->texture.get());
 }
 
 void ChartTextNode::setColor(const QColor& color) {

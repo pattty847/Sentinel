@@ -471,6 +471,18 @@ target_link_libraries(test_Ladder PRIVATE GTest::gtest sentinel_gui_lib Qt6::Tes
 add_test(NAME LadderTests COMMAND test_Ladder)
 set_tests_properties(LadderTests PROPERTIES LABELS "render;fast")
 
+# Atlas ownership uses software QSGTextures; no GPU draw is needed for lifetime checks.
+add_executable(test_chart_text_texture test_chart_text_texture.cpp)
+target_include_directories(test_chart_text_texture PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_chart_text_texture PRIVATE GTest::gtest sentinel_gui_lib Qt6::Quick)
+add_test(NAME ChartTextTextureTests COMMAND test_chart_text_texture)
+set_tests_properties(ChartTextTextureTests PROPERTIES LABELS "render;fast")
+if(APPLE AND EXISTS /usr/lib/libgmalloc.dylib)
+    add_test(NAME ChartTextTextureTeardownGuardMalloc COMMAND test_chart_text_texture)
+    set_tests_properties(ChartTextTextureTeardownGuardMalloc PROPERTIES LABELS "render"
+        ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib" TIMEOUT 300)
+endif()
+
 # Wall radar badges and edge pills; the allocation case needs a GPU (skips without).
 add_executable(test_LadderBadges test_ladder_badges.cpp)
 target_include_directories(test_LadderBadges PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)

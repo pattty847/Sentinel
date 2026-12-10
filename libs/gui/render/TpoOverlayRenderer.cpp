@@ -26,13 +26,6 @@
 #include <cstring>
 #include <limits>
 
-// Owns the shared MSDF atlas texture for every TPO text node; deleted with the tree.
-class TpoRootNode final : public QSGNode {
-public:
-    ~TpoRootNode() override { delete texture; }
-    QSGTexture* texture = nullptr;
-};
-
 using namespace tpo_draw;
 
 namespace {
@@ -51,6 +44,11 @@ constexpr double kHistogramDim = 0.62;
 
 int64_t quantize(double value) {
     return std::llround(value * 256.0);
+}
+
+void bindAtlas(ChartTextNode* node, const ChartTextAtlas& atlas, QQuickWindow* window, bool ready) {
+    node->setAtlas(ready ? atlas.image() : QImage{}, window);
+    node->setPxRange(atlas.pxRange());
 }
 
 } // namespace
@@ -151,7 +149,7 @@ void TpoOverlayRenderer::ensureRoot(QSGNode* parentNode) {
     if (m_root) {
         return;
     }
-    m_root = new TpoRootNode();
+    m_root = new QSGNode();
     m_opacity = new QSGOpacityNode();
     m_clip = new QSGClipNode();
     m_clip->setIsRectangular(true);
@@ -641,6 +639,16 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         m_opacity->setOpacity(opacity);  // 0 blocks the whole subtree
     }
     if (!visible) {
+        // Hidden sessions retain their nodes, but must not pin an obsolete atlas.
+        // Never create a texture for a node that has not drawn text yet.
+        const auto refresh = [&](ChartTextNode* node) {
+            if (node && node->hasTexture()) bindAtlas(node, atlas, window, atlasReady && atlas.isBuilt());
+        };
+        refresh(m_tagLight); refresh(m_tagDark);
+        for (auto& [start, session] : m_sessions) {
+            refresh(session.lightText); refresh(session.darkText);
+            for (auto* node : session.annotationText) refresh(node);
+        }
         m_textFit = {};
         return;
     }
@@ -652,29 +660,8 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         m_clip->markDirty(QSGNode::DirtyGeometry);
     }
 
-    if (atlasReady && !m_root->texture && atlas.isBuilt()) {
-        QSGTexture* texture = window->createTextureFromImage(atlas.image());
-        if (texture && texture->isAtlasTexture()) {
-            if (QSGTexture* own = texture->removedFromAtlas(); own && own != texture) {
-                delete texture;
-                texture = own;
-            }
-        }
-        if (texture) {
-            texture->setFiltering(QSGTexture::Linear);
-            texture->setMipmapFiltering(QSGTexture::None);
-            texture->setHorizontalWrapMode(QSGTexture::ClampToEdge);
-            texture->setVerticalWrapMode(QSGTexture::ClampToEdge);
-        }
-        m_root->texture = texture;
-    }
-    const bool textAvailable = atlasReady && m_root->texture != nullptr;
-    if (textAvailable) {
-        for (ChartTextNode* node : {m_tagLight, m_tagDark}) {
-            node->setSharedAtlasTexture(m_root->texture);
-            node->setPxRange(atlas.pxRange());
-        }
-    }
+    const bool textAvailable = atlasReady && atlas.isBuilt();
+    for (ChartTextNode* node : {m_tagLight, m_tagDark}) bindAtlas(node, atlas, window, textAvailable);
 
     const double pxPerMs = camera.pxPerMs() / scale;
     const double pxPerPrice = camera.pxPerPrice() / scale;
@@ -719,16 +706,8 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         if (session.periods <= 0) {
             continue;
         }
-        if (textAvailable) {
-            for (ChartTextNode* node : {session.lightText, session.darkText}) {
-                node->setSharedAtlasTexture(m_root->texture);
-                node->setPxRange(atlas.pxRange());
-            }
-            for (ChartTextNode* node : session.annotationText) {
-                node->setSharedAtlasTexture(m_root->texture);
-                node->setPxRange(atlas.pxRange());
-            }
-        }
+        for (ChartTextNode* node : {session.lightText, session.darkText}) bindAtlas(node, atlas, window, textAvailable);
+        for (ChartTextNode* node : session.annotationText) bindAtlas(node, atlas, window, textAvailable);
         const double startX = surfaceBounds.left() + mapping.timeToScreenX(static_cast<double>(session.startMs));
         const double endX = surfaceBounds.left() + mapping.timeToScreenX(static_cast<double>(session.endMs));
         const bool onScreen = endX > surfaceBounds.left() && startX < surfaceBounds.right();
@@ -756,6 +735,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.buyColor = style.buyColor;
         key.sellColor = style.sellColor;
         key.annotate = textAvailable;
+        key.atlasKey = atlas.image().cacheKey();
         if (onScreen && (!session.hasBuilt || !(key == session.built))) {
             rebuildSession(session, key, atlas, basePx, topAbs, static_cast<float>(fontPx));
             session.built = key;
@@ -774,7 +754,9 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         if (onScreen && session.hasBuilt)
             placeAnnotations(session, atlas, tx, ty, m_pane.isEmpty() ? surfaceBounds : m_pane);
     }
-    updateTags(atlas, tagKey(tagged, mapping, atlasReady && atlas.isBuilt() && atlas.fontPx() > 0, surfaceBounds));
+    auto tags = tagKey(tagged, mapping, atlasReady && atlas.isBuilt() && atlas.fontPx() > 0, surfaceBounds);
+    tags.atlasKey = atlas.image().cacheKey();
+    updateTags(atlas, tags);
 
     sLog_Probe("tpo.frame", "sessions=" << m_sessions.size()
                << " basePx=" << basePx << " group=" << group << " cellH=" << cellH

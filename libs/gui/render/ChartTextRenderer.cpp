@@ -122,6 +122,11 @@ void ChartTextRenderer::submitGlyphs(const std::vector<ChartGlyphInstance>& glyp
 void ChartTextRenderer::endFrame() {
     m_inFrame = false; // every exit below ends the frame
     if (!m_root || !m_window || !m_atlas || !m_atlas->isBuilt()) {
+        for (Bucket& bucket : m_buckets) {
+            if (!bucket.node) continue;
+            bucket.node->setAtlas({}, nullptr);
+            bucket.node->updateGeometry({});
+        }
         return;
     }
     const float sdfBias = envFloatOrDefault("SENTINEL_CHART_TEXT_SDF_BIAS", 0.0f);
@@ -137,7 +142,7 @@ void ChartTextRenderer::endFrame() {
 
     const ShaderParams params{sdfBias, distanceSign, sprFloor};
     for (Bucket& bucket : m_buckets) {
-        if (bucket.used) {
+        if (bucket.used || bucket.node) {
             prepareNode(bucket, params);
         }
         if (bucket.node) {

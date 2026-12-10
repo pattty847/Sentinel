@@ -129,12 +129,13 @@ void ProfileLevelNode::update(const ProfileSnapshotPtr& snapshot, const Presenta
     const bool text = atlasReady && atlas.isBuilt() && atlas.fontPx() > 0 && window;
     const auto& c = *frame.camera;
     const Key key{snapshot.get(), look.naked, look.measure, look.tpoLook, look.colors, c.colPxF, c.tfMs, c.leftF, c.rowPxF, c.tick,
-                  c.topF, c.dpr, frame.surface, frame.pane, frame.rightInsetPx, text};
-    if (built_ && key == key_) return;
+                  c.topF, c.dpr, frame.surface, frame.pane, frame.rightInsetPx, text, atlas.image().cacheKey()};
+    if (built_ && key == key_ && (!text || (light_->hasTexture() && dark_->hasTexture()))) return;
     key_ = key; built_ = true;
     snapshot_ = snapshot; // keeps the keyed snapshot's address unique while it is cached
-    if (text) {
-        for (auto* node : {light_, dark_}) { node->setAtlas(atlas.image(), window); node->setPxRange(atlas.pxRange()); }
+    for (auto* node : {light_, dark_}) {
+        node->setAtlas(text ? atlas.image() : QImage{}, window);
+        node->setPxRange(atlas.pxRange());
     }
     rebuild(look, frame, atlas, text);
 }
