@@ -3,8 +3,13 @@
 // request counts and L2 retry boundaries need neither an event loop wait nor a fake client.
 #include <gtest/gtest.h>
 #include "datasources/OrderBookReplicaManager.hpp"
+#include "datasources/FlowTimingProbe.hpp"
+#include "chart/feeds/BookLadderFeed.hpp"
+#include "mainwindow/SymbolSubscriptionManager.hpp"
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDebug>
+#include <QEvent>
 #include <QStringList>
 #include <algorithm>
 
@@ -72,6 +77,11 @@ struct OrderBookReplicaManagerTest : testing::Test {
     quint64 generation(const std::string& symbol = "BTC-USD") const { return client.bookDeliveryGeneration(symbol); }
     const LiveOrderBook& book(const std::string& symbol = "BTC-USD") const {
         return books.getDirectLiveOrderBook(symbol);
+    }
+    size_t bookBytes() const {
+        size_t bytes = 0;
+        for (const auto& [symbol, replica] : books.replicas()) bytes += approxBookBytes(*replica);
+        return bytes;
     }
     void snapshot(const QString& symbol = "BTC-USD", uint64_t version = 1, double tick = 0.1) {
         books.onSnapshotReceived(symbol, {{300.0, 1.0}}, {{301.0, 2.0}}, tick,
@@ -515,4 +525,173 @@ TEST_F(OrderBookReplicaManagerTest, UnsubscribeClearsStaleStateAndRejectsLaterDe
     EXPECT_EQ(generation(), previousGeneration);
     EXPECT_TRUE(book().isEmpty());
     EXPECT_TRUE(updates.empty());
+}
+
+TEST_F(OrderBookReplicaManagerTest, ThreeSymbolVisitReleasesOnlyUnsubscribedBooksAndTheirCapacity) {
+    // ~93 MiB per replica at this fine tick; use the client.mem capacity estimator.
+    config.orderbook.bandPct = 0.05;
+    for (const auto* symbol : {"A-USD", "B-USD", "C-USD"}) {
+        books.subscribe(symbol);
+        books.onSnapshotReceived(symbol, {{59999.99, 1}}, {{60000.01, 2}}, 0.001,
+                                 generation(symbol), "ready", 1);
+    }
+    ASSERT_EQ(books.replicas().size(), 3u);
+    const size_t oneBook = approxBookBytes(book("C-USD"));
+    const size_t before = bookBytes();
+    EXPECT_GT(oneBook, 90u * 1024 * 1024);
+    EXPECT_EQ(before, 3 * oneBook);
+    const auto* remaining = &book("C-USD");
+    books.unsubscribe("A-USD");
+    EXPECT_EQ(bookBytes(), 2 * oneBook);
+    books.unsubscribe("B-USD");
+    qInfo().nospace() << "client.mem visit before: books count=3 approxBytes=" << before
+                     << "; after: books count=" << books.replicas().size() << " approxBytes=" << bookBytes();
+    EXPECT_EQ(books.replicas().size(), 1u);
+    EXPECT_FALSE(books.replicas().contains("A-USD"));
+    EXPECT_FALSE(books.replicas().contains("B-USD"));
+    EXPECT_EQ(bookBytes(), oneBook);
+    EXPECT_EQ(&book("C-USD"), remaining);
+    EXPECT_DOUBLE_EQ(book("C-USD").getBidVolume(), 1);
+    EXPECT_DOUBLE_EQ(book("C-USD").getAskVolume(), 2);
+}
+
+TEST_F(OrderBookReplicaManagerTest, ReleasedBookDropsQueuedAndLateSnapshotsAndDeltas) {
+    // Same queued value delivery as RemoteGridDataSource; no sockets or worker waits.
+    QObject::connect(&client, &SentinelStreamClient::snapshotReceived,
+                     &books, &OrderBookReplicaManager::onSnapshotReceived, Qt::QueuedConnection);
+    QObject::connect(&client, &SentinelStreamClient::l2UpdateReceived, &books,
+        [this](const QString& symbol, const std::vector<BookLevelUpdate>& levels, double tick,
+               quint64 delivery, uint64_t version) {
+            books.onL2UpdateReceivedAt(symbol, levels, tick, delivery, 0, version);
+        }, Qt::QueuedConnection);
+    books.subscribe("BTC-USD");
+    snapshot();
+    size_t queuedReads = 0;
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [this, &queuedReads](const QString& symbol, const std::vector<BookDelta>& deltas) {
+            ++queuedReads;
+            EXPECT_FALSE(deltas.empty()); // The queued signal owns its values after release.
+            EXPECT_TRUE(book(symbol.toStdString()).isEmpty());
+        }, Qt::QueuedConnection);
+    l2(0, 2); // Queues a downstream update before release, like the DOM's dirty notification.
+    const auto oldGeneration = generation();
+    client.snapshotReceived("BTC-USD", {{300, 8}}, {{301, 9}}, 0.1, oldGeneration, "ready", 3);
+    client.l2UpdateReceived("BTC-USD", {{true, 300, 10}}, 0.1, oldGeneration, 4);
+    books.unsubscribe("BTC-USD");
+    const auto afterRelease = events;
+    // Even messages decoded after unsubscribe (stamped with its generation) are dropped.
+    client.snapshotReceived("BTC-USD", {{300, 11}}, {{301, 12}}, 0.1, generation(), "ready", 5);
+    client.l2UpdateReceived("BTC-USD", {{true, 300, 13}}, 0.1, generation(), 6);
+    QCoreApplication::sendPostedEvents(&books, QEvent::MetaCall);
+    EXPECT_EQ(queuedReads, 1u);
+    EXPECT_EQ(events, afterRelease);
+    EXPECT_TRUE(books.replicas().empty());
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_EQ(bookBytes(), 0u);
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_EQ(versionCount(), 0u);
+    EXPECT_FALSE(timerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, ReleasedSymbolResubscribesWithColdStorageThenSnapshotThenLive) {
+    books.subscribe("BTC-USD");
+    snapshot("BTC-USD", 100, 0.001);
+    const auto oldGeneration = generation();
+    books.unsubscribe("BTC-USD");
+    books.subscribe("BTC-USD");
+    EXPECT_TRUE(books.replicas().contains("BTC-USD"));
+    EXPECT_EQ(bookBytes(), 0u);
+    EXPECT_EQ(book().epoch(), 0u); // A fresh object, not a cleared old subscription.
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_DOUBLE_EQ(book().getTickSize(), 0);
+    ASSERT_EQ(pendingCount(), 1u);
+    EXPECT_FALSE(pending().retried);
+    EXPECT_FALSE(pending().stale);
+    EXPECT_EQ(pending().staleRetryBackoffMs, 5000);
+    EXPECT_EQ(versionCount(), 0u);
+    const auto beforeDelivery = events;
+    books.onSnapshotReceived("BTC-USD", {{300, 8}}, {{301, 9}}, 0.001, oldGeneration, "ready", 101);
+    books.onL2UpdateReceivedAt("BTC-USD", {{true, 300, 10}}, 0.001, oldGeneration, 0, 102);
+    l2(0, 1); // Current-generation deltas must also wait for a usable snapshot.
+    EXPECT_TRUE(book().isEmpty());
+    EXPECT_EQ(events, beforeDelivery);
+    snapshot("BTC-USD", 1); // New subscription may restart versions at 1.
+    ASSERT_FALSE(book().isEmpty());
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_DOUBLE_EQ(book().getTickSize(), 0.1);
+    EXPECT_DOUBLE_EQ(book().getBidVolume(), 1);
+    l2(0, 2);
+    EXPECT_DOUBLE_EQ(book().getBidVolume(), 3);
+    EXPECT_DOUBLE_EQ(book().getAskVolume(), 2);
+}
+
+TEST_F(OrderBookReplicaManagerTest, LastLeaseDetachesLadderBeforeReleaseAndQueuedRepublishIsSafe) {
+    SymbolSubscriptionManager leases;
+    chart::LadderMailbox mailbox;
+    chart::BookLadderFeed ladder{mailbox};
+    MappingFrameContext frame;
+    frame.raster.valid = true;
+    frame.raster.tick = 0.1;
+    frame.raster.drawnMinPrice = 299;
+    frame.raster.drawnMaxPrice = 302;
+    ladder.setPorts({[&] { return frame; }, {}, {}, [] { return 0; }, {}});
+    ladder.setEnabled(true);
+    const auto apply = [&](const QVector<SymbolSubscriptionManager::Action>& actions) {
+        for (const auto& action : actions) {
+            switch (action.kind) {
+            case SymbolSubscriptionManager::Action::Subscribe: books.subscribe(action.symbol); break;
+            // MainWindow's synchronous setActiveSymbol performs this detach before Unsubscribe.
+            case SymbolSubscriptionManager::Action::Activate:
+                if (action.consumer == "chart") ladder.beginGeneration();
+                break;
+            case SymbolSubscriptionManager::Action::Unsubscribe: books.unsubscribe(action.symbol); break;
+            case SymbolSubscriptionManager::Action::Refused: break;
+            }
+        }
+    };
+    apply(leases.request("chart", "BTC-USD"));
+    apply(leases.acknowledged("BTC-USD"));
+    snapshot();
+    ladder.publish(book());
+    ladder.publishRows();
+    auto rendered = std::make_unique<chart::LadderSnapshot>();
+    ASSERT_TRUE(mailbox.take(rendered, ladder.generation()));
+    ASSERT_TRUE(rendered->valid);
+    const auto oldRenderGeneration = rendered->generation;
+    apply(leases.request("dom", "BTC-USD"));
+    apply(leases.request("dom", "ETH-USD"));
+    apply(leases.acknowledged("ETH-USD"));
+    EXPECT_TRUE(books.replicas().contains("BTC-USD")); // Chart still holds it.
+    EXPECT_FALSE(book().isEmpty());
+    QMetaObject::invokeMethod(&ladder, [&] { ladder.onFrameChanged(); }, Qt::QueuedConnection);
+    apply(leases.request("chart", "ETH-USD"));
+    EXPECT_FALSE(ladder.pending());
+    EXPECT_FALSE(books.replicas().contains("BTC-USD"));
+    EXPECT_GT(ladder.generation(), oldRenderGeneration);
+    // A render-side snapshot owns its rows even after the replica has gone away.
+    EXPECT_DOUBLE_EQ(rendered->bestBid, 300);
+    EXPECT_DOUBLE_EQ(rendered->bestAsk, 301);
+    QCoreApplication::sendPostedEvents(&ladder, QEvent::MetaCall);
+    ladder.publishRows();
+    EXPECT_STREQ(ladder.lastReason(), "book");
+    ASSERT_TRUE(mailbox.take(rendered, ladder.generation()));
+    EXPECT_FALSE(rendered->valid);
+}
+
+TEST_F(OrderBookReplicaManagerTest, ClearReleasesCapacityBeforeSmallerBandOrCoarserTick) {
+    LiveOrderBook replica{"BTC-USD"};
+    for (const auto [band, tick] : {std::pair{0.01, 0.001}, std::pair{0.05, 0.1}}) {
+        replica.initialize(285, 315, 0.001);
+        const size_t before = approxBookBytes(replica);
+        ASSERT_GT(before, 0u);
+        replica.clear();
+        EXPECT_EQ(replica.getBids().capacity(), 0u);
+        EXPECT_EQ(replica.getAsks().capacity(), 0u);
+        EXPECT_EQ(approxBookBytes(replica), 0u);
+        replica.initialize(300 * (1 - band), 300 * (1 + band), tick);
+        LiveOrderBook cold;
+        cold.initialize(300 * (1 - band), 300 * (1 + band), tick);
+        EXPECT_EQ(approxBookBytes(replica), approxBookBytes(cold));
+        EXPECT_LT(approxBookBytes(replica), before);
+    }
 }

@@ -114,9 +114,8 @@ void OrderBookReplicaManager::subscribe(const QString& symbol) {
     m_bookVersions.erase(symbol.toStdString());
     if (wasStale) emit bookSnapshotStaleChanged(symbol, false);
 
-    // Initialize replica on snapshot for authoritative range. A replica kept from an
-    // earlier subscription stopped updating: cleared, so no book top derives from its
-    // stale levels before the new snapshot (it seeded the chart ~$600 off, 2026-10-02).
+    // Initialize on snapshot for the authoritative range. A repeated subscribe (e.g.
+    // reconnect) clears the still-active replica so its old top cannot seed the chart.
     std::string s = symbol.toStdString();
     if (auto it = m_replicaBooks.find(s); it == m_replicaBooks.end()) {
         m_replicaBooks.emplace(s, std::make_unique<LiveOrderBook>(s));
@@ -133,6 +132,14 @@ void OrderBookReplicaManager::unsubscribe(const QString& symbol) {
     m_pendingBookSnapshots.erase(symbol.toStdString());
     m_lastSnapshotRequestMs.erase(symbol.toStdString());
     m_bookVersions.erase(symbol.toStdString());
+    // SymbolSubscriptionManager releases only the last lease, after synchronous
+    // activation of its replacement. MainWindowGPU::propagateSymbolChange calls
+    // setActiveSymbol -> BookLadderFeed::beginGeneration first: its GUI-thread raw
+    // pointer and timer are cleared. DOM/Agent API readers borrow only within a call;
+    // render-thread ladder mailboxes and heatmap live sources own copied data.
+    // Queued stream deliveries carry values, not book pointers, and both receive
+    // handlers reject inactive symbols before looking up or creating a replica.
+    m_replicaBooks.erase(symbol.toStdString());
     const auto nowMs = QDateTime::currentMSecsSinceEpoch();
     scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);
