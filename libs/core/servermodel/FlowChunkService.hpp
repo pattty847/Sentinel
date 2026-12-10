@@ -31,6 +31,7 @@ public:
     auto fingerprint(const std::string& id) const { return store_.fingerprint(id); }
     Stats stats() const;
     std::function<void(protocol::chunks::Frame&)> beforeEncodeForTest;
+    std::function<void(std::vector<uint8_t>&)> beforeCacheForTest;
 private:
     struct Cache;
     FlowChunkStore& store_;

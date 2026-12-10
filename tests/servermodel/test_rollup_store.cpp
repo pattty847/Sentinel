@@ -25,6 +25,12 @@
 
 namespace recording {
 struct RollupStoreTestAccess {
+    static size_t bytes(const RollupStore& store) { return store.cacheBytes_.bytes(); }
+    static auto get(RollupStore& store, const ChunkKey& key, uint64_t identity = 1) { return store.cached(key, identity); }
+    static void put(RollupStore& store, const ChunkKey& key, std::shared_ptr<const std::vector<uint8_t>>& wire) {
+        store.remember(key, 1, wire);
+    }
+
     static bool logDue(RollupStore& store, const std::string& symbol, int64_t day, uint64_t& repeats) {
         return store.fallbackLogDue(symbol, "near", day, repeats);
     }
@@ -1303,3 +1309,54 @@ TEST_F(RollerRollupTest, RefusedRollupRootIsLoggedOnce) {
     EXPECT_NO_THROW(sentinel::roller::roll(o));
     EXPECT_EQ(logs.count("Roller skips rollup invalidation: refused rollup root"), 1u);
 }
+
+namespace {
+TEST_F(RollupTest, WireCacheLargeCapacitySlackStaysWithinBudget) {
+    auto o = options(); o.cacheBytes = 4096; RollupStore store(o), tightStore(o), wideStore(o);
+    const ChunkKey first{"BTC-USD", "hmc2.deep", hour, day0};
+    auto tight = std::make_shared<const std::vector<uint8_t>>(256, 7);
+    std::vector<uint8_t> growth(256, 7); growth.reserve(512);
+    const auto slack = growth.capacity() - tight->capacity();
+    auto wide = std::make_shared<const std::vector<uint8_t>>(std::move(growth));
+    RollupStoreTestAccess::put(tightStore, first, tight); RollupStoreTestAccess::put(wideStore, first, wide);
+    EXPECT_EQ(RollupStoreTestAccess::bytes(wideStore), RollupStoreTestAccess::bytes(tightStore) + slack);
+    for (int d = 0; d < 32; ++d) {
+        const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0 + d * day};
+        std::vector<uint8_t> data(256, uint8_t(d)); data.reserve(1024 * 1024);
+        std::shared_ptr<const std::vector<uint8_t>> wire = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+        RollupStoreTestAccess::put(store, key, wire);
+        ASSERT_EQ(RollupStoreTestAccess::get(store, key), wire);
+        EXPECT_EQ(*wire, std::vector<uint8_t>(256, uint8_t(d)));
+        size_t capacity = 0;
+        for (int n = 0; n <= d; ++n)
+            if (const auto hit = RollupStoreTestAccess::get(store, {key.symbol, key.source, hour, day0 + n * day}))
+                capacity += hit->capacity();
+        EXPECT_LE(capacity, o.cacheBytes);
+        EXPECT_LE(capacity, RollupStoreTestAccess::bytes(store));
+        EXPECT_LE(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    }
+}
+TEST_F(RollupTest, WireCacheEvictedBorrowersRefundExactlyOnce) {
+    const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0}, next{key.symbol, key.source, hour, day0 + day};
+    const auto makeWire = [] { return std::make_shared<const std::vector<uint8_t>>(256, uint8_t(7)); };
+    auto o = options(); RollupStore probe(o); auto wire = makeWire();
+    RollupStoreTestAccess::put(probe, key, wire); o.cacheBytes = RollupStoreTestAccess::bytes(probe);
+    RollupStore store(o); wire = makeWire(); RollupStoreTestAccess::put(store, key, wire);
+    auto borrowed = RollupStoreTestAccess::get(store, key); ASSERT_EQ(wire, borrowed);
+    auto newer = makeWire(); RollupStoreTestAccess::put(store, next, newer);
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key)); EXPECT_FALSE(RollupStoreTestAccess::get(store, next));
+    EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    std::thread release([held = std::move(borrowed)]() mutable { held.reset(); }); release.join();
+    EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
+    wire = makeWire(); RollupStoreTestAccess::put(store, key, wire);
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key, 2)); // identity invalidation while borrowed
+    EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
+    wire = makeWire(); RollupStoreTestAccess::put(store, key, wire);
+    newer = makeWire(); RollupStoreTestAccess::put(store, key, newer); // replacement
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key));
+    EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
+}
+} // namespace

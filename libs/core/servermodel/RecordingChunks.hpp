@@ -2,6 +2,7 @@
 #include "Hmc2Store.hpp"
 #include "BookRecorder.hpp"
 #include "../heatmap/ChunkCodec.hpp"
+#include <atomic>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -30,6 +31,24 @@ heatmap::SparseColumns buildChunk(Hmc2Reader& reader, const ChunkKey& key,
 heatmap::SparseColumns buildChunk(Hmc2Reader& reader, const ChunkKey& key,
                                   const BookRecorder::Watermarks& watermarks, ReadControl& control);
 
+// Accounting shared by the three finished-wire caches. Each admitted allocation
+// owns one charge, shared by cache and senders. Eviction/replacement only drops
+// the cache's owner; the last sender refunds it, even after cache destruction.
+// Entry/node/key overhead is conservatively reserved for that entire lifetime.
+// If borrowers fill the budget, new replies bypass the cache (no exemption).
+class WireCacheBudget {
+public:
+    using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
+    static void compact(Bytes& wire);
+    static size_t charge(const Bytes& wire, size_t entryOverhead);
+    Bytes retain(Bytes wire, size_t entryOverhead);
+    size_t bytes() const { return counter_->load(std::memory_order_relaxed); }
+    auto counter() const { return counter_; }
+private:
+    struct Allocation;
+    std::shared_ptr<std::atomic<size_t>> counter_ = std::make_shared<std::atomic<size_t>>(0);
+};
+
 // Shared cache of exact encoded sealed SHC1 bytes. Open frames are refused.
 class EncodedChunkLru {
 public:
@@ -44,7 +63,8 @@ private:
         size_t operator()(const ChunkKey& key) const;
     };
     mutable std::mutex mutex_;
-    size_t maxBytes_ = 0, bytes_ = 0;
+    size_t maxBytes_ = 0;
+    WireCacheBudget budget_;
     std::list<Entry> lru_;
     std::unordered_map<ChunkKey, std::list<Entry>::iterator, Hash> entries_;
 };
