@@ -241,7 +241,37 @@ TEST(CandleHistoryCache, ConcurrentRecentTailSharesFlightButLaterRequestRefetche
     EXPECT_EQ(calls, 2);
 }
 
-TEST(CandleHistoryCache, CancelledProducerDoesNotCancelAnotherSessionsWaiter) {
+TEST(CandleHistoryCache, CancelledProducerKeepsSettledBarsButNotRecentTailOrConsumerDelivery) {
+    CandleHistoryCache cache;
+    bool cancelled = false;
+    int calls = 0, deliveries = 0;
+    auto fetch = [&](int64_t start, int64_t end, const std::string& granularity) {
+        ++calls;
+        auto page = fixture(start, end, granularity);
+        cancelled = true; // the provider completed just as the session closed
+        return page;
+    };
+    const auto result = cache.fetch("BTC-USD", 900, 900, 2700, 2701, fetch,
+                                    [&] { return cancelled; });
+    if (result.ok) ++deliveries;
+    EXPECT_EQ(result.error, "cancelled");
+    EXPECT_TRUE(result.candles.empty());
+    EXPECT_EQ(deliveries, 0);
+    EXPECT_EQ(calls, 1);
+
+    // The first bucket had settled at fetch start; the newest closed bucket had not.
+    auto settled = cache.fetch("BTC-USD", 900, 900, 1800, 2701, fetch);
+    ASSERT_TRUE(settled.ok);
+    ASSERT_EQ(settled.candles.size(), 1u);
+    EXPECT_EQ(settled.candles.front().timestamp_ms, 900000);
+    EXPECT_EQ(calls, 1);
+    auto recent = cache.fetch("BTC-USD", 900, 1800, 2700, 2701, fetch);
+    ASSERT_TRUE(recent.ok);
+    ASSERT_EQ(recent.candles.size(), 1u);
+    EXPECT_EQ(calls, 2);
+}
+
+TEST(CandleHistoryCache, CancelledProducerSharesCompletedFetchWithAnotherSessionsWaiter) {
     CandleHistoryCache cache;
     std::promise<void> entered, release, waiterJoined;
     const auto released = release.get_future().share();
@@ -278,7 +308,7 @@ TEST(CandleHistoryCache, CancelledProducerDoesNotCancelAnotherSessionsWaiter) {
     ASSERT_EQ(result.candles.size(), 1u);
     EXPECT_EQ(result.candles.front().close, 12);
     EXPECT_EQ(producerCalls, 1);
-    EXPECT_EQ(waiterCalls, 1);
+    EXPECT_EQ(waiterCalls, 0);
 }
 
 TEST(CandleHistoryCache, ExceptionAfterFetchReleasesFlightForLaterRequest) {
