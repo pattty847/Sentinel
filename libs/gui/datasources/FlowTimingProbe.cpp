@@ -46,10 +46,11 @@ size_t approxBookBytes(const LiveOrderBook& book) {
     return side(book.getBids().capacity()) + side(book.getAsks().capacity());
 }
 
-void logClientMemory(const CandleSeriesBuffer* candles, const FlowSeriesBuffer& flow,
+void logClientMemory(const CandleSeriesBuffer* candles, const FlowSeriesBuffer& flow, const FlowSeriesBuffer& summary,
                      const std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>>& books) {
     const auto c = candles ? candles->approxMemory() : CandleSeriesBuffer::MemoryApprox{};
     const auto f = flow.approxMemory();
+    const auto s = &summary == &flow ? FlowSeriesBuffer::MemoryApprox{} : summary.approxMemory();
     size_t bookBytes = 0, bookSlots = 0;
     for (const auto& [symbol, book] : books) {
         if (!book) continue;
@@ -63,5 +64,8 @@ void logClientMemory(const CandleSeriesBuffer* candles, const FlowSeriesBuffer& 
                << " approxNodeBytes=" << f.nodeBytes << " approxTotalBytes=" << f.totalBytes()
                << " coverageRanges=" << f.coverageRanges << " coverage=[" << f.coveredFromMs << ".."
                << f.coveredToMs << ")"
+               << " | flowSummary series=" << s.series << " bars=" << s.bars << " rows=" << s.rows
+               << " approxRowBytes=" << s.rowBytes << " approxNotableBytes=" << s.notableBytes
+               << " approxNodeBytes=" << s.nodeBytes << " approxTotalBytes=" << s.totalBytes()
                << " | books count=" << books.size() << " slots=" << bookSlots << " approxBytes=" << bookBytes);
 }

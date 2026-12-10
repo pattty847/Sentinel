@@ -524,6 +524,13 @@ target_include_directories(test_FlowSeriesBuffer PRIVATE ${CMAKE_SOURCE_DIR}/lib
 target_link_libraries(test_FlowSeriesBuffer PRIVATE sentinel_gui_lib GTest::gtest_main Qt6::Core)
 add_test(NAME FlowSeriesBufferTests COMMAND test_FlowSeriesBuffer)
 set_tests_properties(FlowSeriesBufferTests PROPERTIES LABELS "render" TIMEOUT 30)
+
+add_executable(test_ClientMemoryProbe test_ClientMemoryProbe.cpp)
+target_include_directories(test_ClientMemoryProbe PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_ClientMemoryProbe PRIVATE sentinel_gui_lib GTest::gtest_main Qt6::Core)
+add_test(NAME ClientMemoryProbeTests COMMAND test_ClientMemoryProbe)
+set_tests_properties(ClientMemoryProbeTests PROPERTIES LABELS "render;profile" TIMEOUT 150)
+
 add_executable(test_BubblePlacement test_bubble_placement.cpp)
 set_target_properties(test_BubblePlacement PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 target_include_directories(test_BubblePlacement PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)

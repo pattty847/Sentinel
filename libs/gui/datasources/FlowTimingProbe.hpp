@@ -26,8 +26,10 @@ private:
     int64_t m_tf = 0, m_from = 0, m_to = 0, m_first = 0, m_last = 0;
 };
 
-// client.mem: approximate bytes from sizes and capacities.
+// client.mem: GUI thread, called only while the probe is enabled. Flow rows and
+// notables count vector capacity; node bytes approximate bar/coverage map nodes.
+// The summary buffer is counted separately (zero when it aliases the primary).
 // A replica holds two dense slot sides plus per-slot occupancy bits and per-block sums.
 size_t approxBookBytes(const LiveOrderBook&);
-void logClientMemory(const CandleSeriesBuffer*, const FlowSeriesBuffer&,
+void logClientMemory(const CandleSeriesBuffer*, const FlowSeriesBuffer&, const FlowSeriesBuffer& summary,
                      const std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>>&);
