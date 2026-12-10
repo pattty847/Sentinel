@@ -34,5 +34,7 @@ private:
 // A replica holds two dense slot sides plus per-slot occupancy bits and per-block sums.
 size_t approxBookBytes(const LiveOrderBook&);
 void logClientMemory(const CandleSeriesBuffer*, const FlowSeriesBuffer&, const FlowSeriesBuffer& summary,
-                     const std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>>&,
-                     const ProfileDataCache::MemoryApprox& profiles);
+                     const std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>>&);
+// The asynchronous profile reply has its own client.mem line so a busy worker
+// cannot suppress the GUI-owned figures on the timer's cadence.
+void logProfileMemory(const ProfileDataCache::MemoryApprox&);

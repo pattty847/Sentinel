@@ -14,16 +14,19 @@
 using namespace profile_fixture;
 namespace {
 std::mutex logMutex;
-QString memoryLine;
+QString guiMemoryLine, profileMemoryLine;
+size_t guiLines = 0, profileLines = 0;
 QThread* loggingThread = nullptr;
 void capture(QtMsgType, const QMessageLogContext&, const QString& message) {
     if (!message.startsWith("[client.mem]")) return;
     std::lock_guard lock(logMutex);
-    memoryLine = message;
+    if (message.contains("candles series=")) { guiMemoryLine = message; ++guiLines; }
+    if (message.contains("profiles slabBytes=")) { profileMemoryLine = message; ++profileLines; }
     loggingThread = QThread::currentThread();
 }
 size_t field(const QString& line, const QString& section, const QString& name) {
-    const auto text = line.section(" | " + section + " ", 1, 1).section(" | ", 0, 0);
+    const auto body = " | " + line.section("[client.mem] ", 1, 1);
+    const auto text = body.section(" | " + section + " ", 1, 1).section(" | ", 0, 0);
     const auto match = QRegularExpression("(?:^| )" + name + "=(\\d+)(?: |$)").match(text);
     EXPECT_TRUE(match.hasMatch()) << section.toStdString() << '.' << name.toStdString()
                                  << " missing from: " << line.toStdString();
@@ -100,6 +103,13 @@ struct FlowDataSourceTest {
 };
 
 struct ProfileStreamControllerTest {
+    static std::future<void> hold(ProfileStreamController& controller, std::shared_future<void> release) {
+        auto started = std::make_shared<std::promise<void>>();
+        auto ready = started->get_future();
+        controller.service_.queued([started, release](auto&) { started->set_value(); release.wait(); });
+        return ready;
+    }
+    static bool memoryPending(const ProfileStreamController& controller) { return controller.memoryPending_; }
     static void worker(ProfileStreamController& controller,
                        std::function<void(ProfileDataCache&, f::FlowChunkCache&, QObject*)> action = {}) {
         auto done = std::make_shared<std::promise<void>>();
@@ -195,27 +205,46 @@ TEST(ClientMemoryProbe, ReportsRetainedCapacitiesAndDoesNothingWhenDisabled) {
     workerCalls = 0;
     if (mode == "off") {
         EXPECT_TRUE(timers.empty()); // no client.mem timer exists, even with populated buffers
+        source.profiles().sampleMemory(); // direct calls must also be inert, independently of the timer guard
         QCoreApplication::processEvents();
         ProfileStreamControllerTest::worker(source.profiles());
         EXPECT_EQ(workerCalls.load(), 1u); // only our barrier, no memory sample on the worker
+        EXPECT_FALSE(ProfileStreamControllerTest::memoryPending(source.profiles()));
         std::lock_guard lock(logMutex);
-        EXPECT_TRUE(memoryLine.isEmpty());
+        EXPECT_TRUE(guiMemoryLine.isEmpty());
+        EXPECT_TRUE(profileMemoryLine.isEmpty());
         return;
     }
     ASSERT_EQ(timers.size(), 1);
     auto* timer = timers.front();
-    ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
-    // A second tick before GUI delivery must not accumulate another worker job.
-    ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    {
+        std::promise<void> release;
+        const auto unblock = qScopeGuard([&] { release.set_value(); });
+        auto ready = ProfileStreamControllerTest::hold(source.profiles(), release.get_future().share());
+        ASSERT_EQ(ready.wait_for(std::chrono::seconds(20)), std::future_status::ready);
+        workerCalls = 0; // exclude startup, seeding and the worker hold itself
+        for (size_t tick = 1; tick <= 2; ++tick) {
+            ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+            EXPECT_TRUE(ProfileStreamControllerTest::memoryPending(source.profiles()));
+            std::lock_guard lock(logMutex);
+            EXPECT_EQ(guiLines, tick) << "a pending worker sample must not suppress GUI memory figures";
+            EXPECT_EQ(profileLines, 0u); // the worker cannot answer until released
+            EXPECT_EQ(loggingThread, app.thread());
+            EXPECT_TRUE(guiMemoryLine.contains("candles series="));
+            EXPECT_TRUE(guiMemoryLine.contains(" | books count="));
+            checkFlow(guiMemoryLine, "flow", source.flowBuffer());
+            checkFlow(guiMemoryLine, "flowSummary", source.flowBuffer(true));
+        }
+    }
     ProfileStreamControllerTest::worker(source.profiles());
     EXPECT_EQ(workerCalls.load(), 2u); // one sample plus our barrier
     QCoreApplication::processEvents();
     {
         std::lock_guard lock(logMutex);
         EXPECT_EQ(loggingThread, app.thread());
-        checkFlow(memoryLine, "flow", source.flowBuffer());
-        checkFlow(memoryLine, "flowSummary", source.flowBuffer(true));
-        checkProfile(memoryLine, known);
+        EXPECT_EQ(guiLines, 2u); // the reply logs only the sampled profile figures
+        EXPECT_EQ(profileLines, 1u);
+        checkProfile(profileMemoryLine, known);
     }
     FlowDataSourceTest::clearSummary(source);
     ASSERT_EQ(&source.flowBuffer(), &source.flowBuffer(true));
@@ -225,9 +254,9 @@ TEST(ClientMemoryProbe, ReportsRetainedCapacitiesAndDoesNothingWhenDisabled) {
     QCoreApplication::processEvents();
     {
         std::lock_guard lock(logMutex);
-        EXPECT_EQ(field(memoryLine, "flowSummary", "approxTotalBytes"), 0u);
-        EXPECT_GT(field(memoryLine, "profiles", "foldedBytes"), 0u);
-        EXPECT_EQ(field(memoryLine, "profiles", "prefixBytes"), 0u); // sealed result aliases its prefix
+        EXPECT_EQ(field(guiMemoryLine, "flowSummary", "approxTotalBytes"), 0u);
+        EXPECT_GT(field(profileMemoryLine, "profiles", "foldedBytes"), 0u);
+        EXPECT_EQ(field(profileMemoryLine, "profiles", "prefixBytes"), 0u); // sealed result aliases its prefix
     }
     ProfileStreamControllerTest::clear(source.profiles());
     ASSERT_TRUE(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
@@ -235,6 +264,6 @@ TEST(ClientMemoryProbe, ReportsRetainedCapacitiesAndDoesNothingWhenDisabled) {
     QCoreApplication::processEvents();
     {
         std::lock_guard lock(logMutex);
-        EXPECT_EQ(field(memoryLine, "profiles", "approxTotalBytes"), 0u); // fresh worker state, no stale snapshot
+        EXPECT_EQ(field(profileMemoryLine, "profiles", "approxTotalBytes"), 0u); // fresh worker state, no stale snapshot
     }
 }
