@@ -382,7 +382,9 @@ set_tests_properties(DomTests PROPERTIES LABELS "ui;dom" TIMEOUT 60)
 # The DOM mutation runner's own timeout test (the runner itself rebuilds the tree: run it by hand).
 find_program(SENTINEL_PYTHON3 python3)
 if(SENTINEL_PYTHON3)
-    add_test(NAME DomMutationRunnerTests COMMAND ${SENTINEL_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_check_dom_mutations.py)
+    # The timeout test imports the runner; list it as an argument for the affected-test graph.
+    add_test(NAME DomMutationRunnerTests COMMAND ${SENTINEL_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_check_dom_mutations.py
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_dom_mutations.py)
     set_tests_properties(DomMutationRunnerTests PROPERTIES LABELS "render;fast" TIMEOUT 60)
 endif()
 

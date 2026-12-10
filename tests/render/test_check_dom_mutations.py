@@ -7,7 +7,8 @@ import time
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location('check_dom_mutations', Path(__file__).with_name('check_dom_mutations.py'))
+runner_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name('check_dom_mutations.py')
+spec = importlib.util.spec_from_file_location('check_dom_mutations', runner_path)
 runner = importlib.util.module_from_spec(spec)
 sys.argv = [sys.argv[0]]  # the runner reads argv[1] as the build directory
 spec.loader.exec_module(runner)

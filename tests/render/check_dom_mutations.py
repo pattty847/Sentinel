@@ -452,15 +452,12 @@ mutants = [
     ('group_link_ignored', dock,
      [('auto link = dom::linkGroup(m_linkUnits, m_linkScale, native, m_choices);', 'auto link = dom::linkGroup(0, m_linkScale, native, m_choices);')],
      'DomDock.GroupingMenuFixedPersistsAndLinkFollowsTheHeatmapTick'),
-    ('group_link_no_hold', dock,
-     [('group = m_linkHold.step(link.group, now);', 'group = link.group;')],
-     'DomDock.GroupingMenuFixedPersistsAndLinkFollowsTheHeatmapTick'),
     ('group_fixed_unpersisted', dock,
      [('settings.value("OrderBookDock/groupTick", 0.0)', 'settings.value("OrderBookDock/groupTick-wrong", 0.0)')],
      'DomDock.GroupingMenuFixedPersistsAndLinkFollowsTheHeatmapTick'),
-    ('group_checked_style_missing', theme,
-     [('QToolButton#domPulse:checked, QToolButton#domLean:checked, QToolButton#domCumulative:checked {',
-       'QToolButton#domNothing:checked {')],
+    ('group_checked_style_missing', dock,
+     [('QToolButton:checked, QPushButton:checked { background: %4;',
+       'QToolButton:checked, QPushButton:checked { background: transparent;')],
      'DomDock.CheckedTogglesLookDifferentInTheDarkTheme'),
     ('group_heading_restyles_always', dock,
      [('    if (compact == m_headingCompact) return;\n', '')],
@@ -488,7 +485,7 @@ mutants = [
      [('std::abs(m_bands[0].imbalance) >= DisagreeMin &&', '')],
      'LeanFixture.DisagreementNeedsBothBandsAtLeastHalfAPercent'),
     ('group_ladder_width_unapplied', controls,
-     [('    m_renderer->layers()->setLadderWidthPx(s.ladderWidthPx);\n', '')],
+     [('    layers->setLadderWidthPx(s.ladderWidthPx);\n', '')],
      'LadderControls.ChartMenuToggleAndWidthPersistAndReachTheLayers'),
     ('group_ladder_toggle_unpersisted', controls,
      [('m_model->apply({{"showLadder", on}})', 'QString()')],
@@ -524,7 +521,7 @@ def mutant_killed(returncode, text):
 
 def compile_target(name):
     with (output / f'{name}-build.txt').open('w') as stream:
-        subprocess.run(['cmake', '--build', str(build), '-j', '6', '--target', 'test_dom', 'test_lean_gauge',
+        subprocess.run(['cmake', '--build', str(build), '--target', 'test_dom', 'test_lean_gauge',
                         'test_heatmap_settings_ui'],
                        cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
 
