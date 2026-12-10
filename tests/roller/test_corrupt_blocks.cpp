@@ -465,10 +465,27 @@ void shadowWorkerCrossesDamagedDay(ShadowDamage damage, bool unsealed = false) {
                                                           Epoch+180'000, Epoch+240'000);
     ASSERT_EQ(recovered.size(), 1u);
     EXPECT_EQ(recovered.front().observedMs, Minute);
+    const auto nextDay = recording::Hmc2Store::readRange(root/"shadow", "BTC-USD", "near", Minute,
+                                                        Epoch+Day, Epoch+Day+Minute);
+    ASSERT_EQ(nextDay.size(), 1u); // the worker crossed the unsealed segment and accepted the midnight snapshot
+    EXPECT_EQ(nextDay.front().observedMs, Minute);
     RollOptions o{root/"raw", root/"batch", "BTC-USD", Epoch, Epoch+Day+240'000}; roll(o);
     equalRange(o.outputRoot, root/"shadow", Epoch, o.toMs);
     const auto hours = diff(o.outputRoot, root/"shadow", "BTC-USD", "deep", Epoch, Epoch+Day, 3'600'000, true);
-    EXPECT_EQ(hours["mismatching"], 0); EXPECT_EQ(hours["matching"], 24);
+    // JournalReader::next treats a superseded file without its closing index
+    // as a gap. Per docs/ROLLER.md, observation ends at its last record (365 s)
+    // until the next snapshot (midnight), even though the 23:59:59 update is read.
+    // Only hour 00 then has observed minutes: [0,74) and [180,365) seconds.
+    // Strict diff counts hours missing on both sides as nonqualifying, not matches.
+    EXPECT_EQ(hours["mismatching"], 0);
+    EXPECT_EQ(hours["matching"], unsealed ? 1 : 24);
+    EXPECT_EQ(hours["nonqualifying"], unsealed ? 23 : 0);
+    if (unsealed) {
+        ASSERT_EQ(hours["minutes"].size(), 24u);
+        EXPECT_EQ(hours["minutes"][0]["result"], "match");
+        EXPECT_EQ(hours["minutes"][0]["observedA"], 259'000);
+        EXPECT_EQ(hours["minutes"][0]["observedB"], 259'000);
+    }
     EXPECT_EQ(bytes(p), damagedBytes);
 }
 }
