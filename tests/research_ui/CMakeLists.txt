@@ -4,7 +4,10 @@ target_link_libraries(test_research_ui PRIVATE sentinel_gui_lib GTest::gtest Qt6
 add_test(NAME ResearchUiTests COMMAND test_research_ui)
 set_tests_properties(ResearchUiTests PROPERTIES LABELS "ui;research")
 
-add_executable(test_chart_qml_startup test_chart_qml_startup.cpp)
+# Link the real app bootstrap, with its entry point renamed only in this directory.
+set(app_bootstrap "${CMAKE_SOURCE_DIR}/apps/sentinel_gui/main.cpp")
+set_source_files_properties("${app_bootstrap}" PROPERTIES COMPILE_DEFINITIONS main=sentinelGuiMainForTest)
+add_executable(test_chart_qml_startup test_chart_qml_startup.cpp "${app_bootstrap}")
 target_link_libraries(test_chart_qml_startup PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Quick)
 # A fresh process per order: an earlier engine must not warm the global QML registry.
 foreach(order AppDocks StockDockOnly)

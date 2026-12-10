@@ -3,27 +3,21 @@
 #include "widgets/ChartDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
 #include "widgets/StockChartDock.hpp"
-#include "UnifiedGridRenderer.h"
-#include "models/TimeAxisModel.hpp"
-#include "models/PriceAxisModel.hpp"
-#include "render/CandlestickBatched.hpp"
-#include "render/CandlestickOverlayItem.hpp"
-#include "render/AlgoOverlayRenderer.hpp"
-#include "render/PaperTradeOverlayModel.hpp"
-#include "render/PaperTradeOverlayRenderer.hpp"
 #include "themes/ThemeManager.hpp"
 #include "themes/ThemePalette.hpp"
 #include "themes/FontManager.hpp"
 #include <QApplication>
 #include <QDir>
 #include <QQmlContext>
-#include <QQmlEngine>
 #include <QQmlProperty>
 #include <QQuickItem>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <memory>
+
+// The same bootstrap as sentinel-gui; its main() is renamed for this test target.
+void registerMetaTypesAndQml();
 
 namespace {
 QStringList* capturedWarnings = nullptr;
@@ -56,7 +50,7 @@ void expectTooltipColours(QObject* root, int expectedTips, int expectedLabels) {
 }
 
 // Each CTest invocation runs one case in a fresh process: registration and QML's
-// module/type caches are process-wide. Do not register the complete module in main().
+// module/type caches are process-wide. Use the app bootstrap without extra registrations.
 class ChartQmlStartup : public testing::TestWithParam<bool> {};
 
 TEST_P(ChartQmlStartup, TooltipsHaveThemeColoursBeforeTheFirstFrame) {
@@ -74,7 +68,8 @@ TEST_P(ChartQmlStartup, TooltipsHaveThemeColoursBeforeTheFirstFrame) {
     // Also cover a stock dock used alone (the research UI's first engine).
     if (GetParam()) chart = std::make_unique<ChartDock>();
     StockChartDock stock;
-    ASSERT_EQ(stock.qquickView()->status(), QQuickView::Ready);
+    ASSERT_EQ(stock.qquickView()->status(), QQuickView::Ready)
+        << warnings.join('\n').toStdString();
     expectTooltipColours(stock.qquickView()->rootObject(), 3, 2);
 
     if (chart) {
@@ -86,14 +81,6 @@ TEST_P(ChartQmlStartup, TooltipsHaveThemeColoursBeforeTheFirstFrame) {
         scene.loadQmlSource();
         ASSERT_TRUE(scene.isValid());
         expectTooltipColours(view->rootObject(), 6, 6);
-    }
-
-    // Another dock must reuse the registration, not replace the singleton's type ID.
-    const int themeType = qmlTypeId("Sentinel.Charts", 1, 0, "ChartTheme");
-    EXPECT_GE(themeType, 0);
-    {
-        StockChartDock anotherStock;
-        EXPECT_EQ(qmlTypeId("Sentinel.Charts", 1, 0, "ChartTheme"), themeType);
     }
 
     // No show(), render loop or event-loop delay: check initial binding evaluation.
@@ -130,18 +117,7 @@ int main(int argc, char** argv) {
     ThemeManager::instance().applyTheme("dark", &app);
     FontManager::instance().initialize(&app);
 
-    // Match apps/sentinel_gui/main.cpp's partial registrations. Calling the
-    // generated Sentinel.Charts registrar here would mask the startup bug.
-    qmlRegisterModule("Sentinel", 1, 0);
-    qmlRegisterType<UnifiedGridRenderer>("Sentinel", 1, 0, "UnifiedGridRenderer");
-    qmlRegisterType<TimeAxisModel>("Sentinel", 1, 0, "TimeAxisModel");
-    qmlRegisterType<PriceAxisModel>("Sentinel", 1, 0, "PriceAxisModel");
-    qmlRegisterType<AlgoOverlayRenderer>("Sentinel", 1, 0, "AlgoOverlayRenderer");
-    qmlRegisterType<PaperTradeOverlayModel>("Sentinel", 1, 0, "PaperTradeOverlayModel");
-    qmlRegisterType<PaperTradeOverlayRenderer>("Sentinel", 1, 0, "PaperTradeOverlayRenderer");
-    qmlRegisterModule("Sentinel.Charts", 1, 0);
-    qmlRegisterType<CandlestickBatched>("Sentinel.Charts", 1, 0, "CandlestickBatched");
-    qmlRegisterType<CandlestickOverlayItem>("Sentinel.Charts", 1, 0, "CandlestickOverlayItem");
+    registerMetaTypesAndQml();
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }

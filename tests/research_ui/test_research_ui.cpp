@@ -605,7 +605,6 @@ int main(int argc, char** argv) {
     ThemeManager::instance().initializeDefaults();
     ThemeManager::instance().applyTheme("dark", &app);
     FontManager::instance().initialize(&app);
-    qmlRegisterType<CandlestickBatched>("Sentinel.Charts", 1, 0, "CandlestickBatched");
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
