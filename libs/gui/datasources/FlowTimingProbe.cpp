@@ -47,7 +47,8 @@ size_t approxBookBytes(const LiveOrderBook& book) {
 }
 
 void logClientMemory(const CandleSeriesBuffer* candles, const FlowSeriesBuffer& flow, const FlowSeriesBuffer& summary,
-                     const std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>>& books) {
+                     const std::unordered_map<std::string, std::unique_ptr<LiveOrderBook>>& books,
+                     const ProfileDataCache::MemoryApprox& p) {
     const auto c = candles ? candles->approxMemory() : CandleSeriesBuffer::MemoryApprox{};
     const auto f = flow.approxMemory();
     const auto s = &summary == &flow ? FlowSeriesBuffer::MemoryApprox{} : summary.approxMemory();
@@ -67,5 +68,9 @@ void logClientMemory(const CandleSeriesBuffer* candles, const FlowSeriesBuffer& 
                << " | flowSummary series=" << s.series << " bars=" << s.bars << " rows=" << s.rows
                << " approxRowBytes=" << s.rowBytes << " approxNotableBytes=" << s.notableBytes
                << " approxNodeBytes=" << s.nodeBytes << " approxTotalBytes=" << s.totalBytes()
-               << " | books count=" << books.size() << " slots=" << bookSlots << " approxBytes=" << bookBytes);
+               << " | books count=" << books.size() << " slots=" << bookSlots << " approxBytes=" << bookBytes
+               << " | profiles slabBytes=" << p.slabBytes << " slabBudget=" << p.slabBudget
+               << " foldedBytes=" << p.foldedBytes << " prefixBytes=" << p.prefixBytes
+               << " periodBytes=" << p.periodBytes << " liveRowBytes=" << p.liveRowBytes
+               << " liveNotableBytes=" << p.liveNotableBytes << " approxTotalBytes=" << p.totalBytes());
 }

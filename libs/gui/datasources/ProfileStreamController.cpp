@@ -78,6 +78,18 @@ ProfileStreamController::~ProfileStreamController() {
     service_.queued([id = wantId_, work = std::move(work_)](auto& fetch) { work->cancelSelection(); fetch.release(id); });
 }
 void ProfileStreamController::advance() { token_->store(++generation_); }
+void ProfileStreamController::sampleMemory() {
+    static const bool on = sentinel::logging::probeEnabled("client.mem");
+    if (!on || memoryPending_) return;
+    memoryPending_ = true;
+    service_.queued([target = QPointer(this), work = work_](auto&) {
+        const auto bytes = work->approxMemory();
+        post(target, [bytes](auto& self) {
+            self.memoryPending_ = false;
+            emit self.memorySampled(bytes);
+        });
+    });
+}
 std::vector<p::ProfileSpec> ProfileStreamController::specs(int64_t from, int64_t to,
                                                          const QTimeZone& zone, SessionCalendar::Unit unit) {
     std::vector<p::ProfileSpec> out;

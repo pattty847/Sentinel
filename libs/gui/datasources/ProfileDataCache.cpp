@@ -8,6 +8,12 @@ namespace p = sentinel::profile;
 namespace f = sentinel::flow;
 namespace {
 int64_t hourOf(int64_t t) { return t / p::HourMs * p::HourMs; }
+size_t profileBytes(const p::Profile& profile) {
+    const auto& d = profile.data();
+    return (d.timeCount.capacity() + d.buy.capacity() + d.sell.capacity()) * sizeof(int64_t) +
+        d.firstHour.capacity() * sizeof(std::optional<p::RowRange>) +
+        d.revisions.capacity() * sizeof(p::SlabRevision);
+}
 size_t slabBytes(const p::Slab& slab) {
     const auto& d = slab.data();
     return sizeof(slab) + d.key.grid.symbol.capacity() + d.occupied.capacity() / 8 +
@@ -64,6 +70,24 @@ int64_t lastDataMinuteEnd(std::span<const p::Slab* const> slabs) {
     }
     return 0;
 }
+}
+ProfileDataCache::MemoryApprox ProfileDataCache::approxMemory() const {
+    MemoryApprox out;
+    out.slabBytes = bytes_; out.slabBudget = budget_;
+    for (const auto& [key, held] : results_) {
+        if (held.result.profile) out.foldedBytes += profileBytes(*held.result.profile);
+        if (held.prefix && held.prefix != held.result.profile) out.prefixBytes += profileBytes(*held.prefix);
+        if (held.result.periods) {
+            out.periodBytes += held.result.periods->capacity() * sizeof(ProfilePeriod);
+            for (const auto& period : *held.result.periods)
+                out.periodBytes += period.rows.capacity() * sizeof(p::RowRange);
+        }
+    }
+    for (const auto& [key, live] : live_) {
+        out.liveRowBytes += live.bar.rows.capacity() * sizeof(f::Row);
+        out.liveNotableBytes += live.bar.notable.capacity() * sizeof(f::Notable);
+    }
+    return out;
 }
 void ProfileDataCache::live(const std::string& symbol, f::FlowViewBar bar) {
     const auto t = bar.bar.startMs;
