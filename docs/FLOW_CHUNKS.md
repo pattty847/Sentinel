@@ -539,6 +539,11 @@ flow bars": revision as envelope metadata, higher revision wins, at equal revisi
 | Cache | one byte-budgeted LRU of decoded FlowChunks for all charts, 256 MiB to start; wanted keys are never evicted; survives timeframe and symbol switches |
 | Draw | the viewport only |
 
+Composition uses the coarsest dividing level whose body is readable in the cache for each span.
+An advertised coarse chunk with an outstanding body leaves resident finer chunks in use until it arrives;
+selected coarse and finer spans never overlap. Fetch requests still use the advertised coarsest level.
+Without readable coverage (or a live preview), the bucket remains `building`.
+
 Retry, busy backoff, deadlines and reconnect follow the heatmap fetcher (MARKETDATA.md "Process-wide chunk fetching").
 
 ## 10. Rebuild and migration

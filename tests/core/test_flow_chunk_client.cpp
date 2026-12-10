@@ -24,19 +24,22 @@ w::Availability available(int hours = 1, uint64_t epoch = 1) {
 f::FlowChunkWant view(int from = 0, int to = 1, int pan = 0, std::string channel = "flow.rows", int64_t tf = M) {
     return {Id, channel, tf, T+from*H, T+to*H, pan};
 }
-std::shared_ptr<w::Reply> body(w::Key k, uint64_t epoch = 1, int price = 100) {
+std::shared_ptr<w::Reply> body(w::Key k, std::span<const f::FlowBar> bars, uint64_t epoch = 1) {
     auto r = std::make_shared<w::Reply>(); auto& frame = r->frame;
     frame.key = k; frame.epoch = epoch; frame.endMs = frame.committedThroughMs = k.startMs+heatmap::chunkSpanMs(k.levelMs);
-    f::FlowBar b; b.startMs=k.startMs; b.timeframeMs=k.levelMs;
-    b.nativeTick=1; b.priceScale=b.baseScale=b.quoteScale=1;
-    b.open=b.high=b.low=b.close=price; b.lowRow=price;
-    b.baseVolume=b.buyVol=b.quoteVolume=b.count=1; b.delta=b.maxRowVol=1; b.rows={{0,0,1,0,1}};
     const auto n = uint16_t(heatmap::chunkSpanMs(k.levelMs)/k.levelMs);
-    auto data=c::fromBars(std::span(&b,1),k.levelMs,k.startMs,n);
+    auto data=c::fromBars(bars,k.levelMs,k.startMs,n);
     if (k.priceStep > 1) data = c::rebin(data, k.priceStep);
     frame.payload=c::encode(data,k.channel=="flow.summary"); frame.contentHash=w::contentHash(frame);
     r->body=std::make_shared<const c::FlowChunk>(c::decode(frame.payload,k,n,epoch)); r->wireBytes=w::encode(frame).size()+14;
     return r;
+}
+std::shared_ptr<w::Reply> body(w::Key k, uint64_t epoch = 1, int price = 100) {
+    f::FlowBar b; b.startMs=k.startMs; b.timeframeMs=k.levelMs;
+    b.nativeTick=1; b.priceScale=b.baseScale=b.quoteScale=1;
+    b.open=b.high=b.low=b.close=price; b.lowRow=price;
+    b.baseVolume=b.buyVol=b.quoteVolume=b.count=1; b.delta=b.maxRowVol=1; b.rows={{0,0,1,0,1}};
+    return body(k, std::span(&b, 1), epoch);
 }
 w::ReplyPtr unchanged(const w::ReplyPtr& old, uint64_t epoch) {
     auto r=std::make_shared<w::Reply>(); r->frame=old->frame; r->frame.kind=w::Kind::NotModified;
@@ -564,6 +567,129 @@ TEST_F(FlowChunkClientTest, ServiceDestructionRetiresRequestsWhileClientStillLiv
 #include "flow/FlowChunkView.hpp"
 #include "heatmap/ChartSurface.hpp"
 #include "flow/FlowCompose.hpp"
+TEST_F(FlowFetch, CoarseAdvertisementKeepsResidentFineRowsAndSummary) {
+    for (const auto channel : {"flow.rows", "flow.summary"}) {
+        SCOPED_TRACE(channel);
+        fetch->release(1); cache.clear(); transport.requests.clear();
+        f::FlowChunkCache fineCache;
+        std::vector<f::FlowBar> hourly;
+        for (int hour = 0; hour < 24; ++hour) {
+            std::vector<f::FlowBar> minutes;
+            for (int minute : {0, 15, 59}) {
+                auto bar = c::toBars(*body(key(hour), 1, 100 + (hour + minute) % 7)->body).front();
+                bar.startMs += minute * M;
+                bar.baseVolume = hour + minute + 1;
+                bar.quoteVolume = int64_t(bar.close) * bar.baseVolume;
+                bar.buyVol = minute == 15 ? 0 : bar.baseVolume;
+                bar.sellVol = bar.baseVolume - bar.buyVol;
+                bar.delta = bar.buyVol - bar.sellVol; bar.maxRowVol = bar.baseVolume;
+                bar.rows = {{0, bar.sellVol, bar.buyVol, minute == 15 ? 1u : 0u, minute == 15 ? 0u : 1u}};
+                minutes.push_back(bar);
+            }
+            hourly.push_back(f::composeFlowBars(minutes, H));
+            const auto r = body(key(hour, channel), minutes);
+            fineCache.put(key(hour, channel), r->body, 1, r->frame.contentHash);
+            if (hour < 23) cache.put(key(hour, channel), r->body, 1, r->frame.contentHash);
+        }
+        auto want = view(0, 24, 0, channel, 4*H); want.padding = false;
+        f::FlowChunkView reference, state;
+        const auto fine = reference.compose(fineCache, want, available(24));
+        ASSERT_EQ(fine.buckets.size(), 6u);
+        for (const auto& [time, bucket] : fine.buckets) {
+            ASSERT_TRUE(bucket.value);
+            EXPECT_EQ(bucket.status, c::Status::Complete);
+            EXPECT_EQ(bucket.value->bar.count, 12u);
+            EXPECT_EQ(bucket.value->bar.rows.empty(), std::string_view(channel) == "flow.summary");
+        }
+        online(available(23)); fetch->want(1, want); drain();
+        ASSERT_TRUE(transport.requests.empty());
+        const auto forming = state.compose(cache, want, *fetch->availability(Id));
+        ASSERT_EQ(forming.buckets.size(), 6u);
+        for (int bucket = 0; bucket < 5; ++bucket) {
+            const auto& held = forming.buckets.at(T + bucket*4*H);
+            ASSERT_TRUE(held.value);
+            EXPECT_EQ(held.status, c::Status::Complete);
+            EXPECT_EQ(held.value->bar, fine.buckets.at(T + bucket*4*H).value->bar);
+        }
+        EXPECT_EQ(forming.buckets.at(T + 20*H).status, c::Status::Building);
+        EXPECT_FALSE(forming.buckets.at(T + 20*H).value);
+
+        auto sealed = available(24); // Same epoch; the newly sealed day body is still outstanding.
+        for (auto& [name, ch] : sealed.channels) {
+            ch.levels[1].sealed = {{T, T+D}};
+            ch.levels[1].oldestMs = ch.levels[1].latestMs = T;
+        }
+        transport.availability(sealed); drain();
+        ASSERT_EQ(transport.requests.size(), 1u);
+        EXPECT_EQ(transport.requests.back().keys, (std::vector<w::Key>{key(0, channel, H)}));
+        const auto pending = state.compose(cache, want, *fetch->availability(Id));
+        for (int bucket = 0; bucket < 5; ++bucket) {
+            const auto& held = pending.buckets.at(T + bucket*4*H);
+            ASSERT_TRUE(held.value) << bucket;
+            EXPECT_EQ(held.status, c::Status::Complete);
+            EXPECT_TRUE(held.value->complete); EXPECT_TRUE(held.value->sealed);
+            EXPECT_EQ(held.value->bar, forming.buckets.at(T + bucket*4*H).value->bar);
+        }
+        EXPECT_EQ(pending.buckets.at(T + 20*H).status, c::Status::Building);
+        EXPECT_FALSE(pending.buckets.at(T + 20*H).value);
+
+        transport.received(transport.requests.back().id, body(key(0, channel, H), hourly)); drain();
+        const auto coarse = state.compose(cache, want, *fetch->availability(Id));
+        ASSERT_EQ(coarse.buckets.size(), 6u);
+        for (const auto& [time, bucket] : coarse.buckets) {
+            ASSERT_TRUE(bucket.value);
+            EXPECT_EQ(bucket.status, c::Status::Complete);
+            EXPECT_EQ(bucket.value->bar, fine.buckets.at(time).value->bar);
+        }
+        EXPECT_EQ(transport.requests.size(), 1u);
+        cache.clear();
+        const auto missing = state.compose(cache, want, sealed);
+        for (const auto& [time, bucket] : missing.buckets) {
+            EXPECT_EQ(bucket.status, c::Status::Building);
+            EXPECT_FALSE(bucket.value);
+        }
+    }
+}
+TEST(FlowChunkView, ResidencyFallbackMixesLevelsAndDoesNotReadHiddenBodies) {
+    f::FlowChunkCache cache; f::FlowChunkView state;
+    auto a = available(72);
+    for (auto& [name, ch] : a.channels) {
+        ch.levels[1].sealed = {{T, T+3*D}};
+        ch.levels[1].oldestMs = T; ch.levels[1].latestMs = T+2*D;
+        ch.levels[2].sealed = {{T, T+16*D}};
+        ch.levels[2].oldestMs = ch.levels[2].latestMs = T;
+    }
+    // The first day has both levels resident; only its coarse body may contribute.
+    // The second has only minute bodies; the third has only a hidden hour body.
+    std::vector<f::FlowBar> hourly;
+    for (int hour = 0; hour < 48; ++hour) {
+        const auto r = body(key(hour), 1, 100 + hour);
+        cache.put(key(hour), r->body, 1, r->frame.contentHash);
+        if (hour < 24) hourly.push_back(f::composeFlowBars(c::toBars(*r->body), H));
+    }
+    const auto coarse = body(key(0, "flow.rows", H), hourly);
+    cache.put(key(0, "flow.rows", H), coarse->body, 1, coarse->frame.contentHash);
+    const auto hidden = body(key(48, "flow.rows", H));
+    cache.put(key(48, "flow.rows", H), hidden->body, 1, hidden->frame.contentHash);
+    cache.hide(key(48, "flow.rows", H));
+    // Summary must also accept resident rows as its finer fallback.
+    for (const auto channel : {"flow.rows", "flow.summary"}) {
+        const auto result = state.compose(cache, view(0, 72, 0, channel, D), a);
+        ASSERT_EQ(result.buckets.size(), 3u);
+        for (int day = 0; day < 2; ++day) {
+            const auto& bucket = result.buckets.at(T + day*D);
+            ASSERT_TRUE(bucket.value) << day;
+            EXPECT_EQ(bucket.status, c::Status::Complete);
+            EXPECT_EQ(bucket.value->bar.count, 24u); // No overlapping coarse/fine contributions.
+            EXPECT_EQ(bucket.value->bar.baseVolume, 24);
+            EXPECT_EQ(bucket.value->bar.open, 100 + day*24);
+            EXPECT_EQ(bucket.value->bar.close, 123 + day*24);
+            EXPECT_EQ(bucket.value->bar.rows.size(), std::string_view(channel) == "flow.rows" ? 24u : 0u);
+        }
+        EXPECT_EQ(result.buckets.at(T+2*D).status, c::Status::Building);
+        EXPECT_FALSE(result.buckets.at(T+2*D).value);
+    }
+}
 TEST(FlowChunkView, ComposesRowsAndSummaryAtEveryChartTimeframe) {
     for (const auto tf : {M, 5*M, H, 4*H, D}) for (const auto channel : {"flow.rows", "flow.summary"}) {
         f::FlowChunkCache cache;

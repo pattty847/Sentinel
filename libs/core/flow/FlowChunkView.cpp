@@ -127,7 +127,8 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
     if (reuse) scanFrom = prefix_.through;
     auto scan = want; scan.fromMs = scanFrom; scan.toMs = to;
     std::map<int64_t, Parts> parts;
-    for (const auto& item : planFlowChunks(scan, availability, flowChunkEstimate, 0)) {
+    for (const auto& item : planFlowChunks(scan, availability, flowChunkEstimate, 0,
+             [&](const auto& key) { return bool(cache.read(key)); })) {
         if (auto body = cache.read(item.key)) collect(parts, *body, tf, scanFrom, to, want.channel == "flow.rows");
     }
     // Availability lists sealed chunks, not the journal's recorded extent.

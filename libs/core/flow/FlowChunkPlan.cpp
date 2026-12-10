@@ -27,13 +27,15 @@ size_t flowChunkEstimate(const w::Key& key) {
     return 1280ull << 10;
 }
 std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Availability& a,
-    const std::function<size_t(const w::Key&)>& estimate, size_t budget) {
+    const std::function<size_t(const w::Key&)>& estimate, size_t budget,
+    const std::function<bool(const w::Key&)>& usable) {
     std::vector<PlannedFlowChunk> out;
     if (!validWant(v) || a.instrument != v.instrument || !a.channels.contains(v.channel)) return out;
     if (v.hours) {
         for (auto t : *v.hours) {
             w::Key key{v.instrument, v.channel, heatmap::kMinuteMs, 1, t};
-            if (a.contains(key)) out.push_back({key, v.background ? 3 : 0, uint64_t(recording::kHmc2EndMs - t)});
+            if (a.contains(key) && (!usable || usable(key)))
+                out.push_back({key, v.background ? 3 : 0, uint64_t(recording::kHmc2EndMs - t)});
         }
         std::reverse(out.begin(), out.end());
         return out;
@@ -56,10 +58,15 @@ std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Av
                 const auto end = heatmap::chunkStartOf(level.levelMs, to - 1) + level.chunkSpanMs;
                 if (cursor < first) next.push_back({cursor, first});
                 for (auto start = first; start < end; start += level.chunkSpanMs) {
+                    const w::Key key{v.instrument, v.channel, level.levelMs, v.channel == "flow.rows" ? 1u : 0u, start};
+                    if (usable && !usable(key)) {
+                        next.push_back({std::max(interval.fromMs, start), std::min(interval.toMs, start + level.chunkSpanMs)});
+                        continue;
+                    }
                     const bool visible = start < v.toMs && start + level.chunkSpanMs > v.fromMs;
                     const bool right = start >= v.toMs;
                     const auto distance = right ? uint64_t(start - v.toMs) : uint64_t(std::max<int64_t>(0, v.fromMs - start - level.chunkSpanMs));
-                    out.push_back({{v.instrument, v.channel, level.levelMs, v.channel == "flow.rows" ? 1u : 0u, start},
+                    out.push_back({key,
                         visible ? 0 : ((right == (v.pan > 0)) ? 1 : 2), visible ? uint64_t(recording::kHmc2EndMs - start) : distance});
                 }
                 cursor = std::max(cursor, end);
