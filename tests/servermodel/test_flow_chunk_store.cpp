@@ -114,6 +114,60 @@ TEST_F(ChunkStoreTest, SealMustBeReachedByDurableRecord) {
     ASSERT_EQ(store.runPass().failed, 0u); EXPECT_FALSE(store.read(Id, Minute, Epoch));
     EXPECT_FALSE(fs::exists(store.filePath(Id, Epoch)));
 }
+TEST_F(ChunkStoreTest, RestartHourRetainsRecordedTrades) {
+    const int64_t hour = 17 * Hour, start = Epoch + hour;
+    auto opts = options(); opts.rules.sealWindowMs = 5 * Minute;
+    Journal journal(raw);
+    journal.snapshot(hour - Minute);
+    // Coinbase reports maker side: SELL is an aggressor buy, BUY an aggressor sell.
+    auto before = trade(hour + 6 * Minute, "1", 100000, "SELL"); before["size"] = "0.2";
+    journal.trades(hour + 6 * Minute, {before});
+    journal.heartbeat(hour + 7 * Minute + 16000);
+    journal.writer.flush();
+    {
+        FlowStore source(sourceOptions()); FlowChunkStore store(source, opts);
+        ASSERT_EQ(store.runPass().failed, 0u);
+        EXPECT_FALSE(store.read(Id, Minute, start)); // 17:00 is still unsealed at shutdown.
+    }
+    // Only the server/store stops (17:07:16--17:08:47). Capture remains in the
+    // same run and records the intervening sell while no server object exists.
+    auto during = trade(hour + 8 * Minute, "2", 100000, "BUY"); during["size"] = "0.3";
+    journal.trades(hour + 8 * Minute, {during});
+    auto after = trade(hour + 8 * Minute + 47000, "3", 100000, "SELL"); after["size"] = "0.5";
+    journal.trades(hour + 8 * Minute + 47000, {after});
+    journal.writer.flush();
+    FlowStore source(sourceOptions()); FlowChunkStore restarted(source, opts);
+    ASSERT_EQ(restarted.runPass().failed, 0u);
+    EXPECT_FALSE(restarted.read(Id, Minute, start));
+    journal.heartbeat(hour + Hour + 5 * Minute); // Durable 18:05 seal crossing, no wall-clock wait.
+    journal.close();
+    ASSERT_EQ(restarted.runPass().failed, 0u);
+    recording::FlowChunkService service(restarted);
+    for (const bool rows : {true, false}) {
+        SCOPED_TRACE(rows ? "flow.rows" : "flow.summary");
+        const protocol::chunks::Key key{Id, rows ? "flow.rows" : "flow.summary", Minute, rows ? 1u : 0u, start};
+        const auto reply = service.serve(key); ASSERT_TRUE(reply.bytes);
+        const auto frame = protocol::chunks::decode(*reply.bytes);
+        ASSERT_EQ(frame.kind, protocol::chunks::Kind::Chunk);
+        EXPECT_TRUE(frame.sealed); EXPECT_EQ(frame.committedThroughMs, start + Hour);
+        EXPECT_EQ(frame.key, key);
+        const auto chunk = c::decode(frame.payload, frame.key, 60, frame.epoch);
+        ASSERT_EQ(chunk.bars, 2u); ASSERT_EQ(chunk.grids.size(), 1u);
+        EXPECT_EQ(chunk.slot[0], 6); EXPECT_EQ(chunk.slot[1], 8);
+        const auto scale = chunk.grids[0].baseScale;
+        EXPECT_EQ(chunk.count[0], 1u); EXPECT_EQ(chunk.count[1], 2u);
+        EXPECT_EQ(chunk.buyVol[0], scale / 5); EXPECT_EQ(chunk.sellVol[0], 0);
+        EXPECT_EQ(chunk.buyVol[1], scale / 2); EXPECT_EQ(chunk.sellVol[1], 3 * scale / 10);
+        EXPECT_EQ(chunk.baseVol[0] + chunk.baseVol[1], scale);
+        EXPECT_EQ(chunk.buyVol[0] + chunk.buyVol[1] - chunk.sellVol[0] - chunk.sellVol[1], 2 * scale / 5);
+        EXPECT_EQ(chunk.quoteVol[0] + chunk.quoteVol[1], 100000 * chunk.grids[0].quoteScale);
+        if (rows) {
+            ASSERT_EQ(chunk.row.size(), 2u);
+            EXPECT_EQ(chunk.row[0].askVol + chunk.row[1].askVol, 7 * scale / 10);
+            EXPECT_EQ(chunk.row[0].bidVol + chunk.row[1].bidVol, 3 * scale / 10);
+        } else EXPECT_TRUE(chunk.row.empty());
+    }
+}
 TEST_F(ChunkStoreTest, WatermarkStaysAtMaximumAfterReceiveClockStepsBack) {
     Journal journal(raw); journal.snapshot(-Minute);
     journal.trades(Minute + 15000, {trade(100, "1", 100000)});
