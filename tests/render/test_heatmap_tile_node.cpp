@@ -1191,6 +1191,173 @@ TEST(HeatmapTileNodeScene, AHeldPictureTooThinToDrawGivesWayToTheReadyTarget) {
     EXPECT_EQ(stats.missingDraws.load(), 0u);
 }
 
+std::shared_ptr<SpanSet> fineTickSymbolSpans(int64_t tile);
+
+TEST(HeatmapTileNodeRows, RetainedRebinsStayInTheirSymbolAndPriceScaleDomain) {
+    HeatmapTileNode::Frame frame;
+    auto spans = fineTickSymbolSpans(firstTile());
+    ASSERT_EQ(spans->spans.front().sources.front().build->gpu->ticks.size(), 1u);
+    ASSERT_DOUBLE_EQ(spans->spans.front().sources.front().build->gpu->ticks.front(), 0.000001);
+    frame.spans = spans;
+    frame.tickUnits = 1000;
+    frame.tfMs = minute;
+    frame.view = {0, double(minute), 0.99, 1.01};
+    EXPECT_TRUE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    // A different display tick, timeframe, or smooth-zoom extent is still A's
+    // domain. Neither a new snapshot serial nor pending spans forbids its rebin.
+    frame.tickUnits = 2000;
+    frame.tfMs = 5 * minute;
+    frame.smoothZoomOut = true;
+    frame.binView = ViewWindow{0, double(5 * minute), 0.5, 1.5};
+    spans->spans.clear();
+    ++spans->serial;
+    EXPECT_TRUE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    frame.view.priceLo = 99'900;
+    frame.view.priceHi = 100'100;
+    spans->symbol = "B";
+    EXPECT_FALSE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    spans->symbol = "A";
+    spans->priceScale = 100; // same name, different source price-unit domain
+    EXPECT_FALSE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    // A live-only frame has the same rule; an old live snapshot must not override
+    // the new symbol's pending SpanSet.
+    auto live = std::make_shared<LiveSnapshot>();
+    live->symbol = "A";
+    live->resolution.priceScale = 1'000'000;
+    frame.live = live;
+    EXPECT_FALSE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    frame.spans.reset();
+    EXPECT_TRUE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    live->symbol = "B";
+    EXPECT_FALSE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+    frame.live.reset();
+    EXPECT_FALSE(HeatmapTileNode::canRebinRetained("A", 1'000'000, frame));
+}
+
+// A ~$1 symbol with a micro-dollar native tick. Rebinning it around $100,000
+// would ask the binner for native rows beyond int32 even at a $0.001 display tick.
+std::shared_ptr<SpanSet> fineTickSymbolSpans(int64_t tile) {
+    const int64_t start = tiles::tileStartMs(tile, minute), end = tiles::tileEndMs(tile, minute);
+    SparseColumns columns{"A", "near", minute, start, end, {}, {{start, end}}};
+    for (int64_t ms = start; ms < end; ms += minute) {
+        NativeColumn n;
+        n.grid = {1, 1, 1'000'000};
+        n.observedMs = uint64_t(minute);
+        n.baseRow = 980'000;
+        n.coverage[0] = {{980'000, 1'019'999, uint64_t(minute)}};
+        n.coverage[1] = n.coverage[0];
+        n.entries.push_back({packRowSide(1'000'000, n.baseRow, false), recording::encodeSize(1.0)});
+        columns.columns.push_back({ms, uint64_t(minute), 0, {std::move(n)}});
+    }
+    auto build = std::make_shared<SpanSourceBuild>();
+    build->key = {{"A", minute, tile}, kFine, start, end, 1'000'000, 1, {}};
+    build->gpu = std::make_shared<const GpuSource>(buildGpuSource(columns));
+    build->uploadBytes = build->gpu->bytes();
+    build->resolution = summarizeResolution(columns, kFine, minute, start, end, 1'000'000);
+    build->commonUnits = 1;
+    build->completeEndMs = end;
+    auto set = std::make_shared<SpanSet>();
+    set->version = 1;
+    set->symbol = "A";
+    set->tfMs = minute;
+    set->priceScale = 1'000'000;
+    set->priceScaleKnown = true;
+    set->availableStartMs = start;
+    set->availableEndMs = end;
+    set->resolution = build->resolution;
+    set->spans.push_back({build->key.span, visible(), {{kFine, build, false, false}}, true});
+    return set;
+}
+
+TEST(HeatmapTileNodeScene, ASwitchedPriceDomainNeverRebinsRetainedRows) {
+    if (const QString why = lab::gpuUnavailableReason(); !why.isEmpty()) GTEST_SKIP() << "GPU case skipped: " << why.toStdString();
+    // Tick change holds the picture; unchanged tick uses slot fallback; a ready
+    // tick change adds a fading picture. A scale-only switch also breaks the domain.
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        SCOPED_TRACE(scenario);
+        Scene scene;
+        ASSERT_TRUE(scene.create(QSize(300, 150))) << scene.error.toStdString();
+        auto original = fineTickSymbolSpans(firstTile());
+        auto &frame = scene.host->frame;
+        frame.spans = original;
+        frame.tfMs = minute;
+        frame.tickUnits = 1000; // $0.001
+        frame.view = {double(original->availableStartMs), double(original->availableEndMs), 0.99, 1.01};
+        frame.smoothZoomOut = true;
+        frame.crossfadeMs = 0;
+        frame.fadeNowForTest = std::chrono::steady_clock::time_point{};
+        for (int i = 0; i < 3; ++i) ASSERT_TRUE(scene.frame());
+        const auto &stats = *scene.host->stats;
+        ASSERT_TRUE(stats.complete.load());
+        ASSERT_EQ(stats.errors.load(), 0u);
+        const auto originalBins = stats.drawnIds();
+        ASSERT_FALSE(originalBins.empty());
+        auto pending = std::make_shared<SpanSet>(*original);
+        ++pending->version;
+        pending->spans.clear();
+
+        // Same-symbol smooth zoom still rebins the held fine picture outside
+        // its original rows while the coarser display target is pending.
+        frame.spans = pending;
+        frame.tickUnits = 2000;
+        frame.view.priceLo = 1.10;
+        frame.view.priceHi = 1.12;
+        const auto beforeZoom = stats.rebins.load();
+        ASSERT_TRUE(scene.frame());
+        EXPECT_TRUE(stats.holding.load());
+        EXPECT_EQ(stats.drawnIds(), originalBins);
+        EXPECT_GT(stats.rebins.load(), beforeZoom);
+        EXPECT_EQ(stats.loadingSlots.load(), 0u);
+        EXPECT_EQ(stats.errors.load(), 0u);
+
+        frame.spans = original;
+        frame.tickUnits = 1000;
+        frame.view.priceLo = 0.99;
+        frame.view.priceHi = 1.01;
+        ASSERT_TRUE(scene.frame());
+        if (scenario == 2) {
+            frame.crossfadeMs = 150;
+            frame.tickUnits = 2000;
+            ASSERT_TRUE(scene.frame());
+            ASSERT_TRUE(stats.crossfading.load());
+        }
+        pending = std::make_shared<SpanSet>(*pending);
+        pending->symbol = scenario == 3 ? "A" : "B";
+        pending->priceScale = scenario == 3 ? 100 : 1'000'000;
+        frame.spans = pending;
+        if (scenario != 1) frame.tickUnits = int64_t(5 * pending->priceScale); // target $5
+        const auto beforeSwitch = stats.rebins.load(), errors = stats.errors.load();
+
+        // At the same price, a foreign picture can draw its existing rows as-is.
+        ASSERT_TRUE(scene.frame());
+        EXPECT_EQ(stats.rebins.load(), beforeSwitch);
+        EXPECT_EQ(stats.errors.load(), errors);
+        EXPECT_EQ(stats.loadingSlots.load(), 0u);
+        ASSERT_FALSE(stats.segments().empty());
+        EXPECT_EQ(stats.segments().front().kind, HeatmapTileStats::Segment::Span);
+
+        frame.view.priceLo = 99'900;
+        frame.view.priceHi = 100'100;
+        testing::internal::CaptureStderr();
+        const bool rendered = scene.frame();
+        const std::string warnings = testing::internal::GetCapturedStderr();
+        ASSERT_TRUE(rendered) << scene.error.toStdString();
+        EXPECT_EQ(warnings.find("native rows exceed int32"), std::string::npos) << warnings;
+        EXPECT_EQ(stats.errors.load(), errors);
+        EXPECT_EQ(stats.rebins.load(), beforeSwitch);
+        EXPECT_FALSE(stats.holding.load());
+        EXPECT_TRUE(stats.drawnIds().empty());
+        EXPECT_GT(stats.loadingSlots.load(), 0u);
+        for (const auto &segment : stats.segments())
+            EXPECT_EQ(segment.kind, HeatmapTileStats::Segment::Loading) << "no old-symbol span, even in a fade";
+        // Repeated pending frames must not resurrect the incompatible slot fallback.
+        ASSERT_TRUE(scene.frame());
+        EXPECT_EQ(stats.errors.load(), errors);
+        EXPECT_GT(stats.loadingSlots.load(), 0u);
+        for (const auto &segment : stats.segments()) EXPECT_EQ(segment.kind, HeatmapTileStats::Segment::Loading);
+    }
+}
+
 // A raised GPU cap is new free bytes even when nothing moves: the
 // node reports it, so suppressed prefetch can come back.
 TEST(HeatmapTileNodeScene, ARaisedCapIsReportedWithNothingMoving) {

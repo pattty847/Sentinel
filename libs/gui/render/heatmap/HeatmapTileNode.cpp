@@ -91,6 +91,7 @@ struct HeatmapTileNode::Bin {
     SpanId span;
     int64_t tickUnits = 0;
     recording::SizeScale outputScale;
+    double priceScale = 0; // the source domain in which tickUnits was chosen
     double tick = 0;
     std::array<uint64_t, kMaxSpanSources> passes{};
     uint8_t passCount = 0;
@@ -465,9 +466,15 @@ bool HeatmapTileNode::rowsCover(const Bin &bin) const {
     return first >= bin.grid.firstBin && end <= bin.grid.firstBin + int64_t(bin.grid.rows);
 }
 
+bool HeatmapTileNode::canRebinRetained(const std::string &symbol, double priceScale, const Frame &frame) {
+    if (frame.spans) return symbol == frame.spans->symbol && priceScale == frame.spans->priceScale;
+    return frame.live && symbol == frame.live->symbol && priceScale == frame.live->resolution.priceScale;
+}
+
 // Bins the rows around the view (one view height each side) into the bin's
 // blocks: the first source, then each finer source as a fill pass.
 bool HeatmapTileNode::binRows(Bin &bin, QRhiCommandBuffer *cb) {
+    if (!canRebinRetained(bin.span.symbol, bin.priceScale, frame_)) return false;
     const auto started = std::chrono::steady_clock::now();
     const ViewWindow view = binExtent();
     const double span = view.priceHi - view.priceLo;
@@ -583,6 +590,7 @@ HeatmapTileNode::Bin *HeatmapTileNode::binFor(const SpanRef &ref, int64_t tickUn
     if (!count || tickUnits <= 0 || !indexed_) return nullptr;
     for (const auto &bin : bins_) {
         if (bin->live || bin->span != ref.span->id || bin->tickUnits != tickUnits || bin->passCount != count ||
+            bin->priceScale != indexed_->priceScale ||
             bin->outputScale.floor != frame_.outputScale.floor ||
             bin->outputScale.codesPerOctave != frame_.outputScale.codesPerOctave ||
             !std::equal(passes.begin(), passes.begin() + count, bin->passes.begin()))
@@ -599,7 +607,8 @@ HeatmapTileNode::Bin *HeatmapTileNode::binFor(const SpanRef &ref, int64_t tickUn
     bin->span = ref.span->id;
     bin->tickUnits = tickUnits;
     bin->outputScale = frame_.outputScale;
-    bin->tick = fromUnits(tickUnits, indexed_->priceScale);
+    bin->priceScale = indexed_->priceScale;
+    bin->tick = fromUnits(tickUnits, bin->priceScale);
     bin->passes = passes;
     bin->passCount = count;
     bin->completeEndMs = completeEnd; // the passes identify their builds
@@ -1103,6 +1112,9 @@ void HeatmapTileNode::cancelPendingLive() {
 HeatmapTileNode::Bin *HeatmapTileNode::liveBinFor(int64_t tickUnits, QRhiCommandBuffer *cb) {
     if (!live_ || !liveCount_ || liveTfMs_ != frame_.tfMs || tickUnits <= 0 || liveEndMs_ <= liveStartMs_)
         return nullptr;
+    const double scale = live_->resolution.priceScale > 0 ? live_->resolution.priceScale
+                                                         : (indexed_ ? indexed_->priceScale : 100.0);
+    if (!canRebinRetained(live_->symbol, scale, frame_)) return nullptr;
     const int64_t tf = liveTfMs_;
     auto fading = [&](uint64_t id) {
         for (const auto &layer : fading_)
@@ -1114,6 +1126,7 @@ HeatmapTileNode::Bin *HeatmapTileNode::liveBinFor(int64_t tickUnits, QRhiCommand
     Bin *bin = nullptr;
     for (const auto &b : bins_)
         if (b->live && b->span.tfMs == tf && b->tickUnits == tickUnits && b->span.symbol == live_->symbol &&
+            b->priceScale == scale &&
             b->outputScale.floor == frame_.outputScale.floor &&
             b->outputScale.codesPerOctave == frame_.outputScale.codesPerOctave &&
             !fading(b->id)) {
@@ -1129,8 +1142,7 @@ HeatmapTileNode::Bin *HeatmapTileNode::liveBinFor(int64_t tickUnits, QRhiCommand
         fresh->span = {live_->symbol, tf, INT64_MIN};
         fresh->tickUnits = tickUnits;
         fresh->outputScale = frame_.outputScale;
-        const double scale = live_->resolution.priceScale > 0 ? live_->resolution.priceScale
-                                                              : (indexed_ ? indexed_->priceScale : 100.0);
+        fresh->priceScale = scale;
         fresh->tick = fromUnits(tickUnits, scale);
         fresh->grid.tfMs = tf;
         fresh->grid.displayTick = fresh->tick;
@@ -1340,6 +1352,18 @@ void HeatmapTileNode::prepare() {
     const SpanSet *set = frame_.spans.get();
     if (reindex_ || frame_.spans != indexedSet_) reindex();
     const bool keepDrawn = !retentionDisabled.load();
+
+    // Foreign pictures may only reuse their existing rows. Drop uncovered ones
+    // before transitions and slot fallback choose what to keep (including fades).
+    auto dropUncovered = [&](const Draw &d) {
+        const Bin *bin = findBin(d.bin);
+        return bin && !canRebinRetained(bin->span.symbol, bin->priceScale, frame_) && !rowsCover(*bin);
+    };
+    std::erase_if(held_, dropUncovered);
+    for (auto &layer : fading_) {
+        std::erase_if(layer.draws, dropUncovered);
+        if (layer.draws.empty()) layer.used = false;
+    }
 
     // 1. Residency: pins from the last picture, then uploads by rank.
     if (keepDrawn) {
