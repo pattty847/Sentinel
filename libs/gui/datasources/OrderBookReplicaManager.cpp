@@ -114,9 +114,8 @@ void OrderBookReplicaManager::subscribe(const QString& symbol) {
     m_bookVersions.erase(symbol.toStdString());
     if (wasStale) emit bookSnapshotStaleChanged(symbol, false);
 
-    // Initialize replica on snapshot for authoritative range. A replica kept from an
-    // earlier subscription stopped updating: cleared, so no book top derives from its
-    // stale levels before the new snapshot (it seeded the chart ~$600 off, 2026-10-02).
+    // Initialize on snapshot for the authoritative range. A repeated subscribe (e.g.
+    // reconnect) clears the still-active replica so its old top cannot seed the chart.
     std::string s = symbol.toStdString();
     if (auto it = m_replicaBooks.find(s); it == m_replicaBooks.end()) {
         m_replicaBooks.emplace(s, std::make_unique<LiveOrderBook>(s));
@@ -133,6 +132,15 @@ void OrderBookReplicaManager::unsubscribe(const QString& symbol) {
     m_pendingBookSnapshots.erase(symbol.toStdString());
     m_lastSnapshotRequestMs.erase(symbol.toStdString());
     m_bookVersions.erase(symbol.toStdString());
+    // A pending subscription can be abandoned without activating a replacement.
+    // Erase before withdrawal: MainWindow's synchronous update handler re-points
+    // the current ladder at getDirectLiveOrderBook's static empty book and stops
+    // its timer before another read. Retained GUI-thread readers must handle this
+    // withdrawal synchronously; DOM/Agent API readers borrow only within a call.
+    // Render mailboxes own copied rows; queued stream deliveries carry values and
+    // both receive handlers reject inactive symbols before replica lookup/creation.
+    m_replicaBooks.erase(symbol.toStdString());
+    emit liveOrderBookUpdated(symbol, {});
     const auto nowMs = QDateTime::currentMSecsSinceEpoch();
     scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);

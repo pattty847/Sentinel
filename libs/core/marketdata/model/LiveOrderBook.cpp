@@ -114,6 +114,8 @@ void LiveOrderBook::initialize(double min_price, double max_price, double tick_s
 
     size_t size = static_cast<size_t>(std::llround((max_price - min_price) / tick_size)) + 1;
 
+    // Re-snapshots reuse capacity, including when the band shrinks or tick coarsens.
+    // Only clear() or destruction releases that retained storage.
     m_bids.assign(size, 0.0);
     m_asks.assign(size, 0.0);
     m_bidPresent.assign((size + 63) / 64, 0);
@@ -135,14 +137,16 @@ void LiveOrderBook::initialize(double min_price, double max_price, double tick_s
 void LiveOrderBook::clear() {
     std::lock_guard<std::mutex> lock(m_mutex);
     ++m_epoch;
-    m_bids.clear();
-    m_asks.clear();
-    m_bidPresent.clear();
-    m_askPresent.clear();
-    m_bidBlockSum.clear();
-    m_askBlockSum.clear();
-    m_bidBlockDirty.clear();
-    m_askBlockDirty.clear();
+    // A cleared book is unconfigured; do not retain a previous fine-tick band's
+    // allocation when the next snapshot may need a much smaller grid.
+    std::vector<double>().swap(m_bids);
+    std::vector<double>().swap(m_asks);
+    std::vector<uint64_t>().swap(m_bidPresent);
+    std::vector<uint64_t>().swap(m_askPresent);
+    std::vector<double>().swap(m_bidBlockSum);
+    std::vector<double>().swap(m_askBlockSum);
+    std::vector<uint8_t>().swap(m_bidBlockDirty);
+    std::vector<uint8_t>().swap(m_askBlockDirty);
     m_min_price = m_max_price = m_tick_size = 0.0;
     m_nonZeroBidCount = m_nonZeroAskCount = 0;
     m_bestBidIndex = m_bestAskIndex = 0;

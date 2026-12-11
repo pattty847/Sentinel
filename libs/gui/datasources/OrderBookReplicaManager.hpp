@@ -33,6 +33,9 @@ public:
     void onL2UpdateReceivedAt(const QString& productId, const std::vector<BookLevelUpdate>& updates,
                              double tickSize, quint64 deliveryGeneration, qint64 nowMs,
                              uint64_t bookVersion = 0);
+    // GUI-thread borrow, valid until unsubscribe/destruction. Retained readers must
+    // synchronously reacquire on liveOrderBookUpdated (including unsubscribe's empty
+    // withdrawal), or detach before releasing their subscription.
     const LiveOrderBook& getDirectLiveOrderBook(const std::string& productId) const;
     bool isBookSnapshotStale(const QString& symbol) const;
     void processBookSnapshotDeadlines(qint64 nowMs);
