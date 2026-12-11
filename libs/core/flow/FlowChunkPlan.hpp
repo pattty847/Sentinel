@@ -22,6 +22,9 @@ struct PlannedFlowChunk {
 };
 bool validWant(const FlowChunkWant&);
 size_t flowChunkEstimate(const protocol::chunks::Key&);
+// Composition supplies a readable-body predicate; fetch planning omits it so
+// advertised coarse chunks are still requested while finer bodies are drawn.
 std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant&, const protocol::chunks::Availability&,
-    const std::function<size_t(const protocol::chunks::Key&)>& estimate, size_t paddingBudget = 32ull << 20);
+    const std::function<size_t(const protocol::chunks::Key&)>& estimate, size_t paddingBudget = 32ull << 20,
+    const std::function<bool(const protocol::chunks::Key&)>& usable = {});
 }
