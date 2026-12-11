@@ -1,7 +1,6 @@
 #include "HeatmapSettingsModel.hpp"
 #include "SentinelLogging.hpp"
 #include <QDateTime>
-#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -39,11 +38,19 @@ QString validateBudgets(const HeatmapBudgets &b) {
 HeatmapSettingsModel::HeatmapSettingsModel(HeatmapSettingsStore &store, QString chartId, ClientHeatmapConfig defaults,
                                            QObject *parent, bool readableAgentHostDefaults)
     : QObject(parent), store_(store), chartId_(std::move(chartId)), defaults_(std::move(defaults)),
-      readableAgentHostDefaults_(readableAgentHostDefaults) {
+      readableAgentHostDefaults_(readableAgentHostDefaults), unsavedRangeWarningTimer_(this) {
     settings_ = store_.load(chartId_, defaults_);
     store_.removeLegacySensitivity(chartId_);
     settings_.sensitivityReady = false;
     budgets_ = store_.loadBudgets(defaults_);
+    unsavedRangeWarningTimer_.setSingleShot(true);
+    unsavedRangeWarningTimer_.setInterval(10'000);
+    connect(&unsavedRangeWarningTimer_, &QTimer::timeout, this, [this] {
+        if (activeSymbol_.empty() || activeRangeSaved_) return;
+        sLog_Warning("Heatmap range unsaved symbol=" << activeSymbol_
+                      << " reason=" << (userEditedRange_ ? "pending_user_edit" :
+                                         currentPrice_ > 0 ? "waiting_for_visible_liquidity" : "waiting_for_price_or_liquidity"));
+    });
 }
 
 void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
@@ -67,13 +74,12 @@ void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
         settings_.sensitivityReady = inheritPendingEdit;
         userEditedRange_ = inheritPendingEdit;
     }
+    if (symbol.empty()) {
+        unsavedRangeWarningTimer_.stop();
+    } else {
+        unsavedRangeWarningTimer_.start();
+    }
     emit changed(false);
-    if (!symbol.empty()) QTimer::singleShot(10'000, this, [this, symbol] {
-        if (activeSymbol_ != symbol || activeRangeSaved_) return;
-        sLog_Warning("Heatmap range unsaved symbol=" << symbol
-                      << " reason=" << (userEditedRange_ ? "pending_user_edit" :
-                                         currentPrice_ > 0 ? "waiting_for_visible_liquidity" : "waiting_for_price_or_liquidity"));
-    });
 }
 
 void HeatmapSettingsModel::notePrice(const std::string &symbol, double price) {

@@ -14,6 +14,7 @@
 #include "HeatmapSourceController.hpp"
 #include <QObject>
 #include <QStringList>
+#include <QTimer>
 #include <functional>
 
 namespace heatmap {
@@ -92,6 +93,7 @@ private:
     std::function<double()> currentPriceProvider_;
     std::function<std::optional<VisibleLiquidity>(const std::string &)> visibleLiquidity_;
     std::function<bool(const HeatmapBudgets &)> budgetSink_;
+    QTimer unsavedRangeWarningTimer_;
 };
 
 // Bounds the Budgets tab and setBudgets enforce (HeatmapSettingsStore::loadBudgets).
