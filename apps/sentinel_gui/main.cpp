@@ -14,8 +14,6 @@ This version modularizes startup logic for maintainability and clarity.
 #include "UnifiedGridRenderer.h"
 #include "models/TimeAxisModel.hpp"
 #include "models/PriceAxisModel.hpp"
-#include "render/CandlestickBatched.hpp"
-#include "render/CandlestickOverlayItem.hpp"
 #include "render/AlgoOverlayRenderer.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
 #include "render/PaperTradeOverlayRenderer.hpp"
@@ -90,11 +88,6 @@ void registerMetaTypesAndQml() {
     qmlRegisterType<AlgoOverlayRenderer>("Sentinel", 1, 0, "AlgoOverlayRenderer");
     qmlRegisterType<PaperTradeOverlayModel>("Sentinel", 1, 0, "PaperTradeOverlayModel");
     qmlRegisterType<PaperTradeOverlayRenderer>("Sentinel", 1, 0, "PaperTradeOverlayRenderer");
-
-    // Shared candle QML types used by production charts.
-    qmlRegisterModule("Sentinel.Charts", 1, 0);
-    qmlRegisterType<CandlestickBatched>("Sentinel.Charts", 1, 0, "CandlestickBatched");
-    qmlRegisterType<CandlestickOverlayItem>("Sentinel.Charts", 1, 0, "CandlestickOverlayItem");
 }
 
 // --- Main application entrypoint ---

@@ -12,6 +12,7 @@
 #include <QQmlEngine>
 #include <QCoreApplication>
 #include <QVariant>
+#include <mutex>
 
 QmlSceneController::QmlSceneController(QQuickView* qquickView) 
     : m_qquickView(qquickView) {
@@ -19,14 +20,13 @@ QmlSceneController::QmlSceneController(QQuickView* qquickView)
 
 void qml_register_types_Sentinel_Charts();
 
+void registerSentinelChartsTypes() {
+    static std::once_flag registration;
+    std::call_once(registration, qml_register_types_Sentinel_Charts);
+}
+
 static void addSentinelChartsImportPath(QQmlEngine* engine) {
     if (!engine) return;
-
-    static bool registered = false;
-    if (!registered) {
-        qml_register_types_Sentinel_Charts();
-        registered = true;
-    }
 
     engine->addImportPath("qrc:/qt/qml");
 

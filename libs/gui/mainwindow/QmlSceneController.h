@@ -14,6 +14,10 @@ Related: MainWindowGpu.cpp, UnifiedGridRenderer.h, ChartModeController.h.
 #include <QSGRendererInterface>
 #include <QString>
 
+// GUI-thread startup: register the complete module before creating any chart QML
+// engine, including an empty view whose scene will be loaded later. Safe to repeat.
+void registerSentinelChartsTypes();
+
 // Forward declarations
 class ChartModeController;
 class ThemeBridge;
