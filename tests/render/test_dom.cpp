@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFontInfo>
 #include <QImage>
 #include <QHeaderView>
 #include <QLabel>
@@ -1248,6 +1249,25 @@ TEST_F(DomDock, EveryHeaderTextFitsItsSectionAtTheDefaultFontAndWidths) {
         }
     }
     EXPECT_GT(volumeColumnsSeen, 0);
+
+    // A larger header font makes "Sell vol" wider than the normal volume sample.
+    // It must participate in the shared width even though "Buy vol" is shorter.
+    header->setStyleSheet({});
+    QFont largeFont(QStringLiteral("Menlo"));
+    largeFont.setPixelSize(40);
+    header->setFont(largeFont);
+    dock.resize(1600, 600);
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection));
+    ASSERT_FALSE(table->isColumnHidden(DomModel::Sells));
+    ASSERT_EQ(header->font().pixelSize(), 40);
+    ASSERT_TRUE(QFontInfo(header->font()).fixedPitch());
+    const QFontMetrics largeHeaderFont(header->font());
+    for (int col : {DomModel::Buys, DomModel::Sells, DomModel::Delta}) {
+        const QString text = model->headerData(col, Qt::Horizontal, Qt::DisplayRole).toString();
+        EXPECT_LE(largeHeaderFont.horizontalAdvance(text) + 8, header->sectionSize(col)) << text.toStdString();
+    }
+
     dock.setFont(QFont());
     qApp->setStyleSheet(previousStyle);
 }
