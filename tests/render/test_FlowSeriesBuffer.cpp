@@ -196,6 +196,15 @@ struct FlowDataSourceTest : testing::Test {
         net::post(*client().m_decodePool, [&] { done.set_value(); });
         done.get_future().wait(); settle();
     }
+    void receiveChunk(quint64 request, const w::Frame& frame) {
+        client().handleBinaryMessage(std::make_shared<std::vector<uint8_t>>(
+            heatmap::encodeChunkEnvelope(request, w::encode(frame))));
+        const auto done = std::make_shared<std::promise<void>>();
+        auto finished = done->get_future();
+        net::post(*client().m_decodePool, [done] { done->set_value(); });
+        ASSERT_EQ(finished.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+        settle();
+    }
     void checkDestructionOrder() {
         auto owned = std::make_unique<RemoteGridDataSource>("127.0.0.1", "1");
         bool serviceGone = false;
@@ -433,6 +442,118 @@ TEST_F(FlowDataSourceTest, WireLiveBarReachesFootprintBinning) {
     ASSERT_TRUE(chart::FlowFeed::bin(*out,*series,frame));
     ASSERT_EQ(out->barCount,1); ASSERT_EQ(out->cellCount,1);
     EXPECT_EQ(out->bars[0].delta,7); EXPECT_EQ(out->cells[0].askVol,7);
+}
+
+TEST_F(FlowDataSourceTest, RestartBucketReplacedAtSeal) {
+    ready();
+    int scenario = 0;
+    for (const bool rows : {true, false}) for (const bool partial : {false, true}) {
+        SCOPED_TRACE(testing::Message() << "rows=" << rows << " partial=" << partial);
+        // Each scenario has its own day, so neither cached chunks nor retired live
+        // ownership from another scenario can satisfy this demand.
+        const int64_t hour = T + scenario++ * D + 17 * H, tf = 5 * M, restart = hour + tf;
+        source.unsubscribeFlowLive(); settle(); requests();
+        source.subscribeFlowLive("BTC-USD", tf);
+        source.setFlowViewport("BTC-USD", tf, hour, hour + 3 * tf, -1, rows);
+        recording::FlowChunkStore::Snapshot availability;
+        availability.epoch = 1; availability.liveFromMs = hour;
+        const auto advertise = [&] {
+            client().chunkAvailabilityReceived(w::parseAvailability(
+                protocol::flowchunks::availability("coinbase:BTC-USD", availability)));
+            settle();
+        };
+        advertise();
+        const auto subscription = sub(); ASSERT_NE(subscription, 0u);
+        for (const auto& message : requests()) EXPECT_NE(message.at("type"), "chunk_request");
+        const auto sendLive = [&](int64_t time, int delta, bool complete, uint32_t revision) {
+            const auto bytes = f::encodeFlowBar(candle(time, tf, delta));
+            receive(Json{{"type", "flow_bar"}, {"schema_version", 1}, {"sub", subscription},
+                {"symbol", "BTC-USD"}, {"timeframe_ms", tf}, {"bucket_start_ms", time},
+                {"revision", revision}, {"complete", complete}, {"coverage", complete ? "complete" : "building"},
+                {"source", "live"}, {"price_scale", 1}, {"row_tick_units", 1}, {"encoding", "FLB1/base64"},
+                {"bar", QByteArray(reinterpret_cast<const char*>(bytes.data()), bytes.size()).toBase64().toStdString()}});
+        };
+        sendLive(hour, 2, true, 1);
+        sendLive(restart, 3, false, 99); // Only the 17:08:47 post-restart trade is in RAM.
+        sendLive(hour + 2 * tf, 7, true, 1);
+        MappingFrameContext frame;
+        frame.activeTimeframeMs = tf; frame.viewportValid = true;
+        frame.surfaceBounds = {0, 0, 300, 180}; frame.surfaceDpr = 1;
+        auto& raster = frame.raster;
+        raster.valid = true; raster.dpr = 1; raster.tick = 1; raster.tfMs = tf;
+        raster.rowPx = raster.rowPxF = 18; raster.colPx = raster.colPxF = 100;
+        raster.drawnStartMs = hour; raster.drawnEndMs = hour + 3 * tf;
+        raster.drawnMinPrice = 95; raster.drawnMaxPrice = 105;
+        raster.topF = raster.topRowIndex = 1890; raster.heightDev = 180; raster.widthDev = 300;
+        const auto check = [&](bool sealed) {
+            const auto* summary = source.flowBuffer(true).series(tf); ASSERT_NE(summary, nullptr);
+            ASSERT_TRUE(summary->bars.contains(restart));
+            const auto& record = summary->bars.at(restart);
+            EXPECT_EQ(record.source, sealed ? Source::Store : Source::Live);
+            EXPECT_EQ(record.complete, sealed && !partial);
+            EXPECT_EQ(summary->coverage.at(restart).status,
+                sealed ? (partial ? Status::Partial : Status::Complete) : Status::Building);
+            auto cvd = std::make_unique<chart::CvdSnapshot>();
+            chart::CvdFeed::build(*cvd, *summary, frame, chart::CvdReset::Day, SessionCalendar::Unit::Day);
+            ASSERT_EQ(cvd->series.count, 3);
+            const double deltas[] = {2, sealed ? 9.0 : 3.0, 7};
+            const double volumes[] = {2, sealed ? 13.0 : 3.0, 7};
+            double cumulative = 0;
+            for (int i = 0; i < 3; ++i) {
+                cumulative += deltas[i];
+                EXPECT_EQ(cvd->series.points[size_t(i)].timeMs, hour + i * tf);
+                EXPECT_DOUBLE_EQ(cvd->series.points[size_t(i)].value, cumulative);
+                EXPECT_TRUE(cvd->totals[size_t(i)].valid);
+                EXPECT_DOUBLE_EQ(cvd->totals[size_t(i)].delta, deltas[i]);
+                EXPECT_DOUBLE_EQ(cvd->totals[size_t(i)].volume, volumes[i]);
+            }
+            const auto* picture = source.flowBuffer().series(tf); ASSERT_NE(picture, nullptr);
+            if (!rows) { EXPECT_TRUE(picture->bars.empty()); return; }
+            auto footprint = std::make_unique<chart::FlowSnapshot>();
+            ASSERT_TRUE(chart::FlowFeed::bin(*footprint, *picture, frame));
+            ASSERT_EQ(footprint->barCount, 3); ASSERT_EQ(footprint->cellCount, 3);
+            EXPECT_EQ(footprint->bars[1].startMs, restart);
+            EXPECT_EQ(footprint->bars[1].delta, sealed ? 9 : 3);
+            const auto& cell = footprint->cells[size_t(footprint->bars[1].firstCell)];
+            EXPECT_EQ(cell.askVol, sealed ? 11 : 3); EXPECT_EQ(cell.bidVol, sealed ? 2 : 0);
+        };
+        ASSERT_NO_FATAL_FAILURE(check(false));
+        availability.levels[0] = {{hour, hour + H}};
+        advertise();
+        std::vector<Json> chunks;
+        for (const auto& message : requests()) {
+            EXPECT_NE(message.at("type"), "flow_live_subscribe");
+            if (message.at("type") == "chunk_request") chunks.push_back(message);
+        }
+        ASSERT_EQ(chunks.size(), 1u);
+        const auto& request = chunks.front();
+        EXPECT_EQ(request.at("instrument"), "coinbase:BTC-USD");
+        EXPECT_EQ(request.at("channel"), rows ? "flow.rows" : "flow.summary");
+        EXPECT_EQ(request.at("level_ms"), M); EXPECT_EQ(request.at("price_step"), rows ? 1 : 0);
+        EXPECT_EQ(request.at("starts"), Json::array({hour}));
+        auto sell = candle(hour + 7 * M, M, 2);
+        sell.buyVol = 0; sell.sellVol = 2; sell.delta = -2; sell.rows = {{0, 2, 0, 1, 0}};
+        const std::vector<f::FlowBar> bars{candle(hour, M, 2), candle(restart, M, 8), sell,
+            candle(hour + 8 * M, M, 3), candle(hour + 10 * M, M, 7)};
+        using Coverage = f::chunks::Status;
+        const std::vector<f::chunks::CoverageRun> coverage{{0, 5, Coverage::Complete},
+            {5, 10, partial ? Coverage::Partial : Coverage::Complete}, {10, 60, Coverage::Complete}};
+        const auto data = f::chunks::fromBars(bars, M, hour, 60, nullptr, {}, coverage);
+        w::Frame reply;
+        reply.key = {"coinbase:BTC-USD", rows ? "flow.rows" : "flow.summary", M, rows ? 1u : 0u, hour};
+        reply.epoch = 1; reply.endMs = reply.committedThroughMs = hour + H;
+        reply.payload = f::chunks::encode(data, !rows); reply.contentHash = w::contentHash(reply);
+        ASSERT_NO_FATAL_FAILURE(receiveChunk(request.at("req").get<quint64>(), reply));
+        ASSERT_NO_FATAL_FAILURE(check(true));
+        // A higher-revision queued preview must not reclaim sealed ownership.
+        sendLive(restart, 999, false, UINT32_MAX);
+        ASSERT_NO_FATAL_FAILURE(check(true));
+        EXPECT_EQ(sub(), subscription);
+        for (const auto& message : requests()) {
+            EXPECT_NE(message.at("type"), "chunk_request");
+            EXPECT_NE(message.at("type"), "flow_live_subscribe");
+        }
+    }
 }
 
 namespace {
