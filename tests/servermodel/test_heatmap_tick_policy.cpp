@@ -65,10 +65,10 @@ TEST(HeatmapTickPolicy, TemporaryTickMenusIntersectBuildablePresetsAtTheSymbolSc
               (std::vector<int64_t>{500, 1000, 2000, 2500, 5000, 10'000}));
     EXPECT_EQ(tickMenuPresetUnits("BTC-USD", 1000, manualPresetUnits({100}, 200'000)),
               (std::vector<int64_t>{1000, 2000, 5000, 10'000, 20'000, 25'000, 50'000, 100'000, 200'000}));
-    ManualTickMemory memory;
-    ASSERT_TRUE(memory.set("ETH-USD", kHourMs, 250));
-    EXPECT_EQ(memory.get("ETH-USD", kHourMs), 250) << "hidden saved ticks remain valid";
-    EXPECT_TRUE(isPresetUnits(250));
+    const auto coarse = manualPresetUnits({25'000}, 100'000);
+    bool fellBack = false;
+    EXPECT_EQ(tickMenuPresetUnits("ETH-USD", 100, coarse, &fellBack), coarse);
+    EXPECT_TRUE(fellBack) << "an empty allowlist intersection keeps a usable default";
 }
 
 TEST(HeatmapTickPolicy, ManualTickIsRememberedPerSymbolAndTimeframe) {

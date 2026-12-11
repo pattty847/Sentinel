@@ -9,8 +9,8 @@
 
 namespace chartheader {
 
-// The heatmap tick selector shows the locked preset; the preset list is what some loaded data can build (rule 4
-// option B). Disabled (with reason) while no chart is attached.
+// The heatmap tick selector shows the locked preset; the menu lists buildable
+// presets allowed for the symbol. Disabled (with reason) while no chart is attached.
 struct TickSelectorState {
     bool enabled = false;
     QString disabledReason;
@@ -20,6 +20,7 @@ struct TickSelectorState {
     double priceScale = 100;           // price units per price
     QString indicator;                 // veiled availability (empty: none)
     sentinel::PriceDisplayUnit unit;   // the symbol's display unit (PEPE: x1M)
+    bool shownBuildable = false;       // a saved tick hidden by the menu can still draw
     bool operator==(const TickSelectorState &) const = default;
     // The tick the selector shows: the locked preset.
     int64_t shownUnits() const { return manualUnits; }
@@ -31,8 +32,8 @@ QString tickText(int64_t units, double priceScale, sentinel::PriceDisplayUnit un
 QString fixedText(double value);
 
 // One entry of a preset list (the tick menu, the dialog's combo): only offered
-// presets are selectable; a shown value no loaded data builds (a locked Manual
-// tick) is listed in order, marked unavailable and disabled.
+// presets are selectable; a saved value outside the menu stays checked and
+// disabled, marked hidden if buildable or unavailable if no loaded data builds it.
 struct TickPresetEntry {
     int64_t units = 0;
     QString text;

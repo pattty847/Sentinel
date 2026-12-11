@@ -268,8 +268,15 @@ void LabItem::refreshPresets() {
             if (source.commonUnits > 0) finest = finest ? std::min(finest, source.commonUnits) : source.commonUnits;
     if (!finest) return;
     QVariantList offered;
-    for (const int64_t units : heatmap::tickMenuPresetUnits(symbol(), priceScale(),
-            heatmap::manualPresetUnits(snapshot_->resolution, finest * 1000)))
+    bool fellBack = false;
+    const auto presets = heatmap::tickMenuPresetUnits(symbol(), priceScale(),
+        heatmap::manualPresetUnits(snapshot_->resolution, finest * 1000), &fellBack);
+    if (fellBack && !tickMenuFallbackLogged_) {
+        tickMenuFallbackLogged_ = true;
+        sLog_Warning("lab tick menu: temporary list has no usable preset, using loaded presets symbol="
+                     << symbol() << " tfMs=" << tfMs());
+    }
+    for (const int64_t units : presets)
         offered.push_back(heatmap::fromUnits(units, priceScale()));
     if (offered != offeredTicks_) {
         offeredTicks_ = offered;

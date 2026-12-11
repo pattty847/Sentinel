@@ -144,6 +144,7 @@ public:
     // visible span (0 when none is decoded).
     double recentMidPrice() const;
     std::vector<int64_t> offeredTickUnits() const { return offered_; }
+    bool manualTickBuildable() const;
     QString resolutionIndicator() const;
     const HeatmapTileStats &tileStats() const { return *tileStats_; }
     // The stats every node of this layer writes (one object for the layer's life).
@@ -282,7 +283,9 @@ private:
     int64_t manualUnits_ = 0;
     ManualTickMemory tickMemory_;
     std::vector<int64_t> offered_;
+    std::vector<int64_t> presentGridCommonUnits_;
     int64_t finestBuildableUnits_ = 0;
+    bool tickMenuFallbackLogged_ = false;
     std::shared_ptr<const ResolutionSummary> presetResolution_; // keeps the scanned identity alive
     // Tick state (written in prepareFrame while the GUI thread is blocked).
     int64_t tickUnits_ = 0, postedTickUnits_ = -1;

@@ -2518,11 +2518,6 @@ TEST(DomGroup, DISABLED_BookUpdateCostBenchmark) {
 
 TEST(DomGroup, ChoicesAreTheHeatmapPresetsThatAreWholeMultiples) {
     const auto list = [](const dom::GroupChoices& c) { return std::vector<int64_t>(c.list().begin(), c.list().end()); };
-    EXPECT_EQ(list(dom::groupChoices(0.1, 110000, "BTC-USD")),
-              (std::vector<int64_t>{1, 10, 20, 50, 100, 200, 250, 500, 1000}));
-    EXPECT_EQ(list(dom::groupChoices(0.1, 110000, "ETH-USD")),
-              (std::vector<int64_t>{1, 10, 20, 50, 100, 200, 250, 500, 1000}));
-    EXPECT_EQ(list(dom::groupChoices(0.1, 110000, "SOL-USD")), list(dom::groupChoices(0.1, 110000)));
     EXPECT_EQ(list(dom::groupChoices(0.1, 110000)), (std::vector<int64_t>{1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000}));
     EXPECT_EQ(list(dom::groupChoices(0.1, 200)), (std::vector<int64_t>{1, 2, 5, 10, 20})); // 1% of the mid
     EXPECT_EQ(list(dom::groupChoices(0.3, 1000)), (std::vector<int64_t>{1}));
@@ -2720,10 +2715,6 @@ TEST_F(DomDock, GroupingMenuFixedPersistsAndLinkFollowsTheHeatmapTick) {
     QAction* dollar = nullptr;
     for (QAction* a : menu->actions()) if (a->text() == "1") dollar = a;
     ASSERT_NE(dollar, nullptr);
-    for (QAction* a : menu->actions()) {
-        EXPECT_NE(a->text(), "0.2");
-        EXPECT_NE(a->text(), "0.5");
-    }
     dollar->trigger();
     tick();
     EXPECT_EQ(dock.grouping(), OrderBookDock::Grouping::Fixed);
@@ -2761,12 +2752,12 @@ TEST_F(DomDock, GroupingMenuFixedPersistsAndLinkFollowsTheHeatmapTick) {
     EXPECT_FALSE(button->toolTip().contains("not a whole multiple"));
     dock.setHeatmapTick(15, 100); // not a whole multiple (heatmap layer off): nearest, said in the tooltip
     tick();
-    EXPECT_EQ(model->group(), 1); // nearest of native and the temporary BTC menu
+    EXPECT_EQ(model->group(), 2);
     EXPECT_TRUE(button->toolTip().contains("not a whole multiple")) << button->toolTip().toStdString();
     EXPECT_TRUE(button->toolTip().contains("0.15"));
     dock.setHeatmapTick(16, 100); // the same fallback size: the tooltip names the new tick
     tick();
-    EXPECT_EQ(model->group(), 1);
+    EXPECT_EQ(model->group(), 2);
     EXPECT_TRUE(button->toolTip().contains("0.16")) << button->toolTip().toStdString();
     dock.setGrouping(OrderBookDock::Grouping::Auto);
     tick();

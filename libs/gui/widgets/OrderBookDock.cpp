@@ -802,7 +802,7 @@ void OrderBookDock::updateGrouping(const LiveOrderBook& book)
         m_groupNative = native;
         m_autoHold.reset();
     }
-    m_choices = dom::groupChoices(native, bid > 0 && ask > 0 ? (bid + ask) / 2 : bid + ask, m_symbolId);
+    m_choices = dom::groupChoices(native, bid > 0 && ask > 0 ? (bid + ask) / 2 : bid + ask);
     int64_t group = 1;
     if (m_groupMode == Grouping::Fixed) {
         group = m_choices.nearest(m_fixedTick > 0 ? m_fixedTick / native : 1);

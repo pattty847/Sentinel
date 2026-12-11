@@ -2153,7 +2153,7 @@ TEST(HeatmapSettingsDialogTest, DeepOnlyHistoryOffersOnlyItsPresets) {
     }
 }
 
-TEST(HeatmapSettingsDialogTest, HiddenSavedEthTickStaysUnavailableInHeaderAndSettings) {
+TEST(HeatmapSettingsDialogTest, BuildableSavedEthTickStaysHiddenInHeaderAndSettings) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
@@ -2165,13 +2165,14 @@ TEST(HeatmapSettingsDialogTest, HiddenSavedEthTickStaysUnavailableInHeaderAndSet
     st.priceScale = 100;
     st.offeredUnits = heatmap::tickMenuPresetUnits("ETH-USD", 100,
         heatmap::manualPresetUnits(std::vector<int64_t>{10}, 10'000));
+    st.shownBuildable = true;
     dialog.setTickSelectorState(st);
     header.setTickSelectorState(st);
     emit header.controlsMenu()->aboutToShow();
-    EXPECT_EQ(header.presetText(), "$2.5 (unavailable)");
+    EXPECT_EQ(header.presetText(), "$2.5 (hidden)");
     auto *combo = child<QComboBox>(dialog, "manualTick");
     EXPECT_EQ(combo->currentData().toLongLong(), 250);
-    EXPECT_EQ(combo->currentText(), "$2.5 (unavailable)");
+    EXPECT_EQ(combo->currentText(), "$2.5 (hidden)");
     EXPECT_FALSE(qobject_cast<QStandardItemModel *>(combo->model())->item(combo->currentIndex())->isEnabled());
     bool found = false;
     for (QAction *preset : header.tickMenu()->findChildren<QAction *>("controlsTickPreset")) {
@@ -2179,6 +2180,7 @@ TEST(HeatmapSettingsDialogTest, HiddenSavedEthTickStaysUnavailableInHeaderAndSet
         found = true;
         EXPECT_TRUE(preset->isChecked());
         EXPECT_FALSE(preset->isEnabled());
+        EXPECT_EQ(preset->toolTip(), "Not in the menu for this symbol; still drawn from your saved setting.");
     }
     EXPECT_TRUE(found);
 }

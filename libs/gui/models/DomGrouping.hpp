@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <limits>
 #include <span>
-#include <string_view>
 
 namespace dom {
 // Coarsest row Auto and the fixed menu offer, in native levels (BTC 0.1 -> $100): a short
@@ -41,11 +40,10 @@ struct GroupChoices {
     // The choice closest to `group` by ratio (1 when empty); ties take the finer one.
     int64_t nearest(double group) const;
 };
-// Native (1) first, then heatmap tick presets that are whole multiples of the
-// native tick. BTC/ETH use the temporary W-0447 menu list; other symbols use
-// heatmap::presetLadderUnits. Cap at MaxGroup levels and, with a known mid,
-// MaxShareOfMid of it.
-GroupChoices groupChoices(double nativeTick, double mid, std::string_view symbol = {});
+// Native (1) first, then every heatmap tick preset ({1, 2, 2.5, 5} x 10^k,
+// heatmap::presetLadderUnits) that is a whole multiple of the native tick, at most
+// MaxGroup levels and, with a known mid, at most MaxShareOfMid of it.
+GroupChoices groupChoices(double nativeTick, double mid);
 
 // The integer m with x == m * unit within 1e-6 units; 0 if there is none (small ratios:
 // the preset list and the native tick's decimal digits, never the Link test).

@@ -93,17 +93,25 @@ inline std::span<const int64_t> allowedTickMenuPrices(std::string_view symbol) {
 // Intersect the temporary symbol list with presets buildable by loaded data.
 // The ladder and saved Manual ticks remain independent of this menu policy.
 inline std::vector<int64_t> tickMenuPresetUnits(std::string_view symbol, double priceScale,
-                                                 std::vector<int64_t> offered) {
+                                                 std::vector<int64_t> offered, bool *fellBack = nullptr) {
+    if (fellBack) *fellBack = false;
     const auto prices = allowedTickMenuPrices(symbol);
     if (prices.empty()) return offered;
     if (!std::isfinite(priceScale) || priceScale < 1 || priceScale != std::floor(priceScale) ||
-        priceScale > double(std::numeric_limits<int64_t>::max() / prices.back())) return {};
+        priceScale > double(std::numeric_limits<int64_t>::max() / prices.back())) {
+        if (fellBack && !offered.empty()) *fellBack = true;
+        return offered;
+    }
     const auto scale = int64_t(priceScale);
     std::vector<int64_t> filtered;
     filtered.reserve(prices.size());
     for (const int64_t price : prices) {
         const int64_t units = price * scale;
         if (std::binary_search(offered.begin(), offered.end(), units)) filtered.push_back(units);
+    }
+    if (filtered.empty() && !offered.empty()) {
+        if (fellBack) *fellBack = true;
+        return offered;
     }
     return filtered;
 }

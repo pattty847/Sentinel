@@ -1138,8 +1138,8 @@ void HeatmapSettingsDialog::applyBudgets() {
     else showStatus(QStringLiteral("Process budgets applied and saved"), false);
 }
 
-// Only offered presets are selectable; a shown value no loaded data builds (a locked
-// Manual tick) is the current item, marked unavailable and disabled; with nothing to
+// Only offered presets are selectable; a saved tick outside the menu stays current
+// and disabled, marked hidden or unavailable by the shared rules. With nothing to
 // list the combo shows emptyText and is disabled.
 static void fillTickPresetCombo(QComboBox *combo, const chartheader::TickSelectorState &state, const QString &emptyText) {
     const QSignalBlocker block(combo);

@@ -509,6 +509,53 @@ TEST(HeatmapTickChoice, RememberedManualTickWinsOverReferenceDefault) {
     }
 }
 
+TEST(HeatmapTickChoice, SavedEthOneHourTickSurvivesFilteredPresetRefresh) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("ETH-USD");
+    layer.setTimeframeMs(heatmap::kHourMs);
+    layer.setSurface(800, 800, 1);
+    heatmap::ManualTickMemory memory;
+    ASSERT_TRUE(memory.set("ETH-USD", heatmap::kHourMs, 250));
+    layer.setTickMemory(memory); // restoreTick loads the saved $2.50
+    layer.setReferencePrice(3'500); // a default would otherwise choose an allowed tick
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "ETH-USD";
+    snapshot->tfMs = heatmap::kHourMs;
+    snapshot->priceScale = 100;
+    snapshot->priceScaleKnown = true;
+    snapshot->resolution = {heatmap::kHourMs, 100, {{epoch, {{"test", heatmap::BucketState::Present,
+        {10}, 10, {{0, 100'000'000}}}}}}};
+    layer.chooseTickForTest(snapshot, {}, {double(epoch), double(epoch + heatmap::kHourMs), 3'490, 3'510});
+    EXPECT_EQ(layer.manualTickUnits(), 250);
+    EXPECT_EQ(layer.tickUnits(), 250);
+    EXPECT_TRUE(layer.manualTickBuildable());
+    const auto offered = layer.offeredTickUnits();
+    EXPECT_FALSE(offered.empty());
+    EXPECT_EQ(std::find(offered.begin(), offered.end(), 250), offered.end());
+    EXPECT_EQ(layer.state().value("manualTickUnits").toInteger(), 250);
+}
+
+TEST(HeatmapTickChoice, EmptyTemporaryMenuFallsBackToBuildablePresets) {
+    heatmap::gpu::HeatmapGpuLayer layer;
+    layer.setSymbol("ETH-USD");
+    layer.setTimeframeMs(heatmap::kHourMs);
+    layer.setSurface(800, 800, 1);
+    layer.setReferencePrice(3'500);
+    auto snapshot = std::make_shared<heatmap::SpanSet>();
+    snapshot->symbol = "ETH-USD";
+    snapshot->tfMs = heatmap::kHourMs;
+    snapshot->priceScale = 100;
+    snapshot->priceScaleKnown = true;
+    snapshot->resolution = {heatmap::kHourMs, 100, {{epoch, {{"test", heatmap::BucketState::Present,
+        {25'000}, 25'000, {{0, 100'000'000}}}}}}};
+    layer.chooseTickForTest(snapshot, {}, {double(epoch), double(epoch + heatmap::kHourMs), 3'000, 4'000});
+    const auto offered = layer.offeredTickUnits();
+    ASSERT_FALSE(offered.empty());
+    EXPECT_EQ(offered.front(), 25'000);
+    EXPECT_EQ(layer.manualTickUnits(), 25'000);
+    EXPECT_TRUE(layer.manualTickBuildable());
+}
+
 // Repeated live notifications of one immutable resolution must not rebuild the
 // preset menu. A finer source arriving later must still replace a coarse default.
 TEST(HeatmapTickChoice, PresetsReuseResolutionAndStillResolveLateData) {

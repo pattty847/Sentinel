@@ -164,6 +164,9 @@ state. The read does not create a historical fetch or subscription.
 changes the storage grid, BTC-USD offers $1, $2, $5, $10, $20, $25, $50, $100,
 $200 and ETH-USD offers the same list through $100; each is included only when
 loaded data can build it. Other symbols keep the full preset policy.
+If no tick in a temporary list is buildable, `offeredPresets` uses the original
+buildable list. A saved buildable tick outside the menu remains selected and is
+labelled hidden in the header and Settings tab.
 
 For walls, `from_ms`/`to_ms` or `startMs`/`endMs` select a half-open time range; the
 `from_ms`/`to_ms` form requires both bounds. Duplicate forms of one bound are an error.
