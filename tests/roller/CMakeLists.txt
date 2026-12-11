@@ -7,8 +7,12 @@ add_executable(test_shadow_roller test_shadow.cpp
     ../../apps/sentinel-server/SentinelServerApp.cpp
     ../../apps/sentinel-server/SentinelServerApp.hpp)
 target_link_libraries(test_shadow_roller PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)
-add_test(NAME ShadowRollerTests COMMAND test_shadow_roller)
+add_test(NAME ShadowRollerTests COMMAND test_shadow_roller --gtest_filter=-ShadowOracle.*)
 set_tests_properties(ShadowRollerTests PROPERTIES LABELS "roller" TIMEOUT 300)
+# Oracle replay uses only temporary journal files; keep it runnable without the
+# local sockets required by the shadow-worker fixture.
+add_test(NAME ShadowOracleTests COMMAND test_shadow_roller --gtest_filter=ShadowOracle.*)
+set_tests_properties(ShadowOracleTests PROPERTIES LABELS "roller" TIMEOUT 120)
 
 add_executable(test_roller_corrupt_blocks test_corrupt_blocks.cpp)
 target_link_libraries(test_roller_corrupt_blocks PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)

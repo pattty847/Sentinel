@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <tuple>
 #include "capture/CaptureVerifier.hpp"
 #include "metrics/MetricsRegistry.hpp"
 #include "metrics/MetricsHttpServer.hpp"
@@ -372,7 +373,9 @@ TEST(CorruptBlockPolicy, AlertResolvesAfterTwoHoursWithoutNewCorruption) {
 }
 
 #ifndef _WIN32
-TEST(CorruptBlockPolicy, ShadowWorkerCrossesDamagedDayWithoutRetry) {
+namespace {
+enum class ShadowDamage { PayloadCrc, HeaderCrc, Magic };
+void shadowWorkerCrossesDamagedDay(ShadowDamage damage, bool unsealed = false) {
     static int argc = 1;
     static char name[] = "test_corrupt_blocks";
     static char* argv[] = {name, nullptr};
@@ -383,7 +386,21 @@ TEST(CorruptBlockPolicy, ShadowWorkerCrossesDamagedDayWithoutRetry) {
     capture::FanoutConfig fc; fc.socketPath = qpath(root/"capture.sock");
     capture::CaptureFanout fanout(fc, {"BTC-USD"}, registry, [](const auto&) {});
     const auto p = fixture(root/"raw", true, [&](const auto& e) { fanout.publish(0, e); });
-    const auto scan = capture::scan(qpath(p)); corrupt(p, scan.index[75], false);
+    const auto scan = capture::scan(qpath(p));
+    ASSERT_GT(scan.index.size(), 75u);
+    if (damage == ShadowDamage::PayloadCrc) corrupt(p, scan.index[75], false);
+    else {
+        auto b = bytes(p);
+        b[scan.index[75].offset + (damage == ShadowDamage::HeaderCrc ? 44 : 0)] ^= 1;
+        // Exercise both the sealed index boundary and the bounded successor
+        // search used when framing has no trusted closing index.
+        if (unsealed) {
+            const auto &last = scan.index.back();
+            b.resize(last.offset + 48 + last.compressedBytes);
+        }
+        save(p, b);
+    }
+    const auto damagedBytes = bytes(p);
     registerJournalMetrics(registry, "BTC-USD"); const auto before = counter(registry);
     ShadowConfig c; c.enabled = true; c.from = "2027-01-01T00:00:00Z";
     c.journalRoot = (root/"raw").string(); c.outputRoot = (root/"shadow").string();
@@ -437,11 +454,57 @@ TEST(CorruptBlockPolicy, ShadowWorkerCrossesDamagedDayWithoutRetry) {
     EXPECT_GE(shadow.watermarks("BTC-USD", "near").minuteThroughMs, Epoch+Day+240'000);
     EXPECT_NE(registry.render().find("sentinel_roller_shadow_setup_failures_total{product=\"BTC-USD\"} 0\n"), std::string::npos);
     EXPECT_EQ(counter(registry), before+1);
+    // docs/ROLLER.md: damage ends observation at the previous complete record
+    // (74 s), skips the corrupt block, and only the 180 s snapshot restores it.
+    const auto partial = recording::Hmc2Store::readRange(root/"shadow", "BTC-USD", "near", Minute,
+                                                        Epoch+Minute, Epoch+180'000);
+    ASSERT_EQ(partial.size(), 1u);
+    EXPECT_EQ(partial.front().bucketStartMs, Epoch+Minute);
+    EXPECT_EQ(partial.front().observedMs, 14'000);
+    const auto recovered = recording::Hmc2Store::readRange(root/"shadow", "BTC-USD", "near", Minute,
+                                                          Epoch+180'000, Epoch+240'000);
+    ASSERT_EQ(recovered.size(), 1u);
+    EXPECT_EQ(recovered.front().observedMs, Minute);
+    const auto nextDay = recording::Hmc2Store::readRange(root/"shadow", "BTC-USD", "near", Minute,
+                                                        Epoch+Day, Epoch+Day+Minute);
+    ASSERT_EQ(nextDay.size(), 1u); // the worker crossed the unsealed segment and accepted the midnight snapshot
+    EXPECT_EQ(nextDay.front().observedMs, Minute);
     RollOptions o{root/"raw", root/"batch", "BTC-USD", Epoch, Epoch+Day+240'000}; roll(o);
     equalRange(o.outputRoot, root/"shadow", Epoch, o.toMs);
     const auto hours = diff(o.outputRoot, root/"shadow", "BTC-USD", "deep", Epoch, Epoch+Day, 3'600'000, true);
-    EXPECT_EQ(hours["mismatching"], 0); EXPECT_EQ(hours["matching"], 24);
+    // JournalReader::next treats a superseded file without its closing index
+    // as a gap. Per docs/ROLLER.md, observation ends at its last record (365 s)
+    // until the next snapshot (midnight), even though the 23:59:59 update is read.
+    // Only hour 00 then has observed minutes: [0,74) and [180,365) seconds.
+    // Strict diff counts hours missing on both sides as nonqualifying, not matches.
+    EXPECT_EQ(hours["mismatching"], 0);
+    EXPECT_EQ(hours["matching"], unsealed ? 1 : 24);
+    EXPECT_EQ(hours["nonqualifying"], unsealed ? 23 : 0);
+    if (unsealed) {
+        ASSERT_EQ(hours["minutes"].size(), 24u);
+        EXPECT_EQ(hours["minutes"][0]["result"], "match");
+        EXPECT_EQ(hours["minutes"][0]["observedA"], 259'000);
+        EXPECT_EQ(hours["minutes"][0]["observedB"], 259'000);
+    }
+    EXPECT_EQ(bytes(p), damagedBytes);
 }
+}
+TEST(CorruptBlockPolicy, ShadowWorkerCrossesDamagedDayWithoutRetry) {
+    shadowWorkerCrossesDamagedDay(ShadowDamage::PayloadCrc);
+}
+class CorruptFramingShadowWorker : public testing::TestWithParam<std::tuple<ShadowDamage, bool>> {};
+TEST_P(CorruptFramingShadowWorker, SkipsDamageAndRecoversLikeBatch) {
+    const auto [damage, unsealed] = GetParam();
+    shadowWorkerCrossesDamagedDay(damage, unsealed);
+}
+INSTANTIATE_TEST_SUITE_P(HeaderAndMagic, CorruptFramingShadowWorker,
+    testing::Combine(testing::Values(ShadowDamage::HeaderCrc, ShadowDamage::Magic), testing::Bool()),
+    [](const testing::TestParamInfo<CorruptFramingShadowWorker::ParamType>& info) {
+        const auto damage = std::get<0>(info.param);
+        const bool unsealed = std::get<1>(info.param);
+        return std::string(damage == ShadowDamage::HeaderCrc ? "HeaderCrc" : "Magic") +
+               (unsealed ? "Unsealed" : "Sealed");
+    });
 #endif
 
 TEST(CorruptBlockPolicy, MetricRegistrationSurvivesRepeatedAndReusedRegistries) {

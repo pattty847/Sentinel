@@ -1032,6 +1032,69 @@ TEST_F(ShadowTest, OracleAdvancesOnlyNewHour) {
   EXPECT_LT(second.at("columnsWritten").get<uint64_t>(),
             first.at("columnsWritten").get<uint64_t>() + 10);
 }
+// docs/ROLLER.md: deterministic resume preserves physical HMC2 bytes; missing
+// anchors fall back to snapshots, and unavailable historical books are not
+// invented. Retrying a completed range must preserve its durable output even
+// when the first remaining snapshot is beyond that range. No sockets needed.
+TEST(ShadowOracle, SnapshotFallbackPastEndPreservesDeterministicOutput) {
+  QTemporaryDir temp;
+  ASSERT_TRUE(temp.isValid());
+  const fs::path root = temp.path().toStdString();
+  constexpr int64_t Hour = 3'600'000;
+  const auto end = Epoch + 2 * Hour;
+  capture::WriterConfig config;
+  config.root = QString::fromStdString((root / "raw").string());
+  config.fsyncBlocks = 0;
+  capture::Writer writer(config, meta());
+  writer.append(record(0, snapshot()));
+  writer.flush();
+  const fs::path originalSnapshot = writer.currentPath().toStdString();
+  writer.sealSegment();
+  for (int64_t t = 30'000; t <= 2 * Hour + 300'000; t += 30'000)
+    writer.append(record(t, t == 2 * Hour + 120'000
+                                ? snapshot() : "{\"channel\":\"heartbeats\"}"));
+  writer.close();
+
+  const auto oracleAt = [&](const char *name) {
+    return root / name / "shadow-oracle" / Product / std::to_string(Epoch);
+  };
+  rollShadowOracleHour(root / "raw", root / "clean", Product, Epoch, end);
+  const auto expected = contents(oracleAt("clean"));
+  ASSERT_FALSE(expected.empty());
+  rollShadowOracleHour(root / "raw", root / "resumed", Product, Epoch, Epoch + Hour);
+  rollShadowOracleHour(root / "raw", root / "resumed", Product, Epoch, end);
+  const auto oracle = oracleAt("resumed");
+  ASSERT_EQ(contents(oracle), expected);
+  const auto checkpointPath = oracle / Product / "roller.json";
+  const auto checkpoint = load(checkpointPath);
+  ASSERT_EQ(checkpoint["days"][std::to_string(Epoch)]["committedThroughMs"], end);
+
+  ASSERT_TRUE(fs::remove(originalSnapshot)); // synthetic QTemporaryDir input only
+  ASSERT_GT(fs::remove_all(oracle / Product / "anchors"), 0u);
+  JournalReader remaining(root / "raw", Product);
+  ASSERT_FALSE(remaining.anchor(Epoch));
+  JournalFeed feed(Product);
+  std::optional<int64_t> firstSnapshotMs;
+  feed.onSnapshot = [&](int64_t, int64_t local, auto) { firstSnapshotMs = local; };
+  JournalRecord input;
+  while (!firstSnapshotMs && remaining.next(input)) feed.apply(input);
+  ASSERT_EQ(firstSnapshotMs, end + 120'000);
+  // The durable cursor still exists: this is snapshot fallback, not the
+  // oracle's separate corrupt-checkpoint reset path.
+  JournalReader cursor(root / "raw", Product, checkpoint.at("pos").get<JournalPos>());
+  ASSERT_TRUE(cursor.next(input));
+  ASSERT_EQ(input.pos, checkpoint.at("pos").get<JournalPos>());
+
+  const auto replay = rollShadowOracleHour(root / "raw", root / "resumed", Product, Epoch, end);
+  ASSERT_EQ(replay.at("days").size(), 1u);
+  const auto &day = replay.at("days").at(0);
+  EXPECT_FALSE(day.contains("anchorBoundaryMs"));
+  EXPECT_TRUE(day.contains("grid")); // the late fallback snapshot initialized the recorder
+  EXPECT_EQ(day.at("committedThroughMs"), end);
+  EXPECT_EQ(replay.at("columnsWritten"), 0);
+  EXPECT_EQ(contents(oracle), expected);
+  EXPECT_EQ(load(checkpointPath), checkpoint);
+}
 TEST_F(ShadowTest, CorruptOracleCheckpointResetsAndStillCompares) {
   writer->append(record(0, snapshot()));
   for (int64_t t = 30000; t <= 2 * 3600000 + 90000; t += 30000)
