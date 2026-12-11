@@ -22,7 +22,9 @@ struct LadderFeedPorts {
 
 // GUI thread. Every book update forwards the global top; while the ladder is on and
 // the chart exposed, it arms one coalescing timer that bins the replica onto the
-// drawn rows (native server-level indices) and posts a LadderSnapshot to the layer.
+// drawn display bins and posts a LadderSnapshot to the layer. A native level at
+// capture index i maps to bin floor((base server-level index + i) / group), where
+// group is the display tick divided by the server tick.
 // With the wall radar on it also tracks the rows (LadderTracker) and republishes every
 // radar interval while active, so ages advance on a quiet book. A side's wall reference
 // is the median size of its nonempty display bins among the kWallReferenceBins from its
