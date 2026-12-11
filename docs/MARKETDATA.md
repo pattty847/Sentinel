@@ -863,7 +863,7 @@ append is O(1); late executions use ordered insertion. Binary searches bound the
 render scan to the visible half-open time window. Individual quote notionals are
 filtered before layout: up to 4,096 qualifying trades draw separately; overflow
 uses side-specific 6 px bins, widening only if occupied bins exceed the circle cap
-(see [bubble display semantics](AGENT_API.md#trade-bubbles-gpu-chart)). Larger
+(see [trade bubbles](AGENT_API.md#trade-bubbles)). Larger
 circles draw before smaller ones. Layout scratch and QSG vertices are preallocated.
 Normal screen-sized fine grids use direct indexing; larger grids use avalanched
 integer cell keys (never masked `std::hash<double>` mantissa bits). Fine occupancy
