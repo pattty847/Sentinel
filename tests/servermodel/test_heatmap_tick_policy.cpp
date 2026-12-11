@@ -54,6 +54,23 @@ TEST(HeatmapTickPolicy, ManualOffersPresetsForAnyPartOfTheLoadedData) {
     EXPECT_TRUE(manualPresetUnits({}, 1000).empty());
 }
 
+TEST(HeatmapTickPolicy, TemporaryTickMenusIntersectBuildablePresetsAtTheSymbolScale) {
+    const auto all = manualPresetUnits({10}, 20'000);
+    EXPECT_EQ(tickMenuPresetUnits("BTC-USD", 100, all),
+              (std::vector<int64_t>{100, 200, 500, 1000, 2000, 2500, 5000, 10'000, 20'000}));
+    EXPECT_EQ(tickMenuPresetUnits("ETH-USD", 100, all),
+              (std::vector<int64_t>{100, 200, 500, 1000, 2000, 2500, 5000, 10'000}));
+    EXPECT_EQ(tickMenuPresetUnits("SOL-USD", 100, all), all);
+    EXPECT_EQ(tickMenuPresetUnits("ETH-USD", 100, manualPresetUnits({500}, 20'000)),
+              (std::vector<int64_t>{500, 1000, 2000, 2500, 5000, 10'000}));
+    EXPECT_EQ(tickMenuPresetUnits("BTC-USD", 1000, manualPresetUnits({100}, 200'000)),
+              (std::vector<int64_t>{1000, 2000, 5000, 10'000, 20'000, 25'000, 50'000, 100'000, 200'000}));
+    const auto coarse = manualPresetUnits({25'000}, 100'000);
+    bool fellBack = false;
+    EXPECT_EQ(tickMenuPresetUnits("ETH-USD", 100, coarse, &fellBack), coarse);
+    EXPECT_TRUE(fellBack) << "an empty allowlist intersection keeps a usable default";
+}
+
 TEST(HeatmapTickPolicy, ManualTickIsRememberedPerSymbolAndTimeframe) {
     ManualTickMemory memory;
     const int64_t minute = kMinuteMs, hour = kHourMs;

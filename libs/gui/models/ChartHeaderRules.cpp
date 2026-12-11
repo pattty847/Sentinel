@@ -44,8 +44,11 @@ std::vector<TickPresetEntry> tickPresetEntries(const TickSelectorState &state) {
         entry.units = u;
         entry.offered = u != shown || shownOffered;
         entry.current = u == shown;
-        entry.text = tickText(u, state.priceScale, state.unit) + (entry.offered ? QString() : QStringLiteral(" (unavailable)"));
-        if (!entry.offered) entry.toolTip = QStringLiteral("No loaded data builds this tick; its columns are veiled.");
+        const bool hidden = !entry.offered && state.shownBuildable;
+        entry.text = tickText(u, state.priceScale, state.unit) +
+            (entry.offered ? QString() : hidden ? QStringLiteral(" (hidden)") : QStringLiteral(" (unavailable)"));
+        if (hidden) entry.toolTip = QStringLiteral("Not in the menu for this symbol; still drawn from your saved setting.");
+        else if (!entry.offered) entry.toolTip = QStringLiteral("No loaded data builds this tick; its columns are veiled.");
         entries.push_back(std::move(entry));
     }
     return entries;

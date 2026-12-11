@@ -62,8 +62,8 @@ public:
                           QWidget *parent = nullptr);
     void setRenderer(UnifiedGridRenderer *renderer);
     // The chart's tick state, as the header shows it (HeatmapChartControls): the
-    // preset combo lists only the offered presets; a locked Manual tick no loaded
-    // data builds shows as the current value, marked unavailable.
+    // preset combo lists only offered presets; a saved tick outside the menu
+    // remains current, marked hidden if buildable or unavailable otherwise.
     void setTickSelectorState(const chartheader::TickSelectorState &state);
     // The TPO tab's Reset (the configured tpo.theme).
     void setTpoDefaults(const ClientTpoConfig &defaults) { m_tpoDefaults = defaults; }

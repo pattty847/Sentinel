@@ -133,6 +133,7 @@ private:
     double initialRowPx_ = 0, initialPriceSpan_ = 0, initialTimeSpanMs_ = 0;
     heatmap::ManualTickMemory tickMemory_;
     QVariantList offeredTicks_;
+    bool tickMenuFallbackLogged_ = false;
     uint64_t uploadBudget_ = kDefaultUploadBudgetBytes;
     uint64_t gpuCap_ = heatmap::HeatmapBudgets{}.gpuPerChart;
     // Tick state (written in updatePaintNode while the GUI thread is blocked).

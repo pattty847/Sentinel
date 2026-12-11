@@ -2153,6 +2153,38 @@ TEST(HeatmapSettingsDialogTest, DeepOnlyHistoryOffersOnlyItsPresets) {
     }
 }
 
+TEST(HeatmapSettingsDialogTest, BuildableSavedEthTickStaysHiddenInHeaderAndSettings) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    HeaderStripModel header;
+    chartheader::TickSelectorState st;
+    st.enabled = true;
+    st.manualUnits = 250; // saved ETH 1h $2.50
+    st.drawnUnits = 250;
+    st.priceScale = 100;
+    st.offeredUnits = heatmap::tickMenuPresetUnits("ETH-USD", 100,
+        heatmap::manualPresetUnits(std::vector<int64_t>{10}, 10'000));
+    st.shownBuildable = true;
+    dialog.setTickSelectorState(st);
+    header.setTickSelectorState(st);
+    emit header.controlsMenu()->aboutToShow();
+    EXPECT_EQ(header.presetText(), "$2.5 (hidden)");
+    auto *combo = child<QComboBox>(dialog, "manualTick");
+    EXPECT_EQ(combo->currentData().toLongLong(), 250);
+    EXPECT_EQ(combo->currentText(), "$2.5 (hidden)");
+    EXPECT_FALSE(qobject_cast<QStandardItemModel *>(combo->model())->item(combo->currentIndex())->isEnabled());
+    bool found = false;
+    for (QAction *preset : header.tickMenu()->findChildren<QAction *>("controlsTickPreset")) {
+        if (preset->data().toLongLong() != 250) continue;
+        found = true;
+        EXPECT_TRUE(preset->isChecked());
+        EXPECT_FALSE(preset->isEnabled());
+        EXPECT_EQ(preset->toolTip(), "Not in the menu for this symbol; still drawn from your saved setting.");
+    }
+    EXPECT_TRUE(found);
+}
+
 // Look reset includes the renderer's tone controls; TPO has
 // a reset to the configured tpo values.
 TEST(HeatmapSettingsDialogTest, ResetCoversRendererBackedControls) {
@@ -3400,8 +3432,11 @@ TEST_F(HeatmapChartUi, ReferenceDefaultAndPresetsFollowTheLoadedData) {
     const auto offered = layer().offeredTickUnits();
     ASSERT_FALSE(offered.empty());
     EXPECT_EQ(comboUnits(), offered);
+    const auto apiPresets = layer().state().value("offeredPresets").toArray();
+    ASSERT_EQ(apiPresets.size(), int(offered.size()));
+    for (int i = 0; i < apiPresets.size(); ++i) EXPECT_EQ(apiPresets[i].toInteger(), offered[size_t(i)]);
     EXPECT_EQ(offered.front(), 100);
-    for (const int64_t u : offered) EXPECT_EQ(u % 100, 0) << u;
+    EXPECT_EQ(offered, (std::vector<int64_t>{100, 200, 500, 1000, 2000, 2500, 5000, 10'000, 20'000}));
     // Zooming out coarsens only the drawn fallback; the header keeps the Manual choice.
     ugr->view()->setViewport(viewLo, viewHi, 95'000, 105'000);
     ASSERT_TRUE(settle()) << error.toStdString();

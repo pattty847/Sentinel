@@ -801,8 +801,8 @@ void HeaderStripModel::refreshTickEntry() {
 void HeaderStripModel::refreshTickMenu() {
     refreshTickEntry();
     m_tickMenu->clear();
-    // Every offered preset, plus a retained current tick that loaded data cannot
-    // build: it remains visible and checked, but cannot be selected.
+    // Every offered preset, plus a retained current tick outside the menu: it
+    // remains visible and checked, but cannot be selected here.
     for (const auto &entry : chartheader::tickPresetEntries(m_tick)) {
         QAction *preset = m_tickMenu->addAction(entry.text);
         preset->setObjectName("controlsTickPreset");

@@ -161,6 +161,8 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     tickKey_ = {};
     invalidateTickProposal();
     offered_.clear();
+    presentGridCommonUnits_.clear();
+    finestBuildableUnits_ = 0;
     presetResolution_.reset();
     emit presetsChanged();
     restoreTick();
@@ -179,6 +181,8 @@ void HeatmapGpuLayer::setTimeframeMs(int64_t tfMs) {
     postedTickUnits_ = -1;
     tickKey_ = {};
     offered_.clear();
+    presentGridCommonUnits_.clear();
+    finestBuildableUnits_ = 0;
     presetResolution_.reset();
     emit presetsChanged();
     restoreTick();
@@ -333,8 +337,13 @@ bool HeatmapGpuLayer::priceScaleCurrent() const {
 double HeatmapGpuLayer::minTimeSpanMs() const { return active_ && tfMs_ > 0 ? double(kMinZoomColumns) * double(tfMs_) : 0.0; }
 
 double HeatmapGpuLayer::finestOfferedTick() const {
-    if (!active_ || !priceScaleCurrent() || offered_.empty()) return 0.0;
-    return fromUnits(offered_.front(), priceScale());
+    if (!active_ || !priceScaleCurrent() || !finestBuildableUnits_) return 0.0;
+    return fromUnits(finestBuildableUnits_, priceScale());
+}
+
+bool HeatmapGpuLayer::manualTickBuildable() const {
+    return std::any_of(presentGridCommonUnits_.begin(), presentGridCommonUnits_.end(),
+                       [this](int64_t grid) { return buildsOn(manualUnits_, grid); });
 }
 
 void HeatmapGpuLayer::noteLimits() {
@@ -435,11 +444,27 @@ void HeatmapGpuLayer::refreshPresets() {
     presetResolution_ = std::move(resolution);
     int64_t finest = 0;
     const auto &summary = *presetResolution_;
+    presentGridCommonUnits_.clear();
     for (const auto &column : summary.columns)
         for (const auto &source : column.sources)
-            if (source.commonUnits > 0) finest = finest ? std::min(finest, source.commonUnits) : source.commonUnits;
+            if (source.commonUnits > 0) {
+                finest = finest ? std::min(finest, source.commonUnits) : source.commonUnits;
+                if (source.state == BucketState::Present && !source.bands.empty())
+                    presentGridCommonUnits_.push_back(source.commonUnits);
+            }
+    std::sort(presentGridCommonUnits_.begin(), presentGridCommonUnits_.end());
+    presentGridCommonUnits_.erase(std::unique(presentGridCommonUnits_.begin(), presentGridCommonUnits_.end()),
+                                  presentGridCommonUnits_.end());
     if (!finest) return;
-    auto offered = manualPresetUnits(summary, finest * 1000);
+    auto buildable = manualPresetUnits(presentGridCommonUnits_, finest * 1000);
+    finestBuildableUnits_ = buildable.empty() ? 0 : buildable.front();
+    bool fellBack = false;
+    auto offered = tickMenuPresetUnits(symbol_, snapshot_->priceScale, std::move(buildable), &fellBack);
+    if (fellBack && !tickMenuFallbackLogged_) {
+        tickMenuFallbackLogged_ = true;
+        sLog_Warning("heatmap tick menu: temporary list has no usable preset, using loaded presets symbol="
+                     << symbol_ << " tfMs=" << tfMs_ << " scale=" << snapshot_->priceScale);
+    }
     if (offered != offered_) {
         offered_ = std::move(offered);
         emit presetsChanged();
