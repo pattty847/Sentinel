@@ -24,7 +24,6 @@ class QSGGeometryNode;
 class QSGNode;
 class QSGOpacityNode;
 class QSGTransformNode;
-class TpoRootNode;
 // A TPO row's letter baseline (local px) for a cap centre `capMid` px above it: from the row's
 // snapped edges on a device pixel at rest (snapY), from its continuous edges while the price
 // scale is free, so the letter keeps its place in its cell either way.
@@ -190,6 +189,7 @@ private:
         double tpoShare = 0.0;
         tpo::Rgba buyColor, sellColor;
         bool annotate = false; // text is available: title block and level labels
+        qint64 atlasKey = 0;
         bool operator==(const LayoutKey&) const = default;
     };
 
@@ -264,6 +264,7 @@ private:
         int64_t sessionStartMs = 0;
         tpo::StyleModel look;
         QRectF bounds;
+        qint64 atlasKey = 0;
         bool operator==(const TagKey&) const = default;
     };
 
@@ -295,7 +296,7 @@ private:
     double m_tick = 0.0;     // price of one base row
     int64_t m_sceneTop = 0;  // absolute row just above every session's highest row
     std::map<int64_t, Session> m_sessions;
-    TpoRootNode* m_root = nullptr;
+    QSGNode* m_root = nullptr;
     QSGOpacityNode* m_opacity = nullptr;
     QSGClipNode* m_clip = nullptr;
     QSGNode* m_sessionsRoot = nullptr;

@@ -7,11 +7,13 @@
 #include <QSGMaterialShader>
 #include <QSGTexture>
 #include <QVector4D>
+#include <memory>
 #include <vector>
 
 #include "ChartTextPrimitives.hpp"
 
 class QQuickWindow;
+class ChartTextTexture;
 
 class ChartTextMaterial final : public QSGMaterial {
 public:
@@ -49,9 +51,6 @@ public:
     ~ChartTextNode() override;
 
     void setAtlas(const QImage& image, QQuickWindow* window);
-    // Use a texture owned elsewhere (several nodes sharing one atlas upload).
-    // The node never deletes a shared texture.
-    void setSharedAtlasTexture(QSGTexture* texture);
     void setColor(const QColor& color);
     void setPxRange(float pxRange);
     void setSdfBias(float sdfBias);
@@ -63,17 +62,23 @@ public:
     void reserve(int glyphs);
     int capacityGlyphs() const { return m_capacityGlyphs; } // tests
     bool hasTexture() const { return m_texture != nullptr; } // tests
+    quint64 atlasPixelComparisons() const; // tests: full image comparisons by this upload
     bool vertexIsZero(int glyphIndex) const;                  // tests: the glyph's six vertices
+    // Retain geometry across withdrawal/invalidation, but never submit a null sampler.
+    bool isSubtreeBlocked() const override { return m_texture == nullptr; }
 
 private:
+    friend class ChartTextTexture;
+    void releaseAtlas();
+    void setTexture(QSGTexture* texture);
     void updateMaterial();
 
     QSGGeometry m_geometry;
     ChartTextMaterial m_material;
     QSGTexture* m_texture = nullptr;
-    bool m_ownsTexture = true;
+    std::shared_ptr<ChartTextTexture> m_atlasTexture;
+    qint64 m_imageKey = 0;
     int m_capacityGlyphs = 0;
     int m_lastGlyphs = 0;  // glyphs written last update (the zeroed tail starts there)
-    QSize m_atlasSize;
     QRectF m_texSubRect{0.0, 0.0, 1.0, 1.0};
 };
