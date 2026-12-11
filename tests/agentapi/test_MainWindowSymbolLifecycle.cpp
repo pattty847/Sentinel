@@ -26,7 +26,6 @@
 #include "UnifiedGridRenderer.h"
 #include "models/TimeAxisModel.hpp"
 #include "models/PriceAxisModel.hpp"
-#include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/AlgoOverlayRenderer.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
@@ -890,8 +889,7 @@ TEST(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     window.show(); // QT_QPA_PLATFORM=offscreen and the test's isolated QSettings.
     QCoreApplication::processEvents();
     ASSERT_EQ(view->status(), QQuickView::Ready);
-    // Startup tooltips emit unrelated ChartTheme binding warnings in this
-    // headless fixture. Catch new warnings caused by each layer transition.
+    // Catch warnings caused by each layer transition.
     QSignalSpy qmlWarnings(view->engine(), &QQmlEngine::warnings);
     quint64 lastFrameId = renderer->agentPort().rendered().second;
 
@@ -1290,10 +1288,6 @@ int main(int argc, char** argv) {
     qmlRegisterType<AlgoOverlayRenderer>("Sentinel", 1, 0, "AlgoOverlayRenderer");
     qmlRegisterType<PaperTradeOverlayModel>("Sentinel", 1, 0, "PaperTradeOverlayModel");
     qmlRegisterType<PaperTradeOverlayRenderer>("Sentinel", 1, 0, "PaperTradeOverlayRenderer");
-    qmlRegisterModule("Sentinel.Charts", 1, 0);
-    qmlRegisterType<CandlestickBatched>("Sentinel.Charts", 1, 0, "CandlestickBatched");
-    qmlRegisterType<CandlestickOverlayItem>("Sentinel.Charts", 1, 0, "CandlestickOverlayItem");
-    qmlRegisterType<VolumeBarOverlayItem>("Sentinel.Charts", 1, 0, "VolumeBarOverlayItem");
     QTemporaryDir settingsDir;
     isolatedSettingsPath = settingsDir.path();
     QSettings::setDefaultFormat(QSettings::IniFormat);
