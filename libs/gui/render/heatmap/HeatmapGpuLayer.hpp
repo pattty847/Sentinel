@@ -113,7 +113,8 @@ public:
     // Zoom-in floor: kMinZoomColumns columns of the timeframe (0 = none yet).
     static constexpr int kMinZoomColumns = 4;
     double minTimeSpanMs() const;
-    // The finest offered preset in price (a fact of the symbol's data; 0 = none yet): the chart's price zoom-in floor is a few of its rows.
+    // The finest buildable preset before menu filtering (0 = none yet): the chart's
+    // price zoom-in floor is a few of its rows.
     double finestOfferedTick() const;
     int64_t tfMs() const { return tfMs_; }
     const std::string &symbol() const { return symbol_; }
@@ -281,6 +282,7 @@ private:
     int64_t manualUnits_ = 0;
     ManualTickMemory tickMemory_;
     std::vector<int64_t> offered_;
+    int64_t finestBuildableUnits_ = 0;
     std::shared_ptr<const ResolutionSummary> presetResolution_; // keeps the scanned identity alive
     // Tick state (written in prepareFrame while the GUI thread is blocked).
     int64_t tickUnits_ = 0, postedTickUnits_ = -1;

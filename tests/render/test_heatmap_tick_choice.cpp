@@ -442,7 +442,7 @@ TEST(HeatmapTickChoice, FreshSymbolAndTimeframeUseTheReferencePreset) {
     layer.setSurface(800, 800, 1);
     for (const auto &[symbol, price, native, expected] : {
              std::tuple{"BTC-USD", 46'500.0, int64_t(100), int64_t(500)},
-             std::tuple{"ETH-USD", 3'500.0, int64_t(5), int64_t(50)},
+             std::tuple{"ETH-USD", 3'500.0, int64_t(5), int64_t(100)},
              std::tuple{"COARSE-USD", 46'500.0, int64_t(1000), int64_t(1000)}}) {
         layer.setSymbol(symbol);
         for (const int64_t tf : {minute, 5 * minute}) {

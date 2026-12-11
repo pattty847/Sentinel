@@ -268,7 +268,8 @@ void LabItem::refreshPresets() {
             if (source.commonUnits > 0) finest = finest ? std::min(finest, source.commonUnits) : source.commonUnits;
     if (!finest) return;
     QVariantList offered;
-    for (const int64_t units : heatmap::manualPresetUnits(snapshot_->resolution, finest * 1000))
+    for (const int64_t units : heatmap::tickMenuPresetUnits(symbol(), priceScale(),
+            heatmap::manualPresetUnits(snapshot_->resolution, finest * 1000)))
         offered.push_back(heatmap::fromUnits(units, priceScale()));
     if (offered != offeredTicks_) {
         offeredTicks_ = offered;

@@ -12,11 +12,13 @@
 #include "SparseColumns.hpp"
 #include "../servermodel/PriceLadder.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -73,6 +75,37 @@ inline int64_t toUnits(double price, double priceScale) {
 }
 inline double fromUnits(int64_t units, double priceScale) {
     return priceScale > 0 ? double(units) / priceScale : 0;
+}
+
+// Temporary menu policy until W-0447 redesigns the storage grid; delete then.
+// Prices are whole dollars so conversion to a symbol's integer price units is exact.
+inline std::span<const int64_t> allowedTickMenuPrices(std::string_view symbol) {
+    static constexpr std::array<int64_t, 9> btc{1, 2, 5, 10, 20, 25, 50, 100, 200};
+    static constexpr std::array<int64_t, 8> eth{1, 2, 5, 10, 20, 25, 50, 100};
+    static constexpr std::array<std::pair<std::string_view, std::span<const int64_t>>, 2> table{{
+        {"BTC-USD", btc}, {"ETH-USD", eth}
+    }};
+    for (const auto &[name, prices] : table)
+        if (symbol == name) return prices;
+    return {};
+}
+
+// Intersect the temporary symbol list with presets buildable by loaded data.
+// The ladder and saved Manual ticks remain independent of this menu policy.
+inline std::vector<int64_t> tickMenuPresetUnits(std::string_view symbol, double priceScale,
+                                                 std::vector<int64_t> offered) {
+    const auto prices = allowedTickMenuPrices(symbol);
+    if (prices.empty()) return offered;
+    if (!std::isfinite(priceScale) || priceScale < 1 || priceScale != std::floor(priceScale) ||
+        priceScale > double(std::numeric_limits<int64_t>::max() / prices.back())) return {};
+    const auto scale = int64_t(priceScale);
+    std::vector<int64_t> filtered;
+    filtered.reserve(prices.size());
+    for (const int64_t price : prices) {
+        const int64_t units = price * scale;
+        if (std::binary_search(offered.begin(), offered.end(), units)) filtered.push_back(units);
+    }
+    return filtered;
 }
 
 // Manual one-pixel fallback: retain the default switch margin independently of settings.

@@ -160,6 +160,11 @@ contains `connected`, `availabilityReady`, `committedCpuBytes`, and `chunkReques
 `null` if the service is absent. `ui` describes toolbar, telemetry and settings dialog
 state. The read does not create a historical fetch or subscription.
 
+`offeredPresets` is the same buildable tick list shown by the menu. Until W-0447
+changes the storage grid, BTC-USD offers $1, $2, $5, $10, $20, $25, $50, $100,
+$200 and ETH-USD offers the same list through $100; each is included only when
+loaded data can build it. Other symbols keep the full preset policy.
+
 For walls, `from_ms`/`to_ms` or `startMs`/`endMs` select a half-open time range; the
 `from_ms`/`to_ms` form requires both bounds. Duplicate forms of one bound are an error.
 Without bounds the query uses the visible time range and a price range extended by one

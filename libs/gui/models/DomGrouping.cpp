@@ -36,7 +36,7 @@ int64_t wholeMultiple(double x, double unit)
     return std::abs(ratio - double(m)) < 1e-6 ? m : 0;
 }
 
-GroupChoices groupChoices(double nativeTick, double mid)
+GroupChoices groupChoices(double nativeTick, double mid, std::string_view symbol)
 {
     GroupChoices out;
     out.groups[out.count++] = 1;
@@ -44,14 +44,29 @@ GroupChoices groupChoices(double nativeTick, double mid)
     // Integer price units in which the native tick is whole (the presets' units).
     double scale = 1;
     int64_t native = 0;
-    for (int d = 0; d <= 12 && native == 0; ++d, scale *= 10) native = wholeMultiple(nativeTick * scale, 1);
+    for (int d = 0; d <= 12; ++d) {
+        native = wholeMultiple(nativeTick * scale, 1);
+        if (native != 0) break;
+        scale *= 10;
+    }
     if (native == 0) return out;
-    for (const int64_t preset : heatmap::presetLadderUnits()) {
-        if (preset <= native || preset % native != 0) continue;
+    const auto allowedPrices = heatmap::allowedTickMenuPrices(symbol);
+    const auto addPreset = [&](int64_t preset) {
+        if (preset <= native || preset % native != 0) return true;
         const int64_t group = preset / native;
-        if (group > MaxGroup || (mid > 0 && double(group) * nativeTick > mid * MaxShareOfMid)) break;
-        if (out.count == GroupChoices::Capacity) break;
+        if (group > MaxGroup || (mid > 0 && double(group) * nativeTick > mid * MaxShareOfMid) ||
+            out.count == GroupChoices::Capacity) return false;
         out.groups[out.count++] = group;
+        return true;
+    };
+    if (!allowedPrices.empty()) {
+        for (const int64_t price : allowedPrices) {
+            if (price > std::numeric_limits<int64_t>::max() / int64_t(scale) ||
+                !addPreset(price * int64_t(scale))) break;
+        }
+    } else {
+        for (const int64_t preset : heatmap::presetLadderUnits())
+            if (!addPreset(preset)) break;
     }
     return out;
 }

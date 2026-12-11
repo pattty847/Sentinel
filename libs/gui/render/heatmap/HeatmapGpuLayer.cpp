@@ -161,6 +161,7 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     tickKey_ = {};
     invalidateTickProposal();
     offered_.clear();
+    finestBuildableUnits_ = 0;
     presetResolution_.reset();
     emit presetsChanged();
     restoreTick();
@@ -179,6 +180,7 @@ void HeatmapGpuLayer::setTimeframeMs(int64_t tfMs) {
     postedTickUnits_ = -1;
     tickKey_ = {};
     offered_.clear();
+    finestBuildableUnits_ = 0;
     presetResolution_.reset();
     emit presetsChanged();
     restoreTick();
@@ -333,8 +335,8 @@ bool HeatmapGpuLayer::priceScaleCurrent() const {
 double HeatmapGpuLayer::minTimeSpanMs() const { return active_ && tfMs_ > 0 ? double(kMinZoomColumns) * double(tfMs_) : 0.0; }
 
 double HeatmapGpuLayer::finestOfferedTick() const {
-    if (!active_ || !priceScaleCurrent() || offered_.empty()) return 0.0;
-    return fromUnits(offered_.front(), priceScale());
+    if (!active_ || !priceScaleCurrent() || !finestBuildableUnits_) return 0.0;
+    return fromUnits(finestBuildableUnits_, priceScale());
 }
 
 void HeatmapGpuLayer::noteLimits() {
@@ -439,7 +441,9 @@ void HeatmapGpuLayer::refreshPresets() {
         for (const auto &source : column.sources)
             if (source.commonUnits > 0) finest = finest ? std::min(finest, source.commonUnits) : source.commonUnits;
     if (!finest) return;
-    auto offered = manualPresetUnits(summary, finest * 1000);
+    auto buildable = manualPresetUnits(summary, finest * 1000);
+    finestBuildableUnits_ = buildable.empty() ? 0 : buildable.front();
+    auto offered = tickMenuPresetUnits(symbol_, snapshot_->priceScale, std::move(buildable));
     if (offered != offered_) {
         offered_ = std::move(offered);
         emit presetsChanged();
