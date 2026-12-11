@@ -34,6 +34,22 @@ public:
     ProfileSnapshot compose(const sentinel::profile::Grid&, const std::vector<sentinel::profile::ProfileSpec>&,
                             sentinel::flow::FlowChunkCache&, const std::function<bool()>& cancelled = {});
     size_t bytes() const { return bytes_; }
+    // client.mem, flow worker only: no allocation or locks. Slab bytes reuse the
+    // budget's capacity-based estimate (including source vectors/node overhead).
+    // The other fields count vector backing storage only, excluding map nodes,
+    // strings, shared_ptr controls, GUI snapshot shells and downstream geometry.
+    // Only cache-held bodies count; older snapshots retained externally are excluded.
+    struct MemoryApprox {
+        size_t slabBytes = 0, slabBudget = 0;
+        size_t foldedBytes = 0; // result timeCount/buy/sell, firstHour and revisions
+        size_t prefixBytes = 0; // same arrays, only prefixes distinct from their result
+        size_t periodBytes = 0; // ProfilePeriod vector and each period's RowRange vector
+        size_t liveRowBytes = 0, liveNotableBytes = 0; // retained live FlowBar vectors
+        size_t totalBytes() const {
+            return slabBytes + foldedBytes + prefixBytes + periodBytes + liveRowBytes + liveNotableBytes;
+        }
+    };
+    MemoryApprox approxMemory() const;
     // Naked levels are scanned only while on (off by default); the clock picks the finished
     // sessions (empty: the wall clock).
     void setLevels(bool on) { levels_ = on; }

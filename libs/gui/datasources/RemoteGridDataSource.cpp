@@ -63,7 +63,12 @@ RemoteGridDataSource::RemoteGridDataSource(const QString& host, const QString& p
     if (sentinel::logging::probeEnabled("client.mem")) { // no timer at all when the probe is off
         auto* memory = new QTimer(this);
         connect(memory, &QTimer::timeout, this,
-                [this] { logClientMemory(m_candles.candleBuffer(), m_flow.flowBuffer(), m_books.replicas()); });
+                [this] {
+                    logClientMemory(m_candles.candleBuffer(), m_flow.flowBuffer(), m_flow.flowBuffer(true),
+                                    m_books.replicas());
+                    m_profiles.sampleMemory();
+                });
+        connect(&m_profiles, &ProfileStreamController::memorySampled, this, &logProfileMemory);
         memory->start(5000);
     }
     connect(&m_client, &SentinelStreamClient::candleHistoryFailed, this,

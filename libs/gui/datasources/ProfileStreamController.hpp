@@ -41,8 +41,12 @@ public:
     void onFlowLiveDropped(quint64, const QString&, int64_t);
     ProfileSnapshotPtr snapshot() const { return snapshot_; }
     quint64 wantId() const { return wantId_; }
+    // Existing client.mem timer calls from GUI; only the worker reads the cache.
+    // Off: no queued work. On: at most one outstanding sample, returned as scalars.
+    void sampleMemory();
 signals:
     void profilesChanged();
+    void memorySampled(ProfileDataCache::MemoryApprox bytes);
 private:
     friend struct ProfileStreamControllerTest;
     void advance();
@@ -68,5 +72,6 @@ private:
     QTimer timer_, retry_;
     int retryMs_ = 100;
     bool levels_ = false;
+    bool memoryPending_ = false;
     bool configReady_ = false, availabilityReady_ = false, composing_ = false, dirty_ = false;
 };
