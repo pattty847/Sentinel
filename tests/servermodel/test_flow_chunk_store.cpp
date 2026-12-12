@@ -1245,15 +1245,16 @@ TEST_F(ChunkStoreTest, ServingWithdrawnFileInvalidatesCacheAndSameEpochInFlightR
     fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
     ASSERT_EQ(store.runPass().failed, 0u); recording::FlowChunkService service(store);
     protocol::chunks::Key key{Id, "flow.rows", Minute, 1, Epoch};
-    const auto inflight = service.serve(key); ASSERT_TRUE(inflight.bytes);
+    auto inflight = service.serve(key); ASSERT_TRUE(inflight.bytes);
     const auto hash = protocol::chunks::decode(*inflight.bytes).contentHash;
     const auto epoch = store.epoch(Id);
     { std::ofstream corrupt(store.filePath(Id, Epoch), std::ios::trunc); corrupt << "damaged"; }
     const auto refused = service.serve(key, hash); ASSERT_TRUE(refused.bytes);
     EXPECT_EQ(protocol::chunks::decode(*refused.bytes).error, protocol::chunks::Error::Unavailable);
-    EXPECT_EQ(service.stats().bytes, 0u); EXPECT_EQ(store.epoch(Id), epoch);
+    EXPECT_GE(service.stats().bytes, inflight.bytes->capacity()); EXPECT_EQ(store.epoch(Id), epoch);
     ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(store.epoch(Id), epoch);
     EXPECT_FALSE(service.admit(key, inflight, [] { ADD_FAILURE() << "withdrawn generation admitted"; }));
+    inflight.bytes.reset(); EXPECT_EQ(service.stats().bytes, 0u);
     const auto fresh = service.serve(key, hash); ASSERT_TRUE(fresh.bytes);
     EXPECT_EQ(protocol::chunks::decode(*fresh.bytes).kind, protocol::chunks::Kind::NotModified);
 }
@@ -1439,10 +1440,10 @@ TEST_F(ChunkStoreTest, SixteenDayInteriorUnrecordedIsRefusedAcrossRestart) {
 TEST_F(ChunkStoreTest, ServingCacheIsByteBoundedAndEvictsLeastRecentlyUsed) {
     fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
     ASSERT_EQ(store.runPass().failed, 0u);
-    recording::FlowChunkService service(store, 800);
+    recording::FlowChunkService service(store, 4096);
     protocol::chunks::Key key{Id, "flow.rows", Minute, 1, Epoch};
     for (int h = 0; h < 24; ++h) {
-        key.startMs = Epoch + h * Hour; ASSERT_TRUE(service.serve(key).bytes); EXPECT_LE(service.stats().bytes, 800u);
+        key.startMs = Epoch + h * Hour; ASSERT_TRUE(service.serve(key).bytes); EXPECT_LE(service.stats().bytes, 4096u);
     }
     EXPECT_GT(service.stats().evictions, 0u);
     const auto misses = service.stats().misses; service.serve(key); EXPECT_EQ(service.stats().misses, misses);
@@ -1504,3 +1505,124 @@ TEST_F(ChunkStoreTest, RewriteObservedMidPassIsRechecked) {
 }
 
 }
+
+namespace {
+TEST_F(ChunkStoreTest, WireCacheLargeCapacitySlackStaysWithinBudget) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    protocol::chunks::Key first{Id, "flow.rows", Minute, 1, Epoch};
+    recording::FlowChunkService tight(store), wide(store);
+    tight.beforeCacheForTest = [](auto& data) { std::vector<uint8_t>(data).swap(data); };
+    wide.beforeCacheForTest = [](auto& data) { data.reserve(data.size() * 2); };
+    const auto tightRows = tight.serve(first).bytes, wideRows = wide.serve(first).bytes;
+    first.channel = "flow.summary"; first.priceStep = 0;
+    const auto tightSummary = tight.serve(first).bytes, wideSummary = wide.serve(first).bytes;
+    const auto slack = wideRows->capacity() + wideSummary->capacity() - tightRows->capacity() - tightSummary->capacity();
+    EXPECT_EQ(wide.stats().bytes, tight.stats().bytes + slack);
+    constexpr size_t limit = 4096;
+    recording::FlowChunkService service(store, limit), oracle(store);
+    service.beforeCacheForTest = [](auto& bytes) { bytes.reserve(1024 * 1024); };
+    for (int h = 0; h < 24; ++h) {
+        protocol::chunks::Key key{Id, "flow.rows", Minute, 1, Epoch + h * Hour};
+        auto rows = service.serve(key).bytes; ASSERT_TRUE(rows);
+        EXPECT_EQ(*rows, *oracle.serve(key).bytes);
+        key.channel = "flow.summary"; key.priceStep = 0;
+        auto summary = service.serve(key).bytes; ASSERT_TRUE(summary);
+        EXPECT_EQ(*summary, *oracle.serve(key).bytes);
+        EXPECT_LE(rows->capacity() + summary->capacity(), service.stats().bytes);
+        EXPECT_LE(service.stats().bytes, limit);
+    }
+}
+TEST_F(ChunkStoreTest, WireCacheEvictedBorrowersRefundExactlyOnce) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    protocol::chunks::Key rowsKey{Id, "flow.rows", Minute, 1, Epoch};
+    auto summaryKey = rowsKey; summaryKey.channel = "flow.summary"; summaryKey.priceStep = 0;
+    recording::FlowChunkService probe(store); probe.serve(rowsKey);
+    const auto charge = probe.stats().bytes; ASSERT_GT(charge, 0u);
+    auto service = std::make_unique<recording::FlowChunkService>(store, charge, &metrics);
+    auto rows = service->serve(rowsKey).bytes, summary = service->serve(summaryKey).bytes;
+    auto second = service->serve(rowsKey).bytes; ASSERT_EQ(rows, second);
+    EXPECT_EQ(service->stats().bytes, charge);
+    auto next = rowsKey; next.startMs += Hour; service->serve(next);
+    EXPECT_EQ(service->stats().evictions, 2u);
+    EXPECT_EQ(service->stats().bytes, charge);
+    EXPECT_NE(metrics.render().find("sentinel_flow_chunk_cache_bytes " + std::to_string(charge) + "\n"), std::string::npos);
+    rows.reset(); EXPECT_EQ(service->stats().bytes, charge);
+    summary.reset(); const auto rowsCharge = service->stats().bytes;
+    EXPECT_GT(rowsCharge, 0u); EXPECT_LT(rowsCharge, charge);
+    std::thread release([held = std::move(second)]() mutable { held.reset(); }); release.join();
+    EXPECT_EQ(service->stats().bytes, 0u);
+    EXPECT_NE(metrics.render().find("sentinel_flow_chunk_cache_bytes 0\n"), std::string::npos);
+    rows = service->serve(rowsKey).bytes; ASSERT_TRUE(rows);
+    service.reset(); // outstanding sends also outlive the service safely
+    EXPECT_GT(protocol::chunks::decode(*rows).contentHash, 0u);
+    rows.reset();
+    EXPECT_NE(metrics.render().find("sentinel_flow_chunk_cache_bytes 0\n"), std::string::npos);
+}
+} // namespace
+
+namespace {
+TEST_F(ChunkStoreTest, WireCacheBorrowerPressurePreservesRemainingEntries) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    const auto varySize = [](protocol::chunks::Frame& frame) {
+        if (frame.key.channel != "flow.rows" || frame.key.startMs == Epoch + Hour) return;
+        // Opaque transport payload isolates large and small cache entries.
+        frame.payload.resize(4096);
+        uint32_t value = 17;
+        for (auto& byte : frame.payload) { value ^= value << 13; value ^= value >> 17; value ^= value << 5; byte = uint8_t(value); }
+    };
+    protocol::chunks::Key first{Id, "flow.rows", Minute, 1, Epoch};
+    auto small = first; small.startMs += Hour;
+    auto next = first; next.startMs += 2 * Hour;
+    recording::FlowChunkService probe(store); probe.beforeEncodeForTest = varySize;
+    probe.serve(first); probe.serve(small);
+    const auto limit = probe.stats().bytes;
+    recording::FlowChunkService service(store, limit); service.beforeEncodeForTest = varySize;
+    auto borrowed = service.serve(first).bytes; ASSERT_TRUE(borrowed);
+    service.serve(small);
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        service.serve(next);
+        const auto misses = service.stats().misses;
+        service.serve(small);
+        auto summary = small; summary.channel = "flow.summary"; summary.priceStep = 0;
+        service.serve(summary);
+        EXPECT_EQ(service.stats().misses, misses); // both retained entries must still hit
+        EXPECT_LE(service.stats().bytes, limit);
+    }
+}
+TEST_F(ChunkStoreTest, WireCacheRejectedEntriesAreNotCompacted) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    const protocol::chunks::Key key{Id, "flow.rows", Minute, 1, Epoch};
+    for (size_t limit : {0u, 1u}) {
+        recording::FlowChunkService service(store, limit);
+        const uint8_t* before = nullptr;
+        service.beforeCacheForTest = [&](auto& bytes) {
+            bytes.reserve(1 << 20);
+            if (protocol::chunks::decode(bytes).key.channel == "flow.rows") before = bytes.data();
+        };
+        const auto reply = service.serve(key); ASSERT_TRUE(reply.bytes);
+        EXPECT_EQ(reply.bytes->data(), before); EXPECT_EQ(reply.bytes->capacity(), 1u << 20);
+        EXPECT_EQ(service.stats().bytes, 0u);
+    }
+}
+TEST_F(ChunkStoreTest, WireCacheGaugeIsSharedAcrossServices) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    std::unique_ptr<recording::FlowChunkService> first, second;
+    ASSERT_NO_THROW(first = std::make_unique<recording::FlowChunkService>(store, 1 << 20, &metrics));
+    ASSERT_NO_THROW(second = std::make_unique<recording::FlowChunkService>(store, 1 << 20, &metrics));
+    auto& gauge = metrics.gauge("sentinel_flow_chunk_cache_bytes", "");
+    const protocol::chunks::Key key{Id, "flow.rows", Minute, 1, Epoch};
+    auto borrowed = first->serve(key).bytes; ASSERT_TRUE(borrowed);
+    second->serve(key);
+    EXPECT_EQ(gauge.value(), double(first->stats().bytes + second->stats().bytes));
+    first->serve(key); EXPECT_EQ(gauge.value(), double(first->stats().bytes + second->stats().bytes));
+    const auto secondCharge = second->stats().bytes;
+    first.reset(); EXPECT_GT(gauge.value(), double(secondCharge));
+    borrowed.reset(); EXPECT_EQ(gauge.value(), double(secondCharge));
+    second.reset(); EXPECT_EQ(gauge.value(), 0.0);
+}
+} // namespace

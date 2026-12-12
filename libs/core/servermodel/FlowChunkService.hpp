@@ -18,6 +18,7 @@ public:
     };
     struct Stats { uint64_t hits = 0, misses = 0, bytes = 0, evictions = 0; };
     // Store and its source owner outlive this service and all history jobs.
+    // If supplied, metrics also outlives all returned replies.
     explicit FlowChunkService(FlowChunkStore&, size_t cacheBytes = DefaultCacheBytes,
                               sentinel::metrics::MetricsRegistry* metrics = nullptr);
     Reply serve(const Key&, std::optional<uint64_t> haveHash = {});
@@ -31,6 +32,7 @@ public:
     auto fingerprint(const std::string& id) const { return store_.fingerprint(id); }
     Stats stats() const;
     std::function<void(protocol::chunks::Frame&)> beforeEncodeForTest;
+    std::function<void(std::vector<uint8_t>&)> beforeCacheForTest;
 private:
     struct Cache;
     FlowChunkStore& store_;

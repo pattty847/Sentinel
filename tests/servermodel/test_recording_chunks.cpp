@@ -22,6 +22,11 @@
 #include <limits>
 #include <thread>
 
+namespace recording {
+struct EncodedChunkLruTestAccess {
+    static size_t compactions(const EncodedChunkLru& cache) { return cache.compactions_; }
+};
+}
 namespace {
 using namespace recording;
 using namespace heatmap;
@@ -230,7 +235,13 @@ TEST_F(ChunkTest, RoundTripGapsGridChangesCoverageAndOpenSealedState) {
     EXPECT_THROW(encodeChunk(overClaim), std::invalid_argument);
     ChunkFrame other{ChunkKind::Chunk, second, chunkState(second, {epoch + 2*kHourMs, 0}, 1), b};
     auto otherWire = encodeChunk(other);
-    EncodedChunkLru cache(std::max(sealedWire.size(), otherWire.size()) + 10);
+    std::vector<uint8_t>(sealedWire).swap(sealedWire);
+    std::vector<uint8_t>(otherWire).swap(otherWire);
+    EncodedChunkLru probe(1024 * 1024);
+    probe.put(sealedWire);
+    const auto firstCharge = probe.bytes();
+    EncodedChunkLru otherProbe(1024 * 1024); otherProbe.put(otherWire);
+    EncodedChunkLru cache(std::max(firstCharge, otherProbe.bytes()));
     EXPECT_EQ(cache.bytes(), 0);
     EXPECT_THROW(cache.put(encoded), std::invalid_argument);
     cache.put(std::move(sealedWire)); EXPECT_TRUE(cache.get(first));
@@ -244,6 +255,7 @@ TEST_F(ChunkTest, RoundTripGapsGridChangesCoverageAndOpenSealedState) {
     EXPECT_EQ(decodeChunkEnvelope(response1).requestId, 1);
     EXPECT_EQ(decodeChunkEnvelope(response2).requestId, 2);
     EXPECT_TRUE(std::equal(response1.begin()+14, response1.end(), response2.begin()+14));
+    cached.reset();
     cache.put(std::move(otherWire)); EXPECT_FALSE(cache.get(first));
     EXPECT_EQ(cache.size(), 1);
     auto version = encoded; version[4] = 1; // v1 (layer codes) is refused, no shim
@@ -436,16 +448,20 @@ TEST_F(ChunkTest, SharedCacheReplacesByBytesAndRetainsBorrowedBuffers) {
     tooSmall.put(oldWire);
     EXPECT_EQ(tooSmall.bytes(), 0);
     EXPECT_EQ(tooSmall.size(), 0);
-    EncodedChunkLru cache(std::max(oldWire.size(), newWire.size()));
+    EncodedChunkLru oldProbe(1024 * 1024), newProbe(1024 * 1024);
+    oldProbe.put(oldWire); newProbe.put(newWire);
+    const auto oldCharge = oldProbe.bytes(), newCharge = newProbe.bytes();
+    // One permanently borrowed frame, one transient reader and the current entry.
+    EncodedChunkLru cache(3 * std::max(oldCharge, newCharge));
     cache.put(oldWire);
     auto borrowed = cache.get(key);
     ASSERT_TRUE(borrowed);
-    EXPECT_EQ(cache.bytes(), oldWire.size());
+    EXPECT_EQ(cache.bytes(), oldCharge);
     cache.put(newWire);
     ASSERT_TRUE(cache.get(key));
     EXPECT_NE(borrowed, cache.get(key));
     EXPECT_EQ(*borrowed, oldWire);
-    EXPECT_EQ(cache.bytes(), newWire.size());
+    EXPECT_EQ(cache.bytes(), oldCharge + newCharge);
     cache.put(oldWire);
     std::atomic_bool bad = false;
     std::thread readerThread([&] {
@@ -688,3 +704,85 @@ TEST(ChunkCodecLive, FullLatenessWindowAndFinalOnlyRolloverStayBounded) {
     EXPECT_FALSE(final.columns.columns.front().flags & kProvisional);
     EXPECT_EQ(bucketState(final.columns, epoch+60*kMinuteMs), BucketState::NotLoaded);
 }
+
+namespace {
+std::vector<uint8_t> cacheWire(int hour) {
+    const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch + hour * kHourMs};
+    SparseColumns columns{key.symbol, "deep", kMinuteMs, key.startMs, key.startMs + kHourMs};
+    columns.scannedRanges.push_back({key.startMs, key.startMs + kHourMs});
+    return encodeChunk({ChunkKind::Chunk, key, {true, key.startMs + kHourMs, 0}, columns});
+}
+TEST(ChunkWireCache, LargeCapacitySlackStaysWithinBudget) {
+    auto tight = cacheWire(0); std::vector<uint8_t>(tight).swap(tight);
+    auto wide = tight; wide.reserve(tight.size() * 2);
+    const auto slack = wide.capacity() - tight.capacity();
+    EncodedChunkLru tightCache(4096), wideCache(4096);
+    tightCache.put(tight); wideCache.put(std::move(wide));
+    EXPECT_EQ(wideCache.bytes(), tightCache.bytes() + slack); // un-compacted growth is charged too
+    constexpr size_t limit = 4096;
+    EncodedChunkLru cache(limit);
+    for (int h = 0; h < 32; ++h) {
+        auto wire = cacheWire(h); const auto expected = wire;
+        wire.reserve(1024 * 1024);
+        cache.put(std::move(wire));
+        const auto hit = cache.get(decodeChunk(expected).key);
+        ASSERT_TRUE(hit); EXPECT_EQ(*hit, expected);
+        size_t capacity = 0;
+        for (int n = 0; n <= h; ++n)
+            if (const auto retained = cache.get(decodeChunk(cacheWire(n)).key)) capacity += retained->capacity();
+        EXPECT_LE(capacity, limit);
+        EXPECT_LE(capacity, cache.bytes());
+        EXPECT_LE(cache.bytes(), limit);
+    }
+}
+TEST(ChunkWireCache, EvictedBorrowersRefundExactlyOnce) {
+    const auto wire = cacheWire(0), next = cacheWire(1);
+    const auto key = decodeChunk(wire).key;
+    EncodedChunkLru probe(1024 * 1024); probe.put(wire);
+    const auto charge = probe.bytes();
+    EncodedChunkLru cache(charge); cache.put(wire);
+    auto first = cache.get(key), second = cache.get(key);
+    ASSERT_TRUE(first); ASSERT_EQ(first, second);
+    cache.put(next);
+    EXPECT_EQ(cache.size(), 0u); EXPECT_EQ(cache.bytes(), charge);
+    EXPECT_EQ(*first, wire);
+    first.reset(); EXPECT_EQ(cache.bytes(), charge);
+    std::thread release([held = std::move(second)]() mutable { held.reset(); }); release.join();
+    EXPECT_EQ(cache.bytes(), 0u);
+    cache.put(wire); first = cache.get(key);
+    cache.put(wire); // replacement cannot forget a borrowed older allocation
+    EXPECT_EQ(cache.size(), 0u); EXPECT_EQ(cache.bytes(), charge);
+    first.reset(); EXPECT_EQ(cache.bytes(), 0u);
+    cache.put(wire); EXPECT_EQ(cache.bytes(), charge);
+}
+} // namespace
+
+namespace {
+TEST(ChunkWireCache, BorrowerPressurePreservesRemainingEntries) {
+    const auto makeLarge = [](int h) { auto wire = cacheWire(h); wire.reserve(wire.size() * 2); return wire; };
+    EncodedChunkLru largeProbe(1 << 20), smallProbe(1 << 20);
+    largeProbe.put(makeLarge(0)); smallProbe.put(cacheWire(1));
+    const auto limit = largeProbe.bytes() + smallProbe.bytes();
+    EncodedChunkLru cache(limit);
+    cache.put(makeLarge(0));
+    auto borrowed = cache.get(decodeChunk(cacheWire(0)).key); ASSERT_TRUE(borrowed);
+    cache.put(cacheWire(1));
+    for (int h : {2, 3}) {
+        cache.put(makeLarge(h));
+        EXPECT_FALSE(cache.get(decodeChunk(cacheWire(h)).key));
+        EXPECT_TRUE(cache.get(decodeChunk(cacheWire(1)).key));
+        EXPECT_EQ(cache.size(), 1u);
+        EXPECT_EQ(cache.bytes(), limit);
+    }
+    borrowed.reset(); EXPECT_EQ(cache.bytes(), smallProbe.bytes());
+}
+TEST(ChunkWireCache, RejectedEntriesAreNotCompacted) {
+    for (size_t limit : {0u, 1u}) {
+        EncodedChunkLru cache(limit);
+        auto wire = cacheWire(0); wire.reserve(1 << 20);
+        cache.put(std::move(wire));
+        EXPECT_EQ(cache.size(), 0u);
+        EXPECT_EQ(EncodedChunkLruTestAccess::compactions(cache), 0u);
+    }
+}
+} // namespace

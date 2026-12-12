@@ -852,7 +852,7 @@ std::shared_ptr<const std::vector<uint8_t>> RollupStore::cached(const ChunkKey& 
     for (auto it = cache_.begin(); it != cache_.end(); ++it) {
         if (!(it->key == key)) continue;
         if (it->identity != identity) {
-            cacheBytes_ -= it->wire->size();
+            cacheOwnedBytes_ -= it->charge;
             cache_.erase(it);
             return {};
         }
@@ -861,20 +861,28 @@ std::shared_ptr<const std::vector<uint8_t>> RollupStore::cached(const ChunkKey& 
     }
     return {};
 }
-void RollupStore::remember(const ChunkKey& key, uint64_t identity, std::shared_ptr<const std::vector<uint8_t>> wire) {
+void RollupStore::remember(const ChunkKey& key, uint64_t identity, std::shared_ptr<const std::vector<uint8_t>>& wire) {
+    const auto overhead = sizeof(CacheEntry) + 2 * sizeof(void*) + key.symbol.capacity() + key.source.capacity() + 2;
+    auto charge = WireCacheBudget::admissionCharge(wire, overhead);
     std::lock_guard lock(cacheMutex_);
-    if (wire->size() > options_.cacheBytes) return;
+    if (!cacheBytes_.canAdmit(options_.cacheBytes, charge, cacheOwnedBytes_)) return;
     for (auto it = cache_.begin(); it != cache_.end(); ++it)
         if (it->key == key) {
-            cacheBytes_ -= it->wire->size();
+            cacheOwnedBytes_ -= it->charge;
             cache_.erase(it);
             break;
         }
-    cacheBytes_ += wire->size();
-    cache_.push_front({key, identity, std::move(wire)});
-    while (cacheBytes_ > options_.cacheBytes) {
-        cacheBytes_ -= cache_.back().wire->size();
+    while (!cache_.empty() && cacheBytes_.bytes() > options_.cacheBytes - charge) {
+        if (!cacheBytes_.canAdmit(options_.cacheBytes, charge, cacheOwnedBytes_)) return;
+        cacheOwnedBytes_ -= cache_.back().charge;
         cache_.pop_back();
     }
+    if (cacheBytes_.bytes() > options_.cacheBytes - charge) return;
+    WireCacheBudget::compact(wire);
+    charge = WireCacheBudget::charge(wire, overhead);
+    if (charge > options_.cacheBytes || cacheBytes_.bytes() > options_.cacheBytes - charge) return;
+    wire = cacheBytes_.retain(std::move(wire), overhead);
+    cache_.push_front({key, identity, wire, charge});
+    cacheOwnedBytes_ += charge;
 }
 } // namespace recording

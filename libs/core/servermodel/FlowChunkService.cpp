@@ -1,13 +1,14 @@
 // Disk reads, 16-day assembly and compression run only on history workers.
 // Invalidation is synchronous with the store fence, including cached hashes.
 #include "FlowChunkService.hpp"
+#include "RecordingChunks.hpp"
 #include "SentinelLogging.hpp"
 
 namespace recording {
 namespace wire = protocol::chunks;
 struct FlowChunkService::Cache {
     using CacheKey = std::tuple<std::string, std::string, int64_t, int64_t, uint64_t, uint16_t>;
-    struct Entry { CacheKey key; Bytes bytes; wire::Frame header; FlowChunkStore::Stamp stamp; };
+    struct Entry { CacheKey key; Bytes bytes; wire::Frame header; FlowChunkStore::Stamp stamp; size_t charge = 0; };
     std::mutex mutex;
     using BuildKey = std::tuple<std::string, int64_t, int64_t>;
     std::mutex buildsMutex;
@@ -23,24 +24,25 @@ struct FlowChunkService::Cache {
     std::map<CacheKey, FlowChunkStore::Stamp> oversized; // bounded negative cache
     size_t limit;
     Stats stats;
+    WireCacheBudget budget;
+    size_t ownedBytes = 0; // sum of charges still in lru, under mutex
     std::list<Entry> lru;
     std::map<CacheKey, std::list<Entry>::iterator> index;
     sentinel::metrics::Counter *hits = nullptr, *misses = nullptr, *evictions = nullptr;
-    sentinel::metrics::Gauge* bytes = nullptr;
-    explicit Cache(size_t budget, sentinel::metrics::MetricsRegistry* m) : limit(budget) {
+    explicit Cache(size_t maxBytes, sentinel::metrics::MetricsRegistry* m)
+        : limit(maxBytes), budget(m ? &m->gauge("sentinel_flow_chunk_cache_bytes",
+              "Finished SCK1 allocated capacity and entry overhead, including evicted senders.") : nullptr) {
         if (!m) return;
         hits = &m->counter("sentinel_flow_chunk_cache_hits_total", "Finished SCK1 frame cache hits.");
         misses = &m->counter("sentinel_flow_chunk_cache_misses_total", "Finished SCK1 frame cache misses.");
         evictions = &m->counter("sentinel_flow_chunk_cache_evictions_total", "Finished SCK1 frames removed by the byte budget.");
-        bytes = &m->gauge("sentinel_flow_chunk_cache_bytes", "Finished SCK1 frame bytes resident in cache.");
     }
     static CacheKey key(const Key& k, uint64_t epoch) {
         return {k.instrument, k.channel, k.levelMs, k.startMs, epoch, wire::PayloadVersion};
     }
     void erase(std::list<Entry>::iterator it, bool budgetEviction = false) {
-        stats.bytes -= it->bytes->size();
+        ownedBytes -= it->charge;
         if (budgetEviction) { ++stats.evictions; if (evictions) evictions->inc(); }
-        if (bytes) bytes->set(double(stats.bytes));
         index.erase(it->key); lru.erase(it);
     }
     std::shared_ptr<std::mutex> buildLock(const Key& key) {
@@ -86,13 +88,30 @@ struct FlowChunkService::Cache {
         }
         ++stats.misses; if (misses) misses->inc(); return {};
     }
-    void put(Entry entry) {
+    void put(Entry& entry) {
+        // List and tree nodes, including both cache keys and the header's strings.
+        const auto strings = [](const CacheKey& k) { return std::get<0>(k).capacity() + std::get<1>(k).capacity() + 2; };
+        const auto overhead = sizeof(Entry) + sizeof(decltype(index)::value_type) + 6 * sizeof(void*) +
+            2 * strings(entry.key) + entry.header.key.instrument.capacity() + entry.header.key.channel.capacity() +
+            entry.header.message.capacity() + 3 + entry.header.payload.capacity();
+        auto charge = WireCacheBudget::admissionCharge(entry.bytes, overhead);
         std::lock_guard lock(mutex);
-        if (entry.bytes->size() > limit) return;
+        if (!budget.canAdmit(limit, charge, ownedBytes)) return;
         if (const auto old = index.find(entry.key); old != index.end()) erase(old->second);
-        while (stats.bytes > limit - entry.bytes->size()) erase(std::prev(lru.end()), true);
-        stats.bytes += entry.bytes->size(); if (bytes) bytes->set(double(stats.bytes));
-        lru.push_front(std::move(entry)); index.emplace(lru.front().key, lru.begin());
+        while (!lru.empty() && budget.bytes() > limit - charge) {
+            if (!budget.canAdmit(limit, charge, ownedBytes)) return;
+            erase(std::prev(lru.end()), true);
+        }
+        if (budget.bytes() > limit - charge) return;
+        WireCacheBudget::compact(entry.bytes);
+        charge = WireCacheBudget::charge(entry.bytes, overhead);
+        if (charge > limit || budget.bytes() > limit - charge) return;
+        entry.charge = charge;
+        entry.bytes = budget.retain(std::move(entry.bytes), overhead);
+        lru.push_front(entry);
+        try { index.emplace(lru.front().key, lru.begin()); }
+        catch (...) { lru.pop_front(); throw; }
+        ownedBytes += charge;
     }
 };
 FlowChunkService::FlowChunkService(FlowChunkStore& store, size_t budget, sentinel::metrics::MetricsRegistry* metrics)
@@ -102,7 +121,8 @@ FlowChunkService::FlowChunkService(FlowChunkStore& store, size_t budget, sentine
     });
 }
 FlowChunkService::Stats FlowChunkService::stats() const {
-    std::lock_guard lock(cache_->mutex); return cache_->stats;
+    std::lock_guard lock(cache_->mutex);
+    auto stats = cache_->stats; stats.bytes = cache_->budget.bytes(); return stats;
 }
 FlowChunkService::Bytes FlowChunkService::error(const Key& key, wire::Error code, std::string message) {
     wire::Frame f; f.kind = wire::Kind::Error; f.key = key; f.error = code;
@@ -174,7 +194,11 @@ FlowChunkService::Reply FlowChunkService::serve(const Key& key, std::optional<ui
                     if (beforeEncodeForTest) beforeEncodeForTest(frame);
                     frame.contentHash = wire::contentHash(frame);
                     Bytes bytes;
-                    try { bytes = std::make_shared<const std::vector<uint8_t>>(wire::encode(frame)); }
+                    try {
+                        auto encoded = wire::encode(frame);
+                        if (beforeCacheForTest) beforeCacheForTest(encoded);
+                        bytes = std::make_shared<const std::vector<uint8_t>>(std::move(encoded));
+                    }
                     catch (const std::invalid_argument&) {
                         if (frame.key.channel == key.channel) {
                             if (!current([] {})) return {};
@@ -188,11 +212,12 @@ FlowChunkService::Reply FlowChunkService::serve(const Key& key, std::optional<ui
                                            std::move(frame), *initial};
                 }
                 const auto wanted = key.channel == "flow.rows" ? 1u : 0u;
-                entry = built[wanted];
                 if (!current([&] {
-                    if (built[1-wanted]) cache_->put(std::move(*built[1-wanted]));
-                    cache_->put(std::move(*built[wanted]));
+                    if (built[1-wanted]) cache_->put(*built[1-wanted]);
+                    built[1-wanted].reset(); // the sibling has no sender to pin it
+                    cache_->put(*built[wanted]);
                 })) return {};
+                entry = std::move(built[wanted]); // senders must share the charged owner
             }
             if (have && *have == entry->header.contentHash) {
                 auto header = entry->header; header.kind = wire::Kind::NotModified;

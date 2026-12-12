@@ -164,6 +164,7 @@ private:
         ChunkKey key;
         uint64_t identity = 0;
         std::shared_ptr<const std::vector<uint8_t>> wire;
+        size_t charge = 0;
     };
     Options options_;
     Counters counters_;
@@ -181,7 +182,8 @@ private:
     uint64_t fallbackLogInsertions_ = 0;
     std::mutex cacheMutex_;
     std::list<CacheEntry> cache_;
-    size_t cacheBytes_ = 0;
+    WireCacheBudget cacheBytes_;
+    size_t cacheOwnedBytes_ = 0; // under cacheMutex_
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;
     bool woken_ = false;
@@ -209,6 +211,6 @@ private:
     Reply serveHour(const ChunkKey& key, const std::string& layer, Hmc2Reader& reader);
     Reply serveDay(const ChunkKey& key, const std::string& layer, Hmc2Reader& reader);
     std::shared_ptr<const std::vector<uint8_t>> cached(const ChunkKey& key, uint64_t identity);
-    void remember(const ChunkKey& key, uint64_t identity, std::shared_ptr<const std::vector<uint8_t>> wire);
+    void remember(const ChunkKey& key, uint64_t identity, std::shared_ptr<const std::vector<uint8_t>>& wire);
 };
 } // namespace recording
