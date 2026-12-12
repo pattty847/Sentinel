@@ -132,8 +132,10 @@ void ChartTextLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& cont
         [&] { if (axes) axes->submitAxisText(context.text, context.atlas, frame.context.itemBounds.width(),
                                             frame.context.itemBounds.height(), frame.context.rightGutterPx); },
         [&] {
+            const bool partialLadder = ladder_.drawing() && !ladder_.current().complete;
+            if (partialLadder) ladder_.submitLabels(frame, context);
             submitOverlayLabels(frame, context);
-            ladder_.submitLabels(frame, context);
+            if (!partialLadder) ladder_.submitLabels(frame, context);
         },
         [&](int stage) {
             if (context.profiler && stage < 2)
@@ -143,7 +145,17 @@ void ChartTextLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& cont
 
 void ChartTextLayer::submitOverlayLabels(const ChartFrame& frame, LayerNodeContext& context) {
     const auto cards = footprint_.cards();
-    heatmap_.submitLabels(frame, context, cards);
+    heatmapOcclusion_.clear();
+    if (ladder_.drawing() && !ladder_.current().complete) {
+        const auto& pills = ladder_.badges().pills();
+        if (heatmapOcclusion_.capacity() == 0)
+            heatmapOcclusion_.reserve(FlowSnapshot::kMaxBars + kMaxBadges + kEdgePills);
+        heatmapOcclusion_.insert(heatmapOcclusion_.end(), cards.begin(), cards.end());
+        for (const auto& pill : pills) heatmapOcclusion_.push_back(pill.rect);
+        heatmap_.submitLabels(frame, context, heatmapOcclusion_);
+    } else {
+        heatmap_.submitLabels(frame, context, cards);
+    }
     footprint_.submitLabels(frame, context, heatmap_.textRule());
     submitEmptyLabels(frame, context);
 }
