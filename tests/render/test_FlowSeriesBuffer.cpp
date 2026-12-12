@@ -617,3 +617,23 @@ TEST(CvdSessionReset, MissingCityZonesDrawNoResetAndSayWhy) {
     EXPECT_EQ(out.series.points[5].value, 21) << "one running sum, never UTC days";
     EXPECT_STREQ(out.label.data(), "CVD session calendar unavailable");
 }
+
+TEST(FlowSeriesBuffer, ResolvedEmptyPartialCoverageSurvivesWithoutABar) {
+    FlowSeriesBuffer buffer;
+    sentinel::flow::FlowViewSnapshot snapshot;
+    snapshot.buckets[0] = {sentinel::flow::chunks::Status::Partial, {}, true};
+    snapshot.buckets[60000] = {sentinel::flow::chunks::Status::Unrecorded, {}, true};
+    buffer.replace("BTC-USD", 60000, snapshot);
+    const auto* series = buffer.series(60000); ASSERT_TRUE(series);
+    EXPECT_TRUE(series->bars.empty()); EXPECT_TRUE(series->coverage.at(0).sealed);
+    MappingFrameContext frame; frame.viewportValid = true;
+    frame.viewportTimeStart = 0; frame.viewportTimeEnd = 120000; frame.activeTimeframeMs = 60000;
+    using State = chart::FlowSnapshot::WindowState;
+    EXPECT_EQ(chart::FlowFeed::windowState(*series, frame), State::Incomplete);
+    snapshot.buckets[0].sealed = false;
+    buffer.replace("BTC-USD", 60000, snapshot);
+    EXPECT_EQ(chart::FlowFeed::windowState(*buffer.series(60000), frame), State::Loading);
+    snapshot.buckets[0] = {sentinel::flow::chunks::Status::Unrecorded, {}, true};
+    buffer.replace("BTC-USD", 60000, snapshot);
+    EXPECT_EQ(chart::FlowFeed::windowState(*buffer.series(60000), frame), State::Ready);
+}

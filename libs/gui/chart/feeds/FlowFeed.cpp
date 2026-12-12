@@ -28,6 +28,10 @@ VisibleTime visibleTime(const MappingFrameContext& frame) {
 bool barTouches(const sentinel::flow::FlowBar& bar, VisibleTime visible) {
     return double(bar.startMs) < visible.end && double(bar.startMs) + bar.timeframeMs > visible.start;
 }
+bool unresolved(const FlowSeriesBuffer::Range& range) {
+    using Status = SentinelStreamClient::FlowStatus;
+    return range.status == Status::Building || (range.status == Status::Partial && !range.sealed);
+}
 int prepareRows(FlatRows& rows, const sentinel::flow::FlowBar& bar, double tick) {
     if (bar.baseScale <= 0 || !grid(bar.nativeTick, tick)) return -1;
     if (bar.rows.size() > rows.size()) return -2;
@@ -305,19 +309,21 @@ FlowSnapshot::WindowState FlowFeed::windowState(const FlowSeriesBuffer::Series& 
     const double start = std::floor(fromMs / tf) * tf;
     const double end = std::ceil(toMs / tf) * tf;
     double coveredThrough = start;
-    bool incomplete = false, refused = false;
+    bool building = false, incomplete = false, refused = false;
     for (const auto& [key, range] : series.coverage) {
         if (double(key) >= end) break;
         if (double(range.toMs) <= start) continue;
         if (range.status == Status::Refused) refused = true;
-        else if (range.status == Status::Building || range.status == Status::Partial) incomplete = true;
-        else if (double(range.fromMs) <= coveredThrough)
-            coveredThrough = std::max(coveredThrough, double(range.toMs));
+        else if (unresolved(range)) building = true;
+        else {
+            incomplete |= range.status == Status::Partial;
+            if (double(range.fromMs) <= coveredThrough)
+                coveredThrough = std::max(coveredThrough, double(range.toMs));
+        }
     }
     if (refused) return FlowSnapshot::WindowState::Unavailable;
-    // A missing flow file currently stays Building/Partial: the server has no
-    // distinct "not recorded" result, so do not claim that window is empty.
-    if (incomplete || coveredThrough < end) return FlowSnapshot::WindowState::Loading;
+    if (building || coveredThrough < end) return FlowSnapshot::WindowState::Loading;
+    if (incomplete) return FlowSnapshot::WindowState::Incomplete;
     return FlowSnapshot::WindowState::Ready;
 }
 void FlowFeed::report(const FlowSnapshot& out) {

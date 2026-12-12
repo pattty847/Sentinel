@@ -15,6 +15,7 @@ struct FlowViewBar {
 struct FlowViewBucket {
     chunks::Status status = chunks::Status::Building;
     std::optional<FlowViewBar> value;
+    bool sealed = false; // resolved coverage, including buckets without trades
 };
 struct FlowViewSnapshot {
     std::map<int64_t, FlowViewBucket> buckets;
@@ -46,6 +47,8 @@ private:
         uint64_t generation = 0;
         double delta = 0;
         bool complete = false;
+        std::optional<int64_t> unrecordedBeforeMs;
+        std::string channel;
     } prefix_;
 
 };

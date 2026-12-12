@@ -629,6 +629,9 @@ TEST_F(FlowChunkWire, AvailabilityPrecedesSealAdoptionAndLiveFrame) {
         const auto type = Json::parse(payload).at("type").get<std::string>();
         order.push_back(type);
         if (type == "chunk_availability") {
+            const auto notice = Json::parse(payload);
+            EXPECT_EQ(notice.at("wire_version"), 2);
+            EXPECT_EQ(notice.at("channels").at("flow.rows").value("unrecorded_before_ms", Json()), Epoch-Day);
             // The final-write hook executes inline, before the notice's completion.
             ASSERT_TRUE(std::atomic_load(&view->sealedHours));
             EXPECT_TRUE(std::atomic_load(&view->sealedHours)->empty());
@@ -643,6 +646,24 @@ TEST_F(FlowChunkWire, AvailabilityPrecedesSealAdoptionAndLiveFrame) {
         ASSERT_TRUE(sealed);
         EXPECT_TRUE(sealed->contains(Epoch));
     });
+}
+
+TEST_F(FlowChunkWire, SourceOnlyRepairPublishesEarlierProofWithoutChunkIndexChange) {
+    FlowChunkWireTest::subscribe(*session, {{"instruments", {Id}}});
+    FlowChunkWireTest::drain(*server, *session); ASSERT_TRUE(wait(1, true));
+    const auto before = store->snapshot(Id); ASSERT_TRUE(before);
+    { Journal repaired(raw); repaired.snapshot(-2*Day+3*Hour); repaired.close(); }
+    source->archive("BTC-USD");
+    const auto after = store->snapshot(Id); ASSERT_TRUE(after);
+    EXPECT_EQ(after->serial, before->serial); EXPECT_EQ(after->epoch, before->epoch);
+    FlowChunkWireTest::poll(*session, true);
+    FlowChunkWireTest::drain(*server, *session); ASSERT_TRUE(wait(2, true));
+    std::lock_guard lock(mutex);
+    const auto first = protocol::chunks::parseAvailability(text[0]);
+    const auto repaired = protocol::chunks::parseAvailability(text[1]);
+    EXPECT_EQ(first.channels.at("flow.rows").unrecordedBeforeMs, Epoch-Day);
+    EXPECT_EQ(repaired.channels.at("flow.rows").unrecordedBeforeMs, Epoch-2*Day);
+    EXPECT_EQ(repaired.channels.at("flow.summary").unrecordedBeforeMs, Epoch-2*Day);
 }
 
 TEST_F(FlowChunkWire, CoarseSubscribeRequiresAdoptedAvailability) {

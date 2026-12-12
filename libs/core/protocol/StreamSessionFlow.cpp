@@ -137,7 +137,7 @@ void Session::pushFlowAvailability(const std::string& id) {
             const auto it = self.flowAvailability_.find(id);
             if (it == self.flowAvailability_.end() || it->second != state) return;
             if (!snapshot || payload.empty()) return;
-            const auto fingerprint = std::pair(snapshot->serial, snapshot->liveFromMs);
+            const auto fingerprint = snapshot->fingerprint();
             if (service->fingerprint(id) != fingerprint) return;
             state->fingerprint = fingerprint;
             if (!state->refresh && payload == state->sent) return;

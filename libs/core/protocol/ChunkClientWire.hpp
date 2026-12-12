@@ -21,6 +21,7 @@ struct Level {
 struct Channel {
     uint64_t epoch = 0;
     std::vector<Level> levels;
+    std::optional<int64_t> unrecordedBeforeMs;
     bool operator==(const Channel&) const = default;
 };
 struct Availability {

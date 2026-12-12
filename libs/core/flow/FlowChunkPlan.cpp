@@ -31,8 +31,10 @@ std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Av
     const std::function<bool(const w::Key&)>& usable) {
     std::vector<PlannedFlowChunk> out;
     if (!validWant(v) || a.instrument != v.instrument || !a.channels.contains(v.channel)) return out;
+    const auto boundary = a.channels.at(v.channel).unrecordedBeforeMs.value_or(recording::kHmc2MinMs);
     if (v.hours) {
         for (auto t : *v.hours) {
+            if (t + heatmap::kHourMs <= boundary) continue;
             w::Key key{v.instrument, v.channel, heatmap::kMinuteMs, 1, t};
             if (a.contains(key) && (!usable || usable(key)))
                 out.push_back({key, v.background ? 3 : 0, uint64_t(recording::kHmc2EndMs - t)});
@@ -41,8 +43,9 @@ std::vector<PlannedFlowChunk> planFlowChunks(const FlowChunkWant& v, const w::Av
         return out;
     }
     const auto width = v.toMs - v.fromMs;
-    const auto lo = std::max(recording::kHmc2MinMs, v.fromMs - (budget ? width * (v.pan < 0 ? 4 : 2) : 0));
+    const auto lo = std::max(boundary, v.fromMs - (budget ? width * (v.pan < 0 ? 4 : 2) : 0));
     const auto hi = std::min(recording::kHmc2EndMs, v.toMs + (budget ? width * (v.pan > 0 ? 4 : 2) : 0));
+    if (lo >= hi) return out;
     std::vector<w::Run> remaining{{lo, hi}};
     auto levels = a.channels.at(v.channel).levels;
     std::sort(levels.begin(), levels.end(), [](const auto& x, const auto& y) { return x.levelMs > y.levelMs; });

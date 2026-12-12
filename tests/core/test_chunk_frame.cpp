@@ -30,9 +30,9 @@ constexpr size_t Extent = 62, Hash = 94, Version = 102, Codec = 104, Raw = 105, 
 }
 TEST(ChunkFrame, GoldenChunkNotModifiedError) {
     auto f = example();
-    const auto chunk = unhex("53434b310100010110636f696e626173653a4254432d5553440c666c6f772e73756d6d61727960ea000000000000000000000000000000accf6adc000000809a066bdc000000809a066bdc00000000000000000000000102030405060708cb21d17841075e790100000800000008000000000100003c000100");
-    const auto nm = unhex("53434b310100030110636f696e626173653a4254432d5553440c666c6f772e73756d6d61727960ea000000000000000000000000000000accf6adc000000809a066bdc000000809a066bdc00000000000000000000000102030405060708cb21d17841075e79");
-    const auto error = unhex("53434b310100040110636f696e626173653a4254432d5553440c666c6f772e73756d6d61727960ea000000000000000000000000000000accf6adc00000002000b756e617661696c61626c65");
+    const auto chunk = unhex("53434b310200010110636f696e626173653a4254432d5553440c666c6f772e73756d6d61727960ea000000000000000000000000000000accf6adc000000809a066bdc000000809a066bdc00000000000000000000000102030405060708cb21d17841075e790100000800000008000000000100003c000100");
+    const auto nm = unhex("53434b310200030110636f696e626173653a4254432d5553440c666c6f772e73756d6d61727960ea000000000000000000000000000000accf6adc000000809a066bdc000000809a066bdc00000000000000000000000102030405060708cb21d17841075e79");
+    const auto error = unhex("53434b310200040110636f696e626173653a4254432d5553440c666c6f772e73756d6d61727960ea000000000000000000000000000000accf6adc00000002000b756e617661696c61626c65");
     EXPECT_EQ(w::encode(f), chunk);
     const auto decoded = w::decode(chunk);
     EXPECT_EQ(decoded.payload, f.payload); EXPECT_EQ(decoded.epoch, f.epoch);
@@ -93,7 +93,7 @@ TEST(ChunkFrame, DecoderRejectsEveryTruncationAndInvalidTransportField) {
     auto f = example(); const auto good = w::encode(f); ASSERT_EQ(good.size(), Body + f.payload.size());
     for (size_t n = 0; n < good.size(); ++n) EXPECT_THROW(w::decode(std::span(good).first(n)), std::invalid_argument) << n;
     for (auto [at, value, size] : std::vector<std::tuple<size_t,uint64_t,size_t>>{
-        {0, 0, 1}, {4, 2, 2}, {6, 2, 1}, {7, 0, 1}, {8, 73, 1}, {25, 33, 1},
+        {0, 0, 1}, {4, 1, 2}, {6, 2, 1}, {7, 0, 1}, {8, 73, 1}, {25, 33, 1},
         {38, 123, 8}, {46, 1, 8}, {54, UINT64_MAX, 8}, {Extent, 0, 8}, {Extent+8, 0, 8},
         {Extent+16, 1, 8}, {Hash, 0, 8}, {Version, 2, 2}, {Codec, 2, 1},
         {Raw, w::MaxFrameBytes+1, 4}, {Stored, UINT32_MAX, 4}, {Raw, 7, 4}}) {

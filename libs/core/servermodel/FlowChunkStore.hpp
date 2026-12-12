@@ -5,6 +5,7 @@
 #include "roller/JournalReader.hpp"
 #include "flow/FlowEpoch.hpp"
 #include "metrics/MetricsRegistry.hpp"
+#include <tuple>
 
 namespace recording {
 void atomicFlowFile(const std::filesystem::path &, const QByteArray &);
@@ -84,13 +85,16 @@ public:
     uint64_t epoch(const std::string &instrument) const;
     Availability sealed(const std::string &instrument, int64_t levelMs);
     std::optional<Payload> read(const std::string &instrument, int64_t levelMs, int64_t startMs);
+    using Fingerprint = std::tuple<uint64_t, int64_t, FlowStore::ArchiveProof>;
     struct Snapshot {
         uint64_t epoch = 0, serial = 0;
         int64_t liveFromMs = 0;
+        FlowStore::ArchiveProof source;
         std::array<std::vector<Range>, 3> levels;
+        Fingerprint fingerprint() const { return {serial, liveFromMs, source}; }
     };
     std::optional<Snapshot> snapshot(const std::string& instrument);
-    std::pair<uint64_t, int64_t> fingerprint(const std::string& instrument) const;
+    Fingerprint fingerprint(const std::string& instrument) const;
     std::optional<Stamp> stamp(const std::string& instrument, int64_t level, int64_t start) const;
     // History-worker stat validation for cached frames; never assembles payloads.
     bool verify(const std::string& instrument, int64_t level, int64_t start, const Stamp&);

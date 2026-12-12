@@ -86,6 +86,7 @@ void FlowSeriesBuffer::replace(const QString& symbol, int64_t tf, sentinel::flow
         const auto status = bucket.status == S::Complete ? Status::Complete :
             bucket.status == S::Partial ? Status::Partial : bucket.status == S::Unrecorded ? Status::Unrecorded : Status::Building;
         s.coverage[time] = {time, time + tf, status};
+        s.coverage[time].sealed = bucket.sealed;
         if (bucket.value && bucket.value->bar.count) {
             auto& v = *bucket.value;
             s.bars[time] = {std::move(v.bar), v.revision, v.complete, v.sealed ? Source::Store : Source::Live};

@@ -119,6 +119,13 @@ class FlowStore {
         uint64_t generation = 0, integrity = 0;
     };
     Archive archive(const std::string &symbol, std::stop_token stop = {});
+    struct ArchiveProof {
+        uint64_t revision = 0;
+        // Verified negative prefix only; an empty/failed inventory is unknown.
+        std::optional<int64_t> unrecordedBeforeMs;
+        bool operator==(const ArchiveProof&) const = default;
+    };
+    ArchiveProof archiveProof(const std::string &symbol) const;
     enum class SourceState { Unknown, Present, ReceiveTailOnly, Absent };
     SourceState sourceState(const std::string &symbol, int64_t from, int64_t to,
                             bool sealedEvidence = false, int64_t tailMs = 60'000) const;
@@ -175,6 +182,7 @@ class FlowStore {
     // RAWL2 rotates on every receive-clock hour change, including regressions.
     std::map<std::string, std::map<int64_t, int64_t>> sourceDays_; // indexMutex_
     std::map<std::string, int64_t> sourceKnownBeforeDay_; // only days closed when inventoried
+    std::map<std::string, ArchiveProof> archiveProofs_; // indexMutex_; successful refresh only
     std::shared_ptr<sentinel::roller::JournalReader> catalogFor(const std::string &symbol,
                                                              std::stop_token stop);
     struct ArchiveChanges { std::set<std::filesystem::path> changed, added; bool structural = false; };
