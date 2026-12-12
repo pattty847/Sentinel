@@ -75,7 +75,8 @@ inline nlohmann::json availability(const std::string& id, const recording::FlowC
             {"latest_ms", s.levels[n].empty() ? nlohmann::json(nullptr) : nlohmann::json(s.levels[n].back().toMs - span)}});
     }
     char epoch[17]; std::snprintf(epoch, sizeof epoch, "%016llx", static_cast<unsigned long long>(s.epoch));
-    const nlohmann::json channel = {{"epoch", epoch}, {"meta", nlohmann::json::object()}, {"levels", levels}};
+    const nlohmann::json channel = {{"epoch", epoch}, {"meta", nlohmann::json::object()}, {"levels", levels},
+        {"unrecorded_before_ms", s.source.unrecordedBeforeMs ? nlohmann::json(*s.source.unrecordedBeforeMs) : nlohmann::json(nullptr)}};
     return {{"type", "chunk_availability"}, {"instrument", id}, {"wire_version", chunks::WireVersion},
         {"live_from_ms", s.liveFromMs}, {"channels", {{"flow.summary", channel}, {"flow.rows", channel}}}};
 }

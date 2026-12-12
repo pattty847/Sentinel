@@ -27,7 +27,7 @@ struct FlowColumn {
     int64_t maxSideVol = 0, lowRow = 0, highRow = 0;
 };
 struct FlowSnapshot {
-    enum class WindowState { Loading, Unavailable, Ready };
+    enum class WindowState { Loading, Unavailable, Ready, Incomplete };
     static constexpr int kMaxBars = kFootprintMaxBars, kMaxCells = 65536;
     uint64_t serial = 0;
     // Bumped on a scope change (symbol), never on an ordinary publication: a layer that

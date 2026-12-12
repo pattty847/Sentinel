@@ -85,7 +85,7 @@ step 4) or `SCK1` (this spec).
 | # | Field | Type | Notes |
 | --- | --- | --- | --- |
 | 1 | magic | 4 bytes `SCK1` | |
-| 2 | wire version | u16 = 1 | |
+| 2 | wire version | u16 = 2 | Version 1 is rejected; payload versions are unchanged. |
 | 3 | kind | u8 | 1 chunk, 2 live, 3 not_modified, 4 error |
 | 4 | state | u8 | 0 open, 1 sealed |
 | 5 | `instrument_id` | str8 | |
@@ -126,9 +126,9 @@ Availability (JSON) is a full snapshot per instrument that replaces the previous
 every change. Each channel's `epoch` is the instrument's current epoch for it:
 
 ```
-{"type":"chunk_availability","instrument":"coinbase:BTC-USD","wire_version":1,
+{"type":"chunk_availability","instrument":"coinbase:BTC-USD","wire_version":2,
  "live_from_ms":<i64>,                                    // flow, section 7
- "channels":{"flow.rows":{"epoch":"<16 hex>","meta":{},
+ "channels":{"flow.rows":{"epoch":"<16 hex>","meta":{},"unrecorded_before_ms":<i64>|null,
    "levels":[{"level_ms":60000,"chunk_span_ms":3600000,"oldest_ms":..,"latest_ms":..,
               "sealed":[[<from>,<to>],...]}]}}}            // book levels add "committed_through_ms"
 ```
@@ -143,11 +143,25 @@ as well as epoch. A reply whose indexed day changed is retried once; a fenced ke
 `sealed` lists every coalesced run of sealed chunk starts as half-open ranges, ascending. `meta` is
 channel-specific; empty for flow.
 
+Every flow channel requires `unrecorded_before_ms`, a nullable timestamp within the supported time
+range. A value B proves that `[minimum supported time, B)` contains no recorded flow under this
+archive snapshot. Both flow channels carry the same value. Null means unknown, including before
+inventory refresh, after a failed refresh, or with an empty archive; it never means “never recorded.”
+The boundary is the earliest candidate source day in a successfully refreshed nonempty inventory,
+including the preceding day when a source opens within the first two receive-clock hours. This
+protects midnight late trades and receive-clock rollback. Chunk coverage resolves the first day
+more precisely; the scalar makes no claim about interior gaps, outages, or the oldest sealed chunk.
+
+The source revision and proof participate in the availability fingerprint, including service-cache
+lookup and the final publication check. A shared archive refresh that discovers earlier data
+withdraws the old claim before chunk rebuilding. An inventory/catalog failure publishes unknown.
+Client and server deploy together: SCK1 and availability require version 2, with no version 1 reader.
+
 Heatmap mapping (step 4 moves the heatmap; flow uses SCK1 from step 3):
 
 | Today (`heatmap/ChunkCodec.cpp:326-336`, `protocol/ChunkWire.hpp:137-164`) | SCK1 |
 | --- | --- |
-| `SHC1` version 3; `heatmap_chunk_request`, `heatmap_availability` | `SCK1` version 1; `chunk_request`, `chunk_availability`; the old ones are deleted |
+| `SHC1` version 3; `heatmap_chunk_request`, `heatmap_availability` | `SCK1` version 2; `chunk_request`, `chunk_availability`; the old ones are deleted |
 | str8 symbol, str8 source `hmc2.near` | `instrument_id`; channel `book.near` (`book.deep`) |
 | - | `price_step` 1; `epoch` (domains `book.near:<instrument_id>`, `book.deep:<instrument_id>`) |
 | grid identity, `SizeScale`, column and entry counts | heatmap payload header |
@@ -529,7 +543,7 @@ flow bars": revision as envelope metadata, higher revision wins, at equal revisi
 | Rule | Value |
 | --- | --- |
 | Wanted range | the viewport plus padding: 2 screens on each side, 4 toward the pan direction (sign of the last pan) |
-| Requests | only keys inside `sealed` runs; never the live edge or the future; no edge throttles |
+| Requests | only keys inside `sealed` runs beyond the verified negative prefix; never the live edge or the future; no edge throttles |
 | Rounding | out to whole chunks of the level in use |
 | Padding cap | 32 MiB of estimated bytes per chart (section 12 sizes; the decoded size once fetched); visible chunks are never capped |
 | Level | the coarsest stored level dividing the timeframe; finer levels where a coarser chunk is not sealed (as `tiles::chunksFor`, `heatmap/HeatmapTiles.hpp:72`) |
@@ -545,6 +559,18 @@ selected coarse and finer spans never overlap. Fetch requests still use the adve
 Without readable coverage (or a live preview), the bucket remains `building`.
 
 Retry, busy backoff, deadlines and reconnect follow the heatmap fetcher (MARKETDATA.md "Process-wide chunk fetching").
+
+Composition treats the negative prefix as coverage metadata, without fabricating cache bodies or
+zero-trade bars. Wholly covered buckets are `unrecorded`; disjoint recorded and unrecorded
+constituents yield `partial`. Any unknown remainder stays `building`. Resolved coverage takes
+ownership from live previews. Proof changes invalidate the running CVD prefix even when the cache
+is empty, and reconnect requires fresh availability before reusing a proof.
+
+The footprint shows “no trade data recorded” for an unrecorded window, loading for building
+coverage, and “incomplete recording” for sealed partial coverage. Available bars remain visible.
+Resolved coverage is carried independently of bar presence, so an empty partial bucket still
+reports incomplete recording. A server restart alone does not imply a capture gap: continuous
+RAWL2 recovers from building to sealed; distinct capture runs are classified by canonical replay.
 
 ## 10. Rebuild and migration
 

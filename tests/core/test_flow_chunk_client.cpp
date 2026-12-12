@@ -115,7 +115,7 @@ TEST(ChunkClientWire, RejectsMalformedSnapshotWithoutPartialPublication) {
     for (int n=0;n<12;++n) {
         auto j=good; auto& l=j["channels"]["flow.rows"]["levels"][0];
         switch(n) {
-        case 0:j["wire_version"]=2;break;
+        case 0:j["wire_version"]=1;break;
         case 1:j["instrument"]="BTC-USD";break;
         case 2:j["live_from_ms"]=UINT64_MAX;break;
         case 3:l["chunk_span_ms"]=1;break;
@@ -772,6 +772,7 @@ TEST(FlowChunkView, MissingOlderHourIsBuildingDuringNewestFirstRecovery) {
     f::FlowChunkCache cache; f::FlowChunkView state;
     auto a = available(0); a.liveFromMs = T+6*H;
     for (auto& [channel, values] : a.channels) {
+        values.unrecordedBeforeMs = T;
         values.levels[0].sealed = {{T+H, T+2*H}};
         values.levels[0].oldestMs = values.levels[0].latestMs = T+H;
     }
@@ -1021,4 +1022,96 @@ TEST_F(FlowFetch, BackgroundCacheHitDoesNotWarmItsKey) {
     answer(transport.requests.back()); fetch->release(1); drain();
     EXPECT_FALSE(cache.inspect(key(10)));
     EXPECT_TRUE(cache.inspect(key(0))); EXPECT_TRUE(cache.inspect(key(1))); EXPECT_TRUE(cache.inspect(key(2)));
+}
+
+TEST(ChunkClientWire, NegativeProofIsMandatoryNullableAndBoundedInVersionTwo) {
+    recording::FlowChunkStore::Snapshot s;
+    auto j = protocol::flowchunks::availability(Id, s);
+    EXPECT_EQ(j.at("wire_version"), 2);
+    for (const auto* channel : {"flow.rows", "flow.summary"}) {
+        EXPECT_TRUE(j["channels"][channel].at("unrecorded_before_ms").is_null());
+        EXPECT_FALSE(w::parseAvailability(j).channels.at(channel).unrecordedBeforeMs);
+    }
+    s.source.unrecordedBeforeMs = T + D;
+    j = protocol::flowchunks::availability(Id, s);
+    EXPECT_EQ(w::parseAvailability(j).channels.at("flow.rows").unrecordedBeforeMs, T + D);
+    for (const auto& bad : std::vector<nlohmann::json>{true, "unknown", 1.5, -1, T-1, UINT64_MAX, 253402300800001LL}) {
+        auto changed = j; changed["channels"]["flow.rows"]["unrecorded_before_ms"] = bad;
+        EXPECT_THROW(w::parseAvailability(changed), std::exception) << bad;
+    }
+    j["channels"]["flow.rows"].erase("unrecorded_before_ms");
+    EXPECT_THROW(w::parseAvailability(j), std::exception);
+    j = protocol::flowchunks::availability(Id, s);
+    j["channels"]["flow.rows"]["unrecorded_before_ms"] = T;
+    EXPECT_THROW(w::parseAvailability(j), std::exception); // both channels share one proof
+}
+TEST(FlowChunkView, NegativeProofResolvesMinutesHoursAndLeavesUnknownRemainderBuilding) {
+    for (const auto tf : {M, H}) for (const auto* channel : {"flow.rows", "flow.summary"}) {
+        f::FlowChunkCache cache; f::FlowChunkView state;
+        auto a = available(0); auto want = view(0, 2, 0, channel, tf);
+        EXPECT_EQ(state.compose(cache, want, a).buckets.at(T).status, c::Status::Building);
+        auto preview = c::toBars(*body(key())->body).front(); preview.timeframeMs = tf;
+        state.live({preview, UINT32_MAX, true, false}, c::Status::Complete);
+        a.channels.at(channel).unrecordedBeforeMs = T + H;
+        const auto snapshot = state.compose(cache, want, a);
+        for (const auto& [time, bucket] : snapshot.buckets) {
+            EXPECT_EQ(bucket.status, time < T + H ? c::Status::Unrecorded : c::Status::Building);
+            EXPECT_EQ(bucket.sealed, time < T + H);
+            EXPECT_FALSE(bucket.value);
+        }
+        EXPECT_EQ(cache.stats().entries, 0u);
+    }
+}
+TEST(FlowChunkView, NegativeProofAndDisjointRecordedPiecesComposePartialWithoutDoubleCounting) {
+    f::FlowChunkCache cache; f::FlowChunkView state;
+    auto a = available(2); a.channels.at("flow.rows").unrecordedBeforeMs = T + H;
+    const auto r = body(key(1)); cache.put(key(1), r->body, 1, r->frame.contentHash);
+    const auto mixed = state.compose(cache, view(0, 2, 0, "flow.rows", 2*H), a).buckets.at(T);
+    EXPECT_EQ(mixed.status, c::Status::Partial); EXPECT_TRUE(mixed.sealed);
+    ASSERT_TRUE(mixed.value); EXPECT_EQ(mixed.value->bar.count, 1u); EXPECT_TRUE(mixed.value->sealed);
+    cache.hide(key(1));
+    EXPECT_EQ(state.compose(cache, view(0, 2, 0, "flow.rows", 2*H), a).buckets.at(T).status, c::Status::Building);
+    // A proof can end inside a stored slot. Overlapping coverage counts only once.
+    a.channels.at("flow.rows").unrecordedBeforeMs = T + M/2;
+    const auto full = body(key()); cache.put(key(), full->body, 1, full->frame.contentHash);
+    auto minute = view(); minute.toMs = T + M;
+    const auto straddle = state.compose(cache, minute, a).buckets.at(T);
+    EXPECT_EQ(straddle.status, c::Status::Partial); ASSERT_TRUE(straddle.value);
+    EXPECT_EQ(straddle.value->bar.count, 1u);
+    minute.fromMs += M; minute.toMs += M;
+    const auto empty = state.compose(cache, minute, a).buckets.at(T+M);
+    EXPECT_EQ(empty.status, c::Status::Complete); EXPECT_TRUE(empty.sealed); EXPECT_FALSE(empty.value);
+    a.channels.at("flow.rows").unrecordedBeforeMs = T + M + M/2;
+    const auto emptyPartial = state.compose(cache, minute, a).buckets.at(T+M);
+    EXPECT_EQ(emptyPartial.status, c::Status::Partial); EXPECT_TRUE(emptyPartial.sealed); EXPECT_FALSE(emptyPartial.value);
+}
+TEST(FlowChunkView, ProofOnlyChangeInvalidatesEmptyCacheCvdPrefixInBothDirections) {
+    f::FlowChunkCache cache; f::FlowChunkView state;
+    auto a = available(0); const auto want = view(2, 3, 0, "flow.summary", H);
+    const auto generation = cache.generation();
+    EXPECT_FALSE(state.compose(cache, want, a, T).prefixComplete);
+    a.channels.at("flow.summary").unrecordedBeforeMs = T + 3*H;
+    EXPECT_TRUE(state.compose(cache, want, a, T).prefixComplete);
+    a.channels.at("flow.summary").unrecordedBeforeMs = T + H; // earlier repaired archive
+    const auto repaired = state.compose(cache, want, a, T);
+    EXPECT_FALSE(repaired.prefixComplete); EXPECT_EQ(repaired.loadedFromMs, T+2*H);
+    a.channels.at("flow.summary").unrecordedBeforeMs.reset();
+    EXPECT_FALSE(state.compose(cache, want, a, T).prefixComplete);
+    EXPECT_EQ(cache.generation(), generation); EXPECT_EQ(cache.stats().entries, 0u);
+}
+TEST_F(FlowFetch, NegativeCoverageNeverFetchesAndReconnectNeedsFreshProof) {
+    auto a = available(4);
+    for (auto& [name, ch] : a.channels) ch.unrecordedBeforeMs = T + 4*H;
+    auto want = view(0, 4); want.padding = false;
+    fetch->want(1, want); online(a);
+    EXPECT_TRUE(transport.requests.empty()); EXPECT_EQ(fetch->stats().wanted, 0u);
+    f::FlowChunkView state;
+    ASSERT_TRUE(fetch->availability(Id));
+    EXPECT_EQ(state.compose(cache, want, *fetch->availability(Id)).buckets.at(T).status, c::Status::Unrecorded);
+    transport.disconnected(); drain(); transport.connected(); drain();
+    EXPECT_FALSE(fetch->availability(Id)); EXPECT_TRUE(transport.requests.empty());
+    w::Availability unknown; unknown.instrument = Id;
+    EXPECT_EQ(state.compose(cache, want, unknown).buckets.at(T).status, c::Status::Building);
+    transport.availability(available(1)); drain();
+    EXPECT_FALSE(transport.requests.empty()); // repaired proof cannot be reused across reconnect
 }

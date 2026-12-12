@@ -1,5 +1,6 @@
 #include "ChunkClientWire.hpp"
 #include "ChunkWire.hpp"
+#include "servermodel/Hmc2Store.hpp"
 #include <set>
 #include <stdexcept>
 
@@ -60,6 +61,12 @@ Availability parseAvailability(const nlohmann::json& j) {
         const auto hash = c.at("epoch").get<std::string>(); require(hash.size() == 16);
         const auto parsed = chunkwire::parseHashHex(hash); require(parsed.has_value()); channel.epoch = *parsed;
         require(c.at("meta").is_object());
+        const auto& proof = c.at("unrecorded_before_ms");
+        if (!proof.is_null()) {
+            channel.unrecordedBeforeMs = integer(proof);
+            require(*channel.unrecordedBeforeMs >= recording::kHmc2MinMs &&
+                    *channel.unrecordedBeforeMs <= recording::kHmc2EndMs);
+        }
         const auto& levels = c.at("levels"); require(levels.is_array());
         std::set<int64_t> seen;
         for (const auto& v : levels) {
@@ -84,7 +91,8 @@ Availability parseAvailability(const nlohmann::json& j) {
         a.channels.emplace(name, std::move(channel));
     }
     if (a.channels.contains("flow.rows") && a.channels.contains("flow.summary"))
-        require(a.channels.at("flow.rows").epoch == a.channels.at("flow.summary").epoch);
+        require(a.channels.at("flow.rows").epoch == a.channels.at("flow.summary").epoch &&
+                a.channels.at("flow.rows").unrecordedBeforeMs == a.channels.at("flow.summary").unrecordedBeforeMs);
     return a;
 }
 } // namespace protocol::chunks

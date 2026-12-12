@@ -3,6 +3,8 @@
 #include "servermodel/FlowChunkStore.hpp"
 #include "../support/TestPaths.hpp"
 #include "servermodel/FlowChunkService.hpp"
+#include "protocol/FlowChunkWire.hpp"
+#include "flow/FlowChunkView.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
 #include "roller/JournalReader.hpp"
 #include "roller/Roller.hpp"
@@ -1624,5 +1626,135 @@ TEST_F(ChunkStoreTest, WireCacheGaugeIsSharedAcrossServices) {
     first.reset(); EXPECT_GT(gauge.value(), double(secondCharge));
     borrowed.reset(); EXPECT_EQ(gauge.value(), double(secondCharge));
     second.reset(); EXPECT_EQ(gauge.value(), 0.0);
+}
+
+TEST_F(ChunkStoreTest, NegativeProofRequiresSuccessfulNonemptyInventoryPerProduct) {
+    bool fail = false;
+    auto o = sourceOptions(); o.afterInventoryFileForTest = [&](std::stop_token) {
+        if (fail) throw std::runtime_error("injected inventory failure");
+    };
+    FlowStore source(o); FlowChunkStore store(source, options());
+    recording::FlowChunkService service(store, 4096);
+    auto initial = service.availability(Id); ASSERT_TRUE(initial);
+    EXPECT_FALSE(initial->source.unrecordedBeforeMs);
+    source.archive("BTC-USD");
+    EXPECT_FALSE(service.availability(Id)->source.unrecordedBeforeMs); // successful, empty
+    { Journal btc(raw); btc.snapshot(3*Hour); btc.close(); }
+    { Journal eth(raw, "ETH-USD"); eth.snapshot(2*Day+3*Hour); eth.close(); }
+    source.archive("BTC-USD"); source.archive("ETH-USD");
+    EXPECT_EQ(service.availability(Id)->source.unrecordedBeforeMs, Epoch);
+    EXPECT_EQ(service.availability("coinbase:ETH-USD")->source.unrecordedBeforeMs, Epoch+2*Day);
+    fail = true; EXPECT_THROW(source.archive("BTC-USD"), std::runtime_error);
+    EXPECT_FALSE(service.availability(Id)->source.unrecordedBeforeMs);
+    EXPECT_EQ(service.availability("coinbase:ETH-USD")->source.unrecordedBeforeMs, Epoch+2*Day);
+    fail = false; source.archive("BTC-USD");
+    EXPECT_EQ(service.availability(Id)->source.unrecordedBeforeMs, Epoch);
+}
+TEST_F(ChunkStoreTest, EarlierArchiveRepairRetractsCachedProofBeforeAnyChunkRebuild) {
+    { Journal j(raw); j.snapshot(2*Day+3*Hour); j.close(); }
+    FlowStore source(sourceOptions()); FlowChunkStore store(source, options()); store.initialize();
+    recording::FlowChunkService service(store, 4096);
+    const auto old = service.availability(Id); ASSERT_TRUE(old);
+    EXPECT_EQ(old->source.unrecordedBeforeMs, Epoch+2*Day);
+    { Journal earlier(raw); earlier.snapshot(3*Hour); earlier.close(); }
+    source.archive("BTC-USD"); // shared FLD1 refresh, no chunk-store pass or index notification
+    const auto repaired = service.availability(Id); ASSERT_TRUE(repaired);
+    EXPECT_EQ(repaired->serial, old->serial);
+    EXPECT_NE(repaired->fingerprint(), old->fingerprint());
+    EXPECT_EQ(repaired->source.unrecordedBeforeMs, Epoch);
+    EXPECT_TRUE(repaired->levels[0].empty());
+}
+TEST_F(ChunkStoreTest, NegativeProofRechecksSourceGenerationAfterAvailabilityScan) {
+    { Journal j(raw); j.snapshot(2*Day+3*Hour); j.close(); }
+    FlowStore source(sourceOptions()); auto o = options(); bool repair = false;
+    o.afterAvailabilityReadForTest = [&] {
+        if (!repair) return;
+        repair = false;
+        Journal earlier(raw); earlier.snapshot(3*Hour); earlier.close(); source.archive("BTC-USD");
+    };
+    FlowChunkStore store(source, o); store.initialize();
+    ASSERT_EQ(store.snapshot(Id)->source.unrecordedBeforeMs, Epoch+2*Day);
+    repair = true; EXPECT_FALSE(store.snapshot(Id));
+    EXPECT_EQ(store.snapshot(Id)->source.unrecordedBeforeMs, Epoch);
+}
+TEST_F(ChunkStoreTest, NegativeProofProtectsMidnightLateTradesAndReceiveClockRollback) {
+    Journal j(raw); j.trades(500, {trade(-100, "late", 100000)}); j.heartbeat(Hour+15000); j.close();
+    FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_EQ(store.snapshot(Id)->source.unrecordedBeforeMs, Epoch-Day);
+    const auto payload = store.read(Id, Minute, Epoch-Hour); ASSERT_TRUE(payload);
+    const auto decoded = c::decode(payload->bytes, Minute, Epoch-Hour, 60, false, uint64_t(1)<<payload->stepExponent);
+    ASSERT_EQ(decoded.bars, 1u); EXPECT_EQ(decoded.slot[0], 59);
+    // The archive is ordered by capture position, not the minimum receive clock.
+    Journal rollback(raw); rollback.snapshot(2*Day+3*Hour); rollback.snapshot(-2*Day+3*Hour); rollback.close();
+    source.archive("BTC-USD");
+    EXPECT_EQ(store.snapshot(Id)->source.unrecordedBeforeMs, Epoch-2*Day);
+}
+TEST_F(ChunkStoreTest, SourceChangeWithSameBoundaryStillInvalidatesAvailabilityFingerprint) {
+    { Journal j(raw); j.snapshot(3*Hour); j.close(); }
+    FlowStore source(sourceOptions()); FlowChunkStore store(source, options()); store.initialize();
+    const auto old = store.snapshot(Id); ASSERT_TRUE(old);
+    { Journal j(raw); j.snapshot(4*Hour); j.close(); }
+    source.archive("BTC-USD");
+    const auto fresh = store.snapshot(Id); ASSERT_TRUE(fresh);
+    EXPECT_EQ(fresh->source.unrecordedBeforeMs, old->source.unrecordedBeforeMs);
+    EXPECT_NE(fresh->fingerprint(), old->fingerprint());
+}
+
+TEST_F(ChunkStoreTest, RestartProofDistinguishesContinuousCaptureFromCaptureOutage) {
+    for (const bool outage : {false, true}) {
+        SCOPED_TRACE(outage);
+        // Each case has independent synthetic archives and rebuildable stores.
+        const auto caseRoot = base / (outage ? "outage" : "continuous");
+        fs::create_directories(caseRoot / "raw"); fs::create_directories(caseRoot / "hmc");
+        auto src = sourceOptions(); src.journalRoot = caseRoot / "raw"; src.hmc2Root = caseRoot / "hmc";
+        src.root = caseRoot / "fld"; src.symbols = {"BTC-USD"};
+        auto opt = options(); opt.root = caseRoot / "flc";
+        auto capture = std::make_unique<Journal>(src.journalRoot);
+        capture->snapshot(3*Hour-Minute); capture->trades(3*Hour+1000, {trade(3*Hour+100, "first", 100000)});
+        capture->heartbeat(3*Hour+10*Minute); capture->writer.flush();
+        std::optional<int64_t> originalBoundary;
+        { FlowStore originalSource(src); FlowChunkStore original(originalSource, opt);
+          ASSERT_EQ(original.runPass().failed, 0u);
+          originalBoundary = original.snapshot(Id)->source.unrecordedBeforeMs; }
+        ASSERT_EQ(originalBoundary, Epoch);
+        if (outage) { capture->close(); capture = std::make_unique<Journal>(src.journalRoot); capture->snapshot(3*Hour+30*Minute); }
+        capture->trades(3*Hour+30*Minute+1000, {trade(3*Hour+30*Minute+100, "second", 100001)});
+        capture->heartbeat(4*Hour+15000); capture->close();
+        FlowStore recoveredSource(src); FlowChunkStore recovered(recoveredSource, opt); recovered.initialize();
+        recording::FlowChunkService service(recovered, 4096);
+        sentinel::flow::FlowChunkCache cache; sentinel::flow::FlowChunkView view;
+        sentinel::flow::FlowChunkWant want{Id, "flow.rows", Hour, Epoch+3*Hour, Epoch+4*Hour};
+        auto availability = protocol::chunks::parseAvailability(protocol::flowchunks::availability(Id, *service.availability(Id)));
+        EXPECT_EQ(view.compose(cache, want, availability).buckets.at(want.fromMs).status, c::Status::Building);
+        ASSERT_EQ(recovered.runPass().failed, 0u);
+        const auto snapshot = service.availability(Id); ASSERT_TRUE(snapshot);
+        EXPECT_EQ(snapshot->source.unrecordedBeforeMs, originalBoundary);
+        availability = protocol::chunks::parseAvailability(protocol::flowchunks::availability(Id, *snapshot));
+        protocol::chunks::Key key{Id, "flow.rows", Minute, 1, want.fromMs};
+        const auto reply = service.serve(key); ASSERT_TRUE(reply.bytes);
+        const auto frame = protocol::chunks::decode(*reply.bytes); ASSERT_EQ(frame.kind, protocol::chunks::Kind::Chunk);
+        cache.put(key, std::make_shared<const c::FlowChunk>(c::decode(frame.payload, frame.key, 60, frame.epoch)), frame.epoch, frame.contentHash);
+        const auto result = view.compose(cache, want, availability).buckets.at(want.fromMs);
+        EXPECT_EQ(result.status, outage ? c::Status::Partial : c::Status::Complete);
+        EXPECT_TRUE(result.sealed); ASSERT_TRUE(result.value); EXPECT_EQ(result.value->bar.count, 2u);
+        want.fromMs = Epoch-Hour; want.toMs = Epoch;
+        EXPECT_EQ(view.compose(cache, want, availability).buckets.at(want.fromMs).status, c::Status::Unrecorded);
+    }
+}
+
+TEST_F(ChunkStoreTest, RewrittenSourceHeaderRetractsNegativeProof) {
+    { Journal j(raw); j.snapshot(3*Hour); j.close(); }
+    FlowStore source(sourceOptions()); const auto old = source.archive("BTC-USD");
+    ASSERT_EQ(source.archiveProof("BTC-USD").unrecordedBeforeMs, Epoch);
+    const auto repairRoot = base / "repair"; fs::create_directory(repairRoot);
+    { Journal j(repairRoot); j.snapshot(Hour); j.close(); }
+    sentinel::roller::JournalReader repair(repairRoot, "BTC-USD");
+    const auto target = old.catalog->files().front().path;
+    const auto modified = fs::last_write_time(target);
+    fs::copy_file(repair.files().front().path, target, fs::copy_options::overwrite_existing);
+    fs::last_write_time(target, modified + std::chrono::seconds(2));
+    source.archive("BTC-USD");
+    EXPECT_EQ(source.archiveProof("BTC-USD").unrecordedBeforeMs, Epoch-Day);
 }
 } // namespace

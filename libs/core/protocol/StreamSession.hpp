@@ -209,7 +209,7 @@ class Session : public std::enable_shared_from_this<Session> {
     struct AvailabilityState { std::vector<int64_t> fingerprint; std::string sent; bool busy = false; };
     std::unordered_map<std::string, AvailabilityState> availability_;
     struct FlowAvailabilityState {
-        std::pair<uint64_t, int64_t> fingerprint{};
+        recording::FlowChunkStore::Fingerprint fingerprint{};
         std::string sent;
         std::shared_ptr<const std::set<int64_t>> sealedHours;
         bool busy = false, refresh = true;

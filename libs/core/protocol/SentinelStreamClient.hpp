@@ -76,6 +76,7 @@ public:
         int64_t fromMs = 0, toMs = 0;
         FlowStatus status = FlowStatus::Building;
         int64_t priceScale = 0, rowTickUnits = 0;
+        bool sealed = false; // resolved chunk coverage, independent of optional bars
     };
     struct FlowBatch {
         quint64 id = 0; // subscription id

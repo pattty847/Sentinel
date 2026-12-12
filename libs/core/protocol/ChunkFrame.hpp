@@ -6,7 +6,7 @@
 #include <variant>
 
 namespace protocol::chunks {
-inline constexpr uint16_t WireVersion = 1, PayloadVersion = 1;
+inline constexpr uint16_t WireVersion = 2, PayloadVersion = 1;
 inline constexpr size_t MaxFrameBytes = 16u * 1024u * 1024u;
 using Key = sentinel::flow::chunks::FlowChunkKey;
 using Kind = heatmap::ChunkKind;

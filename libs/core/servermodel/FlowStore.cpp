@@ -995,58 +995,84 @@ void FlowStore::refreshArchive(const std::string &symbol, std::stop_token stop) 
     // Preserve the pre-inventory midnight boundary used by FLD1. An inventory
     // started before midnight must not claim that day closed after it finishes.
     const auto knownBefore = dayFloor(options_.nowMs());
-    std::map<fs::path, FileIdentity> currentFiles;
-    try { currentFiles = inventory(symbol, stop); }
-    catch (...) {
-        // A failed inventory cannot renew a negative source claim.
+    try {
+        auto currentFiles = inventory(symbol, stop);
+        std::vector<fs::path> changed;
+        std::set<fs::path> added;
+        bool structuralChanged = false, rewritten = false;
+        fs::path tail;
+        int64_t tailOpenedNs = 0;
+        { std::lock_guard lock(catalogMutex_);
+          if (catalogs_.contains(symbol) && catalogs_.at(symbol) && !catalogs_.at(symbol)->files().empty()) {
+              const auto& file = catalogs_.at(symbol)->files().back();
+              tail = file.path; tailOpenedNs = file.openedNs;
+          } }
+        auto &prior = journalInventory_[symbol];
+        for (const auto &[path, identity] : currentFiles) {
+            const auto it = prior.find(path);
+            if (it == prior.end()) {
+                changed.push_back(path);
+                added.insert(path);
+                structuralChanged = true;
+            } else if (it->second != identity) {
+                changed.push_back(path);
+                // A larger replacement is not necessarily an append. Check
+                // the bounded header before retaining the catalog's day floor.
+                rewritten |= path != tail || identity.size <= it->second.size ||
+                    sentinel::capture::readHeader(QString::fromStdString(path.string()))
+                        .at("opened_system_ns").get<int64_t>() != tailOpenedNs;
+            }
+        }
+        for (const auto &[path, _] : prior)
+            if (!currentFiles.contains(path)) {
+                changed.push_back(path);
+                structuralChanged = true;
+            }
+        auto &dirty = archiveChanges_[symbol];
+        dirty.changed.insert(changed.begin(), changed.end());
+        dirty.added.insert(added.begin(), added.end());
+        dirty.structural |= structuralChanged;
+        if (!changed.empty()) ++archiveGenerations_[symbol];
+        if (structuralChanged || rewritten) ++archiveIntegrity_[symbol];
+        prior = std::move(currentFiles);
+        if (structuralChanged || rewritten) {
+            std::lock_guard catalogLock(catalogMutex_);
+            catalogs_.erase(symbol);
+            std::lock_guard indexLock(indexMutex_);
+            sourceDays_.erase(symbol);
+            sourceKnownBeforeDay_.erase(symbol);
+        }
+        try { catalogFor(symbol, stop); } catch (const roller::NoJournalFiles &) {}
+        std::lock_guard lock(indexMutex_);
+        if (sourceDays_.contains(symbol)) sourceKnownBeforeDay_[symbol] = knownBefore;
+        std::optional<int64_t> boundary;
+        if (const auto days = sourceDays_.find(symbol); days != sourceDays_.end() && !days->second.empty()) {
+            const auto [day, first] = *days->second.begin();
+            // Match archive()'s candidate expansion: receive tails can own the
+            // preceding day's trades, including after a receive-clock rollback.
+            boundary = std::clamp(day - (first < day + 2 * Hour ? Day : 0), kHmc2MinMs, kHmc2EndMs);
+        }
+        auto& proof = archiveProofs_[symbol];
+        if (!changed.empty() || proof.unrecordedBeforeMs != boundary) ++proof.revision;
+        proof.unrecordedBeforeMs = boundary;
+    } catch (...) {
+        // Inventory or catalog failure withdraws the published negative claim,
+        // even when another derived store initiated the refresh.
         std::lock_guard catalogLock(catalogMutex_);
         catalogs_.erase(symbol);
         std::lock_guard indexLock(indexMutex_);
         sourceDays_.erase(symbol);
         sourceKnownBeforeDay_.erase(symbol);
+        auto& proof = archiveProofs_[symbol];
+        ++proof.revision;
+        proof.unrecordedBeforeMs.reset();
         throw;
     }
-    std::vector<fs::path> changed;
-    std::set<fs::path> added;
-    bool structuralChanged = false, rewritten = false;
-    fs::path tail;
-    { std::lock_guard lock(catalogMutex_);
-      if (catalogs_.contains(symbol) && catalogs_.at(symbol) && !catalogs_.at(symbol)->files().empty())
-          tail = catalogs_.at(symbol)->files().back().path; }
-    auto &prior = journalInventory_[symbol];
-    for (const auto &[path, identity] : currentFiles) {
-        const auto it = prior.find(path);
-        if (it == prior.end()) {
-            changed.push_back(path);
-            added.insert(path);
-            structuralChanged = true;
-        } else if (it->second != identity) {
-            changed.push_back(path);
-            rewritten |= path != tail || identity.size <= it->second.size;
-        }
-    }
-    for (const auto &[path, _] : prior)
-        if (!currentFiles.contains(path)) {
-            changed.push_back(path);
-            structuralChanged = true;
-        }
-    auto &dirty = archiveChanges_[symbol];
-    dirty.changed.insert(changed.begin(), changed.end());
-    dirty.added.insert(added.begin(), added.end());
-    dirty.structural |= structuralChanged;
-    if (!changed.empty()) ++archiveGenerations_[symbol];
-    if (structuralChanged || rewritten) ++archiveIntegrity_[symbol];
-    prior = std::move(currentFiles);
-    if (structuralChanged) {
-        std::lock_guard catalogLock(catalogMutex_);
-        catalogs_.erase(symbol);
-        std::lock_guard indexLock(indexMutex_);
-        sourceDays_.erase(symbol);
-        sourceKnownBeforeDay_.erase(symbol);
-    }
-    try { catalogFor(symbol, stop); } catch (const roller::NoJournalFiles &) {}
+}
+FlowStore::ArchiveProof FlowStore::archiveProof(const std::string &symbol) const {
     std::lock_guard lock(indexMutex_);
-    if (sourceDays_.contains(symbol)) sourceKnownBeforeDay_[symbol] = knownBefore;
+    const auto it = archiveProofs_.find(symbol);
+    return it == archiveProofs_.end() ? ArchiveProof{} : it->second;
 }
 FlowStore::Archive FlowStore::archive(const std::string &symbol, std::stop_token stop) {
     std::unique_lock lockArchive(archiveMutex_, std::defer_lock);

@@ -22,9 +22,9 @@ void collect(std::map<int64_t, Parts>& parts, const chunks::FlowChunk& chunk,
     const auto step = chunk.key.levelMs;
     for (int slot = 0; slot < chunk.slotCount; ++slot) {
         const auto time = chunk.key.startMs + slot * step;
-        if (time < from || time >= to) continue;
+        if (time + step <= from || time >= to) continue;
         auto& p = parts[time / tf * tf];
-        p.covered += step;
+        p.covered += std::min(time + step, to) - std::max(time, from);
         const auto status = coverage(chunk, slot);
         p.partial |= status == Status::Partial;
         p.unrecorded |= status == Status::Unrecorded;
@@ -32,7 +32,7 @@ void collect(std::map<int64_t, Parts>& parts, const chunks::FlowChunk& chunk,
     }
     for (size_t i = 0; i < chunk.bars; ++i) {
         const auto time = chunk.key.startMs + chunk.slot[i] * step;
-        if (time < from || time >= to) continue;
+        if (time + step <= from || time >= to) continue;
         const auto& g = chunk.grids[chunk.grid.empty() ? 0 : chunk.grid[i]];
         const auto rowStep = std::max<uint64_t>(1, chunk.key.priceStep);
         FlowBar bar;
@@ -58,6 +58,7 @@ void collect(std::map<int64_t, Parts>& parts, const chunks::FlowChunk& chunk,
 }
 FlowViewBucket sealedBucket(Parts& parts, int64_t tf) {
     FlowViewBucket out;
+    out.sealed = true;
     out.status = parts.partial || (parts.recorded && parts.unrecorded) ? Status::Partial :
         parts.unrecorded ? Status::Unrecorded : Status::Complete;
     if (!parts.bars.empty()) {
@@ -120,8 +121,12 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
     // adapter owns journal replay; here only the live RAM window is available.
     if (tf == 1000 && !live_.empty()) scanFrom = std::max(scanFrom, std::min(from, live_.begin()->first));
     const auto generation = cache.generation();
+    const auto channel = availability.channels.find(want.channel);
+    const auto unrecorded = tf >= heatmap::kMinuteMs && availability.instrument == want.instrument &&
+        channel != availability.channels.end() ? channel->second.unrecordedBeforeMs : std::nullopt;
     const bool reuse = anchor >= 0 && prefix_.instrument == want.instrument && prefix_.anchor == anchor &&
-        prefix_.tf == tf && prefix_.generation == generation && prefix_.through >= anchor && prefix_.through <= from;
+        prefix_.tf == tf && prefix_.generation == generation && prefix_.through >= anchor && prefix_.through <= from &&
+        prefix_.unrecordedBeforeMs == unrecorded && prefix_.channel == want.channel;
     out.anchorMs = anchor; out.prefixThroughMs = from; out.loadedFromMs = reuse ? prefix_.loaded : scanFrom;
     out.prefixDelta = reuse ? prefix_.delta : 0; out.prefixComplete = !reuse || prefix_.complete;
     if (reuse) scanFrom = prefix_.through;
@@ -129,13 +134,18 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
     std::map<int64_t, Parts> parts;
     for (const auto& item : planFlowChunks(scan, availability, flowChunkEstimate, 0,
              [&](const auto& key) { return bool(cache.read(key)); })) {
-        if (auto body = cache.read(item.key)) collect(parts, *body, tf, scanFrom, to, want.channel == "flow.rows");
+        if (auto body = cache.read(item.key)) collect(parts, *body, tf,
+            std::max(scanFrom, unrecorded.value_or(scanFrom)), to, want.channel == "flow.rows");
     }
-    // Availability lists sealed chunks, not the journal's recorded extent.
-    // In newest-first recovery an older missing hour is still building. Only
-    // explicit chunk coverage proves unrecorded; oldest sealed is not that proof.
+    // Only the verified prefix supplies negative coverage. An absent sealed
+    // hour after it remains Building, including newest-first recovery holes.
     for (auto time = scanFrom; time < to; time += tf) {
         FlowViewBucket bucket;
+        if (unrecorded && time >= recording::kHmc2MinMs && time < *unrecorded) {
+            auto& p = parts[time];
+            p.covered += std::min(tf, *unrecorded - time);
+            p.unrecorded = true;
+        }
         const auto p = parts.find(time);
         if (p != parts.end() && p->second.covered == tf) {
             try { bucket = sealedBucket(p->second, tf); }
@@ -159,7 +169,7 @@ FlowViewSnapshot FlowChunkView::compose(FlowChunkCache& cache, const FlowChunkWa
         } else out.buckets.emplace(time, std::move(bucket));
     }
     if (anchor >= 0) prefix_ = {want.instrument, anchor, tf, from, out.loadedFromMs,
-                                generation, out.prefixDelta, out.prefixComplete};
+                                generation, out.prefixDelta, out.prefixComplete, unrecorded, want.channel};
     return out;
 }
 }

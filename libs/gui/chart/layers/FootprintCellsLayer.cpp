@@ -78,13 +78,15 @@ QString FootprintCellsLayer::emptyStateText(const ChartFrame& frame) const {
         data.tick != cam.tick || data.timeframeMs != frame.context.time.activeTimeframeMs)
         return {};
     if (data.windowFromMs != cam.drawnStartMs || data.windowToMs != cam.drawnEndMs ||
-        data.windowLow != cam.drawnMinPrice || data.windowHigh != cam.drawnMaxPrice ||
-        data.visibleBarCount > 0) return {};
+        data.windowLow != cam.drawnMinPrice || data.windowHigh != cam.drawnMaxPrice) return {};
+    if (data.windowState == FlowSnapshot::WindowState::Incomplete)
+        return QStringLiteral("Footprint: incomplete recording for this window");
+    if (data.visibleBarCount > 0) return {};
     if (data.windowState == FlowSnapshot::WindowState::Unavailable)
         return QStringLiteral("Footprint: trade data unavailable for this window");
     if (data.windowState == FlowSnapshot::WindowState::Ready)
         return QStringLiteral("Footprint: no trade data recorded for this window");
-    return {};
+    return QStringLiteral("Footprint: loading trade data");
 }
 QRectF FootprintCellsLayer::cellRect(const ChartFrame& frame, const FlowColumn& bar, const FlowCell& cell) const {
     const auto& f = frame.context;

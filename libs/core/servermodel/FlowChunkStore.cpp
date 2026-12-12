@@ -1201,17 +1201,18 @@ bool FlowChunkStore::ifCurrent(const std::string& id, int64_t level, int64_t sta
     if (!current || *current != expected) return false;
     action(); return true;
 }
-std::pair<uint64_t, int64_t> FlowChunkStore::fingerprint(const std::string& id) const {
+FlowChunkStore::Fingerprint FlowChunkStore::fingerprint(const std::string& id) const {
     const auto floor = id.starts_with("coinbase:") ? sources_.liveRetentionFloor(id.substr(9)).value_or(0) : 0;
+    const auto proof = id.starts_with("coinbase:") ? sources_.archiveProof(id.substr(9)) : FlowStore::ArchiveProof{};
     std::lock_guard lock(mutex_);
     const auto it = instruments_.find(id);
-    return {it == instruments_.end() ? 0 : it->second.serial, floor};
+    return {it == instruments_.end() ? 0 : it->second.serial, floor, proof};
 }
 std::optional<FlowChunkStore::Snapshot> FlowChunkStore::snapshot(const std::string& id) {
     const auto before = fingerprint(id);
     auto scanned = scanLevels(id);
     if (!scanned || fingerprint(id) != before) return {};
-    Snapshot out; out.serial = before.first; out.liveFromMs = before.second;
+    Snapshot out; std::tie(out.serial, out.liveFromMs, out.source) = before;
     out.epoch = scanned->first; out.levels = std::move(scanned->second);
     return out;
 }

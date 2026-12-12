@@ -16,7 +16,7 @@ struct FlowChunkService::Cache {
     std::mutex availabilityMutex;
     std::condition_variable availabilityReady;
     struct SnapshotEntry {
-        std::pair<uint64_t, int64_t> fingerprint{};
+        FlowChunkStore::Fingerprint fingerprint{};
         std::optional<FlowChunkStore::Snapshot> snapshot;
         bool building = false;
     };
@@ -132,11 +132,10 @@ FlowChunkService::Bytes FlowChunkService::error(const Key& key, wire::Error code
     return std::make_shared<const std::vector<uint8_t>>(wire::encode(f));
 }
 std::optional<FlowChunkStore::Snapshot> FlowChunkService::availability(const std::string& id) {
-    const auto fingerprint = store_.fingerprint(id);
     std::unique_lock lock(cache_->availabilityMutex);
     auto& slot = cache_->snapshots[id];
     while (slot.building) cache_->availabilityReady.wait(lock);
-    if (slot.snapshot && slot.fingerprint == fingerprint) return slot.snapshot;
+    if (slot.snapshot && slot.fingerprint == store_.fingerprint(id)) return slot.snapshot;
     slot.building = true;
     lock.unlock();
     std::optional<FlowChunkStore::Snapshot> built;
@@ -147,7 +146,7 @@ std::optional<FlowChunkStore::Snapshot> FlowChunkService::availability(const std
     }
     lock.lock();
     slot.snapshot = built;
-    if (built) slot.fingerprint = {built->serial, built->liveFromMs};
+    if (built) slot.fingerprint = built->fingerprint();
     slot.building = false;
     lock.unlock(); cache_->availabilityReady.notify_all();
     return built;
