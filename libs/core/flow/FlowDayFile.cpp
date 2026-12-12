@@ -1,5 +1,6 @@
 // Validate the complete header, table and all sections before exposing a day.
 #include "FlowDayFile.hpp"
+#include "ExecutionEventCodec.hpp"
 #include "FlowChunkPrimitives.hpp"
 #include "InstrumentSpec.hpp"
 #include <algorithm>
@@ -18,9 +19,14 @@ void validateInstrument(const std::string& instrument) {
 // load-validation boundary, including semantic checks of every sealed section.
 std::vector<uint8_t> encodeDayFile(const DayFile& d) {
     validateInstrument(d.instrument);
-    for (size_t i = 26; i < DaySections; ++i)
-        if (d.sections[i].sealed || !d.sections[i].payload.empty())
-            throw std::invalid_argument("flow big trades are not implemented");
+    if (d.dayStartMs % 86'400'000 || d.dayStartMs > INT64_MAX - 86'400'000)
+        detail::In::fail("day start");
+    for (size_t i = 26; i < DaySections; ++i) {
+        const auto& s = d.sections[i];
+        if (s.summaryLength || s.stepExponent || s.sealed != !s.payload.empty())
+            detail::In::fail("day event table");
+        if (s.sealed) events::validateHour(s.payload, d.dayStartMs + int64_t(i - 26) * events::HourMs);
+    }
     detail::Out table;
     uint64_t offset = 0; // relative to the end of the table, patched below
     std::vector<uint64_t> starts;
@@ -109,9 +115,8 @@ DayFile parseDayFile(std::span<const uint8_t> bytes) {
         s.sourcePrefix = in.fixed(8);
         const auto stepExponent = in.fixed(1);
         const bool flow = i < 26;
-        // trades.big entries stay zero until their payload and source rules land.
-        if ((i >= 24 && s.sourcePrefix) || (!flow && (sealed || length)) || sealed > 1 || bool(sealed) != (length > 0) || (length ? offset != next : offset != 0) ||
-            length > bytes.size() - next || length > 16 * 1024 * 1024 || (flow && sealed ? stepExponent > MaxStepExponent : stepExponent != 0) ||
+        if (((i == 24 || i == 25) && s.sourcePrefix) || sealed > 1 || bool(sealed) != (length > 0) || (length ? offset != next : offset != 0) ||
+            length > bytes.size() - next || (flow && length > 16 * 1024 * 1024) || (flow && sealed ? stepExponent > MaxStepExponent : stepExponent != 0) ||
             (flow ? (sealed && (summary == 0 || summary > length)) || (!sealed && summary)
                   : summary != 0)) In::fail("day table");
         s.sealed = sealed; s.summaryLength = uint32_t(summary); s.stepExponent = uint8_t(stepExponent);
@@ -122,6 +127,7 @@ DayFile parseDayFile(std::span<const uint8_t> bytes) {
             decode(std::span(s.payload).first(summary), k.levelMs, k.startMs, k.slotCount, true);
             decode(s.payload, k.levelMs, k.startMs, k.slotCount, false, uint64_t(1) << stepExponent);
         }
+        if (!flow && sealed) events::validateHour(s.payload, d.dayStartMs + int64_t(i - 26) * events::HourMs);
         next += length;
     }
     if (next != bytes.size()) In::fail("day trailing bytes");
