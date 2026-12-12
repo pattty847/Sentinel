@@ -3,6 +3,7 @@
 // centre of an odd-width stroke lies on a device-pixel centre.
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include <QSGGeometry>
 #include "ChartRaster.hpp"
 
@@ -10,6 +11,37 @@ namespace candle_pixels {
 inline constexpr double kCandleBodyFraction = 0.85;
 inline constexpr double kCandleMaxBodyLogicalPx = 71.0;
 struct Span { float lo, hi; };
+// A partially visible edge bar belongs to the edge pixel. Interior bars are assigned
+// once by their centre; grouping never drops a bar or paints neighbouring pixels twice.
+inline int columnPixel(double startMs, const TimeAxisMapping& mapping, double dpr) {
+    const double centre = mapping.timeToScreenX(startMs + mapping.appendMs * 0.5) * dpr;
+    const int first = int(std::floor(mapping.drawRect.left() * dpr));
+    const int last = std::max(first, int(std::ceil(mapping.drawRect.right() * dpr)) - 1);
+    return std::clamp(int(std::floor(centre)), first, last);
+}
+// Input is chronological and already clipped/validated. Reuse the output allocation
+// across frames; OHLC and volume include every input bar, including covered quiet bars.
+template<class Bar>
+void aggregateColumns(const std::vector<Bar>& bars, const TimeAxisMapping& mapping, double dpr,
+                      std::vector<Bar>& output) {
+    output.clear();
+    output.reserve(std::min(bars.size(), size_t(std::max(1.0, std::ceil(mapping.drawRect.width() * dpr)))));
+    int previous = 0;
+    for (const auto& bar : bars) {
+        const int column = columnPixel(double(bar.timeStartMs), mapping, dpr);
+        if (output.empty() || column != previous) {
+            output.push_back(bar);
+            previous = column;
+        } else {
+            auto& merged = output.back();
+            merged.high = std::max(merged.high, bar.high);
+            merged.low = std::min(merged.low, bar.low);
+            merged.close = bar.close;
+            merged.timeEndMs = bar.timeEndMs;
+            merged.volume += bar.volume;
+        }
+    }
+}
 inline Span footprintSpine(double columnLeft) { return {float(columnLeft + 2), float(columnLeft + 8)}; }
 inline double snappedBodyWidth(double columns, double scale, double fraction, double maxBodyLogicalPx) {
     const double gap = columns >= 3 ? 1.0 : 0.0;

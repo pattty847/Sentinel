@@ -65,7 +65,7 @@ void ChartViewController::applyGpuLimits() {
     const double reference = referencePriceNow();
     const auto price = priceSpanLimits(limits.finestTick, reference);
     view_->setMinSpans(limits.minTimeMs, price.minSpan);
-    view_->setMaxSpans(limits.maxTimeMs, price.maxSpan);
+    view_->setMaxSpans(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs), price.maxSpan);
     sink_.setReferencePrice(reference);
 }
 

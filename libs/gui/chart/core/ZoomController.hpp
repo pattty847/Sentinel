@@ -32,7 +32,7 @@ public:
     void stop();
     bool gestureSettlePending() const;
     bool setZoomRung(const chart_raster::RasterCamera& drawn, double fracX, double fracY,
-                     bool time, int colPx, bool price, chart_raster::RowRung row);
+                     bool time, double colPx, bool price, chart_raster::RowRung row);
     void zoomStoredView(double factor, double x, double y, bool time, bool price);
     void zoomClicks(int clicks, double x, double y, bool time = true, bool price = true);
     void zoomContinuous(double factor, double x, double y, bool time = true, bool price = true);
@@ -65,9 +65,9 @@ private:
                              double factor, double fracX, double fracY, Axes axes, Axes joins);
     struct ClickTarget {
         double fracX, fracY;
-        int baseCol;
+        double baseCol;
         chart_raster::RowRung baseRow;
-        int col;
+        double col;
         chart_raster::RowRung row;
         double at, ap;
         bool zoomTime, zoomPrice;
@@ -76,7 +76,7 @@ private:
     double width() const;
     double height() const;
     std::pair<double, double> zoomFrac(double x, double y) const;
-    std::pair<int, int> columnLimits(double W, double tf) const;
+    std::pair<double, double> columnLimits(double W, double tf) const;
     static double zoomOutLimit(double maximum, double current);
     double storedPriceSpan() const;
     bool keepsDirection(chart_raster::RowRung row, int clicks, double heightDev) const;

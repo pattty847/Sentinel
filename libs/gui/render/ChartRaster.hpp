@@ -1,10 +1,11 @@
-// Whole-pixel chart mapping: row and column edges align to device pixels.
+// Chart mapping: whole-pixel rungs above one pixel, continuous time below it.
 //
 // The continuous camera is what GridViewState stores (exact, never rounded back from
 // pixels). The raster camera is what the chart draws: an integer number of device
-// pixels per heatmap row (P) and per column (C), row and column edges on device
-// pixel edges, the zoom anchor kept within half a device pixel, and a drag applied
-// as whole device pixels. Rows are whole pixels only when the stored price span is a
+// pixels per heatmap row (P) and, above one pixel, per column (C). Subpixel columns and
+// a fractional column at a span limit retain their exact scale. The zoom anchor stays
+// within half a device pixel and a drag applies whole device pixels. Rows are whole
+// pixels only when the stored price span is a
 // whole-row view of the tick (wholeRowView); any other stored span (a tick change, a
 // resize, an explicit window) rests free on the price axis: exactly the stored window,
 // fractional rows drawn with coverage. computeRaster() is pure arithmetic (no allocation, any
@@ -39,6 +40,7 @@ struct RasterInputs {
     // The view point that stays put across an integer step: fraction of the width
     // from the left, of the height from the top.
     double anchorFracX = 0.5, anchorFracY = 0.5;
+    double maxTimeSpanMs = 0; // optional tighter integration limit; always <= kMaxChartColumns intervals
 };
 
 // Last frame's rest camera (rowPx 0: none yet): its integers, and the price axis's
@@ -58,6 +60,7 @@ struct RasterCamera {
     int64_t topRowIndex = 0;  // n: the top edge is n * tick / P
     int64_t leftColIndex = 0; // m: the left edge is m * tf / C
     double tfMs = 0, tick = 0;
+    double maxTimeSpanMs = 0;
     // The drawn window (exactly what is on screen).
     double drawnStartMs = 0, drawnEndMs = 0, drawnMinPrice = 0, drawnMaxPrice = 0;
     // The camera's continuous form. At rest on a whole-row view (free == false) these are
@@ -65,7 +68,7 @@ struct RasterCamera {
     // during a zoom transition such as a glide or a pinch, per column) and a fractional
     // origin, drawn with coverage in linear light; rowPx/colPx/topRowIndex/leftColIndex
     // are then the nearest rest integers (a glide's: its target rung's). A free rest
-    // camera keeps whole columns: colPxF == colPx, leftF == leftColIndex.
+    // camera keeps subpixel columns when zoomed out, or a fractional column at a span limit.
     bool free = false;
     double rowPxF = 0, colPxF = 0, topF = 0, leftF = 0;
     // Item-relative device pixels.
@@ -77,7 +80,9 @@ struct RasterCamera {
     double pxPerPrice() const { return rowPxF / tick; }
     // heightDev * tick / stored price span: the rest class's scale (a translation keeps it).
     double storedRowPx = 0;
-    RasterStep step() const { return {rowPx, colPx, free, tick, storedRowPx}; }
+    RasterStep step() const {
+        return {rowPx, colPx, free && (rowPxF != rowPx || topF != topRowIndex), tick, storedRowPx};
+    }
 };
 
 // Whole device pixels covered by a logical length (layout sizes are exact, so a
@@ -168,11 +173,12 @@ inline constexpr double kZoomStepRatio = 1.25;
 inline constexpr int kZoomGlideMs = 130;
 double easeZoom(double t);
 // The column rung `clicks` wheel clicks from `currentPx` (> 0 zooms in): per click, the
-// whole px width nearest px * kZoomStepRatio^(+-1), at least one px away, inside
-// [minPx, maxPx]; batched clicks walk the same rungs as single ones, stopping at a limit.
-int columnRung(int currentPx, int clicks, int minPx, int maxPx);
-// The column rung nearest a continuous width (a pinch's end).
-int nearestColumnRung(double colPxF, int minPx, int maxPx);
+// whole px width nearest px * kZoomStepRatio^(+-1), at least one px away above 1 px.
+// Below 1 px, steps use the ratio continuously. Both stay inside [minPx, maxPx];
+// batched clicks walk the same rungs as single ones, stopping at a limit.
+double columnRung(double currentPx, int clicks, double minPx, double maxPx);
+// The column rung nearest a continuous width (a pinch's end); subpixel widths stay exact.
+double nearestColumnRung(double colPxF, double minPx, double maxPx);
 // A price rung: the tick drawn there and whole device px per row (span = heightDev *
 // tick / rowPx). tickAt(span) predicts the tick the chart draws a price span with
 // (Auto's rule and state, or the Manual tick); a rung is only one where the predicted
@@ -192,7 +198,7 @@ RowRung nearestRowRung(double pxPerPrice, int heightDev, double minSpan, double 
 // padding inside): 0 while the end is within one drawn pixel (tf / colPx ms) of it or
 // past it; else whole buckets (multiples of tf), so the drawn phase never changes and a
 // live step moves the picture by whole columns. colPx <= 0: the exact shift.
-int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, int colPx);
+int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, double colPx);
 
 // Tightest whole-row fit containing both margin edges. The top is clamped to
 // a containing pixel phase and rational edges are rounded outward. False leaves

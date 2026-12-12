@@ -130,6 +130,7 @@ private:
     std::vector<CandleOverlayBar> m_visibleCandles;
     std::vector<CandleOverlayBar> m_filteredCandles;
     std::vector<CandleOverlayBar> m_continuousCandles;
+    std::vector<CandleOverlayBar> m_pixelCandles;
     std::vector<CandleSeriesBuffer::CandleBar> m_bufferSlice;
     struct ClosePoint { float cx, cy; uchar r, g, b, a; };
     std::vector<ClosePoint> m_closePoints;

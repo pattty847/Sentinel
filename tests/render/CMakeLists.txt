@@ -595,3 +595,15 @@ target_include_directories(test_ProfileRenderer PRIVATE ${CMAKE_SOURCE_DIR}/libs
 target_link_libraries(test_ProfileRenderer PRIVATE GTest::gtest sentinel_gui_lib Qt6::GuiPrivate Qt6::Test)
 add_test(NAME ProfileRendererTests COMMAND test_ProfileRenderer)
 set_tests_properties(ProfileRendererTests PROPERTIES LABELS "render;profile;fast")
+
+add_executable(test_TimeZoomOut test_time_zoomout.cpp)
+target_include_directories(test_TimeZoomOut PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_TimeZoomOut PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME TimeZoomOutTests COMMAND test_TimeZoomOut)
+set_tests_properties(TimeZoomOutTests PROPERTIES LABELS "render;fast")
+
+add_executable(test_ZoomOutLayersCandles test_zoomout_layers_candles.cpp)
+target_include_directories(test_ZoomOutLayersCandles PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_ZoomOutLayersCandles PRIVATE GTest::gtest sentinel_gui_lib Qt6::Core Qt6::Gui Qt6::Quick)
+add_test(NAME ZoomOutLayersCandlesTests COMMAND test_ZoomOutLayersCandles)
+set_tests_properties(ZoomOutLayersCandlesTests PROPERTIES LABELS "render;fast")

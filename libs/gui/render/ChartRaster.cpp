@@ -56,6 +56,12 @@ void floorPriceCamera(RasterCamera& cam) {
 // The drawn window and validity of a free camera from its continuous form.
 void finishFree(RasterCamera &cam) {
     cam.free = true;
+    const double minimum = cam.maxTimeSpanMs > 0 ? double(cam.widthDev) * cam.tfMs / cam.maxTimeSpanMs : 0;
+    if (cam.colPxF < minimum) {
+        const double centre = (cam.leftF + cam.widthDev * 0.5) / cam.colPxF;
+        cam.colPxF = minimum;
+        cam.leftF = centre * cam.colPxF - cam.widthDev * 0.5;
+    }
     cam.drawnStartMs = cam.leftF * cam.tfMs / cam.colPxF;
     cam.drawnEndMs = cam.drawnStartMs + double(cam.widthDev) * cam.tfMs / cam.colPxF;
     cam.drawnMaxPrice = cam.topF * cam.tick / cam.rowPxF;
@@ -73,6 +79,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.widthDev = devicePixels(in.itemWidthLogical, cam.dpr);
     cam.heightDev = devicePixels(in.itemHeightLogical, cam.dpr);
     cam.tfMs = in.tfMs;
+    cam.maxTimeSpanMs = heatmap::cameraTimeSpanMs(in.tfMs, in.maxTimeSpanMs);
     const double timeSpan = double(in.timeEnd - in.timeStart);
     const double priceSpan = in.maxPrice - in.minPrice;
     if (!(in.tfMs > 0) || !(timeSpan > 0) || !std::isfinite(priceSpan) || !(priceSpan > 0) ||
@@ -109,14 +116,23 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.topF = double(cam.topRowIndex);
     cam.leftF = double(cam.leftColIndex);
     floorPriceCamera(cam);
-    if (restsFree(cam.heightDev, tick, priceSpan, previous)) {
+    const double minCol = double(cam.widthDev) * in.tfMs / cam.maxTimeSpanMs;
+    const bool freeTime = rCol < 1 || C < minCol || (timeSpan >= cam.maxTimeSpanMs && C != minCol);
+    if (freeTime) {
+        cam.colPxF = std::max(rCol, minCol);
+        // Rounding this origin to a pixel could displace several whole bars. Keep the
+        // stored time window; only the drag moves by whole device pixels.
+        cam.leftF = anchorTime * cam.colPxF / in.tfMs - fracX * cam.widthDev - double(std::llround(dragX));
+        cam.leftColIndex = std::llround(cam.leftF);
+    }
+    const bool freePrice = restsFree(cam.heightDev, tick, priceSpan, previous);
+    if (freePrice) {
         // Not a whole-row view: the price axis rests on exactly the stored window.
         cam.rowPxF = rRow;
         cam.topF = (in.minPrice == 0 ? double(cam.heightDev)
                                     : fracY * double(cam.heightDev) + anchorPrice * rRow / tick) + double(std::llround(dragY));
-        finishFree(cam);
-        return cam;
     }
+    if (freeTime || freePrice) { finishFree(cam); return cam; }
     cam.valid = std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnEndMs) && std::isfinite(cam.drawnMinPrice) &&
                 std::isfinite(cam.drawnMaxPrice) && cam.drawnEndMs > cam.drawnStartMs &&
                 cam.drawnMaxPrice > cam.drawnMinPrice;
@@ -179,17 +195,19 @@ RasterCamera composeAxes(const RasterCamera &timeCam, bool timeFree, const Raste
 }
 
 bool sameTimeAxis(const RasterCamera &a, const RasterCamera &b) {
-    return a.valid && b.valid && a.colPx == b.colPx && a.leftColIndex == b.leftColIndex && a.widthDev == b.widthDev &&
+    const bool fractional = a.colPxF != a.colPx || a.leftF != a.leftColIndex ||
+                            b.colPxF != b.colPx || b.leftF != b.leftColIndex;
+    const double tolerance = fractional ? std::max(1e-6, 0.50001 * a.pxPerMs()) : 1e-6;
+    return a.valid && b.valid && std::abs(a.colPxF - b.colPxF) <= 1e-9 * a.colPxF &&
+           std::abs(a.leftF - b.leftF) <= tolerance && a.widthDev == b.widthDev &&
            a.dpr == b.dpr && a.tfMs == b.tfMs;
 }
 
 bool samePriceAxis(const RasterCamera &a, const RasterCamera &b) {
-    if (!a.valid || !b.valid || a.tick != b.tick || a.heightDev != b.heightDev || a.dpr != b.dpr || a.free != b.free)
+    if (!a.valid || !b.valid || a.tick != b.tick || a.heightDev != b.heightDev || a.dpr != b.dpr)
         return false;
-    // A free axis by its scale and origin (a translated end carries a commit's rounding).
-    if (a.free)
-        return std::abs(a.rowPxF - b.rowPxF) <= 1e-9 * a.rowPxF && std::abs(a.topF - b.topF) <= 1e-6;
-    return a.rowPx == b.rowPx && a.topRowIndex == b.topRowIndex;
+    // Classify this axis alone: fractional time columns do not free the price axis.
+    return std::abs(a.rowPxF - b.rowPxF) <= 1e-9 * a.rowPxF && std::abs(a.topF - b.topF) <= 1e-6;
 }
 
 RasterCamera glideRaster(const RasterCamera &start, const RasterCamera &to, double anchorTimeMs, double anchorPrice,
@@ -309,12 +327,12 @@ bool panShift(const RasterInputs &committed, RasterStep previous, QPointF drag, 
     priceShift = ky * dragged.tick / dragged.rowPxF;
     // Whole ms nearest the exact shift first, then its neighbours: the first that
     // keeps the dragged columns (a fraction of a ms is a fraction of a pixel).
-    const double exact = -kx * dragged.tfMs / dragged.colPx;
+    const double exact = -kx * dragged.tfMs / dragged.colPxF;
     const int64_t nearest = std::llround(exact);
     in.dragLogicalPx = QPointF();
     in.minPrice = committed.minPrice + priceShift;
     in.maxPrice = committed.maxPrice + priceShift;
-    if (!dragged.free && computeRaster(in, dragged.step()).topRowIndex != dragged.topRowIndex) {
+    if (!dragged.step().freePrice && computeRaster(in, dragged.step()).topRowIndex != dragged.topRowIndex) {
         // A translation exactly on a half-pixel tie can round to the other row
         // after double addition. Commit the drawn edge instead of falling back to
         // the unsnapped pan scale (which would jump on release).
@@ -327,7 +345,7 @@ bool panShift(const RasterInputs &committed, RasterStep previous, QPointF drag, 
         in.timeEnd = committed.timeEnd + candidate;
         const RasterCamera after = computeRaster(in, dragged.step());
         // A free price axis has no row index to keep: the shift is exact in price.
-        if (after.leftColIndex == dragged.leftColIndex && (dragged.free || after.topRowIndex == dragged.topRowIndex)) {
+        if (sameTimeAxis(after, dragged) && (dragged.step().freePrice || after.topRowIndex == dragged.topRowIndex)) {
             timeShiftMs = candidate;
             return true;
         }
@@ -345,36 +363,38 @@ double easeZoom(double t) {
 
 namespace {
 // One click's column rung (dir = +1 in, -1 out).
-int columnRungOnce(int currentPx, int dir, int minPx, int maxPx) {
+double columnRungOnce(double currentPx, int dir, double minPx, double maxPx) {
     const double aim = double(currentPx) * (dir > 0 ? kZoomStepRatio : 1.0 / kZoomStepRatio);
-    int px = int(std::clamp(std::round(aim), 1.0, double(kMaxCellPx)));
-    px = dir > 0 ? std::max(px, currentPx + 1) : std::min(px, currentPx - 1);
+    double px = std::clamp(std::round(aim), 1.0, double(kMaxCellPx));
+    if (currentPx < 1 || (currentPx == 1 && dir < 0)) px = std::min(1.0, aim);
+    else px = dir > 0 ? std::max(px, std::floor(currentPx) + 1) : std::min(px, std::ceil(currentPx) - 1);
     if (minPx > 0) px = std::max(px, minPx);
     if (maxPx > 0) px = std::min(px, maxPx);
     // A limit in the click's direction: no step back past where it is.
     if ((dir > 0 && px < currentPx) || (dir < 0 && px > currentPx)) return currentPx;
-    return std::max(px, 1);
+    return px;
 }
 } // namespace
 
-int columnRung(int currentPx, int clicks, int minPx, int maxPx) {
+double columnRung(double currentPx, int clicks, double minPx, double maxPx) {
     if (clicks == 0 || currentPx <= 0) return currentPx;
     // Batched clicks walk the ladder one click at a time (the same rungs as single
     // clicks), stopping at a limit.
-    int px = currentPx;
+    double px = currentPx;
     for (int i = 0; i < std::abs(clicks); ++i) {
-        const int next = columnRungOnce(px, clicks > 0 ? 1 : -1, minPx, maxPx);
+        const double next = columnRungOnce(px, clicks > 0 ? 1 : -1, minPx, maxPx);
         if (next == px) break;
         px = next;
     }
     return px;
 }
 
-int nearestColumnRung(double colPxF, int minPx, int maxPx) {
-    int px = int(std::clamp(std::isfinite(colPxF) ? std::round(colPxF) : 1.0, 1.0, double(kMaxCellPx)));
+double nearestColumnRung(double colPxF, double minPx, double maxPx) {
+    double px = std::isfinite(colPxF) && colPxF > 0 ? colPxF : 1.0;
+    if (px >= 1) px = std::min(std::round(px), double(kMaxCellPx));
     if (minPx > 0) px = std::max(px, minPx);
     if (maxPx > 0) px = std::min(px, maxPx);
-    return std::max(px, 1);
+    return px;
 }
 
 namespace {
@@ -460,10 +480,10 @@ RowRung nearestRowRung(double pxPerPrice, int heightDev, double minSpan, double 
     return {tick, std::max(1, int(std::lround(pxPerPrice * tick)))};
 }
 
-int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, int colPx) {
+int64_t followShift(int64_t endMs, int64_t targetMs, int64_t tfMs, double colPx) {
     if (targetMs <= endMs) return 0;
     if (colPx <= 0 || tfMs <= 0) return targetMs - endMs;
-    const int64_t slack = (tfMs + colPx - 1) / colPx; // one drawn pixel of time (ceil)
+    const double slack = std::ceil(double(tfMs) / colPx); // one drawn pixel of time
     if (targetMs - endMs <= slack) return 0;
     return (targetMs - endMs + tfMs - 1) / tfMs * tfMs;
 }
