@@ -183,7 +183,9 @@ private:
     std::mutex cacheMutex_;
     std::list<CacheEntry> cache_;
     WireCacheBudget cacheBytes_;
-    size_t cacheOwnedBytes_ = 0; // under cacheMutex_
+    uint64_t cacheGeneration_ = 0; // under cacheMutex_
+    std::function<void()> beforeCompactForTest_;
+    bool canAdmit(size_t charge) const;
     std::mutex wakeMutex_;
     std::condition_variable wakeCv_;
     bool woken_ = false;

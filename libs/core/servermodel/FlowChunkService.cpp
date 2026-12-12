@@ -25,7 +25,7 @@ struct FlowChunkService::Cache {
     size_t limit;
     Stats stats;
     WireCacheBudget budget;
-    size_t ownedBytes = 0; // sum of charges still in lru, under mutex
+    uint64_t generation = 0; // publication/invalidation generation, under mutex
     std::list<Entry> lru;
     std::map<CacheKey, std::list<Entry>::iterator> index;
     sentinel::metrics::Counter *hits = nullptr, *misses = nullptr, *evictions = nullptr;
@@ -41,7 +41,7 @@ struct FlowChunkService::Cache {
         return {k.instrument, k.channel, k.levelMs, k.startMs, epoch, wire::PayloadVersion};
     }
     void erase(std::list<Entry>::iterator it, bool budgetEviction = false) {
-        ownedBytes -= it->charge;
+        ++generation;
         if (budgetEviction) { ++stats.evictions; if (evictions) evictions->inc(); }
         index.erase(it->key); lru.erase(it);
     }
@@ -67,6 +67,7 @@ struct FlowChunkService::Cache {
     }
     void invalidate(const std::string& id, std::optional<int64_t> day) {
         std::lock_guard lock(mutex);
+        ++generation;
         std::erase_if(oversized, [&](const auto& item) {
             const auto& [instrument, channel, level, start, epoch, version] = item.first;
             return instrument == id && (!day || (start < *day + heatmap::kDayMs &&
@@ -88,30 +89,49 @@ struct FlowChunkService::Cache {
         }
         ++stats.misses; if (misses) misses->inc(); return {};
     }
-    void put(Entry& entry) {
+    bool canAdmit(size_t charge) const {
+        if (charge > limit) return false;
+        if (budget.canAdmit(limit, charge, 0)) return true;
+        size_t reclaimable = 0;
+        for (const auto& entry : lru)
+            if (entry.bytes.use_count() == 1) reclaimable += entry.charge;
+        return budget.canAdmit(limit, charge, reclaimable);
+    }
+    static size_t overhead(const Entry& entry) {
         // List and tree nodes, including both cache keys and the header's strings.
         const auto strings = [](const CacheKey& k) { return std::get<0>(k).capacity() + std::get<1>(k).capacity() + 2; };
-        const auto overhead = sizeof(Entry) + sizeof(decltype(index)::value_type) + 6 * sizeof(void*) +
+        return sizeof(Entry) + sizeof(decltype(index)::value_type) + 6 * sizeof(void*) +
             2 * strings(entry.key) + entry.header.key.instrument.capacity() + entry.header.key.channel.capacity() +
             entry.header.message.capacity() + 3 + entry.header.payload.capacity();
-        auto charge = WireCacheBudget::admissionCharge(entry.bytes, overhead);
+    }
+    std::optional<uint64_t> prepare(Entry& entry, const std::function<void()>& beforeCopy) {
+        std::unique_lock lock(mutex);
+        if (!canAdmit(WireCacheBudget::admissionCharge(entry.bytes, overhead(entry)))) return {};
+        const auto observed = generation;
+        lock.unlock();
+        // Neither the cache mutex nor the store fence spans this allocation/copy.
+        WireCacheBudget::compact(entry.bytes, beforeCopy);
+        return observed;
+    }
+    void put(Entry& entry, uint64_t observed) {
+        const auto entryOverhead = overhead(entry);
+        const auto charge = WireCacheBudget::charge(entry.bytes, entryOverhead);
         std::lock_guard lock(mutex);
-        if (!budget.canAdmit(limit, charge, ownedBytes)) return;
+        if (observed != generation || !canAdmit(charge)) return;
+        ++generation;
         if (const auto old = index.find(entry.key); old != index.end()) erase(old->second);
-        while (!lru.empty() && budget.bytes() > limit - charge) {
-            if (!budget.canAdmit(limit, charge, ownedBytes)) return;
-            erase(std::prev(lru.end()), true);
+        for (auto it = lru.end(); it != lru.begin() && budget.bytes() > limit - charge;) {
+            --it;
+            if (it->bytes.use_count() != 1) continue;
+            const auto victim = it++;
+            erase(victim, true);
         }
         if (budget.bytes() > limit - charge) return;
-        WireCacheBudget::compact(entry.bytes);
-        charge = WireCacheBudget::charge(entry.bytes, overhead);
-        if (charge > limit || budget.bytes() > limit - charge) return;
         entry.charge = charge;
-        entry.bytes = budget.retain(std::move(entry.bytes), overhead);
+        entry.bytes = budget.retain(std::move(entry.bytes), entryOverhead);
         lru.push_front(entry);
         try { index.emplace(lru.front().key, lru.begin()); }
         catch (...) { lru.pop_front(); throw; }
-        ownedBytes += charge;
     }
 };
 FlowChunkService::FlowChunkService(FlowChunkStore& store, size_t budget, sentinel::metrics::MetricsRegistry* metrics)
@@ -211,11 +231,13 @@ FlowChunkService::Reply FlowChunkService::serve(const Key& key, std::optional<ui
                                            std::move(frame), *initial};
                 }
                 const auto wanted = key.channel == "flow.rows" ? 1u : 0u;
-                if (!current([&] {
-                    if (built[1-wanted]) cache_->put(*built[1-wanted]);
-                    built[1-wanted].reset(); // the sibling has no sender to pin it
-                    cache_->put(*built[wanted]);
-                })) return {};
+                const auto publish = [&](Cache::Entry& candidate) {
+                    const auto generation = cache_->prepare(candidate, beforeCompactForTest);
+                    return current([&] { if (generation) cache_->put(candidate, *generation); });
+                };
+                if (built[1-wanted] && !publish(*built[1-wanted])) return {};
+                built[1-wanted].reset(); // the sibling has no sender to pin it
+                if (!publish(*built[wanted])) return {};
                 entry = std::move(built[wanted]); // senders must share the charged owner
             }
             if (have && *have == entry->header.contentHash) {

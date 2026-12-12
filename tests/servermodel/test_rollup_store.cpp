@@ -20,11 +20,15 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <mutex>
 #include <numeric>
 
 namespace recording {
 struct RollupStoreTestAccess {
+    static void beforeCompact(RollupStore& store, std::function<void()> hook) {
+        store.beforeCompactForTest_ = std::move(hook);
+    }
     static size_t bytes(const RollupStore& store) { return store.cacheBytes_.bytes(); }
     static auto get(RollupStore& store, const ChunkKey& key, uint64_t identity = 1) { return store.cached(key, identity); }
     static void put(RollupStore& store, const ChunkKey& key, std::shared_ptr<const std::vector<uint8_t>>& wire) {
@@ -1344,7 +1348,8 @@ TEST_F(RollupTest, WireCacheEvictedBorrowersRefundExactlyOnce) {
     RollupStore store(o); wire = makeWire(); RollupStoreTestAccess::put(store, key, wire);
     auto borrowed = RollupStoreTestAccess::get(store, key); ASSERT_EQ(wire, borrowed);
     auto newer = makeWire(); RollupStoreTestAccess::put(store, next, newer);
-    EXPECT_FALSE(RollupStoreTestAccess::get(store, key)); EXPECT_FALSE(RollupStoreTestAccess::get(store, next));
+    EXPECT_EQ(RollupStoreTestAccess::get(store, key), borrowed); EXPECT_FALSE(RollupStoreTestAccess::get(store, next));
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key, 2)); // detach the pinned allocation
     EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
     wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
     std::thread release([held = std::move(borrowed)]() mutable { held.reset(); }); release.join();
@@ -1355,7 +1360,8 @@ TEST_F(RollupTest, WireCacheEvictedBorrowersRefundExactlyOnce) {
     wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
     wire = makeWire(); RollupStoreTestAccess::put(store, key, wire);
     newer = makeWire(); RollupStoreTestAccess::put(store, key, newer); // replacement
-    EXPECT_FALSE(RollupStoreTestAccess::get(store, key));
+    EXPECT_EQ(RollupStoreTestAccess::get(store, key), wire);
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key, 2));
     EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
     wire.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
 }
@@ -1377,9 +1383,10 @@ TEST_F(RollupTest, WireCacheBorrowerPressurePreservesRemainingEntries) {
         auto wire = makeLarge(); RollupStoreTestAccess::put(store, next, wire);
         EXPECT_FALSE(RollupStoreTestAccess::get(store, next));
         EXPECT_TRUE(RollupStoreTestAccess::get(store, small));
+        EXPECT_EQ(RollupStoreTestAccess::get(store, first), borrowed);
         EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
     }
-    borrowed.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), RollupStoreTestAccess::bytes(smallProbe));
+    borrowed.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
 }
 TEST_F(RollupTest, WireCacheRejectedEntriesAreNotCompacted) {
     const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0};
@@ -1407,5 +1414,61 @@ TEST_F(RollupTest, ServeReturnsChargedOwnerForHourAndDay) {
         EXPECT_FALSE(served.wire.owner_before(hit.wire)); // the accounting owner, not just identical data
         EXPECT_EQ(RollupStoreTestAccess::bytes(store), charge);
     }
+}
+} // namespace
+
+namespace {
+TEST_F(RollupTest, WireCacheBorrowedAllocationsRejectWithoutCompacting) {
+    const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0}, next{key.symbol, key.source, hour, day0 + day};
+    auto o = options(); RollupStore probe(o); auto held = std::make_shared<const std::vector<uint8_t>>(256, 7);
+    RollupStoreTestAccess::put(probe, key, held); o.cacheBytes = RollupStoreTestAccess::bytes(probe);
+    for (bool detached : {false, true}) {
+        RollupStore store(o); held = std::make_shared<const std::vector<uint8_t>>(256, 7);
+        RollupStoreTestAccess::put(store, key, held);
+        if (detached) EXPECT_FALSE(RollupStoreTestAccess::get(store, key, 2));
+        std::vector<uint8_t> data(256, 8); data.reserve(1 << 20);
+        auto incoming = std::make_shared<const std::vector<uint8_t>>(std::move(data)); const auto* before = incoming.get();
+        RollupStoreTestAccess::put(store, next, incoming);
+        EXPECT_EQ(incoming.get(), before); EXPECT_EQ(incoming->capacity(), 1u << 20);
+        EXPECT_FALSE(RollupStoreTestAccess::get(store, next));
+        if (!detached) EXPECT_EQ(RollupStoreTestAccess::get(store, key), held);
+        EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    }
+}
+TEST_F(RollupTest, WireCacheCompactionAllowsHitsAndPreservesConcurrentPublication) {
+    RollupStore store(options());
+    const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0}, next{key.symbol, key.source, hour, day0 + day};
+    auto first = std::make_shared<const std::vector<uint8_t>>(256, 7);
+    RollupStoreTestAccess::put(store, key, first);
+    std::vector<uint8_t> data(256, 8); data.reserve(1 << 20);
+    auto stale = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+    auto fresh = std::make_shared<const std::vector<uint8_t>>(256, 9);
+    std::future<void> concurrent;
+    RollupStoreTestAccess::beforeCompact(store, [&] {
+        concurrent = std::async(std::launch::async, [&] {
+            EXPECT_EQ(RollupStoreTestAccess::get(store, key), first);
+            RollupStoreTestAccess::put(store, next, fresh);
+        });
+        EXPECT_EQ(concurrent.wait_for(std::chrono::seconds(5)), std::future_status::ready)
+            << "cache mutex held during compaction";
+    });
+    RollupStoreTestAccess::put(store, next, stale); concurrent.get();
+    EXPECT_EQ(RollupStoreTestAccess::get(store, next), fresh);
+}
+TEST_F(RollupTest, WireCacheInvalidationDuringCompactionPreventsPublication) {
+    RollupStore store(options());
+    const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0};
+    auto first = std::make_shared<const std::vector<uint8_t>>(256, 7);
+    RollupStoreTestAccess::put(store, key, first);
+    std::vector<uint8_t> data(256, 8); data.reserve(1 << 20);
+    auto stale = std::make_shared<const std::vector<uint8_t>>(std::move(data));
+    std::future<void> concurrent;
+    RollupStoreTestAccess::beforeCompact(store, [&] {
+        concurrent = std::async(std::launch::async, [&] { EXPECT_FALSE(RollupStoreTestAccess::get(store, key, 2)); });
+        EXPECT_EQ(concurrent.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    });
+    RollupStoreTestAccess::put(store, key, stale); concurrent.get();
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key));
+    first.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), 0u);
 }
 } // namespace

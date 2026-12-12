@@ -21,9 +21,10 @@ struct WireCacheBudget::Allocation {
         if (gauge) gauge->add(-double(charged));
     }
 };
-bool WireCacheBudget::compact(Bytes& wire) {
+bool WireCacheBudget::compact(Bytes& wire, const std::function<void()>& beforeCopy) {
     // Like the HMC2 replay cache, copy only when capacity is more than twice size.
     if (wire->capacity() - wire->size() > wire->size()) {
+        if (beforeCopy) beforeCopy();
         wire = std::make_shared<const std::vector<uint8_t>>(*wire);
         return true;
     }
@@ -119,7 +120,15 @@ size_t EncodedChunkLru::Hash::operator()(const ChunkKey& key) const {
     mix(std::hash<int64_t>{}(key.startMs));
     return h;
 }
-void EncodedChunkLru::put(std::vector<uint8_t> encoded) {
+bool EncodedChunkLru::canAdmit(size_t charge) const {
+    if (charge > maxBytes_) return false;
+    if (budget_.canAdmit(maxBytes_, charge, 0)) return true;
+    size_t reclaimable = 0;
+    for (const auto& entry : lru_)
+        if (entry.wire.use_count() == 1) reclaimable += entry.charge;
+    return budget_.canAdmit(maxBytes_, charge, reclaimable);
+}
+std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::put(std::vector<uint8_t> encoded) {
     const auto frame = heatmap::decodeChunk(encoded);
     if (!frame.state.sealed)
         throw std::invalid_argument("only sealed recording chunks can be cached");
@@ -128,31 +137,36 @@ void EncodedChunkLru::put(std::vector<uint8_t> encoded) {
     const auto overhead = sizeof(Entry) + sizeof(decltype(entries_)::value_type) +
         8 * sizeof(void*) + 2 * (frame.key.symbol.capacity() + frame.key.source.capacity() + 2);
     auto charge = WireCacheBudget::admissionCharge(wire, overhead);
-    std::lock_guard lock(mutex_);
-    if (!budget_.canAdmit(maxBytes_, charge, ownedBytes_)) return;
+    std::unique_lock lock(mutex_);
+    if (!canAdmit(charge)) return wire;
+    const auto generation = generation_;
+    lock.unlock();
+    const bool compacted = WireCacheBudget::compact(wire, beforeCompactForTest_);
+    charge = WireCacheBudget::charge(wire, overhead);
+    lock.lock();
+    if (compacted) ++compactions_;
+    // A concurrent publisher wins. New borrowers may also remove reclaimable bytes.
+    if (generation != generation_ || !canAdmit(charge)) return wire;
+    ++generation_;
     if (auto it = entries_.find(frame.key); it != entries_.end()) {
-        ownedBytes_ -= it->second->charge;
         lru_.erase(it->second);
         entries_.erase(it);
     }
-    while (!lru_.empty() && budget_.bytes() > maxBytes_ - charge) {
-        // An evicted borrower cannot fund this insert. Preserve the remaining LRU.
-        if (!budget_.canAdmit(maxBytes_, charge, ownedBytes_)) break;
-        ownedBytes_ -= lru_.back().charge;
-        entries_.erase(lru_.back().key);
-        lru_.pop_back();
+    for (auto it = lru_.end(); it != lru_.begin() && budget_.bytes() > maxBytes_ - charge;) {
+        --it;
+        if (it->wire.use_count() != 1) continue;
+        entries_.erase(it->key);
+        it = lru_.erase(it);
     }
     // Do not leave a former large bucket array behind after evicting tiny frames.
     // The per-entry allowance covers up to four buckets plus the two node links.
     if (entries_.bucket_count() > 4 * entries_.size()) entries_.rehash(2 * entries_.size());
-    if (budget_.bytes() > maxBytes_ - charge) return;
-    if (WireCacheBudget::compact(wire)) ++compactions_;
-    charge = WireCacheBudget::charge(wire, overhead);
-    if (charge > maxBytes_ || budget_.bytes() > maxBytes_ - charge) return;
-    lru_.push_front({frame.key, budget_.retain(std::move(wire), overhead), charge});
+    if (budget_.bytes() > maxBytes_ - charge) return wire;
+    wire = budget_.retain(std::move(wire), overhead);
+    lru_.push_front({frame.key, wire, charge});
     try { entries_.emplace(frame.key, lru_.begin()); }
     catch (...) { lru_.pop_front(); throw; }
-    ownedBytes_ += charge;
+    return wire;
 }
 std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::get(const ChunkKey& key) {
     std::lock_guard lock(mutex_);
