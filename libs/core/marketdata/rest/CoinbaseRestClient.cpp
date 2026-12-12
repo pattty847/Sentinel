@@ -472,7 +472,9 @@ CandleFetchResult CandleHistoryCache::fetch(const std::string& product, int64_t 
             } catch (...) {
                 fetched = {false, "candle history fetch threw", {}};
             }
-            if (cancelled && cancelled()) fetched = {false, "cancelled", {}};
+            // The fetch has completed. Its settled buckets belong to the
+            // requested series even if this session closed during provider I/O.
+            const bool cancelledAfterFetch = cancelled && cancelled();
             if (fetched.ok) merge(fetched);
             lock.lock();
             if (fetched.ok && missingFirst < cacheableLast) {
@@ -492,6 +494,7 @@ CandleFetchResult CandleHistoryCache::fetch(const std::string& product, int64_t 
             flight->result = std::move(fetched);
             finishFlight();
             lock.unlock();
+            if (cancelledAfterFetch) return {false, "cancelled", {}};
             if (!flight->result.ok) return flight->result;
         }
     } else {
