@@ -58,10 +58,11 @@ public:
     bool active() const { return active_; }
     void setSymbol(const std::string &symbol);
     void setTimeframeMs(int64_t tfMs);
-    // The chart's committed view; priceKnown false while the price window is a
+    // GUI thread: GridViewState's stored integer-ms bounds (never the rest raster).
+    // priceKnown false while the price window is a
     // placeholder (cold start, symbol switch): nothing is drawn, no tick chosen.
     void setView(const ViewWindow &view, bool priceKnown);
-    // Chart surface (logical px) and device pixel ratio: clamps and the row floor.
+    // Chart surface (logical px) and device pixel ratio: density and the row floor.
     void setSurface(double widthPx, double heightPx, double dpr);
     // Chart settings. A Manual tick comes from the settings only when
     // explicitManualTick (an explicit choice, remembered for symbol/timeframe);
@@ -94,6 +95,10 @@ public:
     // (coverage in linear light). binView: a zoom glide's whole extent (binned once).
     bool prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &rect, const ViewWindow &drawnView,
                       float coverageGamma = 0.0f, std::optional<ViewWindow> binView = std::nullopt);
+    // Evaluate even when hidden. Rejection closes labels before any submission.
+    bool admitFrame(const QRectF &rect, const ViewWindow &view, std::optional<ViewWindow> binView = std::nullopt);
+    bool densitySuspended() const { return active_ && hasView_ && !sourceAdmitted_; }
+    void retireFrame(bool keepResident = false); // clear drawn gauges; a frame-only rejection keeps residency
     // GUI thread: the tick a frame would choose for `view` now (the same rule and
     // state as chooseTickForView; nothing changes): the zoom ladder's target tick.
     int64_t predictTickUnits(const ViewWindow &view) const;
@@ -102,8 +107,8 @@ public:
     // continuous rows' height (device px) for metrics() (atomics; GUI-thread reads).
     void noteRaster(int rowPx, int colPx, double rowPxContinuous);
 
-    // Spec rules 1 and 9 for the chart's GridViewState (0 = none): one column per
-    // kMinChartCellLogicalPx logical px. Price limits are the chart's (PriceCameraLimits).
+    // Heatmap density envelope (0 = inactive), independent of the camera maximum:
+    // floor(item logical width / 2) selected-timeframe intervals, capped at 8192.
     double maxTimeSpanMs() const;
     // The price scale is the active symbol's: false while the previous symbol's
     // snapshot is still the newest after a switch, or no snapshot exists yet, or the
@@ -264,6 +269,11 @@ private:
     int64_t tfMs_ = 60'000;
     ViewWindow view_;
     bool hasView_ = false; // setView called: views are posted only from then on
+    bool sourceAdmitted_ = false, frameAdmitted_ = false;
+    bool suspensionPosted_ = false;
+    std::string suspendedSymbol_;
+    int64_t suspendedTf_ = 0;
+    uint64_t sourceSerialFloor_ = 0;
     bool priceKnown_ = false;
     double widthPx_ = 0, heightPx_ = 0, dpr_ = 1;
     HeatmapChartSettings settings_;
@@ -285,6 +295,11 @@ private:
     std::vector<int64_t> offered_;
     std::vector<int64_t> presentGridCommonUnits_;
     int64_t finestBuildableUnits_ = 0;
+    // Scalar camera limits survive releasing all data-bearing snapshots. A cached
+    // mid is used only for its symbol, so it cannot seed a newly selected instrument.
+    double retainedMidPrice_ = 0, retainedFinestTick_ = 0;
+    std::string retainedSymbol_;
+    void retainPriceLimits();
     bool tickMenuFallbackLogged_ = false;
     std::shared_ptr<const ResolutionSummary> presetResolution_; // keeps the scanned identity alive
     // Tick state (written in prepareFrame while the GUI thread is blocked).
@@ -328,6 +343,8 @@ private:
     mutable std::vector<uint8_t> signatureColumns_;                 // reused (labelSignature)
     LiquidityRange liquidityRange_;
     LabelCounters labelCounters_;
+    // Queued label work checks this on the data thread, including frame-only rejection.
+    std::shared_ptr<std::atomic<uint64_t>> labelGeneration_ = std::make_shared<std::atomic<uint64_t>>(0);
     std::shared_ptr<HeatmapCellCapture> capture_;
     std::atomic<int> rowPxDrawn_{0}, colPxDrawn_{0};
     std::atomic<int64_t> proposedTickUnits_{0}; // render thread's choice, committed on the GUI thread
@@ -343,6 +360,9 @@ private:
     void forgetService(); // the service is being destroyed: it deletes the controller itself
     void onSnapshot();
     void onLive();
+    bool takeSnapshot();
+    void dropDensityPicture();
+    void invalidateFrameLabels();
     void postView();
     void postBudget();
     void postLiveInterval();

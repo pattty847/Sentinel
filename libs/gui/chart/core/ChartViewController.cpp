@@ -86,7 +86,7 @@ void ChartViewController::syncGpuView() {
     heatmap::gpu::ViewWindow view{static_cast<double>(view_->getVisibleTimeStart()),
                                   static_cast<double>(view_->getVisibleTimeEnd()), view_->getMinPrice(),
                                   view_->getMaxPrice()};
-    if (const auto rest = environment_.restView()) view = *rest;
+    // Source admission uses the stored integer-ms span, never a rounded rest/glide.
     sink_.setView(view, flags().priceKnown);
 }
 

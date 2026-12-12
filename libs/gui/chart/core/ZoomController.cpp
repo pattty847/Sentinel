@@ -48,7 +48,8 @@ std::pair<double, double> ZoomController::zoomFrac(double x, double y) const {
 
 std::pair<double, double> ZoomController::columnLimits(double W, double tf) const {
   const double maxTime = getViewState()->maxTimeSpanMs(), minTime = getViewState()->minTimeSpanMs();
-  const double minCol = W * tf / heatmap::cameraTimeSpanMs(tf, maxTime);
+  const double density = environment_.limits().densityTimeMs;
+  const double minCol = W * tf / heatmap::cameraTimeSpanMs(tf, density > 0 ? density : maxTime);
   const int maxCol = std::min(chart_raster::maxColumnPixels(tf),
                               minTime > 0 ? std::max(1, int(std::floor(W * tf / minTime + 1e-9)))
                                           : chart_raster::kMaxCellPx);
@@ -127,7 +128,8 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
   const chart_raster::RowRung baseRow =
       controller_.glide().price.active ? controller_.glide().row : chart_raster::RowRung{drawn.tick, drawn.rowPx};
   const auto [minCol, maxCol] = columnLimits(W, tf);
-  const double col = time ? chart_raster::columnRung(baseCol, clicks, minCol, maxCol) : baseCol;
+  const double col = time ? chart_raster::extendedColumnRung(baseCol, clicks, minCol, maxCol,
+      W * tf / heatmap::cameraTimeSpanMs(tf, getViewState()->maxTimeSpanMs())) : baseCol;
   const qint64 targetSpan = col > 0 && tf > 0 ? std::llround(W * tf / double(col))
                                               : getViewState()->getVisibleTimeEnd() - getViewState()->getVisibleTimeStart();
   const double at = shown.timeAtXDev(fracX * W), ap = shown.priceAtYDev(fracY * H);
@@ -402,7 +404,8 @@ void ZoomController::endZoomGesture(int clicks) {
   const double fracY = shown.drawnMinPrice == 0 ? 1.0 : cursorFracY;
   const auto [minCol, maxCol] = columnLimits(W, tf);
   // An axis the gesture did not zoom keeps its drawn whole pixels.
-  const double col = controller_.glide().gestureTime ? chart_raster::nearestColumnRung(from.colPxF, minCol, maxCol) : from.colPxF;
+  const double col = controller_.glide().gestureTime ? chart_raster::nearestExtendedColumnRung(from.colPxF, minCol, maxCol,
+      W * tf / heatmap::cameraTimeSpanMs(tf, getViewState()->maxTimeSpanMs())) : from.colPxF;
   const qint64 span = std::llround(W * tf / double(col));
   const double at = shown.timeAtXDev(fracX * W), ap = shown.priceAtYDev(fracY * H);
   const qint64 start = std::llround(at - fracX * double(span));

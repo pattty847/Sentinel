@@ -84,7 +84,7 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     EXPECT_EQ(scene.foreground->firstChild()->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(layers.priceLine.mesh(), nullptr);
     EXPECT_EQ(scene.fields->firstChild()->type(), QSGNode::OpacityNodeType);
-    EXPECT_EQ(scene.fields->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
+    EXPECT_EQ(scene.fields->firstChild()->childCount(), 0) << "the heatmap tile is lazy: none before an admitted frame";
 }
 } // namespace
 

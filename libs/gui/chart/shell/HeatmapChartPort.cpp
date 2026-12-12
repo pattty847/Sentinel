@@ -9,7 +9,7 @@ double HeatmapChartPort::priceScale() const { return layer_ ? layer_->priceScale
 bool HeatmapChartPort::priceScaleCurrent() const { return layer_ && layer_->priceScaleCurrent(); }
 SpanLimits HeatmapChartPort::limits() const {
     if (!layer_) return {};
-    return {layer_->minTimeSpanMs(), layer_->maxTimeSpanMs(), layer_->finestOfferedTick()};
+    return {layer_->minTimeSpanMs(), 0, layer_->finestOfferedTick(), layer_->maxTimeSpanMs()};
 }
 int64_t HeatmapChartPort::liveAnchorMs() const { return layer_ ? layer_->liveAnchorMs() : 0; }
 int64_t HeatmapChartPort::liveOpenEndMs() const { return layer_ ? layer_->liveOpenEndMs() : 0; }

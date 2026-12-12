@@ -79,8 +79,10 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.widthDev = devicePixels(in.itemWidthLogical, cam.dpr);
     cam.heightDev = devicePixels(in.itemHeightLogical, cam.dpr);
     cam.tfMs = in.tfMs;
-    cam.maxTimeSpanMs = heatmap::cameraTimeSpanMs(in.tfMs, in.maxTimeSpanMs);
     const double timeSpan = double(in.timeEnd - in.timeStart);
+    const bool beyondDensity = in.densityLimitMs > 0 && timeSpan > in.densityLimitMs;
+    cam.maxTimeSpanMs = heatmap::cameraTimeSpanMs(in.tfMs,
+        in.densityLimitMs > 0 && !beyondDensity ? in.densityLimitMs : in.maxTimeSpanMs);
     const double priceSpan = in.maxPrice - in.minPrice;
     if (!(in.tfMs > 0) || !(timeSpan > 0) || !std::isfinite(priceSpan) || !(priceSpan > 0) ||
         !std::isfinite(in.maxPrice) || cam.widthDev <= 0 || cam.heightDev <= 0)
@@ -95,7 +97,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     // At least one ms per device pixel (a column of tf ms is at most tf px): a drag of
     // whole device pixels is then always a whole-ms commit (panShift). A stored window
     // narrower than that (a direct viewport of a few ms) draws wider than stored.
-    cam.colPx = std::min(stepPixels(rCol, previous.colPx), maxColumnPixels(in.tfMs));
+    cam.colPx = std::min(stepPixels(rCol, beyondDensity ? 0 : previous.colPx), maxColumnPixels(in.tfMs));
     const double P = cam.rowPx, C = cam.colPx;
     // The anchor keeps its screen position within half a device pixel for any P
     // and C; the drag moves the picture by whole device pixels, 1:1 with the mouse.
@@ -117,7 +119,7 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
     cam.leftF = double(cam.leftColIndex);
     floorPriceCamera(cam);
     const double minCol = double(cam.widthDev) * in.tfMs / cam.maxTimeSpanMs;
-    const bool freeTime = rCol < 1 || C < minCol || (timeSpan >= cam.maxTimeSpanMs && C != minCol);
+    const bool freeTime = beyondDensity || rCol < 1 || C < minCol || (timeSpan >= cam.maxTimeSpanMs && C != minCol);
     if (freeTime) {
         cam.colPxF = std::max(rCol, minCol);
         // Rounding this origin to a pixel could displace several whole bars. Keep the
@@ -395,6 +397,24 @@ double nearestColumnRung(double colPxF, double minPx, double maxPx) {
     if (minPx > 0) px = std::max(px, minPx);
     if (maxPx > 0) px = std::min(px, maxPx);
     return px;
+}
+
+double extendedColumnRung(double currentPx, int clicks, double minPx, double maxPx, double cameraMinPx) {
+    double px = currentPx;
+    for (int i = 0; px > 0 && i < std::abs(clicks); ++i) {
+        const int dir = clicks > 0 ? 1 : -1;
+        if (px < minPx || (px == minPx && dir < 0)) {
+            const double aim = px * (dir > 0 ? kZoomStepRatio : 1.0 / kZoomStepRatio);
+            px = std::clamp(aim, cameraMinPx, minPx);
+        } else {
+            px = columnRung(px, dir, minPx, maxPx);
+        }
+    }
+    return px;
+}
+
+double nearestExtendedColumnRung(double colPxF, double minPx, double maxPx, double cameraMinPx) {
+    return colPxF < minPx ? std::max(colPxF, cameraMinPx) : nearestColumnRung(colPxF, minPx, maxPx);
 }
 
 namespace {

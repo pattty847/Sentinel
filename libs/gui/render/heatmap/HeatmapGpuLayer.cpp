@@ -111,12 +111,15 @@ void HeatmapGpuLayer::createController() {
     if (auto *query = controller_->cellQuery()) {
         connect(query, &HeatmapCellQuery::labelsChanged, this, [this] { onLabels(); }, Qt::QueuedConnection);
         connect(query, &HeatmapCellQuery::queryFailed, this, [this](const QString &message) {
+            if (!sourceAdmitted_ || !frameAdmitted_ || !labelsPosted_) return;
             ++labelCounters_.failures;
             sLog_Probe("heatmap.labels.failed", "message=" << message);
             if (!labelRetry_->isActive()) labelRetry_->start(retry_.delayMs());
         }, Qt::QueuedConnection);
     }
     postedTickUnits_ = -1;
+    suspensionPosted_ = false;
+    sourceSerialFloor_ = 0;
     postLiveInterval();
     sLog_App("Heatmap GPU layer attached symbol=" << QString::fromStdString(symbol_) << " tfMs=" << tfMs_
              << " gpuCapBytes=" << settings_.gpuCapBytes);
@@ -144,6 +147,8 @@ void HeatmapGpuLayer::destroyController() {
 
 void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     if (symbol_ == symbol) return;
+    retainedMidPrice_ = retainedFinestTick_ = 0;
+    retainedSymbol_.clear();
     const bool hadTick = tickUnits_ > 0;
     symbol_ = symbol;
     priceKnown_ = false;
@@ -174,6 +179,7 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
 
 void HeatmapGpuLayer::setTimeframeMs(int64_t tfMs) {
     if (tfMs <= 0 || tfMs_ == tfMs) return;
+    retainPriceLimits();
     const bool hadTick = tickUnits_ > 0;
     tfMs_ = tfMs;
     invalidateTickProposal();
@@ -206,9 +212,11 @@ void HeatmapGpuLayer::setView(const ViewWindow &view, bool priceKnown) {
 }
 
 void HeatmapGpuLayer::setSurface(double widthPx, double heightPx, double dpr) {
+    const bool changed = widthPx != widthPx_ || heightPx != heightPx_ || dpr != dpr_;
     widthPx_ = std::max(0.0, widthPx);
     heightPx_ = std::max(0.0, heightPx);
     dpr_ = dpr > 0 ? dpr : 1.0;
+    if (changed) postView();
     noteLimits();
 }
 
@@ -337,6 +345,7 @@ bool HeatmapGpuLayer::priceScaleCurrent() const {
 double HeatmapGpuLayer::minTimeSpanMs() const { return active_ && tfMs_ > 0 ? double(kMinZoomColumns) * double(tfMs_) : 0.0; }
 
 double HeatmapGpuLayer::finestOfferedTick() const {
+    if (densitySuspended() && retainedSymbol_ == symbol_) return retainedFinestTick_;
     if (!active_ || !priceScaleCurrent() || !finestBuildableUnits_) return 0.0;
     return fromUnits(finestBuildableUnits_, priceScale());
 }
@@ -361,11 +370,68 @@ void HeatmapGpuLayer::viewChanged() {
 }
 
 void HeatmapGpuLayer::postView() {
-    // Nothing is requested before the chart has a view (no placeholder window).
-    if (!controller_ || !hasView_ || symbol_.empty() || tfMs_ <= 0 || !(view_.timeHiMs > view_.timeLoMs)) return;
+    // setView receives GridViewState's stored integer-ms bounds on the GUI thread.
+    const double span = view_.timeHiMs - view_.timeLoMs;
+    const bool admitted = hasView_ && std::isfinite(heightPx_) && heightPx_ > 0 &&
+        std::isfinite(view_.timeLoMs) && std::isfinite(view_.timeHiMs) && span > 0 &&
+        span <= heatmap::maxTimeSpanMs(widthPx_, tfMs_);
+    if (admitted != sourceAdmitted_) {
+        if (!admitted) retainPriceLimits();
+        sLog_Probe("heatmap.density", "reason=source admitted=" << admitted << " width=" << widthPx_
+                   << " span=" << span << " limit=" << heatmap::maxTimeSpanMs(widthPx_, tfMs_));
+        sourceAdmitted_ = admitted;
+        emit noticeChanged(); // refresh the tick warning when density closes or reopens
+    }
+    if (!controller_ || !hasView_ || symbol_.empty()) return;
+    if (!admitted) {
+        if (suspensionPosted_ && suspendedSymbol_ == symbol_ && suspendedTf_ == tfMs_) return;
+        suspensionPosted_ = true;
+        suspendedSymbol_ = symbol_;
+        suspendedTf_ = tfMs_;
+        if (auto latest = controller_->latestSnapshot()) sourceSerialFloor_ = latest->serial + 1;
+        dropDensityPicture();
+        invalidateFrameLabels();
+        QMetaObject::invokeMethod(controller_, [c = controller_, symbol = symbol_, tf = tfMs_] {
+            c->suspend(symbol, tf);
+        }, Qt::QueuedConnection);
+        return;
+    }
+    suspensionPosted_ = false;
     QMetaObject::invokeMethod(controller_, [c = controller_, symbol = symbol_, tf = tfMs_, lo = view_.timeLoMs,
                                             hi = view_.timeHiMs] { c->setView(symbol, tf, lo, hi); },
                               Qt::QueuedConnection);
+}
+
+// Keep only scalar scale metadata, never a summary alias owning old upload images.
+void HeatmapGpuLayer::dropDensityPicture() {
+    auto empty = std::make_shared<SpanSet>();
+    empty->symbol = symbol_;
+    empty->tfMs = tfMs_;
+    empty->suspended = true;
+    if (snapshot_ && snapshot_->symbol == symbol_) {
+        empty->priceScale = snapshot_->priceScale;
+        empty->priceScaleKnown = snapshot_->priceScaleKnown;
+        empty->recordingScale = snapshot_->recordingScale;
+        empty->recordingScaleKnown = snapshot_->recordingScaleKnown;
+    }
+    empty->resolution.tfMs = tfMs_;
+    empty->resolution.priceScale = empty->priceScale;
+    snapshot_ = std::move(empty);
+    live_.reset();
+    drawnLiveForTest_.reset();
+    resolution_.reset();
+    presetResolution_.reset();
+    tickKey_ = {};
+}
+
+bool HeatmapGpuLayer::takeSnapshot() {
+    if (!controller_) return false;
+    auto latest = controller_->latestSnapshot();
+    if (!latest || latest->serial < sourceSerialFloor_ || latest->symbol != symbol_ || latest->tfMs != tfMs_ ||
+        latest->suspended == sourceAdmitted_) return false;
+    snapshot_ = std::move(latest);
+    resolution_ = sourceAdmitted_ ? controller_->latestResolution() : nullptr;
+    return true;
 }
 
 void HeatmapGpuLayer::postBudget() {
@@ -382,9 +448,7 @@ void HeatmapGpuLayer::postLiveInterval() {
 
 void HeatmapGpuLayer::onSnapshot() {
     if (!controller_) return;
-    snapshot_ = controller_->latestSnapshot();
-    resolution_ = controller_->latestResolution();
-    if (!snapshot_) return;
+    if (!takeSnapshot()) return;
     adoptDisplayScale(*snapshot_);
     refreshPresets();
     resolveDefaultTick();
@@ -393,7 +457,7 @@ void HeatmapGpuLayer::onSnapshot() {
 }
 
 void HeatmapGpuLayer::onLive() {
-    if (!controller_) return;
+    if (!sourceAdmitted_ || !takeSnapshot()) return;
     resolution_ = controller_->latestResolution();
     live_ = controller_->latestLive();
     if (live_ && live_->version != lastLiveVersion_) {
@@ -436,6 +500,13 @@ int64_t HeatmapGpuLayer::oldestAvailableMs() const {
 
 void HeatmapGpuLayer::refreshPresets() {
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_) return;
+    if (snapshot_->suspended) {
+        if (densitySuspended() && snapshot_->finestAvailableTick > 0) {
+            retainedFinestTick_ = snapshot_->finestAvailableTick;
+            retainedSymbol_ = symbol_;
+        }
+        return;
+    }
     // The controller preserves this immutable identity across liquidity-only live
     // updates. Holding its owner prevents address reuse from hiding a later grid.
     auto resolution = resolution_ && resolution_->tfMs == tfMs_ ? resolution_
@@ -520,10 +591,10 @@ void HeatmapGpuLayer::chooseTickForView(const ViewWindow &view) {
     if (!controller_) return;
     // GUI thread blocked: take the freshest snapshot, pick the tick; prepareFrame
     // hands both to the node in this frame (no thread hop on a tick change).
-    if (auto latest = controller_->latestSnapshot(); latest && latest != snapshot_) snapshot_ = std::move(latest);
-    if (snapshot_) adoptDisplayScale(*snapshot_);
-    live_ = controller_->latestLive(); // pointer reads; the node uploads only a new version
-    resolution_ = controller_->latestResolution();
+    if (takeSnapshot()) {
+        adoptDisplayScale(*snapshot_);
+        live_ = sourceAdmitted_ ? controller_->latestLive() : nullptr;
+    }
     const int64_t tick = priceKnown_ ? chooseTick(view) : 0; // nothing to draw before the price view exists
     publishNotice();
     // The drawn tick changes on the GUI thread (commitProposedTick), never here: the
@@ -594,10 +665,73 @@ bool HeatmapGpuLayer::hasCurrentResolution() const {
     return summary.tfMs == tfMs_ && !summary.columns.empty();
 }
 
+bool HeatmapGpuLayer::admitFrame(const QRectF &rect, const ViewWindow &view, std::optional<ViewWindow> binView) {
+    const double limit = heatmap::maxTimeSpanMs(widthPx_, tfMs_) * (1 + 1e-9);
+    const auto valid = [&](const ViewWindow &v) {
+        return std::isfinite(v.timeLoMs) && std::isfinite(v.timeHiMs) && v.timeHiMs > v.timeLoMs &&
+            std::isfinite(v.priceLo) && std::isfinite(v.priceHi) && v.priceHi > v.priceLo;
+    };
+    bool admitted = sourceAdmitted_ && std::isfinite(rect.width()) && rect.width() > 0 &&
+        std::isfinite(rect.height()) && rect.height() > 0 && valid(view) && view.timeHiMs - view.timeLoMs <= limit;
+    if (binView) {
+        // Validate each extent before min/max: a NaN must not disappear in the union.
+        admitted = admitted && valid(*binView) &&
+            std::max(view.timeHiMs, binView->timeHiMs) - std::min(view.timeLoMs, binView->timeLoMs) <= limit;
+    }
+    if (admitted != frameAdmitted_) {
+        sLog_Probe("heatmap.density", "reason=frame admitted=" << admitted << " width=" << widthPx_
+                   << " span=" << view.timeHiMs - view.timeLoMs << " binSpan="
+                   << (binView ? binView->timeHiMs - binView->timeLoMs : 0)
+                   << " limit=" << limit);
+    }
+    if (!admitted) invalidateFrameLabels();
+    frameAdmitted_ = admitted;
+    return admitted;
+}
+
+void HeatmapGpuLayer::invalidateFrameLabels() {
+    if (!frameAdmitted_ && !labelsPosted_ && !labelGateOpen_) return;
+    frameAdmitted_ = labelGateOpen_ = labelsPosted_ = false;
+    labelResultSeen_ = labelDropNoticed_ = false;
+    postedLabels_ = {};
+    notifiedLabels_.reset();
+    labelEpoch_ = labelSerial_ + 1;
+    labelCounters_.epoch = labelEpoch_;
+    const auto epoch = labelGeneration_->fetch_add(1) + 1;
+    if (controller_) QMetaObject::invokeMethod(controller_, [c = controller_] {
+        c->cellQuery()->cancel();
+    }, Qt::QueuedConnection);
+    // Called in sync as well as on the GUI thread. Never touch a GUI timer in sync.
+    QMetaObject::invokeMethod(this, [this, epoch] {
+        if (labelGeneration_->load() != epoch) return;
+        labelRetry_->stop();
+        retry_.succeeded();
+    }, Qt::QueuedConnection);
+}
+
+void HeatmapGpuLayer::retireFrame(bool keepResident) {
+    auto &s = *tileStats_;
+    s.complete = s.holding = s.crossfading = s.wantsFrame = s.coverageBlend = false;
+    s.drawnTfMs = s.drawnTickUnits = 0;
+    if (!keepResident) s.residentSources = s.sourceBytes = s.binBytes = s.residentBytes = s.gpuBytes = 0;
+    s.slotCount = s.readySlots = s.fallbackSlots = s.partialSlots = s.loadingSlots = s.refusedSlots = s.fadingLayers = 0;
+    s.liveVersion = s.frameUploadBytes = 0;
+    s.liveSets = 0;
+    s.liveStartMs = s.liveEndMs = s.liveDrawFromMs = s.liveEdgeCompleteMs = s.extendFromMs = 0;
+    s.extendBucket = -1;
+    s.prepareMs = s.lastBinMs = s.gpuFrameMs = s.livePublishToDrawMs = s.liveDataAgeMs = 0;
+    std::scoped_lock lock(s.mutex);
+    s.drawn.clear();
+    if (!keepResident) s.resident.clear();
+    s.drawnSegments.clear();
+}
+
 bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &rect, const ViewWindow &view,
                                    float coverageGamma, std::optional<ViewWindow> binView) {
+    if (!admitFrame(rect, view, binView)) { frame = {}; return false; }
     if (!controller_ ||
         (!settings_.sensitivitySymbol.empty() && settings_.sensitivitySymbol != symbol_)) return false;
+    frame.extendLive = settings_.extendHeatmap;
     frame.spans = snapshot_;
     frame.capacity = capacity_;
     frame.tfMs = tfMs_;
@@ -622,6 +756,7 @@ bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &
 
 // ------------------------------------------------------------------ labels
 void HeatmapGpuLayer::resetLabels(bool newEpoch) {
+    labelGeneration_->fetch_add(1);
     labelsPosted_ = false;
     labelGateOpen_ = false;
     labelResultSeen_ = labelDropNoticed_ = false;
@@ -654,7 +789,9 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
     if (dropped) notifiedLabels_.reset(); // this frame draws none: the next result must redraw
     if (labelsPosted_ && labelResultSeen_ && !labelDropNoticed_ && dropped) {
         labelDropNoticed_ = true;
-        QMetaObject::invokeMethod(this, [this] { labelRetry_->start(retry_.delayMs()); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this] {
+            if (sourceAdmitted_ && frameAdmitted_ && labelsPosted_) labelRetry_->start(retry_.delayMs());
+        }, Qt::QueuedConnection);
     }
     const int64_t tf = tfMs_, tick = tickUnits_;
     if (snapshot_->tfMs != tf || snapshot_->symbol != symbol_ || tick <= 0 || tf < kMinuteMs) return;
@@ -707,16 +844,21 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
                << request.firstBin << " rows=" << request.rows << " span=" << request.spanVersion
                << " live=" << request.liveVersion);
     QMetaObject::invokeMethod(controller_, [c = controller_, request, spans = snapshot_,
+                                            generation = labelGeneration_, epoch = labelGeneration_->load(),
                                             live = live ? live_ : std::shared_ptr<const LiveSnapshot>{}] {
+        if (generation->load() != epoch || !c->admitsLabels(spans->serial)) return;
         if (auto *query = c->cellQuery()) query->requestLabels(request, spans, live);
     }, Qt::QueuedConnection);
     // A result that never comes (a cancelled or shed query publishes nothing): the
     // retry reposts with backoff. Armed on the GUI thread, once per post.
-    QMetaObject::invokeMethod(this, [this] { labelRetry_->start(retry_.delayMs()); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(this, [this] {
+        if (sourceAdmitted_ && frameAdmitted_ && labelsPosted_) labelRetry_->start(retry_.delayMs());
+    }, Qt::QueuedConnection);
 }
 
 std::shared_ptr<const LabelCells> HeatmapGpuLayer::labelsForFrame() const {
-    if (!labelGateOpen_ || !controller_ || !settings_.showLabels || !controller_->cellQuery()) return {};
+    if (!sourceAdmitted_ || !frameAdmitted_ || !labelGateOpen_ ||
+        !controller_ || !settings_.showLabels || !controller_->cellQuery()) return {};
     // Re-read per frame: HeatmapCellQuery::cancel() drops its result without a
     // signal, so a held copy could outlive its picture.
     auto labels = controller_->cellQuery()->latestLabels();
@@ -738,7 +880,8 @@ size_t HeatmapGpuLayer::matchLabelColumns(const LabelCells &labels, std::vector<
 }
 
 bool HeatmapGpuLayer::labelsPending() const {
-    if (!labelGateOpen_ || !controller_ || !settings_.showLabels || !controller_->cellQuery()) return false;
+    if (!sourceAdmitted_ || !frameAdmitted_ || !labelGateOpen_ ||
+        !controller_ || !settings_.showLabels || !controller_->cellQuery()) return false;
     const auto labels = controller_->cellQuery()->latestLabels();
     return labels && labels->key.serial >= labelEpoch_ && labels->key.tfMs == tfMs_ &&
            labels->key.tickUnits == tickUnits_ && !labelsForFrame();
@@ -761,7 +904,7 @@ uint64_t HeatmapGpuLayer::labelSignature(const LabelCells *labels, const std::ve
 }
 
 void HeatmapGpuLayer::onLabels() {
-    if (!controller_ || !controller_->cellQuery()) return;
+    if (!sourceAdmitted_ || !frameAdmitted_ || !controller_ || !controller_->cellQuery()) return;
     const auto labels = controller_->cellQuery()->latestLabels();
     if (!labels || labels->key.serial < labelEpoch_) return;
     ++labelCounters_.results;
@@ -831,7 +974,7 @@ HeatmapGpuLayer::LiquidityRange HeatmapGpuLayer::visibleLiquidityRange() const {
 // No result for the posted request: forget it so the next frame posts again, and
 // back off (2 s doubling to 30 s) until one arrives.
 void HeatmapGpuLayer::onLabelRetry() {
-    if (!labelsPosted_ || !controller_ || !controller_->cellQuery()) return;
+    if (!sourceAdmitted_ || !frameAdmitted_ || !labelsPosted_ || !controller_ || !controller_->cellQuery()) return;
     const auto labels = controller_->cellQuery()->latestLabels();
     if (labels && labels->key.serial >= postedLabels_.serial) return;
     ++labelCounters_.retries;
@@ -843,8 +986,8 @@ void HeatmapGpuLayer::onLabelRetry() {
 }
 
 bool HeatmapGpuLayer::settled() const {
-    if (!controller_ || !priceKnown_ || !snapshot_ || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ ||
-        tickUnits_ <= 0)
+    if (!sourceAdmitted_ || !frameAdmitted_ || !controller_ || !priceKnown_ || !snapshot_ ||
+        snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || tickUnits_ <= 0)
         return false;
     if (renderedSerial_ != viewSerial_) return false; // the last frame showed an older view
     return tileStats_->complete.load() && tileStats_->drawnTickUnits.load() == tickUnits_ &&
@@ -853,7 +996,19 @@ bool HeatmapGpuLayer::settled() const {
 
 // The initial price: the median mid of the newest decoded minutes of the newest
 // visible span (the chunk store holds them once the spans are built).
+void HeatmapGpuLayer::retainPriceLimits() {
+    if (const double mid = recentMidPrice(); std::isfinite(mid) && mid > 0) {
+        retainedMidPrice_ = mid;
+        retainedSymbol_ = symbol_;
+    }
+    if (const double tick = finestOfferedTick(); tick > 0) {
+        retainedFinestTick_ = tick;
+        retainedSymbol_ = symbol_;
+    }
+}
+
 double HeatmapGpuLayer::recentMidPrice() const {
+    if (densitySuspended() && retainedSymbol_ == symbol_) return retainedMidPrice_;
     if (!snapshot_ || !service_ || snapshot_->symbol != symbol_) return 0;
     const SpanSourceBuild *best = nullptr;
     int64_t bestTile = INT64_MIN;
@@ -881,6 +1036,7 @@ double HeatmapGpuLayer::recentMidPrice() const {
 }
 
 QString HeatmapGpuLayer::resolutionIndicator() const {
+    if (densitySuspended()) return {}; // no tick warning while intentionally absent
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || tickUnits_ <= 0) return {};
     const double scale = priceScale();
     const auto unit = PriceUnits::instance().unitFor(QString::fromStdString(symbol_));

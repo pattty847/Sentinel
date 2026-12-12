@@ -3,12 +3,12 @@
 
 namespace chart {
 // Keep the gate closed unless the complete frame can be submitted.
-template<class Prepare, class Gate, class Tile, class Frame>
-bool prepareHeatmap(bool draw, bool valid, Prepare prepare, Gate& gate, Tile& tile, Frame& frame) {
+template<class Prepare, class Gate, class Submit, class Frame>
+bool prepareHeatmap(bool draw, bool valid, Prepare prepare, Gate& gate, Submit submit, Frame& frame) {
     const bool prepared = draw && valid && prepare(frame);
     const double opacity = prepared ? 1.0 : 0.0;
     if (gate.opacity() != opacity) gate.setOpacity(opacity);
-    if (prepared) tile.setFrame(std::move(frame));
+    if (prepared) submit(std::move(frame));
     return prepared;
 }
 

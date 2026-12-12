@@ -1,8 +1,8 @@
-// Chart mapping: whole-pixel rungs above one pixel, continuous time below it.
+// Chart mapping: legacy rungs inside density, continuous time beyond its stored limit.
 //
 // The continuous camera is what GridViewState stores (exact, never rounded back from
 // pixels). The raster camera is what the chart draws: an integer number of device
-// pixels per heatmap row (P) and, above one pixel, per column (C). Subpixel columns and
+// pixels per heatmap row (P) and, inside density, per column (C). Subpixel columns and
 // a fractional column at a span limit retain their exact scale. The zoom anchor stays
 // within half a device pixel and a drag applies whole device pixels. Rows are whole
 // pixels only when the stored price span is a
@@ -41,6 +41,7 @@ struct RasterInputs {
     // from the left, of the height from the top.
     double anchorFracX = 0.5, anchorFracY = 0.5;
     double maxTimeSpanMs = 0; // optional tighter integration limit; always <= kMaxChartColumns intervals
+    double densityLimitMs = 0; // preserve the legacy raster within this stored span; continuous beyond it
 };
 
 // Last frame's rest camera (rowPx 0: none yet): its integers, and the price axis's
@@ -179,6 +180,10 @@ double easeZoom(double t);
 double columnRung(double currentPx, int clicks, double minPx, double maxPx);
 // The column rung nearest a continuous width (a pinch's end); subpixel widths stay exact.
 double nearestColumnRung(double colPxF, double minPx, double maxPx);
+// Extend the unchanged ladder below its limit rung with ratio steps. On return,
+// land exactly on that rung before taking the next whole-pixel step.
+double extendedColumnRung(double currentPx, int clicks, double minPx, double maxPx, double cameraMinPx);
+double nearestExtendedColumnRung(double colPxF, double minPx, double maxPx, double cameraMinPx);
 // A price rung: the tick drawn there and whole device px per row (span = heightDev *
 // tick / rowPx). tickAt(span) predicts the tick the chart draws a price span with
 // (Auto's rule and state, or the Manual tick); a rung is only one where the predicted

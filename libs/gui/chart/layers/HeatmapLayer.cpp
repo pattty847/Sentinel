@@ -16,32 +16,64 @@ void HeatmapLayer::initialize() {
                      [this] { if (queueUpdate) queueUpdate(); });
     tileStats_ = gpu->tileStatsPtr();
 }
-void HeatmapLayer::onRootRebuilt() { gate_ = nullptr; tile_ = nullptr; }
+void HeatmapLayer::onRootRebuilt() {
+    gate_ = nullptr;
+    tile_ = nullptr;
+    prepared_ = false;
+    m_gpuLabelsIncomplete.store(false);
+    m_gpuLabelSignature.store(0);
+    m_heatmapLabelGlyphs.clear();
+    if (gpu) gpu->retireFrame();
+}
 QSGNode* HeatmapLayer::createContainer() {
     gate_ = new QSGOpacityNode();
-    tile_ = new heatmap::gpu::HeatmapTileNode(tileStats_);
-    gate_->appendChildNode(tile_);
+    gate_->setOpacity(0);
     return gate_;
 }
 void HeatmapLayer::updateNodes(const ChartFrame& sync, LayerNodeContext&) {
+    if (!gpu) return;
     const auto& frame = sync.context;
     const auto& cam = frame.raster;
     heatmap::gpu::HeatmapTileNode::Frame tileFrame;
     std::optional<heatmap::gpu::ViewWindow> binView;
     if (sync.binView) binView = heatmap::gpu::ViewWindow{sync.binView->timeLo, sync.binView->timeHi,
                                                       sync.binView->priceLo, sync.binView->priceHi};
+    const heatmap::gpu::ViewWindow view{cam.drawnStartMs, cam.drawnEndMs, cam.drawnMinPrice, cam.drawnMaxPrice};
+    // Source suspension releases residency. A transient drawn/bin rejection only
+    // closes the gate: destroying an admitted source's tile would trigger GPU-loss builds.
+    if (!gpu->admitFrame(frame.surfaceBounds, view, binView)) {
+        if (tile_ && gpu->densitySuspended()) {
+            gate_->removeChildNode(tile_);
+            delete tile_;
+            tile_ = nullptr;
+            gpu->retireFrame();
+        }
+        if (gate_->opacity() != 0) {
+            gate_->setOpacity(0);
+            gpu->retireFrame(bool(tile_));
+        }
+        prepared_ = false;
+        m_heatmapLabelGlyphs.clear();
+        m_gpuLabelSerial = 0;
+        m_gpuLabelSignature.store(0);
+        m_gpuLabelsIncomplete.store(false);
+        return;
+    }
     prepared_ = prepareHeatmap(sync.drawHeatmap, cam.valid,
         [&](auto& target) {
-            target.extendLive = gpu->settings().extendHeatmap; // the newest column to the axis
-            return gpu->prepareFrame(target, frame.surfaceBounds,
-                {cam.drawnStartMs, cam.drawnEndMs, cam.drawnMinPrice, cam.drawnMaxPrice},
-                sync.coverageGamma, binView);
-        }, *gate_, *tile_, tileFrame);
+            return gpu->prepareFrame(target, frame.surfaceBounds, view, sync.coverageGamma, binView);
+        }, *gate_, [&](auto&& target) {
+            if (!tile_) {
+                tile_ = new heatmap::gpu::HeatmapTileNode(tileStats_);
+                gate_->appendChildNode(tile_);
+            }
+            tile_->setFrame(std::move(target));
+        }, tileFrame);
 }
 void HeatmapLayer::afterRendering() {
     finishHeatmapFrame(tileStats_, m_gpuLabelsIncomplete,
-        [this] { if (queueUpdate) queueUpdate(); },
-        [this] { if (queueLabelCheck) queueLabelCheck(); });
+        [this] { if (prepared_ && tile_ && queueUpdate) queueUpdate(); },
+        [this] { if (prepared_ && tile_ && queueLabelCheck) queueLabelCheck(); });
 }
 ChartTextRule HeatmapLayer::textRule() const { return gpu ? chart::textRule(gpu->settings()) : ChartTextRule{}; }
 bool HeatmapLayer::labelsChangedSinceDraw() const {

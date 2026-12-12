@@ -526,7 +526,10 @@ TEST(MainWindowHealthIntegration, NewPublicationAndCapacityRefusalDoNotClaimRend
     renderer->view()->setTimeframe(int(heatmap::kMinuteMs));
     constexpr auto tile = heatmap::tiles::kTileColumns * heatmap::kMinuteMs;
     constexpr auto start = ((recording::kHmc2MinMs / tile) + 3) * tile;
-    renderer->view()->setViewport(start, start + 8 * tile, 100, 102);
+    // Stay inside density, as the old camera clamp did, including sub-tile widths.
+    const auto span = std::min<int64_t>(8 * tile, int64_t(std::floor(renderer->width() / 2)) * heatmap::kMinuteMs);
+    ASSERT_GT(span, 0);
+    renderer->view()->setViewport(start, start + span, 100, 102);
     auto* layer = renderer->gpuHeatmapLayer();
     const auto publishAvailability = [&](int64_t end) {
         fixture.onData([&] {
