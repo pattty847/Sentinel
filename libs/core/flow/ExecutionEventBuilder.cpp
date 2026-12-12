@@ -14,7 +14,7 @@ bool Builder::accepted(const ExecutionEvent& e) {
     if (e.exchangeMs < hour_.startMs || e.exchangeMs >= hour_.startMs + HourMs) return false;
     if (!e.id.empty() && ids_.contains(e.id)) return false;
     if (watermark_ >= e.exchangeMs / MinuteMs * MinuteMs + MinuteMs + sealWindowMs_) return false;
-    validateEvent(e, hour_.startMs, hour_.coverage);
+    validateEvent(e, hour_.startMs);
     hour_.events.push_back(e);
     if (!e.id.empty()) ids_.insert(e.id);
     return true;
@@ -24,7 +24,6 @@ Hour Builder::finish(Coverage coverage) && {
         throw std::runtime_error("execution event hour not sealed");
     validateCoverage(coverage);
     hour_.coverage = coverage;
-    for (const auto& e : hour_.events) validateEvent(e, hour_.startMs, hour_.coverage);
     std::stable_sort(hour_.events.begin(), hour_.events.end(), less);
     return std::move(hour_);
 }

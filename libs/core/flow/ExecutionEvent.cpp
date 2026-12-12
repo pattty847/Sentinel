@@ -31,13 +31,11 @@ void validateCoverage(const Coverage& coverage) {
             status != chunks::Status::Unrecorded)
             throw std::invalid_argument("execution event coverage");
 }
-void validateEvent(const ExecutionEvent& e, int64_t startMs, const Coverage& coverage) {
+void validateEvent(const ExecutionEvent& e, int64_t startMs) {
     if (e.exchangeMs < startMs || e.exchangeMs >= startMs + HourMs ||
         e.exchangeNs < 0 || e.exchangeNs / 1'000'000 != e.exchangeMs ||
         !std::isfinite(e.price) || e.price <= 0 || !std::isfinite(e.size) || e.size <= 0 ||
         uint8_t(e.side) > uint8_t(Side::Sell))
         throw std::invalid_argument("execution event fields");
-    if (coverage[size_t((e.exchangeMs - startMs) / MinuteMs)] == chunks::Status::Unrecorded)
-        throw std::invalid_argument("execution event in unrecorded minute");
 }
 } // namespace sentinel::flow::events

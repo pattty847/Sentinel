@@ -7,8 +7,10 @@
 // numeric value, ID text), deliberately NOT nanosecond order. Equal keys retain
 // scan order (notably anonymous fills). Nonempty IDs identify accepted fills;
 // conflicting reconnect copies must already have been resolved by the scan.
-// Coverage is explicit for all 60 half-open minutes. Complete with no events
-// means no accepted fills; missing/building/damaged input is never Unrecorded.
+// Coverage is explicit for all 60 half-open minutes and independent of accepted
+// membership, as in flow: an Unrecorded minute can contain accepted fills from
+// a later subscribe snapshot. Complete with no events means no accepted fills;
+// missing/building/damaged input is never turned into an empty Unrecorded hour.
 #include "FlowChunk.hpp"
 #include <array>
 
@@ -31,5 +33,5 @@ struct Hour {
 bool less(const ExecutionEvent& a, const ExecutionEvent& b);
 void validateHourKey(int64_t startMs);
 void validateCoverage(const Coverage& coverage);
-void validateEvent(const ExecutionEvent& event, int64_t startMs, const Coverage& coverage);
+void validateEvent(const ExecutionEvent& event, int64_t startMs);
 } // namespace sentinel::flow::events

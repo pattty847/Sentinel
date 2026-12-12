@@ -198,6 +198,27 @@ TEST(ExecutionEvent, FlcAllHourSlotsRoundTripIncludingEmptyCompletePartialAndUnr
     EXPECT_FALSE(decoded.sections[0].sealed); // absent flow says nothing about event coverage
 }
 
+TEST(ExecutionEvent, SubscribeSnapshotFillSurvivesUnrecordedSourceCoverage) {
+    // First journal day, first segment opens at 14:00:10. sourceState marks
+    // hour 13 Unrecorded, but its subscribe snapshot carries a 13:59:30 fill
+    // accepted before that minute's 14:05 seal deadline. Inject the canonical
+    // scan's accepted fill and coverage, without opening a journal or server.
+    constexpr int64_t HourStart = T0 + 13 * ev::HourMs;
+    const auto snapshotFill = fill("snapshot-1", 14 * ev::HourMs - 30'000, 987'654, Side::Sell);
+    const auto unrecorded = coverage(flc::Status::Unrecorded);
+    const auto hour = ev::buildHour(HourStart, unrecorded, [&](ev::Builder& builder) {
+        builder.receive(T0 + 14 * ev::HourMs + 10'000);
+        EXPECT_TRUE(builder.accepted(snapshotFill));
+        builder.receive(T0 + 14 * ev::HourMs + 300'000);
+    });
+    const ev::Hour expected{HourStart, unrecorded, {snapshotFill}};
+    ASSERT_EQ(hour, expected);
+    const auto day = dayWith(hour, 26 + 13);
+    const auto decodedDay = flc::parseDayFile(flc::encodeDayFile(day));
+    EXPECT_EQ(decodedDay, day);
+    EXPECT_EQ(ev::decodeHour(decodedDay.sections[26 + 13].payload, HourStart), expected);
+}
+
 TEST(ExecutionEvent, FlcRejectsCorruptTruncatedWrongHourAndInvalidEventMetadata) {
     const auto day = dayWith({T0, coverage(), {fill("1")}});
     const auto bytes = flc::encodeDayFile(day);
@@ -268,7 +289,7 @@ TEST(ExecutionEvent, MalformedColumnsFailWithValidCompressionAndChecksums) {
 TEST(ExecutionEvent, CoverageAndHourAssemblyCannotConcealMissingParts) {
     ev::Hour hour{T0, coverage(), {fill("1")}};
     auto part = ev::encodeParts(hour).front();
-    auto bad = part; bad[36] = uint8_t(flc::Status::Unrecorded); repairPart(bad);
+    auto bad = part; bad[36] = uint8_t(flc::Status::Building); repairPart(bad);
     EXPECT_ANY_THROW(ev::decodePart(bad));
     const auto section = ev::encodeHour(hour);
     for (size_t length = 0; length < section.size(); ++length)
@@ -278,8 +299,30 @@ TEST(ExecutionEvent, CoverageAndHourAssemblyCannotConcealMissingParts) {
     bad = section; put(bad, 24, 0, 4); EXPECT_ANY_THROW(ev::decodeHour(bad, T0));
     bad = section; bad.push_back(0); EXPECT_ANY_THROW(ev::decodeHour(bad, T0));
     EXPECT_ANY_THROW(ev::decodeHour(sectionOf({part, part}, 1), T0));
-    hour.coverage[0] = flc::Status::Unrecorded; EXPECT_ANY_THROW(ev::encodeHour(hour));
+    hour.coverage[0] = flc::Status::Unrecorded;
+    EXPECT_EQ(ev::decodeHour(ev::encodeHour(hour), T0), hour);
     hour.coverage[0] = flc::Status::Building; EXPECT_ANY_THROW(ev::encodeHour(hour));
+}
+
+TEST(ExecutionEvent, SwappedAnonymousSameTimestampPartsRequireOrdinalContinuity) {
+    const auto first = fill("", 1, 123, Side::Buy, 100, 0.01);
+    const auto second = fill("", 1, 123, Side::Sell, 101, 0.02);
+    ASSERT_FALSE(ev::less(first, second));
+    ASSERT_FALSE(ev::less(second, first)); // sort order cannot detect this swap
+    const ev::Hour expected{T0, coverage(), {first, second}};
+    std::vector<std::vector<uint8_t>> parts{
+        ev::encodeParts({T0, coverage(), {first}}).front(),
+        ev::encodeParts({T0, coverage(), {second}}).front()};
+    for (size_t i = 0; i < parts.size(); ++i) {
+        put(parts[i], 16, i, 8); // firstOrdinal
+        put(parts[i], 24, 2, 8); // totalFills
+        repairPart(parts[i]);
+    }
+    EXPECT_EQ(ev::decodeHour(sectionOf(parts, 2), T0), expected);
+    std::swap(parts[0], parts[1]); // both part CRCs remain valid
+    const auto swapped = sectionOf(parts, 2);
+    EXPECT_ANY_THROW(ev::decodeHour(swapped, T0));
+    EXPECT_ANY_THROW(ev::validateHour(swapped, T0));
 }
 
 TEST(ExecutionEvent, WorstCaseHourExceedsEnvelopeAndSubdividesWithoutTruncation) {

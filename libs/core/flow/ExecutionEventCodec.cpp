@@ -95,7 +95,7 @@ void readColumns(Part& part, std::span<const uint8_t> raw, size_t count) {
     }
     for (auto& e : part.events) e.side = Side(in.fixed(1));
     require(in.p == raw.size(), "event column trailing bytes");
-    for (const auto& e : part.events) validateEvent(e, part.startMs, part.coverage);
+    for (const auto& e : part.events) validateEvent(e, part.startMs);
     require(std::is_sorted(part.events.begin(), part.events.end(), less), "event ordering");
 }
 Hour readHour(std::span<const uint8_t> bytes, int64_t expectedStartMs, bool retain) {
@@ -139,7 +139,7 @@ std::vector<std::vector<uint8_t>> encodeParts(const Hour& hour) {
     validateHourKey(hour.startMs);
     validateCoverage(hour.coverage);
     require(std::is_sorted(hour.events.begin(), hour.events.end(), less), "event ordering");
-    for (const auto& e : hour.events) validateEvent(e, hour.startMs, hour.coverage);
+    for (const auto& e : hour.events) validateEvent(e, hour.startMs);
     std::vector<std::vector<uint8_t>> parts;
     size_t first = 0, bound = 0;
     for (size_t i = 0; i < hour.events.size(); ++i) {

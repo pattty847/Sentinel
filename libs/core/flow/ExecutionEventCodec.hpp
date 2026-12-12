@@ -8,6 +8,8 @@
 // rawBytes:u32, zstdBytes:u32, rawCrc32:u32, one zstd frame, partCrc32:u32.
 // partCrc32 covers everything preceding it, including metadata; FLC also checks
 // its section CRC. Every part repeats identical hour coverage and totalFills.
+// Coverage and accepted-fill membership are independent, as in flow: an
+// Unrecorded minute may contain accepted fills from a later subscribe snapshot.
 // Parts concatenate by ordinal with no holes/overlap; even an empty hour has
 // one part. An ordinal split can divide identical timestamps and sweeps without
 // losing identity. Consumers must assemble all parts before adopting the hour.
@@ -20,6 +22,9 @@
 // 5. IEEE-754 base-size bits XOR previous bits as varint (initial bits 0),
 // 6. aggressor side:u8 (0 unknown, 1 buy, 2 sell).
 // Previous values reset at every part. There is no quantization or selection.
+// Because section bytes depend on the zstd version, rebuild comparisons must
+// compare semantic metadata plus either decoded fills or corresponding parts' rawCrc32
+// instead of compressed section bytes.
 //
 // Conservative raw bound per fill = 48 + ID bytes (4 ms + 3 ns + two 10-byte
 // ID lengths + two 10-byte XORs + 1 side). Split on this bound at 8 MiB raw;
