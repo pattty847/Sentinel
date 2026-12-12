@@ -122,6 +122,10 @@ void TimeframeSwitch::updateLimits(const TimeframeSwitchInputs& in) {
     if (environment_.attached() && in.nextTfMs > 0) {
         controller_.flags().limitsDeferred = in.keepColumns;
         layerTimeframe_(static_cast<int>(in.nextTfMs));
+        // The camera cap depends on the timeframe even when the layer's limit
+        // stays zero and emits no notice (startup before a surface exists).
+        // Kept columns still install their new cap atomically with the plan.
+        controller_.applyGpuLimits();
         controller_.flags().limitsDeferred = false;
     }
 }

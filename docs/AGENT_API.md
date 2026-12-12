@@ -120,6 +120,8 @@ Book best prices, spread, band and receive time can be `null` until data arrives
 The viewport's top-level bounds are the stored view. `drawn` is the last frame's raster
 camera: `startMs`, `endMs`, `priceMin`, `priceMax`, `rowPx`, `colPx`, and `dpr`. It is
 `null` before a frame exists and can differ from the stored view during a zoom glide.
+`colPx` is the actual device pixels per timeframe interval and can be below one;
+`rowPx` is the integer price-row rung.
 `zoom` contains nullable `msPerPx` and `pricePerPx`. A viewport version changes when
 stored bounds change; a resize alone does not advance it.
 

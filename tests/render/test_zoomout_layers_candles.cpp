@@ -1,5 +1,7 @@
 #include "TimeZoomOutFixture.hpp"
 #include "chart/core/FrameProducer.hpp"
+#include "chart/core/FrameAck.hpp"
+#include "mainwindow/ChartAgentPort.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 #include "chart/feeds/FlowFeed.hpp"
 #include "chart/feeds/CvdFeed.hpp"
@@ -13,6 +15,24 @@
 #include <QSGGeometryNode>
 
 namespace {
+TEST_F(ZoomOut, AgentViewportReportsTheActualSubpixelColumnScale) {
+    chart::FrameAck ack;
+    ChartAgentPort port(controller, published, ack, [] {});
+    for (double dpr : {1., 1.1, 2.}) {
+        reset(1920, dpr);
+        view.setViewport(0, 8192LL * env.tf, 50, 150);
+        MappingFrameContext frame;
+        frame.raster = controller.camera().restCameraNow(false);
+        ASSERT_LT(frame.raster.colPxF, 1);
+        published.publish(frame);
+        const auto snapshot = port.snapshot();
+        ASSERT_TRUE(snapshot.drawn);
+        EXPECT_DOUBLE_EQ(snapshot.drawn->colPx, frame.raster.colPxF);
+        const auto drawn = AgentApi::viewportJson(snapshot)["data"].toObject()["drawn"].toObject();
+        EXPECT_DOUBLE_EQ(drawn["colPx"].toDouble(), frame.raster.colPxF);
+    }
+}
+
 // The real heatmap still exports its old density clamp until it can suspend requests
 // and rendering. This matrix exercises the camera after that clamp is released.
 TEST_F(ZoomOut, AllEightLayerCombinationsShareTheCameraMaximum) {

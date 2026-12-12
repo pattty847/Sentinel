@@ -63,12 +63,12 @@ struct RasterCamera {
     double maxTimeSpanMs = 0;
     // The drawn window (exactly what is on screen).
     double drawnStartMs = 0, drawnEndMs = 0, drawnMinPrice = 0, drawnMaxPrice = 0;
-    // The camera's continuous form. At rest on a whole-row view (free == false) these are
-    // exactly P, C, n and m. Otherwise the camera is free: fractional pixels per row (and,
-    // during a zoom transition such as a glide or a pinch, per column) and a fractional
-    // origin, drawn with coverage in linear light; rowPx/colPx/topRowIndex/leftColIndex
-    // are then the nearest rest integers (a glide's: its target rung's). A free rest
-    // camera keeps subpixel columns when zoomed out, or a fractional column at a span limit.
+    // Continuous coordinates, drawn with coverage in linear light. free identifies
+    // this representation, not motion: a resting camera may have fractional rows,
+    // subpixel columns, or a fractional column at a span limit. ZoomGlideState tracks
+    // transitions; step().freePrice classifies the price axis alone. When !free these
+    // values equal P, C, n and m. Otherwise the integer fields describe the nearest
+    // rest rungs (a glide's target), while these values describe the drawn picture.
     bool free = false;
     double rowPxF = 0, colPxF = 0, topF = 0, leftF = 0;
     // Item-relative device pixels.

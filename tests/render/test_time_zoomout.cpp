@@ -15,13 +15,23 @@ TEST_F(ZoomOut, DirectViewportAndOversizedSurfaceRespectTheHardColumnMaximum) {
 }
 TEST_F(ZoomOut, SubpixelWheelReachesCapAndReturnsWithRapidAndSettledClicks) {
     for (double width : {1920., 2560.}) for (double dpr : {1., 1.1, 2.}) for (bool rapid : {false, true}) {
+        SCOPED_TRACE(testing::Message() << width << '/' << dpr << "/rapid=" << rapid);
         reset(width, dpr);
+        const double cap = heatmap::kMaxChartColumns * env.tf;
+        int subpixelClicks = 0;
         for (int i = 0; i < 80; ++i) {
             const auto before = span();
+            const double beforePx = chart_raster::devicePixels(width, dpr) * double(env.tf) / before;
             controller.zoom().zoomTimeWheel(-120, 0, 0, width * .37);
             EXPECT_GE(span(), before);
+            if (beforePx < 1 && before < cap) {
+                ++subpixelClicks;
+                EXPECT_NEAR(double(span()), std::min(cap, before * chart_raster::kZoomStepRatio), 1.0)
+                    << "each subpixel click takes one rung, including a clipped final rung";
+            }
             if (!rapid) controller.zoomGlide().land();
         }
+        EXPECT_GE(subpixelClicks, 2);
         expectCap();
         controller.zoom().zoomTimeWheel(120, 0, 0, width * .37);
         EXPECT_LT(span(), heatmap::kMaxChartColumns * env.tf);
@@ -55,13 +65,26 @@ TEST_F(ZoomOut, TimeframeSwitchKeeps8192ColumnsInBothDirections) {
         EXPECT_EQ(view.maxTimeSpanMs(), 8192.0 * tf);
     }
 }
+TEST_F(ZoomOut, StartupTimeframeSwitchRefreshesTheCapWithoutALayerLimitNotice) {
+    reset(0, 1, 100); // attached, but no surface yet and an implicit startup timeframe
+    ASSERT_EQ(env.layerLimit, 0);
+    ASSERT_EQ(view.maxTimeSpanMs(), 8192.0 * 100);
+    controller.timeframeSwitch().setHooks([](int) {}, [this](int tf) { env.tf = tf; });
+    controller.setTimeframe(60000); // layer updates its timeframe but emits no limitsChanged
+    EXPECT_EQ(view.maxTimeSpanMs(), 8192.0 * 60000);
+    view.setViewport(-5340000, 660000, 50, 150);
+    EXPECT_EQ(view.getVisibleTimeStart(), -5340000);
+    EXPECT_EQ(view.getVisibleTimeEnd(), 660000);
+}
 TEST_F(ZoomOut, FractionalDprCannotWidenTheExportedHeatmapDensityLimit) {
     for (double width : {1920., 2560.}) {
         env.layerLimit = heatmap::maxTimeSpanMs(width, env.tf);
         reset(width, 1.1);
-        view.setViewport(0, int64_t(env.layerLimit), 50, 150);
+        view.setViewport(0, int64_t(env.layerLimit), 50, 160); // 440 device px / 110 rows = 4 px/row
         const auto cam = controller.camera().restCameraNow(false);
         ASSERT_TRUE(cam.valid);
+        ASSERT_FALSE(cam.step().freePrice); // the time axis alone must enforce the limit
+        EXPECT_TRUE(cam.free); // continuous time coordinates can be at rest
         EXPECT_LE(cam.drawnEndMs - cam.drawnStartMs, env.layerLimit + .001);
         EXPECT_LE(chart_raster::toMapping(cam).srcRect.width(), std::floor(width / 2) + 1e-8);
     }

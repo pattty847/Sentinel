@@ -40,7 +40,8 @@ AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) con
     // What the last frame drew (the raster camera; the bounds above are the stored view).
     if (const auto cam = published_->current().raster; cam.valid)
         s.drawn = AgentApi::ViewportSnapshot::Drawn{cam.drawnStartMs, cam.drawnEndMs, cam.drawnMinPrice,
-                                                    cam.drawnMaxPrice, cam.rowPx,    cam.colPx, cam.dpr};
+                                                    cam.drawnMaxPrice, cam.rowPx,
+                                                    cam.free ? cam.colPxF : double(cam.colPx), cam.dpr};
     return s;
 }
 
