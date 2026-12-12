@@ -1,9 +1,85 @@
 #include "TimeZoomOutFixture.hpp"
 #include "render/FrameContextBuilder.hpp"
 #include <array>
+#include <bit>
 #include <cmath>
 
 namespace {
+// Fingerprint named fields, not struct padding: exact IEEE bits for the camera
+// and every admitted ladder landing. Expected values were captured by compiling
+// ChartRaster.cpp/.hpp from 52abb4c89af6ed1d37dc1445d2ada520ae89a9e7.
+void hashWord(uint64_t& hash, uint64_t value) { hash = (hash ^ value) * 1099511628211ULL; }
+void hashCamera(uint64_t& hash, const chart_raster::RasterCamera& c) {
+    for (int64_t value : {int64_t(c.valid), int64_t(c.free), int64_t(c.rowPx), int64_t(c.colPx),
+                         int64_t(c.widthDev), int64_t(c.heightDev), c.topRowIndex, c.leftColIndex})
+        hashWord(hash, uint64_t(value));
+    for (double value : {c.dpr, c.tfMs, c.tick, c.maxTimeSpanMs, c.drawnStartMs, c.drawnEndMs,
+                         c.drawnMinPrice, c.drawnMaxPrice, c.rowPxF, c.colPxF, c.topF, c.leftF, c.storedRowPx})
+        hashWord(hash, std::bit_cast<uint64_t>(value));
+}
+template<class Raster, class Rung>
+uint64_t admittedFingerprint(double width, double dpr, Raster raster, Rung rung) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (int64_t tf : {60000, 3600000}) {
+        chart_raster::RasterInputs in;
+        in.tfMs = double(tf); in.tick = 1;
+        in.itemWidthLogical = width; in.itemHeightLogical = 400; in.dpr = dpr;
+        in.maxTimeSpanMs = heatmap::maxTimeSpanMs(width, tf);
+        in.minPrice = 500.25; in.maxPrice = 600.25;
+        in.anchorFracX = .37; in.anchorFracY = .63;
+        const int64_t limit = int64_t(in.maxTimeSpanMs);
+        for (int64_t span : {4 * tf, 17 * tf, limit / 2, limit - 1, limit}) {
+            in.timeStart = 1'800'000'000'017; in.timeEnd = in.timeStart + span;
+            for (int col : {0, 1, 2, 3, 7}) for (double drag : {0., 7.25}) {
+                in.dragLogicalPx = {drag, -drag};
+                hashCamera(hash, raster(in, {4, col, false, 1, 4}));
+            }
+        }
+        in.dragLogicalPx = {};
+        const double W = chart_raster::devicePixels(width, dpr);
+        const double minCol = W * tf / in.maxTimeSpanMs, maxCol = std::floor(W / 4 + 1e-9);
+        double col = 16;
+        for (int direction : {1, -1}) for (int i = 0; i < (direction > 0 ? 4 : 24); ++i) {
+            if (direction < 0 && col == minCol) break; // baseline stopped here
+            col = rung(col, direction, minCol, maxCol, W / 8192);
+            hashWord(hash, std::bit_cast<uint64_t>(col));
+            in.timeEnd = in.timeStart + std::llround(W * tf / col);
+            hashCamera(hash, raster(in, {}));
+        }
+    }
+    return hash;
+}
+
+TEST(HeatmapDensityRule, AdmittedRasterAndLadderMatchTheFrozenPartOneBits) {
+    struct Case { double width, dpr; uint64_t expected; };
+    const Case cases[] = {
+        {640, 1, 431719543309747886ULL},
+        {640, 1.1, 10259068632340801116ULL},
+        {640, 2, 1440105908802681874ULL},
+        {641, 1, 5105805720336339944ULL},
+        {641, 1.1, 8909228835620413945ULL},
+        {641, 2, 1354707899211169551ULL},
+        {1059, 1, 6974252755644681896ULL},
+        {1059, 1.1, 1343639667136287619ULL},
+        {1059, 2, 17908648145937568739ULL},
+        {1920, 1, 12284169569001140008ULL},
+        {1920, 1.1, 9707660895202012841ULL},
+        {1920, 2, 15503820421726459393ULL},
+        {1921, 1, 8503475834417396603ULL},
+        {1921, 1.1, 8261874262675303437ULL},
+        {1921, 2, 13526485627793214186ULL},
+    };
+    const auto raster = [](chart_raster::RasterInputs in, chart_raster::RasterStep previous) {
+        in.densityLimitMs = in.maxTimeSpanMs;
+        in.maxTimeSpanMs = heatmap::cameraTimeSpanMs(in.tfMs);
+        return chart_raster::computeRaster(in, previous);
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(testing::Message() << c.width << '/' << c.dpr);
+        EXPECT_EQ(admittedFingerprint(c.width, c.dpr, raster, chart_raster::extendedColumnRung), c.expected);
+    }
+}
+
 TEST(HeatmapDensityRule, LimitUsesOnlyLogicalWidthAndSelectedTimeframe) {
     for (int64_t tf : {60000, 3600000}) {
         EXPECT_EQ(heatmap::maxTimeSpanMs(1059, tf), 529.0 * tf);

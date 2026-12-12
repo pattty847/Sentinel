@@ -125,6 +125,7 @@ TEST_F(HeatmapDensityGpu, ExactStoredDensityBoundaryDrawsAndOneMillisecondOverRe
         ASSERT_TRUE(scene->setDevicePixelRatio(dpr, &error)); item->setSize({width, 320});
         const int64_t limit = int64_t(heatmap::maxTimeSpanMs(width, kMinuteMs));
         for (int64_t span : {limit - kMinuteMs, limit, limit + 1, limit}) {
+            SCOPED_TRACE(testing::Message() << "stored span=" << span << " limit=" << limit);
             item->view()->setViewport(end - span, end, 99'990, 100'020);
             if (span <= limit) {
                 ASSERT_TRUE(wait([&] { return gpu().settled(); })) << error.toStdString();

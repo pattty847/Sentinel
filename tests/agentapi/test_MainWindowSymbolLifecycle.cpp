@@ -523,11 +523,14 @@ TEST(MainWindowHealthIntegration, NewPublicationAndCapacityRefusalDoNotClaimRend
         return transport;
     });
     renderer->setHeatmapService(&fixture);
+    // This hidden window has no laid-out plot yet (its axis gutter can make the
+    // item width negative). Give the capacity fixture a real surface first.
+    chartRoot(renderer)->setSize({1000, 600});
     renderer->view()->setTimeframe(int(heatmap::kMinuteMs));
     constexpr auto tile = heatmap::tiles::kTileColumns * heatmap::kMinuteMs;
     constexpr auto start = ((recording::kHmc2MinMs / tile) + 3) * tile;
     // Stay inside density, as the old camera clamp did, including sub-tile widths.
-    const auto span = std::min<int64_t>(8 * tile, int64_t(std::floor(renderer->width() / 2)) * heatmap::kMinuteMs);
+    const auto span = int64_t(std::min(double(8 * tile), heatmap::maxTimeSpanMs(renderer->width(), heatmap::kMinuteMs)));
     ASSERT_GT(span, 0);
     renderer->view()->setViewport(start, start + span, 100, 102);
     auto* layer = renderer->gpuHeatmapLayer();

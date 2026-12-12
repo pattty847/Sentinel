@@ -361,6 +361,38 @@ TEST_F(DensityLayer, FrameOnlyRejectionsKeepResidencyWithoutDrawingOrScheduling)
     draw(); EXPECT_EQ(root->firstChild(), child);
     EXPECT_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 1);
 }
+TEST_F(DensityLayer, ResumeCannotSubmitOrSettleTheSuspendedPublication) {
+    draw();
+    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 8192 * kMinuteMs;
+    gpu->setView(wide, true); sync(); draw(wide);
+    ASSERT_TRUE(gpu->snapshot()->suspended);
+    ASSERT_FALSE(root->firstChild());
+
+    // The GUI can resume and render before the owner-thread command is delivered.
+    std::binary_semaphore entered{0}, release{0};
+    QMetaObject::invokeMethod(gpu->controller(), [&] { entered.release(); release.acquire(); }, Qt::QueuedConnection);
+    entered.acquire();
+    gpu->setView(narrow, true);
+    draw();
+    EXPECT_FALSE(gpu->densitySuspended());
+    EXPECT_FALSE(root->firstChild()) << "an empty suspended publication is not a resumed tile frame";
+    HeatmapTileNode::Frame pending;
+    pending.spans = gpu->snapshot(); pending.extendLive = true;
+    EXPECT_FALSE(gpu->prepareFrame(pending, frame.context.surfaceBounds, narrow));
+    EXPECT_FALSE(pending.spans); EXPECT_FALSE(pending.extendLive);
+    // An empty tile can report complete: that must not certify source resumption.
+    auto stats = gpu->tileStatsPtr();
+    stats->complete = true; stats->drawnTfMs = kMinuteMs; stats->drawnTickUnits = gpu->tickUnits();
+    EXPECT_FALSE(gpu->settled());
+    release.release();
+
+    ASSERT_TRUE(wait([&] { return gpu->snapshot() && !gpu->snapshot()->suspended && !gpu->snapshot()->spans.empty(); }));
+    draw();
+    EXPECT_TRUE(root->firstChild());
+    EXPECT_TRUE(gpu->prepareFrame(pending, frame.context.surfaceBounds, narrow));
+    ASSERT_TRUE(pending.spans);
+    EXPECT_FALSE(pending.spans->suspended);
+}
 TEST_F(DensityLayer, StoredLimitIsExactAndDprNeverChangesAdmission) {
     for (double width : {1059., 1920., 2561.}) for (double dpr : {1., 1.1, 2.}) {
         SCOPED_TRACE(testing::Message() << width << '/' << dpr);

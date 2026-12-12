@@ -728,6 +728,9 @@ void HeatmapGpuLayer::retireFrame(bool keepResident) {
 bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &rect, const ViewWindow &view,
                                    float coverageGamma, std::optional<ViewWindow> binView) {
     if (!admitFrame(rect, view, binView)) { frame = {}; return false; }
+    // Admission can reopen before the data thread publishes the resumed view.
+    // Never submit its empty suspended publication as a completed blank picture.
+    if (snapshot_ && snapshot_->suspended) { frame = {}; return false; }
     if (!controller_ ||
         (!settings_.sensitivitySymbol.empty() && settings_.sensitivitySymbol != symbol_)) return false;
     frame.extendLive = settings_.extendHeatmap;
@@ -986,7 +989,7 @@ void HeatmapGpuLayer::onLabelRetry() {
 
 bool HeatmapGpuLayer::settled() const {
     if (!sourceAdmitted_ || !frameAdmitted_ || !controller_ || !priceKnown_ || !snapshot_ ||
-        snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || tickUnits_ <= 0)
+        snapshot_->suspended || snapshot_->tfMs != tfMs_ || snapshot_->symbol != symbol_ || tickUnits_ <= 0)
         return false;
     if (renderedSerial_ != viewSerial_) return false; // the last frame showed an older view
     return tileStats_->complete.load() && tileStats_->drawnTickUnits.load() == tickUnits_ &&
