@@ -1594,6 +1594,40 @@ TEST_F(ChunkStoreTest, WireCacheBorrowerPressurePreservesRemainingEntries) {
         EXPECT_LE(service.stats().bytes, limit);
     }
 }
+TEST_F(ChunkStoreTest, WireCacheEvictionSkipsBorrowedLruTail) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    const protocol::chunks::Key first{Id, "flow.rows", Minute, 1, Epoch};
+    const auto key = [&](int h) { auto k = first; k.startMs += h * Hour; return k; };
+    const auto configure = [](recording::FlowChunkService& service) {
+        service.beforeEncodeForTest = [](auto& frame) {
+            if (frame.key.channel == "flow.rows") { frame.payload.assign(256, 7); return; }
+            frame.payload.resize(8192);
+            uint32_t value = 17;
+            for (auto& byte : frame.payload) {
+                value ^= value << 13; value ^= value >> 17; value ^= value << 5;
+                byte = uint8_t(value);
+            }
+        };
+    };
+    recording::FlowChunkService probe(store, 4096); configure(probe);
+    probe.serve(key(0));
+    const auto limit = 3 * probe.stats().bytes;
+    recording::FlowChunkService service(store, limit); configure(service);
+    auto borrowed = service.serve(key(0)).bytes; ASSERT_TRUE(borrowed);
+    service.serve(key(1)); service.serve(key(2));
+    ASSERT_EQ(service.stats().bytes, limit);
+
+    service.serve(key(3));
+    EXPECT_EQ(service.stats().bytes, limit);
+    EXPECT_EQ(service.stats().evictions, 1u);
+    auto misses = service.stats().misses;
+    EXPECT_EQ(service.serve(key(0)).bytes, borrowed);
+    service.serve(key(2)); service.serve(key(3));
+    EXPECT_EQ(service.stats().misses, misses);
+    service.serve(key(1));
+    EXPECT_GT(service.stats().misses, misses);
+}
 TEST_F(ChunkStoreTest, WireCacheRejectedEntriesAreNotCompacted) {
     fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
     ASSERT_EQ(store.runPass().failed, 0u);
