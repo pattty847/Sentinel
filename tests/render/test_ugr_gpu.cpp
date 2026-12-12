@@ -2938,7 +2938,7 @@ TEST_F(UgrGpu, EveryWheelClickChangesTheDrawnZoom) {
     ASSERT_TRUE(settle()) << error.toStdString();
     ugr->getViewState()->setAutoPriceScale(false);
     ASSERT_TRUE(settle()) << error.toStdString();
-    const double minCol = std::ceil(640.0 * minute / ugr->getViewState()->maxTimeSpanMs() - 1e-9);
+    const double minCol = std::ceil(640.0 * minute / layer().maxTimeSpanMs() - 1e-9);
     int clicks = 0;
     for (const int direction : {+1, -1}) {
         for (int i = 0; i < (direction > 0 ? 4 : 14); ++i) {

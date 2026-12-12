@@ -221,6 +221,48 @@ TEST_F(CameraRules, WheelUsesLegacyLadderThenRatiosAndLandsOnItsExactLimitRung) 
     }
 }
 
+TEST_F(CameraRules, EveryWheelClickBeyondDensityChangesDrawnZoomToTheCapAndBack) {
+    qint64 now = 0;
+    controller.zoomGlide().setClock([&] { return now; });
+    for (double width : {640., 1059., 1920.}) for (double dpr : {1., 1.1, 2.}) {
+        reset(width, dpr);
+        const int64_t limit = int64_t(env.limit()), cap = 8192 * env.tf;
+        setSpan(limit);
+        for (int direction : {-1, 1}) {
+            const int64_t stop = direction < 0 ? cap : limit;
+            int clicks = 0;
+            while (span() != stop && clicks < 32) {
+                SCOPED_TRACE(testing::Message() << width << '/' << dpr << " direction=" << direction
+                                               << " click=" << clicks++);
+                const int64_t beforeSpan = span();
+                const auto before = controller.camera().rasterCameraNow(false);
+                ASSERT_TRUE(before.valid);
+                // The chart wheel's notch route, including the glide to its drawn target.
+                controller.zoom().wheelZoom(direction * 120, true, int(Qt::NoScrollPhase), false,
+                                            width / 2, 200, true, true, chart::ZoomController::WheelRoute::Chart);
+                ASSERT_TRUE(controller.glide().time.active);
+                now += 2 * chart_raster::kZoomGlideMs;
+                controller.advanceFrame(now);
+                ASSERT_FALSE(controller.glide().time.active);
+                const auto after = controller.camera().rasterCameraNow(false);
+                ASSERT_TRUE(after.valid);
+                const int64_t expected = direction < 0
+                    ? std::min(cap, int64_t(std::llround(beforeSpan * 1.25)))
+                    : std::max(limit, int64_t(std::llround(beforeSpan / 1.25)));
+                EXPECT_NEAR(span(), expected, 1); // integer-ms rounding of the ratio
+                EXPECT_EQ(direction > 0, after.colPxF > before.colPxF);
+                EXPECT_NE(after.colPxF, before.colPxF) << "every notch changes the drawn time scale";
+                EXPECT_NEAR(after.drawnEndMs - after.drawnStartMs, double(span()), .001);
+                EXPECT_EQ(after.colPxF, after.widthDev * double(env.tf) / span());
+            }
+            EXPECT_GT(clicks, 0);
+            EXPECT_EQ(span(), stop);
+        }
+        EXPECT_EQ(controller.camera().rasterCameraNow(false).colPxF,
+                  chart_raster::devicePixels(width, dpr) * double(env.tf) / limit);
+    }
+}
+
 TEST_F(CameraRules, ResizeChangesOnlyDensityAndNeverClampsTheStoredCamera) {
     reset(1920, 1.1); setSpan(960 * env.tf);
     env.size.widthLogical = 1059; view.setViewportSize(1059, 400); controller.applyGpuLimits();
