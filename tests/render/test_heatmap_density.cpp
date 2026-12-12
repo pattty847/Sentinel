@@ -371,6 +371,9 @@ TEST_F(DensityLayer, StoredLimitIsExactAndDprNeverChangesAdmission) {
         gpu->setView(view, true); sync();
         EXPECT_FALSE(gpu->densitySuspended());
         draw(view); ASSERT_TRUE(root->firstChild());
+        gpu->setSurface(width, 0, dpr);
+        EXPECT_FALSE(gpu->densitySuspended()) << "source density depends only on logical width and stored span";
+        gpu->setSurface(width, 320, dpr);
         ++view.timeHiMs;
         gpu->setView(view, true); sync(); draw(view);
         EXPECT_TRUE(gpu->densitySuspended()); EXPECT_FALSE(root->firstChild());

@@ -372,8 +372,7 @@ void HeatmapGpuLayer::viewChanged() {
 void HeatmapGpuLayer::postView() {
     // setView receives GridViewState's stored integer-ms bounds on the GUI thread.
     const double span = view_.timeHiMs - view_.timeLoMs;
-    const bool admitted = hasView_ && std::isfinite(heightPx_) && heightPx_ > 0 &&
-        std::isfinite(view_.timeLoMs) && std::isfinite(view_.timeHiMs) && span > 0 &&
+    const bool admitted = hasView_ && std::isfinite(view_.timeLoMs) && std::isfinite(view_.timeHiMs) && span > 0 &&
         span <= heatmap::maxTimeSpanMs(widthPx_, tfMs_);
     if (admitted != sourceAdmitted_) {
         if (!admitted) retainPriceLimits();
