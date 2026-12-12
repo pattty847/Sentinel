@@ -101,8 +101,9 @@ inline QRectF ladderZone(double right, double width, const QRectF& surface) {
 // With the wall radar on, also the wall badges and edge pills over the chart, left of
 // the zone (LadderBadges): their backgrounds and arrows in a second node outside the
 // zone's clip, their text through the text stage (submitLabels, between the text
-// renderer's beginFrame and endFrame). The badges are laid out in the text stage, after
-// the heatmap's cell labels.
+// renderer's beginFrame and endFrame). On partial captures the badges are laid out
+// before heatmap cell labels so the latter can avoid overlapping pills; on full
+// captures they remain after the heatmap labels.
 class LadderLayer final : public IChartLayer {
 public:
     LadderLayer();

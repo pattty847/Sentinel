@@ -13,6 +13,7 @@
 #include "lab/RhiBackend.hpp"
 #include "render/ChartTextNode.hpp"
 #include "render/ChartTextRenderer.hpp"
+#include "render/heatmap/HeatmapLabelLayout.hpp"
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QSGClipNode>
@@ -866,6 +867,79 @@ TEST(LadderBadges, TheTextStageSubmitsTheBadgeGlyphsAndUpdateNodesNone) {
     EXPECT_EQ(text.submittedGlyphs(), ink);
     EXPECT_EQ(int(layers.ladder.badges().glyphs().size()), ink);
     EXPECT_EQ(text.droppedGlyphs(), 0);
+}
+
+TEST(LadderBadges, PartialCaptureSubmitsOneNotionalWhereHeatmapAndBadgeMeet) {
+    for (const bool complete : {false, true}) {
+        SCOPED_TRACE(complete ? "full capture" : "partial capture");
+        chart::ChartLayers layers;
+        BadgeRig rig(camera(90, 110));
+        auto& s = layers.ladder.mailbox().back();
+        s = LadderSnapshot{};
+        s.valid = s.radar = true;
+        s.complete = complete;
+        s.serverTick = 1;
+        s.group = 1;
+        s.binLo = 90;
+        s.rowCount = 21;
+        s.serial = 1;
+        s.rows[10].bid = 10;
+        s.rows[10].flags = LadderRow::kBidLarge;
+        layers.ladder.mailbox().post();
+
+        QSGNode root;
+        root.appendChildNode(layers.ladder.createContainer());
+        const auto f = rig.frame();
+        auto& submitted = layers.text.renderer;
+        chart::LayerNodeContext context{nullptr, &root, submitted, atlas(), true};
+        layers.ladder.sync(f);
+        layers.ladder.updateNodes(f, context);
+        layers.text.updateNodes(f, context);
+        ASSERT_EQ(layers.ladder.badges().pills().size(), 1u);
+        const auto& pill = layers.ladder.badges().pills().front();
+        ASSERT_EQ(text(pill), "$1.01k");
+
+        auto cells = std::make_shared<heatmap::LabelCells>();
+        cells->key.serial = 1;
+        cells->key.tfMs = kTf;
+        cells->key.tickUnits = 100;
+        cells->key.firstBucket = 0;
+        cells->key.firstBin = 100;
+        cells->key.columns = cells->key.rows = 1;
+        cells->grid = {kTf, 0, 0, 1, 100, 1.0, 100, 100, 1};
+        cells->cells.resize(1);
+        cells->cells[0].word = heatmap::tiles::cellWord(heatmap::tiles::kCellValid, 20000);
+        cells->cells[0].value = 10;
+        heatmap::formatLabelCell(cells->cells[0], 100.5);
+        ASSERT_EQ(std::string(cells->cells[0].usd[0]), text(pill));
+
+        TimeAxisMapping mapping;
+        mapping.viewStartMs = mapping.dataStartMs = 0;
+        mapping.viewEndMs = mapping.dataEndMs = kTf;
+        mapping.viewMinPrice = mapping.dataMinPrice = 100;
+        mapping.viewMaxPrice = mapping.dataMaxPrice = 101;
+        mapping.appendMs = kTf;
+        mapping.tickSize = 1;
+        mapping.drawRect = QRectF(pill.rect.center().x() - 60, pill.rect.center().y() - 20, 120, 40);
+        mapping.srcRect = QRectF(0, 0, 1, 1);
+        mapping.valid = true;
+        heatmap::gpu::HeatmapLabelLayout labelLayout;
+        heatmap::gpu::LabelStyle style;
+        style.window = {6000, 24000};
+        style.occlusion = layers.text.heatmapOcclusion();
+        std::vector<ChartGlyphInstance> heatmapGlyphs;
+        labelLayout.layout(cells, atlas(), mapping, 1.0, style, heatmapGlyphs);
+
+        const int badgeInk = inkChars(pill);
+        ASSERT_EQ(submitted.submittedGlyphs(), badgeInk);
+        submitted.beginFrame(&root, nullptr, atlas());
+        submitted.submitGlyphs(layers.ladder.badges().glyphs(), ChartTextRenderer::Priority::Low);
+        submitted.submitGlyphs(heatmapGlyphs, ChartTextRenderer::Priority::Low);
+        submitted.endFrame();
+        EXPECT_EQ(submitted.submittedGlyphs(), badgeInk + int(heatmapGlyphs.size()));
+        EXPECT_EQ(1 + int(!heatmapGlyphs.empty()), complete ? 2 : 1)
+            << "one submitted badge text, plus a heatmap text only for the full capture";
+    }
 }
 
 // ------------------------------------------------------------ (15b) zero tail

@@ -4,8 +4,10 @@
 #include "chart/core/ChartPorts.hpp"
 #include "render/ChartTextRenderer.hpp"
 #include "render/AxisTextService.hpp"
+#include <QRectF>
 #include <memory>
 #include <mutex>
+#include <span>
 
 namespace chart {
 class HeatmapLayer;
@@ -34,6 +36,7 @@ public:
     void buildMsdfAtlas();
     QString getMsdfAtlasMemory() const;
     const std::vector<ChartGlyphInstance>& emptyGlyphs() const { return emptyGlyphs_; }
+    std::span<const QRectF> heatmapOcclusion() const { return heatmapOcclusion_; }
     ChartTextAtlas& atlas;
     bool atlasBuilt = false;
     ChartTextRenderer renderer;
@@ -42,6 +45,7 @@ private:
     void submitOverlayLabels(const ChartFrame&, LayerNodeContext&);
     void submitEmptyLabels(const ChartFrame&, LayerNodeContext&);
     std::vector<ChartGlyphInstance> emptyGlyphs_;
+    std::vector<QRectF> heatmapOcclusion_;
     std::mutex candleMutex_;
     std::vector<CandleBar> captureCandles_, pendingCandles_, candles_;
     int64_t pendingEnd_ = 0, candleEnd_ = 0;
