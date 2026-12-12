@@ -33,6 +33,7 @@ public:
     Stats stats() const;
     std::function<void(protocol::chunks::Frame&)> beforeEncodeForTest;
     std::function<void(std::vector<uint8_t>&)> beforeCacheForTest;
+    std::function<void()> beforeCompactForTest;
 private:
     struct Cache;
     FlowChunkStore& store_;

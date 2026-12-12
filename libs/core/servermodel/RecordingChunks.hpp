@@ -3,6 +3,7 @@
 #include "BookRecorder.hpp"
 #include "../heatmap/ChunkCodec.hpp"
 #include <atomic>
+#include <functional>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -42,11 +43,12 @@ public:
     using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
     // The optional gauge outlives all retained buffers, including senders.
     explicit WireCacheBudget(sentinel::metrics::Gauge* gauge = nullptr) : gauge_(gauge) {}
-    static bool compact(Bytes& wire);
+    static bool compact(Bytes& wire, const std::function<void()>& beforeCopy = {});
     static size_t charge(const Bytes& wire, size_t entryOverhead);
     static size_t admissionCharge(const Bytes& wire, size_t entryOverhead);
-    bool canAdmit(size_t limit, size_t charge, size_t owned) const {
-        return charge <= limit && bytes() - owned <= limit - charge;
+    // Callers hold their cache lock; only sole cache owners are reclaimable.
+    bool canAdmit(size_t limit, size_t charge, size_t reclaimable) const {
+        return charge <= limit && bytes() - reclaimable <= limit - charge;
     }
     Bytes retain(Bytes wire, size_t entryOverhead);
     size_t bytes() const { return counter_->load(std::memory_order_relaxed); }
@@ -61,7 +63,8 @@ class EncodedChunkLru {
     friend struct EncodedChunkLruTestAccess;
 public:
     explicit EncodedChunkLru(size_t maxBytes) : maxBytes_(maxBytes) {}
-    void put(std::vector<uint8_t> encoded);
+    // Returns the charged cache owner on admission, or the uncached input on bypass.
+    std::shared_ptr<const std::vector<uint8_t>> put(std::vector<uint8_t> encoded);
     std::shared_ptr<const std::vector<uint8_t>> get(const ChunkKey& key);
     size_t bytes() const;
     size_t size() const;
@@ -72,7 +75,9 @@ private:
     };
     mutable std::mutex mutex_;
     size_t maxBytes_ = 0;
-    size_t ownedBytes_ = 0; // sum of charges still in lru_, under mutex_
+    uint64_t generation_ = 0; // publication/eviction generation, under mutex_
+    std::function<void()> beforeCompactForTest_;
+    bool canAdmit(size_t charge) const;
     size_t compactions_ = 0;
     WireCacheBudget budget_;
     std::list<Entry> lru_;

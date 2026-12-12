@@ -852,7 +852,7 @@ std::shared_ptr<const std::vector<uint8_t>> RollupStore::cached(const ChunkKey& 
     for (auto it = cache_.begin(); it != cache_.end(); ++it) {
         if (!(it->key == key)) continue;
         if (it->identity != identity) {
-            cacheOwnedBytes_ -= it->charge;
+            ++cacheGeneration_;
             cache_.erase(it);
             return {};
         }
@@ -861,28 +861,37 @@ std::shared_ptr<const std::vector<uint8_t>> RollupStore::cached(const ChunkKey& 
     }
     return {};
 }
+bool RollupStore::canAdmit(size_t charge) const {
+    if (charge > options_.cacheBytes) return false;
+    if (cacheBytes_.canAdmit(options_.cacheBytes, charge, 0)) return true;
+    size_t reclaimable = 0;
+    for (const auto& entry : cache_)
+        if (entry.wire.use_count() == 1) reclaimable += entry.charge;
+    return cacheBytes_.canAdmit(options_.cacheBytes, charge, reclaimable);
+}
 void RollupStore::remember(const ChunkKey& key, uint64_t identity, std::shared_ptr<const std::vector<uint8_t>>& wire) {
     const auto overhead = sizeof(CacheEntry) + 2 * sizeof(void*) + key.symbol.capacity() + key.source.capacity() + 2;
     auto charge = WireCacheBudget::admissionCharge(wire, overhead);
-    std::lock_guard lock(cacheMutex_);
-    if (!cacheBytes_.canAdmit(options_.cacheBytes, charge, cacheOwnedBytes_)) return;
+    std::unique_lock lock(cacheMutex_);
+    if (!canAdmit(charge)) return;
+    const auto generation = cacheGeneration_;
+    lock.unlock();
+    WireCacheBudget::compact(wire, beforeCompactForTest_);
+    charge = WireCacheBudget::charge(wire, overhead);
+    lock.lock();
+    if (generation != cacheGeneration_ || !canAdmit(charge)) return;
+    ++cacheGeneration_;
     for (auto it = cache_.begin(); it != cache_.end(); ++it)
         if (it->key == key) {
-            cacheOwnedBytes_ -= it->charge;
             cache_.erase(it);
             break;
         }
-    while (!cache_.empty() && cacheBytes_.bytes() > options_.cacheBytes - charge) {
-        if (!cacheBytes_.canAdmit(options_.cacheBytes, charge, cacheOwnedBytes_)) return;
-        cacheOwnedBytes_ -= cache_.back().charge;
-        cache_.pop_back();
+    for (auto it = cache_.end(); it != cache_.begin() && cacheBytes_.bytes() > options_.cacheBytes - charge;) {
+        --it;
+        if (it->wire.use_count() == 1) it = cache_.erase(it);
     }
     if (cacheBytes_.bytes() > options_.cacheBytes - charge) return;
-    WireCacheBudget::compact(wire);
-    charge = WireCacheBudget::charge(wire, overhead);
-    if (charge > options_.cacheBytes || cacheBytes_.bytes() > options_.cacheBytes - charge) return;
     wire = cacheBytes_.retain(std::move(wire), overhead);
     cache_.push_front({key, identity, wire, charge});
-    cacheOwnedBytes_ += charge;
 }
 } // namespace recording
