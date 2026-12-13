@@ -1038,7 +1038,7 @@ double HeatmapGpuLayer::recentMidPrice() const {
 }
 
 QString HeatmapGpuLayer::resolutionIndicator() const {
-    if (densitySuspended()) return {}; // no tick warning while intentionally absent
+    if (densitySuspended()) return QStringLiteral("Heatmap paused at this zoom. Zoom in to resume.");
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || tickUnits_ <= 0) return {};
     const double scale = priceScale();
     const auto unit = PriceUnits::instance().unitFor(QString::fromStdString(symbol_));

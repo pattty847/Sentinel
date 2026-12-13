@@ -3487,6 +3487,27 @@ protected:
     }
 };
 
+TEST_F(ChartControls, TheHeaderPauseCueFollowsDensityAndHeatmapVisibility) {
+    auto *layer = chart->gpuHeatmapLayer();
+    ASSERT_TRUE(layer);
+    layer->setTimeframeMs(60'000);
+    layer->setSurface(640, 320, 1);
+    const heatmap::gpu::ViewWindow narrow{0, 10 * 60'000, 100, 110};
+    auto wide = narrow;
+    wide.timeHiMs = 8192 * 60'000.0;
+    layer->setView(wide, true);
+    ASSERT_TRUE(layer->densitySuspended());
+    const QString cue = QStringLiteral("Heatmap paused at this zoom. Zoom in to resume.");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return header->tickWarning() == cue; }, kHangMs));
+    chart->layers()->setHeatmapEnabled(false);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return header->tickWarning().isEmpty(); }, kHangMs));
+    chart->layers()->setHeatmapEnabled(true);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return header->tickWarning() == cue; }, kHangMs));
+    layer->setView(narrow, true);
+    ASSERT_FALSE(layer->densitySuspended());
+    EXPECT_TRUE(QTest::qWaitFor([&] { return header->tickWarning().isEmpty(); }, kHangMs));
+}
+
 // A drag on the strip's range slider applies process-only while it moves and persists on
 // release; the model drives the handles otherwise.
 // The header's resolution notice follows the chooser's decision even when the tick does

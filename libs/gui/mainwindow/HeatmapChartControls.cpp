@@ -585,7 +585,7 @@ chartheader::TickSelectorState HeatmapChartControls::tickSelectorState() const {
     st.offeredUnits = layer->offeredTickUnits();
     st.shownBuildable = layer->manualTickBuildable();
     st.priceScale = layer->priceScale();
-    st.indicator = layer->resolutionIndicator();
+    if (m_renderer->layers()->heatmapEnabled()) st.indicator = layer->resolutionIndicator();
     if (layer->symbol() != m_unitSymbol) { // converted once per symbol, not on every view change
         m_unitSymbol = layer->symbol();
         m_unitSymbolText = QString::fromStdString(m_unitSymbol);
