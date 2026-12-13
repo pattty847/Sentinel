@@ -96,6 +96,28 @@ struct MainWindowSymbolLifecyclePeer {
 
 namespace {
 QString isolatedSettingsPath;
+// Each window now saves timeframe/layer changes immediately. A process-scoped
+// temporary INI directory alone does not isolate successive test cases.
+class IsolatedMainWindowSettings : public testing::Test {
+protected:
+    void SetUp() override {
+        ASSERT_EQ(QSettings::defaultFormat(), QSettings::IniFormat);
+        ASSERT_FALSE(isolatedSettingsPath.isEmpty());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, isolatedSettingsPath);
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, isolatedSettingsPath);
+        QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
+        ASSERT_TRUE(settings.fileName().startsWith(isolatedSettingsPath + "/"));
+        settings.clear();
+        settings.sync();
+        ASSERT_EQ(settings.status(), QSettings::NoError);
+    }
+};
+using MainWindowCandleViewport = IsolatedMainWindowSettings;
+using ChartAgentPin = IsolatedMainWindowSettings;
+using MainWindowHealthIntegration = IsolatedMainWindowSettings;
+using MainWindowMenus = IsolatedMainWindowSettings;
+using MainWindowLayers = IsolatedMainWindowSettings;
+using MainWindowSymbolLifecycle = IsolatedMainWindowSettings;
 void select(MainWindowGPU& window, HeaderStripModel* input, const QString& symbol);
 // The chart scene's root (DepthChartView): the chart sits in its chart area, under the header strip.
 QQuickItem* chartRoot(UnifiedGridRenderer* renderer) {
@@ -142,7 +164,7 @@ private:
     LiveOrderBook book_;
 };
 
-TEST(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
+TEST_F(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -178,7 +200,7 @@ TEST(MainWindowCandleViewport, WindowAndQmlPassUnroundedMilliseconds) {
     }
 }
 
-TEST(ChartAgentPin, StartupTimeframeNotificationOrder) {
+TEST_F(ChartAgentPin, StartupTimeframeNotificationOrder) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -194,7 +216,7 @@ TEST(ChartAgentPin, StartupTimeframeNotificationOrder) {
     EXPECT_EQ(overlay->timeframeMs(), 60000);
 }
 
-TEST(ChartAgentPin, ControlledStartupHistoryAndViewport) {
+TEST_F(ChartAgentPin, ControlledStartupHistoryAndViewport) {
     const auto labelPx = qgetenv("SENTINEL_AXIS_LABEL_PX");
     const auto restoreLabelPx = qScopeGuard([&] {
         if (labelPx.isNull()) qunsetenv("SENTINEL_AXIS_LABEL_PX");
@@ -251,7 +273,7 @@ TEST(ChartAgentPin, ControlledStartupHistoryAndViewport) {
     EXPECT_EQ(requests, (std::vector<std::pair<qint64, int>>{{1791782280, 102}, {1791776160, 162}, {1791766440, 86}}));
 }
 
-TEST(ChartAgentPin, FixedSceneViewportBytes) {
+TEST_F(ChartAgentPin, FixedSceneViewportBytes) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -270,7 +292,7 @@ TEST(ChartAgentPin, FixedSceneViewportBytes) {
     EXPECT_EQ(bytes, QByteArray(R"PIN({"data":{"autoScale":false,"candleTimeframeMs":60000,"drawn":null,"endMs":6120000,"followLive":false,"heatmapTimeframeMs":60000,"heightPx":570,"lockMid":false,"priceMax":200,"priceMin":100,"startMs":120000,"viewportVersion":"2","widthPx":925,"zoom":{"msPerPx":6486.486486486487,"pricePerPx":0.17543859649122806}},"meta":{"coverage":"unknown","observedAtMs":123456,"selectionEpoch":"7","sessionId":"fixed","source":"gui-cache","stale":false,"symbol":"BTC-USD","truncated":false},"ok":true})PIN")) << bytes.constData();
 }
 
-TEST(ChartAgentPin, StoredDrawnAndCompletedRevisionStaySeparate) {
+TEST_F(ChartAgentPin, StoredDrawnAndCompletedRevisionStaySeparate) {
     UnifiedGridRenderer renderer;
     renderer.setSize({800, 600});
     renderer.view()->setTimeframe(60000);
@@ -316,7 +338,7 @@ TEST(ChartAgentPin, StoredDrawnAndCompletedRevisionStaySeparate) {
     EXPECT_EQ(ChartAgentPort{}.applyViewport(body).status, 503);
 }
 
-TEST(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcrossConsumers) {
+TEST_F(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcrossConsumers) {
     const bool previousHelp = TooltipHelp::instance().explanatory();
     const auto restoreHelp = qScopeGuard([previousHelp] { TooltipHelp::instance().setExplanatory(previousHelp); });
     TooltipHelp::instance().setExplanatory(true); // These assertions cover explanatory refusal details.
@@ -412,7 +434,7 @@ TEST(MainWindowHealthIntegration, AckRefusalSupersedeTimeoutAndReconnectAgreeAcr
     EXPECT_FALSE(telemetry->timer()->isActive());
 }
 
-TEST(MainWindowHealthIntegration, ChartProviderKeepsMissingOldAndUnrenderedFactsUnknownAndSurvivesDeletion) {
+TEST_F(MainWindowHealthIntegration, ChartProviderKeepsMissingOldAndUnrenderedFactsUnknownAndSurvivesDeletion) {
     MainWindowGPU window;
     auto* source = dynamic_cast<RemoteGridDataSource*>(ServiceLocator::dataSource());
     ASSERT_TRUE(source);
@@ -507,7 +529,7 @@ TEST(MainWindowHealthIntegration, ChartProviderKeepsMissingOldAndUnrenderedFacts
     EXPECT_TRUE(health->snapshot().coverage.isEmpty());
 }
 
-TEST(MainWindowHealthIntegration, NewPublicationAndCapacityRefusalDoNotClaimRendererPreparation) {
+TEST_F(MainWindowHealthIntegration, NewPublicationAndCapacityRefusalDoNotClaimRendererPreparation) {
     MainWindowGPU window;
     auto* source = dynamic_cast<RemoteGridDataSource*>(ServiceLocator::dataSource());
     ASSERT_TRUE(source);
@@ -604,7 +626,7 @@ TEST(MainWindowHealthIntegration, NewPublicationAndCapacityRefusalDoNotClaimRend
     renderer->setHeatmapService(window.heatmapDataService());
 }
 
-TEST(MainWindowHealthIntegration, LocalHostPolicyRefusalClearsOptimisticRailPendingWithoutCatalogClaim) {
+TEST_F(MainWindowHealthIntegration, LocalHostPolicyRefusalClearsOptimisticRailPendingWithoutCatalogClaim) {
     struct HostScope {
         ~HostScope() {
             AgentHostMode::resetForTests(); // also resets the default format to native (the owner's plist)
@@ -646,7 +668,7 @@ TEST(MainWindowHealthIntegration, LocalHostPolicyRefusalClearsOptimisticRailPend
     }
 }
 
-TEST(MainWindowHealthIntegration, StatusClusterIsAtTheLeftOfTheWindow) {
+TEST_F(MainWindowHealthIntegration, StatusClusterIsAtTheLeftOfTheWindow) {
     MainWindowGPU window;
     auto* status = window.findChild<StatusBar*>();
     ASSERT_TRUE(status);
@@ -694,7 +716,7 @@ TEST(MainWindowHealthIntegration, StatusClusterIsAtTheLeftOfTheWindow) {
     EXPECT_TRUE(state->isVisible());
 }
 
-TEST(MainWindowHealthIntegration, DefaultLayoutKeepsNavigationRailUncappedAtNarrowAndWideWidths) {
+TEST_F(MainWindowHealthIntegration, DefaultLayoutKeepsNavigationRailUncappedAtNarrowAndWideWidths) {
     MainWindowGPU window;
     auto* rail = window.findChild<WatchlistDock*>();
     ASSERT_TRUE(rail);
@@ -708,7 +730,7 @@ TEST(MainWindowHealthIntegration, DefaultLayoutKeepsNavigationRailUncappedAtNarr
     }
 }
 
-TEST(MainWindowMenus, ToolsAndLayoutsCarryOnlyWorkingCommands) {
+TEST_F(MainWindowMenus, ToolsAndLayoutsCarryOnlyWorkingCommands) {
     MainWindowGPU window;
     QMenu* tools = nullptr;
     QMenu* layouts = nullptr;
@@ -795,7 +817,7 @@ struct LocalApiPort {
 
 // The strip marks the primary layer the mode controller holds, however it changed:
 // from the strip's own layer toggle or from elsewhere.
-TEST(MainWindowLayers, HeaderMarksTheModeControllersPrimaryField) {
+TEST_F(MainWindowLayers, HeaderMarksTheModeControllersPrimaryField) {
     MainWindowGPU window;
     auto* modes = MainWindowSymbolLifecyclePeer::modeController(window);
     auto* dock = window.findChild<ChartDock*>();
@@ -810,7 +832,7 @@ TEST(MainWindowLayers, HeaderMarksTheModeControllersPrimaryField) {
     EXPECT_EQ(header->primaryField(), 0);
 }
 
-TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
+TEST_F(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
     MainWindowGPU window;
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
@@ -868,7 +890,7 @@ TEST(MainWindowLayers, PartialMapKeepsUnspecifiedLayers) {
         << "GET /api/v1/state reports it";
 }
 
-TEST(MainWindowLayers, PostProfilesKeepsHeatmap) {
+TEST_F(MainWindowLayers, PostProfilesKeepsHeatmap) {
     LocalApiPort api;
     if (!api.port) GTEST_SKIP() << "Loopback sockets blocked by sandbox";
     MainWindowGPU window;
@@ -882,7 +904,7 @@ TEST(MainWindowLayers, PostProfilesKeepsHeatmap) {
     EXPECT_TRUE(responseField(response, "data").value("layers").toObject().value("heatmap").toBool());
 }
 
-TEST(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
+TEST_F(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     MainWindowGPU window;
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_TRUE(dock);
@@ -961,7 +983,7 @@ TEST(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     }
 }
 
-TEST(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
+TEST_F(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
     MainWindowGPU window(nullptr, 40);
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1033,7 +1055,7 @@ TEST(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
     EXPECT_EQ(MainWindowSymbolLifecyclePeer::retryInterval(window), 60000);
 }
 
-TEST(MainWindowSymbolLifecycle, ServerDefaultWinsAfterStartupAckUntilUserSelection) {
+TEST_F(MainWindowSymbolLifecycle, ServerDefaultWinsAfterStartupAckUntilUserSelection) {
     MainWindowGPU window;
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1059,7 +1081,7 @@ TEST(MainWindowSymbolLifecycle, ServerDefaultWinsAfterStartupAckUntilUserSelecti
     EXPECT_EQ(changes.size(), 3);
 }
 
-TEST(MainWindowSymbolLifecycle, UserSelectionBeforeDefaultAckWinsStartupRace) {
+TEST_F(MainWindowSymbolLifecycle, UserSelectionBeforeDefaultAckWinsStartupRace) {
     MainWindowGPU window;
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1080,7 +1102,7 @@ TEST(MainWindowSymbolLifecycle, UserSelectionBeforeDefaultAckWinsStartupRace) {
     EXPECT_EQ(input->symbol(), "SOL-USD");
 }
 
-TEST(MainWindowSymbolLifecycle, SupersededRefusalLeavesCurrentSwitchPending) {
+TEST_F(MainWindowSymbolLifecycle, SupersededRefusalLeavesCurrentSwitchPending) {
     MainWindowGPU window;
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1096,7 +1118,7 @@ TEST(MainWindowSymbolLifecycle, SupersededRefusalLeavesCurrentSwitchPending) {
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Switching to SOL-USD"));
 }
 
-TEST(MainWindowSymbolLifecycle, ReconnectReadinessAndRefusalBackoff) {
+TEST_F(MainWindowSymbolLifecycle, ReconnectReadinessAndRefusalBackoff) {
     MainWindowGPU window;
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1126,7 +1148,7 @@ TEST(MainWindowSymbolLifecycle, ReconnectReadinessAndRefusalBackoff) {
     EXPECT_TRUE(MainWindowSymbolLifecyclePeer::subscriptionReady(window));
 }
 
-TEST(MainWindowSymbolLifecycle, MissingAckTimesOutAndRestoresInput) {
+TEST_F(MainWindowSymbolLifecycle, MissingAckTimesOutAndRestoresInput) {
     MainWindowGPU window(nullptr, 40);
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1142,7 +1164,7 @@ TEST(MainWindowSymbolLifecycle, MissingAckTimesOutAndRestoresInput) {
     EXPECT_EQ(window.statusBar()->currentMessage(), "Switch to ETH-USD timed out");
 }
 
-TEST(MainWindowSymbolLifecycle, OfflineSelectionStartsDeadlineOnlyAfterConnect) {
+TEST_F(MainWindowSymbolLifecycle, OfflineSelectionStartsDeadlineOnlyAfterConnect) {
     MainWindowGPU window(nullptr, 40);
     auto* dock = window.findChild<ChartDock*>();
     ASSERT_NE(dock, nullptr);
@@ -1160,7 +1182,7 @@ TEST(MainWindowSymbolLifecycle, OfflineSelectionStartsDeadlineOnlyAfterConnect) 
     EXPECT_EQ(window.statusBar()->currentMessage(), "Switch to ETH-USD timed out");
 }
 
-TEST(MainWindowSymbolLifecycle, AgentOperationSurvivesSameSymbolReentryAndReportsEachFailureCode) {
+TEST_F(MainWindowSymbolLifecycle, AgentOperationSurvivesSameSymbolReentryAndReportsEachFailureCode) {
     LocalApiPort api;
     if (!api.port) GTEST_SKIP() << "Loopback sockets blocked by sandbox";
     MainWindowGPU window(nullptr, 500);
@@ -1216,7 +1238,7 @@ TEST(MainWindowSymbolLifecycle, AgentOperationSurvivesSameSymbolReentryAndReport
     EXPECT_EQ(responseField(disconnectedReply, "error").value("code"), "disconnected");
 }
 
-TEST(MainWindowSymbolLifecycle, RefusedReplacementRearmsRetryForUnconfirmedHeldSymbol) {
+TEST_F(MainWindowSymbolLifecycle, RefusedReplacementRearmsRetryForUnconfirmedHeldSymbol) {
     MainWindowGPU window;
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1243,7 +1265,7 @@ TEST(MainWindowSymbolLifecycle, RefusedReplacementRearmsRetryForUnconfirmedHeldS
     EXPECT_FALSE(MainWindowSymbolLifecyclePeer::retryActive(window));
 }
 
-TEST(MainWindowSymbolLifecycle, TimedOutReplacementRearmsRetryForUnconfirmedHeldSymbol) {
+TEST_F(MainWindowSymbolLifecycle, TimedOutReplacementRearmsRetryForUnconfirmedHeldSymbol) {
     MainWindowGPU window(nullptr, 40);
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1263,7 +1285,7 @@ TEST(MainWindowSymbolLifecycle, TimedOutReplacementRearmsRetryForUnconfirmedHeld
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Retrying BTC-USD in 5 s"));
 }
 
-TEST(MainWindowSymbolLifecycle, DisconnectAbandonsPendingSwitch) {
+TEST_F(MainWindowSymbolLifecycle, DisconnectAbandonsPendingSwitch) {
     MainWindowGPU window;
     auto* source = ServiceLocator::dataSource();
     auto* dock = window.findChild<ChartDock*>();
@@ -1308,7 +1330,7 @@ int main(int argc, char** argv) {
     return RUN_ALL_TESTS();
 }
 
-TEST(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
+TEST_F(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
     LocalApiPort api;
     if (!api.port) GTEST_SKIP() << "Loopback sockets blocked by sandbox";
     MainWindowGPU window;
@@ -1333,7 +1355,7 @@ TEST(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
     ASSERT_EQ(MainWindowSymbolLifecyclePeer::applyLayers(window, reset.body).status, 200);
 }
 
-TEST(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnchor) {
+TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnchor) {
     const auto before = DisplayTime::instance().zoneId();
     const auto cleanup = qScopeGuard([&] { DisplayTime::instance().setZone(before); });
     MainWindowGPU window;
@@ -1378,4 +1400,29 @@ TEST(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnch
     EXPECT_EQ(captured->flowRequests.back().anchor, -1);
     EXPECT_EQ(captured->flowRequests.back().start, originalWindow.start);
     EXPECT_EQ(captured->flowRequests.back().end, originalWindow.end);
+}
+
+// Native integration: the CPU preference tests cannot construct the window/header.
+using MainWindowTimeframeMemory = IsolatedMainWindowSettings;
+TEST_F(MainWindowTimeframeMemory, UnservedSavedTimeframeFallsBackInHeaderAndChart) {
+    const auto previous = GuiConfigStore::instance().serverConfig();
+    const auto restoreConfig = qScopeGuard([&] { GuiConfigStore::instance().setServerConfig(previous); });
+    ServerConfig config;
+    config.chart.defaultTimeframeMs = 60000;
+    config.chart.servedTimeframesMs = {100, 60000};
+    GuiConfigStore::instance().setServerConfig(config);
+    QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
+    settings.setValue("heatmap/main/timeframeMs", 100);
+    settings.sync();
+    MainWindowGPU window;
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    auto* dock = window.findChild<ChartDock*>();
+    ASSERT_TRUE(renderer && dock && dock->header());
+    EXPECT_EQ(renderer->view()->getCurrentTimeframe(), 100);
+    EXPECT_EQ(dock->header()->timeframeMs(), 100);
+    config.chart.servedTimeframesMs = {60000};
+    GuiConfigStore::instance().setServerConfig(config);
+    EXPECT_EQ(renderer->view()->getCurrentTimeframe(), 60000);
+    EXPECT_EQ(dock->header()->timeframeMs(), 60000);
+    EXPECT_FALSE(settings.contains("heatmap/main/timeframeMs"));
 }

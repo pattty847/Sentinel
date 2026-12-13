@@ -189,6 +189,12 @@ void ChartLookSettings::applyClientConfig(const ClientConfig& config, ChartViewC
 }
 
 void ChartLookSettings::applyServerConfig(const ServerConfig& config, ChartViewController& view) {
+    if (view.session().timeframeRemembered) {
+        const auto &served = config.chart.servedTimeframesMs;
+        if (std::find(served.begin(), served.end(), view.session().timeframeMs) != served.end()) return;
+        view.session().timeframeRemembered = false;
+        if (forgetUnavailableTimeframe) forgetUnavailableTimeframe();
+    }
     int64_t forcedTf = config.chart.defaultTimeframeMs;
     if (forcedTf <= 0 && !config.chart.timeframesMs.empty()) {
         forcedTf = config.chart.timeframesMs.front();

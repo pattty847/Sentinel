@@ -6,6 +6,7 @@
 #include "LogString.hpp"
 #include "SentinelLogging.hpp"
 #include "models/LiquidityRangeScale.hpp"
+#include "models/ChartTimeframes.hpp"
 #include "render/HeaderSvgIcon.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include <QAction>
@@ -29,7 +30,7 @@
 #include <iterator>
 
 namespace {
-constexpr int64_t kTimeframesMs[] = {100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000};
+using chartheader::kTimeframesMs;
 using chartheader::kCandleStyles;
 // The footprint's dust threshold presets (quote); another saved value shows as its own row.
 constexpr double kDustPresets[] = {0, 500, 1000, 2500, 10000, 50000};

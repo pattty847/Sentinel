@@ -55,6 +55,7 @@ public:
     enum class Notice { TpoStyle, Gamma, Contrast, ShaderFloor, CandleStyle, CandleAppearance };
     explicit ChartLookSettings(ChartLayers& layers);
     std::function<void()> requestUpdate, onViewportChanged;
+    std::function<void()> forgetUnavailableTimeframe;
     std::function<void(float, float, float)> applyTone;
 
     double gamma() const { return gamma_; }

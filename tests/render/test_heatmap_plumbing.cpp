@@ -452,6 +452,71 @@ TEST_F(HeatmapPlumbing, RetiredSavedKeyPreservesChartAndWorkspaceSettings) {
     EXPECT_EQ(store.restoreLayout("work", "main", {}), expected);
     EXPECT_EQ(store.load("main", {}), expected);
 }
+TEST_F(HeatmapPlumbing, LayerChoicesSurviveRestartSymbolsAndLayouts) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QJsonObject choices{{"flowFooter", true}, {"cvdStripPx", 140}, {"showTrades", true},
+        {"showLadder", true}, {"showWallRadar", true}, {"showPriceLine", false},
+        {"showVolumeBars", false}, {"extendHeatmap", true}};
+    {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        HeatmapSettingsStore store(settings);
+        HeatmapSettingsModel model(store, "main", {});
+        model.saveLayout("before");
+        ASSERT_TRUE(model.apply(choices).isEmpty());
+        settings.sync();
+    }
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    HeatmapSettingsStore store(settings);
+    HeatmapSettingsModel model(store, "main", {});
+    const auto check = [&](const HeatmapChartSettings &value) {
+        const auto json = settingsJson(value);
+        for (auto it = choices.begin(); it != choices.end(); ++it)
+            EXPECT_EQ(json[it.key()], it.value()) << it.key().toStdString();
+    };
+    check(model.settings());
+    model.selectSymbol("BTC-USD");
+    model.selectSymbol("ETH-USD");
+    check(model.settings());
+    model.restoreLayout("before");
+    check(model.settings());
+    check(store.load("main", {}));
+    model.restoreLayout("_last_session");
+    check(model.settings());
+    // A process-only switch stays live across layouts without becoming persisted.
+    ASSERT_TRUE(model.apply({{"flowFooter", false}}, false).isEmpty());
+    model.restoreLayout("before");
+    EXPECT_FALSE(model.settings().flowFooter);
+    EXPECT_TRUE(store.load("main", {}).flowFooter);
+}
+TEST_F(HeatmapPlumbing, CvdLayoutsRestoreHeightWithoutChangingEnabledState) {
+    for (int layoutHeight : {0, 220}) {
+        for (int currentHeight : {0, 140}) {
+            QTemporaryDir dir;
+            ASSERT_TRUE(dir.isValid());
+            QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+            HeatmapSettingsStore store(settings);
+            HeatmapSettingsModel model(store, "main", {});
+            ASSERT_TRUE(model.apply({{"cvdStripPx", layoutHeight}}).isEmpty());
+            model.saveLayout("workspace");
+            ASSERT_TRUE(model.apply({{"cvdStripPx", currentHeight}}).isEmpty());
+            model.restoreLayout("workspace");
+            const int expected = currentHeight == 0 ? 0 : layoutHeight == 0 ? currentHeight : layoutHeight;
+            EXPECT_EQ(model.settings().cvdStripPx, expected);
+            EXPECT_EQ(store.load("main", {}).cvdStripPx, expected);
+            model.restoreLayout("_last_session");
+            EXPECT_EQ(model.settings().cvdStripPx, expected);
+            // A process-only switch gets the layout height when on, while the
+            // saved setting keeps its own on/off state.
+            const int runtimeHeight = currentHeight == 0 ? 140 : 0;
+            ASSERT_TRUE(model.apply({{"cvdStripPx", runtimeHeight}}, false).isEmpty());
+            model.restoreLayout("workspace");
+            const int runtimeExpected = runtimeHeight == 0 ? 0 : layoutHeight == 0 ? runtimeHeight : layoutHeight;
+            EXPECT_EQ(model.settings().cvdStripPx, runtimeExpected);
+            EXPECT_EQ(store.load("main", {}).cvdStripPx, expected);
+        }
+    }
+}
 TEST_F(HeatmapPlumbing, DefaultsComeFromYamlAndEveryNumericFieldClamps) {
     QTemporaryDir dir;
     QFile yaml(dir.filePath("client.yaml"));
