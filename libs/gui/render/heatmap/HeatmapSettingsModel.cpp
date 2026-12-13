@@ -186,7 +186,6 @@ void HeatmapSettingsModel::restoreLayout(const QString &name) {
     if (name == QLatin1String("_last_session")) return; // live per-chart settings win (INV-088)
     auto next = settings_;
     store_.restoreLayoutInto(name, chartId_, next, defaults_);
-    keepLayerVisibility(settings_, next);
     next.sensitivitySymbol = activeSymbol_;
     next.sensitivityReady = settings_.sensitivityReady;
     next.sensitivityMin = settings_.sensitivityMin;

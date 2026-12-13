@@ -1,4 +1,5 @@
 #include "HeatmapSettingsStore.hpp"
+#include "../../models/ChartTimeframes.hpp"
 #include <QDateTime>
 #include <QTimeZone>
 #include "HeatmapSourceController.hpp"
@@ -6,6 +7,7 @@
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <variant>
 
@@ -346,13 +348,17 @@ void HeatmapSettingsStore::save(const QString &id, HeatmapChartSettings value) {
 std::optional<int> HeatmapSettingsStore::loadTimeframe(const QString &id) const {
     bool ok = false;
     const auto ms = settings_->value("heatmap/" + segment(id) + "/timeframeMs").toString().toLongLong(&ok);
-    if (!ok || ms <= 0 || ms > std::numeric_limits<int>::max()) return std::nullopt;
+    const auto &supported = chartheader::kTimeframesMs;
+    if (!ok || std::find(std::begin(supported), std::end(supported), ms) == std::end(supported)) return std::nullopt;
     return static_cast<int>(ms);
 }
 bool HeatmapSettingsStore::saveTimeframe(const QString &id, int64_t ms) {
     if (ms <= 0 || ms > std::numeric_limits<int>::max()) return false;
     settings_->setValue("heatmap/" + segment(id) + "/timeframeMs", qlonglong(ms));
     return true;
+}
+void HeatmapSettingsStore::removeTimeframe(const QString &id) {
+    settings_->remove("heatmap/" + segment(id) + "/timeframeMs");
 }
 namespace {
 QString layerKey(const QString &id, HeatmapSettingsStore::SimpleLayer layer) {
@@ -392,7 +398,7 @@ void HeatmapSettingsStore::savePrimaryLayers(const QString &id, PrimaryLayers va
 }
 void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettings &restored) {
     restored.flowFooter = current.flowFooter;
-    restored.cvdStripPx = current.cvdStripPx;
+    if (current.cvdStripPx == 0 || restored.cvdStripPx == 0) restored.cvdStripPx = current.cvdStripPx;
     restored.showTrades = current.showTrades;
     restored.showLadder = current.showLadder;
     restored.showWallRadar = current.showWallRadar;
@@ -435,14 +441,19 @@ void HeatmapSettingsStore::saveLayout(const QString &name, const QString &id, co
 void HeatmapSettingsStore::restoreLayoutInto(const QString &name, const QString &id, HeatmapChartSettings &current,
                                             const ClientHeatmapConfig &defaults) {
     if (name == "_last_session") return;
-    current = restoreLayout(name, id, defaults);
+    const auto saved = load(id, defaults);
+    auto restored = loadAt("layouts/" + segment(name) + "/heatmap/" + segment(id) + "/", saved);
+    auto persisted = restored;
+    keepLayerVisibility(saved, persisted);
+    save(id, persisted);
+    // Runtime-only switches also win, without becoming persisted. Preserve the
+    // layout's own CVD height until both runtime and saved on/off gates are applied.
+    keepLayerVisibility(current, restored);
+    current = std::move(restored);
 }
 HeatmapChartSettings HeatmapSettingsStore::restoreLayout(const QString &name, const QString &id, const ClientHeatmapConfig &defaults) {
-    if (name == "_last_session") return load(id, defaults);
-    const auto current = load(id, defaults);
-    auto out = loadAt("layouts/" + segment(name) + "/heatmap/" + segment(id) + "/", current);
-    keepLayerVisibility(current, out);
-    save(id, out);
+    auto out = load(id, defaults);
+    restoreLayoutInto(name, id, out, defaults);
     return out;
 }
 ManualTickMemory HeatmapSettingsStore::loadManualTicks() const {

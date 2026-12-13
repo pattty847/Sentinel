@@ -37,6 +37,7 @@ public:
     void save(const QString &chartId, HeatmapChartSettings value);
     std::optional<int> loadTimeframe(const QString &chartId) const;
     bool saveTimeframe(const QString &chartId, int64_t ms);
+    void removeTimeframe(const QString &chartId);
     enum class SimpleLayer { Candles, Profiles };
     std::optional<bool> loadLayer(const QString &chartId, SimpleLayer layer) const;
     void saveLayer(const QString &chartId, SimpleLayer layer, bool enabled);

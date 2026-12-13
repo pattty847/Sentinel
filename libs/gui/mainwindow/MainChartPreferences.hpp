@@ -6,6 +6,7 @@
 #include "ChartModeController.h"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/shell/LayerVisibility.hpp"
+#include "chart/shell/ChartLookSettings.hpp"
 #include "render/heatmap/HeatmapSettingsStore.hpp"
 
 namespace mainchart {
@@ -16,7 +17,9 @@ inline bool selectTimeframe(heatmap::HeatmapSettingsStore &store, chart::ChartVi
     return true;
 }
 
-inline void restoreTimeframe(heatmap::HeatmapSettingsStore &store, chart::ChartViewController &view) {
+inline void restoreTimeframe(heatmap::HeatmapSettingsStore &store, chart::ChartViewController &view,
+                             chart::ChartLookSettings &look) {
+    look.forgetUnavailableTimeframe = [&store] { store.removeTimeframe("main"); };
     if (const auto ms = store.loadTimeframe("main")) {
         view.session().timeframeRemembered = true;
         view.setTimeframe(*ms);

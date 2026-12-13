@@ -739,7 +739,8 @@ void MainWindowGPU::connectMarketDataSignals() {
     unifiedGridRenderer->agentPort().bindFlowSource(*m_dataSource);
     const auto& configStore = GuiConfigStore::instance();
     m_serverConfigReady = configStore.hasServerConfig();
-    mainchart::restoreTimeframe(m_heatmapSettings->store(), unifiedGridRenderer->view()->controller());
+    mainchart::restoreTimeframe(m_heatmapSettings->store(), unifiedGridRenderer->view()->controller(),
+                                *unifiedGridRenderer->candles());
     mainchart::bindPrimaryLayers(m_heatmapSettings->store(), *m_modeController, *unifiedGridRenderer->layers(), this);
     mainchart::bindSimpleLayers(m_heatmapSettings->store(), *m_modeController, *unifiedGridRenderer->layers(), this);
     if (m_header) {

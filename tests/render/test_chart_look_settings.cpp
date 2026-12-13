@@ -8,6 +8,7 @@
 #include "chart/shell/TpoStyleStore.hpp"
 #include "mainwindow/MainChartPreferences.hpp"
 #include "HostSettingsGuard.hpp"
+#include "models/ChartTimeframes.hpp"
 #include <QCoreApplication>
 #include <QEvent>
 #include <QTemporaryDir>
@@ -59,10 +60,11 @@ TEST(MainChartPreferences, SavedSelectionSurvivesRestartServerDefaultsAndSymbolS
     chart::ChartViewController view(ports, ports, ports, published);
     chart::ChartLayers layers;
     chart::ChartLookSettings look(layers);
-    mainchart::restoreTimeframe(store, view);
+    mainchart::restoreTimeframe(store, view, look);
     EXPECT_EQ(view.session().timeframeMs, 300000);
     ServerConfig server;
     server.chart.defaultTimeframeMs = 60000;
+    server.chart.servedTimeframesMs = {100, 1000, 60000, 300000, 900000};
     look.applyServerConfig(server, view);
     EXPECT_EQ(view.session().timeframeMs, 300000);
     view.session().setSymbol("ETH-USD");
@@ -87,9 +89,10 @@ TEST(MainChartPreferences, FirstRunAndInvalidValuesUseServerUntilAnExplicitPick)
         settings.remove("heatmap/main/timeframeMs");
         if (!value.isEmpty()) settings.setValue("heatmap/main/timeframeMs", value);
         chart::ChartViewController view(ports, ports, ports, published);
-        mainchart::restoreTimeframe(store, view);
+        mainchart::restoreTimeframe(store, view, look);
         EXPECT_FALSE(view.session().timeframeRemembered);
         ServerConfig server;
+        server.chart.servedTimeframesMs = {100, 1000, 60000, 300000, 900000};
         server.chart.defaultTimeframeMs = 60000;
         look.applyServerConfig(server, view);
         EXPECT_EQ(view.session().timeframeMs, 60000);
@@ -107,6 +110,70 @@ TEST(MainChartPreferences, FirstRunAndInvalidValuesUseServerUntilAnExplicitPick)
         look.applyServerConfig(server, view);
         EXPECT_EQ(view.session().timeframeMs, 60000);
     }
+}
+
+TEST(MainChartPreferences, UnsupportedStoredTimeframesUseServerDefault) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    Ports ports;
+    chart::PublishedFrame published;
+    chart::ChartLayers layers;
+    chart::ChartLookSettings look(layers);
+    ServerConfig server;
+    server.chart.defaultTimeframeMs = 60000;
+    server.chart.servedTimeframesMs = {60000};
+    for (int ms : {1, 1501, 2147483647}) {
+        settings.setValue("heatmap/main/timeframeMs", ms);
+        EXPECT_FALSE(store.loadTimeframe("main"));
+        chart::ChartViewController view(ports, ports, ports, published);
+        mainchart::restoreTimeframe(store, view, look);
+        EXPECT_FALSE(view.session().timeframeRemembered);
+        look.applyServerConfig(server, view);
+        EXPECT_EQ(view.session().timeframeMs, 60000);
+    }
+    for (auto ms : chartheader::kTimeframesMs) {
+        settings.setValue("heatmap/main/timeframeMs", qlonglong(ms));
+        EXPECT_EQ(store.loadTimeframe("main"), ms);
+    }
+}
+
+TEST(MainChartPreferences, UnservedSavedTimeframeIsForgottenAndUsesServerDefault) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        heatmap::HeatmapSettingsStore store(settings);
+        ASSERT_TRUE(store.saveTimeframe("main", 100));
+        settings.sync();
+    }
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    Ports ports;
+    chart::PublishedFrame published;
+    chart::ChartViewController view(ports, ports, ports, published);
+    chart::ChartLayers layers;
+    chart::ChartLookSettings look(layers);
+    mainchart::restoreTimeframe(store, view, look);
+    ServerConfig server;
+    server.chart.defaultTimeframeMs = 60000;
+    server.chart.servedTimeframesMs = {100, 60000};
+    look.applyServerConfig(server, view);
+    EXPECT_EQ(view.session().timeframeMs, 100);
+    server.chart.servedTimeframesMs = {60000};
+    look.applyServerConfig(server, view);
+    EXPECT_EQ(view.session().timeframeMs, 60000);
+    EXPECT_FALSE(view.session().timeframeRemembered);
+    EXPECT_FALSE(settings.contains("heatmap/main/timeframeMs"));
+    settings.sync();
+    QSettings restarted(dir.filePath("chart.ini"), QSettings::IniFormat);
+    EXPECT_FALSE(heatmap::HeatmapSettingsStore(restarted).loadTimeframe("main"));
+    // Returning service does not resurrect the discarded preference.
+    server.chart.servedTimeframesMs = {100, 60000, 300000};
+    server.chart.defaultTimeframeMs = 300000;
+    look.applyServerConfig(server, view);
+    EXPECT_EQ(view.session().timeframeMs, 300000);
 }
 
 TEST(MainChartPreferences, SimpleLayersSaveOnChangeAndRestoreInANewStore) {
