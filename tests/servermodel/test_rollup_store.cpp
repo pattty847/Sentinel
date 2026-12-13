@@ -1388,6 +1388,28 @@ TEST_F(RollupTest, WireCacheBorrowerPressurePreservesRemainingEntries) {
     }
     borrowed.reset(); EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
 }
+TEST_F(RollupTest, WireCacheEvictionSkipsBorrowedLruTail) {
+    const auto key = [](int d) { return ChunkKey{"BTC-USD", "hmc2.deep", hour, day0 + d * day}; };
+    const auto makeWire = [] { return std::make_shared<const std::vector<uint8_t>>(256, 7); };
+    auto o = options(); RollupStore probe(o);
+    auto wire = makeWire(); RollupStoreTestAccess::put(probe, key(0), wire);
+    o.cacheBytes = 3 * RollupStoreTestAccess::bytes(probe);
+    RollupStore store(o);
+    wire = makeWire(); RollupStoreTestAccess::put(store, key(0), wire);
+    auto borrowed = RollupStoreTestAccess::get(store, key(0)); ASSERT_EQ(borrowed, wire);
+    wire.reset();
+    for (int d : {1, 2}) {
+        wire = makeWire(); RollupStoreTestAccess::put(store, key(d), wire); wire.reset();
+    }
+    ASSERT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+
+    wire = makeWire(); RollupStoreTestAccess::put(store, key(3), wire); wire.reset();
+    EXPECT_EQ(RollupStoreTestAccess::bytes(store), o.cacheBytes);
+    EXPECT_EQ(RollupStoreTestAccess::get(store, key(0)), borrowed);
+    EXPECT_FALSE(RollupStoreTestAccess::get(store, key(1)));
+    EXPECT_TRUE(RollupStoreTestAccess::get(store, key(2)));
+    EXPECT_TRUE(RollupStoreTestAccess::get(store, key(3)));
+}
 TEST_F(RollupTest, WireCacheRejectedEntriesAreNotCompacted) {
     const ChunkKey key{"BTC-USD", "hmc2.deep", hour, day0};
     for (size_t limit : {0u, 1u}) {

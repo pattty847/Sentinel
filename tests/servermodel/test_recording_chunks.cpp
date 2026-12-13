@@ -778,6 +778,24 @@ TEST(ChunkWireCache, BorrowerPressurePreservesRemainingEntries) {
     }
     borrowed.reset(); EXPECT_EQ(cache.bytes(), limit);
 }
+TEST(ChunkWireCache, EvictionSkipsBorrowedLruTail) {
+    EncodedChunkLru probe(1 << 20); probe.put(cacheWire(0));
+    const auto limit = 3 * probe.bytes();
+    EncodedChunkLru cache(limit);
+    cache.put(cacheWire(0));
+    auto borrowed = cache.get(decodeChunk(cacheWire(0)).key); ASSERT_TRUE(borrowed);
+    cache.put(cacheWire(1)); cache.put(cacheWire(2));
+    ASSERT_EQ(cache.size(), 3u);
+    ASSERT_EQ(cache.bytes(), limit);
+
+    cache.put(cacheWire(3));
+    EXPECT_EQ(cache.size(), 3u);
+    EXPECT_EQ(cache.bytes(), limit);
+    EXPECT_EQ(cache.get(decodeChunk(cacheWire(0)).key), borrowed);
+    EXPECT_FALSE(cache.get(decodeChunk(cacheWire(1)).key));
+    EXPECT_TRUE(cache.get(decodeChunk(cacheWire(2)).key));
+    EXPECT_TRUE(cache.get(decodeChunk(cacheWire(3)).key));
+}
 TEST(ChunkWireCache, RejectedEntriesAreNotCompacted) {
     for (size_t limit : {0u, 1u}) {
         EncodedChunkLru cache(limit);
