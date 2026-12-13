@@ -519,9 +519,13 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     if (synthesize) {
         buildContinuousBars(filtered, tfMs, coverage, maxColumns, m_continuousCandles);
     }
-    const auto& drawBars = synthesize ? m_continuousCandles : filtered;
+    const double dpr = frame.surfaceDpr > 0 && std::isfinite(frame.surfaceDpr) ? frame.surfaceDpr : 1.0;
+    const auto& sourceBars = synthesize ? m_continuousCandles : filtered;
+    const bool aggregate = !m_volumeOnly && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
+    if (aggregate) candle_pixels::aggregateColumns(sourceBars, mapping, dpr, m_pixelCandles);
+    const auto& drawBars = aggregate ? m_pixelCandles : sourceBars;
     const int visibleCount = static_cast<int>(drawBars.size());
-    const int syntheticCount = std::max(0, visibleCount - baseVisibleCount);
+    const int syntheticCount = std::max(0, int(sourceBars.size()) - baseVisibleCount);
 
     // Probe candles.frame: overlay/mapping state, at most once per second.
     static const bool kCandleProbe = sentinel::logging::probeEnabled("candles.frame");
@@ -586,7 +590,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         return root;
     }
 
-    const bool isHollow = m_candleStyle == 1;
+    const bool isHollow = m_candleStyle == 1 && !aggregate;
     const int wickWidth = m_wickWidth;
     const bool isLine   = !footprintSpine && (m_candleStyle == 2);
 
@@ -598,7 +602,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const auto bearWick = premultiplied::rgba(m_downColor, 255);
     const auto customWick = premultiplied::rgba(m_customWickColor, 255);
     const bool autoWick = m_wickColor == "auto";
-    const double dpr = frame.surfaceDpr > 0 && std::isfinite(frame.surfaceDpr) ? frame.surfaceDpr : 1.0;
 
     // ── Line mode: continuous line connecting all close prices, no candle shapes ─
     if (isLine) {
@@ -655,6 +658,10 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         const bool spine = footprintSpine && footprint->spineBar(frame.raster, double(c.timeStartMs));
         auto body = candle_pixels::body(x, xEnd, yOpen, yClose, dpr, snap.x, snap.y,
                                         m_bodyFraction, m_maxBodyPx);
+        if (aggregate) {
+            const int pixel = candle_pixels::columnPixel(double(c.timeStartMs), mapping, dpr);
+            body.x = {float(pixel / dpr), float((pixel + 1) / dpr)};
+        }
         if (spine) body.x = candle_pixels::footprintSpine(x);
         const float bodyX0 = body.x.lo, bodyX1 = body.x.hi;
         const float bodyY0 = body.y.lo, bodyY1 = body.y.hi;
@@ -663,7 +670,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
 
         // An even body and odd wick cannot share an exact device-pixel
         // centre. stroke() resolves that half-pixel tie to the right.
-        const auto wickSpan = spine ? candle_pixels::Span{float(centerX - .75), float(centerX + .75)} : !snap.x
+        const auto wickSpan = aggregate ? body.x : spine ? candle_pixels::Span{float(centerX - .75), float(centerX + .75)} : !snap.x
             ? candle_pixels::Span{float(centerX - wickWidth * 0.5 / dpr),
                                   float(centerX + wickWidth * 0.5 / dpr)}
             : candle_pixels::stroke(centerX, wickWidth, dpr);

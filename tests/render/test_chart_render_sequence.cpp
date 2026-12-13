@@ -16,17 +16,18 @@ TEST(HeatmapLayerSequence, GatePrepareAndSubmit) {
         void setOpacity(double v) { value = v; calls.push_back(v ? "open" : "close"); }
     } gate{calls};
     struct Tile { Calls& calls; void setFrame(int&&) { calls.push_back("submit"); } } tile{calls};
+    const auto submit = [&](int&& value) { tile.setFrame(std::move(value)); };
     int frame = 0;
     bool succeeds = true;
     const auto prepare = [&](int&) { calls.push_back("prepare"); return succeeds; };
-    EXPECT_FALSE(chart::prepareHeatmap(false, true, prepare, gate, tile, frame));
+    EXPECT_FALSE(chart::prepareHeatmap(false, true, prepare, gate, submit, frame));
     EXPECT_EQ(calls, (Calls{"close"})); calls.clear();
-    EXPECT_FALSE(chart::prepareHeatmap(true, false, prepare, gate, tile, frame));
+    EXPECT_FALSE(chart::prepareHeatmap(true, false, prepare, gate, submit, frame));
     EXPECT_TRUE(calls.empty());
-    EXPECT_TRUE(chart::prepareHeatmap(true, true, prepare, gate, tile, frame));
+    EXPECT_TRUE(chart::prepareHeatmap(true, true, prepare, gate, submit, frame));
     EXPECT_EQ(calls, (Calls{"prepare", "open", "submit"})); calls.clear();
     succeeds = false;
-    EXPECT_FALSE(chart::prepareHeatmap(true, true, prepare, gate, tile, frame));
+    EXPECT_FALSE(chart::prepareHeatmap(true, true, prepare, gate, submit, frame));
     EXPECT_EQ(calls, (Calls{"prepare", "close"}));
 }
 TEST(ChartTextLayerSequence, BeginAxisLabelsEnd) {

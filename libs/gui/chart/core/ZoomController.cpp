@@ -46,9 +46,10 @@ std::pair<double, double> ZoomController::zoomFrac(double x, double y) const {
   return {fracX, fracY};
 }
 
-std::pair<int, int> ZoomController::columnLimits(double W, double tf) const {
+std::pair<double, double> ZoomController::columnLimits(double W, double tf) const {
   const double maxTime = getViewState()->maxTimeSpanMs(), minTime = getViewState()->minTimeSpanMs();
-  const int minCol = maxTime > 0 ? std::max(1, int(std::ceil(W * tf / maxTime - 1e-9))) : 1;
+  const double density = environment_.limits().densityTimeMs;
+  const double minCol = W * tf / heatmap::cameraTimeSpanMs(tf, density > 0 ? density : maxTime);
   const int maxCol = std::min(chart_raster::maxColumnPixels(tf),
                               minTime > 0 ? std::max(1, int(std::floor(W * tf / minTime + 1e-9)))
                                           : chart_raster::kMaxCellPx);
@@ -123,11 +124,12 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
   const double W = drawn.widthDev, H = drawn.heightDev, tf = double(controller_.session().timeframeMs);
   const auto [fracX, fracY] = zoomFrac(point.x(), point.y());
   // Rapid clicks step on from the glide's target, so they accumulate monotonically.
-  const int baseCol = controller_.glide().time.active ? controller_.glide().colPx : drawn.colPx;
+  const double baseCol = controller_.glide().time.active ? controller_.glide().time.end.colPxF : drawn.colPxF;
   const chart_raster::RowRung baseRow =
       controller_.glide().price.active ? controller_.glide().row : chart_raster::RowRung{drawn.tick, drawn.rowPx};
   const auto [minCol, maxCol] = columnLimits(W, tf);
-  const int col = time ? chart_raster::columnRung(baseCol, clicks, minCol, maxCol) : baseCol;
+  const double col = time ? chart_raster::extendedColumnRung(baseCol, clicks, minCol, maxCol,
+      W * tf / heatmap::cameraTimeSpanMs(tf, getViewState()->maxTimeSpanMs())) : baseCol;
   const qint64 targetSpan = col > 0 && tf > 0 ? std::llround(W * tf / double(col))
                                               : getViewState()->getVisibleTimeEnd() - getViewState()->getVisibleTimeStart();
   const double at = shown.timeAtXDev(fracX * W), ap = shown.priceAtYDev(fracY * H);
@@ -150,7 +152,7 @@ ZoomController::ClickTarget ZoomController::clickTarget(const chart_raster::Rast
 }
 
 bool ZoomController::setZoomRung(const chart_raster::RasterCamera& drawn, double fracX, double fracY,
-                                      bool time, int colPx, bool price, chart_raster::RowRung row) {
+                                      bool time, double colPx, bool price, chart_raster::RowRung row) {
   if (!getViewState() || !drawn.valid) return false;
   qint64 start = getViewState()->getVisibleTimeStart(), end = getViewState()->getVisibleTimeEnd();
   double lo = getViewState()->getMinPrice(), hi = getViewState()->getMaxPrice();
@@ -275,7 +277,7 @@ void ZoomController::applyContinuousView(const chart_raster::RasterCamera& cam, 
   double lo = priceJoins ? cam.drawnMinPrice : getViewState()->getMinPrice();
   double hi = priceJoins ? cam.drawnMaxPrice : getViewState()->getMaxPrice();
   if (time) {
-    // Inside the zoom limits (one column per pixel out; the zoom-in floor in).
+    // Inside the time-span limits, including subpixel columns.
     const double maxTime = getViewState()->maxTimeSpanMs(), minTime = getViewState()->minTimeSpanMs();
     double span = double(end - start) / factor;
     span = clampTimeSpan(span, double(end - start), maxTime, minTime);
@@ -402,7 +404,8 @@ void ZoomController::endZoomGesture(int clicks) {
   const double fracY = shown.drawnMinPrice == 0 ? 1.0 : cursorFracY;
   const auto [minCol, maxCol] = columnLimits(W, tf);
   // An axis the gesture did not zoom keeps its drawn whole pixels.
-  const int col = controller_.glide().gestureTime ? chart_raster::nearestColumnRung(from.colPxF, minCol, maxCol) : from.colPx;
+  const double col = controller_.glide().gestureTime ? chart_raster::nearestExtendedColumnRung(from.colPxF, minCol, maxCol,
+      W * tf / heatmap::cameraTimeSpanMs(tf, getViewState()->maxTimeSpanMs())) : from.colPxF;
   const qint64 span = std::llround(W * tf / double(col));
   const double at = shown.timeAtXDev(fracX * W), ap = shown.priceAtYDev(fracY * H);
   const qint64 start = std::llround(at - fracX * double(span));

@@ -267,7 +267,10 @@ protected:
             // A zoom glide (A2) is part of settling: it lands on a rung (a test's manual
             // glide clock moves on while it settles).
             if (ugr->zoomGliding()) clockMs += 20;
-            streak = layer().settled() && !st.crossfading.load() && !st.holding.load() && !ugr->zoomGliding()
+            const bool ready = layer().densitySuspended()
+                ? st.residentSources.load() == 0 && st.drawnTfMs.load() == 0
+                : layer().settled();
+            streak = ready && !st.crossfading.load() && !st.holding.load() && !ugr->zoomGliding()
                          ? streak + 1
                          : 0;
             return streak >= 3;
@@ -430,8 +433,8 @@ TEST_F(UgrGpu, SettlesOnTheProductionPath) {
     EXPECT_EQ(root->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(static_cast<QSGOpacityNode *>(root->firstChild())->opacity(), 1.0);
     EXPECT_EQ(root->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
-    // The limits clamp the view: one column per two logical px at 1m over 640 px.
-    EXPECT_EQ(ugr->getViewState()->maxTimeSpanMs(), 320.0 * minute);
+    // The camera can leave the heatmap density envelope.
+    EXPECT_EQ(ugr->getViewState()->maxTimeSpanMs(), 8192.0 * minute);
 }
 
 // Candles map through the
@@ -1637,29 +1640,30 @@ TEST_F(UgrGpu, ATimeGlideOverAFreePriceKeepsItsEndAcrossADragCommit) {
     EXPECT_EQ(dragged.ms, plain.ms) << "the glide timing is unchanged";
 }
 
-// At the time clamp the drawn columns are two logical px (owner 2026-11-10): zoomed out
-// to one column per two px, C = 2 and the drawn window is exactly the 320 columns.
-TEST_F(UgrGpu, TheTimeClampDrawsTwoPixelColumns) {
-    noLabels();
-    gpuOn();
+// The heatmap draws at its density boundary; the independent camera keeps compressing.
+TEST_F(UgrGpu, TheCameraContinuesPastTwoPixelHeatmapColumnsTo8192Intervals) {
+    noLabels(); gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
-    // From 4 px columns straight to the 2 px column clamp (one step), then by the wheel.
-    view->setViewport(view->getVisibleTimeEnd() - 160 * minute, view->getVisibleTimeEnd(), view->getMinPrice(),
-                      view->getMaxPrice());
-    ASSERT_TRUE(frames(2)) << error.toStdString();
-    ASSERT_EQ(drawn().colPx, 4);
-    view->setViewport(view->getVisibleTimeEnd() - 320 * minute, view->getVisibleTimeEnd(), view->getMinPrice(),
-                      view->getMaxPrice());
-    ASSERT_TRUE(frames(2)) << error.toStdString();
-    EXPECT_EQ(drawn().colPx, 2) << "two logical px per column at the clamp";
+    const auto end = view->getVisibleTimeEnd();
+    view->setViewport(end - 320 * minute, end, view->getMinPrice(), view->getMaxPrice());
+    ASSERT_TRUE(settle()) << error.toStdString();
+    EXPECT_EQ(drawn().colPxF, 2);
+    EXPECT_FALSE(layer().densitySuspended());
+    ASSERT_TRUE(paintRoot(ugr)->firstChild()->firstChild());
+    EXPECT_GT(layer().tileStats().residentSources.load(), 0u);
+    view->setViewport(end - 322 * minute, end, view->getMinPrice(), view->getMaxPrice());
+    ASSERT_TRUE(settle()) << error.toStdString();
+    EXPECT_TRUE(layer().densitySuspended());
+    EXPECT_FALSE(paintRoot(ugr)->firstChild()->firstChild());
     for (int i = 0; i < 80; ++i) ugr->view()->zoomTimeClicks(-1, 320);
-    ASSERT_EQ(timeSpan(), 320.0 * minute);
-    ASSERT_TRUE(frames(2)) << error.toStdString();
-    auto cam = drawn();
-    EXPECT_EQ(cam.colPx, 2);
-    EXPECT_NEAR((cam.drawnEndMs - cam.drawnStartMs) / double(minute), 320.0, 1e-6);
-    EXPECT_DOUBLE_EQ(ugr->currentTimeAxisMapping().cellW, 2.0);
+    ASSERT_EQ(timeSpan(), 8192.0 * minute);
+    ASSERT_TRUE(settle()) << error.toStdString();
+    const auto cam = drawn();
+    EXPECT_NEAR(cam.colPxF, 640.0 / 8192, 1e-9);
+    EXPECT_NEAR((cam.drawnEndMs - cam.drawnStartMs) / double(minute), 8192.0, 1e-6);
+    EXPECT_TRUE(layer().densitySuspended());
+    EXPECT_EQ(layer().tileStats().residentBytes.load(), 0u);
 }
 
 // Spec rules 6-8 and plan section 2: a timeframe switch keeps the old picture
@@ -1914,10 +1918,12 @@ TEST_F(UgrGpu, TheChartHasExactlyOneRootPath) {
     EXPECT_EQ(root->type(), QSGNode::BasicNodeType);
     ASSERT_TRUE(root->firstChild());
     EXPECT_EQ(root->firstChild()->type(), QSGNode::OpacityNodeType);
-    EXPECT_EQ(root->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
+    EXPECT_FALSE(root->firstChild()->firstChild()) << "the tile is created only for an admitted frame";
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     EXPECT_EQ(paintRoot(ugr), root) << "one root, never replaced";
+    ASSERT_TRUE(root->firstChild()->firstChild());
+    EXPECT_EQ(root->firstChild()->firstChild()->type(), QSGNode::RenderNodeType);
     EXPECT_GT(ugr->getViewState()->maxTimeSpanMs(), 0.0) << "the GPU clamps apply";
     EXPECT_EQ(lab::LabData::instance().service().controllerCount(), 1u);
     ugr->setHeatmapService(nullptr);
@@ -1933,7 +1939,7 @@ TEST_F(UgrGpu, TheChartHasExactlyOneRootPath) {
 // it as a horizontal delta); a Manual tick no longer stops the price zoom-out: the price
 // limit (twice the price rounded up to a power of two) does, while the heatmap draws a
 // coarser tick with rows of at least one device pixel and the Manual choice stays; time
-// zoom-out stops at one column per two px.
+// zoom-out stops at the independent 8192-interval camera maximum.
 TEST_F(UgrGpu, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
@@ -1969,14 +1975,13 @@ TEST_F(UgrGpu, ShiftWheelScalesPriceOnlyWithinTheClamps) {
         if (i % 8 == 7) ASSERT_TRUE(settle()) << error.toStdString(); // the drawn tick follows
     }
     EXPECT_NEAR(priceSpan(), view->maxPriceSpan(), 1e-6) << "the price limit, not the tick, stops it";
-    // Plain wheel zoom-out stops at one column per two logical px (640 px at 1m).
+    // Plain wheel reaches the camera maximum with the heatmap suspended.
     for (int i = 0; i < 80; ++i) wheel({0, -120}, Qt::NoModifier);
-    EXPECT_LE(timeSpan(), 320.0 * minute);
-    EXPECT_GE(timeSpan(), 319.0 * minute);
+    EXPECT_EQ(timeSpan(), 8192.0 * minute);
     ASSERT_TRUE(settle()) << error.toStdString();
     EXPECT_EQ(layer().manualTickUnits(), 1000) << "the Manual choice stays";
-    EXPECT_GT(layer().tickUnits(), 1000) << "a coarser tick draws";
-    EXPECT_GE(drawn().pxPerPrice() * drawn().tick, 1.0 - 1e-9) << "rows of at least one device pixel";
+    EXPECT_TRUE(layer().densitySuspended());
+    EXPECT_EQ(layer().tileStats().drawnTfMs.load(), 0);
 }
 
 // MainWindowGPU destroys its HeatmapDataService (a member)
@@ -2189,7 +2194,7 @@ TEST_F(UgrGpu, PriceAxisFitWithoutCandlesCentresTheLivePrice) {
 }
 
 // Owner decision (auto-fit): double-click on the time axis shows the data's available
-// range (the 4 h recording here) inside the 1 column/px limit, live edge padded.
+// range (the 4 h recording here) inside the independent camera limit, live edge padded.
 TEST_F(UgrGpu, TimeAxisFitShowsTheAvailableRange) {
     gpuOn(); // 40 minutes in the middle of the recording
     const auto *view = ugr->getViewState();
@@ -2208,20 +2213,22 @@ TEST_F(UgrGpu, TimeAxisFitShowsTheAvailableRange) {
     EXPECT_EQ(view->getVisibleTimeEnd(), anchor + std::max<int64_t>(minute, int64_t(double(span) * 0.08)))
         << "the live edge one padding inside";
     EXPECT_FALSE(ugr->view()->autoScrollEnabled()) << "a historical view stays historical";
-    // Wider data than the limit (a 100 px chart: 100 one-minute columns): the max span.
-    // Following live it ends at the live edge; otherwise it keeps the view centre.
+    // A narrow chart keeps the same camera maximum and fits the whole recording,
+    // with live-edge padding, whether historical or following live.
     ugr->setSize(QSizeF(100, 320));
     const int64_t maxSpan = int64_t(view->maxTimeSpanMs());
-    ASSERT_LT(maxSpan, 4 * kHourMs);
+    ASSERT_EQ(maxSpan, 8192 * minute);
     ugr->view()->setViewport(viewLo, viewLo + 20 * minute, 99'900, 100'300);
     ASSERT_TRUE(ugr->view()->fitTimeToData());
-    EXPECT_EQ(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), maxSpan);
-    EXPECT_NEAR(double(view->getVisibleTimeStart() + view->getVisibleTimeEnd()) / 2, double(viewLo + 10 * minute),
-                double(minute));
+    EXPECT_EQ(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), span);
+    EXPECT_LE(view->getVisibleTimeStart(), epoch) << "the whole four-hour recording still fits";
+    EXPECT_EQ(view->getVisibleTimeEnd(), anchor + std::max<int64_t>(minute, int64_t(double(span) * 0.08)));
+    EXPECT_FALSE(ugr->view()->autoScrollEnabled());
     ugr->view()->enableAutoScroll(true);
     ASSERT_TRUE(ugr->view()->fitTimeToData());
-    EXPECT_EQ(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), maxSpan);
-    EXPECT_EQ(view->getVisibleTimeEnd(), anchor + std::max<int64_t>(minute, int64_t(double(maxSpan) * 0.08)));
+    EXPECT_EQ(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), span);
+    EXPECT_LE(view->getVisibleTimeStart(), epoch);
+    EXPECT_EQ(view->getVisibleTimeEnd(), anchor + std::max<int64_t>(minute, int64_t(double(span) * 0.08)));
     EXPECT_TRUE(ugr->view()->autoScrollEnabled());
     ugr->setSize(QSizeF(640, 320));
 }
@@ -2931,7 +2938,7 @@ TEST_F(UgrGpu, EveryWheelClickChangesTheDrawnZoom) {
     ASSERT_TRUE(settle()) << error.toStdString();
     ugr->getViewState()->setAutoPriceScale(false);
     ASSERT_TRUE(settle()) << error.toStdString();
-    const double minCol = std::ceil(640.0 * minute / ugr->getViewState()->maxTimeSpanMs() - 1e-9);
+    const double minCol = std::ceil(640.0 * minute / layer().maxTimeSpanMs() - 1e-9);
     int clicks = 0;
     for (const int direction : {+1, -1}) {
         for (int i = 0; i < (direction > 0 ? 4 : 14); ++i) {
@@ -5134,7 +5141,7 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     manual.manualTick = 1000; // $10: no longer a price limit (it was $1,600 over 320 px)
     ugr->setHeatmapChartSettings(manual, true);
     ASSERT_TRUE(settle()) << error.toStdString();
-    const double maxTime = 320.0 * minute, maxPrice = view->maxPriceSpan();
+    const double maxTime = 8192.0 * minute, maxPrice = view->maxPriceSpan();
     ASSERT_EQ(view->maxTimeSpanMs(), maxTime);
     ASSERT_DOUBLE_EQ(maxPrice, 262'144) << "twice the ~$100,000 price rounded up to a power of two";
     const QPointF at(250, 100);
@@ -5154,11 +5161,10 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
         ugr->view()->setViewport(viewLo, viewLo + startMinutes * minute, centre - startMinutes, centre + startMinutes);
         ASSERT_TRUE(settle()) << error.toStdString();
         ASSERT_TRUE(clicksOut(80)) << error.toStdString();
-        // Two px columns drawn (a 600 min view is clamped to it: its clicks have
-        // nothing left to zoom); the price at its limit, drawn with rows of at least one
-        // device px of a coarser tick (the Manual $10 stays chosen).
-        EXPECT_EQ(drawn().colPx, 2);
-        EXPECT_NEAR(drawn().drawnEndMs - drawn().drawnStartMs, maxTime, 1e-3) << "one column per two px";
+        // The camera reaches its cap while the heatmap releases its picture.
+        EXPECT_TRUE(layer().densitySuspended());
+        EXPECT_NEAR(drawn().colPxF, 640.0 / 8192, 1e-9);
+        EXPECT_NEAR(drawn().drawnEndMs - drawn().drawnStartMs, maxTime, 1e-3) << "independent camera maximum";
         EXPECT_LE(timeSpan(), maxTime);
         EXPECT_DOUBLE_EQ(priceSpan(), maxPrice) << "the price limit";
         EXPECT_GE(drawn().pxPerPrice() * drawn().tick, 1.0 - 1e-9);
@@ -5206,9 +5212,10 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     }
     ugr->view()->endZoomGesture();
     ASSERT_TRUE(settle()) << error.toStdString();
-    EXPECT_FALSE(drawn().free);
+    EXPECT_FALSE(drawn().step().freePrice);
     ASSERT_TRUE(clicksOut(80)) << error.toStdString();
-    EXPECT_EQ(drawn().colPx, 2);
+    EXPECT_TRUE(layer().densitySuspended());
+    EXPECT_NEAR(drawn().colPxF, 640.0 / 8192, 1e-9);
     EXPECT_NEAR(drawn().drawnEndMs - drawn().drawnStartMs, maxTime, 1e-3);
     EXPECT_DOUBLE_EQ(priceSpan(), maxPrice);
     // Axis drags far past the limits stop at them too; the gesture settles price on the
@@ -5222,13 +5229,13 @@ TEST_F(UgrGpu, ZoomClicksAndGesturesObeyTheLimits) {
     EXPECT_EQ(timeSpan(), maxTime);
     EXPECT_LE(priceSpan(), maxPrice);
     EXPECT_GT(priceSpan(), maxPrice / 2.5);
-    EXPECT_FALSE(drawn().free) << "whole rows of the drawn tick";
+    EXPECT_FALSE(drawn().step().freePrice) << "whole rows of the drawn tick";
 }
 
 // The input route on the real chart QML (DepthChartView.qml): a synthesized
 // wheel reaches UnifiedGridRenderer and changes the viewport exactly once; the
 // price axis WheelHandler zooms price only; a time-axis MouseArea drag obeys the
-// one-column-per-two-px clamp (spec rule 9).
+// independent 8192-interval camera maximum.
 TEST(UgrInput, InputRouteReachesTheChartAndAxisAreasOncePerWheel) {
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);
@@ -5298,7 +5305,7 @@ TEST(UgrInput, InputRouteReachesTheChartAndAxisAreasOncePerWheel) {
     ASSERT_EQ(apply("dragEnd", "timeAxis", 20, 10), 200);
     EXPECT_GT(changes, 2);
     const double dpr = view.effectiveDevicePixelRatio();
-    EXPECT_DOUBLE_EQ(timeSpan(), std::floor(ugr->width() / 2) * double(minute)) << "spec rule 9: the axis drag clamps";
+    EXPECT_DOUBLE_EQ(timeSpan(), 8192.0 * minute) << "the axis drag uses the independent camera maximum";
     const double timeSpanBefore = timeSpan();
     // A double-click on either axis (QML MouseArea onDoubleClicked) is one viewport
     // change. Price: auto price scale on, the visible candles fitted.

@@ -3304,7 +3304,8 @@ TEST_F(LadderShellGpu, NoGridLayerAtFifteenMinutesZoomedOutKeepsTheStrip) {
     const auto stripAtView = [&](bool rest) {
         const auto cam = ugr->currentFrameContext().raster;
         const double now = ugr->getViewState()->getMaxPrice() - ugr->getViewState()->getMinPrice();
-        return (!rest || !cam.free) && std::abs(cam.drawnMaxPrice - cam.drawnMinPrice - now) <= 0.02 * now &&
+        // Time may rest on fractional columns; only the strip's price axis must settle.
+        return (!rest || !cam.step().freePrice) && std::abs(cam.drawnMaxPrice - cam.drawnMinPrice - now) <= 0.02 * now &&
                stripOnDrawnTick();
     };
     EXPECT_TRUE(until([&] { return stripAtView(false); })) << "the strip during the pinch: " << describe(); // held

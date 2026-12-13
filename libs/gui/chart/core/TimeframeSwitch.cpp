@@ -31,14 +31,14 @@ std::optional<LivePlacement::FollowPadding> followPadding(const TimeframeSwitchI
     if (!drawnBefore.valid || in.previousLiveEndMs <= 0 || in.nextLiveEndMs <= 0 || nominal <= 0) return std::nullopt;
     const auto dest = in.restAt(nominal, span);
     // A capped column width re-lays out at the nominal live end.
-    if (!dest.valid || dest.colPx != drawnBefore.colPx) return std::nullopt;
+    if (!dest.valid || dest.colPxF != drawnBefore.colPxF) return std::nullopt;
     const double oldLiveEnd = double(in.previousLiveEndMs);
     const double liveEndX = drawnBefore.xDev(oldLiveEnd);
     const int64_t newLiveEnd = in.nextLiveEndMs;
-    const double C = dest.colPx, W = dest.widthDev;
+    const double C = dest.colPxF, W = dest.widthDev;
     int64_t e = newLiveEnd + std::llround((W - liveEndX) * double(tf) / C);
     for (const int64_t candidate : {e, e - 1, e + 1})
-        if (const auto cam = in.restAt(candidate, span); cam.valid && cam.colPx == dest.colPx &&
+        if (const auto cam = in.restAt(candidate, span); cam.valid && cam.colPxF == dest.colPxF &&
                                                        cam.xDev(double(newLiveEnd)) == liveEndX) {
             e = candidate;
             break;
@@ -122,19 +122,24 @@ void TimeframeSwitch::updateLimits(const TimeframeSwitchInputs& in) {
     if (environment_.attached() && in.nextTfMs > 0) {
         controller_.flags().limitsDeferred = in.keepColumns;
         layerTimeframe_(static_cast<int>(in.nextTfMs));
+        // The camera cap depends on the timeframe even when the layer's limit
+        // stays zero and emits no notice (startup before a surface exists).
+        // Kept columns still install their new cap atomically with the plan.
+        controller_.applyGpuLimits();
         controller_.flags().limitsDeferred = false;
     }
 }
 
 TimeframeSwitchPlan TimeframeSwitch::plan(TimeframeSwitchInputs in) const {
     if (!in.keepColumns) return {};
-    in.maxTimeSpanMs = environment_.limits().maxTimeMs;
+    in.maxTimeSpanMs = heatmap::cameraTimeSpanMs(in.nextTfMs, environment_.limits().maxTimeMs);
     const auto surface = environment_.surface();
     const auto previous = published_.step();
     auto vp = FrameContextBuilder::viewportSnapshot(controller_.viewPtr());
     vp.dragging = false;
     vp.anchorFracX = 1.0;
-    const auto raster = controller_.camera().rasterInputs(vp, environment_.drawnTick(), surface);
+    auto raster = controller_.camera().rasterInputs(vp, environment_.drawnTick(), surface);
+    raster.maxTimeSpanMs = in.maxTimeSpanMs;
     in.restAt = [raster, previous](int64_t end, int64_t span) {
         auto probe = raster;
         probe.timeStart = end - span;
@@ -154,7 +159,7 @@ void TimeframeSwitch::apply(const TimeframeSwitchInputs& in, const TimeframeSwit
     view->setMinSpans(limits.minTimeMs, price.minSpan);
     view->setRasterAnchor(plan.anchorFracX, view->rasterAnchor().fracY);
     view->setViewportAndMaxSpans(plan.start, plan.end, view->getMinPrice(), view->getMaxPrice(),
-                                 limits.maxTimeMs, price.maxSpan);
+                                 heatmap::cameraTimeSpanMs(in.nextTfMs, limits.maxTimeMs), price.maxSpan);
     if (in.following && padding) padding->placement = view->placementVersion();
 }
 } // namespace chart

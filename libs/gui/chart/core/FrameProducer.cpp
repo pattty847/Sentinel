@@ -28,8 +28,8 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
     auto in = inputs.camera.raster;
     in.tick = tick;
     const chart_raster::RasterStep previous = published.step();
-    // The rest camera (whole pixels), and what this frame draws: the rest camera, or a
-    // free one during a zoom glide or gesture (fractional, drawn with coverage).
+    // The rest camera and the drawn glide/gesture camera. Either may use continuous
+    // coordinates (free); coverage applies to fractional rests as well as transitions.
     const chart::Cameras cameras = chart::camerasFor({in, previous, inputs.camera.glide});
     frame_.rest = cameras.rest;
     frame.raster = cameras.drawn;
@@ -41,6 +41,8 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
     if (cam.step() != previous) published.setStep(cam.step());
     const double priceSpan = in.maxPrice - in.minPrice;
     ticks.noteRaster(cam.rowPx, cam.colPx, priceSpan > 0 ? double(cam.heightDev) * cam.tick / priceSpan : 0.0);
+    // Announce rest rungs and the whole/continuous representation, not motion or
+    // per-frame fractional scale changes (those travel with the viewport mapping).
     const RasterSurface surface{{cam.rowPx, cam.colPx, cam.free}, cam.dpr, cam.tick, cam.widthDev, cam.heightDev};
     if (surface != announced_) {
         announced_ = surface;

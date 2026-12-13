@@ -31,6 +31,8 @@ chart_raster::RasterInputs ChartCamera::rasterInputs(const FrameViewportSnapshot
     in.itemWidthLogical = surface.widthLogical;
     in.itemHeightLogical = surface.heightLogical;
     in.dpr = surface.dpr;
+    in.maxTimeSpanMs = view_.maxTimeSpanMs();
+    in.densityLimitMs = environment_.limits().densityTimeMs;
     in.anchorFracX = viewport.anchorFracX;
     in.anchorFracY = viewport.anchorFracY;
     return in;

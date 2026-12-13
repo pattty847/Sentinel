@@ -65,7 +65,7 @@ void ChartViewController::applyGpuLimits() {
     const double reference = referencePriceNow();
     const auto price = priceSpanLimits(limits.finestTick, reference);
     view_->setMinSpans(limits.minTimeMs, price.minSpan);
-    view_->setMaxSpans(limits.maxTimeMs, price.maxSpan);
+    view_->setMaxSpans(heatmap::cameraTimeSpanMs(session_.timeframeMs, limits.maxTimeMs), price.maxSpan);
     sink_.setReferencePrice(reference);
 }
 
@@ -86,7 +86,7 @@ void ChartViewController::syncGpuView() {
     heatmap::gpu::ViewWindow view{static_cast<double>(view_->getVisibleTimeStart()),
                                   static_cast<double>(view_->getVisibleTimeEnd()), view_->getMinPrice(),
                                   view_->getMaxPrice()};
-    if (const auto rest = environment_.restView()) view = *rest;
+    // Source admission uses the stored integer-ms span, never a rounded rest/glide.
     sink_.setView(view, flags().priceKnown);
 }
 

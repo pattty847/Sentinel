@@ -334,7 +334,7 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
     gpu.setService(&service);
     gpu.setActive(true);
     gpu.setSymbol("BTC-USD");
-    gpu.setSurface(640, 320, 1);
+    gpu.setSurface(2560, 320, 1); // density admits 1000 intervals; isolate the cell gate
     HeatmapChartSettings settings;
     settings.manualTick = 100;
     settings.sensitivityMin = 0.001;
@@ -358,7 +358,7 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
     chart::LayerNodeContext context{&window, root.get(), text, atlas(), true};
     chart::ChartFrame frame;
     frame.drawHeatmap = true;
-    frame.context.surfaceBounds = {0, 0, 640, 320};
+    frame.context.surfaceBounds = {0, 0, 2560, 320};
     frame.context.surfaceDpr = 1;
     auto draw = [&](const ViewWindow &view) {
         auto &cam = frame.context.raster;

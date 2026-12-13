@@ -1,7 +1,8 @@
 #pragma once
 // Heatmap resolution policy: whole-pixel columns and buildable price-tick presets.
 // - Timeframe: chosen by the user only. A column is exactly the timeframe; zoom never
-//   changes it (there is no auto-timeframe). Time zoom-out clamps at one column per pixel.
+//   changes it (there is no auto-timeframe). The heatmap retains its density envelope;
+//   the camera's independent interval cap lives in ChartSurface.hpp.
 // - Tick: a locked Manual preset, drawn with rows of at least one device pixel: a finer
 //   one draws the finest coarser buildable preset (flooredTickUnitsIf); the choice stays.
 // - Presets: {1, 2, 2.5, 5} x 10^k in price units, multiples of the common tick of
@@ -187,9 +188,11 @@ inline std::vector<int64_t> manualPresetUnits(const std::vector<int64_t> &gridCo
 // ------------------------------------------------------------------ clamps
 // Whole cells of kMinChartCellLogicalPx that fit a logical length (at least one).
 inline double chartCells(double logicalPx) { return std::max(1.0, std::floor(logicalPx / kMinChartCellLogicalPx)); }
-// Time zoom-out stops at one column per kMinChartCellLogicalPx logical px (spec rule 1).
+// Heatmap density envelope: at most one column per kMinChartCellLogicalPx logical px,
+// also bounded by the camera's hard interval cap.
 inline double maxTimeSpanMs(double widthLogical, int64_t tfMs) {
-    return std::isfinite(widthLogical) && widthLogical > 0 && tfMs > 0 ? chartCells(widthLogical) * double(tfMs) : 0;
+    return std::isfinite(widthLogical) && widthLogical > 0 && tfMs > 0
+        ? std::min(chartCells(widthLogical), double(kMaxChartColumns)) * double(tfMs) : 0;
 }
 // Shrinks [lo, hi) about its centre so hi - lo <= maxSpan (no-op if maxSpan <= 0).
 inline void clampSpan(double &lo, double &hi, double maxSpan) {

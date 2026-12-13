@@ -3,6 +3,7 @@
 // lower-priority CPU work first and preserve the nearest visible span for every source.
 #include "HeatmapSourceController.hpp"
 #include "HeatmapCellQuery.hpp"
+#include "heatmap/HeatmapResolution.hpp"
 #include "SentinelLogging.hpp"
 #include <QPointer>
 #include <QThread>
@@ -616,7 +617,7 @@ HeatmapSourceController::HeatmapSourceController(ChunkStore &store, ChunkFetcher
         schedule();
     }, Qt::QueuedConnection);
     connect(&fetcher_, &ChunkFetcher::liveChanged, this, [this](const QString &symbol) {
-        if (symbol.toStdString() != symbol_) return;
+        if (suspended_ || symbol.toStdString() != symbol_) return;
         // Compose on arrival (after the coalescing window), not on a fixed phase:
         // frames drift through a fixed 1 s deadline and waited up to 1 s for it.
         // Anchored to the first frame: a continuous stream must not postpone it.
@@ -631,6 +632,16 @@ HeatmapSourceController::HeatmapSourceController(ChunkStore &store, ChunkFetcher
     }, Qt::QueuedConnection);
     connect(&fetcher_, &ChunkFetcher::availabilityChanged, this, [this](const ChunkAvailability &value) {
         if (value.symbol != symbol_) return;
+        if (suspended_) {
+            // Other chart layers still need the symbol's grid/scale, even when
+            // availability arrives after a suspended symbol switch.
+            const auto before = std::tuple{priceScale_, priceScaleKnown_, finestAvailableTick_, recordingScaleKnown_,
+                                           recordingScale_.floor, recordingScale_.codesPerOctave};
+            sources();
+            if (before != std::tuple{priceScale_, priceScaleKnown_, finestAvailableTick_, recordingScaleKnown_,
+                                     recordingScale_.floor, recordingScale_.codesPerOctave}) publish();
+            return;
+        }
         failedChunks_.clear();
         schedule();
     }, Qt::QueuedConnection);
@@ -726,9 +737,12 @@ void HeatmapSourceController::reset() {
 
 void HeatmapSourceController::setView(const std::string &symbol, int64_t tfMs, double timeLoMs, double timeHiMs) {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (symbol == symbol_ && tfMs == tfMs_ && timeLoMs == timeLoMs_ && timeHiMs == timeHiMs_) return;
+    if (!suspended_ && symbol == symbol_ && tfMs == tfMs_ && timeLoMs == timeLoMs_ && timeHiMs == timeHiMs_) return;
+    if (suspended_) dirty_ = true;
+    suspended_ = false;
     if (symbol != symbol_) {
         reset();
+        finestAvailableTick_ = 0;
         ++serial_;
     } else if (tfMs != tfMs_) {
         // A fallback rebuild after GPU loss can already target the new tf.
@@ -765,6 +779,25 @@ void HeatmapSourceController::setView(const std::string &symbol, int64_t tfMs, d
     timeHiMs_ = timeHiMs;
     sLog_Probe("heatmap.controller.view", "chart=" << chart_ << " lo=" << int64_t(timeLoMs) << " hi=" << int64_t(timeHiMs));
     schedule();
+}
+
+void HeatmapSourceController::suspend(const std::string &symbol, int64_t tfMs) {
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (suspended_ && symbol == symbol_ && tfMs == tfMs_) return;
+    suspended_ = true; // reset can free capacity: none of its notifications may readmit work
+    ++serial_;
+    reset();
+    refused_ = false;
+    stats_.suppressed = 0;
+    if (symbol != symbol_) {
+        priceScaleKnown_ = recordingScaleKnown_ = false;
+        finestAvailableTick_ = 0;
+        availableStartMs_ = availableEndMs_ = 0;
+    }
+    symbol_ = symbol;
+    tfMs_ = tfMs;
+    sources(); // scalar grid metadata only; no requests or builds
+    publish();
 }
 
 void HeatmapSourceController::setTickRequest(int64_t units) {
@@ -880,6 +913,7 @@ void HeatmapSourceController::resetLive(bool keepPicture) {
     emit liveChanged();
 }
 void HeatmapSourceController::refreshLive() {
+    if (suspended_) return;
     const auto available = fetcher_.availability(symbol_);
     if (!available) return; // disconnect freezes the published picture and demand
     int64_t through = INT64_MAX, openEnd = 0;
@@ -1009,6 +1043,7 @@ void HeatmapSourceController::refreshLive() {
     pollLive();
 }
 void HeatmapSourceController::pollLive() {
+    if (suspended_) return;
     if (liveReleaseMs_ && options_.nowMs() >= *liveReleaseMs_) { refreshLive(); return; }
     if (!liveDirty_ || liveRunning_ || liveStarts_.empty()) return;
     const auto now = options_.nowMs();
@@ -1300,7 +1335,7 @@ void HeatmapSourceController::pollCapacity() {
 }
 
 void HeatmapSourceController::schedule() {
-    if (scheduled_) return;
+    if (suspended_ || scheduled_) return;
     scheduled_ = true;
     QMetaObject::invokeMethod(this, [this] {
         scheduled_ = false;
@@ -1312,6 +1347,18 @@ std::vector<SourceAvailability> HeatmapSourceController::sources() {
     std::vector<SourceAvailability> out;
     const auto available = fetcher_.availability(symbol_);
     if (!available) return out;
+    double finest = 0;
+    for (const auto &source : available->sources) {
+        if (!source.latestGrid) continue;
+        const auto &grid = *source.latestGrid;
+        if (!(grid.rowTickUnits > 0 && std::isfinite(grid.priceScale) && grid.priceScale > 0)) continue;
+        for (int64_t preset : presetLadderUnits()) if (buildsOn(preset, grid.rowTickUnits)) {
+            const double tick = fromUnits(preset, grid.priceScale);
+            finest = finest > 0 ? std::min(finest, tick) : tick;
+            break;
+        }
+    }
+    if (finest > 0) finestAvailableTick_ = finest;
     for (const auto &source : available->sources)
         if (source.latestGrid && source.latestGrid->priceScale > 0) {
             priceScale_ = source.latestGrid->priceScale;
@@ -1476,6 +1523,7 @@ HeatmapSourceController::SourceNeed HeatmapSourceController::need(const Slot &sl
 
 void HeatmapSourceController::reconcile() {
     Q_ASSERT(QThread::currentThread() == thread() && fetcher_.thread() == thread() && cache_.thread() == thread());
+    if (suspended_) return; // a reconcile may already have been queued before suspension
     ++stats_.reconciles;
     if (symbol_.empty() || tfMs_ <= 0) {
         cache_.commitCpu(this, {}, 0, false);
@@ -1892,9 +1940,11 @@ void HeatmapSourceController::publish() {
     auto set = std::make_shared<SpanSet>();
     set->version = ++version_;
     set->serial = serial_;
+    set->suspended = suspended_;
     set->symbol = symbol_;
     set->tfMs = tfMs_;
     set->priceScale = priceScale_;
+    set->finestAvailableTick = finestAvailableTick_;
     set->priceScaleKnown = priceScaleKnown_;
     set->recordingScale = recordingScale_;
     set->recordingScaleKnown = recordingScaleKnown_;

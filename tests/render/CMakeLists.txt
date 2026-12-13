@@ -595,3 +595,34 @@ target_include_directories(test_ProfileRenderer PRIVATE ${CMAKE_SOURCE_DIR}/libs
 target_link_libraries(test_ProfileRenderer PRIVATE GTest::gtest sentinel_gui_lib Qt6::GuiPrivate Qt6::Test)
 add_test(NAME ProfileRendererTests COMMAND test_ProfileRenderer)
 set_tests_properties(ProfileRendererTests PROPERTIES LABELS "render;profile;fast")
+
+add_executable(test_TimeZoomOut test_time_zoomout.cpp test_heatmap_camera_rules.cpp)
+target_include_directories(test_TimeZoomOut PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_TimeZoomOut PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME TimeZoomOutTests COMMAND test_TimeZoomOut)
+set_tests_properties(TimeZoomOutTests PROPERTIES LABELS "render;fast")
+
+add_executable(test_ZoomOutLayersCandles test_zoomout_layers_candles.cpp)
+target_include_directories(test_ZoomOutLayersCandles PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_ZoomOutLayersCandles PRIVATE GTest::gtest sentinel_gui_lib Qt6::Core Qt6::Gui Qt6::Quick)
+add_test(NAME ZoomOutLayersCandlesTests COMMAND test_ZoomOutLayersCandles)
+set_tests_properties(ZoomOutLayersCandlesTests PROPERTIES LABELS "render;fast")
+
+# Density policy, chart admission and deterministic queue/cancellation coverage (no GPU).
+add_executable(test_heatmap_density test_heatmap_density.cpp)
+target_include_directories(test_heatmap_density PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_heatmap_density PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Gui Qt6::Quick)
+add_test(NAME HeatmapDensityTests COMMAND test_heatmap_density)
+set_tests_properties(HeatmapDensityTests PROPERTIES LABELS "render;heatmap;fast" TIMEOUT 120)
+
+add_executable(test_heatmap_density_gpu test_heatmap_density_gpu.cpp)
+target_include_directories(test_heatmap_density_gpu PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_heatmap_density_gpu PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::GuiPrivate Qt6::QuickPrivate Qt6::Quick)
+add_test(NAME HeatmapDensityGpuTests COMMAND test_heatmap_density_gpu)
+set_tests_properties(HeatmapDensityGpuTests PROPERTIES LABELS "render;heatmap" TIMEOUT 300)
+if(APPLE AND EXISTS /usr/lib/libgmalloc.dylib)
+    add_test(NAME HeatmapDensityTeardownGuardMalloc COMMAND test_heatmap_density_gpu
+        "--gtest_filter=HeatmapDensityGpu.SuspendDuringUploadAndCrossfadeThenTeardown")
+    set_tests_properties(HeatmapDensityTeardownGuardMalloc PROPERTIES LABELS "render;heatmap" TIMEOUT 300
+        ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
+endif()

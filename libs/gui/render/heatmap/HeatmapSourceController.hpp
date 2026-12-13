@@ -297,10 +297,12 @@ uint64_t spanContentId(const SpanSnapshot &span);
 // Immutable and tick-free: the GUI thread picks the Manual tick and its row floor.
 struct SpanSet {
     uint64_t version = 0; // per controller, increments on every publication
-    uint64_t serial = 0;  // controller serial (symbol, tf or store change)
+    uint64_t serial = 0;  // controller serial (symbol, tf, store change or suspension)
+    bool suspended = false; // empty publication; density admission is closed
     std::string symbol;
     int64_t tfMs = 0;
     double priceScale = 100;
+    double finestAvailableTick = 0; // scalar price-grid floor; available without requesting spans
     // priceScale is this symbol's (its availability advertised a grid); false after a
     // symbol switch until then (priceScale is still the previous symbol's).
     bool priceScaleKnown = false;
@@ -385,6 +387,10 @@ public:
     // The previous tf's built visible spans stay as fallback, then
     // as the recent-tf tier, so switching back republishes them without a build.
     void setView(const std::string &symbol, int64_t tfMs, double timeLoMs, double timeHiMs);
+    // Owner thread: cancel this chart's interest, retaining shared cache/jobs
+    // owned by other charts. Running work keeps its charges until completion.
+    void suspend(const std::string &symbol, int64_t tfMs);
+    bool admitsLabels(uint64_t serial) const { return !suspended_ && serial == serial_; }
     // The tick the GUI drew. Sources are tick-free, so this never rebuilds;
     // node residency uses it (S5c).
     void setTickRequest(int64_t units);
@@ -462,6 +468,7 @@ private:
     double timeLoMs_ = 0, timeHiMs_ = 0;
     int64_t tickUnits_ = 0;
     double priceScale_ = 100;
+    double finestAvailableTick_ = 0;
     bool priceScaleKnown_ = false; // priceScale_ came from symbol_'s availability
     recording::SizeScale recordingScale_;
     bool recordingScaleKnown_ = false;
@@ -470,6 +477,7 @@ private:
     size_t reportedFree_ = 0;
     bool reported_ = false;
     bool scheduled_ = false, dirty_ = false, refused_ = false, visibleReady_ = true, cpuSuppressed_ = false;
+    bool suspended_ = false;
     std::vector<SpanId> cpuRefused_;
     size_t cpuRefusedBytes_ = 0;
     int64_t lastRefusalWarnMs_ = 0;

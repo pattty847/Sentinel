@@ -13,7 +13,7 @@ set(_sentinel_gpu_tests
     UgrGpuServiceTeardownGuardMalloc HeatmapGpuReadbackTeardownGuardMalloc
     HeatmapTileNodeTeardownGuardMalloc HeatmapSettingsUiTests ChartUiTests
     AgentApiInputTests MainWindowSymbolLifecycleTests ResearchUiTests
-    TradeBubbleGpuTests)
+    TradeBubbleGpuTests HeatmapDensityGpuTests HeatmapDensityTeardownGuardMalloc)
 set(_sentinel_server_tests
     CaptureApplicationTests ServerStartupTests LabOutputGuardTests
     RecordingServerStopTests HeatmapChunkWireTests FlowChunkWireTests ShadowRollerTests

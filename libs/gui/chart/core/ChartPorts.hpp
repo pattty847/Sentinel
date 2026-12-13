@@ -22,6 +22,7 @@ struct SpanLimits {
     double minTimeMs = 0;
     double maxTimeMs = 0;
     double finestTick = 0;
+    double densityTimeMs = 0; // legacy raster/zoom limit; never clamps the stored camera
 };
 
 class IChartEnvironment {

@@ -76,7 +76,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
   // Whole buckets, and nothing while the end is within one drawn pixel of the padding:
   // the drawn phase never changes, a live step moves the picture by whole columns.
   const auto cam = controller_.camera().restCameraNow(false);
-  const int64_t shift = chart_raster::followShift(end, target, tf, cam.valid ? cam.colPx : 0);
+  const int64_t shift = chart_raster::followShift(end, target, tf, cam.valid ? cam.colPxF : 0);
   if (shift <= 0) return; // the live bucket is inside the padded view
   // A glide in flight on time moves with the view (the same world shift at both ends).
   controller_.zoomGlide().shiftTime(shift);

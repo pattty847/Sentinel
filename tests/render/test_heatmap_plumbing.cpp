@@ -83,14 +83,16 @@ TEST_F(HeatmapPlumbing, ZoomOutSmoothingPersistsAndReachesTheFrame) {
     auto directSettings = model.settings();
     directSettings.sensitivityReady = true;
     layer.setSettings(directSettings);
+    layer.setSurface(100, 100, 1);
+    layer.setView({kMinuteMs, 2 * kMinuteMs, 100, 110}, true);
     gpu::HeatmapTileNode::Frame frame;
-    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_TRUE(frame.smoothZoomOut);
     ASSERT_TRUE(model.apply({{"smoothZoomOut", false}}).isEmpty());
     directSettings = model.settings();
     directSettings.sensitivityReady = true;
     layer.setSettings(directSettings);
-    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_FALSE(frame.smoothZoomOut);
 }
 
@@ -106,28 +108,30 @@ TEST_F(HeatmapPlumbing, PendingSymbolRangeDrawsTemporarilyUntilItsVisibleFit) {
     layer.setSymbol("BTC-USD");
     model.selectSymbol("BTC-USD");
     layer.setSettings(model.settings());
+    layer.setSurface(100, 100, 1);
+    layer.setView({kMinuteMs, 2 * kMinuteMs, 100, 110}, true);
     gpu::HeatmapTileNode::Frame frame;
-    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_FALSE(store.loadSensitivity("BTC-USD"));
     EXPECT_FALSE(model.settings().sensitivityReady);
     model.notePrice("BTC-USD", 100'000);
     layer.setSettings(model.settings());
-    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_FALSE(store.loadSensitivity("BTC-USD"));
     model.noteVisibleLiquidity("BTC-USD", 0.01, 25);
     layer.setSettings(model.settings());
     ASSERT_TRUE(store.loadSensitivity("BTC-USD"));
     EXPECT_DOUBLE_EQ(store.loadSensitivity("BTC-USD")->min, 0.01);
-    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     layer.setSymbol("ETH-USD");
-    EXPECT_FALSE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    EXPECT_FALSE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     model.selectSymbol("ETH-USD");
     layer.setSettings(model.settings());
-    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_FALSE(store.loadSensitivity("ETH-USD"));
     model.notePrice("ETH-USD", 3'000);
     layer.setSettings(model.settings());
-    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    EXPECT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_FALSE(store.loadSensitivity("ETH-USD"));
     model.noteVisibleLiquidity("ETH-USD", 0.1, 10);
     ASSERT_TRUE(store.loadSensitivity("ETH-USD"));
@@ -257,8 +261,10 @@ TEST_F(HeatmapPlumbing, ReferenceTickLatchesPerSymbolIntoTheDrawStyle) {
     layer.setReferencePrice(140'000);
     layer.setReferencePrice(40'000); // a later price of another step ($5) is ignored
     EXPECT_DOUBLE_EQ(layer.referenceTick(), 10) << "latched";
+    layer.setSurface(100, 100, 1);
+    layer.setView({kMinuteMs, 2 * kMinuteMs, 100, 110}, true);
     gpu::HeatmapTileNode::Frame frame;
-    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {}));
+    ASSERT_TRUE(layer.prepareFrame(frame, QRectF(0, 0, 100, 100), {kMinuteMs, 2 * kMinuteMs, 100, 110}));
     EXPECT_EQ(frame.style.tick, (gpu::TickBrightness{10, gpu::tickBrightnessExponent(), layer.displayScale().codesPerOctave}));
     EXPECT_EQ(frame.style.codeFloor, reference.floor) << "the style keeps the reference window";
     EXPECT_FLOAT_EQ(frame.style.windowAt(100).floor - reference.floor,
