@@ -254,33 +254,54 @@ Production: `FlowRowStep.hpp::stepFor`, `FlowChunkCodec.cpp::rebin`; tests `Wide
 
 ### trades.big
 
-Events of the chunk's span: one UTC hour (level 60000), one UTC day (3600000) or 16 days (86400000);
-`price_step` 0. A coarser chunk holds exactly the events of its finer chunks.
+The reserved FLC event slots store one UTC hour of **lossless accepted fills**, using version 1 `EEH1`
+sections containing `EEP1` parts. Production codecs and the full byte contract are in
+`flow/ExecutionEventCodec.*`; `ExecutionEventBuilder` consumes an injectable canonical accepted-fill scan.
+Event production is not yet connected to the server store, wire or availability. Coarser event spans are not
+implemented; any future composition must retain every fill without top-N reduction.
 
-- Order of steps per trade: the section 7 seal rule, trade-id deduplication, grouping, then the floor.
-- Grouping (canonical, as notables today): within each 1m bucket, sort the accepted trades by exchange ms, then
-  numeric trade id, then id text (`tradeLess`, `flow/FlowBarBuilder.cpp:21-27`). A sweep is a maximal run of
-  neighbours in that order with consecutive numeric ids, equal exchange ms and equal side
-  (`flow/FlowBarBuilder.cpp:208-230`). A trade with a non-numeric id is its own event.
-- Floor: an event is kept when its notional is at least the instrument's `big_floor_quote` (quote units, server
-  config). Section 12 proposes floors (owner decision, open item 2). The floors are part of the instrument's
-  rule identity (section 7).
+- Membership is the canonical hour scan's accepted trades, including its seal deadline (section 7), deduplication
+  and grid/overflow rejection. Storage floor is zero: there is no `big_floor_quote` filter or sweep aggregation.
+- Each fill retains its full nanosecond timestamp, trade-ID text, original IEEE-754 double price and base-size
+  bits, and aggressor side (including unknown). Values are not rounded to flow units.
+- Sort by exchange millisecond, numeric uint64 IDs before nonnumeric IDs, numeric value, then ID text, exactly as
+  `FlowBarBuilder`. Equal keys preserve scan order, including anonymous fills. Nanoseconds do not change this order.
+- Coverage records complete/partial/unrecorded for each of the 60 half-open minutes. Coverage and accepted-fill
+  membership are independent, as in flow: an Unrecorded minute may contain accepted fills. For example, a first
+  journal segment opening at 14:00:10 can deliver a subscribe snapshot with a 13:59:30 fill before the 14:05 seal
+  deadline while hour 13 has Unrecorded source coverage. Complete with no fills means no accepted fills;
+  missing/building/damaged input must not be converted to an empty Unrecorded section.
 
-| Field | Count | Encoding | Meaning |
-| --- | --- | --- | --- |
-| `grid_count`, grids | | as flow | one grid per UTC day in the span |
-| floor | 1 | varint | `big_floor_quote` |
-| `n` | 1 | varint | events, ascending by (exchange ms, first trade's sort key) |
-| grid index | n, only if `grid_count` > 1 | u8 | |
-| time | n | varint | exchange ms - previous event's (the first: - chunk start) |
-| side | n | u8 | 0 unknown, 1 buy, 2 sell |
-| price | n | zigzag varint | first trade's price units - previous event's (the first: - 0), on the event's grid |
-| low, high | n each | varint | price - lowest sweep price; highest sweep price - price |
-| size, notional | n each | varint | base units, quote units |
-| trades, levels | n each | varint | trades collapsed; distinct prices |
+All fixed integers are little endian; varints use section 1's canonical unsigned LEB128.
 
-Trade ids are not stored: sealed chunks and the live tape meet at the sealed boundary by exchange time.
-`trades.big` is not prototyped.
+| Structure | Layout |
+| --- | --- |
+| `EEH1` hour | magic `EEH1`; u16 version 1; u16 flags 0; u64 hour start ms; u64 total fill count; u32 part count; then each part as u32 byte length followed by its `EEP1` bytes |
+| `EEP1` part | magic `EEP1`; u16 version 1; u16 flags 0; u64 hour start ms; u64 first fill ordinal; u64 total hour fill count; u32 part fill count; 60 u8 coverage statuses (1 complete, 2 partial, 3 unrecorded); u32 raw byte length; u32 zstd byte length; u32 raw CRC-32; one zstd frame; u32 part CRC-32 |
+
+The part CRC covers its entire header and compressed frame. The raw CRC covers the decompressed columns.
+Every part repeats the same hour key, total count and coverage. Parts must concatenate by ordinal from zero
+without gaps or overlaps; even an empty hour has exactly one part. An ordinal boundary can split identical
+timestamps or a sweep. All parts must be assembled before adopting the hour.
+
+Decompressed columns, each with the part's fill count values, in this order:
+
+| Column | Encoding |
+| --- | --- |
+| Exchange ms | unsigned varint delta, previous value initially hour start ms |
+| Nanoseconds within ms | unsigned varint remainder, 0..999999; full timestamp = ms x 1000000 + remainder |
+| Trade ID | varint common-prefix length against previous ID, varint suffix length, suffix bytes; previous ID initially empty |
+| Price | varint of IEEE-754 double bits XOR previous bits, initially zero |
+| Base size | varint of IEEE-754 double bits XOR previous bits, initially zero |
+| Aggressor side | u8: 0 unknown, 1 buy, 2 sell |
+
+Previous values reset at each part. The writer uses zstd level 3. Compressed bytes can vary with the zstd
+version, so content comparisons must use semantic metadata plus either decoded fills or corresponding parts'
+raw CRCs rather than section bytes.
+The conservative raw bound is 48 bytes plus ID length per fill. Parts split at an 8 MiB bound; zstd's worst-case
+size plus metadata fits below the 16 MiB envelope limit with 1024 bytes reserved for a future envelope.
+Oversized hours retain every part, even when the whole section exceeds 16 MiB. A single identity too large for
+one part, or a day beyond FLC's u32 file-size limit, fails explicitly instead of truncating fills.
 
 ## 5. Per-day file (replaces FLD1)
 
@@ -289,7 +310,7 @@ Path `<flow_root>/<venue>/<symbol>/<YYYY-MM-DD>.flc` (UTC day). Production: `Flo
 | Part | Layout |
 | --- | --- |
 | Header | `FLC1`; u16 version 1; u16 header length; u32 CRC-32 (IEEE) of the header with this field zeroed; str8 `instrument_id`; i64 day start; grid (32 bytes); u8 rule version; u32 seal window W (ms); u32 trades past their seal; u32 trades rejected by the builder; u32 receive-time regressions; u64 rule identity (section 7); u32 CRC-32 of the table |
-| Table | 50 entries of 26 bytes: u32 offset, u32 summary length, u32 total length, u32 CRC-32 of the section, u8 state (0 absent, 1 sealed), u64 source fingerprint (hour entries: the RAWL2 prefix through the hour's seal point, from FlowStore's source identities, `servermodel/FlowStore.cpp:66-130`; 0 otherwise), u8 step exponent k (a sealed flow entry's `price_step` is 2^k; 0 otherwise) |
+| Table | 50 entries of 26 bytes: u32 offset, u32 summary length, u32 total length, u32 CRC-32 of the section, u8 state (0 absent, 1 sealed), u64 `sourcePrefix` (entries 0-23 and 26-49: the RAWL2 prefix through the hour's seal point, from FlowStore's source identities; entries 24-25: 0), u8 step exponent k (a sealed flow entry's `price_step` is 2^k; 0 otherwise) |
 | Sections | back to back in table order, starting right after the table |
 
 | Entry | Content | Payload key |
@@ -297,7 +318,7 @@ Path `<flow_root>/<venue>/<symbol>/<YYYY-MM-DD>.flc` (UTC day). Production: `Flo
 | 0-23 | `flow.rows` payload of hour h | (1m, hour start), 60 slots |
 | 24 | `flow.rows` payload of the 1h chunk | (1h, day start), 24 slots |
 | 25 | the day's 1d piece: a `flow.rows` payload with 1 slot | (1d, day start), 1 slot |
-| 26-49 | `trades.big` payload of hour h | (60000, hour start) |
+| 26-49 | `EEH1` lossless accepted-fill section of hour h | UTC hour start, 60 coverage minutes; bounded `EEP1` parts |
 
 Coverage of a composed slot (a 1h slot from its 60 minutes, a 1d piece from its 24 hours): `complete` if all parts
 are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 rule, MARKETDATA.md "Flow history").
@@ -305,13 +326,19 @@ are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 
 - Validation on load: the header CRC; the table CRC; per entry, `state` 1 iff total length > 0, offset 0 iff empty,
   non-empty entries back to back from the end of the table, the section CRC; for a sealed flow entry (0-25) a summary
   length in `1..total`, k at most 48, the first summary-length bytes decode as a `flow.summary` payload and the whole
-  section as a `flow.rows` payload of its key at step 2^k; for `trades.big` and absent entries summary length 0 and
-  k 0; the file ends at the last section.
+  section as a `flow.rows` payload of its key at step 2^k; for event and absent entries summary length 0 and
+  k 0. Every sealed event section must decode as `EEH1` for its table hour, validating all part lengths,
+  checksums, counts, ordering, coverage and ordinal continuity. Coverage does not restrict fill membership.
+  The file ends at the last section.
   Any failure makes the whole file unreadable: its keys leave `sealed` and the day is rebuilt. Tests:
-  `DayFileTableCorruptionIsRefused`, `DayFileTableRules`.
-- Serving 1m and 1h: the section bytes are the payload (cut at the summary length for `flow.summary`), without
+  `DayFileTableCorruptionIsRefused`, `DayFileTableRules`, `ExecutionEventTests`.
+- The 16 MiB section cap applies to flow entries 0-25. Event sections 26-49 can exceed it because they contain
+  individually bounded `EEP1` parts; the whole FLC file must fit its u32 offsets and lengths. Event validation
+  retains at most one decoded part at a time. An empty-complete hour still has a sealed `EEH1` payload;
+  an absent table entry has no payload and makes no coverage claim.
+- Serving flow 1m and 1h: the section bytes are the payload (cut at the summary length for `flow.summary`), without
   decode or re-encode; field 8 is 2^k (0 for `flow.summary`).
-- Serving the 16-day 1d chunk and the day and 16-day `trades.big` chunks: assembled once from pieces, encoded and
+- Serving the 16-day flow 1d chunk: assembled once from pieces, encoded and
   cached (`FlowChunkCodec.cpp::assembleDayChunk`):
   1. slot = (day - chunk start) / 1 day. A day with a sealed piece takes the piece's coverage status and bar. A day
      without a RAWL2 source is `unrecorded` only if it precedes the instrument's oldest RAWL2 day. A missing
@@ -321,14 +348,17 @@ are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 
      largest piece step; bars of finer pieces are re-binned to it (section 4, Row step).
   3. Coverage runs from the slot statuses, equal neighbours merged.
   4. Encode with section 4 from scratch (the open deltas restart at the first bar).
-- An hour section is written when the hour is sealed; entries 24 and 25 when all 24 hours are; a `trades.big` hour
-  with its flow hour. The file is rewritten atomically (temp file, fsync, rename, directory fsync, as `atomicFile`,
+- A flow hour section is written when the hour is sealed; entries 24 and 25 when all 24 hours are. Event sections
+  can be written and read through `FlowDayFile`, but automatic event production and serving are not yet connected.
+  An event section is a container of parts, not a single wire frame. The file is rewritten atomically
+  (temp file, fsync, rename, directory fsync, as `atomicFile`,
   `servermodel/FlowStore.cpp:471-488`). No sidecar is needed to serve or validate a day.
 - `<date>.flc.loc` is an optional, machine-specific position cache with its own whole-file CRC-32, bound to the
   checksummed day bytes. On a cached restart, acceptance rests on file size and mtime across the scan range and the
   seal-file prefix hash, not on a recomputed fingerprint. The saved boundary records are validated through RAWL2's
   ordinal/offset index. A missing or stale cache falls back to the canonical scan; it never makes a section servable.
-- Raw on disk: zstd 1 would shrink a file by 16-38% (section 12) but cost a decompression on every cold read.
+- Flow sections are raw on disk: zstd 1 would shrink the measured flow files by 16-38% (section 12) but cost a
+  decompression on every cold read. Event sections already contain independently compressed zstd parts.
 
 ## 6. In-memory FlowChunk
 

@@ -17,6 +17,9 @@ add_library(sentinel_core
     flow/FlowChunkCodec.cpp
     flow/FlowChunkDecode.cpp
     flow/FlowDayFile.cpp
+    flow/ExecutionEvent.cpp
+    flow/ExecutionEventBuilder.cpp
+    flow/ExecutionEventCodec.cpp
     flow/FlowEpoch.cpp
     flow/FlowBar.hpp
     flow/FlowBarBuilder.hpp

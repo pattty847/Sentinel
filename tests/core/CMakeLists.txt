@@ -27,6 +27,12 @@ target_link_libraries(test_flow_chunk PRIVATE sentinel_core GTest::gtest_main)
 add_test(NAME FlowChunkTests COMMAND test_flow_chunk)
 set_tests_properties(FlowChunkTests PROPERTIES LABELS "core")
 
+add_executable(test_execution_event test_execution_event.cpp)
+target_link_libraries(test_execution_event PRIVATE sentinel_core GTest::gtest_main
+    $<IF:$<TARGET_EXISTS:zstd::libzstd_shared>,zstd::libzstd_shared,zstd::libzstd_static>)
+add_test(NAME ExecutionEventTests COMMAND test_execution_event)
+set_tests_properties(ExecutionEventTests PROPERTIES LABELS "core")
+
 # Test Target: test_log_throttle
 add_executable(test_log_throttle test_log_throttle.cpp)
 target_include_directories(test_log_throttle PRIVATE

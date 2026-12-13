@@ -1,5 +1,9 @@
 #pragma once
-// FLC1 day bytes only: no filesystem, store, or serving work. Big trades are absent.
+// FLC1 day bytes only: no filesystem, store, or serving work. Entries 26-49
+// contain EEH1 lossless execution hours (ExecutionEventCodec.hpp), including
+// explicit empty coverage. Their sourcePrefix has the same seal-prefix meaning
+// as entries 0-23. Event sections may exceed 16 MiB because they contain bounded
+// EEP1 parts; a whole section must never be treated as one wire frame.
 #include "FlowChunkCodec.hpp"
 #include <array>
 namespace sentinel::flow::chunks {

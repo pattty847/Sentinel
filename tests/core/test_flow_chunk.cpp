@@ -623,7 +623,7 @@ TEST(FlowDayFile, SectionCrc) { badEntry(0, 12, 0, 4); }
 TEST(FlowDayFile, SummaryLengthAboveTotal) { badEntry(0, 4, UINT32_MAX, 4); }
 TEST(FlowDayFile, AbsentSummaryMustBeZero) { badEntry(1, 4, 1, 4); }
 TEST(FlowDayFile, AbsentStepMustBeZero) { badEntry(1, 25, 1, 1); }
-TEST(FlowDayFile, BigTradeEntriesRemainAbsent) {
+TEST(FlowDayFile, FlowPayloadRejectedInEventEntry) {
     auto day = sampleDayFile();
     const auto payload = day.sections[0].payload;
     day.sections = {};
