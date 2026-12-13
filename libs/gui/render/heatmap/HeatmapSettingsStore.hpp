@@ -19,6 +19,8 @@ QString applySettingsPatch(HeatmapChartSettings &settings, const QJsonObject &pa
 // Every key applySettingsPatch accepts, read from the same definition table:
 // {key: {type, default, persists, description, min/max/outOfRange | values | format}}.
 QJsonObject settingsSchema();
+// Layouts restore appearance, while the current layer switches remain global.
+void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettings &restored);
 
 class HeatmapSettingsStore {
 public:
@@ -33,6 +35,11 @@ public:
     explicit HeatmapSettingsStore(QSettings &settings); // isolated store for tests
     HeatmapChartSettings load(const QString &chartId, const ClientHeatmapConfig &defaults) const;
     void save(const QString &chartId, HeatmapChartSettings value);
+    std::optional<int> loadTimeframe(const QString &chartId) const;
+    bool saveTimeframe(const QString &chartId, int64_t ms);
+    enum class SimpleLayer { Candles, Profiles };
+    std::optional<bool> loadLayer(const QString &chartId, SimpleLayer layer) const;
+    void saveLayer(const QString &chartId, SimpleLayer layer, bool enabled);
     void removeLegacySensitivity(const QString &chartId);
     // Patches persist only their own fields, never earlier process-only overrides.
     QString applyChartPatch(const QString &chartId, HeatmapChartSettings &current, const QJsonObject &patch,

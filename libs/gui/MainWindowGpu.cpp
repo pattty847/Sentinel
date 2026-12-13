@@ -42,6 +42,7 @@
 #include "config/AgentHostMode.hpp"
 #include "mainwindow/QmlSceneController.h"
 #include "mainwindow/LayoutOrchestrator.h"
+#include "mainwindow/MainChartPreferences.hpp"
 #include "mainwindow/DockVisibilityController.hpp"
 #include "mainwindow/MenuBuilder.h"
 #include "mainwindow/ShortcutBinder.h"
@@ -597,7 +598,7 @@ void MainWindowGPU::selectTimeframe(int ms) {
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
     if (!renderer) return;
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
-    renderer->view()->setTimeframe(ms);
+    if (!mainchart::selectTimeframe(m_heatmapSettings->store(), renderer->view()->controller(), ms)) return;
     if (m_header) m_header->setTimeframeMs(ms);
     if (m_connected && m_symbolSwitch->subscribed()) requestCandleHistoryForSymbol(m_currentSymbol);
 }
@@ -738,21 +739,16 @@ void MainWindowGPU::connectMarketDataSignals() {
     unifiedGridRenderer->agentPort().bindFlowSource(*m_dataSource);
     const auto& configStore = GuiConfigStore::instance();
     m_serverConfigReady = configStore.hasServerConfig();
+    mainchart::restoreTimeframe(m_heatmapSettings->store(), unifiedGridRenderer->view()->controller());
+    mainchart::bindSimpleLayers(m_heatmapSettings->store(), *m_modeController, *unifiedGridRenderer->layers(), this);
     if (m_header) {
         const auto& serverConfig = configStore.serverConfig();
-        int64_t tf = m_serverConfigReady ? serverConfig.chart.defaultTimeframeMs : 0;
-        if (tf <= 0 && m_serverConfigReady && !serverConfig.chart.timeframesMs.empty()) {
-            tf = serverConfig.chart.timeframesMs.front();
-        }
-        if (tf > 0) {
-            unifiedGridRenderer->view()->setTimeframe(static_cast<int>(tf));
-        }
+        if (m_serverConfigReady) unifiedGridRenderer->applyServerConfig(serverConfig);
         if (m_serverConfigReady) {
             m_header->setAvailableTimeframes(serverConfig.chart.servedTimeframesMs);
         }
         m_header->setTimeframeMs(unifiedGridRenderer->view()->getCurrentTimeframe());
-        sLog_App("Chart timeframe init: serverTfMs=" << tf
-                 << " rendererTfMs=" << unifiedGridRenderer->view()->getCurrentTimeframe());
+        sLog_App("Chart timeframe init: rendererTfMs=" << unifiedGridRenderer->view()->getCurrentTimeframe());
         auto* header = m_header;
         header->setLayerToggleStates(unifiedGridRenderer->layers()->heatmapEnabled(),
                                       unifiedGridRenderer->layers()->footprintEnabled());
@@ -770,6 +766,7 @@ void MainWindowGPU::connectMarketDataSignals() {
         // Candles toggled elsewhere (the Agent API layers route) show on the header too.
         connect(m_modeController, &ChartModeController::candlesEnabledChanged, m_header,
                 &HeaderStripModel::setCandlesChecked);
+        m_header->setCandlesChecked(m_modeController->candlesEnabled());
         connect(m_modeController, &ChartModeController::primaryFieldChanged, m_header,
                 &HeaderStripModel::setPrimaryField, Qt::UniqueConnection);
         m_header->setPrimaryField(m_modeController->primaryField());

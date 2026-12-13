@@ -6,6 +6,8 @@
 #include "chart/shell/LayerVisibility.hpp"
 #include "heatmap/HeatmapChartSettings.hpp"
 #include "chart/shell/TpoStyleStore.hpp"
+#include "mainwindow/MainChartPreferences.hpp"
+#include "HostSettingsGuard.hpp"
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <QSignalSpy>
@@ -37,6 +39,138 @@ struct Ports final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatm
 
     void setView(const heatmap::gpu::ViewWindow&, bool) override {}
 };
+
+TEST(MainChartPreferences, SavedSelectionSurvivesRestartServerDefaultsAndSymbolSwitch) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Ports ports;
+    chart::PublishedFrame published;
+    {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        heatmap::HeatmapSettingsStore store(settings);
+        chart::ChartViewController view(ports, ports, ports, published);
+        ASSERT_TRUE(mainchart::selectTimeframe(store, view, 300000));
+        settings.sync();
+    }
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    chart::ChartViewController view(ports, ports, ports, published);
+    chart::ChartLayers layers;
+    chart::ChartLookSettings look(layers);
+    mainchart::restoreTimeframe(store, view);
+    EXPECT_EQ(view.session().timeframeMs, 300000);
+    ServerConfig server;
+    server.chart.defaultTimeframeMs = 60000;
+    look.applyServerConfig(server, view);
+    EXPECT_EQ(view.session().timeframeMs, 300000);
+    view.session().setSymbol("ETH-USD");
+    view.symbolSwitched();
+    server.chart.defaultTimeframeMs = 900000;
+    look.applyServerConfig(server, view);
+    EXPECT_EQ(view.session().timeframeMs, 300000);
+    EXPECT_EQ(store.loadTimeframe("main"), 300000);
+}
+
+TEST(MainChartPreferences, FirstRunAndInvalidValuesUseServerUntilAnExplicitPick) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    Ports ports;
+    chart::PublishedFrame published;
+    chart::ChartLayers layers;
+    chart::ChartLookSettings look(layers);
+    for (const QString &value : {QString{}, QString("0"), QString("-100"), QString("garbage"),
+                                 QString("1.5"), QString("2147483648")}) {
+        settings.remove("heatmap/main/timeframeMs");
+        if (!value.isEmpty()) settings.setValue("heatmap/main/timeframeMs", value);
+        chart::ChartViewController view(ports, ports, ports, published);
+        mainchart::restoreTimeframe(store, view);
+        EXPECT_FALSE(view.session().timeframeRemembered);
+        ServerConfig server;
+        server.chart.defaultTimeframeMs = 60000;
+        look.applyServerConfig(server, view);
+        EXPECT_EQ(view.session().timeframeMs, 60000);
+        EXPECT_FALSE(store.loadTimeframe("main"));
+        server.chart.defaultTimeframeMs = 0;
+        server.chart.timeframesMs = {900000};
+        look.applyServerConfig(server, view);
+        EXPECT_EQ(view.session().timeframeMs, 900000);
+        server.chart.defaultTimeframeMs = 60000;
+        look.applyServerConfig(server, view);
+        // Selecting the already active default must still save and protect it.
+        ASSERT_TRUE(mainchart::selectTimeframe(store, view, 60000));
+        EXPECT_FALSE(mainchart::selectTimeframe(store, view, 0));
+        server.chart.defaultTimeframeMs = 300000;
+        look.applyServerConfig(server, view);
+        EXPECT_EQ(view.session().timeframeMs, 60000);
+    }
+}
+
+TEST(MainChartPreferences, SimpleLayersSaveOnChangeAndRestoreInANewStore) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    using Layer = heatmap::HeatmapSettingsStore::SimpleLayer;
+    {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        heatmap::HeatmapSettingsStore store(settings);
+        ChartModeController mode;
+        chart::LayerVisibility layers;
+        QObject lifetime;
+        mainchart::bindSimpleLayers(store, mode, layers, &lifetime);
+        EXPECT_FALSE(store.loadLayer("main", Layer::Candles));
+        EXPECT_FALSE(store.loadLayer("main", Layer::Profiles));
+        mode.setCandlesEnabled(false);
+        layers.setProfilesEnabled(true);
+        EXPECT_EQ(store.loadLayer("main", Layer::Candles), false);
+        EXPECT_EQ(store.loadLayer("main", Layer::Profiles), true);
+        settings.sync();
+    }
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    ChartModeController mode;
+    chart::LayerVisibility layers;
+    QObject lifetime;
+    mainchart::bindSimpleLayers(store, mode, layers, &lifetime);
+    EXPECT_FALSE(mode.candlesEnabled());
+    EXPECT_TRUE(layers.profilesEnabled());
+    mode.setCandlesEnabled(true);
+    layers.setProfilesEnabled(false);
+    EXPECT_EQ(store.loadLayer("main", Layer::Candles), true);
+    EXPECT_EQ(store.loadLayer("main", Layer::Profiles), false);
+}
+
+TEST(MainChartPreferences, AgentHostStoresAreIsolatedFromEachOtherAndOwnerStandIn) {
+    HostSettingsGuard guard;
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.filePath("owner"));
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.filePath("owner"));
+    using Layer = heatmap::HeatmapSettingsStore::SimpleLayer;
+    {
+        heatmap::HeatmapSettingsStore owner;
+        ASSERT_TRUE(owner.saveTimeframe("main", 900000));
+        owner.saveLayer("main", Layer::Candles, false);
+    }
+    QString error;
+    ASSERT_TRUE(AgentHostMode::activate(dir.filePath("host-one"), {}, &error)) << qPrintable(error);
+    {
+        heatmap::HeatmapSettingsStore host;
+        EXPECT_FALSE(host.loadTimeframe("main"));
+        EXPECT_FALSE(host.loadLayer("main", Layer::Candles));
+        ASSERT_TRUE(host.saveTimeframe("main", 300000));
+        host.saveLayer("main", Layer::Candles, true);
+    }
+    ASSERT_TRUE(AgentHostMode::activate(dir.filePath("host-two"), {}, &error)) << qPrintable(error);
+    EXPECT_FALSE(heatmap::HeatmapSettingsStore{}.loadTimeframe("main"));
+    ASSERT_TRUE(AgentHostMode::activate(dir.filePath("host-one"), {}, &error)) << qPrintable(error);
+    EXPECT_EQ(heatmap::HeatmapSettingsStore{}.loadTimeframe("main"), 300000);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.filePath("owner"));
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.filePath("owner"));
+    EXPECT_EQ(heatmap::HeatmapSettingsStore{}.loadTimeframe("main"), 900000);
+    EXPECT_EQ(heatmap::HeatmapSettingsStore{}.loadLayer("main", Layer::Candles), false);
+}
 
 TEST(ChartTextLayer, CandleCaptureFollowsFootprintVisibility) {
     Ports ports;

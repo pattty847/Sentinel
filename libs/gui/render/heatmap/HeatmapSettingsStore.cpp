@@ -343,6 +343,42 @@ HeatmapChartSettings HeatmapSettingsStore::load(const QString &id, const ClientH
 void HeatmapSettingsStore::save(const QString &id, HeatmapChartSettings value) {
     saveAt("heatmap/" + segment(id) + "/", std::move(value));
 }
+std::optional<int> HeatmapSettingsStore::loadTimeframe(const QString &id) const {
+    bool ok = false;
+    const auto ms = settings_->value("heatmap/" + segment(id) + "/timeframeMs").toString().toLongLong(&ok);
+    if (!ok || ms <= 0 || ms > std::numeric_limits<int>::max()) return std::nullopt;
+    return static_cast<int>(ms);
+}
+bool HeatmapSettingsStore::saveTimeframe(const QString &id, int64_t ms) {
+    if (ms <= 0 || ms > std::numeric_limits<int>::max()) return false;
+    settings_->setValue("heatmap/" + segment(id) + "/timeframeMs", qlonglong(ms));
+    return true;
+}
+namespace {
+QString layerKey(const QString &id, HeatmapSettingsStore::SimpleLayer layer) {
+    return "heatmap/" + segment(id) + (layer == HeatmapSettingsStore::SimpleLayer::Candles
+        ? "/showCandles" : "/showProfiles");
+}
+}
+std::optional<bool> HeatmapSettingsStore::loadLayer(const QString &id, SimpleLayer layer) const {
+    const auto value = settings_->value(layerKey(id, layer)).toString();
+    if (value == "true") return true;
+    if (value == "false") return false;
+    return std::nullopt;
+}
+void HeatmapSettingsStore::saveLayer(const QString &id, SimpleLayer layer, bool enabled) {
+    settings_->setValue(layerKey(id, layer), enabled);
+}
+void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettings &restored) {
+    restored.flowFooter = current.flowFooter;
+    restored.cvdStripPx = current.cvdStripPx;
+    restored.showTrades = current.showTrades;
+    restored.showLadder = current.showLadder;
+    restored.showWallRadar = current.showWallRadar;
+    restored.showPriceLine = current.showPriceLine;
+    restored.showVolumeBars = current.showVolumeBars;
+    restored.extendHeatmap = current.extendHeatmap;
+}
 void HeatmapSettingsStore::removeLegacySensitivity(const QString &id) {
     const auto prefix = "heatmap/" + segment(id) + "/";
     settings_->remove(prefix + "sensitivityMin");
@@ -382,7 +418,9 @@ void HeatmapSettingsStore::restoreLayoutInto(const QString &name, const QString 
 }
 HeatmapChartSettings HeatmapSettingsStore::restoreLayout(const QString &name, const QString &id, const ClientHeatmapConfig &defaults) {
     if (name == "_last_session") return load(id, defaults);
-    auto out = loadAt("layouts/" + segment(name) + "/heatmap/" + segment(id) + "/", load(id, defaults));
+    const auto current = load(id, defaults);
+    auto out = loadAt("layouts/" + segment(name) + "/heatmap/" + segment(id) + "/", current);
+    keepLayerVisibility(current, out);
     save(id, out);
     return out;
 }
