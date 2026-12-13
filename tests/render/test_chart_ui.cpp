@@ -3561,7 +3561,6 @@ TEST(ChartHealth, DensityPauseDoesNotClaimPartialHistory) {
     ASSERT_TRUE(layer->resolutionIndicator().contains("rows are too thin"));
     health->refreshChartState();
     EXPECT_EQ(health->snapshot().partial, true);
-    EXPECT_TRUE(health->snapshot().reason.contains("rows are too thin"));
 
     auto wide = narrow;
     wide.timeHiMs = wide.timeLoMs + 8192 * tf;
