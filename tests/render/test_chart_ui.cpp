@@ -11,6 +11,10 @@
 #include <QScopeGuard>
 #include "../support/TestPaths.hpp"
 #include "UnifiedGridRenderer.h"
+#include "MainWindowGpu.h"
+#include "config/GuiConfigStore.hpp"
+#include "widgets/ServiceLocator.hpp"
+#include "models/MarketHealth.hpp"
 #include "config/TooltipHelp.hpp"
 #include "mainwindow/QmlSceneController.h"
 #include "marketdata/model/TradeData.h"
@@ -3506,6 +3510,67 @@ TEST_F(ChartControls, TheHeaderPauseCueFollowsDensityAndHeatmapVisibility) {
     layer->setView(narrow, true);
     ASSERT_FALSE(layer->densitySuspended());
     EXPECT_TRUE(QTest::qWaitFor([&] { return header->tickWarning().isEmpty(); }, kHangMs));
+}
+
+TEST(ChartHealth, DensityPauseDoesNotClaimPartialHistory) {
+    auto &configStore = GuiConfigStore::instance();
+    const auto previousConfig = configStore.clientConfig();
+    auto restoreConfig = qScopeGuard([&] { configStore.setClientConfig(previousConfig); });
+    auto config = previousConfig;
+    config.server.host = "127.0.0.1";
+    config.server.port = "1";
+    config.gui.apiPort = 0;
+    configStore.setClientConfig(config);
+    MainWindowGPU window;
+    auto *dock = window.findChild<ChartDock *>();
+    ASSERT_TRUE(dock && dock->qquickView() && dock->qquickView()->rootObject());
+    auto *renderer = dock->qquickView()->rootObject()->findChild<UnifiedGridRenderer *>();
+    auto *source = dynamic_cast<RemoteGridDataSource *>(ServiceLocator::dataSource());
+    ASSERT_TRUE(renderer && source);
+    auto *layer = renderer->gpuHeatmapLayer();
+    ASSERT_TRUE(layer && layer->controller());
+    auto *health = source->marketHealth();
+    health->setActiveSymbol("BTC-USD");
+
+    constexpr int64_t tf = 60'000, t0 = 1'800'000'000'000;
+    layer->setSymbol("BTC-USD");
+    layer->setTimeframeMs(tf);
+    layer->setSurface(640, 400, 1);
+    auto settings = layer->settings();
+    settings.manualTick = 100;
+    layer->setSettings(settings, true);
+    heatmap::SparseColumns columns{"BTC-USD", "health", tf, t0, t0 + 2 * tf, {}, {}};
+    columns.scannedRanges = {{t0, t0 + 2 * tf}};
+    for (int64_t t = t0; t < t0 + 2 * tf; t += tf) {
+        heatmap::NativeColumn native;
+        native.grid = {1, 100, 100};
+        native.observedMs = uint64_t(tf);
+        native.coverage[0] = {{99'000, 101'000 - 1, uint64_t(tf)}};
+        native.coverage[1] = native.coverage[0];
+        columns.columns.push_back({t, uint64_t(tf), 0, {native}});
+    }
+    auto history = std::make_shared<heatmap::SpanSet>();
+    history->symbol = "BTC-USD";
+    history->tfMs = tf;
+    history->priceScale = 100;
+    history->priceScaleKnown = true;
+    history->resolution = heatmap::summarizeResolution(columns, "health", tf, t0, t0 + 2 * tf);
+    const heatmap::gpu::ViewWindow narrow{double(t0), double(t0 + 3 * tf), 99'500, 100'500};
+    layer->chooseTickForTest(history, std::make_shared<heatmap::ResolutionSummary>(history->resolution), narrow);
+    ASSERT_FALSE(layer->densitySuspended());
+    ASSERT_TRUE(layer->resolutionIndicator().contains("rows are too thin"));
+    health->refreshChartState();
+    EXPECT_EQ(health->snapshot().partial, true);
+    EXPECT_TRUE(health->snapshot().reason.contains("rows are too thin"));
+
+    auto wide = narrow;
+    wide.timeHiMs = wide.timeLoMs + 8192 * tf;
+    layer->setView(wide, true);
+    ASSERT_TRUE(layer->densitySuspended());
+    ASSERT_EQ(layer->resolutionIndicator(), QStringLiteral("Heatmap paused at this zoom. Zoom in to resume."));
+    health->refreshChartState();
+    EXPECT_FALSE(health->snapshot().partial.value_or(false));
+    EXPECT_FALSE(health->snapshot().reason.contains("Heatmap paused"));
 }
 
 // A drag on the strip's range slider applies process-only while it moves and persists on
