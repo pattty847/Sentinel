@@ -514,7 +514,7 @@ TEST_F(DensityLayer, SuspensionKeepsPriceLimitsAndAcceptsNewSymbolGridMetadata) 
     EXPECT_EQ(stats().reconciles, jobs);
 }
 
-TEST_F(DensityLayer, SuspendedTickWarningDisappearsAndNotifiesControls) {
+TEST_F(DensityLayer, SuspendedPauseCueReplacesTickWarningAndNotifiesControls) {
     auto tall = narrow; tall.priceLo = 90'000; tall.priceHi = 110'000;
     gpu->setView(tall, true); gpu->chooseTickForView(tall); drain(); draw(tall);
     ASSERT_GT(gpu->tickUnits(), gpu->manualTickUnits());
@@ -531,12 +531,25 @@ TEST_F(DensityLayer, SuspendedTickWarningDisappearsAndNotifiesControls) {
     notices = 0;
     gpu->setView(wide, true);
     EXPECT_TRUE(gpu->densitySuspended());
-    EXPECT_TRUE(gpu->resolutionIndicator().isEmpty());
+    EXPECT_EQ(gpu->resolutionIndicator(), QStringLiteral("Heatmap paused at this zoom. Zoom in to resume."));
     EXPECT_GT(notices, 0);
     gpu->setView(tall, true);
+    EXPECT_FALSE(gpu->densitySuspended());
+    EXPECT_NE(gpu->resolutionIndicator(), QStringLiteral("Heatmap paused at this zoom. Zoom in to resume."));
     ASSERT_TRUE(wait([&] { return gpu->snapshot() && !gpu->snapshot()->spans.empty(); }));
     gpu->chooseTickForView(tall); drain(); draw(tall);
     EXPECT_TRUE(gpu->resolutionIndicator().contains("rows are too thin"));
+    gpu->setView(wide, true);
+    ASSERT_TRUE(gpu->densitySuspended());
+    gpu->setTimeframeMs(kHourMs);
+    EXPECT_FALSE(gpu->densitySuspended());
+    EXPECT_TRUE(gpu->resolutionIndicator().isEmpty());
+    gpu->setSymbol("ETH-USD");
+    EXPECT_TRUE(gpu->resolutionIndicator().isEmpty());
+    gpu->setTimeframeMs(kMinuteMs);
+    ASSERT_TRUE(gpu->densitySuspended());
+    gpu->setActive(false);
+    EXPECT_TRUE(gpu->resolutionIndicator().isEmpty());
     QObject::disconnect(connection);
 }
 TEST_F(DensityLayer, SuspensionDropsRetainedPictureAndSwitchesIdentity) {

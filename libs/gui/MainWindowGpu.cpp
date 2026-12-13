@@ -87,7 +87,7 @@ std::function<MarketHealth::ChartFacts()> chartHealthProvider(UnifiedGridRendere
             return facts;
         }
         QStringList reasons;
-        const QString indicator = layer->resolutionIndicator();
+        const QString indicator = !layer->densitySuspended() ? layer->resolutionIndicator() : QString{};
         if (!indicator.isEmpty()) {
             facts.partial = true;
             reasons << indicator;
