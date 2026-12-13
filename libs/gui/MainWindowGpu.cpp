@@ -740,6 +740,7 @@ void MainWindowGPU::connectMarketDataSignals() {
     const auto& configStore = GuiConfigStore::instance();
     m_serverConfigReady = configStore.hasServerConfig();
     mainchart::restoreTimeframe(m_heatmapSettings->store(), unifiedGridRenderer->view()->controller());
+    mainchart::bindPrimaryLayers(m_heatmapSettings->store(), *m_modeController, *unifiedGridRenderer->layers(), this);
     mainchart::bindSimpleLayers(m_heatmapSettings->store(), *m_modeController, *unifiedGridRenderer->layers(), this);
     if (m_header) {
         const auto& serverConfig = configStore.serverConfig();
@@ -771,15 +772,6 @@ void MainWindowGPU::connectMarketDataSignals() {
                 &HeaderStripModel::setPrimaryField, Qt::UniqueConnection);
         m_header->setPrimaryField(m_modeController->primaryField());
     }
-    if (m_modeController) {
-        connect(m_modeController,
-                &ChartModeController::primaryFieldChanged,
-                unifiedGridRenderer->layers(),
-                &chart::LayerVisibility::setPrimaryField,
-                Qt::QueuedConnection);
-        unifiedGridRenderer->layers()->setPrimaryField(m_modeController->primaryField());
-    }
-
     unifiedGridRenderer->tpo()->setStyleStore(std::make_shared<chart::TpoStyleStore>());
     unifiedGridRenderer->applyClientConfig(GuiConfigStore::instance().clientConfig());
     if (GuiConfigStore::instance().hasServerConfig()) {

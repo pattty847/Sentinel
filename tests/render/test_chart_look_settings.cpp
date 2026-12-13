@@ -8,6 +8,8 @@
 #include "chart/shell/TpoStyleStore.hpp"
 #include "mainwindow/MainChartPreferences.hpp"
 #include "HostSettingsGuard.hpp"
+#include <QCoreApplication>
+#include <QEvent>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <QSignalSpy>
@@ -170,6 +172,104 @@ TEST(MainChartPreferences, AgentHostStoresAreIsolatedFromEachOtherAndOwnerStandI
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.filePath("owner"));
     EXPECT_EQ(heatmap::HeatmapSettingsStore{}.loadTimeframe("main"), 900000);
     EXPECT_EQ(heatmap::HeatmapSettingsStore{}.loadLayer("main", Layer::Candles), false);
+}
+
+class MainChartPrimaryPreferences
+    : public testing::TestWithParam<heatmap::HeatmapSettingsStore::PrimaryLayers> {
+protected:
+    int argc = 1;
+    char name[5] = "test";
+    char *argv[2] = {name, nullptr};
+    QCoreApplication app{argc, argv};
+};
+
+TEST_P(MainChartPrimaryPreferences, ModeAndSwitchesSurviveRestartAndLayouts) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto want = GetParam();
+    {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        heatmap::HeatmapSettingsStore store(settings);
+        ChartModeController mode;
+        chart::LayerVisibility layers;
+        QObject lifetime;
+        mainchart::bindPrimaryLayers(store, mode, layers, &lifetime);
+        store.saveLayout("before", "main", {});
+        mode.setPrimaryField(want.primaryField);
+        // Exercise both switch directions, including returning to first-run defaults.
+        layers.setHeatmapEnabled(!want.heatmap);
+        layers.setFootprintEnabled(!want.footprint);
+        layers.setHeatmapEnabled(want.heatmap);
+        layers.setFootprintEnabled(want.footprint);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        EXPECT_EQ(layers.primaryField(), mode.primaryField());
+        EXPECT_EQ(mainchart::primaryLayers(mode, layers), want);
+        ASSERT_TRUE(settings.contains("heatmap/main/primaryField"));
+        EXPECT_EQ(store.loadPrimaryLayers("main", {}), want);
+        settings.sync();
+    }
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    ChartModeController mode;
+    chart::LayerVisibility layers;
+    QObject lifetime;
+    mainchart::bindPrimaryLayers(store, mode, layers, &lifetime);
+    EXPECT_EQ(mode.primaryField(), want.primaryField);
+    EXPECT_EQ(layers.primaryField(), want.primaryField);
+    EXPECT_EQ(mainchart::primaryLayers(mode, layers), want);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    EXPECT_EQ(mainchart::primaryLayers(mode, layers), want) << "no deferred mode write may undo saved switches";
+    store.restoreLayout("before", "main", {});
+    store.restoreLayout("_last_session", "main", {});
+    EXPECT_EQ(store.loadPrimaryLayers("main", {}), want);
+    EXPECT_EQ(mainchart::primaryLayers(mode, layers), want);
+}
+
+INSTANTIATE_TEST_SUITE_P(AllSavedStates, MainChartPrimaryPreferences, testing::Values(
+    heatmap::HeatmapSettingsStore::PrimaryLayers{0, true, true},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{1, true, true},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{0, true, false},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{1, true, false},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{0, false, true},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{1, false, true},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{0, false, false},
+    heatmap::HeatmapSettingsStore::PrimaryLayers{1, false, false}));
+
+TEST(MainChartPreferences, FirstRunDefaultsAndLaterPrimaryModeChangesAreSaved) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    using State = heatmap::HeatmapSettingsStore::PrimaryLayers;
+    {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        heatmap::HeatmapSettingsStore store(settings);
+        ChartModeController mode;
+        chart::LayerVisibility layers;
+        QObject lifetime;
+        const auto defaults = mainchart::primaryLayers(mode, layers);
+        mainchart::bindPrimaryLayers(store, mode, layers, &lifetime);
+        EXPECT_EQ(mainchart::primaryLayers(mode, layers), defaults);
+        EXPECT_TRUE(settings.allKeys().isEmpty()) << "startup must not save implicit defaults";
+        mode.setPrimaryField(1);
+        EXPECT_EQ(layers.primaryField(), 1);
+        EXPECT_EQ(store.loadPrimaryLayers("main", {}), (State{1, true, true}));
+        layers.setHeatmapEnabled(false);
+        mode.setPrimaryField(0);
+        EXPECT_EQ(layers.primaryField(), 0);
+        EXPECT_EQ(store.loadPrimaryLayers("main", {}), (State{0, true, true}));
+        // A later switch choice wins even when it disables the selected primary layer.
+        layers.setHeatmapEnabled(false);
+        EXPECT_EQ(store.loadPrimaryLayers("main", {}), (State{0, false, true}));
+        settings.sync();
+    }
+    QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    ChartModeController mode;
+    chart::LayerVisibility layers;
+    QObject lifetime;
+    mainchart::bindPrimaryLayers(store, mode, layers, &lifetime);
+    EXPECT_EQ(mainchart::primaryLayers(mode, layers), (State{0, false, true}));
+    mode.setPrimaryField(1);
+    EXPECT_EQ(store.loadPrimaryLayers("main", {}), (State{1, false, true}));
 }
 
 TEST(ChartTextLayer, CandleCaptureFollowsFootprintVisibility) {

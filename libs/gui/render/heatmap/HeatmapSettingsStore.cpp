@@ -369,6 +369,27 @@ std::optional<bool> HeatmapSettingsStore::loadLayer(const QString &id, SimpleLay
 void HeatmapSettingsStore::saveLayer(const QString &id, SimpleLayer layer, bool enabled) {
     settings_->setValue(layerKey(id, layer), enabled);
 }
+HeatmapSettingsStore::PrimaryLayers HeatmapSettingsStore::loadPrimaryLayers(
+    const QString &id, PrimaryLayers fallback) const {
+    const auto prefix = "heatmap/" + segment(id) + "/";
+    bool ok = false;
+    const int field = settings_->value(prefix + "primaryField").toString().toInt(&ok);
+    if (ok && (field == 0 || field == 1)) fallback.primaryField = field;
+    const auto readSwitch = [&](const char *key, bool previous) {
+        const auto value = settings_->value(prefix + key).toString();
+        return value == "true" ? true : value == "false" ? false : previous;
+    };
+    fallback.heatmap = readSwitch("showHeatmap", fallback.heatmap);
+    fallback.footprint = readSwitch("showFootprint", fallback.footprint);
+    return fallback;
+}
+void HeatmapSettingsStore::savePrimaryLayers(const QString &id, PrimaryLayers value) {
+    if (value.primaryField != 0 && value.primaryField != 1) return;
+    const auto prefix = "heatmap/" + segment(id) + "/";
+    settings_->setValue(prefix + "primaryField", value.primaryField);
+    settings_->setValue(prefix + "showHeatmap", value.heatmap);
+    settings_->setValue(prefix + "showFootprint", value.footprint);
+}
 void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettings &restored) {
     restored.flowFooter = current.flowFooter;
     restored.cvdStripPx = current.cvdStripPx;
