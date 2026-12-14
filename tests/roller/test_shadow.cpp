@@ -2356,7 +2356,9 @@ TEST_F(ShadowTest, RestartMidMinuteCommitsStraddledMinuteOnce) {
   EXPECT_EQ(expectFinalsMatch(root / "batch"),
             3u * 2u); // minute 1 once, after the restart
 }
-// A1 and owner decision 2: a listed product without a journal is refused.
+// A1 and owner decision 2: a listed product without a journal is refused (no
+// worker), but its existing history is served through its validated checkpoint
+// cutoff: the hour before it seals with its true columns, nothing after it does.
 TEST_F(ShadowTest, ListedProductWithoutJournalIsRefusedWithoutWorker) {
   fanout.reset();
   fanoutMetrics = std::make_unique<metrics::MetricsRegistry>();
@@ -2366,6 +2368,25 @@ TEST_F(ShadowTest, ListedProductWithoutJournalIsRefusedWithoutWorker) {
       fc, std::vector<std::string>{Product, "ETH-USD"}, *fanoutMetrics,
       [](const auto &) {});
   initial();
+  // ADA-USD: history and checkpoint from a journal that is gone now.
+  const auto adaRaw = root / "ada-raw";
+  {
+    capture::WriterConfig ac;
+    ac.root = QString::fromStdString(adaRaw.string());
+    ac.symbol = "ADA-USD";
+    capture::Writer ada(ac, meta("ADA-USD"));
+    ada.append(record(0, snapshot("ADA-USD")));
+    for (int t = 1; t <= 3720; ++t)
+      ada.append(record(t * 1000));
+    ada.close();
+  }
+  constexpr int64_t hour = 3'600'000;
+  roll({adaRaw, cfg.outputRoot, "ADA-USD", Epoch, Epoch + 24 * hour});
+  const auto adaCheckpoint = fs::path(cfg.outputRoot) / "ADA-USD" / "roller.json";
+  const int64_t adaThrough = load(adaCheckpoint).at("committedThroughMs");
+  ASSERT_GT(adaThrough, Epoch + hour);
+  ASSERT_LT(adaThrough, Epoch + 2 * hour);
+  const auto adaFiles = contents(cfg.outputRoot);
   capture::WriterConfig wc;
   wc.root = QString::fromStdString(cfg.journalRoot);
   wc.symbol = "ETH-USD";
@@ -2389,12 +2410,85 @@ TEST_F(ShadowTest, ListedProductWithoutJournalIsRefusedWithoutWorker) {
       "sentinel_roller_shadow_setup_failures_total{product=\"ADA-USD\"} 1"));
   EXPECT_TRUE(
       has("sentinel_roller_shadow_lag_seconds{product=\"ADA-USD\"} -1"));
-  EXPECT_FALSE(fs::exists(root / "shadow" / "ADA-USD"));
   EXPECT_FALSE(shadow->running("ADA-USD"));
   EXPECT_TRUE(shadow->running("ETH-USD"));
-  EXPECT_EQ(shadow->watermarks("ADA-USD", "near").minuteThroughMs, 0);
+  for (const auto *layer : {"near", "deep"})
+    EXPECT_EQ(shadow->watermarks("ADA-USD", layer).minuteThroughMs, adaThrough)
+        << layer;
+  recording::ChunkService chunks(
+      cfg.outputRoot, [&](const std::string &s, const std::string &l) {
+        return shadow->watermarks(s, l);
+      });
+  const heatmap::ChunkKey first{"ADA-USD", "hmc2.deep", 60000, Epoch};
+  const auto sealed = heatmap::decodeChunk(*chunks.serve(first, 0));
+  ASSERT_EQ(sealed.kind, heatmap::ChunkKind::Chunk) << sealed.message;
+  EXPECT_TRUE(sealed.state.sealed);
+  recording::Hmc2Reader reader(cfg.outputRoot);
+  const auto truth = recording::buildChunk(reader, first);
+  EXPECT_EQ(heatmap::encodeChunk({heatmap::ChunkKind::Chunk, first,
+                                  sealed.state, truth}),
+            heatmap::encodeChunk({heatmap::ChunkKind::Chunk, first,
+                                  sealed.state, sealed.columns}));
+  EXPECT_FALSE(sealed.columns.columns.empty());
+  const heatmap::ChunkKey second{"ADA-USD", "hmc2.deep", 60000, Epoch + hour};
+  const auto open = heatmap::decodeChunk(*chunks.serve(second, 0));
+  ASSERT_EQ(open.kind, heatmap::ChunkKind::Chunk) << open.message;
+  EXPECT_FALSE(open.state.sealed);
+  EXPECT_EQ(open.state.committedThroughMs, adaThrough);
+  ASSERT_EQ(open.columns.scannedRanges.size(), 1u);
+  EXPECT_LE(open.columns.scannedRanges[0].endMs, adaThrough);
+  EXPECT_EQ(heatmap::bucketState(open.columns, adaThrough / 60000 * 60000),
+            heatmap::BucketState::NotLoaded);
+  for (const auto &[name, bytes] : adaFiles)
+    if (name.starts_with("ADA-USD"))
+      EXPECT_EQ(contents(cfg.outputRoot).at(name), bytes) << "refused: no writes";
   shadow.reset();
   eth.close();
+}
+// A checkpoint roll() would reject publishes no cutoff, even before the worker
+// reaches roll(): the startup publication and the worker share loadCheckpoint.
+TEST_F(ShadowTest, RejectedCheckpointPublishesNothing) {
+  initial(); // the product is journalled: its worker starts and retries
+  for (const auto &[field, value] :
+       std::vector<std::pair<std::string, json>>{{"product", "ETH-USD"},
+                                                 {"rollerVersion", 99}}) {
+    SCOPED_TRACE(field);
+    json cp = {{"rollerVersion", 1},
+               {"product", Product},
+               {"days", json::object()},
+               {"committedThroughMs", Epoch + 600000}};
+    cp[field] = value;
+    fs::create_directories(fs::path(cfg.outputRoot) / Product);
+    writeCheckpoint(fs::path(cfg.outputRoot) / Product / "roller.json", cp);
+    start();
+    ASSERT_TRUE(eventually([&] {
+      return !has("sentinel_roller_shadow_setup_failures_total{product=\"" +
+                  Product + "\"} 0");
+    }));
+    for (const auto *layer : {"near", "deep"})
+      EXPECT_EQ(shadow->watermarks(Product, layer).minuteThroughMs, 0) << layer;
+    shadow.reset();
+  }
+}
+// A worker that fails before it reads its checkpoint still serves the
+// validated durable prefix (published at startup).
+TEST_F(ShadowTest, WorkerFailingBeforeItsPublicationServesTheValidatedPrefix) {
+  initial(150);
+  roll({cfg.journalRoot, cfg.outputRoot, Product, Epoch, Epoch + 86'400'000});
+  const int64_t through =
+      load(fs::path(cfg.outputRoot) / Product / "roller.json")
+          .at("committedThroughMs");
+  ASSERT_GT(through, Epoch);
+  cfg.from = "2026-10-01T00:01:00Z"; // every worker attempt fails first
+  start();
+  ASSERT_TRUE(eventually([&] {
+    return !has("sentinel_roller_shadow_setup_failures_total{product=\"" +
+                Product + "\"} 0");
+  }));
+  EXPECT_FALSE(shadow->running(Product));
+  for (const auto *layer : {"near", "deep"})
+    EXPECT_EQ(shadow->watermarks(Product, layer).minuteThroughMs, through)
+        << layer;
 }
 // Day boundary, two products, live across midnight: both days checkpointed, no
 // missing 23:59/00:00 column, history batch-identical, live forks once per day.

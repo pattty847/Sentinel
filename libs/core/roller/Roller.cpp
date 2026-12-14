@@ -150,6 +150,14 @@ void invalidateRollups(const fs::path& root, const std::string& product, int64_t
         throw std::runtime_error(std::to_string(failed) + " of 4 rollup levels failed: " + errors);
 }
 }
+std::optional<json> loadCheckpoint(const fs::path& root, const std::string& product) {
+    const auto cpPath = root/product/"roller.json";
+    if (!fs::exists(cpPath)) return std::nullopt;
+    json cp;
+    std::ifstream in(cpPath); in >> cp;
+    if (cp.at("rollerVersion") != Version || cp.at("product") != product) throw std::runtime_error("checkpoint version/product mismatch");
+    return cp;
+}
 int64_t parseTime(const std::string& text) {
     if (text.size() == 10) return parseTime(text + "T00:00:00Z");
     auto dt = QDateTime::fromString(QString::fromStdString(text), Qt::ISODateWithMs);
@@ -183,11 +191,8 @@ json roll(const RollOptions& o) {
     const auto started = std::chrono::steady_clock::now();
     JournalReader inventory(o.journalRoot, o.product);
     const auto cpPath = o.outputRoot/o.product/"roller.json";
-    json cp = {{"rollerVersion",Version},{"product",o.product},{"days",json::object()}};
-    if (fs::exists(cpPath)) {
-        std::ifstream in(cpPath); in >> cp;
-        if (cp.at("rollerVersion") != Version || cp.at("product") != o.product) throw std::runtime_error("checkpoint version/product mismatch");
-    }
+    json cp = loadCheckpoint(o.outputRoot, o.product)
+                  .value_or(json{{"rollerVersion",Version},{"product",o.product},{"days",json::object()}});
     uint64_t records = 0, bytes = 0, columns = 0, decoded = 0, tradeSeedDecoded = 0;
     const auto anchorRoot = o.anchorRoot.empty() ? o.outputRoot : o.anchorRoot;
     json days = json::array();
