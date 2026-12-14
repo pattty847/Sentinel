@@ -168,20 +168,76 @@ TEST_F(FrameProducerTest, AReplayDeliveredOldestToNewestEndsAtTheNewest) {
     EXPECT_DOUBLE_EQ(produce().linePrice, 103);
 }
 
-// One sweep's fills share an exchange time (the wire's microseconds parse to whole ms) and
-// the server's candle closes at the last of them in delivery order: the line ends there too,
-// not at the first fill until a later trade.
+// One sweep's fills share an exchange ms (the wire's microseconds parse to whole ms) and
+// the server's candle closes at the last of them: the line ends there too, ordered by the
+// exchange's trade id, not by arrival.
 TEST_F(FrameProducerTest, ASweepWithOneExchangeTimeEndsAtItsLastFillLikeTheCandle) {
     controller.session().setSymbol("BTC-USD");
     auto& live = controller.livePlacement();
-    live.onTrade("BTC-USD", 100, 1000);
-    for (const double price : {100.5, 101.0, 101.5}) live.onTrade("BTC-USD", price, 1500);
+    live.onTrade("BTC-USD", 100, 1000, "900");
+    for (const auto& [price, id] : {std::pair{100.5, "901"}, {101.0, "902"}, {101.5, "903"}})
+        live.onTrade("BTC-USD", price, 1500, id);
     inputs = capture();
     EXPECT_DOUBLE_EQ(produce().linePrice, 101.5) << "the candle's close after the sweep";
     EXPECT_EQ(controller.session().lastTradeMs, 1500);
-    live.onTrade("BTC-USD", 99, 1499); // older than the sweep: still never moves the line
+    EXPECT_EQ(controller.session().lastTradeOrder, 903u);
+    live.onTrade("BTC-USD", 99, 1499, "904"); // older exchange time: never moves the line
     inputs = capture();
     EXPECT_DOUBLE_EQ(produce().linePrice, 101.5);
+}
+
+// Review 2026-12-14: the watermark closed the 1500 bucket at 101.5; an earlier fill of
+// that ms arrives late. The server's candle refuses it, so the line must too.
+TEST_F(FrameProducerTest, ALateEarlierFillOfTheSameMsNeverMovesTheLine) {
+    controller.session().setSymbol("BTC-USD");
+    auto& live = controller.livePlacement();
+    live.onTrade("BTC-USD", 101.0, 1500, "902");
+    live.onTrade("BTC-USD", 101.5, 1500, "903");
+    live.onTrade("BTC-USD", 100.5, 1500, "901");
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 101.5);
+    EXPECT_EQ(controller.session().lastTradeOrder, 903u);
+}
+
+TEST_F(FrameProducerTest, ADuplicateOfTheLastTradeMovesNothing) {
+    controller.session().setSymbol("BTC-USD");
+    auto& live = controller.livePlacement();
+    live.onTrade("BTC-USD", 101.5, 1500, "903");
+    live.onTrade("BTC-USD", 101.0, 1500, "903"); // the same trade id again (a resend)
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 101.5);
+    EXPECT_EQ(controller.session().lastTradeMs, 1500);
+    EXPECT_EQ(controller.session().lastTradeOrder, 903u);
+}
+
+// Without a usable trade id the order inside one ms is unknown: the strict rule holds.
+TEST_F(FrameProducerTest, AnEqualTimeWithoutATradeIdIsRejected) {
+    controller.session().setSymbol("BTC-USD");
+    auto& live = controller.livePlacement();
+    live.onTrade("BTC-USD", 101.5, 1500, "903");
+    live.onTrade("BTC-USD", 100.0, 1500);        // no id
+    live.onTrade("BTC-USD", 100.5, 1500, "x9");  // not a number
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 101.5);
+    live.onTrade("BTC-USD", 102.0, 2000); // no id, newer time: accepted
+    live.onTrade("BTC-USD", 102.5, 2000, "905"); // the last accepted has no id: rejected
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 102.0);
+    EXPECT_EQ(controller.session().lastTradeOrder, 0u);
+}
+
+TEST_F(FrameProducerTest, ASymbolSwitchClearsTheTimeAndIdPair) {
+    controller.session().setSymbol("BTC-USD");
+    controller.livePlacement().onTrade("BTC-USD", 101.5, 1500, "903");
+    controller.session().setSymbol("ETH-USD");
+    EXPECT_EQ(controller.session().lastTradeMs, 0);
+    EXPECT_EQ(controller.session().lastTradeOrder, 0u);
+    controller.livePlacement().onTrade("ETH-USD", 3000, 1500, "12");
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 3000);
+    controller.livePlacement().onTrade("ETH-USD", 3001, 1500, "13");
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 3001) << "the new symbol's ids order from scratch";
 }
 
 // Decision (conductor, 2026-12-03): the line stays at its price across a disconnect and

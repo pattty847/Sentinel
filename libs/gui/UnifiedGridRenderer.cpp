@@ -192,7 +192,7 @@ void UnifiedGridRenderer::onTradeReceived(const Trade &trade) {
   const bool chartSymbol = m_view->session().symbol == QLatin1String(trade.product_id.data(), qsizetype(trade.product_id.size()));
   if (chartSymbol && m_bubbles.append(trade)) update(); // Qt coalesces trade bursts into one scene synchronization
   m_view->livePlacement().onTrade(trade.product_id, trade.price,
-      std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count());
+      std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count(), trade.trade_id);
   if (chartSymbol && m_layers.priceLine.needsFrame(m_view->session().linePrice)) update();
 }
 
