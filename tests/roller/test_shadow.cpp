@@ -2490,6 +2490,64 @@ TEST_F(ShadowTest, WorkerFailingBeforeItsPublicationServesTheValidatedPrefix) {
     EXPECT_EQ(shadow->watermarks(Product, layer).minuteThroughMs, through)
         << layer;
 }
+// Pins the real roller.json shape of a capture outage (2026-10-03, six live
+// products): one day committed only to about 08:10, the next two days absent,
+// later days complete. roller.json cannot tell that from days rolled out of
+// order, so serving trusts the flat cutoff and the history after the outage
+// seals normally. A contiguous-prefix rule would stop at 08:10 and leave months
+// of sealed history open; do not reintroduce one without journal evidence.
+TEST_F(ShadowTest, CheckpointAfterACaptureOutageServesItsFlatCutoff) {
+  constexpr int64_t day = 86'400'000, hour = 3'600'000, minute = 60'000;
+  const std::string product = "ADA-USD"; // not journalled: refused, no worker
+  const int64_t outage = Epoch + 2 * day, after = outage + 3 * day;
+  const int64_t flat = after + 2 * day;
+  const auto entry = [](int64_t from, int64_t through) {
+    return json{{"fromMs", from}, {"committedThroughMs", through}, {"configHash", "x"}};
+  };
+  const json cp = {{"rollerVersion", 1},
+                   {"product", product},
+                   {"committedThroughMs", flat},
+                   {"days",
+                    {{std::to_string(outage), entry(outage, outage + 8 * hour + 10 * minute)},
+                     {std::to_string(after), entry(after, after + day)},
+                     {std::to_string(after + day), entry(after + day, after + 2 * day)}}}};
+  fs::create_directories(fs::path(cfg.outputRoot) / product);
+  writeCheckpoint(fs::path(cfg.outputRoot) / product / "roller.json", cp);
+  const int64_t sealedHour = after + 10 * hour;
+  {
+    recording::Hmc2Store store(cfg.outputRoot);
+    for (int i = 0; i < 60; ++i) {
+      recording::Hmc2Record r;
+      r.header = {product, "deep", minute, 100., 100, {}, 1};
+      r.bucketStartMs = sealedHour + i * minute;
+      r.observedMs = minute;
+      r.bidRowLo = r.askRowLo = 100;
+      r.bidRowHi = r.askRowHi = 105;
+      r.entries = {{101, false, recording::encodeSize(2.), 0, uint32_t(minute)},
+                   {104, true, recording::encodeSize(3.), 0, uint32_t(minute)}};
+      ASSERT_TRUE(store.append(r));
+    }
+  }
+  metrics = std::make_unique<metrics::MetricsRegistry>();
+  shadow = std::make_unique<ShadowRoller>(cfg, std::vector{product}, *metrics);
+  EXPECT_FALSE(shadow->running(product));
+  for (const auto *layer : {"near", "deep"})
+    EXPECT_EQ(shadow->watermarks(product, layer).minuteThroughMs, flat) << layer;
+  recording::ChunkService chunks(
+      cfg.outputRoot, [&](const std::string &s, const std::string &l) {
+        return shadow->watermarks(s, l);
+      });
+  const heatmap::ChunkKey key{product, "hmc2.deep", minute, sealedHour};
+  const auto sealed = heatmap::decodeChunk(*chunks.serve(key, 0));
+  ASSERT_EQ(sealed.kind, heatmap::ChunkKind::Chunk) << sealed.message;
+  EXPECT_TRUE(sealed.state.sealed);
+  EXPECT_EQ(sealed.columns.columns.size(), 60u);
+  recording::Hmc2Reader reader(cfg.outputRoot);
+  EXPECT_EQ(heatmap::encodeChunk({heatmap::ChunkKind::Chunk, key, sealed.state,
+                                  recording::buildChunk(reader, key)}),
+            heatmap::encodeChunk({heatmap::ChunkKind::Chunk, key, sealed.state,
+                                  sealed.columns}));
+}
 // Day boundary, two products, live across midnight: both days checkpointed, no
 // missing 23:59/00:00 column, history batch-identical, live forks once per day.
 TEST_F(ShadowTest, MidnightRotationKeepsHistoryAndLiveForTwoProducts) {
