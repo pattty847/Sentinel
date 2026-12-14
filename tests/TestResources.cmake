@@ -42,34 +42,34 @@ set(_sentinel_fast_tests
     AgentApiCodecTests SymbolSubscriptionManagerTests
     ExceptionTypeinfoTests)
 
-# Needs a test shows in its own source files. A test needs a lock when every pattern of
-# the list matches the text of the sources of its executable. The scan reads only those
-# files, not the headers they include, so a need that lives only in a shared header or
-# in a library the test links is not seen: AgentApiInputTests,
-# MainWindowSymbolLifecycleTests and ResearchUiTests rely on their declaration alone,
-# and so does ServerMetricsTests, which starts its server through a fixture header.
-#   gpu     the test builds a real QQuickWindow through lab::OffscreenQuick
-#   server  the test starts a SentinelStreamServer listener (server->start(), fixture.start())
+# A need shows in the executable's own source files: it holds when every pattern of the
+# list matches their text. The limits are in TestResourceRegistration.cmake.
+#   gpu     the sources build a real QQuickWindow through lab::OffscreenQuick
+#   server  the sources start a SentinelStreamServer listener (server->start(), fixture.start())
 set(_sentinel_need_gpu "OffscreenQuick")
 set(_sentinel_need_server "SentinelStreamServer" "(server|fixture)[A-Za-z_]*(->|\\.)start\\(\\)")
 
-# Text of the source files of an executable target.
-function(_sentinel_target_text target out)
+# Sets ${out} TRUE when the source files of the target show the need.
+function(_sentinel_target_needs target need out)
     set(_text "")
-    if(TARGET "${target}")
-        get_target_property(_srcdir "${target}" SOURCE_DIR)
-        get_target_property(_sources "${target}" SOURCES)
-        foreach(_source IN LISTS _sources)
-            if(NOT _source MATCHES "\\$<" AND _source MATCHES "\\.(cpp|cc)$")
-                cmake_path(ABSOLUTE_PATH _source BASE_DIRECTORY "${_srcdir}" NORMALIZE OUTPUT_VARIABLE _abs)
-                if(EXISTS "${_abs}")
-                    file(READ "${_abs}" _body)
-                    string(APPEND _text "${_body}\n")
-                endif()
+    get_target_property(_srcdir "${target}" SOURCE_DIR)
+    get_target_property(_sources "${target}" SOURCES)
+    foreach(_source IN LISTS _sources)
+        if(NOT _source MATCHES "\\$<" AND _source MATCHES "\\.(cpp|cc)$")
+            cmake_path(ABSOLUTE_PATH _source BASE_DIRECTORY "${_srcdir}" NORMALIZE OUTPUT_VARIABLE _abs)
+            if(EXISTS "${_abs}")
+                file(READ "${_abs}" _body)
+                string(APPEND _text "${_body}\n")
             endif()
-        endforeach()
-    endif()
-    set(${out} "${_text}" PARENT_SCOPE)
+        endif()
+    endforeach()
+    set(_shown TRUE)
+    foreach(_pattern IN LISTS _sentinel_need_${need})
+        if(NOT _text MATCHES "${_pattern}")
+            set(_shown FALSE)
+        endif()
+    endforeach()
+    set(${out} ${_shown} PARENT_SCOPE)
 endfunction()
 
 foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
@@ -86,25 +86,16 @@ foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
         endif()
         get_property(_sentinel_resources TEST "${_sentinel_test}" DIRECTORY "${_sentinel_dir}"
             PROPERTY SENTINEL_RESOURCES)
-        get_property(_sentinel_command TEST "${_sentinel_test}" DIRECTORY "${_sentinel_dir}" PROPERTY SENTINEL_COMMAND)
-        set(_sentinel_text "")
-        if(_sentinel_command)
-            list(GET _sentinel_command 0 _sentinel_exe)
-            _sentinel_target_text("${_sentinel_exe}" _sentinel_text)
-        endif()
-        foreach(_sentinel_need IN ITEMS gpu server)
-            set(_sentinel_shown TRUE)
-            foreach(_sentinel_pattern IN LISTS _sentinel_need_${_sentinel_need})
-                if(NOT _sentinel_text MATCHES "${_sentinel_pattern}")
-                    set(_sentinel_shown FALSE)
+        get_property(_sentinel_target TEST "${_sentinel_test}" DIRECTORY "${_sentinel_dir}" PROPERTY SENTINEL_TARGET)
+        if(_sentinel_target AND NOT "none" IN_LIST _sentinel_resources)
+            foreach(_sentinel_need IN ITEMS gpu server)
+                _sentinel_target_needs("${_sentinel_target}" ${_sentinel_need} _sentinel_shown)
+                if(_sentinel_shown AND NOT _sentinel_need IN_LIST _sentinel_resources)
+                    message(SEND_ERROR "Test ${_sentinel_test} needs the ${_sentinel_need} lock but declares "
+                        "'${_sentinel_resources}': add ${_sentinel_need} to its sentinel_test_resources()")
                 endif()
             endforeach()
-            if(_sentinel_shown AND NOT _sentinel_need IN_LIST _sentinel_resources
-               AND NOT "none" IN_LIST _sentinel_resources)
-                message(SEND_ERROR "Test ${_sentinel_test} needs the ${_sentinel_need} lock but does not declare it: "
-                    "add sentinel_test_resources(${_sentinel_test} RESOURCES ${_sentinel_need}) after its add_test()")
-            endif()
-        endforeach()
+        endif()
         set(_sentinel_locks "")
         if("gpu" IN_LIST _sentinel_resources)
             list(APPEND _sentinel_labels gpu)
@@ -136,5 +127,26 @@ foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
         list(REMOVE_DUPLICATES _sentinel_labels)
         set_tests_properties("${_sentinel_test}" DIRECTORY "${_sentinel_dir}"
             PROPERTIES LABELS "${_sentinel_labels}")
+    endforeach()
+endforeach()
+
+# Every test_* executable (benches and fixtures run by hand are not tests) whose sources need a lock must be declared with that resource by
+# at least one test, so a new GPU or server executable cannot be registered undeclared.
+foreach(_sentinel_area IN ITEMS core marketdata capture roller render agentapi
+                                trading servermodel market_health fonts research_ui link)
+    get_property(_sentinel_targets DIRECTORY "${CMAKE_SOURCE_DIR}/tests/${_sentinel_area}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_sentinel_target IN LISTS _sentinel_targets)
+        get_target_property(_sentinel_type "${_sentinel_target}" TYPE)
+        if(NOT _sentinel_type STREQUAL "EXECUTABLE" OR NOT _sentinel_target MATCHES "^test_")
+            continue()
+        endif()
+        get_property(_sentinel_declared GLOBAL PROPERTY SENTINEL_DECLARED_${_sentinel_target})
+        foreach(_sentinel_need IN ITEMS gpu server)
+            _sentinel_target_needs("${_sentinel_target}" ${_sentinel_need} _sentinel_shown)
+            if(_sentinel_shown AND NOT _sentinel_need IN_LIST _sentinel_declared)
+                message(SEND_ERROR "Executable ${_sentinel_target} needs the ${_sentinel_need} lock but no test declares it: "
+                    "add sentinel_test_resources(<test> TARGET ${_sentinel_target} RESOURCES ${_sentinel_need}) after its add_test()")
+            endif()
+        endforeach()
     endforeach()
 endforeach()

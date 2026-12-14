@@ -79,7 +79,7 @@ target_link_libraries(test_metrics_registry PRIVATE
     Qt6::Network
 )
 add_test(NAME MetricsRegistryTests COMMAND test_metrics_registry)
-sentinel_test_resources(MetricsRegistryTests RESOURCES socket)
+sentinel_test_resources(MetricsRegistryTests TARGET test_metrics_registry RESOURCES socket)
 set_tests_properties(MetricsRegistryTests PROPERTIES LABELS "core")
 
 # Test Target: test_price_display_unit (scaled display unit for tiny-priced products)

@@ -48,7 +48,7 @@ target_link_libraries(test_backtest_core PRIVATE
 )
 
 add_test(NAME BacktestCoreTests COMMAND test_backtest_core)
-sentinel_test_resources(BacktestCoreTests RESOURCES server)
+sentinel_test_resources(BacktestCoreTests TARGET test_backtest_core RESOURCES server)
 set_tests_properties(BacktestCoreTests PROPERTIES LABELS "trading")
 
 add_dependencies(test_backtest_core sentinel_backtest)

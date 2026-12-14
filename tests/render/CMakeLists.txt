@@ -156,7 +156,7 @@ qt_add_shaders(test_qsg_compute_spike spike_shaders
         shaders/spike_draw.frag
 )
 add_test(NAME QsgComputeSpikeTests COMMAND test_qsg_compute_spike)
-sentinel_test_resources(QsgComputeSpikeTests RESOURCES gpu)
+sentinel_test_resources(QsgComputeSpikeTests TARGET test_qsg_compute_spike RESOURCES gpu)
 set_tests_properties(QsgComputeSpikeTests PROPERTIES LABELS "render")
 
 # GPU price binning parity vs heatmap::binColumn and grid/threshold unit
@@ -178,7 +178,7 @@ qt_add_shaders(test_heatmap_gpu_binner test_unguarded_kernel
     OUTPUTS heatmap_bin_unguarded.comp.qsb
 )
 add_test(NAME HeatmapGpuBinnerTests COMMAND test_heatmap_gpu_binner)
-sentinel_test_resources(HeatmapGpuBinnerTests RESOURCES gpu)
+sentinel_test_resources(HeatmapGpuBinnerTests TARGET test_heatmap_gpu_binner RESOURCES gpu)
 # HeatmapTileNode on the SpanSet (retention, cap, capacity reports, QRhi
 # loss, never-blank transitions) and the bin kernel's fill pass vs the CPU oracle.
 add_executable(test_heatmap_tile_node test_heatmap_tile_node.cpp ${CMAKE_SOURCE_DIR}/libs/gui/render/ChartRaster.cpp)
@@ -195,7 +195,7 @@ qt_add_shaders(test_heatmap_tile_node slice_a_display_shader
     FILES shaders/heatmap_display_slice_a.frag
 )
 add_test(NAME HeatmapTileNodeTests COMMAND test_heatmap_tile_node)
-sentinel_test_resources(HeatmapTileNodeTests RESOURCES gpu)
+sentinel_test_resources(HeatmapTileNodeTests TARGET test_heatmap_tile_node RESOURCES gpu)
 set_tests_properties(HeatmapTileNodeTests PROPERTIES LABELS "render;heatmap")
 # Palette sampling endpoints and CPU/display/intensity shader formula parity.
 add_executable(test_heatmap_palette test_heatmap_palette.cpp)
@@ -209,14 +209,14 @@ add_executable(test_heatmap_live_node test_heatmap_live_node.cpp)
 target_include_directories(test_heatmap_live_node PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_heatmap_live_node PRIVATE sentinel_lab_lib GTest::gtest Qt6::GuiPrivate Qt6::Quick)
 add_test(NAME HeatmapLiveNodeTests COMMAND test_heatmap_live_node)
-sentinel_test_resources(HeatmapLiveNodeTests RESOURCES gpu)
+sentinel_test_resources(HeatmapLiveNodeTests TARGET test_heatmap_live_node RESOURCES gpu)
 set_tests_properties(HeatmapLiveNodeTests PROPERTIES LABELS "render;heatmap")
 # The lab chart on the production path over a synthetic HMC2 recording.
 add_executable(test_lab_item test_lab_item.cpp)
 target_include_directories(test_lab_item PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_lab_item PRIVATE sentinel_lab_lib GTest::gtest Qt6::GuiPrivate Qt6::Quick)
 add_test(NAME LabItemTests COMMAND test_lab_item)
-sentinel_test_resources(LabItemTests RESOURCES gpu)
+sentinel_test_resources(LabItemTests TARGET test_lab_item RESOURCES gpu)
 set_tests_properties(LabItemTests PROPERTIES LABELS "render;heatmap;lab")
 # The main chart (UnifiedGridRenderer) on the GPU heatmap path over a
 # synthetic HMC2 recording: settles, column/candle alignment, tf switch coverage,
@@ -236,23 +236,25 @@ add_executable(test_chart_golden test_chart_golden.cpp)
 target_include_directories(test_chart_golden PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_chart_golden PRIVATE sentinel_gui_lib sentinel_lab_lib Qt6::GuiPrivate Qt6::QuickPrivate Qt6::Quick)
 add_test(NAME ChartGoldenTests COMMAND test_chart_golden)
-sentinel_test_resources(ChartGoldenTests RESOURCES gpu)
+sentinel_test_resources(ChartGoldenTests TARGET test_chart_golden RESOURCES gpu)
 set_tests_properties(ChartGoldenTests PROPERTIES LABELS "render;heatmap" TIMEOUT 600 SKIP_RETURN_CODE 77)
 set_property(TEST ChartGoldenTests APPEND PROPERTY ENVIRONMENT "SENTINEL_GOLDEN_OUT_DIR=${CMAKE_BINARY_DIR}/golden-out")
 add_test(NAME CandleOverlayCpuTests COMMAND test_ugr_gpu "--gtest_filter=UgrCandleCpu.*")
-sentinel_test_resources(CandleOverlayCpuTests RESOURCES none)
+# none: UgrCandleCpu.* is the CPU-only subset; the GPU cases run in UgrGpuTests.
+sentinel_test_resources(CandleOverlayCpuTests TARGET test_ugr_gpu RESOURCES none)
 set_tests_properties(CandleOverlayCpuTests PROPERTIES LABELS "render;fast" TIMEOUT 30)
 add_test(NAME UgrTickCpuTests COMMAND test_ugr_gpu "--gtest_filter=UgrTickCpu.*")
-sentinel_test_resources(UgrTickCpuTests RESOURCES none)
+# none: UgrTickCpu.* is the CPU-only subset; the GPU cases run in UgrGpuTests.
+sentinel_test_resources(UgrTickCpuTests TARGET test_ugr_gpu RESOURCES none)
 set_tests_properties(UgrTickCpuTests PROPERTIES LABELS "render;heatmap;fast" TIMEOUT 60)
 
 add_test(NAME UgrGpuTests COMMAND test_ugr_gpu "--gtest_filter=-UgrCandleCpu.*")
-sentinel_test_resources(UgrGpuTests RESOURCES gpu)
+sentinel_test_resources(UgrGpuTests TARGET test_ugr_gpu RESOURCES gpu)
 set_tests_properties(UgrGpuTests PROPERTIES LABELS "render;heatmap" TIMEOUT 300)
 # Guard Malloc regression: the data service dies before the chart.
 if(APPLE AND EXISTS /usr/lib/libgmalloc.dylib)
     add_test(NAME UgrGpuServiceTeardownGuardMalloc COMMAND test_ugr_gpu "--gtest_filter=UgrGpu.TheServiceMayDieBeforeTheChart")
-    sentinel_test_resources(UgrGpuServiceTeardownGuardMalloc RESOURCES gpu)
+    sentinel_test_resources(UgrGpuServiceTeardownGuardMalloc TARGET test_ugr_gpu RESOURCES gpu)
     set_tests_properties(UgrGpuServiceTeardownGuardMalloc PROPERTIES LABELS "render;heatmap" TIMEOUT 300
                          ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
 endif()
@@ -264,11 +266,12 @@ add_executable(test_heatmap_settings_ui test_heatmap_settings_ui.cpp)
 target_include_directories(test_heatmap_settings_ui PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_heatmap_settings_ui PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Test Qt6::Widgets Qt6::Quick)
 add_test(NAME HeatmapSettingsUiTests COMMAND test_heatmap_settings_ui)
-sentinel_test_resources(HeatmapSettingsUiTests RESOURCES gpu)
+sentinel_test_resources(HeatmapSettingsUiTests TARGET test_heatmap_settings_ui RESOURCES gpu)
 set_tests_properties(HeatmapSettingsUiTests PROPERTIES LABELS "render;heatmap;ui" TIMEOUT 300)
 # This subset uses widgets and temporary settings only; no QRhi or socket is needed.
 add_test(NAME TimeZoneSettingsTests COMMAND test_heatmap_settings_ui "--gtest_filter=HeatmapSettingsDialogLook.TimeZone*")
-sentinel_test_resources(TimeZoneSettingsTests RESOURCES none)
+# none: the time-zone dialog cases use widgets only, no QRhi window.
+sentinel_test_resources(TimeZoneSettingsTests TARGET test_heatmap_settings_ui RESOURCES none)
 set_tests_properties(TimeZoneSettingsTests PROPERTIES LABELS "render;ui;fast" TIMEOUT 30)
 # Lab outputs never land inside the recording root (links, aliases, missing descendants).
 add_executable(test_lab_output_guard test_lab_output_guard.cpp)
@@ -276,7 +279,7 @@ target_include_directories(test_lab_output_guard PRIVATE ${CMAKE_SOURCE_DIR}/lib
 target_link_libraries(test_lab_output_guard PRIVATE sentinel_lab_lib GTest::gtest_main Qt6::Core)
 add_dependencies(test_lab_output_guard sentinel_lab)
 add_test(NAME LabOutputGuardTests COMMAND test_lab_output_guard)
-sentinel_test_resources(LabOutputGuardTests RESOURCES server)
+sentinel_test_resources(LabOutputGuardTests TARGET test_lab_output_guard RESOURCES server)
 set_tests_properties(LabOutputGuardTests PROPERTIES LABELS "render;lab")
 set_property(TEST LabOutputGuardTests APPEND PROPERTY ENVIRONMENT "SENTINEL_LAB_EXECUTABLE=$<TARGET_FILE:sentinel_lab>")
 set_tests_properties(HeatmapGpuBinnerTests PROPERTIES LABELS "render;heatmap")
@@ -286,12 +289,12 @@ set_tests_properties(HeatmapGpuBinnerTests PROPERTIES LABELS "render;heatmap")
 if(APPLE AND EXISTS /usr/lib/libgmalloc.dylib)
     add_test(NAME HeatmapGpuReadbackTeardownGuardMalloc COMMAND test_heatmap_gpu_binner
              "--gtest_filter=HeatmapGpuSelfTest.DestroyingTheBinnerWithTheReadbackInFlightCompletesItFirst:HeatmapGpuLifetime.*")
-    sentinel_test_resources(HeatmapGpuReadbackTeardownGuardMalloc RESOURCES gpu)
+    sentinel_test_resources(HeatmapGpuReadbackTeardownGuardMalloc TARGET test_heatmap_gpu_binner RESOURCES gpu)
     set_tests_properties(HeatmapGpuReadbackTeardownGuardMalloc PROPERTIES LABELS "render;heatmap"
                          ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
     add_test(NAME HeatmapTileNodeTeardownGuardMalloc COMMAND test_heatmap_tile_node
              "--gtest_filter=HeatmapTileNodeScene.SceneGraphInvalidation*:HeatmapTileNodeScene.QRhiDestroyedFirst*")
-    sentinel_test_resources(HeatmapTileNodeTeardownGuardMalloc RESOURCES gpu)
+    sentinel_test_resources(HeatmapTileNodeTeardownGuardMalloc TARGET test_heatmap_tile_node RESOURCES gpu)
     set_tests_properties(HeatmapTileNodeTeardownGuardMalloc PROPERTIES LABELS "render;heatmap"
                          ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
 endif()
@@ -370,7 +373,7 @@ add_dependencies(test_chart_ui test_chart_ui_icon_drop)
 target_compile_definitions(test_chart_ui PRIVATE
     SENTINEL_HEADER_ICON_DROP_RCC="${CMAKE_CURRENT_BINARY_DIR}/header-icon-drop.rcc")
 add_test(NAME ChartUiTests COMMAND test_chart_ui)
-sentinel_test_resources(ChartUiTests RESOURCES gpu)
+sentinel_test_resources(ChartUiTests TARGET test_chart_ui RESOURCES gpu)
 set_tests_properties(ChartUiTests PROPERTIES LABELS "render;heatmap;ui" TIMEOUT 300)
 
 add_executable(test_TradeBubbles test_TradeBubbles.cpp)
@@ -383,7 +386,7 @@ add_executable(test_trade_bubble_gpu test_trade_bubble_gpu.cpp)
 target_include_directories(test_trade_bubble_gpu PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_trade_bubble_gpu PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::GuiPrivate Qt6::Quick)
 add_test(NAME TradeBubbleGpuTests COMMAND test_trade_bubble_gpu)
-sentinel_test_resources(TradeBubbleGpuTests RESOURCES gpu)
+sentinel_test_resources(TradeBubbleGpuTests TARGET test_trade_bubble_gpu RESOURCES gpu)
 set_tests_properties(TradeBubbleGpuTests PROPERTIES LABELS "render" TIMEOUT 120)
 add_executable(test_trade_bubble_history test_trade_bubble_history.cpp)
 target_link_libraries(test_trade_bubble_history PRIVATE sentinel_gui_lib GTest::gtest_main)
@@ -508,7 +511,7 @@ add_executable(test_LadderBadges test_ladder_badges.cpp)
 target_include_directories(test_LadderBadges PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_LadderBadges PRIVATE GTest::gtest sentinel_gui_lib sentinel_lab_lib Qt6::Quick)
 add_test(NAME LadderBadgeTests COMMAND test_LadderBadges)
-sentinel_test_resources(LadderBadgeTests RESOURCES gpu)
+sentinel_test_resources(LadderBadgeTests TARGET test_LadderBadges RESOURCES gpu)
 set_tests_properties(LadderBadgeTests PROPERTIES LABELS "render;ui" TIMEOUT 300)
 # FM-167: every test main() using lab::OffscreenQuick selects the scene graph first.
 add_test(NAME QuickSceneGraphMainGuard
@@ -638,12 +641,12 @@ add_executable(test_heatmap_density_gpu test_heatmap_density_gpu.cpp)
 target_include_directories(test_heatmap_density_gpu PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_heatmap_density_gpu PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::GuiPrivate Qt6::QuickPrivate Qt6::Quick)
 add_test(NAME HeatmapDensityGpuTests COMMAND test_heatmap_density_gpu)
-sentinel_test_resources(HeatmapDensityGpuTests RESOURCES gpu)
+sentinel_test_resources(HeatmapDensityGpuTests TARGET test_heatmap_density_gpu RESOURCES gpu)
 set_tests_properties(HeatmapDensityGpuTests PROPERTIES LABELS "render;heatmap" TIMEOUT 300)
 if(APPLE AND EXISTS /usr/lib/libgmalloc.dylib)
     add_test(NAME HeatmapDensityTeardownGuardMalloc COMMAND test_heatmap_density_gpu
         "--gtest_filter=HeatmapDensityGpu.SuspendDuringUploadAndCrossfadeThenTeardown")
-    sentinel_test_resources(HeatmapDensityTeardownGuardMalloc RESOURCES gpu)
+    sentinel_test_resources(HeatmapDensityTeardownGuardMalloc TARGET test_heatmap_density_gpu RESOURCES gpu)
     set_tests_properties(HeatmapDensityTeardownGuardMalloc PROPERTIES LABELS "render;heatmap" TIMEOUT 300
         ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
 endif()
