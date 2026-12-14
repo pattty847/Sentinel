@@ -33,10 +33,11 @@ public:
     // What the server may claim about a series' minutes. Unknown is never empty
     // and a seal needs evidence: the only evidence is a positive cutoff from the
     // watermark function. In production that is ShadowRoller::watermarks: its
-    // recorders' committed minutes, or a roller.json cutoff that ShadowRoller
-    // publishes (at startup for every configured product, worker or not, and at
-    // each worker attempt) only after roller::loadCheckpoint and
-    // validateOutputProduct accept it, the checks roll() applies. No wall clock
+    // recorders' committed minutes, or the contiguous committed prefix of a
+    // roller.json (roller::committedPrefixMs) that ShadowRoller publishes (at
+    // startup for every configured product, worker or not, and at each worker
+    // attempt) only after roller::loadCheckpoint and validateOutputProduct
+    // accept the checkpoint, the checks roll() applies. No wall clock
     // or file listing stands in for it. While Unknown, minute chunks are served
     // open with no scanned range, nothing is sealed or cached, availability
     // reports committed_through_ms 0 and no rollup day closes. No caller needs a
