@@ -55,6 +55,20 @@ HeatmapSettingsModel::HeatmapSettingsModel(HeatmapSettingsStore &store, QString 
     });
 }
 
+void HeatmapSettingsModel::setContextProvider(std::function<Context()> provider) {
+    if (onOwnerThread("setContextProvider")) context_ = std::move(provider);
+}
+void HeatmapSettingsModel::setVisibleLiquidityProvider(
+    std::function<std::optional<VisibleLiquidity>(const std::string &)> provider) {
+    if (onOwnerThread("setVisibleLiquidityProvider")) visibleLiquidity_ = std::move(provider);
+}
+void HeatmapSettingsModel::setCurrentPriceProvider(std::function<double()> provider) {
+    if (onOwnerThread("setCurrentPriceProvider")) currentPriceProvider_ = std::move(provider);
+}
+void HeatmapSettingsModel::setBudgetSink(std::function<bool(const HeatmapBudgets &)> sink) {
+    if (onOwnerThread("setBudgetSink")) budgetSink_ = std::move(sink);
+}
+
 void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
     if (!onOwnerThread("selectSymbol")) return;
     if (activeSymbol_ == symbol) return;

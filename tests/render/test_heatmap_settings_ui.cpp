@@ -321,6 +321,14 @@ TEST(HeatmapSettingsModelTest, WorkerThreadDirectMutationIsRefusedAndChangesNoth
     auto budgets = model.budgets();
     budgets.decodedChunks += 8 * MiB;
     budgets.cpuCeiling += 8 * MiB;
+    int ownerCalls = 0, workerCalls = 0;
+    model.setContextProvider([&] { ++ownerCalls; return HeatmapSettingsModel::Context{"ETH-USD", 60'000}; });
+    model.setCurrentPriceProvider([&] { ++ownerCalls; return 3'000.0; });
+    model.setVisibleLiquidityProvider([&](const std::string &) {
+        ++ownerCalls;
+        return std::optional<HeatmapSettingsModel::VisibleLiquidity>{};
+    });
+    model.setBudgetSink([&](const heatmap::HeatmapBudgets &) { ++ownerCalls; return true; });
 
     EXPECT_FALSE(onWorker([&] { return model.apply({{"opacity", 0.25}, {"crossfadeMs", 0}}, true); }).isEmpty());
     EXPECT_FALSE(onWorker([&] { return model.apply({{"opacity", 0.25}}, false); }).isEmpty());
@@ -333,6 +341,17 @@ TEST(HeatmapSettingsModelTest, WorkerThreadDirectMutationIsRefusedAndChangesNoth
     onWorker([&] { model.noteVisibleLiquidity("ETH-USD", 1.0, 100.0); return 0; });
     onWorker([&] { model.saveLayout("desk"); return 0; });
     onWorker([&] { model.restoreLayout("desk"); return 0; });
+    // A worker cannot replace a provider or the budget sink either: the owner's still run.
+    onWorker([&] {
+        model.setContextProvider([&] { ++workerCalls; return HeatmapSettingsModel::Context{}; });
+        model.setCurrentPriceProvider([&] { ++workerCalls; return 1.0; });
+        model.setVisibleLiquidityProvider([&](const std::string &) {
+            ++workerCalls;
+            return std::optional<HeatmapSettingsModel::VisibleLiquidity>{};
+        });
+        model.setBudgetSink([&](const heatmap::HeatmapBudgets &) { ++workerCalls; return true; });
+        return 0;
+    });
     // The store refuses a direct write too.
     EXPECT_FALSE(onWorker([&] { return t.store.saveManualTick("ETH-USD", 60'000, 5); }));
     EXPECT_FALSE(onWorker([&] { return t.store.saveSensitivity("ETH-USD", {1.0, 100.0}); }));
@@ -343,6 +362,12 @@ TEST(HeatmapSettingsModelTest, WorkerThreadDirectMutationIsRefusedAndChangesNoth
     EXPECT_EQ(t.keys(), keysBefore);
     EXPECT_EQ(changed.count(), 0);
     EXPECT_EQ(budgetsChanged.count(), 0);
+    // Owner-thread work still reaches the owner's providers and sink, never the worker's.
+    model.apply({{"opacity", 0.4}}, false);
+    model.resetSensitivityToAuto();
+    EXPECT_TRUE(model.setBudgets(budgets).isEmpty());
+    EXPECT_GE(ownerCalls, 4);
+    EXPECT_EQ(workerCalls, 0);
 }
 
 TEST(HeatmapSettingsModelTest, WorkerRequestIsAppliedOnTheOwningThreadAndPublishesOnce) {
@@ -3674,19 +3699,14 @@ TEST(HeatmapSettingsDialogLook, TimeZonePickerSearchAndRestart) {
     EXPECT_EQ(model.settings().timeZoneId, "UTC");
 }
 
-TEST(HeatmapSettingsDialogLook, TimeZoneDefaultsLocalAndDeletesOldKey) {
+// The retired `timeZone` key is no longer cleaned up; nothing reads it.
+TEST(HeatmapSettingsDialogLook, TimeZoneDefaultsLocalAndIgnoresOldKey) {
     TempStore t;
     EXPECT_EQ(t.reload().timeZoneId, "local");
     t.settings.setValue("heatmap/main/timeZone", "utc");
     EXPECT_EQ(t.reload().timeZoneId, "local");
-    EXPECT_FALSE(t.settings.contains("heatmap/main/timeZone"));
-    const auto current = t.reload();
-    t.settings.setValue("heatmap/main/timeZone", "utc");
-    t.store.save("main", current);
-    EXPECT_FALSE(t.settings.contains("heatmap/main/timeZone"));
     t.settings.setValue("layouts/lab/heatmap/main/timeZone", "utc");
-    t.store.restoreLayout("lab", "main", t.config);
-    EXPECT_FALSE(t.settings.contains("layouts/lab/heatmap/main/timeZone"));
+    EXPECT_EQ(t.store.restoreLayout("lab", "main", t.config).timeZoneId, "local");
     HeatmapSettingsModel model(t.store, "main", t.config);
     EXPECT_FALSE(model.apply({{"timeZone", "utc"}}).isEmpty());
     EXPECT_EQ(heatmap::settingsSchema()["timeZoneId"].toObject()["default"].toString(), "local");

@@ -310,7 +310,6 @@ HeatmapSettingsStore::HeatmapSettingsStore(QSettings &settings)
     : owner_(QThread::currentThread()), settings_(&settings) {}
 bool HeatmapSettingsStore::mayWrite(const char *what) const { return onOwningThread(owner_, what); }
 HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, HeatmapChartSettings defaults) const {
-    settings_->remove(prefix + "timeZone");
     const auto schema = settingsJson(defaults);
     QJsonObject patch;
     for (auto it = schema.begin(); it != schema.end(); ++it) {
@@ -337,7 +336,6 @@ HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, Heatmap
     return defaults;
 }
 void HeatmapSettingsStore::saveAt(const QString &prefix, HeatmapChartSettings value) {
-    settings_->remove(prefix + "timeZone");
     clampSettings(value);
     const auto json = settingsJson(value);
     for (auto it = json.begin(); it != json.end(); ++it) {

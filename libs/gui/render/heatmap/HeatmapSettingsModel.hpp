@@ -4,7 +4,9 @@
 // change settings through apply(); every listener (the chart, the widgets)
 // follows changed(). GUI thread only; no per-frame use. Every mutation and every
 // persistence entry refuses (logs, changes nothing) when called off the model's
-// thread; another thread asks through requestApply(). Reads are unchecked.
+// thread; another thread asks through requestApply(). Reads are unchecked. The
+// owning thread is the one that constructed the model (and its store); never
+// move the model to another thread.
 //
 // Persistence goes through HeatmapSettingsStore: heatmap/<chartId>/... per chart,
 // layouts/<name>/heatmap/<chartId>/ for named workspaces only (never
@@ -16,6 +18,7 @@
 #include "HeatmapSourceController.hpp"
 #include <QObject>
 #include <QStringList>
+#include <QThread>
 #include <QTimer>
 #include <functional>
 
@@ -37,15 +40,13 @@ public:
     const QString &chartId() const { return chartId_; }
     HeatmapSettingsStore &store() { return store_; }
 
-    void setContextProvider(std::function<Context()> provider) { context_ = std::move(provider); }
+    void setContextProvider(std::function<Context()> provider);
     void selectSymbol(const std::string &symbol);
     void notePrice(const std::string &symbol, double price);
     struct VisibleLiquidity { double lo = 0, hi = 0; };
     void noteVisibleLiquidity(const std::string &symbol, double lo, double hi);
-    void setVisibleLiquidityProvider(std::function<std::optional<VisibleLiquidity>(const std::string &)> provider) {
-        visibleLiquidity_ = std::move(provider);
-    }
-    void setCurrentPriceProvider(std::function<double()> provider) { currentPriceProvider_ = std::move(provider); }
+    void setVisibleLiquidityProvider(std::function<std::optional<VisibleLiquidity>(const std::string &)> provider);
+    void setCurrentPriceProvider(std::function<double()> provider);
     QString resetSensitivityToAuto();
     const std::string &activeSymbol() const { return activeSymbol_; }
 
@@ -67,7 +68,7 @@ public:
     // service; they are saved only when the sink (if any) accepts them.
     HeatmapBudgets budgets() const { return budgets_; }
     HeatmapBudgets defaultBudgets() const;
-    void setBudgetSink(std::function<bool(const HeatmapBudgets &)> sink) { budgetSink_ = std::move(sink); }
+    void setBudgetSink(std::function<bool(const HeatmapBudgets &)> sink);
     // Empty on success, else why the budgets were refused (nothing changes).
     QString setBudgets(const HeatmapBudgets &budgets);
 
@@ -82,8 +83,9 @@ signals:
     void manualTickReset();
 
 private:
-    bool onOwnerThread(const char *what) const { return onOwningThread(thread(), what); }
+    bool onOwnerThread(const char *what) const { return onOwningThread(owner_, what); }
     void refreshCurrentPrice();
+    const QThread *owner_ = QThread::currentThread();
     HeatmapSettingsStore &store_;
     QString chartId_;
     ClientHeatmapConfig defaults_;
