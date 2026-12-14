@@ -304,7 +304,7 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
     // Every positive cell accumulates (250 bins x 2 sides bounds the map either
     // way) so meanQty is the same for any minQty; only levels that met minQty at
     // least once become walls. Means divide by the row's known columns.
-    struct Level { heatmap::Wall wall; double total = 0, qualifying = 0; };
+    struct Level { heatmap::Wall wall; WallSizeSum total, qualifying; };
     std::vector<bool> recorded(size_t(w.endBucket - w.firstBucket), false);
     for (auto bin = w.firstBin; bin < w.endBin;) {
         const auto count = uint32_t(std::min<int64_t>(w.endBin - bin, 250));
@@ -332,7 +332,7 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
                 const auto notional = cell.value * ((low + high) / 2);
                 if (!std::isfinite(notional)) continue;
                 auto& level = levels[{absoluteBin, ask}];
-                level.total += cell.value;
+                level.total.add(cell.value);
                 if (cell.value < request.query.minQty) continue;
                 auto& wall = level.wall;
                 if (!wall.columns) {
@@ -343,7 +343,7 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
                     wall.qty = cell.value; wall.notional = notional; wall.bucketStartMs = time;
                     wall.forming = labels->formingColumns[x];
                 }
-                level.qualifying += cell.value; wall.lastSeenMs = time; ++wall.columns;
+                level.qualifying.add(cell.value); wall.lastSeenMs = time; ++wall.columns;
             }
             bucket += columns;
         }
@@ -351,8 +351,8 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
             auto& wall = level.wall;
             if (!wall.columns) continue;
             const int rowKnown = known[size_t(bin + count - 1 - key.first)];
-            wall.meanQty = level.total / rowKnown; // a qualifying cell makes rowKnown >= 1
-            wall.qualifyingMeanQty = level.qualifying / wall.columns;
+            wall.meanQty = level.total.mean(rowKnown); // a qualifying cell makes rowKnown >= 1
+            wall.qualifyingMeanQty = level.qualifying.mean(wall.columns);
             wall.qualifyingFraction = double(wall.columns) / rowKnown;
             out.walls.push_back(wall);
         }

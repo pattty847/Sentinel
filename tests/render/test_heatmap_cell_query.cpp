@@ -537,6 +537,18 @@ TEST(HeatmapWalls, MeanQtyIgnoresMinQtyAndQualifyingStatsAreExact) {
     EXPECT_EQ(a.lastSeenMs, start + 4 * kMinuteMs); EXPECT_EQ(l.lastSeenMs, a.lastSeenMs);
 }
 
+// Wall means sum sizes; finite sizes near DBL_MAX must not overflow to inf (JSON null).
+TEST(HeatmapWalls, SizeSumMeansStayFiniteNearDoubleMaxAndExactForOrdinarySizes) {
+    WallSizeSum huge;
+    for (const double v : {8e307, 8e307, 1e308}) huge.add(v);
+    EXPECT_TRUE(std::isfinite(huge.mean(3)));
+    EXPECT_NEAR(huge.mean(3), 8e307 / 3 * 2 + 1e308 / 3, 1e293);
+    EXPECT_TRUE(std::isfinite(huge.mean(4)));
+    WallSizeSum ordinary; double plain = 0;
+    for (const double v : {0.1, 0.2, 0.3, 1e-6, 12345.678}) { ordinary.add(v); plain += v; }
+    EXPECT_EQ(ordinary.mean(7), plain / 7); // bit for bit with a plain sum
+}
+
 recording::Hmc2Record parityHour(const std::vector<recording::Hmc2Record>& minutes) {
     auto out = minutes.front();
     out.header.tfMs = kHourMs;
