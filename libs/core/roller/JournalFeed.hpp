@@ -4,6 +4,7 @@
 #include "servermodel/BookRecorder.hpp"
 #include "TradeRecordWindow.hpp"
 #include "KalshiDecoder.hpp"
+#include "marketdata/SequenceContinuity.hpp"
 
 namespace sentinel::roller {
 // Native-price durable book, also used by the journal model tap. Boundary
@@ -21,6 +22,9 @@ struct JournalBook {
     static JournalBook fromState(const nlohmann::json&);
 };
 // Single producer. Parsing and callbacks use receive time, never a host clock.
+// Coinbase sequence continuity is decided by SequenceContinuity. Replay's own
+// recovery: a Reject invalidates the book (observation time stops) and nothing
+// is delivered from it until the validator accepts a repairing snapshot.
 class JournalFeed {
 public:
     explicit JournalFeed(std::string product) : product_(std::move(product)) {}
@@ -54,16 +58,19 @@ public:
     // snapshot fallback or a midnight anchor's not-yet-applied resume cursor.
     TradeSeedStats seedTradeIds(const std::vector<JournalFile>& files,
                                const JournalPos& cursor, bool inclusive);
+    // Coinbase decisions so far, per reason; not serialized.
+    const marketdata::SequenceContinuity& continuity() const { return continuity_; }
 private:
     Venue venue_ = Venue::Coinbase;
     KalshiDecoder kalshi_;
     void applyCoinbase(const JournalRecord&, int64_t local);
     void applyKalshi(const std::string& payload, int64_t local);
+    void applyReceipt(const std::string& payload, int64_t local);
     std::string product_, run_;
     uint64_t connection_ = 0;
     int64_t lastLocal_ = 0;
-    std::optional<uint64_t> sequence_;
-    bool anchored_ = false;
+    marketdata::SequenceContinuity continuity_;
+    bool anchored_ = false; // the book holds an accepted snapshot
     // Retained across run/connection boundaries; reconnect snapshots resend trades.
     TradeRecordWindow tradeWindow_;
     struct PendingTrade {

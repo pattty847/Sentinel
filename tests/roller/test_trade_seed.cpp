@@ -1,5 +1,6 @@
 #include "roller/Roller.hpp"
 #include "../support/TestPaths.hpp"
+#include "../support/SequencedWriter.hpp"
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
 #include <fstream>
@@ -31,7 +32,7 @@ json snapshot() {
 capture::WriterConfig config(const fs::path& root) {
     capture::WriterConfig c; c.root=QString::fromStdString(root.string()); c.fsyncBlocks=0; return c;
 }
-void appendIds(capture::Writer& writer, int64_t ms, size_t first, size_t count) {
+void appendIds(testsupport::SequencedWriter& writer, int64_t ms, size_t first, size_t count) {
     for (size_t i=0; i<count; i+=128) {
         std::vector<std::string> ids;
         for (size_t j=i; j<count && j<i+128; ++j) ids.push_back(std::to_string(first+j));
@@ -46,7 +47,7 @@ std::vector<JournalRecord> read(const fs::path& root) {
 }
 TEST(TradeSeed, CounterexampleDuplicatesAndEvictionMatchContinuous) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-    capture::Writer w(config(root),metadata());
+    testsupport::SequencedWriter w(config(root),metadata());
     appendIds(w,0,1,N);
     w.sealSegment();
     w.append(record(1000,trades({"1"})));
@@ -92,7 +93,7 @@ TEST(TradeSeed, CounterexampleDuplicatesAndEvictionMatchContinuous) {
 }
 TEST(TradeSeed, DuplicateOccurrencesBoundTheScanAndEmptyIdsAgeTheWindow) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-    capture::Writer w(config(root),metadata());
+    testsupport::SequencedWriter w(config(root),metadata());
     w.append(record(0,trades({"old"}))); w.sealSegment();
     for (size_t i=0;i<N/128;++i) w.append(record(1000,trades(std::vector<std::string>(128,"dup"))));
     w.append(record(2000,snapshot())); w.close();
@@ -101,16 +102,17 @@ TEST(TradeSeed, DuplicateOccurrencesBoundTheScanAndEmptyIdsAgeTheWindow) {
     auto stats=f.seedTradeIds(inventory.files(),records.back().pos,false);
     EXPECT_EQ(stats.records,N); EXPECT_EQ(stats.ids,1u); EXPECT_EQ(stats.segments,1u);
     EXPECT_EQ(f.tradeIds(),(std::unordered_set<std::string>{"dup"}));
-    JournalRecord r=records.back(); r.record=record(3000,trades(std::vector<std::string>(128,"")));
+    testsupport::SequenceStamp stamp;
+    JournalRecord r=records.back();
     size_t delivered=0; f.onTrade=[&](const auto&){++delivered;};
-    for (size_t i=0;i<N/128;++i) f.apply(r);
+    for (size_t i=0;i<N/128;++i) { r.record=stamp(record(3000,trades(std::vector<std::string>(128,"")))); f.apply(r); }
     EXPECT_EQ(delivered,N); EXPECT_EQ(f.retainedTradeIds(),0u);
-    r.record=record(4000,trades({"dup","old"})); f.apply(r);
+    r.record=stamp(record(4000,trades({"dup","old"}))); f.apply(r);
     EXPECT_EQ(delivered,N+2);
 }
 TEST(TradeSeed, ShortJournalAndSequenceRejectedFramesUseSeenOccurrences) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-    capture::Writer w(config(root),metadata());
+    testsupport::SequencedWriter w(config(root),metadata());
     auto a=trades({"one"}); a["sequence_num"]=1; w.append(record(0,a));
     a=trades({"rejected"}); a["sequence_num"]=3; w.append(record(1000,a));
     a=trades({"rejected","two"}); a["sequence_num"]=4; w.append(record(2000,a));
@@ -129,7 +131,7 @@ TEST(TradeSeed, ShortJournalAndSequenceRejectedFramesUseSeenOccurrences) {
 TEST(TradeSeed, DamagedOrMissingEarlierSegmentIsBestEffort) {
     for (const bool missing : {false,true}) {
         QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-        capture::Writer w(config(root),metadata());
+        testsupport::SequencedWriter w(config(root),metadata());
         w.append(record(-4000,trades({"old"}))); w.sealSegment();
         w.append(record(-3000,trades({"lost"}))); w.sealSegment();
         w.append(record(-2000,trades({"recent"}))); w.append(record(-1000,snapshot()));
@@ -154,7 +156,7 @@ TEST(TradeSeed, DamagedOrMissingEarlierSegmentIsBestEffort) {
 }
 TEST(TradeSeed, RollAnchorAndSnapshotFallbackMatchContinuousDelivery) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-    capture::Writer w(config(root/"raw"),metadata());
+    testsupport::SequencedWriter w(config(root/"raw"),metadata());
     w.append(record(-2000,trades({"before-snapshot"}))); w.sealSegment();
     w.append(record(-1000,snapshot()));
     w.append(record(0,trades({"before-snapshot","before-anchor"})));
@@ -210,11 +212,11 @@ TEST(TradeSeed, FixtureCostAndParity) {
 TEST(TradeSeed, FrameOrderingForeignProductsAndRunChanges) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
     {
-        capture::Writer first(config(root),metadata());
+        testsupport::SequencedWriter first(config(root),metadata());
         first.append(record(0,trades({"old-run","10","2","2"}))); first.close();
     }
     {
-        capture::Writer second(config(root),metadata());
+        testsupport::SequencedWriter second(config(root),metadata());
         auto frame=trades({"10","2","opaque",""});
         auto foreign=frame["trades"][0]; foreign["product_id"]="ETH-USD"; foreign["trade_id"]="foreign";
         frame["trades"].push_back(foreign);
@@ -239,7 +241,7 @@ TEST(TradeSeed, FrameOrderingForeignProductsAndRunChanges) {
 }
 TEST(TradeSeed, RollWithoutTradeConsumerSkipsSeedAndTradeWindow) {
     QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
-    capture::Writer w(config(root/"raw"),metadata());
+    testsupport::SequencedWriter w(config(root/"raw"),metadata());
     w.append(record(-2000,trades({"before-snapshot"})));
     w.append(record(-1000,snapshot()));
     w.append(record(0,trades({"before-snapshot","before-anchor"})));

@@ -2,6 +2,7 @@
 // report unsupported venues explicitly instead of interpreting their payloads.
 #include "CaptureVerifier.hpp"
 #include "CaptureRouting.hpp"
+#include "marketdata/SequenceContinuity.hpp"
 #include <QDirIterator>
 #include <QDateTime>
 #include <QTimeZone>
@@ -177,6 +178,7 @@ struct FileSorter {
         return {result, 0, result->size()};
     }
 };
+using Continuity = marketdata::SequenceContinuity;
 using RunKey = std::pair<std::string, std::string>; // product, run
 struct Channel { uint64_t frames = 0, bytes = 0; };
 std::string utcDay(int64_t ns) {
@@ -329,7 +331,6 @@ struct Replay {
     std::vector<std::string> products;
     bool multi = false, snapshotPending = false, newest = false, truncated = false;
     uint64_t interruptedRuns = 0, rangeReceipts = 0, batchFrames = 0, batchBytes = 0;
-    std::optional<uint64_t> batchFirst, batchLast;
     uint64_t connectionFrames = 0, connectionBytes = 0, references = 0, missingSnapshots = 0, l2Events = 0;
     uint64_t openRuns = 0, truncatedRuns = 0, badTails = 0;
     uint64_t emptyConnections = 0, connectionL2Begin = 0, runL2Begin = 0;
@@ -340,8 +341,13 @@ struct Replay {
     nlohmann::json days = nlohmann::json::object(), connectionDays = nlohmann::json::object();
     nlohmann::json runReports = nlohmann::json::array(), baseline = nlohmann::json::object();
     std::map<uint64_t, uint64_t> bids, asks;
-    uint64_t connection = 0, expectedSequence = 0;
-    bool haveConnection = false, active = false, haveSequence = false, bookValid = false;
+    uint64_t connection = 0;
+    bool haveConnection = false, active = false, bookValid = false;
+    // Sequence decisions are the shared validator's; the verifier's own action
+    // on a Reject is to fail the run with the reason and keep counting.
+    Continuity continuity;
+    std::array<uint64_t, Continuity::ReasonCount> sequenceRejects{};
+    uint64_t unanchoredStarts = 0;
     uint64_t frames = 0, bytes = 0, connections = 0, reconnects = 0, downs = 0, gaps = 0;
     uint64_t invalidations = 0, resyncs = 0, acks = 0, errors = 0, unsequenced = 0;
     uint64_t unanchored = 0, replayed = 0, snapshots = 0, snapshotFrames = 0, snapshotBytes = 0;
@@ -363,6 +369,21 @@ struct Replay {
         if (details.size() < 30) details.push_back(message);
     }
     void invalidate() { bids.clear(); asks.clear(); bookValid = false; }
+    void judge(const Continuity::Result& decision, const Record& record) {
+        if (decision.unanchoredStart) {
+            ++unanchoredStarts;
+            if (details.size() < 30) details.push_back("unanchored connection start connection=" + std::to_string(record.connection));
+        }
+        if (!decision.rejected()) return;
+        ++sequenceRejects[static_cast<size_t>(decision.reason)];
+        const auto reason = decision.reason;
+        if (reason == Continuity::Reason::Missing || reason == Continuity::Reason::Malformed ||
+            reason == Continuity::Reason::OutOfDomain) ++unsequenced;
+        else { ++gaps; *tradeAudit.captureDamaged = true; }
+        invalidate();
+        if (details.size() < 30) details.push_back(std::string("sequence ") + Continuity::name(reason) +
+            " connection=" + std::to_string(record.connection));
+    }
     void finishSecond() {
         if (second < 0) return;
         if (secondFrames >= histogram.size()) error("more than 1,000,000 frames in one second");
@@ -372,7 +393,8 @@ struct Replay {
     nlohmann::json connectionMetrics() const {
         return {{"frames", connectionFrames}, {"received_bytes", connectionBytes},
             {"connections", connections}, {"reconnects", reconnects}, {"transport_down_events", downs},
-            {"sequence_gaps", gaps}, {"unsequenced_frames", unsequenced}, {"explicit_capture_gaps", explicitGaps},
+            {"sequence_gaps", gaps}, {"unsequenced_frames", unsequenced}, {"unanchored_starts", unanchoredStarts},
+            {"explicit_capture_gaps", explicitGaps},
             {"invalidations", invalidations}, {"resync_requests", resyncs}, {"engine_errors", engineErrors},
             {"capture_stops", captureStops}, {"errors", errors}, {"unanchored_l2_events", unanchored},
             {"missing_snapshot_connections", missingSnapshots}, {"empty_connections", emptyConnections}, {"bad_tails", badTails}};
@@ -428,9 +450,10 @@ struct Replay {
         sawStart = sawStop = sawSnapshot = snapshotPending = false;
         firstSteady = lastSteady = second = previousSystem = -1;
         secondFrames = 0;
-        connection = expectedSequence = 0;
-        haveConnection = active = haveSequence = false;
-        batchFrames = batchBytes = 0; batchFirst.reset(); batchLast.reset();
+        connection = 0;
+        haveConnection = active = false;
+        continuity.boundary();
+        batchFrames = batchBytes = 0;
         invalidate();
     }
     void trades(const Record& record, std::vector<CapturedTradeEvent> events) {
@@ -482,20 +505,15 @@ struct Replay {
         nlohmann::json identity;
         const bool reference = record.kind == Kind::FrameReference;
         if (reference) {
+            // Judged before any other receipt check, exactly as replay reads it.
+            judge(continuity.receipt(Continuity::Receipt::of(nlohmann::json::parse(record.payload, nullptr, false))), record);
             try {
                 const auto range = nlohmann::json::parse(record.payload);
                 validateRange(range, products);
-                const auto first = range.at("first_seq").get<uint64_t>(), last = range.at("last_seq").get<uint64_t>();
                 const auto count = range.at("count").get<uint64_t>(), received = range.at("bytes").get<uint64_t>();
                 if (record.connection != connection || !active) error("range outside its transport lifetime");
-                if ((haveSequence && first != expectedSequence) || range.at("sequence_gaps") != 0 ||
-                    last < first || last == UINT64_MAX || last - first + 1 != count) {
-                    ++gaps; *tradeAudit.captureDamaged = true; invalidate();
-                }
                 if (batchFrames + range.at("foreign_count").get<uint64_t>() != count ||
-                    batchBytes + range.at("foreign_bytes").get<uint64_t>() != received ||
-                    (batchFirst && (*batchFirst < first || *batchLast > last))) error("range/raw accounting mismatch");
-                expectedSequence = last + 1; haveSequence = true;
+                    batchBytes + range.at("foreign_bytes").get<uint64_t>() != received) error("range/raw accounting mismatch");
                 const auto foreign = range.at("foreign_count").get<uint64_t>();
                 const auto foreignBytes = range.at("foreign_bytes").get<uint64_t>();
                 references += foreign; ++rangeReceipts;
@@ -503,7 +521,7 @@ struct Replay {
                 const auto day = utcDay(record.time.systemNs);
                 addDaily(connectionDays, day, "frames", foreign);
                 addDaily(connectionDays, day, "received_bytes", foreignBytes);
-                batchFrames = batchBytes = 0; batchFirst.reset(); batchLast.reset();
+                batchFrames = batchBytes = 0;
             } catch (const std::exception& e) { error(e.what()); invalidate(); }
             // Range clocks name the last original frame, including foreign ones.
         } else if (multi && record.kind == Kind::Frame) {
@@ -516,7 +534,7 @@ struct Replay {
             } catch (const std::exception& e) { error(e.what()); }
         } else if (multi && batchFrames) {
             error("lifecycle marker before pending routing range");
-            batchFrames = batchBytes = 0; batchFirst.reset(); batchLast.reset();
+            batchFrames = batchBytes = 0;
         }
         if (previousSystem >= 0 && record.time.systemNs < previousSystem) ++systemClockRegressions;
         previousSystem = record.time.systemNs;
@@ -540,8 +558,8 @@ struct Replay {
             if (record.connection == 0) error("zero connection id on transport up");
             if (connections && haveConnection) ++reconnects;
             ++connections; connection = record.connection;
-            haveConnection = active = haveSequence = true;
-            expectedSequence = 0; invalidate(); return;
+            haveConnection = active = true;
+            continuity.connectionStart(); invalidate(); return;
         }
         if (record.kind == Kind::CaptureStarted) { if (sawStart) error("duplicate capture start"); sawStart = true; return; }
         if (record.kind == Kind::CaptureStopped) {
@@ -588,7 +606,8 @@ struct Replay {
         } else if (record.connection != connection || !active) {
             error("frame outside its transport lifetime"); invalidate();
         }
-        bool channelCounted = false;
+        bool channelCounted = false, judged = false;
+        const auto stream = multi ? Continuity::Stream::Routed : Continuity::Stream::Direct;
         try {
             nlohmann::json json;
             std::vector<CapturedTradeEvent> tradeEvents;
@@ -611,29 +630,15 @@ struct Replay {
             if (channels.size() >= 1024 && !channels.contains(channel)) throw std::runtime_error("too many channels");
             ++channels[channel].frames; channels[channel].bytes += record.payload.size();
             channelCounted = true;
-            bool gap = false;
-            if (envelope["sequence_num"].is_number_integer() &&
-                (!envelope["sequence_num"].is_number_unsigned() ? envelope["sequence_num"].get<int64_t>() >= 0 : true)) {
-                const auto sequence = envelope["sequence_num"].get<uint64_t>();
-                if ((!multi && haveSequence && sequence != expectedSequence) ||
-                    (multi && batchLast && sequence <= *batchLast)) {
-                    ++gaps; *tradeAudit.captureDamaged = true; invalidate(); gap = true;
-                    if (details.size() < 30) details.push_back("sequence gap connection=" + std::to_string(connection) +
-                        " expected=" + std::to_string(expectedSequence) + " got=" + std::to_string(sequence));
-                }
-                if (sequence == UINT64_MAX) throw std::runtime_error("sequence overflow");
-                if (multi) { if (!batchFirst) batchFirst = sequence; batchLast = sequence; }
-                else { expectedSequence = sequence + 1; haveSequence = true; }
-            } else {
-                ++unsequenced; invalidate();
-            }
+            if (channel == "l2_data" && json.is_null()) json = nlohmann::json::parse(record.payload);
+            judged = true;
+            judge(continuity.frame(Continuity::Field::of(envelope), Continuity::kindOf(json, symbol), stream), record);
             if (channel == "subscriptions") ++acks; // exact ack remains a frame, not reconstructed JSON
             if (channel == "market_trades") {
                 if (multi) tradeEvents = parseTradeEvents(record.payload, products, symbol);
                 trades(record, std::move(tradeEvents)); return;
             }
             if (channel != "l2_data") return;
-            if (json.is_null()) json = nlohmann::json::parse(record.payload);
             bool snapshotFrame = false;
             if (!json.at("events").is_array()) throw std::runtime_error("L2 events must be an array");
             for (const auto& event : json.at("events")) {
@@ -654,7 +659,8 @@ struct Replay {
                     snapshotEntries += updates.size();
                     snapshotMinEntries = std::min<uint64_t>(snapshotMinEntries, updates.size());
                     snapshotMaxEntries = std::max<uint64_t>(snapshotMaxEntries, updates.size());
-                    invalidate(); bookValid = !gap;
+                    // Only a snapshot the validator accepts as a repair restores the book.
+                    invalidate(); bookValid = !continuity.needsSnapshot();
                 }
                 if (!bookValid) ++unanchored;
                 for (const auto& update : updates) {
@@ -680,6 +686,13 @@ struct Replay {
             if (bookValid && !bids.empty() && !asks.empty() && bids.rbegin()->first >= asks.begin()->first)
                 throw std::runtime_error("crossed/locked book after L2 envelope");
         } catch (const std::exception& e) {
+            // Judge every JSON-object frame once, even when its content is bad.
+            // A payload that is not an object is an envelope error only.
+            if (!judged) {
+                const auto envelope = nlohmann::json::parse(record.payload, nullptr, false);
+                if (envelope.is_object())
+                    judge(continuity.frame(Continuity::Field::of(envelope), Continuity::FrameKind::Other, stream), record);
+            }
             if (!channelCounted) {
                 ++channels["<invalid-envelope>"].frames;
                 channels["<invalid-envelope>"].bytes += record.payload.size();
@@ -847,6 +860,11 @@ void compareStreams(const std::map<std::string, FileRange>& streams,
     }
 }
 
+nlohmann::json sequenceRejects(const std::array<uint64_t, Continuity::ReasonCount>& counts) {
+    auto out = nlohmann::json::object();
+    for (size_t i = 1; i < counts.size(); ++i) out[Continuity::name(static_cast<Continuity::Reason>(i))] = counts[i];
+    return out;
+}
 VerificationReport verifyFiles(const FileRange& files, const std::map<std::string, std::string>& newestRuns,
                                const std::set<RunKey>& truncatedRuns) {
     VerificationReport report;
@@ -949,6 +967,7 @@ VerificationReport verifyFiles(const FileRange& files, const std::map<std::strin
         {"connections", replay.connections}, {"reconnects", replay.reconnects}, {"transport_down_events", replay.downs},
         {"explicit_capture_gaps", replay.explicitGaps}, {"capture_gap_details", replay.gapDetails},
         {"sequence_gaps", replay.gaps}, {"unsequenced_frames", replay.unsequenced}, {"subscription_acks", replay.acks},
+        {"unanchored_starts", replay.unanchoredStarts}, {"sequence_rejects", sequenceRejects(replay.sequenceRejects)},
         {"invalidations", replay.invalidations}, {"resync_requests", replay.resyncs}, {"engine_errors", replay.engineErrors},
         {"capture_stops", replay.captureStops}, {"incomplete_runs", replay.incompleteRuns}, {"snapshots", replay.snapshots}, {"snapshot_frames", replay.snapshotFrames},
         {"snapshot_received_bytes", replay.snapshotBytes}, {"snapshot_min_frame_bytes", replay.snapshotFrames ? replay.snapshotMinBytes : 0},

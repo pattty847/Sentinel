@@ -66,6 +66,8 @@ add_library(sentinel_core
     marketdata/MarketDataFeeds.hpp
     marketdata/MarketDataCoreEngine.cpp
     marketdata/MarketDataCoreEngine.hpp
+    marketdata/SequenceContinuity.cpp
+    marketdata/SequenceContinuity.hpp
     marketdata/auth/Authenticator.cpp
     marketdata/auth/Authenticator.hpp
     marketdata/ws/WsTransport.hpp

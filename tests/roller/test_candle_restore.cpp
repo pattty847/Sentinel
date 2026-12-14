@@ -1,5 +1,6 @@
 #include "roller/CandleRestore.hpp"
 #include "../support/TestPaths.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "roller/JournalFeed.hpp"
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
@@ -43,6 +44,7 @@ json tradeJson(int64_t exchangeRel, const std::string& id, double price) {
 struct Journal {
     capture::WriterConfig config;
     std::unique_ptr<capture::Writer> writer;
+    testsupport::SequenceStamp stamp;
     int64_t steady = 0;
     uint64_t connection = 1;
     explicit Journal(const fs::path& root) {
@@ -54,7 +56,7 @@ struct Journal {
     void append(int64_t rel, capture::Kind kind, std::string payload) {
         // Steady time advances per record so clock regressions keep a valid file.
         steady += 100'000'000;
-        writer->append({kind, {(Epoch + rel) * 1'000'000, steady}, connection, std::move(payload)});
+        writer->append(stamp({kind, {(Epoch + rel) * 1'000'000, steady}, connection, std::move(payload)}));
     }
     void heartbeat(int64_t rel) { append(rel, capture::Kind::Frame, "{\"channel\":\"heartbeats\"}"); }
     void trades(int64_t rel, const std::vector<json>& list) {

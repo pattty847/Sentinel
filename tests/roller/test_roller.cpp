@@ -1,6 +1,7 @@
 #include "roller/Roller.hpp"
 #include "roller/ShadowRoller.hpp"
 #include "../support/TestPaths.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "roller/ResnapshotPolicy.hpp"
 #include "marketdata/dispatch/BookParser.hpp"
 #include "legacy_v2_fixture.hpp"
@@ -48,7 +49,7 @@ std::map<std::string,std::string> files(const fs::path& root) {
 }
 void fixture(const fs::path& root,int seconds=245,bool seal=true) {
     capture::WriterConfig c; c.root=QString::fromStdString(root.string()); c.fsyncBlocks=0;
-    capture::Writer w(c,metadata());
+    testsupport::SequencedWriter w(c,metadata());
     w.append(record(0,capture::Kind::TransportUp,"{}"));
     w.append(record(0,capture::Kind::Frame,snapshot()));
     for(int t=1;t<=seconds;++t) w.append(record(t*1000,capture::Kind::Frame,t%5==0?update(t):"{\"channel\":\"heartbeats\"}"));
@@ -139,9 +140,10 @@ TEST(Roller, ReaderVersionsPositionsAndOpenPolling) {
     JournalReader reader(root/"v1","BTC-USD"); JournalRecord r;
     std::vector<JournalRecord> records;
     while(reader.next(r)) records.push_back(r);
-    ASSERT_EQ(records.size(),4); EXPECT_TRUE(reader.pending()); EXPECT_EQ(records[1].record.payload,snapshot());
+    const auto events=[](const std::string& payload){return json::parse(payload).at("events");};
+    ASSERT_EQ(records.size(),4); EXPECT_TRUE(reader.pending()); EXPECT_EQ(events(records[1].record.payload),events(snapshot()));
     JournalReader resume(root/"v1","BTC-USD",records[1].pos);
-    ASSERT_TRUE(resume.next(r)); EXPECT_EQ(r.pos,records[1].pos); EXPECT_EQ(r.record.payload,snapshot());
+    ASSERT_TRUE(resume.next(r)); EXPECT_EQ(r.pos,records[1].pos); EXPECT_EQ(r.record.payload,records[1].record.payload);
     auto invalid=records[1].pos; invalid.record=999;
     EXPECT_THROW({JournalReader bad(root/"v1","BTC-USD",invalid); while(bad.next(r)) {}},std::runtime_error);
     capture::WriterConfig c; c.root=QString::fromStdString((root/"v2").string()); c.fsyncBlocks=0;
@@ -192,7 +194,8 @@ TEST(Roller, FeedFiltersProductsClocksAndLifecycle) {
     feed.onUpdates=[&](int64_t,int64_t,std::vector<recording::Level>){++updates;};
     feed.onInvalid=[&](int64_t,const std::string&){++invalid;};
     feed.onTrade=[&](const Trade& t){++trades;EXPECT_EQ(t.timestamp.time_since_epoch(),std::chrono::milliseconds(Epoch+6000));};
-    const auto apply=[&](int64_t ms,capture::Kind kind,std::string p){feed.apply({record(ms,kind,std::move(p)),{"BTC-USD","run",0,0},{},false,2});};
+    testsupport::SequenceStamp stamp;
+    const auto apply=[&](int64_t ms,capture::Kind kind,std::string p){feed.apply({stamp(record(ms,kind,std::move(p))),{"BTC-USD","run",0,0},{},false,2});};
     auto withBadTime=json::parse(snapshot());withBadTime["timestamp"]="";
     apply(0,capture::Kind::Frame,withBadTime.dump());
     apply(1000,capture::Kind::Frame,snapshot("ETH-USD"));
@@ -201,7 +204,7 @@ TEST(Roller, FeedFiltersProductsClocksAndLifecycle) {
     apply(4000,capture::Kind::BookInvalidated,"{\"product\":\"BTC-USD\"}");
     apply(5000,capture::Kind::Frame,update(0)); EXPECT_EQ(updates,1);
     apply(6000,capture::Kind::Frame,"{\"channel\":\"market_trades\",\"events\":[{\"trades\":[{\"product_id\":\"BTC-USD\",\"price\":\"100\",\"size\":\"1\"}]}]}");
-    apply(7000,capture::Kind::FrameReference,"{\"sequence_gaps\":0}");
+    apply(7000,capture::Kind::FrameReference,R"({"first_seq":0,"last_seq":4,"count":5,"sequence_gaps":0})");
     EXPECT_EQ(ticks,8);EXPECT_EQ(snaps,1);EXPECT_EQ(invalid,2);EXPECT_EQ(trades,1);EXPECT_EQ(time,Epoch+7000);
 }
 TEST(Roller, FeedSortsWholeTradeFramesAndDedupesResentSnapshots) {
@@ -225,7 +228,7 @@ TEST(Roller, FeedSortsWholeTradeFramesAndDedupesResentSnapshots) {
         {{"type","snapshot"},{"trades",json::array({later,newest,opaque,ten,two,one,foreign})}}})}};
     capture::WriterConfig config;config.root=temp.path();config.fsyncBlocks=0;
     {
-        capture::Writer writer(config,metadata());
+        testsupport::SequencedWriter writer(config,metadata());
         writer.append(record(0,capture::Kind::TransportUp,"{}"));
         writer.append(record(6000,capture::Kind::Frame,first.dump()));
         writer.append(record(7000,capture::Kind::TransportDown,"{}"));
@@ -264,7 +267,7 @@ TEST(Roller, FeedTradeIdWindowIsBoundedAndEvictsOldest) {
     constexpr size_t unique=2*capacity+3; // Exercise more than two full ring rotations.
     capture::WriterConfig config;config.root=temp.path();config.fsyncBlocks=0;
     {
-        capture::Writer writer(config,metadata());
+        testsupport::SequencedWriter writer(config,metadata());
         for(size_t start=1;start<=unique;start+=100) {
             auto trades=json::array();
             for(size_t id=start;id<=unique&&id<start+100;++id) trades.push_back(trade(id));
@@ -296,6 +299,7 @@ TEST(Roller, FeedTradeIdWindowIsBoundedAndEvictsOldest) {
     const auto copy=feed.tradeIds();
     auto blank=trade(0);blank["trade_id"]="";
     feed.apply({record(3000,capture::Kind::Frame,json({{"channel","market_trades"},
+        {"sequence_num",json::parse(input.record.payload).at("sequence_num").get<uint64_t>()+1},
         {"trades",json::array({trade(unique+1),blank,blank})}}).dump()),input.pos,input.metadata,false,input.version});
     EXPECT_EQ(emitted,unique+4); // Empty IDs never dedupe.
     EXPECT_EQ(copy,expected); // Independent of later input.
@@ -307,6 +311,7 @@ TEST(Roller, FeedTradeIdWindowIsBoundedAndEvictsOldest) {
     auto stateAfter=feed.exportState();
     EXPECT_EQ(stateAfter.at("lastLocal").get<int64_t>(),Epoch+3000);
     stateAfter["lastLocal"]=stateBefore.at("lastLocal");
+    stateAfter["continuity"]=stateBefore.at("continuity"); // the frame advanced the sequence
     EXPECT_EQ(stateAfter,stateBefore);
     EXPECT_EQ(stateBefore.size(),7u);
     JournalFeed restored("BTC-USD");restored.importState(stateBefore);
@@ -334,7 +339,7 @@ TEST(Roller, DryRunAndEofDoNotInventTime) {
     o.dryRun=false; roll(o); EXPECT_TRUE(files(o.outputRoot).empty());
     // A later snapshot must not change the dry-run day's initially derived grid.
     capture::WriterConfig cfg; cfg.root=QString::fromStdString((root/"eth").string());cfg.symbol="ETH-USD";cfg.fsyncBlocks=0;
-    capture::Writer writer(cfg,metadata("ETH-USD"));
+    testsupport::SequencedWriter writer(cfg,metadata("ETH-USD"));
     auto snap=json::parse(snapshot("ETH-USD"));
     snap["events"][0]["updates"][0]["price_level"]="100";
     snap["events"][0]["updates"][1]["price_level"]="102";
@@ -482,7 +487,7 @@ TEST(Roller, SilenceAcrossMidnightCommitsMinuteAndHour) {
     ASSERT_TRUE(temp.isValid()); const fs::path root=temp.path().toStdString();
     constexpr int64_t day=86'400'000;
     capture::WriterConfig cfg; cfg.root=QString::fromStdString((root/"raw").string()); cfg.fsyncBlocks=0;
-    capture::Writer writer(cfg,metadata());
+    testsupport::SequencedWriter writer(cfg,metadata());
     writer.append(record(day-120'000,capture::Kind::Frame,snapshot()));
     writer.append(record(day-30'000,capture::Kind::BookInvalidated,"{\"product\":\"BTC-USD\"}"));
     writer.append(record(day+120'000,capture::Kind::Frame,snapshot()));
@@ -625,8 +630,9 @@ TEST(Roller, FeedFlipsMakerSideToAggressorOnce) {
     feed.onTrade=[&](const Trade& t){sides.push_back(t.side);};
     const auto trade=[](const char* side){return json({{"channel","market_trades"},{"events",json::array({{{"trades",
         json::array({{{"product_id","BTC-USD"},{"price","100"},{"size","1"},{"side",side}}})}}})}}).dump();};
+    testsupport::SequenceStamp stamp;
     for(const auto* side:{"BUY","SELL","UNKNOWN"})
-        feed.apply({record(1000,capture::Kind::Frame,trade(side)),{"BTC-USD","run",0,0},{},false,2});
+        feed.apply({stamp(record(1000,capture::Kind::Frame,trade(side))),{"BTC-USD","run",0,0},{},false,2});
     EXPECT_EQ(sides,(std::vector<AggressorSide>{AggressorSide::Sell,AggressorSide::Buy,AggressorSide::Unknown}));
 }
 // The lead fork shares no store: it coexists with the history recorder's
@@ -667,7 +673,7 @@ TEST(Roller, ProvisionalAnchorStateIsRefusedAndRollFallsBack) {
     constexpr int64_t Minute=60'000;
     {
         capture::WriterConfig c; c.root=QString::fromStdString((root/"raw").string()); c.fsyncBlocks=0;
-        capture::Writer w(c,metadata());
+        testsupport::SequencedWriter w(c,metadata());
         w.append(record(13*Minute,capture::Kind::TransportUp,"{}"));
         w.append(record(13*Minute,capture::Kind::Frame,snapshot()));
         w.append(record(15*Minute,capture::Kind::Frame,update(1)));

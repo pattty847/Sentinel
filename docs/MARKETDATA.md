@@ -43,6 +43,18 @@ reconnected while its subscribe batch waits in that queue leaves the queue at
 once, so it cannot hold other products' subscribes behind its closing socket
 (Coinbase drops a socket with no subscribe within 5 s).
 
+Coinbase sequence continuity has one decision, `marketdata::SequenceContinuity`
+(rules in its header): a sequence is an integer in [0, 2^53]; after transport-up
+a v1 connection starts at 0 and every frame on every channel is the previous + 1;
+an entry without a known predecessor takes its first integer as a baseline;
+routed v2 product streams only increase and their receipts prove the skipped
+ranges; being a snapshot repairs nothing by itself: a rejected integer re-anchors
+the sequence and only a snapshot that continues it restores the book. A connection
+whose first sequence is above 0 is rejected; if the next connection with a
+frame also starts above 0, its first frame is accepted as an unanchored start.
+Journal replay (`JournalFeed`) and the capture verifier use it; live ingest
+adopts it next. Each consumer keeps its own recovery action.
+
 Sequence gaps, malformed messages/L2, provider errors, transport failure, inbound
 silence, and consumer resnapshot requests invalidate/reconnect only the affected
 product. Invalidation is ordered before later data callbacks; updates are withheld

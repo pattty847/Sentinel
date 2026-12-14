@@ -77,9 +77,14 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   applicable product-scoped validity markers invalidate observation. A discovered
   gap ends validity at the previous complete record's receive time. Only a new
   accepted snapshot restores it. V2 foreign events are filtered; kind-9 receipts
-  do not provide book updates. Receipts with sequence gaps invalidate the book.
-  A bad frame sequence invalidates that frame and re-anchors sequence tracking;
-  a subsequent consecutive snapshot can restore the book without TransportUp.
+  do not provide book updates. Every Coinbase frame and receipt is judged by
+  `marketdata/SequenceContinuity` (the rules are in its header; the capture
+  verifier uses the same validator, see `docs/MARKETDATA.md`). A rejected frame
+  (missing, malformed or out-of-domain sequence, non-zero first frame after
+  TransportUp, gap, duplicate, regression, receipt gap or mismatch) invalidates
+  the book and delivers neither book data nor trades. Its integer re-anchors the
+  sequence; a later snapshot that continues it restores the book without
+  TransportUp. Rejects are counted per reason (`JournalFeed::continuity()`).
 - `JournalFeed` shares snapshot/update/zero-size filtering in
   `marketdata/dispatch/BookParser.hpp`, and trade parsing in `MessageDispatcher`.
   Missing or parser-rejected timestamps use journal receive time. Live callers
@@ -119,7 +124,8 @@ snapshot position, its mid and its product metadata preserve daily grid
 provenance without needing to reopen the preceding day's snapshot file.
 Feed, book and recorder sections carry section version 2 and opaque bytes.
 The feed section carries JournalFeed continuity (run, connection, receive clock,
-sequence and anchored flag), the native-price durable book and connection state,
+anchored flag and, in Coinbase state version 3, the whole sequence validator
+state; older Coinbase feed states are cache misses), the native-price durable book and connection state,
 and the recorder's original output floor. The recorder section includes its
 quantized book as well as the complete integration state. The separate book
 section is reserved; the two existing book representations are

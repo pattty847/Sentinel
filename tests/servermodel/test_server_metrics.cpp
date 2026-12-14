@@ -7,6 +7,7 @@
 #include "servermodel/ServerDataModel.hpp"
 #include "capture/CaptureFanout.hpp"
 #include "roller/ShadowRoller.hpp"
+#include "../support/SequencedWriter.hpp"
 #include <chrono>
 #include <thread>
 #include <fstream>
@@ -260,7 +261,7 @@ struct RollerMetricsFixture {
     ServerConfig config;
     std::unique_ptr<ServerDataModel> model;
     std::unique_ptr<sentinel::capture::CaptureFanout> fanout;
-    std::vector<std::unique_ptr<sentinel::capture::Writer>> writers;
+    std::vector<std::unique_ptr<testsupport::SequencedWriter>> writers;
     std::unique_ptr<sentinel::roller::ShadowRoller> roller;
     const int64_t epoch = sentinel::roller::parseTime("2026-10-01T00:00:00Z");
 
@@ -294,7 +295,7 @@ struct RollerMetricsFixture {
             w.symbol = c.products[i];
             w.fsyncBlocks = 1;
             w.onJournal = [this, i](const auto& event) { fanout->publish(i, event); };
-            writers.push_back(std::make_unique<sentinel::capture::Writer>(w,
+            writers.push_back(std::make_unique<testsupport::SequencedWriter>(w,
                 nlohmann::json{{"product_metadata", {{"product_id", c.products[i]},
                     {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}}}}));
             const auto snapshot = nlohmann::json{

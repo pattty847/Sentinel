@@ -477,6 +477,6 @@ TEST(KalshiFeed, VenueChangesInvalidateIncludingAfterStateImport) {
         EXPECT_TRUE(seen.book.valid); EXPECT_EQ(seen.updates, 1u);
         EXPECT_EQ(seen.book.bids.size(), 1u);
         EXPECT_TRUE(seen.book.bids.contains(fromKalshi ? 100 : .56));
-        EXPECT_EQ(feed.exportState()["version"], fromKalshi ? 1 : 2);
+        EXPECT_EQ(feed.exportState()["version"], fromKalshi ? 3 : 2);
     }
 }

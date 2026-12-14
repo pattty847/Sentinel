@@ -1,6 +1,6 @@
 {
   "base": "6910fc11",
-  "capture": "Unmodified base mac-clang sentinel-roll, anchors enabled, both checked-in captures; SHA-256 of complete files, no normalization.",
+  "capture": "Unmodified base mac-clang sentinel-roll, anchors enabled, both checked-in captures; SHA-256 of complete files, no normalization. HMC2 and roller.json are the base bytes; anchor hashes were regenerated once for the Coinbase feed state version 3 (sequence validator state).",
   "runs": [
     {
       "fixture": "btc-prefix.rawl2",
@@ -19,10 +19,10 @@
       "to": "2026-10-01T16:00:00Z",
       "configHash": 18293455670244139256,
       "sha256": {
-        "BTC-USD/anchors/2026-10-01/1500.anchor": "d2e291e334e5d12d97d7f06d0d6f4af3f6a96e189d7facd94cdc8140dd63b2c7",
-        "BTC-USD/anchors/2026-10-01/1515.anchor": "8a2bf95eb6538f85ab1fd38ab461354d9ab8330940983f91a3da3749bf141528",
-        "BTC-USD/anchors/2026-10-01/1530.anchor": "0329a08923109651f85382652bb6bf74da7424df07ba5b30e00c5c35669c28eb",
-        "BTC-USD/anchors/2026-10-01/1545.anchor": "647ddcf294b1c9b0ab647a99ecd52964c522db0c2174206874bf07c6fa5a81d2",
+        "BTC-USD/anchors/2026-10-01/1500.anchor": "7d567f14a8a70e5bdf6a174de00d343202074c3a5090a1362bf8da848db02d0f",
+        "BTC-USD/anchors/2026-10-01/1515.anchor": "34e74b32130e6ec8ecd06fe982415296cb295dfbf1ed1a78e44832b63b7d9483",
+        "BTC-USD/anchors/2026-10-01/1530.anchor": "814658a042e8f21e5872f0c40e990dd5c4063bcdcb5d2d3229f58986be280b2d",
+        "BTC-USD/anchors/2026-10-01/1545.anchor": "10ea4fc64a5747e3f238c82c3b63b28374d30091c45735b9aaa784793db3d5ff",
         "BTC-USD/deep-3600000/2026-10-01.hmc2": "512038ad1e690956439ac99d28d76e4fb70b21168eae1112bd0d277b368cba80",
         "BTC-USD/deep-60000/2026-10-01.hmc2": "cacddbf1443d549d0274ec7f385fe346bfebf5aeb6dc1c7e20b49ef7949a9d48",
         "BTC-USD/near-60000/2026-10-01.hmc2": "8edd26cee7b1cb4ed8f16793e0b08599a98dd5011619d71b9839874a890965f7",
