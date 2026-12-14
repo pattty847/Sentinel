@@ -2,7 +2,9 @@
 // One chart's heatmap settings: the single source of truth (S6c). The settings
 // dialog, the toolbar tick selector, the telemetry dock and the Agent API all
 // change settings through apply(); every listener (the chart, the widgets)
-// follows changed(). GUI thread only; no per-frame use.
+// follows changed(). GUI thread only; no per-frame use. Every mutation and every
+// persistence entry refuses (logs, changes nothing) when called off the model's
+// thread; another thread asks through requestApply(). Reads are unchecked.
 //
 // Persistence goes through HeatmapSettingsStore: heatmap/<chartId>/... per chart,
 // layouts/<name>/heatmap/<chartId>/ for named workspaces only (never
@@ -50,6 +52,8 @@ public:
     // A partial settings patch (the Agent API schema). persist=false changes this
     // process only. Returns the S6a validation error (nothing changes) or empty.
     QString apply(const QJsonObject &patch, bool persist = true);
+    // The only entry any thread may call: queues apply() onto this model's thread.
+    void requestApply(const QJsonObject &patch, bool persist = true);
     // Restores the listed keys to their configured defaults (persisted).
     QString resetKeys(const QStringList &keys);
     // Forget this context's choice; its layer resolves the reference default.
@@ -78,6 +82,7 @@ signals:
     void manualTickReset();
 
 private:
+    bool onOwnerThread(const char *what) const { return onOwningThread(thread(), what); }
     void refreshCurrentPrice();
     HeatmapSettingsStore &store_;
     QString chartId_;

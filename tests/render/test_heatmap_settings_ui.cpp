@@ -78,6 +78,8 @@
 #include <QTimer>
 #include <gtest/gtest.h>
 #include <array>
+#include <functional>
+#include <thread>
 #include "render/TradeBubbleNode.hpp"
 #include "render/TradeBubbleOverlayItem.hpp"
 #include "chart/layers/ChartStack.hpp"
@@ -294,6 +296,69 @@ TEST(HeatmapSettingsModelTest, PersistsPerChart) {
     EXPECT_FALSE(main.apply({{"palettePreset", "Nope"}}).isEmpty());
     EXPECT_EQ(changed.count(), 0);
     EXPECT_EQ(main.settings().palettePreset, "Ocean");
+}
+
+// One writer: settings change on the model's own thread. A worker that calls in
+// directly is refused (nothing changes, nothing is persisted, nothing is
+// published); a worker that asks through requestApply() is applied once, on the
+// owning thread.
+template <class F> auto onWorker(F &&f) {
+    std::invoke_result_t<F> result{};
+    std::thread worker([&] { result = f(); });
+    worker.join();
+    return result;
+}
+
+TEST(HeatmapSettingsModelTest, WorkerThreadDirectMutationIsRefusedAndChangesNothing) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    model.selectSymbol("ETH-USD");
+    ASSERT_TRUE(model.apply({{"opacity", 0.5}}).isEmpty());
+    const auto before = model.settings();
+    const auto keysBefore = t.keys();
+    QSignalSpy changed(&model, &HeatmapSettingsModel::changed);
+    QSignalSpy budgetsChanged(&model, &HeatmapSettingsModel::budgetsChanged);
+    auto budgets = model.budgets();
+    budgets.decodedChunks += 8 * MiB;
+    budgets.cpuCeiling += 8 * MiB;
+
+    EXPECT_FALSE(onWorker([&] { return model.apply({{"opacity", 0.25}, {"crossfadeMs", 0}}, true); }).isEmpty());
+    EXPECT_FALSE(onWorker([&] { return model.apply({{"opacity", 0.25}}, false); }).isEmpty());
+    EXPECT_FALSE(onWorker([&] { return model.resetKeys({"opacity"}); }).isEmpty());
+    EXPECT_FALSE(onWorker([&] { return model.setBudgets(budgets); }).isEmpty());
+    EXPECT_FALSE(onWorker([&] { return model.resetManualTick(); }).isEmpty());
+    EXPECT_FALSE(onWorker([&] { return model.resetSensitivityToAuto(); }).isEmpty());
+    onWorker([&] { model.selectSymbol("BTC-USD"); return 0; });
+    onWorker([&] { model.notePrice("ETH-USD", 3'000); return 0; });
+    onWorker([&] { model.noteVisibleLiquidity("ETH-USD", 1.0, 100.0); return 0; });
+    onWorker([&] { model.saveLayout("desk"); return 0; });
+    onWorker([&] { model.restoreLayout("desk"); return 0; });
+    // The store refuses a direct write too.
+    EXPECT_FALSE(onWorker([&] { return t.store.saveManualTick("ETH-USD", 60'000, 5); }));
+    EXPECT_FALSE(onWorker([&] { return t.store.saveSensitivity("ETH-USD", {1.0, 100.0}); }));
+
+    EXPECT_EQ(model.settings(), before);
+    EXPECT_EQ(model.activeSymbol(), "ETH-USD");
+    EXPECT_EQ(t.reload().opacity, 0.5);
+    EXPECT_EQ(t.keys(), keysBefore);
+    EXPECT_EQ(changed.count(), 0);
+    EXPECT_EQ(budgetsChanged.count(), 0);
+}
+
+TEST(HeatmapSettingsModelTest, WorkerRequestIsAppliedOnTheOwningThreadAndPublishesOnce) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    QSignalSpy changed(&model, &HeatmapSettingsModel::changed);
+    std::thread::id publishedOn;
+    QObject::connect(&model, &HeatmapSettingsModel::changed, &model, [&] { publishedOn = std::this_thread::get_id(); });
+    onWorker([&] { model.requestApply({{"opacity", 0.25}}); return 0; });
+    EXPECT_EQ(changed.count(), 0); // queued, not applied on the worker
+    EXPECT_NE(model.settings().opacity, 0.25);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(changed.count(), 1);
+    EXPECT_EQ(model.settings().opacity, 0.25);
+    EXPECT_EQ(t.reload().opacity, 0.25);
+    EXPECT_EQ(publishedOn, std::this_thread::get_id());
 }
 
 TEST(HeatmapSettingsModelTest, CurrencySymbolDefaultsOffAndCanBePatched) {

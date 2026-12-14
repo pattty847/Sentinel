@@ -1,12 +1,14 @@
 #include "HeatmapSettingsModel.hpp"
 #include "SentinelLogging.hpp"
 #include <QDateTime>
+#include <QMetaObject>
 #include <algorithm>
 #include <cmath>
 #include <utility>
 
 namespace heatmap {
 namespace {
+QString offThreadError() { return QStringLiteral("Heatmap settings change only on the GUI thread"); }
 constexpr double kBtcReferenceUsd = 100'000.0;
 constexpr double kAutoLowUsd = 0.05 * kBtcReferenceUsd;
 constexpr double kAutoHighUsd = 50.0 * kBtcReferenceUsd;
@@ -54,6 +56,7 @@ HeatmapSettingsModel::HeatmapSettingsModel(HeatmapSettingsStore &store, QString 
 }
 
 void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
+    if (!onOwnerThread("selectSymbol")) return;
     if (activeSymbol_ == symbol) return;
     const bool inheritPendingEdit = activeSymbol_.empty() && userEditedRange_;
     const double pendingMin = settings_.sensitivityMin, pendingMax = settings_.sensitivityMax;
@@ -83,6 +86,7 @@ void HeatmapSettingsModel::selectSymbol(const std::string &symbol) {
 }
 
 void HeatmapSettingsModel::notePrice(const std::string &symbol, double price) {
+    if (!onOwnerThread("notePrice")) return;
     if (activeSymbol_ != symbol || !std::isfinite(price) || price <= 0) return;
     currentPrice_ = price;
     if (settings_.sensitivityReady) return;
@@ -101,6 +105,7 @@ void HeatmapSettingsModel::refreshCurrentPrice() {
 }
 
 void HeatmapSettingsModel::noteVisibleLiquidity(const std::string &symbol, double lo, double hi) {
+    if (!onOwnerThread("noteVisibleLiquidity")) return;
     if (symbol != activeSymbol_ || symbol.empty() || activeRangeSaved_ || userEditedRange_ ||
         !std::isfinite(lo) || !std::isfinite(hi) || lo <= 0 || hi <= lo) return;
     refreshCurrentPrice();
@@ -116,6 +121,7 @@ void HeatmapSettingsModel::noteVisibleLiquidity(const std::string &symbol, doubl
 }
 
 QString HeatmapSettingsModel::resetSensitivityToAuto() {
+    if (!onOwnerThread("resetSensitivityToAuto")) return offThreadError();
     refreshCurrentPrice();
     if (activeSymbol_.empty()) return QStringLiteral("Waiting for a symbol");
     store_.removeSensitivity(activeSymbol_);
@@ -138,6 +144,7 @@ QString HeatmapSettingsModel::resetSensitivityToAuto() {
 }
 
 QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
+    if (!onOwnerThread("apply")) return offThreadError();
     const Context context = context_ ? context_() : Context{};
     const bool rangeEdited = patch.contains("sensitivityMin") || patch.contains("sensitivityMax");
     if (rangeEdited && persist) refreshCurrentPrice();
@@ -163,7 +170,15 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
     return {};
 }
 
+void HeatmapSettingsModel::requestApply(const QJsonObject &patch, bool persist) {
+    QMetaObject::invokeMethod(this, [this, patch, persist] {
+        if (const auto error = apply(patch, persist); !error.isEmpty())
+            sLog_Warning("Heatmap settings request refused chart=" << chartId_ << " error=" << error);
+    }, Qt::QueuedConnection);
+}
+
 QString HeatmapSettingsModel::resetManualTick() {
+    if (!onOwnerThread("resetManualTick")) return offThreadError();
     const Context context = context_ ? context_() : Context{};
     if (context.symbol.empty() || context.tfMs <= 0) return QStringLiteral("Waiting for a symbol and timeframe");
     store_.removeManualTick(context.symbol, context.tfMs);
@@ -172,6 +187,7 @@ QString HeatmapSettingsModel::resetManualTick() {
 }
 
 QString HeatmapSettingsModel::resetKeys(const QStringList &keys) {
+    if (!onOwnerThread("resetKeys")) return offThreadError();
     const auto defaults = settingsJson(defaultSettings());
     QJsonObject patch;
     for (const auto &key : keys)
@@ -180,9 +196,13 @@ QString HeatmapSettingsModel::resetKeys(const QStringList &keys) {
     return apply(patch, true);
 }
 
-void HeatmapSettingsModel::saveLayout(const QString &name) { store_.saveLayout(name, chartId_, defaults_); }
+void HeatmapSettingsModel::saveLayout(const QString &name) {
+    if (!onOwnerThread("saveLayout")) return;
+    store_.saveLayout(name, chartId_, defaults_);
+}
 
 void HeatmapSettingsModel::restoreLayout(const QString &name) {
+    if (!onOwnerThread("restoreLayout")) return;
     if (name == QLatin1String("_last_session")) return; // live per-chart settings win (INV-088)
     auto next = settings_;
     store_.restoreLayoutInto(name, chartId_, next, defaults_);
@@ -207,6 +227,7 @@ HeatmapBudgets HeatmapSettingsModel::defaultBudgets() const {
 }
 
 QString HeatmapSettingsModel::setBudgets(const HeatmapBudgets &requested) {
+    if (!onOwnerThread("setBudgets")) return offThreadError();
     auto b = requested;
     b.gpuPerChart = budgets_.gpuPerChart; // per chart: gpuCapBytes in the chart settings
     if (const auto error = validateBudgets(b); !error.isEmpty()) return error;
