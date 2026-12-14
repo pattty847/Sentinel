@@ -227,27 +227,15 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
 }
 
-// The line takes the forming candle's close in the same GUI event that moves the candle,
-// never re-deriving it from trades: the server decides which trade closes a bucket.
-// Live bars only (seq > 0: history pages are not the forming candle), never an older one.
-void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t dirtyStart, int64_t dirtyEnd) {
-  auto& session = controller_.session();
-  const auto* candles = controller_.priceFitter().candleSource();
-  if (!candles || !candles->available() || symbol != session.symbol || timeframeMs != session.timeframeMs ||
-      dirtyEnd <= dirtyStart)
-    return;
-  auto& bars = controller_.priceFitter().scratchBars();
-  candles->visibleBars(symbol, timeframeMs, dirtyStart, dirtyEnd, bars);
-  const double before = session.linePrice();
-  auto& line = session.lineCandle;
-  for (const auto& bar : bars) {
-    if (bar.seq <= 0 || !std::isfinite(bar.close) || !(bar.close > 0)) continue;
-    if (line.timeframeMs == timeframeMs &&
-        (bar.timeStartMs < line.startMs || (bar.timeStartMs == line.startMs && bar.seq < line.seq)))
-      continue;
-    line = {timeframeMs, bar.timeStartMs, bar.seq, bar.close};
-  }
-  if (session.linePrice() != before) emit updateRequested();
+// A change of the shown stream's candles asks for a frame when it moves the line, in the
+// same GUI event that moves the drawn candle. The line keeps no candle state of its own:
+// the frame reads it from the buffer (ChartViewController::linePrice).
+void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
+  if (symbol != controller_.session().symbol || timeframeMs != controller_.session().timeframeMs) return;
+  const double price = controller_.linePrice();
+  if (price == lineAsked_) return;
+  lineAsked_ = price;
+  emit updateRequested();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

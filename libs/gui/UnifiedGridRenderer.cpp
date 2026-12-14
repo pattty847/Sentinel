@@ -193,7 +193,7 @@ void UnifiedGridRenderer::onTradeReceived(const Trade &trade) {
   if (chartSymbol && m_bubbles.append(trade)) update(); // Qt coalesces trade bursts into one scene synchronization
   m_view->livePlacement().onTrade(trade.product_id, trade.price,
       std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count());
-  if (chartSymbol && m_layers.priceLine.needsFrame(m_view->session().linePrice())) update();
+  if (chartSymbol && m_layers.priceLine.needsFrame(m_view->linePrice())) update();
 }
 
 void UnifiedGridRenderer::setLiveBook(const LiveOrderBook& book) {

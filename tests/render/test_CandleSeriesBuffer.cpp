@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
 #include "datasources/CandleSeriesBuffer.hpp"
+#include "chart/core/ChartViewController.hpp"
+#include "chart/core/PublishedFrame.hpp"
+#include "chart/shell/CandleBufferSource.hpp"
 #include "datasources/RemoteGridDataSource.hpp"
 #include "datasources/CandleBackfillState.hpp"
 #include <QCoreApplication>
@@ -577,4 +580,123 @@ TEST(CandleSeriesBuffer, ApproxMemoryCountsTheFullRingOfEachSeries) {
     EXPECT_EQ(memory.bars, 3u);
     EXPECT_GE(memory.ringSlots, 20'000u + 60'000u);
     EXPECT_EQ(memory.ringBytes, memory.ringSlots * sizeof(Bar));
+}
+
+// The price line reads the forming candle from the real buffer at frame time
+// (ChartViewController::linePrice); it keeps no copy, so every buffer lifecycle event is
+// seen at the next frame without its own reset path.
+
+namespace {
+struct LineEnvironment final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
+    bool attached() const override { return true; }
+    chart::SurfaceFacts surface() const override { return {100, 80, 2}; }
+    double drawnTick() const override { return 2; }
+    double priceScale() const override { return 100; }
+    bool priceScaleCurrent() const override { return true; }
+    chart::SpanLimits limits() const override { return {}; }
+    int64_t liveAnchorMs() const override { return 0; }
+    int64_t liveOpenEndMs() const override { return 0; }
+    int64_t oldestAvailableMs() const override { return 0; }
+    double recentMidPrice() const override { return 0; }
+    std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
+    int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 400; }
+    void setView(const heatmap::gpu::ViewWindow&, bool) override {}
+};
+
+struct LineReadsTheBuffer : testing::Test {
+    LineEnvironment env;
+    chart::PublishedFrame published;
+    chart::ChartViewController c{env, env, env, published};
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    int64_t seq = 0;
+    std::function<int64_t()> clock = [] { return int64_t(1'796'083'201'875); };
+    void SetUp() override {
+        c.session().timeframeMs = kTfMs;
+        c.session().setSymbol(kSym);
+        c.viewPtr()->setAutoPriceScale(false);
+        c.viewPtr()->setViewportSize(100, 80);
+        c.viewPtr()->setViewport(0, 10 * kTfMs, 80, 120);
+        source.setBuffer(&buffer);
+        c.priceFitter().setCandleSource(&source);
+        // As the shell wires it (UnifiedGridRenderer::setCandleBuffer).
+        QObject::connect(&buffer, &CandleSeriesBuffer::candlesDirty, &c,
+                         [this](const QString& s, int64_t tf, qint64 a, qint64 b) { c.candlesDirty(s, tf, a, b); });
+    }
+    double line() { return c.frameInputs({0, 0, 100, 80}, 2, kTfMs, clock, {true, true, true}).linePrice; }
+    void live(qint64 minute, double close) { buffer.applyUpdate(kSym, kTfMs, bar(minute, close, false), ++seq, false); }
+    void trade(double price, qint64 ms) { c.livePlacement().onTrade(kSym.toStdString(), price, ms); }
+};
+} // namespace
+
+TEST_F(LineReadsTheBuffer, AReconnectResetThenTheSameBucketAtSeqOneMovesTheLine) {
+    trade(100, 5 * 60'000 + 1);
+    for (int i = 0; i < 20; ++i) live(5, 101);
+    EXPECT_DOUBLE_EQ(line(), 101);
+    buffer.resetSequences(); // the reconnect (CandleStreamController::onConnected): no dirty signal
+    EXPECT_DOUBLE_EQ(line(), 100) << "no live bar until the new stream's first update: the newest trade";
+    seq = 0;
+    live(5, 103); // seq 1, the same bucket
+    EXPECT_DOUBLE_EQ(line(), 103);
+}
+
+TEST_F(LineReadsTheBuffer, ARemovedBufferFallsBackToTheNewestTrade) {
+    trade(100, 5 * 60'000 + 1);
+    live(5, 101);
+    EXPECT_DOUBLE_EQ(line(), 101);
+    c.priceFitter().setCandleSource(nullptr); // setCandleBuffer(nullptr)
+    trade(102, 5 * 60'000 + 2);
+    EXPECT_DOUBLE_EQ(line(), 102);
+}
+
+TEST_F(LineReadsTheBuffer, AReplacedBufferIsReadAtOnce) {
+    live(5, 101);
+    EXPECT_DOUBLE_EQ(line(), 101);
+    CandleSeriesBuffer other;
+    other.applyUpdate(kSym, kTfMs, bar(5, 110, false), 1, false);
+    chart::CandleBufferSource otherSource;
+    otherSource.setBuffer(&other);
+    c.priceFitter().setCandleSource(&otherSource);
+    EXPECT_DOUBLE_EQ(line(), 110);
+}
+
+// Contract: the line is the drawn forming close. When the server holds candle updates back
+// (its throttle) while trades continue, the line waits with the candle, never leads it.
+TEST_F(LineReadsTheBuffer, CandleDeliveryPausingWhileTradesContinueHoldsTheDrawnClose) {
+    live(5, 101);
+    trade(102, 5 * 60'000 + 10);
+    trade(103, 5 * 60'000 + 20);
+    EXPECT_DOUBLE_EQ(line(), 101);
+}
+
+TEST_F(LineReadsTheBuffer, AHistoryPageWhileLiveKeepsTheLiveClose) {
+    live(5, 101);
+    buffer.applyHistory(kSym, kTfMs, {bar(3, 90, true), bar(4, 91, true), bar(5, 92, true)}, 3 * 60'000, 6 * 60'000);
+    EXPECT_DOUBLE_EQ(line(), 101);
+}
+
+TEST_F(LineReadsTheBuffer, ABucketRolloverAndALateUpdateOfThePreviousBucket) {
+    live(5, 101);
+    live(6, 102);
+    EXPECT_DOUBLE_EQ(line(), 102);
+    live(5, 95); // the previous bucket's late update: the buffer's newest bar is still 6
+    EXPECT_DOUBLE_EQ(line(), 102);
+}
+
+TEST_F(LineReadsTheBuffer, ASelectionResetLeavesNoCloseOfThePreviousStream) {
+    trade(100, 5 * 60'000 + 1);
+    live(5, 101);
+    buffer.resetSeriesForSelection(kSym, kTfMs); // a symbol or timeframe selection
+    EXPECT_DOUBLE_EQ(line(), 100);
+}
+
+TEST_F(LineReadsTheBuffer, OnlyAChangedLineAsksForAFrame) {
+    trade(100, 5 * 60'000 + 1); // the first price seeds the view (its own request)
+    int requests = 0;
+    QObject::connect(&c.livePlacement(), &chart::LivePlacement::updateRequested, [&] { ++requests; });
+    live(5, 101);
+    live(5, 101); // a volume-only update
+    EXPECT_EQ(requests, 1);
+    live(5, 102);
+    EXPECT_EQ(requests, 2);
 }

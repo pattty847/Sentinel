@@ -60,8 +60,7 @@ public:
     void setLiveBookTop(double bestBid, double bestAsk);
     static bool matchesUtf8Product(QStringView symbol, std::string_view product);
     void onTrade(const std::string& product, double price, int64_t timeMs);
-    // The newest live bar of the shown stream in the changed range sets the line's candle.
-    void candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t dirtyStart, int64_t dirtyEnd);
+    void candlesDirty(const QString& symbol, int64_t timeframeMs);
     void resize(double width);
     // A symbol switch ends an untouched seed: the new symbol inherits a placed view, so
     // a resize keeps its window and a timeframe switch keeps its columns.
@@ -92,6 +91,7 @@ private:
     std::unique_ptr<ILivePlacementTimer> bootstrapTimer_;
     std::function<qint64()> clock_;
     TimerFactory timerFactory_;
+    double lineAsked_ = 0; // the line price a candle change last asked a frame for
     std::function<bool(double)> applyPriceCarry_ = [](double) { return false; };
 };
 } // namespace chart

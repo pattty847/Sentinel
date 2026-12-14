@@ -1,5 +1,6 @@
 #include "chart/core/ChartViewController.hpp"
 #include "render/FrameContextBuilder.hpp"
+#include <cmath>
 
 namespace chart {
 
@@ -13,10 +14,18 @@ FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, i
     inputs.camera.raster = camera_.rasterInputs(inputs.context.viewport, 0, {bounds.width(), bounds.height(), dpr});
     inputs.camera.glide = glide_;
     inputs.timeframeMs = session_.timeframeMs;
-    inputs.linePrice = session_.linePrice();
+    inputs.linePrice = linePrice();
     return inputs;
 }
 
+double ChartViewController::linePrice() const {
+    const auto* candles = priceFitter_.candleSource();
+    CandleBar bar;
+    if (candles && candles->available() && candles->newestBar(session_.symbol, session_.timeframeMs, bar) &&
+        bar.seq > 0 && std::isfinite(bar.close) && bar.close > 0)
+        return bar.close;
+    return session_.tradePrice;
+}
 
 namespace {
 struct LivePricePolicy {

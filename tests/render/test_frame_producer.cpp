@@ -199,6 +199,13 @@ struct CandleFake final : chart::ICandleSource {
             if (bar.timeStartMs >= start && bar.timeStartMs <= end) out.push_back(bar);
     }
     int64_t oldestTimeMs(const QString&, int64_t) const override { return 0; }
+    bool newestBar(const QString& symbol, int64_t tf, chart::CandleBar& out) const override {
+        const auto it = series.find({symbol, tf});
+        if (it == series.end() || it->second.empty()) return false;
+        out = *std::max_element(it->second.begin(), it->second.end(),
+                                [](const auto& a, const auto& b) { return a.timeStartMs < b.timeStartMs; });
+        return true;
+    }
 };
 
 // The server's two streams for one chart: the forming candle (TimeframeAggregator: its close
@@ -311,24 +318,6 @@ TEST_F(LineFromCandleTest, ASymbolSwitchLeavesNoCloseOfThePreviousStream) {
     EXPECT_DOUBLE_EQ(line(), 3000);
     candle(1500, 3001, true, "ETH-USD");
     EXPECT_DOUBLE_EQ(line(), 3001);
-}
-
-TEST_F(LineFromCandleTest, ATimeframeSwitchLeavesNoCloseOfThePreviousStream) {
-    fill(1500, 101.5, 1550);
-    trade(102.0, 1560); // the newest trade; the 100 ms candle has not caught up
-    EXPECT_DOUBLE_EQ(line(), 101.5);
-    controller.setTimeframe(1000);
-    EXPECT_DOUBLE_EQ(line(), 102.0) << "no 1 s candle yet: the newest trade";
-    candle(1000, 102.0);
-    EXPECT_DOUBLE_EQ(line(), 102.0);
-    candle(1000, 103.0);
-    controller.setTimeframe(100); // back
-    EXPECT_DOUBLE_EQ(line(), 102.0);
-    fill(1500, 101.5, 1570);
-    controller.setTimeframe(1000);
-    controller.setTimeframe(100); // away and back before any 1 s candle: 101.5 is stale
-    trade(102.5, 1580);
-    EXPECT_DOUBLE_EQ(line(), 102.5) << "the newest trade until this stream's next candle";
 }
 
 TEST_F(LineFromCandleTest, OnlyAChangedLineAsksForAFrame) {

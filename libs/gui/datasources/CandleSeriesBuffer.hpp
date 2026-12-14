@@ -61,6 +61,8 @@ public:
     const CandleCoverage* coverage(const QString& symbol, int64_t timeframeMs) const;
 
     qint64 oldestTimeMs(const QString& symbol, int64_t timeframeMs) const;
+    // The newest bar by start time; false when the series is empty. Does not allocate.
+    bool newestBar(const QString& symbol, int64_t timeframeMs, CandleBar& out) const;
     bool historyCapacityReached(const QString& symbol, int64_t timeframeMs) const;
 
     bool getVisibleSlice(const QString& symbol,

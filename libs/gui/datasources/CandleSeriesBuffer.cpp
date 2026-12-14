@@ -279,6 +279,13 @@ qint64 CandleSeriesBuffer::oldestTimeMs(const QString& symbol, int64_t timeframe
     return it == m_series.end() || it->second.count == 0 ? 0 : getAt(it->second, 0).timeStartMs;
 }
 
+bool CandleSeriesBuffer::newestBar(const QString& symbol, int64_t timeframeMs, CandleBar& out) const {
+    const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
+    if (it == m_series.end() || it->second.count == 0) return false;
+    out = getAt(it->second, it->second.count - 1);
+    return true;
+}
+
 bool CandleSeriesBuffer::historyCapacityReached(const QString& symbol, int64_t timeframeMs) const {
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     return it != m_series.end() && it->second.count == it->second.capacity;

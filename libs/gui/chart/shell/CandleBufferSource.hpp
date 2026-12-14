@@ -12,6 +12,9 @@ public:
                      std::vector<CandleBar>& out) const override {
         if (buffer_) buffer_->getVisibleSlice(symbol, tfMs, start, end, out);
     }
+    bool newestBar(const QString& symbol, int64_t tfMs, CandleBar& out) const override {
+        return buffer_ && buffer_->newestBar(symbol, tfMs, out);
+    }
     int64_t oldestTimeMs(const QString& symbol, int64_t tfMs) const override {
         return buffer_ ? buffer_->oldestTimeMs(symbol, tfMs) : 0;
     }

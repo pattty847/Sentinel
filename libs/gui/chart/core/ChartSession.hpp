@@ -15,25 +15,12 @@ struct ChartSession {
     double lastTrade = 0.0;
     int64_t lastTradeMs = 0; // newest accepted trade of this symbol; zero until the first trade
     // The newest accepted trade's price (lastTradeMs: strictly newer exchange time only,
-    // never an older or replayed trade). lastTrade (any delivered trade) is not it.
+    // never an older or replayed trade): the price line's fallback when no live forming
+    // candle exists (ChartViewController::linePrice). lastTrade (any delivered trade) is not it.
     double tradePrice = 0.0;
-    // The forming candle of the shown stream: the newest live bar (server seq > 0) of
-    // this symbol at lineCandle.timeframeMs. Reset by a symbol or timeframe switch.
-    struct LineCandle {
-        int64_t timeframeMs = 0, startMs = 0, seq = 0;
-        double close = 0.0;
-    } lineCandle;
-    // The live price line: the forming candle's close whenever one exists, so the line and
-    // the candle are one value from one source (the server picks which trade closes it);
-    // before the first live candle of the stream, the newest trade. It stays across a
-    // disconnect and reconnect like the last candle's close.
-    double linePrice() const {
-        return lineCandle.timeframeMs == timeframeMs && lineCandle.close > 0 ? lineCandle.close : tradePrice;
-    }
     void setSymbol(const QString& next) {
         symbol = next;
         bookMid = lastTrade = tradePrice = 0.0;
-        lineCandle = {};
         bookMidValid = false;
         lastTradeMs = 0;
     }
