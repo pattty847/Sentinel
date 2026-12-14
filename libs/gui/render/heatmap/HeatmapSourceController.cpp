@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <deque>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -211,7 +212,7 @@ struct SpanSourceCache::State {
     std::unordered_map<SpanSourceKey, Claim, SpanSourceKeyHash> claims;
     size_t claimedBytes = 0, reservedBytes = 0, liveJobs = 0;
     std::map<std::pair<SpanId, std::string>, Hint> hints;
-    std::map<std::tuple<std::string, std::string, int64_t>, Hint> recentHints;
+    std::map<std::tuple<std::string, std::string, int64_t>, std::deque<Hint>> recentHints;
     std::vector<HeatmapSourceController *> controllers;
     // Set-based CPU ledger: each chunk counts once however many owners (chart
     // commitments, running jobs) reference it.
@@ -347,10 +348,19 @@ void SpanSourceCache::resizeLiveReservation(const HeatmapSourceController *self,
 size_t SpanSourceCache::pinnedBytes() const { return state_->claimedBytes + state_->reservedBytes; }
 SpanSourceCache::Hint SpanSourceCache::hint(const SpanId &span, const std::string &source, bool useRecent) const {
     const auto it = state_->hints.find({span, source});
-    if (it != state_->hints.end()) return it->second;
-    if (!useRecent) return {};
+    Hint out = it == state_->hints.end() ? Hint{} : it->second;
+    if (!useRecent) return out;
     const auto recent = state_->recentHints.find({span.symbol, source, span.tfMs});
-    return recent == state_->recentHints.end() ? Hint{} : recent->second;
+    Hint fallback;
+    if (recent != state_->recentHints.end()) for (const auto &hint : recent->second) {
+        fallback.bytes = std::max(fallback.bytes, hint.bytes);
+        fallback.uploadBytes = std::max(fallback.uploadBytes, hint.uploadBytes);
+        fallback.prefixBytes = std::max(fallback.prefixBytes, hint.prefixBytes);
+    }
+    if (!out.bytes) out.bytes = fallback.bytes;
+    if (!out.uploadBytes) out.uploadBytes = fallback.uploadBytes;
+    if (!out.prefixBytes) out.prefixBytes = fallback.prefixBytes;
+    return out;
 }
 SpanSourceCache::Stats SpanSourceCache::stats() const {
     auto out = state_->stats;
@@ -577,9 +587,24 @@ bool SpanSourceCache::request(SpanSourceInput input, int priority, size_t reserv
                 s.uploaded.erase(key); // a new image (a rebuild after a loss)
                 if (!key.progressEndMs) s.lru.insert(key, build, build->bytes);
                 s.live[key] = build;
-                if (!key.progressEndMs) {
-                    s.hints[{key.span, key.source}] = {build->bytes, build->uploadBytes};
-                    s.recentHints[{key.span.symbol, key.source, key.span.tfMs}] = {build->bytes, build->uploadBytes};
+                auto &hint = s.hints[{key.span, key.source}];
+                if (key.progressEndMs) {
+                    // Reserve the complete sealed prefix before admitting another
+                    // hour. Remember it after refusal so readmission cannot restart
+                    // the same underestimated span forever.
+                    const auto first = recording::floorDiv(std::max(key.span.startMs(), key.availableStartMs), kHourMs);
+                    const auto last = recording::floorDiv(std::min(key.span.endMs(), key.availableEndMs) - 1, kHourMs);
+                    size_t pieceBytes = 0;
+                    for (const auto &piece : build->pieces) pieceBytes = std::max(pieceBytes, sparseBytes(*piece));
+                    const size_t count = size_t(std::max<int64_t>(0, last - first));
+                    hint.prefixBytes = std::max({hint.prefixBytes, build->bytes,
+                        sizeof(SpanSourceBuild) + count * (pieceBytes + sizeof(build->pieces.front()))});
+                } else {
+                    hint.bytes = build->bytes;
+                    hint.uploadBytes = build->uploadBytes;
+                    auto &recent = s.recentHints[{key.span.symbol, key.source, key.span.tfMs}];
+                    recent.push_back(hint);
+                    if (recent.size() > 8) recent.pop_front();
                     if (s.recentHints.size() > 4096) s.recentHints.clear();
                 }
                 if (s.hints.size() > 16384) s.hints.clear(); // size hints only; rebuilt on demand
@@ -1565,7 +1590,14 @@ HeatmapSourceController::SourceNeed HeatmapSourceController::incrementalNeed(
         }
         return true;
     };
-    if (source.ready && ((isRetained(slot.plan.rank.tier) && !source.lostRebuild) || current(source.ready->key))) {
+    // Previous-timeframe pictures stay frozen, including missing sources and
+    // open inputs. Only explicit GPU loss authorizes retained work.
+    if (isRetained(slot.plan.rank.tier) && !source.lostRebuild) {
+        source.partial.reset();
+        source.partialClaim.reset();
+        return out;
+    }
+    if (source.ready && current(source.ready->key)) {
         out.desired = source.ready->key;
         for (const auto &g : source.ready->key.generations)
             if (!g.sealed) out.want.push_back({g.symbol, g.source, g.levelMs, g.startMs});
@@ -1617,7 +1649,13 @@ HeatmapSourceController::SourceNeed HeatmapSourceController::incrementalNeed(
             out.complete = false;
             out.want.push_back(k);
         }
-        if (std::next(next) != planned.chunks.end()) key.progressEndMs = k.startMs + kHourMs;
+        if (std::next(next) != planned.chunks.end()) {
+            key.progressEndMs = k.startMs + kHourMs;
+            // One hour of look-ahead per source keeps all four fetch slots busy.
+            // It is wanted/charged, but only this hour enters the compose job.
+            const auto &ahead = *std::next(next);
+            if (!failedChunks_.contains(ahead)) out.want.push_back(ahead);
+        }
     }
     std::sort(key.generations.begin(), key.generations.end());
     out.desired = key;
@@ -1881,7 +1919,10 @@ void HeatmapSourceController::reconcile() {
         }
         const bool building = std::any_of(it->second.begin(), it->second.end(),
                                          [](const SourceNeed &n) { return n.build && !n.deferred; });
-        if (!building || wave++ < std::max<size_t>(1, options_.historyWaveSpans)) continue;
+        const bool recoveringFallback = span.rank.tier == SpanTier::Fallback &&
+            std::any_of(slots_.at(span.id).sources.begin(), slots_.at(span.id).sources.end(),
+                        [](const auto &entry) { return entry.second.lostRebuild; });
+        if (!building || recoveringFallback || wave++ < std::max<size_t>(1, options_.historyWaveSpans)) continue;
         for (auto &n : it->second) if (n.build) {
             n.deferred = true;
             std::erase_if(n.want, [&](const ChunkKey &k) {
@@ -1934,7 +1975,16 @@ void HeatmapSourceController::reconcile() {
                 const auto it = slot.sources.find(planned.source);
                 const bool requested = it != slot.sources.end() && it->second.pending &&
                                        *it->second.pending == list[i].desired;
-                if (list[i].build && !list[i].deferred && !requested) reservation += estimate(id, planned.source, false);
+                if (list[i].build && !list[i].deferred) {
+                    if (!requested) reservation += estimate(id, planned.source, false);
+                    if (list[i].incremental) {
+                        const size_t prefix = it != slot.sources.end() && it->second.partial
+                            ? it->second.partial->bytes : 0;
+                        const size_t expected = cache_.hint(id, planned.source, true).prefixBytes;
+                        const size_t growth = expected ? expected : options_.sourceEstimateBytes;
+                        reservation += growth - std::min(growth, prefix); // existing claim is already charged
+                    }
+                }
                 for (const auto &key : list[i].want)
                     if (seen.insert(key).second) {
                         const auto stored = store_.cached(key);

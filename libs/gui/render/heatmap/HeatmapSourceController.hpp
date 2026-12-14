@@ -187,7 +187,7 @@ public:
                       std::function<void()> work, std::function<void(QString)> completion);
     // Last build of (span, source); optionally use a recent same-symbol/source/tf
     // build for CPU estimation. GPU credit keeps its per-span hint contract.
-    struct Hint { size_t bytes = 0, uploadBytes = 0; };
+    struct Hint { size_t bytes = 0, uploadBytes = 0, prefixBytes = 0; };
     Hint hint(const SpanId &span, const std::string &source, bool recent = false) const;
     size_t pinnedBytes() const; // claimed + reserved
     size_t maxBytes() const;
@@ -381,7 +381,7 @@ public:
         size_t gpuBytes = 320ull << 20;          // per-chart cap (HeatmapBudgets::gpuPerChart)
         size_t sourceEstimateBytes = 8ull << 20; // fallback before same-symbol/source/tf measurements
         size_t chunkEstimateBytes = 4ull << 20;  // fallback before same-symbol/source/level chunk measurements
-        size_t historyWaveSpans = 1; // unfinished spans with chunk demand/reservations per chart
+        size_t historyWaveSpans = 1; // unfinished spans per chart, plus lost fallback recovery
         int capacityPollMs = 16;                // <= 0: tests call pollCapacity()
         // Worker cost clock (default threadCpuNs(): time the composing thread ran,
         // so descheduling on a busy host is not cost); tests inject measured cost.
