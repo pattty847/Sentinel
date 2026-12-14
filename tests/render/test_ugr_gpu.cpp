@@ -1641,18 +1641,18 @@ TEST_F(UgrGpu, ATimeGlideOverAFreePriceKeepsItsEndAcrossADragCommit) {
 }
 
 // The heatmap draws at its density boundary; the independent camera keeps compressing.
-TEST_F(UgrGpu, TheCameraContinuesPastTwoPixelHeatmapColumnsTo8192Intervals) {
+TEST_F(UgrGpu, TheCameraContinuesPastOnePixelHeatmapColumnsTo8192Intervals) {
     noLabels(); gpuOn();
     ASSERT_TRUE(settle()) << error.toStdString();
     auto *view = ugr->getViewState();
     const auto end = view->getVisibleTimeEnd();
-    view->setViewport(end - 320 * minute, end, view->getMinPrice(), view->getMaxPrice());
+    view->setViewport(end - 640 * minute, end, view->getMinPrice(), view->getMaxPrice());
     ASSERT_TRUE(settle()) << error.toStdString();
-    EXPECT_EQ(drawn().colPxF, 2);
+    EXPECT_EQ(drawn().colPxF, 1);
     EXPECT_FALSE(layer().densitySuspended());
     ASSERT_TRUE(paintRoot(ugr)->firstChild()->firstChild());
     EXPECT_GT(layer().tileStats().residentSources.load(), 0u);
-    view->setViewport(end - 322 * minute, end, view->getMinPrice(), view->getMaxPrice());
+    view->setViewport(end - 642 * minute, end, view->getMinPrice(), view->getMaxPrice());
     ASSERT_TRUE(settle()) << error.toStdString();
     EXPECT_TRUE(layer().densitySuspended());
     EXPECT_FALSE(paintRoot(ugr)->firstChild()->firstChild());
@@ -1730,10 +1730,10 @@ TEST_F(UgrGpu, TimeframeSwitchKeepsTheColumnsOnScreen) {
     EXPECT_EQ(switchTf(minute), 1u) << "5m -> 1m";
     EXPECT_EQ(view->getVisibleTimeEnd(), viewHi);
     EXPECT_EQ(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), 40 * minute) << "40 columns of 1m again";
-    // The clamp still rules: 640 px cannot show more than 320 columns.
+    // A switch preserves these 300 columns, inside the 640-column density limit.
     ugr->view()->setViewport(viewHi - 300 * minute, viewHi, 99'900, 100'300);
     EXPECT_EQ(switchTf(5 * minute), 1u);
-    EXPECT_LE(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), 320 * 5 * minute);
+    EXPECT_EQ(view->getVisibleTimeEnd() - view->getVisibleTimeStart(), 300 * 5 * minute);
     EXPECT_EQ(view->getVisibleTimeEnd(), viewHi);
     // Shorter timeframe from a view wider than its column limit: the old span is read
     // before the new limit re-clamps it (72 h of 1h became 30.8 min of 1m), and

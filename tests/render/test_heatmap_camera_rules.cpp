@@ -7,7 +7,9 @@
 namespace {
 // Fingerprint named fields, not struct padding: exact IEEE bits for the camera
 // and every admitted ladder landing. Expected values were captured by compiling
-// ChartRaster.cpp/.hpp from 52abb4c89af6ed1d37dc1445d2ada520ae89a9e7.
+// ChartRaster.cpp/.hpp from 52abb4c89af6ed1d37dc1445d2ada520ae89a9e7,
+// supplying min(8192, max(1, logicalWidth)) * tf as its integration limit.
+// Regenerate from that frozen implementation, never from the raster under test.
 void hashWord(uint64_t& hash, uint64_t value) { hash = (hash ^ value) * 1099511628211ULL; }
 void hashCamera(uint64_t& hash, const chart_raster::RasterCamera& c) {
     for (int64_t value : {int64_t(c.valid), int64_t(c.free), int64_t(c.rowPx), int64_t(c.colPx),
@@ -50,24 +52,24 @@ uint64_t admittedFingerprint(double width, double dpr, Raster raster, Rung rung)
     return hash;
 }
 
-TEST(HeatmapDensityRule, AdmittedRasterAndLadderMatchTheFrozenPartOneBits) {
+TEST(HeatmapDensityRule, AdmittedRasterAndLadderMatchFrozenBitsAtTheOnePixelLimit) {
     struct Case { double width, dpr; uint64_t expected; };
     const Case cases[] = {
-        {640, 1, 431719543309747886ULL},
-        {640, 1.1, 10259068632340801116ULL},
-        {640, 2, 1440105908802681874ULL},
-        {641, 1, 5105805720336339944ULL},
-        {641, 1.1, 8909228835620413945ULL},
-        {641, 2, 1354707899211169551ULL},
-        {1059, 1, 6974252755644681896ULL},
-        {1059, 1.1, 1343639667136287619ULL},
-        {1059, 2, 17908648145937568739ULL},
-        {1920, 1, 12284169569001140008ULL},
-        {1920, 1.1, 9707660895202012841ULL},
-        {1920, 2, 15503820421726459393ULL},
-        {1921, 1, 8503475834417396603ULL},
-        {1921, 1.1, 8261874262675303437ULL},
-        {1921, 2, 13526485627793214186ULL},
+        {640, 1, 17610107964026493602ULL},
+        {640, 1.1, 14350668993118364662ULL},
+        {640, 2, 16205248789996306882ULL},
+        {641, 1, 16421063083737020106ULL},
+        {641, 1.1, 7715205318774196917ULL},
+        {641, 2, 14958933347205941737ULL},
+        {1059, 1, 10578093248383088308ULL},
+        {1059, 1.1, 1123528690728670170ULL},
+        {1059, 2, 7565634433758998431ULL},
+        {1920, 1, 2408893737313221260ULL},
+        {1920, 1.1, 15809800661166812496ULL},
+        {1920, 2, 5345079580423684877ULL},
+        {1921, 1, 5840497144271498666ULL},
+        {1921, 1.1, 13919161017743773015ULL},
+        {1921, 2, 12821332046289321838ULL},
     };
     const auto raster = [](chart_raster::RasterInputs in, chart_raster::RasterStep previous) {
         in.densityLimitMs = in.maxTimeSpanMs;
@@ -82,8 +84,9 @@ TEST(HeatmapDensityRule, AdmittedRasterAndLadderMatchTheFrozenPartOneBits) {
 
 TEST(HeatmapDensityRule, LimitUsesOnlyLogicalWidthAndSelectedTimeframe) {
     for (int64_t tf : {60000, 3600000}) {
-        EXPECT_EQ(heatmap::maxTimeSpanMs(1059, tf), 529.0 * tf);
-        EXPECT_EQ(heatmap::maxTimeSpanMs(1920, tf), 960.0 * tf);
+        EXPECT_EQ(heatmap::maxTimeSpanMs(1059, tf), 1059.0 * tf);
+        EXPECT_EQ(heatmap::maxTimeSpanMs(1059.5, tf), 1059.5 * tf);
+        EXPECT_EQ(heatmap::maxTimeSpanMs(1920, tf), 1920.0 * tf);
         EXPECT_EQ(heatmap::maxTimeSpanMs(40000, tf), 8192.0 * tf);
         EXPECT_EQ(heatmap::maxTimeSpanMs(1, tf), double(tf));
         EXPECT_EQ(heatmap::maxTimeSpanMs(0, tf), 0);
@@ -208,7 +211,7 @@ TEST_F(CameraRules, WheelUsesLegacyLadderThenRatiosAndLandsOnItsExactLimitRung) 
         EXPECT_EQ(chart_raster::extendedColumnRung(minCol, -1, minCol, 100, capCol), minCol / 1.25);
         EXPECT_EQ(chart_raster::extendedColumnRung(minCol * .9, 1, minCol, 100, capCol), minCol);
         EXPECT_EQ(chart_raster::nearestExtendedColumnRung(minCol * .9, minCol, 100, capCol), minCol * .9);
-        // Real controller wiring must use the density rung, including 2.2 at DPR 1.1.
+        // Real controller wiring must use the density rung, including 1.1 at DPR 1.1.
         setSpan(int64_t(env.limit()));
         controller.zoom().zoomTimeClicks(-1, width / 2);
         EXPECT_EQ(span(), std::llround(env.limit() * 1.25));
@@ -264,9 +267,9 @@ TEST_F(CameraRules, EveryWheelClickBeyondDensityChangesDrawnZoomToTheCapAndBack)
 }
 
 TEST_F(CameraRules, ResizeChangesOnlyDensityAndNeverClampsTheStoredCamera) {
-    reset(1920, 1.1); setSpan(960 * env.tf);
+    reset(1920, 1.1); setSpan(1920 * env.tf);
     env.size.widthLogical = 1059; view.setViewportSize(1059, 400); controller.applyGpuLimits();
-    EXPECT_EQ(span(), 960 * env.tf);
+    EXPECT_EQ(span(), 1920 * env.tf);
     const auto camera = controller.camera().restCameraNow(false);
     EXPECT_NEAR(camera.drawnEndMs - camera.drawnStartMs, double(span()), .001);
     EXPECT_EQ(view.maxTimeSpanMs(), 8192.0 * env.tf);
@@ -300,7 +303,7 @@ TEST_F(CameraRules, AdmittedFollowPaddingAndTimeframeSwitchMatchTheLegacyEnviron
         old.session().timeframeMs = env.tf;
         old.applyGpuLimits();
         old.viewPtr()->setViewportSize(1920, 400); old.viewPtr()->setAutoPriceScale(false);
-        setSpan(960 * env.tf);
+        setSpan(1920 * env.tf);
         old.viewPtr()->setViewport(view.getVisibleTimeStart(), view.getVisibleTimeEnd(), 50, 150);
         view.enableAutoScroll(true); old.viewPtr()->enableAutoScroll(true);
         controller.livePlacement().followGpuLiveTo(env.live + env.tf);

@@ -178,7 +178,7 @@ loaded grid can build), `ManualTickMemory` per (symbol, timeframe), the one-devi
 floor (`flooredTickUnitsIf`: the drawn tick has rows of at least one device pixel;
 a finer request draws the finest coarser preset that builds with such rows, from
 the whole ladder; back to the finer one only at rows of `1.25`; a fixed point) and the time
-clamp (zoom-out one column per 2 logical px, `kMinChartCellLogicalPx`). Price zoom limits do
+clamp (zoom-out one column per logical px, `kMinChartCellLogicalPx`). Price zoom limits do
 not read the tick: `PriceCameraLimits` (chart/core) allows spans from four rows of the finest
 offered preset up to twice the price rounded up to a power of two (no maximum before a
 price is known; the maximum bounds a zoom-out only: a span grows no wider than it or the
@@ -266,8 +266,8 @@ The production chart uses this path through `HeatmapGpuLayer` and `HeatmapTileNo
 
 ### Heatmap span planning and source controller (slice S5b)
 
-Heatmap density uses the unchanged `heatmap::maxTimeSpanMs(itemLogicalWidth, tf)`:
-`min(8192, max(1, floor(itemLogicalWidth / 2))) * tf`. The GUI thread admits the
+Heatmap density uses `heatmap::maxTimeSpanMs(itemLogicalWidth, tf)`:
+`min(8192, max(1, itemLogicalWidth)) * tf`. The GUI thread admits the
 stored integer-ms span from `GridViewState` exactly at or below this limit. It
 never decides source admission from the rounded rest camera or a drawn/gliding
 view. DPR, pixel snapping and hysteresis do not participate. Resize reevaluates

@@ -186,9 +186,10 @@ inline std::vector<int64_t> manualPresetUnits(const std::vector<int64_t> &gridCo
 }
 
 // ------------------------------------------------------------------ clamps
-// Whole cells of kMinChartCellLogicalPx that fit a logical length (at least one).
-inline double chartCells(double logicalPx) { return std::max(1.0, std::floor(logicalPx / kMinChartCellLogicalPx)); }
-// Heatmap density envelope: at most one column per kMinChartCellLogicalPx logical px,
+// Interval capacity of a logical length (at least one). Preserve fractional item
+// widths: source admission compares stored spans, not a rounded bucket count.
+inline double chartCells(double logicalPx) { return std::max(1.0, logicalPx / kMinChartCellLogicalPx); }
+// Heatmap density envelope: one column per logical px (including odd logical widths),
 // also bounded by the camera's hard interval cap.
 inline double maxTimeSpanMs(double widthLogical, int64_t tfMs) {
     return std::isfinite(widthLogical) && widthLogical > 0 && tfMs > 0

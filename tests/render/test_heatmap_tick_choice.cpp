@@ -393,6 +393,37 @@ heatmap::SparseColumns bandColumns(int64_t tick, int64_t lo, int64_t end, int64_
     return out;
 }
 
+TEST(HeatmapTickChoice, ManualDollarRowsReachOneLogicalPixelAndCueAtTheDeviceFloor) {
+    const int64_t t0 = epoch, t1 = epoch + 3 * minute;
+    auto history = std::make_shared<heatmap::SpanSet>();
+    history->version = 1; history->symbol = "BTC-USD"; history->tfMs = minute;
+    history->priceScale = 100; history->priceScaleKnown = true;
+    history->resolution = heatmap::summarizeResolution(
+        bandColumns(100, 9'000'000, 11'000'000, t0, t1), "history", minute, t0, t1);
+    auto summary = std::make_shared<heatmap::ResolutionSummary>(history->resolution);
+    for (double dpr : {1., 1.1, 2.}) {
+        SCOPED_TRACE(dpr);
+        heatmap::gpu::HeatmapGpuLayer layer;
+        layer.setSymbol("BTC-USD"); layer.setTimeframeMs(minute); layer.setSurface(1500, 400, dpr);
+        auto settings = layer.settings(); settings.manualTick = 100; layer.setSettings(settings, true);
+        auto choose = [&](double span, int64_t expected, bool cue) {
+            const ViewWindow view{double(t0), double(t1), 100'000 - span / 2, 100'000 + span / 2};
+            layer.chooseTickForTest(history, summary, view);
+            QCoreApplication::processEvents();
+            EXPECT_EQ(layer.tickUnits(), expected);
+            EXPECT_EQ(layer.predictTickUnits(view), expected);
+            EXPECT_EQ(layer.manualTickUnits(), 100);
+            EXPECT_EQ(layer.resolutionIndicator().contains("rows are too thin at this zoom"), cue);
+        };
+        choose(200, 100, false); // clear the coarser-tick hysteresis
+        choose(400, 100, false); // exactly one logical pixel: $1 must still draw
+        choose(400 * dpr, 100, false); // existing finer device-pixel boundary on Retina
+        choose(400 * dpr * 1.01, 200, true);
+        choose(400 * dpr / 1.24, 200, true); // retain the warning until the return margin
+        choose(400 * dpr / 1.25, 100, false);
+    }
+}
+
 // The resolution indicator reports the chooser's own decision over the merged (history
 // and live) summary: Manual $1 at $1,000 over 400 px draws $5. With $1 history over
 // [$99,000, $101,000) only, $5 keeps every $1 row: the notice says the rows are too thin.

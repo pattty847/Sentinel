@@ -108,7 +108,7 @@ public:
     void noteRaster(int rowPx, int colPx, double rowPxContinuous);
 
     // Heatmap density envelope (0 = inactive), independent of the camera maximum:
-    // floor(item logical width / 2) selected-timeframe intervals, capped at 8192.
+    // item logical width selected-timeframe intervals, capped at 8192.
     double maxTimeSpanMs() const;
     // The price scale is the active symbol's: false while the previous symbol's
     // snapshot is still the newest after a switch, or no snapshot exists yet, or the
