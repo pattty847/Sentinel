@@ -4,7 +4,7 @@
 //   (all on the "heatmap-data" thread, LabData) -> SpanSet -> HeatmapTileNode.
 // The item owns the view and the tick policy:
 // - a column is exactly the selected timeframe; time zoom-out clamps at one
-//   column per two logical px (kMinChartCellLogicalPx);
+//   column per logical px (kMinChartCellLogicalPx);
 // - a locked Manual preset, remembered per symbol and timeframe; fresh timeframes
 //   use the reference tick nearest an offered preset once the initial price is known;
 // - Manual's one-pixel fallback is unchanged;

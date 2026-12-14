@@ -582,11 +582,11 @@ int historyBarsIn(const chart_raster::RasterCamera& r) {
 double drawnColumns(const chart_raster::RasterCamera& camera) {
     return double(camera.widthDev) / (camera.free ? camera.colPxF : double(camera.colPx));
 }
-TEST(ChartZoomLimit, FullZoomOutDrawsAtMostHalfTheLogicalWidthAtRestAndMidGlide) {
-    EXPECT_EQ(heatmap::kMinChartCellLogicalPx, 2);
+TEST(ChartZoomLimit, HeatmapLimitDrawsAtMostTheLogicalWidthAtRestAndMidGlide) {
+    EXPECT_EQ(heatmap::kMinChartCellLogicalPx, 1);
     for (int widthDev : {1920, 2560, 5120, 10000})
         for (double dpr : {1., 2.}) {
-            const double logical = widthDev / dpr, limit = std::floor(logical / 2) + 2;
+            const double logical = widthDev / dpr, limit = std::min(8192.0, std::floor(logical)) + 2;
             const auto in = zoomedOut(100.5, logical, dpr);
             const auto rest = chart_raster::computeRaster(in, {});
             const auto free = chart_raster::continuousRaster(in);
@@ -606,12 +606,12 @@ TEST(ChartZoomLimit, FullZoomOutDrawsAtMostHalfTheLogicalWidthAtRestAndMidGlide)
         for (double e : {.25, .5, .75}) {
             const auto mid = chart_raster::glideRaster(a, b, double(zoomedOut(100.5, to.logical, to.dpr).timeStart), 1440, e);
             ASSERT_TRUE(mid.valid);
-            EXPECT_LE(drawnColumns(mid), std::floor(to.logical / 2) + 2) << from.logical << " -> " << to.logical << " e " << e;
+            EXPECT_LE(drawnColumns(mid), std::min(8192.0, std::floor(to.logical)) + 2) << from.logical << " -> " << to.logical << " e " << e;
         }
     }
 }
-TEST(ChartZoomLimit, ColumnsStopAtTwoLogicalPixels) {
-    EXPECT_DOUBLE_EQ(heatmap::maxTimeSpanMs(1500.5, 60000), 750.0 * 60000);
+TEST(ChartZoomLimit, ColumnsStopAtOneLogicalPixel) {
+    EXPECT_DOUBLE_EQ(heatmap::maxTimeSpanMs(1500.5, 60000), 1500.5 * 60000);
 }
 TEST(ChartZoomLimit, EveryVisibleBarIsRetainedAndBinnedAtFullZoomOut) {
     const auto buffer = retainedWidest();
@@ -639,7 +639,7 @@ TEST(ChartZoomLimit, EveryVisibleBarIsRetainedAndBinnedAtFullZoomOut) {
 TEST(FootprintBands, WidestSupportedViewKeepsEveryVisibleBarWithinTheCellBudget) {
     auto out = std::make_unique<chart::FlowSnapshot>();
     const auto frame = widestFrame(0);
-    ASSERT_DOUBLE_EQ(frame.raster.colPxF, 2);
+    ASSERT_DOUBLE_EQ(frame.raster.colPxF, 1);
     double best = 1e9;
     for (int run = 0; run < 3; ++run) {
         const auto start = std::chrono::steady_clock::now();

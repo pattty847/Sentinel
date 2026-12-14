@@ -86,7 +86,7 @@ TEST_F(ZoomOut, FractionalDprCannotWidenTheExportedHeatmapDensityLimit) {
         ASSERT_FALSE(cam.step().freePrice); // the time axis alone must enforce the limit
         EXPECT_TRUE(cam.free); // continuous time coordinates can be at rest
         EXPECT_LE(cam.drawnEndMs - cam.drawnStartMs, env.layerLimit + .001);
-        EXPECT_LE(chart_raster::toMapping(cam).srcRect.width(), std::floor(width / 2) + 1e-8);
+        EXPECT_LE(chart_raster::toMapping(cam).srcRect.width(), std::floor(width) + 1e-8);
     }
 }
 TEST(TimeZoomRaster, RestContinuousResizeAndPanKeepTheCapAndSubpixelScale) {

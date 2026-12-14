@@ -296,7 +296,7 @@ protected:
     }
 };
 TEST_F(DensityLayer, ResizeAndRepeatedWidePansStopDemandThenResume) {
-    const ViewWindow boundary{narrow.timeLoMs, narrow.timeLoMs + 320 * kMinuteMs, narrow.priceLo, narrow.priceHi};
+    const ViewWindow boundary{narrow.timeLoMs, narrow.timeLoMs + 640 * kMinuteMs, narrow.priceLo, narrow.priceHi};
     gpu->setView(boundary, true); sync();
     EXPECT_FALSE(gpu->densitySuspended());
     gpu->setSurface(638, 320, 2); sync();
@@ -329,7 +329,7 @@ TEST_F(DensityLayer, FrameOnlyRejectionsKeepResidencyWithoutDrawingOrScheduling)
     gpu->tileStatsPtr()->residentBytes = 1234;
     const auto capacity = gpu->controller()->capacity()->capacityEpoch.load();
     const auto set = gpu->snapshot();
-    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 321 * kMinuteMs;
+    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 641 * kMinuteMs;
     HeatmapTileNode::Frame rejected;
     rejected.spans = set; rejected.extendLive = true;
     EXPECT_FALSE(gpu->prepareFrame(rejected, frame.context.surfaceBounds, wide));
@@ -348,7 +348,7 @@ TEST_F(DensityLayer, FrameOnlyRejectionsKeepResidencyWithoutDrawingOrScheduling)
     EXPECT_EQ(frames, 0u); EXPECT_EQ(labels, 0u);
     draw(); ASSERT_TRUE(root->firstChild());
     // Each window passes on its own, but their displaced union exceeds density.
-    const ViewWindow displaced{narrow.timeLoMs + 315 * kMinuteMs, narrow.timeHiMs + 315 * kMinuteMs,
+    const ViewWindow displaced{narrow.timeLoMs + 635 * kMinuteMs, narrow.timeHiMs + 635 * kMinuteMs,
                                narrow.priceLo, narrow.priceHi};
     ASSERT_LT(displaced.timeHiMs - displaced.timeLoMs, heatmap::maxTimeSpanMs(640, kMinuteMs));
     frame.binView = chart::BinView{displaced.timeLoMs, displaced.timeHiMs, displaced.priceLo, displaced.priceHi};
@@ -394,11 +394,12 @@ TEST_F(DensityLayer, ResumeCannotSubmitOrSettleTheSuspendedPublication) {
     EXPECT_FALSE(pending.spans->suspended);
 }
 TEST_F(DensityLayer, StoredLimitIsExactAndDprNeverChangesAdmission) {
-    for (double width : {1059., 1920., 2561.}) for (double dpr : {1., 1.1, 2.}) {
+    for (double width : {1059., 1059.5, 1920., 2561.}) for (double dpr : {1., 1.1, 2.}) {
         SCOPED_TRACE(testing::Message() << width << '/' << dpr);
         gpu->setSurface(width, 320, dpr);
         auto view = narrow;
-        const auto limit = int64_t(heatmap::maxTimeSpanMs(width, kMinuteMs));
+        const auto limit = int64_t(width * kMinuteMs);
+        ASSERT_EQ(heatmap::maxTimeSpanMs(width, kMinuteMs), double(limit));
         view.timeHiMs = view.timeLoMs + limit;
         gpu->setView(view, true); sync();
         EXPECT_FALSE(gpu->densitySuspended());
@@ -435,7 +436,7 @@ TEST(HeatmapDensity, UninitializedLayerCanUpdateAndSubmitLabels) {
 TEST_F(DensityLayer, SourceAndFrameUseTheItemsLogicalWidth) {
     gpu->setSurface(1920, 320, 1.1);
     auto view = narrow;
-    view.timeHiMs = view.timeLoMs + 960 * kMinuteMs;
+    view.timeHiMs = view.timeLoMs + 1920 * kMinuteMs;
     gpu->setView(view, true); sync();
     EXPECT_FALSE(gpu->densitySuspended());
     // Rounded raster bounds are geometry, never the logical density input.
@@ -585,8 +586,8 @@ TEST_F(DensityLayer, CachedLabelsAndLateNotificationsCannotSurviveSuspension) {
     const auto range = gpu->liquidityRange();
     ASSERT_TRUE(range.valid);
     const auto counts = gpu->labelCounters();
-    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 321 * kMinuteMs;
-    // Only 3210 cells: the 16000-cell gate must not mask density rejection.
+    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 641 * kMinuteMs;
+    // Only 6410 cells: the 16000-cell gate must not mask density rejection.
     gpu->setView(wide, true); draw(wide); sync();
     service.onData([&] {
         emit gpu->controller()->cellQuery()->labelsChanged();
@@ -617,7 +618,7 @@ TEST_F(DensityLayer, QueuedLabelsCheckGenerationAndControllerSerialBeforeStartin
     const auto serial = gpu->postedLabelRequest().serial;
     size_t jobsAfterRequest = SIZE_MAX;
     QMetaObject::invokeMethod(gpu->controller(), [&] { jobsAfterRequest = service.cache()->stats().jobs; }, Qt::QueuedConnection);
-    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 321 * kMinuteMs;
+    auto wide = narrow; wide.timeHiMs = wide.timeLoMs + 641 * kMinuteMs;
     draw(wide); // source stays admitted: only the label generation can reject the queued request
     release.release(); sync();
     EXPECT_GT(serial, 0u);

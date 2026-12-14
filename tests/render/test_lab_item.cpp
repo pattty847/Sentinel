@@ -227,9 +227,9 @@ TEST_F(LabItemTest, ShiftWheelScalesPriceOnlyWithinTheClamps) {
     EXPECT_DOUBLE_EQ(span("manualTick"), 10) << "the Manual choice stays";
     EXPECT_GT(span("tick"), 10) << "a coarser tick draws";
     EXPECT_GE(span("rowPx"), 1.0);
-    // Plain wheel zoom-out stops at one column per two logical px (1000 px at 1 m).
+    // Plain wheel zoom-out stops at one column per logical px (1000 px at 1 m).
     for (int i = 0; i < 80; ++i) item->wheelZoom(0, -120, false, 0.5, 0.5);
-    EXPECT_LE(span("timeSpanMin"), 500 + 1e-9);
+    EXPECT_NEAR(span("timeSpanMin"), 1000, 1e-9);
     delete item;
     ASSERT_FALSE(scene.renderFrame(&error).isNull());
 }

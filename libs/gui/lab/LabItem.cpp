@@ -314,7 +314,7 @@ void LabItem::setGpuCapBytes(uint64_t bytes) {
 }
 
 // ------------------------------------------------------------------ tick policy
-// Spec rules 1 and 9: time zoom-out stops at one column per two logical px.
+// Spec rules 1 and 9: time zoom-out stops at one column per logical px.
 void LabItem::clampView() {
     if (!(width() > 0) || !(height() > 0)) return;
     heatmap::clampSpan(view_.timeLoMs, view_.timeHiMs, heatmap::maxTimeSpanMs(width(), tfMs()));
@@ -430,7 +430,7 @@ void LabItem::zoom(double steps, bool priceOnly, double anchorX, double anchorY)
     if (!hasContent()) return;
     const double factor = std::exp(-steps * 0.12);
     if (!priceOnly) {
-        // The timeframe never changes on zoom; zoom-out stops at one column per two logical px.
+        // The timeframe never changes on zoom; zoom-out stops at one column per logical px.
         const double span = view_.timeHiMs - view_.timeLoMs;
         const double maximum = heatmap::maxTimeSpanMs(std::max(1.0, width()), tfMs());
         const double wanted = std::min(std::max(60'000.0, span * factor), maximum);

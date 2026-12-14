@@ -2,7 +2,7 @@
 
 namespace heatmap {
 // The heatmap's density envelope, in logical px. Other layers can draw subpixel columns.
-inline constexpr double kMinChartCellLogicalPx = 2;
+inline constexpr double kMinChartCellLogicalPx = 1;
 // The camera's maximum timeframe intervals, independent of surface size and DPR.
 inline constexpr int kMaxChartColumns = 8192;
 // Every bar of such a view: those columns plus two partially visible edges. Flow

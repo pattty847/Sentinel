@@ -120,13 +120,16 @@ TEST_F(HeatmapDensityGpu, SuspendDuringUploadAndCrossfadeThenTeardown) {
     item.reset(); ASSERT_FALSE(scene->renderFrame(&error).isNull());
 }
 TEST_F(HeatmapDensityGpu, ExactStoredDensityBoundaryDrawsAndOneMillisecondOverRetires) {
-    for (double width : {640., 641., 1059., 1920., 1921.}) for (double dpr : {1., 1.1, 2.}) {
+    for (double width : {640., 641., 1059., 1059.5, 1920., 1921.}) for (double dpr : {1., 1.1, 2.}) {
         SCOPED_TRACE(testing::Message() << width << '/' << dpr);
         ASSERT_TRUE(scene->setDevicePixelRatio(dpr, &error)); item->setSize({width, 320});
-        const int64_t limit = int64_t(heatmap::maxTimeSpanMs(width, kMinuteMs));
+        const int64_t limit = int64_t(width * kMinuteMs);
+        ASSERT_EQ(heatmap::maxTimeSpanMs(width, kMinuteMs), double(limit));
         for (int64_t span : {limit - kMinuteMs, limit, limit + 1, limit}) {
             SCOPED_TRACE(testing::Message() << "stored span=" << span << " limit=" << limit);
-            item->view()->setViewport(end - span, end, 99'990, 100'020);
+            // Keep the recorded hour inside the 640-pixel readback target even
+            // when the chart item is wider than the offscreen window.
+            item->view()->setViewport(start, start + span, 99'990, 100'020);
             if (span <= limit) {
                 ASSERT_TRUE(wait([&] { return gpu().settled(); })) << error.toStdString();
                 const auto camera = item->rasterCameraNow(false);
@@ -134,12 +137,36 @@ TEST_F(HeatmapDensityGpu, ExactStoredDensityBoundaryDrawsAndOneMillisecondOverRe
                 if (span == limit) EXPECT_NEAR(camera.colPxF, camera.widthDev * double(kMinuteMs) / limit, 1e-12);
                 EXPECT_FALSE(gpu().densitySuspended()); EXPECT_TRUE(tile());
                 EXPECT_GT(stats().residentSources.load(), 0u);
+                if (span == limit) {
+                    const auto painted = image;
+                    item->layers()->setHeatmapEnabled(false); ASSERT_TRUE(frame());
+                    EXPECT_NE(image, painted) << "one-logical-pixel columns contribute heatmap pixels";
+                    item->layers()->setHeatmapEnabled(true); ASSERT_TRUE(frame());
+                }
             } else {
                 ASSERT_TRUE(frame());
                 EXPECT_TRUE(gpu().densitySuspended()); EXPECT_FALSE(tile());
                 EXPECT_EQ(stats().residentBytes.load(), 0u);
             }
         }
+    }
+}
+TEST_F(HeatmapDensityGpu, ManualDollarRowsDrawAtOneLogicalPixelWithoutTheThinRowCue) {
+    auto settings = gpu().settings(); settings.showLabels = false;
+    item->setHeatmapChartSettings(settings, true);
+    for (double dpr : {1., 1.1, 2.}) {
+        SCOPED_TRACE(dpr);
+        ASSERT_TRUE(scene->setDevicePixelRatio(dpr, &error));
+        narrow(); ASSERT_TRUE(wait([&] { return gpu().settled() && gpu().tickUnits() == 100; }));
+        item->view()->setViewport(start + 10 * kMinuteMs, start + 20 * kMinuteMs, 99'840, 100'160);
+        ASSERT_TRUE(wait([&] { return gpu().settled(); })) << error.toStdString();
+        EXPECT_EQ(gpu().tickUnits(), 100);
+        EXPECT_NEAR(item->rasterCameraNow(false).rowPxF / dpr, 1, 1e-9);
+        EXPECT_FALSE(gpu().resolutionIndicator().contains("rows are too thin at this zoom"));
+        const auto painted = image;
+        item->layers()->setHeatmapEnabled(false); ASSERT_TRUE(frame());
+        EXPECT_NE(image, painted) << "one-logical-pixel rows contribute heatmap pixels";
+        item->layers()->setHeatmapEnabled(true); ASSERT_TRUE(frame());
     }
 }
 TEST_F(HeatmapDensityGpu, PriceLimitsRemainFiniteThroughSuspensionAndReturn) {

@@ -92,12 +92,13 @@ TEST(HeatmapTickPolicy, ManualTickIsRememberedPerSymbolAndTimeframe) {
     EXPECT_EQ(memory.entries().size(), 2u);
 }
 
-// Owner 2026-11-10: at least 2 logical px per column (logical sizes in). Price spans have
+// At least 1 logical px per column (logical sizes in). Price spans have
 // no tick-derived limit (PriceCameraLimits).
-TEST(HeatmapTickPolicy, TwoLogicalPixelColumnClampAndClampSpan) {
-    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1500, kMinuteMs), 750.0 * kMinuteMs);
-    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1500, kHourMs), 750.0 * kHourMs);
-    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1501, kMinuteMs), 750.0 * kMinuteMs) << "whole columns";
+TEST(HeatmapTickPolicy, OneLogicalPixelColumnClampAndClampSpan) {
+    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1500, kMinuteMs), 1500.0 * kMinuteMs);
+    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1500, kHourMs), 1500.0 * kHourMs);
+    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1501, kMinuteMs), 1501.0 * kMinuteMs) << "odd widths keep the last column";
+    EXPECT_DOUBLE_EQ(maxTimeSpanMs(1501.5, kMinuteMs), 1501.5 * kMinuteMs) << "fractional logical width";
     EXPECT_EQ(maxTimeSpanMs(0, kMinuteMs), 0);
     EXPECT_DOUBLE_EQ(maxTimeSpanMs(1, kMinuteMs), 1.0 * kMinuteMs) << "at least one column";
     double lo = 0, hi = 3000;
