@@ -1388,3 +1388,87 @@ TEST_F(Fetcher, EmptyOpenBodyAfterRestartRefetchesOnAStationaryCheckpointCutoff)
     for (int i = 0; i < 3; ++i) { transport.push(available(hourEnd)); drain(); }
     EXPECT_EQ(requestsFor(key()).size(), 3u);
 }
+
+// The same restart, but the stationary checkpoint cutoff is advertised while
+// the empty reply is still in flight; the reply arrives afterwards.
+TEST_F(Fetcher, EmptyReplyOvertakenByAStationaryCheckpointCutoffIsFollowedUp) {
+    const auto hourEnd = epoch + kHourMs;
+    const auto requestsFor = [&](const ChunkKey &k) {
+        std::vector<FakeChunkTransport::Request> out;
+        for (const auto &r : transport.requests)
+            for (size_t i = 0; i < r.starts.size(); ++i) if (r.key(i) == k) out.push_back(r);
+        return out;
+    };
+    fetcher->wantLive(1, "BTC-USD");
+    online(available(hourEnd));
+    ASSERT_FALSE(transport.liveRequests.empty());
+    auto live = std::make_shared<ChunkFrame>(*body(key(1), 1));
+    live->kind = ChunkKind::LiveColumn;
+    live->state = {false, hourEnd, 1};
+    live->columns.endMs = hourEnd + kMinuteMs;
+    live->columns.scannedRanges = {{hourEnd, hourEnd + kMinuteMs}};
+    live->columns.columns.front().flags = recording::kProvisional;
+    transport.replyLive(transport.liveRequests.back().id, live); drain();
+    transport.goOffline(); drain();
+    transport.goOnline(); transport.push(available(0)); drain();
+    fetcher->want(2, {key()}); drain();
+    ASSERT_EQ(requestsFor(key()).size(), 1u);
+    auto unknown = std::make_shared<ChunkFrame>(*body(key(), 0));
+    unknown->state = {false, 0, 1};
+    unknown->contentHash = chunkContentHash(encodeChunk(*unknown));
+    transport.hold(requestsFor(key()).back().id, unknown);
+    transport.push(available(hourEnd)); drain(); // overtakes the reply
+    EXPECT_EQ(requestsFor(key()).size(), 1u) << "no duplicate in-flight key";
+    transport.releaseHeld(); drain();
+    ASSERT_EQ(requestsFor(key()).size(), 2u) << "the empty body is behind the advertised cutoff";
+    transport.reply(requestsFor(key()).back().id, body(key(), 60)); drain();
+    ASSERT_TRUE(store.peek(key()));
+    EXPECT_TRUE(store.peek(key())->sealed);
+    for (int i = 0; i < 3; ++i) { transport.push(available(hourEnd)); drain(); }
+    EXPECT_EQ(requestsFor(key()).size(), 2u);
+}
+// A reply already at the advertised cutoff needs no follow-up, also when the
+// cutoff moved while it was in flight.
+TEST_F(Fetcher, ReplyAtTheAdvertisedCutoffNeedsNoFollowUp) {
+    online(available(epoch + 30 * kMinuteMs));
+    fetcher->want(1, {key()}); drain();
+    ASSERT_EQ(transport.requests.size(), 1u);
+    transport.push(available(epoch + 30 * kMinuteMs)); drain();
+    answer(transport.requests.back(), 30);
+    EXPECT_EQ(transport.requests.size(), 1u);
+    fetcher->want(1, {key(1)}); drain();
+    ASSERT_EQ(transport.requests.size(), 2u);
+    const auto inflight = transport.requests.back();
+    transport.push(available(epoch + kHourMs + 40 * kMinuteMs)); drain();
+    ASSERT_EQ(transport.requests.size(), 3u) << "key() itself advanced";
+    answer(transport.requests.back(), 60);
+    const auto before = transport.requests.size();
+    transport.reply(inflight.id, body(key(1), 40)); drain();
+    EXPECT_EQ(transport.requests.size(), before);
+}
+// Newest-first rollup rebuild: an open partial daily body (days 5-10 of its
+// chunk) is held before the daily level is advertised; the level's first
+// advertisement carries the same cutoff and must still refetch it.
+TEST_F(Fetcher, FirstDailyAdvertisementRefetchesAnOpenPartialBodyWithTheSameCutoff) {
+    const ChunkKey daily{"BTC-USD", "hmc2.deep", kDayMs, chunkStartOf(kDayMs, epoch + 20 * kDayMs)};
+    const auto end = recording::chunkEndMs(daily);
+    const auto runEnd = daily.startMs + 11 * kDayMs;
+    ASSERT_GT(end, runEnd);
+    online();
+    fetcher->want(1, {daily}); drain();
+    ASSERT_EQ(transport.requests.size(), 1u);
+    auto partial = std::make_shared<ChunkFrame>();
+    partial->key = daily;
+    partial->state = {false, runEnd, 1 + 6};
+    partial->columns = {daily.symbol, recording::hmc2Layer(daily), kDayMs, daily.startMs, end};
+    partial->columns.scannedRanges = {{daily.startMs + 5 * kDayMs, runEnd}};
+    partial->contentHash = chunkContentHash(encodeChunk(*partial));
+    transport.reply(transport.requests.back().id, partial); drain();
+    ASSERT_TRUE(store.peek(daily));
+    auto withDaily = available();
+    for (auto &s : withDaily.sources)
+        if (s.id == "hmc2.deep") s.levels.push_back({kDayMs, end - daily.startMs, runEnd, daily.startMs, runEnd - kDayMs});
+    transport.push(withDaily); drain();
+    ASSERT_EQ(transport.requests.size(), 2u);
+    EXPECT_EQ(transport.requests.back().levelMs, kDayMs);
+}

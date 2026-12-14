@@ -147,6 +147,7 @@ private:
     void prune(const ChunkKey &key);
     void remember(const ChunkKey &key, const Demand &d);
     bool ready(const ChunkKey &key) const;
+    int64_t advertisedThrough(const ChunkKey &key) const; // availability only
     int64_t committedThrough(const ChunkKey &key) const;
     size_t estimate(const ChunkKey &key) const;
 };
