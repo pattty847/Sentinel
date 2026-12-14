@@ -6,7 +6,9 @@
 #include "servermodel/RecorderStallMonitor.hpp"
 #include "config/ConfigTypes.hpp"
 #include "ConfigLoader.hpp"
+#include "Crc32.hpp"
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
 #include <QTemporaryDir>
 #include <cmath>
 #include <filesystem>
@@ -999,6 +1001,53 @@ TEST_F(RecorderTest, ImportedInvalidBookAwaitsSnapshot) {
     auto again = make(c);
     again->importState(valid->exportState());
     EXPECT_EQ(waitOf(*again, "BTC-USD"), "");
+}
+// kProvisional is publication-only. Correctly checksummed state that would
+// carry it into a durable minute or hour is refused like any invalid anchor.
+TEST_F(RecorderTest, ImportRejectsProvisionalFlagsInPersistableState) {
+    auto c = config();
+    c.latenessMs = 30000;
+    c.layers[0].hourlyRollup = true;
+    auto r = make(c);
+    snap(*r, 0);
+    tick(*r, 95000);  // minute 0 committed into the hour
+    tick(*r, 125000); // minute 1 closed and held for lateness
+    const auto state = r->exportState();
+    ASSERT_FALSE(state.empty());
+    using nlohmann::json;
+    const auto original = json::from_cbor(state.begin(), state.end() - 4);
+    const auto &symbol = original.at("symbols").at("BTC-USD");
+    ASSERT_EQ(symbol.at("pending").size(), 1u);
+    ASSERT_EQ(symbol.at("layers").at(0).at("hourMinutes").size(), 1u);
+    const auto reencode = [](const json &j) {
+        auto bytes = json::to_cbor(j);
+        const auto crc = sentinel::crc32(bytes.data(), bytes.size());
+        for (unsigned i = 0; i < 4; ++i)
+            bytes.push_back(uint8_t(crc >> (8 * i)));
+        return bytes;
+    };
+    ASSERT_EQ(reencode(original), state);
+    QTemporaryDir other;
+    c.root = other.path().toStdString();
+    auto restored = make(c);
+    for (const auto *where : {"symbol", "pending", "hourMinutes"}) {
+        auto j = original;
+        auto &s = j.at("symbols").at("BTC-USD");
+        auto &flags = std::string(where) == "symbol"    ? s.at("flags")
+                      : std::string(where) == "pending" ? s.at("pending").at(0).at("flags")
+                                                        : s.at("layers").at(0).at("hourMinutes").at(0).at("flags");
+        ASSERT_EQ(flags.get<uint32_t>() & kProvisional, 0u) << where;
+        flags = flags.get<uint32_t>() | kProvisional;
+        try {
+            restored->importState(reencode(j));
+            ADD_FAILURE() << where << " imported";
+        } catch (const std::runtime_error &e) {
+            EXPECT_STREQ(e.what(), "BookRecorder state: provisional record in state") << where;
+        }
+    }
+    // Every refusal left the recorder fresh, so the clean state still imports.
+    restored->importState(state);
+    EXPECT_EQ(restored->exportState(), state);
 }
 TEST_F(RecorderTest, SuspendedVisibleSideNeverMovesRecordedWindow) {
     auto c = config();
