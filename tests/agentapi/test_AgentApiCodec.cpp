@@ -226,13 +226,14 @@ TEST(AgentApiWalls, GpuPeriodTickAndPersistenceMetadata) {
     snapshot.data.rangeStartMs = 100; snapshot.data.rangeEndMs = 200;
     snapshot.data.rangePriceMin = 90; snapshot.data.rangePriceMax = 110;
     snapshot.data.unknownRows = true;
-    snapshot.data.walls.push_back({100, 95, 100, false, 2, 195, true, 1.5, 100, 150, 2});
+    snapshot.data.walls.push_back({100, 95, 100, false, 2, 195, true, 1.5, 100, 150, 2, 1.75, .5});
     const auto data = wallsJson(snapshot)["data"].toObject();
     EXPECT_EQ(data["tick"], 5);
     EXPECT_EQ(data["range"].toObject()["from_ms"].toDouble(), 100);
     EXPECT_TRUE(data["unknownRows"].toBool());
     const auto wall = data["walls"].toArray().first().toObject();
     EXPECT_EQ(wall["rank"], 1); EXPECT_EQ(wall["columns"], 2); EXPECT_EQ(wall["meanQty"], 1.5);
+    EXPECT_EQ(wall["qualifyingMeanQty"], 1.75); EXPECT_EQ(wall["qualifyingFraction"], .5);
     EXPECT_TRUE(wall["forming"].toBool());
 }
 TEST(AgentApiCodec, EnvelopeAndUnknowns) {

@@ -480,6 +480,63 @@ TEST(HeatmapWalls, ViewportMarginExplicitPeriodTickBudgetAndMissingColumns) {
     EXPECT_EQ(scanWalls(q, spans, nullptr, f.store, builder).status, 422);
 }
 
+// One $1 ask level at $100,000 over six minutes: sizes 1, 4, covered-but-empty,
+// recorder gap (unrecorded), 6, row outside coverage (unknown). Means divide by the
+// four known columns; the gap and the unknown row never count as zero.
+TEST(HeatmapWalls, MeanQtyIgnoresMinQtyAndQualifyingStatsAreExact) {
+    ChunkStore store;
+    const int64_t row = 100000, base = 99990;
+    SparseColumns raw{"BTC-USD", "near", kMinuteMs, start, start + kHourMs, {}, {{start, start + kHourMs}}};
+    const std::map<int, double> sizes{{0, 1}, {1, 4}, {2, 0}, {4, 6}, {5, 0}};
+    for (const auto& [minute, size] : sizes) {
+        NativeColumn n;
+        n.grid = {3u, 100, 100}; n.observedMs = uint64_t(kMinuteMs); n.baseRow = base;
+        const int64_t coveredHi = minute == 5 ? row - 1 : base + 19;
+        n.coverage[0] = n.coverage[1] = {{base, coveredHi, uint64_t(kMinuteMs)}};
+        if (size > 0) n.entries.push_back({packRowSide(row, base, true), recording::encodeSize(size)});
+        raw.columns.push_back({start + minute * kMinuteMs, uint64_t(kMinuteMs), 0, {std::move(n)}});
+    }
+    validate(raw);
+    const ChunkKey key{"BTC-USD", nodefx::kFine, kMinuteMs, start};
+    const auto chunk = store.put(key, std::make_shared<const SparseColumns>(raw), {true, start + kHourMs, 1}, start);
+    SpanSet spans; spans.symbol = "BTC-USD"; spans.tfMs = kMinuteMs; spans.version = 1;
+    spans.availableStartMs = start; spans.availableEndMs = start + kHourMs;
+    const auto range = tiles::tilesCovering(start, start + kHourMs, kMinuteMs);
+    for (auto t = range.first; t < range.end; ++t) {
+        SpanSnapshot span{{"BTC-USD", kMinuteMs, t}, {}, {}, true};
+        auto b = std::make_shared<SpanSourceBuild>();
+        b->key = {span.id, nodefx::kFine, start, start + kHourMs, 100, 0, {}}; b->completeEndMs = start + kHourMs;
+        b->key.generations.push_back({"BTC-USD", nodefx::kFine, kMinuteMs, start, chunk->generation, true});
+        span.sources.push_back({nodefx::kFine, b});
+        spans.spans.push_back(std::move(span));
+    }
+    const auto q = [](double v) { return recording::decodeSize(recording::encodeSize(v)); };
+    auto scan = [&](double minQty) {
+        WallScanRequest r{{}, kMinuteMs, 100, 100, double(start), double(start + 6 * kMinuteMs), 100000, 100001};
+        r.query.startMs = start; r.query.endMs = start + 6 * kMinuteMs;
+        r.query.priceMin = 100000; r.query.priceMax = 100001; r.query.minQty = minQty;
+        LabelWindowBuilder builder;
+        return scanWalls(r, spans, nullptr, store, builder);
+    };
+    const auto all = scan(0), large = scan(3), none = scan(7);
+    for (const auto* s : {&all, &large, &none}) {
+        EXPECT_EQ(s->status, 200); EXPECT_EQ(s->recordedColumns, 5); EXPECT_EQ(s->missingColumns, 1);
+        EXPECT_TRUE(s->unknownRows);
+    }
+    EXPECT_TRUE(none.walls.empty());
+    ASSERT_EQ(all.walls.size(), 1u); ASSERT_EQ(large.walls.size(), 1u);
+    const auto& a = all.walls.front(); const auto& l = large.walls.front();
+    EXPECT_TRUE(a.ask); EXPECT_EQ(a.priceLow, 100000);
+    const double total = q(1) + q(4) + q(6);
+    EXPECT_DOUBLE_EQ(a.meanQty, total / 4); EXPECT_DOUBLE_EQ(l.meanQty, a.meanQty);
+    EXPECT_EQ(a.columns, 3); EXPECT_DOUBLE_EQ(a.qualifyingMeanQty, total / 3); EXPECT_DOUBLE_EQ(a.qualifyingFraction, .75);
+    EXPECT_EQ(l.columns, 2); EXPECT_DOUBLE_EQ(l.qualifyingMeanQty, (q(4) + q(6)) / 2); EXPECT_DOUBLE_EQ(l.qualifyingFraction, .5);
+    EXPECT_DOUBLE_EQ(a.qty, q(6)); EXPECT_DOUBLE_EQ(l.qty, q(6));
+    EXPECT_EQ(a.bucketStartMs, start + 4 * kMinuteMs); EXPECT_EQ(l.bucketStartMs, a.bucketStartMs);
+    EXPECT_EQ(a.firstSeenMs, start); EXPECT_EQ(l.firstSeenMs, start + kMinuteMs);
+    EXPECT_EQ(a.lastSeenMs, start + 4 * kMinuteMs); EXPECT_EQ(l.lastSeenMs, a.lastSeenMs);
+}
+
 recording::Hmc2Record parityHour(const std::vector<recording::Hmc2Record>& minutes) {
     auto out = minutes.front();
     out.header.tfMs = kHourMs;
@@ -524,7 +581,8 @@ recording::Hmc2Record parityHour(const std::vector<recording::Hmc2Record>& minut
 }
 // The walls oracle: recording::buildPage's served columns at its band tick, ranked
 // by peak quantity per (price cell, side) over [startMs, endMs) (the scan rule the
-// retired legacy column window applied to the same page, S8a).
+// retired legacy column window applied to the same page, S8a). meanQty sums every
+// positive size whatever minQty is and divides by the row's known (valid) columns.
 heatmap::WallsSnapshot pageWalls(const recording::BuildResult& page, const heatmap::WallQuery& query,
                                  int64_t tfMs, int64_t startMs, int64_t endMs) {
     heatmap::WallsSnapshot out;
@@ -533,7 +591,9 @@ heatmap::WallsSnapshot pageWalls(const recording::BuildResult& page, const heatm
     const int64_t first = (startMs + tfMs - 1) / tfMs * tfMs;
     std::map<int64_t, const recording::ServedColumn*> byBucket;
     for (const auto& c : page.columns) byBucket[c.bucketStartMs] = &c;
-    std::map<std::pair<int64_t, bool>, heatmap::Wall> levels;
+    struct Level { heatmap::Wall wall; double total = 0, qualifying = 0; };
+    std::map<std::pair<int64_t, bool>, Level> levels;
+    std::map<int64_t, int> known;
     for (int64_t bucket = first; bucket < endMs; bucket += tfMs) {
         const auto it = byBucket.find(bucket);
         if (it == byBucket.end()) { ++out.missingColumns; continue; }
@@ -544,22 +604,28 @@ heatmap::WallsSnapshot pageWalls(const recording::BuildResult& page, const heatm
             if (query.priceMin && high <= *query.priceMin) continue;
             if (query.priceMax && low >= *query.priceMax) continue;
             if (!(c.validity.at(size_t(row / 8)) & (1u << (row % 8)))) { out.unknownRows = true; continue; }
+            const auto bin = std::llround(low / tick);
+            ++known[bin];
             const double qty = double(c.quantities[size_t(row)]) * c.quantityScale;
-            if (!(qty > 0.0) || qty < query.minQty) continue;
             const uint16_t code = c.cells[size_t(row)];
-            if ((code & 0x7fffu) == 0) continue;
-            heatmap::Wall wall{bucket, low, high, (code & 0x8000u) != 0, qty, qty * (low + high) / 2.0, false};
-            auto [level, added] = levels.try_emplace({std::llround(low / tick), wall.ask}, wall);
-            auto& w = level->second;
-            if (added) { w.firstSeenMs = bucket; w.meanQty = 0; }
-            else if (qty > w.qty) { w.qty = qty; w.notional = wall.notional; w.bucketStartMs = bucket; }
-            w.meanQty += qty;
+            if (!(qty > 0.0) || (code & 0x7fffu) == 0) continue;
+            auto& level = levels[{bin, (code & 0x8000u) != 0}];
+            level.total += qty;
+            if (qty < query.minQty) continue;
+            auto& w = level.wall;
+            if (!w.columns) w = {bucket, low, high, (code & 0x8000u) != 0, qty, qty * (low + high) / 2.0, false, 0, bucket};
+            else if (qty > w.qty) { w.qty = qty; w.notional = qty * (low + high) / 2.0; w.bucketStartMs = bucket; }
+            level.qualifying += qty;
             w.lastSeenMs = bucket;
             ++w.columns;
         }
     }
-    for (auto& [key, w] : levels) {
-        w.meanQty = out.recordedColumns > 0 ? w.meanQty / out.recordedColumns : 0.0;
+    for (auto& [key, level] : levels) {
+        auto& w = level.wall;
+        if (!w.columns) continue;
+        w.meanQty = level.total / known[key.first];
+        w.qualifyingMeanQty = level.qualifying / w.columns;
+        w.qualifyingFraction = double(w.columns) / known[key.first];
         out.walls.push_back(w);
     }
     std::sort(out.walls.begin(), out.walls.end(), [](const auto& a, const auto& b) {
@@ -629,22 +695,48 @@ TEST(HeatmapWalls, MatchesThePageOracleAtItsBandTickOnTheSameHmc2Recording) {
         }
         heatmap::WallQuery wallQuery; wallQuery.limit = 100; wallQuery.startMs = epoch; wallQuery.endMs = epoch+2*kHourMs;
         wallQuery.priceMin = low; wallQuery.priceMax = high;
-        const auto expected = pageWalls(page, wallQuery, tf, epoch, epoch+2*kHourMs);
-        LabelWindowBuilder builder;
-        auto actual = scanWalls({wallQuery, tf, 1000, 100, double(epoch), double(epoch+2*kHourMs), low, high},
-                                spans, nullptr, store, builder);
-        EXPECT_EQ(actual.status, 200); EXPECT_EQ(actual.recordedColumns, expected.recordedColumns);
-        EXPECT_EQ(actual.missingColumns, expected.missingColumns); ASSERT_EQ(actual.walls.size(), expected.walls.size());
-        for (const auto& wall : actual.walls) {
-            const auto found = std::find_if(expected.walls.begin(), expected.walls.end(), [&](const auto& e) {
-                return e.priceLow == wall.priceLow && e.ask == wall.ask;
-            });
-            ASSERT_NE(found, expected.walls.end());
-            EXPECT_NEAR(wall.qty, found->qty, quantization * .501 + 1e-12);
-            EXPECT_NEAR(wall.meanQty, found->meanQty, quantization * .501 + 1e-12);
-            EXPECT_NEAR(wall.notional, found->notional, quantization * wall.priceHigh * .501 + 1e-8);
-            EXPECT_EQ(wall.firstSeenMs, found->firstSeenMs); EXPECT_EQ(wall.lastSeenMs, found->lastSeenMs);
-            EXPECT_EQ(wall.columns, found->columns); EXPECT_EQ(wall.bucketStartMs, found->bucketStartMs);
+        std::vector<heatmap::Wall> unfiltered;
+        for (const bool filtered : {false, true}) {
+            if (filtered) { // mid-gap between page sizes, so the two quantizations agree on every cell
+                std::vector<double> sizes;
+                for (const auto& c : page.columns) for (const auto q : c.quantities) if (q) sizes.push_back(q * c.quantityScale);
+                std::sort(sizes.begin(), sizes.end());
+                ASSERT_GT(sizes.size(), 4u);
+                size_t i = sizes.size() * 3 / 4;
+                while (i + 1 < sizes.size() && sizes[i + 1] - sizes[i] <= 2 * quantization) ++i;
+                ASSERT_LT(i + 1, sizes.size());
+                wallQuery.minQty = (sizes[i] + sizes[i + 1]) / 2;
+            }
+            const auto expected = pageWalls(page, wallQuery, tf, epoch, epoch+2*kHourMs);
+            LabelWindowBuilder builder;
+            auto actual = scanWalls({wallQuery, tf, 1000, 100, double(epoch), double(epoch+2*kHourMs), low, high},
+                                    spans, nullptr, store, builder);
+            EXPECT_EQ(actual.status, 200); EXPECT_EQ(actual.recordedColumns, expected.recordedColumns);
+            EXPECT_EQ(actual.missingColumns, expected.missingColumns); ASSERT_EQ(actual.walls.size(), expected.walls.size());
+            size_t partlyBelow = 0;
+            for (const auto& wall : actual.walls) {
+                const auto found = std::find_if(expected.walls.begin(), expected.walls.end(), [&](const auto& e) {
+                    return e.priceLow == wall.priceLow && e.ask == wall.ask;
+                });
+                ASSERT_NE(found, expected.walls.end());
+                EXPECT_NEAR(wall.qty, found->qty, quantization * .501 + 1e-12);
+                EXPECT_NEAR(wall.meanQty, found->meanQty, quantization * .501 + 1e-12);
+                EXPECT_NEAR(wall.qualifyingMeanQty, found->qualifyingMeanQty, quantization * .501 + 1e-12);
+                EXPECT_DOUBLE_EQ(wall.qualifyingFraction, found->qualifyingFraction);
+                EXPECT_NEAR(wall.notional, found->notional, quantization * wall.priceHigh * .501 + 1e-8);
+                EXPECT_EQ(wall.firstSeenMs, found->firstSeenMs); EXPECT_EQ(wall.lastSeenMs, found->lastSeenMs);
+                EXPECT_EQ(wall.columns, found->columns); EXPECT_EQ(wall.bucketStartMs, found->bucketStartMs);
+                if (!filtered) continue;
+                const auto same = std::find_if(unfiltered.begin(), unfiltered.end(), [&](const auto& u) {
+                    return u.priceLow == wall.priceLow && u.ask == wall.ask;
+                });
+                ASSERT_NE(same, unfiltered.end());
+                EXPECT_EQ(wall.meanQty, same->meanQty); // moving minQty never moves the mean
+                EXPECT_EQ(wall.qty, same->qty); EXPECT_EQ(wall.bucketStartMs, same->bucketStartMs);
+                partlyBelow += wall.columns < same->columns;
+            }
+            if (filtered) EXPECT_GT(partlyBelow, 0u); // the threshold really split some levels
+            else unfiltered = actual.walls;
         }
     }
 }

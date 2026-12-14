@@ -301,10 +301,16 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
     };
     // Finish one price stripe across time before ranking it. Even a one-column,
     // 16M-row request retains at most 500 level accumulators, not 16M map nodes.
+    // Every positive cell accumulates (250 bins x 2 sides bounds the map either
+    // way) so meanQty is the same for any minQty; only levels that met minQty at
+    // least once become walls. Means divide by the row's known columns.
+    struct Level { heatmap::Wall wall; double total = 0, qualifying = 0; };
     std::vector<bool> recorded(size_t(w.endBucket - w.firstBucket), false);
     for (auto bin = w.firstBin; bin < w.endBin;) {
         const auto count = uint32_t(std::min<int64_t>(w.endBin - bin, 250));
-        std::map<std::pair<int64_t, bool>, heatmap::Wall> levels;
+        std::map<std::pair<int64_t, bool>, Level> levels;
+        std::vector<int> known(count, 0); // by y
+
         for (auto bucket = w.firstBucket; bucket < w.endBucket;) {
             const auto columns = uint32_t(std::min<int64_t>(64, w.endBucket - bucket));
             LabelRequest q{0, picture.version, live ? live->version : 0, request.tfMs, w.units, request.priceScale,
@@ -316,36 +322,46 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
                 const auto& cell = labels->cells[size_t(y) * columns + x];
                 const auto state = tiles::cellState(cell.word);
                 if (state == tiles::kCellVeil) out.unknownRows = true;
-                if (state != tiles::kCellValid || !(cell.word & 0x7fff) || !(cell.value > 0) ||
-                    !std::isfinite(cell.value) || cell.value < request.query.minQty) continue;
+                if (state != tiles::kCellValid) continue;
+                ++known[y];
+                if (!(cell.word & 0x7fff) || !(cell.value > 0) || !std::isfinite(cell.value)) continue;
                 const auto absoluteBin = bin + count - 1 - y;
                 const double low = absoluteBin * w.tick, high = (absoluteBin + 1) * w.tick;
                 const bool ask = (cell.word & 0x8000) != 0;
                 const auto time = (bucket + x) * request.tfMs;
                 const auto notional = cell.value * ((low + high) / 2);
                 if (!std::isfinite(notional)) continue;
-                auto [it, added] = levels.try_emplace({absoluteBin, ask});
-                auto& wall = it->second;
-                if (added) {
+                auto& level = levels[{absoluteBin, ask}];
+                level.total += cell.value;
+                if (cell.value < request.query.minQty) continue;
+                auto& wall = level.wall;
+                if (!wall.columns) {
                     wall.priceLow = low; wall.priceHigh = high; wall.ask = ask;
                     wall.firstSeenMs = time;
                 }
-                if (added || cell.value > wall.qty) {
+                if (!wall.columns || cell.value > wall.qty) {
                     wall.qty = cell.value; wall.notional = notional; wall.bucketStartMs = time;
                     wall.forming = labels->formingColumns[x];
                 }
-                wall.meanQty += cell.value; wall.lastSeenMs = time; ++wall.columns;
+                level.qualifying += cell.value; wall.lastSeenMs = time; ++wall.columns;
             }
             bucket += columns;
         }
-        for (auto& [key, wall] : levels) out.walls.push_back(wall);
+        for (auto& [key, level] : levels) {
+            auto& wall = level.wall;
+            if (!wall.columns) continue;
+            const int rowKnown = known[size_t(bin + count - 1 - key.first)];
+            wall.meanQty = level.total / rowKnown; // a qualifying cell makes rowKnown >= 1
+            wall.qualifyingMeanQty = level.qualifying / wall.columns;
+            wall.qualifyingFraction = double(wall.columns) / rowKnown;
+            out.walls.push_back(wall);
+        }
         const auto keep = std::min(out.walls.size(), size_t(request.query.limit));
         std::partial_sort(out.walls.begin(), out.walls.begin() + keep, out.walls.end(), better);
         out.walls.resize(keep);
         bin += count;
     }
     for (const bool present : recorded) { out.recordedColumns += present; out.missingColumns += !present; }
-    for (auto& wall : out.walls) wall.meanQty = out.recordedColumns ? wall.meanQty / out.recordedColumns : 0;
     return out;
 }
 
