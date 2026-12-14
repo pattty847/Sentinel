@@ -2628,8 +2628,7 @@ TEST_F(ShadowTest, ServingRollerReplacesPrimaryRecorderForNonDefaultProduct) {
       *model.recordingDir(),
       [&model](const std::string &s, const std::string &l) {
         return model.recordingWatermarks(s, l);
-      },
-      [] { return Epoch + 63000; });
+      });
   const auto sources = chunks.availability("PEPE-USD");
   ASSERT_FALSE(sources.empty());
   bool minuteLevel = false;

@@ -26,7 +26,9 @@ struct HeatmapChunkWireTest {
         server.m_diskWorkers = std::make_unique<net::thread_pool>(server.kDiskWorkerCount);
         server.m_networkWorkers = std::make_unique<net::thread_pool>(server.kNetworkWorkerCount);
         server.m_chunks = std::make_shared<recording::ChunkService>(root,
-            recording::ChunkService::WatermarkFn{}, [] { return recording::kHmc2MinMs + 86'400'000; });
+            [](const auto&, const auto&) {
+                return recording::BookRecorder::Watermarks{recording::kHmc2MinMs + 86'400'000};
+            });
         server.m_running = true;
     }
     static bool disk(SentinelStreamServer& server, std::function<void()> job) {

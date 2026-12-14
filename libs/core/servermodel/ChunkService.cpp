@@ -30,19 +30,14 @@ std::shared_ptr<const std::vector<uint8_t>> chunkErrorFrame(const ChunkKey& key,
     return std::make_shared<const std::vector<uint8_t>>(heatmap::encodeChunk(frame));
 }
 
-ChunkService::ChunkService(std::filesystem::path root, WatermarkFn watermarks, ClockFn now, size_t cacheBytes)
-    : root_(std::move(root)), watermarks_(std::move(watermarks)), now_(std::move(now)), cache_(cacheBytes) {}
+ChunkService::ChunkService(std::filesystem::path root, WatermarkFn watermarks, size_t cacheBytes)
+    : root_(std::move(root)), watermarks_(std::move(watermarks)), cache_(cacheBytes) {}
 
-BookRecorder::Watermarks ChunkService::effectiveWatermarks(const std::string& symbol,
-                                                           const std::string& hmc2Layer) const {
+ChunkService::SealAuthority ChunkService::sealAuthority(const std::string& symbol,
+                                                        const std::string& hmc2Layer) const {
     const auto recorded = watermarks_ ? watermarks_(symbol, hmc2Layer) : BookRecorder::Watermarks{};
-    if (recorded.minuteThroughMs > 0) return recorded;
-    // Margin: a series the recorder just started publishes its first watermark
-    // about a minute (plus lateness) after its snapshot; until then it may still
-    // write that minute and the previous hour's rollup.
-    constexpr int64_t kColdMarginMs = 5 * heatmap::kMinuteMs;
-    const int64_t now = now_() - kColdMarginMs;
-    return {floorDiv(now, heatmap::kMinuteMs) * heatmap::kMinuteMs, 0, 0};
+    if (recorded.minuteThroughMs <= 0) return {};
+    return {SealAuthority::Kind::CommittedThrough, recorded};
 }
 
 std::shared_ptr<const std::vector<uint8_t>> ChunkService::serve(const ChunkKey& key, uint64_t haveHash) {
@@ -59,12 +54,17 @@ std::shared_ptr<const std::vector<uint8_t>> ChunkService::serve(const ChunkKey& 
             return std::make_shared<const std::vector<uint8_t>>(heatmap::encodeChunk(frame));
         };
         if (key.levelMs != heatmap::kMinuteMs) return serveRollup(key, haveHash);
-        if (auto cached = cache_.get(key)) {
-            if (haveHash && heatmap::chunkContentHash(*cached) == haveHash)
-                return notModified({true, chunkEndMs(key), 0}, haveHash);
-            return cached;
-        }
-        const auto watermarks = effectiveWatermarks(key.symbol, layer);
+        // Authority first: a cached sealed body is served only while the current
+        // cutoff still covers the chunk, never for an Unknown series.
+        const auto watermarks = sealAuthority(key.symbol, layer).watermarks;
+        if (watermarks.minuteThroughMs >= chunkEndMs(key))
+            if (auto cached = cache_.get(key)) {
+                if (haveHash && heatmap::chunkContentHash(*cached) == haveHash)
+                    return notModified({true, chunkEndMs(key), 0}, haveHash);
+                return cached;
+            }
+        // Unknown (zero cutoff) scans nothing and cannot seal, so only bodies
+        // sealed under authority reach the cache below.
         auto state = chunkState(key, watermarks, 0);
         auto columns = buildChunk(threadReader(root_), key, watermarks);
         if (!state.sealed) {
@@ -104,7 +104,7 @@ std::vector<ChunkService::SourceAvailability> ChunkService::availability(const s
         if (!series.oldestMs) continue;
         item.latestGrid = series.latestHeader;
         item.levels.push_back({heatmap::kMinuteMs, heatmap::chunkSpanMs(heatmap::kMinuteMs),
-                               effectiveWatermarks(symbol, layer).minuteThroughMs, series.oldestMs, series.latestMs});
+                               sealAuthority(symbol, layer).committedThroughMs(), series.oldestMs, series.latestMs});
         if (rollups_)
             for (const auto& level : rollups_->levels(symbol, layer))
                 item.levels.push_back({level.levelMs, heatmap::chunkSpanMs(level.levelMs), level.throughMs,
@@ -139,7 +139,7 @@ std::shared_ptr<const std::vector<uint8_t>> ChunkService::serveRollup(const Chun
 std::vector<int64_t> ChunkService::availabilityFingerprint(const std::string& symbol) const {
     std::vector<int64_t> out;
     for (const auto& source : heatmap::kChunkSources)
-        out.push_back(effectiveWatermarks(symbol, std::string(source.hmc2Layer)).minuteThroughMs);
+        out.push_back(sealAuthority(symbol, std::string(source.hmc2Layer)).committedThroughMs());
     out.push_back(rollups_ ? int64_t(rollups_->generation()) : 0);
     return out;
 }
