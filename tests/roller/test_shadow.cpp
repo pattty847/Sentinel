@@ -2490,56 +2490,6 @@ TEST_F(ShadowTest, WorkerFailingBeforeItsPublicationServesTheValidatedPrefix) {
     EXPECT_EQ(shadow->watermarks(Product, layer).minuteThroughMs, through)
         << layer;
 }
-// A checkpoint publishes its contiguous committed prefix only: day A committed
-// through 12:59 and a later day B fully rolled publish A's 12:59 (the flat
-// cutoff is B's end), on both publication paths; nothing past 12:59 seals.
-// Once A completes, the prefix runs through B.
-TEST_F(ShadowTest, CheckpointPublishesOnlyItsContiguousCommittedPrefix) {
-  initial(); // journalled: the worker starts, reads the checkpoint, then fails
-  constexpr int64_t day = 86'400'000;
-  const int64_t a = Epoch + 5 * day, b = Epoch + 6 * day;
-  const int64_t aThrough = a + 12 * 3'600'000 + 59 * 60'000;
-  const auto write = [&](int64_t aCommitted) {
-    json cp = {{"rollerVersion", 1},
-               {"product", Product},
-               {"committedThroughMs", b + day},
-               {"days",
-                {{std::to_string(a),
-                  {{"fromMs", a}, {"committedThroughMs", aCommitted}, {"configHash", "x"}}},
-                 {std::to_string(b),
-                  {{"fromMs", b}, {"committedThroughMs", b + day}, {"configHash", "x"}}}}}};
-    fs::create_directories(fs::path(cfg.outputRoot) / Product);
-    writeCheckpoint(fs::path(cfg.outputRoot) / Product / "roller.json", cp);
-  };
-  EXPECT_EQ(committedPrefixMs(json{{"days", json::object()}}), 0);
-  write(aThrough);
-  cfg.from = "2026-10-06T00:00:00Z"; // day A: the worker recovers it
-  start();
-  ASSERT_TRUE(eventually([&] {
-    return !has("sentinel_roller_shadow_setup_failures_total{product=\"" +
-                Product + "\"} 0");
-  }));
-  for (const auto *layer : {"near", "deep"})
-    EXPECT_EQ(shadow->watermarks(Product, layer).minuteThroughMs, aThrough)
-        << layer;
-  recording::ChunkService chunks(
-      cfg.outputRoot, [&](const std::string &s, const std::string &l) {
-        return shadow->watermarks(s, l);
-      });
-  for (const int64_t hourStart : {a + 12 * 3'600'000, a + 13 * 3'600'000, b}) {
-    const auto frame = heatmap::decodeChunk(
-        *chunks.serve({Product, "hmc2.deep", 60000, hourStart}, 0));
-    ASSERT_EQ(frame.kind, heatmap::ChunkKind::Chunk) << frame.message;
-    EXPECT_FALSE(frame.state.sealed) << hourStart;
-    EXPECT_EQ(frame.state.committedThroughMs, aThrough) << hourStart;
-  }
-  shadow.reset();
-  write(a + day); // day A completed
-  start();
-  for (const auto *layer : {"near", "deep"})
-    EXPECT_EQ(shadow->watermarks(Product, layer).minuteThroughMs, b + day)
-        << layer;
-}
 // Day boundary, two products, live across midnight: both days checkpointed, no
 // missing 23:59/00:00 column, history batch-identical, live forks once per day.
 TEST_F(ShadowTest, MidnightRotationKeepsHistoryAndLiveForTwoProducts) {

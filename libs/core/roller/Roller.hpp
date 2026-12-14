@@ -68,13 +68,6 @@ void validateOutputProduct(const std::filesystem::path& root, const std::string&
 // is none. Throws on unreadable JSON or a rollerVersion/product mismatch. The
 // serving roller publishes a cutoff only from a checkpoint this accepts.
 std::optional<nlohmann::json> loadCheckpoint(const std::filesystem::path& root, const std::string& product);
-// The cutoff a loaded checkpoint may publish for serving: the end of its
-// contiguous committed prefix, from the per-day states. roll() writes the latest
-// processed day's cutoff into the flat committedThroughMs, so a later day rolled
-// after an unfinished one would otherwise claim the unfinished day's tail. The
-// prefix stops at the first unfinished day's own cutoff, or at the end of the
-// last day before a day that starts later than that end (a day never rolled).
-int64_t committedPrefixMs(const nlohmann::json& checkpoint);
 nlohmann::json roll(const RollOptions& options);
 nlohmann::json diff(const std::filesystem::path& a, const std::filesystem::path& b,
                     const std::string& product, const std::string& layer, int64_t from, int64_t to,

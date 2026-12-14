@@ -1323,8 +1323,7 @@ struct ShadowRoller::Impl {
   ~Impl() { stop(); }
   // Seal authority for the durable prefix, published at startup for every
   // configured product whether or not its worker starts: the cutoff of a
-  // checkpoint roll() would accept (output and checkpoint identity checks),
-  // through its contiguous committed prefix (committedPrefixMs).
+  // checkpoint roll() would accept (output and checkpoint identity checks).
   // Anything else publishes nothing; the series stays Unknown.
   void publishCheckpoint(Product &p) {
     if (cfg.outputRoot.empty())
@@ -1334,7 +1333,7 @@ struct ShadowRoller::Impl {
       const auto cp = loadCheckpoint(cfg.outputRoot, p.name);
       if (!cp)
         return;
-      const auto committed = committedPrefixMs(*cp);
+      const auto committed = cp->value("committedThroughMs", int64_t{0});
       std::lock_guard lock(p.historyMutex);
       for (const auto *layer : {"near", "deep"}) {
         auto &served = p.served[layer];
@@ -1544,7 +1543,7 @@ struct ShadowRoller::Impl {
         validateOutputProduct(cfg.outputRoot, p.name);
         if (const auto loaded = loadCheckpoint(cfg.outputRoot, p.name)) {
           const auto &cp = *loaded;
-          const auto committed = committedPrefixMs(cp);
+          const auto committed = cp.value("committedThroughMs", int64_t{0});
           p.committed = committed;
           furthestCommitted = std::max(furthestCommitted, committed);
           if (cp.contains("pos"))
