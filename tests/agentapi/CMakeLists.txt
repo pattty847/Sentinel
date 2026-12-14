@@ -1,3 +1,4 @@
+include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
 add_executable(test_AgentApiCodec
     test_AgentApiCodec.cpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapSettingsStore.cpp
@@ -15,12 +16,14 @@ add_executable(test_AgentApiInput test_AgentApiInput.cpp)
 target_include_directories(test_AgentApiInput PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_AgentApiInput PRIVATE sentinel_gui_lib GTest::gtest Qt6::Quick Qt6::Network)
 add_test(NAME AgentApiInputTests COMMAND test_AgentApiInput)
+sentinel_test_resources(AgentApiInputTests RESOURCES gpu socket)
 set_tests_properties(AgentApiInputTests PROPERTIES LABELS "agentapi" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_AgentApiDocks test_AgentApiDocks.cpp)
 target_include_directories(test_AgentApiDocks PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_AgentApiDocks PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Network)
 add_test(NAME AgentApiDocksTests COMMAND test_AgentApiDocks)
+sentinel_test_resources(AgentApiDocksTests RESOURCES socket)
 set_tests_properties(AgentApiDocksTests PROPERTIES LABELS "agentapi" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_AgentHostMode
@@ -42,6 +45,7 @@ add_executable(test_MainWindowSymbolLifecycle test_MainWindowSymbolLifecycle.cpp
 target_include_directories(test_MainWindowSymbolLifecycle PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_MainWindowSymbolLifecycle PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Test)
 add_test(NAME MainWindowSymbolLifecycleTests COMMAND test_MainWindowSymbolLifecycle)
+sentinel_test_resources(MainWindowSymbolLifecycleTests RESOURCES gpu socket)
 set_tests_properties(MainWindowSymbolLifecycleTests PROPERTIES LABELS "agentapi" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 add_executable(test_SymbolSwitchController
