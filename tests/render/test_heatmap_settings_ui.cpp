@@ -3699,14 +3699,19 @@ TEST(HeatmapSettingsDialogLook, TimeZonePickerSearchAndRestart) {
     EXPECT_EQ(model.settings().timeZoneId, "UTC");
 }
 
-// The retired `timeZone` key is no longer cleaned up; nothing reads it.
+// The retired `timeZone` key is neither read nor cleaned up: it stays in the file
+// after every read and write path, so a read never writes.
 TEST(HeatmapSettingsDialogLook, TimeZoneDefaultsLocalAndIgnoresOldKey) {
     TempStore t;
     EXPECT_EQ(t.reload().timeZoneId, "local");
     t.settings.setValue("heatmap/main/timeZone", "utc");
     EXPECT_EQ(t.reload().timeZoneId, "local");
+    EXPECT_TRUE(t.settings.contains("heatmap/main/timeZone"));
+    t.store.save("main", t.reload());
+    EXPECT_TRUE(t.settings.contains("heatmap/main/timeZone"));
     t.settings.setValue("layouts/lab/heatmap/main/timeZone", "utc");
     EXPECT_EQ(t.store.restoreLayout("lab", "main", t.config).timeZoneId, "local");
+    EXPECT_TRUE(t.settings.contains("layouts/lab/heatmap/main/timeZone"));
     HeatmapSettingsModel model(t.store, "main", t.config);
     EXPECT_FALSE(model.apply({{"timeZone", "utc"}}).isEmpty());
     EXPECT_EQ(heatmap::settingsSchema()["timeZoneId"].toObject()["default"].toString(), "local");
