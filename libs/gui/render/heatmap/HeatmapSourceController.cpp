@@ -51,6 +51,18 @@ size_t resolutionBytes(const ResolutionSummary &summary) {
     }
     return bytes;
 }
+SpanSourceKey plannedSourceKey(const SpanId &span, const SpanSourcePlan &planned, double priceScale) {
+    SpanSourceKey key{span, planned.source, planned.availableStartMs, planned.availableEndMs, priceScale, 0, {}};
+    uint64_t plan = 1469598103934665603ull; // FNV-1a; failures do not change the planned key list
+    auto fold = [&](uint64_t v) { plan = (plan ^ v) * 1099511628211ull; };
+    for (const auto &k : planned.chunks) {
+        fold(std::hash<std::string>{}(k.source));
+        fold(uint64_t(k.levelMs));
+        fold(uint64_t(k.startMs));
+    }
+    key.planHash = plan;
+    return key;
+}
 } // namespace
 
 bool HeatmapBudgets::valid() const {
@@ -78,6 +90,7 @@ size_t SpanSourceKeyHash::operator()(const SpanSourceKey &key) const {
     mix(h, key.availableEndMs);
     mix(h, key.priceScale);
     mix(h, key.planHash);
+    if (key.progressEndMs) mix(h, key.progressEndMs);
     for (const auto &g : key.generations) {
         mix(h, g.source);
         mix(h, g.levelMs);
@@ -94,18 +107,49 @@ SpanSourceBuildPtr buildSpanSource(const SpanSourceInput &input, std::shared_ptr
     const auto &key = input.key;
     const int64_t start = key.span.startMs(), end = key.span.endMs();
     // SparseColumns::layer is migration metadata; identity stays the source id.
-    const auto composed = tiles::composeChunks(input.chunks, key.span.symbol, key.source, key.span.tfMs, start, end);
+    auto composed = tiles::composeChunks(input.chunks, key.span.symbol, key.source, key.span.tfMs, start, end);
+    if (input.chunks.empty() && input.prefix && !input.prefix->pieces.empty())
+        composed.layer = input.prefix->pieces.back()->layer;
     if (stop()) return {};
     gpu::GpuSourceOptions options;
     options.availableStartMs = key.availableStartMs;
     options.availableEndMs = key.availableEndMs;
     auto out = std::make_shared<SpanSourceBuild>();
     out->key = key;
+    out->localThroughMs = input.prefix ? input.prefix->localThroughMs : key.availableStartMs;
+    for (const auto &chunk : input.chunks)
+        out->localThroughMs = std::max(out->localThroughMs, chunk->committedThroughMs);
+    if (key.progressEndMs) {
+        if (input.prefix) out->pieces = input.prefix->pieces;
+        out->pieces.push_back(std::make_shared<const SparseColumns>(std::move(composed)));
+        out->bytes = sizeof(SpanSourceBuild) + capacityBytes(out->pieces);
+        for (const auto &piece : out->pieces) out->bytes += sparseBytes(*piece);
+        return out;
+    }
+    if (input.prefix) {
+        // Hour boundaries divide the display timeframe. Each bucket is composed
+        // exactly once by TimeComposer, including its exact numerator sidecars.
+        // Join columns and scan ranges without a second aggregation/quantization.
+        SparseColumns joined{composed.symbol, composed.layer, composed.tfMs, start, end, {}, {}};
+        auto append = [&](const SparseColumns &part) {
+            joined.columns.insert(joined.columns.end(), part.columns.begin(), part.columns.end());
+            for (const auto &range : part.scannedRanges) {
+                if (!joined.scannedRanges.empty() && range.startMs <= joined.scannedRanges.back().endMs)
+                    joined.scannedRanges.back().endMs = std::max(joined.scannedRanges.back().endMs, range.endMs);
+                else joined.scannedRanges.push_back(range);
+            }
+        };
+        for (const auto &piece : input.prefix->pieces) {
+            if (stop()) return {};
+            append(*piece);
+        }
+        append(composed);
+        composed = std::move(joined);
+    }
     // An entirely incomplete first bucket (e.g. today's 1D bucket) has no
     // output scan yet. Its complete end is the rounded local cutoff, not the
     // beginning of a 64-column tile many days before recording started.
-    int64_t localThrough = key.availableStartMs;
-    for (const auto &chunk : input.chunks) localThrough = std::max(localThrough, chunk->committedThroughMs);
+    const int64_t localThrough = out->localThroughMs;
     out->completeEndMs = composed.scannedRanges.empty()
         ? std::clamp(recording::floorDiv(std::min(localThrough, key.availableEndMs), key.span.tfMs) * key.span.tfMs, start, end)
         : composed.scannedRanges.back().endMs;
@@ -156,6 +200,7 @@ struct SpanSourceCache::State {
         size_t reserved = 0;          // held until the job finishes
         std::vector<ChunkBytes> keys; // input chunks it owns until then
         std::vector<Waiter> waiters;
+        std::shared_ptr<void> prefixClaim; // shared with the controller; survives running cancellation
     };
     std::unordered_map<SpanSourceKey, std::shared_ptr<Job>, SpanSourceKeyHash> pending;
     size_t spanJobs = 0; // includes cancelled workers until their completion releases the ledger
@@ -166,6 +211,7 @@ struct SpanSourceCache::State {
     std::unordered_map<SpanSourceKey, Claim, SpanSourceKeyHash> claims;
     size_t claimedBytes = 0, reservedBytes = 0, liveJobs = 0;
     std::map<std::pair<SpanId, std::string>, Hint> hints;
+    std::map<std::tuple<std::string, std::string, int64_t>, Hint> recentHints;
     std::vector<HeatmapSourceController *> controllers;
     // Set-based CPU ledger: each chunk counts once however many owners (chart
     // commitments, running jobs) reference it.
@@ -174,11 +220,11 @@ struct SpanSourceCache::State {
         unsigned refs = 0;
         bool measured = false;
     };
-    // The size a key counts at after `in` registers: measured replaces a hint
-    // (and a measured revision); a hint only raises another hint.
+    // Measured replaces a hint; a smaller revision cannot lower a charge while
+    // another owner may still hold the larger body. Hints only raise hints.
     static void combine(ChunkRef &ref, const ChunkBytes &in) {
         if (in.measured) {
-            ref.bytes = in.bytes;
+            ref.bytes = ref.measured ? std::max(ref.bytes, in.bytes) : in.bytes;
             ref.measured = true;
         } else if (!ref.measured) {
             ref.bytes = std::max(ref.bytes, in.bytes);
@@ -299,9 +345,12 @@ void SpanSourceCache::resizeLiveReservation(const HeatmapSourceController *self,
     commitCpu(self, it->second.keys, it->second.reservation - before + after, atKeeper);
 }
 size_t SpanSourceCache::pinnedBytes() const { return state_->claimedBytes + state_->reservedBytes; }
-SpanSourceCache::Hint SpanSourceCache::hint(const SpanId &span, const std::string &source) const {
+SpanSourceCache::Hint SpanSourceCache::hint(const SpanId &span, const std::string &source, bool useRecent) const {
     const auto it = state_->hints.find({span, source});
-    return it == state_->hints.end() ? Hint{} : it->second;
+    if (it != state_->hints.end()) return it->second;
+    if (!useRecent) return {};
+    const auto recent = state_->recentHints.find({span.symbol, source, span.tfMs});
+    return recent == state_->recentHints.end() ? Hint{} : recent->second;
 }
 SpanSourceCache::Stats SpanSourceCache::stats() const {
     auto out = state_->stats;
@@ -311,6 +360,7 @@ SpanSourceCache::Stats SpanSourceCache::stats() const {
     out.claimedBytes = state_->claimedBytes;
     out.reservedBytes = state_->reservedBytes;
     out.liveBytes = state_->liveBytes->load();
+    out.inputBytes = state_->chunkTotal;
     return out;
 }
 void SpanSourceCache::attach(HeatmapSourceController *controller) { state_->controllers.push_back(controller); }
@@ -370,7 +420,7 @@ void SpanSourceCache::relieve() {
 
 std::shared_ptr<void> SpanSourceCache::claim(const SpanSourceBuildPtr &build) {
     Q_ASSERT(QThread::currentThread() == thread());
-    if (!build || !build->gpu) return {};
+    if (!build || (!build->gpu && build->pieces.empty())) return {};
     auto &c = state_->claims[build->key];
     if (!c.count++) {
         c.bytes = build->bytes;
@@ -410,13 +460,25 @@ SpanSourceBuildPtr SpanSourceCache::find(const SpanSourceKey &key) {
     const auto it = state_->live.find(key);
     if (it == state_->live.end()) return nullptr;
     auto build = it->second.lock();
-    if (!build || !build->gpu) return nullptr;
+    if (!build || (!build->gpu && build->pieces.empty())) return nullptr;
     ++state_->stats.hits;
-    if (!state_->uploaded.contains(key)) { // in use again: cache it (unless uploaded)
+    if (!key.progressEndMs && !state_->uploaded.contains(key)) { // partials live only while used
         state_->lru.insert(key, build, build->bytes);
         trim();
     }
     return build;
+}
+
+SpanSourceBuildPtr SpanSourceCache::findPrefix(const SpanSourceKey &plan) const {
+    SpanSourceBuildPtr best;
+    for (const auto &[key, weak] : state_->live) {
+        if (!key.progressEndMs || key.span != plan.span || key.source != plan.source ||
+            key.planHash != plan.planHash || key.availableStartMs != plan.availableStartMs ||
+            key.availableEndMs != plan.availableEndMs || key.priceScale != plan.priceScale ||
+            (best && key.progressEndMs <= best->key.progressEndMs)) continue;
+        if (auto build = weak.lock()) best = std::move(build);
+    }
+    return best;
 }
 
 void SpanSourceCache::cancelRequests(QObject *context, const std::function<bool(const SpanSourceKey &)> &keep) {
@@ -434,6 +496,8 @@ void SpanSourceCache::cancelRequests(QObject *context, const std::function<bool(
         if (job.phase.compare_exchange_strong(expected, State::Job::Cancelled)) {
             // The worker cannot enter: drop actual inputs as well as their ledger refs.
             job.input.chunks.clear();
+            job.input.prefix.reset();
+            job.prefixClaim.reset();
             s.dropRefs(job.keys);
             s.reservedBytes -= job.reserved;
             --s.spanJobs;
@@ -468,6 +532,7 @@ bool SpanSourceCache::request(SpanSourceInput input, int priority, size_t reserv
     auto job = std::make_shared<State::Job>();
     s.pending.emplace(input.key, job);
     job->input = std::move(input);
+    job->prefixClaim = claim(job->input.prefix);
     job->reserved = reserveBytes;
     for (const auto &chunk : job->input.chunks)
         if (chunk) job->keys.push_back({chunk->key, chunk->bytes, true});
@@ -492,6 +557,7 @@ bool SpanSourceCache::request(SpanSourceInput input, int priority, size_t reserv
             error = QString::fromUtf8(e.what());
         }
         job->input.chunks.clear(); // release bodies before owner-thread ledger acknowledgement
+        job->input.prefix.reset();
         QMetaObject::invokeMethod(this, [this, job, build = std::move(build), error]() mutable {
             auto &s = *state_;
             const auto &key = job->input.key;
@@ -499,6 +565,7 @@ bool SpanSourceCache::request(SpanSourceInput input, int priority, size_t reserv
             --s.spanJobs;
             s.reservedBytes -= job->reserved;
             s.dropRefs(job->keys);
+            job->prefixClaim.reset();
             // Cancellation removes waiters, not useful completed work. A worker
             // that finished before observing the flag still warms the shared cache,
             // unless a replacement for its key finished first: then it is redundant,
@@ -508,9 +575,13 @@ bool SpanSourceCache::request(SpanSourceInput input, int priority, size_t reserv
                                     (s.uploaded.contains(key) || (held != s.live.end() && !held->second.expired()));
             if (build && !superseded) {
                 s.uploaded.erase(key); // a new image (a rebuild after a loss)
-                s.lru.insert(key, build, build->bytes);
+                if (!key.progressEndMs) s.lru.insert(key, build, build->bytes);
                 s.live[key] = build;
-                s.hints[{key.span, key.source}] = {build->bytes, build->uploadBytes};
+                if (!key.progressEndMs) {
+                    s.hints[{key.span, key.source}] = {build->bytes, build->uploadBytes};
+                    s.recentHints[{key.span.symbol, key.source, key.span.tfMs}] = {build->bytes, build->uploadBytes};
+                    if (s.recentHints.size() > 4096) s.recentHints.clear();
+                }
                 if (s.hints.size() > 16384) s.hints.clear(); // size hints only; rebuilt on demand
             } else if (!build && !job->cancelled.load(std::memory_order_relaxed)) {
                 ++s.stats.failures;
@@ -1391,7 +1462,7 @@ std::vector<SourceAvailability> HeatmapSourceController::sources() {
 }
 
 size_t HeatmapSourceController::estimate(const SpanId &span, const std::string &source, bool upload) const {
-    const auto hint = cache_.hint(span, source);
+    const auto hint = cache_.hint(span, source, !upload);
     const size_t known = upload ? hint.uploadBytes : hint.bytes;
     return known ? known : options_.sourceEstimateBytes;
 }
@@ -1419,7 +1490,9 @@ std::vector<std::pair<SpanRank, SpanId>> HeatmapSourceController::releasable() c
     std::vector<std::pair<SpanRank, SpanId>> out;
     for (const auto &[id, slot] : slots_) {
         if (isGuarded(slot.plan.rank.tier)) continue;
-        if (std::any_of(slot.sources.begin(), slot.sources.end(), [](const auto &s) { return bool(s.second.claim); }))
+        if (std::any_of(slot.sources.begin(), slot.sources.end(), [](const auto &s) {
+                return bool(s.second.claim) || bool(s.second.partialClaim);
+            }))
             out.emplace_back(slot.plan.rank, id);
     }
     return out;
@@ -1434,6 +1507,14 @@ void HeatmapSourceController::dropForMemory(const SpanId &span) {
 }
 
 void HeatmapSourceController::setReady(SourceSlot &source, SpanSourceBuildPtr build) {
+    if (build->key.progressEndMs) {
+        source.partialClaim = cache_.claim(build);
+        source.partial = std::move(build);
+        source.failed.reset();
+        return;
+    }
+    source.partial.reset();
+    source.partialClaim.reset();
     source.claim = cache_.claim(build);
     const auto slot = slots_.find(build->key.span);
     if (!source.drawMissing && slot != slots_.end() &&
@@ -1449,14 +1530,104 @@ void HeatmapSourceController::setReady(SourceSlot &source, SpanSourceBuildPtr bu
 }
 
 size_t HeatmapSourceController::chunkCost(const ChunkKey &key) const {
+    if (const size_t measured = store_.estimatedBytes(key)) return measured;
     const auto it = chunkBytes_.find(key);
     return it != chunkBytes_.end() ? it->second : options_.chunkEstimateBytes;
+}
+
+HeatmapSourceController::SourceNeed HeatmapSourceController::incrementalNeed(
+    Slot &slot, const SpanSourcePlan &planned) {
+    SourceNeed out;
+    auto &source = slot.sources[planned.source];
+    out.incremental = true;
+    auto &key = out.input.key;
+    key = plannedSourceKey(slot.plan.id, planned, priceScale_);
+    auto samePlan = [&](const SpanSourceKey &have) {
+        return have.span == key.span && have.source == key.source && have.planHash == key.planHash &&
+               have.availableStartMs == key.availableStartMs && have.availableEndMs == key.availableEndMs &&
+               have.priceScale == key.priceScale;
+    };
+    auto usedBy = [](const SpanSourceKey &have, const ChunkKey &k) {
+        return std::find_if(have.generations.begin(), have.generations.end(), [&](const auto &g) {
+            return g.source == k.source && g.levelMs == k.levelMs && g.startMs == k.startMs;
+        });
+    };
+    auto current = [&](const SpanSourceKey &have) {
+        if (!samePlan(have)) return false;
+        for (const auto &k : planned.chunks) {
+            if (have.progressEndMs && k.startMs >= have.progressEndMs) break;
+            const auto g = usedBy(have, k);
+            if (g != have.generations.end()) {
+                if (store_.generationOf(k) != g->generation) return false;
+            } else if (store_.cached(k)) {
+                return false; // a previously failed input has actually arrived
+            }
+        }
+        return true;
+    };
+    if (source.ready && ((isRetained(slot.plan.rank.tier) && !source.lostRebuild) || current(source.ready->key))) {
+        out.desired = source.ready->key;
+        for (const auto &g : source.ready->key.generations)
+            if (!g.sealed) out.want.push_back({g.symbol, g.source, g.levelMs, g.startMs});
+        for (const auto &k : planned.chunks)
+            if (!failedChunks_.contains(k) && usedBy(source.ready->key, k) == source.ready->key.generations.end())
+                out.want.push_back(k);
+        return out;
+    }
+    out.build = true;
+    // Rebuilding starts at the first sealed hour, but the previous open inputs
+    // must remain wanted throughout: dropping one here would lose its revision
+    // before the incremental cursor reaches it again.
+    for (const auto &build : {source.ready, source.partial}) if (build)
+        for (const auto &g : build->key.generations) if (!g.sealed) {
+            const ChunkKey k{g.symbol, g.source, g.levelMs, g.startMs};
+            if (std::find(planned.chunks.begin(), planned.chunks.end(), k) != planned.chunks.end())
+                out.want.push_back(k);
+        }
+    for (const auto &k : planned.chunks) if (wanted_.contains(k))
+        if (const auto chunk = store_.cached(k); chunk && !chunk->sealed) out.want.push_back(k);
+    // A chart joining mid-build can start from the shared completed prefix,
+    // even after the store evicted its sealed minute bodies.
+    if (!source.partial) {
+        if (auto prefix = cache_.findPrefix(key); prefix && current(prefix->key)) {
+            source.partialClaim = cache_.claim(prefix);
+            source.partial = std::move(prefix);
+        }
+    }
+    if (source.partial && !current(source.partial->key)) {
+        source.partial.reset();
+        source.partialClaim.reset();
+    }
+    out.input.prefix = source.partial;
+    if (source.partial) {
+        key.generations = source.partial->key.generations;
+        for (const auto &g : key.generations)
+            if (!g.sealed) out.want.push_back({g.symbol, g.source, g.levelMs, g.startMs});
+    }
+    const int64_t from = source.partial ? source.partial->key.progressEndMs : INT64_MIN;
+    auto next = std::find_if(planned.chunks.begin(), planned.chunks.end(),
+                             [&](const ChunkKey &k) { return k.startMs >= from; });
+    if (next != planned.chunks.end()) {
+        const auto &k = *next;
+        if (auto chunk = store_.cached(k)) {
+            key.generations.push_back({k.symbol, k.source, k.levelMs, k.startMs, chunk->generation, chunk->sealed});
+            out.input.chunks.push_back(std::move(chunk));
+            out.want.push_back(k);
+        } else if (!failedChunks_.contains(k)) {
+            out.complete = false;
+            out.want.push_back(k);
+        }
+        if (std::next(next) != planned.chunks.end()) key.progressEndMs = k.startMs + kHourMs;
+    }
+    std::sort(key.generations.begin(), key.generations.end());
+    out.desired = key;
+    return out;
 }
 
 HeatmapSourceController::SourceNeed HeatmapSourceController::need(const Slot &slot, const SpanSourcePlan &planned) {
     SourceNeed out;
     auto &key = out.input.key;
-    key = {slot.plan.id, planned.source, planned.availableStartMs, planned.availableEndMs, priceScale_, 0, {}};
+    key = plannedSourceKey(slot.plan.id, planned, priceScale_);
     std::vector<ChunkKey> keys; // the chunks a build uses; failed ones are left out
     for (const auto &chunkKey : planned.chunks) {
         if (auto chunk = store_.cached(chunkKey)) {
@@ -1472,14 +1643,6 @@ HeatmapSourceController::SourceNeed HeatmapSourceController::need(const Slot &sl
         }
     }
     std::sort(key.generations.begin(), key.generations.end());
-    uint64_t plan = 1469598103934665603ull; // FNV-1a over the full planned chunk-key list
-    auto fold = [&](uint64_t v) { plan = (plan ^ v) * 1099511628211ull; };
-    for (const auto &k : planned.chunks) { // failures do not change the plan
-        fold(std::hash<std::string>{}(k.source));
-        fold(uint64_t(k.levelMs));
-        fold(uint64_t(k.startMs));
-    }
-    key.planHash = plan;
     const auto it = slot.sources.find(planned.source);
     const SourceSlot *source = it == slot.sources.end() ? nullptr : &it->second;
     if (isRetained(slot.plan.rank.tier) && !(source && source->lostRebuild)) return out; // built, drawn as is
@@ -1518,6 +1681,9 @@ HeatmapSourceController::SourceNeed HeatmapSourceController::need(const Slot &sl
         for (const auto &k : keys)
             if (!store_.cached(k) && usedBy(ready->key, k) == ready->key.generations.end()) out.want.push_back(k);
     }
+    // Every input failed: there is no job to complete this wave. Leave the
+    // missing picture loading, and let another span progress until a retry.
+    if (out.complete && out.input.chunks.empty() && !ready) out.build = false;
     return out;
 }
 
@@ -1683,9 +1849,48 @@ void HeatmapSourceController::reconcile() {
 
     // What each source needs now (after admission, before the ceiling).
     std::map<SpanId, std::vector<SourceNeed>> needs;
-    for (const auto &[id, slot] : slots_) {
+    for (auto &[id, slot] : slots_) {
         auto &list = needs[id];
-        for (const auto &planned : slot.plan.sources) list.push_back(need(slot, planned));
+        for (const auto &planned : slot.plan.sources) {
+            const bool hourly = id.tfMs > kMinuteMs && id.tfMs <= kHourMs && kHourMs % id.tfMs == 0 &&
+                std::all_of(planned.chunks.begin(), planned.chunks.end(),
+                            [](const ChunkKey &k) { return k.levelMs == kMinuteMs; });
+            list.push_back(hourly ? incrementalNeed(slot, planned) : need(slot, planned));
+        }
+    }
+    // Only the nearest unfinished spans project new work. Deferred spans stay
+    // in the picture as loading and are reconsidered after each completion.
+    size_t wave = 0;
+    for (const auto &span : plan) {
+        const auto it = needs.find(span.id);
+        if (it == needs.end()) continue;
+        for (auto &n : it->second) {
+            if (!n.build) continue;
+            const auto &source = slots_.at(span.id).sources[n.desired.source];
+            if (source.failed == n.desired) {
+                // A failed build must not monopolize a wave. Keep open chunks
+                // wanted so a revision can invalidate the failed identity.
+                n.deferred = true;
+                std::erase_if(n.want, [&](const ChunkKey &k) {
+                    const auto chunk = store_.cached(k);
+                    return !chunk || chunk->sealed;
+                });
+                n.input.chunks.clear();
+                n.input.prefix.reset();
+            }
+        }
+        const bool building = std::any_of(it->second.begin(), it->second.end(),
+                                         [](const SourceNeed &n) { return n.build && !n.deferred; });
+        if (!building || wave++ < std::max<size_t>(1, options_.historyWaveSpans)) continue;
+        for (auto &n : it->second) if (n.build) {
+            n.deferred = true;
+            std::erase_if(n.want, [&](const ChunkKey &k) {
+                const auto chunk = store_.cached(k);
+                return !chunk || chunk->sealed;
+            });
+            n.input.chunks.clear();
+            n.input.prefix.reset();
+        }
     }
 
     // Reconcile interest before admitting replacements. Pans, source/plan
@@ -1694,7 +1899,7 @@ void HeatmapSourceController::reconcile() {
         const auto &list = needs.at(id);
         for (size_t i = 0; i < slot.plan.sources.size(); ++i) {
             auto &source = slot.sources[slot.plan.sources[i].source];
-            if (source.pending && (!list[i].build || *source.pending != list[i].desired))
+            if (source.pending && (list[i].deferred || !list[i].build || *source.pending != list[i].desired))
                 source.pending.reset();
         }
     }
@@ -1729,7 +1934,7 @@ void HeatmapSourceController::reconcile() {
                 const auto it = slot.sources.find(planned.source);
                 const bool requested = it != slot.sources.end() && it->second.pending &&
                                        *it->second.pending == list[i].desired;
-                if (list[i].build && !requested) reservation += estimate(id, planned.source, false);
+                if (list[i].build && !list[i].deferred && !requested) reservation += estimate(id, planned.source, false);
                 for (const auto &key : list[i].want)
                     if (seen.insert(key).second) {
                         const auto stored = store_.cached(key);
@@ -1852,7 +2057,7 @@ void HeatmapSourceController::reconcile() {
         for (size_t i = 0; i < slot.plan.sources.size(); ++i) {
             auto &n = list[i];
             auto &source = slot.sources[slot.plan.sources[i].source];
-            const bool done = source.ready || (n.complete && n.input.chunks.empty());
+            const bool done = source.ready || (!n.deferred && !n.incremental && n.complete && n.input.chunks.empty());
             if (slot.plan.rank.tier == SpanTier::Visible && !done && !source.failed) visibleReady = false;
             // A changed desired key republishes the stale flag at once.
             const auto &desired = n.build || !source.ready ? n.desired : source.ready->key;
@@ -1860,8 +2065,8 @@ void HeatmapSourceController::reconcile() {
                 source.expected = desired;
                 dirty_ = true;
             }
-            if (!n.build) continue;
-            if (!n.complete || n.input.chunks.empty()) continue;
+            if (!n.build || n.deferred) continue;
+            if (!n.complete || (!n.incremental && n.input.chunks.empty())) continue;
             if (source.pending == n.input.key || source.failed == n.input.key) continue;
             if (auto hit = cache_.find(n.input.key)) {
                 setReady(source, std::move(hit));
@@ -1930,6 +2135,10 @@ void HeatmapSourceController::onBuilt(const SpanSourceKey &key, SpanSourceBuildP
     } else {
         sLog_Probe("heatmap.controller.built", "chart=" << chart_ << " tf=" << key.span.tfMs << " tile=" << key.span.tile
                    << " source=" << key.source << " bytes=" << build->bytes);
+        sLog_Probe("heatmap.cache.history", "chart=" << chart_ << " tf=" << key.span.tfMs << " tile=" << key.span.tile
+                   << " source=" << key.source << " through=" << key.progressEndMs
+                   << " inputBytes=" << cache_.stats().inputBytes << " composedBytes=" << build->bytes
+                   << " committed=" << cache_.committedCpuBytes());
         setReady(s, std::move(build));
     }
     dirty_ = true;

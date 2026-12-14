@@ -318,7 +318,21 @@ priority, peeks the store on `chunkStored`/`chunkRevised`, and builds each
 (span, source) on the process-wide `SpanSourceCache` (2-thread pool, bounded
 queue, byte-bounded LRU plus a weak registry of published builds), keyed by
 source, tf, span, clipped availability and chunk generations, so charts share
-one build. It publishes an immutable, tick-free `SpanSet` (spans by rank,
+one build. For minute history at hour-dividing timeframes above 1m (including
+5m and 15m), each job composes one hour. Shared immutable prefixes retain the
+complete display columns and exact numerators; sealed decoded inputs become
+evictable after each job. The final job joins the columns without recomposing
+them and builds the unchanged GPU upload format. Open inputs stay wanted for
+revisions. Intermediate prefix keys include their progress boundary; published
+keys retain the full chunk-generation identity. Each chart admits one unfinished
+span's demand and reservations at a time, advancing in rank order as builds
+complete. Deferred spans remain loading. Chunk estimates use the last measured
+key size or recent sizes for the same symbol/source/level; source estimates use
+recent builds of the same symbol/source/timeframe. Measurements replace cold
+estimates in the CPU ledger, and composed prefixes remain charged through running
+cancellation. `SENTINEL_PROBES=heatmap.cache.history` reports hourly progress,
+input commitment and composed bytes.
+It publishes an immutable, tick-free `SpanSet` (spans by rank,
 sources coarsest common tick first, stale flags, merged `ResolutionSummary`)
 through a mutex-guarded latest pointer and a queued signal. A tf switch keeps
 the previous tf's built visible spans as fallback until the new view is built,

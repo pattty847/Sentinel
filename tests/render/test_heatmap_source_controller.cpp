@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <climits>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <deque>
 #include <map>
@@ -158,10 +159,14 @@ protected:
         jobs.pop_front();
         job();
     }
-    HeatmapSourceController &chart(size_t gpuBytes = 320ull << 20, size_t estimate = 64 * 1024) {
+    HeatmapSourceController &chart(size_t gpuBytes = 320ull << 20, size_t estimate = 64 * 1024,
+                                   size_t wave = SIZE_MAX) {
         HeatmapSourceController::Options options;
         options.gpuBytes = gpuBytes;
         options.sourceEstimateBytes = estimate;
+        // Existing ledger/rank tests deliberately admit their whole plan. The
+        // history-wave tests below use the production bound explicitly.
+        options.historyWaveSpans = wave;
         options.capacityPollMs = 0;
         charts.push_back(std::make_unique<HeatmapSourceController>(store, fetcher, *cache, options));
         return *charts.back();
@@ -617,12 +622,12 @@ TEST_F(SourceController, ReturningTimeframeKeepsPendingFallbackRebuild) {
     drain(); // 5m chunks remain unanswered
     a.capacity()->report(1ull << 30, {}, true);
     a.pollCapacity();
-    drain(); // GPU loss queued two 1m fallback source rebuilds
+    drain(); // two 1m fallback rebuilds, plus two 5m jobs using the cached first hour
     const auto pending = cache->stats().jobs;
-    ASSERT_EQ(pending, 2u);
+    ASSERT_EQ(pending, 4u);
     const auto admitted = cache->stats().builds;
     view(a, kMinuteMs);
-    EXPECT_EQ(cache->stats().jobs, pending); // same keys are now visible again
+    EXPECT_EQ(cache->stats().jobs, 2u); // fallback keys survive; the 5m jobs cancel
     // Deliver before the new view's reconcile as well as across its serial.
     for (size_t i = 0; i < pending; ++i) runFirst();
     drain();
@@ -1814,4 +1819,342 @@ TEST_F(SourceController, SharedPendingChunksWithDifferentHintsSettle) {
     EXPECT_EQ(a.stats().reconciles, ra);
     EXPECT_EQ(b.stats().reconciles, rb);
 }
+
+// Compare every byte submitted to the GPU, plus its scalar interpretation.
+// GpuSource::id is a process-unique allocation identity, not upload content.
+void sameGpuSource(const gpu::GpuSource &a, const gpu::GpuSource &b) {
+    EXPECT_EQ(a.symbol, b.symbol);
+    EXPECT_EQ(a.layer, b.layer);
+    EXPECT_EQ(a.tfMs, b.tfMs);
+    EXPECT_EQ(a.firstBucket, b.firstBucket);
+    EXPECT_EQ(a.availableFirstBucket, b.availableFirstBucket);
+    EXPECT_EQ(a.availableEndBucket, b.availableEndBucket);
+    EXPECT_EQ(a.clipPriceLo, b.clipPriceLo);
+    EXPECT_EQ(a.clipPriceHi, b.clipPriceHi);
+    EXPECT_EQ(a.priceScale, b.priceScale);
+    EXPECT_EQ(a.ticks, b.ticks);
+    EXPECT_EQ(a.bucketSlots, b.bucketSlots);
+    EXPECT_EQ(a.columnGroups, b.columnGroups);
+    ASSERT_EQ(a.groups.size(), b.groups.size());
+    EXPECT_EQ(std::memcmp(a.groups.data(), b.groups.data(), a.groups.size() * sizeof(gpu::GroupMeta)), 0);
+    EXPECT_EQ(a.runs, b.runs);
+    EXPECT_EQ(a.rowIndex, b.rowIndex);
+    EXPECT_EQ(a.entries, b.entries);
+    EXPECT_EQ(a.wide, b.wide);
+    EXPECT_EQ(a.entryCount, b.entryCount);
+    EXPECT_EQ(a.entryPageShift, b.entryPageShift);
+    EXPECT_EQ(a.coveredPriceLo, b.coveredPriceLo);
+    EXPECT_EQ(a.coveredPriceHi, b.coveredPriceHi);
+    EXPECT_EQ(a.bytes(), b.bytes());
+}
+
+TEST_F(SourceController, IncrementalHoursMatchAllAtOnceGpuBytesWithGapsAndOpenTail) {
+    for (const auto tf : {5 * kMinuteMs, 15 * kMinuteMs}) for (bool wide : {false, true})
+        for (bool missingTail : {false, true}) {
+            SCOPED_TRACE(tf);
+            SCOPED_TRACE(wide);
+            SCOPED_TRACE(missingTail);
+            store.clear();
+            SpanSourceInput all;
+            all.key = {{"BTC-USD", tf, tiles::tileOfBucket(epoch / tf)}, std::string(kChunkSources[0].id)};
+            const auto start = all.key.span.startMs(), end = all.key.span.endMs();
+            all.key.availableStartMs = start;
+            all.key.availableEndMs = end - 7 * kMinuteMs;
+            int hour = 0;
+            for (auto t = start / kHourMs * kHourMs; t < end; t += kHourMs, ++hour) {
+                if (hour == 2) continue; // a failed/missing scan must stay loading
+                ChunkKey key{"BTC-USD", all.key.source, kMinuteMs, t};
+                auto frame = std::make_shared<ChunkFrame>(*body(key));
+                const auto cutoff = std::min(t + kHourMs, all.key.availableEndMs);
+                frame->state = {cutoff == t + kHourMs, cutoff, 1};
+                frame->columns.scannedRanges = {{t, cutoff}};
+                std::erase_if(frame->columns.columns, [&](const auto &c) {
+                    return c.bucketStartMs >= cutoff || (hour == 1 && c.bucketStartMs < t + tf);
+                }); // scanned gap with no columns
+                for (auto &column : frame->columns.columns) {
+                    auto &n = column.native.front();
+                    const auto minute = (column.bucketStartMs - t) / kMinuteMs;
+                    n.entries[0].code = recording::encodeSize(1.001 + double(minute % 7) / 11.0);
+                    const uint32_t row = wide ? 70000 : 7;
+                    n.entries.push_back({row | (1u << 31), recording::encodeSize(3.007 + double(minute % 3) / 7.0)});
+                    n.entryCoveredMs = {uint64_t(kMinuteMs), uint64_t(kMinuteMs / 2)};
+                    n.coverage[0] = {{n.baseRow, n.baseRow + row, uint64_t(kMinuteMs)}};
+                    n.coverage[1] = {{n.baseRow, n.baseRow + row, uint64_t(kMinuteMs / 2)}};
+                    if (minute % 3 == 1) n.grid.configHash = 2; // mixed native groups
+                }
+                auto chunk = store.put(key, std::shared_ptr<const SparseColumns>(frame, &frame->columns),
+                                       frame->state, 1);
+                ASSERT_TRUE(chunk);
+                all.chunks.push_back(chunk);
+                all.key.generations.push_back({key.symbol, key.source, key.levelMs, key.startMs,
+                                               chunk->generation, chunk->sealed});
+            }
+            const auto reference = buildSpanSource(all);
+            ASSERT_TRUE(reference && reference->gpu);
+            SpanSourceBuildPtr prefix;
+            for (size_t i = 0; i < all.chunks.size(); ++i) {
+                SpanSourceInput next;
+                next.key = all.key;
+                next.key.generations.resize(i + 1);
+                next.key.progressEndMs = i + 1 == all.chunks.size() && !missingTail
+                    ? 0 : all.chunks[i]->key.startMs + kHourMs;
+                next.chunks = {all.chunks[i]};
+                next.prefix = prefix;
+                prefix = buildSpanSource(next);
+                ASSERT_TRUE(prefix);
+                if (next.key.progressEndMs) {
+                    EXPECT_FALSE(prefix->gpu);
+                    ASSERT_EQ(prefix->pieces.size(), i + 1);
+                    for (const auto &column : prefix->pieces.back()->columns)
+                        for (const auto &native : column.native) EXPECT_FALSE(native.numerators.empty());
+                }
+            }
+            if (missingTail) prefix = buildSpanSource({all.key, {}, prefix});
+            ASSERT_TRUE(prefix->gpu);
+            EXPECT_EQ(prefix->key, reference->key);
+            EXPECT_EQ(prefix->completeEndMs, reference->completeEndMs);
+            EXPECT_EQ(prefix->commonUnits, reference->commonUnits);
+            EXPECT_EQ(prefix->resolution.columns.size(), reference->resolution.columns.size());
+            sameGpuSource(*prefix->gpu, *reference->gpu);
+        }
+}
+
+// Restrict availability to exactly one 16-hour tile, avoiding prefetch and live
+// demand in the instrumented working-set checks.
+ChunkAvailability historyAvailability(const std::string &symbol, int64_t start, int spans = 1) {
+    auto a = availability();
+    a.symbol = symbol;
+    for (auto &source : a.sources)
+        source.levels = {{kMinuteMs, kHourMs, start + spans * 16 * kHourMs, start, start + spans * 16 * kHourMs}};
+    return a;
+}
+
+ChunkFramePtr studyBody(const ChunkKey &key, bool eth = false) {
+    auto frame = std::make_shared<ChunkFrame>(*body(key));
+    // BTC: ~0.91 MB near + ~8.60 MB deep per hour, ~152 MB per tile.
+    // ETH: ~44.7 MB decoded across sixteen hours, before its ~4.9 MB image.
+    const uint32_t entries = eth ? (coarse(key.source) ? 4600 : 1150) : (coarse(key.source) ? 17900 : 1900);
+    for (auto &column : frame->columns.columns) {
+        auto &n = column.native.front();
+        n.baseRow = 0;
+        n.entries.clear();
+        n.entries.reserve(entries);
+        for (uint32_t row = 0; row < entries; ++row) n.entries.push_back({row, recording::encodeSize(2.01)});
+        n.coverage[0] = {{0, entries - 1, uint64_t(kMinuteMs)}};
+        n.coverage[1] = n.coverage[0];
+    }
+    return frame;
+}
+
+TEST_F(SourceController, IncrementalHistoryPinsOneHourAndSharesProgressAcrossCharts) {
+    constexpr auto tf = 15 * kMinuteMs;
+    const auto start = epoch / (64 * tf) * (64 * tf);
+    transport.push(historyAvailability("BTC-USD", start));
+    store.setMaxBytes(1); // each released hour must actually become evictable
+    auto &a = chart(320ull << 20, 8ull << 20, 1);
+    auto &b = chart(320ull << 20, 8ull << 20, 1);
+    a.setView("BTC-USD", tf, double(start), double(start + 16 * kHourMs));
+    size_t peak = 0;
+    std::vector<std::weak_ptr<const SparseColumns>> bodies;
+    for (int round = 0; round < 80; ++round) {
+        if (round == 3) b.setView("BTC-USD", tf, double(start), double(start + 16 * kHourMs));
+        drain();
+        while (answered < transport.requests.size()) {
+            const auto request = transport.requests[answered++];
+            for (size_t i = 0; i < request.starts.size(); ++i) {
+                auto frame = studyBody(request.key(i));
+                bodies.emplace_back(std::shared_ptr<const SparseColumns>(frame, &frame->columns));
+                transport.reply(request.id, std::move(frame));
+            }
+        }
+        drain();
+        peak = std::max(peak, store.stats().wantedBytes);
+        EXPECT_GE(cache->committedCpuBytes(), store.stats().wantedBytes + cache->pinnedBytes());
+        EXPECT_LE(store.stats().wantedBytes, 10ull << 20);
+        while (!jobs.empty()) runFirst();
+        drain();
+        if (round >= 3 && visibleComplete(*a.latestSnapshot()) && visibleComplete(*b.latestSnapshot())) break;
+    }
+    EXPECT_GT(peak, 9ull << 20);
+    EXPECT_LE(peak, 10ull << 20);
+    EXPECT_TRUE(visibleComplete(*a.latestSnapshot()));
+    EXPECT_TRUE(visibleComplete(*b.latestSnapshot()));
+    EXPECT_EQ(builds(*a.latestSnapshot()), builds(*b.latestSnapshot()));
+    EXPECT_EQ(cache->stats().builds, 32u); // two sources, sixteen shared hour jobs
+    EXPECT_EQ(requestedKeys().size(), 32u);
+    EXPECT_EQ(store.stats().wantedBytes, 0u);
+    EXPECT_EQ(store.stats().entries, 0u);
+    for (const auto &weak : bodies) EXPECT_TRUE(weak.expired());
+}
+
+TEST_F(SourceController, IncrementalCancellationKeepsPrefixAndInputChargedUntilAcknowledged) {
+    constexpr auto tf = 15 * kMinuteMs;
+    const auto start = epoch / (64 * tf) * (64 * tf);
+    transport.push(historyAvailability("BTC-USD", start));
+    store.setMaxBytes(1);
+    auto &a = chart(320ull << 20, 65536, 1);
+    a.setView("BTC-USD", tf, double(start), double(start + 16 * kHourMs));
+    answerAll();
+    ASSERT_EQ(jobs.size(), 2u);
+    runFirst();
+    runFirst();
+    drain(); // prefixes exist, next hour is requested
+    answerAll();
+    ASSERT_GT(cache->stats().claimedBytes, 0u);
+    std::vector<std::weak_ptr<const StoredChunk>> pinned;
+    size_t during = 0;
+    beforeBuild = [&] {
+        for (const auto &k : requestedKeys()) if (auto chunk = store.cached(k)) pinned.push_back(chunk);
+        a.suspend("BTC-USD", tf);
+        during = cache->committedCpuBytes();
+        EXPECT_GT(during, 0u);
+        EXPECT_GT(cache->stats().claimedBytes, 0u); // the running job owns its prefix
+        EXPECT_TRUE(std::any_of(pinned.begin(), pinned.end(), [](const auto &p) { return !p.expired(); }));
+    };
+    runFirst();
+    beforeBuild = {};
+    EXPECT_EQ(cache->committedCpuBytes(), during);
+    for (const auto &p : pinned) EXPECT_TRUE(p.expired());
+    drain();
+    while (!jobs.empty()) runFirst(); // cancelled queued closures
+    EXPECT_EQ(cache->stats().jobs, 0u);
+    EXPECT_EQ(cache->stats().claimedBytes, 0u);
+    EXPECT_EQ(cache->stats().reservedBytes, 0u);
+    EXPECT_EQ(cache->committedCpuBytes(), 0u);
+    EXPECT_EQ(store.stats().wantedBytes, 0u);
+}
+
+TEST_F(SourceController, IncrementalOpenHourRevisionRebuildsWithEvictedSealedInputs) {
+    constexpr auto tf = 15 * kMinuteMs;
+    const auto start = epoch / (64 * tf) * (64 * tf);
+    transport.push(historyAvailability("BTC-USD", start));
+    store.setMaxBytes(1);
+    auto &a = chart(320ull << 20, 65536, 1);
+    a.setView("BTC-USD", tf, double(start), double(start + 16 * kHourMs));
+    const ChunkKey open{"BTC-USD", std::string(kChunkSources[0].id), kMinuteMs, start + 15 * kHourMs};
+    for (int round = 0; round < 80; ++round) {
+        drain();
+        while (answered < transport.requests.size()) {
+            const auto request = transport.requests[answered++];
+            for (size_t i = 0; i < request.starts.size(); ++i) {
+                auto frame = std::make_shared<ChunkFrame>(*body(request.key(i)));
+                if (frame->key == open) frame->state.sealed = false;
+                transport.reply(request.id, frame);
+            }
+        }
+        drain();
+        while (!jobs.empty()) runFirst();
+        drain();
+        if (visibleComplete(*a.latestSnapshot())) break;
+    }
+    ASSERT_TRUE(visibleComplete(*a.latestSnapshot()));
+    ASSERT_TRUE(store.cached(open));
+    EXPECT_EQ(store.stats().entries, 1u);
+    const auto before = a.latestSnapshot();
+    const auto revision = std::make_shared<ChunkFrame>(*body(open, 2));
+    revision->state.sealed = false;
+    store.put(open, std::shared_ptr<const SparseColumns>(revision, &revision->columns), revision->state, 2);
+    settle();
+    ASSERT_TRUE(visibleComplete(*a.latestSnapshot()));
+    EXPECT_NE(spanContentId(before->spans.front()), spanContentId(a.latestSnapshot()->spans.front()));
+    EXPECT_EQ(store.stats().entries, 1u);
+    EXPECT_GT(store.stats().wantedBytes, 0u);
+}
+
+TEST_F(SourceController, ColdEthHistoryFitsAndWavesBoundProjectedCommitment) {
+    constexpr auto tf = 15 * kMinuteMs;
+    const auto start = epoch / (64 * tf) * (64 * tf);
+    transport.push(historyAvailability("ETH-USD", start, 8));
+    cache->setCpuCeiling(64ull << 20); // the study's ~47 MiB tile fits; 144 MiB does not
+    auto &a = chart(320ull << 20, 8ull << 20, 1);
+    a.setView("ETH-USD", tf, double(start), double(start + 8 * 16 * kHourMs));
+    drain();
+    EXPECT_TRUE(a.latestSnapshot()->refused.empty());
+    EXPECT_LE(cache->committedCpuBytes(), 24ull << 20); // two sources: one hour + image each
+    EXPECT_EQ(a.latestSnapshot()->spans.size(), 8u);
+    size_t peak = cache->committedCpuBytes();
+    for (int round = 0; round < 160; ++round) {
+        drain();
+        while (answered < transport.requests.size()) {
+            const auto request = transport.requests[answered++];
+            for (size_t i = 0; i < request.starts.size(); ++i) transport.reply(request.id, studyBody(request.key(i), true));
+        }
+        drain();
+        peak = std::max(peak, cache->committedCpuBytes());
+        EXPECT_TRUE(a.latestSnapshot()->refused.empty());
+        EXPECT_LE(store.stats().wantedBytes, 3ull << 20);
+        while (!jobs.empty()) runFirst();
+        drain();
+        // Upload promptly: only one span's construction should be projected at
+        // once, regardless of the width of the view.
+        std::vector<SpanSourceKey> uploaded;
+        for (const auto &span : a.latestSnapshot()->spans)
+            for (const auto &source : span.sources)
+                if (source.build && source.build->gpu) uploaded.push_back(source.build->key);
+        a.capacity()->report(320ull << 20, std::move(uploaded));
+        a.pollCapacity();
+        if (visibleComplete(*a.latestSnapshot())) break;
+    }
+    EXPECT_TRUE(visibleComplete(*a.latestSnapshot()));
+    EXPECT_LE(peak, 40ull << 20);
+    const ChunkKey unseen{"ETH-USD", std::string(kChunkSources[1].id), kMinuteMs, start - kHourMs};
+    EXPECT_GT(store.estimatedBytes(unseen), 0u);
+    EXPECT_LT(store.estimatedBytes(unseen), 3ull << 20);
+    EXPECT_EQ(store.estimatedBytes({"BTC-USD", unseen.source, unseen.levelMs, unseen.startMs}), 0u);
+}
+
+
+TEST_F(SourceController, HistoryEstimatesLearnBySymbolSourceAndLevelButChargeLargerArrivals) {
+    const ChunkKey known{"ETH-USD", std::string(kChunkSources[1].id), kMinuteMs, epoch / kHourMs * kHourMs};
+    const auto frame = studyBody(known, true);
+    const auto chunk = store.put(known, std::shared_ptr<const SparseColumns>(frame, &frame->columns), frame->state, 1);
+    ASSERT_TRUE(chunk);
+    const ChunkKey unseen{known.symbol, known.source, known.levelMs, known.startMs + kHourMs};
+    EXPECT_EQ(store.estimatedBytes(unseen), chunk->bytes);
+    EXPECT_EQ(store.estimatedBytes({known.symbol, known.source, kHourMs, unseen.startMs}), 0u);
+    EXPECT_EQ(store.estimatedBytes({"BTC-USD", known.source, known.levelMs, unseen.startMs}), 0u);
+    QObject consumer;
+    ASSERT_TRUE(cache->tryCommitQuery(&consumer, {{unseen, store.estimatedBytes(unseen), false}}, 0));
+    const auto largerFrame = studyBody(unseen);
+    const auto larger = store.put(unseen, std::shared_ptr<const SparseColumns>(largerFrame, &largerFrame->columns),
+                                  largerFrame->state, 1);
+    ASSERT_GT(larger->bytes, chunk->bytes);
+    ASSERT_TRUE(cache->tryCommitQuery(&consumer, {{unseen, larger->bytes, true}}, 0));
+    EXPECT_EQ(cache->committedCpuBytes(), larger->bytes);
+    QObject otherConsumer;
+    ASSERT_TRUE(cache->tryCommitQuery(&otherConsumer, {{unseen, chunk->bytes, true}}, 0));
+    EXPECT_EQ(cache->committedCpuBytes(), larger->bytes) << "a smaller revision cannot uncharge a larger held input";
+    cache->releaseQuery(&otherConsumer);
+    cache->releaseQuery(&consumer);
+    EXPECT_EQ(cache->committedCpuBytes(), 0u);
+    auto in = input();
+    const auto key = in.key;
+    SpanSourceBuildPtr built;
+    ASSERT_TRUE(cache->request(std::move(in), 0, 1, &consumer, [&](auto b, auto) { built = std::move(b); }));
+    runFirst();
+    drain();
+    ASSERT_TRUE(built);
+    const SpanId next{key.span.symbol, key.span.tfMs, key.span.tile + 1};
+    EXPECT_EQ(cache->hint(next, key.source, true).bytes, built->bytes);
+    EXPECT_EQ(cache->hint(next, key.source).uploadBytes, 0u); // GPU credit keeps per-span estimates
+    EXPECT_EQ(cache->hint({"ETH-USD", next.tfMs, next.tile}, key.source, true).bytes, 0u);
+}
+
+
+TEST_F(SourceController, FailedChunkWaveDoesNotBlockTheNextVisibleSpan) {
+    auto &a = chart(320ull << 20, 65536, 1);
+    a.setView("BTC-USD", kMinuteMs, double(epoch), double(epoch + 8 * tileMs));
+    drain();
+    ASSERT_FALSE(transport.requests.empty());
+    const auto firstWave = transport.requests;
+    answered = firstWave.size();
+    for (const auto &request : firstWave)
+        for (size_t i = 0; i < request.starts.size(); ++i)
+            transport.error(request.id, request.key(i), QStringLiteral("build_failed"));
+    drain();
+    EXPECT_GT(transport.requests.size(), answered) << "an exhausted wave must yield to later spans";
+    settle();
+    EXPECT_FALSE(builds(*a.latestSnapshot(), SpanTier::Visible).empty());
+}
+
 } // namespace
