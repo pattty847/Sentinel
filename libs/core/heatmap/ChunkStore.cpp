@@ -1,5 +1,6 @@
 #include "ChunkStore.hpp"
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 
@@ -75,7 +76,10 @@ std::shared_ptr<const StoredChunk> ChunkStore::insertSharedLocked(const ChunkKey
     chunk->ticket = ticket;
     chunk->bytes = sparseBytes(*columns);
     chunk->columns = std::move(columns);
-    latest = {chunk->generation, ticket, chunk->sealed, hash, state.revision, state.committedThroughMs};
+    latest = {chunk->generation, ticket, chunk->sealed, hash, state.revision, state.committedThroughMs, chunk->bytes};
+    auto &sizes = sizes_[{key.symbol, key.source, key.levelMs}];
+    if (sizes.size() == 8) sizes.erase(sizes.begin());
+    sizes.push_back(chunk->bytes);
     if (auto it = entries_.find(key); it != entries_.end()) {
         bytes_ -= it->second.chunk->bytes;
         lru_.erase(it->second.lru);
@@ -160,6 +164,13 @@ uint64_t ChunkStore::generationOf(const ChunkKey &key) const {
     return it == latest_.end() ? 0 : it->second.generation;
 }
 
+size_t ChunkStore::estimatedBytes(const ChunkKey &key) const {
+    std::scoped_lock lock(mutex_);
+    if (const auto it = latest_.find(key); it != latest_.end()) return it->second.bytes;
+    const auto it = sizes_.find({key.symbol, key.source, key.levelMs});
+    return it == sizes_.end() ? 0 : *std::max_element(it->second.begin(), it->second.end());
+}
+
 void ChunkStore::notify(const ChunkKey &key) {
     revisionCount_.fetch_add(1);
     std::function<void(const ChunkKey &)> listener;
@@ -196,6 +207,7 @@ void ChunkStore::clear() {
     entries_.clear();
     lru_.clear();
     latest_.clear(); // derived objects built before a clear() compare as unknown, not stale
+    sizes_.clear();
     bytes_ = 0;
 }
 void ChunkStore::setMaxBytes(size_t bytes) {

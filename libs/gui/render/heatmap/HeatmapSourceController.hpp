@@ -55,6 +55,7 @@ struct SpanSourceKey {
     // that chunk arrives.
     uint64_t planHash = 0;
     std::vector<ChunkGeneration> generations;         // sorted
+    int64_t progressEndMs = 0; // intermediate hour prefix only; published keys always use 0
     auto operator<=>(const SpanSourceKey &) const = default;
 };
 struct SpanSourceKeyHash {
@@ -70,11 +71,16 @@ struct SpanSourceBuild {
     int64_t commonUnits = 0;      // LCM of every column's common tick (0 = no data)
     size_t bytes = 0;             // CPU allocation (vector capacities) of the build
     size_t uploadBytes = 0;       // GPU payload (gpu::GpuSource::bytes())
+    // Complete display columns from disjoint hours. Never published to the
+    // renderer; shared prefixes hold no decoded minute chunks.
+    std::vector<std::shared_ptr<const SparseColumns>> pieces;
+    int64_t localThroughMs = 0;
 };
 using SpanSourceBuildPtr = std::shared_ptr<const SpanSourceBuild>;
 struct SpanSourceInput {
     SpanSourceKey key;
     std::vector<std::shared_ptr<const StoredChunk>> chunks; // the generations of key
+    SpanSourceBuildPtr prefix;
 };
 // Composes the chunks at the span's tf and builds the upload image and the
 // resolution summary. Pure; any thread; throws what the builders throw. When
@@ -118,8 +124,8 @@ struct ChunkBytes {
 //   node's copy of a snapshot): snapshots lag by at most one frame.
 // - CPU ceiling (HeatmapBudgets::cpuCeiling): one set-based ledger.
 //   total = bytes of the UNION of chunk keys referenced by any owner (a chart's
-//   commitment, or a running job, which owns its input chunks until it
-//   finishes) + build reservations (running jobs, and builds a chart still has
+//   commitment, or a running hour job, which owns its input chunks until it
+//   finishes) + claimed composed prefixes + build reservations (running jobs, and builds a chart still has
 //   to request) + claimed image bytes. A chunk counts once however many owners
 //   hold it: at its measured size once the store has it, else at the largest
 //   hint any owner registered (never lowered while referenced, so owners with
@@ -179,9 +185,10 @@ public:
     void releaseQuery(const QObject *owner);
     bool requestQuery(std::vector<ChunkBytes>, size_t reserveBytes, QObject *context,
                       std::function<void()> work, std::function<void(QString)> completion);
-    // Sizes of the last build of (span, source) at any generation; 0 unknown.
-    struct Hint { size_t bytes = 0, uploadBytes = 0; };
-    Hint hint(const SpanId &span, const std::string &source) const;
+    // Last build of (span, source); optionally use a recent same-symbol/source/tf
+    // build for CPU estimation. GPU credit keeps its per-span hint contract.
+    struct Hint { size_t bytes = 0, uploadBytes = 0, prefixBytes = 0; };
+    Hint hint(const SpanId &span, const std::string &source, bool recent = false) const;
     size_t pinnedBytes() const; // claimed + reserved
     size_t maxBytes() const;
     void setMaxBytes(size_t bytes);
@@ -193,6 +200,7 @@ public:
         uint64_t queuedCancels = 0, runningCancels = 0; // jobs, process-wide; running includes awaiting delivery
         size_t bytes = 0, entries = 0, jobs = 0; // LRU
         size_t claimedBytes = 0, reservedBytes = 0;
+        size_t inputBytes = 0; // union of referenced decoded chunks (hints until measured)
         int64_t liveBytes = 0;
     };
     Stats stats() const;
@@ -212,6 +220,7 @@ private:
     void trim();
     void relieve();
     void freed(); // coalesced capacityFreed()
+    SpanSourceBuildPtr findPrefix(const SpanSourceKey &plan) const;
     // A chart's commitment: the chunk keys it references (with their sizes) and
     // the reservation of builds it still has to request. atKeeper: nothing left
     // to shed; over the ceiling, that emits overCeiling().
@@ -347,7 +356,9 @@ struct LiveSnapshot {
 // the view centre; its nearest visible span always stays, alone even above the
 // ceiling. Refused visible spans are listed in SpanSet::refused and draw as
 // loading. A built source keeps only its open chunks wanted; sealed ones become
-// evictable and are wanted again for any rebuild (GPU loss, CPU drop).
+// evictable and are wanted again for any rebuild (GPU loss, CPU drop). Minute
+// history for hour-dividing timeframes above 1m composes one hour per job;
+// shared prefixes keep exact composed columns, never their decoded inputs.
 // The store, fetcher and cache must outlive every controller.
 class HeatmapSourceController final : public QObject {
     Q_OBJECT
@@ -368,8 +379,9 @@ public:
     static constexpr int kLiveBackoffIntervalMs = 5000;
     struct Options {
         size_t gpuBytes = 320ull << 20;          // per-chart cap (HeatmapBudgets::gpuPerChart)
-        size_t sourceEstimateBytes = 8ull << 20; // estimate of an unbuilt span source without a size hint
-        size_t chunkEstimateBytes = 4ull << 20;  // decoded size of a chunk never seen (as ChunkFetcher)
+        size_t sourceEstimateBytes = 8ull << 20; // fallback before same-symbol/source/tf measurements
+        size_t chunkEstimateBytes = 4ull << 20;  // fallback before same-symbol/source/level chunk measurements
+        size_t historyWaveSpans = 1; // unfinished spans per chart, plus lost fallback recovery
         int capacityPollMs = 16;                // <= 0: tests call pollCapacity()
         // Worker cost clock (default threadCpuNs(): time the composing thread ran,
         // so descheduling on a busy host is not cost); tests inject measured cost.
@@ -447,6 +459,8 @@ private:
     struct SourceSlot {
         SpanSourceBuildPtr ready;   // gpu == nullptr once released after upload
         std::shared_ptr<void> claim; // CPU tier claim while the image is held
+        SpanSourceBuildPtr partial;
+        std::shared_ptr<void> partialClaim;
         std::optional<int64_t> drawCompleteEnd; // lowest published E until replacement upload
         bool uploaded = false;       // the node reported ready's upload
         bool drawMissing = false;    // explicit loss: a queued replacement is not proof of drawing
@@ -528,10 +542,11 @@ private:
     struct SourceNeed {
         SpanSourceInput input;
         SpanSourceKey desired; // input.key, kept after input is moved to a build
-        bool complete = true, build = false;
+        bool complete = true, build = false, incremental = false, deferred = false;
         std::vector<ChunkKey> want;
     };
     SourceNeed need(const Slot &slot, const SpanSourcePlan &planned);
+    SourceNeed incrementalNeed(Slot &slot, const SpanSourcePlan &planned);
 
     size_t chunkCost(const ChunkKey &key) const;
     void onBuilt(const SpanSourceKey &key, SpanSourceBuildPtr build, const QString &error);

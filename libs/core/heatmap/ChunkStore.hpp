@@ -27,8 +27,10 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -73,6 +75,9 @@ public:
     // Latest generation ever stored for the key, cached or evicted (0 = never
     // stored since the last clear()). Not counted in stats.
     uint64_t generationOf(const ChunkKey &key) const;
+    // Last measured size of this key, or the largest of the eight most recent
+    // chunks of its symbol/source/level. Survives body eviction; 0 when cold.
+    size_t estimatedBytes(const ChunkKey &key) const;
     bool contains(const ChunkKey &key) const { return cached(key) != nullptr; }
     // Marks a key as wanted (exempt from eviction) or not. Not cleared by clear().
     void setWanted(const ChunkKey &key, bool wanted);
@@ -110,8 +115,10 @@ private:
         std::optional<uint64_t> contentHash;
         uint64_t revision = 0;
         int64_t committedThroughMs = 0;
+        size_t bytes = 0;
     };
     std::unordered_map<ChunkKey, Latest, ChunkKeyHash> latest_; // survives eviction
+    std::map<std::tuple<std::string, std::string, int64_t>, std::vector<size_t>> sizes_;
     uint64_t nextTicket_ = 0;
     std::function<void(const ChunkKey &)> listener_;
     std::atomic<uint64_t> revisionCount_{0};
