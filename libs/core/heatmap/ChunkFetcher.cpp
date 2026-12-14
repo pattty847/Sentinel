@@ -341,12 +341,19 @@ void ChunkFetcher::onAvailability(ChunkAvailability value) {
     if (!connected_) return;
     if (value.chunkWireVersion != kChunkWireVersion) { wireVersionMismatch(); return; }
     compatible_ = true;
+    // An open body is stale once the advertised cutoff passes the cutoff it was
+    // built with. A retained live edge does not stand in for it: after a server
+    // restart the body may be the empty one served while the cutoff was unknown.
+    const auto heldThrough = [&](const ChunkKey &key) {
+        const auto body = store_.cached(key);
+        return body && !body->sealed ? body->committedThroughMs : committedThrough(key);
+    };
     std::vector<ChunkKey> advanced;
     for (const auto &key : current_) {
         if (key.symbol != value.symbol) continue;
         for (const auto &s : value.sources) if (s.id == key.source)
             for (const auto &l : s.levels)
-                if (l.levelMs == key.levelMs && l.committedThroughMs > committedThrough(key)) advanced.push_back(key);
+                if (l.levelMs == key.levelMs && l.committedThroughMs > heldThrough(key)) advanced.push_back(key);
     }
     // Also track advances while the first body for a key is in flight.
     for (auto &[key, d] : demands_) {

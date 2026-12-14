@@ -1330,3 +1330,61 @@ TEST_F(Fetcher, FakeTransportScriptsLiveSubscriptionsAndHeldReplies) {
     transport.unsubscribeLive("BTC-USD");
     EXPECT_EQ(transport.liveUnsubscribes, (std::vector<std::string>{"BTC-USD"}));
 }
+
+// Server restart with a retained live edge at 13:00: the restarted server first
+// knows no cutoff and answers the wanted 12:00 hour with an empty open body,
+// then publishes its checkpoint cutoff with no new live frame. The body is
+// stale against its own cutoff (0), not against the live edge's 13:00.
+TEST_F(Fetcher, EmptyOpenBodyAfterRestartRefetchesOnAStationaryCheckpointCutoff) {
+    const auto hourEnd = epoch + kHourMs;
+    const auto requestsFor = [&](const ChunkKey &k) {
+        std::vector<FakeChunkTransport::Request> out;
+        for (const auto &r : transport.requests)
+            for (size_t i = 0; i < r.starts.size(); ++i) if (r.key(i) == k) out.push_back(r);
+        return out;
+    };
+    fetcher->wantLive(1, "BTC-USD");
+    online(available(hourEnd));
+    ASSERT_FALSE(transport.liveRequests.empty());
+    auto live = std::make_shared<ChunkFrame>(*body(key(1), 1));
+    live->kind = ChunkKind::LiveColumn;
+    live->state = {false, hourEnd, 1};
+    live->columns.endMs = hourEnd + kMinuteMs;
+    live->columns.scannedRanges = {{hourEnd, hourEnd + kMinuteMs}};
+    live->columns.columns.front().flags = recording::kProvisional;
+    transport.replyLive(transport.liveRequests.back().id, live); drain();
+    const auto edgeThrough = [&] {
+        for (const auto &edge : fetcher->live("BTC-USD"))
+            if (edge->source == "hmc2.deep") return edge->committedThroughMs;
+        return int64_t{-1};
+    };
+    ASSERT_EQ(edgeThrough(), hourEnd) << "live edge at 13:00";
+    // Restart: the new server advertises no cutoff yet.
+    transport.goOffline(); drain();
+    transport.goOnline(); transport.push(available(0)); drain();
+    ASSERT_EQ(edgeThrough(), hourEnd) << "retained across the restart";
+    fetcher->want(2, {key()}); drain();
+    ASSERT_EQ(requestsFor(key()).size(), 1u);
+    auto unknown = std::make_shared<ChunkFrame>(*body(key(), 0));
+    unknown->state = {false, 0, 1};
+    unknown->contentHash = chunkContentHash(encodeChunk(*unknown));
+    transport.reply(requestsFor(key()).back().id, unknown); drain();
+    ASSERT_TRUE(store.peek(key()));
+    ASSERT_EQ(store.peek(key())->committedThroughMs, 0);
+    transport.push(available(0)); drain();
+    EXPECT_EQ(requestsFor(key()).size(), 1u) << "nothing advanced";
+    // The checkpoint reaches 12:30, then stays: one refetch, then none.
+    transport.push(available(epoch + 30 * kMinuteMs)); drain();
+    ASSERT_EQ(requestsFor(key()).size(), 2u);
+    transport.reply(requestsFor(key()).back().id, body(key(), 30)); drain();
+    for (int i = 0; i < 3; ++i) { transport.push(available(epoch + 30 * kMinuteMs)); drain(); }
+    EXPECT_EQ(requestsFor(key()).size(), 2u) << "a repeated cutoff is not an advance";
+    // Stationary at 13:00, the live edge's own cutoff: the hour seals.
+    transport.push(available(hourEnd)); drain();
+    ASSERT_EQ(requestsFor(key()).size(), 3u);
+    transport.reply(requestsFor(key()).back().id, body(key(), 60)); drain();
+    ASSERT_TRUE(store.peek(key()));
+    EXPECT_TRUE(store.peek(key())->sealed);
+    for (int i = 0; i < 3; ++i) { transport.push(available(hourEnd)); drain(); }
+    EXPECT_EQ(requestsFor(key()).size(), 3u);
+}

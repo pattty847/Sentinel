@@ -38,6 +38,7 @@ struct HeatmapChunkWireTest {
     static void park(Session& session, std::promise<void>& entered, std::shared_future<void> gate) {
         net::post(session.ws_.get_executor(), [&entered, gate] { entered.set_value(); gate.wait(); });
     }
+    static bool hasRollups(const SentinelStreamServer& server) { return server.m_chunks && server.m_chunks->rollups(); }
     static void setChunks(SentinelStreamServer& server, std::shared_ptr<recording::ChunkService> chunks) {
         server.m_chunks = std::move(chunks);
     }
@@ -298,6 +299,7 @@ protected:
     std::unique_ptr<SentinelStreamClient> client;
     Inbox inbox;
     Watermarks marks;
+    std::atomic<int64_t> modelMinute{kEpoch + 3 * kDay}; // the model's (production) service cutoff
     std::shared_ptr<std::atomic<int64_t>> liveNow = std::make_shared<std::atomic<int64_t>>(0);
     uint64_t fenceId = 50000;
 
@@ -325,8 +327,8 @@ protected:
         ASSERT_TRUE(model->recordingDir());
         // The recorder's cutoff is the only seal authority: the year-2000 fixture
         // hours are committed.
-        model->attachRoller([](const auto&, const auto&) {
-            return recording::BookRecorder::Watermarks{kEpoch + 3 * kDay, kEpoch + 3 * kDay};
+        model->attachRoller([this](const auto&, const auto&) {
+            return recording::BookRecorder::Watermarks{modelMinute.load(), modelMinute.load()};
         }, [](const auto&) { return true; });
         auth = std::make_unique<Authenticator>(dir.path().toStdString() + "/no-credentials");
         server = std::make_unique<SentinelStreamServer>(*model, *auth, config, 0);
@@ -1294,4 +1296,74 @@ TEST_F(ChunkWire, DelayedFirstWatermarkServesOpenThenSealsAfterCatchUpAndReconne
     ASSERT_EQ(inbox.chunksFor(req).size(), 1u);
     EXPECT_EQ(inbox.chunksFor(req).front()->kind, ChunkKind::NotModified);
     EXPECT_EQ(store.cached(key)->contentHash, sealed->contentHash);
+}
+
+// Production service wiring (model watermarks, rollups attached) and a client
+// that keeps a live edge at 01:00 across a server restart. The restarted server
+// knows no cutoff yet and answers the wanted 00:00 hour with an empty open body;
+// it then publishes a stationary checkpoint cutoff equal to the live edge's
+// with no new live frame. The client must refetch and seal the hour.
+TEST_F(ChunkWire, RestartBeforeSealingWithARetainedLiveEdgeRefetchesOnTheCheckpoint) {
+    modelMinute = kEpoch + kHour;
+    useLiveClock();
+    ASSERT_TRUE(server->start());
+    ASSERT_TRUE(HeatmapChunkWireTest::hasRollups(*server)) << "production wiring";
+    const auto port = HeatmapChunkWireTest::port(*server);
+    client = std::make_unique<SentinelStreamClient>("127.0.0.1", std::to_string(port), config.tls.certFile);
+    inbox.attach(*client);
+    protocol::SentinelStreamClientTransport transport(*client);
+    heatmap::ChunkStore store;
+    heatmap::ChunkFetcher fetcher(store, transport);
+    const ChunkKey key{"BTC-USD", "hmc2.near", kMin, kEpoch};
+    fetcher.wantLive(1, "BTC-USD");
+    std::atomic<unsigned> ups{0}, downs{0};
+    QObject::connect(client.get(), &SentinelStreamClient::connected, client.get(), [&] {
+        client->subscribe("BTC-USD");
+        ++ups;
+    }, Qt::DirectConnection);
+    QObject::connect(client.get(), &SentinelStreamClient::disconnected, client.get(),
+                     [&] { ++downs; }, Qt::DirectConnection);
+    const auto stopClient = qScopeGuard([&] { client->disconnectFromServer(); });
+    const auto waitGui = [&](auto pred) {
+        return poll([&] {
+            QCoreApplication::processEvents();
+            return pred();
+        }, 4s);
+    };
+    const auto edgeThrough = [&] {
+        for (const auto& edge : fetcher.live("BTC-USD"))
+            if (edge->source == "hmc2.near") return edge->committedThroughMs;
+        return int64_t{-1};
+    };
+    client->connectToServer();
+    ASSERT_TRUE(waitGui([&] { return ups == 1; }));
+    auto session = HeatmapChunkWireTest::onlySession(*server);
+    ASSERT_TRUE(session);
+    ASSERT_TRUE(waitGui([&] { return bool(HeatmapChunkWireTest::rawView(*session, "BTC-USD")); }));
+    publishLive(60, true); // forming 01:00; committed through 01:00
+    liveTurn(0);
+    ASSERT_TRUE(waitGui([&] { return edgeThrough() == kEpoch + kHour; }));
+    // Restart into Unknown: the roller has not published its cutoff yet.
+    server->stop();
+    ASSERT_TRUE(waitGui([&] { return downs > 0; }));
+    // A restarted process has an empty live cache and capture is not back:
+    // no live frame follows the reconnect.
+    model->recordingLive()->releaseSymbol("BTC-USD");
+    modelMinute = 0;
+    HeatmapChunkWireTest::reusePortAfterStop(*server, port);
+    ASSERT_TRUE(server->start());
+    ASSERT_TRUE(waitGui([&] { return ups == 2; }));
+    fetcher.want(2, {key});
+    ASSERT_TRUE(waitGui([&] { return store.contains(key); }));
+    const auto unknown = store.cached(key);
+    EXPECT_FALSE(unknown->sealed);
+    EXPECT_EQ(unknown->committedThroughMs, 0);
+    EXPECT_TRUE(unknown->columns->scannedRanges.empty());
+    EXPECT_EQ(edgeThrough(), kEpoch + kHour) << "the live edge is retained";
+    // The checkpoint cutoff arrives and stays put; no live frame follows.
+    modelMinute = kEpoch + kHour;
+    ASSERT_TRUE(waitGui([&] { const auto c = store.cached(key); return c && c->sealed; }));
+    const auto sealed = store.cached(key);
+    EXPECT_EQ(sealed->contentHash, heatmap::chunkContentHash(expectedWire(key, {kEpoch + kHour, 0})));
+    EXPECT_EQ(heatmap::bucketState(*sealed->columns, kEpoch + 9 * kMin), heatmap::BucketState::Gap);
 }
