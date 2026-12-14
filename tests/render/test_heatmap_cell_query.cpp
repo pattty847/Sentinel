@@ -547,6 +547,16 @@ TEST(HeatmapWalls, SizeSumMeansStayFiniteNearDoubleMaxAndExactForOrdinarySizes) 
     WallSizeSum ordinary; double plain = 0;
     for (const double v : {0.1, 0.2, 0.3, 1e-6, 12345.678}) { ordinary.add(v); plain += v; }
     EXPECT_EQ(ordinary.mean(7), plain / 7); // bit for bit with a plain sum
+    // A scaled-only sum loses the low bit here (subnormal intermediate) and drops
+    // 2^-1043 to zero; a finite plain sum must win exactly.
+    const double x = 0x1.0000000000001p-990;
+    WallSizeSum boundary; boundary.add(x); boundary.add(0);
+    EXPECT_EQ(boundary.mean(2), x / 2);
+    EXPECT_EQ(boundary.mean(2), 0x1.0000000000001p-991);
+    const double tiny = std::ldexp(1.0, -1043);
+    WallSizeSum small; small.add(tiny);
+    EXPECT_EQ(small.mean(1), tiny);
+    EXPECT_GT(small.mean(1), 0);
 }
 
 recording::Hmc2Record parityHour(const std::vector<recording::Hmc2Record>& minutes) {
