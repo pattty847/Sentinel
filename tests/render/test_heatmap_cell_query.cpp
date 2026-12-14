@@ -145,6 +145,47 @@ TEST(HeatmapCellQuery, LabelsEqualTheFillOracleAndExactValuesAfterUploadImagesAr
     }
 }
 
+TEST(HeatmapCellQuery, LabelWindowsFindChunksAtEveryStoredLevel) {
+    for (const auto level : {kMinuteMs, kHourMs, kDayMs}) {
+        const auto chunkStart = chunkStartOf(level, nodefx::kEpoch);
+        const auto bucket = chunkStart + 2 * level;
+        const auto span = chunkSpanMs(nodefx::kCoarse, level);
+        ASSERT_GT(span, 2 * level);
+
+        auto columns = nodefx::minuteColumns(nodefx::kCoarse, bucket, bucket + kMinuteMs);
+        columns.tfMs = level;
+        columns.startMs = chunkStart;
+        columns.endMs = chunkStart + span;
+        columns.scannedRanges = {{bucket, bucket + level}};
+        ChunkStore store;
+        const ChunkKey key{"BTC-USD", nodefx::kCoarse, level, chunkStart};
+        const auto chunk = store.put(key, std::make_shared<const SparseColumns>(std::move(columns)),
+                                     {true, chunkStart + span, 1}, 1);
+
+        SpanSet spans;
+        spans.symbol = "BTC-USD"; spans.tfMs = level; spans.version = 1;
+        spans.availableStartMs = bucket; spans.availableEndMs = bucket + level;
+        SpanSnapshot picture{{"BTC-USD", level, tiles::tileOfBucket(bucket / level)}, {}, {}, true};
+        auto source = std::make_shared<SpanSourceBuild>();
+        source->key = {picture.id, nodefx::kCoarse, bucket, bucket + level, 100, 0,
+                       {{key.symbol, key.source, level, chunkStart, chunk->generation, true}}};
+        source->completeEndMs = bucket + level;
+        picture.sources.push_back({nodefx::kCoarse, source});
+        spans.spans.push_back(std::move(picture));
+
+        LabelWindowBuilder builder;
+        LabelRequest request{1, spans.version, 0, level, 500, 100, bucket / level,
+                             99980 * 100 / 500, 1, 12, "BTC"};
+        const auto labels = builder.build(request, spans, nullptr, store);
+        EXPECT_TRUE(labels->missing.empty()) << level;
+        EXPECT_EQ(labels->composedWindows, 1u) << level;
+        EXPECT_EQ(labels->columnStates.front(), BucketState::Present) << level;
+        EXPECT_TRUE(std::any_of(labels->cells.begin(), labels->cells.end(), [](const auto& cell) {
+            return tiles::cellState(cell.word) == tiles::kCellValid && cell.value > 0;
+        })) << level;
+    }
+}
+
 TEST(HeatmapCellQuery, LabelCodesUseTheDisplayScale) {
     Fixture f;
     auto spans = f.spans(kMinuteMs);

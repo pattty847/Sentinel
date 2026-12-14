@@ -33,7 +33,7 @@ std::shared_ptr<const SparseColumns> LabelWindowBuilder::composeWindow(const Spa
     bool missing = false;
     for (const auto& generation : key.generations) {
         const ChunkKey chunkKey{generation.symbol, generation.source, generation.levelMs, generation.startMs};
-        const auto spanMs = generation.levelMs == kHourMs ? kDayMs : kHourMs;
+        const auto spanMs = chunkSpanMs(generation.source, generation.levelMs);
         if (generation.startMs >= toMs || generation.startMs + spanMs <= fromMs) continue;
         const auto found = held.find(chunkKey);
         auto chunk = found != held.end() ? found->second : store.peek(chunkKey);
