@@ -3,6 +3,7 @@
 #include "roller/ResnapshotPolicy.hpp"
 #include "marketdata/dispatch/BookParser.hpp"
 #include "legacy_v2_fixture.hpp"
+#include "Crc32.hpp"
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
 #include <QFile>
@@ -570,6 +571,61 @@ TEST(Roller, LeadForkNeverPersistsAndClaimsNoCommit) {
     ASSERT_EQ(rows.size(),1u); // history alone persisted minute 0, without the lead-only level
     EXPECT_TRUE(std::none_of(rows[0].entries.begin(),rows[0].entries.end(),[](const auto& e){return e.row==100003;}));
     EXPECT_EQ(fork->stats().columnsWritten,0u);
+}
+// A correctly checksummed anchor whose recorder state carries kProvisional is
+// refused on import; the roll falls back and writes the same finals as a clean roll.
+TEST(Roller, ProvisionalAnchorStateIsRefusedAndRollFallsBack) {
+    QTemporaryDir temp(testpaths::qenv("ROLLER_TEST_ROOT", "/provisional-anchor-XXXXXX"));ASSERT_TRUE(temp.isValid());
+    const fs::path root=temp.path().toStdString();
+    constexpr int64_t Minute=60'000;
+    {
+        capture::WriterConfig c; c.root=QString::fromStdString((root/"raw").string()); c.fsyncBlocks=0;
+        capture::Writer w(c,metadata());
+        w.append(record(13*Minute,capture::Kind::TransportUp,"{}"));
+        w.append(record(13*Minute,capture::Kind::Frame,snapshot()));
+        w.append(record(15*Minute,capture::Kind::Frame,update(1)));
+        w.append(record(15*Minute+2000,capture::Kind::Frame,update(2)));
+        w.close();
+    }
+    RollOptions clean{root/"raw",root/"clean","BTC-USD",Epoch,Epoch+30*Minute}; clean.writeAnchors=false;
+    const auto baseline=roll(clean);
+    RollOptions o{root/"raw",root/"out","BTC-USD",Epoch,Epoch+30*Minute};
+    o.anchorFailuresFatal=true;
+    // Stop just after the 00:15 record so the next roll resumes from its anchor.
+    o.nextRecord=[n=0](JournalReader& r,JournalRecord& j) mutable {return ++n<=3&&r.next(j);};
+    bool injected=false;
+    o.anchorExportForTest=[&](recording::BookRecorder& rec) {
+        auto state=rec.exportState();
+        auto j=json::from_cbor(state.begin(),state.end()-4);
+        auto& pending=j.at("symbols").at("BTC-USD").at("pending");
+        if(pending.empty()) return state;
+        for(auto& r:pending) {
+            auto& flags=r.at("flags");
+            EXPECT_EQ(flags.get<uint32_t>()&recording::kProvisional,0u);
+            flags=flags.get<uint32_t>()|recording::kProvisional;
+        }
+        injected=true;
+        state=json::to_cbor(j);
+        const auto crc=sentinel::crc32(state.data(),state.size());
+        for(int i=0;i<4;++i) state.push_back(uint8_t(crc>>(8*i)));
+        return state;
+    };
+    const auto first=roll(o);
+    ASSERT_TRUE(injected);
+    ASSERT_EQ(first["days"][0]["committedThroughMs"],Epoch+14*Minute);
+    o.nextRecord={}; o.anchorExportForTest={};
+    const auto resumed=roll(o);
+    const auto& day=resumed.at("days")[0];
+    EXPECT_EQ(day.value("anchorRejection",""),"BookRecorder state: provisional record in state");
+    EXPECT_LT(day.value("anchorBoundaryMs",int64_t{0}),Epoch+15*Minute); // only the clean 00:00 anchor may restore
+    EXPECT_EQ(day["committedThroughMs"],baseline["days"][0]["committedThroughMs"]);
+    EXPECT_EQ(day["committedThroughMs"],Epoch+15*Minute);
+    EXPECT_EQ(files(o.outputRoot),files(clean.outputRoot));
+    for(const auto* layer:{"near","deep"}) {
+        const auto rows=recording::Hmc2Store::readRange(o.outputRoot,"BTC-USD",layer,Minute,Epoch,Epoch+30*Minute);
+        ASSERT_EQ(rows.size(),2u) << layer;
+        for(const auto& r:rows) EXPECT_FALSE(r.flags&recording::kProvisional) << layer << " " << r.bucketStartMs;
+    }
 }
 // After the flip the roller root is live: unscoped batch is refused there, and
 // --product-lease (shared root, exclusive product) may repair beside it.

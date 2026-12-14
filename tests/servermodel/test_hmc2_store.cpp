@@ -555,6 +555,52 @@ TEST_F(StoreTest, FailedAppendRollsBackAndNextAppendReopensCachedWriter) {
     ASSERT_EQ(rows.size(), 2);
     EXPECT_EQ(rows[1].bucketStartMs, next.bucketStartMs);
 }
+// kProvisional is publication-only. A persisted one would later make the real
+// final for that bucket throw "journal replay differs" on deterministic resume.
+TEST_F(StoreTest, ProvisionalRecordIsRejectedBeforeAnyStoreChange) {
+    const auto listing = [&] {
+        std::vector<std::filesystem::path> out;
+        for (const auto &e : std::filesystem::recursive_directory_iterator(root()))
+            out.push_back(e.path());
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    const auto provisional = [&](int64_t t) {
+        auto r = record(t);
+        r.flags = kResynced | kProvisional;
+        r.entries.push_back({10, true, encodeSize(5), encodeSize(7)});
+        return r;
+    };
+    const auto first = record(), second = record(60000);
+    const auto path = Hmc2Store::filePath(root(), first.header, kEpoch);
+    Hmc2Store store(root());
+    const auto empty = listing();
+    EXPECT_THROW(store.append(provisional(0)), std::runtime_error); // first append
+    EXPECT_EQ(listing(), empty);
+    EXPECT_TRUE(store.append(first)); // the real final for the same bucket
+    const auto before = bytes(path);
+    const auto files = listing();
+    EXPECT_THROW(store.append(provisional(60000)), std::runtime_error); // later append
+    EXPECT_EQ(bytes(path), before);
+    EXPECT_EQ(listing(), files);
+    EXPECT_TRUE(store.append(second));
+    // Same bytes as a store that never saw the provisional records, so the
+    // delta base still points at the first final.
+    QTemporaryDir clean;
+    {
+        Hmc2Store reference(clean.path().toStdString());
+        reference.append(first);
+        reference.append(second);
+    }
+    EXPECT_EQ(bytes(path), bytes(Hmc2Store::filePath(clean.path().toStdString(), first.header, kEpoch)));
+    EXPECT_EQ(rawPayload(frames(path).back())[84], 1); // delta frame
+    const auto rows = read();
+    ASSERT_EQ(rows.size(), 2u);
+    for (const auto &r : rows) {
+        EXPECT_EQ(r.flags, 0u);
+        EXPECT_EQ(r.entries.size(), 2u);
+    }
+}
 TEST_F(StoreTest, FalseMagicAndPastEofCandidateAfterDamageNeverTruncate) {
     auto first = record();
     auto next = record(60000);

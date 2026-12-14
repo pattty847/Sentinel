@@ -1282,6 +1282,9 @@ void Hmc2Store::releaseSymbol(const std::string &symbol) {
     });
 }
 bool Hmc2Store::append(const Hmc2Record &r) {
+    // Provisional is a publication-only state. Reject it before any directory,
+    // file or writer state changes; a later real final must still append cleanly.
+    check((r.flags & kProvisional) == 0, "provisional record cannot be persisted");
     if (!impl_->writerProduct.empty())
         check(impl_->writerProduct == r.header.symbol, "writer product scope mismatch");
     validate(r.header);

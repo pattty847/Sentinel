@@ -1336,7 +1336,16 @@ void BookRecorder::importState(const std::vector<uint8_t>& bytes) {
         stateRequire(dst.cfg.writerProduct.empty() || dst.cfg.writerProduct == name, "writer product scope mismatch");
         Hmc2Header h; h.symbol = name; h.layer = dst.cfg.layers.front().name;
         (void)Hmc2Store::filePath(dst.cfg.root,h,kHmc2MinMs);
-        symbols.emplace(name,unpackSymbol(s,name,dst.cfg));
+        auto symbol = unpackSymbol(s,name,dst.cfg);
+        // Provisional is publication-only. State that would carry it into a
+        // durable record is refused, so the roller takes its anchor fallback.
+        const auto provisional = [](uint32_t flags) { return (flags & kProvisional) != 0; };
+        stateRequire(!provisional(symbol->flags) &&
+            std::none_of(symbol->pending.begin(),symbol->pending.end(),[&](const auto& r) { return provisional(r.flags); }) &&
+            std::none_of(symbol->layers.begin(),symbol->layers.end(),[&](const auto& l) {
+                return std::any_of(l.hourMinutes.begin(),l.hourMinutes.end(),[&](const auto& r) { return provisional(r.flags); });
+            }), "provisional record in state");
+        symbols.emplace(name,std::move(symbol));
     }
     std::map<std::pair<std::string,std::string>,Watermarks> watermarks;
     stateRequire(j.at("watermarks").is_array(), "watermarks schema");
