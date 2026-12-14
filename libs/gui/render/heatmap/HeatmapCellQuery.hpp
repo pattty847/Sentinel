@@ -6,6 +6,7 @@
 #include "chart/core/ChartNumberFormat.hpp"
 #include <QPointer>
 #include <array>
+#include <cmath>
 #include <list>
 #include <deque>
 
@@ -84,6 +85,17 @@ struct WallScanRequest {
     int64_t tfMs = 0, drawnTickUnits = 0;
     double priceScale = 100;
     double timeLoMs = 0, timeHiMs = 0, priceLo = 0, priceHi = 0;
+};
+// Mean of finite nonnegative sizes. While the plain sum is finite the result is
+// exactly plain / count. Only when the plain sum overflows does it use a second sum
+// scaled by 2^-32, which stays finite for 16M terms near DBL_MAX; that fallback is
+// correct to within rounding, not bit-exact.
+struct WallSizeSum {
+    double plain = 0, scaled = 0;
+    void add(double size) { plain += size; scaled += std::ldexp(size, -32); }
+    double mean(double count) const {
+        return std::isfinite(plain) ? plain / count : std::ldexp(scaled / count, 32);
+    }
 };
 // Same cell oracle and fill pass as labels; bounded batches, no text formatting.
 heatmap::WallsSnapshot scanWalls(const WallScanRequest &, const SpanSet &, const LiveSnapshot *,

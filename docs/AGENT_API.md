@@ -186,8 +186,16 @@ GUI holds those chunks.
 | `rank` | One-based rank by descending peak `qty`, then ascending peak bucket, price low, and side (bid first). |
 | `priceLow`, `priceHigh`, `side` | One price cell and `bid` or `ask`; each cell and side appears at most once. |
 | `qty`, `bucketStartMs`, `notional` | Peak aggregated resting size, the bucket of that peak, and peak size times the cell midpoint. |
-| `meanQty`, `columns` | Mean size over all recorded columns in the period (absent means zero); count of columns where qualifying size appears. |
+| `meanQty` | Mean size over the row's known columns: the recorded columns where this row's cell is valid (not unknown and not still loading). Absent counts as zero and a size below `minQty` as itself, so moving `minQty` never changes it. |
+| `columns`, `qualifyingMeanQty`, `qualifyingFraction` | Count of known columns with a positive dominant-side size of at least `minQty`; mean size over those columns; `columns` divided by known columns. |
 | `firstSeenMs`, `lastSeenMs`, `forming` | First and last qualifying buckets; `forming` is true if the peak is in the live bucket. |
+
+Each cell counts for its dominant side only: in a column where the other side is
+larger, this side counts as zero. Unrecorded columns, unknown rows and cells still
+loading never enter a denominator, so a row's known columns can be fewer than
+`recordedColumns` even when `unknownRows` is false.
+`minQty` only selects which walls are returned; rank, `qty`, `notional`, and the
+seen times come from qualifying columns.
 
 `meta.coverage` is `complete` when at least one column is recorded, none is missing,
 and no selected row is unknown; `partial` when some columns are recorded; otherwise

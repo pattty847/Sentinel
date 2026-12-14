@@ -722,7 +722,8 @@ QJsonObject wallsJson(const WallsSnapshot& s) {
         {"priceHigh", w.priceHigh}, {"side", w.ask ? "ask" : "bid"},
         {"qty", w.qty}, {"notional", w.notional}, {"forming", w.forming},
         {"meanQty", w.meanQty}, {"firstSeenMs", qint64(w.firstSeenMs)}, {"lastSeenMs", qint64(w.lastSeenMs)},
-        {"columns", qint64(w.columns)}};
+        {"columns", qint64(w.columns)}, {"qualifyingMeanQty", w.qualifyingMeanQty},
+        {"qualifyingFraction", w.qualifyingFraction}};
         row.insert("rank", rows.size() + 1);
         rows.append(row);
     }
