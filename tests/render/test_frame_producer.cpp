@@ -322,8 +322,13 @@ TEST_F(LineFromCandleTest, ATimeframeSwitchLeavesNoCloseOfThePreviousStream) {
     candle(1000, 102.0);
     EXPECT_DOUBLE_EQ(line(), 102.0);
     candle(1000, 103.0);
-    controller.setTimeframe(100); // back: the old 100 ms close (101.5) is stale
+    controller.setTimeframe(100); // back
     EXPECT_DOUBLE_EQ(line(), 102.0);
+    fill(1500, 101.5, 1570);
+    controller.setTimeframe(1000);
+    controller.setTimeframe(100); // away and back before any 1 s candle: 101.5 is stale
+    trade(102.5, 1580);
+    EXPECT_DOUBLE_EQ(line(), 102.5) << "the newest trade until this stream's next candle";
 }
 
 TEST_F(LineFromCandleTest, OnlyAChangedLineAsksForAFrame) {
