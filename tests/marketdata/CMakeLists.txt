@@ -1,3 +1,4 @@
+include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
 
 # Find Qt components needed for tests
 find_package(Qt6 REQUIRED COMPONENTS Core Test)
@@ -71,6 +72,7 @@ add_executable(test_coinbase_rest_deadline test_coinbase_rest_deadline.cpp)
 target_include_directories(test_coinbase_rest_deadline PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
 target_link_libraries(test_coinbase_rest_deadline PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
 add_test(NAME CoinbaseRestDeadlineTests COMMAND test_coinbase_rest_deadline)
+sentinel_test_resources(CoinbaseRestDeadlineTests TARGET test_coinbase_rest_deadline RESOURCES socket)
 set_tests_properties(CoinbaseRestDeadlineTests PROPERTIES LABELS "marketdata" TIMEOUT 15)
 
 # Custom target to run all marketdata tests
@@ -92,6 +94,7 @@ message(STATUS "Marketdata tests configured (3 test suites)")
 add_executable(test_sentinel_stream_client_write test_sentinel_stream_client_write.cpp)
 target_link_libraries(test_sentinel_stream_client_write PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Test)
 add_test(NAME SentinelStreamClientWriteTests COMMAND test_sentinel_stream_client_write)
+sentinel_test_resources(SentinelStreamClientWriteTests TARGET test_sentinel_stream_client_write RESOURCES socket)
 set_tests_properties(SentinelStreamClientWriteTests PROPERTIES LABELS "marketdata" TIMEOUT 30)
 add_dependencies(marketdata_tests test_sentinel_stream_client_write)
 
@@ -104,6 +107,7 @@ add_dependencies(marketdata_tests test_market_data_engine_reconnect)
 add_executable(test_market_data_engine_connect_timeout test_market_data_engine_connect_timeout.cpp)
 target_link_libraries(test_market_data_engine_connect_timeout PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
 add_test(NAME MarketDataEngineConnectTimeoutTests COMMAND test_market_data_engine_connect_timeout)
+sentinel_test_resources(MarketDataEngineConnectTimeoutTests TARGET test_market_data_engine_connect_timeout RESOURCES socket)
 set_tests_properties(MarketDataEngineConnectTimeoutTests PROPERTIES LABELS "marketdata" TIMEOUT 60)
 add_dependencies(marketdata_tests test_market_data_engine_connect_timeout)
 

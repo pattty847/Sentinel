@@ -1,3 +1,4 @@
+include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
 # Test-only RAWL2 v2 writer: production writes v1 only; the verifier's v2 reader
 # stays covered through these fixtures.
 add_library(capture_legacy_v2_fixture STATIC legacy_v2_fixture.cpp)
@@ -21,6 +22,7 @@ add_executable(test_capture_app test_capture_app.cpp)
 target_link_libraries(test_capture_app PRIVATE sentinel_core capture_legacy_v2_fixture GTest::gtest_main Qt6::Core Qt6::Network)
 add_dependencies(test_capture_app capture_app_fixture)
 add_test(NAME CaptureApplicationTests COMMAND test_capture_app)
+sentinel_test_resources(CaptureApplicationTests TARGET test_capture_app RESOURCES server socket)
 set_tests_properties(CaptureApplicationTests PROPERTIES LABELS "capture" TIMEOUT 180)
 set_property(TEST CaptureApplicationTests APPEND PROPERTY ENVIRONMENT
     "CAPTURE_APP_FIXTURE=$<TARGET_FILE:capture_app_fixture>")
@@ -36,6 +38,7 @@ if(UNIX)
     add_executable(test_capture_fanout test_capture_fanout.cpp)
     target_link_libraries(test_capture_fanout PRIVATE sentinel_core GTest::gtest_main Qt6::Core Qt6::Network)
     add_test(NAME CaptureFanoutTests COMMAND test_capture_fanout)
+    sentinel_test_resources(CaptureFanoutTests TARGET test_capture_fanout RESOURCES socket)
     set_tests_properties(CaptureFanoutTests PROPERTIES LABELS "capture" TIMEOUT 60)
 endif()
 if(UNIX)

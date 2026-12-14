@@ -1,3 +1,4 @@
+include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
 add_executable(test_fonts test_fonts.cpp)
 target_include_directories(test_fonts PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_fonts PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Test)

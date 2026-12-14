@@ -1,3 +1,4 @@
+include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
 # Trading core tests
 add_executable(test_trading_core
     test_trading_core.cpp
@@ -47,6 +48,7 @@ target_link_libraries(test_backtest_core PRIVATE
 )
 
 add_test(NAME BacktestCoreTests COMMAND test_backtest_core)
+sentinel_test_resources(BacktestCoreTests TARGET test_backtest_core RESOURCES server)
 set_tests_properties(BacktestCoreTests PROPERTIES LABELS "trading")
 
 add_dependencies(test_backtest_core sentinel_backtest)

@@ -1,3 +1,4 @@
+include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
 # Link-level guards (FM-145).
 #
 # A static library compiled with -fno-rtti -fexceptions -fvisibility=hidden emits
