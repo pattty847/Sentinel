@@ -220,7 +220,7 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
   // A trade seeds the price window only when no book top has (yet) for this symbol.
   if ((controller_.flags().reseedPrice || !controller_.flags().priceKnown) && matchesUtf8Product(controller_.session().symbol, product))
     seedGpuViewport(price, price);
-  if (accepted) controller_.session().linePrice = price; // the newest by exchange time only
+  if (accepted) controller_.session().linePrice = price; // the newest by exchange time, last delivered on a tie
   if (accepted) followTrade(previousTradeMs);
   controller_.applyGpuLimits(); // the zoom-out limit follows the price
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
@@ -257,9 +257,11 @@ bool LivePlacement::tradeTimeAllowed(int64_t timeMs) const {
   return timeMs <= now || uint64_t(timeMs) - uint64_t(now) <= uint64_t(kMaxTradeLeadMs);
 }
 
+// Equal times are accepted: one sweep's fills share an exchange time, and the server's
+// candle closes at the last of them in delivery order, so the line must too.
 bool LivePlacement::acceptTradeTime(int64_t timeMs) {
   auto& session = controller_.session();
-  if (timeMs <= session.lastTradeMs) return false;
+  if (timeMs <= 0 || timeMs < session.lastTradeMs) return false;
   session.lastTradeMs = timeMs;
   return true;
 }

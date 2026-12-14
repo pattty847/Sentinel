@@ -168,6 +168,22 @@ TEST_F(FrameProducerTest, AReplayDeliveredOldestToNewestEndsAtTheNewest) {
     EXPECT_DOUBLE_EQ(produce().linePrice, 103);
 }
 
+// One sweep's fills share an exchange time (the wire's microseconds parse to whole ms) and
+// the server's candle closes at the last of them in delivery order: the line ends there too,
+// not at the first fill until a later trade.
+TEST_F(FrameProducerTest, ASweepWithOneExchangeTimeEndsAtItsLastFillLikeTheCandle) {
+    controller.session().setSymbol("BTC-USD");
+    auto& live = controller.livePlacement();
+    live.onTrade("BTC-USD", 100, 1000);
+    for (const double price : {100.5, 101.0, 101.5}) live.onTrade("BTC-USD", price, 1500);
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 101.5) << "the candle's close after the sweep";
+    EXPECT_EQ(controller.session().lastTradeMs, 1500);
+    live.onTrade("BTC-USD", 99, 1499); // older than the sweep: still never moves the line
+    inputs = capture();
+    EXPECT_DOUBLE_EQ(produce().linePrice, 101.5);
+}
+
 // Decision (conductor, 2026-12-03): the line stays at its price across a disconnect and
 // reconnect, like the last candle's close, and moves with the first newer trade. There is
 // no connection tracking for the line; do not add a hide-on-reconnect.
