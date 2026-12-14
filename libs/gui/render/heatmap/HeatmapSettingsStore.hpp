@@ -6,9 +6,16 @@
 #include <QStringList>
 #include <optional>
 
+class QThread;
+
 namespace heatmap {
 // The settings/picker ids: Local and UTC first, then every available IANA id.
 QStringList availableTimeZoneIds();
+// Settings change on one thread only (the GUI thread that made the model and
+// store); listeners rely on it. Q_ASSERT is compiled out of release builds, so
+// this check always runs. False means refuse the change: it is logged as an
+// error and the caller must return without touching anything.
+bool onOwningThread(const QThread *owner, const char *what);
 struct HeatmapBudgets;
 HeatmapChartSettings chartDefaults(const ClientHeatmapConfig &config);
 void clampSettings(HeatmapChartSettings &settings);
@@ -22,6 +29,7 @@ QJsonObject settingsSchema();
 // Layouts restore appearance, while the current layer switches remain global.
 void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettings &restored);
 
+// Every write below refuses (and logs) when called off the thread that made the store.
 class HeatmapSettingsStore {
 public:
     enum class RangeOrigin { Auto, User };
@@ -67,6 +75,8 @@ public:
     HeatmapBudgets loadBudgets(const ClientHeatmapConfig &defaults) const;
     void saveBudgets(const HeatmapBudgets &budgets);
 private:
+    bool mayWrite(const char *what) const;
+    const QThread *owner_;
     HeatmapChartSettings loadAt(const QString &prefix, HeatmapChartSettings defaults) const;
     void saveAt(const QString &prefix, HeatmapChartSettings value);
     QSettings owned_{QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal"}; // process default format: INI under --agent-host

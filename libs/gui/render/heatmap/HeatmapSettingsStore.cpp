@@ -1,5 +1,7 @@
 #include "HeatmapSettingsStore.hpp"
 #include "../../models/ChartTimeframes.hpp"
+#include "SentinelLogging.hpp"
+#include <QThread>
 #include <QDateTime>
 #include <QTimeZone>
 #include "HeatmapSourceController.hpp"
@@ -298,10 +300,16 @@ QJsonObject settingsSchema() {
     }
     return out;
 }
-HeatmapSettingsStore::HeatmapSettingsStore() = default;
-HeatmapSettingsStore::HeatmapSettingsStore(QSettings &settings) : settings_(&settings) {}
+bool onOwningThread(const QThread *owner, const char *what) {
+    if (QThread::currentThread() == owner) return true;
+    sLog_Error("Heatmap settings change refused off the owning thread: " << what);
+    return false;
+}
+HeatmapSettingsStore::HeatmapSettingsStore() : owner_(QThread::currentThread()) {}
+HeatmapSettingsStore::HeatmapSettingsStore(QSettings &settings)
+    : owner_(QThread::currentThread()), settings_(&settings) {}
+bool HeatmapSettingsStore::mayWrite(const char *what) const { return onOwningThread(owner_, what); }
 HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, HeatmapChartSettings defaults) const {
-    settings_->remove(prefix + "timeZone");
     const auto schema = settingsJson(defaults);
     QJsonObject patch;
     for (auto it = schema.begin(); it != schema.end(); ++it) {
@@ -328,7 +336,6 @@ HeatmapChartSettings HeatmapSettingsStore::loadAt(const QString &prefix, Heatmap
     return defaults;
 }
 void HeatmapSettingsStore::saveAt(const QString &prefix, HeatmapChartSettings value) {
-    settings_->remove(prefix + "timeZone");
     clampSettings(value);
     const auto json = settingsJson(value);
     for (auto it = json.begin(); it != json.end(); ++it) {
@@ -343,6 +350,7 @@ HeatmapChartSettings HeatmapSettingsStore::load(const QString &id, const ClientH
     return loadAt("heatmap/" + segment(id) + "/", chartDefaults(defaults));
 }
 void HeatmapSettingsStore::save(const QString &id, HeatmapChartSettings value) {
+    if (!mayWrite("save")) return;
     saveAt("heatmap/" + segment(id) + "/", std::move(value));
 }
 std::optional<int> HeatmapSettingsStore::loadTimeframe(const QString &id) const {
@@ -353,11 +361,13 @@ std::optional<int> HeatmapSettingsStore::loadTimeframe(const QString &id) const 
     return static_cast<int>(ms);
 }
 bool HeatmapSettingsStore::saveTimeframe(const QString &id, int64_t ms) {
+    if (!mayWrite("saveTimeframe")) return false;
     if (ms <= 0 || ms > std::numeric_limits<int>::max()) return false;
     settings_->setValue("heatmap/" + segment(id) + "/timeframeMs", qlonglong(ms));
     return true;
 }
 void HeatmapSettingsStore::removeTimeframe(const QString &id) {
+    if (!mayWrite("removeTimeframe")) return;
     settings_->remove("heatmap/" + segment(id) + "/timeframeMs");
 }
 namespace {
@@ -373,6 +383,7 @@ std::optional<bool> HeatmapSettingsStore::loadLayer(const QString &id, SimpleLay
     return std::nullopt;
 }
 void HeatmapSettingsStore::saveLayer(const QString &id, SimpleLayer layer, bool enabled) {
+    if (!mayWrite("saveLayer")) return;
     settings_->setValue(layerKey(id, layer), enabled);
 }
 HeatmapSettingsStore::PrimaryLayers HeatmapSettingsStore::loadPrimaryLayers(
@@ -390,6 +401,7 @@ HeatmapSettingsStore::PrimaryLayers HeatmapSettingsStore::loadPrimaryLayers(
     return fallback;
 }
 void HeatmapSettingsStore::savePrimaryLayers(const QString &id, PrimaryLayers value) {
+    if (!mayWrite("savePrimaryLayers")) return;
     if (value.primaryField != 0 && value.primaryField != 1) return;
     const auto prefix = "heatmap/" + segment(id) + "/";
     settings_->setValue(prefix + "primaryField", value.primaryField);
@@ -407,6 +419,7 @@ void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettin
     restored.extendHeatmap = current.extendHeatmap;
 }
 void HeatmapSettingsStore::removeLegacySensitivity(const QString &id) {
+    if (!mayWrite("removeLegacySensitivity")) return;
     const auto prefix = "heatmap/" + segment(id) + "/";
     settings_->remove(prefix + "sensitivityMin");
     settings_->remove(prefix + "sensitivityMax");
@@ -414,6 +427,7 @@ void HeatmapSettingsStore::removeLegacySensitivity(const QString &id) {
 QString HeatmapSettingsStore::applyChartPatch(const QString &id, HeatmapChartSettings &current,
     const QJsonObject &patch, bool persist, const ClientHeatmapConfig &defaults, const std::string &symbol, int64_t tfMs,
     std::optional<SensitivityRange> sensitivity) {
+    if (!mayWrite("applyChartPatch")) return QStringLiteral("Heatmap settings change only on the GUI thread");
     auto next = current;
     if (const auto error = applySettingsPatch(next, patch); !error.isEmpty()) return error;
     if (persist) {
@@ -435,11 +449,13 @@ QString HeatmapSettingsStore::applyChartPatch(const QString &id, HeatmapChartSet
     return {};
 }
 void HeatmapSettingsStore::saveLayout(const QString &name, const QString &id, const ClientHeatmapConfig &defaults) {
+    if (!mayWrite("saveLayout")) return;
     if (name == "_last_session") return;
     saveAt("layouts/" + segment(name) + "/heatmap/" + segment(id) + "/", load(id, defaults));
 }
 void HeatmapSettingsStore::restoreLayoutInto(const QString &name, const QString &id, HeatmapChartSettings &current,
                                             const ClientHeatmapConfig &defaults) {
+    if (!mayWrite("restoreLayoutInto")) return;
     if (name == "_last_session") return;
     const auto saved = load(id, defaults);
     auto restored = loadAt("layouts/" + segment(name) + "/heatmap/" + segment(id) + "/", saved);
@@ -471,12 +487,14 @@ ManualTickMemory HeatmapSettingsStore::loadManualTicks() const {
     return out;
 }
 bool HeatmapSettingsStore::saveManualTick(const std::string &symbol, int64_t tf, int64_t units) {
+    if (!mayWrite("saveManualTick")) return false;
     ManualTickMemory check;
     if (!check.set(symbol, tf, units)) return false;
     settings_->setValue("heatmap/manualTick/" + segment(QString::fromStdString(symbol)) + "/" + QString::number(tf), qint64(units));
     return true;
 }
 void HeatmapSettingsStore::removeManualTick(const std::string &symbol, int64_t tf) {
+    if (!mayWrite("removeManualTick")) return;
     settings_->remove("heatmap/manualTick/" + segment(QString::fromStdString(symbol)) + "/" + QString::number(tf));
 }
 std::optional<HeatmapSettingsStore::SensitivityRange> HeatmapSettingsStore::loadSensitivity(const std::string &symbol) const {
@@ -496,6 +514,7 @@ std::optional<HeatmapSettingsStore::SensitivityRange> HeatmapSettingsStore::load
     return SensitivityRange{low, high, origin == "auto" ? RangeOrigin::Auto : RangeOrigin::User, atMs, atPrice};
 }
 bool HeatmapSettingsStore::saveSensitivity(const std::string &symbol, SensitivityRange range) {
+    if (!mayWrite("saveSensitivity")) return false;
     if (symbol.empty() || !std::isfinite(range.min) || !std::isfinite(range.max) ||
         range.min < 1e-9 || range.min > 1e12 || range.max > 1e15 || range.max <= range.min ||
         range.fittedAtMs < 0 || !std::isfinite(range.fittedAtPrice) || range.fittedAtPrice < 0) return false;
@@ -508,6 +527,7 @@ bool HeatmapSettingsStore::saveSensitivity(const std::string &symbol, Sensitivit
     return true;
 }
 void HeatmapSettingsStore::removeSensitivity(const std::string &symbol) {
+    if (!mayWrite("removeSensitivity")) return;
     if (!symbol.empty()) settings_->remove("heatmap/sensitivity/" + segment(QString::fromStdString(symbol)));
 }
 HeatmapBudgets HeatmapSettingsStore::loadBudgets(const ClientHeatmapConfig &c) const {
@@ -524,6 +544,7 @@ HeatmapBudgets HeatmapSettingsStore::loadBudgets(const ClientHeatmapConfig &c) c
     return b;
 }
 void HeatmapSettingsStore::saveBudgets(const HeatmapBudgets &b) {
+    if (!mayWrite("saveBudgets")) return;
     if (b.decodedChunks == 0 || b.spanSources == 0 || b.decodedChunks > b.cpuCeiling ||
         b.spanSources > b.cpuCeiling - b.decodedChunks) return;
     settings_->setValue("heatmap/budgets/decodedChunks", qulonglong(b.decodedChunks));
