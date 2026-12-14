@@ -100,6 +100,7 @@ TimeframeSwitchInputs TimeframeSwitch::capture(int next) {
     in.previousTfMs = controller_.session().timeframeMs;
     in.nextTfMs = next;
     controller_.session().timeframeMs = next;
+    controller_.session().lineCandle = {}; // no close of another stream, even switching back
     if (next > 0) activeTimeframe_(next);
     auto* view = controller_.viewPtr();
     // Read the span BEFORE the new limits can clamp it. An implicit startup

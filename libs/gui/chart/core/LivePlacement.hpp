@@ -59,7 +59,9 @@ public:
     void enableAutoScroll(bool enabled);
     void setLiveBookTop(double bestBid, double bestAsk);
     static bool matchesUtf8Product(QStringView symbol, std::string_view product);
-    void onTrade(const std::string& product, double price, int64_t timeMs, std::string_view tradeId = {});
+    void onTrade(const std::string& product, double price, int64_t timeMs);
+    // The newest live bar of the shown stream in the changed range sets the line's candle.
+    void candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t dirtyStart, int64_t dirtyEnd);
     void resize(double width);
     // A symbol switch ends an untouched seed: the new symbol inherits a placed view, so
     // a resize keeps its window and a timeframe switch keeps its columns.
@@ -72,8 +74,7 @@ signals:
     void updateRequested();
 private:
     int64_t initialLiveEndMs() const;
-    bool acceptTradeTime(int64_t timeMs, uint64_t order);
-    static uint64_t tradeOrder(std::string_view tradeId);
+    bool acceptTradeTime(int64_t timeMs);
     bool tradeTimeAllowed(int64_t timeMs) const;
     void followTrade(int64_t previousTradeMs);
     void placeAtLive(bool automatic);

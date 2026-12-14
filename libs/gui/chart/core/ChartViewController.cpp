@@ -13,7 +13,7 @@ FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, i
     inputs.camera.raster = camera_.rasterInputs(inputs.context.viewport, 0, {bounds.width(), bounds.height(), dpr});
     inputs.camera.glide = glide_;
     inputs.timeframeMs = session_.timeframeMs;
-    inputs.linePrice = session_.linePrice;
+    inputs.linePrice = session_.linePrice();
     return inputs;
 }
 

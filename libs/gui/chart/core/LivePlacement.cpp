@@ -9,7 +9,6 @@
 #include <QDateTime>
 #include <QTimer>
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 
 namespace chart {
@@ -208,7 +207,7 @@ bool LivePlacement::matchesUtf8Product(QStringView symbol, std::string_view prod
   return symbol == QUtf8StringView(product.data(), static_cast<qsizetype>(product.size()));
 }
 
-void LivePlacement::onTrade(const std::string& product, double price, int64_t timeMs, std::string_view tradeId) {
+void LivePlacement::onTrade(const std::string& product, double price, int64_t timeMs) {
   if (!tradeTimeAllowed(timeMs)) return;
   const bool hadPrice = hasSessionPrice(controller_.session());
   // The live price for auto-fit compares the ASCII product id without conversion.
@@ -217,15 +216,38 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
     controller_.session().lastTrade = price;
   const int64_t previousTradeMs = controller_.session().lastTradeMs;
   const bool accepted = std::isfinite(price) && price > 0 &&
-      matchesUtf8Product(controller_.session().symbol, product) && acceptTradeTime(timeMs, tradeOrder(tradeId));
+      matchesUtf8Product(controller_.session().symbol, product) && acceptTradeTime(timeMs);
   // A trade seeds the price window only when no book top has (yet) for this symbol.
   if ((controller_.flags().reseedPrice || !controller_.flags().priceKnown) && matchesUtf8Product(controller_.session().symbol, product))
     seedGpuViewport(price, price);
-  if (accepted) controller_.session().linePrice = price; // the newest in exchange order
+  if (accepted) controller_.session().tradePrice = price; // the newest by exchange time only
   if (accepted) followTrade(previousTradeMs);
   controller_.applyGpuLimits(); // the zoom-out limit follows the price
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
+}
+
+// The line takes the forming candle's close in the same GUI event that moves the candle,
+// never re-deriving it from trades: the server decides which trade closes a bucket.
+// Live bars only (seq > 0: history pages are not the forming candle), never an older one.
+void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t dirtyStart, int64_t dirtyEnd) {
+  auto& session = controller_.session();
+  const auto* candles = controller_.priceFitter().candleSource();
+  if (!candles || !candles->available() || symbol != session.symbol || timeframeMs != session.timeframeMs ||
+      dirtyEnd <= dirtyStart)
+    return;
+  auto& bars = controller_.priceFitter().scratchBars();
+  candles->visibleBars(symbol, timeframeMs, dirtyStart, dirtyEnd, bars);
+  const double before = session.linePrice();
+  auto& line = session.lineCandle;
+  for (const auto& bar : bars) {
+    if (bar.seq <= 0 || !std::isfinite(bar.close) || !(bar.close > 0)) continue;
+    if (line.timeframeMs == timeframeMs &&
+        (bar.timeStartMs < line.startMs || (bar.timeStartMs == line.startMs && bar.seq < line.seq)))
+      continue;
+    line = {timeframeMs, bar.timeStartMs, bar.seq, bar.close};
+  }
+  if (session.linePrice() != before) emit updateRequested();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {
@@ -258,25 +280,11 @@ bool LivePlacement::tradeTimeAllowed(int64_t timeMs) const {
   return timeMs <= now || uint64_t(timeMs) - uint64_t(now) <= uint64_t(kMaxTradeLeadMs);
 }
 
-// One sweep's fills share an exchange ms and the server's candle closes at the last of
-// them, so an equal time is accepted when its trade id is higher (exchange order, not
-// arrival: a late earlier fill the candle already refused must not move the line).
-// Without ids on both sides an equal time stays rejected.
-bool LivePlacement::acceptTradeTime(int64_t timeMs, uint64_t order) {
+bool LivePlacement::acceptTradeTime(int64_t timeMs) {
   auto& session = controller_.session();
-  if (timeMs <= 0 || timeMs < session.lastTradeMs) return false;
-  if (timeMs == session.lastTradeMs && (order == 0 || session.lastTradeOrder == 0 || order <= session.lastTradeOrder))
-    return false;
+  if (timeMs <= session.lastTradeMs) return false;
   session.lastTradeMs = timeMs;
-  session.lastTradeOrder = order;
   return true;
-}
-
-// A decimal trade id (Coinbase ids rise per product); 0 when absent or not one.
-uint64_t LivePlacement::tradeOrder(std::string_view tradeId) {
-  uint64_t order = 0;
-  const auto [end, error] = std::from_chars(tradeId.data(), tradeId.data() + tradeId.size(), order);
-  return error == std::errc() && end == tradeId.data() + tradeId.size() ? order : 0;
 }
 
 void LivePlacement::symbolSwitched() { controller_.flags().pristine = false; }

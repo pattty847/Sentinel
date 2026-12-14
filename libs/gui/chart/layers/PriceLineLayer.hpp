@@ -7,7 +7,7 @@ class QSGOpacityNode;
 class QSGGeometryNode;
 
 namespace chart {
-// A dotted horizontal line at the newest trade price (ChartFrame::linePrice) across the
+// A dotted horizontal line at the last price (ChartFrame::linePrice) across the
 // price plot: round dots (the trade bubble shader, one quad each) in one mesh under a
 // gate. The mesh is rebuilt only when the pattern changes (plot width, device pixel
 // ratio); a price or camera move rewrites only the vertices' y. No price, the price

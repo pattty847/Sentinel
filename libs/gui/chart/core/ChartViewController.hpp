@@ -61,6 +61,11 @@ public:
     void symbolSwitched();
 
     PriceFitter& priceFitter() { return priceFitter_; }
+    // A candle buffer change: the price line, then the auto price fit.
+    void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd) {
+        livePlacement_.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
+        priceFitter_.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
+    }
 
     ViewCommands& commands() { return commands_; }
 

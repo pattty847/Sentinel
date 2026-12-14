@@ -9,7 +9,7 @@ struct FrameInputs {
     FrameContext context;
     CameraInputs camera;
     int64_t timeframeMs = 0;
-    double linePrice = 0; // ChartSession::linePrice; 0 until the symbol's first accepted trade
+    double linePrice = 0; // ChartSession::linePrice(); 0 until the stream's first candle or trade
 };
 
 // Render-owned frame; consumers retain values, never references across syncs.
