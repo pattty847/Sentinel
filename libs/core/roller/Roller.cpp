@@ -158,6 +158,19 @@ std::optional<json> loadCheckpoint(const fs::path& root, const std::string& prod
     if (cp.at("rollerVersion") != Version || cp.at("product") != product) throw std::runtime_error("checkpoint version/product mismatch");
     return cp;
 }
+int64_t committedPrefixMs(const json& cp) {
+    std::map<int64_t, std::pair<int64_t, int64_t>> days; // day -> (fromMs, committedThroughMs)
+    for (const auto& [key, day] : cp.at("days").items())
+        days[std::stoll(key)] = {day.at("fromMs").get<int64_t>(), day.at("committedThroughMs").get<int64_t>()};
+    int64_t through = 0;
+    for (const auto& [start, day] : days) {
+        const auto [from, committed] = day;
+        if (through && from > through) break;
+        through = std::max(through, committed);
+        if (committed < start + Day) break;
+    }
+    return through;
+}
 int64_t parseTime(const std::string& text) {
     if (text.size() == 10) return parseTime(text + "T00:00:00Z");
     auto dt = QDateTime::fromString(QString::fromStdString(text), Qt::ISODateWithMs);
