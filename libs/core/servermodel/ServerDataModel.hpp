@@ -132,7 +132,8 @@ public:
     // The journal roller is attached.
     bool recordingAvailable() const { return m_rollerAttached.load(); }
     const std::optional<std::filesystem::path>& recordingDir() const { return m_recordingDir; }
-    // Per-level recorder cutoffs; zero when the series is not recorded in this process.
+    // Per-level recorder cutoffs; zero (unknown: nothing may be sealed) until the roller
+    // publishes one, live or from its checkpoint.
     recording::BookRecorder::Watermarks recordingWatermarks(const std::string& symbol,
                                                             const std::string& layer) const {
         if (m_rollerAttached.load()) return m_rollerWatermarks(symbol, layer);

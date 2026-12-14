@@ -1292,6 +1292,7 @@ struct ShadowRoller::Impl {
             const auto t = last->load();
             return t ? std::max(0., (nowMs() - t) / 1000.) : -1.;
           });
+      publishCheckpoint(*p);
       // Owner decision 2: a product the capture does not journal is refused.
       if (journalHasProduct(cfg.journalRoot, p->name) == false) {
         p->refused = true;
@@ -1320,6 +1321,29 @@ struct ShadowRoller::Impl {
     }
   }
   ~Impl() { stop(); }
+  // Seal authority for the durable prefix, published at startup for every
+  // configured product whether or not its worker starts: the cutoff of a
+  // checkpoint roll() would accept (output and checkpoint identity checks).
+  // Anything else publishes nothing; the series stays Unknown.
+  void publishCheckpoint(Product &p) {
+    if (cfg.outputRoot.empty())
+      return;
+    try {
+      validateOutputProduct(cfg.outputRoot, p.name);
+      const auto cp = loadCheckpoint(cfg.outputRoot, p.name);
+      if (!cp)
+        return;
+      const auto committed = cp->value("committedThroughMs", int64_t{0});
+      std::lock_guard lock(p.historyMutex);
+      for (const auto *layer : {"near", "deep"}) {
+        auto &served = p.served[layer];
+        served.minuteThroughMs = std::max(served.minuteThroughMs, committed);
+      }
+    } catch (const std::exception &e) {
+      sLog_Error("Roller checkpoint not served product="
+                 << p.name << " error=" << e.what());
+    }
+  }
   bool restoreEnabled() const {
     return cfg.model.candleRestore && cfg.candleRestoreForTest &&
            !cfg.candleTimeframesMs.empty();
@@ -1514,11 +1538,11 @@ struct ShadowRoller::Impl {
           throw std::runtime_error("shadow from must be UTC midnight");
         auto day = first;
         std::optional<JournalPos> checkpoint;
-        const auto cpPath = fs::path(cfg.outputRoot) / p.name / "roller.json";
-        if (fs::exists(cpPath)) {
-          json cp;
-          std::ifstream in(cpPath);
-          in >> cp;
+        // Validated before anything is published: a rejected checkpoint fails
+        // this attempt here, as roll() would, and serves nothing.
+        validateOutputProduct(cfg.outputRoot, p.name);
+        if (const auto loaded = loadCheckpoint(cfg.outputRoot, p.name)) {
+          const auto &cp = *loaded;
           const auto committed = cp.value("committedThroughMs", int64_t{0});
           p.committed = committed;
           furthestCommitted = std::max(furthestCommitted, committed);

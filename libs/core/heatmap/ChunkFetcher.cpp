@@ -321,11 +321,15 @@ std::optional<ChunkAvailability> ChunkFetcher::availability(const std::string &s
     const auto it = availability_.find(symbol);
     return it == availability_.end() ? std::nullopt : std::optional(it->second);
 }
-int64_t ChunkFetcher::committedThrough(const ChunkKey &key) const {
+int64_t ChunkFetcher::advertisedThrough(const ChunkKey &key) const {
     int64_t through = 0;
     if (const auto it = availability_.find(key.symbol); it != availability_.end())
         for (const auto &s : it->second.sources) if (s.id == key.source)
             for (const auto &l : s.levels) if (l.levelMs == key.levelMs) through = l.committedThroughMs;
+    return through;
+}
+int64_t ChunkFetcher::committedThrough(const ChunkKey &key) const {
+    int64_t through = advertisedThrough(key);
     if (key.levelMs == kMinuteMs)
         if (const auto it = live_.find(key.symbol); it != live_.end())
             if (const auto edge = it->second.edges.find(key.source); edge != it->second.edges.end())
@@ -341,19 +345,32 @@ void ChunkFetcher::onAvailability(ChunkAvailability value) {
     if (!connected_) return;
     if (value.chunkWireVersion != kChunkWireVersion) { wireVersionMismatch(); return; }
     compatible_ = true;
+    // Minute keys: an open body is stale once the advertised cutoff passes the
+    // cutoff it was built with, and a request in flight is followed up once the
+    // advertised cutoff moves. A retained live edge stands in for neither: after
+    // a server restart the body may be the empty one served while the cutoff was
+    // unknown. Rollup levels keep the availability comparison (a level's first
+    // advertisement must invalidate an open partial body with the same cutoff).
+    const auto heldThrough = [&](const ChunkKey &key) {
+        const auto body = key.levelMs == kMinuteMs ? store_.cached(key) : nullptr;
+        return body && !body->sealed ? body->committedThroughMs : committedThrough(key);
+    };
+    const auto flightThrough = [&](const ChunkKey &key) {
+        return key.levelMs == kMinuteMs ? advertisedThrough(key) : committedThrough(key);
+    };
     std::vector<ChunkKey> advanced;
     for (const auto &key : current_) {
         if (key.symbol != value.symbol) continue;
         for (const auto &s : value.sources) if (s.id == key.source)
             for (const auto &l : s.levels)
-                if (l.levelMs == key.levelMs && l.committedThroughMs > committedThrough(key)) advanced.push_back(key);
+                if (l.levelMs == key.levelMs && l.committedThroughMs > heldThrough(key)) advanced.push_back(key);
     }
     // Also track advances while the first body for a key is in flight.
     for (auto &[key, d] : demands_) {
         if (key.symbol != value.symbol || !d.request) continue;
         for (const auto &s : value.sources) if (s.id == key.source)
             for (const auto &l : s.levels)
-                if (l.levelMs == key.levelMs && l.committedThroughMs > committedThrough(key)) d.refresh = true;
+                if (l.levelMs == key.levelMs && l.committedThroughMs > flightThrough(key)) d.refresh = true;
     }
     sLog_Probe("chunks.fetch.availability", "symbol=" << value.symbol << " advances=" << advanced.size());
     availability_[value.symbol] = value;
@@ -507,7 +524,11 @@ void ChunkFetcher::onReceived(quint64 request, ChunkFramePtr frame) {
         }
         holdLevel_ = 0;
         current_.insert(frame->key);
-        d.pending = d.refresh && !stored->sealed && stored->committedThroughMs < committedThrough(frame->key);
+        // A minute body behind the advertised cutoff (built before the server's
+        // cutoff moved) is followed up even when the live edge covers it.
+        d.pending = !stored->sealed &&
+                    ((d.refresh && stored->committedThroughMs < committedThrough(frame->key)) ||
+                     (frame->key.levelMs == kMinuteMs && stored->committedThroughMs < advertisedThrough(frame->key)));
         d.busyCount = 0;
         d.storeAttempts = 0;
         d.dueMs = 0;

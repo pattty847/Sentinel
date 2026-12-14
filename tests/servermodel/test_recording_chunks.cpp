@@ -161,7 +161,7 @@ TEST_F(ChunkTest, BuildFailureDoesNotPutBoostLocationOnWire) {
     const auto error = test_support::locatedSystemError();
     ChunkService service(root(), [error](const std::string&, const std::string&) -> BookRecorder::Watermarks {
         throw error;
-    }, [] { return epoch; });
+    });
     const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};
     const auto wire = service.serve(key, 0);
     ASSERT_TRUE(wire);
@@ -180,7 +180,7 @@ TEST_F(ChunkTest, RollupBuildFailureDoesNotPutBoostLocationOnWire) {
         watermarkCalled = true;
         throw error;
     };
-    ChunkService service(options.hmc2Root, {}, [] { return epoch; });
+    ChunkService service(options.hmc2Root, {});
     service.attachRollups(std::make_shared<RollupStore>(std::move(options)));
     const ChunkKey key{"BTC-USD", "hmc2.deep", kHourMs, epoch};
     const auto wire = service.serve(key, 0);
@@ -862,8 +862,7 @@ TEST(ChunkWireCache, BorrowDuringCompactionRechecksAdmission) {
 TEST_F(ChunkTest, SealedMissAndHitShareChargedOwner) {
     seed();
     const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};
-    ChunkService service(root(), [](const auto&, const auto&) { return BookRecorder::Watermarks{epoch + kHourMs, 0}; },
-                         [] { return epoch + kHourMs; });
+    ChunkService service(root(), [](const auto&, const auto&) { return BookRecorder::Watermarks{epoch + kHourMs, 0}; });
     const auto miss = service.serve(key, 0), hit = service.serve(key, 0);
     ASSERT_TRUE(miss); ASSERT_EQ(decodeChunk(*miss).kind, ChunkKind::Chunk);
     EXPECT_EQ(miss, hit);

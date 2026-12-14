@@ -39,7 +39,7 @@ struct HeatmapChunkWireTest {
     }
     static void throwingChunk(SentinelStreamServer& server, Session& session, const std::string& root) {
         server.m_chunks = std::make_shared<recording::ChunkService>(root,
-            recording::ChunkService::WatermarkFn{}, []() -> int64_t { throw 42; });
+            [](const auto&, const auto&) -> recording::BookRecorder::Watermarks { throw 42; });
         session.transportForTest_ = [](const auto&, bool, auto) {};
         session.handleHeatmapChunkRequest(protocol::chunkwire::buildRequest(
             {19, "BTC-USD", "hmc2.near", heatmap::kMinuteMs, {recording::kHmc2MinMs}, {0}}));

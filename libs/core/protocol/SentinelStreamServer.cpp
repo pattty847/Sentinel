@@ -77,9 +77,6 @@ SentinelStreamServer::SentinelStreamServer(ServerDataModel& model,
             *model.recordingDir(),
             [&model](const std::string& symbol, const std::string& layer) {
                 return model.recordingWatermarks(symbol, layer);
-            },
-            [] {
-                return wallClockMs();
             });
         const auto rollupRoot = recording::rollupRootFor(config.recording.rollupDir, *model.recordingDir());
         if (rollupRoot.empty()) {
@@ -93,7 +90,7 @@ SentinelStreamServer::SentinelStreamServer(ServerDataModel& model,
             options.minuteThrough = [weak = std::weak_ptr<recording::ChunkService>(m_chunks)](
                                         const std::string& symbol, const std::string& layer) -> int64_t {
                 const auto service = weak.lock();
-                return service ? service->effectiveWatermarks(symbol, layer).minuteThroughMs : 0;
+                return service ? service->sealAuthority(symbol, layer).committedThroughMs() : 0;
             };
             m_rollups = std::make_shared<recording::RollupStore>(std::move(options));
             m_chunks->attachRollups(m_rollups);

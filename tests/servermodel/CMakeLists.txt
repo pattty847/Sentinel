@@ -100,6 +100,14 @@ add_test(NAME RecordingChunkTests COMMAND test_recording_chunks)
 set_tests_properties(RecordingChunkTests PROPERTIES LABELS "servermodel;heatmap")
 add_dependencies(servermodel_tests test_recording_chunks)
 
+# Seal authority with a real journal, roller, HMC2 minutes and rollups.
+add_executable(test_chunk_seal_authority test_chunk_seal_authority.cpp)
+target_include_directories(test_chunk_seal_authority PRIVATE ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_chunk_seal_authority PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
+add_test(NAME ChunkSealAuthorityTests COMMAND test_chunk_seal_authority)
+set_tests_properties(ChunkSealAuthorityTests PROPERTIES LABELS "servermodel;heatmap" TIMEOUT 120)
+add_dependencies(servermodel_tests test_chunk_seal_authority)
+
 add_executable(test_recording_page test_recording_page.cpp)
 target_include_directories(test_recording_page PRIVATE ${CMAKE_SOURCE_DIR}/libs/core ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_recording_page PRIVATE sentinel_core GTest::gtest_main Qt6::Core)

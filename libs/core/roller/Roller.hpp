@@ -64,6 +64,10 @@ void registerAnchorMetrics(metrics::MetricsRegistry&, const std::string& product
 // Atomically replace and fsync a checkpoint in an already durable parent.
 void writeCheckpoint(const std::filesystem::path&, const nlohmann::json&);
 void validateOutputProduct(const std::filesystem::path& root, const std::string& product);
+// The product's checkpoint (roller.json) as roll() accepts it, nullopt when there
+// is none. Throws on unreadable JSON or a rollerVersion/product mismatch. The
+// serving roller publishes a cutoff only from a checkpoint this accepts.
+std::optional<nlohmann::json> loadCheckpoint(const std::filesystem::path& root, const std::string& product);
 nlohmann::json roll(const RollOptions& options);
 nlohmann::json diff(const std::filesystem::path& a, const std::filesystem::path& b,
                     const std::string& product, const std::string& layer, int64_t from, int64_t to,

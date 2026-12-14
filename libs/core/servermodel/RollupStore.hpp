@@ -76,6 +76,7 @@ class RollupStore {
     friend struct RollupStoreTestAccess;
 public:
     // The recorder's committed minute cutoff for a series (exclusive, epoch ms).
+    // Zero means unknown: no day is closed, built, advertised or served.
     using MinuteThroughFn = std::function<int64_t(const std::string& symbol, const std::string& layer)>;
     struct Options {
         std::filesystem::path hmc2Root, root;

@@ -570,7 +570,7 @@ TEST_F(RollupTest, ChunkServiceAdvertisesAndServesStoredLevels) {
     rollups->runPass();
     ChunkService service(hmc2(), [this](const std::string&, const std::string&) {
         return BookRecorder::Watermarks{through, 0, 0};
-    }, [] { return int64_t(0); });
+    });
     const auto noRollups = service.availability("BTC-USD");
     ASSERT_EQ(noRollups.size(), 2u);
     EXPECT_EQ(noRollups[0].levels.size(), 1u) << "minutes only without a store; no recorder hour level";
