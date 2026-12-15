@@ -320,7 +320,7 @@ not a JSON object fails before sequence accounting and does not increment
 only verifier action on a reject is to fail the run with the reason and keep
 counting. `sequence_rejects` counts each reason; missing, malformed and
 out-of-domain values count as `unsequenced_frames`, the others as
-`sequence_gaps`. `unanchored_starts` counts accepted non-zero connection starts.
+`sequence_gaps`. `unanchored_starts` counts connections whose first sequence frame is not a snapshot.
 Only a snapshot the validator accepts as a repair makes the replayed book valid.
 
 ### Observed feed omissions (archive audit, 2026-10-02 UTC)

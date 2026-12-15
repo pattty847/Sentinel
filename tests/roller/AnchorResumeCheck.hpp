@@ -2,13 +2,17 @@
 // The byte gate's anchor check (scripts/dev/roll-byte-compare.py), with
 // production code only. A roll resumed from each anchor of a continuous roll
 // must continue it exactly: AnchorStore decodes the sidecar (envelope, lengths,
-// CRC), roll() restores it (feed, book, recorder) and replays to the next
-// quarter boundary, whose anchor must be byte-identical to the continuous one,
-// and every minute it commits must equal the continuous minute. By induction
-// over the quarters, a resume from any anchor reproduces the continuous output.
-// The last quarter rolls to the day end. Journals are only read.
+// CRC), roll() must restore it (feed, book, recorder), and the resume runs to the
+// anchor after next. Then the next anchor must be byte-identical, every minute
+// the resume committed must equal the continuous minute, and every continuous
+// minute of the anchor's quarter must be among them (both directions, expected
+// rows read from the continuous roll). A resume that reaches the journal's end
+// must cover every continuous minute from its anchor on and reach the
+// continuous roll's committed watermark (both rolls hold the product writer
+// lease, so checkpoints follow the recorder watermark). Journals are only read.
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,10 +22,13 @@ struct AnchorCheck {
     std::string problem; // empty: the resume continues the continuous roll exactly
     uint64_t rows = 0;   // minutes compared
 };
+// Test seam: returning true ends the resume from `anchorMs` before that record.
+using StopResume = std::function<bool(int64_t anchorMs, int64_t receiveMs)>;
 std::vector<AnchorCheck> checkAnchors(const std::filesystem::path& journal, const std::filesystem::path& continuous,
-                                      const std::filesystem::path& scratch, const std::string& product, int64_t dayMs);
+                                      const std::filesystem::path& scratch, const std::string& product, int64_t dayMs,
+                                      const StopResume& stopForTest = {});
 // Negative checks for the gate itself: a corrupt envelope, and a well-formed
-// anchor whose validator state says the last connection start was rejected.
+// anchor whose validator predecessor is off by `delta`.
 void flipLastByte(const std::filesystem::path& anchor);
-void setStartRejected(const std::filesystem::path& anchor, bool value);
+void shiftPredecessor(const std::filesystem::path& anchor, int64_t delta);
 } // namespace sentinel::roller::gate

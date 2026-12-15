@@ -48,16 +48,15 @@ std::optional<uint64_t> optionalOf(const nlohmann::json& v) {
 }
 nlohmann::json continuityJson(const Continuity::State& s) {
     return {{"predecessor",optionalJson(s.predecessor)},{"sawConnectionStart",s.sawConnectionStart},
-        {"needsSnapshot",s.needsSnapshot},{"startRejected",s.startRejected},{"nextReceipt",optionalJson(s.nextReceipt)},
+        {"needsSnapshot",s.needsSnapshot},{"nextReceipt",optionalJson(s.nextReceipt)},
         {"batchFirst",optionalJson(s.batchFirst)},{"batchLast",optionalJson(s.batchLast)}};
 }
 Continuity::State continuityOf(const nlohmann::json& j) {
-    if (!j.is_object() || j.size() != 7) throw std::runtime_error("invalid feed anchor continuity");
+    if (!j.is_object() || j.size() != 6) throw std::runtime_error("invalid feed anchor continuity");
     Continuity::State s;
     s.predecessor = optionalOf(j.at("predecessor"));
     s.sawConnectionStart = j.at("sawConnectionStart").get<bool>();
     s.needsSnapshot = j.at("needsSnapshot").get<bool>();
-    s.startRejected = j.at("startRejected").get<bool>();
     s.nextReceipt = optionalOf(j.at("nextReceipt"));
     s.batchFirst = optionalOf(j.at("batchFirst"));
     s.batchLast = optionalOf(j.at("batchLast"));
@@ -159,9 +158,7 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
         return;
     }
     // Every object frame is judged exactly once, before anything can throw.
-    const auto kind = Continuity::kindOf(j, product_);
-    const auto decision = continuity_.frame(Continuity::Field::of(j), kind, stream);
-    if (probe_) { probe_->frame = true; probe_->kind = kind; probe_->decision = decision; }
+    const auto decision = continuity_.frame(Continuity::Field::of(j), Continuity::kindOf(j, product_), stream);
         try {
             // Trade consumers track seen occurrences independently of
             // sequence acceptance. Rejected frames never deliver,
@@ -256,7 +253,6 @@ void JournalFeed::applyKalshi(const std::string& payload, int64_t local) {
     } catch (const std::exception& e) { throw std::logic_error(e.what()); }
 }
 void JournalFeed::apply(const JournalRecord& input) {
-    if (probe_) *probe_ = Probe{};
     const auto& r = input.record;
     const auto local = r.time.systemNs / 1'000'000;
     using capture::Kind;
@@ -264,16 +260,12 @@ void JournalFeed::apply(const JournalRecord& input) {
     if (venue != venue_) {
         if (!run_.empty()) invalid(lastLocal_ ? lastLocal_ : local, "journal venue changed");
         continuity_.boundary(); kalshi_.reset(); venue_ = venue;
-        if (probe_) probe_->boundary = true;
     }
     if (input.gapBefore || run_ != input.pos.run || connection_ != r.connection) {
         invalid(lastLocal_ ? lastLocal_ : local, "journal boundary"); kalshi_.reset();
         // The next connection of the same run, seen from its transport-up, is
         // an observed start, not an unknown entry: it keeps the start history.
-        if (input.gapBefore || run_ != input.pos.run || r.kind != Kind::TransportUp) {
-            continuity_.boundary();
-            if (probe_) probe_->boundary = true;
-        }
+        if (input.gapBefore || run_ != input.pos.run || r.kind != Kind::TransportUp) continuity_.boundary();
         run_ = input.pos.run; connection_ = r.connection;
         if (onConnectionChange) onConnectionChange();
     }
@@ -323,66 +315,104 @@ void JournalFeed::prime(const JournalRecord& input) {
     } muted(*this);
     apply(input);
 }
-std::optional<JournalFeed::ColdEntry> JournalFeed::coldEntry(const JournalReader& catalog, int64_t receiveMs,
-                                                             const std::function<bool()>& cancelled) {
-    // A point in journal order: catalog file, then block and record.
-    struct Point { size_t file = 0; JournalPos pos; int64_t ms = 0; };
-    const auto key = [](const Point& p) { return std::tuple(p.file, p.pos.block, p.pos.record); };
-    struct Reset { Point origin, effective; }; // replay from origin; exact from effective on
+namespace {
+// A point in journal order: catalog file, then block and record.
+struct Point {
+    size_t file = 0;
+    JournalPos pos;
+    int64_t ms = 0;
+};
+auto key(const Point& p) { return std::tuple(p.file, p.pos.block, p.pos.record); }
+// Whether continuous replay forgets every sequence state at `r`, given the
+// record before it (JournalFeed::apply: a venue, run or connection change, a
+// gap, or a transport-up, whose connectionStart() also forgets everything).
+bool forgets(const JournalRecord& r, const JournalRecord& previous) {
+    return r.gapBefore || r.venue != previous.venue || r.pos.run != previous.pos.run ||
+        r.record.connection != previous.record.connection || r.record.kind == capture::Kind::TransportUp;
+}
+bool ownSnapshot(const JournalRecord& r, const std::string& product) {
+    if (r.venue == Venue::Kalshi) return JournalReader::kalshiSnapshot(r.record, product);
+    if (r.record.kind != capture::Kind::Frame || r.record.payload.find("snapshot") == std::string::npos) return false;
+    const auto j = nlohmann::json::parse(r.record.payload, nullptr, false);
+    return j.is_object() && Continuity::kindOf(j, product) == Continuity::FrameKind::Snapshot;
+}
+// The backward walk for both entry kinds. With `fixed` the target is that
+// record; otherwise it is the latest own snapshot <= receiveMs (in a file
+// opened by then) and nullopt when there is none.
+std::optional<JournalFeed::Entry> locate(const JournalReader& catalog, const std::optional<JournalPos>& fixed,
+                                         int64_t receiveMs, const std::function<bool()>& cancelled) {
     const auto& files = catalog.files();
-    std::optional<Point> at;
-    std::optional<Reset> best;
-    size_t probed = 0;
-    // Walk files backwards. Each file is replayed by a fresh JournalFeed from its
-    // first record, which is an unknown entry unless continuous replay also
-    // starts a chain there. Only the first record's own boundary depends on
-    // what came before; the previous file's probe reads on into this file to
-    // classify it, and past it while one of its connection starts is undecided.
-    for (size_t i = files.size(); i-- > 0;) {
+    JournalFeed::Entry entry;
+    std::optional<Point> at, reset;
+    size_t last = files.size(); // one past the file the walk starts in
+    if (fixed) {
+        last = 0;
+        for (size_t i = 0; i < files.size(); ++i)
+            if (files[i].run == fixed->run && files[i].firstBlock <= fixed->block) last = i + 1;
+        if (!last) throw std::runtime_error("journal entry position unavailable");
+    }
+    std::vector<Point> resets;
+    for (size_t i = last; i-- > 0;) {
         const auto& f = files[i];
-        if (!at && f.openedNs / 1'000'000 > receiveMs) continue;
-        ++probed;
+        const bool candidates = !fixed && !at && f.openedNs / 1'000'000 <= receiveMs;
+        if (!fixed && !at && !candidates) continue;
+        ++entry.probedFiles;
+        // The first record forgets everything when continuous replay starts a
+        // chain there; otherwise the previous file's probe classifies it, so a
+        // probe reads exactly one record of the next file and nothing else.
         const bool chainStart = i == 0 || files[i-1].run != f.run || files[i-1].venue != f.venue;
         auto cursor = JournalReader::atFile(catalog, i);
-        JournalFeed feed(catalog.product());
-        Probe probe;
-        feed.probe_ = &probe;
-        std::optional<Point> up, fileAt; // up: transport-up whose start is undecided
-        std::vector<Reset> resets;
-        JournalRecord r;
+        JournalRecord r, previous;
+        std::optional<Point> fileAt;
+        resets.clear();
         bool first = true;
         while (cursor.next(r)) {
-            if (cancelled && cancelled()) return {};
+            if (cancelled && cancelled()) throw JournalFeed::EntryCancelled();
             const auto file = cursor.fileIndex();
-            const bool extension = file != i;
-            feed.apply(r);
             const Point here{file, r.pos, r.record.time.systemNs / 1'000'000};
-            if (probe.boundary) {
-                if (!first || chainStart) resets.push_back({here, here});
-                up.reset();
-            }
-            if (probe.frame && probe.decision.zeroStart && up) resets.push_back({*up, here});
-            if (r.record.kind == capture::Kind::TransportUp) {
-                if (extension) break; // the next file's own connection
-                up = here;
-            } else if (up && !feed.continuity().state().sawConnectionStart) {
-                up.reset(); // its start was decided, at 0 or not
-            }
-            if (!extension && probe.frame && probe.kind == Continuity::FrameKind::Snapshot &&
-                here.ms <= receiveMs && f.openedNs / 1'000'000 <= receiveMs)
-                fileAt = here;
+            if (first ? chainStart || r.record.kind == capture::Kind::TransportUp : forgets(r, previous))
+                resets.push_back(here);
+            if (fixed && r.pos == *fixed) { at = here; break; }
+            if (file != i && !first) break;
+            if (candidates && file == i && here.ms <= receiveMs && ownSnapshot(r, catalog.product())) fileAt = here;
+            previous = std::move(r);
             first = false;
-            if (extension && !up) break;
         }
+        entry.probeDecodedRecords += cursor.decodedRecords();
+        if (fixed && !at) throw std::runtime_error("journal entry position unavailable");
         if (!at) at = fileAt;
         if (!at) continue;
-        for (const auto& reset : resets)
-            if (key(reset.effective) <= key(*at) && (!best || key(best->effective) < key(reset.effective)))
-                best = reset;
-        if (best) break;
+        // A Kalshi entry starts at itself, as it always has: no sequence state.
+        if (files[at->file].venue == Venue::Kalshi) { reset = at; break; }
+        for (const auto& p : resets)
+            if (key(p) <= key(*at) && (!reset || key(*reset) < key(p))) reset = p;
+        if (reset) break;
     }
-    if (!at) return {};
-    if (!best) throw std::logic_error("journal cold entry without a replay origin");
-    return ColdEntry{best->origin.pos, at->pos, best->origin.ms, at->ms, at->file - best->origin.file + 1, probed};
+    if (!at) return std::nullopt;
+    if (!reset) throw std::logic_error("journal entry without a replay origin");
+    entry.from = reset->pos; entry.at = at->pos;
+    entry.fromMs = reset->ms; entry.atMs = at->ms;
+    entry.files = at->file - reset->file + 1;
+    entry.venue = files[at->file].venue;
+    return entry;
+}
+}
+JournalFeed::Entry JournalFeed::entryAt(const JournalReader& catalog, const JournalPos& at,
+                                        const std::function<bool()>& cancelled) {
+    return *locate(catalog, at, 0, cancelled);
+}
+std::optional<JournalFeed::Entry> JournalFeed::coldEntry(const JournalReader& catalog, int64_t receiveMs,
+                                                         const std::function<bool()>& cancelled) {
+    return locate(catalog, std::nullopt, receiveMs, cancelled);
+}
+std::optional<uint64_t> JournalFeed::primeTo(JournalReader& reader, const Entry& entry,
+                                             const std::function<bool()>& cancelled) {
+    uint64_t primed = 0;
+    for (JournalRecord r;;) {
+        if (cancelled && cancelled()) return std::nullopt;
+        if (!reader.next(r)) throw std::runtime_error("journal entry not reached");
+        if (r.pos == entry.at) { reader.putBack(std::move(r)); return primed; }
+        prime(r); ++primed;
+    }
 }
 } // namespace sentinel::roller

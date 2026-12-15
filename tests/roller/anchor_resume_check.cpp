@@ -12,7 +12,7 @@ int main(int argc, char** argv) {
     using namespace sentinel::roller;
     if (argc != 6 && argc != 3) {
         std::cerr << "usage: anchor_resume_check JOURNAL_ROOT CONTINUOUS_ROOT SCRATCH PRODUCT YYYY-MM-DD\n"
-                     "       anchor_resume_check flip-crc|start-rejected ANCHOR_FILE (a scratch copy)\n";
+                     "       anchor_resume_check flip-crc|shift-predecessor ANCHOR_FILE (a scratch copy)\n";
         return 2;
     }
     try {
@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
             const auto real = fs::weakly_canonical(argv[2]).string();
             if (real.find("/sentinel-data") != std::string::npos) throw std::runtime_error("refusing a recorded root");
             if (mode == "flip-crc") gate::flipLastByte(argv[2]);
-            else if (mode == "start-rejected") gate::setStartRejected(argv[2], true);
+            else if (mode == "shift-predecessor") gate::shiftPredecessor(argv[2], 1);
             else throw std::runtime_error("unknown mutation: " + mode);
             return 0;
         }

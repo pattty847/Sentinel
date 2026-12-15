@@ -49,9 +49,10 @@ a v1 connection starts at 0 and every frame on every channel is the previous + 1
 an entry without a known predecessor takes its first integer as a baseline;
 routed v2 product streams only increase and their receipts prove the skipped
 ranges; being a snapshot repairs nothing by itself: a rejected integer re-anchors
-the sequence and only a snapshot that continues it restores the book. A connection
-whose first sequence is above 0 is rejected; if the next connection with a
-frame also starts above 0, its first frame is accepted as an unanchored start.
+the sequence and only a snapshot that continues it restores the book. No state
+survives a transport-up: a connection's first snapshot is its baseline whatever
+its number; any other first frame is an unanchored start that withholds the book
+until a snapshot arrives.
 Journal replay (`JournalFeed`) and the capture verifier use it; live ingest
 adopts it next. Each consumer keeps its own recovery action.
 

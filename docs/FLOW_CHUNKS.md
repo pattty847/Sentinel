@@ -738,8 +738,10 @@ Not measured: an event should take 15-20 bytes, so 500 a day is about 9 KB.
 3. **Days without a recorder grid.** Live holds early trades for the authoritative roller callback
    (4 MiB charged storage, 8,192 trades and 120 s per product); expiry or overflow is counted in
    `sentinel_flow_missing_grid_trades_total` and marks the minute incomplete. Sealed lookup still prefers
-   the day's HMC2 near grid. Its journal fallback uses the roller's latest snapshot at/before midnight,
-   then the first later two-sided snapshot through next midnight plus the recorder's 2 s lateness tail.
+   the day's HMC2 near grid. Its journal fallback enters the journal through the roller's own cold entry
+   (`JournalFeed::coldEntry`: same snapshot, same sequence decisions), then takes the first snapshot that
+   replay delivers through next midnight plus the recorder's 2 s lateness tail. Bounded trade replays
+   (1 s windows, the trade history query) enter at their start record the same way (`JournalFeed::entryAt`).
    The normal Coinbase roller can scan farther while it has no grid (`Roller.cpp:660-661,715-716`);
    the fallback deliberately refuses that unbounded search. Within the accepted prefix it uses the same
    anchor and first usable snapshot; HMC2 remains authoritative even when its grid was found later.

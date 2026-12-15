@@ -1082,7 +1082,7 @@ TEST(ShadowOracle, SnapshotFallbackPastEndPreservesDeterministicOutput) {
   ASSERT_TRUE(fs::remove(originalSnapshot)); // synthetic QTemporaryDir input only
   ASSERT_GT(fs::remove_all(oracle / Product / "anchors"), 0u);
   JournalReader remaining(root / "raw", Product);
-  ASSERT_FALSE(remaining.anchor(Epoch));
+  ASSERT_FALSE(JournalFeed::coldEntry(remaining, Epoch));
   JournalFeed feed(Product);
   std::optional<int64_t> firstSnapshotMs;
   feed.onSnapshot = [&](int64_t, int64_t local, auto) { firstSnapshotMs = local; };

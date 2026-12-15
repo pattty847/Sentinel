@@ -23,7 +23,7 @@ public:
         : std::runtime_error("no journal files for " + product) {}
 };
 // Register before starting product workers. Counts distinct damaged regions seen
-// by this process, including anchor scans; replay does not count them again.
+// by this process; cold-entry probes do not report them, replay does once.
 void registerJournalMetrics(metrics::MetricsRegistry&, const std::string& product);
 struct JournalPos {
     std::string product, run;
@@ -104,9 +104,12 @@ public:
                   std::function<void()> afterHeaderForTest = {});
     // A cursor over a previously validated file catalog; does not walk directories.
     JournalReader(const JournalReader& catalog, std::optional<JournalPos> start);
-    // A cursor at the first record of catalog file `file`, read with the usual
-    // gap rules; its first record is marked gapBefore like any reader start.
+    // A quiet cursor at the first record of catalog file `file`, read with the
+    // usual gap rules (its first record is marked gapBefore like any reader
+    // start) but reporting no corruption: a speculative probe, not a replay.
     static JournalReader atFile(const JournalReader& catalog, size_t file);
+    // A Kalshi orderbook snapshot of `product` (no sequence state to judge).
+    static bool kalshiSnapshot(const capture::Record& r, const std::string& product);
     bool next(JournalRecord& out);
     // Catalog index of the file the last record read from disk came from
     // (not meaningful for putBack or held records).
@@ -127,15 +130,12 @@ public:
     const std::vector<JournalFile>& files() const { return *files_; }
     const std::string& product() const { return product_; }
     bool pending() const { return pending_; }
-    uint64_t decodedRecords() const { return anchorDecoded_ + decoded_ + (reader_ ? reader_->result().decodedRecords : 0); }
+    uint64_t decodedRecords() const { return decoded_ + (reader_ ? reader_->result().decodedRecords : 0); }
     // Observed damage in the scanned interval: corrupt regions, a superseded file
     // with a torn tail or no closing index, a same-run ordinal/segment gap, or a
     // run entered after the start file whose first file is not segment 0.
-    // Observational only; recovery does not read it. Anchor scans do not count.
+    // Observational only; recovery does not read it.
     uint64_t damaged() const { return damaged_; }
-    // Latest snapshot <= receive time, including earlier hours/runs for warmup.
-    std::optional<JournalPos> anchor(int64_t receiveMs, std::stop_token stop = {},
-                                     std::function<void()> afterRecordForTest = {}) const;
 private:
     void selectStart();
     std::string product_;
@@ -147,8 +147,7 @@ private:
     std::deque<HeldRecord> held_;
     mutable const JournalFile* holdFile_ = nullptr; // catalog entry of the last held record
     mutable std::string holdMetadata_, holdInstrument_; // its serialized metadata/instrument
-    bool gap_ = true, pending_ = false;
+    bool gap_ = true, pending_ = false, quiet_ = false;
     uint64_t nextBlock_ = 0, decoded_ = 0, damaged_ = 0;
-    mutable uint64_t anchorDecoded_ = 0;
 };
 } // namespace sentinel::roller

@@ -333,7 +333,7 @@ TEST(FeedState, ImportHasNoCallbacksAndPreservesSequenceAndInvalidation) {
     JournalFeed a("BTC-USD"),b("BTC-USD");
     json j={{"version",3},{"product","BTC-USD"},{"run","run"},{"connection",7},
         {"lastLocal",Epoch},{"anchored",true},{"continuity",{{"predecessor",17},{"sawConnectionStart",false},
-        {"needsSnapshot",false},{"startRejected",false},{"nextReceipt",nullptr},{"batchFirst",nullptr},{"batchLast",nullptr}}}};
+        {"needsSnapshot",false},{"nextReceipt",nullptr},{"batchFirst",nullptr},{"batchLast",nullptr}}}};
     int invalid=0,ticks=0,snapshots=0;
     b.onInvalid=[&](auto,const auto&){++invalid;}; b.onTick=[&](auto){++ticks;};
     b.onSnapshot=[&](auto,auto,auto){++snapshots;};

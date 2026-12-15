@@ -12,6 +12,7 @@
 #include "AnchorResumeCheck.hpp"
 #include "../marketdata/fixtures/coinbase_messages.hpp"
 #include <QTemporaryDir>
+#include <QtGlobal>
 #include <fstream>
 #include <gtest/gtest.h>
 
@@ -68,7 +69,7 @@ void write(const fs::path& dir, const std::vector<cap::Record>& records, bool ro
 
 // One character per decision: A accept, B baseline, U unanchored baseline,
 // a accepted receipt; rejects m missing, x malformed, o out of domain,
-// z non-zero start, g gap, d duplicate, r regression, G receipt gap, M receipt mismatch.
+// g gap, d duplicate, r regression, G receipt gap, M receipt mismatch.
 char code(const SequenceContinuity::Result& d, bool receipt) {
     if (!d.rejected()) {
         if (receipt) return 'a';
@@ -79,7 +80,6 @@ char code(const SequenceContinuity::Result& d, bool receipt) {
     case Reason::Missing: return 'm';
     case Reason::Malformed: return 'x';
     case Reason::OutOfDomain: return 'o';
-    case Reason::NonZeroStart: return 'z';
     case Reason::Gap: return 'g';
     case Reason::Duplicate: return 'd';
     case Reason::Regression: return 'r';
@@ -90,7 +90,7 @@ char code(const SequenceContinuity::Result& d, bool receipt) {
     return '?';
 }
 const std::pair<char, Reason> rejectCodes[] = {{'m', Reason::Missing}, {'x', Reason::Malformed},
-    {'o', Reason::OutOfDomain}, {'z', Reason::NonZeroStart}, {'g', Reason::Gap}, {'d', Reason::Duplicate},
+    {'o', Reason::OutOfDomain}, {'g', Reason::Gap}, {'d', Reason::Duplicate},
     {'r', Reason::Regression}, {'G', Reason::ReceiptGap}, {'M', Reason::ReceiptMismatch}};
 
 // The bare validator over the stored BTC stream. A journal opened at its first
@@ -174,9 +174,12 @@ std::vector<Row> table() {
     // contract adds (strict repair, domain edges, unanchored start).
     return {
         {"start0", {s, u}, "AA", "SU", true},
-        {"start5", {event('S', 5, 10), event('U', 6, 20)}, "zA", "!"},
-        {"control5", {event('H', 5, 10), event('S', 6, 20)}, "zA", "!S"},
-        {"missingS", {event('S', nullptr, 10), event('U', 0, 20)}, "mA", "!"},
+        // No state survives a transport-up: a first snapshot is the baseline
+        // whatever its number; any other first frame withholds the book.
+        {"start5", {event('S', 5, 10), event('U', 6, 20)}, "BA", "SU", true},
+        {"control5", {event('H', 5, 10), event('S', 6, 20)}, "UA", "S", true},
+        {"update5", {event('U', 5, 10), event('S', 6, 20), event('U', 7, 30)}, "UAA", "SU"},
+        {"missingS", {event('S', nullptr, 10), event('U', 0, 20)}, "mU", "!"},
         {"missingU", {s, event('U', nullptr, 15), u}, "AmA", "S!"},
         {"stringU", {s, event('U', "1", 15), u}, "AxA", "S!"},
         {"negative", {s, event('U', -1, 15)}, "Ao", "S!"},
@@ -187,7 +190,7 @@ std::vector<Row> table() {
         {"backwards", {s, u, event('U', 0, 30)}, "AAr", "SU!"},
         {"freshSnapshot", {s, event('U', 2, 20), event('U', 3, 30), event('S', 4, 40), event('U', 5, 50)}, "AgAAA", "S!SU"},
         {"reset0", {s, u, down, up2, event('S', 0, 50, 2)}, "AAA", "SU/S", true},
-        {"reset5", {s, u, down, up2, event('S', 5, 50, 2)}, "AAz", "SU/!"},
+        {"reset5", {s, u, down, up2, event('S', 5, 50, 2)}, "AAB", "SU/S", true},
         // Entries without a transport-up fail whole-run completeness on their own.
         {"midstream", {event('S', 10, 10), event('U', 11, 20)}, "BA", "SU", false, false, true},
         {"midMax", {event('S', INT64_MAX, 10)}, "o", "!", false, false, true},
@@ -196,7 +199,7 @@ std::vector<Row> table() {
         {"foreign0", {event('F', 0, 5), event('S', 1, 10), event('U', 2, 15)}, "AAa", "SU", true, true},
         // The legacy writer also marks the book invalid; the receipt is the sequence reject.
         {"v2lost1", {s, event('F', 2, 15), event('U', 3, 20)}, "AaAG", "S!", false, true},
-        {"trade5", {event('T', 5, 10), event('S', 6, 20)}, "zA", "!S"},
+        {"trade5", {event('T', 5, 10), event('S', 6, 20)}, "UA", "TS", true},
         {"tradeGap", {s, event('T', 2, 20)}, "Ag", "S!"},
         // Trades are events, not book state: a sequence-valid trade after a reject is delivered.
         {"tradeAfterReject", {s, event('U', 2, 20), event('T', 3, 30), event('S', 4, 40)}, "AgAA", "S!TS"},
@@ -207,12 +210,13 @@ std::vector<Row> table() {
         {"mid2pow53", {event('S', max53, 10)}, "B", "S", false, false, true},
         {"mid2pow53plus1", {event('S', max53 + 1, 10)}, "o", "!", false, false, true},
         {"pastMaxAfterBaseline", {event('S', max53, 10), event('U', max53 + 1, 20)}, "Bo", "S!", false, false, true},
-        {"unanchoredStart", {event('S', 5, 10), down, up2, event('S', 7, 50, 2), event('U', 8, 55, 2)}, "zUA", "!/SU"},
-        {"nonZeroThenZero", {event('S', 5, 10), down, up2, event('S', 0, 50, 2), event('U', 1, 55, 2)}, "zAA", "!/SU"},
-        {"unanchoredOncePerIncident", {event('S', 5, 10), down, up2, event('S', 7, 50, 2), down2, up3,
-            event('S', 9, 80, 3)}, "zUz", "!/S/!"},
-        {"unanchoredAcrossEmptyConnection", {event('S', 5, 10), down, up2, down2, up3, event('S', 7, 80, 3)},
-            "zU", "!//S"},
+        {"nonZeroStartsEachConnection", {event('S', 5, 10), down, up2, event('S', 7, 50, 2), event('U', 8, 55, 2)},
+            "BBA", "S/SU", true},
+        {"nonZeroThenZero", {event('S', 5, 10), down, up2, event('S', 0, 50, 2), event('U', 1, 55, 2)}, "BAA", "S/SU", true},
+        {"threeNonZeroStarts", {event('S', 5, 10), down, up2, event('S', 7, 50, 2), down2, up3,
+            event('S', 9, 80, 3)}, "BBB", "S/S/S", true},
+        {"acrossAnEmptyConnection", {event('U', 5, 10), down, up2, down2, up3, event('S', 7, 80, 3)},
+            "UB", "//S"},
     };
 }
 
@@ -388,18 +392,20 @@ TEST(SequenceContinuityAnchor, ImportPreservesPredecessorAcrossTheBoundary) {
     EXPECT_EQ(after.trace, "U!SS");
 }
 
-TEST(SequenceContinuityAnchor, ImportRightAfterTransportUpStillRequiresZero) {
+TEST(SequenceContinuityAnchor, ImportRightAfterTransportUpKeepsTheStartPending) {
     Fed before;
     before(record(K::TransportUp, 1));
     const auto state = before.feed.exportState();
     EXPECT_TRUE(state.at("continuity").at("sawConnectionStart").get<bool>());
-    Fed five(state);
-    five(event('S', 5, 10));
-    EXPECT_EQ(five.trace, "!");
-    EXPECT_EQ(five.feed.continuity().rejected(Reason::NonZeroStart), 1u);
-    Fed zero(state);
-    zero(event('S', 0, 10));
-    EXPECT_EQ(zero.trace, "S");
+    Fed snapshot(state);
+    snapshot(event('S', 5, 10));
+    snapshot(event('U', 6, 20));
+    EXPECT_EQ(snapshot.trace, "SU"); // the connection's first snapshot is its baseline
+    Fed update(state);
+    update(event('U', 5, 10));
+    update(event('S', 6, 20));
+    EXPECT_EQ(update.trace, "S"); // the book waits for a snapshot
+    EXPECT_EQ(update.feed.continuity().unanchoredStarts(), 1u);
 }
 
 TEST(SequenceContinuityAnchor, ImportAfterARejectKeepsTheReanchoredPredecessor) {
@@ -419,16 +425,20 @@ TEST(SequenceContinuityAnchor, ImportAfterARejectKeepsTheReanchoredPredecessor) 
     EXPECT_EQ(after.trace, "!SU");
 }
 
-TEST(SequenceContinuityAnchor, ImportKeepsTheRejectedStartForTheNextConnection) {
-    Fed before;
-    before(record(K::TransportUp, 1));
-    before(event('S', 5, 10));
-    before(record(K::TransportDown, 20));
-    before(record(K::TransportUp, 30, "{}", 2));
-    Fed after(before.feed.exportState());
-    after(event('S', 7, 40, 2));
-    EXPECT_EQ(after.trace, "S");
-    EXPECT_EQ(after.feed.continuity().unanchoredStarts(), 1u);
+// Owner decision round 3: nothing the validator knows survives a transport-up.
+TEST(SequenceContinuity, ATransportUpForgetsEverything) {
+    using SC = SequenceContinuity;
+    for (const auto stream : {SC::Stream::Direct, SC::Stream::Routed}) {
+        SC v;
+        v.connectionStart();
+        (void)v.frame(Field::integer(0), SC::FrameKind::Snapshot, stream);
+        (void)v.frame(Field::integer(9), SC::FrameKind::Other, stream); // gap or skip
+        (void)v.receipt({0, 3, 4, 0});
+        v.connectionStart();
+        SC::State fresh;
+        fresh.sawConnectionStart = true;
+        EXPECT_EQ(v.state(), fresh);
+    }
 }
 
 TEST(SequenceContinuityAnchor, ImportKeepsTheRoutedBatchAwaitingItsReceipt) {
@@ -557,6 +567,7 @@ TEST(SequenceContinuityAnchor, GateResumesFromEachAnchorAndCatchesBadOnes) {
     const fs::path root(temp.path().toStdString());
     write(root / "raw", quarterJournal(), false);
     RollOptions full{root / "raw", root / "full", btc, day, day + 24 * hour};
+    full.productWriterLease = true;
     roll(full);
     const auto clean = gate::checkAnchors(root / "raw", root / "full", root / "work", btc, day);
     ASSERT_EQ(clean.size(), 3u); // 0000, 0015, 0030
@@ -573,8 +584,8 @@ TEST(SequenceContinuityAnchor, GateResumesFromEachAnchorAndCatchesBadOnes) {
     // The resume before the mutated anchor flags it too; the one after is clean.
     const auto crc = mutated("crc", [](const fs::path& p) { gate::flipLastByte(p); });
     EXPECT_NE(crc[1].problem.find("CRC mismatch"), std::string::npos) << crc[1].problem;
-    const auto rejected = mutated("rejected", [](const fs::path& p) { gate::setStartRejected(p, true); });
-    EXPECT_EQ(rejected[1].problem, "next anchor differs: 0030.anchor");
+    const auto shifted = mutated("shifted", [](const fs::path& p) { gate::shiftPredecessor(p, 1); });
+    EXPECT_EQ(shifted[1].problem.rfind("next anchor differs: 0030.anchor", 0), 0u) << shifted[1].problem;
     // Well-formed but refused by roll() (an old feed state): a fallback roll
     // must not pass for a resume.
     const auto old = mutated("old", [](const fs::path& p) {
@@ -586,10 +597,56 @@ TEST(SequenceContinuityAnchor, GateResumesFromEachAnchorAndCatchesBadOnes) {
         AnchorStore::write(p.parent_path().parent_path().parent_path().parent_path(), a);
     });
     EXPECT_EQ(old[1].problem, "not restored: feed anchor version/product mismatch");
-    for (const auto& checks : {crc, rejected, old}) {
+    for (const auto& checks : {crc, shifted, old}) {
         EXPECT_EQ(checks[0].problem, "next anchor differs: 0015.anchor");
         EXPECT_EQ(checks[2].problem, "");
     }
+}
+
+// Completeness: a final resume that restores correctly and emits a correct
+// prefix but stops early must fail (expected minutes come from the continuous
+// roll, and the resume must reach its committed watermark).
+TEST(SequenceContinuityAnchor, GateFailsAResumeThatStopsEarly) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    write(root / "raw", quarterJournal(), false);
+    RollOptions full{root / "raw", root / "full", btc, day, day + 24 * hour};
+    full.productWriterLease = true;
+    roll(full);
+    const auto checks = gate::checkAnchors(root / "raw", root / "full", root / "work", btc, day,
+        [](int64_t anchorMs, int64_t receiveMs) { return anchorMs == day + 30 * minute && receiveMs >= day + 35 * minute; });
+    ASSERT_EQ(checks.size(), 3u);
+    EXPECT_EQ(checks[0].problem, "");
+    EXPECT_EQ(checks[1].problem, "");
+    EXPECT_EQ(checks[2].problem.rfind("quarter minutes differ", 0), 0u) << checks[2].problem;
+}
+
+// The same for the committed watermark: after the last observed minute the
+// journal goes on without a book (a reconnect whose first frame is not a
+// snapshot), so the continuous roll commits empty minutes. A final resume
+// that stops early has every row right but not the watermark.
+TEST(SequenceContinuityAnchor, GateFailsAResumeThatStopsBeforeTheWatermark) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    auto records = quarterJournal();
+    records.pop_back(); // CaptureStopped
+    records.push_back(record(K::TransportDown, 42 * minute, "{}", 1));
+    records.push_back(record(K::TransportUp, 42 * minute + 1, "{}", 2));
+    for (int t = 0; t < 20; ++t) records.push_back(event('H', 100 + t, 42 * minute + 30000 * (t + 1), 2));
+    records.push_back(record(K::CaptureStopped, 53 * minute, "{}", 2));
+    write(root / "raw", records, false);
+    RollOptions full{root / "raw", root / "full", btc, day, day + 24 * hour};
+    full.productWriterLease = true;
+    roll(full);
+    const auto clean = gate::checkAnchors(root / "raw", root / "full", root / "clean", btc, day);
+    for (const auto& c : clean) EXPECT_EQ(c.problem, "") << c.anchor;
+    const auto checks = gate::checkAnchors(root / "raw", root / "full", root / "work", btc, day,
+        [](int64_t anchorMs, int64_t receiveMs) { return anchorMs == day + 45 * minute && receiveMs >= day + 48 * minute; });
+    ASSERT_EQ(checks.size(), 4u); // 0000, 0015, 0030, 0045
+    EXPECT_EQ(checks[2].problem, "");
+    EXPECT_EQ(checks[3].problem.rfind("terminal watermark", 0), 0u) << checks[3].problem;
 }
 
 // Cold entry versus continuous replay. The cold side is an ordinary day roll
@@ -645,11 +702,11 @@ std::vector<cap::Record> afterMidnight(uint64_t conn, uint64_t next) {
 }
 }
 
-// Review 2, case 1: three sealed segments of one direct run, every connection
-// starting above 0. Continuous replay rejects S5, accepts S7 as the flagged
-// second non-zero start, and rejects S9 again, so there is no valid book at
-// midnight. Only replay from the run start knows that.
-TEST(SequenceContinuityColdEntry, ThreeSegmentsOfNonZeroStartsReplayFromTheRunStart) {
+// Review 2's three sealed segments of one direct run, under the round-3 rule:
+// every connection is fresh at its transport-up, so S5, S7 and S9 are each a
+// baseline and the book is valid at midnight. Replay starts at S9's own
+// transport-up; nothing earlier is read.
+TEST(SequenceContinuityColdEntry, ThreeSegmentsReplayFromTheEntrysTransportUp) {
     QTemporaryDir temp;
     ASSERT_TRUE(temp.isValid());
     const fs::path root(temp.path().toStdString());
@@ -665,22 +722,46 @@ TEST(SequenceContinuityColdEntry, ThreeSegmentsOfNonZeroStartsReplayFromTheRunSt
     const auto pos = positions(root / "raw");
     const auto c = coldAndContinuous(root);
     ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
-    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[0]); // CaptureStarted
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[7]); // S9's transport-up
     EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[8]);   // S9
-    EXPECT_EQ(c.cold.at("coldEntry").at("files"), 3);
+    EXPECT_EQ(c.cold.at("coldEntry").at("files"), 1);
     EXPECT_EQ(c.coldFiles, c.continuousFiles);
-    EXPECT_EQ(c.rows, 3u); // minutes 2..4 of the clean connection only
+    EXPECT_EQ(c.rows, 5u); // minutes 0 and 1 from S9, then 2..4 after the reconnect
 }
 
-// The entry's own connection starts above 0 and is rejected; the previous
-// connection started at 0, so one step back is exact and enough.
-TEST(SequenceContinuityColdEntry, ANonZeroStartStepsBackOneConnection) {
+// A reject earlier in the same connection, in an earlier sealed segment, decides
+// the entry snapshot: continuous replay rejects S4, so does the cold entry (it
+// replays from the transport-up in the first segment); a fresh start at S4 would
+// take it as a baseline.
+TEST(SequenceContinuityColdEntry, ARejectInAnEarlierSegmentOfTheConnectionCarriesOver) {
     QTemporaryDir temp;
     ASSERT_TRUE(temp.isValid());
     const fs::path root(temp.path().toStdString());
-    auto second = Segments::value_type{record(K::TransportUp, -30 * minute, "{}", 2), event('S', 5, -10000, 2),
-                                       event('U', 6, -5000, 2)};
-    for (auto r : afterMidnight(2, 7)) second.push_back(r);
+    auto second = Segments::value_type{event('S', 4, -10000, 1), event('U', 5, -5000, 1)};
+    for (auto r : afterMidnight(1, 6)) second.push_back(r);
+    writeSegments(root / "raw", {
+        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
+         event('S', 0, -49 * minute, 1), event('U', 2, -48 * minute, 1)}, // a gap: rejected, re-anchored at 2
+        second});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[1]);
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[4]); // S4, a gap after 2
+    EXPECT_EQ(c.cold.at("coldEntry").at("files"), 2);
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 3u); // no book until the reconnect
+}
+
+// A connection whose first frame is not a snapshot withholds the book; its
+// later snapshot that skips ahead is a gap, rejected on both sides.
+TEST(SequenceContinuityColdEntry, AConnectionWithoutAStartingSnapshotWithholdsTheBook) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    auto second = Segments::value_type{record(K::TransportUp, -30 * minute, "{}", 2), event('U', 5, -20 * minute, 2),
+                                       event('S', 7, -10000, 2)};
+    for (auto r : afterMidnight(2, 8)) second.push_back(r);
     writeSegments(root / "raw", {
         {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
          event('S', 0, -49 * minute, 1), event('U', 1, -48 * minute, 1), record(K::TransportDown, -47 * minute, "{}", 1)},
@@ -688,30 +769,10 @@ TEST(SequenceContinuityColdEntry, ANonZeroStartStepsBackOneConnection) {
     const auto pos = positions(root / "raw");
     const auto c = coldAndContinuous(root);
     ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
-    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[1]); // the transport-up before S0
-    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[6]);   // S5
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[5]);
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[7]); // S7
     EXPECT_EQ(c.coldFiles, c.continuousFiles);
     EXPECT_EQ(c.rows, 3u);
-}
-
-// The second non-zero start is accepted with its flag (owner decision): the
-// book is valid at midnight on both sides, from the same snapshot.
-TEST(SequenceContinuityColdEntry, AFlaggedSecondNonZeroStartIsDeliveredAsInContinuousReplay) {
-    QTemporaryDir temp;
-    ASSERT_TRUE(temp.isValid());
-    const fs::path root(temp.path().toStdString());
-    writeSegments(root / "raw", {
-        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
-         event('S', 5, -49 * minute, 1), record(K::TransportDown, -48 * minute, "{}", 1)},
-        {record(K::TransportUp, -30 * minute, "{}", 2), event('S', 7, -10000, 2), event('U', 8, 30000, 2),
-         event('H', 9, 2 * minute + 2000, 2), record(K::CaptureStopped, 2 * minute + 3000, "{}", 2)}});
-    const auto pos = positions(root / "raw");
-    const auto c = coldAndContinuous(root);
-    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
-    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[0]);
-    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[5]); // S7
-    EXPECT_EQ(c.coldFiles, c.continuousFiles);
-    EXPECT_EQ(c.rows, 2u); // minutes 0 and 1
 }
 
 // Review 2, case 2: a heartbeat with a nested sequence_num key. Replay reads
@@ -761,6 +822,70 @@ TEST(SequenceContinuityColdEntry, PrimingDeliversNothing) {
     EXPECT_EQ(calls, 2u); // the snapshot and its tick
 }
 
+// Review 3 minor 5: cancelled while priming, the roll neither seeds trade ids
+// nor replays (a trade consumer is installed, so seeding would otherwise run).
+TEST(SequenceContinuityColdEntry, CancelledPrimingNeitherSeedsNorReplays) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    std::vector<cap::Record> records{record(K::CaptureStarted, -50 * minute, "{}", 0),
+        record(K::TransportUp, -50 * minute + 1, "{}", 1), event('S', 0, -49 * minute, 1), event('T', 1, -48 * minute, 1),
+        event('H', 2, -47 * minute, 1), event('S', 3, -10000, 1)};
+    for (auto r : afterMidnight(1, 4)) records.push_back(r);
+    writeSegments(root / "raw", {records});
+    for (const bool cancel : {false, true}) {
+        SCOPED_TRACE(cancel);
+        RollOptions o{root / "raw", root / (cancel ? "cancelled" : "plain"), btc, day, day + 24 * hour};
+        o.writeAnchors = o.useAnchors = false;
+        o.productWriterLease = true;
+        o.onFeed = [](JournalFeed& f) { f.onTrade = [](const Trade&) {}; };
+        int steps = 0;
+        o.beforePrimeRecordForTest = [&] { ++steps; };
+        o.cancelled = [&] { return cancel && steps >= 2; };
+        const auto report = roll(o);
+        const auto& d = report.at("days")[0];
+        ASSERT_TRUE(d.contains("coldEntry")) << d;
+        EXPECT_EQ(d.at("coldEntry").at("reached").get<bool>(), !cancel);
+        if (cancel) {
+            EXPECT_EQ(report.at("tradeSeedDecodedRecords"), 0) << report;
+            EXPECT_EQ(report.at("records"), 0) << report;
+        } else {
+            EXPECT_GT(report.at("tradeSeedDecodedRecords").get<uint64_t>(), 0u) << report;
+            EXPECT_GT(report.at("records").get<uint64_t>(), 0u) << report;
+        }
+    }
+}
+
+// Review 3 minor 4: the entry search applies nothing, so it cannot alert on a
+// connection it sees out of context, and it reads only one record of a later
+// file without processing its payload (here a malformed invalidation marker
+// that replay itself would refuse).
+TEST(SequenceContinuityColdEntry, TheEntrySearchIsSilentAndAppliesNothing) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    writeSegments(root / "raw", {
+        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
+         event('U', 5, -49 * minute, 1), record(K::TransportDown, -48 * minute, "{}", 1)},
+        {record(K::TransportUp, -30 * minute, "{}", 2), event('U', 7, -20 * minute, 2), event('S', 8, -10000, 2)},
+        {record(K::BookInvalidated, -5000, "not json", 2), event('H', 9, 30000, 2)}});
+    const auto pos = positions(root / "raw");
+    const JournalReader catalog(root / "raw", btc);
+    static std::vector<std::string> logged;
+    logged.clear();
+    const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& m) {
+        logged.push_back(m.toStdString());
+    });
+    std::optional<JournalFeed::Entry> entry;
+    EXPECT_NO_THROW(entry = JournalFeed::coldEntry(catalog, day));
+    qInstallMessageHandler(previous);
+    EXPECT_EQ(logged, std::vector<std::string>{});
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->from, pos[4]);
+    EXPECT_EQ(entry->at, pos[6]);
+    EXPECT_GT(entry->probeDecodedRecords, 0u);
+}
+
 // A connection change without a transport-up is a journal boundary: continuous
 // replay forgets everything there, so replay starts at that record and no
 // earlier connection is replayed.
@@ -788,7 +913,7 @@ TEST(SequenceContinuityRoll, RejectsStopObservationInHmc2) {
     struct Case { const char* name; json first, seq, next; size_t rows; uint32_t observed; double bid; bool verified; };
     const Case cases[] = {
         {"normal", 0, 1, 2, 1, 60000, 3.5, true},
-        {"first5", 5, 6, 7, 0, 0, 0, false},
+        {"first5", 5, 6, 7, 1, 60000, 3.5, true}, // a first snapshot is the baseline at any number
         {"missingU", 0, nullptr, 1, 1, 30000, 2, false},
         {"stringU", 0, "1", 1, 1, 30000, 2, false},
         {"gap", 0, 2, 3, 1, 30000, 2, false},

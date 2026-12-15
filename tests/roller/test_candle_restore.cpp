@@ -266,6 +266,60 @@ TEST(CandleRestore, SelectsTheNewestFileOpenedBeforeTheCutoff) {
     expectRestoreEquals(*restore, ref.aggregator);
 }
 
+// Review 3 major 2 for the candle restore: the first record of its start file
+// is a trade that skips a sequence number after a long valid connection. It
+// enters like the roller, so it rejects that trade as continuous replay does.
+TEST(CandleRestore, TheStartFilesFirstFrameIsJudgedLikeContinuousReplay) {
+    Temp temp;
+    {
+        Journal j(temp.root());
+        j.append(0, capture::Kind::TransportUp, "{}");
+        for (int64_t t = Minute; t < 29 * Hour; t += Minute) {
+            if (t == 27 * Hour) {
+                j.append(t, capture::Kind::Frame,
+                         json{{"channel", "market_trades"}, {"sequence_num", j.stamp.peek(j.connection) + 3},
+                              {"events", json::array({{{"type", "update"},
+                                                       {"trades", json::array({tradeJson(t - 150, "gap", 100)})}}})}}
+                             .dump());
+                continue;
+            }
+            j.heartbeat(t);
+        }
+        const int64_t h = 29 * Hour;
+        j.heartbeat(h);
+        for (int64_t t = h + Second; t < h + 50 * Minute; t += Second) {
+            j.heartbeat(t);
+            if (t % (3 * Second) == 0) j.trade(t + 10, std::to_string(t), double(100 + (t / Second) % 11));
+        }
+    }
+    const auto through = positionAt(temp.root(), 29 * Hour + 50 * Minute);
+    std::string failure;
+    auto in = input(temp.root(), through);
+    in.failure = &failure;
+    const auto restore = rebuildCandles(in);
+    ASSERT_TRUE(restore.has_value()) << failure;
+    ASSERT_EQ(restore->startFile, 27u);
+    // Continuous replay's deliveries over the same records.
+    JournalReader reader(temp.root(), "BTC-USD");
+    const auto startBlock = reader.files()[27].firstBlock;
+    JournalFeed feed("BTC-USD");
+    bool counting = false;
+    uint64_t delivered = 0;
+    std::vector<std::string> ids;
+    feed.onTrade = [&](const Trade& t) { if (counting) { ++delivered; ids.push_back(t.trade_id); } };
+    JournalRecord r;
+    while (reader.next(r)) {
+        counting = r.pos.block >= startBlock;
+        feed.apply(r);
+        if (r.pos == through) break;
+    }
+    EXPECT_EQ(std::count(ids.begin(), ids.end(), std::string("gap")), 0);
+    EXPECT_EQ(restore->trades, delivered);
+    Reference ref(temp.root());
+    ref.until(through);
+    expectRestoreEquals(*restore, ref.aggregator);
+}
+
 // A file whose header shows the clock already past the cutoff precedes the
 // newest file opened before it: start one file before the oldest such file.
 // (With 1 m in the list, so the 32-file cap, not the 4-file one, applies.)

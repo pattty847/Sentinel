@@ -7,8 +7,12 @@
 // Rules (a stream is one product's view of one connection):
 // 1. A sequence is an integer in [0, 2^53]. Absent or null is Missing, another
 //    type is Malformed, outside the range is OutOfDomain.
-// 2. After connectionStart() a direct (v1) stream's first frame carries 0 and
-//    every later frame on every channel is exactly previous + 1.
+// 2. connectionStart() forgets everything: no state survives a transport-up.
+//    A direct (v1) stream's first integer frame is the connection's baseline:
+//    a snapshot establishes it whatever its number (Accept at 0, otherwise
+//    AcceptBaseline); any other first frame is AcceptBaseline with
+//    unanchoredStart set and the book withheld until a snapshot continues it.
+//    Every later frame on every channel is exactly previous + 1.
 // 3. After boundary() (an entry with no known predecessor) the first integer is
 //    AcceptBaseline. A boundary where the predecessor is still known (the next
 //    hourly file of the same connection) is not a boundary: keep feeding frames,
@@ -27,10 +31,6 @@
 //    itself sequence-valid is delivered, because trades are events, not book
 //    state. (This narrows the packet's "deliver nothing until rule 4 recovers".)
 // Receipt state (nextReceipt, batch) exists only on routed streams.
-// Owner decision 2026-12-14: a direct connection whose first sequence is above 0
-// is rejected (live reconnects); if the next connection with a frame also starts
-// above 0, its first frame is AcceptBaseline with unanchoredStart set, so the
-// verifier, replay and live all flag the same frame from the same journal.
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -44,10 +44,10 @@ public:
     static constexpr uint64_t MaxSequence = uint64_t{1} << 53;
     enum class Decision : uint8_t { Accept, AcceptBaseline, Reject };
     enum class Reason : uint8_t {
-        None, Missing, Malformed, OutOfDomain, NonZeroStart, Gap, Duplicate, Regression,
+        None, Missing, Malformed, OutOfDomain, Gap, Duplicate, Regression,
         ReceiptGap, ReceiptMismatch
     };
-    static constexpr size_t ReasonCount = 10;
+    static constexpr size_t ReasonCount = 9;
     static const char* name(Reason);
 
     // The envelope's sequence_num field as found.
@@ -76,10 +76,7 @@ public:
     struct Result {
         Decision decision = Decision::Accept;
         Reason reason = Reason::None;
-        bool unanchoredStart = false;
-        // A direct connection start at 0: the state no longer depends on
-        // anything before that connectionStart() (cold replay entry).
-        bool zeroStart = false;
+        bool unanchoredStart = false; // a direct connection whose first frame is not a snapshot
         bool rejected() const { return decision == Decision::Reject; }
     };
     // Exported in replay anchors; restore() validates before installing.
@@ -87,7 +84,6 @@ public:
         std::optional<uint64_t> predecessor;
         bool sawConnectionStart = false;     // first frame of an observed start is still undecided
         bool needsSnapshot = true;
-        bool startRejected = false;          // the last decided connection start was NonZeroStart
         std::optional<uint64_t> nextReceipt; // routed: first sequence the next receipt must cover
         std::optional<uint64_t> batchFirst, batchLast; // routed frames awaiting their receipt
         bool operator==(const State&) const = default;

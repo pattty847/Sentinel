@@ -44,7 +44,8 @@ int main(int argc, char **argv) {
             fs::create_symlink(raw / relative / file, work / "raw" / relative / file);
         }
         JournalReader inventory(work / "raw", product);
-        const auto anchor = inventory.anchor(start);
+        const auto entry = JournalFeed::coldEntry(inventory, start);
+        const auto anchor = entry ? std::optional<JournalPos>(entry->at) : std::nullopt;
         if (!anchor) throw std::runtime_error("no warmup snapshot");
         JournalReader reader(work / "raw", product, anchor);
         JournalFeed feed(product);

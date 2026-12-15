@@ -334,6 +334,19 @@ std::optional<roller::JournalPos> firstDurable(const roller::JournalReader &cata
     }
     return {};
 }
+// Every bounded replay enters the journal as the roller does: the feed is
+// primed from the latest record that forgets all sequence state, so its
+// decisions from `at` on equal continuous replay (JournalFeed::entryAt).
+roller::JournalReader enterAt(const roller::JournalReader &catalog, roller::JournalFeed &feed,
+                              const roller::JournalPos &at, std::stop_token stop) {
+    const auto cancelled = [&] { return stop.stop_requested(); };
+    std::optional<roller::JournalFeed::Entry> entry;
+    try { entry = roller::JournalFeed::entryAt(catalog, at, cancelled); }
+    catch (const roller::JournalFeed::EntryCancelled &) { checkStop(stop); throw; }
+    roller::JournalReader reader(catalog, entry->from);
+    if (!feed.primeTo(reader, *entry, cancelled)) checkStop(stop);
+    return reader;
+}
 std::string sourcePath(const roller::JournalReader &catalog, const roller::JournalPos &start) {
     std::string path;
     for (const auto &file : catalog.files())
@@ -392,11 +405,17 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
         values.hasHmc2 = true;
     } else {
         checkStop(stop);
-        std::optional<roller::JournalPos> start;
-        try { start = catalog.anchor(day, stop, options.afterAnchorRecordForTest); }
+        // The roller's own cold entry, so the grid comes from the snapshot the
+        // roller's book is first rebuilt from.
+        const auto cancelled = [&] {
+            if (options.afterAnchorRecordForTest) options.afterAnchorRecordForTest();
+            return stop.stop_requested();
+        };
+        std::optional<roller::JournalFeed::Entry> entry;
+        try { entry = roller::JournalFeed::coldEntry(catalog, day, cancelled); }
         catch (...) { checkStop(stop); throw; }
         checkStop(stop);
-        roller::JournalReader reader(catalog, start);
+        roller::JournalReader reader(catalog, entry ? std::optional(entry->from) : std::nullopt);
         roller::JournalFeed feed(symbol);
         roller::JournalRecord input;
         bool ready = false;
@@ -415,6 +434,7 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
                 ready = true;
             }
         };
+        if (entry && !feed.primeTo(reader, *entry, [&] { return stop.stop_requested(); })) checkStop(stop);
         while (!ready && reader.next(input)) {
             checkStop(stop);
             // Roller.cpp's normal Coinbase loop can wait indefinitely without
@@ -444,9 +464,10 @@ std::vector<flow::FlowBar> buildRun(const FlowStore::Options &options, const std
                                     int64_t timeframe = Minute, bool *partial = nullptr,
                                     const roller::JournalReader *catalog = nullptr) {
     checkStop(stop);
-    roller::JournalReader reader = catalog ? roller::JournalReader(*catalog, start) :
-        roller::JournalReader(options.journalRoot, symbol, start);
+    std::optional<roller::JournalReader> own;
+    if (!catalog) catalog = &own.emplace(options.journalRoot, symbol, start);
     roller::JournalFeed feed(symbol);
+    auto reader = enterAt(*catalog, feed, start, stop);
     flow::FlowBarBuilder builder(timeframe, scales.nativeTick, scales.priceScale, scales.baseScale, scales.quoteScale);
     int64_t firstReceive = INT64_MAX, lastReceive = 0;
     bool coverageLost = false;
@@ -1547,8 +1568,8 @@ FlowStore::TradeWindow FlowStore::readTrades(const std::string &symbol, int64_t 
         try {
             sources = snapshotSources(*catalog, to + TradeTail, sourcePath(*catalog, *start), stop);
         } catch (const NotReady&) { result.partial = true; }
-        roller::JournalReader reader(*catalog, *start);
         roller::JournalFeed feed(symbol);
+        auto reader = enterAt(*catalog, feed, *start, stop);
         std::optional<int64_t> firstGapMs;
         feed.onInvalid = [&](int64_t ms, const std::string&) {
             if (ms > from && ms < to + TradeTail) {

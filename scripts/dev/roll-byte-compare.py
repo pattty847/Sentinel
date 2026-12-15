@@ -11,7 +11,8 @@ Usage: roll-byte-compare.py JOURNAL_ROOT OUT_DIR PRODUCT DAY BASE_BIN TIP_BIN AN
 Output: OUT_DIR/PRODUCT/DAY/{base,tip}/ (roll output), {base,tip}.json (report),
   {base,tip}.log (stderr), anchors.txt, compare.txt and one summary line on stdout.
 
-Every file except anchor sidecars must be byte-identical (HMC2 minutes, checkpoint,
+Both rolls hold the product writer lease, as the serving roller does, so the
+checkpoint follows the recorder watermark. Every file except anchor sidecars must be byte-identical (HMC2 minutes, checkpoint,
 locks), and both sides must write anchors at the same boundaries. Anchor bytes are
 not compared: the base binary may write an older feed-state format. Instead every
 tip anchor is checked with production code (anchor_resume_check): it must decode
@@ -45,7 +46,7 @@ def main():
         env = dict(os.environ, SENTINEL_LOG_DIR=str(work / (side + '-logs')))
         with open(work / (side + '.json'), 'w') as so, open(work / (side + '.log'), 'w') as se:
             r = subprocess.run(['nice', '-n', '10', binary, journal, str(work / side), '--products', product,
-                                '--from', day, '--to', nxt], stdout=so, stderr=se, env=env)
+                                '--from', day, '--to', nxt, '--product-lease'], stdout=so, stderr=se, env=env)
         if r.returncode:
             print('%s %s roll failed side=%s (see %s)' % (product, day, side, work / (side + '.log')), file=sys.stderr); return 2
     files = sorted({str(p.relative_to(work / s)) for s in ('base', 'tip') for p in (work / s).rglob('*') if p.is_file()})

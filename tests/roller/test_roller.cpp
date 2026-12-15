@@ -131,7 +131,7 @@ TEST(Roller, KalshiHeaderInventoryFrameDeliveryAndNoSnapshotAnchor) {
         ASSERT_TRUE(reader.next(r)); EXPECT_EQ(r.record.kind, capture::Kind::Frame);
         EXPECT_NO_THROW(feed.apply(r));
         EXPECT_EQ(invalid, 1); EXPECT_EQ(updates, 0); EXPECT_EQ(snapshots, 0);
-        EXPECT_FALSE(reader.anchor(Epoch + 100));
+        EXPECT_FALSE(JournalFeed::coldEntry(reader, Epoch + 100));
     }
 }
 TEST(Roller, ReaderVersionsPositionsAndOpenPolling) {

@@ -11,7 +11,6 @@ const char* SequenceContinuity::name(Reason r) {
     case Reason::Missing: return "missing";
     case Reason::Malformed: return "malformed";
     case Reason::OutOfDomain: return "out_of_domain";
-    case Reason::NonZeroStart: return "nonzero_start";
     case Reason::Gap: return "gap";
     case Reason::Duplicate: return "duplicate";
     case Reason::Regression: return "regression";
@@ -65,10 +64,8 @@ SequenceContinuity::Receipt SequenceContinuity::Receipt::of(const nlohmann::json
 }
 
 void SequenceContinuity::connectionStart() {
-    const bool startRejected = state_.startRejected;
     state_ = State{};
     state_.sawConnectionStart = true;
-    state_.startRejected = startRejected; // survives an empty connection
 }
 
 void SequenceContinuity::boundary() {
@@ -114,17 +111,12 @@ SequenceContinuity::Result SequenceContinuity::frame(Field field, FrameKind kind
     if (!s.predecessor) {
         if (!s.sawConnectionStart) result.decision = Decision::AcceptBaseline;
         else if (stream == Stream::Direct) {
-            if (value != 0 && !s.startRejected) {
-                s.startRejected = true;
-                return reject(Reason::NonZeroStart, value);
-            }
-            if (value != 0) {
+            if (kind != FrameKind::Snapshot) {
                 result = {Decision::AcceptBaseline, Reason::None, true};
                 ++unanchoredStarts_;
-            } else {
-                result.zeroStart = true;
+            } else if (value != 0) {
+                result.decision = Decision::AcceptBaseline;
             }
-            s.startRejected = false;
         }
         // A routed stream's first frame after a start is proved by its receipt.
     } else if (stream == Stream::Direct) {

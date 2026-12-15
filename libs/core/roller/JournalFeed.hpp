@@ -63,28 +63,40 @@ public:
     // Applies a record with every callback, the trade-id window and logging
     // muted: cold entry replay before the entry point, whose output is discarded.
     void prime(const JournalRecord& input);
-    // Cold entry for a Coinbase day roll without a usable anchor. `at` is the
-    // latest own snapshot with receive time <= receiveMs in a file opened by
-    // then (the snapshot fallback's choice). Replaying from `from` with this
-    // feed (prime() up to `at`) gives the exact sequence state continuous replay
-    // has at `at`: `from` is the latest point at or before `at` after which
-    // nothing earlier can affect that state, found by replaying files backwards
-    // with JournalFeed itself:
-    //  - a journal boundary (new run, gap, connection change without
-    //    transport-up, the journal's first record), or
-    //  - the transport-up of a direct connection whose first sequence decision
-    //    is a start at 0 (only a start decision reads the carried start history).
-    // A connection that starts above 0 (or a routed stream, whose starts never
-    // reset it) steps back one connection at a time, to the run start at worst.
-    struct ColdEntry {
+    // Mid-journal entry, shared by every consumer that does not replay from
+    // the journal's start (the roller's snapshot fallback, FlowStore's grid
+    // fallback and bounded trade replays, the candle restore). No sequence
+    // state survives a transport-up or a journal boundary (new run, gap, torn
+    // or unindexed tail, connection change without transport-up), so replaying
+    // from the latest such record at or before `at` (prime() up to `at`) meets
+    // `at` with exactly the state continuous replay has there. The search walks
+    // files backwards with quiet cursors and the normal gap rules; it applies
+    // nothing and reads no payload except snapshot candidates.
+    struct Entry {
         JournalPos from, at;
         int64_t fromMs = 0, atMs = 0;  // receive times
         size_t files = 0;              // journal files from `from` to `at`, inclusive
-        size_t probedFiles = 0;        // files replayed to find `from`
+        size_t probedFiles = 0;
+        uint64_t probeDecodedRecords = 0;
+        Venue venue = Venue::Coinbase;
     };
-    // Nullopt when there is no such snapshot, or when cancelled (the caller stops).
-    static std::optional<ColdEntry> coldEntry(const JournalReader& catalog, int64_t receiveMs,
-                                              const std::function<bool()>& cancelled = {});
+    struct EntryCancelled : std::runtime_error {
+        EntryCancelled() : std::runtime_error("journal entry cancelled") {}
+    };
+    // `at` must be a record of the catalog. Throws EntryCancelled.
+    static Entry entryAt(const JournalReader& catalog, const JournalPos& at,
+                         const std::function<bool()>& cancelled = {});
+    // The snapshot fallback: `at` is the latest own snapshot with receive time
+    // <= receiveMs in a file opened by then (its file's venue decides what a
+    // snapshot is). A Kalshi entry has no sequence state: from == at.
+    // Nullopt when there is none. Throws EntryCancelled.
+    static std::optional<Entry> coldEntry(const JournalReader& catalog, int64_t receiveMs,
+                                          const std::function<bool()>& cancelled = {});
+    // Reads `reader` (positioned at entry.from) through prime() until entry.at,
+    // which is put back as the next record. Primed records; nullopt when
+    // cancelled before reaching it.
+    std::optional<uint64_t> primeTo(JournalReader& reader, const Entry& entry,
+                                    const std::function<bool()>& cancelled = {});
 private:
     Venue venue_ = Venue::Coinbase;
     KalshiDecoder kalshi_;
@@ -95,13 +107,6 @@ private:
     uint64_t connection_ = 0;
     int64_t lastLocal_ = 0;
     marketdata::SequenceContinuity continuity_;
-    // What the last apply() decided, for coldEntry()'s probe feeds only.
-    struct Probe {
-        bool boundary = false, frame = false;
-        marketdata::SequenceContinuity::FrameKind kind{};
-        marketdata::SequenceContinuity::Result decision;
-    };
-    Probe* probe_ = nullptr;
     bool muted_ = false;
     bool anchored_ = false; // the book holds an accepted snapshot
     // Retained across run/connection boundaries; reconnect snapshots resend trades.

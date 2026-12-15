@@ -106,7 +106,7 @@ TEST(FlowGrid, FallbackEqualsRecorderForEveryFixtureDay) {
         journal.close();
         sentinel::roller::JournalReader catalog(raw, p.symbol);
         std::stop_source cancelled; cancelled.request_stop();
-        EXPECT_THROW(catalog.anchor(Epoch, cancelled.get_token()), std::runtime_error);
+        EXPECT_THROW(sentinel::roller::JournalFeed::coldEntry(catalog, Epoch, [&] { return cancelled.get_token().stop_requested(); }), std::runtime_error);
         for (int d = 0; d < 2; ++d) {
             const auto day = Epoch + d * 24 * Hour;
             sentinel::roller::RollOptions roll{raw, hmc, p.symbol, day, day + Minute};
@@ -129,6 +129,38 @@ TEST(FlowGrid, FallbackEqualsRecorderForEveryFixtureDay) {
         }
     }
     EXPECT_EQ(compared, 14u);
+}
+
+// Review 3 major 1: the journal grid fallback enters like the roller. S3 is a
+// gap the roller rejects; the roller's grid comes from S4, across a tick rung
+// (mid 3499 vs 3501 with a 0.01 quote increment), and so must the fallback's.
+TEST(FlowGrid, FallbackGridComesFromTheSnapshotTheRollerAccepts) {
+    QTemporaryDir temp; const fs::path base = temp.path().toStdString();
+    const auto raw = base / "raw", hmc = base / "hmc";
+    fs::create_directory(raw); fs::create_directory(hmc);
+    {
+        Journal journal(raw, "ETH-USD", "0.00000001", "3498", "3500");
+        journal.append(-2 * Hour, sentinel::capture::Kind::TransportUp, "{}");
+        journal.snapshot(-2 * Hour);             // S0
+        journal.heartbeat(-Hour);                // H1
+        journal.sequence = 3;
+        journal.snapshot(-Minute);               // S3: a gap, rejected
+        journal.bid = "3500"; journal.ask = "3502";
+        journal.snapshot(Minute);                // S4 continues 3 and repairs the book
+        journal.heartbeat(3 * Minute);
+        journal.close();
+    }
+    sentinel::roller::RollOptions roll{raw, hmc, "ETH-USD", Epoch, Epoch + 2 * Minute};
+    sentinel::roller::roll(roll);
+    recording::Hmc2Reader reader(hmc); recording::ReadControl control;
+    std::optional<recording::Hmc2Header> header;
+    reader.visit("ETH-USD", "near", Minute, Epoch, Epoch + 2 * Minute, [&](const auto &r) { header = r.header; }, control);
+    ASSERT_TRUE(header);
+    EXPECT_EQ(header->rowTickUnits, 50); // $0.50 near tick, from S4
+    const sentinel::roller::JournalReader catalog(raw, "ETH-USD");
+    const auto fallback = FlowStore::journalGridFor("ETH-USD", Epoch, catalog);
+    EXPECT_EQ(fallback.scales.rowTickUnits, header->rowTickUnits);
+    EXPECT_EQ(fallback.scales.priceScale, header->priceScale);
 }
 
 class FlowStoreTest : public testing::Test {
@@ -270,6 +302,50 @@ TEST_F(FlowStoreTest, MatchesIndependentJournalTradesAndCodecAfterReconnectAndLa
     }
     EXPECT_EQ(store.runPass().built, 0);
 }
+// Review 3 major 2, under the round-3 rule: a bounded replay (the 1 s window
+// build and the historical trade query) starts at a segment whose first frame
+// is a gap after an earlier reject of the same connection. Continuous replay
+// rejects that trade; so must both, because they enter like the roller.
+TEST_F(FlowStoreTest, BoundedReplaysJudgeTheirFirstFrameLikeContinuousReplay) {
+    {
+        Journal j(journal);
+        j.append(0, sentinel::capture::Kind::TransportUp, "{}");
+        j.snapshot(0);
+        j.trades(1000, {trade(800, "1", 100000)});
+        j.sequence += 5;                  // a gap: rejected, re-anchored
+        j.heartbeat(10 * Minute);
+        j.writer.sealSegment();
+        j.sequence += 5;                  // the next segment opens on another gap
+        j.trades(20 * Minute, {trade(21 * Minute + 100, "gap", 100001)});
+        j.trades(21 * Minute + 500, {trade(21 * Minute + 400, "next", 100002)});
+        j.heartbeat(30 * Minute);
+        j.close();
+    }
+    const int64_t from = Epoch + 21 * Minute, to = Epoch + 22 * Minute;
+    std::vector<std::string> expected;
+    {
+        sentinel::roller::JournalReader reader(journal, "BTC-USD");
+        sentinel::roller::JournalFeed feed("BTC-USD");
+        feed.onTrade = [&](const Trade &t) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t.timestamp.time_since_epoch()).count();
+            if (ms >= from && ms < to) expected.push_back(t.trade_id);
+        };
+        sentinel::roller::JournalRecord r;
+        while (reader.next(r)) feed.apply(r);
+    }
+    ASSERT_EQ(expected, std::vector<std::string>{"next"});
+    recordedGrid("BTC-USD", 100, 50, 100000);
+    FlowStore store(options());
+    const auto query = store.readTrades("BTC-USD", from, to, 100);
+    std::vector<std::string> queried;
+    for (const auto &row : query.rows) queried.push_back(row.id);
+    EXPECT_EQ(queried, expected);
+    const auto window = store.buildWindow("BTC-USD", from, to);
+    uint64_t built = 0;
+    for (const auto &bar : window.bars) built += bar.count;
+    EXPECT_EQ(built, expected.size());
+}
+
 TEST_F(FlowStoreTest, FingerprintChangeRefusesStaleDayAndRebuildsWithNewRevisions) {
     fixture();
     FlowStore store(options());

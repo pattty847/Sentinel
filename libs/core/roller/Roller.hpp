@@ -45,6 +45,7 @@ struct RollOptions {
     // Reuse the model tap's durable book; batch replay maintains its own otherwise.
     std::function<std::pair<JournalBook,bool>()> anchorBook;
     std::function<void(int64_t)> afterAnchorForTest;
+    std::function<void()> beforePrimeRecordForTest; // before each cold-entry prime step
     bool anchorFailuresFatal = false; // rebuild-anchors: sidecars are the requested product
     // Boundary/error-path injection only; never used on the journal record hot path.
     std::function<std::vector<uint8_t>(recording::BookRecorder&)> anchorExportForTest;

@@ -80,8 +80,8 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   do not provide book updates. Every Coinbase frame and receipt is judged by
   `marketdata/SequenceContinuity` (the rules are in its header; the capture
   verifier uses the same validator, see `docs/MARKETDATA.md`). A rejected frame
-  (missing, malformed or out-of-domain sequence, non-zero first frame after
-  TransportUp, gap, duplicate, regression, receipt gap or mismatch) invalidates
+  (missing, malformed or out-of-domain sequence, gap, duplicate, regression,
+  receipt gap or mismatch) invalidates
   the book and delivers neither book data nor trades. Its integer re-anchors the
   sequence; book data stays withheld until a later snapshot that continues it
   restores the book (no TransportUp needed). A later trade frame that is itself
@@ -107,17 +107,19 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   `requestStop()` wakes all blocked offline producers; callers join them before
   destroying the recorder. The destructor uses the same stop/broadcast path.
 - Each day replays from its newest snapshot at/before UTC day start, or the first
-  available later snapshot. For Coinbase the feed meets that snapshot with the
-  sequence state continuous replay has there (`JournalFeed::coldEntry`): the
-  roller replays from the latest point after which nothing earlier can change
-  that state, with all output muted (`JournalFeed::prime`). That point is a
-  journal boundary (new run, gap, connection change without transport-up) or the
-  transport-up of a direct connection whose first sequence decision is a start
-  at 0; a connection starting above 0, or a routed stream, steps back one
-  connection at a time, to the run start at worst. Real direct connections all
-  start at 0, so this is normally the entry's own connection (up to about 70 h
-  in the archive). The search replays files backwards with JournalFeed itself;
-  `Roller cold entry ... spanHours= files=` logs the replay span once per entry.
+  available later snapshot (Kalshi: replay starts at that snapshot). For
+  Coinbase no sequence state survives a transport-up or a journal boundary (new
+  run, gap, torn or unindexed tail, connection change without transport-up), so
+  the roller replays from the latest such record at or before the snapshot with
+  all output muted (`JournalFeed::coldEntry`, `JournalFeed::primeTo`): the
+  snapshot meets exactly the state continuous replay has there. Normally that is
+  the snapshot's own transport-up (0 to 18 h back on the gate days; the longest
+  real connection is about 70 h). The search walks files backwards with quiet
+  cursors, applies nothing and reads only snapshot candidates' payloads; its
+  decoding counts in `decodedRecords`. `Roller cold entry ... spanHours= files=`
+  logs the replay span once per entry. FlowStore's grid fallback and bounded
+  trade replays and the candle restore enter through the same function
+  (`JournalFeed::entryAt`).
   This keeps the floating-point integration history and
   grid reference identical on restart. `commitFloorMs` suppresses already committed
   minute buckets, and a ceiling limits output to the requested range. Earlier

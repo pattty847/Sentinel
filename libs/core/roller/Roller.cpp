@@ -577,34 +577,38 @@ json roll(const RollOptions& o) {
                 if (!check.next(saved)) throw std::runtime_error("checkpoint journal position unavailable");
                 decoded += check.decodedRecords();
             }
-            std::optional<JournalPos> start;
-            if (inventory.files().front().venue == Venue::Kalshi) {
-                start = inventory.anchor(day);
-                reader = std::make_unique<JournalReader>(o.journalRoot,o.product,start);
-            } else if (const auto entry = JournalFeed::coldEntry(inventory, day, o.cancelled)) {
-                // Replay from the entry's origin with output muted, so the
-                // entry snapshot meets the sequence state continuous replay has.
+            // The cold entry (JournalFeed::entryAt): replay from the latest
+            // record that forgets all sequence state with output muted, so the
+            // entry snapshot meets the state continuous replay has there.
+            // Cancelled: no seeding and no replay; the loop below stops at once.
+            std::optional<JournalFeed::Entry> entry;
+            bool stopped = false;
+            try { entry = JournalFeed::coldEntry(inventory, day, o.cancelled); }
+            catch (const JournalFeed::EntryCancelled&) { stopped = true; }
+            if (entry) {
                 const auto began = std::chrono::steady_clock::now();
-                start = entry->at;
+                decoded += entry->probeDecodedRecords;
                 reader = std::make_unique<JournalReader>(o.journalRoot,o.product,entry->from);
-                uint64_t primed = 0;
-                for (JournalRecord r; !o.cancelled || !o.cancelled();) {
-                    if (!reader->next(r)) throw std::runtime_error("cold entry snapshot not reached");
-                    if (r.pos == entry->at) { reader->putBack(std::move(r)); break; }
-                    feed.prime(r); ++primed;
-                }
+                const auto primed = feed.primeTo(*reader, *entry, [&] {
+                    if (o.beforePrimeRecordForTest) o.beforePrimeRecordForTest();
+                    return o.cancelled && o.cancelled();
+                });
                 const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
                 const double hours = double(entry->atMs - entry->fromMs) / 3'600'000.0;
                 dayReport["coldEntry"] = {{"from",entry->from},{"at",entry->at},{"spanHours",hours},
-                    {"files",entry->files},{"probedFiles",entry->probedFiles},{"primedRecords",primed},{"primeSeconds",seconds}};
+                    {"files",entry->files},{"probedFiles",entry->probedFiles},
+                    {"probeDecodedRecords",entry->probeDecodedRecords},{"primedRecords",primed.value_or(0)},
+                    {"primeSeconds",seconds},{"reached",primed.has_value()}};
                 sLog_App("Roller cold entry product=" << o.product << " dayMs=" << day << " spanHours=" << hours
                     << " files=" << entry->files << " probedFiles=" << entry->probedFiles
-                    << " primedRecords=" << primed << " primeSeconds=" << seconds);
+                    << " primedRecords=" << primed.value_or(0) << " primeSeconds=" << seconds
+                    << " reached=" << primed.has_value());
+                if (primed) seedTrades(entry->at, false);
             } else {
-                // No snapshot yet, or cancelled: the loop below stops before reading.
+                // No snapshot yet (replay from the start), or cancelled.
                 reader = std::make_unique<JournalReader>(o.journalRoot,o.product,std::nullopt);
+                if (stopped) dayReport["coldEntry"] = {{"reached",false}};
             }
-            if (start) seedTrades(*start, false);
         }
         const auto saveAnchor = [&](int64_t boundary, const JournalRecord* resume = nullptr) {
             // Snapshot fallback may be warming up below an existing output
