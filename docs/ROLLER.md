@@ -79,9 +79,11 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   accepted snapshot restores it. V2 foreign events are filtered; kind-9 receipts
   do not provide book updates. Every Coinbase frame and receipt is judged by
   `marketdata/SequenceContinuity` (the rules are in its header; the capture
-  verifier uses the same validator, see `docs/MARKETDATA.md`). A rejected frame
-  (missing, malformed or out-of-domain sequence, gap, duplicate, regression,
-  receipt gap or mismatch) invalidates
+  verifier uses the same validator for v1, see `docs/MARKETDATA.md`). Routed v2
+  streams keep replay's rules from before it: a present sequence only increases,
+  an absent one is not checked, and a receipt rejects only on its own
+  `sequence_gaps`. A rejected frame (missing, malformed or out-of-domain
+  sequence, gap, duplicate, regression, receipt gap) invalidates
   the book and delivers neither book data nor trades. Its integer re-anchors the
   sequence; book data stays withheld until a later snapshot that continues it
   restores the book (no TransportUp needed). A later trade frame that is itself
@@ -118,9 +120,13 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   cursors, applies nothing and reads only snapshot candidates' payloads; its
   decoding counts in `decodedRecords`. `Roller cold entry ... spanHours= files=`
   logs the replay span once per entry. FlowStore's grid fallback (also a book
-  consumer) enters the same way. Trade-only consumers (FlowStore trade replays,
-  the candle restore) start fresh at their warm-up record: trade delivery
-  depends only on the connection and the predecessor (`JournalFeed.hpp`).
+  consumer) enters the same way. Trade-only consumers (FlowStore trade replays
+  and sealed hours, the candle restore) start fresh at their warm-up record:
+  trade delivery depends only on the connection and the predecessor, so a fresh
+  feed is exact after its first settling record (a sequenced frame or a
+  transport-up). `JournalFeed::tradeEntry` checks that one lies before the
+  window; if not, the feed first primes from the latest one before the start
+  (`JournalFeed.hpp`).
   This keeps the floating-point integration history and
   grid reference identical on restart. `commitFloorMs` suppresses already committed
   minute buckets, and a ceiling limits output to the requested range. Earlier

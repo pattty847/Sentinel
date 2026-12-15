@@ -199,6 +199,27 @@ TEST_F(ChunkStoreTest, ReorderedRunsStartAtFirstEligibleRecordInReaderOrder) {
     ASSERT_EQ(bars.size(), 1u);
     EXPECT_EQ(bars.front().count, 2u); // last-opened-before-warmup loses "first"
 }
+// The hour scan's warm-up minute holds only a lifecycle marker and an
+// unsequenced frame; the hour's first trade frame is a gap continuous replay
+// rejects. The scan settles before the hour (JournalFeed::tradeEntry) instead
+// of taking that frame as a fresh baseline.
+TEST_F(ChunkStoreTest, HourScanSettlesBeforeTheHour) {
+    Journal journal(raw); journal.snapshot(-10 * Minute);
+    journal.trades(-9 * Minute, {trade(-9 * Minute - 100, "before", 100000)});
+    journal.append(-30000, sentinel::capture::Kind::ResyncRequested, R"({"product":"BTC-USD","reason":"level2 silent"})");
+    journal.append(-20000, sentinel::capture::Kind::Frame, R"({"channel":"heartbeats"})"); // unsequenced
+    journal.sequence += 5; // a gap: continuous replay rejects the next frame
+    journal.trades(1000, {trade(100, "gap", 100000)});
+    journal.trades(2000, {trade(200, "after", 100001)});
+    journal.heartbeat(Hour + 15000); journal.close();
+    FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    auto payload = store.read(Id, Minute, Epoch); ASSERT_TRUE(payload);
+    const auto bars = c::toBars(c::decode(payload->bytes, Minute, Epoch, 60, false,
+        uint64_t(1) << payload->stepExponent));
+    ASSERT_EQ(bars.size(), 1u);
+    EXPECT_EQ(bars.front().count, 1u); // "after" only
+}
 TEST_F(ChunkStoreTest, FiveMinuteSealWindowIncludesTheLeadInAndSealsAtEquality) {
     EXPECT_EQ(FlowChunkStore::Options{}.rules.sealWindowMs, 300000u);
     Journal journal(raw); journal.snapshot(-Minute);

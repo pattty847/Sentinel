@@ -351,6 +351,54 @@ TEST_F(FlowStoreTest, BoundedReplaysStartFreshAndMatchContinuousReplay) {
     EXPECT_EQ(built, expected.size());
 }
 
+// Review 4 major 1, direct part: the warm-up segment opens on a lifecycle
+// marker and an unsequenced frame, then silence; the window's first trade frame
+// is a gap continuous replay rejects. A fresh start there would take it as a
+// baseline; the bounded replays settle before the window (JournalFeed::tradeEntry)
+// and agree with continuous replay on the trades and on the coverage gap.
+TEST_F(FlowStoreTest, BoundedReplaysSettleBeforeTheWindow) {
+    {
+        Journal j(journal);
+        j.append(0, sentinel::capture::Kind::TransportUp, "{}");
+        j.snapshot(0);
+        j.trades(1000, {trade(800, "1", 100000)});
+        j.heartbeat(10 * Minute);
+        j.writer.sealSegment();
+        j.append(20 * Minute, sentinel::capture::Kind::ResyncRequested, R"({"product":"BTC-USD","reason":"level2 silent"})");
+        j.append(20 * Minute + 1, sentinel::capture::Kind::Frame, R"({"channel":"heartbeats"})"); // unsequenced
+        j.sequence += 5;                  // the window's first trade frame is a gap
+        j.trades(21 * Minute + 500, {trade(21 * Minute + 400, "gap", 100001)});
+        j.trades(21 * Minute + 1500, {trade(21 * Minute + 1400, "after", 100002)});
+        j.heartbeat(30 * Minute);
+        j.close();
+    }
+    const int64_t from = Epoch + 21 * Minute, to = Epoch + 22 * Minute;
+    std::vector<std::string> expected;
+    {
+        sentinel::roller::JournalReader reader(journal, "BTC-USD");
+        sentinel::roller::JournalFeed feed("BTC-USD");
+        feed.onTrade = [&](const Trade &t) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(t.timestamp.time_since_epoch()).count();
+            if (ms >= from && ms < to) expected.push_back(t.trade_id);
+        };
+        sentinel::roller::JournalRecord r;
+        while (reader.next(r)) feed.apply(r);
+    }
+    ASSERT_EQ(expected, (std::vector<std::string>{"after"}));
+    recordedGrid("BTC-USD", 100, 50, 100000);
+    FlowStore store(options());
+    const auto query = store.readTrades("BTC-USD", from, to, 100);
+    std::vector<std::string> queried;
+    for (const auto &row : query.rows) queried.push_back(row.id);
+    EXPECT_EQ(queried, expected);
+    EXPECT_TRUE(query.partial);                   // the rejected frame is a coverage gap
+    EXPECT_EQ(query.coveredToMs, from + 500);
+    const auto window = store.buildWindow("BTC-USD", from, to);
+    uint64_t built = 0;
+    for (const auto &bar : window.bars) built += bar.count;
+    EXPECT_EQ(built, expected.size());
+}
+
 TEST_F(FlowStoreTest, FingerprintChangeRefusesStaleDayAndRebuildsWithNewRevisions) {
     fixture();
     FlowStore store(options());

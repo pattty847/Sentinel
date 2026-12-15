@@ -127,6 +127,11 @@ JournalReader JournalReader::atFile(const JournalReader& catalog, size_t file) {
     r.quiet_ = true;
     return r;
 }
+JournalReader JournalReader::quietAt(const JournalReader& catalog, const JournalPos& start) {
+    JournalReader r(catalog, start);
+    r.quiet_ = true;
+    return r;
+}
 bool JournalReader::kalshiSnapshot(const capture::Record& r, const std::string& product) {
     if (r.kind != capture::Kind::Frame || r.payload.find("orderbook_snapshot") == std::string::npos) return false;
     const auto j = json::parse(r.payload, nullptr, false);

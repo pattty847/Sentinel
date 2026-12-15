@@ -1,8 +1,10 @@
-// One Coinbase sequence decision for every consumer. Each table row is written
-// as a real RAWL2 journal and read back by the bare validator, by JournalFeed
-// (journal replay) and by the capture verifier; all three must report the same
-// decision for every frame and receipt. The live engine adopts the validator in
-// a later landing; its column is the disabled pending test at the end.
+// One Coinbase sequence decision for every consumer. Each direct (v1) table row
+// is written as a real RAWL2 journal and read back by the bare validator, by
+// JournalFeed (journal replay) and by the capture verifier; all three must
+// report the same decision for every frame. Routed (v2) streams are historical
+// and keep each consumer's decisions from before the validator
+// (SequenceContinuityRouted). The live engine adopts the validator in a later
+// landing; its column is the disabled pending test.
 #include "marketdata/SequenceContinuity.hpp"
 #include "roller/Roller.hpp"
 #include "capture/CaptureVerifier.hpp"
@@ -14,6 +16,9 @@
 #include <QTemporaryDir>
 #include <QtGlobal>
 #include <fstream>
+#include <numeric>
+#include <regex>
+#include <set>
 #include <gtest/gtest.h>
 
 namespace {
@@ -69,7 +74,7 @@ void write(const fs::path& dir, const std::vector<cap::Record>& records, bool ro
 
 // One character per decision: A accept, B baseline, U unanchored baseline,
 // a accepted receipt; rejects m missing, x malformed, o out of domain,
-// g gap, d duplicate, r regression, G receipt gap, M receipt mismatch.
+// g gap, d duplicate, r regression, G receipt gap.
 char code(const SequenceContinuity::Result& d, bool receipt) {
     if (!d.rejected()) {
         if (receipt) return 'a';
@@ -84,14 +89,13 @@ char code(const SequenceContinuity::Result& d, bool receipt) {
     case Reason::Duplicate: return 'd';
     case Reason::Regression: return 'r';
     case Reason::ReceiptGap: return 'G';
-    case Reason::ReceiptMismatch: return 'M';
     case Reason::None: break;
     }
     return '?';
 }
 const std::pair<char, Reason> rejectCodes[] = {{'m', Reason::Missing}, {'x', Reason::Malformed},
     {'o', Reason::OutOfDomain}, {'g', Reason::Gap}, {'d', Reason::Duplicate},
-    {'r', Reason::Regression}, {'G', Reason::ReceiptGap}, {'M', Reason::ReceiptMismatch}};
+    {'r', Reason::Regression}, {'G', Reason::ReceiptGap}};
 
 // The bare validator over the stored BTC stream. A journal opened at its first
 // record is an entry with no known predecessor (the default state).
@@ -107,17 +111,20 @@ std::string decide(const fs::path& root) {
             const auto j = json::parse(r.record.payload, nullptr, false);
             out += code(v.frame(Field::of(j), SequenceContinuity::kindOf(j, btc), stream), false);
         } else if (r.record.kind == K::FrameReference) {
-            const auto j = json::parse(r.record.payload);
-            out += code(v.receipt({j.at("first_seq"), j.at("last_seq"), j.at("count"), j.at("sequence_gaps")}), true);
+            out += code(v.receipt(json::parse(r.record.payload).value("sequence_gaps", uint64_t{0})), true);
         }
     }
     return out;
 }
+std::vector<JournalRecord> readAll(const fs::path& root) {
+    JournalReader reader(root, btc);
+    std::vector<JournalRecord> out;
+    for (JournalRecord r; reader.next(r);) out.push_back(r);
+    return out;
+}
 struct Replayed { std::string trace; std::array<uint64_t, SequenceContinuity::ReasonCount> rejects{}; uint64_t unanchored = 0; };
 // JournalFeed callbacks: S U T delivered, / reconnect, ! a sequence reject.
-Replayed replay(const fs::path& root) {
-    JournalReader reader(root, btc);
-    JournalRecord r;
+Replayed replayAll(const std::vector<JournalRecord>& records) {
     JournalFeed feed(btc);
     Replayed out;
     uint64_t seen = 0;
@@ -127,7 +134,7 @@ Replayed replay(const fs::path& root) {
     feed.onInvalid = [&](auto, const auto&) {
         if (feed.continuity().rejectedTotal() > seen) { seen = feed.continuity().rejectedTotal(); out.trace += '!'; }
     };
-    while (reader.next(r)) {
+    for (const auto& r : records) {
         if (r.record.kind == K::TransportUp && r.record.connection > 1) out.trace += '/';
         feed.apply(r);
     }
@@ -135,6 +142,7 @@ Replayed replay(const fs::path& root) {
     out.unanchored = feed.continuity().unanchoredStarts();
     return out;
 }
+Replayed replay(const fs::path& root) { return replayAll(readAll(root)); }
 // Checks one written journal against the expected decisions and replay trace,
 // and makes every consumer agree on each reason count.
 void agree(const fs::path& root, const QString& verifyPath, const std::string& decisions,
@@ -164,7 +172,7 @@ struct Row {
     std::string name;
     std::vector<cap::Record> records;
     std::string decisions, journal;
-    bool verified = false, routed = false, middle = false;
+    bool verified = false, middle = false;
 };
 std::vector<Row> table() {
     const auto s = event('S', 0, 10), u = event('U', 1, 20);
@@ -192,13 +200,9 @@ std::vector<Row> table() {
         {"reset0", {s, u, down, up2, event('S', 0, 50, 2)}, "AAA", "SU/S", true},
         {"reset5", {s, u, down, up2, event('S', 5, 50, 2)}, "AAB", "SU/S", true},
         // Entries without a transport-up fail whole-run completeness on their own.
-        {"midstream", {event('S', 10, 10), event('U', 11, 20)}, "BA", "SU", false, false, true},
-        {"midMax", {event('S', INT64_MAX, 10)}, "o", "!", false, false, true},
-        {"midUpdate", {event('U', 10, 10), event('S', 11, 20)}, "BA", "S", false, false, true},
-        {"foreign1", {s, event('F', 1, 15), event('U', 2, 20)}, "AAa", "SU", true, true},
-        {"foreign0", {event('F', 0, 5), event('S', 1, 10), event('U', 2, 15)}, "AAa", "SU", true, true},
-        // The legacy writer also marks the book invalid; the receipt is the sequence reject.
-        {"v2lost1", {s, event('F', 2, 15), event('U', 3, 20)}, "AaAG", "S!", false, true},
+        {"midstream", {event('S', 10, 10), event('U', 11, 20)}, "BA", "SU", false, true},
+        {"midMax", {event('S', INT64_MAX, 10)}, "o", "!", false, true},
+        {"midUpdate", {event('U', 10, 10), event('S', 11, 20)}, "BA", "S", false, true},
         {"trade5", {event('T', 5, 10), event('S', 6, 20)}, "UA", "TS", true},
         {"tradeGap", {s, event('T', 2, 20)}, "Ag", "S!"},
         // Trades are events, not book state: a sequence-valid trade after a reject is delivered.
@@ -207,9 +211,9 @@ std::vector<Row> table() {
         {"snapshotWithAGap", {s, event('U', 1, 20), event('S', 3, 30), event('U', 4, 40)}, "AAgA", "SU!"},
         {"continuousResnapshot", {s, u, event('S', 2, 30), event('U', 3, 40)}, "AAAA", "SUSU", true},
         {"tradeThenSnapshot", {s, event('T', 1, 15), event('S', 2, 20)}, "AAA", "STS", true},
-        {"mid2pow53", {event('S', max53, 10)}, "B", "S", false, false, true},
-        {"mid2pow53plus1", {event('S', max53 + 1, 10)}, "o", "!", false, false, true},
-        {"pastMaxAfterBaseline", {event('S', max53, 10), event('U', max53 + 1, 20)}, "Bo", "S!", false, false, true},
+        {"mid2pow53", {event('S', max53, 10)}, "B", "S", false, true},
+        {"mid2pow53plus1", {event('S', max53 + 1, 10)}, "o", "!", false, true},
+        {"pastMaxAfterBaseline", {event('S', max53, 10), event('U', max53 + 1, 20)}, "Bo", "S!", false, true},
         {"nonZeroStartsEachConnection", {event('S', 5, 10), down, up2, event('S', 7, 50, 2), event('U', 8, 55, 2)},
             "BBA", "S/SU", true},
         {"nonZeroThenZero", {event('S', 5, 10), down, up2, event('S', 0, 50, 2), event('U', 1, 55, 2)}, "BAA", "S/SU", true},
@@ -228,44 +232,157 @@ TEST(SequenceContinuityTable, EveryConsumerAgreesOnEveryRow) {
         const fs::path root(temp.path().toStdString());
         if (!row.middle) row.records.insert(row.records.begin(), {record(K::CaptureStarted, 0, "{}", 0), record(K::TransportUp, 1)});
         row.records.push_back(record(K::CaptureStopped, 1000, "{}", row.records.back().connection));
-        write(root, row.records, row.routed);
+        write(root, row.records, false);
         agree(root, temp.path(), row.decisions, row.journal, row.verified);
     }
 }
 
-// Product-only v2 streams without the legacy writer's own invalidation marker:
-// the receipts alone must catch a hole between receipts and one inside one.
-TEST(SequenceContinuityTable, RoutedReceiptGapsBetweenAndWithinReceipts) {
-    for (const bool within : {false, true}) {
-        SCOPED_TRACE(within ? "within" : "between");
+// Routed (v2) streams are historical (capture writes direct v1). Every consumer
+// keeps its decisions from before the validator (735c6af7): baseRouted() restates
+// that journal replay independently of production code, and JournalFeed must
+// match it record for record; the capture verifier keeps its own routed checks
+// (receipt chain, count and gaps), so the two consumers differ here exactly as
+// they did before. The 21-day byte gate includes the routed archive days.
+namespace {
+// Base journal replay on a routed stream: S U T delivered, / reconnect, ! reject.
+std::string baseRouted(const std::vector<JournalRecord>& records) {
+    std::optional<uint64_t> sequence;
+    bool anchored = false;
+    std::string run, trace;
+    uint64_t connection = 0;
+    std::set<std::string> seen;
+    for (const auto& in : records) {
+        const auto& r = in.record;
+        if (in.gapBefore || run != in.pos.run || connection != r.connection) {
+            anchored = false; sequence.reset(); run = in.pos.run; connection = r.connection;
+        }
+        if (r.kind == K::TransportUp) {
+            anchored = false; sequence.reset();
+            if (r.connection > 1) trace += '/';
+        } else if (r.kind == K::TransportDown || r.kind == K::CaptureStopped) {
+            anchored = false;
+        } else if (r.kind == K::BookInvalidated || r.kind == K::ResyncRequested) {
+            const auto product = json::parse(r.payload).value("product", "");
+            if (product.empty() || product == btc) anchored = false;
+        } else if (r.kind == K::FrameReference) {
+            if (json::parse(r.payload).value("sequence_gaps", uint64_t{0})) { anchored = false; trace += '!'; }
+        } else if (r.kind == K::Frame) {
+            const auto j = json::parse(r.payload);
+            if (j.contains("sequence_num")) {
+                const auto& value = j.at("sequence_num");
+                if (!value.is_number_integer() || value.get<int64_t>() < 0 || value.get<int64_t>() == INT64_MAX) {
+                    anchored = false; trace += '!'; continue;
+                }
+                const auto next = value.get<uint64_t>();
+                const bool discontinuity = sequence && next <= *sequence;
+                sequence = next;
+                if (discontinuity) { anchored = false; trace += '!'; continue; }
+            }
+            if (j.value("channel", "") == "market_trades") {
+                for (const auto& e : j.at("events"))
+                    for (const auto& t : e.at("trades"))
+                        if (t.at("product_id") == btc && seen.insert(t.at("trade_id").get<std::string>()).second) trace += 'T';
+            } else if (j.value("channel", "") == "l2_data") {
+                for (const auto& e : j.at("events")) {
+                    if (e.value("product_id", "") != btc) continue;
+                    if (e.at("type") == "snapshot") { trace += 'S'; anchored = true; }
+                    else if (anchored) trace += 'U';
+                }
+            }
+        }
+    }
+    return trace;
+}
+// A product-only v2 stream with one receipt per group (the legacy writer's
+// batches, without its own invalidation marker); other products' frames are
+// covered by the receipts only.
+void writeRouted(const fs::path& dir, const std::vector<std::vector<cap::Record>>& groups) {
+    cap::WriterConfig cfg;
+    cfg.root = QString::fromStdString(dir.string());
+    cfg.symbol = btc;
+    auto m = meta();
+    const std::vector<std::string> products{btc, "ETH-USD"};
+    m["connection_products"] = products;
+    m["routing"] = cap::RoutingId;
+    m["run_id"] = "2ee5fec7-869d-4d94-8065-b7447ba1fc12";
+    m["run_started_system_ns"] = day * 1000000;
+    auto w = cap::LegacyV2FixtureWriter::make(cfg, m);
+    w->append(record(K::CaptureStarted, 0, "{}", 0));
+    w->append(record(K::TransportUp, 1));
+    for (auto batch : groups) {
+        cap::RoutingBatch receipt;
+        for (auto& r : batch) {
+            const auto identity = cap::frameReceipt(r.payload, products);
+            receipt.add(r, identity);
+            const auto targets = identity.at("products").get<std::vector<std::string>>();
+            if (std::find(targets.begin(), targets.end(), btc) != targets.end()) w->append(r);
+        }
+        w->append({K::FrameReference, receipt.last, 1, receipt.receipt(btc).dump()});
+    }
+    w->append(record(K::CaptureStopped, 1000));
+    w->close();
+}
+}
+
+TEST(SequenceContinuityRouted, JournalDecisionsEqualBaseAndTheVerifierKeepsItsOwn) {
+    struct Case { const char* name; std::vector<std::vector<cap::Record>> groups; std::string journal; uint64_t verifierGaps; };
+    const auto s = event('S', 0, 10);
+    const Case cases[] = {
+        {"foreign1", {{s, event('F', 1, 15), event('U', 2, 20)}}, "SU", 0},
+        {"foreign0", {{event('F', 0, 5), event('S', 1, 10), event('U', 2, 15)}}, "SU", 0},
+        // A hole between two receipts: replay never checked it, the verifier did.
+        {"between", {{s}, {event('U', 2, 20)}, {event('U', 3, 30)}}, "SUU", 1},
+        {"within", {{s, event('U', 2, 20)}, {event('U', 3, 30)}}, "SU!", 1},
+        // Review 4 major 1: a foreign-only receipt after a hole, then own trades.
+        {"foreignOnlyAfterAHole", {{s, event('U', 1, 15)}, {event('F', 50, 20), event('F', 51, 25)},
+            {event('T', 52, 30), event('T', 53, 35)}}, "SUTT", 1},
+        // The receipt of a batch that went backwards also reports a gap.
+        {"regression", {{s, event('U', 2, 20), event('U', 1, 25), event('U', 3, 30)}}, "SU!!", 2},
+        {"duplicateTrade", {{s, event('T', 1, 15), event('T', 1, 20), event('U', 2, 25)}}, "ST!!", 2},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
         QTemporaryDir temp;
         ASSERT_TRUE(temp.isValid());
-        cap::WriterConfig cfg;
-        cfg.root = temp.path();
-        auto m = meta();
-        const std::vector<std::string> products{btc, "ETH-USD"};
-        m["connection_products"] = products;
-        m["routing"] = cap::RoutingId;
-        m["run_id"] = "2ee5fec7-869d-4d94-8065-b7447ba1fc12";
-        m["run_started_system_ns"] = day * 1000000;
-        auto w = cap::LegacyV2FixtureWriter::make(cfg, m);
-        w->append(record(K::CaptureStarted, 0, "{}", 0));
-        w->append(record(K::TransportUp, 1));
-        const auto group = [&](std::vector<cap::Record> batch) {
-            cap::RoutingBatch receipt;
-            for (auto& r : batch) {
-                w->append(r);
-                receipt.add(r, cap::frameReceipt(r.payload, products));
-            }
-            w->append({K::FrameReference, receipt.last, 1, receipt.receipt(btc).dump()});
-        };
-        if (within) group({event('S', 0, 10), event('U', 2, 20)});
-        else { group({event('S', 0, 10)}); group({event('U', 2, 20)}); }
-        group({event('U', 3, 30)});
-        w->append(record(K::CaptureStopped, 40));
-        w->close();
-        agree(temp.path().toStdString(), temp.path() + "/BTC-USD", within ? "AAGAa" : "AaAGAa", "SU!", false);
+        writeRouted(temp.path().toStdString(), c.groups);
+        const auto records = readAll(temp.path().toStdString());
+        ASSERT_TRUE(std::all_of(records.begin(), records.end(), [](const auto& r) { return r.version == 2; }));
+        EXPECT_EQ(baseRouted(records), c.journal);
+        EXPECT_EQ(replayAll(records).trace, c.journal);
+        const auto report = cap::verify(temp.path() + "/BTC-USD");
+        const auto& product = report.json.at("products").at(btc);
+        EXPECT_EQ(product.at("sequence_gaps").get<uint64_t>(), c.verifierGaps) << product.at("details");
+        EXPECT_EQ(report.ok, c.verifierGaps == 0) << product.at("details");
+        for (const auto& [reason, count] : product.at("sequence_rejects").items()) EXPECT_EQ(count, 0) << reason;
+        EXPECT_EQ(product.at("unanchored_starts"), 0);
     }
+}
+
+// Field-level routed cases the legacy writer cannot produce: an absent
+// sequence is accepted unchecked, null and other types are rejected, the domain
+// is [0, INT64_MAX), and a receipt without a gap count proves nothing wrong.
+TEST(SequenceContinuityRouted, FieldDecisionsEqualBase) {
+    const auto frame = [](char type, json seq, int64_t ms) {
+        auto r = event(type, 0, ms);
+        auto j = json::parse(r.payload);
+        if (seq.is_string() && seq == "absent") j.erase("sequence_num");
+        else j["sequence_num"] = seq;
+        r.payload = j.dump();
+        return r;
+    };
+    const uint64_t big = max53 + 5;
+    const std::vector<cap::Record> input{record(K::TransportUp, 1), frame('S', 0, 10), frame('U', "absent", 20),
+        frame('U', nullptr, 30), frame('S', "absent", 40), frame('U', big, 50), frame('U', big + 1, 60),
+        frame('U', INT64_MAX, 70), frame('U', uint64_t(INT64_MAX) + 3, 80), frame('U', "7", 90), frame('U', -1, 100),
+        frame('S', big + 2, 110), frame('U', big + 3, 120), frame('U', 1.5, 130), frame('S', big + 4, 140),
+        record(K::FrameReference, 150, R"({"first_seq":0,"last_seq":9})"), frame('U', big + 5, 160),
+        record(K::FrameReference, 170, R"({"sequence_gaps":2})"), frame('U', big + 6, 180), frame('S', big + 7, 190),
+        frame('T', big + 8, 200), frame('T', big + 8, 210), frame('U', big + 9, 220)};
+    std::vector<JournalRecord> records;
+    for (const auto& r : input) records.push_back({r, {btc, "run", 0, uint32_t(records.size())}, meta(), false, 2});
+    const auto journal = baseRouted(records);
+    EXPECT_EQ(journal, "SU!SUU!!!!SU!SU!ST!");
+    EXPECT_EQ(replayAll(records).trace, journal);
 }
 
 // Landing B moves MarketDataCoreEngine onto the validator. Until then this
@@ -277,7 +394,7 @@ TEST(SequenceContinuityTable, DISABLED_LiveEngineColumnPendingLandingB) {
 
 TEST(SequenceContinuity, DomainIsZeroTo2Pow53) {
     EXPECT_EQ(Field::of(json::object()).type, Field::Type::Absent);
-    EXPECT_EQ(Field::of({{"sequence_num", nullptr}}).type, Field::Type::Absent);
+    EXPECT_EQ(Field::of({{"sequence_num", nullptr}}).type, Field::Type::Null);
     EXPECT_EQ(Field::of({{"sequence_num", "1"}}).type, Field::Type::NotInteger);
     EXPECT_EQ(Field::of({{"sequence_num", 1.0}}).type, Field::Type::NotInteger);
     EXPECT_EQ(Field::of({{"sequence_num", true}}).type, Field::Type::NotInteger);
@@ -295,7 +412,16 @@ TEST(SequenceContinuity, DomainIsZeroTo2Pow53) {
     EXPECT_EQ(decide(Field::of({{"sequence_num", -1}})).reason, Reason::OutOfDomain);
     EXPECT_EQ(decide(Field::of({{"sequence_num", INT64_MIN}})).reason, Reason::OutOfDomain);
     EXPECT_EQ(decide(Field::absent()).reason, Reason::Missing);
+    EXPECT_EQ(decide(Field::null()).reason, Reason::Missing);
     EXPECT_EQ(decide(Field::notInteger()).reason, Reason::Malformed);
+    using SC = SequenceContinuity;
+    EXPECT_TRUE(SC::anchors(Field::integer(max53), SC::Stream::Direct));
+    EXPECT_FALSE(SC::anchors(Field::integer(max53 + 1), SC::Stream::Direct));
+    EXPECT_TRUE(SC::anchors(Field::integer(max53 + 1), SC::Stream::Routed));
+    EXPECT_TRUE(SC::anchors(Field::integer(uint64_t(INT64_MAX) - 1), SC::Stream::Routed));
+    EXPECT_FALSE(SC::anchors(Field::integer(uint64_t(INT64_MAX)), SC::Stream::Routed));
+    EXPECT_FALSE(SC::anchors(Field::signedInteger(-1), SC::Stream::Routed));
+    EXPECT_FALSE(SC::anchors(Field::absent(), SC::Stream::Routed));
 }
 
 TEST(SequenceContinuity, RejectSetsNeedsSnapshotAndCountsOncePerReason) {
@@ -321,7 +447,10 @@ TEST(SequenceContinuity, RejectSetsNeedsSnapshotAndCountsOncePerReason) {
     EXPECT_EQ(v.rejectedTotal(), 3u);
 }
 
-TEST(SequenceContinuity, RoutedStreamsSkipForwardInsideReceipts) {
+// Rule 5: a routed stream keeps base journal replay's rules. Frames only
+// increase (skipping forward freely); receipts reject only on their own gap
+// count and never move the predecessor.
+TEST(SequenceContinuity, RoutedStreamsKeepBaseReplayRules) {
     using SC = SequenceContinuity;
     const auto routed = [](SC& v, uint64_t s) { return v.frame(Field::integer(s), SC::FrameKind::Other, SC::Stream::Routed); };
     SC v;
@@ -329,18 +458,19 @@ TEST(SequenceContinuity, RoutedStreamsSkipForwardInsideReceipts) {
     // "First is 0" is not applied to a routed product stream.
     EXPECT_EQ(v.frame(Field::integer(3), SC::FrameKind::Snapshot, SC::Stream::Routed).decision, SC::Decision::Accept);
     EXPECT_FALSE(routed(v, 7).rejected());
-    EXPECT_FALSE(v.receipt({0, 7, 8, 0}).rejected());
+    EXPECT_FALSE(v.receipt(0).rejected());
     EXPECT_EQ(routed(v, 7).reason, Reason::Duplicate);
     EXPECT_EQ(routed(v, 5).reason, Reason::Regression);
-    EXPECT_FALSE(routed(v, 9).rejected());
-    EXPECT_EQ(v.receipt({8, 8, 1, 0}).reason, Reason::ReceiptMismatch); // frame 9 lies outside
-    EXPECT_EQ(v.receipt({9, 10, 3, 0}).reason, Reason::ReceiptMismatch);  // count
-    EXPECT_EQ(v.receipt({13, 13, 1, 0}).reason, Reason::ReceiptGap);      // 11 and 12 never covered
-    EXPECT_EQ(v.receipt({14, 15, 2, 1}).reason, Reason::ReceiptGap);      // reported gap
-    EXPECT_FALSE(v.receipt({16, 16, 1, 0}).rejected());
-    SC entry; // a mid-stream entry takes its first receipt as the baseline
-    EXPECT_FALSE(entry.receipt({40, 41, 2, 0}).rejected());
-    EXPECT_EQ(entry.receipt({43, 43, 1, 0}).reason, Reason::ReceiptGap);
+    EXPECT_FALSE(routed(v, 9).rejected()); // re-anchored at 5
+    EXPECT_EQ(v.receipt(1).reason, Reason::ReceiptGap);
+    EXPECT_EQ(v.state().predecessor, std::optional<uint64_t>(9));
+    EXPECT_TRUE(v.frame(Field::absent(), SC::FrameKind::Other, SC::Stream::Routed).decision == SC::Decision::Accept);
+    EXPECT_EQ(v.frame(Field::null(), SC::FrameKind::Other, SC::Stream::Routed).reason, Reason::Missing);
+    EXPECT_FALSE(v.frame(Field::absent(), SC::FrameKind::Snapshot, SC::Stream::Routed).rejected());
+    EXPECT_FALSE(v.needsSnapshot()); // an unsequenced routed snapshot repairs, as it did
+    EXPECT_FALSE(routed(v, max53 + 1).rejected());
+    EXPECT_EQ(routed(v, uint64_t(INT64_MAX)).reason, Reason::OutOfDomain);
+    EXPECT_EQ(v.state().predecessor, std::optional<uint64_t>(max53 + 1));
 }
 
 TEST(SequenceContinuity, RestoreRejectsImpossibleStates) {
@@ -348,11 +478,9 @@ TEST(SequenceContinuity, RestoreRejectsImpossibleStates) {
     SequenceContinuity v;
     const auto bad = [&](State s) { EXPECT_THROW(v.restore(s), std::invalid_argument); };
     State s;
-    s.predecessor = max53 + 1; bad(s);
+    s.predecessor = uint64_t(INT64_MAX); bad(s);
     s = {}; s.sawConnectionStart = true; s.predecessor = 0; bad(s);
-    s = {}; s.predecessor = 9; s.batchFirst = 5; bad(s);
-    s = {}; s.predecessor = 9; s.batchFirst = 6; s.batchLast = 5; bad(s);
-    s = {}; s.predecessor = 9; s.batchFirst = 5; s.batchLast = 9; s.nextReceipt = 0; s.needsSnapshot = false;
+    s = {}; s.predecessor = max53 + 9; s.needsSnapshot = false; // a routed predecessor
     EXPECT_NO_THROW(v.restore(s));
     EXPECT_EQ(v.state(), s);
 }
@@ -433,7 +561,7 @@ TEST(SequenceContinuity, ATransportUpForgetsEverything) {
         v.connectionStart();
         (void)v.frame(Field::integer(0), SC::FrameKind::Snapshot, stream);
         (void)v.frame(Field::integer(9), SC::FrameKind::Other, stream); // gap or skip
-        (void)v.receipt({0, 3, 4, 0});
+        (void)v.receipt(1);
         v.connectionStart();
         SC::State fresh;
         fresh.sawConnectionStart = true;
@@ -441,14 +569,16 @@ TEST(SequenceContinuity, ATransportUpForgetsEverything) {
     }
 }
 
-TEST(SequenceContinuityAnchor, ImportKeepsTheRoutedBatchAwaitingItsReceipt) {
+// A routed predecessor above 2^53 (base replay accepted it) exports and restores.
+TEST(SequenceContinuityAnchor, ImportKeepsARoutedPredecessorAbove2Pow53) {
     Fed before;
     before(record(K::TransportUp, 1), false, 2);
-    before(event('S', 3, 10), false, 2);
+    before(event('S', max53 + 5, 10), false, 2);
     Fed after(before.feed.exportState());
-    after(record(K::FrameReference, 20, R"({"first_seq":0,"last_seq":2,"count":3,"sequence_gaps":0})"), false, 2);
-    EXPECT_EQ(after.trace, "!");
-    EXPECT_EQ(after.feed.continuity().rejected(Reason::ReceiptMismatch), 1u);
+    EXPECT_EQ(after.feed.continuity().state().predecessor, std::optional<uint64_t>(max53 + 5));
+    after(event('U', max53 + 4, 20), false, 2);
+    after(event('S', max53 + 6, 30), false, 2);
+    EXPECT_EQ(after.trace, "!S");
 }
 
 TEST(SequenceContinuityAnchor, OldAndImpossibleStatesAreCacheMisses) {
@@ -463,40 +593,9 @@ TEST(SequenceContinuityAnchor, OldAndImpossibleStatesAreCacheMisses) {
     contradictory["continuity"]["needsSnapshot"] = true;
     EXPECT_THROW(target.importState(contradictory), std::runtime_error);
     auto outside = state;
-    outside["continuity"]["predecessor"] = max53 + 1;
+    outside["continuity"]["predecessor"] = uint64_t(INT64_MAX);
     EXPECT_THROW(target.importState(outside), std::runtime_error);
     EXPECT_NO_THROW(target.importState(state));
-}
-
-TEST(SequenceContinuity, RoutedBatchKeepsItsExtremaAcrossARejectedRegression) {
-    using SC = SequenceContinuity;
-    const auto routed = [](SC& v, uint64_t s) { return v.frame(Field::integer(s), SC::FrameKind::Other, SC::Stream::Routed); };
-    SC v;
-    v.connectionStart();
-    EXPECT_FALSE(routed(v, 10).rejected());
-    EXPECT_EQ(routed(v, 5).reason, Reason::Regression);
-    EXPECT_FALSE(routed(v, 6).rejected());
-    EXPECT_EQ(v.state().batchFirst, std::optional<uint64_t>(6));
-    EXPECT_EQ(v.state().batchLast, std::optional<uint64_t>(10));
-    SC restored;
-    ASSERT_NO_THROW(restored.restore(v.state()));
-    auto narrow = restored;
-    EXPECT_EQ(narrow.receipt({0, 9, 10, 0}).reason, Reason::ReceiptMismatch); // frame 10 lies outside
-    EXPECT_FALSE(restored.receipt({0, 10, 11, 0}).rejected());
-}
-
-TEST(SequenceContinuity, ReceiptStateExistsOnlyOnRoutedStreams) {
-    using SC = SequenceContinuity;
-    SC direct;
-    direct.connectionStart();
-    EXPECT_FALSE(direct.frame(Field::integer(0), SC::FrameKind::Snapshot, SC::Stream::Direct).rejected());
-    EXPECT_FALSE(direct.state().nextReceipt);
-    SC routed; // a receipt before any product frame after a start must still begin at 0
-    routed.connectionStart();
-    EXPECT_EQ(routed.receipt({3, 4, 2, 0}).reason, Reason::ReceiptGap);
-    SC fresh;
-    fresh.connectionStart();
-    EXPECT_FALSE(fresh.receipt({0, 4, 5, 0}).rejected());
 }
 
 namespace {
@@ -928,19 +1027,18 @@ TEST(SequenceContinuityColdEntry, ABoundaryRecordIsItsOwnOrigin) {
 }
 
 // Trade delivery depends only on the connection and the predecessor
-// (JournalFeed.hpp): a trade consumer that starts fresh at ANY record s before
-// its window delivers exactly continuous replay's trades from every record w on,
-// once [s, w) holds an in-domain integer frame, a receipt or a transport-up.
+// (JournalFeed.hpp). Property: a trade consumer that starts fresh at ANY record
+// s delivers exactly continuous replay's trades from every record w on, once
+// [s, w) holds a settling record (settles(): a transport-up, or a frame whose
+// sequence is an integer in its stream's domain; receipts never settle).
 // Exhaustive over every (s, w), on a direct stream with gaps, a missing
-// sequence, duplicates, a regression, a non-zero snapshot start and an
-// unanchored start, and on a routed stream with foreign skips and a regression.
+// sequence, duplicates, a regression, a non-zero snapshot start, an unanchored
+// start and segments that open on a lifecycle marker or an unsequenced frame
+// followed by silence; and on a routed stream with foreign skips and a regression.
+// Production: JournalFeed::enterTrades (FlowStore and the candle restore) from
+// every start s and every fence after it delivers exactly continuous replay's
+// trades and invalidations for every record received at or after the fence.
 namespace {
-std::vector<JournalRecord> readAll(const fs::path& root) {
-    JournalReader reader(root, btc);
-    std::vector<JournalRecord> out;
-    for (JournalRecord r; reader.next(r);) out.push_back(r);
-    return out;
-}
 // Trade ids each record delivers, fed from record `s` as a fresh consumer does.
 std::vector<std::vector<std::string>> deliveredFrom(const std::vector<JournalRecord>& records, size_t s) {
     JournalFeed feed(btc);
@@ -955,11 +1053,15 @@ std::vector<std::vector<std::string>> deliveredFrom(const std::vector<JournalRec
     }
     return out;
 }
+// Stated independently of production code.
 bool settles(const JournalRecord& r) {
-    if (r.record.kind == K::TransportUp || r.record.kind == K::FrameReference) return true;
+    if (r.record.kind == K::TransportUp) return true;
     if (r.record.kind != K::Frame) return false;
-    const auto f = Field::of(json::parse(r.record.payload, nullptr, false));
-    return f.type == Field::Type::Integer && !f.negative && f.value <= max53;
+    const auto j = json::parse(r.record.payload, nullptr, false);
+    if (!j.is_object() || !j.contains("sequence_num") || !j["sequence_num"].is_number_integer()) return false;
+    const auto& v = j["sequence_num"];
+    if (!v.is_number_unsigned() && v.get<int64_t>() < 0) return false;
+    return v.get<uint64_t>() <= (r.version == 2 ? uint64_t(INT64_MAX) - 1 : max53);
 }
 size_t checkEveryStart(const std::vector<JournalRecord>& records) {
     const auto continuous = deliveredFrom(records, 0);
@@ -978,6 +1080,40 @@ size_t checkEveryStart(const std::vector<JournalRecord>& records) {
     }
     return compared;
 }
+int64_t receiveMs(const JournalRecord& r) { return r.record.time.systemNs / 1'000'000; }
+size_t checkEveryEntry(const fs::path& root) {
+    const JournalReader catalog(root, btc);
+    const auto records = readAll(root);
+    std::map<std::tuple<std::string, uint64_t, uint64_t>, size_t> index;
+    for (size_t i = 0; i < records.size(); ++i) index[{records[i].pos.run, records[i].pos.block, records[i].pos.record}] = i;
+    // Trades and invalidations per record.
+    const auto outputs = [&](JournalReader reader, const JournalRecord* start, int64_t fence) {
+        JournalFeed feed(btc);
+        std::vector<std::vector<std::string>> out(records.size());
+        size_t at = 0;
+        feed.onTrade = [&](const Trade& t) { out[at].push_back("T" + t.trade_id); };
+        feed.onInvalid = [&](int64_t, const std::string& reason) { out[at].push_back("!" + reason); };
+        if (start) EXPECT_TRUE(feed.enterTrades(reader, start->pos, fence).has_value());
+        for (JournalRecord r; reader.next(r);) {
+            at = index.at({r.pos.run, r.pos.block, r.pos.record});
+            feed.apply(r);
+        }
+        return out;
+    };
+    const auto continuous = outputs(JournalReader(catalog, std::nullopt), nullptr, 0);
+    size_t compared = 0;
+    for (size_t s = 1; s < records.size(); ++s)
+        for (size_t f = s + 1; f < records.size(); ++f) {
+            const auto fence = receiveMs(records[f]);
+            if (fence <= receiveMs(records[s])) continue;
+            const auto fresh = outputs(JournalReader(catalog, records[s].pos), &records[s], fence);
+            for (size_t i = s; i < records.size(); ++i)
+                if (receiveMs(records[i]) >= fence)
+                    EXPECT_EQ(fresh[i], continuous[i]) << "s=" << s << " fence=" << fence << " i=" << i;
+            ++compared;
+        }
+    return compared;
+}
 }
 
 TEST(SequenceContinuityTradeEntry, EveryStartBeforeTheWindowDeliversTheWindowsTrades) {
@@ -988,14 +1124,23 @@ TEST(SequenceContinuityTradeEntry, EveryStartBeforeTheWindowDeliversTheWindowsTr
         const fs::path root(temp.path().toStdString());
         const auto down = [](int64_t ms, uint64_t c) { return record(K::TransportDown, ms, "{}", c); };
         const auto up = [](int64_t ms, uint64_t c) { return record(K::TransportUp, ms, "{}", c); };
-        write(root, {record(K::CaptureStarted, 0, "{}", 0), up(1, 1), event('S', 0, 10), event('T', 1, 20),
-            event('H', 2, 30), event('U', 4, 40), event('T', 5, 50), event('H', nullptr, 60), event('T', 6, 70),
-            event('T', 8, 80), event('T', 9, 85), down(90, 1), up(100, 2), event('S', 5, 110, 2), event('T', 6, 120, 2),
-            event('U', 7, 130, 2), down(140, 2), up(150, 3), event('T', 9, 160, 3), event('H', 10, 170, 3),
-            event('S', 11, 180, 3), event('T', 12, 190, 3), event('T', 12, 200, 3), event('T', 13, 210, 3),
-            event('T', 11, 220, 3), event('T', 12, 230, 3), event('H', 13, 240, 3), record(K::CaptureStopped, 250, "{}", 3)},
-            false);
-        EXPECT_GT(checkEveryStart(readAll(root)), 200u);
+        writeSegments(root, {
+            {record(K::CaptureStarted, 0, "{}", 0), up(1, 1), event('S', 0, 10), event('T', 1, 20),
+             event('H', 2, 30), event('U', 4, 40), event('T', 5, 50), event('H', nullptr, 60), event('T', 6, 70),
+             event('T', 8, 80), event('T', 9, 85), down(90, 1)},
+            {up(100, 2), event('S', 5, 110, 2), event('T', 6, 120, 2), event('U', 7, 130, 2), down(140, 2), up(150, 3),
+             event('T', 9, 160, 3), event('H', 10, 170, 3), event('S', 11, 180, 3), event('T', 12, 190, 3),
+             event('T', 12, 200, 3), event('T', 13, 210, 3), event('T', 11, 220, 3), event('T', 12, 230, 3),
+             event('H', 13, 240, 3)},
+            // Review 4: a segment that opens on a lifecycle marker and an
+            // unsequenced frame, then silence; the next trade is a gap.
+            {record(K::ResyncRequested, 245, R"({"product":"BTC-USD","reason":"level2 silent"})", 3),
+             event('H', nullptr, 250, 3), event('T', 20, 400, 3), event('T', 21, 410, 3), event('T', 22, 420, 3)},
+            // One that opens on an unsequenced frame, then silence.
+            {event('H', nullptr, 500, 3), event('T', 30, 600, 3), event('T', 31, 610, 3),
+             record(K::CaptureStopped, 700, "{}", 3)}});
+        EXPECT_GT(checkEveryStart(readAll(root)), 300u);
+        EXPECT_GT(checkEveryEntry(root), 500u);
     }
     {
         SCOPED_TRACE("routed");
@@ -1008,6 +1153,29 @@ TEST(SequenceContinuityTradeEntry, EveryStartBeforeTheWindowDeliversTheWindowsTr
             record(K::CaptureStopped, 70)}, true);
         EXPECT_GT(checkEveryStart(readAll(root)), 20u);
     }
+}
+
+// The trade entry's origin is the later of the last anchoring frame and the
+// last transport-up before the start, and it reads nothing when the start
+// itself settles before the fence.
+TEST(SequenceContinuityTradeEntry, TheOriginIsTheLatestSettlingRecordBeforeTheStart) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    writeSegments(root, {
+        {record(K::CaptureStarted, 0, "{}", 0), record(K::TransportUp, 1), event('S', 0, 10), event('T', 1, 20),
+         event('H', 2, 30)},
+        {record(K::BookInvalidated, 40, R"({"product":"BTC-USD","reason":"x"})"), event('H', nullptr, 50),
+         event('T', 9, 400), record(K::CaptureStopped, 500)}});
+    const auto pos = positions(root);
+    const JournalReader catalog(root, btc);
+    const auto entry = JournalFeed::tradeEntry(catalog, pos[5], day + 400);
+    ASSERT_TRUE(entry);
+    EXPECT_EQ(entry->from, pos[4]); // H2, not the transport-up
+    EXPECT_EQ(entry->at, pos[5]);
+    EXPECT_EQ(entry->files, 2u);
+    EXPECT_FALSE(JournalFeed::tradeEntry(catalog, pos[3], day + 400)); // T1 settles itself
+    EXPECT_FALSE(JournalFeed::tradeEntry(catalog, pos[1], day + 400)); // a transport-up forgets everything
 }
 
 // The decision reaches durable output: a rejected frame ends observation at
@@ -1045,6 +1213,116 @@ TEST(SequenceContinuityRoll, RejectsStopObservationInHmc2) {
         const auto bid = std::find_if(row.entries.begin(), row.entries.end(), [](const auto& e) { return !e.isAsk; });
         ASSERT_NE(bid, row.entries.end());
         EXPECT_NEAR(recording::decodeSize(bid->twapCode, row.header.sizeScale), c.bid, .01);
+    }
+}
+
+// The journal before the entry is gone (its first segment pruned): the entry
+// search starts at the first available record, and the cold roll equals
+// continuous replay from that same record (a gap there, then a repairing snapshot).
+TEST(SequenceContinuityColdEntry, APrunedEarlierSegmentStartsAtTheFirstAvailableRecord) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    auto last = Segments::value_type{event('S', 5, -10000, 1), event('U', 6, -5000, 1)};
+    for (auto r : afterMidnight(1, 7)) last.push_back(r);
+    writeSegments(root / "raw", {
+        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
+         event('S', 0, -49 * minute, 1), event('U', 1, -48 * minute, 1)},
+        {event('U', 2, -40 * minute, 1), event('U', 4, -39 * minute, 1)}, // 4 is a gap, re-anchored
+        last});
+    const auto first = JournalReader(root / "raw", btc).files().front().path;
+    ASSERT_TRUE(fs::remove(first));
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[0]); // U2, the first available record
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[2]);   // S5 continues 4 and repairs
+    EXPECT_EQ(c.cold.at("coldEntry").at("files"), 2);
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 5u);
+}
+
+// Review 4 minor 5: detected journal damage (a missing segment) forgets the
+// direct predecessor in the verifier as journal replay's gapBefore does, so S50
+// after the hole is a baseline in both, not a sequence gap.
+TEST(SequenceContinuityTable, VerifierForgetsThePredecessorAtJournalDamage) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    writeSegments(root, {
+        {record(K::CaptureStarted, 0, "{}", 0), record(K::TransportUp, 1), event('S', 0, 10), event('U', 1, 20)},
+        {event('U', 2, 30)},
+        {event('S', 50, 40), event('U', 51, 50), record(K::CaptureStopped, 60)}});
+    ASSERT_TRUE(fs::remove(JournalReader(root, btc).files().at(1).path));
+    const auto replayed = replay(root);
+    EXPECT_EQ(replayed.trace, "SUSU");
+    EXPECT_EQ(std::accumulate(replayed.rejects.begin(), replayed.rejects.end(), uint64_t{0}), 0u);
+    const auto report = cap::verify(temp.path());
+    const auto& product = report.json.at("products").at(btc);
+    EXPECT_FALSE(report.ok); // the missing segment itself still fails the capture
+    for (const auto& [reason, count] : product.at("sequence_rejects").items()) EXPECT_EQ(count, 0) << reason;
+    EXPECT_EQ(product.at("sequence_gaps"), 0) << product.at("details");
+    EXPECT_EQ(product.at("replayed_l2_events"), 4) << product.at("details");
+}
+
+// Review 4 minor 4: the gate's expected minutes start at the recorder's saved
+// committed watermark, so a resume that restores everything but the minute the
+// anchor carries (pending behind the lateness fence) fails.
+TEST(SequenceContinuityAnchor, GateFailsAResumeThatLosesOnlyTheCarriedMinute) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    write(root / "raw", quarterJournal(), false);
+    RollOptions full{root / "raw", root / "full", btc, day, day + 24 * hour};
+    full.productWriterLease = true;
+    roll(full);
+    const auto copy = root / "dropped";
+    fs::copy(root / "full", copy, fs::copy_options::recursive);
+    gate::dropPendingMinutes(copy / btc / "anchors" / "2027-01-01" / "0030.anchor");
+    const auto checks = gate::checkAnchors(root / "raw", copy, root / "work", btc, day);
+    ASSERT_EQ(checks.size(), 3u);
+    EXPECT_EQ(checks[0].problem, "");
+    EXPECT_EQ(checks[1].problem, "next anchor differs: 0030.anchor"); // its resume writes the real one
+    EXPECT_EQ(checks[2].problem.rfind("quarter minutes differ", 0), 0u) << checks[2].problem;
+}
+
+// Deployment: the deploy verifier reads "Roller anchor fallback product=" as a
+// serving-writer retry (_private/tools/agent/deploy-runtime.sh, its milestone
+// pattern restated below). The comparison oracle's fallback must not match it;
+// the serving writer's line stays exactly as it was.
+TEST(SequenceContinuityAnchor, OracleAnchorFallbackIsNotAServingRetry) {
+    const std::regex milestone(
+        R"(^(Roller (started|writer open|writer healthy|anchor fallback) product=|Candle history ready symbol=|Flow grid ready: symbol=)[^[:space:]]+)");
+    static std::vector<std::string> logged;
+    for (const bool oracle : {false, true}) {
+        SCOPED_TRACE(oracle ? "oracle" : "serving");
+        QTemporaryDir temp;
+        ASSERT_TRUE(temp.isValid());
+        const fs::path root(temp.path().toStdString());
+        write(root / "raw", quarterJournal(), false);
+        RollOptions o{root / "raw", root / "out", btc, day, oracle ? day + hour : day + 24 * hour};
+        o.productWriterLease = !oracle;
+        o.allowGrowingEnd = oracle;
+        o.nextRecord = [n = 0](JournalReader& r, JournalRecord& j) mutable { return ++n <= 36 && r.next(j); };
+        roll(o);
+        downgradeAnchors(o.outputRoot);
+        o.nextRecord = {};
+        logged.clear();
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& m) {
+            logged.push_back(m.toStdString());
+        });
+        const auto report = roll(o);
+        qInstallMessageHandler(previous);
+        EXPECT_NE(report.at("days")[0].value("anchorRejection", "").find("feed anchor version/product mismatch"),
+                  std::string::npos) << report;
+        const auto line = std::string(oracle ? "Roller oracle anchor fallback" : "Roller anchor fallback") +
+            " product=BTC-USD dayMs=" + std::to_string(day) + " reason=";
+        EXPECT_EQ(std::count_if(logged.begin(), logged.end(), [&](const std::string& m) { return m.rfind(line, 0) == 0; }), 1)
+            << ::testing::PrintToString(logged);
+        const auto milestones = std::count_if(logged.begin(), logged.end(), [&](const std::string& m) {
+            return std::regex_search(m, milestone);
+        });
+        EXPECT_EQ(milestones, oracle ? 0 : 1);
     }
 }
 } // namespace

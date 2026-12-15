@@ -741,8 +741,12 @@ Not measured: an event should take 15-20 bytes, so 500 a day is about 9 KB.
    the day's HMC2 near grid. Its journal fallback enters the journal through the roller's own cold entry
    (`JournalFeed::coldEntry`: same snapshot, same sequence decisions), then takes the first snapshot that
    replay delivers through next midnight plus the recorder's 2 s lateness tail. Bounded trade replays
-   (1 s windows, the trade history query, sealed hours) start fresh at their warm-up record: trade delivery
-   depends only on the connection and the sequence predecessor, so the window is exact (`JournalFeed.hpp`).
+   (1 s windows, the trade history query, sealed hours) start fresh at their warm-up record. Trade delivery
+   depends only on the connection and the sequence predecessor, so a fresh feed decides like continuous replay
+   after its first settling record (a sequenced frame or a transport-up; a receipt is not one).
+   `JournalFeed::tradeEntry` checks that such a record is received before the window opens, and otherwise
+   primes the feed from the latest one before the start, so every record received in the window is exact.
+   Routed v2 days keep the base start (their rules are unchanged). Coverage comes from the same decisions.
    The normal Coinbase roller can scan farther while it has no grid (`Roller.cpp:660-661,715-716`);
    the fallback deliberately refuses that unbounded search. Within the accepted prefix it uses the same
    anchor and first usable snapshot; HMC2 remains authoritative even when its grid was found later.

@@ -15,7 +15,6 @@ const char* SequenceContinuity::name(Reason r) {
     case Reason::Duplicate: return "duplicate";
     case Reason::Regression: return "regression";
     case Reason::ReceiptGap: return "receipt_gap";
-    case Reason::ReceiptMismatch: return "receipt_mismatch";
     }
     return "unknown";
 }
@@ -28,7 +27,8 @@ SequenceContinuity::Field SequenceContinuity::Field::signedInteger(int64_t v) {
 SequenceContinuity::Field SequenceContinuity::Field::of(const nlohmann::json& envelope) {
     if (!envelope.is_object()) return notInteger();
     const auto it = envelope.find("sequence_num");
-    if (it == envelope.end() || it->is_null()) return absent();
+    if (it == envelope.end()) return absent();
+    if (it->is_null()) return null();
     if (it->is_number_unsigned()) return integer(it->get<uint64_t>());
     if (it->is_number_integer()) return signedInteger(it->get<int64_t>());
     return notInteger();
@@ -51,16 +51,9 @@ SequenceContinuity::FrameKind SequenceContinuity::kindOf(const nlohmann::json& e
     return FrameKind::Other;
 }
 
-SequenceContinuity::Receipt SequenceContinuity::Receipt::of(const nlohmann::json& j) {
-    const auto field = [&](const char* key) -> std::optional<uint64_t> {
-        if (!j.is_object()) return {};
-        const auto it = j.find(key);
-        if (it == j.end() || !it->is_number_unsigned()) return {};
-        return it->get<uint64_t>();
-    };
-    const auto first = field("first_seq"), last = field("last_seq"), count = field("count"), gaps = field("sequence_gaps");
-    if (!first || !last || !count || !gaps) return {1, 0, 0, 0};
-    return {*first, *last, *count, *gaps};
+bool SequenceContinuity::anchors(Field f, Stream stream) {
+    if (f.type != Field::Type::Integer || f.negative) return false;
+    return stream == Stream::Direct ? f.value <= MaxSequence : f.value < uint64_t(INT64_MAX);
 }
 
 void SequenceContinuity::connectionStart() {
@@ -73,12 +66,8 @@ void SequenceContinuity::boundary() {
 }
 
 void SequenceContinuity::restore(const State& s) {
-    const bool batch = s.batchFirst.has_value();
-    if ((s.predecessor && *s.predecessor > MaxSequence) ||
-        (s.nextReceipt && *s.nextReceipt > MaxSequence + 1) ||
-        batch != s.batchLast.has_value() ||
-        (batch && (*s.batchFirst > *s.batchLast || *s.batchLast > MaxSequence || !s.predecessor)) ||
-        (s.sawConnectionStart && s.predecessor))
+    // A routed predecessor may exceed 2^53 (rule 5); nothing reaches INT64_MAX.
+    if ((s.predecessor && *s.predecessor >= uint64_t(INT64_MAX)) || (s.sawConnectionStart && s.predecessor))
         throw std::invalid_argument("invalid sequence continuity state");
     state_ = s;
 }
@@ -101,65 +90,52 @@ SequenceContinuity::Result SequenceContinuity::reject(Reason reason, std::option
     return {Decision::Reject, reason, false};
 }
 
-SequenceContinuity::Result SequenceContinuity::frame(Field field, FrameKind kind, Stream stream) {
-    if (field.type == Field::Type::Absent) return reject(Reason::Missing, {});
+SequenceContinuity::Result SequenceContinuity::routed(Field field, FrameKind kind) {
+    auto& s = state_;
+    if (field.type == Field::Type::Absent) {
+        if (kind == FrameKind::Snapshot) s.needsSnapshot = false;
+        return {};
+    }
+    if (field.type == Field::Type::Null) return reject(Reason::Missing, {});
     if (field.type == Field::Type::NotInteger) return reject(Reason::Malformed, {});
-    if (field.negative || field.value > MaxSequence) return reject(Reason::OutOfDomain, {});
+    if (!anchors(field, Stream::Routed)) return reject(Reason::OutOfDomain, {});
+    const auto value = field.value;
+    if (s.predecessor && value <= *s.predecessor)
+        return reject(value == *s.predecessor ? Reason::Duplicate : Reason::Regression, value);
+    if (kind == FrameKind::Snapshot) s.needsSnapshot = false;
+    s.predecessor = value;
+    s.sawConnectionStart = false;
+    return {};
+}
+
+SequenceContinuity::Result SequenceContinuity::frame(Field field, FrameKind kind, Stream stream) {
+    if (stream == Stream::Routed) return routed(field, kind);
+    if (field.type == Field::Type::Absent || field.type == Field::Type::Null) return reject(Reason::Missing, {});
+    if (field.type == Field::Type::NotInteger) return reject(Reason::Malformed, {});
+    if (!anchors(field, Stream::Direct)) return reject(Reason::OutOfDomain, {});
     const auto value = field.value;
     auto& s = state_;
     Result result;
     if (!s.predecessor) {
         if (!s.sawConnectionStart) result.decision = Decision::AcceptBaseline;
-        else if (stream == Stream::Direct) {
-            if (kind != FrameKind::Snapshot) {
-                result = {Decision::AcceptBaseline, Reason::None, true};
-                ++unanchoredStarts_;
-            } else if (value != 0) {
-                result.decision = Decision::AcceptBaseline;
-            }
+        else if (kind != FrameKind::Snapshot) {
+            result = {Decision::AcceptBaseline, Reason::None, true};
+            ++unanchoredStarts_;
+        } else if (value != 0) {
+            result.decision = Decision::AcceptBaseline;
         }
-        // A routed stream's first frame after a start is proved by its receipt.
-    } else if (stream == Stream::Direct) {
+    } else if (value != *s.predecessor + 1) {
         const auto previous = *s.predecessor;
-        if (value != previous + 1)
-            return reject(value == previous ? Reason::Duplicate : value < previous ? Reason::Regression : Reason::Gap, value);
-    } else {
-        const auto previous = *s.predecessor;
-        if (value <= previous) return reject(value == previous ? Reason::Duplicate : Reason::Regression, value);
+        return reject(value == previous ? Reason::Duplicate : value < previous ? Reason::Regression : Reason::Gap, value);
     }
     if (kind == FrameKind::Snapshot) s.needsSnapshot = false;
-    if (stream == Stream::Routed) {
-        // Receipt state exists only on routed streams: after a start the first
-        // receipt must begin at 0. The batch keeps its extrema, so a rejected
-        // regression inside it cannot hide a frame outside the receipt.
-        if (s.sawConnectionStart) s.nextReceipt = 0;
-        s.batchFirst = std::min(s.batchFirst.value_or(value), value);
-        s.batchLast = std::max(s.batchLast.value_or(value), value);
-    }
     s.predecessor = value;
     s.sawConnectionStart = false;
     return result;
 }
 
-SequenceContinuity::Result SequenceContinuity::receipt(const Receipt& r) {
-    auto& s = state_;
-    Reason reason = Reason::None;
-    const auto expected = s.nextReceipt ? s.nextReceipt : s.sawConnectionStart ? std::optional<uint64_t>(0) : std::nullopt;
-    if (r.gaps != 0 || (expected && r.first != *expected)) reason = Reason::ReceiptGap;
-    else if (r.last < r.first || r.last > MaxSequence || r.count != r.last - r.first + 1 ||
-             (s.batchFirst && (*s.batchFirst < r.first || *s.batchLast > r.last)))
-        reason = Reason::ReceiptMismatch;
-    s.batchFirst.reset(); s.batchLast.reset();
-    if (r.last >= r.first && r.last <= MaxSequence) {
-        s.nextReceipt = r.last + 1;
-        if (!s.predecessor || *s.predecessor < r.last) {
-            s.predecessor = r.last;
-            s.sawConnectionStart = false;
-        }
-    } else {
-        s.nextReceipt.reset();
-    }
-    if (reason != Reason::None) return reject(reason, {});
+SequenceContinuity::Result SequenceContinuity::receipt(uint64_t sequenceGaps) {
+    if (sequenceGaps != 0) return reject(Reason::ReceiptGap, {});
     return {};
 }
 

@@ -451,10 +451,13 @@ std::vector<flow::FlowBar> buildRun(const FlowStore::Options &options, const std
                                     int64_t timeframe = Minute, bool *partial = nullptr,
                                     const roller::JournalReader *catalog = nullptr) {
     checkStop(stop);
-    // A trade consumer starts fresh at its warm-up record (JournalFeed header).
+    // A trade consumer starts fresh at its warm-up record and settles before
+    // the window (JournalFeed::tradeEntry).
     roller::JournalReader reader = catalog ? roller::JournalReader(*catalog, start) :
         roller::JournalReader(options.journalRoot, symbol, start);
     roller::JournalFeed feed(symbol);
+    if (!feed.enterTrades(reader, start, first, [&] { return stop.stop_requested(); }))
+        throw Cancelled{};
     flow::FlowBarBuilder builder(timeframe, scales.nativeTick, scales.priceScale, scales.baseScale, scales.quoteScale);
     int64_t firstReceive = INT64_MAX, lastReceive = 0;
     bool coverageLost = false;
@@ -1557,6 +1560,8 @@ FlowStore::TradeWindow FlowStore::readTrades(const std::string &symbol, int64_t 
         } catch (const NotReady&) { result.partial = true; }
         roller::JournalReader reader(*catalog, *start);
         roller::JournalFeed feed(symbol);
+        if (!feed.enterTrades(reader, *start, from, [&] { return stop.stop_requested(); }))
+            throw Cancelled{};
         std::optional<int64_t> firstGapMs;
         feed.onInvalid = [&](int64_t ms, const std::string&) {
             if (ms > from && ms < to + TradeTail) {

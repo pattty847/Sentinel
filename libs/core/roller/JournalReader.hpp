@@ -108,6 +108,8 @@ public:
     // usual gap rules (its first record is marked gapBefore like any reader
     // start) but reporting no corruption: a speculative probe, not a replay.
     static JournalReader atFile(const JournalReader& catalog, size_t file);
+    // The same quiet cursor at a record position of the catalog.
+    static JournalReader quietAt(const JournalReader& catalog, const JournalPos& start);
     // A Kalshi orderbook snapshot of `product` (no sequence state to judge).
     static bool kalshiSnapshot(const capture::Record& r, const std::string& product);
     bool next(JournalRecord& out);

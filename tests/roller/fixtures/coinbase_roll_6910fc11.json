@@ -1,6 +1,6 @@
 {
   "base": "6910fc11",
-  "capture": "Unmodified base mac-clang sentinel-roll, anchors enabled, both checked-in captures; SHA-256 of complete files, no normalization. HMC2 and roller.json are the base bytes; anchor hashes are regenerated for the Coinbase feed state version 3 (sequence validator state, without cross-connection start memory).",
+  "capture": "Unmodified base mac-clang sentinel-roll, anchors enabled, both checked-in captures; SHA-256 of complete files, no normalization. HMC2 and roller.json are the base bytes; anchor hashes are regenerated for the Coinbase feed state version 3 (sequence validator state: predecessor, connection start, snapshot need).",
   "runs": [
     {
       "fixture": "btc-prefix.rawl2",
@@ -19,10 +19,10 @@
       "to": "2026-10-01T16:00:00Z",
       "configHash": 18293455670244139256,
       "sha256": {
-        "BTC-USD/anchors/2026-10-01/1500.anchor": "82c8e90e0610dd1e8fa2232f654f61fc44a41597826d7f29773c14fa6c58c726",
-        "BTC-USD/anchors/2026-10-01/1515.anchor": "4b3f703cef39607babc64ceeb1feca7eff58c21f0b67f6bc1e2165e54264f34f",
-        "BTC-USD/anchors/2026-10-01/1530.anchor": "9542e5fe4a3c2deae7f466c7224aa42de6f51e7c9fb537e20b3717920947c496",
-        "BTC-USD/anchors/2026-10-01/1545.anchor": "d51617b5fd7918d03ab9c8f0400f97d281c642eb07f6ad0273e88cecb2b1280c",
+        "BTC-USD/anchors/2026-10-01/1500.anchor": "ad96a9c3618eacb445eb70cac5d4b9904efc708d17ff8fb3046152206229db1f",
+        "BTC-USD/anchors/2026-10-01/1515.anchor": "c7cc4c78d16989b6d2ec744826d538fe9ae25656041a6a88d93c5cf21bd1dd1a",
+        "BTC-USD/anchors/2026-10-01/1530.anchor": "ab194159f7e6fe94a81c8d9844be5da034cd6820d6194c0797226cd94ffbe96b",
+        "BTC-USD/anchors/2026-10-01/1545.anchor": "141f30a72cb004ffa57136709ecb1ff531c76faef36c25f3cb0950e5c3e8d3cc",
         "BTC-USD/deep-3600000/2026-10-01.hmc2": "512038ad1e690956439ac99d28d76e4fb70b21168eae1112bd0d277b368cba80",
         "BTC-USD/deep-60000/2026-10-01.hmc2": "cacddbf1443d549d0274ec7f385fe346bfebf5aeb6dc1c7e20b49ef7949a9d48",
         "BTC-USD/near-60000/2026-10-01.hmc2": "8edd26cee7b1cb4ed8f16793e0b08599a98dd5011619d71b9839874a890965f7",

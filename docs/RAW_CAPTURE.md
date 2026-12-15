@@ -315,13 +315,18 @@ for the current bounded frame. V1 does no routing SHA-256 or destination sorting
 a cheap channel peek selects the trade SAX path or one reusable DOM parse for L2
 and other envelopes. Missing channels retain `<unclassified>`; a payload that is
 not a JSON object fails before sequence accounting and does not increment
-`unsequenced_frames`. Every other frame and every receipt is judged by the shared
+`unsequenced_frames`. Every other v1 frame is judged by the shared
 `marketdata::SequenceContinuity` validator (rules in `docs/MARKETDATA.md`); its
 only verifier action on a reject is to fail the run with the reason and keep
 counting. `sequence_rejects` counts each reason; missing, malformed and
 out-of-domain values count as `unsequenced_frames`, the others as
 `sequence_gaps`. `unanchored_starts` counts connections whose first sequence frame is not a snapshot.
 Only a snapshot the validator accepts as a repair makes the replayed book valid.
+Detected journal damage (a missing segment or block, a torn or unindexed tail
+before the run's next file) forgets the predecessor, as journal replay does.
+Routed v2 runs are historical and keep the verifier's own checks: each receipt
+continues the previous one, its count matches its range and it reports no gaps,
+and frames increase within a receipt batch.
 
 ### Observed feed omissions (archive audit, 2026-10-02 UTC)
 

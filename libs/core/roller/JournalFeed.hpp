@@ -63,18 +63,20 @@ public:
     // Applies a record with every callback, the trade-id window and logging
     // muted: cold entry replay before the entry point, whose output is discarded.
     void prime(const JournalRecord& input);
-    // Trade delivery depends only on the connection and the predecessor; a
-    // trade consumer may start at any frame. Precisely: a frame's trades are
-    // delivered when its own sequence decision accepts them (and the trade-id
-    // window has not seen them); that decision reads only the predecessor and
-    // whether a connection start is pending, never the withheld book, the
-    // unanchored flag or receipt state. A fresh feed adopts the predecessor at
-    // its first in-domain integer frame, and a reject re-anchors there too, so
-    // from the frame after that one its trade decisions equal continuous
-    // replay's. Trade-only consumers (FlowStore trade replays, the candle
-    // restore) therefore start fresh at a warm-up record before their window
-    // (SequenceContinuityTradeEntry tests). Receipt checks after a routed start
-    // can differ for the first receipt; they mark coverage, not trades.
+    // Trade delivery depends only on the connection and the predecessor: a
+    // frame's trades are delivered when its own sequence decision accepts them
+    // (and the trade-id window has not seen them); that decision reads only the
+    // predecessor and whether a connection start is pending, never the withheld
+    // book, the unanchored flag or a receipt (receipts never move the
+    // predecessor). So a fresh feed decides every record exactly as continuous
+    // replay once it has applied a settling record: a transport-up, a journal
+    // boundary after its first record, or a Coinbase frame whose sequence
+    // anchors (SequenceContinuity::anchors; accepted or rejected, the
+    // predecessor is then its value). Only the records up to and including the
+    // first settling one can differ. Trade-only consumers (FlowStore trade
+    // replays and sealed hours, the candle restore) start fresh at their
+    // warm-up record and use tradeEntry() so that this happens before their
+    // window (SequenceContinuityTradeEntry tests).
     //
     // Book consumers (the roller's snapshot fallback, FlowStore's grid
     // fallback) need the whole state at their entry snapshot. No sequence state
@@ -104,6 +106,24 @@ public:
     // Nullopt when there is none. Throws EntryCancelled.
     static std::optional<Entry> coldEntry(const JournalReader& catalog, int64_t receiveMs,
                                           const std::function<bool()>& cancelled = {});
+    // A trade consumer starting fresh at `start` (its warm-up record) whose
+    // window opens at receive time fenceMs. Nullopt: a settling record lies in
+    // [start, the first record received at or after fenceMs), so every record
+    // received from fenceMs on is decided exactly as continuous replay (the
+    // base start; normally `start` itself, a sequenced frame). Otherwise the
+    // records to prime first: from the latest settling record before `start`
+    // (or the start of its chain) to at = start, the later of the last
+    // anchoring frame and the last transport-up or boundary. Routed (v2) and
+    // Kalshi starts keep their base start (nullopt). Throws EntryCancelled.
+    static std::optional<Entry> tradeEntry(const JournalReader& catalog, const JournalPos& start, int64_t fenceMs,
+                                           const std::function<bool()>& cancelled = {});
+    // A trade consumer's entry: `reader` is a fresh cursor at `start` (nothing
+    // read yet, or `start` read and handed back to the caller). When tradeEntry
+    // asks for it, replaces `reader` by a cursor that primed this feed up to
+    // `start`, with `start` put back as its next record. Returns whether it
+    // primed; nullopt when cancelled.
+    std::optional<bool> enterTrades(JournalReader& reader, const JournalPos& start, int64_t fenceMs,
+                                    const std::function<bool()>& cancelled = {});
     // Reads `reader` (positioned at entry.from) through prime() until entry.at,
     // which is put back as the next record. Primed records; nullopt when
     // cancelled before reaching it.

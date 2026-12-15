@@ -510,6 +510,7 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
     std::optional<roller::JournalPos> first, last;
     int64_t watermark = INT64_MIN, firstReceive = INT64_MAX;
     bool partial = false;
+    uint64_t skippedDamage = 0;
     feed.onInvalid = [&](int64_t ms, const std::string &) { if (ms >= hour && ms < hour + Hour) partial = true; };
     feed.onTrade = [&](const ::Trade &value) {
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(value.timestamp.time_since_epoch()).count();
@@ -530,7 +531,16 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
         check(stop);
         const auto receive = input.record.time.systemNs / 1'000'000;
         if (!first && receive < warmup) continue;
-        if (!first) { first = input.pos; firstReceive = receive; }
+        if (!first) {
+            // A fresh trade feed settles before the hour (JournalFeed::tradeEntry);
+            // records primed before `first` are not part of the scan's source.
+            // Damage already seen in the skipped prefix still fails the hour.
+            skippedDamage = reader.damaged();
+            const auto primed = feed.enterTrades(reader, input.pos, hour, [&] { return stop.stop_requested(); });
+            if (!primed) throw Cancelled{};
+            if (*primed && !reader.next(input)) throw std::logic_error("trade entry lost its start record");
+            first = input.pos; firstReceive = receive;
+        }
         if (receive < watermark) ++out.regressions;
         watermark = std::max(watermark, receive);
         feed.apply(input);
@@ -539,7 +549,7 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
     }
     check(stop);
     if (!last) return {};
-    if (reader.damaged()) throw std::runtime_error("damaged RAWL2 hour scan");
+    if (skippedDamage || reader.damaged()) throw std::runtime_error("damaged RAWL2 hour scan");
     out.rejected = uint32_t(builder.rejectedCount());
     partial |= out.rejected != 0 || firstReceive > hour;
     std::vector<chunks::CoverageRun> coverage;

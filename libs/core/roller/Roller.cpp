@@ -568,9 +568,12 @@ json roll(const RollOptions& o) {
             break;
         }
         if (!reader) {
+            // The deploy verifier counts "Roller anchor fallback product=" lines
+            // as serving-writer retries; the comparison oracle (the only
+            // growing-end roll) must not look like one.
             if (dayReport.contains("anchorRejection"))
-                sLog_Warning("Roller anchor fallback product=" << o.product << " dayMs=" << day
-                    << " reason=" << dayReport.at("anchorRejection").get<std::string>());
+                sLog_Warning((o.allowGrowingEnd ? "Roller oracle anchor fallback product=" : "Roller anchor fallback product=")
+                    << o.product << " dayMs=" << day << " reason=" << dayReport.at("anchorRejection").get<std::string>());
             if (checkpoint) {
                 JournalReader check(o.journalRoot,o.product,checkpoint);
                 JournalRecord saved;

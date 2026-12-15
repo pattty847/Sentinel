@@ -2,6 +2,7 @@
 #include "roller/AnchorStore.hpp"
 #include "roller/Roller.hpp"
 #include "servermodel/Hmc2Store.hpp"
+#include "Crc32.hpp"
 #include <QDateTime>
 #include <QTimeZone>
 #include <fstream>
@@ -17,6 +18,25 @@ std::string bytes(const fs::path& p) {
 }
 std::string name(int64_t ms, const char* format) {
     return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC).toString(format).toStdString();
+}
+// The recorder section: CBOR followed by its CRC-32 (BookRecorder::exportState).
+json recorderState(const ReplayAnchor& a) {
+    const auto& b = a.recorder.bytes;
+    if (b.size() < 5) throw std::runtime_error("anchor recorder state too short");
+    return json::from_cbor(b.begin(), b.end() - 4);
+}
+// Where the resume's expected minutes start: the anchor's boundary, or earlier
+// when the recorder saved minutes it had not committed yet (its committed
+// watermark, and the pending minutes awaiting the lateness fence). The resume
+// must write those minutes too.
+int64_t expectedFrom(const ReplayAnchor& a, const std::string& product, const std::string& layer) {
+    int64_t from = a.boundaryMs;
+    const auto state = recorderState(a);
+    const auto& symbol = state.at("symbols").at(product);
+    from = std::min(from, symbol.at("minuteThroughMs").get<int64_t>());
+    for (const auto& r : symbol.at("pending"))
+        if (r.at("header").at("layer") == layer) from = std::min(from, r.at("bucketStartMs").get<int64_t>());
+    return std::max(from, a.identity.fromMs);
 }
 void rewrite(const fs::path& file, const ReplayAnchor& a) {
     const auto encoded = AnchorStore::encode(a);
@@ -79,12 +99,14 @@ std::vector<AnchorCheck> checkAnchors(const fs::path& journal, const fs::path& c
                 if (fs::exists(mine) && bytes(mine) != bytes(theirs)) throw std::runtime_error("next anchor differs: " + name);
             }
             // Expected minutes come from the continuous roll: the anchor's whole
-            // quarter, or everything from the anchor on when the resume ran out.
+            // quarter, or everything from the anchor on when the resume ran out,
+            // from the anchor's own uncommitted minutes on.
             const auto expectedTo = stopped ? std::min(following, a.identity.toMs) : a.identity.toMs;
             for (const auto* layer : {"near", "deep"}) {
+                const auto from = expectedFrom(a, product, layer);
                 const auto expected = recording::Hmc2Store::readRange(continuous, product, layer, Minute,
-                                                                      a.boundaryMs, expectedTo).size();
-                const auto window = diff(work, continuous, product, layer, a.boundaryMs, expectedTo, Minute, true);
+                                                                      from, expectedTo).size();
+                const auto window = diff(work, continuous, product, layer, from, expectedTo, Minute, true);
                 if (window.at("mismatching").get<uint64_t>() || window.at("matching").get<uint64_t>() != expected)
                     throw std::runtime_error(std::string("quarter minutes differ layer=") + layer + " expected=" +
                         std::to_string(expected) + " matching=" + window.at("matching").dump() +
@@ -122,6 +144,19 @@ void flipLastByte(const fs::path& anchor) {
     if (b.empty()) throw std::runtime_error("empty anchor");
     b.back() = char(b.back() ^ 0x01);
     std::ofstream(anchor, std::ios::binary | std::ios::trunc).write(b.data(), std::streamsize(b.size()));
+}
+void dropPendingMinutes(const fs::path& anchor) {
+    auto a = AnchorStore::load(anchor);
+    auto state = recorderState(a);
+    for (auto& [name, symbol] : state.at("symbols").items()) {
+        if (symbol.at("pending").empty()) throw std::runtime_error("anchor has no pending minute");
+        symbol["pending"] = json::array();
+    }
+    auto bytes = json::to_cbor(state);
+    const auto crc = sentinel::crc32(bytes.data(), bytes.size());
+    for (unsigned i = 0; i < 4; ++i) bytes.push_back(uint8_t(crc >> (i * 8)));
+    a.recorder.bytes = std::move(bytes);
+    rewrite(anchor, a);
 }
 void shiftPredecessor(const fs::path& anchor, int64_t delta) {
     auto a = AnchorStore::load(anchor);
