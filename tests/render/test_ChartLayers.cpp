@@ -2400,7 +2400,7 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
     for (int i = 0; i <= 12; ++i) {
         auto& bar = source.bars[i * 1000].bar;
         bar.startMs = i * 1000; bar.timeframeMs = 1000; bar.baseScale = 100;
-        bar.delta = delta(i); bar.buyVol = std::max(0LL, bar.delta); bar.sellVol = std::max(0LL, -bar.delta);
+        bar.delta = delta(i); bar.buyVol = std::max<int64_t>(0, bar.delta); bar.sellVol = std::max<int64_t>(0, -bar.delta);
     }
     auto frame = footprintChartFrame(); frame.context.surfaceBounds = {0, 0, 1200, 180};
     frame.context.raster.colPxF = 90; frame.context.raster.leftF = 0;
