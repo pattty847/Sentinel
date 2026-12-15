@@ -3,6 +3,7 @@
 #include "CaptureFanout.hpp"
 #include "CaptureSession.hpp"
 #include "CaptureVerifier.hpp"
+#include "LogString.hpp"
 #include "SentinelLogging.hpp"
 #include "Version.hpp"
 #include "marketdata/MarketDataFeeds.hpp"
@@ -20,7 +21,9 @@
 #include <algorithm>
 #include <csignal>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
+#include <thread>
 
 namespace sentinel::capture {
 namespace {
@@ -32,7 +35,56 @@ uint32_t number(const QCommandLineParser& parser, const QString& option, uint32_
     if (!ok || value < min || value > max) throw std::runtime_error("invalid --" + option.toStdString());
     return static_cast<uint32_t>(value);
 }
+
+// launchd can start capture before Wi-Fi and DNS are up (power cut 2026-12-15:
+// three exits into the 30 s restart throttle). A transient metadata failure is
+// retried here every 2 s; an HTTP 4xx or invalid body still fails fast. The
+// product locks are already held, so a second capture cannot start meanwhile;
+// no segment opens before metadata succeeds. Returns nullopt on SIGTERM/SIGINT:
+// a fetch in flight is not interrupted (its 10 s REST deadline bounds the stop),
+// but a stop that arrived during it wins over whatever it returned.
+std::optional<ProductMetadataResult> fetchWhenOnline(const std::string& symbol,
+                                                     const std::function<ProductMetadataResult()>& fetch,
+                                                     const ApplicationDependencies& dependencies) {
+    using namespace std::chrono;
+    constexpr auto retry = 2s;
+    const auto now = [&] { return dependencies.now ? dependencies.now() : steady_clock::now(); };
+    const auto pause = [&](milliseconds interval) {
+        if (dependencies.pause) return dependencies.pause(interval);
+        for (const auto until = steady_clock::now() + interval; !stopSignal && steady_clock::now() < until;)
+            std::this_thread::sleep_for(50ms);
+    };
+    const auto stopped = [&] {
+        if (stopSignal) sLog_App("Capture stopped while waiting for the network: signal=" << stopSignal << " product=" << symbol);
+        return stopSignal != 0;
+    };
+    const auto started = now();
+    std::optional<steady_clock::time_point> lastLog;
+    for (;;) {
+        auto metadata = fetch();
+        if (stopped()) return std::nullopt;
+        const auto waitedMs = duration_cast<milliseconds>(now() - started).count();
+        if (metadata.ok) {
+            if (lastLog) sLog_App("Capture network is up: product=" << symbol << " waitedMs=" << waitedMs);
+            return metadata;
+        }
+        if (!metadata.transient)
+            throw std::runtime_error("product metadata fetch failed (no connection opened): " + symbol + ": " + metadata.error);
+        if (!lastLog || now() - *lastLog >= 1min) {
+            sLog_Warning("Capture " << (lastLog ? "still " : "") << "waiting for the network: product=" << symbol
+                         << " waitedMs=" << waitedMs << " retryMs=" << milliseconds(retry).count()
+                         << " error=" << sentinel::logging::logString(metadata.error, 256));
+            lastLog = now();
+        }
+        pause(retry);
+        if (stopped()) return std::nullopt;
+    }
+}
 } // namespace
+
+ProductMetadataResult fetchCaptureMetadata(CoinbaseRestClient& rest, const std::string& symbol) {
+    return rest.fetchProductMetadata(symbol, false);
+}
 
 int runApplication(QCoreApplication& app) {
     return runApplication(app, {});
@@ -121,9 +173,11 @@ int runApplication(QCoreApplication& app, const ApplicationDependencies& depende
     CoinbaseRestClient rest(auth, "api.coinbase.com", "443", mdc.sslCaBundle);
     std::vector<ProductCapture> products;
     for (const auto& symbol : symbols) {
-        const auto metadata = dependencies.fetchMetadata ? dependencies.fetchMetadata(rest, symbol) :
-                                                       rest.fetchProductMetadata(symbol);
-        if (!metadata.ok) throw std::runtime_error("product metadata fetch failed (no connection opened): " + symbol + ": " + metadata.error);
+        const auto online = fetchWhenOnline(symbol, [&] {
+            return dependencies.fetchMetadata ? dependencies.fetchMetadata(rest, symbol) : fetchCaptureMetadata(rest, symbol);
+        }, dependencies);
+        if (!online) return 0;
+        const auto& metadata = *online;
         DecimalGrid quote(metadata.quoteIncrement), base(metadata.baseIncrement);
         if (stopSignal) return 0;
         const auto fetched = Stamp::now();

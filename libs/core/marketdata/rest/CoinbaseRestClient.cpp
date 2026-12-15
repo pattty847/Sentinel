@@ -115,12 +115,16 @@ CoinbaseRestClient::CoinbaseRestClient(Authenticator& auth,
 
 CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
     const std::string& publicPath, const std::string& privatePath,
-    const std::string& query, const char* label) const {
+    const std::string& query, const char* label, bool logFailures) const {
     JsonResult result;
     const auto deadline = std::chrono::steady_clock::now() + m_requestTimeout;
     const char* stage = "DNS resolve";
+    // True while a network step runs: its exception is transient. Local setup,
+    // auth signing and body parsing throw permanent errors.
+    bool network = true;
     try {
         const auto endpoints = resolveBefore(m_host, m_port, deadline);
+        network = false;
         net::io_context ioc;
         ssl::context ctx{ssl::context::tlsv12_client};
         ctx.set_default_verify_paths();
@@ -137,6 +141,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         // Synchronous facade, asynchronous transport: tcp_stream expiry does not
         // apply to sync connect/handshake/read. Never reset the total deadline.
         const auto await = [&](auto initiate) {
+            network = true;
             if (std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("REST request deadline exceeded");
             bool done = false;
@@ -158,6 +163,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
             if (operationError == beast::error::timeout || std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("REST request deadline exceeded");
             if (operationError) throw beast::system_error(operationError);
+            network = false;
         };
         stage = "connect";
         await([&](auto complete) { transport.async_connect(endpoints, std::move(complete)); });
@@ -178,6 +184,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         auto doRequest = [&](bool usePublic) -> std::optional<nlohmann::json> {
             const std::string path = usePublic ? publicPath : privatePath;
             const std::string target = path + query;
+            result.transient = false; // classify each response alone (auth fallback)
 
             http::request<http::string_body> req{http::verb::get, target, 11};
             req.set(http::field::host, m_host);
@@ -209,6 +216,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
                     oss << " | " << body;
                 }
                 result.error = oss.str();
+                result.transient = res.result_int() >= 500;
                 return std::nullopt;
             }
 
@@ -230,7 +238,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         }
 
         if (!jsonOpt) {
-            sLog_Warning("REST " << label << " failed: product=" << publicPath << " error=" << result.error);
+            if (logFailures) sLog_Warning("REST " << label << " failed: product=" << publicPath << " error=" << result.error);
             return result;
         }
 
@@ -239,20 +247,22 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         return result;
     } catch (const std::exception& e) {
         result.error = std::string(stage) + ": " + sentinel::util::wireErrorText(e);
-        sLog_Warning("REST " << label << " failed: path=" << publicPath << " error=" << result.error);
+        result.transient = network;
+        if (logFailures) sLog_Warning("REST " << label << " failed: path=" << publicPath << " error=" << result.error);
         return result;
     }
 }
 
-ProductMetadataResult CoinbaseRestClient::fetchProductMetadata(const std::string& productId) const {
+ProductMetadataResult CoinbaseRestClient::fetchProductMetadata(const std::string& productId, bool logFailures) const {
     ProductMetadataResult result;
     if (productId.empty() || productId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos) {
         result.error = "invalid product_id";
         return result;
     }
     auto response = requestJson("/api/v3/brokerage/market/products/" + productId,
-                               "/api/v3/brokerage/products/" + productId, {}, "product metadata");
+                               "/api/v3/brokerage/products/" + productId, {}, "product metadata", logFailures);
     result.error = response.error;
+    result.transient = response.transient;
     if (!response.ok) return result;
     try {
         if (response.body.at("product_id").get<std::string>() != productId)
