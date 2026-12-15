@@ -76,7 +76,9 @@ public:
                                           const std::string& granularity,
                                           int limit) const;
 
-    ProductMetadataResult fetchProductMetadata(const std::string& productId) const;
+    // logFailures=false: the caller owns failure diagnostics (capture's startup
+    // retry logs its own throttled lines); the error text is still returned.
+    ProductMetadataResult fetchProductMetadata(const std::string& productId, bool logFailures = true) const;
 
     // Half-open range; only buckets already closed when the request starts.
     CandleFetchResult fetchClosedCandleHistory(const std::string& productId,
@@ -95,7 +97,7 @@ private:
         bool transient = false;
     };
     JsonResult requestJson(const std::string& publicPath, const std::string& privatePath,
-                           const std::string& query, const char* label) const;
+                           const std::string& query, const char* label, bool logFailures = true) const;
     Authenticator& m_auth;
     std::string m_host;
     std::string m_port;

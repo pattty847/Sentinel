@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "../support/TestPaths.hpp"
+#include "capture/CaptureApp.hpp"
 #include "capture/RawCapture.hpp"
 #include "capture/CaptureSession.hpp"
 #include "../marketdata/fixtures/coinbase_messages.hpp"
@@ -20,6 +21,7 @@
 #include <boost/beast/ssl.hpp>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <set>
@@ -496,6 +498,42 @@ TEST(CaptureApplication, PermanentMetadataFailureStillExitsAtOnce) {
     EXPECT_EQ(capture.files(), QStringList());
 }
 
+// Five real REST failures (refused local port) through capture's own fetch: the
+// log holds capture's throttled lines only, never one REST warning per retry.
+TEST(CaptureApplication, RealRestFailuresLogOnlyCapturesThrottledWaitLines) {
+#ifdef _WIN32
+    GTEST_SKIP() << "POSIX SIGTERM integration test";
+#else
+    OfflineCapture capture("refused:5");
+    ASSERT_TRUE(capture.waitFor("FIXTURE_READY\n", 35000)) << capture.log.toStdString();
+    EXPECT_EQ(capture.output.count("FIXTURE_OFFLINE_SEGMENTS 0\n"), 5);
+    EXPECT_EQ(capture.log.count("Capture waiting for the network: product=BTC-USD waitedMs=0 retryMs=2000 error=\"connect: "), 1)
+        << capture.log.toStdString();
+    EXPECT_EQ(capture.log.count("waiting for the network"), 1);
+    EXPECT_EQ(capture.log.count("REST product metadata failed"), 0) << capture.log.toStdString();
+    EXPECT_EQ(capture.log.count("Capture network is up: product=BTC-USD waitedMs=10000\n"), 1) << capture.log.toStdString();
+    ASSERT_EQ(::kill(static_cast<pid_t>(capture.child.processId()), SIGTERM), 0);
+    ASSERT_TRUE(capture.child.waitForFinished(5000));
+    EXPECT_EQ(capture.child.exitCode(), 0);
+#endif
+}
+
+// A fetch in flight is not interrupted, but a stop that arrived during it wins:
+// the permanent failure it then returns must not turn the stop into exit 1.
+TEST(CaptureApplication, StopDuringAFetchWinsOverAPermanentResult) {
+    OfflineCapture capture("stop-permanent");
+    ASSERT_TRUE(capture.child.waitForFinished(10000));
+    capture.drain();
+    EXPECT_EQ(capture.child.exitStatus(), QProcess::NormalExit);
+    EXPECT_EQ(capture.child.exitCode(), 0) << capture.log.toStdString();
+    EXPECT_EQ(capture.output.count("FIXTURE_OFFLINE_SEGMENTS 0\n"), 1);
+    EXPECT_TRUE(capture.log.contains("Capture stopped while waiting for the network: signal=15 product=BTC-USD"))
+        << capture.log.toStdString();
+    EXPECT_FALSE(capture.log.contains("product metadata fetch failed"));
+    EXPECT_FALSE(capture.output.contains("FIXTURE_ENGINE"));
+    EXPECT_EQ(capture.files(), QStringList());
+}
+
 // The default pause runs here (real 2 s retry): SIGTERM must end it promptly.
 TEST(CaptureApplication, StopDuringTheNetworkWaitExitsCleanlyWithNothingOpened) {
 #ifdef _WIN32
@@ -522,21 +560,26 @@ namespace net = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
 using tcp = net::ip::tcp;
-// One-shot local TLS peer. Its self-signed certificate is the client's only CA,
-// so only the reply (or the stalled handshake) decides the metadata result.
+// Local TLS peer: one connection, one reply per request in order. Its self-signed
+// certificate is the client's only CA, so only the replies (or the stalled
+// handshake) decide the metadata result.
 struct TlsPeer {
+    using Reply = std::pair<unsigned, std::string>;
     net::io_context ioc;
     net::ssl::context tls{net::ssl::context::tls_server};
     tcp::acceptor acceptor{ioc, {net::ip::make_address("127.0.0.1"), 0}};
     std::optional<beast::ssl_stream<beast::tcp_stream>> peer;
     beast::flat_buffer buffer;
     http::request<http::string_body> request;
-    http::response<http::string_body> response;
+    std::vector<http::response<http::string_body>> responses;
     std::thread thread;
-    std::string caFile;
+    std::string caFile, keyFile;
     // status 0 accepts TCP and never answers the TLS handshake.
-    TlsPeer(const QString& directory, unsigned status, const std::string& body) {
+    TlsPeer(const QString& directory, unsigned status, const std::string& body)
+        : TlsPeer(directory, std::vector<Reply>{{status, body}}) {}
+    TlsPeer(const QString& directory, const std::vector<Reply>& replies) {
         caFile = directory.toStdString() + "/ca.pem";
+        keyFile = directory.toStdString() + "/key.json";
         std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_EC_gen("P-256"), EVP_PKEY_free);
         std::unique_ptr<X509, decltype(&X509_free)> cert(X509_new(), X509_free);
         std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
@@ -559,25 +602,40 @@ struct TlsPeer {
         SSL_CTX_use_PrivateKey(tls.native_handle(), key.get());
         std::unique_ptr<BIO, decltype(&BIO_free)> pem(BIO_new_file(caFile.c_str(), "w"), BIO_free);
         PEM_write_bio_X509(pem.get(), cert.get());
-        response.result(status ? status : 200);
-        response.version(11);
-        response.body() = body;
-        response.prepare_payload();
+        // The same EC key doubles as a Coinbase API secret for the auth fallback case.
+        std::unique_ptr<BIO, decltype(&BIO_free)> secret(BIO_new(BIO_s_mem()), BIO_free);
+        PEM_write_bio_PrivateKey(secret.get(), key.get(), nullptr, nullptr, 0, nullptr, nullptr);
+        char* secretText = nullptr;
+        const auto secretSize = BIO_get_mem_data(secret.get(), &secretText);
+        std::ofstream(keyFile) << nlohmann::json{{"key", "organizations/test/apiKeys/test"},
+                                                 {"secret", std::string(secretText, size_t(secretSize))}}.dump();
+        for (const auto& [status, body] : replies) {
+            auto& response = responses.emplace_back(http::status(status ? status : 200), 11);
+            response.body() = body;
+            response.prepare_payload();
+        }
+        const auto stall = replies.front().first == 0;
         peer.emplace(ioc, tls);
-        acceptor.async_accept(peer->next_layer().socket(), [this, status](beast::error_code ec) {
-            if (ec || status == 0) return;
+        acceptor.async_accept(peer->next_layer().socket(), [this, stall](beast::error_code ec) {
+            if (ec || stall) return;
             peer->async_handshake(net::ssl::stream_base::server, [this](beast::error_code ec) {
-                if (ec) return;
-                http::async_read(*peer, buffer, request, [this](beast::error_code ec, size_t) {
-                    if (!ec) http::async_write(*peer, response, [](beast::error_code, size_t) {});
-                });
+                if (!ec) serve(0);
             });
         });
         thread = std::thread([this] { ioc.run(); });
     }
+    void serve(size_t next) {
+        if (next == responses.size()) return;
+        request = {};
+        http::async_read(*peer, buffer, request, [this, next](beast::error_code ec, size_t) {
+            if (!ec) http::async_write(*peer, responses[next], [this, next](beast::error_code ec, size_t) {
+                if (!ec) serve(next + 1);
+            });
+        });
+    }
     ~TlsPeer() { ioc.stop(); thread.join(); }
-    ProductMetadataResult fetch(std::chrono::milliseconds timeout = std::chrono::seconds(2)) {
-        Authenticator auth("/nonexistent-sentinel-test-credentials");
+    ProductMetadataResult fetch(std::chrono::milliseconds timeout = std::chrono::seconds(2), bool credentials = false) {
+        Authenticator auth(credentials ? keyFile : "/nonexistent-sentinel-test-credentials");
         return CoinbaseRestClient(auth, "127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, timeout)
             .fetchProductMetadata("BTC-USD");
     }
@@ -622,4 +680,41 @@ TEST(CaptureMetadataClassification, NetworkAndServerFailuresAreTransientRequestA
     const auto invalid = CoinbaseRestClient(auth, "127.0.0.1", "1").fetchProductMetadata("btc usd");
     EXPECT_FALSE(invalid.ok);
     EXPECT_FALSE(invalid.transient);
+    {
+        // An authenticated 503 whose body says 401 falls back to the public path;
+        // the public answer alone decides the class, not the 503 before it.
+        TlsPeer peer(dir.path(), {{503, "upstream 401"}, {200, other.dump()}});
+        const auto result = peer.fetch(2s, true);
+        EXPECT_EQ(peer.request.target(), "/api/v3/brokerage/market/products/BTC-USD"); // the fallback ran
+        EXPECT_EQ(result.error, "product_id mismatch");
+        EXPECT_FALSE(result.transient);
+    }
+}
+
+namespace {
+int restFailureWarnings = 0;
+void countRestWarnings(QtMsgType, const QMessageLogContext&, const QString& message) {
+    if (message.contains("REST product metadata failed")) ++restFailureWarnings;
+}
+} // namespace
+
+// Capture's retry logs its own throttled lines, so its fetch keeps the REST
+// client's per-failure warning off; every other caller still gets it.
+TEST(CaptureMetadataClassification, CaptureFetchLeavesRetryDiagnosticsToCaptureOtherCallersStillWarn) {
+    using namespace std::chrono_literals;
+    Authenticator auth("/nonexistent-sentinel-test-credentials");
+    net::io_context ioc;
+    tcp::acceptor closed(ioc, {net::ip::make_address("127.0.0.1"), 0});
+    CoinbaseRestClient rest(auth, "127.0.0.1", std::to_string(closed.local_endpoint().port()), {}, 2s);
+    closed.close();
+    restFailureWarnings = 0;
+    const auto previous = qInstallMessageHandler(countRestWarnings);
+    const auto quiet = fetchCaptureMetadata(rest, "BTC-USD");
+    const int quietWarnings = restFailureWarnings;
+    const auto loud = rest.fetchProductMetadata("BTC-USD");
+    qInstallMessageHandler(previous);
+    EXPECT_TRUE(quiet.transient) << quiet.error;
+    EXPECT_EQ(quiet.error, loud.error); // the caller still gets the full error text
+    EXPECT_EQ(quietWarnings, 0);
+    EXPECT_EQ(restFailureWarnings, 1);
 }

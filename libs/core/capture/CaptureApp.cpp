@@ -40,7 +40,9 @@ uint32_t number(const QCommandLineParser& parser, const QString& option, uint32_
 // three exits into the 30 s restart throttle). A transient metadata failure is
 // retried here every 2 s; an HTTP 4xx or invalid body still fails fast. The
 // product locks are already held, so a second capture cannot start meanwhile;
-// no segment opens before metadata succeeds. Returns nullopt on SIGTERM/SIGINT.
+// no segment opens before metadata succeeds. Returns nullopt on SIGTERM/SIGINT:
+// a fetch in flight is not interrupted (its 10 s REST deadline bounds the stop),
+// but a stop that arrived during it wins over whatever it returned.
 std::optional<ProductMetadataResult> fetchWhenOnline(const std::string& symbol,
                                                      const std::function<ProductMetadataResult()>& fetch,
                                                      const ApplicationDependencies& dependencies) {
@@ -52,10 +54,15 @@ std::optional<ProductMetadataResult> fetchWhenOnline(const std::string& symbol,
         for (const auto until = steady_clock::now() + interval; !stopSignal && steady_clock::now() < until;)
             std::this_thread::sleep_for(50ms);
     };
+    const auto stopped = [&] {
+        if (stopSignal) sLog_App("Capture stopped while waiting for the network: signal=" << stopSignal << " product=" << symbol);
+        return stopSignal != 0;
+    };
     const auto started = now();
     std::optional<steady_clock::time_point> lastLog;
     for (;;) {
         auto metadata = fetch();
+        if (stopped()) return std::nullopt;
         const auto waitedMs = duration_cast<milliseconds>(now() - started).count();
         if (metadata.ok) {
             if (lastLog) sLog_App("Capture network is up: product=" << symbol << " waitedMs=" << waitedMs);
@@ -70,13 +77,14 @@ std::optional<ProductMetadataResult> fetchWhenOnline(const std::string& symbol,
             lastLog = now();
         }
         pause(retry);
-        if (stopSignal) {
-            sLog_App("Capture stopped while waiting for the network: signal=" << stopSignal << " product=" << symbol);
-            return std::nullopt;
-        }
+        if (stopped()) return std::nullopt;
     }
 }
 } // namespace
+
+ProductMetadataResult fetchCaptureMetadata(CoinbaseRestClient& rest, const std::string& symbol) {
+    return rest.fetchProductMetadata(symbol, false);
+}
 
 int runApplication(QCoreApplication& app) {
     return runApplication(app, {});
@@ -166,7 +174,7 @@ int runApplication(QCoreApplication& app, const ApplicationDependencies& depende
     std::vector<ProductCapture> products;
     for (const auto& symbol : symbols) {
         const auto online = fetchWhenOnline(symbol, [&] {
-            return dependencies.fetchMetadata ? dependencies.fetchMetadata(rest, symbol) : rest.fetchProductMetadata(symbol);
+            return dependencies.fetchMetadata ? dependencies.fetchMetadata(rest, symbol) : fetchCaptureMetadata(rest, symbol);
         }, dependencies);
         if (!online) return 0;
         const auto& metadata = *online;

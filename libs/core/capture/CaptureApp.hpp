@@ -24,6 +24,10 @@ struct ApplicationDependencies {
     std::function<void(std::chrono::milliseconds)> pause;
 };
 
+// The production metadata fetch. Its REST failure warning is off: fetchWhenOnline
+// owns retry diagnostics (first failure, once a minute, success).
+ProductMetadataResult fetchCaptureMetadata(CoinbaseRestClient& rest, const std::string& symbol);
+
 int runApplication(QCoreApplication& application);
 int runApplication(QCoreApplication& application, const ApplicationDependencies& dependencies);
 } // namespace sentinel::capture
