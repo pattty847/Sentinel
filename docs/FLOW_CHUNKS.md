@@ -502,6 +502,16 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   versions for summary, rows and big trades, in that order.
 - The corrected journal grid fallback needs no rule-identity change: a day whose grid differs passes through
   `FlowChunkStore::transition()`, and the archive audit's 12 sealed no-HMC2 days remain byte-equal.
+- Coinbase sequence validation in journal replay (`SequenceContinuity`, `JournalFeed::tradeEntry`) needs no
+  rule-identity change either. It decides recorded input differently from the replay before it only for a
+  direct (v1) frame whose sequence is missing or above 2^53, or a sealed-hour scan that has to prime because no
+  sequenced frame, transport-up or new run lies between its warm-up start and the hour; routed v2 streams keep
+  the old rules. A read-only scan of the whole archive on 2026-12-15 (12,764 of 12,785 RAWL2 files, all 7
+  products, 2026-09-30 00h to 2026-12-15 13h UTC; the 21 files still being written were skipped; 542,504,230
+  v1 and 14,133,747 v2 frames) found 0 such frames, 0 v1 sequence gaps, duplicates or regressions in
+  542,501,867 transitions, every one of the 2,363 v1 connections with a frame starting at a snapshot with
+  sequence 0, and 0 of 12,422 hour scans that would prime. Sealed sections from that archive are therefore
+  the bytes the new rule builds.
 - epoch = FNV-1a 64 of (domain name, rule identity, counter).
 - `<flow_root>/<venue>/<symbol>/epoch` holds the instrument's u64 counter, u64 rule identity, u32 count of pending
   days, i64 day starts, u32 CRC-32; it is always replaced atomically (temp file, fsync, rename, directory fsync).
