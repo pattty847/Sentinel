@@ -151,8 +151,12 @@ class Hmc2Store {
     ~Hmc2Store();
     Hmc2Store(const Hmc2Store &) = delete;
     Hmc2Store &operator=(const Hmc2Store &) = delete;
-    // True after a new durable append; false for verified deterministic replay.
+    // True after a new durable append; false for verified deterministic replay,
+    // and for a skipped hour replay (below).
     bool append(const Hmc2Record &record);
+    // Process-wide count of deterministic hour replays skipped because a later
+    // hour is committed and this one has no stored record (a mixed hour series).
+    static uint64_t skippedHourReplays();
     void releaseSymbol(const std::string &symbol); // forget delta bases; next append opens fresh
     // One-shot hook after flushing the next record's frame header. Tests can
     // throw to simulate a torn write or rendezvous with a concurrent reader.

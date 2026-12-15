@@ -5,6 +5,7 @@
 #include <zstd.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <fstream>
@@ -1137,6 +1138,7 @@ SeriesAvailability Hmc2Reader::availability(const std::string &symbol, const std
 
 namespace {
 std::function<void(const fs::path &)> directorySyncHook; // tests: setDirectorySyncHookForTest
+std::atomic<uint64_t> skippedHourReplayCount{0};
 
 // One identity for a directory, used for the durable cache and the root
 // comparison: absolute and normalized, without the empty last component that
@@ -1336,6 +1338,20 @@ bool Hmc2Store::append(const Hmc2Record &r) {
     if (i.deterministicResume && w.previous && r.bucketStartMs <= w.previous->bucketStartMs) {
         const auto existing = readRange(i.root, r.header.symbol, r.header.layer, r.header.tfMs,
                                         r.bucketStartMs, r.bucketStartMs + r.header.tfMs);
+        // An hour series can hold a later hour and not an earlier one: a binary
+        // that writes no hour records left the hole, an older one wrote the later
+        // hour. Refilling the hole behind it is refused, and throwing would be a
+        // disk error that stalls the checkpoint on every retry from the same
+        // anchor. Nothing reads hour records, so skip it. A missing minute still
+        // throws; so does a stored hour that differs. The range read absorbs I/O
+        // errors, so an unreadable stored hour is skipped too, not rewritten.
+        if (existing.empty() && r.header.tfMs == 3'600'000) {
+            skippedHourReplayCount.fetch_add(1, std::memory_order_relaxed);
+            sLog_Warning("Hmc2Store: skipped hour replay behind a later committed hour symbol="
+                         << r.header.symbol << " layer=" << r.header.layer << " bucket=" << r.bucketStartMs
+                         << " lastCommitted=" << w.previous->bucketStartMs);
+            return false;
+        }
         check(existing.size() == 1, "journal replay missing committed bucket");
         std::vector<uint8_t> a, b;
         encodeRecord(r, a, nullptr);
@@ -1409,6 +1425,9 @@ bool Hmc2Store::append(const Hmc2Record &r) {
 }
 void Hmc2Store::afterFrameHeaderForTest(std::function<void()> hook) {
     impl_->afterFrameHeader = std::move(hook);
+}
+uint64_t Hmc2Store::skippedHourReplays() {
+    return skippedHourReplayCount.load(std::memory_order_relaxed);
 }
 void Hmc2Store::setDirectorySyncHookForTest(std::function<void(const fs::path &)> hook) {
     directorySyncHook = std::move(hook);
