@@ -24,6 +24,9 @@
 #include <csignal>
 #include <QProcess>
 #include <QProcessEnvironment>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 
 using namespace sentinel::capture;
 namespace {

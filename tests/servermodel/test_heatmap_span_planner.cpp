@@ -7,6 +7,7 @@
 namespace {
 using namespace heatmap;
 constexpr int64_t tf = kMinuteMs, tileMs = tf * tiles::kTileColumns;
+constexpr int64_t day0 = 20000 * kDayMs;
 std::vector<SourceAvailability> availability() {
     std::vector<SourceAvailability> out;
     for (const auto &source : kChunkSources) out.push_back({std::string(source.id), {0, 100 * tileMs, 0}});
@@ -73,7 +74,6 @@ TEST(HeatmapSpanPlanner, AvailabilityClipsSourcesAndHourTailIsSourceAware) {
     }
 }
 TEST(HeatmapSpanPlanner, RollupChunksOnlyInsideTheAdvertisedIntervals) {
-    constexpr int64_t day0 = 20000 * kDayMs;
     using Keys = std::vector<std::pair<int64_t, int64_t>>; // (level, start - day0)
     auto keys = [](const tiles::Availability &a, int64_t tfMs, const char *source = "hmc2.deep",
                    int64_t from = day0, int64_t to = day0 + 4 * kDayMs) {

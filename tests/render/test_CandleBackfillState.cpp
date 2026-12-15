@@ -532,7 +532,7 @@ TEST(CandleCoverage, MergesAdjacentSpansAndReportsTheNewestGap) {
     coverage.add(200, 250); // touches the first span
     ASSERT_EQ(coverage.spanCount(), 2);
     EXPECT_EQ(coverage.span(0).endMs, 250);
-    qint64 lo = 0, hi = 0;
+    int64_t lo = 0, hi = 0;
     ASSERT_TRUE(coverage.newestGap(0, 500, lo, hi));
     EXPECT_EQ(std::make_pair(lo, hi), (std::pair<qint64, qint64>{400, 500}));
     ASSERT_TRUE(coverage.newestGap(0, 400, lo, hi));
@@ -560,7 +560,7 @@ TEST(CandleCoverage, HasNoCapAndForgetsNothingOnItsOwn) {
     coverage.add(1050, 1100); // bridges two spans
     EXPECT_EQ(coverage.spanCount(), kSpans);
     EXPECT_TRUE(coverage.coversRange(1000, 1150));
-    qint64 lo = 0, hi = 0;
+    int64_t lo = 0, hi = 0;
     ASSERT_TRUE(coverage.newestGap(0, 1000 + kSpans * 100, lo, hi));
     EXPECT_EQ(std::make_pair(lo, hi), (std::pair<qint64, qint64>{1000 + (kSpans - 1) * 100 + 50, 1000 + kSpans * 100}));
 }
