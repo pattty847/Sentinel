@@ -71,6 +71,10 @@ signals:
     void liveRenderTick();
     void autoScrollEnabledChanged();
     void updateRequested();
+    // The price line's source may have changed (an accepted trade, a change of the shown
+    // stream's candles, the candle source set, cleared or replaced, a symbol or timeframe
+    // switch): the shell asks the price-line layer whether its DRAWN price differs.
+    void lineMayMove();
 private:
     int64_t initialLiveEndMs() const;
     bool acceptTradeTime(int64_t timeMs);
@@ -91,7 +95,6 @@ private:
     std::unique_ptr<ILivePlacementTimer> bootstrapTimer_;
     std::function<qint64()> clock_;
     TimerFactory timerFactory_;
-    double lineAsked_ = 0; // the line price a candle change last asked a frame for
     std::function<bool(double)> applyPriceCarry_ = [](double) { return false; };
 };
 } // namespace chart

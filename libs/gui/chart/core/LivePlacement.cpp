@@ -221,21 +221,20 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
   if ((controller_.flags().reseedPrice || !controller_.flags().priceKnown) && matchesUtf8Product(controller_.session().symbol, product))
     seedGpuViewport(price, price);
   if (accepted) controller_.session().tradePrice = price; // the newest by exchange time only
+  if (accepted) emit lineMayMove();
   if (accepted) followTrade(previousTradeMs);
   controller_.applyGpuLimits(); // the zoom-out limit follows the price
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
 }
 
-// A change of the shown stream's candles asks for a frame when it moves the line, in the
-// same GUI event that moves the drawn candle. The line keeps no candle state of its own:
-// the frame reads it from the buffer (ChartViewController::linePrice).
+// A change of the shown stream's candles (an update, a history page, an ownership reset)
+// may move the line, in the same GUI event that moves the drawn candle. The line keeps no
+// candle state and no "asked" price: the frame reads it from the buffer
+// (ChartViewController::linePrice) and the shell compares it with the drawn one.
 void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
-  if (symbol != controller_.session().symbol || timeframeMs != controller_.session().timeframeMs) return;
-  const double price = controller_.linePrice();
-  if (price == lineAsked_) return;
-  lineAsked_ = price;
-  emit updateRequested();
+  if (symbol == controller_.session().symbol && timeframeMs == controller_.session().timeframeMs)
+    emit lineMayMove();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

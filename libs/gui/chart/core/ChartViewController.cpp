@@ -59,11 +59,13 @@ void ChartViewController::setTimeframe(int next) {
         syncGpuView();
         if (view_->isAutoScrollEnabled()) emit liveRenderTick();
     }
+    emit livePlacement_.lineMayMove();
     emit timeframeChanged(next);
 }
 
 void ChartViewController::symbolSwitched() {
     livePlacement_.symbolSwitched();
+    emit livePlacement_.lineMayMove();
     syncGpuView(); // the layer plans the inherited view for the new symbol
     emit symbolChanged();
 }

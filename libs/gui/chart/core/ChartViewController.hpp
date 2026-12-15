@@ -61,6 +61,11 @@ public:
     void symbolSwitched();
 
     PriceFitter& priceFitter() { return priceFitter_; }
+    // The candle buffer the chart draws (null: none): the fit and the price line read it.
+    void setCandleSource(const ICandleSource* source) {
+        priceFitter_.setCandleSource(source);
+        emit livePlacement_.lineMayMove();
+    }
     // The live price line: the close of the forming candle the chart draws (the candle
     // source's newest bar of the shown symbol and timeframe, when it is live: seq > 0),
     // else the newest trade. Read, never copied: a reconnect, a removed or replaced buffer

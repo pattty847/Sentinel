@@ -215,12 +215,10 @@ struct CandleFake final : chart::ICandleSource {
 struct LineFromCandleTest : FrameProducerTest {
     CandleFake candles;
     int64_t seq = 0;
-    int requests = 0;
     void SetUp() override {
         FrameProducerTest::SetUp();
         controller.session().setSymbol("BTC-USD");
-        controller.priceFitter().setCandleSource(&candles);
-        QObject::connect(&controller.livePlacement(), &chart::LivePlacement::updateRequested, [this] { ++requests; });
+        controller.setCandleSource(&candles);
     }
     // A live (seq > 0) or history (seq 0) bar of the chart's timeframe, as CandleSeriesBuffer applies it.
     void candle(int64_t startMs, double close, bool live = true, const char* symbol = "BTC-USD") {
@@ -318,19 +316,6 @@ TEST_F(LineFromCandleTest, ASymbolSwitchLeavesNoCloseOfThePreviousStream) {
     EXPECT_DOUBLE_EQ(line(), 3000);
     candle(1500, 3001, true, "ETH-USD");
     EXPECT_DOUBLE_EQ(line(), 3001);
-}
-
-TEST_F(LineFromCandleTest, OnlyAChangedLineAsksForAFrame) {
-    trade(100.0, 1500); // the first price seeds the view (its own request)
-    requests = 0;
-    candle(1500, 101.0);
-    EXPECT_EQ(requests, 1);
-    candle(1500, 101.0); // a volume-only update: same close
-    trade(101.0, 1510);
-    trade(102.0, 1520); // the candle owns the line
-    EXPECT_EQ(requests, 1);
-    candle(1500, 102.0);
-    EXPECT_EQ(requests, 2);
 }
 
 TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {

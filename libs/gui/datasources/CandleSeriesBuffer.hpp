@@ -117,6 +117,7 @@ private:
 
     static size_t capacityFor(int64_t timeframeMs);
     static void resetOwnership(Series& series);
+    void announceSeries(const SeriesKey& key); // candlesDirty over the whole series
     static const CandleBar& getAt(const Series& series, size_t index);
     static CandleBar& getAt(Series& series, size_t index);
     static size_t lowerBound(const Series& series, qint64 timeStartMs);
