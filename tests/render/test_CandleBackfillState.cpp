@@ -534,11 +534,11 @@ TEST(CandleCoverage, MergesAdjacentSpansAndReportsTheNewestGap) {
     EXPECT_EQ(coverage.span(0).endMs, 250);
     int64_t lo = 0, hi = 0;
     ASSERT_TRUE(coverage.newestGap(0, 500, lo, hi));
-    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<qint64, qint64>{400, 500}));
+    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<int64_t, int64_t>{400, 500}));
     ASSERT_TRUE(coverage.newestGap(0, 400, lo, hi));
-    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<qint64, qint64>{250, 300}));
+    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<int64_t, int64_t>{250, 300}));
     ASSERT_TRUE(coverage.newestGap(0, 150, lo, hi));
-    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<qint64, qint64>{0, 100}));
+    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<int64_t, int64_t>{0, 100}));
     EXPECT_FALSE(coverage.newestGap(120, 240, lo, hi));
     coverage.add(240, 310); // bridges both
     ASSERT_EQ(coverage.spanCount(), 1);
@@ -562,7 +562,7 @@ TEST(CandleCoverage, HasNoCapAndForgetsNothingOnItsOwn) {
     EXPECT_TRUE(coverage.coversRange(1000, 1150));
     int64_t lo = 0, hi = 0;
     ASSERT_TRUE(coverage.newestGap(0, 1000 + kSpans * 100, lo, hi));
-    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<qint64, qint64>{1000 + (kSpans - 1) * 100 + 50, 1000 + kSpans * 100}));
+    EXPECT_EQ(std::make_pair(lo, hi), (std::pair<int64_t, int64_t>{1000 + (kSpans - 1) * 100 + 50, 1000 + kSpans * 100}));
 }
 
 TEST(CandleCoverage, LiveRunIsOpenUntilClosedAndEvictionTrimsOnlyBelowTheOldestBar) {
