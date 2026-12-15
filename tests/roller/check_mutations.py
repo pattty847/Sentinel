@@ -23,7 +23,7 @@ def command(args, expected=0):
     return p.stdout
 
 def build():
-    command(['cmake', '--build', '--preset', 'mac-clang', '-j', '4', '--target', 'test_roller'])
+    command(['cmake', '--build', '--preset', 'mac-clang', '--target', 'test_roller'])
 
 def test(name, expect_failure=False):
     target = 'test_roller'
@@ -78,7 +78,7 @@ mutations = [
  ('deterministic resume', 'libs/core/roller/Grid.cpp',
   'c.deterministicResume = true;', 'c.deterministicResume = false;', 'Roller.RunIdentityCrashResumeAndIdempotence'),
  ('checkpoint', 'libs/core/roller/Roller.cpp',
-  'checkpoint(cpPath,cp);', '// checkpoint disabled by mutation', 'Roller.RunIdentityCrashResumeAndIdempotence'),
+  'writeCheckpoint(cpPath,cp);', '// checkpoint disabled by mutation', 'Roller.RunIdentityCrashResumeAndIdempotence'),
  ('dry run', 'libs/core/roller/Roller.cpp',
   'if (o.dryRun) return;', 'if (false) return;', 'Roller.DryRunAndEofDoNotInventTime'),
  ('blocking admission', 'libs/core/servermodel/BookRecorder.cpp',
