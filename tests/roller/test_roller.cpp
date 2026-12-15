@@ -140,10 +140,10 @@ TEST(Roller, ReaderVersionsPositionsAndOpenPolling) {
     JournalReader reader(root/"v1","BTC-USD"); JournalRecord r;
     std::vector<JournalRecord> records;
     while(reader.next(r)) records.push_back(r);
-    const auto events=[](const std::string& payload){return json::parse(payload).at("events");};
-    ASSERT_EQ(records.size(),4); EXPECT_TRUE(reader.pending()); EXPECT_EQ(events(records[1].record.payload),events(snapshot()));
+    auto stamped=json::parse(snapshot()); stamped["sequence_num"]=0; // first frame after the fixture's transport-up
+    ASSERT_EQ(records.size(),4); EXPECT_TRUE(reader.pending()); EXPECT_EQ(records[1].record.payload,stamped.dump());
     JournalReader resume(root/"v1","BTC-USD",records[1].pos);
-    ASSERT_TRUE(resume.next(r)); EXPECT_EQ(r.pos,records[1].pos); EXPECT_EQ(r.record.payload,records[1].record.payload);
+    ASSERT_TRUE(resume.next(r)); EXPECT_EQ(r.pos,records[1].pos); EXPECT_EQ(r.record.payload,stamped.dump());
     auto invalid=records[1].pos; invalid.record=999;
     EXPECT_THROW({JournalReader bad(root/"v1","BTC-USD",invalid); while(bad.next(r)) {}},std::runtime_error);
     capture::WriterConfig c; c.root=QString::fromStdString((root/"v2").string()); c.fsyncBlocks=0;

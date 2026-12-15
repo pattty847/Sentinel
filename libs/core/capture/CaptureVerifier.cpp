@@ -506,9 +506,10 @@ struct Replay {
         const bool reference = record.kind == Kind::FrameReference;
         if (reference) {
             // Judged before any other receipt check, exactly as replay reads it.
-            judge(continuity.receipt(Continuity::Receipt::of(nlohmann::json::parse(record.payload, nullptr, false))), record);
+            const auto range = nlohmann::json::parse(record.payload, nullptr, false);
+            judge(continuity.receipt(Continuity::Receipt::of(range)), record);
             try {
-                const auto range = nlohmann::json::parse(record.payload);
+                if (range.is_discarded()) throw std::runtime_error("invalid range receipt JSON");
                 validateRange(range, products);
                 const auto count = range.at("count").get<uint64_t>(), received = range.at("bytes").get<uint64_t>();
                 if (record.connection != connection || !active) error("range outside its transport lifetime");
@@ -1144,7 +1145,7 @@ VerificationReport verify(const QString& path, const std::function<void()>& afte
                            "upstream_trade_gaps", "upstream_missing_trades", "integrity_trade_gaps", "integrity_missing_trades",
                            "still_missing", "filled_later", "trade_gap_candidates", "dedup_window_evictions", "dedup_out_of_window_trades",
                            "reconnect_trade_gaps", "reconnect_missing_trades", "snapshot_trade_gaps", "snapshot_missing_trades",
-                           "trade_snapshots", "trade_resnapshots"}) {
+                           "trade_snapshots", "trade_resnapshots", "unanchored_starts"}) {
         uint64_t sum = 0;
         for (const auto& product : products) sum += product.at(key).get<uint64_t>();
         total[key] = sum;
@@ -1166,6 +1167,10 @@ VerificationReport verify(const QString& path, const std::function<void()>& afte
     total["empty_connection_details"] = nlohmann::json::array();
     for (const auto& product : products) for (const auto& detail : product.at("empty_connection_details"))
         if (total["empty_connection_details"].size() < 30) total["empty_connection_details"].push_back(detail);
+    total["sequence_rejects"] = nlohmann::json::object();
+    for (const auto& product : products)
+        for (const auto& [reason, count] : product.at("sequence_rejects").items())
+            total["sequence_rejects"][reason] = total["sequence_rejects"].value(reason, uint64_t(0)) + count.get<uint64_t>();
     total["trade_tape_complete"] = std::all_of(products.begin(), products.end(),
         [](const auto& product) { return product.at("trade_tape_complete") == true; });
     total["days"] = std::move(totalDays);

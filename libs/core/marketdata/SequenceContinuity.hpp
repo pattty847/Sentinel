@@ -22,7 +22,11 @@
 //    previous receipt's last + 1 (0 after connectionStart), its count matches its
 //    range, it reports no gaps, and the frames it closes lie inside its range.
 // 6. Every Reject sets needsSnapshot and counts once under its reason. The
-//    rejected frame's book update and trades are not delivered.
+//    rejected frame itself delivers nothing (book or trades). Book data stays
+//    withheld until a repairing snapshot (rule 4); a later trade frame that is
+//    itself sequence-valid is delivered, because trades are events, not book
+//    state. (This narrows the packet's "deliver nothing until rule 4 recovers".)
+// Receipt state (nextReceipt, batch) exists only on routed streams.
 // Owner decision 2026-12-14: a direct connection whose first sequence is above 0
 // is rejected (live reconnects); if the next connection with a frame also starts
 // above 0, its first frame is AcceptBaseline with unanchoredStart set, so the

@@ -7,6 +7,7 @@
 #include "SentinelLogging.hpp"
 #include <algorithm>
 #include <charconv>
+#include <set>
 
 namespace sentinel::roller {
 void JournalBook::apply(int64_t envelope, const std::vector<recording::Level>& levels) {
@@ -75,6 +76,24 @@ nlohmann::json JournalFeed::exportState() const {
         state["version"] = 3; state["continuity"] = continuityJson(continuity_.state());
     }
     return state;
+}
+nlohmann::json JournalFeed::upgradeCoinbaseV1State(const nlohmann::json& old, bool routed) {
+    const auto refuse = [](const char* why) { return std::runtime_error(std::string("legacy feed state refused: ") + why); };
+    static const std::set<std::string> keys{"version","product","run","connection","lastLocal","sequence","anchored"};
+    if (!old.is_object() || old.size() != keys.size()) throw refuse("schema");
+    for (const auto& [key, value] : old.items()) if (!keys.contains(key)) throw refuse("schema");
+    if (old.at("version") != 1) throw refuse("version");
+    if (routed) throw refuse("routed stream");
+    const auto& sequence = old.at("sequence");
+    if (sequence.is_null()) throw refuse("no predecessor");
+    if (!sequence.is_number_integer() || (!sequence.is_number_unsigned() && sequence.get<int64_t>() < 0) ||
+        sequence.get<uint64_t>() > Continuity::MaxSequence) throw refuse("sequence domain");
+    if (!old.at("anchored").is_boolean()) throw refuse("anchored");
+    Continuity::State s;
+    s.predecessor = sequence.get<uint64_t>();
+    s.needsSnapshot = !old.at("anchored").get<bool>();
+    return {{"version",3},{"product",old.at("product")},{"run",old.at("run")},{"connection",old.at("connection")},
+            {"lastLocal",old.at("lastLocal")},{"anchored",old.at("anchored")},{"continuity",continuityJson(s)}};
 }
 void JournalFeed::importState(const nlohmann::json& j) {
     const bool kalshi = j.at("version") == 2 && j.at("venue") == "kalshi";
@@ -265,7 +284,9 @@ void JournalFeed::apply(const JournalRecord& input) {
         invalid(lastLocal_ ? lastLocal_ : local, "journal boundary"); kalshi_.reset();
         // The next connection of the same run, seen from its transport-up, is
         // an observed start, not an unknown entry: it keeps the start history.
-        if (input.gapBefore || run_ != input.pos.run || r.kind != Kind::TransportUp) continuity_.boundary();
+        if (entry_) continuity_.restore(*entry_);
+        else if (input.gapBefore || run_ != input.pos.run || r.kind != Kind::TransportUp) continuity_.boundary();
+        entry_.reset();
         run_ = input.pos.run; connection_ = r.connection;
         if (onConnectionChange) onConnectionChange();
     }

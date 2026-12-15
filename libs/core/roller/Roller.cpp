@@ -422,7 +422,7 @@ json roll(const RollOptions& o) {
                       a.identity.configHash == expected.configHash &&
                       a.identity.toMs >= a.boundaryMs && a.identity.toMs < end))
                     throw std::runtime_error("anchor policy/range mismatch");
-                const auto state = json::from_cbor(a.feed.bytes);
+                auto state = json::from_cbor(a.feed.bytes);
                 const bool before = !state.at("resumeAt").is_null();
                 const auto cursorPos = before ? state.at("resumeAt").get<JournalPos>() : a.pos;
                 if (before && (a.boundaryMs != day || cursorPos.product != o.product ||
@@ -448,6 +448,10 @@ json roll(const RollOptions& o) {
                 if (cursor.venue != a.identity.venue ||
                     (cursor.venue == Venue::Kalshi && (state.at("feed").at("version") != 2 || state.at("feed").at("venue") != "kalshi")))
                     throw std::runtime_error("anchor venue mismatch");
+                // Temporary bridge for Coinbase anchors written before feed
+                // state version 3 (see JournalFeed::upgradeCoinbaseV1State).
+                if (cursor.venue == Venue::Coinbase && state.at("feed").at("version") == 1)
+                    state["feed"] = JournalFeed::upgradeCoinbaseV1State(state.at("feed"), cursor.version == 2);
                 json candidateHistory = json::array();
                 if (cursor.venue == Venue::Kalshi) {
                     // The grid is constant; validate representability, not
@@ -577,8 +581,10 @@ json roll(const RollOptions& o) {
                 if (!check.next(saved)) throw std::runtime_error("checkpoint journal position unavailable");
                 decoded += check.decodedRecords();
             }
-            const auto start = inventory.anchor(day);
+            const auto entry = inventory.entry(day);
+            const auto start = entry ? std::optional<JournalPos>(entry->pos) : std::nullopt;
             reader = std::make_unique<JournalReader>(o.journalRoot,o.product,start);
+            if (entry && entry->before) feed.enterAt(*entry->before);
             if (start) seedTrades(*start, false);
         }
         const auto saveAnchor = [&](int64_t boundary, const JournalRecord* resume = nullptr) {

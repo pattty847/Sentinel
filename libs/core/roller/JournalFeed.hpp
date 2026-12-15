@@ -60,6 +60,21 @@ public:
                                const JournalPos& cursor, bool inclusive);
     // Coinbase decisions so far, per reason; not serialized.
     const marketdata::SequenceContinuity& continuity() const { return continuity_; }
+    // A cold start at a snapshot chosen by JournalReader::entry(): judge the
+    // first record from the validator state just before it, as continuous
+    // replay would, instead of as an entry with no known predecessor.
+    void enterAt(const marketdata::SequenceContinuity::State& before) { entry_ = before; }
+    // TEMPORARY, the one exception to "no migration": converts a Coinbase feed
+    // state version 1 (inner state; anchors written before version 3) of a
+    // proven healthy DIRECT stream to version 3. Throws (a cache miss) for a
+    // routed stream, a null sequence (cannot tell "just after transport-up"
+    // from an isolated entry), or any out-of-domain or inconsistent field.
+    // Delete it once no root holds a version 1 Coinbase anchor that is still
+    // needed: quarter-hour anchors are rewritten as version 3 within a day of
+    // running; midnight sidecars are kept forever, so before deleting either
+    // rebuild them (sentinel-roll rebuild-anchors) or accept that a version 1
+    // midnight anchor then falls back to snapshot replay for its day.
+    static nlohmann::json upgradeCoinbaseV1State(const nlohmann::json& old, bool routed);
 private:
     Venue venue_ = Venue::Coinbase;
     KalshiDecoder kalshi_;
@@ -70,6 +85,7 @@ private:
     uint64_t connection_ = 0;
     int64_t lastLocal_ = 0;
     marketdata::SequenceContinuity continuity_;
+    std::optional<marketdata::SequenceContinuity::State> entry_;
     bool anchored_ = false; // the book holds an accepted snapshot
     // Retained across run/connection boundaries; reconnect snapshots resend trades.
     TradeRecordWindow tradeWindow_;

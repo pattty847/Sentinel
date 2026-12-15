@@ -1,5 +1,6 @@
 #include "SequenceContinuity.hpp"
 #include <nlohmann/json.hpp>
+#include <algorithm>
 #include <stdexcept>
 
 namespace sentinel::marketdata {
@@ -68,7 +69,6 @@ void SequenceContinuity::connectionStart() {
     state_ = State{};
     state_.sawConnectionStart = true;
     state_.startRejected = startRejected; // survives an empty connection
-    state_.nextReceipt = 0;
 }
 
 void SequenceContinuity::boundary() {
@@ -134,19 +134,24 @@ SequenceContinuity::Result SequenceContinuity::frame(Field field, FrameKind kind
         if (value <= previous) return reject(value == previous ? Reason::Duplicate : Reason::Regression, value);
     }
     if (kind == FrameKind::Snapshot) s.needsSnapshot = false;
+    if (stream == Stream::Routed) {
+        // Receipt state exists only on routed streams: after a start the first
+        // receipt must begin at 0. The batch keeps its extrema, so a rejected
+        // regression inside it cannot hide a frame outside the receipt.
+        if (s.sawConnectionStart) s.nextReceipt = 0;
+        s.batchFirst = std::min(s.batchFirst.value_or(value), value);
+        s.batchLast = std::max(s.batchLast.value_or(value), value);
+    }
     s.predecessor = value;
     s.sawConnectionStart = false;
-    if (stream == Stream::Routed) {
-        if (!s.batchFirst) s.batchFirst = value;
-        s.batchLast = value;
-    }
     return result;
 }
 
 SequenceContinuity::Result SequenceContinuity::receipt(const Receipt& r) {
     auto& s = state_;
     Reason reason = Reason::None;
-    if (r.gaps != 0 || (s.nextReceipt && r.first != *s.nextReceipt)) reason = Reason::ReceiptGap;
+    const auto expected = s.nextReceipt ? s.nextReceipt : s.sawConnectionStart ? std::optional<uint64_t>(0) : std::nullopt;
+    if (r.gaps != 0 || (expected && r.first != *expected)) reason = Reason::ReceiptGap;
     else if (r.last < r.first || r.last > MaxSequence || r.count != r.last - r.first + 1 ||
              (s.batchFirst && (*s.batchFirst < r.first || *s.batchLast > r.last)))
         reason = Reason::ReceiptMismatch;

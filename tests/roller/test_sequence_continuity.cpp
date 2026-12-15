@@ -8,8 +8,10 @@
 #include "capture/CaptureVerifier.hpp"
 #include "capture/CaptureRouting.hpp"
 #include "legacy_v2_fixture.hpp"
+#include "roller/AnchorStore.hpp"
 #include "../marketdata/fixtures/coinbase_messages.hpp"
 #include <QTemporaryDir>
+#include <fstream>
 #include <gtest/gtest.h>
 
 namespace {
@@ -30,7 +32,7 @@ json meta(std::string product = btc) {
         {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}}}};
 }
 cap::Record record(K kind, int64_t ms, std::string body = "{}", uint64_t conn = 1) {
-    return {kind, {(day + ms) * 1000000, (ms + 1) * 1000000}, conn, std::move(body)};
+    return {kind, {(day + ms) * 1000000, (ms + hour + 1) * 1000000}, conn, std::move(body)}; // steady stays positive before day
 }
 // S snapshot, U update, H heartbeat, T trade (BTC); F snapshot of ETH-USD.
 // A null sequence removes the field.
@@ -195,6 +197,8 @@ std::vector<Row> table() {
         {"v2lost1", {s, event('F', 2, 15), event('U', 3, 20)}, "AaAG", "S!", false, true},
         {"trade5", {event('T', 5, 10), event('S', 6, 20)}, "zA", "!S"},
         {"tradeGap", {s, event('T', 2, 20)}, "Ag", "S!"},
+        // Trades are events, not book state: a sequence-valid trade after a reject is delivered.
+        {"tradeAfterReject", {s, event('U', 2, 20), event('T', 3, 30), event('S', 4, 40)}, "AgAA", "S!TS"},
         {"snapshotContinuesAReject", {s, event('U', 2, 20), event('S', 3, 30), event('U', 4, 40)}, "AgAA", "S!SU"},
         {"snapshotWithAGap", {s, event('U', 1, 20), event('S', 3, 30), event('U', 4, 40)}, "AAgA", "SU!"},
         {"continuousResnapshot", {s, u, event('S', 2, 30), event('U', 3, 40)}, "AAAA", "SUSU", true},
@@ -404,6 +408,8 @@ TEST(SequenceContinuityAnchor, ImportAfterARejectKeepsTheReanchoredPredecessor) 
     const auto state = before.feed.exportState();
     EXPECT_TRUE(state.at("continuity").at("needsSnapshot").get<bool>());
     Fed after(state);
+    EXPECT_EQ(after.feed.continuity().state().predecessor, std::optional<uint64_t>(2));
+    EXPECT_TRUE(after.feed.continuity().needsSnapshot());
     after(event('U', 3, 30));
     after(event('S', 5, 40));
     after(event('U', 6, 50));
@@ -449,6 +455,206 @@ TEST(SequenceContinuityAnchor, OldAndImpossibleStatesAreCacheMisses) {
     outside["continuity"]["predecessor"] = max53 + 1;
     EXPECT_THROW(target.importState(outside), std::runtime_error);
     EXPECT_NO_THROW(target.importState(state));
+}
+
+TEST(SequenceContinuity, RoutedBatchKeepsItsExtremaAcrossARejectedRegression) {
+    using SC = SequenceContinuity;
+    const auto routed = [](SC& v, uint64_t s) { return v.frame(Field::integer(s), SC::FrameKind::Other, SC::Stream::Routed); };
+    SC v;
+    v.connectionStart();
+    EXPECT_FALSE(routed(v, 10).rejected());
+    EXPECT_EQ(routed(v, 5).reason, Reason::Regression);
+    EXPECT_FALSE(routed(v, 6).rejected());
+    EXPECT_EQ(v.state().batchFirst, std::optional<uint64_t>(6));
+    EXPECT_EQ(v.state().batchLast, std::optional<uint64_t>(10));
+    SC restored;
+    ASSERT_NO_THROW(restored.restore(v.state()));
+    auto narrow = restored;
+    EXPECT_EQ(narrow.receipt({0, 9, 10, 0}).reason, Reason::ReceiptMismatch); // frame 10 lies outside
+    EXPECT_FALSE(restored.receipt({0, 10, 11, 0}).rejected());
+}
+
+TEST(SequenceContinuity, ReceiptStateExistsOnlyOnRoutedStreams) {
+    using SC = SequenceContinuity;
+    SC direct;
+    direct.connectionStart();
+    EXPECT_FALSE(direct.frame(Field::integer(0), SC::FrameKind::Snapshot, SC::Stream::Direct).rejected());
+    EXPECT_FALSE(direct.state().nextReceipt);
+    SC routed; // a receipt before any product frame after a start must still begin at 0
+    routed.connectionStart();
+    EXPECT_EQ(routed.receipt({3, 4, 2, 0}).reason, Reason::ReceiptGap);
+    SC fresh;
+    fresh.connectionStart();
+    EXPECT_FALSE(fresh.receipt({0, 4, 5, 0}).rejected());
+}
+
+// The temporary bridge for Coinbase feed state version 1 accepts a proven
+// healthy direct stream only.
+TEST(SequenceContinuityAnchor, LegacyStateConvertsOnlyForAHealthyDirectStream) {
+    const json old = {{"version", 1}, {"product", btc}, {"run", "run"}, {"connection", 3},
+                      {"lastLocal", day}, {"sequence", 41}, {"anchored", true}};
+    const auto converted = JournalFeed::upgradeCoinbaseV1State(old, false);
+    Fed fed;
+    fed(event('S', 0, 10));
+    auto expected = fed.feed.exportState();
+    expected["run"] = "run"; expected["connection"] = 3; expected["lastLocal"] = day;
+    expected["continuity"]["predecessor"] = 41;
+    EXPECT_EQ(converted, expected);
+    JournalFeed imported(btc);
+    ASSERT_NO_THROW(imported.importState(converted));
+    auto unanchored = old; unanchored["anchored"] = false;
+    EXPECT_TRUE(JournalFeed::upgradeCoinbaseV1State(unanchored, false).at("continuity").at("needsSnapshot").get<bool>());
+    const auto refused = [&](json state, bool routed) {
+        EXPECT_THROW(JournalFeed::upgradeCoinbaseV1State(state, routed), std::runtime_error) << state.dump();
+    };
+    refused(old, true);
+    auto noPredecessor = old; noPredecessor["sequence"] = nullptr; refused(noPredecessor, false);
+    auto outside = old; outside["sequence"] = max53 + 1; refused(outside, false);
+    auto negative = old; negative["sequence"] = -1; refused(negative, false);
+    auto extra = old; extra["venue"] = "kalshi"; refused(extra, false);
+    auto newer = old; newer["version"] = 2; refused(newer, false);
+    auto badAnchored = old; badAnchored["anchored"] = 1; refused(badAnchored, false);
+}
+
+namespace {
+// Rewrites every Coinbase anchor under root to feed state version 1, as the
+// binary before version 3 wrote it.
+void downgradeAnchors(const fs::path& out) {
+    for (const auto& e : fs::recursive_directory_iterator(out / btc / "anchors")) {
+        if (e.path().extension() != ".anchor") continue;
+        auto a = AnchorStore::load(e.path());
+        auto state = json::from_cbor(a.feed.bytes);
+        const auto feed = state.at("feed");
+        state["feed"] = {{"version", 1}, {"product", feed.at("product")}, {"run", feed.at("run")},
+            {"connection", feed.at("connection")}, {"lastLocal", feed.at("lastLocal")},
+            {"sequence", feed.at("continuity").at("predecessor")}, {"anchored", feed.at("anchored")}};
+        a.feed.bytes = json::to_cbor(state);
+        fs::remove(e.path());
+        AnchorStore::write(out, a);
+    }
+}
+std::map<std::string, std::string> hmc2Files(const fs::path& root) {
+    std::map<std::string, std::string> out;
+    for (const auto& e : fs::recursive_directory_iterator(root)) {
+        if (e.path().extension() != ".hmc2") continue;
+        std::ifstream in(e.path(), std::ios::binary);
+        out[fs::relative(e.path(), root).string()] = {std::istreambuf_iterator<char>(in), {}};
+    }
+    return out;
+}
+std::vector<cap::Record> quarterJournal() {
+    std::vector<cap::Record> r{record(K::CaptureStarted, 0, "{}", 0), record(K::TransportUp, 1), event('S', 0, minute)};
+    for (int t = 1; t <= 80; ++t) r.push_back(event(t % 4 ? 'H' : 'U', t, minute + t * 30000));
+    r.push_back(record(K::CaptureStopped, minute + 81 * 30000));
+    return r;
+}
+}
+
+TEST(SequenceContinuityAnchor, RollRestoresAConvertedDirectAnchorLikeTheContinuousRoll) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    write(root / "raw", quarterJournal(), false);
+    RollOptions full{root / "raw", root / "full", btc, day, day + 24 * hour};
+    full.productWriterLease = true;
+    roll(full);
+    RollOptions o{root / "raw", root / "resumed", btc, day, day + 24 * hour};
+    o.productWriterLease = true;
+    o.nextRecord = [n = 0](JournalReader& r, JournalRecord& j) mutable { return ++n <= 36 && r.next(j); };
+    roll(o);
+    downgradeAnchors(o.outputRoot);
+    o.nextRecord = {};
+    const auto resumed = roll(o);
+    const auto& d = resumed.at("days")[0];
+    ASSERT_TRUE(d.contains("anchorBoundaryMs")) << d;
+    EXPECT_FALSE(d.contains("anchorRejection")) << d;
+    EXPECT_EQ(hmc2Files(o.outputRoot), hmc2Files(full.outputRoot));
+    // Anchors written after the restore are version 3 only; older sidecars stay
+    // as written and convert again if they are ever used.
+    size_t newer = 0;
+    for (const auto& e : fs::recursive_directory_iterator(o.outputRoot / btc / "anchors")) {
+        if (e.path().extension() != ".anchor") continue;
+        const auto a = AnchorStore::load(e.path());
+        if (a.boundaryMs <= d.at("anchorBoundaryMs").get<int64_t>()) continue;
+        ++newer;
+        EXPECT_EQ(json::from_cbor(a.feed.bytes).at("feed").at("version"), 3) << e.path();
+    }
+    EXPECT_GT(newer, 0u);
+}
+
+TEST(SequenceContinuityAnchor, RollRefusesAConvertedRoutedAnchor) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    write(root / "raw", quarterJournal(), true);
+    RollOptions o{root / "raw", root / "resumed", btc, day, day + 24 * hour};
+    o.productWriterLease = true;
+    o.nextRecord = [n = 0](JournalReader& r, JournalRecord& j) mutable { return ++n <= 40 && r.next(j); };
+    roll(o);
+    downgradeAnchors(o.outputRoot);
+    o.nextRecord = {};
+    const auto resumed = roll(o);
+    const auto& d = resumed.at("days")[0];
+    EXPECT_FALSE(d.contains("anchorBoundaryMs")) << d;
+    EXPECT_NE(d.value("anchorRejection", "").find("legacy feed state refused: routed stream"), std::string::npos) << d;
+}
+
+// A cold day roll that starts at a snapshot selected before day start makes
+// the decisions continuous replay makes (review finding 5).
+TEST(SequenceContinuityRoll, ColdStartSnapshotSelectionMatchesContinuousReplay) {
+    const auto rollDay = [](const fs::path& raw, const fs::path& out, uint64_t* unanchored) {
+        RollOptions o{raw, out, btc, day, day + 24 * hour};
+        o.writeAnchors = o.useAnchors = false;
+        o.productWriterLease = true;
+        o.onFeed = [unanchored](JournalFeed& f) {
+            f.onSnapshot = [unanchored, &f, next = std::move(f.onSnapshot)](int64_t e, int64_t l, std::vector<recording::Level> v) {
+                *unanchored = f.continuity().unanchoredStarts();
+                next(e, l, std::move(v));
+            };
+        };
+        roll(o);
+        return recording::Hmc2Store::readRange(out, btc, "deep", minute, day, day + 3 * minute);
+    };
+    const auto continuous = [](const fs::path& raw) {
+        JournalReader reader(raw, btc);
+        JournalFeed feed(btc);
+        JournalRecord r;
+        std::string trace;
+        feed.onSnapshot = [&](auto&&...) { trace += 'S'; };
+        feed.onUpdates = [&](auto&&...) { trace += 'U'; };
+        while (reader.next(r)) feed.apply(r);
+        return std::pair(trace, feed.continuity().unanchoredStarts());
+    };
+    {
+        SCOPED_TRACE("TransportUp, S5, U6 at the day boundary, after an earlier valid connection");
+        QTemporaryDir temp;
+        ASSERT_TRUE(temp.isValid());
+        const fs::path root(temp.path().toStdString());
+        write(root / "raw", {record(K::CaptureStarted, -6 * minute, "{}", 0), record(K::TransportUp, -6 * minute + 1),
+            event('S', 0, -5 * minute), event('U', 1, -4 * minute), record(K::TransportDown, -3 * minute),
+            record(K::TransportUp, -2 * minute, "{}", 2), event('S', 5, -minute, 2), event('U', 6, -30000, 2),
+            event('H', 7, 30000, 2), event('H', 8, 2 * minute + 2000, 2), record(K::CaptureStopped, 2 * minute + 3000, "{}", 2)},
+            false);
+        EXPECT_EQ(continuous(root / "raw").first, "SU"); // nothing after S5
+        uint64_t unanchored = 0;
+        EXPECT_TRUE(rollDay(root / "raw", root / "out", &unanchored).empty());
+    }
+    {
+        SCOPED_TRACE("the second non-zero start keeps its flag through a cold start");
+        QTemporaryDir temp;
+        ASSERT_TRUE(temp.isValid());
+        const fs::path root(temp.path().toStdString());
+        write(root / "raw", {record(K::CaptureStarted, -6 * minute, "{}", 0), record(K::TransportUp, -6 * minute + 1),
+            event('S', 5, -5 * minute), record(K::TransportDown, -3 * minute), record(K::TransportUp, -2 * minute, "{}", 2),
+            event('S', 7, -minute, 2), event('U', 8, 30000, 2), event('H', 9, 2 * minute + 2000, 2),
+            record(K::CaptureStopped, 2 * minute + 3000, "{}", 2)}, false);
+        EXPECT_EQ(continuous(root / "raw"), std::pair(std::string("SU"), uint64_t(1)));
+        uint64_t unanchored = 0;
+        const auto rows = rollDay(root / "raw", root / "out", &unanchored);
+        ASSERT_FALSE(rows.empty());
+        EXPECT_EQ(rows.front().observedMs, 60000u);
+        EXPECT_EQ(unanchored, 1u);
+    }
 }
 
 // The decision reaches durable output: a rejected frame ends observation at

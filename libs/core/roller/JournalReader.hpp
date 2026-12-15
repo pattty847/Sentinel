@@ -1,4 +1,5 @@
 #pragma once
+#include "marketdata/SequenceContinuity.hpp"
 // Header identity travels in typed record fields, never in opaque product metadata.
 // These in-memory fields are not part of journal positions or checkpoint formats.
 // A catalog lives as long as its roller worker or FlowStore symbol and spans every
@@ -127,6 +128,16 @@ public:
     // Observational only; recovery does not read it. Anchor scans do not count.
     uint64_t damaged() const { return damaged_; }
     // Latest snapshot <= receive time, including earlier hours/runs for warmup.
+    // Coinbase: only a snapshot that continuous replay would accept is chosen.
+    // The sequence context comes from the snapshot's file and, when contiguous,
+    // the run's previous file; `before` is the validator state just before it
+    // (for JournalFeed::enterAt). Kalshi entries carry no sequence state.
+    struct Entry {
+        JournalPos pos;
+        std::optional<marketdata::SequenceContinuity::State> before;
+    };
+    std::optional<Entry> entry(int64_t receiveMs, std::stop_token stop = {},
+                               std::function<void()> afterRecordForTest = {}) const;
     std::optional<JournalPos> anchor(int64_t receiveMs, std::stop_token stop = {},
                                      std::function<void()> afterRecordForTest = {}) const;
 private:

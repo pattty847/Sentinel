@@ -33,7 +33,7 @@ TEST(CoinbaseFeedState, CapturedFixturesMatchBaseBytes) {
         const bool prefix = std::string_view(name) == "btc-prefix.rawl2";
         EXPECT_EQ(count, prefix ? 4143u : 44266u);
         EXPECT_EQ(hash.result().toHex().toStdString(), prefix
-            ? "79fcf2e833192d2f4aeffed526805f136cd3021bfd6fb2ee1bb388326586a501"
-            : "791b02e827e7bca3c0306e7618ea0f26c91659568ba7456a52f905644d9aa5a5");
+            ? "a9d87b285e4d98a9c8d91acabe4b69cdc08dc0d8f18460f209a278cd9a6a04d8"
+            : "0ad407edb12ba346e977ac6f980aa40da5506cd3cbce85ac072214b627b3d4ba");
     }
 }

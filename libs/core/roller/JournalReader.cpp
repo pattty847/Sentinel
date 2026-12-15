@@ -75,14 +75,6 @@ JournalFile catalogEntry(std::filesystem::path path, const json& h, Interned& in
     f.instrument = interned(h.value("instrument", json()));
     return f;
 }
-bool snapshot(const capture::Record& r, const std::string& product) {
-    if (r.kind != capture::Kind::Frame || r.payload.find("snapshot") == std::string::npos) return false;
-    const auto j = json::parse(r.payload, nullptr, false);
-    if (!j.is_object() || j.value("channel", "") != "l2_data" || !j.contains("events")) return false;
-    for (const auto& e : j["events"])
-        if (e.value("product_id", "") == product && e.value("type", "") == "snapshot") return true;
-    return false;
-}
 }
 void registerJournalMetrics(metrics::MetricsRegistry& registry, const std::string& product) {
     // Serialize our check/register pair; registry identity is its own series
@@ -254,37 +246,109 @@ bool JournalReader::next(JournalRecord& out) {
     if (start_) throw std::runtime_error("journal position beyond durable prefix");
     return false;
 }
-std::optional<JournalPos> JournalReader::anchor(int64_t receiveMs, std::stop_token stop,
-                                                std::function<void()> afterRecordForTest) const {
+namespace {
+using Continuity = marketdata::SequenceContinuity;
+// The sequence field of a frame that cannot be an own snapshot. The canonical
+// Coinbase head carries sequence_num before events; anything else is parsed.
+// Empty: not a JSON object, which replay does not judge either.
+std::optional<Continuity::Field> sequenceField(const std::string& payload) {
+    const auto key = payload.find("\"sequence_num\":");
+    const auto events = payload.find("\"events\"");
+    if (!payload.empty() && payload.front() == '{' && payload.back() == '}' && key != std::string::npos &&
+        (events == std::string::npos || key < events)) {
+        uint64_t value = 0; size_t i = key + 15, digits = 0;
+        while (i < payload.size() && payload[i] >= '0' && payload[i] <= '9' && digits < 17) {
+            value = value * 10 + uint64_t(payload[i] - '0'); ++i; ++digits;
+        }
+        if (digits && digits < 17 && i < payload.size() && (payload[i] == ',' || payload[i] == '}') &&
+            (digits == 1 || payload[key + 15] != '0'))
+            return Continuity::Field::integer(value);
+    }
+    const auto j = json::parse(payload, nullptr, false);
+    if (!j.is_object()) return {};
+    return Continuity::Field::of(j);
+}
+}
+std::optional<JournalReader::Entry> JournalReader::entry(int64_t receiveMs, std::stop_token stop,
+                                                         std::function<void()> afterRecordForTest) const {
     // File opening times can regress. Walk journal order backwards, never binary
     // search wall time; then choose the last qualifying snapshot in that segment.
     for (auto f = files_->rbegin(); f != files_->rend(); ++f) {
         if (stop.stop_requested()) throw std::runtime_error("journal anchor cancelled");
-        const bool kalshi = f->venue == Venue::Kalshi;
-        const auto isSnapshot = [&](const capture::Record& r) {
-            if (!kalshi) return snapshot(r, product_);
-            if (r.kind != capture::Kind::Frame || r.payload.find("orderbook_snapshot") == std::string::npos) return false;
-            const auto j = json::parse(r.payload, nullptr, false);
-            return j.is_object() && j.contains("type") && j["type"] == "orderbook_snapshot" &&
-                j.contains("msg") && j["msg"].is_object() && j["msg"].contains("market_ticker") &&
-                j["msg"]["market_ticker"] == product_;
-        };
         if (f->openedNs / 1'000'000 > receiveMs) continue;
-        capture::RecordReader reader(QString::fromStdString(f->path.string()), !f->superseded, {},
-            [&](const capture::BlockIndex& block, const char* reason) {
-                reportCorruption(product_, *f, block, reason);
-            });
-        capture::Record r;
-        std::optional<JournalPos> found;
-        while (reader.next(r)) {
-            if (afterRecordForTest) afterRecordForTest();
-            if (stop.stop_requested()) throw std::runtime_error("journal anchor cancelled");
-            if (r.time.systemNs / 1'000'000 <= receiveMs && isSnapshot(r))
-                found = JournalPos{product_, f->run, reader.result().recordOrdinal, reader.result().recordIndex};
+        std::optional<Entry> found;
+        if (f->venue == Venue::Kalshi) {
+            capture::RecordReader reader(QString::fromStdString(f->path.string()), !f->superseded, {},
+                [&](const capture::BlockIndex& block, const char* reason) { reportCorruption(product_, *f, block, reason); });
+            capture::Record r;
+            while (reader.next(r)) {
+                if (afterRecordForTest) afterRecordForTest();
+                if (stop.stop_requested()) throw std::runtime_error("journal anchor cancelled");
+                if (r.time.systemNs / 1'000'000 > receiveMs || r.kind != capture::Kind::Frame ||
+                    r.payload.find("orderbook_snapshot") == std::string::npos) continue;
+                const auto j = json::parse(r.payload, nullptr, false);
+                if (j.is_object() && j.contains("type") && j["type"] == "orderbook_snapshot" &&
+                    j.contains("msg") && j["msg"].is_object() && j["msg"].contains("market_ticker") &&
+                    j["msg"]["market_ticker"] == product_)
+                    found = Entry{JournalPos{product_, f->run, reader.result().recordOrdinal, reader.result().recordIndex}, {}};
+            }
+            anchorDecoded_ += reader.result().decodedRecords;
+            if (found) return found;
+            continue;
         }
-        anchorDecoded_ += reader.result().decodedRecords;
+        // Replay's own sequence decisions over this file, as JournalFeed makes
+        // them: a snapshot it would reject is never a starting point.
+        Continuity v;
+        const auto stream = f->formatVersion == 2 ? Continuity::Stream::Routed : Continuity::Stream::Direct;
+        std::optional<uint64_t> connection;
+        bool gap = false;
+        const auto scan = [&](const JournalFile& file, bool select) {
+            capture::RecordReader reader(QString::fromStdString(file.path.string()), !file.superseded, {},
+                [&](const capture::BlockIndex& block, const char* reason) {
+                    gap = true; reportCorruption(product_, file, block, reason);
+                });
+            capture::Record r;
+            while (reader.next(r)) {
+                if (afterRecordForTest) afterRecordForTest();
+                if (stop.stop_requested()) throw std::runtime_error("journal anchor cancelled");
+                if (gap || !connection || *connection != r.connection) {
+                    if (gap || !connection || r.kind != capture::Kind::TransportUp) v.boundary();
+                    gap = false; connection = r.connection;
+                }
+                if (r.kind == capture::Kind::TransportUp) v.connectionStart();
+                else if (r.kind == capture::Kind::FrameReference)
+                    v.receipt(Continuity::Receipt::of(json::parse(r.payload, nullptr, false)));
+                else if (r.kind == capture::Kind::Frame && r.payload.find("snapshot") != std::string::npos) {
+                    const auto j = json::parse(r.payload, nullptr, false);
+                    if (!j.is_object()) continue;
+                    const auto before = v.state();
+                    const auto kind = Continuity::kindOf(j, product_);
+                    const auto decision = v.frame(Continuity::Field::of(j), kind, stream);
+                    if (select && kind == Continuity::FrameKind::Snapshot && !decision.rejected() &&
+                        r.time.systemNs / 1'000'000 <= receiveMs)
+                        found = Entry{JournalPos{product_, file.run, reader.result().recordOrdinal, reader.result().recordIndex}, before};
+                } else if (r.kind == capture::Kind::Frame) {
+                    if (const auto field = sequenceField(r.payload))
+                        v.frame(*field, Continuity::FrameKind::Other, stream);
+                }
+            }
+            anchorDecoded_ += reader.result().decodedRecords;
+            return file.firstBlock + reader.result().index.size();
+        };
+        const auto previous = std::next(f);
+        if (previous != files_->rend() && previous->run == f->run && previous->segment + 1 == f->segment &&
+            previous->venue == f->venue) {
+            if (scan(*previous, false) != f->firstBlock) gap = true;
+        }
+        scan(*f, true);
         if (found) return found;
     }
     return {};
+}
+std::optional<JournalPos> JournalReader::anchor(int64_t receiveMs, std::stop_token stop,
+                                                std::function<void()> afterRecordForTest) const {
+    const auto e = entry(receiveMs, stop, std::move(afterRecordForTest));
+    if (!e) return {};
+    return e->pos;
 }
 } // namespace sentinel::roller
