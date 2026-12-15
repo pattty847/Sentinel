@@ -525,13 +525,20 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   (about 4 minutes). (3) Both acceptance checks are required: `aggregate.py` reports 0 direct decision
   differences and `entryscan.py` reports 0 hour scans that would prime, and neither reports a skipped or
   incompletely read file. A file still open at the stop is read only to its flushed prefix, which makes the
-  result inconclusive, never zero: rerun once it has rotated closed at the next hour. The 2026-12-15 17h files
-  were cut by a power loss at 17:20 UTC and will never get a closing index, so every run lists them as
-  incompletely read, although the scan reads every readable block of them. Under both builders an hour scan
-  that reads past the end of such a file fails as damaged, and one that reads only its prefix (the 16h seal
-  window) reads blocks the scan covered. Accepting them needs the owner's decision. Zero on both checks: the
-  rule identity holds. Any difference: the owner decides whether to force a rebuild of the affected sections.
-  Advancing the epoch alone does not force recomputation, because reuse accepts a file whose rule identity,
+  result inconclusive, never zero: rerun once it has rotated closed at the next hour. A file counts as
+  completely read when it ends in its closing index, or when both of these hold: the scan read every readable
+  block to the physical end of the file, and past the last valid block there is nothing, an incomplete
+  terminal block or index, or an unframed suffix with no later valid block or index framing (the torn tail of
+  [RAW_CAPTURE.md](RAW_CAPTURE.md)); and the same product has a later file in the inventory, a later segment of
+  the same run or a later run, so the file can never grow again. A zstd error, a raw length mismatch, a CRC
+  failure or valid framing after garbage (interior corruption) is never complete, and a product's newest file
+  is never complete without its closing index. The scripts list every file accepted this way as
+  `COMPLETE-SUPERSEDED-TORN`. The 2026-12-15 17h files, cut by the power loss at 17:20 UTC, qualify: each ends
+  after its last whole block and a new run of its product follows. Under both builders an hour scan that reads
+  past the end of such a file fails as damaged, and one that reads only its prefix (the 16h seal window) reads
+  blocks the scan covered. Zero on both checks: the rule identity holds. Any difference: the owner decides
+  whether to force a rebuild of the affected sections. Advancing the epoch alone does not force
+  recomputation, because reuse accepts a file whose rule identity,
   grid and source fingerprint match; that mechanism would be designed then. Until the scan completes, the new
   server can serve and reuse sections sealed from the unverified interval; this order accepts that window.
   The scan scripts are kept with this change's review evidence, not in the repository.
