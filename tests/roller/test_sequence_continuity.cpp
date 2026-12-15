@@ -886,6 +886,26 @@ TEST(SequenceContinuityColdEntry, TheEntrySearchIsSilentAndAppliesNothing) {
     EXPECT_GT(entry->probeDecodedRecords, 0u);
 }
 
+// A transport-up forgets everything even when the connection id does not
+// change, so it is a replay origin by itself.
+TEST(SequenceContinuityColdEntry, ATransportUpOnTheSameConnectionIdIsAnOrigin) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    std::vector<cap::Record> records{record(K::CaptureStarted, -50 * minute, "{}", 0),
+        record(K::TransportUp, -50 * minute + 1, "{}", 1), event('S', 0, -49 * minute, 1), event('U', 1, -48 * minute, 1),
+        record(K::TransportUp, -30 * minute, "{}", 1), event('S', 5, -10000, 1), event('U', 6, -5000, 1)};
+    for (auto r : afterMidnight(1, 7)) records.push_back(r);
+    writeSegments(root / "raw", {records});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[4]);
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[5]);
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 5u);
+}
+
 // A connection change without a transport-up is a journal boundary: continuous
 // replay forgets everything there, so replay starts at that record and no
 // earlier connection is replayed.
