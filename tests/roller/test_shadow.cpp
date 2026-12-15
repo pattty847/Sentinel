@@ -1247,6 +1247,54 @@ TEST_F(ShadowTest, MismatchMetricChecksOnlySameJournal) {
                 "near", Epoch, Epoch + 120000, mismatch);
   EXPECT_EQ(mismatch.value(), 3);
 }
+TEST(ShadowStorage, DeepParityIgnoresOneSidedHourRecords) {
+  QTemporaryDir temp;
+  ASSERT_TRUE(temp.isValid());
+  const fs::path root = temp.path().toStdString();
+  constexpr int64_t Hour = 3'600'000;
+  recording::Hmc2Record minute;
+  minute.header.symbol = Product;
+  minute.header.layer = "deep";
+  minute.observedMs = 60'000;
+  {
+    recording::Hmc2Store shadow(root / "shadow"), oracle(root / "oracle");
+    for (int64_t t = Epoch; t < Epoch + Hour; t += 60'000) {
+      minute.bucketStartMs = t;
+      ASSERT_TRUE(shadow.append(minute));
+      ASSERT_TRUE(oracle.append(minute));
+    }
+    auto hour = minute;
+    hour.header.tfMs = Hour;
+    hour.bucketStartMs = Epoch;
+    hour.observedMs = Hour;
+    ASSERT_TRUE(shadow.append(hour));
+  }
+  // Retained hours may exist on only one side of a minute-identical replay.
+  ASSERT_EQ(diff(root / "shadow", root / "oracle", Product, "deep", Epoch,
+                 Epoch + Hour, Hour, true).at("mismatching"), 1);
+  metrics::MetricsRegistry registry;
+  auto &mismatch = registry.counter("sentinel_roller_shadow_mismatch_total", "test",
+                                   {{"product", Product}, {"layer", "deep"}});
+  mismatch.inc(7); // Historical totals, including old hour mismatches, survive.
+  const auto report = compareShadow(root / "shadow", root / "oracle", Product,
+                                    "deep", Epoch, Epoch + Hour, mismatch);
+  EXPECT_EQ(report.at("strictMismatching"), 0);
+  EXPECT_EQ(report.at("strictMatching"), 60);
+  EXPECT_FALSE(report.contains("strictHourMismatching"));
+  EXPECT_EQ(mismatch.value(), 7);
+
+  // Deep minute differences must still add to the existing total.
+  minute.midClose = 1;
+  {
+    recording::Hmc2Store divergent(root / "shadow");
+    ASSERT_TRUE(divergent.append(minute));
+  }
+  const auto changed = compareShadow(root / "shadow", root / "oracle", Product,
+                                     "deep", Epoch, Epoch + Hour, mismatch);
+  EXPECT_EQ(changed.at("strictMismatching"), 1);
+  EXPECT_EQ(changed.at("strictMatching"), 59);
+  EXPECT_EQ(mismatch.value(), 8);
+}
 TEST(ShadowStorage, ScopedWritersExcludeSameProductAndUnscopedOwners) {
   QTemporaryDir temp;
   fs::path root = temp.path().toStdString();
