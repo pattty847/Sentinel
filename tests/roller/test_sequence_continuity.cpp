@@ -575,7 +575,18 @@ TEST(SequenceContinuityAnchor, GateResumesFromEachAnchorAndCatchesBadOnes) {
     EXPECT_NE(crc[1].problem.find("CRC mismatch"), std::string::npos) << crc[1].problem;
     const auto rejected = mutated("rejected", [](const fs::path& p) { gate::setStartRejected(p, true); });
     EXPECT_EQ(rejected[1].problem, "next anchor differs: 0030.anchor");
-    for (const auto& checks : {crc, rejected}) {
+    // Well-formed but refused by roll() (an old feed state): a fallback roll
+    // must not pass for a resume.
+    const auto old = mutated("old", [](const fs::path& p) {
+        auto a = AnchorStore::load(p);
+        auto state = json::from_cbor(a.feed.bytes);
+        state["feed"]["version"] = 1;
+        a.feed.bytes = json::to_cbor(state);
+        fs::remove(p);
+        AnchorStore::write(p.parent_path().parent_path().parent_path().parent_path(), a);
+    });
+    EXPECT_EQ(old[1].problem, "not restored: feed anchor version/product mismatch");
+    for (const auto& checks : {crc, rejected, old}) {
         EXPECT_EQ(checks[0].problem, "next anchor differs: 0015.anchor");
         EXPECT_EQ(checks[2].problem, "");
     }
