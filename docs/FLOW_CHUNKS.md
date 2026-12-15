@@ -511,36 +511,31 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   542,504,230 v1 and 14,133,747 v2 frames. It skipped the 21 files modified in the 2 hours before it ran, the
   14h, 15h and 16h files of each product; 14 of them had already rotated closed. It found 0 such frames, 0 v1
   sequence gaps, duplicates or regressions in 542,501,867 transitions, every one of the 2,363 v1 connections
-  with a frame starting at a snapshot with sequence 0, and 0 of 12,422 hour scans that would prime. Sealed
-  sections whose hour and seal window lie inside those files, hours through 2026-12-15 12h UTC, are therefore
-  the bytes the new rule builds. The 13h files are the last verified ones and the 14h files the first
-  unverified ones: the 13h section's seal window reads into the 14h file, and the old server keeps sealing
-  until it stops.
+  with a frame starting at a snapshot with sequence 0, and 0 of 12,422 hour scans that would prime. That scan
+  predates the checks below and its results are not reused: acceptance rescans the whole frozen file set.
 - The remaining interval is checked in this order. (1) Deploy: stopping the old server stops the old builder
-  and fixes the inputs it sealed from; the recorder keeps writing. (2) Then run the same scan over every file
-  from the 14h files of 2026-12-15 through the stop, on a copy of the scan directory with its results:
-  `scan.py inventory --live-margin 0` (margin 0 turns the modification-time exclusion off), `scan.py run`,
-  `aggregate.py`, and `entryscan.py` for the 7 products. `scan.py run` reads only files not yet verified,
-  because the saved results carry each run's sequence state; `entryscan.py` rereads every eligible v1 file
-  (about 4 minutes). (3) Both acceptance checks are required: `aggregate.py` reports 0 direct decision
-  differences and `entryscan.py` reports 0 hour scans that would prime, and neither reports a skipped or
-  incompletely read file. A file still open at the stop is read only to its flushed prefix, which makes the
-  result inconclusive, never zero: rerun once it has rotated closed at the next hour. A file counts as
-  completely read when it ends in its closing index, or when both of these hold: the scan read every readable
-  block to the physical end of the file, and past the last valid block there is nothing, an incomplete
-  terminal block or index, or an unframed suffix with no later valid block or index framing (the torn tail of
-  [RAW_CAPTURE.md](RAW_CAPTURE.md)); and the same product has a later file in the inventory, a later segment of
-  the same run or a later run, so the file can never grow again. A zstd error, a raw length mismatch, a CRC
-  failure or valid framing after garbage (interior corruption) is never complete, and a product's newest file
-  is never complete without its closing index. The scripts list every file accepted this way as
-  `COMPLETE-SUPERSEDED-TORN`. The 2026-12-15 17h files, cut by the power loss at 17:20 UTC, qualify: each ends
-  after its last whole block and a new run of its product follows. Under both builders an hour scan that reads
-  past the end of such a file fails as damaged, and one that reads only its prefix (the 16h seal window) reads
-  blocks the scan covered. Zero on both checks: the rule identity holds. Any difference: the owner decides
-  whether to force a rebuild of the affected sections. Advancing the epoch alone does not force
-  recomputation, because reuse accepts a file whose rule identity,
-  grid and source fingerprint match; that mechanism would be designed then. Until the scan completes, the new
-  server can serve and reuse sections sealed from the unverified interval; this order accepts that window.
+  and fixes the inputs it sealed from; the recorder keeps writing. (2) Freeze the file set: the RAWL2 files that
+  exist at the stop (`scan.py inventory --live-margin 0` right after it). Later files are not needed to qualify
+  the old builder. Once every frozen file has closed, refresh their sizes (`scan.py inventory --live-margin 0
+  --frozen`) and link them for the verifier (`scan.py freeze DIR`). (3) Integrity is the production verifier's
+  job: `SENTINEL_LOG_DIR=<scratch> sentinel-capture --verify DIR`. The only failures it may report are the runs
+  interrupted by the 2026-12-15 17:20 UTC power cut (the run's last file is a 17h file and the interruption is
+  its only failure) and each product's newest run while it is open. (4) Sequences: a fresh `scan.py run` over the
+  whole frozen set into a new results directory (no earlier result is reused), then `aggregate.py --verify-dir`
+  and `entryscan.py --verify-dir` for the 7 products. The scanner reads runs in production order (run start, run
+  id, segment); after a file without its closing index the next segment starts fresh, as replay does. (5)
+  Acceptance needs all of: 0 direct decision differences, 0 hour scans that would prime, no verifier failure
+  outside the allowed set, and for every run a scanner frame count equal to the verifier's, which proves the
+  scanner read what production read. A file without its closing index counts as read only when a later file of
+  its product exists and only a torn tail follows its last block (the torn tail of
+  [RAW_CAPTURE.md](RAW_CAPTURE.md)); a product's newest file needs its index. This covers the 17h power-cut
+  files while they lack an index. Under both builders an hour scan that reads past the end of such a file fails
+  as damaged, and one that reads only its prefix (the 16h seal window) reads blocks the scan covered. Zero on
+  all checks: the rule identity holds. Any difference: the owner decides whether to force a rebuild of the
+  affected sections. Advancing the epoch alone does not force recomputation, because reuse accepts a file
+  whose rule identity, grid and source fingerprint match; that mechanism would be designed then. Until the
+  checks complete, the new server can serve and reuse sections sealed from the unverified interval; this order
+  accepts that window.
   The scan scripts are kept with this change's review evidence, not in the repository.
 - epoch = FNV-1a 64 of (domain name, rule identity, counter).
 - `<flow_root>/<venue>/<symbol>/epoch` holds the instrument's u64 counter, u64 rule identity, u32 count of pending
