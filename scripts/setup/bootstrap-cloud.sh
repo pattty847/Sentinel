@@ -23,7 +23,7 @@ mkdir -p "$DEPS"
 
 # 1) apt: toolchain, system libs, headless X + Mesa for the GUI
 APT_PKGS=(
-    ninja-build ccache pkg-config
+    ninja-build ccache pkg-config python3-venv libssl-dev libzstd-dev
     libboost1.83-dev libboost-system1.83-dev nlohmann-json3-dev libyaml-cpp-dev
     libfreetype-dev libpng-dev libtinyxml2-dev
     xvfb xauth libgl1-mesa-dri libegl1 libgl1-mesa-dev
