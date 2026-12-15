@@ -738,6 +738,22 @@ TEST_F(LineReadsTheBuffer, AfterAReconnectTheFirstLiveCandleIsDrawnEvenAtTheOldP
     EXPECT_DOUBLE_EQ(draw(), 101);
 }
 
+// The same with the first live candle at the price the fallback drew before a newer trade:
+// only the drawn price (102) may decide, never a price remembered from an earlier ask.
+TEST_F(LineReadsTheBuffer, AfterAReconnectTheFirstLiveCandleIsDrawnEvenAtAnEarlierFallbackPrice) {
+    trade(100, 5 * 60'000 + 1);
+    live(5, 101);
+    EXPECT_DOUBLE_EQ(draw(), 101);
+    buffer.resetSequences();
+    EXPECT_DOUBLE_EQ(draw(), 100);
+    trade(102, 5 * 60'000 + 2);
+    EXPECT_DOUBLE_EQ(draw(), 102);
+    seq = 0;
+    live(5, 100);
+    EXPECT_EQ(requests, 1);
+    EXPECT_DOUBLE_EQ(draw(), 100);
+}
+
 // Review 4 (ii): a set, replaced or cleared candle source asks for a frame by itself (auto
 // price scale off, no later trade or candle event).
 TEST_F(LineReadsTheBuffer, AReplacedOrClearedSourceAsksForAFrameAndDrawsIt) {
