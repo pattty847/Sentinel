@@ -267,9 +267,10 @@ TEST(CandleRestore, SelectsTheNewestFileOpenedBeforeTheCutoff) {
 }
 
 // Review 3 major 2 for the candle restore: the first record of its start file
-// is a trade that skips a sequence number after a long valid connection. It
-// enters like the roller, so it rejects that trade as continuous replay does.
-TEST(CandleRestore, TheStartFilesFirstFrameIsJudgedLikeContinuousReplay) {
+// is a trade that skips a sequence number. Candles come only from trades, so a
+// fresh start there is exact from that frame on: the window equals continuous
+// replay (the warm-up trade itself is outside the window).
+TEST(CandleRestore, AFreshStartAtAGapStillRebuildsTheContinuousWindow) {
     Temp temp;
     {
         Journal j(temp.root());
@@ -299,22 +300,6 @@ TEST(CandleRestore, TheStartFilesFirstFrameIsJudgedLikeContinuousReplay) {
     const auto restore = rebuildCandles(in);
     ASSERT_TRUE(restore.has_value()) << failure;
     ASSERT_EQ(restore->startFile, 27u);
-    // Continuous replay's deliveries over the same records.
-    JournalReader reader(temp.root(), "BTC-USD");
-    const auto startBlock = reader.files()[27].firstBlock;
-    JournalFeed feed("BTC-USD");
-    bool counting = false;
-    uint64_t delivered = 0;
-    std::vector<std::string> ids;
-    feed.onTrade = [&](const Trade& t) { if (counting) { ++delivered; ids.push_back(t.trade_id); } };
-    JournalRecord r;
-    while (reader.next(r)) {
-        counting = r.pos.block >= startBlock;
-        feed.apply(r);
-        if (r.pos == through) break;
-    }
-    EXPECT_EQ(std::count(ids.begin(), ids.end(), std::string("gap")), 0);
-    EXPECT_EQ(restore->trades, delivered);
     Reference ref(temp.root());
     ref.until(through);
     expectRestoreEquals(*restore, ref.aggregator);

@@ -63,11 +63,23 @@ public:
     // Applies a record with every callback, the trade-id window and logging
     // muted: cold entry replay before the entry point, whose output is discarded.
     void prime(const JournalRecord& input);
-    // Mid-journal entry, shared by every consumer that does not replay from
-    // the journal's start (the roller's snapshot fallback, FlowStore's grid
-    // fallback and bounded trade replays, the candle restore). No sequence
-    // state survives a transport-up or a journal boundary (new run, gap, torn
-    // or unindexed tail, connection change without transport-up), so replaying
+    // Trade delivery depends only on the connection and the predecessor; a
+    // trade consumer may start at any frame. Precisely: a frame's trades are
+    // delivered when its own sequence decision accepts them (and the trade-id
+    // window has not seen them); that decision reads only the predecessor and
+    // whether a connection start is pending, never the withheld book, the
+    // unanchored flag or receipt state. A fresh feed adopts the predecessor at
+    // its first in-domain integer frame, and a reject re-anchors there too, so
+    // from the frame after that one its trade decisions equal continuous
+    // replay's. Trade-only consumers (FlowStore trade replays, the candle
+    // restore) therefore start fresh at a warm-up record before their window
+    // (SequenceContinuityTradeEntry tests). Receipt checks after a routed start
+    // can differ for the first receipt; they mark coverage, not trades.
+    //
+    // Book consumers (the roller's snapshot fallback, FlowStore's grid
+    // fallback) need the whole state at their entry snapshot. No sequence state
+    // survives a transport-up or a journal boundary (new run, gap, torn or
+    // unindexed tail, connection change without transport-up), so replaying
     // from the latest such record at or before `at` (prime() up to `at`) meets
     // `at` with exactly the state continuous replay has there. The search walks
     // files backwards with quiet cursors and the normal gap rules; it applies

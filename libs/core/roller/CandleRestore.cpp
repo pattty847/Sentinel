@@ -106,17 +106,9 @@ std::optional<Read> readFrom(const Plan& plan, size_t start) {
     const auto& file = plan.inv.files[start];
     out.seedMs = file.openedMs - kLagMs;
     aggregator.seedJournalFloor(in.product, out.seedMs, in.timeframesMs);
-    // Enter like the roller (JournalFeed::entryAt): the feed is primed from the
-    // latest record that forgets all sequence state, so trades from the start
-    // file on are judged exactly as continuous replay judges them.
-    const JournalPos first{in.product, file.run, file.firstBlock, 0};
-    const JournalReader catalog(in.root, in.product, first);
-    const auto stopping = [&] { return in.stopping && in.stopping->load(); };
-    JournalFeed::Entry entry;
-    try { entry = JournalFeed::entryAt(catalog, first, stopping); }
-    catch (const JournalFeed::EntryCancelled&) { return std::nullopt; }
-    JournalReader reader(catalog, entry.from);
-    if (!feed.primeTo(reader, entry, stopping)) return std::nullopt;
+    // Candles come only from trades: a fresh feed at the start file is exact
+    // from its first sequenced frame on (JournalFeed header).
+    JournalReader reader(in.root, in.product, JournalPos{in.product, file.run, file.firstBlock, 0});
     JournalRecord r;
     int64_t maxSeenMs = INT64_MIN;
     for (;;) {

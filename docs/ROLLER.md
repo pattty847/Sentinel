@@ -117,9 +117,10 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   real connection is about 70 h). The search walks files backwards with quiet
   cursors, applies nothing and reads only snapshot candidates' payloads; its
   decoding counts in `decodedRecords`. `Roller cold entry ... spanHours= files=`
-  logs the replay span once per entry. FlowStore's grid fallback and bounded
-  trade replays and the candle restore enter through the same function
-  (`JournalFeed::entryAt`).
+  logs the replay span once per entry. FlowStore's grid fallback (also a book
+  consumer) enters the same way. Trade-only consumers (FlowStore trade replays,
+  the candle restore) start fresh at their warm-up record: trade delivery
+  depends only on the connection and the predecessor (`JournalFeed.hpp`).
   This keeps the floating-point integration history and
   grid reference identical on restart. `commitFloorMs` suppresses already committed
   minute buckets, and a ceiling limits output to the requested range. Earlier

@@ -302,11 +302,13 @@ TEST_F(FlowStoreTest, MatchesIndependentJournalTradesAndCodecAfterReconnectAndLa
     }
     EXPECT_EQ(store.runPass().built, 0);
 }
-// Review 3 major 2, under the round-3 rule: a bounded replay (the 1 s window
-// build and the historical trade query) starts at a segment whose first frame
-// is a gap after an earlier reject of the same connection. Continuous replay
-// rejects that trade; so must both, because they enter like the roller.
-TEST_F(FlowStoreTest, BoundedReplaysJudgeTheirFirstFrameLikeContinuousReplay) {
+// Review 3 major 2, under the round-3 rule: the bounded replays (the 1 s
+// window build and the historical trade query) start fresh at their warm-up
+// segment, whose first frame is a gap after an earlier reject of the same
+// connection. Trade delivery depends only on the connection and the
+// predecessor, so from that frame on the window's trades equal continuous
+// replay's, including a reject inside the window.
+TEST_F(FlowStoreTest, BoundedReplaysStartFreshAndMatchContinuousReplay) {
     {
         Journal j(journal);
         j.append(0, sentinel::capture::Kind::TransportUp, "{}");
@@ -315,9 +317,12 @@ TEST_F(FlowStoreTest, BoundedReplaysJudgeTheirFirstFrameLikeContinuousReplay) {
         j.sequence += 5;                  // a gap: rejected, re-anchored
         j.heartbeat(10 * Minute);
         j.writer.sealSegment();
-        j.sequence += 5;                  // the next segment opens on another gap
-        j.trades(20 * Minute, {trade(21 * Minute + 100, "gap", 100001)});
+        j.sequence += 5;                  // the warm-up segment opens on another gap
+        j.trades(20 * Minute, {trade(20 * Minute - 100, "warm", 100001)});
         j.trades(21 * Minute + 500, {trade(21 * Minute + 400, "next", 100002)});
+        j.sequence += 2;                  // a gap inside the window: rejected on both
+        j.trades(21 * Minute + 900, {trade(21 * Minute + 800, "lost", 100003)});
+        j.trades(21 * Minute + 1500, {trade(21 * Minute + 1400, "after", 100004)});
         j.heartbeat(30 * Minute);
         j.close();
     }
@@ -333,7 +338,7 @@ TEST_F(FlowStoreTest, BoundedReplaysJudgeTheirFirstFrameLikeContinuousReplay) {
         sentinel::roller::JournalRecord r;
         while (reader.next(r)) feed.apply(r);
     }
-    ASSERT_EQ(expected, std::vector<std::string>{"next"});
+    ASSERT_EQ(expected, (std::vector<std::string>{"next", "after"}));
     recordedGrid("BTC-USD", 100, 50, 100000);
     FlowStore store(options());
     const auto query = store.readTrades("BTC-USD", from, to, 100);

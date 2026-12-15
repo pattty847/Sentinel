@@ -927,6 +927,89 @@ TEST(SequenceContinuityColdEntry, ABoundaryRecordIsItsOwnOrigin) {
     EXPECT_EQ(c.rows, 5u); // minutes 0 and 1 from the baseline, 2..4 after the reconnect
 }
 
+// Trade delivery depends only on the connection and the predecessor
+// (JournalFeed.hpp): a trade consumer that starts fresh at ANY record s before
+// its window delivers exactly continuous replay's trades from every record w on,
+// once [s, w) holds an in-domain integer frame, a receipt or a transport-up.
+// Exhaustive over every (s, w), on a direct stream with gaps, a missing
+// sequence, duplicates, a regression, a non-zero snapshot start and an
+// unanchored start, and on a routed stream with foreign skips and a regression.
+namespace {
+std::vector<JournalRecord> readAll(const fs::path& root) {
+    JournalReader reader(root, btc);
+    std::vector<JournalRecord> out;
+    for (JournalRecord r; reader.next(r);) out.push_back(r);
+    return out;
+}
+// Trade ids each record delivers, fed from record `s` as a fresh consumer does.
+std::vector<std::vector<std::string>> deliveredFrom(const std::vector<JournalRecord>& records, size_t s) {
+    JournalFeed feed(btc);
+    std::vector<std::vector<std::string>> out(records.size());
+    size_t at = 0;
+    feed.onTrade = [&](const Trade& t) { out[at].push_back(t.trade_id); };
+    for (size_t i = s; i < records.size(); ++i) {
+        auto r = records[i];
+        if (i == s) r.gapBefore = true; // a new reader's first record
+        at = i;
+        feed.apply(r);
+    }
+    return out;
+}
+bool settles(const JournalRecord& r) {
+    if (r.record.kind == K::TransportUp || r.record.kind == K::FrameReference) return true;
+    if (r.record.kind != K::Frame) return false;
+    const auto f = Field::of(json::parse(r.record.payload, nullptr, false));
+    return f.type == Field::Type::Integer && !f.negative && f.value <= max53;
+}
+size_t checkEveryStart(const std::vector<JournalRecord>& records) {
+    const auto continuous = deliveredFrom(records, 0);
+    size_t compared = 0, trades = 0;
+    for (const auto& d : continuous) trades += d.size();
+    EXPECT_GE(trades, 4u); // the fixture is not vacuous
+    for (size_t s = 1; s < records.size(); ++s) {
+        const auto fresh = deliveredFrom(records, s);
+        bool settled = false;
+        for (size_t w = s + 1; w < records.size(); ++w) {
+            settled = settled || settles(records[w - 1]);
+            if (!settled) continue;
+            for (size_t i = w; i < records.size(); ++i) EXPECT_EQ(fresh[i], continuous[i]) << "s=" << s << " w=" << w << " i=" << i;
+            ++compared;
+        }
+    }
+    return compared;
+}
+}
+
+TEST(SequenceContinuityTradeEntry, EveryStartBeforeTheWindowDeliversTheWindowsTrades) {
+    {
+        SCOPED_TRACE("direct");
+        QTemporaryDir temp;
+        ASSERT_TRUE(temp.isValid());
+        const fs::path root(temp.path().toStdString());
+        const auto down = [](int64_t ms, uint64_t c) { return record(K::TransportDown, ms, "{}", c); };
+        const auto up = [](int64_t ms, uint64_t c) { return record(K::TransportUp, ms, "{}", c); };
+        write(root, {record(K::CaptureStarted, 0, "{}", 0), up(1, 1), event('S', 0, 10), event('T', 1, 20),
+            event('H', 2, 30), event('U', 4, 40), event('T', 5, 50), event('H', nullptr, 60), event('T', 6, 70),
+            event('T', 8, 80), event('T', 9, 85), down(90, 1), up(100, 2), event('S', 5, 110, 2), event('T', 6, 120, 2),
+            event('U', 7, 130, 2), down(140, 2), up(150, 3), event('T', 9, 160, 3), event('H', 10, 170, 3),
+            event('S', 11, 180, 3), event('T', 12, 190, 3), event('T', 12, 200, 3), event('T', 13, 210, 3),
+            event('T', 11, 220, 3), event('T', 12, 230, 3), event('H', 13, 240, 3), record(K::CaptureStopped, 250, "{}", 3)},
+            false);
+        EXPECT_GT(checkEveryStart(readAll(root)), 200u);
+    }
+    {
+        SCOPED_TRACE("routed");
+        QTemporaryDir temp;
+        ASSERT_TRUE(temp.isValid());
+        const fs::path root(temp.path().toStdString());
+        write(root, {record(K::CaptureStarted, 0, "{}", 0), record(K::TransportUp, 1), event('S', 0, 10),
+            event('F', 1, 15), event('T', 2, 20), event('F', 3, 25), event('T', 4, 30), event('T', 3, 35),
+            event('F', 5, 40), event('T', 6, 45), event('U', 7, 50), event('F', 8, 55), event('T', 9, 60),
+            record(K::CaptureStopped, 70)}, true);
+        EXPECT_GT(checkEveryStart(readAll(root)), 20u);
+    }
+}
+
 // The decision reaches durable output: a rejected frame ends observation at
 // its receive time, so the minute's coverage and bid TWAP change with it.
 TEST(SequenceContinuityRoll, RejectsStopObservationInHmc2) {
