@@ -34,6 +34,11 @@ both the CLI and library, including dry runs. An interrupted first write before
 any checkpoint therefore requires a fresh output root, not an unsafe adoption
 of unowned files.
 
+Before promoting an offline root to serving, verify that every earlier day is
+complete or that its gap is a known outage. A roll of the next day can advance
+the product's flat cutoff even if it writes no columns. That cutoff alone
+cannot prove an unfinished earlier day is safe to serve as sealed history.
+
 ## Library and replay semantics
 
 - `roller/JournalReader` inventories one product's headers and orders by run
@@ -391,11 +396,17 @@ recording:
 
 `<output>/<product>/roller.json` records version, position, semantic config hash
 and exclusive committed-through milliseconds. A `days` map retains the daily
-states. A fence drains accepted work and verifies disk/queue status; only then
-is the checkpoint written using a temporary file, file fsync, rename and directory
-fsync. Fences run at receive-minute changes and at the end of the batch, after
-HMC2's durable writes. Thus a crash may leave durable columns ahead of the
-checkpoint; it cannot claim non-durable columns. The named journal position is
+states. At each receive-minute change, during the lateness tail and at batch
+end, a fence drains accepted work and rejects recorder disk errors. The cutoff
+is bounded by the requested end and the lesser of the near and deep minute
+watermarks. Journal records can prove minute closure through silence without
+writing a column. The checkpoint position and receive time advance with that
+progress, even before the first observed minute is written.
+
+The roller creates the product directory and syncs its parent before the first
+checkpoint. It writes a temporary file, syncs it, renames it and syncs the
+file and directory. A crash can leave durable columns ahead of the checkpoint.
+The checkpoint cannot claim non-durable columns. The named journal position is
 validated on resume. Open/lateness-tail state is re-derived, never serialized as
 observed history.
 

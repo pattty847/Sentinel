@@ -1,4 +1,5 @@
 #include "roller/Roller.hpp"
+#include "roller/ShadowRoller.hpp"
 #include "../support/TestPaths.hpp"
 #include "roller/ResnapshotPolicy.hpp"
 #include "marketdata/dispatch/BookParser.hpp"
@@ -388,6 +389,92 @@ TEST(Roller, DiffQualifiesMasksLateAndDetectsContent) {
         EXPECT_DOUBLE_EQ(total["delta"].get<double>(),double(after-before));
         EXPECT_DOUBLE_EQ(total["relativeDelta"].get<double>(),double((after-before)/before));
     }
+}
+
+namespace {
+void partialHourThenSilence(const fs::path& raw) {
+    capture::WriterConfig cfg; cfg.root=QString::fromStdString(raw.string()); cfg.fsyncBlocks=0;
+    capture::Writer writer(cfg,metadata());
+    writer.append(record(0,capture::Kind::Frame,snapshot()));
+    writer.append(record(600'000,capture::Kind::BookInvalidated,R"({"product":"BTC-USD"})"));
+    // Fence the partial hour separately so its write cannot carry the second hour.
+    for (int minute=11; minute<=120; ++minute)
+        writer.append(record(minute*60'000+3000,capture::Kind::Frame,R"({"channel":"heartbeats"})"));
+    writer.close();
+}
+void delayedSnapshot(const fs::path& raw) {
+    capture::WriterConfig cfg; cfg.root=QString::fromStdString(raw.string()); cfg.fsyncBlocks=0;
+    capture::Writer writer(cfg,metadata());
+    writer.append(record(600'000,capture::Kind::Frame,snapshot()));
+    writer.close();
+}
+}
+
+TEST(Roller, CheckpointsThroughSilentSecondHour) {
+    QTemporaryDir temp; ASSERT_TRUE(temp.isValid());
+    const fs::path root=temp.path().toStdString();
+    partialHourThenSilence(root/"raw");
+    RollOptions o{root/"raw",root/"out","BTC-USD",Epoch,Epoch+7'200'000};
+    roll(o);
+    const auto cp=loadCheckpoint(o.outputRoot,o.product);
+    ASSERT_TRUE(cp);
+    EXPECT_EQ(cp->at("committedThroughMs"),o.toMs);
+    const auto& day=cp->at("days").at(std::to_string(Epoch));
+    EXPECT_EQ(day.at("committedThroughMs"),o.toMs);
+    EXPECT_EQ(day.at("receiveThroughMs"),o.toMs+3000);
+    for (const auto* layer : {"near","deep"})
+        EXPECT_EQ(recording::Hmc2Store::readRange(o.outputRoot,o.product,layer,60'000,Epoch,o.toMs).size(),10u);
+    o.onCommitted=[](int64_t) { ADD_FAILURE() << "completed checkpoint rewritten"; };
+    roll(o);
+}
+
+TEST(Roller, GrowingOracleCheckpointsThroughSilentSecondHour) {
+    QTemporaryDir temp; ASSERT_TRUE(temp.isValid());
+    const fs::path root=temp.path().toStdString();
+    partialHourThenSilence(root/"raw");
+    const auto advance=[&](int64_t end) {
+        return rollShadowOracleHour(root/"raw",root/"shadow","BTC-USD",Epoch,end);
+    };
+    ASSERT_EQ(advance(Epoch+3'600'000).at("days").at(0).at("committedThroughMs"),Epoch+3'600'000);
+    const auto second=advance(Epoch+7'200'000);
+    EXPECT_EQ(second.at("columnsWritten"),0);
+    const auto cp=loadCheckpoint(root/"shadow"/"shadow-oracle"/"BTC-USD"/std::to_string(Epoch),"BTC-USD");
+    ASSERT_TRUE(cp);
+    EXPECT_EQ(cp->at("days").at(std::to_string(Epoch)).at("committedThroughMs"),Epoch+7'200'000);
+}
+
+TEST(Roller, DelayedSnapshotCheckpointsWithoutAnchorsOrColumns) {
+    QTemporaryDir temp; ASSERT_TRUE(temp.isValid());
+    const fs::path root=temp.path().toStdString();
+    delayedSnapshot(root/"raw");
+    RollOptions o{root/"raw",root/"out","BTC-USD",Epoch,Epoch+3'600'000};
+    o.useAnchors=false; o.writeAnchors=false;
+    EXPECT_EQ(roll(o).at("columnsWritten"),0);
+    const auto cp=loadCheckpoint(o.outputRoot,o.product);
+    ASSERT_TRUE(cp);
+    EXPECT_EQ(cp->at("committedThroughMs"),Epoch+600'000);
+    EXPECT_TRUE(files(o.outputRoot).empty());
+    EXPECT_FALSE(fs::exists(o.outputRoot/o.product/"anchors"));
+}
+
+TEST(Roller, RebuildAnchorsCheckpointsDelayedSnapshotInScratch) {
+    QTemporaryDir temp; ASSERT_TRUE(temp.isValid());
+    const fs::path root=temp.path().toStdString();
+    delayedSnapshot(root/"raw");
+    save(root/"config.yaml","recording:\n  dir: '"+(root/"live").string()+"'\n");
+    std::vector<std::string> args={"sentinel-roll","rebuild-anchors",(root/"raw").string(),(root/"out").string(),
+        "--products","BTC-USD","--from","2027-01-01","--to","2027-01-01T01:00:00Z","--config",(root/"config.yaml").string()};
+    std::vector<char*> argv; for (auto& arg : args) argv.push_back(arg.data());
+    testing::internal::CaptureStdout();
+    const auto code=rollMain(int(argv.size()),argv.data());
+    const auto output=testing::internal::GetCapturedStdout();
+    ASSERT_EQ(code,0) << output;
+    const auto report=json::parse(output).at(0);
+    EXPECT_EQ(report.at("columnsWritten"),0);
+    EXPECT_EQ(report.at("days").at(0).at("committedThroughMs"),Epoch+600'000);
+    EXPECT_FALSE(paths(root/"out",".anchor").empty());
+    EXPECT_FALSE(fs::exists(root/"out"/"BTC-USD"/"roller.json"));
+    EXPECT_TRUE(files(root/"out").empty());
 }
 
 TEST(Roller, SilenceAcrossMidnightCommitsMinuteAndHour) {

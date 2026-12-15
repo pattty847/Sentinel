@@ -50,7 +50,6 @@ void registerAnchorMetrics(metrics::MetricsRegistry& registry, const std::string
         [counter] { return static_cast<double>(counter->value()); });
 }
 void writeCheckpoint(const fs::path& path, const json& j) {
-    // Hmc2Store has already durably created this product's parent and files.
     QSaveFile out(QString::fromStdString(path.string()));
     out.setDirectWriteFallback(false);
     const auto bytes = j.dump(2) + "\n";
@@ -191,6 +190,14 @@ json roll(const RollOptions& o) {
     const auto started = std::chrono::steady_clock::now();
     JournalReader inventory(o.journalRoot, o.product);
     const auto cpPath = o.outputRoot/o.product/"roller.json";
+    // A delayed first snapshot can close minutes before Hmc2Store creates the product directory.
+    const auto prepareCheckpointDirectory = [&] {
+        fs::create_directories(cpPath.parent_path());
+        int error = 0;
+        if (!persistence::syncDirectory(o.outputRoot, error))
+            throw std::runtime_error("shadow product directory sync failed");
+    };
+    bool needsDirectorySync = !o.productWriterLease;
     json cp = loadCheckpoint(o.outputRoot, o.product)
                   .value_or(json{{"rollerVersion",Version},{"product",o.product},{"days",json::object()}});
     uint64_t records = 0, bytes = 0, columns = 0, decoded = 0, tradeSeedDecoded = 0;
@@ -294,10 +301,7 @@ json roll(const RollOptions& o) {
             if (o.productWriterLease && !fs::exists(cpPath)) {
                 // Claim provenance before the first asynchronous write, so
                 // a first-minute crash can retry this shadow product safely.
-                fs::create_directories(cpPath.parent_path());
-                int error = 0;
-                if (!persistence::syncDirectory(o.outputRoot, error))
-                    throw std::runtime_error("shadow product directory sync failed");
+                prepareCheckpointDirectory();
                 writeCheckpoint(cpPath, cp);
             }
         };
@@ -659,7 +663,7 @@ json roll(const RollOptions& o) {
             }
             const bool metadataChanged = gridVenue == Venue::Kalshi && !completedCheckpoint && cp["days"].contains(key) &&
                 cp["days"].value(key,json::object()).value("instrumentHistory",json::array()) != instrumentHistory;
-            if (!o.productWriterLease && !metadataChanged && stats.columnsWritten == checkpointColumns) return;
+            // Journal time can close unobserved minutes without producing columns.
             auto through = end;
             for (const auto* layer : {"near","deep"})
                 through = std::min(through,recorder->watermarks(o.product,layer).minuteThroughMs);
@@ -672,6 +676,10 @@ json roll(const RollOptions& o) {
             }
             // Also expose the newest checkpoint in the plan's flat schema.
             cp["pos"] = applied; cp["committedThroughMs"] = through; cp["configHash"] = hash;
+            if (needsDirectorySync) {
+                prepareCheckpointDirectory();
+                needsDirectorySync = false;
+            }
             writeCheckpoint(cpPath,cp);
             savedThrough = through; checkpointColumns = stats.columnsWritten;
             if (o.onCommitted) o.onCommitted(through);
