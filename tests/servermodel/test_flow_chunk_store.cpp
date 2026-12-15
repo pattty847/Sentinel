@@ -220,6 +220,29 @@ TEST_F(ChunkStoreTest, HourScanSettlesBeforeTheHour) {
     ASSERT_EQ(bars.size(), 1u);
     EXPECT_EQ(bars.front().count, 1u); // "after" only
 }
+// The scan's skipped prefix (before the warm-up) crosses a missing segment;
+// the trade entry then primes from a sequenced frame after the hole, with a
+// fresh reader that never sees it. The damage still fails the hour.
+TEST_F(ChunkStoreTest, HourScanDamageInTheSkippedPrefixStillFailsTheHour) {
+    Journal journal(raw); journal.snapshot(-30 * Minute);
+    journal.trades(-29 * Minute, {trade(-29 * Minute - 100, "before", 100000)});
+    journal.writer.sealSegment();
+    journal.heartbeat(-20 * Minute); // the segment removed below
+    journal.writer.sealSegment();
+    journal.heartbeat(-5 * Minute);  // the trade entry's origin
+    journal.append(-30000, sentinel::capture::Kind::ResyncRequested, R"({"product":"BTC-USD","reason":"level2 silent"})");
+    journal.append(-20000, sentinel::capture::Kind::Frame, R"({"channel":"heartbeats"})"); // unsequenced
+    journal.trades(1000, {trade(100, "in", 100000)});
+    journal.heartbeat(Hour + 15000); journal.close();
+    const auto files = sentinel::roller::JournalReader(raw, "BTC-USD").files();
+    ASSERT_GE(files.size(), 3u);
+    ASSERT_EQ(files.at(1).segment, 1u);
+    ASSERT_TRUE(fs::remove(files.at(1).path));
+    FlowStore source(sourceOptions()); auto o = options(); o.damageRetry = std::chrono::milliseconds(0);
+    FlowChunkStore store(source, o);
+    EXPECT_GT(store.runPass().failed, 0u);
+    EXPECT_FALSE(store.read(Id, Minute, Epoch));
+}
 TEST_F(ChunkStoreTest, FiveMinuteSealWindowIncludesTheLeadInAndSealsAtEquality) {
     EXPECT_EQ(FlowChunkStore::Options{}.rules.sealWindowMs, 300000u);
     Journal journal(raw); journal.snapshot(-Minute);

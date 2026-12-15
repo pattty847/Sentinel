@@ -305,6 +305,49 @@ TEST(CandleRestore, AFreshStartAtAGapStillRebuildsTheContinuousWindow) {
     expectRestoreEquals(*restore, ref.aggregator);
 }
 
+// Review 4 major 1 for the candle restore: the start file opens on a lifecycle
+// marker and an unsequenced frame, then silence past the cutoff; the first
+// frame after it is a sequence gap. Continuous replay rejects that frame's
+// trade, so the read must prime from the last sequenced frame before the start
+// file (JournalFeed::enterTrades) instead of taking the gap as a baseline.
+TEST(CandleRestore, AStartFileThatDoesNotSettleBeforeTheCutoffPrimesFromEarlier) {
+    Temp temp;
+    const int64_t h = 29 * Hour;
+    {
+        Journal j(temp.root());
+        j.append(0, capture::Kind::TransportUp, "{}");
+        for (int64_t t = Minute; t < 27 * Hour; t += Minute) j.heartbeat(t);
+        j.append(27 * Hour, capture::Kind::ResyncRequested, R"({"product":"BTC-USD","reason":"level2 silent"})");
+        j.steady += 100'000'000; // an unsequenced frame: written past the stamp
+        j.writer->append({capture::Kind::Frame, {(Epoch + 27 * Hour + 1) * 1'000'000, j.steady}, j.connection,
+                          R"({"channel":"heartbeats"})"});
+        j.append(h + 30 * Minute, capture::Kind::Frame,
+                 json{{"channel", "market_trades"}, {"sequence_num", j.stamp.peek(j.connection) + 5},
+                      {"events", json::array({{{"type", "update"},
+                                               {"trades", json::array({tradeJson(h + 30 * Minute - 150, "gap", 500)})}}})}}
+                     .dump());
+        for (int64_t t = h + 30 * Minute + Second; t < h + 50 * Minute; t += Second) {
+            j.heartbeat(t);
+            if (t % (3 * Second) == 0) j.trade(t + 10, std::to_string(t), double(100 + (t / Second) % 11));
+        }
+    }
+    const auto through = positionAt(temp.root(), h + 50 * Minute);
+    std::string failure;
+    auto in = input(temp.root(), through);
+    in.failure = &failure;
+    const auto restore = rebuildCandles(in);
+    ASSERT_TRUE(restore.has_value()) << failure;
+    ASSERT_EQ(restore->startFile, 27u);
+    Reference ref(temp.root());
+    bool gapDelivered = false;
+    auto deliver = ref.feed.onTrade;
+    ref.feed.onTrade = [&](const Trade& t) { gapDelivered |= t.trade_id == "gap"; deliver(t); };
+    ref.until(through);
+    ASSERT_FALSE(gapDelivered); // continuous replay rejects the gap frame
+    expectRestoreEquals(*restore, ref.aggregator);
+    EXPECT_EQ(restore->tradeIds, ref.feed.tradeIds());
+}
+
 // A file whose header shows the clock already past the cutoff precedes the
 // newest file opened before it: start one file before the oldest such file.
 // (With 1 m in the list, so the 32-file cap, not the 4-file one, applies.)
