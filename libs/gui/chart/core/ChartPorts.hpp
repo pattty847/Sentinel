@@ -74,6 +74,8 @@ public:
     virtual void visibleBars(const QString& symbol, int64_t tfMs, int64_t start, int64_t end,
                              std::vector<CandleBar>& out) const = 0;
     virtual int64_t oldestTimeMs(const QString& symbol, int64_t tfMs) const = 0;
+    // The series' newest bar (the one drawn as forming); false when the series is empty.
+    virtual bool newestBar(const QString&, int64_t, CandleBar&) const { return false; }
 };
 
 } // namespace chart

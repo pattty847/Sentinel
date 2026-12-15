@@ -220,11 +220,23 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
   // A trade seeds the price window only when no book top has (yet) for this symbol.
   if ((controller_.flags().reseedPrice || !controller_.flags().priceKnown) && matchesUtf8Product(controller_.session().symbol, product))
     seedGpuViewport(price, price);
-  if (accepted) controller_.session().linePrice = price; // the newest by exchange time only
-  if (accepted) followTrade(previousTradeMs);
+  if (accepted) {
+    controller_.session().tradePrice = price; // the newest by exchange time only
+    emit lineMayMove();
+    followTrade(previousTradeMs);
+  }
   controller_.applyGpuLimits(); // the zoom-out limit follows the price
   controller_.midLock().targetChanged(); // the lock's target while the book is one-sided
   if (!hadPrice && controller_.session().lastTrade > 0) emit priceSourceChanged();
+}
+
+// A change of the shown stream's candles (an update, a history page, an ownership reset)
+// may move the line, in the same GUI event that moves the drawn candle. The line keeps no
+// candle state and no "asked" price: the frame reads it from the buffer
+// (ChartViewController::linePrice) and the shell compares it with the drawn one.
+void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
+  if (symbol == controller_.session().symbol && timeframeMs == controller_.session().timeframeMs)
+    emit lineMayMove();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

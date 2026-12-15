@@ -5,6 +5,8 @@
 #include "render/FrameContextBuilder.hpp"
 #include <QDateTime>
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <map>
 #include <cstdlib>
 #include <new>
 #include <utility>
@@ -182,6 +184,138 @@ TEST_F(FrameProducerTest, TheLineKeepsItsPriceAcrossADisconnectAndReconnect) {
     controller.livePlacement().onTrade("BTC-USD", 124, 2000);
     inputs = capture();
     EXPECT_DOUBLE_EQ(produce().linePrice, 124);
+}
+
+// The candle buffer as the shell exposes it: bars by start time, a live update replacing
+// its bucket and announcing [start, end) the way CandleSeriesBuffer::candlesDirty does.
+struct CandleFake final : chart::ICandleSource {
+    std::map<std::pair<QString, int64_t>, std::vector<chart::CandleBar>> series;
+    void visibleBars(const QString& symbol, int64_t tf, int64_t start, int64_t end,
+                     std::vector<chart::CandleBar>& out) const override {
+        out.clear();
+        const auto it = series.find({symbol, tf});
+        if (it == series.end()) return;
+        for (const auto& bar : it->second)
+            if (bar.timeStartMs >= start && bar.timeStartMs <= end) out.push_back(bar);
+    }
+    int64_t oldestTimeMs(const QString&, int64_t) const override { return 0; }
+    bool newestBar(const QString& symbol, int64_t tf, chart::CandleBar& out) const override {
+        const auto it = series.find({symbol, tf});
+        if (it == series.end() || it->second.empty()) return false;
+        out = *std::max_element(it->second.begin(), it->second.end(),
+                                [](const auto& a, const auto& b) { return a.timeStartMs < b.timeStartMs; });
+        return true;
+    }
+};
+
+// The server's two streams for one chart: the forming candle (TimeframeAggregator: its close
+// is the last trade DELIVERED to the open bucket; a trade after the watermark closed the
+// bucket is refused) and the trade broadcast, the candle message first. Every produced
+// frame's line must equal the forming candle's close once one exists.
+struct LineFromCandleTest : FrameProducerTest {
+    CandleFake candles;
+    int64_t seq = 0;
+    void SetUp() override {
+        FrameProducerTest::SetUp();
+        controller.session().setSymbol("BTC-USD");
+        controller.setCandleSource(&candles);
+    }
+    // A live (seq > 0) or history (seq 0) bar of the chart's timeframe, as CandleSeriesBuffer applies it.
+    void candle(int64_t startMs, double close, bool live = true, const char* symbol = "BTC-USD") {
+        const int64_t tf = controller.session().timeframeMs;
+        chart::CandleBar bar;
+        bar.timeStartMs = startMs;
+        bar.timeEndMs = startMs + tf;
+        bar.open = bar.high = bar.low = bar.close = close;
+        bar.seq = live ? ++seq : 0;
+        auto& bars = candles.series[{QString::fromLatin1(symbol), tf}];
+        auto it = std::find_if(bars.begin(), bars.end(), [&](const auto& b) { return b.timeStartMs == startMs; });
+        if (it != bars.end()) *it = bar;
+        else bars.push_back(bar);
+        controller.candlesDirty(symbol, tf, startMs, startMs + tf);
+    }
+    void trade(double price, int64_t ms) { controller.livePlacement().onTrade("BTC-USD", price, ms); }
+    double line() {
+        inputs = capture();
+        return produce().linePrice;
+    }
+    // Candle first, then its trade, a frame between each (the client's extra queued hop).
+    void fill(int64_t bucket, double price, int64_t ms) {
+        candle(bucket, price);
+        EXPECT_DOUBLE_EQ(line(), price) << "the frame after the candle update";
+        trade(price, ms);
+        EXPECT_DOUBLE_EQ(line(), price) << "the frame after its trade";
+    }
+};
+
+TEST_F(LineFromCandleTest, ASweepOfOneExchangeMsEndsOnTheCandleClose) {
+    fill(1500, 100.0, 1510);
+    for (const double price : {100.5, 101.0, 101.5}) fill(1500, price, 1550); // one ms
+    EXPECT_DOUBLE_EQ(line(), 101.5);
+}
+
+// Review 2: fills 902, 903, 901 of one ms delivered in that order to an open bucket. The
+// server's close is the last delivered (901), whatever the ids say; the line follows it.
+TEST_F(LineFromCandleTest, AnOpenBucketClosesOnTheLastDeliveredFill) {
+    fill(1500, 100.0, 1510);
+    fill(1500, 101.0, 1550); // 902
+    fill(1500, 101.5, 1550); // 903
+    fill(1500, 100.5, 1550); // 901, delivered last
+    EXPECT_DOUBLE_EQ(line(), 100.5);
+}
+
+// Review 2: the watermark closed the bucket at 903's 101.5; a same-ms fill 904 at 102 arrives
+// after it. The server refuses it from the candle (no update) but still broadcasts the trade.
+TEST_F(LineFromCandleTest, AFillAfterTheBucketClosedNeverMovesTheLine) {
+    fill(1500, 100.5, 1550); // 901
+    fill(1500, 101.5, 1550); // 903
+    candle(1500, 101.5); // the closed bar
+    trade(102.0, 1550); // 904: no candle update
+    EXPECT_DOUBLE_EQ(line(), 101.5);
+    trade(102.5, 1650); // a newer ms whose candle update has not arrived yet
+    EXPECT_DOUBLE_EQ(line(), 101.5) << "a trade never leads the forming candle";
+    candle(1600, 102.5);
+    EXPECT_DOUBLE_EQ(line(), 102.5);
+}
+
+TEST_F(LineFromCandleTest, ACandleUpdateBeforeOrAfterItsTradeDrawsTheCandleClose) {
+    fill(1500, 100.0, 1510);
+    candle(1500, 105.0); // before its trade
+    EXPECT_DOUBLE_EQ(line(), 105.0);
+    trade(105.0, 1520);
+    EXPECT_DOUBLE_EQ(line(), 105.0);
+    trade(106.0, 1530); // before its candle update (a throttled one)
+    EXPECT_DOUBLE_EQ(line(), 105.0);
+    candle(1500, 106.0);
+    EXPECT_DOUBLE_EQ(line(), 106.0);
+    candle(1400, 90.0); // a late update of an older bucket
+    EXPECT_DOUBLE_EQ(line(), 106.0);
+}
+
+// Before the stream's first live candle the line is the newest trade (strict exchange-time
+// order, main's rule); a history page is not a forming candle.
+TEST_F(LineFromCandleTest, WithoutALiveCandleTheNewestTradeDraws) {
+    trade(100.0, 1510);
+    EXPECT_DOUBLE_EQ(line(), 100.0);
+    trade(99.0, 1510); // equal time: rejected
+    trade(98.0, 1400); // older: rejected
+    EXPECT_DOUBLE_EQ(line(), 100.0);
+    candle(1500, 80.0, false); // history page
+    EXPECT_DOUBLE_EQ(line(), 100.0);
+    candle(1500, 101.0);
+    EXPECT_DOUBLE_EQ(line(), 101.0);
+}
+
+TEST_F(LineFromCandleTest, ASymbolSwitchLeavesNoCloseOfThePreviousStream) {
+    fill(1500, 101.5, 1550);
+    controller.session().setSymbol("ETH-USD");
+    EXPECT_DOUBLE_EQ(line(), 0) << "no line until the new symbol's first trade or candle";
+    candle(1500, 102.0, true, "BTC-USD"); // a late update of the old stream
+    EXPECT_DOUBLE_EQ(line(), 0);
+    controller.livePlacement().onTrade("ETH-USD", 3000, 1560);
+    EXPECT_DOUBLE_EQ(line(), 3000);
+    candle(1500, 3001, true, "ETH-USD");
+    EXPECT_DOUBLE_EQ(line(), 3001);
 }
 
 TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {

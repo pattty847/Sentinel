@@ -14,13 +14,13 @@ struct ChartSession {
     bool bookMidValid = false; // the last book top was two-sided (bookMid keeps the last valid one)
     double lastTrade = 0.0;
     int64_t lastTradeMs = 0; // newest accepted trade of this symbol; zero until the first trade
-    // The live price line's price: the newest trade by exchange time (an accepted trade,
-    // lastTradeMs), never an older or replayed one. It stays across a disconnect and
-    // reconnect like the last candle's close. lastTrade (any delivered trade) is not it.
-    double linePrice = 0.0;
+    // The newest accepted trade's price (lastTradeMs: strictly newer exchange time only,
+    // never an older or replayed trade): the price line's fallback when no live forming
+    // candle exists (ChartViewController::linePrice). lastTrade (any delivered trade) is not it.
+    double tradePrice = 0.0;
     void setSymbol(const QString& next) {
         symbol = next;
-        bookMid = lastTrade = linePrice = 0.0;
+        bookMid = lastTrade = tradePrice = 0.0;
         bookMidValid = false;
         lastTradeMs = 0;
     }

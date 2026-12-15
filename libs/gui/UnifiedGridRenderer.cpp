@@ -115,6 +115,7 @@ void UnifiedGridRenderer::bindLivePlacement() {
   connect(&live, &chart::LivePlacement::liveRenderTick, this, &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
   connect(&live, &chart::LivePlacement::autoScrollEnabledChanged, view(), &chart::ChartViewQml::autoScrollEnabledChanged, Qt::DirectConnection);
   connect(&live, &chart::LivePlacement::updateRequested, this, &QQuickItem::update, Qt::DirectConnection);
+  connect(&live, &chart::LivePlacement::lineMayMove, this, [this] { if (m_layers.priceLine.needsFrame(m_view->linePrice())) update(); });
 }
 
 void UnifiedGridRenderer::bindTimeframeSwitch() {
@@ -193,7 +194,6 @@ void UnifiedGridRenderer::onTradeReceived(const Trade &trade) {
   if (chartSymbol && m_bubbles.append(trade)) update(); // Qt coalesces trade bursts into one scene synchronization
   m_view->livePlacement().onTrade(trade.product_id, trade.price,
       std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count());
-  if (chartSymbol && m_layers.priceLine.needsFrame(m_view->session().linePrice)) update();
 }
 
 void UnifiedGridRenderer::setLiveBook(const LiveOrderBook& book) {
@@ -324,14 +324,14 @@ void UnifiedGridRenderer::setCandleBuffer(QObject* buffer) {
   if (m_connections.candleDirty) disconnect(m_connections.candleDirty);
   m_candleSource.setBuffer(candles);
   m_layers.text.refreshCandles();
-  m_view->priceFitter().setCandleSource(candles ? &m_candleSource : nullptr);
+  m_view->setCandleSource(candles ? &m_candleSource : nullptr);
   if (candles) {
-    // Auto price scale: a candle update or history page in view refits price (a few
-    // compares when it is off or out of view; a bump only when the fit changed).
+    // A live candle update moves the price line with it; a candle update or history page
+    // in view refits the auto price scale (a bump only when the fit changed).
     m_connections.candleDirty = connect(candles, &CandleSeriesBuffer::candlesDirty, this,
                                 [this](const QString& symbol, int64_t timeframeMs, qint64 dirtyStart,
                                        qint64 dirtyEnd) {
-                                  m_view->priceFitter().candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
+                                  m_view->candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
                                   m_layers.text.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
                                 });
   }

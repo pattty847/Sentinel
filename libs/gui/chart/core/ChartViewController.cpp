@@ -1,5 +1,6 @@
 #include "chart/core/ChartViewController.hpp"
 #include "render/FrameContextBuilder.hpp"
+#include <cmath>
 
 namespace chart {
 
@@ -13,10 +14,18 @@ FrameInputs ChartViewController::frameInputs(const QRectF& bounds, double dpr, i
     inputs.camera.raster = camera_.rasterInputs(inputs.context.viewport, 0, {bounds.width(), bounds.height(), dpr});
     inputs.camera.glide = glide_;
     inputs.timeframeMs = session_.timeframeMs;
-    inputs.linePrice = session_.linePrice;
+    inputs.linePrice = linePrice();
     return inputs;
 }
 
+double ChartViewController::linePrice() const {
+    const auto* candles = priceFitter_.candleSource();
+    CandleBar bar;
+    if (candles && candles->available() && candles->newestBar(session_.symbol, session_.timeframeMs, bar) &&
+        bar.seq > 0 && std::isfinite(bar.close) && bar.close > 0)
+        return bar.close;
+    return session_.tradePrice;
+}
 
 namespace {
 struct LivePricePolicy {
@@ -50,11 +59,13 @@ void ChartViewController::setTimeframe(int next) {
         syncGpuView();
         if (view_->isAutoScrollEnabled()) emit liveRenderTick();
     }
+    emit livePlacement_.lineMayMove();
     emit timeframeChanged(next);
 }
 
 void ChartViewController::symbolSwitched() {
     livePlacement_.symbolSwitched();
+    emit livePlacement_.lineMayMove();
     syncGpuView(); // the layer plans the inherited view for the new symbol
     emit symbolChanged();
 }

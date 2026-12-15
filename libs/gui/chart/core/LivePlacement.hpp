@@ -60,6 +60,7 @@ public:
     void setLiveBookTop(double bestBid, double bestAsk);
     static bool matchesUtf8Product(QStringView symbol, std::string_view product);
     void onTrade(const std::string& product, double price, int64_t timeMs);
+    void candlesDirty(const QString& symbol, int64_t timeframeMs);
     void resize(double width);
     // A symbol switch ends an untouched seed: the new symbol inherits a placed view, so
     // a resize keeps its window and a timeframe switch keeps its columns.
@@ -70,6 +71,10 @@ signals:
     void liveRenderTick();
     void autoScrollEnabledChanged();
     void updateRequested();
+    // The price line's source may have changed (an accepted trade, a change of the shown
+    // stream's candles, the candle source set, cleared or replaced, a symbol or timeframe
+    // switch): the shell asks the price-line layer whether its DRAWN price differs.
+    void lineMayMove();
 private:
     int64_t initialLiveEndMs() const;
     bool acceptTradeTime(int64_t timeMs);

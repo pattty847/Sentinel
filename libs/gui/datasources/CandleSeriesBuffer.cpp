@@ -226,15 +226,30 @@ void CandleSeriesBuffer::applyHistory(const QString& symbol,
                << " lastSeq=" << series.lastSeq);
 }
 
+// A reset revokes live ownership: bars that drew as live (the forming candle, the price
+// line) no longer are, so it is announced like any other change of the series.
 void CandleSeriesBuffer::resetSequences() {
+    std::vector<SeriesKey> reset;
     for (auto& [key, series] : m_series) {
         resetOwnership(series);
+        if (series.count > 0) reset.push_back(key);
     }
+    for (const auto& key : reset) announceSeries(key);
 }
 
 void CandleSeriesBuffer::resetSeriesForSelection(const QString& symbol, int64_t timeframeMs) {
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
-    if (it != m_series.end()) resetOwnership(it->second);
+    if (it == m_series.end()) return;
+    resetOwnership(it->second);
+    if (it->second.count > 0) announceSeries(it->first);
+}
+
+void CandleSeriesBuffer::announceSeries(const SeriesKey& key) {
+    const auto it = m_series.find(key);
+    if (it == m_series.end() || it->second.count == 0) return;
+    const auto& series = it->second;
+    emit candlesDirty(key.symbol, key.timeframeMs, getAt(series, 0).timeStartMs,
+                      getAt(series, series.count - 1).timeEndMs);
 }
 
 void CandleSeriesBuffer::endLiveCoverage(const QString& symbol, int64_t timeframeMs) {
@@ -277,6 +292,13 @@ void CandleSeriesBuffer::resetOwnership(Series& series) {
 qint64 CandleSeriesBuffer::oldestTimeMs(const QString& symbol, int64_t timeframeMs) const {
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     return it == m_series.end() || it->second.count == 0 ? 0 : getAt(it->second, 0).timeStartMs;
+}
+
+bool CandleSeriesBuffer::newestBar(const QString& symbol, int64_t timeframeMs, CandleBar& out) const {
+    const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
+    if (it == m_series.end() || it->second.count == 0) return false;
+    out = getAt(it->second, it->second.count - 1);
+    return true;
 }
 
 bool CandleSeriesBuffer::historyCapacityReached(const QString& symbol, int64_t timeframeMs) const {
