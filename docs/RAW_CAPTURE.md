@@ -58,6 +58,16 @@ then seals and fsyncs the last block and index. SIGKILL/power loss cannot drain 
 The duration starts after metadata retrieval and engine startup; inspect the
 report for actual frames, disconnections and gaps before accepting the 24-hour run.
 
+At startup capture fetches each product's metadata over REST before it opens a
+segment. If the fetch gets no HTTP answer (DNS, connect, TLS or the 10 s deadline)
+or an HTTP 5xx, capture holds its product locks and retries every 2 s in process,
+so a launchd start before Wi-Fi is up does not exit into the 30 s restart throttle.
+The run log has `Capture waiting for the network` at the first failure, `Capture
+still waiting` at most once a minute, and `Capture network is up ... waitedMs=` on
+success. An HTTP 4xx or an invalid body still exits 1 at once. SIGTERM/SIGINT
+during the wait exit 0 with no segment written (a fetch in flight finishes first,
+within its 10 s deadline).
+
 Every run logs through SentinelLogging to
 `~/Library/Logs/Sentinel/sentinel-capture-latest.log`, including one cumulative
 `Capture stats: product=... conn=... up=... storedFrames=... fileBytes=... queuedBytes=...`

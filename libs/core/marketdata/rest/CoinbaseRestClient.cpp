@@ -119,8 +119,12 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
     JsonResult result;
     const auto deadline = std::chrono::steady_clock::now() + m_requestTimeout;
     const char* stage = "DNS resolve";
+    // True while a network step runs: its exception is transient. Local setup,
+    // auth signing and body parsing throw permanent errors.
+    bool network = true;
     try {
         const auto endpoints = resolveBefore(m_host, m_port, deadline);
+        network = false;
         net::io_context ioc;
         ssl::context ctx{ssl::context::tlsv12_client};
         ctx.set_default_verify_paths();
@@ -137,6 +141,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         // Synchronous facade, asynchronous transport: tcp_stream expiry does not
         // apply to sync connect/handshake/read. Never reset the total deadline.
         const auto await = [&](auto initiate) {
+            network = true;
             if (std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("REST request deadline exceeded");
             bool done = false;
@@ -158,6 +163,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
             if (operationError == beast::error::timeout || std::chrono::steady_clock::now() >= deadline)
                 throw std::runtime_error("REST request deadline exceeded");
             if (operationError) throw beast::system_error(operationError);
+            network = false;
         };
         stage = "connect";
         await([&](auto complete) { transport.async_connect(endpoints, std::move(complete)); });
@@ -209,6 +215,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
                     oss << " | " << body;
                 }
                 result.error = oss.str();
+                result.transient = res.result_int() >= 500;
                 return std::nullopt;
             }
 
@@ -239,6 +246,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
         return result;
     } catch (const std::exception& e) {
         result.error = std::string(stage) + ": " + sentinel::util::wireErrorText(e);
+        result.transient = network;
         sLog_Warning("REST " << label << " failed: path=" << publicPath << " error=" << result.error);
         return result;
     }
@@ -253,6 +261,7 @@ ProductMetadataResult CoinbaseRestClient::fetchProductMetadata(const std::string
     auto response = requestJson("/api/v3/brokerage/market/products/" + productId,
                                "/api/v3/brokerage/products/" + productId, {}, "product metadata");
     result.error = response.error;
+    result.transient = response.transient;
     if (!response.ok) return result;
     try {
         if (response.body.at("product_id").get<std::string>() != productId)

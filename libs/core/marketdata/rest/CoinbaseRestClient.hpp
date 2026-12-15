@@ -57,6 +57,9 @@ struct ProductMetadataResult {
     std::string baseIncrement;
     nlohmann::json metadata;
     std::string sourcePath;
+    // Failed with no HTTP answer (DNS, connect, TLS, deadline) or with HTTP 5xx:
+    // a later retry can succeed. HTTP 4xx and invalid bodies are permanent.
+    bool transient = false;
 };
 
 class CoinbaseRestClient {
@@ -89,6 +92,7 @@ private:
         std::string error;
         nlohmann::json body;
         std::string sourcePath;
+        bool transient = false;
     };
     JsonResult requestJson(const std::string& publicPath, const std::string& privatePath,
                            const std::string& query, const char* label) const;

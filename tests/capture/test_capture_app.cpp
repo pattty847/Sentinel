@@ -5,6 +5,7 @@
 #include "../marketdata/fixtures/coinbase_messages.hpp"
 #include "capture/CaptureVerifier.hpp"
 #include "legacy_v2_fixture.hpp"
+#include "marketdata/rest/CoinbaseRestClient.hpp"
 #include <QCoreApplication>
 #include <QDirIterator>
 #include <QElapsedTimer>
@@ -14,8 +15,15 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <boost/asio.hpp>
+#include <boost/beast.hpp>
+#include <boost/beast/ssl.hpp>
+#include <openssl/pem.h>
+#include <openssl/x509v3.h>
 #include <map>
+#include <optional>
 #include <set>
+#include <thread>
 #ifndef _WIN32
 #include <csignal>
 #include <unistd.h>
@@ -410,4 +418,208 @@ TEST(CaptureApplication, FanoutUnavailableKeepsJournalingAndRecovers) {
     ASSERT_TRUE(child.waitForFinished(5000)); EXPECT_EQ(child.exitCode(),0);
     for(const auto* product:{"BTC-USD","ETH-USD"}) {auto report=verify(dir.path()+"/raw/"+product); EXPECT_TRUE(report.ok)<<report.json.dump();}
 #endif
+}
+
+namespace {
+// Runs the fixture with SENTINEL_FIXTURE_OFFLINE set; the log goes to stderr.
+struct OfflineCapture {
+    QTemporaryDir dir{QDir::tempPath() + "/sca-XXXXXX"};
+    QProcess child;
+    QByteArray output, log;
+    explicit OfflineCapture(const QString& mode) {
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("SENTINEL_LOG_DIR", dir.path() + "/logs");
+        environment.insert("SENTINEL_LOG_STDERR", "1");
+        environment.insert("SENTINEL_FIXTURE_OFFLINE", mode);
+        child.setProcessEnvironment(environment);
+        child.start(testpaths::qenv("CAPTURE_APP_FIXTURE"), {"--fanout-socket", dir.path() + "/capture.sock",
+            "--root", dir.path() + "/raw", "--symbol", "BTC-USD", "--ca-bundle", testpaths::qsource("resources/certs/ca-bundle.crt")});
+    }
+    ~OfflineCapture() { if (child.state() != QProcess::NotRunning) { child.kill(); child.waitForFinished(5000); } }
+    // Reads both streams until `text` appears in stdout or the log, or the child exits.
+    bool waitFor(const QByteArray& text, int ms) {
+        QElapsedTimer deadline; deadline.start();
+        while (!output.contains(text) && !log.contains(text) && deadline.elapsed() < ms && child.state() != QProcess::NotRunning) {
+            child.waitForReadyRead(20);
+            drain();
+        }
+        drain();
+        return output.contains(text) || log.contains(text);
+    }
+    void drain() { output += child.readAllStandardOutput(); log += child.readAllStandardError(); }
+    // Segments and product locks left under the root.
+    QStringList files() const {
+        QStringList found;
+        for (QDirIterator it(dir.path() + "/raw", {"*.rawl2", ".capture.lock"}, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories); it.hasNext();)
+            found << it.next();
+        return found;
+    }
+};
+} // namespace
+
+// Power cut 2026-12-15: launchd started capture before DNS was up and each exit
+// cost a 30 s restart. Transient failures now wait in process on the injected
+// clock (65 failures = 130 virtual seconds, no real sleep).
+TEST(CaptureApplication, TransientMetadataFailuresWaitForTheNetworkThenStart) {
+#ifdef _WIN32
+    GTEST_SKIP() << "POSIX SIGTERM integration test";
+#else
+    OfflineCapture capture("65");
+    ASSERT_TRUE(capture.waitFor("FIXTURE_READY\n", 35000)) << capture.log.toStdString();
+    EXPECT_EQ(capture.output.count("FIXTURE_OFFLINE_SEGMENTS "), 65);
+    EXPECT_EQ(capture.output.count("FIXTURE_OFFLINE_SEGMENTS 0\n"), 65) << "a segment opened before metadata";
+    EXPECT_LT(capture.output.indexOf("FIXTURE_OFFLINE_SEGMENTS"), capture.output.indexOf("FIXTURE_ENGINE"));
+    // One line at the first failure, then at most one a minute, then one on success.
+    EXPECT_EQ(capture.log.count("Capture waiting for the network: product=BTC-USD waitedMs=0 retryMs=2000 error="), 1) << capture.log.toStdString();
+    EXPECT_EQ(capture.log.count("Capture still waiting for the network: product=BTC-USD waitedMs=60000 "), 1) << capture.log.toStdString();
+    EXPECT_EQ(capture.log.count("Capture still waiting for the network: product=BTC-USD waitedMs=120000 "), 1) << capture.log.toStdString();
+    EXPECT_EQ(capture.log.count("waiting for the network"), 3);
+    EXPECT_EQ(capture.log.count("Capture network is up: product=BTC-USD waitedMs=130000\n"), 1) << capture.log.toStdString();
+    ASSERT_EQ(::kill(static_cast<pid_t>(capture.child.processId()), SIGTERM), 0);
+    ASSERT_TRUE(capture.child.waitForFinished(5000));
+    EXPECT_EQ(capture.child.exitCode(), 0);
+    const auto report = verify(capture.dir.path() + "/raw/BTC-USD");
+    EXPECT_TRUE(report.ok) << report.json.dump(2);
+#endif
+}
+
+TEST(CaptureApplication, PermanentMetadataFailureStillExitsAtOnce) {
+    OfflineCapture capture("permanent");
+    ASSERT_TRUE(capture.child.waitForFinished(10000));
+    capture.drain();
+    EXPECT_EQ(capture.child.exitCode(), 1);
+    EXPECT_EQ(capture.output.count("FIXTURE_OFFLINE_SEGMENTS 0\n"), 1); // one attempt, no retry
+    EXPECT_TRUE(capture.log.contains("product metadata fetch failed (no connection opened): BTC-USD: HTTP 404 Not Found"))
+        << capture.log.toStdString();
+    EXPECT_FALSE(capture.log.contains("waiting for the network"));
+    EXPECT_FALSE(capture.output.contains("FIXTURE_ENGINE"));
+    EXPECT_EQ(capture.files(), QStringList());
+}
+
+// The default pause runs here (real 2 s retry): SIGTERM must end it promptly.
+TEST(CaptureApplication, StopDuringTheNetworkWaitExitsCleanlyWithNothingOpened) {
+#ifdef _WIN32
+    GTEST_SKIP() << "POSIX SIGTERM integration test";
+#else
+    OfflineCapture capture("forever");
+    ASSERT_TRUE(capture.waitFor("Capture waiting for the network", 10000)) << capture.log.toStdString();
+    QElapsedTimer stop; stop.start();
+    ASSERT_EQ(::kill(static_cast<pid_t>(capture.child.processId()), SIGTERM), 0);
+    ASSERT_TRUE(capture.child.waitForFinished(5000));
+    const auto elapsed = stop.elapsed();
+    capture.drain();
+    EXPECT_EQ(capture.child.exitStatus(), QProcess::NormalExit);
+    EXPECT_EQ(capture.child.exitCode(), 0) << capture.log.toStdString();
+    EXPECT_LT(elapsed, 1000) << "the 2 s retry pause ignored SIGTERM";
+    EXPECT_TRUE(capture.log.contains("Capture stopped while waiting for the network: signal=15 product=BTC-USD"));
+    EXPECT_FALSE(capture.output.contains("FIXTURE_ENGINE"));
+    EXPECT_EQ(capture.files(), QStringList());
+#endif
+}
+
+namespace {
+namespace net = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+using tcp = net::ip::tcp;
+// One-shot local TLS peer. Its self-signed certificate is the client's only CA,
+// so only the reply (or the stalled handshake) decides the metadata result.
+struct TlsPeer {
+    net::io_context ioc;
+    net::ssl::context tls{net::ssl::context::tls_server};
+    tcp::acceptor acceptor{ioc, {net::ip::make_address("127.0.0.1"), 0}};
+    std::optional<beast::ssl_stream<beast::tcp_stream>> peer;
+    beast::flat_buffer buffer;
+    http::request<http::string_body> request;
+    http::response<http::string_body> response;
+    std::thread thread;
+    std::string caFile;
+    // status 0 accepts TCP and never answers the TLS handshake.
+    TlsPeer(const QString& directory, unsigned status, const std::string& body) {
+        caFile = directory.toStdString() + "/ca.pem";
+        std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_EC_gen("P-256"), EVP_PKEY_free);
+        std::unique_ptr<X509, decltype(&X509_free)> cert(X509_new(), X509_free);
+        std::unique_ptr<X509_NAME, decltype(&X509_NAME_free)> name(X509_NAME_new(), X509_NAME_free);
+        X509_set_version(cert.get(), 2);
+        ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), 1);
+        X509_gmtime_adj(X509_getm_notBefore(cert.get()), -60);
+        X509_gmtime_adj(X509_getm_notAfter(cert.get()), 3600);
+        X509_set_pubkey(cert.get(), key.get());
+        X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char*>("localhost"), -1, -1, 0);
+        X509_set_subject_name(cert.get(), name.get());
+        X509_set_issuer_name(cert.get(), name.get());
+        X509V3_CTX context;
+        X509V3_set_ctx_nodb(&context);
+        X509V3_set_ctx(&context, cert.get(), cert.get(), nullptr, nullptr, 0);
+        std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> san(
+            X509V3_EXT_conf_nid(nullptr, &context, NID_subject_alt_name, "IP:127.0.0.1"), X509_EXTENSION_free);
+        X509_add_ext(cert.get(), san.get(), -1);
+        X509_sign(cert.get(), key.get(), EVP_sha256());
+        SSL_CTX_use_certificate(tls.native_handle(), cert.get());
+        SSL_CTX_use_PrivateKey(tls.native_handle(), key.get());
+        std::unique_ptr<BIO, decltype(&BIO_free)> pem(BIO_new_file(caFile.c_str(), "w"), BIO_free);
+        PEM_write_bio_X509(pem.get(), cert.get());
+        response.result(status ? status : 200);
+        response.version(11);
+        response.body() = body;
+        response.prepare_payload();
+        peer.emplace(ioc, tls);
+        acceptor.async_accept(peer->next_layer().socket(), [this, status](beast::error_code ec) {
+            if (ec || status == 0) return;
+            peer->async_handshake(net::ssl::stream_base::server, [this](beast::error_code ec) {
+                if (ec) return;
+                http::async_read(*peer, buffer, request, [this](beast::error_code ec, size_t) {
+                    if (!ec) http::async_write(*peer, response, [](beast::error_code, size_t) {});
+                });
+            });
+        });
+        thread = std::thread([this] { ioc.run(); });
+    }
+    ~TlsPeer() { ioc.stop(); thread.join(); }
+    ProductMetadataResult fetch(std::chrono::milliseconds timeout = std::chrono::seconds(2)) {
+        Authenticator auth("/nonexistent-sentinel-test-credentials");
+        return CoinbaseRestClient(auth, "127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, timeout)
+            .fetchProductMetadata("BTC-USD");
+    }
+};
+} // namespace
+
+// The capture retries only what a later attempt can fix; the REST client decides.
+TEST(CaptureMetadataClassification, NetworkAndServerFailuresAreTransientRequestAndBodyFailuresPermanent) {
+    using namespace std::chrono_literals;
+    QTemporaryDir dir(QDir::tempPath() + "/scm-XXXXXX");
+    ASSERT_TRUE(dir.isValid());
+    const auto product = nlohmann::json{{"product_id", "BTC-USD"}, {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}};
+    const auto expect = [&](unsigned status, const std::string& body, bool transient, const char* error) {
+        TlsPeer peer(dir.path(), status, body);
+        const auto result = peer.fetch(status == 0 ? 250ms : 2s);
+        EXPECT_FALSE(result.ok) << status;
+        EXPECT_EQ(result.transient, transient) << status << ' ' << result.error;
+        EXPECT_NE(result.error.find(error), std::string::npos) << result.error;
+    };
+    expect(0, {}, true, "deadline");                                     // stalled TLS handshake
+    expect(503, "unavailable", true, "HTTP 503");                         // server outage
+    expect(404, R"({"error":"NOT_FOUND"})", false, "HTTP 404");          // unknown product
+    expect(429, "slow down", false, "HTTP 429");                         // every 4xx is permanent
+    expect(200, "<html>portal</html>", false, "parse error");            // malformed body
+    auto other = product; other["product_id"] = "ETH-USD";
+    expect(200, other.dump(), false, "product_id mismatch");             // schema-invalid
+    {
+        TlsPeer peer(dir.path(), 200, product.dump());
+        const auto result = peer.fetch();
+        EXPECT_TRUE(result.ok) << result.error;
+        EXPECT_FALSE(result.transient);
+    }
+    Authenticator auth("/nonexistent-sentinel-test-credentials");
+    net::io_context ioc;
+    tcp::acceptor closed(ioc, {net::ip::make_address("127.0.0.1"), 0});
+    const auto port = std::to_string(closed.local_endpoint().port());
+    closed.close();
+    const auto refused = CoinbaseRestClient(auth, "127.0.0.1", port, {}, 2s).fetchProductMetadata("BTC-USD");
+    EXPECT_FALSE(refused.ok);
+    EXPECT_TRUE(refused.transient) << refused.error;
+    EXPECT_EQ(refused.error.rfind("connect: ", 0), 0u) << refused.error;
+    const auto invalid = CoinbaseRestClient(auth, "127.0.0.1", "1").fetchProductMetadata("btc usd");
+    EXPECT_FALSE(invalid.ok);
+    EXPECT_FALSE(invalid.transient);
 }

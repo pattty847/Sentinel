@@ -6,6 +6,7 @@
 #include "SentinelLogging.hpp"
 #include "SentinelLogSink.hpp"
 #include <QCoreApplication>
+#include <QDirIterator>
 #include <algorithm>
 #include <iostream>
 #include <string_view>
@@ -25,12 +26,37 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     sentinel::capture::ApplicationDependencies dependencies;
     auto count = std::make_shared<size_t>(0);
-    dependencies.fetchMetadata = [count](auto&, const std::string& symbol) {
+    // SENTINEL_FIXTURE_OFFLINE: N transient failures then success on a virtual
+    // clock (no real sleep), "permanent" (HTTP 404) or "forever" (real 2 s pause).
+    const auto offline = qEnvironmentVariable("SENTINEL_FIXTURE_OFFLINE");
+    const auto root = [&] {
+        const auto at = std::find(args.begin(), args.end() - 1, std::string_view("--root"));
+        return at + 1 < args.end() - 1 ? QString::fromLocal8Bit(at[1]) : QString();
+    }();
+    auto failures = std::make_shared<int>(offline == "forever" ? -1 : offline.toInt());
+    dependencies.fetchMetadata = [count, failures, offline, root](auto&, const std::string& symbol) {
+        if (offline == "permanent" || *failures != 0) {
+            size_t segments = 0;
+            for (QDirIterator files(root, {"*.rawl2"}, QDir::Files, QDirIterator::Subdirectories); files.hasNext(); files.next())
+                ++segments;
+            std::cout << "FIXTURE_OFFLINE_SEGMENTS " << segments << '\n' << std::flush;
+            if (offline == "permanent")
+                return ProductMetadataResult{false, "HTTP 404 Not Found | {\"error\":\"NOT_FOUND\"}"};
+            if (*failures > 0) --*failures;
+            ProductMetadataResult result{false, "DNS resolve: Host not found (authoritative) [asio.netdb:1]"};
+            result.transient = true;
+            return result;
+        }
         ++*count;
         return ProductMetadataResult{true, {}, "0.01", "0.00000001",
             {{"product_id", symbol}, {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}},
             "/api/v3/brokerage/market/products/" + symbol};
     };
+    if (offline.toInt() > 0) {
+        auto virtualNow = std::make_shared<std::chrono::steady_clock::time_point>();
+        dependencies.now = [virtualNow] { return *virtualNow; };
+        dependencies.pause = [virtualNow](std::chrono::milliseconds interval) { *virtualNow += interval; };
+    }
     const bool uneven = qEnvironmentVariableIsSet("SENTINEL_FIXTURE_UNEVEN");
     dependencies.makeFeeds = [count, uneven](auto& auth, const auto& config) {
         MarketDataFeeds::Options options;
