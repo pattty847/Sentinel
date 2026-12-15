@@ -525,7 +525,11 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   (about 4 minutes). (3) Both acceptance checks are required: `aggregate.py` reports 0 direct decision
   differences and `entryscan.py` reports 0 hour scans that would prime, and neither reports a skipped or
   incompletely read file. A file still open at the stop is read only to its flushed prefix, which makes the
-  result inconclusive, never zero: rerun once it has rotated closed at the next hour. Zero on both checks: the
+  result inconclusive, never zero: rerun once it has rotated closed at the next hour. The 2026-12-15 17h files
+  were cut by a power loss at 17:20 UTC and will never get a closing index, so every run lists them as
+  incompletely read, although the scan reads every readable block of them. Under both builders an hour scan
+  that reads past the end of such a file fails as damaged, and one that reads only its prefix (the 16h seal
+  window) reads blocks the scan covered. Accepting them needs the owner's decision. Zero on both checks: the
   rule identity holds. Any difference: the owner decides whether to force a rebuild of the affected sections.
   Advancing the epoch alone does not force recomputation, because reuse accepts a file whose rule identity,
   grid and source fingerprint match; that mechanism would be designed then. Until the scan completes, the new
