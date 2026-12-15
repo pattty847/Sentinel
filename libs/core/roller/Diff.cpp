@@ -92,11 +92,8 @@ nlohmann::json compareShadow(const std::filesystem::path& shadow,const std::file
                             const std::string& product,
                             const std::string& layer,int64_t from,int64_t to,metrics::Counter& mismatch) {
     const auto strict=diff(shadow,batch,product,layer,from,to,60'000,true);
-    uint64_t hourMismatching=0;
-    if(layer=="deep" && from%3600000==0 && to%3600000==0)
-        hourMismatching=diff(shadow,batch,product,layer,from,to,3600000,true).at("mismatching").get<uint64_t>();
-    mismatch.inc(strict.at("mismatching").get<uint64_t>()+hourMismatching);
+    mismatch.inc(strict.at("mismatching").get<uint64_t>());
     return {{"product",product},{"layer",layer},{"fromMs",from},{"toMs",to},
-        {"strictHourMismatching",hourMismatching},{"strictMismatching",strict["mismatching"]},{"strictMatching",strict["matching"]}};
+        {"strictMismatching",strict["mismatching"]},{"strictMatching",strict["matching"]}};
 }
 } // namespace sentinel::roller

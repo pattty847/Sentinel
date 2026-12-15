@@ -430,7 +430,13 @@ HMC2 range reader logs unreadable files and excludes their missing buckets; a
 zero-qualifying result is not a parity pass.
 
 The measurements below document the migration. The primary-timer parity harness
-is now retired; current acceptance uses strict same-journal comparison.
+is now retired; current shadow acceptance uses strict same-journal comparison of
+near and deep minutes only. Retained deep hour records do not affect parity,
+and comparison reports omit `strictHourMismatching`. The `deepMismatch` total in
+`comparison.json` and `sentinel_roller_shadow_mismatch_total` retain all past
+counts, including historical hour mismatches; new increments count only minute
+mismatches. The totals are not reset. The standalone `hmc2_diff` hour mode remains
+available for inspecting old hour files.
 
 **The plan's claim that switching ticks leaves minute content unchanged is false.**
 On the checked-in three-minute captured BTC fixture, the legacy API with 250 ms
