@@ -506,12 +506,23 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   rule-identity change either. It decides recorded input differently from the replay before it only for a
   direct (v1) frame whose sequence is missing or above 2^53, or a sealed-hour scan that has to prime because no
   sequenced frame, transport-up or new run lies between its warm-up start and the hour; routed v2 streams keep
-  the old rules. A read-only scan of the whole archive on 2026-12-15 (12,764 of 12,785 RAWL2 files, all 7
-  products, 2026-09-30 00h to 2026-12-15 13h UTC; the 21 files still being written were skipped; 542,504,230
-  v1 and 14,133,747 v2 frames) found 0 such frames, 0 v1 sequence gaps, duplicates or regressions in
-  542,501,867 transitions, every one of the 2,363 v1 connections with a frame starting at a snapshot with
-  sequence 0, and 0 of 12,422 hour scans that would prime. Sealed sections from that archive are therefore
-  the bytes the new rule builds.
+  the old rules. A read-only scan of the archive on 2026-12-15 covered every RAWL2 file last modified before
+  14:05 UTC that day: 12,764 of 12,785 files, all 7 products, hours 2026-09-30 00h to 2026-12-15 13h UTC,
+  542,504,230 v1 and 14,133,747 v2 frames. It skipped the 21 files modified in the 2 hours before it ran, the
+  14h, 15h and 16h files of each product; 14 of them had already rotated closed. It found 0 such frames, 0 v1
+  sequence gaps, duplicates or regressions in 542,501,867 transitions, every one of the 2,363 v1 connections
+  with a frame starting at a snapshot with sequence 0, and 0 of 12,422 hour scans that would prime. Sealed
+  sections whose hour and seal window lie inside those files, hours through 2026-12-15 12h UTC, are therefore
+  the bytes the new rule builds. The 13h section's seal window reads into the unscanned 14h file, and the old
+  server keeps sealing until cutover.
+- Before cutover, rerun the same scan incrementally from the last verified file (the 14h files of
+  2026-12-15) through the deploy moment, once the old server has stopped sealing: on a copy of the scan
+  directory with its results, `scan.py inventory --live-margin 0`, `scan.py run`, `entryscan.py` for the 7
+  products, then `aggregate.py`. The saved results carry each run's sequence state, so only newer files are
+  read, and margin 0 includes the open file's flushed prefix: every record the old builder could have read,
+  the 5-minute seal window included. Zero differences keep the rule identity. Any difference means advancing
+  the flow epoch of the affected instruments so their sealed sections are rebuilt. The scan scripts are kept
+  with this change's review evidence, not in the repository.
 - epoch = FNV-1a 64 of (domain name, rule identity, counter).
 - `<flow_root>/<venue>/<symbol>/epoch` holds the instrument's u64 counter, u64 rule identity, u32 count of pending
   days, i64 day starts, u32 CRC-32; it is always replaced atomically (temp file, fsync, rename, directory fsync).
