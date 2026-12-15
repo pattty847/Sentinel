@@ -513,16 +513,24 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   sequence gaps, duplicates or regressions in 542,501,867 transitions, every one of the 2,363 v1 connections
   with a frame starting at a snapshot with sequence 0, and 0 of 12,422 hour scans that would prime. Sealed
   sections whose hour and seal window lie inside those files, hours through 2026-12-15 12h UTC, are therefore
-  the bytes the new rule builds. The 13h section's seal window reads into the unscanned 14h file, and the old
-  server keeps sealing until cutover.
-- Before cutover, rerun the same scan incrementally from the last verified file (the 14h files of
-  2026-12-15) through the deploy moment, once the old server has stopped sealing: on a copy of the scan
-  directory with its results, `scan.py inventory --live-margin 0`, `scan.py run`, `entryscan.py` for the 7
-  products, then `aggregate.py`. The saved results carry each run's sequence state, so only newer files are
-  read, and margin 0 includes the open file's flushed prefix: every record the old builder could have read,
-  the 5-minute seal window included. Zero differences keep the rule identity. Any difference means advancing
-  the flow epoch of the affected instruments so their sealed sections are rebuilt. The scan scripts are kept
-  with this change's review evidence, not in the repository.
+  the bytes the new rule builds. The 13h files are the last verified ones and the 14h files the first
+  unverified ones: the 13h section's seal window reads into the 14h file, and the old server keeps sealing
+  until it stops.
+- The remaining interval is checked in this order. (1) Deploy: stopping the old server stops the old builder
+  and fixes the inputs it sealed from; the recorder keeps writing. (2) Then run the same scan over every file
+  from the 14h files of 2026-12-15 through the stop, on a copy of the scan directory with its results:
+  `scan.py inventory --live-margin 0` (margin 0 turns the modification-time exclusion off), `scan.py run`,
+  `aggregate.py`, and `entryscan.py` for the 7 products. `scan.py run` reads only files not yet verified,
+  because the saved results carry each run's sequence state; `entryscan.py` rereads every eligible v1 file
+  (about 4 minutes). (3) Both acceptance checks are required: `aggregate.py` reports 0 direct decision
+  differences and `entryscan.py` reports 0 hour scans that would prime, and neither reports a skipped or
+  incompletely read file. A file still open at the stop is read only to its flushed prefix, which makes the
+  result inconclusive, never zero: rerun once it has rotated closed at the next hour. Zero on both checks: the
+  rule identity holds. Any difference: the owner decides whether to force a rebuild of the affected sections.
+  Advancing the epoch alone does not force recomputation, because reuse accepts a file whose rule identity,
+  grid and source fingerprint match; that mechanism would be designed then. Until the scan completes, the new
+  server can serve and reuse sections sealed from the unverified interval; this order accepts that window.
+  The scan scripts are kept with this change's review evidence, not in the repository.
 - epoch = FNV-1a 64 of (domain name, rule identity, counter).
 - `<flow_root>/<venue>/<symbol>/epoch` holds the instrument's u64 counter, u64 rule identity, u32 count of pending
   days, i64 day starts, u32 CRC-32; it is always replaced atomically (temp file, fsync, rename, directory fsync).
