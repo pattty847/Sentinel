@@ -2432,7 +2432,7 @@ TEST_F(ShadowTest, ListedProductWithoutJournalIsRefusedWithoutWorker) {
     capture::WriterConfig ac;
     ac.root = QString::fromStdString(adaRaw.string());
     ac.symbol = "ADA-USD";
-    capture::Writer ada(ac, meta("ADA-USD"));
+    testsupport::SequencedWriter ada(ac, meta("ADA-USD"));
     ada.append(record(0, snapshot("ADA-USD")));
     for (int t = 1; t <= 3720; ++t)
       ada.append(record(t * 1000));
