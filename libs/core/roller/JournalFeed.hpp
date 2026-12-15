@@ -60,21 +60,31 @@ public:
                                const JournalPos& cursor, bool inclusive);
     // Coinbase decisions so far, per reason; not serialized.
     const marketdata::SequenceContinuity& continuity() const { return continuity_; }
-    // A cold start at a snapshot chosen by JournalReader::entry(): judge the
-    // first record from the validator state just before it, as continuous
-    // replay would, instead of as an entry with no known predecessor.
-    void enterAt(const marketdata::SequenceContinuity::State& before) { entry_ = before; }
-    // TEMPORARY, the one exception to "no migration": converts a Coinbase feed
-    // state version 1 (inner state; anchors written before version 3) of a
-    // proven healthy DIRECT stream to version 3. Throws (a cache miss) for a
-    // routed stream, a null sequence (cannot tell "just after transport-up"
-    // from an isolated entry), or any out-of-domain or inconsistent field.
-    // Delete it once no root holds a version 1 Coinbase anchor that is still
-    // needed: quarter-hour anchors are rewritten as version 3 within a day of
-    // running; midnight sidecars are kept forever, so before deleting either
-    // rebuild them (sentinel-roll rebuild-anchors) or accept that a version 1
-    // midnight anchor then falls back to snapshot replay for its day.
-    static nlohmann::json upgradeCoinbaseV1State(const nlohmann::json& old, bool routed);
+    // Applies a record with every callback, the trade-id window and logging
+    // muted: cold entry replay before the entry point, whose output is discarded.
+    void prime(const JournalRecord& input);
+    // Cold entry for a Coinbase day roll without a usable anchor. `at` is the
+    // latest own snapshot with receive time <= receiveMs in a file opened by
+    // then (the snapshot fallback's choice). Replaying from `from` with this
+    // feed (prime() up to `at`) gives the exact sequence state continuous replay
+    // has at `at`: `from` is the latest point at or before `at` after which
+    // nothing earlier can affect that state, found by replaying files backwards
+    // with JournalFeed itself:
+    //  - a journal boundary (new run, gap, connection change without
+    //    transport-up, the journal's first record), or
+    //  - the transport-up of a direct connection whose first sequence decision
+    //    is a start at 0 (only a start decision reads the carried start history).
+    // A connection that starts above 0 (or a routed stream, whose starts never
+    // reset it) steps back one connection at a time, to the run start at worst.
+    struct ColdEntry {
+        JournalPos from, at;
+        int64_t fromMs = 0, atMs = 0;  // receive times
+        size_t files = 0;              // journal files from `from` to `at`, inclusive
+        size_t probedFiles = 0;        // files replayed to find `from`
+    };
+    // Nullopt when there is no such snapshot, or when cancelled (the caller stops).
+    static std::optional<ColdEntry> coldEntry(const JournalReader& catalog, int64_t receiveMs,
+                                              const std::function<bool()>& cancelled = {});
 private:
     Venue venue_ = Venue::Coinbase;
     KalshiDecoder kalshi_;
@@ -85,7 +95,14 @@ private:
     uint64_t connection_ = 0;
     int64_t lastLocal_ = 0;
     marketdata::SequenceContinuity continuity_;
-    std::optional<marketdata::SequenceContinuity::State> entry_;
+    // What the last apply() decided, for coldEntry()'s probe feeds only.
+    struct Probe {
+        bool boundary = false, frame = false;
+        marketdata::SequenceContinuity::FrameKind kind{};
+        marketdata::SequenceContinuity::Result decision;
+    };
+    Probe* probe_ = nullptr;
+    bool muted_ = false;
     bool anchored_ = false; // the book holds an accepted snapshot
     // Retained across run/connection boundaries; reconnect snapshots resend trades.
     TradeRecordWindow tradeWindow_;

@@ -121,6 +121,8 @@ SequenceContinuity::Result SequenceContinuity::frame(Field field, FrameKind kind
             if (value != 0) {
                 result = {Decision::AcceptBaseline, Reason::None, true};
                 ++unanchoredStarts_;
+            } else {
+                result.zeroStart = true;
             }
             s.startRejected = false;
         }

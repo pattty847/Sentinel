@@ -9,6 +9,7 @@
 #include "capture/CaptureRouting.hpp"
 #include "legacy_v2_fixture.hpp"
 #include "roller/AnchorStore.hpp"
+#include "AnchorResumeCheck.hpp"
 #include "../marketdata/fixtures/coinbase_messages.hpp"
 #include <QTemporaryDir>
 #include <fstream>
@@ -488,34 +489,6 @@ TEST(SequenceContinuity, ReceiptStateExistsOnlyOnRoutedStreams) {
     EXPECT_FALSE(fresh.receipt({0, 4, 5, 0}).rejected());
 }
 
-// The temporary bridge for Coinbase feed state version 1 accepts a proven
-// healthy direct stream only.
-TEST(SequenceContinuityAnchor, LegacyStateConvertsOnlyForAHealthyDirectStream) {
-    const json old = {{"version", 1}, {"product", btc}, {"run", "run"}, {"connection", 3},
-                      {"lastLocal", day}, {"sequence", 41}, {"anchored", true}};
-    const auto converted = JournalFeed::upgradeCoinbaseV1State(old, false);
-    Fed fed;
-    fed(event('S', 0, 10));
-    auto expected = fed.feed.exportState();
-    expected["run"] = "run"; expected["connection"] = 3; expected["lastLocal"] = day;
-    expected["continuity"]["predecessor"] = 41;
-    EXPECT_EQ(converted, expected);
-    JournalFeed imported(btc);
-    ASSERT_NO_THROW(imported.importState(converted));
-    auto unanchored = old; unanchored["anchored"] = false;
-    EXPECT_TRUE(JournalFeed::upgradeCoinbaseV1State(unanchored, false).at("continuity").at("needsSnapshot").get<bool>());
-    const auto refused = [&](json state, bool routed) {
-        EXPECT_THROW(JournalFeed::upgradeCoinbaseV1State(state, routed), std::runtime_error) << state.dump();
-    };
-    refused(old, true);
-    auto noPredecessor = old; noPredecessor["sequence"] = nullptr; refused(noPredecessor, false);
-    auto outside = old; outside["sequence"] = max53 + 1; refused(outside, false);
-    auto negative = old; negative["sequence"] = -1; refused(negative, false);
-    auto extra = old; extra["venue"] = "kalshi"; refused(extra, false);
-    auto newer = old; newer["version"] = 2; refused(newer, false);
-    auto badAnchored = old; badAnchored["anchored"] = 1; refused(badAnchored, false);
-}
-
 namespace {
 // Rewrites every Coinbase anchor under root to feed state version 1, as the
 // binary before version 3 wrote it.
@@ -535,6 +508,7 @@ void downgradeAnchors(const fs::path& out) {
 }
 std::map<std::string, std::string> hmc2Files(const fs::path& root) {
     std::map<std::string, std::string> out;
+    if (!fs::exists(root)) return out;
     for (const auto& e : fs::recursive_directory_iterator(root)) {
         if (e.path().extension() != ".hmc2") continue;
         std::ifstream in(e.path(), std::ios::binary);
@@ -550,7 +524,10 @@ std::vector<cap::Record> quarterJournal() {
 }
 }
 
-TEST(SequenceContinuityAnchor, RollRestoresAConvertedDirectAnchorLikeTheContinuousRoll) {
+// Owner rule (no backward compatibility): an anchor whose Coinbase feed state
+// predates version 3 is a cache miss like any unusable anchor; the day replays
+// cold and still produces the continuous output.
+TEST(SequenceContinuityAnchor, RollTreatsAVersion1AnchorAsACacheMiss) {
     QTemporaryDir temp;
     ASSERT_TRUE(temp.isValid());
     const fs::path root(temp.path().toStdString());
@@ -566,95 +543,232 @@ TEST(SequenceContinuityAnchor, RollRestoresAConvertedDirectAnchorLikeTheContinuo
     o.nextRecord = {};
     const auto resumed = roll(o);
     const auto& d = resumed.at("days")[0];
-    ASSERT_TRUE(d.contains("anchorBoundaryMs")) << d;
-    EXPECT_FALSE(d.contains("anchorRejection")) << d;
+    EXPECT_FALSE(d.contains("anchorBoundaryMs")) << d;
+    EXPECT_NE(d.value("anchorRejection", "").find("feed anchor version/product mismatch"), std::string::npos) << d;
     EXPECT_EQ(hmc2Files(o.outputRoot), hmc2Files(full.outputRoot));
-    // Anchors written after the restore are version 3 only; older sidecars stay
-    // as written and convert again if they are ever used.
-    size_t newer = 0;
-    for (const auto& e : fs::recursive_directory_iterator(o.outputRoot / btc / "anchors")) {
-        if (e.path().extension() != ".anchor") continue;
-        const auto a = AnchorStore::load(e.path());
-        if (a.boundaryMs <= d.at("anchorBoundaryMs").get<int64_t>()) continue;
-        ++newer;
-        EXPECT_EQ(json::from_cbor(a.feed.bytes).at("feed").at("version"), 3) << e.path();
-    }
-    EXPECT_GT(newer, 0u);
 }
 
-TEST(SequenceContinuityAnchor, RollRefusesAConvertedRoutedAnchor) {
+// The byte gate checks tip anchors by resuming from each one with production
+// code. It must pass a clean continuous roll and fail both review mutations:
+// a corrupt envelope, and a well-formed state that remembers a rejected start.
+TEST(SequenceContinuityAnchor, GateResumesFromEachAnchorAndCatchesBadOnes) {
     QTemporaryDir temp;
     ASSERT_TRUE(temp.isValid());
     const fs::path root(temp.path().toStdString());
-    write(root / "raw", quarterJournal(), true);
-    RollOptions o{root / "raw", root / "resumed", btc, day, day + 24 * hour};
-    o.productWriterLease = true;
-    o.nextRecord = [n = 0](JournalReader& r, JournalRecord& j) mutable { return ++n <= 40 && r.next(j); };
-    roll(o);
-    downgradeAnchors(o.outputRoot);
-    o.nextRecord = {};
-    const auto resumed = roll(o);
-    const auto& d = resumed.at("days")[0];
-    EXPECT_FALSE(d.contains("anchorBoundaryMs")) << d;
-    EXPECT_NE(d.value("anchorRejection", "").find("legacy feed state refused: routed stream"), std::string::npos) << d;
+    write(root / "raw", quarterJournal(), false);
+    RollOptions full{root / "raw", root / "full", btc, day, day + 24 * hour};
+    roll(full);
+    const auto clean = gate::checkAnchors(root / "raw", root / "full", root / "work", btc, day);
+    ASSERT_EQ(clean.size(), 3u); // 0000, 0015, 0030
+    for (const auto& c : clean) {
+        EXPECT_EQ(c.problem, "") << c.anchor;
+        EXPECT_GT(c.rows, 0u) << c.anchor;
+    }
+    const auto mutated = [&](const char* name, void (*mutate)(const fs::path&)) {
+        const auto copy = root / name;
+        fs::copy(root / "full", copy, fs::copy_options::recursive);
+        mutate(copy / btc / "anchors" / "2027-01-01" / "0015.anchor");
+        return gate::checkAnchors(root / "raw", copy, root / (std::string(name) + "-work"), btc, day);
+    };
+    // The resume before the mutated anchor flags it too; the one after is clean.
+    const auto crc = mutated("crc", [](const fs::path& p) { gate::flipLastByte(p); });
+    EXPECT_NE(crc[1].problem.find("CRC mismatch"), std::string::npos) << crc[1].problem;
+    const auto rejected = mutated("rejected", [](const fs::path& p) { gate::setStartRejected(p, true); });
+    EXPECT_EQ(rejected[1].problem, "next anchor differs: 0030.anchor");
+    for (const auto& checks : {crc, rejected}) {
+        EXPECT_EQ(checks[0].problem, "next anchor differs: 0015.anchor");
+        EXPECT_EQ(checks[2].problem, "");
+    }
 }
 
-// A cold day roll that starts at a snapshot selected before day start makes
-// the decisions continuous replay makes (review finding 5).
-TEST(SequenceContinuityRoll, ColdStartSnapshotSelectionMatchesContinuousReplay) {
-    const auto rollDay = [](const fs::path& raw, const fs::path& out, uint64_t* unanchored) {
-        RollOptions o{raw, out, btc, day, day + 24 * hour};
+// Cold entry versus continuous replay. The cold side is an ordinary day roll
+// without anchors; the continuous side feeds the same journal from its first
+// record to the same roll (its own inventory holds only a file opened after the
+// day, so there is no cold entry). The entry and the HMC2 bytes must agree.
+namespace {
+using Segments = std::vector<std::vector<cap::Record>>;
+// One run, one file per segment, each sealed explicitly.
+void writeSegments(const fs::path& dir, const Segments& segments) {
+    cap::WriterConfig c;
+    c.root = QString::fromStdString(dir.string());
+    c.symbol = btc;
+    cap::Writer w(c, meta());
+    for (size_t i = 0; i < segments.size(); ++i) {
+        if (i) w.sealSegment();
+        for (const auto& r : segments[i]) w.append(r);
+    }
+    w.close();
+}
+std::vector<JournalPos> positions(const fs::path& raw) {
+    JournalReader reader(raw, btc);
+    std::vector<JournalPos> out;
+    for (JournalRecord r; reader.next(r);) out.push_back(r.pos);
+    return out;
+}
+struct Compared { json cold; std::map<std::string, std::string> coldFiles, continuousFiles; size_t rows = 0; };
+Compared coldAndContinuous(const fs::path& root) {
+    const auto rollDay = [&](const fs::path& journal, const fs::path& out, std::function<bool(JournalReader&, JournalRecord&)> next) {
+        RollOptions o{journal, out, btc, day, day + 24 * hour};
         o.writeAnchors = o.useAnchors = false;
         o.productWriterLease = true;
-        o.onFeed = [unanchored](JournalFeed& f) {
-            f.onSnapshot = [unanchored, &f, next = std::move(f.onSnapshot)](int64_t e, int64_t l, std::vector<recording::Level> v) {
-                *unanchored = f.continuity().unanchoredStarts();
-                next(e, l, std::move(v));
-            };
-        };
-        roll(o);
-        return recording::Hmc2Store::readRange(out, btc, "deep", minute, day, day + 3 * minute);
+        o.nextRecord = std::move(next);
+        return roll(o).at("days")[0];
     };
-    const auto continuous = [](const fs::path& raw) {
-        JournalReader reader(raw, btc);
-        JournalFeed feed(btc);
-        JournalRecord r;
-        std::string trace;
-        feed.onSnapshot = [&](auto&&...) { trace += 'S'; };
-        feed.onUpdates = [&](auto&&...) { trace += 'U'; };
-        while (reader.next(r)) feed.apply(r);
-        return std::pair(trace, feed.continuity().unanchoredStarts());
-    };
-    {
-        SCOPED_TRACE("TransportUp, S5, U6 at the day boundary, after an earlier valid connection");
-        QTemporaryDir temp;
-        ASSERT_TRUE(temp.isValid());
-        const fs::path root(temp.path().toStdString());
-        write(root / "raw", {record(K::CaptureStarted, -6 * minute, "{}", 0), record(K::TransportUp, -6 * minute + 1),
-            event('S', 0, -5 * minute), event('U', 1, -4 * minute), record(K::TransportDown, -3 * minute),
-            record(K::TransportUp, -2 * minute, "{}", 2), event('S', 5, -minute, 2), event('U', 6, -30000, 2),
-            event('H', 7, 30000, 2), event('H', 8, 2 * minute + 2000, 2), record(K::CaptureStopped, 2 * minute + 3000, "{}", 2)},
-            false);
-        EXPECT_EQ(continuous(root / "raw").first, "SU"); // nothing after S5
-        uint64_t unanchored = 0;
-        EXPECT_TRUE(rollDay(root / "raw", root / "out", &unanchored).empty());
-    }
-    {
-        SCOPED_TRACE("the second non-zero start keeps its flag through a cold start");
-        QTemporaryDir temp;
-        ASSERT_TRUE(temp.isValid());
-        const fs::path root(temp.path().toStdString());
-        write(root / "raw", {record(K::CaptureStarted, -6 * minute, "{}", 0), record(K::TransportUp, -6 * minute + 1),
-            event('S', 5, -5 * minute), record(K::TransportDown, -3 * minute), record(K::TransportUp, -2 * minute, "{}", 2),
-            event('S', 7, -minute, 2), event('U', 8, 30000, 2), event('H', 9, 2 * minute + 2000, 2),
-            record(K::CaptureStopped, 2 * minute + 3000, "{}", 2)}, false);
-        EXPECT_EQ(continuous(root / "raw"), std::pair(std::string("SU"), uint64_t(1)));
-        uint64_t unanchored = 0;
-        const auto rows = rollDay(root / "raw", root / "out", &unanchored);
-        ASSERT_FALSE(rows.empty());
-        EXPECT_EQ(rows.front().observedMs, 60000u);
-        EXPECT_EQ(unanchored, 1u);
-    }
+    write(root / "later", {record(K::CaptureStarted, 48 * hour, "{}", 0)}, false);
+    Compared c;
+    c.cold = rollDay(root / "raw", root / "cold", {});
+    auto all = std::make_shared<JournalReader>(root / "raw", btc);
+    rollDay(root / "later", root / "continuous", [all](JournalReader&, JournalRecord& r) { return all->next(r); });
+    c.coldFiles = hmc2Files(root / "cold");
+    c.continuousFiles = hmc2Files(root / "continuous");
+    c.rows = recording::Hmc2Store::readRange(root / "cold", btc, "deep", minute, day, day + 24 * hour).size();
+    return c;
+}
+// After the entry: heartbeats across midnight, then a clean connection whose
+// book gives both sides the same rows from minute 2 on.
+std::vector<cap::Record> afterMidnight(uint64_t conn, uint64_t next) {
+    return {event('H', next, 30000, conn), event('H', next + 1, 90000, conn), record(K::TransportDown, 100000, "{}", conn),
+            record(K::TransportUp, 110000, "{}", conn + 1), event('S', 0, 2 * minute, conn + 1),
+            event('U', 1, 2 * minute + 30000, conn + 1), event('H', 2, 4 * minute + 2000, conn + 1),
+            event('H', 3, 5 * minute + 2000, conn + 1), record(K::CaptureStopped, 6 * minute, "{}", conn + 1)};
+}
+}
+
+// Review 2, case 1: three sealed segments of one direct run, every connection
+// starting above 0. Continuous replay rejects S5, accepts S7 as the flagged
+// second non-zero start, and rejects S9 again, so there is no valid book at
+// midnight. Only replay from the run start knows that.
+TEST(SequenceContinuityColdEntry, ThreeSegmentsOfNonZeroStartsReplayFromTheRunStart) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    auto last = Segments::value_type{record(K::TransportUp, -30 * minute, "{}", 3), event('S', 9, -10000, 3),
+                                     event('U', 10, -5000, 3)};
+    for (auto r : afterMidnight(3, 11)) last.push_back(r);
+    writeSegments(root / "raw", {
+        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
+         event('S', 5, -49 * minute, 1), record(K::TransportDown, -48 * minute, "{}", 1)},
+        {record(K::TransportUp, -40 * minute, "{}", 2), event('S', 7, -39 * minute, 2),
+         record(K::TransportDown, -38 * minute, "{}", 2)},
+        last});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[0]); // CaptureStarted
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[8]);   // S9
+    EXPECT_EQ(c.cold.at("coldEntry").at("files"), 3);
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 3u); // minutes 2..4 of the clean connection only
+}
+
+// The entry's own connection starts above 0 and is rejected; the previous
+// connection started at 0, so one step back is exact and enough.
+TEST(SequenceContinuityColdEntry, ANonZeroStartStepsBackOneConnection) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    auto second = Segments::value_type{record(K::TransportUp, -30 * minute, "{}", 2), event('S', 5, -10000, 2),
+                                       event('U', 6, -5000, 2)};
+    for (auto r : afterMidnight(2, 7)) second.push_back(r);
+    writeSegments(root / "raw", {
+        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
+         event('S', 0, -49 * minute, 1), event('U', 1, -48 * minute, 1), record(K::TransportDown, -47 * minute, "{}", 1)},
+        second});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[1]); // the transport-up before S0
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[6]);   // S5
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 3u);
+}
+
+// The second non-zero start is accepted with its flag (owner decision): the
+// book is valid at midnight on both sides, from the same snapshot.
+TEST(SequenceContinuityColdEntry, AFlaggedSecondNonZeroStartIsDeliveredAsInContinuousReplay) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    writeSegments(root / "raw", {
+        {record(K::CaptureStarted, -50 * minute, "{}", 0), record(K::TransportUp, -50 * minute + 1, "{}", 1),
+         event('S', 5, -49 * minute, 1), record(K::TransportDown, -48 * minute, "{}", 1)},
+        {record(K::TransportUp, -30 * minute, "{}", 2), event('S', 7, -10000, 2), event('U', 8, 30000, 2),
+         event('H', 9, 2 * minute + 2000, 2), record(K::CaptureStopped, 2 * minute + 3000, "{}", 2)}});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[0]);
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[5]); // S7
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 2u); // minutes 0 and 1
+}
+
+// Review 2, case 2: a heartbeat with a nested sequence_num key. Replay reads
+// the root field (1), so S3 is a gap; the cold entry uses the same parser.
+TEST(SequenceContinuityColdEntry, ANestedSequenceKeyIsReadLikeContinuousReplay) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    const json nested = {{"channel", "heartbeats"}, {"metadata", {{"sequence_num", 2}}}, {"sequence_num", 1},
+                         {"events", json::array()}};
+    std::vector<cap::Record> records{record(K::CaptureStarted, -50 * minute, "{}", 0),
+        record(K::TransportUp, -50 * minute + 1, "{}", 1), event('S', 0, -49 * minute, 1),
+        record(K::Frame, -48 * minute, nested.dump(), 1), event('S', 3, -10000, 1), event('U', 4, -5000, 1)};
+    for (auto r : afterMidnight(1, 5)) records.push_back(r);
+    writeSegments(root / "raw", {records});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[1]);
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[4]); // S3
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 3u);
+}
+
+// Replay before the cold entry point only builds sequence state: nothing is
+// delivered, and the trade-id window (seeded separately) is untouched.
+TEST(SequenceContinuityColdEntry, PrimingDeliversNothing) {
+    JournalFeed feed(btc);
+    size_t calls = 0;
+    feed.onSnapshot = [&](auto&&...) { ++calls; };
+    feed.onUpdates = [&](auto&&...) { ++calls; };
+    feed.onTrade = [&](auto&&...) { ++calls; };
+    feed.onInvalid = [&](auto&&...) { ++calls; };
+    feed.onConnection = [&](auto&&...) { ++calls; };
+    feed.onTick = [&](auto&&...) { ++calls; };
+    feed.onConnectionChange = [&] { ++calls; };
+    const auto at = [](cap::Record r) { return JournalRecord{r, {btc, "run", 0, 0}, {}, false, 1}; };
+    feed.prime(at(record(K::TransportUp, 1)));
+    feed.prime(at(event('S', 0, 10)));
+    feed.prime(at(event('T', 1, 20)));
+    feed.prime(at(event('U', 3, 30))); // a gap: rejected without a callback
+    EXPECT_EQ(calls, 0u);
+    EXPECT_EQ(feed.retainedTradeIds(), 0u);
+    EXPECT_EQ(feed.continuity().state().predecessor, std::optional<uint64_t>(3));
+    EXPECT_TRUE(feed.continuity().needsSnapshot());
+    feed.apply(at(event('S', 4, 40)));
+    EXPECT_EQ(calls, 2u); // the snapshot and its tick
+}
+
+// A connection change without a transport-up is a journal boundary: continuous
+// replay forgets everything there, so replay starts at that record and no
+// earlier connection is replayed.
+TEST(SequenceContinuityColdEntry, ABoundaryRecordIsItsOwnOrigin) {
+    QTemporaryDir temp;
+    ASSERT_TRUE(temp.isValid());
+    const fs::path root(temp.path().toStdString());
+    std::vector<cap::Record> records{record(K::CaptureStarted, -50 * minute, "{}", 0),
+        record(K::TransportUp, -50 * minute + 1, "{}", 1), event('S', 0, -49 * minute, 1), event('U', 1, -48 * minute, 1),
+        event('S', 50, -10000, 2), event('U', 51, -5000, 2)};
+    for (auto r : afterMidnight(2, 52)) records.push_back(r);
+    writeSegments(root / "raw", {records});
+    const auto pos = positions(root / "raw");
+    const auto c = coldAndContinuous(root);
+    ASSERT_TRUE(c.cold.contains("coldEntry")) << c.cold;
+    EXPECT_EQ(c.cold.at("coldEntry").at("from").get<JournalPos>(), pos[4]);
+    EXPECT_EQ(c.cold.at("coldEntry").at("at").get<JournalPos>(), pos[4]);
+    EXPECT_EQ(c.coldFiles, c.continuousFiles);
+    EXPECT_EQ(c.rows, 5u); // minutes 0 and 1 from the baseline, 2..4 after the reconnect
 }
 
 // The decision reaches durable output: a rejected frame ends observation at

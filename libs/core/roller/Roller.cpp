@@ -422,7 +422,7 @@ json roll(const RollOptions& o) {
                       a.identity.configHash == expected.configHash &&
                       a.identity.toMs >= a.boundaryMs && a.identity.toMs < end))
                     throw std::runtime_error("anchor policy/range mismatch");
-                auto state = json::from_cbor(a.feed.bytes);
+                const auto state = json::from_cbor(a.feed.bytes);
                 const bool before = !state.at("resumeAt").is_null();
                 const auto cursorPos = before ? state.at("resumeAt").get<JournalPos>() : a.pos;
                 if (before && (a.boundaryMs != day || cursorPos.product != o.product ||
@@ -448,10 +448,6 @@ json roll(const RollOptions& o) {
                 if (cursor.venue != a.identity.venue ||
                     (cursor.venue == Venue::Kalshi && (state.at("feed").at("version") != 2 || state.at("feed").at("venue") != "kalshi")))
                     throw std::runtime_error("anchor venue mismatch");
-                // Temporary bridge for Coinbase anchors written before feed
-                // state version 3 (see JournalFeed::upgradeCoinbaseV1State).
-                if (cursor.venue == Venue::Coinbase && state.at("feed").at("version") == 1)
-                    state["feed"] = JournalFeed::upgradeCoinbaseV1State(state.at("feed"), cursor.version == 2);
                 json candidateHistory = json::array();
                 if (cursor.venue == Venue::Kalshi) {
                     // The grid is constant; validate representability, not
@@ -581,10 +577,33 @@ json roll(const RollOptions& o) {
                 if (!check.next(saved)) throw std::runtime_error("checkpoint journal position unavailable");
                 decoded += check.decodedRecords();
             }
-            const auto entry = inventory.entry(day);
-            const auto start = entry ? std::optional<JournalPos>(entry->pos) : std::nullopt;
-            reader = std::make_unique<JournalReader>(o.journalRoot,o.product,start);
-            if (entry && entry->before) feed.enterAt(*entry->before);
+            std::optional<JournalPos> start;
+            if (inventory.files().front().venue == Venue::Kalshi) {
+                start = inventory.anchor(day);
+                reader = std::make_unique<JournalReader>(o.journalRoot,o.product,start);
+            } else if (const auto entry = JournalFeed::coldEntry(inventory, day, o.cancelled)) {
+                // Replay from the entry's origin with output muted, so the
+                // entry snapshot meets the sequence state continuous replay has.
+                const auto began = std::chrono::steady_clock::now();
+                start = entry->at;
+                reader = std::make_unique<JournalReader>(o.journalRoot,o.product,entry->from);
+                uint64_t primed = 0;
+                for (JournalRecord r; !o.cancelled || !o.cancelled();) {
+                    if (!reader->next(r)) throw std::runtime_error("cold entry snapshot not reached");
+                    if (r.pos == entry->at) { reader->putBack(std::move(r)); break; }
+                    feed.prime(r); ++primed;
+                }
+                const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+                const double hours = double(entry->atMs - entry->fromMs) / 3'600'000.0;
+                dayReport["coldEntry"] = {{"from",entry->from},{"at",entry->at},{"spanHours",hours},
+                    {"files",entry->files},{"probedFiles",entry->probedFiles},{"primedRecords",primed},{"primeSeconds",seconds}};
+                sLog_App("Roller cold entry product=" << o.product << " dayMs=" << day << " spanHours=" << hours
+                    << " files=" << entry->files << " probedFiles=" << entry->probedFiles
+                    << " primedRecords=" << primed << " primeSeconds=" << seconds);
+            } else {
+                // No snapshot yet, or cancelled: the loop below stops before reading.
+                reader = std::make_unique<JournalReader>(o.journalRoot,o.product,std::nullopt);
+            }
             if (start) seedTrades(*start, false);
         }
         const auto saveAnchor = [&](int64_t boundary, const JournalRecord* resume = nullptr) {

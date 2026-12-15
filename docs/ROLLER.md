@@ -107,11 +107,18 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   `requestStop()` wakes all blocked offline producers; callers join them before
   destroying the recorder. The destructor uses the same stop/broadcast path.
 - Each day replays from its newest snapshot at/before UTC day start, or the first
-  available later snapshot. For Coinbase only a snapshot that continuous replay
-  would accept qualifies: the search runs the sequence validator over the
-  snapshot's file and, when contiguous, the run's previous file, and the feed
-  starts from the validator state just before the chosen snapshot
-  (`JournalReader::entry`, `JournalFeed::enterAt`). This keeps the floating-point integration history and
+  available later snapshot. For Coinbase the feed meets that snapshot with the
+  sequence state continuous replay has there (`JournalFeed::coldEntry`): the
+  roller replays from the latest point after which nothing earlier can change
+  that state, with all output muted (`JournalFeed::prime`). That point is a
+  journal boundary (new run, gap, connection change without transport-up) or the
+  transport-up of a direct connection whose first sequence decision is a start
+  at 0; a connection starting above 0, or a routed stream, steps back one
+  connection at a time, to the run start at worst. Real direct connections all
+  start at 0, so this is normally the entry's own connection (up to about 70 h
+  in the archive). The search replays files backwards with JournalFeed itself;
+  `Roller cold entry ... spanHours= files=` logs the replay span once per entry.
+  This keeps the floating-point integration history and
   grid reference identical on restart. `commitFloorMs` suppresses already committed
   minute buckets, and a ceiling limits output to the requested range. Earlier
   book state is rebuilt; persisted minute records rebuild partial hours.
@@ -131,10 +138,9 @@ Feed, book and recorder sections carry section version 2 and opaque bytes.
 The feed section carries JournalFeed continuity (run, connection, receive clock,
 anchored flag and, in Coinbase state version 3, the whole sequence validator
 state), the native-price durable book and connection state,
-and the recorder's original output floor. A Coinbase feed state version 1 (written
-before version 3) is converted on load only for a direct stream with an integer
-sequence (`JournalFeed::upgradeCoinbaseV1State`, temporary); a routed stream or a
-null sequence is a cache miss. New anchors are always version 3. The recorder section includes its
+and the recorder's original output floor. A Coinbase feed state of any other
+version (version 1 was written before the validator) is a cache miss, never
+converted. The recorder section includes its
 quantized book as well as the complete integration state. The separate book
 section is reserved; the two existing book representations are
 validated by their consumers.

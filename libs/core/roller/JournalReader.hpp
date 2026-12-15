@@ -1,5 +1,4 @@
 #pragma once
-#include "marketdata/SequenceContinuity.hpp"
 // Header identity travels in typed record fields, never in opaque product metadata.
 // These in-memory fields are not part of journal positions or checkpoint formats.
 // A catalog lives as long as its roller worker or FlowStore symbol and spans every
@@ -105,7 +104,13 @@ public:
                   std::function<void()> afterHeaderForTest = {});
     // A cursor over a previously validated file catalog; does not walk directories.
     JournalReader(const JournalReader& catalog, std::optional<JournalPos> start);
+    // A cursor at the first record of catalog file `file`, read with the usual
+    // gap rules; its first record is marked gapBefore like any reader start.
+    static JournalReader atFile(const JournalReader& catalog, size_t file);
     bool next(JournalRecord& out);
+    // Catalog index of the file the last record read from disk came from
+    // (not meaningful for putBack or held records).
+    size_t fileIndex() const { return file_; }
     // Consume the inclusive applied cursor, or retain a proven gap successor
     // for normal feed invalidation. Any unreported mismatch remains fatal.
     void skipApplied(const JournalPos& applied);
@@ -120,6 +125,7 @@ public:
     // on. Takes the container itself; at most one held batch is pending.
     void putBackHeld(std::deque<HeldRecord> records);
     const std::vector<JournalFile>& files() const { return *files_; }
+    const std::string& product() const { return product_; }
     bool pending() const { return pending_; }
     uint64_t decodedRecords() const { return anchorDecoded_ + decoded_ + (reader_ ? reader_->result().decodedRecords : 0); }
     // Observed damage in the scanned interval: corrupt regions, a superseded file
@@ -128,16 +134,6 @@ public:
     // Observational only; recovery does not read it. Anchor scans do not count.
     uint64_t damaged() const { return damaged_; }
     // Latest snapshot <= receive time, including earlier hours/runs for warmup.
-    // Coinbase: only a snapshot that continuous replay would accept is chosen.
-    // The sequence context comes from the snapshot's file and, when contiguous,
-    // the run's previous file; `before` is the validator state just before it
-    // (for JournalFeed::enterAt). Kalshi entries carry no sequence state.
-    struct Entry {
-        JournalPos pos;
-        std::optional<marketdata::SequenceContinuity::State> before;
-    };
-    std::optional<Entry> entry(int64_t receiveMs, std::stop_token stop = {},
-                               std::function<void()> afterRecordForTest = {}) const;
     std::optional<JournalPos> anchor(int64_t receiveMs, std::stop_token stop = {},
                                      std::function<void()> afterRecordForTest = {}) const;
 private:

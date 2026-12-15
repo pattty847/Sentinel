@@ -7,7 +7,7 @@
 #include "SentinelLogging.hpp"
 #include <algorithm>
 #include <charconv>
-#include <set>
+#include <tuple>
 
 namespace sentinel::roller {
 void JournalBook::apply(int64_t envelope, const std::vector<recording::Level>& levels) {
@@ -76,24 +76,6 @@ nlohmann::json JournalFeed::exportState() const {
         state["version"] = 3; state["continuity"] = continuityJson(continuity_.state());
     }
     return state;
-}
-nlohmann::json JournalFeed::upgradeCoinbaseV1State(const nlohmann::json& old, bool routed) {
-    const auto refuse = [](const char* why) { return std::runtime_error(std::string("legacy feed state refused: ") + why); };
-    static const std::set<std::string> keys{"version","product","run","connection","lastLocal","sequence","anchored"};
-    if (!old.is_object() || old.size() != keys.size()) throw refuse("schema");
-    for (const auto& [key, value] : old.items()) if (!keys.contains(key)) throw refuse("schema");
-    if (old.at("version") != 1) throw refuse("version");
-    if (routed) throw refuse("routed stream");
-    const auto& sequence = old.at("sequence");
-    if (sequence.is_null()) throw refuse("no predecessor");
-    if (!sequence.is_number_integer() || (!sequence.is_number_unsigned() && sequence.get<int64_t>() < 0) ||
-        sequence.get<uint64_t>() > Continuity::MaxSequence) throw refuse("sequence domain");
-    if (!old.at("anchored").is_boolean()) throw refuse("anchored");
-    Continuity::State s;
-    s.predecessor = sequence.get<uint64_t>();
-    s.needsSnapshot = !old.at("anchored").get<bool>();
-    return {{"version",3},{"product",old.at("product")},{"run",old.at("run")},{"connection",old.at("connection")},
-            {"lastLocal",old.at("lastLocal")},{"anchored",old.at("anchored")},{"continuity",continuityJson(s)}};
 }
 void JournalFeed::importState(const nlohmann::json& j) {
     const bool kalshi = j.at("version") == 2 && j.at("venue") == "kalshi";
@@ -177,7 +159,9 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
         return;
     }
     // Every object frame is judged exactly once, before anything can throw.
-    const auto decision = continuity_.frame(Continuity::Field::of(j), Continuity::kindOf(j, product_), stream);
+    const auto kind = Continuity::kindOf(j, product_);
+    const auto decision = continuity_.frame(Continuity::Field::of(j), kind, stream);
+    if (probe_) { probe_->frame = true; probe_->kind = kind; probe_->decision = decision; }
         try {
             // Trade consumers track seen occurrences independently of
             // sequence acceptance. Rejected frames never deliver,
@@ -190,7 +174,7 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
             }
             if (decision.rejected())
                 throw std::runtime_error(std::string("journal sequence ") + Continuity::name(decision.reason));
-            if (decision.unanchoredStart)
+            if (decision.unanchoredStart && !muted_)
                 sLog_Warning("JournalFeed unanchored connection start product=" << product_ << " run=" << run_
                     << " connection=" << connection_ << " sequence=" << j.at("sequence_num").dump());
             if (channel == "l2_data") {
@@ -272,6 +256,7 @@ void JournalFeed::applyKalshi(const std::string& payload, int64_t local) {
     } catch (const std::exception& e) { throw std::logic_error(e.what()); }
 }
 void JournalFeed::apply(const JournalRecord& input) {
+    if (probe_) *probe_ = Probe{};
     const auto& r = input.record;
     const auto local = r.time.systemNs / 1'000'000;
     using capture::Kind;
@@ -279,14 +264,16 @@ void JournalFeed::apply(const JournalRecord& input) {
     if (venue != venue_) {
         if (!run_.empty()) invalid(lastLocal_ ? lastLocal_ : local, "journal venue changed");
         continuity_.boundary(); kalshi_.reset(); venue_ = venue;
+        if (probe_) probe_->boundary = true;
     }
     if (input.gapBefore || run_ != input.pos.run || connection_ != r.connection) {
         invalid(lastLocal_ ? lastLocal_ : local, "journal boundary"); kalshi_.reset();
         // The next connection of the same run, seen from its transport-up, is
         // an observed start, not an unknown entry: it keeps the start history.
-        if (entry_) continuity_.restore(*entry_);
-        else if (input.gapBefore || run_ != input.pos.run || r.kind != Kind::TransportUp) continuity_.boundary();
-        entry_.reset();
+        if (input.gapBefore || run_ != input.pos.run || r.kind != Kind::TransportUp) {
+            continuity_.boundary();
+            if (probe_) probe_->boundary = true;
+        }
         run_ = input.pos.run; connection_ = r.connection;
         if (onConnectionChange) onConnectionChange();
     }
@@ -312,5 +299,90 @@ void JournalFeed::apply(const JournalRecord& input) {
     // Exactly one tick for every journal record, including receipts/lifecycle.
     if (onTick) onTick(local);
     lastLocal_ = local;
+}
+void JournalFeed::prime(const JournalRecord& input) {
+    // Callbacks are swapped out and back (also on a throw): nothing reaches a
+    // consumer, and with onTrade empty the trade-id window is not touched (the
+    // roller seeds it at the entry point, as for any snapshot fallback).
+    struct Muted {
+        JournalFeed& f;
+        decltype(JournalFeed::onSnapshot) snapshot;
+        decltype(JournalFeed::onUpdates) updates;
+        decltype(JournalFeed::onInvalid) invalid;
+        decltype(JournalFeed::onTrade) trade;
+        decltype(JournalFeed::onConnection) connection;
+        decltype(JournalFeed::onTick) tick;
+        decltype(JournalFeed::onConnectionChange) change;
+        void swapAll() {
+            std::swap(snapshot, f.onSnapshot); std::swap(updates, f.onUpdates); std::swap(invalid, f.onInvalid);
+            std::swap(trade, f.onTrade); std::swap(connection, f.onConnection); std::swap(tick, f.onTick);
+            std::swap(change, f.onConnectionChange);
+        }
+        explicit Muted(JournalFeed& feed) : f(feed) { swapAll(); f.muted_ = true; }
+        ~Muted() { swapAll(); f.muted_ = false; }
+    } muted(*this);
+    apply(input);
+}
+std::optional<JournalFeed::ColdEntry> JournalFeed::coldEntry(const JournalReader& catalog, int64_t receiveMs,
+                                                             const std::function<bool()>& cancelled) {
+    // A point in journal order: catalog file, then block and record.
+    struct Point { size_t file = 0; JournalPos pos; int64_t ms = 0; };
+    const auto key = [](const Point& p) { return std::tuple(p.file, p.pos.block, p.pos.record); };
+    struct Reset { Point origin, effective; }; // replay from origin; exact from effective on
+    const auto& files = catalog.files();
+    std::optional<Point> at;
+    std::optional<Reset> best;
+    size_t probed = 0;
+    // Walk files backwards. Each file is replayed by a fresh JournalFeed from its
+    // first record, which is an unknown entry unless continuous replay also
+    // starts a chain there. Only the first record's own boundary depends on
+    // what came before; the previous file's probe reads on into this file to
+    // classify it, and past it while one of its connection starts is undecided.
+    for (size_t i = files.size(); i-- > 0;) {
+        const auto& f = files[i];
+        if (!at && f.openedNs / 1'000'000 > receiveMs) continue;
+        ++probed;
+        const bool chainStart = i == 0 || files[i-1].run != f.run || files[i-1].venue != f.venue;
+        auto cursor = JournalReader::atFile(catalog, i);
+        JournalFeed feed(catalog.product());
+        Probe probe;
+        feed.probe_ = &probe;
+        std::optional<Point> up, fileAt; // up: transport-up whose start is undecided
+        std::vector<Reset> resets;
+        JournalRecord r;
+        bool first = true;
+        while (cursor.next(r)) {
+            if (cancelled && cancelled()) return {};
+            const auto file = cursor.fileIndex();
+            const bool extension = file != i;
+            feed.apply(r);
+            const Point here{file, r.pos, r.record.time.systemNs / 1'000'000};
+            if (probe.boundary) {
+                if (!first || chainStart) resets.push_back({here, here});
+                up.reset();
+            }
+            if (probe.frame && probe.decision.zeroStart && up) resets.push_back({*up, here});
+            if (r.record.kind == capture::Kind::TransportUp) {
+                if (extension) break; // the next file's own connection
+                up = here;
+            } else if (up && !feed.continuity().state().sawConnectionStart) {
+                up.reset(); // its start was decided, at 0 or not
+            }
+            if (!extension && probe.frame && probe.kind == Continuity::FrameKind::Snapshot &&
+                here.ms <= receiveMs && f.openedNs / 1'000'000 <= receiveMs)
+                fileAt = here;
+            first = false;
+            if (extension && !up) break;
+        }
+        if (!at) at = fileAt;
+        if (!at) continue;
+        for (const auto& reset : resets)
+            if (key(reset.effective) <= key(*at) && (!best || key(best->effective) < key(reset.effective)))
+                best = reset;
+        if (best) break;
+    }
+    if (!at) return {};
+    if (!best) throw std::logic_error("journal cold entry without a replay origin");
+    return ColdEntry{best->origin.pos, at->pos, best->origin.ms, at->ms, at->file - best->origin.file + 1, probed};
 }
 } // namespace sentinel::roller

@@ -77,6 +77,9 @@ public:
         Decision decision = Decision::Accept;
         Reason reason = Reason::None;
         bool unanchoredStart = false;
+        // A direct connection start at 0: the state no longer depends on
+        // anything before that connectionStart() (cold replay entry).
+        bool zeroStart = false;
         bool rejected() const { return decision == Decision::Reject; }
     };
     // Exported in replay anchors; restore() validates before installing.
