@@ -1142,3 +1142,69 @@ TEST(AnchorReplay, OverlapMetadataMismatchRejectsAnchor) {
         EXPECT_EQ(logs.count("reason=anchor overlap metadata origin mismatch"),1u) << mode;
     }
 }
+// Rollback safety for the hour-records removal (review 2, item 2). A binary
+// that writes no hour records leaves a hole in the hour series; an older binary
+// then writes a later hour. A restart of that older binary from an older anchor
+// re-offers committed minutes, rebuilds the missing earlier hour and offers it
+// behind the later one. That write is skipped, not a disk error that refuses
+// the checkpoint on every retry from the same anchor.
+TEST(AnchorReplay, HourReplayBehindALaterHourIsSkippedNotFatal) {
+    constexpr int64_t Hour=3'600'000;
+    QTemporaryDir tmp; const fs::path root=tmp.path().toStdString();
+    replayFixture(root/"raw",4*Hour+10*Minute);
+    RollOptions full{root/"raw",root/"full","BTC-USD",Epoch,Epoch+4*Hour+10*Minute};
+    full.writeAnchors=false;
+    roll(full);
+    auto o=full; o.outputRoot=root/"mixed"; o.writeAnchors=true;
+    stoppedRoll(o,Epoch+3*Hour+10*Minute);
+    // The hour series as a mixed root holds it: hour 02 only.
+    const auto hours=Hmc2Store::readRange(o.outputRoot,"BTC-USD","deep",Hour,Epoch,Epoch+Day);
+    ASSERT_EQ(hours.size(),3);
+    ASSERT_EQ(hours[2].bucketStartMs,Epoch+2*Hour);
+    fs::remove_all(o.outputRoot/"BTC-USD"/"deep-3600000");
+    { Hmc2Store store(o.outputRoot); ASSERT_TRUE(store.append(hours[2])); }
+    // The 01:45 anchor as the new binary writes it: no hour, no hour minutes.
+    // Newer anchors are gone, so the restart restores this one.
+    const auto boundary=Epoch+Hour+3*Quarter;
+    bool rewritten=false;
+    for (const auto& path:AnchorStore::candidates(o.outputRoot,"BTC-USD",Epoch)) {
+        auto a=AnchorStore::load(path);
+        if (a.boundaryMs>boundary) { fs::remove(path); continue; }
+        if (a.boundaryMs!=boundary) continue;
+        auto state=json::from_cbor(a.recorder.bytes.begin(),a.recorder.bytes.end()-4);
+        for (auto& layer:state["symbols"]["BTC-USD"]["layers"]) {
+            layer["hour"]=-1; layer["hourMinutes"]=json::array(); layer["hourWatermarkBlocked"]=false;
+        }
+        a.recorder.bytes=json::to_cbor(state); a.recorder.bytes.resize(a.recorder.bytes.size()+4);
+        fixStateCrc(a.recorder.bytes);
+        AnchorStore::write(o.outputRoot,a);
+        rewritten=true;
+    }
+    ASSERT_TRUE(rewritten);
+    o.writeAnchors=false;
+    const auto skipped=Hmc2Store::skippedHourReplays();
+    json report;
+    try { report=roll(o); }
+    catch (const std::exception& e) { FAIL()<<"resume from the 01:45 anchor failed: "<<e.what(); }
+    const auto& day=report["days"][0];
+    ASSERT_TRUE(day.contains("anchorBoundaryMs")) << report.dump();
+    EXPECT_EQ(day["anchorBoundaryMs"],boundary);
+    EXPECT_EQ(day["committedThroughMs"],o.toMs);
+    json cp; { std::ifstream in(o.outputRoot/"BTC-USD"/"roller.json"); in>>cp; }
+    EXPECT_EQ(cp["committedThroughMs"],o.toMs);
+    EXPECT_EQ(Hmc2Store::skippedHourReplays(),skipped+1);
+    // Minute files equal the uninterrupted roll byte for byte.
+    const auto minutes=[](const fs::path& at) {
+        auto all=files(at);
+        std::erase_if(all,[](const auto& e){ return e.first.find("-60000")==std::string::npos; });
+        return all;
+    };
+    const auto expected=minutes(full.outputRoot);
+    ASSERT_EQ(expected.size(),2u);
+    EXPECT_TRUE(minutes(o.outputRoot)==expected);
+    const auto after=Hmc2Store::readRange(o.outputRoot,"BTC-USD","deep",Hour,Epoch,Epoch+Day);
+    ASSERT_EQ(after.size(),2);
+    EXPECT_EQ(after[0].bucketStartMs,Epoch+2*Hour);
+    EXPECT_EQ(after[1].bucketStartMs,Epoch+3*Hour);
+    EXPECT_EQ(diff(full.outputRoot,o.outputRoot,"BTC-USD","deep",Epoch+2*Hour,Epoch+4*Hour,Hour,true).at("mismatching"),0);
+}

@@ -1253,3 +1253,66 @@ TEST_F(RecorderTest, BaseCompatibilityBytes) {
     }
     EXPECT_EQ(restored->exportState(), r->exportState());
 }
+
+// Rollback safety for the hour-records removal: a deterministic replay of an
+// hour behind a later committed hour, with no stored record, is skipped and
+// counted. A stored hour that differs still throws; minutes keep every check.
+namespace {
+Hmc2Record replayRecord(int64_t tfMs, int64_t bucketMs, double peak = 4) {
+    Hmc2Record r;
+    r.header = {"BTC-USD", "deep", tfMs, 100, 1000, {}, 42};
+    r.bucketStartMs = kEpoch + bucketMs;
+    r.observedMs = 60000;
+    r.bidRowLo = r.askRowLo = 0;
+    r.bidRowHi = r.askRowHi = 100;
+    r.midOpen = r.midClose = r.midMin = r.midMax = 100;
+    r.entries = {{9, false, encodeSize(2), encodeSize(peak)}, {9, true, encodeSize(3), encodeSize(6)}};
+    if (tfMs == 3'600'000) {
+        for (auto &e : r.entries) e.coveredMs = r.observedMs;
+        r.coverage = {{0, 100, false, r.observedMs}, {0, 100, true, r.observedMs}};
+    }
+    return r;
+}
+} // namespace
+TEST_F(RecorderTest, DeterministicReplaySkipsAMissingHourBehindALaterHour) {
+    constexpr int64_t H = 3'600'000;
+    const std::filesystem::path root = dir.path().toStdString();
+    {
+        Hmc2Store store(root);
+        ASSERT_TRUE(store.append(replayRecord(H, 2 * H)));
+    }
+    const auto file = Hmc2Store::filePath(root, replayRecord(H, 0).header, kEpoch);
+    const auto before = recorderBytes(file);
+    const auto skipped = Hmc2Store::skippedHourReplays();
+    Hmc2Store store(root, true);
+    EXPECT_FALSE(store.append(replayRecord(H, H)));
+    EXPECT_EQ(Hmc2Store::skippedHourReplays(), skipped + 1);
+    EXPECT_EQ(recorderBytes(file), before);
+    EXPECT_FALSE(store.append(replayRecord(H, 2 * H)));
+    EXPECT_THROW(store.append(replayRecord(H, 2 * H, 8)), std::runtime_error);
+    EXPECT_TRUE(store.append(replayRecord(H, 3 * H)));
+    EXPECT_EQ(Hmc2Store::skippedHourReplays(), skipped + 1);
+    const auto hours = read(H, "deep");
+    ASSERT_EQ(hours.size(), 2);
+    EXPECT_EQ(hours[0].bucketStartMs, 2 * H);
+    EXPECT_EQ(hours[1].bucketStartMs, 3 * H);
+}
+TEST_F(RecorderTest, DeterministicReplayOfAMissingMinuteStillThrows) {
+    const std::filesystem::path root = dir.path().toStdString();
+    {
+        Hmc2Store store(root);
+        ASSERT_TRUE(store.append(replayRecord(60000, 0)));
+        ASSERT_TRUE(store.append(replayRecord(60000, 120000)));
+    }
+    const auto skipped = Hmc2Store::skippedHourReplays();
+    Hmc2Store store(root, true);
+    try {
+        store.append(replayRecord(60000, 60000));
+        ADD_FAILURE() << "a missing minute behind a committed minute must throw";
+    } catch (const std::runtime_error &e) {
+        EXPECT_NE(std::string(e.what()).find("journal replay missing committed bucket"), std::string::npos) << e.what();
+    }
+    EXPECT_EQ(Hmc2Store::skippedHourReplays(), skipped);
+    EXPECT_FALSE(store.append(replayRecord(60000, 120000)));
+    EXPECT_EQ(read(60000, "deep").size(), 2);
+}

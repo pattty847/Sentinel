@@ -73,6 +73,8 @@ mutations = [
      'PolicyHashChangesAlwaysStartNewGenerationInBothDirections'),
     ('bounded-hash', STORE, 'if (priceBounds) {', 'if (false) {',
      'PolicyHashChangesAlwaysStartNewGenerationInBothDirections'),
+    ('replay-skip-hours-only', STORE, "if (existing.empty() && r.header.tfMs == 3'600'000) {",
+     'if (existing.empty()) {', 'DeterministicReplayOfAMissingMinuteStillThrows'),
     ('legacy-hash-drift', STORE, 'put(b, high);', 'put(b, high); put(b, uint32_t{1});',
      'BaseCompatibilityBytes'),
     ('restored-observation', BOOK, 'v.observing = v.valid && mid.has_value();',
