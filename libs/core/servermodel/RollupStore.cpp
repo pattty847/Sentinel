@@ -97,7 +97,7 @@ std::string dayString(int64_t dayMs) {
     int64_t y = 0;
     int m = 0, d = 0;
     civilFromDays(floorDiv(dayMs, kDayMs), y, m, d);
-    char out[16];
+    char out[64];
     std::snprintf(out, sizeof out, "%04lld-%02d-%02d", static_cast<long long>(y), m, d);
     return out;
 }

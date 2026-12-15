@@ -890,7 +890,7 @@ bool FlowStore::seedBuiltThrough(const std::string &symbol, std::stop_token stop
             const auto date = QDate::fromString(QString::fromStdString(name.substr(0, 10)), "yyyy-MM-dd");
             if (!date.isValid()) continue;
             const auto day = date.startOfDay(QTimeZone::UTC).toMSecsSinceEpoch();
-            if (day >= 0) firstDay = std::min(firstDay, day);
+            if (day >= 0) firstDay = std::min<int64_t>(firstDay, day);
         }
     for (auto day = firstDay; day < through; day += Day) {
         checkStop(stop);
