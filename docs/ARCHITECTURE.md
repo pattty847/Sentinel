@@ -111,6 +111,20 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
+## Chart drawings
+
+The main chart and Sketch Lab use the same stroke recognizer and hold-versus-pan policy in
+`libs/gui/drawing/Geometry`. The chart input router waits for movement beyond five logical
+pixels before starting a pan. A stationary 300 ms hold starts a screen-space preview. On
+release, the router fits the stroke and converts its endpoints once through the mapping
+from the last chart sync. The drawing mailbox keeps these time and price pairs per active
+chart symbol in memory. Timeframe changes retain committed drawings. Switching symbols
+cancels an unfinished gesture. Escape cancels and the focused chart accepts Undo.
+
+The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
+the GUI is blocked. It projects the stored segments through the same frame mapping as
+candles, with a lazy, reusable triangle mesh below price, ladder and text overlays.
+
 ## Rendering pipeline
 
 **Server:** capture journal → roller (`BookRecorder` history plus live lead) → ChunkService / LiveService raw tail → SentinelStreamServer (binary chunk replies to `heatmap_chunk_request`, the `heatmap_live_subscribe` raw tail and `heatmap_availability`). ChunkService serves 1m chunks from HMC2 and the 1h/1d levels from `RollupStore`, a derived store beside the HMC2 tree that its own background thread builds from closed days of minutes (docs/MARKETDATA.md, "Rollup levels").

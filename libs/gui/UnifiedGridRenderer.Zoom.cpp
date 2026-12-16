@@ -52,5 +52,5 @@ void UnifiedGridRenderer::updatePolish() {
 }
 
 bool UnifiedGridRenderer::event(QEvent* e) {
-  return chart::ChartInputRouter(*this, *m_view).nativeGesture(e) || QQuickItem::event(e);
+  return (m_layers.input && m_layers.input->route(e)) || QQuickItem::event(e);
 }

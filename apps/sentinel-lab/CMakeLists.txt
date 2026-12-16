@@ -8,7 +8,7 @@ qt_add_resources(sentinel_lab lab_qml PREFIX "/lab" FILES Main.qml)
 # The drawing experiment runs without a stream client, recorded data or a GPU.
 set(sketch_dir "${PROJECT_SOURCE_DIR}/libs/gui/lab/sketch")
 add_library(sketch_lab_lib STATIC
-    ${sketch_dir}/Geometry.cpp
+    ${PROJECT_SOURCE_DIR}/libs/gui/drawing/Geometry.cpp
     ${sketch_dir}/Recording.cpp
     ${sketch_dir}/Canvas.cpp
     ${sketch_dir}/Board.cpp

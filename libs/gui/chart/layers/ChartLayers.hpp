@@ -1,4 +1,6 @@
 #pragma once
+#include "chart/layers/DrawingLayer.hpp"
+#include "chart/shell/ChartInputRouter.hpp"
 #include "chart/layers/ProfileLayer.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "chart/layers/FootprintCellsLayer.hpp"
@@ -14,6 +16,8 @@ struct ChartLayers {
     HeatmapLayer heatmap;
     FootprintCellsLayer footprintCells;
     std::shared_ptr<PaneRenderSource> panes = std::make_shared<PaneRenderSource>();
+    DrawingLayer drawings;
+    std::unique_ptr<ChartInputRouter> input;
     LadderLayer ladder;
     PriceLineLayer priceLine;
     ChartTextLayer text{heatmap, ladder, footprintCells, panes->atlas};

@@ -3894,6 +3894,7 @@ TEST_F(UgrGpu, AnIdenticalReturnToLiveInvalidatesKeptPadding) {
 // controller over the synthetic recording. Only QRhi drawing is absent.
 class CpuZoomChart : public UnifiedGridRenderer {
 public:
+    using UnifiedGridRenderer::updatePaintNode;
     using UnifiedGridRenderer::updatePolish;
 };
 class CountingPriceAxisModel : public PriceAxisModel {
@@ -4363,6 +4364,40 @@ protected:
         EXPECT_DOUBLE_EQ(landed.tick, row.tick);
     }
 };
+
+TEST_F(UgrWheelCpu, HeldStrokeCommitsWithoutPanningAndSurvivesTimeframeSwitch) {
+    resetWheelView();
+    chart.view()->enableAutoScroll(true);
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    ASSERT_TRUE(root);
+    auto* foreground = root->firstChild()->nextSibling();
+    ASSERT_TRUE(foreground);
+    const int idle = foreground->childCount();
+    auto mouse = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent e(type, pt, pt, type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&chart,&e);
+    };
+    mouse(QEvent::MouseButtonPress,{100,100});
+    ASSERT_TRUE(waitFor([&] {
+        chart.updatePaintNode(root.get(),nullptr);
+        return foreground->childCount()>idle;
+    }));
+    mouse(QEvent::MouseMove,{250,100});
+    mouse(QEvent::MouseButtonRelease,{400,100});
+    EXPECT_TRUE(chart.view()->autoScrollEnabled());
+    EXPECT_FALSE(chart.getViewState()->isDragging());
+    chart.updatePaintNode(root.get(),nullptr);
+    auto* mesh = dynamic_cast<QSGGeometryNode*>(foreground->firstChild());
+    ASSERT_TRUE(mesh);
+    const auto x = chart.currentTimeAxisMapping().screenXToTime(100);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsPoint2D()->x,100,.01);
+    chart.view()->setTimeframe(int(5*minute));
+    chart.updatePaintNode(root.get(),nullptr);
+    const auto camera = chart.currentTimeAxisMapping();
+    ASSERT_TRUE(camera.valid);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsPoint2D()->x,camera.timeToScreenX(x),.01);
+}
 
 TEST_F(UgrWheelCpu, InputRouterPressDoesNotRequestPaint) {
     resetWheelView();

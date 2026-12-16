@@ -86,6 +86,9 @@ set(GRID_CORE_SOURCES
     chart/layers/VolumeBarLayer.cpp
     chart/layers/LadderLayer.cpp
     chart/layers/PriceLineLayer.cpp
+    chart/layers/DrawingLayer.cpp
+    drawing/Geometry.cpp
+    drawing/ChartDrawing.cpp
     chart/layers/LadderBadges.cpp
     chart/feeds/FlowBufferAccess.cpp
     chart/feeds/CvdFeed.cpp

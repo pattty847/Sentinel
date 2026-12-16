@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Geometry.hpp"
+#include "drawing/Geometry.hpp"
 #include <QString>
 
 namespace sketch {

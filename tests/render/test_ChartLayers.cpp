@@ -72,6 +72,7 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     ASSERT_TRUE(layers.registry.precedes("heatmap", "text"));
     EXPECT_TRUE(layers.registry.precedes("profiles", "ladder"));
     // The price line: above the fields and candles (foreground plane), below the ladder badges and every label.
+    EXPECT_TRUE(layers.registry.precedes("drawings", "priceLine"));
     EXPECT_TRUE(layers.registry.precedes("priceLine", "ladder"));
     EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
@@ -87,6 +88,73 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     EXPECT_EQ(scene.fields->firstChild()->childCount(), 0) << "the heatmap tile is lazy: none before an admitted frame";
 }
 } // namespace
+
+TEST(DrawingLayer, GestureShapesAreStoredInMarketSpaceAndReprojected) {
+    chart::DrawingLayer layer;
+    auto& box = layer.mailbox;
+    box.select("BTC-USD");
+    chart::ChartFrame frame;
+    frame.context.itemBounds = {0,0,800,600};
+    auto& map = frame.context.mapping;
+    map.valid = true;
+    map.drawRect = frame.context.itemBounds;
+    map.srcRect = {0,0,80,60};
+    map.tickSize = 2;
+    map.appendMs = 60000;
+    map.dataStartMs = 1.7e12;
+    map.dataMaxPrice = 100000;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, nullptr, text, atlas, false};
+    EXPECT_EQ(layer.createContainer(),nullptr);
+    layer.updateNodes(frame,context);
+    auto draw = [&](sketch::Path path) {
+        for (auto pt : path) box.preview.push_back({pt,0});
+        box.commit();
+    };
+    draw({{100,100},{400,100},{400,300},{100,300}});
+    ASSERT_EQ(box.active->size(),1u);
+    const auto& fib = box.active->front();
+    ASSERT_EQ(fib.shape,sketch::Shape::Bracket);
+    ASSERT_EQ(fib.segments.size(),14u);
+    EXPECT_EQ(fib.segments.front(),QPointF(1.7e12+600000,99940));
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    ASSERT_TRUE(node);
+    layer.updateNodes(frame,context);
+    auto* geom = static_cast<QSGGeometryNode*>(node.get())->geometry();
+    auto* v = geom->vertexDataAsPoint2D();
+    EXPECT_FLOAT_EQ(v->x,100);
+    EXPECT_FLOAT_EQ(v->y,299);
+    map.dataStartMs += 120000;
+    map.appendMs *= 2;
+    map.dataMaxPrice += 10;
+    layer.updateNodes(frame,context);
+    EXPECT_EQ(geom->vertexDataAsPoint2D(),v);
+    EXPECT_FLOAT_EQ(v->x,40);
+    EXPECT_FLOAT_EQ(v->y,349);
+    map.dataStartMs += 1200000;
+    layer.updateNodes(frame,context);
+    EXPECT_FLOAT_EQ(v->x,0);
+    EXPECT_FLOAT_EQ(v[2].x,90);
+    map.dataStartMs -= 1200000;
+    box.select("ETH-USD");
+    layer.updateNodes(frame,context);
+    EXPECT_FLOAT_EQ(v->x,0);
+    EXPECT_FALSE(box.undo());
+    box.select("BTC-USD");
+    layer.updateNodes(frame,context);
+    EXPECT_FLOAT_EQ(v->x,40);
+    EXPECT_TRUE(box.undo());
+    draw({{100,100},{350,300}});
+    draw({{100,100},{400,100},{400,300},{100,300},{100,100}});
+    sketch::Path oval;
+    for (int i=0; i<=80; ++i) oval.push_back({300+80*std::cos(i*.07854),240+60*std::sin(i*.07854)});
+    draw(oval);
+    ASSERT_EQ(box.active->size(),3u);
+    EXPECT_EQ(box.active->at(0).shape,sketch::Shape::Line);
+    EXPECT_EQ(box.active->at(1).shape,sketch::Shape::Box);
+    EXPECT_EQ(box.active->at(2).shape,sketch::Shape::Ellipse);
+}
 
 TEST(FrameContextBuilder, CapturesEveryOverlayFlag) {
     for (int bits = 0; bits < 4; ++bits) {
