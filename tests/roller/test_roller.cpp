@@ -399,7 +399,7 @@ TEST(Roller, DiffQualifiesMasksLateAndDetectsContent) {
 namespace {
 void partialHourThenSilence(const fs::path& raw) {
     capture::WriterConfig cfg; cfg.root=QString::fromStdString(raw.string()); cfg.fsyncBlocks=0;
-    capture::Writer writer(cfg,metadata());
+    testsupport::SequencedWriter writer(cfg,metadata());
     writer.append(record(0,capture::Kind::Frame,snapshot()));
     writer.append(record(600'000,capture::Kind::BookInvalidated,R"({"product":"BTC-USD"})"));
     // Fence the partial hour separately so its write cannot carry the second hour.
@@ -409,7 +409,7 @@ void partialHourThenSilence(const fs::path& raw) {
 }
 void delayedSnapshot(const fs::path& raw) {
     capture::WriterConfig cfg; cfg.root=QString::fromStdString(raw.string()); cfg.fsyncBlocks=0;
-    capture::Writer writer(cfg,metadata());
+    testsupport::SequencedWriter writer(cfg,metadata());
     writer.append(record(600'000,capture::Kind::Frame,snapshot()));
     writer.close();
 }
