@@ -100,7 +100,9 @@ void DrawingEditor::advanceTime(int elapsed) {
 void DrawingEditor::sync(QPoint at,bool reset) {
     if (reset) {
         timer_.stop();
+        const auto previous=timedId_;
         timedId_=box_.draft ? box_.draft->id : 0;
+        if (previous && timedId_ && previous!=timedId_) emit draftReplaced();
         countdown_.begin(6000);
         hover_=false;
         pause();

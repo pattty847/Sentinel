@@ -162,6 +162,7 @@ Rectangle {
     }
     Connections {
         target: picker.controller
+        function onDraftReplaced() { noticeTimer.stop() }
         function onMagnetResult(message: string) {
             notice.text = message
             noticeTimer.restart()

@@ -37,6 +37,7 @@ public:
     void tick();
     void advanceTime(int elapsed);
 signals:
+    void draftReplaced();
     void magnetResult(const QString& message);
     void changed();
     void clockChanged();
