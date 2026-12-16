@@ -4627,6 +4627,62 @@ TEST_F(UgrWheelCpu, PositionConversionClearsRiskInteriorOnlyAfterHoverEnds) {
     EXPECT_EQ(editor.panel(),clear);
 }
 
+TEST_F(UgrWheelCpu, DrawingStudiesRejectStaleSourcesAndTrackTheClosedVisibleRange) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    GoldenFlowSource first;
+    editor->bindFlowSource(first);
+    const auto m=chart.currentTimeAxisMapping();
+    const auto start=centre-5*minute;
+    pointer(QEvent::MouseButtonPress,{m.timeToScreenX(start+1000),90},1000);
+    pointer(QEvent::MouseButtonRelease,{m.timeToScreenX(centre+1000),150},1400);
+    editor->invoke("choose",int(chart::DrawingTool::Vwap));
+    auto result=[&] { return editor->state()["result"].toString(); };
+    ASSERT_TRUE(editor->state()["study"].toBool());
+    auto batch=std::make_shared<SentinelStreamClient::FlowBatch>();
+    batch->symbol="BTC-USD"; batch->timeframeMs=minute;
+    for (auto t=start;t<centre+30*minute;t+=minute) {
+        auto& record=batch->bars.emplace_back();
+        record.complete=true;
+        auto& b=record.bar;
+        b.startMs=t; b.timeframeMs=minute;
+        b.baseScale=b.priceScale=b.quoteScale=1;
+        b.baseVolume=b.count=b.sellVol=1;
+        b.quoteVolume=100150; b.nativeTick=1; b.lowRow=100150;
+        b.rows={{0,1,0,1,0}};
+    }
+    emit first.flowBarsReceived(batch);
+    ASSERT_TRUE(waitFor([&]{return result().startsWith("VWAP");})) << result().toStdString();
+    editor->invoke("magnet");
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    chart.view()->setViewport(centre,centre+60*minute,99950,100350);
+    chart.updatePaintNode(root.get(),nullptr);
+    ASSERT_TRUE(waitFor([&]{return result().contains("coverage");})) << result().toStdString();
+    editor->invoke("choose",int(chart::DrawingTool::Profile));
+    EXPECT_TRUE(result().startsWith("POC")) << result().toStdString();
+    {
+        GoldenFlowSource replacement;
+        editor->bindFlowSource(replacement);
+        EXPECT_FALSE(result().startsWith("POC"));
+        emit first.flowBarsReceived(batch);
+        editor->invoke("weight");
+        EXPECT_FALSE(result().startsWith("POC"));
+        emit replacement.flowBarsReceived(batch);
+        ASSERT_TRUE(waitFor([&]{return result().startsWith("POC");}));
+        auto empty=std::make_shared<SentinelStreamClient::FlowBatch>();
+        empty->symbol=batch->symbol; empty->timeframeMs=minute;
+        emit replacement.flowBarsReceived(empty);
+        ASSERT_TRUE(waitFor([&]{return !result().startsWith("POC");}));
+        emit replacement.flowBarsReceived(batch);
+        ASSERT_TRUE(waitFor([&]{return result().startsWith("POC");}));
+    }
+    EXPECT_FALSE(result().startsWith("POC"));
+    chart.setActiveSymbol("ETH-USD");
+    EXPECT_TRUE(editor->state().isEmpty());
+}
+
 TEST_F(UgrWheelCpu, PositionStopBecomesReachableAfterLeavingHoveredToolPicker) {
     resetWheelView();
     std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));

@@ -23,6 +23,7 @@ void DrawingMailbox::Book::push(Change change) {
 void DrawingMailbox::select(const QString& symbol) {
     endDrag(true);
     accept();
+    studies.clear();
     book=symbol.isEmpty() ? nullptr : &symbols[symbol];
     active=book ? &book->marks : nullptr;
     camera=pressCamera={};
@@ -91,11 +92,26 @@ bool DrawingMailbox::redo() {
     return true;
 }
 
+const StudyResult* DrawingMailbox::study(const Drawing& d) const {
+    if (!isStudy(d.tool) || !camera.valid) return nullptr;
+    auto it=studies.find(d.id);
+    if (it==studies.end()) return nullptr;
+    const auto& s=it->second;
+    if (s.timeframe!=std::max(1000.,camera.appendMs) || now<s.through) return nullptr;
+    if (d.tool==DrawingTool::Vwap && s.through && s.through!=
+        int64_t(std::min(camera.viewEndMs,double(now)))/s.timeframe*s.timeframe) return nullptr;
+    return &s;
+}
+
 uint64_t DrawingMailbox::hit(QPointF at) const {
-    if (draft && drawingHit(*draft,camera,at)) return draft->id;
+    auto touches=[&](const Drawing& d) {
+        const auto* result=study(d);
+        return drawingHit(d,camera,at) || (result && studyHit(*result,camera,at));
+    };
+    if (draft && touches(*draft)) return draft->id;
     if (active) for (auto it=active->rbegin();it!=active->rend();++it) {
         if (draft && draft->id==it->id) continue;
-        if (drawingHit(*it,camera,at)) return it->id;
+        if (touches(*it)) return it->id;
     }
     return 0;
 }
@@ -131,7 +147,8 @@ void DrawingMailbox::dragTo(QPointF at) {
     auto& drag=*drag_;
     if (!drag.moved && QLineF(at,drag.press).length()<=2) return;
     drag.moved=true;
-    const auto delta=drawingWorld(camera,at)-drag.world;
+    auto delta=drawingWorld(camera,at)-drag.world;
+    if (isStudy(draft->tool)) delta.setY(0);
     const auto a=drag.start.a, z=drag.start.z;
     if (isPosition(draft->tool) && drag.handle>=0) {
         auto entry=a, target=z;
@@ -155,7 +172,9 @@ void DrawingMailbox::dragTo(QPointF at) {
         draft->z=z+delta;
         break;
     }
-    if (drag.handle>=0) {
+    if (drag.handle>=0 && isStudy(draft->tool)) {
+        draft->studyTimes=std::pair{draft->a.x()-draft->translation.x(),draft->z.x()-draft->translation.x()};
+    } else if (drag.handle>=0) {
         if (draft->a==a && draft->z==z) draft->resizedBounds=drag.start.resizedBounds;
         else draft->resizedBounds=std::pair{draft->a-draft->translation,draft->z-draft->translation};
     }

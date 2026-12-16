@@ -8,7 +8,8 @@
 #include <optional>
 
 namespace chart {
-enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink, Long, Short };
+enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink, Long, Short, Vwap, Profile };
+inline bool isStudy(DrawingTool t) { return t==DrawingTool::Vwap || t==DrawingTool::Profile; }
 inline bool isPosition(DrawingTool tool) { return tool==DrawingTool::Long || tool==DrawingTool::Short; }
 inline constexpr unsigned drawingColors[]{0xffc46a,0x8ac4ff,0x66e2ba,0xff8578,0xc4a4ff,0xeef3fa};
 struct GestureSource {
@@ -34,6 +35,7 @@ struct Drawing {
     QPointF translation;
     std::optional<std::pair<QPointF,QPointF>> resizedBounds;
     std::optional<Position> position;
+    std::optional<std::pair<double,double>> studyTimes;
     QPointF stop() const;
     bool setPosition(QPointF entry, QPointF target, double stopPrice);
     int color = 0;
@@ -53,6 +55,16 @@ struct DrawingHandles {
 };
 DrawingHandles drawingHandles(const Drawing&, const TimeAxisMapping&);
 bool drawingHit(const Drawing&, const TimeAxisMapping&, QPointF);
+
+struct StudyResult {
+    QString message;
+    int64_t timeframe=0, through=0;
+    std::vector<QPointF> curve;
+    std::vector<QRectF> bins;
+    int poc=-1;
+    bool operator==(const StudyResult&) const = default;
+};
+bool studyHit(const StudyResult&,const TimeAxisMapping&,QPointF);
 
 // The GUI writes between syncs. Render sync reads in place with the GUI blocked.
 struct DrawingMailbox {
@@ -75,6 +87,9 @@ struct DrawingMailbox {
     bool editing = false;
     sketch::Stroke preview;
     TimeAxisMapping camera, pressCamera;
+    int64_t now=0;
+    std::map<uint64_t,StudyResult> studies;
+    const StudyResult* study(const Drawing&) const;
     QPointF toPress(QPointF at) const;
     QPointF fromPress(sketch::Point p) const;
     uint64_t revision = 0;

@@ -8,10 +8,12 @@
 
 class QQuickItem;
 class QKeyEvent;
+class IGridDataSource;
 namespace chart {
 class ChartViewController;
+class DrawingStudyFeed;
 
-QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint,QRect current={});
+QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint,QRect current={},const StudyResult* study=nullptr);
 
 class DrawingEditor final : public QObject {
     Q_OBJECT
@@ -22,6 +24,7 @@ class DrawingEditor final : public QObject {
     Q_PROPERTY(QRect panel READ panel NOTIFY panelChanged)
 public:
     DrawingEditor(QQuickItem&,DrawingMailbox&,ChartViewController* view=nullptr);
+    void bindFlowSource(IGridDataSource&);
     void completeDrag(QPoint at);
     QVariantMap state() const;
     bool draftActive() const { return box_.draft.has_value(); }
@@ -50,6 +53,7 @@ private:
     QQuickItem& item_;
     DrawingMailbox& box_;
     ChartViewController* view_;
+    DrawingStudyFeed* feed_=nullptr;
     QString candleSymbol_;
     QTimer timer_;
     QElapsedTimer elapsed_;

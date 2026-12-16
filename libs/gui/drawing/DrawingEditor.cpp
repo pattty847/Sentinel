@@ -1,5 +1,6 @@
 #include "drawing/DrawingEditor.hpp"
 #include "drawing/CandleMagnet.hpp"
+#include "drawing/DrawingStudyFeed.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include <QKeyEvent>
 #include <QQuickItem>
@@ -8,7 +9,7 @@
 #include <cmath>
 
 namespace chart {
-QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize size,QPoint at,QRect current) {
+QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize size,QPoint at,QRect current,const StudyResult* study) {
     const double scale=std::min({1.,(size.width()-12)/300.,(size.height()-12)/136.});
     if (scale<=0) return {};
     const QRect area(QPoint(6,6),size-QSize(12,12));
@@ -24,9 +25,25 @@ QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize siz
         path.moveTo(projectDrawing(camera,d.segments[i-1]));
         path.lineTo(projectDrawing(camera,d.segments[i]));
     }
+    if (isStudy(d.tool)) {
+        auto guide=[&](double t) {
+            const double x=camera.timeToScreenX(t);
+            path.moveTo(x,0); path.lineTo(x,size.height());
+        };
+        guide(d.a.x());
+        if (d.tool==DrawingTool::Profile) guide(d.z.x());
+    }
+    if (study && !study->curve.empty()) {
+        if (study->curve.size()==1) path.addEllipse(projectDrawing(camera,study->curve.front()),3,3);
+        path.moveTo(projectDrawing(camera,study->curve.front()));
+        for (const auto& p:study->curve) path.lineTo(projectDrawing(camera,p));
+    }
+    QPainterPath histogram;
+    if (study) for (const auto& r:study->bins)
+        histogram.addRect(QRectF(projectDrawing(camera,r.topLeft()),projectDrawing(camera,r.bottomRight())).normalized());
     QList<QRect> handles;
     const auto hnd=drawingHandles(d,camera);
-    auto bounds=path.boundingRect().adjusted(-3,-3,3,3);
+    auto bounds=path.boundingRect().united(histogram.boundingRect()).adjusted(-3,-3,3,3);
     for (int i=0;i<hnd.count;++i) {
         handles.append(QRect(hnd.points[i].toPoint()-QPoint(9,9),QSize(19,19)));
         bounds |= handles.last();
@@ -35,17 +52,28 @@ QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize siz
     QPainterPathStroker pen;
     pen.setWidth(6);
     const auto stroke=pen.createStroke(path);
-    const bool closed=d.tool!=DrawingTool::Line && d.tool!=DrawingTool::Ink;
+    const bool closed=!isStudy(d.tool) && d.tool!=DrawingTool::Line && d.tool!=DrawingTool::Ink;
     preferred.moveTopLeft(sketch::pickerPosition(area,preferred,avoid,handles,{},[&](QRect r) {
-        return (closed && bounds.intersects(r)) || stroke.intersects(r);
+        return (closed && bounds.intersects(r)) || stroke.intersects(r) || histogram.intersects(r);
     }));
     return preferred;
 }
 
 DrawingEditor::DrawingEditor(QQuickItem& item,DrawingMailbox& box,ChartViewController* view)
     : item_(item),box_(box),view_(view) {
+    if (view_) feed_=new DrawingStudyFeed(this,box_,*view_,[this] {
+        if (box_.draft && isStudy(box_.draft->tool)) {
+            checkInterior_=true;
+            emit changed();
+        }
+        item_.update();
+    });
     timer_.setInterval(32);
     connect(&timer_,&QTimer::timeout,this,&DrawingEditor::tick);
+}
+
+void DrawingEditor::bindFlowSource(IGridDataSource& source) {
+    if (feed_) feed_->bind(source);
 }
 
 void DrawingEditor::pause() {
@@ -77,7 +105,7 @@ void DrawingEditor::position() {
     const auto current=checkInterior_ && size==size_ ? panel_ : QRect{};
     checkInterior_=false;
     size_=size;
-    const auto rect=drawingPickerRect(*box_.draft,box_.camera,size,anchor_,current);
+    const auto rect=drawingPickerRect(*box_.draft,box_.camera,size,anchor_,current,box_.study(*box_.draft));
     coveredHandles_=coveredHandles(box_,rect);
     if (panel_!=rect) { panel_=rect; emit panelChanged(); }
 }
@@ -118,6 +146,7 @@ void DrawingEditor::sync(QPoint at,bool reset) {
 }
 
 void DrawingEditor::refresh() {
+    if (feed_) feed_->reconcile();
     if (!box_.draft) {
         timedId_=0;
         timer_.stop();
@@ -154,6 +183,13 @@ QVariantMap DrawingEditor::state() const {
         state["risk"]=QString::number(d.position->risk,'g',6);
         state["ratio"]=QString::number(d.position->reward/d.position->risk,'f',2);
     }
+    if (isStudy(d.tool)) {
+        const auto* result=box_.study(d);
+        state["study"]=true;
+        state["result"]=result ? result->message : "Flow unavailable";
+        const auto tf=std::max(1000.,box_.camera.appendMs);
+        state["interval"]=tf>=60000 ? QString::number(tf/60000)+"m" : QString::number(tf/1000)+"s";
+    }
     return state;
 }
 
@@ -164,7 +200,7 @@ void DrawingEditor::choose(DrawingTool tool) {
     d.choose(tool);
     if (magnet && !d.magnet) emit magnetResult("Magnet off · Tool changed");
     coveredHandles_=0;
-    checkInterior_=isPosition(d.tool);
+    checkInterior_=isPosition(d.tool) || isStudy(d.tool);
     if (!box_.editing) { countdown_.begin(6000); pause(); }
 }
 
@@ -199,7 +235,7 @@ void DrawingEditor::invoke(const QString& command,int value) {
     else if (command=="lock") d.locked=!d.locked;
     else if (command=="favorite") favorites_^=1<<int(d.tool);
     else if (d.locked) return;
-    else if (command=="magnet" && d.tool!=DrawingTool::Ink && !isPosition(d.tool)) {
+    else if (command=="magnet" && d.tool!=DrawingTool::Ink && !isPosition(d.tool) && !isStudy(d.tool)) {
         d.magnet=!d.magnet;
         if (d.magnet) snap({});
         else emit magnetResult("Magnet off · Points unchanged");
@@ -208,7 +244,7 @@ void DrawingEditor::invoke(const QString& command,int value) {
     else if (command=="weight") d.heavy=!d.heavy;
     else if (command=="dash") d.dashed=!d.dashed;
     else if (command=="color" && value>=0 && value<6) d.color=value;
-    else if (command=="choose" && value>=0 && value<=int(DrawingTool::Short)) choose(DrawingTool(value));
+    else if (command=="choose" && value>=0 && value<=int(DrawingTool::Profile)) choose(DrawingTool(value));
     else return;
     ++box_.revision;
     item_.forceActiveFocus(Qt::MouseFocusReason);

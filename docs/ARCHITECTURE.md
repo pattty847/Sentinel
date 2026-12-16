@@ -151,6 +151,29 @@ its nearest high, low, open or close within ten logical pixels qualify. A miss o
 collapse keeps the unsnapped geometry and leaves the magnet enabled. Whole-mark
 moves and market updates never trigger a snap. Changing tools turns the magnet off.
 
+Anchored VWAP and fixed profiles use the flow already composed for this chart.
+`DrawingStudyFeed` binds the shared source on the GUI thread. It coalesces notifications
+and checks for cleared buffers and changed time boundaries every 100 ms while studies
+exist. It never fetches data. Only anchors and style enter history. A separate display
+cache keyed by drawing ID holds the curve or histogram, and the picker reports the
+effective interval and any coverage problem. Switching symbols, timeframes or sources
+withdraws old results. Vertical time guides remain selectable without data.
+
+The interval is at least one second. VWAP starts with the bucket containing the anchor
+and ends at the last closed bucket at the visible right edge, capped by the frame clock.
+It accumulates quote and base volumes normalized by each bar’s scales and divides the
+totals at each bucket midpoint. Complete empty buckets carry an existing value. Missing
+offscreen history, partial bars and unknown coverage invalidate the result. A profile
+includes both endpoint buckets, requires closed buckets with complete footprint rows
+and counts bid plus ask volume across all prices. Compatible price rows group into at
+most 128 contiguous bands. The highlighted point of control (POC) is the centre of the
+highest-volume band, with the lower band winning a tie.
+
+One study can span up to 8,194 flow buckets. A GUI publication processes at most
+16,388 buckets and 65,536 profile rows across all studies in drawing order. Larger
+requests show a limit message. There is no independent history, forming bucket or
+estimated candle-based fallback.
+
 The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
 the GUI is blocked. It projects through the same frame mapping as candles and reuses a
 single colored triangle mesh below price, ladder and text overlays. It clips each path

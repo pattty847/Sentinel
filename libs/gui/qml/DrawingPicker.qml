@@ -8,7 +8,7 @@ Rectangle {
     required property var controller
     readonly property var dataState: controller.state
     readonly property var colors: ["#ffc46a","#8ac4ff","#66e2ba","#ff8578","#c4a4ff","#eef3fa"]
-    readonly property var names: ["Line","Rectangle","Ellipse","Retracement","Extension","Freehand","Long","Short"]
+    readonly property var names: ["Line","Rectangle","Ellipse","Retracement","Extension","Freehand","Long","Short","Anchored VWAP","Fixed profile"]
     readonly property var choices: dataState.options || []
     readonly property bool paged: choices.length > 6
     property int page: 0
@@ -79,6 +79,10 @@ Rectangle {
                 ctx.beginPath()
                 function line(a,b,c,d) { ctx.moveTo(a,b); ctx.lineTo(c,d) }
                 switch (glyph) {
+                case "Anchored VWAP":
+                    line(3,3,3,19); ctx.moveTo(3,16); ctx.bezierCurveTo(9,3,12,14,19,6); break
+                case "Fixed profile":
+                    line(3,3,3,19); line(3,5,10,5); line(3,9,18,9); line(3,13,14,13); line(3,17,8,17); break
                 case "Long": case "Short":
                     if (glyph==="Short") { ctx.translate(0,22); ctx.scale(1,-1) }
                     line(3,13,19,13); line(11,19,11,3); line(6,8,11,3); line(11,3,16,8)
@@ -167,7 +171,7 @@ Rectangle {
     }
     Rectangle { x: 1; y: 45; width: 298; height: 1; color: "#252d38" }
     Row {
-        visible: !noticeTimer.running && !picker.dataState.position
+        visible: !noticeTimer.running && !picker.dataState.position && !picker.dataState.study
         x: 10; y: 48; height: 37
         Repeater {
             model: ["MOVE", "CHANGE", "SPAN"]
@@ -183,6 +187,19 @@ Rectangle {
                     fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
                 }
             }
+        }
+    }
+    Column {
+        x: 10; y: 49; spacing: 2
+        visible: !noticeTimer.running && !!picker.dataState.study
+        Text {
+            text: picker.names[picker.dataState.tool] + "  ·  " + (picker.dataState.interval || "")
+            color: "#90a8b9"; font.pixelSize: 10
+        }
+        Text {
+            text: picker.dataState.result || ""
+            width: 278; font.pixelSize: 13; color: "#edf3f8"
+            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
         }
     }
     Grid {
@@ -264,7 +281,7 @@ Rectangle {
         DrawingButton {
             command: "magnet"; icon: command
             active: !!picker.dataState.magnet
-            enabled: !picker.dataState.locked && picker.dataState.tool !== 5 && !picker.dataState.position
+            enabled: !picker.dataState.locked && picker.dataState.tool !== 5 && !picker.dataState.position && !picker.dataState.study
             label: active ? "Turn off candle magnet" : "Snap to visible candle prices within 10 pixels"
         }
         DrawingButton { label: "Favorite tool"; command: "favorite"; icon: command; active: !!(picker.dataState.favorites & (1<<picker.dataState.tool)) }

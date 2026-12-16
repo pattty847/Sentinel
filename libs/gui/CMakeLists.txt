@@ -91,6 +91,8 @@ set(GRID_CORE_SOURCES
     drawing/CandleMagnet.cpp
     drawing/ChartDrawing.cpp
     drawing/DrawingHistory.cpp
+    drawing/DrawingStudies.cpp
+    drawing/DrawingStudyFeed.cpp
     drawing/DrawingEditor.cpp
     drawing/DrawingEditor.hpp
     chart/layers/LadderBadges.cpp

@@ -71,14 +71,43 @@ struct Mesh {
             vertex(center); vertex(center+r*ring[i]); vertex(center+r*ring[i+1]);
         }
     }
-    void fill(QPointF a,QPointF b,unsigned rgb) {
+    void fill(QPointF a,QPointF b,unsigned rgb,unsigned alpha=65) {
         const auto rect=QRectF(a,b).normalized().intersected(area);
         if (rect.isEmpty()) return;
         color=rgb;
         for (auto p : {rect.topLeft(),rect.topRight(),rect.bottomLeft(),
-                       rect.bottomLeft(),rect.topRight(),rect.bottomRight()}) vertex(p,65);
+                       rect.bottomLeft(),rect.topRight(),rect.bottomRight()}) vertex(p,alpha);
     }
-    void mark(const Drawing& d,const TimeAxisMapping& camera,bool selected) {
+    void study(const Drawing& d,const DrawingMailbox& box) {
+        const auto& m=box.camera;
+        const auto* data=box.study(d);
+        const unsigned ink=drawingColors[d.color];
+        if (data) {
+            for (size_t i=0;i<data->bins.size();++i) {
+                const auto& r=data->bins[i];
+                const bool peak=int(i)==data->poc;
+                fill(projectDrawing(m,r.topLeft()),projectDrawing(m,r.bottomRight()),
+                     peak ? 0xf5faff : ink,peak ? 235 : 145);
+            }
+            color=ink;
+            if (data->curve.size()==1) {
+                const auto p=projectDrawing(m,data->curve.front());
+                if (area.contains(p)) disc(p,3);
+            }
+            double phase=0;
+            for (size_t i=1;i<data->curve.size();++i)
+                phase=line(projectDrawing(m,data->curve[i-1]),projectDrawing(m,data->curve[i]),d.dashed,phase);
+        }
+        color=ink;
+        auto guide=[&](double t) {
+            const auto x=m.timeToScreenX(t);
+            line({x,area.top()},{x,area.bottom()},true);
+        };
+        guide(d.a.x());
+        if (d.tool==DrawingTool::Profile) guide(d.z.x());
+    }
+    void mark(const Drawing& d,const DrawingMailbox& box,bool selected) {
+        const auto& camera=box.camera;
         if (isPosition(d.tool)) {
             const auto entry=projectDrawing(camera,d.a);
             fill(entry,projectDrawing(camera,d.z),0x14c89a);
@@ -86,6 +115,7 @@ struct Mesh {
         }
         color=drawingColors[d.color];
         radius=d.heavy ? 2. : 1.;
+        if (isStudy(d.tool)) study(d,box);
         const auto& points=d.segments;
         double phase=0;
         for (size_t i=1;i<points.size();i+=2) {
@@ -104,8 +134,8 @@ struct Mesh {
     int draw(const DrawingMailbox& box) {
         if (!box.camera.valid || area.isEmpty()) return 0;
         if (box.active) for (const auto& d : *box.active)
-            if (!box.draft || d.id!=box.draft->id) mark(d,box.camera,false);
-        if (box.draft) mark(*box.draft,box.camera,true);
+            if (!box.draft || d.id!=box.draft->id) mark(d,box,false);
+        if (box.draft) mark(*box.draft,box,true);
         if (box.preview.empty()) return used;
         color=drawingColors[0]; radius=1;
         auto prev=box.fromPress(box.preview.front().pos);
@@ -147,6 +177,7 @@ void DrawingLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     const auto& m = frame.context.mapping;
     const bool unchanged = sameProjection(mailbox.camera,m);
     mailbox.camera = m;
+    mailbox.now = frame.context.presentationTimeMs;
     if (!mesh_ || (capacity_ && unchanged && revision_ == mailbox.revision && visible_ == frame.context.itemBounds)) return;
     visible_ = frame.context.itemBounds;
     revision_ = mailbox.revision;

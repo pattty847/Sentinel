@@ -38,7 +38,7 @@ std::optional<QPointF> candleTarget(QPointF p,const TimeAxisMapping& m,const Can
 
 SnapResult snapDrawing(Drawing& d,std::optional<int> handle,const TimeAxisMapping& m,
                        const QString& symbol,const ICandleSource* source) {
-    if (!d.magnet || d.locked || d.tool==DrawingTool::Ink || isPosition(d.tool) || !eligible(m) ||
+    if (!d.magnet || d.locked || d.tool==DrawingTool::Ink || isPosition(d.tool) || isStudy(d.tool) || !eligible(m) ||
         symbol.isEmpty() || !source || !source->available()) return SnapResult::Unavailable;
     const auto tf=int64_t(m.appendMs);
     std::vector<CandleBar> bars;

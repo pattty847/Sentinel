@@ -5,6 +5,7 @@
 #include <QGuiApplication>
 #include "chart/layers/ChartLayers.hpp"
 #include "drawing/CandleMagnet.hpp"
+#include "drawing/DrawingStudies.hpp"
 #include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
@@ -457,6 +458,118 @@ TEST_F(DrawingDraft, PositionFitSortsBackwardsGestureAndAvoidsBothRegions) {
     EXPECT_EQ(h.points[1],QPointF(422,100));
 }
 
+namespace {
+struct FlowStudy : testing::Test {
+    using Status=SentinelStreamClient::FlowStatus;
+    FlowSeriesBuffer::Series bars;
+    chart::Drawing mark;
+    chart::StudyBudget budget;
+    void SetUp() override {
+        mark.tool=chart::DrawingTool::Vwap;
+        mark.a={1001,1};
+        mark.z={4999,2};
+        for (int64_t t=1000;t<=4000;t+=1000) bars.coverage[t]={t,t+1000,Status::Complete};
+        for (int64_t t : {2000,4000}) {
+            auto& record=bars.bars[t];
+            record.complete=true;
+            auto& b=record.bar;
+            b.startMs=t; b.timeframeMs=1000; b.nativeTick=.5; b.priceScale=100;
+            b.baseScale=t==2000 ? 10 : 20; b.quoteScale=t==2000 ? 100 : 10;
+            b.baseVolume=20; b.quoteVolume=t==2000 ? 20000 : 1300;
+            b.count=2; b.lowRow=200; b.sellVol=10; b.buyVol=10;
+            b.rows={{0,10,0,1,0},{1,0,10,0,1}};
+        }
+    }
+    chart::StudyResult run(double right=5500,int64_t now=5200) {
+        return chart::calculateStudy(mark,&bars,1000,right,now,budget);
+    }
+};
+}
+TEST_F(FlowStudy, ScaledTotalsRequireEveryClosedBucketFromTheTrueAnchor) {
+    auto study=run();
+    ASSERT_EQ(study.curve.size(),3u);
+    EXPECT_EQ(study.curve.front(),QPointF(2500,100));
+    EXPECT_EQ(study.curve.back(),QPointF(4500,110));
+    EXPECT_EQ(run(4500).curve.size(),2u);
+    EXPECT_EQ(run(5500,4100).curve.size(),2u);
+    bars.coverage.erase(1000);
+    EXPECT_TRUE(run().curve.empty());
+    bars.coverage[1000]={1050,2000,Status::Complete};
+    EXPECT_TRUE(run().curve.empty());
+    bars.coverage[1000].fromMs=1000;
+    for (auto state:{Status::Live,Status::Partial,Status::Building,Status::Unrecorded,Status::Refused}) {
+        bars.coverage[3000].status=state;
+        EXPECT_TRUE(run().curve.empty());
+    }
+    bars.coverage[3000].status=Status::Complete;
+    bars.bars[4000].complete=false;
+    EXPECT_TRUE(run().curve.empty());
+    bars.bars[4000].complete=true;
+    bars.bars[4000].bar.quoteScale=0;
+    EXPECT_TRUE(run().curve.empty());
+    EXPECT_TRUE(run(1e8,100000000).message.contains("limit"));
+    mark.a.setX(6000);
+    EXPECT_TRUE(run().curve.empty());
+}
+
+TEST_F(FlowStudy, ProfileIncludesBothEndpointsGroupsRowsAndRejectsUnaccountedVolume) {
+    mark.tool=chart::DrawingTool::Profile;
+    std::swap(mark.a,mark.z);
+    auto result=run(3000);
+    ASSERT_EQ(result.bins.size(),2u);
+    EXPECT_EQ(result.poc,0);
+    EXPECT_EQ(result.bins.front(),QRectF(1000,100,4000,.5));
+    EXPECT_TRUE(run(5000,4500).bins.empty());
+    auto& b=bars.bars[4000].bar;
+    b.rows[1].offset=255;
+    result=run();
+    ASSERT_EQ(result.bins.size(),2u);
+    EXPECT_EQ(result.bins.front().height(),1);
+    EXPECT_EQ(result.bins.front().width(),4000);
+    EXPECT_EQ(result.bins.back().width(),800);
+    b.nativeTick=1;
+    EXPECT_TRUE(run().bins.empty());
+    b.nativeTick=.5;
+    b.baseVolume++;
+    EXPECT_TRUE(run().bins.empty());
+    b.baseVolume--;
+    b.rows.clear();
+    EXPECT_TRUE(run().message.contains("Footprint"));
+    budget.rows=1;
+    EXPECT_TRUE(run().message.contains("Too many"));
+    budget.buckets=0;
+    EXPECT_TRUE(run().message.contains("budget"));
+}
+
+TEST_F(DrawingDraft, StudyGuidesStaySelectableAndHistoryContainsOnlyAnchors) {
+    line();
+    auto& d=*box.draft;
+    const auto id=d.id;
+    d.choose(chart::DrawingTool::Profile);
+    auto h=chart::drawingHandles(d,box.camera);
+    ASSERT_EQ(h.count,2);
+    EXPECT_EQ(box.hit({100,250}),id);
+    ASSERT_TRUE(box.startDrag(h.points[0]));
+    box.dragTo(h.points[0]+QPointF(30,90));
+    box.endDrag(false);
+    EXPECT_EQ(chart::projectDrawing(box.camera,d.a),QPointF(130,100));
+    d.choose(chart::DrawingTool::Ink);
+    d.choose(chart::DrawingTool::Vwap);
+    EXPECT_EQ(chart::drawingHandles(d,box.camera).count,1);
+    EXPECT_EQ(box.hit({130,150}),id);
+    box.accept();
+    box.edit(id);
+    ASSERT_TRUE(box.startDrag({130,200}));
+    box.dragTo({180,250});
+    box.endDrag(false);
+    box.accept();
+    EXPECT_EQ(box.hit({180,150}),id);
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.hit({130,150}),id);
+    ASSERT_TRUE(box.redo());
+    EXPECT_EQ(box.hit({180,150}),id);
+}
+
 TEST_F(DrawingDraft, PlacementClearsHandlesAndCountdownChargesOnlyUnpausedTime) {
     line();
     const auto r=chart::drawingPickerRect(*box.draft,box.camera,{800,600},{120,100});
@@ -600,6 +713,50 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+TEST_F(DrawingDraft, StudyMeshAndPickerUseDerivedFlowGeometryAndDiscardStaleCurves) {
+    line();
+    box.camera.viewEndMs=box.now=1700004600000;
+    auto& d=*box.draft;
+    d.choose(chart::DrawingTool::Profile);
+    auto& result=box.studies[d.id];
+    result.timeframe=60000;
+    result.through=box.now;
+    result.poc=1;
+    auto world=[&](double x,double y){ return chart::drawingWorld(box.camera,{x,y}); };
+    result.bins={{world(100,200),world(350,220)},{world(100,220),world(500,240)}};
+    EXPECT_EQ(box.hit({300,230}),d.id);
+    const QRect current(160,185,300,136);
+    auto panel=chart::drawingPickerRect(d,box.camera,{850,600},{100,200},current,&result);
+    EXPECT_FALSE(panel.intersects(QRect(100,200,400,40)));
+    chart::DrawingLayer layer;
+    layer.mailbox.draft=d;
+    layer.mailbox.studies=box.studies;
+    chart::ChartFrame frame;
+    frame.context.itemBounds={0,0,800,600};
+    frame.context.mapping=box.camera;
+    frame.context.presentationTimeMs=box.now;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr,nullptr,text,atlas,false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    layer.updateNodes(frame,context);
+    auto* geom=static_cast<QSGGeometryNode*>(node.get())->geometry();
+    ASSERT_GT(geom->vertexCount(),12);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[0].a,145);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[6].a,235);
+    d.choose(chart::DrawingTool::Vwap);
+    result.bins.clear();
+    result.curve={world(100,260),world(400,260)};
+    EXPECT_EQ(box.hit({250,260}),d.id);
+    layer.mailbox.draft=d;
+    layer.mailbox.studies=box.studies;
+    ++layer.mailbox.revision;
+    layer.updateNodes(frame,context);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[2].x,400);
+    box.camera.viewEndMs-=60000;
+    EXPECT_EQ(box.hit({250,260}),0u);
+}
 
 TEST_F(DrawingDraft, PositionMeshClipsPremultipliedFillsAndRetainsStyledBorders) {
     line();
