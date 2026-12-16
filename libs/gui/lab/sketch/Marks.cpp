@@ -264,11 +264,17 @@ void Board::clearPickerOverlap(const Mark& mark) {
     if (!preferred.intersects(avoid)) return;
 
     // Try the closest clear side. On a crowded plot protect grab targets first.
+    QPainterPathStroker pen;
+    pen.setWidth(6);
+    const auto stroke=pen.createStroke(g.path);
     auto score=[&](QRect r) {
         auto hits=[&](const QList<QRect>& boxes) {
             return std::count_if(boxes.begin(),boxes.end(),[&](QRect box){ return r.intersects(box); });
         };
-        const auto overlap=r.intersected(avoid);
+        const bool touches=stroke.intersects(r) || (g.closed && g.path.intersects(r)) ||
+            g.fill.intersects(r) || g.target.intersects(r) || g.stop.intersects(r) ||
+            g.histogram.intersects(r) || g.buy.intersects(r) || g.sell.intersects(r);
+        const auto overlap=touches ? r.intersected(avoid) : QRect();
         return std::tuple{hits(handles),hits(labels),overlap.width()*overlap.height(),
                           (r.topLeft()-preferred.topLeft()).manhattanLength()};
     };

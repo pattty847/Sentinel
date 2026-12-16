@@ -812,9 +812,15 @@ TEST(SketchBoard, CompactKeepsClearOffsetAndProtectsHandlesOnCrowdedPlot) {
     auto* picker=board.findChild<QFrame*>("picker");
     ASSERT_TRUE(picker);
     board.arm(Form::Line);
-    QTest::mousePress(&board,Qt::LeftButton,{}, {100,350});
+    QTest::mousePress(&board,Qt::LeftButton,{}, {100,203});
     QTest::mouseRelease(&board,Qt::LeftButton,{}, {350,200});
-    EXPECT_EQ(picker->x(),362);
+    const auto clear=picker->geometry();
+    EXPECT_EQ(clear.x(),362);
+    board.cycle(1);
+    ASSERT_EQ(board.sheet().preview()->form,Form::Ray);
+    EXPECT_EQ(picker->geometry(),clear);
+    board.positionPicker();
+    EXPECT_EQ(picker->geometry(),clear);
     board.escape();
     board.arm(Form::Box);
     QTest::mousePress(&board,Qt::LeftButton,{}, {15,15});
