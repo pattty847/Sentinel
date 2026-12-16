@@ -502,6 +502,41 @@ its epoch; every other instrument keeps its epoch, byte cache and held chunks.
   versions for summary, rows and big trades, in that order.
 - The corrected journal grid fallback needs no rule-identity change: a day whose grid differs passes through
   `FlowChunkStore::transition()`, and the archive audit's 12 sealed no-HMC2 days remain byte-equal.
+- Coinbase sequence validation in journal replay (`SequenceContinuity`, `JournalFeed::tradeEntry`) needs no
+  rule-identity change either. It decides recorded input differently from the replay before it only for a
+  direct (v1) frame whose sequence is missing or above 2^53, or a sealed-hour scan that has to prime because no
+  sequenced frame, transport-up or new run lies between its warm-up start and the hour; routed v2 streams keep
+  the old rules. A read-only scan of the archive on 2026-12-15 covered every RAWL2 file last modified before
+  14:05 UTC that day: 12,764 of 12,785 files, all 7 products, hours 2026-09-30 00h to 2026-12-15 13h UTC,
+  542,504,230 v1 and 14,133,747 v2 frames. It skipped the 21 files modified in the 2 hours before it ran, the
+  14h, 15h and 16h files of each product; 14 of them had already rotated closed. It found 0 such frames, 0 v1
+  sequence gaps, duplicates or regressions in 542,501,867 transitions, every one of the 2,363 v1 connections
+  with a frame starting at a snapshot with sequence 0, and 0 of 12,422 hour scans that would prime. That scan
+  predates the checks below and its results are not reused: acceptance rescans the whole frozen file set.
+- The remaining interval is checked in this order. (1) Deploy: stopping the old server stops the old builder
+  and fixes the inputs it sealed from; the recorder keeps writing. (2) Freeze the file set: the RAWL2 files that
+  exist at the stop (`scan.py inventory --live-margin 0` right after it). Later files are not needed to qualify
+  the old builder. Once every frozen file has closed, refresh their sizes (`scan.py inventory --live-margin 0
+  --frozen`) and link them for the verifier (`scan.py freeze DIR`). (3) Integrity is the production verifier's
+  job: `SENTINEL_LOG_DIR=<scratch> sentinel-capture --verify DIR`. The only failures it may report are the runs
+  interrupted by the 2026-12-15 17:20 UTC power cut (the run's last file is a 17h file and the interruption is
+  its only failure) and each product's newest run while it is open. (4) Sequences: a fresh `scan.py run` over the
+  whole frozen set into a new results directory (no earlier result is reused), then `aggregate.py --verify-dir`
+  and `entryscan.py --verify-dir` for the 7 products. The scanner reads runs in production order (run start, run
+  id, segment); after a file without its closing index the next segment starts fresh, as replay does. (5)
+  Acceptance needs all of: 0 direct decision differences, 0 hour scans that would prime, no verifier failure
+  outside the allowed set, and for every run a scanner frame count equal to the verifier's, which proves the
+  scanner read what production read. A file without its closing index counts as read only when a later file of
+  its product exists and only a torn tail follows its last block (the torn tail of
+  [RAW_CAPTURE.md](RAW_CAPTURE.md)); a product's newest file needs its index. This covers the 17h power-cut
+  files while they lack an index. Under both builders an hour scan that reads past the end of such a file fails
+  as damaged, and one that reads only its prefix (the 16h seal window) reads blocks the scan covered. Zero on
+  all checks: the rule identity holds. Any difference: the owner decides whether to force a rebuild of the
+  affected sections. Advancing the epoch alone does not force recomputation, because reuse accepts a file
+  whose rule identity, grid and source fingerprint match; that mechanism would be designed then. Until the
+  checks complete, the new server can serve and reuse sections sealed from the unverified interval; this order
+  accepts that window.
+  The scan scripts are kept with this change's review evidence, not in the repository.
 - epoch = FNV-1a 64 of (domain name, rule identity, counter).
 - `<flow_root>/<venue>/<symbol>/epoch` holds the instrument's u64 counter, u64 rule identity, u32 count of pending
   days, i64 day starts, u32 CRC-32; it is always replaced atomically (temp file, fsync, rename, directory fsync).
@@ -738,8 +773,15 @@ Not measured: an event should take 15-20 bytes, so 500 a day is about 9 KB.
 3. **Days without a recorder grid.** Live holds early trades for the authoritative roller callback
    (4 MiB charged storage, 8,192 trades and 120 s per product); expiry or overflow is counted in
    `sentinel_flow_missing_grid_trades_total` and marks the minute incomplete. Sealed lookup still prefers
-   the day's HMC2 near grid. Its journal fallback uses the roller's latest snapshot at/before midnight,
-   then the first later two-sided snapshot through next midnight plus the recorder's 2 s lateness tail.
+   the day's HMC2 near grid. Its journal fallback enters the journal through the roller's own cold entry
+   (`JournalFeed::coldEntry`: same snapshot, same sequence decisions), then takes the first snapshot that
+   replay delivers through next midnight plus the recorder's 2 s lateness tail. Bounded trade replays
+   (1 s windows, the trade history query, sealed hours) start fresh at their warm-up record. Trade delivery
+   depends only on the connection and the sequence predecessor, so a fresh feed decides like continuous replay
+   after its first settling record (a sequenced frame or a transport-up; a receipt is not one).
+   `JournalFeed::tradeEntry` checks that such a record is received before the window opens, and otherwise
+   primes the feed from the latest one before the start, so every record received in the window is exact.
+   Routed v2 days keep the base start (their rules are unchanged). Coverage comes from the same decisions.
    The normal Coinbase roller can scan farther while it has no grid (`Roller.cpp:660-661,715-716`);
    the fallback deliberately refuses that unbounded search. Within the accepted prefix it uses the same
    anchor and first usable snapshot; HMC2 remains authoritative even when its grid was found later.

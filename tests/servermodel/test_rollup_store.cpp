@@ -7,6 +7,7 @@
 #include "servermodel/ChunkService.hpp"
 #include "servermodel/RollupStore.hpp"
 #include "roller/Roller.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "metrics/MetricsRegistry.hpp"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -979,7 +980,7 @@ protected:
         WriterConfig cfg;
         cfg.root = QString::fromStdString((root() / "raw").string());
         cfg.fsyncBlocks = 0;
-        Writer writer(cfg, {{"product_metadata", {{"product_id", "BTC-USD"},
+        testsupport::SequencedWriter writer(cfg, {{"product_metadata", {{"product_id", "BTC-USD"},
             {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}}}});
         const std::string snapshot = R"({"channel":"l2_data","events":[{"type":"snapshot","product_id":"BTC-USD","updates":[{"side":"bid","price_level":"99999","new_quantity":"2"},{"side":"offer","price_level":"100001","new_quantity":"3"}]}]})";
         for (int64_t ms = 0; ms <= 245'000; ms += 1000)

@@ -1,11 +1,13 @@
-// Journal lifecycle and one-tick-per-record ordering are shared. Coinbase payload
-// parsing and version-1 state bytes remain unchanged; Kalshi owns integer state.
+// Journal lifecycle and one-tick-per-record ordering are shared. Coinbase
+// sequence decisions come only from SequenceContinuity; Kalshi owns integer state.
 #include "JournalFeed.hpp"
 #include <cmath>
 #include "marketdata/dispatch/BookParser.hpp"
 #include "marketdata/dispatch/MessageDispatcher.hpp"
+#include "SentinelLogging.hpp"
 #include <algorithm>
 #include <charconv>
+#include <tuple>
 
 namespace sentinel::roller {
 void JournalBook::apply(int64_t envelope, const std::vector<recording::Level>& levels) {
@@ -37,34 +39,62 @@ JournalBook JournalBook::fromState(const nlohmann::json& j) {
     if (!b.valid && (!b.bids.empty() || !b.asks.empty())) throw std::runtime_error("invalid book anchor validity");
     return b;
 }
+namespace {
+using Continuity = marketdata::SequenceContinuity;
+nlohmann::json optionalJson(const std::optional<uint64_t>& v) { return v ? nlohmann::json(*v) : nlohmann::json(); }
+std::optional<uint64_t> optionalOf(const nlohmann::json& v) {
+    if (v.is_null()) return {};
+    return v.get<uint64_t>();
+}
+nlohmann::json continuityJson(const Continuity::State& s) {
+    return {{"predecessor",optionalJson(s.predecessor)},{"sawConnectionStart",s.sawConnectionStart},
+        {"needsSnapshot",s.needsSnapshot}};
+}
+Continuity::State continuityOf(const nlohmann::json& j) {
+    if (!j.is_object() || j.size() != 3) throw std::runtime_error("invalid feed anchor continuity");
+    Continuity::State s;
+    s.predecessor = optionalOf(j.at("predecessor"));
+    s.sawConnectionStart = j.at("sawConnectionStart").get<bool>();
+    s.needsSnapshot = j.at("needsSnapshot").get<bool>();
+    return s;
+}
+}
+// Coinbase state version 3 carries the whole sequence validator state. Anchors
+// written before it (version 1) are cache misses, never migrated. Kalshi keeps
+// version 2 and its bytes.
 nlohmann::json JournalFeed::exportState() const {
-    nlohmann::json state = {{"version",1},{"product",product_},{"run",run_},{"connection",connection_},
-        {"lastLocal",lastLocal_},{"sequence",sequence_ ? nlohmann::json(*sequence_) : nlohmann::json()},
-        {"anchored",anchored_}};
+    nlohmann::json state = {{"product",product_},{"run",run_},{"connection",connection_},
+        {"lastLocal",lastLocal_},{"anchored",anchored_}};
     if (venue_ == Venue::Kalshi) {
-        state["version"] = 2; state["venue"] = "kalshi"; state["kalshi"] = kalshi_.exportState();
+        state["version"] = 2; state["sequence"] = nullptr; state["venue"] = "kalshi"; state["kalshi"] = kalshi_.exportState();
+    } else {
+        state["version"] = 3; state["continuity"] = continuityJson(continuity_.state());
     }
     return state;
 }
 void JournalFeed::importState(const nlohmann::json& j) {
     const bool kalshi = j.at("version") == 2 && j.at("venue") == "kalshi";
-    if ((!kalshi && j.at("version") != 1) || j.at("product") != product_)
+    if ((!kalshi && j.at("version") != 3) || j.at("product") != product_)
         throw std::runtime_error("feed anchor version/product mismatch");
     auto run = j.at("run").get<std::string>();
     const auto connection = j.at("connection").get<uint64_t>();
     const auto local = j.at("lastLocal").get<int64_t>();
     const auto anchored = j.at("anchored").get<bool>();
-    std::optional<uint64_t> sequence;
-    if (!j.at("sequence").is_null()) sequence = j.at("sequence").get<uint64_t>();
-    if (run.empty() || run.size() > 256 || local <= 0 || (sequence && *sequence >= INT64_MAX))
+    if (run.empty() || run.size() > 256 || local <= 0)
         throw std::runtime_error("invalid feed anchor");
+    Continuity continuity;
+    if (!kalshi) {
+        try { continuity.restore(continuityOf(j.at("continuity"))); }
+        catch (const std::invalid_argument& e) { throw std::runtime_error(e.what()); }
+        if (anchored && continuity.needsSnapshot()) throw std::runtime_error("invalid feed anchor validity");
+    }
     auto decoder = kalshi ? KalshiDecoder::fromState(j.at("kalshi")) : KalshiDecoder{};
-    if (kalshi && (sequence || anchored != decoder.valid()))
+    if (kalshi && (!j.at("sequence").is_null() || anchored != decoder.valid()))
         throw std::runtime_error("invalid Kalshi feed anchor");
     venue_ = kalshi ? Venue::Kalshi : Venue::Coinbase;
     kalshi_ = std::move(decoder);
     run_ = std::move(run); connection_ = connection; lastLocal_ = local;
-    sequence_ = sequence; anchored_ = anchored;
+    continuity_.restore(continuity.state()); anchored_ = anchored;
 }
 namespace {
 std::optional<uint64_t> numericTradeId(const std::string& id) {
@@ -115,8 +145,17 @@ void JournalFeed::invalid(int64_t local, const std::string& reason) {
 }
 void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
     const auto& r = input.record;
+    const auto stream = input.version == 2 ? Continuity::Stream::Routed : Continuity::Stream::Direct;
+    const auto j = nlohmann::json::parse(r.payload, nullptr, false);
+    if (!j.is_object()) {
+        // Not an envelope, so no sequence decision (the verifier agrees): the
+        // book is invalid, the sequence continues from the last frame.
+        invalid(local, "malformed journal JSON");
+        return;
+    }
+    // Every object frame is judged exactly once, before anything can throw.
+    const auto decision = continuity_.frame(Continuity::Field::of(j), Continuity::kindOf(j, product_), stream);
         try {
-            const auto j = nlohmann::json::parse(r.payload);
             // Trade consumers track seen occurrences independently of
             // sequence acceptance. Rejected frames never deliver,
             // but still age the window exactly as the journal seed scan does.
@@ -126,18 +165,11 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
                 for (auto& pending : frameTrades_)
                     pending.fresh = rememberTradeId(pending.trade.trade_id);
             }
-            // V2 deliberately omits foreign envelopes: only v1 may require +1.
-            // Both reject backwards/duplicate sequence within a connection.
-            if (j.contains("sequence_num")) {
-                const auto& value = j.at("sequence_num");
-                if (!value.is_number_integer() || value.get<int64_t>() < 0 || value.get<int64_t>() == INT64_MAX)
-                    throw std::runtime_error("invalid journal sequence number");
-                const auto seq = value.get<uint64_t>();
-                const bool discontinuity = sequence_ &&
-                    (seq <= *sequence_ || (input.version == 1 && seq != *sequence_ + 1));
-                sequence_ = seq; // Re-anchor sequence tracking, but require a fresh book snapshot.
-                if (discontinuity) throw std::runtime_error("journal sequence gap/regression");
-            }
+            if (decision.rejected())
+                throw std::runtime_error(std::string("journal sequence ") + Continuity::name(decision.reason));
+            if (decision.unanchoredStart && !muted_)
+                sLog_Warning("JournalFeed unanchored connection start product=" << product_ << " run=" << run_
+                    << " connection=" << connection_ << " sequence=" << j.at("sequence_num").dump());
             if (channel == "l2_data") {
                 const int64_t envelope = j.contains("timestamp")
                     ? std::chrono::duration_cast<std::chrono::milliseconds>(Cpp20Utils::parseISO8601(j.at("timestamp").get<std::string>(), std::chrono::system_clock::time_point(std::chrono::milliseconds(local))).time_since_epoch()).count()
@@ -161,7 +193,7 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
                     } else if (type == "update") {
                         std::vector<BookLevelUpdate> updates;
                         if (!dispatch::parseUpdates(event, updates)) throw std::runtime_error("malformed update");
-                        if (!anchored_ || updates.empty()) continue;
+                        if (!anchored_ || continuity_.needsSnapshot() || updates.empty()) continue;
                         levels.reserve(updates.size());
                         for (const auto& l : updates) levels.push_back({l.isBid,l.price,l.quantity});
                         if (onUpdates) {
@@ -184,6 +216,13 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
             }
         } catch (const nlohmann::json::exception&) { invalid(local, "malformed journal JSON"); }
           catch (const std::runtime_error& e) { invalid(local, e.what()); }
+}
+// Routed receipts keep journal replay's rule from before the validator,
+// exactly (SequenceContinuity rule 5): only a receipt's own sequence gaps reject.
+void JournalFeed::applyReceipt(const std::string& payload, int64_t local) {
+    const auto j = nlohmann::json::parse(payload);
+    if (continuity_.receipt(j.value("sequence_gaps", uint64_t{0})).rejected())
+        invalid(local, "journal routing sequence gap");
 }
 void JournalFeed::applyKalshi(const std::string& payload, int64_t local) {
     KalshiDecoder::Result out;
@@ -219,15 +258,16 @@ void JournalFeed::apply(const JournalRecord& input) {
     const auto venue = input.venue;
     if (venue != venue_) {
         if (!run_.empty()) invalid(lastLocal_ ? lastLocal_ : local, "journal venue changed");
-        sequence_.reset(); kalshi_.reset(); venue_ = venue;
+        continuity_.boundary(); kalshi_.reset(); venue_ = venue;
     }
     if (input.gapBefore || run_ != input.pos.run || connection_ != r.connection) {
-        invalid(lastLocal_ ? lastLocal_ : local, "journal boundary"); sequence_.reset(); kalshi_.reset();
+        // Nothing survives: a transport-up right after forgets everything too.
+        invalid(lastLocal_ ? lastLocal_ : local, "journal boundary"); continuity_.boundary(); kalshi_.reset();
         run_ = input.pos.run; connection_ = r.connection;
         if (onConnectionChange) onConnectionChange();
     }
     if (r.kind == Kind::TransportUp) {
-        invalid(local, "transport up"); sequence_.reset(); kalshi_.reset();
+        invalid(local, "transport up"); continuity_.connectionStart(); kalshi_.reset();
         if (onConnectionChange) onConnectionChange();
         if (onConnection) onConnection(true);
     } else if (r.kind == Kind::TransportDown || r.kind == Kind::CaptureStopped) {
@@ -240,8 +280,7 @@ void JournalFeed::apply(const JournalRecord& input) {
         if (product.empty() || product == product_) invalid(local, j.value("reason", "journal invalidation"));
     } else if (r.kind == Kind::FrameReference) {
         // V2 receipts certify foreign sequence ranges, but never supply book state.
-        const auto j = nlohmann::json::parse(r.payload);
-        if (j.value("sequence_gaps", uint64_t{0})) invalid(local, "journal routing sequence gap");
+        applyReceipt(r.payload, local);
     } else if (r.kind == Kind::Frame) {
         if (venue_ == Venue::Kalshi) applyKalshi(r.payload, local);
         else applyCoinbase(input, local);
@@ -249,5 +288,165 @@ void JournalFeed::apply(const JournalRecord& input) {
     // Exactly one tick for every journal record, including receipts/lifecycle.
     if (onTick) onTick(local);
     lastLocal_ = local;
+}
+void JournalFeed::prime(const JournalRecord& input) {
+    // Callbacks are swapped out and back (also on a throw): nothing reaches a
+    // consumer, and with onTrade empty the trade-id window is not touched (the
+    // roller seeds it at the entry point, as for any snapshot fallback).
+    struct Muted {
+        JournalFeed& f;
+        decltype(JournalFeed::onSnapshot) snapshot;
+        decltype(JournalFeed::onUpdates) updates;
+        decltype(JournalFeed::onInvalid) invalid;
+        decltype(JournalFeed::onTrade) trade;
+        decltype(JournalFeed::onConnection) connection;
+        decltype(JournalFeed::onTick) tick;
+        decltype(JournalFeed::onConnectionChange) change;
+        void swapAll() {
+            std::swap(snapshot, f.onSnapshot); std::swap(updates, f.onUpdates); std::swap(invalid, f.onInvalid);
+            std::swap(trade, f.onTrade); std::swap(connection, f.onConnection); std::swap(tick, f.onTick);
+            std::swap(change, f.onConnectionChange);
+        }
+        explicit Muted(JournalFeed& feed) : f(feed) { swapAll(); f.muted_ = true; }
+        ~Muted() { swapAll(); f.muted_ = false; }
+    } muted(*this);
+    apply(input);
+}
+namespace {
+// A point in journal order: catalog file, then block and record.
+struct Point {
+    size_t file = 0;
+    JournalPos pos;
+    int64_t ms = 0;
+};
+auto key(const Point& p) { return std::tuple(p.file, p.pos.block, p.pos.record); }
+// Whether continuous replay forgets every sequence state at `r`, given the
+// record before it (JournalFeed::apply: a venue, run or connection change, a
+// gap, or a transport-up, whose connectionStart() also forgets everything).
+bool forgets(const JournalRecord& r, const JournalRecord& previous) {
+    return r.gapBefore || r.venue != previous.venue || r.pos.run != previous.pos.run ||
+        r.record.connection != previous.record.connection || r.record.kind == capture::Kind::TransportUp;
+}
+// A Coinbase frame whose sequence sets the predecessor to its value whatever
+// came before (SequenceContinuity::anchors).
+bool settlingFrame(const JournalRecord& r) {
+    if (r.venue != Venue::Coinbase || r.record.kind != capture::Kind::Frame) return false;
+    const auto stream = r.version == 2 ? Continuity::Stream::Routed : Continuity::Stream::Direct;
+    return Continuity::anchors(Continuity::Field::of(nlohmann::json::parse(r.record.payload, nullptr, false)), stream);
+}
+bool ownSnapshot(const JournalRecord& r, const std::string& product) {
+    if (r.venue == Venue::Kalshi) return JournalReader::kalshiSnapshot(r.record, product);
+    if (r.record.kind != capture::Kind::Frame || r.record.payload.find("snapshot") == std::string::npos) return false;
+    const auto j = nlohmann::json::parse(r.record.payload, nullptr, false);
+    return j.is_object() && Continuity::kindOf(j, product) == Continuity::FrameKind::Snapshot;
+}
+// The backward walk for every entry kind. With `fixed` the target is that
+// record; otherwise it is the latest own snapshot <= receiveMs (in a file
+// opened by then) and nullopt when there is none. With `frames` a settling
+// frame before the target is an origin too (a trade entry).
+std::optional<JournalFeed::Entry> locate(const JournalReader& catalog, const std::optional<JournalPos>& fixed,
+                                         int64_t receiveMs, const std::function<bool()>& cancelled,
+                                         bool frames = false) {
+    const auto& files = catalog.files();
+    JournalFeed::Entry entry;
+    std::optional<Point> at, reset;
+    size_t last = files.size(); // one past the file the walk starts in
+    if (fixed) {
+        last = 0;
+        for (size_t i = 0; i < files.size(); ++i)
+            if (files[i].run == fixed->run && files[i].firstBlock <= fixed->block) last = i + 1;
+        if (!last) throw std::runtime_error("journal entry position unavailable");
+    }
+    std::vector<Point> resets;
+    for (size_t i = last; i-- > 0;) {
+        const auto& f = files[i];
+        const bool candidates = !fixed && !at && f.openedNs / 1'000'000 <= receiveMs;
+        if (!fixed && !at && !candidates) continue;
+        ++entry.probedFiles;
+        // The first record forgets everything when continuous replay starts a
+        // chain there; otherwise the previous file's probe classifies it, so a
+        // probe reads exactly one record of the next file and nothing else.
+        const bool chainStart = i == 0 || files[i-1].run != f.run || files[i-1].venue != f.venue;
+        auto cursor = JournalReader::atFile(catalog, i);
+        JournalRecord r, previous;
+        std::optional<Point> fileAt;
+        resets.clear();
+        bool first = true;
+        while (cursor.next(r)) {
+            if (cancelled && cancelled()) throw JournalFeed::EntryCancelled();
+            const auto file = cursor.fileIndex();
+            const Point here{file, r.pos, r.record.time.systemNs / 1'000'000};
+            if (first ? chainStart || r.record.kind == capture::Kind::TransportUp : forgets(r, previous))
+                resets.push_back(here);
+            if (fixed && r.pos == *fixed) { at = here; break; }
+            if (file != i && !first) break;
+            if (frames && file == i && settlingFrame(r)) resets.push_back(here);
+            if (candidates && file == i && here.ms <= receiveMs && ownSnapshot(r, catalog.product())) fileAt = here;
+            previous = std::move(r);
+            first = false;
+        }
+        entry.probeDecodedRecords += cursor.decodedRecords();
+        if (fixed && !at) throw std::runtime_error("journal entry position unavailable");
+        if (!at) at = fileAt;
+        if (!at) continue;
+        // A Kalshi entry starts at itself, as it always has: no sequence state.
+        if (files[at->file].venue == Venue::Kalshi) { reset = at; break; }
+        for (const auto& p : resets)
+            if (key(p) <= key(*at) && (!reset || key(*reset) < key(p))) reset = p;
+        if (reset) break;
+    }
+    if (!at) return std::nullopt;
+    if (!reset) throw std::logic_error("journal entry without a replay origin");
+    entry.from = reset->pos; entry.at = at->pos;
+    entry.fromMs = reset->ms; entry.atMs = at->ms;
+    entry.files = at->file - reset->file + 1;
+    entry.venue = files[at->file].venue;
+    return entry;
+}
+}
+JournalFeed::Entry JournalFeed::entryAt(const JournalReader& catalog, const JournalPos& at,
+                                        const std::function<bool()>& cancelled) {
+    return *locate(catalog, at, 0, cancelled);
+}
+std::optional<JournalFeed::Entry> JournalFeed::coldEntry(const JournalReader& catalog, int64_t receiveMs,
+                                                         const std::function<bool()>& cancelled) {
+    return locate(catalog, std::nullopt, receiveMs, cancelled);
+}
+std::optional<JournalFeed::Entry> JournalFeed::tradeEntry(const JournalReader& catalog, const JournalPos& start,
+                                                          int64_t fenceMs, const std::function<bool()>& cancelled) {
+    // Normally the first record settles (a sequenced frame): one record read.
+    auto cursor = JournalReader::quietAt(catalog, start);
+    JournalRecord r, previous;
+    for (bool first = true; cursor.next(r); first = false) {
+        if (cancelled && cancelled()) throw EntryCancelled();
+        if (first && (r.venue != Venue::Coinbase || r.version == 2)) return std::nullopt;
+        // A record that forgets everything is decided exactly even at the fence.
+        if (first ? r.record.kind == capture::Kind::TransportUp : forgets(r, previous)) return std::nullopt;
+        if (r.record.time.systemNs / 1'000'000 >= fenceMs) return locate(catalog, start, 0, cancelled, true);
+        if (settlingFrame(r)) return std::nullopt;
+        previous = std::move(r);
+    }
+    return std::nullopt; // nothing at or after the fence
+}
+std::optional<bool> JournalFeed::enterTrades(JournalReader& reader, const JournalPos& start, int64_t fenceMs,
+                                             const std::function<bool()>& cancelled) {
+    std::optional<Entry> entry;
+    try { entry = tradeEntry(reader, start, fenceMs, cancelled); }
+    catch (const EntryCancelled&) { return std::nullopt; }
+    // An origin at the start itself (a boundary) needs nothing primed.
+    if (!entry || entry->from == entry->at) return false;
+    reader = JournalReader(reader, entry->from);
+    if (!primeTo(reader, *entry, cancelled)) return std::nullopt;
+    return true;
+}
+std::optional<uint64_t> JournalFeed::primeTo(JournalReader& reader, const Entry& entry,
+                                             const std::function<bool()>& cancelled) {
+    uint64_t primed = 0;
+    for (JournalRecord r;;) {
+        if (cancelled && cancelled()) return std::nullopt;
+        if (!reader.next(r)) throw std::runtime_error("journal entry not reached");
+        if (r.pos == entry.at) { reader.putBack(std::move(r)); return primed; }
+        prime(r); ++primed;
+    }
 }
 } // namespace sentinel::roller

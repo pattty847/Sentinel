@@ -1,5 +1,6 @@
 #include "roller/Roller.hpp"
 #include "../support/TestPaths.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "roller/ShadowRoller.hpp"
 #include "roller/AnchorStore.hpp"
 #include "capture/CaptureFanout.hpp"
@@ -63,7 +64,7 @@ fs::path fixture(const fs::path& root, bool twoDays = false, capture::JournalObs
                  int recoverySecond = 180, int endSecond = 365) {
     capture::WriterConfig c; c.root = qpath(root); c.fsyncBlocks = 0;
     c.onJournal = std::move(observer);
-    capture::Writer w(c, {{"product_metadata", {{"product_id", "BTC-USD"},
+    testsupport::SequencedWriter w(c, {{"product_metadata", {{"product_id", "BTC-USD"},
         {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}}}});
     const auto append = [&](int64_t t, bool snap) {
         w.append({capture::Kind::Frame, {(Epoch+t)*1'000'000, (t+1)*1'000'000}, 1, frame(snap)});
@@ -547,7 +548,7 @@ namespace {
 constexpr int64_t FramingStart = Epoch+Day-240'000;
 fs::path framingFixture(const fs::path& root, bool splitAfter75) {
     capture::WriterConfig c; c.root = qpath(root); c.fsyncBlocks = 0;
-    capture::Writer w(c, {{"product_metadata", {{"product_id", "BTC-USD"},
+    testsupport::SequencedWriter w(c, {{"product_metadata", {{"product_id", "BTC-USD"},
         {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}}}});
     fs::path first;
     for (int t = 0; t <= 485; ++t) {
@@ -661,13 +662,13 @@ TEST(CorruptFraming, SkippedPayloadAdvancesValidBytes) {
 // JournalReader::damaged(): what restart reconstruction may observe (corrupt
 // regions, torn superseded tails, same-run gaps, missing run prefixes).
 namespace {
-std::unique_ptr<capture::Writer> runWriter(const fs::path& root) {
+std::unique_ptr<testsupport::SequencedWriter> runWriter(const fs::path& root) {
     capture::WriterConfig c; c.root = qpath(root); c.fsyncBlocks = 0;
-    return std::make_unique<capture::Writer>(c, json{{"product_metadata", {{"product_id", "BTC-USD"},
+    return std::make_unique<testsupport::SequencedWriter>(c, json{{"product_metadata", {{"product_id", "BTC-USD"},
         {"quote_increment", "0.01"}, {"base_increment", "0.00000001"}}}});
 }
 // One block per second [from, to); returns the file that holds the first record.
-fs::path appendSeconds(capture::Writer& w, int from, int to) {
+fs::path appendSeconds(testsupport::SequencedWriter& w, int from, int to) {
     fs::path first;
     for (int t = from; t < to; ++t) {
         w.append({capture::Kind::Frame, {(Epoch+t*1000LL)*1'000'000, (t+1)*1'000'000LL}, 1, frame(t == from)});

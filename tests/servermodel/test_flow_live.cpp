@@ -6,6 +6,7 @@
 #include "flow/FlowScales.hpp"
 #include "roller/JournalFeed.hpp"
 #include "roller/Roller.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "servermodel/FlowStore.hpp"
 #include "servermodel/FlowChunkStore.hpp"
 #include "../roller/fixtures/FlowJournal.hpp"
@@ -351,7 +352,7 @@ TEST_F(FlowLive, LiveHourEqualsJournalBuildWithReconnectAndLateRevision) {
   capture::WriterConfig cfg;
   cfg.root = dir.path();
   cfg.fsyncBlocks = 0;
-  capture::Writer writer(cfg, {{"product_metadata", metadata()}});
+  testsupport::SequencedWriter writer(cfg, {{"product_metadata", metadata()}});
   auto append = [&](int64_t received, int64_t exchange, const std::string &id,
                     uint64_t connection = 1) {
     Json print = {{"product_id", "BTC-USD"},
@@ -422,7 +423,7 @@ TEST_F(FlowLive, RollOptionsGridCallbackInitializesLiveBuilder) {
   sentinel::capture::WriterConfig cfg;
   cfg.root = journal.path();
   cfg.fsyncBlocks = 0;
-  sentinel::capture::Writer writer(cfg, {{"product_metadata", metadata()}});
+  testsupport::SequencedWriter writer(cfg, {{"product_metadata", metadata()}});
   Json snapshot = {
       {"channel", "l2_data"},
       {"events",

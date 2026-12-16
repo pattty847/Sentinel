@@ -75,14 +75,6 @@ JournalFile catalogEntry(std::filesystem::path path, const json& h, Interned& in
     f.instrument = interned(h.value("instrument", json()));
     return f;
 }
-bool snapshot(const capture::Record& r, const std::string& product) {
-    if (r.kind != capture::Kind::Frame || r.payload.find("snapshot") == std::string::npos) return false;
-    const auto j = json::parse(r.payload, nullptr, false);
-    if (!j.is_object() || j.value("channel", "") != "l2_data" || !j.contains("events")) return false;
-    for (const auto& e : j["events"])
-        if (e.value("product_id", "") == product && e.value("type", "") == "snapshot") return true;
-    return false;
-}
 }
 void registerJournalMetrics(metrics::MetricsRegistry& registry, const std::string& product) {
     // Serialize our check/register pair; registry identity is its own series
@@ -127,6 +119,25 @@ JournalReader::JournalReader(std::filesystem::path root, std::string product,
 JournalReader::JournalReader(const JournalReader& catalog, std::optional<JournalPos> start)
     : product_(catalog.product_), files_(catalog.files_), start_(std::move(start)) {
     selectStart();
+}
+JournalReader JournalReader::atFile(const JournalReader& catalog, size_t file) {
+    JournalReader r(catalog, std::nullopt);
+    if (file >= r.files_->size()) throw std::out_of_range("journal file index");
+    r.file_ = file;
+    r.quiet_ = true;
+    return r;
+}
+JournalReader JournalReader::quietAt(const JournalReader& catalog, const JournalPos& start) {
+    JournalReader r(catalog, start);
+    r.quiet_ = true;
+    return r;
+}
+bool JournalReader::kalshiSnapshot(const capture::Record& r, const std::string& product) {
+    if (r.kind != capture::Kind::Frame || r.payload.find("orderbook_snapshot") == std::string::npos) return false;
+    const auto j = json::parse(r.payload, nullptr, false);
+    return j.is_object() && j.contains("type") && j["type"] == "orderbook_snapshot" &&
+        j.contains("msg") && j["msg"].is_object() && j["msg"].contains("market_ticker") &&
+        j["msg"]["market_ticker"] == product;
 }
 void JournalReader::selectStart() {
     if (start_) {
@@ -211,7 +222,7 @@ bool JournalReader::next(JournalRecord& out) {
             QString::fromStdString(f.path.string()), !f.superseded,
             start_ ? std::optional<uint64_t>(start_->block) : std::nullopt,
             [this, &f](const capture::BlockIndex& block, const char* reason) {
-                reportCorruption(product_, f, block, reason);
+                if (!quiet_) reportCorruption(product_, f, block, reason);
                 ++damaged_;
                 gap_ = true;
                 // A saved cursor in a now-damaged block cannot be delivered;
@@ -253,38 +264,5 @@ bool JournalReader::next(JournalRecord& out) {
     }
     if (start_) throw std::runtime_error("journal position beyond durable prefix");
     return false;
-}
-std::optional<JournalPos> JournalReader::anchor(int64_t receiveMs, std::stop_token stop,
-                                                std::function<void()> afterRecordForTest) const {
-    // File opening times can regress. Walk journal order backwards, never binary
-    // search wall time; then choose the last qualifying snapshot in that segment.
-    for (auto f = files_->rbegin(); f != files_->rend(); ++f) {
-        if (stop.stop_requested()) throw std::runtime_error("journal anchor cancelled");
-        const bool kalshi = f->venue == Venue::Kalshi;
-        const auto isSnapshot = [&](const capture::Record& r) {
-            if (!kalshi) return snapshot(r, product_);
-            if (r.kind != capture::Kind::Frame || r.payload.find("orderbook_snapshot") == std::string::npos) return false;
-            const auto j = json::parse(r.payload, nullptr, false);
-            return j.is_object() && j.contains("type") && j["type"] == "orderbook_snapshot" &&
-                j.contains("msg") && j["msg"].is_object() && j["msg"].contains("market_ticker") &&
-                j["msg"]["market_ticker"] == product_;
-        };
-        if (f->openedNs / 1'000'000 > receiveMs) continue;
-        capture::RecordReader reader(QString::fromStdString(f->path.string()), !f->superseded, {},
-            [&](const capture::BlockIndex& block, const char* reason) {
-                reportCorruption(product_, *f, block, reason);
-            });
-        capture::Record r;
-        std::optional<JournalPos> found;
-        while (reader.next(r)) {
-            if (afterRecordForTest) afterRecordForTest();
-            if (stop.stop_requested()) throw std::runtime_error("journal anchor cancelled");
-            if (r.time.systemNs / 1'000'000 <= receiveMs && isSnapshot(r))
-                found = JournalPos{product_, f->run, reader.result().recordOrdinal, reader.result().recordIndex};
-        }
-        anchorDecoded_ += reader.result().decodedRecords;
-        if (found) return found;
-    }
-    return {};
 }
 } // namespace sentinel::roller

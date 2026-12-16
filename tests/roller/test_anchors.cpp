@@ -331,8 +331,9 @@ TEST(AnchorStore, RetentionKeepsMidnightAndTouchesOnlyExpiredIntraday) {
 }
 TEST(FeedState, ImportHasNoCallbacksAndPreservesSequenceAndInvalidation) {
     JournalFeed a("BTC-USD"),b("BTC-USD");
-    json j={{"version",1},{"product","BTC-USD"},{"run","run"},{"connection",7},
-        {"lastLocal",Epoch},{"sequence",17},{"anchored",true}};
+    json j={{"version",3},{"product","BTC-USD"},{"run","run"},{"connection",7},
+        {"lastLocal",Epoch},{"anchored",true},{"continuity",{{"predecessor",17},{"sawConnectionStart",false},
+        {"needsSnapshot",false}}}};
     int invalid=0,ticks=0,snapshots=0;
     b.onInvalid=[&](auto,const auto&){++invalid;}; b.onTick=[&](auto){++ticks;};
     b.onSnapshot=[&](auto,auto,auto){++snapshots;};

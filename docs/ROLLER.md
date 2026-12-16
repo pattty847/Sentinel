@@ -77,9 +77,17 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   applicable product-scoped validity markers invalidate observation. A discovered
   gap ends validity at the previous complete record's receive time. Only a new
   accepted snapshot restores it. V2 foreign events are filtered; kind-9 receipts
-  do not provide book updates. Receipts with sequence gaps invalidate the book.
-  A bad frame sequence invalidates that frame and re-anchors sequence tracking;
-  a subsequent consecutive snapshot can restore the book without TransportUp.
+  do not provide book updates. Every Coinbase frame and receipt is judged by
+  `marketdata/SequenceContinuity` (the rules are in its header; the capture
+  verifier uses the same validator for v1, see `docs/MARKETDATA.md`). Routed v2
+  streams keep replay's rules from before it: a present sequence only increases,
+  an absent one is not checked, and a receipt rejects only on its own
+  `sequence_gaps`. A rejected frame (missing, malformed or out-of-domain
+  sequence, gap, duplicate, regression, receipt gap) invalidates
+  the book and delivers neither book data nor trades. Its integer re-anchors the
+  sequence; book data stays withheld until a later snapshot that continues it
+  restores the book (no TransportUp needed). A later trade frame that is itself
+  sequence-valid is delivered meanwhile: trades are events, not book state. Rejects are counted per reason (`JournalFeed::continuity()`).
 - `JournalFeed` shares snapshot/update/zero-size filtering in
   `marketdata/dispatch/BookParser.hpp`, and trade parsing in `MessageDispatcher`.
   Missing or parser-rejected timestamps use journal receive time. Live callers
@@ -101,7 +109,25 @@ cannot prove an unfinished earlier day is safe to serve as sealed history.
   `requestStop()` wakes all blocked offline producers; callers join them before
   destroying the recorder. The destructor uses the same stop/broadcast path.
 - Each day replays from its newest snapshot at/before UTC day start, or the first
-  available later snapshot. This keeps the floating-point integration history and
+  available later snapshot (Kalshi: replay starts at that snapshot). For
+  Coinbase no sequence state survives a transport-up or a journal boundary (new
+  run, gap, torn or unindexed tail, connection change without transport-up), so
+  the roller replays from the latest such record at or before the snapshot with
+  all output muted (`JournalFeed::coldEntry`, `JournalFeed::primeTo`): the
+  snapshot meets exactly the state continuous replay has there. Normally that is
+  the snapshot's own transport-up (0 to 18 h back on the gate days; the longest
+  real connection is about 70 h). The search walks files backwards with quiet
+  cursors, applies nothing and reads only snapshot candidates' payloads; its
+  decoding counts in `decodedRecords`. `Roller cold entry ... spanHours= files=`
+  logs the replay span once per entry. FlowStore's grid fallback (also a book
+  consumer) enters the same way. Trade-only consumers (FlowStore trade replays
+  and sealed hours, the candle restore) start fresh at their warm-up record:
+  trade delivery depends only on the connection and the predecessor, so a fresh
+  feed is exact after its first settling record (a sequenced frame or a
+  transport-up). `JournalFeed::tradeEntry` checks that one lies before the
+  window; if not, the feed first primes from the latest one before the start
+  (`JournalFeed.hpp`).
+  This keeps the floating-point integration history and
   grid reference identical on restart. `commitFloorMs` suppresses already committed
   minute buckets, and a ceiling limits output to the requested range. Earlier
   book state is rebuilt; persisted minute records rebuild partial hours.
@@ -119,8 +145,11 @@ snapshot position, its mid and its product metadata preserve daily grid
 provenance without needing to reopen the preceding day's snapshot file.
 Feed, book and recorder sections carry section version 2 and opaque bytes.
 The feed section carries JournalFeed continuity (run, connection, receive clock,
-sequence and anchored flag), the native-price durable book and connection state,
-and the recorder's original output floor. The recorder section includes its
+anchored flag and, in Coinbase state version 3, the whole sequence validator
+state), the native-price durable book and connection state,
+and the recorder's original output floor. A Coinbase feed state of any other
+version (version 1 was written before the validator) is a cache miss, never
+converted. The recorder section includes its
 quantized book as well as the complete integration state. The separate book
 section is reserved; the two existing book representations are
 validated by their consumers.

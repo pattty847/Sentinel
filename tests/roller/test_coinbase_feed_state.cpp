@@ -1,5 +1,7 @@
-// Pins every exported boundary in both checked-in Coinbase captures against
-// baa928cf, including the CBOR bytes used by anchors. Never regenerate on a port.
+// Pins every exported boundary in both checked-in Coinbase captures, including
+// the CBOR bytes used by anchors. Never regenerate on a port; regenerate only with
+// a deliberate state format change (last: Coinbase version 3 validator
+// state without routed receipt state).
 #include "roller/JournalFeed.hpp"
 #include "../support/TestPaths.hpp"
 #include <gtest/gtest.h>
@@ -32,7 +34,7 @@ TEST(CoinbaseFeedState, CapturedFixturesMatchBaseBytes) {
         const bool prefix = std::string_view(name) == "btc-prefix.rawl2";
         EXPECT_EQ(count, prefix ? 4143u : 44266u);
         EXPECT_EQ(hash.result().toHex().toStdString(), prefix
-            ? "5665eb61ed4d778216e812e4ca624c354af2d38746f8b6e2d4293739ba1e5158"
-            : "2c2d5adb2b574970e331f3f0ce96f0072a776e148c10fce4aaa47812908c9206");
+            ? "19d002be07e3bd1d69b0040a1d125188f5b95ced370571cb0828188096d341b4"
+            : "72fd1f22a49bb918fc881e810b9e285ee0a1faab7613fa0be427f5279dbff875");
     }
 }

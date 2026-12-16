@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "../support/TestPaths.hpp"
+#include "../support/SequencedWriter.hpp"
 
 #include "trading/AlgoBacktestAdapter.hpp"
 #include "trading/AvendellaMM.hpp"
@@ -533,7 +534,7 @@ TEST(BacktestCore, B3TransportGapsAndConnectionBoundaries) {
 TEST(BacktestCore, B4JournalFeedAggressorParity) {
     QTemporaryDir temp;
     {
-        capture::Writer writer(journalConfig(temp), journalMetadata());
+        testsupport::SequencedWriter writer(journalConfig(temp), journalMetadata());
         writer.append(journalRecord(JournalEpoch, capture::Kind::TransportUp));
         writer.append(journalRecord(JournalEpoch + 123, capture::Kind::Frame, tradesFrame("p1", JournalEpoch + 123)));
         writer.append(journalRecord(JournalEpoch + 124, capture::Kind::Frame, tradesFrame("p2", JournalEpoch + 124, "SELL", true)));

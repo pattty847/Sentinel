@@ -1,5 +1,6 @@
 #include "roller/CandleRestore.hpp"
 #include "../support/TestPaths.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "roller/JournalFeed.hpp"
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
@@ -43,6 +44,7 @@ json tradeJson(int64_t exchangeRel, const std::string& id, double price) {
 struct Journal {
     capture::WriterConfig config;
     std::unique_ptr<capture::Writer> writer;
+    testsupport::SequenceStamp stamp;
     int64_t steady = 0;
     uint64_t connection = 1;
     explicit Journal(const fs::path& root) {
@@ -54,7 +56,7 @@ struct Journal {
     void append(int64_t rel, capture::Kind kind, std::string payload) {
         // Steady time advances per record so clock regressions keep a valid file.
         steady += 100'000'000;
-        writer->append({kind, {(Epoch + rel) * 1'000'000, steady}, connection, std::move(payload)});
+        writer->append(stamp({kind, {(Epoch + rel) * 1'000'000, steady}, connection, std::move(payload)}));
     }
     void heartbeat(int64_t rel) { append(rel, capture::Kind::Frame, "{\"channel\":\"heartbeats\"}"); }
     void trades(int64_t rel, const std::vector<json>& list) {
@@ -262,6 +264,88 @@ TEST(CandleRestore, SelectsTheNewestFileOpenedBeforeTheCutoff) {
     Reference ref(temp.root());
     ref.until(through);
     expectRestoreEquals(*restore, ref.aggregator);
+}
+
+// Review 3 major 2 for the candle restore: the first record of its start file
+// is a trade that skips a sequence number. Candles come only from trades, so a
+// fresh start there is exact from that frame on: the window equals continuous
+// replay (the warm-up trade itself is outside the window).
+TEST(CandleRestore, AFreshStartAtAGapStillRebuildsTheContinuousWindow) {
+    Temp temp;
+    {
+        Journal j(temp.root());
+        j.append(0, capture::Kind::TransportUp, "{}");
+        for (int64_t t = Minute; t < 29 * Hour; t += Minute) {
+            if (t == 27 * Hour) {
+                j.append(t, capture::Kind::Frame,
+                         json{{"channel", "market_trades"}, {"sequence_num", j.stamp.peek(j.connection) + 3},
+                              {"events", json::array({{{"type", "update"},
+                                                       {"trades", json::array({tradeJson(t - 150, "gap", 100)})}}})}}
+                             .dump());
+                continue;
+            }
+            j.heartbeat(t);
+        }
+        const int64_t h = 29 * Hour;
+        j.heartbeat(h);
+        for (int64_t t = h + Second; t < h + 50 * Minute; t += Second) {
+            j.heartbeat(t);
+            if (t % (3 * Second) == 0) j.trade(t + 10, std::to_string(t), double(100 + (t / Second) % 11));
+        }
+    }
+    const auto through = positionAt(temp.root(), 29 * Hour + 50 * Minute);
+    std::string failure;
+    auto in = input(temp.root(), through);
+    in.failure = &failure;
+    const auto restore = rebuildCandles(in);
+    ASSERT_TRUE(restore.has_value()) << failure;
+    ASSERT_EQ(restore->startFile, 27u);
+    Reference ref(temp.root());
+    ref.until(through);
+    expectRestoreEquals(*restore, ref.aggregator);
+}
+
+// Review 4 major 1 for the candle restore: the start file opens on a lifecycle
+// marker and an unsequenced frame, then silence past the cutoff; the first
+// frame after it is a sequence gap. Continuous replay rejects that frame's
+// trade, so the read must prime from the last sequenced frame before the start
+// file (JournalFeed::enterTrades) instead of taking the gap as a baseline.
+TEST(CandleRestore, AStartFileThatDoesNotSettleBeforeTheCutoffPrimesFromEarlier) {
+    Temp temp;
+    const int64_t h = 29 * Hour;
+    {
+        Journal j(temp.root());
+        j.append(0, capture::Kind::TransportUp, "{}");
+        for (int64_t t = Minute; t < 27 * Hour; t += Minute) j.heartbeat(t);
+        j.append(27 * Hour, capture::Kind::ResyncRequested, R"({"product":"BTC-USD","reason":"level2 silent"})");
+        j.steady += 100'000'000; // an unsequenced frame: written past the stamp
+        j.writer->append({capture::Kind::Frame, {(Epoch + 27 * Hour + 1) * 1'000'000, j.steady}, j.connection,
+                          R"({"channel":"heartbeats"})"});
+        j.append(h + 30 * Minute, capture::Kind::Frame,
+                 json{{"channel", "market_trades"}, {"sequence_num", j.stamp.peek(j.connection) + 5},
+                      {"events", json::array({{{"type", "update"},
+                                               {"trades", json::array({tradeJson(h + 30 * Minute - 150, "gap", 500)})}}})}}
+                     .dump());
+        for (int64_t t = h + 30 * Minute + Second; t < h + 50 * Minute; t += Second) {
+            j.heartbeat(t);
+            if (t % (3 * Second) == 0) j.trade(t + 10, std::to_string(t), double(100 + (t / Second) % 11));
+        }
+    }
+    const auto through = positionAt(temp.root(), h + 50 * Minute);
+    std::string failure;
+    auto in = input(temp.root(), through);
+    in.failure = &failure;
+    const auto restore = rebuildCandles(in);
+    ASSERT_TRUE(restore.has_value()) << failure;
+    ASSERT_EQ(restore->startFile, 27u);
+    Reference ref(temp.root());
+    bool gapDelivered = false;
+    auto deliver = ref.feed.onTrade;
+    ref.feed.onTrade = [&](const Trade& t) { gapDelivered |= t.trade_id == "gap"; deliver(t); };
+    ref.until(through);
+    ASSERT_FALSE(gapDelivered); // continuous replay rejects the gap frame
+    expectRestoreEquals(*restore, ref.aggregator);
+    EXPECT_EQ(restore->tradeIds, ref.feed.tradeIds());
 }
 
 // A file whose header shows the clock already past the cutoff precedes the

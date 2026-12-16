@@ -392,11 +392,17 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
         values.hasHmc2 = true;
     } else {
         checkStop(stop);
-        std::optional<roller::JournalPos> start;
-        try { start = catalog.anchor(day, stop, options.afterAnchorRecordForTest); }
+        // A book consumer: the roller's own cold entry, so the grid comes from
+        // the snapshot the roller's book is first rebuilt from.
+        const auto cancelled = [&] {
+            if (options.afterAnchorRecordForTest) options.afterAnchorRecordForTest();
+            return stop.stop_requested();
+        };
+        std::optional<roller::JournalFeed::Entry> entry;
+        try { entry = roller::JournalFeed::coldEntry(catalog, day, cancelled); }
         catch (...) { checkStop(stop); throw; }
         checkStop(stop);
-        roller::JournalReader reader(catalog, start);
+        roller::JournalReader reader(catalog, entry ? std::optional(entry->from) : std::nullopt);
         roller::JournalFeed feed(symbol);
         roller::JournalRecord input;
         bool ready = false;
@@ -415,6 +421,7 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
                 ready = true;
             }
         };
+        if (entry && !feed.primeTo(reader, *entry, [&] { return stop.stop_requested(); })) checkStop(stop);
         while (!ready && reader.next(input)) {
             checkStop(stop);
             // Roller.cpp's normal Coinbase loop can wait indefinitely without
@@ -444,9 +451,13 @@ std::vector<flow::FlowBar> buildRun(const FlowStore::Options &options, const std
                                     int64_t timeframe = Minute, bool *partial = nullptr,
                                     const roller::JournalReader *catalog = nullptr) {
     checkStop(stop);
+    // A trade consumer starts fresh at its warm-up record and settles before
+    // the window (JournalFeed::tradeEntry).
     roller::JournalReader reader = catalog ? roller::JournalReader(*catalog, start) :
         roller::JournalReader(options.journalRoot, symbol, start);
     roller::JournalFeed feed(symbol);
+    if (!feed.enterTrades(reader, start, first, [&] { return stop.stop_requested(); }))
+        throw Cancelled{};
     flow::FlowBarBuilder builder(timeframe, scales.nativeTick, scales.priceScale, scales.baseScale, scales.quoteScale);
     int64_t firstReceive = INT64_MAX, lastReceive = 0;
     bool coverageLost = false;
@@ -1549,6 +1560,8 @@ FlowStore::TradeWindow FlowStore::readTrades(const std::string &symbol, int64_t 
         } catch (const NotReady&) { result.partial = true; }
         roller::JournalReader reader(*catalog, *start);
         roller::JournalFeed feed(symbol);
+        if (!feed.enterTrades(reader, *start, from, [&] { return stop.stop_requested(); }))
+            throw Cancelled{};
         std::optional<int64_t> firstGapMs;
         feed.onInvalid = [&](int64_t ms, const std::string&) {
             if (ms > from && ms < to + TradeTail) {

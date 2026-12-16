@@ -57,6 +57,15 @@ target_link_libraries(test_coinbase_feed_state PRIVATE sentinel_core GTest::gtes
 add_test(NAME CoinbaseFeedStateTests COMMAND test_coinbase_feed_state)
 set_tests_properties(CoinbaseFeedStateTests PROPERTIES LABELS "roller" TIMEOUT 120)
 
+add_executable(test_sequence_continuity test_sequence_continuity.cpp AnchorResumeCheck.cpp)
+target_link_libraries(test_sequence_continuity PRIVATE sentinel_core capture_legacy_v2_fixture GTest::gtest_main Qt6::Core)
+add_test(NAME SequenceContinuityTests COMMAND test_sequence_continuity)
+set_tests_properties(SequenceContinuityTests PROPERTIES LABELS "roller;capture" TIMEOUT 120)
+
+# The byte gate's anchor check on real days (scripts/dev/roll-byte-compare.py; read-only, not a ctest).
+add_executable(anchor_resume_check anchor_resume_check.cpp AnchorResumeCheck.cpp)
+target_link_libraries(anchor_resume_check PRIVATE sentinel_core Qt6::Core)
+
 add_executable(test_kalshi_feed test_kalshi_feed.cpp)
 target_link_libraries(test_kalshi_feed PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
 add_test(NAME KalshiFeedTests COMMAND test_kalshi_feed)

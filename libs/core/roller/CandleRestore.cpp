@@ -79,6 +79,7 @@ struct Plan {
     const Inventory& inv;
     std::map<int64_t, int> caps;
     std::function<bool(const JournalPos&)> beyond;
+    int64_t fenceMs = INT64_MIN; // the first bar that matters (the read's cutoff)
 };
 
 void countRegression(Read& read, int64_t& maxSeenMs, int64_t ms, const std::string& product) {
@@ -106,7 +107,13 @@ std::optional<Read> readFrom(const Plan& plan, size_t start) {
     const auto& file = plan.inv.files[start];
     out.seedMs = file.openedMs - kLagMs;
     aggregator.seedJournalFloor(in.product, out.seedMs, in.timeframesMs);
-    JournalReader reader(in.root, in.product, JournalPos{in.product, file.run, file.firstBlock, 0});
+    // Candles come only from trades: a fresh feed at the start file settles
+    // before the cutoff (JournalFeed::tradeEntry); records it primes before the
+    // start file reach neither the aggregator nor the counts.
+    const JournalPos first{in.product, file.run, file.firstBlock, 0};
+    JournalReader reader(in.root, in.product, first);
+    if (!feed.enterTrades(reader, first, plan.fenceMs, [&] { return in.stopping && in.stopping->load(); }))
+        return std::nullopt;
     JournalRecord r;
     int64_t maxSeenMs = INT64_MIN;
     for (;;) {
@@ -248,7 +255,7 @@ std::optional<CandleRestore> rebuild(const CandleRestoreInput& in, Clock::time_p
     for (size_t i = 0; i < start; ++i) aheadMs = std::max(aheadMs, inv->files[i].openedMs);
     if (aheadMs > cutoffMs && aheadMs > inv->files[start].openedMs)
         throw Failure("clock regression beyond the file cap");
-    Plan plan{in, *inv, in.historyBars, in.beyond ? in.beyond : defaultBeyond(*inv, in.through)};
+    Plan plan{in, *inv, in.historyBars, in.beyond ? in.beyond : defaultBeyond(*inv, in.through), cutoffMs};
     for (const int64_t tf : in.timeframesMs) {
         const int64_t covered = openBarTimeframe(tf) ? out.throughMs - cutoffMs : windowMs + kRestoreLeadInMs;
         const int need = static_cast<int>(covered / tf + 2);

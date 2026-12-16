@@ -316,7 +316,7 @@ TEST(KalshiRoll, MidnightAnchorAndOldJournalSnapshotHaveIdenticalNextDayBytes) {
     EXPECT_EQ(anchored["days"][0]["anchorBoundaryMs"], midnight);
     EXPECT_EQ(hmcFiles(o.outputRoot), expected);
     o.outputRoot = root / "fallback"; o.journalRoot = root / "raw"; o.useAnchors = o.writeAnchors = false;
-    EXPECT_TRUE(inventory.anchor(midnight));
+    EXPECT_TRUE(JournalFeed::coldEntry(inventory, midnight));
     roll(o); EXPECT_EQ(hmcFiles(o.outputRoot), expected);
 }
 
@@ -385,11 +385,12 @@ TEST(KalshiRoll, JournalAnchorSearchAcrossHoursRunsAndForeignSnapshots) {
         writer.close();
     }
     JournalReader reader(root, A);
-    EXPECT_FALSE(reader.anchor(Epoch));
-    const auto old = reader.anchor(Epoch + Day);
+    const auto anchor = [&](const auto& c, int64_t t) { const auto e = JournalFeed::coldEntry(c, t); return e ? std::optional<JournalPos>(e->at) : std::nullopt; };
+    EXPECT_FALSE(JournalFeed::coldEntry(reader, Epoch));
+    const auto old = anchor(reader, Epoch + Day);
     ASSERT_TRUE(old); EXPECT_EQ(old->run, reader.files().front().run);
     JournalReader selected(root, A, old); JournalRecord record;
     ASSERT_TRUE(selected.next(record)); EXPECT_EQ(record.record.time.systemNs / 1'000'000, Epoch + 4 * 3'600'000);
-    const auto newer = reader.anchor(Epoch + Day + 3'600'000);
+    const auto newer = anchor(reader, Epoch + Day + 3'600'000);
     ASSERT_TRUE(newer); EXPECT_EQ(newer->run, reader.files().back().run);
 }

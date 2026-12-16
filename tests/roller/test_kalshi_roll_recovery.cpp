@@ -71,7 +71,7 @@ std::map<std::string,std::string> files(const fs::path& root, const std::string&
 }
 void oneRun(const fs::path& root, const json& h, bool coinbase = false) {
     capture::Writer writer(config(root),h);
-    const auto book = coinbase ? json{{"channel","l2_data"},
+    const auto book = coinbase ? json{{"channel","l2_data"},{"sequence_num",0},
         {"events",json::array({{{"type","snapshot"},{"product_id",Product},
             {"updates",json::array({{{"side","bid"},{"price_level","0.55"},{"new_quantity","10"}},
                                    {{"side","offer"},{"price_level","0.65"},{"new_quantity","10"}}})}}})}} : snapshot();

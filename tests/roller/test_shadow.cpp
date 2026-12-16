@@ -7,6 +7,7 @@
 #include "Crc32.hpp"
 #include "roller/CandleRestore.hpp"
 #include "roller/ShadowRoller.hpp"
+#include "../support/SequencedWriter.hpp"
 #include "servermodel/ChunkService.hpp"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -184,7 +185,7 @@ struct ShadowTest : testing::Test {
       std::make_unique<metrics::MetricsRegistry>();
   std::unique_ptr<metrics::MetricsRegistry> fanoutMetrics;
   std::unique_ptr<capture::CaptureFanout> fanout;
-  std::unique_ptr<capture::Writer> writer;
+  std::unique_ptr<testsupport::SequencedWriter> writer;
   std::unique_ptr<ShadowRoller> shadow;
   ShadowConfig cfg;
   std::mutex mutex;
@@ -249,7 +250,16 @@ struct ShadowTest : testing::Test {
       if (fanout && publish)
         fanout->publish(0, e);
     };
-    writer = std::make_unique<capture::Writer>(c, metadata);
+    writer = std::make_unique<testsupport::SequencedWriter>(c, metadata);
+  }
+  // A fan-out packet that is not (yet) durable continues the writer's
+  // sequence; consecutive packets continue each other.
+  testsupport::SequenceStamp liveStamp;
+  uint64_t liveBase = UINT64_MAX;
+  std::string liveFrame(capture::Record r) {
+    const auto durableNext = writer->next().peek(r.connection);
+    if (durableNext != liveBase) { liveStamp = writer->next(); liveBase = durableNext; }
+    return frame(liveStamp(std::move(r)));
   }
   void initial(int seconds = 63) {
     writer->append(record(0, snapshot()));
@@ -752,7 +762,7 @@ TEST_F(ShadowTest, IndependentProductsShareRootWithTheirOwnGrids) {
   wc.root = QString::fromStdString(cfg.journalRoot);
   wc.symbol = "ETH-USD";
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(1, e); };
-  capture::Writer eth(wc, meta("ETH-USD"));
+  testsupport::SequencedWriter eth(wc, meta("ETH-USD"));
   eth.append(record(0, snapshot("ETH-USD")));
   for (int t = 1; t <= 63; ++t)
     eth.append(record(t * 1000));
@@ -1045,7 +1055,7 @@ TEST(ShadowOracle, SnapshotFallbackPastEndPreservesDeterministicOutput) {
   capture::WriterConfig config;
   config.root = QString::fromStdString((root / "raw").string());
   config.fsyncBlocks = 0;
-  capture::Writer writer(config, meta());
+  testsupport::SequencedWriter writer(config, meta());
   writer.append(record(0, snapshot()));
   writer.flush();
   const fs::path originalSnapshot = writer.currentPath().toStdString();
@@ -1072,7 +1082,7 @@ TEST(ShadowOracle, SnapshotFallbackPastEndPreservesDeterministicOutput) {
   ASSERT_TRUE(fs::remove(originalSnapshot)); // synthetic QTemporaryDir input only
   ASSERT_GT(fs::remove_all(oracle / Product / "anchors"), 0u);
   JournalReader remaining(root / "raw", Product);
-  ASSERT_FALSE(remaining.anchor(Epoch));
+  ASSERT_FALSE(JournalFeed::coldEntry(remaining, Epoch));
   JournalFeed feed(Product);
   std::optional<int64_t> firstSnapshotMs;
   feed.onSnapshot = [&](int64_t, int64_t local, auto) { firstSnapshotMs = local; };
@@ -1398,7 +1408,7 @@ TEST_F(ShadowTest, LeadPublishesProvisionalRecordBeforeItsDurableMarker) {
   EXPECT_FALSE(livePublishedRow(100500));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   ASSERT_TRUE(eventually([&] { return livePublishedRow(100500); }));
   EXPECT_EQ(count(), 64); // durable-only history
   shadow.reset();
@@ -1911,7 +1921,7 @@ TEST_F(ShadowTest, RetractRebuildsLiveMinuteFromDurableState) {
   ASSERT_TRUE(eventually([&] { return count() == 64 && forks() == 1; }));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   ASSERT_TRUE(eventually([&] { return livePublishedRow(100500); }));
   fanout->publish(0, {capture::JournalEventKind::Retract,
                       durable.runId,
@@ -1947,9 +1957,9 @@ TEST_F(ShadowTest, RetractAcrossMinuteWithdrawsBeforeRebuilding) {
   ASSERT_TRUE(eventually([&] { return count() == 64 && forks() == 1; }));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
-                      durable.block + 1, 1, true, frame(record(121000))});
+                      durable.block + 1, 1, true, liveFrame(record(121000))});
   ASSERT_TRUE(eventually([&] { return liveBucket(Epoch + 120000); }));
   fanout->publish(0, {capture::JournalEventKind::Retract,
                       durable.runId,
@@ -2066,9 +2076,9 @@ TEST_F(ShadowTest, WithdrawnRecoverySnapshotLeavesLiveServiceSubscribers) {
       {{"side", "offer"}, {"price_level", "100500"}, {"new_quantity", "7"}});
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(170000, recovery.dump()))});
+                      liveFrame(record(170000, recovery.dump()))});
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
-                      durable.block + 1, 1, true, frame(record(181000))});
+                      durable.block + 1, 1, true, liveFrame(record(181000))});
   ASSERT_TRUE(eventually(
       [&] { return edgeShows(*existing); })); // option C: shown early
   fanout->publish(0, {capture::JournalEventKind::Retract,
@@ -2192,9 +2202,9 @@ TEST_F(ShadowTest, RestartWithdrawalWithZeroCachedFinalsReachesSubscriber) {
       {{"side", "offer"}, {"price_level", "100500"}, {"new_quantity", "7"}});
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(190000, recovery.dump()))});
+                      liveFrame(record(190000, recovery.dump()))});
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
-                      durable.block + 1, 1, true, frame(record(195000))});
+                      durable.block + 1, 1, true, liveFrame(record(195000))});
   ASSERT_TRUE(eventually([&] { return edgeShows(*existing); }));
   fanout->publish(0, {capture::JournalEventKind::Retract,
                       durable.runId,
@@ -2273,7 +2283,7 @@ TEST_F(ShadowTest, ServingReadinessNeedsEveryProductHealthyAtOnce) {
   wc.root = QString::fromStdString(cfg.journalRoot);
   wc.symbol = "ETH-USD";
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(1, e); };
-  capture::Writer eth(wc, meta("ETH-USD"));
+  testsupport::SequencedWriter eth(wc, meta("ETH-USD"));
   eth.append(record(0, snapshot("ETH-USD")));
   for (int t = 1; t <= 125; ++t)
     eth.append(record(t * 1000));
@@ -2356,7 +2366,7 @@ TEST_F(ShadowTest, DisconnectRebuildsLiveFromDurableState) {
   ASSERT_TRUE(eventually([&] { return count() == 64 && forks() == 1; }));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   ASSERT_TRUE(eventually([&] { return livePublishedRow(100500); }));
   fanout.reset(); // EOF
   for (int t = 64; t <= 125; ++t)
@@ -2422,7 +2432,7 @@ TEST_F(ShadowTest, ListedProductWithoutJournalIsRefusedWithoutWorker) {
     capture::WriterConfig ac;
     ac.root = QString::fromStdString(adaRaw.string());
     ac.symbol = "ADA-USD";
-    capture::Writer ada(ac, meta("ADA-USD"));
+    testsupport::SequencedWriter ada(ac, meta("ADA-USD"));
     ada.append(record(0, snapshot("ADA-USD")));
     for (int t = 1; t <= 3720; ++t)
       ada.append(record(t * 1000));
@@ -2439,7 +2449,7 @@ TEST_F(ShadowTest, ListedProductWithoutJournalIsRefusedWithoutWorker) {
   wc.root = QString::fromStdString(cfg.journalRoot);
   wc.symbol = "ETH-USD";
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(1, e); };
-  capture::Writer eth(wc, meta("ETH-USD"));
+  testsupport::SequencedWriter eth(wc, meta("ETH-USD"));
   eth.append(record(0, snapshot("ETH-USD")));
   for (int t = 1; t <= 63; ++t)
     eth.append(record(t * 1000));
@@ -2614,7 +2624,7 @@ TEST_F(ShadowTest, MidnightRotationKeepsHistoryAndLiveForTwoProducts) {
   bc.fsyncBlocks = ec.fsyncBlocks = 1;
   bc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(0, e); };
   ec.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(1, e); };
-  capture::Writer btc(bc, meta()), eth(ec, meta("ETH-USD"));
+  testsupport::SequencedWriter btc(bc, meta()), eth(ec, meta("ETH-USD"));
   const int64_t Day = 86400000, from = Day - 120000;
   // Day-2 anchor replay re-applies 23:58..: served watermarks must not regress.
   std::atomic<int64_t> newest{0}, servedDuringReplay{INT64_MAX};
@@ -2697,7 +2707,7 @@ TEST_F(ShadowTest, LowPriceProductLiveAndHistoryRowsBelowHalfACent) {
   wc.symbol = "PEPE-USD";
   wc.fsyncBlocks = 1;
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(0, e); };
-  capture::Writer pepe(wc, pepeMeta());
+  testsupport::SequencedWriter pepe(wc, pepeMeta());
   pepe.append(record(0, pepeSnapshot()));
   for (int t = 1; t <= 63; ++t)
     pepe.append(record(t * 1000));
@@ -2753,7 +2763,7 @@ TEST_F(ShadowTest, ServingRollerReplacesPrimaryRecorderForNonDefaultProduct) {
   wc.symbol = "PEPE-USD";
   wc.fsyncBlocks = 1;
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(0, e); };
-  capture::Writer pepe(wc, pepeMeta());
+  testsupport::SequencedWriter pepe(wc, pepeMeta());
   pepe.append(record(0, pepeSnapshot()));
   for (int t = 1; t <= 63; ++t)
     pepe.append(record(t * 1000));
@@ -3110,7 +3120,7 @@ TEST_F(ShadowTest, JournalTapRetractInvalidatesThenReseedsDurableState) {
   ASSERT_TRUE(eventually([&] { return modelCount("snapshot") == 1; }));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   ASSERT_TRUE(eventually([&] {
     return updateAt(100500, 7) != std::string::npos;
   }));
@@ -3131,7 +3141,7 @@ TEST_F(ShadowTest, JournalTapDisconnectInvalidatesThenReseedsDurableState) {
   ASSERT_TRUE(eventually([&] { return modelCount("snapshot") == 1; }));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   ASSERT_TRUE(eventually([&] {
     return updateAt(100500, 7) != std::string::npos;
   }));
@@ -3139,7 +3149,7 @@ TEST_F(ShadowTest, JournalTapDisconnectInvalidatesThenReseedsDurableState) {
   // Larger than the client budget: the fan-out sends "disconnect" and closes.
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 1, true,
-                      frame(record(64001, std::string(128 * 1024, ' ')))});
+                      liveFrame(record(64001, std::string(128 * 1024, ' ')))});
   // Withdraw both from the ring, so the reconnect resumes at the durable tip.
   fanout->publish(0, {capture::JournalEventKind::Retract, durable.runId,
                       durable.block, durable.record, true, {}});
@@ -3158,7 +3168,7 @@ TEST_F(ShadowTest, JournalTapEofInvalidatesThenReseedsDurableState) {
   ASSERT_TRUE(eventually([&] { return modelCount("snapshot") == 1; }));
   fanout->publish(0, {capture::JournalEventKind::Record, durable.runId,
                       durable.block + 1, 0, true,
-                      frame(record(64000, offer("100500", "7")))});
+                      liveFrame(record(64000, offer("100500", "7")))});
   ASSERT_TRUE(eventually([&] {
     return updateAt(100500, 7) != std::string::npos;
   }));
@@ -3276,7 +3286,7 @@ TEST_F(ShadowTest, JournalTapMidnightReseedsOnceWithoutInvalidation) {
   bc.fsyncBlocks = ec.fsyncBlocks = 1;
   bc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(0, e); };
   ec.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(1, e); };
-  capture::Writer btc(bc, meta()), eth(ec, meta("ETH-USD"));
+  testsupport::SequencedWriter btc(bc, meta()), eth(ec, meta("ETH-USD"));
   const int64_t Day = 86400000, from = Day - 120000;
   const auto append = [&](int64_t t0, int64_t t1) {
     for (auto t = t0; t <= t1; t += 1000) {
@@ -3568,14 +3578,14 @@ TEST_F(ShadowTest, DISABLED_JournalTapCatchupCostSevenProducts) {
   capture::FanoutConfig fc;
   fc.socketPath = QString::fromStdString(cfg.socketPath);
   fanout = std::make_unique<capture::CaptureFanout>(fc, products, *fanoutMetrics, [](const auto &) {});
-  std::vector<std::unique_ptr<capture::Writer>> writers;
+  std::vector<std::unique_ptr<testsupport::SequencedWriter>> writers;
   for (size_t i = 0; i < products.size(); ++i) {
     capture::WriterConfig wc;
     wc.root = QString::fromStdString(cfg.journalRoot);
     wc.symbol = products[i];
     wc.fsyncBlocks = 0;
     wc.onJournal = [this, i](const capture::JournalEvent &e) { fanout->publish(i, e); };
-    writers.push_back(std::make_unique<capture::Writer>(wc, meta(products[i])));
+    writers.push_back(std::make_unique<testsupport::SequencedWriter>(wc, meta(products[i])));
     auto &w = *writers.back();
     w.append(record(0, snapshot(products[i])));
     for (int r = 1; r < records; ++r) {
@@ -3664,7 +3674,7 @@ std::string pepeLevel(const std::string &side, const std::string &price,
 }
 struct JournalServer {
   ShadowTest &t;
-  std::unique_ptr<capture::Writer> pepe;
+  std::unique_ptr<testsupport::SequencedWriter> pepe;
   struct Cwd {
     QString old = QDir::currentPath();
     ~Cwd() { QDir::setCurrent(old); }
@@ -3698,7 +3708,7 @@ struct JournalServer {
       if (t.fanout)
         t.fanout->publish(0, e);
     };
-    pepe = std::make_unique<capture::Writer>(wc, pepeMeta());
+    pepe = std::make_unique<testsupport::SequencedWriter>(wc, pepeMeta());
     pepe->append(record(0, pepeSnapshot()));
     for (int s = 1; s <= 63; ++s)
       pepe->append(record(s * 1000));
@@ -3797,7 +3807,7 @@ TEST_F(ShadowTest, StalledRollerWorkerDoesNotBlockOtherProductModelAndLiveDelive
   wc.root = QString::fromStdString(cfg.journalRoot);
   wc.fsyncBlocks = 1;
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(1, e); };
-  capture::Writer btc(wc, meta());
+  testsupport::SequencedWriter btc(wc, meta());
   btc.append(record(0, snapshot()));
   for (int t = 1; t <= 63; ++t) btc.append(record(t * 1000));
   btc.close();
@@ -3971,7 +3981,7 @@ TEST_F(ShadowTest, JournalLiveFeedServerRecoversAfterCaptureStopsAndRestarts) {
   wc.symbol = "PEPE-USD";
   wc.fsyncBlocks = 1;
   wc.onJournal = [&](const capture::JournalEvent &e) { fanout->publish(0, e); };
-  s.pepe = std::make_unique<capture::Writer>(wc, pepeMeta());
+  s.pepe = std::make_unique<testsupport::SequencedWriter>(wc, pepeMeta());
   const auto before = s.books.size();
   s.pepe->append(lifecycle(65000, capture::Kind::TransportUp));
   s.pepe->append(record(66000, pepeSnapshot()));
@@ -4328,7 +4338,7 @@ std::string priceOf(int i) {
 }
 // A capture reconnect: transport down/up, a book snapshot and a market_trades
 // snapshot repeating the given trades.
-void resend(capture::Writer &w, int64_t ms, const std::vector<json> &list) {
+void resend(testsupport::SequencedWriter &w, int64_t ms, const std::vector<json> &list) {
   w.append(lifecycle(ms, capture::Kind::TransportDown));
   w.append(lifecycle(ms, capture::Kind::TransportUp));
   w.append(record(ms, pepeSnapshot()));
@@ -4628,7 +4638,7 @@ TEST_F(ShadowTest, RetryLimitLeavesOtherProductConsuming) {
   capture::WriterConfig wc;
   wc.root = QString::fromStdString(cfg.journalRoot); wc.symbol = "ETH-USD";
   wc.onJournal = [&](const auto& e) { fanout->publish(1, e); };
-  capture::Writer eth(wc, meta("ETH-USD"));
+  testsupport::SequencedWriter eth(wc, meta("ETH-USD"));
   initial();
   eth.append(record(0, snapshot("ETH-USD")));
   for (int t = 1; t <= 63; ++t) eth.append(record(t*1000));
