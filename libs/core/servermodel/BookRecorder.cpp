@@ -715,9 +715,8 @@ struct BookRecorder::Impl {
                 r->bidRowHi = r->askRowHi = hi;
                 r->entries.reserve(layer.rows.size());
                 for (const auto &[k, row] : layer.rows) {
-                    const auto integral = s.observing
-                        ? std::fma(row.size, static_cast<RecorderFloat>(s.clock - row.last), row.integral)
-                        : row.integral;
+                    // Provisional (wire-only) value: deliberately unfused, as before, so the deployed live view is unchanged.
+                    const auto integral = row.integral + (s.observing ? row.size * (s.clock - row.last) : 0);
                     if (k.first >= lo && k.first <= hi && (integral > 0 || row.peak > 0))
                         r->entries.push_back({k.first, k.second,
                             encode(integral / r->observedMs, cfg.sizeScale, r->flags),
