@@ -650,3 +650,8 @@ if(APPLE AND EXISTS /usr/lib/libgmalloc.dylib)
     set_tests_properties(HeatmapDensityTeardownGuardMalloc PROPERTIES LABELS "render;heatmap" TIMEOUT 300
         ENVIRONMENT "DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib")
 endif()
+
+add_executable(test_SketchLab test_SketchLab.cpp)
+target_link_libraries(test_SketchLab PRIVATE GTest::gtest sketch_lab_lib Qt6::Test)
+add_test(NAME SketchLabTests COMMAND test_SketchLab)
+set_tests_properties(SketchLabTests PROPERTIES TIMEOUT 30 LABELS "render;fast" ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
