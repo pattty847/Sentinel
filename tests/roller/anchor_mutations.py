@@ -30,7 +30,7 @@ MUTATIONS = [
      'l.hourMinutes.push_back(std::move(out));',
      '', 'RecorderState.SyntheticContinuationPreservesEveryFieldAndOutput'),
     ("lossless floating point", RECORDER,
-     'std::setprecision(std::numeric_limits<long double>::max_digits10)',
+     'std::setprecision(std::numeric_limits<RecorderFloat>::max_digits10)',
      'std::setprecision(6)', 'RecorderState.AccumulatorsRoundTripWithoutRounding'),
     ("envelope clock offset", RECORDER,
      'j.at("offset").get_to(v.offset);',
