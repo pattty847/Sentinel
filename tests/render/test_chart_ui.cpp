@@ -2622,6 +2622,64 @@ TEST(ChartShell, AxisGuttersHaveSinglePixelSolidDividers) {
     EXPECT_EQ(QQmlProperty::read(corner, "border.color").value<QColor>(), QColor::fromRgbF(1, 1, 1, .3));
 }
 
+TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view.resize(960,640);
+    view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view.status(),QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+    new QuickTabChain(&view);
+    auto* canvas=view.rootObject()->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    auto* panel=view.rootObject()->findChild<QQuickItem*>("drawingPicker");
+    ASSERT_TRUE(canvas && panel);
+    auto* editor=qobject_cast<chart::DrawingEditor*>(canvas->view()->drawings());
+    ASSERT_TRUE(editor);
+    canvas->setActiveSymbol("BTC-USD");
+    canvas->view()->controller().flags().markPriceKnown();
+    canvas->view()->setViewport(epoch,epoch+60*60000,99900,100300);
+    view.show();
+    view.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view,kHangMs));
+    ASSERT_TRUE(QTest::qWaitFor([&]{return canvas->currentTimeAxisMapping().valid;},kHangMs));
+    auto send=[&](QEvent::Type type,QPointF at,quint64 t) {
+        QMouseEvent e(type,at,at,type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,Qt::NoModifier);
+        e.setTimestamp(t);
+        QCoreApplication::sendEvent(canvas,&e);
+    };
+    send(QEvent::MouseButtonPress,{140,105},1000);
+    send(QEvent::MouseMove,{220,160},1320);
+    send(QEvent::MouseButtonRelease,{335,260},1360);
+    ASSERT_TRUE(QTest::qWaitFor([&]{return panel->isVisible();},kHangMs));
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    EXPECT_EQ(panel->size(),QSizeF(300,136));
+    const auto position=panel->position();
+    auto click=[&](QPointF at){QTest::mouseClick(&view,Qt::LeftButton,{},panel->mapToScene(at).toPoint());};
+    click({95,110});
+    EXPECT_EQ(editor->state()["color"].toInt(),3);
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    const auto tool=editor->state()["tool"].toInt();
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_NE(editor->state()["tool"].toInt(),tool);
+    EXPECT_EQ(panel->position(),position);
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    QTest::keyClick(&view,Qt::Key_Backtab);
+    EXPECT_EQ(editor->state()["tool"].toInt(),tool);
+    QTest::mouseMove(&view,panel->mapToScene({90,60}).toPoint());
+    QCoreApplication::processEvents();
+    const auto remaining=editor->remaining();
+    QTest::qWait(100);
+    EXPECT_DOUBLE_EQ(editor->remaining(),remaining);
+    click({250,22});
+    EXPECT_FALSE(panel->isVisible());
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_FALSE(canvas->hasActiveFocus());
+    canvas->setHeatmapService(nullptr);
+}
+
 TEST(ChartShell, PaperPositionTagFormatsSizeAndHidesOffscreenControls) {
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);

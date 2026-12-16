@@ -1,0 +1,151 @@
+#include "drawing/ChartDrawing.hpp"
+#include <QLineF>
+#include <algorithm>
+
+namespace chart {
+void DrawingMailbox::Book::apply(const Change& change,bool forward) {
+    const auto& value=forward ? change.after : change.before;
+    auto it=marks.begin()+change.index;
+    if (!value) marks.erase(it);
+    else if (change.before && change.after) *it=*value;
+    else marks.insert(it,*value);
+}
+
+void DrawingMailbox::Book::push(Change change) {
+    if (change.before==change.after) return;
+    apply(change,true);
+    history.resize(cursor);
+    history.push_back(std::move(change));
+    if (history.size()>64) history.pop_front();
+    cursor=history.size();
+}
+
+void DrawingMailbox::select(const QString& symbol) {
+    endDrag(true);
+    accept();
+    book=symbol.isEmpty() ? nullptr : &symbols[symbol];
+    active=book ? &book->marks : nullptr;
+    camera=pressCamera={};
+    preview.clear();
+    ++revision;
+}
+
+size_t DrawingMailbox::indexOf(uint64_t id) const {
+    auto it=std::find_if(active->begin(),active->end(),[&](const auto& mark){return mark.id==id;});
+    return size_t(it-active->begin());
+}
+
+void DrawingMailbox::finishStroke() {
+    accept();
+    if (book && camera.valid && pressCamera.valid && preview.size()>1) {
+        auto drawing=recognizeDrawing(preview,pressCamera);
+        if (!drawing.segments.empty()) {
+            drawing.id=next_++;
+            drawing.color=color_;
+            draft=std::move(drawing);
+        }
+    }
+    preview.clear();
+    ++revision;
+}
+
+void DrawingMailbox::discard() {
+    drag_.reset();
+    draft.reset();
+    editing=false;
+    ++revision;
+}
+
+void DrawingMailbox::accept() {
+    if (!draft) return;
+    endDrag(true);
+    const auto i=editing ? indexOf(draft->id) : active->size();
+    if (!editing) book->push({i,{},*draft});
+    else if (i<active->size()) book->push({i,active->at(i),*draft});
+    color_=draft->color;
+    discard();
+}
+
+bool DrawingMailbox::remove() {
+    if (!draft || draft->locked || dragging()) return false;
+    if (editing) {
+        const auto i=indexOf(draft->id);
+        if (i<active->size()) book->push({i,active->at(i),{}});
+    }
+    discard();
+    return true;
+}
+
+bool DrawingMailbox::undo() {
+    if (draft) { discard(); return true; }
+    if (!book || !book->cursor) return false;
+    book->apply(book->history[--book->cursor],false);
+    ++revision;
+    return true;
+}
+
+bool DrawingMailbox::redo() {
+    if (draft || !book || book->cursor==book->history.size()) return false;
+    book->apply(book->history[book->cursor++],true);
+    ++revision;
+    return true;
+}
+
+uint64_t DrawingMailbox::hit(QPointF at) const {
+    if (draft && drawingHit(*draft,camera,at)) return draft->id;
+    if (active) for (auto it=active->rbegin();it!=active->rend();++it) {
+        if (draft && draft->id==it->id) continue;
+        if (drawingHit(*it,camera,at)) return it->id;
+    }
+    return 0;
+}
+
+void DrawingMailbox::edit(uint64_t id) {
+    accept();
+    if (!id || !active) return;
+    auto i=indexOf(id);
+    if (i>=active->size()) return;
+    draft=active->at(i);
+    editing=true;
+    ++revision;
+}
+
+bool DrawingMailbox::startDrag(QPointF at) {
+    if (!draft || draft->locked || !camera.valid) return false;
+    const auto h=drawingHandles(*draft,camera);
+    int handle=-1;
+    double distance=9;
+    for (int i=0;i<h.count;++i) {
+        const double d=QLineF(at,h.points[i]).length();
+        if (d<=distance) { handle=i; distance=d; }
+    }
+    if (handle<0 && (!editing || hit(at)!=draft->id)) return false;
+    drag_=Drag{*draft,at,drawingWorld(camera,at),handle};
+    return true;
+}
+
+void DrawingMailbox::dragTo(QPointF at) {
+    if (!drag_ || !camera.valid) return;
+    auto& drag=*drag_;
+    if (!drag.moved && QLineF(at,drag.press).length()<=2) return;
+    drag.moved=true;
+    const auto delta=drawingWorld(camera,at)-drag.world;
+    const auto a=drag.start.a, z=drag.start.z;
+    switch (drag.handle) {
+    case 0: draft->a=a+delta; break;
+    case 1: draft->z=z+delta; break;
+    case 2: draft->a.setY(a.y()+delta.y()); draft->z.setX(z.x()+delta.x()); break;
+    case 3: draft->a.setX(a.x()+delta.x()); draft->z.setY(z.y()+delta.y()); break;
+    default: draft->a=a+delta; draft->z=z+delta; break;
+    }
+    draft->rebuild();
+    ++revision;
+}
+
+void DrawingMailbox::endDrag(bool cancel) {
+    if (!drag_) return;
+    if (cancel) draft=std::move(drag_->start);
+    drag_.reset();
+    ++revision;
+}
+}

@@ -27,6 +27,8 @@ bool QuickTabChain::eventFilter(QObject *watched, QEvent *event) {
     if (key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) return false;
     const bool backward = key->key() == Qt::Key_Backtab || (key->key() == Qt::Key_Tab && (key->modifiers() & Qt::ShiftModifier));
     if (!backward && key->key() != Qt::Key_Tab) return false;
+    if (auto* active=m_window->activeFocusItem(); active && active->property("drawingDraftActive").toBool())
+        return false;
     const auto chain = items(m_window);
     if (chain.isEmpty()) return false;
     // The control holding focus, or its nearest ancestor in the chain.

@@ -1,5 +1,6 @@
 #pragma once
 #include "Recording.hpp"
+#include "drawing/PickerPolicy.hpp"
 #include <memory>
 #include "render/TimeAxisMapping.hpp"
 #include <QPointF>
@@ -79,14 +80,4 @@ private:
     std::optional<Mark> pending_;
 };
 
-class Countdown {
-public:
-    void begin(int ms) { total_ = remaining_ = ms; paused_ = false; }
-    void pause(bool value) { paused_ = value; }
-    bool advance(int elapsedMs);
-    double fraction() const { return double(remaining_)/total_; }
-private:
-    int total_ = 1, remaining_ = 0;
-    bool paused_ = false;
-};
 } // namespace sketch

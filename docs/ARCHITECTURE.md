@@ -118,14 +118,22 @@ The main chart and Sketch Lab use the same stroke recognizer and hold-versus-pan
 pixels before starting a pan. A stationary 300 ms hold shows a cue. Pointer event timestamps
 distinguish a delayed pan from a drawing. Each sample is mapped into the camera at press
 time so the preview follows live market motion. The recognizer fits in that same coordinate
-system at release. Drawing waits for the selected symbol’s price to be seeded. The drawing
-mailbox keeps time and price pairs per active
-chart symbol in memory. Timeframe changes retain committed drawings. Switching symbols
-cancels an unfinished gesture. Escape cancels and the focused chart accepts Undo.
+system at release. Drawing waits for the selected symbol’s price to be seeded.
+
+The drawing mailbox owns per-symbol, in-memory objects keyed by stable IDs. Canonical
+time/price anchors and source samples generate geometry for both picking and rendering.
+A draft overlays a committed object until accepted. New drawings auto-accept after six
+active seconds. Reopened edits have no timer. The chart-owned editor exposes compact
+controls through `view.drawings`, pauses on hover and inactivity, and keeps favorites for
+the session. An ordinary drag pans unless it starts on an unlocked handle or a reopened
+drawing. An interruption restores the pre-drag draft. Switching symbols accepts the
+previous draft, while changing timeframe keeps the draft open. Undo cancels an open
+draft first. Each symbol has its own bounded undo/redo history of 64 changes.
 
 The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
-the GUI is blocked. It projects the stored segments through the same frame mapping as
-candles, with a lazy, reusable triangle mesh below price, ladder and text overlays.
+the GUI is blocked. It projects through the same frame mapping as candles and reuses a
+single colored triangle mesh below price, ladder and text overlays. It clips each path
+before subdividing dashes and carries the stroke phase across connected segments.
 
 ## Rendering pipeline
 

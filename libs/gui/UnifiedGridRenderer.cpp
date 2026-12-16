@@ -76,7 +76,7 @@ UnifiedGridRenderer::UnifiedGridRenderer(QQuickItem *parent)
   setAcceptHoverEvents(false); // Reduce event capture
   connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow* w) { bindWindow(w); });
   init();
-  m_qml.view.bind(*m_view, *m_heatmapPort);
+  m_qml.view.bind(*m_view, *m_heatmapPort, &m_layers.input->editor);
   m_qml.debug.bind(m_layers, m_frames.published, getViewState());
   m_look.tradesAboveCandlesSource = [this] { return m_bubbles.tradesAboveCandles(); };
   bindZoomGlide();

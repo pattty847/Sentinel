@@ -267,27 +267,11 @@ void Board::clearPickerOverlap(const Mark& mark) {
     QPainterPathStroker pen;
     pen.setWidth(6);
     const auto stroke=pen.createStroke(g.path);
-    auto score=[&](QRect r) {
-        auto hits=[&](const QList<QRect>& boxes) {
-            return std::count_if(boxes.begin(),boxes.end(),[&](QRect box){ return r.intersects(box); });
-        };
-        const bool touches=stroke.intersects(r) || (g.closed && g.path.intersects(r)) ||
+    picker_->move(pickerPosition(area,preferred,avoid,handles,labels,[&](QRect r){
+        return stroke.intersects(r) || (g.closed && g.path.intersects(r)) ||
             g.fill.intersects(r) || g.target.intersects(r) || g.stop.intersects(r) ||
             g.histogram.intersects(r) || g.buy.intersects(r) || g.sell.intersects(r);
-        const auto overlap=touches ? r.intersected(avoid) : QRect();
-        return std::tuple{hits(handles),hits(labels),overlap.width()*overlap.height(),
-                          (r.topLeft()-preferred.topLeft()).manhattanLength()};
-    };
-    auto best=preferred;
-    const int w=best.width(), h=best.height();
-    for (int x : {preferred.x(),avoid.left()-w,avoid.right()+1}) {
-        for (int y : {preferred.y(),avoid.top()-h,avoid.bottom()+1}) {
-            QRect candidate(std::clamp(x,area.left(),area.right()-w+1),
-                            std::clamp(y,area.top(),area.bottom()-h+1),w,h);
-            if (score(candidate)<score(best)) best=candidate;
-        }
-    }
-    picker_->move(best.topLeft());
+    }));
 }
 
 void Board::paintUnderlay(QPainter& p) {

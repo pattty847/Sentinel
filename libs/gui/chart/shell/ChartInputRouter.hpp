@@ -1,5 +1,5 @@
 #pragma once
-#include "drawing/ChartDrawing.hpp"
+#include "drawing/DrawingEditor.hpp"
 #include <QElapsedTimer>
 #include <QTimer>
 
@@ -14,6 +14,7 @@ namespace chart {
 class ChartInputRouter {
 public:
     ChartInputRouter(QQuickItem&, ChartViewController&, DrawingMailbox&);
+    DrawingEditor editor;
     bool route(QEvent*);
     void select(const QString& symbol);
     void cancelDrawing();

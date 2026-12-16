@@ -1,0 +1,56 @@
+#pragma once
+#include "drawing/ChartDrawing.hpp"
+#include "drawing/PickerPolicy.hpp"
+#include <QObject>
+#include <QElapsedTimer>
+#include <QTimer>
+#include <QVariantMap>
+
+class QQuickItem;
+class QKeyEvent;
+namespace chart {
+
+QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint);
+
+class DrawingEditor final : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
+    Q_PROPERTY(double remaining READ remaining NOTIFY clockChanged)
+    Q_PROPERTY(QRect panel READ panel NOTIFY panelChanged)
+public:
+    DrawingEditor(QQuickItem&,DrawingMailbox&);
+    QVariantMap state() const;
+    QRect panel() const { return panel_; }
+    double remaining() const { return box_.draft && !box_.editing ? countdown_.fraction() : -1.; }
+    Q_INVOKABLE void invoke(const QString& command,int value=-1);
+    Q_INVOKABLE void hover(bool on);
+    void interrupted(bool inactive);
+    void pointer(bool down);
+    void sync(QPoint at,bool reset);
+    void refresh();
+    bool key(QKeyEvent&);
+    void tick();
+    void advanceTime(int elapsed);
+signals:
+    void changed();
+    void clockChanged();
+    void panelChanged();
+private:
+    void position();
+    void pause();
+    void choose(DrawingTool);
+    QQuickItem& item_;
+    DrawingMailbox& box_;
+    QTimer timer_;
+    QElapsedTimer elapsed_;
+    sketch::Countdown countdown_;
+    uint64_t timedId_=0;
+    bool resized_=false;
+    bool hover_=false, inactive_=false, pointer_=false;
+    QPoint anchor_;
+    QRect panel_;
+    QPointF lastA_, lastZ_;
+    QSize size_;
+    int favorites_=0;
+};
+}

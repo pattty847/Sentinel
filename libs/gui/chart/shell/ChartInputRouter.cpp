@@ -18,7 +18,7 @@ using sketch::Intent;
 constexpr int drawHoldMs = 300;
 
 ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, DrawingMailbox& drawings)
-    : drawings_(drawings), item_(item), view_(view) {
+    : editor(item,drawings), drawings_(drawings), item_(item), view_(view) {
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
     // The timer may run before queued mouse events. Show the cue without
@@ -34,6 +34,7 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
 void ChartInputRouter::select(const QString& symbol) {
     cancel();
     drawings_.select(symbol);
+    editor.refresh();
 }
 
 bool ChartInputRouter::canDraw() const {
@@ -49,6 +50,11 @@ void ChartInputRouter::cancel() {
     const bool pan = intent_.state() == Intent::Pan;
     intent_.cancel();
     if (pan) view_.commands().endPanAt();
+    if (drawings_.dragging()) {
+        drawings_.endDrag(true);
+        editor.refresh();
+    }
+    editor.pointer(false);
     clearPreview();
 }
 
@@ -61,20 +67,23 @@ void ChartInputRouter::clearPreview() {
 }
 
 bool ChartInputRouter::route(QEvent* e) {
-    if (e->type()==QEvent::UngrabMouse || e->type()==QEvent::WindowDeactivate || e->type()==QEvent::Hide)
+    switch (e->type()) {
+    case QEvent::WindowDeactivate: case QEvent::Hide:
+        editor.interrupted(true);
         cancel();
-    if (e->type()==QEvent::KeyPress && item_.hasActiveFocus()) {
-        auto* key = static_cast<QKeyEvent*>(e);
-        if (key->key()==Qt::Key_Escape && intent_.state()!=Intent::Idle) {
-            cancel();
-            return true;
-        }
-        if (key->matches(QKeySequence::Undo) && intent_.state()==Intent::Idle && drawings_.undo()) {
-            update();
-            return true;
-        }
+        break;
+    case QEvent::Show: case QEvent::WindowActivate: editor.interrupted(false); break;
+    case QEvent::UngrabMouse: cancel(); break;
+    case QEvent::NativeGesture: cancelDrawing(); break;
+    case QEvent::KeyPress: {
+        if (!item_.hasActiveFocus()) break;
+        auto& key=*static_cast<QKeyEvent*>(e);
+        if (intent_.state()==Intent::Idle && !drawings_.dragging()) return editor.key(key);
+        if (key.key()==Qt::Key_Escape) { cancel(); return true; }
+        break;
     }
-    if (e->type()==QEvent::NativeGesture) cancelDrawing();
+    default: break;
+    }
     return nativeGesture(e);
 }
 
@@ -85,6 +94,13 @@ void ChartInputRouter::mousePress(QMouseEvent* event) {
     }
     cancel();
     origin_ = event->position();
+    editor.pointer(true);
+    if (!view_.flags().reseedPrice && drawings_.startDrag(origin_)) {
+        item_.forceActiveFocus(Qt::MouseFocusReason);
+        editor.refresh();
+        event->accept();
+        return;
+    }
     pressTimestamp_ = event->timestamp();
     drawings_.pressCamera = view_.flags().reseedPrice ? TimeAxisMapping{} : drawings_.camera;
     elapsed_.start();
@@ -123,6 +139,7 @@ void ChartInputRouter::advance(const QMouseEvent& event) {
         return;
     }
     if (!canDraw()) { cancel(); return; }
+    if (drawings_.draft) { drawings_.accept(); editor.refresh(); }
     if (drawings_.preview.empty()) {
         item_.forceActiveFocus(Qt::MouseFocusReason);
         sample(origin_);
@@ -132,16 +149,28 @@ void ChartInputRouter::advance(const QMouseEvent& event) {
 }
 
 void ChartInputRouter::mouseMove(QMouseEvent* event) {
-    advance(*event);
+    if (drawings_.dragging()) { drawings_.dragTo(event->position()); update(); }
+    else advance(*event);
     event->accept();
 }
 
 void ChartInputRouter::mouseRelease(QMouseEvent* event) {
     if (event->button()!=Qt::LeftButton) return;
-    if (intent_.state()!=Intent::Pan) advance(*event);
-    if (intent_.state()==Intent::Draw) {
-        drawings_.commit();
-        update();
+    const auto at=event->position();
+    if (drawings_.dragging()) {
+        drawings_.dragTo(at);
+        drawings_.endDrag(false);
+        editor.sync(at.toPoint(),false);
+    } else {
+        if (intent_.state()!=Intent::Pan) advance(*event);
+        if (intent_.state()==Intent::Draw) {
+            drawings_.finishStroke();
+            editor.sync(at.toPoint(),true);
+        } else if (intent_.state()==Intent::Pending && canDraw()) {
+            drawings_.edit(drawings_.hit(at));
+            if (drawings_.draft) item_.forceActiveFocus(Qt::MouseFocusReason);
+            editor.sync(at.toPoint(),true);
+        }
     }
     cancel();
     event->accept();

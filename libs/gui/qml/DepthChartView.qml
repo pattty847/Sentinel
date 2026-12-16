@@ -206,6 +206,7 @@ Rectangle {
         UnifiedGridRenderer {
             id: unifiedGridRenderer
             objectName: "unifiedGridRenderer"
+            readonly property bool drawingDraftActive: !!view.drawings.state.open
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
@@ -226,6 +227,11 @@ Rectangle {
             Component.onCompleted: {
                 root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
             }
+        }
+
+        DrawingPicker {
+            controller: unifiedGridRenderer.view.drawings
+            z: 20
         }
 
         CandlestickOverlayItem {

@@ -1,13 +1,14 @@
 #include "chart/layers/DrawingLayer.hpp"
 #include "chart/core/ChartFrame.hpp"
-#include <QSGFlatColorMaterial>
+#include <QSGVertexColorMaterial>
 #include <QSGGeometryNode>
 #include <algorithm>
 #include <cmath>
+#include <QLineF>
 
 namespace chart {
 namespace {
-using Vertex = QSGGeometry::Point2D;
+using Vertex = QSGGeometry::ColoredPoint2D;
 
 // Clip in doubles before the float conversion. A timeframe switch can put
 // the original endpoints many screens beyond either edge of the price pane.
@@ -29,56 +30,94 @@ bool clip(QPointF& a, QPointF& b, const QRectF& area) {
     return true;
 }
 
-void segment(Vertex*& v, QPointF a, QPointF b, const QRectF& area) {
-    const auto d = b-a;
-    const double length = std::hypot(d.x(),d.y());
-    if (!std::isfinite(length) || length < .001) return;
-    if (!clip(a,b,area)) return;
-    const QPointF normal(-d.y()/length,d.x()/length);
-    for (auto p : {a-normal,a+normal,b-normal,b-normal,a+normal,b+normal}) {
-        v->set(float(std::clamp(p.x(),area.left(),area.right())),
-               float(std::clamp(p.y(),area.top(),area.bottom())));
-        ++v;
+struct Mesh {
+    Vertex* vertices;
+    int capacity;
+    QRectF area;
+    int used = 0;
+    unsigned color = drawingColors[0];
+    double radius = 1;
+    void vertex(QPointF p) {
+        if (used<capacity)
+            vertices[used].set(float(std::clamp(p.x(),area.left(),area.right())),
+                               float(std::clamp(p.y(),area.top(),area.bottom())),
+                               color>>16,(color>>8)&255,color&255,255);
+        ++used;
     }
-}
-
-int draw(Vertex* start, const DrawingMailbox& box, const QRectF& area) {
-    auto* v = start;
-    const auto project = [&](QPointF p) {
-        return QPointF(box.camera.timeToScreenX(p.x()),box.camera.priceToScreenY(p.y()));
-    };
-    if (area.isEmpty()) return 0;
-    if (box.active && box.camera.valid) {
-        for (const auto& drawing : *box.active) {
-            const auto& points = drawing.segments;
-            for (size_t i=1; i<points.size(); i+=2)
-                segment(v,project(points[i-1]),project(points[i]),area);
+    void quad(QPointF a,QPointF b,QPointF normal) {
+        for (auto p : {a-normal,a+normal,b-normal,b-normal,a+normal,b+normal}) vertex(p);
+    }
+    double line(QPointF a,QPointF b,bool dashed=false,double phase=0) {
+        const auto d=b-a;
+        const double length=std::hypot(d.x(),d.y());
+        if (!std::isfinite(length) || length<.001) return phase;
+        const auto unit=d/length;
+        const QPointF normal(-unit.y()*radius,unit.x()*radius);
+        const auto start=a;
+        const double next=std::fmod(phase+length,12.);
+        if (!clip(a,b,area)) return next;
+        if (!dashed) { quad(a,b,normal); return next; }
+        const double offset=std::fmod(phase+QLineF(start,a).length(),12.);
+        const double span=QLineF(a,b).length();
+        for (double t=-offset;t<span;t+=12) {
+            if (t+7>0) quad(a+unit*std::max(0.,t),a+unit*std::min(span,t+7),normal);
+        }
+        return next;
+    }
+    void disc(QPointF center,double r) {
+        static constexpr double k=.7071067811865476;
+        constexpr QPointF ring[]={{1,0},{k,k},{0,1},{-k,k},{-1,0},{-k,-k},{0,-1},{k,-k},{1,0}};
+        for (int i=0;i<8;++i) {
+            vertex(center); vertex(center+r*ring[i]); vertex(center+r*ring[i+1]);
         }
     }
-    if (box.camera.valid && !box.preview.empty()) {
-        auto prev = box.fromPress(box.preview.front().pos);
+    void mark(const Drawing& d,const TimeAxisMapping& camera,bool selected) {
+        color=drawingColors[d.color];
+        radius=d.heavy ? 2. : 1.;
+        const auto& points=d.segments;
+        double phase=0;
+        for (size_t i=1;i<points.size();i+=2) {
+            if (i>1 && points[i-1]!=points[i-2]) phase=0;
+            phase=line(projectDrawing(camera,points[i-1]),projectDrawing(camera,points[i]),d.dashed,phase);
+        }
+        if (!selected) return;
+        const auto handles=drawingHandles(d,camera);
+        for (int i=0;i<handles.count;++i) {
+            const auto p=handles.points[i];
+            if (!area.contains(p)) continue;
+            color=drawingColors[d.color]; disc(p,5);
+            color=0x101419; disc(p,3);
+        }
+    }
+    int draw(const DrawingMailbox& box) {
+        if (!box.camera.valid || area.isEmpty()) return 0;
+        if (box.active) for (const auto& d : *box.active)
+            if (!box.draft || d.id!=box.draft->id) mark(d,box.camera,false);
+        if (box.draft) mark(*box.draft,box.camera,true);
+        if (box.preview.empty()) return used;
+        color=drawingColors[0]; radius=1;
+        auto prev=box.fromPress(box.preview.front().pos);
         if (box.preview.size()==1) {
-            segment(v,prev-QPointF(6,0),prev+QPointF(6,0),area);
-            segment(v,prev-QPointF(0,6),prev+QPointF(0,6),area);
+            line(prev-QPointF(6,0),prev+QPointF(6,0));
+            line(prev-QPointF(0,6),prev+QPointF(0,6));
         }
         for (const auto& sample : box.preview) {
-            const auto next = box.fromPress(sample.pos);
-            segment(v,prev,next,area);
-            prev = next;
+            const auto next=box.fromPress(sample.pos);
+            line(prev,next);
+            prev=next;
         }
+        return used;
     }
-    return int(v-start);
-}
+};
 }
 
 QSGNode* DrawingLayer::createContainer() {
-    if (mailbox.preview.empty() && (!mailbox.active || mailbox.active->empty())) return nullptr;
+    if (!mailbox.draft && mailbox.preview.empty() && (!mailbox.active || mailbox.active->empty())) return nullptr;
     mesh_ = new QSGGeometryNode;
-    auto* material = new QSGFlatColorMaterial;
-    material->setColor(QColor(255,196,106));
+    auto* material = new QSGVertexColorMaterial;
     mesh_->setMaterial(material);
     mesh_->setFlag(QSGNode::OwnsMaterial);
-    auto* geom = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 0);
+    auto* geom = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0);
     geom->setDrawingMode(QSGGeometry::DrawTriangles);
     geom->setVertexDataPattern(QSGGeometry::DynamicPattern);
     mesh_->setGeometry(geom);
@@ -99,23 +138,22 @@ void DrawingLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&) {
     if (!mesh_ || (capacity_ && unchanged && revision_ == mailbox.revision && visible_ == frame.context.itemBounds)) return;
     visible_ = frame.context.itemBounds;
     revision_ = mailbox.revision;
-    size_t segments = std::max<size_t>(2,mailbox.preview.size());
-    if (mailbox.active)
-        for (const auto& d : *mailbox.active) segments += d.segments.size()/2;
-    auto* geom = mesh_->geometry();
-    if (segments*6 > size_t(capacity_)) {
-        capacity_ = std::max(capacity_*2,int(segments*6));
+    auto* geom=mesh_->geometry();
+    auto* vertices=geom->vertexDataAsColoredPoint2D();
+    const int used=Mesh{vertices,capacity_,visible_}.draw(mailbox);
+    if (std::max(6,used)>capacity_) {
+        capacity_=std::max({capacity_*2,used,192});
         geom->allocate(capacity_);
+        vertices=geom->vertexDataAsColoredPoint2D();
+        Mesh{vertices,capacity_,visible_}.draw(mailbox);
     }
-    auto* vertices = geom->vertexDataAsPoint2D();
-    const auto used = draw(vertices,mailbox,visible_);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     geom->setVertexCount(std::max(used,6));
     const int total = geom->vertexCount();
 #else
     const int total = capacity_;
 #endif
-    for (int i=used; i<total; ++i) vertices[i].set(0,0);
+    for (int i=used; i<total; ++i) vertices[i].set(0,0,0,0,0,0);
     geom->markVertexDataDirty();
     mesh_->markDirty(QSGNode::DirtyGeometry);
 }

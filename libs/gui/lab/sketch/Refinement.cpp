@@ -230,9 +230,4 @@ void Sheet::redo() {
     if (canRedo()) { ++index_; ++revision_; }
 }
 
-bool Countdown::advance(int elapsedMs) {
-    if (paused_ || !remaining_) return false;
-    remaining_ = std::max(0,remaining_-std::max(0,elapsedMs));
-    return !remaining_;
-}
 } // namespace sketch
