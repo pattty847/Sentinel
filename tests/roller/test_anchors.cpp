@@ -181,7 +181,7 @@ TEST(RecorderState, AccumulatorsRoundTripWithoutRounding) {
     const auto& rows=j.at("symbols").at("BTC-USD").at("layers").at(0).at("rows");
     bool checked=false;
     for (const auto& row:rows) if (!row.at(1).get<bool>()) {
-        EXPECT_EQ(std::stold(row.at(2).get<std::string>()),static_cast<long double>(quantity));
+        EXPECT_EQ(std::stod(row.at(2).get<std::string>()),quantity);
         checked=true;
     }
     EXPECT_TRUE(checked);

@@ -54,6 +54,17 @@ Writing tests:
 - A rule that protects code lives in a test that fails when it is broken; when no test can hold it, in a short
   comment at the top of the file (or above the function) it governs. There is no separate notes file.
 
+### Linux CI
+
+`.github/workflows/linux.yml` builds on Ubuntu 24.04 x86_64 for pushes to `main`, pull requests,
+and manual runs. It uses `scripts/setup/bootstrap-cloud.sh` and the `linux-cloud` preset, builds
+the capture and server binaries plus the test targets, then runs CTest suites labelled `core`,
+`marketdata`, `capture`, `roller`, `trading`, or `servermodel`, excluding `gpu` and `ui`.
+On green runs for `main` pushes and manual runs, the `sentinel-capture` and `sentinel-server` binaries are in
+the run's `sentinel-linux-x86_64` artifact on the GitHub Actions page for 14 days (pull-request and failed runs
+have none). They are build outputs, not a self-contained
+deployment package; install their runtime libraries on the target Linux host.
+
 ## Core identity
 
 - **Core stays free of GUI Qt** (QtCore is allowed: QObject/signals, QTimer, QByteArray, QString; no QtGui, QtQuick, QML or QSG in core)

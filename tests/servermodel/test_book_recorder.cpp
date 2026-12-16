@@ -1231,16 +1231,21 @@ TEST_F(RecorderTest, BaseCompatibilityBytes) {
     const auto fixtures = std::filesystem::path(testpaths::source("tests/servermodel/fixtures"));
     EXPECT_EQ(recorderBytes(Hmc2Store::filePath(c.root, rows[0].header, kEpoch)),
               recorderBytes(fixtures / "recorder-61ae1b08.hmc2"));
-    // Replay state deliberately rejects a different long-double representation.
+    // Recorder state uses binary64 on every platform and must match the Mac fixture.
     const auto golden = recorderBytes(fixtures / "recorder-61ae1b08-arm64.state");
     QTemporaryDir restoredRoot;
     c.root = restoredRoot.path().toStdString();
     auto restored = make(c);
-    if (std::numeric_limits<long double>::digits != 53 ||
-        std::numeric_limits<long double>::max_exponent != 1024) {
-        EXPECT_THROW(restored->importState(golden), std::runtime_error);
-        return;
-    }
+    auto incompatible = nlohmann::json::from_cbor(golden.begin(), golden.end() - 4);
+    incompatible["floatDigits"] = 54;
+    auto bad = nlohmann::json::to_cbor(incompatible);
+    ASSERT_EQ(bad.size(), golden.size() - 4);
+    size_t changedBytes = 0;
+    for (size_t i = 0; i < bad.size(); ++i) changedBytes += bad[i] != golden[i];
+    EXPECT_EQ(changedBytes, 1u);
+    const auto crc = sentinel::crc32(bad.data(), bad.size());
+    for (unsigned i = 0; i < 4; ++i) bad.push_back(uint8_t(crc >> (8 * i)));
+    EXPECT_THROW(restored->importState(bad), std::runtime_error);
     EXPECT_EQ(r->exportState(), golden);
     restored->importState(golden);
     EXPECT_EQ(restored->exportState(), golden);

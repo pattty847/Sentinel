@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <limits>
@@ -30,23 +32,25 @@ constexpr int64_t kMinute = 60'000, kHour = 3'600'000;
 // Reject unit mistakes before they can advance the integration clock.
 constexpr int64_t kMaxTime = kHmc2EndMs - 1;
 using Key = std::pair<int64_t, bool>;
+// Keep recorder arithmetic and exported state binary64 on every platform.
+using RecorderFloat = double;
 struct KeyHash {
     size_t operator()(const Key &k) const {
         return std::hash<int64_t>{}(k.first) ^ (k.second ? size_t{0x9e3779b9} : 0);
     }
 };
 struct Row {
-    long double size = 0, integral = 0, peak = 0;
+    RecorderFloat size = 0, integral = 0, peak = 0;
     int64_t last = 0;
     uint64_t touched = 0;
     // Nonzero price levels in this row. When it reaches 0 the size is exactly 0:
-    // a running sum of float deltas leaves residues (long double is double on
-    // arm64), which would keep phantom rows alive and flag underflow forever.
+    // a running sum of float deltas leaves residues, which would keep phantom
+    // rows alive and flag underflow forever.
     uint32_t levels = 0;
 };
 void accrue(Row &row, int64_t t) {
     if (t > row.last)
-        row.integral += row.size * (t - row.last);
+        row.integral = std::fma(row.size, static_cast<RecorderFloat>(t - row.last), row.integral);
     row.last = t;
 }
 struct Layer {
@@ -120,51 +124,50 @@ std::optional<double> bookMid(const Symbol& s, const RecorderConfig& cfg) {
                                      static_cast<double>(s.asks.begin()->first) / cfg.priceScale);
     return std::isfinite(mid) ? std::optional<double>{mid} : std::nullopt;
 }
-uint16_t encode(long double v, const SizeScale &scale, uint32_t &flags) {
+uint16_t encode(RecorderFloat v, const SizeScale &scale, uint32_t &flags) {
     if (v <= 0)
         return 0;
     if (v < scale.floor)
         flags |= kUnderflow;
-    return encodeSize(static_cast<double>(std::min(v, static_cast<long double>(std::numeric_limits<double>::max()))),
-                      scale);
+    return encodeSize(std::min(v, DBL_MAX), scale);
 }
 // Window tests use the row's lower price edge. Bounds cover zeros too: they are
 // the actual inclusion window, not the min/max of the nonzero entries.
 std::pair<int64_t, int64_t> bounds(double loMid, double hiMid, const LayerConfig &layer, double scale) {
     if (layer.absoluteRows) return {layer.absoluteRows->low, layer.absoluteRows->high};
-    const long double low = static_cast<long double>(loMid) * layer.lowFrac * scale / layer.rowTickUnits;
-    const long double high = static_cast<long double>(hiMid) * layer.highMult * scale / layer.rowTickUnits;
+    const RecorderFloat low = loMid * layer.lowFrac * scale / layer.rowTickUnits;
+    const RecorderFloat high = hiMid * layer.highMult * scale / layer.rowTickUnits;
     constexpr auto max = std::numeric_limits<int64_t>::max();
-    if (low >= 0x1p63L)
+    if (low >= 0x1p63)
         return {1, 0};
-    return {static_cast<int64_t>(std::ceil(std::max(0.0L, low))),
-            high >= 0x1p63L ? max : static_cast<int64_t>(std::floor(high))};
+    return {static_cast<int64_t>(std::ceil(std::max(0.0, low))),
+            high >= 0x1p63 ? max : static_cast<int64_t>(std::floor(high))};
 }
 bool covers(const Hmc2Record &r, const Key &k) {
     return k.second ? k.first >= r.askRowLo && k.first <= r.askRowHi : k.first >= r.bidRowLo && k.first <= r.bidRowHi;
 }
 
-// Versioned replay state is deliberately separate from HMC2. Long-double row
-// accumulators use classic-locale max_digits10 text, never a narrowing cast to
-// double. CBOR represents the remaining doubles/integers without loss.
+// Versioned replay state is deliberately separate from HMC2. Row accumulators
+// use classic-locale max_digits10 text. CBOR represents the remaining
+// doubles/integers without loss.
 using StateJson = nlohmann::json;
 constexpr size_t kMaxStateBytes = 128 * 1024 * 1024;
 void stateRequire(bool value, const char* reason) {
     if (!value) throw std::runtime_error(std::string("BookRecorder state: ") + reason);
 }
-std::string wideFloat(long double value) {
+std::string wideFloat(RecorderFloat value) {
     stateRequire(std::isfinite(value), "nonfinite accumulator");
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(std::numeric_limits<long double>::max_digits10) << value;
+    out << std::setprecision(std::numeric_limits<RecorderFloat>::max_digits10) << value;
     return out.str();
 }
-long double wideFloat(const StateJson& value) {
+RecorderFloat wideFloat(const StateJson& value) {
     const auto text = value.get<std::string>();
     stateRequire(text.size() <= 128, "oversize accumulator");
     std::istringstream in(text);
     in.imbue(std::locale::classic());
-    long double out = 0;
+    RecorderFloat out = 0;
     in >> out;
     stateRequire(!in.fail() && in.peek() == std::char_traits<char>::eof() && std::isfinite(out), "bad accumulator");
     return out;
@@ -712,6 +715,7 @@ struct BookRecorder::Impl {
                 r->bidRowHi = r->askRowHi = hi;
                 r->entries.reserve(layer.rows.size());
                 for (const auto &[k, row] : layer.rows) {
+                    // Provisional (wire-only) value: deliberately unfused, as before, so the deployed live view is unchanged.
                     const auto integral = row.integral + (s.observing ? row.size * (s.clock - row.last) : 0);
                     if (k.first >= lo && k.first <= hi && (integral > 0 || row.peak > 0))
                         r->entries.push_back({k.first, k.second,
@@ -857,7 +861,7 @@ struct BookRecorder::Impl {
         out.header.tfMs = kHour;
         // Config hash remains the originating minute policy for safe restart rebuilds.
         out.bucketStartMs = l.hour;
-        std::map<Key, std::pair<long double, double>> values;
+        std::map<Key, std::pair<RecorderFloat, double>> values;
         bool first = true;
         for (const auto &r : l.hourMinutes) {
             out.observedMs += r.observedMs;
@@ -882,7 +886,8 @@ struct BookRecorder::Impl {
             out.midClose = r.midClose;
             for (const auto &e : r.entries) {
                 auto &v = values[{e.row, e.isAsk}];
-                v.first += static_cast<long double>(decodeSize(e.twapCode, r.header.sizeScale)) * r.observedMs;
+                v.first = std::fma(static_cast<RecorderFloat>(decodeSize(e.twapCode, r.header.sizeScale)),
+                                   static_cast<RecorderFloat>(r.observedMs), v.first);
                 v.second = std::max(v.second, decodeSize(e.peakCode, r.header.sizeScale));
             }
         }
@@ -1056,7 +1061,7 @@ struct BookRecorder::Impl {
             auto &book = level.isBid ? s.bids : s.asks;
             const auto old = book.find(units);
             const double oldSize = old == book.end() ? 0 : old->second;
-            const long double delta = static_cast<long double>(level.size) - oldSize;
+            const RecorderFloat delta = static_cast<RecorderFloat>(level.size) - oldSize;
             if (delta == 0)
                 continue;
             const int levelDelta = (level.size > 0 ? 1 : 0) - (oldSize > 0 ? 1 : 0);
@@ -1081,7 +1086,7 @@ struct BookRecorder::Impl {
                     l.touched.push_back(&row);
                 }
                 row.levels = static_cast<uint32_t>(static_cast<int64_t>(row.levels) + levelDelta);
-                row.size = row.levels == 0 ? 0.0L : std::max(0.0L, row.size + delta);
+                row.size = row.levels == 0 ? 0.0 : std::max(0.0, row.size + delta);
             }
         }
         for (const auto &layer : s.layers) {
@@ -1297,8 +1302,8 @@ std::vector<uint8_t> BookRecorder::exportState() {
     auto& src = *impl_;
     if (src.diskErrors) return {}; // degraded recorder has no usable cache state
     StateJson j = {{"version",2},{"policy",statePolicy(src.cfg)},
-        {"floatDigits",std::numeric_limits<long double>::digits},
-        {"floatExponent",std::numeric_limits<long double>::max_exponent},
+        {"floatDigits",std::numeric_limits<RecorderFloat>::digits},
+        {"floatExponent",std::numeric_limits<RecorderFloat>::max_exponent},
         {"workerLocal",src.workerLocal},{"openFailureLogLocal",src.openFailureLogLocal},
         {"openFailuresSuppressed",src.openFailuresSuppressed},{"symbols",StateJson::object()},
         {"watermarks",StateJson::array()},
@@ -1326,8 +1331,8 @@ void BookRecorder::importState(const std::vector<uint8_t>& bytes) {
     finiteState(j);
     auto& dst = *impl_;
     stateRequire(j.at("version") == 2 && j.at("policy") == statePolicy(dst.cfg) &&
-        j.at("floatDigits") == std::numeric_limits<long double>::digits &&
-        j.at("floatExponent") == std::numeric_limits<long double>::max_exponent, "state version/policy/float mismatch");
+        j.at("floatDigits") == std::numeric_limits<RecorderFloat>::digits &&
+        j.at("floatExponent") == std::numeric_limits<RecorderFloat>::max_exponent, "state version/policy/float mismatch");
     // Construct and validate everything off to the side. No partially installed
     // state, callbacks or durable writes on any rejection path.
     std::map<std::string,std::unique_ptr<Symbol>> symbols;

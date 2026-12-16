@@ -295,7 +295,7 @@ private:
             hi = below;
         }
         if (hi <= lo) return false;
-        gapLo = std::max({lo, proven.lastEndAtOrBefore(hi - 1), m_fetched.lastEndAtOrBefore(hi - 1)});
+        gapLo = std::max<qint64>({lo, proven.lastEndAtOrBefore(hi - 1), m_fetched.lastEndAtOrBefore(hi - 1)});
         gapHi = hi;
         return true;
     }
@@ -305,8 +305,8 @@ private:
     qint64 knownStartBelow(const CandleCoverage& proven, qint64 ms) const {
         qint64 next = ms;
         if (proven.liveFromMs() > 0 && ms - 1 >= proven.liveFromMs()) next = proven.liveFromMs();
-        if (const auto* s = proven.spanContaining(ms - 1)) next = std::min(next, s->startMs);
-        if (const auto* s = m_fetched.spanContaining(ms - 1)) next = std::min(next, s->startMs);
+        if (const auto* s = proven.spanContaining(ms - 1)) next = std::min<qint64>(next, s->startMs);
+        if (const auto* s = m_fetched.spanContaining(ms - 1)) next = std::min<qint64>(next, s->startMs);
         return next < ms ? floorBucket(next) : ms;
     }
 

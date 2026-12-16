@@ -348,7 +348,8 @@ TEST_P(LiveEdgeTest, StartupDefaultToPersistedMinuteMatchesMinuteBootstrap) {
 
 TEST_P(LiveEdgeTest, PristineProvisionalTimeDoesNotExpressChosenColumns) {
     live.bootstrapGpuTimeView();
-    const auto beforeStart = view.getVisibleTimeStart(), beforeEnd = end();
+    const auto beforeStart = view.getVisibleTimeStart();
+    const auto beforeEnd = end();
     c.setTimeframe(2000);
     EXPECT_EQ(view.getVisibleTimeStart(), beforeStart);
     EXPECT_EQ(end(), beforeEnd);

@@ -773,9 +773,10 @@ TEST_F(FlowHistory, OldFailedHourDoesNotPinRecentBuiltWatermark) {
 TEST_F(FlowHistory, InvalidatedHourRollsBackBuiltThroughBeforeRebuildCompletes) {
     seed();
     ASSERT_EQ(store->sealedThroughMs("BTC-USD"), Epoch + Hour);
-    auto file = fs::recursive_directory_iterator(journal);
-    while (file->path().extension() != ".rawl2") ++file;
-    fs::last_write_time(file->path(), fs::last_write_time(file->path()) + std::chrono::seconds(2));
+    sentinel::roller::JournalReader sourceCatalog(journal, "BTC-USD");
+    ASSERT_FALSE(sourceCatalog.files().empty());
+    const auto source = sourceCatalog.files().front().path;
+    fs::last_write_time(source, fs::last_write_time(source) + std::chrono::seconds(2));
     failRebuild.store(true);
     EXPECT_EQ(store->runPass().failed, 1u);
     EXPECT_EQ(store->sealedThroughMs("BTC-USD"), Epoch);

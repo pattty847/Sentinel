@@ -20,8 +20,8 @@ There is no fixture-blessing environment variable or automatic rewrite path.
 - `recorder-61ae1b08-arm64.state` SHA-256:
   `cc79ad68d7576c7e3be59d9d91b72dedb448bedf984e71438925660162c1f54b`.
 
-The state fixture uses arm64 long double (53 mantissa bits, exponent limit 1024).
-Other representations must reject that fixture under the existing state contract;
-its byte pin and successful import are checked on matching representations. HMC2
+The state fixture uses binary64 accumulators (53 mantissa bits, exponent limit 1024).
+Its byte pin and successful import are checked on every platform; a different
+floating-point state representation is rejected by the importer. HMC2
 and config-hash checks run on all platforms. Compression bytes were captured with
 the project's linked zstd; a future codec/toolchain change needs explicit review.

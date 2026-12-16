@@ -1,0 +1,60 @@
+name: Linux build and headless tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.workflow }}-${{ github.ref }}
+  # Superseded PR runs are cancelled; runs on main always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Prepare dependency directory
+        run: |
+          sudo mkdir -p /opt/sentinel-deps
+          sudo chown "$USER" /opt/sentinel-deps
+
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: /opt/sentinel-deps
+          key: ${{ runner.os }}-${{ runner.arch }}-cloud-deps-${{ hashFiles('scripts/setup/bootstrap-cloud.sh') }}
+
+      - name: Bootstrap Linux dependencies
+        run: bash scripts/setup/bootstrap-cloud.sh
+
+      - name: Configure
+        run: cmake --preset linux-cloud
+
+      - name: Build binaries and tests
+        run: cmake --build --preset linux-cloud --parallel 4 -- -k 0
+
+      - name: Run headless core and service tests
+        run: >-
+          ctest --preset linux-cloud
+          -L '^(core|marketdata|capture|roller|trading|servermodel)$'
+          -LE '^(gpu|ui)$'
+          --no-tests=error --parallel 4
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: sentinel-linux-x86_64
+          path: |
+            build/linux-cloud/apps/sentinel-capture/sentinel-capture
+            build/linux-cloud/apps/sentinel-server/sentinel-server
+          if-no-files-found: error
+          retention-days: 14
