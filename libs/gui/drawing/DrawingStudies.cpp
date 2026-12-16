@@ -47,9 +47,22 @@ struct ProfileRows {
     void finish(StudyResult& out,int64_t from,int64_t end) const {
         const auto [lo,hi]=std::minmax_element(levels.begin(),levels.end());
         const int64_t first=lo->first, step=(hi->first-first)/128+1;
-        std::array<double,128> volumes{};
-        for (auto [row,volume]:levels) volumes[(row-first)/step]+=volume;
-        const auto peak=std::max_element(volumes.begin(),volumes.end());
+        // Kahan summation bounds accumulation error independently of how a
+        // band's volume was split across bars. Conversion from each native
+        // scale can still round, e.g. 3/10 versus 1/10 + 2/10.
+        std::array<double,128> volumes{}, correction{};
+        for (auto [row,volume]:levels) {
+            const auto i=(row-first)/step;
+            const double increment=volume-correction[i];
+            const double total=volumes[i]+increment;
+            correction[i]=(total-volumes[i])-increment;
+            volumes[i]=total;
+        }
+        const double maximum=*std::max_element(volumes.begin(),volumes.end());
+        // Compare every candidate to the same maximum, from low to high.
+        const double tolerance=8*std::numeric_limits<double>::epsilon()*maximum;
+        const auto peak=std::find_if(volumes.begin(),volumes.end(),
+                                     [&](double v){return maximum-v<=tolerance;});
         for (size_t i=0;i<volumes.size();++i) {
             if (!volumes[i]) continue;
             const double low=(double(first)+i*double(step))*tick;
@@ -58,7 +71,7 @@ struct ProfileRows {
                 out.bins.clear(); out.poc=-1; out.message="Invalid price grid"; return;
             }
             if (peak==volumes.begin()+i) out.poc=int(out.bins.size());
-            out.bins.emplace_back(from,low,(end-from)*volumes[i]/ *peak,high-low);
+            out.bins.emplace_back(from,low,(end-from)*volumes[i]/maximum,high-low);
         }
         out.message="POC "+QString::number(out.bins[out.poc].center().y(),'g',10);
     }

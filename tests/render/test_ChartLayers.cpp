@@ -512,6 +512,24 @@ TEST_F(FlowStudy, ScaledTotalsRequireEveryClosedBucketFromTheTrueAnchor) {
     EXPECT_TRUE(run().curve.empty());
 }
 
+TEST_F(FlowStudy, ProfilePeakPrefersLowerPriceForEqualSplitAndMixedScaleVolumes) {
+    mark.tool=chart::DrawingTool::Profile;
+    auto& first=bars.bars[2000].bar;
+    first.baseVolume=4; first.sellVol=3; first.buyVol=1;
+    first.rows={{0,3,0,1,0},{1,0,1,0,1}};
+    auto& next=bars.bars[4000].bar;
+    next.sellVol=0;
+    auto peak=[&](int64_t units,int64_t scale) {
+        next.baseScale=scale;
+        next.baseVolume=next.buyVol=units;
+        next.rows={{1,0,units,0,1}};
+        return run().poc;
+    };
+    EXPECT_EQ(peak(2,10),0); // 3/10 vs 1/10 + 2/10
+    EXPECT_EQ(peak(4,20),0);
+    EXPECT_EQ(peak(2000000000001,10000000000000),1);
+}
+
 TEST_F(FlowStudy, ProfileIncludesBothEndpointsGroupsRowsAndRejectsUnaccountedVolume) {
     mark.tool=chart::DrawingTool::Profile;
     std::swap(mark.a,mark.z);
