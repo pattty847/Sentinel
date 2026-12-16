@@ -8,8 +8,15 @@ Rectangle {
     required property var controller
     readonly property var dataState: controller.state
     readonly property var colors: ["#ffc46a","#8ac4ff","#66e2ba","#ff8578","#c4a4ff","#eef3fa"]
-    readonly property var names: ["Line","Rectangle","Ellipse","Retracement","Extension","Freehand"]
+    readonly property var names: ["Line","Rectangle","Ellipse","Retracement","Extension","Freehand","Long","Short"]
     readonly property var choices: dataState.options || []
+    readonly property bool paged: choices.length > 6
+    property int page: 0
+    readonly property var visibleChoices: paged ? choices.slice(page*5,page*5+5) : choices
+    onDataStateChanged: {
+        const options = dataState.options || []
+        page = options.length > 6 && options.indexOf(dataState.tool) >= 5 ? 1 : 0
+    }
     width: 300
     height: 136
     radius: 9
@@ -47,7 +54,10 @@ Rectangle {
         objectName: "drawing-" + command + (value < 0 ? "" : "-" + value)
         Accessible.name: label
         Accessible.role: Accessible.Button
-        Accessible.onPressAction: if (enabled) picker.controller.invoke(command,value)
+        Accessible.onPressAction: {
+            if (enabled && command==="page") picker.page = 1-picker.page
+            else if (enabled) picker.controller.invoke(command,value)
+        }
         ToolTip.visible: hit.containsMouse && !hit.dismissed && !noticeTimer.running
         ToolTip.text: label
         ToolTip.delay: 500
@@ -69,6 +79,11 @@ Rectangle {
                 ctx.beginPath()
                 function line(a,b,c,d) { ctx.moveTo(a,b); ctx.lineTo(c,d) }
                 switch (glyph) {
+                case "Long": case "Short":
+                    if (glyph==="Short") { ctx.translate(0,22); ctx.scale(1,-1) }
+                    line(3,13,19,13); line(11,19,11,3); line(6,8,11,3); line(11,3,16,8)
+                    line(5,19,17,19); break
+                case "page": line(4,11,18,11); line(13,6,18,11); line(18,11,13,16); break
                 case "Line": line(3,18,19,4); break
                 case "Rectangle": ctx.rect(3,5,16,12); break
                 case "Ellipse": ctx.ellipse(2,5,18,12); break
@@ -111,19 +126,22 @@ Rectangle {
             onExited: dismissed = false
             onClicked: {
                 dismissed = true
-                picker.controller.invoke(action.command,action.value)
+                if (action.command==="page") picker.page = 1-picker.page
+                else picker.controller.invoke(action.command,action.value)
             }
         }
     }
 
-    Row {
-        x: 6
-        y: 6
+    Item {
+        x: 6; y: 6; width: 194; height: 32
         Repeater {
-            model: picker.choices
+            model: picker.visibleChoices
             DrawingButton {
                 required property int modelData
-                width: Math.min(42,194/Math.max(1,picker.choices.length))
+                required property int index
+                x: index*width
+                width: picker.paged ? 32 : Math.min(42,194/Math.max(1,picker.choices.length))
+                tint: modelData===6 ? "#19c49a" : modelData===7 ? "#ff8578" : "#a9bfcc"
                 label: picker.names[modelData]
                 command: "choose"
                 value: modelData
@@ -131,6 +149,13 @@ Rectangle {
                 active: picker.dataState.tool===modelData
                 enabled: !picker.dataState.locked
             }
+        }
+        DrawingButton {
+            x: 160
+            visible: picker.paged
+            label: picker.page ? "Previous tools" : "More tools"
+            command: "page"; icon: command
+            rotation: picker.page ? 180 : 0
         }
     }
     Rectangle { x: 201; y: 11; width: 1; height: 22; color: "#283441" }
@@ -142,7 +167,7 @@ Rectangle {
     }
     Rectangle { x: 1; y: 45; width: 298; height: 1; color: "#252d38" }
     Row {
-        visible: !noticeTimer.running
+        visible: !noticeTimer.running && !picker.dataState.position
         x: 10; y: 48; height: 37
         Repeater {
             model: ["MOVE", "CHANGE", "SPAN"]
@@ -156,6 +181,30 @@ Rectangle {
                     text: [picker.dataState.move,picker.dataState.percent,picker.dataState.span][parent.index] || ""
                     color: "#edf3f8"; font.pixelSize: 12; font.family: "Menlo"
                     fontSizeMode: Text.HorizontalFit; minimumPixelSize: 9
+                }
+            }
+        }
+    }
+    Grid {
+        visible: !noticeTimer.running && !!picker.dataState.position
+        x: 9; y: 47; columns: 3
+        Repeater {
+            model: ["entry","target","stop","risk","ratio","span"]
+            Row {
+                required property string modelData
+                width: 94; height: 20; spacing: 3
+                Text {
+                    id: level
+                    text: parent.modelData==="ratio" ? "R:R" : parent.modelData.toUpperCase()
+                    font.pixelSize: 9; color: "#90a8b9"; height: 20
+                    verticalAlignment: Text.AlignVCenter
+                }
+                Text {
+                    width: 89-level.width; height: 20
+                    text: picker.dataState[parent.modelData] || ""
+                    font.pixelSize: 11; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 8
+                    verticalAlignment: Text.AlignVCenter
+                    color: parent.modelData==="target" ? "#66e2ba" : parent.modelData==="stop" ? "#ff8578" : "#edf3f8"
                 }
             }
         }
@@ -215,7 +264,7 @@ Rectangle {
         DrawingButton {
             command: "magnet"; icon: command
             active: !!picker.dataState.magnet
-            enabled: !picker.dataState.locked && picker.dataState.tool !== 5
+            enabled: !picker.dataState.locked && picker.dataState.tool !== 5 && !picker.dataState.position
             label: active ? "Turn off candle magnet" : "Snap to visible candle prices within 10 pixels"
         }
         DrawingButton { label: "Favorite tool"; command: "favorite"; icon: command; active: !!(picker.dataState.favorites & (1<<picker.dataState.tool)) }

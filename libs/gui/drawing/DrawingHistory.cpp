@@ -133,6 +133,17 @@ void DrawingMailbox::dragTo(QPointF at) {
     drag.moved=true;
     const auto delta=drawingWorld(camera,at)-drag.world;
     const auto a=drag.start.a, z=drag.start.z;
+    if (isPosition(draft->tool) && drag.handle>=0) {
+        auto entry=a, target=z;
+        double stop=drag.start.stop().y();
+        if (drag.handle==0) entry+=delta;
+        if (drag.handle==1) target+=delta;
+        if (drag.handle==2) { target.rx()+=delta.x(); stop+=delta.y(); }
+        if (!draft->setPosition(entry,target,stop)) return;
+        draft->rebuild();
+        ++revision;
+        return;
+    }
     switch (drag.handle) {
     case 0: draft->a=a+delta; break;
     case 1: draft->z=z+delta; break;

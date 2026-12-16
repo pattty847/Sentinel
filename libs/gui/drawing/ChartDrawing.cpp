@@ -19,11 +19,32 @@ QPointF DrawingMailbox::fromPress(sketch::Point p) const {
     return projectDrawing(camera,drawingWorld(pressCamera,{p.x,p.y}));
 }
 
+QPointF Drawing::stop() const {
+    return {z.x(),a.y()+(tool==Tool::Long ? -position->risk : position->risk)};
+}
+
+bool Drawing::setPosition(QPointF entry,QPointF target,double stopPrice) {
+    const int side=tool==Tool::Long ? 1 : -1;
+    const auto reward=side*(target.y()-entry.y()), risk=side*(entry.y()-stopPrice);
+    if (!(target.x()>entry.x() && reward>0 && risk>0) ||
+        !std::isfinite(target.x()-entry.x()) || !std::isfinite(reward) ||
+        !std::isfinite(risk) || !std::isfinite(reward/risk)) return false;
+    position=Position{entry-translation,target.x()-translation.x(),reward,risk};
+    a=entry;
+    z=target;
+    return true;
+}
+
 void Drawing::rebuild() {
     segments.clear();
     auto add=[&](QPointF from,QPointF to){segments.push_back(from); segments.push_back(to);};
     if (tool==Tool::Line) add(a,z);
-    else if (tool==Tool::Box) {
+    else if (isPosition(tool)) {
+        const auto c=stop();
+        const QPointF top(a.x(),z.y()), bottom(a.x(),c.y());
+        add(top,z); add(z,c); add(c,bottom); add(bottom,top);
+        add(a,{z.x(),a.y()});
+    } else if (tool==Tool::Box) {
         QPointF b(z.x(),a.y()), d(a.x(),z.y());
         add(a,b); add(b,z); add(z,d); add(d,a);
     } else if (tool==Tool::Ellipse) {
@@ -53,9 +74,23 @@ static std::pair<QPointF,QPointF> basis(const GestureSource& source,Tool tool) {
 
 void Drawing::choose(Tool next) {
     if (locked || std::find(source->options.begin(),source->options.end(),next)==source->options.end()) return;
-    const auto [start,end]=next!=Tool::Ink && resizedBounds ? *resizedBounds : basis(*source,next);
-    a=start+translation;
-    z=end+translation;
+    if (isPosition(next)) {
+        const double side=next==Tool::Long ? 1. : -1.;
+        if (!position) {
+            const auto [p,q]=resizedBounds.value_or(std::pair{source->upper,source->lower});
+            const double left=std::min(p.x(),q.x()), right=std::max(p.x(),q.x());
+            const double low=std::min(p.y(),q.y()), high=std::max(p.y(),q.y());
+            const double reward=high>low ? high-low : source->fallbackSpan.y();
+            position=Position{{left,side>0 ? low : high},right>left ? right : left+source->fallbackSpan.x(),
+                              reward,reward*.5};
+        }
+        a=position->entry+translation;
+        z={position->endTime+translation.x(),a.y()+side*position->reward};
+    } else {
+        const auto [start,end]=next!=Tool::Ink && resizedBounds ? *resizedBounds : basis(*source,next);
+        a=start+translation;
+        z=end+translation;
+    }
     if (tool!=next) magnet=false;
     tool=next;
     rebuild();
@@ -67,6 +102,7 @@ Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& cam
     auto source=std::make_shared<GestureSource>();
     auto world=[&](sketch::Point p){return drawingWorld(camera,{p.x,p.y});};
     for (const auto& sample : stroke) source->ink.push_back(world(sample.pos));
+    source->fallbackSpan=world({72,0})-world({0,48});
     source->first=source->ink.front();
     source->last=source->ink.back();
     const auto& box=fit.fit(sketch::Shape::Box).path;
@@ -92,6 +128,8 @@ Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& cam
     for (const auto& candidate : fit.ranked)
         if (candidate.eligible) offer(candidate.shape);
     add(Tool::Ink);
+    add(Tool::Long);
+    add(Tool::Short);
     Drawing result;
     result.source=source;
     result.choose(source->options.front());
@@ -104,11 +142,19 @@ DrawingHandles drawingHandles(const Drawing& d,const TimeAxisMapping& m) {
     auto a=projectDrawing(m,d.a), z=projectDrawing(m,d.z);
     h.points={a,z,QPointF(z.x(),a.y()),QPointF(a.x(),z.y())};
     h.count=d.tool==Tool::Line ? 2 : 4;
+    if (isPosition(d.tool)) {
+        h.points[2]=projectDrawing(m,d.stop());
+        h.count=3;
+    }
     return h;
 }
 
 bool drawingHit(const Drawing& d,const TimeAxisMapping& m,QPointF at) {
     if (!m.valid) return false;
+    if (isPosition(d.tool)) {
+        const auto corner=QPointF(d.a.x(),d.z.y());
+        if (QRectF(projectDrawing(m,corner),projectDrawing(m,d.stop())).normalized().contains(at)) return true;
+    }
     for (size_t i=1;i<d.segments.size();i+=2) {
         const auto a=projectDrawing(m,d.segments[i-1]), b=projectDrawing(m,d.segments[i]);
         const auto v=b-a;

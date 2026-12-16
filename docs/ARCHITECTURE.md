@@ -134,6 +134,15 @@ drawing. An interruption restores the pre-drag draft. Switching symbols accepts 
 previous draft, while changing timeframe keeps the draft open. Undo cancels an open
 draft first. Each symbol has its own bounded undo/redo history of 64 changes.
 
+Long and Short are explicit position drawings in the compact picker. They never
+place orders. Entry owns the start time and price. Target and stop have independent
+prices and share an end time. The initial stop distance is half the reward. Toggling
+direction reflects both distances around entry. Resizing rejects crossed levels and
+nonpositive spans. Position dimensions survive conversion through Ink and whole-mark
+translation. The layer draws clipped reward and risk fills before the styled borders
+and divider. The picker reports price risk and reward divided by risk, without
+assuming an account balance or a trade size. Position handles do not snap.
+
 Each drawing starts with its candle magnet off. Enabling it tries both endpoints.
 A completed resize tries only the dragged corner. The GUI checks the current symbol,
 timeframe, candle style and synchronized camera before reading each exact bucket

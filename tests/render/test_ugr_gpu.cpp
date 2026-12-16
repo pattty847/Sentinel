@@ -4599,6 +4599,39 @@ TEST_F(UgrWheelCpu, SameBodyTapNeverCommitsNewOrLockedDraft) {
     EXPECT_FALSE(editor->state()["locked"].toBool());
 }
 
+TEST_F(UgrWheelCpu, PositionStopBecomesReachableAfterLeavingHoveredToolPicker) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    chart::DrawingMailbox box;
+    box.select("BTC-USD");
+    box.camera=box.pressCamera=chart.currentTimeAxisMapping();
+    box.preview={{{100,100},0},{{400,100},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    QQuickItem item;
+    item.setSize({800,600});
+    chart::DrawingEditor editor(item,box);
+    editor.sync({200,100},true);
+    const auto before=editor.panel();
+    editor.hover(true);
+    editor.invoke("choose",int(chart::DrawingTool::Long));
+    const auto stop=chart::drawingHandles(*box.draft,box.camera).points[2].toPoint();
+    ASSERT_TRUE(before.contains(stop));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),before);
+    editor.hover(false);
+    editor.tick();
+    EXPECT_FALSE(editor.panel().adjusted(-9,-9,9,9).contains(stop));
+    editor.invoke("magnet");
+    EXPECT_FALSE(box.draft->magnet);
+    editor.invoke("color",int(chart::DrawingTool::Short));
+    EXPECT_EQ(box.draft->color,0);
+    ASSERT_TRUE(box.startDrag(stop));
+    box.dragTo(stop+QPoint(0,24));
+    editor.completeDrag(stop+QPoint(0,24));
+    EXPECT_DOUBLE_EQ(editor.state()["ratio"].toDouble(),1);
+}
+
 TEST_F(UgrWheelCpu, PickerTracksOnlyNewHandleObstructionsOutsideHover) {
     chart::DrawingMailbox box;
     box.select("BTC");

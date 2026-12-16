@@ -2780,6 +2780,28 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     EXPECT_FALSE(editor->state()["magnet"].toBool());
     EXPECT_FALSE(notice->isVisible()) << "A different drawing needs its own measurements";
     click({250,22});
+    send(QEvent::MouseButtonPress,{250,110},9000);
+    send(QEvent::MouseMove,{100,110},9400);
+    send(QEvent::MouseMove,{100,300},9450);
+    send(QEvent::MouseButtonRelease,{250,300},9500);
+    ASSERT_EQ(editor->state()["options"].toList().size(),8);
+    const auto placement=panel->position();
+    click({181,22});
+    ASSERT_EQ(panel->property("page").toInt(),1);
+    click({54,22});
+    ASSERT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Long));
+    EXPECT_EQ(editor->state()["ratio"].toString(),"2.00");
+    EXPECT_FALSE(magnet->isEnabled());
+    EXPECT_EQ(panel->position(),placement);
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Short));
+    EXPECT_EQ(panel->property("page").toInt(),1);
+    click({248,110}); // Favorite Short, moving the active tool to the first page.
+    EXPECT_EQ(panel->property("page").toInt(),0);
+    QTest::keyClick(&view,Qt::Key_Backtab);
+    EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Long));
+    EXPECT_EQ(panel->property("page").toInt(),1);
+    click({250,22});
     EXPECT_FALSE(panel->isVisible());
     EXPECT_TRUE(canvas->hasActiveFocus());
     QTest::keyClick(&view,Qt::Key_Tab);

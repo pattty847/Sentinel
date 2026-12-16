@@ -8,12 +8,21 @@
 #include <optional>
 
 namespace chart {
-enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink };
+enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink, Long, Short };
+inline bool isPosition(DrawingTool tool) { return tool==DrawingTool::Long || tool==DrawingTool::Short; }
 inline constexpr unsigned drawingColors[]{0xffc46a,0x8ac4ff,0x66e2ba,0xff8578,0xc4a4ff,0xeef3fa};
 struct GestureSource {
     QPointF first, last, upper, lower, fibStart, fibEnd;
+    QPointF fallbackSpan;
     std::vector<QPointF> ink;
     std::vector<DrawingTool> options;
+};
+// Stored before whole-mark translation, independent of the direction and of
+// ordinary shape bounds. Switching through Ink keeps the three edited levels.
+struct Position {
+    QPointF entry;
+    double endTime=0, reward=0, risk=0;
+    bool operator==(const Position&) const = default;
 };
 struct Drawing {
     uint64_t id = 0;
@@ -24,6 +33,9 @@ struct Drawing {
     // Whole-mark translation applies to both, including after a tool switch.
     QPointF translation;
     std::optional<std::pair<QPointF,QPointF>> resizedBounds;
+    std::optional<Position> position;
+    QPointF stop() const;
+    bool setPosition(QPointF entry, QPointF target, double stopPrice);
     int color = 0;
     bool heavy = false, dashed = false, locked = false, magnet = false;
     // Derived endpoint pairs in epoch milliseconds and price. Never edited directly.

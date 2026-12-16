@@ -37,11 +37,11 @@ struct Mesh {
     int used = 0;
     unsigned color = drawingColors[0];
     double radius = 1;
-    void vertex(QPointF p) {
+    void vertex(QPointF p,unsigned alpha=255) {
         if (used<capacity)
             vertices[used].set(float(std::clamp(p.x(),area.left(),area.right())),
                                float(std::clamp(p.y(),area.top(),area.bottom())),
-                               color>>16,(color>>8)&255,color&255,255);
+                               (color>>16)*alpha/255,((color>>8)&255)*alpha/255,(color&255)*alpha/255,alpha);
         ++used;
     }
     void quad(QPointF a,QPointF b,QPointF normal) {
@@ -71,7 +71,19 @@ struct Mesh {
             vertex(center); vertex(center+r*ring[i]); vertex(center+r*ring[i+1]);
         }
     }
+    void fill(QPointF a,QPointF b,unsigned rgb) {
+        const auto rect=QRectF(a,b).normalized().intersected(area);
+        if (rect.isEmpty()) return;
+        color=rgb;
+        for (auto p : {rect.topLeft(),rect.topRight(),rect.bottomLeft(),
+                       rect.bottomLeft(),rect.topRight(),rect.bottomRight()}) vertex(p,65);
+    }
     void mark(const Drawing& d,const TimeAxisMapping& camera,bool selected) {
+        if (isPosition(d.tool)) {
+            const auto entry=projectDrawing(camera,d.a);
+            fill(entry,projectDrawing(camera,d.z),0x14c89a);
+            fill(entry,projectDrawing(camera,d.stop()),0xec494f);
+        }
         color=drawingColors[d.color];
         radius=d.heavy ? 2. : 1.;
         const auto& points=d.segments;

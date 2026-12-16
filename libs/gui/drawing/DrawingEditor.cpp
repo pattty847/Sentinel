@@ -140,10 +140,18 @@ QVariantMap DrawingEditor::state() const {
     const double seconds=std::abs(d.z.x()-d.a.x())/1000;
     QString span=seconds>=3600 ? QString::number(seconds/3600,'g',4)+"h" :
                  seconds>=60 ? QString::number(seconds/60,'g',4)+"m" : QString::number(seconds,'g',4)+"s";
-    return {{"open",true},{"editing",box_.editing},{"tool",int(d.tool)},{"options",options},
+    QVariantMap state{{"open",true},{"editing",box_.editing},{"tool",int(d.tool)},{"options",options},
             {"magnet",d.magnet},{"favorites",favorites_},{"color",d.color},{"heavy",d.heavy},{"locked",d.locked},{"dashed",d.dashed},
             {"move",QString::number(delta,'g',5)},{"percent",d.a.y() ? QString::number(100*delta/d.a.y(),'f',2)+"%" : "—"},
-            {"span",span}};
+            {"span",span},{"position",isPosition(d.tool)}};
+    if (isPosition(d.tool)) {
+        state["entry"]=QString::number(d.a.y(),'g',10);
+        state["target"]=QString::number(d.z.y(),'g',10);
+        state["stop"]=QString::number(d.stop().y(),'g',10);
+        state["risk"]=QString::number(d.position->risk,'g',6);
+        state["ratio"]=QString::number(d.position->reward/d.position->risk,'f',2);
+    }
+    return state;
 }
 
 void DrawingEditor::choose(DrawingTool tool) {
@@ -152,7 +160,7 @@ void DrawingEditor::choose(DrawingTool tool) {
     const bool magnet=d.magnet;
     d.choose(tool);
     if (magnet && !d.magnet) emit magnetResult("Magnet off · Tool changed");
-    coveredHandles_=coveredHandles(box_,panel_);
+    coveredHandles_=0;
     if (!box_.editing) { countdown_.begin(6000); pause(); }
 }
 
@@ -187,7 +195,7 @@ void DrawingEditor::invoke(const QString& command,int value) {
     else if (command=="lock") d.locked=!d.locked;
     else if (command=="favorite") favorites_^=1<<int(d.tool);
     else if (d.locked) return;
-    else if (command=="magnet" && d.tool!=DrawingTool::Ink) {
+    else if (command=="magnet" && d.tool!=DrawingTool::Ink && !isPosition(d.tool)) {
         d.magnet=!d.magnet;
         if (d.magnet) snap({});
         else emit magnetResult("Magnet off · Points unchanged");
@@ -196,7 +204,7 @@ void DrawingEditor::invoke(const QString& command,int value) {
     else if (command=="weight") d.heavy=!d.heavy;
     else if (command=="dash") d.dashed=!d.dashed;
     else if (command=="color" && value>=0 && value<6) d.color=value;
-    else if (command=="choose" && value>=0 && value<6) choose(DrawingTool(value));
+    else if (command=="choose" && value>=0 && value<=int(DrawingTool::Short)) choose(DrawingTool(value));
     else return;
     ++box_.revision;
     item_.forceActiveFocus(Qt::MouseFocusReason);

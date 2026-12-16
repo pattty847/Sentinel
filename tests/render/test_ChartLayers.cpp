@@ -370,6 +370,93 @@ TEST_F(DrawingDraft, CandleMagnetPreservesOppositeCornersAndRejectsCollapseAtomi
     EXPECT_EQ(snap({}),SnapResult::Unavailable);
 }
 
+TEST_F(DrawingDraft, PositionDirectionHandlesAndHistoryAreIndependentOfInk) {
+    using chart::DrawingTool;
+    line();
+    const auto id=box.draft->id;
+    ASSERT_EQ(box.draft->tool,DrawingTool::Line);
+    box.draft->magnet=true;
+    box.draft->choose(DrawingTool::Long);
+    ASSERT_FALSE(box.draft->magnet);
+    auto handles=[&]{ return chart::drawingHandles(*box.draft,box.camera); };
+    ASSERT_EQ(handles().count,3);
+    EXPECT_EQ(handles().points[0],QPointF(100,100));
+    EXPECT_EQ(handles().points[1],QPointF(500,52));
+    EXPECT_EQ(handles().points[2],QPointF(500,124));
+    EXPECT_TRUE(chart::drawingHit(*box.draft,box.camera,{230,115}));
+    EXPECT_TRUE(chart::drawingHit(*box.draft,box.camera,{230,80}));
+    auto drag=[&](int i,QPointF at) {
+        ASSERT_TRUE(box.startDrag(handles().points[i]));
+        box.dragTo(at);
+        box.endDrag(false);
+    };
+    const auto initial=*box.draft;
+    drag(0,{510,95});
+    drag(0,{120,40});
+    drag(1,{500,105});
+    drag(2,{500,95});
+    drag(2,{500,100});
+    drag(1,{100,52});
+    drag(1,{500,std::numeric_limits<double>::infinity()});
+    EXPECT_EQ(*box.draft,initial);
+    drag(0,{120,105});
+    EXPECT_EQ(handles().points[1],QPointF(500,52));
+    EXPECT_EQ(handles().points[2],QPointF(500,124));
+    drag(1,{450,65});
+    EXPECT_EQ(handles().points[2],QPointF(450,124));
+    drag(2,{450,135});
+    const auto edited=*box.draft;
+    box.draft->choose(DrawingTool::Short);
+    EXPECT_EQ(handles().points[0],QPointF(120,105));
+    EXPECT_EQ(handles().points[1],QPointF(450,145));
+    EXPECT_EQ(handles().points[2],QPointF(450,75));
+    box.draft->choose(DrawingTool::Long);
+    EXPECT_EQ(*box.draft,edited);
+    box.accept();
+    box.edit(id);
+    box.draft->choose(DrawingTool::Ink);
+    ASSERT_TRUE(box.startDrag({250,100}));
+    box.dragTo({270,150});
+    box.endDrag(false);
+    box.draft->choose(DrawingTool::Long);
+    EXPECT_EQ(handles().points[2],QPointF(470,185));
+    drag(2,{480,200});
+    EXPECT_EQ(handles().points[1],QPointF(480,115));
+    box.accept();
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),edited);
+    ASSERT_TRUE(box.redo());
+    box.edit(id);
+    EXPECT_EQ(handles().points[2],QPointF(480,200));
+    ASSERT_TRUE(box.startDrag({250,170}));
+    box.dragTo({280,185});
+    EXPECT_EQ(handles().points[2],QPointF(510,215));
+    box.endDrag(true);
+    EXPECT_EQ(handles().points[2],QPointF(480,200));
+    box.draft->locked=true;
+    EXPECT_EQ(handles().count,0);
+    EXPECT_FALSE(box.startDrag({250,170}));
+}
+
+TEST_F(DrawingDraft, PositionFitSortsBackwardsGestureAndAvoidsBothRegions) {
+    box.pressCamera=box.camera;
+    box.preview={{{350,250},0},{{100,100},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    box.draft->choose(chart::DrawingTool::Short);
+    auto h=chart::drawingHandles(*box.draft,box.camera);
+    EXPECT_EQ(h.points[0],QPointF(100,100));
+    EXPECT_EQ(h.points[1],QPointF(350,250));
+    EXPECT_EQ(h.points[2],QPointF(350,25));
+    auto r=chart::drawingPickerRect(*box.draft,box.camera,{800,600},{120,120});
+    EXPECT_FALSE(r.intersects(QRect(100,25,251,226)));
+    box.preview={{{350,250},0},{{350,100},350}};
+    box.finishStroke();
+    box.draft->choose(chart::DrawingTool::Long);
+    h=chart::drawingHandles(*box.draft,box.camera);
+    EXPECT_EQ(h.points[1],QPointF(422,100));
+}
+
 TEST_F(DrawingDraft, PlacementClearsHandlesAndCountdownChargesOnlyUnpausedTime) {
     line();
     const auto r=chart::drawingPickerRect(*box.draft,box.camera,{800,600},{120,100});
@@ -513,6 +600,37 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+TEST_F(DrawingDraft, PositionMeshClipsPremultipliedFillsAndRetainsStyledBorders) {
+    line();
+    box.draft->choose(chart::DrawingTool::Long);
+    box.draft->heavy=true;
+    box.draft->dashed=true;
+    chart::DrawingLayer layer;
+    layer.mailbox.draft=box.draft;
+    chart::ChartFrame frame;
+    frame.context.itemBounds={0,0,300,120};
+    frame.context.mapping=box.camera;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr,nullptr,text,atlas,false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    layer.updateNodes(frame,context);
+    auto* geom=static_cast<QSGGeometryNode*>(node.get())->geometry();
+    ASSERT_GT(geom->vertexCount(),42);
+    const auto* v=geom->vertexDataAsColoredPoint2D();
+    for (int i=0;i<12;++i) {
+        EXPECT_EQ(v[i].a,65);
+        EXPECT_LE(v[i].r,v[i].a);
+        EXPECT_LE(v[i].g,v[i].a);
+        EXPECT_EQ(v[i].g>v[i].r,i<6);
+        EXPECT_LE(v[i].x,300);
+        EXPECT_LE(v[i].y,120);
+    }
+    EXPECT_EQ(v[12].a,255);
+    layer.updateNodes(frame,context);
+    EXPECT_EQ(v,geom->vertexDataAsColoredPoint2D());
+}
 
 TEST_F(DrawingDraft, DenseDashedMeshReusesCapacityAndClipsBeforeSubdivision) {
     chart::DrawingLayer layer;
