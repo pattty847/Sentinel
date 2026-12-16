@@ -4,6 +4,7 @@
 #include <QPainterPath>
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace sketch {
 namespace {
@@ -170,6 +171,18 @@ Outline outline(const Mark& m,QRect area,const TimeAxisMapping& view) {
     return out;
 }
 
+QFont labelFont() {
+    QFont font("Menlo");
+    font.setPixelSize(12);
+    return font;
+}
+
+QRectF labelBox(QPointF at,const QString& text,const QFontMetrics& metrics,double right) {
+    const double width=metrics.horizontalAdvance(text)+10;
+    const auto x=at.x()<=right && at.x()+width>right ? at.x()-width : at.x();
+    return {x,at.y()-9,width,18};
+}
+
 void drawMark(QPainter& p,const Outline& g,const Mark& mark,bool preview) {
     const auto color = boardColor(mark.color);
     p.save();
@@ -194,14 +207,9 @@ void drawMark(QPainter& p,const Outline& g,const Mark& mark,bool preview) {
     p.setPen(QPen(color,width,mark.dashed ? Qt::DashLine : Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
     p.drawPath(g.path);
     if (!g.labels.empty()) {
-        QFont font("Menlo");
-        font.setPixelSize(12);
-        p.setFont(font);
+        p.setFont(labelFont());
         for (const auto& [at,text] : g.labels) {
-            const int width=p.fontMetrics().horizontalAdvance(text)+10;
-            const auto right=p.clipBoundingRect().right();
-            const auto x=at.x()<=right && at.x()+width>right ? at.x()-width : at.x();
-            const QRectF label(x,at.y()-9,width,18);
+            const auto label=labelBox(at,text,p.fontMetrics(),p.clipBoundingRect().right());
             p.fillRect(label,QColor(16,20,25,220));
             p.drawText(label,Qt::AlignCenter,text);
         }
@@ -229,6 +237,51 @@ bool outside(const Mark& m,const TimeAxisMapping& view) {
     const double pad=140*view.appendMs/view.cellW;
     return std::max(a.x(),z.x())+pad<view.viewStartMs || std::min(a.x(),z.x())-pad>view.viewEndMs;
 }
+}
+
+void Board::clearPickerOverlap(const Mark& mark) {
+    if (placement!=Placement::Compact) return;
+    const auto g=outline(mark,plot(),mapping());
+    const auto area=plot().adjusted(6,6,-6,-6);
+    const auto preferred=picker_->geometry();
+    if (!area.contains(preferred)) return;
+
+    QRectF bounds=g.fill;
+    if (!g.path.isEmpty()) bounds |= g.path.boundingRect().adjusted(-3,-3,3,3);
+    for (const auto& path : {g.histogram,g.buy,g.sell})
+        if (!path.isEmpty()) bounds |= path.boundingRect();
+    QList<QRect> handles,labels;
+    for (auto pt : g.handles) {
+        handles.append(QRect(pt.toPoint()-QPoint(9,9),QSize(19,19)));
+        bounds |= handles.last();
+    }
+    const QFontMetrics metrics(labelFont(),this);
+    for (const auto& [at,text] : g.labels) {
+        labels.append(labelBox(at,text,metrics,plot().x()+plot().width()).toAlignedRect());
+        bounds |= labels.last();
+    }
+    const auto avoid=bounds.intersected(QRectF(plot())).toAlignedRect().adjusted(-6,-6,6,6);
+    if (!preferred.intersects(avoid)) return;
+
+    // Try the closest clear side. On a crowded plot protect grab targets first.
+    auto score=[&](QRect r) {
+        auto hits=[&](const QList<QRect>& boxes) {
+            return std::count_if(boxes.begin(),boxes.end(),[&](QRect box){ return r.intersects(box); });
+        };
+        const auto overlap=r.intersected(avoid);
+        return std::tuple{hits(handles),hits(labels),overlap.width()*overlap.height(),
+                          (r.topLeft()-preferred.topLeft()).manhattanLength()};
+    };
+    auto best=preferred;
+    const int w=best.width(), h=best.height();
+    for (int x : {preferred.x(),avoid.left()-w,avoid.right()+1}) {
+        for (int y : {preferred.y(),avoid.top()-h,avoid.bottom()+1}) {
+            QRect candidate(std::clamp(x,area.left(),area.right()-w+1),
+                            std::clamp(y,area.top(),area.bottom()-h+1),w,h);
+            if (score(candidate)<score(best)) best=candidate;
+        }
+    }
+    picker_->move(best.topLeft());
 }
 
 void Board::paintUnderlay(QPainter& p) {

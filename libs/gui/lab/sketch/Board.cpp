@@ -42,6 +42,7 @@ void Board::positionPicker() {
     if (placing_ || drag_) return;
     if (const auto* mark = sheet_.preview()) {
         picker_->place(*mark,plot(),anchor_,placement,sheet_.editing()>=0);
+        clearPickerOverlap(*mark);
         pause(picker_->underMouse());
     }
 }
@@ -199,6 +200,7 @@ void Board::changedForm() {
     const auto* m=sheet_.preview();
     if (m && !m->locked && (m->form==Form::TrendFib || m->form==Form::Channel || m->form==Form::Pattern))
         placing_=true;
+    if (m && !placing_) clearPickerOverlap(*m);
     if (timed()) setDuration(durationMs);
     sync();
 }

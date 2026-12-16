@@ -275,8 +275,6 @@ void Picker::place(const Mark& mark, QRect plot, QPoint at, Placement placement,
     inlineHeader_ = {std::clamp(x,6,plot.width()-widthInline-6),y,widthInline,headerHeight};
     strip_ = docked && arrangeStrip(plot.width(),editing || mark.locked);
     if (compactMode_) {
-        // Reserve room for the three profile level labels beside its right edge.
-        if (mark.form==Form::Profile && at.x()+400<=plot.width()) at.rx()+=82;
         arrangeCompact(plot,at,down);
     } else if (!strip_) {
         for (int i=0; i<colors_.size(); ++i)

@@ -781,6 +781,50 @@ TEST(SketchWindow, DurationMenuSelectsLongDelaysWithTheMouse) {
     }
 }
 
+TEST(SketchBoard, CompactClearsLongPositionAndItsLabels) {
+    Board board(nullptr);
+    board.resize(950,600);
+    board.show();
+    QApplication::processEvents();
+    board.arm(Form::Long);
+    QTest::mousePress(&board,Qt::LeftButton,{}, {212,207});
+    QTest::mouseRelease(&board,Qt::LeftButton,{}, {87,89});
+    auto* picker=board.findChild<QFrame*>("picker");
+    ASSERT_TRUE(picker && picker->isVisible());
+    ASSERT_TRUE(board.sheet().preview());
+    const auto& mark=*board.sheet().preview();
+    ASSERT_EQ(mark.form,Form::Long);
+    const auto frame=picker->geometry();
+    EXPECT_TRUE(board.rect().adjusted(0,0,-78,-34).contains(frame));
+    for (auto pt : {mark.a,mark.z,mark.c}) {
+        const auto center=market::project(board.mapping(),pt).toPoint();
+        EXPECT_FALSE(frame.intersects(QRect(center-QPoint(9,9),QSize(19,19))));
+    }
+    EXPECT_FALSE(frame.intersects(QRect(87,89,126,118)));
+    EXPECT_FALSE(frame.intersects(QRect(212,198,155,18)));
+}
+
+TEST(SketchBoard, CompactKeepsClearOffsetAndProtectsHandlesOnCrowdedPlot) {
+    Board board(nullptr);
+    board.resize(950,600);
+    board.show();
+    QApplication::processEvents();
+    auto* picker=board.findChild<QFrame*>("picker");
+    ASSERT_TRUE(picker);
+    board.arm(Form::Line);
+    QTest::mousePress(&board,Qt::LeftButton,{}, {100,350});
+    QTest::mouseRelease(&board,Qt::LeftButton,{}, {350,200});
+    EXPECT_EQ(picker->x(),362);
+    board.escape();
+    board.arm(Form::Box);
+    QTest::mousePress(&board,Qt::LeftButton,{}, {15,15});
+    QTest::mouseRelease(&board,Qt::LeftButton,{}, {850,540});
+    ASSERT_TRUE(picker->isVisible());
+    for (int x : {15,850})
+        for (int y : {15,540})
+            EXPECT_FALSE(picker->geometry().intersects(QRect(x-9,y-9,19,19)));
+}
+
 TEST(SketchWindow, CompactOpensFullyAndEditsWithoutATimer) {
     QTemporaryDir dir;
     Lab lab(QDir(dir.path()));

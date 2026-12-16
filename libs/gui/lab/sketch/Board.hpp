@@ -102,6 +102,7 @@ private:
     void context(QPoint at);
     void adjust(QPoint at);
     void changedForm();
+    void clearPickerOverlap(const Mark& mark);
     void applyMagnet();
     void drawScene(QPainter&);
     void stopInteraction();
