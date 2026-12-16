@@ -731,6 +731,9 @@ TEST_F(ChunkWire, HostileBinaryFramesAreRejectedWithoutCrashing) {
     ASSERT_TRUE(inbox.waitFor([&] { return !inbox.chunks.empty(); }));
     EXPECT_EQ(reencode(*inbox.chunksFor(4242).at(0)), expectedWire(key, {kEpoch + kDay, kEpoch + kDay}));
     // Decode backlog bound: an oversized local backlog refuses instead of queueing.
+    // The received signal precedes the worker's backlog decrement; drain it
+    // before setting the counter so its completion cannot undo the test cap.
+    HeatmapChunkWireTest::drainDecoder(*client);
     HeatmapChunkWireTest::setDecodeBacklog(*client, SentinelStreamClient::kMaxDecodeBacklogBytes);
     HeatmapChunkWireTest::clientBinary(*client, good);
     ASSERT_TRUE(inbox.waitFor([&] {

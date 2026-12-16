@@ -1236,6 +1236,16 @@ TEST_F(RecorderTest, BaseCompatibilityBytes) {
     QTemporaryDir restoredRoot;
     c.root = restoredRoot.path().toStdString();
     auto restored = make(c);
+    auto incompatible = nlohmann::json::from_cbor(golden.begin(), golden.end() - 4);
+    incompatible["floatDigits"] = 54;
+    auto bad = nlohmann::json::to_cbor(incompatible);
+    ASSERT_EQ(bad.size(), golden.size() - 4);
+    size_t changedBytes = 0;
+    for (size_t i = 0; i < bad.size(); ++i) changedBytes += bad[i] != golden[i];
+    EXPECT_EQ(changedBytes, 1u);
+    const auto crc = sentinel::crc32(bad.data(), bad.size());
+    for (unsigned i = 0; i < 4; ++i) bad.push_back(uint8_t(crc >> (8 * i)));
+    EXPECT_THROW(restored->importState(bad), std::runtime_error);
     EXPECT_EQ(r->exportState(), golden);
     restored->importState(golden);
     EXPECT_EQ(restored->exportState(), golden);
