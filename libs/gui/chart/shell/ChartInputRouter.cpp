@@ -79,6 +79,7 @@ bool ChartInputRouter::route(QEvent* e) {
         if (!item_.hasActiveFocus()) break;
         auto& key=*static_cast<QKeyEvent*>(e);
         if (intent_.state()==Intent::Idle && !drawings_.dragging()) return editor.key(key);
+        if (drawings_.dragging() && (key.key()==Qt::Key_Tab || key.key()==Qt::Key_Backtab)) return true;
         if (key.key()==Qt::Key_Escape) { cancel(); return true; }
         break;
     }
@@ -167,9 +168,9 @@ void ChartInputRouter::mouseRelease(QMouseEvent* event) {
             drawings_.finishStroke();
             editor.sync(at.toPoint(),true);
         } else if (intent_.state()==Intent::Pending && canDraw()) {
-            drawings_.edit(drawings_.hit(at));
+            const bool changed=drawings_.edit(drawings_.hit(at));
             if (drawings_.draft) item_.forceActiveFocus(Qt::MouseFocusReason);
-            editor.sync(at.toPoint(),true);
+            if (changed) editor.sync(at.toPoint(),true);
         }
     }
     cancel();

@@ -206,7 +206,7 @@ Rectangle {
         UnifiedGridRenderer {
             id: unifiedGridRenderer
             objectName: "unifiedGridRenderer"
-            readonly property bool drawingDraftActive: !!view.drawings.state.open
+            readonly property bool drawingDraftActive: view.drawings.draftActive
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top

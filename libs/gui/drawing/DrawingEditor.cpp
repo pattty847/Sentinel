@@ -53,13 +53,26 @@ void DrawingEditor::hover(bool on) { hover_=on; pause(); }
 void DrawingEditor::interrupted(bool inactive) { inactive_=inactive; pause(); }
 void DrawingEditor::pointer(bool down) { pointer_=down; pause(); }
 
+static unsigned coveredHandles(const DrawingMailbox& box,QRect panel) {
+    const auto handles=drawingHandles(*box.draft,box.camera);
+    const auto padded=panel.adjusted(-9,-9,9,9);
+    unsigned mask=0;
+    for (int i=0;i<handles.count;++i)
+        if (padded.contains(handles.points[i].toPoint())) mask|=1u<<i;
+    return mask;
+}
+
 void DrawingEditor::position() {
-    if (!box_.draft || box_.dragging() || !box_.camera.valid) return;
+    if (!box_.draft || box_.dragging() || !box_.camera.valid || hover_) return;
     const auto size=item_.size().toSize();
-    const auto a=projectDrawing(box_.camera,box_.draft->a), z=projectDrawing(box_.camera,box_.draft->z);
-    if (size==size_ && (hover_ || (lastA_==a && lastZ_==z))) return;
-    lastA_=a; lastZ_=z; size_=size;
+    // Live camera movement alone must not re-stroke the path or chase the pointer.
+    const auto covered=coveredHandles(box_,panel_);
+    const bool obstruction=covered & ~coveredHandles_;
+    coveredHandles_=covered;
+    if (size==size_ && !obstruction) return;
+    size_=size;
     const auto rect=drawingPickerRect(*box_.draft,box_.camera,size,anchor_);
+    coveredHandles_=coveredHandles(box_,rect);
     if (panel_!=rect) { panel_=rect; emit panelChanged(); }
 }
 
@@ -68,7 +81,8 @@ void DrawingEditor::tick() {
     position();
     if (box_.editing) return;
     const int elapsed=int(elapsed_.restart());
-    if (!item_.isVisible() || (item_.window() && !item_.window()->isActive())) return;
+    const auto* window=item_.window();
+    if (!item_.isVisible() || (window && (!window->isVisible() || !window->isActive()))) return;
     advanceTime(elapsed);
 }
 
@@ -81,7 +95,6 @@ void DrawingEditor::advanceTime(int elapsed) {
 }
 
 void DrawingEditor::sync(QPoint at,bool reset) {
-    resized_=!reset;
     if (reset) {
         timer_.stop();
         timedId_=box_.draft ? box_.draft->id : 0;
@@ -131,9 +144,8 @@ QVariantMap DrawingEditor::state() const {
 void DrawingEditor::choose(DrawingTool tool) {
     auto& d=*box_.draft;
     if (tool==d.tool) return;
-    d.choose(tool,box_.editing || resized_);
-    lastA_=projectDrawing(box_.camera,d.a);
-    lastZ_=projectDrawing(box_.camera,d.z);
+    d.choose(tool);
+    coveredHandles_=coveredHandles(box_,panel_);
     if (!box_.editing) { countdown_.begin(6000); pause(); }
 }
 

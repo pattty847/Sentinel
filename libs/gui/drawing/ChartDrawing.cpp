@@ -34,9 +34,8 @@ void Drawing::rebuild() {
         };
         for (int i=1;i<=96;++i) add(at(i-1),at(i));
     } else if (tool==Tool::Ink) {
-        const auto delta=a-source->first;
         const auto& ink=source->ink;
-        for (size_t i=1;i<ink.size();++i) add(ink[i-1]+delta,ink[i]+delta);
+        for (size_t i=1;i<ink.size();++i) add(ink[i-1]+translation,ink[i]+translation);
     } else {
         for (double ratio : {0.,.236,.382,.5,.618,.786,1.,1.272,1.618}) {
             if (tool==Tool::Retracement && ratio>1) break;
@@ -52,14 +51,11 @@ static std::pair<QPointF,QPointF> basis(const GestureSource& source,Tool tool) {
     return {source.upper,source.lower};
 }
 
-void Drawing::choose(Tool next,bool keepBounds) {
+void Drawing::choose(Tool next) {
     if (locked || std::find(source->options.begin(),source->options.end(),next)==source->options.end()) return;
-    const auto offset=a-basis(*source,tool).first;
-    if (!keepBounds || next==Tool::Ink || tool==Tool::Ink) {
-        const auto [start,end]=basis(*source,next);
-        a=start+offset;
-        z=end+offset;
-    }
+    const auto [start,end]=next!=Tool::Ink && resizedBounds ? *resizedBounds : basis(*source,next);
+    a=start+translation;
+    z=end+translation;
     tool=next;
     rebuild();
 }
@@ -97,8 +93,7 @@ Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& cam
     add(Tool::Ink);
     Drawing result;
     result.source=source;
-    result.a=source->first;
-    result.choose(source->options.front(),false);
+    result.choose(source->options.front());
     return result;
 }
 

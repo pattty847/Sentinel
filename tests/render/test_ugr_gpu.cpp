@@ -4500,6 +4500,74 @@ TEST_F(UgrWheelCpu, DrawingDraftControlsReopenAndRollbackInterruptedDrag) {
     EXPECT_TRUE(editor->state().isEmpty());
 }
 
+TEST_F(UgrWheelCpu, SameBodyTapNeverCommitsNewOrLockedDraft) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    auto tap=[&] {
+        pointer(QEvent::MouseButtonPress,{210,100},1600);
+        pointer(QEvent::MouseButtonRelease,{210,100},1620);
+    };
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    pointer(QEvent::MouseButtonRelease,{400,100},1400);
+    editor->advanceTime(1200);
+    const auto remaining=editor->remaining();
+    tap();
+    EXPECT_EQ(editor->remaining(),remaining);
+    editor->invoke("cancel");
+    tap();
+    EXPECT_TRUE(editor->state().isEmpty());
+    pointer(QEvent::MouseButtonPress,{100,100},2000);
+    pointer(QEvent::MouseButtonRelease,{400,100},2400);
+    editor->invoke("accept");
+    tap();
+    editor->invoke("lock");
+    tap();
+    editor->invoke("cancel");
+    tap();
+    ASSERT_TRUE(editor->state()["editing"].toBool());
+    EXPECT_FALSE(editor->state()["locked"].toBool());
+}
+
+TEST_F(UgrWheelCpu, PickerTracksOnlyNewHandleObstructionsOutsideHover) {
+    chart::DrawingMailbox box;
+    box.select("BTC");
+    auto& map=box.camera;
+    map.valid=true;
+    map.drawRect={0,0,800,600};
+    map.srcRect={0,0,80,60};
+    map.tickSize=2;
+    map.appendMs=60000;
+    map.dataStartMs=1.7e12;
+    map.dataMaxPrice=100000;
+    box.pressCamera=map;
+    box.preview={{{100,100},0},{{500,100},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    QQuickItem item;
+    item.setSize({800,600});
+    chart::DrawingEditor editor(item,box);
+    editor.sync({500,100},true);
+    const auto initial=editor.panel();
+    editor.invoke("choose",int(chart::DrawingTool::Ink));
+    map.dataMaxPrice+=8;
+    editor.tick();
+    EXPECT_EQ(editor.panel(),initial);
+    map.dataMaxPrice-=8;
+    editor.invoke("choose",int(chart::DrawingTool::Line));
+    editor.hover(true);
+    map.dataMaxPrice+=8;
+    map.dataStartMs+=600000;
+    const auto handle=chart::projectDrawing(map,box.draft->z).toPoint();
+    ASSERT_TRUE(initial.contains(handle));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),initial);
+    editor.hover(false);
+    editor.tick();
+    EXPECT_FALSE(editor.panel().contains(handle));
+}
+
 TEST_F(UgrWheelCpu, NewDraftTimesOutOnceAndNeverExpiresAnotherSelection) {
     resetWheelView();
     std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));

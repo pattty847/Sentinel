@@ -20,12 +20,16 @@ struct Drawing {
     DrawingTool tool = DrawingTool::Line;
     std::shared_ptr<const GestureSource> source;
     QPointF a, z;
+    // A handle resize overrides fitted shape bounds, never the source ink.
+    // Whole-mark translation applies to both, including after a tool switch.
+    QPointF translation;
+    std::optional<std::pair<QPointF,QPointF>> resizedBounds;
     int color = 0;
     bool heavy = false, dashed = false, locked = false;
     // Derived endpoint pairs in epoch milliseconds and price. Never edited directly.
     std::vector<QPointF> segments;
     void rebuild();
-    void choose(DrawingTool next, bool keepBounds);
+    void choose(DrawingTool next);
     bool operator==(const Drawing&) const = default;
 };
 Drawing recognizeDrawing(const sketch::Stroke&, const TimeAxisMapping&);
@@ -70,7 +74,7 @@ struct DrawingMailbox {
     bool undo();
     bool redo();
     uint64_t hit(QPointF) const;
-    void edit(uint64_t);
+    bool edit(uint64_t);
     bool startDrag(QPointF);
     void dragTo(QPointF);
     void endDrag(bool cancel);

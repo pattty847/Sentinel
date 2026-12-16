@@ -100,14 +100,16 @@ uint64_t DrawingMailbox::hit(QPointF at) const {
     return 0;
 }
 
-void DrawingMailbox::edit(uint64_t id) {
+bool DrawingMailbox::edit(uint64_t id) {
+    if (draft && draft->id==id) return false;
     accept();
-    if (!id || !active) return;
+    if (!id || !active) return true;
     auto i=indexOf(id);
-    if (i>=active->size()) return;
+    if (i>=active->size()) return true;
     draft=active->at(i);
     editing=true;
     ++revision;
+    return true;
 }
 
 bool DrawingMailbox::startDrag(QPointF at) {
@@ -136,7 +138,15 @@ void DrawingMailbox::dragTo(QPointF at) {
     case 1: draft->z=z+delta; break;
     case 2: draft->a.setY(a.y()+delta.y()); draft->z.setX(z.x()+delta.x()); break;
     case 3: draft->a.setX(a.x()+delta.x()); draft->z.setY(z.y()+delta.y()); break;
-    default: draft->a=a+delta; draft->z=z+delta; break;
+    default:
+        draft->translation=drag.start.translation+delta;
+        draft->a=a+delta;
+        draft->z=z+delta;
+        break;
+    }
+    if (drag.handle>=0) {
+        if (draft->a==a && draft->z==z) draft->resizedBounds=drag.start.resizedBounds;
+        else draft->resizedBounds=std::pair{draft->a-draft->translation,draft->z-draft->translation};
     }
     draft->rebuild();
     ++revision;

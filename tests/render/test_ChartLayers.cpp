@@ -248,6 +248,34 @@ TEST_F(DrawingDraft, DraftHandlePriorityCameraMotionAndRollback) {
     EXPECT_EQ(box.active->front(),original);
 }
 
+TEST_F(DrawingDraft, ResizeAndTranslationSurviveInkConversionAndHistory) {
+    using chart::DrawingTool;
+    line();
+    const auto initial=*box.draft;
+    ASSERT_TRUE(box.startDrag({100,100}));
+    box.dragTo({150,160});
+    box.endDrag(false);
+    const auto resized=*box.draft;
+    box.draft->choose(DrawingTool::Ink);
+    EXPECT_EQ(box.draft->segments.front(),initial.a);
+    box.draft->choose(DrawingTool::Line);
+    EXPECT_EQ(*box.draft,resized);
+    box.accept();
+    box.edit(initial.id);
+    box.draft->choose(DrawingTool::Ink);
+    ASSERT_TRUE(box.startDrag({250,100}));
+    box.dragTo({280,120});
+    box.endDrag(false);
+    box.accept();
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),resized);
+    ASSERT_TRUE(box.redo());
+    box.edit(initial.id);
+    box.draft->choose(DrawingTool::Line);
+    EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->a),QPointF(180,180));
+    EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->z),QPointF(530,120));
+}
+
 TEST_F(DrawingDraft, PlacementClearsHandlesAndCountdownChargesOnlyUnpausedTime) {
     line();
     const auto r=chart::drawingPickerRect(*box.draft,box.camera,{800,600},{120,100});
@@ -276,7 +304,7 @@ TEST_F(DrawingDraft, AllCornersResizeAndFreehandTranslates) {
     auto& mark=*box.draft;
     ASSERT_EQ(mark.tool,chart::DrawingTool::Box);
     for (auto tool : {chart::DrawingTool::Box,chart::DrawingTool::Ellipse}) {
-        mark.choose(tool,false);
+        mark.choose(tool);
         ASSERT_EQ(mark.tool,tool);
         auto h=chart::drawingHandles(mark,box.camera);
         ASSERT_EQ(h.count,4);
@@ -288,9 +316,10 @@ TEST_F(DrawingDraft, AllCornersResizeAndFreehandTranslates) {
             box.endDrag(true);
         }
     }
-    mark.choose(chart::DrawingTool::Ink,false);
+    mark.choose(chart::DrawingTool::Ink);
     ASSERT_EQ(mark.tool,chart::DrawingTool::Ink);
     const auto id=mark.id;
+    box.accept();
     box.edit(id);
     ASSERT_TRUE(box.startDrag({210,100}));
     box.dragTo({240,170});

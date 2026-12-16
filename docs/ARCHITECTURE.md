@@ -122,10 +122,14 @@ system at release. Drawing waits for the selected symbol’s price to be seeded.
 
 The drawing mailbox owns per-symbol, in-memory objects keyed by stable IDs. Canonical
 time/price anchors and source samples generate geometry for both picking and rendering.
-A draft overlays a committed object until accepted. New drawings auto-accept after six
-active seconds. Reopened edits have no timer. The chart-owned editor exposes compact
-controls through `view.drawings`, pauses on hover and inactivity, and keeps favorites for
-the session. An ordinary drag pans unless it starts on an unlocked handle or a reopened
+Resized bounds and whole-mark translation are stored separately so switching to ink
+preserves the original stroke and switching back restores the resized shape. A draft
+overlays a committed object until accepted. Tapping the same draft leaves it open.
+New drawings auto-accept after six active seconds. Reopened edits have no timer.
+The chart-owned editor exposes compact controls through `view.drawings`, pauses on
+hover, hide and inactivity, and keeps favorites for the session. During live camera
+motion the picker moves only if a handle becomes obstructed and hover has ended.
+An ordinary drag pans unless it starts on an unlocked handle or a reopened
 drawing. An interruption restores the pre-drag draft. Switching symbols accepts the
 previous draft, while changing timeframe keeps the draft open. Undo cancels an open
 draft first. Each symbol has its own bounded undo/redo history of 64 changes.
