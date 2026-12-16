@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <limits>
@@ -48,7 +50,7 @@ struct Row {
 };
 void accrue(Row &row, int64_t t) {
     if (t > row.last)
-        row.integral += row.size * (t - row.last);
+        row.integral = std::fma(row.size, static_cast<RecorderFloat>(t - row.last), row.integral);
     row.last = t;
 }
 struct Layer {
@@ -127,7 +129,7 @@ uint16_t encode(RecorderFloat v, const SizeScale &scale, uint32_t &flags) {
         return 0;
     if (v < scale.floor)
         flags |= kUnderflow;
-    return encodeSize(v, scale);
+    return encodeSize(std::min(v, DBL_MAX), scale);
 }
 // Window tests use the row's lower price edge. Bounds cover zeros too: they are
 // the actual inclusion window, not the min/max of the nonzero entries.
@@ -713,7 +715,9 @@ struct BookRecorder::Impl {
                 r->bidRowHi = r->askRowHi = hi;
                 r->entries.reserve(layer.rows.size());
                 for (const auto &[k, row] : layer.rows) {
-                    const auto integral = row.integral + (s.observing ? row.size * (s.clock - row.last) : 0);
+                    const auto integral = s.observing
+                        ? std::fma(row.size, static_cast<RecorderFloat>(s.clock - row.last), row.integral)
+                        : row.integral;
                     if (k.first >= lo && k.first <= hi && (integral > 0 || row.peak > 0))
                         r->entries.push_back({k.first, k.second,
                             encode(integral / r->observedMs, cfg.sizeScale, r->flags),
@@ -883,7 +887,8 @@ struct BookRecorder::Impl {
             out.midClose = r.midClose;
             for (const auto &e : r.entries) {
                 auto &v = values[{e.row, e.isAsk}];
-                v.first += static_cast<RecorderFloat>(decodeSize(e.twapCode, r.header.sizeScale)) * r.observedMs;
+                v.first = std::fma(static_cast<RecorderFloat>(decodeSize(e.twapCode, r.header.sizeScale)),
+                                   static_cast<RecorderFloat>(r.observedMs), v.first);
                 v.second = std::max(v.second, decodeSize(e.peakCode, r.header.sizeScale));
             }
         }
