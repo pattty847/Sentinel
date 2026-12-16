@@ -60,8 +60,9 @@ Writing tests:
 and manual runs. It uses `scripts/setup/bootstrap-cloud.sh` and the `linux-cloud` preset, builds
 the capture and server binaries plus the test targets, then runs CTest suites labelled `core`,
 `marketdata`, `capture`, `roller`, `trading`, or `servermodel`, excluding `gpu` and `ui`.
-The `sentinel-capture` and `sentinel-server` binaries are in the run's `sentinel-linux-x86_64`
-artifact on the GitHub Actions page for 14 days. They are build outputs, not a self-contained
+On green runs for `main` pushes and manual runs, the `sentinel-capture` and `sentinel-server` binaries are in
+the run's `sentinel-linux-x86_64` artifact on the GitHub Actions page for 14 days (pull-request and failed runs
+have none). They are build outputs, not a self-contained
 deployment package; install their runtime libraries on the target Linux host.
 
 ## Core identity
