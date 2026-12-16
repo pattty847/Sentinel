@@ -11,7 +11,7 @@ class QKeyEvent;
 namespace chart {
 class ChartViewController;
 
-QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint);
+QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint,QRect current={});
 
 class DrawingEditor final : public QObject {
     Q_OBJECT
@@ -56,6 +56,7 @@ private:
     sketch::Countdown countdown_;
     uint64_t timedId_=0;
     unsigned coveredHandles_=0;
+    bool checkInterior_=false;
     bool hover_=false, inactive_=false, pointer_=false;
     QPoint anchor_;
     QRect panel_;

@@ -4599,6 +4599,34 @@ TEST_F(UgrWheelCpu, SameBodyTapNeverCommitsNewOrLockedDraft) {
     EXPECT_FALSE(editor->state()["locked"].toBool());
 }
 
+TEST_F(UgrWheelCpu, PositionConversionClearsRiskInteriorOnlyAfterHoverEnds) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    chart::DrawingMailbox box;
+    box.select("BTC-USD");
+    box.camera=box.pressCamera=chart.currentTimeAxisMapping();
+    box.preview={{{800,200},0},{{400,500},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    QQuickItem item;
+    item.setSize({1058,900});
+    chart::DrawingEditor editor(item,box);
+    editor.sync({400,500},true);
+    const auto before=editor.panel();
+    ASSERT_EQ(before.topLeft(),QPoint(412,512));
+    editor.hover(true);
+    editor.invoke("choose",int(chart::DrawingTool::Long));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),before);
+    editor.hover(false);
+    editor.tick();
+    EXPECT_FALSE(editor.panel().intersects(QRect(400,200,401,451)));
+    const auto clear=editor.panel();
+    editor.invoke("choose",int(chart::DrawingTool::Line));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),clear);
+}
+
 TEST_F(UgrWheelCpu, PositionStopBecomesReachableAfterLeavingHoveredToolPicker) {
     resetWheelView();
     std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));

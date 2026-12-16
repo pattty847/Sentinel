@@ -8,7 +8,7 @@
 #include <cmath>
 
 namespace chart {
-QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize size,QPoint at) {
+QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize size,QPoint at,QRect current) {
     const double scale=std::min({1.,(size.width()-12)/300.,(size.height()-12)/136.});
     if (scale<=0) return {};
     const QRect area(QPoint(6,6),size-QSize(12,12));
@@ -18,6 +18,7 @@ QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize siz
     if (d.a.y()<d.z.y() || y+h>area.bottom()+1) y=at.y()-12-h;
     if (y<6) y=at.y()+12;
     QRect preferred(std::clamp(x,6,area.right()-w+1),std::clamp(y,6,area.bottom()-h+1),w,h);
+    if (current.size()==preferred.size() && area.contains(current)) preferred=current;
     QPainterPath path;
     for (size_t i=1;i<d.segments.size();i+=2) {
         path.moveTo(projectDrawing(camera,d.segments[i-1]));
@@ -72,9 +73,11 @@ void DrawingEditor::position() {
     const auto covered=coveredHandles(box_,panel_);
     const bool obstruction=covered & ~coveredHandles_;
     coveredHandles_=covered;
-    if (size==size_ && !obstruction) return;
+    if (size==size_ && !obstruction && !checkInterior_) return;
+    const auto current=checkInterior_ && size==size_ ? panel_ : QRect{};
+    checkInterior_=false;
     size_=size;
-    const auto rect=drawingPickerRect(*box_.draft,box_.camera,size,anchor_);
+    const auto rect=drawingPickerRect(*box_.draft,box_.camera,size,anchor_,current);
     coveredHandles_=coveredHandles(box_,rect);
     if (panel_!=rect) { panel_=rect; emit panelChanged(); }
 }
@@ -161,6 +164,7 @@ void DrawingEditor::choose(DrawingTool tool) {
     d.choose(tool);
     if (magnet && !d.magnet) emit magnetResult("Magnet off · Tool changed");
     coveredHandles_=0;
+    checkInterior_=isPosition(d.tool);
     if (!box_.editing) { countdown_.begin(6000); pause(); }
 }
 
