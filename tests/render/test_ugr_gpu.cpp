@@ -4500,6 +4500,75 @@ TEST_F(UgrWheelCpu, DrawingDraftControlsReopenAndRollbackInterruptedDrag) {
     EXPECT_TRUE(editor->state().isEmpty());
 }
 
+TEST_F(UgrWheelCpu, CandleMagnetReadsCurrentFeedAndOnlyResnapsCompletedHandles) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    const auto m=chart.currentTimeAxisMapping();
+    ASSERT_EQ(m.appendMs,minute);
+    const auto a=chart::projectDrawing(m,{double(centre-5*minute+minute/2),100150});
+    const auto z=chart::projectDrawing(m,{double(centre+5*minute+minute/2),100150});
+    QString notice;
+    QObject::connect(editor,&chart::DrawingEditor::magnetResult,editor,[&](QString s){notice=s;});
+    pointer(QEvent::MouseButtonPress,a+QPointF(0,4),1000);
+    pointer(QEvent::MouseButtonRelease,z+QPointF(0,-4),1400);
+    ASSERT_TRUE(editor->state()["open"].toBool());
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    const auto original=editor->state();
+    editor->invoke("accept");
+    pointer(QEvent::MouseButtonPress,(a+z)/2,1500);
+    pointer(QEvent::MouseButtonRelease,(a+z)/2,1510);
+    ASSERT_TRUE(editor->state()["editing"].toBool());
+    auto rejected=[&] {
+        editor->invoke("magnet");
+        EXPECT_TRUE(notice.contains("unavailable")) << notice.toStdString();
+        EXPECT_TRUE(editor->state()["magnet"].toBool());
+        EXPECT_EQ(editor->state()["move"],original["move"]);
+        editor->invoke("magnet");
+    };
+    rejected(); // Layer hidden or line style.
+    editor->setProperty("candleSymbol","ETH-USD");
+    rejected();
+    editor->setProperty("candleSymbol","BTC-USD");
+    auto& controller=chart.view()->controller();
+    controller.flags().reseedPrice=true;
+    rejected();
+    controller.flags().reseedPrice=false;
+    chart.setCandleBuffer(nullptr);
+    rejected();
+    chart.setCandleBuffer(&candles);
+    chart.view()->setTimeframe(300000);
+    rejected(); // The last synchronized camera still describes one-minute bars.
+    chart.view()->setTimeframe(int(minute));
+    editor->invoke("magnet");
+    ASSERT_TRUE(notice.contains("both")) << notice.toStdString();
+    EXPECT_EQ(editor->state()["move"].toDouble(),0);
+    editor->invoke("accept");
+    const auto combo=QKeySequence(QKeySequence::Undo)[0];
+    QKeyEvent undo(QEvent::KeyPress,combo.key(),combo.keyboardModifiers());
+    ASSERT_TRUE(editor->key(undo));
+    pointer(QEvent::MouseButtonPress,(a+z)/2,1700);
+    pointer(QEvent::MouseButtonRelease,(a+z)/2,1710);
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    EXPECT_EQ(editor->state()["move"],original["move"]);
+    editor->invoke("magnet");
+    notice.clear();
+    pointer(QEvent::MouseButtonPress,a,1800);
+    pointer(QEvent::MouseButtonRelease,a+QPointF(0,6),1810);
+    EXPECT_TRUE(notice.contains("one")) << notice.toStdString();
+    EXPECT_EQ(editor->state()["move"].toDouble(),0);
+    notice.clear();
+    pointer(QEvent::MouseButtonPress,(a+z)/2,1900);
+    pointer(QEvent::MouseButtonRelease,(a+z)/2+QPointF(0,5),1910);
+    EXPECT_TRUE(notice.isEmpty());
+    editor->invoke("magnet");
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    pointer(QEvent::MouseButtonPress,a+QPointF(0,5),2000);
+    pointer(QEvent::MouseButtonRelease,a,2010);
+    EXPECT_NE(editor->state()["move"].toDouble(),0);
+}
+
 TEST_F(UgrWheelCpu, SameBodyTapNeverCommitsNewOrLockedDraft) {
     resetWheelView();
     std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));

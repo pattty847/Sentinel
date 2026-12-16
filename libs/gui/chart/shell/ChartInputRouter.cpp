@@ -18,7 +18,7 @@ using sketch::Intent;
 constexpr int drawHoldMs = 300;
 
 ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, DrawingMailbox& drawings)
-    : editor(item,drawings), drawings_(drawings), item_(item), view_(view) {
+    : editor(item,drawings,&view), drawings_(drawings), item_(item), view_(view) {
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
     // The timer may run before queued mouse events. Show the cue without
@@ -160,8 +160,7 @@ void ChartInputRouter::mouseRelease(QMouseEvent* event) {
     const auto at=event->position();
     if (drawings_.dragging()) {
         drawings_.dragTo(at);
-        drawings_.endDrag(false);
-        editor.sync(at.toPoint(),false);
+        editor.completeDrag(at.toPoint());
     } else {
         if (intent_.state()!=Intent::Pan) advance(*event);
         if (intent_.state()==Intent::Draw) {

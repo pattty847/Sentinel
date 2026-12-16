@@ -152,10 +152,13 @@ void DrawingMailbox::dragTo(QPointF at) {
     ++revision;
 }
 
-void DrawingMailbox::endDrag(bool cancel) {
-    if (!drag_) return;
+std::optional<int> DrawingMailbox::endDrag(bool cancel) {
+    if (!drag_) return {};
+    std::optional<int> resized;
+    if (!cancel && drag_->moved && drag_->handle>=0) resized=drag_->handle;
     if (cancel) draft=std::move(drag_->start);
     drag_.reset();
     ++revision;
+    return resized;
 }
 }

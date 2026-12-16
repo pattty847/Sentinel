@@ -56,6 +56,7 @@ void Drawing::choose(Tool next) {
     const auto [start,end]=next!=Tool::Ink && resizedBounds ? *resizedBounds : basis(*source,next);
     a=start+translation;
     z=end+translation;
+    if (tool!=next) magnet=false;
     tool=next;
     rebuild();
 }

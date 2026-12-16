@@ -1,4 +1,6 @@
 #include "drawing/DrawingEditor.hpp"
+#include "drawing/CandleMagnet.hpp"
+#include "chart/core/ChartViewController.hpp"
 #include <QKeyEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -39,7 +41,8 @@ QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize siz
     return preferred;
 }
 
-DrawingEditor::DrawingEditor(QQuickItem& item,DrawingMailbox& box) : item_(item),box_(box) {
+DrawingEditor::DrawingEditor(QQuickItem& item,DrawingMailbox& box,ChartViewController* view)
+    : item_(item),box_(box),view_(view) {
     timer_.setInterval(32);
     connect(&timer_,&QTimer::timeout,this,&DrawingEditor::tick);
 }
@@ -136,7 +139,7 @@ QVariantMap DrawingEditor::state() const {
     QString span=seconds>=3600 ? QString::number(seconds/3600,'g',4)+"h" :
                  seconds>=60 ? QString::number(seconds/60,'g',4)+"m" : QString::number(seconds,'g',4)+"s";
     return {{"open",true},{"editing",box_.editing},{"tool",int(d.tool)},{"options",options},
-            {"favorites",favorites_},{"color",d.color},{"heavy",d.heavy},{"locked",d.locked},{"dashed",d.dashed},
+            {"magnet",d.magnet},{"favorites",favorites_},{"color",d.color},{"heavy",d.heavy},{"locked",d.locked},{"dashed",d.dashed},
             {"move",QString::number(delta,'g',5)},{"percent",d.a.y() ? QString::number(100*delta/d.a.y(),'f',2)+"%" : "—"},
             {"span",span}};
 }
@@ -144,9 +147,34 @@ QVariantMap DrawingEditor::state() const {
 void DrawingEditor::choose(DrawingTool tool) {
     auto& d=*box_.draft;
     if (tool==d.tool) return;
+    const bool magnet=d.magnet;
     d.choose(tool);
+    if (magnet && !d.magnet) emit magnetResult("Magnet off · Tool changed");
     coveredHandles_=coveredHandles(box_,panel_);
     if (!box_.editing) { countdown_.begin(6000); pause(); }
+}
+
+void DrawingEditor::snap(std::optional<int> handle) {
+    const auto book=box_.symbols.find(candleSymbol_);
+    auto result=SnapResult::Unavailable;
+    if (view_ && !view_->flags().reseedPrice && view_->session().symbol==candleSymbol_ &&
+        book!=box_.symbols.end() && &book->second==box_.book &&
+        view_->session().timeframeMs==box_.camera.appendMs) {
+        result=snapDrawing(*box_.draft,handle,box_.camera,candleSymbol_,view_->priceFitter().candleSource());
+    }
+    switch (result) {
+    case SnapResult::Unavailable: emit magnetResult("Magnet on · Candles unavailable"); break;
+    case SnapResult::Miss: emit magnetResult("Magnet on · No candle point within 10 px"); break;
+    case SnapResult::Collapse: emit magnetResult("Magnet on · Snap would collapse drawing"); break;
+    case SnapResult::One: emit magnetResult("Snapped one point to a candle"); break;
+    case SnapResult::Both: emit magnetResult("Snapped both points to candles"); break;
+    }
+}
+
+void DrawingEditor::completeDrag(QPoint at) {
+    const auto handle=box_.endDrag(false);
+    if (handle && box_.draft->magnet) snap(handle);
+    sync(at,false);
 }
 
 void DrawingEditor::invoke(const QString& command,int value) {
@@ -157,6 +185,11 @@ void DrawingEditor::invoke(const QString& command,int value) {
     else if (command=="lock") d.locked=!d.locked;
     else if (command=="favorite") favorites_^=1<<int(d.tool);
     else if (d.locked) return;
+    else if (command=="magnet" && d.tool!=DrawingTool::Ink) {
+        d.magnet=!d.magnet;
+        if (d.magnet) snap({});
+        else emit magnetResult("Magnet off · Points unchanged");
+    }
     else if (command=="remove") box_.remove();
     else if (command=="weight") d.heavy=!d.heavy;
     else if (command=="dash") d.dashed=!d.dashed;

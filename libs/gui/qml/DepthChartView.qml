@@ -229,6 +229,14 @@ Rectangle {
             }
         }
 
+        Binding {
+            target: unifiedGridRenderer.view.drawings
+            property: "candleSymbol"
+            value: candleOverlay.visible && candleOverlay.candleStyle !== 2
+                   && candleOverlay.candleBuffer && candleOverlay.candleBuffer === unifiedGridRenderer.candleBuffer
+                   && candleOverlay.timeframeMs === unifiedGridRenderer.view.timeframeMs ? candleOverlay.symbol : ""
+        }
+
         DrawingPicker {
             controller: unifiedGridRenderer.view.drawings
             z: 20

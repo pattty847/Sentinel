@@ -9,17 +9,20 @@
 class QQuickItem;
 class QKeyEvent;
 namespace chart {
+class ChartViewController;
 
 QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint);
 
 class DrawingEditor final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QString candleSymbol MEMBER candleSymbol_)
     Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
     Q_PROPERTY(bool draftActive READ draftActive NOTIFY changed)
     Q_PROPERTY(double remaining READ remaining NOTIFY clockChanged)
     Q_PROPERTY(QRect panel READ panel NOTIFY panelChanged)
 public:
-    DrawingEditor(QQuickItem&,DrawingMailbox&);
+    DrawingEditor(QQuickItem&,DrawingMailbox&,ChartViewController* view=nullptr);
+    void completeDrag(QPoint at);
     QVariantMap state() const;
     bool draftActive() const { return box_.draft.has_value(); }
     QRect panel() const { return panel_; }
@@ -34,15 +37,19 @@ public:
     void tick();
     void advanceTime(int elapsed);
 signals:
+    void magnetResult(const QString& message);
     void changed();
     void clockChanged();
     void panelChanged();
 private:
+    void snap(std::optional<int> handle);
     void position();
     void pause();
     void choose(DrawingTool);
     QQuickItem& item_;
     DrawingMailbox& box_;
+    ChartViewController* view_;
+    QString candleSymbol_;
     QTimer timer_;
     QElapsedTimer elapsed_;
     sketch::Countdown countdown_;

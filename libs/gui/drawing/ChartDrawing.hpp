@@ -25,7 +25,7 @@ struct Drawing {
     QPointF translation;
     std::optional<std::pair<QPointF,QPointF>> resizedBounds;
     int color = 0;
-    bool heavy = false, dashed = false, locked = false;
+    bool heavy = false, dashed = false, locked = false, magnet = false;
     // Derived endpoint pairs in epoch milliseconds and price. Never edited directly.
     std::vector<QPointF> segments;
     void rebuild();
@@ -77,7 +77,7 @@ struct DrawingMailbox {
     bool edit(uint64_t);
     bool startDrag(QPointF);
     void dragTo(QPointF);
-    void endDrag(bool cancel);
+    std::optional<int> endDrag(bool cancel);
     bool dragging() const { return drag_.has_value(); }
 private:
     size_t indexOf(uint64_t) const;

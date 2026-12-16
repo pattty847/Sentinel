@@ -11,6 +11,7 @@
 #include <QScopeGuard>
 #include "../support/TestPaths.hpp"
 #include "UnifiedGridRenderer.h"
+#include "render/CandlestickOverlayItem.hpp"
 #include "MainWindowGpu.h"
 #include "config/GuiConfigStore.hpp"
 #include "widgets/ServiceLocator.hpp"
@@ -2684,7 +2685,39 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     ASSERT_TRUE(panel->isVisible());
     const auto position=panel->position();
     auto click=[&](QPointF at){QTest::mouseClick(&view,Qt::LeftButton,{},panel->mapToScene(at).toPoint());};
-    click({95,110});
+    auto* notice=panel->findChild<QQuickItem*>("drawingMagnetNotice");
+    ASSERT_TRUE(notice);
+    auto* magnet=panel->findChild<QQuickItem*>("drawing-magnet");
+    ASSERT_TRUE(magnet);
+    auto tooltipVisible=[&] {
+        return QQmlProperty::read(magnet,"ToolTip.visible",qmlContext(magnet)).toBool();
+    };
+    QTest::mouseMove(&view,panel->mapToScene({218,110}).toPoint());
+    ASSERT_TRUE(QTest::qWaitFor(tooltipVisible,kHangMs));
+    click({218,110});
+    EXPECT_TRUE(editor->state()["magnet"].toBool());
+    EXPECT_TRUE(notice->isVisible());
+    EXPECT_TRUE(notice->property("text").toString().contains("unavailable"));
+    QTest::qWait(600); // Staying on the clicked magnet must not reopen its tooltip.
+    EXPECT_FALSE(tooltipVisible());
+    EXPECT_TRUE(notice->isVisible());
+    click({218,110});
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    auto* overlay=view.rootObject()->findChild<CandlestickOverlayItem*>();
+    ASSERT_TRUE(overlay);
+    CandleSeriesBuffer bars;
+    canvas->setCandleBuffer(&bars);
+    overlay->setCandleBuffer(&bars);
+    overlay->setCandleStyle(1);
+    EXPECT_EQ(editor->property("candleSymbol").toString(),"BTC-USD");
+    view.rootObject()->setProperty("showCandles",false);
+    EXPECT_TRUE(editor->property("candleSymbol").toString().isEmpty());
+    view.rootObject()->setProperty("showCandles",true);
+    overlay->setCandleStyle(2);
+    EXPECT_TRUE(editor->property("candleSymbol").toString().isEmpty());
+    overlay->setCandleBuffer(nullptr);
+    canvas->setCandleBuffer(nullptr);
+    click({85,110});
     EXPECT_EQ(editor->state()["color"].toInt(),3);
     EXPECT_TRUE(canvas->hasActiveFocus());
     const auto tool=editor->state()["tool"].toInt();
@@ -5071,7 +5104,6 @@ TEST(FootprintFlowFeed, CoalescesRearmsAndWithdrawsOnSymbolSwitch) {
     feed.setEnabled(false); EXPECT_FALSE(feed.pending());
 }
 
-#include "render/CandlestickOverlayItem.hpp"
 #include <QSGGeometryNode>
 class FootprintMappingFixture final : public QObject, public ITimeAxisMappingProvider {
     Q_OBJECT

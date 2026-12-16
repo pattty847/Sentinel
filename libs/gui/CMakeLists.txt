@@ -88,6 +88,7 @@ set(GRID_CORE_SOURCES
     chart/layers/PriceLineLayer.cpp
     chart/layers/DrawingLayer.cpp
     drawing/Geometry.cpp
+    drawing/CandleMagnet.cpp
     drawing/ChartDrawing.cpp
     drawing/DrawingHistory.cpp
     drawing/DrawingEditor.cpp

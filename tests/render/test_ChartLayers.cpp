@@ -4,6 +4,8 @@
 #include <QTimeZone>
 #include <QGuiApplication>
 #include "chart/layers/ChartLayers.hpp"
+#include "drawing/CandleMagnet.hpp"
+#include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -274,6 +276,98 @@ TEST_F(DrawingDraft, ResizeAndTranslationSurviveInkConversionAndHistory) {
     box.draft->choose(DrawingTool::Line);
     EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->a),QPointF(180,180));
     EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->z),QPointF(530,120));
+}
+
+TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
+    auto& m=box.camera;
+    m.cellW=10;
+    m.dataStartMs=0;
+    const int64_t t=10*60000;
+    const QPointF middle(t+30000,99980);
+    chart::CandleBar bar{t,t+60000,99979,99981,99979,99981,1,true,0,false};
+    EXPECT_EQ(chart::candleTarget(middle,m,bar),QPointF(t+30000,99981));
+    bar.open=99979.5; bar.close=99980.5;
+    EXPECT_EQ(chart::candleTarget(middle,m,bar),QPointF(t+30000,99979.5));
+    const QPointF edge(t+30000,99983);
+    EXPECT_EQ(chart::candleTarget(edge,m,bar),QPointF(t+30000,99981));
+    m.dpr=2;
+    EXPECT_TRUE(chart::candleTarget(edge,m,bar));
+    m.srcRect.setHeight(30);
+    EXPECT_FALSE(chart::candleTarget(edge,m,bar));
+    m.srcRect.setHeight(60);
+    EXPECT_FALSE(chart::candleTarget({t+59000,99983},m,bar));
+    EXPECT_FALSE(chart::candleTarget({t+60000,99980},m,bar));
+    m.cellW=.49;
+    EXPECT_FALSE(chart::candleTarget(middle,m,bar));
+    m.cellW=.5;
+    EXPECT_TRUE(chart::candleTarget(middle,m,bar));
+    bar.open=std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(chart::candleTarget(middle,m,bar));
+    bar.open=99980;
+    m.appendMs=100;
+    bar.timeStartMs=1000;
+    bar.timeEndMs=1100;
+    bar.volume=0;
+    EXPECT_FALSE(chart::candleTarget({1050,99980},m,bar));
+    bar.volume=1;
+    EXPECT_TRUE(chart::candleTarget({1050,99980},m,bar));
+    m.dataStartMs=2000;
+    EXPECT_FALSE(chart::candleTarget({1050,99980},m,bar));
+}
+
+TEST_F(DrawingDraft, CandleMagnetPreservesOppositeCornersAndRejectsCollapseAtomically) {
+    using chart::SnapResult;
+    using chart::DrawingTool;
+    auto& m=box.camera;
+    m.cellW=10;
+    m.dataStartMs=0;
+    line();
+    auto& d=*box.draft;
+    EXPECT_FALSE(d.magnet);
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    source.setBuffer(&buffer);
+    std::vector<chart::CandleBar> bars;
+    for (int64_t t : {600000,3000000})
+        bars.push_back({t,t+60000,99980,99980,99960,99960,1,true,0,false});
+    buffer.applyHistory("BTC",60000,bars);
+    auto snap=[&](std::optional<int> handle) { return chart::snapDrawing(d,handle,m,"BTC",&source); };
+    EXPECT_EQ(snap({}),SnapResult::Unavailable);
+    d.magnet=true;
+    for (auto tool : {DrawingTool::Box,DrawingTool::Ellipse,DrawingTool::Retracement,DrawingTool::Extension}) {
+        d.tool=tool;
+        for (int i=0;i<4;++i) {
+            d.a=chart::drawingWorld(m,{103,103});
+            d.z=chart::drawingWorld(m,{503,203});
+            d.rebuild();
+            const auto before=chart::drawingHandles(d,m);
+            ASSERT_EQ(snap(i),SnapResult::One);
+            const auto after=chart::drawingHandles(d,m);
+            EXPECT_EQ(after.points[i^1],before.points[i^1]);
+            EXPECT_EQ(after.points[i],QPointF(i==0 || i==3 ? 105 : 505,i==0 || i==2 ? 100 : 200));
+        }
+        d.a=chart::drawingWorld(m,{103,103});
+        d.z=chart::drawingWorld(m,{503,104});
+        d.rebuild();
+        const auto before=d;
+        EXPECT_EQ(snap({}),SnapResult::Collapse);
+        EXPECT_EQ(d,before);
+    }
+    d.tool=DrawingTool::Line;
+    d.z=chart::drawingWorld(m,{108,104});
+    d.rebuild();
+    const auto before=d;
+    EXPECT_EQ(snap({}),SnapResult::Collapse);
+    EXPECT_EQ(d,before);
+    d.z=chart::drawingWorld(m,{303,104});
+    EXPECT_EQ(snap({}),SnapResult::One);
+    EXPECT_EQ(chart::projectDrawing(m,d.z),QPointF(303,104));
+    d.locked=true;
+    EXPECT_EQ(snap({}),SnapResult::Unavailable);
+    d.locked=false;
+    d.choose(DrawingTool::Ink);
+    EXPECT_FALSE(d.magnet);
+    EXPECT_EQ(snap({}),SnapResult::Unavailable);
 }
 
 TEST_F(DrawingDraft, PlacementClearsHandlesAndCountdownChargesOnlyUnpausedTime) {

@@ -48,7 +48,7 @@ Rectangle {
         Accessible.name: label
         Accessible.role: Accessible.Button
         Accessible.onPressAction: if (enabled) picker.controller.invoke(command,value)
-        ToolTip.visible: hit.containsMouse
+        ToolTip.visible: hit.containsMouse && !hit.dismissed && !noticeTimer.running
         ToolTip.text: label
         ToolTip.delay: 500
         Canvas {
@@ -83,6 +83,11 @@ Rectangle {
                 case "remove": line(4,6,18,6); line(9,3,13,3); ctx.rect(6,6,10,13); break
                 case "weight": line(3,6,19,6); ctx.stroke(); ctx.beginPath(); ctx.lineWidth=3.5; line(3,15,19,15); break
                 case "dash": line(3,7,19,7); for (let j=3;j<19;j+=6) line(j,15,j+3,15); break
+                case "magnet":
+                    ctx.moveTo(4,4); ctx.lineTo(4,12); ctx.arc(11,12,7,Math.PI,0,true)
+                    ctx.lineTo(18,4); ctx.lineTo(14,4); ctx.lineTo(14,12)
+                    ctx.arc(11,12,3,0,Math.PI); ctx.lineTo(8,4); ctx.closePath()
+                    line(4,8,8,8); line(14,8,18,8); break
                 case "lock": ctx.rect(5,10,12,9); ctx.moveTo(7,10); ctx.arc(11,8,4,Math.PI,2*Math.PI); if (action.active) ctx.lineTo(15,10); break
                 case "favorite":
                     for (let k=0;k<10;k++) {
@@ -102,7 +107,12 @@ Rectangle {
             hoverEnabled: true
             preventStealing: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: picker.controller.invoke(action.command,action.value)
+            property bool dismissed: false
+            onExited: dismissed = false
+            onClicked: {
+                dismissed = true
+                picker.controller.invoke(action.command,action.value)
+            }
         }
     }
 
@@ -132,6 +142,7 @@ Rectangle {
     }
     Rectangle { x: 1; y: 45; width: 298; height: 1; color: "#252d38" }
     Row {
+        visible: !noticeTimer.running
         x: 10; y: 48; height: 37
         Repeater {
             model: ["MOVE", "CHANGE", "SPAN"]
@@ -149,6 +160,27 @@ Rectangle {
             }
         }
     }
+    Connections {
+        target: picker.controller
+        function onMagnetResult(message: string) {
+            notice.text = message
+            noticeTimer.restart()
+        }
+    }
+    Timer { id: noticeTimer; interval: 2200 }
+    onVisibleChanged: if (!visible) noticeTimer.stop()
+    Text {
+        id: notice
+        objectName: "drawingMagnetNotice"
+        visible: noticeTimer.running
+        x: 8; y: 46; width: 284; height: 43
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        font.pixelSize: 12; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
+        color: "#edf3f8"
+        Accessible.role: Accessible.StaticText
+        Accessible.name: text
+    }
     Rectangle { x: 1; y: 89; width: 298; height: 1; color: "#252d38" }
     Row {
         x: 8; y: 95
@@ -158,7 +190,7 @@ Rectangle {
                 id: swatch
                 required property int index
                 required property string modelData
-                width: 25
+                width: 22
                 icon: ""
                 command: "color"
                 value: index
@@ -174,11 +206,17 @@ Rectangle {
             }
         }
     }
-    Rectangle { x: 164; y: 102; width: 1; height: 18; color: "#283441" }
+    Rectangle { x: 141; y: 102; width: 1; height: 18; color: "#283441" }
     Row {
-        x: 170; y: 95
+        x: 143; y: 95
         DrawingButton { label: "Thick stroke"; command: "weight"; icon: command; active: !!picker.dataState.heavy; enabled: !picker.dataState.locked }
         DrawingButton { label: "Dashed stroke"; command: "dash"; icon: command; active: !!picker.dataState.dashed; enabled: !picker.dataState.locked }
+        DrawingButton {
+            command: "magnet"; icon: command
+            active: !!picker.dataState.magnet
+            enabled: !picker.dataState.locked && picker.dataState.tool !== 5
+            label: active ? "Turn off candle magnet" : "Snap to visible candle prices within 10 pixels"
+        }
         DrawingButton { label: "Favorite tool"; command: "favorite"; icon: command; active: !!(picker.dataState.favorites & (1<<picker.dataState.tool)) }
         DrawingButton { label: picker.dataState.locked ? "Unlock" : "Lock"; command: "lock"; icon: command; active: !!picker.dataState.locked }
     }

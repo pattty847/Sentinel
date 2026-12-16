@@ -134,6 +134,14 @@ drawing. An interruption restores the pre-drag draft. Switching symbols accepts 
 previous draft, while changing timeframe keeps the draft open. Undo cancels an open
 draft first. Each symbol has its own bounded undo/redo history of 64 changes.
 
+Each drawing starts with its candle magnet off. Enabling it tries both endpoints.
+A completed resize tries only the dragged corner. The GUI checks the current symbol,
+timeframe, candle style and synchronized camera before reading each exact bucket
+from the existing candle source. Only a visible, unaggregated candle midpoint and
+its nearest high, low, open or close within ten logical pixels qualify. A miss or
+collapse keeps the unsnapped geometry and leaves the magnet enabled. Whole-mark
+moves and market updates never trigger a snap. Changing tools turns the magnet off.
+
 The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
 the GUI is blocked. It projects through the same frame mapping as candles and reuses a
 single colored triangle mesh below price, ladder and text overlays. It clips each path
