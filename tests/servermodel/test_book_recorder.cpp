@@ -1231,16 +1231,11 @@ TEST_F(RecorderTest, BaseCompatibilityBytes) {
     const auto fixtures = std::filesystem::path(testpaths::source("tests/servermodel/fixtures"));
     EXPECT_EQ(recorderBytes(Hmc2Store::filePath(c.root, rows[0].header, kEpoch)),
               recorderBytes(fixtures / "recorder-61ae1b08.hmc2"));
-    // Replay state deliberately rejects a different long-double representation.
+    // Recorder state uses binary64 on every platform and must match the Mac fixture.
     const auto golden = recorderBytes(fixtures / "recorder-61ae1b08-arm64.state");
     QTemporaryDir restoredRoot;
     c.root = restoredRoot.path().toStdString();
     auto restored = make(c);
-    if (std::numeric_limits<long double>::digits != 53 ||
-        std::numeric_limits<long double>::max_exponent != 1024) {
-        EXPECT_THROW(restored->importState(golden), std::runtime_error);
-        return;
-    }
     EXPECT_EQ(r->exportState(), golden);
     restored->importState(golden);
     EXPECT_EQ(restored->exportState(), golden);
