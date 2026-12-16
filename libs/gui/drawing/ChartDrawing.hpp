@@ -18,7 +18,10 @@ struct DrawingMailbox {
     std::map<QString, Collection> symbols;
     Collection* active = nullptr;
     sketch::Stroke preview;
-    TimeAxisMapping camera;
+    // Fit in press-frame pixels even if the market advances between events.
+    TimeAxisMapping camera, pressCamera;
+    QPointF toPress(QPointF at) const;
+    QPointF fromPress(sketch::Point p) const;
     uint64_t revision = 0;
     void select(const QString& symbol);
     void commit();

@@ -115,9 +115,11 @@ TLS WebSocket → SentinelStreamClient
 
 The main chart and Sketch Lab use the same stroke recognizer and hold-versus-pan policy in
 `libs/gui/drawing/Geometry`. The chart input router waits for movement beyond five logical
-pixels before starting a pan. A stationary 300 ms hold starts a screen-space preview. On
-release, the router fits the stroke and converts its endpoints once through the mapping
-from the last chart sync. The drawing mailbox keeps these time and price pairs per active
+pixels before starting a pan. A stationary 300 ms hold shows a cue. Pointer event timestamps
+distinguish a delayed pan from a drawing. Each sample is mapped into the camera at press
+time so the preview follows live market motion. The recognizer fits in that same coordinate
+system at release. Drawing waits for the selected symbol’s price to be seeded. The drawing
+mailbox keeps time and price pairs per active
 chart symbol in memory. Timeframe changes retain committed drawings. Switching symbols
 cancels an unfinished gesture. Escape cancels and the focused chart accepts Undo.
 

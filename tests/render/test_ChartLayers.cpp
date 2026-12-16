@@ -109,6 +109,7 @@ TEST(DrawingLayer, GestureShapesAreStoredInMarketSpaceAndReprojected) {
     EXPECT_EQ(layer.createContainer(),nullptr);
     layer.updateNodes(frame,context);
     auto draw = [&](sketch::Path path) {
+        box.pressCamera = box.camera;
         for (auto pt : path) box.preview.push_back({pt,0});
         box.commit();
     };

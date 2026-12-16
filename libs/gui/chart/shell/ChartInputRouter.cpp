@@ -1,6 +1,7 @@
 #include "ChartInputRouter.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include <QKeyEvent>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QQuickItem>
@@ -20,7 +21,14 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
     : drawings_(drawings), item_(item), view_(view) {
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
-    QObject::connect(&hold_, &QTimer::timeout, &item, [this] { advance(origin_); });
+    // The timer may run before queued mouse events. Show the cue without
+    // deciding intent until we know when the pointer actually moved.
+    QObject::connect(&hold_, &QTimer::timeout, &item, [this] {
+        if (intent_.state()==Intent::Pending && canDraw()) {
+            item_.forceActiveFocus(Qt::MouseFocusReason);
+            sample(origin_);
+        }
+    });
 }
 
 void ChartInputRouter::select(const QString& symbol) {
@@ -28,11 +36,23 @@ void ChartInputRouter::select(const QString& symbol) {
     drawings_.select(symbol);
 }
 
+bool ChartInputRouter::canDraw() const {
+    return drawings_.pressCamera.valid && drawings_.camera.valid && !view_.flags().reseedPrice;
+}
+
+void ChartInputRouter::cancelDrawing() {
+    if (intent_.state()!=Intent::Pan) cancel();
+}
+
 void ChartInputRouter::cancel() {
     hold_.stop();
     const bool pan = intent_.state() == Intent::Pan;
     intent_.cancel();
     if (pan) view_.commands().endPanAt();
+    clearPreview();
+}
+
+void ChartInputRouter::clearPreview() {
     if (!drawings_.preview.empty()) {
         drawings_.preview.clear();
         ++drawings_.revision;
@@ -54,7 +74,7 @@ bool ChartInputRouter::route(QEvent* e) {
             return true;
         }
     }
-    if (e->type()==QEvent::NativeGesture) cancel();
+    if (e->type()==QEvent::NativeGesture) cancelDrawing();
     return nativeGesture(e);
 }
 
@@ -65,6 +85,8 @@ void ChartInputRouter::mousePress(QMouseEvent* event) {
     }
     cancel();
     origin_ = event->position();
+    pressTimestamp_ = event->timestamp();
+    drawings_.pressCamera = view_.flags().reseedPrice ? TimeAxisMapping{} : drawings_.camera;
     elapsed_.start();
     intent_.begin({origin_.x(),origin_.y()},drawHoldMs,5);
     hold_.start(drawHoldMs);
@@ -83,32 +105,40 @@ void ChartInputRouter::sample(QPointF at) {
     update();
 }
 
-void ChartInputRouter::advance(QPointF at) {
+void ChartInputRouter::advance(const QMouseEvent& event) {
     if (intent_.state()==Intent::Idle) return;
+    const auto at = event.position();
     const auto before = intent_.state();
-    const auto state = intent_.update({at.x(),at.y()},int(elapsed_.elapsed()));
+    const auto delta = pressTimestamp_ && event.timestamp() >= pressTimestamp_
+        ? event.timestamp()-pressTimestamp_ : quint64(elapsed_.elapsed());
+    const auto state = intent_.update({at.x(),at.y()},int(std::min<quint64>(delta,drawHoldMs)));
     if (state==Intent::Pending) return;
     hold_.stop();
     if (state==Intent::Pan) {
-        if (before==Intent::Pending) view_.commands().beginPanAt(origin_.x(),origin_.y());
+        if (before==Intent::Pending) {
+            clearPreview();
+            view_.commands().beginPanAt(origin_.x(),origin_.y());
+        }
         view_.commands().updatePanAt(at.x(),at.y());
         return;
     }
-    if (before==Intent::Pending) {
+    if (!canDraw()) { cancel(); return; }
+    if (drawings_.preview.empty()) {
         item_.forceActiveFocus(Qt::MouseFocusReason);
         sample(origin_);
     }
-    sample(at);
+    if (drawings_.preview.size()>1 || QLineF(origin_,at).length()>5)
+        sample(drawings_.toPress(at));
 }
 
 void ChartInputRouter::mouseMove(QMouseEvent* event) {
-    advance(event->position());
+    advance(*event);
     event->accept();
 }
 
 void ChartInputRouter::mouseRelease(QMouseEvent* event) {
     if (event->button()!=Qt::LeftButton) return;
-    if (intent_.state()!=Intent::Pan) advance(event->position());
+    if (intent_.state()!=Intent::Pan) advance(*event);
     if (intent_.state()==Intent::Draw) {
         drawings_.commit();
         update();
@@ -123,7 +153,7 @@ void chart::ChartInputRouter::wheel(QWheelEvent *event) {
     event->ignore();
     return;
   }
-  cancel();
+  cancelDrawing();
   // Shift+wheel scales price only; macOS delivers it as a
   // horizontal delta, so whichever axis moved is used. A price zoom takes price over.
   const bool shift = event->modifiers() & Qt::ShiftModifier;

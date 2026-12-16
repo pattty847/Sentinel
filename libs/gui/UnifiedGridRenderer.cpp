@@ -123,7 +123,7 @@ void UnifiedGridRenderer::bindTimeframeSwitch() {
   connect(m_view.get(), &chart::ChartViewController::liveRenderTick, this,
           &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
   connect(m_view.get(), &chart::ChartViewController::timeframeChanged, this, [this](int tf) {
-    m_layers.input->cancel();
+    m_layers.input->cancelDrawing();
     update();
     emit view()->timeframeChanged();
   }, Qt::DirectConnection);

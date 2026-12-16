@@ -16,7 +16,7 @@ public:
     ChartInputRouter(QQuickItem&, ChartViewController&, DrawingMailbox&);
     bool route(QEvent*);
     void select(const QString& symbol);
-    void cancel();
+    void cancelDrawing();
     void mousePress(QMouseEvent* event);
     void mouseMove(QMouseEvent* event);
     void mouseRelease(QMouseEvent* event);
@@ -26,7 +26,11 @@ private:
     GridViewState* getViewState() const;
     bool isVisible() const;
     void update();
-    void advance(QPointF at);
+    void cancel();
+    void clearPreview();
+    void advance(const QMouseEvent&);
+    bool canDraw() const;
+    quint64 pressTimestamp_ = 0;
     void sample(QPointF at);
     DrawingMailbox& drawings_;
     QTimer hold_;

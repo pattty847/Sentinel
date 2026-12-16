@@ -55,15 +55,14 @@ int draw(Vertex* start, const DrawingMailbox& box, const QRectF& area) {
                 segment(v,project(points[i-1]),project(points[i]),area);
         }
     }
-    if (!box.preview.empty()) {
-        auto p = box.preview.front().pos;
-        QPointF prev(p.x,p.y);
+    if (box.camera.valid && !box.preview.empty()) {
+        auto prev = box.fromPress(box.preview.front().pos);
         if (box.preview.size()==1) {
             segment(v,prev-QPointF(6,0),prev+QPointF(6,0),area);
             segment(v,prev-QPointF(0,6),prev+QPointF(0,6),area);
         }
         for (const auto& sample : box.preview) {
-            QPointF next(sample.pos.x,sample.pos.y);
+            const auto next = box.fromPress(sample.pos);
             segment(v,prev,next,area);
             prev = next;
         }

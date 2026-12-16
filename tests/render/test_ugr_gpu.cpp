@@ -4319,6 +4319,12 @@ TEST(UgrTickCpu, VisibleLiquidityUsesCurrentCellsOutsideTheColourWindow) {
 class UgrWheelCpu : public UgrZoomCpu {
 protected:
     enum Route { Chart, TimeAxis, PriceAxis };
+    void pointer(QEvent::Type type, QPointF at, quint64 stamp=0) {
+        QMouseEvent e(type, at, at, type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        e.setTimestamp(stamp);
+        QCoreApplication::sendEvent(&chart,&e);
+    }
     void resetWheelView() {
         auto settings = brightSettings();
 
@@ -4364,6 +4370,89 @@ protected:
         EXPECT_DOUBLE_EQ(landed.tick, row.tick);
     }
 };
+
+TEST_F(UgrWheelCpu, StrokeFollowsMovingCameraFromPressThroughCommit) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* foreground = root->firstChild()->nextSibling();
+    const int idle = foreground->childCount();
+    const double start = chart.currentTimeAxisMapping().screenXToTime(160);
+    pointer(QEvent::MouseButtonPress,{160,100});
+    chart.view()->setViewport(centre - 18*minute,centre + 22*minute,99950,100350);
+    ASSERT_TRUE(waitFor([&] {
+        chart.updatePaintNode(root.get(),nullptr);
+        return foreground->childCount()>idle;
+    }));
+    auto* mesh = dynamic_cast<QSGGeometryNode*>(foreground->firstChild());
+    ASSERT_TRUE(mesh);
+    const double origin = chart.currentTimeAxisMapping().timeToScreenX(start);
+    ASSERT_GT(std::abs(origin-160),5);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsPoint2D()->x,origin-6,.01);
+    pointer(QEvent::MouseMove,{250,100});
+    chart.view()->setViewport(centre - 17*minute,centre + 23*minute,99950,100350);
+    chart.updatePaintNode(root.get(),nullptr);
+    const double expected = chart.currentTimeAxisMapping().timeToScreenX(start);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsPoint2D()->x,expected,.01);
+    pointer(QEvent::MouseButtonRelease,{400,100});
+    chart.updatePaintNode(root.get(),nullptr);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsPoint2D()->x,expected,.01);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsPoint2D()[2].x,400,.01);
+}
+
+TEST_F(UgrWheelCpu, QueuedEarlyMoveWinsOverAlreadyDisplayedHoldCue) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* foreground = root->firstChild()->nextSibling();
+    const int idle = foreground->childCount();
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    ASSERT_TRUE(waitFor([&] {
+        chart.updatePaintNode(root.get(),nullptr);
+        return foreground->childCount()>idle;
+    }));
+    pointer(QEvent::MouseMove,{210,100},1020);
+    EXPECT_TRUE(chart.getViewState()->isDragging());
+    pointer(QEvent::MouseButtonRelease,{280,100},1080);
+    EXPECT_FALSE(chart.getViewState()->isDragging());
+}
+
+TEST_F(UgrWheelCpu, WheelAndNativeEventsPreserveHeldPan) {
+    resetWheelView();
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    pointer(QEvent::MouseMove,{140,100},1020);
+    auto* v = chart.getViewState();
+    ASSERT_TRUE(v->isDragging());
+    wheel(Chart,120);
+    EXPECT_TRUE(v->isDragging());
+    QNativeGestureEvent begin(Qt::BeginNativeGesture, QPointingDevice::primaryPointingDevice(),2,
+                              {320,160},{320,160},{320,160},0,{},0);
+    QCoreApplication::sendEvent(&chart,&begin);
+    EXPECT_TRUE(v->isDragging());
+    chart.view()->setTimeframe(int(5*minute));
+    EXPECT_TRUE(v->isDragging());
+    const auto before = v->getPanVisualOffset();
+    pointer(QEvent::MouseMove,{280,100},1050);
+    EXPECT_NE(v->getPanVisualOffset(),before);
+    pointer(QEvent::MouseButtonRelease,{280,100},1080);
+    EXPECT_FALSE(v->isDragging());
+}
+
+TEST_F(UgrWheelCpu, ReseedingPriceRejectsHeldStrokeEvenIfReadyBeforeRelease) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* foreground = root->firstChild()->nextSibling();
+    const int idle = foreground->childCount();
+    auto& flags = chart.view()->controller().flags();
+    flags.reseedPrice = true;
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    flags.markPriceKnown();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    ASSERT_TRUE(waitFor([&] { return elapsed.elapsed()>340; }));
+    pointer(QEvent::MouseMove,{210,100},1420);
+    pointer(QEvent::MouseButtonRelease,{280,100},1480);
+    chart.updatePaintNode(root.get(),nullptr);
+    EXPECT_EQ(foreground->childCount(),idle);
+}
 
 TEST_F(UgrWheelCpu, HeldStrokeCommitsWithoutPanningAndSurvivesTimeframeSwitch) {
     resetWheelView();

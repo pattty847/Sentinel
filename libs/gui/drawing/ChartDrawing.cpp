@@ -35,16 +35,26 @@ Drawing recognizeDrawing(const sketch::Stroke& stroke, const TimeAxisMapping& ca
     return result;
 }
 
+QPointF DrawingMailbox::toPress(QPointF at) const {
+    return {pressCamera.timeToScreenX(camera.screenXToTime(at.x())),
+            pressCamera.priceToScreenY(camera.screenYToPrice(at.y()))};
+}
+
+QPointF DrawingMailbox::fromPress(sketch::Point p) const {
+    return {camera.timeToScreenX(pressCamera.screenXToTime(p.x)),
+            camera.priceToScreenY(pressCamera.screenYToPrice(p.y))};
+}
+
 void DrawingMailbox::select(const QString& symbol) {
     active = symbol.isEmpty() ? nullptr : &symbols[symbol];
-    camera = {};
+    camera = pressCamera = {};
     preview.clear();
     ++revision;
 }
 
 void DrawingMailbox::commit() {
-    if (active && camera.valid && preview.size() > 1) {
-        auto drawing = recognizeDrawing(preview, camera);
+    if (active && camera.valid && pressCamera.valid && preview.size() > 1) {
+        auto drawing = recognizeDrawing(preview, pressCamera);
         if (!drawing.segments.empty()) active->push_back(std::move(drawing));
     }
     preview.clear();
