@@ -2636,9 +2636,25 @@ TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
     ASSERT_TRUE(canvas && panel);
     auto* editor=qobject_cast<chart::DrawingEditor*>(canvas->view()->drawings());
     ASSERT_TRUE(editor);
+    canvas->setHeatmapService(&lab::LabData::instance().service());
     canvas->setActiveSymbol("BTC-USD");
-    canvas->view()->controller().flags().markPriceKnown();
-    canvas->view()->setViewport(epoch,epoch+60*60000,99900,100300);
+    canvas->view()->setTimeframe(int(minute));
+    canvas->view()->setViewport(epoch+kHourMs,epoch+2*kHourMs,99900,100300);
+    // A normal offscreen platform window can take focus but has no Metal
+    // swapchain. Submit the real shell through render control before exercising
+    // the focus chain and pointer input in its activatable window.
+    lab::OffscreenQuick scene;
+    if (QQuickWindow::sceneGraphBackend()!=QStringLiteral("software")) {
+        QString error;
+        ASSERT_TRUE(scene.create(view.size(),&error)) << error.toStdString();
+        auto* shell=view.rootObject();
+        shell->setParentItem(scene.window()->contentItem());
+        shell->setSize(view.size());
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(scene.renderFrameOnly(&error)) << error.toStdString();
+        shell->setParentItem(view.contentItem());
+        ASSERT_TRUE(scene.renderFrameOnly(&error)) << error.toStdString();
+    }
     view.show();
     view.requestActivate();
     ASSERT_TRUE(QTest::qWaitForWindowActive(&view,kHangMs));
