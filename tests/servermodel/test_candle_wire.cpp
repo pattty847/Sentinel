@@ -733,7 +733,11 @@ struct RawCandleClient : StalledCandleClient {
 struct ActiveCandlePeer : StalledCandleClient {
     std::vector<Json> candles;
     Json lastReply;
-    using StalledCandleClient::StalledCandleClient;
+    explicit ActiveCandlePeer(unsigned short port) : StalledCandleClient(port) {
+        // Selection peers consume every frame; the stalled-peer socket buffer
+        // can hold a Linux sender behind TCP flow control during drain().
+        beast::get_lowest_layer(ws).socket().set_option(net::socket_base::receive_buffer_size(256 * 1024));
+    }
     void write(const Json& message) { ws.write(net::buffer(message.dump())); }
     bool until(const std::string& type,
                std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + 3s) {

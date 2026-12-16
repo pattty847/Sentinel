@@ -55,7 +55,14 @@ TEST(JournalCatalog, RetainedHeapPerFileStaysSmall) {
     ASSERT_EQ(catalog.files().size(), 80u);
     const auto perFile = (int64_t(after.bytes) - int64_t(before.bytes)) / 80;
     // A parsed header of this size costs ~10 KiB and ~150 allocations per file.
-    EXPECT_LT(perFile, 1024) << "catalog keeps " << perFile << " heap bytes per file";
+    // mallinfo2 counts glibc's rounded allocation blocks; macOS reports a
+    // smaller in-use footprint for the same retained catalog entries.
+#if defined(__GLIBC__)
+    constexpr int64_t MaxRetainedBytesPerFile = 1536;
+#else
+    constexpr int64_t MaxRetainedBytesPerFile = 1024;
+#endif
+    EXPECT_LT(perFile, MaxRetainedBytesPerFile) << "catalog keeps " << perFile << " heap bytes per file";
 
     // A cursor over the catalog (FlowStore builds, roller catch-up) shares it.
     const auto beforeCopy = *test::heapInUse();
