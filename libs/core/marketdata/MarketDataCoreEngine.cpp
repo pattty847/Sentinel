@@ -298,7 +298,8 @@ void MarketDataCoreEngine::dispatch(const nlohmann::json& message) {
     if (decision.rejected()) {
         // A discontinuity invalidates only this connection's product.
         std::string reason = std::string("sequence ") + Continuity::name(decision.reason);
-        if (predecessor && field.type == Continuity::Field::Type::Integer)
+        using R = Continuity::Reason;
+        if (decision.reason == R::Gap || decision.reason == R::Duplicate || decision.reason == R::Regression)
             reason += " expected=" + std::to_string(*predecessor + 1) + " got=" + std::to_string(field.value);
         emitSequence(SequenceEvent::Reject, decision.reason);
         // A provider error frame (no sequence) still names its cause.
