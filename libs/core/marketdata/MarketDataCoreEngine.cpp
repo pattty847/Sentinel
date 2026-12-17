@@ -1,6 +1,18 @@
 // MarketDataCoreEngine: WebSocket market data; I/O on worker thread. Coinbase-like API.
-// Coinbase sequence numbers span every channel on one connection, starting at zero.
-// A sequence gap, disconnect or malformed L2 invalidates the book until a snapshot.
+// Sequence continuity is SequenceContinuity's decision (rules in its header),
+// the same one journal replay and the capture verifier make for the recorded
+// frames: every JSON-object frame is judged once, in arrival order, before any
+// content is read. Capture's ingest tap has already recorded the raw frame
+// (receive(), before dispatch). The engine's own action:
+// - Reject (missing, malformed, out-of-domain, gap, duplicate, regression):
+//   the frame delivers nothing; invalidate the book and reconnect.
+// - Unanchored start (the connection's first frame is not a snapshot): the book
+//   is withheld and the engine reconnects once. If the very next start is also
+//   unanchored it is kept with an alert, the book withheld until a snapshot
+//   continues the sequence. An anchored start (a snapshot first) clears that
+//   memory, which lives here because no validator state survives a transport-up.
+// - A first snapshot at a non-zero number is a valid baseline: warn, no reconnect.
+// A disconnect or malformed L2 also invalidates the book until a snapshot.
 #include "MarketDataCoreEngine.hpp"
 #include "SentinelLogging.hpp"
 #include "dispatch/MessageDispatcher.hpp"
@@ -8,7 +20,6 @@
 #include "dispatch/Channels.hpp"
 #include "Cpp20Utils.hpp"
 #include <cmath>
-#include <limits>
 #include <chrono>
 #include <algorithm>
 #include <stdexcept>
@@ -92,7 +103,7 @@ void MarketDataCoreEngine::stop(std::function<void()> completion) {
 
 void MarketDataCoreEngine::transportStatus(bool up) {
     if (!up) m_cancelPermits();
-    if (up) ++m_connection;
+    if (up) { ++m_connection; m_continuity.connectionStart(); }
     if (up) m_downSince = -1;
     else if (m_downSince < 0) {
         m_downSince = m_clock();
@@ -168,9 +179,15 @@ void MarketDataCoreEngine::tick() {
 
 MarketDataCoreEngine::Stats MarketDataCoreEngine::stats() const {
     const auto now = m_clock() / 1000;
-    return {m_product, m_connected, m_connection, m_connection ? m_connection - 1 : 0,
-            m_lastSequenceNum, m_lastHeartbeatMs < 0 ? -1 : now - m_lastHeartbeatMs,
+    const auto& predecessor = m_continuity.state().predecessor;
+    Stats s{m_product, m_connected, m_connection, m_connection ? m_connection - 1 : 0,
+            m_connected && predecessor ? int64_t(*predecessor) : -1, m_lastHeartbeatMs < 0 ? -1 : now - m_lastHeartbeatMs,
             m_connection ? now - m_liveness.lastLevel2Ms : -1};
+    for (size_t i = 0; i < s.sequenceRejects.size(); ++i) s.sequenceRejects[i] = m_continuity.rejected(Continuity::Reason(i));
+    s.unanchoredStarts = m_continuity.unanchoredStarts();
+    s.unanchoredKept = m_unanchoredKept;
+    s.baselineStarts = m_baselineStarts;
+    return s;
 }
 
 void MarketDataCoreEngine::observeIngest(IngestKind kind, std::string_view payload,
@@ -213,7 +230,6 @@ inline void MarketDataCoreEngine::emitConnectionStatus(bool connected) {
     } else {
         emitBookInvalidated("disconnected");
     }
-    m_lastSequenceNum = -1;
     if (m_onConnectionStatus) {
         try {
             m_onConnectionStatus(m_product, connected);
@@ -259,21 +275,73 @@ void MarketDataCoreEngine::emitBookInvalidated(const std::string& reason) {
     }
 }
 
+void MarketDataCoreEngine::emitSequence(SequenceEvent event, Continuity::Reason reason) {
+    if (!m_onSequence) return;
+    try {
+        m_onSequence(m_product, event, reason);
+    } catch (const std::exception& e) {
+        sLog_Error("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt << " Sequence callback exception: " << e.what());
+    }
+}
+
+// The frames judged here are exactly the frames journal replay judges
+// (JournalFeed::applyCoinbase): every payload that parses as a JSON object, on
+// every channel, acks and errors included. A payload that is not an object has
+// no sequence decision there either; live still reconnects for it (receive()).
 void MarketDataCoreEngine::dispatch(const nlohmann::json& message) {
     if (!message.is_object()) throw std::runtime_error("expected object");
-    auto arrival_time = std::chrono::system_clock::now();
-
-    // A discontinuity invalidates only this connection's product.
-    if (message.contains("sequence_num") && message["sequence_num"].is_number_integer()) {
-        const int64_t seq = message["sequence_num"].get<int64_t>();
-        if (seq < 0 || seq == std::numeric_limits<int64_t>::max()) throw std::runtime_error("invalid sequence number");
-        if (m_lastSequenceNum >= 0 && seq != m_lastSequenceNum + 1) {
-            reconnectNow("sequence gap expected=" + std::to_string(m_lastSequenceNum + 1) + " got=" + std::to_string(seq));
-            return;
+    using Stream = Continuity::Stream;
+    const bool starting = m_continuity.state().sawConnectionStart;
+    const auto predecessor = m_continuity.state().predecessor;
+    const auto field = Continuity::Field::of(message);
+    const auto decision = m_continuity.frame(field, Continuity::kindOf(message, m_product), Stream::Direct);
+    if (decision.rejected()) {
+        // A discontinuity invalidates only this connection's product.
+        std::string reason = std::string("sequence ") + Continuity::name(decision.reason);
+        if (predecessor && field.type == Continuity::Field::Type::Integer)
+            reason += " expected=" + std::to_string(*predecessor + 1) + " got=" + std::to_string(field.value);
+        emitSequence(SequenceEvent::Reject, decision.reason);
+        // A provider error frame (no sequence) still names its cause.
+        if (const auto type = message.find("type"); type != message.end() && *type == "error") {
+            const auto text = message.value("message", std::string("provider error"));
+            emitError(text);
+            reason = "provider error; " + reason;
         }
-        m_lastSequenceNum = seq;
+        reconnectNow(reason);
+        return;
     }
-    
+    bool reconnectAfter = false;
+    if (decision.unanchoredStart) {
+        emitSequence(SequenceEvent::UnanchoredStart);
+        if (!m_reconnectedForUnanchored) {
+            m_reconnectedForUnanchored = true;
+            sLog_Warning("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
+                         << " Unanchored connection start: sequence=" << field.value << " (not a snapshot); reconnecting once");
+            reconnectAfter = true;
+        } else {
+            ++m_unanchoredKept;
+            sLog_Error("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
+                       << " Unanchored connection start twice in a row: sequence=" << field.value
+                       << "; keeping the connection, book withheld until a snapshot continues the sequence");
+            emitSequence(SequenceEvent::UnanchoredKept);
+        }
+    } else if (starting) {
+        m_reconnectedForUnanchored = false; // an anchored start: a snapshot first
+        if (decision.decision == Continuity::Decision::AcceptBaseline) {
+            ++m_baselineStarts;
+            sLog_Warning("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
+                         << " Connection starts at a non-zero snapshot: sequence=" << field.value << " (accepted as the baseline)");
+            emitSequence(SequenceEvent::BaselineStart);
+        }
+    }
+    deliver(message);
+    // The frame was accepted and delivered like replay delivers it; then the
+    // unanchored connection is abandoned for a fresh one.
+    if (reconnectAfter) reconnectNow("sequence unanchored start sequence=" + std::to_string(field.value));
+}
+
+void MarketDataCoreEngine::deliver(const nlohmann::json& message) {
+    auto arrival_time = std::chrono::system_clock::now();
     sLog_Probe("ws.rx", "product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt << " " << message.dump());
 
     std::string channel = message.value("channel", "");

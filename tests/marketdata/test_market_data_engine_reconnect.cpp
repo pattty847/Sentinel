@@ -45,7 +45,10 @@ struct FeedsTest : testing::Test {
         feeds->onLiveOrderBookInitialized([this](const auto& p, const auto&, const auto&, auto) { valid[p] = true; ++snapshots[p]; });
         feeds->onLiveOrderBookLevelUpdates([this](const auto& p, const auto&, auto) { ++updates[p]; });
         feeds->onLiveOrderBookInvalidated([this](const auto& p, const auto&) { valid[p] = false; ++invalidations[p]; });
-        feeds->onConnectionStatus([this](const auto& p, bool up) { ++statuses[p]; statusEvents.emplace_back(p, up); });
+        feeds->onConnectionStatus([this](const auto& p, bool up) {
+            ++statuses[p]; statusEvents.emplace_back(p, up);
+            if (up) sequence[p] = 0; // Coinbase numbers each connection from zero
+        });
         feeds->onError([this](const auto& p, const auto&) { ++errors[p]; });
         feeds->onTrade([this](const Trade& trade) { receivedTrades.push_back(trade); });
         for (const auto& p : products) EXPECT_EQ(feeds->add(p), MarketDataFeeds::AddResult::Added);
@@ -59,9 +62,11 @@ struct FeedsTest : testing::Test {
             advance(step); us -= step;
         }
     }
+    // Frames continue the connection's sequence; tests start each connection
+    // with a snapshot, as Coinbase does (else it is an unanchored start).
+    std::map<std::string, uint64_t> sequence;
     void send(const std::string& p, nlohmann::json frame) {
-        // Most tests isolate the event under test from sequence checking.
-        frame.erase("sequence_num"); transports.at(p)->frame(frame.dump()); feeds->poll();
+        frame["sequence_num"] = sequence[p]++; transports.at(p)->frame(frame.dump()); feeds->poll();
     }
     void snapshot(const std::string& p) { send(p, coinbaseL2Snapshot(p, {{99, 2}}, {{101, 4}})); }
     void update(const std::string& p) { send(p, coinbaseL2Update(p, {{"bid", 99, 3}})); }
@@ -83,7 +88,7 @@ struct FeedsTest : testing::Test {
 };
 
 TEST_F(FeedsTest, CoinbaseMakerSidesBecomeAggressorSidesBeforeDelivery) {
-    create({"BTC-USD"});
+    create({"BTC-USD"}); snapshot("BTC-USD");
     for (const auto& [side, size] : {std::pair{"BUY", 3}, std::pair{"SELL", 1}}) {
         auto frame = fixtures::coinbaseTrade("BTC-USD", 115, size, side);
         frame["events"] = nlohmann::json::array({{{"trades", frame["trades"]}}});
@@ -97,9 +102,10 @@ TEST_F(FeedsTest, CoinbaseMakerSidesBecomeAggressorSidesBeforeDelivery) {
 
 TEST_F(FeedsTest, SequenceGapInvalidatesAndReconnectsOnlyItsProduct) {
     twoBooks();
-    auto heartbeat = nlohmann::json{{"channel", "heartbeats"}, {"sequence_num", 10}};
+    auto heartbeat = nlohmann::json{{"channel", "heartbeats"}, {"sequence_num", sequence["ETH-USD"]}};
     transports["ETH-USD"]->frame(heartbeat.dump()); feeds->poll();
-    heartbeat["sequence_num"] = 12;
+    EXPECT_TRUE(valid["ETH-USD"]); EXPECT_EQ(scenarios["ETH-USD"]->closes, 0);
+    heartbeat["sequence_num"] = sequence["ETH-USD"] + 2;
     transports["ETH-USD"]->frame(heartbeat.dump()); feeds->poll();
     EXPECT_FALSE(valid["ETH-USD"]); EXPECT_EQ(scenarios["ETH-USD"]->closes, 1);
     advance(1'000'000); EXPECT_EQ(scenarios["ETH-USD"]->attempts.size(), 2u);
@@ -118,7 +124,9 @@ TEST_F(FeedsTest, MalformedMessagesAndProviderErrorsAreIsolated) {
 TEST_F(FeedsTest, TransportDownIsIsolatedAndUpdatesWaitForSnapshot) {
     twoBooks(); transports["ETH-USD"]->down(); feeds->poll();
     EXPECT_FALSE(valid["ETH-USD"]); advance(1'000'000);
-    update("ETH-USD"); EXPECT_EQ(updates["ETH-USD"], 0);
+    // An update first is an unanchored start: withheld, and reconnected once.
+    update("ETH-USD"); EXPECT_EQ(updates["ETH-USD"], 0); EXPECT_EQ(scenarios["ETH-USD"]->closes, 1);
+    advance(1'000'000);
     snapshot("ETH-USD"); update("ETH-USD"); EXPECT_EQ(updates["ETH-USD"], 1);
     peerUntouched();
 }

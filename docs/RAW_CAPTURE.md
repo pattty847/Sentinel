@@ -451,9 +451,15 @@ queue or current block; with defaults, block flush is targeted at one second or
 
 Each product's engine retries its own transport failures (including initial
 handshakes) with 1 s exponential backoff capped at 30 s, plus 0..1 s jitter,
-resetting at the first accepted snapshot. A sequence gap, 20 s without any frame,
-30 s without L2 while heartbeats flow, malformed L2 or a provider error reconnects
-only that product. Connect and close have bounded deadlines in the transport, so
+resetting at the first accepted snapshot. A sequence reject (any
+`SequenceContinuity` reason: gap, duplicate, regression, missing, malformed or
+out-of-domain sequence), 20 s without any frame, 30 s without L2 while
+heartbeats flow, malformed L2 or a provider error reconnects only that product.
+A connection whose first frame is not a snapshot reconnects once; a second one in
+a row is kept with the book withheld and logs an error. `/metrics` counts these as
+`sentinel_capture_sequence_rejects_total{product,reason}`,
+`sentinel_capture_unanchored_starts_total`, `sentinel_capture_unanchored_kept_total`
+and `sentinel_capture_baseline_starts_total` (a first snapshot at a non-zero number). Connect and close have bounded deadlines in the transport, so
 the old whole-process 60 s restart supervisor is removed. A feed down for 2
 minutes logs `Feed down: downMs=...` once a minute, and alert A4 pages
 (`sentinel_capture_feed_down_seconds > 120`).

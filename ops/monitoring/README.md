@@ -241,6 +241,10 @@ state is about 0 bytes.
 | `sentinel_capture_queue_pool_bytes` / `_floor_bytes` | gauge | - | The pool total and the per-product floor. |
 | `sentinel_capture_stored_frames_total` | counter | product | WebSocket frames written to the product's RAWL2 files. A silent product is a flat line. |
 | `sentinel_capture_file_bytes_total` | counter | product | Bytes written to the product's RAWL2 files. |
+| `sentinel_capture_sequence_rejects_total` | counter | product, reason | Live frames the sequence validator rejected (`missing`, `malformed`, `out_of_domain`, `gap`, `duplicate`, `regression`). Each one invalidates the book and reconnects. |
+| `sentinel_capture_unanchored_starts_total` | counter | product | Connections whose first sequenced frame was not a snapshot. The first one in a row reconnects. |
+| `sentinel_capture_unanchored_kept_total` | counter | product | A second unanchored start in a row, kept with the book withheld (logged as an error). |
+| `sentinel_capture_baseline_starts_total` | counter | product | Connections whose first snapshot had a non-zero sequence (accepted). |
 | `process_resident_memory_bytes`, `process_cpu_seconds_total`, `process_start_time_seconds`, `sentinel_build_info` | | | As for the server. |
 
 Threading: the listener and the samplers run on the capture's main thread and read only

@@ -118,6 +118,13 @@ TEST(CaptureApplication, SigtermDrainsAndSealsAfterReconnectWithRealConnectionId
     EXPECT_NE(metrics.find("\nsentinel_capture_queue_pool_bytes 536870912\n"), std::string::npos) << metrics; // 512 MiB default
     EXPECT_NE(metrics.find("\nsentinel_capture_queue_floor_bytes 2097152\n"), std::string::npos) << metrics;
     EXPECT_NE(metrics.find("\nsentinel_capture_stored_frames_total{product=\"BTC-USD\"} "), std::string::npos) << metrics;
+    // Live sequence outcomes: every connection started at its snapshot.
+    EXPECT_NE(metrics.find("\nsentinel_capture_unanchored_starts_total{product=\"BTC-USD\"} 0\n"), std::string::npos) << metrics;
+    EXPECT_NE(metrics.find("\nsentinel_capture_unanchored_kept_total{product=\"BTC-USD\"} 0\n"), std::string::npos) << metrics;
+    EXPECT_NE(metrics.find("\nsentinel_capture_baseline_starts_total{product=\"BTC-USD\"} 0\n"), std::string::npos) << metrics;
+    for (const auto* reason : {"missing", "malformed", "out_of_domain", "gap", "duplicate", "regression"})
+        EXPECT_NE(metrics.find(std::string("\nsentinel_capture_sequence_rejects_total{product=\"BTC-USD\",reason=\"") + reason + "\"} 0\n"),
+                  std::string::npos) << metrics;
     EXPECT_NE(metrics.find("\nprocess_resident_memory_bytes "), std::string::npos) << metrics;
     QLocalSocket fanout; fanout.connectToServer(dir.path() + "/capture.sock");
     ASSERT_TRUE(fanout.waitForConnected(3000));
@@ -138,6 +145,7 @@ TEST(CaptureApplication, SigtermDrainsAndSealsAfterReconnectWithRealConnectionId
     EXPECT_EQ(report.json["explicit_capture_gaps"], 0);
     EXPECT_EQ(report.json["snapshots"], 2);
     EXPECT_EQ(report.json["empty_connections"], 0);
+    EXPECT_EQ(report.json["unanchored_starts"], 0);
     std::set<uint64_t> frameConnections;
     uint64_t currentConnection = 0;
     int stopMarkers = 0;

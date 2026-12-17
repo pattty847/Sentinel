@@ -2007,6 +2007,21 @@ TEST_F(CaptureTest, CaptureMetricsExposePerProductFeedQueueAndStoredFrames) {
     EXPECT_TRUE(has("sentinel_capture_queue_bytes{product=\"BTC-USD\"} 0"));
     EXPECT_TRUE(has("sentinel_capture_stored_frames_total{product=\"BTC-USD\"} 2"));
     EXPECT_FALSE(has("sentinel_capture_file_bytes_total{product=\"BTC-USD\"} 0"));
+    // Live sequence outcomes, per product and direct (v1) reject reason.
+    using Reason = sentinel::marketdata::SequenceContinuity::Reason;
+    EXPECT_TRUE(has("# TYPE sentinel_capture_sequence_rejects_total counter"));
+    EXPECT_TRUE(has("sentinel_capture_sequence_rejects_total{product=\"BTC-USD\",reason=\"gap\"} 0"));
+    btcFeed.sequenceRejects[size_t(Reason::Gap)] = 2; btcFeed.sequenceRejects[size_t(Reason::Missing)] = 1;
+    btcFeed.unanchoredStarts = 3; btcFeed.unanchoredKept = 1; btcFeed.baselineStarts = 4;
+    EXPECT_TRUE(has("sentinel_capture_sequence_rejects_total{product=\"BTC-USD\",reason=\"gap\"} 2"));
+    EXPECT_TRUE(has("sentinel_capture_sequence_rejects_total{product=\"BTC-USD\",reason=\"missing\"} 1"));
+    EXPECT_TRUE(has("sentinel_capture_sequence_rejects_total{product=\"BTC-USD\",reason=\"duplicate\"} 0"));
+    EXPECT_TRUE(has("sentinel_capture_sequence_rejects_total{product=\"ETH-USD\",reason=\"gap\"} 0"));
+    EXPECT_TRUE(has("sentinel_capture_unanchored_starts_total{product=\"BTC-USD\"} 3"));
+    EXPECT_TRUE(has("sentinel_capture_unanchored_kept_total{product=\"BTC-USD\"} 1"));
+    EXPECT_TRUE(has("sentinel_capture_baseline_starts_total{product=\"BTC-USD\"} 4"));
+    EXPECT_TRUE(has("sentinel_capture_unanchored_starts_total{product=\"ETH-USD\"} 0"));
+    EXPECT_EQ(registry.render().find("receipt_gap"), std::string::npos) << "routed-only reason";
 }
 // A scrape racing a down transition must read either "up" or the NEW down time,
 // never "down since <startup or an old outage>": A4 pages on one sample.

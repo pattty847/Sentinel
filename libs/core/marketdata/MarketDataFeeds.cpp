@@ -1,5 +1,6 @@
 #include "MarketDataFeeds.hpp"
 #include "SentinelLogging.hpp"
+#include <numeric>
 #include <sstream>
 
 namespace {
@@ -69,7 +70,7 @@ MarketDataFeeds::AddResult MarketDataFeeds::add(const std::string& product, bool
         engine->onTrade(guarded(m_trade)); engine->onLiveOrderBookLevelUpdates(guarded(m_updates));
         engine->onLiveOrderBookInitialized(guarded(m_snapshot)); engine->onLiveOrderBookInvalidated(guarded(m_invalid));
         engine->onConnectionStatus(guarded(m_status)); engine->onError(guarded(m_error));
-        engine->onLatency(guarded(m_latency));
+        engine->onLatency(guarded(m_latency)); engine->onSequence(guarded(m_sequence));
         // Raw ingestion is an audit tap, including the retired socket's final
         // transport-down marker. It is not a book/model consumer callback.
         engine->onIngest(m_ingest);
@@ -172,7 +173,9 @@ void MarketDataFeeds::tick() {
         up += s.up;
         line << " | product=" << product << " conn=" << s.connection << " up=" << s.up
              << " seq=" << s.sequence << " l2AgeMs=" << s.level2AgeMs
-             << " messageAgeMs=" << s.lastMessageAgeMs << " reconnects=" << s.reconnects;
+             << " messageAgeMs=" << s.lastMessageAgeMs << " reconnects=" << s.reconnects
+             << " seqRejects=" << std::accumulate(s.sequenceRejects.begin(), s.sequenceRejects.end(), uint64_t{0})
+             << " unanchoredStarts=" << s.unanchoredStarts;
     }
     sLog_Data("Feeds: engines=" << m_engines.size() << " up=" << up << line.str());
 }

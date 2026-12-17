@@ -109,9 +109,15 @@ private:
             accept(acceptor);
         });
     }
+    // Like Coinbase, the connection opens with its snapshot at sequence 0
+    // (any other first frame is an unanchored start, which reconnects).
     void heartbeat(std::shared_ptr<Session> session) {
-        auto frame = std::make_shared<std::string>(nlohmann::json({{"channel", "heartbeats"},
-            {"sequence_num", session->sequence++}, {"events", nlohmann::json::array()}}).dump());
+        const auto sequence = session->sequence++;
+        auto frame = std::make_shared<std::string>((sequence == 0
+            ? nlohmann::json({{"channel", "l2_data"}, {"sequence_num", 0}, {"events", {{{"type", "snapshot"},
+                {"product_id", "BTC-USD"}, {"updates", {{{"side", "bid"}, {"price_level", "99"}, {"new_quantity", "1"}},
+                {{"side", "offer"}, {"price_level", "101"}, {"new_quantity", "1"}}}}}}}})
+            : nlohmann::json({{"channel", "heartbeats"}, {"sequence_num", sequence}, {"events", nlohmann::json::array()}})).dump());
         session->ws.async_write(net::buffer(*frame), [this, session, frame](beast::error_code ec, size_t) {
             if (ec) return;
             session->timer.expires_after(20ms);
