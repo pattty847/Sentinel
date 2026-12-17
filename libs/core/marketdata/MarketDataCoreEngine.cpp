@@ -12,6 +12,10 @@
 //   continues the sequence. An anchored start (a snapshot first) clears that
 //   memory, which lives here because no validator state survives a transport-up.
 // - A first snapshot at a non-zero number is a valid baseline: warn, no reconnect.
+// - A frame read after a reconnect was requested (the socket still closing) or
+//   after the transport-down is still recorded, so it is still judged and
+//   counted, against the connection it is recorded under; it delivers nothing
+//   and never requests another reconnect (receive()).
 // A disconnect or malformed L2 also invalidates the book until a snapshot.
 #include "MarketDataCoreEngine.hpp"
 #include "SentinelLogging.hpp"
@@ -137,7 +141,19 @@ void MarketDataCoreEngine::transportStatus(bool up) {
 
 void MarketDataCoreEngine::receive(std::string payload) {
     if (m_ingestObserver) observeIngest(IngestKind::Frame, payload);
-    if (!m_running || !m_connected || m_closePending) return;
+    if (m_connection == 0) return; // no connection yet: recorded as connection 0, judged by no one
+    if (!m_running || !m_connected || m_closePending) {
+        // A frame read while this connection closes (a reconnect was already
+        // requested, Beast's close not yet done) or after its transport-down
+        // is recorded under connection m_connection, so replay judges it with
+        // that connection's validator state. m_continuity is exactly that
+        // state: it is replaced only by the connectionStart() that comes with
+        // ++m_connection, before the next transport-up is observed. Judge and
+        // count it the same way; deliver nothing, never reconnect again.
+        const auto object = nlohmann::json::parse(payload, nullptr, false);
+        if (object.is_object()) judge(object);
+        return;
+    }
     m_lastHeartbeatMs = m_clock() / 1000;
     try {
         dispatch(nlohmann::json::parse(payload));
@@ -187,6 +203,7 @@ MarketDataCoreEngine::Stats MarketDataCoreEngine::stats() const {
     s.unanchoredStarts = m_continuity.unanchoredStarts();
     s.unanchoredKept = m_unanchoredKept;
     s.baselineStarts = m_baselineStarts;
+    s.sequenceFrames = m_sequenceFrames;
     return s;
 }
 
@@ -288,20 +305,39 @@ void MarketDataCoreEngine::emitSequence(SequenceEvent event, Continuity::Reason 
 // (JournalFeed::applyCoinbase): every payload that parses as a JSON object, on
 // every channel, acks and errors included. A payload that is not an object has
 // no sequence decision there either; live still reconnects for it (receive()).
+MarketDataCoreEngine::Judged MarketDataCoreEngine::judge(const nlohmann::json& message) {
+    Judged j;
+    j.starting = m_continuity.state().sawConnectionStart;
+    j.predecessor = m_continuity.state().predecessor;
+    j.field = Continuity::Field::of(message);
+    j.decision = m_continuity.frame(j.field, Continuity::kindOf(message, m_product), Continuity::Stream::Direct);
+    ++m_sequenceFrames;
+    if (j.decision.rejected()) emitSequence(SequenceEvent::Reject, j.decision.reason);
+    else if (j.decision.unanchoredStart) emitSequence(SequenceEvent::UnanchoredStart);
+    else if (j.starting && j.decision.decision == Continuity::Decision::AcceptBaseline) {
+        ++m_baselineStarts;
+        sLog_Warning("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
+                     << " Connection starts at a non-zero snapshot: sequence=" << j.field.value << " (accepted as the baseline)");
+        emitSequence(SequenceEvent::BaselineStart);
+    }
+    if (!m_connected && (j.decision.rejected() || j.decision.unanchoredStart))
+        sLog_Data("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
+                  << " Sequence decision on a closing connection: "
+                  << (j.decision.rejected() ? Continuity::name(j.decision.reason) : "unanchored start"));
+    return j;
+}
+
 void MarketDataCoreEngine::dispatch(const nlohmann::json& message) {
     if (!message.is_object()) throw std::runtime_error("expected object");
-    using Stream = Continuity::Stream;
-    const bool starting = m_continuity.state().sawConnectionStart;
-    const auto predecessor = m_continuity.state().predecessor;
-    const auto field = Continuity::Field::of(message);
-    const auto decision = m_continuity.frame(field, Continuity::kindOf(message, m_product), Stream::Direct);
+    const auto j = judge(message);
+    const auto& decision = j.decision;
+    const auto& field = j.field;
     if (decision.rejected()) {
         // A discontinuity invalidates only this connection's product.
         std::string reason = std::string("sequence ") + Continuity::name(decision.reason);
         using R = Continuity::Reason;
         if (decision.reason == R::Gap || decision.reason == R::Duplicate || decision.reason == R::Regression)
-            reason += " expected=" + std::to_string(*predecessor + 1) + " got=" + std::to_string(field.value);
-        emitSequence(SequenceEvent::Reject, decision.reason);
+            reason += " expected=" + std::to_string(*j.predecessor + 1) + " got=" + std::to_string(field.value);
         // A provider error frame (no sequence) still names its cause.
         if (const auto type = message.find("type"); type != message.end() && *type == "error") {
             const auto text = message.value("message", std::string("provider error"));
@@ -313,7 +349,6 @@ void MarketDataCoreEngine::dispatch(const nlohmann::json& message) {
     }
     bool reconnectAfter = false;
     if (decision.unanchoredStart) {
-        emitSequence(SequenceEvent::UnanchoredStart);
         if (!m_reconnectedForUnanchored) {
             m_reconnectedForUnanchored = true;
             sLog_Warning("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
@@ -326,14 +361,8 @@ void MarketDataCoreEngine::dispatch(const nlohmann::json& message) {
                        << "; keeping the connection, book withheld until a snapshot continues the sequence");
             emitSequence(SequenceEvent::UnanchoredKept);
         }
-    } else if (starting) {
+    } else if (j.starting) {
         m_reconnectedForUnanchored = false; // an anchored start: a snapshot first
-        if (decision.decision == Continuity::Decision::AcceptBaseline) {
-            ++m_baselineStarts;
-            sLog_Warning("product=" << m_product << " conn=" << m_connection << " attempt=" << m_attempt
-                         << " Connection starts at a non-zero snapshot: sequence=" << field.value << " (accepted as the baseline)");
-            emitSequence(SequenceEvent::BaselineStart);
-        }
     }
     deliver(message);
     // The frame was accepted and delivered like replay delivers it; then the

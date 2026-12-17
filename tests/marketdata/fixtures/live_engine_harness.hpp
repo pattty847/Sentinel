@@ -40,6 +40,9 @@ public:
         options.limiter = std::make_shared<FeedConnectLimiter>();
         options.reconnect = {100ms, 800ms, 10ms, 20s, 100ms};
         scenario_ = std::make_shared<WsScenario>();
+        // A close the engine requests completes only at the stream's next
+        // transport-down: frames in between are read while closing.
+        scenario_->closeDelay = std::chrono::hours(24);
         scenario_->onAttempt = [](FakeWsTransport& t, int) { t.up(); };
         options.transportFactory = [this](const std::string&, auto& io, auto&) {
             auto transport = std::make_unique<FakeWsTransport>(io, scenario_);
@@ -65,7 +68,11 @@ public:
         feeds_->start();
         feeds_->poll();
     }
-    ~LiveEngineHarness() { feeds_->stop(); }
+    ~LiveEngineHarness() {
+        if (closing()) { transport_->down(); feeds_->poll(); }
+        scenario_->closeDelay = std::chrono::milliseconds(0);
+        feeds_->stop();
+    }
     LiveEngineHarness(const LiveEngineHarness&) = delete;
     LiveEngineHarness& operator=(const LiveEngineHarness&) = delete;
 
@@ -73,15 +80,18 @@ public:
     // Engine-initiated closes (sequence or other recovery reconnects).
     int closes() const { return scenario_->closes; }
     int attempts() const { return int(scenario_->attempts.size()); }
-    bool canReceive() const { return up && closes() == closesAtUp_; }
-    // Feeds one frame if the live connection would still read it (not closing);
-    // returns its decision letter, or 0 when live never judged it.
+    // The engine asked for a close that has not completed (transport still up).
+    bool closing() const { return up && closes() > closesAtUp_; }
+    void requestResnapshot() { feeds_->requestResnapshot(product_); feeds_->poll(); }
+    // Feeds one frame (open, closing, or after the transport-down: the engine
+    // reads whatever the socket delivered); returns its decision letter, or 0
+    // when the engine did not judge it.
     char frame(const std::string& payload) {
-        if (!canReceive()) return 0;
+        const auto before = stats().sequenceFrames;
         frameCode_ = 'A';
         transport_->frame(payload);
         feeds_->poll();
-        return frameCode_;
+        return stats().sequenceFrames != before ? frameCode_ : 0;
     }
     // A transport-up record: the first one is the engine's initial connection;
     // a later one waits for the engine's own reconnect.
@@ -94,11 +104,11 @@ public:
         ++ups_;
         closesAtUp_ = closes();
     }
+    // A recorded transport-down ends the connection (and completes a pending close).
     void transportDown() {
-        if (up && canReceive()) { transport_->down(); feeds_->poll(); }
+        if (up) { transport_->down(); feeds_->poll(); }
     }
-    // Feeds a recorded stream; frames live does not read (after its own
-    // recovery reconnect on that connection) get no letter.
+    // Feeds a recorded stream, one letter per judged frame.
     std::string feed(const std::vector<sentinel::capture::Record>& records) {
         std::string codes;
         for (const auto& r : records) {

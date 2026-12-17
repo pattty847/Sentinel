@@ -388,13 +388,18 @@ TEST(SequenceContinuityRouted, FieldDecisionsEqualBase) {
 }
 
 // The live engine's column. Each row's stored frames go, in journal order,
-// through MarketDataCoreEngine (FakeWsTransport). Live judges every frame
-// replay judges until its own recovery on that connection: after a reject, or
-// after an unanchored start it answers with a reconnect (the first in a row;
-// an anchored start forgets that), the closing connection reads nothing more.
-// So live's decisions are exactly the table's decisions minus the frames after
-// that point, and its deliveries are replay's deliveries of the frames it read.
+// through MarketDataCoreEngine (FakeWsTransport). A close the engine requests
+// completes only at the row's next transport-down, so frames recorded after
+// its own recovery on a connection (after a reject, or after an unanchored
+// start it reconnects for: the first in a row; an anchored start forgets that)
+// are read while closing. Live judges every frame exactly as the table does,
+// closing or not, and delivers only what replay delivers from the frames it
+// read before its recovery: nothing from a closing connection.
 // Rows without a transport-up ("middle") are journal entries, never live.
+std::string withoutRejectMarks(std::string trace) {
+    trace.erase(std::remove(trace.begin(), trace.end(), '!'), trace.end());
+    return trace;
+}
 TEST(SequenceContinuityTable, LiveEngineDecidesLikeReplay) {
     size_t rows = 0;
     for (auto row : table()) {
@@ -408,28 +413,33 @@ TEST(SequenceContinuityTable, LiveEngineDecidesLikeReplay) {
         write(root, row.records, false);
         const auto stored = readAll(root);
         ASSERT_EQ(decide(root), row.decisions);
-        std::string expected;
-        std::vector<JournalRecord> read;
-        bool dropping = false, first = false, reconnectedForUnanchored = false;
+        std::vector<JournalRecord> delivered; // what live reads before its recovery
+        bool closing = false, first = false, reconnectedForUnanchored = false;
         size_t frame = 0;
         for (const auto& r : stored) {
-            if (r.record.kind == K::TransportUp) { dropping = false; first = true; }
-            if (r.record.kind != K::Frame) { read.push_back(r); continue; }
+            if (r.record.kind == K::TransportUp) { closing = false; first = true; }
+            if (r.record.kind != K::Frame) { delivered.push_back(r); continue; }
             const char code = row.decisions[frame++];
-            if (dropping) continue;
-            expected += code;
-            read.push_back(r);
-            if (std::islower(static_cast<unsigned char>(code)) || code == 'G') dropping = true;
-            else if (code == 'U') dropping = !std::exchange(reconnectedForUnanchored, true);
+            if (closing) continue;
+            delivered.push_back(r);
+            if (std::islower(static_cast<unsigned char>(code)) || code == 'G') closing = true;
+            else if (code == 'U') closing = !std::exchange(reconnectedForUnanchored, true);
             else if (first) reconnectedForUnanchored = false;
             first = false;
         }
         std::vector<cap::Record> records;
         for (const auto& r : stored) records.push_back(r.record);
         fixtures::LiveEngineHarness live(btc);
-        EXPECT_EQ(live.feed(records), expected);
-        EXPECT_EQ(live.trace, replayAll(read).trace);
-        EXPECT_EQ(uint64_t(live.unanchored), uint64_t(std::count(expected.begin(), expected.end(), 'U')));
+        EXPECT_EQ(live.feed(records), row.decisions) << "every recorded frame, closing or not";
+        EXPECT_EQ(withoutRejectMarks(live.trace), withoutRejectMarks(replayAll(delivered).trace));
+        const auto rejects = uint64_t(std::count_if(row.decisions.begin(), row.decisions.end(),
+                                                    [](char c) { return std::islower(static_cast<unsigned char>(c)); }));
+        EXPECT_EQ(uint64_t(std::count(live.trace.begin(), live.trace.end(), '!')), rejects);
+        const auto stats = live.stats();
+        for (const auto& [letter, reason] : rejectCodes)
+            EXPECT_EQ(stats.sequenceRejects[size_t(reason)],
+                      uint64_t(std::count(row.decisions.begin(), row.decisions.end(), letter))) << SequenceContinuity::name(reason);
+        EXPECT_EQ(stats.unanchoredStarts, uint64_t(std::count(row.decisions.begin(), row.decisions.end(), 'U')));
         ++rows;
     }
     EXPECT_EQ(rows, 27u);

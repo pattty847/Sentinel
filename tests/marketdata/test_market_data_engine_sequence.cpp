@@ -62,7 +62,6 @@ TEST(EngineSequence, EveryRejectReasonReconnectsAndDeliversNothing) {
         EXPECT_EQ(live.trace, before + '!') << "a rejected frame delivers no snapshot, update or trade";
         EXPECT_FALSE(live.valid);
         EXPECT_EQ(live.closes(), 1);
-        EXPECT_EQ(live.frame(update(regression ? 2 : 1)), 0) << "the closing connection reads nothing more";
         const auto stats = live.stats();
         uint64_t total = 0;
         for (const auto n : stats.sequenceRejects) total += n;
@@ -154,10 +153,22 @@ TEST(EngineSequence, ANonZeroSnapshotStartIsAnAcceptedBaselineWithoutReconnect) 
     const auto stats = live.stats();
     EXPECT_EQ(stats.baselineStarts, 1u);
     EXPECT_EQ(stats.unanchoredStarts, 0u);
-    // A baseline start is anchored: it clears the reconnect-once memory too.
-    live.transportUp(2);
-    EXPECT_EQ(live.frame(heartbeat(1)), 'U');
+}
+
+// A baseline start is an anchored start: it clears the reconnect-once memory
+// that an unanchored start set, so the next unanchored start reconnects again.
+TEST(EngineSequence, ANonZeroSnapshotStartResetsTheReconnectOnceMemory) {
+    LiveEngineHarness live(btc);
+    live.transportUp(1);
+    EXPECT_EQ(live.frame(heartbeat(5)), 'U');
     EXPECT_EQ(live.closes(), 1);
+    live.transportUp(2);
+    EXPECT_EQ(live.frame(snapshot(42)), 'B');
+    EXPECT_TRUE(live.valid);
+    live.transportUp(3);
+    EXPECT_EQ(live.frame(heartbeat(1)), 'U');
+    EXPECT_EQ(live.closes(), 2) << "two reconnects: the baseline start cleared the memory";
+    EXPECT_EQ(live.kept, 0);
 }
 
 // The sequence runs across every channel: an ack or heartbeat continues it.
@@ -281,5 +292,54 @@ TEST(EngineSequenceRealJournal, RecordedConnectionStartsNeverRejectOrReconnect) 
     for (const auto& [ch, n] : firstChannels) std::cout << "REAL_JOURNAL first_frame=" << ch << " connections=" << n << '\n';
     std::cout << "REAL_JOURNAL validator_ns_per_frame=" << (validatorFrames ? validatorNs / double(validatorFrames) : 0) << '\n';
     EXPECT_EQ(perProduct.size(), 7u);
+}
+
+sentinel::capture::Record rec(K kind, int64_t i, uint64_t connection, std::string payload = "{}") {
+    return {kind, {1'797'000'000'000'000'000LL + i * 1'000'000'000LL, (i + 1) * 1'000'000'000LL}, connection, std::move(payload)};
+}
+// Beast can complete reads already queued before its posted close lands: the
+// frames reach the engine after it requested the reconnect, and capture records
+// them. Live judges and counts them like replay (one continuing, one gap, one
+// continuing after the re-anchor), delivers nothing and asks for no second
+// reconnect. A frame after the transport-down is still the old connection's
+// (no connectionStart() before the next transport-up), as in the journal.
+TEST(EngineSequence, FramesReadWhileClosingAreJudgedLikeReplayAndDeliverNothing) {
+    LiveEngineHarness live(btc);
+    Connection c{btc, "run", {}};
+    std::string codes;
+    int64_t t = 0;
+    const auto frame = [&](const std::string& payload, uint64_t connection) {
+        c.records.push_back(rec(K::Frame, ++t, connection, payload));
+        if (const auto code = live.frame(payload)) codes += code;
+    };
+    c.records.push_back(rec(K::TransportUp, ++t, 1));
+    live.transportUp(1);
+    frame(snapshot(0), 1);
+    frame(update(1), 1);
+    ASSERT_TRUE(live.valid);
+    live.requestResnapshot();
+    ASSERT_TRUE(live.closing());
+    c.records.push_back(rec(K::ResyncRequested, ++t, 1, R"({"product":"BTC-USD","reason":"consumer resnapshot"})"));
+    const auto delivered = live.trace;
+    const auto trades = live.trades;
+    frame(trade(2, "91"), 1);   // continuing
+    frame(update(5), 1);        // gap
+    frame(heartbeat(6), 1);     // continues the re-anchored predecessor
+    EXPECT_EQ(live.trace, delivered + '!') << "closing frames deliver nothing";
+    EXPECT_EQ(live.trades, trades);
+    EXPECT_EQ(live.closes(), 1) << "no second reconnect request";
+    c.records.push_back(rec(K::TransportDown, ++t, 1));
+    live.transportDown();
+    frame(heartbeat(7), 1);     // read after the down, before the next up
+    EXPECT_FALSE(live.valid);
+    c.records.push_back(rec(K::TransportUp, ++t, 2));
+    live.transportUp(2);
+    frame(snapshot(0), 2);
+    EXPECT_TRUE(live.valid);
+    EXPECT_EQ(codes, "AAAgAAA");
+    EXPECT_EQ(codes, replayCodes(c)) << "live decision == JournalFeed decision, frame by frame";
+    const auto stats = live.stats();
+    EXPECT_EQ(stats.sequenceRejects[size_t(Reason::Gap)], 1u);
+    EXPECT_EQ(stats.sequenceFrames, 7u);
 }
 } // namespace

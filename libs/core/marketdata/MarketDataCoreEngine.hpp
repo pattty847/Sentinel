@@ -13,6 +13,7 @@
 #include <string_view>
 #include <vector>
 #include <array>
+#include <optional>
 #include "auth/Authenticator.hpp"
 #include "ws/SubscriptionManager.hpp"
 #include "ws/BeastWsTransport.hpp"
@@ -90,6 +91,7 @@ public:
         uint64_t connection = 0, reconnects = 0;
         int64_t sequence = -1, lastMessageAgeMs = -1, level2AgeMs = -1;
         std::array<uint64_t, Continuity::ReasonCount> sequenceRejects{};
+        uint64_t sequenceFrames = 0; // frames judged on any connection
         uint64_t unanchoredStarts = 0, unanchoredKept = 0, baselineStarts = 0;
     };
     MarketDataCoreEngine(Authenticator&, const ServerMdcConfig&, std::string product,
@@ -128,6 +130,15 @@ private:
     void checkLevel2Silence(int64_t nowMs);
     void dispatch(const nlohmann::json&);
     void deliver(const nlohmann::json&);
+    // One frame's sequence decision; counts it (rejects, unanchored and
+    // baseline starts) whether the connection is open or closing.
+    struct Judged {
+        Continuity::Result decision;
+        Continuity::Field field;
+        std::optional<uint64_t> predecessor;
+        bool starting = false;
+    };
+    Judged judge(const nlohmann::json& object);
     void emitSequence(SequenceEvent, Continuity::Reason = Continuity::Reason::None);
 
     void handleMarketTrades(const nlohmann::json& message, 
@@ -175,7 +186,7 @@ private:
     // here, not in the validator: no validator state survives a transport-up.
     Continuity m_continuity;
     bool m_reconnectedForUnanchored = false;
-    uint64_t m_unanchoredKept = 0, m_baselineStarts = 0;
+    uint64_t m_unanchoredKept = 0, m_baselineStarts = 0, m_sequenceFrames = 0;
     uint64_t m_connection = 0, m_attempt = 0;
     int64_t m_downSince = -1, m_nextDownAlarm = 0;
     bool m_loggedEmptySubscriptionAck = false, m_warnedMissingLevel2 = false;
