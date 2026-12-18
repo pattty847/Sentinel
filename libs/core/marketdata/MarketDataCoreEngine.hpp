@@ -12,10 +12,13 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <array>
+#include <optional>
 #include "auth/Authenticator.hpp"
 #include "ws/SubscriptionManager.hpp"
 #include "ws/BeastWsTransport.hpp"
 #include "model/TradeData.h"
+#include "SequenceContinuity.hpp"
 #include "../config/ConfigTypes.hpp"
 
 namespace net = boost::asio;
@@ -40,6 +43,15 @@ public:
     using ConnectionStatusCb = std::function<void(const std::string&, bool)>;
     using ErrorCb = std::function<void(const std::string&, const std::string&)>;
     using LatencyCb = std::function<void(int)>;
+    // Sequence continuity outcomes (SequenceContinuity decides; the engine acts):
+    // Reject: the frame delivered nothing, the book is invalid, reconnect.
+    // UnanchoredStart: the connection's first frame is not a snapshot.
+    // UnanchoredKept: an unanchored start right after one this engine already
+    //   reconnected for; kept with the book withheld (alert).
+    // BaselineStart: the first frame is a snapshot at a non-zero number.
+    using Continuity = sentinel::marketdata::SequenceContinuity;
+    enum class SequenceEvent { Reject, UnanchoredStart, UnanchoredKept, BaselineStart };
+    using SequenceCb = std::function<void(const std::string& productId, SequenceEvent, Continuity::Reason)>;
 
     // Optional pre-parse capture tap. Views are valid only for the callback; set
     // before start(). Runs on the I/O thread. No clocks/copies when unset.
@@ -78,6 +90,9 @@ public:
         bool up = false;
         uint64_t connection = 0, reconnects = 0;
         int64_t sequence = -1, lastMessageAgeMs = -1, level2AgeMs = -1;
+        std::array<uint64_t, Continuity::ReasonCount> sequenceRejects{};
+        uint64_t sequenceFrames = 0; // frames judged on any connection
+        uint64_t unanchoredStarts = 0, unanchoredKept = 0, baselineStarts = 0;
     };
     MarketDataCoreEngine(Authenticator&, const ServerMdcConfig&, std::string product,
                          net::io_context&, ssl::context&, TransportFactory, ReconnectPolicy,
@@ -102,6 +117,7 @@ public:
     void onConnectionStatus(ConnectionStatusCb cb) { m_onConnectionStatus = std::move(cb); }
     void onError(ErrorCb cb) { m_onError = std::move(cb); }
     void onLatency(LatencyCb cb) { m_onLatency = std::move(cb); }
+    void onSequence(SequenceCb cb) { m_onSequence = std::move(cb); }
 
 private:
     void observeIngest(IngestKind kind, std::string_view payload = {},
@@ -113,6 +129,17 @@ private:
     void sendSubscriptions();
     void checkLevel2Silence(int64_t nowMs);
     void dispatch(const nlohmann::json&);
+    void deliver(const nlohmann::json&);
+    // One frame's sequence decision; counts it (rejects, unanchored and
+    // baseline starts) whether the connection is open or closing.
+    struct Judged {
+        Continuity::Result decision;
+        Continuity::Field field;
+        std::optional<uint64_t> predecessor;
+        bool starting = false;
+    };
+    Judged judge(const nlohmann::json& object);
+    void emitSequence(SequenceEvent, Continuity::Reason = Continuity::Reason::None);
 
     void handleMarketTrades(const nlohmann::json& message, 
                           const std::chrono::system_clock::time_point& arrival_time);
@@ -153,7 +180,13 @@ private:
     bool m_reconnectScheduled = false, m_closePending = false, m_subscriptionsPending = false;
     std::chrono::milliseconds m_backoffDuration;
     int64_t m_connectAt = 0, m_watchdogAt = 0;
-    int64_t m_lastHeartbeatMs = -1, m_lastSequenceNum = -1, m_lastResnapshotMs = -1;
+    int64_t m_lastHeartbeatMs = -1, m_lastResnapshotMs = -1;
+    // One validator per connection (connectionStart() on every transport-up).
+    // Whether the last unanchored start was answered with a reconnect lives
+    // here, not in the validator: no validator state survives a transport-up.
+    Continuity m_continuity;
+    bool m_reconnectedForUnanchored = false;
+    uint64_t m_unanchoredKept = 0, m_baselineStarts = 0, m_sequenceFrames = 0;
     uint64_t m_connection = 0, m_attempt = 0;
     int64_t m_downSince = -1, m_nextDownAlarm = 0;
     bool m_loggedEmptySubscriptionAck = false, m_warnedMissingLevel2 = false;
@@ -171,5 +204,6 @@ private:
     ConnectionStatusCb               m_onConnectionStatus;
     ErrorCb                          m_onError;
     LatencyCb                        m_onLatency;
+    SequenceCb                       m_onSequence;
     IngestObserver                   m_ingestObserver;
 };

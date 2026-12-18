@@ -95,10 +95,15 @@ int main(int argc, char** argv) {
                     transport.down(); // established but empty connection must be audited
                     return;
                 }
-                transport.frame(fixtures::coinbaseSubscriptionAck({product}).dump());
+                // Coinbase's order on every recorded connection: the snapshot at
+                // 0, then the subscription acks (an ack first would be an
+                // unanchored start, which the live engine reconnects for).
                 auto snapshot = fixtures::coinbaseL2Snapshot(product, {{100, 1}}, {{101, 2}});
-                snapshot["sequence_num"] = 1;
+                snapshot["sequence_num"] = 0;
                 transport.frame(" \n" + snapshot.dump(2) + "\t");
+                auto ack = fixtures::coinbaseSubscriptionAck({product});
+                ack["sequence_num"] = 1;
+                transport.frame(ack.dump());
                 auto trade = nlohmann::json::parse(R"({"channel":"market_trades","sequence_num":2,
                     "timestamp":"2026-09-29T00:00:00Z","events":[{"type":"update","trades":[{
                     "product_id":"BTC-USD","price":"100.01","size":"0.00000001","side":"BUY",

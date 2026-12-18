@@ -22,12 +22,15 @@ def command(args, expected=0):
         raise RuntimeError(f'{args}: expected {expected}, got {p.returncode}')
     return p.stdout
 
-def build():
-    command(['cmake', '--build', '--preset', 'mac-clang', '--target', 'test_roller'])
+# Binary target -> its directory under build/mac-clang/tests.
+binaries = {'test_roller': 'roller', 'test_sequence_continuity': 'roller',
+            'test_market_data_engine_sequence': 'marketdata', 'test_raw_capture': 'capture'}
 
-def test(name, expect_failure=False):
-    target = 'test_roller'
-    output = command([f'build/mac-clang/tests/roller/{target}', '--gtest_filter=' + name], 1 if expect_failure else 0)
+def build(target='test_roller'):
+    command(['cmake', '--build', '--preset', 'mac-clang', '--target', target])
+
+def test(name, expect_failure=False, target='test_roller'):
+    output = command([f'build/mac-clang/tests/{binaries[target]}/{target}', '--gtest_filter=' + name], 1 if expect_failure else 0)
     if expect_failure and '[  FAILED  ]' not in output:
         raise RuntimeError('mutation failed outside the assertion harness')
 
@@ -91,13 +94,52 @@ mutations = [
   'return fallback ? *fallback : std::chrono::system_clock::now();',
   'return std::chrono::system_clock::now();', 'Roller.FeedFiltersProductsClocksAndLifecycle'),
 ]
+# Live ingest's sequence decision (MarketDataCoreEngine on SequenceContinuity)
+# and its capture counters; the sixth field is the test binary.
+engine = 'libs/core/marketdata/MarketDataCoreEngine.cpp'
+live_mutations = [
+ ('live transport-up start', engine,
+  'if (up) { ++m_connection; m_continuity.connectionStart(); }', 'if (up) { ++m_connection; }',
+  'EngineSequence.EveryRejectReasonReconnectsAndDeliversNothing', 'test_market_data_engine_sequence'),
+ ('live reject reconnect', engine,
+  '        reconnectNow(reason);\n        return;', '        return;',
+  'EngineSequence.EveryRejectReasonReconnectsAndDeliversNothing', 'test_market_data_engine_sequence'),
+ ('live judges every frame', engine,
+  'if (decision.rejected()) {', 'if (false) {',
+  'SequenceContinuityTable.LiveEngineDecidesLikeReplay', 'test_sequence_continuity'),
+ ('live unanchored once', engine,
+  'if (!m_reconnectedForUnanchored) {', 'if (true) {',
+  'EngineSequence.SecondUnanchoredStartInARowIsKeptWithTheBookWithheldUntilAContinuingSnapshot',
+  'test_market_data_engine_sequence'),
+ ('live anchored start resets', engine,
+  'm_reconnectedForUnanchored = false; // an anchored start', '// an anchored start',
+  'EngineSequence.AnAnchoredStartResetsTheReconnectOnceMemory', 'test_market_data_engine_sequence'),
+ ('live unanchored reconnect', engine,
+  'if (reconnectAfter) reconnectNow(', 'if (false) reconnectNow(',
+  'EngineSequence.UnanchoredStartReconnectsOnceThenASnapshotStartIsValid', 'test_market_data_engine_sequence'),
+ ('live baseline start', engine,
+  'else if (j.starting && j.decision.decision == Continuity::Decision::AcceptBaseline) {', 'else if (false) {',
+  'EngineSequence.ANonZeroSnapshotStartIsAnAcceptedBaselineWithoutReconnect', 'test_market_data_engine_sequence'),
+ ('live judges closing frames', engine,
+  '        if (object.is_object()) judge(object);', '',
+  'EngineSequence.FramesReadWhileClosingAreJudgedLikeReplayAndDeliverNothing', 'test_market_data_engine_sequence'),
+ ('capture sequence rejects metric', 'libs/core/capture/CaptureMetrics.cpp',
+  '[count]() -> Value { return double(count->load(std::memory_order_relaxed)); }', '[count]() -> Value { return 0.0; }',
+  'CaptureTest.CaptureMetricsExposePerProductFeedQueueAndStoredFrames', 'test_raw_capture'),
+]
 mutations += review_mutations
 if len(sys.argv) > 1:
-    mutations = review_mutations if sys.argv[1] == '--review' else [m for m in mutations if m[0] == sys.argv[1]]
+    if sys.argv[1] == '--review': mutations = review_mutations
+    elif sys.argv[1] == '--live': mutations = live_mutations
+    else: mutations = [m for m in mutations + live_mutations if m[0] == sys.argv[1]]
     if not mutations: raise RuntimeError('unknown mutation')
+else:
+    mutations += live_mutations
 build()
 command(['ctest','--test-dir','build/mac-clang','-R','^Roller','--output-on-failure'])
-for label, filename, before, after, case in mutations:
+for label, filename, before, after, case, *rest in mutations:
+    target = rest[0] if rest else 'test_roller'
+    build(target)
     path = Path(filename)
     original = path.read_text()
     if before not in original:
@@ -105,14 +147,14 @@ for label, filename, before, after, case in mutations:
     try:
         path.write_text(original.replace(before,after))
         os.utime(path,None)
-        build()
-        test(case,True)
+        build(target)
+        test(case,True,target)
         print('FAIL-WITHOUT: ' + label + ' -> ' + case, flush=True)
     finally:
         path.write_text(original)
         os.utime(path,None)
-        build()
-    test(case)
+        build(target)
+    test(case,False,target)
     print('RESTORED PASS: ' + label, flush=True)
 print(command(['ctest','--test-dir','build/mac-clang','-R','^Roller','--output-on-failure']), flush=True)
 print(f'{len(mutations)}/{len(mutations)} mutations failed as expected; restored suites green',flush=True)

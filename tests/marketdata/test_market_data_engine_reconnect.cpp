@@ -19,6 +19,7 @@ struct FeedsTest : testing::Test {
     std::map<std::string, fixtures::FakeWsTransport*> transports;
     std::map<std::string, bool> valid;
     std::map<std::string, int> snapshots, updates, invalidations, statuses, errors;
+    std::map<std::string, std::vector<std::string>> invalidationReasons;
     std::map<std::string, std::vector<int64_t>> attempts;
     std::vector<Trade> receivedTrades;
     std::vector<std::pair<std::string, bool>> statusEvents;
@@ -44,8 +45,13 @@ struct FeedsTest : testing::Test {
         feeds = std::make_unique<MarketDataFeeds>(auth, config, options);
         feeds->onLiveOrderBookInitialized([this](const auto& p, const auto&, const auto&, auto) { valid[p] = true; ++snapshots[p]; });
         feeds->onLiveOrderBookLevelUpdates([this](const auto& p, const auto&, auto) { ++updates[p]; });
-        feeds->onLiveOrderBookInvalidated([this](const auto& p, const auto&) { valid[p] = false; ++invalidations[p]; });
-        feeds->onConnectionStatus([this](const auto& p, bool up) { ++statuses[p]; statusEvents.emplace_back(p, up); });
+        feeds->onLiveOrderBookInvalidated([this](const auto& p, const auto& reason) {
+            valid[p] = false; ++invalidations[p]; invalidationReasons[p].push_back(reason);
+        });
+        feeds->onConnectionStatus([this](const auto& p, bool up) {
+            ++statuses[p]; statusEvents.emplace_back(p, up);
+            if (up) sequence[p] = 0; // Coinbase numbers each connection from zero
+        });
         feeds->onError([this](const auto& p, const auto&) { ++errors[p]; });
         feeds->onTrade([this](const Trade& trade) { receivedTrades.push_back(trade); });
         for (const auto& p : products) EXPECT_EQ(feeds->add(p), MarketDataFeeds::AddResult::Added);
@@ -59,9 +65,11 @@ struct FeedsTest : testing::Test {
             advance(step); us -= step;
         }
     }
+    // Frames continue the connection's sequence; tests start each connection
+    // with a snapshot, as Coinbase does (else it is an unanchored start).
+    std::map<std::string, uint64_t> sequence;
     void send(const std::string& p, nlohmann::json frame) {
-        // Most tests isolate the event under test from sequence checking.
-        frame.erase("sequence_num"); transports.at(p)->frame(frame.dump()); feeds->poll();
+        frame["sequence_num"] = sequence[p]++; transports.at(p)->frame(frame.dump()); feeds->poll();
     }
     void snapshot(const std::string& p) { send(p, coinbaseL2Snapshot(p, {{99, 2}}, {{101, 4}})); }
     void update(const std::string& p) { send(p, coinbaseL2Update(p, {{"bid", 99, 3}})); }
@@ -83,7 +91,7 @@ struct FeedsTest : testing::Test {
 };
 
 TEST_F(FeedsTest, CoinbaseMakerSidesBecomeAggressorSidesBeforeDelivery) {
-    create({"BTC-USD"});
+    create({"BTC-USD"}); snapshot("BTC-USD");
     for (const auto& [side, size] : {std::pair{"BUY", 3}, std::pair{"SELL", 1}}) {
         auto frame = fixtures::coinbaseTrade("BTC-USD", 115, size, side);
         frame["events"] = nlohmann::json::array({{{"trades", frame["trades"]}}});
@@ -97,20 +105,33 @@ TEST_F(FeedsTest, CoinbaseMakerSidesBecomeAggressorSidesBeforeDelivery) {
 
 TEST_F(FeedsTest, SequenceGapInvalidatesAndReconnectsOnlyItsProduct) {
     twoBooks();
-    auto heartbeat = nlohmann::json{{"channel", "heartbeats"}, {"sequence_num", 10}};
+    auto heartbeat = nlohmann::json{{"channel", "heartbeats"}, {"sequence_num", sequence["ETH-USD"]}};
     transports["ETH-USD"]->frame(heartbeat.dump()); feeds->poll();
-    heartbeat["sequence_num"] = 12;
+    EXPECT_TRUE(valid["ETH-USD"]); EXPECT_EQ(scenarios["ETH-USD"]->closes, 0);
+    heartbeat["sequence_num"] = sequence["ETH-USD"] + 2;
     transports["ETH-USD"]->frame(heartbeat.dump()); feeds->poll();
     EXPECT_FALSE(valid["ETH-USD"]); EXPECT_EQ(scenarios["ETH-USD"]->closes, 1);
     advance(1'000'000); EXPECT_EQ(scenarios["ETH-USD"]->attempts.size(), 2u);
     peerUntouched();
 }
 TEST_F(FeedsTest, MalformedMessagesAndProviderErrorsAreIsolated) {
-    for (const auto& bytes : {std::string("{invalid json"), std::string(R"({"type":"error","message":"bad product"})"),
-         std::string(R"({"channel":"l2_data","events":[{"type":"update","product_id":"ETH-USD","updates":[{"side":"bid","price_level":"NaN","new_quantity":"1"}]}]})")}) {
+    // The NaN update continues the sequence: it is judged valid, then fails as
+    // malformed L2 (not as a missing sequence).
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"{invalid json", "malformed message"},
+        {R"({"type":"error","message":"bad product"})", "provider error; sequence missing"},
+        {R"({"channel":"l2_data","sequence_num":SEQ,"events":[{"type":"update","product_id":"ETH-USD","updates":[{"side":"bid","price_level":"NaN","new_quantity":"1"}]}]})",
+         "malformed update level"}};
+    for (const auto& [bytes, reason] : cases) {
+        SCOPED_TRACE(reason);
         if (!feeds) twoBooks(); else snapshot("ETH-USD");
         auto closes = scenarios["ETH-USD"]->closes;
-        transports["ETH-USD"]->frame(bytes); feeds->poll();
+        auto payload = bytes;
+        if (const auto at = payload.find("SEQ"); at != std::string::npos) payload.replace(at, 3, std::to_string(sequence["ETH-USD"]++));
+        invalidationReasons["ETH-USD"].clear();
+        transports["ETH-USD"]->frame(payload); feeds->poll();
+        ASSERT_FALSE(invalidationReasons["ETH-USD"].empty());
+        EXPECT_EQ(invalidationReasons["ETH-USD"].front(), reason);
         EXPECT_FALSE(valid["ETH-USD"]); EXPECT_EQ(scenarios["ETH-USD"]->closes, closes + 1);
         advance(1'000'000); peerUntouched();
     }
@@ -118,7 +139,9 @@ TEST_F(FeedsTest, MalformedMessagesAndProviderErrorsAreIsolated) {
 TEST_F(FeedsTest, TransportDownIsIsolatedAndUpdatesWaitForSnapshot) {
     twoBooks(); transports["ETH-USD"]->down(); feeds->poll();
     EXPECT_FALSE(valid["ETH-USD"]); advance(1'000'000);
-    update("ETH-USD"); EXPECT_EQ(updates["ETH-USD"], 0);
+    // An update first is an unanchored start: withheld, and reconnected once.
+    update("ETH-USD"); EXPECT_EQ(updates["ETH-USD"], 0); EXPECT_EQ(scenarios["ETH-USD"]->closes, 1);
+    advance(1'000'000);
     snapshot("ETH-USD"); update("ETH-USD"); EXPECT_EQ(updates["ETH-USD"], 1);
     peerUntouched();
 }

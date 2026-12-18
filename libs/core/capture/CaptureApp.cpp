@@ -287,6 +287,17 @@ int runApplication(QCoreApplication& app, const ApplicationDependencies& depende
                 nlohmann::json({{"product", product}, {"reason", message}}).dump()});
         } catch (const std::exception& e) { state.session->fail(e.what()); }
     });
+    feeds->onSequence([&](const std::string& product, MarketDataCoreEngine::SequenceEvent event,
+                          sentinel::marketdata::SequenceContinuity::Reason reason) noexcept {
+        auto& feed = *states.at(product).feed;
+        using Event = MarketDataCoreEngine::SequenceEvent;
+        switch (event) {
+        case Event::Reject: feed.sequenceRejects[size_t(reason)].fetch_add(1, std::memory_order_relaxed); break;
+        case Event::UnanchoredStart: feed.unanchoredStarts.fetch_add(1, std::memory_order_relaxed); break;
+        case Event::UnanchoredKept: feed.unanchoredKept.fetch_add(1, std::memory_order_relaxed); break;
+        case Event::BaselineStart: feed.baselineStarts.fetch_add(1, std::memory_order_relaxed); break;
+        }
+    });
     for (const auto& symbol : symbols) feeds->add(symbol);
     feeds->start();
     feedControlReady.store(true, std::memory_order_release);

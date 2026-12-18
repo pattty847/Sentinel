@@ -79,6 +79,7 @@ public:
     void onError(Engine::ErrorCb cb) { checkCallbacksMutable(); m_error = std::move(cb); }
     void onLatency(Engine::LatencyCb cb) { checkCallbacksMutable(); m_latency = std::move(cb); }
     void onIngest(Engine::IngestObserver cb) { checkCallbacksMutable(); m_ingest = std::move(cb); }
+    void onSequence(Engine::SequenceCb cb) { checkCallbacksMutable(); m_sequence = std::move(cb); }
 private:
     template<class F> auto call(F action) {
         using Result = std::invoke_result_t<F>;
@@ -117,4 +118,5 @@ private:
     Engine::ErrorCb m_error;
     Engine::LatencyCb m_latency;
     Engine::IngestObserver m_ingest;
+    Engine::SequenceCb m_sequence;
 };

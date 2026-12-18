@@ -1,10 +1,11 @@
 // One Coinbase sequence decision for every consumer. Each direct (v1) table row
 // is written as a real RAWL2 journal and read back by the bare validator, by
 // JournalFeed (journal replay) and by the capture verifier; all three must
-// report the same decision for every frame. Routed (v2) streams are historical
-// and keep each consumer's decisions from before the validator
-// (SequenceContinuityRouted). The live engine adopts the validator in a later
-// landing; its column is the disabled pending test.
+// report the same decision for every frame. The live engine
+// (MarketDataCoreEngine) is the fourth column: it judges the same stored frames
+// the same way, up to its own recovery reconnect (LiveEngineDecidesLikeReplay).
+// Routed (v2) streams are historical and keep each consumer's decisions from
+// before the validator (SequenceContinuityRouted).
 #include "marketdata/SequenceContinuity.hpp"
 #include "roller/Roller.hpp"
 #include "capture/CaptureVerifier.hpp"
@@ -13,6 +14,7 @@
 #include "roller/AnchorStore.hpp"
 #include "AnchorResumeCheck.hpp"
 #include "../marketdata/fixtures/coinbase_messages.hpp"
+#include "../marketdata/fixtures/live_engine_harness.hpp"
 #include <QTemporaryDir>
 #include <QtGlobal>
 #include <fstream>
@@ -385,11 +387,62 @@ TEST(SequenceContinuityRouted, FieldDecisionsEqualBase) {
     EXPECT_EQ(replayAll(records).trace, journal);
 }
 
-// Landing B moves MarketDataCoreEngine onto the validator. Until then this
-// pending column must not pass: enable it there, feeding each row's frames
-// through FakeWsTransport, and expect the live callbacks to match "journal".
-TEST(SequenceContinuityTable, DISABLED_LiveEngineColumnPendingLandingB) {
-    FAIL() << "live ingest has not adopted SequenceContinuity yet (landing B)";
+// The live engine's column. Each row's stored frames go, in journal order,
+// through MarketDataCoreEngine (FakeWsTransport). A close the engine requests
+// completes only at the row's next transport-down, so frames recorded after
+// its own recovery on a connection (after a reject, or after an unanchored
+// start it reconnects for: the first in a row; an anchored start forgets that)
+// are read while closing. Live judges every frame exactly as the table does,
+// closing or not, and delivers only what replay delivers from the frames it
+// read before its recovery: nothing from a closing connection.
+// Rows without a transport-up ("middle") are journal entries, never live.
+std::string withoutRejectMarks(std::string trace) {
+    trace.erase(std::remove(trace.begin(), trace.end(), '!'), trace.end());
+    return trace;
+}
+TEST(SequenceContinuityTable, LiveEngineDecidesLikeReplay) {
+    size_t rows = 0;
+    for (auto row : table()) {
+        if (row.middle) continue;
+        SCOPED_TRACE(row.name);
+        QTemporaryDir temp;
+        ASSERT_TRUE(temp.isValid());
+        const fs::path root(temp.path().toStdString());
+        row.records.insert(row.records.begin(), {record(K::CaptureStarted, 0, "{}", 0), record(K::TransportUp, 1)});
+        row.records.push_back(record(K::CaptureStopped, 1000, "{}", row.records.back().connection));
+        write(root, row.records, false);
+        const auto stored = readAll(root);
+        ASSERT_EQ(decide(root), row.decisions);
+        std::vector<JournalRecord> delivered; // what live reads before its recovery
+        bool closing = false, first = false, reconnectedForUnanchored = false;
+        size_t frame = 0;
+        for (const auto& r : stored) {
+            if (r.record.kind == K::TransportUp) { closing = false; first = true; }
+            if (r.record.kind != K::Frame) { delivered.push_back(r); continue; }
+            const char code = row.decisions[frame++];
+            if (closing) continue;
+            delivered.push_back(r);
+            if (std::islower(static_cast<unsigned char>(code)) || code == 'G') closing = true;
+            else if (code == 'U') closing = !std::exchange(reconnectedForUnanchored, true);
+            else if (first) reconnectedForUnanchored = false;
+            first = false;
+        }
+        std::vector<cap::Record> records;
+        for (const auto& r : stored) records.push_back(r.record);
+        fixtures::LiveEngineHarness live(btc);
+        EXPECT_EQ(live.feed(records), row.decisions) << "every recorded frame, closing or not";
+        EXPECT_EQ(withoutRejectMarks(live.trace), withoutRejectMarks(replayAll(delivered).trace));
+        const auto rejects = uint64_t(std::count_if(row.decisions.begin(), row.decisions.end(),
+                                                    [](char c) { return std::islower(static_cast<unsigned char>(c)); }));
+        EXPECT_EQ(uint64_t(std::count(live.trace.begin(), live.trace.end(), '!')), rejects);
+        const auto stats = live.stats();
+        for (const auto& [letter, reason] : rejectCodes)
+            EXPECT_EQ(stats.sequenceRejects[size_t(reason)],
+                      uint64_t(std::count(row.decisions.begin(), row.decisions.end(), letter))) << SequenceContinuity::name(reason);
+        EXPECT_EQ(stats.unanchoredStarts, uint64_t(std::count(row.decisions.begin(), row.decisions.end(), 'U')));
+        ++rows;
+    }
+    EXPECT_EQ(rows, 27u);
 }
 
 TEST(SequenceContinuity, DomainIsZeroTo2Pow53) {

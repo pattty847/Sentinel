@@ -36,6 +36,26 @@ void registerCaptureMetrics(metrics::MetricsRegistry& r, std::shared_ptr<const Q
                     [session]() -> Value { return double(session->storedFrames()); });
         r.counterFn("sentinel_capture_file_bytes_total", "Bytes written to this product's RAWL2 files.", labels,
                     [session]() -> Value { return double(session->storedFileBytes()); });
+        using Continuity = marketdata::SequenceContinuity;
+        // Direct (v1) reasons only: a receipt gap belongs to routed replay.
+        for (const auto reason : {Continuity::Reason::Missing, Continuity::Reason::Malformed, Continuity::Reason::OutOfDomain,
+                                  Continuity::Reason::Gap, Continuity::Reason::Duplicate, Continuity::Reason::Regression}) {
+            auto reasonLabels = labels;
+            reasonLabels.push_back({"reason", Continuity::name(reason)});
+            const auto* count = &feed->sequenceRejects[size_t(reason)];
+            r.counterFn("sentinel_capture_sequence_rejects_total",
+                        "Live frames the sequence validator rejected; each one invalidates the book and reconnects.", reasonLabels,
+                        [count]() -> Value { return double(count->load(std::memory_order_relaxed)); });
+        }
+        r.counterFn("sentinel_capture_unanchored_starts_total",
+                    "Connections whose first sequenced frame was not a snapshot (the first one in a row reconnects).", labels,
+                    [feed]() -> Value { return double(feed->unanchoredStarts.load(std::memory_order_relaxed)); });
+        r.counterFn("sentinel_capture_unanchored_kept_total",
+                    "Unanchored starts right after an unanchored reconnect, kept with the book withheld (alert).", labels,
+                    [feed]() -> Value { return double(feed->unanchoredKept.load(std::memory_order_relaxed)); });
+        r.counterFn("sentinel_capture_baseline_starts_total",
+                    "Connections whose first frame was a snapshot at a non-zero sequence (accepted baseline).", labels,
+                    [feed]() -> Value { return double(feed->baselineStarts.load(std::memory_order_relaxed)); });
     }
 }
 } // namespace sentinel::capture

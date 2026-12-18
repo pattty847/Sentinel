@@ -53,10 +53,21 @@ continues it. An entry without a known predecessor takes its first integer as a
 baseline. Being a snapshot repairs nothing by itself: a rejected integer
 re-anchors the sequence and only a snapshot that continues it restores the book.
 Routed v2 product streams are historical and keep each consumer's rules from
-before the validator. Journal replay (`JournalFeed`) and the capture verifier
-use it; live ingest adopts it next. Each consumer keeps its own recovery action.
+before the validator. Live ingest (`MarketDataCoreEngine`), journal replay
+(`JournalFeed`) and the capture verifier all use it on the same frames (every
+JSON-object frame on every channel), and each keeps its own recovery action.
+Live: a reject delivers nothing from that frame, invalidates the book and
+reconnects (missing, malformed and out-of-domain sequences included; before the
+validator live skipped or failed those differently). A connection whose first
+frame is not a snapshot withholds the book and reconnects once; if the very next
+connection starts unanchored too, live keeps it, logs an error and withholds the
+book until a snapshot continues the sequence. An anchored start clears that
+memory, which the engine keeps (no validator state survives a transport-up). A
+first snapshot at a non-zero number is a valid baseline: a warning, no reconnect.
+Every recorded direct connection checked (47 connections, all seven products,
+2026-10-03 to 2026-12-17) starts with its snapshot at 0 and the subscription acks after it.
 
-Sequence gaps, malformed messages/L2, provider errors, transport failure, inbound
+Sequence rejects, malformed messages/L2, provider errors, transport failure, inbound
 silence, and consumer resnapshot requests invalidate/reconnect only the affected
 product. Invalidation is ordered before later data callbacks; updates are withheld
 until a fresh snapshot is accepted. Unexpected product IDs are protocol errors,
