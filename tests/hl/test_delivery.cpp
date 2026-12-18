@@ -449,8 +449,10 @@ TEST(DeliveryTest, TableLoss) {
     for (auto loss : {torn, missing, refused, cutover, delta(15'000, 0, {bid(0)}), gap()}) {
         SCOPED_TRACE(int(loss.tag));
         Harness r;
-        r.feed({snapshot(0), delta(10'000), loss, delta(18'000), snapshot(9'000, 10'000),
-                snapshot(30'000), delta(62'000)});
+        r.feed({snapshot(0), delta(10'000), loss});
+        // The regressing snapshot below could otherwise mask a missed invalidation.
+        EXPECT_EQ(r.spy.calls, (std::vector<Call>{snap(0), update(10'000), invalid(10'000)}));
+        r.feed({delta(18'000), snapshot(9'000, 10'000), snapshot(30'000), delta(62'000)});
         r.finish({snap(0), update(10'000), invalid(10'000), snap(30'000), update(62'000)},
                  Minute, {{0, 40'000, PartialSync}});
     }
