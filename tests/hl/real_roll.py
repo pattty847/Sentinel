@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 DAY, LATER, EP = "2026-12-12", "2026-12-14", "order_book"
 DAY_HASH = "7501e8a049174c475616f757199ec9ada0b71de23e2b0df9cddd4d44d404acac"
@@ -75,6 +76,12 @@ def check_boundaries(lst, root, case):
     expected += [start, start, gap]
     got = boundaries(lst, root)
     assert got == expected, (case, got, expected)
+    if case == "same":
+        # Keep the same receipt clocks. Treating the skipped day as adjacent
+        # must remove only the final gap, which a clockless file would retain.
+        from hl.reader import evidence
+        with patch.object(evidence, "_next_label", return_value=True):
+            assert boundaries(lst, root) == expected[:-1] + [start]
 
 
 def read_coverage(inspector, out, start):
@@ -138,14 +145,15 @@ def run(build, tmp, source):
         path.write_bytes(inputlist.canonical(lst))
         cmd = [build / "apps/hl-roll/hl-roll", sys.executable, path, decoder, root]
         out = root.parent / "out"
-        subprocess.run([*cmd, out], check=True)
+        env = dict(os.environ, SENTINEL_HL_SCRATCH_ROOT=str(tmp.resolve()))
+        subprocess.run([*cmd, out], env=env, check=True)
         cp = json.loads((out / "HL-BTC/roller.json").read_bytes())
         assert cp["complete"] and cp["inputListSha256"] == inputlist.digest(lst)
         assert cp["committedThroughMs"] == START + 25 * MINUTE
         check_coverage(build, out, case)
         if case == "same":
             repeat = root.parent / "repeat"
-            subprocess.run([*cmd, repeat], check=True)
+            subprocess.run([*cmd, repeat], env=env, check=True)
             assert manifest(out) == manifest(repeat)
 
 
@@ -163,8 +171,13 @@ def fixture(inspector, driver, *modules):
         (tmp / "list").write_text(json.dumps(data))
         (tmp / "decoder").write_text('{"reader":"fixture"}')
         out = tmp / "out"
-        subprocess.run([driver, sys.executable, tmp / "list", tmp / "decoder", archive, out],
-                       env=dict(os.environ, PYTHONPATH=directory), check=True)
+        cmd = [driver, sys.executable, tmp / "list", tmp / "decoder", archive, out]
+        env = dict(os.environ, PYTHONPATH=directory)
+        env.pop("SENTINEL_HL_SCRATCH_ROOT", None)
+        refused = subprocess.run(cmd, env=env, capture_output=True)
+        assert refused.returncode == 1 and b"SENTINEL_HL_SCRATCH_ROOT" in refused.stderr and not out.exists()
+        env["SENTINEL_HL_SCRATCH_ROOT"] = directory
+        subprocess.run(cmd, env=env, check=True)
         coverage = read_coverage(inspector, out, 1797120000000)
         expected = [(55, 50000, 3), (56, 20000, 1), (58, 35000, 3), (59, MINUTE, 0)]
         assert coverage == {"near": expected, "deep": expected}, coverage

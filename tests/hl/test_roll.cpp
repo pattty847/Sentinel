@@ -51,7 +51,7 @@ protected:
         ASSERT_TRUE(dir.isValid());
         ASSERT_NE(std::getenv("HL_TEST_PYTHON"), nullptr);
         base = dir.path().toStdString();
-        o = {std::getenv("HL_TEST_PYTHON"), base/"list", base/"decoder", base/"archive", base/"out"};
+        o = {std::getenv("HL_TEST_PYTHON"), base/"list", base/"decoder", base/"archive", base/"out", base};
         fs::create_directory(o.archive);
         input("ok");
         std::ofstream(o.decoderIdentity) << R"({"reader": "fixture"})";
@@ -105,6 +105,8 @@ TEST_F(HlRoll, NonEmptyAndArchiveAreUntouched) {
     fs::create_directory(o.output);
     std::ofstream(o.output/".hidden") << "keep";
     refused();
+    o.output = o.archive;
+    refused();
     o.output = o.archive/"subdir";
     EXPECT_THROW(roll(o), std::runtime_error);
     EXPECT_TRUE(fs::is_empty(o.archive));
@@ -113,6 +115,25 @@ TEST_F(HlRoll, NonEmptyAndArchiveAreUntouched) {
     o.output = base/"alias"/"subdir";
     EXPECT_THROW(roll(o), std::runtime_error);
     EXPECT_TRUE(fs::is_empty(o.archive));
+#endif
+}
+
+TEST_F(HlRoll, ProtectedTreeOutsideScratchIsUntouched) {
+    o.scratchRoot = base/"scratch";
+    const auto protectedTree = base/"scratch-data"/"hmc2";
+    fs::create_directory(o.scratchRoot);
+    fs::create_directories(protectedTree);
+    o.output = protectedTree/"hl-try";
+    EXPECT_THROW(roll(o), std::runtime_error);
+    EXPECT_TRUE(fs::is_empty(protectedTree));
+    o.output = protectedTree/"empty";
+    fs::create_directory(o.output);
+    refused();
+#ifndef _WIN32
+    fs::create_directory_symlink(protectedTree, o.scratchRoot/"alias");
+    o.output = o.scratchRoot/"alias"/"another";
+    EXPECT_THROW(roll(o), std::runtime_error);
+    EXPECT_FALSE(fs::exists(protectedTree/"another"));
 #endif
 }
 
@@ -249,7 +270,7 @@ int main(int argc, char** argv) {
     if (argc == 4 && std::string(argv[1]) == "--crash") {
         const fs::path dir = argv[3];
         const auto target = static_cast<Point>(std::stoi(argv[2]));
-        RollOptions child{std::getenv("HL_TEST_PYTHON"), dir/"list", dir/"decoder", dir/"archive", dir/argv[2]};
+        RollOptions child{std::getenv("HL_TEST_PYTHON"), dir/"list", dir/"decoder", dir/"archive", dir/argv[2], dir};
         child.observeForTest = [target](Point p) {
             if (p == target) std::raise(SIGKILL);
         };

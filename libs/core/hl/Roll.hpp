@@ -5,13 +5,15 @@
 
 namespace sentinel::hl {
 struct RollOptions {
-    std::filesystem::path python, list, decoderIdentity, archive, output;
+    std::filesystem::path python, list, decoderIdentity, archive, output, scratchRoot;
     enum class Point { Identity, Column, BeforeFence };
     // Column runs on the worker immediately after a durable minute append.
     std::function<void(Point)> observeForTest;
 };
 
-// Scratch only. No resume, no live publication, no synthetic end-of-range tick.
+// Output must be strictly below the independently configured scratchRoot.
+// A 120 s wait without decoder output aborts the run, even for a slow child.
+// No resume, no live publication, no synthetic end-of-range tick.
 void roll(const RollOptions& options);
 
 template<class Recorder>

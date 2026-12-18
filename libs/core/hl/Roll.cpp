@@ -54,6 +54,10 @@ std::string settingsHash(const recording::RecorderConfig& c) {
 
 fs::path claimRoot(const RollOptions& o) {
     if (!fs::is_directory(o.archive)) throw std::runtime_error("missing HL archive root");
+    if (!o.scratchRoot.is_absolute() || !fs::is_directory(o.scratchRoot))
+        throw std::runtime_error("set SENTINEL_HL_SCRATCH_ROOT to an existing absolute scratch directory");
+    const auto scratch = fs::canonical(o.scratchRoot);
+    if (scratch == scratch.root_path()) throw std::runtime_error("refusing filesystem root as HL scratch");
     auto requested = fs::absolute(o.output);
     if (!requested.has_filename()) requested = requested.parent_path();
     if (!requested.has_filename() || requested.filename() == "." || requested.filename() == ".." ||
@@ -62,13 +66,17 @@ fs::path claimRoot(const RollOptions& o) {
     // Resolve the parent once, before checking its ancestry or creating anything.
     const auto parent = fs::canonical(requested.parent_path());
     const auto output = parent / requested.filename();
+    bool insideScratch = false;
     for (auto p = parent;; p = p.parent_path()) {
         if (fs::equivalent(p, o.archive)) throw std::runtime_error("output inside HL archive");
+        if (fs::equivalent(p, scratch)) insideScratch = true;
         if (p == p.parent_path()) break;
     }
+    if (!insideScratch) throw std::runtime_error("HL output outside SENTINEL_HL_SCRATCH_ROOT");
+    if (fs::exists(output) && fs::equivalent(output, o.archive))
+        throw std::runtime_error("refusing HL archive as output");
     fs::create_directory(output);
-    if (fs::equivalent(output, o.archive) || !fs::is_empty(output) ||
-        !fs::create_directory(output / Product))
+    if (!fs::is_empty(output) || !fs::create_directory(output / Product))
         throw std::runtime_error("HL output root must be empty");
     return output;
 }
