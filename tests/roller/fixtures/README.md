@@ -39,8 +39,8 @@ File size: 7,593,562 bytes. File SHA-256:
 `42cee9ab39a9c8a7d65e9bdb3b0bb566a412a25ed5566f6de70ead93f20ee9b5`.
 
 The regression rolls 15:00-16:00 UTC. The snapshot starts at 15:24; earlier
-minutes remain unknown. It requires both 15:59 minute records, the partial
-15:00 deep-hour record and a checkpoint through 16:00, then verifies that a
+minutes remain unknown. It requires both 15:59 minute records, no deep-hour
+record and a checkpoint through 16:00, then verifies that a
 rerun writes zero columns and changes no HMC2/checkpoint bytes. Restoring the
 receive-time stop condition must fail this regression because the recorder's
 integration clock has not yet crossed the final lateness threshold.

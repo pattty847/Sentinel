@@ -234,40 +234,6 @@ TEST_F(RecorderTest, QuantizedPricesAndUnderflow) {
     EXPECT_FALSE(priceUnits(0x1p63, 1));
     EXPECT_TRUE(priceUnits(std::nextafter(0x1p63, 0), 1));
 }
-TEST_F(RecorderTest, HourlyCoverageWeightsDecodedSizesAndRebuildsOnRestart) {
-    auto c = config();
-    c.layers[0] = {"deep", 100, 0.95, 1.05, true};
-    {
-        auto r = make(c);
-        snap(*r, 0, {{true, 99, 2}, {false, 101, 4}, {false, 104, 8}});
-        tick(*r, 60000);
-        snap(*r, 60000, {{true, 99, 2}, {false, 101, 4}}); // row 104 covered but zero
-        r->onInvalid("", kEpoch + 90000, "gap");
-        r->drainForTest();
-        tick(*r, 120000);
-    }
-    {
-        auto r = make(c);
-        snap(*r, 120000, {{true, 199, 1}, {false, 201, 1}}); // row 104 outside coverage
-        tick(*r, 180000);
-        r->onInvalid("", kEpoch + 180000, "gap");
-        r->drainForTest();
-        tick(*r, 3'600'000);
-    }
-    auto rows = read(3'600'000, "deep");
-    ASSERT_EQ(rows.size(), 1);
-    EXPECT_EQ(rows[0].observedMs, 150000);
-    EXPECT_FALSE(rows[0].flags & kApproximateCoverage);
-    ASSERT_FALSE(rows[0].coverage.empty());
-    const auto covered104 = std::find_if(rows[0].entries.begin(), rows[0].entries.end(),
-        [](const auto &e) { return e.row == 104 && e.isAsk; });
-    ASSERT_NE(covered104, rows[0].entries.end());
-    EXPECT_EQ(covered104->coveredMs, 90000);
-    const double decoded8 = decodeSize(encodeSize(8));
-    value(rows[0], 104, true, decoded8 * 60000 / 90000, decoded8);
-    value(rows[0], 99, false, decodeSize(encodeSize(2)), decodeSize(encodeSize(2)));
-    value(rows[0], 199, false, decodeSize(encodeSize(1)), decodeSize(encodeSize(1)));
-}
 TEST_F(RecorderTest, ShutdownDropsOpenMinute) {
     {
         auto r = make(config());
@@ -310,7 +276,7 @@ TEST_F(RecorderTest, DeepWindowAndIndependentSymbolValidity) {
     ASSERT_EQ(eth.size(), 1);
     EXPECT_EQ(eth[0].observedMs, 60000);
 }
-TEST_F(RecorderTest, DiskFailureCountedAndNeverBecomesCommittedRollupInput) {
+TEST_F(RecorderTest, DiskFailureCountedAndNeverAdvancesTheHourMark) {
     auto c = config();
     c.layers[0].hourlyRollup = true;
     auto r = make(c);
@@ -323,6 +289,10 @@ TEST_F(RecorderTest, DiskFailureCountedAndNeverBecomesCommittedRollupInput) {
     tick(*r, 60000);
     EXPECT_EQ(r->stats().diskErrors, 1);
     EXPECT_EQ(r->stats().columnsWritten, 0);
+    // The hour mark is the floored minute mark, which a failed minute blocks.
+    tick(*r, 3'600'000 + 60000);
+    EXPECT_EQ(r->watermarks("BTC-USD", "near").minuteThroughMs, kEpoch);
+    EXPECT_EQ(r->watermarks("BTC-USD", "near").hourThroughMs, kEpoch);
 }
 TEST_F(RecorderTest, RejectedResnapshotCannotIntegrateProvisionalLevelsDuringGap) {
     auto r = make(config());
@@ -370,123 +340,6 @@ TEST_F(RecorderTest, EmptiedRowHasNoResidueEntry) {
         EXPECT_FALSE(e.row == 9 && !e.isAsk) << "phantom entry for an emptied row";
     }
     EXPECT_EQ(rows[1].flags & kUnderflow, 0u);
-}
-
-TEST_F(RecorderTest, RestartWritesMissingPreviousHourAndLeavesExistingRollupAlone) {
-    constexpr int64_t hour = 3'600'000;
-    auto c = config();
-    c.layers[0].hourlyRollup = true;
-    Hmc2Record minute;
-    minute.header = {"BTC-USD", "near", 60000, c.priceScale, 100, c.sizeScale, 0};
-    minute.header.configHash = Hmc2Store::configHash(minute.header, 0.5, 2);
-    minute.observedMs = 60000;
-    minute.bidRowLo = minute.askRowLo = 50;
-    minute.bidRowHi = minute.askRowHi = 200;
-    minute.midOpen = minute.midClose = minute.midMin = minute.midMax = 100;
-    minute.entries = {{99, false, encodeSize(2), encodeSize(2)}, {101, true, encodeSize(4), encodeSize(4)}};
-    {
-        Hmc2Store store(c.root);
-        minute.bucketStartMs = kEpoch + hour - 120000;
-        store.append(minute);
-        minute.bucketStartMs += 60000;
-        minute.entries[0].twapCode = minute.entries[0].peakCode = encodeSize(6);
-        store.append(minute); // Simulate crash after minute commit, before hourly write.
-    }
-    EXPECT_TRUE(read(hour).empty());
-    {
-        auto r = make(c);
-        snap(*r, hour + 10000);
-        tick(*r, hour + 60000);
-        EXPECT_EQ(r->stats().diskErrors, 0);
-    }
-    auto hours = read(hour);
-    ASSERT_EQ(hours.size(), 1);
-    EXPECT_EQ(hours[0].bucketStartMs, 0);
-    EXPECT_EQ(hours[0].observedMs, 120000);
-    value(hours[0], 99, false, (decodeSize(encodeSize(2)) + decodeSize(encodeSize(6))) / 2, 6);
-    auto header = minute.header;
-    header.tfMs = hour;
-    const auto path = Hmc2Store::filePath(c.root, header, kEpoch);
-    const auto size = std::filesystem::file_size(path);
-    {
-        auto r = make(c);
-        snap(*r, hour + 20000);
-    }
-    EXPECT_EQ(std::filesystem::file_size(path), size); // Existing hour was not duplicated.
-    auto minutes = read();
-    ASSERT_EQ(minutes.size(), 3);
-    EXPECT_EQ(minutes.back().bucketStartMs, hour);
-    EXPECT_EQ(minutes.back().observedMs, 50000);
-}
-
-TEST_F(RecorderTest, HistoryReadFailureDoesNotInvalidateAnySymbol) {
-    auto c = config();
-    c.layers[0].hourlyRollup = true;
-    std::filesystem::create_directories(c.root / "BTC-USD");
-    {
-        std::ofstream blocked(c.root / "BTC-USD" / "near-60000");
-        blocked << 'x';
-    }
-    auto r = make(c);
-    r->onSnapshotAt("ETH-USD", kEpoch, kEpoch + local, {{true, 99, 2}, {false, 101, 4}});
-    r->drainForTest();
-    snap(*r, 0); // Its history directory is unreadable, but the new book is valid.
-    EXPECT_EQ(r->stats().invalidations, 0);
-    tick(*r, 60000);
-    auto eth = Hmc2Store::readRange(c.root, "ETH-USD", "near", 60000, kEpoch, kEpoch + 60000);
-    ASSERT_EQ(eth.size(), 1);
-    EXPECT_EQ(eth[0].observedMs, 60000);
-    EXPECT_EQ(r->stats().invalidations, 0);
-    EXPECT_EQ(r->stats().diskErrors, 1);
-    std::filesystem::remove(c.root / "BTC-USD" / "near-60000");
-    tick(*r, 120000);
-    auto btc = read();
-    ASSERT_EQ(btc.size(), 1);
-    EXPECT_EQ(btc[0].bucketStartMs, 60000);
-    EXPECT_EQ(btc[0].observedMs, 60000);
-    EXPECT_EQ(r->stats().diskErrors, 1);
-}
-
-#include "Hmc2LegacyFixture.hpp"
-TEST_F(RecorderTest, RestartAcrossHourBoundaryRetainsSchemaThreeAndWritesSchemaFourGeneration) {
-    constexpr int64_t hour = 3600000;
-    auto cfg = config();
-    cfg.layers[0].name = "deep"; cfg.layers[0].hourlyRollup = true;
-    Hmc2Record old;
-    old.header = {"BTC-USD", "deep", 60000, cfg.priceScale, cfg.layers[0].rowTickUnits, cfg.sizeScale, 0};
-    old.header.configHash = Hmc2Store::configHash(old.header, cfg.layers[0].lowFrac, cfg.layers[0].highMult);
-    old.header.tfMs = hour; old.bucketStartMs = kEpoch; old.observedMs = 60000;
-    old.bidRowLo = old.askRowLo = 50; old.bidRowHi = old.askRowHi = 200;
-    old.entries = {{99, false, encodeSize(2), encodeSize(2)}};
-    const auto path = Hmc2Store::filePath(cfg.root, old.header, kEpoch);
-    recording_fixture::schema3Hour(path, old);
-    const auto originalSize = std::filesystem::file_size(path);
-    {
-        auto recorder = make(cfg);
-        snap(*recorder, 2 * hour - 60000);
-        tick(*recorder, 2 * hour);
-        EXPECT_EQ(recorder->stats().diskErrors, 0);
-    }
-    { // Actual recorder destruction/restart on the other side of the boundary.
-        auto recorder = make(cfg);
-        snap(*recorder, 2 * hour + 30000);
-        tick(*recorder, 3 * hour);
-        EXPECT_EQ(recorder->stats().diskErrors, 0);
-    }
-    const auto hours = read(hour, "deep");
-    ASSERT_EQ(hours.size(), 3);
-    EXPECT_TRUE(hours[0].flags & kApproximateCoverage);
-    for (size_t n = 1; n < hours.size(); ++n) {
-        EXPECT_EQ(hours[n].bucketStartMs, n * hour);
-        EXPECT_FALSE(hours[n].flags & kApproximateCoverage);
-        ASSERT_FALSE(hours[n].coverage.empty());
-        EXPECT_GT(hours[n].entries[0].coveredMs, 0);
-    }
-    EXPECT_EQ(std::filesystem::file_size(path), originalSize);
-    std::ifstream legacy(path, std::ios::binary); legacy.seekg(4); EXPECT_EQ(legacy.get(), 3);
-    const auto generation = Hmc2Store::filePath(cfg.root, old.header, kEpoch, 1);
-    std::ifstream current(generation, std::ios::binary); current.seekg(4); EXPECT_EQ(current.get(), 4);
-    EXPECT_FALSE(std::filesystem::exists(Hmc2Store::filePath(cfg.root, old.header, kEpoch, 2)));
 }
 
 TEST_F(RecorderTest, PublicationIsWorkerOwnedAndConstantBookMatchesClose) {
@@ -603,7 +456,7 @@ TEST_F(RecorderTest, PublicationExcludesInvalidTimeAndResyncDoesNotInventLiquidi
     value(*publications.back(), 99, false, 14.0 / 3, 6);
 }
 
-TEST_F(RecorderTest, PublisherFailureDoesNotLoseCommittedMinuteOrHourRollup) {
+TEST_F(RecorderTest, PublisherFailureDoesNotLoseCommittedMinuteOrHourMark) {
     auto c = config();
     c.layers[0].hourlyRollup = true;
     c.publisher = [](auto) {};
@@ -612,9 +465,9 @@ TEST_F(RecorderTest, PublisherFailureDoesNotLoseCommittedMinuteOrHourRollup) {
     snap(*recorder, 3540000);
     tick(*recorder, 3600000);
     EXPECT_EQ(recorder->stats().diskErrors, 0);
-    EXPECT_EQ(recorder->stats().columnsWritten, 2);
+    EXPECT_EQ(recorder->stats().columnsWritten, 1);
     EXPECT_EQ(read().size(), 1);
-    EXPECT_EQ(read(3600000).size(), 1);
+    EXPECT_EQ(recorder->watermarks("BTC-USD", "near").hourThroughMs, kEpoch + 3600000);
 }
 
 // An invalid book's clock moves but nothing integrates.
@@ -1003,14 +856,14 @@ TEST_F(RecorderTest, ImportedInvalidBookAwaitsSnapshot) {
     EXPECT_EQ(waitOf(*again, "BTC-USD"), "");
 }
 // kProvisional is publication-only. Correctly checksummed state that would
-// carry it into a durable minute or hour is refused like any invalid anchor.
+// carry it into a durable minute is refused like any invalid anchor.
 TEST_F(RecorderTest, ImportRejectsProvisionalFlagsInPersistableState) {
     auto c = config();
     c.latenessMs = 30000;
     c.layers[0].hourlyRollup = true;
     auto r = make(c);
     snap(*r, 0);
-    tick(*r, 95000);  // minute 0 committed into the hour
+    tick(*r, 95000);  // minute 0 committed
     tick(*r, 125000); // minute 1 closed and held for lateness
     const auto state = r->exportState();
     ASSERT_FALSE(state.empty());
@@ -1018,7 +871,6 @@ TEST_F(RecorderTest, ImportRejectsProvisionalFlagsInPersistableState) {
     const auto original = json::from_cbor(state.begin(), state.end() - 4);
     const auto &symbol = original.at("symbols").at("BTC-USD");
     ASSERT_EQ(symbol.at("pending").size(), 1u);
-    ASSERT_EQ(symbol.at("layers").at(0).at("hourMinutes").size(), 1u);
     const auto reencode = [](const json &j) {
         auto bytes = json::to_cbor(j);
         const auto crc = sentinel::crc32(bytes.data(), bytes.size());
@@ -1030,12 +882,10 @@ TEST_F(RecorderTest, ImportRejectsProvisionalFlagsInPersistableState) {
     QTemporaryDir other;
     c.root = other.path().toStdString();
     auto restored = make(c);
-    for (const auto *where : {"symbol", "pending", "hourMinutes"}) {
+    for (const auto *where : {"symbol", "pending"}) {
         auto j = original;
         auto &s = j.at("symbols").at("BTC-USD");
-        auto &flags = std::string(where) == "symbol"    ? s.at("flags")
-                      : std::string(where) == "pending" ? s.at("pending").at(0).at("flags")
-                                                        : s.at("layers").at(0).at("hourMinutes").at(0).at("flags");
+        auto &flags = std::string(where) == "symbol" ? s.at("flags") : s.at("pending").at(0).at("flags");
         ASSERT_EQ(flags.get<uint32_t>() & kProvisional, 0u) << where;
         flags = flags.get<uint32_t>() | kProvisional;
         try {
@@ -1048,6 +898,85 @@ TEST_F(RecorderTest, ImportRejectsProvisionalFlagsInPersistableState) {
     // Every refusal left the recorder fresh, so the clean state still imports.
     restored->importState(state);
     EXPECT_EQ(restored->exportState(), state);
+}
+// State v2 keeps the retired hour fields at hour -1, hourMinutes [] and
+// hourWatermarkBlocked false. The binary before the hour-records removal
+// validates and imports exactly these, so a rollback resumes from new anchors.
+namespace {
+nlohmann::json stateJson(const std::vector<uint8_t> &state) {
+    return nlohmann::json::from_cbor(state.begin(), state.end() - 4);
+}
+std::vector<uint8_t> stateBytes(const nlohmann::json &j) {
+    auto bytes = nlohmann::json::to_cbor(j);
+    const auto crc = sentinel::crc32(bytes.data(), bytes.size());
+    for (unsigned i = 0; i < 4; ++i)
+        bytes.push_back(uint8_t(crc >> (8 * i)));
+    return bytes;
+}
+} // namespace
+TEST_F(RecorderTest, StateWithPinnedHourFieldsImportsAndContinues) {
+    auto c = config();
+    c.latenessMs = 30000;
+    c.layers[0].hourlyRollup = true;
+    auto r = make(c);
+    snap(*r, 0);
+    tick(*r, 3'600'000 + 125000);
+    auto j = stateJson(r->exportState());
+    for (auto &layer : j.at("symbols").at("BTC-USD").at("layers")) {
+        layer["hour"] = -1;
+        layer["hourMinutes"] = nlohmann::json::array();
+        layer["hourWatermarkBlocked"] = false;
+    }
+    QTemporaryDir other;
+    c.root = other.path().toStdString();
+    auto restored = make(c);
+    ASSERT_NO_THROW(restored->importState(stateBytes(j)));
+    for (auto *recorder : {r.get(), restored.get()}) {
+        snap(*recorder, 2 * 3'600'000 + 10000);
+        tick(*recorder, 2 * 3'600'000 + 125000);
+        EXPECT_EQ(recorder->stats().diskErrors, 0);
+    }
+    EXPECT_EQ(restored->watermarks("BTC-USD", "near").minuteThroughMs,
+              r->watermarks("BTC-USD", "near").minuteThroughMs);
+    const auto minutes = Hmc2Store::readRange(c.root, "BTC-USD", "near", 60000, kEpoch, kEpoch + 3 * 3'600'000);
+    ASSERT_FALSE(minutes.empty());
+    EXPECT_EQ(minutes.back().bucketStartMs, read().back().bucketStartMs + kEpoch);
+}
+// An imported hour accumulator (state from the binary before the removal) is
+// dropped; the next export holds the pinned values and the hour mark is the
+// floored minute mark.
+TEST_F(RecorderTest, ImportDropsTheHourAccumulatorAndExportsPinnedValues) {
+    auto c = config();
+    c.latenessMs = 30000;
+    c.layers[0].hourlyRollup = true;
+    auto r = make(c);
+    snap(*r, 0);
+    tick(*r, 3'600'000 + 125000); // minute 01:01 closed and held for lateness
+    auto j = stateJson(r->exportState());
+    auto &symbol = j.at("symbols").at("BTC-USD");
+    ASSERT_EQ(symbol.at("minuteThroughMs"), kEpoch + 3'600'000 + 60000);
+    ASSERT_EQ(symbol.at("pending").size(), 1u);
+    auto &layer = symbol.at("layers").at(0);
+    layer["hour"] = kEpoch + 3'600'000;
+    layer["hourMinutes"] = nlohmann::json::array({symbol.at("pending").at(0)});
+    layer["hourWatermarkBlocked"] = true;
+    layer["hourThroughMs"] = 0;
+    QTemporaryDir other;
+    c.root = other.path().toStdString();
+    auto restored = make(c);
+    restored->importState(stateBytes(j));
+    const auto exported = stateJson(restored->exportState());
+    const auto &out = exported.at("symbols").at("BTC-USD").at("layers").at(0);
+    EXPECT_EQ(out.at("hour"), -1);
+    EXPECT_EQ(out.at("hourMinutes"), nlohmann::json::array());
+    EXPECT_EQ(out.at("hourWatermarkBlocked"), false);
+    EXPECT_EQ(out.at("hourThroughMs"), kEpoch + 3'600'000);
+    // hourMinutes must still be an array.
+    layer["hourMinutes"] = nlohmann::json::object();
+    QTemporaryDir third;
+    c.root = third.path().toStdString();
+    auto refused = make(c);
+    EXPECT_THROW(refused->importState(stateBytes(j)), std::exception);
 }
 TEST_F(RecorderTest, SuspendedVisibleSideNeverMovesRecordedWindow) {
     auto c = config();

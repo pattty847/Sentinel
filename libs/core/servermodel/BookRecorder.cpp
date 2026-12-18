@@ -57,10 +57,8 @@ struct Layer {
     Hmc2Header header;
     std::pmr::unordered_map<Key, Row, KeyHash> rows;
     std::vector<Row *> touched;
-    std::vector<Hmc2Record> hourMinutes;
-    int64_t hour = -1;
+    // floor_hour(minuteThroughMs) for a layer with the hour flag, never lower.
     int64_t hourThroughMs = 0;
-    bool hourWatermarkBlocked = false;
     int64_t publishedMinuteMs = -1, publishedHourMs = -1, publishedColumnMs = -1; // last values handed to readers
     int64_t lastColumnMs = 0; // newest minute bucket this layer appended successfully
     // Inputs of the last open-minute publication. While the book is invalid
@@ -73,7 +71,6 @@ struct Layer {
     explicit Layer(std::pmr::memory_resource *pool) : rows(pool) {
         rows.reserve(8192);
         touched.reserve(4096);
-        hourMinutes.reserve(60);
     }
 };
 // Keep pooled ordered price maps for constant-time best bid/ask lookup, and
@@ -142,9 +139,6 @@ std::pair<int64_t, int64_t> bounds(double loMid, double hiMid, const LayerConfig
         return {1, 0};
     return {static_cast<int64_t>(std::ceil(std::max(0.0, low))),
             high >= 0x1p63 ? max : static_cast<int64_t>(std::floor(high))};
-}
-bool covers(const Hmc2Record &r, const Key &k) {
-    return k.second ? k.first >= r.askRowLo && k.first <= r.askRowHi : k.first >= r.bidRowLo && k.first <= r.bidRowHi;
 }
 
 // Versioned replay state is deliberately separate from HMC2. Row accumulators
@@ -322,9 +316,11 @@ StateJson packSymbol(const Symbol& v, bool bounded) {
     for (const auto& r : v.pending) j["pending"].push_back(pack(r));
     for (const auto& l : v.layers) {
         StateJson a;
-        a["hour"] = l.hour;
+        // State v2 keeps the retired hour accumulator fields at fixed values:
+        // the previous binary validates and imports exactly these.
+        a["hour"] = int64_t{-1};
         a["hourThroughMs"] = l.hourThroughMs;
-        a["hourWatermarkBlocked"] = l.hourWatermarkBlocked;
+        a["hourWatermarkBlocked"] = false;
         a["publishedMinuteMs"] = l.publishedMinuteMs;
         a["publishedHourMs"] = l.publishedHourMs;
         a["publishedColumnMs"] = l.publishedColumnMs;
@@ -338,7 +334,6 @@ StateJson packSymbol(const Symbol& v, bool bounded) {
         for (const auto& [key,r] : rows)
             a["rows"].push_back({key.first,key.second,wideFloat(r->size),wideFloat(r->integral),
                 wideFloat(r->peak),r->last,r->touched,r->levels});
-        for (const auto& r : l.hourMinutes) a["hourMinutes"].push_back(pack(r));
         j["layers"].push_back(std::move(a));
     }
     return j;
@@ -386,15 +381,17 @@ std::unique_ptr<Symbol> unpackSymbol(const StateJson& j, const std::string& name
     size_t li = 0;
     for (const auto& a : j.at("layers")) {
         auto& l = v.layers.emplace_back(&v.pool);
-        a.at("hour").get_to(l.hour);
+        // Retired hour accumulator: read for schema, then dropped.
+        (void)a.at("hour").get<int64_t>();
+        (void)a.at("hourWatermarkBlocked").get<bool>();
         a.at("hourThroughMs").get_to(l.hourThroughMs);
-        a.at("hourWatermarkBlocked").get_to(l.hourWatermarkBlocked);
         a.at("publishedMinuteMs").get_to(l.publishedMinuteMs);
         a.at("publishedHourMs").get_to(l.publishedHourMs);
         a.at("publishedColumnMs").get_to(l.publishedColumnMs);
         a.at("lastColumnMs").get_to(l.lastColumnMs);
         unpack(a.at("header"),l.header);
         const auto& c = cfg.layers[li++];
+        if (c.hourlyRollup) l.hourThroughMs = std::max(l.hourThroughMs, floorDiv(v.minuteThroughMs, kHour) * kHour);
         Hmc2Header expected{name,c.name,kMinute,cfg.priceScale,c.rowTickUnits,cfg.sizeScale,0};
         expected.configHash = Hmc2Store::configHash(expected,c.lowFrac,c.highMult,c.absoluteRows,cfg.priceBounds);
         stateRequire(pack(l.header) == pack(expected), "layer header policy mismatch");
@@ -408,14 +405,7 @@ std::unique_ptr<Symbol> unpackSymbol(const StateJson& j, const std::string& name
             stateRequire(key.first >= 0 && r.size >= 0 && r.integral >= 0 && r.peak >= 0 &&
                 r.last >= 0 && r.last <= v.clock && l.rows.emplace(key,r).second, "invalid/duplicate row");
         }
-        stateRequire(a.at("hourMinutes").is_array() && a.at("hourMinutes").size() <= 60, "hour size");
-        for (const auto& r : a.at("hourMinutes")) {
-            Hmc2Record out; unpack(r,out);
-            stateRequire(pack(out.header) == pack(l.header) && out.bucketStartMs >= l.hour &&
-                out.bucketStartMs < l.hour + kHour &&
-                (l.hourMinutes.empty() || l.hourMinutes.back().bucketStartMs < out.bucketStartMs), "hour record identity/order");
-            l.hourMinutes.push_back(std::move(out));
-        }
+        stateRequire(a.at("hourMinutes").is_array(), "hour schema");
     }
     stateRequire(j.at("pending").is_array(), "pending schema");
     stateRequire(j.at("pending").size() <= cfg.layers.size() * (size_t(cfg.latenessMs / kMinute) + 2), "pending size");
@@ -825,132 +815,6 @@ struct BookRecorder::Impl {
                                                 << " tf=" << r.header.tfMs << " bucket=" << r.bucketStartMs
                                                 << " observed=" << r.observedMs << " entries=" << r.entries.size());
     }
-    void rebuildHour(Layer &l, int64_t hour) {
-        l.hour = hour;
-        l.hourMinutes = Hmc2Store::readRange(cfg.root, l.header.symbol, l.header.layer, kMinute, hour, hour + kHour);
-        std::erase_if(l.hourMinutes, [&](const auto &r) { return r.header.configHash != l.header.configHash; });
-        sLog_Data("BookRecorder: rebuilt hour symbol=" << l.header.symbol << " layer=" << l.header.layer
-                                                       << " hour=" << hour << " minutes=" << l.hourMinutes.size());
-    }
-    void restoreHours(Layer &l, int64_t currentHour) {
-        if (currentHour > kHmc2MinMs) {
-            const auto previous = currentHour - kHour;
-            const auto persisted =
-                Hmc2Store::readRange(cfg.root, l.header.symbol, l.header.layer, kHour, previous, currentHour);
-            const bool exists = std::any_of(persisted.begin(), persisted.end(),
-                                            [&](const auto &r) { return r.header.configHash == l.header.configHash; });
-            if (!exists) {
-                try {
-                    rebuildHour(l, previous);
-                    writeHour(l);
-                } catch (const std::exception &e) {
-                    l.hourWatermarkBlocked = true;
-                    ++diskErrors;
-                    sLog_Error("BookRecorder: previous-hour recovery failed symbol="
-                               << l.header.symbol << " hour=" << previous << " error=" << e.what());
-                }
-            }
-        }
-        rebuildHour(l, currentHour);
-    }
-    void writeHour(Layer &l) {
-        if (l.hourMinutes.empty())
-            return;
-        Hmc2Record out;
-        out.header = l.header;
-        out.header.tfMs = kHour;
-        // Config hash remains the originating minute policy for safe restart rebuilds.
-        out.bucketStartMs = l.hour;
-        std::map<Key, std::pair<RecorderFloat, double>> values;
-        bool first = true;
-        for (const auto &r : l.hourMinutes) {
-            out.observedMs += r.observedMs;
-            out.flags |= r.flags;
-            if (first) {
-                out.midOpen = r.midOpen;
-                out.midMin = r.midMin;
-                out.midMax = r.midMax;
-                out.bidRowLo = r.bidRowLo;
-                out.bidRowHi = r.bidRowHi;
-                out.askRowLo = r.askRowLo;
-                out.askRowHi = r.askRowHi;
-                first = false;
-            } else {
-                out.midMin = std::min(out.midMin, r.midMin);
-                out.midMax = std::max(out.midMax, r.midMax);
-                out.bidRowLo = std::min(out.bidRowLo, r.bidRowLo);
-                out.bidRowHi = std::max(out.bidRowHi, r.bidRowHi);
-                out.askRowLo = std::min(out.askRowLo, r.askRowLo);
-                out.askRowHi = std::max(out.askRowHi, r.askRowHi);
-            }
-            out.midClose = r.midClose;
-            for (const auto &e : r.entries) {
-                auto &v = values[{e.row, e.isAsk}];
-                v.first = std::fma(static_cast<RecorderFloat>(decodeSize(e.twapCode, r.header.sizeScale)),
-                                   static_cast<RecorderFloat>(r.observedMs), v.first);
-                v.second = std::max(v.second, decodeSize(e.peakCode, r.header.sizeScale));
-            }
-        }
-        out.flags &= ~kPartial;
-        if (out.observedMs < kHour)
-            out.flags |= kPartial;
-        out.entries.reserve(values.size());
-        for (const auto &[key, value] : values) {
-            uint32_t coverage = 0;
-            for (const auto &r : l.hourMinutes)
-                if (covers(r, key))
-                    coverage += r.observedMs;
-            if (coverage)
-                out.entries.push_back({key.first, key.second, encode(value.first / coverage, cfg.sizeScale, out.flags),
-                                       encode(value.second, cfg.sizeScale, out.flags), coverage});
-        }
-        // Sweep interval endpoints, retaining coverage of absent (zero) entries too.
-        for (bool ask : {false, true}) {
-            std::map<int64_t, int64_t> changes;
-            for (const auto &r : l.hourMinutes) {
-                const auto lo = ask ? r.askRowLo : r.bidRowLo;
-                const auto hi = ask ? r.askRowHi : r.bidRowHi;
-                if (lo <= hi) {
-                    changes[lo] += r.observedMs;
-                    if (hi != INT64_MAX)
-                        changes[hi + 1] -= r.observedMs;
-                }
-            }
-            int64_t covered = 0, lo = 0;
-            for (const auto &[edge, delta] : changes) {
-                if (covered && edge > lo)
-                    out.coverage.push_back({lo, edge - 1, ask, static_cast<uint32_t>(covered)});
-                covered += delta;
-                lo = edge;
-            }
-            if (covered)
-                out.coverage.push_back({lo, INT64_MAX, ask, static_cast<uint32_t>(covered)});
-        }
-        write(out);
-        if (!l.hourWatermarkBlocked)
-            l.hourThroughMs = std::max(l.hourThroughMs, l.hour + kHour);
-        l.hourMinutes.clear();
-    }
-    void rollup(Symbol &s, const Hmc2Record &r) {
-        for (size_t li = 0; li < s.layers.size(); ++li) {
-            auto &layer = s.layers[li];
-            if (layer.header.layer != r.header.layer || !cfg.layers[li].hourlyRollup)
-                continue;
-            const auto hour = floorDiv(r.bucketStartMs, kHour) * kHour;
-            if (layer.hour != hour) {
-                if (layer.hour >= 0)
-                    writeHour(layer);
-                rebuildHour(layer, hour); // Includes the just-committed minute, with dedup.
-            } else {
-                auto it = std::lower_bound(layer.hourMinutes.begin(), layer.hourMinutes.end(), r.bucketStartMs,
-                                           [](const auto &a, int64_t t) { return a.bucketStartMs < t; });
-                if (it != layer.hourMinutes.end() && it->bucketStartMs == r.bucketStartMs)
-                    *it = r;
-                else
-                    layer.hourMinutes.insert(it, r);
-            }
-        }
-    }
     void commit(Symbol &s) {
         while (!s.pending.empty() && s.pending.front().bucketStartMs + kMinute + cfg.latenessMs <= s.clock) {
             auto r = std::move(s.pending.front());
@@ -962,8 +826,6 @@ struct BookRecorder::Impl {
                 write(r);
             } catch (const std::exception &e) {
                 s.minuteWatermarkBlocked = true;
-                for (size_t li = 0; li < s.layers.size(); ++li)
-                    if (cfg.layers[li].hourlyRollup) s.layers[li].hourWatermarkBlocked = true;
                 ++diskErrors;
                 sLog_Error("BookRecorder: column lost bucket=" << r.bucketStartMs << " error=" << e.what());
                 continue;
@@ -972,32 +834,9 @@ struct BookRecorder::Impl {
                 if (l.header.layer == r.header.layer)
                     l.lastColumnMs = std::max(l.lastColumnMs, r.bucketStartMs);
             publishCopy(r, r.bucketStartMs + kMinute, false);
-            try {
-                rollup(s, r);
-            } catch (const std::exception &e) {
-                for (size_t li = 0; li < s.layers.size(); ++li)
-                    if (cfg.layers[li].hourlyRollup) s.layers[li].hourWatermarkBlocked = true;
-                ++diskErrors;
-                sLog_Error("BookRecorder: minute committed; hourly accumulation failed bucket="
-                           << r.bucketStartMs << " error=" << e.what());
-            }
         }
         s.closedThrough =
             std::max(s.closedThrough, floorDiv(std::max<int64_t>(0, s.clock - cfg.latenessMs), kMinute) * kMinute);
-        for (size_t li = 0; li < s.layers.size(); ++li) {
-            auto &l = s.layers[li];
-            if (cfg.layers[li].hourlyRollup && l.hour >= 0 && l.hour + kHour + cfg.latenessMs <= s.clock &&
-                !l.hourMinutes.empty()) {
-                try {
-                    writeHour(l);
-                } catch (const std::exception &e) {
-                    l.hourWatermarkBlocked = true;
-                    ++diskErrors;
-                    sLog_Error("BookRecorder: hourly write failed error=" << e.what());
-                    l.hourMinutes.clear();
-                }
-            }
-        }
         if (!s.minuteWatermarkBlocked)
             s.minuteThroughMs = std::max(s.minuteThroughMs, s.closedThrough);
         const auto hourBoundary = floorDiv(s.minuteThroughMs, kHour) * kHour;
@@ -1006,8 +845,7 @@ struct BookRecorder::Impl {
         bool changed = false;
         for (size_t li = 0; li < s.layers.size(); ++li) {
             auto &l = s.layers[li];
-            if (cfg.layers[li].hourlyRollup && !l.hourWatermarkBlocked &&
-                (l.hour < 0 || l.hour >= hourBoundary || l.hourMinutes.empty()))
+            if (cfg.layers[li].hourlyRollup)
                 l.hourThroughMs = std::max(l.hourThroughMs, hourBoundary);
             const int64_t hourMs = cfg.layers[li].hourlyRollup ? l.hourThroughMs : 0;
             changed = changed || l.publishedMinuteMs != s.minuteThroughMs || l.publishedHourMs != hourMs ||
@@ -1177,9 +1015,6 @@ struct BookRecorder::Impl {
             s.clock = m.time;
             s.minute = floorDiv(m.time, kMinute) * kMinute;
             s.closedThrough = s.minute;
-            for (size_t li = 0; li < s.layers.size(); ++li)
-                if (cfg.layers[li].hourlyRollup && !lead())
-                    restoreHours(s.layers[li], floorDiv(m.time, kHour) * kHour);
         }
         const bool late = m.time < s.closedThrough;
         if (late)
@@ -1264,7 +1099,7 @@ std::unique_ptr<BookRecorder> BookRecorder::forkLead(std::function<void(std::sha
         for (const auto &l : from->layers) {
             auto &layer = to->layers.emplace_back(&to->pool);
             layer.header = l.header;
-            layer.rows = l.rows; // `touched` is per message scratch; hour state is history only
+            layer.rows = l.rows; // `touched` is per message scratch
             layer.publishedMinuteMs = l.publishedMinuteMs;
             layer.publishedHourMs = l.publishedHourMs;
             layer.publishedColumnMs = l.publishedColumnMs;
@@ -1346,10 +1181,8 @@ void BookRecorder::importState(const std::vector<uint8_t>& bytes) {
         // durable record is refused, so the roller takes its anchor fallback.
         const auto provisional = [](uint32_t flags) { return (flags & kProvisional) != 0; };
         stateRequire(!provisional(symbol->flags) &&
-            std::none_of(symbol->pending.begin(),symbol->pending.end(),[&](const auto& r) { return provisional(r.flags); }) &&
-            std::none_of(symbol->layers.begin(),symbol->layers.end(),[&](const auto& l) {
-                return std::any_of(l.hourMinutes.begin(),l.hourMinutes.end(),[&](const auto& r) { return provisional(r.flags); });
-            }), "provisional record in state");
+            std::none_of(symbol->pending.begin(),symbol->pending.end(),[&](const auto& r) { return provisional(r.flags); }),
+            "provisional record in state");
         symbols.emplace(name,std::move(symbol));
     }
     std::map<std::pair<std::string,std::string>,Watermarks> watermarks;

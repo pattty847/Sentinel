@@ -522,7 +522,7 @@ TEST(Roller, RebuildAnchorsCheckpointsDelayedSnapshotInScratch) {
     EXPECT_TRUE(files(root/"out").empty());
 }
 
-TEST(Roller, SilenceAcrossMidnightCommitsMinuteAndHour) {
+TEST(Roller, SilenceAcrossMidnightCommitsThePartialMinute) {
     QTemporaryDir temp(testpaths::qenv("ROLLER_TEST_ROOT", "/boundary-XXXXXX"));
     ASSERT_TRUE(temp.isValid()); const fs::path root=temp.path().toStdString();
     constexpr int64_t day=86'400'000;
@@ -541,8 +541,7 @@ TEST(Roller, SilenceAcrossMidnightCommitsMinuteAndHour) {
             ASSERT_EQ(minutes.size(),2); EXPECT_EQ(minutes.back().bucketStartMs,Epoch+day-60'000);
             EXPECT_EQ(minutes.back().observedMs,30'000);
         }
-        const auto hours=recording::Hmc2Store::readRange(output,"BTC-USD","deep",3'600'000,Epoch+day-3'600'000,Epoch+day);
-        ASSERT_EQ(hours.size(),1); EXPECT_EQ(hours[0].observedMs,90'000);
+        EXPECT_FALSE(fs::exists(output/"BTC-USD"/"deep-3600000")); // the recorder writes no hour records
     };
     check(o.outputRoot);
     o.outputRoot=root/"to-midnight"; o.toMs=Epoch+day; roll(o); check(o.outputRoot);
@@ -850,9 +849,7 @@ TEST(Roller, CapturedHourBoundaryWaitsForCommittedWatermark) {
         ASSERT_EQ(minutes.size(),36); // Snapshot starts at 15:24; earlier minutes are unknown.
         EXPECT_EQ(minutes.back().bucketStartMs,end-60'000);EXPECT_EQ(minutes.back().observedMs,60'000);
     }
-    const auto hours=recording::Hmc2Store::readRange(o.outputRoot,"BTC-USD","deep",3'600'000,from,end);
-    ASSERT_EQ(hours.size(),1);EXPECT_EQ(hours[0].bucketStartMs,from);
-    EXPECT_GT(hours[0].observedMs,35*60'000);EXPECT_LT(hours[0].observedMs,36*60'000);
+    EXPECT_FALSE(fs::exists(o.outputRoot/"BTC-USD"/"deep-3600000"));
     const auto before=files(o.outputRoot);
     const auto checkpoint=contents(o.outputRoot/"BTC-USD"/"roller.json");
     EXPECT_EQ(roll(o)["columnsWritten"],0);

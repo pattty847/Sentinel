@@ -90,7 +90,7 @@ MUTATIONS = [
     ('centicontract metadata limit', 'Grid.cpp', 'if (sizeFraction > 2)',
      'if (false && sizeFraction > 2)', 'KalshiRoll.SizeMetadataRepresentabilityUsesFixedFloor:KalshiRecovery.MiddayUnrepresentableInstrumentPreservesPrefix'),
     ('Kalshi hourly rollup', 'Grid.cpp', 'layer.lowFrac = layer.highMult = 0;',
-     'layer.lowFrac = layer.highMult = 0; layer.hourlyRollup = false;', 'KalshiRecovery.ThreeHourDeltasOneSidedMidnightAndHourCrashHaveIdenticalBytes'),
+     'layer.lowFrac = layer.highMult = 0; layer.hourlyRollup = false;', 'KalshiRoll.FixedIdentityRejectsCheckpointAndVenueMismatch'),
     ('restored delta integration', 'Roller.cpp', 'if (recorder) recorder->onUpdatesAt(o.product,t,local,std::move(levels));',
      'if (recorder && !restoreLocal) recorder->onUpdatesAt(o.product,t,local,std::move(levels));', 'KalshiRecovery.ThreeHourDeltasOneSidedMidnightAndHourCrashHaveIdenticalBytes'),
     ('Coinbase bytes', 'Roller.cpp', '{"grace",5000}', '{"grace",5001}', 'CoinbaseRollBytes.*'),

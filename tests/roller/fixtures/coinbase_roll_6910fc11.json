@@ -1,6 +1,6 @@
 {
   "base": "6910fc11",
-  "capture": "Unmodified base mac-clang sentinel-roll, anchors enabled, both checked-in captures; SHA-256 of complete files, no normalization. HMC2 and roller.json are the base bytes; anchor hashes are regenerated for the Coinbase feed state version 3 (sequence validator state: predecessor, connection start, snapshot need).",
+  "capture": "Unmodified base mac-clang sentinel-roll, anchors enabled, both checked-in captures; SHA-256 of complete files, no normalization. HMC2 and roller.json are the base bytes; anchor hashes are regenerated for the Coinbase feed state version 3 (sequence validator state: predecessor, connection start, snapshot need), then again when the recorder stopped writing hour records: the anchors' recorder state now holds hour -1, an empty hourMinutes and hourWatermarkBlocked false (state version 2 unchanged), and the deep-3600000 file is no longer produced. Every near/deep minute and roller.json hash is the base 6910fc11 byte.",
   "runs": [
     {
       "fixture": "btc-prefix.rawl2",
@@ -19,11 +19,10 @@
       "to": "2026-10-01T16:00:00Z",
       "configHash": 18293455670244139256,
       "sha256": {
-        "BTC-USD/anchors/2026-10-01/1500.anchor": "ad96a9c3618eacb445eb70cac5d4b9904efc708d17ff8fb3046152206229db1f",
-        "BTC-USD/anchors/2026-10-01/1515.anchor": "c7cc4c78d16989b6d2ec744826d538fe9ae25656041a6a88d93c5cf21bd1dd1a",
-        "BTC-USD/anchors/2026-10-01/1530.anchor": "ab194159f7e6fe94a81c8d9844be5da034cd6820d6194c0797226cd94ffbe96b",
-        "BTC-USD/anchors/2026-10-01/1545.anchor": "141f30a72cb004ffa57136709ecb1ff531c76faef36c25f3cb0950e5c3e8d3cc",
-        "BTC-USD/deep-3600000/2026-10-01.hmc2": "512038ad1e690956439ac99d28d76e4fb70b21168eae1112bd0d277b368cba80",
+        "BTC-USD/anchors/2026-10-01/1500.anchor": "2a0c7701681df0842fb3f3bb961947767b7f7a4d4ce329b77bca0a7566787f83",
+        "BTC-USD/anchors/2026-10-01/1515.anchor": "503e0c3c2ba8443cb06d3d480b702973496c35ea790183f59d3d7e6565851628",
+        "BTC-USD/anchors/2026-10-01/1530.anchor": "1fa9b00ecd390883dc3b5f2c4b72af27054aebe73326513088dd0ddfbc9c4339",
+        "BTC-USD/anchors/2026-10-01/1545.anchor": "6ceb564446e790c337ec658b89e837ace215b84513a8d936f3887fd436081d2a",
         "BTC-USD/deep-60000/2026-10-01.hmc2": "cacddbf1443d549d0274ec7f385fe346bfebf5aeb6dc1c7e20b49ef7949a9d48",
         "BTC-USD/near-60000/2026-10-01.hmc2": "8edd26cee7b1cb4ed8f16793e0b08599a98dd5011619d71b9839874a890965f7",
         "BTC-USD/roller.json": "6eb822f6c026dbfea2d0dce67eb15de12113676d4e9677981f9646f46bfa7789"
