@@ -177,7 +177,25 @@ TEST(Roller, PendingFramingDeferredUntilSealedOrSuperseded) {
     meta["connection_products"]={"BTC-USD","ETH-USD"};meta["routing"]="product-ranges-v2";
     auto newer=capture::LegacyV2FixtureWriter::make(cfg,meta);
     newer->append(record(5000,capture::Kind::Frame,snapshot()));newer->close();
-    EXPECT_NO_THROW({JournalReader superseded(root,"BTC-USD");JournalRecord item;while(superseded.next(item)){} });
+    JournalReader superseded(root,"BTC-USD");
+    JournalRecord item;
+    // Skip the damaged first block, but deliver every intact successor in order.
+    const auto oldRun = scan.header.at("run_id").get<std::string>();
+    for (size_t i = 1; i < scan.index.size(); ++i) {
+        for (uint32_t j = 0; j < scan.index[i].records; ++j) {
+            ASSERT_TRUE(superseded.next(item));
+            EXPECT_EQ(item.pos, (JournalPos{"BTC-USD", oldRun, scan.index[i].ordinal, j}));
+            EXPECT_EQ(item.gapBefore, i == 1 && j == 0);
+        }
+    }
+    ASSERT_TRUE(superseded.next(item));
+    EXPECT_EQ(item.pos.run, "superseding-run");
+    EXPECT_EQ(item.record.payload, snapshot());
+    EXPECT_TRUE(item.gapBefore);
+    // Check before the newer file's EOF overwrites the old file's pending state.
+    EXPECT_FALSE(superseded.pending());
+    EXPECT_EQ(superseded.damaged(), 2u); // corrupt block and missing closing index
+    EXPECT_FALSE(superseded.next(item));
     EXPECT_THROW(capture::scan(QString::fromStdString(path.string())),std::runtime_error);
     // Complete CRC errors are never pending.
     broken=original; broken[scan.index[0].offset+44]^=1; save(path,broken);
