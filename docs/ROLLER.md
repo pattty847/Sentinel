@@ -325,7 +325,7 @@ Validation commands (build `-j 2`):
   --gtest_filter=AnchorReplay.RealDayEveryAnchorMidnightAndSevenProductBenchmark`
   runs the explicit long captured-day acceptance: 96 separate resumptions for
   BTC and PEPE, a source view without yesterday, exact HMC2 file bytes plus strict
-  minute/hour comparisons, decoded counts and seven-product restart timings.
+  minute comparisons, decoded counts and seven-product restart timings.
 - `python3 tests/roller/anchor_mutations.py` and
   `python3 tests/roller/shadow_mutations.py --db1` run fail-without/restored checks.
 
@@ -809,12 +809,14 @@ snapshot fallback, band and size-increment history changes and recovery,
 off-grid refusal, crash/resume and CLI reports. The tail cases cover snapshots
 and deltas before/at/after midnight, receive-time fallback, unusable batches,
 metadata isolation, fence cadence and secondary fence failures.
-`kalshi_tail_6f2226a5.json` pins all three HMC2 files from the late-delta repro
-against that tip; receiving the same delta just before midnight gives identical
-bytes.
+`kalshi_tail_6f2226a5.json` pins both minute HMC2 files (near and deep) from the
+late-delta repro against that tip; receiving the same delta just before midnight
+gives identical bytes.
 `coinbase_roll_6910fc11.json` pins SHA-256 of every HMC2, checkpoint and anchor
-file from the unmodified base executable on both existing Coinbase captures;
-the manifest records the exact ranges and roller config hash.
+file on both existing Coinbase captures. The minute HMC2 and checkpoint hashes are
+the unmodified base executable's bytes; the anchor hashes are regenerated for the
+current feed and recorder state (the recorder writes no hour records). The
+manifest records the exact ranges and roller config hash.
 
 ### Outside the offline roller
 

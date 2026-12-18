@@ -960,17 +960,28 @@ TEST_F(RecorderTest, ImportDropsTheHourAccumulatorAndExportsPinnedValues) {
     layer["hour"] = kEpoch + 3'600'000;
     layer["hourMinutes"] = nlohmann::json::array({symbol.at("pending").at(0)});
     layer["hourWatermarkBlocked"] = true;
+    // All three hour values lag the minute mark: the layer's, the published
+    // copy and the reader watermark.
     layer["hourThroughMs"] = 0;
+    layer["publishedHourMs"] = 0;
+    ASSERT_EQ(j.at("watermarks").size(), 1u);
+    j.at("watermarks").at(0).at(3) = 0;
     QTemporaryDir other;
     c.root = other.path().toStdString();
     auto restored = make(c);
     restored->importState(stateBytes(j));
+    // Readers see the raised mark before any input: a restore at the durable
+    // tip may get none.
+    EXPECT_EQ(restored->watermarks("BTC-USD", "near").hourThroughMs, kEpoch + 3'600'000);
+    EXPECT_EQ(restored->watermarks("BTC-USD", "near").minuteThroughMs, kEpoch + 3'600'000 + 60000);
     const auto exported = stateJson(restored->exportState());
     const auto &out = exported.at("symbols").at("BTC-USD").at("layers").at(0);
     EXPECT_EQ(out.at("hour"), -1);
     EXPECT_EQ(out.at("hourMinutes"), nlohmann::json::array());
     EXPECT_EQ(out.at("hourWatermarkBlocked"), false);
     EXPECT_EQ(out.at("hourThroughMs"), kEpoch + 3'600'000);
+    EXPECT_EQ(out.at("publishedHourMs"), kEpoch + 3'600'000);
+    EXPECT_EQ(exported.at("watermarks").at(0).at(3), kEpoch + 3'600'000);
     // hourMinutes must still be an array.
     layer["hourMinutes"] = nlohmann::json::object();
     QTemporaryDir third;

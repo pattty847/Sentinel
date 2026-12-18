@@ -1195,6 +1195,16 @@ void BookRecorder::importState(const std::vector<uint8_t>& bytes) {
         stateRequire(mark.minuteThroughMs >= 0 && mark.hourThroughMs >= 0 && mark.lastColumnMs >= 0 &&
             watermarks.emplace(std::pair(symbol,layer),mark).second, "invalid/duplicate watermark");
     }
+    // unpackSymbol raised each hour mark to the floored minute mark. Readers see
+    // that value at once: a restore at the durable tip may get no further input.
+    for (auto& [name,s] : symbols)
+        for (size_t li = 0; li < s->layers.size(); ++li) {
+            auto& l = s->layers[li];
+            const auto it = watermarks.find({name,l.header.layer});
+            if (!dst.cfg.layers[li].hourlyRollup || it == watermarks.end()) continue;
+            it->second.hourThroughMs = std::max(it->second.hourThroughMs, l.hourThroughMs);
+            l.publishedHourMs = it->second.hourThroughMs;
+        }
     const auto stats = j.at("stats").get<std::array<uint64_t,5>>();
     stateRequire(!stats[4], "failed state");
     const auto local = j.at("workerLocal").get<int64_t>();
