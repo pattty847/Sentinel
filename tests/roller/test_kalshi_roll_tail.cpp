@@ -98,7 +98,7 @@ TEST(KalshiTail, LateDeltaMatchesBeforeMidnightAnd6f2226a5Bytes) {
         EXPECT_TRUE(found);
     }
     EXPECT_EQ(files(root / "late/out"),files(root / "early/out"));
-    const auto output = files(root / "late/out"); ASSERT_EQ(output.size(),3u);
+    const auto output = files(root / "late/out"); ASSERT_EQ(output.size(),2u);
     json hashes = json::object();
     for (const auto& [name,bytes] : output)
         hashes[name] = QCryptographicHash::hash(QByteArray::fromStdString(bytes),QCryptographicHash::Sha256).toHex().toStdString();

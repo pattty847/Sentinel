@@ -1,5 +1,5 @@
 include(${CMAKE_SOURCE_DIR}/tests/TestResourceRegistration.cmake)
-add_executable(test_roller test_roller.cpp test_trade_seed.cpp test_journal_catalog.cpp test_fanout_packet_buffer.cpp)
+add_executable(test_roller test_roller.cpp test_fallback_minutes.cpp test_trade_seed.cpp test_journal_catalog.cpp test_fanout_packet_buffer.cpp)
 target_link_libraries(test_roller PRIVATE sentinel_core capture_legacy_v2_fixture GTest::gtest_main Qt6::Core)
 add_test(NAME RollerTests COMMAND test_roller)
 set_tests_properties(RollerTests PROPERTIES LABELS "roller" TIMEOUT 120)

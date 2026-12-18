@@ -171,6 +171,10 @@ int serve(const fs::path& hmc2, const fs::path& out, const std::string& symbol, 
             } else if (layer == "deep") { // main: the recorder's deep-3600000 hour files, one UTC day per chunk
                 ReadControl hourControl;
                 const auto hours = reader.availability(symbol, layer, kHourMs, hourControl);
+                // Recorders no longer write hour records: a root rolled since has none.
+                if (!hours.oldestMs || !hours.latestMs)
+                    throw std::runtime_error("'before' mode needs legacy recorder deep-3600000 hour files; " +
+                                             symbol + " has none (a minute-only root)");
                 a.oldestMs = std::min(a.oldestMs, *hours.oldestMs);
                 a.hourOldestMs = *hours.oldestMs;
                 a.hourThroughMs = std::min(endMs, *hours.latestMs + kHourMs);

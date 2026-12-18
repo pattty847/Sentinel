@@ -17,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <gtest/gtest.h>
+#include <set>
 #include <fstream>
 #include <iostream>
 #include <yaml-cpp/yaml.h>
@@ -472,20 +473,23 @@ void shadowWorkerCrossesDamagedDay(ShadowDamage damage, bool unsealed = false) {
     EXPECT_EQ(nextDay.front().observedMs, Minute);
     RollOptions o{root/"raw", root/"batch", "BTC-USD", Epoch, Epoch+Day+240'000}; roll(o);
     equalRange(o.outputRoot, root/"shadow", Epoch, o.toMs);
-    const auto hours = diff(o.outputRoot, root/"shadow", "BTC-USD", "deep", Epoch, Epoch+Day, 3'600'000, true);
+    const auto minutes = diff(o.outputRoot, root/"shadow", "BTC-USD", "deep", Epoch, Epoch+Day, Minute, true);
+    const auto deep = recording::Hmc2Store::readRange(o.outputRoot, "BTC-USD", "deep", Minute, Epoch, Epoch+Day);
     // JournalReader::next treats a superseded file without its closing index
     // as a gap. Per docs/ROLLER.md, observation ends at its last record (365 s)
     // until the next snapshot (midnight), even though the 23:59:59 update is read.
     // Only hour 00 then has observed minutes: [0,74) and [180,365) seconds.
-    // Strict diff counts hours missing on both sides as nonqualifying, not matches.
-    EXPECT_EQ(hours["mismatching"], 0);
-    EXPECT_EQ(hours["matching"], unsealed ? 1 : 24);
-    EXPECT_EQ(hours["nonqualifying"], unsealed ? 23 : 0);
+    // Strict diff counts minutes missing on both sides as nonqualifying, not matches.
+    EXPECT_EQ(minutes["mismatching"], 0);
+    EXPECT_EQ(minutes["matching"], deep.size());
+    EXPECT_EQ(minutes["nonqualifying"], 1440 - deep.size());
+    std::set<int64_t> observedHours;
+    int64_t observed = 0;
+    for (const auto& m : deep) { observedHours.insert((m.bucketStartMs-Epoch)/3'600'000); observed += m.observedMs; }
+    EXPECT_EQ(observedHours.size(), unsealed ? 1u : 24u);
     if (unsealed) {
-        ASSERT_EQ(hours["minutes"].size(), 24u);
-        EXPECT_EQ(hours["minutes"][0]["result"], "match");
-        EXPECT_EQ(hours["minutes"][0]["observedA"], 259'000);
-        EXPECT_EQ(hours["minutes"][0]["observedB"], 259'000);
+        EXPECT_EQ(deep.size(), 6u); // 00:00, 00:01 (14 s), 00:03-00:05, 00:06 (5 s)
+        EXPECT_EQ(observed, 259'000);
     }
     EXPECT_EQ(bytes(p), damagedBytes);
 }

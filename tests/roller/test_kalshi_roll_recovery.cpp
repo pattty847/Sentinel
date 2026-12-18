@@ -205,21 +205,22 @@ TEST(KalshiRecovery, ThreeHourDeltasOneSidedMidnightAndHourCrashHaveIdenticalByt
     }
     RollOptions o{root / "raw",root / "full",Product,start,end};
     roll(o); const auto uninterrupted = files(o.outputRoot);
-    ASSERT_TRUE(uninterrupted.contains(Product + "/deep-3600000/2026-10-24.hmc2"));
-    ASSERT_TRUE(uninterrupted.contains(Product + "/deep-3600000/2026-10-25.hmc2"));
-    const auto hours = recording::Hmc2Store::readRange(o.outputRoot,Product,"deep",Hour,start,end);
-    ASSERT_EQ(hours.size(),3u);
-    EXPECT_EQ(hours[0].observedMs,Hour);
-    bool found = false;
-    for (const auto& entry : hours[0].entries) if (entry.row == 56 && !entry.isAsk) {
-        // First hour alternates 10 and 12 every five seconds: 1800 seconds
-        // at each size, independently of recorder integration or anchor state.
-        const double expected = (10. * 1800 + 12. * 1800) / 3600;
-        const double tolerance = expected * std::expm1(std::log(2.) / (2 * hours[0].header.sizeScale.codesPerOctave)) + 1e-9;
-        EXPECT_NEAR(recording::decodeSize(entry.twapCode,hours[0].header.sizeScale),expected,tolerance);
-        found = true;
+    const auto firstHour = recording::Hmc2Store::readRange(o.outputRoot,Product,"deep",Minute,start,start + Hour);
+    ASSERT_EQ(firstHour.size(),60u);
+    for (const auto& minute : firstHour) {
+        SCOPED_TRACE(minute.bucketStartMs - start);
+        EXPECT_EQ(minute.observedMs,Minute);
+        bool found = false;
+        for (const auto& entry : minute.entries) if (entry.row == 56 && !entry.isAsk) {
+            // The first hour alternates 10 and 12 every five seconds: 30 seconds
+            // at each size per minute, independently of recorder integration or anchor state.
+            const double expected = (10. * 30 + 12. * 30) / 60;
+            const double tolerance = expected * std::expm1(std::log(2.) / (2 * minute.header.sizeScale.codesPerOctave)) + 1e-9;
+            EXPECT_NEAR(recording::decodeSize(entry.twapCode,minute.header.sizeScale),expected,tolerance);
+            found = true;
+        }
+        EXPECT_TRUE(found);
     }
-    EXPECT_TRUE(found);
     const auto anchorFile = o.outputRoot / Product / "anchors/2026-10-25/0000.anchor";
     const auto anchor = AnchorStore::load(anchorFile);
     const auto state = json::from_cbor(anchor.feed.bytes);
@@ -233,8 +234,8 @@ TEST(KalshiRecovery, ThreeHourDeltasOneSidedMidnightAndHourCrashHaveIdenticalByt
     const auto report = roll(resumed);
     EXPECT_EQ(report["days"][0]["anchorBoundaryMs"],midnight);
     EXPECT_EQ(files(resumed.outputRoot),files(o.outputRoot,"2026-10-25"));
-    const auto restoredHours = recording::Hmc2Store::readRange(resumed.outputRoot,Product,"deep",Hour,midnight,end);
-    ASSERT_EQ(restoredHours.size(),2u); EXPECT_DOUBLE_EQ(restoredHours.back().midClose,.57);
+    const auto restoredMinutes = recording::Hmc2Store::readRange(resumed.outputRoot,Product,"deep",Minute,midnight,end);
+    ASSERT_FALSE(restoredMinutes.empty()); EXPECT_DOUBLE_EQ(restoredMinutes.back().midClose,.57);
     auto crash = o; crash.outputRoot = root / "crashed";
     int64_t applied = 0;
     crash.onApplied = [&](const JournalRecord& r) { applied = r.record.time.systemNs / 1'000'000; };
@@ -400,7 +401,7 @@ TEST(KalshiRecovery, FollowingDayRefusalDoesNotStrandPreviousDay) {
         catch (const std::exception& e) { ADD_FAILURE() << e.what(); continue; }
         EXPECT_EQ(report["days"][0]["committedThroughMs"],midnight);
         const auto prefix = files(o.outputRoot);
-        ASSERT_EQ(prefix.size(),3u); // both minute layers and the deep hour
+        ASSERT_EQ(prefix.size(),2u); // both minute layers; the recorder writes no hour records
         for (const auto* layer : {"near","deep"}) {
             const auto rows = recording::Hmc2Store::readRange(o.outputRoot,Product,layer,Minute,start,midnight);
             ASSERT_EQ(rows.size(),10u);

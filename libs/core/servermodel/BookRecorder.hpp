@@ -14,6 +14,8 @@ struct LayerConfig {
     int64_t rowTickUnits;
     double lowFrac;
     double highMult;
+    // Publishes the hour mark (Watermarks::hourThroughMs). Part of the policy and
+    // roller config hashes. The recorder writes no hour records.
     bool hourlyRollup;
     // Exclusive policy: when present, lowFrac and highMult must both be zero.
     // Bounds are inclusive row indices, independent of the mid; their price
@@ -73,7 +75,7 @@ class BookRecorder {
   public:
     struct Watermarks {
         int64_t minuteThroughMs = 0; // exclusive, lateness already applied
-        int64_t hourThroughMs = 0;   // exclusive, after hour rollup persistence
+        int64_t hourThroughMs = 0;   // exclusive: floor_hour(minuteThroughMs) for a layer with hourlyRollup, else 0
         int64_t lastColumnMs = 0;    // newest minute bucket this layer appended, 0 = none
     };
     explicit BookRecorder(RecorderConfig cfg);

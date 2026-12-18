@@ -42,7 +42,7 @@ review_mutations = [
  ('range boundary', 'libs/core/roller/Roller.cpp',
   'feed.apply(input); applied = input.pos;',
   "if (input.record.time.systemNs / 1'000'000 >= end + 60'000) break; feed.apply(input); applied = input.pos;",
-  'Roller.SilenceAcrossMidnightCommitsMinuteAndHour'),
+  'Roller.SilenceAcrossMidnightCommitsThePartialMinute'),
  ('unowned HMC2 root', 'libs/core/roller/Roller.cpp',
   'if (fs::exists(dir) && !fs::is_regular_file(dir/"roller.json"))', 'if (false)',
   'Roller.RefusesUnownedHmc2AndConfiguredRecorderRoots'),

@@ -457,7 +457,7 @@ TEST(ServerMetrics, RollerHmc2AppendFailureIsExported) {
 }
 
 
-TEST(ServerMetrics, RollerMinuteCountExcludesHourlyRollups) {
+TEST(ServerMetrics, RollerMinuteCountAndHourMarkWithoutHourRecords) {
     int argc = 1;
     char name[] = "roller-hour-metrics";
     char* argv[] = {name, nullptr};
@@ -466,8 +466,8 @@ TEST(ServerMetrics, RollerMinuteCountExcludesHourlyRollups) {
     f.prepare();
     ASSERT_FALSE(HasFatalFailure());
     f.start();
-    // Only BTC advances: 60 minutes x 2 layers, plus a deep hourly rollup
-    // on disk. The rollup must never become a 121st minute in the counter.
+    // Only BTC advances: 60 minutes x 2 layers. The deep hour mark follows the
+    // minute mark; the recorder writes no hour record.
     f.append(0, 3603000, sentinel::capture::Kind::Frame);
     ASSERT_TRUE(f.waitFor("sentinel_recorder_columns_written_total 120")) << f.registry.render();
     QElapsedTimer timer;
@@ -479,9 +479,7 @@ TEST(ServerMetrics, RollerMinuteCountExcludesHourlyRollups) {
     }
     ASSERT_GE(f.roller->watermarks("BTC-USD", "deep").hourThroughMs, f.epoch + 3600000);
     EXPECT_TRUE(has(f.registry.render(), "sentinel_recorder_columns_written_total 120"));
-    const auto hours = recording::Hmc2Store::readRange(
-        f.config.rollerShadow.outputRoot, "BTC-USD", "deep", 3600000, f.epoch, f.epoch + 3600000);
-    ASSERT_EQ(hours.size(), 1u) << "The test must actually write an hourly rollup";
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(f.config.rollerShadow.outputRoot) / "BTC-USD" / "deep-3600000"));
 }
 
 namespace {
