@@ -122,6 +122,8 @@ endif()
 # SUBDIRECTORIES
 # ────────────────────────────────────────────────────────────────
 add_subdirectory(libs/core)
+add_subdirectory(libs/core/hl)
+add_subdirectory(apps/hl-roll)
 add_subdirectory(libs/gui)
 add_subdirectory(apps/sentinel_gui apps/sentinel-gui)
 add_subdirectory(apps/sentinel-server)
