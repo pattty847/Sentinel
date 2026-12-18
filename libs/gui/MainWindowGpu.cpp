@@ -16,6 +16,7 @@
 #include <QDateTime>
 #include "ChartModeController.h"
 #include "MainWindowGpu.h"
+#include "drawing/DrawingEditor.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
 #include "chart/shell/TpoStyleStore.hpp"
 #include "UnifiedGridRenderer.h"
@@ -737,6 +738,8 @@ void MainWindowGPU::connectMarketDataSignals() {
     }
 
     unifiedGridRenderer->agentPort().bindFlowSource(*m_dataSource);
+    if (auto* drawings=qobject_cast<chart::DrawingEditor*>(unifiedGridRenderer->view()->drawings()))
+        drawings->bindFlowSource(*m_dataSource);
     const auto& configStore = GuiConfigStore::instance();
     m_serverConfigReady = configStore.hasServerConfig();
     mainchart::restoreTimeframe(m_heatmapSettings->store(), unifiedGridRenderer->view()->controller(),

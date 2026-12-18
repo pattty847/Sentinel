@@ -17,6 +17,7 @@ void UnifiedGridRenderer::init() {
     m_layers.heatmap.initialize();
     m_heatmapPort = std::make_unique<chart::HeatmapChartPort>(*this, *m_layers.heatmap.gpu);
     m_view = std::make_unique<chart::ChartViewController>(*m_heatmapPort, *m_heatmapPort, *m_heatmapPort, m_frames.published, this);
+    m_layers.input = std::make_unique<chart::ChartInputRouter>(*this, *m_view, m_layers.drawings.mailbox);
     bindLivePlacement();
     bindTimeframeSwitch();
     m_view->session().timeframeMs = defaultTimeframeMs;
@@ -68,7 +69,6 @@ void UnifiedGridRenderer::init() {
     connect(this, &UnifiedGridRenderer::rasterChanged, &m_layers.ladderFeed, &chart::BookLadderFeed::onFrameChanged);
     m_layers.bindFlowFeeds(*m_view, m_frames.published, m_visibility, m_look.profiles, m_candleSource);
     connect(this, &UnifiedGridRenderer::rasterChanged, &m_layers.cvdFeed, [this] { m_layers.onFlowFrameChanged(); });
-    // Bootstrap the GPU view from the service or live price.
     m_layers.heatmap.gpu->setSymbol(m_view->session().symbol.toStdString());
     m_layers.heatmap.gpu->setTimeframeMs(m_view->session().timeframeMs);
     m_layers.heatmap.gpu->setActive(true);

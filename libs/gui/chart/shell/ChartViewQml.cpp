@@ -1,6 +1,7 @@
 #include "ChartViewQml.hpp"
 namespace chart {
-void ChartViewQml::bind(ChartViewController& controller, IChartEnvironment& environment) {
+void ChartViewQml::bind(ChartViewController& controller, IChartEnvironment& environment, QObject* drawings) {
+  drawings_ = drawings;
   controller_ = &controller;
   environment_ = &environment;
   connect(&controller.midLock(), &MidLock::enabledChanged, this, &ChartViewQml::lockToMidChanged, Qt::DirectConnection);

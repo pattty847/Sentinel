@@ -111,6 +111,74 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
+## Chart drawings
+
+The main chart and Sketch Lab use the same stroke recognizer and hold-versus-pan policy in
+`libs/gui/drawing/Geometry`. The chart input router waits for movement beyond five logical
+pixels before starting a pan. A stationary 300 ms hold shows a cue. Pointer event timestamps
+distinguish a delayed pan from a drawing. Each sample is mapped into the camera at press
+time so the preview follows live market motion. The recognizer fits in that same coordinate
+system at release. Drawing waits for the selected symbol’s price to be seeded.
+
+The drawing mailbox owns per-symbol, in-memory objects keyed by stable IDs. Canonical
+time/price anchors and source samples generate geometry for both picking and rendering.
+Resized bounds and whole-mark translation are stored separately so switching to ink
+preserves the original stroke and switching back restores the resized shape. A draft
+overlays a committed object until accepted. Tapping the same draft leaves it open.
+New drawings auto-accept after six active seconds. Reopened edits have no timer.
+The chart-owned editor exposes compact controls through `view.drawings`, pauses on
+hover, hide and inactivity, and keeps favorites for the session. During live camera
+motion the picker moves only if a handle becomes obstructed and hover has ended.
+An ordinary drag pans unless it starts on an unlocked handle or a reopened
+drawing. An interruption restores the pre-drag draft. Switching symbols accepts the
+previous draft, while changing timeframe keeps the draft open. Undo cancels an open
+draft first. Each symbol has its own bounded undo/redo history of 64 changes.
+
+Long and Short are explicit position drawings in the compact picker. They never
+place orders. Entry owns the start time and price. Target and stop have independent
+prices and share an end time. The initial stop distance is half the reward. Toggling
+direction reflects both distances around entry. Resizing rejects crossed levels and
+nonpositive spans. Position dimensions survive conversion through Ink and whole-mark
+translation. The layer draws clipped reward and risk fills before the styled borders
+and divider. The picker reports price risk and reward divided by risk, without
+assuming an account balance or a trade size. Position handles do not snap.
+
+Each drawing starts with its candle magnet off. Enabling it tries both endpoints.
+A completed resize tries only the dragged corner. The GUI checks the current symbol,
+timeframe, candle style and synchronized camera before reading each exact bucket
+from the existing candle source. Only a visible, unaggregated candle midpoint and
+its nearest high, low, open or close within ten logical pixels qualify. A miss or
+collapse keeps the unsnapped geometry and leaves the magnet enabled. Whole-mark
+moves and market updates never trigger a snap. Changing tools turns the magnet off.
+
+Anchored VWAP and fixed profiles use the flow already composed for this chart.
+`DrawingStudyFeed` binds the shared source on the GUI thread. It coalesces notifications
+and checks for cleared buffers and changed time boundaries every 100 ms while studies
+exist. It never fetches data. Only anchors and style enter history. A separate display
+cache keyed by drawing ID holds the curve or histogram, and the picker reports the
+effective interval and any coverage problem. Switching symbols, timeframes or sources
+withdraws old results. Vertical time guides remain selectable without data.
+
+The interval is at least one second. VWAP starts with the bucket containing the anchor
+and ends at the last closed bucket at the visible right edge, capped by the frame clock.
+It accumulates quote and base volumes normalized by each bar’s scales and divides the
+totals at each bucket midpoint. Complete empty buckets carry an existing value. Missing
+offscreen history, partial bars and unknown coverage invalidate the result. A profile
+includes both endpoint buckets, requires closed buckets with complete footprint rows
+and counts bid plus ask volume across all prices. Compatible price rows group into at
+most 128 contiguous bands. The highlighted point of control (POC) is the centre of the
+highest-volume band, with the lower band winning a tie.
+
+One study can span up to 8,194 flow buckets. A GUI publication processes at most
+16,388 buckets and 65,536 profile rows across all studies in drawing order. Larger
+requests show a limit message. There is no independent history, forming bucket or
+estimated candle-based fallback.
+
+The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
+the GUI is blocked. It projects through the same frame mapping as candles and reuses a
+single colored triangle mesh below price, ladder and text overlays. It clips each path
+before subdividing dashes and carries the stroke phase across connected segments.
+
 ## Rendering pipeline
 
 **Server:** capture journal → roller (`BookRecorder` history plus live lead) → ChunkService / LiveService raw tail → SentinelStreamServer (binary chunk replies to `heatmap_chunk_request`, the `heatmap_live_subscribe` raw tail and `heatmap_availability`). ChunkService serves 1m chunks from HMC2 and the 1h/1d levels from `RollupStore`, a derived store beside the HMC2 tree that its own background thread builds from closed days of minutes (docs/MARKETDATA.md, "Rollup levels").

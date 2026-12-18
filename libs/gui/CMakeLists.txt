@@ -86,6 +86,15 @@ set(GRID_CORE_SOURCES
     chart/layers/VolumeBarLayer.cpp
     chart/layers/LadderLayer.cpp
     chart/layers/PriceLineLayer.cpp
+    chart/layers/DrawingLayer.cpp
+    drawing/Geometry.cpp
+    drawing/CandleMagnet.cpp
+    drawing/ChartDrawing.cpp
+    drawing/DrawingHistory.cpp
+    drawing/DrawingStudies.cpp
+    drawing/DrawingStudyFeed.cpp
+    drawing/DrawingEditor.cpp
+    drawing/DrawingEditor.hpp
     chart/layers/LadderBadges.cpp
     chart/feeds/FlowBufferAccess.cpp
     chart/feeds/CvdFeed.cpp
@@ -398,6 +407,7 @@ qt6_add_qml_module(sentinel_gui_lib
     QML_FILES
         qml/ChartToolTip.qml
         qml/DepthChartView.qml
+        qml/DrawingPicker.qml
         qml/StockChartView.qml
         qml/header/ChartHeader.qml
         qml/header/HButton.qml

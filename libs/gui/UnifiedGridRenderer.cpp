@@ -11,7 +11,6 @@
 #include "render/heatmap/HeatmapSettingsStore.hpp"
 #include "chart/shell/HeatmapChartPort.hpp"
 #include "chart/shell/ChartDebugText.hpp"
-#include "chart/shell/ChartInputRouter.hpp"
 #include "servermodel/RecordingCodec.hpp"
 #include <QDateTime>
 #include <QImage>
@@ -47,7 +46,6 @@ UnifiedGridRenderer::UnifiedGridRenderer(QQuickItem *parent)
   m_layers.registry.bindOutputs(*this);
   setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton);
   setFlag(ItemAcceptsInputMethod, true);
-
   m_visibility.report = [this](std::string_view field, bool enabled, bool unchanged) {
     if (field == "primaryField") {
       sLog_Render("layers: primaryField=" << m_visibility.primaryField()
@@ -78,7 +76,7 @@ UnifiedGridRenderer::UnifiedGridRenderer(QQuickItem *parent)
   setAcceptHoverEvents(false); // Reduce event capture
   connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow* w) { bindWindow(w); });
   init();
-  m_qml.view.bind(*m_view, *m_heatmapPort);
+  m_qml.view.bind(*m_view, *m_heatmapPort, &m_layers.input->editor);
   m_qml.debug.bind(m_layers, m_frames.published, getViewState());
   m_look.tradesAboveCandlesSource = [this] { return m_bubbles.tradesAboveCandles(); };
   bindZoomGlide();
@@ -125,6 +123,7 @@ void UnifiedGridRenderer::bindTimeframeSwitch() {
   connect(m_view.get(), &chart::ChartViewController::liveRenderTick, this,
           &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
   connect(m_view.get(), &chart::ChartViewController::timeframeChanged, this, [this](int tf) {
+    m_layers.input->cancelDrawing();
     update();
     emit view()->timeframeChanged();
   }, Qt::DirectConnection);
@@ -278,6 +277,7 @@ void UnifiedGridRenderer::setActiveSymbol(const QString& symbol) {
   m_view->zoomGlide().land();
   m_view->priceCarry().capture();
   m_view->session().setSymbol(normalized);
+  m_layers.input->select(normalized);
   m_layers.text.refreshCandles();
   m_layers.ladderFeed.beginGeneration(); // no rows of the previous symbol survive the switch
   // The controller switches heatmap spans; clearData() resets trade bubbles; the next book top centres the price.
@@ -339,10 +339,10 @@ void UnifiedGridRenderer::setCandleBuffer(QObject* buffer) {
   emit candleBufferChanged();
 }
 void UnifiedGridRenderer::refitAutoPrice() { m_view->priceFitter().refitAutoPrice(); }
-void UnifiedGridRenderer::mousePressEvent(QMouseEvent* event) { chart::ChartInputRouter(*this, *m_view).mousePress(event); }
-void UnifiedGridRenderer::mouseMoveEvent(QMouseEvent* event) { chart::ChartInputRouter(*this, *m_view).mouseMove(event); }
-void UnifiedGridRenderer::mouseReleaseEvent(QMouseEvent* event) { chart::ChartInputRouter(*this, *m_view).mouseRelease(event); }
-void UnifiedGridRenderer::wheelEvent(QWheelEvent* event) { chart::ChartInputRouter(*this, *m_view).wheel(event); }
+void UnifiedGridRenderer::mousePressEvent(QMouseEvent* event) { m_layers.input->mousePress(event); }
+void UnifiedGridRenderer::mouseMoveEvent(QMouseEvent* event) { m_layers.input->mouseMove(event); }
+void UnifiedGridRenderer::mouseReleaseEvent(QMouseEvent* event) { m_layers.input->mouseRelease(event); }
+void UnifiedGridRenderer::wheelEvent(QWheelEvent* event) { m_layers.input->wheel(event); }
 MappingFrameContext UnifiedGridRenderer::currentFrameContext() const { return m_frames.published.current(); }
 TimeAxisMapping UnifiedGridRenderer::currentTimeAxisMapping() const { return currentFrameContext().mapping; }
 void UnifiedGridRenderer::addTrade(const Trade &trade) { onTradeReceived(trade); }

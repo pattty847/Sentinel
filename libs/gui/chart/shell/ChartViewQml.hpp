@@ -4,6 +4,7 @@
 namespace chart {
 class ChartViewQml : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QObject* drawings READ drawings CONSTANT)
     Q_PROPERTY(bool autoScrollEnabled READ autoScrollEnabled WRITE enableAutoScroll NOTIFY autoScrollEnabledChanged)
     Q_PROPERTY(qint64 visibleTimeStart READ getVisibleTimeStart NOTIFY viewportChanged)
     Q_PROPERTY(qint64 visibleTimeEnd READ getVisibleTimeEnd NOTIFY viewportChanged)
@@ -17,7 +18,8 @@ class ChartViewQml : public QObject {
     Q_PROPERTY(bool lockToMid READ lockToMid WRITE setLockToMid NOTIFY lockToMidChanged)
     Q_PROPERTY(QObject* viewState READ viewState CONSTANT)
 public:
-    void bind(ChartViewController& controller, IChartEnvironment& environment);
+    void bind(ChartViewController& controller, IChartEnvironment& environment, QObject* drawings);
+    QObject* drawings() const { return drawings_; }
     ChartViewController& controller() const { return *controller_; }
     GridViewState* getViewState() const { return controller_ ? controller_->viewPtr() : nullptr; }
     QObject* viewState() const { return getViewState(); }
@@ -80,6 +82,7 @@ signals:
 private:
     double width() const { return environment_->surface().widthLogical; }
     double height() const { return environment_->surface().heightLogical; }
+    QObject* drawings_ = nullptr;
     ChartViewController* controller_ = nullptr;
     IChartEnvironment* environment_ = nullptr;
 };

@@ -3894,6 +3894,7 @@ TEST_F(UgrGpu, AnIdenticalReturnToLiveInvalidatesKeptPadding) {
 // controller over the synthetic recording. Only QRhi drawing is absent.
 class CpuZoomChart : public UnifiedGridRenderer {
 public:
+    using UnifiedGridRenderer::updatePaintNode;
     using UnifiedGridRenderer::updatePolish;
 };
 class CountingPriceAxisModel : public PriceAxisModel {
@@ -4318,6 +4319,12 @@ TEST(UgrTickCpu, VisibleLiquidityUsesCurrentCellsOutsideTheColourWindow) {
 class UgrWheelCpu : public UgrZoomCpu {
 protected:
     enum Route { Chart, TimeAxis, PriceAxis };
+    void pointer(QEvent::Type type, QPointF at, quint64 stamp=0) {
+        QMouseEvent e(type, at, at, type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        e.setTimestamp(stamp);
+        QCoreApplication::sendEvent(&chart,&e);
+    }
     void resetWheelView() {
         auto settings = brightSettings();
 
@@ -4363,6 +4370,455 @@ protected:
         EXPECT_DOUBLE_EQ(landed.tick, row.tick);
     }
 };
+
+TEST_F(UgrWheelCpu, StrokeFollowsMovingCameraFromPressThroughCommit) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* foreground = root->firstChild()->nextSibling();
+    const int idle = foreground->childCount();
+    const double start = chart.currentTimeAxisMapping().screenXToTime(160);
+    pointer(QEvent::MouseButtonPress,{160,100});
+    chart.view()->setViewport(centre - 18*minute,centre + 22*minute,99950,100350);
+    ASSERT_TRUE(waitFor([&] {
+        chart.updatePaintNode(root.get(),nullptr);
+        return foreground->childCount()>idle;
+    }));
+    auto* mesh = dynamic_cast<QSGGeometryNode*>(foreground->firstChild());
+    ASSERT_TRUE(mesh);
+    const double origin = chart.currentTimeAxisMapping().timeToScreenX(start);
+    ASSERT_GT(std::abs(origin-160),5);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsColoredPoint2D()->x,origin-6,.01);
+    pointer(QEvent::MouseMove,{250,100});
+    chart.view()->setViewport(centre - 17*minute,centre + 23*minute,99950,100350);
+    chart.updatePaintNode(root.get(),nullptr);
+    const double expected = chart.currentTimeAxisMapping().timeToScreenX(start);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsColoredPoint2D()->x,expected,.01);
+    pointer(QEvent::MouseButtonRelease,{400,100});
+    chart.updatePaintNode(root.get(),nullptr);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsColoredPoint2D()->x,expected,.01);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsColoredPoint2D()[2].x,400,.01);
+}
+
+TEST_F(UgrWheelCpu, QueuedEarlyMoveWinsOverAlreadyDisplayedHoldCue) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* foreground = root->firstChild()->nextSibling();
+    const int idle = foreground->childCount();
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    ASSERT_TRUE(waitFor([&] {
+        chart.updatePaintNode(root.get(),nullptr);
+        return foreground->childCount()>idle;
+    }));
+    pointer(QEvent::MouseMove,{210,100},1020);
+    EXPECT_TRUE(chart.getViewState()->isDragging());
+    pointer(QEvent::MouseButtonRelease,{280,100},1080);
+    EXPECT_FALSE(chart.getViewState()->isDragging());
+}
+
+TEST_F(UgrWheelCpu, WheelAndNativeEventsPreserveHeldPan) {
+    resetWheelView();
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    pointer(QEvent::MouseMove,{140,100},1020);
+    auto* v = chart.getViewState();
+    ASSERT_TRUE(v->isDragging());
+    wheel(Chart,120);
+    EXPECT_TRUE(v->isDragging());
+    QNativeGestureEvent begin(Qt::BeginNativeGesture, QPointingDevice::primaryPointingDevice(),2,
+                              {320,160},{320,160},{320,160},0,{},0);
+    QCoreApplication::sendEvent(&chart,&begin);
+    EXPECT_TRUE(v->isDragging());
+    chart.view()->setTimeframe(int(5*minute));
+    EXPECT_TRUE(v->isDragging());
+    const auto before = v->getPanVisualOffset();
+    pointer(QEvent::MouseMove,{280,100},1050);
+    EXPECT_NE(v->getPanVisualOffset(),before);
+    pointer(QEvent::MouseButtonRelease,{280,100},1080);
+    EXPECT_FALSE(v->isDragging());
+}
+
+TEST_F(UgrWheelCpu, ReseedingPriceRejectsHeldStrokeEvenIfReadyBeforeRelease) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* foreground = root->firstChild()->nextSibling();
+    const int idle = foreground->childCount();
+    auto& flags = chart.view()->controller().flags();
+    flags.reseedPrice = true;
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    flags.markPriceKnown();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    ASSERT_TRUE(waitFor([&] { return elapsed.elapsed()>340; }));
+    pointer(QEvent::MouseMove,{210,100},1420);
+    pointer(QEvent::MouseButtonRelease,{280,100},1480);
+    chart.updatePaintNode(root.get(),nullptr);
+    EXPECT_EQ(foreground->childCount(),idle);
+}
+
+TEST_F(UgrWheelCpu, DrawingDraftControlsReopenAndRollbackInterruptedDrag) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    pointer(QEvent::MouseMove,{260,100},1350);
+    pointer(QEvent::MouseButtonRelease,{400,100},1400);
+    ASSERT_TRUE(editor->state()["open"].toBool());
+    ASSERT_GT(editor->remaining(),0);
+    editor->hover(true);
+    const auto fraction=editor->remaining();
+    editor->advanceTime(1500);
+    EXPECT_EQ(editor->remaining(),fraction);
+    editor->hover(false);
+    const auto panel=editor->panel();
+    editor->invoke("choose",int(chart::DrawingTool::Ink));
+    EXPECT_EQ(editor->panel(),panel);
+    editor->invoke("choose",int(chart::DrawingTool::Line));
+    editor->invoke("color",3);
+    editor->invoke("weight");
+    editor->invoke("favorite");
+    EXPECT_NE(editor->state()["favorites"].toInt(),0);
+    editor->invoke("accept");
+    EXPECT_TRUE(editor->state().isEmpty());
+    pointer(QEvent::MouseButtonPress,{250,100},1500);
+    pointer(QEvent::MouseButtonRelease,{250,100},1530);
+    EXPECT_TRUE(editor->state()["editing"].toBool());
+    EXPECT_EQ(editor->remaining(),-1);
+    EXPECT_EQ(editor->state()["color"].toInt(),3);
+    EXPECT_TRUE(editor->state()["heavy"].toBool());
+    const auto before=editor->state();
+    pointer(QEvent::MouseButtonPress,{100,100},1700);
+    pointer(QEvent::MouseMove,{150,150},1720);
+    EXPECT_TRUE(editor->state().isEmpty());
+    wheel(Chart,120);
+    EXPECT_EQ(editor->state(),before);
+    pointer(QEvent::MouseButtonRelease,{150,150},1750);
+    EXPECT_EQ(editor->state(),before);
+    editor->invoke("lock");
+    editor->invoke("remove");
+    EXPECT_TRUE(editor->state()["locked"].toBool());
+    editor->invoke("cancel");
+    EXPECT_TRUE(editor->state().isEmpty());
+}
+
+TEST_F(UgrWheelCpu, CandleMagnetReadsCurrentFeedAndOnlyResnapsCompletedHandles) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    const auto m=chart.currentTimeAxisMapping();
+    ASSERT_EQ(m.appendMs,minute);
+    const auto a=chart::projectDrawing(m,{double(centre-5*minute+minute/2),100150});
+    const auto z=chart::projectDrawing(m,{double(centre+5*minute+minute/2),100150});
+    QString notice;
+    QObject::connect(editor,&chart::DrawingEditor::magnetResult,editor,[&](QString s){notice=s;});
+    pointer(QEvent::MouseButtonPress,a+QPointF(0,4),1000);
+    pointer(QEvent::MouseButtonRelease,z+QPointF(0,-4),1400);
+    ASSERT_TRUE(editor->state()["open"].toBool());
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    const auto original=editor->state();
+    editor->invoke("accept");
+    pointer(QEvent::MouseButtonPress,(a+z)/2,1500);
+    pointer(QEvent::MouseButtonRelease,(a+z)/2,1510);
+    ASSERT_TRUE(editor->state()["editing"].toBool());
+    auto rejected=[&] {
+        editor->invoke("magnet");
+        EXPECT_TRUE(notice.contains("unavailable")) << notice.toStdString();
+        EXPECT_TRUE(editor->state()["magnet"].toBool());
+        EXPECT_EQ(editor->state()["move"],original["move"]);
+        editor->invoke("magnet");
+    };
+    rejected(); // Layer hidden or line style.
+    editor->setProperty("candleSymbol","ETH-USD");
+    rejected();
+    editor->setProperty("candleSymbol","BTC-USD");
+    auto& controller=chart.view()->controller();
+    controller.flags().reseedPrice=true;
+    rejected();
+    controller.flags().reseedPrice=false;
+    chart.setCandleBuffer(nullptr);
+    rejected();
+    chart.setCandleBuffer(&candles);
+    chart.view()->setTimeframe(300000);
+    rejected(); // The last synchronized camera still describes one-minute bars.
+    chart.view()->setTimeframe(int(minute));
+    editor->invoke("magnet");
+    ASSERT_TRUE(notice.contains("both")) << notice.toStdString();
+    EXPECT_EQ(editor->state()["move"].toDouble(),0);
+    editor->invoke("accept");
+    const auto combo=QKeySequence(QKeySequence::Undo)[0];
+    QKeyEvent undo(QEvent::KeyPress,combo.key(),combo.keyboardModifiers());
+    ASSERT_TRUE(editor->key(undo));
+    pointer(QEvent::MouseButtonPress,(a+z)/2,1700);
+    pointer(QEvent::MouseButtonRelease,(a+z)/2,1710);
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    EXPECT_EQ(editor->state()["move"],original["move"]);
+    editor->invoke("magnet");
+    notice.clear();
+    pointer(QEvent::MouseButtonPress,a,1800);
+    pointer(QEvent::MouseButtonRelease,a+QPointF(0,6),1810);
+    EXPECT_TRUE(notice.contains("one")) << notice.toStdString();
+    EXPECT_EQ(editor->state()["move"].toDouble(),0);
+    notice.clear();
+    pointer(QEvent::MouseButtonPress,(a+z)/2,1900);
+    pointer(QEvent::MouseButtonRelease,(a+z)/2+QPointF(0,5),1910);
+    EXPECT_TRUE(notice.isEmpty());
+    editor->invoke("magnet");
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    pointer(QEvent::MouseButtonPress,a+QPointF(0,5),2000);
+    pointer(QEvent::MouseButtonRelease,a,2010);
+    EXPECT_NE(editor->state()["move"].toDouble(),0);
+}
+
+TEST_F(UgrWheelCpu, SameBodyTapNeverCommitsNewOrLockedDraft) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    auto tap=[&] {
+        pointer(QEvent::MouseButtonPress,{210,100},1600);
+        pointer(QEvent::MouseButtonRelease,{210,100},1620);
+    };
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    pointer(QEvent::MouseButtonRelease,{400,100},1400);
+    editor->advanceTime(1200);
+    const auto remaining=editor->remaining();
+    tap();
+    EXPECT_EQ(editor->remaining(),remaining);
+    editor->invoke("cancel");
+    tap();
+    EXPECT_TRUE(editor->state().isEmpty());
+    pointer(QEvent::MouseButtonPress,{100,100},2000);
+    pointer(QEvent::MouseButtonRelease,{400,100},2400);
+    editor->invoke("accept");
+    tap();
+    editor->invoke("lock");
+    tap();
+    editor->invoke("cancel");
+    tap();
+    ASSERT_TRUE(editor->state()["editing"].toBool());
+    EXPECT_FALSE(editor->state()["locked"].toBool());
+}
+
+TEST_F(UgrWheelCpu, PositionConversionClearsRiskInteriorOnlyAfterHoverEnds) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    chart::DrawingMailbox box;
+    box.select("BTC-USD");
+    box.camera=box.pressCamera=chart.currentTimeAxisMapping();
+    box.preview={{{800,200},0},{{400,500},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    QQuickItem item;
+    item.setSize({1058,900});
+    chart::DrawingEditor editor(item,box);
+    editor.sync({400,500},true);
+    const auto before=editor.panel();
+    ASSERT_EQ(before.topLeft(),QPoint(412,512));
+    editor.hover(true);
+    editor.invoke("choose",int(chart::DrawingTool::Long));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),before);
+    editor.hover(false);
+    editor.tick();
+    EXPECT_FALSE(editor.panel().intersects(QRect(400,200,401,451)));
+    const auto clear=editor.panel();
+    editor.invoke("choose",int(chart::DrawingTool::Line));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),clear);
+}
+
+TEST_F(UgrWheelCpu, DrawingStudiesRejectStaleSourcesAndTrackTheClosedVisibleRange) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    GoldenFlowSource first;
+    editor->bindFlowSource(first);
+    const auto m=chart.currentTimeAxisMapping();
+    const auto start=centre-5*minute;
+    pointer(QEvent::MouseButtonPress,{m.timeToScreenX(start+1000),90},1000);
+    pointer(QEvent::MouseButtonRelease,{m.timeToScreenX(centre+1000),150},1400);
+    editor->invoke("choose",int(chart::DrawingTool::Vwap));
+    auto result=[&] { return editor->state()["result"].toString(); };
+    ASSERT_TRUE(editor->state()["study"].toBool());
+    auto batch=std::make_shared<SentinelStreamClient::FlowBatch>();
+    batch->symbol="BTC-USD"; batch->timeframeMs=minute;
+    for (auto t=start;t<centre+30*minute;t+=minute) {
+        auto& record=batch->bars.emplace_back();
+        record.complete=true;
+        auto& b=record.bar;
+        b.startMs=t; b.timeframeMs=minute;
+        b.baseScale=b.priceScale=b.quoteScale=1;
+        b.baseVolume=b.count=b.sellVol=1;
+        b.quoteVolume=100150; b.nativeTick=1; b.lowRow=100150;
+        b.rows={{0,1,0,1,0}};
+    }
+    emit first.flowBarsReceived(batch);
+    ASSERT_TRUE(waitFor([&]{return result().startsWith("VWAP");})) << result().toStdString();
+    editor->invoke("magnet");
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    chart.view()->setViewport(centre,centre+60*minute,99950,100350);
+    chart.updatePaintNode(root.get(),nullptr);
+    ASSERT_TRUE(waitFor([&]{return result().contains("coverage");})) << result().toStdString();
+    editor->invoke("choose",int(chart::DrawingTool::Profile));
+    EXPECT_TRUE(result().startsWith("POC")) << result().toStdString();
+    {
+        GoldenFlowSource replacement;
+        editor->bindFlowSource(replacement);
+        EXPECT_FALSE(result().startsWith("POC"));
+        emit first.flowBarsReceived(batch);
+        editor->invoke("weight");
+        EXPECT_FALSE(result().startsWith("POC"));
+        emit replacement.flowBarsReceived(batch);
+        ASSERT_TRUE(waitFor([&]{return result().startsWith("POC");}));
+        auto empty=std::make_shared<SentinelStreamClient::FlowBatch>();
+        empty->symbol=batch->symbol; empty->timeframeMs=minute;
+        emit replacement.flowBarsReceived(empty);
+        ASSERT_TRUE(waitFor([&]{return !result().startsWith("POC");}));
+        emit replacement.flowBarsReceived(batch);
+        ASSERT_TRUE(waitFor([&]{return result().startsWith("POC");}));
+    }
+    EXPECT_FALSE(result().startsWith("POC"));
+    chart.setActiveSymbol("ETH-USD");
+    EXPECT_TRUE(editor->state().isEmpty());
+}
+
+TEST_F(UgrWheelCpu, PositionStopBecomesReachableAfterLeavingHoveredToolPicker) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    chart::DrawingMailbox box;
+    box.select("BTC-USD");
+    box.camera=box.pressCamera=chart.currentTimeAxisMapping();
+    box.preview={{{100,100},0},{{400,100},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    QQuickItem item;
+    item.setSize({800,600});
+    chart::DrawingEditor editor(item,box);
+    editor.sync({200,100},true);
+    const auto before=editor.panel();
+    editor.hover(true);
+    editor.invoke("choose",int(chart::DrawingTool::Long));
+    const auto stop=chart::drawingHandles(*box.draft,box.camera).points[2].toPoint();
+    ASSERT_TRUE(before.contains(stop));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),before);
+    editor.hover(false);
+    editor.tick();
+    EXPECT_FALSE(editor.panel().adjusted(-9,-9,9,9).contains(stop));
+    editor.invoke("magnet");
+    EXPECT_FALSE(box.draft->magnet);
+    editor.invoke("color",int(chart::DrawingTool::Short));
+    EXPECT_EQ(box.draft->color,0);
+    ASSERT_TRUE(box.startDrag(stop));
+    box.dragTo(stop+QPoint(0,24));
+    editor.completeDrag(stop+QPoint(0,24));
+    EXPECT_DOUBLE_EQ(editor.state()["ratio"].toDouble(),1);
+}
+
+TEST_F(UgrWheelCpu, PickerTracksOnlyNewHandleObstructionsOutsideHover) {
+    chart::DrawingMailbox box;
+    box.select("BTC");
+    auto& map=box.camera;
+    map.valid=true;
+    map.drawRect={0,0,800,600};
+    map.srcRect={0,0,80,60};
+    map.tickSize=2;
+    map.appendMs=60000;
+    map.dataStartMs=1.7e12;
+    map.dataMaxPrice=100000;
+    box.pressCamera=map;
+    box.preview={{{100,100},0},{{500,100},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    QQuickItem item;
+    item.setSize({800,600});
+    chart::DrawingEditor editor(item,box);
+    editor.sync({500,100},true);
+    const auto initial=editor.panel();
+    editor.invoke("choose",int(chart::DrawingTool::Ink));
+    map.dataMaxPrice+=8;
+    editor.tick();
+    EXPECT_EQ(editor.panel(),initial);
+    map.dataMaxPrice-=8;
+    editor.invoke("choose",int(chart::DrawingTool::Line));
+    editor.hover(true);
+    map.dataMaxPrice+=8;
+    map.dataStartMs+=600000;
+    const auto handle=chart::projectDrawing(map,box.draft->z).toPoint();
+    ASSERT_TRUE(initial.contains(handle));
+    editor.tick();
+    EXPECT_EQ(editor.panel(),initial);
+    editor.hover(false);
+    editor.tick();
+    EXPECT_FALSE(editor.panel().contains(handle));
+}
+
+TEST_F(UgrWheelCpu, NewDraftTimesOutOnceAndNeverExpiresAnotherSelection) {
+    resetWheelView();
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    auto* editor=qobject_cast<chart::DrawingEditor*>(chart.view()->drawings());
+    ASSERT_TRUE(editor);
+    pointer(QEvent::MouseButtonPress,{100,100},1000);
+    pointer(QEvent::MouseButtonRelease,{400,100},1400);
+    ASSERT_TRUE(editor->state()["open"].toBool());
+    editor->hover(true);
+    editor->advanceTime(8000);
+    EXPECT_EQ(editor->remaining(),1);
+    editor->hover(false);
+    editor->interrupted(true);
+    editor->advanceTime(8000);
+    EXPECT_EQ(editor->remaining(),1);
+    editor->interrupted(false);
+    editor->advanceTime(5999);
+    ASSERT_TRUE(editor->state()["open"].toBool());
+    editor->advanceTime(1);
+    EXPECT_TRUE(editor->state().isEmpty());
+    pointer(QEvent::MouseButtonPress,{210,100},1600);
+    pointer(QEvent::MouseButtonRelease,{210,100},1620);
+    EXPECT_TRUE(editor->state()["editing"].toBool());
+    editor->advanceTime(8000);
+    ASSERT_TRUE(editor->state()["open"].toBool());
+    editor->invoke("color",4);
+    chart.setActiveSymbol("ETH-USD");
+    EXPECT_TRUE(editor->state().isEmpty());
+    editor->advanceTime(8000);
+    EXPECT_TRUE(editor->state().isEmpty());
+}
+
+TEST_F(UgrWheelCpu, HeldStrokeCommitsWithoutPanningAndSurvivesTimeframeSwitch) {
+    resetWheelView();
+    chart.view()->enableAutoScroll(true);
+    std::unique_ptr<QSGNode> root(chart.updatePaintNode(nullptr,nullptr));
+    ASSERT_TRUE(root);
+    auto* foreground = root->firstChild()->nextSibling();
+    ASSERT_TRUE(foreground);
+    const int idle = foreground->childCount();
+    auto mouse = [&](QEvent::Type type, QPointF pt) {
+        QMouseEvent e(type, pt, pt, type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&chart,&e);
+    };
+    mouse(QEvent::MouseButtonPress,{100,100});
+    ASSERT_TRUE(waitFor([&] {
+        chart.updatePaintNode(root.get(),nullptr);
+        return foreground->childCount()>idle;
+    }));
+    mouse(QEvent::MouseMove,{250,100});
+    mouse(QEvent::MouseButtonRelease,{400,100});
+    EXPECT_TRUE(chart.view()->autoScrollEnabled());
+    EXPECT_FALSE(chart.getViewState()->isDragging());
+    chart.updatePaintNode(root.get(),nullptr);
+    auto* mesh = dynamic_cast<QSGGeometryNode*>(foreground->firstChild());
+    ASSERT_TRUE(mesh);
+    const auto x = chart.currentTimeAxisMapping().screenXToTime(100);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsColoredPoint2D()->x,100,.01);
+    chart.view()->setTimeframe(int(5*minute));
+    chart.updatePaintNode(root.get(),nullptr);
+    const auto camera = chart.currentTimeAxisMapping();
+    ASSERT_TRUE(camera.valid);
+    EXPECT_NEAR(mesh->geometry()->vertexDataAsColoredPoint2D()->x,camera.timeToScreenX(x),.01);
+}
 
 TEST_F(UgrWheelCpu, InputRouterPressDoesNotRequestPaint) {
     resetWheelView();

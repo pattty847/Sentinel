@@ -1,0 +1,194 @@
+#include "drawing/ChartDrawing.hpp"
+#include <QLineF>
+#include <algorithm>
+
+namespace chart {
+void DrawingMailbox::Book::apply(const Change& change,bool forward) {
+    const auto& value=forward ? change.after : change.before;
+    auto it=marks.begin()+change.index;
+    if (!value) marks.erase(it);
+    else if (change.before && change.after) *it=*value;
+    else marks.insert(it,*value);
+}
+
+void DrawingMailbox::Book::push(Change change) {
+    if (change.before==change.after) return;
+    apply(change,true);
+    history.resize(cursor);
+    history.push_back(std::move(change));
+    if (history.size()>64) history.pop_front();
+    cursor=history.size();
+}
+
+void DrawingMailbox::select(const QString& symbol) {
+    endDrag(true);
+    accept();
+    studies.clear();
+    book=symbol.isEmpty() ? nullptr : &symbols[symbol];
+    active=book ? &book->marks : nullptr;
+    camera=pressCamera={};
+    preview.clear();
+    ++revision;
+}
+
+size_t DrawingMailbox::indexOf(uint64_t id) const {
+    auto it=std::find_if(active->begin(),active->end(),[&](const auto& mark){return mark.id==id;});
+    return size_t(it-active->begin());
+}
+
+void DrawingMailbox::finishStroke() {
+    accept();
+    if (book && camera.valid && pressCamera.valid && preview.size()>1) {
+        auto drawing=recognizeDrawing(preview,pressCamera);
+        if (!drawing.segments.empty()) {
+            drawing.id=next_++;
+            drawing.color=color_;
+            draft=std::move(drawing);
+        }
+    }
+    preview.clear();
+    ++revision;
+}
+
+void DrawingMailbox::discard() {
+    drag_.reset();
+    draft.reset();
+    editing=false;
+    ++revision;
+}
+
+void DrawingMailbox::accept() {
+    if (!draft) return;
+    endDrag(true);
+    const auto i=editing ? indexOf(draft->id) : active->size();
+    if (!editing) book->push({i,{},*draft});
+    else if (i<active->size()) book->push({i,active->at(i),*draft});
+    color_=draft->color;
+    discard();
+}
+
+bool DrawingMailbox::remove() {
+    if (!draft || draft->locked || dragging()) return false;
+    if (editing) {
+        const auto i=indexOf(draft->id);
+        if (i<active->size()) book->push({i,active->at(i),{}});
+    }
+    discard();
+    return true;
+}
+
+bool DrawingMailbox::undo() {
+    if (draft) { discard(); return true; }
+    if (!book || !book->cursor) return false;
+    book->apply(book->history[--book->cursor],false);
+    ++revision;
+    return true;
+}
+
+bool DrawingMailbox::redo() {
+    if (draft || !book || book->cursor==book->history.size()) return false;
+    book->apply(book->history[book->cursor++],true);
+    ++revision;
+    return true;
+}
+
+const StudyResult* DrawingMailbox::study(const Drawing& d) const {
+    if (!isStudy(d.tool) || !camera.valid) return nullptr;
+    auto it=studies.find(d.id);
+    if (it==studies.end()) return nullptr;
+    const auto& s=it->second;
+    if (s.timeframe!=std::max(1000.,camera.appendMs) || now<s.through) return nullptr;
+    if (d.tool==DrawingTool::Vwap && s.through && s.through!=
+        int64_t(std::min(camera.viewEndMs,double(now)))/s.timeframe*s.timeframe) return nullptr;
+    return &s;
+}
+
+uint64_t DrawingMailbox::hit(QPointF at) const {
+    auto touches=[&](const Drawing& d) {
+        const auto* result=study(d);
+        return drawingHit(d,camera,at) || (result && studyHit(*result,camera,at));
+    };
+    if (draft && touches(*draft)) return draft->id;
+    if (active) for (auto it=active->rbegin();it!=active->rend();++it) {
+        if (draft && draft->id==it->id) continue;
+        if (touches(*it)) return it->id;
+    }
+    return 0;
+}
+
+bool DrawingMailbox::edit(uint64_t id) {
+    if (draft && draft->id==id) return false;
+    accept();
+    if (!id || !active) return true;
+    auto i=indexOf(id);
+    if (i>=active->size()) return true;
+    draft=active->at(i);
+    editing=true;
+    ++revision;
+    return true;
+}
+
+bool DrawingMailbox::startDrag(QPointF at) {
+    if (!draft || draft->locked || !camera.valid) return false;
+    const auto h=drawingHandles(*draft,camera);
+    int handle=-1;
+    double distance=9;
+    for (int i=0;i<h.count;++i) {
+        const double d=QLineF(at,h.points[i]).length();
+        if (d<=distance) { handle=i; distance=d; }
+    }
+    if (handle<0 && (!editing || hit(at)!=draft->id)) return false;
+    drag_=Drag{*draft,at,drawingWorld(camera,at),handle};
+    return true;
+}
+
+void DrawingMailbox::dragTo(QPointF at) {
+    if (!drag_ || !camera.valid) return;
+    auto& drag=*drag_;
+    if (!drag.moved && QLineF(at,drag.press).length()<=2) return;
+    drag.moved=true;
+    auto delta=drawingWorld(camera,at)-drag.world;
+    if (isStudy(draft->tool)) delta.setY(0);
+    const auto a=drag.start.a, z=drag.start.z;
+    if (isPosition(draft->tool) && drag.handle>=0) {
+        auto entry=a, target=z;
+        double stop=drag.start.stop().y();
+        if (drag.handle==0) entry+=delta;
+        if (drag.handle==1) target+=delta;
+        if (drag.handle==2) { target.rx()+=delta.x(); stop+=delta.y(); }
+        if (!draft->setPosition(entry,target,stop)) return;
+        draft->rebuild();
+        ++revision;
+        return;
+    }
+    switch (drag.handle) {
+    case 0: draft->a=a+delta; break;
+    case 1: draft->z=z+delta; break;
+    case 2: draft->a.setY(a.y()+delta.y()); draft->z.setX(z.x()+delta.x()); break;
+    case 3: draft->a.setX(a.x()+delta.x()); draft->z.setY(z.y()+delta.y()); break;
+    default:
+        draft->translation=drag.start.translation+delta;
+        draft->a=a+delta;
+        draft->z=z+delta;
+        break;
+    }
+    if (drag.handle>=0 && isStudy(draft->tool)) {
+        draft->studyTimes=std::pair{draft->a.x()-draft->translation.x(),draft->z.x()-draft->translation.x()};
+    } else if (drag.handle>=0) {
+        if (draft->a==a && draft->z==z) draft->resizedBounds=drag.start.resizedBounds;
+        else draft->resizedBounds=std::pair{draft->a-draft->translation,draft->z-draft->translation};
+    }
+    draft->rebuild();
+    ++revision;
+}
+
+std::optional<int> DrawingMailbox::endDrag(bool cancel) {
+    if (!drag_) return {};
+    std::optional<int> resized;
+    if (!cancel && drag_->moved && drag_->handle>=0) resized=drag_->handle;
+    if (cancel) draft=std::move(drag_->start);
+    drag_.reset();
+    ++revision;
+    return resized;
+}
+}

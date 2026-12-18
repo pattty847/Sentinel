@@ -4,6 +4,9 @@
 #include <QTimeZone>
 #include <QGuiApplication>
 #include "chart/layers/ChartLayers.hpp"
+#include "drawing/CandleMagnet.hpp"
+#include "drawing/DrawingStudies.hpp"
+#include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -72,6 +75,7 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     ASSERT_TRUE(layers.registry.precedes("heatmap", "text"));
     EXPECT_TRUE(layers.registry.precedes("profiles", "ladder"));
     // The price line: above the fields and candles (foreground plane), below the ladder badges and every label.
+    EXPECT_TRUE(layers.registry.precedes("drawings", "priceLine"));
     EXPECT_TRUE(layers.registry.precedes("priceLine", "ladder"));
     EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
@@ -87,6 +91,553 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     EXPECT_EQ(scene.fields->firstChild()->childCount(), 0) << "the heatmap tile is lazy: none before an admitted frame";
 }
 } // namespace
+
+TEST(DrawingLayer, GestureShapesAreStoredInMarketSpaceAndReprojected) {
+    chart::DrawingLayer layer;
+    auto& box = layer.mailbox;
+    box.select("BTC-USD");
+    chart::ChartFrame frame;
+    frame.context.itemBounds = {0,0,800,600};
+    auto& map = frame.context.mapping;
+    map.valid = true;
+    map.drawRect = frame.context.itemBounds;
+    map.srcRect = {0,0,80,60};
+    map.tickSize = 2;
+    map.appendMs = 60000;
+    map.dataStartMs = 1.7e12;
+    map.dataMaxPrice = 100000;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, nullptr, text, atlas, false};
+    EXPECT_EQ(layer.createContainer(),nullptr);
+    layer.updateNodes(frame,context);
+    auto draw = [&](sketch::Path path) {
+        box.pressCamera = box.camera;
+        for (auto pt : path) box.preview.push_back({pt,0});
+        box.finishStroke();
+        box.accept();
+    };
+    draw({{100,100},{400,100},{400,300},{100,300}});
+    ASSERT_EQ(box.active->size(),1u);
+    const auto& fib = box.active->front();
+    ASSERT_EQ(fib.tool,chart::DrawingTool::Retracement);
+    ASSERT_EQ(fib.segments.size(),14u);
+    EXPECT_EQ(fib.segments.front(),QPointF(1.7e12+600000,99940));
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    ASSERT_TRUE(node);
+    layer.updateNodes(frame,context);
+    auto* geom = static_cast<QSGGeometryNode*>(node.get())->geometry();
+    auto* v = geom->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v->x,100);
+    EXPECT_FLOAT_EQ(v->y,299);
+    map.dataStartMs += 120000;
+    map.appendMs *= 2;
+    map.dataMaxPrice += 10;
+    layer.updateNodes(frame,context);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D(),v);
+    EXPECT_FLOAT_EQ(v->x,40);
+    EXPECT_FLOAT_EQ(v->y,349);
+    map.dataStartMs += 1200000;
+    layer.updateNodes(frame,context);
+    EXPECT_FLOAT_EQ(v->x,0);
+    EXPECT_FLOAT_EQ(v[2].x,90);
+    map.dataStartMs -= 1200000;
+    box.select("ETH-USD");
+    layer.updateNodes(frame,context);
+    EXPECT_FLOAT_EQ(v->x,0);
+    EXPECT_FALSE(box.undo());
+    box.select("BTC-USD");
+    layer.updateNodes(frame,context);
+    EXPECT_FLOAT_EQ(v->x,40);
+    EXPECT_TRUE(box.undo());
+    draw({{100,100},{350,300}});
+    draw({{100,100},{400,100},{400,300},{100,300},{100,100}});
+    sketch::Path oval;
+    for (int i=0; i<=80; ++i) oval.push_back({300+80*std::cos(i*.07854),240+60*std::sin(i*.07854)});
+    draw(oval);
+    ASSERT_EQ(box.active->size(),3u);
+    EXPECT_EQ(box.active->at(0).tool,chart::DrawingTool::Line);
+    EXPECT_EQ(box.active->at(1).tool,chart::DrawingTool::Box);
+    EXPECT_EQ(box.active->at(2).tool,chart::DrawingTool::Ellipse);
+}
+
+namespace {
+struct DrawingDraft : testing::Test {
+    chart::DrawingMailbox box;
+    void SetUp() override {
+        box.select("BTC");
+        resetCamera();
+    }
+    void resetCamera() {
+        auto& map=box.camera;
+        map.valid=true;
+        map.drawRect={0,0,800,600};
+        map.srcRect={0,0,80,60};
+        map.tickSize=2;
+        map.appendMs=60000;
+        map.dataStartMs=1.7e12;
+        map.dataMaxPrice=100000;
+    }
+    void line() {
+        box.pressCamera=box.camera;
+        box.preview={{{100,100},0},{{500,100},350}};
+        box.finishStroke();
+        ASSERT_TRUE(box.draft);
+    }
+};
+}
+
+TEST_F(DrawingDraft, HistoryUsesStableIdsAndAnIndependentCursorPerSymbol) {
+    line();
+    const auto id=box.draft->id;
+    box.accept();
+    box.edit(id);
+    box.accept();
+    EXPECT_EQ(box.book->cursor,1u);
+    line();
+    const auto second=box.draft->id;
+    EXPECT_NE(id,second);
+    box.accept();
+    EXPECT_EQ(box.hit({310,100}),second);
+    box.edit(second);
+    ASSERT_TRUE(box.remove());
+    EXPECT_EQ(box.hit({310,100}),id);
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.hit({310,100}),second);
+    box.select("ETH");
+    resetCamera();
+    EXPECT_FALSE(box.undo());
+    line();
+    box.select("BTC");
+    resetCamera();
+    EXPECT_TRUE(box.redo());
+    EXPECT_EQ(box.hit({310,100}),id);
+    EXPECT_TRUE(box.undo());
+    line();
+    box.accept();
+    EXPECT_FALSE(box.redo());
+    for (int i=0;i<70;++i) { line(); box.accept(); }
+    EXPECT_EQ(box.book->history.size(),64u);
+    for (int i=0;i<64;++i) ASSERT_TRUE(box.undo());
+    EXPECT_FALSE(box.undo());
+}
+
+TEST_F(DrawingDraft, DraftHandlePriorityCameraMotionAndRollback) {
+    line();
+    const auto original=*box.draft;
+    EXPECT_FALSE(box.startDrag({210,100}));
+    ASSERT_TRUE(box.startDrag({101,100}));
+    box.camera.dataStartMs+=120000;
+    box.dragTo({201,150});
+    EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->a),QPointF(200,150));
+    EXPECT_EQ(box.draft->z,original.z);
+    box.endDrag(true);
+    EXPECT_EQ(*box.draft,original);
+    box.accept();
+    box.edit(original.id);
+    EXPECT_TRUE(box.startDrag({220,100}));
+    box.dragTo({250,180});
+    box.endDrag(false);
+    EXPECT_NE(box.draft->a,original.a);
+    EXPECT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),original);
+    box.edit(original.id);
+    box.draft->locked=true;
+    EXPECT_FALSE(box.remove());
+    EXPECT_FALSE(box.startDrag({80,100}));
+    EXPECT_FALSE(box.startDrag({200,100}));
+    box.accept();
+    EXPECT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),original);
+}
+
+TEST_F(DrawingDraft, ResizeAndTranslationSurviveInkConversionAndHistory) {
+    using chart::DrawingTool;
+    line();
+    const auto initial=*box.draft;
+    ASSERT_TRUE(box.startDrag({100,100}));
+    box.dragTo({150,160});
+    box.endDrag(false);
+    const auto resized=*box.draft;
+    box.draft->choose(DrawingTool::Ink);
+    EXPECT_EQ(box.draft->segments.front(),initial.a);
+    box.draft->choose(DrawingTool::Line);
+    EXPECT_EQ(*box.draft,resized);
+    box.accept();
+    box.edit(initial.id);
+    box.draft->choose(DrawingTool::Ink);
+    ASSERT_TRUE(box.startDrag({250,100}));
+    box.dragTo({280,120});
+    box.endDrag(false);
+    box.accept();
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),resized);
+    ASSERT_TRUE(box.redo());
+    box.edit(initial.id);
+    box.draft->choose(DrawingTool::Line);
+    EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->a),QPointF(180,180));
+    EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->z),QPointF(530,120));
+}
+
+TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
+    auto& m=box.camera;
+    m.cellW=10;
+    m.dataStartMs=0;
+    const int64_t t=10*60000;
+    const QPointF middle(t+30000,99980);
+    chart::CandleBar bar{t,t+60000,99979,99981,99979,99981,1,true,0,false};
+    EXPECT_EQ(chart::candleTarget(middle,m,bar),QPointF(t+30000,99981));
+    bar.open=99979.5; bar.close=99980.5;
+    EXPECT_EQ(chart::candleTarget(middle,m,bar),QPointF(t+30000,99979.5));
+    const QPointF edge(t+30000,99983);
+    EXPECT_EQ(chart::candleTarget(edge,m,bar),QPointF(t+30000,99981));
+    m.dpr=2;
+    EXPECT_TRUE(chart::candleTarget(edge,m,bar));
+    m.srcRect.setHeight(30);
+    EXPECT_FALSE(chart::candleTarget(edge,m,bar));
+    m.srcRect.setHeight(60);
+    EXPECT_FALSE(chart::candleTarget({t+59000,99983},m,bar));
+    EXPECT_FALSE(chart::candleTarget({t+60000,99980},m,bar));
+    m.cellW=.49;
+    EXPECT_FALSE(chart::candleTarget(middle,m,bar));
+    m.cellW=.5;
+    EXPECT_TRUE(chart::candleTarget(middle,m,bar));
+    bar.open=std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(chart::candleTarget(middle,m,bar));
+    bar.open=99980;
+    m.appendMs=100;
+    bar.timeStartMs=1000;
+    bar.timeEndMs=1100;
+    bar.volume=0;
+    EXPECT_FALSE(chart::candleTarget({1050,99980},m,bar));
+    bar.volume=1;
+    EXPECT_TRUE(chart::candleTarget({1050,99980},m,bar));
+    m.dataStartMs=2000;
+    EXPECT_FALSE(chart::candleTarget({1050,99980},m,bar));
+}
+
+TEST_F(DrawingDraft, CandleMagnetPreservesOppositeCornersAndRejectsCollapseAtomically) {
+    using chart::SnapResult;
+    using chart::DrawingTool;
+    auto& m=box.camera;
+    m.cellW=10;
+    m.dataStartMs=0;
+    line();
+    auto& d=*box.draft;
+    EXPECT_FALSE(d.magnet);
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    source.setBuffer(&buffer);
+    std::vector<chart::CandleBar> bars;
+    for (int64_t t : {600000,3000000})
+        bars.push_back({t,t+60000,99980,99980,99960,99960,1,true,0,false});
+    buffer.applyHistory("BTC",60000,bars);
+    auto snap=[&](std::optional<int> handle) { return chart::snapDrawing(d,handle,m,"BTC",&source); };
+    EXPECT_EQ(snap({}),SnapResult::Unavailable);
+    d.magnet=true;
+    for (auto tool : {DrawingTool::Box,DrawingTool::Ellipse,DrawingTool::Retracement,DrawingTool::Extension}) {
+        d.tool=tool;
+        for (int i=0;i<4;++i) {
+            d.a=chart::drawingWorld(m,{103,103});
+            d.z=chart::drawingWorld(m,{503,203});
+            d.rebuild();
+            const auto before=chart::drawingHandles(d,m);
+            ASSERT_EQ(snap(i),SnapResult::One);
+            const auto after=chart::drawingHandles(d,m);
+            EXPECT_EQ(after.points[i^1],before.points[i^1]);
+            EXPECT_EQ(after.points[i],QPointF(i==0 || i==3 ? 105 : 505,i==0 || i==2 ? 100 : 200));
+        }
+        d.a=chart::drawingWorld(m,{103,103});
+        d.z=chart::drawingWorld(m,{503,104});
+        d.rebuild();
+        const auto before=d;
+        EXPECT_EQ(snap({}),SnapResult::Collapse);
+        EXPECT_EQ(d,before);
+    }
+    d.tool=DrawingTool::Line;
+    d.z=chart::drawingWorld(m,{108,104});
+    d.rebuild();
+    const auto before=d;
+    EXPECT_EQ(snap({}),SnapResult::Collapse);
+    EXPECT_EQ(d,before);
+    d.z=chart::drawingWorld(m,{303,104});
+    EXPECT_EQ(snap({}),SnapResult::One);
+    EXPECT_EQ(chart::projectDrawing(m,d.z),QPointF(303,104));
+    d.locked=true;
+    EXPECT_EQ(snap({}),SnapResult::Unavailable);
+    d.locked=false;
+    d.choose(DrawingTool::Ink);
+    EXPECT_FALSE(d.magnet);
+    EXPECT_EQ(snap({}),SnapResult::Unavailable);
+}
+
+TEST_F(DrawingDraft, PositionDirectionHandlesAndHistoryAreIndependentOfInk) {
+    using chart::DrawingTool;
+    line();
+    const auto id=box.draft->id;
+    ASSERT_EQ(box.draft->tool,DrawingTool::Line);
+    box.draft->magnet=true;
+    box.draft->choose(DrawingTool::Long);
+    ASSERT_FALSE(box.draft->magnet);
+    auto handles=[&]{ return chart::drawingHandles(*box.draft,box.camera); };
+    ASSERT_EQ(handles().count,3);
+    EXPECT_EQ(handles().points[0],QPointF(100,100));
+    EXPECT_EQ(handles().points[1],QPointF(500,52));
+    EXPECT_EQ(handles().points[2],QPointF(500,124));
+    EXPECT_TRUE(chart::drawingHit(*box.draft,box.camera,{230,115}));
+    EXPECT_TRUE(chart::drawingHit(*box.draft,box.camera,{230,80}));
+    auto drag=[&](int i,QPointF at) {
+        ASSERT_TRUE(box.startDrag(handles().points[i]));
+        box.dragTo(at);
+        box.endDrag(false);
+    };
+    const auto initial=*box.draft;
+    drag(0,{510,95});
+    drag(0,{120,40});
+    drag(1,{500,105});
+    drag(2,{500,95});
+    drag(2,{500,100});
+    drag(1,{100,52});
+    drag(1,{500,std::numeric_limits<double>::infinity()});
+    EXPECT_EQ(*box.draft,initial);
+    drag(0,{120,105});
+    EXPECT_EQ(handles().points[1],QPointF(500,52));
+    EXPECT_EQ(handles().points[2],QPointF(500,124));
+    drag(1,{450,65});
+    EXPECT_EQ(handles().points[2],QPointF(450,124));
+    drag(2,{450,135});
+    const auto edited=*box.draft;
+    box.draft->choose(DrawingTool::Short);
+    EXPECT_EQ(handles().points[0],QPointF(120,105));
+    EXPECT_EQ(handles().points[1],QPointF(450,145));
+    EXPECT_EQ(handles().points[2],QPointF(450,75));
+    box.draft->choose(DrawingTool::Long);
+    EXPECT_EQ(*box.draft,edited);
+    box.accept();
+    box.edit(id);
+    box.draft->choose(DrawingTool::Ink);
+    ASSERT_TRUE(box.startDrag({250,100}));
+    box.dragTo({270,150});
+    box.endDrag(false);
+    box.draft->choose(DrawingTool::Long);
+    EXPECT_EQ(handles().points[2],QPointF(470,185));
+    drag(2,{480,200});
+    EXPECT_EQ(handles().points[1],QPointF(480,115));
+    box.accept();
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),edited);
+    ASSERT_TRUE(box.redo());
+    box.edit(id);
+    EXPECT_EQ(handles().points[2],QPointF(480,200));
+    ASSERT_TRUE(box.startDrag({250,170}));
+    box.dragTo({280,185});
+    EXPECT_EQ(handles().points[2],QPointF(510,215));
+    box.endDrag(true);
+    EXPECT_EQ(handles().points[2],QPointF(480,200));
+    box.draft->locked=true;
+    EXPECT_EQ(handles().count,0);
+    EXPECT_FALSE(box.startDrag({250,170}));
+}
+
+TEST_F(DrawingDraft, PositionFitSortsBackwardsGestureAndAvoidsBothRegions) {
+    box.pressCamera=box.camera;
+    box.preview={{{350,250},0},{{100,100},350}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    box.draft->choose(chart::DrawingTool::Short);
+    auto h=chart::drawingHandles(*box.draft,box.camera);
+    EXPECT_EQ(h.points[0],QPointF(100,100));
+    EXPECT_EQ(h.points[1],QPointF(350,250));
+    EXPECT_EQ(h.points[2],QPointF(350,25));
+    auto r=chart::drawingPickerRect(*box.draft,box.camera,{800,600},{120,120});
+    EXPECT_FALSE(r.intersects(QRect(100,25,251,226)));
+    box.preview={{{350,250},0},{{350,100},350}};
+    box.finishStroke();
+    box.draft->choose(chart::DrawingTool::Long);
+    h=chart::drawingHandles(*box.draft,box.camera);
+    EXPECT_EQ(h.points[1],QPointF(422,100));
+}
+
+namespace {
+struct FlowStudy : testing::Test {
+    using Status=SentinelStreamClient::FlowStatus;
+    FlowSeriesBuffer::Series bars;
+    chart::Drawing mark;
+    chart::StudyBudget budget;
+    void SetUp() override {
+        mark.tool=chart::DrawingTool::Vwap;
+        mark.a={1001,1};
+        mark.z={4999,2};
+        for (int64_t t=1000;t<=4000;t+=1000) bars.coverage[t]={t,t+1000,Status::Complete};
+        for (int64_t t : {2000,4000}) {
+            auto& record=bars.bars[t];
+            record.complete=true;
+            auto& b=record.bar;
+            b.startMs=t; b.timeframeMs=1000; b.nativeTick=.5; b.priceScale=100;
+            b.baseScale=t==2000 ? 10 : 20; b.quoteScale=t==2000 ? 100 : 10;
+            b.baseVolume=20; b.quoteVolume=t==2000 ? 20000 : 1300;
+            b.count=2; b.lowRow=200; b.sellVol=10; b.buyVol=10;
+            b.rows={{0,10,0,1,0},{1,0,10,0,1}};
+        }
+    }
+    chart::StudyResult run(double right=5500,int64_t now=5200) {
+        return chart::calculateStudy(mark,&bars,1000,right,now,budget);
+    }
+};
+}
+TEST_F(FlowStudy, ScaledTotalsRequireEveryClosedBucketFromTheTrueAnchor) {
+    auto study=run();
+    ASSERT_EQ(study.curve.size(),3u);
+    EXPECT_EQ(study.curve.front(),QPointF(2500,100));
+    EXPECT_EQ(study.curve.back(),QPointF(4500,110));
+    EXPECT_EQ(run(4500).curve.size(),2u);
+    EXPECT_EQ(run(5500,4100).curve.size(),2u);
+    bars.coverage.erase(1000);
+    EXPECT_TRUE(run().curve.empty());
+    bars.coverage[1000]={1050,2000,Status::Complete};
+    EXPECT_TRUE(run().curve.empty());
+    bars.coverage[1000].fromMs=1000;
+    for (auto state:{Status::Live,Status::Partial,Status::Building,Status::Unrecorded,Status::Refused}) {
+        bars.coverage[3000].status=state;
+        EXPECT_TRUE(run().curve.empty());
+    }
+    bars.coverage[3000].status=Status::Complete;
+    bars.bars[4000].complete=false;
+    EXPECT_TRUE(run().curve.empty());
+    bars.bars[4000].complete=true;
+    bars.bars[4000].bar.quoteScale=0;
+    EXPECT_TRUE(run().curve.empty());
+    EXPECT_TRUE(run(1e8,100000000).message.contains("limit"));
+    mark.a.setX(6000);
+    EXPECT_TRUE(run().curve.empty());
+}
+
+TEST_F(FlowStudy, ProfilePeakPrefersLowerPriceForEqualSplitAndMixedScaleVolumes) {
+    mark.tool=chart::DrawingTool::Profile;
+    auto& first=bars.bars[2000].bar;
+    first.baseVolume=4; first.sellVol=3; first.buyVol=1;
+    first.rows={{0,3,0,1,0},{1,0,1,0,1}};
+    auto& next=bars.bars[4000].bar;
+    next.sellVol=0;
+    auto peak=[&](int64_t units,int64_t scale) {
+        next.baseScale=scale;
+        next.baseVolume=next.buyVol=units;
+        next.rows={{1,0,units,0,1}};
+        return run().poc;
+    };
+    EXPECT_EQ(peak(2,10),0); // 3/10 vs 1/10 + 2/10
+    EXPECT_EQ(peak(4,20),0);
+    EXPECT_EQ(peak(2000000000001,10000000000000),1);
+}
+
+TEST_F(FlowStudy, ProfileIncludesBothEndpointsGroupsRowsAndRejectsUnaccountedVolume) {
+    mark.tool=chart::DrawingTool::Profile;
+    std::swap(mark.a,mark.z);
+    auto result=run(3000);
+    ASSERT_EQ(result.bins.size(),2u);
+    EXPECT_EQ(result.poc,0);
+    EXPECT_EQ(result.bins.front(),QRectF(1000,100,4000,.5));
+    EXPECT_TRUE(run(5000,4500).bins.empty());
+    auto& b=bars.bars[4000].bar;
+    b.rows[1].offset=255;
+    result=run();
+    ASSERT_EQ(result.bins.size(),2u);
+    EXPECT_EQ(result.bins.front().height(),1);
+    EXPECT_EQ(result.bins.front().width(),4000);
+    EXPECT_EQ(result.bins.back().width(),800);
+    b.nativeTick=1;
+    EXPECT_TRUE(run().bins.empty());
+    b.nativeTick=.5;
+    b.baseVolume++;
+    EXPECT_TRUE(run().bins.empty());
+    b.baseVolume--;
+    b.rows.clear();
+    EXPECT_TRUE(run().message.contains("Footprint"));
+    budget.rows=1;
+    EXPECT_TRUE(run().message.contains("Too many"));
+    budget.buckets=0;
+    EXPECT_TRUE(run().message.contains("budget"));
+}
+
+TEST_F(DrawingDraft, StudyGuidesStaySelectableAndHistoryContainsOnlyAnchors) {
+    line();
+    auto& d=*box.draft;
+    const auto id=d.id;
+    d.choose(chart::DrawingTool::Profile);
+    auto h=chart::drawingHandles(d,box.camera);
+    ASSERT_EQ(h.count,2);
+    EXPECT_EQ(box.hit({100,250}),id);
+    ASSERT_TRUE(box.startDrag(h.points[0]));
+    box.dragTo(h.points[0]+QPointF(30,90));
+    box.endDrag(false);
+    EXPECT_EQ(chart::projectDrawing(box.camera,d.a),QPointF(130,100));
+    d.choose(chart::DrawingTool::Ink);
+    d.choose(chart::DrawingTool::Vwap);
+    EXPECT_EQ(chart::drawingHandles(d,box.camera).count,1);
+    EXPECT_EQ(box.hit({130,150}),id);
+    box.accept();
+    box.edit(id);
+    ASSERT_TRUE(box.startDrag({130,200}));
+    box.dragTo({180,250});
+    box.endDrag(false);
+    box.accept();
+    EXPECT_EQ(box.hit({180,150}),id);
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.hit({130,150}),id);
+    ASSERT_TRUE(box.redo());
+    EXPECT_EQ(box.hit({180,150}),id);
+}
+
+TEST_F(DrawingDraft, PlacementClearsHandlesAndCountdownChargesOnlyUnpausedTime) {
+    line();
+    const auto r=chart::drawingPickerRect(*box.draft,box.camera,{800,600},{120,100});
+    EXPECT_EQ(r.size(),QSize(300,136));
+    EXPECT_FALSE(r.intersects(QRect(91,91,19,19)));
+    EXPECT_FALSE(r.intersects(QRect(491,91,19,19)));
+    for (auto at : {QPoint(0,0),QPoint(700,510),QPoint(600,0),QPoint(0,550)}) {
+        auto small=chart::drawingPickerRect(*box.draft,box.camera,{204,118},at);
+        EXPECT_TRUE(QRect(0,0,204,118).contains(small));
+    }
+    sketch::Countdown countdown;
+    countdown.begin(6000);
+    EXPECT_FALSE(countdown.advance(5999));
+    countdown.pause(true);
+    EXPECT_FALSE(countdown.advance(7000));
+    countdown.pause(false);
+    EXPECT_TRUE(countdown.advance(1));
+    EXPECT_FALSE(countdown.advance(20));
+}
+
+TEST_F(DrawingDraft, AllCornersResizeAndFreehandTranslates) {
+    box.pressCamera=box.camera;
+    box.preview={{{100,100},0},{{400,100},10},{{400,300},20},{{100,300},30},{{100,100},40}};
+    box.finishStroke();
+    ASSERT_TRUE(box.draft);
+    auto& mark=*box.draft;
+    ASSERT_EQ(mark.tool,chart::DrawingTool::Box);
+    for (auto tool : {chart::DrawingTool::Box,chart::DrawingTool::Ellipse}) {
+        mark.choose(tool);
+        ASSERT_EQ(mark.tool,tool);
+        auto h=chart::drawingHandles(mark,box.camera);
+        ASSERT_EQ(h.count,4);
+        for (int i=0;i<4;++i) {
+            auto target=h.points[i]+QPointF(30,15);
+            ASSERT_TRUE(box.startDrag(h.points[i]));
+            box.dragTo(target);
+            EXPECT_EQ(chart::drawingHandles(mark,box.camera).points[i],target);
+            box.endDrag(true);
+        }
+    }
+    mark.choose(chart::DrawingTool::Ink);
+    ASSERT_EQ(mark.tool,chart::DrawingTool::Ink);
+    const auto id=mark.id;
+    box.accept();
+    box.edit(id);
+    ASSERT_TRUE(box.startDrag({210,100}));
+    box.dragTo({240,170});
+    box.endDrag(false);
+    EXPECT_EQ(chart::projectDrawing(box.camera,box.draft->segments.front()),QPointF(130,170));
+}
 
 TEST(FrameContextBuilder, CapturesEveryOverlayFlag) {
     for (int bits = 0; bits < 4; ++bits) {
@@ -180,6 +731,117 @@ void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+TEST_F(DrawingDraft, StudyMeshAndPickerUseDerivedFlowGeometryAndDiscardStaleCurves) {
+    line();
+    box.camera.viewEndMs=box.now=1700004600000;
+    auto& d=*box.draft;
+    d.choose(chart::DrawingTool::Profile);
+    auto& result=box.studies[d.id];
+    result.timeframe=60000;
+    result.through=box.now;
+    result.poc=1;
+    auto world=[&](double x,double y){ return chart::drawingWorld(box.camera,{x,y}); };
+    result.bins={{world(100,200),world(350,220)},{world(100,220),world(500,240)}};
+    EXPECT_EQ(box.hit({300,230}),d.id);
+    const QRect current(160,185,300,136);
+    auto panel=chart::drawingPickerRect(d,box.camera,{850,600},{100,200},current,&result);
+    EXPECT_FALSE(panel.intersects(QRect(100,200,400,40)));
+    chart::DrawingLayer layer;
+    layer.mailbox.draft=d;
+    layer.mailbox.studies=box.studies;
+    chart::ChartFrame frame;
+    frame.context.itemBounds={0,0,800,600};
+    frame.context.mapping=box.camera;
+    frame.context.presentationTimeMs=box.now;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr,nullptr,text,atlas,false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    layer.updateNodes(frame,context);
+    auto* geom=static_cast<QSGGeometryNode*>(node.get())->geometry();
+    ASSERT_GT(geom->vertexCount(),12);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[0].a,145);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[6].a,235);
+    d.choose(chart::DrawingTool::Vwap);
+    result.bins.clear();
+    result.curve={world(100,260),world(400,260)};
+    EXPECT_EQ(box.hit({250,260}),d.id);
+    layer.mailbox.draft=d;
+    layer.mailbox.studies=box.studies;
+    ++layer.mailbox.revision;
+    layer.updateNodes(frame,context);
+    EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[2].x,400);
+    box.camera.viewEndMs-=60000;
+    EXPECT_EQ(box.hit({250,260}),0u);
+}
+
+TEST_F(DrawingDraft, PositionMeshClipsPremultipliedFillsAndRetainsStyledBorders) {
+    line();
+    box.draft->choose(chart::DrawingTool::Long);
+    box.draft->heavy=true;
+    box.draft->dashed=true;
+    chart::DrawingLayer layer;
+    layer.mailbox.draft=box.draft;
+    chart::ChartFrame frame;
+    frame.context.itemBounds={0,0,300,120};
+    frame.context.mapping=box.camera;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr,nullptr,text,atlas,false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    layer.updateNodes(frame,context);
+    auto* geom=static_cast<QSGGeometryNode*>(node.get())->geometry();
+    ASSERT_GT(geom->vertexCount(),42);
+    const auto* v=geom->vertexDataAsColoredPoint2D();
+    for (int i=0;i<12;++i) {
+        EXPECT_EQ(v[i].a,65);
+        EXPECT_LE(v[i].r,v[i].a);
+        EXPECT_LE(v[i].g,v[i].a);
+        EXPECT_EQ(v[i].g>v[i].r,i<6);
+        EXPECT_LE(v[i].x,300);
+        EXPECT_LE(v[i].y,120);
+    }
+    EXPECT_EQ(v[12].a,255);
+    layer.updateNodes(frame,context);
+    EXPECT_EQ(v,geom->vertexDataAsColoredPoint2D());
+}
+
+TEST_F(DrawingDraft, DenseDashedMeshReusesCapacityAndClipsBeforeSubdivision) {
+    chart::DrawingLayer layer;
+    auto& session=layer.mailbox;
+    session.select("BTC");
+    session.camera=session.pressCamera=box.camera;
+    for (int i=0; i<200; ++i) {
+        session.preview={{{-1e7,double(i+10)},0},{{1e7,double(i+10)},100}};
+        session.finishStroke();
+        ASSERT_TRUE(session.draft);
+        session.draft->dashed=true;
+        session.draft->color=2;
+        session.accept();
+    }
+    chart::ChartFrame frame;
+    frame.context.itemBounds={0,0,800,600};
+    frame.context.mapping=box.camera;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr,nullptr,text,atlas,false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    ASSERT_TRUE(node);
+    layer.updateNodes(frame,context);
+    auto* geom=static_cast<QSGGeometryNode*>(node.get())->geometry();
+    ASSERT_LT(geom->vertexCount(),90000);
+    auto* vertices=geom->vertexDataAsColoredPoint2D();
+    EXPECT_EQ(vertices->g,0xe2);
+    footprintAllocations=0; footprintCounting=true;
+    for (int i=0;i<5;++i) {
+        layer.updateNodes(frame,context);
+        frame.context.mapping.dataMaxPrice+=1;
+    }
+    footprintCounting=false;
+    EXPECT_EQ(footprintAllocations,0u);
+    EXPECT_EQ(vertices,geom->vertexDataAsColoredPoint2D());
+}
 
 TEST(LayerRegistry, OutputRootsCanSyncAndDieInEitherOrderWithoutSteadyAllocations) {
     for (bool surfaceFirst : {false, true}) {

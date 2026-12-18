@@ -11,6 +11,8 @@
 #include <QScopeGuard>
 #include "../support/TestPaths.hpp"
 #include "UnifiedGridRenderer.h"
+#include "drawing/DrawingStudyFeed.hpp"
+#include "render/CandlestickOverlayItem.hpp"
 #include "MainWindowGpu.h"
 #include "config/GuiConfigStore.hpp"
 #include "widgets/ServiceLocator.hpp"
@@ -2622,6 +2624,199 @@ TEST(ChartShell, AxisGuttersHaveSinglePixelSolidDividers) {
     EXPECT_EQ(QQmlProperty::read(corner, "border.color").value<QColor>(), QColor::fromRgbF(1, 1, 1, .3));
 }
 
+TEST(ChartShell, DrawingPickerOwnsPointerAndTabOnlyForFocusedDraft) {
+    QQuickView view;
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view.resize(960,640);
+    view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view.status(),QQuickView::Ready) << view.errors().value(0).toString().toStdString();
+    new QuickTabChain(&view);
+    auto* canvas=view.rootObject()->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    auto* panel=view.rootObject()->findChild<QQuickItem*>("drawingPicker");
+    ASSERT_TRUE(canvas && panel);
+    auto* editor=qobject_cast<chart::DrawingEditor*>(canvas->view()->drawings());
+    ASSERT_TRUE(editor);
+    canvas->setHeatmapService(&lab::LabData::instance().service());
+    canvas->setActiveSymbol("BTC-USD");
+    canvas->view()->setTimeframe(int(minute));
+    canvas->view()->setViewport(epoch+kHourMs,epoch+2*kHourMs,99900,100300);
+    // A normal offscreen platform window can take focus but has no Metal
+    // swapchain. Submit the real shell through render control before exercising
+    // the focus chain and pointer input in its activatable window.
+    lab::OffscreenQuick scene;
+    if (QQuickWindow::sceneGraphBackend()!=QStringLiteral("software")) {
+        QString error;
+        ASSERT_TRUE(scene.create(view.size(),&error)) << error.toStdString();
+        auto* shell=view.rootObject();
+        shell->setParentItem(scene.window()->contentItem());
+        shell->setSize(view.size());
+        QCoreApplication::processEvents();
+        ASSERT_TRUE(scene.renderFrameOnly(&error)) << error.toStdString();
+        shell->setParentItem(view.contentItem());
+        ASSERT_TRUE(scene.renderFrameOnly(&error)) << error.toStdString();
+    }
+    view.show();
+    view.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view,kHangMs));
+    ASSERT_TRUE(QTest::qWaitFor([&]{return canvas->currentTimeAxisMapping().valid;},kHangMs));
+    auto send=[&](QEvent::Type type,QPointF at,quint64 t) {
+        QMouseEvent e(type,at,at,type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                      type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,Qt::NoModifier);
+        e.setTimestamp(t);
+        QCoreApplication::sendEvent(canvas,&e);
+    };
+    send(QEvent::MouseButtonPress,{140,105},1000);
+    send(QEvent::MouseMove,{220,160},1320);
+    send(QEvent::MouseButtonRelease,{335,260},1360);
+    ASSERT_TRUE(QTest::qWaitFor([&]{return panel->isVisible();},kHangMs));
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    EXPECT_EQ(panel->size(),QSizeF(300,136));
+    const auto original=editor->state();
+    send(QEvent::MouseButtonPress,{140,105},1400);
+    send(QEvent::MouseMove,{160,125},1430);
+    ASSERT_FALSE(panel->isVisible());
+    EXPECT_TRUE(canvas->property("drawingDraftActive").toBool());
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    QTest::keyClick(&view,Qt::Key_Escape);
+    EXPECT_EQ(editor->state(),original);
+    send(QEvent::MouseButtonRelease,{160,125},1450);
+    ASSERT_TRUE(panel->isVisible());
+    const auto position=panel->position();
+    auto click=[&](QPointF at){QTest::mouseClick(&view,Qt::LeftButton,{},panel->mapToScene(at).toPoint());};
+    auto* notice=panel->findChild<QQuickItem*>("drawingMagnetNotice");
+    ASSERT_TRUE(notice);
+    auto* magnet=panel->findChild<QQuickItem*>("drawing-magnet");
+    ASSERT_TRUE(magnet);
+    auto tooltipVisible=[&] {
+        return QQmlProperty::read(magnet,"ToolTip.visible",qmlContext(magnet)).toBool();
+    };
+    QTest::mouseMove(&view,panel->mapToScene({218,110}).toPoint());
+    ASSERT_TRUE(QTest::qWaitFor(tooltipVisible,kHangMs));
+    click({218,110});
+    EXPECT_TRUE(editor->state()["magnet"].toBool());
+    EXPECT_TRUE(notice->isVisible());
+    EXPECT_TRUE(notice->property("text").toString().contains("unavailable"));
+    QTest::qWait(600); // Staying on the clicked magnet must not reopen its tooltip.
+    EXPECT_FALSE(tooltipVisible());
+    EXPECT_TRUE(notice->isVisible());
+    click({218,110});
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    auto* overlay=view.rootObject()->findChild<CandlestickOverlayItem*>();
+    ASSERT_TRUE(overlay);
+    CandleSeriesBuffer bars;
+    canvas->setCandleBuffer(&bars);
+    overlay->setCandleBuffer(&bars);
+    overlay->setCandleStyle(1);
+    EXPECT_EQ(editor->property("candleSymbol").toString(),"BTC-USD");
+    view.rootObject()->setProperty("showCandles",false);
+    EXPECT_TRUE(editor->property("candleSymbol").toString().isEmpty());
+    view.rootObject()->setProperty("showCandles",true);
+    overlay->setCandleStyle(2);
+    EXPECT_TRUE(editor->property("candleSymbol").toString().isEmpty());
+    overlay->setCandleBuffer(nullptr);
+    canvas->setCandleBuffer(nullptr);
+    click({85,110});
+    EXPECT_EQ(editor->state()["color"].toInt(),3);
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    const auto tool=editor->state()["tool"].toInt();
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_NE(editor->state()["tool"].toInt(),tool);
+    EXPECT_EQ(panel->position(),position);
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    QTest::keyClick(&view,Qt::Key_Backtab);
+    EXPECT_EQ(editor->state()["tool"].toInt(),tool);
+    QTest::mouseMove(&view,panel->mapToScene({90,60}).toPoint());
+    QCoreApplication::processEvents();
+    const auto remaining=editor->remaining();
+    QTest::qWait(100);
+    EXPECT_DOUBLE_EQ(editor->remaining(),remaining);
+    QTest::mouseMove(&view,canvas->mapToScene({25,25}).toPoint());
+    ASSERT_TRUE(QTest::qWaitFor([&]{return editor->remaining()<remaining;},kHangMs));
+    ASSERT_TRUE(panel->isVisible());
+    view.hide();
+    const auto hidden=editor->remaining();
+    QTest::qWait(120);
+    EXPECT_DOUBLE_EQ(editor->remaining(),hidden);
+    view.show();
+    view.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view,kHangMs));
+    ASSERT_TRUE(QTest::qWaitFor([&]{return editor->remaining()<hidden;},kHangMs));
+    QQuickWindow other;
+    other.resize(100,80);
+    other.show();
+    other.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&other,kHangMs));
+    const auto inactive=editor->remaining();
+    QTest::qWait(150);
+    EXPECT_DOUBLE_EQ(editor->remaining(),inactive);
+    other.hide();
+    view.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view,kHangMs));
+    QTest::mouseMove(&view,canvas->mapToScene({30,25}).toPoint());
+    ASSERT_TRUE(QTest::qWaitFor([&]{return !panel->isVisible();},2*kHangMs));
+    send(QEvent::MouseButtonPress,{140,105},8000);
+    send(QEvent::MouseButtonRelease,{140,105},8050);
+    ASSERT_TRUE(panel->isVisible());
+    ASSERT_TRUE(editor->state()["editing"].toBool());
+    EXPECT_EQ(editor->remaining(),-1.);
+    editor->advanceTime(12000);
+    EXPECT_TRUE(panel->isVisible());
+    editor->invoke("accept");
+    send(QEvent::MouseButtonPress,{110,360},8100);
+    send(QEvent::MouseButtonRelease,{360,360},8500);
+    editor->invoke("magnet");
+    ASSERT_TRUE(notice->isVisible());
+    editor->invoke("weight");
+    EXPECT_TRUE(notice->isVisible());
+    send(QEvent::MouseButtonPress,{110,360},8600);
+    send(QEvent::MouseButtonRelease,{125,360},8700);
+    ASSERT_TRUE(notice->isVisible()) << "Resize feedback belongs to the same draft";
+    send(QEvent::MouseButtonPress,{140,105},8800);
+    send(QEvent::MouseButtonRelease,{140,105},8850);
+    ASSERT_TRUE(panel->isVisible());
+    ASSERT_TRUE(editor->state()["editing"].toBool());
+    EXPECT_FALSE(editor->state()["magnet"].toBool());
+    EXPECT_FALSE(notice->isVisible()) << "A different drawing needs its own measurements";
+    click({250,22});
+    send(QEvent::MouseButtonPress,{250,110},9000);
+    send(QEvent::MouseMove,{100,110},9400);
+    send(QEvent::MouseMove,{100,300},9450);
+    send(QEvent::MouseButtonRelease,{250,300},9500);
+    ASSERT_EQ(editor->state()["options"].toList().size(),10);
+    const auto placement=panel->position();
+    click({181,22});
+    ASSERT_EQ(panel->property("page").toInt(),1);
+    click({54,22});
+    ASSERT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Long));
+    EXPECT_EQ(editor->state()["ratio"].toString(),"2.00");
+    EXPECT_FALSE(magnet->isEnabled());
+    EXPECT_EQ(panel->position(),placement);
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Short));
+    EXPECT_EQ(panel->property("page").toInt(),1);
+    click({248,110}); // Favorite Short, moving the active tool to the first page.
+    EXPECT_EQ(panel->property("page").toInt(),0);
+    QTest::keyClick(&view,Qt::Key_Backtab);
+    EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Profile));
+    EXPECT_EQ(panel->property("page").toInt(),1);
+    EXPECT_FALSE(magnet->isEnabled());
+    EXPECT_TRUE(editor->state()["study"].toBool());
+    EXPECT_EQ(editor->state()["interval"].toString(),"1m");
+    EXPECT_EQ(editor->state()["result"].toString(),"Flow unavailable");
+    click({118,22});
+    EXPECT_EQ(editor->state()["tool"].toInt(),int(chart::DrawingTool::Vwap));
+    EXPECT_FALSE(magnet->isEnabled());
+    click({250,22});
+    EXPECT_FALSE(panel->isVisible());
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    QTest::keyClick(&view,Qt::Key_Tab);
+    EXPECT_FALSE(canvas->hasActiveFocus());
+    canvas->setHeatmapService(nullptr);
+}
+
 TEST(ChartShell, PaperPositionTagFormatsSizeAndHidesOffscreenControls) {
     QQuickView view;
     view.setResizeMode(QQuickView::SizeRootObjectToView);
@@ -4955,7 +5150,6 @@ TEST(FootprintFlowFeed, CoalescesRearmsAndWithdrawsOnSymbolSwitch) {
     feed.setEnabled(false); EXPECT_FALSE(feed.pending());
 }
 
-#include "render/CandlestickOverlayItem.hpp"
 #include <QSGGeometryNode>
 class FootprintMappingFixture final : public QObject, public ITimeAxisMappingProvider {
     Q_OBJECT
@@ -5354,11 +5548,61 @@ TEST(FootprintFlowFeed, LocalSourceKeepsBatchesReceivedWhileHidden) {
 
 // Exercise the same remote cache that stores a batch before emitting its GUI signal.
 struct FlowDataSourceTest {
+    static void clearSilently(RemoteGridDataSource& source) { source.m_flow.m_flowBuffer.clear(); }
     static void deliver(RemoteGridDataSource& source, SentinelStreamClient::FlowBatchPtr batch) {
         source.m_flow.m_flowBuffer.apply(*batch, 0);
         emit source.flowBarsReceived(batch);
     }
 };
+TEST(ChartShell, StudyRefreshWithdrawsSilentClearsAndDoesNotDropOlderDrawings) {
+    RemoteGridDataSource source("127.0.0.1","1");
+    UnifiedGridRenderer renderer;
+    renderer.setActiveSymbol("BTC-USD");
+    renderer.view()->setTimeframe(60000);
+    auto& view=renderer.view()->controller();
+    view.flags().reseedPrice=false;
+    chart::DrawingMailbox box;
+    box.select("BTC-USD");
+    box.camera.valid=true;
+    box.camera.appendMs=60000;
+    box.camera.viewEndMs=box.now=180000;
+    chart::DrawingStudyFeed feed(nullptr,box,view,[]{});
+    feed.bind(source);
+    for (int id=1;id<=40;++id) {
+        auto& d=box.book->marks.emplace_back();
+        d.id=id;
+        d.tool=chart::DrawingTool::Vwap;
+        d.a={120050,0};
+    }
+    feed.reconcile();
+    auto batch=std::make_shared<SentinelStreamClient::FlowBatch>();
+    batch->symbol="BTC-USD"; batch->timeframeMs=60000;
+    auto& record=batch->bars.emplace_back();
+    record.complete=true;
+    auto& b=record.bar;
+    b.startMs=120000; b.timeframeMs=60000; b.count=1;
+    b.quoteScale=b.priceScale=b.baseScale=b.baseVolume=1;
+    b.quoteVolume=102;
+    FlowDataSourceTest::deliver(source,batch);
+    ASSERT_TRUE(QTest::qWaitFor([&]{return box.studies.size()==40 && !box.studies.at(40).curve.empty();},kHangMs));
+    EXPECT_EQ(box.studies.at(1).curve.back().y(),102);
+    FlowDataSourceTest::clearSilently(source);
+    ASSERT_TRUE(QTest::qWaitFor([&]{return box.studies.at(1).curve.empty();},kHangMs));
+    EXPECT_TRUE(box.studies.at(40).curve.empty());
+    FlowDataSourceTest::deliver(source,batch);
+    feed.reconcile();
+    ASSERT_FALSE(box.studies.at(1).curve.empty());
+    box.edit(1);
+    ASSERT_TRUE(box.remove());
+    feed.reconcile();
+    EXPECT_FALSE(box.studies.contains(1));
+    ASSERT_TRUE(box.undo());
+    feed.reconcile();
+    EXPECT_FALSE(box.studies.at(1).curve.empty());
+    renderer.view()->setTimeframe(300000);
+    EXPECT_TRUE(box.studies.empty());
+}
+
 TEST(FootprintFlowFeed, EarlyNewSymbolHistorySurvivesSelectionAndHiddenLod) {
     RemoteGridDataSource source("127.0.0.1", "1");
     chart::FootprintCellsLayer layer;
