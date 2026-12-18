@@ -19,7 +19,8 @@
 #include <atomic>
 #include <charconv>
 #include <deque>
-#include <fstream>
+#include <fcntl.h>
+#include <unistd.h>
 #include <iostream>
 #include <mutex>
 #include <nlohmann/json.hpp>
@@ -37,7 +38,8 @@ namespace c = flow::chunks;
 namespace roller = sentinel::roller;
 using nlohmann::json;
 constexpr int64_t Minute = 60000, Hour = 60 * Minute, Day = 24 * Hour;
-constexpr uint64_t ResetDistance = 10'000'000;
+// Plan section 1: an accepted id more than this far below the accepted maximum is a reset.
+constexpr uint64_t ResetDistance = 100'000;
 constexpr size_t ExampleCap = 20, RecentCap = 1'000'000;
 
 namespace {
@@ -91,7 +93,7 @@ struct ProductAudit {
     uint64_t sameMs = 0, inversions = 0, inversionsSubSecond = 0, inversionsMinuteEdge = 0, inversionsHourEdge = 0; int64_t maxInversionMs = 0;
     json inversionExamples = json::array(), conflictExamples = json::array(), resetExamples = json::array(),
          deliveredConflictExamples = json::array(), hourErrors = json::array();
-    uint64_t deliveredConflicts = 0, deliveredDuplicates = 0, resets = 0;
+    uint64_t deliveredConflicts = 0, deliveredDuplicates = 0, resets = 0, largeForwardJumps = 0;
     Recent recentAccepted;
 
     void inversion(const Lite &earlier, const Lite &later) {
@@ -108,13 +110,14 @@ struct ProductAudit {
         ++accepted;
         if (!anchored) { anchored = true; last = t; recentAccepted.add(t); return; }
         if (t.id > last.id) {
-            if (t.id - last.id > ResetDistance) {
-                ++resets;
-                if (resetExamples.size() < ExampleCap) resetExamples.push_back({{"kind", "accepted_forward_jump"}, {"from", toJson(last)}, {"to", toJson(t)}});
-            }
+            largeForwardJumps += t.id - last.id > ResetDistance; // a big gap, not a reset
             if (t.id > last.id + 1) gaps.emplace(last.id + 1, Interval{t.id - 1, last, t});
             inversion(last, t);
             last = t; recentAccepted.add(t); return;
+        }
+        if (last.id - t.id > ResetDistance) {
+            ++resets;
+            if (resetExamples.size() < ExampleCap) resetExamples.push_back({{"accepted_max", toJson(last)}, {"trade", toJson(t)}});
         }
         auto it = gaps.upper_bound(t.id);
         if (it != gaps.begin() && (--it)->first <= t.id && t.id <= it->second.last) {
@@ -178,7 +181,6 @@ struct ProductAudit {
         roller::JournalReader reader(*archive.catalog, roller::JournalPos{symbol, files[0].run, files[0].firstBlock, 0});
         roller::JournalFeed feed(symbol);
         Recent recent;
-        uint64_t maxDelivered = 0;
         int64_t receive = 0;
         std::string lastRun;
         bool runChanged = false, gapBefore = false;
@@ -193,11 +195,6 @@ struct ProductAudit {
             if (!id) return;
             const Lite t{*id, msOf(v), v.price, v.size,
                 v.side == AggressorSide::Buy ? flow::Side::Buy : v.side == AggressorSide::Sell ? flow::Side::Sell : flow::Side::Unknown};
-            if (maxDelivered > ResetDistance && *id < maxDelivered - ResetDistance) {
-                ++resets;
-                if (resetExamples.size() < ExampleCap) resetExamples.push_back({{"kind", "delivered_far_below_max"}, {"max_id", std::to_string(maxDelivered)}, {"trade", toJson(t)}});
-            }
-            maxDelivered = std::max(maxDelivered, *id);
             if (const auto *seen = recent.find(*id)) {
                 ++deliveredDuplicates;
                 if (!seen->sameFields(t)) {
@@ -248,14 +245,14 @@ struct ProductAudit {
         json gapList = json::array();
         std::map<std::string, std::pair<uint64_t, uint64_t>> byCause;
         std::set<int64_t> v2All, v2Rest;
-        uint64_t missing = 0, lateIds = 0, laterIds = 0, neverIds = 0, gapsNeedingRest = 0, crossHour = 0, crossMidnight = 0;
+        uint64_t missing = 0, lateIds = 0, laterIds = 0, neverIds = 0, gapsWithNever = 0, crossHour = 0, crossMidnight = 0;
         std::map<int64_t, json> days;
         auto dayOf = [&](int64_t ms) -> json & {
             auto &d = days[ms / Day * Day];
             if (d.is_null()) d = {{"day", QDateTime::fromMSecsSinceEpoch(ms / Day * Day, QTimeZone::UTC).date().toString("yyyy-MM-dd").toStdString()},
                 {"hours_built", 0}, {"hours_partial_today", 0}, {"minutes_partial_today", 0}, {"minutes_unrecorded", 0},
                 {"minutes_complete_today", 0}, {"late_trades", 0}, {"rejected_trades", 0}, {"gaps", 0}, {"missing_ids", 0},
-                {"never_delivered_ids", 0}, {"v2_partial_minutes_all_gaps", 0}, {"v2_partial_minutes_rest_needed", 0}};
+                {"never_delivered_ids", 0}, {"v2_partial_minutes", 0}, {"v2_partial_minutes_if_only_never_delivered_open", 0}};
             return d;
         };
         for (const auto &[first, iv] : gaps) {
@@ -277,7 +274,7 @@ struct ProductAudit {
             const auto why = cause(iv);
             byCause[why].first += 1; byCause[why].second += count;
             missing += count; lateIds += late; laterIds += later; neverIds += never;
-            if (never) ++gapsNeedingRest;
+            if (never) ++gapsWithNever;
             const bool hourEdge = iv.prev.ms / Hour != iv.next.ms / Hour, midnight = iv.prev.ms / Day != iv.next.ms / Day;
             crossHour += hourEdge; crossMidnight += midnight;
             uint64_t touched = 0;
@@ -317,8 +314,8 @@ struct ProductAudit {
             d["minutes_unrecorded"] = d["minutes_unrecorded"].get<uint64_t>() + u;
             d["minutes_complete_today"] = d["minutes_complete_today"].get<uint64_t>() + k;
         }
-        for (auto m : v2All) { auto &d = dayOf(m); d["v2_partial_minutes_all_gaps"] = d["v2_partial_minutes_all_gaps"].get<uint64_t>() + 1; }
-        for (auto m : v2Rest) { auto &d = dayOf(m); d["v2_partial_minutes_rest_needed"] = d["v2_partial_minutes_rest_needed"].get<uint64_t>() + 1; }
+        for (auto m : v2All) { auto &d = dayOf(m); d["v2_partial_minutes"] = d["v2_partial_minutes"].get<uint64_t>() + 1; }
+        for (auto m : v2Rest) { auto &d = dayOf(m); d["v2_partial_minutes_if_only_never_delivered_open"] = d["v2_partial_minutes_if_only_never_delivered_open"].get<uint64_t>() + 1; }
         json causes = json::object();
         for (const auto &[k, v] : byCause) causes[k] = {{"gaps", v.first}, {"ids", v.second}};
         json dayList = json::array();
@@ -328,10 +325,10 @@ struct ProductAudit {
             {"accepted_trades", accepted}, {"max_accepted_id", std::to_string(anchored ? last.id : 0)},
             {"gaps", gaps.size()}, {"missing_ids", missing}, {"late_after_seal_ids", lateIds},
             {"delivered_not_accepted_ids", laterIds}, {"never_delivered_ids", neverIds},
-            {"gaps_needing_rest", gapsNeedingRest}, {"gaps_crossing_hour", crossHour}, {"gaps_crossing_midnight", crossMidnight},
+            {"gaps_needing_rest", gaps.size()}, {"ids_needing_rest", missing}, {"gaps_with_never_delivered_ids", gapsWithNever}, {"gaps_crossing_hour", crossHour}, {"gaps_crossing_midnight", crossMidnight},
             {"by_cause", causes}, {"partial_hours_today", partialHours}, {"partial_minutes_today", partialMinutes},
             {"unrecorded_minutes", unrecorded}, {"complete_minutes_today", complete},
-            {"v2_partial_minutes_all_gaps", v2All.size()}, {"v2_partial_minutes_rest_needed", v2Rest.size()}};
+            {"v2_partial_minutes", v2All.size()}, {"v2_partial_minutes_if_only_never_delivered_open", v2Rest.size()}};
         out["anomalies"] = {{"id_adjacent_same_ms", sameMs}, {"time_inversions", inversions}, {"time_inversions_under_1s", inversionsSubSecond},
             {"time_inversions_1s_or_more", inversions - inversionsSubSecond},
             {"time_inversions_crossing_minute", inversionsMinuteEdge}, {"time_inversions_crossing_hour", inversionsHourEdge},
@@ -340,7 +337,7 @@ struct ProductAudit {
             {"accepted_in_two_hours_field_conflicts", crossHourConflicts}, {"accepted_conflict_examples", conflictExamples},
             {"delivered_duplicates_beyond_feed_window", deliveredDuplicates},
             {"delivered_duplicate_field_conflicts", deliveredConflicts}, {"delivered_conflict_examples", deliveredConflictExamples},
-            {"resets", resets}, {"reset_examples", resetExamples}, {"non_numeric_ids", nonNumeric},
+            {"resets", resets}, {"reset_distance", ResetDistance}, {"large_forward_jumps", largeForwardJumps}, {"reset_examples", resetExamples}, {"non_numeric_ids", nonNumeric},
             {"accepted_below_first_anchor", belowAnchor}};
         out["hours_unbuilt"] = unbuilt;
         out["hour_errors"] = hourErrors;
@@ -426,8 +423,17 @@ int main(int argc, char **argv) {
             {"products", json::object()}};
         for (auto &p : audits) report["products"][p.symbol] = std::move(p.out);
         const auto tmp = outPath.string() + ".tmp";
-        { std::ofstream f(tmp); f << report.dump(1) << '\n'; if (!f) throw std::runtime_error("cannot write report"); }
-        fs::rename(tmp, outPath);
+        // Exclusive create, never through a link: a planted tmp link cannot redirect the write.
+        const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0) throw std::runtime_error("cannot create report temp file (exists or link): " + tmp);
+        const auto text = report.dump(1) + '\n';
+        for (size_t done = 0; done < text.size();) {
+            const auto n = ::write(fd, text.data() + done, text.size() - done);
+            if (n <= 0) { ::close(fd); ::unlink(tmp.c_str()); throw std::runtime_error("cannot write report"); }
+            done += size_t(n);
+        }
+        if (::fsync(fd) != 0 || ::close(fd) != 0) { ::unlink(tmp.c_str()); throw std::runtime_error("cannot write report"); }
+        fs::rename(tmp, outPath); // replaces a link at outPath itself, never its target
         return 0;
     } catch (const std::exception &e) { std::cerr << "flow_idgap_audit: " << e.what() << '\n'; return 1; }
 }
