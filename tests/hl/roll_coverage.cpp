@@ -1,9 +1,17 @@
 // Aggregate evidence for real_roll.py. Read persisted coverage directly, including flags.
 #include "hl/Delivery.hpp"
 #include "servermodel/ChunkService.hpp"
+#include <QCoreApplication>
+#include <QProcess>
 #include <iostream>
 
 int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    if (argc == 7 && app.arguments()[1] == "--fixture") {
+        const auto args = app.arguments();
+        return QProcess::execute(args[2], {"-B", args[3], "--fixture", app.applicationFilePath(),
+                                           args[4], args[5], args[6]});
+    }
     if (argc != 4) return 2;
     using namespace recording;
     using sentinel::hl::Product;

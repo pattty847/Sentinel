@@ -7,13 +7,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
-
-import zstandard
-from hl import pipe
-from hl.reader import archive, evidence, identity, inputlist, output
-from hl.tests.test_pipe import Decode
+import tempfile
 
 DAY, LATER, EP = "2026-12-12", "2026-12-14", "order_book"
 DAY_HASH = "7501e8a049174c475616f757199ec9ada0b71de23e2b0df9cddd4d44d404acac"
@@ -22,6 +19,7 @@ MINUTE = 60000
 
 
 def frames(source):
+    from hl.reader import archive
     for kind, _, _, recv, payload in archive.iter_frames(source):
         assert kind == archive.FRAME
         yield recv, archive.HEADER.pack(recv, len(payload)) + payload
@@ -40,6 +38,7 @@ def segments(source):
 
 
 def write(root, day, hour, segment, data, pid=1):
+    import zstandard
     path = root / "BTC" / EP / day / f"{hour:02}.{pid}.{segment:04}.sealed.bin.zst"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as f:
@@ -48,6 +47,9 @@ def write(root, day, hour, segment, data, pid=1):
 
 
 def boundaries(lst, root):
+    from hl import pipe
+    from hl.reader import inputlist
+    from hl.tests.test_pipe import Decode
     # Inspect the independent decoder's view of actual wire gaps, including
     # the start of the second non-consecutive day (no placeholder between).
     marks = []
@@ -75,13 +77,17 @@ def check_boundaries(lst, root, case):
     assert got == expected, (case, got, expected)
 
 
-def check_coverage(build, out, case):
-    report = subprocess.check_output([build / "tests/hl/hl_roll_coverage", out,
-                                      str(START), str(START + 3600000)], text=True)
+def read_coverage(inspector, out, start):
+    report = subprocess.check_output([inspector, out, str(start), str(start + 3600000)], text=True)
     coverage = {"near": [], "deep": []}
     for line in report.splitlines():
         layer, bucket, observed, flags = line.split()
-        coverage[layer].append(((int(bucket) - START) // MINUTE, int(observed), int(flags)))
+        coverage[layer].append(((int(bucket) - start) // MINUTE, int(observed), int(flags)))
+    return coverage
+
+
+def check_coverage(build, out, case):
+    coverage = read_coverage(build / "tests/hl/hl_roll_coverage", out, START)
     # For both layers, minute offset -> observed ms and all persisted flags.
     # The split and the skip leave the last usable venues at :09.519 and :19.620.
     expected = [(20, 19742, 3)]
@@ -99,6 +105,7 @@ def manifest(root):
 
 
 def run(build, tmp, source):
+    from hl.reader import evidence, identity, inputlist
     assert inputlist.digest(source) == DAY_HASH
     pins = inputlist.input_files(source, EP)
     first, second, recovery = segments(pins[2])
@@ -142,7 +149,31 @@ def run(build, tmp, source):
             assert manifest(out) == manifest(repeat)
 
 
-if __name__ == "__main__":
+def fixture(inspector, driver, *modules):
+    """CTest uses the public fixture in a fresh package, without the private archive."""
+    with tempfile.TemporaryDirectory() as directory:
+        tmp = Path(directory)
+        (tmp / "hl").mkdir()
+        for module in modules:
+            shutil.copyfile(module, tmp / "hl" / module.name)
+        archive = tmp / "archive"
+        archive.mkdir()
+        entries = [{"kind": kind} for kind in ("file", "missing", "file")]
+        data = {"coin": "BTC", "mode": "identity", "endpoints": {EP: {"entries": entries}}}
+        (tmp / "list").write_text(json.dumps(data))
+        (tmp / "decoder").write_text('{"reader":"fixture"}')
+        out = tmp / "out"
+        subprocess.run([driver, sys.executable, tmp / "list", tmp / "decoder", archive, out],
+                       env=dict(os.environ, PYTHONPATH=directory), check=True)
+        coverage = read_coverage(inspector, out, 1797120000000)
+        expected = [(55, 50000, 3), (56, 20000, 1), (58, 35000, 3), (59, MINUTE, 0)]
+        assert coverage == {"near": expected, "deep": expected}, coverage
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--fixture"]:
+    fixture(*map(Path, sys.argv[2:]))
+elif __name__ == "__main__":
+    from hl.reader import evidence, inputlist, output
     build, path, tmp = map(Path, sys.argv[1:])
     output.refuse_under_protected(tmp, evidence.protected_roots(), "scratch")
     tmp.mkdir()
