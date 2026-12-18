@@ -51,9 +51,24 @@ struct Trace {
         }
     }
 };
+
+// Pin the exact post-image layout used by the independent Python digest.
+bool traceMatches() {
+    Unit u;
+    u.tag = Tag::Frame;
+    u.frame.channel = "order_book";
+    u.frame.snapshot = u.frame.anchored = true;
+    u.frame.rows.push_back({31, 7, 42, 11, -3, {}, 0});
+    L4Reducer book;
+    auto result = book.apply(u);
+    Trace trace;
+    trace.frame(u.frame, result, book, true);
+    return trace.hash.result().toHex() == "f79feea670a4c8e60a6bfe557da1f94bce001f8d291c739b803f2a8603468870";
+}
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--check-trace") return traceMatches() ? 0 : 1;
     if (argc != 5) return 1;
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);

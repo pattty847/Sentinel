@@ -1,6 +1,7 @@
 """Run inside one build-queue job with the HL sources clean. Require assertion failures."""
 from pathlib import Path
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build/mac-clang"
@@ -34,7 +35,8 @@ CASES = [
     (PIPE, "c.text() == expected_.decoder", "!c.text().empty()", "Pipe.admission"),
     (PIPE, "c.raw<32>() == expected_.digest", "(c.raw<32>(), true)", "Pipe.admission"),
     (PIPE, "entry_ == expected_.entries.size() &&", "", "Pipe.admission"),
-    (PIPE, "state_ = State::Incomplete;", "state_ = State::Exhausted;", "Pipe.eof_without_end_refused"),
+    (PIPE, "catch (Incomplete&) {\n        state_ = State::Incomplete;",
+     "catch (Incomplete&) {\n        state_ = State::Exhausted;", "Pipe.eof_without_end_refused"),
     (HEADER, " && exitStatus == 0", "", "Pipe.nonzero_exit_refused"),
     (HEADER, "state_ = State::Stopped;", "", "Pipe.stopped_is_not_complete"),
 ]
@@ -51,6 +53,13 @@ def run(test, green):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--check"]:
+        for path, before, after, test in CASES:
+            if path.read_text().count(before) != 1 or before == after:
+                raise SystemExit(f"stale mutation in {path.name} for {test}: {before}")
+        sys.exit(0)
+    if sys.argv[1:]:
+        raise SystemExit("expected --check or no arguments")
     if subprocess.check_output(["git", "status", "--porcelain", "--", "libs/core/hl"], cwd=ROOT):
         raise SystemExit("commit the library before mutating")
     for path, before, after, test in CASES:

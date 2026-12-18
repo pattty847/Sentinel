@@ -12,3 +12,8 @@ target_link_libraries(test_hl PRIVATE sentinel_hl GTest::gtest_main)
 add_test(NAME HlPipeTests COMMAND test_hl --gtest_filter=Pipe.*)
 add_test(NAME HlReducerTests COMMAND test_hl --gtest_filter=Reducer.*)
 set_tests_properties(HlPipeTests HlReducerTests PROPERTIES LABELS "core")
+
+add_test(NAME HlTraceTests COMMAND hl_pipe_check --check-trace)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME HlMutationTargets COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/hl_mutations.py --check)
+set_tests_properties(HlTraceTests HlMutationTargets PROPERTIES LABELS "core")
