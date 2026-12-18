@@ -177,7 +177,25 @@ TEST(Roller, PendingFramingDeferredUntilSealedOrSuperseded) {
     meta["connection_products"]={"BTC-USD","ETH-USD"};meta["routing"]="product-ranges-v2";
     auto newer=capture::LegacyV2FixtureWriter::make(cfg,meta);
     newer->append(record(5000,capture::Kind::Frame,snapshot()));newer->close();
-    EXPECT_NO_THROW({JournalReader superseded(root,"BTC-USD");JournalRecord item;while(superseded.next(item)){} });
+    JournalReader superseded(root,"BTC-USD");
+    JournalRecord item;
+    // Skip the damaged first block, but deliver every intact successor in order.
+    const auto oldRun = scan.header.at("run_id").get<std::string>();
+    for (size_t i = 1; i < scan.index.size(); ++i) {
+        for (uint32_t j = 0; j < scan.index[i].records; ++j) {
+            ASSERT_TRUE(superseded.next(item));
+            EXPECT_EQ(item.pos, (JournalPos{"BTC-USD", oldRun, scan.index[i].ordinal, j}));
+            EXPECT_EQ(item.gapBefore, i == 1 && j == 0);
+        }
+    }
+    ASSERT_TRUE(superseded.next(item));
+    EXPECT_EQ(item.pos.run, "superseding-run");
+    EXPECT_EQ(item.record.payload, snapshot());
+    EXPECT_TRUE(item.gapBefore);
+    // Check before the newer file's EOF overwrites the old file's pending state.
+    EXPECT_FALSE(superseded.pending());
+    EXPECT_EQ(superseded.damaged(), 2u); // corrupt block and missing closing index
+    EXPECT_FALSE(superseded.next(item));
     EXPECT_THROW(capture::scan(QString::fromStdString(path.string())),std::runtime_error);
     // Complete CRC errors are never pending.
     broken=original; broken[scan.index[0].offset+44]^=1; save(path,broken);
@@ -351,13 +369,35 @@ TEST(Roller, DryRunAndEofDoNotInventTime) {
     EXPECT_EQ(roll(o)["days"][0]["grid"]["nearTick"],.01);
 }
 TEST(Roller, BlockingQueueAdmitsAtomicOversizedSnapshot) {
-    QTemporaryDir temp(testpaths::qenv("ROLLER_TEST_ROOT", "/test-XXXXXX")); auto c=deriveGrid(metadata()["product_metadata"],100000).config(temp.path().toStdString());
-    c.maxQueuedLevels=1; c.latenessMs=0;
+    QTemporaryDir temp(testpaths::qenv("ROLLER_TEST_ROOT", "/test-XXXXXX"));
+    ASSERT_TRUE(temp.isValid());
+    auto c = deriveGrid(metadata()["product_metadata"], 100000).config(temp.path().toStdString());
+    c.maxQueuedLevels = 1;
+    c.latenessMs = 0;
+    // Hold the worker at the first minute's publication until the snapshot
+    // encounters the queued update. The wait hook runs under the queue lock.
+    std::promise<void> snapshotWaiting;
+    auto waiting = snapshotWaiting.get_future();
+    c.publisher = [](auto) {};
+    c.beforePublicationForTest = [&](bool) {
+        EXPECT_EQ(waiting.wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    };
+    c.beforeQueueWaitForTest = [&] { snapshotWaiting.set_value(); };
     recording::BookRecorder r(c);
-    r.onSnapshotAt("BTC-USD",Epoch,Epoch,{{true,99999.99,2},{false,100000.01,3}});
-    for(int t=1;t<=10000;++t) r.onUpdatesAt("BTC-USD",Epoch+t,Epoch+t,{{true,99999.99,double(2+t%3)}});
-    r.onTick(Epoch+60'000); r.drain(); EXPECT_EQ(r.stats().invalidations,0);
-    EXPECT_EQ(r.stats().columnsWritten,2);
+    r.onSnapshotAt("BTC-USD", Epoch, Epoch, {{true,99990,2},{false,100010,3}});
+    r.drain();
+    r.onTick(Epoch + 60'000);
+    r.onUpdatesAt("BTC-USD", Epoch + 70'000, Epoch + 70'000, {{false,100002,4}});
+    r.onSnapshotAt("BTC-USD", Epoch + 80'000, Epoch + 80'000, {{true,100019,2},{false,100021,3}});
+    r.drain();
+    r.onTick(Epoch + 120'000);
+    r.drain();
+    EXPECT_EQ(r.stats().invalidations, 0);
+    EXPECT_EQ(r.stats().columnsWritten, 4);
+    const auto rows = recording::Hmc2Store::readRange(c.root, "BTC-USD", "near", 60'000, Epoch + 60'000, Epoch + 120'000);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_DOUBLE_EQ(rows[0].midMin, 99996);   // queued update
+    EXPECT_DOUBLE_EQ(rows[0].midClose, 100020); // both sides of the oversized snapshot
 }
 TEST(Roller, CommitFloorAndCeiling) {
     QTemporaryDir temp(testpaths::qenv("ROLLER_TEST_ROOT", "/test-XXXXXX")); auto c=deriveGrid(metadata()["product_metadata"],100000).config(temp.path().toStdString());
