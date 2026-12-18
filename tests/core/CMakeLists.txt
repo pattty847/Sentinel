@@ -92,6 +92,9 @@ set_tests_properties(PriceDisplayUnitTests PROPERTIES LABELS "core")
 add_executable(flow_chunk_diff EXCLUDE_FROM_ALL flow_chunk_diff.cpp)
 target_link_libraries(flow_chunk_diff PRIVATE sentinel_core)
 
+add_executable(flow_idgap_audit EXCLUDE_FROM_ALL flow_idgap_audit.cpp)
+target_link_libraries(flow_idgap_audit PRIVATE sentinel_core)
+
 add_executable(flow_grid_check EXCLUDE_FROM_ALL flow_grid_check.cpp)
 target_link_libraries(flow_grid_check PRIVATE sentinel_core)
 
