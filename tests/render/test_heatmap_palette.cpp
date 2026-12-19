@@ -13,6 +13,51 @@
 
 namespace {
 using namespace heatmap::gpu;
+TEST(HeatmapPalette, BuiltInsFadeToTheChartOnBothSides) {
+    for (const auto name : {"Electric", "Fire", "Ocean", "Monochrome", "Matrix"}) {
+        SCOPED_TRACE(name);
+        const auto g = presetGradients(name).value();
+        const auto pixels = paletteTexels(g);
+        const auto opaque = paletteTexels({g.bid, g.ask, g.gamma});
+        for (int base : {0, 256}) {
+            SCOPED_TRACE(base);
+            const auto &first = (base ? g.ask : g.bid)[1];
+            ASSERT_EQ(pixels[4 * base + 3], 0);
+            EXPECT_EQ(pixels[4 * (base + 255) + 3], 255);
+            for (int i = base; i < base + 256; ++i) {
+                SCOPED_TRACE(i);
+                const int offset = i * 4;
+                const float x = (2 * i - (base ? 511 : 0)) / 511.0f;
+                const float fraction = std::pow(x, g.gamma) / first.position;
+                if (fraction >= 1) {
+                    for (int c = 0; c < 4; ++c) EXPECT_EQ(pixels[offset + c], opaque[offset + c]);
+                    continue;
+                }
+                const int alpha = pixels[offset + 3];
+                EXPECT_NEAR(alpha, fraction * 255, 0.501);
+                EXPECT_EQ(pixels[offset], first.r);
+                EXPECT_EQ(pixels[offset + 1], first.g);
+                EXPECT_EQ(pixels[offset + 2], first.b);
+                for (int c = 0; c < 3; ++c)
+                    EXPECT_NEAR(pixels[offset + c] * alpha / 255.0, opaque[offset + c], 1.2);
+            }
+        }
+    }
+}
+
+TEST(HeatmapPalette, CustomBlackAndLegacyGradientsStayOpaque) {
+    heatmap::HeatmapChartSettings settings;
+    settings.palettePreset = "Custom";
+    const auto custom = paletteTexels(gradientsFor(settings));
+    const auto legacy = paletteTexels(legacyDefaultGradients());
+    for (int i = 0; i < kPaletteWidth; ++i) {
+        EXPECT_EQ(custom[4 * i + 3], 255);
+        EXPECT_EQ(legacy[4 * i + 3], 255);
+    }
+    for (int base : {0, 256})
+        for (int c = 0; c < 3; ++c) EXPECT_EQ(custom[4 * base + c], 0);
+}
+
 TEST(HeatmapPalette, RecordingFloorSelectsProductDisplayOctave) {
     const double base = recording::SizeScale{}.floor;
     const std::array<std::pair<const char *, double>, 7> products{{

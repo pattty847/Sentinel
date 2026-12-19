@@ -31,6 +31,7 @@ struct PaletteStop {
 struct PaletteGradients {
     std::vector<PaletteStop> bid, ask;
     float gamma = 2.0f; // curve applied to the gradient position
+    bool fadeFromTransparent = false; // built-ins fade their first colour over the chart
 };
 // Legacy tone mapping of a code's magnitude (heatmap.gamma/contrast/shader_floor).
 struct PaletteTone {
@@ -52,7 +53,7 @@ std::optional<PaletteGradients> presetGradients(std::string_view name);
 // as the legacy renderer's default; #RRGGBBAA alpha is ignored). An unknown
 // preset or an unparsable custom gradient falls back to Electric.
 PaletteGradients gradientsFor(const HeatmapChartSettings &settings);
-// The palette image (as the legacy renderer built it).
+// Straight RGBA. The shader premultiplies after sampling.
 PaletteTexels paletteTexels(const PaletteGradients &gradients);
 std::shared_ptr<const HeatmapPalette> makePalette(const PaletteGradients &gradients, PaletteTone tone);
 // Code normalization of the recording palette: [loCode, loCode + range] maps to
