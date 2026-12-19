@@ -34,7 +34,8 @@ class Chart:
         self.disconnected = False
         self.due = float("inf")
         self.source_end = 0
-        self.last_gap = None
+        self.last_gap = set()
+        self.close_deadlines = set()
         self.periods = {}
 
     def select(self, generation, ms):
@@ -43,7 +44,8 @@ class Chart:
         self.generation, self.ms = generation, ms
         self.history = "Loading…"
         self.failures = self.source_end = 0
-        self.last_gap = None
+        self.last_gap = set()
+        self.close_deadlines = set()
         self.changed.set()
 
     def status(self):
@@ -75,16 +77,20 @@ class Chart:
         self.periods = page["periods"]
         bars = roll(page, self.ms)
         self.publish(self.generation, bars=bars)
-        self.history = f"{label} · source {utc(page['source'])} · checked {utc(page['asof'])}"
+        self.history = f"{label} snapshot · source {utc(page['source'])} · checked {utc(page['asof'])}"
         if page["holes"]:
             self.history += " · gaps / unknown hours"
         if self.ms == FOUR:
-            self.history += " · 60d · Yahoo volume may differ from daily · extended volume may be missing or zero"
+            self.history += " · 60d · close and volume may differ from daily · extended volume may be missing or zero"
         self.status()
+
+    def next_close(self, now):
+        self.close_deadlines = {t for t in self.close_deadlines if t > now}
+        return min(self.close_deadlines, default=float("inf"))
 
     def schedule_failure(self, now):
         # Exhaust a finite retry budget. After that, require a new quote,
-        # a reconnect or an explicit selection to resume history requests.
+        # a known session deadline, a reconnect or an explicit selection.
         delays = (5, 30, 300, 900, 3600)
         self.source_end = 0
         self.due = float("inf")
@@ -93,6 +99,7 @@ class Chart:
             self.failures += 1
         else:
             self.source_end = now + delays[-1]
+        self.due = min(self.due, self.next_close(now))
 
     def schedule_correction(self, page, now):
         self.failures = 0
@@ -104,13 +111,18 @@ class Chart:
                 self.due = end + 3
             self.source_end = max(end, int(now // 900 + 1) * 900)
         else:
-            closes = [end for day in page["periods"].values() for start, end, kind in day
-                      if kind == "regular" and end > now]
-            if closes:
-                self.due = min(closes) + 3
+            # Retain announced deadlines even when currentTradingPeriod rolls
+            # forward before the late closing print. Only regular 1d bars feed OHLC.
+            for day in page["periods"].values():
+                for _, end, kind in day:
+                    if kind == "regular":
+                        self.close_deadlines.update((end + 3, end + 900))
+                    elif kind == "post":
+                        self.close_deadlines.add(end)
+            self.due = self.next_close(now)
             self.source_end = max(page["rows"][-1][1], int(now) + 900)
-        gap = tuple(page["missing"]) if self.ms == FOUR else ()
-        if gap and gap != self.last_gap:
+        gap = set(page["missing"]) if self.ms == FOUR else set()
+        if gap - self.last_gap:
             self.due = min(self.due, now + 15)
         self.last_gap = gap
 

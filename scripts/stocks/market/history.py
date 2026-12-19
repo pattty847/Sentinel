@@ -59,6 +59,7 @@ def parse(data, intraday):
     fields = data["indicators"]["quote"][0]
     times = data.get("timestamp", [])
     rows = {}
+    malformed = False
     missing = set()
     now = int(time.time())
     source = 0
@@ -71,14 +72,13 @@ def parse(data, intraday):
                     not segment or (stamp - segment[0]) % 900):
                 continue
             if not segment or (stamp - segment[0]) % 900:
-                missing.add(stamp)
+                malformed = True
                 continue
         values = [fields[k][i] for k in ("open", "high", "low", "close", "volume")]
         o, h, low, c, v = values
         if (not all(isinstance(x, (int, float)) and math.isfinite(x) for x in values)
                 or not 0 < low <= min(o, c) <= max(o, c) <= h or v < 0):
-            if not intraday:
-                missing.add(stamp)
+            malformed = True
             continue
         source = max(source, stamp)
         if intraday:
@@ -89,11 +89,14 @@ def parse(data, intraday):
         rows[stamp] = [stamp, end, *values]
     if intraday:
         for segments in periods.values():
-            for start, end, _ in segments:
+            for start, end, kind in segments:
+                # Quiet extended sessions need not have trades in every slot.
+                if kind != "regular":
+                    continue
                 missing.update(t for t in range(start, min(end, now), 900)
                                if min(t + 900, end) <= now and t not in rows)
     splits = {str(s["date"]): s["splitRatio"] for s in data.get("events", {}).get("splits", {}).values()}
-    return dict(rows=sorted(rows.values()), periods=periods, holes=bool(missing),
+    return dict(rows=sorted(rows.values()), periods=periods, holes=malformed or bool(missing),
                 missing=sorted(missing), splits=splits,
                 asof=now, source=source)
 

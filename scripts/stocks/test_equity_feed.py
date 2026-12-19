@@ -32,7 +32,7 @@ class History(unittest.TestCase):
         self.assertEqual(bars[1][-1], 28)
         self.assertEqual(bars[1][1], stamp("2026-11-27", "13:00") * 1000)
         self.assertEqual(bars[2][0], bars[1][1])
-        self.assertTrue(page["holes"])
+        self.assertFalse(page["holes"])
         self.assertEqual(page["rows"][0][1] - page["rows"][0][0], 900)
 
     def test_dst_and_regular_stub(self):
@@ -47,8 +47,10 @@ class History(unittest.TestCase):
         data = fixture()
         data["meta"].pop("tradingPeriods")
         self.assertFalse(feed.parse(data, True)["rows"])
+        self.assertTrue(feed.parse(data, True)["holes"])
         data = fixture()
         data["indicators"]["quote"][0]["open"][1] = None
+        self.assertTrue(feed.parse(data, True)["holes"])
         self.assertEqual(feed.parse(data, True)["rows"][0][1], stamp("2026-11-27", "09:15"))
 
     def test_calendar(self):
@@ -258,6 +260,7 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
                 chart.schedule_correction(page, now)
                 self.assertEqual(chart.due, now + 15 if i == 0 else float("inf"))
             chart.display(page, "Cached")
+            self.assertIn("close", chart.history)
             self.assertIn("volume", chart.history)
             self.assertIn("daily", chart.history)
 
@@ -279,21 +282,81 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
         chart.schedule_failure(now)
         self.assertEqual(chart.due, now + 5)
 
-    def test_bounded_correction(self):
+    def test_only_new_regular_gaps_retry(self):
         import equity_feed
-        page = feed.parse(fixture(), True)
+        from unittest.mock import patch
         chart = equity_feed.Chart(None, "AAPL")
         chart.select(1, feed.FOUR)
-        now = page["rows"][-1][1] + 1
-        chart.schedule_correction(page, now)
-        self.assertEqual(chart.due, now + 15)
-        chart.due = float("inf")
-        chart.schedule_correction(page, now + 15)
+        now = stamp("2026-11-27", "21:00")
+        with patch.object(feed.time, "time", return_value=now):
+            for skipped, retry in [((), False), ((3, 5), True), ((5,), False),
+                                   ((5, 7), True), ((5, 7), False), ((), False)]:
+                data = fixture()
+                for index in reversed(skipped):
+                    data["timestamp"].pop(index)
+                    for series in data["indicators"]["quote"][0].values():
+                        series.pop(index)
+                page = feed.parse(data, True)
+                self.assertEqual(page["holes"], bool(skipped))
+                self.assertEqual(len(page["rows"]), len(data["timestamp"]))
+                chart.schedule_correction(page, now)
+                self.assertEqual(chart.due, now + 15 if retry else float("inf"))
+
+    def test_friday_close_corrections_without_quotes(self):
+        import equity_feed
+        from unittest.mock import patch
+        for day, end in [("2026-11-27", "13:00"), ("2026-12-18", "16:00")]:
+            close = stamp(day, end)
+            post = stamp(day, "20:00")
+            for ms in (feed.DAY, 7 * feed.DAY, 30 * feed.DAY):
+                output = []
+                chart = equity_feed.Chart(None, "SPY", lambda gen, **msg: output.append(msg))
+                chart.select(1, ms)
+                data = fixture(day, end)
+                friday = stamp(day, "09:30")
+                data["timestamp"] = [friday - 2 * 86400, friday]
+                fields = data["indicators"]["quote"][0]
+                for key in fields:
+                    fields[key] = fields[key][:2]
+                for now, due in [(close - 60, close + 3), (close + 3, close + 900),
+                                 (close + 900, post), (post, float("inf"))]:
+                    if now >= close + 114:
+                        fields["close"][-1], fields["volume"][-1] = 12, 42
+                        # The provider may already have rolled its current schedule.
+                        data["meta"]["tradingPeriods"] = {}
+                    with patch.object(feed.time, "time", return_value=now):
+                        page = feed.parse(data, False)
+                        chart.display(page, "Regular")
+                        chart.schedule_correction(page, now)
+                    self.assertEqual(chart.due, due)
+                    prior = 0 if ms == feed.DAY else 2
+                    self.assertEqual(output[-2]["bars"][-1][-2:],
+                                     [12, prior + 42] if now >= close + 114 else [11, prior + 2])
+                self.assertIn("snapshot", chart.history)
+
+    def test_backoff_does_not_skip_known_close(self):
+        import equity_feed
+        chart = equity_feed.Chart(None, "SPY")
+        chart.select(1, feed.DAY)
+        close = stamp("2026-11-27", "13:00")
+        chart.schedule_correction(feed.parse(fixture(), False), close - 60)
+        chart.schedule_failure(close - 1)
+        self.assertEqual(chart.due, close + 3)
+        chart.schedule_failure(close + 3)
+        self.assertEqual(chart.due, close + 33)
+
+    def test_no_post_deadline_without_vendor_hours(self):
+        import equity_feed
+        chart = equity_feed.Chart(None, "SPY")
+        chart.select(1, feed.DAY)
+        data = fixture()
+        del data["meta"]["tradingPeriods"]["post"]
+        page = feed.parse(data, False)
+        close = stamp("2026-11-27", "13:00")
+        chart.schedule_correction(page, close + 1)
+        self.assertEqual(chart.due, close + 3)
+        chart.schedule_correction(page, close + 900)
         self.assertEqual(chart.due, float("inf"))
-        chart.select(2, feed.DAY)
-        page["holes"] = False
-        chart.schedule_correction(page, stamp("2026-11-27", "12:59"))
-        self.assertEqual(chart.due, stamp("2026-11-27", "13:00") + 3)
 
     async def test_socket_renewal_and_teardown(self):
         import asyncio
