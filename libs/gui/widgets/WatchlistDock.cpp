@@ -83,6 +83,12 @@ WatchlistDock::WatchlistDock(QWidget* parent)
     loadPreset(index);
 }
 
+QVector<QPair<QString, QString>> WatchlistDock::cryptoPresets() {
+    return {{"BTC-USD", "Bitcoin"}, {"ETH-USD", "Ethereum"}, {"SOL-USD", "Solana"},
+            {"DOGE-USD", "Dogecoin"}, {"PEPE-USD", "Pepe"}, {"AVAX-USD", "Avalanche"},
+            {"FARTCOIN-USD", "Fartcoin"}};
+}
+
 void WatchlistDock::initPresets() {
     auto make = [](const QString& name, AssetType type,
                    QVector<QPair<QString, QString>> symbols) -> WatchlistPreset {
@@ -90,11 +96,7 @@ void WatchlistDock::initPresets() {
     };
     m_presets = {
         // Navigation suggestions from configured/captured products. They are not a recording catalog.
-        make("Crypto", AssetType::Crypto, {
-            {"BTC-USD", "Bitcoin"}, {"ETH-USD", "Ethereum"}, {"SOL-USD", "Solana"},
-            {"DOGE-USD", "Dogecoin"}, {"PEPE-USD", "Pepe"},
-            {"AVAX-USD", "Avalanche"}, {"FARTCOIN-USD", "Fartcoin"},
-        }),
+        make("Crypto", AssetType::Crypto, cryptoPresets()),
         make("Pinned", AssetType::Crypto, {}),
         make("Major Indices", AssetType::Stock, {
             {"SPY", "S&P 500 ETF"}, {"QQQ", "NASDAQ 100 ETF"}, {"DIA", "Dow Jones ETF"},
@@ -146,7 +148,7 @@ void WatchlistDock::buildUi() {
     m_presetCombo = new QComboBox(m_contentWidget);
     m_presetCombo->setObjectName("watchPreset");
     for (const auto& preset : m_presets) m_presetCombo->addItem(preset.name);
-    m_presetCombo->setToolTip("Choose a crypto rail or a stock research list");
+    m_presetCombo->setToolTip("Choose a crypto or equity watchlist");
     top->addWidget(m_presetCombo, 1);
     m_pinButton = new QToolButton(m_contentWidget);
     m_pinButton->setObjectName("watchPin");

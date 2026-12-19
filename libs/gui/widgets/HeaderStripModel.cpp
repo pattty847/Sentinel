@@ -1,3 +1,5 @@
+#include "WatchlistDock.hpp"
+#include "config/GuiConfigStore.hpp"
 #include "datasources/EquityFeed.hpp"
 #include <QFutureWatcher>
 #include <QDir>
@@ -173,10 +175,13 @@ void HeaderStripModel::lookup(const QString& text) {
     const auto query = text.trimmed().toUpper().left(64);
     m_matches.clear();
     if (!query.isEmpty()) {
-        const QPair<QString, QString> local[] = {
-            {"BTC-USD", "Bitcoin"}, {"ETH-USD", "Ethereum"}, {"SOL-USD", "Solana"},
-            {"DOGE-USD", "Dogecoin"}, {"PEPE-USD", "Pepe"}, {"AVAX-USD", "Avalanche"},
-            {"FARTCOIN-USD", "Fartcoin"}};
+        auto local = WatchlistDock::cryptoPresets();
+        for (const auto& configured : GuiConfigStore::instance().serverConfig().defaultSymbols) {
+            const auto pair = QString::fromStdString(configured).trimmed().toUpper();
+            if (pair.contains('-') && std::none_of(local.begin(), local.end(),
+                    [&](const auto& row) { return row.first == pair; }))
+                local.append({pair, {}});
+        }
         for (const auto& [pair, name] : local)
             if (pair.contains(query) || name.contains(query, Qt::CaseInsensitive))
                 m_matches << QVariantMap{{"symbol", pair}, {"name", name}, {"venue", "Crypto"}};
@@ -205,7 +210,7 @@ void HeaderStripModel::lookup(const QString& text) {
                 }
                 emit matchesChanged();
             });
-            watcher->setFuture(lookupEquities(query));
+            watcher->setFuture(searchProvider ? searchProvider(query) : lookupEquities(query));
         });
     }
     emit matchesChanged();

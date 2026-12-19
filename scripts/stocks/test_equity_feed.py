@@ -179,6 +179,58 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
                     proc.kill()
                     await proc.wait()
 
+    async def test_failed_refresh_keeps_cached_asof_and_backs_off(self):
+        import asyncio
+        import equity_feed
+        from unittest.mock import patch
+        failures = asyncio.Event()
+        output = []
+
+        def publish(generation, **payload):
+            output.append(payload)
+            if "refresh failed" in payload.get("status", ""):
+                failures.set()
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(equity_feed, "refresh", side_effect=TimeoutError):
+            root = Path(tmp)
+            feed.refresh(root, "AAPL", False, lambda *args: fixture())
+            chart = equity_feed.Chart(root, "AAPL", publish)
+            chart.select(1, feed.DAY)
+            task = asyncio.create_task(chart.history_loop())
+            try:
+                await asyncio.wait_for(failures.wait(), 5)
+                self.assertTrue(output[0]["bars"])
+                self.assertIn("Cached", output[-1]["status"])
+                self.assertIn("source", output[-1]["status"])
+                self.assertEqual(chart.failures, 1)
+                self.assertEqual(len(chart.requests), 1)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    def test_tail_correction_and_split_quarantine(self):
+        calls = []
+        data = fixture()
+
+        def fetch(symbol, grain, period):
+            calls.append(period)
+            if len(calls) == 4:
+                raise TimeoutError()
+            return data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            feed.refresh(root, "AAPL", False, fetch)
+            data["indicators"]["quote"][0]["close"][-1] = 10
+            page = feed.refresh(root, "AAPL", False, fetch)
+            self.assertEqual(feed.roll(page, 30 * feed.DAY)[-1][5], 10)
+            data["events"] = {"splits": {"1": {"date": data["timestamp"][0], "splitRatio": "2:1"}}}
+            with self.assertRaises(TimeoutError):
+                feed.refresh(root, "AAPL", False, fetch)
+            self.assertIsNone(feed.cached(root, "AAPL", False))
+            self.assertEqual(calls, ["10y", "1mo", "1mo", "10y"])
+
     def test_bounded_correction(self):
         import equity_feed
         page = feed.parse(fixture(), True)

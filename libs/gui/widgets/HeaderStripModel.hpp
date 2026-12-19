@@ -20,6 +20,8 @@
 #include "models/ChartHeaderRules.hpp"
 #include "models/LiquidityRangeScale.hpp"
 #include <QObject>
+#include <QFuture>
+#include <functional>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
@@ -100,6 +102,7 @@ public:
         emit waitingChanged();
     }
     bool equity() const { return m_equity; }
+    std::function<QFuture<QVariantList>(QString)> searchProvider;
     Q_INVOKABLE void lookup(const QString& text);
     bool searchOpen() const { return m_searchOpen; }
     // Opens the field, focused with its text selected (the quick-search command).

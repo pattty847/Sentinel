@@ -628,7 +628,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         }
         // The line does not cross a span that was never fetched.
         const auto joined = [&](int i) {
-            const qint64 from = drawBars[size_t(i)].timeStartMs + m_timeframeMs, to = drawBars[size_t(i) + 1].timeStartMs;
+            const auto& bar = drawBars[size_t(i)];
+            const qint64 from = explicitEnds ? bar.timeEndMs : bar.timeStartMs + m_timeframeMs;
+            const qint64 to = drawBars[size_t(i) + 1].timeStartMs;
             return from >= to || coverage.coversRange(from, to);
         };
         int segCount = 0;

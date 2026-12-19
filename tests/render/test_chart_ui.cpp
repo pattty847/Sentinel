@@ -1,3 +1,4 @@
+#include <QPromise>
 // Labels and the liquidity range on the GPU main chart, plus the chart
 // UI follow-ups (owner request 2026-10-02): the header strip adapts to the chart's
 // layers, the chart settings menu and dialog Chart tab round-trip their settings.
@@ -2138,6 +2139,32 @@ TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
 
 // The search field: the symbol button opens it focused with its text selected; Enter
 // submits the trimmed upper-case text; Escape closes it without submitting.
+TEST(ChartHeader, OldLookupCannotReplaceTheCurrentMarketList) {
+    HeaderStripModel model;
+    QPromise<QVariantList> old, current;
+    QStringList requests;
+    model.searchProvider = [&](const QString& text) {
+        requests << text;
+        return text == "BTC" ? old.future() : current.future();
+    };
+    model.openSearch();
+    model.lookup("b");
+    model.lookup("btc");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !requests.empty(); }, kHangMs));
+    EXPECT_EQ(requests, QStringList{"BTC"});
+    model.lookup("eth");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return requests.size() == 2; }, kHangMs));
+    current.addResult(QVariantList{QVariantMap{{"symbol", "EQ:ETH"}, {"name", "ETF"}}});
+    current.finish();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return model.matches().size() == 2; }, kHangMs));
+    old.addResult(QVariantList{QVariantMap{{"symbol", "EQ:BTC"}}});
+    old.finish();
+    QCoreApplication::sendPostedEvents();
+    ASSERT_EQ(model.matches().size(), 2);
+    EXPECT_EQ(model.matches()[0].toMap()["symbol"].toString(), "ETH-USD");
+    EXPECT_EQ(model.matches()[1].toMap()["name"].toString(), "ETF");
+}
+
 TEST(ChartHeader, BareCoinRequiresAnExplicitMarket) {
     StripView strip(1146);
     strip.activate();
