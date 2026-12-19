@@ -1,8 +1,7 @@
 # Sentinel Python Scripts
 
-One-shot data backends for the Sentinel terminal (and anything else that needs market data).
-All scripts are designed to be called as subprocesses — they print a tagged line to stdout and exit.
-No servers, no daemons, no persistent state required.
+The stock research and SEC helpers run on demand. The main chart keeps one equity
+subprocess open while an equity is selected.
 
 ## Setup
 
@@ -15,6 +14,24 @@ uv sync
 That's it. `uv run python <script>` will auto-activate the venv from `pyproject.toml` here.
 
 ---
+
+## Equity chart
+
+Enter a ticker such as `AAPL`, `SPY` or `BRK.B` in chart search. The GUI runs
+`scripts/.venv/bin/python stocks/equity_feed.py TICKER INTERVAL_MS CACHE_DIR`
+from this directory. For an equities-only worktree without the sibling Edgar project,
+`uv sync --frozen --no-install-package copetech-edgar` installs the feed dependencies.
+
+The adapter imports matching CopeNet cache files from `~/.copenet/market` once per
+missing file. It refreshes its own copy under the application cache in `equities/yahoo`.
+15m (default) rolls up 5m, 1h is native, and 4h rolls up hours. Intraday includes extended
+hours. Split-adjusted daily bars supply 1D, Monday-based 1W and calendar 1M. The 1s
+view collects observed quotes only while selected. Volume uses observed increases in
+cumulative volume. Missing seconds stay blank. Quotes may be delayed or sparse.
+
+Each stdout line is JSON with one of `bars` (snapshot), `quote` (forming row), or
+`status` (text). A row is `[UTC start ms, open, high, low, close, volume]`.
+Run `cd stocks && ../.venv/bin/python -m unittest test_equity_feed` for offline checks.
 
 ## 1. Stock Candles — `stocks/fetch_daily_ohlcv.py`
 

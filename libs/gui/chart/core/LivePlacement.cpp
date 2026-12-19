@@ -2,6 +2,7 @@
 // preserve direct forwarding and teardown order. Trade seeding compares UTF-8,
 // independently of the shell last-trade comparison using Latin-1.
 #include "chart/core/LivePlacement.hpp"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/LiveEdge.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "servermodel/RecordingCodec.hpp"
@@ -58,7 +59,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
       !controller_.viewPtr()->isAutoScrollEnabled() || controller_.viewPtr()->isDragging())
     return;
   const int64_t tf = controller_.session().timeframeMs;
-  if (tf < LiveEdge::kMinuteMs) openEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
+  if (tf < LiveEdge::kMinuteMs || instrument::candlesOnly(controller_.session().symbol)) openEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
   if (openEnd <= 0 || tf <= 0) return;
   const int64_t start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   const int64_t span = end - start;
@@ -235,8 +236,20 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
 // candle state and no "asked" price: the frame reads it from the buffer
 // (ChartViewController::linePrice) and the shell compares it with the drawn one.
 void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
-  if (symbol == controller_.session().symbol && timeframeMs == controller_.session().timeframeMs)
-    emit lineMayMove();
+  auto& session = controller_.session();
+  if (symbol != session.symbol || timeframeMs != session.timeframeMs) return;
+  if (instrument::candlesOnly(symbol)) {
+    const auto* source = controller_.priceFitter().candleSource();
+    CandleBar bar;
+    if (!source || !source->newestBar(symbol, timeframeMs, bar)) return;
+    const bool first = session.candleEndMs == 0;
+    session.candleEndMs = bar.timeEndMs;
+    session.tradePrice = bar.close;
+    seedGpuViewport(bar.close, bar.close);
+    if (first) placeAtLive(true);
+    else followGpuLiveTo(bar.timeEndMs);
+  }
+  emit lineMayMove();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

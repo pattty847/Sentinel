@@ -357,3 +357,11 @@ TEST_P(LiveEdgeTest, PristineProvisionalTimeDoesNotExpressChosenColumns) {
 
 INSTANTIATE_TEST_SUITE_P(SubMinute, LiveEdgeTest, testing::Values(100LL, 1000LL));
 } // namespace
+
+TEST(LiveEdge, EquityUsesLastCandleEvenWhenExchangeIsClosed) {
+    chart::ChartSession session;
+    Environment env;
+    session.setSymbol("EQ:AAPL");
+    session.candleEndMs = 120000;
+    EXPECT_EQ(chart::LiveEdge::endMs(session, env, 60000), 120000);
+}

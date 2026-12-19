@@ -8,7 +8,8 @@ import "."
 Item {
     id: root
     property string symbol: "BTC-USD"
-    property string venue: ""
+    readonly property bool candlesOnly: symbol.startsWith("EQ:")
+    property string venue: candlesOnly ? "OHLC" : ""
     property var timeframes: [100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000]
     property var unavailableTimeframes: []   // listed, disabled: the server does not serve them
     property real timeframeMs: 60000
@@ -57,6 +58,8 @@ Item {
     signal settingsRequested(Item anchor)
 
     function timeframeLabel(ms) {
+        if (ms === 604800000) return "1W"
+        if (ms === 2592000000) return "1M"
         if (ms < 1000) return ms + "ms"
         if (ms < 60000) return ms / 1000 + "s"
         if (ms < 3600000) return ms / 60000 + "m"
@@ -128,7 +131,7 @@ Item {
                     id: symbolBtn
                     objectName: "headerSymbol"
                     visible: !root.searchOpen
-                    icon: "search"; text: root.symbol; strong: true; tag: root.venue
+                    icon: "search"; text: root.candlesOnly ? root.symbol.slice(3) : root.symbol; strong: true; tag: root.venue
                     tip: root.symbolTip
                     accessibleName: "Chart symbol"
                     forceState: root.labForce.symbol || ""
@@ -170,7 +173,7 @@ Item {
                     Text {
                         visible: field.text.length === 0
                         x: field.x; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: -1
-                        text: "Search symbol"
+                        text: "Ticker or pair · AAPL, BTC-USD"
                         color: HeaderTokens.text3
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.symbolPx
                         renderType: Text.NativeRendering
@@ -226,14 +229,14 @@ Item {
                 id: layers
                 spacing: HeaderTokens.gap
                 enabled: root.chartAttached
-                HButton { objectName: "headerCandles"; segment: true; layerIcon: root.candlesIcon; tip: "Candles"; accessibleName: "Candles"; checked: root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
+                HButton { objectName: "headerCandles"; segment: true; layerIcon: root.candlesIcon; tip: "Candles"; accessibleName: "Candles"; enabled: !root.candlesOnly; checked: root.candlesOnly || root.candles; forceState: root.labForce.candles || ""; onClicked: root.candlesToggled(!root.candles) }
                 LayerMenu { objectName: "headerCandlesMenu"; which: "candles"; tip: root.candlesMenuTip; accessibleName: "Candle options"; forceState: root.labForce.candlesMenu || "" }
-                HButton { objectName: "headerHeatmap"; segment: true; layerIcon: "heatmap"; tip: "Heatmap"; accessibleName: "Heatmap"; checked: root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
-                LayerMenu { objectName: "headerHeatmapMenu"; which: "heatmap"; tip: root.heatmapMenuTip; accessibleName: "Heatmap options"; warnMark: root.tickWarning.length > 0; forceState: root.labForce.heatmapMenu || "" }
-                HButton { objectName: "headerFootprint"; segment: true; layerIcon: "footprint"; tip: "Footprint"; accessibleName: "Footprint"; checked: root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
-                LayerMenu { objectName: "headerFootprintMenu"; which: "footprint"; tip: root.footprintMenuTip; accessibleName: "Footprint options"; forceState: root.labForce.footprintMenu || "" }
-                HButton { objectName: "headerProfiles"; segment: true; layerIcon: "mp"; tip: "Market profile from the trade feed (TPO and volume)"; accessibleName: "MP"; checked: root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
-                LayerMenu { objectName: "headerProfileMenu"; which: "profile"; tip: root.profileTip; accessibleName: "Market profile options"; forceState: root.labForce.profileMenu || "" }
+                HButton { objectName: "headerHeatmap"; enabled: !root.candlesOnly; segment: true; layerIcon: "heatmap"; tip: "Heatmap"; accessibleName: "Heatmap"; checked: !root.candlesOnly && root.heatmap; forceState: root.labForce.heatmap || ""; onClicked: root.heatmapToggled(!root.heatmap) }
+                LayerMenu { objectName: "headerHeatmapMenu"; enabled: !root.candlesOnly; which: "heatmap"; tip: root.heatmapMenuTip; accessibleName: "Heatmap options"; warnMark: root.tickWarning.length > 0; forceState: root.labForce.heatmapMenu || "" }
+                HButton { objectName: "headerFootprint"; enabled: !root.candlesOnly; segment: true; layerIcon: "footprint"; tip: "Footprint"; accessibleName: "Footprint"; checked: !root.candlesOnly && root.footprint; forceState: root.labForce.footprint || ""; onClicked: root.footprintToggled(!root.footprint) }
+                LayerMenu { objectName: "headerFootprintMenu"; enabled: !root.candlesOnly; which: "footprint"; tip: root.footprintMenuTip; accessibleName: "Footprint options"; forceState: root.labForce.footprintMenu || "" }
+                HButton { objectName: "headerProfiles"; enabled: !root.candlesOnly; segment: true; layerIcon: "mp"; tip: "Market profile from the trade feed (TPO and volume)"; accessibleName: "MP"; checked: !root.candlesOnly && root.profiles; forceState: root.labForce.profiles || ""; onClicked: root.profilesToggled(!root.profiles) }
+                LayerMenu { objectName: "headerProfileMenu"; enabled: !root.candlesOnly; which: "profile"; tip: root.profileTip; accessibleName: "Market profile options"; forceState: root.labForce.profileMenu || "" }
             }
             HDivider {}
             component TfRow: Row {

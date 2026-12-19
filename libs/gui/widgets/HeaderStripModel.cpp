@@ -174,6 +174,8 @@ void HeaderStripModel::closeSearch() {
 
 // ------------------------------------------------------------------ timeframes
 QString HeaderStripModel::timeframeLabel(int64_t ms) {
+    if (ms == 604800000) return QStringLiteral("1W");
+    if (ms == 2592000000LL) return QStringLiteral("1M");
     if (ms < 1000) return QString::number(ms) + "ms";
     if (ms < 60000) return QString::number(ms / 1000) + "s";
     if (ms < 3600000) return QString::number(ms / 60000) + "m";
@@ -183,7 +185,7 @@ QString HeaderStripModel::timeframeLabel(int64_t ms) {
 
 QVariantList HeaderStripModel::timeframes() const {
     QVariantList list;
-    for (const int64_t ms : kTimeframesMs) list << qreal(ms);
+    for (const int64_t ms : m_choices) list << qreal(ms);
     return list;
 }
 
@@ -193,22 +195,27 @@ bool HeaderStripModel::timeframeAvailable(int64_t ms) const {
 
 QVariantList HeaderStripModel::unavailableTimeframes() const {
     QVariantList list;
-    for (const int64_t ms : kTimeframesMs)
+    for (const int64_t ms : m_choices)
         if (!timeframeAvailable(ms)) list << qreal(ms);
     return list;
 }
 
 void HeaderStripModel::setTimeframeMs(int64_t ms) {
-    if (ms == m_timeframeMs || std::find(std::begin(kTimeframesMs), std::end(kTimeframesMs), ms) == std::end(kTimeframesMs))
+    if (ms == m_timeframeMs || std::find(m_choices.begin(), m_choices.end(), ms) == m_choices.end())
         return;
     m_timeframeMs = ms;
     emit timeframesChanged();
 }
 
-void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs) {
+void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs, bool providerOnly) {
+    const auto choices = providerOnly ? servedTimeframesMs : std::vector<int64_t>(std::begin(kTimeframesMs), std::end(kTimeframesMs));
+    if (choices != m_choices) {
+        m_choices = choices;
+        rebuildTimeframes();
+    }
     m_served = servedTimeframesMs;
     if (!timeframeAvailable(m_timeframeMs))
-        for (const int64_t ms : kTimeframesMs)
+        for (const int64_t ms : m_choices)
             if (timeframeAvailable(ms)) {
                 m_timeframeMs = ms;
                 break;
@@ -219,7 +226,7 @@ void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &served
 void HeaderStripModel::selectTimeframe(qreal value) {
     const auto ms = int64_t(value);
     if (!m_chartAttached || ms == m_timeframeMs || !timeframeAvailable(ms) ||
-        std::find(std::begin(kTimeframesMs), std::end(kTimeframesMs), ms) == std::end(kTimeframesMs))
+        std::find(m_choices.begin(), m_choices.end(), ms) == m_choices.end())
         return;
     m_timeframeMs = ms;
     emit timeframesChanged();
@@ -562,13 +569,8 @@ void HeaderStripModel::buildControlsMenu() {
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");
-    for (const int64_t ms : kTimeframesMs) {
-        QAction *action = m_timeframesMenu->addAction(timeframeLabel(ms));
-        action->setObjectName("controlsTimeframe");
-        action->setData(qlonglong(ms));
-        action->setCheckable(true);
-        connect(action, &QAction::triggered, this, [this, ms] { selectTimeframe(qreal(ms)); });
-    }
+    m_choices.assign(std::begin(kTimeframesMs), std::end(kTimeframesMs));
+    rebuildTimeframes();
     // The candle styles: also the Candles layer menu's entries (shared actions).
     m_stylesMenu = menuNamed(m_controlsMenu, "Candle style", "controlsCandleStyles");
     auto *styles = new QActionGroup(m_stylesMenu);
@@ -1052,4 +1054,15 @@ void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {
     m_profiles = enabled; m_profileMeasure = measure;
     refreshControlsMenu();
     emit profilesChanged();
+}
+
+void HeaderStripModel::rebuildTimeframes() {
+    m_timeframesMenu->clear();
+    for (const int64_t ms : m_choices) {
+        QAction *action = m_timeframesMenu->addAction(timeframeLabel(ms));
+        action->setObjectName("controlsTimeframe");
+        action->setData(qlonglong(ms));
+        action->setCheckable(true);
+        connect(action, &QAction::triggered, this, [this, ms] { selectTimeframe(qreal(ms)); });
+    }
 }

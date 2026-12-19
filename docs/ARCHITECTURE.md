@@ -111,6 +111,32 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
+### Equity candles and provider integration plan
+
+1. **Resolve the instrument.** Search and stock watchlists use a stable key such as `EQ:AAPL`.
+   Keep drawings and selection tied to that key across providers. A pair like `BTC-USD` still
+   uses the server subscription manager. Switching to an equity releases pending and held
+   pair subscriptions and works even with the recorder disconnected.
+2. **Choose the feed.** `makeEquityFeed()` supplies the interval list and creates a cancellable
+   `EquitySubscription` per selection. The Yahoo implementation runs a Python child on a
+   worker thread. Its package owns symbol aliases, Yahoo transport, local cache, session
+   rollups and quote sampling. No CopeNet installation, recorder or protocol change is required.
+3. **Publish candles.** The subscription emits sorted replacement snapshots, forming-bar
+   revisions and status. `EquitySelection` checks the generation on queued delivery before
+   touching the GUI candle buffer. A change of ticker or interval interrupts the previous
+   worker and discards its in-memory series. The chart follows the latest candle end even
+   when the exchange is closed. A month uses a nominal 30-day zoom step and real calendar
+   boundaries. Empty sessions stay empty. Depth, flow and order execution are unavailable.
+4. **Add a subscription provider.** Implement another feed behind the factory. Keep credentials,
+   venue mapping, rate limits, reconnects and entitlements inside that adapter. Give each
+   source its own cache namespace and include adjustment basis and session in cache identity
+   if configurable. Keep quotes, consolidated trades and depth distinct. Before enabling
+   another source, replay the same fixture through both adapters, test late deliveries after
+   cancellation, split corrections, holidays, daylight saving transitions and provider loss,
+   then compare overlapping regular-session bars on the same basis. Expose delay and
+   provenance before letting users switch. A depth subscription would require an explicit
+   capability and a separate book feed. A candle subscription alone grants no book access.
+
 ## Chart drawings
 
 The main chart and Sketch Lab use the same stroke recognizer and hold-versus-pan policy in

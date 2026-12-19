@@ -1,4 +1,5 @@
 #include "chart/core/PriceFitter.hpp"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/LiveEdge.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/CandleInterval.hpp"
@@ -89,7 +90,8 @@ PriceFitter::VisibleBars PriceFitter::collectVisibleBars(int64_t tf, double draw
   const qint64 first = static_cast<qint64>(std::floor(drawnStart)), last = static_cast<qint64>(std::ceil(drawnEnd));
   // From the bucket that contains the view start: visibleBars selects by bar
   // start, and the candle that starts before the view and ends inside it counts.
-  const int64_t alignedStart = recording::floorDiv(first, tf) * tf;
+  const int64_t alignedStart = instrument::candlesOnly(controller_.session().symbol)
+      ? first - 2 * tf : recording::floorDiv(first, tf) * tf;
   auto& bars = bars_; // reused: the auto price scale runs this on every change in view
   bars.clear();
   if (candles_ && last > first)

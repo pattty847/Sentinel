@@ -14,13 +14,14 @@ Rectangle {
     property var chartModeController: null
     property bool gridModeEnabled: true
     property bool candlesEnabled: chartModeController ? chartModeController.candlesEnabled : true
-    property bool showCandles: candlesEnabled
+    readonly property bool candlesOnly: symbol.startsWith("EQ:")
+    property bool showCandles: candlesOnly || candlesEnabled
     readonly property int followLiveShortcutKey: Qt.Key_L
     readonly property int followLiveAliasKey: Qt.Key_A
     readonly property string followLiveShortcutLabel: String.fromCharCode(followLiveShortcutKey)
     readonly property string followLiveAliasLabel: String.fromCharCode(followLiveAliasKey)
 
-    property int currentActiveTimeframe: 100
+    property real currentActiveTimeframe: 100
     // The price axis column (axis and corner): the renderer's measured label width, but
     // never narrower than the corner's P/L/M buttons with the corner's 3 px inset each side.
     readonly property real priceAxisColumnPx: Math.max(unifiedGridRenderer.priceAxisWidthPx,
@@ -85,8 +86,8 @@ Rectangle {
         PaneLayoutQml {
             id: paneLayout
             availableHeight: chartArea.height - timeAxisChrome.height
-            cvdHeight: unifiedGridRenderer.layers.cvdStripPx
-            footerEnabled: unifiedGridRenderer.layers.flowFooter
+            cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
+            footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
         }
 
         ChartPaneItem {

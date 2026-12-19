@@ -27,6 +27,7 @@
 class ChartModeController;
 class UnifiedGridRenderer;
 class ChartDock;
+class EquitySelection;
 class StatusBar;
 class SecFilingDock;
 class CopenetFeedDock;
@@ -93,7 +94,7 @@ private:
     void setupAgentApiFacade();
     bool subscribeSymbol(const QString& symbol);
     void syncWatchlistChartState();
-    void selectTimeframe(int ms);
+    void selectTimeframe(qint64 ms);
     void propagateSymbolChange(const QString& symbol);
     bool canRequestConfiguredHistoryForSymbol(const QString& symbol) const;
     void requestConfiguredHistoryForSymbol(const QString& symbol);
@@ -111,6 +112,7 @@ private:
     QString saveChartScreenshot();
 
     std::unique_ptr<IGridDataSource> m_dataSource;
+    std::unique_ptr<EquitySelection> m_equities;
     // Declared after the source: the adapter/data thread dies before the client.
     std::unique_ptr<heatmap::HeatmapDataService> m_heatmapDataService;
     heatmap::HeatmapSettingsStore m_heatmapSettingsStore;
@@ -132,6 +134,7 @@ private:
 
     // UI Controls (accessed through ChartDock)
     HeaderStripModel* m_header = nullptr; // the chart's header strip (owned by its dock)
+    bool m_switchingChart = false;
     QString m_currentSymbol;
     bool m_connected = false;
     bool m_serverConfigReady = false;

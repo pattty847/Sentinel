@@ -43,7 +43,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString symbol READ symbol NOTIFY symbolChanged)
     Q_PROPERTY(QString symbolToolTip READ symbolToolTip NOTIFY symbolChanged)
     Q_PROPERTY(bool searchOpen READ searchOpen NOTIFY searchOpenChanged)
-    Q_PROPERTY(QVariantList timeframes READ timeframes CONSTANT)
+    Q_PROPERTY(QVariantList timeframes READ timeframes NOTIFY timeframesChanged)
     Q_PROPERTY(QVariantList unavailableTimeframes READ unavailableTimeframes NOTIFY timeframesChanged)
     Q_PROPERTY(qreal timeframeMs READ timeframeMsValue NOTIFY timeframesChanged)
     Q_PROPERTY(bool candles READ candles NOTIFY modeChanged)
@@ -103,7 +103,7 @@ public:
     void setTimeframeMs(int64_t ms);
     // An empty list serves every timeframe. A current timeframe the server does not
     // serve moves to the first served one (no signal).
-    void setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs);
+    void setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs, bool providerOnly = false);
     bool timeframeAvailable(int64_t ms) const;
     static QString timeframeLabel(int64_t ms);
     Q_INVOKABLE void selectTimeframe(qreal ms);
@@ -302,6 +302,8 @@ private:
     QPointer<QQuickItem> m_strip;
     QString m_symbol = QStringLiteral("BTC-USD");
     bool m_searchOpen = false;
+    void rebuildTimeframes();
+    std::vector<int64_t> m_choices;
     std::vector<int64_t> m_served; // empty: every timeframe is served
     int64_t m_timeframeMs = 1000;
     ModeState m_mode;

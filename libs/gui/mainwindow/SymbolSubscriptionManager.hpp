@@ -76,6 +76,17 @@ public:
         return {{Action::Unsubscribe, {}, symbol}};
     }
 
+    QVector<Action> release(const QString& consumer) {
+        auto actions = abandon(consumer);
+        const QString old = m_held.take(consumer);
+        if (!old.isEmpty() && !m_held.values().contains(old) && !m_pending.values().contains(old)) {
+            m_requested.remove(old);
+            m_confirmed.remove(old);
+            actions.push_back({Action::Unsubscribe, {}, old});
+        }
+        return actions;
+    }
+
     // The server discarded this connection's subscriptions. Reacquire only
     // leases already held by consumers; an unacknowledged switch is abandoned.
     QVector<Action> reconnect() {

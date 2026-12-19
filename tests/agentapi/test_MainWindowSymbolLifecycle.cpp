@@ -58,7 +58,11 @@
 #include <limits>
 #include <utility>
 
+#include "datasources/EquityFeed.hpp"
 struct MainWindowSymbolLifecyclePeer {
+    static void fixture(MainWindowGPU& window, std::unique_ptr<EquityFeed> feed) {
+        window.m_equities->feed = std::move(feed);
+    }
     static std::unique_ptr<IGridDataSource> replaceSource(MainWindowGPU& window, std::unique_ptr<IGridDataSource> source) {
         return std::exchange(window.m_dataSource, std::move(source));
     }
@@ -981,6 +985,53 @@ TEST_F(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
         EXPECT_EQ(sceneErrors.size(), 0) << "scene graph reported a render error";
         EXPECT_EQ(qmlWarnings.size(), 0) << "QML reported a layer render warning";
     }
+}
+
+class FixtureEquityFeed final : public EquityFeed {
+    class Worker final : public EquitySubscription {
+        void run() override {
+            emit snapshot({{1700000040000LL, 1700000100000LL, 101, 104, 99, 103, 200}});
+        }
+    };
+public:
+    std::vector<int64_t> intervals() const override { return {900000, 2592000000LL}; }
+    EquitySubscription* create(const QString& ticker, int64_t ms) const override {
+        EXPECT_EQ(ticker, "AAPL");
+        EXPECT_TRUE(ms == 900000 || ms == 2592000000LL);
+        return new Worker;
+    }
+};
+
+TEST_F(MainWindowSymbolLifecycle, EquitySearchSeedsChartWithoutServerOrBook) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    ASSERT_TRUE(renderer);
+    chartRoot(renderer)->setSize({1000, 600});
+    auto* input = window.findChild<ChartDock*>()->header();
+    select(window, input, "aapl");
+    EXPECT_EQ(input->symbol(), "EQ:AAPL");
+    EXPECT_FALSE(input->timeframeAvailable(100));
+    EXPECT_FALSE(input->timeframeAvailable(60000));
+    auto& session = renderer->view()->controller().session();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return session.candleEndMs != 0; }, 5000));
+    EXPECT_EQ(session.candleEndMs, 1700000100000LL);
+    EXPECT_EQ(session.tradePrice, 103);
+    EXPECT_FALSE(session.bookMidValid);
+    EXPECT_LT(renderer->view()->getVisibleTimeStart(), 1700000040000LL);
+    EXPECT_GE(renderer->view()->getVisibleTimeEnd(), session.candleEndMs);
+    auto* overlay = chartRoot(renderer)->findChild<CandlestickOverlayItem*>();
+    ASSERT_TRUE(overlay);
+    EXPECT_EQ(overlay->property("symbol").toString(), "EQ:AAPL");
+    EXPECT_TRUE(overlay->isVisible());
+    input->selectTimeframe(2592000000.0);
+    EXPECT_EQ(session.timeframeMs, 2592000000LL);
+    EXPECT_EQ(overlay->timeframeMs(), 2592000000LL);
+    connected(window);
+    select(window, input, "ETH-USD");
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("ETH-USD");
+    EXPECT_EQ(session.symbol, "ETH-USD");
+    EXPECT_EQ(session.candleEndMs, 0);
 }
 
 TEST_F(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {

@@ -26,9 +26,9 @@ TimeframeSwitchPlan planTimeframeSwitch(const TimeframeSwitchInputs& in);
 class TimeframeSwitch {
 public:
     TimeframeSwitch(ChartViewController& controller, IChartEnvironment& environment, const PublishedFrame& published);
-    void setHooks(std::function<void(int)> activeTimeframe, std::function<void(int)> layerTimeframe);
-    bool request(int next) const;
-    TimeframeSwitchInputs capture(int next);
+    void setHooks(std::function<void(int64_t)> activeTimeframe, std::function<void(int64_t)> layerTimeframe);
+    bool request(int64_t next) const;
+    TimeframeSwitchInputs capture(int64_t next);
     void updateLimits(const TimeframeSwitchInputs& in);
     TimeframeSwitchPlan plan(TimeframeSwitchInputs in) const;
     void apply(const TimeframeSwitchInputs& in, const TimeframeSwitchPlan& plan);
@@ -36,7 +36,7 @@ private:
     ChartViewController& controller_;
     IChartEnvironment& environment_;
     const PublishedFrame& published_;
-    std::function<void(int)> activeTimeframe_ = [](int) {};
-    std::function<void(int)> layerTimeframe_ = [](int) {};
+    std::function<void(int64_t)> activeTimeframe_ = [](int64_t) {};
+    std::function<void(int64_t)> layerTimeframe_ = [](int64_t) {};
 };
 } // namespace chart

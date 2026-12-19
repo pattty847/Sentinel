@@ -11,7 +11,7 @@ class ChartViewQml : public QObject {
     Q_PROPERTY(double minPrice READ getMinPrice NOTIFY viewportChanged)
     Q_PROPERTY(double maxPrice READ getMaxPrice NOTIFY viewportChanged)
     Q_PROPERTY(double heatmapTickSize READ heatmapTickSize NOTIFY heatmapTickSizeChanged)
-    Q_PROPERTY(int timeframeMs READ getCurrentTimeframe WRITE setTimeframe NOTIFY timeframeChanged)
+    Q_PROPERTY(qint64 timeframeMs READ getCurrentTimeframe WRITE setTimeframe NOTIFY timeframeChanged)
     Q_PROPERTY(QPointF panVisualOffset READ getPanVisualOffset NOTIFY panVisualOffsetChanged)
     Q_PROPERTY(bool autoPriceScale READ autoPriceScale WRITE setAutoPriceScale NOTIFY autoPriceScaleChanged)
     // Lock to mid (price centred on the book mid; replaces the auto price scale).
@@ -28,7 +28,7 @@ public:
     Q_INVOKABLE qint64 getVisibleTimeEnd() const;
     Q_INVOKABLE double getMinPrice() const;
     Q_INVOKABLE double getMaxPrice() const;
-    int getCurrentTimeframe() const { return static_cast<int>(controller_->session().timeframeMs); }
+    qint64 getCurrentTimeframe() const { return controller_->session().timeframeMs; }
     Q_INVOKABLE QPointF getPanVisualOffset() const;
     double heatmapTickSize() const;
     bool autoPriceScale() const { return getViewState() && getViewState()->autoPriceScale(); }
@@ -40,7 +40,7 @@ public:
     Q_INVOKABLE bool fitPriceToData() { return fitView(false, true); }
     Q_INVOKABLE bool resetView();
     Q_INVOKABLE void setViewport(qint64 timeStart, qint64 timeEnd, double priceMin, double priceMax);
-    Q_INVOKABLE void setTimeframe(int timeframe_ms);
+    Q_INVOKABLE void setTimeframe(qint64 timeframe_ms);
     // A click (mouse wheel
     // notch, keyboard, toolbar) moves to the next rung, a view with whole device pixels
     // per column and per row, by a kZoomGlideMs eased glide drawn with coverage; a

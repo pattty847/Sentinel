@@ -51,7 +51,7 @@ void ChartViewQml::zoomPriceClicks(int clicks, double y) {
   controller_->zoom().zoomPriceClicks(clicks, y);
 }
 
-void ChartViewQml::setTimeframe(int timeframe_ms) {
+void ChartViewQml::setTimeframe(qint64 timeframe_ms) {
   controller_->setTimeframe(timeframe_ms);
 }
 

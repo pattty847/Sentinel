@@ -455,3 +455,17 @@ int main(int argc, char** argv) {
     testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
+TEST_F(SymbolSwitchControllerTest, EquityReleasesBookAndDoesNotReconnectIt) {
+    holdInitialSymbol();
+    ASSERT_TRUE(controller->subscribeSymbol("EQ:AAPL"));
+    EXPECT_EQ(current, "EQ:AAPL");
+    EXPECT_TRUE(events.contains("unsubscribe:BTC-USD"));
+    connection(false);
+    connection(true);
+    EXPECT_FALSE(events.contains("subscribe:EQ:AAPL"));
+    EXPECT_FALSE(events.contains("subscribe:BTC-USD"));
+    ASSERT_TRUE(controller->subscribeSymbol("ETH-USD"));
+    controller->subscriptionAcknowledged("ETH-USD");
+    EXPECT_EQ(current, "ETH-USD");
+}

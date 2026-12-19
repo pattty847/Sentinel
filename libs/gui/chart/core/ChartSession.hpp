@@ -10,6 +10,7 @@ struct ChartSession {
     int64_t timeframeMs = 100;
     bool timeframeChosen = false; // distinguishes the implicit 100 ms startup default
     bool timeframeRemembered = false; // a user/restored pick wins over every server default
+    int64_t candleEndMs = 0; // exclusive edge of a candles-only series
     double bookMid = 0.0;
     bool bookMidValid = false; // the last book top was two-sided (bookMid keeps the last valid one)
     double lastTrade = 0.0;
@@ -20,6 +21,7 @@ struct ChartSession {
     double tradePrice = 0.0;
     void setSymbol(const QString& next) {
         symbol = next;
+        candleEndMs = 0;
         bookMid = lastTrade = tradePrice = 0.0;
         bookMidValid = false;
         lastTradeMs = 0;

@@ -49,6 +49,7 @@ public:
     // New sessions/selections revoke all cached live ownership. Fresh history
     // can correct closed cached bars; the new live stream re-establishes ownership.
     void resetSequences();
+    void discardSeries(const QString& symbol, int64_t ms) { m_series.erase(SeriesKey{symbol, ms}); }
     void resetSeriesForSelection(const QString& symbol, int64_t timeframeMs);
     // The live stream for this series (or for every series) stopped; its coverage ends at the last live bar.
     void endLiveCoverage(const QString& symbol, int64_t timeframeMs);

@@ -333,7 +333,7 @@ void WatchlistDock::refreshRowState() {
         auto* item = m_model->item(row, 0);
         const QString symbol = item->data(TickerRole).toString();
         const bool unavailable = isCrypto && m_catalogAuthoritative && !m_supported.contains(symbol);
-        const bool active = isCrypto && symbol == m_activeSymbol;
+        const bool active = (isCrypto ? symbol : "EQ:" + symbol) == m_activeSymbol;
         const bool pending = isCrypto && symbol == m_pendingSymbol;
         const bool refused = isCrypto && symbol == m_refusedSymbol;
         const QString marker = pending ? QStringLiteral("… ") : refused ? QStringLiteral("! ")

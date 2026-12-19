@@ -48,7 +48,7 @@ ChartViewController::ChartViewController(IChartEnvironment& environment, IHeatma
     view_->setPanFloor([this] { return camera_.panFloor(); });
 }
 
-void ChartViewController::setTimeframe(int next) {
+void ChartViewController::setTimeframe(int64_t next) {
     if (!timeframeSwitch_.request(next)) return;
     zoomGlide_.land();
     const auto inputs = timeframeSwitch_.capture(next);
