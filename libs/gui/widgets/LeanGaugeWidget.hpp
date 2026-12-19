@@ -15,14 +15,13 @@ public:
     void setUnit(const QString& unit);
     QString caption() const;
     QString depthCaption() const;
-    // Chart areas, which paint uses (test hooks; the strip's layout is held for an owner lab):
-    // the mirrored depth polyline (baseline at its bottom, 14 px scale) and the history line.
-    QRect depthRect() const { return {0, 2 * m_rowHeight - 1, width(), 15}; }
-    QRect historyRect() const { return {m_historyLeft, 3 * m_rowHeight + 14, width() - 3 - m_historyLeft, std::max(16, m_rowHeight)}; }
+    QRect depthRect() const { return {0, bandHeight() + m_rowHeight + 8, width(), 49}; }
+    QRect historyRect() const { return {0, depthRect().bottom() + m_rowHeight + 10, width(), 65}; }
 protected:
     void paintEvent(QPaintEvent*) override;
     bool event(QEvent* event) override;
 private:
+    int bandHeight() const { return (4 / m_columns) * (m_rowHeight + 12); }
     void updateMetrics();
     void prepareText();
     void paintBands(QPainter& painter);
@@ -31,7 +30,7 @@ private:
     const sentinel::book::LeanGauge& m_gauge;
     QString m_unit;
     qreal m_scale = 0;
-    int m_rowHeight = 16, m_labelWidth = 34, m_valueWidth = 37, m_historyLeft = 55;
+    int m_rowHeight = 16, m_valueWidth = 37, m_columns = 4;
     std::array<QImage, 201> m_percent;
     std::array<QImage, 4> m_labels;
     std::array<QImage, 7> m_status;

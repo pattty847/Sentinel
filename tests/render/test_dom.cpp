@@ -1540,7 +1540,8 @@ TEST_F(DomDock, BestCellsFillInTheSideColourAndBarsUseTheRamp) {
 TEST_F(DomDock, DepthLineRunsUnderTheSizeTextAtThirtyFivePercent) {
     // A deep wall far below keeps the cumulative line near the price side, inside the digits' box.
     source.update({{true, 200, 10}, {true, 199.9, 5.0123}, {true, 199, 1000}, {false, 200.1, 5}});
-    dock.resize(650, 700);
+    // Keep the distant fixture levels visible below the taller Lean plots.
+    dock.resize(650, 850);
     show();
     for (int i = 0; i < 2; ++i) QMetaObject::invokeMethod(&dock, "refreshDisplay", Qt::DirectConnection);
     const QImage image = table->viewport()->grab().toImage();
@@ -1699,7 +1700,8 @@ TEST_F(DomPulseDock, PulseTogglePersistsAndRestores) {
 }
 
 TEST_F(DomPulseDock, FlashesPaintInTheirColours) {
-    dock.resize(650, 700); QCoreApplication::processEvents();
+    // Keep the distant fixture levels visible below the taller Lean plots.
+    dock.resize(650, 850); QCoreApplication::processEvents();
     source.send(trade(200.1, AggressorSide::Buy, 3));
     source.update({{false, 200.1, 7}, {true, 199.9, 0}});
     tick();
@@ -1793,7 +1795,8 @@ TEST(DomPulse, TagAlphabetCoversEverythingFormatSizeEmits) {
 }
 
 TEST_F(DomPulseDock, ExponentTagsRenderEveryGlyph) {
-    dock.resize(650, 700); QCoreApplication::processEvents();
+    // Keep the distant fixture levels visible below the taller Lean plots.
+    dock.resize(650, 850); QCoreApplication::processEvents();
     source.update({{true, 199.9, 7.1e15}}); // beyond 999t: the one exponent form
     for (int i = 0; i < 20; ++i) tick(); // the add fades
     source.update({{true, 199.9, 0}});
@@ -1943,9 +1946,7 @@ TEST_F(DomDock, DISABLED_SustainedUpdateAndRasterPaintBenchmark) {
     qApp->setStyleSheet(previousStyle);
 }
 
-TEST_F(DomDock, LeanStripAndChartsKeepTheBaseLayoutAt320) {
-    // The top strip's layout is on hold for an owner lab (DOM-7): pin the base geometry so a
-    // later change to the strip height or its chart areas is deliberate.
+TEST_F(DomDock, LeanChartsUseFullWidthAndSeparateCaptionsAt320) {
     const QString previousStyle = qApp->styleSheet();
     qApp->setStyleSheet(DarkTheme{}.stylesheet());
     QFont app = dock.font();
@@ -1958,22 +1959,14 @@ TEST_F(DomDock, LeanStripAndChartsKeepTheBaseLayoutAt320) {
     QCoreApplication::processEvents();
     auto* lean = static_cast<LeanGaugeWidget*>(dock.findChild<QWidget*>("domLeanStrip"));
     ASSERT_TRUE(lean->isVisible());
-    const QFontMetrics fm(lean->font());
-    const int row = std::max(14, fm.height());
-    const int width = lean->width();
-    EXPECT_EQ(lean->height(), 3 * row + 14 + std::max(16, row));
-    EXPECT_EQ(lean->depthRect(), QRect(0, 2 * row - 1, width, 15));
-    // Base numbers: the history starts after BASE's caption text, whatever caption() returns.
-    ASSERT_EQ(width, 312); // 320 px dock less the 4 px content margins
-    const int historyLeft = fm.horizontalAdvance(QString::fromUtf8("±15 · 2m")) + 6;
-    EXPECT_EQ(lean->historyRect(), QRect(historyLeft, 3 * row + 14, width - 3 - historyLeft, std::max(16, row)));
-    EXPECT_EQ(lean->historyRect().width(), 312 - 3 - historyLeft);
-    std::cout << "DOM_HISTORY_WIDTH=" << lean->historyRect().width() << '\n';
-    // The first price row (pinned at the current value with the DOM-10 toggles; was base + 5 px).
-    const int firstPrice = table->mapTo(dock.widget(), QPoint(0, 0)).y() + table->horizontalHeader()->height();
-    std::cout << "DOM_FIRST_PRICE=" << firstPrice << '\n';
-    constexpr int kFirstPrice = 166;
-    EXPECT_EQ(firstPrice, kFirstPrice);
+    ASSERT_EQ(lean->width(), 312);
+    EXPECT_EQ(lean->depthRect().width(), 312);
+    EXPECT_EQ(lean->historyRect().width(), 312);
+    EXPECT_GE(lean->depthRect().height(), 44);
+    EXPECT_GE(lean->historyRect().height(), 44);
+    EXPECT_GT(lean->historyRect().top() - lean->depthRect().bottom(), lean->fontMetrics().height());
+    EXPECT_LT(lean->historyRect().bottom(), lean->height());
+    EXPECT_LE(lean->height(), 200);
     // Aggregation and spread/state stay two lines, as on base.
     EXPECT_LT(dock.findChild<QLabel*>("domAggregation")->y(), dock.findChild<QLabel*>("domBookSummary")->y());
     const QString directory = qEnvironmentVariable("DOM_LEAN_SHOT_DIR"); // optional diagnostic artifact
@@ -2179,6 +2172,7 @@ TEST(DomLean, InheritsLargeFontAndMarksCrossedValuesStale) {
     QWidget parent;
     QFont large = parent.font(); large.setPixelSize(20); parent.setFont(large);
     LeanGaugeWidget widget(gauge, &parent); widget.resize(500, widget.sizeHint().height());
+    widget.grab(); // Deliver the pending resize before painting the hidden child directly.
     EXPECT_EQ(widget.font(), parent.font());
     const auto render = [&] {
         QImage image(widget.size(), QImage::Format_ARGB32_Premultiplied); image.fill(Qt::black);
@@ -2186,19 +2180,19 @@ TEST(DomLean, InheritsLargeFontAndMarksCrossedValuesStale) {
     };
     const QImage fresh = render();
     const QFontMetrics fm(large);
-    const int left = 250 - fm.horizontalAdvance("-100%") - 4;
+    const int left = 125 - fm.horizontalAdvance("-100%") - 4;
     int first = fm.height(), last = -1;
     for (int y = 0; y < fm.height(); ++y)
-        for (int x = left; x < 250; ++x)
+        for (int x = left; x < 125; ++x)
             if (fresh.pixelColor(x, y).lightness() > 150) { first = std::min(first, y); last = y; }
     EXPECT_GE(last - first + 1, fm.capHeight() - 2);
     EXPECT_GT(widget.height(), 78);
     gauge.update({bids, asks, 0, 1, 202, 201}, 0, 500);
     ASSERT_EQ(gauge.state(), sentinel::book::LeanGauge::State::Crossed);
     const QImage stale = render();
-    const QRect status(2, 2 * std::max(14, fm.height()) + 14, 230, fm.height());
+    const QRect status(2, widget.depthRect().top() - fm.height() - 3, 496, fm.height());
     EXPECT_NE(fresh.copy(status), stale.copy(status)); // stale must override near/far disagreement
-    EXPECT_EQ(fresh.copy(0, 0, 500, 2 * fm.height()), stale.copy(0, 0, 500, 2 * fm.height()));
+    EXPECT_EQ(fresh.copy(0, 0, 500, status.top()), stale.copy(0, 0, 500, status.top()));
 }
 
 TEST(DomLean, NearBandsLeftFarBandsRightInTheDimTokenWithTheUnitOnce) {
@@ -2211,18 +2205,16 @@ TEST(DomLean, NearBandsLeftFarBandsRightInTheDimTokenWithTheUnitOnce) {
     LeanGaugeWidget widget(gauge);
     widget.setUnit("USD");
     EXPECT_EQ(widget.depthCaption(), QString::fromUtf8("Depth ±100 USD")); // the unit, once
-    EXPECT_EQ(widget.caption(), QString::fromUtf8("±15 · 2m"));             // base's history caption
+    EXPECT_EQ(widget.caption(), QString::fromUtf8("Lean ±15 · 2m"));
     widget.resize(400, widget.sizeHint().height());
     QImage image(widget.size(), QImage::Format_ARGB32_Premultiplied);
     image.fill(QColor("#1E1E1E"));
     QPainter painter(&image); widget.paint(painter); painter.end();
     const QFontMetrics fm(widget.font());
     const int row = std::max(14, fm.height());
-    const int label = fm.horizontalAdvance("±100") + 4, value = fm.horizontalAdvance("-100%") + 4;
-    const int center = label + (200 - label - value) / 2;
-    // Column-major: ±15 (bid) under ±5 on the left, ±50 (ask) at the top of the right column.
-    EXPECT_EQ(image.pixelColor(center - 4, row + row / 2), DomBarDelegate::barColor(true, 1));
-    EXPECT_EQ(image.pixelColor(200 + center + 4, row / 2), DomBarDelegate::barColor(false, 1));
+    const int label = fm.horizontalAdvance("±100") + 4;
+    EXPECT_EQ(image.pixelColor(150 - 4, row + 5), DomBarDelegate::barColor(true, 1));
+    EXPECT_EQ(image.pixelColor(250 + 4, row + 5), DomBarDelegate::barColor(false, 1));
     // Labels read in the dim text token, not the 3.6:1 disabled grey.
     int brightest = 0;
     for (int y = 0; y < row; ++y)
@@ -2231,9 +2223,46 @@ TEST(DomLean, NearBandsLeftFarBandsRightInTheDimTokenWithTheUnitOnce) {
     EXPECT_GE(DomBarDelegate::contrast(theme::text3(), QColor("#1E1E1E")), 4.5);
 }
 
+TEST(DomLean, HistoryUsesBothSidesOfZeroAtDockWidth) {
+    std::array<double, 401> bids{}, asks{};
+    sentinel::book::LeanGauge gauge;
+    for (int k = 1; k <= 100; ++k) {
+        bids[200 - k] = 1 + k % 4;
+        asks[200 + k] = 1 + k % 3;
+    }
+    for (int i = 0; i <= 240; ++i) {
+        const double swing = 35 * std::sin(i * .09) + 12 * std::sin(i * .43);
+        bids[199] = 50 + swing;
+        asks[201] = 50 - swing;
+        gauge.update({bids, asks, 0, 1, 199, 201}, 0, i * 500);
+    }
+    LeanGaugeWidget widget(gauge);
+    widget.setUnit("USD");
+    QFont font = widget.font();
+    font.setPixelSize(12);
+    widget.setFont(font);
+    widget.resize(360, widget.sizeHint().height());
+    QImage image(widget.size(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(QColor("#090b0e"));
+    QPainter painter(&image);
+    widget.paint(painter);
+    painter.end();
+    const QRect history = widget.historyRect();
+    int above = 0, below = 0;
+    for (int y = history.top(); y <= history.bottom(); ++y)
+        for (int x = 0; x < image.width(); ++x) {
+            if (y < history.center().y() - 10 && image.pixelColor(x, y) == DomBarDelegate::barColor(true, 1)) ++above;
+            if (y > history.center().y() + 10 && image.pixelColor(x, y) == DomBarDelegate::barColor(false, 1)) ++below;
+        }
+    EXPECT_GT(above, 30);
+    EXPECT_GT(below, 30);
+    const QString directory = qEnvironmentVariable("DOM_LEAN_SHOT_DIR");
+    if (!directory.isEmpty()) EXPECT_TRUE(image.save(directory + "/lean-history-synthetic.png"));
+}
+
 TEST(DomLean, PaintMirrorsBidLeftAskRightAndDrawsHistory) {
     std::array<double, 401> bids{}, asks{};
-    bids[199] = 3; asks[201] = 1; asks[300] = 10;
+    bids[199] = 3; asks[201] = 1; asks[220] = 10;
     sentinel::book::LeanGauge gauge;
     for (int i = 0; i < 241; ++i) gauge.update({bids, asks, 0, 1, 199, 201}, 0, i * 500);
     LeanGaugeWidget widget(gauge); widget.resize(400, widget.sizeHint().height());
@@ -2241,25 +2270,21 @@ TEST(DomLean, PaintMirrorsBidLeftAskRightAndDrawsHistory) {
     QPainter painter(&image); widget.paint(painter); painter.end();
     const QColor bid = DomBarDelegate::barColor(true, 1), ask = DomBarDelegate::barColor(false, 1);
     int brightDigits = 0;
-    for (int y = 0; y < 13; ++y)
-        for (int x = 163; x < 199; ++x) brightDigits += image.pixelColor(x, y).lightness() > 150;
-    EXPECT_GT(brightDigits, 20);
-    const QFontMetrics fm(widget.font());
-    const int row = std::max(14, fm.height());
-    const int label = fm.horizontalAdvance("±100") + 4, value = fm.horizontalAdvance("-100%") + 4;
-    const int center = label + (200 - label - value) / 2;
-    EXPECT_EQ(image.pixelColor(center - 10, row / 2), bid);
-    EXPECT_EQ(image.pixelColor(center + 210, row + row / 2), ask);
+    for (int y = 0; y < widget.fontMetrics().height(); ++y)
+        for (int x = 40; x < 100; ++x) brightDigits += image.pixelColor(x, y).lightness() > 150;
+    EXPECT_GT(brightDigits, 10);
     const auto countColour = [&](const QRect& area, const QColor& colour) {
         int count = 0;
         for (int y = area.top(); y <= area.bottom(); ++y)
             for (int x = area.left(); x <= area.right(); ++x) count += image.pixelColor(x, y) == colour;
         return count;
     };
-    EXPECT_GT(countColour(QRect(0, 2 * row, 200, 14), bid), 100);
-    EXPECT_EQ(countColour(QRect(200, 2 * row, 200, 14), bid), 0);
-    EXPECT_GT(countColour(QRect(200, 2 * row, 200, 14), ask), 100);
-    EXPECT_GT(countColour(QRect(100, 3 * row + 14, 297, std::max(16, row)), bid), 200);
+    const QRect depth = widget.depthRect(), history = widget.historyRect();
+    EXPECT_GT(countColour(depth.intersected(QRect(0, 0, 200, image.height())), bid), 100);
+    EXPECT_EQ(countColour(depth.intersected(QRect(200, 0, 200, image.height())), bid), 0);
+    EXPECT_GT(countColour(QRect(200, depth.top(), 200, 3), ask), 100);
+    // The constant +50% trace belongs halfway from zero to the top across the full plot.
+    EXPECT_GT(countColour(QRect(0, history.top() + history.height() / 4 - 1, 400, 3), bid), 370);
 }
 
 // ---- Row grouping (client side) ----

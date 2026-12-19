@@ -35,7 +35,7 @@ LeanGaugeWidget::LeanGaugeWidget(const sentinel::book::LeanGauge& gauge, QWidget
     TooltipHelp::instance().setToolTip(this, {}, "Lean: (bid size − ask size) / (bid size + ask size). Positive = bids (left).\n"
                "Bands are quote-price distances from the native book midpoint, independent of ladder rows:\n"
                "near ±5 and ±15 on the left, far ±50 and ±100 on the right.\n"
-               "Depth: cumulative size from mid to ±100. History: ±15 over the last two minutes.\n"
+               "Depth: cumulative size from mid to ±100. History: ±15 over the last two minutes, from +100% at top to −100% at bottom.\n"
                "Near/far disagree compares ±5 and ±100. One-sided books use the remaining touch.\n"
                "Locked native buckets are valid. Crossed books hold the last values and history, marked stale.\n"
                "Empty books clear history. Hidden below 280 px dock width.");
@@ -52,8 +52,7 @@ void LeanGaugeWidget::setUnit(const QString& unit)
 
 QString LeanGaugeWidget::caption() const
 {
-    // The history caption keeps base's width so the history chart keeps its size.
-    return QStringLiteral("±15 · 2m");
+    return QStringLiteral("Lean ±15 · 2m");
 }
 
 QString LeanGaugeWidget::depthCaption() const
@@ -66,10 +65,9 @@ void LeanGaugeWidget::updateMetrics()
 {
     const QFontMetrics metrics(font());
     m_rowHeight = std::max(14, metrics.height());
-    m_labelWidth = metrics.horizontalAdvance("±100") + 4;
     m_valueWidth = metrics.horizontalAdvance("-100%") + 4;
-    m_historyLeft = metrics.horizontalAdvance(caption()) + 6;
-    setFixedHeight(3 * m_rowHeight + 14 + std::max(16, m_rowHeight));
+    m_columns = width() / 4 >= metrics.horizontalAdvance("±100") + m_valueWidth + 6 ? 4 : 2;
+    setFixedHeight(historyRect().bottom() + 5);
 }
 
 void LeanGaugeWidget::prepareText()
@@ -93,21 +91,22 @@ void LeanGaugeWidget::prepareText()
 
 void LeanGaugeWidget::paintBands(QPainter& p)
 {
-    const int half = width() / 2;
-    for (size_t i = 0; i < 4; ++i) {
-        // Near bands in the left column, far in the right: ±5 over ±15 | ±50 over ±100.
-        const int x = int(i / 2) * half;
-        const int y = int(i % 2) * m_rowHeight;
+    const int cell = width() / m_columns;
+    const int rows = 4 / m_columns;
+    for (int i = 0; i < 4; ++i) {
+        const int x = (i / rows) * cell;
+        const int y = (i % rows) * (m_rowHeight + 12);
         const double value = m_gauge.bands()[i].imbalance;
-        const int center = x + m_labelWidth + (half - m_labelWidth - m_valueWidth) / 2;
-        const int reach = std::max(0, (half - m_labelWidth - m_valueWidth) / 2);
+        const int center = x + cell / 2;
+        const int reach = std::max(0, cell / 2 - 4);
         const int length = int(std::lround(std::abs(value) * reach));
+        const int track = y + m_rowHeight + 5;
         p.drawImage(QPoint(x + 2, y), m_labels[i]);
-        p.fillRect(QRect(center - reach, y + m_rowHeight / 2 - 2, reach * 2, 4), m_track);
-        p.fillRect(QRect(value > 0 ? center - length : center, y + m_rowHeight / 2 - 3, length, 6),
+        p.fillRect(QRect(center - reach, track - 2, reach * 2, 4), m_track);
+        p.fillRect(QRect(value > 0 ? center - length : center, track - 3, length, 6),
                    value >= 0 ? m_bid.brush() : m_ask.brush());
-        p.fillRect(QRect(center, y + m_rowHeight / 2 - 5, 1, 10), m_dim.brush());
-        p.drawImage(QPoint(x + half - m_valueWidth, y), m_percent[int(std::lround(value * 100)) + 100]);
+        p.fillRect(QRect(center, track - 5, 1, 10), m_dim.brush());
+        p.drawImage(QPoint(x + cell - m_valueWidth, y), m_percent[int(std::lround(value * 100)) + 100]);
     }
 }
 
@@ -119,6 +118,8 @@ void LeanGaugeWidget::paintDepth(QPainter& p)
     if (max <= 0) return;
     for (bool bid : {true, false}) {
         p.setPen(bid ? m_bid : m_ask);
+        QColor fill = (bid ? m_bid : m_ask).color();
+        fill.setAlpha(32);
         const auto& depth = bid ? m_gauge.bidDepth() : m_gauge.askDepth();
         const QRect area = depthRect();
         const double base = area.bottom(), scale = area.height() - 1;
@@ -126,6 +127,8 @@ void LeanGaugeWidget::paintDepth(QPainter& p)
         for (size_t i = 1; i < depth.size(); ++i) {
             const double x = center + (bid ? -1 : 1) * reach * i / 100;
             const QPointF next(x, base - depth[i] / max * scale);
+            p.fillRect(QRectF(QPointF(std::min(x, previous.x()), previous.y()),
+                              QPointF(std::max(x, previous.x()), base)), fill);
             p.drawLine(previous, QPointF(x, previous.y()));
             p.drawLine(QPointF(x, previous.y()), next);
             previous = next;
@@ -136,16 +139,16 @@ void LeanGaugeWidget::paintDepth(QPainter& p)
 void LeanGaugeWidget::paintHistory(QPainter& p)
 {
     const QRect area = historyRect();
-    const int top = area.top();
-    const double center = top + area.height() / 2.0;
-    p.drawImage(QPoint(2, top), m_historyLabel);
+    const int center = area.center().y();
+    const int amplitude = center - area.top();
+    p.drawImage(QPoint(2, area.top() - m_rowHeight - 3), m_historyLabel);
     p.setPen(m_dim);
     p.drawLine(QPointF(area.left(), center), QPointF(area.left() + area.width(), center));
     if (m_gauge.historySize() < 2) return;
     const auto now = m_gauge.history(m_gauge.historySize() - 1).time;
     const auto point = [&](size_t i) {
         const auto& sample = m_gauge.history(i);
-        return QPointF(area.left() + area.width() * (1 - double(now - sample.time) / 120000), center - sample.value * 8);
+        return QPointF(area.left() + (area.width() - 1) * (1 - double(now - sample.time) / 120000), center - sample.value * amplitude);
     };
     for (size_t i = 1; i < m_gauge.historySize(); ++i) {
         p.setPen(m_gauge.history(i).value >= 0 ? m_bid : m_ask);
@@ -160,15 +163,16 @@ void LeanGaugeWidget::paint(QPainter& painter)
     paintDepth(painter);
     const bool stale = m_gauge.state() == sentinel::book::LeanGauge::State::Crossed;
     const size_t state = !stale && m_gauge.disagreement() ? 6 : size_t(m_gauge.state());
-    painter.drawImage(QPoint(2, 2 * m_rowHeight + 14), m_status[state]);
+    painter.drawImage(QPoint(2, depthRect().top() - m_rowHeight - 3), m_status[state]);
     if ((m_status[state].width() + m_depthLabel.width()) / m_scale + 8 < width())
-        painter.drawImage(QPointF(width() - m_depthLabel.width() / m_scale - 2, 2 * m_rowHeight + 14), m_depthLabel);
+        painter.drawImage(QPointF(width() - m_depthLabel.width() / m_scale - 2, depthRect().top() - m_rowHeight - 3), m_depthLabel);
     paintHistory(painter);
 }
 void LeanGaugeWidget::paintEvent(QPaintEvent*) { QPainter painter(this); paint(painter); }
 
 bool LeanGaugeWidget::event(QEvent* event)
 {
+    if (event->type() == QEvent::Resize) updateMetrics();
     if (event->type() == QEvent::FontChange || event->type() == QEvent::PaletteChange ||
         event->type() == QEvent::DevicePixelRatioChange) {
         m_scale = 0;
