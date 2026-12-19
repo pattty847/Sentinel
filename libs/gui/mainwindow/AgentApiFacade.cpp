@@ -328,7 +328,7 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
             s.wallRadarLayer = renderer->layers()->wallRadarEnabled();
         }
     }
-    s.candlesLayer = m_context.candlesEnabled();
+    s.candlesLayer = instrument::candlesOnly(s.meta.symbol) ? true : m_context.candlesEnabled();
     return s;
 }
 

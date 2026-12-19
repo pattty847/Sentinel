@@ -20,6 +20,11 @@ TEST(AgentApiControls, BodiesAndBounds) {
         return validateControl({"POST", path, {}, body}, QList<qint64>{60000, 300000});
     };
     EXPECT_EQ(check("/api/v1/symbol", R"({"symbol":"ETH-USD"})").body.symbol, "ETH-USD");
+    EXPECT_EQ(check("/api/v1/symbol", R"({"symbol":"EQ:AAPL"})").body.symbol, "EQ:AAPL");
+    auto month = validateControl({"POST", "/api/v1/timeframe", {}, R"({"candleTimeframeMs":2592000000})"},
+                                 QList<qint64>{2592000000LL});
+    EXPECT_EQ(month.status, 200);
+    EXPECT_EQ(month.body.timeframeMs, 2592000000LL);
     EXPECT_EQ(check("/api/v1/symbol", R"({"symbol":"../BAD"})").status, 422);
     EXPECT_EQ(check("/api/v1/timeframe", R"({"candleTimeframeMs":60000})").body.timeframeMs, 60000);
     EXPECT_EQ(check("/api/v1/timeframe", R"({"heatmapTimeframeMs":60000,"candleTimeframeMs":300000})").status, 422);

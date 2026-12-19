@@ -65,6 +65,27 @@ struct LiveEdgeTest : testing::TestWithParam<int64_t> {
     }
 };
 
+TEST(LiveEdge, EquityFollowUsesExclusiveSessionEndAndHonoursPan) {
+    Environment env;
+    chart::PublishedFrame published;
+    chart::ChartViewController c{env, env, env, published};
+    auto& view = *c.viewPtr();
+    view.setViewportSize(800, 400);
+    view.setAutoPriceScale(false);
+    c.session().setSymbol("EQ:AAPL");
+    constexpr int64_t tf = 14400000;
+    c.session().timeframeMs = tf;
+    view.setViewport(10 * tf, 20 * tf, 90, 110);
+    view.enableAutoScroll(true);
+    c.session().candleEndMs = 21 * tf + 1800000;
+    c.livePlacement().followGpuLive();
+    EXPECT_EQ(view.getVisibleTimeEnd(), 22 * tf + 1800000);
+    view.enableAutoScroll(false);
+    c.session().candleEndMs += tf;
+    c.livePlacement().followGpuLive();
+    EXPECT_EQ(view.getVisibleTimeEnd(), 22 * tf + 1800000);
+}
+
 TEST(LiveEdge, BoundaryConversionAndMinuteAuthority) {
     EXPECT_EQ(chart::LiveEdge::bucketEnd(1000, 1000), 2000);
     EXPECT_EQ(chart::LiveEdge::bucketEnd(1001, 1000), 2000);

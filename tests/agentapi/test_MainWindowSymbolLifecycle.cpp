@@ -1,3 +1,4 @@
+#include <QComboBox>
 #include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
 #include "MainWindowGpu.h"
@@ -1044,6 +1045,50 @@ public:
         return new Worker;
     }
 };
+
+TEST_F(MainWindowSymbolLifecycle, WatchClicksRestorePairAfterEquityAndRefusal) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    auto* input = window.findChild<ChartDock*>()->header();
+    auto* rail = window.findChild<WatchlistDock*>();
+    auto* tree = rail->findChild<QTreeView*>("watchRows");
+    auto* preset = rail->findChild<QComboBox*>();
+    auto* source = ServiceLocator::dataSource();
+    connected(window);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    renderer->layers()->setFootprintEnabled(true);
+    renderer->layers()->setProfilesEnabled(true);
+    const auto tf = renderer->view()->getCurrentTimeframe();
+    rail->show();
+    window.resize(1200, 800);
+    window.show();
+    auto click = [&](const QString& list, const QString& symbol, int column) {
+        preset->setCurrentText(list);
+        QCoreApplication::processEvents();
+        auto* row = watchItem(rail, symbol);
+        ASSERT_TRUE(row);
+        auto index = row->index().siblingAtColumn(column);
+        tree->scrollTo(index);
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(index).center());
+    };
+    click("Top Stocks", "AAPL", 1);
+    ASSERT_EQ(input->symbol(), "EQ:AAPL");
+    EXPECT_TRUE(watchItem(rail, "AAPL")->data(WatchlistDock::ActiveRole).toBool());
+    EXPECT_FALSE(renderer->layers()->footprintEnabled());
+    EXPECT_FALSE(renderer->layers()->profilesEnabled());
+    click("Crypto", "ETH-USD", 0);
+    EXPECT_EQ(input->symbol(), "EQ:AAPL");
+    emit source->subscriptionRefused("ETH-USD", 8, "Connection cap reached");
+    EXPECT_TRUE(watchItem(rail, "ETH-USD")->text().startsWith("!"));
+    EXPECT_TRUE(input->equity());
+    click("Crypto", "BTC-USD", 1);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
+    EXPECT_TRUE(renderer->layers()->footprintEnabled());
+    EXPECT_TRUE(renderer->layers()->profilesEnabled());
+    EXPECT_EQ(renderer->view()->getCurrentTimeframe(), tf);
+}
 
 TEST_F(MainWindowSymbolLifecycle, EquitySearchSeedsChartWithoutServerOrBook) {
     MainWindowGPU window;

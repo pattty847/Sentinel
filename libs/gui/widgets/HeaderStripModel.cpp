@@ -264,6 +264,7 @@ void HeaderStripModel::setTimeframeMs(int64_t ms) {
 }
 
 void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs, bool providerOnly) {
+    if (providerOnly && !m_equity) liquidityAbort();
     m_equity = providerOnly;
     const auto choices = providerOnly ? servedTimeframesMs : std::vector<int64_t>(std::begin(kTimeframesMs), std::end(kTimeframesMs));
     if (choices != m_choices) {
@@ -490,7 +491,7 @@ void HeaderStripModel::emitRangeEdit(bool final) {
 }
 
 void HeaderStripModel::liquidityPress(int handle, qreal position) {
-    if (!m_chartAttached || m_range.dragging()) return;
+    if (m_equity || !m_chartAttached || m_range.dragging()) return;
     m_dragStart = {m_range.low(), m_range.high()};
     if (handle < 0) m_range.press(position);
     else m_range.pressHandle(handle == 0 ? LiquidityRangeScale::Handle::Low : LiquidityRangeScale::Handle::High);
@@ -966,6 +967,7 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
         refreshControlsMenu();
         return popup(m_timeframesMenu, anchor, false);
     }
+    if (m_equity && which != "candles") return;
     if (QMenu *menu = layerMenu(which)) popup(menu, anchor, false);
 }
 
