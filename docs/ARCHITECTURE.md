@@ -111,22 +111,25 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
-### Equity candles and provider integration plan
+### Equity candles
 
-1. **Resolve the instrument.** Search and stock watchlists use a stable key such as `EQ:AAPL`.
-   Keep drawings and selection tied to that key across providers. A pair like `BTC-USD` still
-   uses the server subscription manager. Switching to an equity releases pending and held
-   pair subscriptions and works even with the recorder disconnected.
-2. **Choose the feed.** `makeEquityFeed()` supplies the interval list and creates a cancellable
-   `EquitySubscription` per selection. The Yahoo implementation runs a Python child on a
-   worker thread. Its package owns symbol aliases, Yahoo transport, local cache, session
-   rollups and quote sampling. No CopeNet installation, recorder or protocol change is required.
-3. **Publish candles.** The subscription emits sorted replacement snapshots, forming-bar
-   revisions and status. `EquitySelection` checks the generation on queued delivery before
-   touching the GUI candle buffer. A change of ticker or interval interrupts the previous
-   worker and discards its in-memory series. The chart follows the latest candle end even
-   when the exchange is closed. A month uses a nominal 30-day zoom step and real calendar
-   boundaries. Empty sessions stay empty. Depth, flow and order execution are unavailable.
+1. The search field and watchlist resolve typed instrument keys. A bare BTC or ETH
+   requires a market choice. Pairs use the server subscription manager. Selecting
+   `EQ:AAPL` releases pair leases and can work with the recorder disconnected.
+   Equities suspend book, flow, profiles and trading. The header and API expose
+   only 4h, 1D, 1W and calendar 1M. The first selection uses 1D.
+2. The Yahoo adapter runs a child on a worker thread for the viewed ticker.
+   Interval changes reuse the worker and socket. A generation accompanies every
+   command and reply. Only current snapshots replace the GUI's observed bars.
+   Source bars and schedules live in an application cache partitioned by grain,
+   session and adjustment basis. Quotes are displayed separately.
+3. Exchange-local dates use America/New_York. Native 15m rows belong to dated
+   premarket, regular or postmarket segments. Each segment anchors its own 4h
+   buckets and caps the last bucket at the scheduled end, including early closes.
+   Missing schedules cannot establish a session. Regular split-adjusted daily
+   OHLC supplies local calendar days, Monday weeks and calendar months. Holidays
+   with no rows stay blank. UTC ends are exclusive. Zoom uses a nominal 30-day
+   month. Refreshes respect the follow-live switch.
 4. **Add a subscription provider.** Implement another feed behind the factory. Keep credentials,
    venue mapping, rate limits, reconnects and entitlements inside that adapter. Give each
    source its own cache namespace and include adjustment basis and session in cache identity

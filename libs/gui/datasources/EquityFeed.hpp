@@ -1,6 +1,9 @@
 #pragma once
 #include "CandleSeriesBuffer.hpp"
 #include <QThread>
+#include <QMutex>
+#include <QFuture>
+#include <QVariantList>
 #include <QPointer>
 #include <memory>
 
@@ -8,9 +11,12 @@
 // and/or revisions of the forming bar. Only the GUI receiver owns the candle buffer.
 class EquitySubscription : public QThread {
     Q_OBJECT
+public:
+    virtual bool retune(quint64, qint64) { return false; }
 signals:
     void snapshot(const std::vector<CandleSeriesBuffer::CandleBar>& bars);
-    void revision(const CandleSeriesBuffer::CandleBar& bar);
+    void page(quint64 id, const std::vector<CandleSeriesBuffer::CandleBar>& bars);
+    void note(quint64 id, const QString& text);
     void status(const QString& text);
 };
 
@@ -28,7 +34,10 @@ public:
     explicit EquitySelection(std::unique_ptr<EquityFeed> provider) : feed(std::move(provider)) {}
     ~EquitySelection() override;
     void select(const QString& key, int64_t ms, CandleSeriesBuffer* buffer);
+    void retry();
     std::function<void(const QString&)> showStatus;
+    std::function<void(bool)> loading;
+    std::function<void()> received;
     std::unique_ptr<EquityFeed> feed;
     qint64 pairInterval = 0;
     QHash<QString, qint64> choices;
@@ -37,11 +46,9 @@ private:
     EquitySubscription* worker = nullptr;
     QString symbol;
     int64_t interval = 0;
-    int64_t sequence = 0;
+    QList<EquitySubscription*> retiring;
     quint64 generation = 0;
     QPointer<CandleSeriesBuffer> target;
 };
 
-#include <QFuture>
-#include <QVariantList>
 QFuture<QVariantList> lookupEquities(QString query);

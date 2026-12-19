@@ -63,7 +63,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
   if (openEnd <= 0 || tf <= 0) return;
   const int64_t start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   const int64_t span = end - start;
-  const int64_t liveEnd = liveEndCeil(openEnd, tf);
+  const int64_t liveEnd = instrument::candlesOnly(controller_.session().symbol) ? openEnd : liveEndCeil(openEnd, tf);
   // The padding a timeframe switch kept (the Now column where it was drawn), while the
   // span and timeframe are the switch's; else the nominal one.
   // Only while the view is still the placement the switch made (follow updates move it
@@ -245,8 +245,10 @@ void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
     const bool first = session.candleEndMs == 0;
     session.candleEndMs = bar.timeEndMs;
     session.tradePrice = bar.close;
-    seedGpuViewport(bar.close, bar.close);
-    if (first) placeAtLive(true);
+    if (first) {
+      seedGpuViewport(bar.close, bar.close);
+      placeAtLive(true);
+    }
     else followGpuLiveTo(bar.timeEndMs);
   }
   emit lineMayMove();

@@ -1,54 +1,79 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-import equity_feed as feed
-from market.intraday import IntradayStore
-from market.models import MarketBar
+import market.history as feed
+
+ET = ZoneInfo("America/New_York")
 
 
-class EquityTests(unittest.TestCase):
-    def test_quote_revisions_and_gaps(self):
-        seconds = feed.Seconds()
+def stamp(day, clock):
+    return int(datetime.fromisoformat(day + "T" + clock).replace(tzinfo=ET).timestamp())
 
-        def add(t, p, v):
-            return seconds.add(dict(quoteTime=t, price=p, dayVolume=v))
 
-        self.assertEqual(add(10, 8, 100), [10000, 8, 8, 8, 8, 0])
-        self.assertEqual(add(10.4, 9, 103), [10000, 8, 9, 8, 9, 3])
-        self.assertEqual(add(10.7, 7, None), [10000, 8, 9, 7, 7, 3])
-        self.assertIsNone(add(10.6, 1000, 6000))
-        self.assertEqual(add(15, 6, 2), [15000, 6, 6, 6, 6, 0])
+def fixture(day="2026-11-27", close="13:00"):
+    def t(clock):
+        return stamp(day, clock)
+    periods = {kind: [[{"start": t(start), "end": t(end)}]] for kind, start, end in
+               [("pre", "04:00", "09:30"), ("regular", "09:30", close), ("post", close, "20:00")]}
+    times = [t("09:00"), t("09:15"), *range(t("09:30"), t(close), 900), t(close)]
+    fields = {k: [v] * len(times) for k, v in dict(open=10, high=12, low=9, close=11, volume=2).items()}
+    return {"meta": {"tradingPeriods": periods, "exchangeTimezoneName": "America/New_York"},
+            "timestamp": times, "indicators": {"quote": [fields]}}
 
-    def test_cache_import_is_independent_and_fifteen_minutes_uses_five(self):
-        with tempfile.TemporaryDirectory() as d:
-            source = Path(d) / "source"
-            target = Path(d) / "target"
-            bars = [MarketBar(1704205800, 8, 9, 7, 8, 1), MarketBar(1704206100, 8, 12, 8, 11, 3)]
-            IntradayStore(source / "intraday").merge("ABC", "5m", bars, split_fingerprint="")
-            relative = "intraday/ABC.5m.json"
-            feed.seed(target, relative, source)
-            (source / relative).write_text("{}")
-            feed.seed(target, relative, source)
-            with patch("market.intraday.service.fetch_grain", side_effect=AssertionError):
-                result, warning = feed.history(target, "ABC", 900000)
-            self.assertFalse(warning)
-            self.assertEqual(feed.rows(result), [[1704205800000, 8, 12, 7, 11, 4]])
 
-    def test_calendar_rollups(self):
-        from market.price_history import resample_bars
-        # January 31, February 1 and February 29, 2024.
-        days = [MarketBar(t, 8, 10, 6, 9, 3) for t in (1706659200, 1706745600, 1709164800)]
-        months = resample_bars(days, feed.CALENDAR[30 * feed.DAY])
-        self.assertEqual([(b.t, b.v) for b in months], [(1704067200, 3), (1706745600, 6)])
-        weeks = resample_bars(days, feed.CALENDAR[7 * feed.DAY])
-        self.assertEqual([b.v for b in weeks], [6, 3])
+class History(unittest.TestCase):
+    def test_early_close_and_separate_sessions(self):
+        page = feed.parse(fixture(), True)
+        bars = feed.roll(page, feed.FOUR)
+        self.assertEqual(len(bars), 3)
+        self.assertEqual(bars[1][-1], 28)
+        self.assertEqual(bars[1][1], stamp("2026-11-27", "13:00") * 1000)
+        self.assertEqual(bars[2][0], bars[1][1])
+        self.assertTrue(page["holes"])
+        self.assertEqual(page["rows"][0][1] - page["rows"][0][0], 900)
 
-    def test_reject_invalid_rows_and_paths(self):
-        self.assertFalse(feed.rows([MarketBar(10, 8, 7, 6, 9, 1), MarketBar(11, 1, 2, 1, float("nan"), 1)]))
-        with self.assertRaises(ValueError):
-            feed.run("../ABC", 1000, Path("."))
+    def test_dst_and_regular_stub(self):
+        for day, utc in [("2026-03-06", 14), ("2026-03-09", 13)]:
+            page = feed.parse(fixture(day, "16:00"), True)
+            bars = feed.roll(page, feed.FOUR)
+            self.assertEqual(bars[1][0] // 3600000 % 24, utc)
+            self.assertEqual(bars[2][:2], [stamp(day, c) * 1000 for c in ("13:30", "16:00")])
+            self.assertEqual(bars[2][-1], 20)
+
+    def test_unknown_schedule_and_gap(self):
+        data = fixture()
+        data["meta"].pop("tradingPeriods")
+        self.assertFalse(feed.parse(data, True)["rows"])
+        data = fixture()
+        data["indicators"]["quote"][0]["open"][1] = None
+        self.assertEqual(feed.parse(data, True)["rows"][0][1], stamp("2026-11-27", "09:15"))
+
+    def test_calendar(self):
+        page = feed.parse(fixture("2026-03-09"), False)
+        for ms, start, end in [(feed.DAY, "2026-03-09", "2026-03-10"),
+                               (7 * feed.DAY, "2026-03-09", "2026-03-16"),
+                               (30 * feed.DAY, "2026-03-01", "2026-04-01")]:
+            self.assertEqual(feed.roll(page, ms)[0][:2], [stamp(d, "00:00") * 1000 for d in (start, end)])
+
+    def test_cache_split_and_request_grain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = []
+            data = fixture()
+
+            def fetch(symbol, grain, period):
+                calls.append((grain, period))
+                return data
+
+            root = Path(tmp)
+            page = feed.refresh(root, "SPY", True, fetch)
+            self.assertEqual(calls, [("15m", "60d")])
+            self.assertEqual(feed.cached(root, "SPY", True), page)
+            data["events"] = {"splits": {"1": {"date": data["timestamp"][0], "splitRatio": "2:1"}}}
+            feed.refresh(root, "SPY", False, fetch)
+            self.assertFalse(feed.cached(root, "SPY", True))
 
 
 if __name__ == "__main__":

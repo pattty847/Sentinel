@@ -1,0 +1,151 @@
+"""Split-only Yahoo OHLC, in exchange calendar periods or explicit trading segments."""
+import json
+import math
+import time
+from datetime import datetime, timedelta
+from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+
+from ._json_store import write_json_atomic
+
+ET = ZoneInfo("America/New_York")
+DAY = 86400000
+FOUR = 14400000
+
+
+def fetch_chart(symbol, grain, period):
+    url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+           f"?interval={grain}&range={period}&includePrePost={'true' if grain == '15m' else 'false'}&events=splits")
+    with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12) as response:
+        data = json.loads(response.read(8 << 20))["chart"]["result"][0]
+    if data["meta"]["symbol"] != symbol or data["meta"]["dataGranularity"] != grain:
+        raise ValueError("Unexpected Yahoo series")
+    return data
+
+
+def schedule(meta):
+    periods = meta.get("tradingPeriods") or {}
+    result = {}
+    if not isinstance(periods, dict):
+        periods = {"regular": periods}
+    for kind in ("regular", "pre", "post"):
+        for group in periods.get(kind, []):
+            for segment in group:
+                start, end = segment["start"], segment["end"]
+                day = datetime.fromtimestamp(start, ET).date().isoformat()
+                if start < end:
+                    result.setdefault(day, []).append([start, end, kind])
+    return result
+
+
+def segment_at(periods, stamp):
+    day = datetime.fromtimestamp(stamp, ET).date().isoformat()
+    return next((p for p in periods.get(day, []) if p[0] <= stamp < p[1]), None)
+
+
+def parse(data, intraday):
+    meta = data["meta"]
+    if meta["exchangeTimezoneName"] != ET.key:
+        raise ValueError("Unsupported exchange")
+    periods = schedule(meta)
+    fields = data["indicators"]["quote"][0]
+    times = data.get("timestamp", [])
+    rows = {}
+    holes = False
+    for i, stamp in enumerate(times):
+        values = [fields[k][i] for k in ("open", "high", "low", "close", "volume")]
+        o, h, low, c, v = values
+        if (not all(isinstance(x, (int, float)) and math.isfinite(x) for x in values)
+                or not 0 < low <= min(o, c) <= max(o, c) <= h or v < 0):
+            holes = True
+            continue
+        if intraday:
+            segment = segment_at(periods, stamp)
+            if not segment or (stamp - segment[0]) % 900:
+                holes = True
+                continue
+            end = min(stamp + 900, segment[1])
+        else:
+            stamp = int(datetime.fromtimestamp(stamp, ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+            end = int((datetime.fromtimestamp(stamp, ET) + timedelta(days=1)).timestamp())
+        rows[stamp] = [stamp, end, *values]
+    if intraday:
+        for segments in periods.values():
+            for start, end, _ in segments:
+                if any(t not in rows for t in range(start, min(end, int(time.time())), 900)):
+                    holes = True
+    splits = {str(s["date"]): s["splitRatio"] for s in data.get("events", {}).get("splits", {}).values()}
+    return dict(rows=sorted(rows.values()), periods=periods, holes=holes, splits=splits,
+                asof=int(time.time()), source=times[-1] if times else 0)
+
+
+def bounds(page, stamp, ms):
+    if ms == FOUR:
+        start, end, _ = segment_at(page["periods"], stamp)
+        left = start + (stamp - start) // 14400 * 14400
+        return left, min(left + 14400, end)
+    day = datetime.fromtimestamp(stamp, ET).replace(hour=0, minute=0, second=0, microsecond=0)
+    if ms == 30 * DAY:
+        left = day.replace(day=1)
+        right = (left + timedelta(days=32)).replace(day=1)
+    elif ms == 7 * DAY:
+        left = day - timedelta(days=day.weekday())
+        right = left + timedelta(days=7)
+    elif ms == DAY:
+        left, right = day, day + timedelta(days=1)
+    else:
+        raise ValueError("Unsupported equity interval")
+    return int(left.timestamp()), int(right.timestamp())
+
+
+def roll(page, ms):
+    bars = []
+    for stamp, _, o, h, low, c, v in page["rows"]:
+        start, end = bounds(page, stamp, ms)
+        if not bars or bars[-1][0] != start * 1000:
+            bars.append([start * 1000, end * 1000, o, h, low, c, v])
+        else:
+            bar = bars[-1]
+            bar[3] = max(h, bar[3])
+            bar[4] = min(low, bar[4])
+            bar[5] = c
+            bar[6] += v
+    return bars[-20000:]
+
+
+def path(root, symbol, intraday):
+    return root / "split-v2" / ("extended-15m" if intraday else "regular-1d") / (symbol + ".json")
+
+
+def cached(root, symbol, intraday):
+    try:
+        return json.loads(path(root, symbol, intraday).read_text())
+    except (ValueError, OSError):
+        return None
+
+
+def refresh(root, symbol, intraday, fetch=fetch_chart):
+    old = cached(root, symbol, intraday)
+    grain = "15m" if intraday else "1d"
+    now = int(time.time())
+    tail = old and 0 <= now - old["asof"] < 20 * 86400 and not intraday
+    period = "60d" if intraday else ("1mo" if tail else "10y")
+    page = parse(fetch(symbol, grain, period), intraday)
+    other = cached(root, symbol, not intraday)
+    if other and any(other["splits"].get(k) != v for k, v in page["splits"].items()
+                     if int(k) >= other["rows"][0][0]):
+        path(root, symbol, not intraday).unlink(missing_ok=True)
+    if not page["rows"]:
+        raise ValueError("No supported bars")
+    if tail:
+        if any(old["splits"].get(k) != v for k, v in page["splits"].items()):
+            path(root, symbol, False).unlink(missing_ok=True)
+            return refresh(root, symbol, False, fetch)
+        first = page["rows"][0][0]
+        prefix = [r for r in old["rows"] if r[0] < first]
+        page["holes"] |= old["holes"] or first > old["rows"][-1][1]
+        page["rows"] = prefix + page["rows"]
+        page["splits"] = old["splits"] | page["splits"]
+    page["request"] = [grain, period, now]
+    write_json_atomic(path(root, symbol, intraday), page)
+    return page

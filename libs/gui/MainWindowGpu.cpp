@@ -149,6 +149,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     });
     m_dataSource = std::move(remote);
     m_equities = std::make_unique<EquitySelection>(makeEquityFeed());
+    m_equities->loading = [this](bool wait) { if (m_header) m_header->setWaiting(wait); };
+    m_equities->received = [this] { m_agentApi->candlesReceived(); };
     m_equities->showStatus = [this](const QString& text) { statusBar()->showMessage(text); };
     ServiceLocator::registerDataSource(m_dataSource.get());
     SymbolSwitchController::Sink symbolSink;
@@ -598,7 +600,10 @@ void MainWindowGPU::onSubscribe() {
 }
 
 bool MainWindowGPU::subscribeSymbol(const QString& symbol) {
-    return m_symbolSwitch->subscribeSymbol(symbol);
+    const bool retry = instrument::candlesOnly(symbol) && symbol == m_currentSymbol;
+    if (!m_symbolSwitch->subscribeSymbol(symbol)) return false;
+    if (retry) m_equities->retry();
+    return true;
 }
 
 void MainWindowGPU::syncWatchlistChartState() {
@@ -627,8 +632,11 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     const bool equity = instrument::candlesOnly(symbol);
     m_switchingChart = true;
     m_currentSymbol = symbol;
+    if (m_orderBookDock) m_orderBookDock->setEnabled(!equity);
+    if (m_paperTradingDock) m_paperTradingDock->setEnabled(!equity);
     if (m_qmlController) {
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
+            renderer->layers()->setCandlesOnly(equity);
             renderer->setActiveSymbol(symbol);
             if (equity || wasEquity || m_equities->choices.contains(symbol)) {
                 auto& view = renderer->view()->controller();

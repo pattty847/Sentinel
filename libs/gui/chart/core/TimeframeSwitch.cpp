@@ -1,3 +1,4 @@
+#include "models/ChartInstrument.hpp"
 #include "chart/core/TimeframeSwitch.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -101,6 +102,7 @@ TimeframeSwitchInputs TimeframeSwitch::capture(int64_t next) {
     in.nextTfMs = next;
     controller_.session().timeframeMs = next;
     controller_.session().candleEndMs = 0;
+    if (instrument::candlesOnly(controller_.session().symbol)) controller_.session().tradePrice = 0;
     if (next > 0) activeTimeframe_(next);
     auto* view = controller_.viewPtr();
     // Read the span BEFORE the new limits can clamp it. An implicit startup

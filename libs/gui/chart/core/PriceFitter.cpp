@@ -32,10 +32,11 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   const int64_t dataEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
   if (dataEnd <= 0) return std::nullopt;
-  int64_t oldest = environment_.oldestAvailableMs();
+  const bool equity = instrument::candlesOnly(controller_.session().symbol);
+  int64_t oldest = equity ? 0 : environment_.oldestAvailableMs();
   if (oldest <= 0 && candles_)
     oldest = candles_->oldestTimeMs(controller_.session().symbol, tf);
-  const int64_t dataStart = oldest > 0 ? recording::floorDiv(oldest, tf) * tf : 0;
+  const int64_t dataStart = equity ? oldest : oldest > 0 ? recording::floorDiv(oldest, tf) * tf : 0;
   const double maxTime = controller_.viewPtr()->maxTimeSpanMs();
   const int64_t maxSpan = maxTime > 0 ? std::max<int64_t>(1, static_cast<int64_t>(std::floor(maxTime))) : INT64_MAX / 4;
   const int64_t minSpan = std::max<int64_t>(tf, static_cast<int64_t>(std::ceil(controller_.viewPtr()->minTimeSpanMs())));

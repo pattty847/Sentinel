@@ -17,20 +17,19 @@ That's it. `uv run python <script>` will auto-activate the venv from `pyproject.
 
 ## Equity chart
 
-Enter a ticker such as `AAPL`, `SPY` or `BRK.B` in chart search. The GUI runs
-`scripts/.venv/bin/python stocks/equity_feed.py TICKER INTERVAL_MS CACHE_DIR`
-from this directory. For an equities-only worktree without the sibling Edgar project,
+Search by company or ticker, or enter an explicit key such as `EQ:AAPL`.
+The GUI starts `scripts/.venv/bin/python stocks/equity_feed.py TICKER CACHE_DIR`
+from this directory. For a worktree without the sibling Edgar project,
 `uv sync --frozen --no-install-package copetech-edgar` installs the feed dependencies.
 
-The adapter imports matching CopeNet cache files from `~/.copenet/market` once per
-missing file. It refreshes its own copy under the application cache in `equities/yahoo`.
-15m (default) rolls up 5m, 1h is native, and 4h rolls up hours. Intraday includes extended
-hours. Split-adjusted daily bars supply 1D, Monday-based 1W and calendar 1M. The 1s
-view collects observed quotes only while selected. Volume uses observed increases in
-cumulative volume. Missing seconds stay blank. Quotes may be delayed or sparse.
+The adapter fills its own Yahoo cache on demand. The 4h view uses 60 days of
+native 15m history with extended hours. Daily and longer views use regular
+split-adjusted daily bars. Gaps can reflect unavailable provider coverage.
+Quotes can be delayed and do not supply candle opens or volume.
 
-Each stdout line is JSON with one of `bars` (snapshot), `quote` (forming row), or
-`status` (text). A row is `[UTC start ms, open, high, low, close, volume]`.
+Each stdin line contains the generation and interval in milliseconds separated by a
+space. Each stdout line is JSON with that generation and either `bars` or `status`.
+Rows contain UTC start ms, exclusive UTC end ms, open, high, low, close and volume.
 Run `cd stocks && ../.venv/bin/python -m unittest test_equity_feed` for offline checks.
 
 ## 1. Stock Candles — `stocks/fetch_daily_ohlcv.py`

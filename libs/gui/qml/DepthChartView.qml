@@ -83,6 +83,21 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: chartHeader.height
 
+        Column {
+            anchors.centerIn: parent
+            z: 30
+            visible: root.candlesOnly && root.headerModel !== null && root.headerModel.waiting
+            Image {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 96
+                height: status === Image.Ready ? 96 : 0
+                asynchronous: true
+                fillMode: Image.PreserveAspectFit
+                source: parent.visible ? root.headerModel.loadingImage : ""
+            }
+            Text { text: "Loading candles…"; color: "#AAB4C0" }
+        }
+
         PaneLayoutQml {
             id: paneLayout
             availableHeight: chartArea.height - timeAxisChrome.height

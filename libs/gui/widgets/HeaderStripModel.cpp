@@ -1,6 +1,7 @@
 #include "datasources/EquityFeed.hpp"
 #include <QFutureWatcher>
-#include <QTimer>
+#include <QDir>
+#include <QFileInfo>
 // Menus pop up under the strip control that opens them; arrows/WASD navigate them
 // without taking keystrokes from an active editor (the Heatmap menu's range slider).
 #include "HeaderStripModel.hpp"
@@ -159,6 +160,12 @@ void HeaderStripModel::openSearch() {
     }
     if (m_strip && m_strip->window()) m_strip->window()->requestActivate();
     emit searchFocusRequested();
+}
+
+QString HeaderStripModel::loadingImage() const {
+    const QString file = qEnvironmentVariable("SENTINEL_EQUITY_LOADING_IMAGE",
+        QDir::home().filePath("Programming/Sentinel-Private/avatars/casting.png"));
+    return QFileInfo(file).isFile() ? QUrl::fromLocalFile(file).toString() : QString{};
 }
 
 void HeaderStripModel::lookup(const QString& text) {

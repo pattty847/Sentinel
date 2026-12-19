@@ -987,6 +987,49 @@ TEST_F(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     }
 }
 
+TEST_F(MainWindowSymbolLifecycle, RetuneRejectsStaleHistoryAndReapsWorker) {
+    class Worker final : public EquitySubscription {
+    public:
+        quint64 token = 0;
+        bool retune(quint64 id, qint64) override { token = id; return true; }
+        void run() override { while (!isInterruptionRequested()) msleep(5); }
+    };
+    class Provider final : public EquityFeed {
+    public:
+        mutable Worker* worker = nullptr;
+        mutable int created = 0;
+        std::vector<int64_t> intervals() const override { return {86400000, 2592000000LL}; }
+        EquitySubscription* create(const QString&, int64_t) const override {
+            ++created;
+            return worker = new Worker;
+        }
+    };
+    CandleSeriesBuffer buffer;
+    QPointer<Worker> worker;
+    {
+        auto provider = std::make_unique<Provider>();
+        auto* fake = provider.get();
+        EquitySelection selection(std::move(provider));
+        selection.showStatus = [](const QString&) {};
+        selection.select("EQ:AAPL", 86400000, &buffer);
+        worker = fake->worker;
+        const auto old = worker->token;
+        selection.select("EQ:AAPL", 2592000000LL, &buffer);
+        ASSERT_EQ(fake->created, 1);
+        ASSERT_NE(old, worker->token);
+        emit worker->page(old, {{1000, 2000, 1, 1, 1, 1, 1}});
+        QCoreApplication::sendPostedEvents(&selection, QEvent::MetaCall);
+        CandleSeriesBuffer::CandleBar bar;
+        EXPECT_FALSE(buffer.newestBar("EQ:AAPL", 2592000000LL, bar));
+        emit worker->page(worker->token, {{3000, 5000, 1, 1, 1, 1, 1}});
+        QCoreApplication::sendPostedEvents(&selection, QEvent::MetaCall);
+        ASSERT_TRUE(buffer.newestBar("EQ:AAPL", 2592000000LL, bar));
+        EXPECT_EQ(bar.timeEndMs, 5000);
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_FALSE(worker);
+}
+
 class FixtureEquityFeed final : public EquityFeed {
     class Worker final : public EquitySubscription {
         void run() override {

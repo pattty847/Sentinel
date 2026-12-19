@@ -496,9 +496,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     auto& filtered = m_filteredCandles;
     filtered.clear();
     filtered.reserve(m_visibleCandles.size());
-    const bool calendarMonth = m_timeframeMs == 2592000000LL;
+    const bool explicitEnds = instrument::candlesOnly(m_symbol);
     const auto endOf = [&](const auto& c) {
-        return calendarMonth ? double(c.timeEndMs) : double(c.timeStartMs) + mapping.appendMs;
+        return explicitEnds ? double(c.timeEndMs) : double(c.timeStartMs) + mapping.appendMs;
     };
     for (const auto& c : m_visibleCandles) {
         if (!std::isfinite(c.open) || !std::isfinite(c.high) || !std::isfinite(c.low) || !std::isfinite(c.close))
@@ -528,7 +528,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     }
     const double dpr = frame.surfaceDpr > 0 && std::isfinite(frame.surfaceDpr) ? frame.surfaceDpr : 1.0;
     const auto& sourceBars = synthesize ? m_continuousCandles : filtered;
-    const bool aggregate = !m_volumeOnly && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
+    const bool aggregate = !explicitEnds && !m_volumeOnly && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
     if (aggregate) candle_pixels::aggregateColumns(sourceBars, mapping, dpr, m_pixelCandles);
     const auto& drawBars = aggregate ? m_pixelCandles : sourceBars;
     const int visibleCount = static_cast<int>(drawBars.size());

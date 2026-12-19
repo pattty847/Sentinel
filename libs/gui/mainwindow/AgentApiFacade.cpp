@@ -302,11 +302,13 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
     if (instrument::candlesOnly(s.meta.symbol))
         s.servedTimeframesMs = QList<qint64>(instrument::equityIntervals.begin(), instrument::equityIntervals.end());
     if (auto* renderer = m_context.renderer();
-        renderer && renderer->gpuHeatmapLayer()) {
+        renderer && renderer->gpuHeatmapLayer() && !instrument::candlesOnly(s.meta.symbol)) {
         // The newest live frame of the chart's symbol/timeframe.
         const qint64 at = renderer->gpuHeatmapLayer()->liveReceivedAtMs();
         s.heatmapReceivedAtMs = at > 0 ? std::optional<qint64>(at) : std::nullopt;
     }
+    if (instrument::candlesOnly(s.meta.symbol) && m_context.renderer())
+        s.activeTimeframeMs = chartAgentPort().snapshot().candleTimeframeMs;
     s.candlesReceivedAtMs = m_candlesReceivedAtMs;
     s.bookReceivedAtMs = m_bookReceivedAtMs;
     s.tradesReceivedAtMs = m_tradesReceivedAtMs;

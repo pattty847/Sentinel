@@ -16,47 +16,47 @@ namespace {
 using Bar = CandleSeriesBuffer::CandleBar;
 class YahooSubscription final : public EquitySubscription {
 public:
-    YahooSubscription(QString ticker, int64_t ms) : ticker_(std::move(ticker)), ms_(ms) {}
+    explicit YahooSubscription(QString ticker) : ticker_(std::move(ticker)) {}
+    bool retune(quint64 id, qint64 ms) override {
+        QMutexLocker lock(&mutex_);
+        pending_ = QByteArray::number(id) + " " + QByteArray::number(ms) + "\n";
+        return true;
+    }
 private:
     QString ticker_;
-    int64_t ms_;
+    QMutex mutex_;
+    QByteArray pending_;
 
     bool decode(const QJsonArray& row, Bar& bar) const {
-        if (row.size() != 6) return false;
+        if (row.size() != 7) return false;
         for (const auto& value : row)
             if (!value.isDouble() || !std::isfinite(value.toDouble())) return false;
-        const auto start = row[0].toInteger();
-        if (start <= 0 || start > 4102444800000LL) return false;
-        bar = {start, start + ms_, row[1].toDouble(), row[2].toDouble(), row[3].toDouble(),
-               row[4].toDouble(), row[5].toDouble()};
-        // The chart zoom uses a nominal 30 days. Actual boundaries are calendar months.
-        if (ms_ == 2592000000LL)
-            bar.timeEndMs = QDateTime::fromMSecsSinceEpoch(start, Qt::UTC).addMonths(1).toMSecsSinceEpoch();
+        const auto start = row[0].toInteger(), end = row[1].toInteger();
+        if (start <= 0 || end <= start || end > 4102444800000LL) return false;
+        bar = {start, end, row[2].toDouble(), row[3].toDouble(), row[4].toDouble(),
+               row[5].toDouble(), row[6].toDouble()};
         return bar.low > 0 && bar.low <= std::min(bar.open, bar.close)
             && bar.high >= std::max(bar.open, bar.close) && bar.volume >= 0;
     }
 
     void receive(const QByteArray& line) {
         const auto message = QJsonDocument::fromJson(line).object();
+        const auto id = message["generation"].toInteger();
         if (message.contains("status")) {
-            emit status(message["status"].toString().left(240));
-        } else if (message.contains("quote")) {
-            Bar bar;
-            if (decode(message["quote"].toArray(), bar)) emit revision(bar);
-        } else {
+            emit note(id, message["status"].toString().left(320));
+        } else if (message["bars"].isArray()) {
             std::vector<Bar> bars;
             const auto rows = message["bars"].toArray();
             bars.reserve(rows.size());
             const auto now = QDateTime::currentMSecsSinceEpoch();
             for (const auto& row : rows) {
                 Bar bar;
-                if (!decode(row.toArray(), bar) || (!bars.empty() && bar.timeStartMs <= bars.back().timeStartMs))
+                if (!decode(row.toArray(), bar) || (!bars.empty() && bar.timeStartMs < bars.back().timeEndMs))
                     continue;
                 bar.isClosed = bar.timeEndMs <= now;
                 bars.push_back(bar);
             }
-            if (!bars.empty()) emit snapshot(bars);
-            else emit status("Invalid equity data");
+            emit page(id, bars);
         }
     }
 
@@ -70,13 +70,20 @@ private:
         const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/equities/yahoo";
         QProcess process;
         process.setWorkingDirectory(scripts.absolutePath());
-        process.start(python, {"stocks/equity_feed.py", ticker_, QString::number(ms_), cache, "--parent-pipe"});
+        process.start(python, {"stocks/equity_feed.py", ticker_, cache});
         if (!process.waitForStarted(5000)) {
             emit status("Equity feed needs Python. Run uv sync in scripts");
             return;
         }
         while (!isInterruptionRequested() && process.state() != QProcess::NotRunning) {
-            process.waitForReadyRead(250);
+            {
+                QMutexLocker lock(&mutex_);
+                if (!pending_.isEmpty() && !process.bytesToWrite()) {
+                    process.write(pending_);
+                    pending_.clear();
+                }
+            }
+            process.waitForReadyRead(80);
             const auto error = process.readAllStandardError();
             if (!error.isEmpty()) sLog_Warning("equity feed " << sentinel::logging::logString(error.left(512).toStdString()));
             if (process.bytesAvailable() > 8 * 1024 * 1024) break;
@@ -93,48 +100,85 @@ public:
     std::vector<int64_t> intervals() const override {
         return instrument::equityIntervals;
     }
-    EquitySubscription* create(const QString& ticker, int64_t ms) const override {
-        return new YahooSubscription(ticker, ms);
+    EquitySubscription* create(const QString& ticker, int64_t) const override {
+        return new YahooSubscription(ticker);
     }
 };
 }
 
 std::unique_ptr<EquityFeed> makeEquityFeed() { return std::make_unique<YahooFeed>(); }
 
-EquitySelection::~EquitySelection() { stop(); }
+EquitySelection::~EquitySelection() {
+    stop();
+    for (auto* thread : retiring) {
+        thread->wait();
+        delete thread;
+    }
+}
 
 void EquitySelection::stop() {
     ++generation;
     if (!worker) return;
     worker->requestInterruption();
-    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
-    if (worker->isFinished()) worker->deleteLater();
+    retiring.append(worker);
+    connect(worker, &QThread::finished, this, [this, thread = worker] {
+        if (retiring.removeOne(thread)) thread->deleteLater();
+    }, Qt::QueuedConnection);
+    if (worker->isFinished()) {
+        retiring.removeOne(worker);
+        worker->deleteLater();
+    }
     worker = nullptr;
     if (target) target->discardSeries(symbol, interval);
 }
 
+void EquitySelection::retry() {
+    if (!worker) return;
+    if (worker->isRunning() && worker->retune(++generation, interval)) return;
+    const auto key = symbol;
+    stop();
+    symbol.clear();
+    select(key, interval, target);
+}
+
 void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer* buffer) {
     if (symbol == key && interval == ms && target == buffer) return;
+    const auto supported = feed->intervals();
+    if (!key.isEmpty() && std::find(supported.begin(), supported.end(), ms) == supported.end()) return;
+    if (worker && key == symbol && target == buffer && worker->isRunning() && worker->retune(++generation, ms)) {
+        target->discardSeries(symbol, interval);
+        interval = ms;
+        if (loading) loading(true);
+        showStatus("Loading equity candles…");
+        return;
+    }
     stop();
     symbol = key;
     interval = ms;
     target = buffer;
+    if (loading) loading(!key.isEmpty());
     if (key.isEmpty() || !buffer) return;
-    const auto supported = feed->intervals();
-    if (std::find(supported.begin(), supported.end(), ms) == supported.end()) return;
     showStatus("Loading equity candles…");
     worker = feed->create(key.mid(3), ms);
     const auto id = generation;
-    connect(worker, &EquitySubscription::status, this, [this, id](const QString& message) {
-        if (generation == id) showStatus(message);
+    worker->retune(id, ms);
+    auto apply = [this](quint64 token, const std::vector<Bar>& bars) {
+        if (generation != token || !target) return;
+        target->replaceObserved(symbol, interval, bars);
+        if (!bars.empty() && received) received();
+        if (loading) loading(false);
+    };
+    connect(worker, &EquitySubscription::page, this, apply, Qt::QueuedConnection);
+    connect(worker, &EquitySubscription::snapshot, this, [apply, id](const std::vector<Bar>& bars) {
+        apply(id, bars);
     }, Qt::QueuedConnection);
-    connect(worker, &EquitySubscription::snapshot, this, [this, id](const std::vector<Bar>& bars) {
-        if (generation != id || !target) return;
-        target->discardSeries(symbol, interval);
-        target->applyHistory(symbol, interval, bars);
+    connect(worker, &EquitySubscription::note, this, [this](quint64 token, const QString& text) {
+        if (generation == token) showStatus(text);
     }, Qt::QueuedConnection);
-    connect(worker, &EquitySubscription::revision, this, [this, id](const Bar& bar) {
-        if (generation == id && target) target->applyUpdate(symbol, interval, bar, ++sequence, false);
+    connect(worker, &EquitySubscription::status, this, [this, source = worker](const QString& text) {
+        if (source != worker) return;
+        if (loading) loading(false);
+        showStatus(text);
     }, Qt::QueuedConnection);
     worker->start();
 }

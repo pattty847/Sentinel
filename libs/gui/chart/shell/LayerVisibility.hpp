@@ -35,7 +35,7 @@ public:
     std::function<void(std::string_view, bool, bool)> report;
     std::function<void()> requestUpdate;
 
-    bool flowFooter() const { return flowFooter_; }
+    bool flowFooter() const { return !candlesOnly_ && flowFooter_; }
     void setFlowFooter(bool enabled) {
         if (flowFooter_ == enabled) return;
         flowFooter_ = enabled;
@@ -46,7 +46,7 @@ public:
         setFlowFooter(enabled);
         emit footprintSettingsRequested({{"flowFooter", enabled}});
     }
-    int cvdStripPx() const { return cvdStrip_; }
+    int cvdStripPx() const { return candlesOnly_ ? 0 : cvdStrip_; }
     CvdReset cvdResetRule() const { return cvdReset_; }
     QString cvdReset() const {
         if (cvdReset_ == CvdReset::Visible) return QStringLiteral("visible");
@@ -101,9 +101,15 @@ public:
         setCvdFillAnchor(value);
         if (cvdFillAnchor_ == value) emit footprintSettingsRequested({{"cvdFillAnchor", value}});
     }
+    void setCandlesOnly(bool value) {
+        if (candlesOnly_ == value) return;
+        candlesOnly_ = value;
+        emit layerVisibilityChanged();
+        emit primaryFieldChanged();
+    }
     int primaryField() const { return primaryField_; }
-    bool heatmapEnabled() const { return heatmap_; }
-    bool footprintEnabled() const { return footprint_; }
+    bool heatmapEnabled() const { return !candlesOnly_ && heatmap_; }
+    bool footprintEnabled() const { return !candlesOnly_ && footprint_; }
     QString footprintIntensity() const { return footprintWindowIntensity_ ? QStringLiteral("window") : QStringLiteral("bar"); }
     QString footprintCandle() const { return footprintSpine_ ? QStringLiteral("spine") : QStringLiteral("full"); }
     double footprintDustNotional() const { return footprintDust_; }
@@ -140,13 +146,13 @@ public:
         setFootprintNumbers(value);
         emit footprintSettingsRequested({{"footprintNumbers", value}});
     }
-    bool profilesEnabled() const { return profiles_; }
+    bool profilesEnabled() const { return !candlesOnly_ && profiles_; }
     Q_INVOKABLE void setProfilesEnabled(bool enabled) { setLayerEnabled("profiles", enabled); }
-    bool ladderEnabled() const { return ladder_; }
-    int ladderWidthPx() const { return ladder_ ? ladderWidth_ : 0; }
+    bool ladderEnabled() const { return !candlesOnly_ && ladder_; }
+    int ladderWidthPx() const { return ladderEnabled() ? ladderWidth_ : 0; }
     // The strip width while the ladder is on, clamped to [kLadderMinWidthPx, kLadderMaxWidthPx].
     int ladderWidthSetting() const { return ladderWidth_; }
-    bool wallRadarEnabled() const { return wallRadar_; }
+    bool wallRadarEnabled() const { return !candlesOnly_ && wallRadar_; }
     double wallMultiple() const { return wallMultiple_; }
     // Clamped to [kWallMinMultiple, kWallMaxMultiple]; a non-finite value is ignored.
     void setWallMultiple(double multiple) {
@@ -234,6 +240,7 @@ private:
         if (requestUpdate) requestUpdate();
         emit layerVisibilityChanged();
     }
+    bool candlesOnly_ = false;
     int primaryField_ = 0;
     bool heatmap_ = true;
     bool footprint_ = false;
