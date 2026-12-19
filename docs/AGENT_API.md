@@ -295,7 +295,7 @@ Counts and price units are integers; use an integer-preserving JSON parser for l
 | Operation | Request | `data` response | Additional errors |
 | --- | --- | --- | --- |
 | `GET /api/v1/docks` | No query. | `visible`: map of available dock IDs to boolean visibility. | `400 invalid_parameter`; `503 docks_unavailable`. |
-| `POST /api/v1/docks` | Exactly one of `{"visible":{"id":true}}` (nonempty partial map) or `{"focus":"id"}`; optional boolean `persist` (default `false`). | Resulting `visible` map, effective `persist`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_docks`, `unknown_dock`, `hide_all_docks`. |
+| `POST /api/v1/docks` | Exactly one of `{"visible":{"id":true}}` (nonempty partial map) or `{"focus":"id"}`; optional boolean `persist` (default `false`). | Resulting `visible` map, effective `persist`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_docks`, `unknown_dock`, `hide_all_docks`, `candles_only`. |
 | `POST /api/v1/input` | `kind`, `target`, `x`, `y`; wheel also requires `deltaY`; optional `modifiers`. | `kind`, `target`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_kind`, `invalid_target`, `invalid_position`, `invalid_delta`, `invalid_modifiers`; `409 no_drag`, `drag_active`; `503 chart_unavailable`, `input_unavailable`. |
 
 Dock IDs are `heatmap`, `orderBook`, `watchlist`, `sec`, `copenet`, `stockChart`,
@@ -303,6 +303,12 @@ Dock IDs are `heatmap`, `orderBook`, `watchlist`, `sec`, `copenet`, `stockChart`
 can still report `true`. `focus` hides other docks and raises the chosen dock.
 At least one dock must remain visible. Hosted GUI dock changes always persist to the
 host's dock profile, so the response may report `persist:true` even if omitted.
+
+While an equity is selected, `orderBook` reports `false`. A request to show or
+focus it returns `422 candles_only` and leaves every dock unchanged. Hiding it
+explicitly or focusing another dock keeps it hidden on return to crypto.
+These changes follow the usual persistence rules. Updates to other docks alone
+preserve the Order Book preference.
 
 Input `kind` is `wheel`, `dragStart`, `dragMove`, `dragEnd`, `click`, or `doubleClick`.
 `target` is `chart`, `priceAxis`, `timeAxis`, `cvd`, `footer`, or `header`.

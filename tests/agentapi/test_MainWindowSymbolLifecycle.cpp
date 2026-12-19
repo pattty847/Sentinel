@@ -93,6 +93,9 @@ struct MainWindowSymbolLifecyclePeer {
         QMetaObject::invokeMethod(&window.m_symbolSwitch->m_symbolSwitchTimer, "timeout", Qt::DirectConnection);
     }
     static AgentApi::StateSnapshot state(const MainWindowGPU& window) { return window.m_agentApi->agentApiStateSnapshot(); }
+    static AgentApi::ControlApply applyDocks(MainWindowGPU& window, const AgentApi::ControlBody& body) {
+        return window.m_agentApi->agentApiApplyControl("docks", body);
+    }
     static AgentApi::ControlApply applyLayers(MainWindowGPU& window, const AgentApi::ControlBody& body) {
         return window.m_agentApi->agentApiApplyControl("layers", body);
     }
@@ -1145,6 +1148,91 @@ public:
         return new Worker;
     }
 };
+
+TEST_F(MainWindowSymbolLifecycle, ResizedBookTabGroupSurvivesEquityAndNamedSave) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    MainWindowGPU window;
+    Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    window.show();
+    QTest::qWait(100);
+    window.showNormal();
+    window.resize(1900, 1100);
+    window.setAnimated(false);
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    auto* book = Peer::book(window);
+    auto* rail = window.findChild<WatchlistDock*>();
+    auto* input = window.findChild<ChartDock*>()->header();
+    book->show();
+    window.tabifyDockWidget(rail, book);
+    for (bool activeBook : {false, true}) {
+        SCOPED_TRACE(activeBook);
+        book->raise();
+        window.resizeDocks({book}, {320}, Qt::Horizontal);
+        QTest::qWait(30);
+        const auto previous = book->size();
+        rail->raise();
+        window.resizeDocks({rail, window.findChild<ChartDock*>()}, {900, 960}, Qt::Horizontal);
+        QTest::qWait(30);
+        const auto size = rail->size();
+        qInfo() << "tab sizes: previous, inactive book, rail" << previous << book->size() << size;
+        ASSERT_GT(size.width(), previous.width() + 150);
+        QDockWidget* active = activeBook ? static_cast<QDockWidget*>(book) : rail;
+        active->raise();
+        QTest::qWait(30);
+        auto check = [&] {
+            QTest::qWait(30);
+            EXPECT_TRUE(window.tabifiedDockWidgets(rail).contains(book));
+            EXPECT_FALSE(active->visibleRegion().isEmpty());
+            EXPECT_EQ(active->width(), size.width());
+            EXPECT_EQ(active->height(), size.height());
+        };
+        check();
+        select(window, input, "AAPL");
+        QTest::qWait(30);
+        auto group = window.tabifiedDockWidgets(rail);
+        group.append(rail);
+        QDockWidget* raised = nullptr;
+        for (auto* dock : group)
+            if (!dock->visibleRegion().isEmpty()) raised = dock;
+        ASSERT_TRUE(raised);
+        const auto maskedSize = raised->size();
+        Peer::layouts(window)->saveLayout("wide-tabs");
+        QTest::qWait(30);
+        EXPECT_TRUE(book->isHidden());
+        EXPECT_FALSE(raised->visibleRegion().isEmpty());
+        EXPECT_EQ(raised->width(), maskedSize.width());
+        EXPECT_EQ(raised->height(), maskedSize.height());
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        check();
+        window.resizeDocks({active}, {330}, Qt::Horizontal);
+        QTest::qWait(30);
+        ASSERT_TRUE(Peer::layouts(window)->restoreLayout(Peer::widgets(window), "wide-tabs"));
+        check();
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, EquityRefusesEntireBookShowOrFocusRequest) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    MainWindowGPU window;
+    Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    window.show();
+    QTest::qWait(100);
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    select(window, window.findChild<ChartDock*>()->header(), "AAPL");
+    const auto before = Peer::docks(window)->snapshot();
+    for (bool focus : {false, true}) {
+        AgentApi::ControlBody body;
+        if (focus) body.dockFocus = "orderBook";
+        else body.dockVisible = {{"orderBook", true}, {"watchlist", !before.value("watchlist").toBool()}};
+        const auto result = Peer::applyDocks(window, body);
+        EXPECT_EQ(result.status, 422);
+        EXPECT_EQ(result.code, "candles_only");
+        EXPECT_EQ(Peer::docks(window)->snapshot(), before);
+    }
+}
 
 TEST_F(MainWindowSymbolLifecycle, EquitySwitchKeepsTabbedAndFloatingBookPlacement) {
     using Peer = MainWindowSymbolLifecyclePeer;

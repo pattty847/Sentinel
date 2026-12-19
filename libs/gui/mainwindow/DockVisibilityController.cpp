@@ -45,8 +45,12 @@ void DockVisibilityController::maskBook(bool masked) {
     } else if (m_bookShown) {
         book->show();
         if (!book->isFloating()) {
-            m_window->resizeDocks({book}, {m_bookSize.width()}, Qt::Horizontal);
-            m_window->resizeDocks({book}, {m_bookSize.height()}, Qt::Vertical);
+            // An inactive tab retains its last displayed size. The group owns
+            // the current geometry, including any resize made behind the mask.
+            if (m_window->tabifiedDockWidgets(book).isEmpty()) {
+                m_window->resizeDocks({book}, {m_bookSize.width()}, Qt::Horizontal);
+                m_window->resizeDocks({book}, {m_bookSize.height()}, Qt::Vertical);
+            }
             if (m_bookRaised) book->raise();
         }
     }
@@ -63,7 +67,7 @@ QJsonObject DockVisibilityController::apply(const QJsonObject& changes, const QS
     if (m_bookMasked && (focus == "orderBook" || changes.value("orderBook").toBool()))
         return snapshot();
     QJsonObject desired = snapshot();
-    const QJsonObject before = desired;
+    QJsonObject before = desired;
     if (!focus.isEmpty()) {
         for (auto it = desired.begin(); it != desired.end(); ++it)
             it.value() = it.key() == focus;
@@ -75,6 +79,12 @@ QJsonObject DockVisibilityController::apply(const QJsonObject& changes, const QS
     bool any = false;
     for (auto it = desired.constBegin(); it != desired.constEnd(); ++it) any |= it.value().toBool();
     if (!any) return snapshot();
+    if (m_bookMasked && (!focus.isEmpty() || changes.contains("orderBook"))) {
+        // An explicit hide (including focus elsewhere) changes the intended
+        // state even though the effective state was already hidden.
+        before.insert("orderBook", m_bookShown);
+        m_bookShown = false;
+    }
     if (!persist && !m_applying) {
         if (!m_unpersistedBaseline) m_unpersistedBaseline = QJsonObject{};
         for (auto it = desired.constBegin(); it != desired.constEnd(); ++it) {

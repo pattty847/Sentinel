@@ -368,6 +368,13 @@ QJsonObject AgentApiFacade::agentApiHeatmapSnapshot() const {
 AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind, const AgentApi::ControlBody& body) {
     AgentApi::ControlApply out;
     if (kind == "docks") {
+        if (instrument::candlesOnly(m_context.currentSymbol()) &&
+            (body.dockFocus == "orderBook" || body.dockVisible.value("orderBook").toBool())) {
+            out.status = 422;
+            out.code = "candles_only";
+            out.message = "Order Book is unavailable for this instrument";
+            return out;
+        }
         const bool persist = AgentHostMode::dockChangesPersist(body.persistDocks);
         out.data["visible"] = m_context.applyDocks(body.dockVisible, body.dockFocus, persist);
         out.data["persist"] = persist;
