@@ -24,7 +24,11 @@ from this directory. For a worktree without the sibling Edgar project,
 
 The adapter fills its own Yahoo cache on demand. The 4h view uses 60 days of
 native 15m history with extended hours. Daily and longer views use regular
-split-adjusted daily bars. Gaps can reflect unavailable provider coverage.
+split-adjusted daily bars. The first request covers available history from
+January 1970, the chart's earliest supported exchange month. Older ten-year
+caches display during the upgrade. Recent caches refresh with a month of overlap.
+The active ticker's daily rows supply weekly and monthly bars locally. Panning
+does not request history. Gaps can reflect unavailable provider coverage.
 Yahoo intraday volume may differ from daily totals. Extended volume can be missing
 or zero. Quotes can be delayed and do not supply candle opens or volume.
 The last off-grid quote is excluded from history. One refetch checks a new set of

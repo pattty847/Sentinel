@@ -49,6 +49,10 @@ private:
         } else if (message["bars"].isArray()) {
             std::vector<Bar> bars;
             const auto rows = message["bars"].toArray();
+            if (rows.size() > qsizetype(CandleSeriesBuffer::maxObservedBars)) {
+                emit note(id, "Equity snapshot exceeds supported date range");
+                return;
+            }
             bars.reserve(rows.size());
             const auto now = QDateTime::currentMSecsSinceEpoch();
             for (const auto& row : rows) {

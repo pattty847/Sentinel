@@ -37,10 +37,21 @@ class Chart:
         self.last_gap = set()
         self.close_deadlines = set()
         self.periods = {}
+        self.daily = None
+        self.displayed = 0
 
     def select(self, generation, ms):
         if generation <= self.generation or ms not in (FOUR, DAY, 7 * DAY, 30 * DAY):
             return
+        # Local calendar changes keep the same correction deadlines. An explicit
+        # same-key retry or a pending refresh must still reach the provider.
+        if (self.daily is not None and ms not in (FOUR, self.ms)
+                and not self.changed.is_set() and time.time() < self.due):
+            self.generation, self.ms = generation, ms
+            self.display(self.daily, "Regular")
+            self.displayed = generation
+            return
+        self.daily = None
         self.generation, self.ms = generation, ms
         self.history = "Loading…"
         self.failures = self.source_end = 0
@@ -82,6 +93,10 @@ class Chart:
             self.history += " · gaps / unknown hours"
         if self.ms == FOUR:
             self.history += " · 60d · close and volume may differ from daily · extended volume may be missing or zero"
+        elif page.get("dailySince") == 0:
+            self.history += " · available since 1970 or listing"
+        elif label == "Cached":
+            self.history += " · limited history"
         self.status()
 
     def next_close(self, now):
@@ -127,23 +142,23 @@ class Chart:
         self.last_gap = gap
 
     async def history_loop(self):
-        displayed = 0
         while True:
             try:
                 await asyncio.wait_for(self.changed.wait(), timeout=max(.01, self.due - time.time()))
             except TimeoutError:
                 pass
             self.changed.clear()
+            self.daily = None
             self.due = float("inf")
             gen, intra = self.generation, self.ms == FOUR
             try:
-                if displayed != gen:
+                if self.displayed != gen:
                     page = await asyncio.to_thread(cached, self.root, self.symbol, intra)
                     if gen != self.generation:
                         continue
                     if page:
                         self.display(page, "Cached")
-                    displayed = gen
+                    self.displayed = gen
                 now = time.time()
                 while self.requests and self.requests[0] <= now - 60:
                     self.requests.popleft()
@@ -156,6 +171,8 @@ class Chart:
                     continue
                 self.display(page, "15m extended" if intra else "Regular")
                 self.schedule_correction(page, time.time())
+                if not intra:
+                    self.daily = page
             except Exception as error:
                 if gen != self.generation:
                     continue

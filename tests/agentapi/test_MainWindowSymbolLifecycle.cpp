@@ -61,6 +61,7 @@
 #include <utility>
 
 #include "datasources/EquityFeed.hpp"
+#include "chart/shell/CandleBufferSource.hpp"
 #include "widgets/OrderBookDock.hpp"
 #include "mainwindow/DockVisibilityController.hpp"
 struct MainWindowSymbolLifecyclePeer {
@@ -1021,6 +1022,30 @@ TEST(EquitySuggestions, SeparatesNoMatchesFromMalformedAndErrorReplies) {
         EXPECT_FALSE(decodeEquitySuggestions(payload)) << payload;
 }
 
+TEST_F(MainWindowSymbolLifecycle, ResidentDailyHistoryPansToFirstDayWithoutRetuning) {
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    source.setBuffer(&buffer);
+    EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
+    selection.showStatus = [](const QString&) {};
+    constexpr qint64 day = 86400000, first = 104400000;
+    selection.select("EQ:LONG", day, &buffer);
+    CandleSeriesBuffer::CandleBar last;
+    ASSERT_TRUE(QTest::qWaitFor([&] { return source.newestBar("EQ:LONG", day, last); }, 10000));
+    EXPECT_EQ(last.timeStartMs, first + 20000 * day);
+    EXPECT_EQ(source.oldestTimeMs("EQ:LONG", day), first);
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int i : {0, 10000, 20000, 0}) {
+        const auto start = first + i * day;
+        source.visibleBars("EQ:LONG", day, start, start + day - 1, bars);
+        ASSERT_EQ(bars.size(), 1u);
+        EXPECT_EQ(bars.front().timeStartMs, start);
+        EXPECT_EQ(bars.front().volume, 1);
+    }
+    selection.select({}, 0, nullptr);
+    EXPECT_FALSE(source.newestBar("EQ:LONG", day, last));
+}
+
 TEST_F(MainWindowSymbolLifecycle, YahooPipeDecodesAndReusesTheProcess) {
     CandleSeriesBuffer buffer;
     EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
@@ -1631,6 +1656,21 @@ TEST_F(MainWindowSymbolLifecycle, DisconnectAbandonsPendingSwitch) {
 
 int main(int argc, char** argv) {
     // Stand in for the interpreter before creating a GUI or a data source.
+    if (argc == 4 && QByteArray(argv[1]) == "stocks/equity_feed.py" && QByteArray(argv[2]) == "LONG") {
+        long long token, ms;
+        int requests = 0;
+        while (std::cin >> token >> ms) {
+            ++requests;
+            std::cout << R"({"generation":)" << token << R"(,"bars":[)";
+            for (int i = 0; i <= 20000; ++i) {
+                const auto start = 104400000LL + i * ms;
+                if (i) std::cout << ',';
+                std::cout << '[' << start << ',' << start + ms << ",10,12,8,11," << requests << ']';
+            }
+            std::cout << "]}" << std::endl;
+        }
+        return 0;
+    }
     if (argc == 4 && QByteArray(argv[1]) == "stocks/equity_feed.py" && QByteArray(argv[2]) == "PIPE") {
         long long token, ms;
         int request = 0;

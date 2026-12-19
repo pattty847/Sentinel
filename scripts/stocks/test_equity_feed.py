@@ -53,6 +53,77 @@ class History(unittest.TestCase):
         self.assertTrue(feed.parse(data, True)["holes"])
         self.assertEqual(feed.parse(data, True)["rows"][0][1], stamp("2026-11-27", "09:15"))
 
+    def test_resident_calendar_preserves_first_and_last(self):
+        data = fixture()
+        first = stamp("1970-01-02", "09:30")
+        data["timestamp"] = [first + i * 86400 for i in range(20001)]
+        for key, series in data["indicators"]["quote"][0].items():
+            data["indicators"]["quote"][0][key] = [series[0]] * 20001
+        page = feed.parse(data, False)
+        self.assertEqual(len(feed.roll(page, feed.DAY)), 20001)
+        for ms in (feed.DAY, feed.DAY * 7, feed.DAY * 30):
+            bars = feed.roll(page, ms)
+            self.assertGreater(bars[0][0], 0)
+            self.assertLessEqual(bars[0][0], first * 1000)
+            self.assertGreater(bars[-1][1], data["timestamp"][-1] * 1000)
+            self.assertEqual(sum(b[-1] for b in bars), 40002)
+        data["timestamp"] *= 3
+        with self.assertRaises(ValueError):
+            feed.parse(data, False)
+
+    def test_legacy_upgrade_preserves_offline_and_refreshes_overlap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = feed.parse(fixture(), False)
+            old["request"] = ["1d", "10y", old["asof"]]
+            feed.write_json_atomic(feed.path(root, "IBM", False), old)
+            calls = []
+
+            def fetch(symbol, grain, period):
+                calls.append(period)
+                if len(calls) == 1:
+                    raise TimeoutError()
+                data = fixture()
+                if len(calls) == 2:
+                    data["timestamp"][0] = stamp("1970-01-02", "09:30")
+                return data
+
+            with self.assertRaises(TimeoutError):
+                feed.refresh(root, "IBM", False, fetch)
+            self.assertEqual(feed.cached(root, "IBM", False), old)
+            full = feed.refresh(root, "IBM", False, fetch)
+            for _ in range(2):
+                recent = feed.refresh(root, "IBM", False, fetch)
+                self.assertEqual(recent["rows"][0], full["rows"][0])
+            self.assertEqual(calls, ["since-1970", "since-1970", "1mo", "1mo"])
+
+    def test_explicit_dates_and_wrong_granularity(self):
+        import io
+        import json
+        from unittest.mock import patch
+        from urllib.parse import parse_qs, urlsplit
+        data = fixture()
+        data["meta"].update(symbol="IBM", dataGranularity="1mo")
+        raw = json.dumps({"chart": {"result": [data]}}).encode()
+        with patch.object(feed, "urlopen", return_value=io.BytesIO(raw)) as request:
+            with self.assertRaises(ValueError):
+                feed.fetch_chart("IBM", "1d", "since-1970")
+            params = parse_qs(urlsplit(request.call_args.args[0].full_url).query)
+            self.assertEqual(params["period1"], ["0"])
+            self.assertIn("period2", params)
+            self.assertNotIn("range", params)
+            self.assertEqual(params["interval"], ["1d"])
+
+    def test_short_full_response_does_not_replace_resident_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = fixture()
+            data["timestamp"][0] = stamp("1970-01-02", "09:30")
+            old = feed.refresh(root, "IBM", False, lambda *args: data)
+            with self.assertRaises(ValueError):
+                feed.refresh(root, "IBM", False, lambda *args: fixture(), force_full=True)
+            self.assertEqual(feed.cached(root, "IBM", False), old)
+
     def test_calendar(self):
         page = feed.parse(fixture("2026-03-09"), False)
         for ms, start, end in [(feed.DAY, "2026-03-09", "2026-03-10"),
@@ -94,6 +165,30 @@ class Replay(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(q.join(bar, stamp + 2, stamp + 3))
         self.assertIsNone(q.join(bar, stamp, bar[1] // 1000))
         self.assertFalse(q.add(p, feed.DAY, {"price": 45, "quoteTime": bar[1] // 1000, "marketHours": "regular"}))
+
+    async def test_calendar_switches_reuse_daily_until_refresh(self):
+        import asyncio
+        import equity_feed
+        from unittest.mock import patch
+        output = asyncio.Queue()
+        page = feed.parse(fixture(), False)
+
+        def publish(gen, **message):
+            if "bars" in message:
+                output.put_nowait(gen)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(equity_feed, "refresh", return_value=page) as fetch:
+            chart = equity_feed.Chart(Path(tmp), "IBM", publish)
+            task = asyncio.create_task(chart.history_loop())
+            try:
+                for gen, ms in enumerate((feed.DAY, 7 * feed.DAY, 30 * feed.DAY, 30 * feed.DAY), 1):
+                    chart.select(gen, ms)
+                    self.assertEqual(await asyncio.wait_for(output.get(), 3), gen)
+                    self.assertEqual(fetch.call_count, 1 if gen < 4 else 2)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
 
     async def test_retune_during_request(self):
         import asyncio
@@ -195,13 +290,16 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(equity_feed, "refresh", side_effect=TimeoutError):
             root = Path(tmp)
-            feed.refresh(root, "AAPL", False, lambda *args: fixture())
+            legacy = feed.parse(fixture(), False)
+            legacy["request"] = ["1d", "10y", legacy["asof"]]
+            feed.write_json_atomic(feed.path(root, "AAPL", False), legacy)
             chart = equity_feed.Chart(root, "AAPL", publish)
             chart.select(1, feed.DAY)
             task = asyncio.create_task(chart.history_loop())
             try:
                 await asyncio.wait_for(failures.wait(), 5)
                 self.assertTrue(output[0]["bars"])
+                self.assertIn("limited history", output[-1]["status"])
                 self.assertIn("Cached", output[-1]["status"])
                 self.assertIn("source", output[-1]["status"])
                 self.assertEqual(chart.failures, 1)
@@ -231,7 +329,7 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
             with self.assertRaises(TimeoutError):
                 feed.refresh(root, "AAPL", False, fetch)
             self.assertIsNone(feed.cached(root, "AAPL", False))
-            self.assertEqual(calls, ["10y", "1mo", "1mo", "10y"])
+            self.assertEqual(calls, ["since-1970", "1mo", "1mo", "since-1970"])
 
     def test_moving_tail_is_not_a_missing_slot(self):
         from unittest.mock import patch

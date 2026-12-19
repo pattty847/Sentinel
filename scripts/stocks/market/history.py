@@ -11,13 +11,22 @@ from ._json_store import write_json_atomic
 ET = ZoneInfo("America/New_York")
 DAY = 86400000
 FOUR = 14400000
+MAX_ROWS = 48000  # Same bound as CandleSeriesBuffer::maxObservedBars.
+MAX_BYTES = 8 << 20
+FIRST_DAY = datetime(1970, 1, 1, tzinfo=ET)
+END_SECONDS = 4102444800
 
 
 def fetch_chart(symbol, grain, period):
+    # Yahoo range=max can silently return monthly data even for interval=1d.
+    window = f"period1=0&period2={int(time.time())}" if period == "since-1970" else f"range={period}"
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
-           f"?interval={grain}&range={period}&includePrePost={'true' if grain == '15m' else 'false'}&events=splits")
+           f"?interval={grain}&{window}&includePrePost={'true' if grain == '15m' else 'false'}&events=splits")
     with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12) as response:
-        data = json.loads(response.read(8 << 20))["chart"]["result"][0]
+        raw = response.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("Oversized Yahoo response")
+        data = json.loads(raw)["chart"]["result"][0]
     if data["meta"]["symbol"] != symbol or data["meta"]["dataGranularity"] != grain:
         raise ValueError("Unexpected Yahoo series")
     return data
@@ -58,6 +67,8 @@ def parse(data, intraday):
     periods = schedule(meta)
     fields = data["indicators"]["quote"][0]
     times = data.get("timestamp", [])
+    if len(times) > MAX_ROWS or any(type(t) is not int or not 0 < t < END_SECONDS for t in times):
+        raise ValueError("Unsupported history range")
     rows = {}
     malformed = False
     missing = set()
@@ -113,6 +124,8 @@ def bounds(page, stamp, ms):
     elif ms == 7 * DAY:
         left = day - timedelta(days=day.weekday())
         right = left + timedelta(days=7)
+        # The chart accepts positive instants. Clip the first partial exchange week.
+        left = max(left, FIRST_DAY)
     elif ms == DAY:
         left, right = day, day + timedelta(days=1)
     else:
@@ -132,7 +145,9 @@ def roll(page, ms):
             bar[4] = min(low, bar[4])
             bar[5] = c
             bar[6] += v
-    return bars[-20000:]
+    if len(bars) > MAX_ROWS or (bars and (bars[0][0] <= 0 or bars[-1][1] > END_SECONDS * 1000)):
+        raise ValueError("Unsupported snapshot range")
+    return bars
 
 
 def path(root, symbol, intraday):
@@ -141,8 +156,13 @@ def path(root, symbol, intraday):
 
 def cached(root, symbol, intraday):
     try:
-        page = json.loads(path(root, symbol, intraday).read_text())
+        file = path(root, symbol, intraday)
+        if file.stat().st_size > MAX_BYTES:
+            return None
+        page = json.loads(file.read_text())
         if not isinstance(page, dict) or not page.get("rows"):
+            return None
+        if not isinstance(page["rows"], list) or len(page["rows"]) > MAX_ROWS:
             return None
         if not all(k in page for k in ("periods", "holes", "source", "asof", "splits", "request")):
             return None
@@ -151,25 +171,37 @@ def cached(root, symbol, intraday):
         return None
 
 
-def refresh(root, symbol, intraday, fetch=fetch_chart):
+def refresh(root, symbol, intraday, fetch=fetch_chart, *, force_full=False):
     old = cached(root, symbol, intraday)
     grain = "15m" if intraday else "1d"
     now = int(time.time())
-    tail = old and 0 <= now - old["asof"] < 20 * 86400 and not intraday
-    period = "60d" if intraday else ("1mo" if tail else "10y")
+    # Old 10y caches (even those most recently patched with 1mo) have no
+    # full-window marker. They remain displayable until an atomic upgrade.
+    tail = (not intraday and not force_full and old and old.get("dailySince") == 0
+            and 0 <= now - old["asof"] < 20 * 86400)
+    period = "60d" if intraday else ("1mo" if tail else "since-1970")
     page = parse(fetch(symbol, grain, period), intraday)
     other = cached(root, symbol, not intraday)
     if other and any(other["splits"].get(k) != v for k, v in page["splits"].items()
                      if int(k) >= other["rows"][0][0]):
         path(root, symbol, not intraday).unlink(missing_ok=True)
-    if old and any(old["splits"].get(k) != v for k, v in page["splits"].items()):
+    if old and any(old["splits"].get(k) != v for k, v in page["splits"].items()
+                   if int(k) >= old["rows"][0][0]):
         path(root, symbol, intraday).unlink(missing_ok=True)
         if tail:
             return refresh(root, symbol, False, fetch)
+        old = None
     if not page["rows"]:
         raise ValueError("No supported bars")
+    if not intraday:
+        page["dailySince"] = 0
+        if old and (page["rows"][-1][0] < old["rows"][-1][0] or
+                    (not tail and page["rows"][0][0] > old["rows"][0][0])):
+            raise ValueError("Incomplete daily response")
     if tail:
         first = page["rows"][0][0]
+        if first > old["rows"][-1][0]:
+            return refresh(root, symbol, False, fetch, force_full=True)
         prefix = [r for r in old["rows"] if r[0] < first]
         page["holes"] |= old["holes"] or first > old["rows"][-1][1]
         page["rows"] = prefix + page["rows"]
