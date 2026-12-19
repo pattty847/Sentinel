@@ -6,6 +6,7 @@
 #include <QVariantList>
 #include <QPointer>
 #include <memory>
+#include <optional>
 
 // A subscription is one cancellable worker. Providers publish complete, sorted snapshots
 // and/or revisions of the forming bar. Only the GUI receiver owns the candle buffer.
@@ -51,4 +52,6 @@ private:
     QPointer<CandleSeriesBuffer> target;
 };
 
+// No value indicates a failed lookup. An empty list is a successful search with no matches.
+std::optional<QVariantList> decodeEquitySuggestions(const QByteArray& payload);
 QFuture<QVariantList> lookupEquities(QString query);

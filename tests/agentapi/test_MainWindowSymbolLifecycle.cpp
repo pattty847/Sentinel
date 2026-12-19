@@ -989,6 +989,32 @@ TEST_F(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     }
 }
 
+TEST(EquitySuggestions, DecodesSpyAndFiltersInvalidOrDuplicateMatches) {
+    const auto rows = decodeEquitySuggestions(R"({"quotes":[
+        {"symbol":"SPY","quoteType":"ETF","exchange":"PCX","shortname":"SPDR S&P 500 ETF Trust"},
+        {"symbol":"SPY","quoteType":"ETF","exchange":"PCX"},
+        {"symbol":"XYZ","quoteType":"EQUITY","exchange":"LSE"},
+        {"symbol":"ABC","quoteType":"OPTION","exchange":"NMS"},
+        null, {}
+    ]})");
+    ASSERT_TRUE(rows);
+    ASSERT_EQ(rows->size(), 1);
+    const auto spy = rows->first().toMap();
+    EXPECT_EQ(spy.value("symbol").toString(), "EQ:SPY");
+    EXPECT_EQ(spy.value("name").toString(), "SPDR S&P 500 ETF Trust");
+    EXPECT_EQ(spy.value("venue").toString(), "ETF · PCX");
+}
+
+TEST(EquitySuggestions, SeparatesNoMatchesFromMalformedAndErrorReplies) {
+    const auto empty = decodeEquitySuggestions(R"({"quotes":[]})");
+    ASSERT_TRUE(empty);
+    EXPECT_TRUE(empty->isEmpty());
+    for (const auto* payload : {"{", "{}", R"({"quotes":{}})", R"({"quotes":null})",
+                                R"({"finance":{"error":{"code":"Unauthorized"}}})",
+                                R"({"quotes":[],"error":{"code":"Unavailable"}})"})
+        EXPECT_FALSE(decodeEquitySuggestions(payload)) << payload;
+}
+
 TEST_F(MainWindowSymbolLifecycle, YahooPipeDecodesAndReusesTheProcess) {
     CandleSeriesBuffer buffer;
     EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));

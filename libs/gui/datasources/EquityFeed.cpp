@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QStandardPaths>
 #include <cmath>
+#include <type_traits>
 
 namespace {
 using Bar = CandleSeriesBuffer::CandleBar;
@@ -196,6 +197,31 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
 #include <QUrlQuery>
 #include <QRegularExpression>
 
+std::optional<QVariantList> decodeEquitySuggestions(const QByteArray& payload) {
+    const auto object = QJsonDocument::fromJson(payload).object();
+    const auto quotes = object.value("quotes");
+    static_assert(std::is_same_v<decltype(quotes), const QJsonValue>, "quotes must own its JSON value");
+    if (!quotes.isArray() || (object.contains("error") && !object.value("error").isNull()))
+        return std::nullopt;
+    QVariantList rows;
+    QSet<QString> seen;
+    static const QRegularExpression ticker("^[A-Z][A-Z0-9]{0,9}(?:-[A-Z])?$");
+    const QStringList venues{"NYQ", "NMS", "NGM", "NCM", "ASE", "PCX", "BTS"};
+    for (const auto& quote : quotes.toArray()) {
+        const auto q = quote.toObject();
+        const auto type = q["quoteType"].toString();
+        const auto venue = q["exchange"].toString();
+        const auto symbol = q["symbol"].toString();
+        if ((type != "EQUITY" && type != "ETF") || !venues.contains(venue)
+            || !ticker.match(symbol).hasMatch() || seen.contains(symbol)) continue;
+        seen.insert(symbol);
+        rows << QVariantMap{{"symbol", "EQ:" + symbol}, {"name", q["shortname"].toString().left(80)},
+                            {"venue", type + " · " + venue}};
+        if (rows.size() == 8) break;
+    }
+    return rows;
+}
+
 QFuture<QVariantList> lookupEquities(QString query) {
     QPromise<QVariantList> promise;
     auto future = promise.future();
@@ -218,25 +244,9 @@ QFuture<QVariantList> lookupEquities(QString query) {
             if (reply->bytesAvailable() > 262144) reply->abort();
         });
         loop.exec();
-        const auto quotes = QJsonDocument::fromJson(reply->readAll()).object()["quotes"];
-        if (reply->error() == QNetworkReply::NoError && quotes.isArray()) {
-            QVariantList rows;
-            QSet<QString> seen;
-            static const QRegularExpression ticker("^[A-Z][A-Z0-9]{0,9}(?:-[A-Z])?$");
-            const QStringList venues{"NYQ", "NMS", "NGM", "NCM", "ASE", "PCX", "BTS"};
-            for (const auto& quote : quotes.toArray()) {
-                const auto q = quote.toObject();
-                const auto type = q["quoteType"].toString();
-                const auto venue = q["exchange"].toString();
-                const auto symbol = q["symbol"].toString();
-                if ((type != "EQUITY" && type != "ETF") || !venues.contains(venue)
-                    || !ticker.match(symbol).hasMatch() || seen.contains(symbol)) continue;
-                seen.insert(symbol);
-                rows << QVariantMap{{"symbol", "EQ:" + symbol}, {"name", q["shortname"].toString().left(80)},
-                                    {"venue", type + " · " + venue}};
-                if (rows.size() == 8) break;
-            }
-            result.addResult(rows);
+        if (reply->error() == QNetworkReply::NoError) {
+            if (auto rows = decodeEquitySuggestions(reply->readAll()))
+                result.addResult(std::move(*rows));
         }
         result.finish();
     });
