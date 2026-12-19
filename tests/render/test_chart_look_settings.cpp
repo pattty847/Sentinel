@@ -176,6 +176,39 @@ TEST(MainChartPreferences, UnservedSavedTimeframeIsForgottenAndUsesServerDefault
     EXPECT_EQ(view.session().timeframeMs, 300000);
 }
 
+TEST(MainChartPreferences, ExitOnEquityPreservesCryptoLayers) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    for (bool reopening : {false, true}) {
+        QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
+        heatmap::HeatmapSettingsStore store(settings);
+        ChartModeController mode;
+        chart::LayerVisibility layers;
+        QObject lifetime;
+        mainchart::bindPrimaryLayers(store, mode, layers, &lifetime);
+        mainchart::bindSimpleLayers(store, mode, layers, &lifetime);
+        if (!reopening) {
+            mode.setPrimaryField(1);
+            layers.setHeatmapEnabled(true);
+            layers.setFootprintEnabled(true);
+            layers.setProfilesEnabled(true);
+            mode.setCandlesEnabled(false);
+            layers.setCandlesOnly(true);
+            layers.setLadderEnabled(true);
+            EXPECT_FALSE(layers.heatmapEnabled());
+            EXPECT_FALSE(layers.footprintEnabled());
+            EXPECT_FALSE(layers.profilesEnabled());
+            settings.sync();
+        } else {
+            EXPECT_EQ(mode.primaryField(), 1);
+            EXPECT_TRUE(layers.heatmapEnabled());
+            EXPECT_TRUE(layers.footprintEnabled());
+            EXPECT_TRUE(layers.profilesEnabled());
+            EXPECT_FALSE(mode.candlesEnabled());
+        }
+    }
+}
+
 TEST(MainChartPreferences, SimpleLayersSaveOnChangeAndRestoreInANewStore) {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());

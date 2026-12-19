@@ -108,6 +108,10 @@ public:
         emit primaryFieldChanged();
     }
     int primaryField() const { return primaryField_; }
+    // Preferences survive a temporary instrument restriction. Renderers use the masked getters.
+    bool heatmapRequested() const { return heatmap_; }
+    bool footprintRequested() const { return footprint_; }
+    bool profilesRequested() const { return profiles_; }
     bool heatmapEnabled() const { return !candlesOnly_ && heatmap_; }
     bool footprintEnabled() const { return !candlesOnly_ && footprint_; }
     QString footprintIntensity() const { return footprintWindowIntensity_ ? QStringLiteral("window") : QStringLiteral("bar"); }
