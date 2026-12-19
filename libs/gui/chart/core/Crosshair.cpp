@@ -69,19 +69,26 @@ int formatPrice(double price, double tick, sentinel::PriceDisplayUnit unit, char
     return length;
 }
 
-bool ZoneTable::add(int64_t from, int offset) {
-    if (count == kZoneSegments) return false;
-    if (count > 0 && offset == offsetSeconds[count - 1]) return true; // a relabel keeps the offset
-    fromMs[count] = from;
-    offsetSeconds[count++] = offset;
-    return true;
+void ZoneTable::reset(int64_t coverFrom, int64_t coverTo) {
+    coverFromMs = coverFrom;
+    coverToMs = coverTo;
+    fromMs.clear(); // keeps capacity
+    offsetSeconds.clear();
+    ++builds;
+}
+
+void ZoneTable::add(int64_t from, int offset) {
+    if (!offsetSeconds.empty() && offset == offsetSeconds.back()) return; // a relabel keeps the offset
+    fromMs.push_back(from);
+    offsetSeconds.push_back(offset);
 }
 
 int ZoneTable::offsetAt(double timeMs) const {
-    if (count == 0) return 0;
-    int i = 0;
-    while (i + 1 < count && double(fromMs[i + 1]) <= timeMs) ++i;
-    return offsetSeconds[i];
+    if (fromMs.empty()) return 0;
+    // The last segment starting at or before timeMs (the first before the cover).
+    const auto after = std::upper_bound(fromMs.begin(), fromMs.end(), timeMs,
+                                        [](double t, int64_t from) { return t < double(from); });
+    return offsetSeconds[after == fromMs.begin() ? 0 : size_t(after - fromMs.begin() - 1)];
 }
 
 // The wall clock at the timeframe's precision, without sub-second digits.

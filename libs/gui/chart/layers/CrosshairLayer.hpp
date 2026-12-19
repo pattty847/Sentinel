@@ -39,6 +39,9 @@ public:
     const crosshair::Pointer& pointer() const { return pointer_; }
     void setFormat(crosshair::Format format) { format_ = format; }
     const crosshair::Format& format() const { return format_; }
+    // The chart zone's offsets: GUI-owned, rebuilt in place by the input router; the
+    // layer reads it only in sync (the GUI thread blocked) to set the time readout.
+    crosshair::ZoneTable& zone() { return zone_; }
     // Observers (tests).
     const crosshair::Guides& drawn() const { return drawn_; }
     const CrosshairBadge& priceBadge() const { return price_; }
@@ -66,6 +69,7 @@ private:
     bool enabled_ = true;
     crosshair::Pointer pointer_;
     crosshair::Format format_;
+    crosshair::ZoneTable zone_;
     // Render-thread state.
     crosshair::Guides next_, drawn_;
     Plot plot_, nextPlot_;

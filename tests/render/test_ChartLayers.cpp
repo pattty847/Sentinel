@@ -3803,7 +3803,7 @@ TEST(CrosshairLayer, ThePriceBadgeShowsTheSymbolsDisplayUnit) {
     auto frame = crosshairFrame();
     auto& cam = frame.context.raster;
     cam.tick = 1e-8; cam.topF = 0.00000600 / 1e-8 * 2; // PEPE: $0.000006 at the top, 1e-8 rows of 2 px
-    h.layer.setFormat({sentinel::PriceDisplayUnit{6}, 0});
+    h.layer.setFormat({sentinel::PriceDisplayUnit{6}});
     h.layer.setPointer({true, 50, 40.2});
     h.draw(frame);
     EXPECT_EQ(h.price(), "5.80") << "x1M, the row's decimals, as the price axis shows it";
@@ -3967,12 +3967,12 @@ TEST(CrosshairInput, TheReadoutTakesTheSymbolsUnitAndTheChartZonesOffsetAtThePoi
     in.layers.input->select("PEPE-USD");
     in.view.viewPtr()->setViewport(1766068325000, 1766068925000, 1, 2);
     in.hover(QEvent::HoverMove, {200, 100});
-    EXPECT_EQ(in.layers.crosshair.format().zone.offsetAt(1766068625000.0), 5 * 3600 + 45 * 60);
+    EXPECT_EQ(in.layers.crosshair.zone().offsetAt(1766068625000.0), 5 * 3600 + 45 * 60);
     EXPECT_EQ(in.layers.crosshair.format().unit.exponent, 0) << "no price yet: plain";
     PriceUnits::instance().observe("PEPE-USD", 0.00000504); // the unit decides: the still pointer re-reads it
     EXPECT_EQ(in.layers.crosshair.format().unit.exponent, 6);
     ASSERT_TRUE(display.setZone("UTC"));
-    EXPECT_EQ(in.layers.crosshair.format().zone.offsetAt(1766068625000.0), 0) << "a zone change reaches the still pointer";
+    EXPECT_EQ(in.layers.crosshair.zone().offsetAt(1766068625000.0), 0) << "a zone change reaches the still pointer";
     PriceUnits::instance().clearForTest();
 }
 
@@ -4035,7 +4035,7 @@ TEST(CrosshairLayer, AFinePriceWiderThanTheAxisExtendsInwardAndStaysAboveTheUnit
     auto pepe = crosshairFrame();
     pepe.context.raster.tick = 1e-8;
     pepe.context.raster.topF = 0.00000600 / 1e-8 * 2;
-    h.layer.setFormat({sentinel::PriceDisplayUnit{6}, {}});
+    h.layer.setFormat({sentinel::PriceDisplayUnit{6}});
     h.layer.setPointer({true, 50, 79.9});
     h.draw(pepe);
     pill = h.layer.priceBadge().pill();
@@ -4069,4 +4069,33 @@ TEST(PaneFrames, ANarrowTimeAxisShowsTheTimeWithoutTheDate) {
     EXPECT_LE(pill.right(), 90) << "every character inside the clipped pane";
     EXPECT_LT(pill.width(), 60) << "14:32, not 2025-12-18 14:32";
     item.setParentItem(nullptr);
+}
+
+// A five-year New York 1D chart (1,826 bars, inside the surface's column limit) holds every
+// daylight-saving change, so its last December reads the right date; repeated pointer
+// moves inside the covered window build the table once.
+TEST(CrosshairInput, AFiveYearWindowKeepsEveryZoneChangeAndBuildsItsTableOnce) {
+    CrosshairApp app;
+    CrosshairInput in;
+    ASSERT_TRUE(DisplayTime::instance().setZone("America/New_York"));
+    constexpr qint64 jan2021 = 1609459200000, jan2026 = 1767225600000;
+    in.view.viewPtr()->setViewport(jan2021, jan2026, 1, 2);
+    const auto [start, end] = in.view.viewPtr()->displayedTimeWindow();
+    ASSERT_LE(start, jan2021);
+    ASSERT_GE(end, jan2026);
+    in.hover(QEvent::HoverMove, {200, 100});
+    auto& layer = in.layers.crosshair;
+    const auto builds = layer.zone().builds;
+    for (int i = 0; i < 20; ++i) in.hover(QEvent::HoverMove, {200.0 + i, 100.0 + i});
+    in.view.viewPtr()->setViewport(jan2021 + 86400000, jan2026 + 86400000, 1, 2); // a one-day pan
+    in.hover(QEvent::HoverMove, {200, 100}); // back on the column the frames below read
+    EXPECT_EQ(layer.zone().builds, builds) << "the cover holds: no transition queries";
+    const auto at = [&](double timeMs) { layer.sync(zoneFrame(timeMs)); return readout(*in.layers.panes); };
+    EXPECT_EQ(at(1765513800000.0), "2025-12-11 23:30") << "2025-12-12 04:30 UTC is still Dec 11 in EST";
+    constexpr double lastChange = 1762063200000.0; // 2025-11-02 06:00 UTC: 02:00 EDT -> 01:00 EST
+    EXPECT_EQ(at(lastChange - 600000), "2025-11-02 01:50") << "EDT";
+    EXPECT_EQ(at(lastChange + 600000), "2025-11-02 01:10") << "EST";
+    EXPECT_EQ(at(1615705200000.0 - 600000), "2021-03-14 01:50") << "the window's first change, EST";
+    EXPECT_EQ(at(1615705200000.0 + 600000), "2021-03-14 03:10") << "EDT";
+    ASSERT_TRUE(DisplayTime::instance().setZone("local"));
 }

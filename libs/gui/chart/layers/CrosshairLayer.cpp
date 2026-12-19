@@ -59,7 +59,7 @@ void CrosshairLayer::sync(const ChartFrame& frame) {
     nextBadge_ = {next_, cam.tick, format_, scale, bounds.width() + frame.context.rightGutterPx, double(column), bounds.height()};
     panes_.crosshairTime = next_.shown
         ? crosshair::TimeReadout{true, (next_.xDev + 0.5) / cam.dpr, next_.timeMs,
-                                 frame.context.time.activeTimeframeMs, format_.zone.offsetAt(next_.timeMs)}
+                                 frame.context.time.activeTimeframeMs, zone_.offsetAt(next_.timeMs)}
         : crosshair::TimeReadout{};
 }
 

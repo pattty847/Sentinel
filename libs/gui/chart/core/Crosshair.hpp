@@ -6,7 +6,7 @@
 // Text is composed into a caller's char buffer: nothing allocates per frame.
 #include "PriceDisplayUnit.hpp"
 #include "render/ChartRaster.hpp"
-#include <array>
+#include <vector>
 #include <cstdint>
 
 namespace chart::crosshair {
@@ -22,26 +22,23 @@ struct Pointer {
 // fromMs[i] (the first at coverFromMs). The GUI thread builds it from the zone's
 // transitions around the displayed window; the render thread looks up the drawn
 // timestamp, so a camera that crosses a daylight-saving change under a still pointer
-// reads the right wall clock. Outside the cover the nearest segment's offset applies.
-constexpr int kZoneSegments = 16;
+// reads the right wall clock. Every transition in the cover is kept (no cap): the table is
+// rebuilt in place only when the window leaves the cover or the zone changes, and keeps its
+// capacity. Outside the cover the nearest segment's offset applies.
 struct ZoneTable {
-    int count = 0;
     int64_t coverFromMs = 0, coverToMs = 0;
-    std::array<int64_t, kZoneSegments> fromMs{};
-    std::array<int, kZoneSegments> offsetSeconds{};
-    // False when full (the cover then ends at the last segment's start).
-    bool add(int64_t from, int offset);
+    std::vector<int64_t> fromMs;
+    std::vector<int> offsetSeconds;
+    uint64_t builds = 0; // resets (tests: no rebuild while the cover holds)
+    void reset(int64_t coverFrom, int64_t coverTo);
+    void add(int64_t from, int offset);
     int offsetAt(double timeMs) const;
-    bool covers(int64_t from, int64_t to) const { return count > 0 && from >= coverFromMs && to <= coverToMs; }
-    bool operator==(const ZoneTable&) const = default;
+    bool covers(int64_t from, int64_t to) const { return !fromMs.empty() && from >= coverFromMs && to <= coverToMs; }
 };
 
-// What the GUI thread hands the render thread to format values: the symbol's display
-// unit and the chart time zone's offsets (the GUI thread reads both; the render thread
-// only applies them).
+// What the GUI thread hands the render thread to format the price: the symbol's display unit.
 struct Format {
     sentinel::PriceDisplayUnit unit;
-    ZoneTable zone;
     bool operator==(const Format&) const = default;
 };
 

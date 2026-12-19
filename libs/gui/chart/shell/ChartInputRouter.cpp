@@ -28,23 +28,21 @@ namespace {
 // The chart zone's offsets around the displayed window [start, end), one window span (at
 // least a day) beyond each side, so the drawn camera's time under a still pointer finds
 // its offset while the window glides, follows or switches timeframe.
-crosshair::ZoneTable zoneTable(qint64 start, qint64 end) {
+// Every transition in the cover is kept; the table is rebuilt in place.
+void buildZoneTable(crosshair::ZoneTable& table, qint64 start, qint64 end) {
     const qint64 span = std::max<qint64>(end - start, 86400000);
-    crosshair::ZoneTable table;
-    table.coverFromMs = start - span;
-    table.coverToMs = end + span;
+    table.reset(start - span, end + span);
     auto& display = DisplayTime::instance();
     table.add(table.coverFromMs, display.offsetSeconds(table.coverFromMs));
-    if (display.zoneId() == "UTC") return table;
+    if (display.zoneId() == "UTC") return;
     const QTimeZone zone = display.timeZone();
     QDateTime at = QDateTime::fromMSecsSinceEpoch(table.coverFromMs, QTimeZone::UTC);
     for (auto next = zone.nextTransition(at); next.atUtc.isValid(); next = zone.nextTransition(at)) {
         const qint64 ms = next.atUtc.toMSecsSinceEpoch();
         if (ms >= table.coverToMs) break;
-        if (!table.add(ms, next.offsetFromUtc)) { table.coverToMs = ms; break; } // full: cover what it holds
+        table.add(ms, next.offsetFromUtc);
         at = next.atUtc;
     }
-    return table;
 }
 } // namespace
 
@@ -124,14 +122,17 @@ void ChartInputRouter::point(QPointF at) {
     if (!crosshair_.enabled()) return;
     const bool inside = at.x() >= 0 && at.y() >= 0 && at.x() < item_.width() && at.y() < item_.height();
     if (!inside) return leave();
-    crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol), crosshair_.format().zone};
+    const crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol)};
+    bool rebuilt = false;
     if (auto* state = getViewState()) {
         const auto [start, end] = state->displayedTimeWindow();
-        if (!zoneFresh_ || !format.zone.covers(start, end)) format.zone = zoneTable(start, end);
+        auto& zone = crosshair_.zone();
+        rebuilt = !zoneFresh_ || !zone.covers(start, end);
+        if (rebuilt) buildZoneTable(zone, start, end);
         zoneFresh_ = true;
     }
     const crosshair::Pointer pointer{true, at.x(), at.y()};
-    if (pointer == crosshair_.pointer() && format == crosshair_.format()) return; // nothing to draw
+    if (!rebuilt && pointer == crosshair_.pointer() && format == crosshair_.format()) return; // nothing to draw
     crosshair_.setFormat(format);
     crosshair_.setPointer(pointer);
     update();

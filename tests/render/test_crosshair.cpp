@@ -139,15 +139,15 @@ TEST(Crosshair, ABriefTimeKeepsTheClockAndDropsTheDate) {
     EXPECT_EQ(brief(t, 86400000), "12-18");
 }
 
-TEST(Crosshair, TheZoneTableGivesEachInstantItsSegmentsOffset) {
+TEST(Crosshair, TheZoneTableGivesEachInstantItsSegmentsOffsetWithoutACap) {
     ZoneTable table;
     EXPECT_EQ(table.offsetAt(0), 0) << "empty: UTC";
-    table.coverFromMs = 0; table.coverToMs = 1000;
-    ASSERT_TRUE(table.add(0, -18000));
-    ASSERT_TRUE(table.add(400, -14400));
-    ASSERT_TRUE(table.add(700, -14400)) << "a relabel keeps the offset: no new segment";
-    ASSERT_TRUE(table.add(800, -18000));
-    EXPECT_EQ(table.count, 3);
+    table.reset(0, 1000);
+    table.add(0, -18000);
+    table.add(400, -14400);
+    table.add(700, -14400); // a relabel keeps the offset: no new segment
+    table.add(800, -18000);
+    EXPECT_EQ(table.fromMs.size(), 3u);
     EXPECT_EQ(table.offsetAt(-50), -18000) << "before the cover: the first segment";
     EXPECT_EQ(table.offsetAt(399.9), -18000);
     EXPECT_EQ(table.offsetAt(400), -14400) << "a transition instant belongs to the new offset";
@@ -155,6 +155,14 @@ TEST(Crosshair, TheZoneTableGivesEachInstantItsSegmentsOffset) {
     EXPECT_EQ(table.offsetAt(5000), -18000) << "after the cover: the last segment";
     EXPECT_TRUE(table.covers(0, 1000));
     EXPECT_FALSE(table.covers(-1, 10));
-    for (int i = 3; i < kZoneSegments; ++i) ASSERT_TRUE(table.add(1000 + i, i % 2 ? 1 : 2));
-    EXPECT_FALSE(table.add(5000, 7)) << "full";
+    // Two hundred years of twice-yearly changes: every one kept.
+    table.reset(0, 400000);
+    for (int i = 0; i < 400; ++i) table.add(i * 1000, i % 2 ? -14400 : -18000);
+    EXPECT_EQ(table.fromMs.size(), 400u);
+    EXPECT_EQ(table.offsetAt(398500), -18000);
+    EXPECT_EQ(table.offsetAt(399500), -14400) << "the last change still applies";
+    const auto capacity = table.fromMs.capacity();
+    table.reset(0, 1000);
+    EXPECT_EQ(table.fromMs.capacity(), capacity) << "a rebuild keeps the capacity";
+    EXPECT_EQ(table.builds, 3u);
 }
