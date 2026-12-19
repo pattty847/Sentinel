@@ -118,11 +118,11 @@ void UnifiedGridRenderer::bindLivePlacement() {
 
 void UnifiedGridRenderer::bindTimeframeSwitch() {
   m_view->timeframeSwitch().setHooks(
-      [this](int tf) { m_activeTimeframeMs = tf; },
-      [this](int tf) { m_layers.heatmap.gpu->setTimeframeMs(tf); });
+      [this](int64_t tf) { m_activeTimeframeMs = tf; },
+      [this](int64_t tf) { m_layers.heatmap.gpu->setTimeframeMs(tf); });
   connect(m_view.get(), &chart::ChartViewController::liveRenderTick, this,
           &UnifiedGridRenderer::liveRenderTick, Qt::DirectConnection);
-  connect(m_view.get(), &chart::ChartViewController::timeframeChanged, this, [this](int tf) {
+  connect(m_view.get(), &chart::ChartViewController::timeframeChanged, this, [this](int64_t tf) {
     m_layers.input->cancelDrawing();
     update();
     emit view()->timeframeChanged();

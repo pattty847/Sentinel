@@ -327,6 +327,49 @@ TEST_F(DrawingDraft, CandleTargetUsesVisibleBucketAndTenLogicalPixels) {
     EXPECT_FALSE(chart::candleTarget({1050,99980},m,bar));
 }
 
+TEST_F(DrawingDraft, EquityMagnetUsesSessionAndCalendarBounds) {
+    auto& m = box.camera;
+    m.cellW = 10;
+    line();
+    auto& d = *box.draft;
+    d.magnet = true;
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    source.setBuffer(&buffer);
+    constexpr int64_t hour = 3600000, day = 24 * hour;
+    struct Period { int64_t tf, start, duration; };
+    for (auto [tf, start, duration] : {
+             Period{4 * hour, 1795789800000LL, 7 * hour / 2}, // Nov 27 09:30 to 13:00 ET
+             Period{4 * hour, 1795458600000LL, 5 * hour / 2},
+             Period{30 * day, 1769922000000LL, 28 * day},
+             Period{30 * day, 1772341200000LL, 31 * day - hour}}) {
+        SCOPED_TRACE(start);
+        m.appendMs = tf;
+        m.dataStartMs = start - 10 * tf;
+        const auto end = start + duration;
+        chart::CandleBar bar{start, end, 99980, 99981, 99979, 99980, 1};
+        buffer.replaceObserved("EQ:AAPL", tf, {bar});
+        auto snap = [&](double time) {
+            d.a = {time, 99980};
+            d.z = {double(end + tf), 99960};
+            d.rebuild();
+            return chart::snapDrawing(d, 0, m, "EQ:AAPL", &source);
+        };
+        for (auto time : {start, end - 1}) {
+            EXPECT_EQ(snap(time), chart::SnapResult::One);
+            EXPECT_EQ(d.a, QPointF(start + duration * .5, 99980));
+        }
+        EXPECT_EQ(snap(start - 1), chart::SnapResult::Miss);
+        EXPECT_EQ(snap(end), chart::SnapResult::Miss);
+        EXPECT_EQ(snap(end + 1), chart::SnapResult::Miss);
+        bar.timeEndMs = start;
+        buffer.replaceObserved("EQ:AAPL", tf, {bar});
+        EXPECT_EQ(snap(start), chart::SnapResult::Miss);
+        m.appendMs = double(std::numeric_limits<int64_t>::max());
+        EXPECT_EQ(snap(start), chart::SnapResult::Unavailable);
+    }
+}
+
 TEST_F(DrawingDraft, CandleMagnetPreservesOppositeCornersAndRejectsCollapseAtomically) {
     using chart::SnapResult;
     using chart::DrawingTool;

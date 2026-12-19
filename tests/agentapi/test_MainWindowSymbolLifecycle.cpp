@@ -1,3 +1,5 @@
+#include <iostream>
+#include <QComboBox>
 #include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
 #include "MainWindowGpu.h"
@@ -58,7 +60,18 @@
 #include <limits>
 #include <utility>
 
+#include "datasources/EquityFeed.hpp"
+#include "chart/shell/CandleBufferSource.hpp"
+#include "widgets/OrderBookDock.hpp"
+#include "mainwindow/DockVisibilityController.hpp"
 struct MainWindowSymbolLifecyclePeer {
+    static auto* book(MainWindowGPU& w) { return w.m_orderBookDock; }
+    static auto* docks(MainWindowGPU& w) { return w.m_dockVisibility.get(); }
+    static auto* layouts(MainWindowGPU& w) { return w.m_layoutOrchestrator.get(); }
+    static auto widgets(MainWindowGPU& w) { return w.getDockWidgets(); }
+    static void fixture(MainWindowGPU& window, std::unique_ptr<EquityFeed> feed) {
+        window.m_equities->feed = std::move(feed);
+    }
     static std::unique_ptr<IGridDataSource> replaceSource(MainWindowGPU& window, std::unique_ptr<IGridDataSource> source) {
         return std::exchange(window.m_dataSource, std::move(source));
     }
@@ -80,6 +93,9 @@ struct MainWindowSymbolLifecyclePeer {
         QMetaObject::invokeMethod(&window.m_symbolSwitch->m_symbolSwitchTimer, "timeout", Qt::DirectConnection);
     }
     static AgentApi::StateSnapshot state(const MainWindowGPU& window) { return window.m_agentApi->agentApiStateSnapshot(); }
+    static AgentApi::ControlApply applyDocks(MainWindowGPU& window, const AgentApi::ControlBody& body) {
+        return window.m_agentApi->agentApiApplyControl("docks", body);
+    }
     static AgentApi::ControlApply applyLayers(MainWindowGPU& window, const AgentApi::ControlBody& body) {
         return window.m_agentApi->agentApiApplyControl("layers", body);
     }
@@ -983,6 +999,426 @@ TEST_F(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     }
 }
 
+TEST(EquitySuggestions, DecodesSpyAndFiltersInvalidOrDuplicateMatches) {
+    const auto rows = decodeEquitySuggestions(R"({"quotes":[
+        {"symbol":"SPY","quoteType":"ETF","exchange":"PCX","shortname":"SPDR S&P 500 ETF Trust"},
+        {"symbol":"SPY","quoteType":"ETF","exchange":"PCX"},
+        {"symbol":"XYZ","quoteType":"EQUITY","exchange":"LSE"},
+        {"symbol":"ABC","quoteType":"OPTION","exchange":"NMS"},
+        null, {}
+    ]})");
+    ASSERT_TRUE(rows);
+    ASSERT_EQ(rows->size(), 1);
+    const auto spy = rows->first().toMap();
+    EXPECT_EQ(spy.value("symbol").toString(), "EQ:SPY");
+    EXPECT_EQ(spy.value("name").toString(), "SPDR S&P 500 ETF Trust");
+    EXPECT_EQ(spy.value("venue").toString(), "ETF · PCX");
+}
+
+TEST(EquitySuggestions, SeparatesNoMatchesFromMalformedAndErrorReplies) {
+    const auto empty = decodeEquitySuggestions(R"({"quotes":[]})");
+    ASSERT_TRUE(empty);
+    EXPECT_TRUE(empty->isEmpty());
+    for (const auto* payload : {"{", "{}", R"({"quotes":{}})", R"({"quotes":null})",
+                                R"({"finance":{"error":{"code":"Unauthorized"}}})",
+                                R"({"quotes":[],"error":{"code":"Unavailable"}})"})
+        EXPECT_FALSE(decodeEquitySuggestions(payload)) << payload;
+}
+
+TEST_F(MainWindowSymbolLifecycle, ResidentDailyHistoryPansToFirstDayWithoutRetuning) {
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    source.setBuffer(&buffer);
+    EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
+    selection.showStatus = [](const QString&) {};
+    constexpr qint64 day = 86400000, first = 104400000;
+    selection.select("EQ:LONG", day, &buffer);
+    CandleSeriesBuffer::CandleBar last;
+    ASSERT_TRUE(QTest::qWaitFor([&] { return source.newestBar("EQ:LONG", day, last); }, 10000));
+    EXPECT_EQ(last.timeStartMs, first + 20000 * day);
+    EXPECT_EQ(source.oldestTimeMs("EQ:LONG", day), first);
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int i : {0, 10000, 20000, 0}) {
+        const auto start = first + i * day;
+        source.visibleBars("EQ:LONG", day, start, start + day - 1, bars);
+        ASSERT_EQ(bars.size(), 1u);
+        EXPECT_EQ(bars.front().timeStartMs, start);
+        EXPECT_EQ(bars.front().volume, 1);
+    }
+    selection.select({}, 0, nullptr);
+    EXPECT_FALSE(source.newestBar("EQ:LONG", day, last));
+}
+
+TEST_F(MainWindowSymbolLifecycle, YahooPipeDecodesAndReusesTheProcess) {
+    CandleSeriesBuffer buffer;
+    EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
+    selection.showStatus = [](const QString&) {};
+    int count = 0;
+    for (qint64 ms : {86400000LL, 2592000000LL}) {
+        selection.select("EQ:PIPE", ms, &buffer);
+        CandleSeriesBuffer::CandleBar bar;
+        ASSERT_TRUE(QTest::qWaitFor([&] { return buffer.newestBar("EQ:PIPE", ms, bar); }, 10000));
+        EXPECT_EQ(buffer.oldestTimeMs("EQ:PIPE", ms), 200);
+        EXPECT_EQ(bar.timeEndMs, ms + 200);
+        EXPECT_EQ(bar.volume, ++count);
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, SameSelectionRestartsFinishedWorker) {
+    class Worker final : public EquitySubscription {
+        void run() override { emit status("stopped"); }
+    };
+    class Feed final : public EquityFeed {
+    public:
+        mutable int created = 0;
+        mutable QPointer<Worker> latest;
+        std::vector<int64_t> intervals() const override { return {86400000}; }
+        EquitySubscription* create(const QString&, int64_t) const override {
+            ++created;
+            latest = new Worker;
+            return latest;
+        }
+    };
+    CandleSeriesBuffer buffer;
+    auto provider = std::make_unique<Feed>();
+    auto* feed = provider.get();
+    EquitySelection selection(std::move(provider));
+    selection.showStatus = [](const QString&) {};
+    selection.select("EQ:AAPL", 86400000, &buffer);
+    ASSERT_TRUE(feed->latest->wait(5000));
+    selection.retry();
+    EXPECT_EQ(feed->created, 2);
+}
+
+TEST_F(MainWindowSymbolLifecycle, RetuneRejectsStaleHistoryAndReapsWorker) {
+    class Worker final : public EquitySubscription {
+    public:
+        quint64 token = 0;
+        bool retune(quint64 id, qint64) override { token = id; return true; }
+        void run() override { while (!isInterruptionRequested()) msleep(5); }
+    };
+    class Provider final : public EquityFeed {
+    public:
+        mutable Worker* worker = nullptr;
+        mutable int created = 0;
+        std::vector<int64_t> intervals() const override { return {86400000, 2592000000LL}; }
+        EquitySubscription* create(const QString&, int64_t) const override {
+            ++created;
+            return worker = new Worker;
+        }
+    };
+    CandleSeriesBuffer buffer;
+    QPointer<Worker> worker;
+    {
+        auto provider = std::make_unique<Provider>();
+        auto* fake = provider.get();
+        EquitySelection selection(std::move(provider));
+        selection.showStatus = [](const QString&) {};
+        selection.select("EQ:AAPL", 86400000, &buffer);
+        worker = fake->worker;
+        const auto old = worker->token;
+        selection.select("EQ:AAPL", 2592000000LL, &buffer);
+        ASSERT_EQ(fake->created, 1);
+        ASSERT_NE(old, worker->token);
+        emit worker->page(old, {{1000, 2000, 1, 1, 1, 1, 1}});
+        QCoreApplication::sendPostedEvents(&selection, QEvent::MetaCall);
+        CandleSeriesBuffer::CandleBar bar;
+        EXPECT_FALSE(buffer.newestBar("EQ:AAPL", 2592000000LL, bar));
+        emit worker->page(worker->token, {{3000, 5000, 1, 1, 1, 1, 1}});
+        QCoreApplication::sendPostedEvents(&selection, QEvent::MetaCall);
+        ASSERT_TRUE(buffer.newestBar("EQ:AAPL", 2592000000LL, bar));
+        EXPECT_EQ(bar.timeEndMs, 5000);
+    }
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_FALSE(worker);
+}
+
+class FixtureEquityFeed final : public EquityFeed {
+    class Worker final : public EquitySubscription {
+        void run() override {
+            emit status("Cached · stale · Last 103");
+            emit snapshot({{1700000040000LL, 1700000100000LL, 101, 104, 99, 103, 200}});
+        }
+    };
+public:
+    std::vector<int64_t> intervals() const override { return {86400000, 2592000000LL}; }
+    EquitySubscription* create(const QString& ticker, int64_t ms) const override {
+        EXPECT_TRUE(ticker == "AAPL" || ticker == "SPY");
+        EXPECT_TRUE(ms == 86400000 || ms == 2592000000LL);
+        return new Worker;
+    }
+};
+
+TEST_F(MainWindowSymbolLifecycle, ResizedBookTabGroupSurvivesEquityAndNamedSave) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    MainWindowGPU window;
+    Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    window.show();
+    QTest::qWait(100);
+    window.showNormal();
+    window.resize(1900, 1100);
+    window.setAnimated(false);
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    auto* book = Peer::book(window);
+    auto* rail = window.findChild<WatchlistDock*>();
+    auto* input = window.findChild<ChartDock*>()->header();
+    book->show();
+    window.tabifyDockWidget(rail, book);
+    for (bool activeBook : {false, true}) {
+        SCOPED_TRACE(activeBook);
+        book->raise();
+        window.resizeDocks({book}, {320}, Qt::Horizontal);
+        QTest::qWait(30);
+        const auto previous = book->size();
+        rail->raise();
+        window.resizeDocks({rail, window.findChild<ChartDock*>()}, {900, 960}, Qt::Horizontal);
+        QTest::qWait(30);
+        const auto size = rail->size();
+        qInfo() << "tab sizes: previous, inactive book, rail" << previous << book->size() << size;
+        ASSERT_GT(size.width(), previous.width() + 150);
+        QDockWidget* active = activeBook ? static_cast<QDockWidget*>(book) : rail;
+        active->raise();
+        QTest::qWait(30);
+        auto check = [&] {
+            QTest::qWait(30);
+            EXPECT_TRUE(window.tabifiedDockWidgets(rail).contains(book));
+            EXPECT_FALSE(active->visibleRegion().isEmpty());
+            EXPECT_EQ(active->width(), size.width());
+            EXPECT_EQ(active->height(), size.height());
+        };
+        check();
+        select(window, input, "AAPL");
+        QTest::qWait(30);
+        auto group = window.tabifiedDockWidgets(rail);
+        group.append(rail);
+        QDockWidget* raised = nullptr;
+        for (auto* dock : group)
+            if (!dock->visibleRegion().isEmpty()) raised = dock;
+        ASSERT_TRUE(raised);
+        const auto maskedSize = raised->size();
+        Peer::layouts(window)->saveLayout("wide-tabs");
+        QTest::qWait(30);
+        EXPECT_TRUE(book->isHidden());
+        EXPECT_FALSE(raised->visibleRegion().isEmpty());
+        EXPECT_EQ(raised->width(), maskedSize.width());
+        EXPECT_EQ(raised->height(), maskedSize.height());
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        check();
+        window.resizeDocks({active}, {330}, Qt::Horizontal);
+        QTest::qWait(30);
+        ASSERT_TRUE(Peer::layouts(window)->restoreLayout(Peer::widgets(window), "wide-tabs"));
+        check();
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, EquityRefusesEntireBookShowOrFocusRequest) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    MainWindowGPU window;
+    Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    window.show();
+    QTest::qWait(100);
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    select(window, window.findChild<ChartDock*>()->header(), "AAPL");
+    const auto before = Peer::docks(window)->snapshot();
+    for (bool focus : {false, true}) {
+        AgentApi::ControlBody body;
+        if (focus) body.dockFocus = "orderBook";
+        else body.dockVisible = {{"orderBook", true}, {"watchlist", !before.value("watchlist").toBool()}};
+        const auto result = Peer::applyDocks(window, body);
+        EXPECT_EQ(result.status, 422);
+        EXPECT_EQ(result.code, "candles_only");
+        EXPECT_EQ(Peer::docks(window)->snapshot(), before);
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, EquitySwitchKeepsTabbedAndFloatingBookPlacement) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    MainWindowGPU window;
+    Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    window.show();
+    QTest::qWait(100);
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    auto* book = Peer::book(window);
+    auto* rail = window.findChild<WatchlistDock*>();
+    auto* input = window.findChild<ChartDock*>()->header();
+    book->show();
+    window.tabifyDockWidget(rail, book);
+    rail->raise();
+    for (bool floating : {false, true}) {
+        if (floating) book->setFloating(true);
+        QCoreApplication::processEvents();
+        const auto geometry = book->geometry();
+        select(window, input, "AAPL");
+        select(window, input, "SPY");
+        EXPECT_TRUE(book->isHidden());
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        QCoreApplication::processEvents();
+        EXPECT_FALSE(book->isHidden());
+        EXPECT_EQ(book->isFloating(), floating);
+        if (floating) EXPECT_EQ(book->geometry(), geometry);
+        else {
+            EXPECT_TRUE(window.tabifiedDockWidgets(rail).contains(book));
+            EXPECT_FALSE(rail->visibleRegion().isEmpty());
+        }
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, EquityMasksBookWithoutChangingSavedLayout) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    {
+        MainWindowGPU window;
+        Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+        window.show();
+        QTest::qWait(90);
+        auto* book = Peer::book(window);
+        auto* input = window.findChild<ChartDock*>()->header();
+        connected(window);
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        book->show();
+        QCoreApplication::processEvents();
+        const int width = book->width();
+        select(window, input, "AAPL");
+        ASSERT_TRUE(book->isHidden());
+        EXPECT_FALSE(book->toggleViewAction()->isEnabled());
+        EXPECT_FALSE(Peer::docks(window)->apply({}, "orderBook", true)["orderBook"].toBool());
+        EXPECT_FALSE(Peer::docks(window)->apply({{"orderBook", true}}, {}, true)["orderBook"].toBool());
+        Peer::layouts(window)->saveLayout("equity-mask");
+        EXPECT_TRUE(book->isHidden());
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        EXPECT_FALSE(book->isHidden());
+        EXPECT_TRUE(book->toggleViewAction()->isEnabled());
+        EXPECT_NEAR(book->width(), width, 3);
+        book->hide();
+        select(window, input, "AAPL");
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        EXPECT_TRUE(book->isHidden());
+        select(window, input, "AAPL");
+        ASSERT_TRUE(Peer::layouts(window)->restoreLayout(Peer::widgets(window), "equity-mask"));
+        EXPECT_TRUE(book->isHidden());
+        window.close();
+    }
+    MainWindowGPU reopened;
+    reopened.show();
+    QTest::qWait(100);
+    EXPECT_FALSE(Peer::book(reopened)->isHidden());
+}
+
+TEST_F(MainWindowSymbolLifecycle, CryptoUsesLastGlobalChoiceAcrossPairsAndEquities) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    auto* input = window.findChild<ChartDock*>()->header();
+    auto* source = ServiceLocator::dataSource();
+    connected(window);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    input->selectTimeframe(60000);
+    ASSERT_EQ(input->timeframeMs(), 60000);
+    select(window, input, "ETH-USD");
+    emit source->subscriptionAcknowledged("ETH-USD");
+    input->selectTimeframe(300000);
+    ASSERT_EQ(input->timeframeMs(), 300000);
+    select(window, input, "BTC-USD");
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->timeframeMs(), 300000);
+    select(window, input, "AAPL");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !input->waiting(); }, 5000));
+    window.statusBar()->showMessage("Transient");
+    auto* label = chartRoot(MainWindowSymbolLifecyclePeer::renderer(window))
+                      ->findChild<QQuickItem*>("equityFeedStatus");
+    ASSERT_TRUE(label);
+    EXPECT_TRUE(label->property("text").toString().contains("stale"));
+    EXPECT_TRUE(label->property("text").toString().contains("Last 103"));
+    select(window, input, "BTC-USD");
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->timeframeMs(), 300000);
+    EXPECT_TRUE(input->property("equityStatus").toString().isEmpty());
+}
+
+TEST_F(MainWindowSymbolLifecycle, WatchClicksRestorePairAfterEquityAndRefusal) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    auto* input = window.findChild<ChartDock*>()->header();
+    auto* rail = window.findChild<WatchlistDock*>();
+    auto* tree = rail->findChild<QTreeView*>("watchRows");
+    auto* preset = rail->findChild<QComboBox*>();
+    auto* source = ServiceLocator::dataSource();
+    connected(window);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    renderer->layers()->setFootprintEnabled(true);
+    renderer->layers()->setProfilesEnabled(true);
+    const auto tf = renderer->view()->getCurrentTimeframe();
+    rail->show();
+    window.resize(1200, 800);
+    window.show();
+    auto click = [&](const QString& list, const QString& symbol, int column) {
+        preset->setCurrentText(list);
+        QCoreApplication::processEvents();
+        auto* row = watchItem(rail, symbol);
+        ASSERT_TRUE(row);
+        auto index = row->index().siblingAtColumn(column);
+        tree->scrollTo(index);
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(index).center());
+    };
+    click("Top Stocks", "AAPL", 1);
+    ASSERT_EQ(input->symbol(), "EQ:AAPL");
+    EXPECT_TRUE(watchItem(rail, "AAPL")->data(WatchlistDock::ActiveRole).toBool());
+    EXPECT_FALSE(renderer->layers()->footprintEnabled());
+    EXPECT_FALSE(renderer->layers()->profilesEnabled());
+    click("Crypto", "ETH-USD", 0);
+    EXPECT_EQ(input->symbol(), "EQ:AAPL");
+    emit source->subscriptionRefused("ETH-USD", 8, "Connection cap reached");
+    EXPECT_TRUE(watchItem(rail, "ETH-USD")->text().startsWith("!"));
+    EXPECT_TRUE(input->equity());
+    click("Crypto", "BTC-USD", 1);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->symbol(), "BTC-USD");
+    EXPECT_TRUE(renderer->layers()->footprintEnabled());
+    EXPECT_TRUE(renderer->layers()->profilesEnabled());
+    EXPECT_EQ(renderer->view()->getCurrentTimeframe(), tf);
+}
+
+TEST_F(MainWindowSymbolLifecycle, EquitySearchSeedsChartWithoutServerOrBook) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    ASSERT_TRUE(renderer);
+    chartRoot(renderer)->setSize({1000, 600});
+    auto* input = window.findChild<ChartDock*>()->header();
+    select(window, input, "aapl");
+    EXPECT_EQ(input->symbol(), "EQ:AAPL");
+    ASSERT_EQ(renderer->view()->getCurrentTimeframe(), 86400000);
+    EXPECT_FALSE(input->timeframeAvailable(100));
+    EXPECT_FALSE(input->timeframeAvailable(60000));
+    auto& session = renderer->view()->controller().session();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return session.candleEndMs != 0; }, 5000));
+    EXPECT_EQ(session.candleEndMs, 1700000100000LL);
+    EXPECT_EQ(session.tradePrice, 103);
+    EXPECT_FALSE(session.bookMidValid);
+    EXPECT_LT(renderer->view()->getVisibleTimeStart(), 1700000040000LL);
+    EXPECT_GE(renderer->view()->getVisibleTimeEnd(), session.candleEndMs);
+    auto* overlay = chartRoot(renderer)->findChild<CandlestickOverlayItem*>();
+    ASSERT_TRUE(overlay);
+    EXPECT_EQ(overlay->property("symbol").toString(), "EQ:AAPL");
+    EXPECT_TRUE(overlay->isVisible());
+    input->selectTimeframe(2592000000.0);
+    EXPECT_EQ(session.timeframeMs, 2592000000LL);
+    EXPECT_EQ(overlay->timeframeMs(), 2592000000LL);
+    connected(window);
+    select(window, input, "ETH-USD");
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("ETH-USD");
+    EXPECT_EQ(session.symbol, "ETH-USD");
+    EXPECT_EQ(session.candleEndMs, 0);
+    select(window, input, "aapl");
+    EXPECT_EQ(session.timeframeMs, 2592000000LL);
+}
+
 TEST_F(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {
     MainWindowGPU window(nullptr, 40);
     auto* source = ServiceLocator::dataSource();
@@ -1307,6 +1743,32 @@ TEST_F(MainWindowSymbolLifecycle, DisconnectAbandonsPendingSwitch) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Stand in for the interpreter before creating a GUI or a data source.
+    if (argc == 4 && QByteArray(argv[1]) == "stocks/equity_feed.py" && QByteArray(argv[2]) == "LONG") {
+        long long token, ms;
+        int requests = 0;
+        while (std::cin >> token >> ms) {
+            ++requests;
+            std::cout << R"({"generation":)" << token << R"(,"bars":[)";
+            for (int i = 0; i <= 20000; ++i) {
+                const auto start = 104400000LL + i * ms;
+                if (i) std::cout << ',';
+                std::cout << '[' << start << ',' << start + ms << ",10,12,8,11," << requests << ']';
+            }
+            std::cout << "]}" << std::endl;
+        }
+        return 0;
+    }
+    if (argc == 4 && QByteArray(argv[1]) == "stocks/equity_feed.py" && QByteArray(argv[2]) == "PIPE") {
+        long long token, ms;
+        int request = 0;
+        while (std::cin >> token >> ms) {
+            std::cout << R"({"generation":)" << token
+                      << R"(,"bars":[[100,99,1,1,1,1,1],[200,)" << (ms + 200)
+                      << R"(,10,12,8,11,)" << ++request << "]]}" << std::endl;
+        }
+        return 0;
+    }
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     qmlRegisterModule("Sentinel", 1, 0);

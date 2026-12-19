@@ -18,7 +18,7 @@ struct FakeContext {
     QString symbol = "BTC-USD";
     bool connected = false;
     UnifiedGridRenderer* renderer = nullptr;
-    int selectedTimeframe = 0;
+    qint64 selectedTimeframe = 0;
     int timeframeCalls = 0;
     SymbolSwitchController symbols{SymbolSwitchController::Sink{}};
 
@@ -30,7 +30,7 @@ struct FakeContext {
         out.serverConfigReady = [] { return false; };
         out.symbolSwitch = [this] { return &symbols; };
         out.candlesEnabled = [] { return std::optional<bool>{}; };
-        out.selectTimeframe = [this](int ms) { selectedTimeframe = ms; ++timeframeCalls; };
+        out.selectTimeframe = [this](qint64 ms) { selectedTimeframe = ms; ++timeframeCalls; };
         return out;
     }
 };
@@ -189,6 +189,23 @@ TEST(AgentApiFacade, TimeframePassesThroughAndReportsLinkedFields) {
     EXPECT_EQ(fake.selectedTimeframe, 60000);
     EXPECT_EQ(out.data, (QJsonObject{{"linked", true}, {"heatmapTimeframeMs", 60000}, {"candleTimeframeMs", 60000}}));
     EXPECT_EQ(out.viewportVersion, api.chartAgentPort().snapshot().viewportVersion.value_or(0));
+}
+
+TEST(AgentApiFacade, EquityMonthAndLayerCapabilities) {
+    FakeContext fake;
+    fake.symbol = "EQ:AAPL";
+    UnifiedGridRenderer renderer;
+    fake.renderer = &renderer;
+    AgentApiFacade api(fake.context());
+    const auto state = api.agentApiStateSnapshot();
+    ASSERT_TRUE(state.servedTimeframesMs);
+    EXPECT_EQ(*state.servedTimeframesMs, (QList<qint64>{14400000, 86400000, 604800000, 2592000000LL}));
+    EXPECT_EQ(state.candlesLayer, true);
+    AgentApi::ControlBody body;
+    body.timeframeMs = 2592000000LL;
+    EXPECT_EQ(api.agentApiApplyControl("timeframe", body).status, 200);
+    EXPECT_EQ(fake.selectedTimeframe, 2592000000LL);
+    EXPECT_EQ(api.agentApiApplyControl("layers", {}).status, 422);
 }
 
 class AgentApiFacadeConfig : public ::testing::Test {

@@ -1,4 +1,5 @@
 #include "AgentApiFacade.hpp"
+#include "models/ChartInstrument.hpp"
 #include "GuiApiServer.h"
 #include "AgentApiSnapshots.hpp"
 #include "SymbolSwitchController.hpp"
@@ -298,12 +299,16 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
     if (portOk && port > 0 && port <= 65535) s.serverPort = port;
     if (m_context.serverConfigReady())
         AgentApi::applyAdvertisedServerConfig(s, GuiConfigStore::instance().serverConfig());
+    if (instrument::candlesOnly(s.meta.symbol))
+        s.servedTimeframesMs = QList<qint64>(instrument::equityIntervals.begin(), instrument::equityIntervals.end());
     if (auto* renderer = m_context.renderer();
-        renderer && renderer->gpuHeatmapLayer()) {
+        renderer && renderer->gpuHeatmapLayer() && !instrument::candlesOnly(s.meta.symbol)) {
         // The newest live frame of the chart's symbol/timeframe.
         const qint64 at = renderer->gpuHeatmapLayer()->liveReceivedAtMs();
         s.heatmapReceivedAtMs = at > 0 ? std::optional<qint64>(at) : std::nullopt;
     }
+    if (instrument::candlesOnly(s.meta.symbol) && m_context.renderer())
+        s.activeTimeframeMs = chartAgentPort().snapshot().candleTimeframeMs;
     s.candlesReceivedAtMs = m_candlesReceivedAtMs;
     s.bookReceivedAtMs = m_bookReceivedAtMs;
     s.tradesReceivedAtMs = m_tradesReceivedAtMs;
@@ -323,7 +328,7 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
             s.wallRadarLayer = renderer->layers()->wallRadarEnabled();
         }
     }
-    s.candlesLayer = m_context.candlesEnabled();
+    s.candlesLayer = instrument::candlesOnly(s.meta.symbol) ? true : m_context.candlesEnabled();
     return s;
 }
 
@@ -363,6 +368,13 @@ QJsonObject AgentApiFacade::agentApiHeatmapSnapshot() const {
 AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind, const AgentApi::ControlBody& body) {
     AgentApi::ControlApply out;
     if (kind == "docks") {
+        if (instrument::candlesOnly(m_context.currentSymbol()) &&
+            (body.dockFocus == "orderBook" || body.dockVisible.value("orderBook").toBool())) {
+            out.status = 422;
+            out.code = "candles_only";
+            out.message = "Order Book is unavailable for this instrument";
+            return out;
+        }
         const bool persist = AgentHostMode::dockChangesPersist(body.persistDocks);
         out.data["visible"] = m_context.applyDocks(body.dockVisible, body.dockFocus, persist);
         out.data["persist"] = persist;
@@ -372,6 +384,12 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
     auto* renderer = m_context.renderer();
     if (!renderer) {
         out.status = 503; out.code = "chart_unavailable"; out.message = "Chart renderer is unavailable";
+        return out;
+    }
+    if (instrument::candlesOnly(m_context.currentSymbol()) && (kind == "layers" || kind == "heatmap/settings")) {
+        out.status = 422;
+        out.code = "candles_only";
+        out.message = "This instrument only serves candles";
         return out;
     }
     if (kind == "heatmap/settings") {
@@ -398,7 +416,7 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         out.data["symbol"] = body.symbol;
         if (m_context.symbolSwitch()->pendingSymbol() == body.symbol) out.pendingSymbol = body.symbol;
     } else if (kind == "timeframe") {
-        m_context.selectTimeframe(static_cast<int>(body.timeframeMs));
+        m_context.selectTimeframe(body.timeframeMs);
         out.data["linked"] = true;
         out.data["heatmapTimeframeMs"] = body.timeframeMs;
         out.data["candleTimeframeMs"] = body.timeframeMs;

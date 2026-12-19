@@ -49,6 +49,22 @@ public:
     // New sessions/selections revoke all cached live ownership. Fresh history
     // can correct closed cached bars; the new live stream re-establishes ownership.
     void resetSequences();
+    // Vendor snapshots describe observed bars only. A gap is never proof of a quiet market.
+    // One daily row per date in [1970, 2100), with room for calendar boundaries.
+    static constexpr size_t maxObservedBars = 48000;
+    void replaceObserved(const QString& symbol, int64_t ms, std::vector<CandleBar> bars) {
+        if (bars.size() > maxObservedBars) return;
+        discardSeries(symbol, ms);
+        if (!bars.empty()) {
+            // Snapshots are already sorted and complete. Adopt their storage directly,
+            // without going through the fixed-capacity remote history ring.
+            auto& series = m_series[SeriesKey{symbol, ms}];
+            series.capacity = series.count = bars.size();
+            series.ring = std::move(bars);
+        }
+        emit candlesDirty(symbol, ms, 0, 4102444800000LL);
+    }
+    void discardSeries(const QString& symbol, int64_t ms) { m_series.erase(SeriesKey{symbol, ms}); }
     void resetSeriesForSelection(const QString& symbol, int64_t timeframeMs);
     // The live stream for this series (or for every series) stopped; its coverage ends at the last live bar.
     void endLiveCoverage(const QString& symbol, int64_t timeframeMs);

@@ -57,6 +57,7 @@ set(GRID_CORE_SOURCES
     datasources/OrderBookReplicaManager.cpp
     datasources/CandleStreamController.hpp
     datasources/CandleStreamController.cpp
+    datasources/EquityFeed.cpp
     datasources/RemoteGridDataSource.cpp
     datasources/FlowStreamController.hpp
     datasources/FlowStreamController.cpp

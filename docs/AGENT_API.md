@@ -113,8 +113,8 @@ Book best prices, spread, band and receive time can be `null` until data arrives
 | Operation | Request | `data` response | Additional errors |
 | --- | --- | --- | --- |
 | `GET /api/v1/viewport` | Optional active `symbol`. | `startMs`, `endMs`, `priceMin`, `priceMax`, linked `heatmapTimeframeMs` and `candleTimeframeMs`, `followLive`, `autoScale`, `lockMid`, `viewportVersion`, `widthPx`, `heightPx`, `zoom`, `drawn`. Unknown values are `null`. | `400 invalid_parameter`; `409 symbol_mismatch`. |
-| `POST /api/v1/symbol` | `{"symbol":"BASE-QUOTE"}`; each uppercase alphanumeric part is 2..20 characters. | `symbol`, `operationId`, `status`. A subscription switch can start as `pending`. | `422 invalid_body`, `invalid_symbol`; `503 chart_unavailable`; switch failure appears on the operation as `409 connection_cap`, `switch_timeout`, or `disconnected`. |
-| `POST /api/v1/timeframe` | `heatmapTimeframeMs` and/or `candleTimeframeMs`: positive integer at most `INT_MAX`, advertised in `state.serverConfig.heatmap.servedTimeframesMs`. If both are present they must match. | `linked:true`, both timeframe fields, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_timeframe`, `timeframe_mismatch`, `timeframe_unavailable`; `503 chart_unavailable`. |
+| `POST /api/v1/symbol` | `{"symbol":"BASE-QUOTE"}`; each uppercase alphanumeric part is 2..20 characters. An explicit US ticker uses `EQ:AAPL`. Host allowlists still apply. | `symbol`, `operationId`, `status`. A subscription switch can start as `pending`. | `422 invalid_body`, `invalid_symbol`; `503 chart_unavailable`; switch failure appears on the operation as `409 connection_cap`, `switch_timeout`, or `disconnected`. |
+| `POST /api/v1/timeframe` | `heatmapTimeframeMs` and/or `candleTimeframeMs`: positive integer up to `2592000000` (calendar month), advertised in `state.serverConfig.heatmap.servedTimeframesMs`. If both are present they must match. | `linked:true`, both timeframe fields, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_timeframe`, `timeframe_mismatch`, `timeframe_unavailable`; `503 chart_unavailable`. |
 | `POST /api/v1/viewport` | Nonempty subset of paired `startMs,endMs`, paired `priceMin,priceMax`, `followLive`, `autoScale`, `lockMid`; or `{"fit":"time"|"price"|"both"|"default"}`. | `viewportVersion`, `followLive`, `autoScale`, `lockMid`, optional `fit`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_range`, `invalid_follow`, `invalid_auto_scale`, `invalid_lock_mid`, `invalid_fit`; `409 fit_unavailable`; `503 chart_unavailable`, `viewport_unavailable`. |
 
 The viewport's top-level bounds are the stored view. `drawn` is the last frame's raster
@@ -295,7 +295,7 @@ Counts and price units are integers; use an integer-preserving JSON parser for l
 | Operation | Request | `data` response | Additional errors |
 | --- | --- | --- | --- |
 | `GET /api/v1/docks` | No query. | `visible`: map of available dock IDs to boolean visibility. | `400 invalid_parameter`; `503 docks_unavailable`. |
-| `POST /api/v1/docks` | Exactly one of `{"visible":{"id":true}}` (nonempty partial map) or `{"focus":"id"}`; optional boolean `persist` (default `false`). | Resulting `visible` map, effective `persist`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_docks`, `unknown_dock`, `hide_all_docks`. |
+| `POST /api/v1/docks` | Exactly one of `{"visible":{"id":true}}` (nonempty partial map) or `{"focus":"id"}`; optional boolean `persist` (default `false`). | Resulting `visible` map, effective `persist`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_docks`, `unknown_dock`, `hide_all_docks`, `candles_only`. |
 | `POST /api/v1/input` | `kind`, `target`, `x`, `y`; wheel also requires `deltaY`; optional `modifiers`. | `kind`, `target`, `operationId`, `status`. | `422 invalid_body`, `invalid_field`, `invalid_kind`, `invalid_target`, `invalid_position`, `invalid_delta`, `invalid_modifiers`; `409 no_drag`, `drag_active`; `503 chart_unavailable`, `input_unavailable`. |
 
 Dock IDs are `heatmap`, `orderBook`, `watchlist`, `sec`, `copenet`, `stockChart`,
@@ -303,6 +303,12 @@ Dock IDs are `heatmap`, `orderBook`, `watchlist`, `sec`, `copenet`, `stockChart`
 can still report `true`. `focus` hides other docks and raises the chosen dock.
 At least one dock must remain visible. Hosted GUI dock changes always persist to the
 host's dock profile, so the response may report `persist:true` even if omitted.
+
+While an equity is selected, `orderBook` reports `false`. A request to show or
+focus it returns `422 candles_only` and leaves every dock unchanged. Hiding it
+explicitly or focusing another dock keeps it hidden on return to crypto.
+These changes follow the usual persistence rules. Updates to other docks alone
+preserve the Order Book preference.
 
 Input `kind` is `wheel`, `dragStart`, `dragMove`, `dragEnd`, `click`, or `doubleClick`.
 `target` is `chart`, `priceAxis`, `timeAxis`, `cvd`, `footer`, or `header`.

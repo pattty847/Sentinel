@@ -27,7 +27,9 @@ QString MarketHealth::ageText(std::optional<qint64> ageMs) {
     if (seconds < 3600) return QString::number(seconds / 60, 'f', 0) + "m";
     return QString::number(seconds / 3600, 'g', 2) + "h";
 }
-QString MarketHealth::Snapshot::text() const { return MarketHealth::stateText(state); }
+QString MarketHealth::Snapshot::text() const {
+    return symbol.startsWith("EQ:") ? QStringLiteral("Candles only · no order book") : MarketHealth::stateText(state);
+}
 QString MarketHealth::Snapshot::compact() const {
     return text() + (bookAgeMs ? QStringLiteral(" · book ") + MarketHealth::ageText(bookAgeMs) : QString{});
 }
@@ -150,6 +152,11 @@ MarketHealth::Snapshot MarketHealth::snapshot(const QString& symbol) const {
 MarketHealth::Snapshot MarketHealth::snapshot(const QString& symbol, qint64 nowMs) const {
     Snapshot out;
     out.symbol = symbol;
+    if (symbol.startsWith("EQ:")) {
+        out.state = State::Unavailable;
+        out.reason = "Candles only · no order book";
+        return out;
+    }
     out.transport = m_transport;
     const auto f = m_symbols.value(symbol);
     out.acknowledged = f.acknowledged;

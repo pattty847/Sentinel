@@ -16,6 +16,9 @@
 #include <QDateTime>
 #include "ChartModeController.h"
 #include "MainWindowGpu.h"
+#include "datasources/EquityFeed.hpp"
+#include "models/ChartInstrument.hpp"
+#include "widgets/ResearchProcess.hpp"
 #include "drawing/DrawingEditor.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
 #include "chart/shell/TpoStyleStore.hpp"
@@ -145,6 +148,10 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         return m_heatmapDataService && m_heatmapDataService->setBudgets(budgets);
     });
     m_dataSource = std::move(remote);
+    m_equities = std::make_unique<EquitySelection>(makeEquityFeed());
+    m_equities->loading = [this](bool wait) { if (m_header) m_header->setWaiting(wait); };
+    m_equities->received = [this] { m_agentApi->candlesReceived(); };
+    m_equities->showStatus = [this](const QString& text) { if (m_header) m_header->setEquityStatus(text); };
     ServiceLocator::registerDataSource(m_dataSource.get());
     SymbolSwitchController::Sink symbolSink;
     symbolSink.connected = [this] { return m_connected; };
@@ -152,7 +159,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     symbolSink.setCurrentSymbol = [this](const QString& symbol) { m_currentSymbol = symbol; };
     symbolSink.showMessage = [this](const QString& message) { statusBar()->showMessage(message); };
     symbolSink.clearMessage = [this] { statusBar()->clearMessage(); };
-    symbolSink.inputText = [this](const QString& symbol) { if (m_header) m_header->setSymbolText(symbol); };
+    symbolSink.inputText = [this](const QString& symbol) { if (m_header) m_header->setSymbolText(instrument::candlesOnly(m_currentSymbol) ? m_currentSymbol : symbol); };
     symbolSink.chartSwitchState = [this](const QString& held, const QString& pending,
                                         const QString& failed, const QString& reason) {
         if (m_watchlistDock) m_watchlistDock->setChartSwitchState(held, pending, failed, reason);
@@ -190,6 +197,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     auto* configStore = &GuiConfigStore::instance();
     connect(configStore, &GuiConfigStore::serverConfigUpdated, this, [this](const ServerConfig& config) {
         m_serverConfigReady = true;
+        if (instrument::candlesOnly(m_currentSymbol)) return;
         if (m_qmlController) {
             if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
                 renderer->applyServerConfig(config);
@@ -220,8 +228,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     }
     m_modeController->setPrimaryField(ChartModeController::PrimaryField::Heatmap);
     m_modeController->setCandlesEnabled(true);
-    m_layoutOrchestrator = std::make_unique<LayoutOrchestrator>(this);
     m_dockVisibility = std::make_unique<DockVisibilityController>(this);
+    m_layoutOrchestrator = std::make_unique<LayoutOrchestrator>(this, m_dockVisibility.get());
     for (const auto& [id, dock] : LayoutOrchestrator::apiDocks(getDockWidgets()))
         m_dockVisibility->add(id, dock);
     m_layoutOrchestrator->setHeatmapHooks(
@@ -342,7 +350,9 @@ void MainWindowGPU::setupUI() {
     connect(statusBar(), &QStatusBar::messageChanged, m_statusBar, &StatusBar::setMessage);
     m_statusBar->setMessage(statusBar()->currentMessage());
     statusBar()->setStyleSheet(theme::themed("QStatusBar { background-color: @surface; border-top: 1px solid @divider; }"));
-    connect(this, &MainWindowGPU::symbolChanged, m_secDock, &SecFilingDock::onSymbolChanged);
+    connect(this, &MainWindowGPU::symbolChanged, m_secDock, [this](const QString& key) {
+        m_secDock->onSymbolChanged(instrument::candlesOnly(key) ? key.mid(3) : key);
+    });
     connect(this, &MainWindowGPU::symbolChanged, m_heatmapDock, &ChartDock::onSymbolChanged);
     if (m_orderBookDock) {
         connect(this, &MainWindowGPU::symbolChanged, m_orderBookDock, &OrderBookDock::onSymbolChanged);
@@ -418,7 +428,7 @@ void MainWindowGPU::setupUI() {
         hooks.fontSettings = [this]() { onOpenFontSettings(); };
         m_heatmapControls->setMenuHooks(std::move(hooks));
         connect(m_header, &HeaderStripModel::timeframeSelected, this, [this](qlonglong ms) {
-            selectTimeframe(static_cast<int>(ms));
+            selectTimeframe(ms);
         });
     }
     
@@ -510,7 +520,7 @@ void MainWindowGPU::setupConnections() {
             connect(overlayModel, &PaperTradeOverlayModel::applyAttachedRiskRequested,
                     this,
                     [this](bool hasTakeProfit, double takeProfitPrice, bool hasStopLoss, double stopLossPrice) {
-                        if (!m_dataSource || m_currentSymbol.isEmpty()) {
+                        if (!m_dataSource || m_currentSymbol.isEmpty() || instrument::candlesOnly(m_currentSymbol)) {
                             return;
                         }
                         trading::TradeCommand cmd;
@@ -554,7 +564,7 @@ void MainWindowGPU::setupAgentApiFacade() {
     };
     context.openSettingsDialog = [this] { return openHeatmapSettingsDialog(); };
     context.selectSymbol = [this](const QString& symbol) { return subscribeSymbol(symbol); };
-    context.selectTimeframe = [this](int ms) { selectTimeframe(ms); };
+    context.selectTimeframe = [this](qint64 ms) { selectTimeframe(ms); };
     context.candlesEnabled = [this]() -> std::optional<bool> {
         return m_modeController ? std::optional<bool>(m_modeController->candlesEnabled()) : std::nullopt;
     };
@@ -568,52 +578,83 @@ void MainWindowGPU::setupAgentApiFacade() {
 }
 
 void MainWindowGPU::onAssetSymbolSelected(const QString& symbol, const QString& assetType) {
-    if (assetType == QLatin1String("crypto") && m_header) {
-        m_header->setSymbolText(symbol);
-        onSubscribe();
-    } else if (assetType == QLatin1String("stock") && m_stockChartDock) {
-        m_stockChartDock->show();
-        m_stockChartDock->raise();
-        m_stockChartDock->loadSymbol(symbol);
+    if ((assetType == QLatin1String("crypto") || assetType == QLatin1String("stock")) && m_header) {
+        subscribeSymbol(assetType == "stock" ? "EQ:" + symbol : symbol);
     }
 }
 
 void MainWindowGPU::onSubscribe() {
     const QString symbol = m_header ? m_header->symbol().trimmed().toUpper() : QString();
-    if (!subscribeSymbol(symbol)) {
-        if (m_symbolSwitch->failureSymbol() == symbol && !m_symbolSwitch->failureReason().isEmpty()) return;
+    const QString key = ResearchProcess::isEquityTicker(symbol) ? "EQ:" + symbol : symbol;
+    if (!subscribeSymbol(key)) {
+        m_header->setSymbolText(m_currentSymbol);
+        if (m_symbolSwitch->failureSymbol() == key && !m_symbolSwitch->failureReason().isEmpty()) return;
         sLog_App("ui: subscribe rejected, invalid symbol=" << symbol);
-        QMessageBox::warning(this, "Invalid Input", "Enter a valid symbol like BTC-USD.");
+        QMessageBox::warning(this, "Invalid Input", "Enter an equity ticker like AAPL or a pair like BTC-USD.");
     }
 }
 
 bool MainWindowGPU::subscribeSymbol(const QString& symbol) {
-    return m_symbolSwitch->subscribeSymbol(symbol);
+    const bool retry = instrument::candlesOnly(symbol) && symbol == m_currentSymbol;
+    if (!m_symbolSwitch->subscribeSymbol(symbol)) return false;
+    if (retry) m_equities->retry();
+    return true;
 }
 
 void MainWindowGPU::syncWatchlistChartState() {
     m_symbolSwitch->syncWatchlistChartState();
 }
 
-void MainWindowGPU::selectTimeframe(int ms) {
+void MainWindowGPU::selectTimeframe(qint64 ms) {
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
     if (!renderer) return;
     sLog_App("ui: timeframe selected tfMs=" << ms << " symbol=" << m_currentSymbol);
-    if (!mainchart::selectTimeframe(m_heatmapSettings->store(), renderer->view()->controller(), ms)) return;
+    if (instrument::candlesOnly(m_currentSymbol)) {
+        const auto intervals = m_equities->feed->intervals();
+        if (std::find(intervals.begin(), intervals.end(), ms) == intervals.end()) return;
+        m_equities->choices.insert(m_currentSymbol, ms);
+        renderer->view()->controller().setTimeframe(ms);
+    } else if (!mainchart::selectTimeframe(m_heatmapSettings->store(), renderer->view()->controller(), ms)) return;
+
     if (m_header) m_header->setTimeframeMs(ms);
-    if (m_connected && m_symbolSwitch->subscribed()) requestCandleHistoryForSymbol(m_currentSymbol);
+    if (instrument::candlesOnly(m_currentSymbol) || (m_connected && m_symbolSwitch->subscribed())) requestCandleHistoryForSymbol(m_currentSymbol);
 }
 
 void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     if (m_currentSymbol != symbol) {
         m_agentApi->selectionChanged();
     }
+    const bool wasEquity = instrument::candlesOnly(m_currentSymbol);
+    const bool equity = instrument::candlesOnly(symbol);
+    m_switchingChart = true;
     m_currentSymbol = symbol;
+    if (!equity && m_header) m_header->setEquityStatus({});
+    m_dockVisibility->maskBook(equity);
+    if (m_paperTradingDock) m_paperTradingDock->setEnabled(!equity);
     if (m_qmlController) {
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
+            renderer->layers()->setCandlesOnly(equity);
             renderer->setActiveSymbol(symbol);
+            if (equity || wasEquity) {
+                auto& view = renderer->view()->controller();
+                const auto& config = GuiConfigStore::instance().serverConfig();
+                if (equity) {
+                    if (!wasEquity) m_equities->pairInterval = view.session().timeframeMs;
+                    const auto saved = m_equities->choices.value(symbol, 86400000);
+                    const auto allowed = m_equities->feed->intervals();
+                    view.setTimeframe(std::count(allowed.begin(), allowed.end(), saved) ? saved : 86400000);
+                } else {
+                    view.setTimeframe(m_equities->pairInterval);
+                    if (m_serverConfigReady) renderer->applyServerConfig(config);
+                }
+                if (m_header) {
+                    m_header->setAvailableTimeframes(equity ? m_equities->feed->intervals() : config.chart.servedTimeframesMs, equity);
+                    m_header->setTimeframeMs(view.session().timeframeMs);
+                }
+            }
         }
     }
+    m_switchingChart = false;
     requestCandleHistoryForSymbol(symbol);
     emit symbolChanged(symbol);
 }
@@ -632,8 +673,16 @@ void MainWindowGPU::requestConfiguredHistoryForSymbol(const QString& symbol) {
 
 void MainWindowGPU::requestCandleHistoryForSymbol(const QString& symbol) {
     auto* renderer = m_qmlController ? m_qmlController->getUnifiedGridRenderer() : nullptr;
-    if (!renderer || !m_dataSource) return;
+    if (m_switchingChart || !renderer || !m_dataSource) return;
     const int64_t tfMs = renderer->view()->getCurrentTimeframe();
+    if (instrument::candlesOnly(symbol)) {
+        m_dataSource->setCandleHistoryViewport({}, tfMs, 0, 0);
+        m_dataSource->subscribeFlowLive({}, 0);
+        if (tfMs >= 1000)
+            m_equities->select(symbol, tfMs, qobject_cast<CandleSeriesBuffer*>(renderer->candleBuffer()));
+        return;
+    }
+    m_equities->select({}, 0, nullptr);
     const bool ready = canRequestConfiguredHistoryForSymbol(symbol);
     // Selection is updated even before readiness/viewport initialization, so a
     // queued reply from the previous selection can never enter the new series.
@@ -680,10 +729,12 @@ void MainWindowGPU::showEvent(QShowEvent* event) {
         }
 
         QTimer::singleShot(50, this, [this]() {
+            m_dockVisibility->maskBook(false);
             if (!m_layoutOrchestrator->restoreLayout(getDockWidgets(), "_last_session")) {
                 m_layoutOrchestrator->arrangeDefaultLayout(getDockWidgets());
             }
             m_dockVisibility->restore();
+            m_dockVisibility->maskBook(instrument::candlesOnly(m_currentSymbol));
         });
     }
 }

@@ -14,13 +14,14 @@ Rectangle {
     property var chartModeController: null
     property bool gridModeEnabled: true
     property bool candlesEnabled: chartModeController ? chartModeController.candlesEnabled : true
-    property bool showCandles: candlesEnabled
+    readonly property bool candlesOnly: symbol.startsWith("EQ:")
+    property bool showCandles: candlesOnly || candlesEnabled
     readonly property int followLiveShortcutKey: Qt.Key_L
     readonly property int followLiveAliasKey: Qt.Key_A
     readonly property string followLiveShortcutLabel: String.fromCharCode(followLiveShortcutKey)
     readonly property string followLiveAliasLabel: String.fromCharCode(followLiveAliasKey)
 
-    property int currentActiveTimeframe: 100
+    property real currentActiveTimeframe: 100
     // The price axis column (axis and corner): the renderer's measured label width, but
     // never narrower than the corner's P/L/M buttons with the corner's 3 px inset each side.
     readonly property real priceAxisColumnPx: Math.max(unifiedGridRenderer.priceAxisWidthPx,
@@ -70,7 +71,7 @@ Rectangle {
         id: chartHeader
         objectName: "chartHeader"
         width: parent.width
-        z: 1
+        z: 101
         model: root.headerModel
         focusTarget: root
         gutterColor: root.color
@@ -82,11 +83,40 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: chartHeader.height
 
+        Text {
+            objectName: "equityFeedStatus"
+            z: 29
+            x: 8
+            y: 5
+            width: Math.max(0, parent.width - root.priceAxisColumnPx - 16)
+            visible: root.candlesOnly && text.length > 0
+            text: root.headerModel ? root.headerModel.equityStatus : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: "#AAB4C0"
+            font.pixelSize: 12
+        }
+
+        Column {
+            anchors.centerIn: parent
+            z: 30
+            visible: root.candlesOnly && root.headerModel !== null && root.headerModel.waiting
+            Image {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: 96
+                height: status === Image.Ready ? 96 : 0
+                asynchronous: true
+                fillMode: Image.PreserveAspectFit
+                source: parent.visible ? root.headerModel.loadingImage : ""
+            }
+            Text { text: "Loading candles…"; color: "#AAB4C0" }
+        }
+
         PaneLayoutQml {
             id: paneLayout
             availableHeight: chartArea.height - timeAxisChrome.height
-            cvdHeight: unifiedGridRenderer.layers.cvdStripPx
-            footerEnabled: unifiedGridRenderer.layers.flowFooter
+            cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
+            footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
         }
 
         ChartPaneItem {
@@ -282,6 +312,7 @@ Rectangle {
 
         TradeBubbleOverlayItem {
             objectName: "tradeBubbleOverlay"
+            visible: !root.candlesOnly
             parent: unifiedGridRenderer
             anchors.fill: unifiedGridRenderer
             renderer: unifiedGridRenderer
@@ -291,6 +322,7 @@ Rectangle {
         AlgoOverlayRenderer {
             id: algoOverlayRenderer
             objectName: "algoOverlayRenderer"
+            visible: !root.candlesOnly
             symbol: root.symbol
             anchors.fill: unifiedGridRenderer
             clip: true
@@ -309,6 +341,7 @@ Rectangle {
         PaperTradeOverlayRenderer {
             id: paperTradeOverlayRenderer
             objectName: "paperTradeOverlayRenderer"
+            visible: !root.candlesOnly
             anchors.fill: unifiedGridRenderer
             clip: true
             mappingProvider: unifiedGridRenderer

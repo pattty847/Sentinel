@@ -1,3 +1,10 @@
+#include <QStandardPaths>
+#include "WatchlistDock.hpp"
+#include "config/GuiConfigStore.hpp"
+#include "datasources/EquityFeed.hpp"
+#include <QFutureWatcher>
+#include <QDir>
+#include <QFileInfo>
 // Menus pop up under the strip control that opens them; arrows/WASD navigate them
 // without taking keystrokes from an active editor (the Heatmap menu's range slider).
 #include "HeaderStripModel.hpp"
@@ -158,8 +165,76 @@ void HeaderStripModel::openSearch() {
     emit searchFocusRequested();
 }
 
+QString HeaderStripModel::loadingImage() const {
+    const QString file = qEnvironmentVariable("SENTINEL_EQUITY_LOADING_IMAGE",
+        QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
+            .filePath("Sentinel/avatars/casting.png"));
+    return QFileInfo(file).isFile() ? QUrl::fromLocalFile(file).toString() : QString{};
+}
+
+static auto localMarkets() {
+    auto local = WatchlistDock::cryptoPresets();
+    for (const auto& configured : GuiConfigStore::instance().serverConfig().defaultSymbols) {
+        const auto pair = QString::fromStdString(configured).trimmed().toUpper();
+        if (pair.contains('-') && std::none_of(local.begin(), local.end(),
+                [&](const auto& row) { return row.first == pair; }))
+            local.append({pair, {}});
+    }
+    return local;
+}
+
+static bool ambiguousBase(const QString& query) {
+    const auto local = localMarkets();
+    return std::any_of(local.begin(), local.end(), [&](const auto& row) {
+        return row.first.section('-', 0, 0) == query;
+    });
+}
+
+void HeaderStripModel::lookup(const QString& text) {
+    const auto id = ++m_query;
+    const auto query = text.trimmed().toUpper().left(64);
+    m_matches.clear();
+    if (!query.isEmpty()) {
+        for (const auto& [pair, name] : localMarkets())
+            if (pair.contains(query) || name.contains(query, Qt::CaseInsensitive))
+                m_matches << QVariantMap{{"symbol", pair}, {"name", name}, {"venue", "Crypto"}};
+        if (ambiguousBase(query))
+            m_matches << QVariantMap{{"symbol", "EQ:" + query}, {"name", "Exact ticker"}, {"venue", "US"}};
+        m_matches << QVariantMap{{"symbol", ""}, {"name", "Searching…"}, {"venue", ""}};
+        QTimer::singleShot(250, this, [this, id, query] {
+            if (id != m_query) return;
+            auto* watcher = new QFutureWatcher<QVariantList>(this);
+            connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, id] {
+                watcher->deleteLater();
+                if (id != m_query) return;
+                m_matches.removeLast();
+                if (watcher->future().resultCount()) {
+                    for (auto row : watcher->result()) {
+                        const auto key = row.toMap()["symbol"];
+                        auto it = std::find_if(m_matches.begin(), m_matches.end(),
+                            [&](const QVariant& v) { return v.toMap()["symbol"] == key; });
+                        if (it == m_matches.end()) m_matches << row;
+                        else *it = row;
+                    }
+                    if (m_matches.isEmpty())
+                        m_matches << QVariantMap{{"symbol", ""}, {"name", "No results"}, {"venue", ""}};
+                } else {
+                    m_matches << QVariantMap{{"symbol", ""}, {"name", "Offline · enter exact ticker"}, {"venue", ""}};
+                }
+                emit matchesChanged();
+            });
+            watcher->setFuture(searchProvider ? searchProvider(query) : lookupEquities(query));
+        });
+    }
+    emit matchesChanged();
+}
+
 void HeaderStripModel::submitSearch(const QString &text) {
     const QString symbol = text.trimmed().toUpper();
+    if (ambiguousBase(symbol)) {
+        lookup(symbol);
+        return;
+    }
     sLog_App("ui: header symbol submitted symbol=" << sentinel::logging::logString(symbol.toStdString()));
     setSymbolText(symbol);
     closeSearch();
@@ -168,12 +243,17 @@ void HeaderStripModel::submitSearch(const QString &text) {
 
 void HeaderStripModel::closeSearch() {
     if (!m_searchOpen) return;
+    ++m_query;
+    m_matches.clear();
+    emit matchesChanged();
     m_searchOpen = false;
     emit searchOpenChanged();
 }
 
 // ------------------------------------------------------------------ timeframes
 QString HeaderStripModel::timeframeLabel(int64_t ms) {
+    if (ms == 604800000) return QStringLiteral("1W");
+    if (ms == 2592000000LL) return QStringLiteral("1M");
     if (ms < 1000) return QString::number(ms) + "ms";
     if (ms < 60000) return QString::number(ms / 1000) + "s";
     if (ms < 3600000) return QString::number(ms / 60000) + "m";
@@ -183,7 +263,7 @@ QString HeaderStripModel::timeframeLabel(int64_t ms) {
 
 QVariantList HeaderStripModel::timeframes() const {
     QVariantList list;
-    for (const int64_t ms : kTimeframesMs) list << qreal(ms);
+    for (const int64_t ms : m_choices) list << qreal(ms);
     return list;
 }
 
@@ -193,22 +273,29 @@ bool HeaderStripModel::timeframeAvailable(int64_t ms) const {
 
 QVariantList HeaderStripModel::unavailableTimeframes() const {
     QVariantList list;
-    for (const int64_t ms : kTimeframesMs)
+    for (const int64_t ms : m_choices)
         if (!timeframeAvailable(ms)) list << qreal(ms);
     return list;
 }
 
 void HeaderStripModel::setTimeframeMs(int64_t ms) {
-    if (ms == m_timeframeMs || std::find(std::begin(kTimeframesMs), std::end(kTimeframesMs), ms) == std::end(kTimeframesMs))
+    if (ms == m_timeframeMs || std::find(m_choices.begin(), m_choices.end(), ms) == m_choices.end())
         return;
     m_timeframeMs = ms;
     emit timeframesChanged();
 }
 
-void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs) {
+void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &servedTimeframesMs, bool providerOnly) {
+    if (providerOnly && !m_equity) liquidityAbort();
+    m_equity = providerOnly;
+    const auto choices = providerOnly ? servedTimeframesMs : std::vector<int64_t>(std::begin(kTimeframesMs), std::end(kTimeframesMs));
+    if (choices != m_choices) {
+        m_choices = choices;
+        rebuildTimeframes();
+    }
     m_served = servedTimeframesMs;
     if (!timeframeAvailable(m_timeframeMs))
-        for (const int64_t ms : kTimeframesMs)
+        for (const int64_t ms : m_choices)
             if (timeframeAvailable(ms)) {
                 m_timeframeMs = ms;
                 break;
@@ -219,7 +306,7 @@ void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &served
 void HeaderStripModel::selectTimeframe(qreal value) {
     const auto ms = int64_t(value);
     if (!m_chartAttached || ms == m_timeframeMs || !timeframeAvailable(ms) ||
-        std::find(std::begin(kTimeframesMs), std::end(kTimeframesMs), ms) == std::end(kTimeframesMs))
+        std::find(m_choices.begin(), m_choices.end(), ms) == m_choices.end())
         return;
     m_timeframeMs = ms;
     emit timeframesChanged();
@@ -263,7 +350,7 @@ void HeaderStripModel::emitLayer(int field, bool on) {
 }
 
 void HeaderStripModel::toggleLayer(const QString &layer, bool on) {
-    if (!m_chartAttached) return; // only search, layouts, fullscreen and settings stay live
+    if (!m_chartAttached || m_equity) return; // only search, layouts, fullscreen and settings stay live
     sLog_App("ui: header layer=" << layer.toStdString() << " checked=" << on);
     if (layer == QLatin1String("profiles")) { // independent of the primary layer modes
         setProfileState(on, m_profileMeasure);
@@ -426,7 +513,7 @@ void HeaderStripModel::emitRangeEdit(bool final) {
 }
 
 void HeaderStripModel::liquidityPress(int handle, qreal position) {
-    if (!m_chartAttached || m_range.dragging()) return;
+    if (m_equity || !m_chartAttached || m_range.dragging()) return;
     m_dragStart = {m_range.low(), m_range.high()};
     if (handle < 0) m_range.press(position);
     else m_range.pressHandle(handle == 0 ? LiquidityRangeScale::Handle::Low : LiquidityRangeScale::Handle::High);
@@ -562,13 +649,8 @@ void HeaderStripModel::buildControlsMenu() {
     m_controlsMenu->addSeparator();
 
     m_timeframesMenu = menuNamed(m_controlsMenu, "Timeframe", "controlsTimeframes");
-    for (const int64_t ms : kTimeframesMs) {
-        QAction *action = m_timeframesMenu->addAction(timeframeLabel(ms));
-        action->setObjectName("controlsTimeframe");
-        action->setData(qlonglong(ms));
-        action->setCheckable(true);
-        connect(action, &QAction::triggered, this, [this, ms] { selectTimeframe(qreal(ms)); });
-    }
+    m_choices.assign(std::begin(kTimeframesMs), std::end(kTimeframesMs));
+    rebuildTimeframes();
     // The candle styles: also the Candles layer menu's entries (shared actions).
     m_stylesMenu = menuNamed(m_controlsMenu, "Candle style", "controlsCandleStyles");
     auto *styles = new QActionGroup(m_stylesMenu);
@@ -760,29 +842,29 @@ void HeaderStripModel::refreshControlsMenu() {
         if (entry->objectName() == QLatin1String("chartMenuLabels")) m_labelsMenu->addAction(entry);
     for (const auto *name : {"chartMenuCurrency", "chartMenuLabelSize"})
         if (auto *menu = m_chartMenu->findChild<QMenu *>(name)) m_labelsMenu->addMenu(menu);
-    m_labelsMenu->menuAction()->setEnabled(m_mode.heatmap && !m_labelsMenu->isEmpty());
+    m_labelsMenu->menuAction()->setEnabled(!m_equity && m_mode.heatmap && !m_labelsMenu->isEmpty());
     m_labelsMenu->menuAction()->setToolTip("Liquidity label visibility, currency and size");
     m_layoutsMenu->clear();
     if (auto *layouts = m_chartMenu->findChild<QMenu *>("chartMenuLayouts"))
         for (auto *entry : layouts->actions()) m_layoutsMenu->addAction(entry);
     m_layoutsMenu->menuAction()->setEnabled(!m_layoutsMenu->isEmpty());
     for (const char *name : {"controlsCandles", "controlsHeatmap", "controlsFootprint"})
-        action(name)->setEnabled(m_chartAttached);
+        action(name)->setEnabled(m_chartAttached && !m_equity);
     m_screenshotAction->setEnabled(m_chartAttached);
-    action("controlsCandles")->setChecked(m_mode.candles);
-    action("controlsHeatmap")->setChecked(m_mode.heatmap);
-    action("controlsFootprint")->setChecked(m_mode.footprint);
-    action("controlsProfiles")->setChecked(m_profiles);
-    action("controlsProfiles")->setEnabled(m_chartAttached);
+    action("controlsCandles")->setChecked(m_equity || m_mode.candles);
+    action("controlsHeatmap")->setChecked(!m_equity && m_mode.heatmap);
+    action("controlsFootprint")->setChecked(!m_equity && m_mode.footprint);
+    action("controlsProfiles")->setChecked(!m_equity && m_profiles);
+    action("controlsProfiles")->setEnabled(m_chartAttached && !m_equity);
     for (const auto& [name, current] : {std::pair<const char*, const QString*>{"controlsProfileMeasure", &m_profileMeasure},
                                         {"controlsProfileSquares", &m_profileSquares},
                                         {"controlsProfileSession", &m_profileSession},
                                         {"controlsProfileNaked", &m_profileNaked}}) {
         auto* menu = m_controlsMenu->findChild<QMenu*>(name);
-        menu->setEnabled(m_chartAttached);
+        menu->setEnabled(m_chartAttached && !m_equity);
         for (auto* entry : menu->actions()) {
             entry->setChecked(entry->data().toString() == *current);
-            entry->setEnabled(m_chartAttached);
+            entry->setEnabled(m_chartAttached && !m_equity);
         }
     }
     for (QAction *a : m_timeframesMenu->actions()) {
@@ -798,7 +880,7 @@ void HeaderStripModel::refreshControlsMenu() {
         a->setEnabled(m_chartAttached);
     }
     refreshTickMenu();
-    m_rangeMenuAction->setEnabled(m_mode.heatmap && m_chartAttached);
+    m_rangeMenuAction->setEnabled(!m_equity && m_mode.heatmap && m_chartAttached);
     m_rangeMenuAction->setText(QStringLiteral("Liquidity range: %1...").arg(liqText()));
     m_rangeMenuAction->setToolTip(QStringLiteral("Edit base-asset cell sizes in Chart settings"));
     prepareControlsMenu(m_controlsMenu);
@@ -808,7 +890,7 @@ void HeaderStripModel::refreshControlsMenu() {
 // state at once; its presets are rebuilt each time it opens (refreshTickMenu).
 void HeaderStripModel::refreshTickEntry() {
     if (!m_tickMenu) return;
-    m_tickMenu->menuAction()->setEnabled(m_chartAttached && m_tick.enabled);
+    m_tickMenu->menuAction()->setEnabled(!m_equity && m_chartAttached && m_tick.enabled);
     m_tickMenu->menuAction()->setToolTip(m_tick.enabled ? m_tick.indicator : m_tick.disabledReason);
 }
 
@@ -907,6 +989,7 @@ void HeaderStripModel::openMenu(const QString &which, QQuickItem *anchor) {
         refreshControlsMenu();
         return popup(m_timeframesMenu, anchor, false);
     }
+    if (m_equity && which != "candles") return;
     if (QMenu *menu = layerMenu(which)) popup(menu, anchor, false);
 }
 
@@ -1052,4 +1135,15 @@ void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {
     m_profiles = enabled; m_profileMeasure = measure;
     refreshControlsMenu();
     emit profilesChanged();
+}
+
+void HeaderStripModel::rebuildTimeframes() {
+    m_timeframesMenu->clear();
+    for (const int64_t ms : m_choices) {
+        QAction *action = m_timeframesMenu->addAction(timeframeLabel(ms));
+        action->setObjectName("controlsTimeframe");
+        action->setData(qlonglong(ms));
+        action->setCheckable(true);
+        connect(action, &QAction::triggered, this, [this, ms] { selectTimeframe(qreal(ms)); });
+    }
 }

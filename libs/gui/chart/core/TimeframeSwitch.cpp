@@ -1,3 +1,4 @@
+#include "models/ChartInstrument.hpp"
 #include "chart/core/TimeframeSwitch.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/PublishedFrame.hpp"
@@ -78,12 +79,12 @@ TimeframeSwitch::TimeframeSwitch(ChartViewController& controller, IChartEnvironm
                                  const PublishedFrame& published)
     : controller_(controller), environment_(environment), published_(published) {}
 
-void TimeframeSwitch::setHooks(std::function<void(int)> activeTimeframe, std::function<void(int)> layerTimeframe) {
+void TimeframeSwitch::setHooks(std::function<void(int64_t)> activeTimeframe, std::function<void(int64_t)> layerTimeframe) {
     activeTimeframe_ = std::move(activeTimeframe);
     layerTimeframe_ = std::move(layerTimeframe);
 }
 
-bool TimeframeSwitch::request(int next) const {
+bool TimeframeSwitch::request(int64_t next) const {
     if (controller_.session().timeframeMs == next) {
         controller_.session().timeframeChosen = true;
         return false;
@@ -94,12 +95,14 @@ bool TimeframeSwitch::request(int next) const {
 
 // Capture the old drawn span before new limits clamp it; forward processor queue, update, notice.
 // A symbol switch reseeds before layer setSymbol, clear and refit; candle carry needs a source.
-TimeframeSwitchInputs TimeframeSwitch::capture(int next) {
+TimeframeSwitchInputs TimeframeSwitch::capture(int64_t next) {
     TimeframeSwitchInputs in;
     in.drawnBefore = controller_.camera().rasterCameraNow(false);
     in.previousTfMs = controller_.session().timeframeMs;
     in.nextTfMs = next;
     controller_.session().timeframeMs = next;
+    controller_.session().candleEndMs = 0;
+    if (instrument::candlesOnly(controller_.session().symbol)) controller_.session().tradePrice = 0;
     if (next > 0) activeTimeframe_(next);
     auto* view = controller_.viewPtr();
     // Read the span BEFORE the new limits can clamp it. An implicit startup
@@ -121,7 +124,7 @@ TimeframeSwitchInputs TimeframeSwitch::capture(int next) {
 void TimeframeSwitch::updateLimits(const TimeframeSwitchInputs& in) {
     if (environment_.attached() && in.nextTfMs > 0) {
         controller_.flags().limitsDeferred = in.keepColumns;
-        layerTimeframe_(static_cast<int>(in.nextTfMs));
+        layerTimeframe_(in.nextTfMs);
         // The camera cap depends on the timeframe even when the layer's limit
         // stays zero and emits no notice (startup before a surface exists).
         // Kept columns still install their new cap atomically with the plan.

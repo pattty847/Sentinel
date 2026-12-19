@@ -63,7 +63,7 @@ public:
         std::function<QJsonObject(const QJsonObject&, const QString&, bool)> applyDocks;
         std::function<HeatmapSettingsDialog*()> openSettingsDialog;
         std::function<bool(const QString&)> selectSymbol;
-        std::function<void(int)> selectTimeframe;
+        std::function<void(qint64)> selectTimeframe;
         std::function<std::optional<bool>()> candlesEnabled;
         std::function<void(bool)> setCandlesEnabled;
         std::function<void(const QString&, bool)> setLayerEnabled;

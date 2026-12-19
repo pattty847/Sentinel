@@ -17,6 +17,7 @@ Related: MainWindowGpu.cpp, LayoutManager.hpp.
 #include <QDockWidget>
 
 // Forward declarations
+class DockVisibilityController;
 class ChartDock;
 class SecFilingDock;
 class CopenetFeedDock;
@@ -41,7 +42,7 @@ public:
         bool heatmapTelemetryVisible = false;
     };
 
-    explicit LayoutOrchestrator(QMainWindow* mainWindow);
+    explicit LayoutOrchestrator(QMainWindow* mainWindow, DockVisibilityController* visibility = nullptr);
     static QList<QPair<QString, QDockWidget*>> apiDocks(const DockWidgets& docks);
     
     void arrangeDefaultLayout(const DockWidgets& docks);
@@ -61,5 +62,6 @@ private:
     void showAllDocks(const DockWidgets& docks);
     
     QMainWindow* m_mainWindow;
+    DockVisibilityController* m_visibility;
     std::function<void(const QString &)> m_saveHeatmap, m_restoreHeatmap;
 };

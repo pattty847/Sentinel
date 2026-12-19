@@ -1,8 +1,7 @@
 # Sentinel Python Scripts
 
-One-shot data backends for the Sentinel terminal (and anything else that needs market data).
-All scripts are designed to be called as subprocesses — they print a tagged line to stdout and exit.
-No servers, no daemons, no persistent state required.
+The stock research and SEC helpers run on demand. The main chart keeps one equity
+subprocess open while an equity is selected.
 
 ## Setup
 
@@ -15,6 +14,36 @@ uv sync
 That's it. `uv run python <script>` will auto-activate the venv from `pyproject.toml` here.
 
 ---
+
+## Equity chart
+
+Search by company or ticker, or enter an explicit key such as `EQ:AAPL`.
+The GUI starts `scripts/.venv/bin/python stocks/equity_feed.py TICKER CACHE_DIR`
+from this directory. For a worktree without the sibling Edgar project,
+`uv sync --frozen --no-install-package copetech-edgar` installs the feed dependencies.
+
+The adapter fills its own Yahoo cache on demand. The 4h view uses 60 days of
+native 15m history with extended hours. Daily and longer views use regular
+split-adjusted daily bars. The first request covers available history from
+January 1970, the chart's earliest supported exchange month. Older ten-year
+caches display during the upgrade. Recent caches refresh with a month of overlap.
+The active ticker's daily rows supply weekly and monthly bars locally. Panning
+does not request history. Gaps can reflect unavailable provider coverage.
+Yahoo intraday volume may differ from daily totals. Extended volume can be missing
+or zero. Quotes can be delayed and do not supply candle opens or volume.
+The last off-grid quote is excluded from history. One refetch checks a new set of
+missing completed slots. Failures back off for 5 seconds, 30 seconds, 5 minutes,
+15 minutes and an hour. After that the feed waits for a quote at least an hour
+later, a reconnect or explicit reselection.
+
+An optional local loading image goes in `Sentinel/avatars/casting.png` under
+Qt's generic data directory (`~/Library/Application Support` on macOS).
+Without the image the chart shows loading text.
+
+Each stdin line contains the generation and interval in milliseconds separated by a
+space. Each stdout line is JSON with that generation and either `bars` or `status`.
+Rows contain UTC start ms, exclusive UTC end ms, open, high, low, close and volume.
+Run `cd stocks && ../.venv/bin/python -m unittest test_equity_feed` for offline checks.
 
 ## 1. Stock Candles — `stocks/fetch_daily_ohlcv.py`
 

@@ -2,6 +2,7 @@
 // preserve direct forwarding and teardown order. Trade seeding compares UTF-8,
 // independently of the shell last-trade comparison using Latin-1.
 #include "chart/core/LivePlacement.hpp"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/LiveEdge.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "servermodel/RecordingCodec.hpp"
@@ -13,6 +14,11 @@
 
 namespace chart {
 namespace {
+int64_t followDistance(const ChartSession& session, int64_t end, int64_t target, double columnPx) {
+  if (instrument::candlesOnly(session.symbol)) return target - end;
+  return chart_raster::followShift(end, target, session.timeframeMs, columnPx);
+}
+
 bool hasSessionPrice(const ChartSession& session) {
   return (session.bookMidValid && session.bookMid > 0) || session.lastTrade > 0;
 }
@@ -58,11 +64,11 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
       !controller_.viewPtr()->isAutoScrollEnabled() || controller_.viewPtr()->isDragging())
     return;
   const int64_t tf = controller_.session().timeframeMs;
-  if (tf < LiveEdge::kMinuteMs) openEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
+  if (tf < LiveEdge::kMinuteMs || instrument::candlesOnly(controller_.session().symbol)) openEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
   if (openEnd <= 0 || tf <= 0) return;
   const int64_t start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   const int64_t span = end - start;
-  const int64_t liveEnd = liveEndCeil(openEnd, tf);
+  const int64_t liveEnd = instrument::candlesOnly(controller_.session().symbol) ? openEnd : liveEndCeil(openEnd, tf);
   // The padding a timeframe switch kept (the Now column where it was drawn), while the
   // span and timeframe are the switch's; else the nominal one.
   // Only while the view is still the placement the switch made (follow updates move it
@@ -76,7 +82,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
   // Whole buckets, and nothing while the end is within one drawn pixel of the padding:
   // the drawn phase never changes, a live step moves the picture by whole columns.
   const auto cam = controller_.camera().restCameraNow(false);
-  const int64_t shift = chart_raster::followShift(end, target, tf, cam.valid ? cam.colPxF : 0);
+  const int64_t shift = followDistance(controller_.session(), end, target, cam.valid ? cam.colPxF : 0);
   if (shift <= 0) return; // the live bucket is inside the padded view
   // A glide in flight on time moves with the view (the same world shift at both ends).
   controller_.zoomGlide().shiftTime(shift);
@@ -235,8 +241,27 @@ void LivePlacement::onTrade(const std::string& product, double price, int64_t ti
 // candle state and no "asked" price: the frame reads it from the buffer
 // (ChartViewController::linePrice) and the shell compares it with the drawn one.
 void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
-  if (symbol == controller_.session().symbol && timeframeMs == controller_.session().timeframeMs)
-    emit lineMayMove();
+  auto& session = controller_.session();
+  if (symbol != session.symbol || timeframeMs != session.timeframeMs) return;
+  if (instrument::candlesOnly(symbol)) {
+    const auto* source = controller_.priceFitter().candleSource();
+    CandleBar bar;
+    if (!source || !source->newestBar(symbol, timeframeMs, bar)) {
+      session.candleEndMs = 0;
+      session.tradePrice = 0;
+      emit lineMayMove();
+      return;
+    }
+    const bool first = session.candleEndMs == 0;
+    session.candleEndMs = bar.timeEndMs;
+    session.tradePrice = bar.close;
+    if (first) {
+      seedGpuViewport(bar.close, bar.close);
+      placeAtLive(true);
+    }
+    else followGpuLiveTo(bar.timeEndMs);
+  }
+  emit lineMayMove();
 }
 
 void LivePlacement::followTrade(int64_t previousTradeMs) {

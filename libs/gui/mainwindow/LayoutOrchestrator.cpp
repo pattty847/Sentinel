@@ -15,8 +15,18 @@
 #include <QTabWidget>
 #include <algorithm>
 
-LayoutOrchestrator::LayoutOrchestrator(QMainWindow* mainWindow) 
-    : m_mainWindow(mainWindow) {
+#include "DockVisibilityController.hpp"
+#include <QScopeGuard>
+
+LayoutOrchestrator::LayoutOrchestrator(QMainWindow* mainWindow, DockVisibilityController* visibility)
+    : m_mainWindow(mainWindow), m_visibility(visibility) {}
+
+// Qt serializes effective dock visibility. Work with the intended layout
+// during save/restore and capture the newly installed preference afterwards.
+static auto layoutScope(DockVisibilityController* controller) {
+    const bool masked = controller && controller->bookMasked();
+    if (masked) controller->maskBook(false);
+    return qScopeGuard([controller, masked] { if (masked) controller->maskBook(true); });
 }
 
 QList<QPair<QString, QDockWidget*>> LayoutOrchestrator::apiDocks(const DockWidgets& docks) {
@@ -27,6 +37,7 @@ QList<QPair<QString, QDockWidget*>> LayoutOrchestrator::apiDocks(const DockWidge
 }
 
 void LayoutOrchestrator::arrangeDefaultLayout(const DockWidgets& docks) {
+    const auto scope = layoutScope(m_visibility);
     const QMainWindow::DockOptions previousOptions = m_mainWindow->dockOptions();
     m_mainWindow->setUpdatesEnabled(false);
     
@@ -52,6 +63,7 @@ void LayoutOrchestrator::resetLayoutToDefault(const DockWidgets& docks) {
 }
 
 bool LayoutOrchestrator::restoreLayout(const DockWidgets& docks, const QString& layoutName) {
+    const auto scope = layoutScope(m_visibility);
     bool success = LayoutManager::restoreLayout(m_mainWindow, layoutName);
     if (success) {
         if (m_restoreHeatmap) m_restoreHeatmap(layoutName);
@@ -61,6 +73,7 @@ bool LayoutOrchestrator::restoreLayout(const DockWidgets& docks, const QString& 
 }
 
 void LayoutOrchestrator::saveLayout(const QString& layoutName) {
+    const auto scope = layoutScope(m_visibility);
     LayoutManager::saveLayout(m_mainWindow, layoutName);
     if (m_saveHeatmap) m_saveHeatmap(layoutName);
 }

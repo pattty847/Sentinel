@@ -3,6 +3,7 @@ Sentinel — CandlestickOverlayItem
 GPU-batched candlestick overlay over server candles and covered interior gaps.
 */
 #include "CandlestickOverlayItem.hpp"
+#include "../models/ChartInstrument.hpp"
 #include "chart/core/FootprintLod.hpp"
 #include "CandlePixelGeometry.hpp"
 #include "PremultipliedColor.hpp"
@@ -266,7 +267,7 @@ void CandlestickOverlayItem::setSymbol(const QString& symbol) {
     emit symbolChanged();
 }
 
-void CandlestickOverlayItem::setTimeframeMs(int ms) {
+void CandlestickOverlayItem::setTimeframeMs(qint64 ms) {
     if (m_timeframeMs == ms) {
         return;
     }
@@ -452,7 +453,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         qint64 sliceStart = timeStart, sliceEnd = timeEnd;
         if (mapping.viewportColumns && mapping.appendMs > 0) {
             const double tf = mapping.appendMs;
-            sliceStart = static_cast<qint64>(std::floor(mapping.viewStartMs / tf) * tf);
+            // Session hours, weeks and calendar months can straddle UTC grid boundaries.
+            sliceStart = instrument::candlesOnly(m_symbol) ? timeStart - 2 * m_timeframeMs
+                         : static_cast<qint64>(std::floor(mapping.viewStartMs / tf) * tf);
             sliceEnd = static_cast<qint64>(std::ceil(mapping.viewEndMs));
         }
         hasData = m_candleBuffer->getVisibleSlice(m_symbol,
@@ -493,6 +496,10 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     auto& filtered = m_filteredCandles;
     filtered.clear();
     filtered.reserve(m_visibleCandles.size());
+    const bool explicitEnds = instrument::candlesOnly(m_symbol);
+    const auto endOf = [&](const auto& c) {
+        return explicitEnds ? double(c.timeEndMs) : double(c.timeStartMs) + mapping.appendMs;
+    };
     for (const auto& c : m_visibleCandles) {
         if (!std::isfinite(c.open) || !std::isfinite(c.high) || !std::isfinite(c.low) || !std::isfinite(c.close))
             continue;
@@ -502,7 +509,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
                 continue;
             }
         }
-        const double candleEndMs = static_cast<double>(c.timeStartMs) + mapping.appendMs;
+        const double candleEndMs = endOf(c);
         if (candleEndMs <= visStartMs || static_cast<double>(c.timeStartMs) >= visEndMs) {
             continue;
         }
@@ -512,7 +519,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const int64_t tfMs = static_cast<int64_t>(std::llround(mapping.appendMs));
     const int maxColumns = std::max(0, mapping.gridWidth);
     const bool synthesize = !m_volumeOnly && cadenceMatches && tfMs > 0 && maxColumns > 0 &&
-                            chart::synthesizesQuietBars(m_timeframeMs);
+                            chart::synthesizesQuietBars(m_timeframeMs) && !instrument::candlesOnly(m_symbol);
     static const CandleCoverage kNoCoverage;
     const CandleCoverage* coveragePtr = m_candleBuffer ? m_candleBuffer->coverage(m_symbol, m_timeframeMs) : nullptr;
     const CandleCoverage& coverage = coveragePtr ? *coveragePtr : kNoCoverage;
@@ -521,7 +528,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     }
     const double dpr = frame.surfaceDpr > 0 && std::isfinite(frame.surfaceDpr) ? frame.surfaceDpr : 1.0;
     const auto& sourceBars = synthesize ? m_continuousCandles : filtered;
-    const bool aggregate = !m_volumeOnly && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
+    const bool aggregate = !explicitEnds && !m_volumeOnly && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
     if (aggregate) candle_pixels::aggregateColumns(sourceBars, mapping, dpr, m_pixelCandles);
     const auto& drawBars = aggregate ? m_pixelCandles : sourceBars;
     const int visibleCount = static_cast<int>(drawBars.size());
@@ -611,7 +618,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         for (const auto& c : drawBars) {
             const bool bullish = c.close >= c.open;
             const double x    = mapping.timeToScreenX(static_cast<double>(c.timeStartMs));
-            const double xEnd = mapping.timeToScreenX(static_cast<double>(c.timeStartMs) + mapping.appendMs);
+            const double xEnd = mapping.timeToScreenX(endOf(c));
             const double cw   = xEnd - x;
             const float cx    = static_cast<float>(x + cw * 0.5);
             const auto colour = bullish ? bullBody : bearBody;
@@ -621,7 +628,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         }
         // The line does not cross a span that was never fetched.
         const auto joined = [&](int i) {
-            const qint64 from = drawBars[size_t(i)].timeStartMs + m_timeframeMs, to = drawBars[size_t(i) + 1].timeStartMs;
+            const auto& bar = drawBars[size_t(i)];
+            const qint64 from = explicitEnds ? bar.timeEndMs : bar.timeStartMs + m_timeframeMs;
+            const qint64 to = drawBars[size_t(i) + 1].timeStartMs;
             return from >= to || coverage.coversRange(from, to);
         };
         int segCount = 0;
@@ -652,7 +661,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         const bool bullish = c.close >= c.open;
 
         const double x    = mapping.timeToScreenX(static_cast<double>(c.timeStartMs));
-        const double xEnd = mapping.timeToScreenX(static_cast<double>(c.timeStartMs) + mapping.appendMs);
+        const double xEnd = mapping.timeToScreenX(endOf(c));
         const double yOpen = mapping.priceToScreenY(c.open);
         const double yClose = mapping.priceToScreenY(c.close);
         const bool spine = footprintSpine && footprint->spineBar(frame.raster, double(c.timeStartMs));

@@ -28,7 +28,7 @@ inline void restoreTimeframe(heatmap::HeatmapSettingsStore &store, chart::ChartV
 
 inline heatmap::HeatmapSettingsStore::PrimaryLayers primaryLayers(
     const ChartModeController &mode, const chart::LayerVisibility &layers) {
-    return {mode.primaryField(), layers.heatmapEnabled(), layers.footprintEnabled()};
+    return {mode.primaryField(), layers.heatmapRequested(), layers.footprintRequested()};
 }
 
 inline void bindPrimaryLayers(heatmap::HeatmapSettingsStore &store, ChartModeController &mode,
@@ -60,8 +60,8 @@ inline void bindSimpleLayers(heatmap::HeatmapSettingsStore &store, ChartModeCont
         store.saveLayer("main", Layer::Candles, enabled);
     });
     QObject::connect(&layers, &chart::LayerVisibility::layerVisibilityChanged, lifetime,
-        [&store, &layers, previous = layers.profilesEnabled()]() mutable {
-            const bool enabled = layers.profilesEnabled();
+        [&store, &layers, previous = layers.profilesRequested()]() mutable {
+            const bool enabled = layers.profilesRequested();
             if (previous == enabled) return;
             previous = enabled;
             store.saveLayer("main", Layer::Profiles, enabled);

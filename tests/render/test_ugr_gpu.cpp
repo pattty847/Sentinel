@@ -1236,6 +1236,38 @@ TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeom
     candles.setMappingProvider(nullptr);
 }
 
+TEST(UgrCandleCpu, EquityGeometryCentresOnActualEnd) {
+    constexpr int64_t hour = 3600000, day = 24 * hour;
+    for (auto [tf, duration] : {std::pair{4 * hour, 5 * hour / 2}, std::pair{30 * day, 28 * day}}) {
+        CandleTickFrameProvider provider;
+        auto& frame = provider.frame;
+        const int64_t start = 1700000000000LL;
+        frame.activeTimeframeMs = tf;
+        frame.viewportValid = true;
+        frame.viewportTimeStart = start - tf;
+        frame.viewportTimeEnd = start + 3 * tf;
+        frame.surfaceDpr = 1;
+        frame.surfaceBounds = {0, 0, 400, 180};
+        frame.raster = chart_raster::computeRaster({start - tf, start + 3 * tf, 95, 105, {},
+                                                     double(tf), 1, 400, 180, 1}, {});
+        frame.mapping = chart_raster::toMapping(frame.raster);
+        CandleSeriesBuffer buffer;
+        buffer.replaceObserved("EQ:AAPL", tf, {{start, start + duration, 99, 103, 98, 102, 1}});
+        CandleTickGeometryItem candles;
+        candles.setSize({400, 180});
+        candles.setSymbol("EQ:AAPL");
+        candles.setTimeframeMs(tf);
+        candles.setCandleBuffer(&buffer);
+        candles.setMappingProvider(&provider);
+        std::unique_ptr<QSGNode> root(candles.updatePaintNode(nullptr, nullptr));
+        auto* bodies = static_cast<QSGGeometryNode*>(root->childAtIndex(1))->geometry();
+        ASSERT_EQ(bodies->vertexCount(), 6);
+        const auto* vertices = bodies->vertexDataAsColoredPoint2D();
+        EXPECT_NEAR((vertices[0].x + vertices[2].x) / 2,
+                    frame.mapping.timeToScreenX(start + duration / 2), 1.0);
+    }
+}
+
 TEST(UgrCandleCpu, NonPositiveIntervalsClearExistingGeometry) {
     CandleTickFrameProvider provider;
     CandleTickGeometryItem candles;

@@ -111,6 +111,35 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
+### Equity candles
+
+1. The search field and watchlist resolve typed instrument keys. A bare BTC or ETH
+   requires a market choice. Pairs use the server subscription manager. Selecting
+   `EQ:AAPL` releases pair leases and can work with the recorder disconnected.
+   Equities suspend book, flow, profiles and trading. The header and API expose
+   only 4h, 1D, 1W and calendar 1M. The first selection uses 1D.
+2. The Yahoo adapter runs a child on a worker thread for the viewed ticker.
+   Interval changes reuse the worker and socket. A generation accompanies every
+   command and reply. Only current snapshots replace the GUI's observed bars.
+   Source bars and schedules live in an application cache partitioned by grain,
+   session and adjustment basis. Quotes are displayed separately.
+3. Exchange-local dates use America/New_York. Native 15m rows belong to dated
+   premarket, regular or postmarket segments. Each segment anchors its own 4h
+   buckets and caps the last bucket at the scheduled end, including early closes.
+   Missing schedules cannot establish a session. Regular split-adjusted daily
+   OHLC supplies local calendar days, Monday weeks and calendar months. Holidays
+   with no rows stay blank. UTC ends are exclusive. Zoom uses a nominal 30-day
+   month. Refreshes respect the follow-live switch.
+4. **Add a subscription provider.** Implement another feed behind the factory. Keep credentials,
+   venue mapping, rate limits, reconnects and entitlements inside that adapter. Give each
+   source its own cache namespace and include adjustment basis and session in cache identity
+   if configurable. Keep quotes, consolidated trades and depth distinct. Before enabling
+   another source, replay the same fixture through both adapters, test late deliveries after
+   cancellation, split corrections, holidays, daylight saving transitions and provider loss,
+   then compare overlapping regular-session bars on the same basis. Expose delay and
+   provenance before letting users switch. A depth subscription would require an explicit
+   capability and a separate book feed. A candle subscription alone grants no book access.
+
 ## Chart drawings
 
 The main chart and Sketch Lab use the same stroke recognizer and hold-versus-pan policy in

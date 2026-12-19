@@ -25,7 +25,9 @@ void SymbolSwitchController::stopTimers() {
 
 bool SymbolSwitchController::subscribeSymbol(const QString& symbol) {
     static const QRegularExpression pattern("^[A-Z0-9]{2,20}-[A-Z0-9]{2,20}$");
-    if (!pattern.match(symbol).hasMatch()) return false;
+    static const QRegularExpression equity("^EQ:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z])?$");
+    const bool local = equity.match(symbol).hasMatch();
+    if (!local && !pattern.match(symbol).hasMatch()) return false;
     if (!AgentHostMode::symbolAllowed(symbol)) { // --agent-host: no upstream subscriptions beyond the allowlist
         sLog_Warning("agent-host: symbol refused: symbol=" << symbol);
         m_outcome.failure = {symbol, QStringLiteral("%1 is excluded by this GUI host session's symbol policy; market availability remains unverified").arg(symbol)};
@@ -42,7 +44,11 @@ bool SymbolSwitchController::subscribeSymbol(const QString& symbol) {
         m_sink.supersede();
     resetRetry();
     if (pendingSymbol() != symbol) m_sink.clearMessage();
-    if (m_sink.connected()) requestMainSymbol(symbol);
+    if (local) {
+        finishSwitch();
+        applySubscriptionActions(m_symbolSubscriptions.release("main"));
+        activate(symbol);
+    } else if (m_sink.connected()) requestMainSymbol(symbol);
     else waitToConnect(symbol);
     m_sink.inputText(symbol);
     syncWatchlistChartState();
@@ -68,7 +74,8 @@ void SymbolSwitchController::syncWatchlistChartState() {
     const QString held = m_symbolSubscriptions.held("main");
     const QString pending = !pendingSymbol().isEmpty() ? pendingSymbol()
         : leasePhase() == LeasePhase::Reacquiring ? held : QString{};
-    m_sink.chartSwitchState(held, pending,
+    const auto& current = m_sink.currentSymbol();
+    m_sink.chartSwitchState(current.startsWith("EQ:") ? current : held, pending,
                             m_outcome.failure.symbol, m_outcome.failure.reason);
 }
 

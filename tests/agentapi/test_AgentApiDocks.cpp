@@ -384,6 +384,46 @@ TEST(AgentApiSymbol, OperationWaitsForActivationAndReportsRefusalOrTimeout) {
     EXPECT_EQ(responseData(waited).value("status"), "rendered");
 }
 
+TEST(AgentApiDocks, MaskedBookHonoursExplicitHideFocusAndPersistence) {
+    QTemporaryDir settingsDir;
+    ASSERT_TRUE(settingsDir.isValid());
+    const auto previousFormat = QSettings::defaultFormat();
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.path());
+    for (bool persist : {false, true}) {
+        for (bool focus : {false, true}) {
+            SCOPED_TRACE(persist);
+            SCOPED_TRACE(focus);
+            Window w;
+            w.docks.maskBook(true);
+            if (focus) w.docks.apply({}, "heatmap", persist);
+            else w.docks.apply({{"orderBook", false}, {"watchlist", false}}, {}, persist);
+            EXPECT_TRUE(w.watchlist.isHidden());
+            w.docks.maskBook(false);
+            EXPECT_TRUE(w.orderBook.isHidden());
+            w.docks.maskBook(true);
+            w.docks.restoreBeforeSessionSave();
+            EXPECT_EQ(w.orderBook.isHidden(), persist);
+            EXPECT_EQ(w.watchlist.isHidden(), persist);
+            Window reopened;
+            reopened.docks.restore();
+            EXPECT_EQ(reopened.orderBook.isHidden(), persist);
+        }
+    }
+    Window unrelated;
+    unrelated.docks.maskBook(true);
+    unrelated.docks.apply({{"watchlist", false}}, {}, true);
+    EXPECT_TRUE(unrelated.orderBook.isHidden());
+    unrelated.docks.maskBook(false);
+    EXPECT_FALSE(unrelated.orderBook.isHidden());
+    Window reopened;
+    reopened.docks.restore();
+    EXPECT_FALSE(reopened.orderBook.isHidden());
+    EXPECT_TRUE(reopened.watchlist.isHidden());
+    QSettings::setDefaultFormat(previousFormat);
+}
+
 TEST(AgentApiDocks, OwnerManualToggleAfterApiChangeSurvivesClose) {
     QTemporaryDir dir;
     const auto previousFormat = QSettings::defaultFormat();

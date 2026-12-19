@@ -1,4 +1,5 @@
 #include "chart/core/PriceFitter.hpp"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/LiveEdge.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/CandleInterval.hpp"
@@ -10,6 +11,15 @@
 
 namespace chart {
 namespace {
+int64_t firstAvailable(const QString& symbol, int64_t tf, const IChartEnvironment& environment,
+                       const ICandleSource* candles) {
+    const bool equity = instrument::candlesOnly(symbol);
+    int64_t oldest = equity ? 0 : environment.oldestAvailableMs();
+    if (oldest <= 0 && candles) oldest = candles->oldestTimeMs(symbol, tf);
+    if (equity) return oldest;
+    return oldest > 0 ? recording::floorDiv(oldest, tf) * tf : 0;
+}
+
 bool skipBar(const CandleBar& bar, int64_t tf, double drawnStart, double drawnEnd) {
     const qint64 barEnd = bar.timeEndMs > bar.timeStartMs ? bar.timeEndMs : bar.timeStartMs + tf;
     return double(bar.timeStartMs) >= drawnEnd || double(barEnd) <= drawnStart || !std::isfinite(bar.high) ||
@@ -31,10 +41,7 @@ std::optional<std::pair<qint64, qint64>> PriceFitter::gpuFitTimeWindow() const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   const int64_t dataEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
   if (dataEnd <= 0) return std::nullopt;
-  int64_t oldest = environment_.oldestAvailableMs();
-  if (oldest <= 0 && candles_)
-    oldest = candles_->oldestTimeMs(controller_.session().symbol, tf);
-  const int64_t dataStart = oldest > 0 ? recording::floorDiv(oldest, tf) * tf : 0;
+  const int64_t dataStart = firstAvailable(controller_.session().symbol, tf, environment_, candles_);
   const double maxTime = controller_.viewPtr()->maxTimeSpanMs();
   const int64_t maxSpan = maxTime > 0 ? std::max<int64_t>(1, static_cast<int64_t>(std::floor(maxTime))) : INT64_MAX / 4;
   const int64_t minSpan = std::max<int64_t>(tf, static_cast<int64_t>(std::ceil(controller_.viewPtr()->minTimeSpanMs())));
@@ -89,7 +96,8 @@ PriceFitter::VisibleBars PriceFitter::collectVisibleBars(int64_t tf, double draw
   const qint64 first = static_cast<qint64>(std::floor(drawnStart)), last = static_cast<qint64>(std::ceil(drawnEnd));
   // From the bucket that contains the view start: visibleBars selects by bar
   // start, and the candle that starts before the view and ends inside it counts.
-  const int64_t alignedStart = recording::floorDiv(first, tf) * tf;
+  const int64_t alignedStart = instrument::candlesOnly(controller_.session().symbol)
+      ? first - 2 * tf : recording::floorDiv(first, tf) * tf;
   auto& bars = bars_; // reused: the auto price scale runs this on every change in view
   bars.clear();
   if (candles_ && last > first)

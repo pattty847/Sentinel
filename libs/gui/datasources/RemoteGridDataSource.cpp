@@ -1,6 +1,7 @@
 // Declare the selected live candle independently of viewport history readiness.
 // Reconnect redeclares it; queued generation/symbol/timeframe guards remain final.
 #include "RemoteGridDataSource.hpp"
+#include "../models/ChartInstrument.hpp"
 #include "SentinelLogging.hpp"
 #include <QDateTime>
 #include "../config/AgentHostMode.hpp"
@@ -11,12 +12,14 @@ namespace {
 // recorder subscribe upstream). Startup, the server's default symbol and every reconnect resubscribe
 // all end here, so this is the one place that holds the line. Inactive: always true.
 bool symbolPermitted(const std::string& symbol, const char* what) {
+    if (instrument::candlesOnly(symbol)) return false;
     const QString q = QString::fromStdString(symbol);
     if (AgentHostMode::symbolAllowed(q)) return true;
     sLog_Warning("agent-host: " << what << " refused: symbol=" << q);
     return false;
 }
 bool flowPermitted(const QString& symbol) {
+    if (instrument::candlesOnly(symbol)) return false;
     if (AgentHostMode::symbolAllowed(symbol)) return true;
     sLog_Warning("agent-host: flow refused: symbol=" << symbol);
     return false;
@@ -195,6 +198,7 @@ void RemoteGridDataSource::sendTradeCommand(const trading::TradeCommand& command
                      << " symbol=" << command.symbol);
         return;
     }
+    if (instrument::candlesOnly(command.symbol)) return;
     m_client.sendTradeCommand(command);
 }
 const LiveOrderBook& RemoteGridDataSource::getDirectLiveOrderBook(const std::string& productId) const {
@@ -257,6 +261,7 @@ void RemoteGridDataSource::sendAlgoCommand(const std::string& algoId,
         sLog_Warning("agent-host: algo command dropped: algo=" << algoId << " action=" << action << " symbol=" << symbol);
         return;
     }
+    if (instrument::candlesOnly(symbol)) return;
     m_client.sendAlgoCommand(algoId, action, symbol, params, commandId);
 }
 

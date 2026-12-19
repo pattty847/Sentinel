@@ -18,6 +18,7 @@ public:
     enum WatchlistItemRole { TickerRole = Qt::UserRole + 1, AssetTypeRole, ActiveRole };
     enum class AssetType { Stock, Crypto };
 
+    static QVector<QPair<QString, QString>> cryptoPresets();
     explicit WatchlistDock(QWidget* parent = nullptr);
     QSize minimumSizeHint() const override { return {220, 260}; }
 
