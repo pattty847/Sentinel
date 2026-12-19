@@ -76,5 +76,157 @@ class History(unittest.TestCase):
             self.assertFalse(feed.cached(root, "SPY", True))
 
 
+
+class Replay(unittest.IsolatedAsyncioTestCase):
+    def test_provisional(self):
+        from market.provisional import QuoteSummary
+        p = feed.parse(fixture(), True)
+        q = QuoteSummary()
+        bar = feed.roll(p, feed.FOUR)[1]
+        stamp = bar[0] // 1000
+        for i, price in enumerate([13, 8, 11]):
+            self.assertTrue(q.add(p, feed.FOUR, {"price": price, "quoteTime": stamp + i, "dayVolume": 400 - i}))
+        self.assertFalse(q.add(p, feed.FOUR, {"price": 1, "quoteTime": stamp + 1}))
+        self.assertIsNone(q.join(None, stamp, stamp + 3))
+        self.assertEqual(q.join(bar, stamp, stamp + 3)[2:], [10, 13, 8, 11, 28])
+        self.assertIsNone(q.join(bar, stamp + 2, stamp + 3))
+        self.assertIsNone(q.join(bar, stamp, bar[1] // 1000))
+        self.assertFalse(q.add(p, feed.DAY, {"price": 45, "quoteTime": bar[1] // 1000, "marketHours": "regular"}))
+
+    async def test_retune_during_request(self):
+        import asyncio
+        from unittest.mock import patch
+        import equity_feed
+        entered = asyncio.Event()
+        import threading
+        gate = threading.Event()
+        loop = asyncio.get_running_loop()
+        delivered = asyncio.Event()
+        output = []
+
+        def refresh(root, symbol, intra):
+            if intra:
+                loop.call_soon_threadsafe(entered.set)
+                gate.wait(5)
+            return feed.parse(fixture(), intra)
+
+        def publish(gen, **payload):
+            output.append((gen, payload))
+            if "bars" in payload:
+                delivered.set()
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(equity_feed, "refresh", refresh):
+            chart = equity_feed.Chart(Path(tmp), "AAPL", publish)
+            task = asyncio.create_task(chart.history_loop())
+            try:
+                chart.select(1, feed.FOUR)
+                await asyncio.wait_for(entered.wait(), 5)
+                chart.select(2, feed.DAY)
+                gate.set()
+                await asyncio.wait_for(delivered.wait(), 5)
+                self.assertEqual([g for g, msg in output if "bars" in msg], [2])
+                await chart.event({"status": "reconnecting", "quote": None})
+                await chart.event({"status": "waiting", "quote": None})
+                self.assertTrue(chart.changed.is_set())
+                await chart.event({"quote": {"price": 42, "quoteTime": 99}})
+                await chart.event({"quote": {"price": 43, "quoteTime": 98}})
+                self.assertIn("Last 42", chart.quote)
+                self.assertEqual(len(chart.requests), 2)
+            finally:
+                gate.set()
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+    async def test_child_reuses_pipe_and_exits_on_eof(self):
+        import asyncio
+        import json
+        import sys
+        program = """
+import equity_feed as app
+from test_equity_feed import fixture
+from market.history import parse
+class Offline:
+    def __init__(self, emit):
+        pass
+    async def subscribe(self, symbol, channel):
+        pass
+    async def close(self):
+        pass
+app.LiveQuoteSubscription = Offline
+app.refresh = lambda root, symbol, intra: parse(fixture(), intra)
+app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, "-B", "-c", program, tmp, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, cwd=Path(__file__).parent)
+            try:
+                for generation, ms in enumerate((feed.DAY, feed.FOUR, 30 * feed.DAY), 1):
+                    proc.stdin.write(f"{generation} {ms}\n".encode())
+                    await proc.stdin.drain()
+                    line = await asyncio.wait_for(proc.stdout.readline(), 10)
+                    message = json.loads(line)
+                    self.assertEqual(message["generation"], generation)
+                    self.assertTrue(message["bars"])
+                    self.assertEqual(len(message["bars"][0]), 7)
+                    status = json.loads(await asyncio.wait_for(proc.stdout.readline(), 5))
+                    self.assertIn("Waiting for first quote", status["status"])
+                proc.stdin.close()
+                self.assertEqual(await asyncio.wait_for(proc.wait(), 5), 0)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
+    def test_bounded_correction(self):
+        import equity_feed
+        page = feed.parse(fixture(), True)
+        chart = equity_feed.Chart(None, "AAPL")
+        chart.select(1, feed.FOUR)
+        now = page["rows"][-1][1] + 1
+        chart.schedule_correction(page, now)
+        self.assertEqual(chart.due, now + 15)
+        chart.due = float("inf")
+        chart.schedule_correction(page, now + 15)
+        self.assertEqual(chart.due, float("inf"))
+        chart.select(2, feed.DAY)
+        page["holes"] = False
+        chart.schedule_correction(page, stamp("2026-11-27", "12:59"))
+        self.assertEqual(chart.due, stamp("2026-11-27", "13:00") + 3)
+
+    async def test_socket_renewal_and_teardown(self):
+        import asyncio
+        from market.live_quote import LiveQuoteSubscription
+        opened = asyncio.Event()
+        closed = asyncio.Event()
+        sends = []
+
+        class Socket:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                closed.set()
+
+            async def send(self, message):
+                sends.append(message)
+                opened.set()
+
+            async def recv(self):
+                await asyncio.Future()
+
+        async def emit(event):
+            pass
+
+        live = LiveQuoteSubscription(emit, connector=lambda *args, **kwargs: Socket())
+        await live.subscribe("AAPL", "chart")
+        await asyncio.wait_for(opened.wait(), 5)
+        await live.subscribe("AAPL", "chart")
+        await live.close()
+        self.assertTrue(closed.is_set())
+        self.assertEqual(len(sends), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

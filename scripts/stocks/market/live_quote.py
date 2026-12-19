@@ -14,7 +14,6 @@ from websockets.asyncio.client import connect
 from .yahoo_stream import YAHOO_STREAM_URL, decode_yahoo_stream_message
 
 LEASE_SECONDS = 75
-HEARTBEAT_SECONDS = 15
 RECONNECT_DELAYS = (3, 15, 60)
 
 
@@ -53,7 +52,7 @@ def normalize_live_quote(message: dict, symbol: str, now: float) -> dict | None:
 
 
 class LiveQuoteSubscription:
-    """Browser-owned resource with cancellation, bounded reconnects and a dead-tab lease.
+    """Chart-owned resource with cancellation, bounded reconnects and a renewable lease.
 
     Own the transport instead of AsyncWebSocket.listen(): its reconnect loop can
     retain a closed socket. The protocol/decoder are shared with the yfinance probe.
@@ -104,9 +103,8 @@ class LiveQuoteSubscription:
                     async with self._connector(YAHOO_STREAM_URL, open_timeout=10, close_timeout=2, ping_interval=20, ping_timeout=20) as socket:
                         await socket.send(json.dumps({"subscribe": [symbol]}))
                         await emit("waiting")
-                        next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
                         while time.monotonic() < self._expires:
-                            timeout = min(next_heartbeat, self._expires) - time.monotonic()
+                            timeout = self._expires - time.monotonic()
                             try:
                                 raw = await asyncio.wait_for(socket.recv(), timeout=max(0.001, timeout))
                             except TimeoutError:
@@ -119,9 +117,6 @@ class LiveQuoteSubscription:
                                 if quote and quote["quoteTime"] >= last_time:
                                     last_time = quote["quoteTime"]
                                     await emit("streaming", quote)
-                            if time.monotonic() >= next_heartbeat:
-                                await socket.send(json.dumps({"subscribe": [symbol]}))
-                                next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
                         await emit("paused")
                         return
                 except Exception:

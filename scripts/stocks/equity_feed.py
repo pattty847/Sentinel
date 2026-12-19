@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from market.history import DAY, FOUR, cached, refresh, roll
+from market.history import DAY, FOUR, cached, refresh, roll, segment_at
 from market.live_quote import LiveQuoteSubscription
 
 
@@ -34,6 +34,8 @@ class Chart:
         self.disconnected = False
         self.due = float("inf")
         self.source_end = 0
+        self.last_gap = None
+        self.periods = {}
 
     def select(self, generation, ms):
         if generation <= self.generation or ms not in (FOUR, DAY, 7 * DAY, 30 * DAY):
@@ -41,6 +43,7 @@ class Chart:
         self.generation, self.ms = generation, ms
         self.history = "Loading…"
         self.failures = self.source_end = 0
+        self.last_gap = None
         self.changed.set()
 
     def status(self):
@@ -54,7 +57,9 @@ class Chart:
                 return
             self.last_quote = stamp
             self.quote = f"Last {quote['price']:g} · {utc(stamp)}"
-            if self.source_end and stamp >= self.source_end:
+            segment = segment_at(self.periods, stamp)
+            if self.source_end and stamp >= self.source_end and (self.ms == FOUR or
+                    (segment and segment[2] == "regular") or not segment):
                 self.source_end = 0
                 self.changed.set()
         elif event["status"] in ("reconnecting", "unavailable"):
@@ -67,6 +72,7 @@ class Chart:
         self.status()
 
     def display(self, page, label):
+        self.periods = page["periods"]
         bars = roll(page, self.ms)
         self.publish(self.generation, bars=bars)
         self.history = f"{label} · source {utc(page['source'])} · checked {utc(page['asof'])}"
@@ -75,6 +81,23 @@ class Chart:
         if self.ms == FOUR:
             self.history += " · 60d limit"
         self.status()
+
+    def schedule_correction(self, page, now):
+        # Reconcile at source close. With no schedule, wait for new observations.
+        if self.ms == FOUR:
+            end = page["rows"][-1][1]
+            if end > now:
+                self.due = end + 3
+            self.source_end = max(end, int(now // 900 + 1) * 900)
+        else:
+            closes = [end for day in page["periods"].values() for start, end, kind in day
+                      if kind == "regular" and end > now]
+            if closes:
+                self.due = min(closes) + 3
+            self.source_end = max(page["rows"][-1][1], int(now) + 900)
+        if page["holes"] and self.last_gap != page["source"]:
+            self.last_gap = page["source"]
+            self.due = min(self.due, now + 15)
 
     async def history_loop(self):
         displayed = 0
@@ -106,15 +129,7 @@ class Chart:
                     continue
                 self.display(page, "15m extended" if intra else "Regular")
                 self.failures = 0
-                now = time.time()
-                if intra:
-                    end = page["rows"][-1][1]
-                    if end > now:
-                        self.due = end + 3
-                    self.source_end = max(end, int(now // 900 + 1) * 900)
-                else:
-                    self.source_end = int(now // 86400 + 1) * 86400
-                    self.due = self.source_end + 3
+                self.schedule_correction(page, time.time())
             except Exception as error:
                 if gen != self.generation:
                     continue

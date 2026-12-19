@@ -35,6 +35,14 @@ def schedule(meta):
                 day = datetime.fromtimestamp(start, ET).date().isoformat()
                 if start < end:
                     result.setdefault(day, []).append([start, end, kind])
+    # Daily responses may include only today's explicit schedule.
+    for kind, segment in (meta.get("currentTradingPeriod") or {}).items():
+        if kind in ("pre", "regular", "post") and segment:
+            start, end = segment["start"], segment["end"]
+            day = datetime.fromtimestamp(start, ET).date().isoformat()
+            entries = result.setdefault(day, [])
+            if end > start and not any(item[2] == kind for item in entries):
+                entries.append([start, end, kind])
     return result
 
 
@@ -119,7 +127,12 @@ def path(root, symbol, intraday):
 
 def cached(root, symbol, intraday):
     try:
-        return json.loads(path(root, symbol, intraday).read_text())
+        page = json.loads(path(root, symbol, intraday).read_text())
+        if not isinstance(page, dict) or not page.get("rows"):
+            return None
+        if not all(k in page for k in ("periods", "holes", "source", "asof", "splits", "request")):
+            return None
+        return page
     except (ValueError, OSError):
         return None
 
@@ -135,17 +148,20 @@ def refresh(root, symbol, intraday, fetch=fetch_chart):
     if other and any(other["splits"].get(k) != v for k, v in page["splits"].items()
                      if int(k) >= other["rows"][0][0]):
         path(root, symbol, not intraday).unlink(missing_ok=True)
+    if old and any(old["splits"].get(k) != v for k, v in page["splits"].items()):
+        path(root, symbol, intraday).unlink(missing_ok=True)
+        if tail:
+            return refresh(root, symbol, False, fetch)
     if not page["rows"]:
         raise ValueError("No supported bars")
     if tail:
-        if any(old["splits"].get(k) != v for k, v in page["splits"].items()):
-            path(root, symbol, False).unlink(missing_ok=True)
-            return refresh(root, symbol, False, fetch)
         first = page["rows"][0][0]
         prefix = [r for r in old["rows"] if r[0] < first]
         page["holes"] |= old["holes"] or first > old["rows"][-1][1]
         page["rows"] = prefix + page["rows"]
         page["splits"] = old["splits"] | page["splits"]
+    # Track requested windows separately from sparse observations.
     page["request"] = [grain, period, now]
+    page["ranges"] = ((old.get("ranges", []) if tail else []) + [page["request"]])[-64:]
     write_json_atomic(path(root, symbol, intraday), page)
     return page
