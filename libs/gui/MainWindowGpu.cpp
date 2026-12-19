@@ -228,8 +228,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     }
     m_modeController->setPrimaryField(ChartModeController::PrimaryField::Heatmap);
     m_modeController->setCandlesEnabled(true);
-    m_layoutOrchestrator = std::make_unique<LayoutOrchestrator>(this);
     m_dockVisibility = std::make_unique<DockVisibilityController>(this);
+    m_layoutOrchestrator = std::make_unique<LayoutOrchestrator>(this, m_dockVisibility.get());
     for (const auto& [id, dock] : LayoutOrchestrator::apiDocks(getDockWidgets()))
         m_dockVisibility->add(id, dock);
     m_layoutOrchestrator->setHeatmapHooks(
@@ -629,7 +629,7 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     m_switchingChart = true;
     m_currentSymbol = symbol;
     if (!equity && m_header) m_header->setEquityStatus({});
-    if (m_orderBookDock) m_orderBookDock->setEnabled(!equity);
+    m_dockVisibility->maskBook(equity);
     if (m_paperTradingDock) m_paperTradingDock->setEnabled(!equity);
     if (m_qmlController) {
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
@@ -729,10 +729,12 @@ void MainWindowGPU::showEvent(QShowEvent* event) {
         }
 
         QTimer::singleShot(50, this, [this]() {
+            m_dockVisibility->maskBook(false);
             if (!m_layoutOrchestrator->restoreLayout(getDockWidgets(), "_last_session")) {
                 m_layoutOrchestrator->arrangeDefaultLayout(getDockWidgets());
             }
             m_dockVisibility->restore();
+            m_dockVisibility->maskBook(instrument::candlesOnly(m_currentSymbol));
         });
     }
 }

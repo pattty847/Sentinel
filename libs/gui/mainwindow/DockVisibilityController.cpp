@@ -4,6 +4,7 @@
 #include <QDockWidget>
 #include <QObject>
 #include <QSettings>
+#include <QScopedValueRollback>
 
 namespace {
 constexpr auto kSettingsKey = "agentApi/docks/visible";
@@ -30,6 +31,27 @@ void DockVisibilityController::add(const QString& id, QDockWidget* dock) {
     }));
 }
 
+void DockVisibilityController::maskBook(bool masked) {
+    auto* book = m_docks.value("orderBook");
+    if (!book || masked == m_bookMasked) return;
+    QScopedValueRollback applying(m_applying, true);
+    m_bookMasked = masked;
+    book->toggleViewAction()->setEnabled(!masked);
+    if (masked) {
+        m_bookShown = !book->isHidden();
+        m_bookRaised = !book->visibleRegion().isEmpty();
+        m_bookSize = book->size();
+        book->hide();
+    } else if (m_bookShown) {
+        book->show();
+        if (!book->isFloating()) {
+            m_window->resizeDocks({book}, {m_bookSize.width()}, Qt::Horizontal);
+            m_window->resizeDocks({book}, {m_bookSize.height()}, Qt::Vertical);
+            if (m_bookRaised) book->raise();
+        }
+    }
+}
+
 QJsonObject DockVisibilityController::snapshot() const {
     QJsonObject visible;
     for (auto it = m_docks.cbegin(); it != m_docks.cend(); ++it)
@@ -38,6 +60,8 @@ QJsonObject DockVisibilityController::snapshot() const {
 }
 
 QJsonObject DockVisibilityController::apply(const QJsonObject& changes, const QString& focus, bool persist) {
+    if (m_bookMasked && (focus == "orderBook" || changes.value("orderBook").toBool()))
+        return snapshot();
     QJsonObject desired = snapshot();
     const QJsonObject before = desired;
     if (!focus.isEmpty()) {
@@ -90,13 +114,15 @@ QJsonObject DockVisibilityController::apply(const QJsonObject& changes, const QS
 // after layout; other hosted settings stay per-session. Normal API changes need
 // persist:true, including session saves unless the owner manually toggled a dock.
 void DockVisibilityController::save() const {
+    auto intended = snapshot();
+    if (m_bookMasked) intended.insert("orderBook", m_bookShown);
     if (AgentHostMode::active()) {
         QSettings settings(AgentHostMode::dockProfileFile(), QSettings::IniFormat);
-        settings.setValue(kSettingsKey, snapshot().toVariantMap());
+        settings.setValue(kSettingsKey, intended.toVariantMap());
         settings.sync();
     } else {
         QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
-        settings.setValue(kSettingsKey, snapshot().toVariantMap());
+        settings.setValue(kSettingsKey, intended.toVariantMap());
         settings.sync();
     }
 }
@@ -121,6 +147,7 @@ void DockVisibilityController::restore() {
 }
 
 void DockVisibilityController::restoreBeforeSessionSave() {
+    maskBook(false);
     if (m_unpersistedBaseline) {
         const QJsonObject original = *m_unpersistedBaseline;
         m_unpersistedBaseline.reset();

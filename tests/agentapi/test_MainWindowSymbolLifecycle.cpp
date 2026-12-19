@@ -61,7 +61,13 @@
 #include <utility>
 
 #include "datasources/EquityFeed.hpp"
+#include "widgets/OrderBookDock.hpp"
+#include "mainwindow/DockVisibilityController.hpp"
 struct MainWindowSymbolLifecyclePeer {
+    static auto* book(MainWindowGPU& w) { return w.m_orderBookDock; }
+    static auto* docks(MainWindowGPU& w) { return w.m_dockVisibility.get(); }
+    static auto* layouts(MainWindowGPU& w) { return w.m_layoutOrchestrator.get(); }
+    static auto widgets(MainWindowGPU& w) { return w.getDockWidgets(); }
     static void fixture(MainWindowGPU& window, std::unique_ptr<EquityFeed> feed) {
         window.m_equities->feed = std::move(feed);
     }
@@ -1109,11 +1115,87 @@ class FixtureEquityFeed final : public EquityFeed {
 public:
     std::vector<int64_t> intervals() const override { return {86400000, 2592000000LL}; }
     EquitySubscription* create(const QString& ticker, int64_t ms) const override {
-        EXPECT_EQ(ticker, "AAPL");
+        EXPECT_TRUE(ticker == "AAPL" || ticker == "SPY");
         EXPECT_TRUE(ms == 86400000 || ms == 2592000000LL);
         return new Worker;
     }
 };
+
+TEST_F(MainWindowSymbolLifecycle, EquitySwitchKeepsTabbedAndFloatingBookPlacement) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    MainWindowGPU window;
+    Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    window.show();
+    QTest::qWait(100);
+    connected(window);
+    emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+    auto* book = Peer::book(window);
+    auto* rail = window.findChild<WatchlistDock*>();
+    auto* input = window.findChild<ChartDock*>()->header();
+    book->show();
+    window.tabifyDockWidget(rail, book);
+    rail->raise();
+    for (bool floating : {false, true}) {
+        if (floating) book->setFloating(true);
+        QCoreApplication::processEvents();
+        const auto geometry = book->geometry();
+        select(window, input, "AAPL");
+        select(window, input, "SPY");
+        EXPECT_TRUE(book->isHidden());
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        QCoreApplication::processEvents();
+        EXPECT_FALSE(book->isHidden());
+        EXPECT_EQ(book->isFloating(), floating);
+        if (floating) EXPECT_EQ(book->geometry(), geometry);
+        else {
+            EXPECT_TRUE(window.tabifiedDockWidgets(rail).contains(book));
+            EXPECT_FALSE(rail->visibleRegion().isEmpty());
+        }
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, EquityMasksBookWithoutChangingSavedLayout) {
+    using Peer = MainWindowSymbolLifecyclePeer;
+    {
+        MainWindowGPU window;
+        Peer::fixture(window, std::make_unique<FixtureEquityFeed>());
+        window.show();
+        QTest::qWait(90);
+        auto* book = Peer::book(window);
+        auto* input = window.findChild<ChartDock*>()->header();
+        connected(window);
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        book->show();
+        QCoreApplication::processEvents();
+        const int width = book->width();
+        select(window, input, "AAPL");
+        ASSERT_TRUE(book->isHidden());
+        EXPECT_FALSE(book->toggleViewAction()->isEnabled());
+        EXPECT_FALSE(Peer::docks(window)->apply({}, "orderBook", true)["orderBook"].toBool());
+        EXPECT_FALSE(Peer::docks(window)->apply({{"orderBook", true}}, {}, true)["orderBook"].toBool());
+        Peer::layouts(window)->saveLayout("equity-mask");
+        EXPECT_TRUE(book->isHidden());
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        EXPECT_FALSE(book->isHidden());
+        EXPECT_TRUE(book->toggleViewAction()->isEnabled());
+        EXPECT_NEAR(book->width(), width, 3);
+        book->hide();
+        select(window, input, "AAPL");
+        select(window, input, "BTC-USD");
+        emit ServiceLocator::dataSource()->subscriptionAcknowledged("BTC-USD");
+        EXPECT_TRUE(book->isHidden());
+        select(window, input, "AAPL");
+        ASSERT_TRUE(Peer::layouts(window)->restoreLayout(Peer::widgets(window), "equity-mask"));
+        EXPECT_TRUE(book->isHidden());
+        window.close();
+    }
+    MainWindowGPU reopened;
+    reopened.show();
+    QTest::qWait(100);
+    EXPECT_FALSE(Peer::book(reopened)->isHidden());
+}
 
 TEST_F(MainWindowSymbolLifecycle, CryptoUsesLastGlobalChoiceAcrossPairsAndEquities) {
     MainWindowGPU window;
