@@ -43,7 +43,6 @@ Item {
     function confirm(text) {
         if (searchIndex >= 0 && searchIndex < searchResults.length && searchResults[searchIndex].symbol)
             symbolChosen(searchResults[searchIndex].symbol)
-        else if (["BTC", "ETH"].includes(text.trim().toUpperCase())) searchEdited(text)
         else searchSubmitted(text)
     }
     property var labForce: ({})      // lab only: control name -> forced state
@@ -336,6 +335,7 @@ Item {
                 Rectangle {
                     required property var modelData
                     required property int index
+                    objectName: "searchResult-" + modelData.symbol
                     width: results.width; height: 30
                     radius: HeaderTokens.radius
                     color: index === root.searchIndex ? HeaderTokens.menuHover : "transparent"

@@ -27,7 +27,7 @@ public:
     virtual EquitySubscription* create(const QString& ticker, int64_t interval) const = 0;
 };
 
-std::unique_ptr<EquityFeed> makeEquityFeed();
+std::unique_ptr<EquityFeed> makeEquityFeed(QString interpreter = {});
 
 class EquitySelection : public QObject {
 public:

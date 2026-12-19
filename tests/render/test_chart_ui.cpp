@@ -2165,11 +2165,35 @@ TEST(ChartHeader, OldLookupCannotReplaceTheCurrentMarketList) {
     EXPECT_EQ(model.matches()[1].toMap()["name"].toString(), "ETF");
 }
 
+TEST(ChartHeader, ConfiguredBaseRequiresChoiceAndClickCarriesTheMarket) {
+    auto& config = GuiConfigStore::instance();
+    const auto original = config.serverConfig();
+    const auto restore = qScopeGuard([&] { config.setServerConfig(original); });
+    auto withPair = original;
+    withPair.defaultSymbols.push_back("ABC-USD");
+    config.setServerConfig(withPair);
+    StripView strip(1146, 260);
+    strip.activate();
+    QSignalSpy submitted(&strip.model, &HeaderStripModel::symbolSubmitted);
+    for (const QString& key : {"EQ:ABC", "ABC-USD"}) {
+        strip.model.openSearch();
+        auto* field = strip.control("headerSymbolField");
+        ASSERT_TRUE(QTest::qWaitFor([&] { return field && field->hasActiveFocus(); }, kHangMs));
+        typeInto(strip.view, "abc");
+        QTest::keyClick(&strip.view, Qt::Key_Return);
+        settleViews();
+        ASSERT_TRUE(submitted.empty());
+        strip.click("searchResult-" + key);
+        ASSERT_EQ(submitted.size(), 1);
+        EXPECT_EQ(submitted.takeFirst()[0].toString(), key);
+    }
+}
+
 TEST(ChartHeader, BareCoinRequiresAnExplicitMarket) {
     StripView strip(1146);
     strip.activate();
     QSignalSpy submitted(&strip.model, &HeaderStripModel::symbolSubmitted);
-    for (QString coin : {"btc", "eth"}) {
+    for (QString coin : {"btc", "eth", "sol", "doge", "avax", "pepe", "fartcoin"}) {
         strip.model.openSearch();
         auto* field = strip.strip()->findChild<QQuickItem*>("headerSymbolField");
         ASSERT_TRUE(QTest::qWaitFor([&] { return field && field->hasActiveFocus(); }, kHangMs));

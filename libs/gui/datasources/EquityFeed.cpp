@@ -16,14 +16,15 @@ namespace {
 using Bar = CandleSeriesBuffer::CandleBar;
 class YahooSubscription final : public EquitySubscription {
 public:
-    explicit YahooSubscription(QString ticker) : ticker_(std::move(ticker)) {}
+    YahooSubscription(QString ticker, QString interpreter)
+        : ticker_(std::move(ticker)), interpreter_(std::move(interpreter)) {}
     bool retune(quint64 id, qint64 ms) override {
         QMutexLocker lock(&mutex_);
         pending_ = QByteArray::number(id) + " " + QByteArray::number(ms) + "\n";
         return true;
     }
 private:
-    QString ticker_;
+    QString ticker_, interpreter_;
     QMutex mutex_;
     QByteArray pending_;
 
@@ -70,7 +71,7 @@ private:
         const QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/equities/yahoo";
         QProcess process;
         process.setWorkingDirectory(scripts.absolutePath());
-        process.start(python, {"stocks/equity_feed.py", ticker_, cache});
+        process.start(interpreter_.isEmpty() ? python : interpreter_, {"stocks/equity_feed.py", ticker_, cache});
         if (!process.waitForStarted(5000)) {
             emit status("Equity feed needs Python. Run uv sync in scripts");
             return;
@@ -96,17 +97,21 @@ private:
 };
 
 class YahooFeed final : public EquityFeed {
+    QString interpreter_;
 public:
+    explicit YahooFeed(QString interpreter) : interpreter_(std::move(interpreter)) {}
     std::vector<int64_t> intervals() const override {
         return instrument::equityIntervals;
     }
     EquitySubscription* create(const QString& ticker, int64_t) const override {
-        return new YahooSubscription(ticker);
+        return new YahooSubscription(ticker, interpreter_);
     }
 };
 }
 
-std::unique_ptr<EquityFeed> makeEquityFeed() { return std::make_unique<YahooFeed>(); }
+std::unique_ptr<EquityFeed> makeEquityFeed(QString interpreter) {
+    return std::make_unique<YahooFeed>(std::move(interpreter));
+}
 
 EquitySelection::~EquitySelection() {
     stop();

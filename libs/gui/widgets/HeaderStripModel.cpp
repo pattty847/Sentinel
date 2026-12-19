@@ -1,3 +1,4 @@
+#include <QStandardPaths>
 #include "WatchlistDock.hpp"
 #include "config/GuiConfigStore.hpp"
 #include "datasources/EquityFeed.hpp"
@@ -166,8 +167,27 @@ void HeaderStripModel::openSearch() {
 
 QString HeaderStripModel::loadingImage() const {
     const QString file = qEnvironmentVariable("SENTINEL_EQUITY_LOADING_IMAGE",
-        QDir::home().filePath("Programming/Sentinel-Private/avatars/casting.png"));
+        QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
+            .filePath("Sentinel/avatars/casting.png"));
     return QFileInfo(file).isFile() ? QUrl::fromLocalFile(file).toString() : QString{};
+}
+
+static auto localMarkets() {
+    auto local = WatchlistDock::cryptoPresets();
+    for (const auto& configured : GuiConfigStore::instance().serverConfig().defaultSymbols) {
+        const auto pair = QString::fromStdString(configured).trimmed().toUpper();
+        if (pair.contains('-') && std::none_of(local.begin(), local.end(),
+                [&](const auto& row) { return row.first == pair; }))
+            local.append({pair, {}});
+    }
+    return local;
+}
+
+static bool ambiguousBase(const QString& query) {
+    const auto local = localMarkets();
+    return std::any_of(local.begin(), local.end(), [&](const auto& row) {
+        return row.first.section('-', 0, 0) == query;
+    });
 }
 
 void HeaderStripModel::lookup(const QString& text) {
@@ -175,17 +195,10 @@ void HeaderStripModel::lookup(const QString& text) {
     const auto query = text.trimmed().toUpper().left(64);
     m_matches.clear();
     if (!query.isEmpty()) {
-        auto local = WatchlistDock::cryptoPresets();
-        for (const auto& configured : GuiConfigStore::instance().serverConfig().defaultSymbols) {
-            const auto pair = QString::fromStdString(configured).trimmed().toUpper();
-            if (pair.contains('-') && std::none_of(local.begin(), local.end(),
-                    [&](const auto& row) { return row.first == pair; }))
-                local.append({pair, {}});
-        }
-        for (const auto& [pair, name] : local)
+        for (const auto& [pair, name] : localMarkets())
             if (pair.contains(query) || name.contains(query, Qt::CaseInsensitive))
                 m_matches << QVariantMap{{"symbol", pair}, {"name", name}, {"venue", "Crypto"}};
-        if (query == "BTC" || query == "ETH")
+        if (ambiguousBase(query))
             m_matches << QVariantMap{{"symbol", "EQ:" + query}, {"name", "Exact ticker"}, {"venue", "US"}};
         m_matches << QVariantMap{{"symbol", ""}, {"name", "Searching…"}, {"venue", ""}};
         QTimer::singleShot(250, this, [this, id, query] {
@@ -218,6 +231,10 @@ void HeaderStripModel::lookup(const QString& text) {
 
 void HeaderStripModel::submitSearch(const QString &text) {
     const QString symbol = text.trimmed().toUpper();
+    if (ambiguousBase(symbol)) {
+        lookup(symbol);
+        return;
+    }
     sLog_App("ui: header symbol submitted symbol=" << sentinel::logging::logString(symbol.toStdString()));
     setSymbolText(symbol);
     closeSearch();

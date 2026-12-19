@@ -25,7 +25,16 @@ from this directory. For a worktree without the sibling Edgar project,
 The adapter fills its own Yahoo cache on demand. The 4h view uses 60 days of
 native 15m history with extended hours. Daily and longer views use regular
 split-adjusted daily bars. Gaps can reflect unavailable provider coverage.
-Quotes can be delayed and do not supply candle opens or volume.
+Yahoo intraday volume may differ from daily totals. Extended volume can be missing
+or zero. Quotes can be delayed and do not supply candle opens or volume.
+The last off-grid quote is excluded from history. One refetch checks a new set of
+missing completed slots. Failures back off for 5 seconds, 30 seconds, 5 minutes,
+15 minutes and an hour. After that the feed waits for a quote at least an hour
+later, a reconnect or explicit reselection.
+
+An optional local loading image goes in `Sentinel/avatars/casting.png` under
+Qt's generic data directory (`~/Library/Application Support` on macOS).
+Without the image the chart shows loading text.
 
 Each stdin line contains the generation and interval in milliseconds separated by a
 space. Each stdout line is JSON with that generation and either `bars` or `status`.

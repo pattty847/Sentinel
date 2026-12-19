@@ -60,7 +60,7 @@ Item {
         fullscreenTip: m ? m.fullscreenToolTip : ""
 
         onSearchRequested: m.openSearch()
-        onSearchSubmitted: (text) => { m.submitSearch(text); header.returnFocus() }
+        onSearchSubmitted: (text) => { m.submitSearch(text); if (!m.searchOpen) header.returnFocus() }
         onSearchCancelled: { if (m.searchOpen) { m.closeSearch(); header.returnFocus() } }
         onTimeframeSelected: (ms) => m.selectTimeframe(ms)
         onTimeframeMenuRequested: (anchor) => m.openMenu("timeframes", anchor)

@@ -45,6 +45,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString symbol READ symbol NOTIFY symbolChanged)
     Q_PROPERTY(QString symbolToolTip READ symbolToolTip NOTIFY symbolChanged)
     Q_PROPERTY(QVariantList matches READ matches NOTIFY matchesChanged)
+    Q_PROPERTY(QString equityStatus READ equityStatus NOTIFY equityStatusChanged)
     Q_PROPERTY(bool waiting READ waiting NOTIFY waitingChanged)
     Q_PROPERTY(QString loadingImage READ loadingImage CONSTANT)
     Q_PROPERTY(bool equity READ equity NOTIFY timeframesChanged)
@@ -94,6 +95,12 @@ public:
     // A programmatic symbol change (no submit).
     void setSymbolText(const QString &symbol);
     QVariantList matches() const { return m_matches; }
+    QString equityStatus() const { return m_equityStatus; }
+    void setEquityStatus(const QString& text) {
+        if (m_equityStatus == text) return;
+        m_equityStatus = text;
+        emit equityStatusChanged();
+    }
     bool waiting() const { return m_waiting; }
     QString loadingImage() const;
     void setWaiting(bool wait) {
@@ -286,6 +293,7 @@ signals:
     // Property changes.
     void symbolChanged();
     void matchesChanged();
+    void equityStatusChanged();
     void waitingChanged();
     void searchOpenChanged();
     void timeframesChanged();
@@ -322,6 +330,7 @@ private:
     QString m_symbol = QStringLiteral("BTC-USD");
     QVariantList m_matches;
     quint64 m_query = 0;
+    QString m_equityStatus;
     bool m_waiting = false;
     bool m_equity = false;
     bool m_searchOpen = false;

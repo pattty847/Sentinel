@@ -231,6 +231,54 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
             self.assertIsNone(feed.cached(root, "AAPL", False))
             self.assertEqual(calls, ["10y", "1mo", "1mo", "10y"])
 
+    def test_moving_tail_is_not_a_missing_slot(self):
+        from unittest.mock import patch
+        import equity_feed
+        data = fixture()
+        times = data["timestamp"]
+        periods = data["meta"]["tradingPeriods"]
+        periods["pre"][0][0]["start"] = times[0]
+        periods["post"][0][0]["end"] = times[-1] + 900
+        now = times[-1] + 900
+        times.append(now - 45)
+        fields = data["indicators"]["quote"][0]
+        for series in fields.values():
+            series.append(None)
+        with patch.object(feed.time, "time", return_value=now):
+            page = feed.parse(data, True)
+            self.assertFalse(page["holes"])
+            self.assertEqual(page["source"], times[-2])
+            fields["low"][3] = None
+            chart = equity_feed.Chart(None, "SPY", lambda *args, **kwargs: None)
+            chart.select(1, feed.FOUR)
+            for i in range(4):
+                times[-1] += 5
+                page = feed.parse(data, True)
+                self.assertTrue(page["holes"])
+                chart.schedule_correction(page, now)
+                self.assertEqual(chart.due, now + 15 if i == 0 else float("inf"))
+            chart.display(page, "Cached")
+            self.assertIn("volume", chart.history)
+            self.assertIn("daily", chart.history)
+
+    def test_sparse_backoff_resets_after_success(self):
+        import equity_feed
+        chart = equity_feed.Chart(None, "SPY")
+        chart.select(1, feed.FOUR)
+        now = stamp("2026-11-27", "21:00")
+        for delay in (5, 30, 300, 900, 3600):
+            chart.schedule_failure(now)
+            self.assertEqual(chart.due, now + delay)
+            now = chart.due
+        chart.schedule_failure(now)
+        self.assertEqual(chart.due, float("inf"))
+        self.assertGreaterEqual(chart.source_end, now + 3600)
+        page = feed.parse(fixture(), True)
+        chart.schedule_correction(page, now)
+        self.assertEqual(chart.failures, 0)
+        chart.schedule_failure(now)
+        self.assertEqual(chart.due, now + 5)
+
     def test_bounded_correction(self):
         import equity_feed
         page = feed.parse(fixture(), True)

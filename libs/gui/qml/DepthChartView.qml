@@ -83,6 +83,20 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: chartHeader.height
 
+        Text {
+            objectName: "equityFeedStatus"
+            z: 29
+            x: 8
+            y: 5
+            width: Math.max(0, parent.width - root.priceAxisColumnPx - 16)
+            visible: root.candlesOnly && text.length > 0
+            text: root.headerModel ? root.headerModel.equityStatus : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: "#AAB4C0"
+            font.pixelSize: 12
+        }
+
         Column {
             anchors.centerIn: parent
             z: 30

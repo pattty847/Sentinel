@@ -59,19 +59,29 @@ def parse(data, intraday):
     fields = data["indicators"]["quote"][0]
     times = data.get("timestamp", [])
     rows = {}
-    holes = False
+    missing = set()
+    now = int(time.time())
+    source = 0
     for i, stamp in enumerate(times):
+        if intraday:
+            segment = segment_at(periods, stamp)
+            # Yahoo may append an instantaneous quote, even with null fields.
+            # It is neither a source candle nor a missing scheduled observation.
+            if i == len(times) - 1 and stamp % 900 and (
+                    not segment or (stamp - segment[0]) % 900):
+                continue
+            if not segment or (stamp - segment[0]) % 900:
+                missing.add(stamp)
+                continue
         values = [fields[k][i] for k in ("open", "high", "low", "close", "volume")]
         o, h, low, c, v = values
         if (not all(isinstance(x, (int, float)) and math.isfinite(x) for x in values)
                 or not 0 < low <= min(o, c) <= max(o, c) <= h or v < 0):
-            holes = True
+            if not intraday:
+                missing.add(stamp)
             continue
+        source = max(source, stamp)
         if intraday:
-            segment = segment_at(periods, stamp)
-            if not segment or (stamp - segment[0]) % 900:
-                holes = True
-                continue
             end = min(stamp + 900, segment[1])
         else:
             stamp = int(datetime.fromtimestamp(stamp, ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
@@ -80,11 +90,12 @@ def parse(data, intraday):
     if intraday:
         for segments in periods.values():
             for start, end, _ in segments:
-                if any(t not in rows for t in range(start, min(end, int(time.time())), 900)):
-                    holes = True
+                missing.update(t for t in range(start, min(end, now), 900)
+                               if min(t + 900, end) <= now and t not in rows)
     splits = {str(s["date"]): s["splitRatio"] for s in data.get("events", {}).get("splits", {}).values()}
-    return dict(rows=sorted(rows.values()), periods=periods, holes=holes, splits=splits,
-                asof=int(time.time()), source=times[-1] if times else 0)
+    return dict(rows=sorted(rows.values()), periods=periods, holes=bool(missing),
+                missing=sorted(missing), splits=splits,
+                asof=now, source=source)
 
 
 def bounds(page, stamp, ms):

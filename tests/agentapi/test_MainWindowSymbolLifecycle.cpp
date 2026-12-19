@@ -1,3 +1,4 @@
+#include <iostream>
 #include <QComboBox>
 #include "../support/FixedDisplayTime.hpp"
 #include "models/DisplayTime.hpp"
@@ -988,6 +989,47 @@ TEST_F(MainWindowLayers, ApiLayerCombinationsRenderAndReportTheirState) {
     }
 }
 
+TEST_F(MainWindowSymbolLifecycle, YahooPipeDecodesAndReusesTheProcess) {
+    CandleSeriesBuffer buffer;
+    EquitySelection selection(makeEquityFeed(QCoreApplication::applicationFilePath()));
+    selection.showStatus = [](const QString&) {};
+    int count = 0;
+    for (qint64 ms : {86400000LL, 2592000000LL}) {
+        selection.select("EQ:PIPE", ms, &buffer);
+        CandleSeriesBuffer::CandleBar bar;
+        ASSERT_TRUE(QTest::qWaitFor([&] { return buffer.newestBar("EQ:PIPE", ms, bar); }, 10000));
+        EXPECT_EQ(buffer.oldestTimeMs("EQ:PIPE", ms), 200);
+        EXPECT_EQ(bar.timeEndMs, ms + 200);
+        EXPECT_EQ(bar.volume, ++count);
+    }
+}
+
+TEST_F(MainWindowSymbolLifecycle, SameSelectionRestartsFinishedWorker) {
+    class Worker final : public EquitySubscription {
+        void run() override { emit status("stopped"); }
+    };
+    class Feed final : public EquityFeed {
+    public:
+        mutable int created = 0;
+        mutable QPointer<Worker> latest;
+        std::vector<int64_t> intervals() const override { return {86400000}; }
+        EquitySubscription* create(const QString&, int64_t) const override {
+            ++created;
+            latest = new Worker;
+            return latest;
+        }
+    };
+    CandleSeriesBuffer buffer;
+    auto provider = std::make_unique<Feed>();
+    auto* feed = provider.get();
+    EquitySelection selection(std::move(provider));
+    selection.showStatus = [](const QString&) {};
+    selection.select("EQ:AAPL", 86400000, &buffer);
+    ASSERT_TRUE(feed->latest->wait(5000));
+    selection.retry();
+    EXPECT_EQ(feed->created, 2);
+}
+
 TEST_F(MainWindowSymbolLifecycle, RetuneRejectsStaleHistoryAndReapsWorker) {
     class Worker final : public EquitySubscription {
     public:
@@ -1034,6 +1076,7 @@ TEST_F(MainWindowSymbolLifecycle, RetuneRejectsStaleHistoryAndReapsWorker) {
 class FixtureEquityFeed final : public EquityFeed {
     class Worker final : public EquitySubscription {
         void run() override {
+            emit status("Cached · stale · Last 103");
             emit snapshot({{1700000040000LL, 1700000100000LL, 101, 104, 99, 103, 200}});
         }
     };
@@ -1045,6 +1088,36 @@ public:
         return new Worker;
     }
 };
+
+TEST_F(MainWindowSymbolLifecycle, CryptoUsesLastGlobalChoiceAcrossPairsAndEquities) {
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());
+    auto* input = window.findChild<ChartDock*>()->header();
+    auto* source = ServiceLocator::dataSource();
+    connected(window);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    input->selectTimeframe(60000);
+    ASSERT_EQ(input->timeframeMs(), 60000);
+    select(window, input, "ETH-USD");
+    emit source->subscriptionAcknowledged("ETH-USD");
+    input->selectTimeframe(300000);
+    ASSERT_EQ(input->timeframeMs(), 300000);
+    select(window, input, "BTC-USD");
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->timeframeMs(), 300000);
+    select(window, input, "AAPL");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !input->waiting(); }, 5000));
+    window.statusBar()->showMessage("Transient");
+    auto* label = chartRoot(MainWindowSymbolLifecyclePeer::renderer(window))
+                      ->findChild<QQuickItem*>("equityFeedStatus");
+    ASSERT_TRUE(label);
+    EXPECT_TRUE(label->property("text").toString().contains("stale"));
+    EXPECT_TRUE(label->property("text").toString().contains("Last 103"));
+    select(window, input, "BTC-USD");
+    emit source->subscriptionAcknowledged("BTC-USD");
+    EXPECT_EQ(input->timeframeMs(), 300000);
+    EXPECT_TRUE(input->property("equityStatus").toString().isEmpty());
+}
 
 TEST_F(MainWindowSymbolLifecycle, WatchClicksRestorePairAfterEquityAndRefusal) {
     MainWindowGPU window;
@@ -1449,6 +1522,17 @@ TEST_F(MainWindowSymbolLifecycle, DisconnectAbandonsPendingSwitch) {
 } // namespace
 
 int main(int argc, char** argv) {
+    // Stand in for the interpreter before creating a GUI or a data source.
+    if (argc == 4 && QByteArray(argv[1]) == "stocks/equity_feed.py" && QByteArray(argv[2]) == "PIPE") {
+        long long token, ms;
+        int request = 0;
+        while (std::cin >> token >> ms) {
+            std::cout << R"({"generation":)" << token
+                      << R"(,"bars":[[100,99,1,1,1,1,1],[200,)" << (ms + 200)
+                      << R"(,10,12,8,11,)" << ++request << "]]}" << std::endl;
+        }
+        return 0;
+    }
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     qmlRegisterModule("Sentinel", 1, 0);

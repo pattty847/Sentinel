@@ -58,7 +58,7 @@ class Chart:
             self.last_quote = stamp
             self.quote = f"Last {quote['price']:g} · {utc(stamp)}"
             segment = segment_at(self.periods, stamp)
-            if self.source_end and stamp >= self.source_end and (self.ms == FOUR or
+            if self.source_end and stamp >= self.source_end and (self.failures or self.ms == FOUR or
                     (segment and segment[2] == "regular") or not segment):
                 self.source_end = 0
                 self.changed.set()
@@ -79,10 +79,24 @@ class Chart:
         if page["holes"]:
             self.history += " · gaps / unknown hours"
         if self.ms == FOUR:
-            self.history += " · 60d limit"
+            self.history += " · 60d · Yahoo volume may differ from daily · extended volume may be missing or zero"
         self.status()
 
+    def schedule_failure(self, now):
+        # Exhaust a finite retry budget. After that, require a new quote,
+        # a reconnect or an explicit selection to resume history requests.
+        delays = (5, 30, 300, 900, 3600)
+        self.source_end = 0
+        self.due = float("inf")
+        if self.failures < len(delays):
+            self.due = now + delays[self.failures]
+            self.failures += 1
+        else:
+            self.source_end = now + delays[-1]
+
     def schedule_correction(self, page, now):
+        self.failures = 0
+        self.due = float("inf")
         # Reconcile at source close. With no schedule, wait for new observations.
         if self.ms == FOUR:
             end = page["rows"][-1][1]
@@ -95,9 +109,10 @@ class Chart:
             if closes:
                 self.due = min(closes) + 3
             self.source_end = max(page["rows"][-1][1], int(now) + 900)
-        if page["holes"] and self.last_gap != page["source"]:
-            self.last_gap = page["source"]
+        gap = tuple(page["missing"]) if self.ms == FOUR else ()
+        if gap and gap != self.last_gap:
             self.due = min(self.due, now + 15)
+        self.last_gap = gap
 
     async def history_loop(self):
         displayed = 0
@@ -128,7 +143,6 @@ class Chart:
                 if gen != self.generation:
                     continue
                 self.display(page, "15m extended" if intra else "Regular")
-                self.failures = 0
                 self.schedule_correction(page, time.time())
             except Exception as error:
                 if gen != self.generation:
@@ -139,9 +153,7 @@ class Chart:
                 self.history = self.history.split(" · stale")[0] + " · stale / refresh failed"
                 self.status()
                 print(type(error).__name__, file=sys.stderr, flush=True)
-                if self.failures < 2:
-                    self.due = time.time() + (5, 30)[self.failures]
-                    self.failures += 1
+                self.schedule_failure(time.time())
 
 
 async def run(symbol, root):
