@@ -157,7 +157,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     symbolSink.setCurrentSymbol = [this](const QString& symbol) { m_currentSymbol = symbol; };
     symbolSink.showMessage = [this](const QString& message) { statusBar()->showMessage(message); };
     symbolSink.clearMessage = [this] { statusBar()->clearMessage(); };
-    symbolSink.inputText = [this](const QString& symbol) { if (m_header) m_header->setSymbolText(symbol); };
+    symbolSink.inputText = [this](const QString& symbol) { if (m_header) m_header->setSymbolText(instrument::candlesOnly(m_currentSymbol) ? m_currentSymbol : symbol); };
     symbolSink.chartSwitchState = [this](const QString& held, const QString& pending,
                                         const QString& failed, const QString& reason) {
         if (m_watchlistDock) m_watchlistDock->setChartSwitchState(held, pending, failed, reason);
@@ -562,7 +562,7 @@ void MainWindowGPU::setupAgentApiFacade() {
     };
     context.openSettingsDialog = [this] { return openHeatmapSettingsDialog(); };
     context.selectSymbol = [this](const QString& symbol) { return subscribeSymbol(symbol); };
-    context.selectTimeframe = [this](int ms) { selectTimeframe(ms); };
+    context.selectTimeframe = [this](qint64 ms) { selectTimeframe(ms); };
     context.candlesEnabled = [this]() -> std::optional<bool> {
         return m_modeController ? std::optional<bool>(m_modeController->candlesEnabled()) : std::nullopt;
     };
@@ -577,15 +577,20 @@ void MainWindowGPU::setupAgentApiFacade() {
 
 void MainWindowGPU::onAssetSymbolSelected(const QString& symbol, const QString& assetType) {
     if ((assetType == QLatin1String("crypto") || assetType == QLatin1String("stock")) && m_header) {
-        m_header->setSymbolText(symbol);
-        onSubscribe();
+        subscribeSymbol(assetType == "stock" ? "EQ:" + symbol : symbol);
     }
 }
 
 void MainWindowGPU::onSubscribe() {
     const QString symbol = m_header ? m_header->symbol().trimmed().toUpper() : QString();
     const QString key = ResearchProcess::isEquityTicker(symbol) ? "EQ:" + symbol : symbol;
+    if (symbol == "BTC" || symbol == "ETH") {
+        m_header->setSymbolText(m_currentSymbol);
+        statusBar()->showMessage("Choose a pair or enter EQ:" + symbol);
+        return;
+    }
     if (!subscribeSymbol(key)) {
+        m_header->setSymbolText(m_currentSymbol);
         if (m_symbolSwitch->failureSymbol() == key && !m_symbolSwitch->failureReason().isEmpty()) return;
         sLog_App("ui: subscribe rejected, invalid symbol=" << symbol);
         QMessageBox::warning(this, "Invalid Input", "Enter an equity ticker like AAPL or a pair like BTC-USD.");
@@ -609,8 +614,9 @@ void MainWindowGPU::selectTimeframe(qint64 ms) {
         if (std::find(intervals.begin(), intervals.end(), ms) == intervals.end()) return;
         renderer->view()->controller().setTimeframe(ms);
     } else if (!mainchart::selectTimeframe(m_heatmapSettings->store(), renderer->view()->controller(), ms)) return;
+    m_equities->choices.insert(m_currentSymbol, ms);
     if (m_header) m_header->setTimeframeMs(ms);
-    if (m_connected && m_symbolSwitch->subscribed()) requestCandleHistoryForSymbol(m_currentSymbol);
+    if (instrument::candlesOnly(m_currentSymbol) || (m_connected && m_symbolSwitch->subscribed())) requestCandleHistoryForSymbol(m_currentSymbol);
 }
 
 void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
@@ -624,14 +630,16 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
     if (m_qmlController) {
         if (auto* renderer = m_qmlController->getUnifiedGridRenderer()) {
             renderer->setActiveSymbol(symbol);
-            if (equity != wasEquity) {
+            if (equity || wasEquity || m_equities->choices.contains(symbol)) {
                 auto& view = renderer->view()->controller();
                 const auto& config = GuiConfigStore::instance().serverConfig();
                 if (equity) {
-                    m_equities->pairInterval = view.session().timeframeMs;
-                    view.setTimeframe(900000);
+                    if (!wasEquity) m_equities->pairInterval = view.session().timeframeMs;
+                    const auto saved = m_equities->choices.value(symbol, 86400000);
+                    const auto allowed = m_equities->feed->intervals();
+                    view.setTimeframe(std::count(allowed.begin(), allowed.end(), saved) ? saved : 86400000);
                 } else {
-                    view.setTimeframe(m_equities->pairInterval);
+                    view.setTimeframe(m_equities->choices.value(symbol, m_equities->pairInterval));
                     if (m_serverConfigReady) renderer->applyServerConfig(config);
                 }
                 if (m_header) {

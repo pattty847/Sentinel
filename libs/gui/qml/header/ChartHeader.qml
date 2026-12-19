@@ -36,6 +36,10 @@ Item {
         readonly property QtObject m: header.model
         symbol: m ? m.symbol : ""
         symbolTip: m ? m.symbolToolTip : ""
+        candlesOnly: m ? m.equity : false
+        searchResults: m ? m.matches : []
+        onSearchEdited: text => m.lookup(text)
+        onSymbolChosen: symbol => { m.submitSearch(symbol); header.returnFocus() }
         searchOpen: m ? m.searchOpen : false
         timeframes: m ? m.timeframes : []
         unavailableTimeframes: m ? m.unavailableTimeframes : []

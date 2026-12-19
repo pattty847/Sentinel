@@ -2138,6 +2138,27 @@ TEST(ChartHeader, QuietTickTooltipKeepsTheVeilAndLearningModeExplains) {
 
 // The search field: the symbol button opens it focused with its text selected; Enter
 // submits the trimmed upper-case text; Escape closes it without submitting.
+TEST(ChartHeader, BareCoinRequiresAnExplicitMarket) {
+    StripView strip(1146);
+    strip.activate();
+    QSignalSpy submitted(&strip.model, &HeaderStripModel::symbolSubmitted);
+    for (QString coin : {"btc", "eth"}) {
+        strip.model.openSearch();
+        auto* field = strip.strip()->findChild<QQuickItem*>("headerSymbolField");
+        ASSERT_TRUE(QTest::qWaitFor([&] { return field && field->hasActiveFocus(); }, kHangMs));
+        typeInto(strip.view, coin.toLatin1().constData());
+        QTest::keyClick(&strip.view, Qt::Key_Return);
+        ASSERT_TRUE(submitted.empty());
+        ASSERT_GE(strip.model.matches().size(), 2);
+        QTest::keyClick(&strip.view, Qt::Key_Down);
+        QTest::keyClick(&strip.view, Qt::Key_Down);
+        QTest::keyClick(&strip.view, Qt::Key_Return);
+        ASSERT_EQ(submitted.size(), 1);
+        EXPECT_EQ(submitted.takeFirst()[0].toString(), "EQ:" + coin.toUpper());
+        settleViews();
+    }
+}
+
 TEST(ChartHeader, SearchFieldSubmitsOnEnterAndClosesOnEscape) {
     StripView strip(1146);
     strip.activate();

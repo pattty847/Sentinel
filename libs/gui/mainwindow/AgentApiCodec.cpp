@@ -501,11 +501,11 @@ ControlValidation validateControl(const Request& request, const std::optional<QL
         if (kind == "symbol") {
             if (key != "symbol" || !v.isString()) return reject("invalid_symbol", "Expected symbol string");
             result.body.symbol = v.toString();
-            static const QRegularExpression pattern("^[A-Z0-9]{2,20}-[A-Z0-9]{2,20}$");
+            static const QRegularExpression pattern("^(?:[A-Z0-9]{2,20}-[A-Z0-9]{2,20}|EQ:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z])?)$");
             if (!pattern.match(result.body.symbol).hasMatch()) return reject("invalid_symbol", "Invalid symbol format");
         } else if (kind == "timeframe") {
             if (key != "heatmapTimeframeMs" && key != "candleTimeframeMs") return reject("invalid_field", "Unknown timeframe field");
-            if (!v.isDouble() || v.toDouble() <= 0 || v.toDouble() > INT_MAX || std::floor(v.toDouble()) != v.toDouble())
+            if (!v.isDouble() || v.toDouble() <= 0 || v.toDouble() > 2592000000.0 || std::floor(v.toDouble()) != v.toDouble())
                 return reject("invalid_timeframe", "Timeframe must be a positive integer");
             const qint64 ms = static_cast<qint64>(v.toDouble());
             if (result.body.timeframeMs && result.body.timeframeMs != ms)

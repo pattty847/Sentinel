@@ -994,10 +994,10 @@ class FixtureEquityFeed final : public EquityFeed {
         }
     };
 public:
-    std::vector<int64_t> intervals() const override { return {900000, 2592000000LL}; }
+    std::vector<int64_t> intervals() const override { return {86400000, 2592000000LL}; }
     EquitySubscription* create(const QString& ticker, int64_t ms) const override {
         EXPECT_EQ(ticker, "AAPL");
-        EXPECT_TRUE(ms == 900000 || ms == 2592000000LL);
+        EXPECT_TRUE(ms == 86400000 || ms == 2592000000LL);
         return new Worker;
     }
 };
@@ -1011,6 +1011,7 @@ TEST_F(MainWindowSymbolLifecycle, EquitySearchSeedsChartWithoutServerOrBook) {
     auto* input = window.findChild<ChartDock*>()->header();
     select(window, input, "aapl");
     EXPECT_EQ(input->symbol(), "EQ:AAPL");
+    ASSERT_EQ(renderer->view()->getCurrentTimeframe(), 86400000);
     EXPECT_FALSE(input->timeframeAvailable(100));
     EXPECT_FALSE(input->timeframeAvailable(60000));
     auto& session = renderer->view()->controller().session();
@@ -1032,6 +1033,8 @@ TEST_F(MainWindowSymbolLifecycle, EquitySearchSeedsChartWithoutServerOrBook) {
     emit ServiceLocator::dataSource()->subscriptionAcknowledged("ETH-USD");
     EXPECT_EQ(session.symbol, "ETH-USD");
     EXPECT_EQ(session.candleEndMs, 0);
+    select(window, input, "aapl");
+    EXPECT_EQ(session.timeframeMs, 2592000000LL);
 }
 
 TEST_F(MainWindowSymbolLifecycle, AcknowledgementRefusalTimeoutAndReconnect) {

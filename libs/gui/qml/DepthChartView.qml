@@ -71,7 +71,7 @@ Rectangle {
         id: chartHeader
         objectName: "chartHeader"
         width: parent.width
-        z: 1
+        z: 101
         model: root.headerModel
         focusTarget: root
         gutterColor: root.color
@@ -283,6 +283,7 @@ Rectangle {
 
         TradeBubbleOverlayItem {
             objectName: "tradeBubbleOverlay"
+            visible: !root.candlesOnly
             parent: unifiedGridRenderer
             anchors.fill: unifiedGridRenderer
             renderer: unifiedGridRenderer
@@ -292,6 +293,7 @@ Rectangle {
         AlgoOverlayRenderer {
             id: algoOverlayRenderer
             objectName: "algoOverlayRenderer"
+            visible: !root.candlesOnly
             symbol: root.symbol
             anchors.fill: unifiedGridRenderer
             clip: true
@@ -310,6 +312,7 @@ Rectangle {
         PaperTradeOverlayRenderer {
             id: paperTradeOverlayRenderer
             objectName: "paperTradeOverlayRenderer"
+            visible: !root.candlesOnly
             anchors.fill: unifiedGridRenderer
             clip: true
             mappingProvider: unifiedGridRenderer

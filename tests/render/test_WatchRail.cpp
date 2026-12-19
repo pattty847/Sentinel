@@ -69,6 +69,30 @@ TEST(WatchRail, PendingAckRefusalKeyboardAndCatalogTruth) {
     EXPECT_TRUE(status->text().contains("unavailable"));
 }
 
+TEST(WatchRail, SingleClicksCarryTypedIdentityFromBothColumns) {
+    WatchlistDock dock;
+    dock.resize(500, 500);
+    dock.show();
+    auto* tree = dock.findChild<QTreeView*>("watchRows");
+    auto* presets = dock.findChild<QComboBox*>();
+    QSignalSpy selected(&dock, &WatchlistDock::symbolSelected);
+    for (int preset : {2, 0}) {
+        presets->setCurrentIndex(preset);
+        QCoreApplication::processEvents();
+        const QString key = preset ? "EQ:SPY" : "BTC-USD";
+        for (int column : {0, 1}) {
+            const auto index = tree->model()->index(0, column);
+            QTest::mouseClick(tree->viewport(), Qt::LeftButton, {}, tree->visualRect(index).center());
+            ASSERT_EQ(selected.count(), 1);
+            const auto args = selected.takeFirst();
+            EXPECT_EQ(args[0].toString(), key.section(':', -1));
+            EXPECT_EQ(args[1].toString(), preset ? "stock" : "crypto");
+            dock.setChartSwitchState(key, {});
+            EXPECT_TRUE(tree->model()->index(0, 0).data(WatchlistDock::ActiveRole).toBool());
+        }
+    }
+}
+
 TEST(WatchRail, NameColumnUsesTheExpandedDockWidth) {
     WatchlistDock dock;
     EXPECT_EQ(dock.maximumWidth(), QWIDGETSIZE_MAX);

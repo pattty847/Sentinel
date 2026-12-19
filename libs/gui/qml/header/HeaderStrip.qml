@@ -8,7 +8,7 @@ import "."
 Item {
     id: root
     property string symbol: "BTC-USD"
-    readonly property bool candlesOnly: symbol.startsWith("EQ:")
+    property bool candlesOnly: symbol.startsWith("EQ:")
     property string venue: candlesOnly ? "OHLC" : ""
     property var timeframes: [100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000]
     property var unavailableTimeframes: []   // listed, disabled: the server does not serve them
@@ -33,7 +33,19 @@ Item {
     property bool searchOpen: false
     property string searchText: ""
     property var searchResults: []   // [{symbol, name, venue}]
-    property int searchIndex: 0
+    property int searchIndex: -1
+    signal searchEdited(string text)
+    function moveMatch(delta) {
+        let n = searchResults.length
+        if (n && !searchResults[n-1].symbol) --n
+        if (n) searchIndex = (searchIndex < 0 ? (delta > 0 ? 0 : n-1) : (searchIndex + delta + n) % n)
+    }
+    function confirm(text) {
+        if (searchIndex >= 0 && searchIndex < searchResults.length && searchResults[searchIndex].symbol)
+            symbolChosen(searchResults[searchIndex].symbol)
+        else if (["BTC", "ETH"].includes(text.trim().toUpperCase())) searchEdited(text)
+        else searchSubmitted(text)
+    }
     property var labForce: ({})      // lab only: control name -> forced state
     // The control whose tooltip shows now, and the mouse area it follows.
     property Item tipItem: null
@@ -72,6 +84,7 @@ Item {
     function setFieldText(text) { field.text = text }
     function beginSearch(text) {
         field.text = text
+        searchIndex = -1
         field.selectAll()
         field.forceActiveFocus()
     }
@@ -161,8 +174,11 @@ Item {
                         Accessible.role: Accessible.EditableText
                         Accessible.name: "Chart symbol"
                         Component.onCompleted: text = root.searchText
-                        Keys.onReturnPressed: root.searchSubmitted(text)
-                        Keys.onEnterPressed: root.searchSubmitted(text)
+                        onTextEdited: { root.searchIndex = -1; root.searchEdited(text) }
+                        Keys.onDownPressed: root.moveMatch(1)
+                        Keys.onUpPressed: root.moveMatch(-1)
+                        Keys.onReturnPressed: root.confirm(text)
+                        Keys.onEnterPressed: root.confirm(text)
                         Keys.onEscapePressed: root.searchCancelled()
                         onActiveFocusChanged: if (!activeFocus && root.searchOpen) root.searchCancelled()
                     }
@@ -307,7 +323,7 @@ Item {
         visible: root.searchOpen && root.searchResults.length > 0
         x: HeaderTokens.sidePad
         y: HeaderTokens.stripH + 1
-        width: 340
+        width: Math.min(440, root.width - x)
         height: results.height + 8
         radius: HeaderTokens.popupRadius
         color: HeaderTokens.bg2
@@ -330,7 +346,7 @@ Item {
                         renderType: Text.NativeRendering
                     }
                     Text {
-                        x: 104; anchors.verticalCenter: parent.verticalCenter; text: modelData.name
+                        x: 104; width: parent.width - 210; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter; text: modelData.name
                         color: HeaderTokens.text2
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.controlPx; renderType: Text.NativeRendering
                     }
@@ -340,7 +356,7 @@ Item {
                         color: index === root.searchIndex ? HeaderTokens.text2 : HeaderTokens.text3
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.captionPx; renderType: Text.NativeRendering
                     }
-                    MouseArea { anchors.fill: parent; onClicked: root.symbolChosen(modelData.symbol) }
+                    MouseArea { anchors.fill: parent; enabled: !!modelData.symbol; onClicked: root.symbolChosen(modelData.symbol) }
                 }
             }
         }

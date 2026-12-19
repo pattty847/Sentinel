@@ -42,6 +42,8 @@ class HeaderStripModel final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString symbol READ symbol NOTIFY symbolChanged)
     Q_PROPERTY(QString symbolToolTip READ symbolToolTip NOTIFY symbolChanged)
+    Q_PROPERTY(QVariantList matches READ matches NOTIFY matchesChanged)
+    Q_PROPERTY(bool equity READ equity NOTIFY timeframesChanged)
     Q_PROPERTY(bool searchOpen READ searchOpen NOTIFY searchOpenChanged)
     Q_PROPERTY(QVariantList timeframes READ timeframes NOTIFY timeframesChanged)
     Q_PROPERTY(QVariantList unavailableTimeframes READ unavailableTimeframes NOTIFY timeframesChanged)
@@ -87,6 +89,9 @@ public:
     QString symbolToolTip() const;
     // A programmatic symbol change (no submit).
     void setSymbolText(const QString &symbol);
+    QVariantList matches() const { return m_matches; }
+    bool equity() const { return m_equity; }
+    Q_INVOKABLE void lookup(const QString& text);
     bool searchOpen() const { return m_searchOpen; }
     // Opens the field, focused with its text selected (the quick-search command).
     Q_INVOKABLE void openSearch();
@@ -268,6 +273,7 @@ signals:
 
     // Property changes.
     void symbolChanged();
+    void matchesChanged();
     void searchOpenChanged();
     void timeframesChanged();
     void modeChanged();
@@ -301,6 +307,9 @@ private:
 
     QPointer<QQuickItem> m_strip;
     QString m_symbol = QStringLiteral("BTC-USD");
+    QVariantList m_matches;
+    quint64 m_query = 0;
+    bool m_equity = false;
     bool m_searchOpen = false;
     void rebuildTimeframes();
     std::vector<int64_t> m_choices;

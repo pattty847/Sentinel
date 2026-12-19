@@ -1,4 +1,5 @@
 #include "EquityFeed.hpp"
+#include "models/ChartInstrument.hpp"
 #include "widgets/ResearchProcess.hpp"
 #include "SentinelLogging.hpp"
 #include "LogString.hpp"
@@ -90,7 +91,7 @@ private:
 class YahooFeed final : public EquityFeed {
 public:
     std::vector<int64_t> intervals() const override {
-        return {1000, 900000, 3600000, 14400000, 86400000, 604800000, 2592000000LL};
+        return instrument::equityIntervals;
     }
     EquitySubscription* create(const QString& ticker, int64_t ms) const override {
         return new YahooSubscription(ticker, ms);
@@ -136,4 +137,59 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
         if (generation == id && target) target->applyUpdate(symbol, interval, bar, ++sequence, false);
     }, Qt::QueuedConnection);
     worker->start();
+}
+
+#include <QEventLoop>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QPromise>
+#include <QThreadPool>
+#include <QUrlQuery>
+#include <QRegularExpression>
+
+QFuture<QVariantList> lookupEquities(QString query) {
+    QPromise<QVariantList> promise;
+    auto future = promise.future();
+    QThreadPool::globalInstance()->start([query, result = std::move(promise)]() mutable {
+        result.start();
+        QUrl url("https://query1.finance.yahoo.com/v1/finance/search");
+        QUrlQuery params;
+        params.addQueryItem("q", query);
+        params.addQueryItem("newsCount", "0");
+        params.addQueryItem("quotesCount", "10");
+        url.setQuery(params);
+        QNetworkAccessManager client;
+        QNetworkRequest request(url);
+        request.setTransferTimeout(5000);
+        request.setRawHeader("User-Agent", "Mozilla/5.0 Sentinel");
+        auto* reply = client.get(request);
+        QEventLoop loop;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+            if (reply->bytesAvailable() > 262144) reply->abort();
+        });
+        loop.exec();
+        const auto quotes = QJsonDocument::fromJson(reply->readAll()).object()["quotes"];
+        if (reply->error() == QNetworkReply::NoError && quotes.isArray()) {
+            QVariantList rows;
+            QSet<QString> seen;
+            static const QRegularExpression ticker("^[A-Z][A-Z0-9]{0,9}(?:-[A-Z])?$");
+            const QStringList venues{"NYQ", "NMS", "NGM", "NCM", "ASE", "PCX", "BTS"};
+            for (const auto& quote : quotes.toArray()) {
+                const auto q = quote.toObject();
+                const auto type = q["quoteType"].toString();
+                const auto venue = q["exchange"].toString();
+                const auto symbol = q["symbol"].toString();
+                if ((type != "EQUITY" && type != "ETF") || !venues.contains(venue)
+                    || !ticker.match(symbol).hasMatch() || seen.contains(symbol)) continue;
+                seen.insert(symbol);
+                rows << QVariantMap{{"symbol", "EQ:" + symbol}, {"name", q["shortname"].toString().left(80)},
+                                    {"venue", type + " · " + venue}};
+                if (rows.size() == 8) break;
+            }
+            result.addResult(rows);
+        }
+        result.finish();
+    });
+    return future;
 }

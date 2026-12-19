@@ -30,7 +30,8 @@ public:
     void select(const QString& key, int64_t ms, CandleSeriesBuffer* buffer);
     std::function<void(const QString&)> showStatus;
     std::unique_ptr<EquityFeed> feed;
-    int pairInterval = 0;
+    qint64 pairInterval = 0;
+    QHash<QString, qint64> choices;
 private:
     void stop();
     EquitySubscription* worker = nullptr;
@@ -40,3 +41,7 @@ private:
     quint64 generation = 0;
     QPointer<CandleSeriesBuffer> target;
 };
+
+#include <QFuture>
+#include <QVariantList>
+QFuture<QVariantList> lookupEquities(QString query);
