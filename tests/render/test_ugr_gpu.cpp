@@ -1809,8 +1809,11 @@ template <class Node> bool hasNode(QSGNode* node) {
     return false;
 }
 
-std::string tradeLayerNodeName(QSGNode* node, QSGNode* textRoot) {
-    if (node == textRoot) return "text";
+// The foreground ends with the text and then the crosshair (its price badge covers the axis
+// label it lands on).
+std::string tradeLayerNodeName(QSGNode* node, QSGNode* foreground) {
+    if (node == foreground->lastChild()) return "crosshair";
+    if (node == foreground->lastChild()->previousSibling()) return "text";
     if (hasNode<profile_render::ProfileNode>(node)) return "profiles";
     if (node->type() == QSGNode::OpacityNodeType) {
         if (node->childCount() == 1 && node->firstChild()->type() == QSGNode::GeometryNodeType)
@@ -1824,11 +1827,11 @@ std::vector<std::string> tradeLayerOrder(QSGNode* fields, QSGNode* profiles, QSG
     std::vector<std::string> order;
     for (auto* plane : {fields, profiles, foreground}) {
         for (auto* node = plane->firstChild(); node; node = node->nextSibling())
-            order.push_back(node == fields->firstChild() ? "heatmap" : tradeLayerNodeName(node, foreground->lastChild()));
+            order.push_back(node == fields->firstChild() ? "heatmap" : tradeLayerNodeName(node, foreground));
     }
     return order;
 }
-const std::vector<std::string> expectedTradeLayers{"heatmap", "footprintCells", "profiles", "ladder", "text"};
+const std::vector<std::string> expectedTradeLayers{"heatmap", "footprintCells", "profiles", "ladder", "text", "crosshair"};
 
 TEST_F(UgrGpu, LateEnableKeepsRegistryOrderAndTextLast) {
     gpuOn();
@@ -1844,7 +1847,7 @@ TEST_F(UgrGpu, LateEnableKeepsRegistryOrderAndTextLast) {
     auto* profiles = paintRoot(profileItem)->firstChild();
     auto* foreground = paintRoot(textItem)->firstChild();
     ASSERT_TRUE(root && profiles && foreground);
-    ASSERT_TRUE(hasNode<ChartTextNode>(foreground->lastChild()));
+    ASSERT_TRUE(hasNode<ChartTextNode>(foreground->lastChild()->previousSibling()));
     ugr->layers()->setProfilesEnabled(true); // the market profile's container is lazy
     ASSERT_TRUE(frames(5)) << error.toStdString();
     ugr->layers()->setFootprintEnabled(true);
@@ -1874,7 +1877,7 @@ TEST(TradeLayerNodes, LateEnableKeepsRegistryOrderAndTextLast) {
         layers.registry.updateNodes(snapshotFrame, {&window, root.get(), text, atlas, false});
     };
     frame(false, false);
-    auto* textRoot = foreground->firstChild()->lastChild();
+    auto* textRoot = foreground->firstChild()->lastChild()->previousSibling();
     textRoot->appendChildNode(new ChartTextNode());
     for (bool heatmap : {false, true}) for (bool footprint : {false, true}) {
         context.overlays.heatmap = heatmap;

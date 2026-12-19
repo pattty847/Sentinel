@@ -218,6 +218,7 @@ the current process. The reply reports normalized settings after validation.
 | `bidGradient`, `askGradient` | Arrays of 2..16 `{position,color}` stops, from position 0 to 1, with ordered positions and `#RRGGBB[AA]` colors. |
 | `sensitivityMin`, `sensitivityMax`, `opacity` | Numeric liquidity range and opacity controls. |
 | `showTrades`, `tradesAboveCandles`, `showPriceLine` | Boolean trade bubbles and price line controls. |
+| `crosshair` | Boolean pointer mode: `true` the crosshair (guides with price and time readouts), `false` the regular arrow. |
 | `tradeMinNotional` | Number: `-1` for visible median, `0` for all trades, positive for a quote-currency minimum. |
 | `bubblePlacement` | `individual`, `auto`, or `slot`; see [Trade bubbles](#trade-bubbles). |
 | `bubblesOverFootprint` | `over` or `dim`. |

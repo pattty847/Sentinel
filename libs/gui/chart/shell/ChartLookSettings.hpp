@@ -88,6 +88,9 @@ public:
     // The live price line toggle (showPriceLine): the layer follows at the next frame.
     void setPriceLine(const heatmap::HeatmapChartSettings& settings);
     bool showPriceLine() const;
+    // The pointer mode (crosshair): the input router and the crosshair layer follow at once.
+    void setCrosshair(const heatmap::HeatmapChartSettings& settings);
+    bool crosshair() const;
     void applyTpoConfig(const ClientTpoConfig& config);
     void setTpoTheme(const QString& theme);
     void setTpoPreset(const QString& preset);

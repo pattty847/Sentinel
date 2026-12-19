@@ -52,6 +52,7 @@ Item {
         footprintMenuTip: m ? m.footprintMenuTip : ""
         profileTip: m ? m.profileTip : ""
         fullscreen: m ? m.fullscreen : false
+        crosshair: m ? m.crosshair : true
         fullscreenTip: m ? m.fullscreenToolTip : ""
 
         onSearchRequested: m.openSearch()
@@ -63,6 +64,7 @@ Item {
         onHeatmapToggled: (on) => m.toggleLayer("heatmap", on)
         onFootprintToggled: (on) => m.toggleLayer("footprint", on)
         onProfilesToggled: (on) => m.toggleLayer("profiles", on)
+        onPointerSelected: (crosshair) => m.selectPointer(crosshair)
         onLayerMenuRequested: (layer, anchor) => m.openMenu(layer, anchor)
         onLayoutsRequested: (anchor) => m.openMenu("layouts", anchor)
         onScreenshotRequested: m.requestScreenshot()

@@ -2,6 +2,7 @@
 #include "PaneRenderSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
+#include "chart/layers/CrosshairBadge.hpp"
 #include "FrameProfiler.hpp"
 #include "SentinelLogging.hpp"
 #include <QQuickWindow>
@@ -24,6 +25,7 @@ public:
         layer_ = cvd_ ? static_cast<chart::IChartLayer*>(cvd_.get()) : footer_.get();
         textRoot_ = text_.createRoot();
         appendChildNode(textRoot_);
+        if (kind == ChartPaneItem::TimeAxis) appendChildNode(time_.createRoot()); // above the tick labels
     }
     ~Root() override { if (link_->root == this) link_->root = nullptr; }
     bool uses(const std::shared_ptr<Link>& link, ChartPaneItem::Kind kind) const { return link_ == link && kind_ == kind; }
@@ -55,6 +57,7 @@ private:
         uint64_t revision;
         chart::CvdPresentation look;
         std::array<double, 6> time;
+        chart::crosshair::TimeReadout crosshair;
         bool valid;
         bool operator==(const Key&) const = default;
     };
@@ -65,7 +68,8 @@ private:
         const Key next{bounds_, gutter_, frame.context.surfaceBounds.width(), source.atlas.image().cacheKey(),
             frame.context.time.activeTimeframeMs, timeAxis ? source.timeText->revision : source.cvd->revision(),
             timeAxis ? chart::CvdPresentation{} : source.cvd->presentation(),
-            {cam.leftF, cam.colPxF, double(cam.tfMs), cam.dpr, cam.drawnStartMs, cam.drawnEndMs}, cam.valid};
+            {cam.leftF, cam.colPxF, double(cam.tfMs), cam.dpr, cam.drawnStartMs, cam.drawnEndMs},
+            timeAxis ? source.crosshairTime : chart::crosshair::TimeReadout{}, cam.valid};
         if (draws_ && next == key_) return false;
         key_ = next;
         return true;
@@ -86,8 +90,31 @@ private:
             if (container_) layer_->updateNodes(frame, context);
             if (cvd_) cvd_->submitLabels(frame, context);
             if (footer_) footer_->submitLabels(frame, context);
-        } else source.timeText->submit(text_, source.atlas, bounds_);
+        } else {
+            source.timeText->submit(text_, source.atlas, bounds_);
+            drawCrosshairTime(frame, source);
+        }
         text_.endFrame();
+    }
+    // The crosshair's time under the vertical guide, centred on it in the axis and kept
+    // wholly over the plot's width.
+    void drawCrosshairTime(const chart::ChartFrame& frame, const PaneRenderSource& source) {
+        const auto& readout = source.crosshairTime;
+        if (!readout.shown) return time_.hide(window_, source.atlas);
+        char text[chart::crosshair::kTextCap];
+        const int length = chart::crosshair::formatTime(readout.timeMs, readout.timeframeMs, readout.offsetSeconds, text);
+        float scale = 1;
+        {
+            std::lock_guard lock(source.timeText->mutex);
+            scale = source.timeText->scale;
+        }
+        const QSizeF size = time_.measure(source.atlas, {text, size_t(length)}, scale);
+        if (size.isEmpty()) return time_.hide(window_, source.atlas);
+        const double left = bounds_.left();
+        const double x = chart::crosshair::clampedStart(left + readout.x, size.width(), left,
+                                                        left + frame.context.itemBounds.width());
+        const double y = std::max(bounds_.top(), bounds_.center().y() - size.height() / 2);
+        time_.show(window_, source.atlas, {QPointF(x, y), size}, frame.context.surfaceDpr);
     }
     std::shared_ptr<Link> link_;
     ChartPaneItem::Kind kind_;
@@ -97,6 +124,7 @@ private:
     QSGNode* container_ = nullptr;
     ChartTextRenderer text_;
     QSGNode* textRoot_;
+    chart::CrosshairBadge time_;
     QQuickWindow* window_ = nullptr;
     QRectF bounds_;
     double gutter_ = 0;

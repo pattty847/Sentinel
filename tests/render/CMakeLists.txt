@@ -457,6 +457,12 @@ target_link_libraries(test_PriceLine PRIVATE GTest::gtest_main sentinel_chart_co
 add_test(NAME PriceLineTests COMMAND test_PriceLine)
 set_tests_properties(PriceLineTests PROPERTIES LABELS "render;fast")
 
+add_executable(test_Crosshair test_crosshair.cpp)
+target_include_directories(test_Crosshair PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_Crosshair PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME CrosshairTests COMMAND test_Crosshair)
+set_tests_properties(CrosshairTests PROPERTIES LABELS "render;fast")
+
 add_executable(test_MidLock test_mid_lock.cpp)
 target_include_directories(test_MidLock PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_MidLock PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)

@@ -452,6 +452,7 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart screenshot"},
         {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
+        {"headerCrosshair", "Crosshair: guides with price and time"}, {"headerArrow", "Arrow: the regular pointer"},
         {"headerSymbol", "BTC-USD"}};
     for (const auto &[name, tip] : tips) {
         SCOPED_TRACE(name);
@@ -751,6 +752,59 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(mark("headerFootprint"), "") << "disabled: no underline";
     EXPECT_EQ(mark("headerTimeframe60000"), "");
     EXPECT_EQ(ink("headerFootprint"), QColor("#4A525B"));
+}
+
+// The pointer (TOKENS.md, Pointer): two SVG icon buttons in the layers' 28 px controls, one
+// choice of two with the timeframes' teal mark, bound to the crosshair setting. A click asks
+// for the other mode (crosshairSelected); the owner's state never emits one.
+TEST(ChartHeader, PointerButtonsAreOneChoiceOfTwoIconsBoundToTheCrosshairSetting) {
+    StripView strip(1920);
+    strip.model.setChartAttached(true);
+    settleViews();
+    struct Button { const char *name, *icon, *tip, *accessible; };
+    for (const Button b : {Button{"headerCrosshair", "crosshair", "Crosshair: guides with price and time", "Crosshair pointer"},
+                           Button{"headerArrow", "arrow", "Arrow: the regular pointer", "Arrow pointer"}}) {
+        SCOPED_TRACE(b.name);
+        auto *control = strip.control(b.name);
+        ASSERT_TRUE(control);
+        auto *icon = control->findChild<QQuickItem *>("layerIcon");
+        ASSERT_TRUE(icon);
+        const QString source = QString(":/header-icons/color/%1.svg").arg(b.icon);
+        EXPECT_EQ(icon->property("source").toString(), source);
+        EXPECT_TRUE(QFile::exists(source)) << "the SVG is in the header's resources";
+        EXPECT_TRUE(icon->isVisible());
+        EXPECT_EQ(icon->width(), 20);
+        EXPECT_EQ(control->width(), 28) << "the layer buttons' size";
+        EXPECT_TRUE(control->property("text").toString().isEmpty());
+        EXPECT_EQ(control->property("tip").toString(), b.tip);
+        EXPECT_EQ(control->property("accessibleName").toString(), b.accessible);
+    }
+    const auto mark = [&](const char *name) { return strip.control(name)->property("mark").toString(); };
+    EXPECT_TRUE(strip.model.crosshair()) << "on by default";
+    EXPECT_EQ(mark("headerCrosshair"), "choice") << "the current choice: the teal mark";
+    EXPECT_EQ(mark("headerArrow"), "");
+    QSignalSpy selected(&strip.model, &HeaderStripModel::crosshairSelected);
+    strip.click("headerArrow");
+    ASSERT_EQ(selected.size(), 1);
+    EXPECT_FALSE(selected.takeFirst().at(0).toBool());
+    settleViews();
+    EXPECT_FALSE(strip.model.crosshair());
+    EXPECT_EQ(mark("headerCrosshair"), "");
+    EXPECT_EQ(mark("headerArrow"), "choice");
+    strip.click("headerArrow");
+    EXPECT_TRUE(selected.isEmpty()) << "the current choice asks for nothing";
+    strip.click("headerCrosshair");
+    ASSERT_EQ(selected.size(), 1);
+    EXPECT_TRUE(selected.takeFirst().at(0).toBool());
+    strip.model.setCrosshair(false); // the setting changed elsewhere (dialog, API)
+    settleViews();
+    EXPECT_TRUE(selected.isEmpty()) << "owner state is no intent";
+    EXPECT_EQ(mark("headerArrow"), "choice");
+    strip.model.setChartAttached(false);
+    settleViews();
+    EXPECT_FALSE(strip.control("headerCrosshair")->isEnabled());
+    strip.click("headerCrosshair");
+    EXPECT_TRUE(selected.isEmpty()) << "no chart: nothing to point at";
 }
 
 // The layer buttons are the owner's icons (TOKENS.md, Layer icons): always the colour SVG, on and
@@ -1318,7 +1372,7 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
                                "headerTimeframe100", "headerTimeframe1000",
                                "headerTimeframe60000", "headerTimeframe300000", "headerTimeframe900000",
                                "headerTimeframe3600000", "headerTimeframe14400000", "headerTimeframe86400000",
-                               "headerLayouts", "headerScreenshot", "headerFullscreen", "headerSettings"};
+                               "headerCrosshair", "headerArrow", "headerLayouts", "headerScreenshot", "headerFullscreen", "headerSettings"};
     EXPECT_EQ(order, expected);
     QSignalSpy heatmap(&strip.model, &HeaderStripModel::heatmapToggled);
     strip.control("headerHeatmap")->forceActiveFocus();
@@ -1604,8 +1658,8 @@ int shownTimeframeLevel(const StripView &strip) {
 // Every control the strip keeps at any width (TOKENS.md, Order and fit).
 const char *const kKeptControls[] = {"headerSymbol", "headerCandles", "headerCandlesMenu", "headerHeatmap",
                                      "headerHeatmapMenu", "headerFootprint", "headerFootprintMenu", "headerProfiles",
-                                     "headerProfileMenu", "headerLayouts", "headerScreenshot", "headerFullscreen",
-                                     "headerSettings"};
+                                     "headerProfileMenu", "headerCrosshair", "headerArrow", "headerLayouts",
+                                     "headerScreenshot", "headerFullscreen", "headerSettings"};
 
 // The fit table (TOKENS.md): only the timeframes shorten (every one, the four favourites and a
 // chevron, one drop-down); nothing goes behind ">>" (there is none) and the layer icons with
@@ -1619,7 +1673,7 @@ const char *const kKeptControls[] = {"headerSymbol", "headerCandles", "headerCan
 //   1100   four favourites, LIQ in >>          every timeframe
 //   900    one drop-down, LIQ in >>            every timeframe
 // Every timeframe shows down to kFitAll px, the favourites down to kFitSome px.
-constexpr int kFitAll = 800, kFitSome = 698, kFitScroll = 550;
+constexpr int kFitAll = 875, kFitSome = 773, kFitScroll = 625;
 
 TEST(ChartHeader, FitTableAtTheOwnersWidths) {
     StripView strip(1920);

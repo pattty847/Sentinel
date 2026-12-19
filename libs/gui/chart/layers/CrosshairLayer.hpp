@@ -1,0 +1,77 @@
+#pragma once
+// The chart crosshair (Settings > Chart > Crosshair, the header's pointer buttons): thin
+// dashed guides through the free pointer across the price plot, one horizontal and one
+// vertical, each one device pixel wide, and the price the pointer reads on the price
+// axis. The time it reads goes to the time-axis pane (PaneRenderSource::crosshairTime),
+// which draws its own badge. Both readouts come from the frame's drawn camera, so a
+// camera that moves under a still pointer updates them; the guides stay on the pointer.
+// The input router feeds the pointer (hover and drag moves) and hides it on leave,
+// deactivation or a mode switch; the layer never reads a QObject.
+// Foreground plane, after the text: above every chart label, so the price badge covers
+// the axis label it lands on. The guide mesh is rebuilt only when the plot's device size
+// changes; a pointer or camera move rewrites the vertices it has. Nothing allocates in
+// steady state.
+#include "chart/core/Crosshair.hpp"
+#include "chart/layers/CrosshairBadge.hpp"
+#include "chart/layers/IChartLayer.hpp"
+#include <cstdint>
+
+class QSGGeometryNode;
+class QSGOpacityNode;
+struct PaneRenderSource;
+
+namespace chart {
+class CrosshairLayer final : public IChartLayer {
+public:
+    explicit CrosshairLayer(PaneRenderSource& panes) : panes_(panes) {}
+    std::string_view name() const override { return "crosshair"; }
+    void onRootRebuilt() override;
+    QSGNode* createContainer() override;
+    void sync(const ChartFrame&) override;
+    void updateNodes(const ChartFrame&, LayerNodeContext&) override;
+    // GUI thread; applied at the next sync. Off hides the guides and both badges.
+    void setEnabled(bool on) { enabled_ = on; }
+    bool enabled() const { return enabled_; }
+    void setPointer(crosshair::Pointer pointer) { pointer_ = pointer; }
+    const crosshair::Pointer& pointer() const { return pointer_; }
+    void setFormat(crosshair::Format format) { format_ = format; }
+    const crosshair::Format& format() const { return format_; }
+    // Observers (tests).
+    const crosshair::Guides& drawn() const { return drawn_; }
+    const CrosshairBadge& priceBadge() const { return price_; }
+    const QSGGeometryNode* mesh() const { return mesh_; }
+    uint64_t meshBuilds() const { return meshBuilds_; }
+    uint64_t vertexWrites() const { return vertexWrites_; }
+private:
+    struct Plot {
+        int widthDev = 0, heightDev = 0;
+        double dpr = 0;
+        bool operator==(const Plot&) const = default;
+    };
+    struct BadgeKey {
+        crosshair::Guides guides;
+        double tick = 0;
+        crosshair::Format format;
+        float scale = 0;
+        double axisLeft = 0, plotHeight = 0;
+        bool operator==(const BadgeKey&) const = default;
+    };
+    void placeGuides(const Plot& plot);
+    void placePrice(const BadgeKey& key, LayerNodeContext& context);
+    PaneRenderSource& panes_;
+    // GUI-thread values, read only while the GUI thread is blocked in sync.
+    bool enabled_ = true;
+    crosshair::Pointer pointer_;
+    crosshair::Format format_;
+    // Render-thread state.
+    crosshair::Guides next_, drawn_;
+    Plot plot_, nextPlot_;
+    BadgeKey badge_, nextBadge_;
+    QSGNode* container_ = nullptr;
+    QSGOpacityNode* gate_ = nullptr;
+    QSGGeometryNode* mesh_ = nullptr;
+    CrosshairBadge price_;
+    char text_[crosshair::kTextCap] = {};
+    uint64_t meshBuilds_ = 0, vertexWrites_ = 0;
+};
+} // namespace chart

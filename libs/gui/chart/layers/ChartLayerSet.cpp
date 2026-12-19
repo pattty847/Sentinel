@@ -8,5 +8,6 @@ void registerChartLayers(LayerRegistry& registry, ChartLayers& owned) {
     registry.add(owned.priceLine, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.ladder, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.text, FrameProfiler::TextEnd, LayerPlane::Foreground);
+    registry.add(owned.crosshair, FrameProfiler::Overlays, LayerPlane::Foreground);
 }
 } // namespace chart

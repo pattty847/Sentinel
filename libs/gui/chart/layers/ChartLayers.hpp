@@ -8,6 +8,7 @@
 #include "chart/layers/ChartTextLayer.hpp"
 #include "chart/layers/LadderLayer.hpp"
 #include "chart/layers/PriceLineLayer.hpp"
+#include "chart/layers/CrosshairLayer.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/feeds/ProfileFeed.hpp"
 #include "chart/layers/ChartLayerSet.hpp"
@@ -16,6 +17,7 @@ struct ChartLayers {
     HeatmapLayer heatmap;
     FootprintCellsLayer footprintCells;
     std::shared_ptr<PaneRenderSource> panes = std::make_shared<PaneRenderSource>();
+    CrosshairLayer crosshair{*panes};
     DrawingLayer drawings;
     std::unique_ptr<ChartInputRouter> input;
     LadderLayer ladder;
