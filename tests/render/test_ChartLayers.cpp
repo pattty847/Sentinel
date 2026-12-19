@@ -3967,11 +3967,106 @@ TEST(CrosshairInput, TheReadoutTakesTheSymbolsUnitAndTheChartZonesOffsetAtThePoi
     in.layers.input->select("PEPE-USD");
     in.view.viewPtr()->setViewport(1766068325000, 1766068925000, 1, 2);
     in.hover(QEvent::HoverMove, {200, 100});
-    EXPECT_EQ(in.layers.crosshair.format().offsetSeconds, 5 * 3600 + 45 * 60);
+    EXPECT_EQ(in.layers.crosshair.format().zone.offsetAt(1766068625000.0), 5 * 3600 + 45 * 60);
     EXPECT_EQ(in.layers.crosshair.format().unit.exponent, 0) << "no price yet: plain";
     PriceUnits::instance().observe("PEPE-USD", 0.00000504); // the unit decides: the still pointer re-reads it
     EXPECT_EQ(in.layers.crosshair.format().unit.exponent, 6);
     ASSERT_TRUE(display.setZone("UTC"));
-    EXPECT_EQ(in.layers.crosshair.format().offsetSeconds, 0) << "a zone change reaches the still pointer";
+    EXPECT_EQ(in.layers.crosshair.format().zone.offsetAt(1766068625000.0), 0) << "a zone change reaches the still pointer";
     PriceUnits::instance().clearForTest();
+}
+
+namespace {
+// A 400 x 300 px 1m chart whose column x = 200 reads `timeMs`.
+chart::ChartFrame zoneFrame(double timeMs) {
+    chart::ChartFrame frame;
+    auto& cam = frame.context.raster;
+    cam.valid = true; cam.dpr = 1; cam.widthDev = 400; cam.heightDev = 300;
+    cam.tfMs = 60000; cam.colPxF = 10; cam.tick = 1; cam.rowPxF = 2; cam.topF = 400;
+    cam.leftF = timeMs * 10 / 60000 - 200;
+    frame.context.itemBounds = QRectF(0, 0, 400, 300);
+    frame.context.time.activeTimeframeMs = 60000;
+    return frame;
+}
+std::string readout(const PaneRenderSource& panes) {
+    char text[chart::crosshair::kTextCap];
+    const auto& r = panes.crosshairTime;
+    return {text, size_t(chart::crosshair::formatTime(r.timeMs, r.timeframeMs, r.offsetSeconds, text))};
+}
+} // namespace
+
+// The pointer never moves: the drawn camera glides across New York's daylight-saving
+// changes, and the time readout's wall clock follows each change both ways.
+TEST(CrosshairInput, AStillPointerReadsTheRightWallClockAcrossDaylightSavingBothWays) {
+    CrosshairApp app;
+    CrosshairInput in;
+    ASSERT_TRUE(DisplayTime::instance().setZone("America/New_York"));
+    constexpr double spring = 1772953200000.0; // 2026-03-08 07:00 UTC: 02:00 EST -> 03:00 EDT
+    constexpr double fall = 1793512800000.0;   // 2026-11-01 06:00 UTC: 02:00 EDT -> 01:00 EST
+    constexpr double tenMin = 600000;
+    in.view.viewPtr()->setViewport(qint64(spring - 3600000), qint64(spring + 3600000), 1, 2);
+    in.hover(QEvent::HoverMove, {200, 100}); // the only pointer event
+    auto& layer = in.layers.crosshair;
+    const auto at = [&](double timeMs) { layer.sync(zoneFrame(timeMs)); return readout(*in.layers.panes); };
+    EXPECT_EQ(at(spring - tenMin), "2026-03-08 01:50");
+    EXPECT_EQ(at(spring + tenMin), "2026-03-08 03:10") << "forward into EDT";
+    EXPECT_EQ(at(spring - tenMin), "2026-03-08 01:50") << "and back into EST";
+    // A timeframe switch or follow moves the window far under the still pointer.
+    in.view.viewPtr()->setViewport(qint64(fall - 3600000), qint64(fall + 3600000), 1, 2);
+    EXPECT_EQ(at(fall - tenMin), "2026-11-01 01:50") << "EDT";
+    EXPECT_EQ(at(fall + tenMin), "2026-11-01 01:10") << "EST: the repeated hour";
+    EXPECT_EQ(at(fall - tenMin), "2026-11-01 01:50");
+    ASSERT_TRUE(DisplayTime::instance().setZone("local"));
+}
+
+TEST(CrosshairLayer, AFinePriceWiderThanTheAxisExtendsInwardAndStaysAboveTheUnitTag) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.panes.timeText->setPriceColumn(30); // a narrow price axis
+    auto frame = crosshairFrame();
+    frame.context.raster.tick = 1e-4; // price = (200 - y) * 0.5e-4, four decimals
+    h.layer.setPointer({true, 50, 41.2});
+    h.draw(frame);
+    EXPECT_EQ(h.price(), "0.0079") << "every digit";
+    QRectF pill = h.layer.priceBadge().pill();
+    EXPECT_GT(pill.width(), 30);
+    EXPECT_LE(pill.right(), 100 + 30) << "inside the window: the badge grows over the plot";
+    // A scaled symbol (x1M): the unit tag holds the axis' bottom.
+    auto pepe = crosshairFrame();
+    pepe.context.raster.tick = 1e-8;
+    pepe.context.raster.topF = 0.00000600 / 1e-8 * 2;
+    h.layer.setFormat({sentinel::PriceDisplayUnit{6}, {}});
+    h.layer.setPointer({true, 50, 79.9});
+    h.draw(pepe);
+    pill = h.layer.priceBadge().pill();
+    ASSERT_TRUE(h.layer.priceBadge().shown());
+    EXPECT_LE(pill.bottom(), 80 - chart::CrosshairLayer::kUnitTagReservePx);
+    h.layer.setFormat({});
+    h.draw(pepe);
+    EXPECT_GT(h.layer.priceBadge().pill().bottom(), 80 - chart::CrosshairLayer::kUnitTagReservePx) << "plain: to the bottom";
+}
+
+TEST(PaneFrames, ANarrowTimeAxisShowsTheTimeWithoutTheDate) {
+    CrosshairApp app;
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.,:-";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    provider.source->timeText->publish(std::vector<TimeAxisText::Tick>{}, .25f);
+    PaneTestItem item;
+    item.setParentItem(window.contentItem()); item.setKind(ChartPaneItem::TimeAxis);
+    item.setSize({90, 24});
+    item.setMappingProvider(&provider);
+    std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+    provider.source->crosshairTime = {true, 45, 1766068325987.0, 60000, 0};
+    window.afterSynchronizing();
+    const QRectF pill = quadRect(*static_cast<QSGGeometryNode*>(root->lastChild()->firstChild())->geometry(), 0);
+    ASSERT_FALSE(pill.isNull());
+    EXPECT_GE(pill.left(), 0);
+    EXPECT_LE(pill.right(), 90) << "every character inside the clipped pane";
+    EXPECT_LT(pill.width(), 60) << "14:32, not 2025-12-18 14:32";
+    item.setParentItem(nullptr);
 }

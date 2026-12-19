@@ -51,5 +51,6 @@ private:
     QQuickItem& item_;
     ChartViewController& view_;
     CrosshairLayer& crosshair_;
+    bool zoneFresh_ = false; // the crosshair's zone table matches the chart zone
 };
 }

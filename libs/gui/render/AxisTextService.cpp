@@ -198,6 +198,7 @@ void AxisTextService::refreshAxisLayout() {
         std::lock_guard snapshotLock(m_axisSnapshotMutex);
         m_timeText->publish(m_timeAxisTicks, axisScale);
     }
+    m_timeText->setPriceColumn(nextPriceAxisWidth);
 
     const bool changed =
         !qFuzzyCompare(m_effectiveAxisLabelPx + 1.0,

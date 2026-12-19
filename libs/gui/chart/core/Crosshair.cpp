@@ -69,28 +69,47 @@ int formatPrice(double price, double tick, sentinel::PriceDisplayUnit unit, char
     return length;
 }
 
-int formatTime(double timeMs, int64_t timeframeMs, int offsetSeconds, char (&out)[kTextCap]) {
-    if (!std::isfinite(timeMs) || std::abs(timeMs) > 1e15) return clampLength(std::snprintf(out, kTextCap, "-"), kTextCap);
-    const int64_t wall = int64_t(std::floor(timeMs)) + int64_t(offsetSeconds) * 1000;
+bool ZoneTable::add(int64_t from, int offset) {
+    if (count == kZoneSegments) return false;
+    if (count > 0 && offset == offsetSeconds[count - 1]) return true; // a relabel keeps the offset
+    fromMs[count] = from;
+    offsetSeconds[count++] = offset;
+    return true;
+}
+
+int ZoneTable::offsetAt(double timeMs) const {
+    if (count == 0) return 0;
+    int i = 0;
+    while (i + 1 < count && double(fromMs[i + 1]) <= timeMs) ++i;
+    return offsetSeconds[i];
+}
+
+// The wall clock at the timeframe's precision, without sub-second digits.
+static int writeClock(int64_t wall, int64_t timeframeMs, bool brief, char (&out)[kTextCap]) {
     const int64_t day = floorDiv(wall, 86400000);
     const int64_t msOfDay = wall - day * 86400000;
     int64_t year = 0;
     int month = 0, dayOfMonth = 0;
     civilFromDays(day, year, month, dayOfMonth);
-    const int hour = int(msOfDay / 3600000), minute = int(msOfDay / 60000 % 60);
-    const int second = int(msOfDay / 1000 % 60), milli = int(msOfDay % 1000);
-    int n = 0;
+    const auto y = static_cast<long long>(year);
     if (timeframeMs >= 86400000)
-        n = std::snprintf(out, kTextCap, "%04lld-%02d-%02d", static_cast<long long>(year), month, dayOfMonth);
-    else if (timeframeMs >= 60000)
-        n = std::snprintf(out, kTextCap, "%04lld-%02d-%02d %02d:%02d", static_cast<long long>(year), month,
-                          dayOfMonth, hour, minute);
-    else
-        n = std::snprintf(out, kTextCap, "%04lld-%02d-%02d %02d:%02d:%02d", static_cast<long long>(year), month,
-                          dayOfMonth, hour, minute, second);
-    n = clampLength(n, kTextCap);
+        return brief ? std::snprintf(out, kTextCap, "%02d-%02d", month, dayOfMonth)
+                     : std::snprintf(out, kTextCap, "%04lld-%02d-%02d", y, month, dayOfMonth);
+    int n = brief ? 0 : clampLength(std::snprintf(out, kTextCap, "%04lld-%02d-%02d ", y, month, dayOfMonth), kTextCap);
+    const int hour = int(msOfDay / 3600000), minute = int(msOfDay / 60000 % 60), second = int(msOfDay / 1000 % 60);
+    n += clampLength(std::snprintf(out + n, size_t(kTextCap - n), "%02d:%02d", hour, minute), kTextCap - n);
+    if (timeframeMs < 60000)
+        n += clampLength(std::snprintf(out + n, size_t(kTextCap - n), ":%02d", second), kTextCap - n);
+    return n;
+}
+
+int formatTime(double timeMs, int64_t timeframeMs, int offsetSeconds, char (&out)[kTextCap], bool brief) {
+    if (!std::isfinite(timeMs) || std::abs(timeMs) > 1e15) return clampLength(std::snprintf(out, kTextCap, "-"), kTextCap);
+    const int64_t wall = int64_t(std::floor(timeMs)) + int64_t(offsetSeconds) * 1000;
+    int n = clampLength(writeClock(wall, timeframeMs, brief, out), kTextCap);
     const int digits = timeframeMs < 60000 ? subsecondDigits(timeframeMs) : 0;
     if (digits > 0) {
+        const int milli = int(wall - floorDiv(wall, 1000) * 1000);
         const int divisor = digits == 1 ? 100 : digits == 2 ? 10 : 1;
         n += clampLength(std::snprintf(out + n, size_t(kTextCap - n), ".%0*d", digits, milli / divisor), kTextCap - n);
     }

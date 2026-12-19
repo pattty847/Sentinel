@@ -138,8 +138,8 @@ Every QMenu in the app is the header's pop-up, through one Qt stylesheet
 ## Pointer
 
 Two icon buttons after the timeframes, the layer buttons' size (20 px SVG in the 28 px control):
-`crosshair` and `arrow` in `resources/icons/header/color`, conductor placeholders in the set's
-style (24-unit grid, 1.5-unit strokes, `text2` ink, the set's cyan). One choice of two, so the
+`crosshair` and `arrow` in `resources/icons/header/color`, drawn in the set's style (24-unit
+grid, 1.5-unit strokes, `text2` ink, the set's cyan). One choice of two, so the
 current one carries the timeframes' teal `onChoiceMark` underline. They show and set the chart
 setting `crosshair` (Settings > Chart > Crosshair); tooltips "Crosshair: guides with price and
 time" and "Arrow: the regular pointer", accessible names "Crosshair pointer" and "Arrow pointer".

@@ -49,15 +49,17 @@ void CrosshairLayer::sync(const ChartFrame& frame) {
     next_ = crosshair::place(cam, enabled_ ? pointer_ : crosshair::Pointer{}, cam.widthDev, cam.heightDev);
     nextPlot_ = {cam.widthDev, cam.heightDev, cam.dpr};
     float scale = 1;
+    int column = 0;
     {
         std::lock_guard lock(panes_.timeText->mutex);
         scale = panes_.timeText->scale; // the axis labels' scale
+        column = panes_.timeText->priceColumnPx;
     }
     const auto& bounds = frame.context.itemBounds;
-    nextBadge_ = {next_, cam.tick, format_, scale, bounds.width() + frame.context.rightGutterPx, bounds.height()};
+    nextBadge_ = {next_, cam.tick, format_, scale, bounds.width() + frame.context.rightGutterPx, double(column), bounds.height()};
     panes_.crosshairTime = next_.shown
         ? crosshair::TimeReadout{true, (next_.xDev + 0.5) / cam.dpr, next_.timeMs,
-                                 frame.context.time.activeTimeframeMs, format_.offsetSeconds}
+                                 frame.context.time.activeTimeframeMs, format_.zone.offsetAt(next_.timeMs)}
         : crosshair::TimeReadout{};
 }
 
@@ -107,7 +109,9 @@ void CrosshairLayer::placeGuides(const Plot& plot) {
 }
 
 // The price at the pointer, left-aligned in the price axis column on the horizontal
-// guide's row, kept wholly inside the price plot's height.
+// guide's row, kept wholly inside the price plot's height. A price wider than the column
+// (a fine tick's digits) extends inward over the plot so every digit shows; a scaled
+// symbol's badge stays above the unit tag at the axis' bottom.
 void CrosshairLayer::placePrice(const BadgeKey& key, LayerNodeContext& context) {
     badge_ = key;
     if (!context.atlasReady) return price_.hide(context.window, context.atlas);
@@ -116,7 +120,10 @@ void CrosshairLayer::placePrice(const BadgeKey& key, LayerNodeContext& context) 
     if (size.isEmpty()) return price_.hide(context.window, context.atlas);
     const double dpr = plot_.dpr > 0 ? plot_.dpr : 1;
     const double centre = (key.guides.yDev + 0.5) / dpr;
-    const double top = crosshair::clampedStart(centre, size.height(), 0, key.plotHeight);
-    price_.show(context.window, context.atlas, {QPointF(key.axisLeft + 1, top), size}, dpr);
+    const double bottom = key.plotHeight - (key.format.unit.scaled() ? kUnitTagReservePx : 0);
+    const double top = crosshair::clampedStart(centre, size.height(), 0, bottom);
+    double left = key.axisLeft + 1;
+    if (key.axisWidth > 0) left = std::min(left, key.axisLeft + key.axisWidth - 1 - size.width());
+    price_.show(context.window, context.atlas, {QPointF(left, top), size}, dpr);
 }
 } // namespace chart

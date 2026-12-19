@@ -6,6 +6,7 @@
 // Text is composed into a caller's char buffer: nothing allocates per frame.
 #include "PriceDisplayUnit.hpp"
 #include "render/ChartRaster.hpp"
+#include <array>
 #include <cstdint>
 
 namespace chart::crosshair {
@@ -17,12 +18,30 @@ struct Pointer {
     bool operator==(const Pointer&) const = default;
 };
 
+// The chart time zone's UTC offsets over [coverFromMs, coverToMs): segment i starts at
+// fromMs[i] (the first at coverFromMs). The GUI thread builds it from the zone's
+// transitions around the displayed window; the render thread looks up the drawn
+// timestamp, so a camera that crosses a daylight-saving change under a still pointer
+// reads the right wall clock. Outside the cover the nearest segment's offset applies.
+constexpr int kZoneSegments = 16;
+struct ZoneTable {
+    int count = 0;
+    int64_t coverFromMs = 0, coverToMs = 0;
+    std::array<int64_t, kZoneSegments> fromMs{};
+    std::array<int, kZoneSegments> offsetSeconds{};
+    // False when full (the cover then ends at the last segment's start).
+    bool add(int64_t from, int offset);
+    int offsetAt(double timeMs) const;
+    bool covers(int64_t from, int64_t to) const { return count > 0 && from >= coverFromMs && to <= coverToMs; }
+    bool operator==(const ZoneTable&) const = default;
+};
+
 // What the GUI thread hands the render thread to format values: the symbol's display
-// unit and the chart time zone's UTC offset at the pointer's time (the GUI thread reads
-// both; the render thread only applies them).
+// unit and the chart time zone's offsets (the GUI thread reads both; the render thread
+// only applies them).
 struct Format {
     sentinel::PriceDisplayUnit unit;
-    int offsetSeconds = 0;
+    ZoneTable zone;
     bool operator==(const Format&) const = default;
 };
 
@@ -70,8 +89,10 @@ int formatPrice(double price, double tick, sentinel::PriceDisplayUnit unit, char
 // resolves: the date from one day up ("2026-12-18"), minutes below a day
 // ("2026-12-18 14:32"), seconds below a minute, and tenths, hundredths or thousandths
 // of a second below one second as the timeframe needs. Truncated, never rounded up
-// (14:32:59.97 at seconds reads 14:32:59). Returns the length.
-int formatTime(double timeMs, int64_t timeframeMs, int offsetSeconds, char (&out)[kTextCap]);
+// (14:32:59.97 at seconds reads 14:32:59). `brief` drops the date below a day (time
+// first: "14:32:05.9") and the year from a day up ("12-18"), for a narrow axis.
+// Returns the length.
+int formatTime(double timeMs, int64_t timeframeMs, int offsetSeconds, char (&out)[kTextCap], bool brief = false);
 
 // The start of a badge `size` long, centred on `centre` and kept within [lo, hi]
 // (a badge longer than the range starts at lo).

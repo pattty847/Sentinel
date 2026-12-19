@@ -23,6 +23,9 @@ struct PaneRenderSource;
 namespace chart {
 class CrosshairLayer final : public IChartLayer {
 public:
+    // Kept clear at the price axis' bottom for a scaled symbol's unit tag (DepthChartView's
+    // priceUnitTag: 12 px bold text, 4 px padding, 4 px margin, and a 2 px gap).
+    static constexpr double kUnitTagReservePx = 26;
     explicit CrosshairLayer(PaneRenderSource& panes) : panes_(panes) {}
     std::string_view name() const override { return "crosshair"; }
     void onRootRebuilt() override;
@@ -53,7 +56,7 @@ private:
         double tick = 0;
         crosshair::Format format;
         float scale = 0;
-        double axisLeft = 0, plotHeight = 0;
+        double axisLeft = 0, axisWidth = 0, plotHeight = 0;
         bool operator==(const BadgeKey&) const = default;
     };
     void placeGuides(const Plot& plot);

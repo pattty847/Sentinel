@@ -97,22 +97,25 @@ private:
         text_.endFrame();
     }
     // The crosshair's time under the vertical guide, centred on it in the axis and kept
-    // wholly over the plot's width.
+    // wholly over the plot's width; an axis too narrow for the date drops it (time first).
     void drawCrosshairTime(const chart::ChartFrame& frame, const PaneRenderSource& source) {
         const auto& readout = source.crosshairTime;
         if (!readout.shown) return time_.hide(window_, source.atlas);
-        char text[chart::crosshair::kTextCap];
-        const int length = chart::crosshair::formatTime(readout.timeMs, readout.timeframeMs, readout.offsetSeconds, text);
         float scale = 1;
         {
             std::lock_guard lock(source.timeText->mutex);
             scale = source.timeText->scale;
         }
-        const QSizeF size = time_.measure(source.atlas, {text, size_t(length)}, scale);
+        const double left = bounds_.left(), width = frame.context.itemBounds.width();
+        QSizeF size;
+        for (const bool brief : {false, true}) {
+            char text[chart::crosshair::kTextCap];
+            const int length = chart::crosshair::formatTime(readout.timeMs, readout.timeframeMs, readout.offsetSeconds, text, brief);
+            size = time_.measure(source.atlas, {text, size_t(length)}, scale);
+            if (size.width() <= width) break;
+        }
         if (size.isEmpty()) return time_.hide(window_, source.atlas);
-        const double left = bounds_.left();
-        const double x = chart::crosshair::clampedStart(left + readout.x, size.width(), left,
-                                                        left + frame.context.itemBounds.width());
+        const double x = chart::crosshair::clampedStart(left + readout.x, size.width(), left, left + width);
         const double y = std::max(bounds_.top(), bounds_.center().y() - size.height() / 2);
         time_.show(window_, source.atlas, {QPointF(x, y), size}, frame.context.surfaceDpr);
     }

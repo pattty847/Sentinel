@@ -128,3 +128,33 @@ TEST(Crosshair, DashesAreWholeDevicePixelsAtEveryRatio) {
     EXPECT_EQ(dashes(1).count(701), 101) << "a cut last dash";
     EXPECT_EQ(dashes(1).count(0), 0);
 }
+
+TEST(Crosshair, ABriefTimeKeepsTheClockAndDropsTheDate) {
+    char out[kTextCap];
+    const auto brief = [&](double ms, int64_t tf) { return std::string(out, size_t(formatTime(ms, tf, 0, out, true))); };
+    const double t = 1766068325987.0; // 2025-12-18 14:32:05.987 UTC
+    EXPECT_EQ(brief(t, 60000), "14:32");
+    EXPECT_EQ(brief(t, 1000), "14:32:05");
+    EXPECT_EQ(brief(t, 100), "14:32:05.9");
+    EXPECT_EQ(brief(t, 86400000), "12-18");
+}
+
+TEST(Crosshair, TheZoneTableGivesEachInstantItsSegmentsOffset) {
+    ZoneTable table;
+    EXPECT_EQ(table.offsetAt(0), 0) << "empty: UTC";
+    table.coverFromMs = 0; table.coverToMs = 1000;
+    ASSERT_TRUE(table.add(0, -18000));
+    ASSERT_TRUE(table.add(400, -14400));
+    ASSERT_TRUE(table.add(700, -14400)) << "a relabel keeps the offset: no new segment";
+    ASSERT_TRUE(table.add(800, -18000));
+    EXPECT_EQ(table.count, 3);
+    EXPECT_EQ(table.offsetAt(-50), -18000) << "before the cover: the first segment";
+    EXPECT_EQ(table.offsetAt(399.9), -18000);
+    EXPECT_EQ(table.offsetAt(400), -14400) << "a transition instant belongs to the new offset";
+    EXPECT_EQ(table.offsetAt(799), -14400);
+    EXPECT_EQ(table.offsetAt(5000), -18000) << "after the cover: the last segment";
+    EXPECT_TRUE(table.covers(0, 1000));
+    EXPECT_FALSE(table.covers(-1, 10));
+    for (int i = 3; i < kZoneSegments; ++i) ASSERT_TRUE(table.add(1000 + i, i % 2 ? 1 : 2));
+    EXPECT_FALSE(table.add(5000, 7)) << "full";
+}

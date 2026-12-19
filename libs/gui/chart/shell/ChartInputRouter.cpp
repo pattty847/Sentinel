@@ -3,7 +3,10 @@
 #include "chart/layers/CrosshairLayer.hpp"
 #include "models/DisplayTime.hpp"
 #include "models/PriceUnits.hpp"
+#include "render/GridViewState.hpp"
 #include <QHoverEvent>
+#include <QTimeZone>
+#include <algorithm>
 #include <QKeyEvent>
 #include <QLineF>
 #include <QMouseEvent>
@@ -21,12 +24,39 @@ namespace chart {
 using sketch::Intent;
 constexpr int drawHoldMs = 300;
 
+namespace {
+// The chart zone's offsets around the displayed window [start, end), one window span (at
+// least a day) beyond each side, so the drawn camera's time under a still pointer finds
+// its offset while the window glides, follows or switches timeframe.
+crosshair::ZoneTable zoneTable(qint64 start, qint64 end) {
+    const qint64 span = std::max<qint64>(end - start, 86400000);
+    crosshair::ZoneTable table;
+    table.coverFromMs = start - span;
+    table.coverToMs = end + span;
+    auto& display = DisplayTime::instance();
+    table.add(table.coverFromMs, display.offsetSeconds(table.coverFromMs));
+    if (display.zoneId() == "UTC") return table;
+    const QTimeZone zone = display.timeZone();
+    QDateTime at = QDateTime::fromMSecsSinceEpoch(table.coverFromMs, QTimeZone::UTC);
+    for (auto next = zone.nextTransition(at); next.atUtc.isValid(); next = zone.nextTransition(at)) {
+        const qint64 ms = next.atUtc.toMSecsSinceEpoch();
+        if (ms >= table.coverToMs) break;
+        if (!table.add(ms, next.offsetFromUtc)) { table.coverToMs = ms; break; } // full: cover what it holds
+        at = next.atUtc;
+    }
+    return table;
+}
+} // namespace
+
 ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, DrawingMailbox& drawings,
                                    CrosshairLayer& crosshair)
     : editor(item,drawings,&view), drawings_(drawings), item_(item), view_(view), crosshair_(crosshair) {
     setCrosshair(crosshair_.enabled());
     // A zone or display-unit change re-reads the readout under a still pointer.
-    QObject::connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, &item, [this] { repoint(); });
+    QObject::connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, &item, [this] { zoneFresh_ = false; repoint(); });
+    // The window moves under a still pointer (glide, follow, timeframe): extend the offsets.
+    if (auto* state = getViewState())
+        QObject::connect(state, &GridViewState::viewportChanged, &item, [this] { repoint(); });
     QObject::connect(&PriceUnits::instance(), &PriceUnits::unitChanged, &item, [this] { repoint(); });
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
@@ -88,16 +118,17 @@ void ChartInputRouter::setCrosshair(bool on) {
 bool ChartInputRouter::crosshair() const { return crosshair_.enabled(); }
 
 // The pointer at `at` (item px): the guides follow it inside the item and hide outside.
-// The time zone offset is read at the pointer's time on the displayed window; the drawn
-// camera gives the exact time on the render thread.
+// The zone's offsets cover the displayed window and beyond; the render thread looks up
+// the drawn camera's time at the pointer.
 void ChartInputRouter::point(QPointF at) {
     if (!crosshair_.enabled()) return;
     const bool inside = at.x() >= 0 && at.y() >= 0 && at.x() < item_.width() && at.y() < item_.height();
     if (!inside) return leave();
-    crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol), 0};
-    if (auto* state = getViewState(); state && item_.width() > 0) {
+    crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol), crosshair_.format().zone};
+    if (auto* state = getViewState()) {
         const auto [start, end] = state->displayedTimeWindow();
-        format.offsetSeconds = DisplayTime::instance().offsetSeconds(start + qint64(double(end - start) * at.x() / item_.width()));
+        if (!zoneFresh_ || !format.zone.covers(start, end)) format.zone = zoneTable(start, end);
+        zoneFresh_ = true;
     }
     const crosshair::Pointer pointer{true, at.x(), at.y()};
     if (pointer == crosshair_.pointer() && format == crosshair_.format()) return; // nothing to draw
