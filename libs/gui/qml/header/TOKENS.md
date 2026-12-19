@@ -135,10 +135,21 @@ Every QMenu in the app is the header's pop-up, through one Qt stylesheet
 | Submenu arrow | 6 x 8 px, the shell's `menu_chevron.svg` (`#93A1AF`, near `text3`) | |
 | Separator | 1 px, 8 px from each side | `line` |
 
+## Pointer
+
+One icon button immediately left of Candles, the layer buttons' size (20 px SVG in the 28 px
+control, the layers' 2 px gap), no divider of its own. Its icon is the active mode: `crosshair`
+while the crosshair is on, `arrow` while the regular pointer is; `resources/icons/header/color`,
+drawn in the set's style (24-unit grid, 1.5-unit strokes, `text2` ink, the set's cyan). Every
+click, Space or Return switches to the other mode, so it carries no underline. It shows and sets
+the chart setting `crosshair` (Settings > Chart > Crosshair). Tooltip and accessible name say
+the mode and the action: "Crosshair pointer: click for the regular arrow" / "Pointer: crosshair,
+activate for the arrow", and the arrow's counterparts. Live only with a chart attached.
+
 ## Order and fit
 
-Fixed order: symbol, the layers (each icon and its chevron), timeframes, then the actions pinned
-right (layouts, screenshot, fullscreen, settings). Nothing else is on the strip and nothing ever
+Fixed order: symbol, the pointer, the layers (each icon and its chevron), timeframes, then the
+actions pinned right (layouts, screenshot, fullscreen, settings). Nothing else is on the strip and nothing ever
 moves behind a ">>" (there is none): when the strip is too narrow only the timeframes shorten
 (all, then 1m 5m 15m 1h plus the current one and a "more" chevron, then one drop-down), and below
 the fixed controls' width they scroll. The strip is the same in every layer mode. While the search
@@ -156,5 +167,6 @@ Bars and LIQ on the strip):
 | 1100 | four favourites, LIQ behind >> | every timeframe |
 | 900 | one drop-down, LIQ behind >> | every timeframe |
 
-Every timeframe shows down to 800 px, the four favourites down to 698 px; below that one
-drop-down. The fixed controls scroll below 550 px (the dock's minimum is 480 px).
+Every timeframe shows down to 830 px, the four favourites down to 728 px; below that one
+drop-down. The fixed controls scroll below 580 px (the dock's minimum is 480 px). (The pointer
+toggle added 30 px: 800, 698 and 550 px before it.)

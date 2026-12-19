@@ -484,6 +484,19 @@ void HeaderStripModel::requestScreenshot() {
     if (m_chartAttached) emit screenshotRequested();
 }
 
+// The pointer mode: the header's pointer toggle (the crosshair setting).
+void HeaderStripModel::setCrosshair(bool on) {
+    if (m_crosshair == on) return;
+    m_crosshair = on;
+    emit crosshairChanged();
+}
+
+void HeaderStripModel::selectPointer(bool crosshair) {
+    if (!m_chartAttached || crosshair == m_crosshair) return;
+    setCrosshair(crosshair);
+    emit crosshairSelected(crosshair);
+}
+
 // ------------------------------------------------------------------------ menus
 void HeaderStripModel::buildControlsMenu() {
     auto layer = [this](const char *name, const QString &text, const QString &key) {

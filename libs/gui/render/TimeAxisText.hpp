@@ -21,6 +21,10 @@ struct TimeAxisText {
         scale = nextScale;
         ++revision;
     }
+    // The price axis column's measured width (AxisTextService), logical px: the crosshair's
+    // price badge stays inside it. Under `mutex`; no revision (the time pane ignores it).
+    int priceColumnPx = 0;
+    void setPriceColumn(int px) { std::lock_guard lock(mutex); priceColumnPx = px; }
     std::vector<ChartGlyphInstance> glyphs;
     void submit(ChartTextRenderer&, const ChartTextAtlas&, const QRectF& bounds);
 };

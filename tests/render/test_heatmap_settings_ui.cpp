@@ -3081,6 +3081,60 @@ TEST(PriceLineControls, ToggleDefaultsOnAndRoundTripsThroughStoreDialogApiAndLay
     EXPECT_TRUE(renderer.candles()->showPriceLine());
 }
 
+// The pointer mode is one saved boolean (crosshair, default on): the header's pointer
+// toggle, Settings > Chart > Crosshair and the Agent API all write it, and the chart's
+// input (hover, cursor, guides) follows at once, without a restart.
+TEST(CrosshairControls, OneSettingDefaultsOnAndRoundTripsThroughHeaderDialogApiStoreAndChart) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store,"main",t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
+    HeaderStripModel header;
+    controls.setHeader(&header);
+    controls.syncNow();
+    HeatmapSettingsDialog dialog(&model,&renderer);
+    auto* check=child<QCheckBox>(dialog,"crosshair");
+    ASSERT_NE(check,nullptr);
+    EXPECT_EQ(check->text(),"Crosshair");
+    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("Chart").contains("crosshair"));
+    const auto chartIs=[&](bool on) {
+        EXPECT_EQ(renderer.candles()->crosshair(),on);
+        EXPECT_EQ(renderer.acceptHoverEvents(),on) << "hover feeds the guides only in crosshair mode";
+        EXPECT_EQ(renderer.cursor().shape(),on ? Qt::CrossCursor : Qt::ArrowCursor);
+        EXPECT_EQ(header.crosshair(),on) << "the header's buttons show the setting";
+        EXPECT_EQ(check->isChecked(),on) << "the dialog shows the setting";
+        EXPECT_EQ(model.settings().crosshair,on);
+    };
+    EXPECT_TRUE(heatmap::HeatmapChartSettings{}.crosshair);
+    chartIs(true);
+    header.selectPointer(false); // the toggle, to the arrow
+    chartIs(false);
+    EXPECT_FALSE(t.reload().crosshair) << "saved";
+    header.selectPointer(true); // the toggle, back to the crosshair
+    chartIs(true);
+    EXPECT_TRUE(t.reload().crosshair);
+    check->setChecked(false);
+    chartIs(false);
+    EXPECT_FALSE(t.reload().crosshair);
+    const AgentApi::Request request{"POST","/api/v1/heatmap/settings",{},R"({"crosshair":true,"persist":false})"};
+    const auto validated=AgentApi::validateControl(request,std::nullopt);
+    ASSERT_EQ(validated.status,200);
+    ASSERT_TRUE(model.apply(validated.body.heatmapSettings,validated.body.persistHeatmapSettings).isEmpty());
+    chartIs(true);
+    EXPECT_TRUE(heatmap::settingsJson(model.settings())["crosshair"].toBool()) << "heatmap/state settings";
+    EXPECT_FALSE(t.reload().crosshair); // transient API patch
+    EXPECT_FALSE(model.apply({{"crosshair","yes"}}).isEmpty());
+    check->setChecked(false);
+    child<QPushButton>(dialog,"resetChart")->click();
+    chartIs(true);
+    EXPECT_TRUE(t.reload().crosshair);
+    controls.setRenderer(nullptr);
+    QSignalSpy selected(&header,&HeaderStripModel::crosshairSelected);
+    header.selectPointer(false);
+    EXPECT_TRUE(selected.isEmpty()) << "no chart attached: the buttons do nothing";
+    EXPECT_TRUE(model.settings().crosshair);
+}
+
 TEST(ChartRenderConnections, DisconnectedBeforeHeatmapDependencyDestruction) {
     QQuickWindow window;
     auto* renderer = new UnifiedGridRenderer(window.contentItem());

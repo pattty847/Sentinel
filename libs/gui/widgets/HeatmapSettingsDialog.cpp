@@ -492,7 +492,7 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
 }
 
 QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
-    if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
+    if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
                                 "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
@@ -628,6 +628,12 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     m_showPriceLine->setToolTip("Draw a dotted line across the chart at the last traded price.");
     form->addRow("Price line", m_showPriceLine);
     connect(m_showPriceLine, &QCheckBox::toggled, this, [this](bool on) { apply({{"showPriceLine", on}}); });
+    m_crosshair = new QCheckBox("Crosshair", page);
+    m_crosshair->setObjectName("crosshair");
+    m_crosshair->setToolTip("Follow the pointer with thin dashed guides and show its price and time on the axes. "
+                            "Off: the regular arrow. Also the header's pointer toggle.");
+    form->addRow("Pointer", m_crosshair);
+    connect(m_crosshair, &QCheckBox::toggled, this, [this](bool on) { apply({{"crosshair", on}}); });
     m_bubblePlacement = new QComboBox(page);
     m_bubblePlacement->setObjectName("bubblePlacement");
     m_bubblePlacement->addItem("Individual", "individual");
@@ -713,6 +719,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     TooltipHelp::instance().setToolTip(m_labelCurrencySymbol, {}, "Show a dollar sign before USD liquidity numbers in heatmap cells.");
     describe(form, m_tradesAboveCandles, m_tradesAboveCandles->toolTip());
     describe(form, m_showPriceLine, m_showPriceLine->toolTip());
+    describe(form, m_crosshair, m_crosshair->toolTip());
     const QString styleHelp = "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view. Saved per chart; also in the header's Candles menu.";
     describe(candleForm, m_candleStyle, styleHelp);
     // The closed combo shows only the style's icon: its quiet tooltip names the style.
@@ -1198,6 +1205,8 @@ void HeatmapSettingsDialog::refreshFromModel() {
         m_tradesAboveCandles->setChecked(s.tradesAboveCandles);
         const QSignalBlocker priceLine(m_showPriceLine);
         m_showPriceLine->setChecked(s.showPriceLine);
+        const QSignalBlocker crosshair(m_crosshair);
+        m_crosshair->setChecked(s.crosshair);
         m_labelCurrency->setCurrentIndex(std::max(0, m_labelCurrency->findData(QString::fromStdString(s.labelCurrency))));
     }
     {

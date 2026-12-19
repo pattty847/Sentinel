@@ -86,6 +86,8 @@ set(GRID_CORE_SOURCES
     chart/layers/VolumeBarLayer.cpp
     chart/layers/LadderLayer.cpp
     chart/layers/PriceLineLayer.cpp
+    chart/layers/CrosshairLayer.cpp
+    chart/layers/CrosshairBadge.cpp
     chart/layers/DrawingLayer.cpp
     drawing/Geometry.cpp
     drawing/CandleMagnet.cpp
@@ -270,6 +272,8 @@ add_library(sentinel_chart_core STATIC
     chart/core/MidLock.cpp
     chart/core/PriceLine.hpp
     chart/core/PriceLine.cpp
+    chart/core/Crosshair.hpp
+    chart/core/Crosshair.cpp
     chart/core/ZoomController.hpp
     chart/core/ZoomController.cpp
     chart/core/WheelInterpreter.hpp
@@ -484,8 +488,8 @@ qt_add_resources(sentinel_gui_lib sentinel_svg_resources
 # (TOKENS.md, Layer menus): each is taken when its file exists, and the folder is a configure
 # dependency, so dropping the file in is the whole change (the next build reconfigures).
 set(SENTINEL_HEADER_ICON_NAMES
-    candles candles-hollow candles-line cvd delta extend footprint heatmap mp naked-levels orderbook sessions squares
-    wall-radar watchlist)
+    arrow candles candles-hollow candles-line crosshair cvd delta extend footprint heatmap mp naked-levels orderbook
+    sessions squares wall-radar watchlist)
 set(SENTINEL_HEADER_OPTIONAL_ICON_NAMES tick palette)
 set(SENTINEL_HEADER_ICON_DIR "${CMAKE_SOURCE_DIR}/resources/icons/header/color")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SENTINEL_HEADER_ICON_DIR}")

@@ -85,6 +85,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     renderer->candles()->setCandleStyle(candleStyleIndex(m_model->settings().candleStyle));
     renderer->candles()->setPaperPositionStyle(m_model->settings());
     renderer->candles()->setPriceLine(m_model->settings());
+    renderer->candles()->setCrosshair(m_model->settings());
     connect(renderer->view(), &chart::ChartViewQml::timeframeChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->view(), &chart::ChartViewQml::viewportChanged, this, [this] {
         updateSensitivityContext();
@@ -232,6 +233,10 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
     connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
+    connect(header, &HeaderStripModel::crosshairSelected, this, [this](bool on) {
+        if (const auto error = m_model->apply({{"crosshair", on}}); !error.isEmpty())
+            sLog_Warning("Pointer mode rejected: " << error);
+    });
     connect(header, &HeaderStripModel::heatmapExtendToggled, this, [this](bool on) {
         if (const auto error = m_model->apply({{"extendHeatmap", on}}); !error.isEmpty())
             sLog_Warning("Heatmap extend toggle rejected: " << error);
@@ -556,6 +561,7 @@ void HeatmapChartControls::onModelChanged(bool explicitManualTick) {
         m_renderer->candles()->setCandleStyle(candleStyleIndex(s.candleStyle));
         m_renderer->candles()->setPaperPositionStyle(s);
         m_renderer->candles()->setPriceLine(s);
+        m_renderer->candles()->setCrosshair(s);
     }
     applyLadderSettings();
     applyProfileSettings();
@@ -614,6 +620,7 @@ void HeatmapChartControls::syncNow() {
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));
         m_header->setProfileLook(QString::fromStdString(s.profileSquares), QString::fromStdString(s.profileSession));
         m_header->setHeatmapExtend(s.extendHeatmap);
+        m_header->setCrosshair(s.crosshair);
         m_header->setProfileNaked(QString::fromStdString(s.profileNaked));
         m_header->setCandleStyle(candleStyleIndex(s.candleStyle));
         m_header->setPalettePreset(QString::fromStdString(s.palettePreset));

@@ -1,5 +1,12 @@
 #include "ChartInputRouter.hpp"
 #include "chart/core/ChartViewController.hpp"
+#include "chart/layers/CrosshairLayer.hpp"
+#include "models/DisplayTime.hpp"
+#include "models/PriceUnits.hpp"
+#include "render/GridViewState.hpp"
+#include <QHoverEvent>
+#include <QTimeZone>
+#include <algorithm>
 #include <QKeyEvent>
 #include <QLineF>
 #include <QMouseEvent>
@@ -17,8 +24,38 @@ namespace chart {
 using sketch::Intent;
 constexpr int drawHoldMs = 300;
 
-ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, DrawingMailbox& drawings)
-    : editor(item,drawings,&view), drawings_(drawings), item_(item), view_(view) {
+namespace {
+// The chart zone's offsets around the displayed window [start, end), one window span (at
+// least a day) beyond each side, so the drawn camera's time under a still pointer finds
+// its offset while the window glides, follows or switches timeframe.
+// Every transition in the cover is kept; the table is rebuilt in place.
+void buildZoneTable(crosshair::ZoneTable& table, qint64 start, qint64 end) {
+    const qint64 span = std::max<qint64>(end - start, 86400000);
+    table.reset(start - span, end + span);
+    auto& display = DisplayTime::instance();
+    table.add(table.coverFromMs, display.offsetSeconds(table.coverFromMs));
+    if (display.zoneId() == "UTC") return;
+    const QTimeZone zone = display.timeZone();
+    QDateTime at = QDateTime::fromMSecsSinceEpoch(table.coverFromMs, QTimeZone::UTC);
+    for (auto next = zone.nextTransition(at); next.atUtc.isValid(); next = zone.nextTransition(at)) {
+        const qint64 ms = next.atUtc.toMSecsSinceEpoch();
+        if (ms >= table.coverToMs) break;
+        table.add(ms, next.offsetFromUtc);
+        at = next.atUtc;
+    }
+}
+} // namespace
+
+ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, DrawingMailbox& drawings,
+                                   CrosshairLayer& crosshair)
+    : editor(item,drawings,&view), drawings_(drawings), item_(item), view_(view), crosshair_(crosshair) {
+    setCrosshair(crosshair_.enabled());
+    // A zone or display-unit change re-reads the readout under a still pointer.
+    QObject::connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, &item, [this] { zoneFresh_ = false; repoint(); });
+    // The window moves under a still pointer (glide, follow, timeframe): extend the offsets.
+    if (auto* state = getViewState())
+        QObject::connect(state, &GridViewState::viewportChanged, &item, [this] { repoint(); });
+    QObject::connect(&PriceUnits::instance(), &PriceUnits::unitChanged, &item, [this] { repoint(); });
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
     // The timer may run before queued mouse events. Show the cue without
@@ -35,6 +72,7 @@ void ChartInputRouter::select(const QString& symbol) {
     cancel();
     drawings_.select(symbol);
     editor.refresh();
+    repoint(); // the new symbol's display unit
 }
 
 bool ChartInputRouter::canDraw() const {
@@ -66,26 +104,79 @@ void ChartInputRouter::clearPreview() {
     }
 }
 
+void ChartInputRouter::setCrosshair(bool on) {
+    crosshair_.setEnabled(on);
+    item_.setAcceptHoverEvents(on);
+    if (on) item_.setCursor(Qt::CrossCursor);
+    else item_.unsetCursor();
+    leave();
+    update();
+}
+
+bool ChartInputRouter::crosshair() const { return crosshair_.enabled(); }
+
+// The pointer at `at` (item px): the guides follow it inside the item and hide outside.
+// The zone's offsets cover the displayed window and beyond; the render thread looks up
+// the drawn camera's time at the pointer.
+void ChartInputRouter::point(QPointF at) {
+    if (!crosshair_.enabled()) return;
+    const bool inside = at.x() >= 0 && at.y() >= 0 && at.x() < item_.width() && at.y() < item_.height();
+    if (!inside) return leave();
+    const crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol)};
+    bool rebuilt = false;
+    if (auto* state = getViewState()) {
+        const auto [start, end] = state->displayedTimeWindow();
+        auto& zone = crosshair_.zone();
+        rebuilt = !zoneFresh_ || !zone.covers(start, end);
+        if (rebuilt) buildZoneTable(zone, start, end);
+        zoneFresh_ = true;
+    }
+    const crosshair::Pointer pointer{true, at.x(), at.y()};
+    if (!rebuilt && pointer == crosshair_.pointer() && format == crosshair_.format()) return; // nothing to draw
+    crosshair_.setFormat(format);
+    crosshair_.setPointer(pointer);
+    update();
+}
+
+void ChartInputRouter::repoint() {
+    if (const auto p = crosshair_.pointer(); p.inside) point({p.x, p.y});
+}
+
+void ChartInputRouter::leave() {
+    if (!crosshair_.pointer().inside) return;
+    crosshair_.setPointer({});
+    update();
+}
+
 bool ChartInputRouter::route(QEvent* e) {
     switch (e->type()) {
+    case QEvent::HoverEnter: case QEvent::HoverMove:
+        // Taken over the chart: the item keeps getting moves (QQuickItem ignores hover).
+        if (!crosshair_.enabled()) break;
+        point(static_cast<QHoverEvent*>(e)->position());
+        e->accept();
+        return true;
+    case QEvent::HoverLeave: leave(); break;
     case QEvent::WindowDeactivate: case QEvent::Hide:
         editor.interrupted(true);
         cancel();
+        leave();
         break;
     case QEvent::Show: case QEvent::WindowActivate: editor.interrupted(false); break;
     case QEvent::UngrabMouse: cancel(); break;
     case QEvent::NativeGesture: cancelDrawing(); break;
-    case QEvent::KeyPress: {
-        if (!item_.hasActiveFocus()) break;
-        auto& key=*static_cast<QKeyEvent*>(e);
-        if (intent_.state()==Intent::Idle && !drawings_.dragging()) return editor.key(key);
-        if (drawings_.dragging() && (key.key()==Qt::Key_Tab || key.key()==Qt::Key_Backtab)) return true;
-        if (key.key()==Qt::Key_Escape) { cancel(); return true; }
-        break;
-    }
+    case QEvent::KeyPress: return keyPress(*static_cast<QKeyEvent*>(e));
     default: break;
     }
     return nativeGesture(e);
+}
+
+bool ChartInputRouter::keyPress(QKeyEvent& key) {
+    if (!item_.hasActiveFocus()) return false;
+    if (intent_.state()==Intent::Idle && !drawings_.dragging()) return editor.key(key);
+    if (drawings_.dragging() && (key.key()==Qt::Key_Tab || key.key()==Qt::Key_Backtab)) return true;
+    if (key.key()==Qt::Key_Escape) { cancel(); return true; }
+    return false;
 }
 
 void ChartInputRouter::mousePress(QMouseEvent* event) {
@@ -150,6 +241,7 @@ void ChartInputRouter::advance(const QMouseEvent& event) {
 }
 
 void ChartInputRouter::mouseMove(QMouseEvent* event) {
+    point(event->position());
     if (drawings_.dragging()) { drawings_.dragTo(event->position()); update(); }
     else advance(*event);
     event->accept();

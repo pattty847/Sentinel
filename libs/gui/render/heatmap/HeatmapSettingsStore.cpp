@@ -118,6 +118,7 @@ const std::vector<Def> &defs() {
         flag("showTrades", &S::showTrades, "Draw trade bubbles."),
         flag("tradesAboveCandles", &S::tradesAboveCandles, "Draw trade bubbles above candles; false draws them below."),
         flag("showPriceLine", &S::showPriceLine, "Draw a dotted line across the price plot at the last trade price."),
+        flag("crosshair", &S::crosshair, "Pointer mode: thin dashed guides through the pointer with its price and time on the axes; false is the regular arrow."),
         number("tradeMinNotional", &S::tradeMinNotional, -1, 1e12, "Trade bubble minimum in quote currency: 0 all trades, -1 the visible median, >0 a fixed minimum."),
         choice("bubblePlacement", &S::bubblePlacement, {"individual", "auto", "slot"}, "Trade bubbles at exchange time, per bar side at VWAP (slot), or chosen by column width (auto)."),
         choice("bubblesOverFootprint", &S::bubblesOverFootprint, {"over", "dim"}, "Keep trade bubbles at full opacity over footprint numbers, or dim them to 35%."),
@@ -415,6 +416,7 @@ void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettin
     restored.showLadder = current.showLadder;
     restored.showWallRadar = current.showWallRadar;
     restored.showPriceLine = current.showPriceLine;
+    restored.crosshair = current.crosshair;
     restored.showVolumeBars = current.showVolumeBars;
     restored.extendHeatmap = current.extendHeatmap;
 }

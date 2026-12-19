@@ -452,6 +452,7 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart screenshot"},
         {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
+        {"headerPointer", "Crosshair pointer: click for the regular arrow"},
         {"headerSymbol", "BTC-USD"}};
     for (const auto &[name, tip] : tips) {
         SCOPED_TRACE(name);
@@ -751,6 +752,73 @@ TEST(ChartHeader, OnStatesAreInkAndUnderlinesNeverFills) {
     EXPECT_EQ(mark("headerFootprint"), "") << "disabled: no underline";
     EXPECT_EQ(mark("headerTimeframe60000"), "");
     EXPECT_EQ(ink("headerFootprint"), QColor("#4A525B"));
+}
+
+// The pointer (TOKENS.md, Pointer): one SVG icon toggle immediately left of Candles, in the
+// layers' 28 px control and 2 px gap. The icon is the active mode; every activation (click,
+// Space, Return) asks for the other one (crosshairSelected); the tooltip and accessible name
+// say the mode and the action. Owner state never emits; no chart, no toggle.
+TEST(ChartHeader, PointerToggleShowsTheActiveModeLeftOfCandlesAndSwitchesOnEveryActivation) {
+    StripView strip(1920);
+    strip.model.setChartAttached(true);
+    settleViews();
+    EXPECT_FALSE(strip.control("headerCrosshair")) << "one toggle, not two buttons";
+    EXPECT_FALSE(strip.control("headerArrow"));
+    auto *toggle = strip.control("headerPointer");
+    ASSERT_TRUE(toggle);
+    auto *candles = strip.control("headerCandles");
+    const QRectF t = strip.globalRect(toggle), c = strip.globalRect(candles);
+    EXPECT_DOUBLE_EQ(c.left() - t.right(), 2) << "immediately left of Candles, the layers' gap";
+    EXPECT_DOUBLE_EQ(t.top(), c.top());
+    EXPECT_EQ(toggle->width(), 28) << "the layer buttons' size";
+    auto *icon = toggle->findChild<QQuickItem *>("layerIcon");
+    ASSERT_TRUE(icon);
+    EXPECT_EQ(icon->width(), 20);
+    EXPECT_TRUE(toggle->property("text").toString().isEmpty());
+    EXPECT_EQ(toggle->property("mark").toString(), "") << "the icon says the mode: no underline";
+    const auto expect = [&](bool crosshair) {
+        SCOPED_TRACE(crosshair ? "crosshair" : "arrow");
+        const QString source = QString(":/header-icons/color/%1.svg").arg(crosshair ? "crosshair" : "arrow");
+        EXPECT_EQ(icon->property("source").toString(), source);
+        EXPECT_TRUE(QFile::exists(source));
+        EXPECT_EQ(toggle->property("tip").toString(), crosshair ? "Crosshair pointer: click for the regular arrow"
+                                                                : "Arrow pointer: click for the crosshair");
+        EXPECT_EQ(toggle->property("accessibleName").toString(),
+                  crosshair ? "Pointer: crosshair, activate for the arrow" : "Pointer: arrow, activate for the crosshair");
+        EXPECT_EQ(strip.model.crosshair(), crosshair);
+    };
+    expect(true); // on by default
+    QSignalSpy selected(&strip.model, &HeaderStripModel::crosshairSelected);
+    strip.click("headerPointer");
+    ASSERT_EQ(selected.size(), 1);
+    EXPECT_FALSE(selected.takeFirst().at(0).toBool());
+    settleViews();
+    expect(false);
+    strip.click("headerPointer");
+    ASSERT_EQ(selected.size(), 1);
+    EXPECT_TRUE(selected.takeFirst().at(0).toBool());
+    settleViews();
+    expect(true);
+    strip.activate();
+    toggle->forceActiveFocus();
+    QTest::keyClick(&strip.view, Qt::Key_Space);
+    settleViews();
+    expect(false);
+    QTest::keyClick(&strip.view, Qt::Key_Return);
+    settleViews();
+    expect(true);
+    EXPECT_EQ(selected.size(), 2) << "each key activation toggles too";
+    selected.clear();
+    strip.model.setCrosshair(false); // the setting changed elsewhere (dialog, API)
+    settleViews();
+    EXPECT_TRUE(selected.isEmpty()) << "owner state is no intent";
+    expect(false);
+    strip.model.setChartAttached(false);
+    settleViews();
+    EXPECT_FALSE(toggle->isEnabled());
+    strip.click("headerPointer");
+    EXPECT_TRUE(selected.isEmpty()) << "no chart: nothing to point at";
+    expect(false);
 }
 
 // The layer buttons are the owner's icons (TOKENS.md, Layer icons): always the colour SVG, on and
@@ -1313,7 +1381,7 @@ TEST(ChartHeader, KeyboardReachesEveryControlLeftToRight) {
         EXPECT_GT(x, lastX) << focused->objectName().toStdString();
         lastX = x;
     }
-    const QStringList expected{"headerSymbol", "headerCandles", "headerCandlesMenu", "headerHeatmap", "headerHeatmapMenu",
+    const QStringList expected{"headerSymbol", "headerPointer", "headerCandles", "headerCandlesMenu", "headerHeatmap", "headerHeatmapMenu",
                                "headerFootprint", "headerFootprintMenu", "headerProfiles", "headerProfileMenu",
                                "headerTimeframe100", "headerTimeframe1000",
                                "headerTimeframe60000", "headerTimeframe300000", "headerTimeframe900000",
@@ -1449,7 +1517,7 @@ TEST(ChartHeader, TabEntersTheChartSceneAtTheStripAndLeavesIt) {
         << "Tab from a widget lands on the strip's first control, not " << focusedName().toStdString();
     EXPECT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == view; }, kHangMs));
     QTest::keyClick(view, Qt::Key_Tab);
-    EXPECT_EQ(focusedName(), "headerCandles") << "Tab walks the strip";
+    EXPECT_EQ(focusedName(), "headerPointer") << "Tab walks the strip: the pointer toggle, then Candles";
     QTest::keyClick(view, Qt::Key_Backtab);
     QTest::keyClick(view, Qt::Key_Backtab);
     EXPECT_TRUE(QTest::qWaitFor([&] { return before->hasFocus(); }, kHangMs)) << "Backtab before the strip leaves the scene";
@@ -1604,8 +1672,8 @@ int shownTimeframeLevel(const StripView &strip) {
 // Every control the strip keeps at any width (TOKENS.md, Order and fit).
 const char *const kKeptControls[] = {"headerSymbol", "headerCandles", "headerCandlesMenu", "headerHeatmap",
                                      "headerHeatmapMenu", "headerFootprint", "headerFootprintMenu", "headerProfiles",
-                                     "headerProfileMenu", "headerLayouts", "headerScreenshot", "headerFullscreen",
-                                     "headerSettings"};
+                                     "headerProfileMenu", "headerPointer", "headerLayouts",
+                                     "headerScreenshot", "headerFullscreen", "headerSettings"};
 
 // The fit table (TOKENS.md): only the timeframes shorten (every one, the four favourites and a
 // chevron, one drop-down); nothing goes behind ">>" (there is none) and the layer icons with
@@ -1619,7 +1687,7 @@ const char *const kKeptControls[] = {"headerSymbol", "headerCandles", "headerCan
 //   1100   four favourites, LIQ in >>          every timeframe
 //   900    one drop-down, LIQ in >>            every timeframe
 // Every timeframe shows down to kFitAll px, the favourites down to kFitSome px.
-constexpr int kFitAll = 800, kFitSome = 698, kFitScroll = 550;
+constexpr int kFitAll = 830, kFitSome = 728, kFitScroll = 580;
 
 TEST(ChartHeader, FitTableAtTheOwnersWidths) {
     StripView strip(1920);

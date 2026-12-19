@@ -4,16 +4,18 @@
 #include <QTimer>
 
 class QEvent;
+class QKeyEvent;
 class QMouseEvent;
+class QPointF;
 class QQuickItem;
 class QWheelEvent;
 class GridViewState;
-namespace chart { class ChartViewController; }
+namespace chart { class ChartViewController; class CrosshairLayer; }
 
 namespace chart {
 class ChartInputRouter {
 public:
-    ChartInputRouter(QQuickItem&, ChartViewController&, DrawingMailbox&);
+    ChartInputRouter(QQuickItem&, ChartViewController&, DrawingMailbox&, CrosshairLayer&);
     DrawingEditor editor;
     bool route(QEvent*);
     void select(const QString& symbol);
@@ -23,7 +25,15 @@ public:
     void mouseRelease(QMouseEvent* event);
     void wheel(QWheelEvent* event);
     bool nativeGesture(QEvent* event);
+    // The pointer mode (the crosshair setting): on, the item takes hover moves, shows the
+    // cross cursor and feeds the crosshair layer; off, the regular arrow and no guides.
+    void setCrosshair(bool on);
+    bool crosshair() const;
 private:
+    bool keyPress(QKeyEvent&);
+    void point(QPointF at);
+    void repoint();
+    void leave();
     GridViewState* getViewState() const;
     bool isVisible() const;
     void update();
@@ -40,5 +50,7 @@ private:
     QPointF origin_;
     QQuickItem& item_;
     ChartViewController& view_;
+    CrosshairLayer& crosshair_;
+    bool zoneFresh_ = false; // the crosshair's zone table matches the chart zone
 };
 }

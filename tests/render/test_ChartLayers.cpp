@@ -33,6 +33,13 @@
 #include <QSGGeometryNode>
 #include <QSGOpacityNode>
 #include "render/ChartTextRenderer.hpp"
+#include "chart/core/ChartViewController.hpp"
+#include "heatmap/HeatmapChartSettings.hpp"
+#include "models/PriceUnits.hpp"
+#include <QHoverEvent>
+#include <QMouseEvent>
+#include <QQuickItem>
+#include <QQuickWindow>
 
 namespace {
 using Calls = std::vector<std::string>;
@@ -80,11 +87,15 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
     EXPECT_FALSE(layers.registry.precedes("ladder", "profiles"));
+    // The crosshair: over every label, so its price badge covers the axis label it lands on.
+    EXPECT_TRUE(layers.registry.precedes("text", "crosshair"));
     layers.heatmap.initialize();
     RegistryScene scene(layers.registry);
     EXPECT_EQ(scene.fields->childCount(), 2);
     EXPECT_EQ(scene.profiles->firstChild()->childCount(), 0) << "the market profile container is lazy: none while it is off";
-    EXPECT_EQ(scene.foreground->firstChild()->childCount(), 2) << "the price line is lazy: no node before a price";
+    EXPECT_EQ(scene.foreground->firstChild()->childCount(), 3) << "the price line is lazy: no node before a price";
+    EXPECT_EQ(scene.foreground->firstChild()->lastChild(), layers.crosshair.mesh()->parent()->parent())
+        << "the crosshair's container is last: drawn over the text";
     EXPECT_EQ(scene.foreground->firstChild()->firstChild()->type(), QSGNode::OpacityNodeType);
     EXPECT_EQ(layers.priceLine.mesh(), nullptr);
     EXPECT_EQ(scene.fields->firstChild()->type(), QSGNode::OpacityNodeType);
@@ -3609,4 +3620,482 @@ TEST(PaneFrames, IdleSyncReusesAllPaneTextAndGeometryUntilAnInputChanges) {
         EXPECT_EQ(chart_panes::drawCount(root.get()), count + 3);
         item.setParentItem(nullptr);
     }
+}
+
+// ---------------------------------------------------------------- crosshair
+namespace {
+// Rest camera, dpr 1, 100 x 80 px: tick 1 at 2 px per row (price = (200 - y) / 2), 1 s
+// columns of 10 px from 1.7e12 ms (time = 1.7e12 + 100 x).
+chart::ChartFrame crosshairFrame() {
+    auto frame = priceLineFrame(0);
+    frame.context.raster.leftF = 1.7e12 / 1000 * 10;
+    frame.context.itemBounds = QRectF(0, 0, 100, 80);
+    return frame;
+}
+const ChartTextAtlas& crosshairAtlas() {
+    static ChartTextAtlas atlas = [] {
+        ChartTextAtlas out;
+        ChartTextAtlas::BuildParams params;
+        params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+        params.fontPx = 48; params.charset = " 0123456789.,:-";
+        out.build(params);
+        return out;
+    }();
+    return atlas;
+}
+struct CrosshairHarness {
+    PaneRenderSource panes;
+    chart::CrosshairLayer layer{panes};
+    std::unique_ptr<QSGNode> root{layer.createContainer()};
+    ChartTextRenderer text;
+    CrosshairHarness() { panes.timeText->publish(std::vector<TimeAxisText::Tick>{}, 0.25f); }
+    void draw(const chart::ChartFrame& frame) {
+        layer.sync(frame);
+        chart::LayerNodeContext context{nullptr, root.get(), text, crosshairAtlas(), crosshairAtlas().isBuilt()};
+        layer.updateNodes(frame, context);
+    }
+    double gate() const { return static_cast<QSGOpacityNode*>(root->firstChild())->opacity(); }
+    const QSGGeometry& mesh() const { return *layer.mesh()->geometry(); }
+    QString price() const { return layer.priceBadge().text(); }
+};
+// The bounds of quad `i` of a vertex-colour mesh.
+QRectF quadRect(const QSGGeometry& g, int i) {
+    const auto* v = g.vertexDataAsColoredPoint2D() + 6 * i;
+    float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
+    for (int k = 1; k < 6; ++k) {
+        x0 = std::min(x0, v[k].x); x1 = std::max(x1, v[k].x);
+        y0 = std::min(y0, v[k].y); y1 = std::max(y1, v[k].y);
+    }
+    return QRectF(QPointF(x0, y0), QPointF(x1, y1));
+}
+// One offscreen application per test, as the pane tests above make theirs.
+struct CrosshairApp {
+    int argc = 1;
+    char name[10] = "crosshair";
+    char* argv[2] = {name, nullptr};
+    bool offscreen = (qputenv("QT_QPA_PLATFORM", "offscreen"), true);
+    QGuiApplication app{argc, argv};
+};
+} // namespace
+
+TEST(CrosshairLayer, DashedGuidesAndThePriceBadgeSitOnThePointersPixelInTheDrawnCamera) {
+    CrosshairApp app;
+    ASSERT_TRUE(crosshairAtlas().isBuilt());
+    CrosshairHarness h;
+    ASSERT_TRUE(h.layer.enabled()) << "on by default";
+    h.layer.setPointer({true, 30.5, 41.2});
+    h.draw(crosshairFrame());
+    ASSERT_TRUE(h.layer.drawn().shown);
+    EXPECT_DOUBLE_EQ(h.gate(), 1);
+    // 4 px dashes every 7 px from the plot's corner: 15 across 100 px, 12 down 80 px.
+    ASSERT_EQ(h.mesh().vertexCount(), (15 + 12) * 6);
+    EXPECT_EQ(quadRect(h.mesh(), 0), QRectF(0, 41, 4, 1)) << "the row the pointer is on, one device px";
+    EXPECT_EQ(quadRect(h.mesh(), 14), QRectF(98, 41, 2, 1)) << "the last dash ends at the plot's right edge";
+    EXPECT_EQ(quadRect(h.mesh(), 15), QRectF(30, 0, 1, 4)) << "the column the pointer is on";
+    EXPECT_EQ(quadRect(h.mesh(), 26), QRectF(30, 77, 1, 3)) << "and ends at the price plot's bottom";
+    const auto* v = h.mesh().vertexDataAsColoredPoint2D();
+    EXPECT_EQ(v[0].a, 153) << "subtle: 60% of the dim text role";
+    EXPECT_EQ(v[0].r, uchar(theme::text3().red() * 0.6)) << "premultiplied";
+    // The price where the pointer is (not the row's): (200 - 41.2) / 2 = 79.4 at tick 1.
+    EXPECT_EQ(h.price(), "79");
+    const QRectF pill = h.layer.priceBadge().pill();
+    EXPECT_DOUBLE_EQ(pill.left(), 101) << "in the price axis column, right of the plot";
+    EXPECT_NEAR(pill.center().y(), 41.5, 0.5) << "centred on the horizontal guide";
+    // The time goes to the time-axis pane, centred on the vertical guide.
+    const auto& time = h.panes.crosshairTime;
+    EXPECT_TRUE(time.shown);
+    EXPECT_DOUBLE_EQ(time.x, 30.5);
+    EXPECT_DOUBLE_EQ(time.timeMs, 1.7e12 + 3050);
+    EXPECT_EQ(time.timeframeMs, 1000);
+}
+
+TEST(CrosshairLayer, AStillPointerReadsTheMovingCameraAndMovesTouchOnlyVertices) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.layer.setPointer({true, 30.5, 41.2});
+    auto frame = crosshairFrame();
+    h.draw(frame);
+    ASSERT_EQ(h.layer.meshBuilds(), 1u);
+    const auto writes = h.layer.vertexWrites();
+    frame.context.raster.topF += 20; // a price glide under the still pointer: +$10
+    frame.context.raster.leftF += 5; // and a half-column time pan
+    h.draw(frame);
+    EXPECT_EQ(h.price(), "89") << "the drawn camera's price, not the last pointer event's";
+    EXPECT_DOUBLE_EQ(h.panes.crosshairTime.timeMs, 1.7e12 + 3550);
+    EXPECT_EQ(h.layer.vertexWrites(), writes) << "the guides stay on the pointer: nothing rewritten";
+    const auto capacity = h.layer.priceBadge().capacityBytes();
+    for (int i = 0; i < 20; ++i) {
+        h.layer.setPointer({true, 10.0 + i, 5.0 + i * 3});
+        h.draw(frame);
+    }
+    EXPECT_EQ(h.layer.meshBuilds(), 1u) << "moves rewrite vertices, never rebuild the mesh";
+    EXPECT_EQ(h.layer.vertexWrites(), writes + 20);
+    EXPECT_EQ(h.layer.priceBadge().capacityBytes(), capacity) << "a moving readout allocates nothing";
+    EXPECT_EQ(quadRect(h.mesh(), 0).top(), 62);
+    frame.context.raster.widthDev = 140; // the plot resized
+    h.draw(frame);
+    EXPECT_EQ(h.layer.meshBuilds(), 2u);
+    EXPECT_EQ(h.mesh().vertexCount(), (20 + 12) * 6);
+}
+
+TEST(CrosshairLayer, LeavingDisablingOrLosingTheCameraLeavesNoStaleGuide) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    const auto shown = [&] {
+        h.layer.setPointer({true, 50, 40});
+        h.draw(crosshairFrame());
+        return h.layer.drawn().shown && h.gate() == 1 && h.layer.priceBadge().shown() && h.panes.crosshairTime.shown;
+    };
+    const auto hidden = [&] {
+        return !h.layer.drawn().shown && h.gate() == 0 && !h.layer.priceBadge().shown() && !h.panes.crosshairTime.shown;
+    };
+    ASSERT_TRUE(shown());
+    h.layer.setPointer({});
+    h.draw(crosshairFrame());
+    EXPECT_TRUE(hidden()) << "the pointer left";
+    ASSERT_TRUE(shown());
+    h.layer.setEnabled(false);
+    h.draw(crosshairFrame());
+    EXPECT_TRUE(hidden()) << "the arrow mode";
+    h.layer.setEnabled(true);
+    ASSERT_TRUE(shown());
+    auto lost = crosshairFrame();
+    lost.context.raster.valid = false;
+    h.draw(lost);
+    EXPECT_TRUE(hidden()) << "no drawn camera";
+    ASSERT_TRUE(shown());
+    auto shorter = crosshairFrame();
+    shorter.context.raster.heightDev = 30; // the CVD strip grew: y 40 is no longer the price plot
+    h.draw(shorter);
+    EXPECT_TRUE(hidden());
+}
+
+TEST(CrosshairLayer, ThePriceBadgeStaysWhollyInsideThePlotsHeightAtTheEdgesAndDpr) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    for (const double y : {0.0, 0.4, 79.9}) {
+        SCOPED_TRACE(y);
+        h.layer.setPointer({true, 50, y});
+        h.draw(crosshairFrame());
+        const QRectF pill = h.layer.priceBadge().pill();
+        ASSERT_TRUE(h.layer.priceBadge().shown());
+        EXPECT_GE(pill.top(), 0);
+        EXPECT_LE(pill.bottom(), 80);
+    }
+    auto hiDpi = crosshairFrame(); // the same 100 x 80 logical plot at 2x
+    auto& cam = hiDpi.context.raster;
+    cam.dpr = 2; cam.widthDev = 200; cam.heightDev = 160; cam.rowPxF = 4; cam.colPxF = 20; cam.topF = 400;
+    cam.leftF = 1.7e12 / 1000 * 20;
+    h.layer.setPointer({true, 30.5, 41.2});
+    h.draw(hiDpi);
+    EXPECT_EQ(h.layer.drawn().xDev, 61);
+    EXPECT_EQ(h.layer.drawn().yDev, 82);
+    EXPECT_EQ(quadRect(h.mesh(), 0), QRectF(0, 41, 4, 0.5)) << "one device pixel at 2x";
+    EXPECT_EQ(h.price(), "79") << "the same price as at 1x";
+    EXPECT_DOUBLE_EQ(h.panes.crosshairTime.x, 30.75) << "the device column's centre";
+    const QRectF pill = h.layer.priceBadge().pill();
+    EXPECT_DOUBLE_EQ(pill.top() * 2, std::round(pill.top() * 2)) << "on device pixels";
+}
+
+TEST(CrosshairLayer, ThePriceBadgeShowsTheSymbolsDisplayUnit) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    auto frame = crosshairFrame();
+    auto& cam = frame.context.raster;
+    cam.tick = 1e-8; cam.topF = 0.00000600 / 1e-8 * 2; // PEPE: $0.000006 at the top, 1e-8 rows of 2 px
+    h.layer.setFormat({sentinel::PriceDisplayUnit{6}});
+    h.layer.setPointer({true, 50, 40.2});
+    h.draw(frame);
+    EXPECT_EQ(h.price(), "5.80") << "x1M, the row's decimals, as the price axis shows it";
+}
+
+TEST(PaneFrames, TheTimeAxisDrawsTheCrosshairTimeCentredOnTheGuideAndHidesIt) {
+    CrosshairApp app;
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.,:-";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    provider.source->timeText->publish(std::vector<TimeAxisText::Tick>{}, .25f);
+    PaneTestItem item;
+    item.setParentItem(window.contentItem()); item.setKind(ChartPaneItem::TimeAxis);
+    item.setSize({400, 24});
+    item.setMappingProvider(&provider);
+    std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+    window.afterSynchronizing();
+    const auto pill = [&] { // the badge's subtree is the root's last child; its first, the pill
+        return quadRect(*static_cast<QSGGeometryNode*>(root->lastChild()->firstChild())->geometry(), 0);
+    };
+    EXPECT_TRUE(pill().isNull()) << "no pointer: no badge";
+    const auto draws = chart_panes::drawCount(root.get());
+    provider.source->crosshairTime = {true, 200, 1766068325987.0, 60000, 0};
+    window.afterSynchronizing();
+    EXPECT_EQ(chart_panes::drawCount(root.get()), draws + 1) << "a pointer move redraws the axis";
+    EXPECT_NEAR(pill().center().x(), 200, 0.5);
+    EXPECT_GT(pill().width(), 40) << "the measured text: 2025-12-18 14:32";
+    EXPECT_GE(pill().top(), 0);
+    EXPECT_LE(pill().bottom(), 24);
+    provider.source->crosshairTime.x = 399; // at the right edge: kept inside the plot
+    window.afterSynchronizing();
+    EXPECT_LE(pill().right(), 400);
+    provider.source->crosshairTime.x = 1;
+    window.afterSynchronizing();
+    EXPECT_GE(pill().left(), 0);
+    provider.source->crosshairTime = {};
+    window.afterSynchronizing();
+    EXPECT_TRUE(pill().isNull()) << "the pointer left: no stale badge";
+    item.setParentItem(nullptr);
+}
+
+namespace {
+struct CrosshairPorts final : chart::IChartEnvironment, chart::ITickOracle, chart::IHeatmapViewSink {
+    bool attached() const override { return false; }
+    chart::SurfaceFacts surface() const override { return {}; }
+    double drawnTick() const override { return 0; }
+    double priceScale() const override { return 0; }
+    bool priceScaleCurrent() const override { return false; }
+    chart::SpanLimits limits() const override { return {}; }
+    int64_t liveAnchorMs() const override { return 0; }
+    int64_t liveOpenEndMs() const override { return 0; }
+    int64_t oldestAvailableMs() const override { return 0; }
+    double recentMidPrice() const override { return 0; }
+    std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
+    int64_t predictTickUnits(const heatmap::gpu::ViewWindow&) const override { return 0; }
+    void setView(const heatmap::gpu::ViewWindow&, bool) override {}
+};
+// The chart item's input as UGR wires it: the router over a plain item and the layers.
+struct CrosshairInput {
+    QQuickWindow window;
+    QQuickItem item;
+    CrosshairPorts ports;
+    chart::PublishedFrame published;
+    chart::ChartViewController view{ports, ports, ports, published};
+    chart::ChartLayers layers;
+    chart::ChartLookSettings look{layers};
+    CrosshairInput() {
+        item.setParentItem(window.contentItem());
+        item.setSize({400, 300});
+        item.setAcceptHoverEvents(false); // as UGR sets it before init
+        layers.input = std::make_unique<chart::ChartInputRouter>(item, view, layers.drawings.mailbox, layers.crosshair);
+    }
+    bool hover(QEvent::Type type, QPointF at) {
+        QHoverEvent event(type, at, at, QPointF(-1, -1));
+        event.ignore();
+        return layers.input->route(&event) && event.isAccepted();
+    }
+    void mouse(QEvent::Type type, QPointF at, Qt::MouseButtons buttons) {
+        QMouseEvent event(type, at, at, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, buttons, Qt::NoModifier);
+        if (type == QEvent::MouseButtonPress) layers.input->mousePress(&event);
+        else if (type == QEvent::MouseMove) layers.input->mouseMove(&event);
+        else layers.input->mouseRelease(&event);
+    }
+    const chart::crosshair::Pointer& pointer() const { return layers.crosshair.pointer(); }
+    void setMode(bool crosshair) {
+        heatmap::HeatmapChartSettings settings;
+        settings.crosshair = crosshair;
+        look.setCrosshair(settings);
+    }
+};
+} // namespace
+
+TEST(CrosshairInput, OnByDefaultHoverAndDragsFeedTheGuidesAndLeavingHidesThem) {
+    CrosshairApp app;
+    CrosshairInput in;
+    EXPECT_TRUE(in.layers.crosshair.enabled());
+    EXPECT_TRUE(in.look.crosshair());
+    EXPECT_TRUE(in.item.acceptHoverEvents()) << "the router turns hover on over UGR's default";
+    EXPECT_EQ(in.item.cursor().shape(), Qt::CrossCursor);
+    EXPECT_FALSE(in.pointer().inside);
+    EXPECT_TRUE(in.hover(QEvent::HoverEnter, {120, 80})) << "taken: the chart keeps getting hover moves";
+    EXPECT_EQ(in.pointer(), (chart::crosshair::Pointer{true, 120, 80}));
+    in.hover(QEvent::HoverMove, {121.5, 82.25});
+    EXPECT_EQ(in.pointer(), (chart::crosshair::Pointer{true, 121.5, 82.25})) << "free: no snapping";
+    in.hover(QEvent::HoverMove, {420, 82}); // over the price axis
+    EXPECT_FALSE(in.pointer().inside);
+    in.hover(QEvent::HoverMove, {10, 10});
+    in.hover(QEvent::HoverLeave, {-1, -1});
+    EXPECT_FALSE(in.pointer().inside);
+    // A drag (pan or drawing) keeps the guides on the pointer; drawing is untouched. The press
+    // itself paints nothing (the hover before it placed the guides).
+    in.hover(QEvent::HoverMove, {50, 60});
+    in.mouse(QEvent::MouseButtonPress, {50, 60}, Qt::LeftButton);
+    EXPECT_EQ(in.pointer(), (chart::crosshair::Pointer{true, 50, 60}));
+    in.mouse(QEvent::MouseMove, {70, 65}, Qt::LeftButton);
+    EXPECT_EQ(in.pointer(), (chart::crosshair::Pointer{true, 70, 65}));
+    in.mouse(QEvent::MouseButtonRelease, {70, 65}, Qt::NoButton);
+    in.hover(QEvent::HoverMove, {30, 30});
+    ASSERT_TRUE(in.pointer().inside);
+    QEvent deactivate(QEvent::WindowDeactivate);
+    in.layers.input->route(&deactivate);
+    EXPECT_FALSE(in.pointer().inside) << "the window lost focus: no stale guides";
+    in.hover(QEvent::HoverMove, {30, 30});
+    QEvent hide(QEvent::Hide);
+    in.layers.input->route(&hide);
+    EXPECT_FALSE(in.pointer().inside);
+}
+
+TEST(CrosshairInput, TheArrowModeRestoresTheRegularPointerAndDropsTheGuidesAtOnce) {
+    CrosshairApp app;
+    CrosshairInput in;
+    in.hover(QEvent::HoverMove, {100, 100});
+    ASSERT_TRUE(in.pointer().inside);
+    in.setMode(false);
+    EXPECT_FALSE(in.look.crosshair());
+    EXPECT_FALSE(in.layers.crosshair.enabled());
+    EXPECT_FALSE(in.pointer().inside) << "applied immediately: the guides go with the mode";
+    EXPECT_FALSE(in.item.acceptHoverEvents()) << "the arrow takes no hover moves";
+    EXPECT_EQ(in.item.cursor().shape(), Qt::ArrowCursor);
+    EXPECT_FALSE(in.hover(QEvent::HoverMove, {110, 100})) << "the arrow leaves hover to Qt";
+    in.mouse(QEvent::MouseMove, {110, 100}, Qt::NoButton);
+    EXPECT_FALSE(in.pointer().inside);
+    in.setMode(true);
+    EXPECT_TRUE(in.item.acceptHoverEvents());
+    EXPECT_EQ(in.item.cursor().shape(), Qt::CrossCursor);
+    in.hover(QEvent::HoverMove, {110, 100});
+    EXPECT_TRUE(in.pointer().inside);
+}
+
+TEST(CrosshairInput, TheReadoutTakesTheSymbolsUnitAndTheChartZonesOffsetAtThePointer) {
+    CrosshairApp app;
+    CrosshairInput in;
+    auto& display = DisplayTime::instance();
+    ASSERT_TRUE(display.setZone("Asia/Kathmandu"));
+    in.view.session().setSymbol("PEPE-USD");
+    PriceUnits::instance().clearForTest();
+    in.layers.input->select("PEPE-USD");
+    in.view.viewPtr()->setViewport(1766068325000, 1766068925000, 1, 2);
+    in.hover(QEvent::HoverMove, {200, 100});
+    EXPECT_EQ(in.layers.crosshair.zone().offsetAt(1766068625000.0), 5 * 3600 + 45 * 60);
+    EXPECT_EQ(in.layers.crosshair.format().unit.exponent, 0) << "no price yet: plain";
+    PriceUnits::instance().observe("PEPE-USD", 0.00000504); // the unit decides: the still pointer re-reads it
+    EXPECT_EQ(in.layers.crosshair.format().unit.exponent, 6);
+    ASSERT_TRUE(display.setZone("UTC"));
+    EXPECT_EQ(in.layers.crosshair.zone().offsetAt(1766068625000.0), 0) << "a zone change reaches the still pointer";
+    PriceUnits::instance().clearForTest();
+}
+
+namespace {
+// A 400 x 300 px 1m chart whose column x = 200 reads `timeMs`.
+chart::ChartFrame zoneFrame(double timeMs) {
+    chart::ChartFrame frame;
+    auto& cam = frame.context.raster;
+    cam.valid = true; cam.dpr = 1; cam.widthDev = 400; cam.heightDev = 300;
+    cam.tfMs = 60000; cam.colPxF = 10; cam.tick = 1; cam.rowPxF = 2; cam.topF = 400;
+    cam.leftF = timeMs * 10 / 60000 - 200;
+    frame.context.itemBounds = QRectF(0, 0, 400, 300);
+    frame.context.time.activeTimeframeMs = 60000;
+    return frame;
+}
+std::string readout(const PaneRenderSource& panes) {
+    char text[chart::crosshair::kTextCap];
+    const auto& r = panes.crosshairTime;
+    return {text, size_t(chart::crosshair::formatTime(r.timeMs, r.timeframeMs, r.offsetSeconds, text))};
+}
+} // namespace
+
+// The pointer never moves: the drawn camera glides across New York's daylight-saving
+// changes, and the time readout's wall clock follows each change both ways.
+TEST(CrosshairInput, AStillPointerReadsTheRightWallClockAcrossDaylightSavingBothWays) {
+    CrosshairApp app;
+    CrosshairInput in;
+    ASSERT_TRUE(DisplayTime::instance().setZone("America/New_York"));
+    constexpr double spring = 1772953200000.0; // 2026-03-08 07:00 UTC: 02:00 EST -> 03:00 EDT
+    constexpr double fall = 1793512800000.0;   // 2026-11-01 06:00 UTC: 02:00 EDT -> 01:00 EST
+    constexpr double tenMin = 600000;
+    in.view.viewPtr()->setViewport(qint64(spring - 3600000), qint64(spring + 3600000), 1, 2);
+    in.hover(QEvent::HoverMove, {200, 100}); // the only pointer event
+    auto& layer = in.layers.crosshair;
+    const auto at = [&](double timeMs) { layer.sync(zoneFrame(timeMs)); return readout(*in.layers.panes); };
+    EXPECT_EQ(at(spring - tenMin), "2026-03-08 01:50");
+    EXPECT_EQ(at(spring + tenMin), "2026-03-08 03:10") << "forward into EDT";
+    EXPECT_EQ(at(spring - tenMin), "2026-03-08 01:50") << "and back into EST";
+    // A timeframe switch or follow moves the window far under the still pointer.
+    in.view.viewPtr()->setViewport(qint64(fall - 3600000), qint64(fall + 3600000), 1, 2);
+    EXPECT_EQ(at(fall - tenMin), "2026-11-01 01:50") << "EDT";
+    EXPECT_EQ(at(fall + tenMin), "2026-11-01 01:10") << "EST: the repeated hour";
+    EXPECT_EQ(at(fall - tenMin), "2026-11-01 01:50");
+    ASSERT_TRUE(DisplayTime::instance().setZone("local"));
+}
+
+TEST(CrosshairLayer, AFinePriceWiderThanTheAxisExtendsInwardAndStaysAboveTheUnitTag) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.panes.timeText->setPriceColumn(30); // a narrow price axis
+    auto frame = crosshairFrame();
+    frame.context.raster.tick = 1e-4; // price = (200 - y) * 0.5e-4, four decimals
+    h.layer.setPointer({true, 50, 41.2});
+    h.draw(frame);
+    EXPECT_EQ(h.price(), "0.0079") << "every digit";
+    QRectF pill = h.layer.priceBadge().pill();
+    EXPECT_GT(pill.width(), 30);
+    EXPECT_LE(pill.right(), 100 + 30) << "inside the window: the badge grows over the plot";
+    // A scaled symbol (x1M): the unit tag holds the axis' bottom.
+    auto pepe = crosshairFrame();
+    pepe.context.raster.tick = 1e-8;
+    pepe.context.raster.topF = 0.00000600 / 1e-8 * 2;
+    h.layer.setFormat({sentinel::PriceDisplayUnit{6}});
+    h.layer.setPointer({true, 50, 79.9});
+    h.draw(pepe);
+    pill = h.layer.priceBadge().pill();
+    ASSERT_TRUE(h.layer.priceBadge().shown());
+    EXPECT_LE(pill.bottom(), 80 - chart::CrosshairLayer::kUnitTagReservePx);
+    h.layer.setFormat({});
+    h.draw(pepe);
+    EXPECT_GT(h.layer.priceBadge().pill().bottom(), 80 - chart::CrosshairLayer::kUnitTagReservePx) << "plain: to the bottom";
+}
+
+TEST(PaneFrames, ANarrowTimeAxisShowsTheTimeWithoutTheDate) {
+    CrosshairApp app;
+    QQuickWindow window;
+    PaneProvider provider;
+    provider.source->mapping = footprintFrame();
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 48; params.charset = " 0123456789.,:-";
+    ASSERT_TRUE(provider.source->atlas.build(params));
+    provider.source->timeText->publish(std::vector<TimeAxisText::Tick>{}, .25f);
+    PaneTestItem item;
+    item.setParentItem(window.contentItem()); item.setKind(ChartPaneItem::TimeAxis);
+    item.setSize({90, 24});
+    item.setMappingProvider(&provider);
+    std::unique_ptr<QSGNode> root(item.updatePaintNode(nullptr, nullptr));
+    provider.source->crosshairTime = {true, 45, 1766068325987.0, 60000, 0};
+    window.afterSynchronizing();
+    const QRectF pill = quadRect(*static_cast<QSGGeometryNode*>(root->lastChild()->firstChild())->geometry(), 0);
+    ASSERT_FALSE(pill.isNull());
+    EXPECT_GE(pill.left(), 0);
+    EXPECT_LE(pill.right(), 90) << "every character inside the clipped pane";
+    EXPECT_LT(pill.width(), 60) << "14:32, not 2025-12-18 14:32";
+    item.setParentItem(nullptr);
+}
+
+// A five-year New York 1D chart (1,826 bars, inside the surface's column limit) holds every
+// daylight-saving change, so its last December reads the right date; repeated pointer
+// moves inside the covered window build the table once.
+TEST(CrosshairInput, AFiveYearWindowKeepsEveryZoneChangeAndBuildsItsTableOnce) {
+    CrosshairApp app;
+    CrosshairInput in;
+    ASSERT_TRUE(DisplayTime::instance().setZone("America/New_York"));
+    constexpr qint64 jan2021 = 1609459200000, jan2026 = 1767225600000;
+    in.view.viewPtr()->setViewport(jan2021, jan2026, 1, 2);
+    const auto [start, end] = in.view.viewPtr()->displayedTimeWindow();
+    ASSERT_LE(start, jan2021);
+    ASSERT_GE(end, jan2026);
+    in.hover(QEvent::HoverMove, {200, 100});
+    auto& layer = in.layers.crosshair;
+    const auto builds = layer.zone().builds;
+    for (int i = 0; i < 20; ++i) in.hover(QEvent::HoverMove, {200.0 + i, 100.0 + i});
+    in.view.viewPtr()->setViewport(jan2021 + 86400000, jan2026 + 86400000, 1, 2); // a one-day pan
+    in.hover(QEvent::HoverMove, {200, 100}); // back on the column the frames below read
+    EXPECT_EQ(layer.zone().builds, builds) << "the cover holds: no transition queries";
+    const auto at = [&](double timeMs) { layer.sync(zoneFrame(timeMs)); return readout(*in.layers.panes); };
+    EXPECT_EQ(at(1765513800000.0), "2025-12-11 23:30") << "2025-12-12 04:30 UTC is still Dec 11 in EST";
+    constexpr double lastChange = 1762063200000.0; // 2025-11-02 06:00 UTC: 02:00 EDT -> 01:00 EST
+    EXPECT_EQ(at(lastChange - 600000), "2025-11-02 01:50") << "EDT";
+    EXPECT_EQ(at(lastChange + 600000), "2025-11-02 01:10") << "EST";
+    EXPECT_EQ(at(1615705200000.0 - 600000), "2021-03-14 01:50") << "the window's first change, EST";
+    EXPECT_EQ(at(1615705200000.0 + 600000), "2021-03-14 03:10") << "EDT";
+    ASSERT_TRUE(DisplayTime::instance().setZone("local"));
 }

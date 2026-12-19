@@ -1,6 +1,7 @@
 #pragma once
 #include "chart/feeds/CvdState.hpp"
 #include "chart/core/ChartFrame.hpp"
+#include "chart/core/Crosshair.hpp"
 #include "ChartTextAtlas.hpp"
 #include "TimeAxisText.hpp"
 
@@ -12,6 +13,7 @@ struct PaneRenderSource {
     std::shared_ptr<chart::CvdState> cvd = std::make_shared<chart::CvdState>();
     ChartTextAtlas atlas;
     std::shared_ptr<TimeAxisText> timeText = std::make_shared<TimeAxisText>();
+    chart::crosshair::TimeReadout crosshairTime; // the time-axis pane's crosshair badge
 };
 
 // Keep the published horizontal camera byte-for-byte, including fractional glide

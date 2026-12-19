@@ -102,6 +102,13 @@ void ChartLookSettings::setPriceLine(const heatmap::HeatmapChartSettings& settin
 
 bool ChartLookSettings::showPriceLine() const { return layers_.priceLine.enabled(); }
 
+void ChartLookSettings::setCrosshair(const heatmap::HeatmapChartSettings& settings) {
+    if (!layers_.input || layers_.input->crosshair() == settings.crosshair) return;
+    layers_.input->setCrosshair(settings.crosshair);
+}
+
+bool ChartLookSettings::crosshair() const { return layers_.crosshair.enabled(); }
+
 void ChartLookSettings::applyTpoConfig(const ClientTpoConfig& config) {
     tpoConfigTheme_ = tpo::parseTheme(config.theme, tpo::Theme::Rainbow);
     const auto saved = tpoStore_ ? tpoStore_->load() : std::nullopt;

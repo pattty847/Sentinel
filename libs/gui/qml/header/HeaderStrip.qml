@@ -20,6 +20,7 @@ Item {
     property string tickWarning: ""          // the veiled tick: a warn mark on the Heatmap chevron
     property bool chartAttached: true
     property bool fullscreen: false
+    property bool crosshair: true            // the pointer mode: crosshair, or the regular arrow
     // Tooltips the owner supplies (live state); fixed ones are written below.
     property string symbolTip
     property string candlesMenuTip
@@ -47,6 +48,7 @@ Item {
     signal heatmapToggled(bool on)
     signal footprintToggled(bool on)
     signal profilesToggled(bool on)
+    signal pointerSelected(bool crosshair)   // the pointer toggle: true the crosshair, false the arrow
     // A layer chevron: "candles", "heatmap", "footprint" or "profile" (MP), under `anchor`.
     signal layerMenuRequested(string layer, Item anchor)
     signal layoutsRequested(Item anchor)
@@ -75,7 +77,7 @@ Item {
     readonly property real avail: width - 2 * HeaderTokens.sidePad - actions.width - 2 * HeaderTokens.groupGap
     // A hidden row measures 0 (its children are not visible), so the fit measures the
     // always-shown copies in `rulers`; otherwise the fit flips back and forth at some widths.
-    readonly property real needBase: symbolSlot.width + div.width * 2 + layers.width + rulerTfOne.width
+    readonly property real needBase: symbolSlot.width + div.width * 2 + pointerSlot.width + layers.width + rulerTfOne.width
     readonly property var tfFavourites: timeframes.filter(ms => ms === timeframeMs || [60000, 300000, 900000, 3600000].indexOf(ms) >= 0)
     readonly property bool showTfAll: needBase + rulerTfAll.width - rulerTfOne.width <= avail
     readonly property bool showTfSome: !showTfAll && needBase + rulerTfSome.width - rulerTfOne.width <= avail
@@ -192,6 +194,26 @@ Item {
                 }
             }
             HDivider {}
+            // The pointer (the chart setting Crosshair): one toggle left of the layers. Its icon
+            // is the active mode; each click switches to the other one.
+            Item {
+                id: pointerSlot
+                width: pointerToggle.width + HeaderTokens.gap   // the layers' own spacing
+                height: HeaderTokens.controlH
+                HButton {
+                    id: pointerToggle
+                    objectName: "headerPointer"
+                    segment: true
+                    enabled: root.chartAttached
+                    layerIcon: root.crosshair ? "crosshair" : "arrow"
+                    tip: root.crosshair ? "Crosshair pointer: click for the regular arrow"
+                                        : "Arrow pointer: click for the crosshair"
+                    accessibleName: root.crosshair ? "Pointer: crosshair, activate for the arrow"
+                                                   : "Pointer: arrow, activate for the crosshair"
+                    forceState: root.labForce.pointer || ""
+                    onClicked: root.pointerSelected(!root.crosshair)
+                }
+            }
             // Each layer: its icon (the owner's SVG; click toggles the layer) and a text-free
             // chevron right after it that opens the layer's options, live while the layer is off.
             // The old words are the tooltips and accessible names.

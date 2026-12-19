@@ -62,6 +62,8 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString footprintMenuTip READ footprintMenuTip NOTIFY optionsChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
+    // The pointer mode: true the crosshair, false the regular arrow (the crosshair setting).
+    Q_PROPERTY(bool crosshair READ crosshair NOTIFY crosshairChanged)
 public:
     using TickSelectorState = chartheader::TickSelectorState;
     using ModeState = chartheader::ModeState;
@@ -204,6 +206,11 @@ public:
     void setFullscreen(bool fullscreen);
     Q_INVOKABLE void toggleFullscreen();
     Q_INVOKABLE void requestScreenshot();
+    // ---- pointer mode
+    bool crosshair() const { return m_crosshair; }
+    void setCrosshair(bool on); // owner state, no intent signal
+    // The pointer toggle asks for the crosshair (true) or the arrow (false); ignored without a chart.
+    Q_INVOKABLE void selectPointer(bool crosshair);
 
     // ---- menus
     QMenu *chartMenu() const { return m_chartMenu; }
@@ -252,6 +259,7 @@ signals:
     void liquidityRangeSettingsRequested();
     void fullscreenToggled();
     void screenshotRequested();
+    void crosshairSelected(bool crosshair);
     void tickPresetRequested(qint64 units); // user picked a preset (locks Manual)
     void liquidityRangeEdited(double low, double high, bool final);
     void liquidityDragAborted();
@@ -270,6 +278,7 @@ signals:
     void profilesChanged();
     void optionsChanged(); // a heatmap or footprint option, the tick or the range: the menu tooltips
     void fullscreenChanged();
+    void crosshairChanged();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -317,6 +326,7 @@ private:
     std::pair<double, double> m_dragStart; // the range at the drag's press (a detach restores it)
     QString m_baseAsset = QStringLiteral("BTC");
     bool m_fullscreen = false;
+    bool m_crosshair = true;
 
     QMenu *m_chartMenu = nullptr;
     QMenu *m_profileMenu = nullptr;
