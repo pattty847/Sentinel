@@ -69,24 +69,24 @@ std::optional<PaletteGradients> presetGradients(std::string_view name) {
     if (name == "Electric") // cyan bids, orange asks
         return PaletteGradients{{{0.0f, 0, 0, 0}, {0.3f, 0, 30, 60}, {0.7f, 0, 180, 220}, {1.0f, 0, 255, 255}},
                                 {{0.0f, 0, 0, 0}, {0.3f, 60, 20, 0}, {0.7f, 220, 120, 0}, {1.0f, 255, 200, 0}},
-                                2.0f};
+                                2.0f, true};
     if (name == "Fire") // dark red -> orange -> yellow asks; subtle blue bids
         return PaletteGradients{{{0.0f, 0, 0, 0}, {0.5f, 20, 40, 80}, {1.0f, 60, 120, 200}},
                                 {{0.0f, 0, 0, 0}, {0.3f, 80, 0, 0}, {0.6f, 200, 60, 0}, {0.85f, 255, 140, 0},
                                  {1.0f, 255, 255, 0}},
-                                1.8f};
+                                1.8f, true};
     if (name == "Ocean") // deep blue -> teal bids; green asks
         return PaletteGradients{{{0.0f, 0, 0, 0}, {0.3f, 0, 20, 80}, {0.7f, 0, 100, 180}, {1.0f, 0, 220, 255}},
                                 {{0.0f, 0, 0, 0}, {0.4f, 0, 60, 40}, {0.8f, 0, 180, 100}, {1.0f, 0, 255, 160}},
-                                2.2f};
+                                2.2f, true};
     if (name == "Monochrome") // white bids, grey asks
         return PaletteGradients{{{0.0f, 0, 0, 0}, {0.5f, 80, 80, 80}, {1.0f, 220, 220, 220}},
                                 {{0.0f, 0, 0, 0}, {0.5f, 50, 50, 50}, {1.0f, 140, 140, 140}},
-                                2.0f};
+                                2.0f, true};
     if (name == "Matrix") // green only
         return PaletteGradients{{{0.0f, 0, 0, 0}, {0.4f, 0, 40, 0}, {1.0f, 0, 255, 0}},
                                 {{0.0f, 0, 0, 0}, {0.4f, 0, 20, 0}, {1.0f, 0, 180, 0}},
-                                1.6f};
+                                1.6f, true};
     return std::nullopt;
 }
 
@@ -109,11 +109,21 @@ PaletteTexels paletteTexels(const PaletteGradients &gradients) {
         const float localT = isAsk ? (t - 0.5f) * 2.0f : t * 2.0f;
         const float x = std::clamp(localT, 0.0f, 1.0f);
         const float curve = std::pow(x, gamma);
-        const Rgb c = interpolate(isAsk ? gradients.ask : gradients.bid, curve);
+        const auto &stops = isAsk ? gradients.ask : gradients.bid;
+        Rgb c;
+        uint8_t alpha = 255;
+        if (gradients.fadeFromTransparent && stops.size() >= 2 && curve < stops[1].position) {
+            // Keep straight RGB constant so premultiplication applies the fade only once.
+            const auto &first = stops[1];
+            c = {first.r, first.g, first.b};
+            alpha = uint8_t(std::lround(255.0f * curve / first.position));
+        } else {
+            c = interpolate(stops, curve);
+        }
         out[size_t(i) * 4 + 0] = uint8_t(std::clamp(c.r, 0, 255));
         out[size_t(i) * 4 + 1] = uint8_t(std::clamp(c.g, 0, 255));
         out[size_t(i) * 4 + 2] = uint8_t(std::clamp(c.b, 0, 255));
-        out[size_t(i) * 4 + 3] = 255;
+        out[size_t(i) * 4 + 3] = alpha;
     }
     return out;
 }

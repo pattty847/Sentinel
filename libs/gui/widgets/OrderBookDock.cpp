@@ -41,8 +41,7 @@ public:
     int contentWidth(int section) const { return sectionSizeFromContents(section).width(); }
 };
 
-// Bars use the upper part of each side's palette ramp: its low end is black,
-// which would vanish on the dark ladder.
+// Bars use the opaque part of each side's ramp, above the heatmap's transparent fade.
 constexpr double RampStart = 0.55;
 const std::array<QColor, heatmap::gpu::kPaletteWidth>& paletteRamp()
 {
