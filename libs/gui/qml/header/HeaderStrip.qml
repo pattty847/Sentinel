@@ -48,7 +48,7 @@ Item {
     signal heatmapToggled(bool on)
     signal footprintToggled(bool on)
     signal profilesToggled(bool on)
-    signal pointerSelected(bool crosshair)   // a pointer button: true the crosshair, false the arrow
+    signal pointerSelected(bool crosshair)   // the pointer toggle: true the crosshair, false the arrow
     // A layer chevron: "candles", "heatmap", "footprint" or "profile" (MP), under `anchor`.
     signal layerMenuRequested(string layer, Item anchor)
     signal layoutsRequested(Item anchor)
@@ -77,7 +77,7 @@ Item {
     readonly property real avail: width - 2 * HeaderTokens.sidePad - actions.width - 2 * HeaderTokens.groupGap
     // A hidden row measures 0 (its children are not visible), so the fit measures the
     // always-shown copies in `rulers`; otherwise the fit flips back and forth at some widths.
-    readonly property real needBase: symbolSlot.width + div.width * 3 + layers.width + pointers.width + rulerTfOne.width
+    readonly property real needBase: symbolSlot.width + div.width * 2 + pointerSlot.width + layers.width + rulerTfOne.width
     readonly property var tfFavourites: timeframes.filter(ms => ms === timeframeMs || [60000, 300000, 900000, 3600000].indexOf(ms) >= 0)
     readonly property bool showTfAll: needBase + rulerTfAll.width - rulerTfOne.width <= avail
     readonly property bool showTfSome: !showTfAll && needBase + rulerTfSome.width - rulerTfOne.width <= avail
@@ -194,6 +194,26 @@ Item {
                 }
             }
             HDivider {}
+            // The pointer (the chart setting Crosshair): one toggle left of the layers. Its icon
+            // is the active mode; each click switches to the other one.
+            Item {
+                id: pointerSlot
+                width: pointerToggle.width + HeaderTokens.gap   // the layers' own spacing
+                height: HeaderTokens.controlH
+                HButton {
+                    id: pointerToggle
+                    objectName: "headerPointer"
+                    segment: true
+                    enabled: root.chartAttached
+                    layerIcon: root.crosshair ? "crosshair" : "arrow"
+                    tip: root.crosshair ? "Crosshair pointer: click for the regular arrow"
+                                        : "Arrow pointer: click for the crosshair"
+                    accessibleName: root.crosshair ? "Pointer: crosshair, activate for the arrow"
+                                                   : "Pointer: arrow, activate for the crosshair"
+                    forceState: root.labForce.pointer || ""
+                    onClicked: root.pointerSelected(!root.crosshair)
+                }
+            }
             // Each layer: its icon (the owner's SVG; click toggles the layer) and a text-free
             // chevron right after it that opens the layer's options, live while the layer is off.
             // The old words are the tooltips and accessible names.
@@ -254,15 +274,6 @@ Item {
                 accessibleName: "Chart timeframe"
                 text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true
                 onClicked: root.timeframeMenuRequested(this)
-            }
-            HDivider {}
-            // The pointer: one choice of two (the teal mark), the chart setting Crosshair.
-            Row {
-                id: pointers
-                spacing: HeaderTokens.gap
-                enabled: root.chartAttached
-                HButton { objectName: "headerCrosshair"; segment: true; flat: true; layerIcon: "crosshair"; tip: "Crosshair: guides with price and time"; accessibleName: "Crosshair pointer"; checked: root.crosshair; forceState: root.labForce.crosshair || ""; onClicked: root.pointerSelected(true) }
-                HButton { objectName: "headerArrow"; segment: true; flat: true; layerIcon: "arrow"; tip: "Arrow: the regular pointer"; accessibleName: "Arrow pointer"; checked: !root.crosshair; forceState: root.labForce.arrow || ""; onClicked: root.pointerSelected(false) }
             }
         }
     }

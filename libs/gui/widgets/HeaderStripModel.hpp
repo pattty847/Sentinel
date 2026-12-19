@@ -209,7 +209,7 @@ public:
     // ---- pointer mode
     bool crosshair() const { return m_crosshair; }
     void setCrosshair(bool on); // owner state, no intent signal
-    // A pointer button: the crosshair (true) or the arrow (false); ignored without a chart.
+    // The pointer toggle asks for the crosshair (true) or the arrow (false); ignored without a chart.
     Q_INVOKABLE void selectPointer(bool crosshair);
 
     // ---- menus

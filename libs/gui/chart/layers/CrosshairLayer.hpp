@@ -1,5 +1,5 @@
 #pragma once
-// The chart crosshair (Settings > Chart > Crosshair, the header's pointer buttons): thin
+// The chart crosshair (Settings > Chart > Crosshair, the header's pointer toggle): thin
 // dashed guides through the free pointer across the price plot, one horizontal and one
 // vertical, each one device pixel wide, and the price the pointer reads on the price
 // axis. The time it reads goes to the time-axis pane (PaneRenderSource::crosshairTime),

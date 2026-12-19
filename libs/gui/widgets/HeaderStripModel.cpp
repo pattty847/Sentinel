@@ -484,7 +484,7 @@ void HeaderStripModel::requestScreenshot() {
     if (m_chartAttached) emit screenshotRequested();
 }
 
-// The pointer mode: the crosshair and arrow buttons, one choice (the crosshair setting).
+// The pointer mode: the header's pointer toggle (the crosshair setting).
 void HeaderStripModel::setCrosshair(bool on) {
     if (m_crosshair == on) return;
     m_crosshair = on;

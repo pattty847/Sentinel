@@ -631,7 +631,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     m_crosshair = new QCheckBox("Crosshair", page);
     m_crosshair->setObjectName("crosshair");
     m_crosshair->setToolTip("Follow the pointer with thin dashed guides and show its price and time on the axes. "
-                            "Off: the regular arrow. Also the header's crosshair and arrow buttons.");
+                            "Off: the regular arrow. Also the header's pointer toggle.");
     form->addRow("Pointer", m_crosshair);
     connect(m_crosshair, &QCheckBox::toggled, this, [this](bool on) { apply({{"crosshair", on}}); });
     m_bubblePlacement = new QComboBox(page);

@@ -3081,8 +3081,8 @@ TEST(PriceLineControls, ToggleDefaultsOnAndRoundTripsThroughStoreDialogApiAndLay
     EXPECT_TRUE(renderer.candles()->showPriceLine());
 }
 
-// The pointer mode is one saved boolean (crosshair, default on): the header's crosshair and
-// arrow buttons, Settings > Chart > Crosshair and the Agent API all write it, and the chart's
+// The pointer mode is one saved boolean (crosshair, default on): the header's pointer
+// toggle, Settings > Chart > Crosshair and the Agent API all write it, and the chart's
 // input (hover, cursor, guides) follows at once, without a restart.
 TEST(CrosshairControls, OneSettingDefaultsOnAndRoundTripsThroughHeaderDialogApiStoreAndChart) {
     TempStore t;
@@ -3107,10 +3107,10 @@ TEST(CrosshairControls, OneSettingDefaultsOnAndRoundTripsThroughHeaderDialogApiS
     };
     EXPECT_TRUE(heatmap::HeatmapChartSettings{}.crosshair);
     chartIs(true);
-    header.selectPointer(false); // the arrow button
+    header.selectPointer(false); // the toggle, to the arrow
     chartIs(false);
     EXPECT_FALSE(t.reload().crosshair) << "saved";
-    header.selectPointer(true); // the crosshair button
+    header.selectPointer(true); // the toggle, back to the crosshair
     chartIs(true);
     EXPECT_TRUE(t.reload().crosshair);
     check->setChecked(false);
