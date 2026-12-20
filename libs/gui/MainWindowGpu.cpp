@@ -33,6 +33,7 @@
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include "mainwindow/HeatmapChartControls.hpp"
 #include "widgets/WatchlistDock.hpp"
+#include "widgets/PortfolioDock.hpp"
 #include "widgets/StockChartDock.hpp"
 #include "widgets/OrderBookDock.hpp"
 #include "widgets/PaperTradingDock.hpp"
@@ -316,6 +317,11 @@ void MainWindowGPU::setupUI() {
     m_secDock = docks.secDock;
     m_copenetDock = docks.copenetDock;
     m_watchlistDock = docks.watchlistDock;
+    auto* portfolioDock = new PortfolioDock(portfolio::demo(), this);
+    m_portfolioDock = portfolioDock;
+    addDockWidget(Qt::RightDockWidgetArea, portfolioDock);
+    portfolioDock->hide();
+    connect(portfolioDock, &PortfolioDock::symbolSelected, this, &MainWindowGPU::onAssetSymbolSelected);
     m_stockChartDock = docks.stockChartDock;
     m_orderBookDock = docks.orderBookDock;
     m_paperTradingDock = new PaperTradingDock(this);
@@ -745,6 +751,7 @@ void MainWindowGPU::setupMenuBar() {
     docks.secDock = m_secDock;
     docks.copenetDock = m_copenetDock;
     docks.watchlistDock = m_watchlistDock;
+    docks.portfolioDock = m_portfolioDock;
     docks.stockChartDock = m_stockChartDock;
     docks.orderBookDock = m_orderBookDock;
     docks.paperTradingDock = m_paperTradingDock;
@@ -978,6 +985,7 @@ LayoutOrchestrator::DockWidgets MainWindowGPU::getDockWidgets() const {
     docks.secDock = m_secDock;
     docks.copenetDock = m_copenetDock;
     docks.watchlistDock = m_watchlistDock;
+    docks.portfolioDock = m_portfolioDock;
     docks.stockChartDock = m_stockChartDock;
     docks.orderBookDock = m_orderBookDock;
     docks.paperTradingDock = m_paperTradingDock;

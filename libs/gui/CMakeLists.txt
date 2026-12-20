@@ -222,6 +222,8 @@ set(WIDGET_SOURCES
     "widgets/QuickTabChain.cpp"
     "widgets/LiquidityRangeSlider.cpp"
     "widgets/WatchlistDock.cpp"
+    "widgets/PortfolioDock.cpp"
+    "widgets/PortfolioModel.cpp"
     "widgets/StockChartDock.cpp"
     "widgets/ResearchProcess.cpp"
     "widgets/ResearchProcess.hpp"

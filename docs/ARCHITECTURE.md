@@ -111,6 +111,15 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
+### Portfolio demo
+
+View → Portfolio opens a native dock tabbed beside Watchlist in the default layout.
+Each instance owns a single synthetic USD sample and in-memory decision notes.
+Amounts, share counts and notes start hidden. The preview selector simulates data
+availability locally. Only explicit position activation sends a stock selection
+through the Watchlist handler. Chart quotes never update the sample. Layouts
+store the dock geometry and visibility only.
+
 ### Equity candles
 
 1. The search field and watchlist resolve typed instrument keys. A bare BTC or ETH

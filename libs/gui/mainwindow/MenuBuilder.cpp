@@ -45,6 +45,7 @@ void MenuBuilder::buildViewMenu(const DockWidgets& docks, const Callbacks& callb
     if (docks.watchlistDock) {
         m_viewMenu->addAction(docks.watchlistDock->toggleViewAction());
     }
+    if (docks.portfolioDock) m_viewMenu->addAction(docks.portfolioDock->toggleViewAction());
     if (docks.copenetDock) {
         m_viewMenu->addAction(docks.copenetDock->toggleViewAction());
     }
