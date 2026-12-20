@@ -704,7 +704,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     candleForm->addRow("Volume", m_showVolumeBars);
     candleForm->addRow("Volume band height", m_volumeBandPercent);
     candleForm->addRow("Volume opacity", m_volumeOpacity);
-    describe(candleForm, m_showVolumeBars, "Show candle volume at the bottom of the price pane. Hidden when candles are hidden.");
+    describe(candleForm, m_showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden.");
     describe(candleForm, m_volumeBandPercent, "Share of the price pane for volume (10-40%). The largest visible volume fills the band.");
     describe(candleForm, m_volumeOpacity, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
     connect(m_showVolumeBars, &QCheckBox::toggled, this, [this](bool on) { apply({{"showVolumeBars", on}}); });
