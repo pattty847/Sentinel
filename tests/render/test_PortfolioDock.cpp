@@ -105,6 +105,10 @@ TEST(Portfolio, ResponsiveAndPrivate) {
     auto* scroll = dock.findChild<QScrollArea*>();
     EXPECT_GT(scroll->verticalScrollBar()->maximum(), 0);
     EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+    scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+    dock.resize(551, 280);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(table->isColumnHidden(Shares));
     EXPECT_TRUE(picks.isEmpty());
 }
 
@@ -119,11 +123,18 @@ TEST(Portfolio, ExplicitSelectionAndVolatileEdits) {
     auto* editor = dock.findChild<QPlainTextEdit*>();
     auto* state = dock.findChild<QComboBox*>();
     QSignalSpy picks(&dock, &PortfolioDock::symbolSelected);
+    dock.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&dock));
     QShortcut chart(QKeySequence("Ctrl+R"), &dock);
     QSignalSpy shortcuts(&chart, &QShortcut::activated);
     button(dock, "Show $")->click();
     button(dock, "Edit note")->click();
-    EXPECT_TRUE(editor->hasFocus());
+    ASSERT_TRUE(QTest::qWaitFor([&] { return editor->hasFocus(); }));
+    for (auto key : {Qt::Key_Q, Qt::Key_W}) {
+        QKeyEvent overrideEvent(QEvent::ShortcutOverride, key, Qt::ControlModifier);
+        QApplication::sendEvent(editor, &overrideEvent);
+        EXPECT_FALSE(overrideEvent.isAccepted());
+    }
     editor->setPlainText(QString(510, 'x'));
     EXPECT_EQ(editor->toPlainText().size(), 500);
     editor->selectAll();
@@ -175,6 +186,32 @@ TEST(Portfolio, ExplicitSelectionAndVolatileEdits) {
     EXPECT_FALSE(fresh.findChild<QPlainTextEdit*>()->toPlainText().contains("journal"));
 }
 
+TEST(Portfolio, DragAndRightClickKeepInspectorAligned) {
+    PortfolioDock dock(demo());
+    dock.resize(728, 660);
+    QSignalSpy picks(&dock, &PortfolioDock::symbolSelected);
+    dock.show();
+    QCoreApplication::processEvents();
+    auto* table = dock.findChild<QTableView*>();
+    auto point = [&](int row) { return table->visualRect(table->model()->index(row, Holding)).center(); };
+    QTest::mousePress(table->viewport(), Qt::LeftButton, {}, point(0));
+    QTest::mouseMove(table->viewport(), point(1));
+    QTest::mouseRelease(table->viewport(), Qt::LeftButton, {}, point(1));
+    auto check = [&] {
+        const auto idx = table->currentIndex();
+        EXPECT_TRUE(table->selectionModel()->isSelected(idx));
+        bool aligned = false;
+        for (auto* label : dock.findChildren<QLabel*>())
+            aligned |= label->text() == idx.data().toString().section('\n', 0, 0) + " · Decision note";
+        EXPECT_TRUE(aligned);
+    };
+    check();
+    const int before = picks.size();
+    QTest::mouseClick(table->viewport(), Qt::RightButton, {}, point(4));
+    check();
+    EXPECT_EQ(picks.size(), before);
+}
+
 TEST(Portfolio, ViewMenuAndLayoutRestore) {
     QMainWindow window;
     QDockWidget anchor("Watchlist", &window);
@@ -198,12 +235,18 @@ TEST(Portfolio, ViewMenuAndLayoutRestore) {
     EXPECT_TRUE(window.menuBar()->actions().first()->menu()->actions().contains(dock.toggleViewAction()));
     dock.toggleViewAction()->trigger();
     ASSERT_TRUE(dock.isVisible());
-    window.tabifyDockWidget(&anchor, &dock);
+    EXPECT_TRUE(window.tabifiedDockWidgets(&anchor).contains(&dock));
     layout.saveLayout("tabbed");
     dock.hide();
     ASSERT_TRUE(layout.restoreLayout(docks, "tabbed"));
     EXPECT_TRUE(window.tabifiedDockWidgets(&anchor).contains(&dock));
     EXPECT_FALSE(dock.isHidden());
+    window.addDockWidget(Qt::LeftDockWidgetArea, &dock);
+    dock.hide();
+    layout.saveLayout("separate");
+    ASSERT_TRUE(layout.restoreLayout(docks, "separate"));
+    EXPECT_EQ(window.dockWidgetArea(&dock), Qt::LeftDockWidgetArea);
+    EXPECT_TRUE(dock.isHidden());
 }
 } // namespace
 

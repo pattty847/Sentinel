@@ -192,6 +192,12 @@ void PortfolioDock::buildUi() {
     footer->addWidget(state);
 
     connect(state, &QComboBox::currentIndexChanged, this, &PortfolioDock::preview);
+    connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this](QModelIndex idx) {
+        if (idx.isValid() && selected != model->row(idx.row()).key) {
+            selected = model->row(idx.row()).key;
+            edit(false);
+        }
+    });
     connect(table, &QTableView::clicked, this, [this](QModelIndex idx) { select(idx.row()); });
     connect(model, &QAbstractItemModel::modelReset, this, [this] {
         table->setCurrentIndex(model->index(selectedRow(), Holding));
@@ -221,9 +227,18 @@ void PortfolioDock::buildUi() {
 bool PortfolioDock::eventFilter(QObject* object, QEvent* event) {
     // Leave window shortcuts alone outside the editor.
     if (object == editor && event->type() == QEvent::ShortcutOverride) {
+        const auto* shortcut = static_cast<QKeyEvent*>(event);
+        const int k = shortcut->key();
+        if (!(k >= Qt::Key_F1 && k <= Qt::Key_F3) &&
+            !(shortcut->modifiers() == Qt::ControlModifier &&
+              (k == Qt::Key_R || k == Qt::Key_S || k == Qt::Key_L || k == Qt::Key_Backslash)))
+            return false;
         event->accept();
         return true;
     }
+    if (object == table->viewport() && event->type() == QEvent::MouseButtonRelease &&
+        table->currentIndex().isValid() && !table->selectionModel()->hasSelection())
+        table->selectRow(table->currentIndex().row());
     if (object == note && event->type() == QEvent::Resize)
         note->setMinimumHeight(note->heightForWidth(note->width()));
     if (object == table->viewport() && event->type() == QEvent::Resize) resizeColumns();
@@ -236,6 +251,7 @@ bool PortfolioDock::eventFilter(QObject* object, QEvent* event) {
         return true;
     }
     if (object != table) return false;
+    if (key->isAutoRepeat()) return true;
     if (key->key() == Qt::Key_Home || key->key() == Qt::Key_PageUp ||
         key->key() == Qt::Key_End || key->key() == Qt::Key_PageDown) {
         select(key->key() == Qt::Key_Home || key->key() == Qt::Key_PageUp ? 0 : model->rowCount()-1);
@@ -255,7 +271,7 @@ bool PortfolioDock::eventFilter(QObject* object, QEvent* event) {
 
 void PortfolioDock::resizeColumns() {
     const int width = table->viewport()->width();
-    const bool compact = width <= 550;
+    const bool compact = m_contentWidget->width() <= 550;
     if (compact != narrow) {
         narrow = compact;
         refresh();
