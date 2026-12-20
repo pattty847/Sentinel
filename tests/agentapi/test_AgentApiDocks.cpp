@@ -300,7 +300,15 @@ TEST(AgentApiDocks, DockScreenshotGrabsWidgetAndReportsHiddenDock) {
     EXPECT_FALSE(windowImage.isNull());
     EXPECT_GE(windowImage.width(), w.main.width());
     EXPECT_GE(windowImage.height(), w.main.height());
+    QWidget privateDock(&w.main);
+    privateDock.setObjectName("PortfolioDock");
+    privateDock.setProperty("privatePortfolio", true);
     AgentHostMode::resetForTests();
+    QTimer::singleShot(1100, &nextShot, &QEventLoop::quit);
+    nextShot.exec();
+    const auto denied = requestPath(server.port(), "GET", "/api/v1/screenshot?name=private&target=window");
+    EXPECT_EQ(responseError(denied).value("message"), "private_portfolio");
+    EXPECT_FALSE(QFile::exists(dir.path() + "/private.png"));
 }
 
 TEST(AgentApiSymbol, OperationWaitsForActivationAndReportsRefusalOrTimeout) {

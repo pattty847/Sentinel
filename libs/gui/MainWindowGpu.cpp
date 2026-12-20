@@ -317,7 +317,7 @@ void MainWindowGPU::setupUI() {
     m_secDock = docks.secDock;
     m_copenetDock = docks.copenetDock;
     m_watchlistDock = docks.watchlistDock;
-    auto* portfolioDock = new PortfolioDock(portfolio::demo(), this);
+    auto* portfolioDock = new PortfolioDock(this);
     m_portfolioDock = portfolioDock;
     addDockWidget(Qt::RightDockWidgetArea, portfolioDock);
     portfolioDock->hide();

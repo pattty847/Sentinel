@@ -5,14 +5,16 @@
 #include <optional>
 
 namespace portfolio {
-// Synthetic USD fixture only. Prices and cash are integer cents.
-using Amount = std::optional<qint64>;
+// USD cents, including fractional cents. Round only for display.
+using Amount = std::optional<double>;
 struct Position {
     QString key, name;
-    int shares;
-    std::optional<int> last, basis;
+    double shares;
+    Amount last, basis;
     QColor color;
     QString note;
+    bool broker = false;
+    Amount marketValue{}, unrealized{};
 
     QString ticker() const { return key.startsWith("EQ:") ? key.mid(3) : key; }
     Amount value() const;
@@ -20,8 +22,11 @@ struct Position {
 };
 
 struct Sample {
-    int cash;
+    Amount cash;
     QList<Position> rows;
+    Amount netLiquidation{};
+    bool broker = false;
+    bool partial = false;
 };
 Sample demo();
 
@@ -40,7 +45,10 @@ public:
     void format(bool narrow, bool masked);
     const Position& row(int i) const { return rows.at(i); }
     bool allocationAvailable() const;
-    int cash() const { return source.cash; }
+    void replace(Sample snapshot) { source = std::move(snapshot); preview(Snapshot); }
+    bool reconciled() const;
+    bool incomplete() const;
+    Amount cash() const { return source.cash; }
     Amount equity, gain;
     QString money(Amount cents, bool sign = false) const;
     QString weight(Amount value) const;

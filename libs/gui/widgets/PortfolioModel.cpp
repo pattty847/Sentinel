@@ -14,13 +14,16 @@ Sample demo() {
 }
 
 Amount Position::value() const {
+    if (broker) return marketValue;
     if (!last || *last < 0) return {};
-    return qint64(shares) * *last;
+    return shares * *last;
 }
 
 Amount Position::gain() const {
-    if (!value() || !basis || *basis <= 0) return {};
-    return *value() - qint64(shares) * *basis;
+    if (!basis || *basis <= 0) return {};
+    if (broker) return unrealized;
+    if (!value()) return {};
+    return *value() - shares * *basis;
 }
 
 Model::Model(Sample sample, QObject* parent) : QAbstractTableModel(parent), source(std::move(sample)) {
@@ -36,11 +39,13 @@ void Model::preview(State state) {
     rows = source.rows;
     if (state == Offline || state == Empty) rows.clear();
     if (state == Partial && !rows.empty()) rows.last().basis.reset();
-    equity = rows.empty() ? Amount{} : Amount{cash()};
-    gain = rows.empty() ? Amount{} : Amount{0};
+    equity = source.broker ? source.netLiquidation : rows.empty() ? Amount{} : cash();
+    gain = rows.empty() || source.partial ? Amount{} : Amount{0};
     for (const auto& p : std::as_const(rows)) {
-        if (equity && p.value()) *equity += *p.value();
-        else equity.reset();
+        if (!source.broker) {
+            if (equity && p.value()) *equity += *p.value();
+            else equity.reset();
+        }
         if (gain && p.gain()) *gain += *p.gain();
         else gain.reset();
     }
@@ -48,9 +53,25 @@ void Model::preview(State state) {
     endResetModel();
 }
 
+bool Model::reconciled() const {
+    if (!cash() || !equity || source.partial) return false;
+    double total = *cash();
+    for (const auto& row : rows) {
+        if (!row.value()) return false;
+        total += *row.value();
+    }
+    return std::abs(total - *equity) <= 1.000001;
+}
+
+bool Model::incomplete() const {
+    return !reconciled() || std::any_of(rows.begin(), rows.end(), [](const Position& p) {
+        return !p.last || !p.gain();
+    });
+}
+
 bool Model::allocationAvailable() const {
-    return equity && *equity > 0 && gain && cash() >= 0 &&
-           std::all_of(rows.begin(), rows.end(), [](const Position& p) { return p.shares >= 0; });
+    return !incomplete() && *equity > 0 && gain && *cash() >= 0 &&
+           std::all_of(rows.begin(), rows.end(), [](const Position& p) { return p.shares >= 0 && *p.value() >= 0; });
 }
 
 void Model::format(bool compact, bool hide) {
@@ -87,17 +108,20 @@ QVariant Model::data(const QModelIndex& idx, int role) const {
     if (role == Qt::ForegroundRole && idx.column() == Gain && p.gain())
         return QColor(*p.gain() < 0 ? "#ff9089" : "#63dfb6");
     if (role != Qt::DisplayRole) return {};
-    const QString shares = masked ? "•••" : QString::number(p.shares);
+    const QString shares = masked ? "•••" : QString::number(p.shares, 'g', 15);
     switch (idx.column()) {
     case Holding: return p.ticker() + "\n" + (narrow ? shares + " shares" : p.name);
     case Shares: return shares;
     case Last: return money(p.last);
     case Value: return money(p.value()) + (narrow ? "\n" + weight(p.value()) : QString());
     case Gain: {
-        if (!p.gain()) return p.value() ? "—\nNo basis" : "—\nNo price";
+        if (!p.gain()) {
+            if (!p.basis || *p.basis <= 0) return "—\nNo basis";
+            return p.last ? "—\nNo P&L" : "—\nNo price";
+        }
         QString pct = "—";
         if (p.shares) {
-            const double rate = 100.0 * *p.gain() / std::abs(qint64(p.shares) * *p.basis);
+            const double rate = 100.0 * *p.gain() / std::abs(p.shares * *p.basis);
             pct = (rate > 0 ? "+" : "") + QString::number(rate, 'f', 1) + "%";
         }
         return money(p.gain(), true) + "\n" + pct;

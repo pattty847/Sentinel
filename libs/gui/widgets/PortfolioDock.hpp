@@ -3,6 +3,7 @@
 #include "PortfolioModel.hpp"
 #include <QHash>
 
+namespace portfolio { class WebullReader; struct Reply; }
 class QLabel;
 class QPlainTextEdit;
 class QPushButton;
@@ -12,6 +13,7 @@ class QHBoxLayout;
 class PortfolioDock final : public DockablePanel {
     Q_OBJECT
 public:
+    explicit PortfolioDock(QWidget* parent = nullptr);
     explicit PortfolioDock(portfolio::Sample sample, QWidget* parent = nullptr);
     void buildUi() override;
 
@@ -31,7 +33,13 @@ private:
     int selectedRow() const;
 
     portfolio::Model* model;
-    // Each dock owns one immutable sample account. Instrument keys survive sort and preview changes.
+    void received(const portfolio::Reply& reply);
+    portfolio::WebullReader* reader = nullptr;
+    QPushButton* load = nullptr;
+    QLabel* timestamp = nullptr;
+    QWidget* inspector = nullptr;
+    // Pin the first verified account for this session, even after a failed refresh.
+    QString identity;
     QHash<QString, QString> notes;
     QString selected;
     bool masked = true;

@@ -509,6 +509,15 @@ QString GuiApiServer::captureScreenshot(const QString& baseName, const QString& 
 }
 
 QImage GuiApiServer::grabTargetImage(const QString& target, QString* error) const {
+    // Includes floating panels and the screen-pixel fallback. Keep the guard
+    // through tab switches and layout transitions after a private load.
+    if (m_targetWindow && (target == "window" || target == "main")) {
+        auto* portfolio = m_targetWindow->findChild<QWidget*>("PortfolioDock");
+        if (portfolio && portfolio->property("privatePortfolio").toBool()) {
+            if (error) *error = "private_portfolio";
+            return {};
+        }
+    }
     if (AgentApi::isWidgetScreenshotTarget(target)) {
         if (!m_widgetGrab) {
             if (error) *error = "widget_target_unavailable";

@@ -667,3 +667,8 @@ target_include_directories(test_PortfolioDock PRIVATE ${CMAKE_SOURCE_DIR}/libs/g
 target_link_libraries(test_PortfolioDock PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Test)
 add_test(NAME PortfolioDockTests COMMAND test_PortfolioDock)
 set_tests_properties(PortfolioDockTests PROPERTIES LABELS "render;ui" ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+    add_test(NAME WebullAdapterTests COMMAND ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/test_webull_snapshot.py)
+    set_tests_properties(WebullAdapterTests PROPERTIES LABELS "render;ui" TIMEOUT 60)
+endif()

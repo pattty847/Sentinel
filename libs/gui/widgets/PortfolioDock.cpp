@@ -1,5 +1,9 @@
 #include "PortfolioDock.hpp"
 #include "ResearchProcess.hpp"
+#include "WebullReader.hpp"
+#include "config/AgentHostMode.hpp"
+#include <QDateTime>
+#include <cmath>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -76,6 +80,57 @@ PortfolioDock::PortfolioDock(Sample sample, QWidget* parent)
     preview(Snapshot);
 }
 
+PortfolioDock::PortfolioDock(QWidget* parent)
+    : DockablePanel("PortfolioDock", "Portfolio", parent), model(new Model({}, this)),
+      reader(new WebullReader(this)) {
+    buildUi();
+    body->hide();
+    privacy->setEnabled(false);
+    warning->setText(AgentHostMode::active() ? "Webull disabled in agent host." :
+        "Disconnected · Load the selected CopeNet account to view USD equities.");
+    load->setEnabled(!AgentHostMode::active());
+    connect(load, &QPushButton::clicked, this, [this] {
+        load->setEnabled(false);
+        load->setText("Loading…");
+        reader->request(identity);
+    });
+    connect(reader, &WebullReader::completed, this, &PortfolioDock::received);
+}
+
+void PortfolioDock::received(const Reply& reply) {
+    load->setEnabled(true);
+    load->setText("Refresh");
+    if (reply.status == Reply::Failed && !identity.isEmpty() && !body->isHidden()) {
+        warning->setText("Stale · Refresh failed. Showing the previous snapshot.");
+        warning->show();
+        return;
+    }
+    if (reply.status != Reply::Loaded) {
+        masked = true;
+        privacy->setText("Show $");
+        privacy->setEnabled(false);
+        model->replace({});
+        preview(Offline);
+        timestamp->setText("Disconnected");
+        warning->setText(reply.status == Reply::Unsupported ? "Unsupported currency · USD accounts only." :
+            reply.status == Reply::Failed ? "Webull read failed. Check CopeNet sign-in and retry." :
+            "Account unavailable or changed. Check CopeNet and retry with the original account.");
+        return;
+    }
+    identity = reply.identity;
+    setProperty("privatePortfolio", true);
+    privacy->setEnabled(true);
+    model->replace(reply.snapshot);
+    preview(Snapshot);
+    body->show();
+    QString message;
+    if (model->incomplete()) message = "Partial · Missing or unsupported data, or totals differ. Allocation unavailable.";
+    else if (!model->rowCount()) message = "No positions · Cash only";
+    warning->setText(message);
+    warning->setVisible(!message.isEmpty());
+    timestamp->setText("Fetched " + QDateTime::currentDateTime().toString("MMM d HH:mm:ss"));
+}
+
 void PortfolioDock::buildUi() {
     m_contentWidget->setMinimumSize(290, 200);
     m_contentWidget->setObjectName("portfolio");
@@ -97,7 +152,7 @@ void PortfolioDock::buildUi() {
     label(nav, "◔  Portfolio", "font:bold 14px; color:#ebeff6");
     subtitle = label(nav, "/  USD");
     nav->addStretch();
-    label(nav, "DEMO", "font:bold 11px; color:#f1bc78; background:#382d20; padding:4px; border-radius:3px");
+    label(nav, reader ? "WEBULL" : "DEMO", "font:bold 11px; color:#f1bc78; background:#382d20; padding:4px; border-radius:3px");
     privacy = new QPushButton("Show $");
     nav->addWidget(privacy);
 
@@ -141,7 +196,7 @@ void PortfolioDock::buildUi() {
     cash = label(legend);
 
     table = new QTableView;
-    table->setAccessibleName("Demo holdings");
+    table->setAccessibleName("Holdings");
     table->setModel(model);
     table->setItemDelegate(new Cells(table));
     table->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -159,7 +214,7 @@ void PortfolioDock::buildUi() {
     table->setSortingEnabled(true);
     rows->addWidget(table);
 
-    auto* inspector = new QWidget;
+    inspector = new QWidget;
     inspector->setObjectName("inspector");
     inspector->setStyleSheet("QWidget#inspector { background:#161d27; border-top:1px solid #354052; }");
     rows->addWidget(inspector);
@@ -174,24 +229,32 @@ void PortfolioDock::buildUi() {
     actions->addWidget(write);
     meta = label(details);
     meta->setWordWrap(true);
+    meta->installEventFilter(this);
     note = label(details, {}, "font-size:13px; color:#d9e1ed");
     note->setWordWrap(true);
     note->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     note->installEventFilter(this);
     editor = new QPlainTextEdit;
-    editor->setAccessibleName("Demo decision note");
+    editor->setAccessibleName("Session decision note");
     editor->setFixedHeight(74);
     editor->setTabChangesFocus(true);
     details->addWidget(editor);
     auto* footer = strip(layout, "#11151d", 9);
-    label(footer, "Demo only · Clears on reload", "font-size:11px");
-    footer->addStretch();
-    auto* state = new QComboBox;
-    state->setAccessibleName("Preview data state");
-    state->addItems({"Snapshot", "Stale", "Partial", "Offline", "Empty"});
-    footer->addWidget(state);
-
-    connect(state, &QComboBox::currentIndexChanged, this, &PortfolioDock::preview);
+    if (reader) {
+        timestamp = label(footer, "Disconnected", "font-size:11px");
+        footer->addStretch();
+        load = new QPushButton("Load Webull");
+        footer->addWidget(load);
+        label(details, "Session only · Clears on exit", "font-size:11px");
+    } else {
+        label(footer, "Demo only · Clears on reload", "font-size:11px");
+        footer->addStretch();
+        auto* state = new QComboBox;
+        state->setAccessibleName("Preview data state");
+        state->addItems({"Snapshot", "Stale", "Partial", "Offline", "Empty"});
+        footer->addWidget(state);
+        connect(state, &QComboBox::currentIndexChanged, this, &PortfolioDock::preview);
+    }
     connect(table->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this](QModelIndex idx) {
         if (idx.isValid() && selected != model->row(idx.row()).key) {
             selected = model->row(idx.row()).key;
@@ -217,7 +280,7 @@ void PortfolioDock::buildUi() {
             cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
             cursor.removeSelectedText();
         }
-        notes[selected] = editor->toPlainText();
+        notes[identity + selected] = editor->toPlainText();
     });
     table->installEventFilter(this);
     editor->installEventFilter(this);
@@ -239,8 +302,10 @@ bool PortfolioDock::eventFilter(QObject* object, QEvent* event) {
     if (object == table->viewport() && event->type() == QEvent::MouseButtonRelease &&
         table->currentIndex().isValid() && !table->selectionModel()->hasSelection())
         table->selectRow(table->currentIndex().row());
-    if (object == note && event->type() == QEvent::Resize)
-        note->setMinimumHeight(note->heightForWidth(note->width()));
+    if ((object == note || object == meta) && event->type() == QEvent::Resize) {
+        auto* text = static_cast<QLabel*>(object);
+        text->setMinimumHeight(text->heightForWidth(text->width()));
+    }
     if (object == table->viewport() && event->type() == QEvent::Resize) resizeColumns();
     if (event->type() != QEvent::KeyPress) return false;
     auto* key = static_cast<QKeyEvent*>(event);
@@ -309,11 +374,13 @@ void PortfolioDock::preview(int state) {
     static const QStringList messages{"", "Stale sample · Prices and balances are two days old.",
         "Missing cost basis · Total open P&L unavailable.",
         "Offline · No sample snapshot available.", "No holdings in this sample account."};
-    model->preview(State(state));
+    if (!reader) model->preview(State(state));
+    inspector->setVisible(model->rowCount() > 0);
+    table->setVisible(model->rowCount() > 0);
     body->setVisible(model->rowCount() > 0);
     warning->setText(model->rowCount() || state == Offline ? messages.value(state) : messages[Empty]);
     warning->setVisible(!warning->text().isEmpty());
-    if (model->rowCount() && selectedRow() < 0) selected = model->row(qMin(2, model->rowCount()-1)).key;
+    if (model->rowCount() && selectedRow() < 0) selected = model->row(reader ? 0 : qMin(2, model->rowCount()-1)).key;
     table->setCurrentIndex(model->index(selectedRow(), Holding));
     edit(false);
     while (auto* item = segments->takeAt(0)) {
@@ -322,7 +389,7 @@ void PortfolioDock::preview(int state) {
     }
     band->setVisible(model->allocationAvailable());
     if (model->allocationAvailable()) {
-        auto segment = [this](QColor color, qint64 value, QString key) {
+        auto segment = [this](QColor color, double value, QString key) {
             if (value <= 0) return;
             auto* button = new QPushButton;
             button->setFixedHeight(10);
@@ -342,7 +409,7 @@ void PortfolioDock::preview(int state) {
             const auto& p = model->row(i);
             segment(p.color, *p.value(), p.key);
         }
-        segment(QColor("#566277"), model->cash(), {});
+        segment(QColor("#566277"), *model->cash(), {});
     }
     refresh();
 }
@@ -355,8 +422,8 @@ void PortfolioDock::refresh() {
     gain->setText(model->money(model->gain, true));
     gain->setStyleSheet(QString("font:bold %1px; color:%2").arg(narrow ? 14 : 16)
         .arg(!model->gain ? "#a4b0c1" : *model->gain < 0 ? "#ff9089" : "#63dfb6"));
-    invested->setText(model->allocationAvailable() ? model->weight(*model->equity-model->cash())+" invested" : "");
-    cash->setText(model->rowCount() ? "Cash  " + model->money(model->cash()) + " · " + model->weight(model->cash()) : "");
+    invested->setText(model->allocationAvailable() ? model->weight(*model->equity - *model->cash())+" invested" : "");
+    cash->setText((reader || model->rowCount()) ? "Cash  " + model->money(model->cash()) + " · " + model->weight(model->cash()) : "");
     table->verticalHeader()->setDefaultSectionSize(narrow ? 48 : 54);
     table->setFixedHeight(26 + table->verticalHeader()->defaultSectionSize()*model->rowCount());
     detail();
@@ -372,9 +439,17 @@ void PortfolioDock::detail() {
     }
     const auto& p = model->row(i);
     title->setText(p.ticker() + " · Decision note");
-    meta->setText("Avg cost " + model->money(p.basis) + "   /   Last " + model->money(p.last) +
+    QString basis = model->money(p.basis);
+    QString quantity;
+    if (reader && !masked) {
+        quantity = QString::number(p.shares, 'g', 15) + " shares   /   ";
+        if (p.basis && *p.basis != std::round(*p.basis))
+            basis = "$" + QString::number(*p.basis / 100, 'g', 15);
+    }
+    meta->setText(quantity + "Avg cost " + basis + "   /   Last " + model->money(p.last) +
                   "   /   Weight " + model->weight(p.value()));
-    note->setText(masked ? "Note hidden" : notes.value(selected, p.note));
+    meta->setMinimumHeight(meta->heightForWidth(meta->width()));
+    note->setText(masked ? "Note hidden" : notes.value(identity + selected, p.note));
     note->setMinimumHeight(note->heightForWidth(note->width()));
     write->setEnabled(!masked);
 }
@@ -384,7 +459,7 @@ void PortfolioDock::edit(bool active) {
     detail();
     editor->setPlainText(active ? note->text() : QString());
     editor->setVisible(active);
-    note->setVisible(!active);
+    note->setVisible(!active && !note->text().isEmpty());
     write->setText(active ? "Done" : "Edit note");
     if (active) editor->setFocus();
 }

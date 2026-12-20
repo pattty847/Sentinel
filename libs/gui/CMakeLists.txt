@@ -224,6 +224,7 @@ set(WIDGET_SOURCES
     "widgets/WatchlistDock.cpp"
     "widgets/PortfolioDock.cpp"
     "widgets/PortfolioModel.cpp"
+    "widgets/WebullReader.cpp"
     "widgets/StockChartDock.cpp"
     "widgets/ResearchProcess.cpp"
     "widgets/ResearchProcess.hpp"
@@ -586,6 +587,8 @@ set_source_files_properties(
     widgets/StockChartDock.cpp
     widgets/ResearchProcess.cpp
     PROPERTIES COMPILE_DEFINITIONS SENTINEL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+qt_add_resources(sentinel_gui_lib portfolio_adapter PREFIX "/" FILES widgets/webull_snapshot.py)
 
 qt_add_resources(sentinel_gui_lib "resources"
     PREFIX
