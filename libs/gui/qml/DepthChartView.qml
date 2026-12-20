@@ -308,10 +308,10 @@ Rectangle {
             candleBuffer: dataSource ? dataSource.candleBuffer : null
             symbol: root.symbol
             timeframeMs: unifiedGridRenderer.view.timeframeMs
-            upColor: unifiedGridRenderer.candles.candleUpColor
-            downColor: unifiedGridRenderer.candles.candleDownColor
-            bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
-            maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
+            upColor: unifiedGridRenderer.candles.volumeUpColor
+            downColor: unifiedGridRenderer.candles.volumeDownColor
+            bodyFraction: unifiedGridRenderer.candles.volumeBodyFraction
+            maxBodyPx: unifiedGridRenderer.candles.volumeMaxBodyPx
             volumeBandPercent: unifiedGridRenderer.candles.volumeBandPercent
             volumeOpacity: unifiedGridRenderer.candles.volumeOpacity
         }

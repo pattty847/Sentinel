@@ -230,6 +230,9 @@ the current process. The reply reports normalized settings after validation.
 | `candleUpColor`, `candleDownColor`, `candleWickColor` | `#RRGGBB`; wick also accepts `auto`. |
 | `candleBodyOpacity`, `candleBodyFraction`, `volumeBandPercent`, `volumeOpacity` | Numeric candle and volume sizing. |
 | `candleWickWidth`, `candleMaxBodyPx` | Integer candle widths. |
+| `volumeUpColor`, `volumeDownColor` | `#RRGGBB` or `auto` to follow that candle colour. |
+| `volumeCustomWidth` | Boolean. False follows candle sizing. True uses saved volume sizing. To start at the current candle width, send the candle fraction and cap as `volumeBodyFraction` and `volumeMaxBodyPx` in the same patch. |
+| `volumeBodyFraction`, `volumeMaxBodyPx` | Custom volume sizing. Fraction 0.3..1 and integer cap 5..120 logical pixels. |
 | `showVolumeBars` | Boolean. Show volume bars even when candles are hidden. |
 | `candleStyle` | `candle`, `hollow`, or `line`. |
 | `flowFooter`, `footprintNumbers`, `showLadder`, `showWallRadar` | Boolean flow, footprint and ladder controls. |

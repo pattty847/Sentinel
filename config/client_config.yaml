@@ -8,6 +8,11 @@ heatmap:
   contrast: 1.15
   shader_floor: 0.01
   show_volume_bars: true
+  volume_up_color: auto       # auto follows candles, or use a quoted "#RRGGBB"
+  volume_down_color: auto
+  volume_custom_width: false  # true uses both volume sizing keys below
+  volume_body_fraction: 0.85
+  volume_max_body_px: 71
   volume_band_percent: 22   # Price-pane share (10..40)
   volume_opacity: 0.45      # Muted direction colours (0.1..1.0)
   candle_body_fraction: 0.85 # Body share of a column (0.3..1.0)

@@ -65,15 +65,32 @@ void ChartLookSettings::setCandleStyle(int style) {
     changed(Notice::CandleStyle);
 }
 
+bool ChartLookSettings::updateVolumeAppearance(const heatmap::HeatmapChartSettings& s, const QColor& up, const QColor& down) {
+    const QColor volUp = s.volumeUpColor == "auto" ? up : QColor(QString::fromStdString(s.volumeUpColor));
+    const QColor volDown = s.volumeDownColor == "auto" ? down : QColor(QString::fromStdString(s.volumeDownColor));
+    const double fraction = s.volumeCustomWidth ? s.volumeBodyFraction : s.candleBodyFraction;
+    const int cap = s.volumeCustomWidth ? s.volumeMaxBodyPx : s.candleMaxBodyPx;
+    if (volumeUpColor_ == volUp && volumeDownColor_ == volDown && volumeBodyFraction_ == fraction &&
+        volumeMaxBodyPx_ == cap && showVolumeBars_ == s.showVolumeBars &&
+        volumeBandPercent_ == s.volumeBandPercent && volumeOpacity_ == s.volumeOpacity) return false;
+    volumeUpColor_ = volUp;
+    volumeDownColor_ = volDown;
+    volumeBodyFraction_ = fraction;
+    volumeMaxBodyPx_ = cap;
+    showVolumeBars_ = s.showVolumeBars;
+    volumeBandPercent_ = s.volumeBandPercent;
+    volumeOpacity_ = s.volumeOpacity;
+    return true;
+}
+
 void ChartLookSettings::setCandleAppearance(const heatmap::HeatmapChartSettings& settings) {
     const QColor up(QString::fromStdString(settings.candleUpColor));
     const QColor down(QString::fromStdString(settings.candleDownColor));
     const QString wick = QString::fromStdString(settings.candleWickColor);
-    if (candleUpColor_ == up && candleDownColor_ == down && candleWickColor_ == wick &&
+    const bool volumeChanged = updateVolumeAppearance(settings, up, down);
+    if (!volumeChanged && candleUpColor_ == up && candleDownColor_ == down && candleWickColor_ == wick &&
         candleBodyOpacity_ == settings.candleBodyOpacity && candleWickWidth_ == settings.candleWickWidth &&
-        candleBodyFraction_ == settings.candleBodyFraction && candleMaxBodyPx_ == settings.candleMaxBodyPx &&
-        showVolumeBars_ == settings.showVolumeBars && volumeBandPercent_ == settings.volumeBandPercent &&
-        volumeOpacity_ == settings.volumeOpacity) return;
+        candleBodyFraction_ == settings.candleBodyFraction && candleMaxBodyPx_ == settings.candleMaxBodyPx) return;
     candleUpColor_ = up;
     candleDownColor_ = down;
     candleWickColor_ = wick;
@@ -81,9 +98,6 @@ void ChartLookSettings::setCandleAppearance(const heatmap::HeatmapChartSettings&
     candleWickWidth_ = settings.candleWickWidth;
     candleBodyFraction_ = settings.candleBodyFraction;
     candleMaxBodyPx_ = settings.candleMaxBodyPx;
-    showVolumeBars_ = settings.showVolumeBars;
-    volumeBandPercent_ = settings.volumeBandPercent;
-    volumeOpacity_ = settings.volumeOpacity;
     changed(Notice::CandleAppearance);
 }
 

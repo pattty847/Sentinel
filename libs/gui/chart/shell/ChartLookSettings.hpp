@@ -35,6 +35,10 @@ class ChartLookSettings : public QObject {
     Q_PROPERTY(int candleWickWidth READ candleWickWidth NOTIFY candleAppearanceChanged)
     Q_PROPERTY(double candleBodyFraction READ candleBodyFraction NOTIFY candleAppearanceChanged)
     Q_PROPERTY(int candleMaxBodyPx READ candleMaxBodyPx NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(QColor volumeUpColor READ volumeUpColor NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(QColor volumeDownColor READ volumeDownColor NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(double volumeBodyFraction READ volumeBodyFraction NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(int volumeMaxBodyPx READ volumeMaxBodyPx NOTIFY candleAppearanceChanged)
     Q_PROPERTY(bool showVolumeBars READ showVolumeBars NOTIFY candleAppearanceChanged)
     Q_PROPERTY(double volumeBandPercent READ volumeBandPercent NOTIFY candleAppearanceChanged)
     Q_PROPERTY(double volumeOpacity READ volumeOpacity NOTIFY candleAppearanceChanged)
@@ -70,6 +74,10 @@ public:
     int candleWickWidth() const { return candleWickWidth_; }
     double candleBodyFraction() const { return candleBodyFraction_; }
     int candleMaxBodyPx() const { return candleMaxBodyPx_; }
+    QColor volumeUpColor() const { return volumeUpColor_; }
+    QColor volumeDownColor() const { return volumeDownColor_; }
+    double volumeBodyFraction() const { return volumeBodyFraction_; }
+    int volumeMaxBodyPx() const { return volumeMaxBodyPx_; }
     bool showVolumeBars() const { return showVolumeBars_; }
     double volumeBandPercent() const { return volumeBandPercent_; }
     double volumeOpacity() const { return volumeOpacity_; }
@@ -109,6 +117,7 @@ signals:
     void tradeBubbleSettingsChanged();
     void paperPositionStyleChanged();
 private:
+    bool updateVolumeAppearance(const heatmap::HeatmapChartSettings& settings, const QColor& up, const QColor& down);
     void changed(Notice notice);
     bool applyTpoLook(const tpo::StyleModel& look);
     void syncProfileTpo();
@@ -125,6 +134,10 @@ private:
     int candleWickWidth_ = 1;
     double candleBodyFraction_ = 0.85;
     int candleMaxBodyPx_ = 71;
+    QColor volumeUpColor_ = candleUpColor_;
+    QColor volumeDownColor_ = candleDownColor_;
+    double volumeBodyFraction_ = candleBodyFraction_;
+    int volumeMaxBodyPx_ = candleMaxBodyPx_;
     bool showVolumeBars_ = true;
     double volumeBandPercent_ = 22, volumeOpacity_ = 0.45;
     tpo::StyleModel tpoLook_ = tpo::presetStyle(tpo::Preset::Letters);

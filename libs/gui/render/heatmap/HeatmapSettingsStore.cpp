@@ -93,7 +93,7 @@ template <typename T> Def choice(const char *k, T S::*f, QStringList v, const ch
     return {k, f, Kind::Choice, -kInf, kInf, false, std::move(v), d, error};
 }
 Def color(const char *k, std::string S::*f, const char *d, QStringList words = {}) {
-    return {k, f, Kind::Color, -kInf, kInf, false, std::move(words), d, "Candle colors must be #RRGGBB (wick also accepts auto)"};
+    return {k, f, Kind::Color, -kInf, kInf, false, std::move(words), d, "Expected #RRGGBB or a supported colour keyword"};
 }
 Def stops(const char *k, std::vector<GradientStop> S::*f, const char *d) {
     return {k, f, Kind::Gradient, -kInf, kInf, false, {}, d, "Invalid gradient (2..16 ordered stops, endpoints 0 and 1, hex colors)"};
@@ -138,6 +138,11 @@ const std::vector<Def> &defs() {
         integer("candleWickWidth", &S::candleWickWidth, 1, 3, "Wick thickness in device pixels.", "candleWickWidth must be 1..3 device pixels"),
         number("candleBodyFraction", &S::candleBodyFraction, 0.3, 1.0, "Candle body width as a fraction of its time column."),
         integer("candleMaxBodyPx", &S::candleMaxBodyPx, 5, 120, "Maximum candle body width in logical pixels."),
+        color("volumeUpColor", &S::volumeUpColor, "Up volume colour. Auto follows the up candle colour.", {"auto"}),
+        color("volumeDownColor", &S::volumeDownColor, "Down volume colour. Auto follows the down candle colour.", {"auto"}),
+        flag("volumeCustomWidth", &S::volumeCustomWidth, "Use volumeBodyFraction and volumeMaxBodyPx instead of candle sizing."),
+        number("volumeBodyFraction", &S::volumeBodyFraction, 0.3, 1.0, "Custom volume width as a fraction of its time column."),
+        integer("volumeMaxBodyPx", &S::volumeMaxBodyPx, 5, 120, "Custom maximum volume width in logical pixels."),
         flag("showVolumeBars", &S::showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden."),
         number("volumeBandPercent", &S::volumeBandPercent, 10, 40, "Share of the price pane used by volume bars, in percent."),
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
@@ -259,6 +264,11 @@ HeatmapChartSettings chartDefaults(const ClientHeatmapConfig &c) {
     s.showTelemetry = c.showTelemetry;
     s.candleBodyFraction = c.candleBodyFraction;
     s.candleMaxBodyPx = c.candleMaxBodyPx;
+    s.volumeUpColor = c.volumeUpColor;
+    s.volumeDownColor = c.volumeDownColor;
+    s.volumeCustomWidth = c.volumeCustomWidth;
+    s.volumeBodyFraction = c.volumeBodyFraction;
+    s.volumeMaxBodyPx = c.volumeMaxBodyPx;
     s.showVolumeBars = c.showVolumeBars;
     s.volumeBandPercent = c.volumeBandPercent;
     s.volumeOpacity = c.volumeOpacity;

@@ -4010,6 +4010,52 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     auto* volume = root->findChild<VolumeBarOverlayItem*>("volumeBarOverlay");
     ASSERT_NE(volume, nullptr);
     EXPECT_TRUE(volume->isVisible());
+    ASSERT_TRUE(model.apply({{"candleUpColor", "#123456"}, {"candleDownColor", "#abcdef"},
+                             {"candleBodyFraction", 0.5}, {"candleMaxBodyPx", 9}}).isEmpty());
+    EXPECT_EQ(volume->upColor(), QColor("#123456"));
+    EXPECT_EQ(volume->downColor(), QColor("#abcdef"));
+    EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.5);
+    EXPECT_EQ(volume->maxBodyPx(), 9);
+    ASSERT_TRUE(model.apply({{"volumeCustomWidth", true},
+                             {"volumeBodyFraction", renderer.candles()->candleBodyFraction()},
+                             {"volumeMaxBodyPx", renderer.candles()->candleMaxBodyPx()}}).isEmpty());
+    EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.5);
+    EXPECT_EQ(volume->maxBodyPx(), 9);
+    ASSERT_TRUE(model.apply({{"volumeCustomWidth", false}}).isEmpty());
+    const QJsonObject custom{{"volumeUpColor", "#ff9900"}, {"volumeDownColor", "#55bbff"},
+                             {"volumeCustomWidth", true}, {"volumeBodyFraction", 0.9}, {"volumeMaxBodyPx", 105}};
+    ASSERT_TRUE(model.apply(custom).isEmpty());
+    HeatmapSettingsModel reopened(t.store, "main", t.config);
+    const auto saved = heatmap::settingsJson(reopened.settings());
+    for (auto it = custom.begin(); it != custom.end(); ++it) EXPECT_EQ(saved[it.key()], it.value());
+    EXPECT_FALSE(model.apply({{"volumeUpColor", "bad"}, {"volumeMaxBodyPx", 44}}).isEmpty());
+    EXPECT_EQ(heatmap::settingsJson(t.reload()), saved);
+    ASSERT_TRUE(model.apply({{"candleUpColor", "#654321"}, {"candleDownColor", "#fedcba"},
+                             {"candleBodyFraction", 0.4}, {"candleMaxBodyPx", 7}}).isEmpty());
+    EXPECT_EQ(volume->upColor(), QColor("#ff9900"));
+    EXPECT_EQ(volume->downColor(), QColor("#55bbff"));
+    EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.9);
+    EXPECT_EQ(volume->maxBodyPx(), 105);
+    EXPECT_EQ(renderer.candles()->candleUpColor(), QColor("#654321"));
+    EXPECT_EQ(renderer.candles()->candleMaxBodyPx(), 7);
+    ASSERT_TRUE(model.apply({{"showVolumeBars", false}, {"volumeUpColor", "auto"},
+                             {"volumeCustomWidth", false}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_EQ(volume->upColor(), QColor("#654321"));
+    EXPECT_EQ(volume->downColor(), QColor("#55bbff"));
+    EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.4);
+    EXPECT_EQ(volume->maxBodyPx(), 7);
+    EXPECT_EQ(renderer.candles()->candleDownColor(), QColor("#fedcba"));
+    ASSERT_TRUE(model.apply(custom).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    ASSERT_TRUE(model.resetKeys(custom.keys()).isEmpty());
+    EXPECT_FALSE(t.reload().showVolumeBars);
+    EXPECT_EQ(volume->upColor(), QColor("#654321"));
+    EXPECT_EQ(volume->downColor(), QColor("#fedcba"));
+    EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.4);
+    EXPECT_EQ(volume->maxBodyPx(), 7);
+    ASSERT_TRUE(model.apply(custom).isEmpty());
+    show->setChecked(true);
     band->setValue(31); opacity->setValue(70);
     EXPECT_DOUBLE_EQ(t.reload().volumeBandPercent, 31);
     EXPECT_DOUBLE_EQ(t.reload().volumeOpacity, 0.7);
@@ -4020,6 +4066,13 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_FALSE(band->isEnabled()); EXPECT_FALSE(opacity->isEnabled());
     ASSERT_TRUE(root->setProperty("showCandles", false));
     EXPECT_FALSE(volume->isVisible());
+    ASSERT_TRUE(model.resetKeys(custom.keys()).isEmpty());
+    EXPECT_FALSE(t.reload().showVolumeBars);
+    EXPECT_EQ(volume->upColor(), QColor("#654321"));
+    EXPECT_EQ(volume->downColor(), QColor("#fedcba"));
+    EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.4);
+    EXPECT_EQ(volume->maxBodyPx(), 7);
+    ASSERT_TRUE(model.apply(custom).isEmpty());
     show->setChecked(true);
     EXPECT_TRUE(t.reload().showVolumeBars);
     EXPECT_TRUE(volume->isVisible());
@@ -4034,5 +4087,10 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_EQ(t.reload("other").volumeBandPercent, 22);
     child<QPushButton>(dialog, "resetChart")->click();
     EXPECT_TRUE(t.reload().showVolumeBars); EXPECT_EQ(band->value(), 22); EXPECT_EQ(opacity->value(), 45);
+    const auto reset = heatmap::settingsJson(t.reload());
+    const auto defaults = heatmap::settingsJson(model.defaultSettings());
+    for (auto it = custom.begin(); it != custom.end(); ++it) EXPECT_EQ(reset[it.key()], defaults[it.key()]);
+    EXPECT_EQ(volume->upColor(), renderer.candles()->candleUpColor());
+    EXPECT_EQ(volume->maxBodyPx(), renderer.candles()->candleMaxBodyPx());
     EXPECT_DOUBLE_EQ(volume->volumeBandPercent(), 22); EXPECT_DOUBLE_EQ(volume->volumeOpacity(), 0.45);
 }

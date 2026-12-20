@@ -687,6 +687,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZoneId", "showLabels", "labelCurrency", "labelCurrencySymbol",
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
+             "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
              "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintIntensity", "footprintCandle",
              "footprintDustNotional", "footprintNumbers", "extendHeatmap", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple",
              "candleStyle"})
@@ -829,6 +830,11 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"candleMaxBodyPx", 40, [](S& s) { s.candleMaxBodyPx = 40; }},
         {"showVolumeBars", false, [](S& s) { s.showVolumeBars = false; }},
         {"volumeBandPercent", 30, [](S& s) { s.volumeBandPercent = 30; }},
+        {"volumeUpColor", "#123456", [](S& s) { s.volumeUpColor = "#123456"; }},
+        {"volumeDownColor", "#abcdef", [](S& s) { s.volumeDownColor = "#abcdef"; }},
+        {"volumeCustomWidth", true, [](S& s) { s.volumeCustomWidth = true; }},
+        {"volumeBodyFraction", 0.6, [](S& s) { s.volumeBodyFraction = 0.6; }},
+        {"volumeMaxBodyPx", 84, [](S& s) { s.volumeMaxBodyPx = 84; }},
         {"volumeOpacity", 0.8, [](S& s) { s.volumeOpacity = 0.8; }},
         {"flowFooter", true, [](S& s) { s.flowFooter = true; }},
         {"cvdStripPx", 96, [](S& s) { s.cvdStripPx = 96; }},
@@ -872,6 +878,20 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
             EXPECT_FALSE(expected == S{}); // the case really changes something
             EXPECT_TRUE(actual == expected) << QJsonDocument(heatmap::settingsJson(actual)).toJson().toStdString();
         }
+    }
+}
+
+TEST(AgentApiSchema, TogglingCustomVolumeWidthPreservesBothSetsOfWidths) {
+    heatmap::HeatmapChartSettings settings;
+    settings.candleBodyFraction = 0.4;
+    settings.candleMaxBodyPx = 7;
+    settings.volumeBodyFraction = 0.9;
+    settings.volumeMaxBodyPx = 109;
+    auto expected = settings;
+    for (bool enabled : {true, false, true}) {
+        ASSERT_TRUE(heatmap::applySettingsPatch(settings, {{"volumeCustomWidth", enabled}}).isEmpty());
+        expected.volumeCustomWidth = enabled;
+        EXPECT_EQ(settings, expected);
     }
 }
 

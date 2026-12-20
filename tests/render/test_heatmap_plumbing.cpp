@@ -558,7 +558,9 @@ TEST_F(HeatmapPlumbing, CandleAndVolumeYamlDefaultsClampBeforeRendering) {
     QTemporaryDir dir;
     QFile yaml(dir.filePath("client.yaml"));
     ASSERT_TRUE(yaml.open(QIODevice::WriteOnly));
-    yaml.write("heatmap:\n  candle_body_fraction: 2.0\n  candle_max_body_px: 999\n  show_volume_bars: false\n  volume_band_percent: 99\n  volume_opacity: -1\n");
+    yaml.write("heatmap:\n  candle_body_fraction: 2.0\n  candle_max_body_px: 999\n  show_volume_bars: false\n  volume_band_percent: 99\n  volume_opacity: -1\n"
+               "  volume_up_color: \"#112233\"\n  volume_down_color: broken\n  volume_custom_width: true\n"
+               "  volume_body_fraction: 0.1\n  volume_max_body_px: 150\n");
     yaml.close();
     ClientConfig config;
     ASSERT_TRUE(ConfigLoader::loadClientConfig(yaml.fileName().toStdString(), &config));
@@ -569,6 +571,12 @@ TEST_F(HeatmapPlumbing, CandleAndVolumeYamlDefaultsClampBeforeRendering) {
     EXPECT_EQ(settings.candleMaxBodyPx, 120);
     EXPECT_FALSE(settings.showVolumeBars);
     EXPECT_DOUBLE_EQ(settings.volumeBandPercent, 40);
+    const auto values = settingsJson(settings);
+    EXPECT_EQ(values["volumeUpColor"].toString(), "#112233");
+    EXPECT_EQ(values["volumeDownColor"].toString(), "auto");
+    EXPECT_TRUE(values["volumeCustomWidth"].toBool());
+    EXPECT_DOUBLE_EQ(values["volumeBodyFraction"].toDouble(), 0.3);
+    EXPECT_EQ(values["volumeMaxBodyPx"].toInt(), 120);
     EXPECT_DOUBLE_EQ(settings.volumeOpacity, 0.1);
 }
 
