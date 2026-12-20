@@ -27,6 +27,10 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QGuiApplication>
+#include <QHideEvent>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScreen>
@@ -51,6 +55,8 @@ namespace {
 constexpr uint64_t MiB = 1ull << 20, KiB = 1ull << 10;
 const QStringList kPalettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
 
+const QStringList kVolumeAppearanceKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
+                                        "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
 // The dialog remembers its size (window geometry, not a chart setting).
 constexpr auto kSizeKey = "chartSettingsDialog/size";
 QSettings sizeSettings() { return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal"); }
@@ -492,12 +498,12 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
 }
 
 QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
-    if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
+    if (tab == "Chart") return QStringList{"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
                                 "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
-                                "showVolumeBars", "volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
+                                "showVolumeBars",
                                 "footprintIntensity", "footprintCandle", "footprintNumbers",
-                                "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
+                                "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"} + kVolumeAppearanceKeys;
     if (tab == "Look")
         return {"palettePreset", "bidGradient", "askGradient", "opacity",
                 "crossfadeMs", "showBandEdges", "smoothZoomOut", "paperPositionStyle", "bubblesOverFootprint"};
@@ -668,6 +674,7 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
              "with the three largest executions at the candle centre. Auto switches near 40 pixels per candle; "
              "timeframes of one second or less stay individual.");
     describe(form, m_tradeMinNotional, "Fixed minimum in quote currency. Sweep executions are combined before filtering.");
+    addVolumeControls(form, page);
     auto *candles = new QGroupBox("Candles", page);
     auto *candleForm = new QFormLayout(candles);
     m_candleStyle = new QComboBox(candles);
@@ -699,19 +706,6 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     candleForm->addRow("Body width (column)", m_candleBodyFraction);
     candleForm->addRow("Maximum body width", m_candleMaxBodyPx);
     candleForm->addRow("Wick width", m_candleWickWidth);
-    m_showVolumeBars = new QCheckBox("Show volume bars", candles);
-    m_showVolumeBars->setObjectName("showVolumeBars");
-    m_volumeBandPercent = intSpin(candles, "volumeBandPercent", 10, 40, 1, "%");
-    m_volumeOpacity = intSpin(candles, "volumeOpacity", 10, 100, 5, "%");
-    candleForm->addRow("Volume", m_showVolumeBars);
-    candleForm->addRow("Volume band height", m_volumeBandPercent);
-    candleForm->addRow("Volume opacity", m_volumeOpacity);
-    describe(candleForm, m_showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden.");
-    describe(candleForm, m_volumeBandPercent, "Share of the price pane for volume (10-40%). The largest visible volume fills the band.");
-    describe(candleForm, m_volumeOpacity, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
-    connect(m_showVolumeBars, &QCheckBox::toggled, this, [this](bool on) { apply({{"showVolumeBars", on}}); });
-    connect(m_volumeBandPercent, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBandPercent", v}}); });
-    connect(m_volumeOpacity, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeOpacity", v / 100.0}}); });
     m_candlePreview = new CandlePreview(m_model, candles);
     candleForm->addRow("Preview", m_candlePreview);
     form->addRow(candles);
@@ -774,6 +768,94 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     });
     addTextRuleControls(form, page);
     return page;
+}
+
+void HeatmapSettingsDialog::focusVolume(QQuickItem *anchor) {
+    m_volumeAnchor = anchor;
+    auto *scroll = findChild<QScrollArea *>("chartSettingsScroll");
+    m_tabs->setCurrentWidget(scroll);
+    m_showVolumeBars->setFocus(Qt::OtherFocusReason);
+    auto *group = m_showVolumeBars->parentWidget();
+    scroll->verticalScrollBar()->setValue(group->mapTo(scroll->widget(), QPoint()).y());
+}
+
+void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) {
+    auto *volume = new QGroupBox("Volume", page);
+    auto *rows = new QFormLayout(volume);
+    form->addRow(volume);
+    m_showVolumeBars = new QCheckBox("Show volume bars", volume);
+    m_showVolumeBars->setObjectName("showVolumeBars");
+    m_volumeBandPercent = intSpin(volume, "volumeBandPercent", 10, 40, 1, "%");
+    m_volumeOpacity = intSpin(volume, "volumeOpacity", 10, 100, 5, "%");
+    rows->addRow(QString(), m_showVolumeBars);
+    rows->addRow("Band height", m_volumeBandPercent);
+    rows->addRow("Opacity", m_volumeOpacity);
+    describe(rows, m_showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden.");
+    describe(rows, m_volumeBandPercent, "Share of the price pane for volume (10-40%). The largest visible volume fills the band.");
+    describe(rows, m_volumeOpacity, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
+    connect(m_showVolumeBars, &QCheckBox::toggled, this, [this](bool on) { apply({{"showVolumeBars", on}}); });
+    connect(m_volumeBandPercent, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBandPercent", v}}); });
+    connect(m_volumeOpacity, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeOpacity", v / 100.0}}); });
+
+    const auto colourRow = [this, volume, rows](const QString &side, QPushButton *&swatch, QPushButton *&inherit) {
+        const QString name = "volume" + side;
+        const QString key = name + "Color";
+        swatch = new QPushButton(volume);
+        swatch->setObjectName(key);
+        swatch->setAccessibleName(side + " volume colour");
+        inherit = new QPushButton("Use candle colour", volume);
+        inherit->setObjectName(name + "Auto");
+        inherit->setAccessibleName("Use " + side.toLower() + " candle colour");
+        auto *line = new QHBoxLayout;
+        line->addWidget(swatch);
+        line->addWidget(inherit);
+        rows->addRow(side + " colour", line);
+        describe(rows, line, "Choose a volume bar colour or follow the corresponding candle colour.");
+        connect(swatch, &QPushButton::clicked, this, [this, key, swatch] {
+            const auto picked = QColorDialog::getColor(QColor(swatch->text()), this, "Volume colour",
+                                                       QColorDialog::DontUseNativeDialog);
+            if (picked.isValid()) apply({{key, picked.name().toUpper()}});
+        });
+        connect(inherit, &QPushButton::clicked, this, [this, key] { apply({{key, "auto"}}); });
+    };
+    colourRow("Up", m_volumeUpColor, m_volumeUpAuto);
+    colourRow("Down", m_volumeDownColor, m_volumeDownAuto);
+    m_volumeCustomWidth = new QCheckBox("Use independent widths", volume);
+    m_volumeCustomWidth->setObjectName("volumeCustomWidth");
+    m_volumeBodyFraction = intSpin(volume, "volumeBodyFraction", 30, 100, 5, "%");
+    m_volumeMaxBodyPx = intSpin(volume, "volumeMaxBodyPx", 5, 120, 1, " px");
+    rows->addRow(QString(), m_volumeCustomWidth);
+    rows->addRow("Bar width (column)", m_volumeBodyFraction);
+    rows->addRow("Maximum bar width", m_volumeMaxBodyPx);
+    describe(rows, m_volumeCustomWidth, "Set volume widths separately. Clear to follow candle widths.");
+    describe(rows, m_volumeBodyFraction, "Width as a percentage of each time column.");
+    describe(rows, m_volumeMaxBodyPx, "Limit volume bar width in logical pixels.");
+    connect(m_volumeCustomWidth, &QCheckBox::toggled, this, [this](bool on) {
+        if (!m_model) return;
+        QJsonObject patch{{"volumeCustomWidth", on}};
+        // A reset can originate outside this dialog. Treat the configured
+        // default pair as unset and preserve any independently edited pair.
+        const auto &s = m_model->settings();
+        const auto &d = m_model->defaultSettings();
+        if (on && !d.volumeCustomWidth && s.volumeBodyFraction == d.volumeBodyFraction &&
+            s.volumeMaxBodyPx == d.volumeMaxBodyPx) {
+            patch.insert("volumeBodyFraction", s.candleBodyFraction);
+            patch.insert("volumeMaxBodyPx", s.candleMaxBodyPx);
+        }
+        apply(patch);
+    });
+    connect(m_volumeBodyFraction, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBodyFraction", v / 100.0}}); });
+    connect(m_volumeMaxBodyPx, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeMaxBodyPx", v}}); });
+    auto *reset = new QPushButton("Reset volume appearance", volume);
+    reset->setObjectName("volumeResetAppearance");
+    reset->setProperty("settingsRole", "quiet");
+    rows->addRow(QString(), reset);
+    describe(rows, reset, "Restore volume colours, widths, height and opacity. Keep visibility unchanged.");
+    connect(reset, &QPushButton::clicked, this, [this] {
+        if (!m_model) return;
+        const auto error = m_model->resetKeys(kVolumeAppearanceKeys);
+        showStatus(error.isEmpty() ? "Volume appearance reset" : error, !error.isEmpty());
+    });
 }
 
 // Advanced: the chart text rule (chart/core/ChartTextRule.hpp) shared by heatmap labels,
@@ -1238,6 +1320,15 @@ void HeatmapSettingsDialog::refreshFromModel() {
     set(m_volumeOpacity, int(std::lround(s.volumeOpacity * 100)));
     m_volumeBandPercent->setEnabled(s.showVolumeBars);
     m_volumeOpacity->setEnabled(s.showVolumeBars);
+    swatch(m_volumeUpColor, s.volumeUpColor == "auto" ? s.candleUpColor : s.volumeUpColor);
+    swatch(m_volumeDownColor, s.volumeDownColor == "auto" ? s.candleDownColor : s.volumeDownColor);
+    m_volumeUpAuto->setEnabled(s.volumeUpColor != "auto");
+    m_volumeDownAuto->setEnabled(s.volumeDownColor != "auto");
+    { const QSignalBlocker block(m_volumeCustomWidth); m_volumeCustomWidth->setChecked(s.volumeCustomWidth); }
+    set(m_volumeBodyFraction, int(std::lround((s.volumeCustomWidth ? s.volumeBodyFraction : s.candleBodyFraction) * 100)));
+    set(m_volumeMaxBodyPx, s.volumeCustomWidth ? s.volumeMaxBodyPx : s.candleMaxBodyPx);
+    m_volumeBodyFraction->setEnabled(s.volumeCustomWidth);
+    m_volumeMaxBodyPx->setEnabled(s.volumeCustomWidth);
     m_candlePreview->update();
     {
         const QSignalBlocker block(m_palette);
@@ -1318,6 +1409,16 @@ QSize HeatmapSettingsDialog::restoredSize(const QVariant &saved, const QRect &av
 void HeatmapSettingsDialog::hideEvent(QHideEvent *event) {
     sizeSettings().setValue(kSizeKey, size());
     QDialog::hideEvent(event);
+    if (event->spontaneous()) m_volumeAnchor.clear();
+    if (auto *anchor = m_volumeAnchor.data()) {
+        m_volumeAnchor.clear();
+        QMetaObject::invokeMethod(anchor, [anchor] {
+            if (QGuiApplication::applicationState() != Qt::ApplicationActive ||
+                !anchor->isVisible() || !anchor->window() || !anchor->window()->isVisible()) return;
+            anchor->window()->requestActivate();
+            anchor->forceActiveFocus(Qt::OtherFocusReason);
+        }, Qt::QueuedConnection);
+    }
 }
 
 void HeatmapSettingsDialog::logSettings() const {

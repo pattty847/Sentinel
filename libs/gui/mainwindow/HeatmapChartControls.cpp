@@ -232,6 +232,11 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     m_header = header;
     if (!header) return;
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
+    connect(header, &HeaderStripModel::volumeSettingsRequested, this, [this](QQuickItem *anchor) {
+        if (!m_hooks.openSettings) return;
+        m_hooks.openSettings("Chart");
+        if (m_dialog) m_dialog->focusVolume(anchor);
+    });
     connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
     connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
     connect(header, &HeaderStripModel::crosshairSelected, this, [this](bool on) {

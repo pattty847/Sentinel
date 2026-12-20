@@ -6335,3 +6335,117 @@ TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {
         EXPECT_EQ(shell->findChild<QQuickItem*>("flowFooterPane")->height(), 0);
     }
 }
+
+TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
+    QMainWindow window;
+    auto *dock = new ChartDock(&window);
+    window.addDockWidget(Qt::RightDockWidgetArea, dock);
+    auto *view = dock->qquickView();
+    view->rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view->rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view->setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view->status(), QQuickView::Ready);
+    auto *root = view->rootObject();
+    root->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
+    auto *gear = root->findChild<QQuickItem *>("volumeLegend");
+    auto *renderer = root->findChild<UnifiedGridRenderer *>("unifiedGridRenderer");
+    ASSERT_TRUE(gear && renderer);
+    TempStore t;
+    HeatmapSettingsModel settings(t.store, "main", t.config);
+    HeatmapChartControls controls(&settings);
+    controls.setHeader(dock->header());
+    controls.setRenderer(renderer);
+    HeatmapSettingsDialog dialog(&settings, renderer, &window);
+    controls.setDialog(&dialog);
+    int opens = 0;
+    HeatmapChartControls::MenuHooks hooks;
+    hooks.openSettings = [&](const QString &tab) {
+        EXPECT_EQ(tab, "Chart");
+        ++opens;
+        dialog.show();
+        dialog.activateWindow();
+    };
+    controls.setMenuHooks(hooks);
+    renderer->layers()->setCvdStripPx(96);
+    renderer->layers()->setFlowFooter(true);
+    renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(1'000'000'000, 1'006'000'000, 100, 200);
+    window.resize(480, 560);
+    window.show();
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
+    dock->qmlContainer()->setFocus(Qt::OtherFocusReason);
+    view->requestActivate();
+    ASSERT_LE(root->width(), 480);
+    const auto chain = QuickTabChain::items(view);
+    const auto index = chain.indexOf(gear);
+    ASSERT_GT(index, 0);
+    chain[index - 1]->forceActiveFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return chain[index - 1]->hasActiveFocus(); }, kHangMs));
+    QTest::keyClick(view, Qt::Key_Tab);
+    ASSERT_EQ(view->activeFocusItem(), gear);
+    EXPECT_TRUE(gear->property("expanded").toBool());
+    EXPECT_LE(gear->x() + gear->width(), renderer->width());
+    EXPECT_LT(gear->y() + gear->height(), renderer->height());
+    ASSERT_LT(index + 1, chain.size());
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_EQ(view->activeFocusItem(), chain[index + 1]);
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_EQ(view->activeFocusItem(), gear);
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_EQ(view->activeFocusItem(), chain[index - 1]);
+    ASSERT_TRUE(settings.apply({{"showVolumeBars", false}}).isEmpty());
+    EXPECT_TRUE(gear->isVisible());
+    EXPECT_FALSE(gear->property("barsVisible").toBool());
+    dialog.resize(560, 430);
+    for (const auto key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Enter}) {
+        dialog.tabs()->setCurrentIndex(1);
+        gear->forceActiveFocus(Qt::TabFocusReason);
+        const int before = opens;
+        QTest::keyClick(view, key);
+        ASSERT_EQ(opens, before + 1);
+        ASSERT_EQ(dialog.tabs()->currentIndex(), 0);
+        auto *show = dialog.findChild<QCheckBox *>("showVolumeBars");
+        ASSERT_TRUE(show);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return show->hasFocus() && !show->visibleRegion().isEmpty(); }, kHangMs));
+        EXPECT_LT(show->mapTo(&dialog, QPoint()).y(), 150);
+        QTest::keyClick(show, Qt::Key_Escape);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return !dialog.isVisible() && gear->hasActiveFocus(); }, kHangMs));
+    }
+    QTest::keyClick(view, Qt::Key_Escape);
+    EXPECT_FALSE(gear->hasActiveFocus());
+    const QPoint point = gear->mapToScene(gear->boundingRect().center()).toPoint();
+    const QPoint outside = point + QPoint(90, 0);
+    QTest::mouseMove(view, outside);
+    EXPECT_FALSE(gear->property("expanded").toBool());
+    QTest::mouseMove(view, point);
+    EXPECT_TRUE(gear->property("expanded").toBool());
+    const auto start = renderer->view()->getVisibleTimeStart();
+    QTest::mousePress(view, Qt::LeftButton, {}, point);
+    QTest::mouseMove(view, outside);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, outside);
+    EXPECT_EQ(opens, 3);
+    EXPECT_EQ(renderer->view()->getVisibleTimeStart(), start);
+    QTest::mouseMove(view, point);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return gear->width() > 42; }, kHangMs));
+    const QPoint icon = gear->mapToScene({42, 12}).toPoint();
+    QTest::mouseMove(view, icon);
+    ASSERT_TRUE(gear->property("expanded").toBool());
+    QTest::mouseClick(view, Qt::LeftButton, {}, icon);
+    ASSERT_EQ(opens, 4);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return dialog.isActiveWindow(); }, kHangMs));
+    dialog.reject();
+    view->requestActivate();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == view; }, kHangMs));
+    settleViews();
+    QTest::mouseMove(view, outside);
+    EXPECT_FALSE(gear->hasActiveFocus());
+    EXPECT_FALSE(gear->property("expanded").toBool());
+
+    // The very same gesture away from the legend pans the price pane.
+    const QPoint dragEnd = outside + (outside - point);
+    QTest::mousePress(view, Qt::LeftButton, {}, outside);
+    QTest::mouseMove(view, dragEnd);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, dragEnd);
+    EXPECT_NE(renderer->view()->getVisibleTimeStart(), start);
+}
