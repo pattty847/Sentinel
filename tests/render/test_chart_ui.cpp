@@ -1,3 +1,4 @@
+#include "chart/core/ProfileTimeframes.hpp"
 #include <QPromise>
 // Labels and the liquidity range on the GPU main chart, plus the chart
 // UI follow-ups (owner request 2026-10-02): the header strip adapts to the chart's
@@ -1969,6 +1970,63 @@ TEST(ChartHeader, ControlsMenuReachesLayersTimeframeTickAndSearch) {
     EXPECT_EQ(tick.at(0).at(0).toLongLong(), 10);
     menuAction(menu, "chartQuickSearchAction")->trigger();
     EXPECT_EQ(search.size(), 1);
+}
+
+TEST(ProfileTimeframes, FitsFullCalendarAndTradingSessionsAtTheChartLimit) {
+    for (const auto &[session, hours] : {std::pair{"day", 25}, {"week", 169}, {"month", 745}, {"sessions", 11}}) {
+        const auto minimum = (hours * 3600000LL + 8191) / 8192;
+        EXPECT_FALSE(chart::profileSessionFits(session, minimum - 1));
+        EXPECT_TRUE(chart::profileSessionFits(session, minimum));
+    }
+    EXPECT_EQ(chart::profileDefaultTimeframe("day"), 900000);
+    EXPECT_EQ(chart::profileDefaultTimeframe("week"), 14400000);
+    EXPECT_EQ(chart::profileDefaultTimeframe("month"), 0);
+    EXPECT_EQ(chart::profileDefaultTimeframe("sessions"), 0);
+}
+
+TEST(ChartHeader, ActiveProfileLimitsTimeframeChoicesWithoutChangingProviderOrSelection) {
+    StripView strip(1920);
+    auto &model = strip.model;
+    QSignalSpy selected(&model, &HeaderStripModel::timeframeSelected);
+    model.setAvailableTimeframes({1000, 60000, 300000, 900000, 14400000});
+    model.setProfileState(true, "time");
+    auto *menu = model.controlsMenu()->findChild<QMenu *>("controlsTimeframes");
+    ASSERT_TRUE(menu);
+    auto check = [&](const char *session, int first) {
+        model.setProfileLook("30m", session);
+        settleViews();
+        emit model.controlsMenu()->aboutToShow();
+        for (int i = 0; i < menu->actions().size(); ++i) {
+            auto *entry = menu->actions()[i];
+            const auto ms = entry->data().toLongLong();
+            const bool enabled = i >= first && model.timeframeAvailable(ms);
+            EXPECT_EQ(entry->isEnabled(), enabled) << session << ms;
+            auto *button = strip.control("headerTimeframe" + QString::number(ms));
+            ASSERT_TRUE(button);
+            EXPECT_EQ(button->isEnabled(), enabled) << session << ms;
+            if (!enabled) {
+                EXPECT_EQ(button->property("tip").toString(), entry->toolTip());
+                EXPECT_EQ(entry->toolTip().contains("session"), model.timeframeAvailable(ms));
+                model.selectTimeframe(ms);
+            }
+        }
+    };
+    check("day", 2);
+    check("week", 3);
+    QTest::mouseMove(&strip.view, strip.center(strip.control("headerTimeframe60000")));
+    settleViews();
+    EXPECT_EQ(strip.view.rootObject()->property("tipItem").value<QQuickItem *>(), strip.control("headerTimeframe60000"));
+    check("month", 4);
+    check("sessions", 2);
+    EXPECT_EQ(model.timeframeMs(), 1000);
+    EXPECT_TRUE(selected.isEmpty());
+    model.setProfileState(false, "time");
+    settleViews();
+    EXPECT_TRUE(strip.control("headerTimeframe1000")->isEnabled());
+    EXPECT_FALSE(strip.control("headerTimeframe100")->isEnabled());
+    model.setProfileState(true, "time");
+    model.setAvailableTimeframes({1000, 60000}, true);
+    EXPECT_TRUE(model.unavailableTimeframes().isEmpty());
 }
 
 TEST(ChartHeader, HundredMsTimeframeIsOfferedOnlyWhenServedAndRoundTrips) {
@@ -4146,6 +4204,34 @@ TEST_F(ChartControls, RangeSliderKeepsItsDragDomainWhileDataChanges) {
     header->setLiquidityRange(1e-6, 1e6, model->settings().sensitivityMin, model->settings().sensitivityMax);
     EXPECT_LE(header->liquidityRange().endLo(), 1e-6);
     EXPECT_GE(header->liquidityRange().endHi(), 1e6);
+}
+
+TEST_F(ChartControls, ExplicitProfileSessionSuggestsOneServedChartIntervalOnlyOnce) {
+    QSignalSpy selected(header, &HeaderStripModel::timeframeSelected);
+    header->toggleLayer("profiles", true);
+    controls->syncNow();
+    auto *menu = header->controlsMenu()->findChild<QMenu *>("controlsProfileSession");
+    ASSERT_TRUE(menu);
+    menu->actions()[1]->trigger(); // Week
+    EXPECT_EQ(header->timeframeMs(), 14400000);
+    EXPECT_EQ(selected.size(), 1);
+    header->selectTimeframe(300000);
+    controls->syncNow();
+    EXPECT_EQ(header->timeframeMs(), 300000);
+    EXPECT_EQ(selected.size(), 2);
+    ASSERT_TRUE(model->apply({{"profileSession", "day"}}).isEmpty());
+    EXPECT_EQ(header->timeframeMs(), 300000) << "settings changes preserve manual intervals";
+    menu->actions()[0]->trigger(); // Day
+    EXPECT_EQ(header->timeframeMs(), 900000);
+    EXPECT_EQ(selected.size(), 3);
+    menu->actions()[2]->trigger(); // Month
+    menu->actions()[3]->trigger(); // Sessions
+    header->setAvailableTimeframes({900000});
+    menu->actions()[1]->trigger(); // Week without 4h
+    EXPECT_EQ(header->timeframeMs(), 900000);
+    EXPECT_EQ(model->settings().profileSquares, "15m");
+    EXPECT_EQ(model->settings().profileSession, "week");
+    EXPECT_EQ(selected.size(), 3);
 }
 
 // The header's MP Squares and Session reach the chart through the saved chart settings:

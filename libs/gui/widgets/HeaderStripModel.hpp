@@ -51,7 +51,7 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(bool equity READ equity NOTIFY timeframesChanged)
     Q_PROPERTY(bool searchOpen READ searchOpen NOTIFY searchOpenChanged)
     Q_PROPERTY(QVariantList timeframes READ timeframes NOTIFY timeframesChanged)
-    Q_PROPERTY(QVariantList unavailableTimeframes READ unavailableTimeframes NOTIFY timeframesChanged)
+    Q_PROPERTY(QVariantMap unavailableTimeframes READ unavailableTimeframes NOTIFY timeframesChanged)
     Q_PROPERTY(qreal timeframeMs READ timeframeMsValue NOTIFY timeframesChanged)
     Q_PROPERTY(bool candles READ candles NOTIFY modeChanged)
     Q_PROPERTY(bool heatmap READ heatmap NOTIFY modeChanged)
@@ -121,7 +121,7 @@ public:
 
     // ---- timeframes
     QVariantList timeframes() const;
-    QVariantList unavailableTimeframes() const;
+    QVariantMap unavailableTimeframes() const;
     int64_t timeframeMs() const { return m_timeframeMs; }
     qreal timeframeMsValue() const { return qreal(m_timeframeMs); }
     void setTimeframeMs(int64_t ms);
@@ -143,7 +143,7 @@ public:
     bool profiles() const { return m_profiles; }
     QString profileMeasureText() const { return m_profileMeasure == QLatin1String("volume") ? "Volume" : "Time"; }
     // The MP squares ("15m", "30m") and session ("day", "week", "month", "sessions") the chart draws.
-    void setProfileLook(const QString& squares, const QString& session); // no signal
+    void setProfileLook(const QString& squares, const QString& session);
     QString profileSquares() const { return m_profileSquares; }
     QString profileSession() const { return m_profileSession; }
     QString profileSessionText() const {
@@ -334,6 +334,7 @@ private:
     bool m_waiting = false;
     bool m_equity = false;
     bool m_searchOpen = false;
+    QString timeframeDisabledReason(int64_t ms) const;
     void rebuildTimeframes();
     std::vector<int64_t> m_choices;
     std::vector<int64_t> m_served; // empty: every timeframe is served

@@ -14,6 +14,7 @@
 #include "SentinelLogging.hpp"
 #include "models/LiquidityRangeScale.hpp"
 #include "models/ChartTimeframes.hpp"
+#include "chart/core/ProfileTimeframes.hpp"
 #include "render/HeaderSvgIcon.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include <QAction>
@@ -41,7 +42,6 @@ using chartheader::kTimeframesMs;
 using chartheader::kCandleStyles;
 // The footprint's dust threshold presets (quote); another saved value shows as its own row.
 constexpr double kDustPresets[] = {0, 500, 1000, 2500, 10000, 50000};
-const QString kUnservedTip = QStringLiteral("Not built yet: larger timeframes will be rolled up from 1m");
 
 QMenu *menuNamed(QMenu *parent, const QString &title, const char *name) {
     auto *menu = parent->addMenu(title);
@@ -271,11 +271,21 @@ bool HeaderStripModel::timeframeAvailable(int64_t ms) const {
     return m_served.empty() || std::find(m_served.begin(), m_served.end(), ms) != m_served.end();
 }
 
-QVariantList HeaderStripModel::unavailableTimeframes() const {
-    QVariantList list;
-    for (const int64_t ms : m_choices)
-        if (!timeframeAvailable(ms)) list << qreal(ms);
-    return list;
+QString HeaderStripModel::timeframeDisabledReason(int64_t ms) const {
+    if (!timeframeAvailable(ms)) return QStringLiteral("This provider does not serve this timeframe.");
+    if (!m_equity && m_profiles && !chart::profileSessionFits(m_profileSession.toStdString(), ms))
+        return QStringLiteral("A full %1 profile session exceeds the chart limit of %2 bars.")
+            .arg(profileSessionText()).arg(heatmap::kMaxChartColumns);
+    return {};
+}
+
+QVariantMap HeaderStripModel::unavailableTimeframes() const {
+    QVariantMap reasons;
+    for (const int64_t ms : m_choices) {
+        const auto reason = timeframeDisabledReason(ms);
+        if (!reason.isEmpty()) reasons.insert(QString::number(ms), reason);
+    }
+    return reasons;
 }
 
 void HeaderStripModel::setTimeframeMs(int64_t ms) {
@@ -305,7 +315,7 @@ void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &served
 
 void HeaderStripModel::selectTimeframe(qreal value) {
     const auto ms = int64_t(value);
-    if (!m_chartAttached || ms == m_timeframeMs || !timeframeAvailable(ms) ||
+    if (!m_chartAttached || ms == m_timeframeMs || !timeframeDisabledReason(ms).isEmpty() ||
         std::find(m_choices.begin(), m_choices.end(), ms) == m_choices.end())
         return;
     m_timeframeMs = ms;
@@ -869,9 +879,10 @@ void HeaderStripModel::refreshControlsMenu() {
     }
     for (QAction *a : m_timeframesMenu->actions()) {
         const int64_t ms = a->data().toLongLong();
-        a->setEnabled(m_chartAttached && timeframeAvailable(ms));
+        const auto reason = timeframeDisabledReason(ms);
+        a->setEnabled(m_chartAttached && reason.isEmpty());
         a->setChecked(ms == m_timeframeMs);
-        a->setToolTip(timeframeAvailable(ms) ? QString() : kUnservedTip);
+        a->setToolTip(reason);
     }
     // A layer's options are live while it is off.
     m_stylesMenu->menuAction()->setEnabled(m_chartAttached);
@@ -1105,8 +1116,10 @@ bool HeaderStripModel::eventFilter(QObject *watched, QEvent *event) {
 
 void HeaderStripModel::setProfileLook(const QString& squares, const QString& session) {
     if (m_profileSquares == squares && m_profileSession == session) return;
+    const bool availabilityChanged = m_profiles && m_profileSession != session;
     m_profileSquares = squares; m_profileSession = session;
     refreshControlsMenu();
+    if (availabilityChanged) emit timeframesChanged();
     emit profilesChanged();
 }
 
@@ -1132,8 +1145,10 @@ void HeaderStripModel::setProfileNaked(const QString& naked) {
 
 void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {
     if (m_profiles == enabled && m_profileMeasure == measure) return;
+    const bool availabilityChanged = m_profiles != enabled;
     m_profiles = enabled; m_profileMeasure = measure;
     refreshControlsMenu();
+    if (availabilityChanged) emit timeframesChanged();
     emit profilesChanged();
 }
 

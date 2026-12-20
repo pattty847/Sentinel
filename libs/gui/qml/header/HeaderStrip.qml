@@ -11,7 +11,7 @@ Item {
     property bool candlesOnly: symbol.startsWith("EQ:")
     property string venue: candlesOnly ? "OHLC" : ""
     property var timeframes: [100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000]
-    property var unavailableTimeframes: []   // listed, disabled: the server does not serve them
+    property var unavailableTimeframes: ({}) // interval in ms to disabled reason
     property real timeframeMs: 60000
     property bool candles: true
     property bool heatmap: true
@@ -264,12 +264,11 @@ Item {
                     id: rep
                     HButton {
                         required property var modelData
-                        readonly property bool served: root.unavailableTimeframes.indexOf(modelData) < 0
                         objectName: parent && parent.named ? "headerTimeframe" + modelData : ""
                         segment: true; flat: true
-                        enabled: served
+                        enabled: tip.length === 0
                         text: root.timeframeLabel(modelData)
-                        tip: served ? "" : "Not built yet: larger timeframes will be rolled up from 1m"
+                        tip: root.unavailableTimeframes[modelData] || ""
                         checked: modelData === root.timeframeMs
                         forceState: root.labForce["tf" + modelData] || ""
                         onClicked: root.timeframeSelected(modelData)
