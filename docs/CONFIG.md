@@ -494,8 +494,12 @@ the two profiles get roughly equal space, with a larger gap between sessions tha
 the two shapes. As a full day, week or month widens the split eases back to two thirds for
 TPO. Shorter trading sessions stay closer to an even split so the histogram also grows as
 you zoom in. Empty periods do not add cells. The same TPO period and visible time bounds
-produce the same split regardless of the chart candle interval. Below one device pixel of
-space for the volume histogram, only the TPO and levels remain where they fit.
+produce the same split regardless of the chart candle interval. As you zoom into a session,
+its volume histogram keeps its session-end anchor and stops growing at a third of the price
+pane width. On very narrow panes, the compact split eases into that limit by the time the
+session spans two panes. Panning the session partly offscreen does not rescale or pin
+the bars. Below one device pixel of space for the volume histogram, only the TPO and levels
+remain where they fit.
 
 In the Blocks look, Time packs one block for each occupied period at each row, left from its calendar-session start.
 Volume draws continuous bars, normalized so the largest row spans the session's period count.

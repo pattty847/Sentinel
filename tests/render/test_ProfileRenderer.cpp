@@ -634,6 +634,107 @@ TEST(ProfileLayer, CompactSessionsKeepTheSameFacingWidthsAcrossChartIntervals) {
     }
 }
 
+TEST(ProfileSplit, BoundOnlyOversizedSlotsAndRetainCalendarDecorations) {
+    using Split = tpo::ProfileSplit;
+    using Placement = Split::Placement;
+    const auto wide = Split::layout(2400, 25);
+    for (const double dpr : {1., 1.25, 1.5, 2.}) for (const bool snap : {false, true}) {
+        const auto natural = wide.ink(25, dpr, snap);
+        for (const auto placement : {Placement::SessionEnd, Placement::BesideTpo}) {
+            for (const double pane : {0., 1., 2., 10., 299., 600., 2100., 2400.}) {
+                const auto ink = wide.boundedInk(25, 5, dpr, snap, pane, placement);
+                EXPECT_GE(ink.left, 5 * 25);
+                EXPECT_LE(ink.left, ink.right);
+                EXPECT_LE(ink.right, natural.right);
+                EXPECT_LE(ink.right - ink.left, pane / 3 + 1e-9);
+                EXPECT_DOUBLE_EQ(ink.titleRight, natural.titleRight);
+                EXPECT_DOUBLE_EQ(ink.ib, natural.ib);
+                EXPECT_DOUBLE_EQ(ink.leftRoom, natural.leftRoom);
+                if (pane >= 2100) EXPECT_EQ(ink, natural);
+                if (pane < 3 / dpr) EXPECT_EQ(ink.left, ink.right);
+                if (placement == Placement::SessionEnd) EXPECT_EQ(ink.right, natural.right);
+                else if (pane == 600) EXPECT_NEAR(ink.left, 5 * 25 + 2.5 * 25, .5 / dpr);
+            }
+            const auto compact = Split::layout(89, 89. / 336);
+            EXPECT_EQ(compact.boundedInk(.1, 300, dpr, snap, 640, placement), compact.ink(.1, dpr, snap));
+        }
+    }
+}
+
+TEST(ProfileSplit, CompactSlotDoesNotJumpWhenSessionBeginsToExceedThePane) {
+    using Split = tpo::ProfileSplit;
+    for (auto placement : {Split::Placement::SessionEnd, Split::Placement::BesideTpo}) {
+        const auto slot = [placement](double width) {
+            return Split::layout(width, width / 336).boundedInk(width / 336, 15, 1, false, 89, placement);
+        };
+        const auto fit = slot(89);
+        EXPECT_DOUBLE_EQ(fit.right - fit.left, 31);
+        const auto wider = slot(89.00001);
+        EXPECT_NEAR(wider.left, fit.left, .0001);
+        EXPECT_NEAR(wider.right, fit.right, .0001);
+        const auto twice = slot(178);
+        EXPECT_NEAR(twice.right - twice.left, 89. / 3, 1e-9);
+    }
+}
+
+TEST(ProfileLayer, CompactAlternativeTracksOccupiedRowsAndInvalidatesOnlyPlacement) {
+    auto input = std::make_shared<TpoOverlayRenderer::SessionInput>();
+    input->startMs = Start; input->endMs = Start + Day; input->periodMs = p::DefaultPeriodLen;
+    input->version = 1;
+    input->rowsByPeriod.resize(96);
+    for (int period : {0, 7, 43}) input->rowsByPeriod[period] = {0};
+    input->levels = tpo::FixedLevels{true, 10000, 10000, 10000, {}};
+    input->volumeLowAbs = 10000;
+    input->buy = {1};
+    input->sell = {2};
+    QQuickWindow window;
+    QSGNode root;
+    ChartTextAtlas atlas;
+    TpoOverlayRenderer renderer;
+    renderer.setScene({10, 10001, {input}});
+    const auto cam = chart_raster::continuousRaster({Start, Start + Day / 4, 99960, 100100,
+        {}, double(p::DefaultPeriodLen), 10, 600, 280, 2});
+    using Placement = tpo::ProfileSplit::Placement;
+    for (const auto placement : {Placement::SessionEnd, Placement::BesideTpo, Placement::SessionEnd}) {
+        TpoOverlayRenderer::Style style;
+        style.placement = placement;
+        renderer.setStyle(style);
+        renderer.render(&window, &root, true, atlas, false, cam, 2, true, true, {0, 0, 600, 280});
+        const auto view = renderer.sessionViewForTest(Start);
+        ASSERT_TRUE(view);
+        EXPECT_EQ(view->maxCount, 3);
+        EXPECT_DOUBLE_EQ(view->cellW, 25);
+        EXPECT_DOUBLE_EQ(view->slotLeft, placement == Placement::SessionEnd ? 2100. : 137.5);
+        EXPECT_DOUBLE_EQ(view->slotRight - view->slotLeft, 200);
+        EXPECT_DOUBLE_EQ(view->lines.lines[0].ticks, 10000.5);
+    }
+}
+
+TEST(ProfileLayer, WideHistogramEndsAtSessionAnchorAndFitsResizedPaneWhilePanning) {
+    TpoRun run(snapshot());
+    for (double dpr : {1., 1.5, 2.}) {
+        for (double pane : {600., 300., 600.}) {
+            for (auto offset : {0LL, 18LL * p::HourMs}) {
+                // A quarter day fills the surface. See the session start, then its end.
+                auto f = frame(chart_raster::continuousRaster({Start + offset, Start + offset + Day / 4,
+                    99960, 100360, {}, double(p::DefaultPeriodLen), 10, 600, 240, dpr}));
+                f.context.surfaceDpr = dpr;
+                f.context.surfaceBounds = {0, 0, 600, 240};
+                f.context.itemBounds = {0, 0, pane, 240};
+                run.draw(f);
+                const auto view = run.layer.tpo().sessionViewForTest(Start);
+                ASSERT_TRUE(view);
+                EXPECT_NEAR(view->slotRight, 2400 - 4 * 25, .5 / dpr);
+                EXPECT_NEAR(view->slotRight - view->slotLeft, pane / 3, 1e-6);
+                EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft);
+                EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight);
+                EXPECT_GT(view->histogramBars, 0);
+                EXPECT_NEAR(view->cellW * view->maxCount, 1600 - 2.5 * 25, 1e-6);
+            }
+        }
+    }
+}
+
 TEST(ProfileLayer, WeeklySessionsKeepTheirOwnHistogramAndLevelsAtBothDprs) {
     auto all = std::make_shared<ProfileSnapshot>();
     all->symbol = "BTC-USD";

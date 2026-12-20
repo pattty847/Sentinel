@@ -45,7 +45,7 @@ struct ProfileSplit {
     }
 
     struct Ink {
-        double left, right, side, ib, leftRoom;
+        double left, right, side, ib, leftRoom, titleRight;
         bool operator==(const Ink&) const = default;
     };
     Ink ink(double cellWidth, double dpr, bool snap) const {
@@ -63,7 +63,39 @@ struct ProfileSplit {
         const double leftRoom = std::max(0., std::floor(previousGap * dpr) * pixel - pixel - frame);
         const double room = leftRoom - 2 * pixel; // clear pixel and IB offset
         const double ib = room >= pixel ? std::min(std::clamp(cellWidth * .25, 2., 4.), room) : 0.;
-        return {drawable ? l : r, r, side, ib, leftRoom};
+        return {drawable ? l : r, r, side, ib, leftRoom, r};
+    }
+
+    enum class Placement { SessionEnd, BesideTpo };
+
+    // Cap the facing bars in pane space, independent of how much of this
+    // session is on screen. Titles and levels retain their calendar bounds.
+    Ink boundedInk(double cellWidth, int longest, double dpr, bool snap,
+                   double paneWidth, Placement placement) const {
+        auto result = ink(cellWidth, dpr, snap);
+        const double sessionWidth = right + endGap;
+        if (sessionWidth <= paneWidth) return result;
+        // A compact session can devote slightly more than a third to volume.
+        // Ease that excess away over the first pane of horizontal overflow.
+        const double ratio = paneWidth > 0 ? sessionWidth / paneWidth : 2.;
+        const double third = std::max(0., paneWidth / 3);
+        const double excess = std::max(0., (right - left) / ratio - third);
+        const double limit = third + excess * std::max(0., 2 - ratio);
+        const double cap = snap ? std::floor(limit * dpr) / dpr : limit;
+        if (result.right - result.left <= cap + 1e-9) return result;
+        const double width = cap * dpr >= 1 - 1e-9 ? cap : 0;
+        result.left = result.right - width;
+        if (width == 0) result.side = 0;
+        if (placement == Placement::BesideTpo && width > 0) {
+            // Ease out of the ordinary split until the natural bar is twice
+            // the cap. Keep the gap after the longest occupied row.
+            const double t = std::clamp((right - left) / limit - 1., 0., 1.);
+            const double beside = std::min(cells, longest * cellWidth) + (left - cells);
+            const double x = std::lerp(result.left, beside, t * t * (3 - 2 * t));
+            result.left = std::min(result.left, snap ? std::round(x * dpr) / dpr : x);
+            result.right = result.left + width;
+        }
+        return result;
     }
 };
 
