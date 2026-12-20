@@ -67,8 +67,6 @@ void TpoOverlayRenderer::rebuildAnnotations(Session& session, const LayoutKey& k
     if (background->vertexCount() != 6) background->allocate(6);
     std::memset(static_cast<void*>(background->vertexDataAsColoredPoint2D()), 0, sizeof(QSGGeometry::ColoredPoint2D) * 6);
     const int rows = profile.rows();
-    const double periodPx = key.sessionPx * static_cast<double>(session.periodMs) /
-                            static_cast<double>(std::max<int64_t>(1, session.endMs - session.startMs));
     const int group = profile.group();
     const auto rowTop = [&](int row) {
         return static_cast<double>(topAbs - (profile.minGroup() + row + 1) * group) * basePx;
@@ -90,7 +88,7 @@ void TpoOverlayRenderer::rebuildAnnotations(Session& session, const LayoutKey& k
         const double lineH = std::round(kTitleFontPx * 1.3);
         const size_t lineCount = in.title.lines.size() + (in.title.name.empty() ? 0 : 1);
         const double boxH = lineH * static_cast<double>(lineCount) + kTitlePadPx;
-        if (lineCount > 0 && boxW <= key.sessionPx - kSplitEndGapSquares * periodPx) {
+        if (lineCount > 0 && boxW <= key.ink.right) {
             tpo::Rgba bg = tpo::kChartBackground;
             bg.a = 225;
             writeQuad(background->vertexDataAsColoredPoint2D(), 0.0f, 0.0f, static_cast<float>(boxW),
@@ -121,9 +119,9 @@ void TpoOverlayRenderer::rebuildAnnotations(Session& session, const LayoutKey& k
         session.labelW = std::round(3 * atlas.glyph(QChar('A')).advance * labelScale + 2 * kLabelPadPx);
         session.labelH = std::round(kLabelFontPx * 1.35);
         const double minPx = 1.0 / key.dpr;
-        const double ibW = std::clamp(key.cellW * 0.25, std::max(minPx, 2.0), 4.0) + minPx;
+        const double ibW = key.ink.ib + minPx;
         session.labelRight = snap(-ibW - kLabelGapPx);
-        if (session.labelW + ibW + 2 * kLabelGapPx <= kSplitEndGapSquares * periodPx) {
+        if (session.labelW + ibW + 2 * kLabelGapPx <= key.sessionPx - key.ink.right) {
             const tpo::LevelLines lines = tpo::levelLines(profile, look);
             for (int i = 0; i < lines.count && session.labelCount < 3; ++i) {
                 const auto& line = lines.lines[static_cast<size_t>(i)];

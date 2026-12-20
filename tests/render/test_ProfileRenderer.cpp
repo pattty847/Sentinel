@@ -310,7 +310,7 @@ TEST(ProfileLayer, TpoLookKeepsEngineStatisticsAtThreeZooms) {
 TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
     const auto cam = camera(); // one day over 640 px: a 15-minute period is 6.67 px
     const double periodPx = 640.0 / 96;
-    const double tpoPx = 640.0 * pr::kTpoShare - TpoOverlayRenderer::kSplitTpoGapSquares * periodPx;
+    const double tpoPx = 640.0 * pr::kTpoShare - tpo::ProfileSplit::innerPeriods * periodPx;
     auto partial = std::make_shared<ProfileSnapshot>(); partial->symbol = "BTC-USD";
     partial->profiles.push_back(profile_scene::result(Start, Coverage::Building)); // 48 periods so far
     TpoRun shortRun(partial); shortRun.draw(frame(cam));
@@ -326,12 +326,12 @@ TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
     EXPECT_NEAR(view->cellW * view->maxCount, tpoPx, 1e-9) << "the longest row ends where the histogram slot begins";
     // Mirrored histogram: bars hang from the right anchor, four squares before the session end,
     // and the longest reaches the slot's left edge, 2.5 squares after the widest TPO row.
-    EXPECT_NEAR(view->slotRight, 640 - TpoOverlayRenderer::kSplitEndGapSquares * periodPx, 0.5);
+    EXPECT_NEAR(view->slotRight, 640 - tpo::ProfileSplit::outerPeriods * periodPx, 0.5);
     EXPECT_NEAR(view->slotLeft, 640 * pr::kTpoShare, 0.5);
     EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight) << "every bar ends at the right anchor";
     EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft) << "the session's longest bar fills the slot";
     EXPECT_GE(view->slotLeft - view->cellW * view->maxCount, 2 * periodPx);
-    EXPECT_GT(TpoOverlayRenderer::kSplitEndGapSquares, TpoOverlayRenderer::kSplitTpoGapSquares)
+    EXPECT_GT(tpo::ProfileSplit::outerPeriods, tpo::ProfileSplit::innerPeriods)
         << "the gap to the next session reads clearly larger than the TPO-histogram gap";
     // Thirty-minute squares: twice as wide, statistics unchanged.
     TpoRun wide(partial); wide.layer.presentation().periodMs = 30 * p::MinuteMs; wide.draw(frame(cam));
@@ -471,8 +471,8 @@ TEST(ProfileLayer, SubpixelRowsUseOriginalOccupiedPeriodsAndReuseStorageOnPan) {
         const auto* bars = nodes.histogram->geometry()->vertexDataAsColoredPoint2D();
         ASSERT_GE(nodes.histogram->geometry()->vertexCount(), 30);
         for (int i : {0, 6, 24}) {
-            EXPECT_EQ(bars[i].x * dpr, 3);
-            EXPECT_EQ(bars[i + 1].x * dpr, 4);
+            EXPECT_EQ(bars[i].x * dpr, 2);
+            EXPECT_EQ(bars[i + 1].x * dpr, 3);
         }
         EXPECT_NEAR(bars[0].a, 255 * .62 / 3, 1);
         EXPECT_GT(bars[0].g, bars[0].r);
@@ -480,6 +480,8 @@ TEST(ProfileLayer, SubpixelRowsUseOriginalOccupiedPeriodsAndReuseStorageOnPan) {
         EXPECT_NEAR(bars[6].r, (style.buyColor.r + 2 * style.sellColor.r) / 3., .51);
         EXPECT_NEAR(bars[24].a, 255 * .62 / 3, 1);
         EXPECT_GT(bars[24].r, bars[24].g);
+        draw(2. / 96., 4, 0);
+        EXPECT_EQ(nodes.histogram->geometry()->vertexCount(), 0) << "slot narrower than one device pixel";
         for (double width : {.99, 1., 1.01}) {
             draw(width, 4, 0);
             const auto* cells = geometry->vertexDataAsColoredPoint2D();
@@ -515,10 +517,7 @@ TEST(ProfileLayer, DenseMonthEmitsOnlyOccupiedPixelsAndNoSeamsAtHalfPixelEdges) 
         ASSERT_EQ(view->maxCount, session->rowsByPeriod.size());
         const double projected = view->maxCount * view->cellW * 2;
         const int quads = days == 30 ? int(std::ceil(projected)) : view->maxCount;
-        ASSERT_GE(geometry->vertexCount(), quads * 6);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
-        EXPECT_EQ(geometry->vertexCount(), quads * 6);
-#endif
+        ASSERT_EQ(geometry->vertexCount(), quads * 6);
         EXPECT_EQ(v[0].x, 0);
         for (int k = 1; k < quads; ++k)
             EXPECT_EQ(v[6 * k - 5].x, v[6 * k].x) << "shared edge " << k;
@@ -549,6 +548,68 @@ TEST(ProfileLayer, TpoAndHistogramSurviveZoomInBothDirections) {
         EXPECT_LE(view->maxCount * view->cellW, view->slotLeft + 0.5);
     }
 }
+TEST(ProfileSplit, BothShapesGrowContinuouslyAndExplicitSharesStayFixed) {
+    using Split = tpo::ProfileSplit;
+    EXPECT_EQ(Split::layout(0, 1), Split{});
+    EXPECT_EQ(Split::layout(1, 0), Split{});
+    EXPECT_DOUBLE_EQ(Split::layout(89, .2, .4).left, 89 * .4);
+    for (int periods : {48, 96, 336, 672, 2880}) {
+        Split last;
+        for (int i = 1; i <= 4800; ++i) {
+            const double width = i * .25;
+            const auto split = Split::layout(width, width / periods);
+            const auto vol = split.right - split.left;
+            EXPECT_GE(split.cells, last.cells);
+            EXPECT_GE(vol, last.right - last.left);
+            EXPECT_LE(split.cells - last.cells, .25);
+            EXPECT_LE(vol - (last.right - last.left), .25);
+            EXPECT_NEAR(split.endGap + split.right, width, 1e-9);
+            last = split;
+        }
+    }
+}
+
+TEST(ProfileSplit, DropOnlyDecorationThatNoLongerFits) {
+    for (const auto dpr : {1., 1.25, 1.5, 2.}) for (bool snap : {false, true}) {
+        const auto ref = tpo::ProfileSplit::layout(89, 89. / 336);
+        const auto ink = ref.ink(.25, dpr, snap);
+        EXPECT_EQ(ink.side, 1);
+        EXPECT_EQ(ink.ib, 2);
+        EXPECT_GE(ink.left - ink.side - std::ceil(ref.cells * dpr) / dpr, 1 / dpr);
+        EXPECT_GE(89 - ink.right - ink.side - ink.ib - 1 / dpr, 1 / dpr);
+        const auto tiny = tpo::ProfileSplit::layout(4 / dpr, 4 / dpr / 336).ink(.01, dpr, snap);
+        EXPECT_EQ(tiny.side, 0);
+        EXPECT_EQ(tiny.ib, 0);
+        EXPECT_GE(tiny.right - tiny.left, 1 / dpr - 1e-9);
+        const auto smaller = tpo::ProfileSplit::layout(2 / dpr, 2 / dpr / 336).ink(.01, dpr, snap);
+        EXPECT_EQ(smaller.left, smaller.right);
+    }
+}
+
+TEST(ProfileLayer, CompactSessionsKeepTheSameFacingWidthsAcrossChartIntervals) {
+    for (const int days : {1, 7, 30}) {
+        auto data = std::make_shared<ProfileSnapshot>();
+        data->profiles.push_back(result(Start, Coverage::Complete, 1, false, Start + days * Day));
+        TpoRun run(data);
+        for (const int period : {15, 30}) {
+            run.layer.presentation().periodMs = period * p::MinuteMs;
+            for (const auto tf : {p::DefaultPeriodLen, 4 * p::HourMs}) {
+                const auto cam = chart_raster::continuousRaster({Start, Start + days * Day, 99960, 100360,
+                    {}, double(tf), 10, 89, 240, 2});
+                auto f = frame(cam);
+                f.context.surfaceDpr = 2;
+                f.context.itemBounds = f.context.surfaceBounds = QRectF(0, 0, 89, 240);
+                run.draw(f);
+                const auto v = run.layer.tpo().sessionViewForTest(Start);
+                ASSERT_TRUE(v);
+                EXPECT_NEAR(v->maxCount * v->cellW, 33, 1e-6);
+                EXPECT_NEAR(v->slotLeft, 41, .25);
+                EXPECT_NEAR(v->slotRight, 72, .25);
+            }
+        }
+    }
+}
+
 TEST(ProfileLayer, WeeklySessionsKeepTheirOwnHistogramAndLevelsAtBothDprs) {
     auto all = std::make_shared<ProfileSnapshot>();
     all->symbol = "BTC-USD";
@@ -569,10 +630,28 @@ TEST(ProfileLayer, WeeklySessionsKeepTheirOwnHistogramAndLevelsAtBothDprs) {
                 auto v = run.layer.tpo().sessionViewForTest(Start + i * week);
                 ASSERT_TRUE(v) << count << " weeks, session " << i;
                 EXPECT_GT(v->histogramBars, 0);
-                EXPECT_GT(v->maxCount, 0);
-                EXPECT_LE(v->cellW * v->maxCount, v->slotLeft + 0.5 / dpr);
+                // The final week is developing, with twelve recorded hours.
+                EXPECT_EQ(v->maxCount, (i == 7 ? 12 : 7 * 24) * 60 / period);
+                EXPECT_LE(v->cellW * v->maxCount + 7, v->slotLeft);
+                EXPECT_LE(v->slotRight + 16, 1176. / count);
                 EXPECT_LE(v->barsRight, 1176. / count);
                 EXPECT_DOUBLE_EQ(v->lines.lines[0].ticks, all->profiles[i].time.valueArea->poc + 0.5);
+            }
+        }
+        // Both outside sessions are partly offscreen. The pan changes no
+        // session membership, duration, histogram scale or calendar anchor.
+        for (const auto offset : {week / 2, week / 4}) {
+            auto f = frame(chart_raster::continuousRaster({Start + offset, Start + offset + 7 * week,
+                99960, 100360, {}, double(4 * p::HourMs), 10, 1176, 240, double(dpr)}));
+            f.context.surfaceDpr = dpr;
+            f.context.itemBounds = f.context.surfaceBounds = QRectF(0, 0, 1176, 240);
+            run.draw(f);
+            for (int i = 0; i < 8; ++i) {
+                const auto nodes = run.layer.tpo().sessionNodesForTest(Start + i * week);
+                ASSERT_TRUE(nodes.cells);
+                EXPECT_NEAR(nodes.cells->matrix()(0, 3), (i - double(offset) / week) * 168, .5 / dpr);
+                ASSERT_TRUE(nodes.histogram);
+                EXPECT_GT(nodes.histogram->geometry()->vertexCount(), 0);
             }
         }
     }

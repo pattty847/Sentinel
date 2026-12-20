@@ -4,6 +4,7 @@
 #include "ChartTextPrimitives.hpp"
 #include "TpoProfileModel.hpp"
 #include "chart/core/ChartTextRule.hpp"
+#include "chart/core/ProfileSplit.hpp"
 
 #include <QRectF>
 #include <algorithm>
@@ -43,7 +44,7 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  * top row (clearSessions) or a hidden overlay forgets the decision.
  *
  * Session split: each row's squares, one period wide, pack left-to-right from the session
- * start in the session's left Style::tpoShare, squeezed only when the longest row would
+ * start, balanced against volume at small widths and squeezed when the longest row would
  * reach the volume histogram drawn in the rest; plus an initial-balance bar, a title block
  * above the profile (its name and numbers) and, where the gap before the session is wide
  * enough, small POC/VAH/VAL labels at the left end of its level lines.
@@ -69,18 +70,9 @@ public:
     struct Style {
         tpo::StyleModel look = tpo::presetStyle(tpo::Preset::Letters);
         double rowPx = 13.0;    // minimum display row height before rows merge
-        double tpoShare = 2.0 / 3.0;  // share of the session for the squares (0..1)
+        double tpoShare = tpo::ProfileSplit::defaultShare;  // share of the session for the squares (0..1)
         tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
     };
-
-    // Session split, in squares (period widths): the gap between the TPO's widest row and the
-    // histogram slot, and between the histogram's right anchor and the session end.
-    static constexpr double kSplitTpoGapSquares = 2.5;
-    static constexpr double kSplitEndGapSquares = 4.0;
-    // Width the TPO squares may fill: its share of the session minus the gap to the histogram.
-    static double splitTpoWidth(double sessionPx, double periodPx, double tpoShare) {
-        return std::max(0.0, sessionPx * tpoShare - kSplitTpoGapSquares * periodPx);
-    }
 
     // Title block above a profile: its name, then label/value lines. A value with a tone
     // draws in the buy (+1) or sell (-1) colour.
@@ -188,7 +180,7 @@ private:
         double sessionPx = 0.0;
         bool text = false;
         double textPx = 0.0;
-        double tpoShare = 0.0;
+        tpo::ProfileSplit::Ink ink{};
         tpo::Rgba buyColor, sellColor;
         bool annotate = false; // text is available: title block and level labels
         qint64 atlasKey = 0;
@@ -256,6 +248,7 @@ private:
         uint64_t dataVersions = 0;
         int64_t rowPx = 0;
         size_t sessions = 0;
+        double share = 0;
         bool operator==(const GroupKey&) const = default;
     };
 

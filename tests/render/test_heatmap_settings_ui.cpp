@@ -1403,9 +1403,19 @@ TEST(TpoPixelGeometry, MinimumCellIsOneDevicePixelAtFractionalDpr) {
         ChartTextAtlas atlas;
         QSGNode root;
         renderer.render(&window, &root, true, atlas, false, camera, dpr, true, true, {0, 0, 640, 320});
-        const auto nodes = renderer.sessionNodesForTest(600'123);
+        // The two-period session is narrower than the split gap. It has no
+        // space for cells and must not force two overlapping minimum widths.
+        const auto tiny = renderer.sessionNodesForTest(600'123);
+        ASSERT_TRUE(tiny.cellGeometry);
+        EXPECT_EQ(tiny.cellGeometry->geometry()->vertexCount(), 0);
+
+        // Give each occupied period one logical pixel before device snapping.
+        renderer.setScene({0.7324, 150, {sceneSession(700'123, 760'123, 3000, {{0}, {0}})}});
+        renderer.render(&window, &root, true, atlas, false, camera, dpr, true, true, {0, 0, 640, 320});
+        const auto nodes = renderer.sessionNodesForTest(700'123);
         ASSERT_TRUE(nodes.cellGeometry);
         const auto* geometry = nodes.cellGeometry->geometry();
+        ASSERT_GE(geometry->vertexCount(), 12);
         const auto* v = geometry->vertexDataAsColoredPoint2D();
         int onePixelCells = 0;
         for (int k = 0; k < 2; ++k) {

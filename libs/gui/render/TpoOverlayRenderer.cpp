@@ -350,14 +350,7 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
             ++k;
         });
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     geometry->setVertexCount(written);
-#else
-    if (written < session.cellCapacity) {
-        std::memset(static_cast<void*>(v + written), 0,
-                    sizeof(QSGGeometry::ColoredPoint2D) * static_cast<size_t>(session.cellCapacity - written));
-    }
-#endif
     geometry->markVertexDataDirty();
     session.cells->markDirty(QSGNode::DirtyGeometry);
     rebuildLevels(session, key, topAbs, basePx);
@@ -423,8 +416,8 @@ double TpoOverlayRenderer::splitCellW(const Session& session, double pxPerMs, co
     // One period wide; squeezed only when the session's longest row would reach the histogram.
     const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
     const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
-    const double fit = splitTpoWidth(sessionPx, periodPx, style.tpoShare) / std::max(1, session.profile.maxCount());
-    return std::min(periodPx, fit);
+    return tpo::ProfileSplit::layout(sessionPx, periodPx, style.tpoShare)
+        .cellWidth(periodPx, session.profile.maxCount());
 }
 
 void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key, int64_t topAbs, double basePx) {
@@ -473,17 +466,15 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
 
     // Bars anchored at the slot's right edge grow left toward the TPO, so the two peaks face
     // each other; the longest bar of this session fills the slot.
-    const double periodPx = key.sessionPx * static_cast<double>(session.periodMs) /
-                            static_cast<double>(std::max<int64_t>(1, session.endMs - session.startMs));
-    const double slotLeft = snap(key.sessionPx * key.tpoShare, key.snapX);
-    const double slotRight = snap(key.sessionPx - kSplitEndGapSquares * periodPx, key.snapX);
+    const double slotLeft = key.ink.left;
+    const double slotRight = key.ink.right;
     const double slotW = slotRight - slotLeft;
     const tpo::ValueArea& va = profile.valueArea();
     session.histogramBars = 0;
     session.slotLeft = slotLeft; session.slotRight = slotRight;
     session.barsLeft = slotRight; session.barsRight = slotRight;
     // A snapped interval is an integer pixel count even at fractional DPR.
-    const double span = key.snapX ? std::round(slotW * key.dpr) : std::floor(slotW * key.dpr);
+    const double span = key.snapX ? std::round(slotW * key.dpr) : slotW * key.dpr;
     if (span >= 1 && longest > 0.0) {
         for (int row = 0; row < rows; ++row) {
             const double buy = m_rowBuy[static_cast<size_t>(row)], sell = m_rowSell[static_cast<size_t>(row)];
@@ -500,10 +491,13 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
             }
             if ((buy > 0.0 && buy / longest * slotW < minPx) ||
                 (sell > 0.0 && sell / longest * slotW < minPx)) {
-                // Work from the right anchor. Only whole pixels fit in an unsnapped slot.
+                // Work from the right anchor. Clip only the trailing pixel
+                // during continuous zoom, keeping both sides on the same scale.
                 tpo::ProfilePixelRow pixels;
                 const auto emitRun = [&](double left, double right, tpo::Rgba color) {
-                    quad(slotRight - right / key.dpr, y0, slotRight - left / key.dpr, y1, color);
+                    writeQuad(v + written, float(std::max(slotLeft, slotRight - right / key.dpr)), float(y0),
+                              float(slotRight - left / key.dpr), float(std::max(y1, y0 + minPx)), color);
+                    written += 6;
                 };
                 pixels.through(sell / longest * span, sellColor, emitRun);
                 pixels.through((buy + sell) / longest * span, buyColor, emitRun);
@@ -521,11 +515,10 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
                 const double w = std::max(minPx, 1.0);
                 // When the margins collapse, keep the horizontal strokes without
                 // painting a vertical stroke over the TPO or the next session.
-                const bool sides = kSplitTpoGapSquares * periodPx >= w && key.sessionPx - slotRight >= w;
-                const double margin = sides ? w : 0;
+                const double margin = key.ink.side;
                 quad(slotLeft - margin, y0 - w, slotRight + margin, y0, frame);
                 quad(slotLeft - margin, y1, slotRight + margin, y1 + w, frame);
-                if (sides) {
+                if (margin > 0) {
                     quad(slotLeft - w, y0, slotLeft, y1, frame);
                     quad(slotRight, y0, slotRight + w, y1, frame);
                 }
@@ -535,26 +528,15 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
 
     // Initial balance: a bar on the profile's left edge over the first hour's range.
     const tpo::InitialBalance& ib = profile.initialBalance();
-    if (ib.valid() && look.ibh.visible) {
+    if (ib.valid() && look.ibh.visible && key.ink.ib > 0) {
         tpo::Rgba color = look.ibh.color;
         color.a = 230;
         const double top = snap(static_cast<double>(topAbs - (ib.highAbs + 1)) * basePx, key.snapY);
         const double bottom = snap(static_cast<double>(topAbs - ib.lowAbs) * basePx, key.snapY);
-        const double width = std::clamp(key.cellW * 0.25, std::max(minPx, 2.0), 4.0);
-        // The adjacent profile's histogram ends four periods before this
-        // anchor. Keep the IB levels even when its extra marker no longer fits.
-        const double room = std::floor(kSplitEndGapSquares * periodPx * key.dpr) * minPx - minPx - std::max(minPx, 1.0);
-        if (room >= minPx) quad(-std::min(width, room) - minPx, top, -minPx, bottom, color);
+        quad(-key.ink.ib - minPx, top, -minPx, bottom, color);
     }
 
-#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     geometry->setVertexCount(written);
-#else
-    if (written < session.histogramCapacity) {
-        std::memset(static_cast<void*>(v + written), 0,
-                    sizeof(QSGGeometry::ColoredPoint2D) * static_cast<size_t>(session.histogramCapacity - written));
-    }
-#endif
     geometry->markVertexDataDirty();
     session.histogram->markDirty(QSGNode::DirtyGeometry);
 }
@@ -733,7 +715,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
     uint64_t dataVersions = 0;
     for (const auto& [start, session] : m_sessions) dataVersions += session.dataVersion;
     const GroupKey groupKey{quantize(basePx), quantize(pxPerMs * 3'600'000.0), dataVersions,
-                            quantize(style.rowPx), m_sessions.size()};
+                            quantize(style.rowPx), m_sessions.size(), style.tpoShare};
     if (!(groupKey == m_groupKey)) {
         m_group = chooseRowGroup(basePx, pxPerMs, topAbs, style);
         m_groupKey = groupKey;
@@ -783,7 +765,10 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.group = group;
         // Quantized sizes leave cells behind the continuous camera during a glide.
         // Exact sizes are stable at rest and rebuild only as the drawn scale changes.
-        key.cellW = splitCellW(session, pxPerMs, style);
+        const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
+        const auto split = tpo::ProfileSplit::layout(sessionPx, periodPx, style.tpoShare);
+        key.cellW = split.cellWidth(periodPx, session.profile.maxCount());
+        key.ink = split.ink(key.cellW, scale, snapX);
         key.cellH = cellH;
         // Candle and TPO geometry caches must include both snap axes and DPR, even
         // when the mapped world bounds are unchanged.
@@ -794,7 +779,6 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.sessionPx = sessionPx;
         key.text = m_textFit.on;
         key.textPx = fontPx;
-        key.tpoShare = style.tpoShare;
         key.buyColor = style.buyColor;
         key.sellColor = style.sellColor;
         key.annotate = textAvailable;

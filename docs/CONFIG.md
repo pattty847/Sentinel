@@ -489,6 +489,13 @@ to their coverage, including partial coverage at the end of a row. Thin buy and 
 share pixels the same way. When the gaps close, the horizontal POC and initial-balance
 levels remain even if the side strokes and initial-balance marker no longer fit.
 
+The TPO and volume profiles face each other within the calendar session. At small widths
+the two profiles get roughly equal space, with a larger gap between sessions than between
+the two shapes. As the session widens the split eases back to two thirds for TPO. Empty
+periods do not add cells. The same TPO period and visible time bounds produce the same
+split regardless of the chart candle interval. Below one device pixel of space for the
+volume histogram, only the TPO and levels remain where they fit.
+
 In the Blocks look, Time packs one block for each occupied period at each row, left from its calendar-session start.
 Volume draws continuous bars, normalized so the largest row spans the session's period count.
 All visible sessions share a time-derived 15-minute block width. The one-device-pixel gap fades

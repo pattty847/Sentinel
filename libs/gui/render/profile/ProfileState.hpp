@@ -1,6 +1,7 @@
 #pragma once
 #include "ProfileGeometry.hpp"
 #include "chart/core/TpoStyle.hpp"
+#include "chart/core/ProfileSplit.hpp"
 #include <QColor>
 #include <functional>
 #include <mutex>
@@ -9,7 +10,7 @@ namespace profile_render {
 // Tpo: squares compress into coloured rows and keep their facing volume histogram.
 // Blocks: always the GPU blocks.
 enum class Look { Tpo, Blocks };
-inline constexpr double kTpoShare = 2.0 / 3.0;
+inline constexpr double kTpoShare = tpo::ProfileSplit::defaultShare;
 // Naked levels drawn right of each finished profile (ProfileLevelNode): none, the POC, or
 // the POC with VAH and VAL.
 enum class Naked { Off, Poc, All };
