@@ -290,6 +290,11 @@ void parseClientConfig(const std::string& filePath, ClientConfig& cfg) {
         readScalar(heatmapNode, "sensitivity_max", cfg.heatmap.sensitivityMax);
         readScalar(heatmapNode, "candle_body_fraction", cfg.heatmap.candleBodyFraction);
         readScalar(heatmapNode, "candle_max_body_px", cfg.heatmap.candleMaxBodyPx);
+        readScalar(heatmapNode, "volume_up_color", cfg.heatmap.volumeUpColor);
+        readScalar(heatmapNode, "volume_down_color", cfg.heatmap.volumeDownColor);
+        readScalar(heatmapNode, "volume_custom_width", cfg.heatmap.volumeCustomWidth);
+        readScalar(heatmapNode, "volume_body_fraction", cfg.heatmap.volumeBodyFraction);
+        readScalar(heatmapNode, "volume_max_body_px", cfg.heatmap.volumeMaxBodyPx);
         readScalar(heatmapNode, "show_volume_bars", cfg.heatmap.showVolumeBars);
         readScalar(heatmapNode, "volume_band_percent", cfg.heatmap.volumeBandPercent);
         readScalar(heatmapNode, "volume_opacity", cfg.heatmap.volumeOpacity);

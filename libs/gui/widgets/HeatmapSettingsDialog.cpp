@@ -494,7 +494,9 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
 QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
     if (tab == "Chart") return {"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
                                 "timeZoneId",
-                                "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth", "showVolumeBars", "volumeBandPercent", "volumeOpacity", "footprintIntensity", "footprintCandle", "footprintNumbers",
+                                "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
+                                "showVolumeBars", "volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
+                                "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"};
     if (tab == "Look")
         return {"palettePreset", "bidGradient", "askGradient", "opacity",

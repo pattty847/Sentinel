@@ -178,6 +178,10 @@ struct ClientHeatmapConfig {
     double sensitivityMax = 50.0;
     double candleBodyFraction = 0.85;
     int candleMaxBodyPx = 71; // logical pixels
+    std::string volumeUpColor = "auto", volumeDownColor = "auto";
+    bool volumeCustomWidth = false;
+    double volumeBodyFraction = 0.85;
+    int volumeMaxBodyPx = 71;
     bool showVolumeBars = true;
     double volumeBandPercent = 22;
     double volumeOpacity = 0.45;
