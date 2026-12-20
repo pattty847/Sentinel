@@ -44,8 +44,8 @@ public:
     // Price gets first claim. Remove the footer before compressing indicators.
     static PaneLayout flowLayout(double height, double cvd, bool footer, double volume) {
         const double priceMin = std::min(kPriceMinimum, std::max(0.0, height));
-        cvd = std::max(0.0, cvd);
-        volume = std::max(0.0, volume);
+        cvd = std::isfinite(cvd) ? std::max(0.0, cvd) : 0.0;
+        volume = std::isfinite(volume) ? std::max(0.0, volume) : 0.0;
         const double dividers = (cvd > 0) + (volume > 0);
         footer = footer && height >= priceMin + (cvd + dividers) + volume + kFooterHeight + 1;
         const double space = std::max(0.0, height - priceMin - (footer ? kFooterHeight + 1 : 0) - dividers);

@@ -1,6 +1,7 @@
 #include "chart/core/PaneLayout.hpp"
 #include "chart/core/PaneCamera.hpp"
 #include <gtest/gtest.h>
+#include <limits>
 
 using namespace chart;
 namespace {
@@ -196,4 +197,20 @@ TEST(PaneLayout, FixedFooterMovesWithPriceWhenDraggingFirstIndicator) {
     EXPECT_EQ(panes[3].height, 96);
     EXPECT_EQ(layout.resizeDivider(2, -100, 320), -62);
     EXPECT_EQ(layout.resizeDivider(1, 1, 320), 0);
+}
+
+TEST(PaneLayout, NonfinitePreferencesCannotRemovePriceOrTheOtherIndicator) {
+    const double inf = std::numeric_limits<double>::infinity();
+    for (const auto& panes : {PaneLayout::flowPanes(300, inf, false, 64),
+                              PaneLayout::flowPanes(300, 96, false, inf)}) {
+        ASSERT_EQ(panes.size(), 2u);
+        EXPECT_EQ(panes.front().id, PaneLayout::kPrice);
+        EXPECT_DOUBLE_EQ(panes.back().top + panes.back().height, 300);
+    }
+    const auto compressed = PaneLayout::flowPanes(99, 96, false, 10);
+    ASSERT_EQ(compressed.size(), 3u);
+    EXPECT_DOUBLE_EQ(compressed[1].height, 5);
+    EXPECT_DOUBLE_EQ(compressed[2].height, 12);
+    EXPECT_EQ(PaneLayout::flowPanes(200, 0, true, 64).size(), 2u);
+    EXPECT_EQ(PaneLayout::flowPanes(201, 0, true, 64).size(), 3u);
 }
