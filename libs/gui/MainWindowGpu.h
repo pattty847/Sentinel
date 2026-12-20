@@ -126,6 +126,7 @@ private:
     StatusBar* m_statusBar = nullptr;
     SecFilingDock* m_secDock = nullptr;
     CopenetFeedDock* m_copenetDock = nullptr;
+    QDockWidget* m_portfolioDock = nullptr;
     WatchlistDock* m_watchlistDock = nullptr;
     StockChartDock* m_stockChartDock = nullptr;
     OrderBookDock* m_orderBookDock = nullptr;

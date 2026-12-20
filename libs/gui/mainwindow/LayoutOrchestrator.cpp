@@ -101,6 +101,7 @@ void LayoutOrchestrator::removeAllDocks(const DockWidgets& docks) {
     remove(docks.heatmapDock);
     remove(docks.orderBookDock);
     remove(docks.watchlistDock);
+    remove(docks.portfolioDock);
     remove(docks.secDock);
     remove(docks.stockChartDock);
     remove(docks.paperTradingDock);
@@ -127,6 +128,12 @@ void LayoutOrchestrator::addDocksToLayout(const DockWidgets& docks) {
             m_mainWindow->splitDockWidget(docks.orderBookDock, docks.watchlistDock, Qt::Horizontal);
         }
         rightAnchor = docks.watchlistDock;
+    }
+
+    if (docks.portfolioDock) {
+        m_mainWindow->addDockWidget(Qt::RightDockWidgetArea, docks.portfolioDock);
+        if (rightAnchor) m_mainWindow->tabifyDockWidget(rightAnchor, docks.portfolioDock);
+        docks.portfolioDock->hide();
     }
 
     // secDock: anchor if no watchlist, otherwise tab onto watchlist

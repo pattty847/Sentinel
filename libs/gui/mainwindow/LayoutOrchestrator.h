@@ -32,6 +32,7 @@ public:
         ChartDock* heatmapDock = nullptr;
         SecFilingDock* secDock = nullptr;
         CopenetFeedDock* copenetDock = nullptr;
+        QDockWidget* portfolioDock = nullptr;
         WatchlistDock* watchlistDock = nullptr;
         StockChartDock* stockChartDock = nullptr;
         OrderBookDock* orderBookDock = nullptr;

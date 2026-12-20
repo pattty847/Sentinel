@@ -111,6 +111,39 @@ TLS WebSocket → SentinelStreamClient
 - **ChartTextNode** — Colour buckets, pane text, profile tags and TPO letters share one atlas texture per window scene graph. Nodes retain the upload; the last node releases it, and scene-graph invalidation clears every material before releasing the texture. A rebuilt atlas replaces the upload even at the same dimensions. Independent charts with identical atlas images share the same upload; each upload remembers both matching and rejected image identities, so new colour/session nodes compare each distinct image at most once. Steady frames only compare image identity. Textureless nodes block scene-graph traversal while retaining their geometry. Shader parameters, glyph geometry and the disk atlas cache are unchanged.
 - **MsdfGlyphNode** — QSG node for MSDF glyph quads from atlas textures.
 
+### Portfolio
+
+View → Portfolio opens a disconnected dock beside Watchlist. Load Webull and
+Refresh each request one read of the selected CopeNet account. No timer polls
+the broker. The timestamp records the fetch time on this machine. Prices may
+be older. Arrow keys, Home, End, Page Up and Page Down only change the
+inspector. Clicking a row or allocation segment, or pressing Enter or Space on
+a row, opens the chart through the Watchlist handler. Explicitly chosen
+charts follow normal symbol logging. Chart prices never update this snapshot.
+
+The GUI embeds the adapter and pipes it into the trusted local CopeNet virtual
+environment. It reads account balance and positions through the existing SDK.
+It skips the gateway, snapshot cache, history, enrichment and order paths.
+Before constructing the trade client, the adapter checks both CopeNet's
+authorization status and the SDK's exact local record. It rechecks that
+record immediately before the SDK requests server validation. Missing,
+malformed or expired authorization requires renewal in CopeNet. The one-shot
+interpreter suppresses SDK log and token file writes. A request times out after 30 seconds. A verified failure
+for the same account leaves the last snapshot marked stale. Unknown or changed
+identity clears the display. The first loaded account stays pinned until exit.
+
+Only USD equities and ETFs are shown. A partial warning covers skipped positions,
+missing fields and totals that do not reconcile within one cent. Short positions,
+negative cash and incomplete data suppress allocation. Broker net liquidation,
+cash, market value and unrealized gains remain independent. The summary sums
+available position gains only when every holding has basis and gain. Fractional
+shares and costs retain the precision supplied by the normalizer.
+
+Amounts, quantities and notes start hidden. Tickers and percentages remain
+visible. Edit note keeps up to 500 characters per account and instrument in
+memory until exit. Layouts retain placement and visibility. The sample preview
+is for injected test fixtures only.
+
 ### Equity candles
 
 1. The search field and watchlist resolve typed instrument keys. A bare BTC or ETH

@@ -324,6 +324,12 @@ evidence of the settled view.
 
 ## Operations and screenshots
 
+Portfolio has no Agent API dock or data endpoint. Agent-host mode disables
+Webull loading. After the owner loads a broker snapshot, both screenshot
+routes reject `main` and `window` for the rest of the session with
+`500 screenshot_failed` and message `private_portfolio`, including when
+the dock is masked or hidden. Individual retained widget targets still work.
+
 | Operation | Request | Response | Additional errors |
 | --- | --- | --- | --- |
 | `GET /api/v1/operations/<id>` | Operation ID from a POST; optional `waitMs` (0..5000, default 0). | Envelope `data`: `operationId`, `status`, `viewportVersion`; `frameId` when rendered. | `400 invalid_parameter`; `422 invalid_wait`; `404 unknown_operation`; `409` with the failed operation's code. |

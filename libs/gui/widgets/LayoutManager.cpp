@@ -15,6 +15,7 @@ void LayoutManager::saveLayout(QMainWindow* window, const QString& layoutName) {
     
     QByteArray state = window->saveState();
     settings.setValue("state", state);
+    settings.setValue("hasPortfolio", window->findChild<QDockWidget*>("PortfolioDock") != nullptr);
     
     settings.endGroup();
     settings.endGroup();
@@ -40,6 +41,7 @@ bool LayoutManager::restoreLayout(QMainWindow* window, const QString& layoutName
         return false;
     }
     
+    const bool hasPortfolio = settings.value("hasPortfolio", false).toBool();
     QByteArray state = settings.value("state").toByteArray();
     settings.endGroup();
     settings.endGroup();
@@ -70,6 +72,17 @@ bool LayoutManager::restoreLayout(QMainWindow* window, const QString& layoutName
     window->removeDockWidget(&retiredLab);
     window->removeDockWidget(&retiredAICommentary);
     window->removeDockWidget(&retiredScreener);
+    auto* portfolio = window->findChild<QDockWidget*>("PortfolioDock");
+    auto* watch = window->findChild<QDockWidget*>("WatchlistDock");
+    // Only migrate layouts saved before Portfolio existed. A hidden standalone
+    // panel in a newer layout may be a deliberate placement.
+    if (restored && !hasPortfolio && portfolio) {
+        portfolio->hide();
+        portfolio->setFloating(false);
+        window->addDockWidget(Qt::RightDockWidgetArea, portfolio);
+        if (watch && !watch->isFloating()) window->tabifyDockWidget(watch, portfolio);
+        portfolio->hide();
+    }
     window->setDockOptions(options);
     window->setUpdatesEnabled(updatesEnabled);
     if (!restored) {
@@ -81,6 +94,7 @@ bool LayoutManager::restoreLayout(QMainWindow* window, const QString& layoutName
     settings.beginGroup("layouts");
     settings.beginGroup(layoutName);
     settings.setValue("state", window->saveState());
+    settings.setValue("hasPortfolio", portfolio != nullptr);
     settings.endGroup();
     settings.endGroup();
     settings.sync();
