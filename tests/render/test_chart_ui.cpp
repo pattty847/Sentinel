@@ -6250,6 +6250,32 @@ TEST(FlowFooterKnob, FooterAloneExtendsHistoryAndResetChangesRequestHistory) {
     EXPECT_EQ(renderer.agentPort().cvdHistoryAnchor(3600000, 1000), -1);
 }
 
+TEST(ChartPaneLayout, OptionalVolumeHeightSurvivesPassiveResizingWithCvd) {
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    QQmlComponent component(&engine);
+    component.setData("import Sentinel.Charts\nPaneLayoutQml { cvdHeight: 96; footerEnabled: true }", QUrl());
+    ASSERT_TRUE(component.isReady()) << component.errorString().toStdString();
+    std::unique_ptr<QObject> layout(component.create());
+    ASSERT_TRUE(layout);
+    auto px = [&](const char* field) { return layout->property(field).toDouble(); };
+    ASSERT_TRUE(layout->setProperty("availableHeight", 320));
+    EXPECT_EQ(px("priceHeight"), 167);
+    ASSERT_TRUE(layout->setProperty("volumeHeight", 64));
+    for (double height : {320., 130., 80., 0., 320.}) {
+        ASSERT_TRUE(layout->setProperty("availableHeight", height));
+        EXPECT_EQ(px("volumeHeight"), 64);
+        EXPECT_EQ(px("cvdHeight"), 96);
+        EXPECT_EQ(px("footerHeight"), height == 320 ? 55 : 0);
+        EXPECT_EQ(px("actualVolumeHeight"), height == 320 ? 64 : height == 130 ? 24 : 0);
+        EXPECT_EQ(px("actualCvdHeight"), height == 320 ? 96 : height == 130 ? 24 : 0);
+        if (height >= 130) EXPECT_EQ(px("volumeTop") + px("actualVolumeHeight") + 1, px("cvdTop"));
+    }
+    ASSERT_TRUE(layout->setProperty("volumeHeight", 0));
+    EXPECT_EQ(px("priceHeight"), 167);
+    EXPECT_EQ(px("actualVolumeHeight"), 0);
+}
+
 TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     QQmlEngine engine;
     engine.addImportPath("qrc:/qt/qml");
