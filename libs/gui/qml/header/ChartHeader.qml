@@ -42,7 +42,7 @@ Item {
         onSymbolChosen: symbol => { m.submitSearch(symbol); header.returnFocus() }
         searchOpen: m ? m.searchOpen : false
         timeframes: m ? m.timeframes : []
-        unavailableTimeframes: m ? m.unavailableTimeframes : []
+        unavailableTimeframes: m ? m.unavailableTimeframes : ({})
         timeframeMs: m ? m.timeframeMs : 0
         candles: m ? m.candles : false
         heatmap: m ? m.heatmap : false

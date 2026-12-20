@@ -5,6 +5,7 @@
 #include "LogString.hpp"
 #include "UnifiedGridRenderer.h"
 #include "models/PriceUnits.hpp"
+#include "chart/core/ProfileTimeframes.hpp"
 #include "models/DisplayTime.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
@@ -253,8 +254,13 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
             sLog_Warning("Profile squares rejected: " << error);
     });
     connect(header, &HeaderStripModel::profileSessionSelected, this, [this](const QString& session) {
-        if (const auto error = m_model->apply({{"profileSession", session}}); !error.isEmpty())
+        if (const auto error = m_model->apply({{"profileSession", session}}); !error.isEmpty()) {
             sLog_Warning("Profile session rejected: " << error);
+            return;
+        }
+        // Only a menu selection requests an interval. Restore and sync preserve manual choices.
+        if (const auto ms = chart::profileDefaultTimeframe(session.toStdString()); ms && m_header)
+            m_header->selectTimeframe(ms);
     });
     connect(header, &HeaderStripModel::profileNakedSelected, this, [this](const QString& naked) {
         if (const auto error = m_model->apply({{"profileNaked", naked}}); !error.isEmpty())
