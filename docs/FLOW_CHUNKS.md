@@ -631,10 +631,10 @@ constituents yield `partial`. Any unknown remainder stays `building`. Resolved c
 ownership from live previews. Proof changes invalidate the running CVD prefix even when the cache
 is empty, and reconnect requires fresh availability before reusing a proof.
 
-The footprint shows “no trade data recorded” for an unrecorded window, loading for building
-coverage, and “incomplete recording” for sealed partial coverage. Available bars remain visible.
-Resolved coverage is carried independently of bar presence, so an empty partial bucket still
-reports incomplete recording. A server restart alone does not imply a capture gap: continuous
+The footprint shows “no trade data recorded” for an unrecorded window and a loading message
+while coverage is building. For sealed partial coverage, it draws available bars without a
+message. An empty partial bucket retains its partial status and also shows no message.
+A server restart alone does not imply a capture gap: continuous
 RAWL2 recovers from building to sealed; distinct capture runs are classified by canonical replay.
 
 ## 10. Rebuild and migration
