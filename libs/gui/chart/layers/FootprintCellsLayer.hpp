@@ -29,6 +29,7 @@ public:
     bool drawing() const { return drawing_; }
     bool drawingNumbers() const { return drawing_ && !glyphs_.empty(); }
     QString emptyStateText(const ChartFrame&) const;
+    int vertexCapacity() const { return capacity_; }
     int vertexCount() const { return vertices_; }
     size_t glyphCount() const { return glyphs_.size(); }
     std::span<const QRectF> cards() const { return {cards_.data(), drawing_ ? cardCount_ : 0}; }

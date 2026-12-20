@@ -137,9 +137,11 @@ void FootprintCellsLayer::stripGeometry(QSGGeometry::ColoredPoint2D* vertices, i
 }
 void FootprintCellsLayer::cells(const ChartFrame& frame) {
     auto* geometry = node_->geometry();
-    const int needed = current_->cellCount * 12 + current_->barCount * 12;
+    // Two quads per split cell (bid, ask) and per column (card, divider).
+    constexpr int maxVertices = 12 * (FlowSnapshot::kMaxCells + FlowSnapshot::kMaxBars);
+    const int needed = 12 * (current_->cellCount + current_->barCount);
     if (needed > capacity_) {
-        capacity_ = candle_pixels::capacityFor(capacity_, needed);
+        capacity_ = std::min(maxVertices, candle_pixels::capacityFor(capacity_, needed));
         geometry->allocate(capacity_);
         std::memset(geometry->vertexData(), 0, size_t(capacity_) * sizeof(QSGGeometry::ColoredPoint2D));
     }

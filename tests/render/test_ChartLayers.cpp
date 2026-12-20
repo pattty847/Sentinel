@@ -1171,6 +1171,18 @@ int visibleBars60(const chart::FlowSnapshot& out, const MappingFrameContext& fra
                  double(out.bars[size_t(i)].startMs) < frame.raster.drawnEndMs;
     return count;
 }
+TEST(FootprintBands, FullNativeBarKeepsItsLastValidOffset) {
+    auto frame = stripFrame(18);
+    frame.raster.drawnMinPrice = 65625;
+    frame.raster.drawnMaxPrice = 65635;
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, ladderSeries(65535), frame));
+    ASSERT_EQ(out->truncatedBars, 0);
+    ASSERT_GT(out->cellCount, 0);
+    const auto& last = out->cells[size_t(out->cellCount - 1)];
+    EXPECT_EQ(last.row, 100 + 65534);
+    EXPECT_EQ(last.askVol, 100 + 65534);
+}
 TEST(FootprintBands, FullSnapshotDropsOnlyTheExtraOverscanCell) {
     auto series = ladderSeries(128);
     for (int i = 1; i < 1024; ++i) {
@@ -1473,6 +1485,44 @@ TEST(FootprintBands, ThinColumnsTileWithoutOverlap) {
     auto* v = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[0].x, 0); EXPECT_FLOAT_EQ(v[2].x, 1) << "a strip fills exactly its column, like a candle body";
     EXPECT_FLOAT_EQ(v[6].x, 1); EXPECT_FLOAT_EQ(v[8].x, 2);
+}
+TEST(FootprintBands, FullSplitGeometryFitsExactlyAndReusesItsBuffer) {
+    chart::FootprintCellsLayer layer;
+    layer.presentation().enabled = true;
+    layer.presentation().dustNotional = 0;
+    auto& data = layer.mailbox().back();
+    data.valid = true; data.tick = 1; data.timeframeMs = 1000;
+    data.barCount = chart::FlowSnapshot::kMaxBars;
+    for (int i = 0; i < data.barCount; ++i) {
+        auto& bar = data.bars[size_t(i)];
+        bar.startMs = i * 1000; bar.maxSideVol = 1; bar.maxRowVol = 2;
+        bar.firstCell = data.cellCount;
+        bar.cellCount = (chart::FlowSnapshot::kMaxCells - data.cellCount) / (data.barCount - i);
+        bar.lowRow = 100; bar.highRow = 100 + bar.cellCount;
+        for (int j = 0; j < bar.cellCount; ++j)
+            data.cells[size_t(data.cellCount++)] = {100 + j, 1, 1, 1};
+    }
+    // Synthetic surface large enough for every card, divider and both fills at once.
+    auto frame = footprintChartFrame();
+    frame.context.surfaceBounds = {0, 0, 100. * data.barCount, 16 * 18};
+    frame.context.raster.topF = 116 * 18;
+    layer.mailbox().post();
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    layer.sync(frame); layer.updateNodes(frame, context);
+    constexpr int peak = 12 * (chart::FlowSnapshot::kMaxCells + chart::FlowSnapshot::kMaxBars);
+    ASSERT_EQ(layer.vertexCount(), peak);
+    EXPECT_EQ(layer.vertexCapacity(), peak);
+    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    const auto* buffer = geometry->vertexData();
+    layer.presentation().spineCandles = false;
+    footprintAllocations = 0; footprintCounting = true;
+    layer.sync(frame); layer.updateNodes(frame, context);
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(geometry->vertexData(), buffer);
+    EXPECT_EQ(layer.vertexCount(), peak);
 }
 TEST(FootprintBands, StripDrawsOneTintedCellPerBandWithoutCardOrSpine) {
     chart::FootprintCellsLayer layer;
