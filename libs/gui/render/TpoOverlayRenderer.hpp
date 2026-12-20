@@ -45,7 +45,7 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  *
  * Session split: each row's squares, one period wide, pack left-to-right from the session
  * start, balanced against volume at small widths and squeezed when the longest row would
- * reach the volume histogram (capped at a third of the pane); plus an initial-balance bar, a title block
+ * reach the volume histogram (bounded by the pane width); plus an initial-balance bar, a title block
  * above the profile (its name and numbers) and, where the gap before the session is wide
  * enough, small POC/VAH/VAL labels at the left end of its level lines.
  *
@@ -73,6 +73,7 @@ public:
         double rowPx = 13.0;    // minimum display row height before rows merge
         double tpoShare = tpo::ProfileSplit::defaultShare;  // share of the session for the squares (0..1)
         tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
+        bool operator==(const Style&) const = default;
     };
 
     // Title block above a profile: its name, then label/value lines. A value with a tone

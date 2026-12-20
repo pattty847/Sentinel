@@ -103,7 +103,7 @@ void ProfileLayer::applyStyle() {
     style.tpoShare = profile_render::kTpoShare;
     style.buyColor = captured_.buyColor;
     style.sellColor = captured_.sellColor;
-    if (styled_ && style.look == style_.look && style.buyColor == style_.buyColor && style.sellColor == style_.sellColor) return;
+    if (styled_ && style == style_) return;
     style_ = style; styled_ = true;
     tpo_.setStyle(style);
 }

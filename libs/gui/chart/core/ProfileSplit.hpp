@@ -10,6 +10,7 @@ struct ProfileSplit {
     static constexpr double defaultShare = 2.0 / 3.0;
     static constexpr double innerPeriods = 2.5, outerPeriods = 4.0;
     double cells = 0, left = 0, right = 0, endGap = 0, previousGap = 0;
+    double periodFraction = 0, requestedShare = defaultShare;
     bool operator==(const ProfileSplit&) const = default;
 
     static ProfileSplit layout(double width, double period, double share = defaultShare) {
@@ -37,7 +38,8 @@ struct ProfileSplit {
         }
         // A preceding session can be shorter (5.5–11 h across DST).
         // Bound its trailing gap without consulting visible neighbours.
-        return {std::max(0., left - inner), std::min(left, right), right, outer, outerGap(width / 2)};
+        return {std::max(0., left - inner), std::min(left, right), right, outer, outerGap(width / 2),
+                period / width, share};
     }
 
     double cellWidth(double period, int longest) const {
@@ -75,13 +77,14 @@ struct ProfileSplit {
         auto result = ink(cellWidth, dpr, snap);
         const double sessionWidth = right + endGap;
         if (sessionWidth <= paneWidth) return result;
-        // A compact session can devote slightly more than a third to volume.
-        // Ease that excess away over the first pane of horizontal overflow.
-        const double ratio = paneWidth > 0 ? sessionWidth / paneWidth : 2.;
+        // Freeze the limit at the split that just fits this pane. Some
+        // compact profiles already use more than a third at that scale.
+        // A limit based on the zoomed split would shrink those bars.
+        const auto fit = layout(paneWidth, paneWidth * periodFraction, requestedShare);
         const double third = std::max(0., paneWidth / 3);
-        const double excess = std::max(0., (right - left) / ratio - third);
-        const double limit = third + excess * std::max(0., 2 - ratio);
-        const double cap = snap ? std::floor(limit * dpr) / dpr : limit;
+        const double limit = std::max(third, fit.right - fit.left);
+        const auto atFit = fit.ink(0, dpr, snap);
+        const double cap = snap ? std::max(std::floor(third * dpr) / dpr, atFit.right - atFit.left) : limit;
         if (result.right - result.left <= cap + 1e-9) return result;
         const double width = cap * dpr >= 1 - 1e-9 ? cap : 0;
         result.left = result.right - width;

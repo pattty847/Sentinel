@@ -2,6 +2,7 @@
 #include "ProfileFixtures.hpp"
 #include "datasources/ProfileDataCache.hpp"
 #include "render/FrameContextBuilder.hpp"
+#include "render/CandlePixelGeometry.hpp"
 #include "chart/layers/ChartLayers.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
@@ -646,7 +647,8 @@ TEST(ProfileSplit, BoundOnlyOversizedSlotsAndRetainCalendarDecorations) {
                 EXPECT_GE(ink.left, 5 * 25);
                 EXPECT_LE(ink.left, ink.right);
                 EXPECT_LE(ink.right, natural.right);
-                EXPECT_LE(ink.right - ink.left, pane / 3 + 1e-9);
+                const auto fit = Split::layout(pane, pane / 96).ink(pane / 96, dpr, snap);
+                EXPECT_LE(ink.right - ink.left, std::max(pane / 3, fit.right - fit.left) + 1e-9);
                 EXPECT_DOUBLE_EQ(ink.titleRight, natural.titleRight);
                 EXPECT_DOUBLE_EQ(ink.ib, natural.ib);
                 EXPECT_DOUBLE_EQ(ink.leftRoom, natural.leftRoom);
@@ -673,7 +675,36 @@ TEST(ProfileSplit, CompactSlotDoesNotJumpWhenSessionBeginsToExceedThePane) {
         EXPECT_NEAR(wider.left, fit.left, .0001);
         EXPECT_NEAR(wider.right, fit.right, .0001);
         const auto twice = slot(178);
-        EXPECT_NEAR(twice.right - twice.left, 89. / 3, 1e-9);
+        EXPECT_NEAR(twice.right - twice.left, 31, 1e-9);
+        for (double dpr : {1., 1.25, 1.5, 2.}) {
+            const auto snapped = Split::layout(89, 89. / 336).ink(89. / 336, dpr, true);
+            const auto capped = Split::layout(178, 178. / 336).boundedInk(178. / 336, 15, dpr, true, 89, placement);
+            EXPECT_NEAR(capped.right - capped.left, snapped.right - snapped.left, 1e-9);
+        }
+    }
+}
+
+TEST(ProfileSplit, OverflowCannotShrinkTheCompactHistogramAsZoomIncreases) {
+    using Split = tpo::ProfileSplit;
+    for (double pane : {63., 89., 112.5, 150., 204., 300., 600., 1000.}) {
+        for (int periods : {11, 24, 48, 336, 2880}) {
+            const int longest = periods / 3;
+            const auto fit = Split::layout(pane, pane / periods);
+            const auto limit = std::max(pane / 3, fit.right - fit.left);
+            for (auto placement : {Split::Placement::SessionEnd, Split::Placement::BesideTpo}) {
+                double last = 0;
+                for (int step = 0; step <= 400; ++step) {
+                    const auto w = pane * (1 + step / 100.);
+                    const auto split = Split::layout(w, w / periods);
+                    const auto ink = split.boundedInk(split.cellWidth(w / periods, longest),
+                                                      longest, 1, false, pane, placement);
+                    const auto width = ink.right - ink.left;
+                    ASSERT_GE(width + 1e-9, last) << pane << " px, " << periods << " periods, width " << w;
+                    ASSERT_LE(width, limit + 1e-9);
+                    last = width;
+                }
+            }
+        }
     }
 }
 
@@ -713,7 +744,7 @@ TEST(ProfileLayer, CompactAlternativeTracksOccupiedRowsAndInvalidatesOnlyPlaceme
 TEST(ProfileLayer, WideHistogramEndsAtSessionAnchorAndFitsResizedPaneWhilePanning) {
     TpoRun run(snapshot());
     for (double dpr : {1., 1.5, 2.}) {
-        for (double pane : {600., 300., 600.}) {
+        for (double pane : {600., 493.25, 300., 600.}) {
             for (auto offset : {0LL, 18LL * p::HourMs}) {
                 // A quarter day fills the surface. See the session start, then its end.
                 auto f = frame(chart_raster::continuousRaster({Start + offset, Start + offset + Day / 4,
@@ -725,7 +756,9 @@ TEST(ProfileLayer, WideHistogramEndsAtSessionAnchorAndFitsResizedPaneWhilePannin
                 const auto view = run.layer.tpo().sessionViewForTest(Start);
                 ASSERT_TRUE(view);
                 EXPECT_NEAR(view->slotRight, 2400 - 4 * 25, .5 / dpr);
-                EXPECT_NEAR(view->slotRight - view->slotLeft, pane / 3, 1e-6);
+                const bool snapped = candle_pixels::axisSnap(f.context.raster).x;
+                const double limit = snapped ? std::floor((pane / 3) * dpr) / dpr : pane / 3;
+                EXPECT_NEAR(view->slotRight - view->slotLeft, limit, 1e-6);
                 EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft);
                 EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight);
                 EXPECT_GT(view->histogramBars, 0);
