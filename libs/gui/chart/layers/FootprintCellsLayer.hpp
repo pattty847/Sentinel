@@ -41,6 +41,7 @@ private:
         bool window = false, spine = false;
         double dust = 0;
         FootprintStage stage = FootprintStage::Hidden;
+        FootprintFill fill = FootprintFill::Intensity;
         bool operator==(const Key&) const = default;
     };
     static constexpr int kMaxGlyphs = 32000;
@@ -56,7 +57,7 @@ private:
     bool collectNumbers(const ChartFrame&, const ChartTextRule&, double advance);
     bool measureNumbers(ChartTextDemand&, double& cellW, double& cellH);
     void labels(const ChartFrame&, const ChartTextAtlas&, const ChartTextRule&);
-    double normaliser(const FlowColumn&) const;
+    double sideAlpha(const FlowColumn&, double volume) const;
     void number(const Number&, const ChartTextAtlas&, double dpr);
     QRectF cardRect(const ChartFrame&, const FlowColumn&) const;
     void rowGeometry(QSGGeometry::ColoredPoint2D*, int&, const ChartFrame&, const FlowColumn&, const FlowCell&);

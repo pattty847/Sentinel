@@ -1852,6 +1852,56 @@ TEST(FootprintCells, GutterToggleMovesBothFillsAndDividerWithoutChangingCameraOr
     EXPECT_FLOAT_EQ(v[20].x, 80);
 }
 
+TEST(FootprintCells, HistogramsScaleBothSidesToTheWholeBarAndClipAfterSizing) {
+    using Fill = chart::FootprintFill;
+    chart::FootprintCellsLayer layer;
+    auto& look = layer.presentation();
+    look.enabled = true;
+    EXPECT_EQ(look.fill, Fill::Intensity);
+    auto frame = footprintChartFrame();
+    auto series = footprintSeries(1);
+    auto& bar = series.bars[0].bar;
+    bar.rows = {{0, 200, 400}, {1, 0, 100}, {20, 800, 0}}; // peak outside the visible price range
+    ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, footprintFrame()));
+    ASSERT_EQ(layer.mailbox().back().bars[0].maxSideVol, 800);
+    layer.mailbox().post();
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    const auto draw = [&](Fill fill) {
+        look.fill = fill;
+        layer.sync(frame); layer.updateNodes(frame, context);
+        return static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+    };
+    const auto* v = draw(Fill::Intensity);
+    ASSERT_EQ(layer.vertexCount(), 30);
+    EXPECT_FLOAT_EQ(v[12].x, 10.5f);
+    EXPECT_FLOAT_EQ(v[20].x, 99.5f);
+    for (const auto fill : {Fill::Length, Fill::Both}) {
+        look.windowIntensity = false;
+        v = draw(fill);
+        EXPECT_FLOAT_EQ(v[12].x, 54.5f - 11);
+        EXPECT_FLOAT_EQ(v[14].x, 54.5f);
+        EXPECT_FLOAT_EQ(v[18].x, 55.5f);
+        EXPECT_FLOAT_EQ(v[20].x, 55.5f + 22);
+        EXPECT_FLOAT_EQ(v[26].x, 55.5f + 5.5f);
+        EXPECT_EQ(v[12].a == v[18].a, fill == Fill::Length);
+        const auto alpha = v[12].a;
+        look.windowIntensity = true;
+        v = draw(fill);
+        EXPECT_FLOAT_EQ(v[12].x, 43.5f);
+        EXPECT_FLOAT_EQ(v[20].x, 77.5f);
+        EXPECT_EQ(v[12].a != alpha, fill == Fill::Both);
+    }
+    EXPECT_FLOAT_EQ(draw(Fill::Intensity)[12].x, 10.5f);
+    frame.context.raster.leftF = 45;
+    frame.context.surfaceBounds.setWidth(20);
+    v = draw(Fill::Length);
+    EXPECT_FLOAT_EQ(v[12].x, 0);
+    EXPECT_FLOAT_EQ(v[14].x, 9.5f);
+    EXPECT_FLOAT_EQ(v[20].x, 20);
+}
+
 TEST(FootprintCells, SettingsPersistAndRejectInvalidVariantsAtomically) {
     QTemporaryDir dir;
     QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
@@ -1922,6 +1972,12 @@ TEST(FootprintCells, ShortLabelsFitSplitCellsWithoutChangingBands) {
         EXPECT_EQ(layer.stage(), chart::FootprintStage::Cells);
         EXPECT_TRUE(layer.drawingNumbers());
         EXPECT_EQ(layer.current().bandRows, 1);
+        const auto anchor = layer.glyphs().front().debugAnchor;
+        for (auto fill : {chart::FootprintFill::Length, chart::FootprintFill::Both, chart::FootprintFill::Intensity}) {
+            look.fill = fill;
+            ASSERT_EQ(draw(68, 20), 12u);
+            EXPECT_EQ(layer.glyphs().front().debugAnchor, anchor);
+        }
         look.numbers = false;
         EXPECT_EQ(draw(68, 20), 0u);
         EXPECT_FALSE(layer.drawingNumbers());
