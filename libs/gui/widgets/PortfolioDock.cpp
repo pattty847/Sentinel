@@ -3,7 +3,7 @@
 #include "WebullReader.hpp"
 #include "config/AgentHostMode.hpp"
 #include <QDateTime>
-#include <cmath>
+#include <QLocale>
 #include <QComboBox>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -100,8 +100,11 @@ PortfolioDock::PortfolioDock(QWidget* parent)
 void PortfolioDock::received(const Reply& reply) {
     load->setEnabled(true);
     load->setText("Refresh");
-    if (reply.status == Reply::Failed && !identity.isEmpty() && !body->isHidden()) {
-        warning->setText("Stale · Refresh failed. Showing the previous snapshot.");
+    const bool auth = reply.status == Reply::Reauthorize;
+    if ((auth || reply.status == Reply::Failed) && !identity.isEmpty() &&
+        identity == reply.identity && !body->isHidden()) {
+        warning->setText(auth ? "Stale · Reauthorize Webull in CopeNet, then refresh." :
+                               "Stale · Refresh failed. Showing the previous snapshot.");
         warning->show();
         return;
     }
@@ -113,8 +116,10 @@ void PortfolioDock::received(const Reply& reply) {
         preview(Offline);
         timestamp->setText("Disconnected");
         warning->setText(reply.status == Reply::Unsupported ? "Unsupported currency · USD accounts only." :
+            auth ? "Reauthorize Webull in CopeNet, then refresh." :
+            reply.status == Reply::Account ? "Account unavailable or changed. Check the selected account in CopeNet." :
             reply.status == Reply::Failed ? "Webull read failed. Check CopeNet sign-in and retry." :
-            "Account unavailable or changed. Check CopeNet and retry with the original account.");
+            "Could not verify Webull access. Check the CopeNet installation and production configuration, then retry.");
         return;
     }
     identity = reply.identity;
@@ -126,6 +131,8 @@ void PortfolioDock::received(const Reply& reply) {
     QString message;
     if (model->incomplete()) message = "Partial · Missing or unsupported data, or totals differ. Allocation unavailable.";
     else if (!model->rowCount()) message = "No positions · Cash only";
+    else if (!model->allocationAvailable())
+        message = "Allocation unavailable · Requires positive equity, nonnegative cash and long positions.";
     warning->setText(message);
     warning->setVisible(!message.isEmpty());
     timestamp->setText("Fetched " + QDateTime::currentDateTime().toString("MMM d HH:mm:ss"));
@@ -319,7 +326,8 @@ bool PortfolioDock::eventFilter(QObject* object, QEvent* event) {
     if (key->isAutoRepeat()) return true;
     if (key->key() == Qt::Key_Home || key->key() == Qt::Key_PageUp ||
         key->key() == Qt::Key_End || key->key() == Qt::Key_PageDown) {
-        select(key->key() == Qt::Key_Home || key->key() == Qt::Key_PageUp ? 0 : model->rowCount()-1);
+        const bool first = key->key() == Qt::Key_Home || key->key() == Qt::Key_PageUp;
+        table->setCurrentIndex(model->index(first ? 0 : model->rowCount()-1, Holding));
         return true;
     }
     if (enter || key->key() == Qt::Key_Space) {
@@ -327,7 +335,8 @@ bool PortfolioDock::eventFilter(QObject* object, QEvent* event) {
         return true;
     }
     if (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down) {
-        select(table->currentIndex().row() + (key->key() == Qt::Key_Up ? -1 : 1));
+        const int row = table->currentIndex().row() + (key->key() == Qt::Key_Up ? -1 : 1);
+        if (row >= 0 && row < model->rowCount()) table->setCurrentIndex(model->index(row, Holding));
         return true;
     }
     // QTableView type-ahead would change the highlight without updating the inspector.
@@ -443,8 +452,11 @@ void PortfolioDock::detail() {
     QString quantity;
     if (reader && !masked) {
         quantity = QString::number(p.shares, 'g', 15) + " shares   /   ";
-        if (p.basis && *p.basis != std::round(*p.basis))
-            basis = "$" + QString::number(*p.basis / 100, 'g', 15);
+        if (p.basis) {
+            const QLocale us(QLocale::English, QLocale::UnitedStates);
+            basis = "$" + us.toString(*p.basis / 100, 'f', 10);
+            while (basis.endsWith('0') && basis.size() - basis.indexOf('.') > 3) basis.chop(1);
+        }
     }
     meta->setText(quantity + "Avg cost " + basis + "   /   Last " + model->money(p.last) +
                   "   /   Weight " + model->weight(p.value()));

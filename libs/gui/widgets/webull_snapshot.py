@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 import types
 
 
@@ -51,6 +52,56 @@ def modules(root):
     ApiClient.set_file_logger = lambda self, **kw: self.set_stream_logger(stream=sys.stderr)
     TokenManager.save_token_to_local = lambda self, token: None
     return client, cfg, sync
+
+
+class Reauthorize(Exception):
+    pass
+
+
+def unexpired(expires):
+    # Accept Unix timestamps in seconds or milliseconds, never a duration.
+    if type(expires) is not int:
+        return False
+    if 10**12 <= expires < 10**13:
+        expires /= 1000
+    return time.time() < expires < 10**10
+
+
+def authorized_client(client, cfg):
+    from webull.core.http.initializer.token.token_manager import TokenManager
+
+    def checked_token(manager):
+        record = manager.load_token_from_local()
+        if (not record or record.status != "NORMAL" or not unexpired(record.expires)
+                or not isinstance(record.token, str) or not record.token
+                or not record.token.isascii() or not record.token.isprintable()
+                or any(c.isspace() for c in record.token)):
+            raise Reauthorize
+        return record.token
+
+    # CopeNet's status probe can find a different file. Verify the exact
+    # record SDK 3 uses, then recheck at the network boundary in case it
+    # disappeared or changed during initialization. Keep SDK validation intact.
+    try:
+        status = client.auth_status()
+        if (status.get("authenticated") is not True or status.get("status") != "NORMAL"
+                or not unexpired(status.get("expires"))):
+            raise Reauthorize
+        verified = checked_token(TokenManager(str(client._token_dir())))
+        fetch_token = TokenManager.fetch_token_from_server
+    except Exception:
+        raise Reauthorize from None
+
+    def guarded_fetch(manager, api_client, local_token):
+        try:
+            if local_token != verified or checked_token(manager) != local_token:
+                raise Reauthorize
+        except Exception:
+            raise Reauthorize from None
+        return fetch_token(manager, api_client, local_token)
+
+    TokenManager.fetch_token_from_server = guarded_fetch
+    return client.trade_client(cfg)
 
 
 def finite(value):
@@ -99,9 +150,10 @@ def normalize(sync, balance, positions):
         if p.symbol in seen:
             raise ValueError
         seen.add(p.symbol)
+        basis = finite(p.avg_cost)
         result["rows"].append(dict(symbol=p.symbol, shares=finite(p.quantity), last=finite(p.last_price),
-                                   basis=finite(p.avg_cost), value=finite(p.market_value),
-                                   gain=finite(p.unrealized_pl)))
+                                   basis=basis if basis and basis > 0 else None,
+                                   value=finite(p.market_value), gain=finite(p.unrealized_pl)))
     return result
 
 
@@ -112,12 +164,15 @@ def fetch(client, cfg, sync, expected):
             raise ValueError
         return value
 
-    account = selected()
+    try:
+        account = selected()
+    except Exception:
+        return {"status": "account"}
     identity = client.account_fingerprint(account)
     if not re.fullmatch("[0-9a-f]{64}", identity) or (expected and identity != expected):
         return {"status": "account"}
     try:
-        api = client.trade_client(cfg).account_v2
+        api = authorized_client(client, cfg).account_v2
         balance = api.get_account_balance(account).json()
         positions = api.get_account_position(account).json()
         if not isinstance(positions, list) or len(positions) > 250:
@@ -127,9 +182,15 @@ def fetch(client, cfg, sync, expected):
                 if field in row and str(row[field]) != account:
                     return {"status": "account"}
         data = normalize(sync, balance, positions)
+    except Reauthorize:
+        data = {"status": "reauthorize"}
     except Exception:
         data = {"status": "failed"}
-    if account != selected():
+    try:
+        current = selected()
+    except Exception:
+        return {"status": "account"}
+    if account != current:
         return {"status": "account"}
     data["identity"] = identity
     return data
@@ -149,7 +210,7 @@ def run(expected=""):
             raise ValueError
         data = fetch(*modules(root.parent), expected)
     except Exception:
-        data = {"status": "account"}
+        data = {"status": "setup"}
     if sys.argv[0] != "-":
         # Direct invocation is aggregate-only, even when output is redirected.
         rows = data.get("rows", [])

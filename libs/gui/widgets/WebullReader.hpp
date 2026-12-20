@@ -5,7 +5,7 @@
 
 namespace portfolio {
 struct Reply {
-    enum Status { Unknown, Failed, Unsupported, Loaded } status = Unknown;
+    enum Status { Unknown, Account, Reauthorize, Failed, Unsupported, Loaded } status = Unknown;
     QString identity;
     Sample snapshot{};
 };

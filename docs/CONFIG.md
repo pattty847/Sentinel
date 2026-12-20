@@ -202,8 +202,11 @@ to an absolute trusted installation directory to override it. This directory
 supplies executable code. No external checkout is required to build Sentinel.
 The adapter reads literal `WEBULL_KEY`, `WEBULL_SECRET` and optional `WEBULL_ENV`
 from that installation's `.env`. Shell expansion and sandbox accounts are
-unsupported. Use View → Portfolio → Load Webull. If access expires, renew it
-in CopeNet and select Refresh.
+unsupported. Use View → Portfolio → Load Webull. This requires existing,
+unexpired local authorization. If access is missing or expired, reauthorize
+Webull in CopeNet and select Refresh. A verified same-account authorization
+failure marks the previous snapshot stale. A timeout or unknown account
+clears the display.
 
 **Tick brightness.** `sensitivity_min`/`sensitivity_max` apply at the symbol's reference tick: the {1,2,5}x10^k step nearest one basis point of its reference price (the price the chart's zoom-out limit uses), latched for the symbol on its first known price (BTC near $90,000 -> $10, ETH near $3,500 -> $0.5). A coarser tick sums the sizes of the finer rows it covers, so a picture drawn at tick T is coloured with the window scaled by (T / Tref)^k in size (both ends shift by k octaves per doubling of the tick; the range stays). Each picture of a tick crossfade or hold, and the labels, use the window of their own tick; the liquidity slider's ends are converted to the reference tick. k defaults to 0.7; `SENTINEL_HEATMAP_TICK_BRIGHTNESS` (a number in [0, 1.5], read once at start; anything else keeps 0.7 and logs a warning) sets it, and 0 colours every tick with the uncorrected window. Before a reference price is known there is no correction.
 

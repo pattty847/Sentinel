@@ -105,7 +105,7 @@ TEST(Portfolio, FractionalBrokerAmountsAndInvalidReplies) {
     EXPECT_TRUE(model.reconciled());
     EXPECT_EQ(model.equity, 1200);
     EXPECT_FALSE(model.allocationAvailable());
-    EXPECT_EQ(WebullReader::decode(loaded, QString(64, 'b')).status, Reply::Unknown);
+    EXPECT_EQ(WebullReader::decode(loaded, QString(64, 'b')).status, Reply::Account);
     EXPECT_EQ(WebullReader::decode(QByteArray(131073, ' ')+loaded, {}).status, Reply::Unknown);
     EXPECT_EQ(WebullReader::decode(QByteArray(loaded).replace("TEST", "BTC-USD"), {}).status, Reply::Unknown);
     EXPECT_EQ(WebullReader::decode(QByteArray(loaded).replace("0.74", "\"secret\""), {}).status, Reply::Unknown);
@@ -200,6 +200,32 @@ TEST_F(FakeInstallation, ExplicitLoadStaleRefreshAccountLockAndCashOnly) {
     request();
     EXPECT_TRUE(displays("Cash only"));
     EXPECT_TRUE(displays("$42.00"));
+    install("echo '" + QByteArray(loaded).replace("10.123456", "1010.101234") + "'");
+    request();
+    EXPECT_TRUE(displays("$1,010.101234"));
+    install("echo '" + QByteArray(loaded).replace("10.123456", "-12") + "'");
+    request();
+    EXPECT_TRUE(displays("Partial"));
+    EXPECT_EQ(table->model()->rowCount(), 1);
+    install("echo '" + QByteArray(loaded).replace("10.123456", "10.10").replace("\"cash\":9", "\"cash\":-1")
+            .replace("\"equity\":11", "\"equity\":1") + "'");
+    request();
+    EXPECT_TRUE(displays("$10.10"));
+    EXPECT_TRUE(displays("Allocation unavailable"));
+    install("echo '{\"status\":\"reauthorize\",\"identity\":\"" + account + "\"}'");
+    request();
+    EXPECT_TRUE(displays("Stale"));
+    EXPECT_TRUE(displays("Reauthorize"));
+    EXPECT_EQ(table->model()->rowCount(), 1);
+    install("exit 1");
+    request();
+    EXPECT_EQ(table->model()->rowCount(), 0);
+    EXPECT_TRUE(displays("installation"));
+    install("echo '{\"status\":\"reauthorize\",\"identity\":\"" + account + "\"}'");
+    request();
+    EXPECT_TRUE(displays("Reauthorize"));
+    EXPECT_FALSE(displays("Stale"));
+    EXPECT_EQ(table->model()->rowCount(), 0);
     EXPECT_TRUE(picks.isEmpty());
 }
 
@@ -294,10 +320,17 @@ TEST(Portfolio, ExplicitSelectionAndVolatileEdits) {
     EXPECT_EQ(editor->toPlainText(), "journal");
     table->setFocus();
     QTest::keyClick(table, Qt::Key_Down);
+    EXPECT_TRUE(picks.isEmpty());
+    QTest::keyClick(table, Qt::Key_Return);
     ASSERT_EQ(picks.size(), 1);
     EXPECT_EQ(picks.last()[0].toString(), "SOFI");
     EXPECT_EQ(picks.last()[1].toString(), "stock");
-    QTest::keyClick(table, Qt::Key_Up);
+    for (auto key : {Qt::Key_Home, Qt::Key_PageDown, Qt::Key_PageUp, Qt::Key_End, Qt::Key_Up, Qt::Key_Up, Qt::Key_Up})
+        QTest::keyClick(table, key);
+    EXPECT_EQ(picks.size(), 1);
+    QTest::keyClick(table, Qt::Key_Space);
+    ASSERT_EQ(picks.size(), 2);
+    EXPECT_EQ(picks.last()[0].toString(), "ASX");
     button(dock, "Edit note")->click();
     EXPECT_EQ(editor->toPlainText(), "journal");
     button(dock, "Hide $")->click();

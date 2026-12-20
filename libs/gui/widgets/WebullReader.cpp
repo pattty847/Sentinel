@@ -31,8 +31,16 @@ Reply WebullReader::decode(const QByteArray& bytes, const QString& expected) {
     const auto root = QJsonDocument::fromJson(bytes).object();
     Reply result;
     result.identity = root["identity"].toString();
-    if (!identityValid(result.identity) || (!expected.isEmpty() && result.identity != expected)) return {};
     const auto status = root["status"].toString();
+    if (status == "account" || (identityValid(result.identity) && !expected.isEmpty() && result.identity != expected)) {
+        result.status = Reply::Account;
+        return result;
+    }
+    if (!identityValid(result.identity)) return {};
+    if (status == "reauthorize") {
+        result.status = Reply::Reauthorize;
+        return result;
+    }
     if (status == "failed" || status == "currency") {
         result.status = status == "failed" ? Reply::Failed : Reply::Unsupported;
         return result;
@@ -61,8 +69,10 @@ Reply WebullReader::decode(const QByteArray& bytes, const QString& expected) {
         seen.insert(ticker);
         const double shares = row["shares"].toDouble();
         if (!row["shares"].isDouble() || !std::isfinite(shares) || std::abs(shares) > 1e13) return {};
-        const auto last = amount(row["last"]), basis = amount(row["basis"]);
-        if ((last && *last < 0) || (basis && *basis < 0)) return {};
+        const auto last = amount(row["last"]);
+        if (last && *last < 0) return {};
+        auto basis = amount(row["basis"]);
+        if (basis && *basis <= 0) basis.reset();
         s.rows.append(Position{"EQ:" + ticker, "US equity", shares, last, basis,
             QColor::fromHsv((210 + seen.size()*67) % 360, 102, 235), {}, true,
             amount(row["value"]), amount(row["gain"])});
