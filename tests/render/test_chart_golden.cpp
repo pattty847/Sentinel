@@ -530,7 +530,7 @@ std::vector<Scene> scenes() {
         profile_render::Naked naked = profile_render::Naked::Off;
     };
     // 16-20: the GPU blocks look. 21-23: the TPO look (squares, letters, levels, IB, title,
-    // histogram split) over one and two sessions, and its far-zoom fallback to blocks. 24: the
+    // histogram split) over one and two sessions, and its compressed far-zoom rows. 24: the
     // trading-session split, close enough for the per-profile level labels; 25: the same with the
     // profiles reaching the pane top, so the titles hold to the pane top. 28-29: naked levels over
     // four drifting days: open, touched and unresolved lines with tags in blocks (all levels),
@@ -546,7 +546,7 @@ std::vector<Scene> scenes() {
         {"23.profiles-tpo-far", 8, 400, false, Measure::Time, Look::Tpo},
         {"24.profiles-tpo-session-split", 1, 800, false, Measure::Time, Look::Tpo, true},
         {"25.profiles-tpo-session-split-top", 1, 265, false, Measure::Time, Look::Tpo, true},
-        {"28.profiles-naked-far", 6, 800, false, Measure::Time, Look::Tpo, false, 120, profile_render::Naked::All},
+        {"28.profiles-naked-far", 6, 800, false, Measure::Time, Look::Blocks, false, 120, profile_render::Naked::All},
         {"29.profiles-naked-squares", 2, 800, false, Measure::Time, Look::Tpo, false, 36, profile_render::Naked::Poc}};
     for (const auto& profile : profiles) for (const int dpr : {1, 2}) {
         // Scene names must outlive the Scene list (the existing entries use literals).
@@ -587,7 +587,7 @@ std::vector<Scene> scenes() {
                 throw Failure("profile narrow scene still has column gaps");
             if (profile.priceSpan > 1000 && camera.pxPerPrice() * 10 >= 1)
                 throw Failure("profile subpixel scene has full-pixel rows");
-            auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure, profile.look);
+            auto* item = new GoldenProfileItem(h.ugr, *h.ugr, profile.partial, profile.measure, profile.look, profile.nakedBackHours != 0);
             item->setSize(h.ugr->size()); item->setZ(chart::depth(chart::ChartDepth::Profiles));
             if (profile.split) item->publish(profile_scene::sessionsSnapshot());
             if (profile.nakedBackHours) { item->presentation().naked = profile.naked; item->publish(profile_scene::nakedSnapshot()); }
@@ -606,12 +606,11 @@ std::vector<Scene> scenes() {
             if (profile.look == Look::Tpo) {
                 if (!item->atlasReady()) throw Failure("TPO golden atlas did not build");
                 const bool far = profile.days > 3;
-                if (item->layer().squares() == far)
-                    throw Failure(far ? "far zoom kept the squares" : "TPO look fell back to blocks");
-                if (!far && !profile.split && !profile.nakedBackHours) {
+                if (!item->layer().squares()) throw Failure("TPO look fell back to blocks");
+                if (!profile.split && !profile.nakedBackHours) {
                     const auto view = item->layer().tpo().sessionViewForTest(profile_scene::Start);
                     if (!view || view->histogramBars == 0) throw Failure("TPO split drew no histogram");
-                    if (!view->title) throw Failure("TPO day profile drew no title");
+                    if (!far && !view->title) throw Failure("TPO day profile drew no title");
                 }
                 for (const auto t : {profile_scene::Start + 8 * kHourMs, profile_scene::Start + 14 * kHourMs + 30 * minute}) {
                     if (!profile.split) break;

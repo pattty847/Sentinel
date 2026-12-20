@@ -8,6 +8,7 @@
 // Levels come from the engine on the fixed tick; panning should only change the transform.
 #include "TpoOverlayRenderer.hpp"
 #include "TpoOverlayDraw.hpp"
+#include "chart/core/ProfilePixelRow.hpp"
 
 #include "ChartTextAtlas.hpp"
 #include "ChartTextNode.hpp"
@@ -269,9 +270,21 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
     const float minCell = static_cast<float>(1.0 / key.dpr);
     const int group = profile.group();
 
-    const int quads = look.cells.visible ? profile.totalTpos() : 0;
+    const double deviceW = cellW * key.dpr;
+    const bool compact = deviceW < 1.0;
+    int64_t quads = 0;
+    if (look.cells.visible) {
+        if (compact) {
+            for (int row = 0; row < profile.rows(); ++row)
+                quads += static_cast<int64_t>(std::ceil(profile.count(row) * deviceW));
+        } else {
+            quads = profile.totalTpos();
+        }
+    }
+    // Leave room for six vertices per quad and the allocation headroom.
+    const bool drawCells = quads > 0 && quads <= std::numeric_limits<int>::max() / 8;
     QSGGeometry* geometry = session.cells->geometry();
-    const int needed = quads * 6;
+    const int needed = drawCells ? int(quads) * 6 : 0;
     if (needed > session.cellCapacity) {
         session.cellCapacity = std::max(needed + needed / 4, 600);
         geometry->allocate(session.cellCapacity);
@@ -296,7 +309,7 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
         }
         const double top = rowTop(row);
         const float y0 = static_cast<float>(edge(top, key.snapY));
-        const float y1 = static_cast<float>(edge(top + cellH - gapY, key.snapY));
+        const float y1 = static_cast<float>(edge(rowTop(row - 1) - gapY, key.snapY));
         // The cap height centred on the row, measured from the same row geometry as the
         // cells: at rest (snapY) the snapped edges and a device-pixel offset; while the price
         // scale is free the continuous edges, so the letter never steps against its row.
@@ -304,12 +317,28 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
         const bool inVa = va.contains(row);
         const bool poc = row == va.poc;
         int k = 0;
+        if (compact) {
+            if (!drawCells) continue;
+            tpo::ProfilePixelRow pixels;
+            const auto emitRun = [&](double left, double right, tpo::Rgba color) {
+                writeQuad(v + written, float(left / key.dpr), y0, float(right / key.dpr),
+                          std::max(y0 + minCell, y1), color);
+                written += 6;
+            };
+            profile.forEachPeriod(row, [&](int period) {
+                pixels.through(++k * deviceW, tpo::cellColor(look, period, session.periods, inVa, poc), emitRun);
+            });
+            pixels.flush(emitRun);
+            continue;
+        }
         profile.forEachPeriod(row, [&](int period) {
             const double left = k * cellW;
             const float x0 = static_cast<float>(edge(left, key.snapX));
-            const float x1 = static_cast<float>(edge(left + cellW - gapX, key.snapX));
+            // Compute a shared edge the same way on both sides. Adding a width
+            // instead can round the same half pixel in opposite directions.
+            const float x1 = static_cast<float>(edge((k + 1) * cellW - gapX, key.snapX));
             const tpo::Rgba color = tpo::cellColor(look, period, session.periods, inVa, poc);
-            if (look.cells.visible && written + 6 <= session.cellCapacity) {
+            if (drawCells && written + 6 <= session.cellCapacity) {
                 writeQuad(v + written, x0, y0, std::max(x0 + minCell, x1), std::max(y0 + minCell, y1), color);
                 written += 6;
             }
@@ -321,10 +350,8 @@ void TpoOverlayRenderer::rebuildSession(Session& session, const LayoutKey& key, 
             ++k;
         });
     }
-    if (written < session.cellCapacity) {
-        std::memset(static_cast<void*>(v + written), 0,
-                    sizeof(QSGGeometry::ColoredPoint2D) * static_cast<size_t>(session.cellCapacity - written));
-    }
+    geometry->setVertexCount(written);
+    geometry->markVertexDataDirty();
     session.cells->markDirty(QSGNode::DirtyGeometry);
     rebuildLevels(session, key, topAbs, basePx);
     rebuildHistogram(session, key, topAbs, basePx);
@@ -389,8 +416,8 @@ double TpoOverlayRenderer::splitCellW(const Session& session, double pxPerMs, co
     // One period wide; squeezed only when the session's longest row would reach the histogram.
     const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
     const double sessionPx = static_cast<double>(session.endMs - session.startMs) * pxPerMs;
-    const double fit = splitTpoWidth(sessionPx, periodPx, style.tpoShare) / std::max(1, session.profile.maxCount());
-    return std::max(std::min(periodPx, fit), 1.0);
+    return tpo::ProfileSplit::layout(sessionPx, periodPx, style.tpoShare)
+        .cellWidth(periodPx, session.profile.maxCount());
 }
 
 void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key, int64_t topAbs, double basePx) {
@@ -421,7 +448,8 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
     for (int row = 0; row < rows; ++row)
         longest = std::max(longest, m_rowBuy[static_cast<size_t>(row)] + m_rowSell[static_cast<size_t>(row)]);
 
-    const int needed = (2 * std::max(0, rows) + 5) * 6;
+    // Two solid runs plus at most two pixels at the split and trailing edge.
+    const int needed = (4 * std::max(0, rows) + 5) * 6;
     QSGGeometry* geometry = session.histogram->geometry();
     if (needed > session.histogramCapacity) {
         session.histogramCapacity = needed + needed / 4;
@@ -438,22 +466,22 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
 
     // Bars anchored at the slot's right edge grow left toward the TPO, so the two peaks face
     // each other; the longest bar of this session fills the slot.
-    const double periodPx = key.sessionPx * static_cast<double>(session.periodMs) /
-                            static_cast<double>(std::max<int64_t>(1, session.endMs - session.startMs));
-    const double slotLeft = snap(key.sessionPx * key.tpoShare, key.snapX);
-    const double slotRight = snap(key.sessionPx - kSplitEndGapSquares * periodPx, key.snapX);
+    const double slotLeft = key.ink.left;
+    const double slotRight = key.ink.right;
     const double slotW = slotRight - slotLeft;
     const tpo::ValueArea& va = profile.valueArea();
     session.histogramBars = 0;
     session.slotLeft = slotLeft; session.slotRight = slotRight;
     session.barsLeft = slotRight; session.barsRight = slotRight;
-    if (slotW >= 2.0 && longest > 0.0) {
+    // A snapped interval is an integer pixel count even at fractional DPR.
+    const double span = key.snapX ? std::round(slotW * key.dpr) : slotW * key.dpr;
+    if (span >= 1 && longest > 0.0) {
         for (int row = 0; row < rows; ++row) {
             const double buy = m_rowBuy[static_cast<size_t>(row)], sell = m_rowSell[static_cast<size_t>(row)];
             if (!(buy + sell > 0.0)) continue;
             const bool poc = row == va.poc;
             const double y0 = snap(rowTop(row), key.snapY);
-            const double y1 = snap(rowTop(row) + cellH - gapY, key.snapY);
+            const double y1 = snap(rowTop(row - 1) - gapY, key.snapY);
             const double xs = snap(slotRight - sell / longest * slotW, key.snapX);
             const double xb = snap(slotRight - (buy + sell) / longest * slotW, key.snapX);
             tpo::Rgba buyColor = key.buyColor, sellColor = key.sellColor;
@@ -461,8 +489,23 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
                 buyColor.a = static_cast<uint8_t>(std::lround(buyColor.a * kHistogramDim));
                 sellColor.a = static_cast<uint8_t>(std::lround(sellColor.a * kHistogramDim));
             }
-            if (buy > 0.0) quad(xb, y0, xs, y1, buyColor);
-            if (sell > 0.0) quad(xs, y0, slotRight, y1, sellColor);
+            if ((buy > 0.0 && buy / longest * slotW < minPx) ||
+                (sell > 0.0 && sell / longest * slotW < minPx)) {
+                // Work from the right anchor. Clip only the trailing pixel
+                // during continuous zoom, keeping both sides on the same scale.
+                tpo::ProfilePixelRow pixels;
+                const auto emitRun = [&](double left, double right, tpo::Rgba color) {
+                    writeQuad(v + written, float(std::max(slotLeft, slotRight - right / key.dpr)), float(y0),
+                              float(slotRight - left / key.dpr), float(std::max(y1, y0 + minPx)), color);
+                    written += 6;
+                };
+                pixels.through(sell / longest * span, sellColor, emitRun);
+                pixels.through((buy + sell) / longest * span, buyColor, emitRun);
+                pixels.flush(emitRun);
+            } else {
+                if (buy > 0.0) quad(xb, y0, xs, y1, buyColor);
+                if (sell > 0.0) quad(xs, y0, slotRight, y1, sellColor);
+            }
             ++session.histogramBars;
             session.barsLeft = std::min(session.barsLeft, xb);
             session.barsRight = std::min(session.barsRight, sell > 0.0 ? slotRight : xs); // every bar's right end
@@ -470,29 +513,31 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
                 // The POC bar carries a frame in the POC colour across the whole slot.
                 const tpo::Rgba frame = tpo::elementColor(look.poc);
                 const double w = std::max(minPx, 1.0);
-                quad(slotLeft - w, y0 - w, slotRight + w, y0, frame);
-                quad(slotLeft - w, y1, slotRight + w, y1 + w, frame);
-                quad(slotLeft - w, y0, slotLeft, y1, frame);
-                quad(slotRight, y0, slotRight + w, y1, frame);
+                // When the margins collapse, keep the horizontal strokes without
+                // painting a vertical stroke over the TPO or the next session.
+                const double margin = key.ink.side;
+                quad(slotLeft - margin, y0 - w, slotRight + margin, y0, frame);
+                quad(slotLeft - margin, y1, slotRight + margin, y1 + w, frame);
+                if (margin > 0) {
+                    quad(slotLeft - w, y0, slotLeft, y1, frame);
+                    quad(slotRight, y0, slotRight + w, y1, frame);
+                }
             }
         }
     }
 
     // Initial balance: a bar on the profile's left edge over the first hour's range.
     const tpo::InitialBalance& ib = profile.initialBalance();
-    if (ib.valid() && look.ibh.visible) {
+    if (ib.valid() && look.ibh.visible && key.ink.ib > 0) {
         tpo::Rgba color = look.ibh.color;
         color.a = 230;
         const double top = snap(static_cast<double>(topAbs - (ib.highAbs + 1)) * basePx, key.snapY);
         const double bottom = snap(static_cast<double>(topAbs - ib.lowAbs) * basePx, key.snapY);
-        const double width = std::clamp(key.cellW * 0.25, std::max(minPx, 2.0), 4.0);
-        quad(-width - minPx, top, -minPx, bottom, color);
+        quad(-key.ink.ib - minPx, top, -minPx, bottom, color);
     }
 
-    if (written < session.histogramCapacity) {
-        std::memset(static_cast<void*>(v + written), 0,
-                    sizeof(QSGGeometry::ColoredPoint2D) * static_cast<size_t>(session.histogramCapacity - written));
-    }
+    geometry->setVertexCount(written);
+    geometry->markVertexDataDirty();
     session.histogram->markDirty(QSGNode::DirtyGeometry);
 }
 
@@ -574,7 +619,7 @@ TpoOverlayRenderer::SessionNodes TpoOverlayRenderer::sessionNodesForTest(int64_t
     const auto it = m_sessions.find(sessionStartMs);
     if (it == m_sessions.end()) return {};
     const Session& s = it->second;
-    return {s.transform, s.cells, s.levelTransform, s.levels, s.titleTransform};
+    return {s.transform, s.cells, s.levelTransform, s.levels, s.titleTransform, s.histogram};
 }
 
 void TpoOverlayRenderer::ensureProfile(Session& session, int64_t topAbs, int group) {
@@ -670,7 +715,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
     uint64_t dataVersions = 0;
     for (const auto& [start, session] : m_sessions) dataVersions += session.dataVersion;
     const GroupKey groupKey{quantize(basePx), quantize(pxPerMs * 3'600'000.0), dataVersions,
-                            quantize(style.rowPx), m_sessions.size()};
+                            quantize(style.rowPx), m_sessions.size(), style.tpoShare};
     if (!(groupKey == m_groupKey)) {
         m_group = chooseRowGroup(basePx, pxPerMs, topAbs, style);
         m_groupKey = groupKey;
@@ -720,7 +765,10 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.group = group;
         // Quantized sizes leave cells behind the continuous camera during a glide.
         // Exact sizes are stable at rest and rebuild only as the drawn scale changes.
-        key.cellW = splitCellW(session, pxPerMs, style);
+        const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
+        const auto split = tpo::ProfileSplit::layout(sessionPx, periodPx, style.tpoShare);
+        key.cellW = split.cellWidth(periodPx, session.profile.maxCount());
+        key.ink = split.ink(key.cellW, scale, snapX);
         key.cellH = cellH;
         // Candle and TPO geometry caches must include both snap axes and DPR, even
         // when the mapped world bounds are unchanged.
@@ -731,7 +779,6 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         key.sessionPx = sessionPx;
         key.text = m_textFit.on;
         key.textPx = fontPx;
-        key.tpoShare = style.tpoShare;
         key.buyColor = style.buyColor;
         key.sellColor = style.sellColor;
         key.annotate = textAvailable;

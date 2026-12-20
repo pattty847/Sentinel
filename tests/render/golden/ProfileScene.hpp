@@ -13,12 +13,12 @@ class GoldenProfileItem final : public QQuickItem {
 public:
     GoldenProfileItem(QQuickItem* parent, const ITimeAxisMappingProvider& mapping,
                       bool partial, profile_render::Measure measure,
-                      profile_render::Look look = profile_render::Look::Blocks)
+                      profile_render::Look look = profile_render::Look::Blocks, bool naked = false)
         : QQuickItem(parent), mapping_(mapping) {
         setFlag(ItemHasContents, true);
         auto& p = layer_.presentation(); p.enabled = true; p.measure = measure; p.look = look;
         p.buyColor = {38, 166, 154, 255}; p.sellColor = {239, 83, 80, 255};
-        if (look == profile_render::Look::Tpo) {
+        if (look == profile_render::Look::Tpo || naked) {
             ChartTextAtlas::BuildParams params;
             params.fontFamily = "Roboto Mono"; params.fontPx = 64; params.pxRange = 4.0f;
             params.charset = QStringLiteral(" 0123456789.+-,:/<>$%kMBABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");

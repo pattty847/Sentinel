@@ -187,9 +187,12 @@ TEST(ZoomOutLayers, FootprintCvdAndProfilesKeepTheirLodAt8192Intervals) {
         ChartTextRenderer text; ChartTextAtlas atlas;
         chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
         profiles.updateNodes(chartFrame, context);
-        if (tf == 3600000) EXPECT_FALSE(profiles.squares());
-        // At 1m a 15m TPO period is still 3.5 logical pixels: its existing squares LOD remains valid.
-        else EXPECT_TRUE(profiles.squares());
+        // Even subpixel periods keep the selected TPO palette at the column limit.
+        EXPECT_TRUE(profiles.squares());
+        profiles.presentation().look = profile_render::Look::Blocks;
+        profiles.sync(chartFrame);
+        profiles.updateNodes(chartFrame, context);
+        EXPECT_FALSE(profiles.squares());
     }
 }
 } // namespace
