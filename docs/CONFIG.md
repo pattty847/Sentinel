@@ -252,7 +252,7 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | `show_volume_bars` / `showVolumeBars` | true | Show volume bars inside the price pane independently of candle visibility. |
 | `volume_band_percent` / `volumeBandPercent` | 22 | Band height as a percentage of the price pane, clamped to 10..40. |
 | `volume_up_color` / `volumeUpColor`, `volume_down_color` / `volumeDownColor` | auto | Follow the matching candle colour independently or override it with a quoted `"#RRGGBB"`. |
-| `volume_custom_width` / `volumeCustomWidth` | false | Follow candle sizing until enabled. When a settings patch enables custom sizing, omitted width fields copy the corresponding candle values. |
+| `volume_custom_width` / `volumeCustomWidth` | false | Follow candle sizing until enabled. Switching this flag preserves both sets of widths. |
 | `volume_body_fraction` / `volumeBodyFraction` | 0.85 | Custom fraction of the time column, clamped to 0.3..1.0. |
 | `volume_max_body_px` / `volumeMaxBodyPx` | 71 | Custom width cap in logical pixels, clamped to 5..120. |
 | `volume_opacity` / `volumeOpacity` | 0.45 | Direction-colour opacity, clamped to 0.1..1.0. |

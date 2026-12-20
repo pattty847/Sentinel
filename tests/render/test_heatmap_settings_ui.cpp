@@ -4016,7 +4016,9 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_EQ(volume->downColor(), QColor("#abcdef"));
     EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.5);
     EXPECT_EQ(volume->maxBodyPx(), 9);
-    ASSERT_TRUE(model.apply({{"volumeCustomWidth", true}}).isEmpty());
+    ASSERT_TRUE(model.apply({{"volumeCustomWidth", true},
+                             {"volumeBodyFraction", renderer.candles()->candleBodyFraction()},
+                             {"volumeMaxBodyPx", renderer.candles()->candleMaxBodyPx()}}).isEmpty());
     EXPECT_DOUBLE_EQ(volume->bodyFraction(), 0.5);
     EXPECT_EQ(volume->maxBodyPx(), 9);
     ASSERT_TRUE(model.apply({{"volumeCustomWidth", false}}).isEmpty());

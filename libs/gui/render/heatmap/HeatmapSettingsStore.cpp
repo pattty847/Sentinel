@@ -140,7 +140,7 @@ const std::vector<Def> &defs() {
         integer("candleMaxBodyPx", &S::candleMaxBodyPx, 5, 120, "Maximum candle body width in logical pixels."),
         color("volumeUpColor", &S::volumeUpColor, "Up volume colour. Auto follows the up candle colour.", {"auto"}),
         color("volumeDownColor", &S::volumeDownColor, "Down volume colour. Auto follows the down candle colour.", {"auto"}),
-        flag("volumeCustomWidth", &S::volumeCustomWidth, "Use independent volume sizing. Enabling copies candle widths unless provided."),
+        flag("volumeCustomWidth", &S::volumeCustomWidth, "Use volumeBodyFraction and volumeMaxBodyPx instead of candle sizing."),
         number("volumeBodyFraction", &S::volumeBodyFraction, 0.3, 1.0, "Custom volume width as a fraction of its time column."),
         integer("volumeMaxBodyPx", &S::volumeMaxBodyPx, 5, 120, "Custom maximum volume width in logical pixels."),
         flag("showVolumeBars", &S::showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden."),
@@ -287,11 +287,6 @@ QString applySettingsPatch(HeatmapChartSettings &s, const QJsonObject &patch) {
         if (!def) return "Unknown heatmap setting: " + it.key();
         if (const auto error = checkValue(*def, it.key(), it.value()); !error.isEmpty()) return error;
         write(*def, out, it.value());
-    }
-    // Switching to independent sizing alone must leave the displayed bars unchanged.
-    if (!s.volumeCustomWidth && out.volumeCustomWidth) {
-        if (!patch.contains("volumeBodyFraction")) out.volumeBodyFraction = out.candleBodyFraction;
-        if (!patch.contains("volumeMaxBodyPx")) out.volumeMaxBodyPx = out.candleMaxBodyPx;
     }
     clampSettings(out);
     s = std::move(out);
