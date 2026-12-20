@@ -125,7 +125,7 @@ TEST_F(BubbleScene, AMeshEmptiedAndRefilledDrawsAgain) {
     EXPECT_TRUE(bubbleAt(1500, 150)) << "bubbles shown again are not drawn";
 }
 
-// The main chart with footprint cells 128 x 20 px (numbers need about 96 px columns) and bubbles set to dim
+// The main chart with footprint cells initially 128 x 20 px and bubbles set to dim
 // over footprint numbers: the renderer passes the footprint's drawn-number state to the
 // bubble frame.
 class DimScene : public testing::Test {
@@ -183,6 +183,28 @@ protected:
     const chart::FootprintCellsLayer& footprint() const { return TradeBubbleRendererTest::footprint(*ugr); }
     float opacity() const { return ugr->tradeBubbleRenderFrame()->opacityScale; }
 };
+
+TEST_F(DimScene, BubblesTrackShortLabelsBelowTheNumbersStage) {
+    ugr->view()->setViewport(viewLo, viewLo + 8 * minute, 100'000, 100'016);
+    const auto reaches = [&](bool drawn, float opacityScale) {
+        return pump(5'000, [&] {
+            return footprint().stage() == chart::FootprintStage::Cells &&
+                footprint().drawingNumbers() == drawn && opacity() == opacityScale;
+        });
+    };
+    ASSERT_TRUE(reaches(true, .35f)) << "stage=" << int(footprint().stage())
+        << " glyphs=" << footprint().glyphCount() << " opacity=" << opacity();
+    settings("over");
+    EXPECT_TRUE(reaches(true, 1.f));
+    settings("dim");
+    EXPECT_TRUE(reaches(true, .35f));
+    ugr->layers()->setFootprintNumbers(false);
+    EXPECT_TRUE(reaches(false, 1.f));
+    ugr->layers()->setFootprintNumbers(true);
+    EXPECT_TRUE(reaches(true, .35f));
+    ugr->layers()->setFootprintDustNotional(1e15);
+    EXPECT_TRUE(reaches(false, 1.f));
+}
 
 TEST_F(DimScene, BubblesDimOnlyWhileFootprintNumbersAreDrawn) {
     ASSERT_TRUE(pump(15'000, [&] { return footprint().drawingNumbers(); }))

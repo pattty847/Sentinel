@@ -27,7 +27,7 @@ public:
     FootprintStage stage() const { return stage_; }
     const FlowSnapshot& current() const { return *current_; }
     bool drawing() const { return drawing_; }
-    bool drawingNumbers() const { return drawing_ && stage_ == FootprintStage::Numbers && !glyphs_.empty(); }
+    bool drawingNumbers() const { return drawing_ && !glyphs_.empty(); }
     QString emptyStateText(const ChartFrame&) const;
     int vertexCount() const { return vertices_; }
     size_t glyphCount() const { return glyphs_.size(); }
@@ -52,7 +52,7 @@ private:
         std::array<std::array<char, 16>, kNumberForms> text; // this frame's text per form
         std::array<uint8_t, kNumberForms> length;
     };
-    bool collectNumbers(const ChartFrame&);
+    bool collectNumbers(const ChartFrame&, const ChartTextRule&, double advance);
     bool measureNumbers(ChartTextDemand&, double& cellW, double& cellH);
     void labels(const ChartFrame&, const ChartTextAtlas&, const ChartTextRule&);
     double normaliser(const FlowColumn&) const;
