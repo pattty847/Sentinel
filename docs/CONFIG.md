@@ -244,7 +244,7 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `bubblesOverFootprint` | `over` | `over` keeps trade bubble fill and ring opacity unchanged; `dim` multiplies both alpha values by 0.35 only while footprint numbers are drawn. The Look tab and Agent API update it live. |
 | `candle_body_fraction` / `candleBodyFraction` | 0.85 | YAML default / per-chart setting. Body share of a column, clamped to 0.3..1.0. |
 | `candle_max_body_px` / `candleMaxBodyPx` | 71 | YAML default / per-chart setting. Body width cap in logical pixels, clamped to 5..120. At default settings, snapped columns of 1..14 device px retain their previous rest widths; custom settings also apply there. |
-| `show_volume_bars` / `showVolumeBars` | true | Volume bars inside the price pane, hidden when candles are hidden. |
+| `show_volume_bars` / `showVolumeBars` | true | Show volume bars inside the price pane independently of candle visibility. |
 | `volume_band_percent` / `volumeBandPercent` | 22 | Band height as a percentage of the price pane, clamped to 10..40. |
 | `volume_opacity` / `volumeOpacity` | 0.45 | Direction-colour opacity, clamped to 0.1..1.0. |
 

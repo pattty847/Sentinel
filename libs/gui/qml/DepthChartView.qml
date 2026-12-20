@@ -297,7 +297,7 @@ Rectangle {
             parent: unifiedGridRenderer
             anchors.fill: unifiedGridRenderer
             clip: true
-            visible: root.showCandles && unifiedGridRenderer.candles.showVolumeBars
+            visible: unifiedGridRenderer.candles.showVolumeBars
             mappingProvider: unifiedGridRenderer
             candleBuffer: dataSource ? dataSource.candleBuffer : null
             symbol: root.symbol

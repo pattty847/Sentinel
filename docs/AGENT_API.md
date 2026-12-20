@@ -230,7 +230,7 @@ the current process. The reply reports normalized settings after validation.
 | `candleUpColor`, `candleDownColor`, `candleWickColor` | `#RRGGBB`; wick also accepts `auto`. |
 | `candleBodyOpacity`, `candleBodyFraction`, `volumeBandPercent`, `volumeOpacity` | Numeric candle and volume sizing. |
 | `candleWickWidth`, `candleMaxBodyPx` | Integer candle widths. |
-| `showVolumeBars` | Boolean candle volume display. |
+| `showVolumeBars` | Boolean. Show volume bars even when candles are hidden. |
 | `candleStyle` | `candle`, `hollow`, or `line`. |
 | `flowFooter`, `footprintNumbers`, `showLadder`, `showWallRadar` | Boolean flow, footprint and ladder controls. |
 | `cvdStripPx`, `ladderWidthPx` | Integer strip and ladder widths in logical pixels. |

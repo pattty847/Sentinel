@@ -4018,9 +4018,13 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     show->setChecked(false);
     EXPECT_FALSE(t.reload().showVolumeBars); EXPECT_FALSE(volume->isVisible());
     EXPECT_FALSE(band->isEnabled()); EXPECT_FALSE(opacity->isEnabled());
+    ASSERT_TRUE(root->setProperty("showCandles", false));
+    EXPECT_FALSE(volume->isVisible());
     show->setChecked(true);
-    root->setProperty("showCandles", false); EXPECT_FALSE(volume->isVisible());
-    root->setProperty("showCandles", true); EXPECT_TRUE(volume->isVisible());
+    EXPECT_TRUE(t.reload().showVolumeBars);
+    EXPECT_TRUE(volume->isVisible());
+    ASSERT_TRUE(root->setProperty("showCandles", true));
+    EXPECT_TRUE(volume->isVisible());
     ASSERT_TRUE(model.apply({{"volumeBandPercent", 999}, {"volumeOpacity", -1}}).isEmpty());
     EXPECT_DOUBLE_EQ(t.reload().volumeBandPercent, 40); EXPECT_DOUBLE_EQ(t.reload().volumeOpacity, 0.1);
     ASSERT_TRUE(model.apply({{"volumeBandPercent", -1}, {"volumeOpacity", 999}}).isEmpty());
