@@ -240,18 +240,20 @@ void FootprintCellsLayer::number(const Number& value, const ChartTextAtlas& atla
 }
 // Numbers this frame wants: sides above the dust threshold whose whole band and half
 // column fit inside the price pane. A clipped edge band shows no number.
-// False: more numbers than kMaxNumbers, so none is drawn.
-bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame) {
+// Reject an impossible shared fit before formatting. Use actual band heights:
+// a coarse native bin can span multiple rows even at the Cells stage.
+bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame, const ChartTextRule& rule, double advance) {
     numbers_.clear();
     auto textBounds = frame.context.surfaceBounds;
     const auto& cam = frame.context.raster;
+    const FootprintLayout layout{presentation_.spineCandles};
+    const double width = cam.colPxF / cam.dpr;
+    const double half = layout.half(width);
+    if (rule.fitSize(half, textBounds.height(), advance) == 0) return false;
     for (int b = 0; b < current_->barCount; ++b) {
         const auto& bar = current_->bars[size_t(b)];
         const double left = frame.context.surfaceBounds.left() + cam.xDev(double(bar.startMs)) / cam.dpr;
-        const FootprintLayout layout{presentation_.spineCandles};
-        const double width = cam.colPxF / cam.dpr;
         const double mid = layout.mid(left, width);
-        const double half = layout.half(width);
         const double maximum = double(bar.maxSideVol) / bar.baseScale;
         for (int i = bar.firstCell; i < bar.firstCell + bar.cellCount; ++i) {
             const auto& cell = current_->cells[size_t(i)];
@@ -265,7 +267,7 @@ bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame) {
                 const auto tier = flowTier(volume, price, maximum, presentation_.dustNotional);
                 const auto& box = sides[sell ? 0 : 1];
                 if (tier == FlowTier::Empty || tier == FlowTier::Dust || !textBounds.contains(box)) continue;
-                if (numbers_.size() == numbers_.capacity()) return false;
+                if (box.height() + 1e-9 < rule.minCellHeight() || numbers_.size() == numbers_.capacity()) return false;
                 Number& n = numbers_.emplace_back();
                 n.volume = volume; n.fillAlpha = flowFillAlpha(volume, normaliser(bar)); n.box = box;
                 n.tier = tier; n.bid = sell;
@@ -305,11 +307,11 @@ bool FootprintCellsLayer::measureNumbers(ChartTextDemand& demand, double& cellW,
 // whose numbers exceed the glyph budget is not used.
 void FootprintCellsLayer::labels(const ChartFrame& frame, const ChartTextAtlas& atlas,
                                  const ChartTextRule& rule) {
-    const bool collected = collectNumbers(frame);
+    const double advance = double(atlas.glyph(QChar('0')).advance) / atlas.fontPx();
+    const bool collected = collectNumbers(frame, rule, advance);
     if (collected && numbers_.empty()) return; // nothing wanted: keep the decision for the next frame
     ChartTextDemand demand;
     double cellW = 0, cellH = 0;
-    const double advance = double(atlas.glyph(QChar('0')).advance) / atlas.fontPx();
     if (!collected || !measureNumbers(demand, cellW, cellH)) {
         fit_.on = false;
         return;
@@ -331,7 +333,9 @@ void FootprintCellsLayer::submitLabels(const ChartFrame& frame, LayerNodeContext
             for (bool light : {true, false}) reserved_ = context.text.reserve(inkColour(light, tier), kMaxGlyphs) && reserved_;
         }
     }
-    if (stage_ != FootprintStage::Numbers || context.atlas.fontPx() <= 0) {
+    // Numbers selects taller automatic bands. Split cells already tall enough
+    // for the actual labels can also show them without changing the grouping.
+    if (!presentation_.numbers || stage_ < FootprintStage::Cells || context.atlas.fontPx() <= 0) {
         glyphs_.clear(); labelsDirty_ = true; fit_ = {};
         return;
     }

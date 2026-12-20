@@ -1794,6 +1794,78 @@ TEST(FootprintCells, FootprintHasNoSourceSettingAndStaleSavedKeyIsIgnored) {
 }
 } // namespace
 
+TEST(FootprintCells, ShortLabelsFitSplitCellsWithoutChangingBands) {
+    ChartTextAtlas atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64; params.charset = "0123456789.<>kMBT";
+    ASSERT_TRUE(atlas.build(params));
+    chart::FootprintCellsLayer layer;
+    auto& look = layer.presentation();
+    look.enabled = true;
+    look.spineCandles = false;
+    look.dustNotional = 0;
+    ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), footprintSeries(), footprintFrame()));
+    layer.mailbox().post();
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    auto frame = footprintChartFrame();
+    auto& cam = frame.context.raster;
+    const auto draw = [&](double width, double height, chart::ChartTextRule rule = {}) {
+        cam.colPxF = width * cam.dpr;
+        cam.rowPxF = height * cam.dpr;
+        cam.topF = 105 * cam.rowPxF;
+        layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context, rule);
+        return layer.glyphCount();
+    };
+    for (double dpr : {1., 1.5, 2.}) {
+        cam.dpr = frame.context.surfaceDpr = dpr;
+        // 2.4, 4.4, 1.7 and 2.7 fit, without the five-digit Numbers grouping.
+        EXPECT_EQ(draw(68, 20), 12u);
+        EXPECT_EQ(layer.stage(), chart::FootprintStage::Cells);
+        EXPECT_TRUE(layer.drawingNumbers());
+        EXPECT_EQ(layer.current().bandRows, 1);
+        look.numbers = false;
+        EXPECT_EQ(draw(68, 20), 0u);
+        EXPECT_FALSE(layer.drawingNumbers());
+        look.numbers = true;
+        EXPECT_EQ(draw(68, 17), 0u); // cold entry needs one spare vertical pixel
+        EXPECT_EQ(draw(68, 18), 12u);
+        EXPECT_EQ(draw(68, 17), 12u);
+        EXPECT_EQ(draw(68, 16), 0u);
+        EXPECT_EQ(draw(68, 20, chart::ChartTextRule::clamped(17, 18, 2)), 0u);
+        EXPECT_EQ(draw(68, 20), 12u);
+        EXPECT_EQ(draw(48, 20), 0u);
+        EXPECT_EQ(draw(20, 20), 0u);
+        EXPECT_EQ(layer.stage(), chart::FootprintStage::Strip);
+        EXPECT_EQ(draw(68, 20), 12u);
+        look.spineCandles = true;
+        EXPECT_EQ(draw(62, 20), 0u);
+        look.spineCandles = false;
+        EXPECT_EQ(draw(62, 20), 12u);
+        EXPECT_EQ(draw(100, 20), 12u);
+        EXPECT_EQ(layer.stage(), chart::FootprintStage::Numbers);
+    }
+    auto& compact = layer.mailbox().back(); compact = layer.current();
+    compact.cells[0].bidVol = 99'960; // rounds up to 1k
+    compact.cells[0].askVol = 1'230'000; // 12.3k compresses to 12k
+    layer.mailbox().post();
+    footprintAllocations = 0; footprintCounting = true;
+    const auto count = draw(68, 20);
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(count, 11u);
+    EXPECT_EQ(layer.textFit().form, int(chart::NumberForm::Compact));
+    auto& mixed = layer.mailbox().back(); mixed = layer.current();
+    mixed.cells[0].askVol = 440;
+    mixed.cells[0].bidVol = 12'300'000; // 123k no longer fits, even in Compact
+    layer.mailbox().post();
+    EXPECT_EQ(draw(68, 20), 0u);
+    EXPECT_FALSE(layer.drawingNumbers());
+    EXPECT_EQ(draw(68, 20, chart::ChartTextRule::clamped(11, 18, 2)), 13u);
+}
+
 TEST(FootprintCells, NumbersLayoutIsBoundedAndAllocatesNothingAfterWarmup) {
     QTemporaryDir cache;
     QString error;

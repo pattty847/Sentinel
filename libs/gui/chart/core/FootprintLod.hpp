@@ -14,7 +14,7 @@ enum class FootprintStage { Hidden, Strip, Cells, Numbers };
 inline constexpr double kFootprintTextPx = ChartTextRule::kDefaultMinPx;
 // Bundled Roboto Mono advance is 1229/2048 em. Two widest magnitude labels with the text
 // rule's padding on both sides of each, and any visible left candle pill, must all fit before
-// numbers appear; a band holds the smallest size with its padding.
+// grouping into text-height bands. Shorter labels may fit in ungrouped split cells.
 inline constexpr double kFootprintCandleSpace = 10;
 inline constexpr double kFootprintNumbersFitColumn =
     2 * (kFlowMagnitudeGlyphs * (1229.0 / 2048) * kFootprintTextPx + 2 * ChartTextRule::kDefaultPadPx) + kFootprintCandleSpace;
