@@ -1070,7 +1070,7 @@ TEST(FootprintCells, CapacityRetainsNearestBarsAndNeverPartialBarCells) {
     EXPECT_EQ(out->barCount, chart::FlowSnapshot::kMaxBars - 2);
     // The nearest oversized bar cannot corrupt the following small bar's cells.
     series = footprintSeries();
-    auto huge = series.bars[0]; huge.bar.rows.resize(chart::FlowSnapshot::kMaxCells + 1);
+    auto huge = series.bars[0]; huge.bar.rows.resize(65537); // exceeds per-bar scratch even when the snapshot has room
     series.bars[0] = huge;
     auto small = footprintSeries().bars[0]; small.bar.startMs = 1000; series.bars[1000] = small;
     ASSERT_TRUE(chart::FlowFeed::bin(*out, series, footprintFrame()));
@@ -1171,13 +1171,71 @@ int visibleBars60(const chart::FlowSnapshot& out, const MappingFrameContext& fra
                  double(out.bars[size_t(i)].startMs) < frame.raster.drawnEndMs;
     return count;
 }
-TEST(FootprintBands, DenseViewCoarsensBandsInsteadOfDroppingVisibleBars) {
+TEST(FootprintBands, FullNativeBarKeepsItsLastValidOffset) {
+    auto frame = stripFrame(18);
+    frame.raster.drawnMinPrice = 65625;
+    frame.raster.drawnMaxPrice = 65635;
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, ladderSeries(65535), frame));
+    ASSERT_EQ(out->truncatedBars, 0);
+    ASSERT_GT(out->cellCount, 0);
+    const auto& last = out->cells[size_t(out->cellCount - 1)];
+    EXPECT_EQ(last.row, 100 + 65534);
+    EXPECT_EQ(last.askVol, 100 + 65534);
+}
+TEST(FootprintBands, FullSnapshotDropsOnlyTheExtraOverscanCell) {
+    auto series = ladderSeries(128);
+    for (int i = 1; i < 1024; ++i) {
+        auto& bar = series.bars[i * 1000].bar;
+        bar = series.bars[0].bar;
+        bar.startMs = i * 1000;
+    }
+    auto frame = stripFrame(6);
+    auto& r = frame.raster;
+    r.widthDev = 2000; r.colPx = 2; r.colPxF = 2; r.drawnEndMs = 1000000;
+    r.heightDev = 768; r.rowPx = 6; r.drawnMinPrice = 100; r.drawnMaxPrice = 228;
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    for (int extra : {0, 1}) {
+        if (extra) {
+            auto& bar = series.bars[1024000].bar;
+            bar = series.bars[0].bar;
+            bar.startMs = 1024000;
+            bar.rows.resize(1);
+        }
+        ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+        ASSERT_EQ(out->bandRows, 1);
+        EXPECT_EQ(visibleBars(*out, frame), 1000);
+        EXPECT_EQ(out->truncatedBars, extra);
+        ASSERT_EQ(out->barCount, 1024);
+        ASSERT_EQ(out->cellCount, 131072);
+        EXPECT_EQ(out->cellCount, chart::FlowSnapshot::kMaxCells);
+        EXPECT_EQ(out->bars[1023].startMs, 1023000);
+        EXPECT_EQ(out->cells.back().row, 227);
+    }
+}
+TEST(FootprintBands, DenseViewKeepsPixelLimitedBandsAndBothSidesOfEveryBar) {
     auto out = std::make_unique<chart::FlowSnapshot>();
     const auto frame = denseFrame();
     ASSERT_TRUE(chart::FlowFeed::bin(*out, denseSeries(0, 2048), frame));
-    EXPECT_EQ(out->bandRows, 34) << "24 rows reach 6 px; 34 fit 2049 visible bars x 1001 rows";
-    EXPECT_EQ(out->barCount, 2048); EXPECT_EQ(out->truncatedBars, 0);
-    EXPECT_EQ(out->bars[2047].startMs, 2047000);
+    ASSERT_EQ(out->bandRows, 24) << "24 rows reach 6 px and now fit the budget";
+    ASSERT_EQ(out->barCount, 2048); EXPECT_EQ(out->truncatedBars, 0);
+    ASSERT_EQ(out->cellCount, 2048 * 34);
+    for (int i = 0; i < out->barCount; ++i) {
+        const auto& bar = out->bars[size_t(i)];
+        ASSERT_EQ(bar.startMs, i * 1000);
+        ASSERT_EQ(bar.cellCount, 34);
+        ASSERT_GE(bar.firstCell, 0);
+        ASSERT_LE(bar.firstCell + bar.cellCount, out->cellCount);
+        int64_t bid = 0, ask = 0;
+        for (int j = 0; j < bar.cellCount; ++j) {
+            const auto& cell = out->cells[size_t(bar.firstCell + j)];
+            ASSERT_EQ(cell.row, 96 + 24 * j);
+            bid += cell.bidVol;
+            ask += cell.askVol;
+        }
+        EXPECT_EQ(bid, 800 * 10 + 799 * 400);
+        EXPECT_EQ(ask, 800 * 100 + 799 * 400);
+    }
     EXPECT_LE(out->cellCount, chart::FlowSnapshot::kMaxCells);
 }
 TEST(FootprintBands, PanNeverDropsAVisibleBarOrFlipsTheBandFactor) {
@@ -1188,8 +1246,8 @@ TEST(FootprintBands, PanNeverDropsAVisibleBarOrFlipsTheBandFactor) {
         auto& r = frame.raster;
         r.drawnStartMs += shift; r.drawnEndMs += shift; r.leftF += shift / 500;
         r.drawnMinPrice += shift / 1000; r.drawnMaxPrice += shift / 1000;
-        ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame, chart::FootprintStage::Strip, 34));
-        EXPECT_EQ(out->bandRows, 34) << shift;
+        ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame, chart::FootprintStage::Strip, 24));
+        EXPECT_EQ(out->bandRows, 24) << shift;
         const int expected = int(std::ceil(r.drawnEndMs / 1000) - std::floor(r.drawnStartMs / 1000));
         EXPECT_EQ(visibleBars(*out, frame), expected) << shift;
         EXPECT_LE(out->cellCount, chart::FlowSnapshot::kMaxCells);
@@ -1199,7 +1257,7 @@ TEST(FootprintBands, BudgetBandFactorIgnoresPanRoundingOnADecimalTick) {
     // Real free-camera arithmetic (shiftedRaster): drawn bounds carry ~1e-10 rounding on a .01 tick.
     auto frame = footprintFrame();
     auto base = frame.raster;
-    base.free = true; base.widthDev = 4096; base.heightDev = 299; base.colPx = 2; base.rowPx = 1;
+    base.free = true; base.widthDev = 8192; base.heightDev = 299; base.colPx = 2; base.rowPx = 1;
     base.colPxF = 2; base.rowPxF = 1; base.dpr = 1; base.tick = .01; base.tfMs = 1000;
     base.topF = 6553897; base.leftF = 2000000;
     const FlowSeriesBuffer::Series empty;
@@ -1213,14 +1271,14 @@ TEST(FootprintBands, BudgetBandFactorIgnoresPanRoundingOnADecimalTick) {
             factors.insert(out->bandRows);
         }
     }
-    EXPECT_EQ(factors, std::set<int64_t>{10}) << "2049 bars x 300 rows: k = 10 on every pan";
+    EXPECT_EQ(factors, std::set<int64_t>{10}) << "4097 bars x 300 rows: k = 10 on every pan";
 }
 TEST(FootprintBands, BudgetBandFactorHoldsAcrossZoomAtItsBoundary) {
-    // 2049 bars leave 30 bands per bar in 65536 cells: 271 rows need k = 10, 270 rows fit
+    // 4097 bars leave 30 bands per bar in 131072 cells: 271 rows need k = 10, 270 rows fit
     // k = 9. A price zoom jittering across that boundary must not flip the band factor.
     auto frame = footprintFrame();
     auto& r = frame.raster;
-    r.widthDev = 4096; r.colPx = 2; r.colPxF = 2; r.dpr = 1; r.heightDev = 299; r.rowPx = 1;
+    r.widthDev = 8192; r.colPx = 2; r.colPxF = 2; r.dpr = 1; r.heightDev = 299; r.rowPx = 1;
     const FlowSeriesBuffer::Series empty;
     auto out = std::make_unique<chart::FlowSnapshot>();
     const auto band = [&](double rows, int64_t previous) {
@@ -1367,7 +1425,7 @@ TEST(FootprintBands, WidestSupportedViewKeepsEveryVisibleBarWithinTheCellBudget)
     RecordProperty("bin_ms", std::to_string(best));
     EXPECT_EQ(visibleBars60(*out, frame), heatmap::kMaxChartColumns);
     EXPECT_EQ(out->truncatedBars, 0);
-    EXPECT_EQ(out->bandRows, 481) << "8193 bars x 2881 rows fit 65536 cells at 481 rows per band";
+    EXPECT_EQ(out->bandRows, 206) << "8193 bars x 2881 rows fit 131072 cells at 206 rows per band";
     EXPECT_LE(out->cellCount, chart::FlowSnapshot::kMaxCells);
 }
 TEST(FootprintBands, PanAtTheNarrowestColumnsKeepsEveryVisibleBarAndTheBandFactor) {
@@ -1375,8 +1433,8 @@ TEST(FootprintBands, PanAtTheNarrowestColumnsKeepsEveryVisibleBarAndTheBandFacto
     for (double shift : {0., .3, .5, 1.7, 2.5, -.999, 37.25}) {
         const auto frame = widestFrame(shift);
         const auto& r = frame.raster;
-        ASSERT_TRUE(chart::FlowFeed::bin(*out, widestSeries(), frame, chart::FootprintStage::Strip, 481));
-        EXPECT_EQ(out->bandRows, 481) << shift;
+        ASSERT_TRUE(chart::FlowFeed::bin(*out, widestSeries(), frame, chart::FootprintStage::Strip, 206));
+        EXPECT_EQ(out->bandRows, 206) << shift;
         EXPECT_EQ(visibleBars60(*out, frame), historyBarsIn(r)) << shift;
         EXPECT_LE(out->cellCount, chart::FlowSnapshot::kMaxCells);
     }
@@ -1427,6 +1485,44 @@ TEST(FootprintBands, ThinColumnsTileWithoutOverlap) {
     auto* v = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[0].x, 0); EXPECT_FLOAT_EQ(v[2].x, 1) << "a strip fills exactly its column, like a candle body";
     EXPECT_FLOAT_EQ(v[6].x, 1); EXPECT_FLOAT_EQ(v[8].x, 2);
+}
+TEST(FootprintBands, FullSplitGeometryFitsExactlyAndReusesItsBuffer) {
+    chart::FootprintCellsLayer layer;
+    layer.presentation().enabled = true;
+    layer.presentation().dustNotional = 0;
+    auto& data = layer.mailbox().back();
+    data.valid = true; data.tick = 1; data.timeframeMs = 1000;
+    data.barCount = chart::FlowSnapshot::kMaxBars;
+    for (int i = 0; i < data.barCount; ++i) {
+        auto& bar = data.bars[size_t(i)];
+        bar.startMs = i * 1000; bar.maxSideVol = 1; bar.maxRowVol = 2;
+        bar.firstCell = data.cellCount;
+        bar.cellCount = (chart::FlowSnapshot::kMaxCells - data.cellCount) / (data.barCount - i);
+        bar.lowRow = 100; bar.highRow = 100 + bar.cellCount;
+        for (int j = 0; j < bar.cellCount; ++j)
+            data.cells[size_t(data.cellCount++)] = {100 + j, 1, 1, 1};
+    }
+    // Synthetic surface large enough for every card, divider and both fills at once.
+    auto frame = footprintChartFrame();
+    frame.context.surfaceBounds = {0, 0, 100. * data.barCount, 16 * 18};
+    frame.context.raster.topF = 116 * 18;
+    layer.mailbox().post();
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    layer.sync(frame); layer.updateNodes(frame, context);
+    constexpr int peak = 12 * (chart::FlowSnapshot::kMaxCells + chart::FlowSnapshot::kMaxBars);
+    ASSERT_EQ(layer.vertexCount(), peak);
+    EXPECT_EQ(layer.vertexCapacity(), peak);
+    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    const auto* buffer = geometry->vertexData();
+    layer.presentation().spineCandles = false;
+    footprintAllocations = 0; footprintCounting = true;
+    layer.sync(frame); layer.updateNodes(frame, context);
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(geometry->vertexData(), buffer);
+    EXPECT_EQ(layer.vertexCount(), peak);
 }
 TEST(FootprintBands, StripDrawsOneTintedCellPerBandWithoutCardOrSpine) {
     chart::FootprintCellsLayer layer;

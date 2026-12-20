@@ -28,7 +28,7 @@ struct FlowColumn {
 };
 struct FlowSnapshot {
     enum class WindowState { Loading, Unavailable, Ready, Incomplete };
-    static constexpr int kMaxBars = kFootprintMaxBars, kMaxCells = 65536;
+    static constexpr int kMaxBars = kFootprintMaxBars, kMaxCells = 131072;
     uint64_t serial = 0;
     // Bumped on a scope change (symbol), never on an ordinary publication: a layer that
     // sees a new generation forgets its text decision even when the switch coalesced.

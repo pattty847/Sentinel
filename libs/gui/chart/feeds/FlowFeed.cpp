@@ -17,7 +17,10 @@ bool grid(double native, double drawn) {
     const double ratio = std::max(native, drawn) / std::min(native, drawn);
     return std::isfinite(ratio) && ratio < 1e9 && std::abs(ratio - std::round(ratio)) < 1e-6;
 }
-using FlatRows = std::array<FlowCell, FlowSnapshot::kMaxCells>;
+// One native bar has 16-bit row offsets, independent of the multi-bar snapshot budget.
+using RowOffset = decltype(sentinel::flow::Row::offset);
+static_assert(std::numeric_limits<RowOffset>::digits == 16);
+using FlatRows = std::array<FlowCell, std::numeric_limits<RowOffset>::max() + 1>;
 enum class Added { Yes, Invalid, Oversized, Full };
 struct VisibleTime { double start, end; };
 VisibleTime visibleTime(const MappingFrameContext& frame) {
