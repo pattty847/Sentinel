@@ -6,11 +6,9 @@
 #include <mutex>
 
 namespace profile_render {
-// Tpo: the TPO look (squares, letters, levels, IB, histogram) once a period is at least
-// kSquaresEnterPx wide, back to blocks only below kSquaresLeavePx (no flicker at the edge).
+// Tpo: squares compress into coloured rows and keep their facing volume histogram.
 // Blocks: always the GPU blocks.
 enum class Look { Tpo, Blocks };
-inline constexpr double kSquaresEnterPx = 3.0, kSquaresLeavePx = 2.5;
 inline constexpr double kTpoShare = 2.0 / 3.0;
 // Naked levels drawn right of each finished profile (ProfileLevelNode): none, the POC, or
 // the POC with VAH and VAL.

@@ -34,6 +34,7 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  *
  * The TPO look of the profile layer (chart/layers/ProfileLayer). Draws one profile per
  * scene session as coloured squares (vertex-colour quads) with MSDF letters on top.
+ * Below one device pixel per square, each row blends its occupied periods by coverage.
  * Letters follow the chart text rule (chart/core/ChartTextRule.hpp): all sessions show
  * letters or none, decided once per frame; below the smallest cell that fits a letter
  * at the rule's size with its padding, the coloured profile stays without letters. The
@@ -147,6 +148,7 @@ public:
         const QSGTransformNode* levels = nullptr;
         const QSGGeometryNode* levelGeometry = nullptr;
         const QSGTransformNode* title = nullptr;
+        const QSGGeometryNode* histogram = nullptr;
     };
     SessionNodes sessionNodesForTest(int64_t sessionStartMs) const;
     // Scene sessions: the drawn level lines (ticks, absolute rows) and square width (px).

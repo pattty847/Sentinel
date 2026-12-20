@@ -483,7 +483,13 @@ the session and the outside, value-area and POC colours. The layer and measure a
 available through `POST /api/v1/layers` as `profiles` and `profileMeasure`; `profileSquares` and
 `profileSession` are saved chart settings (above). Changing measure uses the same immutable
 accumulators and does not refetch or refold. Statistics always use the frozen product tick.
-Time packs one block for each occupied period at each row, left from its calendar-session start.
+The TPO look keeps its period colours and facing volume histogram as you zoom out. Letters
+and gaps disappear as space runs out. Periods sharing a device pixel contribute in proportion
+to their coverage, including partial coverage at the end of a row. Thin buy and sell bars
+share pixels the same way. When the gaps close, the horizontal POC and initial-balance
+levels remain even if the side strokes and initial-balance marker no longer fit.
+
+In the Blocks look, Time packs one block for each occupied period at each row, left from its calendar-session start.
 Volume draws continuous bars, normalized so the largest row spans the session's period count.
 All visible sessions share a time-derived 15-minute block width. The one-device-pixel gap fades
 linearly between block widths of 6 and 2 device pixels, disappearing below 2. Thin rows blend by

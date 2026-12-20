@@ -14,8 +14,7 @@ class ProfileFeed;
 class LayerVisibility;
 class HeatmapLayer;
 // Engine profiles in the TPO look (the shared TpoOverlayRenderer fed through its scene
-// input) with a volume histogram per session; GPU blocks when periods are too narrow
-// for squares, or when the Blocks look is chosen.
+// input) with a volume histogram per session; GPU blocks only for the Blocks look.
 class ProfileLayer final : public IChartLayer {
 public:
     // `text`: the layer whose chart settings carry the text rule for the letters.

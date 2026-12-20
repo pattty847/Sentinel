@@ -25,7 +25,7 @@ public:
         presentation_.measure = value == "time" ? profile_render::Measure::Time : profile_render::Measure::Volume;
         emit changed();
     }
-    // "tpo" (squares, letters, histogram; blocks when zoomed far out) or "blocks".
+    // "tpo" (coloured rows, letters where they fit, histogram) or "blocks".
     QString look() const { return presentation_.look == profile_render::Look::Tpo ? "tpo" : "blocks"; }
     void setLook(const QString& value) {
         if ((value != "tpo" && value != "blocks") || value == look()) return;

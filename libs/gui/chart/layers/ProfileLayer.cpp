@@ -80,8 +80,7 @@ void ProfileLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& contex
     }
     const auto& camera = frame.context.raster;
     const double periodPx = camera.valid && camera.dpr > 0 ? camera.pxPerMs() / camera.dpr * double(captured_.periodMs) : 0.0;
-    const double threshold = squares_ ? profile_render::kSquaresLeavePx : profile_render::kSquaresEnterPx;
-    squares_ = captured_.enabled && captured_.look == profile_render::Look::Tpo && periodPx >= threshold;
+    squares_ = captured_.enabled && captured_.look == profile_render::Look::Tpo;
     sLog_Probe("profile.layer", "periodPx=" << periodPx << " squares=" << squares_ << " dpr=" << camera.dpr
                << " periodMs=" << captured_.periodMs);
     node_->update(squares_ ? ProfileSnapshotPtr{} : current_, captured_, frame.context);

@@ -6,6 +6,9 @@
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 #include "chart/core/ChartFrame.hpp"
+#include "chart/core/ProfilePixelRow.hpp"
+#include <QSGGeometryNode>
+#include <QSGTransformNode>
 #include "chart/core/PublishedFrame.hpp"
 #include "chart/core/FrameAck.hpp"
 #include "chart/core/ChartViewController.hpp"
@@ -337,12 +340,16 @@ TEST(ProfileLayer, SquaresArePeriodWideAndSqueezeOnlyToKeepTheHistogramSlot) {
     EXPECT_DOUBLE_EQ(wideView->cellW, 2 * periodPx);
     EXPECT_EQ(wideView->lines, shortRun.layer.tpo().sessionViewForTest(Start)->lines);
 }
-TEST(ProfileLayer, FarZoomFallsBackToBlocksAndTpoStaysInsideThePricePane) {
+TEST(ProfileLayer, OnlyExplicitBlocksUseBlocksAndTpoStaysInsideThePricePane) {
     TpoRun run(snapshot());
     auto far = frame(camera(640, 240, 1, 12)); // 12 days: a period is 0.56 px
     far.context.surfaceBounds = {15, 20, 640, 240}; far.context.itemBounds = {35, 45, 580, 215};
     run.draw(far);
+    EXPECT_TRUE(run.layer.squares());
+    run.layer.presentation().look = pr::Look::Blocks;
+    run.draw(far);
     EXPECT_FALSE(run.layer.squares());
+    run.layer.presentation().look = pr::Look::Tpo;
     EXPECT_EQ(run.layer.node()->profiles().entries().size(), 1u);
     auto near = frame(camera());
     near.context.surfaceBounds = far.context.surfaceBounds; near.context.itemBounds = far.context.itemBounds;
@@ -389,20 +396,186 @@ TEST(ProfileLayer, VolumeWithoutEngineValueAreaDrawsNoPocOrValueArea) {
     TpoRun time(snapshot, pr::Measure::Time); time.draw(frame(camera(640, 240, 1, 1, 200)));
     EXPECT_EQ(time.layer.tpo().sessionViewForTest(Start)->lines.count, 5);
 }
-TEST(ProfileLayer, SquaresAndBlocksSwitchWithHysteresis) {
-    // One day across `width` px: a 15-minute period is width / 96 px.
-    TpoRun run(snapshot());
-    const auto at = [&](double periodPx) {
-        run.draw(frame(camera(periodPx * 96, 240)));
-        return run.layer.squares();
+TEST(ProfilePixelRow, StraightOutputAccountsForPartialCoverageAndDifferentOpacities) {
+    tpo::ProfilePixelRow row;
+    std::vector<tpo::Rgba> pixels;
+    const auto write = [&](double left, double right, tpo::Rgba c) {
+        EXPECT_EQ(left, pixels.size());
+        EXPECT_EQ(right, left + 1);
+        pixels.push_back(c);
     };
-    EXPECT_FALSE(at(2.9)) << "enters squares only at 3 px";
-    EXPECT_TRUE(at(3.1));
-    EXPECT_TRUE(at(2.9)) << "stays in squares just under the entry width";
-    EXPECT_TRUE(at(2.6));
-    EXPECT_FALSE(at(2.4)) << "leaves below 2.5 px";
-    EXPECT_FALSE(at(2.9)) << "stays in blocks until 3 px again";
-    EXPECT_TRUE(at(3.05));
+    row.flush(write);
+    EXPECT_TRUE(pixels.empty());
+    row.through(0.4, {255, 0, 0, 100}, write);
+    row.through(0.8, {0, 255, 0, 200}, write);
+    row.through(1.2, {0, 0, 255, 250}, write);
+    row.flush(write);
+    ASSERT_EQ(pixels.size(), 2u);
+    EXPECT_EQ(pixels[0], (tpo::Rgba{60, 120, 75, 170}));
+    EXPECT_EQ(pixels[1], (tpo::Rgba{0, 0, 255, 50}));
+}
+
+TEST(ProfileLayer, SubpixelRowsUseOriginalOccupiedPeriodsAndReuseStorageOnPan) {
+    auto input = std::make_shared<TpoOverlayRenderer::SessionInput>();
+    input->startMs = Start; input->endMs = Start + Day; input->periodMs = p::DefaultPeriodLen;
+    input->version = 1;
+    input->rowsByPeriod.resize(96);
+    for (int period : {0, 7, 95}) input->rowsByPeriod[period] = {0, 2, 3};
+    input->levels = tpo::FixedLevels{true, 10001, 10001, 10003, {}};
+    input->volumeLowAbs = 10000;
+    input->buy = {1, 1, 0, 0};
+    input->sell = {0, 2, 0, 1};
+    QQuickWindow window;
+    QSGNode root;
+    ChartTextAtlas atlas;
+    TpoOverlayRenderer renderer;
+    renderer.setScene({10, 10004, {input}});
+    TpoOverlayRenderer::Style style;
+    style.look.cells.opacity = 1;
+    renderer.setStyle(style);
+    for (int dpr : {1, 2}) {
+        const auto draw = [&](double deviceW, int tfHours, int64_t shift) {
+            // Five days put 0.4 physical pixels per period on an integer-width surface.
+            const double width = 5 * 96 * deviceW / dpr;
+            const auto cam = chart_raster::continuousRaster({Start + shift, Start + 5 * Day + shift, 99960, 100100,
+                {}, tfHours ? double(tfHours * p::HourMs) : double(p::DefaultPeriodLen), 10, width, 280, double(dpr)});
+            renderer.render(&window, &root, true, atlas, false, cam, dpr, true, true, {0, 0, width, 280});
+        };
+        draw(.4, 0, 0);
+        const auto nodes = renderer.sessionNodesForTest(Start);
+        ASSERT_TRUE(nodes.cellGeometry);
+        const auto* geometry = nodes.cellGeometry->geometry();
+        const auto* v = geometry->vertexDataAsColoredPoint2D();
+        ASSERT_GE(geometry->vertexCount(), 36);
+        for (int i : {0, 1, 2}) {
+            const auto color = [&](int period) { return tpo::cellColor(style.look, period, 96, i != 0, i == 1); };
+            const auto a = color(0), b = color(7), c = color(95);
+            const auto& first = v[i * 12];
+            const auto& last = v[i * 12 + 6];
+            EXPECT_NEAR(first.r, (2 * a.r + 2 * b.r + c.r) / 5., .51);
+            EXPECT_NEAR(first.g, (2 * a.g + 2 * b.g + c.g) / 5., .51);
+            EXPECT_NEAR(first.b, (2 * a.b + 2 * b.b + c.b) / 5., .51);
+            EXPECT_EQ(first.a, 255);
+            EXPECT_EQ(last.x * dpr, 1);
+            EXPECT_EQ(last.a, 51);
+            EXPECT_EQ(last.b, c.b / 5);
+        }
+        const auto before = nodes.cells->matrix();
+        draw(.4, 4, p::HourMs * 2);
+        EXPECT_NE(before, nodes.cells->matrix());
+        EXPECT_EQ(v, geometry->vertexDataAsColoredPoint2D());
+        // Four physical pixels across the day leave a one-pixel histogram slot.
+        // One-sided rows cover one third. The POC mixes one buy with two sells.
+        draw(4. / 96., 4, 0);
+        ASSERT_TRUE(nodes.histogram);
+        const auto* bars = nodes.histogram->geometry()->vertexDataAsColoredPoint2D();
+        ASSERT_GE(nodes.histogram->geometry()->vertexCount(), 30);
+        for (int i : {0, 6, 24}) {
+            EXPECT_EQ(bars[i].x * dpr, 3);
+            EXPECT_EQ(bars[i + 1].x * dpr, 4);
+        }
+        EXPECT_NEAR(bars[0].a, 255 * .62 / 3, 1);
+        EXPECT_GT(bars[0].g, bars[0].r);
+        EXPECT_EQ(bars[6].a, 255);
+        EXPECT_NEAR(bars[6].r, (style.buyColor.r + 2 * style.sellColor.r) / 3., .51);
+        EXPECT_NEAR(bars[24].a, 255 * .62 / 3, 1);
+        EXPECT_GT(bars[24].r, bars[24].g);
+        for (double width : {.99, 1., 1.01}) {
+            draw(width, 4, 0);
+            const auto* cells = geometry->vertexDataAsColoredPoint2D();
+            EXPECT_EQ(cells[13].x * dpr, 3);
+        }
+    }
+}
+
+TEST(ProfileLayer, DenseMonthEmitsOnlyOccupiedPixelsAndNoSeamsAtHalfPixelEdges) {
+    auto session = std::make_shared<TpoOverlayRenderer::SessionInput>();
+    session->startMs = Start; session->periodMs = p::DefaultPeriodLen;
+    session->version = 1;
+    QQuickWindow window;
+    QSGNode root;
+    ChartTextAtlas atlas;
+    TpoOverlayRenderer renderer;
+    for (int days : {30, 7}) {
+        session = std::make_shared<TpoOverlayRenderer::SessionInput>(*session);
+        session->endMs = Start + days * Day;
+        session->periodMs = days == 30 ? p::DefaultPeriodLen : 30 * p::MinuteMs;
+        ++session->version;
+        session->rowsByPeriod.assign(days * Day / session->periodMs, {0});
+        renderer.setScene({10, 10001, {session}});
+        const auto cam = chart_raster::continuousRaster({Start, Start + days * Day, 99960, 100100,
+            {}, double(4 * p::HourMs), 10, 584, 280, 2});
+        renderer.render(&window, &root, true, atlas, false, cam, 2, true, true, {0, 0, 584, 280});
+        const auto nodes = renderer.sessionNodesForTest(Start);
+        ASSERT_TRUE(nodes.cellGeometry);
+        const auto* geometry = nodes.cellGeometry->geometry();
+        const auto* v = geometry->vertexDataAsColoredPoint2D();
+        const auto view = renderer.sessionViewForTest(Start);
+        ASSERT_TRUE(view);
+        ASSERT_EQ(view->maxCount, session->rowsByPeriod.size());
+        const double projected = view->maxCount * view->cellW * 2;
+        const int quads = days == 30 ? int(std::ceil(projected)) : view->maxCount;
+        ASSERT_GE(geometry->vertexCount(), quads * 6);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        EXPECT_EQ(geometry->vertexCount(), quads * 6);
+#endif
+        EXPECT_EQ(v[0].x, 0);
+        for (int k = 1; k < quads; ++k)
+            EXPECT_EQ(v[6 * k - 5].x, v[6 * k].x) << "shared edge " << k;
+        EXPECT_NEAR(v[6 * quads - 5].x * 2, projected, 1);
+    }
+}
+
+TEST(ProfileLayer, FarTpoPreservesAllNakedLineEnds) {
+    TpoRun run(nakedSnapshot());
+    run.layer.presentation().naked = pr::Naked::All;
+    run.draw(frame(chart_raster::continuousRaster({Start - 5 * Day, Start + Day, 99960, 100760,
+        {}, double(p::HourMs), 10, 640, 240, 1})));
+    ASSERT_TRUE(run.layer.squares());
+    ASSERT_TRUE(run.layer.levels());
+    std::set<p::LevelEnd> ends;
+    for (const auto& mark : run.layer.levels()->marks()) ends.insert(mark.end);
+    EXPECT_EQ(ends, (std::set<p::LevelEnd>{p::LevelEnd::Touched, p::LevelEnd::Open, p::LevelEnd::Unresolved}));
+}
+
+TEST(ProfileLayer, TpoAndHistogramSurviveZoomInBothDirections) {
+    TpoRun run(snapshot());
+    for (double px : {3.1, 2.9, 2.6, 2.4, 0.5, 0.05, 0.5, 2.4, 2.6, 2.9, 3.1}) {
+        run.draw(frame(camera(px * 96, 240)));
+        ASSERT_TRUE(run.layer.squares()) << px;
+        auto view = run.layer.tpo().sessionViewForTest(Start);
+        ASSERT_TRUE(view);
+        EXPECT_GT(view->histogramBars, 0);
+        EXPECT_LE(view->maxCount * view->cellW, view->slotLeft + 0.5);
+    }
+}
+TEST(ProfileLayer, WeeklySessionsKeepTheirOwnHistogramAndLevelsAtBothDprs) {
+    auto all = std::make_shared<ProfileSnapshot>();
+    all->symbol = "BTC-USD";
+    constexpr auto week = Day * 7;
+    for (int i = 0; i < 8; ++i)
+        all->profiles.push_back(result(Start + i * week, i == 7 ? Coverage::Building : Coverage::Complete,
+                                       1, false, Start + (i + 1) * week));
+    TpoRun run(all);
+    for (int period : {30, 15}) for (int dpr : {1, 2}) {
+        run.layer.presentation().periodMs = period * p::MinuteMs;
+        run.layer.presentation().tpoLook.theme = period == 30 ? tpo::Theme::Rainbow : tpo::Theme::Indigo;
+        for (int count : {1, 2, 4, 8, 4, 2, 1}) {
+            auto f = frame(camera(1176, 240, dpr, count * 7));
+            f.context.surfaceDpr = dpr;
+            f.context.itemBounds = f.context.surfaceBounds = QRectF(0, 0, 1176, 240);
+            run.draw(f);
+            for (int i = 0; i < count; ++i) {
+                auto v = run.layer.tpo().sessionViewForTest(Start + i * week);
+                ASSERT_TRUE(v) << count << " weeks, session " << i;
+                EXPECT_GT(v->histogramBars, 0);
+                EXPECT_GT(v->maxCount, 0);
+                EXPECT_LE(v->cellW * v->maxCount, v->slotLeft + 0.5 / dpr);
+                EXPECT_LE(v->barsRight, 1176. / count);
+                EXPECT_DOUBLE_EQ(v->lines.lines[0].ticks, all->profiles[i].time.valueArea->poc + 0.5);
+            }
+        }
+    }
 }
 TEST(ProfileScene, UnchangedFramesDoNotReconcileAndCachedConversionsOwnTheirSource) {
     auto all = std::make_shared<ProfileSnapshot>(); all->symbol = "BTC-USD";
