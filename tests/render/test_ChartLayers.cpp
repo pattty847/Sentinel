@@ -1608,10 +1608,10 @@ TEST(FootprintEmptyState, MessageRequiresProvenEmptyVisibleWindow) {
     EXPECT_TRUE(layer.emptyStateText(frame).isEmpty()) << "the feed has not classified the new window yet";
     frame.context.raster.drawnStartMs -= 1;
     publish(empty, chart::FlowSnapshot::WindowState::Incomplete);
-    EXPECT_EQ(layer.emptyStateText(frame), "Footprint: incomplete recording for this window");
+    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
     publish(footprintSeries(), chart::FlowSnapshot::WindowState::Incomplete);
     EXPECT_TRUE(layer.drawing());
-    EXPECT_EQ(layer.emptyStateText(frame), "Footprint: incomplete recording for this window");
+    EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
     publish(footprintSeries(), chart::FlowSnapshot::WindowState::Ready);
     EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
     auto priceFrame = footprintFrame();

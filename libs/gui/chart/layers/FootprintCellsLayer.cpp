@@ -79,9 +79,7 @@ QString FootprintCellsLayer::emptyStateText(const ChartFrame& frame) const {
         return {};
     if (data.windowFromMs != cam.drawnStartMs || data.windowToMs != cam.drawnEndMs ||
         data.windowLow != cam.drawnMinPrice || data.windowHigh != cam.drawnMaxPrice) return {};
-    if (data.windowState == FlowSnapshot::WindowState::Incomplete)
-        return QStringLiteral("Footprint: incomplete recording for this window");
-    if (data.visibleBarCount > 0) return {};
+    if (data.visibleBarCount > 0 || data.windowState == FlowSnapshot::WindowState::Incomplete) return {};
     if (data.windowState == FlowSnapshot::WindowState::Unavailable)
         return QStringLiteral("Footprint: trade data unavailable for this window");
     if (data.windowState == FlowSnapshot::WindowState::Ready)
