@@ -138,7 +138,7 @@ const std::vector<Def> &defs() {
         integer("candleWickWidth", &S::candleWickWidth, 1, 3, "Wick thickness in device pixels.", "candleWickWidth must be 1..3 device pixels"),
         number("candleBodyFraction", &S::candleBodyFraction, 0.3, 1.0, "Candle body width as a fraction of its time column."),
         integer("candleMaxBodyPx", &S::candleMaxBodyPx, 5, 120, "Maximum candle body width in logical pixels."),
-        flag("showVolumeBars", &S::showVolumeBars, "Show candle volume at the bottom of the price pane."),
+        flag("showVolumeBars", &S::showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden."),
         number("volumeBandPercent", &S::volumeBandPercent, 10, 40, "Share of the price pane used by volume bars, in percent."),
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
