@@ -5381,6 +5381,34 @@ TEST(FootprintCandles, BothDirectionsUseLeftSpineAndFullFallback) {
     candle.setMappingProvider(nullptr);
 }
 
+TEST(FootprintKnobs, ChartShellForwardsEffectiveCandleVisibilityWithoutChangingSpinePreference) {
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    engine.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    engine.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    std::unique_ptr<QObject> shell(component.create());
+    ASSERT_TRUE(shell) << component.errorString().toStdString();
+    auto* renderer = shell->findChild<UnifiedGridRenderer *>("unifiedGridRenderer");
+    ASSERT_TRUE(renderer);
+    renderer->layers()->setFootprintEnabled(true);
+    auto* look = renderer->footprintPresentation();
+    ASSERT_TRUE(look);
+    ASSERT_TRUE(look->spineCandles);
+    ASSERT_TRUE(shell->setProperty("candlesEnabled", false));
+    EXPECT_FALSE(look->spineCandles);
+    EXPECT_EQ(renderer->layers()->footprintCandle(), "spine");
+    ASSERT_TRUE(shell->setProperty("symbol", "EQ:AAPL"));
+    EXPECT_TRUE(renderer->layers()->candlesVisible());
+    ASSERT_TRUE(shell->setProperty("symbol", "BTC-USD"));
+    EXPECT_FALSE(look->spineCandles);
+    renderer->layers()->setFootprintCandle("full");
+    ASSERT_TRUE(shell->setProperty("candlesEnabled", true));
+    EXPECT_FALSE(look->spineCandles);
+    renderer->layers()->setFootprintCandle("spine");
+    EXPECT_TRUE(look->spineCandles);
+}
+
 TEST(FootprintKnobs, ChartAgentPortUpdatesSharedRenderLook) {
     UnifiedGridRenderer renderer;
     renderer.layers()->setFootprintEnabled(true);
@@ -5396,6 +5424,38 @@ TEST(FootprintKnobs, ChartAgentPortUpdatesSharedRenderLook) {
     EXPECT_FALSE(look->spineCandles); EXPECT_FALSE(look->numbers);
     port.applyFootprintSettings({{"footprintIntensity", "bar"}, {"footprintCandle", "spine"}, {"footprintNumbers", true}});
     EXPECT_FALSE(look->windowIntensity); EXPECT_TRUE(look->spineCandles); EXPECT_TRUE(look->numbers);
+}
+
+TEST(FootprintFlowFeed, CandleToggleRebinsAcrossNumbersThresholdWithoutAPan) {
+    UnifiedGridRenderer renderer;
+    chart::PublishedFrame published;
+    chart::FootprintCellsLayer layer;
+    chart::FlowFeed feed(layer.mailbox());
+    feed.bind(renderer.view()->controller(), published, *renderer.layers(), layer.presentation());
+    MappingFrameContext frame;
+    frame.activeTimeframeMs = 1000;
+    auto& cam = frame.raster;
+    cam.valid = true; cam.tick = 1; cam.tfMs = 1000; cam.dpr = 1;
+    cam.colPxF = 90; cam.rowPxF = 12; cam.widthDev = 90; cam.heightDev = 120;
+    cam.drawnStartMs = 0; cam.drawnEndMs = 1000; cam.drawnMinPrice = 95; cam.drawnMaxPrice = 105;
+    feed.setPorts({[&] { return frame; }, [] { return QString("BTC-USD"); }, [] {}});
+    renderer.layers()->setFootprintEnabled(true);
+    auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
+    batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
+    auto& bar = batch->bars.emplace_back().bar;
+    bar.startMs = 0; bar.timeframeMs = 1000; bar.nativeTick = 1; bar.baseScale = 100; bar.lowRow = 100;
+    bar.rows = {{0, 100, 200}}; bar.sellVol = 100; bar.buyVol = 200; bar.delta = 100;
+    feed.receive(batch);
+    auto snapshot = std::make_unique<chart::FlowSnapshot>();
+    for (bool visible : {true, false, true}) {
+        renderer.layers()->setCandlesVisible(visible);
+        ASSERT_TRUE(feed.pending());
+        ASSERT_TRUE(QTest::qWaitFor([&] { return !feed.pending(); }, 3000));
+        ASSERT_TRUE(layer.mailbox().take(snapshot));
+        ASSERT_TRUE(snapshot->valid);
+        EXPECT_EQ(layer.presentation().stage(cam), visible ? chart::FootprintStage::Cells : chart::FootprintStage::Numbers);
+        EXPECT_EQ(snapshot->bandRows, visible ? 1 : 2);
+    }
 }
 
 TEST(FootprintFlowFeed, VisibilityGatesAllFeedWork) {

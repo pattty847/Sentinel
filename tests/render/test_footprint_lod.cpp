@@ -191,6 +191,19 @@ TEST(FlowInk, PicksTheInkWithTheHigherContrastAndLightWinsTies) {
     EXPECT_TRUE(chart::flowInkIsLight(green, 0, bg, light, dark)) << "no fill is the background itself";
     EXPECT_TRUE(chart::flowInkIsLight(green, 1, bg, light, light)) << "equal contrast keeps the light ink";
 }
+TEST(FootprintLod, NumbersUseTheReclaimedWidthOnlyWithoutASpine) {
+    struct Raster { bool valid = true; double dpr = 2, colPxF = 180, rowPxF = 40; } raster;
+    chart::FootprintPresentation look;
+    look.enabled = true;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Cells);
+    look.spineCandles = false;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Numbers);
+    raster.colPxF = 2 * (chart::kFootprintNumbersColumn - 11);
+    EXPECT_EQ(look.stage(raster), FootprintStage::Numbers);
+    look.spineCandles = true;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Cells);
+}
+
 TEST(FootprintLod, SpineOnlyForCoveredBarAndMatchingFrame) {
     struct Raster {
         bool valid = true;

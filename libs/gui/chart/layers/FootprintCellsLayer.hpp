@@ -37,7 +37,7 @@ private:
     struct Key {
         double top = 0, left = 0, row = 0, column = 0, tick = 0, dpr = 0;
         QRectF bounds;
-        bool window = false;
+        bool window = false, spine = false;
         double dust = 0;
         FootprintStage stage = FootprintStage::Hidden;
         bool operator==(const Key&) const = default;
