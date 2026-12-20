@@ -105,8 +105,9 @@ void FootprintCellsLayer::rowGeometry(QSGGeometry::ColoredPoint2D* vertices, int
     const auto& cam = frame.context.raster;
     const double left = frame.context.surfaceBounds.left() + cam.xDev(double(bar.startMs)) / cam.dpr;
     const double width = cam.colPxF / cam.dpr;
-    const double mid = left + (width + kFootprintCandleSpace) * .5;
-    const double half = std::max(0.0, (width - kFootprintCandleSpace) * .5 - 1);
+    const FootprintLayout layout{presentation_.spineCandles};
+    const double mid = layout.mid(left, width);
+    const double half = std::max(0.0, layout.half(width) - 1);
     const double price = (double(cell.row) + cell.span * .5) * cam.tick;
     for (bool sell : {true, false}) {
         const double volume = double(sell ? cell.bidVol : cell.askVol) / bar.baseScale;
@@ -158,7 +159,7 @@ void FootprintCellsLayer::cells(const ChartFrame& frame) {
         rectangle(vertices + used, card, ChartLookSettings::chartBackground(), 1); used += 6;
         const auto& cam = frame.context.raster;
         const double left = frame.context.surfaceBounds.left() + cam.xDev(double(bar.startMs)) / cam.dpr;
-        const double mid = left + (cam.colPxF / cam.dpr + kFootprintCandleSpace) * .5;
+        const double mid = FootprintLayout{presentation_.spineCandles}.mid(left, cam.colPxF / cam.dpr);
         rectangle(vertices + used, QRectF(mid - .5, card.top(), 1, card.height()).intersected(card),
                   ChartLookSettings::footprintText(), .22); used += 6;
         for (int i = bar.firstCell; i < bar.firstCell + bar.cellCount; ++i)
@@ -190,7 +191,8 @@ void FootprintCellsLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&
     if (!drawing_) return;
     const auto& cam = frame.context.raster;
     const Key key{cam.topF, cam.leftF, cam.rowPxF, cam.colPxF, cam.tick, cam.dpr,
-                  frame.context.surfaceBounds, presentation_.windowIntensity, presentation_.dustNotional, stage_};
+                  frame.context.surfaceBounds, presentation_.windowIntensity, presentation_.spineCandles,
+                  presentation_.dustNotional, stage_};
     if (built_ && key == key_) return;
     key_ = key; built_ = true; labelsDirty_ = true;
     if (presentation_.windowIntensity) current_->maxRowVolume = windowMaximum(frame);
@@ -246,16 +248,18 @@ bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame) {
     for (int b = 0; b < current_->barCount; ++b) {
         const auto& bar = current_->bars[size_t(b)];
         const double left = frame.context.surfaceBounds.left() + cam.xDev(double(bar.startMs)) / cam.dpr;
-        const double right = left + cam.colPxF / cam.dpr;
-        const double mid = (left + right + kFootprintCandleSpace) * .5;
+        const FootprintLayout layout{presentation_.spineCandles};
+        const double width = cam.colPxF / cam.dpr;
+        const double mid = layout.mid(left, width);
+        const double half = layout.half(width);
         const double maximum = double(bar.maxSideVol) / bar.baseScale;
         for (int i = bar.firstCell; i < bar.firstCell + bar.cellCount; ++i) {
             const auto& cell = current_->cells[size_t(i)];
             const double top = frame.context.surfaceBounds.top() + cam.yDev((double(cell.row) + cell.span) * cam.tick) / cam.dpr;
             const double bottom = frame.context.surfaceBounds.top() + cam.yDev(double(cell.row) * cam.tick) / cam.dpr;
             const double price = (double(cell.row) + cell.span * .5) * cam.tick;
-            const QRectF sides[] = {{left + kFootprintCandleSpace, top, mid - left - kFootprintCandleSpace, bottom - top},
-                                    {mid, top, right - mid, bottom - top}};
+            const QRectF sides[] = {{left + layout.gutter(), top, half, bottom - top},
+                                    {mid, top, half, bottom - top}};
             for (bool sell : {true, false}) {
                 const double volume = double(sell ? cell.bidVol : cell.askVol) / bar.baseScale;
                 const auto tier = flowTier(volume, price, maximum, presentation_.dustNotional);

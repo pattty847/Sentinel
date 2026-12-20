@@ -1725,6 +1725,37 @@ TEST(FootprintCells, TwoFramesAfterDataAndChangedSnapshotAllocateNothing) {
     frame.context.raster.tick = 2; layer.sync(frame);
     EXPECT_FALSE(layer.drawing());
 }
+TEST(FootprintCells, GutterToggleMovesBothFillsAndDividerWithoutChangingCameraOrData) {
+    chart::FootprintCellsLayer layer;
+    layer.presentation().enabled = true;
+    auto frame = footprintChartFrame();
+    ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), footprintSeries(), footprintFrame()));
+    layer.mailbox().post();
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    ChartTextRenderer text; ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+    for (const bool spine : {true, false, true, false}) {
+        layer.presentation().spineCandles = spine;
+        layer.sync(frame); layer.updateNodes(frame, context);
+        ASSERT_EQ(layer.stage(), chart::FootprintStage::Numbers);
+        ASSERT_EQ(layer.vertexCount(), 36);
+        const auto* v = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+        const float mid = spine ? 55 : 50;
+        EXPECT_FLOAT_EQ(v[6].x, mid - .5f);
+        EXPECT_FLOAT_EQ(v[12].x, spine ? 10.5f : .5f);
+        EXPECT_FLOAT_EQ(v[14].x, mid - .5f);
+        EXPECT_FLOAT_EQ(v[18].x, mid + .5f);
+        EXPECT_FLOAT_EQ(v[20].x, 99.5f);
+    }
+    frame.context.raster.leftF = 10;
+    frame.context.surfaceBounds.setWidth(80);
+    layer.sync(frame); layer.updateNodes(frame, context);
+    const auto* v = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[12].x, 0);
+    EXPECT_FLOAT_EQ(v[6].x, 39.5f);
+    EXPECT_FLOAT_EQ(v[20].x, 80);
+}
+
 TEST(FootprintCells, SettingsPersistAndRejectInvalidVariantsAtomically) {
     QTemporaryDir dir;
     QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
@@ -1789,6 +1820,15 @@ TEST(FootprintCells, NumbersLayoutIsBoundedAndAllocatesNothingAfterWarmup) {
     layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
     ASSERT_GT(layer.glyphCount(), 0u);
     EXPECT_TRUE(layer.drawingNumbers());
+    const auto first = layer.glyphs().front().debugAnchor.x();
+    layer.presentation().spineCandles = false;
+    layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+    ASSERT_FALSE(layer.glyphs().empty());
+    EXPECT_NEAR(layer.glyphs().front().debugAnchor.x(), first - 7.5, .51);
+    layer.presentation().spineCandles = true;
+    layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+    ASSERT_FALSE(layer.glyphs().empty());
+    EXPECT_DOUBLE_EQ(layer.glyphs().front().debugAnchor.x(), first);
     for (int i = 0; i < 2; ++i) {
         footprintAllocations = 0; footprintCounting = true;
         layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);

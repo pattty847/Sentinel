@@ -196,13 +196,14 @@ void FlowFeed::bind(ChartViewController& view, const PublishedFrame& published,
     const auto apply = [this, &visibility, &presentation] {
         presentation.enabled = visibility.footprintEnabled();
         presentation.numbers = visibility.footprintNumbers();
-        const bool numbersChanged = numbers_ != presentation.numbers;
+        presentation.spineCandles = visibility.candlesVisible() && visibility.footprintCandle() == "spine";
+        const bool layoutChanged = numbers_ != presentation.numbers || spine_ != presentation.spineCandles;
         numbers_ = presentation.numbers;
-        presentation.spineCandles = visibility.footprintCandle() == "spine";
+        spine_ = presentation.spineCandles;
         presentation.dustNotional = visibility.footprintDustNotional();
         presentation.windowIntensity = visibility.footprintIntensity() == "window";
         setEnabled(presentation.enabled);
-        if (numbersChanged) onFrameChanged(); // band height follows the numbers setting
+        if (layoutChanged) onFrameChanged(); // crossing the Numbers threshold changes band height
     };
     connect(&visibility, &LayerVisibility::layerVisibilityChanged, this, apply);
     apply();
@@ -264,7 +265,7 @@ void FlowFeed::onFrameChanged() {
 bool FlowFeed::visible(const MappingFrameContext& frame) {
     const auto& cam = frame.raster;
     const auto next = cam.valid && cam.dpr > 0 && frame.activeTimeframeMs >= 1000
-        ? footprintLod(cam.colPxF / cam.dpr, cam.rowPxF / cam.dpr, lod_) : FootprintStage::Hidden;
+        ? footprintLod(cam.colPxF / cam.dpr, cam.rowPxF / cam.dpr, lod_, {spine_}) : FootprintStage::Hidden;
     if (next == FootprintStage::Hidden) {
         timer_.stop();
         if (lod_ != next) withdraw();

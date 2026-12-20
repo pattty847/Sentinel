@@ -18,6 +18,7 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(bool heatmapLayerEnabled READ heatmapEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintLayerEnabled READ footprintEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString footprintIntensity READ footprintIntensity WRITE writeFootprintIntensity NOTIFY layerVisibilityChanged)
+    Q_PROPERTY(bool candlesVisible READ candlesVisible WRITE setCandlesVisible NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString footprintCandle READ footprintCandle WRITE writeFootprintCandle NOTIFY layerVisibilityChanged)
     Q_PROPERTY(double footprintDustNotional READ footprintDustNotional WRITE writeFootprintDustNotional NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintNumbers READ footprintNumbers WRITE writeFootprintNumbers NOTIFY layerVisibilityChanged)
@@ -115,6 +116,13 @@ public:
     bool heatmapEnabled() const { return !candlesOnly_ && heatmap_; }
     bool footprintEnabled() const { return !candlesOnly_ && footprint_; }
     QString footprintIntensity() const { return footprintWindowIntensity_ ? QStringLiteral("window") : QStringLiteral("bar"); }
+    bool candlesVisible() const { return candlesVisible_; }
+    void setCandlesVisible(bool visible) {
+        if (candlesVisible_ == visible) return;
+        candlesVisible_ = visible;
+        if (requestUpdate) requestUpdate();
+        emit layerVisibilityChanged();
+    }
     QString footprintCandle() const { return footprintSpine_ ? QStringLiteral("spine") : QStringLiteral("full"); }
     double footprintDustNotional() const { return footprintDust_; }
     bool footprintNumbers() const { return footprintNumbers_; }
@@ -244,6 +252,7 @@ private:
         if (requestUpdate) requestUpdate();
         emit layerVisibilityChanged();
     }
+    bool candlesVisible_ = true;
     bool candlesOnly_ = false;
     int primaryField_ = 0;
     bool heatmap_ = true;

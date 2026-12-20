@@ -260,6 +260,12 @@ Rectangle {
         }
 
         Binding {
+            target: unifiedGridRenderer.layers
+            property: "candlesVisible"
+            value: root.showCandles
+        }
+
+        Binding {
             target: unifiedGridRenderer.view.drawings
             property: "candleSymbol"
             value: candleOverlay.visible && candleOverlay.candleStyle !== 2

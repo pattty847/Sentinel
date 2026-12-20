@@ -13,7 +13,7 @@ enum class FootprintStage { Hidden, Strip, Cells, Numbers };
 // fixed at it, and the rule decides at draw time whether the numbers fit.
 inline constexpr double kFootprintTextPx = ChartTextRule::kDefaultMinPx;
 // Bundled Roboto Mono advance is 1229/2048 em. Two widest magnitude labels with the text
-// rule's padding on both sides of each, and the left candle pill, must all fit before
+// rule's padding on both sides of each, and any visible left candle pill, must all fit before
 // numbers appear; a band holds the smallest size with its padding.
 inline constexpr double kFootprintCandleSpace = 10;
 inline constexpr double kFootprintNumbersFitColumn =
@@ -34,11 +34,21 @@ inline constexpr double kFootprintBandMinRow = 6;
 // partial edges included).
 inline constexpr int kFootprintMaxBars = heatmap::kMaxChartSurfaceBars;
 // Rows merge into bands, so stages depend on the column width only.
-inline FootprintStage footprintLod(double column, double row, FootprintStage previous = FootprintStage::Hidden) {
+// Layout always uses the whole column. Clip only after splitting it, so the
+// divider and centred labels stay put at either edge of the viewport.
+struct FootprintLayout {
+    bool spine = true;
+    constexpr double gutter() const { return spine ? kFootprintCandleSpace : 0; }
+    constexpr double half(double width) const { return (width - gutter()) * .5; }
+    constexpr double mid(double left, double width) const { return left + (width + gutter()) * .5; }
+    constexpr double numbersWidth() const { return kFootprintNumbersColumn - kFootprintCandleSpace + gutter(); }
+};
+inline FootprintStage footprintLod(double column, double row, FootprintStage previous = FootprintStage::Hidden,
+                                   FootprintLayout layout = {}) {
     if (!std::isfinite(column) || !std::isfinite(row) || column <= 0 || row <= 0) return FootprintStage::Hidden;
     const auto held = [previous](FootprintStage stage, double band) { return previous >= stage ? band : 0.0; };
     if (column < kFootprintCellsColumn - held(FootprintStage::Cells, kFootprintStageHysteresis)) return FootprintStage::Strip;
-    return column >= kFootprintNumbersColumn - held(FootprintStage::Numbers, kFootprintStageHysteresis)
+    return column >= layout.numbersWidth() - held(FootprintStage::Numbers, kFootprintStageHysteresis)
         ? FootprintStage::Numbers : FootprintStage::Cells;
 }
 // A band shrinks back only once the smaller band clears its minimum by this much.
@@ -103,7 +113,7 @@ struct FootprintPresentation {
     FootprintCoverage coverage;
     template<class Raster> FootprintStage stage(const Raster& raster) {
         previous = raster.valid && raster.dpr > 0
-            ? footprintLod(raster.colPxF / raster.dpr, raster.rowPxF / raster.dpr, previous)
+            ? footprintLod(raster.colPxF / raster.dpr, raster.rowPxF / raster.dpr, previous, {spineCandles})
             : FootprintStage::Hidden;
         if (!enabled) return FootprintStage::Hidden;
         return !numbers && previous == FootprintStage::Numbers ? FootprintStage::Cells : previous;
