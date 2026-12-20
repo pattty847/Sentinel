@@ -20,6 +20,7 @@ class QFormLayout;
 
 class UnifiedGridRenderer;
 class QCheckBox;
+class QQuickItem;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -69,6 +70,7 @@ public:
     void setTpoDefaults(const ClientTpoConfig &defaults) { m_tpoDefaults = defaults; }
     void refreshFromModel();
     void refreshFromRenderer();
+    void focusVolume(QQuickItem *anchor);
     QTabWidget *tabs() const { return m_tabs; }
     QString statusText() const;
     // The settings keys each tab owns (its Reset button restores them).
@@ -92,6 +94,7 @@ signals:
 private:
     void buildUi();
     QWidget *buildChartTab();
+    void addVolumeControls(QFormLayout *form, QWidget *page);
     QWidget *buildTickTab();
     QWidget *buildLookTab();
     QWidget *buildBudgetsTab();
@@ -142,7 +145,13 @@ private:
     QSpinBox *m_candleMaxBodyPx = nullptr;
     QSpinBox *m_candleWickWidth = nullptr;
     QWidget *m_candlePreview = nullptr;
+    QPointer<QQuickItem> m_volumeAnchor;
     QCheckBox *m_showVolumeBars = nullptr;
+    QCheckBox *m_volumeCustomWidth = nullptr;
+    bool m_volumeWidthSet = false;
+    QSpinBox *m_volumeBodyFraction = nullptr, *m_volumeMaxBodyPx = nullptr;
+    QPushButton *m_volumeUpColor = nullptr, *m_volumeDownColor = nullptr;
+    QPushButton *m_volumeUpAuto = nullptr, *m_volumeDownAuto = nullptr;
     QSpinBox *m_volumeBandPercent = nullptr, *m_volumeOpacity = nullptr;
     // Tick
     QComboBox *m_manualTick = nullptr;

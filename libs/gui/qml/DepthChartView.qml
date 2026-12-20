@@ -112,6 +112,67 @@ Rectangle {
             Text { text: "Loading candles…"; color: "#AAB4C0" }
         }
 
+        // Keep the top edge free for status and profile titles. The compact
+        // legend stays reachable when the indicator itself is hidden.
+        Rectangle {
+            id: volumeLegend
+            objectName: "volumeLegend"
+            readonly property bool barsVisible: unifiedGridRenderer.candles.showVolumeBars
+            readonly property bool expanded: legendHover.hovered || activeFocus || hit.pressed
+            x: 6
+            y: paneLayout.priceHeight - height - 5
+            z: 28
+            width: expanded ? 56 : 34
+            height: 24
+            visible: root.headerModel !== null && unifiedGridRenderer.width >= 68 && y >= 32
+            activeFocusOnTab: true
+            radius: HeaderTokens.radius
+            color: hit.pressed ? HeaderTokens.press : expanded ? HeaderTokens.hover : "#bc0f1114"
+            border.color: activeFocus ? HeaderTokens.accent : "transparent"
+            Accessible.role: Accessible.Button
+            Accessible.name: "Volume settings"
+            Accessible.description: barsVisible ? "Volume bars visible" : "Volume bars hidden"
+            Accessible.onPressAction: openSettings()
+            function openSettings() {
+                forceActiveFocus()
+                root.headerModel.volumeSettingsRequested(volumeLegend)
+            }
+            Keys.onPressed: event => {
+                if ([Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
+                    event.accepted = true
+                    if (!event.isAutoRepeat) openSettings()
+                } else if (event.key === Qt.Key_Escape) {
+                    event.accepted = true
+                    root.forceActiveFocus()
+                }
+            }
+            Text {
+                x: 7
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Vol"
+                font.family: HeaderTokens.family
+                font.pixelSize: 12
+                font.strikeout: !volumeLegend.barsVisible
+                color: volumeLegend.barsVisible ? HeaderTokens.text : HeaderTokens.text3
+            }
+            HIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                x: 34
+                visible: volumeLegend.expanded
+                name: "gear"
+                color: HeaderTokens.text
+            }
+            HoverHandler { id: legendHover }
+            MouseArea {
+                id: hit
+                anchors.fill: parent
+                hoverEnabled: true
+                preventStealing: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: volumeLegend.openSettings()
+            }
+        }
+
         PaneLayoutQml {
             id: paneLayout
             availableHeight: chartArea.height - timeAxisChrome.height

@@ -281,6 +281,7 @@ signals:
     void footprintOptionSelected(const QString &key, const QVariant &value);
     void layoutsRequested();
     void liquidityRangeSettingsRequested();
+    void volumeSettingsRequested(QQuickItem *anchor);
     void fullscreenToggled();
     void screenshotRequested();
     void crosshairSelected(bool crosshair);

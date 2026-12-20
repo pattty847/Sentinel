@@ -4104,3 +4104,42 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_EQ(volume->maxBodyPx(), renderer.candles()->candleMaxBodyPx());
     EXPECT_DOUBLE_EQ(volume->volumeBandPercent(), 22); EXPECT_DOUBLE_EQ(volume->volumeOpacity(), 0.45);
 }
+
+TEST(CandleStyleTest, VolumeAppearanceControlsResetOnlyVolumeStyle) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto *custom = child<QCheckBox>(dialog, "volumeCustomWidth");
+    auto *width = child<QSpinBox>(dialog, "volumeBodyFraction");
+    auto *cap = child<QSpinBox>(dialog, "volumeMaxBodyPx");
+    auto *reset = child<QPushButton>(dialog, "volumeResetAppearance");
+    auto *up = child<QPushButton>(dialog, "volumeUpAuto");
+    ASSERT_TRUE(custom && width && cap && reset && up);
+    ASSERT_TRUE(model.apply({{"candleBodyFraction", .56}, {"candleMaxBodyPx", 35},
+                             {"volumeUpColor", "#ffaa00"}, {"volumeDownColor", "#33ccff"}}).isEmpty());
+    EXPECT_FALSE(width->isEnabled());
+    custom->click();
+    EXPECT_TRUE(width->isEnabled());
+    EXPECT_DOUBLE_EQ(t.reload().volumeBodyFraction, .56);
+    EXPECT_EQ(t.reload().volumeMaxBodyPx, 35);
+    width->setValue(70);
+    cap->setValue(80);
+    custom->click();
+    custom->click();
+    EXPECT_DOUBLE_EQ(t.reload().volumeBodyFraction, .7);
+    EXPECT_EQ(t.reload().volumeMaxBodyPx, 80);
+    up->click();
+    EXPECT_EQ(t.reload().volumeUpColor, "auto");
+    EXPECT_EQ(t.reload().volumeDownColor, "#33ccff");
+    ASSERT_TRUE(model.apply({{"showVolumeBars", false}, {"volumeOpacity", .3}, {"volumeBandPercent", 19}}).isEmpty());
+    reset->click();
+    const auto s = t.reload();
+    EXPECT_FALSE(s.showVolumeBars);
+    EXPECT_FALSE(s.volumeCustomWidth);
+    EXPECT_EQ(s.volumeDownColor, "auto");
+    EXPECT_EQ(s.volumeOpacity, model.defaultSettings().volumeOpacity);
+    EXPECT_EQ(s.volumeBandPercent, model.defaultSettings().volumeBandPercent);
+    EXPECT_DOUBLE_EQ(s.candleBodyFraction, .56);
+    EXPECT_EQ(s.candleMaxBodyPx, 35);
+}
