@@ -6366,12 +6366,17 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
         dialog.activateWindow();
     };
     controls.setMenuHooks(hooks);
-    window.resize(500, 560);
+    renderer->layers()->setCvdStripPx(96);
+    renderer->layers()->setFlowFooter(true);
+    renderer->view()->setTimeframe(60000);
+    renderer->view()->setViewport(1'000'000'000, 1'006'000'000, 100, 200);
+    window.resize(480, 560);
     window.show();
     window.activateWindow();
     ASSERT_TRUE(QTest::qWaitForWindowActive(&window, kHangMs));
     dock->qmlContainer()->setFocus(Qt::OtherFocusReason);
     view->requestActivate();
+    ASSERT_LE(root->width(), 480);
     const auto chain = QuickTabChain::items(view);
     const auto index = chain.indexOf(gear);
     ASSERT_GT(index, 0);
@@ -6380,6 +6385,13 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     QTest::keyClick(view, Qt::Key_Tab);
     ASSERT_EQ(view->activeFocusItem(), gear);
     EXPECT_TRUE(gear->property("expanded").toBool());
+    EXPECT_LE(gear->x() + gear->width(), renderer->width());
+    EXPECT_LT(gear->y() + gear->height(), renderer->height());
+    ASSERT_LT(index + 1, chain.size());
+    QTest::keyClick(view, Qt::Key_Tab);
+    EXPECT_EQ(view->activeFocusItem(), chain[index + 1]);
+    QTest::keyClick(view, Qt::Key_Backtab);
+    EXPECT_EQ(view->activeFocusItem(), gear);
     QTest::keyClick(view, Qt::Key_Backtab);
     EXPECT_EQ(view->activeFocusItem(), chain[index - 1]);
     ASSERT_TRUE(settings.apply({{"showVolumeBars", false}}).isEmpty());
@@ -6420,5 +6432,20 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     QTest::mouseMove(view, icon);
     ASSERT_TRUE(gear->property("expanded").toBool());
     QTest::mouseClick(view, Qt::LeftButton, {}, icon);
-    EXPECT_EQ(opens, 4);
+    ASSERT_EQ(opens, 4);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return dialog.isActiveWindow(); }, kHangMs));
+    dialog.reject();
+    view->requestActivate();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return QGuiApplication::focusWindow() == view; }, kHangMs));
+    settleViews();
+    QTest::mouseMove(view, outside);
+    EXPECT_FALSE(gear->hasActiveFocus());
+    EXPECT_FALSE(gear->property("expanded").toBool());
+
+    // The very same gesture away from the legend pans the price pane.
+    const QPoint dragEnd = outside + (outside - point);
+    QTest::mousePress(view, Qt::LeftButton, {}, outside);
+    QTest::mouseMove(view, dragEnd);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, dragEnd);
+    EXPECT_NE(renderer->view()->getVisibleTimeStart(), start);
 }

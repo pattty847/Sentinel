@@ -27,6 +27,8 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QGuiApplication>
+#include <QHideEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScrollArea>
@@ -53,9 +55,9 @@ namespace {
 constexpr uint64_t MiB = 1ull << 20, KiB = 1ull << 10;
 const QStringList kPalettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
 
-// The dialog remembers its size (window geometry, not a chart setting).
 const QStringList kVolumeAppearanceKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
                                         "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
+// The dialog remembers its size (window geometry, not a chart setting).
 constexpr auto kSizeKey = "chartSettingsDialog/size";
 QSettings sizeSettings() { return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal"); }
 
@@ -582,10 +584,7 @@ QPushButton *HeatmapSettingsDialog::resetButton(const QString &tab, QWidget *par
             m_renderer->candles()->setHeatmapContrast(d.contrast);
             m_renderer->candles()->setHeatmapShaderFloor(d.shaderFloor);
         }
-        if (tab == "Chart") {
-            m_bubbleStyleStore->clear(bubbleProduct());
-            if (error.isEmpty()) m_volumeWidthSet = m_model->settings().volumeCustomWidth;
-        }
+        if (tab == "Chart") m_bubbleStyleStore->clear(bubbleProduct());
         if (tab == "TPO" && m_renderer) {
             m_renderer->tpo()->applyTpoConfig(m_tpoDefaults);
             m_renderer->tpo()->resetTpoLook();
@@ -834,8 +833,12 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     connect(m_volumeCustomWidth, &QCheckBox::toggled, this, [this](bool on) {
         if (!m_model) return;
         QJsonObject patch{{"volumeCustomWidth", on}};
-        if (on && !m_volumeWidthSet) {
-            const auto &s = m_model->settings();
+        // A reset can originate outside this dialog. Treat the configured
+        // default pair as unset and preserve any independently edited pair.
+        const auto &s = m_model->settings();
+        const auto &d = m_model->defaultSettings();
+        if (on && !d.volumeCustomWidth && s.volumeBodyFraction == d.volumeBodyFraction &&
+            s.volumeMaxBodyPx == d.volumeMaxBodyPx) {
             patch.insert("volumeBodyFraction", s.candleBodyFraction);
             patch.insert("volumeMaxBodyPx", s.candleMaxBodyPx);
         }
@@ -851,7 +854,6 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     connect(reset, &QPushButton::clicked, this, [this] {
         if (!m_model) return;
         const auto error = m_model->resetKeys(kVolumeAppearanceKeys);
-        if (error.isEmpty()) m_volumeWidthSet = m_model->settings().volumeCustomWidth;
         showStatus(error.isEmpty() ? "Volume appearance reset" : error, !error.isEmpty());
     });
 }
@@ -1322,10 +1324,6 @@ void HeatmapSettingsDialog::refreshFromModel() {
     swatch(m_volumeDownColor, s.volumeDownColor == "auto" ? s.candleDownColor : s.volumeDownColor);
     m_volumeUpAuto->setEnabled(s.volumeUpColor != "auto");
     m_volumeDownAuto->setEnabled(s.volumeDownColor != "auto");
-    const auto &defaults = m_model->defaultSettings();
-    // A configured independent pair survives switching back to candle widths.
-    m_volumeWidthSet |= s.volumeCustomWidth || s.volumeBodyFraction != defaults.volumeBodyFraction ||
-                        s.volumeMaxBodyPx != defaults.volumeMaxBodyPx;
     { const QSignalBlocker block(m_volumeCustomWidth); m_volumeCustomWidth->setChecked(s.volumeCustomWidth); }
     set(m_volumeBodyFraction, int(std::lround((s.volumeCustomWidth ? s.volumeBodyFraction : s.candleBodyFraction) * 100)));
     set(m_volumeMaxBodyPx, s.volumeCustomWidth ? s.volumeMaxBodyPx : s.candleMaxBodyPx);
@@ -1411,10 +1409,12 @@ QSize HeatmapSettingsDialog::restoredSize(const QVariant &saved, const QRect &av
 void HeatmapSettingsDialog::hideEvent(QHideEvent *event) {
     sizeSettings().setValue(kSizeKey, size());
     QDialog::hideEvent(event);
+    if (event->spontaneous()) m_volumeAnchor.clear();
     if (auto *anchor = m_volumeAnchor.data()) {
         m_volumeAnchor.clear();
         QMetaObject::invokeMethod(anchor, [anchor] {
-            if (!anchor->isVisible() || !anchor->window()) return;
+            if (QGuiApplication::applicationState() != Qt::ApplicationActive ||
+                !anchor->isVisible() || !anchor->window() || !anchor->window()->isVisible()) return;
             anchor->window()->requestActivate();
             anchor->forceActiveFocus(Qt::OtherFocusReason);
         }, Qt::QueuedConnection);

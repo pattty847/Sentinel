@@ -132,15 +132,16 @@ Rectangle {
             Accessible.role: Accessible.Button
             Accessible.name: "Volume settings"
             Accessible.description: barsVisible ? "Volume bars visible" : "Volume bars hidden"
-            Accessible.onPressAction: openSettings()
-            function openSettings() {
-                forceActiveFocus()
-                root.headerModel.volumeSettingsRequested(volumeLegend)
+            Accessible.onPressAction: openSettings(true)
+            function openSettings(keyboard) {
+                if (keyboard) forceActiveFocus()
+                else if (activeFocus) root.forceActiveFocus()
+                root.headerModel.volumeSettingsRequested(keyboard ? volumeLegend : null)
             }
             Keys.onPressed: event => {
                 if ([Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(event.key)) {
                     event.accepted = true
-                    if (!event.isAutoRepeat) openSettings()
+                    if (!event.isAutoRepeat) openSettings(true)
                 } else if (event.key === Qt.Key_Escape) {
                     event.accepted = true
                     root.forceActiveFocus()
@@ -169,7 +170,7 @@ Rectangle {
                 hoverEnabled: true
                 preventStealing: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: volumeLegend.openSettings()
+                onClicked: volumeLegend.openSettings(false)
             }
         }
 

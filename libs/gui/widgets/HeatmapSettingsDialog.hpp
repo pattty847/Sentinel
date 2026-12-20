@@ -148,7 +148,6 @@ private:
     QPointer<QQuickItem> m_volumeAnchor;
     QCheckBox *m_showVolumeBars = nullptr;
     QCheckBox *m_volumeCustomWidth = nullptr;
-    bool m_volumeWidthSet = false;
     QSpinBox *m_volumeBodyFraction = nullptr, *m_volumeMaxBodyPx = nullptr;
     QPushButton *m_volumeUpColor = nullptr, *m_volumeDownColor = nullptr;
     QPushButton *m_volumeUpAuto = nullptr, *m_volumeDownAuto = nullptr;

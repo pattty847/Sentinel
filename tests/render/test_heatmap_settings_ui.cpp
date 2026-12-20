@@ -4129,6 +4129,11 @@ TEST(CandleStyleTest, VolumeAppearanceControlsResetOnlyVolumeStyle) {
     custom->click();
     EXPECT_DOUBLE_EQ(t.reload().volumeBodyFraction, .7);
     EXPECT_EQ(t.reload().volumeMaxBodyPx, 80);
+    ASSERT_TRUE(model.resetKeys({"volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"}).isEmpty());
+    ASSERT_TRUE(model.apply({{"candleBodyFraction", .61}, {"candleMaxBodyPx", 46}}).isEmpty());
+    custom->click();
+    EXPECT_DOUBLE_EQ(t.reload().volumeBodyFraction, .61);
+    EXPECT_EQ(t.reload().volumeMaxBodyPx, 46);
     up->click();
     EXPECT_EQ(t.reload().volumeUpColor, "auto");
     EXPECT_EQ(t.reload().volumeDownColor, "#33ccff");
@@ -4140,6 +4145,21 @@ TEST(CandleStyleTest, VolumeAppearanceControlsResetOnlyVolumeStyle) {
     EXPECT_EQ(s.volumeDownColor, "auto");
     EXPECT_EQ(s.volumeOpacity, model.defaultSettings().volumeOpacity);
     EXPECT_EQ(s.volumeBandPercent, model.defaultSettings().volumeBandPercent);
-    EXPECT_DOUBLE_EQ(s.candleBodyFraction, .56);
-    EXPECT_EQ(s.candleMaxBodyPx, 35);
+    EXPECT_DOUBLE_EQ(s.candleBodyFraction, .61);
+    EXPECT_EQ(s.candleMaxBodyPx, 46);
+}
+
+TEST(CandleStyleTest, VolumeAppearancePreservesAConfiguredIndependentPair) {
+    TempStore t;
+    t.config.volumeCustomWidth = true;
+    t.config.volumeBodyFraction = .44;
+    t.config.volumeMaxBodyPx = 24;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *custom = child<QCheckBox>(dialog, "volumeCustomWidth");
+    ASSERT_TRUE(custom && custom->isChecked());
+    custom->click();
+    custom->click();
+    EXPECT_DOUBLE_EQ(t.reload().volumeBodyFraction, .44);
+    EXPECT_EQ(t.reload().volumeMaxBodyPx, 24);
 }
