@@ -553,18 +553,42 @@ TEST(ProfileSplit, BothShapesGrowContinuouslyAndExplicitSharesStayFixed) {
     EXPECT_EQ(Split::layout(0, 1), Split{});
     EXPECT_EQ(Split::layout(1, 0), Split{});
     EXPECT_DOUBLE_EQ(Split::layout(89, .2, .4).left, 89 * .4);
-    for (int periods : {48, 96, 336, 672, 2880}) {
+    for (int periods : {11, 13, 15, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 36, 40, 44, 48, 96, 336, 672, 2880}) {
+        SCOPED_TRACE(periods);
         Split last;
         for (int i = 1; i <= 4800; ++i) {
             const double width = i * .25;
             const auto split = Split::layout(width, width / periods);
             const auto vol = split.right - split.left;
             EXPECT_GE(split.cells, last.cells);
-            EXPECT_GE(vol, last.right - last.left);
+            ASSERT_GE(vol + 1e-9, last.right - last.left) << "at width " << width;
             EXPECT_LE(split.cells - last.cells, .25);
             EXPECT_LE(vol - (last.right - last.left), .25);
             EXPECT_NEAR(split.endGap + split.right, width, 1e-9);
             last = split;
+        }
+    }
+}
+
+TEST(ProfileSplit, AdjacentTradingSessionsLeaveOneClearPixelBeforeTheIbMarker) {
+    // Asia, London and New York can have different lengths, especially
+    // between the US and UK clock changes. Exercise both period settings.
+    struct Pair { int previous, current; };
+    for (const Pair pair : {Pair{15, 22}, {22, 11}, {11, 15}, {15, 20}, {20, 13}, {13, 15}}) {
+        for (int factor : {1, 2}) for (double dpr : {1., 1.25, 1.5, 2.}) {
+            for (int width = 15; width <= 120; ++width) {
+                const double period = double(width) / (pair.current * factor);
+                const double previous = pair.previous * factor * period;
+                const auto last = tpo::ProfileSplit::layout(previous, period).ink(period, dpr, true);
+                const auto now = tpo::ProfileSplit::layout(width, period).ink(period, dpr, true);
+                // The anchors snap independently. Test the shortest possible separation.
+                const auto room = std::floor(previous * dpr) / dpr - last.right - last.side;
+                ASSERT_LE(now.leftRoom, room + 1e-9) << "available label space";
+                if (now.ib <= 0) continue;
+                const auto gap = room - now.ib - 1 / dpr;
+                ASSERT_GE(gap * dpr, 1 - 1e-9) << pair.previous << " to " << pair.current
+                    << " at width " << width << ", DPR " << dpr << ", factor " << factor;
+            }
         }
     }
 }

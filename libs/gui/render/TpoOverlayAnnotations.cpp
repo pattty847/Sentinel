@@ -121,7 +121,7 @@ void TpoOverlayRenderer::rebuildAnnotations(Session& session, const LayoutKey& k
         const double minPx = 1.0 / key.dpr;
         const double ibW = key.ink.ib + minPx;
         session.labelRight = snap(-ibW - kLabelGapPx);
-        if (session.labelW + ibW + 2 * kLabelGapPx <= key.sessionPx - key.ink.right) {
+        if (session.labelW - session.labelRight + minPx <= key.ink.leftRoom) {
             const tpo::LevelLines lines = tpo::levelLines(profile, look);
             for (int i = 0; i < lines.count && session.labelCount < 3; ++i) {
                 const auto& line = lines.lines[static_cast<size_t>(i)];
