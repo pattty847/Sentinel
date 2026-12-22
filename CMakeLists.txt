@@ -29,11 +29,12 @@ find_program(SENTINEL_CCACHE_PROGRAM ccache)
 if(SENTINEL_USE_CCACHE AND SENTINEL_CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
     set(CMAKE_CXX_COMPILER_LAUNCHER
         "${SENTINEL_CCACHE_PROGRAM}" "base_dir=${CMAKE_SOURCE_DIR}" "hash_dir=false")
-    if(SENTINEL_CCACHE_FILE_CLONE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if(SENTINEL_CCACHE_FILE_CLONE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin"
+       AND CMAKE_GENERATOR STREQUAL "Ninja" AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
         execute_process(COMMAND "${SENTINEL_CCACHE_PROGRAM}" --get-config file_clone
                         RESULT_VARIABLE clone_probe OUTPUT_QUIET ERROR_QUIET)
         if(clone_probe EQUAL 0)
-            list(APPEND CMAKE_CXX_COMPILER_LAUNCHER "file_clone=true")
+            list(PREPEND CMAKE_CXX_COMPILER_LAUNCHER /bin/bash "${CMAKE_SOURCE_DIR}/scripts/dev/ccache-clone.sh")
         else()
             message(WARNING "ccache file_clone unavailable, keeping default cache settings")
         endif()
