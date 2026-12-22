@@ -148,6 +148,7 @@ struct ScanResult {
     nlohmann::json header;
     std::vector<BlockIndex> index; // always rebuilt by scanning, compared with footer
     bool indexed = false;
+    bool hasRecoveryIndex = false; // valid footer observed at open, even before EOF
     bool tornTail = false;
     bool pendingTail = false;
     uint64_t recordOrdinal = 0;

@@ -132,6 +132,7 @@ public:
     const std::vector<JournalFile>& files() const { return *files_; }
     const std::string& product() const { return product_; }
     bool pending() const { return pending_; }
+    bool currentFileSealed() const { return reader_ && reader_->result().hasRecoveryIndex; }
     uint64_t decodedRecords() const { return decoded_ + (reader_ ? reader_->result().decodedRecords : 0); }
     // Observed damage in the scanned interval: corrupt regions, a superseded file
     // with a torn tail or no closing index, a same-run ordinal/segment gap, or a
