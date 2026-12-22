@@ -201,9 +201,13 @@ policy and roller config hashes and now only means "publishes the hour mark".
 
 Position-based `JournalReader` opens now pass the starting block to `RecordReader`.
 A sealed segment's terminal CRC-protected index gives the block offset. RAWL2 has
-no footer pointer, so locating that index reads at most 2,883,600 trailing bytes
-(in addition to the existing closing-index probe on a potentially open file).
-An unsealed segment has no index: seeking reads and validates its preceding
+no footer pointer. Recovery searches the last 180,240 bytes first, enough for
+4,096 entries. A miss can extend the search to 2,883,600 bytes under the same
+CRC budget, reading only the missing prefix. Both windows exclude the file header.
+`ScanResult::recoveryIndexBytesRead` counts these reads separately from the
+closing-index probe on a potentially open file. A read error outside the
+searched suffix can surface only when a later read touches those bytes.
+An unsealed segment has no index. Seeking reads and validates its preceding
 48-byte block headers and skips compressed payloads. Both paths decompress only
 the selected block and the suffix; the selected block is the maximum extra record
 work. `decodedRecords()` counts whole decompressed blocks, including records

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <random>
 #include <QProcess>
 #include <QProcessEnvironment>
 #ifndef _WIN32
@@ -315,6 +316,119 @@ TEST_F(CaptureTest, ByteBoundaryLargeFrameAndTimedIdleFlush) {
     EXPECT_EQ(result.index[2].rawBytes, 5032);
     for (size_t i = 1; i < result.index.size(); ++i)
         EXPECT_EQ(result.index[i].offset, result.index[i - 1].offset + 48 + result.index[i - 1].compressedBytes);
+}
+constexpr uint64_t RecoverySuffixBytes = 16 + 4096 * 44;
+TEST_F(CaptureTest, RecoveryIndexSeeksAcrossBothWindowBoundaries) {
+    config.blockBytes = 1;
+    for (const uint32_t count : {1u, 4096u, 4097u, MaxIndexEntries}) {
+        SCOPED_TRACE(count);
+        config.root = dir.filePath(QString::number(count));
+        Writer writer(config, metadata());
+        for (uint32_t i = 0; i < count; ++i) writer.append(record(Kind::Frame, i));
+        writer.close();
+        RecordReader reader(writer.currentPath(), false, count - 1);
+        Record r;
+        ASSERT_TRUE(reader.next(r));
+        const auto& result = reader.result();
+        EXPECT_TRUE(result.hasRecoveryIndex);
+        EXPECT_EQ(r, record(Kind::Frame, count - 1));
+        EXPECT_EQ(result.recordOrdinal, count - 1);
+        EXPECT_EQ(result.seekSkippedBlocks, count - 1);
+        EXPECT_FALSE(reader.next(r));
+        EXPECT_TRUE(result.indexed);
+        EXPECT_EQ(result.validBytes, result.fileBytes);
+        EXPECT_EQ(result.decodedRecords, 1u);
+        ASSERT_EQ(result.index.size(), count);
+        // Exactly 4096 entries puts IDX1 at byte zero of the first read.
+        // The largest legal footer needs the original full-window CRC budget.
+        const auto window = count <= 4096 ? RecoverySuffixBytes : 16 + uint64_t(MaxIndexEntries) * 44;
+        EXPECT_EQ(result.recoveryIndexBytesRead, std::min(window, result.fileBytes - result.index.front().offset));
+    }
+}
+QString largeTwoBlockSegment(WriterConfig config) {
+    config.blockBytes = 1;
+    Writer writer(config, metadata());
+    std::mt19937 random(42);
+    std::string payload(192 * 1024, '\0');
+    std::generate(payload.begin(), payload.end(), [&] { return char(random() & 255); });
+    writer.append(record(Kind::Frame, 0, std::move(payload)));
+    writer.append(record(Kind::Frame, 1, "target"));
+    writer.close();
+    return writer.currentPath();
+}
+TEST_F(CaptureTest, RecoveryIndexSmallFooterRecoversPastDamagedHeaderWithOneSuffixRead) {
+    const auto path = largeTwoBlockSegment(config);
+    const auto intact = scan(path);
+    EXPECT_EQ(intact.recoveryIndexBytesRead, 0u);
+    ASSERT_EQ(intact.index.size(), 2u);
+    ASSERT_GT(intact.index[1].offset - intact.index[0].offset, RecoverySuffixBytes);
+    auto bytes = contents(path);
+    bytes[intact.index[0].offset] = 'X';
+    save(path, bytes);
+    std::vector<BlockIndex> damage;
+    RecordReader reader(path, true, {}, [&](const auto& entry, const char*) { damage.push_back(entry); });
+    Record r;
+    ASSERT_TRUE(reader.next(r));
+    EXPECT_EQ(r, record(Kind::Frame, 1, "target"));
+    EXPECT_EQ(damage, std::vector<BlockIndex>{intact.index[0]});
+    EXPECT_TRUE(reader.result().hasRecoveryIndex);
+    EXPECT_EQ(reader.result().recoveryIndexBytesRead, RecoverySuffixBytes);
+    EXPECT_FALSE(reader.next(r));
+    EXPECT_TRUE(reader.result().indexed);
+    EXPECT_EQ(reader.result().index, intact.index);
+    EXPECT_THROW(scan(path), std::runtime_error);
+}
+TEST_F(CaptureTest, RecoveryIndexFallsBackOnceForInvalidMissingAndTruncatedFooters) {
+    const auto path = largeTwoBlockSegment(config);
+    const auto original = contents(path);
+    const auto intact = scan(path);
+    ASSERT_EQ(intact.index.size(), 2u);
+    const auto footer = original.size() - (16 + 2 * 44);
+    const auto begin = intact.index.front().offset;
+    ASSERT_GT(footer - begin, RecoverySuffixBytes);
+    auto badCrc = original;
+    badCrc.back() ^= 1;
+    auto badOffset = original;
+    badOffset[footer + 12] ^= 1;
+    const auto checksum = sentinel::crc32(badOffset.constData() + footer + 8, 4 + 2 * 44);
+    for (int i = 0; i < 4; ++i) badOffset[badOffset.size() - 4 + i] = char(checksum >> (8 * i));
+    for (const auto& bytes : {badCrc, badOffset, original.first(footer), original.chopped(1)}) {
+        const bool damaged = bytes.size() == original.size();
+        save(path, bytes);
+        size_t reports = 0;
+        RecordReader reader(path, false, 1, [&](const auto& entry, const char* reason) {
+            ++reports;
+            EXPECT_EQ(entry.offset, footer);
+            EXPECT_STREQ(reason, "damaged closing index");
+        });
+        Record r;
+        ASSERT_TRUE(reader.next(r));
+        EXPECT_EQ(r, record(Kind::Frame, 1, "target"));
+        EXPECT_FALSE(reader.next(r));
+        const auto& result = reader.result();
+        EXPECT_FALSE(result.hasRecoveryIndex);
+        EXPECT_FALSE(result.indexed);
+        EXPECT_EQ(result.recoveryIndexBytesRead, bytes.size() - begin);
+        EXPECT_EQ(result.seekSkippedBlocks, 1u);
+        EXPECT_EQ(result.decodedRecords, 1u);
+        EXPECT_EQ(result.index, intact.index);
+        EXPECT_EQ(result.validBytes, damaged ? bytes.size() : footer);
+        EXPECT_EQ(result.tornTail, bytes.size() != footer);
+        EXPECT_EQ(reports, damaged ? 1u : 0u);
+
+        RecordReader strict(path, true, 1);
+        ASSERT_TRUE(strict.next(r));
+        EXPECT_EQ(r, record(Kind::Frame, 1, "target"));
+        EXPECT_EQ(strict.result().recoveryIndexBytesRead, bytes.size() - begin);
+        if (damaged) {
+            EXPECT_THROW(strict.next(r), std::runtime_error);
+        } else {
+            EXPECT_FALSE(strict.next(r));
+            EXPECT_EQ(strict.result().validBytes, footer);
+            EXPECT_FALSE(strict.result().tornTail);
+            EXPECT_EQ(strict.result().pendingTail, bytes.size() != footer);
+        }
+    }
 }
 TEST_F(CaptureTest, TornTailSkipsOnlyIncompleteFinalBlockAndRebuildsIndex) {
     Writer writer(config, metadata());
