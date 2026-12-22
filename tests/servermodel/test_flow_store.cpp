@@ -1802,7 +1802,7 @@ TEST_F(FlowStoreTest, DiscoveredJournalReplacesAbsenceAndBuildsWithJournalGridFa
     ASSERT_EQ(store.window("BTC-USD", from, from + Minute).ranges.front().status, "unrecorded");
     Journal j(journal);
     j.snapshot(-24 * Hour);
-    j.trades(-24 * Hour + 1000, {trade(-24 * Hour + 800, "old", 100000)});
+    j.trades(-24 * Hour + 1000, {trade(-24 * Hour + 800, "10", 100000)});
     j.heartbeat(-23 * Hour + Minute + 1); j.close();
     store.runPass(); // Publish the newly discovered source without building it yet.
     const auto pending = store.window("BTC-USD", from, from + Minute);

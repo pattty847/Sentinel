@@ -79,7 +79,7 @@ public:
         uint32_t late = 0, rejected = 0, regressions = 0;
         // Optional offline evidence; never retained by the store.
         std::vector<sentinel::flow::Trade> accepted, excluded, admitted;
-        uint32_t timingDifferences = 0;
+        uint32_t timingDifferences = 0, endpointTimingDifferences = 0;
     };
     FlowChunkStore(FlowStore &sources, Options options);
     ~FlowChunkStore();

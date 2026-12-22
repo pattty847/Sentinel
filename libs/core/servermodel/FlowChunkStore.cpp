@@ -634,6 +634,8 @@ HourScan scan(FlowStore& sources, const std::string& symbol, int64_t hour, const
                                                  std::max<int64_t>(Minute, state.sealWindowMs));
         if (source == FlowStore::SourceState::Absent) out.evidence.unrecorded |= uint64_t{1} << m;
         if (source == FlowStore::SourceState::ReceiveTailOnly) out.evidence.losses |= uint64_t{1} << m;
+        if (!last && watermark < hour + (m + 1) * Minute + state.sealWindowMs)
+            out.evidence.losses |= uint64_t{1} << m;
     }
     if (last) {
         out.sealed = true;
@@ -710,6 +712,7 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
         out.regressions = raw.evidence.regressions;
         out.rejected = tape.rejected;
         out.timingDifferences = plan.timingDifferences;
+        out.endpointTimingDifferences = raw.evidence.endpointTimingDifferences;
         if (evidence) out.admitted = std::move(tape.executions);
         return out;
     } catch (const Cancelled&) { throw; }
@@ -937,7 +940,7 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
                         if (!current || current->prefix != old->second.evidence.prefix) reuse = false;
                         else {
                             current->seal = old->second.plan.identity;
-                            if (!hadWitness) current->witness.reset();
+                            if (!hadWitness || !source->witness) current->witness.reset();
                             cache.upgraded.insert(day);
                             std::lock_guard lock(mutex_);
                             instruments_.at(id).days.at(day).sources[h] = std::move(current);
@@ -1242,8 +1245,14 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     if (i.regressions) i.regressions->inc(newlyRegressions);
     if (i.hours) i.hours->inc(newlySealed);
     result.built += newlySealed;
+    uint64_t lateTiming = 0, boundTiming = 0;
+    for (const auto& [hour, saved] : published) {
+        lateTiming += saved.plan.timingDifferences;
+        boundTiming += saved.evidence.endpointTimingDifferences;
+    }
     sLog_Data("Flow chunks built instrument=" << id << " day=" << day << " hours=" << built
-              << " late=" << file.lateTrades << " regressions=" << file.regressions);
+              << " late=" << file.lateTrades << " regressions=" << file.regressions
+              << " lateTimingDifferences=" << lateTiming << " endpointTimingDifferences=" << boundTiming);
     if (options_.afterDayForTest) options_.afterDayForTest(day);
 }
 bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowStore::Archive &archive,

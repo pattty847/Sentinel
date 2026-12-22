@@ -51,7 +51,7 @@ json encode(const Evidence& e) {
     return {{"raw", e.prefix}, {"first", bound(e.first)}, {"last", bound(e.last)}, {"gaps", gaps},
             {"late_range", e.lateRange ? json(*e.lateRange) : json(nullptr)}, {"conflicts", conflicts},
             {"losses", e.losses}, {"unrecorded", e.unrecorded}, {"late", e.late}, {"rejected", e.rejected},
-            {"regressions", e.regressions}};
+            {"endpoint_timing_differences", e.endpointTimingDifferences}, {"regressions", e.regressions}};
 }
 json encode(const Plan& p) {
     return {{"before", bound(p.before)}, {"after", bound(p.after)},
@@ -98,6 +98,7 @@ void Plan::seal(const Evidence& e) {
 void State::resolve(const std::string& symbol) {
     plans.clear(); open.clear();
     std::vector<Gap> gaps;
+    std::vector<fill::Interval> membership;
     std::optional<Execution> left;
     int64_t previous = -Hour;
     for (const auto& [start, e] : hours) {
@@ -113,6 +114,12 @@ void State::resolve(const std::string& symbol) {
                 p.losses |= mask(start, e.first->ms, e.first->ms);
                 plans.at(floorHour(left->ms)).losses |= mask(floorHour(left->ms), left->ms, left->ms);
             }
+            auto cursor = e.first->id;
+            for (const auto& gap : e.gaps) {
+                membership.push_back({cursor, gap.a.id});
+                cursor = gap.b.id;
+            }
+            membership.push_back({cursor, e.last->id});
             gaps.insert(gaps.end(), e.gaps.begin(), e.gaps.end());
             addPins(p, *this, e.first->id, e.last->id);
             left = e.last;
@@ -137,8 +144,20 @@ void State::resolve(const std::string& symbol) {
     const auto mark = [&](int64_t ms) {
         if (auto it = plans.find(floorHour(ms)); it != plans.end()) it->second.losses |= mask(it->first, ms, ms);
     };
+    // One binary search per sparse fill, even during a full backfill. Merge
+    // overlapping accepted runs from anomalous hours conservatively.
+    std::sort(membership.begin(), membership.end(), [](auto a, auto b) { return a.first < b.first; });
+    size_t runs = 0;
+    for (auto range : membership) {
+        if (runs && membership[runs - 1].last >= range.first)
+            membership[runs - 1].last = std::max(membership[runs - 1].last, range.last);
+        else membership[runs++] = range;
+    }
+    membership.resize(runs);
     const auto accepted = [&](uint64_t id) {
-        return std::any_of(hours.begin(), hours.end(), [&](const auto& item) { return item.second.contains(id); });
+        const auto it = std::lower_bound(membership.begin(), membership.end(), id,
+            [](const auto& r, uint64_t n) { return r.last < n; });
+        return it != membership.end() && it->first <= id;
     };
     for (const auto& [start, e] : hours) for (const auto& c : e.conflicts) {
         if (c.kind == Difference::Timing && !accepted(c.id)) {
@@ -181,7 +200,10 @@ void State::resolve(const std::string& symbol) {
                 }
                 if (accepted(id)) continue;
                 where->second.fills.push_back(id);
-                addPins(where->second, *this, a.id, b.id);
+                // touched() already pinned all intersecting hours. A permitted
+                // sub-second inversion can place the fill just outside one.
+                if (where->first < floorHour(low) || where->first > floorHour(high))
+                    addPins(where->second, *this, a.id, b.id);
                 resolved.push_back({id, id});
                 if (timed.contains({where->first, id})) ++where->second.timingDifferences;
             }
@@ -252,6 +274,7 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
         e.unrecorded = fields.at("unrecorded");
         e.late = fields.at("late");
         e.rejected = fields.at("rejected");
+        e.endpointTimingDifferences = fields.at("endpoint_timing_differences");
         e.regressions = fields.at("regressions");
         const auto& deps = item.at("dependencies");
         auto& p = saved.plan;

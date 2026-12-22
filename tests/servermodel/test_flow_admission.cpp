@@ -59,7 +59,8 @@ struct FlowAdmission : testing::Test {
     static fill::Execution exec(int64_t t, uint64_t id) {
         return {id, Epoch + t, 100000, 0.1, sentinel::flow::Side::Sell};
     }
-    fill::Result fillGap(int64_t left, int64_t middle, int64_t right, std::string time = {}, uint64_t id = 11) {
+    fill::Result fillGap(int64_t left, int64_t middle, int64_t right, std::string time = {}, uint64_t id = 11,
+                         std::string endpoint = {}) {
         const fill::Gap gap{Product, exec(left, id - 1), exec(right, id + 1)};
         int64_t clock = Epoch + 4 * Day;
         fill::Fixture fixture{
@@ -67,7 +68,9 @@ struct FlowAdmission : testing::Test {
                 json rows = json::array();
                 for (const auto& e : {gap.b, exec(middle, id), gap.a}) {
                     rows.push_back({{"trade_id", e.id}, {"price", "100000"}, {"size", "0.1"}, {"side", "buy"},
-                                    {"time", e.id == id && !time.empty() ? time : iso(e.ms - Epoch)}});
+                                    {"time", e.id == id && !time.empty() ? time :
+                                        e.id == id - 1 && !endpoint.empty() ? iso(left).substr(0, 19) + endpoint :
+                                        iso(e.ms - Epoch)}});
                 }
                 return CoinbaseTradePage{200, rows.dump(), std::to_string(id - 1)};
             },
@@ -84,6 +87,152 @@ struct FlowAdmission : testing::Test {
         return trade(t, std::to_string(id), price);
     }
 };
+
+TEST_F(FlowAdmission, VerifiedEndpointIsEvidenceNotAnAcceptedFill) {
+    for (const auto& [ws, expected] : std::array<std::pair<const char*, bool>, 5>{{
+        {".100000Z", true}, {".100001Z", false}, {".100002Z", false},
+        {".099999Z", false}, {".099998Z", false},
+    }}) {
+        SCOPED_TRACE(ws);
+        worker.reset(); store.reset();
+        const auto dir = base / (std::string("bound") + ws);
+        fs::create_directory(dir);
+        raw = src.journalRoot = dir / "raw";
+        fills = src.tradeFillRoot = dir / "fills";
+        opt.root = dir / "flc";
+        fs::create_directory(raw);
+        auto first = print(100, 10);
+        first["time"] = iso(0).substr(0, 19) + ws;
+        Journal j(raw);
+        j.snapshot(0);
+        j.trades(100, {first});
+        j.trades(2 * Minute, {print(2 * Minute, 12)});
+        j.heartbeat(Hour + W); j.close();
+        const auto rest = std::string_view(ws) == ".099999Z" ? ".100000Z" : ".100001Z";
+        ASSERT_EQ(fillGap(100, Minute, 2 * Minute, {}, 11, rest).filled, 1u);
+        pass();
+        const auto ev = evidence();
+        const bool compatible = expected || std::string_view(ws) == ".100001Z";
+        EXPECT_EQ(status(0), compatible ? Status::Complete : Status::Partial);
+        EXPECT_EQ(status(Minute), compatible ? Status::Complete : Status::Partial);
+        EXPECT_EQ(ev.timingDifferences, 0u);
+        EXPECT_EQ(ev.endpointTimingDifferences, expected ? 1u : 0u);
+        EXPECT_EQ(ev.accepted.size(), 2u);
+        EXPECT_EQ(ev.admitted.size(), compatible ? 3u : 2u);
+    }
+}
+
+TEST_F(FlowAdmission, LeadingMinutesBefore0453RemainPartial) {
+    Journal j(raw);
+    const auto start = 4 * Hour + 53 * Minute;
+    j.snapshot(start);
+    j.trades(start + 100, {print(start, 10)});
+    j.trades(start + Minute, {print(start + Minute, 11)});
+    j.heartbeat(5 * Hour + W); j.close();
+    pass();
+    EXPECT_EQ(status(4 * Hour + 32 * Minute), Status::Partial);
+    EXPECT_EQ(status(4 * Hour + 52 * Minute), Status::Partial);
+    EXPECT_EQ(status(start), Status::Complete);
+    EXPECT_EQ(status(start + Minute), Status::Complete);
+}
+
+TEST_F(FlowAdmission, DogeLateOnlyOneMicrosecondAcrossMillisecond) {
+    const std::string product = "DOGE-USD";
+    src.symbols = {product};
+    const int64_t time = 1'797'355'616'958, at = time - Epoch;
+    const int64_t day = time / Day * Day, hour = time / Hour * Hour;
+    ASSERT_EQ(iso(at), "2026-12-15T17:26:56.958Z");
+    const auto doge = [&](int64_t rel, uint64_t id, std::string size) {
+        auto t = trade(rel, std::to_string(id), .04463, "BUY", product);
+        t["size"] = size;
+        if (rel == at - 1) t["time"] = "2026-12-15T17:26:56.957999Z";
+        return t;
+    };
+    Journal j(raw, product, "1", "0.04462", "0.04464", "0.00001");
+    j.snapshot(hour - Epoch);
+    j.trades(at - 100, {doge(at - 100, 176666905, "1")});
+    j.trades(at + 100, {doge(at + 100, 176666908, "1")});
+    j.trades(at + W + Minute, {doge(at - 1, 176666907, "216"), doge(at - 1, 176666906, "27")});
+    j.heartbeat(hour + Hour + W - Epoch); j.close();
+    const fill::Gap gap{product, {176666905, time - 100, .04463, 1, sentinel::flow::Side::Sell},
+                                 {176666908, time + 100, .04463, 1, sentinel::flow::Side::Sell}};
+    int64_t now = Epoch;
+    fill::Fixture fixture{
+        [&](const auto&) {
+            auto rows = json::array();
+            for (uint64_t id = gap.b.id; id >= gap.a.id; --id)
+                rows.push_back({{"trade_id", id}, {"product_id", product}, {"price", "0.04463"},
+                    {"size", id == 176666906 ? "27" : id == 176666907 ? "216" : "1"}, {"side", "buy"},
+                    {"time", iso(id == gap.b.id ? at + 100 : id == gap.a.id ? at - 100 : at)}});
+            return CoinbaseTradePage{200, rows.dump(), std::to_string(gap.a.id)};
+        },
+        [&] { return now; }, [&](auto delay, auto) { now += delay.count(); }
+    };
+    auto result = fill::replay(fills, std::span(&gap, 1), fixture).at(0);
+    ASSERT_EQ(result.filled, 2u) << result.error;
+    pass();
+    const auto archive = store->archive(product);
+    const auto grid = store->gridFor(product, day, *archive.catalog);
+    const auto ev = worker->buildHour(product, hour, grid, *archive.catalog, {}, true);
+    EXPECT_EQ(ev.timingDifferences, 2u);
+    ASSERT_EQ(ev.excluded.size(), 2u);
+    ASSERT_EQ(ev.admitted.size(), 4u);
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(ev.excluded[i].exchangeMs, time - 1);
+        EXPECT_EQ(ev.admitted[i + 1].exchangeMs, time);
+        EXPECT_EQ(ev.admitted[i + 1].id, std::to_string(176666906 + i));
+        EXPECT_EQ(ev.admitted[i + 1].size, i == 0 ? 27 : 216);
+        EXPECT_EQ(ev.admitted[i + 1].side, sentinel::flow::Side::Sell);
+    }
+    const auto second = time / 1000 * 1000;
+    const auto reply = store->buildWindow(product, second, second + 1000);
+    ASSERT_FALSE(reply.bars.empty());
+    EXPECT_EQ(reply.bars.front().count, 3u);
+    EXPECT_EQ(reply.ranges.at(0).status, "complete");
+}
+
+TEST_F(FlowAdmission, RawTimesAndAdmissionDirectionGuardMicrosecondTolerance) {
+    struct Variation {
+        const char* ws;
+        const char* rest;
+        bool late, matched;
+    };
+    for (const auto& v : std::array<Variation, 7>{{
+        {".957001Z", ".957002Z", true, true},
+        {".957001Z", ".957002Z", false, false},
+        {".957002Z", ".957001Z", true, false},
+        {".957998Z", ".958Z", true, false},
+        {".957999001Z", ".958Z", true, false},
+        {".999999Z", ".000Z", true, false},
+        {".957999Z", ".958Z", false, false},
+    }}) {
+        SCOPED_TRACE(std::string(v.ws) + " -> " + v.rest);
+        worker.reset(); store.reset();
+        const auto dir = base / (std::string(v.ws) + v.rest + std::to_string(v.late));
+        fs::create_directory(dir);
+        raw = src.journalRoot = dir / "raw";
+        fills = src.tradeFillRoot = dir / "fills";
+        opt.root = dir / "flc";
+        fs::create_directory(raw);
+        const auto sec = Minute;
+        const auto crossing = std::string_view(v.rest) == ".000Z";
+        const auto rest = sec + (crossing ? 1000 : std::string_view(v.rest) == ".958Z" ? 958 : 957);
+        auto t = print(sec + 957, 11);
+        t["time"] = iso(sec).substr(0, 19) + v.ws;
+        Journal j(raw);
+        j.snapshot(0);
+        j.trades(100, {print(100, 10)});
+        if (!v.late) j.trades(sec + 1000, {t});
+        j.trades(2 * Minute, {print(2 * Minute, 12)});
+        if (v.late) j.trades(8 * Minute, {t});
+        j.heartbeat(Hour + W); j.close();
+        ASSERT_EQ(fillGap(100, rest, 2 * Minute, iso(rest).substr(0, 19) + v.rest).filled, 1u);
+        pass();
+        EXPECT_EQ(status(Minute), v.matched ? Status::Complete : Status::Partial);
+        EXPECT_EQ(evidence().timingDifferences, v.matched ? 1u : 0u);
+        EXPECT_EQ(evidence().admitted.size(), v.matched || !v.late ? 3u : 2u);
+    }
+}
 
 TEST_F(FlowAdmission, ContinuousReconnectAndQuietMinutesNeedBothBounds) {
     Journal j(raw);

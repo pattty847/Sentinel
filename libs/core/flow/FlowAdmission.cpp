@@ -12,12 +12,19 @@ bool earlier(const flow::Trade& a, const flow::Trade& b) {
     if (x || y) return bool(x);
     return a.id < b.id;
 }
+}
 bool timingOnly(const Execution& ws, uint32_t ns, const Execution& rest, uint32_t restNs) {
     if (ns >= 1'000'000 || restNs >= 1'000'000 || ws.ms / 1000 != rest.ms / 1000) return false;
     auto copy = ws;
     copy.ms = rest.ms;
     return copy == rest && (rest.ms - ws.ms) * 1'000'000 + restNs - ns == 1000;
 }
+
+// The REST bracket is evidence only. Preserve the journal print and L1's
+// matching millisecond. A backfilled overlap always requires exact equality.
+bool endpointTimingOnly(const Execution& ws, uint32_t ns, const fill::Entry& entry) {
+    return !entry.backfilled && !entry.conflict() && entry.subMsNs && ws == entry.values.front() &&
+           timingOnly(ws, ns, entry.values.front(), *entry.subMsNs);
 }
 
 std::optional<uint64_t> numericId(std::string_view text) {
@@ -114,6 +121,10 @@ void Collector::observe(const ::Trade& value, int64_t watermark, uint32_t sealWi
     const auto it = catalog_.ids.find(*id);
     if (it == catalog_.ids.end()) return;
     const auto& entry = it->second;
+    if (!late && endpointTimingOnly(fields, value.subMsNs, entry)) {
+        ++evidence_.endpointTimingDifferences;
+        return;
+    }
     for (const auto& v : entry.values) {
         if (!entry.conflict() && fields == v && entry.subMsNs == value.subMsNs) continue;
         auto kind = late ? Difference::Late : Difference::Accepted;

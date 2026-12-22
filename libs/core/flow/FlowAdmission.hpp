@@ -19,6 +19,8 @@ constexpr uint64_t AllMinutes = (uint64_t{1} << 60) - 1;
 std::optional<uint64_t> numericId(std::string_view);
 bool reset(uint64_t highest, uint64_t candidate);
 bool inverted(const Execution& a, const Execution& b);
+bool endpointTimingOnly(const Execution& ws, uint32_t ns, const fill::Entry&);
+bool timingOnly(const Execution& ws, uint32_t ns, const Execution& rest, uint32_t restNs);
 Execution execution(uint64_t id, const flow::Trade& t);
 flow::Trade trade(const Execution&);
 flow::Trade trade(const ::Trade&);
@@ -41,6 +43,7 @@ struct Evidence {
     std::optional<std::pair<uint64_t, uint64_t>> lateRange;
     uint64_t losses = 0, unrecorded = 0;
     uint32_t late = 0, rejected = 0, regressions = 0;
+    uint32_t endpointTimingDifferences = 0;
     bool contains(uint64_t id) const;
     bool operator==(const Evidence&) const = default;
 };
