@@ -17,6 +17,9 @@ public:
     FlowBarBuilder(int64_t timeframeMs, double nativeTick,
                    int64_t priceScale, int64_t baseScale, int64_t quoteScale);
     AddResult add(const Trade& trade);
+    // Same per-print and bucket-total checks as add, without storing rows
+    // or per-trade data. The canonical scan owns deduplication.
+    AddResult validate(const Trade& trade);
     std::optional<FlowBar> bar(int64_t bucketStartMs);
     // Materialize one bucket without copying or modifying the live builder.
     std::optional<FlowBar> snapshotBar(int64_t bucketStartMs) const;
@@ -36,6 +39,7 @@ public:
     uint64_t droppedRejectCount() const { return droppedRejectCount_; }
     void clear();
 private:
+    AddResult add(const Trade&, bool retain);
     struct AcceptedTrade { Trade trade; int64_t priceUnits = 0, baseUnits = 0, quoteUnits = 0, row = 0; };
     struct Bucket {
         std::vector<AcceptedTrade> trades; // sorted by exchange time and id at add.

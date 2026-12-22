@@ -15,6 +15,7 @@
 #include <thread>
 
 namespace sentinel::roller { class JournalReader; struct JournalPos; }
+namespace sentinel::flow::admission { struct State; struct Tape; }
 namespace recording {
 struct FlowStoreGridValues {
     sentinel::flow::FlowScales scales;
@@ -63,6 +64,10 @@ class FlowStore {
             return std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
         };
+        // Empty disables trade fills. A fixture catalog is opt-in for offline
+        // tools/tests only. Neither option ever initiates a network request.
+        std::filesystem::path tradeFillRoot;
+        bool fixtureTradeFillsForTest = false;
     };
     struct PassResult {
         uint64_t built = 0, failed = 0;
@@ -81,6 +86,7 @@ class FlowStore {
         int64_t sealedThroughMs = 0;
         // True if any intersecting hour is still awaiting store coverage.
         bool building = false;
+        uint64_t secondRevision = 0;
     };
     explicit FlowStore(Options options);
     ~FlowStore();
@@ -137,6 +143,8 @@ class FlowStore {
     static FlowStoreGridValues journalGridFor(const std::string &symbol, int64_t day,
                                const sentinel::roller::JournalReader &catalog, std::stop_token stop = {});
     const Options &options() const { return options_; }
+    std::shared_ptr<const sentinel::flow::admission::State> admission(const std::string&) const;
+    uint64_t secondRevision(const std::string&) const;
     // Same source identity primitives as FLD1; the terminal file always uses
     // its complete seal block prefix, independent of later append/close state.
     uint64_t archiveStamp(const std::string &symbol, const sentinel::roller::JournalReader &catalog,
@@ -147,6 +155,18 @@ class FlowStore {
                                   const sentinel::roller::JournalPos &last, std::stop_token stop = {});
 
   private:
+    friend class FlowChunkStore;
+    void setAdmission(const std::string&, std::shared_ptr<const sentinel::flow::admission::State>);
+    std::map<std::string, std::shared_ptr<const sentinel::flow::admission::State>> admission_;
+    struct Replay {
+        std::shared_ptr<const sentinel::flow::admission::Tape> tape;
+        uint64_t identity = 0, used = 0;
+    };
+    std::map<std::pair<std::string, int64_t>, Replay> replayCache_; // indexMutex_, two bounded hours
+    uint64_t replayUse_ = 0;
+    std::shared_ptr<const sentinel::flow::admission::Tape> replayHour(const std::string&, int64_t,
+        const FlowStoreGridValues&, const sentinel::roller::JournalReader&,
+        const std::shared_ptr<const sentinel::flow::admission::State>&, std::stop_token);
     Options options_;
     std::mutex passMutex_, wakeMutex_;
     std::timed_mutex archiveMutex_;

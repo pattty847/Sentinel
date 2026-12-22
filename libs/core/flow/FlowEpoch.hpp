@@ -10,7 +10,7 @@ struct EpochState {
 };
 
 struct RuleValues {
-    uint8_t builderVersion = 1;
+    uint8_t builderVersion = 2;
     uint32_t sealWindowMs = 300000;
     uint8_t scaleVersion = 1;
     uint64_t bigFloorQuote = 0;

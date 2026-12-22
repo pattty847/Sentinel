@@ -1,0 +1,279 @@
+#include "FlowAdmission.hpp"
+#include "Crc32.hpp"
+#include <QCryptographicHash>
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace sentinel::flow::admission {
+namespace {
+using nlohmann::json;
+void check(bool ok) {
+    if (!ok) throw std::runtime_error("invalid flow idgaps index");
+}
+uint64_t digest(const json& data) {
+    const auto body = data.dump();
+    const auto bytes = QCryptographicHash::hash(QByteArrayView(body.data(), body.size()), QCryptographicHash::Sha256);
+    uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i) value |= uint64_t(uint8_t(bytes[i])) << (i * 8);
+    return value;
+}
+json bound(const std::optional<Execution>& x) {
+    if (!x) return nullptr;
+    return json::array({x->id, x->ms, x->price, x->size, unsigned(x->aggressor)});
+}
+std::optional<Execution> parseBound(const json& v) {
+    if (v.is_null()) return {};
+    Execution x{v.at(0), v.at(1), v.at(2), v.at(3), Side(v.at(4).get<unsigned>())};
+    check(x.ms >= 0 && std::isfinite(x.price) && x.price > 0 && std::isfinite(x.size) && x.size > 0 &&
+          unsigned(x.aggressor) <= 2);
+    return x;
+}
+json pins(const std::vector<Pin>& values) {
+    auto out = json::array();
+    for (const auto& p : values) out.push_back({p.a, p.b, p.revision, p.manifestSha256});
+    return out;
+}
+std::vector<Pin> parsePins(const std::string& symbol, const json& list) {
+    std::vector<Pin> out;
+    for (const auto& v : list) {
+        Pin p{symbol, v.at(0), v.at(1), v.at(2), v.at(3)};
+        check(p.b > p.a && p.b - p.a > 1 && p.b < UINT64_MAX && p.revision && p.manifestSha256.size() == 64 &&
+              p.manifestSha256.find_first_not_of("0123456789abcdef") == std::string::npos);
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+json encode(const Evidence& e) {
+    auto gaps = json::array(), conflicts = json::array();
+    for (const auto& gap : e.gaps) gaps.push_back({bound(gap.a), bound(gap.b)});
+    for (const auto& c : e.conflicts) conflicts.push_back({c.id, c.minute, c.other, int(c.kind)});
+    return {{"raw", e.prefix}, {"first", bound(e.first)}, {"last", bound(e.last)}, {"gaps", gaps},
+            {"late_range", e.lateRange ? json(*e.lateRange) : json(nullptr)}, {"conflicts", conflicts},
+            {"losses", e.losses}, {"unrecorded", e.unrecorded}, {"late", e.late}, {"rejected", e.rejected},
+            {"regressions", e.regressions}};
+}
+json encode(const Plan& p) {
+    return {{"before", bound(p.before)}, {"after", bound(p.after)},
+            {"pins", pins(p.pins)}, {"damaged", pins(p.damaged)}, {"losses", p.losses},
+            {"unrecorded", p.unrecorded}, {"timing_differences", p.timingDifferences},
+            {"fill_rejected", p.fillRejected}, {"rejected_minutes", p.rejectedMinutes}, {"payload", p.payload}};
+}
+uint64_t sealIdentity(const Evidence& e, const Plan& p) { return digest({encode(e), encode(p)}); }
+
+int64_t floorHour(int64_t ms) { return ms / Hour * Hour; }
+uint64_t mask(int64_t start, int64_t lo, int64_t hi) {
+    if (lo > hi) std::swap(lo, hi);
+    if (lo >= start + Hour || hi < start) return 0;
+    const auto first = (std::max(lo, start) - start) / Minute;
+    const auto end = (std::min(hi, start + Hour - 1) - start) / Minute + 1;
+    return ((uint64_t{1} << end) - 1) ^ ((uint64_t{1} << first) - 1);
+}
+bool overlaps(const Pin& p, uint64_t a, uint64_t b) { return p.a <= b && p.b >= a; }
+void addPins(Plan& plan, const State& state, uint64_t a, uint64_t b) {
+    for (const auto& p : state.catalog->pins)
+        if (overlaps(p, a, b)) plan.pins.push_back(p);
+    for (const auto& p : state.damaged)
+        if (overlaps(p, a, b)) plan.damaged.push_back(p);
+}
+void uniquePins(std::vector<Pin>& pins) {
+    std::sort(pins.begin(), pins.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.a, a.b, a.revision, a.manifestSha256) < std::tie(b.a, b.b, b.revision, b.manifestSha256);
+    });
+    pins.erase(std::unique(pins.begin(), pins.end()), pins.end());
+}
+} // namespace
+
+void Plan::seal(const Evidence& e) {
+    uniquePins(pins);
+    uniquePins(damaged);
+    std::sort(fills.begin(), fills.end());
+    fills.erase(std::unique(fills.begin(), fills.end()), fills.end());
+    // The payload digest excludes coverage and neighbouring bounds. A new
+    // right witness can re-encode the summary without replaying this hour.
+    payload = digest({e.prefix, fills, fills.empty() ? json(nullptr) : admission::pins(pins)});
+    identity = sealIdentity(e, *this);
+}
+
+void State::resolve(const std::string& symbol) {
+    plans.clear(); open.clear();
+    std::vector<Gap> gaps;
+    std::optional<Execution> left;
+    int64_t previous = -Hour;
+    for (const auto& [start, e] : hours) {
+        auto& p = plans[start];
+        p.unrecorded = e.unrecorded;
+        p.losses = e.losses;
+        if (start != previous + Hour || e.unrecorded == AllMinutes) left.reset();
+        p.before = left;
+        if (e.first) {
+            if (left && e.first->id > left->id && e.first->id - left->id > 1)
+                gaps.push_back({symbol, *left, *e.first});
+            if (left && e.first->id <= left->id) {
+                p.losses |= mask(start, e.first->ms, e.first->ms);
+                plans.at(floorHour(left->ms)).losses |= mask(floorHour(left->ms), left->ms, left->ms);
+            }
+            gaps.insert(gaps.end(), e.gaps.begin(), e.gaps.end());
+            addPins(p, *this, e.first->id, e.last->id);
+            left = e.last;
+        }
+        if (e.lateRange) addPins(p, *this, e.lateRange->first, e.lateRange->second);
+        previous = start;
+    }
+    std::optional<Execution> right;
+    for (auto it = hours.rbegin(); it != hours.rend(); ++it) {
+        const auto& [start, e] = *it;
+        auto& p = plans.at(start);
+        if (start + Hour != previous || e.unrecorded == AllMinutes) right.reset();
+        p.after = right;
+        const auto lo = p.before ? p.before : e.first;
+        const auto hi = p.after ? p.after : e.last;
+        p.losses |= lo && hi ? AllMinutes ^ mask(start, lo->ms, hi->ms) : AllMinutes;
+        if (e.first) right = e.first;
+        previous = start;
+    }
+    std::set<uint64_t> blocked;
+    std::set<std::pair<int64_t, uint64_t>> timed;
+    const auto mark = [&](int64_t ms) {
+        if (auto it = plans.find(floorHour(ms)); it != plans.end()) it->second.losses |= mask(it->first, ms, ms);
+    };
+    const auto accepted = [&](uint64_t id) {
+        return std::any_of(hours.begin(), hours.end(), [&](const auto& item) { return item.second.contains(id); });
+    };
+    for (const auto& [start, e] : hours) for (const auto& c : e.conflicts) {
+        if (c.kind == Difference::Timing && !accepted(c.id)) {
+            timed.emplace(floorHour(c.other), c.id);
+            continue;
+        }
+        mark(c.minute); mark(c.other);
+        blocked.insert(c.id);
+        if (auto i = plans.find(floorHour(c.other)); i != plans.end()) addPins(i->second, *this, c.id, c.id);
+    }
+    for (const auto& gap : gaps) {
+        const auto& [product, a, b] = gap;
+        const auto low = std::min(a.ms, b.ms), high = std::max(a.ms, b.ms);
+        const auto touched = [&](auto fn) {
+            for (auto i = plans.lower_bound(floorHour(low)); i != plans.end() && i->first <= high; ++i)
+                fn(i->first, i->second);
+        };
+        touched([&](auto, auto& p) { addPins(p, *this, a.id, b.id); });
+        // No unsigned addition until both the ordering and the REST cursor
+        // have been checked. Sparse gone ranges can span almost all of u64.
+        const bool damagedGap = std::any_of(damaged.begin(), damaged.end(),
+            [&](const Pin& pin) { return overlaps(pin, a.id, b.id); });
+        const bool invalid = b.id <= a.id || b.id == UINT64_MAX || inverted(a, b) || damagedGap ||
+            blocked.contains(a.id) || blocked.contains(b.id);
+        bool conflict = false;
+        std::vector<fill::Interval> resolved;
+        if (!invalid) {
+            for (const auto& r : catalog->goneRanges)
+                if (r.first < b.id && r.last > a.id)
+                    resolved.push_back({std::max(r.first, a.id + 1), std::min(r.last, b.id - 1)});
+            for (auto i = catalog->ids.upper_bound(a.id); i != catalog->ids.end() && i->first < b.id; ++i) {
+                const auto& [id, entry] = *i;
+                const auto& v = entry.values.front();
+                auto where = plans.find(floorHour(v.ms));
+                if (!entry.backfilled || entry.conflict() || blocked.contains(id) ||
+                    where == plans.end() || inverted(a, v) || inverted(v, b)) {
+                    conflict = true;
+                    for (const auto& value : entry.values) mark(value.ms);
+                    continue;
+                }
+                if (accepted(id)) continue;
+                where->second.fills.push_back(id);
+                addPins(where->second, *this, a.id, b.id);
+                resolved.push_back({id, id});
+                if (timed.contains({where->first, id})) ++where->second.timingDifferences;
+            }
+        }
+        std::sort(resolved.begin(), resolved.end(), [](auto x, auto y) { return x.first < y.first; });
+        uint64_t next = a.id + 1;
+        for (auto r : resolved) {
+            if (r.first > next) break;
+            next = std::max(next, r.last + 1);
+        }
+        if (invalid || conflict || next < b.id) {
+            touched([&](auto start, auto& p) { p.losses |= mask(start, low, high); });
+            if (!invalid && !conflict) open.push_back(gap);
+        }
+    }
+    for (auto& [start, p] : plans) {
+        const auto& e = hours.at(start);
+        if (!p.damaged.empty()) p.losses = AllMinutes;
+        p.seal(e);
+    }
+}
+
+std::string encodeDay(const std::string& symbol, int64_t day, uint64_t rule, const DayIndex& index) {
+    json root{{"version", 1}, {"product", symbol}, {"day", day}, {"rule", rule}, {"hours", json::array()}};
+    for (const auto& [hour, value] : index) {
+        root["hours"].push_back({{"start", hour}, {"accepted", encode(value.evidence)},
+            {"dependencies", encode(value.plan)}, {"identity", value.plan.identity}});
+    }
+    const auto body = root.dump();
+    root["crc"] = sentinel::crc32(body.data(), body.size());
+    return root.dump();
+}
+
+DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::span<const uint8_t> raw) {
+    const auto root = json::parse(raw);
+    DayIndex out;
+    for (const auto& item : root.at("hours")) {
+        const auto hour = item.at("start").get<int64_t>();
+        check(hour >= day && hour < day + Day && hour % Hour == 0);
+        const auto valid = [&](const Execution& x) { return floorHour(x.ms) == hour; };
+        const auto& fields = item.at("accepted");
+        auto& saved = out[hour];
+        auto& e = saved.evidence;
+        e.prefix = fields.at("raw");
+        e.first = parseBound(fields.at("first"));
+        e.last = parseBound(fields.at("last"));
+        check(bool(e.first) == bool(e.last));
+        if (e.first) check(valid(*e.first) && valid(*e.last) && e.first->id <= e.last->id);
+        for (const auto& gap : fields.at("gaps")) {
+            auto a = parseBound(gap.at(0)), b = parseBound(gap.at(1));
+            check(e.first && a && b && valid(*a) && valid(*b) && a->id >= e.first->id && b->id <= e.last->id &&
+                  a->id < b->id && b->id - a->id > 1 && (e.gaps.empty() || e.gaps.back().b.id <= a->id));
+            e.gaps.push_back({symbol, *a, *b});
+        }
+        if (!fields.at("late_range").is_null()) {
+            e.lateRange = fields.at("late_range").get<std::pair<uint64_t, uint64_t>>();
+            check(e.lateRange->first <= e.lateRange->second);
+        }
+        for (const auto& c : fields.at("conflicts")) {
+            const auto kind = c.at(3).get<int>();
+            check(kind >= 0 && kind <= int(Difference::Duplicate));
+            Conflict conflict{c.at(0), c.at(1), c.at(2), Difference(kind)};
+            check(conflict.minute >= 0 && conflict.other >= 0 &&
+                  conflict.minute % Minute == 0 && conflict.other % Minute == 0);
+            e.conflicts.push_back(conflict);
+        }
+        e.losses = fields.at("losses");
+        e.unrecorded = fields.at("unrecorded");
+        e.late = fields.at("late");
+        e.rejected = fields.at("rejected");
+        e.regressions = fields.at("regressions");
+        const auto& deps = item.at("dependencies");
+        auto& p = saved.plan;
+        p.before = parseBound(deps.at("before"));
+        p.after = parseBound(deps.at("after"));
+        check((!p.before || p.before->ms < hour) && (!p.after || p.after->ms >= hour + Hour));
+        p.pins = parsePins(symbol, deps.at("pins"));
+        p.damaged = parsePins(symbol, deps.at("damaged"));
+        p.losses = deps.at("losses");
+        p.unrecorded = deps.at("unrecorded");
+        p.timingDifferences = deps.at("timing_differences");
+        p.fillRejected = deps.at("fill_rejected");
+        p.rejectedMinutes = deps.at("rejected_minutes");
+        p.payload = deps.at("payload");
+        p.identity = item.at("identity");
+        check((e.losses | e.unrecorded | p.losses | p.unrecorded | p.rejectedMinutes) <= AllMinutes &&
+              p.unrecorded == e.unrecorded && p.identity == sealIdentity(e, p));
+    }
+    // Exact reproduction checks the schema, UTC day, rule, product, ordering,
+    // numeric types, and CRC. The caller also matches each sealed FLC prefix.
+    const auto canonical = encodeDay(symbol, day, rule, out);
+    check(std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) == canonical);
+    return out;
+}
+} // namespace sentinel::flow::admission

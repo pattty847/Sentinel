@@ -13,6 +13,7 @@
 #include "PersistenceIo.hpp"
 #include "SentinelLogging.hpp"
 #include "flow/FlowBarBuilder.hpp"
+#include "flow/FlowAdmission.hpp"
 #include "flow/FlowScales.hpp"
 #include "Hmc2Store.hpp"
 #include "roller/Grid.hpp"
@@ -499,27 +500,17 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
     values.sizeFloor = grid.sizeFloor;
     return values;
 }
-std::vector<flow::FlowBar> buildRun(const FlowStore::Options &options, const std::string &symbol,
+std::vector<flow::FlowBar> buildLegacyMinutes(const FlowStore::Options &options, const std::string &symbol,
                                     const flow::FlowScales &scales, int64_t first, int64_t end,
-                                    const roller::JournalPos &start, std::stop_token stop,
-                                    int64_t timeframe = Minute, bool *partial = nullptr,
-                                    const roller::JournalReader *catalog = nullptr) {
+                                    const roller::JournalPos &start, std::stop_token stop) {
     checkStop(stop);
     // A trade consumer starts fresh at its warm-up record and settles before
     // the window (JournalFeed::tradeEntry).
-    roller::JournalReader reader = catalog ? roller::JournalReader(*catalog, start) :
-        roller::JournalReader(options.journalRoot, symbol, start);
+    roller::JournalReader reader(options.journalRoot, symbol, start);
     roller::JournalFeed feed(symbol);
     if (!feed.enterTrades(reader, start, first, [&] { return stop.stop_requested(); }))
         throw Cancelled{};
-    flow::FlowBarBuilder builder(timeframe, scales.nativeTick, scales.priceScale, scales.baseScale, scales.quoteScale);
-    int64_t firstReceive = INT64_MAX, lastReceive = 0;
-    bool coverageLost = false;
-    if (partial) {
-        feed.onInvalid = [&](int64_t ms, const std::string&) {
-            if (ms > first && ms < end + TradeTail) coverageLost = true;
-        };
-    }
+    flow::FlowBarBuilder builder(Minute, scales.nativeTick, scales.priceScale, scales.baseScale, scales.quoteScale);
     flow::Trade trade;
     trade.id.reserve(UINT16_MAX);
     feed.onTrade = [&](const ::Trade &value) {
@@ -542,8 +533,6 @@ std::vector<flow::FlowBar> buildRun(const FlowStore::Options &options, const std
     while (reader.next(input)) {
         checkStop(stop);
         const auto receiveMs = input.record.time.systemNs / 1'000'000;
-        firstReceive = std::min(firstReceive, receiveMs);
-        lastReceive = std::max(lastReceive, receiveMs);
         if (receiveMs > end + TradeTail)
             break;
         feed.apply(input);
@@ -556,8 +545,6 @@ std::vector<flow::FlowBar> buildRun(const FlowStore::Options &options, const std
     if (builder.rejectedCount())
         sLog_Warning("Flow rejected trades symbol=" << symbol << " start=" << first
                                                     << " count=" << builder.rejectedCount());
-    if (partial) *partial = builder.rejectedCount() != 0 || coverageLost ||
-                            firstReceive > first || lastReceive < end + TradeTail;
     return builder.bars();
 }
 } // namespace
@@ -605,6 +592,14 @@ fs::path flowRootFor(const std::string &configured, const fs::path &hmc2Root, co
     }
 }
 FlowStore::FlowStore(Options options) : options_(std::move(options)) {
+    if (!options_.tradeFillRoot.empty()) {
+        const auto& root = options_.tradeFillRoot;
+        if (!root.is_absolute() || fs::is_symlink(fs::symlink_status(root)) ||
+            flowRootFor(root.string(), options_.hmc2Root, options_.journalRoot, options_.rollupRoot,
+                        options_.protectedRoots).empty())
+            throw std::invalid_argument("trade-fill root must be absolute and disjoint");
+        options_.protectedRoots.push_back(root);
+    }
     options_.root = flowRootFor(options_.root.string(), options_.hmc2Root, options_.journalRoot, options_.rollupRoot,
                                 options_.protectedRoots);
     if (options_.root.empty() || !options_.hourThrough || options_.rescan.count() <= 0)
@@ -614,6 +609,19 @@ FlowStore::FlowStore(Options options) : options_(std::move(options)) {
     for (const auto &symbol : options_.symbols) seedStates_.try_emplace(symbol);
 }
 FlowStore::~FlowStore() { stop(); }
+void FlowStore::setAdmission(const std::string& symbol, std::shared_ptr<const flow::admission::State> state) {
+    std::lock_guard lock(indexMutex_);
+    admission_[symbol] = std::move(state);
+}
+std::shared_ptr<const flow::admission::State> FlowStore::admission(const std::string& symbol) const {
+    std::lock_guard lock(indexMutex_);
+    const auto it = admission_.find(symbol);
+    return it != admission_.end() ? it->second : nullptr;
+}
+uint64_t FlowStore::secondRevision(const std::string& symbol) const {
+    const auto state = admission(symbol);
+    return state ? state->revision : 0;
+}
 void FlowStore::start() {
     if (thread_.joinable())
         return;
@@ -1594,7 +1602,7 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
                     continue;
                 }
                 const auto started = std::chrono::steady_clock::now();
-                auto bars = buildRun(options_, symbol, scales, runFirst, runEnd, *start, stop);
+                auto bars = buildLegacyMinutes(options_, symbol, scales, runFirst, runEnd, *start, stop);
                 const auto afterFiles = inventory(symbol, stop);
                 if (afterFiles.size() != currentFiles.size() ||
                     std::any_of(afterFiles.begin(), afterFiles.end(),
@@ -1683,6 +1691,16 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
     Reply reply;
     try {
         const auto catalog = catalogFor(symbol, stop);
+        auto state = admission(symbol);
+        if (!state) {
+            auto initial = std::make_shared<flow::admission::State>();
+            initial->catalog = options_.tradeFillRoot.empty() ? std::make_shared<flow::fill::Index>(symbol) :
+                std::make_shared<flow::fill::Index>(flow::fill::read(options_.tradeFillRoot, symbol, {},
+                    options_.fixtureTradeFillsForTest ? flow::fill::Source::Fixture : flow::fill::Source::Exchange));
+            initial->revision = 0;
+            state = initial;
+        }
+        reply.secondRevision = state->revision;
         std::map<int64_t, fs::path> grids;
         bool cataloguedGrids = false;
         {
@@ -1718,35 +1736,38 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
                 first = end;
                 continue;
             }
-            const auto firstJournalMs = catalog->files().front().openedNs / 1'000'000;
-            if (firstJournalMs >= end) {
-                reply.ranges.push_back({first, end, "partial", {}});
-                first = end;
-                continue;
-            }
-            const auto start = firstDurable(*catalog, first - TradeTail, stop);
-            if (!start) {
-                reply.ranges.push_back({first, end, "partial", {}});
-                first = end;
-                continue;
-            }
             const auto grid = resolveGrid(symbol, day,
                 grids.contains(day) ? grids.at(day) : fs::path{}, *catalog, stop);
-            bool partial = firstJournalMs > first;
-            Sources sources;
-            try {
-                sources = snapshotSources(*catalog, end + TradeTail, sourcePath(*catalog, *start), stop);
-            } catch (const NotReady &) { partial = true; }
-            bool rejected = false;
-            auto bars = buildRun(options_, symbol, grid.scales, first, end, *start, stop, 1000, &rejected, catalog.get());
-            if (!sources.empty() && !sourcesMatch(sources, *catalog, end + TradeTail, stop))
-                throw std::runtime_error("journal changed during flow replay");
-            reply.ranges.push_back({first, end, partial || rejected ? "partial" : "complete", grid.scales});
-            reply.revisions.insert(reply.revisions.end(), bars.size(), 1);
+            const auto& s = grid.scales;
+            flow::FlowBarBuilder builder(1000, s.nativeTick, s.priceScale, s.baseScale, s.quoteScale);
+            const auto revision = uint32_t(std::clamp<uint64_t>(state->revision, 1, UINT32_MAX));
+            for (auto hour = first / Hour * Hour; hour < end; hour += Hour) {
+                checkStop(stop);
+                const auto tape = replayHour(symbol, hour, grid, *catalog, state, stop);
+                for (const auto& trade : tape->executions) {
+                    if (trade.exchangeMs < first || trade.exchangeMs >= end) continue;
+                    if (builder.add(trade) != flow::FlowBarBuilder::AddResult::Accepted)
+                        throw std::runtime_error("second replay disagrees with flow admission");
+                }
+                for (int m = 0; m < 60; ++m) {
+                    const auto lo = std::max(first, hour + m * Minute);
+                    const auto hi = std::min(end, hour + (m + 1) * Minute);
+                    if (lo >= hi) continue;
+                    const std::string status = tape->coverage[m] == flow::chunks::Status::Complete ? "complete" :
+                        tape->coverage[m] == flow::chunks::Status::Unrecorded ? "unrecorded" : "partial";
+                    if (!reply.ranges.empty() && reply.ranges.back().status == status && reply.ranges.back().scales == s &&
+                        reply.ranges.back().toMs == lo) reply.ranges.back().toMs = hi;
+                    else reply.ranges.push_back({lo, hi, status, s, revision});
+                }
+            }
+            auto bars = builder.bars();
+            reply.revisions.insert(reply.revisions.end(), bars.size(), revision);
             reply.bars.insert(reply.bars.end(), std::make_move_iterator(bars.begin()),
                               std::make_move_iterator(bars.end()));
             first = end;
         }
+        if (secondRevision(symbol) != reply.secondRevision)
+            throw std::runtime_error("flow admission changed during second replay");
     } catch (const roller::NoJournalFiles &) {
         for (auto first = from; first < to;) {
             const auto end = std::min(to, dayFloor(first) + Day);

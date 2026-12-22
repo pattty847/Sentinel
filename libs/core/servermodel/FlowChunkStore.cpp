@@ -8,6 +8,7 @@
 #include "PersistenceIo.hpp"
 #include "SentinelLogging.hpp"
 #include "flow/FlowBarBuilder.hpp"
+#include "flow/FlowAdmission.hpp"
 #include "flow/FlowCompose.hpp"
 #include "roller/JournalFeed.hpp"
 #include "heatmap/ChunkCodec.hpp"
@@ -52,6 +53,8 @@ namespace {
 namespace fs = std::filesystem;
 namespace flow = sentinel::flow;
 namespace chunks = flow::chunks;
+namespace admission = flow::admission;
+namespace fill = flow::fill;
 namespace roller = sentinel::roller;
 constexpr int64_t Minute = 60'000, Hour = 60 * Minute, DayMs = 24 * Hour;
 struct Cancelled {};
@@ -265,6 +268,14 @@ void compose(chunks::DayFile &day) {
     day.sections[25] = section(daily, DayMs, day.dayStartMs, 1, day.grid, dailyCoverage);
 }
 }
+struct FlowChunkStore::Admission {
+    std::shared_ptr<const admission::State> state;
+    admission::DayIndex saved;
+    std::map<int64_t, std::string> documents;
+    std::map<int64_t, SourceCheck> scanned;
+    std::set<int64_t> dirty, upgraded;
+    fill::Inventory inventory;
+};
 FlowChunkStore::FlowChunkStore(FlowStore &sources, Options options) : sources_(sources), options_(std::move(options)) {
     const auto &o = sources.options();
     if (!options_.root.empty() && fs::is_symlink(fs::symlink_status(options_.root)))
@@ -279,6 +290,7 @@ FlowChunkStore::FlowChunkStore(FlowStore &sources, Options options) : sources_(s
         throw std::invalid_argument("flow chunk store needs disjoint roots and W <= one hour");
     for (const auto &symbol : o.symbols) {
         auto &i = instruments_["coinbase:" + symbol];
+        admissions_.emplace("coinbase:" + symbol, std::make_shared<Admission>());
         if (!options_.metrics) continue;
         auto &m = *options_.metrics;
         const sentinel::metrics::Labels labels{{"instrument", "coinbase:" + symbol}};
@@ -373,6 +385,8 @@ bool chunkTempName(std::string_view name) {
         if (target != "epoch" &&
         !(target.size() == 14 && target.substr(10) == ".flc" &&
           QDate::fromString(QString::fromStdString(std::string(target.substr(0, 10))), "yyyy-MM-dd").isValid()) &&
+        !(target.size() == 22 && target.substr(10) == ".idgaps.json" &&
+          QDate::fromString(QString::fromStdString(std::string(target.substr(0, 10))), "yyyy-MM-dd").isValid()) &&
         !(target.size() == 18 && target.substr(10) == ".flc.loc" &&
           QDate::fromString(QString::fromStdString(std::string(target.substr(0, 10))), "yyyy-MM-dd").isValid()))
         return false;
@@ -415,13 +429,14 @@ void FlowChunkStore::initializeInstrument(const std::string &id, const FlowStore
     }
     auto next = chunks::startupTransition(stored, chunks::ruleIdentity(rules), days, uint64_t(sources_.options().nowMs()));
     // Nothing can be served until the new epoch is durable.
-    write(directory / "epoch", chunks::encodeEpochFile(next));
+    if (!stored || *stored != next) write(directory / "epoch", chunks::encodeEpochFile(next));
     { std::lock_guard lock(mutex_); auto &i = instruments_.at(id); i.state = next; i.initialized = true;
       i.oldestSourceDay = archive.days.empty() ? INT64_MAX : archive.days.front(); changed(id, {});
       for (auto day : days) { i.days.try_emplace(day); i.validationPending.insert(day); }
       updatePending(i); }
     for (auto day : days) if (auto file = load(id, day)) {
-        publish(id, *file);
+        const auto verified = loadBounds(id, *file);
+        if (verified) publish(id, *file);
         auto locators = loadLocators(id, *file);
         std::lock_guard lock(mutex_);
         instruments_.at(id).days.at(day).sources = std::move(locators);
@@ -488,18 +503,23 @@ fs::path FlowChunkStore::locatorPath(const std::string &id, int64_t day) const {
 void FlowChunkStore::saveLocators(const std::string &id, const chunks::DayFile &file,
                                   const std::array<std::optional<SourceCheck>, 24> &sources) {
     const auto encoded = chunks::encodeDayFile(file);
-    nlohmann::json loc = {{"version", 1}, {"instrument", id}, {"day", file.dayStartMs},
+    nlohmann::json loc = {{"version", 2}, {"instrument", id}, {"day", file.dayStartMs},
         {"file_crc", sentinel::crc32(encoded.data(), encoded.size())}, {"hours", nlohmann::json::array()}};
     for (size_t h = 0; h < sources.size(); ++h) {
         if (!file.sections[h].sealed || !sources[h]) { loc["hours"].push_back(nullptr); continue; }
         const auto &s = *sources[h];
         loc["hours"].push_back({{"cursor", s.cursor}, {"first", s.first}, {"last", s.last},
-            {"stamp", s.stamp}, {"prefix", s.prefix}, {"source", int(s.source)}});
+            {"stamp", s.stamp}, {"prefix", s.prefix}, {"seal", s.seal}, {"source", int(s.source)}});
     }
     const auto body = loc.dump();
     loc["crc"] = sentinel::crc32(body.data(), body.size());
     const auto text = loc.dump();
-    write(locatorPath(id, file.dayStartMs), {text.begin(), text.end()});
+    const auto path = checked(locatorPath(id, file.dayStartMs));
+    try {
+        const auto old = bytes(path);
+        if (std::string_view(reinterpret_cast<const char*>(old.data()), old.size()) == text) return;
+    } catch (const std::exception&) {}
+    write(path, {text.begin(), text.end()});
 }
 std::array<std::optional<FlowChunkStore::SourceCheck>, 24> FlowChunkStore::loadLocators(
     const std::string &id, const chunks::DayFile &file) {
@@ -512,7 +532,7 @@ std::array<std::optional<FlowChunkStore::SourceCheck>, 24> FlowChunkStore::loadL
         const auto body = loc.dump();
         if (crc != sentinel::crc32(body.data(), body.size())) return {};
         const auto encoded = chunks::encodeDayFile(file);
-        if (loc.at("version") != 1 || loc.at("instrument") != id || loc.at("day") != file.dayStartMs ||
+        if (loc.at("version") != 2 || loc.at("instrument") != id || loc.at("day") != file.dayStartMs ||
             loc.at("file_crc") != sentinel::crc32(encoded.data(), encoded.size()) ||
             !loc.at("hours").is_array() || loc.at("hours").size() != out.size()) return {};
         for (size_t h = 0; h < out.size(); ++h) {
@@ -524,7 +544,11 @@ std::array<std::optional<FlowChunkStore::SourceCheck>, 24> FlowChunkStore::loadL
                 item.at("first").get<roller::JournalPos>(), item.at("last").get<roller::JournalPos>(),
                 item.at("stamp").get<uint64_t>(), item.at("prefix").get<uint64_t>(),
                 FlowStore::SourceState(source)};
-            if (value.prefix != file.sections[h].sourcePrefix) return {};
+            value.seal = item.at("seal").get<uint64_t>();
+            const auto& saved = admissions_.at(id)->saved;
+            const auto it = saved.find(file.dayStartMs + h * Hour);
+            if (it == saved.end() || value.prefix != it->second.evidence.prefix ||
+                value.seal != file.sections[h].sourcePrefix) return {};
             value.boundaryVerified = false;
             out[h] = std::move(value);
         }
@@ -554,36 +578,33 @@ void FlowChunkStore::transition(const std::string &id, int64_t day) {
       i.days[day].indexRevision = revision; changed(id, {}); }
     sLog_Data("Flow epoch changed instrument=" << id << " day=" << day << " counter=" << next.counter);
 }
-FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, int64_t hour,
-    const FlowStoreGridValues &grid, const roller::JournalReader &catalog, std::stop_token stop, bool evidence) {
-    try {
-    HourResult out;
+namespace {
+struct HourScan {
+    admission::Collector collector;
+    admission::Evidence evidence;
+    std::optional<FlowChunkStore::SourceCheck> source;
+    std::vector<flow::Trade> excluded;
+    bool sealed = false;
+};
+
+HourScan scan(FlowStore& sources, const std::string& symbol, int64_t hour, const FlowStoreGridValues& grid,
+              const roller::JournalReader& catalog, const admission::State& state, std::stop_token stop,
+              const std::function<void(std::stop_token)>& afterRecord, bool evidence, bool replay) {
+    HourScan out{admission::Collector(hour, grid.scales, *state.catalog)};
     const auto warmup = hour - Minute;
     auto [cursor, witness] = scanCursor(symbol, warmup, catalog, stop);
     if (!cursor) return out;
     roller::JournalReader reader(catalog, cursor);
     roller::JournalFeed feed(symbol);
-    const auto &s = grid.scales;
-    flow::FlowBarBuilder builder(Minute, s.nativeTick, s.priceScale, s.baseScale, s.quoteScale);
-    std::unordered_set<std::string> acceptedIds;
     std::optional<roller::JournalPos> first, last;
-    int64_t watermark = INT64_MIN, firstReceive = INT64_MAX;
-    bool partial = false;
+    int64_t watermark = INT64_MIN;
+    uint32_t regressions = 0;
     uint64_t skippedDamage = 0;
-    feed.onInvalid = [&](int64_t ms, const std::string &) { if (ms >= hour && ms < hour + Hour) partial = true; };
-    feed.onTrade = [&](const ::Trade &value) {
-        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(value.timestamp.time_since_epoch()).count();
-        if (ms < hour || ms >= hour + Hour) return;
-        flow::Trade trade{value.trade_id, ms, value.price, value.size,
-            value.side == AggressorSide::Buy ? flow::Side::Buy : value.side == AggressorSide::Sell ? flow::Side::Sell : flow::Side::Unknown};
-        if (!trade.id.empty() && acceptedIds.contains(trade.id)) return;
-        if (watermark >= ms / Minute * Minute + Minute + options_.rules.sealWindowMs) {
-            ++out.late; if (evidence) out.excluded.push_back(trade); return;
-        }
-        if (builder.add(trade) == flow::FlowBarBuilder::AddResult::Accepted) {
-            if (!trade.id.empty()) acceptedIds.insert(trade.id);
-            if (evidence) out.accepted.push_back(std::move(trade));
-        }
+    feed.onTrade = [&](const ::Trade& t) {
+        out.collector.observe(t, watermark, state.sealWindowMs, false, evidence ? &out.excluded : nullptr);
+    };
+    feed.onDuplicateTrade = [&](const ::Trade& t) {
+        out.collector.observe(t, watermark, state.sealWindowMs, true);
     };
     roller::JournalRecord input;
     while (reader.next(input)) {
@@ -591,44 +612,135 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
         const auto receive = input.record.time.systemNs / 1'000'000;
         if (!first && receive < warmup) continue;
         if (!first) {
-            // A fresh trade feed settles before the hour (JournalFeed::tradeEntry);
-            // records primed before `first` are not part of the scan's source.
-            // Damage already seen in the skipped prefix still fails the hour.
             skippedDamage = reader.damaged();
             const auto primed = feed.enterTrades(reader, input.pos, hour, [&] { return stop.stop_requested(); });
             if (!primed) throw Cancelled{};
             if (*primed && !reader.next(input)) throw std::logic_error("trade entry lost its start record");
-            first = input.pos; firstReceive = receive;
+            first = input.pos;
         }
-        if (receive < watermark) ++out.regressions;
+        if (receive < watermark) ++regressions;
         watermark = std::max(watermark, receive);
         feed.apply(input);
-        if (options_.afterRecordForTest) options_.afterRecordForTest(stop);
-        if (watermark >= hour + Hour + options_.rules.sealWindowMs) { last = input.pos; break; }
+        if (afterRecord) afterRecord(stop);
+        if (watermark >= hour + Hour + state.sealWindowMs) { last = input.pos; break; }
     }
     check(stop);
-    if (!last) return {};
+    if (!last && !replay) return out;
     if (skippedDamage || reader.damaged()) throw std::runtime_error("damaged RAWL2 hour scan");
-    out.rejected = uint32_t(builder.rejectedCount());
-    partial |= out.rejected != 0 || firstReceive > hour;
-    std::vector<chunks::CoverageRun> coverage;
+    out.evidence = out.collector.bounds(symbol);
+    out.evidence.regressions = regressions;
     for (int m = 0; m < 60; ++m) {
-        const auto source = sources_.sourceState(symbol, hour + m * Minute, hour + (m + 1) * Minute, true,
-                                                 std::max<int64_t>(Minute, options_.rules.sealWindowMs));
-        appendRun(coverage, uint16_t(m), source == FlowStore::SourceState::Absent ? chunks::Status::Unrecorded :
-            partial || source == FlowStore::SourceState::ReceiveTailOnly ? chunks::Status::Partial : chunks::Status::Complete);
+        const auto source = sources.sourceState(symbol, hour + m * Minute, hour + (m + 1) * Minute, true,
+                                                 std::max<int64_t>(Minute, state.sealWindowMs));
+        if (source == FlowStore::SourceState::Absent) out.evidence.unrecorded |= uint64_t{1} << m;
+        if (source == FlowStore::SourceState::ReceiveTailOnly) out.evidence.losses |= uint64_t{1} << m;
     }
-    auto bars = builder.bars();
-    out.section = section(bars, Minute, hour, 60, gridOf(grid), coverage);
-    out.section.sourcePrefix = FlowStore::prefixIdentity(catalog, *first, *last, stop);
-    out.source = SourceCheck{*cursor, *first, *last, sources_.archiveStamp(symbol, catalog, *cursor, *last, stop),
-                              out.section.sourcePrefix,
-                              sources_.sourceState(symbol, hour, hour + Hour, true,
-                                  std::max<int64_t>(Minute, options_.rules.sealWindowMs))};
-    out.source->witness = std::move(witness);
+    if (last) {
+        out.sealed = true;
+        out.evidence.prefix = FlowStore::prefixIdentity(catalog, *first, *last, stop);
+        if (!replay) {
+            out.source = FlowChunkStore::SourceCheck{*cursor, *first, *last,
+                sources.archiveStamp(symbol, catalog, *cursor, *last, stop), out.evidence.prefix,
+                sources.sourceState(symbol, hour, hour + Hour, true, std::max<int64_t>(Minute, state.sealWindowMs))};
+            out.source->witness = std::move(witness);
+        }
+    }
     return out;
-    } catch (const Cancelled &) { throw; }
-      catch (const std::exception &e) { throw HourUnavailable(e.what()); }
+}
+admission::Plan planFor(const std::string& symbol, int64_t hour, const admission::State& state,
+                        const HourScan& scan) {
+    if (auto it = state.hours.find(hour); it != state.hours.end()) {
+        if (!scan.sealed || scan.evidence != it->second)
+            throw std::runtime_error("flow bounds changed during hour admission");
+        return state.plans.at(hour);
+    }
+    auto independent = state;
+    independent.hours[hour] = scan.evidence;
+    independent.resolve(symbol);
+    return independent.plans.at(hour);
+}
+std::vector<chunks::CoverageRun> runs(const admission::Plan& plan) {
+    std::vector<chunks::CoverageRun> coverage;
+    for (int m = 0; m < 60; ++m) appendRun(coverage, uint16_t(m), plan.status(m));
+    return coverage;
+}
+fill::Source sourceOf(const FlowStore& sources) {
+    return sources.options().fixtureTradeFillsForTest ? fill::Source::Fixture : fill::Source::Exchange;
+}
+std::shared_ptr<const fill::Index> catalogForFills(const FlowStore& sources, const std::string& symbol) {
+    const auto& root = sources.options().tradeFillRoot;
+    if (root.empty()) return std::make_shared<fill::Index>(symbol);
+    return std::make_shared<fill::Index>(fill::read(root, symbol, {}, sourceOf(sources)));
+}
+}
+
+FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, int64_t hour,
+    const FlowStoreGridValues &grid, const roller::JournalReader &catalog, std::stop_token stop, bool evidence) {
+    try {
+        const auto& prepared = admissions_.at("coinbase:" + symbol)->state;
+        admission::State independent;
+        if (!prepared) {
+            independent.catalog = catalogForFills(sources_, symbol);
+            independent.sealWindowMs = options_.rules.sealWindowMs;
+        }
+        const auto& state = prepared ? *prepared : independent;
+        auto raw = scan(sources_, symbol, hour, grid, catalog, state, stop, options_.afterRecordForTest, evidence, false);
+        if (!raw.sealed) return {};
+        auto plan = planFor(symbol, hour, state, raw);
+        HourResult out;
+        if (evidence) {
+            out.accepted = raw.collector.accepted();
+            out.excluded = std::move(raw.excluded);
+        }
+        auto tape = raw.collector.admit(plan, state.revision);
+        const auto& s = grid.scales;
+        flow::FlowBarBuilder builder(Minute, s.nativeTick, s.priceScale, s.baseScale, s.quoteScale);
+        for (const auto& trade : tape.executions) {
+            check(stop);
+            if (builder.add(trade) != flow::FlowBarBuilder::AddResult::Accepted)
+                throw std::logic_error("flow admission disagrees with aggregation");
+        }
+        std::vector<chunks::CoverageRun> coverage;
+        for (int m = 0; m < 60; ++m) appendRun(coverage, uint16_t(m), tape.coverage[m]);
+        out.section = section(builder.bars(), Minute, hour, 60, gridOf(grid), coverage);
+        out.section.sourcePrefix = plan.identity;
+        out.source = std::move(raw.source);
+        out.source->seal = plan.identity;
+        out.late = raw.evidence.late;
+        out.regressions = raw.evidence.regressions;
+        out.rejected = tape.rejected;
+        out.timingDifferences = plan.timingDifferences;
+        if (evidence) out.admitted = std::move(tape.executions);
+        return out;
+    } catch (const Cancelled&) { throw; }
+      catch (const std::exception& e) { throw HourUnavailable(e.what()); }
+}
+
+std::shared_ptr<const admission::Tape> FlowStore::replayHour(const std::string& symbol, int64_t hour,
+    const FlowStoreGridValues& grid, const roller::JournalReader& catalog,
+    const std::shared_ptr<const admission::State>& state, std::stop_token stop) {
+    const auto key = std::pair{symbol, hour};
+    const auto indexed = state->plans.find(hour);
+    if (indexed != state->plans.end()) {
+        std::lock_guard lock(indexMutex_);
+        if (auto it = replayCache_.find(key); it != replayCache_.end() &&
+            it->second.identity == indexed->second.identity && state->revision == it->second.tape->revision) {
+            it->second.used = ++replayUse_;
+            return it->second.tape;
+        }
+    }
+    try {
+        auto raw = scan(*this, symbol, hour, grid, catalog, *state, stop, options_.afterRecordForTest, false, true);
+        auto plan = planFor(symbol, hour, *state, raw);
+        auto tape = std::make_shared<admission::Tape>(raw.collector.admit(plan, state->revision));
+        if (indexed != state->plans.end() && tape->executions.size() <= 500'000) {
+            std::lock_guard lock(indexMutex_);
+            replayCache_[key] = {tape, plan.identity, ++replayUse_};
+            if (replayCache_.size() > 2) replayCache_.erase(std::min_element(replayCache_.begin(), replayCache_.end(),
+                [](const auto& x, const auto& y) { return x.second.used < y.second.used; }));
+        }
+        return tape;
+    } catch (const Cancelled&) { throw std::runtime_error("flow replay stopped"); }
 }
 std::optional<FlowChunkStore::SourceCheck> FlowChunkStore::locateHour(const std::string &symbol, int64_t hour,
     const roller::JournalReader &catalog, std::stop_token stop, bool requireClosed) {
@@ -655,6 +767,279 @@ std::optional<FlowChunkStore::SourceCheck> FlowChunkStore::locateHour(const std:
     result.witness = std::move(witness);
     if (options_.afterLocatedForTest) options_.afterLocatedForTest(hour, result);
     return result;
+}
+fs::path FlowChunkStore::gapPath(const std::string& id, int64_t day) const {
+    auto path = filePath(id, day);
+    return path.replace_extension(".idgaps.json");
+}
+bool FlowChunkStore::loadBounds(const std::string& id, const chunks::DayFile& file) {
+    auto& cache = *admissions_.at(id);
+    const auto symbol = symbolOf(id);
+    const auto day = file.dayStartMs;
+    try {
+        if (file.ruleIdentity != instruments_.at(id).state.ruleIdentity) return false;
+        const auto raw = bytes(checked(gapPath(id, day)));
+        const auto index = admission::decodeDay(symbol, day, file.ruleIdentity, raw);
+        for (int h = 0; h < 24; ++h) {
+            const auto i = index.find(day + h * Hour);
+            const auto& section = file.sections[h];
+            if (section.sealed != (i != index.end()) ||
+                (section.sealed && i->second.plan.identity != section.sourcePrefix))
+                throw std::runtime_error("idgaps seal mismatch");
+        }
+        cache.documents[day] = std::string(raw.begin(), raw.end());
+        cache.saved.insert(index.begin(), index.end());
+        // On restart no durable bytes whose external dependencies are
+        // unknown can be advertised, even during another product's prepass.
+        const auto& root = sources_.options().tradeFillRoot;
+        if (!root.empty() && !cache.state) {
+            auto initial = std::make_shared<admission::State>();
+            cache.inventory = fill::inventory(root, symbol);
+            initial->catalog = catalogForFills(sources_, symbol);
+            cache.state = initial;
+        }
+        for (const auto& [_, entry] : index) {
+            if (!entry.plan.damaged.empty()) return false;
+            for (const auto& pin : entry.plan.pins) {
+                if (!cache.state) return false;
+                const auto& pins = cache.state->catalog->pins;
+                if (std::find(pins.begin(), pins.end(), pin) == pins.end()) return false;
+            }
+            if (cache.state && !cache.state->catalog->pins.empty()) {
+                const auto& p = entry.plan;
+                const auto& e = entry.evidence;
+                const auto lo = p.before ? p.before : e.first;
+                const auto hi = p.after ? p.after : e.last;
+                for (const auto& pin : cache.state->catalog->pins)
+                    if (((lo && hi && pin.a <= hi->id && pin.b >= lo->id) ||
+                         (e.lateRange && pin.a <= e.lateRange->second && pin.b >= e.lateRange->first)) &&
+                        std::find(p.pins.begin(), p.pins.end(), pin) == p.pins.end()) return false;
+            }
+        }
+        return true;
+    } catch (const std::exception& e) {
+        sLog_Warning("Flow idgaps unavailable instrument=" << id << " day=" << day << " error=" << e.what());
+        return false;
+    }
+}
+
+void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archive& archive, std::stop_token stop) {
+    const auto symbol = symbolOf(id);
+    auto& cache = *admissions_.at(id);
+    auto state = std::make_shared<admission::State>();
+    state->sealWindowMs = options_.rules.sealWindowMs;
+    const auto& root = sources_.options().tradeFillRoot;
+    auto inventory = root.empty() ? fill::Inventory{} : fill::inventory(root, symbol);
+    state->catalog = cache.state && cache.inventory == inventory ? cache.state->catalog : catalogForFills(sources_, symbol);
+    cache.scanned.clear();
+    cache.dirty.clear();
+    cache.upgraded.clear();
+    std::set<int64_t> corrupt;
+    for (const auto& [day, body] : cache.documents) {
+        check(stop);
+        try {
+            const auto raw = bytes(checked(gapPath(id, day)));
+            if (std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) == body) continue;
+        } catch (const std::exception&) {}
+        sLog_Error("Flow idgaps changed instrument=" << id << " day=" << day);
+        corrupt.insert(day);
+        cache.dirty.insert(day);
+    }
+    const auto checkPin = [&](const fill::Pin& pin) {
+        const auto& pins = state->catalog->pins;
+        if (std::find(pins.begin(), pins.end(), pin) != pins.end() ||
+            std::find(state->damaged.begin(), state->damaged.end(), pin) != state->damaged.end()) return;
+        try {
+            if (root.empty()) throw std::runtime_error("trade-fill root unavailable");
+            fill::verifyPin(root, pin, sourceOf(sources_));
+        } catch (const std::exception& e) {
+            sLog_Error("Flow pinned trade-fill failed instrument=" << id << " a=" << pin.a << " b=" << pin.b
+                       << " revision=" << pin.revision << " error=" << e.what());
+            state->damaged.push_back(pin);
+        }
+    };
+    for (const auto& [_, entry] : cache.saved) {
+        for (const auto& pin : entry.plan.pins) checkPin(pin);
+        for (const auto& pin : entry.plan.damaged) checkPin(pin);
+    }
+    bool revalidate;
+    {
+        std::lock_guard lock(mutex_);
+        const auto& instrument = instruments_.at(id);
+        revalidate = instrument.integrity != archive.integrity;
+    }
+    const auto window = std::max<int64_t>(Minute, options_.rules.sealWindowMs);
+    if (archive.catalog) for (auto day : archive.days) {
+        check(stop);
+        Day prior;
+        {
+            std::lock_guard lock(mutex_);
+            prior = instruments_.at(id).days[day];
+        }
+        if (sources_.sourceState(symbol, day, day + DayMs, true, window) == FlowStore::SourceState::Absent) continue;
+        const bool backoff = (prior.badHours || prior.buildFailures) && options_.schedulerNow() < prior.retryAfter;
+        std::optional<FlowStoreGridValues> grid;
+        std::set<int> changedCursors;
+        if (revalidate) for (int h = 0; h < 24; ++h) {
+            const auto& source = prior.sources[h];
+            if (!source || !source->witness) continue;
+            const auto& files = archive.catalog->files();
+            const auto it = std::find_if(files.begin(), files.end(),
+                [&](const auto& f) { return f.path == source->witness->path; });
+            if (it == files.end() || cursorIdentity(*it) != source->witness->identity) {
+                // A cursor file can contain the previous hour's entire tape,
+                // and the hour before that one's terminal seal block.
+                changedCursors.insert(h); changedCursors.insert(h - 1); changedCursors.insert(h - 2);
+            }
+        }
+        for (int h = 0; h < 24; ++h) {
+            check(stop);
+            const auto hour = day + h * Hour;
+            const auto old = cache.saved.find(hour);
+            const bool existing = old != cache.saved.end();
+            if (backoff && !existing) continue;
+            if (!existing && !sealReached(hour + Hour + state->sealWindowMs, *archive.catalog, stop)) break;
+            bool reuse = existing && !corrupt.contains(day);
+            if (reuse) {
+                const auto& saved = old->second;
+                const auto& e = saved.evidence;
+                // A changed catalog requires comparing the original fields
+                // again only in the accepting or late-observing hour.
+                const auto changed = [&](uint64_t lo, uint64_t hi) {
+                    const auto pins = state->catalog->dependencies(lo, hi);
+                    std::vector<fill::Pin> used;
+                    for (const auto& pin : saved.plan.pins)
+                        if (pin.a <= hi && pin.b >= lo) used.push_back(pin);
+                    return used != pins;
+                };
+                if ((e.first && changed(e.first->id, e.last->id)) ||
+                    (e.lateRange && changed(e.lateRange->first, e.lateRange->second))) reuse = false;
+            }
+            try {
+                if (reuse && (revalidate || !prior.sources[h] || !prior.sources[h]->boundaryVerified)) {
+                    auto& source = prior.sources[h];
+                    const bool hadWitness = source && source->boundaryVerified;
+                    if (source && !source->boundaryVerified) {
+                        if (validateCachedBoundaries(*archive.catalog, *source, stop)) source->boundaryVerified = true;
+                        else source.reset();
+                    }
+                    if (hadWitness) {
+                        const auto cursor = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {}, source);
+                        if (!cursor.cursor || *cursor.cursor != source->cursor) {
+                            if (options_.afterCursorRecordForTest) options_.afterCursorRecordForTest();
+                            reuse = false;
+                        }
+                    }
+                    if (changedCursors.contains(h)) reuse = false;
+                    if (reuse && (!source || source->source != sources_.sourceState(symbol, hour, hour + Hour, true, window) ||
+                        source->stamp != sources_.archiveStamp(symbol, *archive.catalog, source->cursor, source->last, stop))) {
+                        auto current = locateHour(symbol, hour, *archive.catalog, stop, !source);
+                        if (!current || current->prefix != old->second.evidence.prefix) reuse = false;
+                        else {
+                            current->seal = old->second.plan.identity;
+                            if (!hadWitness) current->witness.reset();
+                            cache.upgraded.insert(day);
+                            std::lock_guard lock(mutex_);
+                            instruments_.at(id).days.at(day).sources[h] = std::move(current);
+                        }
+                    }
+                }
+                if (reuse) {
+                    state->hours[hour] = old->second.evidence;
+                    continue;
+                }
+                if (!grid) grid = sources_.gridFor(symbol, day, *archive.catalog, stop);
+                auto raw = scan(sources_, symbol, hour, *grid, *archive.catalog, *state, stop, {}, false, false);
+                if (!raw.sealed) continue;
+                cache.scanned[hour] = std::move(*raw.source);
+                state->hours[hour] = std::move(raw.evidence);
+                if (options_.afterBoundsHourForTest) options_.afterBoundsHourForTest(symbol, hour);
+            } catch (const Cancelled&) { throw; }
+              catch (const std::exception& e) {
+                check(stop);
+                // buildDay owns the per-hour failure counter and retry policy.
+                if (existing) cache.dirty.insert(day);
+                sLog_Probe("flow.bounds", "instrument=" << id << " hour=" << hour << " error=" << e.what());
+            }
+        }
+    }
+    check(stop);
+    state->resolve(symbol);
+    for (auto& [hour, plan] : state->plans) {
+        const auto old = cache.saved.find(hour);
+        if (old != cache.saved.end() && old->second.plan.payload == plan.payload && old->second.plan.fillRejected) {
+            plan.fillRejected = old->second.plan.fillRejected;
+            plan.rejectedMinutes = old->second.plan.rejectedMinutes;
+            plan.losses |= plan.rejectedMinutes;
+            plan.seal(state->hours.at(hour));
+        }
+        if (old == cache.saved.end() || old->second.plan.identity != plan.identity)
+            cache.dirty.insert(hour / DayMs * DayMs);
+    }
+    for (const auto& [hour, _] : cache.saved)
+        if (!state->hours.contains(hour)) cache.dirty.insert(hour / DayMs * DayMs);
+    if (state->catalog != (cache.state ? cache.state->catalog : nullptr) && !root.empty() &&
+        inventory != fill::inventory(root, symbol)) throw std::runtime_error("trade-fill changed during bounds pass");
+    const auto previous = sources_.admission(symbol);
+    if (previous) {
+        const bool revised = previous->plans != state->plans || previous->catalog->pins != state->catalog->pins;
+        state->revision = previous->revision + revised;
+        if (!state->revision) throw std::overflow_error("flow second revision exhausted");
+    }
+    cache.inventory = std::move(inventory);
+    cache.state = state;
+    sources_.setAdmission(symbol, state);
+    {
+        std::lock_guard lock(mutex_);
+        auto& i = instruments_.at(id);
+        for (auto& [day, d] : i.days) {
+            d.admissionChanged = cache.dirty.contains(day);
+            if (d.admissionChanged && d.hours && !d.invalid) {
+                d.invalid = true;
+                ++d.indexRevision;
+                changed(id, day);
+            }
+        }
+    }
+    if (options_.afterBoundsForTest) options_.afterBoundsForTest(symbol);
+}
+void FlowChunkStore::verifyBounds(const std::string& id, int64_t day, const FlowStore::Archive& archive,
+                                  std::stop_token stop) {
+    const auto symbol = symbolOf(id);
+    const auto& cache = *admissions_.at(id);
+    const auto& root = sources_.options().tradeFillRoot;
+    if (!root.empty() && cache.inventory != fill::inventory(root, symbol))
+        throw std::runtime_error("trade-fill changed during chunk build");
+    std::set<int64_t> neighbours;
+    const auto& state = *cache.state;
+    for (auto it = state.plans.lower_bound(day); it != state.plans.end() && it->first < day + DayMs; ++it) {
+        for (const auto& bound : {it->second.before, it->second.after}) {
+            if (!bound || bound->ms / DayMs * DayMs == day) continue;
+            neighbours.insert(bound->ms / Hour * Hour);
+        }
+    }
+    std::set<int64_t> checkedDays;
+    for (auto hour : neighbours) {
+        check(stop);
+        const auto other = hour / DayMs * DayMs;
+        if (checkedDays.insert(other).second && cache.documents.contains(other) && !cache.dirty.contains(other)) {
+            const auto raw = bytes(checked(gapPath(id, other)));
+            if (std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) != cache.documents.at(other))
+                throw std::runtime_error("neighbour idgaps changed during chunk build");
+        }
+        const auto saved = cache.scanned.find(hour);
+        std::optional<SourceCheck> source;
+        if (saved != cache.scanned.end()) source = saved->second;
+        else {
+            std::lock_guard lock(mutex_);
+            source = instruments_.at(id).days.at(other).sources[(hour - other) / Hour];
+        }
+        if (!source || source->stamp != sources_.archiveStamp(symbol, *archive.catalog, source->cursor, source->last, stop)) {
+            const auto current = locateHour(symbol, hour, *archive.catalog, stop);
+            if (!current || current->prefix != state.hours.at(hour).prefix)
+                throw std::runtime_error("neighbour RAWL2 changed during chunk build");
+        }
+    }
 }
 void FlowChunkStore::finishPending(const std::string &id, int64_t day) {
     chunks::EpochState next;
@@ -692,64 +1077,109 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     file.instrument = id; file.dayStartMs = day; file.grid = gridOf(grid);
     file.sealWindowMs = options_.rules.sealWindowMs; file.ruleVersion = options_.rules.builderVersion;
     { std::lock_guard lock(mutex_); file.ruleIdentity = instruments_.at(id).state.ruleIdentity; }
-    // Recompute header counters along with every canonical hour; there are no
-    // per-hour counters on disk to recover incrementally after a restart.
+    auto& cache = *admissions_.at(id);
+    const auto& state = *cache.state;
+    admission::DayIndex published;
     std::array<std::optional<SourceCheck>, 24> dependencies;
-    { std::lock_guard lock(mutex_); dependencies = instruments_.at(id).days[day].sources; }
+    bool admissionChanged;
+    {
+        std::lock_guard lock(mutex_);
+        const auto& d = instruments_.at(id).days.at(day);
+        dependencies = d.sources;
+        admissionChanged = d.admissionChanged;
+    }
     uint64_t built = 0, newlySealed = 0, newlyLate = 0, newlyRegressions = 0;
     uint32_t badHours = 0;
     bool changed = old && old->grid != file.grid;
-    bool reuse = old && !fileSuspect && !changed && old->ruleIdentity == file.ruleIdentity;
-    if (reuse) for (int h = 0; h < 24; ++h) if (old->sections[h].sealed) {
-        try {
-        const auto hour = day + h * Hour;
-        auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop);
-        const auto state = sources_.sourceState(symbol, hour, hour + Hour, true,
-            std::max<int64_t>(Minute, options_.rules.sealWindowMs));
-        if (dependencies[h] && !dependencies[h]->boundaryVerified) {
-            if (!validateCachedBoundaries(*archive.catalog, *dependencies[h], stop)) dependencies[h].reset();
-            else dependencies[h]->boundaryVerified = true;
-        }
-        if (!dependencies[h] || !cursor || dependencies[h]->cursor != *cursor ||
-            dependencies[h]->source != state ||
-            sources_.archiveStamp(symbol, *archive.catalog, *cursor, dependencies[h]->last, stop) != dependencies[h]->stamp) {
-            dependencies[h] = locateHour(symbol, hour, *archive.catalog, stop, !dependencies[h]);
-        } else dependencies[h]->witness = std::move(witness);
-        if (!dependencies[h] || dependencies[h]->prefix != old->sections[h].sourcePrefix) { reuse = false; break; }
-        } catch (const Cancelled &) { throw; }
-          catch (const std::exception &) { reuse = false; break; }
-    }
-    if (reuse) {
-        file.lateTrades = old->lateTrades;
-        file.rejectedTrades = old->rejectedTrades;
-        file.regressions = old->regressions;
-    } else dependencies = {};
+    const bool compatible = old && (!fileSuspect || admissionChanged) && !changed &&
+                            old->ruleIdentity == file.ruleIdentity;
     for (int h = 0; h < 24; ++h) {
         check(stop);
         const auto hour = day + h * Hour;
-        if (reuse && old->sections[h].sealed) { file.sections[h] = old->sections[h]; ++built; continue; }
-        HourResult scan;
-        try { scan = buildHour(symbol, hour, grid, *archive.catalog, stop); }
-        catch (const HourUnavailable &e) {
+        const auto prior = cache.saved.find(hour);
+        const bool had = old && old->sections[h].sealed;
+        const auto raw = state.hours.find(hour);
+        HourResult resultHour;
+        try {
+            if (raw == state.hours.end()) {
+                if (had) changed = true;
+                if (!sealReached(hour + Hour + state.sealWindowMs, *archive.catalog, stop)) continue;
+                throw HourUnavailable("no validated flow bounds");
+            }
+            const auto& e = raw->second;
+            auto plan = state.plans.at(hour);
+            bool reuse = compatible && had && prior != cache.saved.end() &&
+                prior->second.plan.identity == old->sections[h].sourcePrefix &&
+                prior->second.plan.payload == plan.payload && !cache.scanned.contains(hour);
+            auto& dep = dependencies[h];
+            if (reuse) {
+                try {
+                    auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {}, dep);
+                    if (dep && !dep->boundaryVerified) {
+                        if (!validateCachedBoundaries(*archive.catalog, *dep, stop)) dep.reset();
+                        else dep->boundaryVerified = true;
+                    }
+                    if (!dep || !cursor || dep->cursor != *cursor ||
+                        dep->source != sources_.sourceState(symbol, hour, hour + Hour, true,
+                                                          std::max<int64_t>(Minute, state.sealWindowMs)) ||
+                        sources_.archiveStamp(symbol, *archive.catalog, *cursor, dep->last, stop) != dep->stamp)
+                        dep = locateHour(symbol, hour, *archive.catalog, stop, !dep);
+                    else dep->witness = std::move(witness);
+                    reuse = dep && dep->prefix == e.prefix;
+                } catch (const std::exception&) { check(stop); reuse = false; }
+            }
+            if (reuse) {
+                auto& section = file.sections[h];
+                section = old->sections[h];
+                if (section.sourcePrefix != plan.identity) {
+                    auto data = chunks::toData(chunks::decode(section.payload, Minute, hour, 60, false,
+                                                               uint64_t{1} << section.stepExponent));
+                    data.coverage = runs(plan);
+                    section.payload = chunks::encode(data, false, &section.summaryLength);
+                    section.sourcePrefix = plan.identity;
+                    changed = true;
+                    if (options_.afterStatusHourForTest) options_.afterStatusHourForTest(symbol, hour);
+                }
+                dep->seal = plan.identity;
+                file.lateTrades += e.late;
+                file.rejectedTrades += e.rejected + plan.fillRejected;
+                file.regressions += e.regressions;
+                published.emplace(hour, admission::Saved{e, std::move(plan)});
+                ++built;
+                continue;
+            }
+            resultHour = buildHour(symbol, hour, grid, *archive.catalog, stop);
+            if (!resultHour.section.sealed) throw HourUnavailable("flow hour lost seal during replay");
+            if (resultHour.rejected > e.rejected) {
+                plan.fillRejected = resultHour.rejected - e.rejected;
+                const auto data = chunks::decode(resultHour.section.payload, Minute, hour, 60, false,
+                                                  uint64_t{1} << resultHour.section.stepExponent);
+                for (const auto& r : data.coverage) if (r.status == chunks::Status::Partial)
+                    for (auto m = r.fromSlot; m < r.toSlot; ++m)
+                        if (plan.status(m) == chunks::Status::Complete) plan.rejectedMinutes |= uint64_t{1} << m;
+                plan.losses |= plan.rejectedMinutes;
+                plan.seal(e);
+                resultHour.section.sourcePrefix = resultHour.source->seal = plan.identity;
+            }
+            published.emplace(hour, admission::Saved{e, std::move(plan)});
+            if (options_.afterReplayHourForTest) options_.afterReplayHourForTest(symbol, hour);
+        } catch (const HourUnavailable& e) {
             ++result.failed;
-            if (auto *counter = instruments_.at(id).failures) counter->inc();
+            if (auto* counter = instruments_.at(id).failures) counter->inc();
             sLog_Warning("Flow chunk hour unavailable instrument=" << id << " hour=" << hour << " error=" << e.what());
             badHours |= 1u << h;
-            if (old && old->sections[h].sealed) changed = true;
+            if (had) changed = true;
             continue;
         }
-        if (!scan.section.sealed) {
-            if (old && old->sections[h].sealed) changed = true;
-            continue;
-        }
-        if (old && old->sections[h].sealed && (old->sections[h].sourcePrefix != scan.section.sourcePrefix ||
-            (old->ruleIdentity == file.ruleIdentity && old->sections[h] != scan.section))) changed = true;
-        dependencies[h] = scan.source;
-        file.sections[h] = std::move(scan.section);
-        file.lateTrades += scan.late; file.rejectedTrades += scan.rejected; file.regressions += scan.regressions;
+        if (had && old->sections[h] != resultHour.section) changed = true;
+        dependencies[h] = resultHour.source;
+        file.sections[h] = std::move(resultHour.section);
+        file.lateTrades += resultHour.late;
+        file.rejectedTrades += resultHour.rejected;
+        file.regressions += resultHour.regressions;
         ++built;
-        if (!old || !old->sections[h].sealed) {
-            ++newlySealed; newlyLate += scan.late; newlyRegressions += scan.regressions;
+        if (!had) {
+            ++newlySealed; newlyLate += resultHour.late; newlyRegressions += resultHour.regressions;
         }
     }
     check(stop);
@@ -779,12 +1209,26 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
             continue;
         }
         auto located = locateHour(symbol, hour, *after.catalog, stop);
-        if (!located || located->prefix != file.sections[h].sourcePrefix)
+        if (!located || located->prefix != dependencies[h]->prefix)
             throw std::runtime_error("RAWL2 changed during chunk build");
         if (located->stamp != dependencies[h]->stamp)
             throw std::runtime_error("RAWL2 source identity changed during chunk build");
     }
+    verifyBounds(id, day, after, stop);
+    check(stop);
+    const auto document = admission::encodeDay(symbol, day, file.ruleIdentity, published);
+    const auto path = checked(gapPath(id, day));
+    bool identical = false;
+    try {
+        const auto raw = bytes(path);
+        identical = std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) == document;
+    } catch (const std::exception&) {}
+    if (!identical) write(path, {document.begin(), document.end()});
     if (!old || *old != file) write(filePath(id, day), chunks::encodeDayFile(file));
+    cache.saved.erase(cache.saved.lower_bound(day), cache.saved.lower_bound(day + DayMs));
+    cache.saved.insert(published.begin(), published.end());
+    cache.documents[day] = document;
+    cache.dirty.erase(day);
     try { saveLocators(id, file, dependencies); }
     catch (const std::exception &e) {
         sLog_Warning("Flow chunk locator cache unavailable instrument=" << id << " day=" << day << " error=" << e.what());
@@ -812,7 +1256,7 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
     const auto symbol = symbolOf(id);
     auto file = load(id, day);
     if (!file) return false;
-    bool upgraded = false;
+    bool upgraded = admissions_.at(id)->upgraded.contains(day);
     int firstMissing = -1;
     for (int h = 0; h < 24; ++h) {
         check(stop);
@@ -836,7 +1280,9 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
             // records without feeding trades, then compare the canonical
             // prefix with the durable table entry.
             auto located = locateHour(symbol, hour, *archive.catalog, stop, !saved.sources[h]);
-            if (!located || located->prefix != file->sections[h].sourcePrefix) return false;
+            if (!located || !admissions_.at(id)->saved.contains(hour) ||
+                located->prefix != admissions_.at(id)->saved.at(hour).evidence.prefix) return false;
+            located->seal = file->sections[h].sourcePrefix;
             saved.sources[h] = std::move(located);
             upgraded = true;
         } else saved.sources[h]->witness = std::move(witness);
@@ -886,6 +1332,23 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
           const auto oldest = archive.days.empty() ? INT64_MAX : archive.days.front();
           if (i.oldestSourceDay != oldest) { i.oldestSourceDay = oldest; changed("coinbase:" + symbol, {}); }
       }
+    }
+    for (auto it = archives.begin(); it != archives.end();) {
+        const auto id = "coinbase:" + it->first;
+        try {
+            prepareBounds(id, it->second, stop);
+            ++it;
+        } catch (const Cancelled&) { result.stopped = true; return result; }
+          catch (const std::exception& e) {
+            if (stop.stop_requested()) { result.stopped = true; return result; }
+            ++result.failed;
+            sLog_Error("Flow bounds unavailable instrument=" << id << " error=" << e.what());
+            std::lock_guard lock(mutex_);
+            for (auto& [day, d] : instruments_.at(id).days) if (d.hours && !d.invalid) {
+                d.invalid = true; ++d.indexRevision; changed(id, day);
+            }
+            it = archives.erase(it);
+        }
     }
     const auto checkedArchives = archives; // later priority refreshes cannot certify earlier day checks
     using Attempt = std::tuple<std::string, int64_t, uint64_t>;
@@ -1015,7 +1478,12 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
                     lastPriorityCheck = options_.schedulerNow();
                     for (auto &[freshSymbol, known] : archives) {
                         check(stop);
-                        try { known = sharedArchive(freshSymbol, stop); }
+                        try {
+                            auto fresh = sharedArchive(freshSymbol, stop);
+                            if (fresh.generation != known.generation)
+                                prepareBounds("coinbase:" + freshSymbol, fresh, stop);
+                            known = std::move(fresh);
+                        }
                         catch (const std::exception &e) {
                             ++result.failed;
                             incomplete.insert("coinbase:" + freshSymbol);
@@ -1049,7 +1517,7 @@ FlowStore::PassResult FlowChunkStore::rebuildDay(const std::string &id, int64_t 
     const auto archive = sharedArchive(symbolOf(id), stop);
     initializeInstrument(id, archive);
     FlowStore::PassResult result;
-    try { buildDay(id, day, archive, stop, result); }
+    try { prepareBounds(id, archive, stop); buildDay(id, day, archive, stop, result); }
     catch (const Cancelled &) { result.stopped = true; }
     return result;
 }

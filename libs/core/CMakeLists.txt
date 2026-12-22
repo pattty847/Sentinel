@@ -24,6 +24,9 @@ add_library(sentinel_core
     flow/FlowBar.hpp
     flow/FlowBarBuilder.hpp
     flow/FlowBarBuilder.cpp
+    flow/FlowAdmission.hpp
+    flow/FlowAdmission.cpp
+    flow/FlowAdmissionIndex.cpp
     flow/TradeFill.hpp
     flow/TradeFillInternal.hpp
     flow/TradeFill.cpp

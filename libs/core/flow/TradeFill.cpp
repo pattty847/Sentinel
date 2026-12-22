@@ -9,6 +9,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 namespace sentinel::flow::fill {
 namespace fs = std::filesystem;
@@ -235,6 +238,45 @@ void publish(const fs::path& root, Source source, const Evidence& data, Index& i
 }
 } // namespace detail
 
+Inventory inventory(const fs::path& root, const std::string& product) {
+    using namespace detail;
+    validateInstrumentId(product, Venue::Coinbase);
+    require(root.is_absolute() && root != root.root_path(), "provide an absolute trade-fill directory");
+    const auto dir = root / "coinbase" / product;
+    for (const auto& path : {root, root / "coinbase", dir}) {
+        const auto status = fs::symlink_status(path);
+        if (!fs::exists(status)) return {};
+        require(fs::is_directory(status), "invalid trade-fill directory");
+    }
+    Inventory result;
+    for (const auto& item : fs::directory_iterator(dir)) {
+        const auto name = item.path().filename().string();
+        if (!filename(name, ".manifest.json") && !filename(name, ".jsonl")) continue;
+        int64_t changed = 0, ns = 0;
+#if defined(__APPLE__) || defined(__linux__)
+        struct stat st{};
+        require(::lstat(item.path().c_str(), &st) == 0, "trade-fill stat failed");
+#if defined(__APPLE__)
+        changed = st.st_ctimespec.tv_sec; ns = st.st_ctimespec.tv_nsec;
+#else
+        changed = st.st_ctim.tv_sec; ns = st.st_ctim.tv_nsec;
+#endif
+#endif
+        if (fs::is_regular_file(item.symlink_status()))
+            result[name] = {item.file_size(), item.last_write_time(), changed, ns};
+        else result[name] = {UINTMAX_MAX, {}, changed, ns};
+    }
+    return result;
+}
+void verifyPin(const fs::path& root, const Pin& pin, Source source) {
+    using namespace detail;
+    validateInstrumentId(pin.product, Venue::Coinbase);
+    const auto dir = root / "coinbase" / pin.product;
+    const auto file = load(dir, source, pin.product, {pin.a, pin.b, pin.revision});
+    require(file.pin == pin, "pinned manifest changed");
+    proveFirst(dir, source, file.evidence);
+}
+
 Index read(const fs::path& root, const std::string& product, std::span<const Pin> required, Source source) try {
     using namespace detail;
     validateInstrumentId(product, Venue::Coinbase);
@@ -270,9 +312,7 @@ Index read(const fs::path& root, const std::string& product, std::span<const Pin
     for (const auto& pin : required) {
         if (std::find(index.pins.begin(), index.pins.end(), pin) != index.pins.end()) continue;
         require(pin.product == product, "pinned product mismatch");
-        const auto file = load(dir, source, product, {pin.a, pin.b, pin.revision});
-        require(file.pin == pin, "pinned manifest changed");
-        proveFirst(dir, source, file.evidence);
+        verifyPin(root, pin, source);
     }
     return index;
 } catch (const std::exception& e) {

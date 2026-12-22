@@ -81,6 +81,11 @@ enum class Source { Exchange, Fixture };
 // even when a different valid revision is available.
 Index read(const std::filesystem::path& root, const std::string& product,
            std::span<const Pin> required = {}, Source source = Source::Exchange);
+// Immutable inputs: cheap directory/file witnesses for an already validated
+// snapshot. A change always goes back through read and pin validation.
+using Inventory = std::map<std::string, std::tuple<uintmax_t, std::filesystem::file_time_type, int64_t, int64_t>>;
+Inventory inventory(const std::filesystem::path& root, const std::string& product);
+void verifyPin(const std::filesystem::path&, const Pin&, Source);
 
 struct Result {
     Gap gap;

@@ -128,7 +128,9 @@ FlowBarBuilder::FlowBarBuilder(int64_t timeframeMs, double nativeTick,
     if (rowTickUnits_ <= 0 || std::abs(double(rowTickUnits_) - nativeTick * priceScale) > 1e-6)
         throw std::invalid_argument("unrepresentable flow row tick");
 }
-FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t) {
+FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t) { return add(t, true); }
+FlowBarBuilder::AddResult FlowBarBuilder::validate(const Trade& t) { return add(t, false); }
+FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t, bool retain) {
     const auto start = recording::floorDiv(t.exchangeMs, timeframeMs_) * timeframeMs_;
     if (start < droppedBefore_) {
         ++rejectedCount_; ++droppedRejectCount_; return AddResult::Rejected;
@@ -151,12 +153,13 @@ FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t) {
         ++rejectedCount_; return AddResult::Rejected;
     }
     auto& bucket = buckets_[start];
+    bucket.minRow = minRow; bucket.maxRow = maxRow;
+    bucket.baseTotal += *base; bucket.quoteTotal += *quote;
+    if (!retain) return AddResult::Accepted;
     AcceptedTrade accepted{t, *price, *base, *quote, row};
     const auto place = std::upper_bound(bucket.trades.begin(), bucket.trades.end(), accepted,
         [](const AcceptedTrade& a, const AcceptedTrade& b) { return tradeLess(a.trade, b.trade); });
     bucket.trades.insert(place, std::move(accepted));
-    bucket.minRow = minRow; bucket.maxRow = maxRow;
-    bucket.baseTotal += *base; bucket.quoteTotal += *quote;
     bucket.dirty = true;
     if (sealed) ++bucket.revision;
     if (!t.id.empty()) {

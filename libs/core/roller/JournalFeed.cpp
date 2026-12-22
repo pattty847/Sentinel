@@ -103,6 +103,18 @@ std::optional<uint64_t> numericTradeId(const std::string& id) {
     if (result.ec != std::errc{} || result.ptr != id.data() + id.size()) return {};
     return value;
 }
+uint32_t subMsNs(std::string_view utc) {
+    if (utc.size() < 20 || utc.back() != 'Z') return UINT32_MAX;
+    if (utc.size() == 20) return 0;
+    if (utc[19] != '.' || utc.size() < 22 || utc.size() > 30) return UINT32_MAX;
+    uint32_t fraction = 0;
+    for (size_t i = 20; i < 29; ++i) {
+        const char ch = i + 1 < utc.size() ? utc[i] : '0';
+        if (ch < '0' || ch > '9') return UINT32_MAX;
+        fraction = fraction * 10 + (ch - '0');
+    }
+    return fraction % 1'000'000;
+}
 }
 // Coinbase market_trades resends trades and lists each frame's trades newest-first.
 // Every raw-trade reader must dedupe by a bounded trade_id window and sort each
@@ -120,6 +132,7 @@ void JournalFeed::collectTrades(const nlohmann::json& j, int64_t local) {
             auto trade = MessageDispatcher::parseTrade(raw,
                 std::chrono::system_clock::time_point(std::chrono::milliseconds(local)));
             if (trade.product_id != product_) continue;
+            if (raw.contains("time")) trade.subMsNs = subMsNs(raw.at("time").get_ref<const std::string&>());
             const auto id = numericTradeId(trade.trade_id);
             frameTrades_.push_back({std::move(trade), id, frameTrades_.size()});
         }
@@ -205,12 +218,13 @@ void JournalFeed::applyCoinbase(const JournalRecord& input, int64_t local) {
             } else if (channel == "market_trades" && onTrade) {
                 for (auto& pending : frameTrades_) {
                     auto& trade = pending.trade;
-                    if (!pending.fresh || !onTrade) continue;
+                    auto& deliver = pending.fresh ? onTrade : onDuplicateTrade;
+                    if (!deliver) continue;
                     // Coinbase market_trades reports the resting maker. Like the
                     // engine boundary, deliver the initiating aggressor side.
                     if (trade.side == AggressorSide::Buy) trade.side = AggressorSide::Sell;
                     else if (trade.side == AggressorSide::Sell) trade.side = AggressorSide::Buy;
-                    try { onTrade(trade); }
+                    try { deliver(trade); }
                     catch (const std::exception& error) { throw std::logic_error(error.what()); }
                 }
             }

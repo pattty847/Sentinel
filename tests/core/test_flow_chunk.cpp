@@ -672,9 +672,11 @@ TEST(FlowChunkTests, UnsealedDayPreventsEncodingAssembly) {
 }
 
 TEST(FlowEpoch, CanonicalIdentityGoldenValues) {
-    EXPECT_EQ(codec::ruleIdentity({}), 0x10ef59ab811d3c59ULL);
+    EXPECT_EQ(codec::ruleIdentity({}), 0xf266360179a0064aULL);
+    auto legacy = codec::RuleValues{}; legacy.builderVersion = 1;
+    EXPECT_EQ(codec::ruleIdentity(legacy), 0x10ef59ab811d3c59ULL);
     auto oldWindow = codec::RuleValues{}; oldWindow.sealWindowMs = 15000;
-    EXPECT_EQ(codec::ruleIdentity(oldWindow), 0x04d7071dacc696c0ULL);
+    EXPECT_EQ(codec::ruleIdentity(oldWindow), 0xcc50104207afe71bULL);
     EXPECT_EQ(codec::epochOf("flow:coinbase:BTC-USD", {123, 456, {}}), 0xfc34a40d870ac149ULL);
     const auto bytes = codec::encodeEpochFile({123, 456, {}});
     EXPECT_EQ(bytes.size(), 24u);

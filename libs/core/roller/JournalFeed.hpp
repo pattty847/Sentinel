@@ -32,6 +32,9 @@ public:
     std::function<void(int64_t, const std::string&)> onInvalid;
     // Aggressor side (Coinbase's maker side flipped once, here).
     std::function<void(const Trade&)> onTrade;
+    // Same accepted Coinbase frame and aggressor convention, before a
+    // duplicate would be discarded. Never delivered to ordinary consumers.
+    std::function<void(const Trade&)> onDuplicateTrade;
     std::function<void(bool)> onConnection;
     std::function<void(int64_t)> onTick;
     // A capture connection change: a journal boundary (new run or connection

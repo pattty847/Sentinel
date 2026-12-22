@@ -23,6 +23,8 @@ struct Trade {
     AggressorSide side;
     double price;
     double size;
+    // Journal-only evidence. system_clock may round to microseconds.
+    uint32_t subMsNs = UINT32_MAX;
 };
 
 struct OrderBookLevel {

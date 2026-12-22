@@ -298,7 +298,7 @@ sentinel_test_resources(TradingSnapshotWireTests TARGET test_trading_snapshot_wi
 set_tests_properties(TradingSnapshotWireTests PROPERTIES LABELS "servermodel;trading" TIMEOUT 60)
 add_dependencies(servermodel_tests test_trading_snapshot_wire)
 
-add_executable(test_flow_chunk_store test_flow_chunk_store.cpp)
+add_executable(test_flow_chunk_store test_flow_chunk_store.cpp test_flow_admission.cpp)
 target_include_directories(test_flow_chunk_store PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_flow_chunk_store PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
 add_test(NAME FlowChunkStoreTests COMMAND test_flow_chunk_store)
