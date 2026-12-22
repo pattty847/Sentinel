@@ -457,6 +457,7 @@ protected:
     bool wait(size_t n, bool json=false) {
         std::unique_lock lock(mutex); return cv.wait_for(lock,5s,[&] { return (json?text.size():binary.size())>=n; });
     }
+    void checkRepublishRetry(bool addRightWitness);
 };
 TEST_F(FlowChunkWire, EmptyChunkAndTradeRepliesPreserveFrames) {
     FlowChunkWireTest::on(*session, [](auto& s) { FlowChunkWireTest::emptyReplies(s); });
@@ -577,21 +578,37 @@ TEST_F(FlowChunkWire, EpochChangeAfterHistoryBuildRetriesCurrentReply) {
     EXPECT_EQ(std::get<wire::Frame>(binary[0].frame).epoch, store->epoch(Id));
     FlowChunkWireTest::request(*session,request(2)); ASSERT_TRUE(wait(2)); EXPECT_EQ(binary[1].requestId,2u);
 }
-TEST_F(FlowChunkWire, SameEpochRepublishAfterHistoryBuildRetriesCurrentReply) {
+void FlowChunkWire::checkRepublishRetry(bool addRightWitness) {
     std::promise<void> entered, release; auto gate=release.get_future().share(); std::atomic<bool> once=false;
     FlowChunkWireTest::after(*server,[&](const auto&) { if(!once.exchange(true)) { entered.set_value(); gate.wait(); } });
     auto cleanup=qScopeGuard([&] { release.set_value(); FlowChunkWireTest::drain(*server,*session); });
     const auto epoch=store->epoch(Id);
+    const auto original=store->stamp(Id,Minute,Epoch);
+    ASSERT_TRUE(original);
     FlowChunkWireTest::request(*session,request(1));
     ASSERT_EQ(entered.get_future().wait_for(5s),std::future_status::ready);
     Journal later(raw); later.snapshot(Hour+20000);
-    later.trades(Hour+21000,{trade(Hour+100,"2",100001)});
+    // An empty sealed hour republishes the day without revising prior coverage.
+    // A trade here also proves the earlier hour's previously open right edge.
+    if (addRightWitness) later.trades(Hour+21000,{trade(Hour+100,"2",100001)});
     later.heartbeat(2*Hour+15000); later.close();
-    ASSERT_EQ(store->runPass().failed,0u); ASSERT_EQ(store->epoch(Id),epoch);
+    ASSERT_EQ(store->runPass().failed,0u);
+    const auto current=store->stamp(Id,Minute,Epoch);
+    ASSERT_TRUE(current);
+    ASSERT_NE(current,original);
+    ASSERT_EQ(store->epoch(Id)!=epoch,addRightWitness);
+    readThread={}; // Identical bytes in the same epoch must still be re-read.
     cleanup.dismiss(); release.set_value(); ASSERT_TRUE(wait(1));
+    EXPECT_NE(readThread,std::thread::id{});
     EXPECT_EQ(binary[0].requestId,1u);
     EXPECT_EQ(std::get<wire::Frame>(binary[0].frame).kind,wire::Kind::Chunk);
-    EXPECT_EQ(std::get<wire::Frame>(binary[0].frame).epoch,epoch);
+    EXPECT_EQ(std::get<wire::Frame>(binary[0].frame).epoch,store->epoch(Id));
+}
+TEST_F(FlowChunkWire, SameEpochRepublishAfterHistoryBuildRetriesCurrentReply) {
+    checkRepublishRetry(false);
+}
+TEST_F(FlowChunkWire, NewRightWitnessAfterHistoryBuildRetriesAtChangedEpoch) {
+    checkRepublishRetry(true);
 }
 TEST_F(FlowChunkWire, FencedInFlightStartReceivesUnavailable) {
     std::promise<void> served, releaseServe, fenced, releaseFence;
