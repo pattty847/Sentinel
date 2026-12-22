@@ -308,6 +308,26 @@ TEST_F(FlowAdmission, OpenGapCoversBothSidesOfMidnight) {
     EXPECT_EQ(status(Day), Status::Partial);
     EXPECT_EQ(status(Day + Minute), Status::Partial);
 }
+TEST_F(FlowAdmission, CachedSecondTapeRefusesChangedRawSourceUntilRevalidated) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(Minute, {print(Minute, 11)});
+    j.trades(2 * Minute, {print(2 * Minute, 12)});
+    j.heartbeat(Hour + W); j.close();
+    size_t records = 0;
+    src.afterRecordForTest = [&](std::stop_token) { ++records; };
+    pass();
+    auto replay = [&] { return store->buildWindow(Product, Epoch + Minute, Epoch + Minute + 1000); };
+    ASSERT_EQ(replay().bars.size(), 1u);
+    const auto scanned = records;
+    EXPECT_EQ(replay().bars.size(), 1u);
+    EXPECT_LE(records, scanned + 1); // optional grid snapshot, never the hour's trades
+    const auto path = raw / Product / "2027" / "01" / "01" / "01.rawl2";
+    ASSERT_TRUE(fs::is_regular_file(path));
+    fs::resize_file(path, fs::file_size(path) / 2);
+    EXPECT_THROW(replay(), std::runtime_error);
+}
 TEST_F(FlowAdmission, LateOnlyRestoresSingleMinuteAndRefetchesSeconds) {
     Journal j(raw);
     j.snapshot(0);
@@ -511,11 +531,15 @@ TEST_F(FlowAdmission, DamagedRequiredSecondRevisionCannotFallBackOrRefetch) {
     pass();
     ASSERT_EQ(status(Minute), Status::Complete);
     std::ofstream(fills / "coinbase" / Product / "10-12.r2.jsonl", std::ios::app) << "damage";
+    std::ofstream(worker->filePath(Id, Epoch).string() + ".loc", std::ios::app) << "damage";
     restart(); worker->initialize();
     EXPECT_FALSE(worker->read(Id, Minute, Epoch));
     pass();
     EXPECT_EQ(status(Minute), Status::Partial);
     EXPECT_TRUE(jobs.empty());
+    auto index = worker->filePath(Id, Epoch);
+    index.replace_extension(".idgaps.json");
+    std::ofstream(index, std::ios::app) << "damage";
     restart(); pass();
     EXPECT_EQ(status(Minute), Status::Partial);
     EXPECT_TRUE(jobs.empty());
@@ -532,14 +556,37 @@ TEST_F(FlowAdmission, NewInputDuringReplayIsFencedBeforePublication) {
         if (hour == Epoch && !std::exchange(added, true))
             EXPECT_EQ(fillGap(100, Minute, 2 * Minute).filled, 1u);
     };
-    opt.damageRetry = std::chrono::milliseconds(0);
     restart();
     EXPECT_GT(worker->runPass().failed, 0u);
     ASSERT_TRUE(added);
     EXPECT_FALSE(worker->read(Id, Minute, Epoch));
+    EXPECT_THROW(store->buildWindow(Product, Epoch + Minute, Epoch + Minute + 1000), std::runtime_error);
     pass();
     EXPECT_EQ(status(Minute), Status::Complete);
     EXPECT_EQ(evidence().admitted.size(), 3u);
+}
+
+TEST_F(FlowAdmission, NewInputDuringOtherwiseUnchangedPassFencesSecondHistory) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(2 * Minute, {print(2 * Minute, 12)});
+    j.heartbeat(Hour + W); j.close();
+    bool insert = false;
+    opt.afterBoundsForTest = [&](const auto&) {
+        if (std::exchange(insert, false)) EXPECT_EQ(fillGap(100, Minute, 2 * Minute).filled, 1u);
+    };
+    pass();
+    const auto before = store->secondRevision(Product);
+    ASSERT_EQ(status(Minute), Status::Partial);
+    insert = true;
+    EXPECT_GT(worker->runPass().failed, 0u);
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch));
+    EXPECT_FALSE(store->ifSecondCurrent(Product, before, [] {}));
+    EXPECT_THROW(store->buildWindow(Product, Epoch + Minute, Epoch + Minute + 1000), std::runtime_error);
+    pass();
+    EXPECT_EQ(status(Minute), Status::Complete);
+    EXPECT_GT(store->secondRevision(Product), before);
 }
 
 TEST_F(FlowAdmission, NewFillOnlyReplaysItsDependentHour) {

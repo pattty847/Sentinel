@@ -5,6 +5,7 @@
 #include "FlowChunk.hpp"
 #include "FlowScales.hpp"
 #include "TradeFill.hpp"
+#include <nlohmann/json_fwd.hpp>
 #include <set>
 #include <unordered_map>
 
@@ -110,6 +111,10 @@ struct Saved {
     Plan plan;
 };
 using DayIndex = std::map<int64_t, Saved>;
+// Only the disposable locator uses this duplicate proof. A damaged idgaps
+// document must not allow forgetting a pin and asking for a replacement.
+nlohmann::json locatorPins(const DayIndex&, int64_t day);
+std::vector<Pin> readLocatorPins(const std::string& symbol, const nlohmann::json&);
 std::string encodeDay(const std::string& symbol, int64_t day, uint64_t rule, const DayIndex&);
 DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::span<const uint8_t>);
 } // namespace sentinel::flow::admission

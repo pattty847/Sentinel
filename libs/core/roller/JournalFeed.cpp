@@ -105,6 +105,11 @@ std::optional<uint64_t> numericTradeId(const std::string& id) {
 }
 uint32_t subMsNs(std::string_view utc) {
     if (utc.size() < 20 || utc.back() != 'Z') return UINT32_MAX;
+    constexpr std::string_view pattern = "0000-00-00T00:00:00";
+    for (size_t i = 0; i < pattern.size(); ++i) {
+        if (pattern[i] == '0' ? (utc[i] < '0' || utc[i] > '9') : utc[i] != pattern[i])
+            return UINT32_MAX;
+    }
     if (utc.size() == 20) return 0;
     if (utc[19] != '.' || utc.size() < 22 || utc.size() > 30) return UINT32_MAX;
     uint32_t fraction = 0;

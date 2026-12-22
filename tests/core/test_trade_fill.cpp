@@ -454,7 +454,9 @@ TEST_F(TradeFill, BackgroundServiceAdmitsNewWorkDuringRetryAndJoinsOnStop) {
     const auto first = gap();
     service.submit(std::span(&first, 1));
     ASSERT_EQ(retry.wait_for(3s), std::future_status::ready);
-    const std::array later{gap(100, 104), first, gap(100, 104)};
+    auto inverted = gap(100, 104);
+    inverted.a.ms = inverted.b.ms + 1001;
+    const std::array later{inverted, gap(100, 104), first, gap(100, 104)};
     service.submit(later);
     ASSERT_EQ(published.wait_for(3s), std::future_status::ready);
     service.stop();

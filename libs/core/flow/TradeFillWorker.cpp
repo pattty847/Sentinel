@@ -330,6 +330,13 @@ void Service::submit(std::span<const Gap> gaps) {
     std::erase_if(seen, [&](const auto& item) { return item.second <= now; });
     for (const auto& gap : gaps) {
         if (seen.size() >= 16'384 || impl_->pending.size() >= 16'384) break;
+        try { detail::check(gap); }
+        catch (const std::exception&) {
+            // The worker reports this invalid candidate. It cannot reserve
+            // the key for an hour and suppress a subsequent valid one.
+            impl_->pending.push_back(gap);
+            continue;
+        }
         const Impl::Key key{gap.product, gap.a.id, gap.b.id};
         if (seen.emplace(key, now + 1h).second) impl_->pending.push_back(gap);
     }

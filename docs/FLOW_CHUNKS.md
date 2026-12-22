@@ -364,7 +364,10 @@ are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 
   dependencies. Reuse requires a whole-document CRC, canonical encoding and agreement with
   the FLC table. The accepted journal execution list stays in memory.
 - `<date>.flc.loc` is an optional, machine-specific position cache with its own whole-file CRC-32, bound to the
-  checksummed day bytes. On a cached restart, acceptance rests on file size and mtime across the scan range and the
+  checksummed day bytes. When a day depends on trade-fill files, the locator keeps a second
+  copy of the distinct manifest pins. If the gap index is damaged, this copy can still block
+  a downgrade or retry of a damaged pinned revision. It cannot authorize a fill or a seal.
+  On a cached restart, acceptance rests on file size and mtime across the scan range and the
   seal-file prefix hash, not on a recomputed fingerprint. The saved boundary records are validated through RAWL2's
   ordinal/offset index. A missing or stale cache falls back to the canonical scan; it never makes a section servable.
 - On macOS and Linux, rechecking a sealed hour can reuse its first RAWL2 cursor within one store instance.

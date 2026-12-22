@@ -134,7 +134,7 @@ struct File {
     Pin pin;
 };
 
-File load(const fs::path& dir, Source source, const std::string& product, const Name& name) {
+File load(const fs::path& dir, Source source, const std::string& product, const Name& name) try {
     const auto metadata = bytes(dir / (name.stem() + ".manifest.json"));
     const auto body = bytes(dir / (name.stem() + ".jsonl"));
     require(manifest(product, source, name, hash(body)) == metadata, "invalid trade-fill manifest, source or hash");
@@ -163,6 +163,9 @@ File load(const fs::path& dir, Source source, const std::string& product, const 
     // alone would also validate a consistently hashed, invalid derivation.
     require(encode(evidence, source, name.revision) == body, "trade-fill evidence mismatch");
     return {std::move(evidence), {product, name.a, name.b, name.revision, hash(metadata)}};
+} catch (const json::exception&) {
+    // A parser diagnostic can quote a raw response body.
+    throw std::runtime_error("invalid trade-fill JSON");
 }
 
 void proveFirst(const fs::path& dir, Source source, const Evidence& data) {

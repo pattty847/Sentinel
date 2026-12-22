@@ -228,8 +228,8 @@ void State::resolve(const std::string& symbol) {
         // have been checked. Sparse gone ranges can span almost all of u64.
         const bool damagedGap = std::any_of(damaged.begin(), damaged.end(),
             [&](const Pin& pin) { return overlaps(pin, a.id, b.id); });
-        const auto inside = std::lower_bound(membership.begin(), membership.end(), a.id,
-            [](const auto& range, uint64_t n) { return range.last <= n; });
+        const auto inside = std::upper_bound(membership.begin(), membership.end(), a.id,
+            [](uint64_t n, const auto& range) { return n < range.last; });
         const bool overlap = inside != membership.end() && inside->first < b.id;
         const bool invalid = b.id <= a.id || b.id == UINT64_MAX || inverted(a, b) || damagedGap || overlap ||
             blocked.contains(a.id) || blocked.contains(b.id);
@@ -276,6 +276,23 @@ void State::resolve(const std::string& symbol) {
         if (!p.pins.empty() || !p.damaged.empty()) replayThrough[start] = start + Hour;
         p.seal(e);
     }
+}
+
+json locatorPins(const DayIndex& index, int64_t day) {
+    std::vector<Pin> proof;
+    for (auto i = index.lower_bound(day); i != index.end() && i->first < day + Day; ++i) {
+        const auto& plan = i->second.plan;
+        proof.insert(proof.end(), plan.pins.begin(), plan.pins.end());
+        proof.insert(proof.end(), plan.damaged.begin(), plan.damaged.end());
+    }
+    uniquePins(proof);
+    return pins(proof);
+}
+std::vector<Pin> readLocatorPins(const std::string& symbol, const json& raw) {
+    auto proof = parsePins(symbol, raw);
+    uniquePins(proof);
+    check(pins(proof) == raw);
+    return proof;
 }
 
 std::string encodeDay(const std::string& symbol, int64_t day, uint64_t rule, const DayIndex& index) {

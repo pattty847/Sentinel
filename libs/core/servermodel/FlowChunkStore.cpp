@@ -273,6 +273,7 @@ struct FlowChunkStore::Admission {
     std::shared_ptr<const admission::State> state;
     admission::DayIndex saved;
     std::map<int64_t, std::string> documents;
+    std::map<int64_t, std::vector<fill::Pin>> locatorPins;
     std::map<int64_t, std::optional<std::string>> changedDocuments;
     std::map<int64_t, SourceCheck> scanned;
     std::set<int64_t> dirty, upgraded;
@@ -563,6 +564,8 @@ void FlowChunkStore::saveLocators(const std::string &id, const chunks::DayFile &
     const auto encoded = chunks::encodeDayFile(file);
     nlohmann::json loc = {{"version", 2}, {"instrument", id}, {"day", file.dayStartMs},
         {"file_crc", sentinel::crc32(encoded.data(), encoded.size())}, {"hours", nlohmann::json::array()}};
+    auto proof = admission::locatorPins(admissions_.at(id)->saved, file.dayStartMs);
+    if (!proof.empty()) loc["pins"] = std::move(proof);
     for (size_t h = 0; h < sources.size(); ++h) {
         if (!file.sections[h].sealed || !sources[h]) { loc["hours"].push_back(nullptr); continue; }
         const auto &s = *sources[h];
@@ -593,6 +596,12 @@ std::array<std::optional<FlowChunkStore::SourceCheck>, 24> FlowChunkStore::loadL
         if (loc.at("version") != 2 || loc.at("instrument") != id || loc.at("day") != file.dayStartMs ||
             loc.at("file_crc") != sentinel::crc32(encoded.data(), encoded.size()) ||
             !loc.at("hours").is_array() || loc.at("hours").size() != out.size()) return {};
+        // Independent CRC and exact FLC binding. This proof can only
+        // withhold a broken pin, never certify an hour or supply a trade.
+        auto& cache = *admissions_.at(id);
+        if (!cache.documents.contains(file.dayStartMs) && loc.contains("pins") &&
+            file.ruleIdentity == instruments_.at(id).state.ruleIdentity)
+            cache.locatorPins[file.dayStartMs] = admission::readLocatorPins(symbolOf(id), loc.at("pins"));
         for (size_t h = 0; h < out.size(); ++h) {
             if (!file.sections[h].sealed) continue;
             const auto &item = loc.at("hours").at(h);
@@ -924,6 +933,8 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
         for (const auto& pin : entry.plan.pins) checkPin(pin);
         for (const auto& pin : entry.plan.damaged) checkPin(pin);
     }
+    for (const auto& [_, pins] : cache.locatorPins)
+        for (const auto& pin : pins) checkPin(pin);
     bool revalidate;
     {
         std::lock_guard lock(mutex_);
@@ -1330,6 +1341,7 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     cache.saved.erase(cache.saved.lower_bound(day), cache.saved.lower_bound(day + DayMs));
     cache.saved.insert(published.begin(), published.end());
     cache.documents[day] = document;
+    cache.locatorPins.erase(day);
     cache.changedDocuments.erase(day);
     cache.dirty.erase(day);
     try { saveLocators(id, file, dependencies); }

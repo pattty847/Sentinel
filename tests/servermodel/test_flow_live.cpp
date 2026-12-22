@@ -330,7 +330,9 @@ TEST_F(FlowLive, GapDispatchRepairAndLaterAcceptedConflictChangeCoverage) {
   EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).count, 3u);
   // An accepted copy displaces the fill, but different economics cannot be
   // blessed by the earlier, already resolved candidate.
-  model->onTrade(trade(Day + 500, "11", 2));
+  auto accepted = trade(Day + 500, "11", 2);
+  accepted.subMsNs = 0;
+  model->onTrade(accepted);
   tick(Day + 13000);
   EXPECT_FALSE(frames.back()["complete"].get<bool>());
   EXPECT_GT(frames.back()["revision"].get<uint32_t>(), filled);
@@ -1455,7 +1457,9 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     EXPECT_EQ(newBar.count, oldBar.count);
     EXPECT_EQ(newBar.baseVolume, oldBar.baseVolume);
     EXPECT_EQ(newBar.quoteVolume, oldBar.quoteVolume);
-    EXPECT_TRUE(after.at("complete").get<bool>());
+    // This fixture starts with opaque IDs and no earlier execution. Counts
+    // remain exact, but its sealed first minute cannot supply a left bound.
+    EXPECT_FALSE(after.at("complete").get<bool>());
     EXPECT_FALSE(after.contains("coverage"));
     const auto revision = after.at("revision").get<uint32_t>();
     EXPECT_GE(revision, before.at("revision").get<uint32_t>());
@@ -1481,7 +1485,7 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     EXPECT_EQ(newBar.quoteVolume, oldBar.quoteVolume);
     EXPECT_GE(after.at("revision").get<uint32_t>(), before.at("revision").get<uint32_t>());
     EXPECT_GE(after.at("revision").get<uint32_t>(), firstSealRevisions.at(tf));
-    EXPECT_TRUE(after.at("complete").get<bool>());
+    EXPECT_FALSE(after.at("complete").get<bool>()); // still includes the unbounded opening minute
     EXPECT_FALSE(after.contains("coverage"));
   }
   const auto sealedDailyRevision = coarseFrames[86'400'000].back().at("revision").get<uint32_t>();

@@ -53,8 +53,8 @@ flow::Trade trade(const ::Trade& t) {
 }
 bool Evidence::contains(uint64_t id) const {
     if (!first || id < first->id || id > last->id) return false;
-    const auto gap = std::lower_bound(gaps.begin(), gaps.end(), id,
-        [](const Gap& g, uint64_t x) { return g.b.id <= x; });
+    const auto gap = std::upper_bound(gaps.begin(), gaps.end(), id,
+        [](uint64_t x, const Gap& g) { return x < g.b.id; });
     return gap == gaps.end() || id <= gap->a.id;
 }
 Status Plan::status(int slot) const {
