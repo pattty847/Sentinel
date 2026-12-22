@@ -5,6 +5,7 @@
 #include "roller/JournalReader.hpp"
 #include "flow/FlowEpoch.hpp"
 #include "metrics/MetricsRegistry.hpp"
+#include <memory>
 #include <tuple>
 
 namespace recording {
@@ -64,6 +65,8 @@ public:
         uint64_t stamp = 0, prefix = 0;
         FlowStore::SourceState source = FlowStore::SourceState::Unknown;
         bool boundaryVerified = true; // false only for positions restored from the locator cache
+        struct CursorWitness;
+        std::shared_ptr<const CursorWitness> witness{}; // from a real first-record read, never a locator
     };
     struct HourResult {
         std::optional<SourceCheck> source;

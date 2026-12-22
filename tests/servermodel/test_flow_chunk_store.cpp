@@ -973,6 +973,180 @@ TEST_F(ChunkStoreTest, ClosedDayPassDecodesNoCursorRecords) {
     journal.close();
 }
 
+#if defined(__APPLE__) || defined(__linux__)
+TEST_F(ChunkStoreTest, RotationReusesOnlyCursorsProbedInThisStore) {
+    Journal journal(raw); journal.snapshot(13 * Minute);
+    for (int h = 0; h < 24; ++h) {
+        const auto t = h * Hour + 14 * Minute;
+        journal.trades(t, {trade(t - 100, std::to_string(h + 1), 100000 + h)});
+        journal.heartbeat((h + 1) * Hour + 5 * Minute);
+    }
+    journal.writer.flush();
+    FlowStore source(sourceOptions()); auto o = options(); o.rules.sealWindowMs = 5 * Minute;
+    size_t probes = 0, loads = 0;
+    std::vector<int64_t> located;
+    std::stop_source cancel; bool armed = false;
+    o.beforeDayLoadForTest = [&](int64_t day) {
+        if (day != Epoch) return;
+        ++loads;
+        if (std::exchange(armed, false)) cancel.request_stop();
+    };
+    o.afterCursorRecordForTest = [&] { ++probes; };
+    o.afterLocateForTest = [&](int64_t hour) { located.push_back(hour); };
+    FlowChunkStore store(source, o); ASSERT_EQ(store.runPass().built, 24u);
+    const auto file = store.filePath(Id, Epoch), loc = fs::path(file.string() + ".loc");
+    const auto bytes = readBytes(file); const auto epoch = store.epoch(Id);
+    ASSERT_TRUE(day(store).sections[25].sealed);
+    probes = loads = 0;
+    journal.heartbeat(Day + 6 * Minute); journal.writer.flush();
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_EQ(loads, 0u); EXPECT_EQ(probes, 0u); EXPECT_TRUE(located.empty());
+    journal.heartbeat(Day + Hour + 1000); journal.writer.flush();
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_EQ(loads, 1u); EXPECT_EQ(probes, 0u);
+    EXPECT_EQ(located, std::vector<int64_t>{Epoch + 23 * Hour}); // the seal file closed
+    located.clear();
+    const auto locator = readBytes(loc);
+    fs::last_write_time(loc, fs::last_write_time(loc) - std::chrono::seconds(5));
+    const auto modified = fs::last_write_time(loc);
+    auto rotate = [&](int64_t offset) {
+        journal.writer.sealSegment(); // another file before the next seal
+        journal.heartbeat(Day + Hour + offset); journal.writer.flush();
+        probes = loads = 0;
+    };
+    rotate(2000);
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_EQ(loads, 1u); EXPECT_EQ(probes, 0u); EXPECT_TRUE(located.empty());
+    EXPECT_EQ(store.epoch(Id), epoch); EXPECT_EQ(readBytes(file), bytes);
+
+    probes = 0;
+    FlowChunkStore restarted(source, o);
+    ASSERT_EQ(restarted.runPass().failed, 0u);
+    EXPECT_EQ(probes, 24u); EXPECT_TRUE(located.empty());
+    rotate(3000);
+    armed = true;
+    EXPECT_TRUE(restarted.runPass(cancel.get_token()).stopped);
+    EXPECT_EQ(loads, 1u); EXPECT_EQ(probes, 0u);
+    ASSERT_EQ(restarted.runPass().failed, 0u);
+    EXPECT_EQ(loads, 2u); EXPECT_EQ(probes, 0u); EXPECT_TRUE(located.empty());
+    EXPECT_EQ(restarted.epoch(Id), epoch); EXPECT_EQ(readBytes(file), bytes);
+    EXPECT_EQ(readBytes(loc), locator); EXPECT_EQ(fs::last_write_time(loc), modified);
+
+    editLocator(loc, [](auto &json) { json["hours"][5]["cursor"]["record"] = UINT32_MAX; });
+    FlowChunkStore repaired(source, o);
+    ASSERT_EQ(repaired.runPass().failed, 0u);
+    EXPECT_EQ(probes, 24u); EXPECT_EQ(located, std::vector<int64_t>{Epoch + 5 * Hour});
+    EXPECT_EQ(readBytes(loc), locator); EXPECT_EQ(readBytes(file), bytes);
+    journal.close();
+}
+
+TEST_F(ChunkStoreTest, CursorReplacementDuringProbeRequiresAnotherRead) {
+    Journal journal(raw); journal.snapshot(13 * Minute);
+    journal.heartbeat(Hour + 15000); journal.close();
+    FlowStore source(sourceOptions()); auto o = options();
+    const auto path = source.archive("BTC-USD").catalog->files().front().path;
+    const auto mtime = fs::last_write_time(path);
+    auto replace = [&] {
+        const auto copy = base / "copy";
+        fs::copy_file(path, copy);
+        fs::last_write_time(copy, mtime);
+        fs::rename(copy, path);
+        ASSERT_EQ(fs::last_write_time(path), mtime);
+    };
+    size_t probes = 0; bool armed = false;
+    o.afterCursorRecordForTest = [&] {
+        ++probes;
+        if (std::exchange(armed, false)) replace();
+    };
+    { FlowChunkStore first(source, o); ASSERT_EQ(first.runPass().built, 1u); }
+    FlowChunkStore store(source, o);
+    ASSERT_EQ(store.rebuildDay(Id, Epoch).failed, 0u); // reuse from a locator still reads the cursor
+    const auto epoch = store.epoch(Id);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 0u);
+    replace(); armed = true;
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 1u);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 2u);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 2u);
+    EXPECT_EQ(store.epoch(Id), epoch); EXPECT_TRUE(store.read(Id, Minute, Epoch));
+}
+
+TEST_F(ChunkStoreTest, OpenCursorAfterOutageIsProbedUntilSuperseded) {
+    Journal journal(raw); journal.snapshot(3 * Hour + 10 * Minute); journal.writer.flush();
+    FlowStore source(sourceOptions()); auto o = options(); size_t probes = 0;
+    o.afterCursorRecordForTest = [&] { ++probes; };
+    FlowChunkStore store(source, o); ASSERT_EQ(store.runPass().built, 3u);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 3u);
+    journal.writer.sealSegment(); journal.heartbeat(3 * Hour + 11 * Minute); journal.writer.flush();
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 6u);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 6u);
+    journal.close();
+}
+#endif
+
+TEST_F(ChunkStoreTest, CursorFollowsEarlierRunAndItsRemoval) {
+    { Journal first(raw); first.snapshot(11 * Minute);
+      first.trades(12 * Minute, {trade(12 * Minute, "early", 100000)});
+      first.heartbeat(10 * Minute); first.close(); } // receive clock regresses
+    { Journal later(raw); later.snapshot(13 * Minute);
+      later.trades(14 * Minute, {trade(14 * Minute, "later", 100001)});
+      later.heartbeat(Hour + 15000); later.close(); }
+    rollerOrderByFirstReceive();
+    const auto path = sentinel::roller::JournalReader(raw, "BTC-USD").files().front().path;
+    fs::rename(path, base / "held");
+    FlowStore source(sourceOptions()); auto o = options(); size_t probes = 0;
+    o.afterCursorRecordForTest = [&] { ++probes; };
+    FlowChunkStore store(source, o); ASSERT_EQ(store.runPass().built, 1u);
+    const auto original = readBytes(store.filePath(Id, Epoch));
+    const auto epoch = store.epoch(Id);
+    fs::rename(base / "held", path);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 1u);
+    EXPECT_NE(store.epoch(Id), epoch);
+    const auto updated = day(store);
+    EXPECT_EQ(updated.regressions, 1u);
+    EXPECT_EQ(c::toBars(c::decode(updated.sections[0].payload, Minute, Epoch, 60, false)).size(), 2u);
+    fs::remove(path);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 2u);
+    EXPECT_EQ(readBytes(store.filePath(Id, Epoch)), original);
+}
+
+TEST_F(ChunkStoreTest, EmptyFirstEligibleFileForcesRealCursorRead) {
+    { Journal first(raw); first.heartbeat(11 * Minute); first.close(); }
+    { Journal later(raw); later.snapshot(13 * Minute);
+      later.heartbeat(Hour + 15000); later.close(); }
+    rollerOrderByFirstReceive();
+    const auto path = sentinel::roller::JournalReader(raw, "BTC-USD").files().front().path;
+    const auto bytes = readBytes(path);
+    uint32_t header = 0; for (unsigned i = 0; i < 4; ++i) header |= uint32_t(bytes[8 + i]) << (8 * i);
+    fs::resize_file(path, 16 + header);
+    FlowStore source(sourceOptions()); auto o = options(); size_t probes = 0;
+    o.afterCursorRecordForTest = [&] { ++probes; };
+    FlowChunkStore store(source, o); ASSERT_EQ(store.runPass().built, 1u);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 1u);
+    ASSERT_EQ(store.runPass().failed, 0u); EXPECT_EQ(probes, 2u);
+    EXPECT_TRUE(store.read(Id, Minute, Epoch));
+}
+
+TEST_F(ChunkStoreTest, RotationFindsFirstBlockDamageWithRestoredSizeAndMtime) {
+    fixture(); FlowStore source(sourceOptions()); FlowChunkStore store(source, options());
+    ASSERT_EQ(store.runPass().failed, 0u);
+    const auto epoch = store.epoch(Id);
+    const auto path = raw / "BTC-USD" / "2027" / "01" / "01" / "05.rawl2";
+    const auto mtime = fs::last_write_time(path);
+    auto bytes = readBytes(path);
+    uint32_t header = 0; for (unsigned i = 0; i < 4; ++i) header |= uint32_t(bytes[8 + i]) << (8 * i);
+    bytes.at(16 + header + 48) ^= 1;
+    { std::ofstream out(path, std::ios::binary | std::ios::trunc);
+      out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size()); }
+    fs::last_write_time(path, mtime);
+    ASSERT_EQ(fs::last_write_time(path), mtime); ASSERT_EQ(fs::file_size(path), bytes.size());
+    Journal next(raw); next.heartbeat(Day + Hour + 1000); next.close();
+    EXPECT_GT(store.runPass().failed, 0u);
+    EXPECT_NE(store.epoch(Id), epoch);
+    EXPECT_FALSE(store.read(Id, Minute, Epoch + 5 * Hour));
+    EXPECT_FALSE(store.read(Id, Minute, Epoch + 6 * Hour)); // the damaged file held this hour's cursor
+    EXPECT_TRUE(store.read(Id, Minute, Epoch + 8 * Hour));
+}
+
 TEST_F(ChunkStoreTest, ReadRevalidatesOnlyItsCopiedIndex) {
     fixture(); FlowStore source(sourceOptions()); auto o = options();
     FlowChunkStore *active = nullptr; bool restored = false;
