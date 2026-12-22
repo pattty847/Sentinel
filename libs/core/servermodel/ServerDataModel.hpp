@@ -53,6 +53,8 @@ struct FlowSubscription {
     std::string symbol;
     int64_t timeframeMs = 0;
     std::function<void(FlowLiveUpdate)> publish;
+    std::function<void(uint64_t)> secondRevisionChanged;
+    uint64_t secondRevision = 0; // model thread only
     std::function<void(std::string)> publishError;
     bool initial = true;
     std::shared_ptr<const std::set<int64_t>> sealedHours; // atomic_load/store free functions
@@ -259,6 +261,7 @@ private:
         size_t heldBytes = 0;
         std::optional<std::chrono::steady_clock::time_point> lastGridWarning;
         std::shared_ptr<sentinel::flow::LiveTradeCoverage> coverage;
+        uint64_t secondRevision = 0;
         std::set<int64_t> lossyMinutes; // accepted series cannot prove these minutes
         std::set<int64_t> newLossyMinutes;
         std::map<int64_t, FlowDay> days;

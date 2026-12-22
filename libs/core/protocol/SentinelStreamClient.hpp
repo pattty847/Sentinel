@@ -84,6 +84,8 @@ public:
         int64_t timeframeMs = 0;
         // Temporary FHE1 fallback is restricted to exactly one-second bars.
         bool secondHistory = false;
+        bool secondRevisionNotice = false;
+        uint64_t secondRevision = 0;
         FlowStatus status = FlowStatus::Complete;
         int64_t oldestMs = 0;
         QString error;

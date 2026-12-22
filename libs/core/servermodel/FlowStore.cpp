@@ -592,16 +592,16 @@ fs::path flowRootFor(const std::string &configured, const fs::path &hmc2Root, co
     }
 }
 FlowStore::FlowStore(Options options) : options_(std::move(options)) {
+    auto roots = options_.protectedRoots;
     if (!options_.tradeFillRoot.empty()) {
         const auto& root = options_.tradeFillRoot;
         if (!root.is_absolute() || fs::is_symlink(fs::symlink_status(root)) ||
             flowRootFor(root.string(), options_.hmc2Root, options_.journalRoot, options_.rollupRoot,
                         options_.protectedRoots).empty())
             throw std::invalid_argument("trade-fill root must be absolute and disjoint");
-        options_.protectedRoots.push_back(root);
+        roots.push_back(root);
     }
-    options_.root = flowRootFor(options_.root.string(), options_.hmc2Root, options_.journalRoot, options_.rollupRoot,
-                                options_.protectedRoots);
+    options_.root = flowRootFor(options_.root.string(), options_.hmc2Root, options_.journalRoot, options_.rollupRoot, roots);
     if (options_.root.empty() || !options_.hourThrough || options_.rescan.count() <= 0)
         throw std::invalid_argument("flow store needs disjoint roots and an hour watermark");
     for (const auto &symbol : options_.symbols)
@@ -621,6 +621,14 @@ std::shared_ptr<const flow::admission::State> FlowStore::admission(const std::st
 uint64_t FlowStore::secondRevision(const std::string& symbol) const {
     const auto state = admission(symbol);
     return state ? state->revision : 0;
+}
+bool FlowStore::ifSecondCurrent(const std::string& symbol, uint64_t revision,
+                                const std::function<void()>& enqueue) const {
+    std::lock_guard lock(indexMutex_);
+    const auto it = admission_.find(symbol);
+    if (revision != (it == admission_.end() ? 0 : it->second->revision)) return false;
+    enqueue();
+    return true;
 }
 void FlowStore::start() {
     if (thread_.joinable())
@@ -700,8 +708,10 @@ bool FlowStore::ownedPath(const fs::path &path) const {
     if (relative.empty() || *relative.begin() == "..")
         return false;
     // Recheck canonical roots as well as every descendant before reads/writes.
+    auto roots = options_.protectedRoots;
+    if (!options_.tradeFillRoot.empty()) roots.push_back(options_.tradeFillRoot);
     if (flowRootFor(options_.root.string(), options_.hmc2Root, options_.journalRoot, options_.rollupRoot,
-                    options_.protectedRoots) != options_.root)
+                    roots) != options_.root)
         return false;
     fs::path at = options_.root;
     if (fs::is_symlink(fs::symlink_status(at)))
@@ -1689,9 +1699,10 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
     if (to - from > kMaxReplayWindowMs)
         throw std::invalid_argument("1s journal replay cap is 3600000 ms (1 h)");
     Reply reply;
+    auto state = admission(symbol);
+    reply.secondRevision = state ? state->revision : 0;
     try {
         const auto catalog = catalogFor(symbol, stop);
-        auto state = admission(symbol);
         if (!state) {
             auto initial = std::make_shared<flow::admission::State>();
             initial->catalog = options_.tradeFillRoot.empty() ? std::make_shared<flow::fill::Index>(symbol) :
@@ -1700,7 +1711,6 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
             initial->revision = 0;
             state = initial;
         }
-        reply.secondRevision = state->revision;
         std::map<int64_t, fs::path> grids;
         bool cataloguedGrids = false;
         {
@@ -1731,7 +1741,8 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
                     }
                 }
             }
-            if (noStoredHours && sourceState(symbol, first, end) == SourceState::Absent) {
+            if (noStoredHours && sourceState(symbol, first, end, false,
+                    std::max<int64_t>(Minute, state->sealWindowMs)) == SourceState::Absent) {
                 reply.ranges.push_back({first, end, "unrecorded", {}});
                 first = end;
                 continue;
@@ -1766,8 +1777,6 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
                               std::make_move_iterator(bars.end()));
             first = end;
         }
-        if (secondRevision(symbol) != reply.secondRevision)
-            throw std::runtime_error("flow admission changed during second replay");
     } catch (const roller::NoJournalFiles &) {
         for (auto first = from; first < to;) {
             const auto end = std::min(to, dayFloor(first) + Day);
@@ -1777,6 +1786,8 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
             first = end;
         }
     }
+    if (secondRevision(symbol) != reply.secondRevision)
+        throw std::runtime_error("flow admission changed during second replay");
     return reply;
 }
 FlowStore::TradeWindow FlowStore::readTrades(const std::string &symbol, int64_t from, int64_t to,

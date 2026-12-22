@@ -824,6 +824,29 @@ TEST(FlowChunkView, RunningPrefixInvalidatesWhenAChunkChanges) {
 }
 
 #include "flow/FlowSecondHistory.hpp"
+TEST(FlowSecondHistory, RevisionInvalidatesCoveredPageAndInFlightIdentity) {
+    f::FlowSecondHistory history;
+    history.window(0, 10000, -1);
+    const auto first = history.next(20000);
+    ASSERT_TRUE(first);
+    EXPECT_TRUE(history.revise(4, true));
+    history.accepted(20000, false);
+    EXPECT_FALSE(history.next(20000));
+    EXPECT_FALSE(history.revise(4));
+    EXPECT_TRUE(history.revise(5));
+    const auto second = history.next(20000);
+    ASSERT_TRUE(second);
+    EXPECT_GT(second->id, first->id);
+    EXPECT_EQ(second->fromMs, first->fromMs);
+    EXPECT_EQ(second->toMs, first->toMs);
+    EXPECT_FALSE(history.revise(3));
+    EXPECT_TRUE(history.matches(second->id));
+    EXPECT_TRUE(history.revise(6));
+    EXPECT_FALSE(history.matches(second->id));
+    history.reset();
+    EXPECT_EQ(history.revision(), 0u);
+}
+
 TEST(FlowSecondHistory, ColdSecondReplayWaitsThirtySecondsAndAcceptsLateReplyOnce) {
     f::FlowSecondHistory history; history.window(0,10000,-1);
     const auto request=history.next(20000); ASSERT_TRUE(request);

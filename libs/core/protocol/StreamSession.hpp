@@ -157,6 +157,7 @@ class Session : public std::enable_shared_from_this<Session> {
     // Inject located exceptions at the three request catch boundaries in socket-free tests.
     std::function<void()> beforeFlowHistoryParseForTest_;
     std::function<void()> beforeFlowHistorySnapshotForTest_;
+    std::function<void()> beforeSecondWriteForTest_;
     std::function<void()> beforeTradeHistoryParseForTest_;
     std::atomic_size_t pendingWriteBytes_{0};
     std::atomic_size_t pendingModelEvents_{0};

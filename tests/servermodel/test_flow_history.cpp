@@ -4,6 +4,7 @@
 #include "roller/Grid.hpp"
 #include "flow/FlowBarBuilder.hpp"
 #include "flow/FlowCodec.hpp"
+#include "flow/TradeFill.hpp"
 #include "flow/FlowCompose.hpp"
 #include "../support/LocatedSystemError.hpp"
 #include <gtest/gtest.h>
@@ -43,6 +44,11 @@ struct HeatmapChunkWireTest {
     static void flowSnapshotError(const std::shared_ptr<Session>& session, std::function<void()> throwError) {
         net::post(session->ws_.get_executor(), [session, throwError = std::move(throwError)] {
             session->beforeFlowHistorySnapshotForTest_ = throwError;
+        });
+    }
+    static void beforeSecondWrite(const std::shared_ptr<Session>& session, std::function<void()> task) {
+        net::post(session->ws_.get_executor(), [session, task = std::move(task)] {
+            session->beforeSecondWriteForTest_ = task;
         });
     }
     static bool submit(SentinelStreamServer& server, std::function<void()> task) {
@@ -155,6 +161,7 @@ protected:
         fs::create_directory(journal); fs::create_directory(hmc);
         recording::FlowStore::Options options;
         options.root = root; options.journalRoot = journal; options.hmc2Root = hmc;
+        options.tradeFillRoot = journal.parent_path() / "fills"; options.fixtureTradeFillsForTest = true;
         options.symbols = {"BTC-USD"};
         options.nowMs = [] { return Epoch + 2 * Hour; };
         options.hourThrough = [this](const std::string&) { return through; };
@@ -410,6 +417,80 @@ TEST_F(FlowHistory, SealedSecondsInsideRetentionUseRamWithoutReplay) {
     EXPECT_EQ(page.header["bars"][0]["revision"], 0);
     EXPECT_EQ(replayRecords.load(), before);
 }
+TEST_F(FlowHistory, StaleSecondReplyIsDroppedAndRetainedSecondsReplayAtNewRevision) {
+    namespace fill = sentinel::flow::fill;
+    Journal writer(journal);
+    writer.snapshot(0);
+    auto first = trade(1000, "9", 100000, "SELL");
+    first["size"] = "1";
+    writer.trades(1000, {first});
+    for (int id : {10, 12}) {
+        const auto t = Minute + (id - 9) * 1000;
+        auto print = trade(t, std::to_string(id), 100000, "SELL");
+        print["size"] = "1";
+        writer.trades(t, {print});
+        live(t, std::to_string(id)); tick(t);
+    }
+    auto last = trade(2 * Minute, "13", 100000, "SELL");
+    last["size"] = "1";
+    writer.trades(2 * Minute, {last});
+    writer.heartbeat(Hour + 5 * Minute); writer.close();
+    tick(Minute + 14'000);
+    recording::FlowChunkStore::Options options;
+    options.root = journal.parent_path() / "chunks"; options.lowerPriority = false;
+    recording::FlowChunkStore chunks(*store, options);
+    ASSERT_EQ(chunks.runPass().failed, 0u);
+    const auto before = store->secondRevision("BTC-USD");
+    ASSERT_GT(before, 0u);
+    connect();
+    const auto empty = request(1000, Epoch + Minute + 2000, 1);
+    ASSERT_EQ(empty.header.at("second_revision"), before);
+    EXPECT_TRUE(empty.bars.empty());
+    std::atomic<bool> inserted{false};
+    HeatmapChunkWireTest::beforeSecondWrite(session, [&] {
+        if (inserted.exchange(true)) return;
+        const fill::Gap gap{"BTC-USD", {10, Epoch + Minute + 1000, 100000, 1, flow::Side::Buy},
+                                       {12, Epoch + Minute + 3000, 100000, 1, flow::Side::Buy}};
+        auto now = Epoch + 2 * Hour;
+        const fill::Fixture transport{
+            [&](const fill::Request&) {
+                auto rows = Json::array();
+                for (int id : {12, 11, 10})
+                    rows.push_back({{"trade_id", id}, {"time", iso(Minute + (id - 9) * 1000)}, {"price", "100000"},
+                                    {"size", "1"}, {"side", "sell"}});
+                return CoinbaseTradePage{200, rows.dump(), "10"};
+            }, [&] { return now; }, [&](auto delay, auto) { now += delay.count(); }};
+        const auto filled = fill::replay(store->options().tradeFillRoot, std::span(&gap, 1), transport).at(0);
+        EXPECT_EQ(filled.filled, 1u);
+        EXPECT_EQ(chunks.runPass().failed, 0u);
+    });
+    const auto stale = request(1000, Epoch + Minute + 2000, 1);
+    const auto after = store->secondRevision("BTC-USD");
+    EXPECT_GT(after, before);
+    EXPECT_EQ(stale.header.at("type"), "error");
+    EXPECT_EQ(stale.header.value("context", ""), "flow_history_request");
+    EXPECT_NE(stale.header.value("message", "").find("retry"), std::string::npos);
+    const auto repaired = request(1000, Epoch + Minute + 2000, 1);
+    ASSERT_EQ(repaired.header.at("second_revision"), after);
+    ASSERT_EQ(repaired.bars.size(), 1u);
+    EXPECT_EQ(repaired.bars.front().count, 1u);
+    EXPECT_EQ(repaired.bars.front().startMs, Epoch + Minute + 2000);
+    EXPECT_EQ(repaired.header.at("status"), "complete");
+    // An idle live stream must publish the new epoch without a fresh trade.
+    auto sub = std::make_shared<FlowSubscription>();
+    sub->symbol = "BTC-USD"; sub->timeframeMs = 1000;
+    std::vector<uint64_t> revisions;
+    sub->secondRevisionChanged = [&](auto value) { revisions.push_back(value); };
+    sub->publish = [](FlowLiveUpdate) {};
+    fixture->model->subscribeFlow(sub);
+    tick(Minute + 15'000); tick(Minute + 16'000);
+    EXPECT_EQ(revisions, std::vector<uint64_t>{after});
+    const auto snapshot = fixture->model->flowHistorySnapshot("BTC-USD", 1000, Epoch + Minute + 2000, Epoch + Minute + 3000);
+    ASSERT_EQ(snapshot.data.bars.size(), 1u);
+    EXPECT_EQ(snapshot.data.bars[0].count, 1u);
+    sub->active.store(false);
+}
+
 TEST_F(FlowHistory, IncompleteRetainedSecondKeepsLiveSource) {
     seed(false, true);
     connect();
@@ -614,7 +695,10 @@ TEST_F(FlowHistory, DayCompositeAcrossStoreAndLiveMatchesLivePublication) {
 TEST_F(FlowHistory, WindowBeforeFirstJournalDayIsUnrecordedWithoutInventedBars) {
     Journal writer(journal);
     writer.snapshot(0); writer.heartbeat(Minute); writer.close();
-    const auto reply = store->buildWindow("BTC-USD", Epoch - 3 * Minute, Epoch - 2 * Minute);
+    const auto tail = store->buildWindow("BTC-USD", Epoch - 3 * Minute, Epoch - 2 * Minute);
+    ASSERT_FALSE(tail.ranges.empty());
+    EXPECT_EQ(tail.ranges.front().status, "partial"); // inside the 300-second seal tail
+    const auto reply = store->buildWindow("BTC-USD", Epoch - 7 * Minute, Epoch - 6 * Minute);
     EXPECT_TRUE(reply.bars.empty());
     ASSERT_EQ(reply.ranges.size(), 1u);
     EXPECT_EQ(reply.ranges.front().status, "unrecorded");

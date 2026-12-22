@@ -150,6 +150,9 @@ class FlowStore {
     const Options &options() const { return options_; }
     std::shared_ptr<const sentinel::flow::admission::State> admission(const std::string&) const;
     uint64_t secondRevision(const std::string&) const;
+    // Called on the I/O strand. Under the lock the action may only insert
+    // into the precharged write queue, never touch a socket or a file.
+    bool ifSecondCurrent(const std::string&, uint64_t revision, const std::function<void()>&) const;
     // Same source identity primitives as FLD1; the terminal file always uses
     // its complete seal block prefix, independent of later append/close state.
     uint64_t archiveStamp(const std::string &symbol, const sentinel::roller::JournalReader &catalog,

@@ -218,7 +218,20 @@ SentinelStreamClient::FlowBatch parseFlowLive(const nlohmann::json& msg) {
         out.replayReady = true;
         return out;
     }
+    if (msg.at("type") == "flow_second_revision") {
+        Client::FlowBatch out;
+        out.id = flowUnsigned(msg, "sub");
+        out.timeframeMs = flowUnsigned(msg, "timeframe_ms", INT64_MAX);
+        out.symbol = QString::fromStdString(msg.at("symbol").get<std::string>());
+        out.secondRevision = flowUnsigned(msg, "second_revision");
+        requireFlow(out.id && out.timeframeMs == 1000 && !out.symbol.isEmpty() && out.symbol.size() <= 256,
+                    "invalid second revision notice");
+        out.secondRevisionNotice = true;
+        return out;
+    }
     auto out = flowHeader(msg);
+    if (out.timeframeMs == 1000 && msg.contains("second_revision"))
+        out.secondRevision = flowUnsigned(msg, "second_revision");
     requireFlow(msg.at("encoding") == "FLB1/base64" && msg.at("source") == "live", "invalid live flow encoding/source");
     const auto encoded = msg.at("bar").get<std::string>();
     requireFlow(encoded.size() <= protocol::SentinelProtocol::kFlowHistoryMaxFrameBytes, "live flow too large");
@@ -251,6 +264,7 @@ SentinelStreamClient::FlowBatch parseFlowSeconds(std::span<const uint8_t> frame)
                 "invalid second history header");
     Client::FlowBatch out;
     out.secondHistory = true; out.id = flowUnsigned(header, "req");
+    if (header.contains("second_revision")) out.secondRevision = flowUnsigned(header, "second_revision");
     out.timeframeMs = flowUnsigned(header, "timeframe_ms", INT64_MAX);
     out.symbol = QString::fromStdString(header.at("symbol").get<std::string>());
     requireFlow(out.id && out.timeframeMs == 1000 && !out.symbol.isEmpty() && out.symbol.size() <= 256,

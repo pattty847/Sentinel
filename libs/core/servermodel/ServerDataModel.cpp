@@ -1197,6 +1197,8 @@ ServerDataModel::FlowHistorySnapshot ServerDataModel::flowHistorySnapshot(
     Q_ASSERT(QThread::currentThread() == thread());
     FlowHistorySnapshot snapshot;
     snapshot.store = m_flowStore;
+    const auto state = m_flowStore && tf == 1000 ? m_flowStore->admission(symbol) : nullptr;
+    if (state) snapshot.data.secondRevision = state->revision;
     const auto found = m_flowProducts.find(symbol);
     snapshot.retainedFromMs = to;
     if (found == m_flowProducts.end() || found->second.firstLiveMs < 0) return snapshot;
@@ -1206,7 +1208,7 @@ ServerDataModel::FlowHistorySnapshot ServerDataModel::flowHistorySnapshot(
     const int64_t retained = sourceTf == 1000 ?
         product.clock / 1000 * 1000 - kFlowSecondRetentionMs + 1000 :
         flowMinuteRetainedFrom(symbol, product.clock);
-    snapshot.retainedFromMs = retained;
+    snapshot.retainedFromMs = state ? std::max(retained, state->replayEnd(from, to)) : retained;
     for (const auto& [dayStart, day] : product.days) {
         if (tf > 60'000) {
             for (const auto& [key, state] : day.coarse)
@@ -1369,8 +1371,9 @@ void ServerDataModel::withdrawFlowFill(FlowProduct& product, uint64_t id, int64_
     }
 }
 void ServerDataModel::updateFlowCoverage(const std::string& symbol, FlowProduct& product) {
-    if (!product.coverage) return;
     const auto state = m_flowStore ? m_flowStore->admission(symbol) : nullptr;
+    product.secondRevision = state ? state->revision : 0;
+    if (!product.coverage) return;
     const auto keep = flowMinuteRetainedFrom(symbol, product.receiveMax);
     auto update = product.coverage->refresh(symbol, product.receiveMax, keep, state);
     if (!update.open.empty() && m_flowStore && m_flowStore->options().submitTradeGaps)
@@ -1496,6 +1499,7 @@ void ServerDataModel::publishFlowBar(const std::string& symbol, int64_t tf,
             {"encoding", "FLB1/base64"}, {"bar", encoded.toStdString()},
             {"row_tick_units", std::llround(chosen.nativeTick * chosen.priceScale)},
             {"price_scale", chosen.priceScale}};
+        if (tf == 1000) payload["second_revision"] = sub->secondRevision;
         if (composed && composed->building) payload["coverage"] = "building";
         sub->publish({chosen.startMs, composed ? composed->revision : revision,
                       composed ? composed->complete : complete, payload.dump()});
@@ -1721,6 +1725,12 @@ void ServerDataModel::publishFlow() {
             }
         }
         updateFlowCoverage(symbol, product);
+        for (const auto& sub : m_flowSubscriptions) {
+            if (!sub->active.load() || sub->symbol != symbol || sub->timeframeMs != 1000 ||
+                sub->secondRevision == product.secondRevision) continue;
+            sub->secondRevision = product.secondRevision;
+            if (sub->secondRevisionChanged) sub->secondRevisionChanged(product.secondRevision);
+        }
         if (m_flowStore) {
             const auto sealedThrough = m_flowStore->sealedThroughMs(symbol);
             const auto lag = sentinel::flow::storeLagMs(product.clock, sealedThrough,
