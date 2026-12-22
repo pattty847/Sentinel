@@ -191,7 +191,7 @@ protected:
         fixture->model->onFeedWatermark("BTC-USD", Epoch + rel + ServerDataModel::kFlowCloseDelayMs);
         FlowLiveTestAccess::tick(*fixture->model);
     }
-    void seed(bool late = false) {
+    void seed(bool late = false, bool rejectRetained = false) {
         Journal writer(journal);
         writer.snapshot(0);
         for (int i = 0; i < 60; ++i) {
@@ -222,6 +222,10 @@ protected:
                 tick(Hour);
             }
         }
+        // Exercise builder rejection just before the minute seals.
+        if (rejectRetained) fixture->model->onTrade({std::chrono::system_clock::time_point(
+            std::chrono::milliseconds(Epoch + Hour - Minute)), "BTC-USD", "bad-size",
+            AggressorSide::Buy, 100000, 0});
         tick(Hour + 5 * Minute);
     }
     void connect() {
@@ -407,10 +411,7 @@ TEST_F(FlowHistory, SealedSecondsInsideRetentionUseRamWithoutReplay) {
     EXPECT_EQ(replayRecords.load(), before);
 }
 TEST_F(FlowHistory, IncompleteRetainedSecondKeepsLiveSource) {
-    seed();
-    fixture->model->onTrade({std::chrono::system_clock::time_point(
-        std::chrono::milliseconds(Epoch + Hour - Minute)), "BTC-USD", "bad-size",
-        AggressorSide::Buy, 100000, 0});
+    seed(false, true);
     connect();
     const auto before = replayRecords.load();
     const auto page = request(1000, Epoch + Hour - Minute, 1);

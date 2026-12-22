@@ -162,6 +162,9 @@ sentinel::roller::ModelSink SentinelServerApp::journalModelSink() {
             model.onFlowTrade(trade, receiveMax);
         });
     };
+    sink.flowDuplicate = [modelPtr](const Trade& trade) {
+        safeInvoke(modelPtr, [trade](ServerDataModel& model) { model.onFlowDuplicate(trade); });
+    };
     sink.flowReceive = [model = m_serverModel.get()](const std::string& product, int64_t receiveMax) {
         model->flowRecordApplied(product, receiveMax);
     };

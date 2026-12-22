@@ -27,6 +27,8 @@ add_library(sentinel_core
     flow/FlowAdmission.hpp
     flow/FlowAdmission.cpp
     flow/FlowAdmissionIndex.cpp
+    flow/LiveTradeCoverage.hpp
+    flow/LiveTradeCoverage.cpp
     flow/TradeFill.hpp
     flow/TradeFillInternal.hpp
     flow/TradeFill.cpp

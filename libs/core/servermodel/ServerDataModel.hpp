@@ -36,6 +36,7 @@
 #include "../roller/CandleRestore.hpp"
 
 namespace sentinel::metrics { class MetricsRegistry; }
+namespace sentinel::flow { class LiveTradeCoverage; }
 
 // Model-thread publication metadata accompanies the unchanged wire payload.
 struct FlowLiveUpdate {
@@ -170,6 +171,7 @@ public:
     void flowRecordApplied(const std::string& symbol, int64_t receiveMax) noexcept;
     // Main thread, in the already queued trade callback.
     void onFlowTrade(const Trade& trade, int64_t receiveMax);
+    void onFlowDuplicate(const Trade& trade);
     void setReseedHandler(std::function<void(const std::string&)> handler);
     // The aggregator's candle timeframes (fixed at construction).
     std::vector<int64_t> candleTimeframes() const;
@@ -256,6 +258,7 @@ private:
         std::deque<HeldTrade> heldTrades;
         size_t heldBytes = 0;
         std::optional<std::chrono::steady_clock::time_point> lastGridWarning;
+        std::shared_ptr<sentinel::flow::LiveTradeCoverage> coverage;
         std::set<int64_t> lossyMinutes; // accepted series cannot prove these minutes
         std::set<int64_t> newLossyMinutes;
         std::map<int64_t, FlowDay> days;
@@ -299,7 +302,11 @@ private:
     void pruneFlowSeries(const std::string& symbol, int64_t clock, int64_t tf, FlowSeries& series);
     static constexpr size_t kFlowGridHoldBytes = 4 * 1024 * 1024, kFlowGridHoldTrades = 8192;
     static constexpr auto kFlowGridHoldTime = std::chrono::seconds(120);
-    void addFlowTrade(const Trade& trade, int64_t exchangeMs, std::optional<bool> heldLate = {});
+    void addFlowTrade(const Trade& trade, int64_t exchangeMs, std::optional<bool> heldLate = {},
+                      bool recovered = false);
+    void withdrawFlowFill(FlowProduct&, uint64_t id, int64_t ms);
+    void reviseFlowMinute(FlowProduct&, int64_t minute);
+    void updateFlowCoverage(const std::string&, FlowProduct&);
     void markFlowLoss(FlowProduct& product, int64_t exchangeMs);
     void dropGridTrade(const std::string& symbol, FlowProduct& product, int64_t exchangeMs);
     void expireGridTrades(const std::string& symbol, FlowProduct& product);

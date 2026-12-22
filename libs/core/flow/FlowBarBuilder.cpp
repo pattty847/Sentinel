@@ -261,6 +261,31 @@ void FlowBarBuilder::dropBefore(int64_t start) {
     buckets_.erase(buckets_.begin(), buckets_.lower_bound(droppedBefore_));
 }
 void FlowBarBuilder::dropBucket(int64_t start) { buckets_.erase(start); }
+void FlowBarBuilder::revise(int64_t start) {
+    const auto it = buckets_.find(start);
+    if (it != buckets_.end() && it->second.revision < UINT32_MAX) ++it->second.revision;
+}
+void FlowBarBuilder::withdraw(int64_t start, const std::string& id) {
+    const auto it = buckets_.find(start);
+    if (it == buckets_.end()) return;
+    auto& b = it->second;
+    const auto copy = std::find_if(b.trades.begin(), b.trades.end(),
+        [&](const auto& t) { return t.trade.id == id; });
+    if (copy == b.trades.end()) return;
+    b.baseTotal -= copy->baseUnits;
+    b.quoteTotal -= copy->quoteUnits;
+    b.trades.erase(copy);
+    idSet_.erase(id);
+    std::erase(recentIds_, id);
+    if (b.trades.empty()) { buckets_.erase(it); return; }
+    b.minRow = b.maxRow = b.trades.front().row;
+    for (const auto& t : b.trades) {
+        b.minRow = std::min(b.minRow, t.row);
+        b.maxRow = std::max(b.maxRow, t.row);
+    }
+    b.dirty = true;
+    revise(start);
+}
 std::optional<uint32_t> FlowBarBuilder::revisionAt(int64_t start) const {
     const auto it = buckets_.find(start);
     if (it == buckets_.end()) return {};

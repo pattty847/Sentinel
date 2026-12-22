@@ -186,6 +186,7 @@ public:
       };
       feed->onTick = [this](int64_t t) { lead->onTick(t); };
       feed->onTrade = {};
+      feed->onDuplicateTrade = {};
       feed->onConnection = {};
       feed->onConnectionChange = {};
       forks.inc();
@@ -342,6 +343,9 @@ class ModelTap {
   void handOffFlowReceive() {
     if (cfg.model.flowReceive) cfg.model.flowReceive(product, flowReceiveMax);
   }
+  void duplicate(const Trade &t) {
+    if (tradeHere && cfg.model.flowDuplicate) cfg.model.flowDuplicate(t);
+  }
   // Every trade of an applied record goes through here (history and live).
   void deliver(const Trade &t) {
     if (!tradeHere)
@@ -349,6 +353,7 @@ class ModelTap {
     if (gate.active && !t.trade_id.empty()) {
       if (!gate.ids.insert(t.trade_id).second) {
         ++gate.drops;
+        duplicate(t);
         sLog_Probe("journal.gate", "product=" << product << " drop=" << t.trade_id
                                               << " drops=" << gate.drops);
         return;
@@ -414,6 +419,7 @@ public:
         next(t, reason);
     };
     f.onTrade = [this](const Trade &t) { deliver(t); };
+    f.onDuplicateTrade = [this](const Trade &t) { duplicate(t); };
     f.onConnection = [this](bool up) { durableUp = up; };
   }
   // Once per process, before roll(): the model holds the rebuilt window
@@ -486,6 +492,7 @@ public:
       hide(reason);
     };
     feed->onTrade = [this](const Trade &t) { deliver(t); };
+    feed->onDuplicateTrade = [this](const Trade &t) { duplicate(t); };
     feed->onConnection = [this](bool up) {
       liveUp = up;
       report();

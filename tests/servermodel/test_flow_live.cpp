@@ -241,6 +241,76 @@ protected:
   }
 };
 
+TEST_F(FlowLive, IdJumpGraceLossAndRepairAdvancePublishedCoverage) {
+  auto sub = subscribe();
+  model->onTrade(trade(Day, "10"));
+  tick(Day + 1000);
+  model->onTrade(trade(Day + 1000, "12"));
+  tick(Day + 10999);
+  ASSERT_FALSE(frames.empty());
+  ASSERT_TRUE(frames.back()["complete"].get<bool>());
+  const auto before = frames.back()["revision"].get<uint32_t>();
+  frames.clear();
+  tick(Day + 11000);
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_FALSE(frames.back()["complete"].get<bool>());
+  const auto lost = frames.back()["revision"].get<uint32_t>();
+  EXPECT_GT(lost, before);
+  model->onTrade(trade(Day + 500, "11"));
+  tick(Day + 12000);
+  ASSERT_EQ(frames.size(), 2u);
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  EXPECT_GT(frames.back()["revision"].get<uint32_t>(), lost);
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).count, 3u);
+}
+
+TEST_F(FlowLive, SnapshotWithinGraceNeverLosesAnObservedMinute) {
+  auto sub = subscribe();
+  model->onTrade(trade(Day, "10"));
+  model->onTrade(trade(Day + 2000, "12"));
+  tick(Day + 5000);
+  model->onTrade(trade(Day + 1000, "11"));
+  tick(Day + 11000);
+  ASSERT_FALSE(frames.empty());
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  EXPECT_EQ(frames.back()["revision"], 0);
+}
+
+TEST_F(FlowLive, DisconnectIsLossyUntilAnAcceptedContiguousSuccessor) {
+  auto sub = subscribe();
+  model->onMarketDataConnectionChanged("BTC-USD", true);
+  model->onTrade(trade(Day, "40"));
+  tick(Day + 2000);
+  ASSERT_TRUE(frames.back()["complete"].get<bool>());
+  model->onMarketDataConnectionChanged("BTC-USD", false);
+  tick(Day + 3000);
+  ASSERT_FALSE(frames.back()["complete"].get<bool>());
+  const auto lost = frames.back()["revision"].get<uint32_t>();
+  model->onMarketDataConnectionChanged("BTC-USD", true);
+  tick(Day + 4000);
+  EXPECT_FALSE(frames.back()["complete"].get<bool>());
+  model->onTrade(trade(Day + 5000, "41"));
+  tick(Day + 6000);
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  EXPECT_GT(frames.back()["revision"].get<uint32_t>(), lost);
+}
+
+TEST_F(FlowLive, DuplicateConflictAffectsEverySecondInTheMinute) {
+  auto sub = subscribe(1000);
+  model->onTrade(trade(Day, "1"));
+  model->onTrade(trade(Day + 1000, "2"));
+  tick(Day + 3000);
+  frames.clear();
+  model->onTrade(trade(Day + 1000, "2", 2));
+  tick(Day + 4000);
+  ASSERT_EQ(frames.size(), 2u);
+  for (const auto& frame : frames) {
+    EXPECT_FALSE(frame["complete"].get<bool>());
+    EXPECT_GT(frame["revision"].get<uint32_t>(), 0u);
+    EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frame)).count, 1u);
+  }
+}
+
 TEST_F(FlowLive, CoalescesChangesClosesOnceAndRevisesLateTrade) {
   auto sub = subscribe();
   for (int i = 0; i < 100; ++i)
@@ -317,10 +387,12 @@ TEST_F(FlowLive, SecondRetentionDropsOldTradesAndCannotGrowWithoutTimer) {
   EXPECT_LE(series.builder.bars().size(), 1800u);
   const auto before = series.builder.bars().size();
   const auto drops = series.builder.droppedRejectCount() + series.capacityDrops;
+  const auto late = FlowLiveTestAccess::lateDrops(*model);
   model->onTrade(trade(Day + 1000, "expired"));
   EXPECT_EQ(series.builder.bars().size(), before);
-  EXPECT_EQ(series.builder.droppedRejectCount() + series.capacityDrops,
-            drops + 1);
+  // A post-seal WS trade never enters either builder, even a retained second.
+  EXPECT_EQ(series.builder.droppedRejectCount() + series.capacityDrops, drops);
+  EXPECT_EQ(FlowLiveTestAccess::lateDrops(*model), late + 1);
   // With no publication opportunity, capacity remains bounded too.
   for (int i = 3600; i < 9000; ++i)
     model->onTrade(trade(Day + i * 1000, std::to_string(i)));
@@ -1571,7 +1643,7 @@ TEST_F(FlowLive, RowOnlySealedDifferenceCountsAtSameAndCoarserStep) {
       model->onTrade(trade(Day + 100, "warmup"));
       for (const auto [offset, price] : std::array<std::pair<int64_t, double>, 4>{
                {{100, 100000}, {200, 100001}, {300, 100002}, {400, 100004}}}) {
-        auto value = trade(Day + 60'000 + offset, std::to_string(offset));
+        auto value = trade(Day + 60'000 + offset, std::to_string(offset / 100));
         value.price = price;
         model->onTrade(value);
       }

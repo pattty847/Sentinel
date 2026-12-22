@@ -33,6 +33,9 @@ public:
     void dropBefore(int64_t exclusiveStartMs);
     // A disk-sealed hour may be separated from other sealed hours by a hole.
     void dropBucket(int64_t bucketStartMs);
+    // A coverage-only revision and withdrawal of a provisional REST copy.
+    void revise(int64_t bucketStartMs);
+    void withdraw(int64_t bucketStartMs, const std::string& id);
     std::optional<uint32_t> revisionAt(int64_t bucketStartMs) const;
     uint64_t rejectedCount() const { return rejectedCount_; }
     // Subset of rejectedCount caused by the drop watermark.

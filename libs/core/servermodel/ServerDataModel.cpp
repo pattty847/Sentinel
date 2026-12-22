@@ -10,6 +10,7 @@
 #include "SentinelLogging.hpp"
 #include "RecordingDir.hpp"
 #include "flow/FlowCodec.hpp"
+#include "flow/LiveTradeCoverage.hpp"
 #include <QThread>
 #include "flow/FlowCompose.hpp"
 #include "flow/FlowRowStep.hpp"
@@ -28,7 +29,7 @@
 
 namespace {
 bool flowLossIn(const std::set<int64_t>& losses, int64_t start, int64_t end) {
-    const auto it = losses.lower_bound(start);
+    const auto it = losses.lower_bound(start / 60'000 * 60'000);
     return it != losses.end() && *it < end;
 }
 
@@ -326,6 +327,11 @@ void ServerDataModel::flowRecordApplied(const std::string& symbol, int64_t recei
                 std::memory_order_release, std::memory_order_relaxed)) {}
     }
 }
+void ServerDataModel::onFlowDuplicate(const Trade& trade) {
+    const auto it = m_flowProducts.find(trade.product_id);
+    if (it != m_flowProducts.end() && it->second.coverage)
+        it->second.coverage->observe(trade, false, true);
+}
 void ServerDataModel::onFlowTrade(const Trade& trade, int64_t receiveMax) {
     auto& product = m_flowProducts[trade.product_id];
     product.receiveMax = std::max(product.receiveMax, receiveMax);
@@ -422,6 +428,8 @@ void ServerDataModel::onMarketDataConnectionChanged(const std::string& symbol, b
     feed.connected = connected;
     ++(connected ? feed.ups : feed.downs);
     if (!connected) {
+        if (auto p = m_flowProducts.find(symbol); p != m_flowProducts.end() && p->second.coverage)
+            p->second.coverage->disconnected(p->second.receiveMax);
         std::lock_guard lock(m_tradeMutex);
         m_tradeHistoryAwaitingResume.insert(symbol);
         m_tradeHistoryFloorMs[symbol] = INT64_MAX;
@@ -1328,16 +1336,60 @@ void ServerDataModel::onFlowAvailabilityChanged(const std::string& symbol) {
     }
 }
 
-void ServerDataModel::markFlowLoss(FlowProduct& product, int64_t ms) {
-    const auto minuteStart = ms / 60'000 * 60'000, dayStart = ms / 86'400'000 * 86'400'000;
-    if (product.lossyMinutes.insert(minuteStart).second) {
-        product.newLossyMinutes.insert(minuteStart);
-        if (const auto day = product.days.find(dayStart); day != product.days.end())
-            for (auto& [tf, series] : day->second.series) {
-                auto& slot = series.bucketSlots[(ms / tf) % series.bucketSlots.size()];
-                if (slot.start == ms / tf * tf) slot.dirty = true;
-            }
+void ServerDataModel::reviseFlowMinute(FlowProduct& product, int64_t minute) {
+    product.newLossyMinutes.insert(minute);
+    const auto day = product.days.find(minute / 86'400'000 * 86'400'000);
+    if (day == product.days.end()) return;
+    for (auto& [tf, series] : day->second.series) {
+        for (auto start = minute; start < minute + 60'000; start += tf) {
+            auto& slot = series.bucketSlots[(start / tf) % series.bucketSlots.size()];
+            if (slot.start != start) continue;
+            series.builder.revise(start);
+            slot.dirty = true;
+        }
     }
+}
+void ServerDataModel::markFlowLoss(FlowProduct& product, int64_t ms) {
+    if (!product.coverage) product.coverage = std::make_shared<sentinel::flow::LiveTradeCoverage>();
+    product.coverage->lose(ms);
+    const auto minute = ms / 60'000 * 60'000;
+    if (product.lossyMinutes.insert(minute).second) reviseFlowMinute(product, minute);
+}
+void ServerDataModel::withdrawFlowFill(FlowProduct& product, uint64_t id, int64_t ms) {
+    const auto day = product.days.find(ms / 86'400'000 * 86'400'000);
+    if (day == product.days.end()) return;
+    const auto key = std::to_string(id);
+    for (auto& [tf, series] : day->second.series) {
+        const auto start = ms / tf * tf;
+        auto& slot = series.bucketSlots[(start / tf) % series.bucketSlots.size()];
+        if (slot.start != start) continue;
+        series.builder.withdraw(start, key);
+        if (series.builder.revisionAt(start)) slot.dirty = true;
+        else slot = {};
+    }
+}
+void ServerDataModel::updateFlowCoverage(const std::string& symbol, FlowProduct& product) {
+    if (!product.coverage) return;
+    const auto state = m_flowStore ? m_flowStore->admission(symbol) : nullptr;
+    const auto keep = flowMinuteRetainedFrom(symbol, product.receiveMax);
+    auto update = product.coverage->refresh(symbol, product.receiveMax, keep, state);
+    if (!update.open.empty() && m_flowStore && m_flowStore->options().submitTradeGaps)
+        m_flowStore->options().submitTradeGaps(update.open);
+    for (const auto& v : update.withdraw) withdrawFlowFill(product, v.id, v.ms);
+    for (const auto& v : update.insert) {
+        const auto side = v.aggressor == sentinel::flow::Side::Buy ? AggressorSide::Buy : AggressorSide::Sell;
+        const Trade t{std::chrono::system_clock::time_point(std::chrono::milliseconds(v.ms)),
+                      symbol, std::to_string(v.id), side, v.price, v.size};
+        addFlowTrade(t, v.ms, false, true);
+    }
+    // Builder rejection during recovery remains a loss.
+    if (!update.insert.empty())
+        update.losses = product.coverage->refresh(symbol, product.receiveMax, keep, state).losses;
+    for (auto minute : product.lossyMinutes)
+        if (!update.losses.contains(minute)) reviseFlowMinute(product, minute);
+    for (auto minute : update.losses)
+        if (!product.lossyMinutes.contains(minute)) reviseFlowMinute(product, minute);
+    product.lossyMinutes.swap(update.losses);
 }
 void ServerDataModel::dropGridTrade(const std::string& symbol, FlowProduct& product, int64_t ms) {
     ++m_flowDroppedTrades; ++m_flowMissingGridTrades;
@@ -1358,7 +1410,8 @@ void ServerDataModel::expireGridTrades(const std::string& symbol, FlowProduct& p
         product.heldBytes -= held.bytes; product.heldTrades.pop_front();
     }
 }
-void ServerDataModel::addFlowTrade(const Trade& trade, int64_t ms, std::optional<bool> heldLate) {
+void ServerDataModel::addFlowTrade(const Trade& trade, int64_t ms, std::optional<bool> heldLate,
+                                   bool recovered) {
     if (ms < 0) return;
     auto& product = m_flowProducts[trade.product_id];
     const bool lateMinute = heldLate.value_or(product.receiveMax >=
@@ -1368,6 +1421,7 @@ void ServerDataModel::addFlowTrade(const Trade& trade, int64_t ms, std::optional
     const auto markLoss = [&] { markFlowLoss(product, ms); };
     const auto day = product.days.find(dayStart);
     if (day == product.days.end()) {
+        if (recovered) { markLoss(); return; }
         expireGridTrades(trade.product_id, product);
         // Reject oversized inputs before copying either string. The conservative
         // charge includes deque/allocator overhead per admitted element.
@@ -1383,14 +1437,20 @@ void ServerDataModel::addFlowTrade(const Trade& trade, int64_t ms, std::optional
     // Classify only once the grid is available: a lost hold is missing-grid,
     // while a released hold keeps its original admission lateness.
     if (lateMinute) ++m_flowLateTrades[trade.product_id];
+    if (flowHourSealed(trade.product_id, ms / 3'600'000 * 3'600'000)) return;
+    if (!product.coverage) product.coverage = std::make_shared<sentinel::flow::LiveTradeCoverage>();
+    if (!recovered) {
+        if (!product.coverage->observe(trade, lateMinute, false)) return;
+        if (const auto id = sentinel::flow::admission::numericId(trade.trade_id))
+            if (const auto filled = product.coverage->takeFill(*id))
+                withdrawFlowFill(product, *id, filled->ms);
+    }
     auto& input = product.scratch;
     input.id = trade.trade_id;
     input.exchangeMs = ms; input.price = trade.price; input.size = trade.size;
     input.side = trade.side == AggressorSide::Buy ? sentinel::flow::Side::Buy :
                  trade.side == AggressorSide::Sell ? sentinel::flow::Side::Sell : sentinel::flow::Side::Unknown;
     for (auto& [tf, series] : day->second.series) {
-        if (tf == 60'000 && (lateMinute || flowHourSealed(trade.product_id,
-                ms / 3'600'000 * 3'600'000))) continue;
         const auto start = ms / tf * tf;
         // An expired RAM second is replayed from the journal; its rejection does not lose the minute.
         const bool expiredSecond = tf == 1000 &&
@@ -1405,6 +1465,7 @@ void ServerDataModel::addFlowTrade(const Trade& trade, int64_t ms, std::optional
         const auto result = series.builder.add(input);
         if (result == sentinel::flow::FlowBarBuilder::AddResult::Accepted) {
             slot.start = start; slot.dirty = true;
+            if (!recovered && tf == 60'000) product.coverage->accept(trade, product.receiveMax);
             day->second.hasBuckets = true;
         } else if (result == sentinel::flow::FlowBarBuilder::AddResult::Rejected) {
             if (!expiredSecond) markLoss();
@@ -1659,6 +1720,7 @@ void ServerDataModel::publishFlow() {
                 updateFlowRetentionFloor(symbol, receive);
             }
         }
+        updateFlowCoverage(symbol, product);
         if (m_flowStore) {
             const auto sealedThrough = m_flowStore->sealedThroughMs(symbol);
             const auto lag = sentinel::flow::storeLagMs(product.clock, sealedThrough,

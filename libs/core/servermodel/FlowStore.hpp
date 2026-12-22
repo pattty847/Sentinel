@@ -11,10 +11,12 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <stop_token>
 #include <thread>
 
 namespace sentinel::roller { class JournalReader; struct JournalPos; }
+namespace sentinel::flow::fill { struct Gap; }
 namespace sentinel::flow::admission { struct State; struct Tape; }
 namespace recording {
 struct FlowStoreGridValues {
@@ -68,6 +70,9 @@ class FlowStore {
         // tools/tests only. Neither option ever initiates a network request.
         std::filesystem::path tradeFillRoot;
         bool fixtureTradeFillsForTest = false;
+        // Optional server-owned background queue. Store constructors and
+        // standalone readers never create a network transport.
+        std::function<void(std::span<const sentinel::flow::fill::Gap>)> submitTradeGaps;
     };
     struct PassResult {
         uint64_t built = 0, failed = 0;
