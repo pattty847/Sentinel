@@ -540,6 +540,7 @@ RecordGenerator readRecords(const QString path, ScanResult& result, bool pending
     const auto firstOrdinal = result.header.at("first_block_ordinal").get<uint64_t>();
     const auto sealed = (onCorruptBlock || startBlock) ? recoveryIndex(file, begin, end, firstOrdinal) : std::nullopt;
     if (!file.seek(begin)) fail("recovery header seek failed");
+    result.hasRecoveryIndex = sealed.has_value();
     if (sealed) pendingTailAllowed = false;
     if (pendingTailAllowed && !onCorruptBlock) {
         const auto begin = file.pos();

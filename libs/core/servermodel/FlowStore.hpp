@@ -48,6 +48,8 @@ class FlowStore {
         // Cancellation-aware synchronization seam, called on the builder after a record.
         std::function<void(std::stop_token)> afterRecordForTest;
         std::function<void()> afterAnchorRecordForTest;
+        // Physical records decoded by cold probing, priming and grid replay. Zero on reuse.
+        std::function<void(uint64_t)> gridDecodedForTest;
         std::function<void(const std::filesystem::path &)> beforeCommitForTest;
         std::function<void()> afterCatalogConstructForTest;
         std::function<void()> afterWakeForTest;
@@ -157,6 +159,15 @@ class FlowStore {
         bool present = false;
         bool operator==(const FileIdentity &) const = default;
     };
+    struct FallbackGrid {
+        std::array<uint8_t, 32> prefix;
+        FlowStoreGridValues grid;
+        std::shared_ptr<const sentinel::roller::JournalPos> start;
+    };
+    std::mutex gridMutex_;
+    std::map<std::pair<std::string, int64_t>, FallbackGrid> fallbackGrids_;
+    FlowStoreGridValues resolveGrid(const std::string &symbol, int64_t day, const std::filesystem::path &hmcPath,
+                                    const sentinel::roller::JournalReader &catalog, std::stop_token stop);
     struct DayIndex {
         uint32_t hours = 0, revision = 0;
         std::string sources; // sidecar manifest

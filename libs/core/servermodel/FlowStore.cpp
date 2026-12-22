@@ -29,6 +29,9 @@
 #include <cctype>
 #include <set>
 #include <unordered_set>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 namespace recording {
 namespace {
@@ -374,7 +377,8 @@ uint32_t revisionHint(const fs::path &path) {
 }
 FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::string &symbol, int64_t day,
                              const fs::path &hmcPath, const roller::JournalReader &catalog,
-                             std::stop_token stop) {
+                             std::stop_token stop, roller::JournalFeed::ProbeWork *work = nullptr,
+                             std::shared_ptr<const roller::JournalPos> *start = nullptr) {
     checkStop(stop);
     std::shared_ptr<const nlohmann::json> metadata;
     for (const auto &file : catalog.files()) {
@@ -416,7 +420,7 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
             return stop.stop_requested();
         };
         std::optional<roller::JournalFeed::Entry> entry;
-        try { entry = roller::JournalFeed::coldEntry(catalog, day, cancelled); }
+        try { entry = roller::JournalFeed::coldEntry(catalog, day, cancelled, work); }
         catch (...) { checkStop(stop); throw; }
         checkStop(stop);
         roller::JournalReader reader(catalog, entry ? std::optional(entry->from) : std::nullopt);
@@ -457,6 +461,8 @@ FlowStoreGridValues dayScales(const FlowStore::Options &options, const std::stri
         }
         if (!ready)
             throw std::runtime_error("flow grid fallback found no two-sided snapshot");
+        if (work) work->observe(reader);
+        if (start && entry) *start = std::make_shared<const roller::JournalPos>(entry->from);
     }
     values.scales = flow::flowScales(grid, metadata ? *metadata : nlohmann::json());
     values.sizeFloor = grid.sizeFloor;
@@ -1123,10 +1129,88 @@ FlowStore::Archive FlowStore::archive(const std::string &symbol, std::stop_token
     }
     return result;
 }
+FlowStoreGridValues FlowStore::resolveGrid(const std::string &symbol, int64_t day, const fs::path &hmcPath,
+                                           const roller::JournalReader &catalog, std::stop_token stop) {
+    checkStop(stop);
+#if !defined(__APPLE__) && !defined(__linux__)
+    // No equivalent replacement-sensitive file identity here yet.
+    return dayScales(options_, symbol, day, hmcPath, catalog, stop);
+#else
+    if (!hmcPath.empty())
+        return dayScales(options_, symbol, day, hmcPath, catalog, stop);
+
+    // A snapshot search can walk back to an earlier reset, skip files without a
+    // snapshot and read one file ahead. Cover the entire ordered prefix, including
+    // that lookahead. Decline reuse if a reader actually had to go farther.
+    const auto &files = catalog.files();
+    const auto count = sourceCount(catalog, day) + 1;
+    auto proof = [&]() -> std::optional<Fingerprint> {
+        if (count >= files.size()) return {};
+        QCryptographicHash prefix(QCryptographicHash::Sha256);
+        for (size_t i = 0; i < count; ++i) {
+            checkStop(stop);
+            const auto &f = files[i];
+            if (!f.superseded) return {};
+            // One lookup also catches a replacement preserving size and mtime.
+            struct stat st{};
+            if (::lstat(f.path.c_str(), &st) || !S_ISREG(st.st_mode)) return {};
+#ifdef __APPLE__
+            const auto modified = st.st_mtimespec, changed = st.st_ctimespec;
+#else
+            const auto modified = st.st_mtim, changed = st.st_ctim;
+#endif
+            const Sources identity = {st.st_dev, st.st_ino, st.st_size, modified.tv_sec, modified.tv_nsec,
+                                      changed.tv_sec, changed.tv_nsec};
+            const Sources item = {f.path.generic_string(), identity,
+                                  f.run, f.segment, f.firstBlock, f.openedNs, f.runStartedNs,
+                                  f.venue, f.formatVersion, *f.metadata, *f.instrument};
+            prefix.addData(QByteArray::fromStdString(item.dump()));
+        }
+        Fingerprint result{};
+        const auto digest = prefix.result();
+        std::copy_n(reinterpret_cast<const uint8_t *>(digest.constData()), result.size(), result.begin());
+        return result;
+    };
+    const auto key = std::pair{symbol, day};
+    const auto before = proof();
+    if (before) {
+        std::optional<FallbackGrid> saved;
+        {
+            std::lock_guard lock(gridMutex_);
+            const auto it = fallbackGrids_.find(key);
+            if (it != fallbackGrids_.end() && it->second.prefix == *before) saved = it->second;
+        }
+        // selectStart resolves the last matching ordinal across the entire catalog.
+        if (saved && (!saved->start || std::none_of(files.begin() + count, files.end(), [&](const auto &f) {
+                return f.run == saved->start->run && f.firstBlock <= saved->start->block;
+            }))) {
+            checkStop(stop);
+            if (options_.gridDecodedForTest) options_.gridDecodedForTest(0);
+            return saved->grid;
+        }
+    }
+    {
+        // A failed or cancelled re-derivation must leave no stale fallback.
+        std::lock_guard lock(gridMutex_);
+        fallbackGrids_.erase(key);
+    }
+    roller::JournalFeed::ProbeWork work;
+    std::shared_ptr<const roller::JournalPos> start;
+    const auto grid = dayScales(options_, symbol, day, {}, catalog, stop, &work, &start);
+    if (options_.gridDecodedForTest) options_.gridDecodedForTest(work.decoded);
+    checkStop(stop);
+    if (before && work.clean && work.filesThrough <= count && before == proof()) {
+        std::lock_guard lock(gridMutex_);
+        checkStop(stop);
+        fallbackGrids_[key] = {*before, grid, std::move(start)};
+    }
+    return grid;
+#endif
+}
 FlowStoreGridValues FlowStore::gridFor(const std::string &symbol, int64_t day,
                                        const roller::JournalReader &catalog, std::stop_token stop) {
     const auto grids = hmcDayPaths(options_, symbol, stop);
-    return dayScales(options_, symbol, day, grids.contains(day) ? grids.at(day) : fs::path{}, catalog, stop);
+    return resolveGrid(symbol, day, grids.contains(day) ? grids.at(day) : fs::path{}, catalog, stop);
 }
 FlowStoreGridValues FlowStore::journalGridFor(const std::string &symbol, int64_t day,
                                                const roller::JournalReader &catalog, std::stop_token stop) {
@@ -1306,7 +1390,7 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
         std::optional<FlowStoreGridValues> currentGrid;
         if (wanted && (index.valid || !waitingForTail || !hmcPath.empty()) &&
             (!index.valid || !complete || sourceChanged || !index.gridKnown || index.gridPath != hmcPath)) {
-            currentGrid = dayScales(options_, symbol, day, hmcPath, getCatalog(), stop);
+            currentGrid = resolveGrid(symbol, day, hmcPath, getCatalog(), stop);
             if (index.valid && index.grid != *currentGrid) {
                 sourceChanged = true;
                 index.valid = false;
@@ -1339,7 +1423,7 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
             } else
                 data = std::move(existing->day);
         }
-        const auto grid = currentGrid ? *currentGrid : dayScales(options_, symbol, day, hmcPath, files, stop);
+        const auto grid = currentGrid ? *currentGrid : resolveGrid(symbol, day, hmcPath, files, stop);
         const auto &scales = grid.scales;
         if (hours && (data.nativeTick != scales.nativeTick || data.priceScale != scales.priceScale ||
                       data.baseScale != scales.baseScale || data.quoteScale != scales.quoteScale)) {
@@ -1530,7 +1614,7 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
                 first = end;
                 continue;
             }
-            const auto grid = dayScales(options_, symbol, day,
+            const auto grid = resolveGrid(symbol, day,
                 grids.contains(day) ? grids.at(day) : fs::path{}, *catalog, stop);
             bool partial = firstJournalMs > first;
             Sources sources;

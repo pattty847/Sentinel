@@ -767,6 +767,213 @@ TEST_F(FlowStoreTest, RefusesRollupAndProtectedRootOverlap) {
         EXPECT_THROW(FlowStore{std::move(o)}, std::invalid_argument);
     }
 }
+#if defined(__APPLE__) || defined(__linux__)
+TEST_F(FlowStoreTest, ReuseOnlyUnchangedSealedFallbackGridPrefix) {
+    Journal j(journal, "ETH-USD", "0.00000001", "2999", "3001");
+    j.snapshot(-3 * Hour);
+    for (int n = 1; n <= 1024; ++n) j.heartbeat(-3 * Hour + n);
+    j.heartbeat(-2 * Hour);
+    j.bid = "5999";
+    j.ask = "6001";
+    j.snapshot(-Hour);
+    j.heartbeat(1); // Lookahead for the last pre-midnight candidate.
+    j.heartbeat(Hour + 1);
+    j.writer.flush();
+    auto o = options();
+    o.symbols = {"ETH-USD"};
+    unsigned probes = 0, forward = 0;
+    std::vector<uint64_t> decoded;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded.push_back(n); };
+    o.afterAnchorRecordForTest = [&] { ++probes; };
+    o.afterRecordForTest = [&](std::stop_token) { ++forward; };
+    FlowStore store(o);
+    auto read = [&](FlowStore &owner) {
+        const auto archive = owner.archive("ETH-USD");
+        return owner.gridFor("ETH-USD", Epoch, *archive.catalog);
+    };
+    const auto cold = read(store);
+    ASSERT_GT(probes, 0u);
+    ASSERT_GT(forward, 0u);
+    probes = forward = 0;
+    EXPECT_EQ(read(store), cold);
+    j.heartbeat(2 * Hour + 1);
+    j.writer.flush();
+    EXPECT_EQ(read(store), cold);
+    EXPECT_EQ(probes, 0u);
+    EXPECT_EQ(forward, 0u);
+    ASSERT_EQ(decoded.size(), 3u);
+    EXPECT_GT(decoded.front(), 2048u);
+    EXPECT_EQ(decoded[1], 0u);
+    EXPECT_EQ(decoded[2], 0u);
+    std::cout << "grid decoded cold=" << decoded.front() << " repeat=" << decoded[1]
+              << " append=" << decoded[2] << '\n';
+
+    decoded.clear();
+    store.buildWindow("ETH-USD", Epoch, Epoch + Minute);
+    ASSERT_EQ(decoded, (std::vector<uint64_t>{0}));
+    decoded.clear();
+    store.runPass();
+    ASSERT_FALSE(decoded.empty());
+    EXPECT_EQ(decoded.front(), 0u);
+
+    const auto archive = store.archive("ETH-USD");
+    for (const auto i : {0u, 3u}) { // predecessor outside the replay run, then lookahead
+        const auto path = archive.catalog->files().at(i).path;
+        fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(2));
+        probes = 0;
+        EXPECT_EQ(read(store), cold);
+        EXPECT_GT(probes, 0u);
+    }
+    const auto prior = archive.catalog->files().front().path;
+    const auto copy = prior.string() + ".copy";
+    fs::copy_file(prior, copy);
+    fs::last_write_time(copy, fs::last_write_time(prior));
+    fs::rename(copy, prior);
+    probes = 0;
+    EXPECT_EQ(read(store), cold);
+    EXPECT_GT(probes, 0u);
+    // Removing and restoring the newer snapshot must switch the tick rung.
+    const auto newer = archive.catalog->files().at(2).path;
+    fs::rename(newer, newer.string() + ".aside");
+    EXPECT_NE(read(store).scales.rowTickUnits, cold.scales.rowTickUnits);
+    fs::rename(newer.string() + ".aside", newer);
+    EXPECT_EQ(read(store), cold);
+    FlowStore restart(o);
+    probes = 0;
+    EXPECT_EQ(read(restart), cold);
+    EXPECT_GT(probes, 0u);
+    recordedGrid("ETH-USD", 100, 50, 3000);
+    EXPECT_TRUE(read(store).hasHmc2);
+    j.close();
+}
+
+TEST_F(FlowStoreTest, FirstDayFallbackWaitsForSupersessionBeforeReuse) {
+    Journal j(journal);
+    j.snapshot(1000); // No midnight entry, grid comes from forward replay.
+    j.writer.flush();
+    auto o = options();
+    unsigned records = 0;
+    o.afterRecordForTest = [&](std::stop_token) { ++records; };
+    FlowStore store(o);
+    auto read = [&] {
+        const auto archive = store.archive("BTC-USD");
+        return store.gridFor("BTC-USD", Epoch, *archive.catalog);
+    };
+    const auto live = read();
+    records = 0;
+    EXPECT_EQ(read(), live);
+    EXPECT_GT(records, 0u);
+    j.heartbeat(Hour + 1);
+    j.writer.flush();
+    EXPECT_EQ(read(), live);
+    records = 0;
+    EXPECT_EQ(read(), live);
+    EXPECT_EQ(records, 0u);
+    j.close();
+}
+
+TEST_F(FlowStoreTest, ForwardSnapshotBeyondLookaheadIsNeverReused) {
+    Journal j(journal, "ETH-USD", "0.00000001", "2999", "3001");
+    j.heartbeat(1); // No midnight candidate. The prefix covers this first file only.
+    j.snapshot(Hour + 1);
+    j.bid = "5999";
+    j.ask = "6001";
+    j.reconnect(2 * Hour + 1);
+    j.heartbeat(3 * Hour);
+    j.close();
+    auto o = options();
+    o.symbols = {"ETH-USD"};
+    uint64_t decoded = 0;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+    FlowStore store(o);
+    const auto original = store.archive("ETH-USD");
+    const auto first = store.gridFor("ETH-USD", Epoch, *original.catalog);
+    EXPECT_EQ(first.scales.rowTickUnits, 20);
+    EXPECT_EQ(store.gridFor("ETH-USD", Epoch, *original.catalog), first);
+    EXPECT_GT(decoded, 0u);
+
+    // The prefix is unchanged, but now the reconnect supplies the first usable price.
+    const auto anchor = original.catalog->files().at(1).path;
+    fs::rename(anchor, anchor.string() + ".aside");
+    const auto changed = store.archive("ETH-USD");
+    const auto oracle = FlowStore::journalGridFor("ETH-USD", Epoch, *changed.catalog);
+    ASSERT_NE(oracle.scales.rowTickUnits, first.scales.rowTickUnits);
+    EXPECT_EQ(store.gridFor("ETH-USD", Epoch, *changed.catalog), oracle);
+    EXPECT_GT(decoded, 0u);
+}
+
+TEST_F(FlowStoreTest, DamagedOrUnsealedLookaheadPreventsReuse) {
+    for (const bool removeFooter : {false, true}) {
+        SCOPED_TRACE(removeFooter);
+        auto o = options();
+        o.journalRoot = base / (removeFooter ? "unsealed" : "corrupt");
+        Journal j(o.journalRoot);
+        j.snapshot(0);
+        j.heartbeat(Hour);
+        j.writer.flush();
+        j.heartbeat(Hour + 1); // Lookahead can recover at the second block.
+        j.heartbeat(2 * Hour);
+        j.close();
+        const sentinel::roller::JournalReader catalog(o.journalRoot, "BTC-USD");
+        const auto path = catalog.files().at(1).path;
+        const auto file = QString::fromStdString(path.string());
+        const auto scan = sentinel::capture::scan(file);
+        ASSERT_TRUE(scan.indexed);
+        ASSERT_EQ(scan.index.size(), 2u);
+        if (removeFooter) {
+            const auto footer = bytes(path).lastIndexOf("IDX1");
+            ASSERT_GT(footer, 0);
+            fs::resize_file(path, footer);
+        } else {
+            QFile raw(file);
+            ASSERT_TRUE(raw.open(QIODevice::ReadWrite));
+            const auto offset = scan.index[1].offset - 1; // Last byte of first payload, intact footer.
+            ASSERT_TRUE(raw.seek(offset));
+            char byte;
+            ASSERT_TRUE(raw.getChar(&byte));
+            ASSERT_TRUE(raw.seek(offset));
+            ASSERT_TRUE(raw.putChar(byte ^ 1));
+        }
+        uint64_t decoded = 0;
+        o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+        FlowStore store(o);
+        const auto archive = store.archive("BTC-USD");
+        const auto expected = FlowStore::journalGridFor("BTC-USD", Epoch, *archive.catalog);
+        EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), expected);
+        EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), expected);
+        EXPECT_GT(decoded, 0u);
+    }
+}
+
+// This checks observed replacement and cancellation. Restoring mtime still changes
+// ctime, so this scenario alone does not isolate the post-scan identity comparison.
+TEST_F(FlowStoreTest, ChangedDuringProbeAndCancelledGridsAreNotReused) {
+    Journal j(journal);
+    j.snapshot(0);
+    j.heartbeat(Hour);
+    j.heartbeat(2 * Hour);
+    j.close();
+    const auto path = firstJournal();
+    const auto original = fs::last_write_time(path);
+    auto o = options();
+    std::stop_source stop;
+    int scans = 0;
+    o.gridDecodedForTest = [&](uint64_t n) {
+        ASSERT_GT(n, 0u);
+        if (++scans == 1) fs::last_write_time(path, original + std::chrono::seconds(2));
+        if (scans == 2) stop.request_stop();
+    };
+    FlowStore store(o);
+    const auto archive = store.archive("BTC-USD");
+    const auto grid = store.gridFor("BTC-USD", Epoch, *archive.catalog);
+    fs::last_write_time(path, original);
+    EXPECT_ANY_THROW(store.gridFor("BTC-USD", Epoch, *archive.catalog, stop.get_token()));
+    EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), grid);
+    EXPECT_EQ(scans, 3);
+}
+
+#endif
+
 TEST_F(FlowStoreTest, StopDuringGridAnchorDoesNotCountBuildFailure) {
     Journal j(journal, "ETH-USD", "0.00000001", "2999", "3001");
     j.snapshot(-1000); j.heartbeat(-500);

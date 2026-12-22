@@ -346,7 +346,7 @@ bool ownSnapshot(const JournalRecord& r, const std::string& product) {
 // frame before the target is an origin too (a trade entry).
 std::optional<JournalFeed::Entry> locate(const JournalReader& catalog, const std::optional<JournalPos>& fixed,
                                          int64_t receiveMs, const std::function<bool()>& cancelled,
-                                         bool frames = false) {
+                                         bool frames = false, JournalFeed::ProbeWork* work = nullptr) {
     const auto& files = catalog.files();
     JournalFeed::Entry entry;
     std::optional<Point> at, reset;
@@ -385,6 +385,7 @@ std::optional<JournalFeed::Entry> locate(const JournalReader& catalog, const std
             previous = std::move(r);
             first = false;
         }
+        if (work) work->observe(cursor);
         entry.probeDecodedRecords += cursor.decodedRecords();
         if (fixed && !at) throw std::runtime_error("journal entry position unavailable");
         if (!at) at = fileAt;
@@ -408,9 +409,14 @@ JournalFeed::Entry JournalFeed::entryAt(const JournalReader& catalog, const Jour
                                         const std::function<bool()>& cancelled) {
     return *locate(catalog, at, 0, cancelled);
 }
+void JournalFeed::ProbeWork::observe(const JournalReader& cursor) {
+    filesThrough = std::max(filesThrough, cursor.fileIndex() + 1);
+    decoded += cursor.decodedRecords();
+    clean = clean && !cursor.damaged() && cursor.currentFileSealed();
+}
 std::optional<JournalFeed::Entry> JournalFeed::coldEntry(const JournalReader& catalog, int64_t receiveMs,
-                                                         const std::function<bool()>& cancelled) {
-    return locate(catalog, std::nullopt, receiveMs, cancelled);
+                                                         const std::function<bool()>& cancelled, ProbeWork* work) {
+    return locate(catalog, std::nullopt, receiveMs, cancelled, false, work);
 }
 std::optional<JournalFeed::Entry> JournalFeed::tradeEntry(const JournalReader& catalog, const JournalPos& start,
                                                           int64_t fenceMs, const std::function<bool()>& cancelled) {

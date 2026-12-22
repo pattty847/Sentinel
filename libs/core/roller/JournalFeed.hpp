@@ -94,6 +94,13 @@ public:
         uint64_t probeDecodedRecords = 0;
         Venue venue = Venue::Coinbase;
     };
+    // Includes every opened probe, even lookahead and unsuccessful snapshot searches.
+    struct ProbeWork {
+        size_t filesThrough = 0;
+        uint64_t decoded = 0;
+        bool clean = true;
+        void observe(const JournalReader& cursor);
+    };
     struct EntryCancelled : std::runtime_error {
         EntryCancelled() : std::runtime_error("journal entry cancelled") {}
     };
@@ -105,7 +112,7 @@ public:
     // snapshot is). A Kalshi entry has no sequence state: from == at.
     // Nullopt when there is none. Throws EntryCancelled.
     static std::optional<Entry> coldEntry(const JournalReader& catalog, int64_t receiveMs,
-                                          const std::function<bool()>& cancelled = {});
+                                          const std::function<bool()>& cancelled = {}, ProbeWork* work = nullptr);
     // A trade consumer starting fresh at `start` (its warm-up record) whose
     // window opens at receive time fenceMs. Nullopt: a settling record lies in
     // [start, the first record received at or after fenceMs), so every record
