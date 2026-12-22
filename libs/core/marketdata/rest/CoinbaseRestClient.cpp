@@ -106,16 +106,37 @@ CoinbaseRestClient::CoinbaseRestClient(Authenticator& auth,
                                        std::string port,
                                        std::string sslCaBundle,
                                        std::chrono::milliseconds requestTimeout)
-    : m_auth(auth)
-    , m_host(std::move(host))
+    : CoinbaseRestClient(std::move(host), std::move(port), std::move(sslCaBundle), requestTimeout) {
+    m_auth = &auth;
+}
+
+CoinbaseRestClient::CoinbaseRestClient(std::string host, std::string port, std::string sslCaBundle,
+                                       std::chrono::milliseconds requestTimeout)
+    : m_host(std::move(host))
     , m_port(std::move(port))
     , m_sslCaBundle(std::move(sslCaBundle))
     , m_requestTimeout(std::clamp(requestTimeout, std::chrono::milliseconds(1), std::chrono::milliseconds(10000))) {
 }
 
+CoinbaseTradePage CoinbaseRestClient::fetchExchangeTrades(
+    const std::string& productId, uint64_t after, unsigned limit) const {
+    CoinbaseTradePage page;
+    if (productId.empty() || productId.size() > 64 ||
+        productId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos ||
+        !after || !limit || limit > 1000) {
+        page.error = "invalid exchange trade request";
+        return page;
+    }
+    auto result = requestJson("/products/" + productId + "/trades", {},
+                              "?after=" + std::to_string(after) + "&limit=" + std::to_string(limit),
+                              "exchange trades", false, &page);
+    page.error = std::move(result.error);
+    return page;
+}
+
 CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
     const std::string& publicPath, const std::string& privatePath,
-    const std::string& query, const char* label, bool logFailures) const {
+    const std::string& query, const char* label, bool logFailures, CoinbaseTradePage* page) const {
     JsonResult result;
     const auto deadline = std::chrono::steady_clock::now() + m_requestTimeout;
     const char* stage = "DNS resolve";
@@ -191,8 +212,8 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
             req.set(http::field::user_agent, "Sentinel/Rest");
             req.set(http::field::accept, "application/json");
 
-            if (!usePublic && m_auth.hasCredentials()) {
-                const std::string jwt = m_auth.createRestJwt("GET", m_host, path);
+            if (!usePublic && m_auth && m_auth->hasCredentials()) {
+                const std::string jwt = m_auth->createRestJwt("GET", m_host, path);
                 req.set(http::field::authorization, std::string("Bearer ") + jwt);
             }
 
@@ -200,9 +221,20 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
             await([&](auto complete) { http::async_write(stream, req, std::move(complete)); });
 
             beast::flat_buffer buffer;
-            http::response<http::string_body> res;
+            http::response_parser<http::string_body> parser;
+            if (page) parser.body_limit(CoinbaseTradePage::maxBytes);
             stage = "HTTP read";
-            await([&](auto complete) { http::async_read(stream, buffer, res, std::move(complete)); });
+            await([&](auto complete) { http::async_read(stream, buffer, parser, std::move(complete)); });
+            auto& res = parser.get();
+            if (page) {
+                page->status = res.result_int();
+                page->body = std::move(res.body());
+                if (res.count("CB-AFTER") == 1) page->cbAfter = std::string(res["CB-AFTER"]);
+                if (res.result() != http::status::ok) result.error = "HTTP " + std::to_string(page->status);
+                else if (page->cbAfter.empty()) result.error = "missing or ambiguous CB-AFTER";
+                if (!result.error.empty()) return std::nullopt;
+                return nlohmann::json{};
+            }
 
             if (res.result() != http::status::ok) {
                 std::ostringstream oss;
@@ -226,7 +258,7 @@ CoinbaseRestClient::JsonResult CoinbaseRestClient::requestJson(
 
         // When no API key: use public candles endpoint only. With key: try authenticated first, fallback to public on 401.
         std::optional<nlohmann::json> jsonOpt;
-        if (!m_auth.hasCredentials()) {
+        if (page || !m_auth || !m_auth->hasCredentials()) {
             jsonOpt = doRequest(true);
         } else {
             jsonOpt = doRequest(false);
