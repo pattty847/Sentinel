@@ -20,6 +20,9 @@
 #include <cctype>
 #include <nlohmann/json.hpp>
 #include <unordered_set>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#endif
 #if defined(__APPLE__)
 #include <pthread.h>
 #include <sys/qos.h>
@@ -33,6 +36,18 @@
 #endif
 
 namespace recording {
+// The matching cursor supplies the product, run and first block.
+struct FlowChunkStore::SourceCheck::CursorWitness {
+    struct Identity {
+        uint64_t device, inode, size;
+        int64_t modifiedSec, modifiedNs, changedSec, changedNs;
+        bool operator==(const Identity &) const = default;
+    };
+    Identity identity;
+    std::filesystem::path path;
+    uint64_t segment;
+    int64_t openedNs, runStartedNs;
+};
 namespace {
 namespace fs = std::filesystem;
 namespace flow = sentinel::flow;
@@ -65,24 +80,68 @@ std::vector<uint8_t> bytes(const fs::path &path) {
     if (b.size() != f.size()) throw std::runtime_error("flow chunk short read");
     return {reinterpret_cast<const uint8_t *>(b.data()), reinterpret_cast<const uint8_t *>(b.data()) + b.size()};
 }
-std::optional<roller::JournalPos> scanCursor(const std::string &symbol, int64_t warmup,
-    const roller::JournalReader &catalog, std::stop_token stop, const std::function<void()> &afterRecord = {}) {
+using CursorWitness = FlowChunkStore::SourceCheck::CursorWitness;
+std::optional<CursorWitness::Identity> cursorIdentity(const roller::JournalFile &file) {
+#if defined(__APPLE__) || defined(__linux__)
+    struct stat st{};
+    if (!file.superseded || ::lstat(file.path.c_str(), &st) || !S_ISREG(st.st_mode) || !st.st_ino || st.st_size <= 0)
+        return {};
+#ifdef __APPLE__
+    const auto modified = st.st_mtimespec, changed = st.st_ctimespec;
+#else
+    const auto modified = st.st_mtim, changed = st.st_ctim;
+#endif
+    return CursorWitness::Identity{uint64_t(st.st_dev), st.st_ino, uint64_t(st.st_size),
+        modified.tv_sec, modified.tv_nsec, changed.tv_sec, changed.tv_nsec};
+#else
+    return {};
+#endif
+}
+struct CursorScan {
+    std::optional<roller::JournalPos> cursor;
+    std::shared_ptr<const CursorWitness> witness;
+};
+CursorScan scanCursor(const std::string &symbol, int64_t warmup,
+    const roller::JournalReader &catalog, std::stop_token stop, const std::function<void()> &afterRecord = {},
+    const std::optional<FlowChunkStore::SourceCheck> &known = {}) {
     // RAWL2 rotates on every receive-hour change, including backward changes.
     // Skip only segments whose entire receive hour is below the warmup fence;
     // never binary-search wall times or choose the last earlier run.
-    std::optional<roller::JournalPos> cursor;
+    bool first = true;
     for (const auto &file : catalog.files()) {
         check(stop);
         if (file.openedNs / 1'000'000 / Hour < warmup / Hour) continue;
+        // Only the first eligible file can prove the cursor by itself. An
+        // earlier empty segment would have to be checked again on every pass.
+        const auto before = first ? cursorIdentity(file) : std::nullopt;
+        if (before && known && known->boundaryVerified && known->witness) {
+            const auto &w = *known->witness;
+            if (w.identity == *before && w.path == file.path && w.segment == file.segment &&
+                w.openedNs == file.openedNs && w.runStartedNs == file.runStartedNs &&
+                known->cursor.product == symbol && known->cursor.run == file.run &&
+                known->cursor.block == file.firstBlock && known->cursor.record == 0)
+                return {known->cursor, known->witness};
+        }
+        first = false;
         sentinel::capture::RecordReader probe(QString::fromStdString(file.path.string()), !file.superseded);
         sentinel::capture::Record record;
-        if (probe.next(record)) {
-            if (afterRecord) afterRecord();
-            cursor = roller::JournalPos{symbol, file.run, probe.result().recordOrdinal, probe.result().recordIndex};
-            break;
+        if (!probe.next(record)) continue;
+        if (afterRecord) afterRecord();
+        const auto &result = probe.result();
+        CursorScan scan{roller::JournalPos{symbol, file.run, result.recordOrdinal, result.recordIndex}, {}};
+        const auto &header = result.header;
+        if (before && before->size == result.fileBytes && result.recordOrdinal == file.firstBlock &&
+            result.recordIndex == 0 && header.at("product_metadata").at("product_id") == symbol &&
+            header.at("run_id") == file.run && header.at("segment") == file.segment &&
+            header.at("opened_system_ns") == file.openedNs && header.at("run_started_system_ns") == file.runStartedNs) {
+            const auto after = cursorIdentity(file);
+            if (after == before)
+                scan.witness = std::make_shared<CursorWitness>(*after, file.path, file.segment,
+                                                               file.openedNs, file.runStartedNs);
         }
+        return scan;
     }
-    return cursor;
+    return {};
 }
 bool validatePosition(const roller::JournalReader &catalog, const roller::JournalPos &pos,
                       std::stop_token stop) {
@@ -500,7 +559,7 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
     try {
     HourResult out;
     const auto warmup = hour - Minute;
-    const auto cursor = scanCursor(symbol, warmup, catalog, stop);
+    auto [cursor, witness] = scanCursor(symbol, warmup, catalog, stop);
     if (!cursor) return out;
     roller::JournalReader reader(catalog, cursor);
     roller::JournalFeed feed(symbol);
@@ -566,6 +625,7 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
                               out.section.sourcePrefix,
                               sources_.sourceState(symbol, hour, hour + Hour, true,
                                   std::max<int64_t>(Minute, options_.rules.sealWindowMs))};
+    out.source->witness = std::move(witness);
     return out;
     } catch (const Cancelled &) { throw; }
       catch (const std::exception &e) { throw HourUnavailable(e.what()); }
@@ -573,7 +633,7 @@ FlowChunkStore::HourResult FlowChunkStore::buildHour(const std::string &symbol, 
 std::optional<FlowChunkStore::SourceCheck> FlowChunkStore::locateHour(const std::string &symbol, int64_t hour,
     const roller::JournalReader &catalog, std::stop_token stop, bool requireClosed) {
     if (options_.afterLocateForTest) options_.afterLocateForTest(hour);
-    const auto cursor = scanCursor(symbol, hour - Minute, catalog, stop);
+    auto [cursor, witness] = scanCursor(symbol, hour - Minute, catalog, stop);
     if (!cursor) return {};
     const auto first = firstAtOrBeyond(symbol, catalog, *cursor, hour - Minute, stop);
     if (!first) return {};
@@ -592,6 +652,7 @@ std::optional<FlowChunkStore::SourceCheck> FlowChunkStore::locateHour(const std:
         FlowStore::prefixIdentity(catalog, *first, *last, stop),
         sources_.sourceState(symbol, hour, hour + Hour, true,
             std::max<int64_t>(Minute, options_.rules.sealWindowMs))};
+    result.witness = std::move(witness);
     if (options_.afterLocatedForTest) options_.afterLocatedForTest(hour, result);
     return result;
 }
@@ -642,7 +703,7 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     if (reuse) for (int h = 0; h < 24; ++h) if (old->sections[h].sealed) {
         try {
         const auto hour = day + h * Hour;
-        const auto cursor = scanCursor(symbol, hour - Minute, *archive.catalog, stop);
+        auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop);
         const auto state = sources_.sourceState(symbol, hour, hour + Hour, true,
             std::max<int64_t>(Minute, options_.rules.sealWindowMs));
         if (dependencies[h] && !dependencies[h]->boundaryVerified) {
@@ -653,7 +714,7 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
             dependencies[h]->source != state ||
             sources_.archiveStamp(symbol, *archive.catalog, *cursor, dependencies[h]->last, stop) != dependencies[h]->stamp) {
             dependencies[h] = locateHour(symbol, hour, *archive.catalog, stop, !dependencies[h]);
-        }
+        } else dependencies[h]->witness = std::move(witness);
         if (!dependencies[h] || dependencies[h]->prefix != old->sections[h].sourcePrefix) { reuse = false; break; }
         } catch (const Cancelled &) { throw; }
           catch (const std::exception &) { reuse = false; break; }
@@ -710,10 +771,13 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     if (!after.catalog) throw std::runtime_error("RAWL2 disappeared during chunk build");
     for (int h = 0; after.integrity != archive.integrity && h < 24; ++h) if (file.sections[h].sealed) {
         const auto hour = day + h * Hour;
-        const auto cursor = scanCursor(symbol, hour - Minute, *after.catalog, stop);
+        auto [cursor, witness] = scanCursor(symbol, hour - Minute, *after.catalog, stop);
         if (!cursor || !dependencies[h]) throw std::runtime_error("RAWL2 changed during chunk build");
         const auto stamp = sources_.archiveStamp(symbol, *after.catalog, *cursor, dependencies[h]->last, stop);
-        if (*cursor == dependencies[h]->cursor && stamp == dependencies[h]->stamp) continue;
+        if (*cursor == dependencies[h]->cursor && stamp == dependencies[h]->stamp) {
+            dependencies[h]->witness = std::move(witness);
+            continue;
+        }
         auto located = locateHour(symbol, hour, *after.catalog, stop);
         if (!located || located->prefix != file.sections[h].sourcePrefix)
             throw std::runtime_error("RAWL2 changed during chunk build");
@@ -757,7 +821,8 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
             continue;
         }
         const auto hour = day + h * Hour;
-        const auto cursor = scanCursor(symbol, hour - Minute, *archive.catalog, stop, options_.afterCursorRecordForTest);
+        auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop,
+                                             options_.afterCursorRecordForTest, saved.sources[h]);
         if (!cursor) return false;
         const auto state = sources_.sourceState(symbol, hour, hour + Hour, true,
             std::max<int64_t>(Minute, options_.rules.sealWindowMs));
@@ -774,7 +839,7 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
             if (!located || located->prefix != file->sections[h].sourcePrefix) return false;
             saved.sources[h] = std::move(located);
             upgraded = true;
-        }
+        } else saved.sources[h]->witness = std::move(witness);
     }
     if (firstMissing >= 0) {
         // Poll the forming hour without rebuilding all of today's sealed

@@ -357,6 +357,11 @@ are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 
   checksummed day bytes. On a cached restart, acceptance rests on file size and mtime across the scan range and the
   seal-file prefix hash, not on a recomputed fingerprint. The saved boundary records are validated through RAWL2's
   ordinal/offset index. A missing or stale cache falls back to the canonical scan; it never makes a section servable.
+- On macOS and Linux, rechecking a sealed hour can reuse its first RAWL2 cursor within one store instance.
+  The first eligible file in current reader order must be the same superseded regular file that yielded that
+  cursor. Its path, catalog header fields, device, inode, size and nanosecond mtime and ctime must still match.
+  This evidence never enters `.flc.loc`. A hit skips the first block's CRC check for this probe, so corruption
+  that leaves all metadata unchanged can escape detection until a real read, such as after restart.
 - Flow sections are raw on disk: zstd 1 would shrink the measured flow files by 16-38% (section 12) but cost a
   decompression on every cold read. Event sections already contain independently compressed zstd parts.
 
