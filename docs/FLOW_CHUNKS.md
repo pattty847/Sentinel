@@ -788,6 +788,13 @@ Not measured: an event should take 15-20 bytes, so 500 a day is about 9 KB.
    BTC's fixed $1/$5 rule derives
    exactly from product metadata without a snapshot. No usable deterministic grid is a build failure,
    retried with the same 60 s to 32 min exponential per-day backoff as other build failures.
+   On macOS and Linux the minute builder can save a disposable journal fallback beside the day as
+   `<date>.flb.grid`. It binds the symbol, date, grid, optional replay start and derivation rules to the
+   ordered journal prefix through the first file after the midnight candidates. The prefix must be
+   superseded and unchanged across a clean, sealed probe and replay contained within it. Reuse checks
+   file identities and catalog headers again and rejects later files that alias the replay start.
+   Missing, invalid or unwritable caches do not affect coverage or revisions. History reads and chunk
+   builds can reuse this cache but never write it. The journal-only audit always derives independently.
    `flow_grid_check <raw-l2> <hmc2> <symbol> [<flc-root>]` audits fallback equality read-only; the optional
    FLC root also checks sealed days without HMC2. Non-BTC days with no usable snapshot inside that bounded prefix remain
    unavailable pending an owner decision; no trade-price grid is invented.

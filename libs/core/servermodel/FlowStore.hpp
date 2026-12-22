@@ -163,11 +163,17 @@ class FlowStore {
         std::array<uint8_t, 32> prefix;
         FlowStoreGridValues grid;
         std::shared_ptr<const sentinel::roller::JournalPos> start;
+        bool publishAttempted = false;
     };
     std::mutex gridMutex_;
     std::map<std::pair<std::string, int64_t>, FallbackGrid> fallbackGrids_;
+    std::optional<FallbackGrid> readFallbackGrid(const std::string &symbol, int64_t day,
+                                                const std::array<uint8_t, 32> &prefix) const;
+    void publishFallbackGrid(const std::string &symbol, int64_t day, const FallbackGrid &saved,
+                             std::stop_token stop) const;
     FlowStoreGridValues resolveGrid(const std::string &symbol, int64_t day, const std::filesystem::path &hmcPath,
-                                    const sentinel::roller::JournalReader &catalog, std::stop_token stop);
+                                    const sentinel::roller::JournalReader &catalog, std::stop_token stop,
+                                    bool publish = false);
     struct DayIndex {
         uint32_t hours = 0, revision = 0;
         std::string sources; // sidecar manifest

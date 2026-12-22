@@ -22,6 +22,7 @@
 #include <QTimeZone>
 #include <QFile>
 #include <QSaveFile>
+#include <QTemporaryFile>
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -30,7 +31,9 @@
 #include <set>
 #include <unordered_set>
 #if defined(__APPLE__) || defined(__linux__)
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace recording {
@@ -266,6 +269,34 @@ FlowStoreGridValues readGrid(const QByteArray &bytes) {
     grid.hasHmc2 = readWord(bytes, 69) != 0;
     return grid;
 }
+#if defined(__APPLE__) || defined(__linux__)
+// Bump FGM1 for changes to dayScales, JournalFeed entry/sequence/snapshot
+// semantics, Grid, FlowScales, the prefix proof or the cache layout. This is
+// independent of the scale rule in the FLD1 completion file.
+QByteArray fallbackBytes(const std::string &symbol, int64_t day, const Fingerprint &prefix,
+                         const FlowStoreGridValues &grid, const roller::JournalPos *start) {
+    QByteArray bytes("FGM1", 4);
+    bytes.append(char(ScaleRuleVersion));
+    appendWord(bytes, RecorderConfig{}.latenessMs);
+    appendGrid(bytes, grid); // Same offset as in completion().
+    appendWord(bytes, start ? start->block : 0);
+    appendWord(bytes, start ? start->record : 0);
+    bytes.append(char(start ? start->run.size() : 0));
+    if (start) bytes.append(QByteArray::fromStdString(start->run));
+    bytes.append(reinterpret_cast<const char *>(prefix.data()), prefix.size());
+    appendWord(bytes, day);
+    bytes.append(QByteArray::fromStdString(symbol)); // Also the start product.
+    bytes.append(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256));
+    return bytes;
+}
+bool validFallback(const FlowStoreGridValues &grid) {
+    const auto &s = grid.scales;
+    return !grid.hasHmc2 && !grid.configHash && std::isfinite(grid.sizeFloor) && grid.sizeFloor > 0 &&
+           std::isfinite(s.nativeTick) && s.nativeTick > 0 && s.rowTickUnits > 0 && s.rowTickUnits < 0x1p53 &&
+           s.priceScale > 0 && s.priceScale < 0x1p53 && s.baseScale > 0 && s.baseScale <= 1'000'000'000'000'000 &&
+           s.quoteScale == 100'000'000 && std::abs(s.nativeTick * s.priceScale - s.rowTickUnits) <= 1e-6;
+}
+#endif
 QByteArray completion(const QByteArray &bytes, uint32_t hours, uint32_t revision, const FlowStoreGridValues &grid,
                       const std::string &sources) {
     QByteArray state("FLS1", 4);
@@ -811,13 +842,7 @@ std::map<fs::path, FlowStore::FileIdentity> FlowStore::inventory(const std::stri
     }
     return result;
 }
-void FlowStore::writeDay(const flow::DayFile &day, uint32_t hours, uint32_t revision,
-                         const FlowStoreGridValues &grid,
-                         const std::string &sources,
-                         std::stop_token stop) {
-    const auto path = filePath(day.product, day.dayStartMs);
-    if (!ownedPath(path) || !ownedPath(path.string() + ".state"))
-        throw std::runtime_error("unsafe flow path");
+static void ensureFlowDirectory(const fs::path &path) {
     std::vector<fs::path> missing;
     for (auto at = path.parent_path(); !fs::exists(at); at = at.parent_path())
         missing.push_back(at);
@@ -827,6 +852,15 @@ void FlowStore::writeDay(const flow::DayFile &day, uint32_t hours, uint32_t revi
         if (!sentinel::persistence::syncDirectory(it->parent_path(), error))
             throw std::runtime_error("flow mkdir sync failed");
     }
+}
+void FlowStore::writeDay(const flow::DayFile &day, uint32_t hours, uint32_t revision,
+                         const FlowStoreGridValues &grid,
+                         const std::string &sources,
+                         std::stop_token stop) {
+    const auto path = filePath(day.product, day.dayStartMs);
+    if (!ownedPath(path) || !ownedPath(path.string() + ".state"))
+        throw std::runtime_error("unsafe flow path");
+    ensureFlowDirectory(path);
     const auto encoded = flow::encodeFlowDay(day);
     if (encoded.size() > size_t(MaxDayBytes))
         throw std::runtime_error("flow day exceeds reader limit");
@@ -1129,14 +1163,71 @@ FlowStore::Archive FlowStore::archive(const std::string &symbol, std::stop_token
     }
     return result;
 }
+#if defined(__APPLE__) || defined(__linux__)
+std::optional<FlowStore::FallbackGrid> FlowStore::readFallbackGrid(const std::string &symbol, int64_t day,
+                                                                   const Fingerprint &prefix) const {
+    try {
+        const fs::path path = filePath(symbol, day).string() + ".grid";
+        if (!ownedPath(path) || !fs::is_regular_file(fs::symlink_status(path))) return {};
+        // Bound the read itself and refuse a symlink or FIFO even if the name
+        // changed between the path check and open.
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) return {};
+        struct stat st{};
+        char buffer[512];
+        const auto n = !::fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size <= off_t(sizeof buffer)
+            ? ::read(fd, buffer, sizeof buffer) : -1;
+        ::close(fd);
+        if (n < 94 || n != st.st_size) return {};
+        const auto bytes = QByteArray::fromRawData(buffer, n);
+        const auto grid = readGrid(bytes);
+        const auto runSize = uint8_t(bytes[93]);
+        if (!validFallback(grid) || runSize > 128 || 94 + runSize > n) return {};
+        std::shared_ptr<const roller::JournalPos> start;
+        if (runSize)
+            start = std::make_shared<const roller::JournalPos>(symbol, bytes.mid(94, runSize).toStdString(),
+                                                                readWord(bytes, 77), uint32_t(readWord(bytes, 85)));
+        // Require the exact canonical bytes, including current rules, identity,
+        // optional cursor (no truncated ordinals), length and digest.
+        if (bytes != fallbackBytes(symbol, day, prefix, grid, start.get())) return {};
+        return FallbackGrid{prefix, grid, std::move(start), true};
+    } catch (const std::exception &) {
+        return {};
+    }
+}
+void FlowStore::publishFallbackGrid(const std::string &symbol, int64_t day, const FallbackGrid &saved,
+                                    std::stop_token stop) const {
+    try {
+        checkStop(stop);
+        const fs::path path = filePath(symbol, day).string() + ".grid";
+        if (!ownedPath(path)) return;
+        ensureFlowDirectory(path);
+        const auto bytes = fallbackBytes(symbol, day, saved.prefix, saved.grid, saved.start.get());
+        // A same-directory rename never follows the destination. A lost cache
+        // after a power failure is a miss, so avoid a drive flush for each day.
+        QTemporaryFile temp(QString::fromStdString(path.string() + ".XXXXXX"));
+        if (!temp.open() || temp.write(bytes) != bytes.size() || !temp.flush())
+            throw std::runtime_error("cannot write flow grid cache");
+        const auto source = temp.fileName().toStdString();
+        if (!ownedPath(path)) return;
+        stamp(path); // Absent or regular only.
+        checkStop(stop);
+        fs::rename(source, path);
+        temp.setAutoRemove(false);
+    } catch (const Cancelled &) { throw; }
+    catch (const std::exception &e) {
+        sLog_Warning("Flow grid cache write skipped symbol=" << symbol << " day=" << day << " error=" << e.what());
+    }
+}
+#endif
 FlowStoreGridValues FlowStore::resolveGrid(const std::string &symbol, int64_t day, const fs::path &hmcPath,
-                                           const roller::JournalReader &catalog, std::stop_token stop) {
+                                           const roller::JournalReader &catalog, std::stop_token stop, bool publish) {
     checkStop(stop);
 #if !defined(__APPLE__) && !defined(__linux__)
     // No equivalent replacement-sensitive file identity here yet.
     return dayScales(options_, symbol, day, hmcPath, catalog, stop);
 #else
-    if (!hmcPath.empty())
+    if (!hmcPath.empty() || symbol != catalog.product())
         return dayScales(options_, symbol, day, hmcPath, catalog, stop);
 
     // A snapshot search can walk back to an earlier reset, skip files without a
@@ -1173,37 +1264,62 @@ FlowStoreGridValues FlowStore::resolveGrid(const std::string &symbol, int64_t da
     };
     const auto key = std::pair{symbol, day};
     const auto before = proof();
+    auto covered = [&](const std::shared_ptr<const roller::JournalPos> &start) {
+        if (!start) return true;
+        if (start->product != symbol) return false;
+        // selectStart resolves the last matching ordinal across the entire
+        // catalog. A later alias outside the proven prefix changes replay.
+        for (size_t i = files.size(); i-- > 0;)
+            if (files[i].run == start->run && files[i].firstBlock <= start->block) return i < count;
+        return false;
+    };
+    auto remember = [&](FallbackGrid saved) {
+        bool write;
+        {
+            std::lock_guard lock(gridMutex_);
+            checkStop(stop);
+            auto &entry = fallbackGrids_[key];
+            if (entry.prefix == saved.prefix) saved.publishAttempted |= entry.publishAttempted;
+            write = publish && !saved.publishAttempted;
+            saved.publishAttempted |= write;
+            entry = saved;
+        }
+        if (write) publishFallbackGrid(symbol, day, saved, stop);
+        checkStop(stop);
+    };
+    std::optional<FallbackGrid> saved;
     if (before) {
-        std::optional<FallbackGrid> saved;
         {
             std::lock_guard lock(gridMutex_);
             const auto it = fallbackGrids_.find(key);
             if (it != fallbackGrids_.end() && it->second.prefix == *before) saved = it->second;
         }
-        // selectStart resolves the last matching ordinal across the entire catalog.
-        if (saved && (!saved->start || std::none_of(files.begin() + count, files.end(), [&](const auto &f) {
-                return f.run == saved->start->run && f.firstBlock <= saved->start->block;
-            }))) {
+        const bool inMemory = saved.has_value();
+        if (!saved) saved = readFallbackGrid(symbol, day, *before);
+        if (saved && covered(saved->start)) {
             checkStop(stop);
             if (options_.gridDecodedForTest) options_.gridDecodedForTest(0);
+            checkStop(stop);
+            if (!inMemory || (publish && !saved->publishAttempted)) remember(*saved);
             return saved->grid;
         }
     }
     {
-        // A failed or cancelled re-derivation must leave no stale fallback.
+        // Remove stale entries without dropping another reader's concurrent
+        // fill of a previously missing prefix (and its publication attempt).
         std::lock_guard lock(gridMutex_);
-        fallbackGrids_.erase(key);
+        const auto it = fallbackGrids_.find(key);
+        if (it != fallbackGrids_.end() && (!before || it->second.prefix != *before || saved))
+            fallbackGrids_.erase(it);
     }
     roller::JournalFeed::ProbeWork work;
     std::shared_ptr<const roller::JournalPos> start;
     const auto grid = dayScales(options_, symbol, day, {}, catalog, stop, &work, &start);
     if (options_.gridDecodedForTest) options_.gridDecodedForTest(work.decoded);
     checkStop(stop);
-    if (before && work.clean && work.filesThrough <= count && before == proof()) {
-        std::lock_guard lock(gridMutex_);
-        checkStop(stop);
-        fallbackGrids_[key] = {*before, grid, std::move(start)};
-    }
+    if (before && work.clean && work.filesThrough <= count && validFallback(grid) &&
+        covered(start) && before == proof())
+        remember({*before, grid, std::move(start)});
     return grid;
 #endif
 }
@@ -1390,7 +1506,7 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
         std::optional<FlowStoreGridValues> currentGrid;
         if (wanted && (index.valid || !waitingForTail || !hmcPath.empty()) &&
             (!index.valid || !complete || sourceChanged || !index.gridKnown || index.gridPath != hmcPath)) {
-            currentGrid = resolveGrid(symbol, day, hmcPath, getCatalog(), stop);
+            currentGrid = resolveGrid(symbol, day, hmcPath, getCatalog(), stop, true);
             if (index.valid && index.grid != *currentGrid) {
                 sourceChanged = true;
                 index.valid = false;
@@ -1423,7 +1539,7 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
             } else
                 data = std::move(existing->day);
         }
-        const auto grid = currentGrid ? *currentGrid : resolveGrid(symbol, day, hmcPath, files, stop);
+        const auto grid = currentGrid ? *currentGrid : resolveGrid(symbol, day, hmcPath, files, stop, true);
         const auto &scales = grid.scales;
         if (hours && (data.nativeTick != scales.nativeTick || data.priceScale != scales.priceScale ||
                       data.baseScale != scales.baseScale || data.quoteScale != scales.quoteScale)) {
