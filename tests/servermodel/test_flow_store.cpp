@@ -13,6 +13,7 @@
 #include <gtest/gtest.h>
 #include <QTemporaryDir>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QFile>
 #include <future>
 #include <fstream>
@@ -21,6 +22,9 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 
 namespace fs = std::filesystem;
@@ -217,6 +221,9 @@ class FlowStoreTest : public testing::Test {
         }
         FlowStore original(o);
         EXPECT_EQ(original.runPass().built, uint64_t(days * 48));
+        // Startup tests deliberately block in AAA's newest fallback replay,
+        // before the builder can visit BTC. Keep BTC and all completed bars.
+        fs::remove(original.filePath("AAA-USD", through - 24 * Hour).string() + ".grid");
         return o;
     }
     fs::path firstJournal() {
@@ -768,6 +775,290 @@ TEST_F(FlowStoreTest, RefusesRollupAndProtectedRootOverlap) {
     }
 }
 #if defined(__APPLE__) || defined(__linux__)
+TEST_F(FlowStoreTest, GridSidecarReusesOnlyBuilderPublishedFallbacks) {
+    for (const std::string kind : {"fixed", "midnight", "rejected", "forward"}) {
+        SCOPED_TRACE(kind);
+        const std::string symbol = kind == "fixed" ? "BTC-USD" : "ETH-USD";
+        auto o = options();
+        o.symbols = {symbol};
+        o.root = base / (kind + "-flow");
+        o.journalRoot = base / kind;
+        Journal j(o.journalRoot, symbol, "0.00000001", "3498", "3500");
+        if (kind == "rejected") {
+            j.append(-2 * Hour, sentinel::capture::Kind::TransportUp, "{}");
+            j.snapshot(-2 * Hour);
+            j.heartbeat(-Hour);
+            j.sequence = 3;
+            j.snapshot(-Minute); // A sequence gap. The accepted snapshot crosses a rung.
+            j.bid = "3500"; j.ask = "3502";
+            j.snapshot(Minute);
+        } else if (kind == "midnight") {
+            j.snapshot(0);
+            j.bid = "3500"; j.ask = "3502";
+            j.reconnect(1000);
+        } else if (kind == "forward") {
+            j.snapshot(1000); // No cold entry.
+        } else {
+            j.heartbeat(1000); // BTC needs no book.
+        }
+        j.trades(2 * Minute, {trade(2 * Minute, "1", 3500, "BUY", symbol)});
+        j.heartbeat(Hour);
+        j.heartbeat(2 * Hour + Minute + 1);
+        j.close();
+        const int64_t units = kind == "fixed" ? 100 : kind == "rejected" ? 50 : 20;
+        const recording::FlowStoreGridValues expected{
+            {units * .01, units, 100, 100'000'000, 100'000'000}, 1e-8, 0, false};
+        std::vector<uint64_t> decoded;
+        o.gridDecodedForTest = [&](uint64_t n) { decoded.push_back(n); };
+        const sentinel::roller::JournalReader catalog(o.journalRoot, symbol);
+        EXPECT_EQ(FlowStore::journalGridFor(symbol, Epoch, catalog), expected);
+        FlowStore first(o);
+        const auto day = first.filePath(symbol, Epoch);
+        const auto memo = day.string() + ".grid";
+        EXPECT_EQ(first.gridFor(symbol, Epoch, catalog), expected);
+        ASSERT_EQ(decoded.size(), 1u);
+        EXPECT_GT(decoded.front(), 0u);
+        first.buildWindow(symbol, Epoch, Epoch + Minute);
+        EXPECT_FALSE(fs::exists(o.root));
+        decoded.clear();
+        ASSERT_EQ(first.runPass().failed, 0u);
+        ASSERT_FALSE(decoded.empty());
+        EXPECT_EQ(decoded.front(), 0u);
+        const auto saved = bytes(memo), bars = bytes(day), state = bytes(day.string() + ".state");
+        ASSERT_FALSE(saved.isEmpty());
+        ASSERT_FALSE(bars.isEmpty());
+        ASSERT_FALSE(state.isEmpty());
+        fs::last_write_time(memo, fs::last_write_time(memo) - std::chrono::seconds(2));
+        const auto modified = fs::last_write_time(memo);
+
+        decoded.clear();
+        EXPECT_EQ(FlowStore(o).gridFor(symbol, Epoch, catalog), expected);
+        EXPECT_EQ(decoded, (std::vector<uint64_t>{0}));
+        decoded.clear();
+        FlowStore restart(o);
+        const auto pass = restart.runPass();
+        EXPECT_EQ(pass.failed, 0u);
+        EXPECT_EQ(pass.built, 0u);
+        ASSERT_FALSE(decoded.empty());
+        EXPECT_EQ(decoded.front(), 0u);
+        EXPECT_EQ(restart.sealedThroughMs(symbol), first.sealedThroughMs(symbol));
+        EXPECT_EQ(bytes(memo), saved);
+        EXPECT_EQ(fs::last_write_time(memo), modified);
+        EXPECT_EQ(bytes(day), bars);
+        EXPECT_EQ(bytes(day.string() + ".state"), state);
+        if (kind == "midnight") {
+            // The same prefix no longer has a superseded lookahead.
+            const auto tail = catalog.files().back().path;
+            fs::rename(tail, tail.string() + ".aside");
+            const sentinel::roller::JournalReader shorter(o.journalRoot, symbol);
+            decoded.clear();
+            EXPECT_EQ(FlowStore(o).gridFor(symbol, Epoch, shorter), expected);
+            ASSERT_EQ(decoded.size(), 1u);
+            EXPECT_GT(decoded.front(), 0u);
+        }
+    }
+}
+
+TEST_F(FlowStoreTest, GridSidecarAndMemoryRejectAStartAliasedBeyondThePrefix) {
+    auto o = options();
+    o.symbols = {"ETH-USD"};
+    Journal j(journal, "ETH-USD", "0.00000001", "2999", "3001");
+    j.snapshot(0);
+    j.heartbeat(Hour);
+    j.heartbeat(2 * Hour + Minute + 1);
+    j.close();
+    uint64_t decoded = 0;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+    FlowStore first(o);
+    ASSERT_EQ(first.runPass().failed, 0u);
+    const auto original = first.archive("ETH-USD");
+    EXPECT_EQ(first.gridFor("ETH-USD", Epoch, *original.catalog).scales.rowTickUnits, 20);
+    EXPECT_EQ(decoded, 0u);
+    EXPECT_TRUE(fs::exists(first.filePath("ETH-USD", Epoch).string() + ".grid"));
+
+    // A later run reuses the first run ID and block ordinal. selectStart resolves
+    // to its snapshot even though nothing in the sealed prefix changed.
+    Journal later(journal, "ETH-USD", "0.00000001", "5999", "6001");
+    later.snapshot(3 * Hour);
+    later.close();
+    const auto &prior = original.catalog->files().front();
+    const auto alias = journal / "ETH-USD/2027/01/01/03.rawl2";
+    const auto name = QString::fromStdString(alias.string());
+    auto header = sentinel::capture::readHeader(name);
+    const auto size = header.dump().size();
+    header["run_id"] = prior.run;
+    header["run_started_system_ns"] = prior.runStartedNs + 1;
+    auto encoded = header.dump();
+    ASSERT_EQ(encoded.size(), size);
+    const auto crc = sentinel::crc32(encoded.data(), encoded.size());
+    QFile file(name);
+    ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+    ASSERT_TRUE(file.seek(12));
+    for (unsigned i = 0; i < 4; ++i) ASSERT_TRUE(file.putChar(char(crc >> (8 * i))));
+    ASSERT_EQ(file.write(encoded.data(), encoded.size()), encoded.size());
+    file.close();
+    const sentinel::roller::JournalReader changed(journal, "ETH-USD");
+    const auto oracle = FlowStore::journalGridFor("ETH-USD", Epoch, changed);
+    ASSERT_EQ(oracle.scales.rowTickUnits, 50);
+    EXPECT_EQ(first.gridFor("ETH-USD", Epoch, changed), oracle);
+    EXPECT_GT(decoded, 0u);
+    decoded = 0;
+    EXPECT_EQ(FlowStore(o).gridFor("ETH-USD", Epoch, changed), oracle);
+    EXPECT_GT(decoded, 0u);
+}
+
+TEST_F(FlowStoreTest, GridSidecarRejectsStaleMalformedAndMissingFiles) {
+    fixture();
+    auto o = options();
+    uint64_t decoded = 0;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+    FlowStore builder(o);
+    ASSERT_EQ(builder.runPass().failed, 0u);
+    const auto day = builder.filePath("BTC-USD", Epoch);
+    const auto memo = day.string() + ".grid";
+    const auto saved = bytes(memo), bars = bytes(day), state = bytes(day.string() + ".state");
+    ASSERT_GT(saved.size(), 128);
+    const sentinel::roller::JournalReader catalog(journal, "BTC-USD");
+    const auto expected = FlowStore::journalGridFor("BTC-USD", Epoch, catalog);
+    auto miss = [&](const QByteArray &data) {
+        if (data.isEmpty()) {
+            ASSERT_TRUE(fs::remove(memo));
+        } else {
+            QFile file(QString::fromStdString(memo));
+            ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+            ASSERT_EQ(file.write(data), data.size());
+        }
+        decoded = 0;
+        EXPECT_EQ(FlowStore(o).gridFor("BTC-USD", Epoch, catalog), expected);
+        EXPECT_GT(decoded, 0u);
+        EXPECT_EQ(bytes(memo), data); // Read-only calls never repair a miss.
+    };
+    miss(saved.chopped(1));
+    miss(QByteArray(1 << 20, 'x'));
+    auto bad = saved;
+    bad.back() ^= 1;
+    miss(bad);
+    auto recheck = [&](QByteArray body) {
+        miss(body + QCryptographicHash::hash(body, QCryptographicHash::Sha256));
+    };
+    for (const int offset : {3, 4, 5, 61, 69, 93}) {
+        SCOPED_TRACE(offset); // Cache version, scale version, lateness, config, HMC2, start length.
+        auto body = saved.chopped(32);
+        body[offset] ^= 1;
+        recheck(body);
+    }
+    for (const int offset : {13, 21, 29, 37, 45, 53}) {
+        SCOPED_TRACE(offset);
+        auto body = saved.chopped(32);
+        std::memset(body.data() + offset, 0, 8);
+        recheck(body);
+    }
+    for (const int offset : {13, 53}) {
+        auto body = saved.chopped(32);
+        std::memset(body.data() + offset, 0xff, 8); // NaN
+        recheck(body);
+    }
+    for (const auto index : {saved.size() - 33, saved.size() - 40, saved.size() - 48}) {
+        SCOPED_TRACE(index); // Wrong symbol, day, prefix with a valid checksum.
+        auto body = saved.chopped(32);
+        body[index] ^= 1;
+        recheck(body);
+    }
+    miss({});
+    FlowStore restart(o);
+    ASSERT_EQ(restart.runPass().built, 0u);
+    EXPECT_EQ(bytes(memo), saved);
+    EXPECT_EQ(bytes(day), bars);
+    EXPECT_EQ(bytes(day.string() + ".state"), state);
+    recordedGrid("BTC-USD", 100, 50, 100000);
+    const auto hmc = FlowStore(o).gridFor("BTC-USD", Epoch, catalog);
+    EXPECT_TRUE(hmc.hasHmc2);
+    EXPECT_EQ(hmc.scales.rowTickUnits, 50);
+    fs::resize_file(hmc2 / "BTC-USD/near-60000/2027-01-01.hmc2", 0);
+    EXPECT_THROW(FlowStore(o).gridFor("BTC-USD", Epoch, catalog), std::runtime_error);
+    EXPECT_EQ(bytes(memo), saved);
+}
+
+TEST_F(FlowStoreTest, GridSidecarRefusesNonRegularPathsWithoutFailingThePass) {
+    fixture();
+    auto o = options();
+    uint64_t decoded = 0;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+    FlowStore builder(o);
+    ASSERT_EQ(builder.runPass().failed, 0u);
+    const auto memo = builder.filePath("BTC-USD", Epoch).string() + ".grid";
+    const auto target = base / "target";
+    ASSERT_TRUE(fs::exists(memo));
+    fs::rename(memo, target);
+    const auto saved = bytes(target);
+    const auto modified = fs::last_write_time(target);
+    for (const std::string kind : {"symlink", "directory", "pipe"}) {
+        SCOPED_TRACE(kind);
+        if (kind == "symlink") fs::create_symlink(target, memo);
+        if (kind == "directory") fs::create_directory(memo);
+        if (kind == "pipe") ASSERT_EQ(::mkfifo(memo.c_str(), 0600), 0);
+        const auto type = fs::symlink_status(memo).type();
+        decoded = 0;
+        const auto pass = FlowStore(o).runPass();
+        EXPECT_EQ(pass.failed, 0u);
+        EXPECT_EQ(pass.built, 0u);
+        EXPECT_GT(decoded, 0u);
+        EXPECT_EQ(fs::symlink_status(memo).type(), type);
+        EXPECT_EQ(bytes(target), saved);
+        EXPECT_EQ(fs::last_write_time(target), modified);
+        ASSERT_TRUE(fs::remove(memo));
+    }
+}
+
+TEST_F(FlowStoreTest, GridSidecarFailedPublicationIsNotRetriedOnEveryHour) {
+    fixture();
+    through = Epoch + Hour;
+    auto o = options();
+    uint64_t decoded = 0;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+    FlowStore store(o);
+    const auto memo = store.filePath("BTC-USD", Epoch).string() + ".grid";
+    fs::create_directories(memo);
+    ASSERT_EQ(store.runPass().built, 1u);
+    EXPECT_GT(decoded, 0u);
+    ASSERT_TRUE(fs::remove(memo));
+    through += Hour;
+    EXPECT_EQ(store.runPass().built, 1u);
+    EXPECT_EQ(decoded, 0u);
+    EXPECT_FALSE(fs::exists(memo));
+    EXPECT_EQ(FlowStore(o).runPass().failed, 0u);
+    EXPECT_TRUE(fs::is_regular_file(memo));
+}
+
+TEST_F(FlowStoreTest, GridSidecarSkipsUnstableAndCancelledResults) {
+    fixture();
+    auto o = options();
+    o.gridDecodedForTest = [&](uint64_t n) {
+        ASSERT_GT(n, 0u);
+        changeFingerprint();
+    };
+    FlowStore unstable(o);
+    const auto memo = unstable.filePath("BTC-USD", Epoch).string() + ".grid";
+    ASSERT_EQ(unstable.runPass().built, 2u);
+    EXPECT_FALSE(fs::exists(memo));
+
+    std::stop_source stop;
+    o.gridDecodedForTest = [&](uint64_t n) { if (!n) stop.request_stop(); };
+    FlowStore readerFirst(o);
+    const auto archive = readerFirst.archive("BTC-USD");
+    readerFirst.gridFor("BTC-USD", Epoch, *archive.catalog);
+    ASSERT_FALSE(stop.stop_requested());
+    const auto cancelled = readerFirst.runPass(stop.get_token());
+    EXPECT_TRUE(cancelled.stopped);
+    EXPECT_EQ(cancelled.failed, 0u);
+    EXPECT_FALSE(fs::exists(memo));
+    EXPECT_EQ(readerFirst.runPass().failed, 0u);
+    EXPECT_TRUE(fs::is_regular_file(memo));
+    std::stop_source restart;
+    o.gridDecodedForTest = [&](uint64_t n) { if (!n) restart.request_stop(); };
+    EXPECT_ANY_THROW(FlowStore(o).gridFor("BTC-USD", Epoch, *archive.catalog, restart.get_token()));
+}
+
 TEST_F(FlowStoreTest, ReuseOnlyUnchangedSealedFallbackGridPrefix) {
     Journal j(journal, "ETH-USD", "0.00000001", "2999", "3001");
     j.snapshot(-3 * Hour);
@@ -816,6 +1107,13 @@ TEST_F(FlowStoreTest, ReuseOnlyUnchangedSealedFallbackGridPrefix) {
     ASSERT_FALSE(decoded.empty());
     EXPECT_EQ(decoded.front(), 0u);
 
+    auto checkDisk = [&](bool hit) {
+        FlowStore next(o);
+        probes = 0;
+        EXPECT_EQ(read(next), cold);
+        EXPECT_EQ(probes == 0, hit);
+    };
+    checkDisk(true);
     const auto archive = store.archive("ETH-USD");
     for (const auto i : {0u, 3u}) { // predecessor outside the replay run, then lookahead
         const auto path = archive.catalog->files().at(i).path;
@@ -823,6 +1121,9 @@ TEST_F(FlowStoreTest, ReuseOnlyUnchangedSealedFallbackGridPrefix) {
         probes = 0;
         EXPECT_EQ(read(store), cold);
         EXPECT_GT(probes, 0u);
+        checkDisk(false);
+        FlowStore(o).runPass();
+        checkDisk(true); // Start each mutation with a valid disk entry.
     }
     const auto prior = archive.catalog->files().front().path;
     const auto copy = prior.string() + ".copy";
@@ -832,10 +1133,15 @@ TEST_F(FlowStoreTest, ReuseOnlyUnchangedSealedFallbackGridPrefix) {
     probes = 0;
     EXPECT_EQ(read(store), cold);
     EXPECT_GT(probes, 0u);
+    checkDisk(false);
+    FlowStore(o).runPass();
+    checkDisk(true);
     // Removing and restoring the newer snapshot must switch the tick rung.
     const auto newer = archive.catalog->files().at(2).path;
     fs::rename(newer, newer.string() + ".aside");
     EXPECT_NE(read(store).scales.rowTickUnits, cold.scales.rowTickUnits);
+    FlowStore missing(o);
+    EXPECT_NE(read(missing).scales.rowTickUnits, cold.scales.rowTickUnits);
     fs::rename(newer.string() + ".aside", newer);
     EXPECT_EQ(read(store), cold);
     FlowStore restart(o);
@@ -863,6 +1169,8 @@ TEST_F(FlowStoreTest, FirstDayFallbackWaitsForSupersessionBeforeReuse) {
     records = 0;
     EXPECT_EQ(read(), live);
     EXPECT_GT(records, 0u);
+    store.runPass();
+    EXPECT_FALSE(fs::exists(store.filePath("BTC-USD", Epoch).string() + ".grid"));
     j.heartbeat(Hour + 1);
     j.writer.flush();
     EXPECT_EQ(read(), live);
@@ -891,6 +1199,8 @@ TEST_F(FlowStoreTest, ForwardSnapshotBeyondLookaheadIsNeverReused) {
     EXPECT_EQ(first.scales.rowTickUnits, 20);
     EXPECT_EQ(store.gridFor("ETH-USD", Epoch, *original.catalog), first);
     EXPECT_GT(decoded, 0u);
+    store.runPass();
+    EXPECT_FALSE(fs::exists(store.filePath("ETH-USD", Epoch).string() + ".grid"));
 
     // The prefix is unchanged, but now the reconnect supplies the first usable price.
     const auto anchor = original.catalog->files().at(1).path;
@@ -907,6 +1217,7 @@ TEST_F(FlowStoreTest, DamagedOrUnsealedLookaheadPreventsReuse) {
         SCOPED_TRACE(removeFooter);
         auto o = options();
         o.journalRoot = base / (removeFooter ? "unsealed" : "corrupt");
+        o.root = base / (removeFooter ? "unsealed-flow" : "corrupt-flow");
         Journal j(o.journalRoot);
         j.snapshot(0);
         j.heartbeat(Hour);
@@ -942,6 +1253,10 @@ TEST_F(FlowStoreTest, DamagedOrUnsealedLookaheadPreventsReuse) {
         EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), expected);
         EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), expected);
         EXPECT_GT(decoded, 0u);
+        decoded = 0;
+        store.runPass();
+        EXPECT_GT(decoded, 0u);
+        EXPECT_FALSE(fs::exists(store.filePath("BTC-USD", Epoch).string() + ".grid"));
     }
 }
 

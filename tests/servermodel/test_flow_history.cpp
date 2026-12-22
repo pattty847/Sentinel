@@ -692,6 +692,9 @@ TEST_F(FlowHistory, RestartServesCompleteMinuteAndFourHourHistoryBeforeSymbolPas
     {
         recording::FlowStore original(options);
         ASSERT_EQ(original.runPass().built, 48u);
+        // Force AAA's fallback replay to pause the builder before it visits BTC.
+        // Leave BTC's cache and all completed bars intact for the history reads.
+        fs::remove(original.filePath("AAA-USD", Epoch).string() + ".grid");
     }
     fixture->model->attachFlowStore(nullptr);
     store.reset();
