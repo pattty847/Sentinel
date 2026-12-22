@@ -302,7 +302,8 @@ add_executable(test_flow_chunk_store test_flow_chunk_store.cpp test_flow_admissi
 target_include_directories(test_flow_chunk_store PRIVATE ${CMAKE_SOURCE_DIR}/tests)
 target_link_libraries(test_flow_chunk_store PRIVATE sentinel_core GTest::gtest_main Qt6::Core)
 add_test(NAME FlowChunkStoreTests COMMAND test_flow_chunk_store)
-set_tests_properties(FlowChunkStoreTests PROPERTIES LABELS "servermodel;flow" TIMEOUT 120)
+# Under -j4, keep the archive scans separate from the two-slot RAWL2 suites.
+set_tests_properties(FlowChunkStoreTests PROPERTIES LABELS "servermodel;flow" TIMEOUT 120 PROCESSORS 3)
 add_dependencies(servermodel_tests test_flow_chunk_store)
 set_property(TEST FlowChunkStoreTests APPEND PROPERTY ENVIRONMENT "FLOW_CHUNK_DIFF_EXE=$<TARGET_FILE:flow_chunk_diff>")
 add_dependencies(test_flow_chunk_store flow_chunk_diff)
