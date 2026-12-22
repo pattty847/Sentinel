@@ -112,6 +112,7 @@ void Collector::observe(const ::Trade& value, int64_t watermark, uint32_t sealWi
             seen->accepted = true;
             if (evidence_.last && reset(evidence_.last->id, *id)) {
                 lose(ms); lose(evidence_.last->ms);
+                evidence_.conflicts.push_back({*id, minute(ms), minute(evidence_.last->ms), Difference::IdAnomaly});
             }
             if (!evidence_.last || *id > evidence_.last->id) evidence_.last = fields;
         }
@@ -146,6 +147,7 @@ Evidence Collector::bounds(const std::string& symbol) {
             evidence_.gaps.push_back({symbol, *previous, v});
         if (latest && inverted(*latest, v)) {
             lose(v.ms); lose(latest->ms);
+            evidence_.conflicts.push_back({v.id, minute(v.ms), minute(latest->ms), Difference::IdAnomaly});
         }
         if (!latest || v.ms > latest->ms) latest = v;
         previous = v;
@@ -160,6 +162,15 @@ Tape Collector::admit(const Plan& plan, uint64_t revision) {
     tape.revision = revision;
     for (int i = 0; i < 60; ++i) tape.coverage[i] = plan.status(i);
     tape.executions = std::move(accepted_);
+    if (!plan.suppressed.empty()) {
+        std::erase_if(tape.executions, [&](const auto& t) {
+            const auto id = numericId(t.id);
+            if (!id) return false;
+            const auto it = std::lower_bound(plan.suppressed.begin(), plan.suppressed.end(), *id,
+                [](const auto& range, uint64_t n) { return range.second < n; });
+            return it != plan.suppressed.end() && it->first <= *id;
+        });
+    }
     tape.rejected = evidence_.rejected;
     const auto journalSize = tape.executions.size();
     for (const auto id : plan.fills) {

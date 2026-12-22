@@ -54,10 +54,12 @@ json encode(const Evidence& e) {
             {"endpoint_timing_differences", e.endpointTimingDifferences}, {"regressions", e.regressions}};
 }
 json encode(const Plan& p) {
-    return {{"before", bound(p.before)}, {"after", bound(p.after)},
+    json data = {{"before", bound(p.before)}, {"after", bound(p.after)},
             {"pins", pins(p.pins)}, {"damaged", pins(p.damaged)}, {"losses", p.losses},
             {"unrecorded", p.unrecorded}, {"timing_differences", p.timingDifferences},
             {"fill_rejected", p.fillRejected}, {"rejected_minutes", p.rejectedMinutes}, {"payload", p.payload}};
+    if (!p.suppressed.empty()) data["suppressed"] = p.suppressed;
+    return data;
 }
 uint64_t sealIdentity(const Evidence& e, const Plan& p) { return digest({encode(e), encode(p)}); }
 
@@ -92,13 +94,37 @@ void Plan::seal(const Evidence& e) {
     // The payload digest excludes coverage and neighbouring bounds. A new
     // right witness can re-encode the summary without replaying this hour.
     payload = digest({e.prefix, fills, fills.empty() ? json(nullptr) : admission::pins(pins)});
+    if (!suppressed.empty()) {
+        std::sort(suppressed.begin(), suppressed.end());
+        size_t count = 0;
+        for (const auto& range : suppressed) {
+            if (count && suppressed[count - 1].second >= range.first)
+                suppressed[count - 1].second = std::max(range.second, suppressed[count - 1].second);
+            else suppressed[count++] = range;
+        }
+        suppressed.resize(count);
+        payload = digest({payload, suppressed});
+    }
     identity = sealIdentity(e, *this);
+}
+
+int64_t State::replayEnd(int64_t from, int64_t to) const {
+    if (from >= to) return from;
+    auto it = replayThrough.lower_bound(to);
+    if (it == replayThrough.begin()) return from;
+    return std::clamp(std::prev(it)->second, from, to);
 }
 
 void State::resolve(const std::string& symbol) {
     plans.clear(); open.clear();
+    for (const auto& [id, entry] : catalog->ids) for (const auto& v : entry.values) {
+        auto& end = replayThrough[floorHour(v.ms)];
+        end = std::max(end, v.ms / Minute * Minute + Minute);
+    }
     std::vector<Gap> gaps;
     std::vector<fill::Interval> membership;
+    struct Run { Execution first, last; };
+    std::vector<Run> acceptedRuns;
     std::optional<Execution> left;
     int64_t previous = -Hour;
     for (const auto& [start, e] : hours) {
@@ -114,12 +140,12 @@ void State::resolve(const std::string& symbol) {
                 p.losses |= mask(start, e.first->ms, e.first->ms);
                 plans.at(floorHour(left->ms)).losses |= mask(floorHour(left->ms), left->ms, left->ms);
             }
-            auto cursor = e.first->id;
+            auto cursor = *e.first;
             for (const auto& gap : e.gaps) {
-                membership.push_back({cursor, gap.a.id});
-                cursor = gap.b.id;
+                acceptedRuns.push_back({cursor, gap.a});
+                cursor = gap.b;
             }
-            membership.push_back({cursor, e.last->id});
+            acceptedRuns.push_back({cursor, *e.last});
             gaps.insert(gaps.end(), e.gaps.begin(), e.gaps.end());
             addPins(p, *this, e.first->id, e.last->id);
             left = e.last;
@@ -135,7 +161,11 @@ void State::resolve(const std::string& symbol) {
         p.after = right;
         const auto lo = p.before ? p.before : e.first;
         const auto hi = p.after ? p.after : e.last;
-        p.losses |= lo && hi ? AllMinutes ^ mask(start, lo->ms, hi->ms) : AllMinutes;
+        // A print exactly at the start can share its timestamp with lower
+        // IDs. Prove [start, end) strictly from the outside on both sides.
+        const auto first = lo ? lo->ms / Minute * Minute + Minute : start + Hour;
+        const auto last = hi ? hi->ms / Minute * Minute - 1 : start - 1;
+        p.losses |= first <= last ? AllMinutes ^ mask(start, first, last) : AllMinutes;
         if (e.first) right = e.first;
         previous = start;
     }
@@ -146,7 +176,25 @@ void State::resolve(const std::string& symbol) {
     };
     // One binary search per sparse fill, even during a full backfill. Merge
     // overlapping accepted runs from anomalous hours conservatively.
-    std::sort(membership.begin(), membership.end(), [](auto a, auto b) { return a.first < b.first; });
+    std::sort(acceptedRuns.begin(), acceptedRuns.end(),
+        [](const auto& a, const auto& b) { return a.first.id < b.first.id; });
+    // Distinct runs within one hour never overlap. An ID observed in more
+    // than one accepting hour is necessarily a conflict. Keep the earlier
+    // hour once. No comparison window is needed across a long disconnect.
+    for (auto i = acceptedRuns.begin(); i != acceptedRuns.end(); ++i) {
+        membership.push_back({i->first.id, i->last.id});
+        for (auto j = std::next(i); j != acceptedRuns.end() && j->first.id <= i->last.id; ++j) {
+            const auto lo = j->first.id, hi = std::min(i->last.id, j->last.id);
+            const auto later = floorHour(std::max(i->first.ms, j->first.ms));
+            plans.at(later).suppressed.emplace_back(lo, hi);
+            for (const auto& run : {*i, *j}) {
+                const auto start = floorHour(run.first.ms);
+                const auto a = lo == run.last.id ? run.last.ms : run.first.ms;
+                const auto b = hi == run.first.id ? run.first.ms : run.last.ms;
+                plans.at(start).losses |= mask(start, a, b);
+            }
+        }
+    }
     size_t runs = 0;
     for (auto range : membership) {
         if (runs && membership[runs - 1].last >= range.first)
@@ -180,7 +228,10 @@ void State::resolve(const std::string& symbol) {
         // have been checked. Sparse gone ranges can span almost all of u64.
         const bool damagedGap = std::any_of(damaged.begin(), damaged.end(),
             [&](const Pin& pin) { return overlaps(pin, a.id, b.id); });
-        const bool invalid = b.id <= a.id || b.id == UINT64_MAX || inverted(a, b) || damagedGap ||
+        const auto inside = std::lower_bound(membership.begin(), membership.end(), a.id,
+            [](const auto& range, uint64_t n) { return range.last <= n; });
+        const bool overlap = inside != membership.end() && inside->first < b.id;
+        const bool invalid = b.id <= a.id || b.id == UINT64_MAX || inverted(a, b) || damagedGap || overlap ||
             blocked.contains(a.id) || blocked.contains(b.id);
         bool conflict = false;
         std::vector<fill::Interval> resolved;
@@ -222,6 +273,7 @@ void State::resolve(const std::string& symbol) {
     for (auto& [start, p] : plans) {
         const auto& e = hours.at(start);
         if (!p.damaged.empty()) p.losses = AllMinutes;
+        if (!p.pins.empty() || !p.damaged.empty()) replayThrough[start] = start + Hour;
         p.seal(e);
     }
 }
@@ -264,7 +316,7 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
         }
         for (const auto& c : fields.at("conflicts")) {
             const auto kind = c.at(3).get<int>();
-            check(kind >= 0 && kind <= int(Difference::Duplicate));
+            check(kind >= 0 && kind <= int(Difference::IdAnomaly));
             Conflict conflict{c.at(0), c.at(1), c.at(2), Difference(kind)};
             check(conflict.minute >= 0 && conflict.other >= 0 &&
                   conflict.minute % Minute == 0 && conflict.other % Minute == 0);
@@ -285,6 +337,14 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
         p.damaged = parsePins(symbol, deps.at("damaged"));
         p.losses = deps.at("losses");
         p.unrecorded = deps.at("unrecorded");
+        if (deps.contains("suppressed")) {
+            for (const auto& v : deps.at("suppressed")) {
+                const auto lo = v.at(0).get<uint64_t>(), hi = v.at(1).get<uint64_t>();
+                check(lo <= hi && e.contains(lo) && e.contains(hi) &&
+                      (p.suppressed.empty() || p.suppressed.back().second < lo));
+                p.suppressed.emplace_back(lo, hi);
+            }
+        }
         p.timingDifferences = deps.at("timing_differences");
         p.fillRejected = deps.at("fill_rejected");
         p.rejectedMinutes = deps.at("rejected_minutes");

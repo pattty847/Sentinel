@@ -25,7 +25,7 @@ Execution execution(uint64_t id, const flow::Trade& t);
 flow::Trade trade(const Execution&);
 flow::Trade trade(const ::Trade&);
 
-enum class Difference { Accepted, Late, Timing, Duplicate };
+enum class Difference { Accepted, Late, Timing, Duplicate, IdAnomaly };
 struct Conflict {
     uint64_t id;
     int64_t minute, other;
@@ -51,6 +51,7 @@ struct Evidence {
 struct Plan {
     std::optional<Execution> before, after;
     std::vector<Pin> pins, damaged;
+    std::vector<std::pair<uint64_t, uint64_t>> suppressed; // repeated accepted runs in a later hour
     std::vector<uint64_t> fills; // transient references to the sparse catalog
     uint64_t losses = 0, unrecorded = 0;
     uint32_t timingDifferences = 0;
@@ -67,6 +68,10 @@ struct State {
     std::map<int64_t, Plan> plans;
     std::vector<Pin> damaged;
     std::vector<Gap> open;
+    // For retained seconds, the last minute touched by durable REST evidence
+    // in each hour. Include withdrawals until a restart clears provisional RAM.
+    std::map<int64_t, int64_t> replayThrough;
+    int64_t replayEnd(int64_t from, int64_t to) const;
     uint32_t sealWindowMs = 300'000;
     uint64_t revision = 1;
     // Resolve global identity once, before composing or publishing any day.

@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <fstream>
+#include <utility>
 
 namespace {
 using namespace flow_fixture;
@@ -113,7 +114,7 @@ TEST_F(FlowAdmission, VerifiedEndpointIsEvidenceNotAnAcceptedFill) {
         pass();
         const auto ev = evidence();
         const bool compatible = expected || std::string_view(ws) == ".100001Z";
-        EXPECT_EQ(status(0), compatible ? Status::Complete : Status::Partial);
+        EXPECT_EQ(status(0), Status::Partial); // no left witness
         EXPECT_EQ(status(Minute), compatible ? Status::Complete : Status::Partial);
         EXPECT_EQ(ev.timingDifferences, 0u);
         EXPECT_EQ(ev.endpointTimingDifferences, expected ? 1u : 0u);
@@ -128,12 +129,14 @@ TEST_F(FlowAdmission, LeadingMinutesBefore0453RemainPartial) {
     j.snapshot(start);
     j.trades(start + 100, {print(start, 10)});
     j.trades(start + Minute, {print(start + Minute, 11)});
+    j.trades(start + 2 * Minute, {print(start + 2 * Minute, 12)});
     j.heartbeat(5 * Hour + W); j.close();
     pass();
     EXPECT_EQ(status(4 * Hour + 32 * Minute), Status::Partial);
     EXPECT_EQ(status(4 * Hour + 52 * Minute), Status::Partial);
-    EXPECT_EQ(status(start), Status::Complete);
+    EXPECT_EQ(status(start), Status::Partial); // exactly at .000 is still inside the open edge
     EXPECT_EQ(status(start + Minute), Status::Complete);
+    EXPECT_EQ(status(start + 2 * Minute), Status::Partial);
 }
 
 TEST_F(FlowAdmission, DogeLateOnlyOneMicrosecondAcrossMillisecond) {
@@ -150,8 +153,10 @@ TEST_F(FlowAdmission, DogeLateOnlyOneMicrosecondAcrossMillisecond) {
     };
     Journal j(raw, product, "1", "0.04462", "0.04464", "0.00001");
     j.snapshot(hour - Epoch);
+    j.trades(at - Minute, {doge(at - Minute, 176666904, "1")});
     j.trades(at - 100, {doge(at - 100, 176666905, "1")});
     j.trades(at + 100, {doge(at + 100, 176666908, "1")});
+    j.trades(at + Minute, {doge(at + Minute, 176666909, "1")});
     j.trades(at + W + Minute, {doge(at - 1, 176666907, "216"), doge(at - 1, 176666906, "27")});
     j.heartbeat(hour + Hour + W - Epoch); j.close();
     const fill::Gap gap{product, {176666905, time - 100, .04463, 1, sentinel::flow::Side::Sell},
@@ -176,13 +181,13 @@ TEST_F(FlowAdmission, DogeLateOnlyOneMicrosecondAcrossMillisecond) {
     const auto ev = worker->buildHour(product, hour, grid, *archive.catalog, {}, true);
     EXPECT_EQ(ev.timingDifferences, 2u);
     ASSERT_EQ(ev.excluded.size(), 2u);
-    ASSERT_EQ(ev.admitted.size(), 4u);
+    ASSERT_EQ(ev.admitted.size(), 6u);
     for (size_t i = 0; i < 2; ++i) {
         EXPECT_EQ(ev.excluded[i].exchangeMs, time - 1);
-        EXPECT_EQ(ev.admitted[i + 1].exchangeMs, time);
-        EXPECT_EQ(ev.admitted[i + 1].id, std::to_string(176666906 + i));
-        EXPECT_EQ(ev.admitted[i + 1].size, i == 0 ? 27 : 216);
-        EXPECT_EQ(ev.admitted[i + 1].side, sentinel::flow::Side::Sell);
+        EXPECT_EQ(ev.admitted[i + 2].exchangeMs, time);
+        EXPECT_EQ(ev.admitted[i + 2].id, std::to_string(176666906 + i));
+        EXPECT_EQ(ev.admitted[i + 2].size, i == 0 ? 27 : 216);
+        EXPECT_EQ(ev.admitted[i + 2].side, sentinel::flow::Side::Sell);
     }
     const auto second = time / 1000 * 1000;
     const auto reply = store->buildWindow(product, second, second + 1000);
@@ -243,9 +248,10 @@ TEST_F(FlowAdmission, ContinuousReconnectAndQuietMinutesNeedBothBounds) {
     j.heartbeat(Hour + W); j.close();
     pass();
     EXPECT_EQ(status(0), Status::Partial);
-    EXPECT_EQ(status(Minute), Status::Complete);
+    EXPECT_EQ(status(Minute), Status::Partial);
     EXPECT_EQ(status(2 * Minute), Status::Complete);
-    EXPECT_EQ(status(4 * Minute), Status::Complete);
+    EXPECT_EQ(status(3 * Minute), Status::Complete);
+    EXPECT_EQ(status(4 * Minute), Status::Partial);
     EXPECT_EQ(status(5 * Minute), Status::Partial);
     EXPECT_EQ(hour(0).count, (std::vector<uint32_t>{1, 1}));
 }
@@ -263,12 +269,31 @@ TEST_F(FlowAdmission, DuplicateConflictAndBuilderRejectAreLocal) {
     j.trades(5 * Minute, {print(5 * Minute, 13)});
     j.heartbeat(Hour + W); j.close();
     pass();
-    EXPECT_EQ(status(0), Status::Complete);
+    EXPECT_EQ(status(0), Status::Partial);
     EXPECT_EQ(status(Minute), Status::Partial);
     EXPECT_EQ(status(2 * Minute), Status::Partial);
     EXPECT_EQ(status(3 * Minute), Status::Complete);
     EXPECT_EQ(status(4 * Minute), Status::Partial);
-    EXPECT_EQ(status(5 * Minute), Status::Complete);
+    EXPECT_EQ(status(5 * Minute), Status::Partial);
+}
+
+TEST_F(FlowAdmission, SolLastTradeInsideMinuteNeedsLaterHourWitness) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(Hour - 3 * Minute, {print(Hour - 3 * Minute, 367019743)});
+    j.trades(Hour - 11'318, {print(Hour - 11'318, 367019744)});
+    j.trades(Hour + 3'174, {print(Hour + 3'174, 367019786)});
+    j.heartbeat(Hour + W); j.writer.flush();
+    pass();
+    EXPECT_EQ(status(Hour - 2 * Minute), Status::Complete);
+    EXPECT_EQ(status(Hour - Minute), Status::Partial);
+    j.trades(Hour + 6 * Minute, {print(Hour + 6 * Minute, 367019787)});
+    j.heartbeat(2 * Hour + W); j.close();
+    pass();
+    EXPECT_EQ(status(Hour - 2 * Minute), Status::Complete);
+    EXPECT_EQ(status(Hour - Minute), Status::Partial);
+    EXPECT_EQ(status(Hour), Status::Partial);
+    EXPECT_EQ(status(Hour + Minute), Status::Complete);
 }
 
 TEST_F(FlowAdmission, OpenGapCoversBothSidesOfMidnight) {
@@ -348,9 +373,11 @@ TEST_F(FlowAdmission, LateOnlyNextHourMismatchBlocksBothMinutes) {
 TEST_F(FlowAdmission, AcceptedAtNextHourSuppressesRestAndConflictsBothWays) {
     Journal j(raw);
     j.snapshot(0);
+    j.trades(Hour - 2 * Minute, {print(Hour - 2 * Minute, 9)});
     j.trades(Hour - 100, {print(Hour - 100, 10)});
     j.trades(Hour + 1, {print(Hour + 1, 11)});
     j.trades(Hour + Minute, {print(Hour + Minute, 12)});
+    j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 13)});
     j.heartbeat(2 * Hour + W); j.close();
     pass();
     EXPECT_EQ(status(Hour - 1), Status::Complete);
@@ -359,11 +386,122 @@ TEST_F(FlowAdmission, AcceptedAtNextHourSuppressesRestAndConflictsBothWays) {
     EXPECT_EQ(status(Hour - 1), Status::Partial);
     EXPECT_EQ(status(Hour), Status::Partial);
     EXPECT_EQ(status(Hour + Minute), Status::Complete);
-    EXPECT_EQ(evidence().admitted.size(), 1u);
+    EXPECT_EQ(evidence().admitted.size(), 2u);
     const auto ev = evidence(Hour);
-    ASSERT_EQ(ev.admitted.size(), 2u);
+    ASSERT_EQ(ev.admitted.size(), 3u);
     EXPECT_EQ(ev.admitted[0].id, "11");
     EXPECT_EQ(ev.admitted[0].exchangeMs, Epoch + Hour + 1);
+}
+
+TEST_F(FlowAdmission, CorruptNeighbourWithholdsDependentDayOnRestart) {
+    Journal j(raw);
+    j.snapshot(Day - Hour);
+    j.trades(Day - 2 * Minute, {print(Day - 2 * Minute, 9)});
+    j.trades(Day - Minute, {print(Day - Minute, 10)});
+    j.trades(Day + Minute, {print(Day + Minute, 11)});
+    j.heartbeat(Day + Hour + W); j.close();
+    pass();
+    ASSERT_EQ(status(Day - Minute), Status::Complete);
+    auto index = worker->filePath(Id, Epoch + Day); index.replace_extension(".idgaps.json");
+    std::ofstream(index, std::ios::app) << "bad";
+    restart(); worker->initialize();
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch + Day - Hour));
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch + Day));
+    pass();
+    EXPECT_EQ(status(Day - Minute), Status::Complete);
+    EXPECT_EQ(status(Day), Status::Complete);
+}
+
+TEST_F(FlowAdmission, NewInputDuringReplayIsFencedBeforePublication) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(2 * Minute, {print(2 * Minute, 12)});
+    j.heartbeat(Hour + W); j.close();
+    bool added = false;
+    opt.afterReplayHourForTest = [&](const auto&, auto hour) {
+        if (hour == Epoch && !std::exchange(added, true))
+            EXPECT_EQ(fillGap(100, Minute, 2 * Minute).filled, 1u);
+    };
+    opt.damageRetry = std::chrono::milliseconds(0);
+    restart();
+    EXPECT_GT(worker->runPass().failed, 0u);
+    ASSERT_TRUE(added);
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch));
+    pass();
+    EXPECT_EQ(status(Minute), Status::Complete);
+    EXPECT_EQ(evidence().admitted.size(), 3u);
+}
+
+TEST_F(FlowAdmission, NewFillOnlyReplaysItsDependentHour) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(Hour + 100, {print(Hour + 100, 11)});
+    j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 13)});
+    j.trades(2 * Hour + 100, {print(2 * Hour + 100, 14)});
+    j.trades(Day + 100, {print(Day + 100, 15)});
+    j.heartbeat(Day + Hour + W); j.close();
+    std::vector<int64_t> bounds, replay, changed;
+    opt.afterBoundsHourForTest = [&](const auto&, auto h) { bounds.push_back(h - Epoch); };
+    opt.afterReplayHourForTest = [&](const auto&, auto h) { replay.push_back(h - Epoch); };
+    opt.afterDayForTest = [&](auto d) { changed.push_back(d - Epoch); };
+    pass();
+    const auto next = worker->filePath(Id, Epoch + Day);
+    const auto modified = fs::last_write_time(next);
+    bounds.clear(); replay.clear(); changed.clear();
+    ASSERT_EQ(fillGap(Hour + 100, Hour + Minute, Hour + 2 * Minute, {}, 12).filled, 1u);
+    pass();
+    EXPECT_EQ(status(Hour + Minute), Status::Complete);
+    EXPECT_EQ(bounds, std::vector<int64_t>{Hour});
+    EXPECT_EQ(replay, std::vector<int64_t>{Hour});
+    EXPECT_EQ(changed, std::vector<int64_t>{0});
+    EXPECT_EQ(fs::last_write_time(next), modified);
+}
+
+TEST_F(FlowAdmission, CancelledPrepassCannotServeAnIncompleteIndex) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(Hour + Minute, {print(Hour + Minute, 11)});
+    j.heartbeat(2 * Hour + W); j.close();
+    std::stop_source stop;
+    opt.afterBoundsHourForTest = [&](const auto&, auto hour) { if (hour == Epoch) stop.request_stop(); };
+    restart();
+    EXPECT_TRUE(worker->runPass(stop.get_token()).stopped);
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch));
+    opt.afterBoundsHourForTest = {};
+    restart(); pass();
+    EXPECT_EQ(status(Hour - Minute), Status::Complete);
+    const auto file = worker->filePath(Id, Epoch);
+    const auto bytes = [](const auto& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    const auto original = bytes(file);
+    opt.root = base / "fresh";
+    restart(); pass();
+    EXPECT_EQ(original, bytes(worker->filePath(Id, Epoch)));
+}
+
+TEST_F(FlowAdmission, IdAnomaliesCannotScheduleRepairs) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 200010)});
+    j.trades(Minute, {print(Minute, 10)}); // reset by more than 100k
+    j.trades(2 * Minute, {print(2 * Minute, 200011)});
+    j.trades(2 * Minute + 100, {print(Minute + 10, 200014)}); // inversion
+    j.trades(3 * Minute, {print(3 * Minute, 200015)});
+    j.trades(4 * Minute, {print(4 * Minute, UINT64_MAX)}); // after would wrap
+    j.heartbeat(Hour + W); j.close();
+    std::vector<fill::Gap> jobs;
+    src.submitTradeGaps = [&](std::span<const fill::Gap> gaps) {
+        jobs.insert(jobs.end(), gaps.begin(), gaps.end());
+    };
+    pass();
+    EXPECT_TRUE(jobs.empty());
+    for (auto t : std::array<int64_t, 5>{0, Minute, 2 * Minute, 3 * Minute, 4 * Minute})
+        EXPECT_EQ(status(t), Status::Partial);
 }
 
 TEST_F(FlowAdmission, RightBoundAcrossMidnightReusesPriorPayloadAndEmptyHour) {

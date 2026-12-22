@@ -126,7 +126,7 @@ private:
     void prepareBounds(const std::string&, const FlowStore::Archive&, std::stop_token);
     void verifyBounds(const std::string&, int64_t, const FlowStore::Archive&, std::stop_token);
     struct Day {
-        struct Entry { uint32_t offset = 0, length = 0, summary = 0, crc = 0; uint8_t step = 0; };
+        struct Entry { uint32_t offset = 0, length = 0, summary = 0, crc = 0; uint8_t step = 0; uint64_t identity = 0; };
         uint32_t hours = 0; bool coarse = false; bool invalid = false;
         uint64_t indexRevision = 0;
         bool admissionChanged = false;
@@ -178,6 +178,7 @@ private:
     std::optional<SourceCheck> locateHour(const std::string &, int64_t,
                                           const sentinel::roller::JournalReader &, std::stop_token,
                                           bool requireClosed = false);
+    void notifyLive(const std::string&, const sentinel::flow::chunks::DayFile&, uint64_t serial);
     void publish(const std::string &, const sentinel::flow::chunks::DayFile &,
                  std::optional<uint64_t> expectedRevision = {});
     std::filesystem::path locatorPath(const std::string &, int64_t) const;

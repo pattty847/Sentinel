@@ -272,6 +272,7 @@ struct FlowChunkStore::Admission {
     std::shared_ptr<const admission::State> state;
     admission::DayIndex saved;
     std::map<int64_t, std::string> documents;
+    std::map<int64_t, std::optional<std::string>> changedDocuments;
     std::map<int64_t, SourceCheck> scanned;
     std::set<int64_t> dirty, upgraded;
     fill::Inventory inventory;
@@ -282,6 +283,7 @@ FlowChunkStore::FlowChunkStore(FlowStore &sources, Options options) : sources_(s
         throw std::invalid_argument("flow chunk root is a symlink");
     auto protectedRoots = o.protectedRoots;
     protectedRoots.push_back(sources.root());
+    if (!o.tradeFillRoot.empty()) protectedRoots.push_back(o.tradeFillRoot);
     auto hmcRoot = fs::weakly_canonical(o.hmc2Root);
     if (!hmcRoot.has_filename()) hmcRoot = hmcRoot.parent_path();
     const auto configured = options_.root.empty() ? hmcRoot.string() + "-flc" : options_.root.string();
@@ -319,6 +321,7 @@ FlowStore::Archive FlowChunkStore::sharedArchive(const std::string &symbol, std:
 fs::path FlowChunkStore::checked(const fs::path &path) const {
     const auto &o = sources_.options();
     auto roots = o.protectedRoots; roots.push_back(sources_.root());
+    if (!o.tradeFillRoot.empty()) roots.push_back(o.tradeFillRoot);
     if (flowRootFor(options_.root.string(), o.hmc2Root, o.journalRoot, o.rollupRoot, roots) != options_.root)
         throw std::runtime_error("unsafe chunk root");
     const auto relative = path.lexically_relative(options_.root);
@@ -430,17 +433,54 @@ void FlowChunkStore::initializeInstrument(const std::string &id, const FlowStore
     auto next = chunks::startupTransition(stored, chunks::ruleIdentity(rules), days, uint64_t(sources_.options().nowMs()));
     // Nothing can be served until the new epoch is durable.
     if (!stored || *stored != next) write(directory / "epoch", chunks::encodeEpochFile(next));
-    { std::lock_guard lock(mutex_); auto &i = instruments_.at(id); i.state = next; i.initialized = true;
+    { std::lock_guard lock(mutex_); auto &i = instruments_.at(id); i.state = next;
       i.oldestSourceDay = archive.days.empty() ? INT64_MAX : archive.days.front(); changed(id, {});
       for (auto day : days) { i.days.try_emplace(day); i.validationPending.insert(day); }
       updatePending(i); }
+    // Stage the existing table entries behind the initialized flag. A
+    // missing neighbour must not be visible briefly during a restart.
+    std::vector<std::pair<chunks::DayFile, uint64_t>> live;
     for (auto day : days) if (auto file = load(id, day)) {
         const auto verified = loadBounds(id, *file);
         if (verified) publish(id, *file);
         auto locators = loadLocators(id, *file);
         std::lock_guard lock(mutex_);
-        instruments_.at(id).days.at(day).sources = std::move(locators);
+        auto& instrument = instruments_.at(id);
+        instrument.days.at(day).sources = std::move(locators);
+        if (verified && options_.onDayPublished && day >= days.back() - DayMs &&
+            chunks::servable(instrument.state, *file))
+            live.emplace_back(std::move(*file), instrument.serial);
     }
+    const auto& cache = *admissions_.at(id);
+    const auto symbol = symbolOf(id);
+    admission::State restored;
+    restored.catalog = cache.state ? cache.state->catalog : std::make_shared<fill::Index>(symbol);
+    for (const auto& [hour, saved] : cache.saved) restored.hours.emplace(hour, saved.evidence);
+    restored.resolve(symbol);
+    std::set<int64_t> stale;
+    for (const auto& [hour, saved] : cache.saved) {
+        auto& plan = restored.plans.at(hour);
+        if (saved.plan.fillRejected && saved.plan.payload == plan.payload) {
+            plan.fillRejected = saved.plan.fillRejected;
+            plan.rejectedMinutes = saved.plan.rejectedMinutes;
+            plan.losses |= plan.rejectedMinutes;
+            plan.seal(saved.evidence);
+        }
+        if (plan.identity != saved.plan.identity) stale.insert(hour / DayMs * DayMs);
+    }
+    {
+        std::lock_guard lock(mutex_);
+        auto& instrument = instruments_.at(id);
+        for (auto day : stale) {
+            auto& d = instrument.days.at(day);
+            d.invalid = true;
+            ++d.indexRevision;
+            changed(id, day);
+        }
+        instrument.initialized = true;
+    }
+    for (const auto& [file, serial] : live)
+        if (!stale.contains(file.dayStartMs)) notifyLive(id, file, serial);
 }
 void FlowChunkStore::initialize(std::stop_token stop) {
     std::lock_guard pass(passMutex_);
@@ -460,6 +500,16 @@ void FlowChunkStore::publish(const std::string &id, const chunks::DayFile &file,
         auto &i = instruments_.at(id);
         auto &d = i.days[file.dayStartMs];
         if (expectedRevision && d.indexRevision != *expectedRevision) return;
+        if (expectedRevision) {
+            // A replacement file is only a stat refresh when the admitted
+            // source identities still agree. The worker owns revalidation.
+            for (int h = 0; h < 24; ++h) if (file.sections[h].sourcePrefix != d.entries[h].identity) {
+                d.invalid = true;
+                ++d.indexRevision;
+                changed(id, file.dayStartMs);
+                return;
+            }
+        }
         const auto revision = d.indexRevision + 1;
         d = {}; d.indexRevision = revision; changed(id, file.dayStartMs);
         serial = i.serial;
@@ -467,7 +517,7 @@ void FlowChunkStore::publish(const std::string &id, const chunks::DayFile &file,
             servable = true;
             // Only the newest source day and its predecessor can intersect a
             // six-hour live window. Avoid decoding historical backfill days.
-            notifyLive = !i.days.empty() &&
+            notifyLive = i.initialized && !i.days.empty() &&
                 file.dayStartMs >= i.days.rbegin()->first - DayMs;
             for (int h = 0; h < 24; ++h) if (file.sections[h].sealed) d.hours |= 1u << h;
             d.coarse = file.sections[24].sealed && file.sections[25].sealed;
@@ -478,12 +528,14 @@ void FlowChunkStore::publish(const std::string &id, const chunks::DayFile &file,
                 const auto &section = file.sections[n];
                 d.entries[n] = {uint32_t(offset), uint32_t(section.payload.size()), section.summaryLength,
                                 section.payload.empty() ? 0u : sentinel::crc32(section.payload.data(), section.payload.size()),
-                                section.stepExponent};
+                                section.stepExponent, section.sourcePrefix};
                 offset += section.payload.size();
             }
         }
     }
-    if (!servable || !notifyLive || !options_.onDayPublished) return;
+    if (servable && notifyLive && options_.onDayPublished) this->notifyLive(id, file, serial);
+}
+void FlowChunkStore::notifyLive(const std::string& id, const chunks::DayFile& file, uint64_t serial) {
     std::vector<flow::FlowBar> bars;
     std::vector<int64_t> hours;
     for (int h = 0; h < 24; ++h) {
@@ -808,16 +860,6 @@ bool FlowChunkStore::loadBounds(const std::string& id, const chunks::DayFile& fi
                 const auto& pins = cache.state->catalog->pins;
                 if (std::find(pins.begin(), pins.end(), pin) == pins.end()) return false;
             }
-            if (cache.state && !cache.state->catalog->pins.empty()) {
-                const auto& p = entry.plan;
-                const auto& e = entry.evidence;
-                const auto lo = p.before ? p.before : e.first;
-                const auto hi = p.after ? p.after : e.last;
-                for (const auto& pin : cache.state->catalog->pins)
-                    if (((lo && hi && pin.a <= hi->id && pin.b >= lo->id) ||
-                         (e.lateRange && pin.a <= e.lateRange->second && pin.b >= e.lateRange->first)) &&
-                        std::find(p.pins.begin(), p.pins.end(), pin) == p.pins.end()) return false;
-            }
         }
         return true;
     } catch (const std::exception& e) {
@@ -834,7 +876,9 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
     const auto& root = sources_.options().tradeFillRoot;
     auto inventory = root.empty() ? fill::Inventory{} : fill::inventory(root, symbol);
     state->catalog = cache.state && cache.inventory == inventory ? cache.state->catalog : catalogForFills(sources_, symbol);
+    auto previousScans = std::move(cache.scanned);
     cache.scanned.clear();
+    cache.changedDocuments.clear();
     cache.dirty.clear();
     cache.upgraded.clear();
     std::set<int64_t> corrupt;
@@ -843,7 +887,8 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
         try {
             const auto raw = bytes(checked(gapPath(id, day)));
             if (std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) == body) continue;
-        } catch (const std::exception&) {}
+            cache.changedDocuments[day] = std::string(raw.begin(), raw.end());
+        } catch (const std::exception&) { cache.changedDocuments[day] = std::nullopt; }
         sLog_Error("Flow idgaps changed instrument=" << id << " day=" << day);
         corrupt.insert(day);
         cache.dirty.insert(day);
@@ -901,6 +946,20 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
             const auto old = cache.saved.find(hour);
             const bool existing = old != cache.saved.end();
             if (backoff && !existing) continue;
+            // A priority refresh during migration must not replay every
+            // as-yet unpublished hour. Recheck the exact previous source.
+            if (!existing && cache.state && cache.state->catalog == state->catalog &&
+                previousScans.contains(hour) && cache.state->hours.contains(hour)) {
+                const auto& dep = previousScans.at(hour);
+                try {
+                    if (dep.stamp == sources_.archiveStamp(symbol, *archive.catalog, dep.cursor, dep.last, stop) &&
+                        dep.source == sources_.sourceState(symbol, hour, hour + Hour, true, window)) {
+                        cache.scanned.emplace(hour, dep);
+                        state->hours.emplace(hour, cache.state->hours.at(hour));
+                        continue;
+                    }
+                } catch (const std::exception&) { check(stop); }
+            }
             if (!existing && !sealReached(hour + Hour + state->sealWindowMs, *archive.catalog, stop)) break;
             bool reuse = existing && !corrupt.contains(day);
             if (reuse) {
@@ -985,7 +1044,10 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
         inventory != fill::inventory(root, symbol)) throw std::runtime_error("trade-fill changed during bounds pass");
     const auto previous = sources_.admission(symbol);
     if (previous) {
-        const bool revised = previous->plans != state->plans || previous->catalog->pins != state->catalog->pins;
+        for (const auto& [hour, end] : previous->replayThrough)
+            state->replayThrough[hour] = std::max(state->replayThrough[hour], end);
+        const bool revised = previous->plans != state->plans || previous->catalog->pins != state->catalog->pins ||
+            previous->damaged != state->damaged;
         state->revision = previous->revision + revised;
         if (!state->revision) throw std::overflow_error("flow second revision exhausted");
     }
@@ -1023,15 +1085,25 @@ void FlowChunkStore::verifyBounds(const std::string& id, int64_t day, const Flow
             neighbours.insert(bound->ms / Hour * Hour);
         }
     }
+    const auto verifyDocument = [&](int64_t date) {
+        const auto it = cache.documents.find(date);
+        if (it == cache.documents.end()) return;
+        const auto changed = cache.changedDocuments.find(date);
+        if (changed != cache.changedDocuments.end() && !changed->second) {
+            if (!fs::exists(checked(gapPath(id, date)))) return;
+            throw std::runtime_error("unreadable idgaps changed during chunk build");
+        }
+        const auto& expected = changed == cache.changedDocuments.end() ? it->second : *changed->second;
+        const auto raw = bytes(checked(gapPath(id, date)));
+        if (std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) != expected)
+            throw std::runtime_error("idgaps changed during chunk build");
+    };
+    verifyDocument(day);
     std::set<int64_t> checkedDays;
     for (auto hour : neighbours) {
         check(stop);
         const auto other = hour / DayMs * DayMs;
-        if (checkedDays.insert(other).second && cache.documents.contains(other) && !cache.dirty.contains(other)) {
-            const auto raw = bytes(checked(gapPath(id, other)));
-            if (std::string_view(reinterpret_cast<const char*>(raw.data()), raw.size()) != cache.documents.at(other))
-                throw std::runtime_error("neighbour idgaps changed during chunk build");
-        }
+        if (checkedDays.insert(other).second) verifyDocument(other);
         const auto saved = cache.scanned.find(hour);
         std::optional<SourceCheck> source;
         if (saved != cache.scanned.end()) source = saved->second;
@@ -1233,6 +1305,7 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
     cache.saved.erase(cache.saved.lower_bound(day), cache.saved.lower_bound(day + DayMs));
     cache.saved.insert(published.begin(), published.end());
     cache.documents[day] = document;
+    cache.changedDocuments.erase(day);
     cache.dirty.erase(day);
     try { saveLocators(id, file, dependencies); }
     catch (const std::exception &e) {
