@@ -288,6 +288,11 @@ trade, is covered. A minute neither retained live nor decoded from a sealed
 hour has `coverage: "building"` when the session owns its bucket.
 Every accepted late trade behind the published close watermark increments the revision; multiple
 late trades can coalesce into one publication with a correspondingly larger revision.
+A jump in accepted Coinbase trade IDs remains provisional for ten seconds of receive time.
+A reconnect snapshot can close it. An unresolved gap, a conflicting duplicate or a
+disconnect can make a previously published bar partial. The model republishes changes to
+coverage with a higher revision, including recovery after a verified fill. See
+[the seal rule](FLOW_CHUNKS.md#seal-rule) for detailed membership and timing constraints.
 Coarse revisions retain each minute's contribution after it leaves live RAM, so
 the revision never decreases when an hour leaves live RAM, including for
 sub-hour coarse buckets.
@@ -502,22 +507,26 @@ hold the watermark behind the live fallback window. On restart, committed day
 indexes establish the watermark before new hours finish building. Repeated
 hour-build failures log the symbol, hour and reason.
 
-Second bars use the retained live 30-minute series. Older portions use a
-worker-local, one-shot journal replay with no persistent writes. The replay
-API has a 3,600,000 ms (1 h) defensive window cap; the 512-bar page limit is
-stricter for server requests. A two-hour 1 s request is refused with both limits
-named in its error. The time cap does not bound replay work to one hour of
-records: a request may read one hourly journal segment plus the requested
-window. Journal replay uses the same grid resolver, trade builder and receive-time
-tail as the store. A missing/short journal returns partial coverage. A
-second replayed inside an unsealed hour remains provisional (`source: "live"`).
-Seconds inside the 30-minute RAM retention are served from RAM without a
-journal read. A covered second ending at or before the built-through watermark
-is labelled `source: "store"` and final; older seconds use replay. A
-RAM-served final second uses store revision zero so a later journal replay with
-a store generation can replace it. Only one
-replay runs server-wide at a time. A concurrent replay gets a `busy` error;
-session close or server stop cancels an active replay per record.
+Second bars normally use the retained 30-minute live series. Earlier or repaired seconds
+replay the same canonical admitted executions as the sealed flow chunks. The worker slices
+the hour result into one-second bars and carries the containing minute’s status. The API
+caps each window at one hour and each server page at 512 bars. Only one replay runs
+server-wide. A concurrent replay receives a busy error. Shutdown or disconnect cancels
+active replay per record. A short or damaged journal cannot prove complete coverage.
+
+A one-second FHE1 header and one-second `flow_bar` messages carry an unsigned
+`second_revision` scoped to the product and server session. This generation covers
+catalog and admission changes independently of the bar’s own revision. The session checks
+it at write-queue insertion. A stale page receives a correlated retryable error.
+A one-second subscriber can receive a notice even when there are no new trades.
+
+```json
+{"type":"flow_second_revision","sub":7,"symbol":"BTC-USD","timeframe_ms":1000,"second_revision":42}
+```
+
+The client ignores older generations. A newer notice discards previous coverage and
+in-flight identity and requests the active window again, including retained seconds.
+A new connection starts with fresh subscriptions and generations.
 
 ### Client ownership of flow bars
 

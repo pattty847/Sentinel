@@ -310,7 +310,7 @@ Path `<flow_root>/<venue>/<symbol>/<YYYY-MM-DD>.flc` (UTC day). Production: `Flo
 | Part | Layout |
 | --- | --- |
 | Header | `FLC1`; u16 version 1; u16 header length; u32 CRC-32 (IEEE) of the header with this field zeroed; str8 `instrument_id`; i64 day start; grid (32 bytes); u8 rule version; u32 seal window W (ms); u32 trades past their seal; u32 trades rejected by the builder; u32 receive-time regressions; u64 rule identity (section 7); u32 CRC-32 of the table |
-| Table | 50 entries of 26 bytes: u32 offset, u32 summary length, u32 total length, u32 CRC-32 of the section, u8 state (0 absent, 1 sealed), u64 `sourcePrefix` (entries 0-23 and 26-49: the RAWL2 prefix through the hour's seal point, from FlowStore's source identities; entries 24-25: 0), u8 step exponent k (a sealed flow entry's `price_step` is 2^k; 0 otherwise) |
+| Table | 50 entries of 26 bytes: u32 offset, u32 summary length, u32 total length, u32 CRC-32 of the section, u8 state (0 absent, 1 sealed), u64 `sourcePrefix` (entries 0-23 use the v2 seal identity, entries 24-25 use 0, entries 26-49 keep the RAWL2 prefix), u8 step exponent k (a sealed flow entry's `price_step` is 2^k; 0 otherwise) |
 | Sections | back to back in table order, starting right after the table |
 
 | Entry | Content | Payload key |
@@ -352,7 +352,13 @@ are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 
   can be written and read through `FlowDayFile`, but automatic event production and serving are not yet connected.
   An event section is a container of parts, not a single wire frame. The file is rewritten atomically
   (temp file, fsync, rename, directory fsync, as `atomicFile`,
-  `servermodel/FlowStore.cpp:471-488`). No sidecar is needed to serve or validate a day.
+  `servermodel/FlowStore.cpp`).
+- Builder v2 writes `<date>.idgaps.json` beside each day. This rebuildable index records the
+  RAWL2 prefix identity, first and last accepted trades and gaps between accepted runs in each
+  hour. It includes conflict minutes, nearest neighbour bounds, timing counters and pinned
+  manifest hashes. Each entry has a 64-bit seal identity derived from its evidence and
+  dependencies. Reuse requires a whole-document CRC, canonical encoding and agreement with
+  the FLC table. The accepted journal execution list stays in memory.
 - `<date>.flc.loc` is an optional, machine-specific position cache with its own whole-file CRC-32, bound to the
   checksummed day bytes. On a cached restart, acceptance rests on file size and mtime across the scan range and the
   seal-file prefix hash, not on a recomputed fingerprint. The saved boundary records are validated through RAWL2's
@@ -399,11 +405,22 @@ BTC 1m and save at most 8% elsewhere.
 
 ## 7. Seal, ownership, epoch
 
-### Offline Coinbase trade fills
+### Coinbase trade fills
+
+The serving server reads Exchange sidecars from `trade-fill` beside the configured journal
+directory. The default path is `/Volumes/T7/sentinel-data/trade-fill`. Only the server entry
+point opts into a public Exchange worker. A standalone store reads local files only. An
+offline test must opt into a fixture source explicitly. The root must be absolute and disjoint
+from recordings, heatmap, rollup and flow stores.
+
+The worker accepts newly detected gaps, prioritizes recent exchange times and shares the
+two-request-per-second budget. A later submission can run while an earlier retry waits.
+The normal store pass resubmits outstanding work for hourly retry and catch-up. The server
+cancels waits and joins the worker at shutdown.
 
 `trade_fill_backfill` is an explicit CMake target excluded from the default build. It consumes
 `products[product].gap_list` from `flow_idgap_audit`. It never opens the recording paths in that report.
-Current capture, sealing, serving and live data paths do not run it or consume its output.
+The server uses the same validation and publication code in process.
 
 ```sh
 trade_fill_backfill --audit audit.json --output "$PWD/scratch" --fixtures replies.jsonl
@@ -430,11 +447,13 @@ The catalog revalidates the evidence and chooses the highest valid numeric revis
 manifest hash that cannot be verified fails the read. Across pairs, an observed fill overrides a gone
 record and conflicting payloads stay open. Repeating a pass reuses covered ranges. A missing bound,
 transport failure, HTTP 429 or server error retries after 30 seconds, 2 minutes and 10 minutes. Remaining
-open gaps can be resubmitted on a later pass.
+open gaps can be resubmitted on a later pass. A verified endpoint contradicts an earlier
+gone record for that ID. That endpoint is evidence only. The ID stays open until a verified
+interior fill or accepted journal copy resolves it.
 
 ### Seal rule
 
-A sealed bar is a deterministic function of the RAWL2 archive, computed by the canonical hour scan below. History
+A sealed bar uses the canonical RAWL2 scan and the validated, pinned Coinbase sidecars. History
 serves only sealed bars. Live bars, closing and live-final ones included, are a provisional preview: they follow the
 same rule on what live saw, but nothing requires them to equal the sealed bar.
 
@@ -443,20 +462,49 @@ same rule on what live saw, but nothing requires them to equal the sealed bar.
 | RAWL2 order | `JournalReader` order: files by (`run_started_system_ns`, run id, segment) (`roller/JournalReader.cpp:49,89`), records in file order |
 | Canonical hour scan of hour h | read RAWL2 in that order from the first durable record with receive time >= h - 60 s, with a fresh `JournalFeed` (its trade-id window fills during the lead-in), until the first record with M >= h + 1 h + W |
 | Watermark M(R) | the maximum receive time (`systemNs / 10^6`) over every record from the scan start through record R, all record kinds, R included |
-| Membership | a trade of record R belongs to 1m bar `[s, s + 60 s)` iff its exchange time is in the bar and `M(R) < s + 60 s + W`; equality excludes |
+| Journal membership | a trade of record R belongs to 1m bar `[s, s + 60 s)` iff its exchange time is in the bar and `M(R) < s + 60 s + W`; equality excludes |
 | W | **300 s** (`flow.seal_window_ms`, written in the day file header) |
 
-- An hour's bytes depend only on the archive, the rules and its own scan start, so any pass grouping and any rebuild
-  give the same bytes. A pass may share one read across hours when the result is the same.
+- The first pass computes accepted runs and gaps before any v2 publication. A missing ID
+  touches every minute between its bounding trades, inclusive. A minute needs an accepted
+  trade strictly before its start and another at or after its exclusive end for
+  `complete`. Trades can share a timestamp, so a print at exactly the minute start
+  cannot establish the left edge by itself. Empty hours and midnight
+  can use the nearest contiguous indexed hours on either side. Unbounded edges, unresolved
+  gaps, conflicting duplicates, ID resets over 100,000, time inversions over one second,
+  arithmetic overflow and builder rejection leave the affected minutes `partial`.
+  A reconnect with continuous IDs needs no repair. Recording boundaries keep `unrecorded`.
+- The canonical result contains unique executions ordered by ascending numeric trade ID,
+  the 60 minute statuses and the revision. Both hour aggregation and one-second replay
+  consume that result. Each journal ID counts once at its exchange time. Only verified
+  interior fills absent from all accepted runs can add executions. A disagreement between
+  an accepted copy and a backfilled trade preserves the journal copy and marks both minutes
+  partial, including across hours. A late copy arriving in a later hour is compared there.
+- Product, ID, price, quantity and aggressor must agree. For a late-only WS copy the REST
+  timestamp may be exactly one microsecond later in the same second. In that case the REST
+  print counts once and `timing_differences` records the discrepancy. A bracket endpoint
+  alone may differ by exactly one positive microsecond within the same millisecond. The
+  journal time remains authoritative and `endpoint_timing_differences` records that case.
+  Both checks use original UTC fractional digits in memory. An accepted journal print and
+  a backfilled print must agree exactly.
+- Changed inputs invalidate dependent hours. The worker rechecks inputs before publication.
+  An unreadable or changed required pin makes dependent hours partial, even when an older
+  revision validates. A new right bound can change coverage while leaving the admitted
+  executions unchanged. The worker then re-encodes the section with its new coverage
+  and reuses the prior payload data without replaying its trades.
 - Trades that miss their bar are counted (header, `sentinel_flow_late_trades_total`) and stay in RAWL2.
 - Receive-time regressions (a record below M of its predecessor) are a diagnostic only: counted in the header and
   `sentinel_flow_receive_regressions_total`. They change neither coverage nor content.
 - 1h and 1d bars are `flow::composeFlowBars` (`flow/FlowCompose.cpp:11-95`) of sealed 1m bars only, at the step
   section 4 gives them.
 
-**Live.** Step 3 delivers every applied record's receive time to the flow model before the record's trades,
-unthrottled (today the roller sends it after the trades, at most once per journal second,
-`roller/ShadowRoller.cpp:329-338,521-526`). The model keeps M per product, counts and drops a trade whose bar's seal
+**Live.** The roller supplies each applied record’s receive maximum with the trade handoff.
+The model records pending accepted-ID gaps. Reconnect snapshots have ten seconds of receive
+time to close a gap. A transport loss immediately marks the disconnect interval lossy until
+an accepted successor proves continuity or the missing IDs resolve. Provisional coverage
+remains trusted for quiet observed minutes. Each loss or recovery advances the revision of
+the affected minute and all retained seconds in it, including bars already closed.
+The model keeps M per product, counts and drops a trade whose bar's seal
 point is at or below M, and marks a bar final when M reaches the seal point. With one run and a monotone clock this
 gives the sealed bar; after a clock step back, a capture restart or a retracted suffix it may not. When the store
 seals an hour, the server compares each live-final 1m bar it still holds with the sealed bar (both are in the same
@@ -489,9 +537,8 @@ still excluded 302. The latest arrived 272 s after its bar ended. Most came from
 others reflect publication delay (PEPE 2026-10-13 01:15 was about 59.5 s late). Five-minute sealing does not leave a
 history gap because live retains the forming hours for six hours. BTC, ETH and SOL still need the all-days check.
 
-Today's store differs: it reads until receive time passes the end of its whole build run plus 60 s
-(`servermodel/FlowStore.cpp:455`, runs grouped at `:996-1032`), so a late trade's membership depends on how hours
-were grouped into runs.
+The legacy FLD1 minute builder retains its run-level receive tail during migration.
+The FLC1 builder and FHE1 second replay use the per-minute seal above.
 
 ### Ownership
 
@@ -639,7 +686,10 @@ flow bars": revision as envelope metadata, higher revision wins, at equal revisi
    and rebuilds them from the replay.
 5. The client replaces a live bucket with the sealed chunk once it holds one covering it, whatever the live
    bucket's revision or finality.
-6. 1 s subscriptions send the newest retained RAM bucket, with bounded RAWL2 replay for history; there are no 1 s chunks. The client temporarily uses FHE1 second pages until server live replay supplies that history.
+6. 1 s subscriptions send the newest retained RAM bucket. FHE1 supplies bounded second
+   history. A `flow_second_revision` notice invalidates earlier one-second replies and causes
+   a refetch of the visible window, including retained seconds. See
+   [MARKETDATA.md](MARKETDATA.md#flow-history).
 
 ## 9. Client fetch
 
@@ -677,21 +727,17 @@ RAWL2 recovers from building to sealed; distinct capture runs are classified by 
 
 ## 10. Rebuild and migration
 
-1. The server builds `.flc` files from RAWL2 in a background thread, newest day first, into a new root. FLD1 keeps
-   serving FHE1 meanwhile.
-2. Each day is diffed against FLD1 per 1m bar (summary and rows; notables excluded). Expected differences: bars
-   whose membership changes under section 7; each is listed with the trades that moved.
-3. Cutover (owner approval at the Mac): `chunk_request` serves from `.flc`, the client moves to chunks (step 5), and
-   FHE1, FLB1 history, FLD1 files, `.state` sidecars, `encodeFlowDay` / `decodeFlowDay` and their tests are deleted
-   in the same change. Clients start with an empty flow cache, so no epoch carries over.
-4. The conductor deletes the FLD1 root after the cutover, with the owner present.
+The move to builder version 2 puts every v1 day into the epoch’s pending list. Pending
+days are unavailable until rebuilt. A background bounds pass precedes publication, then
+the worker prioritizes the live retention interval and builds older days newest first.
+A restart with unfinished days advances the epoch and resumes with validated inputs.
+Unchanged inputs reuse the existing files. The legacy FLD1 endpoint remains available.
 
 ## 11. What stays as is
 
-`flow_bar` revision semantics and FLB1 live bodies (open item 6); the 1 s live series and its journal replay;
-`FlowBarBuilder` and `composeFlowBars` except for the row-step behavior in section 4 (wide bars are retained and
-compositions use the smallest fitting power-of-two step not below any constituent's); the recorder grid as the
-underlying row grid; quote scale 10^8.
+The RAWL2 recording format, Coinbase book, 300-second seal, recorder grid, quote scale
+of 10^8, live FLB1 bodies, chart indicators and EEH1 execution-event admission retain
+their existing contracts. Bubbles keep their own lateness rule.
 
 ## 12. Measurements
 
