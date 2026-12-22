@@ -1803,13 +1803,16 @@ TEST_F(FlowStoreTest, DiscoveredJournalReplacesAbsenceAndBuildsWithJournalGridFa
     Journal j(journal);
     j.snapshot(-24 * Hour);
     j.trades(-24 * Hour + 1000, {trade(-24 * Hour + 800, "10", 100000)});
+    j.trades(-24 * Hour + 2 * Minute, {trade(-24 * Hour + 2 * Minute, "11", 100000)});
     j.heartbeat(-23 * Hour + Minute + 1); j.close();
     store.runPass(); // Publish the newly discovered source without building it yet.
     const auto pending = store.window("BTC-USD", from, from + Minute);
     ASSERT_EQ(pending.ranges.front().status, "building");
     EXPECT_TRUE(pending.building);
     const auto second = store.buildWindow("BTC-USD", from, from + Minute);
-    ASSERT_EQ(second.ranges.front().status, "complete"); // Inline journal replay, no FLD1 needed.
+    ASSERT_EQ(second.ranges.front().status, "partial"); // earliest minute has no preceding witness
+    ASSERT_EQ(store.buildWindow("BTC-USD", from + Minute, from + 2 * Minute).ranges.front().status,
+              "complete"); // witnessed empty minute, no FLD1 needed
     ASSERT_EQ(second.bars.size(), 1u);
     through = from + Hour;
     ASSERT_EQ(store.runPass().built, 1u);

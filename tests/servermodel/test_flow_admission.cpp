@@ -1,6 +1,7 @@
 // Synthetic RAWL2 and archive-only trade-fill fixtures. No network or live data.
 #include "servermodel/FlowChunkStore.hpp"
 #include "flow/TradeFill.hpp"
+#include "flow/FlowAdmission.hpp"
 #include "roller/fixtures/FlowJournal.hpp"
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
@@ -410,6 +411,114 @@ TEST_F(FlowAdmission, CorruptNeighbourWithholdsDependentDayOnRestart) {
     pass();
     EXPECT_EQ(status(Day - Minute), Status::Complete);
     EXPECT_EQ(status(Day), Status::Complete);
+}
+
+TEST_F(FlowAdmission, ReusedIdAcrossSeparateHourScansCountsOnce) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 9)});
+    j.trades(Minute, {print(Minute, 10)});
+    j.trades(Hour + Minute, {print(Hour + Minute, 10, 100001)});
+    j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 11)});
+    j.heartbeat(2 * Hour + W); j.close();
+    pass();
+    const auto a = evidence(), b = evidence(Hour);
+    ASSERT_EQ(a.admitted.size(), 2u);
+    ASSERT_EQ(b.admitted.size(), 1u);
+    EXPECT_EQ(b.admitted[0].id, "11");
+    EXPECT_EQ(status(Minute), Status::Partial);
+    EXPECT_EQ(status(Hour + Minute), Status::Partial);
+    restart(); pass();
+    EXPECT_EQ(evidence(Hour).admitted.size(), 1u);
+}
+
+TEST_F(FlowAdmission, ConflictingLateCopyInLaterHourCannotOverwriteAcceptedPrint) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(Hour - Minute, {print(Hour - Minute, 11)});
+    j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 12)});
+    j.trades(Hour + 6 * Minute + 39'000, {print(Hour - Minute, 11, 100001)});
+    j.heartbeat(2 * Hour + W); j.close();
+    ASSERT_EQ(fillGap(100, Hour - Minute, Hour + 2 * Minute).filled, 1u);
+    pass();
+    const auto tape = evidence();
+    ASSERT_EQ(tape.admitted.size(), 2u);
+    EXPECT_EQ(tape.admitted[1].price, 100000);
+    EXPECT_EQ(status(Hour - Minute), Status::Partial);
+}
+
+TEST_F(FlowAdmission, EqualLateCopyInLaterHourRestoresEarlierMinute) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(Hour - 3 * Minute, {print(Hour - 3 * Minute, 10)});
+    j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 12)});
+    j.trades(Hour + 6 * Minute + 39'000, {print(Hour - Minute, 11)});
+    j.heartbeat(2 * Hour + W); j.close();
+    ASSERT_EQ(fillGap(Hour - 3 * Minute, Hour - Minute, Hour + 2 * Minute).filled, 1u);
+    pass();
+    EXPECT_EQ(status(Hour - Minute), Status::Complete);
+    EXPECT_EQ(evidence().admitted.size(), 2u);
+    EXPECT_EQ(evidence(Hour).admitted.size(), 1u);
+}
+
+TEST_F(FlowAdmission, GoneContradictionsRemainPartialAndVerifiedFillWins) {
+    namespace admission = sentinel::flow::admission;
+    auto index = std::make_shared<fill::Index>(Product);
+    admission::State state;
+    state.catalog = index;
+    auto& hour = state.hours[Epoch];
+    hour.first = exec(100, 10);
+    hour.last = exec(2 * Minute, 13);
+    hour.gaps.push_back({Product, *hour.first, *hour.last});
+    index->goneRanges.push_back({11, 12});
+    state.resolve(Product);
+    EXPECT_EQ(state.plans.at(Epoch).status(1), Status::Complete);
+    auto& disputed = index->ids[12];
+    disputed.values.push_back(exec(Minute, 12));
+    state.resolve(Product);
+    EXPECT_EQ(state.plans.at(Epoch).status(1), Status::Partial);
+    EXPECT_TRUE(state.plans.at(Epoch).fills.empty());
+    EXPECT_TRUE(state.open.empty());
+    disputed.backfilled = true;
+    state.resolve(Product);
+    EXPECT_EQ(state.plans.at(Epoch).status(1), Status::Complete);
+    EXPECT_EQ(state.plans.at(Epoch).fills, std::vector<uint64_t>{12});
+    disputed.values.push_back(exec(Minute + 1, 12));
+    state.resolve(Product);
+    EXPECT_EQ(state.plans.at(Epoch).status(1), Status::Partial);
+    EXPECT_TRUE(state.plans.at(Epoch).fills.empty());
+}
+
+TEST_F(FlowAdmission, DamagedRequiredSecondRevisionCannotFallBackOrRefetch) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(2 * Minute, {print(2 * Minute, 12)});
+    j.heartbeat(Hour + W); j.close();
+    const fill::Gap gap{Product, exec(100, 10), exec(2 * Minute, 12)};
+    int64_t clock = Epoch + Day;
+    fill::Fixture fixture{[&](const fill::Request&) {
+        auto rows = json::array();
+        for (const auto& v : {gap.b, gap.a})
+            rows.push_back({{"trade_id", v.id}, {"price", "100000"}, {"size", "0.1"},
+                            {"side", "buy"}, {"time", iso(v.ms - Epoch)}});
+        return CoinbaseTradePage{200, rows.dump(), "10"};
+    }, [&] { return clock; }, [&](auto delay, auto) { clock += delay.count(); }};
+    ASSERT_EQ(fill::replay(fills, std::span(&gap, 1), fixture)[0].gone, 1u);
+    std::vector<fill::Gap> jobs;
+    src.submitTradeGaps = [&](auto gaps) { jobs.insert(jobs.end(), gaps.begin(), gaps.end()); };
+    pass();
+    ASSERT_EQ(status(Minute), Status::Complete);
+    std::ofstream(fills / "coinbase" / Product / "10-12.r2.jsonl", std::ios::app) << "damage";
+    restart(); worker->initialize();
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch));
+    pass();
+    EXPECT_EQ(status(Minute), Status::Partial);
+    EXPECT_TRUE(jobs.empty());
+    restart(); pass();
+    EXPECT_EQ(status(Minute), Status::Partial);
+    EXPECT_TRUE(jobs.empty());
 }
 
 TEST_F(FlowAdmission, NewInputDuringReplayIsFencedBeforePublication) {

@@ -527,7 +527,10 @@ TEST_F(FlowHistory, SecondsBeyondRetentionReplayJournalAndCapsAreExplicit) {
     connect();
     auto page = request(1000, Epoch + 2 * Minute, 121);
     ASSERT_EQ(page.bars.size(), 3u);
-    EXPECT_EQ(page.header["status"], "complete");
+    EXPECT_EQ(page.header["status"], "partial");
+    EXPECT_FALSE(page.header["bars"][0]["complete"].get<bool>()); // no left witness before the first print
+    EXPECT_TRUE(page.header["bars"][1]["complete"].get<bool>());
+    EXPECT_TRUE(page.header["bars"][2]["complete"].get<bool>());
     EXPECT_EQ(page.bars.front().startMs, Epoch);
     EXPECT_EQ(page.bars.front().count, 1u);
     EXPECT_EQ(page.header["bars"][0]["source"], "store");

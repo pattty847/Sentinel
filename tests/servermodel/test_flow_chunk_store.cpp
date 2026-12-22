@@ -1964,7 +1964,9 @@ TEST_F(ChunkStoreTest, RestartProofDistinguishesContinuousCaptureFromCaptureOuta
         src.root = caseRoot / "fld"; src.symbols = {"BTC-USD"};
         auto opt = options(); opt.root = caseRoot / "flc";
         auto capture = std::make_unique<Journal>(src.journalRoot);
-        capture->snapshot(3*Hour-Minute); capture->trades(3*Hour+1000, {trade(3*Hour+100, "1", 100000)});
+        capture->snapshot(3*Hour-Minute);
+        capture->trades(3*Hour-Minute+100, {trade(3*Hour-Minute+100, "0", 100000)});
+        capture->trades(3*Hour+1000, {trade(3*Hour+100, "1", 100000)});
         capture->heartbeat(3*Hour+10*Minute); capture->writer.flush();
         std::optional<int64_t> originalBoundary;
         { FlowStore originalSource(src); FlowChunkStore original(originalSource, opt);
@@ -1974,7 +1976,8 @@ TEST_F(ChunkStoreTest, RestartProofDistinguishesContinuousCaptureFromCaptureOuta
         if (outage) { capture->close(); capture = std::make_unique<Journal>(src.journalRoot); capture->snapshot(3*Hour+30*Minute); }
         // Both edges must be bounded. Only the outage fixture loses a trade.
         capture->trades(3*Hour+59*Minute+1000, {trade(3*Hour+59*Minute+100, outage ? "3" : "2", 100001)});
-        capture->heartbeat(4*Hour+15000); capture->close();
+        capture->trades(4*Hour+1000, {trade(4*Hour+100, outage ? "4" : "3", 100001)});
+        capture->heartbeat(5*Hour+15000); capture->close();
         FlowStore recoveredSource(src); FlowChunkStore recovered(recoveredSource, opt); recovered.initialize();
         recording::FlowChunkService service(recovered, 4096);
         sentinel::flow::FlowChunkCache cache; sentinel::flow::FlowChunkView view;
