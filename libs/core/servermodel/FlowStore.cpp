@@ -334,6 +334,23 @@ std::optional<roller::JournalPos> firstDurable(const roller::JournalReader &cata
     }
     return {};
 }
+// Probe only a freshly opened segment. Scanning an older segment here
+// could duplicate a full hour of reads. A closed or already fenced journal
+// must still build immediately, regardless of the wall clock.
+bool waitingForLiveTail(const roller::JournalReader &files, int64_t through, int64_t now,
+                        std::stop_token stop) {
+    const auto &last = files.files().back();
+    const auto opened = last.openedNs / 1'000'000;
+    if (now < through || now > through + TradeTail || opened < through || opened > through + TradeTail)
+        return false;
+    try {
+        tailExtent(last, through + TradeTail, stop);
+        return false;
+    } catch (const NotReady &) {
+        // A missing durable start is a real failure, even during grace.
+        return firstDurable(files, through - Hour - TradeTail, stop).has_value();
+    }
+}
 std::string sourcePath(const roller::JournalReader &catalog, const roller::JournalPos &start) {
     std::string path;
     for (const auto &file : catalog.files())
@@ -1279,8 +1296,16 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
             }
         }
         const bool complete = (index.hours & wanted) == wanted;
+        // Only defer a single missing live hour. Leave the committed grid
+        // check and the normal backlog fallback to shorter runs intact.
+        const auto &files = getCatalog();
+        const auto missing = wanted & ~index.hours;
+        const bool waitingForTail = !sourceChanged && std::has_single_bit(missing) &&
+            sourceCutoff(day, missing) == through + TradeTail &&
+            waitingForLiveTail(files, through, options_.nowMs(), stop);
         std::optional<FlowStoreGridValues> currentGrid;
-        if (wanted && (!index.valid || !complete || sourceChanged || !index.gridKnown || index.gridPath != hmcPath)) {
+        if (wanted && (index.valid || !waitingForTail || !hmcPath.empty()) &&
+            (!index.valid || !complete || sourceChanged || !index.gridKnown || index.gridPath != hmcPath)) {
             currentGrid = dayScales(options_, symbol, day, hmcPath, getCatalog(), stop);
             if (index.valid && index.grid != *currentGrid) {
                 sourceChanged = true;
@@ -1291,12 +1316,11 @@ void FlowStore::passSymbol(const std::string &symbol, std::stop_token stop, Pass
             index.gridPath = hmcPath;
             publishIndex(symbol, day, index);
         }
-        if (!sourceChanged && complete) {
+        if (!sourceChanged && (complete || waitingForTail)) {
             if (day == 0)
                 break;
             continue;
         }
-        auto &files = getCatalog();
         uint32_t hours = sourceChanged ? 0 : index.hours;
         uint32_t revision = index.revision ? index.revision : 1;
         if (sourceChanged || (!index.valid && index.revision)) {
