@@ -436,6 +436,34 @@ TEST_F(TradeFill, BadLiveGapDoesNotDiscardGoodJobsAndErrorsAreSafe) {
     EXPECT_EQ(run(gap(40, 43)).error, "HTTP 403");
     provider = [](const Request&) { return CoinbaseTradePage{0, {}, {}, "TLS handshake: sensitive"}; };
     EXPECT_EQ(run(gap(50, 53)).error, "TLS handshake failed");
+    provider = [](const Request&) { return CoinbaseTradePage{200, "[sensitive", "60"}; };
+    EXPECT_EQ(run(gap(60, 63)).error, "invalid trade page JSON");
+}
+
+TEST_F(TradeFill, BackgroundServiceAdmitsNewWorkDuringRetryAndJoinsOnStop) {
+    std::promise<void> retrying, committed;
+    auto retry = retrying.get_future(), published = committed.get_future();
+    provider = [&](const Request& r) {
+        if (r.after == 15) {
+            retrying.set_value();
+            return CoinbaseTradePage{429};
+        }
+        return page(r);
+    };
+    Service service(root, fixture, [&](const std::string&) { committed.set_value(); }, {});
+    const auto first = gap();
+    service.submit(std::span(&first, 1));
+    ASSERT_EQ(retry.wait_for(3s), std::future_status::ready);
+    const std::array later{gap(100, 104), first, gap(100, 104)};
+    service.submit(later);
+    ASSERT_EQ(published.wait_for(3s), std::future_status::ready);
+    service.stop();
+    service.submit(later); // shutdown is final
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests.back().after, 105u);
+    EXPECT_GE(starts[1] - starts[0], 500);
+    EXPECT_EQ(index().pins.size(), 1u);
+    EXPECT_TRUE(read(root, "BTC-USD").pins.empty()); // no live-source crossing
 }
 
 TEST_F(TradeFill, NewerFirstRetriesYieldToReadyGapsAndRateLimitAllProducts) {

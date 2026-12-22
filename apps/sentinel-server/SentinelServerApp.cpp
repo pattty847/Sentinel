@@ -5,6 +5,7 @@
 #include <QString>
 #include <QTimer>
 #include "metrics/ProcessMetrics.hpp"
+#include "flow/TradeFill.hpp"
 #include "servermodel/RecordingDir.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -46,12 +47,13 @@ SentinelServerApp::~SentinelServerApp() {
         m_server->stop();
     }
     if (m_serverModel) m_serverModel->attachFlowStore(nullptr);
+    if (m_tradeFills) m_tradeFills->stop();
     if (m_flowChunkStore) m_flowChunkStore->stop();
     if (m_flowStore) m_flowStore->stop();
     if (m_serverModel) m_serverModel->setReseedHandler({});
 }
 
-bool SentinelServerApp::initialize() {
+bool SentinelServerApp::initialize(TradeFills fills) {
     try {
         if (const auto problem = recordingSourceProblem(m_serverConfig); !problem.empty()) {
             sLog_Error("Server not started: " << problem);
@@ -106,7 +108,7 @@ bool SentinelServerApp::initialize() {
         wireJournalFeed();
         // Before the stream server starts: a roller-served recording must be
         // attached before the first hello reports recording availability.
-        if (!startShadow(symbolList)) return false;
+        if (!startShadow(symbolList, fills)) return false;
         m_server->start();
         return true;
     } catch (const std::exception& e) {
@@ -200,7 +202,7 @@ sentinel::roller::ModelSink SentinelServerApp::journalModelSink() {
     return sink;
 }
 
-bool SentinelServerApp::startShadow(const std::vector<std::string>& symbols) {
+bool SentinelServerApp::startShadow(const std::vector<std::string>& symbols, TradeFills fills) {
     // The roller serves history and publishes into the model's LiveService.
     try {
         const bool serving = m_serverModel->servesRoller();
@@ -246,6 +248,15 @@ bool SentinelServerApp::startShadow(const std::vector<std::string>& symbols) {
                                                               shadow.outputRoot);
                 for (const auto& protectedRoot : shadow.protectedRoots)
                     options.protectedRoots.push_back(protectedRoot);
+                if (fills == TradeFills::PublicExchange) {
+                    auto journal = std::filesystem::absolute(options.journalRoot).lexically_normal();
+                    if (!journal.has_filename()) journal = journal.parent_path();
+                    if (journal == journal.root_path()) throw std::runtime_error("invalid journal root");
+                    options.tradeFillRoot = journal.parent_path() / "trade-fill";
+                    options.submitTradeGaps = [this](std::span<const sentinel::flow::fill::Gap> gaps) {
+                        if (m_tradeFills) m_tradeFills->submit(gaps);
+                    };
+                }
                 options.symbols = products;
                 options.hourThrough = [roller](const std::string& product) {
                     return std::max(roller->watermarks(product, "near").hourThroughMs,
@@ -274,6 +285,16 @@ bool SentinelServerApp::startShadow(const std::vector<std::string>& symbols) {
                         });
                     };
                     m_flowChunkStore = std::make_unique<recording::FlowChunkStore>(*m_flowStore, std::move(chunks));
+                    if (fills == TradeFills::PublicExchange) {
+                        using Service = sentinel::flow::fill::Service;
+                        m_tradeFills = std::make_unique<Service>(
+                            m_flowStore->options().tradeFillRoot, Service::PublicExchange{},
+                            [store = m_flowChunkStore.get()](const std::string&) { store->wake(); },
+                            [](const std::string& product, std::string_view reason) {
+                                sLog_Warning("Flow trade-fill incomplete product=" << product
+                                             << " reason=" << std::string(reason));
+                            });
+                    }
                     m_server->attachFlowChunks(*m_flowChunkStore, &m_metrics);
                     m_flowChunkStore->start();
                 } catch (const std::exception &e) {

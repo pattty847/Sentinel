@@ -41,7 +41,7 @@ int main(int argc, char *argv[]) {
     }
 
     SentinelServerApp serverApp(serverConfig);
-    if (!serverApp.initialize()) {
+    if (!serverApp.initialize(SentinelServerApp::TradeFills::PublicExchange)) {
         sLog_Error("Failed to initialize server application");
         return 1;
     }

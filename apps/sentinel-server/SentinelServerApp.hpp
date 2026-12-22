@@ -12,6 +12,8 @@
 #include "../../libs/core/metrics/MetricsHttpServer.hpp"
 #include "../../libs/core/metrics/MetricsRegistry.hpp"
 
+namespace sentinel::flow::fill { class Service; }
+
 class SentinelServerApp : public QObject {
     Q_OBJECT
     friend struct ShadowServerTestAccess;
@@ -19,7 +21,8 @@ public:
     explicit SentinelServerApp(const ServerConfig& config, QObject* parent = nullptr);
     ~SentinelServerApp();
 
-    bool initialize();
+    enum class TradeFills { Offline, PublicExchange };
+    bool initialize(TradeFills = TradeFills::Offline);
     // True once the journal roller supervisor is attached to the model.
     bool recording() const { return m_serverModel && m_serverModel->recordingAvailable(); }
     // --require-recording precheck: the reason the root that this config would
@@ -28,7 +31,7 @@ public:
 
 private:
     // False only when the journal live feed cannot start (no roller).
-    bool startShadow(const std::vector<std::string>& symbols);
+    bool startShadow(const std::vector<std::string>& symbols, TradeFills = TradeFills::Offline);
     void wireJournalFeed();
     sentinel::roller::ModelSink journalModelSink();
     ServerConfig m_serverConfig;
@@ -43,6 +46,7 @@ private:
     std::unique_ptr<sentinel::roller::ShadowRoller> m_shadowRoller;
     std::unique_ptr<recording::FlowStore> m_flowStore;
     std::unique_ptr<recording::FlowChunkStore> m_flowChunkStore;
+    std::unique_ptr<sentinel::flow::fill::Service> m_tradeFills;
     // Declared last: destroyed first, so no scrape renders a destroyed component.
     std::unique_ptr<sentinel::metrics::MetricsHttpServer> m_httpServer;
 };

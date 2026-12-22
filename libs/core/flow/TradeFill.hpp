@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <memory>
 #include <span>
 #include <stop_token>
 
@@ -111,5 +112,24 @@ std::vector<Result> backfill(const std::filesystem::path& root, std::span<const 
                              std::stop_token stop = {});
 std::vector<Result> replay(const std::filesystem::path& root, std::span<const Gap> gaps,
                            const Fixture& fixture, std::stop_token stop = {});
+
+// Server-owned writer. Construction is explicit and starts no requests until a
+// genuine bounded gap is submitted. Exit cancels retry waits, then joins.
+class Service {
+public:
+    using Published = std::function<void(const std::string&)>;
+    using Failure = std::function<void(const std::string&, std::string_view)>;
+    struct PublicExchange {};
+    Service(std::filesystem::path root, PublicExchange, Published, Failure);
+    Service(std::filesystem::path root, Fixture test, Published, Failure);
+    ~Service();
+    Service(const Service&) = delete;
+    Service& operator=(const Service&) = delete;
+    void submit(std::span<const Gap> gaps);
+    void stop();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace sentinel::flow::fill

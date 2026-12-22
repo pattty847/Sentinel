@@ -992,6 +992,8 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
     cache.inventory = std::move(inventory);
     cache.state = state;
     sources_.setAdmission(symbol, state);
+    if (sources_.options().submitTradeGaps && !state->open.empty())
+        sources_.options().submitTradeGaps(state->open);
     {
         std::lock_guard lock(mutex_);
         auto& i = instruments_.at(id);
