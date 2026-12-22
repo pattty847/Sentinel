@@ -156,6 +156,7 @@ struct ScanResult {
     uint64_t fileBytes = 0;
     uint64_t validBytes = 0;
     uint64_t decodedRecords = 0, seekSkippedBlocks = 0; // bounded-seek diagnostics
+    uint64_t recoveryIndexBytesRead = 0; // successful reads during recovery index lookup only
 };
 // Opt-in journal recovery: validated index entries or bounded CRC-protected
 // successor-header scans supply boundaries past damaged framing. Unknown skipped

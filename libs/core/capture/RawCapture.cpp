@@ -159,13 +159,30 @@ struct RecoveryIndex {
     qint64 offset;
     std::vector<BlockIndex> entries;
 };
-std::optional<RecoveryIndex> recoveryIndex(QFile& file, qint64 begin, qint64 end, uint64_t firstOrdinal) {
-    const auto start = std::max(begin, end - qint64(16 + uint64_t(MaxIndexEntries) * IndexEntryBytes));
-    if (!file.seek(start)) fail("recovery index seek failed");
-    const auto tail = read(file, end - start);
-    uint64_t crcBudget = 2 * tail.size();
-    for (auto at = tail.rfind("IDX1"); at != std::string::npos;
-         at = at ? tail.rfind("IDX1", at - 1) : std::string::npos) {
+std::optional<RecoveryIndex> recoveryIndex(QFile& file, qint64 begin, qint64 end, uint64_t firstOrdinal,
+                                           uint64_t& bytesRead) {
+    const auto readRange = [&](qint64 from, qint64 to) {
+        if (!file.seek(from)) fail("recovery index seek failed");
+        auto bytes = read(file, to - from);
+        bytesRead += bytes.size();
+        return bytes;
+    };
+    const auto fullStart = std::max(begin, end - qint64(16 + uint64_t(MaxIndexEntries) * IndexEntryBytes));
+    auto start = std::max(fullStart, end - qint64(16 + 4096 * IndexEntryBytes));
+    auto tail = readRange(start, end);
+    uint64_t crcBudget = 2 * uint64_t(end - fullStart);
+    size_t searchBefore = tail.size();
+    for (;;) {
+        const auto at = searchBefore ? tail.rfind("IDX1", searchBefore - 1) : std::string::npos;
+        if (at == std::string::npos) {
+            if (start == fullStart) return {};
+            // Search only new starts, including magic spanning the two reads.
+            searchBefore = size_t(start - fullStart);
+            tail.insert(0, readRange(fullStart, start));
+            start = fullStart;
+            continue;
+        }
+        searchBefore = at;
         if (tail.size() - at < 16) continue;
         size_t pos = at + 4;
         const auto size = get(tail, pos, 4);
@@ -191,7 +208,6 @@ std::optional<RecoveryIndex> recoveryIndex(QFile& file, qint64 begin, qint64 end
         }
         if (valid && expectedOffset == uint64_t(index.offset)) return index;
     }
-    return {};
 }
 std::optional<BlockIndex> recoverySuccessor(QFile& file, qint64 damaged, qint64 end, uint64_t ordinal) {
     // A legal block cannot put its successor farther away than this. An
@@ -538,7 +554,8 @@ RecordGenerator readRecords(const QString path, ScanResult& result, bool pending
     result.validBytes = file.pos();
     const auto begin = file.pos();
     const auto firstOrdinal = result.header.at("first_block_ordinal").get<uint64_t>();
-    const auto sealed = (onCorruptBlock || startBlock) ? recoveryIndex(file, begin, end, firstOrdinal) : std::nullopt;
+    const auto sealed = (onCorruptBlock || startBlock)
+        ? recoveryIndex(file, begin, end, firstOrdinal, result.recoveryIndexBytesRead) : std::nullopt;
     if (!file.seek(begin)) fail("recovery header seek failed");
     result.hasRecoveryIndex = sealed.has_value();
     if (sealed) pendingTailAllowed = false;
