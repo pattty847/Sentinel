@@ -262,6 +262,39 @@ never waits on the I/O thread, so it answers while T7 I/O is frozen (FM-127).
 5. Restart Grafana to load the A3 change and the A4/A4b rules:
    `launchctl kickstart -k gui/$(id -u)/com.sentinel.grafana`.
 
+## Optional storage dashboard
+
+[Sentinel storage](grafana/dashboards/sentinel-storage.json) reads VictoriaMetrics.
+An external collector supplies the `storage_` metrics below about once a minute.
+Give each collection one sample timestamp and use stable, non-identifying labels.
+Emit `device_online` for every drive each time. Omit unsupported measurements.
+Current readings must match the latest collection and be less than three minutes old.
+
+| Metric suffix after `storage_` | Labels | Meaning |
+|---|---|---|
+| `sample_timestamp_seconds`, `build_processes`, `copy_processes` | None | Collection time in Unix seconds and sampled compiler and rsync process counts. |
+| `device_online`, `filesystem_{available,size}_bytes`, `temperature_celsius` | drive | Online (1) or offline (0), filesystem space and temperature. |
+| `device_{read_bytes,written_bytes,reads,writes}_total` | drive | Paired OS byte and operation counters. Detaching a drive can reset them. |
+| `apfs_{data_bytes,metadata_bytes,checkpoint_bytes,file_bytes,flushes}_total` | drive | APFS block writes by type, application file writes and flush counts. |
+| `recording_sampler_up` | drive | 1 running, 0 stopped. |
+| `recording_bytes_total` | drive, stream | Cumulative observed growth of open files. Rotation can hide final bytes. |
+| `smart_{available,passed,unsafe_shutdowns_total}` | drive | Availability and pass flags (0 or 1) and a separate unsafe shutdown count. |
+| `smart_lifetime_{read,written}_bytes` | drive | Firmware totals, which can lag the OS counters. |
+| `smart_{wear_percent,spare_percent,spare_threshold_percent}` | drive | Endurance consumed, remaining spare capacity and its low threshold. |
+| `smart_faults` | drive, kind | Absolute count per error type. |
+| `backup_status` | drive, dataset | Latest attempt (−1 failed, 0 started, 1 verified). |
+| `backup_{attempt,verified}_timestamp_seconds` | drive, dataset | Unix start times of the latest attempt and the last verified one. Retain the verified time until the next success. |
+| `backup_last_{transferred,source}_bytes` | drive, dataset | Transferred bytes and eligible source bytes. |
+
+The rolling 24-hour totals use [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/#increase_prometheus)
+counter changes between samples within the window. They account for detected resets
+without projecting a partial day. Coverage sums intervals up to two minutes between
+paired device byte samples. A surviving counter can include activity across a longer
+gap. APFS and recording totals each cover their own samples, which can start later.
+Units are decimal (1 GB = 10⁹ bytes). Device I/O, APFS blocks, file writes and
+recording growth overlap. Compare them separately. Process counts and
+`node_memory_swapped_out_bytes_total{job="node"}` give system context only.
+
 ## Alerts (Grafana, to ntfy)
 
 | Alert | Fires when | For |
