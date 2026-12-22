@@ -24,10 +24,20 @@ endif()
 # Compiler cache: shared by every checkout and agent worktree. base_dir makes
 # paths inside this checkout relative so identical sources hit across trees.
 option(SENTINEL_USE_CCACHE "Use ccache when it is installed" ON)
+option(SENTINEL_CCACHE_FILE_CLONE "Use macOS ccache file clones for fewer writes at the cost of larger cache entries" OFF)
 find_program(SENTINEL_CCACHE_PROGRAM ccache)
 if(SENTINEL_USE_CCACHE AND SENTINEL_CCACHE_PROGRAM AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
     set(CMAKE_CXX_COMPILER_LAUNCHER
         "${SENTINEL_CCACHE_PROGRAM}" "base_dir=${CMAKE_SOURCE_DIR}" "hash_dir=false")
+    if(SENTINEL_CCACHE_FILE_CLONE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        execute_process(COMMAND "${SENTINEL_CCACHE_PROGRAM}" --get-config file_clone
+                        RESULT_VARIABLE clone_probe OUTPUT_QUIET ERROR_QUIET)
+        if(clone_probe EQUAL 0)
+            list(APPEND CMAKE_CXX_COMPILER_LAUNCHER "file_clone=true")
+        else()
+            message(WARNING "ccache file_clone unavailable, keeping default cache settings")
+        endif()
+    endif()
     message(STATUS "ccache: ${SENTINEL_CCACHE_PROGRAM}")
 endif()
 
