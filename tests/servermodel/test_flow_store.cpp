@@ -31,19 +31,22 @@ namespace {
 std::mutex seedLogMutex;
 std::condition_variable seedLogCv;
 std::vector<std::string> *seedLogs = nullptr;
+std::string seedFilter;
 struct SeedLogs {
     std::vector<std::string> lines;
     QtMessageHandler previous;
-    SeedLogs() : previous(qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString &message) {
+    explicit SeedLogs(const char *filter = "Flow startup seed")
+        : previous(qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString &message) {
         const auto line = message.toStdString();
-        if (line.find("Flow startup seed") == std::string::npos) return;
+        if (line.find("Flow ") == std::string::npos) return;
         std::lock_guard lock(seedLogMutex);
-        if (seedLogs) {
+        if (seedLogs && line.find(seedFilter) != std::string::npos) {
             seedLogs->push_back(line);
             seedLogCv.notify_all();
         }
     })) {
         std::lock_guard lock(seedLogMutex);
+        seedFilter = filter;
         seedLogs = &lines;
     }
     ~SeedLogs() {
@@ -933,6 +936,64 @@ TEST_F(FlowStoreTest, ActiveTailAppendsDuringBuildAndServeDoNotStarveSealedHours
     live.close();
     EXPECT_FALSE(restart.window("BTC-USD", Epoch, Epoch + Hour).building);
 }
+TEST_F(FlowStoreTest, LiveTailWaitAvoidsGridScanUntilFenceOrDeadline) {
+    through = Epoch + Hour;
+    Journal live(journal);
+    live.snapshot(0);
+    live.heartbeat(Hour + 1);
+    live.writer.flush();
+    auto o = options();
+    int64_t now = through;
+    int records = 0;
+    o.nowMs = [&] { return now; };
+    o.afterRecordForTest = [&](std::stop_token) { ++records; };
+    SeedLogs logs("Flow hour build failed");
+    FlowStore store(o);
+    EXPECT_EQ(store.runPass().built, 0);
+    now += Minute;
+    EXPECT_EQ(store.runPass().built, 0);
+    EXPECT_EQ(records, 0);
+    EXPECT_TRUE(logs.lines.empty());
+    EXPECT_TRUE(store.window("BTC-USD", Epoch, through).building);
+    EXPECT_EQ(store.sealedThroughMs("BTC-USD"), Epoch);
+    ++now;
+    EXPECT_EQ(store.runPass().built, 0);
+    ASSERT_EQ(logs.lines.size(), 1u);
+    EXPECT_NE(logs.lines.front().find("count=1 reason=journal tail unavailable"), std::string::npos);
+    now = through;
+    live.heartbeat(Hour + Minute + 1);
+    live.writer.flush();
+    EXPECT_EQ(store.runPass().built, 1);
+    EXPECT_GT(records, 0);
+    EXPECT_EQ(store.sealedThroughMs("BTC-USD"), through);
+    live.close();
+}
+
+TEST_F(FlowStoreTest, WaitingForNewestTailDoesNotDelayBacklogOrHideClockRollback) {
+    Journal live(journal);
+    live.snapshot(0);
+    live.heartbeat(2 * Hour + 1);
+    live.writer.flush();
+    SeedLogs logs("Flow hour build failed");
+    auto o = options();
+    int64_t now = through;
+    o.nowMs = [&] { return now; };
+    FlowStore store(o);
+    EXPECT_EQ(store.runPass().built, 1);
+    EXPECT_EQ(store.sealedThroughMs("BTC-USD"), Epoch + Hour);
+    EXPECT_EQ(store.runPass().built, 0);
+    EXPECT_TRUE(logs.lines.empty());
+    --now;
+    EXPECT_EQ(store.runPass().built, 0);
+    EXPECT_EQ(logs.lines.size(), 1u);
+    live.close();
+    now = through;
+    EXPECT_EQ(store.runPass().built, 1);
+    FlowStore restart(o);
+    EXPECT_EQ(restart.runPass().built, 0);
+    EXPECT_EQ(restart.sealedThroughMs("BTC-USD"), through);
+}
+
 TEST_F(FlowStoreTest, OpenJournalMustProveReceiveTailBeforePublishing) {
     through = Epoch + Hour;
     Journal live(journal);
