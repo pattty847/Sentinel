@@ -286,7 +286,7 @@ FlowChunkStore::FlowChunkStore(FlowStore &sources, Options options) : sources_(s
     if (!o.tradeFillRoot.empty()) protectedRoots.push_back(o.tradeFillRoot);
     auto hmcRoot = fs::weakly_canonical(o.hmc2Root);
     if (!hmcRoot.has_filename()) hmcRoot = hmcRoot.parent_path();
-    const auto configured = options_.root.empty() ? hmcRoot.string() + "-flc" : options_.root.string();
+    const auto configured = options_.root.empty() ? hmcRoot.string() + "-flc2" : options_.root.string();
     options_.root = flowRootFor(configured, o.hmc2Root, o.journalRoot, o.rollupRoot, protectedRoots);
     if (options_.root.empty() || options_.rescan.count() <= 0 || options_.rules.sealWindowMs > Hour)
         throw std::invalid_argument("flow chunk store needs disjoint roots and W <= one hour");
@@ -503,6 +503,7 @@ void FlowChunkStore::publish(const std::string &id, const chunks::DayFile &file,
         if (expectedRevision) {
             // A replacement file is only a stat refresh when the admitted
             // source identities still agree. The worker owns revalidation.
+            if (d.admissionChanged || d.invalid) return;
             for (int h = 0; h < 24; ++h) if (file.sections[h].sourcePrefix != d.entries[h].identity) {
                 d.invalid = true;
                 ++d.indexRevision;
@@ -1061,8 +1062,18 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
         auto& i = instruments_.at(id);
         for (auto& [day, d] : i.days) {
             d.admissionChanged = cache.dirty.contains(day);
-            if (d.admissionChanged && d.hours && !d.invalid) {
-                d.invalid = true;
+            // During growth continue serving every existing section whose
+            // raw prefix, neighbours, catalogue pins and statuses still agree.
+            // The epoch transition still fences the final day replacement.
+            uint32_t held = 0;
+            if (d.admissionChanged && d.hours && !d.invalid) for (int h = 0; h < 24; ++h) {
+                if (!(d.hours & (1u << h))) continue;
+                const auto current = state->plans.find(day + h * Hour);
+                if (current == state->plans.end() || current->second.identity != d.entries[h].identity ||
+                    corrupt.contains(day)) held |= 1u << h;
+            }
+            if (held != d.held) {
+                d.held = held;
                 ++d.indexRevision;
                 changed(id, day);
             }
@@ -1336,7 +1347,7 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
     try {
     Day saved;
     { std::lock_guard lock(mutex_); saved = instruments_.at(id).days.at(day); }
-    if (!saved.hours || saved.invalid) return false;
+    if (!saved.hours || saved.invalid || saved.admissionChanged) return false;
     const auto symbol = symbolOf(id);
     auto file = load(id, day);
     if (!file) return false;
@@ -1462,7 +1473,7 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
         { std::lock_guard lock(mutex_);
           const auto &i = instruments_.at(id);
           const auto &d = i.days.at(day);
-          needs = i.integrity != archive.integrity || !d.coarse || d.invalid ||
+          needs = i.integrity != archive.integrity || !d.coarse || d.invalid || d.admissionChanged ||
               std::binary_search(i.state.pending.begin(), i.state.pending.end(), day);
           size = d.fileSize; modified = d.fileModified; }
         if (needs) return true;
@@ -1488,7 +1499,7 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
             { std::lock_guard lock(mutex_);
               const auto &i = instruments_.at(id);
               const auto &d = i.days.at(day);
-              build = i.integrity != archive.integrity || !d.coarse || d.invalid ||
+              build = i.integrity != archive.integrity || !d.coarse || d.invalid || d.admissionChanged ||
                   std::binary_search(i.state.pending.begin(), i.state.pending.end(), day); }
             if (!build) {
                 if (auto file = load(id, day)) publish(id, *file);
@@ -1636,8 +1647,8 @@ std::optional<FlowChunkStore::Payload> FlowChunkStore::read(const std::string &i
           known = it != i.days.end();
           if (known) {
               const auto &indexed = it->second;
-              ready = !indexed.invalid && (level == Minute ?
-                  (indexed.hours & (1u << ((start - day) / Hour))) != 0 : indexed.coarse);
+              ready = level == Minute ?
+                  (indexed.visibleHours() & (1u << ((start - day) / Hour))) != 0 : indexed.visibleCoarse();
               section = indexed.entries[entry]; fileSize = indexed.fileSize;
               fileModified = indexed.fileModified; revision = indexed.indexRevision;
           } }
@@ -1697,13 +1708,13 @@ FlowChunkStore::scanLevels(const std::string& id) {
           allDays.insert(day);
           if (d.invalid || std::binary_search(i.state.pending.begin(), i.state.pending.end(), day)) continue;
           days.push_back({day, d.fileSize, d.fileModified, d.indexRevision});
-          if (d.coarse) {
+          if (d.visibleCoarse()) {
               coarseDays.insert(day);
               candidates[1].insert(day);
               candidates[2].insert(heatmap::chunkStartOf(DayMs, day));
           }
           for (int h = 0; h < 24; ++h)
-              if (d.hours & (1u << h)) candidates[0].insert(day + h * Hour);
+              if (d.visibleHours() & (1u << h)) candidates[0].insert(day + h * Hour);
       }
     }
     // One stat per indexed day for all three levels, regardless of subscriber count.
@@ -1780,7 +1791,7 @@ std::optional<FlowChunkStore::Stamp> FlowChunkStore::stampLocked(const std::stri
             out.days.push_back(0); continue; // read() must prove absence from RAWL2
         }
         const auto& d = it->second;
-        if (d.invalid || (level == Minute ? !(d.hours & (1u << ((start - day) / Hour))) : !d.coarse)) return {};
+        if (level == Minute ? !(d.visibleHours() & (1u << ((start - day) / Hour))) : !d.visibleCoarse()) return {};
         out.days.push_back(d.indexRevision);
     }
     return out;

@@ -305,7 +305,11 @@ one part, or a day beyond FLC's u32 file-size limit, fails explicitly instead of
 
 ## 5. Per-day file (replaces FLD1)
 
-Path `<flow_root>/<venue>/<symbol>/<YYYY-MM-DD>.flc` (UTC day). Production: `FlowDayFile.cpp::encodeDayFile`, `parseDayFile`.
+The UTC day file lives at `<flow_root>/<venue>/<symbol>/<YYYY-MM-DD>.flc`. The v2 builder
+defaults to `<roller_shadow.dir>-flc2` so reverting the server can use the untouched v1
+`<roller_shadow.dir>-flc` tree. An explicit `recording.flow_chunk_dir` still overrides the
+default and triggers in-place rule migration there. The day codec remains
+`FlowDayFile.cpp::encodeDayFile` and `parseDayFile`.
 
 | Part | Layout |
 | --- | --- |

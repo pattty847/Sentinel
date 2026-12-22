@@ -130,6 +130,9 @@ private:
         uint32_t hours = 0; bool coarse = false; bool invalid = false;
         uint64_t indexRevision = 0;
         bool admissionChanged = false;
+        uint32_t held = 0;
+        uint32_t visibleHours() const { return invalid ? 0 : hours & ~held; }
+        bool visibleCoarse() const { return !invalid && !held && coarse; }
         uint32_t badHours = 0, damageFailures = 0, buildFailures = 0;
         std::chrono::steady_clock::time_point retryAfter{};
         uintmax_t fileSize = 0;

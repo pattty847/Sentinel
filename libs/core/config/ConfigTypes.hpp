@@ -80,7 +80,7 @@ struct ServerRecordingConfig {
     // Derived journal-built 1m flow bars; empty: "<roller_shadow.dir>-flow".
     // Must be disjoint from both the HMC2 and RAWL2 trees.
     std::string flowDir;
-    std::string flowChunkDir; // Empty: <roller_shadow.dir>-flc; disjoint from FLD1.
+    std::string flowChunkDir; // Empty: <roller_shadow.dir>-flc2, disjoint from FLD1 and v1.
     double priceScale = 100.0;        // price units per 1.0 quote (0.01 increment)
     double sizeFloor = 1e-6;
     double codesPerOctave = 819.0;

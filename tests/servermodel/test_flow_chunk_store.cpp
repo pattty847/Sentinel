@@ -587,9 +587,18 @@ TEST_F(ChunkStoreTest, RefusesSymlinkRootAndCleansOnlyOwnedStaleTemps) {
 TEST_F(ChunkStoreTest, DefaultRootWithTrailingSlashIsSiblingOfHmc) {
     auto sourceConfig = sourceOptions(); sourceConfig.hmc2Root = fs::path(hmc.string() + "/");
     FlowStore source(sourceConfig); auto o = options(); o.root.clear();
+    const auto hmcRoot = fs::weakly_canonical(hmc).string();
+    const auto old = fs::path(hmcRoot + "-flc/coinbase/BTC-USD");
+    fs::create_directories(old);
+    { std::ofstream(old / "epoch") << "v1"; }
     FlowChunkStore store(source, o);
-    EXPECT_EQ(store.filePath(Id, Epoch).parent_path(),
-              fs::path(fs::weakly_canonical(hmc).string() + "-flc/coinbase/BTC-USD"));
+    ASSERT_EQ(store.filePath(Id, Epoch).parent_path(), fs::path(hmcRoot + "-flc2/coinbase/BTC-USD"));
+    fixture();
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_EQ(readBytes(old / "epoch"), (std::vector<uint8_t>{'v', '1'}));
+    EXPECT_FALSE(fs::exists(old / "2027-01-01.flc"));
+    FlowChunkStore explicitStore(source, options());
+    EXPECT_EQ(explicitStore.filePath(Id, Epoch).parent_path(), fs::weakly_canonical(root) / "coinbase" / "BTC-USD");
 }
 TEST_F(ChunkStoreTest, ConfigFlatWrappedDefaultsAndInvalidWindow) {
     ServerConfig cfg;
@@ -732,6 +741,73 @@ TEST_F(ChunkStoreTest, PendingDaysClearsAcrossMidPassRefreshWithGrowingTail) {
         }
         EXPECT_GE(refreshed, 4u); // initial inventories plus the timed mid-pass refresh
     }
+}
+TEST_F(ChunkStoreTest, GrowingTailReusesUnpublishedBoundsAcrossEachTimedRefresh) {
+    fixture(5);
+    Journal live(raw);
+    live.heartbeat(5 * Day + 2 * Hour); live.writer.flush();
+    auto sc = sourceOptions(); sc.symbols = {"BTC-USD"};
+    FlowStore source(sc);
+    auto o = options();
+    auto tick = std::chrono::steady_clock::time_point{};
+    o.schedulerNow = [&] { return tick; };
+    std::map<int64_t, int> bounds, published;
+    size_t days = 0, prepasses = 0;
+    o.afterBoundsHourForTest = [&](const auto&, int64_t hour) { ++bounds[hour]; };
+    o.afterReplayHourForTest = [&](const auto&, int64_t hour) { ++published[hour]; };
+    o.afterBoundsForTest = [&](const auto&) { ++prepasses; };
+    o.afterDayForTest = [&](int64_t) {
+        tick += std::chrono::seconds(31);
+        live.heartbeat(5 * Day + 2 * Hour + 1000 * ++days); live.writer.flush();
+    };
+    FlowChunkStore store(source, o);
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_GE(prepasses, 4u);
+    EXPECT_GE(days, 6u);
+    for (int n = 0; n < 5 * 24 + 1; ++n) {
+        SCOPED_TRACE(n);
+        EXPECT_EQ(bounds[Epoch + n * Hour], 1);
+        EXPECT_EQ(published[Epoch + n * Hour], 1);
+    }
+    const auto firstBounds = bounds, firstPublished = published;
+    EXPECT_EQ(store.runPass().failed, 0u);
+    EXPECT_EQ(bounds, firstBounds);
+    EXPECT_EQ(published, firstPublished);
+}
+TEST_F(ChunkStoreTest, NewSealFencesOnlyHoursWhoseEvidenceChangedBeforePublication) {
+    Journal live(raw); live.snapshot(0);
+    for (int t = 0; t < 3; ++t) {
+        live.trades(t * Hour + 1000, {trade(t * Hour + 100, std::to_string(t + 10), 100000)});
+        live.heartbeat((t + 1) * Hour + 15000);
+    }
+    live.writer.flush();
+    auto sc = sourceOptions(); sc.symbols = {"BTC-USD"};
+    FlowStore source(sc); auto o = options();
+    bool growing = false, checked = false;
+    FlowChunkStore* active = nullptr;
+    std::vector<int64_t> replayed, statuses;
+    o.afterBoundsForTest = [&](const auto&) {
+        if (!growing) return;
+        checked = true;
+        EXPECT_TRUE(active->read(Id, Minute, Epoch));
+        EXPECT_TRUE(active->read(Id, Minute, Epoch + Hour));
+        EXPECT_FALSE(active->read(Id, Minute, Epoch + 2 * Hour));
+        EXPECT_FALSE(active->read(Id, Minute, Epoch + 3 * Hour));
+    };
+    o.afterReplayHourForTest = [&](const auto&, auto hour) { replayed.push_back(hour); };
+    o.afterStatusHourForTest = [&](const auto&, auto hour) { statuses.push_back(hour); };
+    FlowChunkStore store(source, o); active = &store;
+    ASSERT_EQ(store.runPass().failed, 0u);
+    ASSERT_TRUE(store.read(Id, Minute, Epoch + 2 * Hour));
+    growing = true; replayed.clear(); statuses.clear();
+    live.trades(3 * Hour + 16000, {trade(3 * Hour + 16000, "13", 100000)});
+    live.heartbeat(4 * Hour + 15000); live.close();
+    ASSERT_EQ(store.runPass().failed, 0u);
+    EXPECT_TRUE(checked);
+    EXPECT_EQ(replayed, std::vector<int64_t>{Epoch + 3 * Hour});
+    EXPECT_EQ(statuses, std::vector<int64_t>{Epoch + 2 * Hour});
+    EXPECT_TRUE(store.read(Id, Minute, Epoch + 2 * Hour));
+    EXPECT_TRUE(store.read(Id, Minute, Epoch + 3 * Hour));
 }
 TEST_F(ChunkStoreTest, MissingGridRetriesWithExponentialBackoffDespiteAbsentFile) {
     Journal journal(raw, "ETH-USD");
