@@ -399,6 +399,39 @@ BTC 1m and save at most 8% elsewhere.
 
 ## 7. Seal, ownership, epoch
 
+### Offline Coinbase trade fills
+
+`trade_fill_backfill` is an explicit CMake target excluded from the default build. It consumes
+`products[product].gap_list` from `flow_idgap_audit`. It never opens the recording paths in that report.
+Current capture, sealing, serving and live data paths do not run it or consume its output.
+
+```sh
+trade_fill_backfill --audit audit.json --output "$PWD/scratch" --fixtures replies.jsonl
+```
+
+Each archive line supplies `product`, inclusive missing-ID pair `gap`, exact `url`, HTTP `status`,
+`cb_after`, raw string `body` and optionally `fetched_ms` (otherwise the archive's modification time).
+Replay selects only listed gaps and requires the matching URL in page order. Fixture catalogs require
+explicit `Source::Fixture` on read. To query the public Exchange API for the entire supplied audit,
+replace `--fixtures replies.jsonl` with `--public` and use a separate output directory. Requests use no
+credentials, start at most twice per second and prioritize the newest gaps. The JSON report counts
+filled, gone and open IDs. Exit 0 means covered, 2 means gaps remain open and 1 indicates a tool error.
+
+Each validated fetch writes `coinbase/<product>/<a>-<b>.r<N>.jsonl` below the output root. The bounds
+`a` and `b` must match at UTC millisecond and binary64 precision. The tool flips maker to aggressor
+side once and admits only interior trades. Each page descends strictly, its `CB-AFTER` equals its last ID
+and the next request uses that cursor. A skipped ID, even across pages, stays open until two bracketed
+observations at least ten minutes apart omit it. The second pins the first manifest. The origin, tool
+version, bounds, request cursors, times, raw pages, `backfilled` trades and inclusive `gone` ID ranges
+are covered by the JSONL SHA-256 in the matching `.manifest.json`. The writer syncs and publishes each
+file exclusively, manifest last.
+
+The catalog revalidates the evidence and chooses the highest valid numeric revision per pair. A required
+manifest hash that cannot be verified fails the read. Across pairs, an observed fill overrides a gone
+record and conflicting payloads stay open. Repeating a pass reuses covered ranges. A missing bound,
+transport failure, HTTP 429 or server error retries after 30 seconds, 2 minutes and 10 minutes. Remaining
+open gaps can be resubmitted on a later pass.
+
 ### Seal rule
 
 A sealed bar is a deterministic function of the RAWL2 archive, computed by the canonical hour scan below. History

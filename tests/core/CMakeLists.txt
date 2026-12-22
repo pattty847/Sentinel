@@ -95,6 +95,15 @@ target_link_libraries(flow_chunk_diff PRIVATE sentinel_core)
 add_executable(flow_idgap_audit EXCLUDE_FROM_ALL flow_idgap_audit.cpp)
 target_link_libraries(flow_idgap_audit PRIVATE sentinel_core)
 
+add_executable(trade_fill_backfill EXCLUDE_FROM_ALL trade_fill_backfill.cpp)
+target_compile_definitions(trade_fill_backfill PRIVATE SENTINEL_TRADE_FILL_TOOL)
+target_link_libraries(trade_fill_backfill PRIVATE sentinel_core)
+
+add_executable(test_trade_fill test_trade_fill.cpp trade_fill_backfill.cpp)
+target_link_libraries(test_trade_fill PRIVATE sentinel_core GTest::gtest_main)
+add_test(NAME TradeFillTests COMMAND test_trade_fill)
+set_tests_properties(TradeFillTests PROPERTIES LABELS "core;flow" TIMEOUT 60)
+
 add_executable(flow_grid_check EXCLUDE_FROM_ALL flow_grid_check.cpp)
 target_link_libraries(flow_grid_check PRIVATE sentinel_core)
 

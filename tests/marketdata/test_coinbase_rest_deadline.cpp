@@ -2,6 +2,7 @@
 #include "marketdata/rest/CoinbaseRestClient.hpp"
 #include "util/ErrorText.hpp"
 #include "marketdata/rest/RestResolver.hpp"
+#include <QFile>
 #include <QTemporaryDir>
 #include <boost/asio.hpp>
 #include <boost/beast.hpp>
@@ -23,7 +24,8 @@ using namespace std::chrono_literals;
 
 class CoinbaseRestDeadline : public testing::Test {
 protected:
-    enum class Reply { StallHandshake, StallRead, Candles, HttpError, Product, WrongProduct, BadProduct };
+    enum class Reply { StallHandshake, StallRead, Candles, HttpError, Product, WrongProduct, BadProduct,
+                       Trades, RateLimit, Oversize, DuplicateCursor };
     QTemporaryDir directory;
     Authenticator auth{"/nonexistent-sentinel-test-credentials"};
     net::io_context ioc;
@@ -107,6 +109,13 @@ protected:
                         if (reply == Reply::BadProduct) product["base_increment"] = 0.00000001;
                         response.body() = product.dump();
                     }
+                    if (reply == Reply::Trades || reply == Reply::RateLimit || reply == Reply::DuplicateCursor) {
+                        response.set("cb-after", "41");
+                        response.body() = " [ { \"trade_id\": 41 } ]\n";
+                        if (reply == Reply::DuplicateCursor) response.insert("CB-AFTER", "40");
+                        if (reply == Reply::RateLimit) response.result(http::status::too_many_requests);
+                    }
+                    if (reply == Reply::Oversize) response.body().assign(CoinbaseTradePage::maxBytes + 1, 'x');
                     response.prepare_payload();
                     http::async_write(peer, response, [](beast::error_code, size_t) {});
                     // Intentionally never send close_notify, even after success.
@@ -124,6 +133,53 @@ protected:
         if (thread.joinable()) thread.join();
     }
 };
+
+TEST_F(CoinbaseRestDeadline, ExchangeTradesNeverSignAndRetainExactPageAndCursor) {
+    QFile synthetic(directory.filePath("synthetic.json"));
+    ASSERT_TRUE(synthetic.open(QIODevice::WriteOnly));
+    synthetic.write(R"({"key":"test","secret":"deliberately not a signing key"})");
+    synthetic.close();
+    Authenticator keyed(synthetic.fileName().toStdString());
+    ASSERT_TRUE(keyed.hasCredentials());
+    CoinbaseRestClient client(keyed, "127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, 2s);
+    serve(Reply::Trades);
+    const auto page = client.fetchExchangeTrades("BTC-USD", 42, 1);
+    ASSERT_TRUE(page.error.empty()) << page.error;
+    EXPECT_EQ(request.target(), "/products/BTC-USD/trades?after=42&limit=1");
+    EXPECT_EQ(request.count(http::field::authorization), 0u);
+    EXPECT_EQ(page.status, 200u);
+    EXPECT_EQ(page.cbAfter, "41");
+    EXPECT_EQ(page.body, " [ { \"trade_id\": 41 } ]\n");
+}
+TEST_F(CoinbaseRestDeadline, ExchangeRateLimitRetainsHttpStatusAndBody) {
+    CoinbaseRestClient client("127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, 2s);
+    serve(Reply::RateLimit);
+    const auto page = client.fetchExchangeTrades("BTC-USD", 42, 1);
+    EXPECT_EQ(page.status, 429u);
+    EXPECT_FALSE(page.error.empty());
+    EXPECT_FALSE(page.body.empty());
+}
+TEST_F(CoinbaseRestDeadline, ExchangeTradesRejectOversizeAndInvalidRequests) {
+    CoinbaseRestClient client("127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, 2s);
+    serve(Reply::Oversize);
+    EXPECT_FALSE(client.fetchExchangeTrades("../ETH-USD", 42, 1).error.empty());
+    EXPECT_FALSE(client.fetchExchangeTrades("ETH-USD", 42, 1001).error.empty());
+    EXPECT_FALSE(accepted);
+    const auto page = client.fetchExchangeTrades("BTC-USD", 42, 1);
+    EXPECT_NE(page.error.find("body limit"), std::string::npos) << page.error;
+    EXPECT_TRUE(page.body.empty());
+}
+TEST_F(CoinbaseRestDeadline, ExchangeTradesRejectAmbiguousCursor) {
+    CoinbaseRestClient client("127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, 2s);
+    serve(Reply::DuplicateCursor);
+    EXPECT_FALSE(client.fetchExchangeTrades("BTC-USD", 42, 1).error.empty());
+}
+TEST_F(CoinbaseRestDeadline, ExchangeTradeReadHasTotalDeadline) {
+    CoinbaseRestClient client("127.0.0.1", std::to_string(acceptor.local_endpoint().port()), caFile, 250ms);
+    serve(Reply::StallRead);
+    const auto page = client.fetchExchangeTrades("BTC-USD", 42, 1);
+    EXPECT_NE(page.error.find("deadline"), std::string::npos) << page.error;
+}
 
 TEST(CoinbaseRestErrorText, BoostLocationIsExcludedAndOtherExceptionTextIsUnchanged) {
     const boost::source_location location = BOOST_CURRENT_LOCATION;

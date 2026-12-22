@@ -62,13 +62,30 @@ struct ProductMetadataResult {
     bool transient = false;
 };
 
+struct CoinbaseTradePage {
+    static constexpr size_t maxBytes = 512 * 1024;
+    unsigned status = 0;
+    std::string body;
+    std::string cbAfter;
+    std::string error;
+};
+
 class CoinbaseRestClient {
 public:
+    static constexpr auto exchangeHost = "api.exchange.coinbase.com";
+    // Public-only client. Does not construct an Authenticator or look for a key.
+    explicit CoinbaseRestClient(std::string host,
+                                std::string port = "443",
+                                std::string sslCaBundle = {},
+                                std::chrono::milliseconds requestTimeout = std::chrono::seconds(10));
     explicit CoinbaseRestClient(Authenticator& auth,
                                 std::string host = "api.coinbase.com",
                                 std::string port = "443",
                                 std::string sslCaBundle = {},
                                 std::chrono::milliseconds requestTimeout = std::chrono::seconds(10));
+
+    // Public Exchange endpoint. Never signs a request, even on a keyed client.
+    CoinbaseTradePage fetchExchangeTrades(const std::string& productId, uint64_t after, unsigned limit) const;
 
     CandleFetchResult fetchProductCandles(const std::string& productId,
                                           int64_t startSec,
@@ -97,8 +114,9 @@ private:
         bool transient = false;
     };
     JsonResult requestJson(const std::string& publicPath, const std::string& privatePath,
-                           const std::string& query, const char* label, bool logFailures = true) const;
-    Authenticator& m_auth;
+                           const std::string& query, const char* label, bool logFailures = true,
+                           CoinbaseTradePage* page = nullptr) const;
+    const Authenticator* m_auth = nullptr;
     std::string m_host;
     std::string m_port;
     std::string m_sslCaBundle;
