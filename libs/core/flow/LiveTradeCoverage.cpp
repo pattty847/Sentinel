@@ -38,6 +38,14 @@ bool LiveTradeCoverage::observe(const ::Trade& t, bool excluded, bool duplicate)
         return false;
     }
     if (duplicate) return false;
+    if (!excluded) {
+        const auto fill = fills_.find(*id);
+        if (fill != fills_.end() && (fill->second.value != v || fill->second.ns != t.subMsNs)) {
+            // An accepted WS copy supplants an installed
+            // fill. Do not lose a field conflict when splitting the gap.
+            lose(fill->second.value.ms); lose(v.ms);
+        }
+    }
     if (recent_.size() >= Window) {
         recent_.erase(order_.front());
         order_.pop_front();
@@ -95,13 +103,13 @@ void LiveTradeCoverage::accept(const ::Trade& t, int64_t receive) {
 std::optional<LiveTradeCoverage::Execution> LiveTradeCoverage::takeFill(uint64_t id) {
     const auto it = fills_.find(id);
     if (it == fills_.end()) return {};
-    auto value = it->second;
+    auto value = it->second.value;
     fills_.erase(it);
     return value;
 }
 
 void LiveTradeCoverage::resolve(Candidate& c, const admission::State& state,
-                                std::map<uint64_t, Execution>& next) {
+                                std::map<uint64_t, Print>& next) {
     const auto& index = *state.catalog;
     const auto& a = c.a.value;
     const auto& b = c.b.value;
@@ -139,7 +147,7 @@ void LiveTradeCoverage::resolve(Candidate& c, const admission::State& state,
             if (differs) lose(seen->second.value.ms);
             continue;
         }
-        next.emplace(id, v);
+        next.emplace(id, Print{v, entry.subMsNs.value_or(UINT32_MAX)});
         resolved.push_back({id, id});
     }
     std::sort(resolved.begin(), resolved.end(), [](auto l, auto r) { return l.first < r.first; });
@@ -163,15 +171,15 @@ LiveTradeCoverage::Update LiveTradeCoverage::refresh(const std::string& symbol, 
         } else ++it;
     }
     if (dirty_ || revision_ != revision) {
-        std::map<uint64_t, Execution> next;
+        std::map<uint64_t, Print> next;
         for (auto& [id, c] : gaps_) {
             c.resolved = c.conflict = false;
             if (state && state->catalog) resolve(c, *state, next);
         }
         for (const auto& [id, before] : fills_)
-            if (!next.contains(id) || next.at(id) != before) out.withdraw.push_back(before);
+            if (!next.contains(id) || next.at(id) != before) out.withdraw.push_back(before.value);
         for (const auto& [id, after] : next)
-            if (!fills_.contains(id) || fills_.at(id) != after) out.insert.push_back(after);
+            if (!fills_.contains(id) || fills_.at(id) != after) out.insert.push_back(after.value);
         fills_.swap(next);
         revision_ = revision;
         dirty_ = false;

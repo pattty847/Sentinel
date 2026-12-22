@@ -27,6 +27,7 @@ private:
         Execution value;
         uint32_t ns;
         bool late = false;
+        bool operator==(const Print&) const = default;
     };
     struct Candidate {
         Print a, b;
@@ -41,11 +42,11 @@ private:
     std::unordered_map<uint64_t, Print> recent_;
     std::deque<uint64_t> order_;
     std::map<uint64_t, Candidate> gaps_;
-    std::map<uint64_t, Execution> fills_;
+    std::map<uint64_t, Print> fills_;
     std::set<int64_t> permanent_;
     bool dirty_ = false;
     uint64_t revision_ = 0;
     void gap(const Print&, const Print&, int64_t since, bool disconnect);
-    void resolve(Candidate&, const admission::State&, std::map<uint64_t, Execution>&);
+    void resolve(Candidate&, const admission::State&, std::map<uint64_t, Print>&);
 };
 } // namespace sentinel::flow

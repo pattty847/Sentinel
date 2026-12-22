@@ -74,6 +74,7 @@ struct State {
     int64_t replayEnd(int64_t from, int64_t to) const;
     uint32_t sealWindowMs = 300'000;
     uint64_t revision = 1;
+    bool unavailable = false; // a checked input changed before publication
     // Resolve global identity once, before composing or publishing any day.
     void resolve(const std::string& symbol);
 };

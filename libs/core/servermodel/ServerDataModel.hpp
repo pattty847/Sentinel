@@ -96,7 +96,8 @@ public:
     void attachFlowStore(recording::FlowStore* store);
     void onFlowChunkIndexChange(const std::string& instrument, std::optional<int64_t> day, uint64_t serial);
     void onFlowChunkDayPublished(const std::string& instrument, int64_t day, uint64_t serial,
-                                 std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours);
+                                 std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours,
+                                 std::array<uint64_t, 24> incomplete = {});
     void nextFlowReplayFrame(const std::shared_ptr<FlowSubscription>& subscription);
     void onFlowAvailabilityChanged(const std::string& symbol);
     struct TradeHistorySnapshot {
@@ -242,6 +243,8 @@ private:
         std::optional<std::pair<int64_t, FlowComposite>> formingHour;
         std::map<std::pair<int64_t, int64_t>, FlowComposite> coarse;
         std::map<int64_t, uint32_t> retiredRevisionByMinute; // transferred from pruned RAM minutes
+        uint32_t sealRevision = 0;
+        std::map<int64_t, uint32_t> emptyCoverageChanges;
     };
     struct FlowProduct {
         int64_t clock = 0;
@@ -285,6 +288,7 @@ private:
     struct SealedFlowDay {
         uint64_t serial = 0;
         std::set<int64_t> hours;
+        std::array<uint64_t, 24> incomplete{};
         std::map<int64_t, sentinel::flow::FlowBar> bars;
     };
     std::map<std::string, std::map<int64_t, SealedFlowDay>> m_flowSealed;

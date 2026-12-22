@@ -613,6 +613,18 @@ void FlowStore::setAdmission(const std::string& symbol, std::shared_ptr<const fl
     std::lock_guard lock(indexMutex_);
     admission_[symbol] = std::move(state);
 }
+void FlowStore::suspendAdmission(const std::string& symbol) {
+    const auto before = admission(symbol);
+    if (before && before->unavailable) return;
+    auto next = std::make_shared<flow::admission::State>();
+    next->catalog = std::make_shared<flow::fill::Index>(symbol);
+    next->unavailable = true;
+    if (before) {
+        next->revision = before->revision + 1;
+        next->replayThrough = before->replayThrough;
+    }
+    setAdmission(symbol, std::move(next));
+}
 std::shared_ptr<const flow::admission::State> FlowStore::admission(const std::string& symbol) const {
     std::lock_guard lock(indexMutex_);
     const auto it = admission_.find(symbol);
@@ -626,7 +638,8 @@ bool FlowStore::ifSecondCurrent(const std::string& symbol, uint64_t revision,
                                 const std::function<void()>& enqueue) const {
     std::lock_guard lock(indexMutex_);
     const auto it = admission_.find(symbol);
-    if (revision != (it == admission_.end() ? 0 : it->second->revision)) return false;
+    if (revision != (it == admission_.end() ? 0 : it->second->revision) ||
+        (it != admission_.end() && it->second->unavailable)) return false;
     enqueue();
     return true;
 }
@@ -1350,6 +1363,19 @@ FlowStoreGridValues FlowStore::journalGridFor(const std::string &symbol, int64_t
                                                const roller::JournalReader &catalog, std::stop_token stop) {
     return dayScales(Options{}, symbol, day, {}, catalog, stop);
 }
+FlowStore::ReplaySources FlowStore::replaySources(const roller::JournalReader& catalog,
+        const roller::JournalPos& first, const roller::JournalPos& last) {
+    const auto begin = sourcePath(catalog, first), end = sourcePath(catalog, last);
+    ReplaySources result;
+    for (const auto& file : catalog.files()) {
+        if (result.empty() && file.path.generic_string() != begin) continue;
+        auto identity = stamp(file.path);
+        if (!identity.present) throw std::runtime_error("missing RAWL2 second source");
+        result.emplace_back(file.path, identity);
+        if (file.path.generic_string() == end) return result;
+    }
+    throw std::runtime_error("flow second source range disappeared");
+}
 uint64_t FlowStore::archiveStamp(const std::string &symbol, const roller::JournalReader &catalog,
     const roller::JournalPos &first, const roller::JournalPos &last, std::stop_token stop) {
     std::unique_lock lock(archiveMutex_, std::defer_lock);
@@ -1701,6 +1727,8 @@ FlowStore::Reply FlowStore::buildWindow(const std::string &symbol, int64_t from,
     Reply reply;
     auto state = admission(symbol);
     reply.secondRevision = state ? state->revision : 0;
+    if ((!state && options_.submitTradeGaps) || (state && state->unavailable))
+        throw std::runtime_error("flow admission warming, retry");
     try {
         const auto catalog = catalogFor(symbol, stop);
         if (!state) {

@@ -278,10 +278,11 @@ bool SentinelServerApp::startShadow(const std::vector<std::string>& symbols, Tra
                         });
                     };
                     chunks.onDayPublished = [flowModel](const std::string& id, int64_t day, uint64_t serial,
-                            std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours) {
-                        safeInvoke(flowModel, [id, day, serial, bars = std::move(bars),
+                            std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours,
+                            std::array<uint64_t, 24> incomplete) {
+                        safeInvoke(flowModel, [id, day, serial, incomplete, bars = std::move(bars),
                                                hours = std::move(hours)](ServerDataModel& model) mutable {
-                            model.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours));
+                            model.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours), incomplete);
                         });
                     };
                     m_flowChunkStore = std::make_unique<recording::FlowChunkStore>(*m_flowStore, std::move(chunks));

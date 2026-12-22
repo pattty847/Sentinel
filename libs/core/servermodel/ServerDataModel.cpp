@@ -1023,7 +1023,8 @@ void ServerDataModel::onFlowChunkIndexChange(const std::string& instrument,
     state = {}; state.serial = serial;
 }
 void ServerDataModel::onFlowChunkDayPublished(const std::string& instrument, int64_t day,
-        uint64_t serial, std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours) {
+        uint64_t serial, std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours,
+        std::array<uint64_t, 24> incomplete) {
     Q_ASSERT(QThread::currentThread() == thread());
     if (!instrument.starts_with("coinbase:")) return;
     const auto symbol = instrument.substr(9);
@@ -1038,11 +1039,13 @@ void ServerDataModel::onFlowChunkDayPublished(const std::string& instrument, int
     if (serial < state.serial) return;
     state = {}; state.serial = serial;
     state.hours.insert(hours.begin(), hours.end());
+    state.incomplete = incomplete;
     for (auto& bar : bars) state.bars.emplace(bar.startMs, std::move(bar));
     const auto product = m_flowProducts.find(symbol);
     if (product == m_flowProducts.end()) return;
     const auto liveDay = product->second.days.find(day);
     if (liveDay == product->second.days.end()) return;
+    ++liveDay->second.sealRevision;
     auto& minutes = liveDay->second.series.at(60'000);
     for (auto& slot : minutes.bucketSlots) {
         if (slot.start < product->second.firstLiveMs ||
@@ -1105,6 +1108,10 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
         !flowLossIn(product->second.lossyMinutes, start, start + tf);
     const auto dayStart = start / 86'400'000 * 86'400'000;
     if (const auto day = product->second.days.find(dayStart); day != product->second.days.end()) {
+        result.revision += day->second.sealRevision;
+        const auto& changes = day->second.emptyCoverageChanges;
+        for (auto it = changes.lower_bound(start); it != changes.end() && it->first < start + tf; ++it)
+            result.revision += it->second;
         const auto& retired = day->second.retiredRevisionByMinute;
         for (auto it = retired.lower_bound(start); it != retired.end() && it->first < start + tf; ++it)
             result.revision += it->second;
@@ -1119,7 +1126,11 @@ std::optional<ServerDataModel::LiveFlowBar> ServerDataModel::composeLiveFlowBar(
         if (builder) result.revision += builder->revisionAt(minute).value_or(0);
         if (disk) {
             if (auto bar = flowSealedMinute(sub.symbol, minute)) parts.push_back(std::move(*bar));
-            // A sealed empty minute is covered without a row bar.
+            // Empty minutes also carry coverage. A missing row cannot turn a
+            // gap in the sealed part of a mixed live bucket into Complete.
+            const auto& evidence = m_flowSealed.at(sub.symbol).at(minute / 86'400'000 * 86'400'000);
+            if (evidence.incomplete[(hour / 3'600'000) % 24] & (uint64_t{1} << ((minute - hour) / 60'000)))
+                result.complete = false;
             continue;
         }
         if (builder) {
@@ -1342,6 +1353,8 @@ void ServerDataModel::reviseFlowMinute(FlowProduct& product, int64_t minute) {
     product.newLossyMinutes.insert(minute);
     const auto day = product.days.find(minute / 86'400'000 * 86'400'000);
     if (day == product.days.end()) return;
+    if (!day->second.series.at(60'000).builder.revisionAt(minute))
+        ++day->second.emptyCoverageChanges[minute];
     for (auto& [tf, series] : day->second.series) {
         for (auto start = minute; start < minute + 60'000; start += tf) {
             auto& slot = series.bucketSlots[(start / tf) % series.bucketSlots.size()];
