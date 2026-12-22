@@ -401,6 +401,41 @@ TEST_F(TradeFill, GoneCannotSupplyAnUnobservedBound) {
     EXPECT_EQ(wider.requests, 0u);
     EXPECT_EQ(wider.open, 2u);
     EXPECT_EQ(wider.gone, 2u);
+    EXPECT_FALSE(index().gone(10));
+    EXPECT_FALSE(index().gone(13));
+    EXPECT_EQ(run(gap(9, 14)).requests, 0u);
+}
+
+TEST_F(TradeFill, LaterEndpointContradictsGoneButCannotBeUsedAsAFill) {
+    missing = {12};
+    ASSERT_EQ(run(gap(10, 13)).gone, 1u);
+    missing.clear();
+    ASSERT_EQ(run(gap(12, 16)).filled, 3u);
+    const auto catalog = index();
+    ASSERT_TRUE(catalog.ids.contains(12));
+    EXPECT_FALSE(catalog.gone(12));
+    EXPECT_FALSE(catalog.ids.at(12).backfilled);
+    const auto result = run(gap(10, 16));
+    EXPECT_EQ(result.requests, 0u);
+    EXPECT_EQ(result.open, 1u);
+    EXPECT_EQ(result.filled, 4u);
+    EXPECT_EQ(result.gone, 0u);
+}
+
+TEST_F(TradeFill, BadLiveGapDoesNotDiscardGoodJobsAndErrorsAreSafe) {
+    auto inverted = gap(22, 24);
+    inverted.a.ms += 1001;
+    const std::vector<Gap> input{gap(13, 9), inverted, gap()};
+    const auto results = replay(root, input, fixture);
+    ASSERT_EQ(results.size(), 3u);
+    EXPECT_FALSE(results[0].error.empty());
+    EXPECT_FALSE(results[1].error.empty());
+    EXPECT_EQ(results[2].filled, 3u);
+    EXPECT_EQ(requests.size(), 1u);
+    provider = [](const Request&) { return CoinbaseTradePage{403, "sensitive", "", "sensitive"}; };
+    EXPECT_EQ(run(gap(40, 43)).error, "HTTP 403");
+    provider = [](const Request&) { return CoinbaseTradePage{0, {}, {}, "TLS handshake: sensitive"}; };
+    EXPECT_EQ(run(gap(50, 53)).error, "TLS handshake failed");
 }
 
 TEST_F(TradeFill, NewerFirstRetriesYieldToReadyGapsAndRateLimitAllProducts) {

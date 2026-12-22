@@ -4,6 +4,7 @@
 #include "SentinelLogging.hpp"
 #include "servermodel/PersistenceIo.hpp"
 #include <QCryptographicHash>
+#include <QScopeGuard>
 #include <QTemporaryFile>
 #include <algorithm>
 #include <cstdio>
@@ -54,11 +55,17 @@ void sync(const fs::path& dir) {
 }
 
 void immutable(const fs::path& path, const std::string& data) {
-    QTemporaryFile file(QString::fromStdU16String(path.u16string()) + ".XXXXXX");
-    require(file.open() && file.write(data.data(), data.size()) == qint64(data.size()) && file.flush(),
-            "trade-fill temporary write failed");
-    const fs::path temp(file.fileName().toStdU16String());
-    file.close();
+    fs::path temp;
+    {
+        // QTemporaryFile::close can leave the native handle open for reuse,
+        // blocking both FlushFileBuffers and the exclusive move on Windows.
+        QTemporaryFile file(QString::fromStdU16String(path.u16string()) + ".XXXXXX");
+        require(file.open() && file.write(data.data(), data.size()) == qint64(data.size()) && file.flush(),
+                "trade-fill temporary write failed");
+        temp = fs::path(file.fileName().toStdU16String());
+        file.setAutoRemove(false);
+    }
+    auto cleanup = qScopeGuard([&] { std::error_code ec; fs::remove(temp, ec); });
     int error = 0;
     require(persistence::syncFilePath(temp, error), "trade-fill temporary fsync failed");
     // Never clobber another revision, even if its name appeared after enumeration.
@@ -70,7 +77,7 @@ void immutable(const fs::path& path, const std::string& data) {
     const bool renamed = renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(), RENAME_NOREPLACE) == 0;
 #endif
     require(renamed, "trade-fill exclusive rename failed");
-    file.setAutoRemove(false);
+    cleanup.dismiss();
     sync(path.parent_path());
 }
 
@@ -181,6 +188,9 @@ void add(Index& index, const Evidence& data, const Pin& pin) {
         auto& entry = index.ids[v.id];
         if (std::find(entry.values.begin(), entry.values.end(), v) == entry.values.end()) entry.values.push_back(v);
         entry.backfilled |= fill;
+        const auto ns = data.subMsNs.at(v.id);
+        if (entry.subMsNs && ns != *entry.subMsNs) entry.timeConflict = true;
+        entry.subMsNs = ns;
     };
     record(data.gap.a, false);
     record(data.gap.b, false);
@@ -272,7 +282,7 @@ Index read(const fs::path& root, const std::string& product, std::span<const Pin
 }
 
 bool Index::gone(uint64_t id) const {
-    if (const auto it = ids.find(id); it != ids.end() && (it->second.backfilled || it->second.conflict())) return false;
+    if (ids.contains(id)) return false;
     return std::any_of(goneRanges.begin(), goneRanges.end(), [&](auto r) { return r.first <= id && id <= r.last; });
 }
 

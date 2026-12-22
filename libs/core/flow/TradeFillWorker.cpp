@@ -36,10 +36,15 @@ std::vector<Work> plan(const Index& index, const Gap& gap, Result* counts = null
         covered.push_back({std::max(a + 1, r.first), std::min(b - 1, r.last)});
     uint64_t fills = 0, conflicts = 0;
     for (auto it = index.ids.upper_bound(a); it != index.ids.end() && it->first < b; ++it) {
-        if (!it->second.backfilled && !it->second.conflict()) continue;
+        // A verified endpoint in a gone run proves a contradiction. Keep
+        // that id open, but never resubmit the already bracketed interval.
+        if (!it->second.backfilled && !it->second.conflict() &&
+            std::none_of(index.goneRanges.begin(), index.goneRanges.end(), [&](auto r) {
+                return r.first <= it->first && it->first <= r.last;
+            })) continue;
         covered.push_back({it->first, it->first});
         ++fills;
-        if (it->second.conflict()) ++conflicts;
+        if (it->second.conflict() || !it->second.backfilled) ++conflicts;
     }
     std::sort(covered.begin(), covered.end(), [](Interval x, Interval y) { return x.first < y.first; });
     const auto bound = [&](uint64_t id) -> const Execution* {
@@ -127,16 +132,24 @@ public:
         require(lock != persistence::noLock, "cannot acquire exclusive trade-fill writer lock");
         auto release = qScopeGuard([&] { persistence::releaseFileLock(lock); });
         for (const auto& gap : gaps) {
-            check(gap);
-            results_.push_back({gap, 0, 0, gap.b.id - gap.a.id - 1});
+            try {
+                check(gap);
+                results_.push_back({gap, 0, 0, gap.b.id - gap.a.id - 1});
+            } catch (const std::exception& e) {
+                if (gaps.size() == 1) throw;
+                results_.push_back({gap, 0, 0, 0, 0, 0, e.what()});
+            }
         }
         std::stable_sort(results_.begin(), results_.end(), [](const Result& x, const Result& y) {
             return x.gap.b.ms > y.gap.b.ms;
         });
         for (size_t i = 0; i < results_.size() && !stop_.stop_requested(); ++i) {
             const auto& gap = results_[i].gap;
-            if (!catalogs_.contains(gap.product)) catalogs_.emplace(gap.product, read(root_, gap.product, {}, source_));
-            try { enqueue({i, gap, 0}); }
+            if (!results_[i].error.empty()) continue;
+            try {
+                if (!catalogs_.contains(gap.product)) catalogs_.emplace(gap.product, read(root_, gap.product, {}, source_));
+                enqueue({i, gap, 0});
+            }
             catch (const std::exception& e) { results_[i].error = e.what(); }
         }
         while (!queue_.empty() && !stop_.stop_requested()) {
@@ -180,8 +193,14 @@ private:
         ++result.requests;
         auto reply = fixture_ ? fixture_->fetch(req) : client_.fetchExchangeTrades(req.product, req.after, req.limit);
         require(!stop_.stop_requested(), "stopped");
-        if (!reply.status || reply.status == 429 || reply.status >= 500)
-            throw Retry(reply.status ? "HTTP " + std::to_string(reply.status) : "trade page unavailable");
+        if (!reply.status) {
+            for (const auto* stage : {"DNS resolve", "connect", "SNI error", "TLS handshake", "HTTP write", "HTTP read"})
+                if (reply.error.starts_with(std::string(stage) + ":")) throw Retry(std::string(stage) + " failed");
+            throw Retry("trade page transport failed");
+        }
+        if (reply.status == 429 || reply.status >= 500) throw Retry("HTTP " + std::to_string(reply.status));
+        if (reply.status != 200) throw std::runtime_error("HTTP " + std::to_string(reply.status));
+        require(reply.error.empty(), "incomplete trade page or invalid CB-AFTER");
         if (reply.status == 200) ++result.pages;
         const auto fetched = fixture_ && fixture_->observedMs ? fixture_->observedMs() : nowMs();
         return {req, fetched, std::move(reply)};

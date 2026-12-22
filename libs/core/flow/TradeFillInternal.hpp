@@ -14,6 +14,7 @@ struct Evidence {
     Gap gap;
     std::vector<Page> pages;
     std::vector<Execution> fills;
+    std::map<uint64_t, uint32_t> subMsNs;
     std::vector<Interval> missing;
     std::optional<Pin> first;
 };

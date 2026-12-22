@@ -58,7 +58,10 @@ struct Entry {
     // An endpoint can corroborate or conflict with a fill but cannot supply one.
     std::vector<Execution> values;
     bool backfilled = false;
-    bool conflict() const { return values.size() > 1; }
+    // Recovered from raw response pages, never written to the derived rows.
+    std::optional<uint32_t> subMsNs;
+    bool timeConflict = false;
+    bool conflict() const { return values.size() > 1 || timeConflict; }
 };
 
 struct Index {
