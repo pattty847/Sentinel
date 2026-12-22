@@ -872,6 +872,81 @@ TEST_F(FlowStoreTest, FirstDayFallbackWaitsForSupersessionBeforeReuse) {
     j.close();
 }
 
+TEST_F(FlowStoreTest, ForwardSnapshotBeyondLookaheadIsNeverReused) {
+    Journal j(journal, "ETH-USD", "0.00000001", "2999", "3001");
+    j.heartbeat(1); // No midnight candidate. The prefix covers this first file only.
+    j.snapshot(Hour + 1);
+    j.bid = "5999";
+    j.ask = "6001";
+    j.reconnect(2 * Hour + 1);
+    j.heartbeat(3 * Hour);
+    j.close();
+    auto o = options();
+    o.symbols = {"ETH-USD"};
+    uint64_t decoded = 0;
+    o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+    FlowStore store(o);
+    const auto original = store.archive("ETH-USD");
+    const auto first = store.gridFor("ETH-USD", Epoch, *original.catalog);
+    EXPECT_EQ(first.scales.rowTickUnits, 20);
+    EXPECT_EQ(store.gridFor("ETH-USD", Epoch, *original.catalog), first);
+    EXPECT_GT(decoded, 0u);
+
+    // The prefix is unchanged, but now the reconnect supplies the first usable price.
+    const auto anchor = original.catalog->files().at(1).path;
+    fs::rename(anchor, anchor.string() + ".aside");
+    const auto changed = store.archive("ETH-USD");
+    const auto oracle = FlowStore::journalGridFor("ETH-USD", Epoch, *changed.catalog);
+    ASSERT_NE(oracle.scales.rowTickUnits, first.scales.rowTickUnits);
+    EXPECT_EQ(store.gridFor("ETH-USD", Epoch, *changed.catalog), oracle);
+    EXPECT_GT(decoded, 0u);
+}
+
+TEST_F(FlowStoreTest, DamagedOrUnsealedLookaheadPreventsReuse) {
+    for (const bool removeFooter : {false, true}) {
+        SCOPED_TRACE(removeFooter);
+        auto o = options();
+        o.journalRoot = base / (removeFooter ? "unsealed" : "corrupt");
+        Journal j(o.journalRoot);
+        j.snapshot(0);
+        j.heartbeat(Hour);
+        j.writer.flush();
+        j.heartbeat(Hour + 1); // Lookahead can recover at the second block.
+        j.heartbeat(2 * Hour);
+        j.close();
+        const sentinel::roller::JournalReader catalog(o.journalRoot, "BTC-USD");
+        const auto path = catalog.files().at(1).path;
+        const auto file = QString::fromStdString(path.string());
+        const auto scan = sentinel::capture::scan(file);
+        ASSERT_TRUE(scan.indexed);
+        ASSERT_EQ(scan.index.size(), 2u);
+        if (removeFooter) {
+            const auto footer = bytes(path).lastIndexOf("IDX1");
+            ASSERT_GT(footer, 0);
+            fs::resize_file(path, footer);
+        } else {
+            QFile raw(file);
+            ASSERT_TRUE(raw.open(QIODevice::ReadWrite));
+            const auto offset = scan.index[1].offset - 1; // Last byte of first payload, intact footer.
+            ASSERT_TRUE(raw.seek(offset));
+            char byte;
+            ASSERT_TRUE(raw.getChar(&byte));
+            ASSERT_TRUE(raw.seek(offset));
+            ASSERT_TRUE(raw.putChar(byte ^ 1));
+        }
+        uint64_t decoded = 0;
+        o.gridDecodedForTest = [&](uint64_t n) { decoded = n; };
+        FlowStore store(o);
+        const auto archive = store.archive("BTC-USD");
+        const auto expected = FlowStore::journalGridFor("BTC-USD", Epoch, *archive.catalog);
+        EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), expected);
+        EXPECT_EQ(store.gridFor("BTC-USD", Epoch, *archive.catalog), expected);
+        EXPECT_GT(decoded, 0u);
+    }
+}
+
+// This checks observed replacement and cancellation. Restoring mtime still changes
+// ctime, so this scenario alone does not isolate the post-scan identity comparison.
 TEST_F(FlowStoreTest, ChangedDuringProbeAndCancelledGridsAreNotReused) {
     Journal j(journal);
     j.snapshot(0);
