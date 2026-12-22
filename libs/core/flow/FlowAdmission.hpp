@@ -26,7 +26,9 @@ Execution execution(uint64_t id, const flow::Trade& t);
 flow::Trade trade(const Execution&);
 flow::Trade trade(const ::Trade&);
 
-enum class Difference { Accepted, Late, Timing, Duplicate, IdAnomaly };
+// Exceptional observations against sparse REST evidence. A match in an
+// independent hour scan still has to agree with earlier WS copies.
+enum class Difference { Accepted, Late, Timing, Duplicate, IdAnomaly, EndpointTiming, LateEndpointTiming, LateExact };
 struct Conflict {
     uint64_t id;
     int64_t minute, other;

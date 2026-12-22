@@ -492,8 +492,11 @@ same rule on what live saw, but nothing requires them to equal the sealed bar.
   print counts once and `timing_differences` records the discrepancy. A bracket endpoint
   alone may differ by exactly one positive microsecond within the same millisecond. The
   journal time remains authoritative and `endpoint_timing_differences` records that case.
-  Both checks use original UTC fractional digits in memory. An accepted journal print and
-  a backfilled print must agree exactly.
+  Both checks use original UTC fractional digits in memory. The gap index retains sparse
+  comparison outcomes so identical reconnect snapshots in later hours keep the original
+  decision. If two WS copies disagree, including when one matches REST exactly and the
+  other differs by one microsecond, the affected gap remains partial. An accepted journal
+  print and a backfilled print must agree exactly.
 - Changed inputs invalidate dependent hours. The worker rechecks inputs before publication.
   An unreadable or changed required pin makes dependent hours partial, even when an older
   revision validates. A new right bound can change coverage while leaving the admitted

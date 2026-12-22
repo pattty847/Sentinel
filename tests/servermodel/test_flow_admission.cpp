@@ -62,7 +62,7 @@ struct FlowAdmission : testing::Test {
         return {id, Epoch + t, 100000, 0.1, sentinel::flow::Side::Sell};
     }
     fill::Result fillGap(int64_t left, int64_t middle, int64_t right, std::string time = {}, uint64_t id = 11,
-                         std::string endpoint = {}) {
+                         std::string endpoint = {}, std::string rightEndpoint = {}) {
         const fill::Gap gap{Product, exec(left, id - 1), exec(right, id + 1)};
         int64_t clock = Epoch + 4 * Day;
         fill::Fixture fixture{
@@ -72,6 +72,7 @@ struct FlowAdmission : testing::Test {
                     rows.push_back({{"trade_id", e.id}, {"price", "100000"}, {"size", "0.1"}, {"side", "buy"},
                                     {"time", e.id == id && !time.empty() ? time :
                                         e.id == id - 1 && !endpoint.empty() ? iso(left).substr(0, 19) + endpoint :
+                                        e.id == id + 1 && !rightEndpoint.empty() ? iso(right).substr(0, 19) + rightEndpoint :
                                         iso(e.ms - Epoch)}});
                 }
                 return CoinbaseTradePage{200, rows.dump(), std::to_string(id - 1)};
@@ -121,6 +122,57 @@ TEST_F(FlowAdmission, VerifiedEndpointIsEvidenceNotAnAcceptedFill) {
         EXPECT_EQ(ev.endpointTimingDifferences, expected ? 1u : 0u);
         EXPECT_EQ(ev.accepted.size(), 2u);
         EXPECT_EQ(ev.admitted.size(), compatible ? 3u : 2u);
+    }
+}
+
+TEST_F(FlowAdmission, PepeNextHourRepeatsMustMatchTheFirstWsCopyExactly) {
+    // A 22:55:26 snapshot carries a late-only 22:49 execution and an accepted
+    // 22:50 endpoint. Both recur in 23:08 and 23:12 reconnect snapshots.
+    constexpr int64_t left = 49 * Minute + 4'159, inside = 49 * Minute + 53'725, right = 50 * Minute + 10'505;
+    struct Case { bool first, repeated, lateFirst, lateRepeated; };
+    int n = 0;
+    for (const auto& [first, repeated, lateFirst, lateRepeated] : std::array<Case, 6>{{
+             {true, true, true, true}, {false, false, false, false},
+             {true, false, true, true}, {false, true, true, true},
+             {true, true, true, false}, {true, true, false, true}}}) {
+        SCOPED_TRACE(n);
+        worker.reset(); store.reset();
+        const auto dir = base / std::to_string(n++);
+        raw = src.journalRoot = dir / "raw";
+        fills = src.tradeFillRoot = dir / "fills";
+        opt.root = dir / "flc";
+        fs::create_directories(raw);
+        const auto snapshot = [&](bool endpointDiffers, bool lateDiffers) {
+            auto late = print(inside, 11), bound = print(right, 12);
+            late["time"] = iso(inside).substr(0, 19) + (lateDiffers ? ".725585Z" : ".725586Z");
+            bound["time"] = iso(right).substr(0, 19) + (endpointDiffers ? ".505735Z" : ".505736Z");
+            return std::vector<json>{late, bound};
+        };
+        Journal j(raw);
+        j.snapshot(0);
+        j.trades(48 * Minute, {print(48 * Minute, 9)});
+        j.trades(left, {print(left, 10)});
+        j.trades(55 * Minute + 26'015, snapshot(first, lateFirst), true);
+        j.trades(55 * Minute + 27'000, {print(55 * Minute, 13)});
+        j.heartbeat(Hour + W);
+        for (const auto at : {Hour + 8 * Minute + 25'444, Hour + 12 * Minute + 32'120}) {
+            j.reconnect(at - 50);
+            j.trades(at, snapshot(repeated, lateRepeated), true);
+        }
+        j.heartbeat(2 * Hour + W); j.close();
+        ASSERT_EQ(fillGap(left, inside, right, iso(inside).substr(0, 19) + ".725586Z", 11, {}, ".505736Z").filled, 1u);
+        pass();
+        const auto compatible = first == repeated && lateFirst == lateRepeated;
+        const auto ev = evidence();
+        EXPECT_EQ(ev.accepted.size(), 4u);
+        EXPECT_EQ(ev.admitted.size(), compatible ? 5u : 4u);
+        EXPECT_EQ(ev.endpointTimingDifferences, first ? 1u : 0u);
+        EXPECT_EQ(ev.timingDifferences, compatible && lateFirst ? 1u : 0u);
+        EXPECT_EQ(status(inside), compatible ? Status::Complete : Status::Partial);
+        EXPECT_EQ(status(right), compatible ? Status::Complete : Status::Partial);
+        restart(); worker->initialize();
+        EXPECT_EQ(status(inside), compatible ? Status::Complete : Status::Partial);
+        EXPECT_EQ(status(right), compatible ? Status::Complete : Status::Partial);
     }
 }
 

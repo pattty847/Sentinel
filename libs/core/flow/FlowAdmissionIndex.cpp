@@ -225,8 +225,20 @@ void State::resolve(const std::string& symbol) {
             [](const auto& r, uint64_t n) { return r.last < n; });
         return it != membership.end() && it->first <= id;
     };
+    // Reconnect snapshots can repeat an accepted endpoint or excluded trade
+    // after the original scan sealed. Against a single verified REST copy the
+    // two permitted relationships (exact and +1 µs) identify distinct WS
+    // timestamps. Mixing them is a genuine conflict, even across scans.
+    std::set<uint64_t> endpointTiming, lateExact;
     for (const auto& [start, e] : hours) for (const auto& c : e.conflicts) {
-        if (c.kind == Difference::Timing && !accepted(c.id)) {
+        if (c.kind == Difference::EndpointTiming) endpointTiming.insert(c.id);
+        if (c.kind == Difference::LateExact) lateExact.insert(c.id);
+    }
+    for (const auto& [start, e] : hours) for (const auto& c : e.conflicts) {
+        if (c.kind == Difference::EndpointTiming) continue;
+        if (c.kind == Difference::LateEndpointTiming && endpointTiming.contains(c.id)) continue;
+        if (c.kind == Difference::LateExact && !endpointTiming.contains(c.id)) continue;
+        if (c.kind == Difference::Timing && !accepted(c.id) && !lateExact.contains(c.id)) {
             timed.emplace(floorHour(c.other), c.id);
             continue;
         }
@@ -351,10 +363,12 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
         }
         for (const auto& c : fields.at("conflicts")) {
             const auto kind = c.at(3).get<int>();
-            check(kind >= 0 && kind <= int(Difference::IdAnomaly));
+            check(kind >= 0 && kind <= int(Difference::LateExact));
             Conflict conflict{c.at(0), c.at(1), c.at(2), Difference(kind)};
             check(conflict.minute >= 0 && conflict.other >= 0 &&
                   conflict.minute % Minute == 0 && conflict.other % Minute == 0);
+            if (conflict.kind == Difference::EndpointTiming)
+                check(e.contains(conflict.id) && floorHour(conflict.minute) == hour && conflict.minute == conflict.other);
             e.conflicts.push_back(conflict);
         }
         e.losses = fields.at("losses");
@@ -362,6 +376,8 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
         e.late = fields.at("late");
         e.rejected = fields.at("rejected");
         e.endpointTimingDifferences = fields.at("endpoint_timing_differences");
+        check(e.endpointTimingDifferences == std::count_if(e.conflicts.begin(), e.conflicts.end(),
+            [](const auto& c) { return c.kind == Difference::EndpointTiming; }));
         e.regressions = fields.at("regressions");
         const auto& deps = item.at("dependencies");
         auto& p = saved.plan;

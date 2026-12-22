@@ -122,12 +122,17 @@ void Collector::observe(const ::Trade& value, int64_t watermark, uint32_t sealWi
     const auto it = catalog_.ids.find(*id);
     if (it == catalog_.ids.end()) return;
     const auto& entry = it->second;
-    if (!late && endpointTimingOnly(fields, value.subMsNs, entry)) {
-        ++evidence_.endpointTimingDifferences;
+    if (endpointTimingOnly(fields, value.subMsNs, entry)) {
+        if (!late) ++evidence_.endpointTimingDifferences;
+        evidence_.conflicts.push_back({*id, minute(ms), minute(ms),
+            late ? Difference::LateEndpointTiming : Difference::EndpointTiming});
         return;
     }
     for (const auto& v : entry.values) {
-        if (!entry.conflict() && fields == v && entry.subMsNs == value.subMsNs) continue;
+        if (!entry.conflict() && fields == v && entry.subMsNs == value.subMsNs) {
+            if (late) evidence_.conflicts.push_back({*id, minute(ms), minute(ms), Difference::LateExact});
+            continue;
+        }
         auto kind = late ? Difference::Late : Difference::Accepted;
         if (late && entry.backfilled && !entry.conflict() && entry.subMsNs &&
             timingOnly(fields, value.subMsNs, v, *entry.subMsNs)) kind = Difference::Timing;
