@@ -498,7 +498,14 @@ same rule on what live saw, but nothing requires them to equal the sealed bar.
   An unreadable or changed required pin makes dependent hours partial, even when an older
   revision validates. A new right bound can change coverage while leaving the admitted
   executions unchanged. The worker then re-encodes the section with its new coverage
-  and reuses the prior payload data without replaying its trades.
+  and reuses the prior payload data without replaying its trades. While a day grows,
+  the worker withholds changed hours during composition and keeps unaffected hours
+  available up to the atomic day replacement. A timed priority refresh reuses each
+  unpublished hour's prepass after checking the original source and catalogue.
+- One-second requests reuse at most two sealed hour tapes with up to 500,000 executions
+  each. Reuse checks the admission revision, seal identity and file witnesses from
+  warmup through the terminal seal block. A changed file forces a fresh canonical scan.
+  The worker drops replies built against a revision it has since withdrawn.
 - Trades that miss their bar are counted (header, `sentinel_flow_late_trades_total`) and stay in RAWL2.
 - Receive-time regressions (a record below M of its predecessor) are a diagnostic only: counted in the header and
   `sentinel_flow_receive_regressions_total`. They change neither coverage nor content.
@@ -511,6 +518,8 @@ time to close a gap. A transport loss immediately marks the disconnect interval 
 an accepted successor proves continuity or the missing IDs resolve. Provisional coverage
 remains trusted for quiet observed minutes. Each loss or recovery advances the revision of
 the affected minute and all retained seconds in it, including bars already closed.
+Coarse live bars inherit incomplete sealed minutes, even when those minutes contain no
+trades. A coverage-only correction advances the mixed bar's revision.
 The model keeps M per product, counts and drops a trade whose bar's seal
 point is at or below M, and marks a bar final when M reaches the seal point. With one run and a monotone clock this
 gives the sealed bar; after a clock step back, a capture restart or a retracted suffix it may not. When the store

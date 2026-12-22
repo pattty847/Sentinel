@@ -125,7 +125,8 @@ void State::resolve(const std::string& symbol) {
     std::vector<fill::Interval> membership;
     struct Run { Execution first, last; };
     std::vector<Run> acceptedRuns;
-    std::optional<Execution> left;
+    std::optional<Execution> left, highest;
+    std::set<uint64_t> blocked;
     int64_t previous = -Hour;
     for (const auto& [start, e] : hours) {
         auto& p = plans[start];
@@ -134,6 +135,24 @@ void State::resolve(const std::string& symbol) {
         if (start != previous + Hour || e.unrecorded == AllMinutes) left.reset();
         p.before = left;
         if (e.first) {
+            // Carry the product high across scan boundaries. An apparent
+            // new low range after a reset cannot schedule repairs either.
+            if (highest && reset(highest->id, e.first->id)) {
+                const auto other = floorHour(highest->ms);
+                plans.at(other).losses |= mask(other, highest->ms, highest->ms);
+                blocked.insert(e.first->id);
+                auto last = e.first->ms;
+                for (const auto& gap : e.gaps) if (reset(highest->id, gap.a.id)) {
+                    blocked.insert(gap.a.id);
+                    last = std::max(last, gap.a.ms);
+                }
+                if (reset(highest->id, e.last->id)) {
+                    blocked.insert(e.last->id);
+                    last = std::max(last, e.last->ms);
+                }
+                p.losses |= mask(start, e.first->ms, last);
+            }
+            if (!highest || highest->id < e.last->id) highest = e.last;
             if (left && e.first->id > left->id && e.first->id - left->id > 1)
                 gaps.push_back({symbol, *left, *e.first});
             if (left && e.first->id <= left->id) {
@@ -169,7 +188,6 @@ void State::resolve(const std::string& symbol) {
         if (e.first) right = e.first;
         previous = start;
     }
-    std::set<uint64_t> blocked;
     std::set<std::pair<int64_t, uint64_t>> timed;
     const auto mark = [&](int64_t ms) {
         if (auto it = plans.find(floorHour(ms)); it != plans.end()) it->second.losses |= mask(it->first, ms, ms);

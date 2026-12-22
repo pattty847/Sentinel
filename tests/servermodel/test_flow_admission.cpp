@@ -325,6 +325,12 @@ TEST_F(FlowAdmission, CachedSecondTapeRefusesChangedRawSourceUntilRevalidated) {
     EXPECT_LE(records, scanned + 1); // optional grid snapshot, never the hour's trades
     const auto path = raw / Product / "2027" / "01" / "01" / "01.rawl2";
     ASSERT_TRUE(fs::is_regular_file(path));
+    // A time-only change keeps a valid terminal prefix. Require a scan to
+    // re-prove it, independent of the grid reader's own damage checks.
+    const auto before = records;
+    fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(1));
+    EXPECT_EQ(replay().bars.size(), 1u);
+    EXPECT_GE(records - before, 3u);
     fs::resize_file(path, fs::file_size(path) / 2);
     EXPECT_THROW(replay(), std::runtime_error);
 }
@@ -615,6 +621,56 @@ TEST_F(FlowAdmission, NewFillOnlyReplaysItsDependentHour) {
     EXPECT_EQ(fs::last_write_time(next), modified);
 }
 
+TEST_F(FlowAdmission, ReplacedDayCannotPublishAnOldSealUnderTheCurrentEpoch) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(2 * Minute, {print(2 * Minute, 12)});
+    j.trades(Day + Minute, {print(Day + Minute, 13)});
+    j.heartbeat(Day + Hour + W); j.close();
+    pass();
+    ASSERT_EQ(status(Minute), Status::Partial);
+    const auto file = worker->filePath(Id, Epoch);
+    const auto old = base / "older.flc";
+    fs::copy_file(file, old);
+    ASSERT_EQ(fillGap(100, Minute, 2 * Minute).filled, 1u);
+    pass();
+    ASSERT_EQ(status(Minute), Status::Complete);
+    fs::copy_file(old, file, fs::copy_options::overwrite_existing);
+    fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(1));
+    pass();
+    EXPECT_EQ(status(Minute), Status::Complete);
+    const auto data = hour(0);
+    EXPECT_EQ(data.sellVol.size(), 3u);
+}
+
+TEST_F(FlowAdmission, AdjacentGapIndexMustRemainStableThroughPublication) {
+    Journal j(raw);
+    j.snapshot(Day - Hour);
+    j.trades(Day - Hour + 100, {print(Day - Hour + 100, 10)});
+    j.trades(Day - Hour + 2 * Minute, {print(Day - Hour + 2 * Minute, 12)});
+    j.trades(Day - Minute, {print(Day - Minute, 13)});
+    j.trades(Day + Minute, {print(Day + Minute, 14)});
+    j.heartbeat(Day + Hour + W); j.close();
+    bool inject = false;
+    opt.afterReplayHourForTest = [&](const auto&, int64_t hour) {
+        if (hour == Epoch + Day - Hour && std::exchange(inject, false)) {
+            auto index = worker->filePath(Id, Epoch + Day);
+            index.replace_extension(".idgaps.json");
+            std::ofstream(index, std::ios::app) << "damage";
+        }
+    };
+    pass();
+    ASSERT_EQ(fillGap(Day - Hour + 100, Day - Hour + Minute, Day - Hour + 2 * Minute).filled, 1u);
+    inject = true;
+    EXPECT_GT(worker->runPass().failed, 0u);
+    EXPECT_FALSE(inject);
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch + Day - Hour));
+    pass();
+    EXPECT_EQ(status(Day - Hour + Minute), Status::Complete);
+    EXPECT_EQ(status(Day - Minute), Status::Complete);
+}
+
 TEST_F(FlowAdmission, CancelledPrepassCannotServeAnIncompleteIndex) {
     Journal j(raw);
     j.snapshot(0);
@@ -658,6 +714,25 @@ TEST_F(FlowAdmission, IdAnomaliesCannotScheduleRepairs) {
     EXPECT_TRUE(jobs.empty());
     for (auto t : std::array<int64_t, 5>{0, Minute, 2 * Minute, 3 * Minute, 4 * Minute})
         EXPECT_EQ(status(t), Status::Partial);
+}
+
+TEST_F(FlowAdmission, ResetInTheNextHourDoesNotScheduleALowerIdRange) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(Minute, {print(Minute, 500'000)});
+    j.trades(Hour + 100, {print(Hour + 100, 10)});
+    j.trades(Hour + Minute, {print(Hour + Minute, 13)});
+    j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 14)});
+    j.heartbeat(2 * Hour + W); j.close();
+    std::vector<fill::Gap> jobs;
+    src.submitTradeGaps = [&](auto gaps) { jobs.insert(jobs.end(), gaps.begin(), gaps.end()); };
+    pass();
+    EXPECT_TRUE(jobs.empty());
+    EXPECT_EQ(status(Minute), Status::Partial);
+    EXPECT_EQ(status(Hour), Status::Partial);
+    EXPECT_EQ(status(Hour + Minute), Status::Partial);
+    restart(); pass();
+    EXPECT_TRUE(jobs.empty());
 }
 
 TEST_F(FlowAdmission, RightBoundAcrossMidnightReusesPriorPayloadAndEmptyHour) {

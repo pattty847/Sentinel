@@ -300,7 +300,7 @@ TEST_F(FlowLive, GapDispatchRepairAndLaterAcceptedConflictChangeCoverage) {
   auto sub = subscribe();
   model->onTrade(trade(Day, "10"));
   tick(Day + 1000);
-  model->onTrade(trade(Day + 1000, "12"));
+  model->onTrade(trade(Day + 2000, "12"));
   tick(Day + 10999);
   EXPECT_TRUE(jobs.empty());
   tick(Day + 11000);
@@ -314,7 +314,7 @@ TEST_F(FlowLive, GapDispatchRepairAndLaterAcceptedConflictChangeCoverage) {
       [&](const fill::Request&) {
         auto rows = Json::array();
         for (int id : {12, 11, 10}) {
-          const auto time = QDateTime::fromMSecsSinceEpoch(Day + 500 * (id - 10), QTimeZone::UTC)
+          const auto time = QDateTime::fromMSecsSinceEpoch(Day + 1000 * (id - 10), QTimeZone::UTC)
                                 .toString(Qt::ISODateWithMs).toStdString();
           rows.push_back({{"trade_id", id}, {"time", time}, {"price", "100000"},
                           {"size", "1"}, {"side", "sell"}});
@@ -328,14 +328,41 @@ TEST_F(FlowLive, GapDispatchRepairAndLaterAcceptedConflictChangeCoverage) {
   const auto filled = frames.back()["revision"].get<uint32_t>();
   EXPECT_GT(filled, lost);
   EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).count, 3u);
+  const auto& seconds = FlowLiveTestAccess::series(*model, "BTC-USD", Day, 1000).builder;
+  const auto recovered = seconds.revisionAt(Day + 1000);
+  ASSERT_TRUE(recovered);
+  const auto secondSub = subscribe(1000, 2);
+  const auto manifest = source.tradeFillRoot / "coinbase" / "BTC-USD" / "10-12.r1.manifest.json";
+  fs::rename(manifest, base / "parked");
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  frames.clear();
+  tick(Day + 13000);
+  const auto cleared = std::find_if(frames.begin(), frames.end(), [&](const auto& f) {
+    return f.at("sub") == 2 && f.at("bucket_start_ms") == Day + 1000;
+  });
+  ASSERT_NE(cleared, frames.end());
+  EXPECT_FALSE(cleared->at("complete").get<bool>());
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(*cleared)).count, 0u);
+  EXPECT_FALSE(seconds.snapshotBar(Day + 1000));
+  const auto withdrawn = seconds.revisionAt(Day + 1000);
+  EXPECT_GT(withdrawn, recovered);
+  fs::rename(base / "parked", manifest);
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  tick(Day + 14000);
+  const auto installed = seconds.revisionAt(Day + 1000);
+  ASSERT_GT(installed, withdrawn);
+  secondSub->active.store(false);
+  frames.clear();
   // An accepted copy displaces the fill, but different economics cannot be
   // blessed by the earlier, already resolved candidate.
-  auto accepted = trade(Day + 500, "11", 2);
+  auto accepted = trade(Day + 1000, "11", 2);
   accepted.subMsNs = 0;
   model->onTrade(accepted);
-  tick(Day + 13000);
+  tick(Day + 15000);
+  ASSERT_FALSE(frames.empty());
   EXPECT_FALSE(frames.back()["complete"].get<bool>());
   EXPECT_GT(frames.back()["revision"].get<uint32_t>(), filled);
+  EXPECT_GT(seconds.revisionAt(Day + 1000), installed);
   const auto corrected = sentinel::flow::decodeFlowBar(bytes(frames.back()));
   EXPECT_EQ(corrected.count, 3u);
   EXPECT_EQ(corrected.buyVol, 400'000'000);

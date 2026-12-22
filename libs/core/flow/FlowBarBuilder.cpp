@@ -146,8 +146,8 @@ FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t, bool retain) {
     const bool sealed = start < sealedThrough_;
     const auto existing = buckets_.find(start);
     const auto* prior = existing == buckets_.end() ? nullptr : &existing->second;
-    const auto minRow = prior ? std::min(row, prior->minRow) : row;
-    const auto maxRow = prior ? std::max(row, prior->maxRow) : row;
+    const auto minRow = prior && prior->baseTotal ? std::min(row, prior->minRow) : row;
+    const auto maxRow = prior && prior->baseTotal ? std::max(row, prior->maxRow) : row;
     if (prior && (!canAdd(prior->baseTotal, *base) || !canAdd(prior->quoteTotal, *quote) ||
                    (sealed && prior->revision == UINT32_MAX))) {
         ++rejectedCount_; return AddResult::Rejected;
@@ -237,19 +237,20 @@ FlowBar FlowBarBuilder::materialize(int64_t start, Bucket& bucket) const {
 }
 std::optional<FlowBar> FlowBarBuilder::bar(int64_t start) {
     auto it = buckets_.find(start);
-    if (it == buckets_.end()) return {};
+    if (it == buckets_.end() || it->second.trades.empty()) return {};
     return materialize(start, it->second);
 }
 std::optional<FlowBar> FlowBarBuilder::snapshotBar(int64_t start) const {
     const auto it = buckets_.find(start);
-    if (it == buckets_.end()) return {};
+    if (it == buckets_.end() || it->second.trades.empty()) return {};
     auto bucket = it->second;
     return materialize(start, bucket);
 }
 std::vector<FlowBar> FlowBarBuilder::bars() {
     std::vector<FlowBar> out;
     out.reserve(buckets_.size());
-    for (auto& [start, bucket] : buckets_) out.push_back(materialize(start, bucket));
+    for (auto& [start, bucket] : buckets_)
+        if (!bucket.trades.empty()) out.push_back(materialize(start, bucket));
     return out;
 }
 void FlowBarBuilder::sealThrough(int64_t end) {
@@ -277,7 +278,14 @@ void FlowBarBuilder::withdraw(int64_t start, const std::string& id) {
     b.trades.erase(copy);
     idSet_.erase(id);
     std::erase(recentIds_, id);
-    if (b.trades.empty()) { buckets_.erase(it); return; }
+    // The revision must outlive the last withdrawn execution. A later
+    // accepted print in this retained bucket must exceed the old revision.
+    if (b.trades.empty()) {
+        b.cached = {};
+        b.dirty = true;
+        revise(start);
+        return;
+    }
     b.minRow = b.maxRow = b.trades.front().row;
     for (const auto& t : b.trades) {
         b.minRow = std::min(b.minRow, t.row);

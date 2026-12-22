@@ -180,6 +180,7 @@ class FlowStore {
         std::shared_ptr<const sentinel::flow::admission::Tape> tape;
         uint64_t identity = 0, used = 0;
         ReplaySources sources;
+        FlowStoreGridValues grid;
     };
     std::map<std::pair<std::string, int64_t>, Replay> replayCache_; // indexMutex_, two bounded hours
     uint64_t replayUse_ = 0;

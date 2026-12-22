@@ -506,7 +506,8 @@ void FlowChunkStore::publish(const std::string &id, const chunks::DayFile &file,
             // A replacement file is only a stat refresh when the admitted
             // source identities still agree. The worker owns revalidation.
             if (d.admissionChanged || d.invalid) return;
-            for (int h = 0; h < 24; ++h) if (file.sections[h].sourcePrefix != d.entries[h].identity) {
+            for (int h = 0; h < 24; ++h) if (file.sections[h].sealed != bool(d.hours & (1u << h)) ||
+                    file.sections[h].sourcePrefix != d.entries[h].identity) {
                 d.invalid = true;
                 ++d.indexRevision;
                 changed(id, file.dayStartMs);
@@ -797,7 +798,8 @@ std::shared_ptr<const admission::Tape> FlowStore::replayHour(const std::string& 
     if (indexed != state->plans.end()) {
         std::lock_guard lock(indexMutex_);
         if (auto it = replayCache_.find(key); it != replayCache_.end() &&
-            it->second.identity == indexed->second.identity && state->revision == it->second.tape->revision) {
+            it->second.identity == indexed->second.identity && it->second.grid == grid &&
+            state->revision == it->second.tape->revision) {
             it->second.used = ++replayUse_;
             cached = it->second;
         }
@@ -813,7 +815,7 @@ std::shared_ptr<const admission::Tape> FlowStore::replayHour(const std::string& 
         if (indexed != state->plans.end() && tape->executions.size() <= 500'000) {
             auto inputs = replaySources(catalog, raw.source->cursor, raw.source->last);
             std::lock_guard lock(indexMutex_);
-            replayCache_[key] = {tape, plan.identity, ++replayUse_, std::move(inputs)};
+            replayCache_[key] = {tape, plan.identity, ++replayUse_, std::move(inputs), grid};
             if (replayCache_.size() > 2) replayCache_.erase(std::min_element(replayCache_.begin(), replayCache_.end(),
                 [](const auto& x, const auto& y) { return x.second.used < y.second.used; }));
         }
@@ -1381,6 +1383,8 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
     int firstMissing = -1;
     for (int h = 0; h < 24; ++h) {
         check(stop);
+        if (file->sections[h].sealed != bool(saved.hours & (1u << h)) ||
+            file->sections[h].sourcePrefix != saved.entries[h].identity) return false;
         if (!(saved.hours & (1u << h))) {
             if (firstMissing < 0) firstMissing = h;
             continue;
@@ -1525,14 +1529,21 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
         }
         try {
             bool build = false;
+            uint64_t revision = 0;
             { std::lock_guard lock(mutex_);
               const auto &i = instruments_.at(id);
               const auto &d = i.days.at(day);
+              revision = d.indexRevision;
               build = i.integrity != archive.integrity || !d.coarse || d.invalid || d.admissionChanged ||
                   std::binary_search(i.state.pending.begin(), i.state.pending.end(), day); }
             if (!build) {
-                if (auto file = load(id, day)) publish(id, *file);
-                else build = true;
+                // An external stat change must pass the same table check as
+                // a read-side refresh, even if the older file has valid CRCs.
+                if (auto file = load(id, day, revision)) {
+                    publish(id, *file, revision);
+                    std::lock_guard lock(mutex_);
+                    build = instruments_.at(id).days.at(day).invalid;
+                } else build = true;
             }
             if (build && !unchanged(id, day, archive, stop)) buildDay(id, day, archive, stop, result);
             { std::lock_guard lock(mutex_);

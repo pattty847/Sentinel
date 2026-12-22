@@ -1552,6 +1552,16 @@ void ServerDataModel::publishFlowSeries(const std::string& symbol, FlowProduct& 
             publishFlowBar(symbol, tf, *bar, *series.builder.revisionAt(slot.start),
                            closed, product.firstLiveMs <= slot.start &&
                            !flowLossIn(product.lossyMinutes, slot.start, slot.start + tf), !changed);
+        else if (const auto revision = series.builder.revisionAt(slot.start)) {
+            // The last provisional fill was withdrawn. Explicitly clear
+            // the old live bar without passing zero prices to composition.
+            const auto& scales = product.days.at(slot.start / 86'400'000 * 86'400'000).scales;
+            sentinel::flow::FlowBar empty;
+            empty.startMs = slot.start; empty.timeframeMs = tf;
+            empty.nativeTick = scales.nativeTick; empty.priceScale = scales.priceScale;
+            empty.baseScale = scales.baseScale; empty.quoteScale = scales.quoteScale;
+            publishFlowBar(symbol, tf, empty, *revision, closed, false, !changed);
+        }
         slot.dirty = false; slot.closed = closed;
     }
     series.builder.sealThrough(finalEnd);

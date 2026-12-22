@@ -114,6 +114,7 @@ void LiveTradeCoverage::resolve(Candidate& c, const admission::State& state,
     const auto& a = c.a.value;
     const auto& b = c.b.value;
     c.resolved = false;
+    if (state.unavailable) { c.conflict = true; return; }
     c.conflict = std::any_of(state.damaged.begin(), state.damaged.end(),
         [&](const auto& p) { return p.a <= b.id && p.b >= a.id; });
     for (const auto* endpoint : {&c.a, &c.b}) {
