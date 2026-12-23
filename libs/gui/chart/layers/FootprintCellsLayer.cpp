@@ -14,6 +14,11 @@
 
 namespace chart {
 namespace {
+bool validPauseWindow(const chart_raster::RasterCamera& cam) {
+    const auto positive = [](double value) { return value > 0 && std::isfinite(value); };
+    return cam.valid && cam.widthDev > 0 && cam.heightDev > 0 && positive(cam.tick) &&
+        positive(cam.drawnEndMs - cam.drawnStartMs) && positive(cam.drawnMaxPrice - cam.drawnMinPrice);
+}
 struct RowEdges { double top, bottom; };
 RowEdges rowEdges(const FrameContext& f, const FlowCell& cell, double rowPrice) {
     const auto& cam = f.raster;
@@ -83,8 +88,16 @@ bool FootprintCellsLayer::currentWindow(const ChartFrame& frame) const {
         current_->sameWindow(frame.context.raster, frame.context.time.activeTimeframeMs);
 }
 FootprintRowIssue FootprintCellsLayer::pauseIssue(const ChartFrame& frame) const {
-    const auto& rows = current_->grouping;
-    return rows.paused() && currentWindow(frame) ? rows.issue : FootprintRowIssue::None;
+    const auto& f = frame.context;
+    const auto& cam = f.raster;
+    const auto& data = *current_;
+    if (!data.grouping.paused() || !f.overlays.footprint || stage_ == FootprintStage::Hidden ||
+        data.scopeGeneration != presentation_.stageGeneration || !data.matches(cam, f.time.activeTimeframeMs) ||
+        cam.tfMs != data.timeframeMs || !validPauseWindow(cam))
+        return FootprintRowIssue::None;
+    // The display is still paused between publications. Only the exact window
+    // that produced the pause can explain why.
+    return data.sameWindow(cam, f.time.activeTimeframeMs) ? data.grouping.issue : FootprintRowIssue::Loading;
 }
 QString FootprintCellsLayer::emptyStateText(const ChartFrame& frame) const {
     const auto& data = *current_;

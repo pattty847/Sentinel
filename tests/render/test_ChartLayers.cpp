@@ -2543,7 +2543,19 @@ TEST(FootprintFixed, AFullHeightCandleCannotSuppressThePauseOrItsRecovery) {
     frame.context.surfaceBounds.setWidth(128);
     frame.context.raster.drawnStartMs += 1;
     layer.sync(frame); layers.text.updateNodes(frame, context);
-    EXPECT_TRUE(layers.text.emptyGlyphs().empty()) << "don't classify a new window with an old failure";
+    EXPECT_EQ(layer.pauseIssue(frame), chart::FootprintRowIssue::Loading) << "don't classify a new window with an old failure";
+    EXPECT_FALSE(layers.text.emptyGlyphs().empty()) << "the narrow chart still offers a way to unlock";
+    const auto bounds = frame.context.surfaceBounds;
+    frame.context.surfaceBounds = {0, 0, 260, 36};
+    layers.text.updateNodes(frame, context);
+    EXPECT_FALSE(layers.text.emptyGlyphs().empty()) << "a short surface can still fit an unlock cue on one line";
+    EXPECT_TRUE(frame.context.surfaceBounds.contains(rebuilt->rect()));
+    frame.context.surfaceBounds = bounds;
+    frame.context.surfaceBounds.setWidth(50);
+    layers.text.updateNodes(frame, context);
+    EXPECT_TRUE(layers.text.emptyGlyphs().empty());
+    EXPECT_TRUE(rebuilt->rect().isEmpty());
+    frame.context.surfaceBounds.setWidth(128);
     frame.context.raster.drawnStartMs -= 1;
     ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), lockableSeries(), mapping, {5, 1}));
     layer.mailbox().post();
@@ -2551,6 +2563,168 @@ TEST(FootprintFixed, AFullHeightCandleCannotSuppressThePauseOrItsRecovery) {
     EXPECT_TRUE(layer.drawing());
     EXPECT_TRUE(layers.text.emptyGlyphs().empty());
     EXPECT_TRUE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+}
+TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
+    using Issue = chart::FootprintRowIssue;
+    chart::ChartLayers layers;
+    auto& layer = layers.footprintCells;
+    auto& look = layer.presentation();
+    look.enabled = true;
+    auto& atlas = layers.text.atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64;
+    params.charset = " .ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    ASSERT_TRUE(atlas.build(params));
+    std::unique_ptr<QSGNode> root(layers.text.createContainer());
+    chart::LayerNodeContext context{nullptr, root.get(), layers.text.renderer, atlas, true};
+    // Every window in the drag has 512 full columns of 257 rows and exceeds the cell limit.
+    auto series = lockableSeries();
+    auto& bar = series.bars[0].bar;
+    bar.lowRow = 10000; bar.rows.clear();
+    for (uint16_t i = 0; i < 257; ++i) bar.rows.push_back({i, 1, 1});
+    bar.sellVol = bar.buyVol = 257; bar.delta = 0; bar.baseVolume = 514; bar.maxRowVol = 2;
+    for (int i = 1; i < 550; ++i) {
+        auto& col = series.bars[i * 1000].bar;
+        col = bar; col.startMs = i * 1000;
+    }
+    auto frame = footprintChartFrame();
+    auto& cam = frame.context.raster;
+    frame.context.surfaceBounds = {0, 0, 1024, 620};
+    const auto draw = [&] {
+        layer.sync(frame);
+        layers.text.updateNodes(frame, context);
+    };
+    const auto message = [&] {
+        QString text;
+        for (const auto& glyph : layers.text.emptyGlyphs())
+            for (const auto c : QStringLiteral(".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
+                if (atlas.glyph(c).uv == glyph.uv) { text += c; break; }
+        return text;
+    };
+    const auto publish = [&] {
+        auto mapping = footprintFrame();
+        mapping.raster = cam;
+        ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), series, mapping, {1, 1}));
+        layer.mailbox().post();
+        draw();
+    };
+    for (double dpr : {1., 2.}) {
+        SCOPED_TRACE(dpr);
+        frame.context.surfaceDpr = dpr;
+        cam = chart_raster::computeRaster({0, 512000, 9990, 10300, {}, 1000, 1, 1024, 620, dpr}, {});
+        publish();
+        ASSERT_EQ(layer.pauseIssue(frame), Issue::Capacity);
+        const auto full = message();
+        ASSERT_TRUE(full.contains("Toomanyrows.Zoominorunlockrows"));
+        const auto compact = [&](int width, int height, const QString& expected) {
+            const auto bounds = frame.context.surfaceBounds;
+            frame.context.surfaceBounds = {0, 0, double(width), double(height)};
+            draw();
+            EXPECT_EQ(message(), expected);
+            const auto box = static_cast<QSGSimpleRectNode*>(root->firstChild())->rect();
+            EXPECT_TRUE(frame.context.surfaceBounds.contains(box));
+            frame.context.surfaceBounds = bounds;
+        };
+        compact(260, 36, QStringLiteral("Toomanyrows.Zoomin"));
+        compact(128, 56, QStringLiteral("ToomanyrowsZoomin"));
+        compact(128, 36, QStringLiteral("Rowspaused"));
+        const auto move = [&](double ms) {
+            cam.leftF += ms * cam.pxPerMs();
+            cam.drawnStartMs += ms; cam.drawnEndMs += ms;
+            draw();
+            EXPECT_EQ(layer.pauseIssue(frame), Issue::Loading);
+            EXPECT_EQ(message(), "Footprintpaused.Checkingrows.Unlockrows");
+            EXPECT_FALSE(layer.drawing());
+            EXPECT_EQ(look.coverage.barCount, 0);
+            EXPECT_TRUE(layer.cards().empty());
+            auto pending = footprintFrame();
+            pending.raster = cam;
+            const auto selection = layer.mailbox().drawnRows(pending, look.stageGeneration);
+            EXPECT_EQ(selection.issue, Issue::Loading);
+            EXPECT_EQ(selection.step.units, 0);
+            EXPECT_FALSE(selection.canLock());
+            EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
+            EXPECT_FALSE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+        };
+        for (int i = 0; i < 20; ++i) move(1500);
+        compact(260, 36, QStringLiteral("Rowspaused.Unlockrows"));
+        compact(128, 56, QStringLiteral("RowspausedUnlockrows"));
+        compact(128, 36, QStringLiteral("Rowspaused"));
+        for (int i = 0; i < 6; ++i) {
+            move(1000);
+            publish();
+            EXPECT_EQ(message(), full);
+        }
+        cam.topF += .25 * cam.pxPerPrice();
+        cam.drawnMinPrice += .25; cam.drawnMaxPrice += .25;
+        move(0);
+        footprintAllocations = 0; footprintCounting = true;
+        draw();
+        footprintCounting = false;
+        EXPECT_EQ(footprintAllocations.load(), 0u);
+        look.enabled = false; draw();
+        EXPECT_TRUE(message().isEmpty());
+        look.enabled = true;
+        frame.context.overlays.footprint = false; draw();
+        EXPECT_TRUE(message().isEmpty());
+        frame.context.overlays.footprint = true;
+        cam.valid = false; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam.valid = true;
+        cam.heightDev = 0; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam.heightDev = int(620 * dpr);
+        const auto moved = cam;
+        cam.drawnEndMs = cam.drawnStartMs; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.drawnMinPrice = std::numeric_limits<double>::quiet_NaN(); draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.tick = 0; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.tick = std::numeric_limits<double>::infinity(); draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.tickSupplied = false;
+        move(0);
+        cam = moved;
+        frame.context.time.activeTimeframeMs = 60000; draw();
+        EXPECT_TRUE(message().isEmpty());
+        frame.context.time.activeTimeframeMs = 1000;
+        ++look.coverage.scopeGeneration; draw();
+        EXPECT_TRUE(message().isEmpty()) << "a different symbol can use the same interval";
+        --look.coverage.scopeGeneration;
+        cam = chart_raster::computeRaster({0, 8000, 9990, 10300, {}, 1000, 1, 1024, 620, dpr}, {});
+        move(0);
+        publish();
+        EXPECT_TRUE(layer.drawing());
+        EXPECT_EQ(layer.pauseIssue(frame), Issue::None);
+        EXPECT_TRUE(message().isEmpty());
+        EXPECT_TRUE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+        cam.drawnEndMs += 1000;
+        draw();
+        EXPECT_TRUE(message().isEmpty()) << "a successful replacement ends the pause";
+    }
+    auto mapping = footprintFrame();
+    cam = mapping.raster;
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), lockableSeries(2), mapping, {5, 1}));
+    layer.mailbox().post(); draw();
+    ASSERT_EQ(layer.pauseIssue(frame), Issue::Incompatible);
+    cam.drawnStartMs += 1000; draw();
+    EXPECT_EQ(layer.pauseIssue(frame), Issue::Loading);
+    ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), lockableSeries(2), mapping));
+    layer.mailbox().post(); draw();
+    EXPECT_TRUE(message().isEmpty()) << "unlocking never keeps the old pause";
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), {}, mapping, {5, 1}));
+    layer.mailbox().back().windowState = chart::FlowSnapshot::WindowState::Ready;
+    layer.mailbox().post(); draw();
+    EXPECT_TRUE(message().isEmpty()) << "an old empty window cannot classify a new window";
+    cam = mapping.raster; draw();
+    EXPECT_TRUE(layer.emptyStateText(frame).contains("no trade data"));
+    EXPECT_TRUE(message().contains("notradedata"));
 }
 TEST(FootprintCells, TwoFramesAfterDataAndChangedSnapshotAllocateNothing) {
     chart::FootprintCellsLayer layer;

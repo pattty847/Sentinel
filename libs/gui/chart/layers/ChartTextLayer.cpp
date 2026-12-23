@@ -71,19 +71,22 @@ bool fitsEmptyRun(const FrameContext& frame, const ChartTextAtlas& atlas, const 
          box.bottom() <= bottom && !candleCrosses(bars, candleEnd, frame.raster, frame.surfaceBounds, box);
 }
 struct PauseText {
-    QString message, reason, shortReason;
+    QString message, reason, shortReason, compact;
     QString action = QStringLiteral("Unlock rows"), shortAction = QStringLiteral("Unlock rows");
 };
 PauseText pauseText(chart::FootprintRowIssue issue) {
+    if (issue == chart::FootprintRowIssue::Loading)
+        return {QStringLiteral("Footprint paused. Checking rows. Unlock rows"),
+                QStringLiteral("Checking rows"), QStringLiteral("Checking rows"), QStringLiteral("Rows paused. Unlock rows")};
     if (issue == chart::FootprintRowIssue::Capacity)
         return {QStringLiteral("Footprint paused. Too many rows. Zoom in or unlock rows"),
-                QStringLiteral("Too many rows"), QStringLiteral("Too many rows"),
+                QStringLiteral("Too many rows"), QStringLiteral("Too many rows"), QStringLiteral("Too many rows. Zoom in"),
                 QStringLiteral("Zoom in or unlock rows"), QStringLiteral("Zoom in")};
     if (issue == chart::FootprintRowIssue::Invalid)
         return {QStringLiteral("Footprint paused. Invalid trade data. Unlock rows"),
-                QStringLiteral("Invalid trade data"), QStringLiteral("Invalid data")};
+                QStringLiteral("Invalid trade data"), QStringLiteral("Invalid data"), QStringLiteral("Invalid data. Unlock rows")};
     return {QStringLiteral("Footprint paused. Rows do not align. Unlock rows"),
-            QStringLiteral("Rows do not align"), QStringLiteral("Grid mismatch")};
+            QStringLiteral("Rows do not align"), QStringLiteral("Grid mismatch"), QStringLiteral("Grid mismatch. Unlock rows")};
 }
 } // namespace
 
@@ -186,6 +189,12 @@ QRectF ChartTextLayer::preparePause(const ChartFrame& frame, LayerNodeContext& c
     auto box = layout({text.message});
     if (box.isEmpty()) box = layout({QStringLiteral("Footprint paused"), text.reason, text.action});
     if (box.isEmpty()) box = layout({QStringLiteral("Rows paused"), text.shortReason, text.shortAction});
+    if (box.isEmpty()) box = layout({text.compact});
+    if (box.isEmpty()) {
+        const auto line = issue == FootprintRowIssue::Loading ? QStringLiteral("Rows paused") : text.shortReason;
+        box = layout({line, text.shortAction});
+    }
+    if (box.isEmpty()) box = layout({QStringLiteral("Rows paused")});
     return box;
 }
 
