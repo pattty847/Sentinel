@@ -1,10 +1,39 @@
 #include "chart/core/FlowInk.hpp"
 #include "chart/core/FootprintLod.hpp"
+#include "chart/core/FootprintStep.hpp"
 #include <gtest/gtest.h>
 #include <cstring>
 #include <limits>
 using chart::FootprintStage;
 using chart::footprintLod;
+TEST(FootprintStep, ValidatesNativeUnitsAtTheBarsOwnScale) {
+    using Step = chart::FootprintStep;
+    EXPECT_EQ(Step::fromTick(.000125, 1'000'000), (Step{1, 8000}));
+    EXPECT_EQ(Step::fromTick(.000125, 100).units, 0);
+    EXPECT_EQ(Step::fromTick(.00125, 1000).units, 0);
+    EXPECT_EQ(Step::fromTick(.005, 100).units, 0);
+    EXPECT_EQ(Step::fromTick(1, 0).units, 0);
+    EXPECT_EQ(Step::fromTick(-1, -1).units, 0);
+    for (const double bad : {0., -1., 0x1p63, std::numeric_limits<double>::max(),
+                             std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()})
+        EXPECT_EQ(Step::fromTick(bad, 1).units, 0);
+    const double large = 0x1p42;
+    EXPECT_EQ(Step::fromTick(std::nextafter(large, INFINITY), 1).units, int64_t(large));
+    EXPECT_EQ(Step::fromTick(large + .5, 1).units, 0);
+}
+TEST(FootprintStep, CommonPriceDividesWholeNativeBinsAndChecksOverflow) {
+    using Step = chart::FootprintStep;
+    const auto a = Step::fromTick(.02, 100), b = Step::fromTick(.075, 1000);
+    const auto grid = a.common(b);
+    EXPECT_EQ(grid, b.common(a));
+    EXPECT_DOUBLE_EQ(grid.price(), .005);
+    EXPECT_EQ(a.multipleOf(grid), 4);
+    EXPECT_EQ(b.multipleOf(grid), 15);
+    EXPECT_EQ(a.multipleOf(b), 0);
+    EXPECT_EQ(b.multipleOf(a), 0);
+    EXPECT_EQ((Step{1, INT64_MAX}.common({1, 2})), Step{});
+    EXPECT_EQ((Step{INT64_MAX, 1}.multipleOf({1, 2})), 0);
+}
 TEST(FootprintLod, ThresholdDerivedFromThirteenPixelMagnitudeWidth) {
     const auto width = chart::kFootprintNumbersColumn;
     const auto height = chart::kFootprintNumbersRow;
@@ -206,7 +235,7 @@ TEST(FootprintLod, NumbersUseTheReclaimedWidthOnlyWithoutASpine) {
 
 TEST(FootprintLod, SpineOnlyForCoveredBarAndMatchingFrame) {
     struct Raster {
-        bool valid = true;
+        bool valid = true, tickSupplied = true;
         double dpr = 1, colPxF = 100, rowPxF = 18, tick = 1;
         int64_t tfMs = 1000;
         double drawnMinPrice = 95, drawnMaxPrice = 105;
@@ -217,7 +246,21 @@ TEST(FootprintLod, SpineOnlyForCoveredBarAndMatchingFrame) {
     EXPECT_FALSE(look.spine(raster));
     look.coverage.barCount = 1; look.coverage.bars[0] = {0,1000,99,103};
     EXPECT_TRUE(look.spineBar(raster, 0)); EXPECT_FALSE(look.spineBar(raster, 1000));
-    raster.tick = 2; EXPECT_FALSE(look.spineBar(raster, 0)); raster.tick = 1;
+    raster.tickSupplied = false;
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    look.coverage.tickSupplied = false;
+    EXPECT_TRUE(look.spineBar(raster, 0));
+    raster.tick = 2;
+    EXPECT_TRUE(look.spineBar(raster, 0)) << "the native rows still cover the same prices after a zoom";
+    raster.tfMs = 60000;
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    raster.tfMs = 1000;
+    raster.tickSupplied = true;
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    look.coverage.tickSupplied = true;
+    EXPECT_FALSE(look.spineBar(raster, 0)) << "a different supplied grid needs new coverage";
+    raster.tick = 1;
+    EXPECT_TRUE(look.spineBar(raster, 0));
     raster.colPxF = 10;
     EXPECT_EQ(look.stage(raster), FootprintStage::Strip);
     EXPECT_FALSE(look.spine(raster)) << "Strip keeps the normal full candle";

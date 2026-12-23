@@ -14,6 +14,12 @@
 
 namespace chart {
 namespace {
+struct RowEdges { double top, bottom; };
+RowEdges rowEdges(const FrameContext& f, const FlowCell& cell, double rowPrice) {
+    const auto& cam = f.raster;
+    const auto y = [&](double row) { return f.surfaceBounds.top() + cam.yDev(row * rowPrice) / cam.dpr; };
+    return {y(double(cell.row) + cell.span), y(double(cell.row))};
+}
 void rectangle(QSGGeometry::ColoredPoint2D* vertices, const QRectF& rect, const QColor& colour, double intensity) {
     const auto alpha = uchar(std::clamp(intensity, 0.0, 1.0) * colour.alpha());
     const uchar red = uchar(colour.red() * alpha / 255), green = uchar(colour.green() * alpha / 255);
@@ -58,24 +64,24 @@ void FootprintCellsLayer::sync(const ChartFrame& frame) {
     stage_ = presentation_.stage(frame.context.raster);
     const auto& cam = frame.context.raster;
     const auto& data = *current_;
-    drawing_ = frame.context.overlays.footprint && stage_ != FootprintStage::Hidden && data.valid &&
-        data.cellCount > 0 && data.tick == cam.tick && data.timeframeMs == frame.context.time.activeTimeframeMs;
-    // The text decision belongs to one symbol (the snapshot's scope generation), timeframe
-    // and tick; a coalesced symbol switch is seen through the generation alone.
-    if (!drawing_ || data.timeframeMs != fitTimeframeMs_ || data.tick != fitTick_ ||
-        data.scopeGeneration != fitGeneration_) {
+    drawing_ = frame.context.overlays.footprint && stage_ != FootprintStage::Hidden &&
+        data.cellCount > 0 && data.matches(cam, frame.context.time.activeTimeframeMs);
+    // A coalesced symbol switch is seen through the generation alone.
+    if (!drawing_ || data.timeframeMs != fitTimeframeMs_ || data.rowPrice() != fitRowPrice_ ||
+        data.tickSupplied != fitTickSupplied_ || data.scopeGeneration != fitGeneration_) {
         fit_ = {};
         labelsDirty_ = true;
         fitTimeframeMs_ = drawing_ ? data.timeframeMs : 0;
-        fitTick_ = drawing_ ? data.tick : 0;
+        fitRowPrice_ = drawing_ ? data.rowPrice() : 0;
+        fitTickSupplied_ = data.tickSupplied;
         fitGeneration_ = data.scopeGeneration;
     }
 }
 QString FootprintCellsLayer::emptyStateText(const ChartFrame& frame) const {
     const auto& cam = frame.context.raster;
     const auto& data = *current_;
-    if (!frame.context.overlays.footprint || stage_ == FootprintStage::Hidden || !data.valid ||
-        data.tick != cam.tick || data.timeframeMs != frame.context.time.activeTimeframeMs)
+    if (!frame.context.overlays.footprint || stage_ == FootprintStage::Hidden ||
+        !data.matches(cam, frame.context.time.activeTimeframeMs))
         return {};
     if (data.windowFromMs != cam.drawnStartMs || data.windowToMs != cam.drawnEndMs ||
         data.windowLow != cam.drawnMinPrice || data.windowHigh != cam.drawnMaxPrice) return {};
@@ -91,8 +97,7 @@ QRectF FootprintCellsLayer::cellRect(const ChartFrame& frame, const FlowColumn& 
     const auto& cam = f.raster;
     const double left = f.surfaceBounds.left() + cam.xDev(double(bar.startMs)) / cam.dpr;
     const double right = f.surfaceBounds.left() + cam.xDev(double(bar.startMs) + current_->timeframeMs) / cam.dpr;
-    const double top = f.surfaceBounds.top() + cam.yDev((double(cell.row) + cell.span) * cam.tick) / cam.dpr;
-    const double bottom = f.surfaceBounds.top() + cam.yDev(double(cell.row) * cam.tick) / cam.dpr;
+    const auto [top, bottom] = rowEdges(f, cell, current_->rowPrice());
     return QRectF(QPointF(left, top), QPointF(right, bottom)).intersected(f.surfaceBounds);
 }
 QRectF FootprintCellsLayer::cardRect(const ChartFrame& frame, const FlowColumn& bar) const {
@@ -109,7 +114,7 @@ void FootprintCellsLayer::rowGeometry(QSGGeometry::ColoredPoint2D* vertices, int
     const double mid = layout.mid(left, width);
     const double half = std::max(0.0, layout.half(width) - 1);
     const double maximum = double(bar.maxSideVol) / bar.baseScale;
-    const double price = (double(cell.row) + cell.span * .5) * cam.tick;
+    const double price = current_->midPrice(cell);
     for (bool sell : {true, false}) {
         const double volume = double(sell ? cell.bidVol : cell.askVol) / bar.baseScale;
         if (flowTier(volume, price, maximum, presentation_.dustNotional) == FlowTier::Empty) continue;
@@ -139,7 +144,7 @@ void FootprintCellsLayer::stripGeometry(QSGGeometry::ColoredPoint2D* vertices, i
     if (rect.isEmpty()) return;
     const double volume = double(cell.bidVol + cell.askVol) / bar.baseScale;
     const double maximum = double(bar.maxRowVol) / bar.baseScale;
-    const double price = (double(cell.row) + cell.span * .5) * frame.context.raster.tick;
+    const double price = current_->midPrice(cell);
     const auto tier = flowTier(volume, price, maximum, presentation_.dustNotional);
     if (tier == FlowTier::Empty || tier == FlowTier::Dust) return;
     const double normaliser = presentation_.windowIntensity ? current_->maxRowVolume : maximum;
@@ -270,9 +275,8 @@ bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame, const ChartTex
         const double maximum = double(bar.maxSideVol) / bar.baseScale;
         for (int i = bar.firstCell; i < bar.firstCell + bar.cellCount; ++i) {
             const auto& cell = current_->cells[size_t(i)];
-            const double top = frame.context.surfaceBounds.top() + cam.yDev((double(cell.row) + cell.span) * cam.tick) / cam.dpr;
-            const double bottom = frame.context.surfaceBounds.top() + cam.yDev(double(cell.row) * cam.tick) / cam.dpr;
-            const double price = (double(cell.row) + cell.span * .5) * cam.tick;
+            const auto [top, bottom] = rowEdges(frame.context, cell, current_->rowPrice());
+            const double price = current_->midPrice(cell);
             const QRectF sides[] = {{left + layout.gutter(), top, half, bottom - top},
                                     {mid, top, half, bottom - top}};
             for (bool sell : {true, false}) {

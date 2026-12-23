@@ -56,7 +56,7 @@ inline constexpr double kFootprintBandHysteresis = 1;
 inline int64_t footprintRowsFor(double minimum, double row) {
     return int64_t(std::clamp(std::ceil(minimum / row - 1e-9), 1.0, 1048576.0));
 }
-// Drawn rows per band: the smallest k with k * row >= the stage's minimum band height,
+// Price rows per band: the smallest k with k * row >= the stage's minimum band height,
 // holding the previous k across zoom until a smaller k clears the minimum by the margin.
 inline int64_t footprintBandRows(double row, FootprintStage stage, int64_t previous = 0) {
     if (stage == FootprintStage::Hidden || !std::isfinite(row) || row <= 0) return 1;
@@ -87,11 +87,15 @@ inline int64_t footprintBudgetBandRows(int64_t visibleBars, int64_t visibleRows,
     return std::max(footprintBudgetFitRows(visibleBars, visibleRows, maxCells),
                     std::min(previous, footprintBudgetFitRows(visibleBars, visibleRows, spare)));
 }
-// Bands sit on the absolute drawn-row grid, so a pan never re-partitions them.
+// Bands sit on the absolute price grid, so a pan never re-partitions them.
 inline int64_t footprintBandStart(int64_t row, int64_t rows) {
     if (rows <= 1) return row;
     const int64_t band = row / rows - (row % rows < 0 ? 1 : 0);
     return band * rows;
+}
+// A new pixel interval reprojects the same native rows. A supplied tick sets their grid.
+template<class A, class B> bool sameFootprintTick(const A& a, const B& b) {
+    return a.tickSupplied == b.tickSupplied && (!a.tickSupplied || a.tick == b.tick);
 }
 // Published alongside the row mailbox on the GUI thread, read during render sync.
 // Per-bar price bounds distinguish missing history from an empty price row.
@@ -103,6 +107,7 @@ struct FootprintCoverage {
     int barCount = 0;
     double tick = 0;
     int64_t timeframeMs = 0;
+    bool tickSupplied = true;
 };
 enum class FootprintFill { Intensity, Length, Both };
 
@@ -123,7 +128,8 @@ struct FootprintPresentation {
     }
     template<class Raster> bool spine(const Raster& raster) {
         return stage(raster) >= FootprintStage::Cells && spineCandles &&
-            raster.tick == coverage.tick && raster.tfMs == coverage.timeframeMs && coverage.barCount > 0;
+            sameFootprintTick(raster, coverage) &&
+            raster.tfMs == coverage.timeframeMs && coverage.barCount > 0;
     }
     template<class Raster> bool spineBar(const Raster& raster, double start) {
         if (!spine(raster)) return false;

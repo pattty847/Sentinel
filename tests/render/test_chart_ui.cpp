@@ -5971,6 +5971,66 @@ TEST(FootprintFlowFeed, EarlyNewSymbolHistorySurvivesSelectionAndHiddenLod) {
     EXPECT_EQ(layer.presentation().coverage.barCount, 0);
     feed.publishRows(); ASSERT_TRUE(layer.mailbox().take(current)); EXPECT_FALSE(current->valid);
 }
+TEST(FootprintFlowFeed, RebinsCachedRowsWhenTheNativeGridTickSourceOrTimeframeChanges) {
+    chart::FootprintCellsLayer layer;
+    chart::FlowFeed feed(layer.mailbox());
+    MappingFrameContext frame;
+    QString symbol = "BTC-USD";
+    feed.setPorts({[&] { return frame; }, [&] { return symbol; }, [] {}});
+    feed.setEnabled(true);
+    const auto deliver = [&](int64_t tf, double step, int volume) {
+        auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
+        batch->symbol = symbol; batch->timeframeMs = tf;
+        auto& bar = batch->bars.emplace_back().bar;
+        bar.timeframeMs = tf; bar.nativeTick = step; bar.priceScale = 100;
+        bar.baseScale = 1; bar.lowRow = int64_t(100 / step);
+        bar.buyVol = volume; bar.rows = {{0, 0, volume}};
+        feed.receive(batch);
+    };
+    auto current = std::make_unique<chart::FlowSnapshot>();
+    const auto publish = [&](int64_t tf, int height, double tick, int band, int volume) {
+        frame.activeTimeframeMs = tf;
+        frame.raster = chart_raster::computeRaster({0, tf, 92, 108, {}, double(tf), tick, 50, double(height)}, {});
+        feed.onFrameChanged();
+        feed.publishRows();
+        ASSERT_TRUE(layer.mailbox().take(current));
+        ASSERT_TRUE(current->valid);
+        EXPECT_EQ(current->timeframeMs, tf);
+        EXPECT_EQ(current->tick, frame.raster.tick);
+        EXPECT_EQ(current->bandRows, band);
+        ASSERT_EQ(current->cellCount, 1);
+        EXPECT_EQ(current->cells[0].askVol, volume);
+    };
+    deliver(1000, .25, 10);
+    deliver(60000, 1, 20);
+    publish(1000, 60, 0, 7, 10);
+    publish(1000, 64, 0, 7, 10); // held through a zoom on the same native grid
+    publish(1000, 64, .25, 6, 10); // same camera and row prices, newly supplied tick
+    publish(1000, 64, 0, 6, 10);
+    deliver(1000, .5, 30);
+    publish(1000, 64, 0, 3, 30);
+    publish(60000, 64, 0, 2, 20);
+    publish(1000, 64, 0, 3, 30);
+    symbol = "ETH-USD";
+    feed.onFrameChanged();
+    ASSERT_TRUE(layer.mailbox().take(current));
+    EXPECT_FALSE(current->valid);
+    EXPECT_EQ(current->rowPrice(), 0);
+    EXPECT_EQ(current->maxRowVolume, 0);
+    EXPECT_EQ(current->bandRows, 1);
+    EXPECT_EQ(layer.presentation().coverage.barCount, 0);
+    feed.publishRows();
+    ASSERT_TRUE(layer.mailbox().take(current));
+    EXPECT_FALSE(current->valid);
+    EXPECT_EQ(current->windowState, chart::FlowSnapshot::WindowState::Loading);
+    EXPECT_EQ(current->tick, frame.raster.tick);
+    EXPECT_FALSE(current->tickSupplied);
+    EXPECT_EQ(current->rowPrice(), 0);
+    EXPECT_EQ(current->cellCount, 0);
+    deliver(1000, 2, 40);
+    publish(1000, 64, 0, 1, 40);
+}
+
 TEST(FootprintFlowFeed, BandHistoryResetsOnSymbolAndTimeframeChange) {
     chart::FootprintCellsLayer layer;
     chart::FlowFeed feed(layer.mailbox());

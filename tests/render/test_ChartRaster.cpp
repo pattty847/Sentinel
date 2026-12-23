@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -243,6 +244,30 @@ TEST(ChartRaster, A6_CellsAreAtLeastOneDevicePixel) {
     const RasterCamera unticked = computeRaster(none, {});
     ASSERT_TRUE(unticked.valid);
     EXPECT_EQ(unticked.rowPx, 1);
+    EXPECT_FALSE(unticked.tickSupplied);
+}
+
+TEST(ChartRaster, TickOriginFollowsTheDrawnSurfaceThroughMotion) {
+    auto in = viewOf(1, 50, .25, 1000, 200, 100, 2);
+    const auto supplied = computeRaster(in, {});
+    ASSERT_TRUE(supplied.valid);
+    EXPECT_TRUE(supplied.tickSupplied);
+    for (double missing : {0., -1., std::numeric_limits<double>::infinity(),
+                           std::numeric_limits<double>::quiet_NaN()}) {
+        in.tick = missing;
+        const auto pixel = computeRaster(in, supplied.step());
+        ASSERT_TRUE(pixel.valid);
+        EXPECT_FALSE(pixel.tickSupplied);
+        EXPECT_EQ(pixel.tick, supplied.tick);
+        EXPECT_EQ(toMapping(pixel).tickSize, supplied.tick);
+        EXPECT_EQ(pixel.yDev(in.minPrice), supplied.yDev(in.minPrice));
+        EXPECT_FALSE(continuousRaster(in).tickSupplied);
+        EXPECT_FALSE(shiftedRaster(pixel, 10, 2).tickSupplied);
+        EXPECT_FALSE(composeAxes(supplied, true, supplied, true, pixel).tickSupplied);
+        EXPECT_TRUE(composeAxes(pixel, true, pixel, true, supplied).tickSupplied);
+        EXPECT_FALSE(glideRaster(supplied, pixel, in.timeStart, in.minPrice, .5).tickSupplied);
+        EXPECT_TRUE(glideRaster(pixel, supplied, in.timeStart, in.minPrice, .5).tickSupplied);
+    }
 }
 
 // A7: GridViewState commits a drag through the raster camera's PanShift: the camera

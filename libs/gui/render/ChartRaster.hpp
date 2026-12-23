@@ -81,6 +81,8 @@ struct RasterCamera {
     double pxPerPrice() const { return rowPxF / tick; }
     // heightDev * tick / stored price span: the rest class's scale (a translation keeps it).
     double storedRowPx = 0;
+    // Without a supplied tick, tick is just the price of one device pixel.
+    bool tickSupplied = true;
     RasterStep step() const {
         return {rowPx, colPx, free && (rowPxF != rowPx || topF != topRowIndex), tick, storedRowPx};
     }

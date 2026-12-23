@@ -17,8 +17,9 @@ private:
     static void publishFrameContext(const FrameContext& frame, PublishedFrame& destination);
     struct RasterSurface {
         chart_raster::RasterStep step;
-        double dpr = 0, tick = 0;
+        double dpr = 0, tick = 0, tfMs = 0;
         int widthDev = 0, heightDev = 0;
+        bool tickSupplied = true;
         bool operator==(const RasterSurface&) const = default;
     } announced_;
     ChartFrame frame_;
