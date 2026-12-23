@@ -10,12 +10,14 @@ Threading: Update on GUI thread; rendering on render thread.
 #include <QColor>
 #include <vector>
 #include <memory>
+#include <optional>
 #include <cstdint>
 #include <QtQml/qqmlregistration.h>
 #include "TimeAxisMapping.hpp"
 #include "ITimeAxisMappingProvider.hpp"
 #include "../datasources/CandleSeriesBuffer.hpp"
 
+namespace chart { class VolumeFeed; struct VolumeLink; }
 
 struct CandleOverlayBar {
     qint64 timeStartMs = 0;
@@ -91,6 +93,8 @@ signals:
 protected:
     CandlestickOverlayItem(QQuickItem* parent, bool volumeOnly);
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override;
+    void updatePolish() override;
+    void itemChange(ItemChange, const ItemChangeData&) override;
     void geometryChange(const QRectF& newGeometry, const QRectF& oldGeometry) override;
 
 private slots:
@@ -100,6 +104,8 @@ private:
     void connectCandleSignals();
     void disconnectCandleSignals();
     void markGeometryDirty();
+    void invalidateSelection();
+    void bindVolume(QQuickWindow*, std::shared_ptr<PaneRenderSource>);
 
     QPointer<CandleSeriesBuffer> m_candleBuffer;
     QPointer<QObject> m_mappingProviderObject;
@@ -125,7 +131,10 @@ private:
     int m_wickWidth = 1;
     double m_bodyFraction = 0.85;
     int m_maxBodyPx = 71;
-    bool m_volumeOnly = false;
+    std::unique_ptr<chart::VolumeFeed> m_volumeFeed;
+    std::shared_ptr<chart::VolumeLink> m_volumeLink;
+    QMetaObject::Connection m_volumeSync, m_bufferDestroyConn, m_volumeSymbolConn;
+    std::optional<QString> m_volumeChartSymbol;
     double m_volumeBandPercent = 22, m_volumeOpacity = 0.45;
     std::vector<CandleOverlayBar> m_visibleCandles;
     std::vector<CandleOverlayBar> m_filteredCandles;
@@ -136,7 +145,7 @@ private:
     std::vector<ClosePoint> m_closePoints;
 };
 
-// Uses the same candle selection, dirty tracking and C1 width settings as price.
+// Shares the candle bindings. Volume selection runs in GUI polish.
 class VolumeBarOverlayItem : public CandlestickOverlayItem {
     Q_OBJECT
     QML_ELEMENT

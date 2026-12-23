@@ -1,5 +1,6 @@
 #pragma once
 #include "chart/feeds/CvdState.hpp"
+#include "chart/feeds/VolumeState.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "chart/core/Crosshair.hpp"
 #include "ChartTextAtlas.hpp"
@@ -11,6 +12,7 @@
 struct PaneRenderSource {
     MappingFrameContext mapping;
     std::shared_ptr<chart::CvdState> cvd = std::make_shared<chart::CvdState>();
+    std::shared_ptr<chart::VolumeState> volume = std::make_shared<chart::VolumeState>();
     ChartTextAtlas atlas;
     std::shared_ptr<TimeAxisText> timeText = std::make_shared<TimeAxisText>();
     chart::crosshair::TimeReadout crosshairTime; // the time-axis pane's crosshair badge
@@ -26,6 +28,9 @@ inline chart::ChartFrame paneFrame(const MappingFrameContext& published, const Q
     f.surfaceDpr = published.surfaceDpr;
     f.rightGutterPx = gutter;
     f.time.activeTimeframeMs = published.activeTimeframeMs;
+    f.viewport.valid = published.viewportValid;
+    f.viewport.timeStart = published.viewportTimeStart;
+    f.viewport.timeEnd = published.viewportTimeEnd;
     f.raster = published.raster;
     f.raster.heightDev = chart_raster::devicePixels(bounds.height(), published.surfaceDpr);
     f.mapping = published.mapping;

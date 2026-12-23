@@ -1,34 +1,31 @@
 #pragma once
+#include "chart/feeds/VolumeState.hpp"
 #include "chart/layers/IChartLayer.hpp"
-#include "render/ITimeAxisMappingProvider.hpp"
-#include <QColor>
-#include <span>
-#include <vector>
+#include <memory>
 
 class QSGGeometryNode;
-struct CandleOverlayBar;
 namespace chart {
-// Render-owned layer hosted by the volume sibling item. It shares the candle
-// acquisition path, while its item depth keeps it below the candle subtree.
+// Render-owned geometry. The hosting item supplies the synchronized camera
+// and the vertical surface on which the band ends.
 class VolumeBarLayer final : public IChartLayer {
 public:
-    struct Style {
-        QColor up, down;
-        double fraction = 0.85, maxBodyPx = 71, bandPercent = 22, opacity = 0.45;
-    };
-    VolumeBarLayer();
-    ~VolumeBarLayer() override;
+    explicit VolumeBarLayer(std::shared_ptr<VolumeState> state) : state_(std::move(state)) {}
     std::string_view name() const override { return "volumeBars"; }
     void onRootRebuilt() override;
     QSGNode* createContainer() override;
-    void updateNodes(const ChartFrame&, LayerNodeContext&) override { render(); }
-    void capture(const MappingFrameContext&, std::span<const CandleOverlayBar>, const Style&);
-    void clear();
-    void render();
+    void updateNodes(const ChartFrame& frame, LayerNodeContext&) override { render(frame); }
+    void render(const ChartFrame&);
 private:
-    MappingFrameContext frame_;
-    Style style_;
-    std::vector<CandleOverlayBar> bars_;
+    struct Key {
+        uint64_t revision;
+        VolumeStyle style;
+        QRectF surface, drawRect;
+        double dpr, dataStart, offset, span;
+        bool snap, drawable;
+        bool operator==(const Key&) const = default;
+    };
+    std::shared_ptr<VolumeState> state_;
+    Key key_{};
     QSGGeometryNode* node_ = nullptr;
     int capacity_ = 0;
     bool dirty_ = true;

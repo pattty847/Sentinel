@@ -25,6 +25,7 @@
 #include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
 #include "render/CandlePixelGeometry.hpp"
+#include "render/PaneRenderSource.hpp"
 #include "render/FrameContextBuilder.hpp"
 #include "chart/core/FrameProducer.hpp"
 #include "servermodel/TimeframeAggregator.hpp"
@@ -51,6 +52,7 @@
 #include "render/TradeBubbleOverlayItem.hpp"
 #include "chart/layers/ChartStack.hpp"
 #include <QFile>
+#include <QQuickRenderControl>
 #include <QQuickView>
 #include <QQuickWindow>
 #include <QSGOpacityNode>
@@ -61,6 +63,7 @@
 #include <gtest/gtest.h>
 #include <private/qquickitem_p.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <climits>
 #include <cmath>
@@ -6229,9 +6232,22 @@ namespace {
 class VolumeGeometryItem : public VolumeBarOverlayItem {
 public:
     using VolumeBarOverlayItem::updatePaintNode;
+    using VolumeBarOverlayItem::updatePolish;
 };
 class VolumeFrameProvider : public CandleTickFrameProvider {
 public:
+    mutable int reads = 0;
+    MappingFrameContext currentFrameContext() const override { ++reads; return frame; }
+    chart_raster::RasterCamera rasterCameraNow(bool = true) const override { ++reads; return frame.raster; }
+    std::shared_ptr<PaneRenderSource> paneRenderSource() const override {
+        ++reads;
+        return CandleTickFrameProvider::paneRenderSource();
+    }
+    chart::FootprintPresentation* footprintPresentation() override {
+        ++reads;
+        return CandleTickFrameProvider::footprintPresentation();
+    }
+    void publish() { CandleTickFrameProvider::paneRenderSource()->mapping = frame; }
 };
 struct VolumeCpuScene {
     VolumeFrameProvider provider;
@@ -6257,7 +6273,12 @@ struct VolumeCpuScene {
         update();
     }
     ~VolumeCpuScene() { root.reset(); volume.setParentItem(nullptr); }
-    void update() { root.reset(volume.updatePaintNode(root.release(), nullptr)); }
+    void paint() {
+        root.reset(volume.updatePaintNode(root.release(), nullptr));
+        provider.publish(); // The chart can submit after the overlay in the same sync.
+        window.afterSynchronizing();
+    }
+    void update() { volume.updatePolish(); paint(); }
     QSGGeometry* geometry() {
         auto* content = root.get();
         if (content->firstChild()->type() == QSGNode::ClipNodeType) content = content->firstChild();
@@ -6373,6 +6394,308 @@ TEST(UgrCandleCpu, VolumeBarsKeepMovingC1EdgesContinuousAndUseTheNewVisibleMaxim
     ASSERT_EQ(scene.geometry()->vertexCount(), 6);
     v = scene.geometry()->vertexDataAsColoredPoint2D();
     EXPECT_FLOAT_EQ(v[0].y, 156); EXPECT_FLOAT_EQ(v[1].y, 200);
+}
+
+TEST(UgrCandleCpu, VolumeBarsPaintOnlyTheGuiCaptureThenRefreshLiveReplacement) {
+    VolumeCpuScene scene(1000, 1, 40);
+    scene.volume.setVolumeBandPercent(25);
+    scene.volume.updatePolish();
+    // A change between the two phases cannot mutate the already captured bars.
+    scene.buffer.applyUpdate("BTC-USD", 1000, {1000, 2000, 102, 103, 98, 99, 8}, 1, false);
+    const int reads = scene.provider.reads;
+    scene.paint();
+    EXPECT_EQ(scene.provider.reads, reads) << "render sync followed the GUI provider";
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[0].y, 175);
+    EXPECT_FLOAT_EQ(v[6].y, 150);
+    EXPECT_GT(v[0].g, v[0].r);
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    v = scene.geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[0].y, 150);
+    EXPECT_FLOAT_EQ(v[6].y, 175);
+    EXPECT_LT(v[0].g, v[0].r);
+}
+
+TEST(UgrCandleCpu, VolumeBarsCoalescePendingReplacementsAndReuseBothSnapshots) {
+    VolumeCpuScene scene(1000, 1, 40);
+    const auto& state = *scene.provider.paneRenderSource()->volume;
+    const auto revision = state.revision();
+    ASSERT_EQ(state.current().bars.size(), 3u);
+    const auto* first = state.current().bars.data();
+    const QString symbol = QStringLiteral("BTC-USD");
+    const auto replace = [&](int seq, double volume) {
+        scene.buffer.applyUpdate(symbol, 1000, {1000, 2000, 99, 103, 98, 102, volume}, seq, false);
+        scene.volume.updatePolish();
+    };
+    replace(1, 8); replace(2, 16);
+    EXPECT_EQ(state.current().bars.data(), first);
+    EXPECT_DOUBLE_EQ(state.current().maximum, 4);
+    EXPECT_EQ(state.revision(), revision);
+    scene.paint();
+    EXPECT_DOUBLE_EQ(state.current().maximum, 16);
+    EXPECT_EQ(state.revision(), revision + 1);
+    scene.volume.setVolumeOpacity(.7); scene.update();
+    EXPECT_EQ(state.revision(), revision + 1);
+    gAllocations = 0; gCountAllocations = true;
+    for (int i = 3; i <= 103; ++i) { replace(i, i); scene.paint(); }
+    gCountAllocations = false;
+    EXPECT_EQ(gAllocations, 0u);
+    EXPECT_EQ(state.current().bars.data(), first);
+    EXPECT_DOUBLE_EQ(state.current().maximum, 103);
+}
+
+TEST(UgrCandleCpu, VolumeBarsRejectMismatchedOrInvalidPublishedFramesAndRebuildRoots) {
+    VolumeCpuScene scene(1000, 1, 40);
+    auto& f = scene.provider.frame;
+    const auto valid = f;
+    for (const auto change : {0, 1, 2, 3, 4, 5, 6, 7}) {
+        SCOPED_TRACE(change);
+        scene.volume.updatePolish();
+        if (change == 0) f.activeTimeframeMs = 2000;
+        if (change == 1) f.viewportValid = false;
+        if (change == 2) f.viewportTimeEnd = f.viewportTimeStart;
+        if (change == 3) f.mapping.valid = false;
+        if (change == 4) {
+            f.raster = chart_raster::shiftedRaster(f.raster, -40, 0);
+            f.mapping = chart_raster::toMapping(f.raster);
+        }
+        if (change == 5) f.raster.valid = false;
+        if (change == 6) f.raster.tfMs = 2000;
+        if (change == 7) f.surfaceDpr = 0;
+        scene.paint();
+        EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+        f = valid;
+        scene.update();
+        ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    }
+    scene.root.reset();
+    scene.paint();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 18);
+    auto pane = paneFrame(f, {0, 0, 120, 64});
+    EXPECT_TRUE(pane.context.viewport.valid);
+    EXPECT_EQ(pane.context.viewport.timeStart, f.viewportTimeStart);
+    EXPECT_EQ(pane.context.viewport.timeEnd, f.viewportTimeEnd);
+    f.viewportValid = false;
+    EXPECT_FALSE(paneFrame(f, {0, 0, 120, 64}).context.viewport.valid);
+}
+
+TEST(UgrCandleCpu, VolumeBarsDistinguishTheSelectedSeriesFromTheDrawnCadence) {
+    // The Metal timeframe-switch scene keeps one-minute candles selected on a
+    // fifteen-minute chart. Only a fresh capture for that camera may draw them.
+    VolumeCpuScene scene(minute, 1, 40);
+    constexpr qint64 begin = 15 * minute;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (qint64 t = begin; t < begin + 5 * minute; t += minute)
+        bars.push_back({t, t + minute, 99, 103, 98, 102, 1});
+    scene.buffer.applyHistory("BTC-USD", minute, bars);
+    auto& f = scene.provider.frame;
+    const auto camera = [&](qint64 tf) {
+        f.activeTimeframeMs = tf;
+        f.viewportTimeStart = begin; f.viewportTimeEnd = begin + 15 * minute;
+        f.raster = chart_raster::computeRaster({begin, begin + 15 * minute, 95, 105, {}, double(tf), 1, 120, 200, 1}, {});
+        f.mapping = chart_raster::toMapping(f.raster);
+    };
+    camera(minute); scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 30);
+    camera(15 * minute); scene.paint();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 30);
+    const auto body = bodyForFrame(f, begin + minute, 99, 102);
+    const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[6].x, body.x.lo);
+    EXPECT_FLOAT_EQ(v[8].x, body.x.hi);
+    scene.buffer.applyHistory("BTC-USD", 15 * minute, {{begin, begin + 15 * minute, 99, 103, 98, 102, 1}});
+    scene.volume.setTimeframeMs(15 * minute); scene.paint();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+    scene.update();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 6);
+}
+
+TEST(UgrCandleCpu, VolumeBarsRetainThePublishedHorizontalMappingOnTheSameRoot) {
+    VolumeCpuScene scene(1000, 1, 40);
+    auto& f = scene.provider.frame;
+    for (const auto dpr : {1., 2.}) {
+        f.surfaceDpr = dpr;
+        f.raster = chart_raster::computeRaster({1000, 4000, 95, 105, {}, 1000, 1, 120, 200, dpr}, {});
+        f.mapping = chart_raster::toMapping(f.raster);
+        for (double left : {0., 5.}) {
+            f.mapping.drawRect.setLeft(left);
+            scene.update();
+            ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+            const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+            const auto body = bodyForFrame(f, 1000, 99, 102);
+            EXPECT_FLOAT_EQ(v[0].x, body.x.lo);
+            EXPECT_FLOAT_EQ(v[2].x, body.x.hi);
+        }
+    }
+}
+
+TEST(UgrCandleCpu, VolumeBarsSelectPartialBucketsAndLiveChangesInTheDrawnWindow) {
+    VolumeCpuScene scene(1000, 1, 40);
+    auto& f = scene.provider.frame;
+    // The committed view is still [1000,4000). The drag draws [5250,8250).
+    f.raster = chart_raster::shiftedRaster(f.raster, -170, 0);
+    f.mapping = chart_raster::toMapping(f.raster);
+    ASSERT_DOUBLE_EQ(f.mapping.viewStartMs, 5250);
+    scene.buffer.applyHistory("BTC-USD", 1000, {{5000, 6000, 99, 103, 98, 102, 2},
+        {7000, 8000, 99, 103, 98, 102, 4}, {8000, 9000, 99, 103, 98, 102, 1},
+        {9000, 10000, 99, 103, 98, 102, 10000}});
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18); // no carry for the covered gap
+    auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_LT(v[0].x, 0);
+    EXPECT_FLOAT_EQ(v[0].y, 178);
+    scene.buffer.applyUpdate("BTC-USD", 1000, {5000, 6000, 99, 103, 98, 102, 8}, 1, false);
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    v = scene.geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[0].y, 156);
+    EXPECT_FLOAT_EQ(v[6].y, 178);
+}
+
+TEST(UgrCandleCpu, VolumeBarsFilterExplicitEquityEndsEvenWhenDraggedBeforeTheStoredView) {
+    VolumeCpuScene scene(1000, 1, 40);
+    scene.volume.setSymbol("EQ:AAPL");
+    auto& f = scene.provider.frame;
+    f.viewportTimeStart = 12000; f.viewportTimeEnd = 15000;
+    scene.buffer.replaceObserved("EQ:AAPL", 1000, {
+        {100, 800, 99, 103, 98, 102, 20000}, {900, 1500, 99, 103, 98, 102, 1},
+        {2100, 2800, 102, 103, 98, 99, 4}, {3100, 3500, 99, 103, 98, 102, 0},
+        {4000, 4900, 99, 103, 98, 102, 10000}});
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 12);
+    const auto* v = scene.geometry()->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[0].y, 189);
+    EXPECT_FLOAT_EQ(v[6].y, 156);
+    scene.buffer.replaceObserved("EQ:AAPL", 1000, {});
+    scene.update();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+}
+
+TEST(UgrCandleCpu, VolumeBarsDropTheVisibleMaximumEvictedByAnOffscreenAppend) {
+    VolumeCpuScene scene(1000, 1, 40);
+    // A complete three-slot ring, with its oldest bar still on screen.
+    scene.buffer.replaceObserved("BTC-USD", 1000, {{1000, 2000, 99, 103, 98, 102, 8},
+        {2000, 3000, 99, 103, 98, 102, 4}, {3000, 4000, 99, 103, 98, 102, 1}});
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    scene.buffer.applyUpdate("BTC-USD", 1000, {5000, 6000, 99, 103, 98, 102, 100}, 1, false);
+    scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 12);
+    EXPECT_FLOAT_EQ(scene.geometry()->vertexDataAsColoredPoint2D()[0].y, 156);
+}
+
+TEST(UgrCandleCpu, VolumeBarsWithdrawOnBufferDeathAndIgnoreRetiredProviders) {
+    VolumeCpuScene scene(1000, 1, 40);
+    auto buffer = std::make_unique<CandleSeriesBuffer>();
+    buffer->applyHistory("BTC-USD", 1000, {{1000, 2000, 99, 103, 98, 102, 2}});
+    scene.volume.setCandleBuffer(buffer.get()); scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 6);
+    buffer.reset(); scene.update();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+    scene.volume.setCandleBuffer(&scene.buffer);
+    auto replacement = std::make_unique<VolumeFrameProvider>();
+    replacement->frame = scene.provider.frame;
+    replacement->frame.raster = chart_raster::shiftedRaster(replacement->frame.raster, -80, 0);
+    replacement->frame.mapping = chart_raster::toMapping(replacement->frame.raster);
+    replacement->publish();
+    scene.volume.setMappingProvider(replacement.get()); scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 12);
+    scene.volume.setMappingProvider(&scene.provider);
+    replacement.reset(); scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    auto active = std::make_unique<VolumeFrameProvider>();
+    active->frame = scene.provider.frame;
+    active->publish();
+    scene.volume.setMappingProvider(active.get()); scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    active.reset(); scene.update();
+    EXPECT_EQ(scene.volume.mappingProvider(), nullptr);
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+}
+
+TEST(UgrCandleCpu, VolumeBarsSurviveHiddenUpdatesAndLateRootDestructionAcrossWindows) {
+    VolumeCpuScene scene(1000, 1, 40);
+    scene.volume.setVisible(false); scene.update();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+    scene.buffer.applyUpdate("BTC-USD", 1000, {1000, 2000, 99, 103, 98, 102, 8}, 1, false);
+    scene.volume.setVisible(true); scene.update();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    EXPECT_FLOAT_EQ(scene.geometry()->vertexDataAsColoredPoint2D()[0].y, 156);
+    auto oldRoot = std::move(scene.root);
+    QQuickWindow other;
+    scene.volume.setParentItem(other.contentItem());
+    scene.update(); other.afterSynchronizing();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    oldRoot.reset();
+    scene.buffer.applyUpdate("BTC-USD", 1000, {1000, 2000, 99, 103, 98, 102, 1}, 2, false);
+    scene.update(); other.afterSynchronizing();
+    ASSERT_EQ(scene.geometry()->vertexCount(), 18);
+    EXPECT_FLOAT_EQ(scene.geometry()->vertexDataAsColoredPoint2D()[0].y, 189);
+    scene.volume.setParentItem(nullptr); scene.update();
+    other.afterSynchronizing();
+    EXPECT_EQ(scene.geometry()->vertexCount(), 0);
+}
+
+TEST(UgrCandleCpu, VolumeBarsFollowTheChartCameraAndCandleBodiesThroughDragAndGlide) {
+    QQuickRenderControl control;
+    QQuickWindow window(&control);
+    UnifiedGridRenderer renderer(window.contentItem());
+    renderer.setSize({640, 320});
+    renderer.setActiveSymbol("BTC-USD");
+    renderer.view()->setTimeframe(minute);
+    renderer.view()->setViewport(epoch + 20 * minute, epoch + 60 * minute, 99'900, 100'300);
+    qint64 clock = 1000;
+    renderer.setZoomClockForTest([&] { return clock; });
+    CandleSeriesBuffer buffer;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (qint64 t = epoch; t < epoch + 80 * minute; t += minute)
+        bars.push_back({t, t + minute, 100'000, 100'200, 99'950, 100'100, 1});
+    buffer.applyHistory("BTC-USD", minute, bars);
+    CandleTickGeometryItem candles;
+    VolumeGeometryItem volume;
+    for (CandlestickOverlayItem* item : std::array<CandlestickOverlayItem*, 2>{&candles, &volume}) {
+        item->setParentItem(&renderer); item->setSize(renderer.size());
+        item->setSymbol("BTC-USD"); item->setTimeframeMs(minute);
+        item->setCandleBuffer(&buffer); item->setMappingProvider(&renderer);
+    }
+    std::unique_ptr<QSGNode> candleRoot, volumeRoot;
+    const auto submit = [&] {
+        control.polishItems(); // Only scheduled GUI work, including the real zoom glide.
+        window.beforeSynchronizing();
+        volumeRoot.reset(volume.updatePaintNode(volumeRoot.release(), nullptr));
+        candleRoot.reset(candles.updatePaintNode(candleRoot.release(), nullptr));
+        renderer.paneRenderSource()->mapping = renderer.currentFrameContext();
+        window.afterSynchronizing();
+        return static_cast<QSGGeometryNode*>(volumeRoot->lastChild())->geometry();
+    };
+    const auto compare = [&] {
+        auto* volumes = submit();
+        auto* bodies = static_cast<QSGGeometryNode*>(candleRoot->childAtIndex(1))->geometry();
+        ASSERT_GT(bodies->vertexCount(), 0);
+        ASSERT_EQ(volumes->vertexCount(), bodies->vertexCount());
+        for (int i = 0; i < bodies->vertexCount(); ++i)
+            EXPECT_FLOAT_EQ(volumes->vertexDataAsColoredPoint2D()[i].x, bodies->vertexDataAsColoredPoint2D()[i].x);
+    };
+    compare();
+    renderer.view()->beginPanAt(320, 160);
+    renderer.view()->updatePanAt(353, 160);
+    compare();
+    EXPECT_TRUE(renderer.currentFrameContext().viewportDragging);
+    renderer.view()->endPanAt();
+    renderer.view()->zoomClicks(1, 280, 160, true, false);
+    clock += 65;
+    compare();
+    EXPECT_FALSE(candle_pixels::axisSnap(renderer.currentFrameContext().raster).x);
+    renderer.setActiveSymbol("ETH-USD"); // the overlay's binding has not caught up
+    EXPECT_EQ(submit()->vertexCount(), 0);
+    renderer.setActiveSymbol({});
+    EXPECT_EQ(submit()->vertexCount(), 0);
+    renderer.setActiveSymbol("BTC-USD");
+    compare();
 }
 
 namespace {
