@@ -363,6 +363,36 @@ TEST_F(FrameProducerTest, FixedMappingPublicationAndSurfaceAnnouncements) {
     EXPECT_TRUE(produce().rasterChanged);
 }
 
+TEST_F(FrameProducerTest, AnnouncesATickReplacingAnEqualPixelIntervalAndACachedTimeframe) {
+    ticks.tick = 0;
+    controller.session().timeframeMs = 1000;
+    controller.viewPtr()->setViewport(0, 10000, 100, 140);
+    inputs = capture();
+    inputs.context.overlays.heatmap = false;
+    const auto before = produce().context.raster;
+    ASSERT_TRUE(before.valid);
+    EXPECT_FALSE(before.tickSupplied);
+    ASSERT_EQ(before.tick, .25);
+    EXPECT_FALSE(produce().rasterChanged);
+    ticks.tick = before.tick;
+    EXPECT_TRUE(produce().rasterChanged);
+    EXPECT_FALSE(produce().rasterChanged);
+    EXPECT_EQ(published.current().raster.topF, before.topF);
+    EXPECT_TRUE(published.current().raster.tickSupplied);
+    EXPECT_EQ(published.current().mapping.tickSize, before.tick);
+    ticks.tick = 0;
+    EXPECT_TRUE(produce().rasterChanged);
+    controller.session().timeframeMs = 60000;
+    controller.viewPtr()->setViewport(0, 600000, 100, 140);
+    inputs = capture();
+    const auto minute = produce();
+    EXPECT_FALSE(minute.context.raster.tickSupplied);
+    EXPECT_EQ(minute.context.raster.colPxF, before.colPxF);
+    EXPECT_EQ(minute.context.raster.tick, before.tick);
+    EXPECT_TRUE(minute.rasterChanged);
+    EXPECT_FALSE(produce().rasterChanged);
+}
+
 TEST_F(FrameProducerTest, ContinuousDragChoosesTickBeforeRasterAlsoWithTheHeatmapHidden) {
     controller.viewPtr()->handlePanStart({0, 0});
     controller.viewPtr()->handlePanMove({2.75, -1.25});

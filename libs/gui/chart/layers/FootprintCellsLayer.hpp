@@ -77,8 +77,9 @@ private:
     std::vector<Number> numbers_;
     ChartTextRule labelRule_;
     ChartTextFit fit_;
-    int64_t fitTimeframeMs_ = 0;                   // the decision belongs to this timeframe, tick
-    double fitTick_ = 0;                           // and scope generation (symbol)
+    int64_t fitTimeframeMs_ = 0;
+    double fitRowPrice_ = 0;
+    bool fitTickSupplied_ = true;
     uint64_t fitGeneration_ = 0;
     std::array<QRectF, FlowSnapshot::kMaxBars> cards_{};
     size_t cardCount_ = 0;

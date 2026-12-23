@@ -2,6 +2,7 @@
 #include "chart/core/ChartViewController.hpp"
 #include "chart/core/FootprintLod.hpp"
 #include "chart/core/PublishedFrame.hpp"
+#include "chart/feeds/FlowNativeRows.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 #include "datasources/IGridDataSource.hpp"
 #include "render/GridViewState.hpp"
@@ -24,16 +25,45 @@ using FlatRows = std::array<FlowCell, std::numeric_limits<RowOffset>::max() + 1>
 enum class Added { Yes, Invalid, Oversized, Full };
 struct VisibleTime { double start, end; };
 VisibleTime visibleTime(const MappingFrameContext& frame) {
-    if (frame.viewportValid && frame.viewportTimeEnd > frame.viewportTimeStart)
+    // During a drag the stored window can be entirely outside the native rows being drawn.
+    const bool nativeDrag = !frame.raster.tickSupplied && frame.viewportDragging;
+    if (!nativeDrag && frame.viewportValid && frame.viewportTimeEnd > frame.viewportTimeStart)
         return {double(frame.viewportTimeStart), double(frame.viewportTimeEnd)};
     return {frame.raster.drawnStartMs, frame.raster.drawnEndMs};
 }
 bool barTouches(const sentinel::flow::FlowBar& bar, VisibleTime visible) {
     return double(bar.startMs) < visible.end && double(bar.startMs) + bar.timeframeMs > visible.start;
 }
+// Reset the publication without clearing the fixed-capacity arrays.
+void resetSnapshot(FlowSnapshot& out, const MappingFrameContext& frame) {
+    const auto& cam = frame.raster;
+    out.valid = false; out.windowState = FlowSnapshot::WindowState::Loading;
+    out.barCount = 0; out.cellCount = 0; out.visibleBarCount = 0; out.maxRowVolume = 0;
+    out.skippedBars = 0; out.truncatedBars = 0; out.bandRows = 1;
+    out.tick = cam.tick; out.tickSupplied = cam.tickSupplied; out.timeframeMs = frame.activeTimeframeMs;
+    out.nativePrice = 0;
+    out.fromMs = out.windowFromMs = cam.drawnStartMs; out.toMs = out.windowToMs = cam.drawnEndMs;
+    out.low = out.windowLow = cam.drawnMinPrice; out.high = out.windowHigh = cam.drawnMaxPrice;
+}
 bool unresolved(const FlowSeriesBuffer::Range& range) {
     using Status = SentinelStreamClient::FlowStatus;
     return range.status == Status::Building || (range.status == Status::Partial && !range.sealed);
+}
+int prepareNativeRows(FlatRows& rows, const sentinel::flow::FlowBar& bar, FootprintStep step) {
+    if (bar.rows.size() > UINT16_MAX) return -2;
+    const auto native = FlowNativeRows::read(bar);
+    const auto multiple = native.step.multipleOf(step);
+    // A finer bar in the margin may still fit exactly into the visible grid.
+    const auto divisor = multiple ? 1 : step.multipleOf(native.step);
+    const auto span = std::max<int64_t>(1, multiple);
+    if (!divisor || native.extent > FlowNativeRows::kMaxRow / span) return -1;
+    int count = 0;
+    for (const auto& row : bar.rows) {
+        const auto index = bar.lowRow + row.offset;
+        const auto start = divisor == 1 ? index * span : index / divisor - (index % divisor < 0);
+        rows[size_t(count++)] = {start, span, row.bidVol, row.askVol};
+    }
+    return count;
 }
 int prepareRows(FlatRows& rows, const sentinel::flow::FlowBar& bar, double tick) {
     if (bar.baseScale <= 0 || !grid(bar.nativeTick, tick)) return -1;
@@ -74,10 +104,10 @@ bool inPrice(const FlowCell& row, double tick, double low, double high) {
     return (double(row.row) + row.span) * tick > low && double(row.row) * tick < high;
 }
 Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& rows,
-             const chart_raster::RasterCamera& cam, int64_t band, VisibleTime visible) {
-    int count = prepareRows(rows, bar, out.tick);
+             const chart_raster::RasterCamera& cam, FootprintStep native, VisibleTime visible) {
+    int count = out.tickSupplied ? prepareRows(rows, bar, out.tick) : prepareNativeRows(rows, bar, native);
     if (count == -2) return Added::Oversized;
-    if (count >= 0) bandRows(rows, count, band);
+    if (count >= 0) bandRows(rows, count, out.bandRows);
     if (count < 0 || (count = mergeRows(rows, count)) < 0) return Added::Invalid;
     FlowColumn column{bar.startMs, bar.baseScale, bar.sellVol, bar.buyVol, bar.delta, 0, out.cellCount, 0};
     if (count) { column.lowRow = rows[0].row; column.highRow = rows[size_t(count - 1)].row + rows[size_t(count - 1)].span; }
@@ -85,7 +115,7 @@ Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& ro
         const auto& cell = rows[size_t(i)];
         column.maxSideVol = std::max({column.maxSideVol, cell.bidVol, cell.askVol});
         column.maxRowVol = std::max(column.maxRowVol, cell.bidVol + cell.askVol);
-        if (inPrice(cell, out.tick, out.low, out.high)) ++column.cellCount;
+        if (inPrice(cell, out.rowPrice(), out.low, out.high)) ++column.cellCount;
     }
     if (out.barCount == FlowSnapshot::kMaxBars || out.cellCount + column.cellCount > FlowSnapshot::kMaxCells)
         return Added::Full;
@@ -93,9 +123,9 @@ Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& ro
     const bool visibleBar = barTouches(bar, visible);
     for (int i = 0; i < count; ++i) {
         const auto& cell = rows[size_t(i)];
-        if (!inPrice(cell, out.tick, out.low, out.high)) continue;
+        if (!inPrice(cell, out.rowPrice(), out.low, out.high)) continue;
         out.cells[size_t(out.cellCount++)] = cell;
-        if (visibleBar && inPrice(cell, out.tick, cam.drawnMinPrice, cam.drawnMaxPrice))
+        if (visibleBar && inPrice(cell, out.rowPrice(), cam.drawnMinPrice, cam.drawnMaxPrice))
             out.maxRowVolume = std::max(out.maxRowVolume, double(cell.bidVol + cell.askVol) / bar.baseScale);
     }
     return Added::Yes;
@@ -111,36 +141,53 @@ struct Budget { int64_t band = 1; double padMs = 0, padPrice = 0; };
 // shrinks to fit. Every count comes from device pixels (never subtracted world bounds),
 // so a pan cannot change it.
 // Overscan is at most one view each side.
-Budget budget(const chart_raster::RasterCamera& cam, int64_t timeframeMs, double width, double height,
+Budget budget(const chart_raster::RasterCamera& cam, const FlowSnapshot& out, double width, double height,
               FootprintStage stage, int64_t previous) {
-    const double columns = double(cam.widthDev) / cam.colPxF, rowsShown = double(cam.heightDev) / cam.rowPxF;
+    const double price = out.rowPrice();
+    const double px = out.tickSupplied ? cam.rowPxF : cam.pxPerPrice() * price;
+    if (!(px > 0) || !std::isfinite(px)) return {};
+    const double columns = double(cam.widthDev) / cam.colPxF, rowsShown = double(cam.heightDev) / px;
     const int64_t bars = footprintSpanCount(columns), rows = footprintSpanCount(rowsShown);
     Budget plan;
-    plan.band = std::max(footprintBandRows(cam.rowPxF / cam.dpr, stage, previous),
+    plan.band = std::max(footprintBandRows(px / cam.dpr, stage, previous),
                          footprintBudgetBandRows(bars, rows, FlowSnapshot::kMaxCells, previous));
     const double perBar = double(std::max<int64_t>(1, FlowSnapshot::kMaxCells / bars - 1));
-    plan.padPrice = std::clamp((perBar * double(plan.band) - double(rows)) * 0.5, 0.0, height / cam.tick) * cam.tick;
-    plan.padMs = std::clamp((FlowSnapshot::kMaxBars - 2 - columns) * 0.5 * double(timeframeMs), 0.0, width);
+    plan.padPrice = std::clamp((perBar * double(plan.band) - double(rows)) * 0.5, 0.0, height / price) * price;
+    plan.padMs = std::clamp((FlowSnapshot::kMaxBars - 2 - columns) * 0.5 * double(out.timeframeMs), 0.0, width);
     return plan;
 }
 Added visit(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& rows,
-            const chart_raster::RasterCamera& cam, int64_t band, VisibleTime visible) {
+            const chart_raster::RasterCamera& cam, FootprintStep native, VisibleTime visible) {
     if (barTouches(bar, visible)) ++out.visibleBarCount;
-    const auto result = bar.timeframeMs == out.timeframeMs ? addBar(out, bar, rows, cam, band, visible) : Added::Invalid;
+    const auto result = bar.timeframeMs == out.timeframeMs ? addBar(out, bar, rows, cam, native, visible) : Added::Invalid;
     if (result == Added::Invalid) ++out.skippedBars;
     if (result == Added::Oversized || result == Added::Full) ++out.truncatedBars;
     return result;
 }
 int64_t barKey(double ms) { return int64_t(std::clamp(ms, -9e15, 9e15)); }
+auto drawnBars(const FlowSeriesBuffer::Series& series, const chart_raster::RasterCamera& cam, double tf) {
+    const auto first = barKey(std::floor(cam.drawnStartMs - tf)), end = barKey(std::ceil(cam.drawnEndMs));
+    const auto hi = series.bars.lower_bound(end);
+    return std::pair{first < end ? series.bars.upper_bound(first) : hi, hi};
+}
+FootprintStep visibleStep(const FlowSeriesBuffer::Series& series, const MappingFrameContext& frame, VisibleTime visible) {
+    FlowNativeRows grid;
+    auto [it, end] = drawnBars(series, frame.raster, double(frame.activeTimeframeMs));
+    for (; it != end; ++it) {
+        const auto& bar = it->second.bar;
+        if (bar.timeframeMs == frame.activeTimeframeMs && barTouches(bar, visible))
+            grid.include(FlowNativeRows::read(bar));
+    }
+    return grid.step;
+}
 // Visible bars newest first, so a full snapshot trims the far past and never the live
 // edge; then overscan outward from the nearer view edge. No candidate allocation.
 void collect(FlowSnapshot& out, const FlowSeriesBuffer::Series& series, FlatRows& rows,
-             const chart_raster::RasterCamera& cam, int64_t band, VisibleTime visible) {
+             const chart_raster::RasterCamera& cam, FootprintStep native, VisibleTime visible) {
     const double tf = double(out.timeframeMs);
-    const auto lo = series.bars.upper_bound(barKey(std::floor(cam.drawnStartMs - tf)));
-    const auto hi = series.bars.lower_bound(barKey(std::ceil(cam.drawnEndMs)));
+    const auto [lo, hi] = drawnBars(series, cam, tf);
     for (auto it = hi; it != lo;)
-        if (visit(out, (--it)->second.bar, rows, cam, band, visible) == Added::Full) return;
+        if (visit(out, (--it)->second.bar, rows, cam, native, visible) == Added::Full) return;
     auto left = lo, right = hi;
     for (;;) {
         const bool leftOk = left != series.bars.begin() && double(std::prev(left)->first) + tf > out.fromMs;
@@ -149,7 +196,7 @@ void collect(FlowSnapshot& out, const FlowSeriesBuffer::Series& series, FlatRows
         const bool takeLeft = leftOk && (!rightOk ||
             cam.drawnStartMs - tf - double(std::prev(left)->first) <= double(right->first) - cam.drawnEndMs);
         const auto& bar = takeLeft ? (--left)->second.bar : (right++)->second.bar;
-        if (visit(out, bar, rows, cam, band, visible) == Added::Full) return;
+        if (visit(out, bar, rows, cam, native, visible) == Added::Full) return;
     }
 }
 } // namespace
@@ -157,15 +204,17 @@ FlowMailbox::FlowMailbox(FootprintCoverage* coverage) : coverage_(coverage), bac
 bool FlowMailbox::post() {
     bool changed = false;
     if (coverage_) {
-        changed = coverage_->tick != back_->tick || coverage_->timeframeMs != back_->timeframeMs;
+        changed = coverage_->tick != back_->tick || coverage_->tickSupplied != back_->tickSupplied ||
+            coverage_->timeframeMs != back_->timeframeMs;
         const int oldCount = coverage_->barCount;
         coverage_->barCount = 0;
-        coverage_->tick = back_->tick; coverage_->timeframeMs = back_->timeframeMs;
+        coverage_->tick = back_->tick; coverage_->tickSupplied = back_->tickSupplied;
+        coverage_->timeframeMs = back_->timeframeMs;
         if (back_->valid) for (int i = 0; i < back_->barCount; ++i) {
             const auto& bar = back_->bars[size_t(i)];
             if (bar.cellCount) {
                 const FootprintCoverage::Bar next{double(bar.startMs), double(bar.startMs) + back_->timeframeMs,
-                    bar.lowRow * back_->tick, bar.highRow * back_->tick};
+                    bar.lowRow * back_->rowPrice(), bar.highRow * back_->rowPrice()};
                 auto& previous = coverage_->bars[size_t(coverage_->barCount++)];
                 changed = changed || previous != next;
                 previous = next;
@@ -229,7 +278,7 @@ void FlowFeed::selectSymbol() {
     if (symbol == symbol_) return;
     symbol_ = symbol;
     ++scopeGeneration_;
-    band_ = 0; // band hysteresis belongs to the old symbol's view
+    band_ = {};
     buffer_.clear();
     withdraw();
 }
@@ -240,8 +289,8 @@ void FlowFeed::post() {
 }
 void FlowFeed::withdraw() {
     auto& out = mailbox_.back();
-    out.valid = false; out.windowState = FlowSnapshot::WindowState::Loading;
-    out.barCount = 0; out.cellCount = 0; out.visibleBarCount = 0; out.serial = ++serial_;
+    resetSnapshot(out, {});
+    out.serial = ++serial_;
     out.scopeGeneration = scopeGeneration_;
     post();
 }
@@ -283,22 +332,26 @@ bool FlowFeed::bin(FlowSnapshot& out, const FlowSeriesBuffer::Series& series, co
 }
 bool FlowFeed::bin(FlowSnapshot& out, const FlowSeriesBuffer::Series& series, const MappingFrameContext& frame,
                    FootprintStage stage, int64_t previousBand) {
+    return binRows(out, series, frame, stage, {previousBand});
+}
+bool FlowFeed::binRows(FlowSnapshot& out, const FlowSeriesBuffer::Series& series, const MappingFrameContext& frame,
+                       FootprintStage stage, BandHistory previous) {
     const auto& cam = frame.raster;
-    out.valid = false; out.windowState = FlowSnapshot::WindowState::Loading;
-    out.barCount = 0; out.cellCount = 0; out.visibleBarCount = 0; out.maxRowVolume = 0;
-    out.skippedBars = 0; out.truncatedBars = 0; out.bandRows = 1;
-    out.tick = cam.tick; out.timeframeMs = frame.activeTimeframeMs;
-    out.windowFromMs = cam.drawnStartMs; out.windowToMs = cam.drawnEndMs;
-    out.windowLow = cam.drawnMinPrice; out.windowHigh = cam.drawnMaxPrice;
+    resetSnapshot(out, frame);
     const double width = cam.drawnEndMs - cam.drawnStartMs, height = cam.drawnMaxPrice - cam.drawnMinPrice;
     if (!validWindow(out, cam, width, height)) return false;
-    const auto plan = budget(cam, out.timeframeMs, width, height, stage, previousBand);
+    const auto visible = visibleTime(frame);
+    const auto native = cam.tickSupplied ? FootprintStep{} : visibleStep(series, frame, visible);
+    out.nativePrice = native.price();
+    if (previous.timeframeMs && (previous.timeframeMs != out.timeframeMs ||
+        previous.tickSupplied != out.tickSupplied || previous.price != out.rowPrice())) previous.rows = 0;
+    const auto plan = budget(cam, out, width, height, stage, previous.rows);
     out.bandRows = plan.band;
     out.fromMs = cam.drawnStartMs - plan.padMs; out.toMs = cam.drawnEndMs + plan.padMs;
     out.low = cam.drawnMinPrice - plan.padPrice; out.high = cam.drawnMaxPrice + plan.padPrice;
     // Reused on the GUI thread; fixed storage also bounds malformed/oversized bars.
     thread_local FlatRows rows;
-    collect(out, series, rows, cam, plan.band, visibleTime(frame));
+    collect(out, series, rows, cam, native, visible);
     std::sort(out.bars.begin(), out.bars.begin() + out.barCount,
               [](const auto& a, const auto& b) { return a.startMs < b.startMs; });
     out.valid = true;
@@ -345,6 +398,7 @@ uint64_t FlowFeed::contentSignature(const FlowSnapshot& out) {
     uint64_t signature = FeedTiming::mix(FeedTiming::mix(0, out.barCount), out.cellCount);
     signature = FeedTiming::mix(FeedTiming::mix(signature, int64_t(out.windowState)), out.bandRows);
     signature = FeedTiming::mixValue(FeedTiming::mixValue(signature, out.tick), out.maxRowVolume);
+    signature = FeedTiming::mixValue(FeedTiming::mix(signature, out.tickSupplied), out.nativePrice);
     signature = FeedTiming::mixValue(FeedTiming::mixValue(signature, out.low), out.high);
     signature = FeedTiming::mix(FeedTiming::mix(signature, out.valid), out.visibleBarCount);
     for (int i = 0; i < out.barCount; ++i) {
@@ -386,17 +440,17 @@ void FlowFeed::publishRows() {
     const auto frame = ports_.frame ? ports_.frame() : MappingFrameContext{};
     if (!visible(frame)) return;
     auto& out = mailbox_.back();
-    out.valid = false; out.barCount = 0; out.cellCount = 0; out.visibleBarCount = 0;
-    out.skippedBars = 0; out.truncatedBars = 0; out.serial = ++serial_;
+    out.serial = ++serial_;
     out.scopeGeneration = scopeGeneration_;
     const auto* series = buffer_.series(symbol_, frame.activeTimeframeMs);
     // Numbers off caps the stage at Cells, as the layer does, so bands stay at the Cells height.
     const auto stage = !numbers_ && lod_ == FootprintStage::Numbers ? FootprintStage::Cells : lod_;
-    if (frame.activeTimeframeMs != bandTimeframeMs_) { band_ = 0; bandTimeframeMs_ = frame.activeTimeframeMs; }
-    if (series && bin(out, *series, frame, stage, band_)) {
-        band_ = out.bandRows;
+    if (!series) resetSnapshot(out, frame);
+    else if (binRows(out, *series, frame, stage, band_)) {
+        band_ = {out.bandRows, out.timeframeMs, out.rowPrice(), out.tickSupplied};
         out.windowState = windowState(*series, frame);
     }
+    if (!out.valid) band_ = {};
     reportTiming(out, series);
     report(out);
     post();

@@ -16,7 +16,7 @@ class ChartViewController;
 class LayerVisibility;
 struct FootprintPresentation;
 struct FlowCell {
-    int64_t row = 0, span = 1; // [row, row + span) drawn ticks; coarse native bins stay intact
+    int64_t row = 0, span = 1; // [row, row + span) on the snapshot's grid; coarse native bins stay intact
     int64_t bidVol = 0, askVol = 0;
 };
 struct FlowColumn {
@@ -37,10 +37,18 @@ struct FlowSnapshot {
     WindowState windowState = WindowState::Loading;
     int64_t timeframeMs = 0;
     double tick = 0, fromMs = 0, toMs = 0, low = 0, high = 0, maxRowVolume = 0;
+    // tick always identifies the camera. A one-pixel fallback cannot price data rows.
+    bool tickSupplied = true;
+    double nativePrice = 0;
+    double rowPrice() const { return tickSupplied ? tick : nativePrice; }
+    double midPrice(const FlowCell& cell) const { return (double(cell.row) + cell.span * .5) * rowPrice(); }
+    bool matches(const chart_raster::RasterCamera& cam, int64_t tf) const {
+        return valid && tick == cam.tick && tickSupplied == cam.tickSupplied && timeframeMs == tf;
+    }
     double windowFromMs = 0, windowToMs = 0, windowLow = 0, windowHigh = 0;
     int barCount = 0, cellCount = 0, visibleBarCount = 0;
     int skippedBars = 0, truncatedBars = 0;
-    int64_t bandRows = 1; // drawn rows per band in this snapshot
+    int64_t bandRows = 1; // price rows per band in this snapshot
     std::array<FlowColumn, kMaxBars> bars{};
     std::array<FlowCell, kMaxCells> cells{};
 };
@@ -83,6 +91,13 @@ public:
     // flow.timing: a hash of every published column and cell field (probe only).
     static uint64_t contentSignature(const FlowSnapshot&);
 private:
+    struct BandHistory {
+        int64_t rows = 0, timeframeMs = 0;
+        double price = 0;
+        bool tickSupplied = true;
+    };
+    static bool binRows(FlowSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&,
+                        FootprintStage, BandHistory);
     void selectSymbol();
     void withdraw();
     void post();
@@ -99,8 +114,7 @@ private:
     uint64_t serial_ = 0, scopeGeneration_ = 0;
     bool enabled_ = false;
     FootprintStage lod_ = FootprintStage::Hidden;
-    int64_t band_ = 0; // band factor history, cleared on a symbol or timeframe change
-    int64_t bandTimeframeMs_ = 0;
+    BandHistory band_;
     bool numbers_ = true, spine_ = true;
     FeedTiming timing_;
 };

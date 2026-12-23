@@ -43,7 +43,9 @@ void FrameProducer::computeGpuFrameMapping(const FrameInputs& inputs, ITickAutho
     ticks.noteRaster(cam.rowPx, cam.colPx, priceSpan > 0 ? double(cam.heightDev) * cam.tick / priceSpan : 0.0);
     // Announce rest rungs and the whole/continuous representation, not motion or
     // per-frame fractional scale changes (those travel with the viewport mapping).
-    const RasterSurface surface{{cam.rowPx, cam.colPx, cam.free}, cam.dpr, cam.tick, cam.widthDev, cam.heightDev};
+    // Cached bars need rebinning even if the tick or timeframe changed at identical pixel rungs.
+    const RasterSurface surface{{cam.rowPx, cam.colPx, cam.free}, cam.dpr, cam.tick, cam.tfMs,
+                                cam.widthDev, cam.heightDev, cam.tickSupplied};
     if (surface != announced_) {
         announced_ = surface;
         frame_.rasterChanged = true;

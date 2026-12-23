@@ -88,7 +88,8 @@ RasterCamera computeRaster(const RasterInputs &in, RasterStep previous) {
         !std::isfinite(in.maxPrice) || cam.widthDev <= 0 || cam.heightDev <= 0)
         return cam;
     // Before a tick is drawn the rows are one device pixel tall (the mapping stays valid).
-    const double tick = std::isfinite(in.tick) && in.tick > 0 ? in.tick : priceSpan / double(cam.heightDev);
+    cam.tickSupplied = std::isfinite(in.tick) && in.tick > 0;
+    const double tick = cam.tickSupplied ? in.tick : priceSpan / double(cam.heightDev);
     cam.tick = tick;
     const double rRow = double(cam.heightDev) * tick / priceSpan;
     cam.storedRowPx = rRow;

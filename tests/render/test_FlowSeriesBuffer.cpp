@@ -424,6 +424,41 @@ TEST_F(FlowDataSourceTest, ColdSecondReplayRejectsPreviousSelectionAndDuplicateP
     client().flowBarsReceived(stale); settle();
     EXPECT_EQ(source.flowBuffer().series(1000)->bars.at(T).bar.delta,1);
 }
+TEST_F(FlowDataSourceTest, FreshSecondHistoryRebinsWithoutAnyHeatmapPresetOrAnotherDelivery) {
+    ready(); now(T + H); select("BTC-USD", 1000, T, T + 9000);
+    MappingFrameContext frame;
+    frame.activeTimeframeMs = 1000;
+    chart_raster::RasterInputs in{T, T + 9000, 85, 119, {}, 1000, 0, 1053, 675};
+    frame.raster = chart_raster::computeRaster(in, {});
+    chart::FlowMailbox mailbox;
+    chart::FlowFeed feed(mailbox);
+    feed.setPorts({[&] { return frame; }, [] { return QString("BTC-USD"); }, [] {}});
+    feed.bindSource(source);
+    feed.setEnabled(true);
+    auto current = std::make_unique<chart::FlowSnapshot>();
+    feed.publishRows();
+    ASSERT_TRUE(mailbox.take(current));
+    EXPECT_EQ(current->cellCount, 0);
+    EXPECT_EQ(current->windowState, chart::FlowSnapshot::WindowState::Loading);
+    secondPage();
+    for (double tick : {0., 2., 0.}) {
+        in.tick = tick;
+        frame.raster = chart_raster::computeRaster(in, {});
+        feed.onFrameChanged();
+        feed.publishRows();
+        ASSERT_TRUE(mailbox.take(current));
+        ASSERT_TRUE(current->valid);
+        EXPECT_EQ(current->tick, frame.raster.tick);
+        EXPECT_EQ(current->tickSupplied, tick > 0);
+        EXPECT_EQ(current->rowPrice(), tick > 0 ? tick : 1);
+        EXPECT_EQ(current->visibleBarCount, 9);
+        EXPECT_EQ(current->skippedBars, 0);
+        EXPECT_EQ(current->truncatedBars, 0);
+        ASSERT_GE(current->cellCount, 9);
+        EXPECT_EQ(current->cells[0].row, tick > 0 ? 50 : 100);
+        EXPECT_EQ(current->cells[0].askVol, 1);
+    }
+}
 TEST_F(FlowDataSourceTest, WireLiveBarReachesFootprintBinning) {
     ready(); select(); available("BTC-USD",0);
     const auto bytes=f::encodeFlowBar(candle(T,M,7));
