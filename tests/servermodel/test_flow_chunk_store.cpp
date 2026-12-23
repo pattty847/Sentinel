@@ -774,6 +774,90 @@ TEST_F(ChunkStoreTest, GrowingTailReusesUnpublishedBoundsAcrossEachTimedRefresh)
     EXPECT_EQ(bounds, firstBounds);
     EXPECT_EQ(published, firstPublished);
 }
+#if defined(__APPLE__) || defined(__linux__)
+TEST_F(ChunkStoreTest, RestartReusesVerifiedLocatorsAcrossSlowPriorityRefreshes) {
+    fixture(6);
+    constexpr auto forming = Epoch + 6 * Day;
+    Journal live(raw);
+    live.heartbeat(6 * Day + Hour + 15000); live.writer.flush();
+    auto sc = sourceOptions(); sc.symbols = {"BTC-USD"};
+    {
+        FlowStore source(sc); FlowChunkStore published(source, options());
+        ASSERT_EQ(published.runPass().failed, 0u);
+        ASSERT_TRUE(day(published).sections[25].sealed);
+    }
+
+    FlowStore source(sc);
+    auto o = options();
+    auto tick = std::chrono::steady_clock::time_point{};
+    source.setLiveRetentionFloor("BTC-USD", forming);
+    size_t historical = 0, refreshes = 0;
+    std::vector<size_t> checkpoints;
+    std::map<int64_t, size_t> pairs, cursors;
+    o.schedulerNow = [&] { return tick; };
+    o.afterArchiveRefreshForTest = [&] { ++refreshes; };
+    o.afterBoundaryPairForTest = [&](int64_t hour) { ++pairs[hour]; };
+    o.afterLocateForTest = [&](int64_t hour) { EXPECT_FALSE(hour >= Epoch && hour < forming); };
+    o.afterBoundsHourForTest = o.afterReplayHourForTest = [&](const auto&, int64_t hour) {
+        EXPECT_FALSE(hour >= Epoch && hour < forming);
+    };
+    o.afterCursorProbeForTest = [&](int64_t hour) { ++cursors[hour]; };
+    o.afterBoundsForTest = [&](const auto&) { checkpoints.push_back(historical); };
+    o.beforeDayLoadForTest = [&](int64_t day) {
+        if (checkpoints.empty()) return; // initialization
+        if (day == forming) {
+            tick += std::chrono::seconds(35);
+        } else if (day >= Epoch && day < forming) {
+            if (!historical) EXPECT_EQ(refreshes, 1u);
+            ++historical;
+            tick += std::chrono::seconds(15);
+            const auto receiveHour = historical < 4 ? Hour : 2 * Hour;
+            live.heartbeat(6 * Day + receiveHour + 15000 + 1000 * historical); live.writer.flush();
+        }
+    };
+    FlowChunkStore restarted(source, o);
+    const auto result = restarted.runPass();
+    ASSERT_EQ(result.failed, 0u);
+    EXPECT_TRUE(restarted.read(Id, Minute, forming + Hour));
+    EXPECT_EQ(historical, 6u);
+    EXPECT_EQ(checkpoints, (std::vector<size_t>{0, 2, 4, 6}));
+    for (auto hour = Epoch; hour < forming; hour += Hour) {
+        SCOPED_TRACE(hour);
+        EXPECT_EQ(pairs[hour], 1u);
+        EXPECT_EQ(cursors[hour], 1u);
+    }
+    EXPECT_NE(metrics.render().find("sentinel_flow_chunk_pending_days{instrument=\"coinbase:BTC-USD\"} 0\n"), std::string::npos);
+}
+
+TEST_F(ChunkStoreTest, RestoredSealIsRecheckedAfterSameStatReplacementBeforeDayLoad) {
+    fixture(2);
+    auto sc = sourceOptions(); sc.symbols = {"BTC-USD"};
+    FlowStore source(sc);
+    { FlowChunkStore first(source, options()); ASSERT_EQ(first.runPass().failed, 0u); }
+    const auto path = raw / "BTC-USD" / "2027" / "01" / "02" / "00.rawl2";
+    const auto modified = fs::last_write_time(path);
+    const auto replacement = base / "replacement";
+    fs::copy_file(path, replacement);
+    fs::last_write_time(replacement, modified);
+    auto o = options();
+    const auto hour = Epoch + 23 * Hour;
+    size_t checks = 0;
+    bool replaced = false;
+    o.afterBoundaryPairForTest = [&](int64_t h) { if (h == hour) ++checks; };
+    o.afterLocateForTest = [&](int64_t h) { if (h == hour) ++checks; };
+    o.afterBoundsForTest = [&](const auto&) {
+        ASSERT_EQ(checks, 1u);
+        fs::rename(replacement, path);
+        replaced = true;
+    };
+    FlowChunkStore restarted(source, o);
+    ASSERT_EQ(restarted.runPass().failed, 0u);
+    EXPECT_TRUE(replaced);
+    EXPECT_EQ(checks, 2u);
+    EXPECT_TRUE(restarted.read(Id, Minute, hour));
+}
+#endif
+
 TEST_F(ChunkStoreTest, NewSealFencesOnlyHoursWhoseEvidenceChangedBeforePublication) {
     Journal live(raw); live.snapshot(0);
     for (int t = 0; t < 3; ++t) {
@@ -960,12 +1044,14 @@ TEST_F(ChunkStoreTest, FormingDayRunsBeforeBackfillAndBetweenOlderDays) {
     bool advanced = false, checked = false;
     o.afterDayForTest = [&](int64_t day) {
         order.push_back(day);
-        if (day == Epoch + 2 * Day && !advanced) {
+        // The six-hour live floor also covers the preceding day at 01:00.
+        // Advance the clock during the first genuinely historical build.
+        if (day == Epoch + Day && !advanced) {
             advanced = true;
             forming.heartbeat(3 * Day + 2 * Hour + 15000); forming.close();
             tick += std::chrono::seconds(31);
         }
-        if (day == Epoch + Day) {
+        if (day == Epoch) {
             checked = true;
             EXPECT_TRUE(active->read(Id, Minute, Epoch + 3 * Day + Hour));
         }
@@ -1067,7 +1153,7 @@ TEST_F(ChunkStoreTest, RotationReusesOnlyCursorsProbedInThisStore) {
         ++loads;
         if (std::exchange(armed, false)) cancel.request_stop();
     };
-    o.afterCursorRecordForTest = [&] { ++probes; };
+    o.afterCursorProbeForTest = [&](int64_t) { ++probes; };
     o.afterLocateForTest = [&](int64_t hour) { located.push_back(hour); };
     FlowChunkStore store(source, o); ASSERT_EQ(store.runPass().built, 24u);
     const auto file = store.filePath(Id, Epoch), loc = fs::path(file.string() + ".loc");
@@ -1111,7 +1197,8 @@ TEST_F(ChunkStoreTest, RotationReusesOnlyCursorsProbedInThisStore) {
     editLocator(loc, [](auto &json) { json["hours"][5]["cursor"]["record"] = UINT32_MAX; });
     FlowChunkStore repaired(source, o);
     ASSERT_EQ(repaired.runPass().failed, 0u);
-    EXPECT_EQ(probes, 24u); EXPECT_EQ(located, std::vector<int64_t>{Epoch + 5 * Hour});
+    // The corrupt cursor fails its prepass probe and is checked again after relocation.
+    EXPECT_EQ(probes, 25u); EXPECT_EQ(located, std::vector<int64_t>{Epoch + 5 * Hour});
     EXPECT_EQ(readBytes(loc), locator); EXPECT_EQ(readBytes(file), bytes);
     journal.close();
 }
@@ -1380,8 +1467,8 @@ TEST_F(ChunkStoreTest, PriorityRefreshIsRateLimitedToThirtySeconds) {
     FlowChunkStore store(source, o); ASSERT_EQ(store.runPass().failed, 0u);
     EXPECT_EQ(builtDays, 7u); // six journal days plus the prior-day receive tail
     // One initial inventory, one post-build inventory per day, and one
-    // priority refresh when the injected clock first reaches 30 seconds.
-    EXPECT_EQ(refreshed, 1u + builtDays + 2u);
+    // priority refresh after 30 seconds of historical work.
+    EXPECT_EQ(refreshed, 1u + builtDays + 1u);
 }
 TEST_F(ChunkStoreTest, LocatorRejectsChangedDayFileBinding) {
     fixture(); FlowStore source(sourceOptions());

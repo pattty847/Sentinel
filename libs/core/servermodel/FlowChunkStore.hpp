@@ -44,6 +44,8 @@ public:
         std::function<void(int64_t, const SourceCheck &)> afterLocatedForTest;
         std::function<void()> beforeReadInvalidationForTest;
         std::function<void()> afterCursorRecordForTest;
+        std::function<void(int64_t)> afterCursorProbeForTest;
+        std::function<void(int64_t)> afterBoundaryPairForTest;
         std::function<void()> afterArchiveRefreshForTest;
         std::function<std::chrono::steady_clock::time_point()> schedulerNow = [] {
             return std::chrono::steady_clock::now();
@@ -74,6 +76,9 @@ public:
         struct CursorWitness;
         std::shared_ptr<const CursorWitness> witness{}; // from a real first-record read, never a locator
         uint64_t seal = 0; // RAW prefix plus the exact admission dependencies
+        // Process-local proof between a restart prepass and the day check. Never serialized.
+        struct RestoredBoundaries;
+        std::shared_ptr<const RestoredBoundaries> restored{};
     };
     struct HourResult {
         std::optional<SourceCheck> source;
