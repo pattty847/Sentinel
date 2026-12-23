@@ -6213,15 +6213,31 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     renderer.setParentItem(window.contentItem());
     // The GUI can read a pending publication before the render thread has
     // taken it. A quiet chart may have no more trades or camera changes.
-    const auto syncAfterControls = [&] {
-        controls.syncNow();
+    const auto draw = [&] {
         renderer.sync();
         emit window.afterSynchronizing();
         QCoreApplication::sendPostedEvents(&controls, QEvent::MetaCall);
     };
+    const auto syncAfterControls = [&] { controls.syncNow(); draw(); };
+    // Move price without changing the row interval or candle coverage. The
+    // header reads before the feed timer fires, then the window draws twice.
+    // No trade, menu open or second controls sync should be needed.
+    const auto movePrice = [&](double low) {
+        const auto revision = renderer.footprintPresentation()->coverage.revision;
+        renderer.view()->setViewport(100000, 102000, low, low + 20);
+        draw();
+        controls.syncNow();
+        ASSERT_TRUE(header.footprintMenuTip().contains("Waiting"));
+        draw();
+        draw();
+        ASSERT_TRUE(QTest::qWaitFor([&] { draw(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
+        EXPECT_EQ(renderer.footprintPresentation()->coverage.revision, revision);
+        EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
+    };
     ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.canLock(); }, kHangMs))
         << qPrintable(port.footprintRows().reason());
     EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
+    ASSERT_NO_FATAL_FAILURE(movePrice(91));
     const auto shown = port.footprintRows();
     ASSERT_EQ(shown.rows.step, (chart::FootprintStep{5, 1}));
     const auto version = renderer.getViewState()->getViewportVersion();
@@ -6275,6 +6291,8 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     EXPECT_EQ(renderer.currentFrameContext().raster.tickSupplied, before.tickSupplied);
     EXPECT_EQ(renderer.currentFrameContext().raster.drawnMinPrice, before.drawnMinPrice);
     EXPECT_TRUE(model.manualTicks().entries().empty());
+    ASSERT_NO_FATAL_FAILURE(movePrice(90));
+    EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
     t.settings.sync();
     QSettings again(t.path, QSettings::IniFormat);
     HeatmapSettingsStore store(again);

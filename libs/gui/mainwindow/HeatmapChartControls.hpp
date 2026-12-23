@@ -90,6 +90,8 @@ signals:
 private:
     enum class RowSync { Controls, MenuOpening, FrameReady };
     void syncFootprintRows(RowSync source = RowSync::Controls);
+    void readWaitingRowsAfterSync();
+    bool m_waitingForRows = false;
     QMetaObject::Connection m_rowsAfterSync;
     QMetaObject::Connection m_rowsAfterMenu;
     std::optional<chart::FootprintSelection> m_menuRows;

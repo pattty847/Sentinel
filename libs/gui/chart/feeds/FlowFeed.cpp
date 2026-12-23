@@ -128,7 +128,10 @@ void FlowFeed::bind(ChartViewController& view, const PublishedFrame& published,
     ports_.frame = [&published] { return published.current(); };
     ports_.symbol = [&view] { return view.session().symbol; };
     ports_.timeframe = [&view] { return view.session().timeframeMs; };
-    ports_.update = [&visibility] { if (visibility.requestUpdate) visibility.requestUpdate(); };
+    ports_.update = [&visibility] {
+        emit visibility.footprintSnapshotPosted();
+        if (visibility.requestUpdate) visibility.requestUpdate();
+    };
     coverageChanged_ = [&visibility] { emit visibility.layerVisibilityChanged(); };
     const auto apply = [this, &visibility, &presentation] {
         presentation.enabled = visibility.footprintEnabled();
