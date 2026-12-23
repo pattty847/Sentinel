@@ -1,4 +1,5 @@
 #include "HeatmapSettingsStore.hpp"
+#include "../../chart/core/FootprintGrouping.hpp"
 #include "../../models/ChartTimeframes.hpp"
 #include "SentinelLogging.hpp"
 #include <QThread>
@@ -59,6 +60,9 @@ std::vector<GradientStop> gradient(const QJsonValue &v) {
 QString segment(const QString &value) {
     QString out = value;
     return out.replace('%', "%25").replace('/', "%2F").replace('\\', "%5C");
+}
+QString footprintRowsKey(const QString &id, const QString &symbol, int64_t timeframe) {
+    return "heatmap/" + segment(id) + "/footprintRows/" + segment(symbol) + "/" + QString::number(timeframe);
 }
 QString symbolFromSegment(QString value) {
     return value.replace("%5C", "\\").replace("%2F", "/").replace("%25", "%");
@@ -431,6 +435,30 @@ void keepLayerVisibility(const HeatmapChartSettings &current, HeatmapChartSettin
     restored.crosshair = current.crosshair;
     restored.showVolumeBars = current.showVolumeBars;
     restored.extendHeatmap = current.extendHeatmap;
+}
+chart::FootprintStep HeatmapSettingsStore::loadFootprintRows(const QString &id, const QString &symbol, int64_t tf) const {
+    if (id.isEmpty() || symbol.isEmpty() || tf <= 0) return {};
+    const auto value = settings_->value(footprintRowsKey(id, symbol, tf)).toString();
+    const auto divider = value.indexOf('/');
+    if (divider <= 0) return {};
+    bool unitsOk = false, scaleOk = false;
+    const auto units = value.left(divider).toLongLong(&unitsOk);
+    const auto scale = value.mid(divider + 1).toLongLong(&scaleOk);
+    if (!unitsOk || !scaleOk) return {};
+    return chart::footprintStep(units, scale);
+}
+bool HeatmapSettingsStore::saveFootprintRows(const QString &id, const QString &symbol, int64_t tf,
+                                              chart::FootprintStep step) {
+    if (!mayWrite("saveFootprintRows") || id.isEmpty() || symbol.isEmpty() || tf <= 0) return false;
+    const auto key = footprintRowsKey(id, symbol, tf);
+    if (step == chart::FootprintStep{}) settings_->remove(key);
+    else {
+        step = chart::footprintStep(step.units, step.scale);
+        if (!step.units) return false;
+        // One value keeps the exact price and its scale together across restarts.
+        settings_->setValue(key, QString::number(step.units) + '/' + QString::number(step.scale));
+    }
+    return true;
 }
 void HeatmapSettingsStore::removeLegacySensitivity(const QString &id) {
     if (!mayWrite("removeLegacySensitivity")) return;

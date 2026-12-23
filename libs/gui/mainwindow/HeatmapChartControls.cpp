@@ -70,10 +70,12 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
 
 void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     if (m_renderer == renderer) return;
+    m_menuRows.reset();
     if (m_renderer) {
         disconnect(m_renderer, nullptr, this, nullptr);
         disconnect(m_renderer->layers(), nullptr, this, nullptr);
         disconnect(&m_renderer->candles()->profiles, nullptr, this, nullptr);
+        m_renderer->agentPort().bindFootprintRows(nullptr);
     }
     m_renderer = renderer;
     if (!renderer) {
@@ -94,6 +96,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     });
     connect(&renderer->view()->controller().livePlacement(), &chart::LivePlacement::priceSourceChanged,
             this, [this] { if (!m_model->settings().sensitivityReady) updateSensitivityContext(); });
+    renderer->agentPort().bindFootprintRows(m_model);
     connect(renderer->layers(), &chart::LayerVisibility::footprintSettingsRequested, this, [this](const QJsonObject& patch) {
         if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Footprint settings rejected: " << error);
     });
@@ -227,8 +230,16 @@ void HeatmapChartControls::requestLadderWidth(int px) {
         sLog_Warning("Ladder width rejected: " << error);
 }
 
+void HeatmapChartControls::syncFootprintRows(bool opening) {
+    if (!m_header || (!opening && m_header->footprintMenu()->isVisible())) return;
+    const auto current = m_renderer ? m_renderer->agentPort().footprintRows() : chart::FootprintSelection{};
+    if (opening) m_menuRows = current;
+    m_header->setFootprintRows(current.rows.fixed, current.rows.step.price(), current.reason());
+}
+
 void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     if (m_header) disconnect(m_header, nullptr, this, nullptr);
+    m_menuRows.reset();
     m_header = header;
     if (!header) return;
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
@@ -279,6 +290,16 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::footprintOptionSelected, this, [this](const QString &key, const QVariant &value) {
         if (const auto error = m_model->apply({{key, QJsonValue::fromVariant(value)}}); !error.isEmpty())
             sLog_Warning("Footprint option rejected: " << error);
+    });
+    connect(header, &HeaderStripModel::footprintRowsOpening, this, [this] { syncFootprintRows(true); });
+    connect(header, &HeaderStripModel::footprintRowsToggled, this, [this](bool locked) {
+        if (m_renderer && m_menuRows) {
+            const QJsonObject patch{{"footprintRowMode", locked ? "fixed" : "auto"}};
+            const auto error = m_renderer->agentPort().applyFootprintPatch(*m_model, patch, &*m_menuRows);
+            if (!error.isEmpty()) sLog_Warning("Footprint row change rejected: " << error);
+        }
+        m_menuRows.reset();
+        syncFootprintRows();
     });
     buildChartMenu();
     syncNow();
@@ -637,6 +658,7 @@ void HeatmapChartControls::syncNow() {
         m_header->setPalettePreset(QString::fromStdString(s.palettePreset));
         m_header->setFootprintOptions(QString::fromStdString(s.footprintFill), QString::fromStdString(s.footprintIntensity),
                                       QString::fromStdString(s.footprintCandle), s.footprintDustNotional, s.footprintNumbers);
+        syncFootprintRows();
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
     const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manualUnits) : 0;

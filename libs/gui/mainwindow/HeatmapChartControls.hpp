@@ -20,6 +20,7 @@
 //   screenshot, layouts, font). The host supplies the actions it owns (hooks).
 // Nothing here runs per frame.
 #include "render/heatmap/HeatmapSettingsModel.hpp"
+#include "chart/feeds/FootprintSelection.hpp"
 #include "models/ChartHeaderRules.hpp"
 #include <QJsonObject>
 #include <QObject>
@@ -87,6 +88,8 @@ signals:
     void heatmapTickShown(qint64 units, double priceScale);
 
 private:
+    void syncFootprintRows(bool opening = false);
+    std::optional<chart::FootprintSelection> m_menuRows;
     void onModelChanged(bool explicitManualTick);
     void scheduleSync();
     void scheduleIndicator();

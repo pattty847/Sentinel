@@ -1,4 +1,5 @@
 #include "HeatmapSettingsModel.hpp"
+#include "../../chart/core/FootprintGrouping.hpp"
 #include "SentinelLogging.hpp"
 #include <QDateTime>
 #include <QMetaObject>
@@ -181,6 +182,25 @@ QString HeatmapSettingsModel::apply(const QJsonObject &patch, bool persist) {
     sLog_App("Heatmap settings changed chart=" << chartId_ << " keys=" << patch.keys().join(',')
              << " persist=" << persist);
     emit changed(explicitTick);
+    return {};
+}
+
+QString HeatmapSettingsModel::applyFootprintRows(const QString &symbol, int64_t timeframe,
+                                                 chart::FootprintStep step, const QJsonObject &options) {
+    if (!onOwnerThread("applyFootprintRows")) return offThreadError();
+    if (chartId_.isEmpty() || symbol.isEmpty() || timeframe <= 0 ||
+        (step != chart::FootprintStep{} && !chart::footprintStep(step.units, step.scale).units))
+        return QStringLiteral("Invalid Footprint selection");
+    auto next = settings_;
+    if (!options.isEmpty()) {
+        const auto error = store_.applyChartPatch(chartId_, next, options, true, defaults_, {}, 0);
+        if (!error.isEmpty()) return error;
+    }
+    if (!store_.saveFootprintRows(chartId_, symbol, timeframe, step)) return offThreadError();
+    if (next != settings_) {
+        settings_ = std::move(next);
+        emit changed(false);
+    }
     return {};
 }
 

@@ -4345,13 +4345,110 @@ TEST_F(ChartControls, SessionsSplitReachesTheChartCvdAndApiAndPersists) {
     controls->setRenderer(nullptr);
 }
 
+TEST_F(ChartControls, FootprintRowLockExplainsWhyHiddenRowsCannotBeCaptured) {
+    chart->layers()->setFootprintEnabled(false);
+    auto *menu = header->footprintMenu();
+    emit menu->aboutToShow();
+    auto *lock = menuAction(menu, "footprintMenuLockRows");
+    ASSERT_TRUE(lock);
+    EXPECT_TRUE(lock->isCheckable());
+    EXPECT_FALSE(lock->isEnabled());
+    EXPECT_FALSE(lock->isChecked());
+    EXPECT_TRUE(lock->text().contains("Lock footprint rows"));
+    EXPECT_TRUE(lock->text().contains("hidden", Qt::CaseInsensitive));
+    EXPECT_FALSE(header->tickMenu()->actions().contains(lock));
+    const auto port = chart->agentPort();
+    const auto state = port.footprintSettings();
+    EXPECT_EQ(state["footprintRowMode"], "auto");
+    EXPECT_TRUE(state["footprintRowStep"].isNull());
+    EXPECT_EQ(state["footprintRowReason"], "Footprint is hidden");
+    EXPECT_FALSE(port.applyFootprintPatch(*model, {{"footprintRowMode", "fixed"}, {"footprintNumbers", false}}).isEmpty());
+    EXPECT_TRUE(model->settings().footprintNumbers);
+    EXPECT_TRUE(t.reload().footprintNumbers);
+}
+
+TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectAStaleMenu) {
+    const chart::FootprintStep step{1, 8};
+    for (const auto& symbol : {"BTC-USD", "ETH-USD"})
+        for (int tf : {1000, 60000}) ASSERT_TRUE(t.store.saveFootprintRows("main", symbol, tf, step));
+    chart->layers()->setFootprintEnabled(false);
+    chart->view()->setTimeframe(1000);
+    auto* menu = header->footprintMenu();
+    auto* lock = menuAction(menu, "footprintMenuLockRows");
+    const auto port = chart->agentPort();
+    emit menu->aboutToShow();
+    ASSERT_TRUE(lock->isChecked() && lock->isEnabled());
+    EXPECT_TRUE(lock->text().contains("0.125"));
+    const auto shown = port.footprintRows();
+    EXPECT_TRUE(shown.rows.fixed);
+    chart->setActiveSymbol("ETH-USD");
+    EXPECT_FALSE(port.footprintRows().matches(shown));
+    EXPECT_EQ(port.footprintRows().rows.step, step);
+    chart->setActiveSymbol("BTC-USD");
+    EXPECT_FALSE(port.footprintRows().matches(shown));
+    lock->trigger();
+    EXPECT_TRUE(port.footprintRows().rows.fixed);
+    emit menu->aboutToShow();
+    chart->view()->setTimeframe(60000);
+    lock->trigger();
+    EXPECT_EQ(port.footprintRows().rows.step, step);
+    EXPECT_TRUE(port.footprintRows().rows.fixed);
+    header->openMenu("footprint", nullptr);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+    menu->setActiveAction(menu->actions().first());
+    QTest::keyClick(menu, Qt::Key_Down);
+    ASSERT_EQ(menu->activeAction(), lock);
+    QTest::keyClick(menu, Qt::Key_Return);
+    EXPECT_FALSE(port.footprintRows().rows.fixed) << "unlock while hidden";
+    EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", 60000).units);
+    EXPECT_EQ(t.store.loadFootprintRows("main", "ETH-USD", 60000), step);
+    chart->view()->setTimeframe(1000);
+    EXPECT_EQ(port.footprintRows().rows.step, step);
+    EXPECT_EQ(port.footprintSettings()["footprintRowMode"], "fixed");
+    EXPECT_EQ(port.footprintSettings()["footprintRowStep"], .125);
+    EXPECT_TRUE(port.applyFootprintPatch(*model, {{"footprintRowMode", "auto"}}).isEmpty());
+    EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", 1000).units);
+    EXPECT_EQ(t.store.loadFootprintRows("main", "ETH-USD", 1000), step);
+}
+
+TEST(FootprintKnobs, ExactScopedPriceSurvivesRestartWithoutChangingManualOrNamedLayouts) {
+    TempStore t;
+    const chart::FootprintStep exact{9007199254740993LL, 100000000};
+    ASSERT_TRUE(t.store.saveManualTick("A/B", 1000, 50));
+    const auto manual = t.store.loadManualTicks();
+    t.store.saveLayout("before", "a/b", t.config);
+    ASSERT_TRUE(t.store.saveFootprintRows("a/b", "A/B", 1000, exact));
+    ASSERT_TRUE(t.store.saveFootprintRows("a%2Fb", "A/B", 1000, {1, 4}));
+    ASSERT_TRUE(t.store.saveFootprintRows("a/b", "A%2FB", 1000, {1, 2}));
+    ASSERT_TRUE(t.store.saveFootprintRows("a/b", "A/B", 60000, {250, 100}));
+    EXPECT_FALSE(t.store.saveFootprintRows("a/b", "A/B", 1000, {1, 0}));
+    EXPECT_FALSE(t.store.saveFootprintRows("a/b", "", 1000, exact));
+    EXPECT_FALSE(t.store.saveFootprintRows("a/b", "A/B", 0, exact));
+    t.settings.sync();
+    QSettings again(t.path, QSettings::IniFormat);
+    HeatmapSettingsStore store(again);
+    HeatmapSettingsModel model(store, "a/b", t.config);
+    model.restoreLayout("before");
+    EXPECT_EQ(store.loadFootprintRows("a/b", "A/B", 1000), exact);
+    EXPECT_EQ(store.loadFootprintRows("a%2Fb", "A/B", 1000), (chart::FootprintStep{1, 4}));
+    EXPECT_EQ(store.loadFootprintRows("a/b", "A%2FB", 1000), (chart::FootprintStep{1, 2}));
+    EXPECT_EQ(store.loadFootprintRows("a/b", "A/B", 60000), (chart::FootprintStep{5, 2}));
+    EXPECT_EQ(store.loadFootprintRows("a/b", "A/B", 900000), chart::FootprintStep{});
+    EXPECT_EQ(model.manualTicks().entries(), manual.entries());
+    for (const auto* bad : {"5", "0/1", "-5/1", "2/0", "2/3/4", "2/9223372036854775808"}) {
+        again.setValue("heatmap/main/footprintRows/BTC-USD/1000", bad);
+        EXPECT_EQ(store.loadFootprintRows("main", "BTC-USD", 1000), chart::FootprintStep{}) << bad;
+    }
+}
+
 // The Footprint menu stays live while the layer is off and follows changes from elsewhere.
 TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     chart->layers()->setFootprintEnabled(false);
     QMenu *menu = header->footprintMenu();
     strip->click("headerFootprintMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Fill", "Brightness scale", "Candle", "Dust threshold (quote)", "|", "Tick"}));
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Lock footprint rows — Footprint is hidden", "Fill",
+                                             "Brightness scale", "Candle", "Dust threshold (quote)", "|", "Tick"}));
     auto *fill = menu->findChild<QMenu *>("footprintMenuFill");
     ASSERT_TRUE(fill);
     ASSERT_EQ(menuEntries(fill), (QStringList{"Brightness", "Length", "Both"}));
@@ -5970,6 +6067,105 @@ TEST(FootprintFlowFeed, EarlyNewSymbolHistorySurvivesSelectionAndHiddenLod) {
     symbol = "SOL-USD"; feed.onFrameChanged();
     EXPECT_EQ(layer.presentation().coverage.barCount, 0);
     feed.publishRows(); ASSERT_TRUE(layer.mailbox().take(current)); EXPECT_FALSE(current->valid);
+}
+TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPause) {
+    struct FootprintChart final : UnifiedGridRenderer {
+        std::unique_ptr<QSGNode> root;
+        void sync() { root.reset(updatePaintNode(root.release(), nullptr)); }
+    };
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    RemoteGridDataSource source("127.0.0.1", "1");
+    FootprintChart renderer;
+    HeaderStripModel header;
+    HeatmapChartControls controls(&model);
+    controls.setHeader(&header);
+    controls.setRenderer(&renderer);
+    renderer.setSize({224, 400});
+    renderer.setActiveSymbol("BTC-USD");
+    renderer.view()->setTimeframe(1000);
+    renderer.view()->setAutoPriceScale(false);
+    renderer.view()->setViewport(100000, 102000, 90, 110);
+    renderer.layers()->setFootprintEnabled(true);
+    renderer.layers()->setHeatmapEnabled(false);
+    const auto port = renderer.agentPort();
+    port.bindFlowSource(source);
+    const auto send = [&](uint32_t revision, int native) {
+        auto batch = std::make_shared<SentinelStreamClient::FlowBatch>();
+        batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
+        auto& record = batch->bars.emplace_back();
+        record.revision = revision;
+        auto& bar = record.bar;
+        bar.startMs = 100000; bar.timeframeMs = 1000; bar.count = 1;
+        bar.baseScale = bar.priceScale = bar.quoteScale = 1;
+        bar.lowRow = 100 / native; bar.nativeTick = native;
+        bar.buyVol = bar.baseVolume = bar.delta = bar.maxRowVol = 30;
+        bar.rows = {{0, 0, 30}};
+        FlowDataSourceTest::deliver(source, batch);
+    };
+    renderer.sync();
+    send(1, 5);
+    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.canLock(); }, kHangMs))
+        << qPrintable(port.footprintRows().reason());
+    const auto shown = port.footprintRows();
+    ASSERT_EQ(shown.rows.step, (chart::FootprintStep{5, 1}));
+    const auto version = renderer.getViewState()->getViewportVersion();
+    const auto before = renderer.currentFrameContext().raster;
+    const auto lock = QJsonObject{{"footprintRowMode", "fixed"}};
+    const auto unlock = QJsonObject{{"footprintRowMode", "auto"}};
+    EXPECT_FALSE(port.applyFootprintPatch(model, {{"footprintRowMode", "fixed"}, {"footprintNumbers", 0}}).isEmpty());
+    EXPECT_FALSE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(t.store.loadFootprintRows("main", "BTC-USD", 1000), chart::FootprintStep{});
+    EXPECT_TRUE(t.reload().footprintNumbers);
+    header.openMenu("footprint", nullptr);
+    auto* menu = header.footprintMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+    auto* action = menuAction(menu, "footprintMenuLockRows");
+    ASSERT_TRUE(action && action->isEnabled() && !action->isChecked());
+    EXPECT_TRUE(action->text().contains("(5)"));
+    menu->setActiveAction(action);
+    QTest::keyClick(menu, Qt::Key_Return);
+    ASSERT_TRUE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(renderer.footprintPresentation()->coverage.barCount, 0);
+    EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Waiting"));
+    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
+    EXPECT_EQ(renderer.getViewState()->getViewportVersion(), version);
+    EXPECT_EQ(renderer.currentFrameContext().raster.tick, before.tick);
+    EXPECT_EQ(renderer.currentFrameContext().raster.tickSupplied, before.tickSupplied);
+    EXPECT_EQ(renderer.currentFrameContext().raster.drawnMinPrice, before.drawnMinPrice);
+    EXPECT_TRUE(model.manualTicks().entries().empty());
+    t.settings.sync();
+    QSettings again(t.path, QSettings::IniFormat);
+    HeatmapSettingsStore store(again);
+    HeatmapSettingsModel restarted(store, "main", t.config);
+    UnifiedGridRenderer other;
+    other.setActiveSymbol("BTC-USD");
+    other.view()->setTimeframe(1000);
+    HeatmapChartControls restored(&restarted);
+    restored.setRenderer(&other);
+    EXPECT_TRUE(other.agentPort().footprintRows().rows.fixed);
+    EXPECT_EQ(other.agentPort().footprintRows().rows.step, shown.rows.step);
+    HeatmapSettingsModel second(store, "second", t.config);
+    HeatmapChartControls separate(&second);
+    restored.setRenderer(nullptr);
+    separate.setRenderer(&other);
+    EXPECT_FALSE(other.agentPort().footprintRows().rows.fixed);
+    send(2, 2);
+    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.paused(); }, kHangMs));
+    EXPECT_EQ(port.footprintSettings()["footprintRowStep"], 5);
+    EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Unlock"));
+    emit menu->aboutToShow();
+    EXPECT_TRUE(action->isChecked() && action->isEnabled());
+    EXPECT_TRUE(action->text().contains("Unlock"));
+    EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
+    EXPECT_TRUE(port.applyFootprintPatch(model, lock).isEmpty()) << "repeated fixed cannot recapture";
+    EXPECT_TRUE(port.applyFootprintPatch(model, unlock).isEmpty());
+    EXPECT_FALSE(port.footprintRows().rows.fixed);
+    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.canLock(); }, kHangMs));
+    EXPECT_FALSE(port.applyFootprintPatch(model, lock, &shown).isEmpty()) << "the old command is stale";
+    EXPECT_TRUE(port.applyFootprintPatch(model, {{"footprintRowMode", "fixed"}, {"footprintNumbers", false}}).isEmpty());
+    EXPECT_FALSE(t.reload().footprintNumbers);
+    EXPECT_EQ(t.store.loadFootprintRows("main", "BTC-USD", 1000), (chart::FootprintStep{2, 1}));
 }
 TEST(FootprintFlowFeed, RebinsCachedRowsWhenTheNativeGridTickSourceOrTimeframeChanges) {
     chart::FootprintCellsLayer layer;

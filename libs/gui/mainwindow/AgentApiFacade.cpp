@@ -386,7 +386,9 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         out.status = 503; out.code = "chart_unavailable"; out.message = "Chart renderer is unavailable";
         return out;
     }
-    if (instrument::candlesOnly(m_context.currentSymbol()) && (kind == "layers" || kind == "heatmap/settings")) {
+    const bool unlock = kind == "layers" && body.layers.size() == 1 && body.layers.value("footprintRowMode") == "auto"
+        && chartAgentPort().footprintRows().rows.fixed;
+    if (!unlock && instrument::candlesOnly(m_context.currentSymbol()) && (kind == "layers" || kind == "heatmap/settings")) {
         out.status = 422;
         out.code = "candles_only";
         out.message = "This instrument only serves candles";
@@ -424,15 +426,13 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         out = chartAgentPort().applyViewport(body);
         if (out.status != 200) return out;
     } else if (kind == "layers") {
-        const auto patch = ChartAgentPort::footprintPatch(body.layers);
-        if (!patch.isEmpty()) {
-            const auto error = m_context.heatmapSettings()->apply(patch);
-            if (!error.isEmpty()) { out.status = 422; out.code = "invalid_settings"; out.message = error; return out; }
-        }
+        const auto error = chartAgentPort().applyFootprintPatch(*m_context.heatmapSettings(), body.layers);
+        if (!error.isEmpty()) { out.status = 422; out.code = "invalid_settings"; out.message = error; return out; }
         auto* header = m_context.heatmapDock() ? m_context.heatmapDock()->header() : nullptr;
         chartAgentPort().applyTpoLook(body.layers);
         chartAgentPort().applyProfileLook(body.layers);
         for (auto it = body.layers.begin(); it != body.layers.end(); ++it) {
+            if (it.key() == "footprintRowMode") continue;
             const bool enabled = it.value().toBool();
             if (ChartAgentPort::isTpoLookKey(it.key()) || AgentApi::isLayerKey(it.key(), AgentApi::LayerKeyKind::ProfileLook)) continue;
             if (it.key() == "candles") {

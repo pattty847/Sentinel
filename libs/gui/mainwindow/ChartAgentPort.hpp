@@ -1,11 +1,13 @@
 #pragma once
 #include "AgentApiCodec.hpp"
 #include "chart/core/ViewCommands.hpp"
+#include "chart/feeds/FootprintSelection.hpp"
 #include <functional>
 #include <utility>
 namespace chart { class ChartViewController; class PublishedFrame; class FrameAck; }
 
 class IGridDataSource;
+namespace heatmap { class HeatmapSettingsModel; }
 namespace chart { class ProfileFeed; class CvdFeed; class FlowFeed; class LayerVisibility; class ChartTpoQml; }
 class ChartAgentPort {
 public:
@@ -23,6 +25,10 @@ public:
     void applyProfileLook(const QJsonObject&) const;
     QJsonObject profileLook() const;
     QJsonObject footprintSettings() const;
+    void bindFootprintRows(heatmap::HeatmapSettingsModel*) const;
+    chart::FootprintSelection footprintRows() const;
+    QString applyFootprintPatch(heatmap::HeatmapSettingsModel&, const QJsonObject& layers,
+                                const chart::FootprintSelection* shown = nullptr) const;
     static QJsonObject footprintPatch(const QJsonObject&);
     void applyFootprintSettings(const QJsonObject&) const;
     // TPO look fields of a layers patch (tpoTheme, tpoPreset) and their state.

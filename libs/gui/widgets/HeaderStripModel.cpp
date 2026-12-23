@@ -470,6 +470,21 @@ void HeaderStripModel::setFootprintOptions(const QString &fill, const QString &i
     emit optionsChanged();
 }
 
+void HeaderStripModel::setFootprintRows(bool locked, double step, const QString &reason) {
+    const auto price = QLocale::c().toString(step, 'g', QLocale::FloatingPointShortest);
+    QString label = QStringLiteral("Lock footprint rows");
+    if (step > 0) label += QStringLiteral(" (%1)").arg(price);
+    if (!reason.isEmpty()) label += QStringLiteral(" — ") + reason;
+    m_footprintRowsAction->setText(label);
+    m_footprintRowsAction->setChecked(locked);
+    m_footprintRowsAction->setEnabled(m_chartAttached && (locked || (step > 0 && reason.isEmpty())));
+    const auto tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) +
+        (reason.isEmpty() ? QString{} : QStringLiteral(". ") + reason) : QString{};
+    if (m_lockedRowsTip == tip) return;
+    m_lockedRowsTip = tip;
+    emit optionsChanged();
+}
+
 void HeaderStripModel::emitFootprint(const char *key, const QVariant &value) {
     if (!m_chartAttached) return;
     sLog_App("ui: header footprint option " << key << "=" << value.toString().toStdString());
@@ -488,7 +503,7 @@ QString HeaderStripModel::footprintMenuTip() const {
         .arg(tickButtonText(), m_footprintNumbers ? "on" : "off",
              m_footprintFill == QLatin1String("both") ? QStringLiteral("brightness and length") : m_footprintFill,
              m_footprintIntensity == QLatin1String("window") ? "across visible window" : "per candle",
-             m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust));
+             m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust)) + m_lockedRowsTip;
 }
 
 // -------------------------------------------------------------- liquidity range
@@ -737,6 +752,13 @@ void HeaderStripModel::buildLayerMenus() {
     m_footprintNumbersAction->setToolTip("Show bid and ask amounts when both columns fit");
     connect(m_footprintNumbersAction, &QAction::triggered, this,
             [this] { emitFootprint("footprintNumbers", !m_footprintNumbers); });
+    m_footprintRowsAction = m_footprintMenu->addAction("Lock footprint rows");
+    m_footprintRowsAction->setObjectName("footprintMenuLockRows");
+    m_footprintRowsAction->setCheckable(true);
+    m_footprintRowsAction->setEnabled(false);
+    m_footprintRowsAction->setToolTip("Keep the current row size for this symbol and timeframe. Uncheck to return to Auto.");
+    connect(m_footprintMenu, &QMenu::aboutToShow, this, &HeaderStripModel::footprintRowsOpening);
+    connect(m_footprintRowsAction, &QAction::triggered, this, &HeaderStripModel::footprintRowsToggled);
     using Entries = std::initializer_list<std::pair<const char *, const char *>>;
     const auto choices = [this](const char *title, const char *name, const char *key, Entries entries) {
         auto *menu = menuNamed(m_footprintMenu, title, name);

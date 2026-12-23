@@ -122,8 +122,7 @@ inline Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatR
     const bool fixed = out.grouping.fixed;
     const auto source = (fixed || required || !out.tickSupplied) ? FlowNativeRows::read(bar) : FlowNativeRows{};
     if (fixed && !source.complete) return Added::Invalid;
-    if (fixed && source.extent && !footprintNativeBins(gridStep, source.step, bar.priceScale))
-        return Added::Incompatible;
+    if (fixed && !source.fits(gridStep, bar.priceScale)) return Added::Incompatible;
     int count = out.tickSupplied && !fixed ? prepareRows(rows, bar, out.tick) :
         prepareNativeRows(rows, bar, gridStep, source);
     if (count == -2) return Added::Oversized;

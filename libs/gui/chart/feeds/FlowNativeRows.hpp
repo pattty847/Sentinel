@@ -1,5 +1,5 @@
 #pragma once
-#include "chart/core/FootprintStep.hpp"
+#include "chart/core/FootprintGrouping.hpp"
 #include "flow/FlowBar.hpp"
 
 namespace chart {
@@ -10,6 +10,9 @@ struct FlowNativeRows {
     FootprintStep step;
     int64_t extent = 0;
     bool complete = false;
+    bool fits(FootprintStep interval, int64_t priceScale) const {
+        return !extent || footprintNativeBins(interval, step, priceScale);
+    }
 
     // Unknown-side trades count towards base volume only. Neither side can
     // borrow volume from the other when establishing an exact grouping.
