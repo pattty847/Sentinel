@@ -40,6 +40,8 @@ class ChartLookSettings : public QObject {
     Q_PROPERTY(double volumeBodyFraction READ volumeBodyFraction NOTIFY candleAppearanceChanged)
     Q_PROPERTY(int volumeMaxBodyPx READ volumeMaxBodyPx NOTIFY candleAppearanceChanged)
     Q_PROPERTY(bool showVolumeBars READ showVolumeBars NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(QString volumePlacement READ volumePlacement NOTIFY candleAppearanceChanged)
+    Q_PROPERTY(int volumePanePx READ volumePanePx NOTIFY candleAppearanceChanged)
     Q_PROPERTY(double volumeBandPercent READ volumeBandPercent NOTIFY candleAppearanceChanged)
     Q_PROPERTY(double volumeOpacity READ volumeOpacity NOTIFY candleAppearanceChanged)
 public:
@@ -79,6 +81,8 @@ public:
     double volumeBodyFraction() const { return volumeBodyFraction_; }
     int volumeMaxBodyPx() const { return volumeMaxBodyPx_; }
     bool showVolumeBars() const { return showVolumeBars_; }
+    QString volumePlacement() const { return volumePlacement_; }
+    int volumePanePx() const { return volumePanePx_; }
     double volumeBandPercent() const { return volumeBandPercent_; }
     double volumeOpacity() const { return volumeOpacity_; }
     QString tpoTheme() const;
@@ -111,6 +115,7 @@ public:
 signals:
     void candleStyleChanged();
     void candleAppearanceChanged();
+    void paneHeightsRequested(int volumePx, int cvdPx);
     void heatmapGammaChanged();
     void heatmapContrastChanged();
     void heatmapShaderFloorChanged();
@@ -139,6 +144,8 @@ private:
     double volumeBodyFraction_ = candleBodyFraction_;
     int volumeMaxBodyPx_ = candleMaxBodyPx_;
     bool showVolumeBars_ = true;
+    QString volumePlacement_ = QStringLiteral("overlay");
+    int volumePanePx_ = 64;
     double volumeBandPercent_ = 22, volumeOpacity_ = 0.45;
     tpo::StyleModel tpoLook_ = tpo::presetStyle(tpo::Preset::Letters);
     tpo::Theme tpoConfigTheme_ = tpo::Theme::Rainbow;

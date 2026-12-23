@@ -35,6 +35,7 @@
 #include "mainwindow/HeatmapChartControls.hpp"
 #include "mainwindow/ChartAgentPort.hpp"
 #include "mainwindow/AgentApiCodec.hpp"
+#include "mainwindow/AgentApiInput.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "render/PaperTradeOverlayModel.hpp"
@@ -6845,6 +6846,359 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     }
 }
 
+TEST(ChartPaneLayout, VolumePlacementSharesPriceWidthAndRestoresAfterCompressionAndEquityMode) {
+    QQuickView view;
+    view.rootContext()->setContextProperty("uiTheme", nullptr);
+    view.rootContext()->setContextProperty("dataSource", nullptr);
+    view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto *root = view.rootObject();
+    root->setSize({960, 640});
+    auto *renderer = root->findChild<UnifiedGridRenderer *>();
+    auto *volume = root->findChild<QQuickItem *>("volumePane");
+    auto *overlay = root->findChild<QQuickItem *>("volumeBarOverlay");
+    auto *footer = root->findChild<QQuickItem *>("flowFooterPane");
+    auto *cvd = root->findChild<QQuickItem *>("cvdPane");
+    auto *time = root->findChild<QQuickItem *>("timeAxisText");
+    ASSERT_TRUE(renderer && volume && overlay && footer && cvd && time);
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapChartControls controls(&model); controls.setRenderer(renderer);
+    ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_TRUE(overlay->isVisible());
+    const auto price = renderer->height();
+    ASSERT_TRUE(model.apply({{"volumePlacement", "pane"}}).isEmpty());
+    EXPECT_FALSE(overlay->isVisible());
+    EXPECT_TRUE(volume->isVisible());
+    EXPECT_TRUE(volume->clip());
+    EXPECT_EQ(volume->width(), renderer->width());
+    EXPECT_EQ(volume->height(), 64);
+    EXPECT_EQ(renderer->height(), price - 65);
+    EXPECT_EQ(footer->y(), renderer->height() + 1);
+    EXPECT_EQ(volume->y(), footer->y() + 56);
+    EXPECT_EQ(cvd->y(), volume->y() + 65);
+    EXPECT_EQ(time->y(), cvd->y() + 96);
+    for (double h : {297., 130., 82., 0., 298.}) {
+        root->setHeight(time->height() + h);
+        EXPECT_EQ(footer->height(), h >= 298 ? 55 : 0);
+        EXPECT_EQ(volume->height(), h >= 242 ? 64 : h == 130 ? 24 : 0);
+        EXPECT_EQ(cvd->height(), h >= 242 ? 96 : h == 130 ? 24 : 0);
+        EXPECT_EQ(volume->isVisible(), h > 82);
+        EXPECT_FALSE(overlay->isVisible());
+        EXPECT_EQ(time->y(), h);
+    }
+    root->setHeight(640);
+    ASSERT_TRUE(root->setProperty("symbol", "EQ:ABC"));
+    EXPECT_FALSE(cvd->isVisible());
+    EXPECT_FALSE(footer->isVisible());
+    EXPECT_EQ(volume->y(), renderer->height() + 1);
+    EXPECT_EQ(volume->y() + 64, time->y());
+    ASSERT_TRUE(root->setProperty("symbol", "BTC-USD"));
+    EXPECT_EQ(renderer->height(), price - 65);
+    ASSERT_TRUE(model.apply({{"showVolumeBars", false}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_FALSE(overlay->isVisible());
+    EXPECT_EQ(renderer->height(), price);
+    ASSERT_TRUE(model.apply({{"showVolumeBars", true}, {"volumePlacement", "overlay"}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_TRUE(overlay->isVisible());
+    EXPECT_EQ(renderer->height(), price);
+}
+
+namespace {
+struct PaneDragScene {
+    QQuickView view;
+    TempStore store;
+    HeatmapSettingsModel model{store.store, "main", store.config};
+    HeatmapChartControls controls{&model};
+    QQuickItem *root = nullptr, *footer = nullptr, *volume = nullptr, *cvd = nullptr, *time = nullptr;
+    QQuickItem *upper = nullptr, *lower = nullptr;
+    UnifiedGridRenderer *renderer = nullptr;
+
+    void load(const QString &placement = "pane") {
+        view.rootContext()->setContextProperty("uiTheme", nullptr);
+        view.rootContext()->setContextProperty("dataSource", nullptr);
+        view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+        ASSERT_EQ(view.status(), QQuickView::Ready);
+        view.resize(960, 640);
+        root = view.rootObject();
+        root->setSize({960, 640});
+        renderer = root->findChild<UnifiedGridRenderer *>();
+        footer = root->findChild<QQuickItem *>("flowFooterPane");
+        volume = root->findChild<QQuickItem *>("volumePane");
+        cvd = root->findChild<QQuickItem *>("cvdPane");
+        time = root->findChild<QQuickItem *>("timeAxisText");
+        upper = root->findChild<QQuickItem *>("volumeResizeHandle");
+        lower = root->findChild<QQuickItem *>("cvdResizeHandle");
+        ASSERT_TRUE(renderer && footer && volume && cvd && time && upper && lower);
+        controls.setRenderer(renderer);
+        ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}, {"volumePlacement", placement}}).isEmpty());
+        renderer->view()->setTimeframe(60000);
+        renderer->view()->setViewport(1'000'000'000, 1'006'000'000, 100, 200);
+    }
+    QPoint point(QQuickItem *item, int y) const { return item->mapToScene({370, double(y)}).toPoint(); }
+    void press(QPoint at) { QTest::mousePress(&view, Qt::LeftButton, {}, at); }
+    void move(QPoint at) { QTest::mouseMove(&view, at); }
+    void release(QPoint at) { QTest::mouseRelease(&view, Qt::LeftButton, {}, at); }
+    void height(double h) { root->setHeight(time->height() + h); }
+};
+} // namespace
+
+TEST(ChartPaneLayout, DraggingTheFirstIndicatorMovesTheFooterWithoutPanningAndSavesOnlyAtRelease) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load("overlay"));
+    auto *renderer = s.renderer;
+    const auto start = renderer->view()->getVisibleTimeStart(), end = renderer->view()->getVisibleTimeEnd();
+    const double price = renderer->height();
+    const auto at = s.point(s.cvd, 1);
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    s.press(at);
+    EXPECT_FALSE(renderer->getViewState()->isDragging());
+    for (int dy : {-9, -17, -26}) {
+        s.move(at + QPoint(51, dy));
+        EXPECT_EQ(s.cvd->height(), 96 - dy);
+        EXPECT_EQ(renderer->height(), price + dy);
+        EXPECT_EQ(s.footer->y(), renderer->height() + 1);
+        EXPECT_EQ(s.footer->height(), 55);
+        EXPECT_EQ(s.footer->y() + 56, s.cvd->y());
+        EXPECT_EQ(changes.count(), 0);
+        EXPECT_EQ(s.store.reload().cvdStripPx, 96);
+    }
+    s.release(at + QPoint(51, -26));
+    EXPECT_EQ(changes.count(), 1);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 122);
+    EXPECT_EQ(s.cvd->height(), 122);
+    EXPECT_EQ(renderer->view()->getVisibleTimeStart(), start);
+    EXPECT_EQ(renderer->view()->getVisibleTimeEnd(), end);
+}
+
+TEST(ChartPaneLayout, EachDividerOwnsBothEdgesButPansFromOutsideKeepTheirGrab) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    auto *view = s.renderer->view();
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    EXPECT_EQ(s.upper->y(), s.volume->y() - 4);
+    EXPECT_EQ(s.lower->y(), s.cvd->y() - 3);
+    for (auto *hit : {s.upper, s.lower}) {
+        SCOPED_TRACE(hit->objectName().toStdString());
+        ASSERT_EQ(hit->height(), 7);
+        EXPECT_EQ(hit->width(), s.renderer->width());
+        for (int offset : {0, 6, -1, 7}) {
+            SCOPED_TRACE(offset);
+            const auto start = view->getVisibleTimeStart();
+            const auto at = s.point(hit, offset);
+            const bool resize = offset == 0 || offset == 6;
+            s.press(at);
+            EXPECT_EQ(hit->property("pressed").toBool(), resize);
+            const auto to = at + QPoint(47, offset <= 0 ? 17 : -17);
+            s.move(to);
+            if (resize) {
+                EXPECT_EQ(view->getVisibleTimeStart(), start);
+                EXPECT_NE(s.volume->height(), 64);
+                s.move(at);
+                s.release(at);
+            } else {
+                s.release(to);
+                EXPECT_NE(view->getVisibleTimeStart(), start);
+            }
+            EXPECT_EQ(s.volume->height(), 64);
+            EXPECT_EQ(s.cvd->height(), 96);
+        }
+    }
+    EXPECT_EQ(changes.count(), 0);
+}
+
+TEST(ChartPaneLayout, LowerDividerClampsEachNeighbourReversesImmediatelyAndReleasesOutside) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    s.view.resize(960, 1080);
+    s.height(1010);
+    ASSERT_TRUE(s.model.apply({{"volumePanePx", 396}, {"cvdStripPx", 395}}).isEmpty());
+    const auto price = s.renderer->height();
+    const auto start = s.renderer->view()->getVisibleTimeStart();
+    const auto at = s.point(s.lower, 3);
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    const auto mouse = [&](QEvent::Type type, QPoint pos) {
+        QMouseEvent event(type, pos, s.view.mapToGlobal(pos), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&s.view, &event);
+    };
+    mouse(QEvent::MouseButtonPress, at);
+    for (const auto [dy, volume] : {std::pair{100, 400}, {99, 399}, {-100, 391}, {-99, 392}}) {
+        mouse(QEvent::MouseMove, at + QPoint(53, dy));
+        EXPECT_EQ(s.volume->height(), volume);
+        EXPECT_EQ(s.cvd->height(), 791 - volume);
+        EXPECT_EQ(s.renderer->height(), price);
+        EXPECT_EQ(s.footer->height(), 55);
+        EXPECT_EQ(s.renderer->view()->getVisibleTimeStart(), start);
+        EXPECT_EQ(changes.count(), 0);
+    }
+    mouse(QEvent::MouseButtonRelease, {1110, at.y() - 98});
+    EXPECT_EQ(changes.count(), 1);
+    EXPECT_EQ(s.volume->height(), 393);
+    EXPECT_EQ(s.cvd->height(), 398);
+    EXPECT_EQ(s.store.reload().volumePanePx, 393);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 398);
+    EXPECT_EQ(s.renderer->view()->getVisibleTimeStart(), start);
+    EXPECT_FALSE(s.lower->property("pressed").toBool());
+}
+
+TEST(ChartPaneLayout, CompressedNeighboursOnlyPersistAfterANetResize) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    s.height(186);
+    ASSERT_EQ(s.renderer->height(), 80);
+    ASSERT_EQ(s.volume->height(), 44);
+    ASSERT_EQ(s.cvd->height(), 60);
+    const auto at = s.point(s.upper, 3);
+    for (int dy : {0, -8, 10}) {
+        s.press(at);
+        s.move(at + QPoint(43, dy));
+        if (dy > 0) s.move(at);
+        s.release(at + QPoint(43, std::min(0, dy)));
+        EXPECT_EQ(s.volume->height(), 44);
+        EXPECT_EQ(s.cvd->height(), 60);
+    }
+    s.press(at);
+    s.move(at + QPoint(77, 10));
+    EXPECT_EQ(s.volume->height(), 34);
+    s.upper->ungrabMouse();
+    s.release(at + QPoint(77, 10));
+    EXPECT_EQ(s.volume->height(), 44);
+    EXPECT_EQ(changes.count(), 0);
+    s.height(400);
+    EXPECT_EQ(s.volume->height(), 64);
+    EXPECT_EQ(s.cvd->height(), 96);
+    s.height(186);
+    s.press(at);
+    const auto to = at + QPoint(81, 10);
+    s.move(to);
+    EXPECT_EQ(s.renderer->height(), 90);
+    EXPECT_EQ(s.volume->height(), 34);
+    EXPECT_EQ(s.cvd->height(), 60);
+    EXPECT_EQ(changes.count(), 0);
+    QSignalSpy price(s.renderer, &QQuickItem::heightChanged);
+    s.release(to);
+    EXPECT_EQ(changes.count(), 1);
+    EXPECT_EQ(price.count(), 0);
+    EXPECT_EQ(s.store.reload().volumePanePx, 34);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 60);
+    s.height(400);
+    EXPECT_EQ(s.volume->height(), 34);
+    EXPECT_EQ(s.cvd->height(), 60);
+}
+
+TEST(ChartPaneLayout, TinyAndTemporarilyHiddenCvdKeepTheirSavedPreferenceOnVolumeResize) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    ASSERT_TRUE(s.model.apply({{"cvdStripPx", 1}}, false).isEmpty());
+    EXPECT_EQ(s.lower->height(), 4);
+    EXPECT_EQ(s.lower->y() + s.lower->height(), s.time->y());
+    const auto lower = s.point(s.lower, 3);
+    s.press(lower);
+    s.move(lower + QPoint(38, 7));
+    s.release(lower + QPoint(38, 7));
+    EXPECT_EQ(s.cvd->height(), 1);
+    EXPECT_EQ(s.store.reload().cvdStripPx, 96);
+    for (const int height : {1, 0}) {
+        ASSERT_TRUE(s.model.apply({{"cvdStripPx", height}}, false).isEmpty());
+        EXPECT_EQ(s.lower->isVisible(), height != 0);
+        const auto at = s.point(s.upper, 3), to = at - QPoint(31, 10);
+        const auto volume = s.volume->height();
+        s.press(at);
+        s.move(to);
+        s.release(to);
+        EXPECT_EQ(s.volume->height(), volume + 10);
+        EXPECT_EQ(s.store.reload().volumePanePx, volume + 10);
+        EXPECT_EQ(s.cvd->height(), height);
+        EXPECT_EQ(s.store.reload().cvdStripPx, 96);
+    }
+}
+
+TEST(ChartPaneLayout, TheFooterCanReturnOnReleaseWithoutMovingTheIndicator) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    s.height(290);
+    ASSERT_EQ(s.footer->height(), 0);
+    ASSERT_EQ(s.renderer->height(), 128);
+    const auto at = s.point(s.upper, 3), to = at + QPoint(57, 10);
+    s.press(at);
+    s.move(to);
+    EXPECT_EQ(s.footer->height(), 0);
+    EXPECT_EQ(s.renderer->height(), 138);
+    EXPECT_EQ(s.volume->height(), 54);
+    const auto boundary = s.volume->y();
+    QSignalSpy y(s.volume, &QQuickItem::yChanged);
+    s.release(to);
+    EXPECT_EQ(y.count(), 0);
+    EXPECT_EQ(s.volume->y(), boundary);
+    EXPECT_EQ(s.renderer->height(), 82);
+    EXPECT_EQ(s.footer->height(), 55);
+    EXPECT_EQ(s.store.reload().volumePanePx, 54);
+}
+
+TEST(ChartPaneLayout, AgentInputUsesCurrentPaneCoordinatesToSaveBothHeights) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    AgentApi::InputDispatcher input;
+    QSignalSpy changes(&s.model, &HeatmapSettingsModel::changed);
+    const auto start = s.renderer->view()->getVisibleTimeStart();
+    const auto end = s.renderer->view()->getVisibleTimeEnd();
+    for (const char *target : {"volume", "cvd"}) {
+        const auto apply = [&](const char *kind, int x, int y) {
+            const auto chart = s.renderer->mapRectToScene(s.renderer->boundingRect());
+            return input.apply(&s.view, chart, {kind, target, double(x), double(y), 0, {}}).status;
+        };
+        const auto count = changes.count();
+        ASSERT_EQ(apply("dragStart", 300, 1), 200);
+        ASSERT_EQ(apply("dragMove", 327, 13), 200);
+        EXPECT_EQ(changes.count(), count);
+        ASSERT_EQ(apply("dragEnd", 349, 1), 200);
+        EXPECT_EQ(changes.count(), count + 1);
+        EXPECT_EQ(s.store.reload().volumePanePx, count == 0 ? 52 : 64);
+        EXPECT_EQ(s.store.reload().cvdStripPx, count == 0 ? 96 : 84);
+        EXPECT_EQ(s.renderer->view()->getVisibleTimeStart(), start);
+        EXPECT_EQ(s.renderer->view()->getVisibleTimeEnd(), end);
+    }
+}
+
+TEST(ChartPaneLayout, ResizeHostChangeSymbolOrHideAnIndicatorCancelsTheGesture) {
+    PaneDragScene s;
+    ASSERT_NO_FATAL_FAILURE(s.load());
+    for (const auto change : {"width", "height", "symbol", "equity", "hide", "overlay", "cvd", "zero", "escape", "deactivate"}) {
+        SCOPED_TRACE(change);
+        const auto at = s.point(s.upper, 3), to = at + QPoint(87, 20);
+        s.press(at);
+        s.move(to);
+        ASSERT_EQ(s.volume->height(), 44);
+        const QString which(change);
+        if (which == "width") s.root->setWidth(900);
+        if (which == "height") s.height(320);
+        if (which == "symbol") s.root->setProperty("symbol", "ETH-USD");
+        if (which == "equity") s.root->setProperty("symbol", "EQ:ABC");
+        if (which == "hide") ASSERT_TRUE(s.model.apply({{"showVolumeBars", false}}).isEmpty());
+        if (which == "overlay") ASSERT_TRUE(s.model.apply({{"volumePlacement", "overlay"}}).isEmpty());
+        if (which == "cvd") ASSERT_TRUE(s.model.apply({{"cvdStripPx", 0}}).isEmpty());
+        if (which == "zero") s.height(0);
+        if (which == "escape") QTest::keyClick(&s.view, Qt::Key_Escape);
+        if (which == "deactivate") {
+            QEvent event(QEvent::WindowDeactivate);
+            QCoreApplication::sendEvent(&s.view, &event);
+        }
+        s.move(to + QPoint(10, 10));
+        s.release(to + QPoint(10, 10));
+        s.root->setSize({960, 640});
+        s.root->setProperty("symbol", "BTC-USD");
+        ASSERT_TRUE(s.model.apply({{"showVolumeBars", true}, {"volumePlacement", "pane"}, {"cvdStripPx", 96}}).isEmpty());
+        EXPECT_EQ(s.store.reload().volumePanePx, 64);
+        EXPECT_EQ(s.volume->height(), 64);
+        EXPECT_EQ(s.cvd->height(), 96);
+        EXPECT_FALSE(s.renderer->getViewState()->isDragging());
+    }
+}
+
 TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {
     QQmlEngine engine;
     engine.addImportPath("qrc:/qt/qml");
@@ -6878,8 +7232,10 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     auto *root = view->rootObject();
     root->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
     auto *gear = root->findChild<QQuickItem *>("volumeLegend");
+    auto *label = root->findChild<QQuickItem *>("volumeLegendLabel");
+    auto *pane = root->findChild<QQuickItem *>("volumePane");
     auto *renderer = root->findChild<UnifiedGridRenderer *>("unifiedGridRenderer");
-    ASSERT_TRUE(gear && renderer);
+    ASSERT_TRUE(gear && renderer && pane && label);
     TempStore t;
     HeatmapSettingsModel settings(t.store, "main", t.config);
     HeatmapChartControls controls(&settings);
@@ -6924,9 +7280,17 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     EXPECT_EQ(view->activeFocusItem(), gear);
     QTest::keyClick(view, Qt::Key_Backtab);
     EXPECT_EQ(view->activeFocusItem(), chain[index - 1]);
-    ASSERT_TRUE(settings.apply({{"showVolumeBars", false}}).isEmpty());
-    EXPECT_TRUE(gear->isVisible());
-    EXPECT_FALSE(gear->property("barsVisible").toBool());
+    ASSERT_TRUE(settings.apply({{"volumePlacement", "pane"}, {"showVolumeBars", false}}).isEmpty());
+    auto checkLegend = [&](bool enabled) {
+        EXPECT_TRUE(gear->isVisible());
+        EXPECT_EQ(gear->property("barsVisible").toBool(), enabled);
+        EXPECT_EQ(label->property("font").value<QFont>().strikeOut(), !enabled);
+        EXPECT_EQ(label->property("color").value<QColor>(), QColor(enabled ? "#E6EDF3" : "#8A94A0"));
+        EXPECT_EQ(pane->isVisible(), enabled);
+        EXPECT_EQ(gear->y() + gear->height() + 5, renderer->height());
+        EXPECT_EQ(QuickTabChain::items(view).indexOf(gear), index);
+    };
+    checkLegend(false);
     dialog.resize(560, 430);
     for (const auto key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Enter}) {
         dialog.tabs()->setCurrentIndex(1);
@@ -6939,9 +7303,18 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
         ASSERT_TRUE(show);
         ASSERT_TRUE(QTest::qWaitFor([&] { return show->hasFocus() && !show->visibleRegion().isEmpty(); }, kHangMs));
         EXPECT_LT(show->mapTo(&dialog, QPoint()).y(), 150);
+        const bool enabled = !show->isChecked();
+        QTest::keyClick(show, Qt::Key_Space);
+        checkLegend(enabled);
         QTest::keyClick(show, Qt::Key_Escape);
         ASSERT_TRUE(QTest::qWaitFor([&] { return !dialog.isVisible() && gear->hasActiveFocus(); }, kHangMs));
+        checkLegend(enabled);
     }
+    ASSERT_TRUE(root->setProperty("symbol", "EQ:ABC"));
+    EXPECT_TRUE(gear->hasActiveFocus());
+    checkLegend(true);
+    ASSERT_TRUE(root->setProperty("symbol", "BTC-USD"));
+    EXPECT_TRUE(gear->hasActiveFocus());
     QTest::keyClick(view, Qt::Key_Escape);
     EXPECT_FALSE(gear->hasActiveFocus());
     const QPoint point = gear->mapToScene(gear->boundingRect().center()).toPoint();

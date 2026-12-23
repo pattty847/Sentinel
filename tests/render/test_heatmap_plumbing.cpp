@@ -489,6 +489,54 @@ TEST_F(HeatmapPlumbing, LayerChoicesSurviveRestartSymbolsAndLayouts) {
     EXPECT_FALSE(model.settings().flowFooter);
     EXPECT_TRUE(store.load("main", {}).flowFooter);
 }
+TEST_F(HeatmapPlumbing, VolumeLayoutRestoresPlacementAndHeightWithoutEnablingHiddenBars) {
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto path = dir.filePath("chart.ini");
+    {
+        QSettings ini(path, QSettings::IniFormat);
+        ini.setValue("heatmap/main/volumeBandPercent", "31");
+        ini.setValue("heatmap/main/volumeUpColor", "#abcd12");
+        HeatmapSettingsStore store(ini);
+        HeatmapSettingsModel model(store, "main", {});
+        const auto old = settingsJson(model.settings());
+        EXPECT_EQ(old["volumePlacement"], "overlay");
+        EXPECT_EQ(old["volumePanePx"], 64);
+        ASSERT_TRUE(store.saveTimeframe("main", 60000));
+        ASSERT_TRUE(store.saveManualTick("BTC-USD", 60000, 250));
+        ASSERT_TRUE(model.apply({{"volumePlacement", "pane"}, {"volumePanePx", 127}}).isEmpty());
+        model.saveLayout("study");
+        ASSERT_TRUE(model.apply({{"volumePlacement", "overlay"}, {"volumePanePx", 240},
+                                 {"showVolumeBars", false}, {"volumeBandPercent", 22}}).isEmpty());
+        model.restoreLayout("study");
+        EXPECT_FALSE(model.settings().showVolumeBars);
+        ASSERT_TRUE(model.apply({{"showVolumeBars", true}}, false).isEmpty());
+        model.restoreLayout("study");
+        EXPECT_TRUE(model.settings().showVolumeBars);
+        model.selectSymbol("EQ:ABC");
+        model.selectSymbol("BTC-USD");
+        EXPECT_EQ(settingsJson(model.settings())["volumePanePx"], 127);
+        ini.sync();
+    }
+    QSettings ini(path, QSettings::IniFormat);
+    HeatmapSettingsStore store(ini);
+    const auto saved = settingsJson(store.load("main", {}));
+    EXPECT_EQ(saved["volumePlacement"], "pane");
+    EXPECT_EQ(saved["volumePanePx"], 127);
+    EXPECT_EQ(saved["volumeBandPercent"], 31);
+    EXPECT_EQ(saved["volumeUpColor"], "#abcd12");
+    EXPECT_EQ(saved["showVolumeBars"], false);
+    EXPECT_EQ(store.loadTimeframe("main"), 60000);
+    EXPECT_EQ(store.loadManualTicks().get("BTC-USD", 60000), 250);
+    EXPECT_EQ(settingsJson(store.load("other", {}))["volumePlacement"], "overlay");
+    ini.setValue("heatmap/main/volumePlacement", "detached");
+    ini.setValue("heatmap/main/volumePanePx", "huge");
+    const auto repaired = settingsJson(store.load("main", {}));
+    EXPECT_EQ(repaired["volumePlacement"], "overlay");
+    EXPECT_EQ(repaired["volumePanePx"], 64);
+    EXPECT_EQ(repaired["volumeBandPercent"], 31);
+    EXPECT_EQ(repaired["showVolumeBars"], false);
+}
 TEST_F(HeatmapPlumbing, CvdLayoutsRestoreHeightWithoutChangingEnabledState) {
     for (int layoutHeight : {0, 220}) {
         for (int currentHeight : {0, 140}) {
@@ -560,7 +608,8 @@ TEST_F(HeatmapPlumbing, CandleAndVolumeYamlDefaultsClampBeforeRendering) {
     ASSERT_TRUE(yaml.open(QIODevice::WriteOnly));
     yaml.write("heatmap:\n  candle_body_fraction: 2.0\n  candle_max_body_px: 999\n  show_volume_bars: false\n  volume_band_percent: 99\n  volume_opacity: -1\n"
                "  volume_up_color: \"#112233\"\n  volume_down_color: broken\n  volume_custom_width: true\n"
-               "  volume_body_fraction: 0.1\n  volume_max_body_px: 150\n");
+               "  volume_body_fraction: 0.1\n  volume_max_body_px: 150\n"
+               "  volume_placement: pane\n  volume_pane_px: 500\n");
     yaml.close();
     ClientConfig config;
     ASSERT_TRUE(ConfigLoader::loadClientConfig(yaml.fileName().toStdString(), &config));
@@ -572,6 +621,8 @@ TEST_F(HeatmapPlumbing, CandleAndVolumeYamlDefaultsClampBeforeRendering) {
     EXPECT_FALSE(settings.showVolumeBars);
     EXPECT_DOUBLE_EQ(settings.volumeBandPercent, 40);
     const auto values = settingsJson(settings);
+    EXPECT_EQ(values["volumePlacement"], "pane");
+    EXPECT_EQ(values["volumePanePx"], 400);
     EXPECT_EQ(values["volumeUpColor"].toString(), "#112233");
     EXPECT_EQ(values["volumeDownColor"].toString(), "auto");
     EXPECT_TRUE(values["volumeCustomWidth"].toBool());

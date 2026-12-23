@@ -185,7 +185,7 @@ TEST(PaneLayout, FixedFooterMovesWithPriceWhenDraggingFirstIndicator) {
     auto layout = PaneLayout::flowLayout(320, 96, true, 64);
     EXPECT_FALSE(layout.dividerAt(102, 320));
     EXPECT_EQ(layout.dividerAt(158.5, 320), 1u);
-    EXPECT_FALSE(layout.dividerAt(159, 320));
+    EXPECT_EQ(layout.dividerAt(159, 320), 1u);
     EXPECT_EQ(layout.dividerAt(223, 320), 2u);
     EXPECT_FALSE(layout.dividerAt(320, 320));
     EXPECT_EQ(layout.resizeDivider(0, 10, 320), 0);
@@ -197,6 +197,91 @@ TEST(PaneLayout, FixedFooterMovesWithPriceWhenDraggingFirstIndicator) {
     EXPECT_EQ(panes[3].height, 96);
     EXPECT_EQ(layout.resizeDivider(2, -100, 320), -62);
     EXPECT_EQ(layout.resizeDivider(1, 1, 320), 0);
+}
+
+TEST(PaneLayout, DividerHitRoomIsThreePixelsPerSideAndStopsAtTheNextSurface) {
+    auto layout = PaneLayout::flowLayout(320, 96, true, 64);
+    EXPECT_FALSE(layout.dividerAt(102.5, 320)) << "the footer has no upper handle";
+    EXPECT_FALSE(layout.dividerAt(154.99, 320));
+    for (const auto y : {155., 158., 159., 161.99}) EXPECT_EQ(layout.dividerAt(y, 320), 1u) << y;
+    EXPECT_FALSE(layout.dividerAt(162, 320));
+    EXPECT_FALSE(layout.dividerAt(220.99, 320));
+    for (const auto y : {221., 223., 224., 227.99}) EXPECT_EQ(layout.dividerAt(y, 320), 2u) << y;
+    EXPECT_FALSE(layout.dividerAt(228, 320));
+    EXPECT_FALSE(layout.dividerAt(320, 320));
+    auto tiny = PaneLayout::flowLayout(300, 1, false, 64);
+    EXPECT_EQ(tiny.dividerAt(299.9, 300), 1u);
+    EXPECT_FALSE(tiny.dividerAt(300, 300));
+    auto compressed = PaneLayout::flowLayout(84, 96, false, 64);
+    EXPECT_EQ(compressed.dividerAt(80.75, 84), 0u);
+    EXPECT_EQ(compressed.dividerAt(82.25, 84), 1u);
+    EXPECT_FALSE(compressed.dividerAt(84, 84));
+    EXPECT_FALSE(PaneLayout::flowLayout(82, 96, true, 64).dividerAt(80, 82));
+    for (int quarter = 1; quarter < 48; ++quarter) {
+        const double height = 82 + quarter * .25;
+        const auto tiny = PaneLayout::flowLayout(height, 96, true, 64);
+        const auto panes = tiny.layout(height);
+        const auto upper = tiny.dividerHit(0, panes), lower = tiny.dividerHit(1, panes);
+        EXPECT_LE(upper.top + upper.height, lower.top);
+        EXPECT_LE(upper.top + upper.height, panes[1].top + panes[1].height);
+        EXPECT_GE(lower.top, panes[1].top);
+        EXPECT_LE(lower.top + lower.height, height);
+        EXPECT_EQ(tiny.dividerAt(panes[2].top - .95, height), 1u);
+    }
+}
+
+TEST(PaneLayout, IndicatorLimitsClampBothSidesAndReverseImmediately) {
+    auto layout = PaneLayout::flowLayout(1000, 395, false, 396);
+    EXPECT_EQ(layout.resizeDivider(0, -25, 1000), -4);
+    EXPECT_EQ(layout.layout(1000)[1].height, 400);
+    EXPECT_EQ(layout.resizeDivider(1, 35, 1000), 0);
+    EXPECT_EQ(layout.resizeDivider(1, -47, 1000), -5);
+    EXPECT_EQ(layout.layout(1000)[2].height, 400);
+    EXPECT_EQ(layout.resizeDivider(1, 2, 1000), 2);
+    EXPECT_EQ(layout.layout(1000)[1].height, 397);
+    EXPECT_EQ(layout.layout(1000)[2].height, 398);
+    auto thin = PaneLayout::flowLayout(500, 7, true, 64);
+    EXPECT_EQ(thin.resizeDivider(2, 4, 500), 0);
+    EXPECT_EQ(thin.resizeDivider(2, -30, 500), -30);
+    EXPECT_EQ(thin.resizeDivider(2, 80, 500), 30);
+    EXPECT_EQ(thin.layout(500).back().height, 7);
+}
+
+TEST(PaneLayout, OnlyIntentionalResizesCommitBothDisplayedHeightsWhileCompressed) {
+    auto layout = PaneLayout::flowLayout(186, 96, true, 64);
+    ASSERT_EQ(layout.layout(186).size(), 3u);
+    EXPECT_EQ(layout.layout(186)[1].height, 44);
+    EXPECT_EQ(layout.layout(186)[2].height, 60);
+    PaneResize drag{0, 80};
+    EXPECT_FALSE(drag.move(layout, -120, 186));
+    EXPECT_EQ(drag.result(layout).volume, 0);
+    EXPECT_EQ(drag.result(layout).cvd, 0);
+    ASSERT_TRUE(drag.move(layout, -110, 186)); // Reverse immediately, still outside.
+    EXPECT_EQ(layout.layout(186)[0].height, 90);
+    EXPECT_EQ(drag.result(layout).volume, 34);
+    EXPECT_EQ(drag.result(layout).cvd, 60);
+    ASSERT_TRUE(drag.move(layout, -120, 186));
+    EXPECT_EQ(drag.result(layout).volume, 0) << "returned to the original displayed sizes";
+    EXPECT_EQ(drag.result(layout).cvd, 0);
+}
+
+TEST(PaneLayout, FractionalDividerMovementRoundsTheCombinedHeightOnce) {
+    auto layout = PaneLayout::flowLayout(186, 96, false, 64);
+    PaneResize drag{1, 126};
+    ASSERT_TRUE(drag.move(layout, 136.5, 186));
+    const auto panes = layout.layout(186);
+    EXPECT_EQ(panes[1].height, 54.5);
+    EXPECT_EQ(panes[2].height, 49.5);
+    const auto saved = drag.result(layout);
+    EXPECT_EQ(saved.volume, 55);
+    EXPECT_EQ(saved.cvd, 49);
+    const auto next = PaneLayout::flowPanes(186, saved.cvd, false, saved.volume);
+    EXPECT_EQ(next.front().height, 80);
+    EXPECT_EQ(next[1].height, 55);
+    EXPECT_EQ(next[2].height, 49);
+    ASSERT_TRUE(drag.move(layout, 126.1, 186));
+    EXPECT_EQ(drag.result(layout).volume, 0);
+    EXPECT_EQ(drag.result(layout).cvd, 0);
 }
 
 TEST(PaneLayout, NonfinitePreferencesCannotRemovePriceOrTheOtherIndicator) {

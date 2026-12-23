@@ -19,7 +19,7 @@ class ChartPaneItem : public QQuickItem {
     Q_PROPERTY(Kind kind READ kind WRITE setKind NOTIFY kindChanged)
     Q_PROPERTY(double gutterWidth READ gutterWidth WRITE setGutterWidth NOTIFY gutterWidthChanged)
 public:
-    enum Kind { Cvd, Footer, TimeAxis };
+    enum Kind { Cvd, Footer, TimeAxis, Volume };
     Q_ENUM(Kind)
     explicit ChartPaneItem(QQuickItem* parent = nullptr);
     ~ChartPaneItem() override;

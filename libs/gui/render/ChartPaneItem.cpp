@@ -2,6 +2,7 @@
 #include "PaneRenderSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
+#include "chart/layers/VolumeBarLayer.hpp"
 #include "chart/layers/CrosshairBadge.hpp"
 #include "FrameProfiler.hpp"
 #include "SentinelLogging.hpp"
@@ -20,6 +21,11 @@ class Root final : public QSGNode {
 public:
     Root(std::shared_ptr<Link> link, ChartPaneItem::Kind kind) : link_(std::move(link)), kind_(kind) {
         link_->root = this;
+        if (kind == ChartPaneItem::Volume) {
+            volume_ = std::make_unique<chart::VolumeBarLayer>(link_->source->volume);
+            appendChildNode(volume_->createContainer());
+            return;
+        }
         if (kind == ChartPaneItem::Cvd) cvd_ = std::make_unique<chart::CvdLayer>(link_->source->cvd);
         if (kind == ChartPaneItem::Footer) footer_ = std::make_unique<chart::FlowFooterLayer>(link_->source->cvd);
         layer_ = cvd_ ? static_cast<chart::IChartLayer*>(cvd_.get()) : footer_.get();
@@ -41,7 +47,13 @@ public:
         auto frame = paneFrame(source.mapping, plot, gutter_);
         frame.context.itemBounds.setWidth(bounds_.width() - gutter_);
         if (profile) profiler_.mark(FrameProfiler::Context);
-        if (changed(frame, source)) draw(frame, source);
+        if (volume_) {
+            // The bar layer swaps its own snapshot and compares its complete
+            // presentation key, independently of CVD and the text atlas.
+            const auto& drawn = source.mapping.mapping.drawRect;
+            frame.context.mapping.drawRect = {drawn.left(), plot.top(), drawn.width(), plot.height()};
+            if (volume_->render(frame, true)) ++draws_;
+        } else if (changed(frame, source)) draw(frame, source);
         if (profile) {
             profiler_.mark(FrameProfiler::TextEnd);
             const auto report = profiler_.endFrame();
@@ -75,6 +87,7 @@ private:
         return true;
     }
     const char* name() const {
+        if (volume_) return "volume";
         return kind_ == ChartPaneItem::Cvd ? "cvd" : kind_ == ChartPaneItem::Footer ? "footer" : "timeAxis";
     }
     void draw(const chart::ChartFrame& frame, const PaneRenderSource& source) {
@@ -123,10 +136,11 @@ private:
     ChartPaneItem::Kind kind_;
     std::unique_ptr<chart::CvdLayer> cvd_;
     std::unique_ptr<chart::FlowFooterLayer> footer_;
+    std::unique_ptr<chart::VolumeBarLayer> volume_;
     chart::IChartLayer* layer_ = nullptr;
     QSGNode* container_ = nullptr;
     ChartTextRenderer text_;
-    QSGNode* textRoot_;
+    QSGNode* textRoot_ = nullptr;
     chart::CrosshairBadge time_;
     QQuickWindow* window_ = nullptr;
     QRectF bounds_;

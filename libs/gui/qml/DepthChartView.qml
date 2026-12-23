@@ -10,6 +10,7 @@ Rectangle {
     color: uiTheme ? uiTheme.bg : "black"
     
     property string symbol: "BTC-USD"
+    onSymbolChanged: paneLayout.cancelResize()
     property bool stressTestMode: false
     property var chartModeController: null
     property bool gridModeEnabled: true
@@ -148,6 +149,7 @@ Rectangle {
                 }
             }
             Text {
+                objectName: "volumeLegendLabel"
                 x: 7
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Vol"
@@ -176,11 +178,35 @@ Rectangle {
 
         PaneLayoutQml {
             id: paneLayout
+            availableWidth: unifiedGridRenderer.width
             availableHeight: chartArea.height - timeAxisChrome.height
+            volumeHeight: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
+                          ? unifiedGridRenderer.candles.volumePanePx : 0
             cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
             footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
+            onResizeCommitted: (volumePx, cvdPx) => unifiedGridRenderer.candles.paneHeightsRequested(volumePx, cvdPx)
         }
 
+        ChartPaneItem {
+            id: volumePane
+            objectName: "volumePane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Volume
+            y: paneLayout.volumeTop
+            width: unifiedGridRenderer.width
+            height: paneLayout.actualVolumeHeight
+            visible: height > 0 && width > 0
+            z: 1
+        }
+        Rectangle {
+            objectName: "volumeDivider"
+            y: volumePane.y - 1
+            width: volumePane.width
+            height: 1
+            visible: volumePane.visible
+            color: "#2B3138"
+            z: 1
+        }
         ChartPaneItem {
             id: cvdPane
             objectName: "cvdPane"
@@ -213,9 +239,33 @@ Rectangle {
             color: "#2B3138"
             z: 1
         }
-        // Both flow surfaces use the existing time pan/zoom and fit commands.
+        component PaneDivider: MouseArea {
+            required property rect handle
+            y: handle.y
+            width: handle.width
+            height: handle.height
+            visible: width > 0 && height > 0
+            z: 3
+            cursorShape: Qt.SizeVerCursor
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+            function chartY(mouse) { return mapToItem(chartArea, mouse.x, mouse.y).y }
+            onPressed: mouse => { mouse.accepted = paneLayout.beginResize(chartY(mouse), Window.window) }
+            onPositionChanged: mouse => { if (pressed) paneLayout.resizeTo(chartY(mouse)) }
+            onReleased: mouse => paneLayout.endResize(chartY(mouse))
+            onCanceled: paneLayout.cancelResize()
+        }
+        PaneDivider {
+            objectName: "volumeResizeHandle"
+            handle: paneLayout.volumeHandle
+        }
+        PaneDivider {
+            objectName: "cvdResizeHandle"
+            handle: paneLayout.cvdHandle
+        }
+        // Indicator surfaces share the chart's time pan/zoom and fit commands.
         Repeater {
-            model: [cvdPane, flowFooterPane]
+            model: [cvdPane, flowFooterPane, volumePane]
             Item {
                 required property var modelData
                 x: modelData.x
@@ -365,7 +415,8 @@ Rectangle {
             parent: unifiedGridRenderer
             anchors.fill: unifiedGridRenderer
             clip: true
-            visible: unifiedGridRenderer.candles.showVolumeBars
+            visible: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "overlay"
+            paneActive: unifiedGridRenderer.candles.volumePlacement === "pane" && volumePane.visible
             mappingProvider: unifiedGridRenderer
             candleBuffer: dataSource ? dataSource.candleBuffer : null
             symbol: root.symbol

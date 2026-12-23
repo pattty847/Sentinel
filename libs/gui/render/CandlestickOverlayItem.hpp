@@ -92,6 +92,8 @@ signals:
 
 protected:
     CandlestickOverlayItem(QQuickItem* parent, bool volumeOnly);
+    bool paneActive() const;
+    void setPaneActive(bool);
     QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override;
     void updatePolish() override;
     void itemChange(ItemChange, const ItemChangeData&) override;
@@ -150,6 +152,7 @@ private:
 class VolumeBarOverlayItem : public CandlestickOverlayItem {
     Q_OBJECT
     QML_ELEMENT
+    Q_PROPERTY(bool paneActive READ paneActive WRITE setPaneActive NOTIFY appearanceChanged)
 public:
     explicit VolumeBarOverlayItem(QQuickItem* parent = nullptr) : CandlestickOverlayItem(parent, true) {}
 };

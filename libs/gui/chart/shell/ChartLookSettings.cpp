@@ -70,14 +70,18 @@ bool ChartLookSettings::updateVolumeAppearance(const heatmap::HeatmapChartSettin
     const QColor volDown = s.volumeDownColor == "auto" ? down : QColor(QString::fromStdString(s.volumeDownColor));
     const double fraction = s.volumeCustomWidth ? s.volumeBodyFraction : s.candleBodyFraction;
     const int cap = s.volumeCustomWidth ? s.volumeMaxBodyPx : s.candleMaxBodyPx;
+    const QString placement = QString::fromStdString(s.volumePlacement);
     if (volumeUpColor_ == volUp && volumeDownColor_ == volDown && volumeBodyFraction_ == fraction &&
         volumeMaxBodyPx_ == cap && showVolumeBars_ == s.showVolumeBars &&
+        volumePlacement_ == placement && volumePanePx_ == s.volumePanePx &&
         volumeBandPercent_ == s.volumeBandPercent && volumeOpacity_ == s.volumeOpacity) return false;
     volumeUpColor_ = volUp;
     volumeDownColor_ = volDown;
     volumeBodyFraction_ = fraction;
     volumeMaxBodyPx_ = cap;
     showVolumeBars_ = s.showVolumeBars;
+    volumePlacement_ = placement;
+    volumePanePx_ = s.volumePanePx;
     volumeBandPercent_ = s.volumeBandPercent;
     volumeOpacity_ = s.volumeOpacity;
     return true;

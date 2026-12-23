@@ -47,6 +47,7 @@ ControlApply InputDispatcher::apply(QQuickView *view, const QRectF &chart, const
     QRectF region = chart;
     if (c.target == "priceAxis") region = {chart.right(), chart.top(), view->width() - chart.right(), chart.height()};
     else if (c.target == "timeAxis") region = namedRegion(*view, "timeAxisText");
+    else if (c.target == "volume") region = namedRegion(*view, "volumePane");
     else if (c.target == "cvd") region = namedRegion(*view, "cvdPane");
     else if (c.target == "footer") region = namedRegion(*view, "flowFooterPane");
     else if (c.target == "header") region = namedRegion(*view, "headerStrip");

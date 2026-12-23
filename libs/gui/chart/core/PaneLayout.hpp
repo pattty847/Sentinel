@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iomanip>
+#include <limits>
 #include <locale>
 #include <optional>
 #include <sstream>
@@ -22,6 +23,9 @@ struct PaneExtent {
     uint64_t id;
     double top, height;
 };
+struct DividerHit {
+    double top = 0, height = 0;
+};
 
 // Logical pixels, independent of any surface toolkit. If the host is smaller than
 // the sum of the minimums, it must clip/scroll the layout; minimums never collapse.
@@ -31,6 +35,7 @@ public:
     static constexpr uint64_t kPrice = 1, kCvd = 2, kFooter = 3, kVolume = 4;
     static constexpr double kPriceMinimum = 80;
     static constexpr double kFooterHeight = 55;
+    static constexpr double kIndicatorMaximum = 400;
     static_assert(kFooterHeight == FlowFooterLayout::height);
     explicit PaneLayout(double divider = 1) : divider_(divider) {}
     const auto& panes() const { return panes_; }
@@ -110,12 +115,31 @@ public:
         next.insert(next.begin() + index, pane);
         return setPanes(std::move(next));
     }
-    // Hit only the painted divider between resizable groups.
+    // The Volume rule is in the gap. CVD paints the first row of its pane.
+    // Give each three extra pixels per side, sharing a tiny pane at the
+    // midpoint between rules. The time axis and other panes are off limits.
+    DividerHit dividerHit(size_t index, const std::vector<PaneExtent>& extents) const {
+        if (!resizeAbove(index) || extents.size() != panes_.size() || divider_ == 0) return {};
+        const auto line = [&](size_t i) {
+            const auto& below = extents[i + 1];
+            return below.id == kCvd ? below.top : below.top - divider_;
+        };
+        const auto middle = [&](size_t i) {
+            const auto& shared = extents[i + 1];
+            return std::clamp((line(i) + divider_ + line(i + 1)) * .5, shared.top, shared.top + shared.height);
+        };
+        const auto& below = extents[index + 1];
+        double top = std::max(extents[index].top, line(index) - 3);
+        double end = std::min(below.top + below.height, line(index) + divider_ + 3);
+        if (index && resizeAbove(index - 1)) top = std::max(top, middle(index - 1));
+        if (resizeAbove(index + 1)) end = std::min(end, middle(index));
+        return {top, std::max(0., end - top)};
+    }
     std::optional<size_t> dividerAt(double y, double height) const {
         const auto extents = layout(height);
         for (size_t i = 0; i + 1 < extents.size(); ++i) {
-            const double start = extents[i].top + extents[i].height;
-            if (y >= start && y < extents[i + 1].top && resizeAbove(i)) return i;
+            const auto hit = dividerHit(i, extents);
+            if (y >= hit.top && y < hit.top + hit.height) return i;
         }
         return {};
     }
@@ -125,8 +149,11 @@ public:
         auto& above = panes_[*upper];
         auto& below = panes_[index + 1];
         const auto extents = layout(height);
-        const double applied = std::clamp(delta, above.minimum - extents[*upper].height,
-                                          extents[index + 1].height - below.minimum);
+        const double up = std::min(extents[*upper].height - above.minimum,
+                                   growthLimit(below, extents[index + 1]));
+        const double down = std::min(extents[index + 1].height - below.minimum,
+                                     growthLimit(above, extents[*upper]));
+        const double applied = std::clamp(delta, -up, down);
         if (applied == 0) return 0;
         // A drag commits the displayed layout. Keeping compressed neighbours'
         // larger preferences would redistribute space again and move other panes.
@@ -160,6 +187,10 @@ public:
         return result;
     }
 private:
+    static double growthLimit(const PaneSpec& pane, const PaneExtent& extent) {
+        if (pane.flexible || (pane.id != kVolume && pane.id != kCvd)) return std::numeric_limits<double>::infinity();
+        return std::max(0., kIndicatorMaximum - extent.height);
+    }
     std::optional<size_t> resizeAbove(size_t index) const {
         if (index >= panes_.size() || index + 1 >= panes_.size() || !panes_[index + 1].resizable) return {};
         if (panes_[index].resizable) return index;
@@ -181,5 +212,33 @@ private:
     }
     double divider_;
     std::vector<PaneSpec> panes_;
+};
+
+// A gesture edits a temporary layout. Consume each pointer delta even at a
+// limit so that the first step in the opposite direction moves the divider.
+struct PaneResize {
+    size_t index;
+    double lastY;
+    double movement = 0;
+    bool move(PaneLayout& layout, double y, double height) {
+        if (!std::isfinite(y)) return false;
+        const auto applied = layout.resizeDivider(index, y - lastY, height);
+        lastY = y;
+        movement += applied;
+        return applied != 0;
+    }
+    struct Heights { int volume = 0, cvd = 0; };
+    Heights result(const PaneLayout& layout) const {
+        if (std::abs(movement) < .5) return {};
+        double volume = 0, cvd = 0;
+        for (const auto& pane : layout.panes()) {
+            if (pane.id == PaneLayout::kVolume) volume = pane.height;
+            if (pane.id == PaneLayout::kCvd) cvd = pane.height;
+        }
+        // Round the combined height once. Two fractional panes must not
+        // take an extra pixel from the price pane when the mouse is released.
+        const int rounded = int(std::round(volume));
+        return {rounded, int(std::round(volume + cvd)) - rounded};
+    }
 };
 } // namespace chart

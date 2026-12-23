@@ -8,6 +8,8 @@ heatmap:
   contrast: 1.15
   shader_floor: 0.01
   show_volume_bars: true
+  volume_placement: overlay  # overlay on price, or pane
+  volume_pane_px: 64         # Preferred pane height in logical pixels (24..400)
   volume_up_color: auto       # auto follows candles, or use a quoted "#RRGGBB"
   volume_down_color: auto
   volume_custom_width: false  # true uses both volume sizing keys below

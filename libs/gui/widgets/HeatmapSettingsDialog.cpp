@@ -21,6 +21,7 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QPainter>
@@ -130,7 +131,7 @@ int fieldTextWidth(const QWidget *field) {
 }
 int formFieldWidth(QWidget *field) {
     const int textWidth = fieldTextWidth(field);
-    int need = textWidth + kFieldChrome;
+    int need = std::max(textWidth + kFieldChrome, field->minimumWidth());
     auto *combo = qobject_cast<QComboBox *>(field);
     if (combo) {
         combo->ensurePolished();
@@ -501,7 +502,7 @@ QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
     if (tab == "Chart") return QStringList{"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
                                 "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
-                                "showVolumeBars",
+                                "showVolumeBars", "volumePlacement", "volumePanePx",
                                 "footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"} + kVolumeAppearanceKeys;
     if (tab == "Look")
@@ -518,7 +519,8 @@ void HeatmapSettingsDialog::buildUi() {
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName("heatmapSettingsTabs");
     m_tabs->setUsesScrollButtons(true); // a narrow dialog scrolls the fixed-width tabs
-    m_tabs->addTab(scrollTab(buildChartTab(), "chartSettingsScroll"), "Chart");
+    m_chartScroll = scrollTab(buildChartTab(), "chartSettingsScroll");
+    m_tabs->addTab(m_chartScroll, "Chart");
     m_tabs->addTab(scrollTab(buildTickTab(), "tickSettingsScroll"), "Tick");
     m_tabs->addTab(scrollTab(buildLookTab(), "lookSettingsScroll"), "Look");
     m_tabs->addTab(scrollTab(buildBudgetsTab(), "budgetsSettingsScroll"), "Budgets");
@@ -772,11 +774,10 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
 
 void HeatmapSettingsDialog::focusVolume(QQuickItem *anchor) {
     m_volumeAnchor = anchor;
-    auto *scroll = findChild<QScrollArea *>("chartSettingsScroll");
-    m_tabs->setCurrentWidget(scroll);
+    m_tabs->setCurrentWidget(m_chartScroll);
     m_showVolumeBars->setFocus(Qt::OtherFocusReason);
     auto *group = m_showVolumeBars->parentWidget();
-    scroll->verticalScrollBar()->setValue(group->mapTo(scroll->widget(), QPoint()).y());
+    m_chartScroll->verticalScrollBar()->setValue(group->mapTo(m_chartScroll->widget(), QPoint()).y());
 }
 
 void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) {
@@ -785,15 +786,28 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     form->addRow(volume);
     m_showVolumeBars = new QCheckBox("Show volume bars", volume);
     m_showVolumeBars->setObjectName("showVolumeBars");
+    m_volumePlacement = new QComboBox(volume);
+    m_volumePlacement->setObjectName("volumePlacement");
+    m_volumePlacement->addItem("Overlay", "overlay");
+    m_volumePlacement->addItem("Separate pane", "pane");
+    m_volumePanePx = intSpin(volume, "volumePanePx", 24, 400, 1, " px");
     m_volumeBandPercent = intSpin(volume, "volumeBandPercent", 10, 40, 1, "%");
     m_volumeOpacity = intSpin(volume, "volumeOpacity", 10, 100, 5, "%");
     rows->addRow(QString(), m_showVolumeBars);
+    rows->addRow("Placement", m_volumePlacement);
     rows->addRow("Band height", m_volumeBandPercent);
+    rows->addRow("Pane height", m_volumePanePx);
     rows->addRow("Opacity", m_volumeOpacity);
-    describe(rows, m_showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden.");
-    describe(rows, m_volumeBandPercent, "Share of the price pane for volume (10-40%). The largest visible volume fills the band.");
+    describe(rows, m_showVolumeBars, "Show volume bars even when candles are hidden. Hiding Volume keeps its placement and size.");
+    describe(rows, m_volumePlacement, "Overlay bars on price or use a separate pane below price and the flow footer.");
+    describe(rows, m_volumeBandPercent, "Overlay height as a share of the price pane (10-40%). The largest visible volume fills the band.");
+    describe(rows, m_volumePanePx, "Preferred height of the separate pane (24-400 px). Drag its top edge to resize it.");
     describe(rows, m_volumeOpacity, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
     connect(m_showVolumeBars, &QCheckBox::toggled, this, [this](bool on) { apply({{"showVolumeBars", on}}); });
+    connect(m_volumePlacement, &QComboBox::currentIndexChanged, this, [this] {
+        apply({{"volumePlacement", m_volumePlacement->currentData().toString()}});
+    });
+    connect(m_volumePanePx, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumePanePx", v}}); });
     connect(m_volumeBandPercent, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBandPercent", v}}); });
     connect(m_volumeOpacity, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeOpacity", v / 100.0}}); });
 
@@ -824,6 +838,10 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     m_volumeCustomWidth->setObjectName("volumeCustomWidth");
     m_volumeBodyFraction = intSpin(volume, "volumeBodyFraction", 30, 100, 5, "%");
     m_volumeMaxBodyPx = intSpin(volume, "volumeMaxBodyPx", 5, 120, 1, " px");
+    // The styled spin buttons take another 20 px beyond the field padding.
+    // Leave room for the full suffix and cursor at 100%, 400 px and 120 px.
+    for (auto *spin : {m_volumeBandPercent, m_volumeOpacity, m_volumeBodyFraction}) spin->setMinimumWidth(96);
+    for (auto *spin : {m_volumePanePx, m_volumeMaxBodyPx}) spin->setMinimumWidth(128);
     rows->addRow(QString(), m_volumeCustomWidth);
     rows->addRow("Bar width (column)", m_volumeBodyFraction);
     rows->addRow("Maximum bar width", m_volumeMaxBodyPx);
@@ -850,7 +868,7 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     reset->setObjectName("volumeResetAppearance");
     reset->setProperty("settingsRole", "quiet");
     rows->addRow(QString(), reset);
-    describe(rows, reset, "Restore volume colours, widths, height and opacity. Keep visibility unchanged.");
+    describe(rows, reset, "Restore colours, widths, band height and opacity. Keep visibility, placement and pane height.");
     connect(reset, &QPushButton::clicked, this, [this] {
         if (!m_model) return;
         const auto error = m_model->resetKeys(kVolumeAppearanceKeys);
@@ -1319,9 +1337,15 @@ void HeatmapSettingsDialog::refreshFromModel() {
     set(m_candleMaxBodyPx, s.candleMaxBodyPx);
     set(m_candleWickWidth, s.candleWickWidth);
     { const QSignalBlocker block(m_showVolumeBars); m_showVolumeBars->setChecked(s.showVolumeBars); }
+    {
+        const QSignalBlocker block(m_volumePlacement);
+        m_volumePlacement->setCurrentIndex(m_volumePlacement->findData(QString::fromStdString(s.volumePlacement)));
+    }
+    set(m_volumePanePx, s.volumePanePx);
     set(m_volumeBandPercent, int(std::lround(s.volumeBandPercent)));
     set(m_volumeOpacity, int(std::lround(s.volumeOpacity * 100)));
-    m_volumeBandPercent->setEnabled(s.showVolumeBars);
+    m_volumeBandPercent->setEnabled(s.showVolumeBars && s.volumePlacement == "overlay");
+    m_volumePanePx->setEnabled(s.showVolumeBars && s.volumePlacement == "pane");
     m_volumeOpacity->setEnabled(s.showVolumeBars);
     swatch(m_volumeUpColor, s.volumeUpColor == "auto" ? s.candleUpColor : s.volumeUpColor);
     swatch(m_volumeDownColor, s.volumeDownColor == "auto" ? s.candleDownColor : s.volumeDownColor);
@@ -1407,6 +1431,20 @@ QSize HeatmapSettingsDialog::restoredSize(const QVariant &saved, const QRect &av
         size = QSize(600, 720);
     if (available.width() > 0 && available.height() > 0) size = size.boundedTo(available.size());
     return size;
+}
+
+void HeatmapSettingsDialog::keyPressEvent(QKeyEvent *event) {
+    // A spin box commits the edit before passing Enter up to the dialog.
+    // Don't let that same key also click the default button (often a colour swatch).
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        auto *field = focusWidget();
+        if (qobject_cast<QLineEdit *>(field)) field = field->parentWidget();
+        if (qobject_cast<QAbstractSpinBox *>(field) && m_chartScroll->isAncestorOf(field)) {
+            event->accept();
+            return;
+        }
+    }
+    QDialog::keyPressEvent(event);
 }
 
 void HeatmapSettingsDialog::hideEvent(QHideEvent *event) {

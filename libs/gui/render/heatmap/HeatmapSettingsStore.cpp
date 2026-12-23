@@ -147,8 +147,10 @@ const std::vector<Def> &defs() {
         flag("volumeCustomWidth", &S::volumeCustomWidth, "Use volumeBodyFraction and volumeMaxBodyPx instead of candle sizing."),
         number("volumeBodyFraction", &S::volumeBodyFraction, 0.3, 1.0, "Custom volume width as a fraction of its time column."),
         integer("volumeMaxBodyPx", &S::volumeMaxBodyPx, 5, 120, "Custom maximum volume width in logical pixels."),
-        flag("showVolumeBars", &S::showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden."),
-        number("volumeBandPercent", &S::volumeBandPercent, 10, 40, "Share of the price pane used by volume bars, in percent."),
+        flag("showVolumeBars", &S::showVolumeBars, "Show volume bars even when candles are hidden."),
+        choice("volumePlacement", &S::volumePlacement, {"overlay", "pane"}, "Show Volume over price or in a separate pane."),
+        integer("volumePanePx", &S::volumePanePx, 24, 400, "Preferred height of the separate Volume pane in logical pixels."),
+        number("volumeBandPercent", &S::volumeBandPercent, 10, 40, "Share of the price pane used by the volume overlay, in percent."),
         number("volumeOpacity", &S::volumeOpacity, 0.1, 1, "Volume bar opacity."),
         flag("flowFooter", &S::flowFooter, "Show the per-bar DELTA / CUM / VOL footer."),
         integer("cvdStripPx", &S::cvdStripPx, 0, 400, "Cumulative volume delta strip height in logical pixels; 0 hides it."),
@@ -276,6 +278,8 @@ HeatmapChartSettings chartDefaults(const ClientHeatmapConfig &c) {
     s.volumeBodyFraction = c.volumeBodyFraction;
     s.volumeMaxBodyPx = c.volumeMaxBodyPx;
     s.showVolumeBars = c.showVolumeBars;
+    s.volumePlacement = c.volumePlacement;
+    s.volumePanePx = c.volumePanePx;
     s.volumeBandPercent = c.volumeBandPercent;
     s.volumeOpacity = c.volumeOpacity;
     clampSettings(s);
