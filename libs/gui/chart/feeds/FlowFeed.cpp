@@ -29,7 +29,7 @@ bool unresolved(const FlowSeriesBuffer::Range& range) {
     using Status = SentinelStreamClient::FlowStatus;
     return range.status == Status::Building || (range.status == Status::Partial && !range.sealed);
 }
-bool validWindow(const FlowSnapshot& out, const chart_raster::RasterCamera& cam, double width, double height) {
+bool validWindow(const FlowWindow& out, const chart_raster::RasterCamera& cam, double width, double height) {
     return cam.valid && std::isfinite(cam.tick) && cam.tick > 0 && out.timeframeMs >= 1000 &&
         cam.colPxF > 0 && cam.rowPxF > 0 && cam.widthDev > 0 && cam.heightDev > 0 &&
         std::isfinite(cam.drawnStartMs) && std::isfinite(cam.drawnMinPrice) &&
@@ -108,11 +108,14 @@ bool FlowMailbox::take(std::unique_ptr<FlowSnapshot>& current) {
 }
 FootprintGrouping FlowMailbox::drawnRows(const MappingFrameContext& frame, uint64_t generation) {
     std::lock_guard lock(mutex_);
+    const auto& cam = frame.raster;
     const auto current = [&](const FlowWindow& view) {
-        return view.scopeGeneration == generation && view.sameWindow(frame.raster, frame.activeTimeframeMs);
+        return view.scopeGeneration == generation && view.sameWindow(cam, frame.activeTimeframeMs);
     };
     // A pending volume update with the same interval need not disable the menu.
-    if (!current(drawn_) || (fresh_ && (!current(*pending_) || pending_->rowStatus() != drawn_.rowStatus())))
+    if (!current(drawn_) || !(cam.dpr > 0) ||
+        !validWindow(drawn_, cam, cam.drawnEndMs - cam.drawnStartMs, cam.drawnMaxPrice - cam.drawnMinPrice) ||
+        (fresh_ && (!current(*pending_) || pending_->rowStatus() != drawn_.rowStatus())))
         return {{}, false, FootprintRowIssue::Loading};
     return drawn_.rowStatus();
 }
@@ -189,8 +192,7 @@ FootprintSelection FlowFeed::rowSelection() const {
     else if (symbol_.isEmpty() || !ports_.frame || lod_ == FootprintStage::Hidden) selection.rows.issue = Issue::Loading;
     else {
         const auto frame = ports_.frame();
-        auto rows = mailbox_.drawnRows(frame, scopeGeneration_);
-        if (!frame.raster.valid || frame.activeTimeframeMs != timeframeMs_) rows = {{}, false, Issue::Loading};
+        const auto rows = mailbox_.drawnRows(frame, scopeGeneration_);
         if (fixed_.units) selection.rows.issue = rows.issue;
         else selection.rows = rows;
     }

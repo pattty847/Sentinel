@@ -45,6 +45,11 @@ TEST(FootprintFixed, TheLockMeasuresWholeBinsAtEachPriceScale) {
     EXPECT_EQ(chart::footprintBandStep(.01, 3, {1, 50}, 100), Step{});
     EXPECT_EQ(chart::footprintBandStep(.005, 3, {1, 100}, 100), Step{});
     EXPECT_EQ(chart::footprintBandStep(0x1p62, 2, {1, 1}, 1), Step{});
+    // The native increment is exactly representable, but three such bins
+    // exceed the integer precision of a double by one.
+    constexpr int64_t native = 3002399751580331LL;
+    EXPECT_EQ(chart::footprintBandStep(double(native), 3, {native, 1}, 1), (Step{9007199254740993LL, 1}));
+    EXPECT_EQ(chart::footprintBandStep(double(native), 4000, {native, 1}, 1), Step{});
     EXPECT_EQ(chart::footprintNativeBins({10, 1}, {2, 1}, 100), 5);
     EXPECT_EQ(chart::footprintNativeBins({5, 1}, {2, 1}, 100), 0);
     EXPECT_EQ(chart::footprintNativeBins({1, 10}, {1, 100}, 1000), 10);

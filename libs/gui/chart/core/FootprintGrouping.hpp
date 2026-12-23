@@ -20,8 +20,19 @@ inline int64_t footprintNativeBins(FootprintStep interval, FootprintStep native,
 // Use the span of a real band, after rounding up to a whole native bin. Only
 // accept prices representable in integer units on the actual source grid.
 inline FootprintStep footprintBandStep(double rowPrice, int64_t span, FootprintStep native, int64_t priceScale) {
-    if (span <= 0 || !(rowPrice > 0)) return {};
-    const auto step = FootprintStep::fromTick(rowPrice * double(span), priceScale);
+    if (span <= 0 || !(rowPrice > 0) || priceScale <= 0 || native.units <= 0 || native.scale <= 0) return {};
+    auto row = FootprintStep::fromTick(rowPrice, priceScale);
+    if (!row.units) {
+        // A finer grid can have sub-unit ticks on this source scale. Count
+        // whole native rows first, before multiplying in integer price units.
+        const auto ticks = FootprintStep::fromTick(native.price() / rowPrice, 1).units;
+        if (!ticks || span % ticks) return {};
+        span /= ticks;
+        row = native;
+    }
+    const auto units = row.multipleOf({1, priceScale});
+    if (!units || span > INT64_MAX / units) return {};
+    const auto step = footprintStep(units * span, priceScale);
     return footprintNativeBins(step, native, priceScale) ? step : FootprintStep{};
 }
 

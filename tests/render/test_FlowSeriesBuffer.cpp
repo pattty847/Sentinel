@@ -520,6 +520,10 @@ TEST_F(FlowDataSourceTest, APartialWindowCanLockAndPauseOnAnIncompatibleReplacem
     frame.raster.drawnMinPrice += 1;
     EXPECT_FALSE(rows().canLock()) << "a menu opened after a pan needs the new visible rows";
     frame.raster.drawnMinPrice -= 1;
+    const auto height = frame.raster.heightDev;
+    frame.raster.heightDev = 0;
+    EXPECT_FALSE(rows().canLock()) << "the old snapshot cannot authorize an empty surface";
+    frame.raster.heightDev = height;
     deliver(T, 5, 11, 2, true);
     ASSERT_TRUE(mailbox.take(out));
     EXPECT_EQ(out->windowState, State::Incomplete);

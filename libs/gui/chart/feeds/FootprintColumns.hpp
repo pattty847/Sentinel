@@ -117,6 +117,12 @@ inline void includeStep(FlowSnapshot& out, FlowNativeRows source, int64_t scale,
     if (!source.complete) out.grouping.include({});
     else if (count) out.grouping.include(footprintBandStep(out.rowPrice(), rows[0].span, source.step, scale));
 }
+inline Added rowError(const FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlowNativeRows source) {
+    if (!source.complete || out.grouping.fixed || !out.tickSupplied || grid(bar.nativeTick, out.tick))
+        return Added::Invalid;
+    // A withdrawal has no interval to conflict with the visible price grid.
+    return source.extent ? Added::Incompatible : Added::Outside;
+}
 inline Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& rows,
                     FootprintStep gridStep, bool visible, bool required) {
     const bool fixed = out.grouping.fixed;
@@ -126,7 +132,7 @@ inline Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatR
     int count = out.tickSupplied && !fixed ? prepareRows(rows, bar, out.tick) :
         prepareNativeRows(rows, bar, gridStep, source);
     if (count == -2) return Added::Oversized;
-    if (count < 0) return Added::Invalid;
+    if (count < 0) return rowError(out, bar, source);
     bandRows(rows, count, out.bandRows);
     count = mergeRows(rows, count);
     if (count < 0) return Added::Invalid;
@@ -134,14 +140,14 @@ inline Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatR
     return append(out, bar, rows, count, visible, required);
 }
 inline void recordFailure(FlowSnapshot& out, Added result, bool required) {
-    if (required) {
+    if (required && result != Added::Outside) {
         if (result == Added::Full) out.grouping.issue = FootprintRowIssue::Capacity;
         else if (result == Added::Incompatible) out.grouping.issue = FootprintRowIssue::Incompatible;
         else out.grouping.issue = FootprintRowIssue::Invalid;
     }
     if (out.grouping.fixed) return; // excess padding is optional, a paused window is never truncated
-    if (result == Added::Invalid) ++out.skippedBars;
     if (result == Added::Oversized || result == Added::Full) ++out.truncatedBars;
+    else ++out.skippedBars;
 }
 using FlowEntry = decltype(FlowSeriesBuffer::Series::bars)::value_type;
 inline Added visit(FlowSnapshot& out, const FlowEntry& entry, FlatRows& rows,

@@ -16,8 +16,15 @@ struct FootprintSelection {
             rows.fixed == shown.rows.fixed && rows.step == shown.rows.step;
     }
 
+    QString pauseReason() const {
+        if (rows.issue == FootprintRowIssue::Capacity) return QStringLiteral("Too many rows. Zoom in or unlock rows");
+        if (rows.issue == FootprintRowIssue::Incompatible) return QStringLiteral("Rows do not align. Unlock rows");
+        return QStringLiteral("Invalid trade data. Unlock rows");
+    }
+
     QString reason() const {
         using Issue = FootprintRowIssue;
+        if (rows.paused()) return pauseReason();
         switch (rows.issue) {
         case Issue::None: return {};
         case Issue::Hidden: return QStringLiteral("Footprint is hidden");
@@ -29,8 +36,8 @@ struct FootprintSelection {
         case Issue::Outside: return QStringLiteral("No rows in this price range");
         case Issue::Invalid: return QStringLiteral("Invalid trade data");
         case Issue::Mixed: return QStringLiteral("Visible rows have different sizes");
-        case Issue::Incompatible: return QStringLiteral("Rows do not align. Unlock rows");
-        case Issue::Capacity: return QStringLiteral("Too many rows. Zoom in or unlock rows");
+        case Issue::Incompatible: return QStringLiteral("Trade rows do not align with this tick");
+        case Issue::Capacity: return QStringLiteral("Too many rows. Zoom in");
         }
         return {};
     }
