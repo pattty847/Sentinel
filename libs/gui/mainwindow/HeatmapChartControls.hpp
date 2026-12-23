@@ -88,7 +88,10 @@ signals:
     void heatmapTickShown(qint64 units, double priceScale);
 
 private:
-    void syncFootprintRows(bool opening = false);
+    enum class RowSync { Controls, MenuOpening, FrameReady };
+    void syncFootprintRows(RowSync source = RowSync::Controls);
+    QMetaObject::Connection m_rowsAfterSync;
+    QMetaObject::Connection m_rowsAfterMenu;
     std::optional<chart::FootprintSelection> m_menuRows;
     void onModelChanged(bool explicitManualTick);
     void scheduleSync();

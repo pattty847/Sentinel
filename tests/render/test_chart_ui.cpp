@@ -6175,7 +6175,10 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     RemoteGridDataSource source("127.0.0.1", "1");
+    QQuickWindow window;
+    QQuickWindow original;
     FootprintChart renderer;
+    renderer.setParentItem(original.contentItem());
     HeaderStripModel header;
     HeatmapChartControls controls(&model);
     controls.setHeader(&header);
@@ -6204,8 +6207,21 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     };
     renderer.sync();
     send(1, 5);
-    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.canLock(); }, kHangMs))
+    controls.syncNow();
+    ASSERT_TRUE(header.footprintMenuTip().contains("Waiting"));
+    // The first sync may happen in a different window after reparenting.
+    renderer.setParentItem(window.contentItem());
+    // The GUI can read a pending publication before the render thread has
+    // taken it. A quiet chart may have no more trades or camera changes.
+    const auto syncAfterControls = [&] {
+        controls.syncNow();
+        renderer.sync();
+        emit window.afterSynchronizing();
+        QCoreApplication::sendPostedEvents(&controls, QEvent::MetaCall);
+    };
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.canLock(); }, kHangMs))
         << qPrintable(port.footprintRows().reason());
+    EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
     const auto shown = port.footprintRows();
     ASSERT_EQ(shown.rows.step, (chart::FootprintStep{5, 1}));
     const auto version = renderer.getViewState()->getViewportVersion();
@@ -6251,7 +6267,9 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     ASSERT_TRUE(port.footprintRows().rows.fixed);
     EXPECT_EQ(renderer.footprintPresentation()->coverage.barCount, 0);
     EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Waiting"));
-    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().reason().isEmpty(); }, kHangMs));
+    EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
+    EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
     EXPECT_EQ(renderer.getViewState()->getViewportVersion(), version);
     EXPECT_EQ(renderer.currentFrameContext().raster.tick, before.tick);
     EXPECT_EQ(renderer.currentFrameContext().raster.tickSupplied, before.tickSupplied);
@@ -6274,7 +6292,8 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     separate.setRenderer(&other);
     EXPECT_FALSE(other.agentPort().footprintRows().rows.fixed);
     send(2, 2);
-    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.paused(); }, kHangMs));
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.paused(); }, kHangMs));
+    EXPECT_TRUE(header.footprintMenuTip().contains(port.footprintRows().reason()));
     EXPECT_EQ(port.footprintSettings()["footprintRowStep"], 5);
     EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Unlock"));
     emit menu->aboutToShow();
@@ -6289,13 +6308,26 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     ASSERT_EQ(released.status, 200);
     EXPECT_EQ(released.data["layers"].toObject().value("footprintRowMode"), "auto");
     EXPECT_FALSE(port.footprintRows().rows.fixed);
-    ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.canLock(); }, kHangMs));
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.canLock(); }, kHangMs));
+    EXPECT_FALSE(header.footprintMenuTip().contains("Waiting"));
+    EXPECT_FALSE(header.footprintMenuTip().contains("Rows locked"));
     EXPECT_FALSE(port.applyFootprintPatch(model, lock, &shown).isEmpty()) << "the old command is stale";
     EXPECT_EQ(post(R"({"footprintRowMode":"fixed","footprintNumbers":false})").status, 200);
     EXPECT_FALSE(t.reload().footprintNumbers);
     EXPECT_FALSE(renderer.layers()->footprintNumbers());
     EXPECT_EQ(api.agentApiStateSnapshot().footprintSettings["footprintRowMode"], "fixed");
     EXPECT_EQ(t.store.loadFootprintRows("main", "BTC-USD", 1000), (chart::FootprintStep{2, 1}));
+    // An open menu owns its selection. If new data arrives, update the
+    // passive tooltip when the menu closes, even without another trade.
+    header.openMenu("footprint", nullptr);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+    const auto shownOption = action->text();
+    send(3, 5);
+    ASSERT_TRUE(QTest::qWaitFor([&] { syncAfterControls(); return port.footprintRows().rows.paused(); }, kHangMs));
+    EXPECT_EQ(action->text(), shownOption);
+    menu->hide();
+    QCoreApplication::sendPostedEvents(&controls, QEvent::MetaCall);
+    EXPECT_TRUE(header.footprintMenuTip().contains(port.footprintRows().reason()));
     // A saved lock remains releasable by itself on a candles-only instrument.
     active = "EQ:AAPL";
     ASSERT_TRUE(t.store.saveFootprintRows("main", active, 14400000, {1, 4}));
