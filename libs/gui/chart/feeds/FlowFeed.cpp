@@ -22,7 +22,7 @@ bool grid(double native, double drawn) {
 using RowOffset = decltype(sentinel::flow::Row::offset);
 static_assert(std::numeric_limits<RowOffset>::digits == 16);
 using FlatRows = std::array<FlowCell, std::numeric_limits<RowOffset>::max() + 1>;
-enum class Added { Yes, Invalid, Oversized, Full };
+enum class Added { Yes, Outside, Invalid, Oversized, Full };
 struct VisibleTime { double start, end; };
 VisibleTime visibleTime(const MappingFrameContext& frame) {
     // During a drag the stored window can be entirely outside the native rows being drawn.
@@ -52,6 +52,7 @@ bool unresolved(const FlowSeriesBuffer::Range& range) {
 int prepareNativeRows(FlatRows& rows, const sentinel::flow::FlowBar& bar, FootprintStep step) {
     if (bar.rows.size() > UINT16_MAX) return -2;
     const auto native = FlowNativeRows::read(bar);
+    if (bar.rows.empty()) return native.step.units && !bar.sellVol && !bar.buyVol && !bar.delta ? 0 : -1;
     const auto multiple = native.step.multipleOf(step);
     // A finer bar in the margin may still fit exactly into the visible grid.
     const auto divisor = multiple ? 1 : step.multipleOf(native.step);
@@ -158,8 +159,10 @@ Budget budget(const chart_raster::RasterCamera& cam, const FlowSnapshot& out, do
 }
 Added visit(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& rows,
             const chart_raster::RasterCamera& cam, FootprintStep native, VisibleTime visible) {
+    const bool sameTimeframe = bar.timeframeMs == out.timeframeMs;
     if (barTouches(bar, visible)) ++out.visibleBarCount;
-    const auto result = bar.timeframeMs == out.timeframeMs ? addBar(out, bar, rows, cam, native, visible) : Added::Invalid;
+    else if (sameTimeframe && !out.tickSupplied && !native.units) return Added::Outside;
+    const auto result = sameTimeframe ? addBar(out, bar, rows, cam, native, visible) : Added::Invalid;
     if (result == Added::Invalid) ++out.skippedBars;
     if (result == Added::Oversized || result == Added::Full) ++out.truncatedBars;
     return result;
@@ -204,8 +207,7 @@ FlowMailbox::FlowMailbox(FootprintCoverage* coverage) : coverage_(coverage), bac
 bool FlowMailbox::post() {
     bool changed = false;
     if (coverage_) {
-        changed = coverage_->tick != back_->tick || coverage_->tickSupplied != back_->tickSupplied ||
-            coverage_->timeframeMs != back_->timeframeMs;
+        changed = !sameFootprintTick(*coverage_, *back_) || coverage_->timeframeMs != back_->timeframeMs;
         const int oldCount = coverage_->barCount;
         coverage_->barCount = 0;
         coverage_->tick = back_->tick; coverage_->tickSupplied = back_->tickSupplied;
@@ -397,8 +399,8 @@ void FlowFeed::report(const FlowSnapshot& out) {
 uint64_t FlowFeed::contentSignature(const FlowSnapshot& out) {
     uint64_t signature = FeedTiming::mix(FeedTiming::mix(0, out.barCount), out.cellCount);
     signature = FeedTiming::mix(FeedTiming::mix(signature, int64_t(out.windowState)), out.bandRows);
-    signature = FeedTiming::mixValue(FeedTiming::mixValue(signature, out.tick), out.maxRowVolume);
-    signature = FeedTiming::mixValue(FeedTiming::mix(signature, out.tickSupplied), out.nativePrice);
+    signature = FeedTiming::mixValue(FeedTiming::mixValue(signature, out.rowPrice()), out.maxRowVolume);
+    signature = FeedTiming::mix(signature, out.tickSupplied);
     signature = FeedTiming::mixValue(FeedTiming::mixValue(signature, out.low), out.high);
     signature = FeedTiming::mix(FeedTiming::mix(signature, out.valid), out.visibleBarCount);
     for (int i = 0; i < out.barCount; ++i) {

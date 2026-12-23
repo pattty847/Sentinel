@@ -11,10 +11,11 @@ struct FlowNativeRows {
     int64_t extent = 0;
 
     static FlowNativeRows read(const sentinel::flow::FlowBar& bar) {
-        if (bar.baseScale <= 0 || bar.rows.empty() || bar.rows.size() > UINT16_MAX ||
+        if (bar.baseScale <= 0 || bar.rows.size() > UINT16_MAX ||
             bar.lowRow < -kMaxRow || bar.lowRow >= kMaxRow) return {};
         const auto tick = FootprintStep::fromTick(bar.nativeTick, bar.priceScale);
         if (!tick.units) return {};
+        if (bar.rows.empty()) return {tick, 0};
         int last = -1;
         int64_t total = 0;
         for (const auto& row : bar.rows) {
@@ -31,7 +32,7 @@ struct FlowNativeRows {
     }
 
     void include(FlowNativeRows next) {
-        if (!next.step.units) return;
+        if (!next.extent) return; // A withdrawn bar keeps its column but contributes no prices.
         const auto common = step.common(next.step);
         const auto held = step.units ? step.multipleOf(common) : 1;
         const auto added = next.step.multipleOf(common);

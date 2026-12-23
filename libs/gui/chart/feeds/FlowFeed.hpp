@@ -43,7 +43,7 @@ struct FlowSnapshot {
     double rowPrice() const { return tickSupplied ? tick : nativePrice; }
     double midPrice(const FlowCell& cell) const { return (double(cell.row) + cell.span * .5) * rowPrice(); }
     bool matches(const chart_raster::RasterCamera& cam, int64_t tf) const {
-        return valid && tick == cam.tick && tickSupplied == cam.tickSupplied && timeframeMs == tf;
+        return valid && timeframeMs == tf && sameFootprintTick(*this, cam);
     }
     double windowFromMs = 0, windowToMs = 0, windowLow = 0, windowHigh = 0;
     int barCount = 0, cellCount = 0, visibleBarCount = 0;

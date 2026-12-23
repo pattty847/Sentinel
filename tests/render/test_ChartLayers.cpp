@@ -1137,6 +1137,88 @@ TEST(FootprintCells, BadSourcesCannotRefineOrWithdrawAValidFractionalGrid) {
     EXPECT_EQ(out->truncatedBars, 1);
     EXPECT_EQ(out->cellCount, 0);
 }
+sentinel::flow::FlowBar withdrawnFlowBar(int64_t start) {
+    // Withdrawing the last provisional fill publishes just the bucket and its scales.
+    sentinel::flow::FlowBar bar;
+    bar.startMs = start; bar.timeframeMs = 1000;
+    bar.nativeTick = .01; bar.priceScale = 100; bar.baseScale = 100; bar.quoteScale = 100;
+    return bar;
+}
+TEST(FootprintCells, WithdrawalsKeepEmptyColumnsWithoutChoosingTheNativeGrid) {
+    for (double tick : {0., 1.}) {
+        SCOPED_TRACE(tick);
+        auto frame = footprintFrame();
+        frame.raster = chart_raster::computeRaster({0, 2000, 95, 105, {}, 1000, tick, 200, 200, 1}, {});
+        auto series = footprintSeries(1);
+        series.bars[0].bar.priceScale = 100;
+        series.bars[1000].bar = withdrawnFlowBar(1000);
+        chart::FootprintPresentation look;
+        look.enabled = true;
+        chart::FlowMailbox mailbox(&look.coverage);
+        auto out = std::make_unique<chart::FlowSnapshot>();
+        const auto publish = [&] {
+            ASSERT_TRUE(chart::FlowFeed::bin(mailbox.back(), series, frame));
+            ASSERT_TRUE(mailbox.post());
+            ASSERT_TRUE(mailbox.take(out));
+            EXPECT_EQ(out->visibleBarCount, 2);
+            EXPECT_EQ(out->skippedBars, 0);
+            EXPECT_EQ(out->truncatedBars, 0);
+            EXPECT_EQ(out->barCount, 2);
+        };
+        publish();
+        EXPECT_EQ(out->rowPrice(), 1);
+        EXPECT_EQ(out->cellCount, 3);
+        EXPECT_EQ(out->bars[1].startMs, 1000);
+        EXPECT_EQ(out->bars[1].baseScale, 100);
+        EXPECT_EQ(out->bars[1].cellCount, 0);
+        EXPECT_TRUE(look.spineBar(frame.raster, 0));
+        EXPECT_FALSE(look.spineBar(frame.raster, 1000));
+        series.bars[0].bar = withdrawnFlowBar(0);
+        publish();
+        EXPECT_EQ(out->rowPrice(), tick);
+        EXPECT_EQ(out->cellCount, 0);
+        EXPECT_EQ(out->maxRowVolume, 0);
+        EXPECT_EQ(look.coverage.barCount, 0);
+        EXPECT_FALSE(look.spine(frame.raster));
+        for (int i = 0; i < out->barCount; ++i) {
+            const auto& column = out->bars[size_t(i)];
+            EXPECT_EQ(column.startMs, i * 1000);
+            EXPECT_EQ(column.cellCount, 0);
+            EXPECT_EQ(column.bidVol, 0);
+            EXPECT_EQ(column.askVol, 0);
+            EXPECT_EQ(column.maxRowVol, 0);
+        }
+    }
+}
+TEST(FootprintCells, NoNativeRowsInViewIgnoresDrawnMarginsAndCountsMalformedBars) {
+    auto frame = footprintFrame();
+    frame.raster = chart_raster::computeRaster({0, 2000, 95, 105, {}, 1000, 0, 200, 200, 1}, {});
+    frame.viewportTimeStart = 1000; frame.viewportTimeEnd = 2000;
+    auto series = footprintSeries(1);
+    series.bars[0].bar.priceScale = 100; // drawn margin outside the requested window
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    const auto check = [&](int visible, int empty, int invalid, int oversized = 0) {
+        ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+        EXPECT_EQ(out->rowPrice(), 0);
+        EXPECT_EQ(out->cellCount, 0);
+        EXPECT_EQ(out->visibleBarCount, visible);
+        EXPECT_EQ(out->barCount, empty);
+        EXPECT_EQ(out->skippedBars, invalid);
+        EXPECT_EQ(out->truncatedBars, oversized);
+    };
+    check(0, 0, 0);
+    auto& bar = series.bars[1000].bar;
+    bar = withdrawnFlowBar(1000); check(1, 1, 0);
+    EXPECT_EQ(out->bars[0].startMs, 1000);
+    bar.baseScale = 0; check(1, 0, 1);
+    bar = withdrawnFlowBar(1000); bar.priceScale = 0; check(1, 0, 1);
+    bar = withdrawnFlowBar(1000); bar.nativeTick = .015; check(1, 0, 1);
+    bar = withdrawnFlowBar(1000); bar.sellVol = 1; check(1, 0, 1);
+    bar = withdrawnFlowBar(1000); bar.rows.resize(65536); check(1, 0, 0, 1);
+    bar = withdrawnFlowBar(1000); bar.timeframeMs = 0;
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_EQ(out->skippedBars, 1) << "a missing timeframe cannot turn a bad bar into margin";
+}
 TEST(FootprintCells, AnEqualRealTickRejectsPixelFallbackCellsCoverageAndEmptyState) {
     chart::FootprintCellsLayer layer;
     auto& look = layer.presentation();
@@ -1176,6 +1258,83 @@ TEST(FootprintCells, AnEqualRealTickRejectsPixelFallbackCellsCoverageAndEmptySta
     frame.context.raster = mapping.raster;
     layer.sync(frame);
     EXPECT_EQ(layer.emptyStateText(frame), "Footprint: loading trade data");
+}
+TEST(FootprintCells, CachedRowsReprojectThroughPriceZoomAndHeightResizeBeforeRebin) {
+    ChartTextAtlas atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64; params.charset = "0123456789.<>kMBT";
+    ASSERT_TRUE(atlas.build(params));
+    auto series = footprintSeries(1);
+    auto& bar = series.bars[0].bar;
+    bar.priceScale = 100; bar.lowRow = 11;
+    bar.rows = {{0, 100, 200}};
+    bar.sellVol = 100; bar.buyVol = 200; bar.delta = 100;
+    for (double tick : {0., 1.}) {
+        SCOPED_TRACE(tick);
+        chart::FootprintCellsLayer layer;
+        auto& look = layer.presentation();
+        look.enabled = true; look.dustNotional = 0;
+        std::unique_ptr<QSGNode> root(layer.createContainer());
+        ChartTextRenderer text;
+        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+        auto mapping = footprintFrame();
+        auto frame = footprintChartFrame();
+        chart_raster::RasterInputs in{0, 1000, 0, 34, {}, 1000, tick, 117, 675, 1};
+        mapping.raster = chart_raster::computeRaster(in, {});
+        ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, mapping));
+        ASSERT_TRUE(layer.mailbox().post());
+        const auto revision = look.coverage.revision;
+        const auto drawCached = [&] {
+            SCOPED_TRACE(in.maxPrice);
+            SCOPED_TRACE(in.itemHeightLogical);
+            auto& cam = frame.context.raster;
+            cam = chart_raster::computeRaster(in, {});
+            frame.context.surfaceBounds = {0, 0, in.itemWidthLogical, in.itemHeightLogical};
+            layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+            EXPECT_EQ(layer.current().tick, mapping.raster.tick);
+            EXPECT_EQ(layer.current().rowPrice(), 1);
+            EXPECT_TRUE(look.spineBar(cam, 0));
+            EXPECT_TRUE(layer.drawing());
+            EXPECT_TRUE(layer.drawingNumbers());
+            ASSERT_EQ(layer.cards().size(), 1u);
+            const double top = cam.yDev(12), bottom = cam.yDev(11);
+            EXPECT_NEAR(layer.cards()[0].top(), top, 1e-9);
+            EXPECT_NEAR(layer.cards()[0].bottom(), bottom, 1e-9);
+            ASSERT_EQ(layer.vertexCount(), 24);
+            auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+            const auto* vertices = geometry->vertexDataAsColoredPoint2D();
+            EXPECT_FLOAT_EQ(vertices[12].y, float(top));
+            EXPECT_FLOAT_EQ(vertices[13].y, float(bottom));
+            ASSERT_EQ(layer.glyphCount(), 2u);
+            for (const auto& glyph : layer.glyphs()) {
+                EXPECT_GT(glyph.debugAnchor.y(), top);
+                EXPECT_LT(glyph.debugAnchor.y(), bottom);
+            }
+        };
+        drawCached();
+        in.maxPrice = 30;
+        drawCached(); // On the pixel camera only tick changes, even topF stays fixed.
+        in.itemHeightLogical = 810;
+        drawCached();
+        mapping.raster = frame.context.raster;
+        ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, mapping));
+        EXPECT_FALSE(layer.mailbox().post()) << "the same price bounds need no new candle coverage";
+        EXPECT_EQ(look.coverage.revision, revision);
+        layer.sync(frame);
+        EXPECT_EQ(layer.current().tick, mapping.raster.tick);
+        frame.context.raster.tickSupplied = true;
+        frame.context.raster.tick = 2;
+        layer.sync(frame);
+        EXPECT_FALSE(layer.drawing());
+        EXPECT_FALSE(look.spineBar(frame.context.raster, 0));
+        frame.context.raster = mapping.raster;
+        frame.context.time.activeTimeframeMs = 60000;
+        frame.context.raster.tfMs = 60000;
+        layer.sync(frame);
+        EXPECT_FALSE(layer.drawing());
+        EXPECT_FALSE(look.spineBar(frame.context.raster, 0));
+    }
 }
 TEST(FootprintCells, CoarseNativeBinSpansRowsWithoutInventingVolume) {
     auto out = std::make_unique<chart::FlowSnapshot>();

@@ -93,6 +93,10 @@ inline int64_t footprintBandStart(int64_t row, int64_t rows) {
     const int64_t band = row / rows - (row % rows < 0 ? 1 : 0);
     return band * rows;
 }
+// A new pixel interval reprojects the same native rows. A supplied tick sets their grid.
+template<class A, class B> bool sameFootprintTick(const A& a, const B& b) {
+    return a.tickSupplied == b.tickSupplied && (!a.tickSupplied || a.tick == b.tick);
+}
 // Published alongside the row mailbox on the GUI thread, read during render sync.
 // Per-bar price bounds distinguish missing history from an empty price row.
 struct FootprintCoverage {
@@ -124,7 +128,7 @@ struct FootprintPresentation {
     }
     template<class Raster> bool spine(const Raster& raster) {
         return stage(raster) >= FootprintStage::Cells && spineCandles &&
-            raster.tick == coverage.tick && raster.tickSupplied == coverage.tickSupplied &&
+            sameFootprintTick(raster, coverage) &&
             raster.tfMs == coverage.timeframeMs && coverage.barCount > 0;
     }
     template<class Raster> bool spineBar(const Raster& raster, double start) {

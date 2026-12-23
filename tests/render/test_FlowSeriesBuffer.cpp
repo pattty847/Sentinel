@@ -96,6 +96,26 @@ TEST(FeedTiming, FootprintSignatureFollowsACellThatMovesAtTheSameVolume) {
     widened->cells[0].span = 2;
     EXPECT_NE(chart::FlowFeed::contentSignature(*first), chart::FlowFeed::contentSignature(*widened));
 }
+TEST(FeedTiming, FootprintSignatureTracksRowPriceAndAuthorityAcrossCameraChanges) {
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    const auto signature = [&] { return chart::FlowFeed::contentSignature(*out); };
+    out->tickSupplied = false;
+    out->nativePrice = 1;
+    out->tick = 34. / 675;
+    const auto original = signature();
+    out->tick = 30. / 675;
+    EXPECT_EQ(signature(), original);
+    out->nativePrice = .5;
+    EXPECT_NE(signature(), original);
+    out->tickSupplied = true;
+    out->tick = 1;
+    const auto supplied = signature();
+    EXPECT_NE(supplied, original);
+    out->nativePrice = 0;
+    EXPECT_EQ(signature(), supplied);
+    out->tick = .5;
+    EXPECT_NE(signature(), supplied);
+}
 
 #include "flow/FlowChunkCodec.hpp"
 #include "protocol/FlowChunkWire.hpp"

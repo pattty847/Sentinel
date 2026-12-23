@@ -250,7 +250,17 @@ TEST(FootprintLod, SpineOnlyForCoveredBarAndMatchingFrame) {
     EXPECT_FALSE(look.spineBar(raster, 0));
     look.coverage.tickSupplied = false;
     EXPECT_TRUE(look.spineBar(raster, 0));
-    raster.tick = 2; EXPECT_FALSE(look.spineBar(raster, 0)); raster.tick = 1;
+    raster.tick = 2;
+    EXPECT_TRUE(look.spineBar(raster, 0)) << "the native rows still cover the same prices after a zoom";
+    raster.tfMs = 60000;
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    raster.tfMs = 1000;
+    raster.tickSupplied = true;
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    look.coverage.tickSupplied = true;
+    EXPECT_FALSE(look.spineBar(raster, 0)) << "a different supplied grid needs new coverage";
+    raster.tick = 1;
+    EXPECT_TRUE(look.spineBar(raster, 0));
     raster.colPxF = 10;
     EXPECT_EQ(look.stage(raster), FootprintStage::Strip);
     EXPECT_FALSE(look.spine(raster)) << "Strip keeps the normal full candle";
