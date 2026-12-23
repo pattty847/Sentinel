@@ -49,6 +49,10 @@ struct FlowChunkStore::SourceCheck::CursorWitness {
     uint64_t segment;
     int64_t openedNs, runStartedNs;
 };
+struct FlowChunkStore::SourceCheck::RestoredBoundaries {
+    CursorWitness::Identity first, last;
+    bool operator==(const RestoredBoundaries&) const = default;
+};
 namespace {
 namespace fs = std::filesystem;
 namespace flow = sentinel::flow;
@@ -107,7 +111,8 @@ struct CursorScan {
 };
 CursorScan scanCursor(const std::string &symbol, int64_t warmup,
     const roller::JournalReader &catalog, std::stop_token stop, const std::function<void()> &afterRecord = {},
-    const std::optional<FlowChunkStore::SourceCheck> &known = {}) {
+    const std::optional<FlowChunkStore::SourceCheck> &known = {},
+    const std::function<void(int64_t)> &afterProbe = {}) {
     // RAWL2 rotates on every receive-hour change, including backward changes.
     // Skip only segments whose entire receive hour is below the warmup fence;
     // never binary-search wall times or choose the last earlier run.
@@ -131,6 +136,7 @@ CursorScan scanCursor(const std::string &symbol, int64_t warmup,
         sentinel::capture::Record record;
         if (!probe.next(record)) continue;
         if (afterRecord) afterRecord();
+        if (afterProbe) afterProbe(warmup + Minute);
         const auto &result = probe.result();
         CursorScan scan{roller::JournalPos{symbol, file.run, result.recordOrdinal, result.recordIndex}, {}};
         const auto &header = result.header;
@@ -168,17 +174,39 @@ bool validatePosition(const roller::JournalReader &catalog, const roller::Journa
     return false;
 }
 bool validateCachedBoundaries(const roller::JournalReader &catalog,
-                              const FlowChunkStore::SourceCheck &source, std::stop_token stop) {
-    return validatePosition(catalog, source.first, stop) && validatePosition(catalog, source.last, stop);
+                              const FlowChunkStore::SourceCheck &source, std::stop_token stop,
+                              int64_t hour, const FlowChunkStore::Options& options) {
+    if (!validatePosition(catalog, source.first, stop) || !validatePosition(catalog, source.last, stop)) return false;
+    if (options.afterBoundaryPairForTest) options.afterBoundaryPairForTest(hour);
+    return true;
 }
-size_t fileOf(const roller::JournalReader &catalog, const roller::JournalPos &position) {
+size_t findFile(const roller::JournalReader &catalog, const roller::JournalPos &position) {
     size_t found = catalog.files().size();
     for (size_t n = 0; n < catalog.files().size(); ++n) {
         const auto &file = catalog.files()[n];
         if (file.run == position.run && file.firstBlock <= position.block) found = n;
     }
+    return found;
+}
+size_t fileOf(const roller::JournalReader &catalog, const roller::JournalPos &position) {
+    const auto found = findFile(catalog, position);
     if (found == catalog.files().size()) throw std::runtime_error("RAWL2 boundary file missing");
     return found;
+}
+using RestoredBoundaries = FlowChunkStore::SourceCheck::RestoredBoundaries;
+std::optional<RestoredBoundaries> boundaryIdentity(const roller::JournalReader& catalog,
+                                                    const FlowChunkStore::SourceCheck& source) {
+    const auto begin = findFile(catalog, source.first), end = findFile(catalog, source.last);
+    if (begin == catalog.files().size() || end == catalog.files().size()) return {};
+    const auto first = cursorIdentity(catalog.files()[begin]);
+    const auto last = cursorIdentity(catalog.files()[end]);
+    if (!first || !last) return {};
+    return RestoredBoundaries{*first, *last};
+}
+void consumeRestored(const roller::JournalReader& catalog, std::optional<FlowChunkStore::SourceCheck>& source) {
+    if (!source || !source->restored) return;
+    if (boundaryIdentity(catalog, *source) != *source->restored) source.reset();
+    else source->restored.reset();
 }
 std::optional<roller::JournalPos> firstAtOrBeyond(const std::string &symbol,
     const roller::JournalReader &catalog, const roller::JournalPos &start, int64_t threshold,
@@ -1080,13 +1108,26 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
             try {
                 if (reuse && (revalidate || !prior.sources[h] || !prior.sources[h]->boundaryVerified)) {
                     auto& source = prior.sources[h];
-                    const bool hadWitness = source && source->boundaryVerified;
+                    if (source && source->restored && boundaryIdentity(*archive.catalog, *source) != *source->restored)
+                        source.reset();
+                    const bool verified = source && source->boundaryVerified;
+                    const auto retain = [&](SourceCheck value) {
+                        std::lock_guard lock(mutex_);
+                        check(stop);
+                        auto& target = instruments_.at(id).days.at(day);
+                        if (target.indexRevision == prior.indexRevision && !target.invalid)
+                            target.sources[h] = std::move(value);
+                    };
+                    std::optional<RestoredBoundaries> before;
                     if (source && !source->boundaryVerified) {
-                        if (validateCachedBoundaries(*archive.catalog, *source, stop)) source->boundaryVerified = true;
+                        before = boundaryIdentity(*archive.catalog, *source);
+                        if (validateCachedBoundaries(*archive.catalog, *source, stop, hour, options_))
+                            source->boundaryVerified = true;
                         else source.reset();
                     }
-                    if (hadWitness) {
-                        const auto cursor = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {}, source);
+                    if (verified) {
+                        const auto cursor = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {},
+                                                       source, options_.afterCursorProbeForTest);
                         if (!cursor.cursor || *cursor.cursor != source->cursor) {
                             if (options_.afterCursorRecordForTest) options_.afterCursorRecordForTest();
                             reuse = false;
@@ -1103,15 +1144,27 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
                                 symbol, *archive.catalog, source->cursor, source->last, stop);
                         } catch (const std::exception&) { check(stop); reuse = false; }
                     }
+                    if (currentStamp && before) {
+                        // Positions alone cannot prove the earliest eligible cursor.
+                        const auto cursor = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {},
+                                                       source, options_.afterCursorProbeForTest);
+                        if (cursor.cursor != source->cursor) {
+                            currentStamp = false;
+                            source.reset();
+                        } else if (cursor.witness && boundaryIdentity(*archive.catalog, *source) == before) {
+                            source->witness = cursor.witness;
+                            source->restored = std::make_shared<RestoredBoundaries>(*before);
+                            retain(std::move(*source));
+                        }
+                    }
                     if (reuse && !currentStamp) {
                         auto current = locateHour(symbol, hour, *archive.catalog, stop, !source);
                         if (!current || current->prefix != old->second.evidence.prefix) reuse = false;
                         else {
                             current->seal = old->second.plan.identity;
-                            if (!hadWitness || !source->witness) current->witness.reset();
+                            if (!verified || !source || !source->witness) current->witness.reset();
                             cache.upgraded.insert(day);
-                            std::lock_guard lock(mutex_);
-                            instruments_.at(id).days.at(day).sources[h] = std::move(current);
+                            retain(std::move(*current));
                         }
                     }
                 }
@@ -1401,9 +1454,11 @@ void FlowChunkStore::buildDay(const std::string &id, int64_t day, const FlowStor
             auto& dep = dependencies[h];
             if (reuse) {
                 try {
-                    auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {}, dep);
+                    consumeRestored(*archive.catalog, dep);
+                    auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop, {},
+                                                         dep, options_.afterCursorProbeForTest);
                     if (dep && !dep->boundaryVerified) {
-                        if (!validateCachedBoundaries(*archive.catalog, *dep, stop)) dep.reset();
+                        if (!validateCachedBoundaries(*archive.catalog, *dep, stop, hour, options_)) dep.reset();
                         else dep->boundaryVerified = true;
                     }
                     if (!dep || !cursor || dep->cursor != *cursor ||
@@ -1562,13 +1617,16 @@ bool FlowChunkStore::unchanged(const std::string &id, int64_t day, const FlowSto
             continue;
         }
         const auto hour = day + h * Hour;
+        consumeRestored(*archive.catalog, saved.sources[h]);
         auto [cursor, witness] = scanCursor(symbol, hour - Minute, *archive.catalog, stop,
-                                             options_.afterCursorRecordForTest, saved.sources[h]);
+                                             options_.afterCursorRecordForTest, saved.sources[h],
+                                             options_.afterCursorProbeForTest);
         if (!cursor) return false;
         const auto state = sources_.sourceState(symbol, hour, hour + Hour, true,
             std::max<int64_t>(Minute, options_.rules.sealWindowMs));
         if (saved.sources[h] && !saved.sources[h]->boundaryVerified) {
-            if (!validateCachedBoundaries(*archive.catalog, *saved.sources[h], stop)) saved.sources[h].reset();
+            if (!validateCachedBoundaries(*archive.catalog, *saved.sources[h], stop, hour, options_))
+                saved.sources[h].reset();
             else saved.sources[h]->boundaryVerified = true;
         }
         if (!saved.sources[h] || saved.sources[h]->cursor != *cursor || saved.sources[h]->source != state ||
@@ -1776,9 +1834,9 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
             for (auto it = days.rbegin(); it != days.rend(); ++it) process(symbol, *it, archive);
         }
     };
-    auto lastPriorityCheck = options_.schedulerNow();
     try {
         priority();
+        auto lastPriorityCheck = options_.schedulerNow();
         // A refresh is needed only ahead of real older work, and no more often
         // than once per 30 s. Closed days that need nothing cost no inventories.
         for (auto &[symbol, archive] : archives) {
@@ -1798,7 +1856,6 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
                     continue;
                 }
                 if (options_.schedulerNow() - lastPriorityCheck >= std::chrono::seconds(30)) {
-                    lastPriorityCheck = options_.schedulerNow();
                     for (auto &[freshSymbol, known] : archives) {
                         check(stop);
                         try {
@@ -1817,6 +1874,7 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
                         }
                     }
                     priority();
+                    lastPriorityCheck = options_.schedulerNow();
                 }
                 process(symbol, *it, archive);
             }
