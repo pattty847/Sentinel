@@ -6963,6 +6963,7 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
     // Put the last body across the gutter, with the large earlier bar offscreen.
     const auto end = epoch + 59 * minute + minute / 2;
     chart->view()->setViewport(end - qRound64(chart->width() * minute / 20.), end, 99'900, 100'300);
+    chart->getViewState()->setRasterAnchor(1, .5); // Keep that half-bar pinned as labels settle.
     chart->layers()->setHeatmapEnabled(false);
     chart->layers()->setCvdStripPx(96);
     chart->layers()->setFlowFooter(true);
@@ -7315,6 +7316,47 @@ TEST(UgrInput, NativePinchOverBothFlowPanesZoomsOnlyTime) {
         EXPECT_FALSE(renderer->zoomGesturing());
         EXPECT_EQ(state->getMinPrice(), low); EXPECT_EQ(state->getMaxPrice(), high);
     }
+}
+
+TEST(UgrInput, DividerGrabExcludesTimeWheelAndPinchUntilRelease) {
+    QQuickView view;
+    loadPaneInputView(view);
+    ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto* renderer = view.rootObject()->findChild<UnifiedGridRenderer*>();
+    auto* volume = view.rootObject()->findChild<QQuickItem*>("volumePane");
+    ASSERT_TRUE(renderer && volume);
+    renderer->setActiveSymbol("BTC-USD");
+    renderer->view()->setTimeframe(minute);
+    renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    placeVolumeInPane(*renderer);
+    const QPointingDevice pad("native pinch", 128, QInputDevice::DeviceType::TouchPad,
+        QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 2, 0);
+    const auto start = renderer->view()->getVisibleTimeStart(), end = renderer->view()->getVisibleTimeEnd();
+    const auto at = volume->mapToScene({320, 1}), to = at + QPointF(41, -16);
+    paneMouse(view, QEvent::MouseButtonPress, at);
+    paneMouse(view, QEvent::MouseMove, to);
+    EXPECT_EQ(volume->height(), 80);
+    for (const auto point : {to, to + QPointF(0, 31), to - QPointF(0, 32)}) {
+        QWheelEvent wheel(point, view.mapToGlobal(point), {}, {0, 120}, Qt::LeftButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(&view, &wheel);
+        EXPECT_EQ(renderer->view()->getVisibleTimeStart(), start);
+        EXPECT_EQ(renderer->view()->getVisibleTimeEnd(), end);
+        for (auto type : {Qt::BeginNativeGesture, Qt::ZoomNativeGesture, Qt::EndNativeGesture}) {
+            QNativeGestureEvent event(type, &pad, 2, point, point, view.mapToGlobal(point), .2, {});
+            QCoreApplication::sendEvent(&view, &event);
+        }
+        EXPECT_FALSE(renderer->zoomGesturing());
+        EXPECT_EQ(renderer->view()->getVisibleTimeStart(), start);
+        EXPECT_EQ(renderer->view()->getVisibleTimeEnd(), end);
+        EXPECT_EQ(volume->height(), 80);
+    }
+    paneMouse(view, QEvent::MouseButtonRelease, to);
+    const auto body = volume->mapToScene({300, 30});
+    QWheelEvent wheel(body, view.mapToGlobal(body), {}, {0, 120}, Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&view, &wheel);
+    EXPECT_LT(renderer->view()->getVisibleTimeEnd() - renderer->view()->getVisibleTimeStart(), end - start);
 }
 
 TEST(UgrInput, ApiPaneTargetsKeepTimeAxisDoubleClickOnTheBottomGutter) {

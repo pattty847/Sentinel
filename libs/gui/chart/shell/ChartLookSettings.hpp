@@ -115,6 +115,7 @@ public:
 signals:
     void candleStyleChanged();
     void candleAppearanceChanged();
+    void paneHeightsRequested(int volumePx, int cvdPx);
     void heatmapGammaChanged();
     void heatmapContrastChanged();
     void heatmapShaderFloorChanged();

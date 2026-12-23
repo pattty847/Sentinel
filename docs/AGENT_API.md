@@ -338,7 +338,9 @@ strictly inside its visible region and at most 1,000,000 at decode time. A hidde
 returns `input_unavailable`. The `volume` target covers the separate pane up to the
 price-axis gutter. It is unavailable in overlay mode. Start a drag near the top
 divider to resize, or inside the pane away from either divider to pan time.
-Coordinates follow the target's current position as the divider moves.
+Coordinates follow the target's current position as the divider moves. For example,
+with a 64 px Volume pane and enough space, use `dragStart` at `y=1`, `dragMove` at
+`y=13`, then `dragEnd` at `y=1` relative to the moved pane to save a 52 px height.
 Wheel `deltaY` is a nonzero integer in `-12000..12000`
 (120 is one notch); omit it for other kinds. `modifiers` is a distinct array of
 `shift`, `control`, `alt`, and `meta`. Drags use the left button; move and end require

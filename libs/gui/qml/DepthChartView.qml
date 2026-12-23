@@ -10,6 +10,7 @@ Rectangle {
     color: uiTheme ? uiTheme.bg : "black"
     
     property string symbol: "BTC-USD"
+    onSymbolChanged: paneLayout.cancelResize()
     property bool stressTestMode: false
     property var chartModeController: null
     property bool gridModeEnabled: true
@@ -177,11 +178,13 @@ Rectangle {
 
         PaneLayoutQml {
             id: paneLayout
+            availableWidth: unifiedGridRenderer.width
             availableHeight: chartArea.height - timeAxisChrome.height
             volumeHeight: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
                           ? unifiedGridRenderer.candles.volumePanePx : 0
             cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
             footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
+            onResizeCommitted: (volumePx, cvdPx) => unifiedGridRenderer.candles.paneHeightsRequested(volumePx, cvdPx)
         }
 
         ChartPaneItem {
@@ -235,6 +238,30 @@ Rectangle {
             visible: flowFooterPane.visible
             color: "#2B3138"
             z: 1
+        }
+        component PaneDivider: MouseArea {
+            required property rect handle
+            y: handle.y
+            width: handle.width
+            height: handle.height
+            visible: width > 0 && height > 0
+            z: 3
+            cursorShape: Qt.SizeVerCursor
+            acceptedButtons: Qt.LeftButton
+            preventStealing: true
+            function chartY(mouse) { return mapToItem(chartArea, mouse.x, mouse.y).y }
+            onPressed: mouse => { mouse.accepted = paneLayout.beginResize(chartY(mouse), Window.window) }
+            onPositionChanged: mouse => { if (pressed) paneLayout.resizeTo(chartY(mouse)) }
+            onReleased: mouse => paneLayout.endResize(chartY(mouse))
+            onCanceled: paneLayout.cancelResize()
+        }
+        PaneDivider {
+            objectName: "volumeResizeHandle"
+            handle: paneLayout.volumeHandle
+        }
+        PaneDivider {
+            objectName: "cvdResizeHandle"
+            handle: paneLayout.cvdHandle
         }
         // Indicator surfaces share the chart's time pan/zoom and fit commands.
         Repeater {

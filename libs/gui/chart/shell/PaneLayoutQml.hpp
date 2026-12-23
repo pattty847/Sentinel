@@ -1,14 +1,18 @@
 #pragma once
 #include "chart/core/PaneLayout.hpp"
+#include <QKeyEvent>
 #include <QObject>
+#include <QPointer>
+#include <QRectF>
 #include <QtQml/qqmlregistration.h>
 
 namespace chart {
-// Fixed pane composition for the chart host. Height/minimum arithmetic lives in
-// the Qt-free policy; this adapter only publishes the resulting extents to QML.
+// Publish the chart stack and preview a resize without changing preferences.
+// PaneLayout owns the sizing and hit testing in logical pixels.
 class PaneLayoutQml : public QObject {
     Q_OBJECT
     QML_ELEMENT
+    Q_PROPERTY(double availableWidth READ availableWidth WRITE setAvailableWidth NOTIFY changed)
     Q_PROPERTY(double availableHeight READ availableHeight WRITE setAvailableHeight NOTIFY changed)
     Q_PROPERTY(double volumeHeight READ volumeHeight WRITE setVolumeHeight NOTIFY changed)
     Q_PROPERTY(double volumeTop READ volumeTop NOTIFY changed)
@@ -20,8 +24,11 @@ class PaneLayoutQml : public QObject {
     Q_PROPERTY(double actualCvdHeight READ actualCvdHeight NOTIFY changed)
     Q_PROPERTY(double footerTop READ footerTop NOTIFY changed)
     Q_PROPERTY(double footerHeight READ footerHeight NOTIFY changed)
+    Q_PROPERTY(QRectF volumeHandle READ volumeHandle NOTIFY changed)
+    Q_PROPERTY(QRectF cvdHandle READ cvdHandle NOTIFY changed)
 public:
     explicit PaneLayoutQml(QObject* parent = nullptr) : QObject(parent) { rebuild(); }
+    double availableWidth() const { return width_; }
     double availableHeight() const { return height_; }
     double volumeHeight() const { return volume_; }
     double volumeTop() const { return extent(PaneLayout::kVolume).top; }
@@ -33,13 +40,68 @@ public:
     double actualCvdHeight() const { return extent(PaneLayout::kCvd).height; }
     double footerTop() const { return extent(PaneLayout::kFooter).top; }
     double footerHeight() const { return extent(PaneLayout::kFooter).height; }
+    QRectF volumeHandle() const { return handle(PaneLayout::kVolume); }
+    QRectF cvdHandle() const { return handle(PaneLayout::kCvd); }
+    void setAvailableWidth(double value) { assign(width_, value); }
     void setAvailableHeight(double value) { assign(height_, value); }
     void setVolumeHeight(double value) { assign(volume_, value); }
     void setCvdHeight(double value) { assign(cvd_, value); }
     void setFooterEnabled(bool value) { if (footer_ != value) { footer_ = value; rebuild(); } }
+    Q_INVOKABLE bool beginResize(double y, QObject* window) {
+        const auto index = layout_.dividerAt(y, height_);
+        if (drag_ || !index || !width_ || !window) return false;
+        drag_ = PaneResize{*index, y};
+        // A mouse grab alone lets the surface under the pointer handle a
+        // simultaneous wheel or trackpad gesture. Guard this chart until release.
+        window_ = window;
+        window_->installEventFilter(this);
+        return true;
+    }
+    Q_INVOKABLE void resizeTo(double y) {
+        if (drag_ && drag_->move(layout_, y, height_)) publish();
+    }
+    Q_INVOKABLE void endResize(double y) {
+        if (!drag_) return;
+        drag_->move(layout_, y, height_);
+        const auto sizes = drag_->result(layout_);
+        finishGrab();
+        const int volume = sizes.volume == volume_ ? 0 : sizes.volume;
+        const int cvd = sizes.cvd == cvd_ ? 0 : sizes.cvd;
+        if (volume || cvd) {
+            // The model applies both preferences together. Wait for both
+            // bindings before laying out the price pane and footer again.
+            committing_ = true;
+            emit resizeCommitted(volume, cvd);
+            committing_ = false;
+        }
+        rebuild();
+    }
+    Q_INVOKABLE void cancelResize() { if (drag_) rebuild(); }
 signals:
     void changed();
+    void resizeCommitted(int volumePx, int cvdPx);
 private:
+    bool eventFilter(QObject*, QEvent* event) override {
+        switch (event->type()) {
+        case QEvent::Wheel:
+        case QEvent::NativeGesture:
+            event->accept();
+            return true;
+        case QEvent::KeyPress:
+            if (static_cast<QKeyEvent*>(event)->key() != Qt::Key_Escape) return false;
+            cancelResize();
+            return true;
+        case QEvent::WindowDeactivate:
+        case QEvent::Hide: cancelResize(); break;
+        default: break;
+        }
+        return false;
+    }
+    void finishGrab() {
+        if (window_) window_->removeEventFilter(this);
+        window_.clear();
+        drag_.reset();
+    }
     void assign(double& field, double value) {
         if (!std::isfinite(value)) return;
         value = std::max(0.0, value);
@@ -50,12 +112,29 @@ private:
         for (const auto& p : extents_) if (p.id == id) return p;
         return {id, 0, 0};
     }
+    QRectF handle(uint64_t below) const {
+        for (size_t i = 1; i < extents_.size(); ++i) {
+            if (extents_[i].id != below) continue;
+            const auto hit = layout_.dividerHit(i - 1, extents_);
+            return {0, hit.top, width_, hit.height};
+        }
+        return {};
+    }
     void rebuild() {
-        extents_ = PaneLayout::flowPanes(height_, cvd_, footer_, volume_);
+        if (committing_) return;
+        finishGrab();
+        layout_ = PaneLayout::flowLayout(height_, cvd_, footer_, volume_);
+        publish();
+    }
+    void publish() {
+        extents_ = layout_.layout(height_);
         emit changed();
     }
+    PaneLayout layout_;
+    QPointer<QObject> window_;
+    std::optional<PaneResize> drag_;
     std::vector<PaneExtent> extents_;
-    double height_ = 0, cvd_ = 0, volume_ = 0;
-    bool footer_ = false;
+    double width_ = 0, height_ = 0, cvd_ = 0, volume_ = 0;
+    bool footer_ = false, committing_ = false;
 };
 } // namespace chart

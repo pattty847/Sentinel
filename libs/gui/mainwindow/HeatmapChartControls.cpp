@@ -78,6 +78,7 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     if (m_renderer) {
         disconnect(m_renderer, nullptr, this, nullptr);
         disconnect(m_renderer->layers(), nullptr, this, nullptr);
+        disconnect(m_renderer->candles(), nullptr, this, nullptr);
         disconnect(&m_renderer->candles()->profiles, nullptr, this, nullptr);
         m_renderer->agentPort().bindFootprintRows(nullptr);
     }
@@ -111,6 +112,12 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
         if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Footprint settings rejected: " << error);
     });
     connect(renderer->layers(), &chart::LayerVisibility::layerVisibilityChanged, this, &HeatmapChartControls::scheduleSync);
+    connect(renderer->candles(), &chart::ChartLookSettings::paneHeightsRequested, this, [this](int volume, int cvd) {
+        QJsonObject patch;
+        if (volume > 0) patch.insert("volumePanePx", volume);
+        if (cvd > 0) patch.insert("cvdStripPx", cvd);
+        if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Pane heights rejected: " << error);
+    });
     connect(renderer->tpo(), &chart::ChartTpoQml::tpoStyleChanged, this, &HeatmapChartControls::scheduleSync);
     // A style set on the chart itself (the settings dialog, QML) is the saved one too.
     connect(renderer->candles(), &chart::ChartLookSettings::candleStyleChanged, this, [this] {
