@@ -6642,6 +6642,19 @@ TEST(UgrCandleCpu, VolumeBarsSurviveHiddenUpdatesAndLateRootDestructionAcrossWin
 }
 
 namespace {
+void bindVolumeCameraBars(UnifiedGridRenderer& renderer, CandleSeriesBuffer& buffer,
+                          CandlestickOverlayItem& candles, VolumeBarOverlayItem& volume) {
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (qint64 t = epoch; t < epoch + 80 * minute; t += minute)
+        bars.push_back({t, t + minute, 100'000, 100'200, 99'950, 100'100, 1});
+    buffer.applyHistory("BTC-USD", minute, bars);
+    for (CandlestickOverlayItem* item : std::array<CandlestickOverlayItem*, 2>{&candles, &volume}) {
+        item->setParentItem(&renderer); item->setSize(renderer.size());
+        item->setSymbol("BTC-USD"); item->setTimeframeMs(minute);
+        item->setCandleBuffer(&buffer); item->setMappingProvider(&renderer);
+    }
+}
+
 struct VolumeCameraScene {
     qint64 clock = 1000;
     QQuickRenderControl control;
@@ -6658,15 +6671,7 @@ struct VolumeCameraScene {
         renderer.view()->setTimeframe(minute);
         renderer.view()->setViewport(epoch + 20 * minute, epoch + (20 + minutes) * minute, 99'900, 100'300);
         renderer.setZoomClockForTest([this] { return clock; });
-        std::vector<CandleSeriesBuffer::CandleBar> bars;
-        for (qint64 t = epoch; t < epoch + 80 * minute; t += minute)
-            bars.push_back({t, t + minute, 100'000, 100'200, 99'950, 100'100, 1});
-        buffer.applyHistory("BTC-USD", minute, bars);
-        for (CandlestickOverlayItem* item : std::array<CandlestickOverlayItem*, 2>{&candles, &volume}) {
-            item->setParentItem(&renderer); item->setSize(renderer.size());
-            item->setSymbol("BTC-USD"); item->setTimeframeMs(minute);
-            item->setCandleBuffer(&buffer); item->setMappingProvider(&renderer);
-        }
+        bindVolumeCameraBars(renderer, buffer, candles, volume);
     }
     QSGGeometry* submit() {
         control.polishItems(); // Only scheduled GUI work, including the real zoom glide.
@@ -6731,6 +6736,45 @@ TEST(UgrCandleCpu, VolumeBarsRecaptureWhenReturningToFollowBeforeTrades) {
     EXPECT_EQ(state.revision(), revision + 1);
     scene.compare();
     EXPECT_EQ(state.revision(), revision + 1);
+}
+
+TEST_F(UgrGpu, VolumeBarsAndCandlesReturnToFollowOnTheSameFrameBeforeTrades) {
+    ugr->setHeatmapService(nullptr); // No live anchor from the fixture's recording.
+    ugr->view()->setViewport(epoch + 20 * minute, epoch + 59 * minute, 99'900, 100'300);
+    CandleSeriesBuffer buffer;
+    CandlestickOverlayItem candles;
+    VolumeBarOverlayItem volume;
+    bindVolumeCameraBars(*ugr, buffer, candles, volume);
+    // Offscreen sync omits the window loop's afterSynchronizing signal.
+    auto* window = scene->window();
+    QObject::connect(window, &QQuickWindow::beforeRendering, &volume,
+                     [window] { window->afterSynchronizing(); }, Qt::DirectConnection);
+    auto submit = [&](const char* stage, int vertices, float firstX) {
+        SCOPED_TRACE(stage);
+        ASSERT_TRUE(scene->renderFrameOnly(&error)) << error.toStdString();
+        ASSERT_TRUE(paintRoot(&candles) && paintRoot(&volume));
+        auto* bodies = static_cast<QSGGeometryNode*>(paintRoot(&candles)->childAtIndex(1))->geometry();
+        auto* bars = static_cast<QSGGeometryNode*>(paintRoot(&volume)->lastChild())->geometry();
+        ASSERT_GT(bodies->vertexCount(), 0);
+        ASSERT_GT(bars->vertexCount(), 0);
+        EXPECT_EQ(bodies->vertexCount(), vertices);
+        EXPECT_EQ(bars->vertexCount(), vertices);
+        const auto* body = bodies->vertexDataAsColoredPoint2D();
+        const auto* bar = bars->vertexDataAsColoredPoint2D();
+        EXPECT_FLOAT_EQ(body[0].x, firstX);
+        EXPECT_FLOAT_EQ(bar[0].x, firstX);
+        ASSERT_EQ(bodies->vertexCount(), bars->vertexCount());
+        for (int i = 0; i < bodies->vertexCount(); ++i) EXPECT_FLOAT_EQ(body[i].x, bar[i].x) << i;
+    };
+    submit("initial", 246, -7);
+    QCoreApplication::sendPostedEvents(ugr, QEvent::MetaCall);
+    submit("settled", 246, -7);
+    ASSERT_EQ(layer().liveAnchorMs(), 0);
+    const auto version = ugr->getViewState()->getViewportVersion();
+    ugr->view()->enableAutoScroll(true);
+    submit("follow", 240, 1);
+    submit("quiet", 240, 1);
+    EXPECT_EQ(ugr->getViewState()->getViewportVersion(), version);
 }
 
 TEST(UgrCandleCpu, VolumeBarsRecaptureWhenTimeFitOnlyMovesTheAnchor) {

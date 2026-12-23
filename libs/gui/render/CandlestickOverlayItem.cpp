@@ -292,6 +292,7 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
         return;
     }
     disconnect(m_mappingDestroyConn);
+    disconnect(m_mappingAnchorConn);
     disconnect(m_footprintConn);
     if (m_mappingViewportConn) {
         disconnect(m_mappingViewportConn);
@@ -306,7 +307,6 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     m_mappingProvider = qobject_cast<ITimeAxisMappingProvider*>(provider);
     if (m_volumeLink) {
         disconnect(m_volumeSymbolConn);
-        disconnect(m_volumeAnchorConn);
         m_volumeChartSymbol.reset();
         bindVolume(window(), m_mappingProvider ? m_mappingProvider->paneRenderSource() : nullptr);
     }
@@ -317,9 +317,12 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
             m_footprintConn = connect(m_mappingProvider->footprintNotifications(), SIGNAL(layerVisibilityChanged()),
                                       this, SLOT(onPanVisualOffsetChanged()));
         if (auto* view = m_mappingProvider ? m_mappingProvider->viewNotifications() : nullptr) {
-            if (auto* model = qobject_cast<chart::ChartViewQml*>(view); m_volumeLink && model && model->getViewState()) {
-                m_volumeAnchorConn = connect(model->getViewState(), &GridViewState::rasterAnchorXChanged,
-                                             this, &QQuickItem::polish);
+            auto* model = qobject_cast<chart::ChartViewQml*>(view);
+            auto* state = model ? model->getViewState() : nullptr;
+            if (state)
+                m_mappingAnchorConn = connect(state, &GridViewState::rasterAnchorXChanged, this,
+                                              m_volumeLink ? &QQuickItem::polish : &QQuickItem::update);
+            if (m_volumeLink && state) {
                 auto* controller = &model->controller();
                 // A mapping-only provider may have no symbol. Once selected,
                 // even clearing that selection must withdraw the previous bars.

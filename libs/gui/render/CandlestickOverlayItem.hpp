@@ -111,6 +111,7 @@ private:
     QPointer<QObject> m_mappingProviderObject;
     ITimeAxisMappingProvider* m_mappingProvider = nullptr;
     QMetaObject::Connection m_mappingViewportConn;
+    QMetaObject::Connection m_mappingAnchorConn;
     QMetaObject::Connection m_mappingPanConn;
     QMetaObject::Connection m_mappingTimeframeConn;
     QMetaObject::Connection m_mappingDestroyConn;
@@ -133,7 +134,7 @@ private:
     int m_maxBodyPx = 71;
     std::unique_ptr<chart::VolumeFeed> m_volumeFeed;
     std::shared_ptr<chart::VolumeLink> m_volumeLink;
-    QMetaObject::Connection m_volumeSync, m_bufferDestroyConn, m_volumeSymbolConn, m_volumeAnchorConn;
+    QMetaObject::Connection m_volumeSync, m_bufferDestroyConn, m_volumeSymbolConn;
     std::optional<QString> m_volumeChartSymbol;
     double m_volumeBandPercent = 22, m_volumeOpacity = 0.45;
     std::vector<CandleOverlayBar> m_visibleCandles;
