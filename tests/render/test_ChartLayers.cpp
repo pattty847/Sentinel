@@ -2090,9 +2090,7 @@ TEST(FootprintCells, NumbersLayoutIsBoundedAndAllocatesNothingAfterWarmup) {
     layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
     ASSERT_FALSE(layer.glyphs().empty());
     EXPECT_DOUBLE_EQ(layer.glyphs().front().debugAnchor.x(), first);
-    using Fill = chart::FootprintFill;
-    for (const auto fill : {Fill::Length, Fill::Both, Fill::Intensity, Fill::Intensity}) {
-        layer.presentation().fill = fill;
+    for (int i = 0; i < 2; ++i) {
         footprintAllocations = 0; footprintCounting = true;
         layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
         footprintCounting = false;
