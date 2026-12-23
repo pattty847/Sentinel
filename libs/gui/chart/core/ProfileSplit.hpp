@@ -10,6 +10,7 @@ struct ProfileSplit {
     static constexpr double defaultShare = 2.0 / 3.0;
     static constexpr double innerPeriods = 2.5, outerPeriods = 4.0;
     double cells = 0, left = 0, right = 0, endGap = 0, previousGap = 0;
+    double periodFraction = 0, requestedShare = defaultShare;
     bool operator==(const ProfileSplit&) const = default;
 
     static ProfileSplit layout(double width, double period, double share = defaultShare) {
@@ -37,7 +38,8 @@ struct ProfileSplit {
         }
         // A preceding session can be shorter (5.5–11 h across DST).
         // Bound its trailing gap without consulting visible neighbours.
-        return {std::max(0., left - inner), std::min(left, right), right, outer, outerGap(width / 2)};
+        return {std::max(0., left - inner), std::min(left, right), right, outer, outerGap(width / 2),
+                period / width, share};
     }
 
     double cellWidth(double period, int longest) const {
@@ -64,6 +66,33 @@ struct ProfileSplit {
         const double room = leftRoom - 2 * pixel; // clear pixel and IB offset
         const double ib = room >= pixel ? std::min(std::clamp(cellWidth * .25, 2., 4.), room) : 0.;
         return {drawable ? l : r, r, side, ib, leftRoom};
+    }
+
+    // Cap the facing bars in pane space, independent of how much of this
+    // session is on screen. Titles and levels retain their calendar bounds.
+    Ink boundedInk(double cellWidth, double dpr, bool snap, double paneWidth) const {
+        auto result = ink(cellWidth, dpr, snap);
+        const double sessionWidth = right + endGap;
+        if (sessionWidth <= paneWidth) return result;
+        // Freeze the limit at the split that just fits this pane. Some
+        // compact profiles already use more than a third at that scale.
+        // A limit based on the zoomed split would shrink those bars.
+        const auto fit = layout(paneWidth, paneWidth * periodFraction, requestedShare).ink(0, dpr, snap);
+        const double fitted = fit.right - fit.left;
+        const double third = snap ? std::floor(paneWidth * dpr / 3) / dpr : paneWidth / 3;
+        const double cap = std::max(third, fitted);
+        if (cap * dpr < 1 - 1e-9) {
+            result.left = result.right;
+            result.side = 0;
+        } else {
+            const double cappedLeft = result.right - cap;
+            // Independently snapped edges can lose a pixel just past fit.
+            // Keep the fitted width if the TPO and frame still clear it.
+            const bool holdFit = snap && fitted >= third &&
+                (cappedLeft - result.side) * dpr >= std::ceil(cells * dpr) + 1;
+            if (holdFit || cappedLeft > result.left + 1e-9) result.left = cappedLeft;
+        }
+        return result;
     }
 };
 

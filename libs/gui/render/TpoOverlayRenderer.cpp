@@ -475,7 +475,9 @@ void TpoOverlayRenderer::rebuildHistogram(Session& session, const LayoutKey& key
     session.barsLeft = slotRight; session.barsRight = slotRight;
     // A snapped interval is an integer pixel count even at fractional DPR.
     const double span = key.snapX ? std::round(slotW * key.dpr) : slotW * key.dpr;
-    if (span >= 1 && longest > 0.0) {
+    // ProfileSplit already hides subpixel slots. Subtracting the two edges can
+    // round a single device pixel just below one at fractional DPR.
+    if (span > 0 && longest > 0.0) {
         for (int row = 0; row < rows; ++row) {
             const double buy = m_rowBuy[static_cast<size_t>(row)], sell = m_rowSell[static_cast<size_t>(row)];
             if (!(buy + sell > 0.0)) continue;
@@ -708,6 +710,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
     const bool textAvailable = atlasReady && atlas.isBuilt();
     for (ChartTextNode* node : {m_tagLight, m_tagDark}) bindAtlas(node, atlas, window, textAvailable);
 
+    const auto& pane = m_pane.isEmpty() ? surfaceBounds : m_pane;
     const double pxPerMs = camera.pxPerMs() / scale;
     const double pxPerPrice = camera.pxPerPrice() / scale;
     const double basePx = m_tick * pxPerPrice;
@@ -768,7 +771,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
         const double periodPx = static_cast<double>(session.periodMs) * pxPerMs;
         const auto split = tpo::ProfileSplit::layout(sessionPx, periodPx, style.tpoShare);
         key.cellW = split.cellWidth(periodPx, session.profile.maxCount());
-        key.ink = split.ink(key.cellW, scale, snapX);
+        key.ink = split.boundedInk(key.cellW, scale, snapX, pane.width());
         key.cellH = cellH;
         // Candle and TPO geometry caches must include both snap axes and DPR, even
         // when the mapped world bounds are unchanged.
@@ -799,7 +802,7 @@ void TpoOverlayRenderer::render(QQuickWindow* window,
             session.lastTy = ty;
         }
         if (onScreen && session.hasBuilt)
-            placeAnnotations(session, atlas, tx, ty, m_pane.isEmpty() ? surfaceBounds : m_pane);
+            placeAnnotations(session, atlas, tx, ty, pane);
     }
     auto tags = tagKey(tagged, mapping, atlasReady && atlas.isBuilt() && atlas.fontPx() > 0, surfaceBounds);
     tags.atlasKey = atlas.image().cacheKey();

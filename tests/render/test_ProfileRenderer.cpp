@@ -2,6 +2,7 @@
 #include "ProfileFixtures.hpp"
 #include "datasources/ProfileDataCache.hpp"
 #include "render/FrameContextBuilder.hpp"
+#include "render/CandlePixelGeometry.hpp"
 #include "chart/layers/ChartLayers.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
 #include "chart/shell/LayerVisibility.hpp"
@@ -629,6 +630,154 @@ TEST(ProfileLayer, CompactSessionsKeepTheSameFacingWidthsAcrossChartIntervals) {
                 EXPECT_NEAR(v->maxCount * v->cellW, 33, 1e-6);
                 EXPECT_NEAR(v->slotLeft, 41, .25);
                 EXPECT_NEAR(v->slotRight, 72, .25);
+            }
+        }
+    }
+}
+
+TEST(ProfileSplit, BoundOnlyOversizedSlotsAndRetainCalendarDecorations) {
+    using Split = tpo::ProfileSplit;
+    const auto wide = Split::layout(2400, 25);
+    const auto compact = Split::layout(89, 89. / 336);
+    for (const double dpr : {1., 1.25, 1.5, 2.}) for (const bool snap : {false, true}) {
+        const auto natural = wide.ink(25, dpr, snap);
+        for (const double pane : {0., 1., 2., 10., 299., 600., 2100., 2400.}) {
+            const auto ink = wide.boundedInk(25, dpr, snap, pane);
+            EXPECT_GE(ink.left, natural.left);
+            EXPECT_LE(ink.left, ink.right);
+            EXPECT_DOUBLE_EQ(ink.right, natural.right);
+            const auto fit = Split::layout(pane, pane / 96).ink(pane / 96, dpr, snap);
+            EXPECT_LE(ink.right - ink.left, std::max(pane / 3, fit.right - fit.left) + 1e-9);
+            EXPECT_DOUBLE_EQ(ink.ib, natural.ib);
+            EXPECT_DOUBLE_EQ(ink.leftRoom, natural.leftRoom);
+            if (pane >= 2100) EXPECT_EQ(ink, natural);
+            if (pane < 3 / dpr) EXPECT_EQ(ink.left, ink.right);
+        }
+        EXPECT_EQ(compact.boundedInk(.1, dpr, snap, 640), compact.ink(.1, dpr, snap));
+    }
+    // An 11 h trading session at 2 px per 4 h candle. Holding the two-pixel fitted
+    // width here would overlap the last occupied pixel of the TPO.
+    const auto tiny = Split::layout(5.5, 5.5 / 44);
+    const auto ink = tiny.boundedInk(tiny.cells / 44, 1, true, 5);
+    EXPECT_EQ(ink.right - ink.left, 1);
+    EXPECT_GE(ink.left, std::ceil(tiny.cells));
+}
+
+TEST(ProfileLayer, OverflowKeepsOneDevicePixelAndHidesNarrowerSlots) {
+    // A 5.5 h session has eleven half-hours. Its fitted bar is narrower than a third.
+    auto data = std::make_shared<ProfileSnapshot>();
+    data->profiles.push_back(result(Start, Coverage::Complete, 1, false, Start + 330 * p::MinuteMs));
+    TpoRun run(data);
+    run.layer.presentation().periodMs = 30 * p::MinuteMs;
+    for (double dpr : {1., 1.25, 1.5, 2.}) for (double surface : {750., 768.}) {
+        auto f = frame(camera(surface / dpr, 240, dpr));
+        ASSERT_EQ(candle_pixels::axisSnap(f.context.raster).x, surface == 768);
+        f.context.surfaceDpr = dpr;
+        f.context.surfaceBounds = {0, 0, surface / dpr, 240};
+        for (double pixels : {2.9, 3., 2.9}) {
+            f.context.itemBounds = {0, 0, pixels / dpr, 240};
+            run.draw(f);
+            const auto v = run.layer.tpo().sessionViewForTest(Start);
+            ASSERT_TRUE(v);
+            EXPECT_NEAR((v->slotRight - v->slotLeft) * dpr, pixels == 3 ? 1 : 0, 1e-9);
+            EXPECT_EQ(v->histogramBars > 0, pixels == 3) << dpr << "x on " << surface << " px";
+        }
+    }
+}
+
+TEST(ProfileSplit, CompactSlotDoesNotJumpWhenSessionBeginsToExceedThePane) {
+    using Split = tpo::ProfileSplit;
+    const auto slot = [](double width) {
+        return Split::layout(width, width / 336).boundedInk(width / 336, 1, false, 89);
+    };
+    const auto fit = slot(89);
+    EXPECT_DOUBLE_EQ(fit.right - fit.left, 31);
+    const auto wider = slot(89.00001);
+    EXPECT_NEAR(wider.left, fit.left, .0001);
+    EXPECT_NEAR(wider.right, fit.right, .0001);
+    const auto twice = slot(178);
+    EXPECT_NEAR(twice.right - twice.left, 31, 1e-9);
+    for (double dpr : {1., 1.25, 1.5, 2.}) {
+        const auto snapped = Split::layout(89, 89. / 336).ink(89. / 336, dpr, true);
+        const auto capped = Split::layout(178, 178. / 336).boundedInk(178. / 336, dpr, true, 89);
+        EXPECT_NEAR(capped.right - capped.left, snapped.right - snapped.left, 1e-9);
+    }
+}
+
+TEST(ProfileSplit, OverflowCannotShrinkTheCompactHistogramAsZoomIncreases) {
+    using Split = tpo::ProfileSplit;
+    for (double pane : {63., 89., 112.5, 150., 204., 300., 600., 1000.}) {
+        for (int periods : {11, 24, 48, 336, 2880}) {
+            const auto fit = Split::layout(pane, pane / periods);
+            const auto limit = std::max(pane / 3, fit.right - fit.left);
+            double last = 0;
+            for (int step = 0; step <= 400; ++step) {
+                const auto w = pane * (1 + step / 100.);
+                const auto split = Split::layout(w, w / periods);
+                const auto ink = split.boundedInk(split.cellWidth(w / periods, periods / 3), 1, false, pane);
+                const auto width = ink.right - ink.left;
+                ASSERT_GE(width + 1e-9, last) << pane << " px, " << periods << " periods, width " << w;
+                ASSERT_LE(width, limit + 1e-9);
+                last = width;
+            }
+        }
+    }
+}
+
+TEST(ProfileLayer, SnappedOverflowKeepsTheWiderFittedHistogramAtFractionalDpr) {
+    // At 270 device pixels the day's compact histogram spans 91, one more than a third.
+    // Moving the two edges independently at 271–273 px would narrow it to 90.
+    constexpr double dpr = 1.25, pane = 216;
+    TpoRun run(snapshot());
+    run.layer.presentation().periodMs = 30 * p::MinuteMs;
+    for (int pixels : {270, 271, 272, 273, 274, 300, 272, 270}) {
+        auto f = frame(chart_raster::computeRaster({Start, Start + Day * 270 / pixels, 99960, 100360,
+            {}, double(Day), 10, pane, 240, dpr}, {}));
+        ASSERT_TRUE(candle_pixels::axisSnap(f.context.raster).x);
+        ASSERT_EQ(f.context.raster.colPx, pixels);
+        f.context.surfaceDpr = dpr;
+        f.context.itemBounds = f.context.surfaceBounds = {0, 0, pane, 240};
+        run.draw(f);
+        const auto v = run.layer.tpo().sessionViewForTest(Start);
+        ASSERT_TRUE(v);
+        EXPECT_NEAR((v->slotRight - v->slotLeft) * dpr, 91, 1e-9) << pixels;
+        EXPECT_NEAR(v->slotRight * dpr, std::round(pixels * 44. / 48), 1e-9);
+        EXPECT_GT(v->histogramBars, 0);
+    }
+}
+
+TEST(ProfileLayer, WideHistogramEndsAtSessionAnchorAndFitsResizedPaneWhilePanning) {
+    TpoRun run(snapshot());
+    for (double dpr : {1., 1.25, 1.5, 2.}) {
+        for (double pane : {600., 493.25, 300., 493.25, 600.}) {
+            const QSGGeometry::ColoredPoint2D* bars = nullptr;
+            for (auto offset : {0LL, 18LL * p::HourMs}) {
+                // A quarter day fills the surface. See the session start, then its end.
+                auto f = frame(chart_raster::continuousRaster({Start + offset, Start + offset + Day / 4,
+                    99960, 100360, {}, double(p::DefaultPeriodLen), 10, 600, 240, dpr}));
+                f.context.surfaceDpr = dpr;
+                f.context.surfaceBounds = {0, 0, 600, 240};
+                f.context.itemBounds = {0, 0, pane, 240};
+                run.draw(f);
+                const auto view = run.layer.tpo().sessionViewForTest(Start);
+                ASSERT_TRUE(view);
+                EXPECT_NEAR(view->slotRight, 2400 - 4 * 25, .5 / dpr);
+                const bool snapped = candle_pixels::axisSnap(f.context.raster).x;
+                const double limit = snapped ? std::floor((pane / 3) * dpr) / dpr : pane / 3;
+                EXPECT_NEAR(view->slotRight - view->slotLeft, limit, 1e-6);
+                EXPECT_DOUBLE_EQ(view->barsLeft, view->slotLeft);
+                EXPECT_DOUBLE_EQ(view->barsRight, view->slotRight);
+                EXPECT_GT(view->histogramBars, 0);
+                EXPECT_NEAR(view->cellW * view->maxCount, 1600 - 2.5 * 25, 1e-6);
+                const auto nodes = run.layer.tpo().sessionNodesForTest(Start);
+                ASSERT_TRUE(nodes.cells && nodes.histogram && nodes.levelGeometry);
+                EXPECT_EQ(nodes.histogram->parent(), nodes.cells);
+                EXPECT_NEAR(nodes.cells->matrix()(0, 3), offset ? -1800 : 0, .5 / dpr);
+                ASSERT_GE(nodes.levelGeometry->geometry()->vertexCount(), 6);
+                EXPECT_EQ(nodes.levelGeometry->geometry()->vertexDataAsColoredPoint2D()[1].x, 2400);
+                const auto* vertices = nodes.histogram->geometry()->vertexDataAsColoredPoint2D();
+                if (offset) EXPECT_EQ(vertices, bars);
+                bars = vertices;
             }
         }
     }
