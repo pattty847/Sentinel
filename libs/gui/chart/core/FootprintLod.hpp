@@ -108,6 +108,8 @@ struct FootprintCoverage {
     double tick = 0;
     int64_t timeframeMs = 0;
     bool tickSupplied = true;
+    bool fixed = false;
+    uint64_t scopeGeneration = 0;
 };
 enum class FootprintFill { Intensity, Length, Both };
 
@@ -119,7 +121,10 @@ struct FootprintPresentation {
     FootprintStage previous = FootprintStage::Hidden;
     FootprintCoverage coverage;
     FootprintFill fill = FootprintFill::Intensity;
+    uint64_t stageGeneration = 0;
     template<class Raster> FootprintStage stage(const Raster& raster) {
+        if (coverage.fixed || stageGeneration != coverage.scopeGeneration) previous = FootprintStage::Hidden;
+        stageGeneration = coverage.scopeGeneration;
         previous = raster.valid && raster.dpr > 0
             ? footprintLod(raster.colPxF / raster.dpr, raster.rowPxF / raster.dpr, previous, {spineCandles})
             : FootprintStage::Hidden;
@@ -128,7 +133,7 @@ struct FootprintPresentation {
     }
     template<class Raster> bool spine(const Raster& raster) {
         return stage(raster) >= FootprintStage::Cells && spineCandles &&
-            sameFootprintTick(raster, coverage) &&
+            (coverage.fixed || sameFootprintTick(raster, coverage)) &&
             raster.tfMs == coverage.timeframeMs && coverage.barCount > 0;
     }
     template<class Raster> bool spineBar(const Raster& raster, double start) {
