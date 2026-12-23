@@ -3885,6 +3885,8 @@ protected:
 };
 
 TEST_F(ChartControls, TheHeaderPauseCueFollowsDensityAndHeatmapVisibility) {
+    // Give the chart a valid time window so the startup timer won't replace the layer's wide view.
+    chart->view()->setViewport(1'000'000, 1'010'000, 100, 110);
     auto *layer = chart->gpuHeatmapLayer();
     ASSERT_TRUE(layer);
     layer->setTimeframeMs(60'000);
@@ -3898,6 +3900,7 @@ TEST_F(ChartControls, TheHeaderPauseCueFollowsDensityAndHeatmapVisibility) {
     ASSERT_TRUE(QTest::qWaitFor([&] { return header->tickWarning() == cue; }, kHangMs));
     chart->layers()->setHeatmapEnabled(false);
     ASSERT_TRUE(QTest::qWaitFor([&] { return header->tickWarning().isEmpty(); }, kHangMs));
+    ASSERT_TRUE(layer->densitySuspended());
     chart->layers()->setHeatmapEnabled(true);
     ASSERT_TRUE(QTest::qWaitFor([&] { return header->tickWarning() == cue; }, kHangMs));
     layer->setView(narrow, true);
