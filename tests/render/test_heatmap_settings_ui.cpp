@@ -1965,6 +1965,114 @@ HeatmapChartSettings nonDefaults() {
     return s;
 }
 
+TEST(HeatmapSettingsDialogTest, ChartSpinBoxesCommitOnReturnAndEnterWithoutActivatingButtons) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    ASSERT_TRUE(model.apply({{"tradeMinNotional", 100}}).isEmpty());
+    QStringList clicks;
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *custom = child<QCheckBox>(dialog, "volumeCustomWidth");
+    auto *placement = child<QComboBox>(dialog, "volumePlacement");
+    auto *scroll = child<QScrollArea>(dialog, "chartSettingsScroll");
+    ASSERT_TRUE(custom && placement && scroll);
+    dialog.resize(590, 540);
+    dialog.show();
+    dialog.focusVolume(nullptr);
+    QCoreApplication::processEvents();
+
+    for (auto *button : dialog.findChildren<QPushButton *>())
+        QObject::connect(button, &QPushButton::clicked, &dialog, [&, button] { clicks << button->objectName(); });
+    const auto press = [&](QWidget *focus, Qt::Key key) {
+        // A default swatch runs a nested event loop. Reject the picker so a regression fails without hanging.
+        QTimer guard;
+        QObject::connect(&guard, &QTimer::timeout, &dialog, [&] {
+            if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget()); modal && modal != &dialog) {
+                ADD_FAILURE() << "Unexpected modal: " << modal->windowTitle().toStdString();
+                modal->reject();
+            }
+        });
+        guard.start(0);
+        QTest::keyClick(focus, key, key == Qt::Key_Enter ? Qt::KeypadModifier : Qt::NoModifier);
+        QCoreApplication::processEvents();
+    };
+    const auto edit = [&](const char *name, int value, double saved, Qt::Key key) {
+        SCOPED_TRACE(::testing::Message() << name << (key == Qt::Key_Return ? " Return" : " Enter"));
+        auto *spin = child<QAbstractSpinBox>(dialog, name);
+        ASSERT_TRUE(spin && spin->isEnabled());
+        auto *line = spin->findChild<QLineEdit *>();
+        ASSERT_TRUE(line);
+        scroll->ensureWidgetVisible(spin);
+        dialog.activateWindow();
+        QCoreApplication::processEvents();
+        ASSERT_FALSE(line->visibleRegion().isEmpty());
+        QTest::mouseClick(line, Qt::LeftButton);
+        auto *focus = QApplication::focusWidget();
+        ASSERT_TRUE(focus == spin || focus == line);
+        const auto before = model.settings();
+        QTest::keyClick(focus, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClicks(focus, QString::number(value));
+        EXPECT_EQ(model.settings(), before);
+        press(focus, key);
+        auto expected = heatmap::settingsJson(before);
+        expected.insert(name, saved);
+        EXPECT_EQ(heatmap::settingsJson(model.settings()), expected);
+        EXPECT_EQ(heatmap::settingsJson(t.reload()), expected);
+        EXPECT_EQ(spin->property("value").toDouble(), value);
+        EXPECT_TRUE(clicks.isEmpty()) << clicks.join(", ").toStdString();
+        clicks.clear();
+        EXPECT_TRUE(dialog.isVisible());
+        EXPECT_EQ(QApplication::focusWidget(), focus);
+    };
+    for (auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        const int i = key == Qt::Key_Return ? 0 : 1;
+        placement->setCurrentIndex(placement->findData("pane"));
+        scroll->ensureWidgetVisible(custom);
+        QTest::mouseClick(custom, Qt::LeftButton, Qt::NoModifier, QPoint(8, custom->height() / 2));
+        ASSERT_TRUE(model.settings().volumeCustomWidth);
+        edit("volumeBodyFraction", 53 + i, (53 + i) / 100., key);
+        edit("volumeMaxBodyPx", 48 + i, 48 + i, key);
+        edit("volumeOpacity", 77 + i, (77 + i) / 100., key);
+        edit("volumePanePx", 127 + i, 127 + i, key);
+        placement->setCurrentIndex(placement->findData("overlay"));
+        edit("volumeBandPercent", 31 + i, 31 + i, key);
+        custom->click();
+        ASSERT_FALSE(model.settings().volumeCustomWidth);
+        edit("candleBodyFraction", 65 + i, (65 + i) / 100., key);
+        edit("tradeMinNotional", 125 + i, 125 + i, key);
+    }
+    auto *reset = child<QPushButton>(dialog, "volumeResetAppearance");
+    ASSERT_TRUE(reset);
+    dialog.activateWindow();
+    QCoreApplication::processEvents();
+    reset->setFocus(Qt::TabFocusReason);
+    ASSERT_TRUE(reset->hasFocus());
+    press(reset, Qt::Key_Return);
+    EXPECT_EQ(clicks, QStringList{"volumeResetAppearance"});
+    EXPECT_EQ(model.settings().volumeOpacity, model.defaultSettings().volumeOpacity);
+    ASSERT_TRUE(dialog.isVisible());
+    auto *band = child<QSpinBox>(dialog, "volumeBandPercent");
+    ASSERT_TRUE(band);
+    band->setFocus();
+    QTest::keyClick(band, Qt::Key_Escape);
+    EXPECT_FALSE(dialog.isVisible());
+
+    // An explicit default on another tab keeps its normal dialog behaviour.
+    auto *live = child<QScrollArea>(dialog, "liveSettingsScroll");
+    auto *interval = child<QSpinBox>(dialog, "liveMinIntervalMs");
+    auto *close = child<QPushButton>(dialog, "settingsClose");
+    ASSERT_TRUE(live && interval && close);
+    dialog.tabs()->setCurrentWidget(live);
+    dialog.show();
+    dialog.activateWindow();
+    interval->setFocus();
+    close->setDefault(true);
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(interval->hasFocus());
+    press(interval, Qt::Key_Return);
+    EXPECT_EQ(clicks, (QStringList{"volumeResetAppearance", "settingsClose"}));
+    EXPECT_FALSE(dialog.isVisible());
+}
+
 TEST(HeatmapSettingsDialogTest, EveryTabShowsTheModel) {
     TempStore t;
     t.store.save("main", nonDefaults());

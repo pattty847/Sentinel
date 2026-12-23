@@ -21,6 +21,7 @@
 #include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QPainter>
@@ -518,7 +519,8 @@ void HeatmapSettingsDialog::buildUi() {
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName("heatmapSettingsTabs");
     m_tabs->setUsesScrollButtons(true); // a narrow dialog scrolls the fixed-width tabs
-    m_tabs->addTab(scrollTab(buildChartTab(), "chartSettingsScroll"), "Chart");
+    m_chartScroll = scrollTab(buildChartTab(), "chartSettingsScroll");
+    m_tabs->addTab(m_chartScroll, "Chart");
     m_tabs->addTab(scrollTab(buildTickTab(), "tickSettingsScroll"), "Tick");
     m_tabs->addTab(scrollTab(buildLookTab(), "lookSettingsScroll"), "Look");
     m_tabs->addTab(scrollTab(buildBudgetsTab(), "budgetsSettingsScroll"), "Budgets");
@@ -772,11 +774,10 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
 
 void HeatmapSettingsDialog::focusVolume(QQuickItem *anchor) {
     m_volumeAnchor = anchor;
-    auto *scroll = findChild<QScrollArea *>("chartSettingsScroll");
-    m_tabs->setCurrentWidget(scroll);
+    m_tabs->setCurrentWidget(m_chartScroll);
     m_showVolumeBars->setFocus(Qt::OtherFocusReason);
     auto *group = m_showVolumeBars->parentWidget();
-    scroll->verticalScrollBar()->setValue(group->mapTo(scroll->widget(), QPoint()).y());
+    m_chartScroll->verticalScrollBar()->setValue(group->mapTo(m_chartScroll->widget(), QPoint()).y());
 }
 
 void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) {
@@ -1430,6 +1431,20 @@ QSize HeatmapSettingsDialog::restoredSize(const QVariant &saved, const QRect &av
         size = QSize(600, 720);
     if (available.width() > 0 && available.height() > 0) size = size.boundedTo(available.size());
     return size;
+}
+
+void HeatmapSettingsDialog::keyPressEvent(QKeyEvent *event) {
+    // A spin box commits the edit before passing Enter up to the dialog.
+    // Don't let that same key also click the default button (often a colour swatch).
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        auto *field = focusWidget();
+        if (qobject_cast<QLineEdit *>(field)) field = field->parentWidget();
+        if (qobject_cast<QAbstractSpinBox *>(field) && m_chartScroll->isAncestorOf(field)) {
+            event->accept();
+            return;
+        }
+    }
+    QDialog::keyPressEvent(event);
 }
 
 void HeatmapSettingsDialog::hideEvent(QHideEvent *event) {

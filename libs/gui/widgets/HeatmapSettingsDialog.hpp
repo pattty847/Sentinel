@@ -25,6 +25,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QSpinBox;
 class QTabWidget;
@@ -83,6 +84,7 @@ public:
     static int fieldWidth(QWidget *field);
 
 protected:
+    void keyPressEvent(QKeyEvent *event) override;
     void hideEvent(QHideEvent *event) override; // remembers the dialog's size
 
 signals:
@@ -114,6 +116,7 @@ private:
     ClientTpoConfig m_tpoDefaults;
 
     QTabWidget *m_tabs = nullptr;
+    QScrollArea *m_chartScroll = nullptr;
     QLabel *m_status = nullptr;
     // Chart (S7b labels: chart settings; candle style: renderer state)
     QCheckBox *m_showLabels = nullptr;
