@@ -991,6 +991,159 @@ TEST_F(ChunkStoreTest, RewriteDuringReplayCannotPublishMixedSourceBytes) {
     EXPECT_GT(store.runPass().failed, 0u); EXPECT_FALSE(store.read(Id, Minute, Epoch));
     ASSERT_EQ(store.runPass().failed, 0u); EXPECT_TRUE(store.read(Id, Minute, Epoch));
 }
+TEST_F(ChunkStoreTest, SealSegmentChangeBeforePublicationIsRejectedThenRecovers) {
+    constexpr auto forming = Epoch + Day, fresh = forming + 2 * Hour;
+    const auto sealFile = fs::path("BTC-USD") / "2027" / "01" / "02" / "03.rawl2";
+    for (const bool rewrite : {false, true}) {
+        SCOPED_TRACE(rewrite ? "rotation and rewrite inside the seal" : "hourly rotation after the seal");
+        const auto dir = base / (rewrite ? "rewrite" : "rotation");
+        const auto journals = dir / "raw", other = dir / "new"; // equal header lengths
+        fs::create_directories(journals); fs::create_directories(other);
+        // One trade each hour. Every hour's seal record is in the next hour's segment.
+        const auto history = [](Journal &j) {
+            j.snapshot(Day - 2 * Hour);
+            for (int h = -2; h < 2; ++h) {
+                const auto t = Day + h * Hour;
+                j.trades(t + 20000, {trade(t + 16000, std::to_string(h + 3), 100000 + h)});
+                j.heartbeat(t + Hour + 15000);
+            }
+            j.writer.flush();
+        };
+        const auto newHour = [](Journal &j, const char *size) {
+            const auto t = Day + 2 * Hour;
+            j.trades(t + 20000, {trade(t + 16000, "5", 100002)});
+            auto last = trade(t + Hour - 100, "6", 100002); last["size"] = size;
+            j.trades(t + Hour + 1000, {last}); // in the seal's own segment
+            j.heartbeat(t + Hour + 15000); j.writer.flush();
+        };
+        Journal live(journals); history(live);
+        auto sc = sourceOptions();
+        sc.symbols = {"BTC-USD"}; sc.journalRoot = journals; sc.root = dir / "fld";
+        FlowStore source(sc);
+        sentinel::metrics::MetricsRegistry local;
+        auto o = options(); o.root = dir / "flc"; o.metrics = &local;
+        auto now = std::chrono::steady_clock::time_point{};
+        o.schedulerNow = [&] { return now; };
+        std::vector<int64_t> replayed, announced;
+        std::vector<uint8_t> before;
+        bool change = false;
+        o.onDayPublished = [&](const auto &, int64_t, uint64_t, auto, auto hours, auto) {
+            announced.insert(announced.end(), hours.begin(), hours.end());
+        };
+        o.afterReplayHourForTest = [&](const auto &, int64_t hour) {
+            replayed.push_back(hour);
+            if (hour != fresh || !std::exchange(change, false)) return;
+            before = readBytes(journals / sealFile);
+            // The first record of 04:00 closes 03.rawl2 with its index.
+            live.heartbeat(Day + 4 * Hour); live.writer.flush();
+            if (!rewrite) return;
+            // The closed segment also gets another size in trade 6, before the seal record.
+            Journal changed(other); history(changed); newHour(changed, "0.7");
+            changed.heartbeat(Day + 4 * Hour);
+            auto bytes = readBytes(other / sealFile);
+            const auto header = 16 + (size_t(before.at(8)) | size_t(before.at(9)) << 8);
+            ASSERT_TRUE(std::equal(before.begin() + 8, before.begin() + 12, bytes.begin() + 8));
+            std::copy_n(before.begin(), header, bytes.begin()); // same run, segment and start
+            std::ofstream out(journals / sealFile, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        };
+        static std::vector<std::string> *failures;
+        std::vector<std::string> rejected; failures = &rejected;
+        const auto previous = qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &text) {
+            if (text.contains("Flow chunk build failed")) failures->push_back(text.toStdString());
+        });
+        const auto restore = qScopeGuard([&] { qInstallMessageHandler(previous); failures = nullptr; });
+
+        FlowChunkStore store(source, o);
+        const auto closedPath = store.filePath(Id, Epoch), formingPath = store.filePath(Id, forming);
+        const auto pending = [&] { return c::parseEpochFile(readBytes(formingPath.parent_path() / "epoch")).pending; };
+        const auto metric = [&](const std::string &name, int value) {
+            return local.render().find(name + "{instrument=\"" + Id + "\"} " + std::to_string(value) + "\n") != std::string::npos;
+        };
+        const auto derived = [&] { // sections, admission bounds and locators
+            std::vector<std::vector<uint8_t>> out;
+            for (const auto &path : {closedPath, formingPath}) {
+                auto gaps = path; gaps.replace_extension(".idgaps.json");
+                for (const auto &file : {path, gaps, fs::path(path.string() + ".loc")}) {
+                    out.push_back(readBytes(file)); EXPECT_FALSE(out.back().empty()) << file;
+                }
+            }
+            return out;
+        };
+        ASSERT_EQ(store.runPass().failed, 0u);
+        const auto published = derived();
+        const auto old = day(store, forming);
+        ASSERT_TRUE(old.sections[1].sealed); ASSERT_FALSE(old.sections[2].sealed);
+        ASSERT_TRUE(pending().empty()); ASSERT_TRUE(metric("sentinel_flow_chunk_pending_days", 0));
+
+        newHour(live, "0.2");
+        change = true; replayed.clear(); announced.clear();
+        EXPECT_EQ(store.runPass().failed, 1u);
+        EXPECT_EQ(replayed, std::vector<int64_t>{fresh});
+        const auto after = readBytes(journals / sealFile);
+        ASSERT_FALSE(before.empty());
+        ASSERT_GT(after.size(), before.size());
+        // A rotation only appends the closing index. The rewrite changes the sealed bytes.
+        EXPECT_EQ(std::equal(before.begin(), before.end(), after.begin()), !rewrite);
+        EXPECT_TRUE(sentinel::capture::scan(QString::fromStdString((journals / sealFile).string())).indexed);
+        EXPECT_TRUE(fs::exists(journals / sealFile.parent_path() / "04.rawl2"));
+        ASSERT_EQ(rejected.size(), 1u);
+        EXPECT_TRUE(rejected[0].ends_with(rewrite ? "error=RAWL2 changed during chunk build"
+                                                  : "error=RAWL2 source identity changed during chunk build"))
+            << rejected[0];
+        const auto stillRejected = [&] {
+            EXPECT_EQ(derived(), published);
+            EXPECT_EQ(std::count(announced.begin(), announced.end(), fresh), 0);
+            for (int h = 0; h < 3; ++h) EXPECT_FALSE(store.read(Id, Minute, forming + h * Hour)) << h;
+            for (int h = 22; h < 24; ++h) {
+                const auto section = store.read(Id, Minute, Epoch + h * Hour);
+                ASSERT_TRUE(section) << h;
+                EXPECT_EQ(section->bytes, day(store).sections[h].payload);
+            }
+            EXPECT_EQ(pending(), std::vector<int64_t>{forming});
+            EXPECT_TRUE(metric("sentinel_flow_chunk_pending_days", 1));
+            EXPECT_TRUE(metric("sentinel_flow_chunk_build_failures_total", 1));
+        };
+        stillRejected();
+
+        replayed.clear();
+        now += std::chrono::milliseconds(59'999);
+        EXPECT_EQ(store.runPass().failed, 0u);
+        EXPECT_TRUE(replayed.empty());
+        stillRejected();
+
+        now += std::chrono::milliseconds(1);
+        ASSERT_EQ(store.runPass().failed, 0u);
+        EXPECT_EQ(replayed, std::vector<int64_t>{fresh});
+        EXPECT_EQ(rejected.size(), 1u);
+        EXPECT_TRUE(pending().empty());
+        EXPECT_TRUE(metric("sentinel_flow_chunk_pending_days", 0));
+        EXPECT_EQ(std::count(announced.begin(), announced.end(), fresh), 1);
+        EXPECT_EQ(readBytes(closedPath), published[0]);
+        const auto bars = [](const c::DayFile &file, int h) {
+            return c::decode(file.sections[h].payload, Minute, file.dayStartMs + h * Hour, 60, false,
+                             uint64_t(1) << file.sections[h].stepExponent);
+        };
+        const auto recovered = day(store, forming);
+        for (int h = 0; h < 2; ++h) {
+            EXPECT_EQ(c::toBars(bars(recovered, h)), c::toBars(bars(old, h)));
+            EXPECT_TRUE(store.read(Id, Minute, forming + h * Hour));
+        }
+        EXPECT_TRUE(store.read(Id, Minute, fresh));
+        const auto hour = bars(recovered, 2);
+        ASSERT_EQ(hour.bars, 2u); ASSERT_EQ(hour.grids.size(), 1u);
+        EXPECT_EQ(hour.slot[0], 0); EXPECT_EQ(hour.slot[1], 59);
+        EXPECT_EQ(hour.baseVol[0], hour.grids[0].baseScale / 10);
+        EXPECT_EQ(hour.baseVol[1], hour.grids[0].baseScale * (rewrite ? 7 : 2) / 10);
+
+        // The recovered files equal a build that never saw the change.
+        sc.root = dir / "cold-fld"; FlowStore coldSource(sc);
+        auto cold = options(); cold.root = dir / "cold-flc"; cold.metrics = nullptr;
+        FlowChunkStore rebuilt(coldSource, cold);
+        ASSERT_EQ(rebuilt.runPass().failed, 0u);
+        EXPECT_EQ(readBytes(rebuilt.filePath(Id, forming)), readBytes(formingPath));
+    }
+}
 TEST_F(ChunkStoreTest, LaterJournalRotationDoesNotInvalidateEarlierDayBuild) {
     fixture(); FlowStore source(sourceOptions()); auto o = options(); bool rotated = false;
     o.afterRecordForTest = [&](std::stop_token) {
