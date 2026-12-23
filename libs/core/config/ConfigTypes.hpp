@@ -183,6 +183,8 @@ struct ClientHeatmapConfig {
     double volumeBodyFraction = 0.85;
     int volumeMaxBodyPx = 71;
     bool showVolumeBars = true;
+    std::string volumePlacement = "overlay";
+    int volumePanePx = 64;
     double volumeBandPercent = 22;
     double volumeOpacity = 0.45;
 };

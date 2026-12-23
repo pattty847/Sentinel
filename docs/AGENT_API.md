@@ -234,6 +234,8 @@ the current process. The reply reports normalized settings after validation.
 | `volumeCustomWidth` | Boolean. False follows candle sizing. True uses saved volume sizing. To start at the current candle width, send the candle fraction and cap as `volumeBodyFraction` and `volumeMaxBodyPx` in the same patch. |
 | `volumeBodyFraction`, `volumeMaxBodyPx` | Custom volume sizing. Fraction 0.3..1 and integer cap 5..120 logical pixels. |
 | `showVolumeBars` | Boolean. Show volume bars even when candles are hidden. |
+| `volumePlacement` | `overlay` (default) uses `volumeBandPercent` on price. `pane` uses a separate pane below the optional flow footer and above CVD. Hiding Volume keeps both sizes. |
+| `volumePanePx` | Preferred separate pane height in logical pixels. Integer clamped to 24..400, default 64. |
 | `candleStyle` | `candle`, `hollow`, or `line`. |
 | `flowFooter`, `footprintNumbers`, `showLadder`, `showWallRadar` | Boolean flow, footprint and ladder controls. |
 | `cvdStripPx`, `ladderWidthPx` | Integer strip and ladder widths in logical pixels. |
@@ -330,10 +332,14 @@ These changes follow the usual persistence rules. Updates to other docks alone
 preserve the Order Book preference.
 
 Input `kind` is `wheel`, `dragStart`, `dragMove`, `dragEnd`, `click`, or `doubleClick`.
-`target` is `chart`, `priceAxis`, `timeAxis`, `cvd`, `footer`, or `header`.
+`target` is `chart`, `priceAxis`, `timeAxis`, `volume`, `cvd`, `footer`, or `header`.
 Coordinates are finite, nonnegative logical pixels relative to that target's top-left,
 strictly inside its visible region and at most 1,000,000 at decode time. A hidden pane
-returns `input_unavailable`. Wheel `deltaY` is a nonzero integer in `-12000..12000`
+returns `input_unavailable`. The `volume` target covers the separate pane up to the
+price-axis gutter. It is unavailable in overlay mode. Start a drag near the top
+divider to resize, or inside the pane away from either divider to pan time.
+Coordinates follow the target's current position as the divider moves.
+Wheel `deltaY` is a nonzero integer in `-12000..12000`
 (120 is one notch); omit it for other kinds. `modifiers` is a distinct array of
 `shift`, `control`, `alt`, and `meta`. Drags use the left button; move and end require
 an active drag on the same target. The GUI releases an idle drag after 10 seconds.

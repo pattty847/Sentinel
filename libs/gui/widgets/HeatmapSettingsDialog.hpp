@@ -147,6 +147,8 @@ private:
     QWidget *m_candlePreview = nullptr;
     QPointer<QQuickItem> m_volumeAnchor;
     QCheckBox *m_showVolumeBars = nullptr;
+    QComboBox *m_volumePlacement = nullptr;
+    QSpinBox *m_volumePanePx = nullptr;
     QCheckBox *m_volumeCustomWidth = nullptr;
     QSpinBox *m_volumeBodyFraction = nullptr, *m_volumeMaxBodyPx = nullptr;
     QPushButton *m_volumeUpColor = nullptr, *m_volumeDownColor = nullptr;

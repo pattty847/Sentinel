@@ -164,6 +164,8 @@ heatmap:
   sensitivity_min: 0.05       # colour range in base units (log scale): <= min dark
   sensitivity_max: 50         # >= max brightest
   show_volume_bars: true
+  volume_placement: overlay  # overlay or pane
+  volume_pane_px: 64         # 24..400 logical pixels
   volume_up_color: auto       # auto follows candles, or use a quoted "#RRGGBB"
   volume_down_color: auto
   volume_custom_width: false  # true uses both volume sizing keys below
@@ -249,8 +251,10 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `bubblesOverFootprint` | `over` | `over` keeps trade bubble fill and ring opacity unchanged; `dim` multiplies both alpha values by 0.35 only while footprint numbers are drawn. The Look tab and Agent API update it live. |
 | `candle_body_fraction` / `candleBodyFraction` | 0.85 | YAML default / per-chart setting. Body share of a column, clamped to 0.3..1.0. |
 | `candle_max_body_px` / `candleMaxBodyPx` | 71 | YAML default / per-chart setting. Body width cap in logical pixels, clamped to 5..120. At default settings, snapped columns of 1..14 device px retain their previous rest widths; custom settings also apply there. |
-| `show_volume_bars` / `showVolumeBars` | true | Show volume bars inside the price pane independently of candle visibility. |
-| `volume_band_percent` / `volumeBandPercent` | 22 | Band height as a percentage of the price pane, clamped to 10..40. |
+| `show_volume_bars` / `showVolumeBars` | true | Show volume bars independently of candle visibility. Hiding Volume keeps its placement and sizes. |
+| `volume_placement` / `volumePlacement` | `overlay` | `overlay` draws over price. `pane` puts Volume below price and the optional flow footer, above CVD and the time axis. |
+| `volume_pane_px` / `volumePanePx` | 64 | Preferred height of the separate pane, clamped to 24..400 logical pixels. |
+| `volume_band_percent` / `volumeBandPercent` | 22 | Overlay height as a percentage of the price pane, clamped to 10..40. |
 | `volume_up_color` / `volumeUpColor`, `volume_down_color` / `volumeDownColor` | auto | Follow the matching candle colour independently or override it with a quoted `"#RRGGBB"`. |
 | `volume_custom_width` / `volumeCustomWidth` | false | Follow candle sizing until enabled. Switching this flag preserves both sets of widths. |
 | `volume_body_fraction` / `volumeBodyFraction` | 0.85 | Custom fraction of the time column, clamped to 0.3..1.0. |
@@ -269,7 +273,11 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `showWallRadar` | false | Boolean; wall marks on the ladder (chart menu "Wall radar"; turning it on there also turns the ladder on). |
 | (settings only) `wallMultiple` | 4 | Number 1.5..20; a ladder bin is a wall at this multiple of its side's median nonempty display bin among the 32 nearest its touch (chart menu "Wall threshold": 2, 3, 4, 6, 8). |
 
-Volume bars use the candle body’s C1 x/width rule with premultiplied alpha. By default they follow candle colours and widths, even while candles are hidden. Their own scale uses the largest positive finite volume in the visible window; zero/invalid volumes draw no height. The band ends at the price-pane bottom above any active CVD strip or flow footer. Fields draw below volume; candles draw above it. Volume also remains available in hollow and line styles and at 100 ms/1 s. The **Vol** control at the lower left of the price pane stays visible when bars are hidden. Hover or Tab to reveal its gear. Click, Space or Enter opens Chart settings at the Volume group. Escape closes the dialog and returns focus to Vol after keyboard activation. The group edits visibility, height, opacity, up and down colours, and independent width and maximum width. If independent sizing is off in the configuration and both stored volume widths equal their configured defaults, enabling independent sizing copies the current candle widths. This also applies if you deliberately saved that exact pair. Otherwise the control restores the saved volume widths, including when independent sizing is on by default. Reset volume appearance restores configured styling without changing visibility or candle settings. Chart reset restores the YAML defaults. No volume-axis label is drawn.
+Volume bars use the candle body’s C1 x/width rule with premultiplied alpha. By default they follow candle colours and widths, even while candles are hidden. The largest positive finite volume in the visible window fills the overlay band or the entire separate pane. Zero and invalid volumes draw no height. In overlay mode the band ends at the price-pane bottom, above the fields and below candles. Volume remains available in hollow and line styles, at 100 ms/1 s and on equities. No volume-axis label is drawn.
+
+The **Vol** control at the lower left of the price pane stays available when bars are hidden. Hover or Tab to reveal its gear. Click, Space or Enter opens Chart settings at the Volume group. Escape closes the dialog and returns focus to Vol after keyboard activation. The group edits visibility, placement, band and pane heights, opacity, up and down colours, and independent width and maximum width. If independent sizing is off in the configuration and both stored volume widths equal their configured defaults, enabling independent sizing copies the current candle widths. This also applies if you deliberately saved that exact pair. Otherwise the control restores the saved volume widths, including when independent sizing is on by default. Reset volume appearance restores configured styling and band height while keeping visibility, placement, pane height and candle settings. Chart reset restores the YAML defaults. Named layouts restore Volume placement and size while preserving current visibility.
+
+Drag the divider above Volume or CVD to resize the adjacent panes. The fixed 55 px footer moves with price. The chart saves the new sizes on release. Shrinking the chart hides the footer first, then compresses the indicators to leave up to 80 px for price. Enlarging it restores the preferred sizes. Inside the pane, drag to pan time, scroll or pinch to zoom time, or double-click to fit price.
 
 Snapped candle bodies use whole device-pixel edges; a moving time axis keeps continuous edges. A minimum 1–2 device-pixel centre span keeps moving and rest widths equal at columns 1–3 px, including with a custom body fraction. Hollow outlines are capped at 3 logical px, while wick width stays at the separate 1..3 device-pixel setting. Footprint spines keep their fixed 6 logical px body.
 

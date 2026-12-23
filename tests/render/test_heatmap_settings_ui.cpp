@@ -4115,6 +4115,61 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_DOUBLE_EQ(volume->volumeBandPercent(), 22); EXPECT_DOUBLE_EQ(volume->volumeOpacity(), 0.45);
 }
 
+TEST(CandleStyleTest, VolumePaneControlsKeepOverlaySizingAndResetPlacementOnlyWithTheChart) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    UnifiedGridRenderer renderer;
+    HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
+    HeatmapSettingsDialog dialog(&model, &renderer);
+    auto *placement = child<QComboBox>(dialog, "volumePlacement");
+    auto *pane = child<QSpinBox>(dialog, "volumePanePx");
+    auto *band = child<QSpinBox>(dialog, "volumeBandPercent");
+    auto *show = child<QCheckBox>(dialog, "showVolumeBars");
+    ASSERT_TRUE(placement && pane && band && show);
+    ASSERT_EQ(placement->count(), 2);
+    EXPECT_EQ(placement->currentData().toString(), "overlay");
+    EXPECT_EQ(pane->minimum(), 24);
+    EXPECT_EQ(pane->maximum(), 400);
+    EXPECT_EQ(pane->value(), 64);
+    EXPECT_TRUE(band->isEnabled());
+    EXPECT_FALSE(pane->isEnabled());
+    band->setValue(33);
+    placement->setCurrentIndex(placement->findData("pane"));
+    EXPECT_FALSE(band->isEnabled());
+    EXPECT_TRUE(pane->isEnabled());
+    pane->setValue(119);
+    EXPECT_EQ(renderer.candles()->property("volumePlacement").toString(), "pane");
+    EXPECT_EQ(renderer.candles()->property("volumePanePx").toInt(), 119);
+    const auto before = model.settings();
+    EXPECT_FALSE(model.apply({{"volumePlacement", "window"}, {"volumePanePx", 201}}).isEmpty());
+    EXPECT_EQ(model.settings(), before);
+    show->click();
+    EXPECT_FALSE(pane->isEnabled());
+    EXPECT_FALSE(band->isEnabled());
+    {
+        HeatmapSettingsModel reopened(t.store, "main", t.config);
+        HeatmapSettingsDialog next(&reopened, nullptr);
+        EXPECT_EQ(child<QComboBox>(next, "volumePlacement")->currentData().toString(), "pane");
+        EXPECT_EQ(child<QSpinBox>(next, "volumePanePx")->value(), 119);
+        EXPECT_FALSE(child<QCheckBox>(next, "showVolumeBars")->isChecked());
+    }
+    show->click();
+    placement->setCurrentIndex(placement->findData("overlay"));
+    EXPECT_EQ(band->value(), 33);
+    EXPECT_TRUE(band->isEnabled());
+    EXPECT_FALSE(pane->isEnabled());
+    placement->setCurrentIndex(placement->findData("pane"));
+    child<QPushButton>(dialog, "volumeResetAppearance")->click();
+    EXPECT_EQ(band->value(), 22);
+    EXPECT_EQ(pane->value(), 119);
+    EXPECT_EQ(placement->currentData().toString(), "pane");
+    child<QPushButton>(dialog, "resetChart")->click();
+    EXPECT_EQ(pane->value(), 64);
+    EXPECT_EQ(placement->currentData().toString(), "overlay");
+    EXPECT_EQ(heatmap::settingsJson(t.reload())["volumePlacement"], "overlay");
+    EXPECT_EQ(heatmap::settingsJson(t.reload())["volumePanePx"], 64);
+}
+
 TEST(CandleStyleTest, VolumeAppearanceControlsResetOnlyVolumeStyle) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);

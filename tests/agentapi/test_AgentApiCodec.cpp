@@ -502,7 +502,7 @@ TEST(AgentApiHeatmap, NewRoutesAndStrictInputKinds) {
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "symbol=ETH-USD", {}}, "BTC-USD").status, 409);
     EXPECT_EQ(validateQuery({"GET", "/api/v1/heatmap/state", "bad=1", {}}, "BTC-USD").status, 400);
     for (const char *kind : {"wheel", "dragStart", "dragMove", "dragEnd", "click", "doubleClick"}) {
-        for (const char *target : {"chart", "priceAxis", "timeAxis", "cvd", "footer", "header"}) {
+        for (const char *target : {"chart", "priceAxis", "timeAxis", "volume", "cvd", "footer", "header"}) {
             QJsonObject body{{"kind", kind}, {"target", target}, {"x", 10.5}, {"y", 20}, {"modifiers", QJsonArray{"shift", "alt"}}};
             if (QString(kind) == "wheel") body["deltaY"] = -120;
             const auto out = validateControl({"POST", "/api/v1/input", {}, QJsonDocument(body).toJson()}, {});
@@ -653,6 +653,27 @@ TEST(AgentApiControls, FootprintFillDefaultsToBrightnessAndValidatesBothRoutes) 
     }
 }
 
+TEST(AgentApiControls, VolumePlacementAndPreferredHeightUseOnlyChartSettings) {
+    const auto schema = heatmap::settingsSchema();
+    const auto placement = schema["volumePlacement"].toObject();
+    EXPECT_EQ(placement["values"].toArray(), (QJsonArray{"overlay", "pane"}));
+    EXPECT_EQ(placement["default"], "overlay");
+    const auto height = schema["volumePanePx"].toObject();
+    EXPECT_EQ(height["default"], 64);
+    EXPECT_EQ(height["min"], 24);
+    EXPECT_EQ(height["max"], 400);
+    const auto check = [](const char *json) {
+        return validateControl({"POST", "/api/v1/heatmap/settings", {}, json}, {}).status;
+    };
+    for (const auto *body : {R"({"volumePlacement":"pane","volumePanePx":135,"showVolumeBars":false})",
+                             R"({"volumePlacement":"overlay","volumeBandPercent":31})"})
+        EXPECT_EQ(check(body), 200);
+    for (const auto *body : {R"({"volumePlacement":"hidden"})", R"({"volumePlacement":true})",
+                             R"({"volumePanePx":"64"})", R"({"volumePanePx":51.5})"})
+        EXPECT_EQ(check(body), 422);
+    EXPECT_EQ(validateControl({"POST", "/api/v1/layers", {}, R"({"volumePlacement":"pane"})"}, {}).status, 422);
+}
+
 TEST(AgentApiControls, CvdResetHasExactlyFourModesAndDefaultsToDay) {
     const QJsonArray modes{"visible", "day", "week", "session"};
     const auto schema = heatmap::settingsSchema()["cvdReset"].toObject();
@@ -725,7 +746,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "tradeMinNotional", "bubblePlacement", "bubblesOverFootprint", "paperPositionStyle", "timeZoneId", "showLabels", "labelCurrency", "labelCurrencySymbol",
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
-             "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
+             "volumePlacement", "volumePanePx", "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
              "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintFill", "footprintIntensity", "footprintCandle",
              "footprintDustNotional", "footprintNumbers", "extendHeatmap", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple",
              "candleStyle"})
@@ -868,6 +889,8 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"candleBodyFraction", 0.5, [](S& s) { s.candleBodyFraction = 0.5; }},
         {"candleMaxBodyPx", 40, [](S& s) { s.candleMaxBodyPx = 40; }},
         {"showVolumeBars", false, [](S& s) { s.showVolumeBars = false; }},
+        {"volumePlacement", "pane", [](S& s) { s.volumePlacement = "pane"; }},
+        {"volumePanePx", 123, [](S& s) { s.volumePanePx = 123; }},
         {"volumeBandPercent", 30, [](S& s) { s.volumeBandPercent = 30; }},
         {"volumeUpColor", "#123456", [](S& s) { s.volumeUpColor = "#123456"; }},
         {"volumeDownColor", "#abcdef", [](S& s) { s.volumeDownColor = "#abcdef"; }},

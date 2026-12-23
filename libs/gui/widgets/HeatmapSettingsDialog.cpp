@@ -501,7 +501,7 @@ QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
     if (tab == "Chart") return QStringList{"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
                                 "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
-                                "showVolumeBars",
+                                "showVolumeBars", "volumePlacement", "volumePanePx",
                                 "footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"} + kVolumeAppearanceKeys;
     if (tab == "Look")
@@ -785,15 +785,28 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     form->addRow(volume);
     m_showVolumeBars = new QCheckBox("Show volume bars", volume);
     m_showVolumeBars->setObjectName("showVolumeBars");
+    m_volumePlacement = new QComboBox(volume);
+    m_volumePlacement->setObjectName("volumePlacement");
+    m_volumePlacement->addItem("Overlay", "overlay");
+    m_volumePlacement->addItem("Separate pane", "pane");
+    m_volumePanePx = intSpin(volume, "volumePanePx", 24, 400, 1, " px");
     m_volumeBandPercent = intSpin(volume, "volumeBandPercent", 10, 40, 1, "%");
     m_volumeOpacity = intSpin(volume, "volumeOpacity", 10, 100, 5, "%");
     rows->addRow(QString(), m_showVolumeBars);
+    rows->addRow("Placement", m_volumePlacement);
     rows->addRow("Band height", m_volumeBandPercent);
+    rows->addRow("Pane height", m_volumePanePx);
     rows->addRow("Opacity", m_volumeOpacity);
-    describe(rows, m_showVolumeBars, "Show volume bars at the bottom of the price pane, even when candles are hidden.");
-    describe(rows, m_volumeBandPercent, "Share of the price pane for volume (10-40%). The largest visible volume fills the band.");
+    describe(rows, m_showVolumeBars, "Show volume bars even when candles are hidden. Hiding Volume keeps its placement and size.");
+    describe(rows, m_volumePlacement, "Overlay bars on price or use a separate pane below price and the flow footer.");
+    describe(rows, m_volumeBandPercent, "Overlay height as a share of the price pane (10-40%). The largest visible volume fills the band.");
+    describe(rows, m_volumePanePx, "Preferred height of the separate pane (24-400 px). Drag its top edge to resize it.");
     describe(rows, m_volumeOpacity, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
     connect(m_showVolumeBars, &QCheckBox::toggled, this, [this](bool on) { apply({{"showVolumeBars", on}}); });
+    connect(m_volumePlacement, &QComboBox::currentIndexChanged, this, [this] {
+        apply({{"volumePlacement", m_volumePlacement->currentData().toString()}});
+    });
+    connect(m_volumePanePx, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumePanePx", v}}); });
     connect(m_volumeBandPercent, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBandPercent", v}}); });
     connect(m_volumeOpacity, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeOpacity", v / 100.0}}); });
 
@@ -850,7 +863,7 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     reset->setObjectName("volumeResetAppearance");
     reset->setProperty("settingsRole", "quiet");
     rows->addRow(QString(), reset);
-    describe(rows, reset, "Restore volume colours, widths, height and opacity. Keep visibility unchanged.");
+    describe(rows, reset, "Restore colours, widths, band height and opacity. Keep visibility, placement and pane height.");
     connect(reset, &QPushButton::clicked, this, [this] {
         if (!m_model) return;
         const auto error = m_model->resetKeys(kVolumeAppearanceKeys);
@@ -1319,9 +1332,15 @@ void HeatmapSettingsDialog::refreshFromModel() {
     set(m_candleMaxBodyPx, s.candleMaxBodyPx);
     set(m_candleWickWidth, s.candleWickWidth);
     { const QSignalBlocker block(m_showVolumeBars); m_showVolumeBars->setChecked(s.showVolumeBars); }
+    {
+        const QSignalBlocker block(m_volumePlacement);
+        m_volumePlacement->setCurrentIndex(m_volumePlacement->findData(QString::fromStdString(s.volumePlacement)));
+    }
+    set(m_volumePanePx, s.volumePanePx);
     set(m_volumeBandPercent, int(std::lround(s.volumeBandPercent)));
     set(m_volumeOpacity, int(std::lround(s.volumeOpacity * 100)));
-    m_volumeBandPercent->setEnabled(s.showVolumeBars);
+    m_volumeBandPercent->setEnabled(s.showVolumeBars && s.volumePlacement == "overlay");
+    m_volumePanePx->setEnabled(s.showVolumeBars && s.volumePlacement == "pane");
     m_volumeOpacity->setEnabled(s.showVolumeBars);
     swatch(m_volumeUpColor, s.volumeUpColor == "auto" ? s.candleUpColor : s.volumeUpColor);
     swatch(m_volumeDownColor, s.volumeDownColor == "auto" ? s.candleDownColor : s.volumeDownColor);

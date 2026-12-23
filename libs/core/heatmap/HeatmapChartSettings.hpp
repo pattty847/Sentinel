@@ -57,6 +57,8 @@ struct HeatmapChartSettings {
     double volumeBodyFraction = 0.85;
     int volumeMaxBodyPx = 71;
     bool showVolumeBars = true;
+    std::string volumePlacement = "overlay";
+    int volumePanePx = 64; // preferred logical height, independent of the overlay band
     double volumeBandPercent = 22;
     double volumeOpacity = 0.45;
     // Cumulative volume delta strip; height in logical px, 0..400 (0 disables).
