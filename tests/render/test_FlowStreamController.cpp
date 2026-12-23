@@ -70,6 +70,7 @@ struct FlowStreamControllerTest : testing::Test {
     void refresh() { flow.refreshFlowView(); }
     void seconds() { flow.requestNextFlowSecondPage(); }
     bool flight() const { return flow.m_flowSeconds.flight().has_value(); }
+    bool secondsTimer() const { return flow.m_flowSecondsTimer.isActive(); }
     void deliverSeconds(uint64_t revision, bool notice, uint64_t staleId = 0) {
         auto batch = std::make_shared<Client::FlowBatch>();
         batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
@@ -173,6 +174,24 @@ TEST_F(FlowStreamControllerTest, NewSecondRevisionRefetchesCoveredWindowAndRejec
     EXPECT_EQ(secondId(), fresh);
     for (int i = 0; i < 10 && flight(); ++i) deliverSeconds(13, false);
     EXPECT_FALSE(flight());
+}
+
+TEST_F(FlowStreamControllerTest, RefusedChunkConfigurationDoesNotRearmSecondHistory) {
+    select(); viewport(); seconds();
+    ASSERT_TRUE(flight());
+    drain();
+    auto batch = std::make_shared<Client::FlowBatch>();
+    batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
+    batch->id = secondId(); batch->secondHistory = true;
+    batch->status = Client::FlowStatus::Refused;
+    batch->error = "invalid flow chunk configuration for 1s history";
+    flow.onFlowBarsReceived(batch);
+    EXPECT_FALSE(flight());
+    EXPECT_FALSE(secondsTimer());
+    now += 60'000;
+    seconds();
+    EXPECT_FALSE(flight());
+    EXPECT_FALSE(secondsTimer());
 }
 
 TEST_F(FlowStreamControllerTest, DisconnectClearsSubscriptionReadinessAndStopsLive) {

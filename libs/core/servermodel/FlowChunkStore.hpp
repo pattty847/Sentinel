@@ -184,6 +184,7 @@ private:
                                           const sentinel::roller::JournalReader &, std::stop_token,
                                           bool requireClosed = false);
     void notifyLive(const std::string&, const sentinel::flow::chunks::DayFile&, uint64_t serial);
+    void restoreLive(const std::string&, std::optional<int64_t> only = {});
     void publish(const std::string &, const sentinel::flow::chunks::DayFile &,
                  std::optional<uint64_t> expectedRevision = {});
     std::filesystem::path locatorPath(const std::string &, int64_t) const;

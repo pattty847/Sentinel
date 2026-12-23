@@ -188,6 +188,13 @@ void Session::flowHistoryError(const flow_history::Request& q, const std::string
 
 void Session::queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHistorySnapshot snapshot) {
     if (closing_.load()) return;
+    // A refused chunk root leaves no producer for the admission index.
+    // Retrying or serving retained seconds here cannot establish coverage.
+    if (q.tf == 1000 && snapshot.store && snapshot.store->options().submitTradeGaps && !owner_->m_flowChunks) {
+        flowHistoryBusy_ = false;
+        do_write(flow_history::refused(q, "invalid flow chunk configuration for 1s history"), true);
+        return;
+    }
     const bool replay = q.tf == 1000 && snapshot.store &&
         q.from < std::clamp(snapshot.retainedFromMs, q.from, q.to);
     if (replay && owner_->m_flowReplayBusy.exchange(true, std::memory_order_acq_rel)) {

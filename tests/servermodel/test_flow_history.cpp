@@ -522,6 +522,22 @@ TEST_F(FlowHistory, FiveMinuteHistoryEqualsComposeAndLiveFlb1) {
     auto minutes = store->window("BTC-USD", Epoch + Hour - 300000, Epoch + Hour);
     EXPECT_EQ(flow::encodeFlowBar(page.bars.front()), flow::encodeFlowBar(flow::composeFlowBars(minutes.bars, 300000)));
 }
+TEST_F(FlowHistory, RefusedChunkRootTerminatesSecondsWithoutJournalFallback) {
+    auto options = store->options();
+    options.submitTradeGaps = [](auto) { ADD_FAILURE() << "unexpected fetch"; };
+    fixture->model->attachFlowStore(nullptr);
+    store = std::make_unique<recording::FlowStore>(std::move(options));
+    fixture->model->attachFlowStore(store.get());
+    recording::FlowChunkStore::Options invalid;
+    invalid.root = journal;
+    EXPECT_THROW((recording::FlowChunkStore(*store, invalid)), std::exception);
+    connect();
+    const auto page = request(1000, Epoch + Minute, 60);
+    EXPECT_EQ(page.header.value("status", ""), "refused");
+    EXPECT_EQ(page.header.value("error", ""), "invalid flow chunk configuration for 1s history");
+    EXPECT_TRUE(page.bars.empty());
+    EXPECT_EQ(replayRecords.load(), 0u);
+}
 TEST_F(FlowHistory, SecondsBeyondRetentionReplayJournalAndCapsAreExplicit) {
     seed();
     connect();

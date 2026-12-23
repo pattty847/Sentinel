@@ -2012,6 +2012,78 @@ TEST_F(FlowLive, Fld1MustSealBeforeFlc1PrunesLiveMinutes) {
   model->attachFlowStore(nullptr);
 }
 
+TEST_F(FlowLive, PriorDayStatusTransitionRetainsPrunedFirstHourInFormingBuckets) {
+  namespace ff = flow_fixture;
+  QTemporaryDir temp;
+  ASSERT_TRUE(temp.isValid());
+  const auto base = std::filesystem::path(temp.path().toStdString());
+  std::filesystem::create_directory(base / "raw");
+  std::filesystem::create_directory(base / "hmc");
+  ff::Journal journal(base / "raw");
+  journal.snapshot(-ff::Hour);
+  journal.trades(-2 * ff::Minute, {ff::trade(-2 * ff::Minute, "10", 100000)});
+  journal.trades(100, {ff::trade(100, "11", 100000)});
+  journal.heartbeat(5 * ff::Minute); journal.writer.flush();
+  int64_t through = ff::Epoch;
+  recording::FlowStore::Options src;
+  src.root = base / "fld"; src.journalRoot = base / "raw"; src.hmc2Root = base / "hmc";
+  src.symbols = {"BTC-USD"}; src.lowerPriority = false;
+  src.nowMs = [&] { return through + 5 * ff::Minute; };
+  src.hourThrough = [&](const auto&) { return through; };
+  recording::FlowStore source(src);
+  ServerDataModel live(config);
+  FlowLiveTestAccess::stopTimer(live);
+  live.attachFlowStore(&source);
+  live.onFlowGrid("BTC-USD", ff::Epoch, sentinel::roller::deriveGrid(metadata(), 100000), metadata());
+  live.onTrade(trade(ff::Epoch + 100, "11", 0.1, AggressorSide::Sell));
+  recording::FlowChunkStore::Options opt;
+  opt.root = base / "flc"; opt.lowerPriority = false;
+  bool pruned = false, changedYesterday = false;
+  opt.afterStatusHourForTest = [&](const auto&, int64_t hour) {
+    if (hour == ff::Epoch - ff::Hour) changedYesterday = true;
+  };
+  opt.onIndexChange = [&](const auto& id, auto day, auto serial) {
+    live.onFlowChunkIndexChange(id, day, serial);
+  };
+  opt.onDayPublished = [&](const auto& id, auto day, auto serial, auto bars, auto hours, auto incomplete) {
+    live.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours), incomplete);
+    if (day == ff::Epoch && !changedYesterday) {
+      // Simulate the regular publish tick between the two day writes.
+      FlowLiveTestAccess::tick(live);
+      pruned = !FlowLiveTestAccess::series(live, "BTC-USD", ff::Epoch, ff::Minute)
+                    .builder.snapshotBar(ff::Epoch);
+    }
+  };
+  recording::FlowChunkStore worker(source, opt);
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  const auto epoch = worker.epoch("coinbase:BTC-USD");
+  journal.trades(ff::Hour + 100, {ff::trade(ff::Hour + 100, "12", 100000)});
+  journal.heartbeat(ff::Hour + 5 * ff::Minute); journal.close();
+  through += ff::Hour;
+  live.onTrade(trade(ff::Epoch + ff::Hour + 100, "12", 0.1, AggressorSide::Sell));
+  live.onFeedWatermark("BTC-USD", through + 5 * ff::Minute);
+  FlowLiveTestAccess::tick(live);
+  ASSERT_EQ(source.runPass().failed, 0u);
+  ASSERT_GE(source.sealedThroughMs("BTC-USD"), through);
+  ASSERT_TRUE(FlowLiveTestAccess::series(live, "BTC-USD", ff::Epoch, ff::Minute)
+                  .builder.snapshotBar(ff::Epoch));
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  ASSERT_TRUE(pruned);
+  ASSERT_TRUE(changedYesterday);
+  ASSERT_NE(epoch, worker.epoch("coinbase:BTC-USD"));
+  EXPECT_TRUE(FlowLiveTestAccess::sealed(live, ff::Epoch));
+  for (auto tf : {4 * ff::Hour, 24 * ff::Hour}) {
+    FlowSubscription sub;
+    sub.symbol = "BTC-USD"; sub.timeframeMs = tf;
+    sub.sealedHours = std::make_shared<const std::set<int64_t>>(std::set<int64_t>{ff::Epoch});
+    const auto current = FlowLiveTestAccess::composed(live, sub, ff::Epoch);
+    ASSERT_TRUE(current);
+    EXPECT_FALSE(current->building);
+    EXPECT_EQ(current->bar.count, 2u);
+  }
+  live.attachFlowStore(nullptr);
+}
+
 TEST_F(FlowLive, MixedLiveBucketCarriesSealedEmptyMinuteCoverageAndRevision) {
   model->onTrade(trade(Day, "10"));
   model->onTrade(trade(Day + 60 * 60'000, "11"));

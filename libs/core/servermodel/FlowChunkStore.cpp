@@ -567,6 +567,55 @@ void FlowChunkStore::notifyLive(const std::string& id, const chunks::DayFile& fi
     }
     options_.onDayPublished(id, file.dayStartMs, serial, std::move(bars), std::move(hours), incomplete);
 }
+void FlowChunkStore::restoreLive(const std::string& id, std::optional<int64_t> only) {
+    if (!options_.onDayPublished) return;
+    // A global epoch fence drops all decoded days. The model may have
+    // already pruned their minutes from RAM. Reissue only retained days
+    // with an unchanged, currently visible section table.
+    std::vector<std::pair<int64_t, uint64_t>> retained;
+    {
+        std::lock_guard lock(mutex_);
+        const auto& i = instruments_.at(id);
+        if (!i.initialized || i.days.empty()) return;
+        const auto first = i.days.rbegin()->first - DayMs;
+        for (auto it = i.days.lower_bound(first); it != i.days.end(); ++it) {
+            const auto& [day, d] = *it;
+            if ((!only || day == *only) && d.visibleHours() && !d.held && !d.admissionChanged)
+                retained.emplace_back(day, d.indexRevision);
+        }
+    }
+    for (const auto& [day, revision] : retained) {
+        const auto file = load(id, day, revision);
+        if (!file) continue;
+        std::array<uint32_t, 24> crc{};
+        for (int h = 0; h < 24; ++h) {
+            const auto& payload = file->sections[h].payload;
+            if (!payload.empty()) crc[h] = sentinel::crc32(payload.data(), payload.size());
+        }
+        uint64_t serial;
+        {
+            std::lock_guard lock(mutex_);
+            auto& i = instruments_.at(id);
+            auto& d = i.days.at(day);
+            if (d.indexRevision != revision || !d.visibleHours() || d.held || d.admissionChanged) continue;
+            bool valid = chunks::servable(i.state, *file);
+            for (int h = 0; valid && h < 24; ++h) {
+                const auto& s = file->sections[h];
+                valid = s.sealed == bool(d.hours & (1u << h)) &&
+                    s.sourcePrefix == d.entries[h].identity && crc[h] == d.entries[h].crc;
+            }
+            if (!valid) {
+                d.invalid = true;
+                ++d.indexRevision;
+                changed(id, day);
+                wake();
+                continue;
+            }
+            serial = i.serial;
+        }
+        notifyLive(id, *file, serial);
+    }
+}
 fs::path FlowChunkStore::locatorPath(const std::string &id, int64_t day) const {
     return filePath(id, day).string() + ".loc";
 }
@@ -654,6 +703,7 @@ void FlowChunkStore::transition(const std::string &id, int64_t day) {
     { std::lock_guard lock(mutex_); auto &i = instruments_.at(id); i.state = next;
       auto revision = i.days[day].indexRevision + 1; i.days[day] = {0, false, true};
       i.days[day].indexRevision = revision; changed(id, {}); }
+    restoreLive(id);
     sLog_Data("Flow epoch changed instrument=" << id << " day=" << day << " counter=" << next.counter);
 }
 namespace {
@@ -1215,6 +1265,7 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
     cache.inventory = std::move(inventory);
     cache.state = state;
     sources_.setAdmission(symbol, state);
+    for (const auto& [day, held] : release) if (!held) restoreLive(id, day);
     if (sources_.options().submitTradeGaps && !state->open.empty())
         sources_.options().submitTradeGaps(state->open);
 }

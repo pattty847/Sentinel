@@ -357,12 +357,14 @@ are complete, `unrecorded` if all are unrecorded, otherwise `partial` (the FHE1 
   An event section is a container of parts, not a single wire frame. The file is rewritten atomically
   (temp file, fsync, rename, directory fsync, as `atomicFile`,
   `servermodel/FlowStore.cpp`).
-- Builder v2 writes `<date>.idgaps.json` beside each day. This rebuildable index records the
-  RAWL2 prefix identity, first and last accepted trades and gaps between accepted runs in each
-  hour. It includes conflict minutes, nearest neighbour bounds, timing counters and pinned
-  manifest hashes. Each entry has a 64-bit seal identity derived from its evidence and
-  dependencies. Reuse requires a whole-document CRC, canonical encoding and agreement with
-  the FLC table. The accepted journal execution list stays in memory.
+- Builder v2 writes `<date>.idgaps.json` beside each day. Version 2 of this rebuildable
+  index records the RAWL2 prefix identity, first and last accepted trades and gaps between
+  accepted runs in each hour. These bounds retain the sub-millisecond fraction. The index
+  includes conflict minutes, nearest neighbour bounds, timing counters and pinned manifest
+  hashes. For late duplicates it stores the accepting hours and their source identities,
+  plus individual conflicts. Each entry has a 64-bit seal identity derived from its evidence
+  and dependencies. Reuse requires a whole-document CRC, canonical encoding and agreement
+  with the FLC table. The accepted journal execution list stays in memory.
 - `<date>.flc.loc` is an optional, machine-specific position cache with its own whole-file CRC-32, bound to the
   checksummed day bytes. When a day depends on trade-fill files, the locator keeps a second
   copy of the distinct manifest pins. If the gap index is damaged, this copy can still block
@@ -487,6 +489,10 @@ same rule on what live saw, but nothing requires them to equal the sealed bar.
   interior fills absent from all accepted runs can add executions. A disagreement between
   an accepted copy and a backfilled trade preserves the journal copy and marks both minutes
   partial, including across hours. A late copy arriving in a later hour is compared there.
+  For duplicates without a fill record the worker compares the original journal fields,
+  including the exact timestamp. It uses available trades or indexed bounds first, then
+  groups unresolved IDs by accepting hour for a single scan of each required source.
+  A change to either journal prefix invalidates the saved comparison.
 - Product, ID, price, quantity and aggressor must agree. For a late-only WS copy the REST
   timestamp may be exactly one microsecond later in the same second. In that case the REST
   print counts once and `timing_differences` records the discrepancy. A bracket endpoint
@@ -505,10 +511,15 @@ same rule on what live saw, but nothing requires them to equal the sealed bar.
   the worker withholds changed hours during composition and keeps unaffected hours
   available up to the atomic day replacement. A timed priority refresh reuses each
   unpublished hour's prepass after checking the original source and catalogue.
+  A catalogue change during the check temporarily withholds sealed sections. After a
+  stable check the worker can release unchanged sections without replay. Corrupt sections
+  still require a rebuild.
 - One-second requests reuse at most two sealed hour tapes with up to 500,000 executions
   each. Reuse checks the admission revision, seal identity and file witnesses from
   warmup through the terminal seal block. A changed file forces a fresh canonical scan.
   The worker drops replies built against a revision it has since withdrawn.
+  If gap submission is enabled and the chunk service could not start, the server refuses
+  second history with a terminal configuration error.
 - Trades that miss their bar are counted (header, `sentinel_flow_late_trades_total`) and stay in RAWL2.
 - Receive-time regressions (a record below M of its predecessor) are a diagnostic only: counted in the header and
   `sentinel_flow_receive_regressions_total`. They change neither coverage nor content.
@@ -523,6 +534,9 @@ remains trusted for quiet observed minutes. Each loss or recovery advances the r
 the affected minute and all retained seconds in it, including bars already closed.
 Coarse live bars inherit incomplete sealed minutes, even when those minutes contain no
 trades. A coverage-only correction advances the mixed bar's revision.
+After an epoch change clears decoded days, the worker republishes still-valid retained
+days to the model after verifying their section identities and checksums. This keeps
+sealed hours available to forming bars after the model has pruned their live minutes.
 The model keeps M per product, counts and drops a trade whose bar's seal
 point is at or below M, and marks a bar final when M reaches the seal point. With one run and a monotone clock this
 gives the sealed bar; after a clock step back, a capture restart or a retracted suffix it may not. When the store
