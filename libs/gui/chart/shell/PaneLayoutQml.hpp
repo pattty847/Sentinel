@@ -10,6 +10,9 @@ class PaneLayoutQml : public QObject {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(double availableHeight READ availableHeight WRITE setAvailableHeight NOTIFY changed)
+    Q_PROPERTY(double volumeHeight READ volumeHeight WRITE setVolumeHeight NOTIFY changed)
+    Q_PROPERTY(double volumeTop READ volumeTop NOTIFY changed)
+    Q_PROPERTY(double actualVolumeHeight READ actualVolumeHeight NOTIFY changed)
     Q_PROPERTY(double cvdHeight READ cvdHeight WRITE setCvdHeight NOTIFY changed)
     Q_PROPERTY(bool footerEnabled READ footerEnabled WRITE setFooterEnabled NOTIFY changed)
     Q_PROPERTY(double priceHeight READ priceHeight NOTIFY changed)
@@ -20,14 +23,18 @@ class PaneLayoutQml : public QObject {
 public:
     explicit PaneLayoutQml(QObject* parent = nullptr) : QObject(parent) { rebuild(); }
     double availableHeight() const { return height_; }
+    double volumeHeight() const { return volume_; }
+    double volumeTop() const { return extent(PaneLayout::kVolume).top; }
+    double actualVolumeHeight() const { return extent(PaneLayout::kVolume).height; }
     double cvdHeight() const { return cvd_; }
     bool footerEnabled() const { return footer_; }
-    double priceHeight() const { return extent(1).height; }
-    double cvdTop() const { return extent(2).top; }
-    double actualCvdHeight() const { return extent(2).height; }
-    double footerTop() const { return extent(3).top; }
-    double footerHeight() const { return extent(3).height; }
+    double priceHeight() const { return extent(PaneLayout::kPrice).height; }
+    double cvdTop() const { return extent(PaneLayout::kCvd).top; }
+    double actualCvdHeight() const { return extent(PaneLayout::kCvd).height; }
+    double footerTop() const { return extent(PaneLayout::kFooter).top; }
+    double footerHeight() const { return extent(PaneLayout::kFooter).height; }
     void setAvailableHeight(double value) { assign(height_, value); }
+    void setVolumeHeight(double value) { assign(volume_, value); }
     void setCvdHeight(double value) { assign(cvd_, value); }
     void setFooterEnabled(bool value) { if (footer_ != value) { footer_ = value; rebuild(); } }
 signals:
@@ -44,11 +51,11 @@ private:
         return {id, 0, 0};
     }
     void rebuild() {
-        extents_ = PaneLayout::flowPanes(height_, cvd_, footer_);
+        extents_ = PaneLayout::flowPanes(height_, cvd_, footer_, volume_);
         emit changed();
     }
     std::vector<PaneExtent> extents_;
-    double height_ = 0, cvd_ = 0;
+    double height_ = 0, cvd_ = 0, volume_ = 0;
     bool footer_ = false;
 };
 } // namespace chart

@@ -1,6 +1,7 @@
 #include "chart/core/PaneLayout.hpp"
 #include "chart/core/PaneCamera.hpp"
 #include <gtest/gtest.h>
+#include <limits>
 
 using namespace chart;
 namespace {
@@ -136,4 +137,80 @@ TEST(PaneLayout, BelowThePriceMinimumOnlyPriceUsesAllRemainingSpace) {
         EXPECT_EQ(panes[0].top, 0);
         EXPECT_EQ(panes[0].height, std::max(0.0, height));
     }
+}
+
+TEST(PaneLayout, VolumeGetsItsOwnSpaceAboveCvdAndBothRecoverAfterCompression) {
+    double lastVolume = 0, lastCvd = 0;
+    for (int i = 0; i <= 800; ++i) {
+        const double height = i * .5;
+        const auto panes = PaneLayout::flowPanes(height, 96, true, 64);
+        ASSERT_FALSE(panes.empty());
+        EXPECT_EQ(panes.front().id, 1u);
+        EXPECT_GE(panes.front().height, std::min(80., height));
+        EXPECT_NEAR(panes.back().top + panes.back().height, height, 1e-9);
+        const bool footer = height >= 298;
+        ASSERT_EQ(panes.size(), height <= 82 ? 1u : footer ? 4u : 3u) << height;
+        if (height <= 82) continue;
+        if (footer) {
+            EXPECT_EQ(panes[1].id, 3u);
+            EXPECT_EQ(panes[1].height, 55);
+        }
+        const auto& vol = panes[panes.size() - 2];
+        const auto& cvd = panes.back();
+        EXPECT_EQ(vol.id, 4u);
+        EXPECT_EQ(cvd.id, 2u);
+        EXPECT_NEAR(vol.top + vol.height + 1, cvd.top, 1e-9);
+        EXPECT_GE(vol.height, lastVolume);
+        EXPECT_GE(cvd.height, lastCvd);
+        EXPECT_LE(vol.height, 64);
+        EXPECT_LE(cvd.height, 96);
+        if (height >= 130) {
+            EXPECT_GE(vol.height, 24);
+            EXPECT_GE(cvd.height, 24);
+        }
+        if (height >= 242) {
+            EXPECT_EQ(vol.height, 64);
+            EXPECT_EQ(cvd.height, 96);
+        }
+        lastVolume = vol.height;
+        lastCvd = cvd.height;
+    }
+    const auto only = PaneLayout::flowPanes(99, 0, false, 64);
+    ASSERT_EQ(only.size(), 2u);
+    EXPECT_EQ(only[1].id, 4u);
+    EXPECT_EQ(only[1].height, 18);
+}
+
+TEST(PaneLayout, FixedFooterMovesWithPriceWhenDraggingFirstIndicator) {
+    auto layout = PaneLayout::flowLayout(320, 96, true, 64);
+    EXPECT_FALSE(layout.dividerAt(102, 320));
+    EXPECT_EQ(layout.dividerAt(158.5, 320), 1u);
+    EXPECT_FALSE(layout.dividerAt(159, 320));
+    EXPECT_EQ(layout.dividerAt(223, 320), 2u);
+    EXPECT_FALSE(layout.dividerAt(320, 320));
+    EXPECT_EQ(layout.resizeDivider(0, 10, 320), 0);
+    EXPECT_EQ(layout.resizeDivider(1, -100, 320), -22);
+    const auto panes = layout.layout(320);
+    EXPECT_EQ(panes[0].height, 80);
+    EXPECT_EQ(panes[1].height, 55);
+    EXPECT_EQ(panes[2].height, 86);
+    EXPECT_EQ(panes[3].height, 96);
+    EXPECT_EQ(layout.resizeDivider(2, -100, 320), -62);
+    EXPECT_EQ(layout.resizeDivider(1, 1, 320), 0);
+}
+
+TEST(PaneLayout, NonfinitePreferencesCannotRemovePriceOrTheOtherIndicator) {
+    const double inf = std::numeric_limits<double>::infinity();
+    for (const auto& panes : {PaneLayout::flowPanes(300, inf, false, 64),
+                              PaneLayout::flowPanes(300, 96, false, inf)}) {
+        ASSERT_EQ(panes.size(), 2u);
+        EXPECT_EQ(panes.front().id, PaneLayout::kPrice);
+        EXPECT_DOUBLE_EQ(panes.back().top + panes.back().height, 300);
+    }
+    const auto compressed = PaneLayout::flowPanes(99, 96, false, 10);
+    ASSERT_EQ(compressed.size(), 3u);
+    EXPECT_DOUBLE_EQ(compressed[1].height, 5);
+    EXPECT_DOUBLE_EQ(compressed[2].height, 12);
+    EXPECT_EQ(PaneLayout::flowPanes(200, 0, true, 64).size(), 2u);
+    EXPECT_EQ(PaneLayout::flowPanes(201, 0, true, 64).size(), 3u);
 }

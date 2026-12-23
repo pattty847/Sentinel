@@ -28,6 +28,7 @@ struct PaneExtent {
 // Only the flexible pane consumes spare space. Stored heights survive a small host.
 class PaneLayout {
 public:
+    static constexpr uint64_t kPrice = 1, kCvd = 2, kFooter = 3, kVolume = 4;
     static constexpr double kPriceMinimum = 80;
     static constexpr double kFooterHeight = 55;
     static_assert(kFooterHeight == FlowFooterLayout::height);
@@ -39,22 +40,35 @@ public:
         panes_ = std::move(panes);
         return true;
     }
-    // Fixed flow composition: remove the footer before shrinking CVD. A short
-    // chart gives price its minimum first, or the whole host when even that cannot fit.
-    static std::vector<PaneExtent> flowPanes(double height, double cvd, bool footer) {
+    // Derive the displayed composition from preferred heights on each host resize.
+    // Price gets first claim. Remove the footer before compressing indicators.
+    static PaneLayout flowLayout(double height, double cvd, bool footer, double volume) {
         const double priceMin = std::min(kPriceMinimum, std::max(0.0, height));
-        constexpr double footerHeight = kFooterHeight;
-        cvd = std::max(0.0, cvd);
-        const double cvdSpace = cvd > 0 ? cvd + 1 : 0;
-        footer = footer && height >= priceMin + cvdSpace + footerHeight + 1;
-        const double remaining = std::max(0.0, height - priceMin - (footer ? footerHeight + 1 : 0));
-        cvd = std::min(cvd, std::max(0.0, remaining - 1));
+        cvd = std::isfinite(cvd) ? std::max(0.0, cvd) : 0.0;
+        volume = std::isfinite(volume) ? std::max(0.0, volume) : 0.0;
+        const double dividers = (cvd > 0) + (volume > 0);
+        footer = footer && height >= priceMin + (cvd + dividers) + volume + kFooterHeight + 1;
+        const double space = std::max(0.0, height - priceMin - (footer ? kFooterHeight + 1 : 0) - dividers);
         PaneLayout layout;
-        std::vector<PaneSpec> panes{{1, 0, priceMin, true, true}};
-        if (footer) panes.push_back({3, footerHeight, footerHeight, false, false});
-        if (cvd > 0) panes.push_back({2, cvd, std::min(cvd, 24.0), false, true});
+        std::vector<PaneSpec> panes{{kPrice, 0, priceMin, true, true}};
+        if (footer) panes.push_back({kFooter, kFooterHeight, kFooterHeight, false, false});
+        // Below the combined minimum, share even the last few pixels. With a
+        // single indicator, clamp it directly to preserve fractional heights.
+        const double minima = std::min(volume, 24.) + std::min(cvd, 24.);
+        auto indicator = [&](uint64_t id, double preferred) {
+            if (preferred <= 0 || space <= 0) return;
+            double minimum = std::min(preferred, 24.);
+            if (dividers == 1) preferred = std::min(preferred, space);
+            else if (space < minima) preferred = space * minimum / minima;
+            panes.push_back({id, preferred, std::min(preferred, minimum), false, true});
+        };
+        indicator(kVolume, volume);
+        indicator(kCvd, cvd);
         layout.setPanes(std::move(panes));
-        return layout.layout(height);
+        return layout;
+    }
+    static std::vector<PaneExtent> flowPanes(double height, double cvd, bool footer, double volume = 0) {
+        return flowLayout(height, cvd, footer, volume).layout(height);
     }
     std::vector<PaneExtent> layout(double height) const {
         std::vector<PaneExtent> out;
@@ -96,20 +110,29 @@ public:
         next.insert(next.begin() + index, pane);
         return setPanes(std::move(next));
     }
-    double resizeDivider(size_t index, double delta, double height) {
-        if (index + 1 >= panes_.size() || !std::isfinite(delta)) return 0;
-        auto& above = panes_[index];
-        auto& below = panes_[index + 1];
-        if (!above.resizable || !below.resizable) return 0;
+    // Hit only the painted divider between resizable groups.
+    std::optional<size_t> dividerAt(double y, double height) const {
         const auto extents = layout(height);
-        const double applied = std::clamp(delta, above.minimum - extents[index].height,
+        for (size_t i = 0; i + 1 < extents.size(); ++i) {
+            const double start = extents[i].top + extents[i].height;
+            if (y >= start && y < extents[i + 1].top && resizeAbove(i)) return i;
+        }
+        return {};
+    }
+    double resizeDivider(size_t index, double delta, double height) {
+        const auto upper = resizeAbove(index);
+        if (!upper || !std::isfinite(delta)) return 0;
+        auto& above = panes_[*upper];
+        auto& below = panes_[index + 1];
+        const auto extents = layout(height);
+        const double applied = std::clamp(delta, above.minimum - extents[*upper].height,
                                           extents[index + 1].height - below.minimum);
         if (applied == 0) return 0;
         // A drag commits the displayed layout. Keeping compressed neighbours'
         // larger preferences would redistribute space again and move other panes.
         for (size_t i = 0; i < panes_.size(); ++i)
             if (!panes_[i].flexible) panes_[i].height = extents[i].height;
-        if (!above.flexible) above.height = extents[index].height + applied;
+        if (!above.flexible) above.height = extents[*upper].height + applied;
         if (!below.flexible) below.height = extents[index + 1].height - applied;
         return applied;
     }
@@ -137,6 +160,14 @@ public:
         return result;
     }
 private:
+    std::optional<size_t> resizeAbove(size_t index) const {
+        if (index >= panes_.size() || index + 1 >= panes_.size() || !panes_[index + 1].resizable) return {};
+        if (panes_[index].resizable) return index;
+        // The fixed footer follows the price pane when its lower edge moves.
+        if (index == 1 && panes_[index].id == kFooter && panes_[0].id == kPrice &&
+            panes_[0].flexible && panes_[0].resizable) return 0;
+        return {};
+    }
     static bool valid(const std::vector<PaneSpec>& panes, double divider) {
         if (!std::isfinite(divider) || divider < 0 || panes.empty()) return false;
         int flexible = 0;
