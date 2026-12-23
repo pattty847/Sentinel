@@ -45,9 +45,9 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  *
  * Session split: each row's squares, one period wide, pack left-to-right from the session
  * start, balanced against volume at small widths and squeezed when the longest row would
- * reach the volume histogram (bounded by the pane width); plus an initial-balance bar, a title block
- * above the profile (its name and numbers) and, where the gap before the session is wide
- * enough, small POC/VAH/VAL labels at the left end of its level lines.
+ * reach the volume histogram. Its bars grow left from the session end up to a pane-based
+ * limit. The profile also has an initial-balance bar, a title block above it and, where the
+ * gap before the session is wide enough, POC/VAH/VAL labels at the start of its level lines.
  *
  * Every look comes from tpo::StyleModel (chart/core/TpoStyle.hpp): cell fill,
  * letters, the value-area rule, and the POC/VAH/VAL/IBH/IBL lines. Level lines
@@ -57,7 +57,7 @@ double tpoLetterBaseline(double rowTop, double rowHeight, double capMid, bool sn
  * Geometry lives in per-session layout space relative to the session anchor
  * (session start, the scene's top row). Panning only moves the session's
  * QSGTransformNode; cells and glyphs are rebuilt only when that session's data,
- * the row grouping, the cell size (zoom) or the style change.
+ * the row grouping, the cell size (zoom), the histogram slot or the style change.
  *
  * Input: sessions of the trade-flow engine through setScene(), each a neutral shape (start,
  * end, period, occupied base rows per period) with the engine's fixed-tick levels (which
@@ -69,11 +69,9 @@ class TpoOverlayRenderer {
 public:
     struct Style {
         tpo::StyleModel look = tpo::presetStyle(tpo::Preset::Letters);
-        tpo::ProfileSplit::Placement placement = tpo::ProfileSplit::Placement::SessionEnd;
         double rowPx = 13.0;    // minimum display row height before rows merge
         double tpoShare = tpo::ProfileSplit::defaultShare;  // share of the session for the squares (0..1)
         tpo::Rgba buyColor{38, 166, 154, 255}, sellColor{239, 83, 80, 255};
-        bool operator==(const Style&) const = default;
     };
 
     // Title block above a profile: its name, then label/value lines. A value with a tone
@@ -165,8 +163,8 @@ public:
     // side; nullopt when the pane is shorter than the block.
     static std::optional<double> titleTop(double natural, double h, double paneTop, double paneBottom,
                                           double pocTop, double pocBottom);
-    // Render thread, before render(): the visible price pane the title and labels must fit
-    // (empty: the surface bounds).
+    // The visible price pane bounds the histogram width, title and labels.
+    // An empty pane uses the surface bounds.
     void setPaneBounds(const QRectF& pane) { m_pane = pane; }
     std::optional<SessionView> sessionViewForTest(int64_t sessionStartMs) const;
 

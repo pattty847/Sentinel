@@ -88,7 +88,7 @@ void TpoOverlayRenderer::rebuildAnnotations(Session& session, const LayoutKey& k
         const double lineH = std::round(kTitleFontPx * 1.3);
         const size_t lineCount = in.title.lines.size() + (in.title.name.empty() ? 0 : 1);
         const double boxH = lineH * static_cast<double>(lineCount) + kTitlePadPx;
-        if (lineCount > 0 && boxW <= key.ink.titleRight) {
+        if (lineCount > 0 && boxW <= key.ink.right) {
             tpo::Rgba bg = tpo::kChartBackground;
             bg.a = 225;
             writeQuad(background->vertexDataAsColoredPoint2D(), 0.0f, 0.0f, static_cast<float>(boxW),

@@ -47,7 +47,7 @@ struct ProfileSplit {
     }
 
     struct Ink {
-        double left, right, side, ib, leftRoom, titleRight;
+        double left, right, side, ib, leftRoom;
         bool operator==(const Ink&) const = default;
     };
     Ink ink(double cellWidth, double dpr, bool snap) const {
@@ -65,38 +65,32 @@ struct ProfileSplit {
         const double leftRoom = std::max(0., std::floor(previousGap * dpr) * pixel - pixel - frame);
         const double room = leftRoom - 2 * pixel; // clear pixel and IB offset
         const double ib = room >= pixel ? std::min(std::clamp(cellWidth * .25, 2., 4.), room) : 0.;
-        return {drawable ? l : r, r, side, ib, leftRoom, r};
+        return {drawable ? l : r, r, side, ib, leftRoom};
     }
-
-    enum class Placement { SessionEnd, BesideTpo };
 
     // Cap the facing bars in pane space, independent of how much of this
     // session is on screen. Titles and levels retain their calendar bounds.
-    Ink boundedInk(double cellWidth, int longest, double dpr, bool snap,
-                   double paneWidth, Placement placement) const {
+    Ink boundedInk(double cellWidth, double dpr, bool snap, double paneWidth) const {
         auto result = ink(cellWidth, dpr, snap);
         const double sessionWidth = right + endGap;
         if (sessionWidth <= paneWidth) return result;
         // Freeze the limit at the split that just fits this pane. Some
         // compact profiles already use more than a third at that scale.
         // A limit based on the zoomed split would shrink those bars.
-        const auto fit = layout(paneWidth, paneWidth * periodFraction, requestedShare);
-        const double third = std::max(0., paneWidth / 3);
-        const double limit = std::max(third, fit.right - fit.left);
-        const auto atFit = fit.ink(0, dpr, snap);
-        const double cap = snap ? std::max(std::floor(third * dpr) / dpr, atFit.right - atFit.left) : limit;
-        if (result.right - result.left <= cap + 1e-9) return result;
-        const double width = cap * dpr >= 1 - 1e-9 ? cap : 0;
-        result.left = result.right - width;
-        if (width == 0) result.side = 0;
-        if (placement == Placement::BesideTpo && width > 0) {
-            // Ease out of the ordinary split until the natural bar is twice
-            // the cap. Keep the gap after the longest occupied row.
-            const double t = std::clamp((right - left) / limit - 1., 0., 1.);
-            const double beside = std::min(cells, longest * cellWidth) + (left - cells);
-            const double x = std::lerp(result.left, beside, t * t * (3 - 2 * t));
-            result.left = std::min(result.left, snap ? std::round(x * dpr) / dpr : x);
-            result.right = result.left + width;
+        const auto fit = layout(paneWidth, paneWidth * periodFraction, requestedShare).ink(0, dpr, snap);
+        const double fitted = fit.right - fit.left;
+        const double third = snap ? std::floor(paneWidth * dpr / 3) / dpr : paneWidth / 3;
+        const double cap = std::max(third, fitted);
+        if (cap * dpr < 1 - 1e-9) {
+            result.left = result.right;
+            result.side = 0;
+        } else {
+            const double cappedLeft = result.right - cap;
+            // Independently snapped edges can lose a pixel just past fit.
+            // Keep the fitted width if the TPO and frame still clear it.
+            const bool holdFit = snap && fitted >= third &&
+                (cappedLeft - result.side) * dpr >= std::ceil(cells * dpr) + 1;
+            if (holdFit || cappedLeft > result.left + 1e-9) result.left = cappedLeft;
         }
         return result;
     }
