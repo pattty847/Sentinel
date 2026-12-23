@@ -793,6 +793,88 @@ TEST_F(FlowAdmission, ColdAdjacentDuplicatesUseTheOriginalOnceWithoutAProbe) {
     }
 }
 
+TEST_F(FlowAdmission, ChangingEitherJournalInvalidatesDuplicateProofAcrossDays) {
+    constexpr auto at = Day - Hour - 7 * Minute;
+    const auto original = [&](const fs::path& directory, int price) {
+        Journal j(directory); j.snapshot(Day - 2 * Hour);
+        j.trades(at - Minute, {print(at - Minute, 10)});
+        j.trades(at, {print(at, 11, price)});
+        j.trades(at + Minute, {print(at + Minute, 12)});
+        j.trades(at + 2 * Minute, {print(at + 2 * Minute, 13)});
+        j.close();
+    };
+    const auto later = [&](int price) {
+        constexpr auto receipt = Day + Hour + W + Minute;
+        Journal j(raw); j.snapshot(receipt - 100);
+        j.trades(receipt, {print(at, 11, price), print(at + Minute, 12)}, true);
+        j.trades(receipt + Minute, {print(receipt + Minute, 14)});
+        j.heartbeat(Day + 2 * Hour + W); j.close();
+    };
+    std::vector<int64_t> probes;
+    opt.afterDuplicateProbeForTest = [&](const auto&, auto h) { probes.push_back(h - Epoch); };
+    src.hourThrough = [](const auto&) { return Epoch + Day + 2 * Hour; };
+    // Keep warmup and seal witnesses in their own stable runs. Each
+    // replacement below changes only the run containing the target print.
+    { Journal j(raw); j.snapshot(0); j.close(); }
+    // RAWL2 orders runs by writer startup. Both versions must predate
+    // the seal run even though the second is installed after publication.
+    original(raw, 100000);
+    original(base / "replacement", 100001);
+    { Journal j(raw); j.snapshot(Day - Hour + W); j.snapshot(Day); j.heartbeat(Day + W); j.close(); }
+    later(100000);
+    pass();
+    ASSERT_EQ(status(at), Status::Complete);
+    const auto version = store->secondRevision(Product);
+    probes.clear();
+    fs::rename(raw / Product / "2027/01/02/01.rawl2", base / "prior-snapshot");
+    fs::rename(raw / Product / "2027/01/02/02.rawl2", base / "prior-tail");
+    later(100001);
+    pass();
+    EXPECT_EQ(status(at), Status::Partial);
+    EXPECT_EQ(status(at + Minute), Status::Complete);
+    EXPECT_GT(store->secondRevision(Product), version);
+    EXPECT_LE(std::count(probes.begin(), probes.end(), Day - 2 * Hour), 1);
+    restart(); worker->initialize();
+    ASSERT_EQ(status(at), Status::Partial);
+    pass();
+    probes.clear();
+    fs::rename(raw / Product / "2027/01/01/22.rawl2", base / "prior-acceptance");
+    fs::rename(base / "replacement" / Product / "2027/01/01/22.rawl2",
+               raw / Product / "2027/01/01/22.rawl2");
+    restart();
+    pass();
+    EXPECT_EQ(status(at), Status::Complete);
+    EXPECT_EQ(status(at + Minute), Status::Complete);
+    const auto data = hour(at);
+    ASSERT_EQ(data.count.size(), 4u);
+    EXPECT_EQ(data.count.at(1), 1u);
+    EXPECT_EQ(data.open.at(1), 100001 * data.grids.front().priceScale);
+    probes.clear();
+    pass();
+    restart(); worker->initialize(); pass();
+    EXPECT_TRUE(probes.empty());
+}
+
+TEST_F(FlowAdmission, StoredBoundaryFractionProvesLateDisagreementWithoutReadingAcceptedHour) {
+    constexpr auto at = 56 * Minute;
+    auto t = print(at, 11);
+    t["time"] = "2027-01-01T00:56:00.000123Z";
+    Journal j(raw); j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(at, {t});
+    j.trades(Hour + 1000, {print(Hour + 1000, 12)});
+    j.heartbeat(2 * Hour + W); j.writer.flush();
+    opt.afterDuplicateProbeForTest = [](const auto&, auto) { ADD_FAILURE() << "unnecessary boundary probe"; };
+    pass();
+    ASSERT_EQ(status(at), Status::Complete);
+    t["time"] = "2027-01-01T00:56:00.000124Z";
+    j.trades(2 * Hour + W + Minute, {t}, true);
+    j.heartbeat(3 * Hour + W); j.close();
+    restart(); pass();
+    EXPECT_EQ(status(at), Status::Partial);
+    EXPECT_EQ(hour(at).count.at(1), 1u);
+}
+
 TEST_F(FlowAdmission, NewFillOnlyReplaysItsDependentHour) {
     Journal j(raw);
     j.snapshot(0);

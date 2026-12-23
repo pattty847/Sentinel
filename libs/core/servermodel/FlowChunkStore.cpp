@@ -1093,8 +1093,17 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
                         }
                     }
                     if (changedCursors.contains(h)) reuse = false;
-                    if (reuse && (!source || source->source != sources_.sourceState(symbol, hour, hour + Hour, true, window) ||
-                        source->stamp != sources_.archiveStamp(symbol, *archive.catalog, source->cursor, source->last, stop))) {
+                    // Replacing a run can remove the cached terminal cursor
+                    // even when the warmup cursor remains valid. A stale
+                    // stamp requires a fresh scan, not a missing observer.
+                    bool currentStamp = false;
+                    if (reuse && source && source->source == sources_.sourceState(symbol, hour, hour + Hour, true, window)) {
+                        try {
+                            currentStamp = source->stamp == sources_.archiveStamp(
+                                symbol, *archive.catalog, source->cursor, source->last, stop);
+                        } catch (const std::exception&) { check(stop); reuse = false; }
+                    }
+                    if (reuse && !currentStamp) {
                         auto current = locateHour(symbol, hour, *archive.catalog, stop, !source);
                         if (!current || current->prefix != old->second.evidence.prefix) reuse = false;
                         else {
