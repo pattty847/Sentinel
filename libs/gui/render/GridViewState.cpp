@@ -144,8 +144,10 @@ void GridViewState::setViewportSize(double width, double height) {
 }
 
 void GridViewState::setRasterAnchor(double fracX, double fracY) {
+    const double previousX = m_rasterAnchor.fracX;
     if (std::isfinite(fracX)) m_rasterAnchor.fracX = std::clamp(fracX, 0.0, 1.0);
     if (std::isfinite(fracY)) m_rasterAnchor.fracY = std::clamp(fracY, 0.0, 1.0);
+    if (m_rasterAnchor.fracX != previousX) emit rasterAnchorXChanged();
 }
 
 void GridViewState::handlePanStart(const QPointF& position) {

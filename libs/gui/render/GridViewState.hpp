@@ -120,6 +120,8 @@ public:
 
 signals:
     void viewportChanged();
+    // Time can re-snap around a different anchor without changing the stored bounds.
+    void rasterAnchorXChanged();
     void panVisualOffsetChanged();
     void autoScrollEnabledChanged();
     void autoPriceScaleChanged();

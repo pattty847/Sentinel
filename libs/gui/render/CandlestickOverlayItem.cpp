@@ -306,6 +306,7 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     m_mappingProvider = qobject_cast<ITimeAxisMappingProvider*>(provider);
     if (m_volumeLink) {
         disconnect(m_volumeSymbolConn);
+        disconnect(m_volumeAnchorConn);
         m_volumeChartSymbol.reset();
         bindVolume(window(), m_mappingProvider ? m_mappingProvider->paneRenderSource() : nullptr);
     }
@@ -317,6 +318,8 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
                                       this, SLOT(onPanVisualOffsetChanged()));
         if (auto* view = m_mappingProvider ? m_mappingProvider->viewNotifications() : nullptr) {
             if (auto* model = qobject_cast<chart::ChartViewQml*>(view); m_volumeLink && model && model->getViewState()) {
+                m_volumeAnchorConn = connect(model->getViewState(), &GridViewState::rasterAnchorXChanged,
+                                             this, &QQuickItem::polish);
                 auto* controller = &model->controller();
                 // A mapping-only provider may have no symbol. Once selected,
                 // even clearing that selection must withdraw the previous bars.

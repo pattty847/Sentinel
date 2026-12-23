@@ -133,7 +133,7 @@ private:
     int m_maxBodyPx = 71;
     std::unique_ptr<chart::VolumeFeed> m_volumeFeed;
     std::shared_ptr<chart::VolumeLink> m_volumeLink;
-    QMetaObject::Connection m_volumeSync, m_bufferDestroyConn, m_volumeSymbolConn;
+    QMetaObject::Connection m_volumeSync, m_bufferDestroyConn, m_volumeSymbolConn, m_volumeAnchorConn;
     std::optional<QString> m_volumeChartSymbol;
     double m_volumeBandPercent = 22, m_volumeOpacity = 0.45;
     std::vector<CandleOverlayBar> m_visibleCandles;

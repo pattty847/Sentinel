@@ -6232,7 +6232,8 @@ namespace {
 class VolumeGeometryItem : public VolumeBarOverlayItem {
 public:
     using VolumeBarOverlayItem::updatePaintNode;
-    using VolumeBarOverlayItem::updatePolish;
+    int polishes = 0;
+    void updatePolish() override { ++polishes; VolumeBarOverlayItem::updatePolish(); }
 };
 class VolumeFrameProvider : public CandleTickFrameProvider {
 public:
@@ -6640,30 +6641,34 @@ TEST(UgrCandleCpu, VolumeBarsSurviveHiddenUpdatesAndLateRootDestructionAcrossWin
     EXPECT_EQ(scene.geometry()->vertexCount(), 0);
 }
 
-TEST(UgrCandleCpu, VolumeBarsFollowTheChartCameraAndCandleBodiesThroughDragAndGlide) {
-    QQuickRenderControl control;
-    QQuickWindow window(&control);
-    UnifiedGridRenderer renderer(window.contentItem());
-    renderer.setSize({640, 320});
-    renderer.setActiveSymbol("BTC-USD");
-    renderer.view()->setTimeframe(minute);
-    renderer.view()->setViewport(epoch + 20 * minute, epoch + 60 * minute, 99'900, 100'300);
+namespace {
+struct VolumeCameraScene {
     qint64 clock = 1000;
-    renderer.setZoomClockForTest([&] { return clock; });
+    QQuickRenderControl control;
+    QQuickWindow window{&control};
     CandleSeriesBuffer buffer;
-    std::vector<CandleSeriesBuffer::CandleBar> bars;
-    for (qint64 t = epoch; t < epoch + 80 * minute; t += minute)
-        bars.push_back({t, t + minute, 100'000, 100'200, 99'950, 100'100, 1});
-    buffer.applyHistory("BTC-USD", minute, bars);
+    UnifiedGridRenderer renderer{window.contentItem()};
     CandleTickGeometryItem candles;
     VolumeGeometryItem volume;
-    for (CandlestickOverlayItem* item : std::array<CandlestickOverlayItem*, 2>{&candles, &volume}) {
-        item->setParentItem(&renderer); item->setSize(renderer.size());
-        item->setSymbol("BTC-USD"); item->setTimeframeMs(minute);
-        item->setCandleBuffer(&buffer); item->setMappingProvider(&renderer);
-    }
     std::unique_ptr<QSGNode> candleRoot, volumeRoot;
-    const auto submit = [&] {
+
+    explicit VolumeCameraScene(int minutes = 40) {
+        renderer.setSize({640, 320});
+        renderer.setActiveSymbol("BTC-USD");
+        renderer.view()->setTimeframe(minute);
+        renderer.view()->setViewport(epoch + 20 * minute, epoch + (20 + minutes) * minute, 99'900, 100'300);
+        renderer.setZoomClockForTest([this] { return clock; });
+        std::vector<CandleSeriesBuffer::CandleBar> bars;
+        for (qint64 t = epoch; t < epoch + 80 * minute; t += minute)
+            bars.push_back({t, t + minute, 100'000, 100'200, 99'950, 100'100, 1});
+        buffer.applyHistory("BTC-USD", minute, bars);
+        for (CandlestickOverlayItem* item : std::array<CandlestickOverlayItem*, 2>{&candles, &volume}) {
+            item->setParentItem(&renderer); item->setSize(renderer.size());
+            item->setSymbol("BTC-USD"); item->setTimeframeMs(minute);
+            item->setCandleBuffer(&buffer); item->setMappingProvider(&renderer);
+        }
+    }
+    QSGGeometry* submit() {
         control.polishItems(); // Only scheduled GUI work, including the real zoom glide.
         window.beforeSynchronizing();
         volumeRoot.reset(volume.updatePaintNode(volumeRoot.release(), nullptr));
@@ -6671,31 +6676,110 @@ TEST(UgrCandleCpu, VolumeBarsFollowTheChartCameraAndCandleBodiesThroughDragAndGl
         renderer.paneRenderSource()->mapping = renderer.currentFrameContext();
         window.afterSynchronizing();
         return static_cast<QSGGeometryNode*>(volumeRoot->lastChild())->geometry();
-    };
-    const auto compare = [&] {
+    }
+    void compare() {
         auto* volumes = submit();
         auto* bodies = static_cast<QSGGeometryNode*>(candleRoot->childAtIndex(1))->geometry();
         ASSERT_GT(bodies->vertexCount(), 0);
         ASSERT_EQ(volumes->vertexCount(), bodies->vertexCount());
         for (int i = 0; i < bodies->vertexCount(); ++i)
             EXPECT_FLOAT_EQ(volumes->vertexDataAsColoredPoint2D()[i].x, bodies->vertexDataAsColoredPoint2D()[i].x);
-    };
-    compare();
+    }
+};
+} // namespace
+
+TEST(UgrCandleCpu, VolumeBarsFollowTheChartCameraAndCandleBodiesThroughDragAndGlide) {
+    VolumeCameraScene scene;
+    auto& renderer = scene.renderer;
+    scene.compare();
     renderer.view()->beginPanAt(320, 160);
     renderer.view()->updatePanAt(353, 160);
-    compare();
+    scene.compare();
     EXPECT_TRUE(renderer.currentFrameContext().viewportDragging);
     renderer.view()->endPanAt();
     renderer.view()->zoomClicks(1, 280, 160, true, false);
-    clock += 65;
-    compare();
+    scene.clock += 65;
+    scene.compare();
     EXPECT_FALSE(candle_pixels::axisSnap(renderer.currentFrameContext().raster).x);
     renderer.setActiveSymbol("ETH-USD"); // the overlay's binding has not caught up
-    EXPECT_EQ(submit()->vertexCount(), 0);
+    EXPECT_EQ(scene.submit()->vertexCount(), 0);
     renderer.setActiveSymbol({});
-    EXPECT_EQ(submit()->vertexCount(), 0);
+    EXPECT_EQ(scene.submit()->vertexCount(), 0);
     renderer.setActiveSymbol("BTC-USD");
-    compare();
+    scene.compare();
+}
+
+TEST(UgrCandleCpu, VolumeBarsRecaptureWhenReturningToFollowBeforeTrades) {
+    VolumeCameraScene scene(39); // The stored span does not fit an integer column width.
+    scene.compare();
+    const auto* view = scene.renderer.getViewState();
+    const auto& state = *scene.renderer.paneRenderSource()->volume;
+    const auto before = scene.renderer.currentFrameContext();
+    const auto version = view->getViewportVersion(), revision = state.revision();
+    ASSERT_FALSE(view->isAutoScrollEnabled());
+    ASSERT_EQ(view->rasterAnchor().fracX, 0.5);
+    scene.renderer.view()->enableAutoScroll(true);
+    scene.compare();
+    const auto after = scene.renderer.currentFrameContext();
+    EXPECT_EQ(view->rasterAnchor().fracX, 1);
+    EXPECT_EQ(view->getViewportVersion(), version);
+    EXPECT_EQ(after.viewportTimeStart, before.viewportTimeStart);
+    EXPECT_EQ(after.viewportTimeEnd, before.viewportTimeEnd);
+    EXPECT_NE(after.mapping.viewStartMs, before.mapping.viewStartMs);
+    if (after.surfaceDpr == 1) EXPECT_DOUBLE_EQ(after.mapping.viewStartMs, before.mapping.viewStartMs - minute / 2);
+    EXPECT_DOUBLE_EQ(state.current().window.start, after.mapping.viewStartMs);
+    EXPECT_EQ(state.revision(), revision + 1);
+    scene.compare();
+    EXPECT_EQ(state.revision(), revision + 1);
+}
+
+TEST(UgrCandleCpu, VolumeBarsRecaptureWhenTimeFitOnlyMovesTheAnchor) {
+    VolumeCameraScene scene;
+    auto& renderer = scene.renderer;
+    renderer.setActiveSymbol("EQ:AAPL");
+    scene.volume.setSymbol("EQ:AAPL");
+    scene.candles.setSymbol("EQ:AAPL");
+    renderer.setCandleBuffer(&scene.buffer);
+    scene.buffer.replaceObserved("EQ:AAPL", minute, {
+        {epoch, epoch + minute, 100'000, 100'200, 99'950, 100'100, 1},
+        {epoch + 79 * minute, epoch + 80 * minute, 100'000, 100'200, 99'950, 100'100, 2}});
+    const auto fit = renderer.view()->controller().priceFitter().gpuFitTimeWindow();
+    ASSERT_TRUE(fit);
+    renderer.view()->setViewport(fit->first, fit->second, 99'900, 100'300);
+    scene.compare();
+    const auto* view = renderer.getViewState();
+    const auto version = view->getViewportVersion();
+    const double start = renderer.currentFrameContext().mapping.viewStartMs;
+    ASSERT_EQ(view->rasterAnchor().fracX, 0.5);
+    ASSERT_TRUE(renderer.view()->fitTimeToData());
+    scene.compare();
+    EXPECT_EQ(view->getViewportVersion(), version);
+    EXPECT_EQ(view->rasterAnchor().fracX, 1);
+    EXPECT_NE(renderer.currentFrameContext().mapping.viewStartMs, start);
+}
+
+TEST(UgrCandleCpu, VolumeBarsCoalesceAnchorAndViewportUpdatesAndIgnorePriceOnlyChanges) {
+    VolumeCameraScene scene(39);
+    scene.compare();
+    auto* view = scene.renderer.getViewState();
+    const auto& state = *scene.renderer.paneRenderSource()->volume;
+    const auto revision = state.revision();
+    const auto polishes = scene.volume.polishes;
+    view->setRasterAnchor(1.5, 0.5);
+    scene.compare();
+    EXPECT_EQ(scene.volume.polishes, polishes + 1);
+    view->setRasterAnchor(2, 0.25); // same clamped horizontal anchor
+    scene.compare();
+    EXPECT_EQ(scene.volume.polishes, polishes + 1);
+    scene.renderer.view()->setViewport(view->getVisibleTimeStart(), view->getVisibleTimeEnd(), 99'800, 100'200);
+    scene.compare();
+    EXPECT_EQ(state.revision(), revision + 1);
+    const int beforeMove = scene.volume.polishes;
+    scene.renderer.view()->setViewport(epoch + 21 * minute, epoch + 60 * minute, 99'800, 100'200);
+    scene.compare();
+    EXPECT_EQ(view->rasterAnchor().fracX, 0.5);
+    EXPECT_EQ(scene.volume.polishes, beforeMove + 1);
+    EXPECT_EQ(state.revision(), revision + 2);
 }
 
 namespace {
