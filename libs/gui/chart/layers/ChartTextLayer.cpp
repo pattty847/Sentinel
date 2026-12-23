@@ -13,6 +13,7 @@
 #include "render/FrameProfiler.hpp"
 #include "config/GuiConfigStore.hpp"
 #include "SentinelLogging.hpp"
+#include <QSGSimpleRectNode>
 
 namespace {
 bool envFloatValue(const char *name, float &out) {
@@ -143,8 +144,54 @@ void ChartTextLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& cont
         });
 }
 
+// A pause needs a recovery action even if candles fill the plot. Use the text
+// plane's own opaque backing, sized from the actual atlas, above the candles.
+QRectF ChartTextLayer::preparePause(const ChartFrame& frame, LayerNodeContext& context) {
+    const auto issue = footprint_.pauseIssue(frame);
+    if (issue == FootprintRowIssue::None || !context.atlasReady || context.atlas.fontPx() <= 0) return {};
+    const auto bounds = frame.context.surfaceBounds;
+    const auto layout = [&](std::initializer_list<QString> lines) {
+        emptyGlyphs_.clear();
+        ChartTextRun run;
+        run.scale = 14.0f / context.atlas.fontPx();
+        run.pixelSnap = true;
+        run.color = QColor(235, 241, 248);
+        run.anchor = bounds.center() - QPointF(0, 10.0 * (lines.size() - 1));
+        for (const auto& line : lines) {
+            run.text = line;
+            ChartTextLayout::appendRun(context.atlas, run, emptyGlyphs_);
+            run.anchor.ry() += 20;
+        }
+        QRectF box;
+        for (const auto& glyph : emptyGlyphs_) box |= glyph.rect;
+        box.adjust(-6, -5, 6, 5);
+        return bounds.contains(box) ? box : QRectF{};
+    };
+    const bool full = issue == FootprintRowIssue::Capacity;
+    const bool invalid = issue == FootprintRowIssue::Invalid;
+    auto box = layout({full ? QStringLiteral("Footprint paused. Too many rows. Zoom in or unlock rows") :
+        invalid ? QStringLiteral("Footprint paused. Invalid trade data. Unlock rows") :
+                  QStringLiteral("Footprint paused. Rows do not align. Unlock rows")});
+    if (box.isEmpty())
+        box = layout({QStringLiteral("Footprint paused"),
+                      full ? QStringLiteral("Too many rows") : invalid ? QStringLiteral("Invalid trade data") :
+                      QStringLiteral("Rows do not align"), full ? QStringLiteral("Zoom in or unlock rows") :
+                      QStringLiteral("Unlock rows")});
+    if (box.isEmpty())
+        box = layout({QStringLiteral("Rows paused"), full ? QStringLiteral("Too many rows") :
+                      invalid ? QStringLiteral("Invalid data") : QStringLiteral("Grid mismatch"),
+                      full ? QStringLiteral("Zoom in") : QStringLiteral("Unlock rows")});
+    return box;
+}
+
 void ChartTextLayer::submitOverlayLabels(const ChartFrame& frame, LayerNodeContext& context) {
-    const auto cards = footprint_.cards();
+    const auto pause = preparePause(frame, context);
+    if (!pause.isEmpty() && !pauseBackground_) {
+        pauseBackground_ = new QSGSimpleRectNode(pause, QColor(23, 33, 47));
+        context.root->prependChildNode(pauseBackground_);
+    }
+    if (pauseBackground_ && pauseBackground_->rect() != pause) pauseBackground_->setRect(pause);
+    const auto cards = pause.isEmpty() ? footprint_.cards() : std::span(&pause, 1);
     heatmapOcclusion_.clear();
     if (ladder_.drawing() && !ladder_.current().complete) {
         const auto& pills = ladder_.badges().pills();
@@ -157,7 +204,8 @@ void ChartTextLayer::submitOverlayLabels(const ChartFrame& frame, LayerNodeConte
         heatmap_.submitLabels(frame, context, cards);
     }
     footprint_.submitLabels(frame, context, heatmap_.textRule());
-    submitEmptyLabels(frame, context);
+    if (!pause.isEmpty()) context.text.submitGlyphs(emptyGlyphs_, ChartTextRenderer::Priority::High);
+    else submitEmptyLabels(frame, context);
 }
 
 void ChartTextLayer::submitEmptyLabels(const ChartFrame& frame, LayerNodeContext& context) {

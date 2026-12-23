@@ -29,12 +29,14 @@ public:
     bool drawing() const { return drawing_; }
     bool drawingNumbers() const { return drawing_ && !glyphs_.empty(); }
     QString emptyStateText(const ChartFrame&) const;
+    FootprintRowIssue pauseIssue(const ChartFrame&) const;
     int vertexCapacity() const { return capacity_; }
     int vertexCount() const { return vertices_; }
     size_t glyphCount() const { return glyphs_.size(); }
     std::span<const QRectF> cards() const { return {cards_.data(), drawing_ ? cardCount_ : 0}; }
     const auto& glyphs() const { return glyphs_; }
 private:
+    bool currentWindow(const ChartFrame&) const;
     struct Key {
         double top = 0, left = 0, row = 0, column = 0, tick = 0, dpr = 0;
         QRectF bounds;
@@ -80,6 +82,7 @@ private:
     int64_t fitTimeframeMs_ = 0;
     double fitRowPrice_ = 0;
     bool fitTickSupplied_ = true;
+    bool fitFixed_ = false;
     uint64_t fitGeneration_ = 0;
     std::array<QRectF, FlowSnapshot::kMaxBars> cards_{};
     size_t cardCount_ = 0;

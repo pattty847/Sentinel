@@ -6105,6 +6105,7 @@ TEST(FootprintKnobs, QmlWritesPersistAndProcessOnlyModelApplicationDoesNot) {
 TEST(FootprintFlowFeed, PublicationWakesCandlesOnCoverageTransitionsIncludingReenable) {
     UnifiedGridRenderer renderer;
     renderer.view()->controller().session().setSymbol("BTC-USD");
+    renderer.view()->controller().session().timeframeMs = 1000;
     chart::PublishedFrame published;
     MappingFrameContext frame;
     frame.activeTimeframeMs = 1000;
@@ -6135,6 +6136,7 @@ TEST(FootprintFlowFeed, PublicationWakesCandlesOnCoverageTransitionsIncludingRee
 TEST(FootprintFlowFeed, BandsFollowTheNumbersSettingAndRepublishWhenItChanges) {
     UnifiedGridRenderer renderer;
     renderer.view()->controller().session().setSymbol("BTC-USD");
+    renderer.view()->controller().session().timeframeMs = 1000;
     chart::PublishedFrame published;
     MappingFrameContext frame;
     frame.activeTimeframeMs = 1000;

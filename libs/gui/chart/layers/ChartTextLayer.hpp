@@ -9,6 +9,7 @@
 #include <mutex>
 #include <span>
 
+class QSGSimpleRectNode;
 namespace chart {
 class HeatmapLayer;
 class LadderLayer;
@@ -24,7 +25,7 @@ public:
         emptyGlyphs_.reserve(128);
     }
     std::string_view name() const override { return "text"; }
-    void onRootRebuilt() override { renderer.onRootRebuilt(); }
+    void onRootRebuilt() override { pauseBackground_ = nullptr; renderer.onRootRebuilt(); }
     QSGNode* createContainer() override { return renderer.createRoot(); }
     void updateNodes(const ChartFrame&, LayerNodeContext&) override;
     void sync(const ChartFrame&) override;
@@ -44,6 +45,8 @@ public:
 private:
     void submitOverlayLabels(const ChartFrame&, LayerNodeContext&);
     void submitEmptyLabels(const ChartFrame&, LayerNodeContext&);
+    QRectF preparePause(const ChartFrame&, LayerNodeContext&);
+    QSGSimpleRectNode* pauseBackground_ = nullptr;
     std::vector<ChartGlyphInstance> emptyGlyphs_;
     std::vector<QRectF> heatmapOcclusion_;
     std::mutex candleMutex_;

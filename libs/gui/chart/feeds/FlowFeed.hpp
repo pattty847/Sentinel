@@ -2,6 +2,7 @@
 #include "chart/feeds/FeedTiming.hpp"
 #include "chart/feeds/FlowBufferAccess.hpp"
 #include "chart/core/FootprintLod.hpp"
+#include "chart/feeds/FootprintSelection.hpp"
 #include "render/ITimeAxisMappingProvider.hpp"
 #include <QTimer>
 #include <array>
@@ -26,11 +27,10 @@ struct FlowColumn {
     int firstCell = 0, cellCount = 0;
     int64_t maxSideVol = 0, lowRow = 0, highRow = 0;
 };
-struct FlowSnapshot {
+struct FlowWindow {
     enum class WindowState { Loading, Unavailable, Ready, Incomplete };
-    static constexpr int kMaxBars = kFootprintMaxBars, kMaxCells = 131072;
     uint64_t serial = 0;
-    // Bumped on a scope change (symbol), never on an ordinary publication: a layer that
+    // Bumped on a symbol, timeframe or lock change, never on an ordinary publication: a layer that
     // sees a new generation forgets its text decision even when the switch coalesced.
     uint64_t scopeGeneration = 0;
     bool valid = false;
@@ -40,15 +40,25 @@ struct FlowSnapshot {
     // tick always identifies the camera. A one-pixel fallback cannot price data rows.
     bool tickSupplied = true;
     double nativePrice = 0;
-    double rowPrice() const { return tickSupplied ? tick : nativePrice; }
+    FootprintGrouping grouping;
+    bool visibleCells = false;
+    double rowPrice() const { return tickSupplied && !grouping.fixed ? tick : nativePrice; }
     double midPrice(const FlowCell& cell) const { return (double(cell.row) + cell.span * .5) * rowPrice(); }
     bool matches(const chart_raster::RasterCamera& cam, int64_t tf) const {
-        return valid && timeframeMs == tf && sameFootprintTick(*this, cam);
+        return valid && timeframeMs == tf && (grouping.fixed || sameFootprintTick(*this, cam));
     }
     double windowFromMs = 0, windowToMs = 0, windowLow = 0, windowHigh = 0;
+    bool sameWindow(const chart_raster::RasterCamera& cam, int64_t tf) const {
+        return matches(cam, tf) && windowFromMs == cam.drawnStartMs && windowToMs == cam.drawnEndMs &&
+            windowLow == cam.drawnMinPrice && windowHigh == cam.drawnMaxPrice;
+    }
     int barCount = 0, cellCount = 0, visibleBarCount = 0;
     int skippedBars = 0, truncatedBars = 0;
     int64_t bandRows = 1; // price rows per band in this snapshot
+    FootprintGrouping rowStatus() const;
+};
+struct FlowSnapshot : FlowWindow {
+    static constexpr int kMaxBars = kFootprintMaxBars, kMaxCells = 131072;
     std::array<FlowColumn, kMaxBars> bars{};
     std::array<FlowCell, kMaxCells> cells{};
 };
@@ -59,16 +69,19 @@ public:
     FlowSnapshot& back() { return *back_; }
     bool post();
     bool take(std::unique_ptr<FlowSnapshot>& current);
+    FootprintGrouping drawnRows(const MappingFrameContext&, uint64_t generation);
 private:
     FootprintCoverage* coverage_;
     std::mutex mutex_;
     std::unique_ptr<FlowSnapshot> back_, pending_;
+    FlowWindow drawn_;
     bool fresh_ = false;
 };
 struct FlowFeedPorts {
     std::function<MappingFrameContext()> frame;
     std::function<QString()> symbol;
     std::function<void()> update;
+    std::function<int64_t()> timeframe;
 };
 class FlowFeed final : public QObject {
 public:
@@ -81,12 +94,17 @@ public:
     void onFrameChanged();
     void publishRows();
     void setEnabled(bool);
+    using RowLookup = std::function<FootprintStep(const QString&, int64_t)>;
+    void setRowLookup(RowLookup lookup);
+    void refreshRows();
+    FootprintSelection rowSelection() const;
     bool pending() const { return timer_.isActive(); }
     // Deterministic GUI-side binning; also usable by a later consumer of bar totals.
     // Rows merge into price bands sized for the stage (footprintBandRows).
     static bool bin(FlowSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, FootprintStage,
                     int64_t previousBand = 0);
     static bool bin(FlowSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&);
+    static bool binFixed(FlowSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&, FootprintStep);
     static FlowSnapshot::WindowState windowState(const FlowSeriesBuffer::Series&, const MappingFrameContext&);
     // flow.timing: a hash of every published column and cell field (probe only).
     static uint64_t contentSignature(const FlowSnapshot&);
@@ -97,8 +115,8 @@ private:
         bool tickSupplied = true;
     };
     static bool binRows(FlowSnapshot&, const FlowSeriesBuffer::Series&, const MappingFrameContext&,
-                        FootprintStage, BandHistory);
-    void selectSymbol();
+                        FootprintStage, BandHistory, FootprintStep fixed = {});
+    void selectScope(int64_t frameTimeframe, bool reload = false);
     void withdraw();
     void post();
     bool visible(const MappingFrameContext&);
@@ -111,6 +129,10 @@ private:
     QTimer timer_;
     QMetaObject::Connection sourceConnection_;
     QString symbol_;
+    int64_t timeframeMs_ = 0;
+    RowLookup lookup_;
+    FootprintStep fixed_;
+    FootprintGrouping posted_;
     uint64_t serial_ = 0, scopeGeneration_ = 0;
     bool enabled_ = false;
     FootprintStage lod_ = FootprintStage::Hidden;

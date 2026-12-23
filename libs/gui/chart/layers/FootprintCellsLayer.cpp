@@ -66,25 +66,29 @@ void FootprintCellsLayer::sync(const ChartFrame& frame) {
     const auto& data = *current_;
     drawing_ = frame.context.overlays.footprint && stage_ != FootprintStage::Hidden &&
         data.cellCount > 0 && data.matches(cam, frame.context.time.activeTimeframeMs);
-    // A coalesced symbol switch is seen through the generation alone.
+    // A coalesced scope switch is seen through the generation alone.
     if (!drawing_ || data.timeframeMs != fitTimeframeMs_ || data.rowPrice() != fitRowPrice_ ||
-        data.tickSupplied != fitTickSupplied_ || data.scopeGeneration != fitGeneration_) {
+        data.tickSupplied != fitTickSupplied_ || data.scopeGeneration != fitGeneration_ || data.grouping.fixed != fitFixed_) {
         fit_ = {};
         labelsDirty_ = true;
         fitTimeframeMs_ = drawing_ ? data.timeframeMs : 0;
         fitRowPrice_ = drawing_ ? data.rowPrice() : 0;
         fitTickSupplied_ = data.tickSupplied;
+        fitFixed_ = data.grouping.fixed;
         fitGeneration_ = data.scopeGeneration;
     }
 }
+bool FootprintCellsLayer::currentWindow(const ChartFrame& frame) const {
+    return frame.context.overlays.footprint && stage_ != FootprintStage::Hidden &&
+        current_->sameWindow(frame.context.raster, frame.context.time.activeTimeframeMs);
+}
+FootprintRowIssue FootprintCellsLayer::pauseIssue(const ChartFrame& frame) const {
+    const auto& rows = current_->grouping;
+    return rows.paused() && currentWindow(frame) ? rows.issue : FootprintRowIssue::None;
+}
 QString FootprintCellsLayer::emptyStateText(const ChartFrame& frame) const {
-    const auto& cam = frame.context.raster;
     const auto& data = *current_;
-    if (!frame.context.overlays.footprint || stage_ == FootprintStage::Hidden ||
-        !data.matches(cam, frame.context.time.activeTimeframeMs))
-        return {};
-    if (data.windowFromMs != cam.drawnStartMs || data.windowToMs != cam.drawnEndMs ||
-        data.windowLow != cam.drawnMinPrice || data.windowHigh != cam.drawnMaxPrice) return {};
+    if (!currentWindow(frame) || data.grouping.paused()) return {};
     if (data.visibleBarCount > 0 || data.windowState == FlowSnapshot::WindowState::Incomplete) return {};
     if (data.windowState == FlowSnapshot::WindowState::Unavailable)
         return QStringLiteral("Footprint: trade data unavailable for this window");
@@ -324,6 +328,7 @@ bool FootprintCellsLayer::measureNumbers(ChartTextDemand& demand, double& cellW,
 // whose numbers exceed the glyph budget is not used.
 void FootprintCellsLayer::labels(const ChartFrame& frame, const ChartTextAtlas& atlas,
                                  const ChartTextRule& rule) {
+    if (current_->grouping.fixed) fit_ = {}; // same view, same entry margins, form and size
     const double advance = double(atlas.glyph(QChar('0')).advance) / atlas.fontPx();
     const bool collected = collectNumbers(frame, rule, advance);
     if (collected && numbers_.empty()) return; // nothing wanted: keep the decision for the next frame
