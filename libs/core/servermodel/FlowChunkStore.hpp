@@ -24,9 +24,15 @@ public:
         // to the model; the model never reads an FLC1 file on its thread.
         std::function<void(const std::string&, std::optional<int64_t>, uint64_t)> onIndexChange;
         std::function<void(const std::string&, int64_t, uint64_t,
-                           std::vector<sentinel::flow::FlowBar>, std::vector<int64_t>)> onDayPublished;
+                           std::vector<sentinel::flow::FlowBar>, std::vector<int64_t>,
+                           std::array<uint64_t, 24>)> onDayPublished;
         std::function<void(std::stop_token)> afterRecordForTest;
         std::function<void(int64_t)> afterDayForTest;
+        std::function<void(const std::string&)> afterBoundsForTest;
+        std::function<void(const std::string&, int64_t)> afterBoundsHourForTest;
+        std::function<void(const std::string&, int64_t)> afterDuplicateProbeForTest;
+        std::function<void(const std::string&, int64_t)> afterReplayHourForTest;
+        std::function<void(const std::string&, int64_t)> afterStatusHourForTest;
         std::function<void(int64_t)> beforeDayLoadForTest;
         std::function<void()> afterAvailabilityReadForTest;
         std::function<void()> afterAvailabilityStatForTest;
@@ -67,13 +73,15 @@ public:
         bool boundaryVerified = true; // false only for positions restored from the locator cache
         struct CursorWitness;
         std::shared_ptr<const CursorWitness> witness{}; // from a real first-record read, never a locator
+        uint64_t seal = 0; // RAW prefix plus the exact admission dependencies
     };
     struct HourResult {
         std::optional<SourceCheck> source;
         sentinel::flow::chunks::DaySection section;
         uint32_t late = 0, rejected = 0, regressions = 0;
         // Optional offline evidence; never retained by the store.
-        std::vector<sentinel::flow::Trade> accepted, excluded;
+        std::vector<sentinel::flow::Trade> accepted, excluded, admitted;
+        uint32_t timingDifferences = 0, endpointTimingDifferences = 0;
     };
     FlowChunkStore(FlowStore &sources, Options options);
     ~FlowChunkStore();
@@ -113,10 +121,20 @@ public:
                          const FlowStoreGridValues &grid, const sentinel::roller::JournalReader &catalog,
                          std::stop_token stop = {}, bool evidence = false);
 private:
+    struct Admission;
+    std::map<std::string, std::shared_ptr<Admission>> admissions_; // passMutex_
+    std::filesystem::path gapPath(const std::string&, int64_t) const;
+    bool loadBounds(const std::string&, const sentinel::flow::chunks::DayFile&);
+    void prepareBounds(const std::string&, const FlowStore::Archive&, std::stop_token);
+    void verifyBounds(const std::string&, int64_t, const FlowStore::Archive&, std::stop_token);
     struct Day {
-        struct Entry { uint32_t offset = 0, length = 0, summary = 0, crc = 0; uint8_t step = 0; };
+        struct Entry { uint32_t offset = 0, length = 0, summary = 0, crc = 0; uint8_t step = 0; uint64_t identity = 0; };
         uint32_t hours = 0; bool coarse = false; bool invalid = false;
         uint64_t indexRevision = 0;
+        bool admissionChanged = false;
+        uint32_t held = 0;
+        uint32_t visibleHours() const { return invalid ? 0 : hours & ~held; }
+        bool visibleCoarse() const { return !invalid && !held && coarse; }
         uint32_t badHours = 0, damageFailures = 0, buildFailures = 0;
         std::chrono::steady_clock::time_point retryAfter{};
         uintmax_t fileSize = 0;
@@ -165,6 +183,8 @@ private:
     std::optional<SourceCheck> locateHour(const std::string &, int64_t,
                                           const sentinel::roller::JournalReader &, std::stop_token,
                                           bool requireClosed = false);
+    void notifyLive(const std::string&, const sentinel::flow::chunks::DayFile&, uint64_t serial);
+    void restoreLive(const std::string&, std::optional<int64_t> only = {});
     void publish(const std::string &, const sentinel::flow::chunks::DayFile &,
                  std::optional<uint64_t> expectedRevision = {});
     std::filesystem::path locatorPath(const std::string &, int64_t) const;

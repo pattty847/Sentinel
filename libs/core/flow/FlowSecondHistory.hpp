@@ -12,7 +12,20 @@ class FlowSecondHistory {
 public:
     struct Request { uint64_t id; int64_t fromMs, toMs; };
     static constexpr int64_t TimeoutMs = 30000;
-    void reset() { flight_.reset(); timedOut_ = false; due_.clear(); from_ = to_ = 0; retryAt_ = 0; backoff_ = 100; limit_ = 512; }
+    void reset() {
+        flight_.reset(); timedOut_ = false; due_.clear(); from_ = to_ = 0;
+        retryAt_ = 0; backoff_ = 100; limit_ = 512; revision_ = 0;
+    }
+    uint64_t revision() const { return revision_; }
+    // A notice invalidates an in-flight page. A matching new-generation
+    // reply can already satisfy its own window, so keep that flight only.
+    bool revise(uint64_t revision, bool matchingReply = false) {
+        if (revision <= revision_) return false;
+        revision_ = revision;
+        if (!matchingReply) flight_.reset();
+        timedOut_ = false; retryAt_ = 0; backoff_ = 100; due_.clear();
+        return true;
+    }
     void window(int64_t from, int64_t to, int64_t anchor) {
         if (from < 0 || to <= from || to > INT64_MAX-1000) return;
         to = (to-1)/1000*1000+1000;
@@ -69,7 +82,7 @@ private:
         const auto it=due_.find(time); return it!=due_.end() && it->second>now;
     }
     bool timedOut_ = false;
-    uint64_t serial_ = 0;
+    uint64_t serial_ = 0, revision_ = 0;
     int64_t from_ = 0, to_ = 0, deadline_ = 0, retryAt_ = 0;
     int backoff_ = 100, limit_ = 512;
     std::optional<Request> flight_;

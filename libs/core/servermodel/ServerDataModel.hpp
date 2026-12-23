@@ -36,6 +36,7 @@
 #include "../roller/CandleRestore.hpp"
 
 namespace sentinel::metrics { class MetricsRegistry; }
+namespace sentinel::flow { class LiveTradeCoverage; }
 
 // Model-thread publication metadata accompanies the unchanged wire payload.
 struct FlowLiveUpdate {
@@ -52,6 +53,8 @@ struct FlowSubscription {
     std::string symbol;
     int64_t timeframeMs = 0;
     std::function<void(FlowLiveUpdate)> publish;
+    std::function<void(uint64_t)> secondRevisionChanged;
+    uint64_t secondRevision = 0; // model thread only
     std::function<void(std::string)> publishError;
     bool initial = true;
     std::shared_ptr<const std::set<int64_t>> sealedHours; // atomic_load/store free functions
@@ -93,7 +96,8 @@ public:
     void attachFlowStore(recording::FlowStore* store);
     void onFlowChunkIndexChange(const std::string& instrument, std::optional<int64_t> day, uint64_t serial);
     void onFlowChunkDayPublished(const std::string& instrument, int64_t day, uint64_t serial,
-                                 std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours);
+                                 std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours,
+                                 std::array<uint64_t, 24> incomplete = {});
     void nextFlowReplayFrame(const std::shared_ptr<FlowSubscription>& subscription);
     void onFlowAvailabilityChanged(const std::string& symbol);
     struct TradeHistorySnapshot {
@@ -170,6 +174,7 @@ public:
     void flowRecordApplied(const std::string& symbol, int64_t receiveMax) noexcept;
     // Main thread, in the already queued trade callback.
     void onFlowTrade(const Trade& trade, int64_t receiveMax);
+    void onFlowDuplicate(const Trade& trade);
     void setReseedHandler(std::function<void(const std::string&)> handler);
     // The aggregator's candle timeframes (fixed at construction).
     std::vector<int64_t> candleTimeframes() const;
@@ -238,6 +243,8 @@ private:
         std::optional<std::pair<int64_t, FlowComposite>> formingHour;
         std::map<std::pair<int64_t, int64_t>, FlowComposite> coarse;
         std::map<int64_t, uint32_t> retiredRevisionByMinute; // transferred from pruned RAM minutes
+        uint32_t sealRevision = 0;
+        std::map<int64_t, uint32_t> emptyCoverageChanges;
     };
     struct FlowProduct {
         int64_t clock = 0;
@@ -256,6 +263,8 @@ private:
         std::deque<HeldTrade> heldTrades;
         size_t heldBytes = 0;
         std::optional<std::chrono::steady_clock::time_point> lastGridWarning;
+        std::shared_ptr<sentinel::flow::LiveTradeCoverage> coverage;
+        uint64_t secondRevision = 0;
         std::set<int64_t> lossyMinutes; // accepted series cannot prove these minutes
         std::set<int64_t> newLossyMinutes;
         std::map<int64_t, FlowDay> days;
@@ -279,6 +288,7 @@ private:
     struct SealedFlowDay {
         uint64_t serial = 0;
         std::set<int64_t> hours;
+        std::array<uint64_t, 24> incomplete{};
         std::map<int64_t, sentinel::flow::FlowBar> bars;
     };
     std::map<std::string, std::map<int64_t, SealedFlowDay>> m_flowSealed;
@@ -299,7 +309,11 @@ private:
     void pruneFlowSeries(const std::string& symbol, int64_t clock, int64_t tf, FlowSeries& series);
     static constexpr size_t kFlowGridHoldBytes = 4 * 1024 * 1024, kFlowGridHoldTrades = 8192;
     static constexpr auto kFlowGridHoldTime = std::chrono::seconds(120);
-    void addFlowTrade(const Trade& trade, int64_t exchangeMs, std::optional<bool> heldLate = {});
+    void addFlowTrade(const Trade& trade, int64_t exchangeMs, std::optional<bool> heldLate = {},
+                      bool recovered = false);
+    void withdrawFlowFill(FlowProduct&, uint64_t id, int64_t ms);
+    void reviseFlowMinute(FlowProduct&, int64_t minute);
+    void updateFlowCoverage(const std::string&, FlowProduct&);
     void markFlowLoss(FlowProduct& product, int64_t exchangeMs);
     void dropGridTrade(const std::string& symbol, FlowProduct& product, int64_t exchangeMs);
     void expireGridTrades(const std::string& symbol, FlowProduct& product);

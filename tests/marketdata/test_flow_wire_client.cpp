@@ -166,7 +166,7 @@ Bytes secondFrame(uint64_t id = 19, int64_t tf = 1000) {
     const auto bytes = sentinel::flow::encodeFlowBar(bar);
     Json header{{"type","flow_history_chunk"},{"schema_version",1},{"req",id},
         {"symbol","BTC-USD"},{"timeframe_ms",tf},{"status","complete"},
-        {"oldest_ms",60000},{"sealed_through_ms",60000+tf},
+        {"oldest_ms",60000},{"sealed_through_ms",60000+tf},{"second_revision",17},
         {"ranges",Json::array({Json{{"from_ms",60000},{"to_ms",60000+tf},{"status","complete"}}})},
         {"bars",Json::array({metadata()})}};
     const auto json=header.dump(); Bytes out{'F','H','E','1'};
@@ -179,12 +179,31 @@ Bytes secondFrame(uint64_t id = 19, int64_t tf = 1000) {
 TEST(FlowWireClient, SecondHistoryDecodesOnlyOneSecondAndRejectsBrokenFraming) {
     const auto frame=secondFrame(); const auto page=protocol::clientparse::parseFlowSeconds(frame);
     EXPECT_TRUE(page.secondHistory); EXPECT_EQ(page.timeframeMs,1000); EXPECT_EQ(page.id,19u);
+    EXPECT_EQ(page.secondRevision, 17u);
     ASSERT_EQ(page.bars.size(),1u); EXPECT_EQ(page.bars[0].bar.delta,2);
     EXPECT_THROW(protocol::clientparse::parseFlowSeconds(secondFrame(19,60000)),std::exception);
     auto broken=frame; broken.pop_back();
     EXPECT_THROW(protocol::clientparse::parseFlowSeconds(broken),std::exception);
     broken=frame; broken.push_back(0);
     EXPECT_THROW(protocol::clientparse::parseFlowSeconds(broken),std::exception);
+}
+TEST_F(FlowWireClientTest, SecondRevisionNoticesAreOrderedAndValidated) {
+    std::vector<Client::FlowBatchPtr> seen;
+    QObject::connect(&client, &Client::flowBarsReceived, &client, [&](auto b) { seen.push_back(b); }, Qt::QueuedConnection);
+    client.requestFlowSeconds(19, "BTC-USD", 60000, 1);
+    auto msg = Json{{"type","flow_second_revision"},{"sub",17},{"symbol","BTC-USD"},
+                    {"timeframe_ms",1000},{"second_revision",18}};
+    receive(secondFrame()); receive(msg); drain();
+    ASSERT_EQ(seen.size(), 2u);
+    EXPECT_TRUE(seen[0]->secondHistory);
+    EXPECT_EQ(seen[0]->secondRevision, 17u);
+    EXPECT_TRUE(seen[1]->secondRevisionNotice);
+    EXPECT_EQ(seen[1]->secondRevision, 18u);
+    msg["timeframe_ms"] = 60000;
+    EXPECT_THROW(protocol::clientparse::parseFlowLive(msg), std::exception);
+    msg["timeframe_ms"] = 1000;
+    msg["second_revision"] = -1;
+    EXPECT_THROW(protocol::clientparse::parseFlowLive(msg), std::exception);
 }
 TEST_F(FlowWireClientTest, SecondHistoryRequestIsFixedToOneSecondAndRepliesAreCorrelated) {
     std::vector<Client::FlowBatchPtr> seen;

@@ -70,6 +70,25 @@ struct FlowStreamControllerTest : testing::Test {
     void refresh() { flow.refreshFlowView(); }
     void seconds() { flow.requestNextFlowSecondPage(); }
     bool flight() const { return flow.m_flowSeconds.flight().has_value(); }
+    bool secondsTimer() const { return flow.m_flowSecondsTimer.isActive(); }
+    void deliverSeconds(uint64_t revision, bool notice, uint64_t staleId = 0) {
+        auto batch = std::make_shared<Client::FlowBatch>();
+        batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
+        batch->secondRevision = revision;
+        if (notice) {
+            batch->id = sub();
+            batch->secondRevisionNotice = true;
+        } else {
+            ASSERT_TRUE(flight());
+            const auto request = *flow.m_flowSeconds.flight();
+            batch->secondHistory = true;
+            batch->id = staleId ? staleId : request.id;
+            batch->oldestMs = request.fromMs;
+            batch->ranges.push_back({request.fromMs, request.toMs, Client::FlowStatus::Complete});
+        }
+        flow.onFlowBarsReceived(batch);
+    }
+    uint64_t secondId() const { return flight() ? flow.m_flowSeconds.flight()->id : 0; }
     void checkDisconnected() {
         EXPECT_EQ(sub(), 0u);
         EXPECT_FALSE(flow.m_flowConfigReady);
@@ -129,6 +148,51 @@ struct FlowStreamControllerTest : testing::Test {
     void hide() { flow.m_flowChunks->cache().hide({"coinbase:BTC-USD", "flow.rows", M, 1, T}); }
     size_t ownership() const { return flow.m_flowOwnership.size(); }
 };
+
+TEST_F(FlowStreamControllerTest, NewSecondRevisionRefetchesCoveredWindowAndRejectsStaleReply) {
+    select(); viewport(); seconds();
+    ASSERT_TRUE(flight());
+    const auto original = secondId();
+    for (int i = 0; i < 10 && flight(); ++i) deliverSeconds(11, false);
+    ASSERT_FALSE(flight());
+    drain();
+    deliverSeconds(11, true);
+    EXPECT_TRUE(drain().empty());
+    deliverSeconds(12, true);
+    ASSERT_TRUE(flight());
+    ASSERT_GT(secondId(), original);
+    const auto pending = secondId();
+    auto requests = drain();
+    ASSERT_EQ(requests.size(), 1u);
+    ASSERT_EQ(requests[0]["type"], "flow_history_request");
+    deliverSeconds(13, true);
+    ASSERT_GT(secondId(), pending);
+    const auto fresh = secondId();
+    deliverSeconds(12, false, pending);
+    EXPECT_EQ(secondId(), fresh);
+    deliverSeconds(12, true);
+    EXPECT_EQ(secondId(), fresh);
+    for (int i = 0; i < 10 && flight(); ++i) deliverSeconds(13, false);
+    EXPECT_FALSE(flight());
+}
+
+TEST_F(FlowStreamControllerTest, RefusedChunkConfigurationDoesNotRearmSecondHistory) {
+    select(); viewport(); seconds();
+    ASSERT_TRUE(flight());
+    drain();
+    auto batch = std::make_shared<Client::FlowBatch>();
+    batch->symbol = "BTC-USD"; batch->timeframeMs = 1000;
+    batch->id = secondId(); batch->secondHistory = true;
+    batch->status = Client::FlowStatus::Refused;
+    batch->error = "invalid flow chunk configuration for 1s history";
+    flow.onFlowBarsReceived(batch);
+    EXPECT_FALSE(flight());
+    EXPECT_FALSE(secondsTimer());
+    now += 60'000;
+    seconds();
+    EXPECT_FALSE(flight());
+    EXPECT_FALSE(secondsTimer());
+}
 
 TEST_F(FlowStreamControllerTest, DisconnectClearsSubscriptionReadinessAndStopsLive) {
     select(); viewport(); seconds();

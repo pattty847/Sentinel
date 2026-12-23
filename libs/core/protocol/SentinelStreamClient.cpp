@@ -803,7 +803,7 @@ void SentinelStreamClient::handleMessage(const std::string& msgStr) {
             }
             return;
         }
-        if (typeStr == "flow_live_ready") {
+        if (typeStr == "flow_live_ready" || typeStr == "flow_second_revision") {
             // The replay barrier shares the live decoder FIFO, so it cannot
             // overtake a preceding flow_bar still being decoded.
             handleBinaryMessage(std::make_shared<std::vector<uint8_t>>(msgStr.begin(), msgStr.end()), true,

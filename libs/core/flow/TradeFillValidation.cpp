@@ -31,7 +31,7 @@ void check(const Gap& gap) {
 }
 
 namespace {
-int64_t utc(std::string_view text) {
+int64_t utc(std::string_view text, uint32_t& subMsNs) {
     require((text.size() == 20 || (text.size() >= 22 && text.size() <= 30 && text[19] == '.')) &&
             text[4] == '-' && text[7] == '-' && text[10] == 'T' && text[13] == ':' && text[16] == ':' &&
             text.back() == 'Z', "invalid UTC time");
@@ -49,6 +49,7 @@ int64_t utc(std::string_view text) {
     const auto fraction = text.size() == 20 ? 0 : text.size() - 21;
     auto sub = digits(20, fraction);
     for (size_t i = fraction; i < 9; ++i) sub *= 10;
+    subMsNs = sub % 1'000'000;
     const auto time = sys_days{date} + hours{h} + minutes{m} + seconds{s} + milliseconds{sub / 1'000'000};
     const auto ms = time.time_since_epoch().count();
     require(ms > 0, "invalid exchange timestamp");
@@ -69,7 +70,7 @@ double decimal(const json& field) {
     return v;
 }
 
-Execution trade(const json& row, const std::string& product) {
+Execution trade(const json& row, const std::string& product, uint32_t& subMsNs) {
     // Exchange often omits product_id. In that case the exact URL binds the row.
     for (const auto* key : {"product_id", "product"})
         require(!row.contains(key) || row.at(key) == product, "wrong trade product");
@@ -77,7 +78,7 @@ Execution trade(const json& row, const std::string& product) {
     const auto& side = row.at("side");
     require(side == "buy" || side == "sell", "invalid maker side");
     return {id.is_number_unsigned() ? id.get<uint64_t>() : number(id.get_ref<const std::string&>()),
-            utc(row.at("time").get_ref<const std::string&>()), decimal(row.at("price")), decimal(row.at("size")),
+            utc(row.at("time").get_ref<const std::string&>(), subMsNs), decimal(row.at("price")), decimal(row.at("size")),
             side == "buy" ? Side::Sell : Side::Buy};
 }
 
@@ -116,7 +117,9 @@ Evidence validate(const Gap& gap, const std::function<Page(const Request&)>& nex
         require(page.reply.error.empty(), "unsuccessful page");
         const auto cursor = number(page.reply.cbAfter);
         for (const auto& row : parsed) {
-            const Execution v = trade(row, gap.product);
+            uint32_t subMsNs;
+            const Execution v = trade(row, gap.product, subMsNs);
+            result.subMsNs.emplace(v.id, subMsNs);
             require(v.id < after, "duplicate or unordered trade");
             if ((after == gap.b.id + 1 && v.id != gap.b.id) || (after > gap.a.id && v.id < gap.a.id))
                 throw Retry("missing neighbour");

@@ -205,6 +205,12 @@ void FlowStreamController::onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr
     if (m_flowTimeframeMs == 1000) {
         if (batch->replayReady) m_flowRetryMs = 100;
         else if (batch->symbol == m_flowSymbol && batch->timeframeMs == 1000) {
+            if (batch->secondRevision < m_flowSeconds.revision()) return;
+            if (m_flowSeconds.revise(batch->secondRevision)) {
+                m_flowBuffer.clear();
+                requestNextFlowSecondPage();
+            }
+            if (batch->secondRevisionNotice) return;
             m_flowBuffer.apply(*batch, m_clock(), m_flowSeconds.from(), m_flowSeconds.to());
             m_flowBuffer.retain(1000, m_flowSeconds.from(), m_flowSeconds.to());
             publishFlowSeconds();
@@ -257,6 +263,9 @@ void FlowStreamController::onFlowSeconds(SentinelStreamClient::FlowBatchPtr batc
     if (batch->status == SentinelStreamClient::FlowStatus::Refused) {
         failFlowSeconds(batch->id, batch->error); return;
     }
+    if (batch->secondRevision < m_flowSeconds.revision()) {
+        failFlowSeconds(batch->id, "stale second revision"); return;
+    }
     const auto request = *m_flowSeconds.flight();
     const bool outside = batch->oldestMs != request.fromMs ||
         std::any_of(batch->bars.begin(), batch->bars.end(), [&](const auto& r) {
@@ -265,6 +274,7 @@ void FlowStreamController::onFlowSeconds(SentinelStreamClient::FlowBatchPtr batc
             return r.fromMs < request.fromMs || r.toMs > request.toMs;
         });
     if (outside) { failFlowSeconds(batch->id, "invalid second history window"); return; }
+    if (m_flowSeconds.revise(batch->secondRevision, true)) m_flowBuffer.clear();
     m_flowBuffer.apply(*batch, m_clock(), m_flowSeconds.from(), m_flowSeconds.to());
     m_flowBuffer.retain(1000, m_flowSeconds.from(), m_flowSeconds.to());
     m_flowSeconds.accepted(m_clock(), batch->status == SentinelStreamClient::FlowStatus::Building);

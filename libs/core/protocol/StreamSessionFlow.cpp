@@ -188,6 +188,13 @@ void Session::flowHistoryError(const flow_history::Request& q, const std::string
 
 void Session::queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHistorySnapshot snapshot) {
     if (closing_.load()) return;
+    // A refused chunk root leaves no producer for the admission index.
+    // Retrying or serving retained seconds here cannot establish coverage.
+    if (q.tf == 1000 && snapshot.store && snapshot.store->options().submitTradeGaps && !owner_->m_flowChunks) {
+        flowHistoryBusy_ = false;
+        do_write(flow_history::refused(q, "invalid flow chunk configuration for 1s history"), true);
+        return;
+    }
     const bool replay = q.tf == 1000 && snapshot.store &&
         q.from < std::clamp(snapshot.retainedFromMs, q.from, q.to);
     if (replay && owner_->m_flowReplayBusy.exchange(true, std::memory_order_acq_rel)) {
@@ -196,15 +203,28 @@ void Session::queueFlowHistory(flow_history::Request q, ServerDataModel::FlowHis
         return;
     }
     auto* owner = owner_;
+    auto* secondStore = q.tf == 1000 ? snapshot.store : nullptr;
+    const auto revision = snapshot.data.secondRevision;
     const bool queued = offload(HistoryPool::Disk,
         [q, snapshot = std::move(snapshot)](std::stop_token stop) {
             return flow_history::build(q, snapshot, stop);
         }, [owner, replay] {
             if (replay) owner->m_flowReplayBusy.store(false, std::memory_order_release);
         }, [](Session& self) { self.flowHistoryBusy_ = false; },
-        [q](Session& self, std::optional<std::string> payload, HistoryError error) {
-            if (!payload) self.flowHistoryError(q, error.wire);
-            else self.do_write(std::move(*payload), true);
+        [q, secondStore, revision](Session& self, std::optional<std::string> payload, HistoryError error) {
+            if (!payload) return self.flowHistoryError(q, error.wire);
+            if (!secondStore) return self.do_write(std::move(*payload), true);
+            if (self.beforeSecondWriteForTest_) self.beforeSecondWriteForTest_();
+            PendingWrite write{.payload = std::move(*payload), .binary = true};
+            if (!self.reserveOrdinary(write)) return;
+            const bool idle = self.write_queue_.empty();
+            if (!secondStore->ifSecondCurrent(q.symbol, revision, [&] {
+                    self.write_queue_.push_back(std::move(write));
+                })) {
+                self.releaseWrite(write);
+                return self.flowHistoryError(q, "1s history changed before send; retry");
+            }
+            if (idle) self.internal_async_write();
         });
     if (!queued) {
         flowHistoryBusy_ = false;
@@ -380,6 +400,13 @@ void Session::handleFlowSubscribe(const nlohmann::json &j) {
       net::post(self->ws_.get_executor(), [self, subscription, update = std::move(update)]() mutable {
           self->flowUpdate(subscription, std::move(update));
       });
+  };
+  view->secondRevisionChanged = [weak = weak_from_this(), token = std::weak_ptr(view)](uint64_t revision) {
+      auto sub = token.lock();
+      if (!sub || !sub->active.load()) return;
+      if (const auto self = weak.lock())
+          self->do_write(nlohmann::json{{"type", "flow_second_revision"}, {"sub", sub->sub},
+              {"symbol", sub->symbol}, {"timeframe_ms", 1000}, {"second_revision", revision}}.dump(), false, sub);
   };
   view->startReplay = [weak = weak_from_this(), token = std::weak_ptr(view)](int64_t floor, uint64_t) {
       if (const auto self = weak.lock())

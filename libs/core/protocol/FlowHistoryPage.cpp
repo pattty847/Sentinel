@@ -91,8 +91,12 @@ Page buildPage(const Request& q, const ServerDataModel::FlowHistorySnapshot& sna
     int64_t replayEnd = q.from;
     if (q.tf == 1000) {
         replayEnd = std::clamp(snapshot.retainedFromMs, q.from, q.to);
-        if (q.from < replayEnd && snapshot.store)
-            append(source, snapshot.store->buildWindow(q.symbol, q.from, replayEnd, stop), q.from, replayEnd);
+        if (q.from < replayEnd && snapshot.store) {
+            auto replay = snapshot.store->buildWindow(q.symbol, q.from, replayEnd, stop);
+            if (replay.secondRevision != snapshot.data.secondRevision)
+                throw std::runtime_error("1s history changed during replay; retry");
+            append(source, std::move(replay), q.from, replayEnd);
+        }
         append(source, snapshot.data, replayEnd, q.to);
     } else {
         auto stored = snapshot.store ? snapshot.store->window(q.symbol, q.from, q.to) : Reply{};
@@ -187,6 +191,7 @@ std::string build(const Request& q, const ServerDataModel::FlowHistorySnapshot& 
     h["status"] = "complete";
     const auto sealedThroughMs = snapshot.store ? snapshot.store->sealedThroughMs(q.symbol) : 0;
     h["sealed_through_ms"] = sealedThroughMs;
+    if (q.tf == 1000) h["second_revision"] = snapshot.data.secondRevision;
     std::vector<std::vector<uint8_t>> bars;
     size_t encodedBytes = 0;
     // Bound source memory to a single UTC day even for a 512-day page.

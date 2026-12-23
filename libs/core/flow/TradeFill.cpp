@@ -4,10 +4,14 @@
 #include "SentinelLogging.hpp"
 #include "servermodel/PersistenceIo.hpp"
 #include <QCryptographicHash>
+#include <QScopeGuard>
 #include <QTemporaryFile>
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/stat.h>
+#endif
 
 namespace sentinel::flow::fill {
 namespace fs = std::filesystem;
@@ -54,11 +58,17 @@ void sync(const fs::path& dir) {
 }
 
 void immutable(const fs::path& path, const std::string& data) {
-    QTemporaryFile file(QString::fromStdU16String(path.u16string()) + ".XXXXXX");
-    require(file.open() && file.write(data.data(), data.size()) == qint64(data.size()) && file.flush(),
-            "trade-fill temporary write failed");
-    const fs::path temp(file.fileName().toStdU16String());
-    file.close();
+    fs::path temp;
+    {
+        // QTemporaryFile::close can leave the native handle open for reuse,
+        // blocking both FlushFileBuffers and the exclusive move on Windows.
+        QTemporaryFile file(QString::fromStdU16String(path.u16string()) + ".XXXXXX");
+        require(file.open() && file.write(data.data(), data.size()) == qint64(data.size()) && file.flush(),
+                "trade-fill temporary write failed");
+        temp = fs::path(file.fileName().toStdU16String());
+        file.setAutoRemove(false);
+    }
+    auto cleanup = qScopeGuard([&] { std::error_code ec; fs::remove(temp, ec); });
     int error = 0;
     require(persistence::syncFilePath(temp, error), "trade-fill temporary fsync failed");
     // Never clobber another revision, even if its name appeared after enumeration.
@@ -70,7 +80,7 @@ void immutable(const fs::path& path, const std::string& data) {
     const bool renamed = renameat2(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str(), RENAME_NOREPLACE) == 0;
 #endif
     require(renamed, "trade-fill exclusive rename failed");
-    file.setAutoRemove(false);
+    cleanup.dismiss();
     sync(path.parent_path());
 }
 
@@ -124,7 +134,7 @@ struct File {
     Pin pin;
 };
 
-File load(const fs::path& dir, Source source, const std::string& product, const Name& name) {
+File load(const fs::path& dir, Source source, const std::string& product, const Name& name) try {
     const auto metadata = bytes(dir / (name.stem() + ".manifest.json"));
     const auto body = bytes(dir / (name.stem() + ".jsonl"));
     require(manifest(product, source, name, hash(body)) == metadata, "invalid trade-fill manifest, source or hash");
@@ -153,6 +163,9 @@ File load(const fs::path& dir, Source source, const std::string& product, const 
     // alone would also validate a consistently hashed, invalid derivation.
     require(encode(evidence, source, name.revision) == body, "trade-fill evidence mismatch");
     return {std::move(evidence), {product, name.a, name.b, name.revision, hash(metadata)}};
+} catch (const json::exception&) {
+    // A parser diagnostic can quote a raw response body.
+    throw std::runtime_error("invalid trade-fill JSON");
 }
 
 void proveFirst(const fs::path& dir, Source source, const Evidence& data) {
@@ -181,6 +194,9 @@ void add(Index& index, const Evidence& data, const Pin& pin) {
         auto& entry = index.ids[v.id];
         if (std::find(entry.values.begin(), entry.values.end(), v) == entry.values.end()) entry.values.push_back(v);
         entry.backfilled |= fill;
+        const auto ns = data.subMsNs.at(v.id);
+        if (entry.subMsNs && ns != *entry.subMsNs) entry.timeConflict = true;
+        entry.subMsNs = ns;
     };
     record(data.gap.a, false);
     record(data.gap.b, false);
@@ -225,6 +241,45 @@ void publish(const fs::path& root, Source source, const Evidence& data, Index& i
 }
 } // namespace detail
 
+Inventory inventory(const fs::path& root, const std::string& product) {
+    using namespace detail;
+    validateInstrumentId(product, Venue::Coinbase);
+    require(root.is_absolute() && root != root.root_path(), "provide an absolute trade-fill directory");
+    const auto dir = root / "coinbase" / product;
+    for (const auto& path : {root, root / "coinbase", dir}) {
+        const auto status = fs::symlink_status(path);
+        if (!fs::exists(status)) return {};
+        require(fs::is_directory(status), "invalid trade-fill directory");
+    }
+    Inventory result;
+    for (const auto& item : fs::directory_iterator(dir)) {
+        const auto name = item.path().filename().string();
+        if (!filename(name, ".manifest.json") && !filename(name, ".jsonl")) continue;
+        int64_t changed = 0, ns = 0;
+#if defined(__APPLE__) || defined(__linux__)
+        struct stat st{};
+        require(::lstat(item.path().c_str(), &st) == 0, "trade-fill stat failed");
+#if defined(__APPLE__)
+        changed = st.st_ctimespec.tv_sec; ns = st.st_ctimespec.tv_nsec;
+#else
+        changed = st.st_ctim.tv_sec; ns = st.st_ctim.tv_nsec;
+#endif
+#endif
+        if (fs::is_regular_file(item.symlink_status()))
+            result[name] = {item.file_size(), item.last_write_time(), changed, ns};
+        else result[name] = {UINTMAX_MAX, {}, changed, ns};
+    }
+    return result;
+}
+void verifyPin(const fs::path& root, const Pin& pin, Source source) {
+    using namespace detail;
+    validateInstrumentId(pin.product, Venue::Coinbase);
+    const auto dir = root / "coinbase" / pin.product;
+    const auto file = load(dir, source, pin.product, {pin.a, pin.b, pin.revision});
+    require(file.pin == pin, "pinned manifest changed");
+    proveFirst(dir, source, file.evidence);
+}
+
 Index read(const fs::path& root, const std::string& product, std::span<const Pin> required, Source source) try {
     using namespace detail;
     validateInstrumentId(product, Venue::Coinbase);
@@ -260,9 +315,7 @@ Index read(const fs::path& root, const std::string& product, std::span<const Pin
     for (const auto& pin : required) {
         if (std::find(index.pins.begin(), index.pins.end(), pin) != index.pins.end()) continue;
         require(pin.product == product, "pinned product mismatch");
-        const auto file = load(dir, source, product, {pin.a, pin.b, pin.revision});
-        require(file.pin == pin, "pinned manifest changed");
-        proveFirst(dir, source, file.evidence);
+        verifyPin(root, pin, source);
     }
     return index;
 } catch (const std::exception& e) {
@@ -272,7 +325,7 @@ Index read(const fs::path& root, const std::string& product, std::span<const Pin
 }
 
 bool Index::gone(uint64_t id) const {
-    if (const auto it = ids.find(id); it != ids.end() && (it->second.backfilled || it->second.conflict())) return false;
+    if (ids.contains(id)) return false;
     return std::any_of(goneRanges.begin(), goneRanges.end(), [&](auto r) { return r.first <= id && id <= r.last; });
 }
 

@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <memory>
 #include <span>
 #include <stop_token>
 
@@ -58,7 +59,10 @@ struct Entry {
     // An endpoint can corroborate or conflict with a fill but cannot supply one.
     std::vector<Execution> values;
     bool backfilled = false;
-    bool conflict() const { return values.size() > 1; }
+    // Recovered from raw response pages, never written to the derived rows.
+    std::optional<uint32_t> subMsNs;
+    bool timeConflict = false;
+    bool conflict() const { return values.size() > 1 || timeConflict; }
 };
 
 struct Index {
@@ -78,6 +82,11 @@ enum class Source { Exchange, Fixture };
 // even when a different valid revision is available.
 Index read(const std::filesystem::path& root, const std::string& product,
            std::span<const Pin> required = {}, Source source = Source::Exchange);
+// Immutable inputs: cheap directory/file witnesses for an already validated
+// snapshot. A change always goes back through read and pin validation.
+using Inventory = std::map<std::string, std::tuple<uintmax_t, std::filesystem::file_time_type, int64_t, int64_t>>;
+Inventory inventory(const std::filesystem::path& root, const std::string& product);
+void verifyPin(const std::filesystem::path&, const Pin&, Source);
 
 struct Result {
     Gap gap;
@@ -103,5 +112,24 @@ std::vector<Result> backfill(const std::filesystem::path& root, std::span<const 
                              std::stop_token stop = {});
 std::vector<Result> replay(const std::filesystem::path& root, std::span<const Gap> gaps,
                            const Fixture& fixture, std::stop_token stop = {});
+
+// Server-owned writer. Construction is explicit and starts no requests until a
+// genuine bounded gap is submitted. Exit cancels retry waits, then joins.
+class Service {
+public:
+    using Published = std::function<void(const std::string&)>;
+    using Failure = std::function<void(const std::string&, std::string_view)>;
+    struct PublicExchange {};
+    Service(std::filesystem::path root, PublicExchange, Published, Failure);
+    Service(std::filesystem::path root, Fixture test, Published, Failure);
+    ~Service();
+    Service(const Service&) = delete;
+    Service& operator=(const Service&) = delete;
+    void submit(std::span<const Gap> gaps);
+    void stop();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace sentinel::flow::fill

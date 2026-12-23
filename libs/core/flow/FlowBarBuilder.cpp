@@ -128,7 +128,9 @@ FlowBarBuilder::FlowBarBuilder(int64_t timeframeMs, double nativeTick,
     if (rowTickUnits_ <= 0 || std::abs(double(rowTickUnits_) - nativeTick * priceScale) > 1e-6)
         throw std::invalid_argument("unrepresentable flow row tick");
 }
-FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t) {
+FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t) { return add(t, true); }
+FlowBarBuilder::AddResult FlowBarBuilder::validate(const Trade& t) { return add(t, false); }
+FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t, bool retain) {
     const auto start = recording::floorDiv(t.exchangeMs, timeframeMs_) * timeframeMs_;
     if (start < droppedBefore_) {
         ++rejectedCount_; ++droppedRejectCount_; return AddResult::Rejected;
@@ -144,19 +146,20 @@ FlowBarBuilder::AddResult FlowBarBuilder::add(const Trade& t) {
     const bool sealed = start < sealedThrough_;
     const auto existing = buckets_.find(start);
     const auto* prior = existing == buckets_.end() ? nullptr : &existing->second;
-    const auto minRow = prior ? std::min(row, prior->minRow) : row;
-    const auto maxRow = prior ? std::max(row, prior->maxRow) : row;
+    const auto minRow = prior && prior->baseTotal ? std::min(row, prior->minRow) : row;
+    const auto maxRow = prior && prior->baseTotal ? std::max(row, prior->maxRow) : row;
     if (prior && (!canAdd(prior->baseTotal, *base) || !canAdd(prior->quoteTotal, *quote) ||
                    (sealed && prior->revision == UINT32_MAX))) {
         ++rejectedCount_; return AddResult::Rejected;
     }
     auto& bucket = buckets_[start];
+    bucket.minRow = minRow; bucket.maxRow = maxRow;
+    bucket.baseTotal += *base; bucket.quoteTotal += *quote;
+    if (!retain) return AddResult::Accepted;
     AcceptedTrade accepted{t, *price, *base, *quote, row};
     const auto place = std::upper_bound(bucket.trades.begin(), bucket.trades.end(), accepted,
         [](const AcceptedTrade& a, const AcceptedTrade& b) { return tradeLess(a.trade, b.trade); });
     bucket.trades.insert(place, std::move(accepted));
-    bucket.minRow = minRow; bucket.maxRow = maxRow;
-    bucket.baseTotal += *base; bucket.quoteTotal += *quote;
     bucket.dirty = true;
     if (sealed) ++bucket.revision;
     if (!t.id.empty()) {
@@ -234,19 +237,20 @@ FlowBar FlowBarBuilder::materialize(int64_t start, Bucket& bucket) const {
 }
 std::optional<FlowBar> FlowBarBuilder::bar(int64_t start) {
     auto it = buckets_.find(start);
-    if (it == buckets_.end()) return {};
+    if (it == buckets_.end() || it->second.trades.empty()) return {};
     return materialize(start, it->second);
 }
 std::optional<FlowBar> FlowBarBuilder::snapshotBar(int64_t start) const {
     const auto it = buckets_.find(start);
-    if (it == buckets_.end()) return {};
+    if (it == buckets_.end() || it->second.trades.empty()) return {};
     auto bucket = it->second;
     return materialize(start, bucket);
 }
 std::vector<FlowBar> FlowBarBuilder::bars() {
     std::vector<FlowBar> out;
     out.reserve(buckets_.size());
-    for (auto& [start, bucket] : buckets_) out.push_back(materialize(start, bucket));
+    for (auto& [start, bucket] : buckets_)
+        if (!bucket.trades.empty()) out.push_back(materialize(start, bucket));
     return out;
 }
 void FlowBarBuilder::sealThrough(int64_t end) {
@@ -258,6 +262,38 @@ void FlowBarBuilder::dropBefore(int64_t start) {
     buckets_.erase(buckets_.begin(), buckets_.lower_bound(droppedBefore_));
 }
 void FlowBarBuilder::dropBucket(int64_t start) { buckets_.erase(start); }
+void FlowBarBuilder::revise(int64_t start) {
+    const auto it = buckets_.find(start);
+    if (it != buckets_.end() && it->second.revision < UINT32_MAX) ++it->second.revision;
+}
+void FlowBarBuilder::withdraw(int64_t start, const std::string& id) {
+    const auto it = buckets_.find(start);
+    if (it == buckets_.end()) return;
+    auto& b = it->second;
+    const auto copy = std::find_if(b.trades.begin(), b.trades.end(),
+        [&](const auto& t) { return t.trade.id == id; });
+    if (copy == b.trades.end()) return;
+    b.baseTotal -= copy->baseUnits;
+    b.quoteTotal -= copy->quoteUnits;
+    b.trades.erase(copy);
+    idSet_.erase(id);
+    std::erase(recentIds_, id);
+    // The revision must outlive the last withdrawn execution. A later
+    // accepted print in this retained bucket must exceed the old revision.
+    if (b.trades.empty()) {
+        b.cached = {};
+        b.dirty = true;
+        revise(start);
+        return;
+    }
+    b.minRow = b.maxRow = b.trades.front().row;
+    for (const auto& t : b.trades) {
+        b.minRow = std::min(b.minRow, t.row);
+        b.maxRow = std::max(b.maxRow, t.row);
+    }
+    b.dirty = true;
+    revise(start);
+}
 std::optional<uint32_t> FlowBarBuilder::revisionAt(int64_t start) const {
     const auto it = buckets_.find(start);
     if (it == buckets_.end()) return {};

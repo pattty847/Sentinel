@@ -3,6 +3,7 @@
 #include "flow/FlowChunkCodec.hpp"
 #include "flow/FlowCodec.hpp"
 #include "flow/FlowCompose.hpp"
+#include "flow/TradeFill.hpp"
 #include "flow/FlowScales.hpp"
 #include "roller/JournalFeed.hpp"
 #include "roller/Roller.hpp"
@@ -241,6 +242,169 @@ protected:
   }
 };
 
+TEST_F(FlowLive, IdJumpGraceLossAndRepairAdvancePublishedCoverage) {
+  auto sub = subscribe();
+  model->onTrade(trade(Day, "10"));
+  tick(Day + 1000);
+  model->onTrade(trade(Day + 1000, "12"));
+  tick(Day + 10999);
+  ASSERT_FALSE(frames.empty());
+  ASSERT_TRUE(frames.back()["complete"].get<bool>());
+  const auto before = frames.back()["revision"].get<uint32_t>();
+  frames.clear();
+  tick(Day + 11000);
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_FALSE(frames.back()["complete"].get<bool>());
+  const auto lost = frames.back()["revision"].get<uint32_t>();
+  EXPECT_GT(lost, before);
+  model->onTrade(trade(Day + 500, "11"));
+  tick(Day + 12000);
+  ASSERT_EQ(frames.size(), 2u);
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  EXPECT_GT(frames.back()["revision"].get<uint32_t>(), lost);
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).count, 3u);
+}
+
+TEST_F(FlowLive, SnapshotWithinGraceNeverLosesAnObservedMinute) {
+  auto sub = subscribe();
+  model->onTrade(trade(Day, "10"));
+  model->onTrade(trade(Day + 2000, "12"));
+  tick(Day + 5000);
+  model->onTrade(trade(Day + 1000, "11"));
+  tick(Day + 11000);
+  ASSERT_FALSE(frames.empty());
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  EXPECT_EQ(frames.back()["revision"], 0);
+}
+
+TEST_F(FlowLive, GapDispatchRepairAndLaterAcceptedConflictChangeCoverage) {
+  namespace fs = std::filesystem;
+  namespace fill = sentinel::flow::fill;
+  QTemporaryDir temp;
+  ASSERT_TRUE(temp.isValid());
+  const fs::path base = temp.path().toStdString();
+  fs::create_directory(base / "raw");
+  fs::create_directory(base / "hmc");
+  recording::FlowStore::Options source;
+  source.root = base / "fld"; source.journalRoot = base / "raw"; source.hmc2Root = base / "hmc";
+  source.tradeFillRoot = base / "fills"; source.fixtureTradeFillsForTest = true;
+  source.symbols = {"BTC-USD"}; source.lowerPriority = false;
+  source.hourThrough = [](const auto&) { return Day; };
+  std::vector<fill::Gap> jobs;
+  source.submitTradeGaps = [&](auto gaps) { jobs.insert(jobs.end(), gaps.begin(), gaps.end()); };
+  recording::FlowStore store(source);
+  recording::FlowChunkStore::Options options;
+  options.root = base / "flc"; options.lowerPriority = false;
+  recording::FlowChunkStore worker(store, options);
+  model->attachFlowStore(&store);
+  auto sub = subscribe();
+  model->onTrade(trade(Day, "10"));
+  tick(Day + 1000);
+  model->onTrade(trade(Day + 2000, "12"));
+  tick(Day + 10999);
+  EXPECT_TRUE(jobs.empty());
+  tick(Day + 11000);
+  ASSERT_EQ(jobs.size(), 1u);
+  EXPECT_EQ(jobs.front().a.id, 10u);
+  EXPECT_EQ(jobs.front().b.id, 12u);
+  ASSERT_FALSE(frames.back()["complete"].get<bool>());
+  const auto lost = frames.back()["revision"].get<uint32_t>();
+  auto now = Day + 60000;
+  const fill::Fixture fixture{
+      [&](const fill::Request&) {
+        auto rows = Json::array();
+        for (int id : {12, 11, 10}) {
+          const auto time = QDateTime::fromMSecsSinceEpoch(Day + 1000 * (id - 10), QTimeZone::UTC)
+                                .toString(Qt::ISODateWithMs).toStdString();
+          rows.push_back({{"trade_id", id}, {"time", time}, {"price", "100000"},
+                          {"size", "1"}, {"side", "sell"}});
+        }
+        return CoinbaseTradePage{200, rows.dump(), "10"};
+      }, [&] { return now; }, [&](auto delay, auto) { now += delay.count(); }};
+  ASSERT_EQ(fill::replay(source.tradeFillRoot, jobs, fixture).at(0).filled, 1u);
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  tick(Day + 12000);
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  const auto filled = frames.back()["revision"].get<uint32_t>();
+  EXPECT_GT(filled, lost);
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frames.back())).count, 3u);
+  const auto& seconds = FlowLiveTestAccess::series(*model, "BTC-USD", Day, 1000).builder;
+  const auto recovered = seconds.revisionAt(Day + 1000);
+  ASSERT_TRUE(recovered);
+  const auto secondSub = subscribe(1000, 2);
+  const auto manifest = source.tradeFillRoot / "coinbase" / "BTC-USD" / "10-12.r1.manifest.json";
+  fs::rename(manifest, base / "parked");
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  frames.clear();
+  tick(Day + 13000);
+  const auto cleared = std::find_if(frames.begin(), frames.end(), [&](const auto& f) {
+    return f.at("sub") == 2 && f.at("bucket_start_ms") == Day + 1000;
+  });
+  ASSERT_NE(cleared, frames.end());
+  EXPECT_FALSE(cleared->at("complete").get<bool>());
+  EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(*cleared)).count, 0u);
+  EXPECT_FALSE(seconds.snapshotBar(Day + 1000));
+  const auto withdrawn = seconds.revisionAt(Day + 1000);
+  EXPECT_GT(withdrawn, recovered);
+  fs::rename(base / "parked", manifest);
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  tick(Day + 14000);
+  const auto installed = seconds.revisionAt(Day + 1000);
+  ASSERT_GT(installed, withdrawn);
+  secondSub->active.store(false);
+  frames.clear();
+  // An accepted copy displaces the fill, but different economics cannot be
+  // blessed by the earlier, already resolved candidate.
+  auto accepted = trade(Day + 1000, "11", 2);
+  accepted.subMsNs = 0;
+  model->onTrade(accepted);
+  tick(Day + 15000);
+  ASSERT_FALSE(frames.empty());
+  EXPECT_FALSE(frames.back()["complete"].get<bool>());
+  EXPECT_GT(frames.back()["revision"].get<uint32_t>(), filled);
+  EXPECT_GT(seconds.revisionAt(Day + 1000), installed);
+  const auto corrected = sentinel::flow::decodeFlowBar(bytes(frames.back()));
+  EXPECT_EQ(corrected.count, 3u);
+  EXPECT_EQ(corrected.buyVol, 400'000'000);
+  EXPECT_EQ(jobs.size(), 1u);
+  model->attachFlowStore(nullptr);
+}
+
+TEST_F(FlowLive, DisconnectIsLossyUntilAnAcceptedContiguousSuccessor) {
+  auto sub = subscribe();
+  model->onMarketDataConnectionChanged("BTC-USD", true);
+  model->onTrade(trade(Day, "40"));
+  tick(Day + 2000);
+  ASSERT_TRUE(frames.back()["complete"].get<bool>());
+  model->onMarketDataConnectionChanged("BTC-USD", false);
+  tick(Day + 3000);
+  ASSERT_FALSE(frames.back()["complete"].get<bool>());
+  const auto lost = frames.back()["revision"].get<uint32_t>();
+  model->onMarketDataConnectionChanged("BTC-USD", true);
+  tick(Day + 4000);
+  EXPECT_FALSE(frames.back()["complete"].get<bool>());
+  model->onTrade(trade(Day + 5000, "41"));
+  tick(Day + 6000);
+  EXPECT_TRUE(frames.back()["complete"].get<bool>());
+  EXPECT_GT(frames.back()["revision"].get<uint32_t>(), lost);
+}
+
+TEST_F(FlowLive, DuplicateConflictAffectsEverySecondInTheMinute) {
+  auto sub = subscribe(1000);
+  model->onTrade(trade(Day, "1"));
+  model->onTrade(trade(Day + 1000, "2"));
+  tick(Day + 3000);
+  frames.clear();
+  model->onTrade(trade(Day + 1000, "2", 2));
+  tick(Day + 4000);
+  ASSERT_EQ(frames.size(), 2u);
+  for (const auto& frame : frames) {
+    EXPECT_FALSE(frame["complete"].get<bool>());
+    EXPECT_GT(frame["revision"].get<uint32_t>(), 0u);
+    EXPECT_EQ(sentinel::flow::decodeFlowBar(bytes(frame)).count, 1u);
+  }
+}
+
 TEST_F(FlowLive, CoalescesChangesClosesOnceAndRevisesLateTrade) {
   auto sub = subscribe();
   for (int i = 0; i < 100; ++i)
@@ -317,10 +481,12 @@ TEST_F(FlowLive, SecondRetentionDropsOldTradesAndCannotGrowWithoutTimer) {
   EXPECT_LE(series.builder.bars().size(), 1800u);
   const auto before = series.builder.bars().size();
   const auto drops = series.builder.droppedRejectCount() + series.capacityDrops;
+  const auto late = FlowLiveTestAccess::lateDrops(*model);
   model->onTrade(trade(Day + 1000, "expired"));
   EXPECT_EQ(series.builder.bars().size(), before);
-  EXPECT_EQ(series.builder.droppedRejectCount() + series.capacityDrops,
-            drops + 1);
+  // A post-seal WS trade never enters either builder, even a retained second.
+  EXPECT_EQ(series.builder.droppedRejectCount() + series.capacityDrops, drops);
+  EXPECT_EQ(FlowLiveTestAccess::lateDrops(*model), late + 1);
   // With no publication opportunity, capacity remains bounded too.
   for (int i = 3600; i < 9000; ++i)
     model->onTrade(trade(Day + i * 1000, std::to_string(i)));
@@ -1297,8 +1463,8 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     live.onFlowChunkIndexChange(id, day, serial);
   };
   options.onDayPublished = [&](const std::string& id, int64_t day, uint64_t serial,
-                               std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours) {
-    live.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours));
+                               std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours, auto incomplete) {
+    live.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours), incomplete);
   };
   recording::FlowChunkStore store(sources, std::move(options));
   ASSERT_EQ(store.runPass().failed, 0u);
@@ -1318,7 +1484,9 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     EXPECT_EQ(newBar.count, oldBar.count);
     EXPECT_EQ(newBar.baseVolume, oldBar.baseVolume);
     EXPECT_EQ(newBar.quoteVolume, oldBar.quoteVolume);
-    EXPECT_TRUE(after.at("complete").get<bool>());
+    // This fixture starts with opaque IDs and no earlier execution. Counts
+    // remain exact, but its sealed first minute cannot supply a left bound.
+    EXPECT_FALSE(after.at("complete").get<bool>());
     EXPECT_FALSE(after.contains("coverage"));
     const auto revision = after.at("revision").get<uint32_t>();
     EXPECT_GE(revision, before.at("revision").get<uint32_t>());
@@ -1344,7 +1512,7 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     EXPECT_EQ(newBar.quoteVolume, oldBar.quoteVolume);
     EXPECT_GE(after.at("revision").get<uint32_t>(), before.at("revision").get<uint32_t>());
     EXPECT_GE(after.at("revision").get<uint32_t>(), firstSealRevisions.at(tf));
-    EXPECT_TRUE(after.at("complete").get<bool>());
+    EXPECT_FALSE(after.at("complete").get<bool>()); // still includes the unbounded opening minute
     EXPECT_FALSE(after.contains("coverage"));
   }
   const auto sealedDailyRevision = coarseFrames[86'400'000].back().at("revision").get<uint32_t>();
@@ -1458,8 +1626,8 @@ TEST_F(FlowLive, SealedStoreAndLiveModelShareSealMembershipAndReplayOnlyOpenHour
     restarted.onFlowChunkIndexChange(id, day, serial);
   };
   restartOptions.onDayPublished = [&](const std::string& id, int64_t day, uint64_t serial,
-                                      std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours) {
-    restarted.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours));
+                                      std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours, auto incomplete) {
+    restarted.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours), incomplete);
   };
   recording::FlowChunkStore reopened(restartSources, std::move(restartOptions));
   reopened.initialize();
@@ -1571,7 +1739,7 @@ TEST_F(FlowLive, RowOnlySealedDifferenceCountsAtSameAndCoarserStep) {
       model->onTrade(trade(Day + 100, "warmup"));
       for (const auto [offset, price] : std::array<std::pair<int64_t, double>, 4>{
                {{100, 100000}, {200, 100001}, {300, 100002}, {400, 100004}}}) {
-        auto value = trade(Day + 60'000 + offset, std::to_string(offset));
+        auto value = trade(Day + 60'000 + offset, std::to_string(offset / 100));
         value.price = price;
         model->onTrade(value);
       }
@@ -1726,8 +1894,8 @@ TEST_F(FlowLive, ReorderedRunsCountTheDifferentLiveFinalAgainstSealedArchive) {
     live.onFlowChunkIndexChange(id, day, serial);
   };
   options.onDayPublished = [&](const std::string& id, int64_t day, uint64_t serial,
-                               std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours) {
-    live.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours));
+                               std::vector<sentinel::flow::FlowBar> bars, std::vector<int64_t> hours, auto incomplete) {
+    live.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours), incomplete);
   };
   recording::FlowChunkStore store(sources, std::move(options));
   ASSERT_EQ(store.runPass().failed, 0u);
@@ -1842,6 +2010,106 @@ TEST_F(FlowLive, Fld1MustSealBeforeFlc1PrunesLiveMinutes) {
   EXPECT_TRUE(FlowLiveTestAccess::series(*model, "BTC-USD", Day, 60'000)
                   .builder.snapshotBar(Day));
   model->attachFlowStore(nullptr);
+}
+
+TEST_F(FlowLive, PriorDayStatusTransitionRetainsPrunedFirstHourInFormingBuckets) {
+  namespace ff = flow_fixture;
+  QTemporaryDir temp;
+  ASSERT_TRUE(temp.isValid());
+  const auto base = std::filesystem::path(temp.path().toStdString());
+  std::filesystem::create_directory(base / "raw");
+  std::filesystem::create_directory(base / "hmc");
+  ff::Journal journal(base / "raw");
+  journal.snapshot(-ff::Hour);
+  journal.trades(-2 * ff::Minute, {ff::trade(-2 * ff::Minute, "10", 100000)});
+  journal.trades(100, {ff::trade(100, "11", 100000)});
+  journal.heartbeat(5 * ff::Minute); journal.writer.flush();
+  int64_t through = ff::Epoch;
+  recording::FlowStore::Options src;
+  src.root = base / "fld"; src.journalRoot = base / "raw"; src.hmc2Root = base / "hmc";
+  src.symbols = {"BTC-USD"}; src.lowerPriority = false;
+  src.nowMs = [&] { return through + 5 * ff::Minute; };
+  src.hourThrough = [&](const auto&) { return through; };
+  recording::FlowStore source(src);
+  ServerDataModel live(config);
+  FlowLiveTestAccess::stopTimer(live);
+  live.attachFlowStore(&source);
+  live.onFlowGrid("BTC-USD", ff::Epoch, sentinel::roller::deriveGrid(metadata(), 100000), metadata());
+  live.onTrade(trade(ff::Epoch + 100, "11", 0.1, AggressorSide::Sell));
+  recording::FlowChunkStore::Options opt;
+  opt.root = base / "flc"; opt.lowerPriority = false;
+  bool pruned = false, changedYesterday = false;
+  opt.afterStatusHourForTest = [&](const auto&, int64_t hour) {
+    if (hour == ff::Epoch - ff::Hour) changedYesterday = true;
+  };
+  opt.onIndexChange = [&](const auto& id, auto day, auto serial) {
+    live.onFlowChunkIndexChange(id, day, serial);
+  };
+  opt.onDayPublished = [&](const auto& id, auto day, auto serial, auto bars, auto hours, auto incomplete) {
+    live.onFlowChunkDayPublished(id, day, serial, std::move(bars), std::move(hours), incomplete);
+    if (day == ff::Epoch && !changedYesterday) {
+      // Simulate the regular publish tick between the two day writes.
+      FlowLiveTestAccess::tick(live);
+      pruned = !FlowLiveTestAccess::series(live, "BTC-USD", ff::Epoch, ff::Minute)
+                    .builder.snapshotBar(ff::Epoch);
+    }
+  };
+  recording::FlowChunkStore worker(source, opt);
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  const auto epoch = worker.epoch("coinbase:BTC-USD");
+  journal.trades(ff::Hour + 100, {ff::trade(ff::Hour + 100, "12", 100000)});
+  journal.heartbeat(ff::Hour + 5 * ff::Minute); journal.close();
+  through += ff::Hour;
+  live.onTrade(trade(ff::Epoch + ff::Hour + 100, "12", 0.1, AggressorSide::Sell));
+  live.onFeedWatermark("BTC-USD", through + 5 * ff::Minute);
+  FlowLiveTestAccess::tick(live);
+  ASSERT_EQ(source.runPass().failed, 0u);
+  ASSERT_GE(source.sealedThroughMs("BTC-USD"), through);
+  ASSERT_TRUE(FlowLiveTestAccess::series(live, "BTC-USD", ff::Epoch, ff::Minute)
+                  .builder.snapshotBar(ff::Epoch));
+  ASSERT_EQ(worker.runPass().failed, 0u);
+  ASSERT_TRUE(pruned);
+  ASSERT_TRUE(changedYesterday);
+  ASSERT_NE(epoch, worker.epoch("coinbase:BTC-USD"));
+  EXPECT_TRUE(FlowLiveTestAccess::sealed(live, ff::Epoch));
+  for (auto tf : {4 * ff::Hour, 24 * ff::Hour}) {
+    FlowSubscription sub;
+    sub.symbol = "BTC-USD"; sub.timeframeMs = tf;
+    sub.sealedHours = std::make_shared<const std::set<int64_t>>(std::set<int64_t>{ff::Epoch});
+    const auto current = FlowLiveTestAccess::composed(live, sub, ff::Epoch);
+    ASSERT_TRUE(current);
+    EXPECT_FALSE(current->building);
+    EXPECT_EQ(current->bar.count, 2u);
+  }
+  live.attachFlowStore(nullptr);
+}
+
+TEST_F(FlowLive, MixedLiveBucketCarriesSealedEmptyMinuteCoverageAndRevision) {
+  model->onTrade(trade(Day, "10"));
+  model->onTrade(trade(Day + 60 * 60'000, "11"));
+  tick(Day + 61 * 60'000);
+  const auto disk = FlowLiveTestAccess::series(*model, "BTC-USD", Day, 60'000)
+                        .builder.snapshotBar(Day);
+  ASSERT_TRUE(disk);
+  FlowSubscription sub;
+  sub.symbol = "BTC-USD"; sub.timeframeMs = 4 * 3'600'000;
+  sub.sealedHours = std::make_shared<const std::set<int64_t>>(std::set<int64_t>{Day});
+  std::array<uint64_t, 24> incomplete{};
+  incomplete[0] = 1ull << 59;
+  model->onFlowChunkIndexChange("coinbase:BTC-USD", Day, 1);
+  model->onFlowChunkDayPublished("coinbase:BTC-USD", Day, 1, {*disk}, {Day}, incomplete);
+  const auto before = FlowLiveTestAccess::composed(*model, sub, Day);
+  ASSERT_TRUE(before);
+  EXPECT_FALSE(before->complete);
+  EXPECT_FALSE(before->building);
+  EXPECT_EQ(before->bar.count, 2u);
+  model->onFlowChunkIndexChange("coinbase:BTC-USD", Day, 2);
+  model->onFlowChunkDayPublished("coinbase:BTC-USD", Day, 2, {*disk}, {Day});
+  const auto after = FlowLiveTestAccess::composed(*model, sub, Day);
+  ASSERT_TRUE(after);
+  EXPECT_TRUE(after->complete);
+  EXPECT_GT(after->revision, before->revision);
+  EXPECT_EQ(after->bar.count, 2u);
 }
 
 TEST_F(FlowLive, IncompatibleSealedAndLiveGridsBecomeBuildingWithoutThrowing) {

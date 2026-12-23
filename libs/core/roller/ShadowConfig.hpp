@@ -37,6 +37,7 @@ struct ModelSink {
   // Flow receives the record's running receive maximum in the existing trade
   // hand-off. Optional; the legacy trade callback remains for other sinks.
   std::function<void(const Trade &, int64_t)> flowTrade;
+  std::function<void(const Trade &)> flowDuplicate; // comparison only
   // Called after every applied live record, including records without trades.
   // The server implements this with a preallocated atomic; no queued callback.
   std::function<void(const std::string &, int64_t)> flowReceive;

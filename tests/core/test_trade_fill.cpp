@@ -401,6 +401,71 @@ TEST_F(TradeFill, GoneCannotSupplyAnUnobservedBound) {
     EXPECT_EQ(wider.requests, 0u);
     EXPECT_EQ(wider.open, 2u);
     EXPECT_EQ(wider.gone, 2u);
+    EXPECT_FALSE(index().gone(10));
+    EXPECT_FALSE(index().gone(13));
+    EXPECT_EQ(run(gap(9, 14)).requests, 0u);
+}
+
+TEST_F(TradeFill, LaterEndpointContradictsGoneButCannotBeUsedAsAFill) {
+    missing = {12};
+    ASSERT_EQ(run(gap(10, 13)).gone, 1u);
+    missing.clear();
+    ASSERT_EQ(run(gap(12, 16)).filled, 3u);
+    const auto catalog = index();
+    ASSERT_TRUE(catalog.ids.contains(12));
+    EXPECT_FALSE(catalog.gone(12));
+    EXPECT_FALSE(catalog.ids.at(12).backfilled);
+    const auto result = run(gap(10, 16));
+    EXPECT_EQ(result.requests, 0u);
+    EXPECT_EQ(result.open, 1u);
+    EXPECT_EQ(result.filled, 4u);
+    EXPECT_EQ(result.gone, 0u);
+}
+
+TEST_F(TradeFill, BadLiveGapDoesNotDiscardGoodJobsAndErrorsAreSafe) {
+    auto inverted = gap(22, 24);
+    inverted.a.ms += 1001;
+    const std::vector<Gap> input{gap(13, 9), inverted, gap()};
+    const auto results = replay(root, input, fixture);
+    ASSERT_EQ(results.size(), 3u);
+    EXPECT_FALSE(results[0].error.empty());
+    EXPECT_FALSE(results[1].error.empty());
+    EXPECT_EQ(results[2].filled, 3u);
+    EXPECT_EQ(requests.size(), 1u);
+    provider = [](const Request&) { return CoinbaseTradePage{403, "sensitive", "", "sensitive"}; };
+    EXPECT_EQ(run(gap(40, 43)).error, "HTTP 403");
+    provider = [](const Request&) { return CoinbaseTradePage{0, {}, {}, "TLS handshake: sensitive"}; };
+    EXPECT_EQ(run(gap(50, 53)).error, "TLS handshake failed");
+    provider = [](const Request&) { return CoinbaseTradePage{200, "[sensitive", "60"}; };
+    EXPECT_EQ(run(gap(60, 63)).error, "invalid trade page JSON");
+}
+
+TEST_F(TradeFill, BackgroundServiceAdmitsNewWorkDuringRetryAndJoinsOnStop) {
+    std::promise<void> retrying, committed;
+    auto retry = retrying.get_future(), published = committed.get_future();
+    provider = [&](const Request& r) {
+        if (r.after == 15) {
+            retrying.set_value();
+            return CoinbaseTradePage{429};
+        }
+        return page(r);
+    };
+    Service service(root, fixture, [&](const std::string&) { committed.set_value(); }, {});
+    const auto first = gap();
+    service.submit(std::span(&first, 1));
+    ASSERT_EQ(retry.wait_for(3s), std::future_status::ready);
+    auto inverted = gap(100, 104);
+    inverted.a.ms = inverted.b.ms + 1001;
+    const std::array later{inverted, gap(100, 104), first, gap(100, 104)};
+    service.submit(later);
+    ASSERT_EQ(published.wait_for(3s), std::future_status::ready);
+    service.stop();
+    service.submit(later); // shutdown is final
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_EQ(requests.back().after, 105u);
+    EXPECT_GE(starts[1] - starts[0], 500);
+    EXPECT_EQ(index().pins.size(), 1u);
+    EXPECT_TRUE(read(root, "BTC-USD").pins.empty()); // no live-source crossing
 }
 
 TEST_F(TradeFill, NewerFirstRetriesYieldToReadyGapsAndRateLimitAllProducts) {
