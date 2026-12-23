@@ -104,6 +104,8 @@ struct FootprintCoverage {
     double tick = 0;
     int64_t timeframeMs = 0;
 };
+enum class FootprintFill { Intensity, Length, Both };
+
 // A shared render-owned history makes candle and cell decisions independent of
 // item sync order, root recreation, and a temporarily hidden candle item.
 struct FootprintPresentation {
@@ -111,6 +113,7 @@ struct FootprintPresentation {
     double dustNotional = 2500;
     FootprintStage previous = FootprintStage::Hidden;
     FootprintCoverage coverage;
+    FootprintFill fill = FootprintFill::Intensity;
     template<class Raster> FootprintStage stage(const Raster& raster) {
         previous = raster.valid && raster.dpr > 0
             ? footprintLod(raster.colPxF / raster.dpr, raster.rowPxF / raster.dpr, previous, {spineCandles})

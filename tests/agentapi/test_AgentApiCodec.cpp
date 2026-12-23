@@ -615,6 +615,22 @@ TEST(AgentApiControls, FootprintSourceIsAnUnknownFieldOnBothRoutes) {
             EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 422) << path << " " << body;
 }
 
+TEST(AgentApiControls, FootprintFillDefaultsToBrightnessAndValidatesBothRoutes) {
+    const QJsonArray modes{"brightness", "length", "both"};
+    const auto schema = heatmap::settingsSchema()["footprintFill"].toObject();
+    EXPECT_EQ(schema["values"].toArray(), modes);
+    EXPECT_EQ(schema["default"], "brightness");
+    for (const auto* path : {"/api/v1/layers", "/api/v1/heatmap/settings"}) {
+        for (const auto mode : modes) {
+            const auto body = QJsonDocument(QJsonObject{{"footprintFill", mode}}).toJson();
+            EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 200) << path << " " << mode.toString().toStdString();
+        }
+        for (const auto* body : {R"({"footprintFill":"intensity","footprintNumbers":false})",
+                                 R"({"footprintFill":"Length"})", R"({"footprintFill":true})"})
+            EXPECT_EQ(validateControl({"POST", path, {}, body}, std::nullopt).status, 422) << path << " " << body;
+    }
+}
+
 TEST(AgentApiControls, CvdResetHasExactlyFourModesAndDefaultsToDay) {
     const QJsonArray modes{"visible", "day", "week", "session"};
     const auto schema = heatmap::settingsSchema()["cvdReset"].toObject();
@@ -688,7 +704,7 @@ TEST(AgentApiSchema, SettingsSchemaListsExactlyTheAcceptedKeysAndRoundTripsThem)
              "textMinPx", "textMaxPx", "textPadPx", "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
              "candleWickWidth", "candleBodyFraction", "candleMaxBodyPx", "showVolumeBars", "volumeBandPercent", "volumeOpacity",
              "volumeUpColor", "volumeDownColor", "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx",
-             "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintIntensity", "footprintCandle",
+             "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor", "footprintFill", "footprintIntensity", "footprintCandle",
              "footprintDustNotional", "footprintNumbers", "extendHeatmap", "showLadder", "ladderWidthPx", "showWallRadar", "wallMultiple",
              "candleStyle"})
         EXPECT_TRUE(settings.contains(key)) << key;
@@ -751,7 +767,7 @@ TEST(AgentApiSchema, LayersSchemaListsExactlyTheAcceptedKeys) {
     QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "profileSquares", "profileSession",
                          "profileNaked", "ladder", "wallRadar",
                          "tpoTheme", "tpoPreset", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor",
-                         "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
+                         "footprintFill", "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
     expected.sort();
     EXPECT_EQ(layers.keys(), expected);
     for (auto it = layers.begin(); it != layers.end(); ++it) {
@@ -841,6 +857,7 @@ TEST(AgentApiSchema, EachSettingKeyWritesOnlyItsOwnField) {
         {"cvdReset", "week", [](S& s) { s.cvdReset = "week"; }},
         {"cvdStyle", "area", [](S& s) { s.cvdStyle = "area"; }},
         {"cvdFillAnchor", "edge", [](S& s) { s.cvdFillAnchor = "edge"; }},
+        {"footprintFill", "both", [](S& s) { s.footprintFill = "both"; }},
         {"footprintIntensity", "window", [](S& s) { s.footprintIntensity = "window"; }},
         {"footprintCandle", "full", [](S& s) { s.footprintCandle = "full"; }},
         {"footprintDustNotional", 100, [](S& s) { s.footprintDustNotional = 100; }},

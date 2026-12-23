@@ -180,7 +180,7 @@ void HeatmapChartControls::applyLadderSettings() {
     m_renderer->agentPort().applyFootprintSettings({
         {"flowFooter", s.flowFooter}, {"cvdStripPx", s.cvdStripPx}, {"cvdReset", QString::fromStdString(s.cvdReset)},
         {"cvdStyle", QString::fromStdString(s.cvdStyle)}, {"cvdFillAnchor", QString::fromStdString(s.cvdFillAnchor)},
-        {"footprintIntensity", QString::fromStdString(s.footprintIntensity)},
+        {"footprintFill", QString::fromStdString(s.footprintFill)}, {"footprintIntensity", QString::fromStdString(s.footprintIntensity)},
         {"footprintCandle", QString::fromStdString(s.footprintCandle)}, {"footprintDustNotional", s.footprintDustNotional}, {"footprintNumbers", s.footprintNumbers}});
     const AppliedLadder want{s.showLadder, s.ladderWidthPx, s.showWallRadar, s.wallMultiple};
     if (m_appliedLadder == want) return;
@@ -635,8 +635,8 @@ void HeatmapChartControls::syncNow() {
         m_header->setProfileNaked(QString::fromStdString(s.profileNaked));
         m_header->setCandleStyle(candleStyleIndex(s.candleStyle));
         m_header->setPalettePreset(QString::fromStdString(s.palettePreset));
-        m_header->setFootprintOptions(QString::fromStdString(s.footprintIntensity), QString::fromStdString(s.footprintCandle),
-                                      s.footprintDustNotional, s.footprintNumbers);
+        m_header->setFootprintOptions(QString::fromStdString(s.footprintFill), QString::fromStdString(s.footprintIntensity),
+                                      QString::fromStdString(s.footprintCandle), s.footprintDustNotional, s.footprintNumbers);
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
     const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manualUnits) : 0;

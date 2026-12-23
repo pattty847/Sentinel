@@ -108,18 +108,29 @@ void FootprintCellsLayer::rowGeometry(QSGGeometry::ColoredPoint2D* vertices, int
     const FootprintLayout layout{presentation_.spineCandles};
     const double mid = layout.mid(left, width);
     const double half = std::max(0.0, layout.half(width) - 1);
+    const double maximum = double(bar.maxSideVol) / bar.baseScale;
     const double price = (double(cell.row) + cell.span * .5) * cam.tick;
     for (bool sell : {true, false}) {
         const double volume = double(sell ? cell.bidVol : cell.askVol) / bar.baseScale;
-        if (flowTier(volume, price, double(bar.maxSideVol) / bar.baseScale, presentation_.dustNotional) == FlowTier::Empty) continue;
-        const QRectF fill(sell ? mid - .5 - half : mid + .5, rect.top(), half, rect.height());
+        if (flowTier(volume, price, maximum, presentation_.dustNotional) == FlowTier::Empty) continue;
+        const double length = presentation_.fill == FootprintFill::Intensity ? half :
+            (maximum > 0 ? half * std::min(1., volume / maximum) : 0);
+        if (length <= 0) continue;
+        const QRectF fill(sell ? mid - .5 - length : mid + .5, rect.top(), length, rect.height());
         rectangle(vertices + used, fill.intersected(frame.context.surfaceBounds), sideColour(sell),
-                  flowFillAlpha(volume, normaliser(bar)));
+                  sideAlpha(bar, volume));
         used += 6;
     }
 }
-double FootprintCellsLayer::normaliser(const FlowColumn& bar) const {
-    return presentation_.windowIntensity ? current_->maxRowVolume : double(bar.maxSideVol) / bar.baseScale;
+double FootprintCellsLayer::sideAlpha(const FlowColumn& bar, double volume) const {
+    // Numbers straddle a partial bar and the dark card. Keep both backgrounds
+    // dark enough for the same light ink across the entire label.
+    constexpr double peak = .5;
+    if (presentation_.fill == FootprintFill::Length) return peak;
+    const double scale = presentation_.windowIntensity ? current_->maxRowVolume : double(bar.maxSideVol) / bar.baseScale;
+    if (presentation_.fill == FootprintFill::Both)
+        return kFlowMinFillAlpha + (peak - kFlowMinFillAlpha) * (scale > 0 ? std::min(1., volume / scale) : 0);
+    return flowFillAlpha(volume, scale);
 }
 // One band-wide cell: total volume intensity, tinted by the side that dominates.
 void FootprintCellsLayer::stripGeometry(QSGGeometry::ColoredPoint2D* vertices, int& used,
@@ -194,7 +205,7 @@ void FootprintCellsLayer::updateNodes(const ChartFrame& frame, LayerNodeContext&
     const auto& cam = frame.context.raster;
     const Key key{cam.topF, cam.leftF, cam.rowPxF, cam.colPxF, cam.tick, cam.dpr,
                   frame.context.surfaceBounds, presentation_.windowIntensity, presentation_.spineCandles,
-                  presentation_.dustNotional, stage_};
+                  presentation_.dustNotional, stage_, presentation_.fill};
     if (built_ && key == key_) return;
     key_ = key; built_ = true; labelsDirty_ = true;
     if (presentation_.windowIntensity) current_->maxRowVolume = windowMaximum(frame);
@@ -271,7 +282,7 @@ bool FootprintCellsLayer::collectNumbers(const ChartFrame& frame, const ChartTex
                 if (tier == FlowTier::Empty || tier == FlowTier::Dust || !textBounds.contains(box)) continue;
                 if (box.height() + 1e-9 < rule.minCellHeight() || numbers_.size() == numbers_.capacity()) return false;
                 Number& n = numbers_.emplace_back();
-                n.volume = volume; n.fillAlpha = flowFillAlpha(volume, normaliser(bar)); n.box = box;
+                n.volume = volume; n.fillAlpha = sideAlpha(bar, volume); n.box = box;
                 n.tier = tier; n.bid = sell;
             }
         }

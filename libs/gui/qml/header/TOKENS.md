@@ -107,7 +107,7 @@ is off (only a detached chart turns them off):
 |---|---|
 | Candles | Candle, Hollow, Line (checkable, each with its icon) |
 | Heatmap | Extend (checkable, the extend icon); Tick >; the liquidity range (slider and its value); Palette > |
-| Footprint | Numbers; Volume scale >; Candle >; Dust threshold >; Tick > |
+| Footprint | Numbers, Fill >, Brightness scale >, Candle >, Dust threshold >, Tick > |
 | MP | Measure, Squares, Session, Naked levels (sections) |
 
 The tick is one submenu shared by the Heatmap and Footprint menus (the footprint bins on the

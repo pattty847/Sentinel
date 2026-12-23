@@ -64,6 +64,7 @@ struct HeatmapChartSettings {
     int cvdStripPx = 0;
     std::string cvdReset = "day", cvdStyle = "line", cvdFillAnchor = "auto";
     // Flow-backed footprint presentation.
+    std::string footprintFill = "brightness";
     std::string footprintIntensity = "bar";
     std::string footprintCandle = "spine";
     double footprintDustNotional = 2500;

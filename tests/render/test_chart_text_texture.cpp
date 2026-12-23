@@ -1,6 +1,7 @@
 #include "render/ChartTextRenderer.hpp"
 #include "render/AxisTextService.hpp"
 #include "render/heatmap/HeatmapLabelLayout.hpp"
+#include "chart/layers/FootprintCellsLayer.hpp"
 #include "chart/layers/ProfileLayer.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "ProfileRenderFixture.hpp"
@@ -111,6 +112,48 @@ TEST_F(ChartTextTextureTest, ColoursLayersAndIndependentChartsShareOneUploadWith
     EXPECT_EQ(allocations, 0u);
     EXPECT_EQ(textures(root.get()).size(), 1u);
     EXPECT_EQ(*textures(root.get()).begin(), shared);
+}
+
+TEST_F(ChartTextTextureTest, FootprintFillChangesUseTheInksReservedByTheFirstFrame) {
+    using Fill = chart::FootprintFill;
+    chart::FootprintCellsLayer layer;
+    layer.presentation().enabled = true;
+    layer.presentation().dustNotional = 0;
+    chart::ChartFrame frame;
+    auto& f = frame.context;
+    f.overlays.footprint = true;
+    f.time.activeTimeframeMs = 1000;
+    f.surfaceBounds = {0, 0, 200, 180};
+    f.raster = chart_raster::computeRaster({1000, 3000, 95, 105, {}, 1000, 1, 200, 180, 1}, {});
+    auto& data = layer.mailbox().back();
+    data.valid = true; data.tick = 1; data.timeframeMs = 1000;
+    data.barCount = 1; data.cellCount = 2;
+    data.bars[0] = {.startMs = 1000, .baseScale = 100, .cellCount = 2, .maxSideVol = 440, .lowRow = 100, .highRow = 102};
+    data.cells[0] = {100, 1, 240, 440};
+    data.cells[1] = {101, 1, 170, 270};
+    layer.mailbox().post();
+    auto* container = layer.createContainer();
+    root->appendChildNode(container);
+    chart::LayerNodeContext context{&window, container, price, atlas, true};
+    const auto drawFill = [&](Fill fill) {
+        layer.presentation().fill = fill;
+        layer.sync(frame); layer.updateNodes(frame, context);
+        price.beginFrame(root.get(), &window, atlas);
+        layer.submitLabels(frame, context);
+        price.endFrame();
+    };
+    drawFill(Fill::Intensity);
+    ASSERT_EQ(price.textureCount(), 4) << "Light and dark ink for both normal and heavy volume";
+    const auto glyphCount = price.submittedGlyphs();
+    ASSERT_GT(glyphCount, 0);
+    for (const auto fill : {Fill::Length, Fill::Both, Fill::Intensity}) {
+        allocations = 0;
+        counting = true;
+        drawFill(fill);
+        counting = false;
+        EXPECT_EQ(allocations, 0u);
+        EXPECT_EQ(price.submittedGlyphs(), glyphCount);
+    }
 }
 
 TEST_F(ChartTextTextureTest, EqualImageIsComparedOnlyOnceAcrossNewNodes) {

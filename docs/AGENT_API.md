@@ -240,7 +240,8 @@ the current process. The reply reports normalized settings after validation.
 | `cvdReset` | `visible`, `day`, `week`, or `session`. |
 | `cvdStyle` | `line` or `area`. |
 | `cvdFillAnchor` | `auto`, `zero`, `edge`, or `none`. |
-| `footprintIntensity` | `bar` or `window`. |
+| `footprintFill` | `brightness` (default), `length`, or `both`. In split cells, bid extends left and ask right. Lengths always use the largest single-side volume across the whole grouped candle, including rows outside the visible price range. |
+| `footprintIntensity` | `bar` or `window` sets the brightness scale only. |
 | `footprintCandle` | `spine` or `full`. |
 | `footprintDustNotional`, `wallMultiple` | Numeric footprint threshold and wall threshold multiplier. |
 | `profileSquares` | `15m` or `30m`. |
@@ -271,7 +272,7 @@ appear in `heatmap/state.settings`.
 | `tpoPreset` | `letters`, `blocks`, or `indigo`; saved look choice. |
 | `profileSquares`, `profileSession`, `profileNaked` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
 | `flowFooter`, `cvdStripPx`, `cvdReset`, `cvdStyle`, `cvdFillAnchor` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
-| `footprintIntensity`, `footprintCandle`, `footprintDustNotional`, `footprintNumbers` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
+| `footprintFill`, `footprintIntensity`, `footprintCandle`, `footprintDustNotional`, `footprintNumbers` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
 
 In a hosted GUI, enable the feed with `POST /api/v1/layers` and `{"profiles":true}`.
 Until then, the GET result has `status:"disabled"` and an empty array. With a feed, status is
