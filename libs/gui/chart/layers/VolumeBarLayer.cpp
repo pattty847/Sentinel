@@ -1,5 +1,5 @@
 #include "chart/layers/VolumeBarLayer.hpp"
-#include "render/CandlestickOverlayItem.hpp"
+#include "chart/core/ChartFrame.hpp"
 #include "render/CandlePixelGeometry.hpp"
 #include <QSGGeometryNode>
 #include <QSGVertexColorMaterial>
@@ -7,8 +7,20 @@
 namespace chart {
 namespace {
 using Vertex = QSGGeometry::ColoredPoint2D;
-bool usable(const CandleOverlayBar& bar) {
-    return std::isfinite(bar.volume) && bar.volume > 0;
+bool validSurface(const FrameContext& f) {
+    const auto& r = f.surfaceBounds;
+    const auto& m = f.mapping;
+    return r.isValid() && std::isfinite(r.left()) && std::isfinite(r.right()) &&
+        std::isfinite(r.top()) && std::isfinite(r.bottom()) && std::isfinite(m.dataStartMs) &&
+        std::isfinite(m.srcRect.x()) && std::isfinite(m.srcRect.width()) && m.srcRect.width() > 0 &&
+        std::isfinite(m.drawRect.left()) && std::isfinite(m.drawRect.right()) && m.drawRect.width() > 0;
+}
+bool drawable(const FrameContext& f, const VolumeSnapshot& snapshot) {
+    return !snapshot.bars.empty() && f.viewport.valid && f.viewport.timeEnd > f.viewport.timeStart &&
+        f.raster.valid && f.raster.tfMs == f.time.activeTimeframeMs && validSurface(f) &&
+        f.surfaceDpr > 0 && std::isfinite(f.surfaceDpr) &&
+        snapshot.window.columnMs == f.time.activeTimeframeMs &&
+        snapshot.window == VolumeWindow::visible(f.mapping, snapshot.window.seriesMs);
 }
 void quad(Vertex*& out, const QRectF& rect, const QColor& color, double opacity) {
     const auto alpha = candle_pixels::bodyAlpha(opacity);
@@ -20,8 +32,6 @@ void quad(Vertex*& out, const QRectF& rect, const QColor& color, double opacity)
         (out++)->set(float(p.x()), float(p.y()), r, g, b, alpha);
 }
 }
-VolumeBarLayer::VolumeBarLayer() = default;
-VolumeBarLayer::~VolumeBarLayer() = default;
 void VolumeBarLayer::onRootRebuilt() { node_ = nullptr; capacity_ = 0; dirty_ = true; }
 QSGNode* VolumeBarLayer::createContainer() {
     node_ = new QSGGeometryNode;
@@ -32,42 +42,30 @@ QSGNode* VolumeBarLayer::createContainer() {
     node_->setMaterial(new QSGVertexColorMaterial); node_->setFlag(QSGNode::OwnsMaterial);
     return node_;
 }
-void VolumeBarLayer::capture(const MappingFrameContext& frame, std::span<const CandleOverlayBar> bars,
-                             const Style& style) {
-    frame_ = frame; style_ = style;
-    bars_.assign(bars.begin(), bars.end());
-    dirty_ = true;
-    render();
-}
-void VolumeBarLayer::clear() {
-    bars_.clear(); dirty_ = true;
-    render();
-}
-void VolumeBarLayer::render() {
-    if (!node_ || !dirty_) return;
+void VolumeBarLayer::render(const ChartFrame& frame) {
+    if (!node_) return;
+    state_->sync();
+    const auto& data = state_->current();
+    const auto& f = frame.context;
+    const auto& m = f.mapping;
+    const auto& style = state_->style;
+    const Key next{state_->revision(), style, f.surfaceBounds, m.drawRect, f.surfaceDpr, m.dataStartMs,
+                   m.srcRect.x(), m.srcRect.width(), candle_pixels::axisSnap(f.raster).x, drawable(f, data)};
+    if (!dirty_ && key_ == next) return;
+    key_ = next;
     dirty_ = false;
-    double maximum = 0;
-    int count = 0;
-    for (const auto& bar : bars_) {
-        if (!usable(bar)) continue;
-        maximum = std::max(maximum, bar.volume); ++count;
-    }
     auto* geometry = node_->geometry();
-    const double height = std::max(0.0, frame_.surfaceBounds.height());
-    if (!frame_.viewportValid || !frame_.mapping.valid || height <= 0) count = 0;
-    candle_pixels::setGeometryCount(*geometry, capacity_, count * 6);
+    candle_pixels::setGeometryCount(*geometry, capacity_, next.drawable ? int(data.bars.size()) * 6 : 0);
     auto* out = geometry->vertexDataAsColoredPoint2D();
-    const auto snap = candle_pixels::axisSnap(frame_.raster);
-    const double bottom = frame_.surfaceBounds.top() + height;
-    if (count) for (const auto& bar : bars_) {
-        if (!usable(bar)) continue;
-        const auto left = frame_.mapping.timeToScreenX(bar.timeStartMs);
-        const auto right = frame_.mapping.timeToScreenX(bar.timeStartMs + frame_.mapping.appendMs);
-        const auto x = candle_pixels::body(left, right, 0, 0, frame_.surfaceDpr,
-                                          snap.x, true, style_.fraction, style_.maxBodyPx).x;
-        const double h = bar.volume / maximum * height * style_.bandPercent / 100.0;
-        quad(out, QRectF(x.lo, bottom - h, x.hi - x.lo, h),
-             bar.close >= bar.open ? style_.up : style_.down, style_.opacity);
+    const double height = f.surfaceBounds.height();
+    const double bottom = f.surfaceBounds.top() + height;
+    if (next.drawable) for (const auto& bar : data.bars) {
+        const auto left = m.timeToScreenX(bar.start);
+        const auto right = m.timeToScreenX(bar.start + m.appendMs);
+        const auto x = candle_pixels::body(left, right, 0, 0, f.surfaceDpr,
+                                          next.snap, true, style.fraction, style.maxBodyPx).x;
+        const double h = bar.volume / data.maximum * height * style.bandPercent / 100.0;
+        quad(out, QRectF(x.lo, bottom - h, x.hi - x.lo, h), bar.up ? style.up : style.down, style.opacity);
     }
     node_->markDirty(QSGNode::DirtyGeometry);
 }

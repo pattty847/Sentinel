@@ -7,7 +7,11 @@ GPU-batched candlestick overlay over server candles and covered interior gaps.
 #include "chart/core/FootprintLod.hpp"
 #include "CandlePixelGeometry.hpp"
 #include "PremultipliedColor.hpp"
+#include "PaneRenderSource.hpp"
+#include "chart/feeds/VolumeFeed.hpp"
 #include "chart/layers/VolumeBarLayer.hpp"
+#include "chart/shell/IChartCameraSource.hpp"
+#include "chart/shell/ChartViewQml.hpp"
 #include <QQuickWindow>
 #include "../chart/core/CandleInterval.hpp"
 #include "../datasources/CandleSeriesBuffer.hpp"
@@ -21,11 +25,28 @@ GPU-batched candlestick overlay over server candles and covered interior gaps.
 #include <cmath>
 
 
+// Each window keeps its own root link. Only render sync follows the layer
+// pointer, after the chart has submitted the camera for this frame.
+struct chart::VolumeLink {
+    std::shared_ptr<PaneRenderSource> panes;
+    std::shared_ptr<VolumeState> state;
+    MappingFrameContext standalone;
+    VolumeBarLayer* layer = nullptr;
+
+    void sync() const {
+        if (!layer) return;
+        const auto& submitted = panes ? panes->mapping : standalone;
+        auto frame = paneFrame(submitted, submitted.surfaceBounds);
+        frame.context.mapping.drawRect = submitted.mapping.drawRect;
+        layer->render(frame);
+    }
+};
+
 namespace {
 
 class CandleOverlayNode final : public QSGNode {
 public:
-    explicit CandleOverlayNode(bool volumeOnly) {
+    explicit CandleOverlayNode(const std::shared_ptr<chart::VolumeLink>& link) : volumeLink(link) {
         wickNode = new QSGGeometryNode();
         bodyNode = new QSGGeometryNode();
 
@@ -49,12 +70,17 @@ public:
 
         appendChildNode(wickNode);
         appendChildNode(bodyNode);
-        if (volumeOnly) {
-            volume = std::make_unique<chart::VolumeBarLayer>();
+        if (link) {
+            volume = std::make_unique<chart::VolumeBarLayer>(link->state);
             appendChildNode(volume->createContainer());
+            link->layer = volume.get();
         }
     }
+    ~CandleOverlayNode() override {
+        if (volumeLink && volumeLink->layer == volume.get()) volumeLink->layer = nullptr;
+    }
 
+    std::shared_ptr<chart::VolumeLink> volumeLink;
     std::unique_ptr<chart::VolumeBarLayer> volume;
     QSGGeometryNode* wickNode = nullptr;
     QSGGeometryNode* bodyNode = nullptr;
@@ -68,7 +94,6 @@ public:
     uint64_t footprintRevision = 0;
     double surfaceDpr = 0;
     void setCounts(int wickCount, int bodyCount) {
-        if (volume && wickCount == 0 && bodyCount == 0) volume->clear();
         candle_pixels::setGeometryCount(*wickGeometry, wickCapacity, wickCount);
         candle_pixels::setGeometryCount(*bodyGeometry, bodyCapacity, bodyCount);
     }
@@ -190,11 +215,58 @@ bool mappingChanged(const TimeAxisMapping& a, const TimeAxisMapping& b) {
 
 CandlestickOverlayItem::CandlestickOverlayItem(QQuickItem* parent) : CandlestickOverlayItem(parent, false) {}
 CandlestickOverlayItem::CandlestickOverlayItem(QQuickItem* parent, bool volumeOnly)
-    : QQuickItem(parent), m_volumeOnly(volumeOnly) {
+    : QQuickItem(parent) {
     setFlag(ItemHasContents, true);
     setZ(chart::depth(volumeOnly ? chart::ChartDepth::Volume : chart::ChartDepth::Candles));
+    if (volumeOnly) bindVolume(window(), nullptr);
 }
-CandlestickOverlayItem::~CandlestickOverlayItem() = default;
+CandlestickOverlayItem::~CandlestickOverlayItem() {
+    disconnect(m_volumeSync);
+    if (m_volumeFeed) m_volumeFeed->withdraw();
+}
+
+void CandlestickOverlayItem::bindVolume(QQuickWindow* window, std::shared_ptr<PaneRenderSource> panes) {
+    disconnect(m_volumeSync);
+    if (m_volumeFeed) m_volumeFeed->withdraw();
+    auto link = std::make_shared<chart::VolumeLink>();
+    link->panes = std::move(panes);
+    link->state = link->panes ? link->panes->volume : std::make_shared<chart::VolumeState>();
+    m_volumeFeed = std::make_unique<chart::VolumeFeed>(*link->state);
+    m_volumeLink = link;
+    if (window) m_volumeSync = connect(window, &QQuickWindow::afterSynchronizing, window,
+                                       [link] { link->sync(); }, Qt::DirectConnection);
+}
+
+void CandlestickOverlayItem::itemChange(ItemChange change, const ItemChangeData& value) {
+    QQuickItem::itemChange(change, value);
+    if (!m_volumeLink) return;
+    if (change == ItemSceneChange) bindVolume(value.window, m_volumeLink->panes);
+    if (change == ItemSceneChange || change == ItemVisibleHasChanged || change == ItemDevicePixelRatioHasChanged)
+        markGeometryDirty();
+}
+
+void CandlestickOverlayItem::updatePolish() {
+    QQuickItem::updatePolish();
+    if (!m_volumeLink) return;
+    if (!m_mappingProvider || !window() || !isVisible() || width() <= 0 || height() <= 0 ||
+        (m_volumeChartSymbol && *m_volumeChartSymbol != m_symbol)) {
+        m_volumeFeed->withdraw();
+        return;
+    }
+    m_volumeLink->state->style = {m_upColor, m_downColor, m_bodyFraction, double(m_maxBodyPx),
+                                 m_volumeBandPercent, m_volumeOpacity};
+    // currentFrameContext() on a chart still describes the previous sync.
+    // Use the same camera as the next frame, including a drag or glide.
+    TimeAxisMapping mapping;
+    auto* camera = dynamic_cast<chart::IChartCameraSource*>(m_mappingProvider);
+    if (camera && m_volumeLink->panes) {
+        mapping = chart_raster::toMapping(camera->rasterCameraNow());
+    } else {
+        m_volumeLink->standalone = m_mappingProvider->currentFrameContext();
+        mapping = m_volumeLink->standalone.mapping;
+    }
+    m_volumeFeed->publish(m_candleBuffer, m_symbol, m_timeframeMs, mapping);
+}
 
 QObject* CandlestickOverlayItem::candleBuffer() const {
     return static_cast<QObject*>(m_candleBuffer.data());
@@ -211,7 +283,7 @@ void CandlestickOverlayItem::setCandleBuffer(QObject* buffer) {
     disconnectCandleSignals();
     m_candleBuffer = qobject_cast<CandleSeriesBuffer*>(buffer);
     connectCandleSignals();
-    markGeometryDirty();
+    invalidateSelection();
     emit candleBufferChanged();
 }
 
@@ -220,6 +292,7 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
         return;
     }
     disconnect(m_mappingDestroyConn);
+    disconnect(m_mappingAnchorConn);
     disconnect(m_footprintConn);
     if (m_mappingViewportConn) {
         disconnect(m_mappingViewportConn);
@@ -232,26 +305,38 @@ void CandlestickOverlayItem::setMappingProvider(QObject* provider) {
     }
     m_mappingProviderObject = provider;
     m_mappingProvider = qobject_cast<ITimeAxisMappingProvider*>(provider);
+    if (m_volumeLink) {
+        disconnect(m_volumeSymbolConn);
+        m_volumeChartSymbol.reset();
+        bindVolume(window(), m_mappingProvider ? m_mappingProvider->paneRenderSource() : nullptr);
+    }
     if (m_mappingProviderObject) {
         m_mappingDestroyConn = connect(provider, &QObject::destroyed, this,
                                        [this] { setMappingProvider(nullptr); });
-        auto* mapping = qobject_cast<ITimeAxisMappingProvider*>(provider);
-        auto* view = mapping ? mapping->viewNotifications() : nullptr;
-        if (mapping && mapping->footprintNotifications())
-            m_footprintConn = connect(mapping->footprintNotifications(), SIGNAL(layerVisibilityChanged()),
+        if (!m_volumeLink && m_mappingProvider && m_mappingProvider->footprintNotifications())
+            m_footprintConn = connect(m_mappingProvider->footprintNotifications(), SIGNAL(layerVisibilityChanged()),
                                       this, SLOT(onPanVisualOffsetChanged()));
-        m_mappingViewportConn = QObject::connect(view,
-                                                 SIGNAL(viewportChanged()),
-                                                 this,
-                                                 SLOT(update()));
-        m_mappingPanConn = QObject::connect(view,
-                                            SIGNAL(panVisualOffsetChanged()),
-                                            this,
-                                            SLOT(onPanVisualOffsetChanged()));
-        m_mappingTimeframeConn = QObject::connect(view,
-                                                  SIGNAL(timeframeChanged()),
-                                                  this,
-                                                  SLOT(update()));
+        if (auto* view = m_mappingProvider ? m_mappingProvider->viewNotifications() : nullptr) {
+            auto* model = qobject_cast<chart::ChartViewQml*>(view);
+            auto* state = model ? model->getViewState() : nullptr;
+            if (state)
+                m_mappingAnchorConn = connect(state, &GridViewState::rasterAnchorXChanged, this,
+                                              m_volumeLink ? &QQuickItem::polish : &QQuickItem::update);
+            if (m_volumeLink && state) {
+                auto* controller = &model->controller();
+                // A mapping-only provider may have no symbol. Once selected,
+                // even clearing that selection must withdraw the previous bars.
+                if (!controller->session().symbol.isEmpty()) m_volumeChartSymbol = controller->session().symbol;
+                m_volumeSymbolConn = connect(controller, &chart::ChartViewController::symbolChanged, this, [this, controller] {
+                    m_volumeChartSymbol = controller->session().symbol;
+                    invalidateSelection();
+                });
+            }
+            const auto refresh = m_volumeLink ? SLOT(onPanVisualOffsetChanged()) : SLOT(update());
+            m_mappingViewportConn = connect(view, SIGNAL(viewportChanged()), this, refresh);
+            m_mappingPanConn = connect(view, SIGNAL(panVisualOffsetChanged()), this, SLOT(onPanVisualOffsetChanged()));
+            m_mappingTimeframeConn = connect(view, SIGNAL(timeframeChanged()), this, refresh);
+        }
     }
     markGeometryDirty();
     emit mappingProviderChanged();
@@ -263,7 +348,7 @@ void CandlestickOverlayItem::setSymbol(const QString& symbol) {
     }
     sLog_Render("Candle overlay symbol: " << m_symbol << "->" << symbol << " tfMs=" << m_timeframeMs);
     m_symbol = symbol;
-    markGeometryDirty();
+    invalidateSelection();
     emit symbolChanged();
 }
 
@@ -273,7 +358,7 @@ void CandlestickOverlayItem::setTimeframeMs(qint64 ms) {
     }
     sLog_Render("Candle overlay timeframe: tfMs=" << m_timeframeMs << "->" << ms << " symbol=" << m_symbol);
     m_timeframeMs = ms;
-    markGeometryDirty();
+    invalidateSelection();
     emit timeframeMsChanged();
 }
 
@@ -340,6 +425,12 @@ void CandlestickOverlayItem::connectCandleSignals() {
     if (!m_candleBuffer) {
         return;
     }
+    if (m_volumeFeed) {
+        m_bufferDestroyConn = connect(m_candleBuffer, &QObject::destroyed, this, [this] {
+            invalidateSelection();
+            emit candleBufferChanged();
+        });
+    }
     m_candleDirtyConn = connect(m_candleBuffer, &CandleSeriesBuffer::candlesDirty,
                                 this,
                                 [this](const QString& symbol,
@@ -350,6 +441,12 @@ void CandlestickOverlayItem::connectCandleSignals() {
                                         return;
                                     }
                                     if (!m_mappingProvider) {
+                                        return;
+                                    }
+                                    if (m_volumeFeed) {
+                                        if (m_candleBuffer && m_volumeFeed->markDirty(*m_candleBuffer, symbol,
+                                                                                     dirtyStartMs, dirtyEndMs))
+                                            markGeometryDirty();
                                         return;
                                     }
                                     const MappingFrameContext frame = m_mappingProvider->currentFrameContext();
@@ -366,6 +463,7 @@ void CandlestickOverlayItem::connectCandleSignals() {
 }
 
 void CandlestickOverlayItem::disconnectCandleSignals() {
+    disconnect(m_bufferDestroyConn);
     if (m_candleDirtyConn) {
         disconnect(m_candleDirtyConn);
     }
@@ -378,8 +476,14 @@ void CandlestickOverlayItem::geometryChange(const QRectF& newGeometry, const QRe
     }
 }
 
+void CandlestickOverlayItem::invalidateSelection() {
+    if (m_volumeFeed) m_volumeFeed->withdraw();
+    markGeometryDirty();
+}
+
 void CandlestickOverlayItem::markGeometryDirty() {
     m_geometryDirty = true;
+    if (m_volumeFeed) polish();
     update();
 }
 
@@ -389,9 +493,11 @@ void CandlestickOverlayItem::onPanVisualOffsetChanged() {
 
 QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     auto* root = static_cast<CandleOverlayNode*>(oldNode);
+    if (root && root->volumeLink != m_volumeLink) { delete root; root = nullptr; }
     if (!root) {
-        root = new CandleOverlayNode(m_volumeOnly);
+        root = new CandleOverlayNode(m_volumeLink);
     }
+    if (m_volumeLink) return root;
 
     if (!m_mappingProvider || m_timeframeMs <= 0) {
         m_geometryDirty = true;
@@ -518,7 +624,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     const int baseVisibleCount = static_cast<int>(filtered.size());
     const int64_t tfMs = static_cast<int64_t>(std::llround(mapping.appendMs));
     const int maxColumns = std::max(0, mapping.gridWidth);
-    const bool synthesize = !m_volumeOnly && cadenceMatches && tfMs > 0 && maxColumns > 0 &&
+    const bool synthesize = cadenceMatches && tfMs > 0 && maxColumns > 0 &&
                             chart::synthesizesQuietBars(m_timeframeMs) && !instrument::candlesOnly(m_symbol);
     static const CandleCoverage kNoCoverage;
     const CandleCoverage* coveragePtr = m_candleBuffer ? m_candleBuffer->coverage(m_symbol, m_timeframeMs) : nullptr;
@@ -528,7 +634,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     }
     const double dpr = frame.surfaceDpr > 0 && std::isfinite(frame.surfaceDpr) ? frame.surfaceDpr : 1.0;
     const auto& sourceBars = synthesize ? m_continuousCandles : filtered;
-    const bool aggregate = !explicitEnds && !m_volumeOnly && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
+    const bool aggregate = !explicitEnds && m_candleStyle != 2 && mapping.cellW * dpr < 1.0;
     if (aggregate) candle_pixels::aggregateColumns(sourceBars, mapping, dpr, m_pixelCandles);
     const auto& drawBars = aggregate ? m_pixelCandles : sourceBars;
     const int visibleCount = static_cast<int>(drawBars.size());
@@ -588,12 +694,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         root->setCounts(0, 0);
         root->wickNode->markDirty(QSGNode::DirtyGeometry);
         root->bodyNode->markDirty(QSGNode::DirtyGeometry);
-        return root;
-    }
-
-    if (root->volume) {
-        root->volume->capture(frame, filtered, {m_upColor, m_downColor, m_bodyFraction,
-                              double(m_maxBodyPx), m_volumeBandPercent, m_volumeOpacity});
         return root;
     }
 
