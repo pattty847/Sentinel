@@ -4369,10 +4369,12 @@ TEST_F(ChartControls, FootprintRowLockExplainsWhyHiddenRowsCannotBeCaptured) {
 
 TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectAStaleMenu) {
     const chart::FootprintStep step{1, 8};
+    controls->setRenderer(nullptr);
     for (const auto& symbol : {"BTC-USD", "ETH-USD"})
         for (int tf : {1000, 60000}) ASSERT_TRUE(t.store.saveFootprintRows("main", symbol, tf, step));
     chart->layers()->setFootprintEnabled(false);
     chart->view()->setTimeframe(1000);
+    controls->setRenderer(chart.get());
     auto* menu = header->footprintMenu();
     auto* lock = menuAction(menu, "footprintMenuLockRows");
     const auto port = chart->agentPort();
@@ -4409,6 +4411,19 @@ TEST_F(ChartControls, FootprintRowSwitchesKeepTheSameStepIndependentAndRejectASt
     EXPECT_TRUE(port.applyFootprintPatch(*model, {{"footprintRowMode", "auto"}}).isEmpty());
     EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", 1000).units);
     EXPECT_EQ(t.store.loadFootprintRows("main", "ETH-USD", 1000), step);
+    constexpr chart::FootprintStep large{9007199254740993LL, 1};
+    ASSERT_TRUE(t.store.saveFootprintRows("main", "BTC-USD", 100, large));
+    chart->view()->setTimeframe(100);
+    chart->layers()->setFootprintEnabled(true);
+    emit menu->aboutToShow();
+    ASSERT_TRUE(lock->isChecked() && lock->isEnabled());
+    EXPECT_EQ(port.footprintRows().rows.issue, chart::FootprintRowIssue::Unsupported);
+    EXPECT_TRUE(lock->text().contains(QString::number(large.units)));
+    EXPECT_EQ(port.footprintSettings()["footprintRowStep"].toInteger(), large.units);
+    lock->trigger();
+    EXPECT_FALSE(port.footprintRows().rows.fixed);
+    EXPECT_FALSE(t.store.loadFootprintRows("main", "BTC-USD", 100).units);
+    EXPECT_FALSE(port.applyFootprintPatch(*model, {{"footprintRowMode", "fixed"}}).isEmpty());
 }
 
 TEST(FootprintKnobs, ExactScopedPriceSurvivesRestartWithoutChangingManualOrNamedLayouts) {
@@ -6068,6 +6083,23 @@ TEST(FootprintFlowFeed, EarlyNewSymbolHistorySurvivesSelectionAndHiddenLod) {
     EXPECT_EQ(layer.presentation().coverage.barCount, 0);
     feed.publishRows(); ASSERT_TRUE(layer.mailbox().take(current)); EXPECT_FALSE(current->valid);
 }
+#include "models/PriceUnits.hpp"
+TEST_F(ChartControls, FootprintRowLabelUsesTheSymbolsDisplayUnitWhileTheApiKeepsTheRawPrice) {
+    const auto symbol = QStringLiteral("ROWTEST-USD");
+    PriceUnits::instance().observe(symbol, .00000504);
+    ASSERT_TRUE(t.store.saveFootprintRows("main", symbol, 1000, {1, 100000000}));
+    chart->view()->setTimeframe(1000);
+    chart->setActiveSymbol(symbol);
+    auto *menu = header->footprintMenu();
+    emit menu->aboutToShow();
+    auto *lock = menuAction(menu, "footprintMenuLockRows");
+    ASSERT_TRUE(lock && lock->isChecked());
+    EXPECT_TRUE(lock->text().contains("0.01 x1M"));
+    EXPECT_EQ(chart->agentPort().footprintSettings()["footprintRowStep"], 1e-8);
+}
+
+#include "mainwindow/AgentApiFacade.hpp"
+#include "mainwindow/SymbolSwitchController.hpp"
 TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPause) {
     struct FootprintChart final : UnifiedGridRenderer {
         std::unique_ptr<QSGNode> root;
@@ -6112,11 +6144,35 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     const auto version = renderer.getViewState()->getViewportVersion();
     const auto before = renderer.currentFrameContext().raster;
     const auto lock = QJsonObject{{"footprintRowMode", "fixed"}};
-    const auto unlock = QJsonObject{{"footprintRowMode", "auto"}};
+    SymbolSwitchController symbols{SymbolSwitchController::Sink{}};
+    QString active = "BTC-USD";
+    AgentApiFacade::Context context;
+    context.renderer = [&] { return &renderer; };
+    context.currentSymbol = [&] { return active; };
+    context.connected = context.serverConfigReady = [] { return false; };
+    context.symbolSwitch = [&] { return &symbols; };
+    context.heatmapSettings = [&] { return &model; };
+    context.heatmapDock = [] { return nullptr; };
+    context.candlesEnabled = [] { return std::optional<bool>{}; };
+    context.setLayerEnabled = [&](const QString& key, bool enabled) {
+        EXPECT_NE(key, "footprintRowMode");
+        renderer.layers()->setLayerEnabled(key.toStdString(), enabled);
+    };
+    AgentApiFacade api(std::move(context));
+    const auto post = [&](const char* body) {
+        const auto request = AgentApi::validateControl({"POST", "/api/v1/layers", {}, body}, std::nullopt);
+        EXPECT_EQ(request.status, 200);
+        return api.agentApiApplyControl("layers", request.body);
+    };
+    active = "ETH-USD"; // the selected symbol and rendered chart disagree during a switch
+    EXPECT_EQ(post(R"({"footprintRowMode":"fixed","footprint":false,"footprintNumbers":false})").status, 422);
+    EXPECT_TRUE(renderer.layers()->footprintEnabled());
+    active = "BTC-USD";
     EXPECT_FALSE(port.applyFootprintPatch(model, {{"footprintRowMode", "fixed"}, {"footprintNumbers", 0}}).isEmpty());
     EXPECT_FALSE(port.footprintRows().rows.fixed);
     EXPECT_EQ(t.store.loadFootprintRows("main", "BTC-USD", 1000), chart::FootprintStep{});
     EXPECT_TRUE(t.reload().footprintNumbers);
+    EXPECT_EQ(post(R"({"footprintNumbers":true})").status, 200);
     header.openMenu("footprint", nullptr);
     auto* menu = header.footprintMenu();
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
@@ -6158,14 +6214,32 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     EXPECT_TRUE(action->isChecked() && action->isEnabled());
     EXPECT_TRUE(action->text().contains("Unlock"));
     EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
-    EXPECT_TRUE(port.applyFootprintPatch(model, lock).isEmpty()) << "repeated fixed cannot recapture";
-    EXPECT_TRUE(port.applyFootprintPatch(model, unlock).isEmpty());
+    const auto held = post(R"({"footprintRowMode":"fixed"})");
+    ASSERT_EQ(held.status, 200) << "repeated fixed cannot recapture";
+    EXPECT_EQ(held.data["layers"].toObject().value("footprintRowStep"), 5);
+    const auto released = post(R"({"footprintRowMode":"auto"})");
+    ASSERT_EQ(released.status, 200);
+    EXPECT_EQ(released.data["layers"].toObject().value("footprintRowMode"), "auto");
     EXPECT_FALSE(port.footprintRows().rows.fixed);
     ASSERT_TRUE(QTest::qWaitFor([&] { renderer.sync(); return port.footprintRows().rows.canLock(); }, kHangMs));
     EXPECT_FALSE(port.applyFootprintPatch(model, lock, &shown).isEmpty()) << "the old command is stale";
-    EXPECT_TRUE(port.applyFootprintPatch(model, {{"footprintRowMode", "fixed"}, {"footprintNumbers", false}}).isEmpty());
+    EXPECT_EQ(post(R"({"footprintRowMode":"fixed","footprintNumbers":false})").status, 200);
     EXPECT_FALSE(t.reload().footprintNumbers);
+    EXPECT_FALSE(renderer.layers()->footprintNumbers());
+    EXPECT_EQ(api.agentApiStateSnapshot().footprintSettings["footprintRowMode"], "fixed");
     EXPECT_EQ(t.store.loadFootprintRows("main", "BTC-USD", 1000), (chart::FootprintStep{2, 1}));
+    // A saved lock remains releasable by itself on a candles-only instrument.
+    active = "EQ:AAPL";
+    ASSERT_TRUE(t.store.saveFootprintRows("main", active, 14400000, {1, 4}));
+    renderer.layers()->setFootprintEnabled(false);
+    renderer.setActiveSymbol(active);
+    renderer.view()->setTimeframe(14400000);
+    ASSERT_TRUE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(post(R"({"footprintRowMode":"auto","footprint":true})").status, 422);
+    EXPECT_TRUE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(post(R"({"footprintRowMode":"auto"})").status, 200);
+    EXPECT_FALSE(port.footprintRows().rows.fixed);
+    EXPECT_EQ(post(R"({"footprintRowMode":"fixed"})").status, 422);
 }
 TEST(FootprintFlowFeed, RebinsCachedRowsWhenTheNativeGridTickSourceOrTimeframeChanges) {
     chart::FootprintCellsLayer layer;

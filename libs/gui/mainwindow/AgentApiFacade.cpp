@@ -426,8 +426,13 @@ AgentApi::ControlApply AgentApiFacade::agentApiApplyControl(const QString& kind,
         out = chartAgentPort().applyViewport(body);
         if (out.status != 200) return out;
     } else if (kind == "layers") {
-        const auto error = chartAgentPort().applyFootprintPatch(*m_context.heatmapSettings(), body.layers);
-        if (!error.isEmpty()) { out.status = 422; out.code = "invalid_settings"; out.message = error; return out; }
+        const auto patch = ChartAgentPort::footprintPatch(body.layers);
+        if (!patch.isEmpty()) {
+            const bool stale = patch.contains("footprintRowMode") && chartAgentPort().footprintRows().symbol != m_context.currentSymbol();
+            const auto error = stale ? QStringLiteral("Footprint selection changed")
+                                     : chartAgentPort().applyFootprintPatch(*m_context.heatmapSettings(), patch);
+            if (!error.isEmpty()) { out.status = 422; out.code = "invalid_settings"; out.message = error; return out; }
+        }
         auto* header = m_context.heatmapDock() ? m_context.heatmapDock()->header() : nullptr;
         chartAgentPort().applyTpoLook(body.layers);
         chartAgentPort().applyProfileLook(body.layers);

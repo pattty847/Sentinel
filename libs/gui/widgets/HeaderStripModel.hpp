@@ -198,7 +198,7 @@ public:
     QString palettePreset() const { return m_palette; }
     void setPalettePreset(const QString &preset);
     void setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle, double dustNotional, bool numbers);
-    void setFootprintRows(bool locked, double step, const QString &reason);
+    void setFootprintRows(bool locked, const QString &price, const QString &reason);
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
 

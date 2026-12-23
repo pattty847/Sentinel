@@ -125,10 +125,9 @@ void ChartAgentPort::bindFootprintRows(heatmap::HeatmapSettingsModel* model) con
 chart::FootprintSelection ChartAgentPort::footprintRows() const {
     return flow_ ? flow_->rowSelection() : chart::FootprintSelection{};
 }
-QString ChartAgentPort::applyFootprintPatch(heatmap::HeatmapSettingsModel& model, const QJsonObject& layers,
+QString ChartAgentPort::applyFootprintPatch(heatmap::HeatmapSettingsModel& model, QJsonObject patch,
                                            const chart::FootprintSelection* shown) const {
-    const auto patch = footprintPatch(layers);
-    const auto mode = layers.value("footprintRowMode");
+    const auto mode = patch.take("footprintRowMode");
     if (mode.isUndefined()) return patch.isEmpty() ? QString{} : model.apply(patch);
     if (mode != "fixed" && mode != "auto") return QStringLiteral("Invalid Footprint row mode");
     const auto current = footprintRows();
@@ -147,9 +146,12 @@ QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};
     const auto selection = footprintRows();
     const auto& rows = selection.rows;
+    QJsonValue price(QJsonValue::Null);
+    if (rows.step.units)
+        price = rows.step.scale == 1 ? QJsonValue(qint64(rows.step.units)) : QJsonValue(rows.step.price());
     return {{"flowFooter", layers_->flowFooter()}, {"cvdStripPx", layers_->cvdStripPx()}, {"cvdReset", layers_->cvdReset()}, {"cvdStyle", layers_->cvdStyle()}, {"cvdFillAnchor", layers_->cvdFillAnchor()},
             {"footprintRowMode", rows.fixed ? "fixed" : "auto"},
-            {"footprintRowStep", rows.step.units ? QJsonValue(rows.step.price()) : QJsonValue(QJsonValue::Null)},
+            {"footprintRowStep", price},
             {"footprintRowReason", selection.reason()},
             {"footprintFill", layers_->footprintFill()}, {"footprintIntensity", layers_->footprintIntensity()},
             {"footprintDustNotional", layers_->footprintDustNotional()}, {"footprintCandle", layers_->footprintCandle()}, {"footprintNumbers", layers_->footprintNumbers()}};
@@ -184,6 +186,7 @@ QJsonObject ChartAgentPort::tpoLook() const {
 QJsonObject ChartAgentPort::footprintPatch(const QJsonObject& patch) {
     QJsonObject out;
     for (auto it = patch.begin(); it != patch.end(); ++it)
-        if (AgentApi::isLayerKey(it.key(), AgentApi::LayerKeyKind::Setting)) out[it.key()] = it.value();
+        if (it.key() == "footprintRowMode" || AgentApi::isLayerKey(it.key(), AgentApi::LayerKeyKind::Setting))
+            out[it.key()] = it.value();
     return out;
 }

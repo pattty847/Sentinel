@@ -470,14 +470,13 @@ void HeaderStripModel::setFootprintOptions(const QString &fill, const QString &i
     emit optionsChanged();
 }
 
-void HeaderStripModel::setFootprintRows(bool locked, double step, const QString &reason) {
-    const auto price = QLocale::c().toString(step, 'g', QLocale::FloatingPointShortest);
+void HeaderStripModel::setFootprintRows(bool locked, const QString &price, const QString &reason) {
     QString label = QStringLiteral("Lock footprint rows");
-    if (step > 0) label += QStringLiteral(" (%1)").arg(price);
+    if (!price.isEmpty()) label += QStringLiteral(" (%1)").arg(price);
     if (!reason.isEmpty()) label += QStringLiteral(" — ") + reason;
     m_footprintRowsAction->setText(label);
     m_footprintRowsAction->setChecked(locked);
-    m_footprintRowsAction->setEnabled(m_chartAttached && (locked || (step > 0 && reason.isEmpty())));
+    m_footprintRowsAction->setEnabled(m_chartAttached && (locked || (!price.isEmpty() && reason.isEmpty())));
     const auto tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) +
         (reason.isEmpty() ? QString{} : QStringLiteral(". ") + reason) : QString{};
     if (m_lockedRowsTip == tip) return;

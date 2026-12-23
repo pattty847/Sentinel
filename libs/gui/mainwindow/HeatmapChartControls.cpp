@@ -14,6 +14,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QJsonArray>
+#include <QLocale>
 #include <QMenu>
 #include <QTimer>
 #include <algorithm>
@@ -234,7 +235,15 @@ void HeatmapChartControls::syncFootprintRows(bool opening) {
     if (!m_header || (!opening && m_header->footprintMenu()->isVisible())) return;
     const auto current = m_renderer ? m_renderer->agentPort().footprintRows() : chart::FootprintSelection{};
     if (opening) m_menuRows = current;
-    m_header->setFootprintRows(current.rows.fixed, current.rows.step.price(), current.reason());
+    const auto step = current.rows.step;
+    QString price;
+    if (step.units) {
+        const auto unit = PriceUnits::instance().unitFor(current.symbol);
+        if (unit.scaled()) price = chartheader::tickText(step.units, double(step.scale), unit);
+        else if (step.scale == 1) price = QString::number(step.units);
+        else price = QLocale::c().toString(step.price(), 'f', QLocale::FloatingPointShortest);
+    }
+    m_header->setFootprintRows(current.rows.fixed, price, current.reason());
 }
 
 void HeatmapChartControls::setHeader(HeaderStripModel *header) {

@@ -276,8 +276,8 @@ appear in `heatmap/state.settings`.
 | `footprintRowMode` | `auto` (default) or `fixed`. Saves or releases the current Footprint increment for this chart, symbol and candle timeframe. |
 
 To lock rows, first enable Footprint and wait for visible rows. In `GET /api/v1/state`
-and the layers response, `layers.footprintRowStep` gives the price increment as a number
-or `null` when Auto has no uniform, buildable increment. `layers.footprintRowReason`
+and the layers response, `layers.footprintRowStep` gives the raw price increment before
+any display multiplier, or `null` when Auto has no uniform, buildable increment. `layers.footprintRowReason`
 is empty when the rows are available. Otherwise it explains what prevents capture or
 display. These two fields are read-only.
 

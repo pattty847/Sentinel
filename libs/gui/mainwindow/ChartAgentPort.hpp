@@ -27,7 +27,7 @@ public:
     QJsonObject footprintSettings() const;
     void bindFootprintRows(heatmap::HeatmapSettingsModel*) const;
     chart::FootprintSelection footprintRows() const;
-    QString applyFootprintPatch(heatmap::HeatmapSettingsModel&, const QJsonObject& layers,
+    QString applyFootprintPatch(heatmap::HeatmapSettingsModel&, QJsonObject patch,
                                 const chart::FootprintSelection* shown = nullptr) const;
     static QJsonObject footprintPatch(const QJsonObject&);
     void applyFootprintSettings(const QJsonObject&) const;
