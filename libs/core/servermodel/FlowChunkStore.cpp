@@ -278,6 +278,7 @@ struct FlowChunkStore::Admission {
     std::map<int64_t, SourceCheck> scanned;
     std::set<int64_t> dirty, upgraded;
     fill::Inventory inventory;
+    std::chrono::steady_clock::time_point nextScanWarning{};
 };
 FlowChunkStore::FlowChunkStore(FlowStore &sources, Options options) : sources_(sources), options_(std::move(options)) {
     const auto &o = sources.options();
@@ -458,8 +459,17 @@ void FlowChunkStore::initializeInstrument(const std::string &id, const FlowStore
     admission::State restored;
     restored.catalog = cache.state ? cache.state->catalog : std::make_shared<fill::Index>(symbol);
     for (const auto& [hour, saved] : cache.saved) restored.hours.emplace(hour, saved.evidence);
-    restored.resolve(symbol);
     std::set<int64_t> stale;
+    auto checked = restored.duplicateTargets();
+    for (auto& [hour, proof] : checked) {
+        const auto& saved = cache.saved.at(hour).plan.duplicates;
+        if (proof.sources == saved.sources) proof.differences = saved.differences;
+        else {
+            stale.insert(hour / DayMs * DayMs);
+            for (const auto& [source, _] : proof.sources) stale.insert(source / DayMs * DayMs);
+        }
+    }
+    restored.resolve(symbol, std::move(checked));
     for (const auto& [hour, saved] : cache.saved) {
         auto& plan = restored.plans.at(hour);
         if (saved.plan.fillRejected && saved.plan.payload == plan.payload) {
@@ -505,7 +515,7 @@ void FlowChunkStore::publish(const std::string &id, const chunks::DayFile &file,
         if (expectedRevision) {
             // A replacement file is only a stat refresh when the admitted
             // source identities still agree. The worker owns revalidation.
-            if (d.admissionChanged || d.invalid) return;
+            if (d.admissionChanged || d.held || d.invalid) return;
             for (int h = 0; h < 24; ++h) if (file.sections[h].sealed != bool(d.hours & (1u << h)) ||
                     file.sections[h].sourcePrefix != d.entries[h].identity) {
                 d.invalid = true;
@@ -654,6 +664,17 @@ struct HourScan {
     std::vector<flow::Trade> excluded;
     bool sealed = false;
 };
+struct LateCopies {
+    std::vector<admission::Observation> copies;
+    int64_t compared = -1;
+    std::vector<admission::Conflict> differences;
+};
+void compareCopies(const admission::Observation& original, const admission::Observation& copy,
+                   std::vector<admission::Conflict>& differences) {
+    if (original == copy) return;
+    differences.push_back({original.fields.id, original.fields.ms / Minute * Minute,
+                           copy.fields.ms / Minute * Minute, admission::Difference::Duplicate});
+}
 
 HourScan scan(FlowStore& sources, const std::string& symbol, int64_t hour, const FlowStoreGridValues& grid,
               const roller::JournalReader& catalog, const admission::State& state, std::stop_token stop,
@@ -944,6 +965,21 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
         revalidate = instrument.integrity != archive.integrity;
     }
     const auto window = std::max<int64_t>(Minute, options_.rules.sealWindowMs);
+    std::optional<admission::Collector> preceding;
+    int64_t precedingHour = -1;
+    std::map<int64_t, LateCopies> late;
+    const auto sameCatalogInputs = [&](const admission::Evidence& e, const admission::Plan& plan) {
+        const auto changed = [&](const auto& range) {
+            const auto [lo, hi] = range;
+            const auto pins = state->catalog->dependencies(lo, hi);
+            std::vector<fill::Pin> used;
+            for (const auto& pin : plan.pins)
+                if (pin.a <= hi && pin.b >= lo) used.push_back(pin);
+            return used != pins;
+        };
+        return !(e.first && changed(std::pair{e.first->id, e.last->id})) &&
+               !(e.lateRange && changed(*e.lateRange));
+    };
     if (archive.catalog) for (auto day : archive.days) {
         check(stop);
         Day prior;
@@ -975,8 +1011,9 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
             if (backoff && !existing) continue;
             // A priority refresh during migration must not replay every
             // as-yet unpublished hour. Recheck the exact previous source.
-            if (!existing && cache.state && cache.state->catalog == state->catalog &&
-                previousScans.contains(hour) && cache.state->hours.contains(hour)) {
+            if (!existing && cache.state && previousScans.contains(hour) && cache.state->hours.contains(hour) &&
+                (cache.state->catalog == state->catalog ||
+                 sameCatalogInputs(cache.state->hours.at(hour), cache.state->plans.at(hour)))) {
                 const auto& dep = previousScans.at(hour);
                 try {
                     if (dep.stamp == sources_.archiveStamp(symbol, *archive.catalog, dep.cursor, dep.last, stop) &&
@@ -989,21 +1026,7 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
             }
             if (!existing && !sealReached(hour + Hour + state->sealWindowMs, *archive.catalog, stop)) break;
             bool reuse = existing && !corrupt.contains(day);
-            if (reuse) {
-                const auto& saved = old->second;
-                const auto& e = saved.evidence;
-                // A changed catalog requires comparing the original fields
-                // again only in the accepting or late-observing hour.
-                const auto changed = [&](uint64_t lo, uint64_t hi) {
-                    const auto pins = state->catalog->dependencies(lo, hi);
-                    std::vector<fill::Pin> used;
-                    for (const auto& pin : saved.plan.pins)
-                        if (pin.a <= hi && pin.b >= lo) used.push_back(pin);
-                    return used != pins;
-                };
-                if ((e.first && changed(e.first->id, e.last->id)) ||
-                    (e.lateRange && changed(e.lateRange->first, e.lateRange->second))) reuse = false;
-            }
+            if (reuse) reuse = sameCatalogInputs(old->second.evidence, old->second.plan);
             try {
                 if (reuse && (revalidate || !prior.sources[h] || !prior.sources[h]->boundaryVerified)) {
                     auto& source = prior.sources[h];
@@ -1040,6 +1063,23 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
                 if (!grid) grid = sources_.gridFor(symbol, day, *archive.catalog, stop);
                 auto raw = scan(sources_, symbol, hour, *grid, *archive.catalog, *state, stop, {}, false, false);
                 if (!raw.sealed) continue;
+                if (raw.evidence.uncheckedRange) {
+                    auto& batch = late[hour];
+                    batch.copies = raw.collector.takeLateCopies();
+                    // During cold migration the preceding hour is usually
+                    // still available. Compare it before releasing its tape.
+                    if (preceding) {
+                        batch.compared = precedingHour;
+                        for (const auto& copy : batch.copies)
+                            if (const auto original = preceding->original(copy.fields.id))
+                                compareCopies(*original, copy, batch.differences);
+                    }
+                }
+                preceding.reset();
+                if (raw.collector.accepted().size() <= 500'000) {
+                    preceding.emplace(std::move(raw.collector));
+                    precedingHour = hour;
+                }
                 cache.scanned[hour] = std::move(*raw.source);
                 state->hours[hour] = std::move(raw.evidence);
                 if (options_.afterBoundsHourForTest) options_.afterBoundsHourForTest(symbol, hour);
@@ -1048,12 +1088,66 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
                 check(stop);
                 // buildDay owns the per-hour failure counter and retry policy.
                 if (existing) cache.dirty.insert(day);
-                sLog_Probe("flow.bounds", "instrument=" << id << " hour=" << hour << " error=" << e.what());
+                const auto now = options_.schedulerNow();
+                if (now >= cache.nextScanWarning) {
+                    cache.nextScanWarning = now + std::chrono::minutes(1);
+                    sLog_Warning("Flow bounds scan failed instrument=" << id << " hour=" << hour << " error=" << e.what());
+                }
             }
         }
     }
     check(stop);
-    state->resolve(symbol);
+    preceding.reset();
+    // A seed remembers IDs only. Re-read a sealed source only if neither the
+    // saved comparison nor its exact sparse bounds already prove the fields.
+    const auto probe = [&](int64_t hour) {
+        const auto grid = sources_.gridFor(symbol, hour / DayMs * DayMs, *archive.catalog, stop);
+        auto raw = scan(sources_, symbol, hour, grid, *archive.catalog, *state, stop, {}, false, false);
+        if (!raw.sealed || raw.evidence != state->hours.at(hour))
+            throw InputMoved("flow duplicate source changed");
+        if (options_.afterDuplicateProbeForTest) options_.afterDuplicateProbeForTest(symbol, hour);
+        return std::move(raw.collector);
+    };
+    auto checks = state->duplicateTargets();
+    std::map<int64_t, std::vector<std::pair<int64_t, admission::Observation>>> pending;
+    for (auto& [observer, proof] : checks) {
+        check(stop);
+        const auto& evidence = state->hours.at(observer);
+        const auto old = cache.saved.find(observer);
+        if (old != cache.saved.end() && old->second.evidence == evidence &&
+            old->second.plan.duplicates.sources == proof.sources) {
+            proof.differences = old->second.plan.duplicates.differences;
+            continue;
+        }
+        if (cache.state && cache.state->hours.contains(observer) && cache.state->hours.at(observer) == evidence &&
+            cache.state->plans.at(observer).duplicates.sources == proof.sources) {
+            proof.differences = cache.state->plans.at(observer).duplicates.differences;
+            continue;
+        }
+        auto& batch = late[observer];
+        if (batch.copies.empty()) batch.copies = probe(observer).takeLateCopies();
+        proof.differences = std::move(batch.differences);
+        for (const auto& [source, _] : proof.sources) {
+            if (source == batch.compared) continue;
+            const auto& owner = state->hours.at(source);
+            for (const auto& copy : batch.copies) {
+                if (!owner.contains(copy.fields.id)) continue;
+                if (const auto original = owner.bound(copy.fields.id)) compareCopies(*original, copy, proof.differences);
+                else pending[source].emplace_back(observer, copy);
+            }
+        }
+    }
+    late.clear();
+    for (const auto& [source, records] : pending) {
+        const auto collector = probe(source);
+        for (const auto& [observer, copy] : records) {
+            const auto original = collector.original(copy.fields.id);
+            if (!original) throw InputMoved("accepted flow duplicate unavailable");
+            compareCopies(*original, copy, checks.at(observer).differences);
+        }
+    }
+    for (auto& [_, proof] : checks) std::sort(proof.differences.begin(), proof.differences.end());
+    state->resolve(symbol, std::move(checks));
     for (auto& [hour, plan] : state->plans) {
         const auto old = cache.saved.find(hour);
         if (old != cache.saved.end() && old->second.plan.payload == plan.payload && old->second.plan.fillRejected) {
@@ -1077,6 +1171,7 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
         state->revision = previous->revision + revised;
         if (!state->revision) throw std::overflow_error("flow second revision exhausted");
     }
+    std::map<int64_t, uint32_t> release;
     {
         std::lock_guard lock(mutex_);
         auto& i = instruments_.at(id);
@@ -1092,16 +1187,31 @@ void FlowChunkStore::prepareBounds(const std::string& id, const FlowStore::Archi
                 if (current == state->plans.end() || current->second.identity != d.entries[h].identity ||
                     corrupt.contains(day)) held |= 1u << h;
             }
-            if (held != d.held) {
-                d.held = held;
+            if (d.held & ~held) release.emplace(day, held);
+            if (held & ~d.held) {
+                d.held |= held;
                 ++d.indexRevision;
                 changed(id, day);
             }
         }
     }
     if (options_.afterBoundsForTest) options_.afterBoundsForTest(symbol);
-    if (!root.empty() && inventory != fill::inventory(root, symbol))
+    if (!root.empty() && inventory != fill::inventory(root, symbol)) {
+        // Private prepass evidence remains reusable for unaffected hours.
+        // Nothing from this stale snapshot reaches a serving admission.
+        cache.inventory = std::move(inventory);
+        cache.state = state;
         throw InputMoved("trade-fill changed during bounds pass");
+    }
+    if (!release.empty()) {
+        std::lock_guard lock(mutex_);
+        for (const auto& [day, held] : release) {
+            auto& d = instruments_.at(id).days.at(day);
+            d.held = held;
+            ++d.indexRevision;
+            changed(id, day);
+        }
+    }
     cache.inventory = std::move(inventory);
     cache.state = state;
     sources_.setAdmission(symbol, state);
@@ -1118,6 +1228,8 @@ void FlowChunkStore::verifyBounds(const std::string& id, int64_t day, const Flow
     std::set<int64_t> neighbours;
     const auto& state = *cache.state;
     for (auto it = state.plans.lower_bound(day); it != state.plans.end() && it->first < day + DayMs; ++it) {
+        for (const auto& [h, _] : it->second.duplicates.sources) neighbours.insert(h);
+        for (const auto& [h, _] : it->second.observers) neighbours.insert(h);
         for (const auto& bound : {it->second.before, it->second.after}) {
             if (!bound || bound->ms / DayMs * DayMs == day) continue;
             neighbours.insert(bound->ms / Hour * Hour);
@@ -1451,6 +1563,18 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
         }
     }
     std::set<std::string> incomplete, obsolete;
+    const auto suspend = [&](const std::string& symbol) {
+        sources_.suspendAdmission(symbol);
+        const auto id = "coinbase:" + symbol;
+        std::lock_guard lock(mutex_);
+        // Unknown admission withholds the old generation but does not turn
+        // validated files into corruption or discard their section proofs.
+        for (auto& [day, d] : instruments_.at(id).days) if (!d.invalid && d.visibleHours()) {
+            d.held = d.hours;
+            ++d.indexRevision;
+            changed(id, day);
+        }
+    };
     { std::lock_guard lock(mutex_);
       for (const auto& [symbol, archive] : archives) {
           auto& i = instruments_.at("coinbase:" + symbol);
@@ -1468,12 +1592,8 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
             if (stop.stop_requested()) { result.stopped = true; return result; }
             ++result.failed;
             sLog_Error("Flow bounds unavailable instrument=" << id << " error=" << e.what());
-            sources_.suspendAdmission(it->first);
+            suspend(it->first);
             if (dynamic_cast<const InputMoved*>(&e)) wake();
-            std::lock_guard lock(mutex_);
-            for (auto& [day, d] : instruments_.at(id).days) if (d.hours && !d.invalid) {
-                d.invalid = true; ++d.indexRevision; changed(id, day);
-            }
             it = archives.erase(it);
         }
     }
@@ -1560,7 +1680,7 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
             if (stop.stop_requested()) throw Cancelled{};
             ++result.failed;
             incomplete.insert(id); obsolete.insert(id);
-            sources_.suspendAdmission(symbol);
+            suspend(symbol);
             wake();
             sLog_Warning("Flow chunk inputs changed instrument=" << id << " day=" << day << " error=" << e.what());
         }
@@ -1631,7 +1751,7 @@ FlowStore::PassResult FlowChunkStore::runPass(std::stop_token stop) {
                             ++result.failed;
                             incomplete.insert("coinbase:" + freshSymbol);
                             obsolete.insert("coinbase:" + freshSymbol);
-                            sources_.suspendAdmission(freshSymbol);
+                            suspend(freshSymbol);
                             if (dynamic_cast<const InputMoved*>(&e)) wake();
                             sLog_Warning("Flow chunk priority refresh failed instrument=" << freshSymbol << " error=" << e.what());
                         }

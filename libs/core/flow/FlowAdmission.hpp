@@ -35,6 +35,20 @@ struct Conflict {
     Difference kind;
     auto operator<=>(const Conflict&) const = default;
 };
+struct Observation {
+    Execution fields;
+    uint32_t ns;
+    bool operator==(const Observation&) const = default;
+};
+
+// A receiving hour records the accepting hours that were checked, even
+// when every late copy agreed. Only actual conflicts need an individual ID.
+struct DuplicateCheck {
+    std::vector<std::pair<int64_t, uint64_t>> sources;
+    std::vector<Conflict> differences;
+    bool operator==(const DuplicateCheck&) const = default;
+};
+using DuplicateChecks = std::map<int64_t, DuplicateCheck>;
 
 // The index holds two accepted bounds and the jumps between runs, plus
 // exceptional observations. Sealed source identities bind it to RAWL2.
@@ -44,10 +58,13 @@ struct Evidence {
     std::vector<Gap> gaps;
     std::vector<Conflict> conflicts;
     std::optional<std::pair<uint64_t, uint64_t>> lateRange;
+    std::optional<std::pair<uint64_t, uint64_t>> uncheckedRange;
+    std::vector<uint32_t> fractions; // first, last, then both ends of each jump
     uint64_t losses = 0, unrecorded = 0;
     uint32_t late = 0, rejected = 0, regressions = 0;
     uint32_t endpointTimingDifferences = 0;
     bool contains(uint64_t id) const;
+    std::optional<Observation> bound(uint64_t id) const;
     bool operator==(const Evidence&) const = default;
 };
 
@@ -56,6 +73,8 @@ struct Plan {
     std::vector<Pin> pins, damaged;
     std::vector<std::pair<uint64_t, uint64_t>> suppressed; // repeated accepted runs in a later hour
     std::vector<uint64_t> fills; // transient references to the sparse catalog
+    DuplicateCheck duplicates;
+    std::vector<std::pair<int64_t, uint64_t>> observers;
     uint64_t losses = 0, unrecorded = 0;
     uint32_t timingDifferences = 0;
     uint32_t fillRejected = 0;
@@ -79,7 +98,8 @@ struct State {
     uint64_t revision = 1;
     bool unavailable = false; // a checked input changed before publication
     // Resolve global identity once, before composing or publishing any day.
-    void resolve(const std::string& symbol);
+    DuplicateChecks duplicateTargets() const;
+    void resolve(const std::string& symbol, DuplicateChecks checks = {});
 };
 
 struct Tape {
@@ -97,13 +117,16 @@ public:
     Evidence bounds(const std::string& symbol);
     Tape admit(const Plan&, uint64_t revision);
     const auto& accepted() const { return accepted_; }
+    std::optional<Observation> original(uint64_t id) const;
+    std::vector<Observation> takeLateCopies() { return std::move(lateCopies_); }
 private:
-    struct Seen { Execution fields; uint32_t ns; bool accepted = false; };
+    struct Seen { Execution fields; uint32_t ns; bool accepted = false, checked = false; };
     int64_t hour_;
     const fill::Index& catalog_;
     FlowBarBuilder validator_;
     std::unordered_map<uint64_t, Seen> seen_;
     std::vector<flow::Trade> accepted_;
+    std::vector<Observation> lateCopies_;
     Evidence evidence_;
     void lose(int64_t ms);
 };

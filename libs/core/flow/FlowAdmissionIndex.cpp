@@ -50,6 +50,7 @@ json encode(const Evidence& e) {
     for (const auto& c : e.conflicts) conflicts.push_back({c.id, c.minute, c.other, int(c.kind)});
     return {{"raw", e.prefix}, {"first", bound(e.first)}, {"last", bound(e.last)}, {"gaps", gaps},
             {"late_range", e.lateRange ? json(*e.lateRange) : json(nullptr)}, {"conflicts", conflicts},
+            {"unchecked_range", e.uncheckedRange ? json(*e.uncheckedRange) : json(nullptr)}, {"bound_ns", e.fractions},
             {"losses", e.losses}, {"unrecorded", e.unrecorded}, {"late", e.late}, {"rejected", e.rejected},
             {"endpoint_timing_differences", e.endpointTimingDifferences}, {"regressions", e.regressions}};
 }
@@ -59,6 +60,12 @@ json encode(const Plan& p) {
             {"unrecorded", p.unrecorded}, {"timing_differences", p.timingDifferences},
             {"fill_rejected", p.fillRejected}, {"rejected_minutes", p.rejectedMinutes}, {"payload", p.payload}};
     if (!p.suppressed.empty()) data["suppressed"] = p.suppressed;
+    if (!p.duplicates.sources.empty()) {
+        data["checked_hours"] = p.duplicates.sources;
+        auto& conflicts = data["duplicate_conflicts"] = json::array();
+        for (const auto& c : p.duplicates.differences) conflicts.push_back({c.id, c.minute, c.other});
+    }
+    if (!p.observers.empty()) data["observers"] = p.observers;
     return data;
 }
 uint64_t sealIdentity(const Evidence& e, const Plan& p) { return digest({encode(e), encode(p)}); }
@@ -115,7 +122,33 @@ int64_t State::replayEnd(int64_t from, int64_t to) const {
     return std::clamp(std::prev(it)->second, from, to);
 }
 
-void State::resolve(const std::string& symbol) {
+DuplicateChecks State::duplicateTargets() const {
+    DuplicateChecks result;
+    if (std::none_of(hours.begin(), hours.end(), [](const auto& h) { return h.second.uncheckedRange; }))
+        return result;
+    // Query just the overlapping accepted ranges. Prefix maxima keep this
+    // valid even when a reset or reused ID makes ranges overlap.
+    struct Range { uint64_t first, last, high; int64_t hour; };
+    std::vector<Range> ranges;
+    for (const auto& [h, e] : hours) if (e.first)
+        ranges.push_back({e.first->id, e.last->id, e.last->id, h});
+    std::sort(ranges.begin(), ranges.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.first, a.hour) < std::tie(b.first, b.hour);
+    });
+    for (size_t i = 1; i < ranges.size(); ++i) ranges[i].high = std::max(ranges[i-1].high, ranges[i].last);
+    for (const auto& [observer, e] : hours) if (e.uncheckedRange) {
+        const auto [lo, hi] = *e.uncheckedRange;
+        auto i = std::lower_bound(ranges.begin(), ranges.end(), lo,
+            [](const auto& range, auto id) { return range.high < id; });
+        for (; i != ranges.end() && i->first <= hi; ++i) {
+            if (i->hour == observer || i->last < lo) continue;
+            result[observer].sources.emplace_back(i->hour, hours.at(i->hour).prefix);
+        }
+    }
+    return result;
+}
+
+void State::resolve(const std::string& symbol, DuplicateChecks checks) {
     plans.clear(); open.clear();
     for (const auto& [id, entry] : catalog->ids) for (const auto& v : entry.values) {
         auto& end = replayThrough[floorHour(v.ms)];
@@ -192,6 +225,22 @@ void State::resolve(const std::string& symbol) {
     const auto mark = [&](int64_t ms) {
         if (auto it = plans.find(floorHour(ms)); it != plans.end()) it->second.losses |= mask(it->first, ms, ms);
     };
+    for (auto& [observer, proof] : checks) {
+        const auto source = std::pair{observer, hours.at(observer).prefix};
+        for (const auto& c : proof.differences) {
+            blocked.insert(c.id);
+            for (auto ms : {c.minute, c.other}) {
+                mark(ms);
+                auto it = plans.find(floorHour(ms));
+                if (it == plans.end()) continue;
+                auto& seen = it->second.observers;
+                if (seen.empty() || seen.back() != source) seen.push_back(source);
+                auto& end = replayThrough[it->first];
+                end = std::max(end, ms + Minute);
+            }
+        }
+        plans.at(observer).duplicates = std::move(proof);
+    }
     // One binary search per sparse fill, even during a full backfill. Merge
     // overlapping accepted runs from anomalous hours conservatively.
     std::sort(acceptedRuns.begin(), acceptedRuns.end(),
@@ -326,7 +375,7 @@ std::vector<Pin> readLocatorPins(const std::string& symbol, const json& raw) {
 }
 
 std::string encodeDay(const std::string& symbol, int64_t day, uint64_t rule, const DayIndex& index) {
-    json root{{"version", 1}, {"product", symbol}, {"day", day}, {"rule", rule}, {"hours", json::array()}};
+    json root{{"version", 2}, {"product", symbol}, {"day", day}, {"rule", rule}, {"hours", json::array()}};
     for (const auto& [hour, value] : index) {
         root["hours"].push_back({{"start", hour}, {"accepted", encode(value.evidence)},
             {"dependencies", encode(value.plan)}, {"identity", value.plan.identity}});
@@ -361,6 +410,14 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
             e.lateRange = fields.at("late_range").get<std::pair<uint64_t, uint64_t>>();
             check(e.lateRange->first <= e.lateRange->second);
         }
+        if (!fields.at("unchecked_range").is_null()) {
+            e.uncheckedRange = fields.at("unchecked_range").get<std::pair<uint64_t, uint64_t>>();
+            check(e.lateRange && e.lateRange->first <= e.uncheckedRange->first &&
+                e.uncheckedRange->first <= e.uncheckedRange->second && e.uncheckedRange->second <= e.lateRange->second);
+        }
+        e.fractions = fields.at("bound_ns").get<std::vector<uint32_t>>();
+        check(e.fractions.size() == (e.first ? 2 + 2 * e.gaps.size() : 0));
+        for (auto ns : e.fractions) check(ns < 1'000'000 || ns == UINT32_MAX);
         for (const auto& c : fields.at("conflicts")) {
             const auto kind = c.at(3).get<int>();
             check(kind >= 0 && kind <= int(Difference::LateExact));
@@ -388,6 +445,16 @@ DayIndex decodeDay(const std::string& symbol, int64_t day, uint64_t rule, std::s
         p.damaged = parsePins(symbol, deps.at("damaged"));
         p.losses = deps.at("losses");
         p.unrecorded = deps.at("unrecorded");
+        if (deps.contains("checked_hours")) {
+            p.duplicates.sources = deps.at("checked_hours").get<decltype(p.duplicates.sources)>();
+            for (const auto& c : deps.at("duplicate_conflicts")) {
+                Conflict conflict{c.at(0), c.at(1), c.at(2), Difference::Duplicate};
+                check(e.uncheckedRange && conflict.id >= e.uncheckedRange->first && conflict.id <= e.uncheckedRange->second &&
+                    conflict.minute >= 0 && conflict.other >= 0 && conflict.minute % Minute == 0 && conflict.other % Minute == 0);
+                p.duplicates.differences.push_back(conflict);
+            }
+        }
+        if (deps.contains("observers")) p.observers = deps.at("observers").get<decltype(p.observers)>();
         if (deps.contains("suppressed")) {
             for (const auto& v : deps.at("suppressed")) {
                 const auto lo = v.at(0).get<uint64_t>(), hi = v.at(1).get<uint64_t>();

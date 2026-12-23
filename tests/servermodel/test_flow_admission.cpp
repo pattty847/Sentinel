@@ -647,6 +647,152 @@ TEST_F(FlowAdmission, NewInputDuringOtherwiseUnchangedPassFencesSecondHistory) {
     EXPECT_GT(store->secondRevision(Product), before);
 }
 
+TEST_F(FlowAdmission, FillDuringBoundsDoesNotReplayAnUnrelatedDayAfterTheFence) {
+    Journal j(raw);
+    j.snapshot(0);
+    j.trades(100, {print(100, 10)});
+    j.trades(2 * Minute, {print(2 * Minute, 12)});
+    j.trades(Day + 100, {print(Day + 100, 13)});
+    j.trades(Day + 2 * Minute, {print(Day + 2 * Minute, 14)});
+    j.heartbeat(Day + Hour + W); j.close();
+    bool install = false;
+    std::vector<int64_t> replay;
+    opt.afterReplayHourForTest = [&](const auto&, auto h) { replay.push_back(h - Epoch); };
+    opt.afterBoundsForTest = [&](const auto&) {
+        if (std::exchange(install, false)) EXPECT_EQ(fillGap(100, Minute, 2 * Minute).filled, 1u);
+    };
+    pass();
+    const auto tomorrow = worker->filePath(Id, Epoch + Day);
+    const auto modified = fs::last_write_time(tomorrow);
+    ASSERT_EQ(status(Minute), Status::Partial);
+    ASSERT_EQ(status(Day + Minute), Status::Complete);
+    replay.clear();
+    install = true;
+    EXPECT_GT(worker->runPass().failed, 0u);
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch));
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch + Day));
+    pass();
+    EXPECT_EQ(status(Minute), Status::Complete);
+    EXPECT_EQ(status(Day + Minute), Status::Complete);
+    EXPECT_EQ(replay, std::vector<int64_t>{0});
+    EXPECT_EQ(fs::last_write_time(tomorrow), modified);
+    std::ofstream(tomorrow, std::ios::app) << "damage";
+    EXPECT_FALSE(worker->read(Id, Minute, Epoch + Day));
+    pass();
+    EXPECT_EQ(status(Day + Minute), Status::Complete);
+    EXPECT_NE(std::find(replay.begin(), replay.end(), Day), replay.end());
+}
+
+TEST_F(FlowAdmission, PublishedMinuteRechecksUncataloguedDuplicateAcrossMidnight) {
+    constexpr auto at = Day - 7 * Minute;
+    for (const std::string field : {"equal", "price", "size", "side", "fraction", "minute"}) {
+        SCOPED_TRACE(field);
+        worker.reset(); store.reset();
+        const auto dir = base / field;
+        raw = src.journalRoot = dir / "raw";
+        fills = src.tradeFillRoot = dir / "fills";
+        opt.root = dir / "flc";
+        fs::create_directories(raw);
+        auto original = print(at, 11);
+        original["time"] = "2027-01-01T23:53:00.000123Z";
+        {
+            Journal j(raw); j.snapshot(Day - Hour);
+            j.trades(Day - Hour + 100, {print(Day - Hour + 100, 10)});
+            j.trades(at, {original});
+            j.trades(at + Minute, {print(at + Minute, 12)});
+            j.trades(Day + 2000, {print(Day + 2000, 13)});
+            j.trades(Day + 2 * Minute, {print(Day + 2 * Minute, 14)});
+            j.heartbeat(Day + W + 1200); j.close();
+        }
+        int64_t through = Epoch + Day;
+        src.nowMs = [&] { return through + 10 * Minute; };
+        src.hourThrough = [&](const auto&) { return through; };
+        std::vector<int64_t> replay;
+        std::vector<int64_t> probes;
+        opt.afterReplayHourForTest = [&](const auto&, auto h) { replay.push_back(h - Epoch); };
+        opt.afterDuplicateProbeForTest = [&](const auto&, auto h) { probes.push_back(h - Epoch); };
+        pass();
+        ASSERT_EQ(status(at), Status::Complete);
+        const auto before = worker->stamp(Id, Minute, Epoch + Day - Hour);
+        ASSERT_TRUE(before);
+        const auto first = store->buildWindow(Product, Epoch + at, Epoch + at + Minute);
+        ASSERT_EQ(first.ranges.at(0).status, "complete");
+        {
+            Journal j(raw);
+            constexpr auto now = Day + Hour + 6 * Minute + 39'000;
+            j.snapshot(now - 45'000);
+            auto copy = original;
+            if (field == "price") copy["price"] = "100001.00";
+            if (field == "size") copy["size"] = "0.11";
+            if (field == "side") copy["side"] = "SELL";
+            if (field == "fraction") copy["time"] = "2027-01-01T23:53:00.000124Z";
+            if (field == "minute") copy["time"] = "2027-01-01T23:54:00.000123Z";
+            j.trades(now, {copy}, true);
+            j.trades(now + 2000, {print(now + 2000, 15)});
+            j.trades(Day + 2 * Hour + 3000, {print(Day + 2 * Hour + 3000, 16)});
+            j.heartbeat(Day + 3 * Hour + W + 1000); j.close();
+        }
+        through = Epoch + Day + 3 * Hour;
+        replay.clear();
+        for (int phase = 0; phase < 3; ++phase) {
+            SCOPED_TRACE(phase);
+            if (phase == 2) { restart(); worker->initialize(); }
+            pass();
+            EXPECT_EQ(status(at), field == "equal" ? Status::Complete : Status::Partial);
+            EXPECT_EQ(status(at + Minute), field == "minute" ? Status::Partial : Status::Complete);
+            EXPECT_EQ(status(at - Minute), Status::Complete);
+            const auto bars = hour(at);
+            ASSERT_EQ(bars.count.size(), 3u);
+            EXPECT_EQ(bars.count.at(1), 1u);
+            EXPECT_EQ(bars.open.at(1), 100000 * bars.grids.front().priceScale);
+            const auto seconds = store->buildWindow(Product, Epoch + at, Epoch + at + Minute);
+            ASSERT_EQ(seconds.ranges.size(), 1u);
+            EXPECT_EQ(seconds.ranges.front().status, field == "equal" ? "complete" : "partial");
+            ASSERT_EQ(seconds.bars.size(), 1u);
+            EXPECT_EQ(seconds.bars.front().count, 1u);
+            EXPECT_TRUE(std::none_of(replay.begin(), replay.end(), [](auto h) { return h < Day; }));
+            if (!phase && field != "equal") {
+                EXPECT_FALSE(worker->verify(Id, Minute, Epoch + Day - Hour, *before));
+                EXPECT_GT(seconds.secondRevision, first.secondRevision);
+            }
+            if (phase) EXPECT_TRUE(replay.empty());
+            EXPECT_EQ(probes, std::vector<int64_t>{Day - Hour});
+            replay.clear();
+        }
+    }
+}
+
+TEST_F(FlowAdmission, ColdAdjacentDuplicatesUseTheOriginalOnceWithoutAProbe) {
+    for (const bool changed : {false, true}) {
+        SCOPED_TRACE(changed);
+        worker.reset(); store.reset();
+        const auto dir = base / (changed ? "changed" : "same");
+        raw = src.journalRoot = dir / "raw";
+        fills = src.tradeFillRoot = dir / "fills";
+        opt.root = dir / "flc";
+        fs::create_directories(raw);
+        constexpr auto at = 56 * Minute;
+        Journal j(raw); j.snapshot(0);
+        j.trades(100, {print(100, 10)});
+        j.trades(at, {print(at, 11)});
+        j.trades(at + Minute, {print(at + Minute, 12)});
+        j.trades(Hour + 2000, {print(Hour + 2000, 13)});
+        j.trades(Hour + 2 * Minute, {print(Hour + 2 * Minute, 14)});
+        j.heartbeat(Hour + W);
+        j.trades(Hour + 6 * Minute + 39'000, {print(at, 11, changed ? 100001 : 100000)}, true);
+        j.heartbeat(2 * Hour + W); j.close();
+        opt.afterDuplicateProbeForTest = [](const auto&, auto) { ADD_FAILURE() << "redundant duplicate scan"; };
+        pass();
+        EXPECT_EQ(status(at), changed ? Status::Partial : Status::Complete);
+        EXPECT_EQ(hour(at).count.at(1), 1u);
+        EXPECT_EQ(status(at + Minute), Status::Complete);
+        pass();
+        restart(); worker->initialize();
+        EXPECT_EQ(status(at), changed ? Status::Partial : Status::Complete);
+        pass();
+    }
+}
+
 TEST_F(FlowAdmission, NewFillOnlyReplaysItsDependentHour) {
     Journal j(raw);
     j.snapshot(0);

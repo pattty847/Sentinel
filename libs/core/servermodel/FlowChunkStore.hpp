@@ -30,6 +30,7 @@ public:
         std::function<void(int64_t)> afterDayForTest;
         std::function<void(const std::string&)> afterBoundsForTest;
         std::function<void(const std::string&, int64_t)> afterBoundsHourForTest;
+        std::function<void(const std::string&, int64_t)> afterDuplicateProbeForTest;
         std::function<void(const std::string&, int64_t)> afterReplayHourForTest;
         std::function<void(const std::string&, int64_t)> afterStatusHourForTest;
         std::function<void(int64_t)> beforeDayLoadForTest;
