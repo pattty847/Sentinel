@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+namespace chart { struct FootprintGrouping; }
 class QAction;
 class QActionGroup;
 class QLabel;
@@ -198,7 +199,7 @@ public:
     QString palettePreset() const { return m_palette; }
     void setPalettePreset(const QString &preset);
     void setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle, double dustNotional, bool numbers);
-    void setFootprintRows(bool locked, const QString &price, const QString &reason);
+    void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening);
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
 
@@ -356,7 +357,7 @@ private:
     QString m_footprintCandle = QStringLiteral("spine");
     double m_footprintDust = 2500;
     bool m_footprintNumbers = true;
-    QString m_lockedRowsTip;
+    QString m_footprintRowsTip;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");

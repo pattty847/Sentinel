@@ -4345,6 +4345,73 @@ TEST_F(ChartControls, SessionsSplitReachesTheChartCvdAndApiAndPersists) {
     controls->setRenderer(nullptr);
 }
 
+TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
+    using Issue = chart::FootprintRowIssue;
+    HeaderStripModel header;
+    header.setChartAttached(true);
+    auto *menu = header.footprintMenu();
+    auto *lock = menuAction(menu, "footprintMenuLockRows");
+    ASSERT_TRUE(lock);
+    const auto dir = qEnvironmentVariable("SENTINEL_HEADER_SHOT_DIR");
+    chart::FootprintSelection selection;
+    QString shownPrice;
+    QObject::connect(&header, &HeaderStripModel::footprintRowsOpening, &header, [&] {
+        header.setFootprintRows(selection.rows, shownPrice, selection.reason(), true);
+    });
+    const auto check = [&](const QString &name, bool fixed, const QString &price, Issue issue) {
+        SCOPED_TRACE(name.toStdString());
+        selection.rows.fixed = fixed;
+        selection.rows.issue = issue;
+        shownPrice = price;
+        header.openMenu("footprint", nullptr);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+        if (lock->isEnabled()) menu->setActiveAction(lock);
+        const auto pixels = menu->grab().toImage();
+        const auto row = menu->actionGeometry(lock);
+        const auto screen = menu->screen()->availableGeometry();
+        ASSERT_FALSE(pixels.isNull());
+        EXPECT_TRUE(lock->text().startsWith("Lock footprint rows"));
+        if (!price.isEmpty()) EXPECT_TRUE(lock->text().contains("(" + price + ")"));
+        EXPECT_EQ(lock->isChecked(), fixed);
+        EXPECT_EQ(lock->isEnabled(), fixed || issue == Issue::None);
+        if (issue != Issue::None) {
+            EXPECT_TRUE(lock->toolTip().contains(selection.reason()));
+            EXPECT_TRUE(header.footprintMenuTip().contains(selection.reason()));
+            if (name != "large") EXPECT_TRUE(lock->text().contains(" — "));
+        }
+        if (price == "1" || price.isEmpty()) EXPECT_LE(menu->sizeHint().width(), 400);
+        EXPECT_LE(menu->sizeHint().width(), screen.width());
+        if (issue == Issue::Capacity && price == "1") EXPECT_TRUE(lock->text().endsWith("Too many rows"));
+        if (issue == Issue::Hidden) EXPECT_TRUE(lock->text().endsWith("Hidden"));
+        if (issue == Issue::Capacity && price == "0.01 x1M")
+            EXPECT_TRUE(lock->text().endsWith("Too many rows") || lock->text().endsWith("Paused"));
+        EXPECT_TRUE(screen.contains(menu->geometry()));
+        EXPECT_TRUE(menu->rect().contains(row));
+        const int y = qRound(row.center().y() * pixels.devicePixelRatio());
+        EXPECT_EQ(pixels.pixelColor(pixels.width() - 1, y), headertokens::popupLine());
+        if (!dir.isEmpty()) {
+            qInfo() << "Footprint menu" << name << screen.size() << menu->sizeHint() << menu->size() << row;
+            EXPECT_TRUE(pixels.save(QDir(dir).filePath(name + ".png")));
+        }
+        menu->hide();
+    };
+    check("release-menu", true, "1", Issue::Capacity);
+    check("hidden-release", true, "1", Issue::Hidden);
+    check("hidden-auto", false, {}, Issue::Hidden);
+    check("incompatible", true, "5", Issue::Incompatible);
+    check("invalid", true, "0.125", Issue::Invalid);
+    check("waiting", true, "0.01 x1M", Issue::Loading);
+    check("scaled", true, "0.01 x1M", Issue::Capacity);
+    check("unsupported", true, "0.125", Issue::Unsupported);
+    check("large", true, "9007199254740993", Issue::Unsupported);
+    check("unavailable", true, "0.125", Issue::Unavailable);
+    check("incomplete", true, "0.125", Issue::Incomplete);
+    check("empty", true, "0.125", Issue::Empty);
+    check("outside", true, "0.125", Issue::Outside);
+    check("mixed", false, {}, Issue::Mixed);
+    check("ready", false, "0.125", Issue::None);
+}
+
 TEST_F(ChartControls, FootprintRowLockExplainsWhyHiddenRowsCannotBeCaptured) {
     chart->layers()->setFootprintEnabled(false);
     auto *menu = header->footprintMenu();
@@ -4462,7 +4529,7 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     QMenu *menu = header->footprintMenu();
     strip->click("headerFootprintMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Lock footprint rows — Footprint is hidden", "Fill",
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Lock footprint rows — Hidden", "Fill",
                                              "Brightness scale", "Candle", "Dust threshold (quote)", "|", "Tick"}));
     auto *fill = menu->findChild<QMenu *>("footprintMenuFill");
     ASSERT_TRUE(fill);
@@ -6212,7 +6279,8 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     EXPECT_TRUE(port.footprintSettings()["footprintRowReason"].toString().contains("Unlock"));
     emit menu->aboutToShow();
     EXPECT_TRUE(action->isChecked() && action->isEnabled());
-    EXPECT_TRUE(action->text().contains("Unlock"));
+    EXPECT_TRUE(action->text().contains("Grid mismatch"));
+    EXPECT_TRUE(action->toolTip().contains("Rows do not align. Unlock rows"));
     EXPECT_TRUE(header.footprintMenuTip().contains("Rows locked at 5"));
     const auto held = post(R"({"footprintRowMode":"fixed"})");
     ASSERT_EQ(held.status, 200) << "repeated fixed cannot recapture";

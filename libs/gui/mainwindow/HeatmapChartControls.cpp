@@ -243,7 +243,7 @@ void HeatmapChartControls::syncFootprintRows(bool opening) {
         else if (step.scale == 1) price = QString::number(step.units);
         else price = QLocale::c().toString(step.price(), 'f', QLocale::FloatingPointShortest);
     }
-    m_header->setFootprintRows(current.rows.fixed, price, current.reason());
+    m_header->setFootprintRows(current.rows, price, current.reason(), opening);
 }
 
 void HeatmapChartControls::setHeader(HeaderStripModel *header) {

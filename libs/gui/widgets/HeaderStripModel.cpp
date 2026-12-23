@@ -15,6 +15,7 @@
 #include "models/LiquidityRangeScale.hpp"
 #include "models/ChartTimeframes.hpp"
 #include "chart/core/ProfileTimeframes.hpp"
+#include "chart/core/FootprintGrouping.hpp"
 #include "render/HeaderSvgIcon.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include <QAction>
@@ -29,6 +30,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QScopedValueRollback>
+#include <QScreen>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidgetAction>
@@ -470,17 +472,51 @@ void HeaderStripModel::setFootprintOptions(const QString &fill, const QString &i
     emit optionsChanged();
 }
 
-void HeaderStripModel::setFootprintRows(bool locked, const QString &price, const QString &reason) {
+namespace {
+QString footprintStatus(chart::FootprintRowIssue issue) {
+    using Issue = chart::FootprintRowIssue;
+    switch (issue) {
+    case Issue::None: return {};
+    case Issue::Hidden: return QStringLiteral("Hidden");
+    case Issue::Unsupported: return QStringLiteral("Use 1s+");
+    case Issue::Loading: return QStringLiteral("Waiting");
+    case Issue::Unavailable: return QStringLiteral("No data");
+    case Issue::Incomplete: return QStringLiteral("Partial");
+    case Issue::Empty: return QStringLiteral("No trades");
+    case Issue::Outside: return QStringLiteral("Offscreen");
+    case Issue::Invalid: return QStringLiteral("Invalid");
+    case Issue::Mixed: return QStringLiteral("Mixed sizes");
+    case Issue::Incompatible: return QStringLiteral("Grid mismatch");
+    case Issue::Capacity: return QStringLiteral("Too many rows");
+    }
+    return {};
+}
+} // namespace
+
+void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, const QString &price,
+                                        const QString &reason, bool opening) {
+    const auto locked = rows.fixed;
+    const auto status = footprintStatus(rows.issue);
     QString label = QStringLiteral("Lock footprint rows");
     if (!price.isEmpty()) label += QStringLiteral(" (%1)").arg(price);
-    if (!reason.isEmpty()) label += QStringLiteral(" — ") + reason;
-    m_footprintRowsAction->setText(label);
+    m_footprintRowsAction->setText(status.isEmpty() ? label : label + QStringLiteral(" — ") + status);
+    // A scaled price can still push the status past the screen edge. Keep
+    // the exact increment and leave the full explanation in both tooltips.
+    if (opening && locked && !status.isEmpty() && m_footprintMenu->screen()) {
+        const int width = m_footprintMenu->screen()->availableGeometry().width();
+        if (rows.paused() && m_footprintMenu->sizeHint().width() > width)
+            m_footprintRowsAction->setText(label + QStringLiteral(" — Paused"));
+        if (m_footprintMenu->sizeHint().width() > width) m_footprintRowsAction->setText(label);
+    }
     m_footprintRowsAction->setChecked(locked);
     m_footprintRowsAction->setEnabled(m_chartAttached && (locked || (!price.isEmpty() && reason.isEmpty())));
-    const auto tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) +
-        (reason.isEmpty() ? QString{} : QStringLiteral(". ") + reason) : QString{};
-    if (m_lockedRowsTip == tip) return;
-    m_lockedRowsTip = tip;
+    const auto help = locked ? QStringLiteral("Uncheck to return to Auto.")
+                             : QStringLiteral("Keep the current row size for this symbol and timeframe.");
+    m_footprintRowsAction->setToolTip(reason.isEmpty() ? help : reason + '\n' + help);
+    auto tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) : QString{};
+    if (!reason.isEmpty()) tip += (locked ? QStringLiteral(". ") : QStringLiteral("\n")) + reason;
+    if (m_footprintRowsTip == tip) return;
+    m_footprintRowsTip = tip;
     emit optionsChanged();
 }
 
@@ -502,7 +538,7 @@ QString HeaderStripModel::footprintMenuTip() const {
         .arg(tickButtonText(), m_footprintNumbers ? "on" : "off",
              m_footprintFill == QLatin1String("both") ? QStringLiteral("brightness and length") : m_footprintFill,
              m_footprintIntensity == QLatin1String("window") ? "across visible window" : "per candle",
-             m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust)) + m_lockedRowsTip;
+             m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust)) + m_footprintRowsTip;
 }
 
 // -------------------------------------------------------------- liquidity range
@@ -755,7 +791,6 @@ void HeaderStripModel::buildLayerMenus() {
     m_footprintRowsAction->setObjectName("footprintMenuLockRows");
     m_footprintRowsAction->setCheckable(true);
     m_footprintRowsAction->setEnabled(false);
-    m_footprintRowsAction->setToolTip("Keep the current row size for this symbol and timeframe. Uncheck to return to Auto.");
     connect(m_footprintMenu, &QMenu::aboutToShow, this, &HeaderStripModel::footprintRowsOpening);
     connect(m_footprintRowsAction, &QAction::triggered, this, &HeaderStripModel::footprintRowsToggled);
     using Entries = std::initializer_list<std::pair<const char *, const char *>>;
