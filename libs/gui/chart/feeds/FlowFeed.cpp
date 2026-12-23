@@ -275,22 +275,7 @@ bool FlowFeed::binRows(FlowSnapshot& out, const FlowSeriesBuffer::Series& series
     out.bandRows = plan.band;
     out.fromMs = cam.drawnStartMs - plan.padMs; out.toMs = cam.drawnEndMs + plan.padMs;
     out.low = cam.drawnMinPrice - plan.padPrice; out.high = cam.drawnMaxPrice + plan.padPrice;
-    // Reused on the GUI thread; fixed storage also bounds malformed/oversized bars.
-    thread_local FlatRows rows;
-    collect(out, series, rows, cam, native, window);
-    if (out.grouping.fixed && out.grouping.issue == FootprintRowIssue::Capacity && plan.padPrice > 0) {
-        // Test the actual clipped cells before declaring a lock too dense.
-        out.low = out.windowLow; out.high = out.windowHigh;
-        out.barCount = out.cellCount = out.visibleBarCount = 0;
-        out.visibleCells = false; out.maxRowVolume = 0;
-        out.grouping.issue = FootprintRowIssue::None;
-        collect(out, series, rows, cam, native, window);
-    }
-    if (out.grouping.paused()) {
-        out.barCount = out.cellCount = 0;
-        out.visibleCells = false; out.maxRowVolume = 0;
-    }
-    if (!out.grouping.fixed && (!out.visibleCells || out.grouping.issue != FootprintRowIssue::None)) out.grouping.step = {};
+    collectWindow(out, series, cam, native, window);
     std::sort(out.bars.begin(), out.bars.begin() + out.barCount,
               [](const auto& a, const auto& b) { return a.startMs < b.startMs; });
     out.valid = true;

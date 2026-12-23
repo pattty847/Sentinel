@@ -70,6 +70,21 @@ bool fitsEmptyRun(const FrameContext& frame, const ChartTextAtlas& atlas, const 
   return ChartTextLayout::measureRunRect(atlas, run, box) && frame.surfaceBounds.contains(box) &&
          box.bottom() <= bottom && !candleCrosses(bars, candleEnd, frame.raster, frame.surfaceBounds, box);
 }
+struct PauseText {
+    QString message, reason, shortReason;
+    QString action = QStringLiteral("Unlock rows"), shortAction = QStringLiteral("Unlock rows");
+};
+PauseText pauseText(chart::FootprintRowIssue issue) {
+    if (issue == chart::FootprintRowIssue::Capacity)
+        return {QStringLiteral("Footprint paused. Too many rows. Zoom in or unlock rows"),
+                QStringLiteral("Too many rows"), QStringLiteral("Too many rows"),
+                QStringLiteral("Zoom in or unlock rows"), QStringLiteral("Zoom in")};
+    if (issue == chart::FootprintRowIssue::Invalid)
+        return {QStringLiteral("Footprint paused. Invalid trade data. Unlock rows"),
+                QStringLiteral("Invalid trade data"), QStringLiteral("Invalid data")};
+    return {QStringLiteral("Footprint paused. Rows do not align. Unlock rows"),
+            QStringLiteral("Rows do not align"), QStringLiteral("Grid mismatch")};
+}
 } // namespace
 
 namespace chart {
@@ -167,20 +182,10 @@ QRectF ChartTextLayer::preparePause(const ChartFrame& frame, LayerNodeContext& c
         box.adjust(-6, -5, 6, 5);
         return bounds.contains(box) ? box : QRectF{};
     };
-    const bool full = issue == FootprintRowIssue::Capacity;
-    const bool invalid = issue == FootprintRowIssue::Invalid;
-    auto box = layout({full ? QStringLiteral("Footprint paused. Too many rows. Zoom in or unlock rows") :
-        invalid ? QStringLiteral("Footprint paused. Invalid trade data. Unlock rows") :
-                  QStringLiteral("Footprint paused. Rows do not align. Unlock rows")});
-    if (box.isEmpty())
-        box = layout({QStringLiteral("Footprint paused"),
-                      full ? QStringLiteral("Too many rows") : invalid ? QStringLiteral("Invalid trade data") :
-                      QStringLiteral("Rows do not align"), full ? QStringLiteral("Zoom in or unlock rows") :
-                      QStringLiteral("Unlock rows")});
-    if (box.isEmpty())
-        box = layout({QStringLiteral("Rows paused"), full ? QStringLiteral("Too many rows") :
-                      invalid ? QStringLiteral("Invalid data") : QStringLiteral("Grid mismatch"),
-                      full ? QStringLiteral("Zoom in") : QStringLiteral("Unlock rows")});
+    const auto text = pauseText(issue);
+    auto box = layout({text.message});
+    if (box.isEmpty()) box = layout({QStringLiteral("Footprint paused"), text.reason, text.action});
+    if (box.isEmpty()) box = layout({QStringLiteral("Rows paused"), text.shortReason, text.shortAction});
     return box;
 }
 

@@ -113,6 +113,10 @@ inline Added append(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, const
     }
     return Added::Yes;
 }
+inline void includeStep(FlowSnapshot& out, FlowNativeRows source, int64_t scale, const FlatRows& rows, int count) {
+    if (!source.complete) out.grouping.include({});
+    else if (count) out.grouping.include(footprintBandStep(out.rowPrice(), rows[0].span, source.step, scale));
+}
 inline Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatRows& rows,
                     FootprintStep gridStep, bool visible, bool required) {
     const bool fixed = out.grouping.fixed;
@@ -127,10 +131,7 @@ inline Added addBar(FlowSnapshot& out, const sentinel::flow::FlowBar& bar, FlatR
     bandRows(rows, count, out.bandRows);
     count = mergeRows(rows, count);
     if (count < 0) return Added::Invalid;
-    if (!fixed && required) {
-        if (!source.complete) out.grouping.include({});
-        else if (count) out.grouping.include(footprintBandStep(out.rowPrice(), rows[0].span, source.step, bar.priceScale));
-    }
+    if (!fixed && required) includeStep(out, source, bar.priceScale, rows, count);
     return append(out, bar, rows, count, visible, required);
 }
 inline void recordFailure(FlowSnapshot& out, Added result, bool required) {
@@ -195,5 +196,25 @@ inline void collect(FlowSnapshot& out, const FlowSeriesBuffer::Series& series, F
         const auto& entry = takeLeft ? *--left : *right++;
         if (visit(out, entry, rows, native, columns, false) == Added::Full) return;
     }
+}
+inline void collectWindow(FlowSnapshot& out, const FlowSeriesBuffer::Series& series,
+                          const chart_raster::RasterCamera& cam, FootprintStep native, ColumnWindow window) {
+    // Reused on the GUI thread; fixed storage also bounds malformed/oversized bars.
+    thread_local FlatRows rows;
+    collect(out, series, rows, cam, native, window);
+    const bool padded = out.low < out.windowLow || out.high > out.windowHigh;
+    if (out.grouping.fixed && out.grouping.issue == FootprintRowIssue::Capacity && padded) {
+        // Test the actual clipped cells before declaring a lock too dense.
+        out.low = out.windowLow; out.high = out.windowHigh;
+        out.barCount = out.cellCount = out.visibleBarCount = 0;
+        out.visibleCells = false; out.maxRowVolume = 0;
+        out.grouping.issue = FootprintRowIssue::None;
+        collect(out, series, rows, cam, native, window);
+    }
+    if (out.grouping.paused()) {
+        out.barCount = out.cellCount = 0;
+        out.visibleCells = false; out.maxRowVolume = 0;
+    }
+    if (!out.grouping.fixed && (!out.visibleCells || out.grouping.issue != FootprintRowIssue::None)) out.grouping.step = {};
 }
 } // namespace chart::footprint

@@ -15,7 +15,8 @@ struct FlowNativeRows {
     // borrow volume from the other when establishing an exact grouping.
     static bool matches(const sentinel::flow::FlowBar& bar, int64_t bid, int64_t ask) {
         return bar.sellVol == bid && bar.buyVol == ask && bar.delta == ask - bid &&
-            bar.baseVolume >= bid + ask && bar.quoteVolume >= 0 && bar.maxRowVol >= 0;
+            bar.baseVolume >= bid + ask && bar.quoteVolume >= 0 && bar.maxRowVol >= 0 &&
+            (!bar.rows.empty() || !bar.baseVolume);
     }
 
     static FlowNativeRows read(const sentinel::flow::FlowBar& bar) {
@@ -23,7 +24,7 @@ struct FlowNativeRows {
             bar.lowRow < -kMaxRow || bar.lowRow >= kMaxRow) return {};
         const auto tick = FootprintStep::fromTick(bar.nativeTick, bar.priceScale);
         if (!tick.units) return {};
-        if (bar.rows.empty()) return {tick, 0, matches(bar, 0, 0) && !bar.baseVolume};
+        if (bar.rows.empty()) return {tick, 0, matches(bar, 0, 0)};
         int last = -1;
         int64_t total = 0, bid = 0;
         for (const auto& row : bar.rows) {
