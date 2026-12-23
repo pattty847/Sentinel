@@ -17,6 +17,11 @@ target_link_libraries(test_flow_bar PRIVATE sentinel_core GTest::gtest_main)
 add_test(NAME FlowBarTests COMMAND test_flow_bar)
 set_tests_properties(FlowBarTests PROPERTIES LABELS "core")
 
+add_executable(test_event_candle_reducer test_event_candle_reducer.cpp)
+target_link_libraries(test_event_candle_reducer PRIVATE sentinel_core GTest::gtest_main)
+add_test(NAME EventCandleReducerTests COMMAND test_event_candle_reducer)
+set_tests_properties(EventCandleReducerTests PROPERTIES LABELS "core;marketdata")
+
 add_executable(flow_store_size_bench EXCLUDE_FROM_ALL flow_store_size_bench.cpp)
 target_link_libraries(flow_store_size_bench PRIVATE sentinel_core)
 add_executable(flow_history_bench EXCLUDE_FROM_ALL flow_history_bench.cpp)
