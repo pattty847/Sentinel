@@ -1687,7 +1687,11 @@ TEST(FlowSettingsDialog, EveryControlAppliesPersistsAndResets) {
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapSettingsDialog dialog(&model, nullptr);
-    const QJsonObject patch{{"footprintIntensity", "window"},
+    auto* fill = child<QComboBox>(dialog, "footprintFill");
+    ASSERT_TRUE(fill);
+    EXPECT_EQ(fill->currentText(), "Brightness");
+    EXPECT_EQ(fill->count(), 3);
+    const QJsonObject patch{{"footprintFill", "length"}, {"footprintIntensity", "window"},
         {"footprintCandle", "full"}, {"footprintNumbers", false}, {"footprintDustNotional", 123.45},
         {"flowFooter", true}, {"cvdStripPx", 128}, {"cvdReset", "week"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"}};
     for (auto it = patch.begin(); it != patch.end(); ++it) {
@@ -1701,12 +1705,18 @@ TEST(FlowSettingsDialog, EveryControlAppliesPersistsAndResets) {
     }
     const auto saved = heatmap::settingsJson(t.reload());
     for (auto it = patch.begin(); it != patch.end(); ++it) EXPECT_EQ(saved[it.key()], it.value()) << it.key().toStdString();
+    EXPECT_EQ(fill->currentText(), "Length");
+    EXPECT_FALSE(model.apply({{"footprintCandle", "spine"}, {"footprintFill", "unknown"}}).isEmpty());
+    EXPECT_EQ(model.settings().footprintCandle, "full");
+    EXPECT_EQ(heatmap::settingsJson(t.reload()), saved);
     EXPECT_EQ(dialog.findChildren<QGroupBox*>().size() >= 2, true);
     child<QPushButton>(dialog, "resetChart")->click();
     const auto defaults = heatmap::settingsJson(model.defaultSettings());
     const auto reset = heatmap::settingsJson(t.reload());
     for (auto it = patch.begin(); it != patch.end(); ++it) EXPECT_EQ(reset[it.key()], defaults[it.key()]);
-    ASSERT_TRUE(model.apply({{"footprintDustNotional", 5000}, {"footprintCandle", "full"}}).isEmpty());
+    EXPECT_EQ(fill->currentData(), "brightness");
+    ASSERT_TRUE(model.apply({{"footprintFill", "both"}, {"footprintDustNotional", 5000}, {"footprintCandle", "full"}}).isEmpty());
+    EXPECT_EQ(fill->currentText(), "Both");
     EXPECT_EQ(child<QDoubleSpinBox>(dialog, "footprintDustNotional")->value(), 5000);
     EXPECT_EQ(child<QComboBox>(dialog, "footprintCandle")->currentData(), "full");
 }
@@ -2696,7 +2706,7 @@ TEST(HeatmapSettingsDialogLook, PlainNamesAndAnAdvancedGroupForInternals) {
         for (const auto &name : names) EXPECT_FALSE(name.contains(internal)) << name.toStdString();
     EXPECT_FALSE(dialog.findChild<QGroupBox *>("tickAdvanced"));
     EXPECT_TRUE(child<QGroupBox>(dialog, "lookAdvanced")->title().startsWith("Advanced"));
-    for (const char *key : {"footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
+    for (const char *key : {"footprintFill", "footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
         auto *combo = child<QComboBox>(dialog, key);
         for (int i = 0; i < combo->count(); ++i)
             EXPECT_NE(combo->itemText(i), combo->itemData(i).toString()) << key << " shows its raw value";

@@ -502,7 +502,7 @@ QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
                                 "timeZoneId",
                                 "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
                                 "showVolumeBars",
-                                "footprintIntensity", "footprintCandle", "footprintNumbers",
+                                "footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers",
                                 "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"} + kVolumeAppearanceKeys;
     if (tab == "Look")
         return {"palettePreset", "bidGradient", "askGradient", "opacity",
@@ -1138,7 +1138,10 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     };
     auto* footprint = new QGroupBox("Footprint", page);
     auto* rows = new QFormLayout(footprint);
-    combo(rows, footprint, "footprintIntensity", "Volume scale", {{"Per candle", "bar"}, {"Visible window", "window"}}, "Scale outward bars against the largest single-side cell in this candle or visible window.");
+    combo(rows, footprint, "footprintFill", "Fill", {{"Brightness", "brightness"}, {"Length", "length"}, {"Both", "both"}},
+          "Show bid and ask volumes by brightness, length or both. Lengths always use the largest bid or ask in the whole candle, including rows outside the view.");
+    combo(rows, footprint, "footprintIntensity", "Brightness scale", {{"Per candle", "bar"}, {"Visible window", "window"}},
+          "Scale brightness to the largest volume in each candle or across the visible window. Lengths stay the same.");
     combo(rows, footprint, "footprintCandle", "Candle", {{"Spine", "spine"}, {"Full candle", "full"}}, "Use a narrow candle at the left of each flow card, or the full candle appearance.");
     auto* numbers = new QCheckBox("Show numbers", footprint); numbers->setObjectName("footprintNumbers");
     rows->addRow("Numbers", numbers);
@@ -1147,7 +1150,7 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     auto* dust = new QDoubleSpinBox(footprint); dust->setObjectName("footprintDustNotional");
     dust->setRange(0, 9007199254740991.0); dust->setDecimals(2); dust->setSingleStep(100);
     rows->addRow("Dust threshold (quote)", dust);
-    describe(rows, dust, "Side volume times its row price below this quote amount gets faint text and no volume fill.");
+    describe(rows, dust, "Below this quote amount, split cells keep their fill and hide the number. Narrow strips omit bands below the threshold.");
     connect(dust, &QDoubleSpinBox::valueChanged, this, [this](double value) { apply({{"footprintDustNotional", value}}); });
     form->addRow(footprint);
     auto* cvd = new QGroupBox("Order flow", page); rows = new QFormLayout(cvd);
@@ -1190,7 +1193,7 @@ void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
 }
 void HeatmapSettingsDialog::refreshFlowControls() {
     const auto values = heatmap::settingsJson(m_model->settings());
-    for (const auto* key : {"footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
+    for (const auto* key : {"footprintFill", "footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
         auto* control = findChild<QComboBox*>(key); const QSignalBlocker block(control);
         control->setCurrentIndex(control->findData(values[key].toString()));
     }

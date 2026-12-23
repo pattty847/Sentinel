@@ -204,6 +204,7 @@ void FlowFeed::bind(ChartViewController& view, const PublishedFrame& published,
         numbers_ = presentation.numbers;
         spine_ = presentation.spineCandles;
         presentation.dustNotional = visibility.footprintDustNotional();
+        presentation.fill = visibility.footprintFillMode();
         presentation.windowIntensity = visibility.footprintIntensity() == "window";
         setEnabled(presentation.enabled);
         if (layoutChanged) onFrameChanged(); // crossing the Numbers threshold changes band height

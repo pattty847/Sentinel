@@ -1553,6 +1553,16 @@ TEST(FootprintBands, StripDrawsOneTintedCellPerBandWithoutCardOrSpine) {
     EXPECT_LT(v[12].a, v[6].a) << "intensity follows band volume";
     layer.submitLabels(frame, context);
     EXPECT_EQ(layer.glyphCount(), 0u);
+    const auto strip = [&] {
+        const auto* g = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+        return QByteArray(static_cast<const char*>(g->vertexData()), layer.vertexCount() * g->sizeOfVertex());
+    };
+    const auto original = strip();
+    for (const auto fill : {chart::FootprintFill::Length, chart::FootprintFill::Both}) {
+        layer.presentation().fill = fill;
+        layer.sync(frame); layer.updateNodes(frame, context);
+        EXPECT_EQ(strip(), original);
+    }
 }
 namespace {
 struct CellsRig {
@@ -1859,11 +1869,14 @@ TEST(FootprintCells, HistogramsScaleBothSidesToTheWholeBarAndClipAfterSizing) {
     look.enabled = true;
     EXPECT_EQ(look.fill, Fill::Intensity);
     auto frame = footprintChartFrame();
-    auto series = footprintSeries(1);
+    auto series = footprintSeries();
     auto& bar = series.bars[0].bar;
-    bar.rows = {{0, 200, 400}, {1, 0, 100}, {20, 800, 0}}; // peak outside the visible price range
+    // Two half-tick rows beyond overscan merge into the peak bid (800), with a larger total (900).
+    bar.rows = {{0, 200, 400}, {2, 0, 100}, {40, 450, 100}, {41, 350, 0}};
     ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, footprintFrame()));
+    ASSERT_EQ(layer.mailbox().back().cellCount, 2);
     ASSERT_EQ(layer.mailbox().back().bars[0].maxSideVol, 800);
+    ASSERT_EQ(layer.mailbox().back().bars[0].maxRowVol, 900);
     layer.mailbox().post();
     std::unique_ptr<QSGNode> root(layer.createContainer());
     ChartTextRenderer text; ChartTextAtlas atlas;
@@ -1894,6 +1907,15 @@ TEST(FootprintCells, HistogramsScaleBothSidesToTheWholeBarAndClipAfterSizing) {
         EXPECT_EQ(v[12].a != alpha, fill == Fill::Both);
     }
     EXPECT_FLOAT_EQ(draw(Fill::Intensity)[12].x, 10.5f);
+    look.spineCandles = false;
+    for (const auto fill : {Fill::Length, Fill::Both}) {
+        v = draw(fill);
+        EXPECT_FLOAT_EQ(v[12].x, 49.5f - 12.25f);
+        EXPECT_FLOAT_EQ(v[20].x, 50.5f + 24.5f);
+        EXPECT_NEAR(v[12].a / 255., fill == Fill::Length ? .5 : .34, .004);
+        EXPECT_NEAR(v[18].a / 255., .5, .004);
+    }
+    look.spineCandles = true;
     frame.context.raster.leftF = 45;
     frame.context.surfaceBounds.setWidth(20);
     v = draw(Fill::Length);
@@ -1907,15 +1929,23 @@ TEST(FootprintCells, SettingsPersistAndRejectInvalidVariantsAtomically) {
     QSettings settings(dir.filePath("chart.ini"), QSettings::IniFormat);
     heatmap::HeatmapSettingsStore store(settings);
     heatmap::HeatmapChartSettings value;
-    EXPECT_TRUE(heatmap::applySettingsPatch(value, {{"footprintIntensity", "window"},
+    EXPECT_TRUE(heatmap::applySettingsPatch(value, {{"footprintFill", "both"}, {"footprintIntensity", "window"},
         {"footprintCandle", "full"}, {"footprintNumbers", false}}).isEmpty());
     store.save("test", value);
     auto loaded = store.load("test", ClientHeatmapConfig{});
+    EXPECT_EQ(loaded.footprintFill, "both");
     EXPECT_EQ(loaded.footprintIntensity, "window");
     EXPECT_EQ(loaded.footprintCandle, "full"); EXPECT_FALSE(loaded.footprintNumbers);
     EXPECT_FALSE(heatmap::applySettingsPatch(loaded, {{"footprintIntensity", "bad"}, {"footprintNumbers", true}}).isEmpty());
     EXPECT_EQ(loaded.footprintIntensity, "window"); EXPECT_FALSE(loaded.footprintNumbers);
+    settings.setValue("heatmap/test/footprintFill", "unknown");
+    const auto fallback = store.load("test", ClientHeatmapConfig{});
+    EXPECT_EQ(fallback.footprintFill, "brightness");
+    EXPECT_EQ(fallback.footprintIntensity, "window");
     chart::LayerVisibility visibility;
+    EXPECT_TRUE(visibility.setProperty("footprintFill", "length"));
+    EXPECT_TRUE(visibility.setProperty("footprintFill", "unknown"));
+    EXPECT_EQ(visibility.footprintFill(), "length");
     EXPECT_TRUE(visibility.setProperty("footprintIntensity", "window"));
     EXPECT_TRUE(visibility.setProperty("footprintNumbers", false));
     EXPECT_TRUE(visibility.setProperty("footprintCandle", "full"));
@@ -1935,6 +1965,7 @@ TEST(FootprintCells, FootprintHasNoSourceSettingAndStaleSavedKeyIsIgnored) {
     settings.setValue("heatmap/test/footprintIntensity", "window");
     heatmap::HeatmapSettingsStore store(settings);
     const auto loaded = store.load("test", ClientHeatmapConfig{});
+    EXPECT_EQ(loaded.footprintFill, "brightness");
     EXPECT_EQ(loaded.footprintIntensity, "window");
     EXPECT_EQ(loaded.footprintCandle, heatmap::HeatmapChartSettings{}.footprintCandle);
 }
@@ -1972,11 +2003,17 @@ TEST(FootprintCells, ShortLabelsFitSplitCellsWithoutChangingBands) {
         EXPECT_EQ(layer.stage(), chart::FootprintStage::Cells);
         EXPECT_TRUE(layer.drawingNumbers());
         EXPECT_EQ(layer.current().bandRows, 1);
-        const auto anchor = layer.glyphs().front().debugAnchor;
+        const auto original = layer.glyphs();
         for (auto fill : {chart::FootprintFill::Length, chart::FootprintFill::Both, chart::FootprintFill::Intensity}) {
             look.fill = fill;
             ASSERT_EQ(draw(68, 20), 12u);
-            EXPECT_EQ(layer.glyphs().front().debugAnchor, anchor);
+            ASSERT_EQ(layer.glyphs().size(), original.size());
+            for (size_t i = 0; i < original.size(); ++i) {
+                const auto& glyph = layer.glyphs()[i];
+                EXPECT_EQ(glyph.rect, original[i].rect);
+                if (fill != chart::FootprintFill::Intensity)
+                    EXPECT_EQ(glyph.color.rgb(), chart::ChartLookSettings::footprintText().rgb());
+            }
         }
         look.numbers = false;
         EXPECT_EQ(draw(68, 20), 0u);
@@ -2053,7 +2090,9 @@ TEST(FootprintCells, NumbersLayoutIsBoundedAndAllocatesNothingAfterWarmup) {
     layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
     ASSERT_FALSE(layer.glyphs().empty());
     EXPECT_DOUBLE_EQ(layer.glyphs().front().debugAnchor.x(), first);
-    for (int i = 0; i < 2; ++i) {
+    using Fill = chart::FootprintFill;
+    for (const auto fill : {Fill::Length, Fill::Both, Fill::Intensity, Fill::Intensity}) {
+        layer.presentation().fill = fill;
         footprintAllocations = 0; footprintCounting = true;
         layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
         footprintCounting = false;

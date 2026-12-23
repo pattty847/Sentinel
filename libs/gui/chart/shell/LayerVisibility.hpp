@@ -1,5 +1,6 @@
 #pragma once
 #include "chart/core/CvdSeries.hpp"
+#include "chart/core/FootprintLod.hpp"
 #include <cmath>
 #include <functional>
 #include <QObject>
@@ -17,6 +18,7 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(int primaryField READ primaryField NOTIFY primaryFieldChanged)
     Q_PROPERTY(bool heatmapLayerEnabled READ heatmapEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintLayerEnabled READ footprintEnabled NOTIFY layerVisibilityChanged)
+    Q_PROPERTY(QString footprintFill READ footprintFill WRITE writeFootprintFill NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString footprintIntensity READ footprintIntensity WRITE writeFootprintIntensity NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool candlesVisible READ candlesVisible WRITE setCandlesVisible NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString footprintCandle READ footprintCandle WRITE writeFootprintCandle NOTIFY layerVisibilityChanged)
@@ -115,6 +117,11 @@ public:
     bool profilesRequested() const { return profiles_; }
     bool heatmapEnabled() const { return !candlesOnly_ && heatmap_; }
     bool footprintEnabled() const { return !candlesOnly_ && footprint_; }
+    FootprintFill footprintFillMode() const { return footprintFill_; }
+    QString footprintFill() const {
+        if (footprintFill_ == FootprintFill::Length) return QStringLiteral("length");
+        return footprintFill_ == FootprintFill::Both ? QStringLiteral("both") : QStringLiteral("brightness");
+    }
     QString footprintIntensity() const { return footprintWindowIntensity_ ? QStringLiteral("window") : QStringLiteral("bar"); }
     bool candlesVisible() const { return candlesVisible_; }
     void setCandlesVisible(bool visible) {
@@ -126,6 +133,14 @@ public:
     QString footprintCandle() const { return footprintSpine_ ? QStringLiteral("spine") : QStringLiteral("full"); }
     double footprintDustNotional() const { return footprintDust_; }
     bool footprintNumbers() const { return footprintNumbers_; }
+    void setFootprintFill(const QString& value) {
+        if (value != "brightness" && value != "length" && value != "both") return;
+        const auto fill = value == "length" ? FootprintFill::Length :
+            value == "both" ? FootprintFill::Both : FootprintFill::Intensity;
+        if (footprintFill_ == fill) return;
+        footprintFill_ = fill;
+        changed("footprintFill", fill != FootprintFill::Intensity);
+    }
     void setFootprintIntensity(const QString& value) {
         if (value != "bar" && value != "window") return;
         const bool window = value == "window";
@@ -146,6 +161,10 @@ public:
         if (value == footprintDust_) emit footprintSettingsRequested({{"footprintDustNotional", value}});
     }
     void setFootprintNumbers(bool value) { setFootprintOption(footprintNumbers_, value, "footprintNumbers"); }
+    void writeFootprintFill(const QString& value) {
+        setFootprintFill(value);
+        if (value == footprintFill()) emit footprintSettingsRequested({{"footprintFill", value}});
+    }
     void writeFootprintIntensity(const QString& value) {
         setFootprintIntensity(value);
         if (value == footprintIntensity()) emit footprintSettingsRequested({{"footprintIntensity", value}});
@@ -246,6 +265,7 @@ private:
     QString cvdFillAnchor_ = QStringLiteral("auto");
     bool cvdArea_ = false;
     double footprintDust_ = 2500;
+    FootprintFill footprintFill_ = FootprintFill::Intensity;
     bool footprintWindowIntensity_ = false, footprintSpine_ = true, footprintNumbers_ = true;
     void changed(std::string_view field, bool enabled) {
         if (report) report(field, enabled, false);

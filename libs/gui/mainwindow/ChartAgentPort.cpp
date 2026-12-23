@@ -117,7 +117,7 @@ QJsonObject ChartAgentPort::profileLook() const {
 QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};
     return {{"flowFooter", layers_->flowFooter()}, {"cvdStripPx", layers_->cvdStripPx()}, {"cvdReset", layers_->cvdReset()}, {"cvdStyle", layers_->cvdStyle()}, {"cvdFillAnchor", layers_->cvdFillAnchor()},
-            {"footprintIntensity", layers_->footprintIntensity()},
+            {"footprintFill", layers_->footprintFill()}, {"footprintIntensity", layers_->footprintIntensity()},
             {"footprintDustNotional", layers_->footprintDustNotional()}, {"footprintCandle", layers_->footprintCandle()}, {"footprintNumbers", layers_->footprintNumbers()}};
 }
 void ChartAgentPort::applyFootprintSettings(const QJsonObject& patch) const {
@@ -127,6 +127,7 @@ void ChartAgentPort::applyFootprintSettings(const QJsonObject& patch) const {
     if (patch.contains("cvdReset")) layers_->setCvdReset(patch["cvdReset"].toString());
     if (patch.contains("cvdStyle")) layers_->setCvdStyle(patch["cvdStyle"].toString());
     if (patch.contains("cvdFillAnchor")) layers_->setCvdFillAnchor(patch["cvdFillAnchor"].toString());
+    if (patch.contains("footprintFill")) layers_->setFootprintFill(patch["footprintFill"].toString());
     if (patch.contains("footprintIntensity")) layers_->setFootprintIntensity(patch["footprintIntensity"].toString());
     if (patch.contains("footprintCandle")) layers_->setFootprintCandle(patch["footprintCandle"].toString());
     if (patch.contains("footprintDustNotional")) layers_->setFootprintDustNotional(patch["footprintDustNotional"].toDouble());

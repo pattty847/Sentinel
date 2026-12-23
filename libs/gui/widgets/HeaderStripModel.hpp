@@ -197,7 +197,7 @@ public:
     // ---- heatmap and footprint options (owner state, no intent signal)
     QString palettePreset() const { return m_palette; }
     void setPalettePreset(const QString &preset);
-    void setFootprintOptions(const QString &intensity, const QString &candle, double dustNotional, bool numbers);
+    void setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle, double dustNotional, bool numbers);
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
 
@@ -276,8 +276,7 @@ signals:
     void timeframeSelected(qlonglong timeframeMs);
     void candleStyleSelected(int style);
     void palettePresetSelected(const QString &preset);
-    // A footprint option (footprintIntensity, footprintCandle, footprintDustNotional,
-    // footprintNumbers) and its new value.
+    // A footprint option and its new value.
     void footprintOptionSelected(const QString &key, const QVariant &value);
     void layoutsRequested();
     void liquidityRangeSettingsRequested();
@@ -349,6 +348,7 @@ private:
     int m_candleStyle = 0;
     bool m_heatmapExtend = false;
     QString m_palette = QStringLiteral("Electric");
+    QString m_footprintFill = QStringLiteral("brightness");
     QString m_footprintIntensity = QStringLiteral("bar");
     QString m_footprintCandle = QStringLiteral("spine");
     double m_footprintDust = 2500;

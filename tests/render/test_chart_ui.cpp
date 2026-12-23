@@ -450,7 +450,7 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerProfiles", "Market profile from the trade feed (TPO and volume)"},
         {"headerCandlesMenu", "Candle style: Candle"},
         {"headerHeatmapMenu", "Heatmap options: tick $5, liquidity 0.05 – 50 BTC, Electric palette, extend off"},
-        {"headerFootprintMenu", "Footprint options: tick $5, numbers on, per candle volume scale, spine candle, dust 2,500"},
+        {"headerFootprintMenu", "Footprint options: tick $5, numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500"},
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart screenshot"},
         {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
@@ -4342,16 +4342,18 @@ TEST_F(ChartControls, SessionsSplitReachesTheChartCvdAndApiAndPersists) {
     controls->setRenderer(nullptr);
 }
 
-// The Footprint menu: the footprint options (Numbers, Volume scale, Candle, Dust threshold) and
-// the shared tick. A pick goes through the settings model (saved) and reaches the chart's
-// footprint look; a change from elsewhere shows as the menu's checks. Live while the footprint
-// is off.
+// The Footprint menu stays live while the layer is off and follows changes from elsewhere.
 TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     chart->layers()->setFootprintEnabled(false);
     QMenu *menu = header->footprintMenu();
     strip->click("headerFootprintMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Volume scale", "Candle", "Dust threshold (quote)", "|", "Tick"}));
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Fill", "Brightness scale", "Candle", "Dust threshold (quote)", "|", "Tick"}));
+    auto *fill = menu->findChild<QMenu *>("footprintMenuFill");
+    ASSERT_TRUE(fill);
+    ASSERT_EQ(menuEntries(fill), (QStringList{"Brightness", "Length", "Both"}));
+    EXPECT_TRUE(fill->menuAction()->isEnabled());
+    EXPECT_TRUE(fill->actions().first()->isChecked());
     EXPECT_EQ(menu->actions().last(), header->tickMenu()->menuAction()) << "the heatmap's tick, one menu";
     QAction *numbers = menuAction(menu, "footprintMenuNumbers");
     EXPECT_TRUE(numbers->isChecked()) << "numbers on by default";
@@ -4368,22 +4370,31 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
             if (a->data().toString() == value) return a->trigger();
         ADD_FAILURE() << submenu << " has no " << value.toStdString();
     };
+    pick("footprintMenuFill", "both");
     pick("footprintMenuIntensity", "window");
     pick("footprintMenuCandle", "full");
     pick("footprintMenuDust", "10000");
+    EXPECT_EQ(model->settings().footprintFill, "both");
     EXPECT_EQ(model->settings().footprintIntensity, "window");
     EXPECT_EQ(model->settings().footprintCandle, "full");
     EXPECT_EQ(model->settings().footprintDustNotional, 10000);
     const auto saved = t.reload();
+    EXPECT_EQ(saved.footprintFill, "both");
     EXPECT_EQ(saved.footprintIntensity, "window");
     EXPECT_EQ(saved.footprintCandle, "full");
     EXPECT_EQ(saved.footprintDustNotional, 10000);
+    EXPECT_FALSE(chart->layers()->footprintEnabled());
+    EXPECT_EQ(chart->layers()->footprintFill(), "both");
+    EXPECT_TRUE(fill->actions().last()->isChecked());
+    EXPECT_TRUE(header->footprintMenuTip().contains("brightness and length"));
     EXPECT_EQ(chart->layers()->footprintIntensity(), "window");
     EXPECT_EQ(chart->layers()->footprintCandle(), "full");
     EXPECT_EQ(chart->layers()->footprintDustNotional(), 10000);
     // A value no preset names (the dialog takes any): shown checked, not a choice.
-    ASSERT_TRUE(model->apply({{"footprintDustNotional", 1234.0}, {"footprintNumbers", true}}).isEmpty());
+    ASSERT_TRUE(model->apply({{"footprintFill", "length"}, {"footprintDustNotional", 1234.0}, {"footprintNumbers", true}}).isEmpty());
     emit menu->aboutToShow();
+    EXPECT_TRUE(fill->actions()[1]->isChecked());
+    EXPECT_FALSE(fill->actions().last()->isChecked());
     EXPECT_TRUE(numbers->isChecked());
     QAction *other = menuAction(menu, "footprintMenuDustOther");
     EXPECT_TRUE(other->isVisible() && other->isChecked() && !other->isEnabled());
@@ -5512,6 +5523,37 @@ TEST(FootprintKnobs, ChartAgentPortUpdatesSharedRenderLook) {
     EXPECT_FALSE(look->windowIntensity); EXPECT_TRUE(look->spineCandles); EXPECT_TRUE(look->numbers);
 }
 
+TEST(FootprintKnobs, FillSwitchesWithoutACameraChangeAndSurvivesHiddenLayers) {
+    using Fill = chart::FootprintFill;
+    UnifiedGridRenderer renderer;
+    auto* layers = renderer.layers();
+    auto port = renderer.agentPort();
+    const auto* look = renderer.footprintPresentation();
+    ASSERT_TRUE(look);
+    const auto version = renderer.getViewState()->getViewportVersion();
+    EXPECT_EQ(port.footprintSettings()["footprintFill"], "brightness");
+    layers->setFootprintEnabled(false);
+    port.applyFootprintSettings({{"footprintFill", "length"}});
+    EXPECT_FALSE(look->enabled);
+    layers->setFootprintEnabled(true);
+    EXPECT_TRUE(look->enabled);
+    EXPECT_EQ(look->fill, Fill::Length);
+    EXPECT_TRUE(look->spineCandles);
+    layers->setCandlesVisible(false);
+    EXPECT_FALSE(look->spineCandles);
+    EXPECT_EQ(look->fill, Fill::Length);
+    port.applyFootprintSettings({{"footprintFill", "both"}});
+    EXPECT_EQ(look->fill, Fill::Both);
+    EXPECT_FALSE(look->spineCandles);
+    port.applyFootprintSettings({{"footprintCandle", "full"}});
+    layers->setCandlesVisible(true);
+    EXPECT_FALSE(look->spineCandles);
+    EXPECT_EQ(look->fill, Fill::Both);
+    port.applyFootprintSettings({{"footprintFill", "brightness"}});
+    EXPECT_EQ(look->fill, Fill::Intensity);
+    EXPECT_EQ(renderer.getViewState()->getViewportVersion(), version);
+}
+
 TEST(FootprintFlowFeed, CandleToggleRebinsAcrossNumbersThresholdWithoutAPan) {
     UnifiedGridRenderer renderer;
     chart::PublishedFrame published;
@@ -5719,23 +5761,26 @@ TEST(FootprintCandles, DisabledFootprintMatchesOriginalGeometryAcrossStyles) {
     baseline.setMappingProvider(nullptr); candidate.setMappingProvider(nullptr);
 }
 
-TEST(FootprintKnobs, ApiIntensityPersistsThroughSettingsModelAndChartControls) {
+TEST(FootprintKnobs, BothApiRoutesPersistFillAndBrightnessScaleIndependently) {
     TempStore store;
     HeatmapSettingsModel model(store.store, "main", store.config);
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model);
     controls.setRenderer(&renderer);
     for (const char* path : {"/api/v1/layers", "/api/v1/heatmap/settings"}) {
-        for (const char* source : {"window", "bar"}) {
-            const QByteArray body = QByteArray("{\"footprintIntensity\":\"") + source + "\"}";
+        for (const char* body : {R"({"footprintIntensity":"window"})", R"({"footprintFill":"length"})",
+                                 R"({"footprintFill":"both"})", R"({"footprintIntensity":"bar"})",
+                                 R"({"footprintFill":"brightness"})"}) {
             const auto validated = AgentApi::validateControl({"POST", path, {}, body}, std::nullopt);
             ASSERT_EQ(validated.status, 200);
             const auto patch = validated.body.layers.isEmpty() ? validated.body.heatmapSettings
                 : ChartAgentPort::footprintPatch(validated.body.layers);
             ASSERT_TRUE(model.apply(patch).isEmpty());
             controls.syncNow();
-            EXPECT_EQ(renderer.agentPort().footprintSettings()["footprintIntensity"], source);
-            EXPECT_EQ(store.reload().footprintIntensity, source);
+            ASSERT_EQ(patch.size(), 1);
+            const auto key = patch.begin().key();
+            EXPECT_EQ(renderer.agentPort().footprintSettings()[key], patch[key]);
+            EXPECT_EQ(heatmap::settingsJson(store.reload())[key], patch[key]);
         }
     }
 }
@@ -5970,20 +6015,26 @@ TEST(FootprintKnobs, QmlWritesPersistAndProcessOnlyModelApplicationDoesNot) {
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
     auto* layers = renderer.layers();
+    ASSERT_TRUE(QQmlProperty::write(layers, "footprintFill", "length"));
     ASSERT_TRUE(QQmlProperty::write(layers, "footprintIntensity", "window"));
     ASSERT_TRUE(QQmlProperty::write(layers, "footprintNumbers", false));
     ASSERT_TRUE(QQmlProperty::write(layers, "footprintCandle", "full"));
     controls.syncNow();
     const auto saved = store.reload();
+    EXPECT_EQ(saved.footprintFill, "length");
     EXPECT_EQ(saved.footprintIntensity, "window");
     EXPECT_FALSE(saved.footprintNumbers); EXPECT_EQ(saved.footprintCandle, "full");
     HeatmapSettingsModel restarted(store.store, "main", store.config);
     UnifiedGridRenderer second;
     HeatmapChartControls restored(&restarted); restored.setRenderer(&second);
     EXPECT_EQ(second.agentPort().footprintSettings(), renderer.agentPort().footprintSettings());
-    ASSERT_TRUE(model.apply({{"footprintIntensity", "bar"}}, false).isEmpty());
+    EXPECT_EQ(second.footprintPresentation()->fill, chart::FootprintFill::Length);
+    ASSERT_TRUE(model.apply({{"footprintFill", "both"}, {"footprintIntensity", "bar"}}, false).isEmpty());
     controls.syncNow();
+    EXPECT_EQ(layers->footprintFill(), "both"); EXPECT_EQ(store.reload().footprintFill, "length");
     EXPECT_EQ(layers->footprintIntensity(), "bar"); EXPECT_EQ(store.reload().footprintIntensity, "window");
+    ASSERT_TRUE(QQmlProperty::write(layers, "footprintFill", "both"));
+    EXPECT_EQ(store.reload().footprintFill, "both");
     ASSERT_TRUE(QQmlProperty::write(layers, "footprintIntensity", "bar"));
     EXPECT_EQ(store.reload().footprintIntensity, "bar") << "an explicit QML write persists even the process-only current value";
 }

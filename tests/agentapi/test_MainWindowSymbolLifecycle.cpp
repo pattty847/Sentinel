@@ -1799,22 +1799,34 @@ TEST_F(MainWindowLayers, FootprintVariantsApplyThroughChartPort) {
     auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
     ASSERT_TRUE(renderer);
     const auto validated = AgentApi::validateControl({"POST", "/api/v1/layers", {},
-        R"({"footprintIntensity":"window","footprintCandle":"full","footprintNumbers":false})"}, std::nullopt);
+        R"({"footprintFill":"length","footprintIntensity":"window","footprintCandle":"full","footprintNumbers":false})"}, std::nullopt);
     ASSERT_EQ(validated.status, 200);
     const auto applied = MainWindowSymbolLifecyclePeer::applyLayers(window, validated.body);
     ASSERT_EQ(applied.status, 200);
+    EXPECT_EQ(renderer->layers()->footprintFill(), "length");
     EXPECT_EQ(renderer->layers()->footprintIntensity(), "window");
     EXPECT_EQ(renderer->layers()->footprintCandle(), "full");
     EXPECT_FALSE(renderer->layers()->footprintNumbers());
     const auto layers = applied.data["layers"].toObject();
     EXPECT_FALSE(layers.contains("footprintSource"));
+    EXPECT_EQ(layers["footprintFill"], "length");
     EXPECT_EQ(layers["footprintIntensity"], "window");
     EXPECT_EQ(layers["footprintNumbers"], false);
     const auto state = AgentApi::stateJson(MainWindowSymbolLifecyclePeer::state(window));
+    EXPECT_EQ(state["data"].toObject()["layers"].toObject()["footprintFill"], "length");
     EXPECT_EQ(state["data"].toObject()["layers"].toObject()["footprintIntensity"], "window");
+    const auto settings = AgentApi::validateControl({"POST", "/api/v1/heatmap/settings", {},
+        R"({"footprintFill":"both","persist":false})"}, std::nullopt);
+    ASSERT_EQ(settings.status, 200);
+    const auto changed = MainWindowSymbolLifecyclePeer::applyHeatmapSettings(window, settings.body);
+    ASSERT_EQ(changed.status, 200);
+    EXPECT_EQ(changed.data["settings"].toObject()["footprintFill"], "both");
+    EXPECT_EQ(renderer->layers()->footprintFill(), "both");
     const auto reset = AgentApi::validateControl({"POST", "/api/v1/layers", {},
-        R"({"footprintIntensity":"bar","footprintCandle":"spine","footprintNumbers":true})"}, std::nullopt);
+        R"({"footprintFill":"brightness","footprintIntensity":"bar","footprintCandle":"spine","footprintNumbers":true})"}, std::nullopt);
+    ASSERT_EQ(reset.status, 200);
     ASSERT_EQ(MainWindowSymbolLifecyclePeer::applyLayers(window, reset.body).status, 200);
+    EXPECT_EQ(renderer->layers()->footprintFill(), "brightness");
 }
 
 TEST_F(MainWindowCandleViewport, CvdEnableResetAndSessionChangesRefreshTheFlowAnchor) {

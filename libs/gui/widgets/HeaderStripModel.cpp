@@ -456,10 +456,12 @@ void HeaderStripModel::setPalettePreset(const QString &preset) {
     emit optionsChanged();
 }
 
-void HeaderStripModel::setFootprintOptions(const QString &intensity, const QString &candle, double dustNotional, bool numbers) {
-    if (m_footprintIntensity == intensity && m_footprintCandle == candle && m_footprintDust == dustNotional &&
-        m_footprintNumbers == numbers)
+void HeaderStripModel::setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle,
+                                           double dustNotional, bool numbers) {
+    if (m_footprintFill == fill && m_footprintIntensity == intensity && m_footprintCandle == candle &&
+        m_footprintDust == dustNotional && m_footprintNumbers == numbers)
         return;
+    m_footprintFill = fill;
     m_footprintIntensity = intensity;
     m_footprintCandle = candle;
     m_footprintDust = dustNotional;
@@ -482,9 +484,10 @@ QString HeaderStripModel::heatmapMenuTip() const {
 }
 
 QString HeaderStripModel::footprintMenuTip() const {
-    return QStringLiteral("Footprint options: tick %1, numbers %2, %3 volume scale, %4 candle, dust %5")
+    return QStringLiteral("Footprint options: tick %1, numbers %2, fill by %3, brightness %4, %5 candle, dust %6")
         .arg(tickButtonText(), m_footprintNumbers ? "on" : "off",
-             m_footprintIntensity == QLatin1String("window") ? "visible window" : "per candle",
+             m_footprintFill == QLatin1String("both") ? QStringLiteral("brightness and length") : m_footprintFill,
+             m_footprintIntensity == QLatin1String("window") ? "across visible window" : "per candle",
              m_footprintCandle == QLatin1String("full") ? "full" : "spine", dustText(m_footprintDust));
 }
 
@@ -747,7 +750,8 @@ void HeaderStripModel::buildLayerMenus() {
                     [this, key, choice = QString::fromLatin1(value)] { emitFootprint(key, choice); });
         }
     };
-    choices("Volume scale", "footprintMenuIntensity", "footprintIntensity", {{"bar", "Per candle"}, {"window", "Visible window"}});
+    choices("Fill", "footprintMenuFill", "footprintFill", {{"brightness", "Brightness"}, {"length", "Length"}, {"both", "Both"}});
+    choices("Brightness scale", "footprintMenuIntensity", "footprintIntensity", {{"bar", "Per candle"}, {"window", "Visible window"}});
     choices("Candle", "footprintMenuCandle", "footprintCandle", {{"spine", "Spine"}, {"full", "Full candle"}});
     m_dustMenu = menuNamed(m_footprintMenu, "Dust threshold (quote)", "footprintMenuDust");
     auto *dust = new QActionGroup(m_dustMenu);
@@ -820,7 +824,8 @@ void HeaderStripModel::refreshLayerMenus() {
     for (QAction *a : m_paletteMenu->actions()) a->setChecked(a->data().toString() == m_palette);
     m_footprintNumbersAction->setChecked(m_footprintNumbers);
     m_footprintNumbersAction->setEnabled(m_chartAttached);
-    for (const auto &[name, current] : {std::pair<const char *, const QString *>{"footprintMenuIntensity", &m_footprintIntensity},
+    for (const auto &[name, current] : {std::pair<const char *, const QString *>{"footprintMenuFill", &m_footprintFill},
+                                        {"footprintMenuIntensity", &m_footprintIntensity},
                                         {"footprintMenuCandle", &m_footprintCandle}}) {
         auto *menu = m_footprintMenu->findChild<QMenu *>(name);
         menu->menuAction()->setEnabled(m_chartAttached);
