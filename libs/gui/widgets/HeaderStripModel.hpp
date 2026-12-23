@@ -13,7 +13,7 @@
 //   of its icon: Candles, Heatmap, Footprint, MP) and the complete keyboard menu
 //   (Shift+F10). A layer's options are live while the layer is off.
 // - The tick is one submenu shared by the Heatmap and Footprint menus and the complete
-//   menu (the footprint bins on the heatmap's tick).
+//   menu. Locking Footprint rows is a separate choice inside the Footprint menu.
 // - The liquidity range (the Heatmap menu's slider row) keeps LiquidityRangeScale's
 //   values, log mapping and drag and keyboard rules; the slider works in 0..1 track
 //   positions through liquidityPress/Move/Release/Cancel/Step.
@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+namespace chart { struct FootprintGrouping; }
 class QAction;
 class QActionGroup;
 class QLabel;
@@ -198,6 +199,7 @@ public:
     QString palettePreset() const { return m_palette; }
     void setPalettePreset(const QString &preset);
     void setFootprintOptions(const QString &fill, const QString &intensity, const QString &candle, double dustNotional, bool numbers);
+    void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening);
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
 
@@ -278,6 +280,8 @@ signals:
     void palettePresetSelected(const QString &preset);
     // A footprint option and its new value.
     void footprintOptionSelected(const QString &key, const QVariant &value);
+    void footprintRowsOpening();
+    void footprintRowsToggled(bool locked);
     void layoutsRequested();
     void liquidityRangeSettingsRequested();
     void volumeSettingsRequested(QQuickItem *anchor);
@@ -353,6 +357,7 @@ private:
     QString m_footprintCandle = QStringLiteral("spine");
     double m_footprintDust = 2500;
     bool m_footprintNumbers = true;
+    QString m_footprintRowsTip;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");
@@ -379,6 +384,7 @@ private:
     QMenu *m_stylesMenu = nullptr;
     QAction *m_extendAction = nullptr;
     QAction *m_footprintNumbersAction = nullptr;
+    QAction *m_footprintRowsAction = nullptr;
     QAction *m_layoutsAction = nullptr;
     QAction *m_quickSearchAction = nullptr;
     QAction *m_screenshotAction = nullptr;

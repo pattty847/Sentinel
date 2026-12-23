@@ -13,6 +13,8 @@
 #include "chart/shell/ProfileLookSettings.hpp"
 #include "chart/feeds/CvdFeed.hpp"
 #include "chart/shell/LayerVisibility.hpp"
+#include "render/heatmap/HeatmapSettingsModel.hpp"
+#include <QPointer>
 
 AgentApi::ViewportSnapshot ChartAgentPort::snapshot(AgentApi::Metadata meta) const {
     AgentApi::ViewportSnapshot s;
@@ -114,9 +116,43 @@ QJsonObject ChartAgentPort::profileLook() const {
             {"profileSession", look ? look->session() : QStringLiteral("day")},
             {"profileNaked", look ? look->naked() : QStringLiteral("off")}};
 }
+void ChartAgentPort::bindFootprintRows(heatmap::HeatmapSettingsModel* model) const {
+    if (!flow_) return;
+    flow_->setRowLookup([settings = QPointer(model)](const QString& symbol, int64_t tf) {
+        return settings ? settings->store().loadFootprintRows(settings->chartId(), symbol, tf) : chart::FootprintStep{};
+    });
+}
+chart::FootprintSelection ChartAgentPort::footprintRows() const {
+    return flow_ ? flow_->rowSelection() : chart::FootprintSelection{};
+}
+QString ChartAgentPort::applyFootprintPatch(heatmap::HeatmapSettingsModel& model, QJsonObject patch,
+                                           const chart::FootprintSelection* shown) const {
+    const auto mode = patch.take("footprintRowMode");
+    if (mode.isUndefined()) return patch.isEmpty() ? QString{} : model.apply(patch);
+    if (mode != "fixed" && mode != "auto") return QStringLiteral("Invalid Footprint row mode");
+    const auto current = footprintRows();
+    if (!flow_ || !view_ || current.symbol != view_->session().symbol || current.timeframeMs != view_->session().timeframeMs ||
+        (shown && !current.matches(*shown)))
+        return QStringLiteral("Footprint selection changed. Reopen the menu");
+    const bool fixed = mode == "fixed";
+    if (fixed == current.rows.fixed) return patch.isEmpty() ? QString{} : model.apply(patch);
+    if (fixed && !current.rows.canLock()) return current.reason();
+    const auto step = fixed ? current.rows.step : chart::FootprintStep{};
+    const auto error = model.applyFootprintRows(current.symbol, current.timeframeMs, step, patch);
+    if (error.isEmpty()) flow_->refreshRows();
+    return error;
+}
 QJsonObject ChartAgentPort::footprintSettings() const {
     if (!layers_) return {};
+    const auto selection = footprintRows();
+    const auto& rows = selection.rows;
+    QJsonValue price(QJsonValue::Null);
+    if (rows.step.units)
+        price = rows.step.scale == 1 ? QJsonValue(qint64(rows.step.units)) : QJsonValue(rows.step.price());
     return {{"flowFooter", layers_->flowFooter()}, {"cvdStripPx", layers_->cvdStripPx()}, {"cvdReset", layers_->cvdReset()}, {"cvdStyle", layers_->cvdStyle()}, {"cvdFillAnchor", layers_->cvdFillAnchor()},
+            {"footprintRowMode", rows.fixed ? "fixed" : "auto"},
+            {"footprintRowStep", price},
+            {"footprintRowReason", selection.reason()},
             {"footprintFill", layers_->footprintFill()}, {"footprintIntensity", layers_->footprintIntensity()},
             {"footprintDustNotional", layers_->footprintDustNotional()}, {"footprintCandle", layers_->footprintCandle()}, {"footprintNumbers", layers_->footprintNumbers()}};
 }
@@ -150,6 +186,7 @@ QJsonObject ChartAgentPort::tpoLook() const {
 QJsonObject ChartAgentPort::footprintPatch(const QJsonObject& patch) {
     QJsonObject out;
     for (auto it = patch.begin(); it != patch.end(); ++it)
-        if (AgentApi::isLayerKey(it.key(), AgentApi::LayerKeyKind::Setting)) out[it.key()] = it.value();
+        if (it.key() == "footprintRowMode" || AgentApi::isLayerKey(it.key(), AgentApi::LayerKeyKind::Setting))
+            out[it.key()] = it.value();
     return out;
 }

@@ -273,6 +273,21 @@ appear in `heatmap/state.settings`.
 | `profileSquares`, `profileSession`, `profileNaked` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
 | `flowFooter`, `cvdStripPx`, `cvdReset`, `cvdStyle`, `cvdFillAnchor` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
 | `footprintFill`, `footprintIntensity`, `footprintCandle`, `footprintDustNotional`, `footprintNumbers` | Chart settings described in [Heatmap setting keys](#heatmap-setting-keys). |
+| `footprintRowMode` | `auto` (default) or `fixed`. Saves or releases the current Footprint increment for this chart, symbol and candle timeframe. |
+
+To lock rows, first enable Footprint and wait for visible rows. In `GET /api/v1/state`
+and the layers response, `layers.footprintRowStep` gives the raw price increment before
+any display multiplier, or `null` when Auto has no uniform, buildable increment. `layers.footprintRowReason`
+is empty when the rows are available. Otherwise it explains what prevents capture or
+display. These two fields are read-only.
+
+Send `{"footprintRowMode":"fixed"}` to `POST /api/v1/layers` to capture the increment
+in the current view. Partial history can qualify when the visible rows agree. A new
+lock without a valid increment returns `422 invalid_settings` and leaves the entire
+patch unapplied. Repeating `fixed` keeps the saved increment. It remains visible in
+the state even if the layer is hidden or incompatible data pauses the display.
+Send `{"footprintRowMode":"auto"}` to release it in any of those states. The command
+leaves the heatmap tick alone and is available only on the layers route.
 
 In a hosted GUI, enable the feed with `POST /api/v1/layers` and `{"profiles":true}`.
 Until then, the GET result has `status:"disabled"` and an empty array. With a feed, status is

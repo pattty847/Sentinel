@@ -55,7 +55,7 @@ QJsonValue list(std::optional<QList<qint64>> values) {
 // POST /api/v1/layers keys. validateControl and GET /api/v1/schema read this table. A
 // Setting key is a heatmap chart setting: its validation, default and description come
 // from the settings table (heatmap::applySettingsPatch, heatmap::settingsSchema).
-enum class LayerKind { Toggle, Look, Setting, ProfileLook };
+enum class LayerKind { Toggle, Look, Setting, ProfileLook, FootprintRows };
 struct LayerDef {
     const char* key;
     LayerKind kind;
@@ -89,6 +89,8 @@ const std::vector<LayerDef>& layerDefs() {
         {"footprintCandle", LayerKind::Setting},
         {"footprintDustNotional", LayerKind::Setting},
         {"footprintNumbers", LayerKind::Setting},
+        {"footprintRowMode", LayerKind::FootprintRows, "auto", true, {"auto", "fixed"},
+         "Lock the current visible row increment for this chart, symbol and candle timeframe, or return to Auto."},
     };
     return table;
 }
@@ -545,7 +547,7 @@ ControlValidation validateControl(const Request& request, const std::optional<QL
             if (def->kind == LayerKind::Setting) {
                 heatmap::HeatmapChartSettings settings;
                 error = heatmap::applySettingsPatch(settings, {{key, v}});
-            } else if (def->kind == LayerKind::Look || def->kind == LayerKind::ProfileLook) {
+            } else if (def->kind != LayerKind::Toggle) {
                 if (!v.isString() || !def->values.contains(v.toString())) error = key + " must be " + joinOr(def->values);
             } else if (!v.isBool()) error = "Layer values must be boolean";
             if (!error.isEmpty()) {
@@ -652,7 +654,11 @@ QJsonObject stateJson(const StateSnapshot& s) {
             {"footprintIntensity", s.footprintSettings.value("footprintIntensity")},
             {"footprintCandle", s.footprintSettings.value("footprintCandle")},
             {"footprintDustNotional", s.footprintSettings.value("footprintDustNotional")},
-            {"footprintNumbers", s.footprintSettings.value("footprintNumbers")}, {"ladder", boolean(s.ladderLayer)},
+            {"footprintNumbers", s.footprintSettings.value("footprintNumbers")},
+            {"footprintRowMode", s.footprintSettings.value("footprintRowMode")},
+            {"footprintRowStep", s.footprintSettings.value("footprintRowStep")},
+            {"footprintRowReason", s.footprintSettings.value("footprintRowReason")},
+            {"ladder", boolean(s.ladderLayer)},
             {"wallRadar", boolean(s.wallRadarLayer)},
             {"profiles", boolean(s.profilesLayer)},
             {"profileMeasure", s.profileMeasure ? QJsonValue(*s.profileMeasure) : QJsonValue()},

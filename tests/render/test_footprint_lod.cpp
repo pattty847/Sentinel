@@ -1,6 +1,7 @@
 #include "chart/core/FlowInk.hpp"
 #include "chart/core/FootprintLod.hpp"
 #include "chart/core/FootprintStep.hpp"
+#include "chart/core/FootprintGrouping.hpp"
 #include <gtest/gtest.h>
 #include <cstring>
 #include <limits>
@@ -33,6 +34,48 @@ TEST(FootprintStep, CommonPriceDividesWholeNativeBinsAndChecksOverflow) {
     EXPECT_EQ(b.multipleOf(a), 0);
     EXPECT_EQ((Step{1, INT64_MAX}.common({1, 2})), Step{});
     EXPECT_EQ((Step{INT64_MAX, 1}.multipleOf({1, 2})), 0);
+}
+TEST(FootprintFixed, TheLockMeasuresWholeBinsAtEachPriceScale) {
+    using Step = chart::FootprintStep;
+    EXPECT_EQ(chart::footprintStep(250, 1000), (Step{1, 4}));
+    EXPECT_EQ(chart::footprintStep(-1, 100), Step{});
+    EXPECT_EQ(chart::footprintStep(1, 0), Step{});
+    EXPECT_EQ(chart::footprintBandStep(1, 4, {2, 1}, 100), (Step{4, 1}));
+    EXPECT_EQ(chart::footprintBandStep(.005, 8, {1, 50}, 100), (Step{1, 25}));
+    EXPECT_EQ(chart::footprintBandStep(.01, 3, {1, 50}, 100), Step{});
+    EXPECT_EQ(chart::footprintBandStep(.005, 3, {1, 100}, 100), Step{});
+    EXPECT_EQ(chart::footprintBandStep(0x1p62, 2, {1, 1}, 1), Step{});
+    // The native increment is exactly representable, but three such bins
+    // exceed the integer precision of a double by one.
+    constexpr int64_t native = 3002399751580331LL;
+    EXPECT_EQ(chart::footprintBandStep(double(native), 3, {native, 1}, 1), (Step{9007199254740993LL, 1}));
+    EXPECT_EQ(chart::footprintBandStep(double(native), 4000, {native, 1}, 1), Step{});
+    EXPECT_EQ(chart::footprintNativeBins({10, 1}, {2, 1}, 100), 5);
+    EXPECT_EQ(chart::footprintNativeBins({5, 1}, {2, 1}, 100), 0);
+    EXPECT_EQ(chart::footprintNativeBins({1, 10}, {1, 100}, 1000), 10);
+    EXPECT_EQ(chart::footprintNativeBins({1, 10}, {1, 100}, 0), 0);
+    EXPECT_EQ(chart::footprintNativeBins({INT64_MAX, 1}, {1, 1}, 2), 0);
+    EXPECT_EQ(chart::footprintNativeBins({INT64_MAX, 1}, {1, 1}, 1), INT64_MAX);
+    EXPECT_EQ(chart::footprintRowIndex(INT64_MIN, 3), INT64_MIN / 3 - 1);
+    EXPECT_EQ(chart::footprintRowIndex(-6, 3), -2);
+    EXPECT_EQ(chart::footprintRowIndex(-1, 3), -1);
+    EXPECT_EQ(chart::footprintRowIndex(2, 3), 0);
+    EXPECT_EQ(chart::footprintRowIndex(3, 3), 1);
+}
+TEST(FootprintFixed, InvalidOrMixedDataCannotBecomeAUniformSelection) {
+    chart::FootprintGrouping rows;
+    EXPECT_FALSE(rows.canLock());
+    rows.include({1, 4});
+    rows.include(chart::footprintStep(25, 100));
+    EXPECT_TRUE(rows.canLock());
+    rows.include({1, 2});
+    rows.include({1, 4});
+    EXPECT_FALSE(rows.canLock());
+    EXPECT_EQ(rows.issue, chart::FootprintRowIssue::Mixed);
+    rows.include({});
+    EXPECT_EQ(rows.issue, chart::FootprintRowIssue::Invalid);
+    EXPECT_FALSE(rows.canLock());
+    EXPECT_FALSE(rows.paused());
 }
 TEST(FootprintLod, ThresholdDerivedFromThirteenPixelMagnitudeWidth) {
     const auto width = chart::kFootprintNumbersColumn;
@@ -230,6 +273,42 @@ TEST(FootprintLod, NumbersUseTheReclaimedWidthOnlyWithoutASpine) {
     raster.colPxF = 2 * (chart::kFootprintNumbersColumn - 11);
     EXPECT_EQ(look.stage(raster), FootprintStage::Numbers);
     look.spineCandles = true;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Cells);
+}
+
+TEST(FootprintFixed, StageAndSpineAlwaysUseTheColdThreshold) {
+    struct Raster {
+        bool valid = true, tickSupplied = true;
+        double dpr = 1, colPxF = 23, rowPxF = 18, tick = 1;
+        int64_t tfMs = 1000;
+        double drawnMinPrice = 95, drawnMaxPrice = 105;
+    } raster;
+    chart::FootprintPresentation look;
+    look.enabled = true;
+    look.coverage.fixed = true;
+    look.coverage.tick = 1; look.coverage.timeframeMs = 1000;
+    look.coverage.barCount = 1; look.coverage.bars[0] = {0, 1000, 99, 103};
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    raster.colPxF = 117;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Numbers);
+    EXPECT_TRUE(look.spineBar(raster, 0));
+    raster.colPxF = 97;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Cells);
+    raster.colPxF = 23;
+    EXPECT_FALSE(look.spineBar(raster, 0));
+    EXPECT_EQ(look.stage(raster), FootprintStage::Strip);
+    raster.colPxF = 117;
+    raster.tick = 3;
+    EXPECT_TRUE(look.spineBar(raster, 0));
+    look.coverage.fixed = false;
+    ++look.coverage.scopeGeneration;
+    raster.colPxF = 97;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Cells);
+    raster.colPxF = 117;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Numbers);
+    raster.colPxF = 97;
+    EXPECT_EQ(look.stage(raster), FootprintStage::Numbers) << "Auto still holds its previous stage";
+    ++look.coverage.scopeGeneration;
     EXPECT_EQ(look.stage(raster), FootprintStage::Cells);
 }
 

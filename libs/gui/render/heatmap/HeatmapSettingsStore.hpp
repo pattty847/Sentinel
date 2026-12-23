@@ -7,6 +7,7 @@
 #include <optional>
 
 class QThread;
+namespace chart { struct FootprintStep; }
 
 namespace heatmap {
 // The settings/picker ids: Local and UTC first, then every available IANA id.
@@ -56,6 +57,8 @@ public:
     };
     PrimaryLayers loadPrimaryLayers(const QString &chartId, PrimaryLayers fallback) const;
     void savePrimaryLayers(const QString &chartId, PrimaryLayers value);
+    chart::FootprintStep loadFootprintRows(const QString &chartId, const QString &symbol, int64_t tfMs) const;
+    bool saveFootprintRows(const QString &chartId, const QString &symbol, int64_t tfMs, chart::FootprintStep);
     void removeLegacySensitivity(const QString &chartId);
     // Patches persist only their own fields, never earlier process-only overrides.
     QString applyChartPatch(const QString &chartId, HeatmapChartSettings &current, const QJsonObject &patch,

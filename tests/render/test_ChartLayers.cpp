@@ -31,6 +31,7 @@
 #include <cmath>
 #include <limits>
 #include <QSGGeometryNode>
+#include <QSGSimpleRectNode>
 #include <QSGOpacityNode>
 #include "render/ChartTextRenderer.hpp"
 #include "chart/core/ChartViewController.hpp"
@@ -985,6 +986,302 @@ TEST(FootprintCells, BinsToDrawnTickAndRetainsExactTotals) {
     EXPECT_EQ(out->bars[0].bidVol, 410); EXPECT_EQ(out->bars[0].askVol, 710);
     EXPECT_EQ(out->bars[0].delta, 300); EXPECT_EQ(out->bars[0].maxRowVol, 680);
 }
+sentinel::flow::FlowBar withdrawnFlowBar(int64_t start) {
+    // Withdrawing the last provisional fill publishes just the bucket and its scales.
+    sentinel::flow::FlowBar bar;
+    bar.startMs = start; bar.timeframeMs = 1000;
+    bar.nativeTick = .01; bar.priceScale = 100; bar.baseScale = 100; bar.quoteScale = 100;
+    return bar;
+}
+FlowSeriesBuffer::Series lockableSeries(double nativeTick = 1) {
+    auto series = footprintSeries(nativeTick);
+    auto& bar = series.bars[0].bar;
+    bar.priceScale = 1000;
+    bar.baseVolume = bar.sellVol + bar.buyVol;
+    return series;
+}
+TEST(FootprintFixed, MixedWholeNativeBinsStayOnTenWhateverTheCameraTick) {
+    auto frame = footprintFrame();
+    auto series = lockableSeries();
+    int64_t start = 0;
+    for (int step : {1, 2, 5}) {
+        auto& bar = series.bars[start].bar;
+        bar = series.bars[0].bar;
+        bar.startMs = start; bar.nativeTick = step; bar.lowRow = -1;
+        bar.priceScale = step == 2 ? 1000 : 100;
+        start += 1000;
+    }
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    for (double tick : {1., 2., 5., 3., 20., 0.}) {
+        SCOPED_TRACE(tick);
+        frame.raster = chart_raster::computeRaster({0, 3000, 0, 40, {}, 1000, tick, 300, 119, 1.25}, {});
+        // Exercise signed prices in the grouper independently of the chart's zero price floor.
+        frame.raster.drawnMinPrice = -20; frame.raster.drawnMaxPrice = 20;
+        ASSERT_TRUE(chart::FlowFeed::binFixed(*out, series, frame, {10, 1}));
+        EXPECT_EQ(out->tick, frame.raster.tick);
+        EXPECT_EQ(out->rowPrice(), 10);
+        ASSERT_EQ(out->barCount, 3);
+        ASSERT_EQ(out->cellCount, 6);
+        for (const auto& bar : std::span(out->bars).first(3)) {
+            ASSERT_EQ(bar.cellCount, 2);
+            const auto* rows = &out->cells[size_t(bar.firstCell)];
+            EXPECT_EQ(rows[0].row, -1); EXPECT_EQ(rows[1].row, 0);
+            EXPECT_EQ(rows[0].span, 1); EXPECT_EQ(rows[1].span, 1);
+            EXPECT_EQ(rows[0].bidVol, 110); EXPECT_EQ(rows[0].askVol, 210);
+            EXPECT_EQ(rows[1].bidVol, 300); EXPECT_EQ(rows[1].askVol, 500);
+            EXPECT_EQ(bar.bidVol, 410); EXPECT_EQ(bar.askVol, 710);
+            EXPECT_EQ(bar.maxSideVol, 500); EXPECT_EQ(bar.maxRowVol, 800);
+        }
+    }
+}
+
+TEST(FootprintFixed, OnlyUniformVisibleActualSpansAreCapturable) {
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    auto frame = footprintFrame();
+    frame.raster.colPxF = 50; frame.raster.rowPxF = 2;
+    auto series = lockableSeries(2);
+    const auto add = [&](int64_t start, double tick) {
+        auto& bar = series.bars[start].bar;
+        bar = lockableSeries(tick).bars[0].bar; bar.startMs = start;
+    };
+    add(-3000, .25);
+    add(-1000, 1);
+    add(2000, .3);
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_EQ(out->bandRows, 3);
+    ASSERT_TRUE(out->grouping.canLock());
+    EXPECT_EQ(out->grouping.step, (chart::FootprintStep{4, 1})) << "three drawn ticks round up to two whole native bins";
+    add(1000, 1);
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_FALSE(out->grouping.canLock());
+    EXPECT_EQ(out->grouping.issue, chart::FootprintRowIssue::Mixed);
+    series.bars[1000].bar = withdrawnFlowBar(1000);
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_TRUE(out->grouping.canLock());
+    EXPECT_DOUBLE_EQ(out->grouping.step.price(), 4);
+    frame.raster.drawnMinPrice = 200; frame.raster.drawnMaxPrice = 210;
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_FALSE(out->grouping.canLock());
+    frame.raster = chart_raster::computeRaster({0, 2000, 95, 105, {}, 1000, 0, 200, 180, 1}, {});
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_TRUE(out->grouping.canLock());
+    EXPECT_DOUBLE_EQ(out->grouping.step.price(), 2);
+    frame.raster = chart_raster::computeRaster({0, 2000, 95, 105, {}, 1000, 3, 200, 180, 1}, {});
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_FALSE(out->grouping.canLock());
+    EXPECT_EQ(out->grouping.issue, chart::FootprintRowIssue::Incompatible) << "valid rows on a conflicting supplied tick";
+    series.bars[0].bar.nativeTick = 1;
+    series.bars[0].bar.lowRow = 100;
+    series.bars[1000].bar.nativeTick = 2;
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_TRUE(out->grouping.canLock()) << "a withdrawn bar cannot conflict with the supplied tick";
+}
+
+TEST(FootprintFixed, FractionalPanAndPriceZoomKeepBothSidesOnTheAbsoluteGrid) {
+    auto series = lockableSeries(.01);
+    auto& bar = series.bars[0].bar;
+    bar.lowRow = 9995;
+    bar.rows = {{0, 1, 17}, {4, 2, 16}, {5, 3, 15}, {6, 4, 14}, {14, 5, 13}, {15, 6, 12}, {25, 200, 201}};
+    bar.sellVol = 221; bar.buyVol = 288; bar.delta = 67; bar.baseVolume = 509;
+    const chart::FlowCell expected[] = {{999, 1, 3, 33}, {1000, 1, 12, 42}, {1001, 1, 6, 12}, {1002, 1, 200, 201}};
+    auto frame = footprintFrame();
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    for (double tick : {.03, .2, 0.}) {
+        frame.raster = chart_raster::computeRaster({0, 1000, 99.85, 100.4, {}, 1000, tick, 117, 172, 1.25}, {});
+        for (double from : {99.99, 100.101, 100.061, 99.99}) {
+            frame.raster.drawnMinPrice = from;
+            frame.raster.drawnMaxPrice = from + .08;
+            ASSERT_TRUE(chart::FlowFeed::binFixed(*out, series, frame, {10, 100}));
+            ASSERT_EQ(out->barCount, 1);
+            EXPECT_EQ(out->rowPrice(), .1);
+            EXPECT_EQ(out->bars[0].maxSideVol, 201);
+            EXPECT_EQ(out->bars[0].maxRowVol, 401);
+            EXPECT_EQ(out->bars[0].delta, 67);
+            int used = 0;
+            for (const auto& row : expected) {
+                if (double(row.row + 1) / 10 <= out->low || double(row.row) / 10 >= out->high) continue;
+                ASSERT_LT(used, out->cellCount);
+                const auto& cell = out->cells[size_t(used++)];
+                EXPECT_EQ(cell.row, row.row);
+                EXPECT_EQ(cell.bidVol, row.bidVol);
+                EXPECT_EQ(cell.askVol, row.askVol);
+            }
+            EXPECT_EQ(out->cellCount, used);
+        }
+    }
+}
+
+TEST(FootprintFixed, InvalidOrIncompatibleVisibleBarsPauseTheWholeWindow) {
+    using Issue = chart::FootprintRowIssue;
+    auto frame = footprintFrame();
+    auto series = lockableSeries();
+    auto& bar = series.bars[1000].bar;
+    const auto reset = [&] { bar = series.bars[0].bar; bar.startMs = 1000; };
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    const auto check = [&](Issue expected = Issue::Invalid) {
+        ASSERT_TRUE(chart::FlowFeed::binFixed(*out, series, frame, {5, 1}));
+        EXPECT_TRUE(out->grouping.fixed);
+        EXPECT_EQ(out->grouping.issue, expected);
+        EXPECT_EQ(out->rowPrice(), 5);
+        EXPECT_EQ(out->barCount, 0);
+        EXPECT_EQ(out->cellCount, 0);
+        EXPECT_EQ(out->truncatedBars, 0);
+        ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+        if (expected == Issue::Invalid) EXPECT_FALSE(out->grouping.canLock());
+    };
+    reset(); bar.nativeTick = 2; bar.lowRow = 50; check(Issue::Incompatible);
+    reset(); bar.rows[0].bidVol = -1; check();
+    reset(); bar.rows[2].askVol = INT64_MAX; check();
+    reset(); bar.rows[1].offset = 0; check();
+    reset(); bar.delta = 0; check();
+    reset(); bar.sellVol += 1; bar.buyVol -= 1; bar.delta -= 2; check();
+    reset(); bar.baseVolume -= 1; check();
+    reset(); bar.priceScale = 0; check();
+    reset(); bar.nativeTick = .0015; check();
+    reset(); bar.lowRow = INT64_MIN; check();
+    reset(); bar.timeframeMs = 0; check();
+    reset(); bar.rows.resize(65536); check();
+    reset();
+    ASSERT_TRUE(chart::FlowFeed::binFixed(*out, series, frame, {500, 100}));
+    EXPECT_FALSE(out->grouping.paused());
+    EXPECT_EQ(out->cellCount, 2);
+    EXPECT_EQ(out->grouping.step, (chart::FootprintStep{5, 1}));
+    ASSERT_FALSE(chart::FlowFeed::binFixed(*out, series, frame, {5, 0}));
+    EXPECT_FALSE(out->valid);
+    EXPECT_EQ(out->barCount, 0);
+}
+
+TEST(FootprintFixed, ActualClippedCapacityIsAllOrNoneAndRecovers) {
+    auto frame = footprintFrame();
+    frame.raster = chart_raster::computeRaster({0, 4000, 0, 32768, {}, 1000, 1, 400, 32768, 1}, {});
+    auto series = lockableSeries();
+    auto& first = series.bars[0].bar;
+    first.lowRow = 0; first.rows.clear();
+    for (int i = 0; i < 32769; ++i) first.rows.push_back({uint16_t(i), 1, i == 32768 ? 100 : 2});
+    first.sellVol = 32769; first.buyVol = 32768 * 2 + 100;
+    first.delta = first.buyVol - first.sellVol; first.baseVolume = first.sellVol + first.buyVol;
+    for (int i : {-1, 1, 2, 3, 4}) {
+        auto& copy = series.bars[i * 1000].bar;
+        copy = first; copy.startMs = i * 1000;
+    }
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    const auto publish = [&] { return chart::FlowFeed::binFixed(*out, series, frame, {1, 1}); };
+    ASSERT_TRUE(publish());
+    EXPECT_EQ(out->cellCount, chart::FlowSnapshot::kMaxCells);
+    ASSERT_EQ(out->barCount, 4);
+    EXPECT_EQ(out->bars[0].startMs, 0); EXPECT_EQ(out->bars[3].startMs, 3000);
+    EXPECT_EQ(out->bars[0].maxSideVol, 100);
+    EXPECT_EQ(out->bars[0].maxRowVol, 101);
+    EXPECT_EQ(out->bars[0].askVol, 32768 * 2 + 100);
+    EXPECT_EQ(out->truncatedBars, 0);
+    EXPECT_FALSE(out->grouping.paused());
+    for (int i : {1, 2, 3}) series.bars[i * 1000].bar.rows.back().offset = 32769;
+    frame.raster.drawnMaxPrice = 32768.25;
+    ASSERT_TRUE(publish());
+    EXPECT_EQ(out->grouping.issue, chart::FootprintRowIssue::Capacity);
+    EXPECT_EQ(out->barCount, 0); EXPECT_EQ(out->cellCount, 0);
+    EXPECT_EQ(out->truncatedBars, 0);
+    frame.raster.drawnMaxPrice = 32768;
+    footprintAllocations = 0; footprintCounting = true;
+    const bool valid = publish();
+    footprintCounting = false;
+    EXPECT_TRUE(valid); EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(out->cellCount, chart::FlowSnapshot::kMaxCells);
+    EXPECT_FALSE(out->grouping.paused());
+    frame.raster.drawnMaxPrice = 32768.25;
+    ASSERT_TRUE(chart::FlowFeed::bin(*out, series, frame));
+    EXPECT_FALSE(out->grouping.fixed);
+    EXPECT_GT(out->cellCount, 0);
+}
+
+TEST(FootprintFixed, ReverseZoomAndSpineReturnToTheColdGlyphs) {
+    ChartTextAtlas atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64; params.charset = "0123456789.<>kMBT";
+    ASSERT_TRUE(atlas.build(params));
+    for (double dpr : {1., 1.25, 2.}) {
+        SCOPED_TRACE(dpr);
+        chart::FootprintCellsLayer layer;
+        auto& look = layer.presentation();
+        look.enabled = true; look.spineCandles = false;
+        std::unique_ptr<QSGNode> root(layer.createContainer());
+        ChartTextRenderer text;
+        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+        auto mapping = footprintFrame();
+        auto frame = footprintChartFrame();
+        auto series = footprintSeries(1);
+        auto& bar = series.bars[0].bar;
+        bar.priceScale = 100; bar.baseScale = 1000;
+        bar.rows = {{0, 67, 89}}; // Both magnitudes need five characters even in Compact.
+        bar.sellVol = 67; bar.buyVol = 89; bar.delta = 22; bar.baseVolume = 156;
+        const auto draw = [&](int columns, int tf, int low, int high, int height) {
+            bar.lowRow = (low + high) / 2;
+            bar.timeframeMs = frame.context.time.activeTimeframeMs = mapping.activeTimeframeMs = tf;
+            mapping.raster = chart_raster::computeRaster({0, tf * columns, double(low), double(high), {}, double(tf), 0,
+                                                         1053, double(height), dpr}, {});
+            frame.context.raster = mapping.raster;
+            frame.context.surfaceBounds = {0, 0, 1053, double(height)};
+            frame.context.surfaceDpr = dpr;
+            ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), series, mapping, {1, 1}));
+            layer.mailbox().post();
+            layer.sync(frame); layer.updateNodes(frame, context); layer.submitLabels(frame, context);
+            ASSERT_TRUE(layer.drawing());
+        };
+        const auto tight = [&] { draw(12, 900000, 47000, 47200, 4000); };
+        tight();
+        EXPECT_FALSE(layer.drawingNumbers());
+        draw(9, 900000, 47000, 47200, 4000);
+        EXPECT_TRUE(layer.drawingNumbers());
+        tight();
+        EXPECT_FALSE(layer.drawingNumbers());
+        look.numbers = false; tight();
+        EXPECT_FALSE(layer.drawingNumbers());
+        look.numbers = true; tight();
+        EXPECT_FALSE(layer.drawingNumbers());
+        const auto oneSecond = [&] { draw(9, 1000, 46921, 46955, 754); };
+        look.spineCandles = true;
+        oneSecond();
+        ASSERT_TRUE(layer.drawingNumbers());
+        const auto cold = layer.glyphs();
+        const auto fit = layer.textFit();
+        look.spineCandles = false;
+        oneSecond();
+        EXPECT_GT(layer.textFit().sizePx, fit.sizePx);
+        look.spineCandles = true;
+        oneSecond();
+        EXPECT_EQ(layer.textFit(), fit);
+        ASSERT_EQ(layer.glyphs().size(), cold.size());
+        for (size_t i = 0; i < cold.size(); ++i) {
+            EXPECT_EQ(layer.glyphs()[i].uv, cold[i].uv);
+            EXPECT_EQ(layer.glyphs()[i].rect, cold[i].rect);
+            EXPECT_EQ(layer.glyphs()[i].debugAnchor, cold[i].debugAnchor);
+        }
+        look.spineCandles = false;
+        // Either half may clip at the left edge. Both need five characters
+        // in full (12.3k) and only three in compact (12k).
+        bar.rows = {{0, 12'300'000, 12'300'000}};
+        bar.sellVol = bar.buyVol = 12'300'000; bar.delta = 0;
+        bar.baseVolume = bar.buyVol + bar.sellVol;
+        tight();
+        ASSERT_TRUE(layer.drawingNumbers());
+        const auto compact = layer.glyphs();
+        const auto compactFit = layer.textFit();
+        EXPECT_EQ(compactFit.form, int(chart::NumberForm::Compact));
+        for (int columns : {9, 20, 9}) {
+            draw(columns, 900000, 47000, 47200, 4000);
+            if (columns == 9) EXPECT_EQ(layer.textFit().form, int(chart::NumberForm::Full));
+            else EXPECT_FALSE(layer.drawingNumbers());
+            tight();
+            EXPECT_EQ(layer.textFit(), compactFit);
+            ASSERT_EQ(layer.glyphCount(), compact.size());
+            for (size_t i = 0; i < compact.size(); ++i) {
+                EXPECT_EQ(layer.glyphs()[i].uv, compact[i].uv);
+                EXPECT_EQ(layer.glyphs()[i].rect, compact[i].rect);
+            }
+        }
+    }
+}
 TEST(FootprintCells, FreshOneSecondViewKeepsNativeRowsBeforeAnyTickIsOffered) {
     auto frame = footprintFrame();
     chart_raster::RasterInputs in{0, 9000, 46921, 46955, {}, 1000, 0, 1053, 675, 1};
@@ -1137,13 +1434,6 @@ TEST(FootprintCells, BadSourcesCannotRefineOrWithdrawAValidFractionalGrid) {
     EXPECT_EQ(out->truncatedBars, 1);
     EXPECT_EQ(out->cellCount, 0);
 }
-sentinel::flow::FlowBar withdrawnFlowBar(int64_t start) {
-    // Withdrawing the last provisional fill publishes just the bucket and its scales.
-    sentinel::flow::FlowBar bar;
-    bar.startMs = start; bar.timeframeMs = 1000;
-    bar.nativeTick = .01; bar.priceScale = 100; bar.baseScale = 100; bar.quoteScale = 100;
-    return bar;
-}
 TEST(FootprintCells, WithdrawalsKeepEmptyColumnsWithoutChoosingTheNativeGrid) {
     for (double tick : {0., 1.}) {
         SCOPED_TRACE(tick);
@@ -1269,8 +1559,9 @@ TEST(FootprintCells, CachedRowsReprojectThroughPriceZoomAndHeightResizeBeforeReb
     auto& bar = series.bars[0].bar;
     bar.priceScale = 100; bar.lowRow = 11;
     bar.rows = {{0, 100, 200}};
-    bar.sellVol = 100; bar.buyVol = 200; bar.delta = 100;
-    for (double tick : {0., 1.}) {
+    bar.sellVol = 100; bar.buyVol = 200; bar.delta = 100; bar.baseVolume = 300;
+    for (bool fixed : {false, true}) for (double tick : {0., 1.}) {
+        SCOPED_TRACE(fixed);
         SCOPED_TRACE(tick);
         chart::FootprintCellsLayer layer;
         auto& look = layer.presentation();
@@ -1282,7 +1573,12 @@ TEST(FootprintCells, CachedRowsReprojectThroughPriceZoomAndHeightResizeBeforeReb
         auto frame = footprintChartFrame();
         chart_raster::RasterInputs in{0, 1000, 0, 34, {}, 1000, tick, 117, 675, 1};
         mapping.raster = chart_raster::computeRaster(in, {});
-        ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, mapping));
+        const auto bin = [&] {
+            auto& out = layer.mailbox().back();
+            return fixed ? chart::FlowFeed::binFixed(out, series, mapping, {1, 1}) :
+                           chart::FlowFeed::bin(out, series, mapping);
+        };
+        ASSERT_TRUE(bin());
         ASSERT_TRUE(layer.mailbox().post());
         const auto revision = look.coverage.revision;
         const auto drawCached = [&] {
@@ -1318,7 +1614,7 @@ TEST(FootprintCells, CachedRowsReprojectThroughPriceZoomAndHeightResizeBeforeReb
         in.itemHeightLogical = 810;
         drawCached();
         mapping.raster = frame.context.raster;
-        ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, mapping));
+        ASSERT_TRUE(bin());
         EXPECT_FALSE(layer.mailbox().post()) << "the same price bounds need no new candle coverage";
         EXPECT_EQ(look.coverage.revision, revision);
         layer.sync(frame);
@@ -1326,8 +1622,8 @@ TEST(FootprintCells, CachedRowsReprojectThroughPriceZoomAndHeightResizeBeforeReb
         frame.context.raster.tickSupplied = true;
         frame.context.raster.tick = 2;
         layer.sync(frame);
-        EXPECT_FALSE(layer.drawing());
-        EXPECT_FALSE(look.spineBar(frame.context.raster, 0));
+        EXPECT_EQ(layer.drawing(), fixed);
+        EXPECT_EQ(look.spineBar(frame.context.raster, 0), fixed);
         frame.context.raster = mapping.raster;
         frame.context.time.activeTimeframeMs = 60000;
         frame.context.raster.tfMs = 60000;
@@ -2191,6 +2487,245 @@ TEST(ChartEmptyStateText, EmptyLabelsUseMsdfAndAvoidVisibleCandles) {
     layers.text.updateNodes(frame, context);
     EXPECT_TRUE(layers.text.emptyGlyphs().empty());
 }
+TEST(FootprintFixed, AFullHeightCandleCannotSuppressThePauseOrItsRecovery) {
+    chart::ChartLayers layers;
+    auto& layer = layers.footprintCells;
+    layer.presentation().enabled = true;
+    auto& atlas = layers.text.atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64;
+    params.charset = " 0123456789.+-,:/<>$%kMBABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    ASSERT_TRUE(atlas.build(params));
+    auto mapping = footprintFrame();
+    auto frame = footprintChartFrame();
+    chart::CandleBar candle;
+    candle.timeStartMs = 0; candle.timeEndMs = 2000; candle.low = 95; candle.high = 105;
+    layers.text.setCandleEnvelope({candle}, 2000);
+    layers.text.sync(frame);
+    std::unique_ptr<QSGNode> root(layers.text.createContainer());
+    chart::LayerNodeContext context{nullptr, root.get(), layers.text.renderer, atlas, true};
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), lockableSeries(2), mapping, {5, 1}));
+    layer.mailbox().post();
+    for (double width : {800., 200., 128.}) {
+        SCOPED_TRACE(width);
+        frame.context.surfaceBounds.setWidth(width);
+        frame.context.raster.colPxF = width / 2;
+        layer.sync(frame);
+        layers.text.updateNodes(frame, context);
+        EXPECT_FALSE(layer.drawing());
+        EXPECT_TRUE(layer.cards().empty());
+        EXPECT_FALSE(layer.presentation().spine(frame.context.raster));
+        ASSERT_FALSE(layers.text.emptyGlyphs().empty());
+        auto* backing = dynamic_cast<QSGSimpleRectNode*>(root->firstChild());
+        ASSERT_NE(backing, nullptr);
+        EXPECT_EQ(backing->color().alpha(), 255);
+        EXPECT_TRUE(frame.context.surfaceBounds.contains(backing->rect()));
+        for (const auto& glyph : layers.text.emptyGlyphs()) EXPECT_TRUE(backing->rect().contains(glyph.rect));
+        footprintAllocations = 0; footprintCounting = true;
+        layers.text.updateNodes(frame, context);
+        footprintCounting = false;
+        EXPECT_EQ(footprintAllocations.load(), 0u);
+    }
+    // The old text container owns its backing. A rebuilt scene must create a new one.
+    root.reset();
+    layers.text.onRootRebuilt();
+    root.reset(layers.text.createContainer());
+    context.root = root.get();
+    layers.text.updateNodes(frame, context);
+    auto* rebuilt = dynamic_cast<QSGSimpleRectNode*>(root->firstChild());
+    ASSERT_NE(rebuilt, nullptr);
+    EXPECT_FALSE(rebuilt->rect().isEmpty());
+    frame.context.surfaceBounds.setWidth(50);
+    layers.text.updateNodes(frame, context);
+    EXPECT_TRUE(layers.text.emptyGlyphs().empty());
+    EXPECT_TRUE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+    frame.context.surfaceBounds.setWidth(128);
+    frame.context.raster.drawnStartMs += 1;
+    layer.sync(frame); layers.text.updateNodes(frame, context);
+    EXPECT_EQ(layer.pauseIssue(frame), chart::FootprintRowIssue::Loading) << "don't classify a new window with an old failure";
+    EXPECT_FALSE(layers.text.emptyGlyphs().empty()) << "the narrow chart still offers a way to unlock";
+    const auto bounds = frame.context.surfaceBounds;
+    frame.context.surfaceBounds = {0, 0, 260, 36};
+    layers.text.updateNodes(frame, context);
+    EXPECT_FALSE(layers.text.emptyGlyphs().empty()) << "a short surface can still fit an unlock cue on one line";
+    EXPECT_TRUE(frame.context.surfaceBounds.contains(rebuilt->rect()));
+    frame.context.surfaceBounds = bounds;
+    frame.context.surfaceBounds.setWidth(50);
+    layers.text.updateNodes(frame, context);
+    EXPECT_TRUE(layers.text.emptyGlyphs().empty());
+    EXPECT_TRUE(rebuilt->rect().isEmpty());
+    frame.context.surfaceBounds.setWidth(128);
+    frame.context.raster.drawnStartMs -= 1;
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), lockableSeries(), mapping, {5, 1}));
+    layer.mailbox().post();
+    layer.sync(frame); layers.text.updateNodes(frame, context);
+    EXPECT_TRUE(layer.drawing());
+    EXPECT_TRUE(layers.text.emptyGlyphs().empty());
+    EXPECT_TRUE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+}
+TEST(FootprintFixed, MovingAPausedWindowKeepsANeutralCueUntilRowsAreReplaced) {
+    using Issue = chart::FootprintRowIssue;
+    chart::ChartLayers layers;
+    auto& layer = layers.footprintCells;
+    auto& look = layer.presentation();
+    look.enabled = true;
+    auto& atlas = layers.text.atlas;
+    ChartTextAtlas::BuildParams params;
+    params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    params.fontPx = 64;
+    params.charset = " .ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    ASSERT_TRUE(atlas.build(params));
+    std::unique_ptr<QSGNode> root(layers.text.createContainer());
+    chart::LayerNodeContext context{nullptr, root.get(), layers.text.renderer, atlas, true};
+    // Every window in the drag has 512 full columns of 257 rows and exceeds the cell limit.
+    auto series = lockableSeries();
+    auto& bar = series.bars[0].bar;
+    bar.lowRow = 10000; bar.rows.clear();
+    for (uint16_t i = 0; i < 257; ++i) bar.rows.push_back({i, 1, 1});
+    bar.sellVol = bar.buyVol = 257; bar.delta = 0; bar.baseVolume = 514; bar.maxRowVol = 2;
+    for (int i = 1; i < 550; ++i) {
+        auto& col = series.bars[i * 1000].bar;
+        col = bar; col.startMs = i * 1000;
+    }
+    auto frame = footprintChartFrame();
+    auto& cam = frame.context.raster;
+    frame.context.surfaceBounds = {0, 0, 1024, 620};
+    const auto draw = [&] {
+        layer.sync(frame);
+        layers.text.updateNodes(frame, context);
+    };
+    const auto message = [&] {
+        QString text;
+        for (const auto& glyph : layers.text.emptyGlyphs())
+            for (const auto c : QStringLiteral(".ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"))
+                if (atlas.glyph(c).uv == glyph.uv) { text += c; break; }
+        return text;
+    };
+    const auto publish = [&] {
+        auto mapping = footprintFrame();
+        mapping.raster = cam;
+        ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), series, mapping, {1, 1}));
+        layer.mailbox().post();
+        draw();
+    };
+    for (double dpr : {1., 2.}) {
+        SCOPED_TRACE(dpr);
+        frame.context.surfaceDpr = dpr;
+        cam = chart_raster::computeRaster({0, 512000, 9990, 10300, {}, 1000, 1, 1024, 620, dpr}, {});
+        publish();
+        ASSERT_EQ(layer.pauseIssue(frame), Issue::Capacity);
+        const auto full = message();
+        ASSERT_TRUE(full.contains("Toomanyrows.Zoominorunlockrows"));
+        const auto compact = [&](int width, int height, const QString& expected) {
+            const auto bounds = frame.context.surfaceBounds;
+            frame.context.surfaceBounds = {0, 0, double(width), double(height)};
+            draw();
+            EXPECT_EQ(message(), expected);
+            const auto box = static_cast<QSGSimpleRectNode*>(root->firstChild())->rect();
+            EXPECT_TRUE(frame.context.surfaceBounds.contains(box));
+            frame.context.surfaceBounds = bounds;
+        };
+        compact(260, 36, QStringLiteral("Toomanyrows.Zoomin"));
+        compact(128, 56, QStringLiteral("ToomanyrowsZoomin"));
+        compact(128, 36, QStringLiteral("Rowspaused"));
+        const auto move = [&](double ms) {
+            cam.leftF += ms * cam.pxPerMs();
+            cam.drawnStartMs += ms; cam.drawnEndMs += ms;
+            draw();
+            EXPECT_EQ(layer.pauseIssue(frame), Issue::Loading);
+            EXPECT_EQ(message(), "Footprintpaused.Checkingrows.Unlockrows");
+            EXPECT_FALSE(layer.drawing());
+            EXPECT_EQ(look.coverage.barCount, 0);
+            EXPECT_TRUE(layer.cards().empty());
+            auto pending = footprintFrame();
+            pending.raster = cam;
+            const auto selection = layer.mailbox().drawnRows(pending, look.stageGeneration);
+            EXPECT_EQ(selection.issue, Issue::Loading);
+            EXPECT_EQ(selection.step.units, 0);
+            EXPECT_FALSE(selection.canLock());
+            EXPECT_TRUE(layer.emptyStateText(frame).isEmpty());
+            EXPECT_FALSE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+        };
+        for (int i = 0; i < 20; ++i) move(1500);
+        compact(260, 36, QStringLiteral("Rowspaused.Unlockrows"));
+        compact(128, 56, QStringLiteral("RowspausedUnlockrows"));
+        compact(128, 36, QStringLiteral("Rowspaused"));
+        for (int i = 0; i < 6; ++i) {
+            move(1000);
+            publish();
+            EXPECT_EQ(message(), full);
+        }
+        cam.topF += .25 * cam.pxPerPrice();
+        cam.drawnMinPrice += .25; cam.drawnMaxPrice += .25;
+        move(0);
+        footprintAllocations = 0; footprintCounting = true;
+        draw();
+        footprintCounting = false;
+        EXPECT_EQ(footprintAllocations.load(), 0u);
+        look.enabled = false; draw();
+        EXPECT_TRUE(message().isEmpty());
+        look.enabled = true;
+        frame.context.overlays.footprint = false; draw();
+        EXPECT_TRUE(message().isEmpty());
+        frame.context.overlays.footprint = true;
+        cam.valid = false; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam.valid = true;
+        cam.heightDev = 0; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam.heightDev = int(620 * dpr);
+        const auto moved = cam;
+        cam.drawnEndMs = cam.drawnStartMs; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.drawnMinPrice = std::numeric_limits<double>::quiet_NaN(); draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.tick = 0; draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.tick = std::numeric_limits<double>::infinity(); draw();
+        EXPECT_TRUE(message().isEmpty());
+        cam = moved;
+        cam.tickSupplied = false;
+        move(0);
+        cam = moved;
+        frame.context.time.activeTimeframeMs = 60000; draw();
+        EXPECT_TRUE(message().isEmpty());
+        frame.context.time.activeTimeframeMs = 1000;
+        ++look.coverage.scopeGeneration; draw();
+        EXPECT_TRUE(message().isEmpty()) << "a different symbol can use the same interval";
+        --look.coverage.scopeGeneration;
+        cam = chart_raster::computeRaster({0, 8000, 9990, 10300, {}, 1000, 1, 1024, 620, dpr}, {});
+        move(0);
+        publish();
+        EXPECT_TRUE(layer.drawing());
+        EXPECT_EQ(layer.pauseIssue(frame), Issue::None);
+        EXPECT_TRUE(message().isEmpty());
+        EXPECT_TRUE(static_cast<QSGSimpleRectNode*>(root->firstChild())->rect().isEmpty());
+        cam.drawnEndMs += 1000;
+        draw();
+        EXPECT_TRUE(message().isEmpty()) << "a successful replacement ends the pause";
+    }
+    auto mapping = footprintFrame();
+    cam = mapping.raster;
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), lockableSeries(2), mapping, {5, 1}));
+    layer.mailbox().post(); draw();
+    ASSERT_EQ(layer.pauseIssue(frame), Issue::Incompatible);
+    cam.drawnStartMs += 1000; draw();
+    EXPECT_EQ(layer.pauseIssue(frame), Issue::Loading);
+    ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), lockableSeries(2), mapping));
+    layer.mailbox().post(); draw();
+    EXPECT_TRUE(message().isEmpty()) << "unlocking never keeps the old pause";
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), {}, mapping, {5, 1}));
+    layer.mailbox().back().windowState = chart::FlowSnapshot::WindowState::Ready;
+    layer.mailbox().post(); draw();
+    EXPECT_TRUE(message().isEmpty()) << "an old empty window cannot classify a new window";
+    cam = mapping.raster; draw();
+    EXPECT_TRUE(layer.emptyStateText(frame).contains("no trade data"));
+    EXPECT_TRUE(message().contains("notradedata"));
+}
 TEST(FootprintCells, TwoFramesAfterDataAndChangedSnapshotAllocateNothing) {
     chart::FootprintCellsLayer layer;
     layer.presentation().enabled = true;
@@ -2270,7 +2805,7 @@ TEST(FootprintCells, NativePricesPlaceClippedHistogramsSpinesAndOnlyWholeNonDust
     // The first bid is dust at 99.875, the last visible ask clips at the top.
     // The 4-unit bid at 102.75 sets the width denominator beyond price overscan.
     bar.rows = {{0, 100, 0}, {1, 100, 200}, {2, 0, 100}, {3, 0, 100}, {12, 400, 0}};
-    bar.sellVol = 600; bar.buyVol = 400; bar.delta = -200;
+    bar.sellVol = 600; bar.buyVol = 400; bar.delta = -200; bar.baseVolume = 1000;
     ASSERT_TRUE(chart::FlowFeed::bin(layer.mailbox().back(), series, mapping));
     ASSERT_TRUE(layer.mailbox().post());
     auto frame = footprintChartFrame();
@@ -2308,15 +2843,36 @@ TEST(FootprintCells, NativePricesPlaceClippedHistogramsSpinesAndOnlyWholeNonDust
     EXPECT_LT(layer.glyphs()[0].debugAnchor.y(), 50);
     EXPECT_EQ(layer.glyphs()[0].debugAnchor.y(), layer.glyphs()[1].debugAnchor.y());
     EXPECT_EQ(layer.glyphs()[2].debugAnchor.y(), layer.glyphs()[0].debugAnchor.y() - 20);
-    look.dustNotional = 100.25;
+    const auto glyphs = layer.glyphs();
+    const auto card = layer.cards()[0];
+    const auto dustAndStrip = [&] {
+        look.dustNotional = 100.25;
+        draw();
+        EXPECT_EQ(layer.glyphCount(), 2u);
+        cam.colPxF = 16;
+        draw();
+        EXPECT_EQ(layer.stage(), chart::FootprintStage::Strip);
+        EXPECT_EQ(layer.vertexCount(), 18);
+        EXPECT_TRUE(layer.cards().empty());
+        EXPECT_FALSE(layer.drawingNumbers());
+        EXPECT_FALSE(look.spineBar(cam, 0));
+    };
+    dustAndStrip();
+    look.dustNotional = 100;
+    cam = mapping.raster;
+    ASSERT_TRUE(chart::FlowFeed::binFixed(layer.mailbox().back(), series, mapping, {1, 4}));
+    EXPECT_TRUE(layer.mailbox().post());
+    footprintAllocations = 0; footprintCounting = true;
     draw();
-    EXPECT_EQ(layer.glyphCount(), 2u);
-    cam.colPxF = 16;
-    draw();
-    EXPECT_EQ(layer.stage(), chart::FootprintStage::Strip);
-    EXPECT_EQ(layer.vertexCount(), 18);
-    EXPECT_FALSE(layer.drawingNumbers());
-    EXPECT_FALSE(look.spineBar(cam, 0));
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(layer.current().bars[0].maxSideVol, 400);
+    ASSERT_EQ(layer.cards().size(), 1u);
+    EXPECT_EQ(layer.cards()[0], card);
+    ASSERT_EQ(layer.glyphCount(), glyphs.size());
+    for (size_t i = 0; i < glyphs.size(); ++i) EXPECT_EQ(layer.glyphs()[i].rect, glyphs[i].rect);
+    EXPECT_TRUE(look.spineBar(cam, 0));
+    dustAndStrip();
 }
 
 TEST(FootprintCells, HistogramsScaleBothSidesToTheWholeBarAndClipAfterSizing) {

@@ -59,6 +59,10 @@ public:
     QString resetKeys(const QStringList &keys);
     // Forget this context's choice; its layer resolves the reference default.
     QString resetManualTick();
+    // The layer command can include ordinary appearance changes. Commit both
+    // before notifying listeners, with no dependency on the heatmap's context.
+    QString applyFootprintRows(const QString &symbol, int64_t timeframe, chart::FootprintStep,
+                               const QJsonObject &options);
 
     // Named workspaces (the LayoutOrchestrator hooks); _last_session is ignored.
     void saveLayout(const QString &name);

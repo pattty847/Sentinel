@@ -14,7 +14,9 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QJsonArray>
+#include <QLocale>
 #include <QMenu>
+#include <QQuickWindow>
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
@@ -70,10 +72,14 @@ HeatmapChartControls::HeatmapChartControls(heatmap::HeatmapSettingsModel *model,
 
 void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     if (m_renderer == renderer) return;
+    disconnect(m_rowsAfterSync);
+    m_waitingForRows = false;
+    m_menuRows.reset();
     if (m_renderer) {
         disconnect(m_renderer, nullptr, this, nullptr);
         disconnect(m_renderer->layers(), nullptr, this, nullptr);
         disconnect(&m_renderer->candles()->profiles, nullptr, this, nullptr);
+        m_renderer->agentPort().bindFootprintRows(nullptr);
     }
     m_renderer = renderer;
     if (!renderer) {
@@ -87,6 +93,10 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     renderer->candles()->setPaperPositionStyle(m_model->settings());
     renderer->candles()->setPriceLine(m_model->settings());
     renderer->candles()->setCrosshair(m_model->settings());
+    connect(renderer, &QQuickItem::windowChanged, this, [this](QQuickWindow *window) {
+        disconnect(m_rowsAfterSync);
+        if (window) scheduleSync();
+    });
     connect(renderer->view(), &chart::ChartViewQml::timeframeChanged, this, &HeatmapChartControls::scheduleSync);
     connect(renderer->view(), &chart::ChartViewQml::viewportChanged, this, [this] {
         updateSensitivityContext();
@@ -94,6 +104,9 @@ void HeatmapChartControls::setRenderer(UnifiedGridRenderer *renderer) {
     });
     connect(&renderer->view()->controller().livePlacement(), &chart::LivePlacement::priceSourceChanged,
             this, [this] { if (!m_model->settings().sensitivityReady) updateSensitivityContext(); });
+    renderer->agentPort().bindFootprintRows(m_model);
+    connect(renderer->layers(), &chart::LayerVisibility::footprintSnapshotPosted,
+            this, &HeatmapChartControls::readWaitingRowsAfterSync);
     connect(renderer->layers(), &chart::LayerVisibility::footprintSettingsRequested, this, [this](const QJsonObject& patch) {
         if (const auto error = m_model->apply(patch); !error.isEmpty()) sLog_Warning("Footprint settings rejected: " << error);
     });
@@ -227,8 +240,39 @@ void HeatmapChartControls::requestLadderWidth(int px) {
         sLog_Warning("Ladder width rejected: " << error);
 }
 
+// A camera move may draw before the feed timer publishes. Even if the new
+// window has identical coverage and row size, read it after the next sync.
+// A frame alone never schedules another read or requests another frame.
+void HeatmapChartControls::readWaitingRowsAfterSync() {
+    if (!m_waitingForRows || m_rowsAfterSync || !m_header || !m_renderer || !m_renderer->window()) return;
+    m_rowsAfterSync = connect(m_renderer->window(), &QQuickWindow::afterSynchronizing, this,
+                              [this] { syncFootprintRows(RowSync::FrameReady); },
+                              Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+}
+
+void HeatmapChartControls::syncFootprintRows(RowSync source) {
+    const bool opening = source == RowSync::MenuOpening;
+    if (!m_header || (!opening && m_header->footprintMenu()->isVisible())) return;
+    const auto current = m_renderer ? m_renderer->agentPort().footprintRows() : chart::FootprintSelection{};
+    if (opening) m_menuRows = current;
+    m_waitingForRows = current.rows.issue == chart::FootprintRowIssue::Loading;
+    if (source != RowSync::FrameReady) readWaitingRowsAfterSync();
+    const auto step = current.rows.step;
+    QString price;
+    if (step.units) {
+        const auto unit = PriceUnits::instance().unitFor(current.symbol);
+        if (unit.scaled()) price = chartheader::tickText(step.units, double(step.scale), unit);
+        else if (step.scale == 1) price = QString::number(step.units);
+        else price = QLocale::c().toString(step.price(), 'f', QLocale::FloatingPointShortest);
+    }
+    m_header->setFootprintRows(current.rows, price, current.reason(), opening);
+}
+
 void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     if (m_header) disconnect(m_header, nullptr, this, nullptr);
+    disconnect(m_rowsAfterMenu);
+    m_waitingForRows = false;
+    m_menuRows.reset();
     m_header = header;
     if (!header) return;
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
@@ -279,6 +323,19 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::footprintOptionSelected, this, [this](const QString &key, const QVariant &value) {
         if (const auto error = m_model->apply({{key, QJsonValue::fromVariant(value)}}); !error.isEmpty())
             sLog_Warning("Footprint option rejected: " << error);
+    });
+    connect(header, &HeaderStripModel::footprintRowsOpening, this, [this] { syncFootprintRows(RowSync::MenuOpening); });
+    // Leave an open menu's selection intact until its action has run.
+    m_rowsAfterMenu = connect(header->footprintMenu(), &QMenu::aboutToHide, this,
+                              [this] { syncFootprintRows(); }, Qt::QueuedConnection);
+    connect(header, &HeaderStripModel::footprintRowsToggled, this, [this](bool locked) {
+        if (m_renderer && m_menuRows) {
+            const QJsonObject patch{{"footprintRowMode", locked ? "fixed" : "auto"}};
+            const auto error = m_renderer->agentPort().applyFootprintPatch(*m_model, patch, &*m_menuRows);
+            if (!error.isEmpty()) sLog_Warning("Footprint row change rejected: " << error);
+        }
+        m_menuRows.reset();
+        syncFootprintRows();
     });
     buildChartMenu();
     syncNow();
@@ -637,6 +694,7 @@ void HeatmapChartControls::syncNow() {
         m_header->setPalettePreset(QString::fromStdString(s.palettePreset));
         m_header->setFootprintOptions(QString::fromStdString(s.footprintFill), QString::fromStdString(s.footprintIntensity),
                                       QString::fromStdString(s.footprintCandle), s.footprintDustNotional, s.footprintNumbers);
+        syncFootprintRows();
     }
     if (m_dialog) m_dialog->setTickSelectorState(st);
     const int64_t shown = st.enabled && st.priceScale > 0 ? std::max<int64_t>(0, st.manualUnits) : 0;

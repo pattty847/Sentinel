@@ -609,6 +609,28 @@ TEST(AgentApiControls, FootprintVariantsHaveStrictTypes) {
     EXPECT_EQ(check(R"({"footprintNumbers":1})").status, 422);
 }
 
+TEST(AgentApiControls, FootprintRowModeLocksTheCurrentViewWithoutANumericOverride) {
+    const auto check = [](const char* body) { return validateControl({"POST", "/api/v1/layers", {}, body}, std::nullopt); };
+    EXPECT_EQ(check(R"({"footprintRowMode":"fixed"})").status, 200);
+    EXPECT_EQ(check(R"({"footprintRowMode":"auto","footprint":false})").status, 200);
+    for (const char* invalid : {R"({"footprintRowMode":"manual"})", R"({"footprintRowMode":1})",
+                                R"({"footprintRowMode":true})", R"({"footprintRowStep":1})",
+                                R"({"footprintRowMode":"fixed","footprintNumbers":0})"})
+        EXPECT_EQ(check(invalid).status, 422) << invalid;
+    EXPECT_EQ(validateControl({"POST", "/api/v1/heatmap/settings", {}, R"({"footprintRowMode":"fixed"})"},
+                              std::nullopt).status, 422);
+    const auto mode = schemaJson()["layers"].toObject()["footprintRowMode"].toObject();
+    EXPECT_EQ(mode["default"], "auto");
+    EXPECT_EQ(mode["values"].toArray(), (QJsonArray{"auto", "fixed"}));
+    EXPECT_TRUE(mode["persists"].toBool());
+    StateSnapshot state;
+    state.footprintSettings = {{"footprintRowMode", "fixed"}, {"footprintRowStep", .125},
+                               {"footprintRowReason", "Too many rows. Zoom in or unlock rows"}};
+    const auto layers = stateJson(state)["data"].toObject()["layers"].toObject();
+    for (auto it = state.footprintSettings.begin(); it != state.footprintSettings.end(); ++it)
+        EXPECT_EQ(layers.value(it.key()), it.value());
+}
+
 TEST(AgentApiControls, FootprintSourceIsAnUnknownFieldOnBothRoutes) {
     for (const auto* path : {"/api/v1/layers", "/api/v1/heatmap/settings"})
         for (const auto* body : {R"({"footprintSource":"q16"})", R"({"footprintSource":"cells"})", R"({"footprintSource":true})"})
@@ -767,7 +789,8 @@ TEST(AgentApiSchema, LayersSchemaListsExactlyTheAcceptedKeys) {
     QStringList expected{"heatmap", "candles", "footprint", "profiles", "profileMeasure", "profileSquares", "profileSession",
                          "profileNaked", "ladder", "wallRadar",
                          "tpoTheme", "tpoPreset", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor",
-                         "footprintFill", "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers"};
+                         "footprintFill", "footprintIntensity", "footprintCandle", "footprintDustNotional", "footprintNumbers",
+                         "footprintRowMode"};
     expected.sort();
     EXPECT_EQ(layers.keys(), expected);
     for (auto it = layers.begin(); it != layers.end(); ++it) {

@@ -115,6 +115,12 @@ TEST(FeedTiming, FootprintSignatureTracksRowPriceAndAuthorityAcrossCameraChanges
     EXPECT_EQ(signature(), supplied);
     out->tick = .5;
     EXPECT_NE(signature(), supplied);
+    out->nativePrice = out->tick = 1;
+    out->grouping = {{1, 1}, true};
+    const auto fixed = signature();
+    EXPECT_NE(fixed, supplied);
+    out->grouping.issue = chart::FootprintRowIssue::Capacity;
+    EXPECT_NE(signature(), fixed);
 }
 
 #include "flow/FlowChunkCodec.hpp"
@@ -478,6 +484,94 @@ TEST_F(FlowDataSourceTest, FreshSecondHistoryRebinsWithoutAnyHeatmapPresetOrAnot
         EXPECT_EQ(current->cells[0].row, tick > 0 ? 50 : 100);
         EXPECT_EQ(current->cells[0].askVol, 1);
     }
+}
+TEST_F(FlowDataSourceTest, APartialWindowCanLockAndPauseOnAnIncompatibleReplacementWithoutLosingTheLock) {
+    using Issue = chart::FootprintRowIssue;
+    using State = chart::FlowSnapshot::WindowState;
+    MappingFrameContext frame;
+    frame.activeTimeframeMs = 1000;
+    frame.raster = chart_raster::computeRaster({T, T+2000, 90, 120, {}, 1000, 0, 200, 600}, {});
+    chart::FootprintCoverage coverage;
+    chart::FlowMailbox mailbox(&coverage);
+    chart::FlowFeed feed(mailbox);
+    chart::FootprintStep saved;
+    feed.setPorts({[&] { return frame; }, [] { return QString("BTC-USD"); }, [] {}});
+    feed.setRowLookup([&](const QString&, int64_t) { return saved; });
+    feed.setEnabled(true);
+    auto out = std::make_unique<chart::FlowSnapshot>();
+    const auto rows = [&] { return feed.rowSelection().rows; };
+    const auto deliver = [&](int64_t start, int step, int volume, uint32_t revision, bool sealed) {
+        auto bar = candle(start, 1000, volume);
+        bar.nativeTick = step; bar.lowRow = 100 / step;
+        auto update = std::make_shared<Client::FlowBatch>(batch({bar, revision, false, Source::Live}));
+        update->ranges.push_back({T, T+2000, Status::Partial, 1, 1, sealed});
+        feed.receive(update);
+        feed.publishRows();
+    };
+    feed.publishRows();
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_FALSE(rows().canLock());
+    deliver(T, 5, 10, 1, false);
+    EXPECT_FALSE(rows().canLock()) << "a pending snapshot has not been drawn";
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_EQ(out->windowState, State::Loading);
+    ASSERT_TRUE(rows().canLock());
+    EXPECT_EQ(rows().step, (chart::FootprintStep{5, 1}));
+    frame.raster.drawnMinPrice += 1;
+    EXPECT_FALSE(rows().canLock()) << "a menu opened after a pan needs the new visible rows";
+    frame.raster.drawnMinPrice -= 1;
+    const auto height = frame.raster.heightDev;
+    frame.raster.heightDev = 0;
+    EXPECT_FALSE(rows().canLock()) << "the old snapshot cannot authorize an empty surface";
+    frame.raster.heightDev = height;
+    deliver(T, 5, 11, 2, true);
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_EQ(out->windowState, State::Incomplete);
+    ASSERT_TRUE(rows().canLock());
+    const auto shown = feed.rowSelection();
+    saved = shown.rows.step;
+    feed.refreshRows();
+    EXPECT_FALSE(feed.rowSelection().matches(shown));
+    EXPECT_TRUE(coverage.fixed);
+    EXPECT_EQ(coverage.barCount, 0);
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_FALSE(out->valid);
+    deliver(T+1000, 1, 20, 1, true);
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_TRUE(rows().fixed);
+    EXPECT_FALSE(rows().paused());
+    EXPECT_EQ(out->windowState, State::Incomplete);
+    ASSERT_EQ(out->barCount, 2);
+    EXPECT_EQ(out->bars[0].askVol, 11);
+    EXPECT_EQ(out->bars[1].askVol, 20);
+    EXPECT_EQ(coverage.barCount, 2);
+    deliver(T+1000, 2, 30, 2, true);
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_EQ(rows().issue, Issue::Incompatible);
+    EXPECT_EQ(rows().step, saved);
+    EXPECT_EQ(out->windowState, State::Incomplete);
+    EXPECT_EQ(out->cellCount, 0);
+    EXPECT_EQ(coverage.barCount, 0);
+    deliver(T+1000, 1, 40, 3, true);
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_EQ(rows().issue, Issue::None);
+    ASSERT_EQ(out->cellCount, 2);
+    const auto& replaced = out->bars[1];
+    EXPECT_EQ(out->cells[size_t(replaced.firstCell)].askVol, 40);
+    EXPECT_EQ(replaced.maxSideVol, 40);
+    EXPECT_EQ(replaced.askVol, 40);
+    deliver(T+1000, 2, 50, 4, true);
+    ASSERT_TRUE(mailbox.take(out));
+    ASSERT_TRUE(rows().paused());
+    saved = {};
+    feed.refreshRows();
+    EXPECT_FALSE(rows().fixed);
+    EXPECT_FALSE(coverage.fixed);
+    feed.publishRows();
+    ASSERT_TRUE(mailbox.take(out));
+    EXPECT_EQ(out->cellCount, 2);
+    EXPECT_EQ(rows().issue, Issue::Mixed);
+    EXPECT_FALSE(rows().canLock());
 }
 TEST_F(FlowDataSourceTest, WireLiveBarReachesFootprintBinning) {
     ready(); select(); available("BTC-USD",0);

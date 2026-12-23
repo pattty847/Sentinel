@@ -250,6 +250,7 @@ public:
     }
 signals:
     void cvdHistoryChanged();
+    void footprintSnapshotPosted();
     void footprintSettingsRequested(const QJsonObject& patch);
     void primaryFieldChanged();
     void layerVisibilityChanged();
