@@ -30,6 +30,7 @@
 #include "widgets/HeatmapTelemetryDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
 #include <QMenu>
+#include "themes/DarkTheme.hpp"
 #include "themes/ThemePalette.hpp"
 #include "SyntheticHmc2Fixture.hpp"
 #include <QAction>
@@ -46,6 +47,7 @@
 #include <QLineEdit>
 #include <QDoubleSpinBox>
 #include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QElapsedTimer>
@@ -4113,6 +4115,76 @@ TEST(CandleStyleTest, VolumeControlsRoundTripClampResetAndDriveRealQmlVisibility
     EXPECT_EQ(volume->upColor(), renderer.candles()->candleUpColor());
     EXPECT_EQ(volume->maxBodyPx(), renderer.candles()->candleMaxBodyPx());
     EXPECT_DOUBLE_EQ(volume->volumeBandPercent(), 22); EXPECT_DOUBLE_EQ(volume->volumeOpacity(), 0.45);
+}
+
+TEST(CandleStyleTest, VolumeEditorsFitTheirValuesAndSuffixesInBothPlacements) {
+    const int font = QFontDatabase::addApplicationFont(testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf"));
+    ASSERT_GE(font, 0);
+    const auto previousFont = qApp->font();
+    const auto previousStyle = qApp->styleSheet();
+    const auto restore = qScopeGuard([&] {
+        qApp->setFont(previousFont);
+        qApp->setStyleSheet(previousStyle);
+        QFontDatabase::removeApplicationFont(font);
+    });
+    const auto families = QFontDatabase::applicationFontFamilies(font);
+    ASSERT_FALSE(families.isEmpty());
+    qApp->setFont(QFont(families.first(), 10));
+    qApp->setStyleSheet(DarkTheme{}.stylesheet());
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    auto *placement = child<QComboBox>(dialog, "volumePlacement");
+    auto *scroll = child<QScrollArea>(dialog, "chartSettingsScroll");
+    ASSERT_TRUE(placement && scroll);
+    dialog.resize(590, 540);
+    dialog.show();
+    dialog.focusVolume(nullptr);
+    QCoreApplication::processEvents();
+
+    const auto check = [&](const char *key, int value, const QString &suffix, bool enabled) {
+        SCOPED_TRACE(key);
+        auto *spin = child<QSpinBox>(dialog, key);
+        ASSERT_TRUE(spin);
+        EXPECT_EQ(spin->isEnabled(), enabled);
+        EXPECT_EQ(spin->value(), value);
+        auto *edit = spin->findChild<QLineEdit *>();
+        ASSERT_TRUE(edit && edit->isVisible());
+        const auto text = QString::number(value) + suffix;
+        EXPECT_EQ(edit->text(), text);
+        const auto margins = edit->textMargins();
+        const int cursor = std::max(1, edit->style()->pixelMetric(QStyle::PM_TextCursorWidth, nullptr, edit));
+        // QLineEdit also leaves two pixels inside each edge of the text area.
+        const int available = edit->contentsRect().width() - margins.left() - margins.right() - 4 - cursor;
+        EXPECT_GE(available, edit->fontMetrics().horizontalAdvance(text))
+            << text.toStdString() << " in a " << edit->width() << " px editor, spin width " << spin->width()
+            << ", size hint " << spin->sizeHint().width();
+    };
+    for (const QSize size : {QSize(590, 540), QSize(600, 720)}) {
+        dialog.resize(size);
+        for (bool maximum : {false, true}) {
+            ASSERT_TRUE(model.apply({{"volumeCustomWidth", true}, {"volumeBodyFraction", maximum ? 1. : .3},
+                {"volumeMaxBodyPx", maximum ? 120 : 5}, {"volumeOpacity", maximum ? 1. : .1},
+                {"volumeBandPercent", maximum ? 40 : 10}, {"volumePanePx", maximum ? 400 : 24}}).isEmpty());
+            for (bool pane : {false, true}) {
+                const QString mode = pane ? "pane" : "overlay";
+                SCOPED_TRACE(::testing::Message() << size.width() << " px, " << mode.toStdString());
+                auto expected = model.settings();
+                expected.volumePlacement = mode.toStdString();
+                placement->setCurrentIndex(placement->findData(mode));
+                QCoreApplication::processEvents();
+                EXPECT_EQ(placement->currentData().toString(), mode);
+                EXPECT_EQ(model.settings(), expected);
+                EXPECT_LE(scroll->widget()->minimumSizeHint().width(), scroll->viewport()->width());
+                EXPECT_EQ(scroll->horizontalScrollBar()->maximum(), 0);
+                check("volumeBandPercent", maximum ? 40 : 10, "%", !pane);
+                check("volumePanePx", maximum ? 400 : 24, " px", pane);
+                check("volumeOpacity", maximum ? 100 : 10, "%", true);
+                check("volumeBodyFraction", maximum ? 100 : 30, "%", true);
+                check("volumeMaxBodyPx", maximum ? 120 : 5, " px", true);
+            }
+        }
+    }
 }
 
 TEST(CandleStyleTest, VolumePaneControlsKeepOverlaySizingAndResetPlacementOnlyWithTheChart) {

@@ -130,7 +130,7 @@ int fieldTextWidth(const QWidget *field) {
 }
 int formFieldWidth(QWidget *field) {
     const int textWidth = fieldTextWidth(field);
-    int need = textWidth + kFieldChrome;
+    int need = std::max(textWidth + kFieldChrome, field->minimumWidth());
     auto *combo = qobject_cast<QComboBox *>(field);
     if (combo) {
         combo->ensurePolished();
@@ -837,6 +837,10 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     m_volumeCustomWidth->setObjectName("volumeCustomWidth");
     m_volumeBodyFraction = intSpin(volume, "volumeBodyFraction", 30, 100, 5, "%");
     m_volumeMaxBodyPx = intSpin(volume, "volumeMaxBodyPx", 5, 120, 1, " px");
+    // The styled spin buttons take another 20 px beyond the field padding.
+    // Leave room for the full suffix and cursor at 100%, 400 px and 120 px.
+    for (auto *spin : {m_volumeBandPercent, m_volumeOpacity, m_volumeBodyFraction}) spin->setMinimumWidth(96);
+    for (auto *spin : {m_volumePanePx, m_volumeMaxBodyPx}) spin->setMinimumWidth(128);
     rows->addRow(QString(), m_volumeCustomWidth);
     rows->addRow("Bar width (column)", m_volumeBodyFraction);
     rows->addRow("Maximum bar width", m_volumeMaxBodyPx);
