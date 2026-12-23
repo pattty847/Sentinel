@@ -14,7 +14,7 @@ public:
     void onRootRebuilt() override;
     QSGNode* createContainer() override;
     void updateNodes(const ChartFrame& frame, LayerNodeContext&) override { render(frame); }
-    void render(const ChartFrame&);
+    bool render(const ChartFrame&, bool fullHeight = false);
 private:
     struct Key {
         uint64_t revision;

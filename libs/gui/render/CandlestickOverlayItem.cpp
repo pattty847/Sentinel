@@ -32,9 +32,10 @@ struct chart::VolumeLink {
     std::shared_ptr<VolumeState> state;
     MappingFrameContext standalone;
     VolumeBarLayer* layer = nullptr;
+    bool paneActive = false;
 
     void sync() const {
-        if (!layer) return;
+        if (!layer || paneActive) return;
         const auto& submitted = panes ? panes->mapping : standalone;
         auto frame = paneFrame(submitted, submitted.surfaceBounds);
         frame.context.mapping.drawRect = submitted.mapping.drawRect;
@@ -229,6 +230,7 @@ void CandlestickOverlayItem::bindVolume(QQuickWindow* window, std::shared_ptr<Pa
     disconnect(m_volumeSync);
     if (m_volumeFeed) m_volumeFeed->withdraw();
     auto link = std::make_shared<chart::VolumeLink>();
+    link->paneActive = paneActive();
     link->panes = std::move(panes);
     link->state = link->panes ? link->panes->volume : std::make_shared<chart::VolumeState>();
     m_volumeFeed = std::make_unique<chart::VolumeFeed>(*link->state);
@@ -245,10 +247,21 @@ void CandlestickOverlayItem::itemChange(ItemChange change, const ItemChangeData&
         markGeometryDirty();
 }
 
+bool CandlestickOverlayItem::paneActive() const { return m_volumeLink && m_volumeLink->paneActive; }
+
+void CandlestickOverlayItem::setPaneActive(bool active) {
+    if (!m_volumeLink || m_volumeLink->paneActive == active) return;
+    m_volumeLink->paneActive = active;
+    markGeometryDirty();
+    emit appearanceChanged();
+}
+
 void CandlestickOverlayItem::updatePolish() {
     QQuickItem::updatePolish();
     if (!m_volumeLink) return;
-    if (!m_mappingProvider || !window() || !isVisible() || width() <= 0 || height() <= 0 ||
+    // Both placements use this one GUI producer. The hidden price overlay
+    // yields the render callback to the pane, but keeps the feed current.
+    if (!m_mappingProvider || !window() || (!isVisible() && !paneActive()) || width() <= 0 || height() <= 0 ||
         (m_volumeChartSymbol && *m_volumeChartSymbol != m_symbol)) {
         m_volumeFeed->withdraw();
         return;

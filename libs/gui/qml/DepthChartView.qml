@@ -148,6 +148,7 @@ Rectangle {
                 }
             }
             Text {
+                objectName: "volumeLegendLabel"
                 x: 7
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Vol"
@@ -177,10 +178,32 @@ Rectangle {
         PaneLayoutQml {
             id: paneLayout
             availableHeight: chartArea.height - timeAxisChrome.height
+            volumeHeight: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
+                          ? unifiedGridRenderer.candles.volumePanePx : 0
             cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
             footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
         }
 
+        ChartPaneItem {
+            id: volumePane
+            objectName: "volumePane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Volume
+            y: paneLayout.volumeTop
+            width: unifiedGridRenderer.width
+            height: paneLayout.actualVolumeHeight
+            visible: height > 0 && width > 0
+            z: 1
+        }
+        Rectangle {
+            objectName: "volumeDivider"
+            y: volumePane.y - 1
+            width: volumePane.width
+            height: 1
+            visible: volumePane.visible
+            color: "#2B3138"
+            z: 1
+        }
         ChartPaneItem {
             id: cvdPane
             objectName: "cvdPane"
@@ -213,9 +236,9 @@ Rectangle {
             color: "#2B3138"
             z: 1
         }
-        // Both flow surfaces use the existing time pan/zoom and fit commands.
+        // Indicator surfaces share the chart's time pan/zoom and fit commands.
         Repeater {
-            model: [cvdPane, flowFooterPane]
+            model: [cvdPane, flowFooterPane, volumePane]
             Item {
                 required property var modelData
                 x: modelData.x
@@ -365,7 +388,8 @@ Rectangle {
             parent: unifiedGridRenderer
             anchors.fill: unifiedGridRenderer
             clip: true
-            visible: unifiedGridRenderer.candles.showVolumeBars
+            visible: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "overlay"
+            paneActive: unifiedGridRenderer.candles.volumePlacement === "pane" && volumePane.visible
             mappingProvider: unifiedGridRenderer
             candleBuffer: dataSource ? dataSource.candleBuffer : null
             symbol: root.symbol

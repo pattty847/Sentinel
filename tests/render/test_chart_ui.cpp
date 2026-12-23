@@ -6845,6 +6845,66 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     }
 }
 
+TEST(ChartPaneLayout, VolumePlacementSharesPriceWidthAndRestoresAfterCompressionAndEquityMode) {
+    QQuickView view;
+    view.rootContext()->setContextProperty("uiTheme", nullptr);
+    view.rootContext()->setContextProperty("dataSource", nullptr);
+    view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto *root = view.rootObject();
+    root->setSize({960, 640});
+    auto *renderer = root->findChild<UnifiedGridRenderer *>();
+    auto *volume = root->findChild<QQuickItem *>("volumePane");
+    auto *overlay = root->findChild<QQuickItem *>("volumeBarOverlay");
+    auto *footer = root->findChild<QQuickItem *>("flowFooterPane");
+    auto *cvd = root->findChild<QQuickItem *>("cvdPane");
+    auto *time = root->findChild<QQuickItem *>("timeAxisText");
+    ASSERT_TRUE(renderer && volume && overlay && footer && cvd && time);
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapChartControls controls(&model); controls.setRenderer(renderer);
+    ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_TRUE(overlay->isVisible());
+    const auto price = renderer->height();
+    ASSERT_TRUE(model.apply({{"volumePlacement", "pane"}}).isEmpty());
+    EXPECT_FALSE(overlay->isVisible());
+    EXPECT_TRUE(volume->isVisible());
+    EXPECT_TRUE(volume->clip());
+    EXPECT_EQ(volume->width(), renderer->width());
+    EXPECT_EQ(volume->height(), 64);
+    EXPECT_EQ(renderer->height(), price - 65);
+    EXPECT_EQ(footer->y(), renderer->height() + 1);
+    EXPECT_EQ(volume->y(), footer->y() + 56);
+    EXPECT_EQ(cvd->y(), volume->y() + 65);
+    EXPECT_EQ(time->y(), cvd->y() + 96);
+    for (double h : {297., 130., 82., 0., 298.}) {
+        root->setHeight(time->height() + h);
+        EXPECT_EQ(footer->height(), h >= 298 ? 55 : 0);
+        EXPECT_EQ(volume->height(), h >= 242 ? 64 : h == 130 ? 24 : 0);
+        EXPECT_EQ(cvd->height(), h >= 242 ? 96 : h == 130 ? 24 : 0);
+        EXPECT_EQ(volume->isVisible(), h > 82);
+        EXPECT_FALSE(overlay->isVisible());
+        EXPECT_EQ(time->y(), h);
+    }
+    root->setHeight(640);
+    ASSERT_TRUE(root->setProperty("symbol", "EQ:ABC"));
+    EXPECT_FALSE(cvd->isVisible());
+    EXPECT_FALSE(footer->isVisible());
+    EXPECT_EQ(volume->y(), renderer->height() + 1);
+    EXPECT_EQ(volume->y() + 64, time->y());
+    ASSERT_TRUE(root->setProperty("symbol", "BTC-USD"));
+    EXPECT_EQ(renderer->height(), price - 65);
+    ASSERT_TRUE(model.apply({{"showVolumeBars", false}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_FALSE(overlay->isVisible());
+    EXPECT_EQ(renderer->height(), price);
+    ASSERT_TRUE(model.apply({{"showVolumeBars", true}, {"volumePlacement", "overlay"}}).isEmpty());
+    EXPECT_FALSE(volume->isVisible());
+    EXPECT_TRUE(overlay->isVisible());
+    EXPECT_EQ(renderer->height(), price);
+}
+
 TEST(ChartPaneLayout, AChartAround110PixelsKeepsPriceAboveTheTimeGutter) {
     QQmlEngine engine;
     engine.addImportPath("qrc:/qt/qml");
@@ -6878,8 +6938,10 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     auto *root = view->rootObject();
     root->setProperty("headerModel", QVariant::fromValue<QObject *>(dock->header()));
     auto *gear = root->findChild<QQuickItem *>("volumeLegend");
+    auto *label = root->findChild<QQuickItem *>("volumeLegendLabel");
+    auto *pane = root->findChild<QQuickItem *>("volumePane");
     auto *renderer = root->findChild<UnifiedGridRenderer *>("unifiedGridRenderer");
-    ASSERT_TRUE(gear && renderer);
+    ASSERT_TRUE(gear && renderer && pane && label);
     TempStore t;
     HeatmapSettingsModel settings(t.store, "main", t.config);
     HeatmapChartControls controls(&settings);
@@ -6924,9 +6986,17 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
     EXPECT_EQ(view->activeFocusItem(), gear);
     QTest::keyClick(view, Qt::Key_Backtab);
     EXPECT_EQ(view->activeFocusItem(), chain[index - 1]);
-    ASSERT_TRUE(settings.apply({{"showVolumeBars", false}}).isEmpty());
-    EXPECT_TRUE(gear->isVisible());
-    EXPECT_FALSE(gear->property("barsVisible").toBool());
+    ASSERT_TRUE(settings.apply({{"volumePlacement", "pane"}, {"showVolumeBars", false}}).isEmpty());
+    auto checkLegend = [&](bool enabled) {
+        EXPECT_TRUE(gear->isVisible());
+        EXPECT_EQ(gear->property("barsVisible").toBool(), enabled);
+        EXPECT_EQ(label->property("font").value<QFont>().strikeOut(), !enabled);
+        EXPECT_EQ(label->property("color").value<QColor>(), QColor(enabled ? "#E6EDF3" : "#8A94A0"));
+        EXPECT_EQ(pane->isVisible(), enabled);
+        EXPECT_EQ(gear->y() + gear->height() + 5, renderer->height());
+        EXPECT_EQ(QuickTabChain::items(view).indexOf(gear), index);
+    };
+    checkLegend(false);
     dialog.resize(560, 430);
     for (const auto key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Enter}) {
         dialog.tabs()->setCurrentIndex(1);
@@ -6939,9 +7009,18 @@ TEST(ChartHeader, VolumeLegendOpensTheChartGroupAndReturnsFocus) {
         ASSERT_TRUE(show);
         ASSERT_TRUE(QTest::qWaitFor([&] { return show->hasFocus() && !show->visibleRegion().isEmpty(); }, kHangMs));
         EXPECT_LT(show->mapTo(&dialog, QPoint()).y(), 150);
+        const bool enabled = !show->isChecked();
+        QTest::keyClick(show, Qt::Key_Space);
+        checkLegend(enabled);
         QTest::keyClick(show, Qt::Key_Escape);
         ASSERT_TRUE(QTest::qWaitFor([&] { return !dialog.isVisible() && gear->hasActiveFocus(); }, kHangMs));
+        checkLegend(enabled);
     }
+    ASSERT_TRUE(root->setProperty("symbol", "EQ:ABC"));
+    EXPECT_TRUE(gear->hasActiveFocus());
+    checkLegend(true);
+    ASSERT_TRUE(root->setProperty("symbol", "BTC-USD"));
+    EXPECT_TRUE(gear->hasActiveFocus());
     QTest::keyClick(view, Qt::Key_Escape);
     EXPECT_FALSE(gear->hasActiveFocus());
     const QPoint point = gear->mapToScene(gear->boundingRect().center()).toPoint();

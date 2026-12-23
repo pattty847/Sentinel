@@ -24,6 +24,7 @@
 #include "render/AlgoOverlayRenderer.hpp"
 #include "render/CandlestickBatched.hpp"
 #include "render/CandlestickOverlayItem.hpp"
+#include "render/ChartPaneItem.hpp"
 #include "render/CandlePixelGeometry.hpp"
 #include "render/PaneRenderSource.hpp"
 #include "render/FrameContextBuilder.hpp"
@@ -48,6 +49,7 @@
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QQmlContext>
+#include <QQmlComponent>
 #include <QQmlEngine>
 #include "render/TradeBubbleOverlayItem.hpp"
 #include "chart/layers/ChartStack.hpp"
@@ -6235,6 +6237,23 @@ public:
     int polishes = 0;
     void updatePolish() override { ++polishes; VolumeBarOverlayItem::updatePolish(); }
 };
+class VolumePaneGeometry : public ChartPaneItem {
+public:
+    void attach(VolumeGeometryItem& feed) {
+        setKind(Volume);
+        setSize({feed.width(), 64});
+        setParentItem(feed.window()->contentItem());
+        setMappingProvider(feed.mappingProvider());
+        ASSERT_TRUE(feed.setProperty("paneActive", true));
+        feed.setVisible(false);
+    }
+    void submit() { root.reset(updatePaintNode(root.release(), nullptr)); }
+    QSGGeometry* geometry() const {
+        return static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    }
+    uint64_t draws() const { return chart_panes::drawCount(root.get()); }
+    std::unique_ptr<QSGNode> root;
+};
 class VolumeFrameProvider : public CandleTickFrameProvider {
 public:
     mutable int reads = 0;
@@ -6641,6 +6660,104 @@ TEST(UgrCandleCpu, VolumeBarsSurviveHiddenUpdatesAndLateRootDestructionAcrossWin
     EXPECT_EQ(scene.geometry()->vertexCount(), 0);
 }
 
+TEST(UgrCandleCpu, VolumePaneUsesItsOwnRevisionStyleAndSurfaceWhilePriceOverlayIsHidden) {
+    VolumeCpuScene scene(1000, 1, 40);
+    VolumePaneGeometry pane;
+    pane.attach(scene.volume);
+    pane.submit();
+    scene.update();
+    auto* geometry = pane.geometry();
+    ASSERT_EQ(geometry->vertexCount(), 18);
+    const auto* v = geometry->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(v[0].y, 32);
+    EXPECT_FLOAT_EQ(v[6].y, 0);
+    EXPECT_FLOAT_EQ(v[13].y, 64);
+    const auto& source = *scene.provider.paneRenderSource();
+    const auto revision = source.volume->revision(), cvd = source.cvd->revision();
+    const auto first = pane.draws();
+    scene.provider.frame.surfaceBounds.setHeight(100);
+    scene.provider.frame.mapping.drawRect.setHeight(100);
+    scene.volume.setVolumeBandPercent(30); // price overlay only
+    scene.update();
+    EXPECT_EQ(pane.draws(), first);
+    scene.volume.setUpColor(QColor("#E06030"));
+    scene.volume.setVolumeOpacity(0.45);
+    scene.volume.setBodyFraction(.5);
+    scene.volume.setMaxBodyPx(12);
+    scene.update();
+    EXPECT_EQ(pane.draws(), first + 1);
+    EXPECT_EQ(source.volume->revision(), revision);
+    EXPECT_EQ(v[0].a, 115);
+    EXPECT_EQ(v[0].r, 224 * 115 / 255);
+    EXPECT_EQ(v[2].x - v[0].x, 12);
+    EXPECT_EQ(v[0].y, 32);
+    pane.setHeight(112);
+    pane.submit();
+    scene.window.afterSynchronizing();
+    EXPECT_EQ(pane.draws(), first + 2);
+    EXPECT_EQ(v[0].y, 56);
+    EXPECT_EQ(v[1].y, 112);
+    scene.buffer.applyUpdate("BTC-USD", 1000, {1000, 2000, 99, 103, 98, 102, 8}, 1, false);
+    scene.update();
+    EXPECT_EQ(pane.draws(), first + 3);
+    EXPECT_EQ(source.volume->revision(), revision + 1);
+    EXPECT_EQ(source.cvd->revision(), cvd);
+    EXPECT_EQ(v[0].y, 0);
+    EXPECT_EQ(v[6].y, 56);
+    EXPECT_EQ(geometry->vertexDataAsColoredPoint2D(), v);
+    scene.provider.frame.viewportValid = false;
+    scene.paint();
+    EXPECT_EQ(geometry->vertexCount(), 0);
+    scene.provider.frame.viewportValid = true;
+    scene.paint();
+    ASSERT_EQ(geometry->vertexCount(), 18);
+    const auto reads = scene.provider.reads;
+    gAllocations = 0; gCountAllocations = true;
+    for (int i = 0; i < 100; ++i) scene.window.afterSynchronizing();
+    gCountAllocations = false;
+    EXPECT_EQ(gAllocations, 0u);
+    EXPECT_EQ(scene.provider.reads, reads);
+    EXPECT_EQ(pane.draws(), first + 5);
+}
+
+TEST(UgrCandleCpu, VolumePaneWithdrawsDeadInputsAndCanRebindBeforeOldRootsDie) {
+    VolumeCpuScene scene(1000, 1, 40);
+    VolumePaneGeometry pane;
+    pane.attach(scene.volume);
+    pane.submit();
+    scene.update();
+    ASSERT_EQ(pane.geometry()->vertexCount(), 18);
+    auto buffer = std::make_unique<CandleSeriesBuffer>();
+    buffer->applyHistory("BTC-USD", 1000, {{1000, 2000, 99, 103, 98, 102, 2}});
+    scene.volume.setCandleBuffer(buffer.get());
+    scene.update();
+    ASSERT_EQ(pane.geometry()->vertexCount(), 6);
+    buffer.reset();
+    scene.update();
+    EXPECT_EQ(pane.geometry()->vertexCount(), 0);
+    auto old = std::move(pane.root);
+    auto replacement = std::make_unique<VolumeFrameProvider>();
+    replacement->frame = scene.provider.frame;
+    replacement->publish();
+    scene.volume.setCandleBuffer(&scene.buffer);
+    scene.volume.setMappingProvider(replacement.get());
+    pane.setMappingProvider(replacement.get());
+    pane.submit();
+    scene.update();
+    ASSERT_EQ(pane.geometry()->vertexCount(), 18);
+    old.reset();
+    replacement.reset();
+    pane.submit();
+    scene.update();
+    EXPECT_FALSE(pane.mappingProvider());
+    EXPECT_FALSE(pane.root);
+    pane.setMappingProvider(&scene.provider);
+    scene.volume.setMappingProvider(&scene.provider);
+    pane.submit();
+    scene.update();
+    ASSERT_EQ(pane.geometry()->vertexCount(), 18);
+}
+
 namespace {
 void bindVolumeCameraBars(UnifiedGridRenderer& renderer, CandleSeriesBuffer& buffer,
                           CandlestickOverlayItem& candles, VolumeBarOverlayItem& volume) {
@@ -6663,6 +6780,7 @@ struct VolumeCameraScene {
     UnifiedGridRenderer renderer{window.contentItem()};
     CandleTickGeometryItem candles;
     VolumeGeometryItem volume;
+    VolumePaneGeometry pane;
     std::unique_ptr<QSGNode> candleRoot, volumeRoot;
 
     explicit VolumeCameraScene(int minutes = 40) {
@@ -6678,8 +6796,10 @@ struct VolumeCameraScene {
         window.beforeSynchronizing();
         volumeRoot.reset(volume.updatePaintNode(volumeRoot.release(), nullptr));
         candleRoot.reset(candles.updatePaintNode(candleRoot.release(), nullptr));
+        if (pane.window()) pane.submit();
         renderer.paneRenderSource()->mapping = renderer.currentFrameContext();
         window.afterSynchronizing();
+        if (pane.window()) return pane.geometry();
         return static_cast<QSGGeometryNode*>(volumeRoot->lastChild())->geometry();
     }
     void compare() {
@@ -6738,6 +6858,35 @@ TEST(UgrCandleCpu, VolumeBarsRecaptureWhenReturningToFollowBeforeTrades) {
     EXPECT_EQ(state.revision(), revision + 1);
 }
 
+TEST(UgrCandleCpu, VolumePaneTracksQuietFollowPanGlideAndSymbolRecoveryWithTheCandleBodies) {
+    VolumeCameraScene scene(39);
+    scene.pane.attach(scene.volume);
+    scene.compare();
+    auto& renderer = scene.renderer;
+    const auto before = renderer.currentFrameContext();
+    const auto draws = scene.pane.draws();
+    renderer.view()->enableAutoScroll(true);
+    scene.compare();
+    const auto after = renderer.currentFrameContext();
+    EXPECT_EQ(before.viewportTimeStart, after.viewportTimeStart);
+    EXPECT_EQ(before.viewportTimeEnd, after.viewportTimeEnd);
+    EXPECT_NE(before.mapping.viewStartMs, after.mapping.viewStartMs);
+    EXPECT_EQ(scene.pane.draws(), draws + 1);
+    scene.compare();
+    EXPECT_EQ(scene.pane.draws(), draws + 1);
+    renderer.view()->beginPanAt(320, 160);
+    renderer.view()->updatePanAt(353, 160);
+    scene.compare();
+    renderer.view()->endPanAt();
+    renderer.view()->zoomClicks(1, 280, 160, true, false);
+    scene.clock += 65;
+    scene.compare();
+    renderer.setActiveSymbol("ETH-USD");
+    EXPECT_EQ(scene.submit()->vertexCount(), 0);
+    renderer.setActiveSymbol("BTC-USD");
+    scene.compare();
+}
+
 TEST_F(UgrGpu, VolumeBarsAndCandlesReturnToFollowOnTheSameFrameBeforeTrades) {
     ugr->setHeatmapService(nullptr); // No live anchor from the fixture's recording.
     ugr->view()->setViewport(epoch + 20 * minute, epoch + 59 * minute, 99'900, 100'300);
@@ -6775,6 +6924,119 @@ TEST_F(UgrGpu, VolumeBarsAndCandlesReturnToFollowOnTheSameFrameBeforeTrades) {
     submit("follow", 240, 1);
     submit("quiet", 240, 1);
     EXPECT_EQ(ugr->getViewState()->getViewportVersion(), version);
+}
+
+TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialBar) {
+    if (const auto why = lab::gpuUnavailableReason(); !why.isEmpty())
+        GTEST_SKIP() << "GPU case skipped: " << why.toStdString();
+    lab::OffscreenQuick scene;
+    QString error;
+    ASSERT_TRUE(scene.create({768, 480}, &error)) << error.toStdString();
+    auto* window = scene.window();
+    // QQuickRenderControl omits the window loop's afterSynchronizing signal.
+    QObject::connect(window, &QQuickWindow::beforeRendering, window,
+                     [window] { window->afterSynchronizing(); }, Qt::DirectConnection);
+    CandleSeriesBuffer buffer;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    const auto peak = epoch + 35 * minute;
+    for (qint64 t = epoch; t < epoch + 80 * minute; t += minute) {
+        const double volume = t == epoch ? 10000 : t == peak ? 4 : 2;
+        bars.push_back({t, t + minute, 100'000, 100'200, 99'950, t == peak ? 99'980. : 100'100., volume});
+    }
+    buffer.applyHistory("BTC-USD", minute, bars);
+    const QVariantMap source{{"candleBuffer", QVariant::fromValue<QObject*>(&buffer)}};
+    QQmlEngine engine;
+    engine.addImportPath("qrc:/qt/qml");
+    engine.rootContext()->setContextProperty("uiTheme", nullptr);
+    engine.rootContext()->setContextProperty("dataSource", source);
+    QQmlComponent component(&engine, QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    std::unique_ptr<QObject> owner(component.create());
+    auto* root = qobject_cast<QQuickItem*>(owner.get());
+    ASSERT_TRUE(root) << component.errorString().toStdString();
+    root->setSize({768, 480});
+    root->setParentItem(window->contentItem());
+    ASSERT_TRUE(root->setProperty("candlesEnabled", false));
+    auto* chart = root->findChild<UnifiedGridRenderer*>();
+    ASSERT_TRUE(chart);
+    chart->setActiveSymbol("BTC-USD");
+    chart->view()->setTimeframe(minute);
+    // Put the last body across the gutter, with the large earlier bar offscreen.
+    const auto end = epoch + 59 * minute + minute / 2;
+    chart->view()->setViewport(end - qRound64(chart->width() * minute / 20.), end, 99'900, 100'300);
+    chart->layers()->setHeatmapEnabled(false);
+    chart->layers()->setCvdStripPx(96);
+    chart->layers()->setFlowFooter(true);
+    heatmap::HeatmapChartSettings look;
+    look.volumeUpColor = "#ed18ca";
+    look.volumeDownColor = "#18e2bd";
+    look.volumeOpacity = 1;
+    look.volumeBandPercent = 20;
+    const auto ink = [&](QRgb pixel) { return pixel == qRgb(237, 24, 202) || pixel == qRgb(24, 226, 189); };
+    const auto submit = [&](double dpr) {
+        chart->candles()->setCandleAppearance(look);
+        const auto image = scene.renderFrame(&error).convertToFormat(QImage::Format_RGB32);
+        ASSERT_FALSE(image.isNull()) << error.toStdString();
+        const bool separate = look.volumePlacement == "pane";
+        auto* pane = root->findChild<QQuickItem*>("volumePane");
+        auto* surface = separate ? pane : chart;
+        ASSERT_TRUE(surface);
+        const auto rect = surface->mapRectToScene(surface->boundingRect());
+        const int bottom = qRound(rect.bottom() * dpr);
+        const int height = qRound(rect.height() * dpr * (separate ? 1. : .2));
+        const int right = qRound(rect.right() * dpr);
+        int pixels = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            const auto* row = reinterpret_cast<const QRgb*>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                if (!ink(row[x])) continue;
+                ++pixels;
+                ASSERT_TRUE(look.showVolumeBars && y >= bottom - height && y < bottom && x < right)
+                    << "stray Volume pixel at " << x << ", " << y;
+            }
+        }
+        if (!look.showVolumeBars) { EXPECT_EQ(pixels, 0); return; }
+        ASSERT_GT(pixels, 0);
+        const auto& frame = chart->paneRenderSource()->mapping;
+        const auto& data = chart->paneRenderSource()->volume->current();
+        ASSERT_EQ(data.maximum, 4);
+        ASSERT_FALSE(data.bars.empty());
+        for (auto t : {peak, peak + minute}) {
+            const int x = int(frame.mapping.timeToScreenX(t + minute / 2) * dpr);
+            ASSERT_GE(x, 0);
+            ASSERT_LT(x, right);
+            const int top = bottom - qRound(rect.height() * dpr * (separate ? 1. : .2) * (t == peak ? 1. : .5));
+            EXPECT_EQ(image.pixel(x, top), t == peak ? qRgb(24, 226, 189) : qRgb(237, 24, 202));
+            EXPECT_FALSE(ink(image.pixel(x, top - 1)));
+            EXPECT_TRUE(ink(image.pixel(x, bottom - 1)));
+        }
+        if (separate) {
+            EXPECT_EQ(rect.height(), look.volumePanePx);
+            EXPECT_EQ(rect.top(), chart->height() + 57);
+            const auto x = candle_pixels::body(frame.mapping.timeToScreenX(end - minute / 2),
+                frame.mapping.timeToScreenX(end + minute / 2), 0, 0, dpr, candle_pixels::axisSnap(frame.raster).x).x;
+            EXPECT_LT(x.lo * dpr, right);
+            EXPECT_GT(x.hi * dpr, right);
+            EXPECT_TRUE(ink(image.pixel(right - 1, bottom - 1))) << "partial bar ends at the gutter";
+        }
+    };
+    for (double dpr : {1., 2.}) {
+        SCOPED_TRACE(dpr);
+        ASSERT_TRUE(scene.setDevicePixelRatio(dpr, &error));
+        window->screenChanged(window->screen());
+        look.volumePlacement = "overlay";
+        ASSERT_NO_FATAL_FAILURE(submit(dpr));
+        look.volumePlacement = "pane";
+        look.volumePanePx = 64;
+        ASSERT_NO_FATAL_FAILURE(submit(dpr));
+        look.volumePanePx = 112;
+        ASSERT_NO_FATAL_FAILURE(submit(dpr));
+        look.showVolumeBars = false;
+        ASSERT_NO_FATAL_FAILURE(submit(dpr));
+        look.showVolumeBars = true;
+        ASSERT_NO_FATAL_FAILURE(submit(dpr));
+        look.volumePlacement = "overlay";
+        ASSERT_NO_FATAL_FAILURE(submit(dpr));
+    }
 }
 
 TEST(UgrCandleCpu, VolumeBarsRecaptureWhenTimeFitOnlyMovesTheAnchor) {
@@ -6828,6 +7090,11 @@ TEST(UgrCandleCpu, VolumeBarsCoalesceAnchorAndViewportUpdatesAndIgnorePriceOnlyC
 
 namespace {
 constexpr qint64 paneViewLo = epoch + 2 * kHourMs, paneViewHi = paneViewLo + 40 * minute;
+void placeVolumeInPane(UnifiedGridRenderer& renderer) {
+    heatmap::HeatmapChartSettings look;
+    look.volumePlacement = "pane";
+    renderer.candles()->setCandleAppearance(look);
+}
 void loadPaneInputView(QQuickView& view) {
     view.rootContext()->setContextProperty("uiTheme", nullptr);
     view.rootContext()->setContextProperty("dataSource", nullptr);
@@ -6867,7 +7134,8 @@ TEST(UgrInput, FlowPanesRouteTimeOnlyWheelPanAndDoubleClickFit) {
     for (qint64 t = epoch; t < epoch + 4 * kHourMs; t += minute)
         candles.applyHistory("BTC-USD", 60000, {{t, t + minute, 100'100, 100'200, 100'000, 100'100, 1}});
     renderer->setCandleBuffer(&candles);
-    for (const char* name : {"cvdPane", "flowFooterPane"}) {
+    placeVolumeInPane(*renderer);
+    for (const char* name : {"cvdPane", "flowFooterPane", "volumePane"}) {
         auto* pane = view.rootObject()->findChild<QQuickItem*>(name); ASSERT_TRUE(pane);
         ASSERT_GT(pane->height(), 0);
         SCOPED_TRACE(name);
@@ -7024,7 +7292,8 @@ TEST(UgrInput, NativePinchOverBothFlowPanesZoomsOnlyTime) {
     renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
     const QPointingDevice pad("native pinch", 128, QInputDevice::DeviceType::TouchPad,
         QPointingDevice::PointerType::Finger, QInputDevice::Capability::Position, 2, 0);
-    for (const char* name : {"cvdPane", "flowFooterPane"}) {
+    placeVolumeInPane(*renderer);
+    for (const char* name : {"cvdPane", "flowFooterPane", "volumePane"}) {
         SCOPED_TRACE(name);
         renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
         auto* state = renderer->getViewState();
@@ -7070,7 +7339,9 @@ TEST(UgrInput, ApiPaneTargetsKeepTimeAxisDoubleClickOnTheBottomGutter) {
         const auto chart = renderer->mapRectToScene(renderer->boundingRect());
         return input.apply(&view, chart, {kind, target, 300, y, delta, {}}).status;
     };
-    for (const char* target : {"footer", "cvd"}) {
+    EXPECT_EQ(apply("wheel", "volume", 25, 120), 503);
+    placeVolumeInPane(*renderer);
+    for (const char* target : {"footer", "cvd", "volume"}) {
         renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
         ASSERT_EQ(apply("wheel", target, 25, 120), 200);
         EXPECT_EQ(renderer->getViewState()->getMinPrice(), 99'900);
@@ -7079,6 +7350,11 @@ TEST(UgrInput, ApiPaneTargetsKeepTimeAxisDoubleClickOnTheBottomGutter) {
         EXPECT_TRUE(renderer->view()->autoPriceScale());
         EXPECT_FALSE(renderer->view()->autoScrollEnabled()) << "pane fits price, not the live time window";
     }
+    heatmap::HeatmapChartSettings hidden;
+    hidden.volumePlacement = "pane";
+    hidden.showVolumeBars = false;
+    renderer->candles()->setCandleAppearance(hidden);
+    EXPECT_EQ(apply("wheel", "volume", 25, 120), 503);
     renderer->view()->setAutoPriceScale(false);
     ASSERT_EQ(apply("doubleClick", "timeAxis", 5), 200);
     EXPECT_TRUE(renderer->view()->autoScrollEnabled()) << "timeAxis must reset, not hit the footer";

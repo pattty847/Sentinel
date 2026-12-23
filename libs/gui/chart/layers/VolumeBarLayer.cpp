@@ -42,16 +42,17 @@ QSGNode* VolumeBarLayer::createContainer() {
     node_->setMaterial(new QSGVertexColorMaterial); node_->setFlag(QSGNode::OwnsMaterial);
     return node_;
 }
-void VolumeBarLayer::render(const ChartFrame& frame) {
-    if (!node_) return;
+bool VolumeBarLayer::render(const ChartFrame& frame, bool fullHeight) {
+    if (!node_) return false;
     state_->sync();
     const auto& data = state_->current();
     const auto& f = frame.context;
     const auto& m = f.mapping;
-    const auto& style = state_->style;
+    auto style = state_->style;
+    if (fullHeight) style.bandPercent = 100;
     const Key next{state_->revision(), style, f.surfaceBounds, m.drawRect, f.surfaceDpr, m.dataStartMs,
                    m.srcRect.x(), m.srcRect.width(), candle_pixels::axisSnap(f.raster).x, drawable(f, data)};
-    if (!dirty_ && key_ == next) return;
+    if (!dirty_ && key_ == next) return false;
     key_ = next;
     dirty_ = false;
     auto* geometry = node_->geometry();
@@ -68,5 +69,6 @@ void VolumeBarLayer::render(const ChartFrame& frame) {
         quad(out, QRectF(x.lo, bottom - h, x.hi - x.lo, h), bar.up ? style.up : style.down, style.opacity);
     }
     node_->markDirty(QSGNode::DirtyGeometry);
+    return true;
 }
 } // namespace chart
