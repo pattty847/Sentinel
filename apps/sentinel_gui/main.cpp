@@ -27,8 +27,12 @@ This version modularizes startup logic for maintainability and clarity.
 #include "ConfigLoader.hpp"
 #include "config/AgentHostMode.hpp"
 #include "config/GuiConfigStore.hpp"
-#include "datasources/EventReplayFeed.hpp"
+#include "mainwindow/OfflineReplay.hpp"
 #include <QFileInfo>
+#include <QMessageBox>
+#include <QTemporaryDir>
+#include <algorithm>
+#include <optional>
 #include <cstdio>
 #include <QQuickWindow>
 #include <QResource>
@@ -94,7 +98,10 @@ void registerMetaTypesAndQml() {
 // --- Main application entrypoint ---
 int main(int argc, char *argv[])
 {
-    sentinel::logging::installLogSink("sentinel-gui", argc, argv);
+    // A replay opened from the Tools menu runs beside the live window: its log keeps another
+    // name, so sentinel-gui-latest.log stays the live one.
+    const bool menuReplay = std::any_of(argv + 1, argv + argc, [](const char* a) { return kOfflineBtcReplayFlag == QLatin1String(a); });
+    sentinel::logging::installLogSink(menuReplay ? "sentinel-replay" : "sentinel-gui", argc, argv);
 
     ClientConfig clientConfig;
     if (!ConfigLoader::loadClientConfig("config/client_config.yaml", &clientConfig)) {
@@ -133,14 +140,25 @@ int main(int argc, char *argv[])
     }
     // An offline tick-candle replay of one pinned file. It runs only in an isolated session,
     // so it cannot touch the owner's settings, and MainWindowGPU then opens no connection.
+    // The Tools menu's form makes that session itself: a private directory, removed on exit.
     QStringList arguments;
     for (int i = 1; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
     QString replayError;
     const auto replay = parseEventReplay(arguments, &replayError);
-    if (replay && !AgentHostMode::active()) replayError = "--event-replay needs --agent-host <scratch dir>";
+    std::optional<QTemporaryDir> replayDir; // outlives the application and its window
+    if (replay && replay->approvedRecording && !AgentHostMode::active()) {
+        replayDir.emplace(QDir::tempPath() + "/sentinel-replay-XXXXXX");
+        if (!replayDir->isValid()) replayError = "no private settings directory: " + replayDir->errorString();
+        else isolateOfflineReplay(replayDir->path(), clientConfig, &replayError);
+    }
+    if (replay && replayError.isEmpty() && !AgentHostMode::active()) replayError = "--event-replay needs --agent-host <scratch dir>";
     if (!replayError.isEmpty()) {
         sLog_Error("event replay refused: " << replayError);
         fprintf(stderr, "sentinel-gui: event replay refused: %s\n", qPrintable(replayError));
+        if (menuReplay && !AgentHostMode::active()) { // nobody reads this process's stderr
+            QApplication app(argc, argv);
+            QMessageBox::critical(nullptr, "Offline BTC replay", "The replay could not start: " + replayError);
+        }
         return 2;
     }
     if (replay) AgentHostMode::setSymbolAllowlist({kEventReplaySymbol});

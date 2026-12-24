@@ -51,6 +51,7 @@
 #include "mainwindow/DockVisibilityController.hpp"
 #include "mainwindow/MenuBuilder.h"
 #include "mainwindow/ShortcutBinder.h"
+#include "mainwindow/OfflineReplay.hpp"
 #include "render/heatmap/HeatmapDataService.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include "protocol/SentinelStreamClientTransport.hpp"
@@ -287,7 +288,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::un
 void MainWindowGPU::startReplay() {
     if (m_header) m_header->searchProvider = [](const QString&) { return QtFuture::makeReadyValueFuture(QVariantList{}); };
     if (!subscribeSymbol(kEventReplaySymbol)) sLog_Error("event replay: instrument refused symbol=" << kEventReplaySymbol);
-    statusBar()->showMessage("Offline replay: no server connection"); // a symbol switch clears the message
+    statusBar()->showMessage("No server connection"); // a symbol switch clears the message
 }
 
 // Detach the chart from HeatmapDataService while both still exist; clear service
@@ -332,14 +333,17 @@ void MainWindowGPU::setupUI() {
     m_stockChartDock = docks.stockChartDock;
     m_orderBookDock = docks.orderBookDock;
     m_paperTradingDock = new PaperTradingDock(this);
-    m_paperTradingDock->setDataSource(m_dataSource.get());
+    if (!m_replay) m_paperTradingDock->setDataSource(m_dataSource.get());
     m_heatmapTelemetryDock = new HeatmapTelemetryDock(this);
     // In a dock area from the start (a _last_session restore that predates the dock
     // leaves it there); shown by the showTelemetry setting (HeatmapChartControls).
     addDockWidget(Qt::RightDockWidgetArea, m_heatmapTelemetryDock);
     m_heatmapTelemetryDock->hide();
     m_heatmapControls->setTelemetryDock(m_heatmapTelemetryDock);
-    if (auto *remote = dynamic_cast<RemoteGridDataSource *>(m_dataSource.get())) {
+    if (m_replay) {
+        // No feed: its connection state and book age would say nothing about the replay.
+        m_statusBar->setOffline(instrument::providerSymbol(kEventReplaySymbol), QStringLiteral("Offline BTC replay"));
+    } else if (auto *remote = dynamic_cast<RemoteGridDataSource *>(m_dataSource.get())) {
         auto *health = remote->marketHealth();
         m_statusBar->setMarketHealth(health);
         m_heatmapTelemetryDock->setMarketHealth(health);
@@ -493,7 +497,7 @@ HeatmapSettingsDialog* MainWindowGPU::openHeatmapSettingsDialog() {
 }
 
 void MainWindowGPU::setWindowProperties() {
-    setWindowTitle("Sentinel - GPU Trading Terminal");
+    setWindowTitle(m_replay ? "Offline BTC replay - Sentinel" : "Sentinel - GPU Trading Terminal");
     setWindowState(Qt::WindowMaximized);
 }
 
@@ -611,7 +615,7 @@ void MainWindowGPU::onSubscribe() {
 bool MainWindowGPU::subscribeSymbol(const QString& symbol) {
     if (m_replay ? symbol != kEventReplaySymbol : instrument::executionAxis(symbol)) {
         statusBar()->showMessage(m_replay ? QStringLiteral("Offline replay serves only BTC-USD tick candles")
-                                          : QStringLiteral("Tick candles need an offline replay launch"));
+                                          : QStringLiteral("Tick candles: use Tools > Open Offline BTC Tick Replay"));
         return false;
     }
     const bool retry = instrument::candlesOnly(symbol) && symbol == m_currentSymbol;
@@ -780,6 +784,10 @@ void MainWindowGPU::setupMenuBar() {
     callbacks.openSecFilingViewer = [this]() { onOpenSecFilingViewer(); };
     callbacks.openFontSettings = [this]() { onOpenFontSettings(); };
     callbacks.toggleSidePanel = [this]() { toggleSidePanel(); };
+    if (!m_replay) {
+        m_offlineReplay = std::make_unique<OfflineReplayLauncher>(this);
+        callbacks.openOfflineReplay = [this]() { m_offlineReplay->open(); };
+    }
     m_menuBuilder->setChartDock(m_heatmapDock);
 
     m_menuBuilder->buildMenus(docks, callbacks);

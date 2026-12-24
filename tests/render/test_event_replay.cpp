@@ -6,6 +6,11 @@
 #include "chart/core/ExecutionAxis.hpp"
 #include "datasources/EventReplayFeed.hpp"
 #include "datasources/EventReplaySession.hpp"
+#include "config/ConfigTypes.hpp"
+#include "mainwindow/OfflineReplay.hpp"
+#include "HostSettingsGuard.hpp"
+#include <QDateTime>
+#include <QSettings>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
@@ -244,6 +249,54 @@ TEST(EventReplayOptions, EverythingThatIdentifiesTheInputIsRequired) {
     EXPECT_TRUE(refused({"--event-replay-origin", "12:35"})) << "a second origin";
     EXPECT_TRUE(refused({"--event-replay-skip-check", "1"}));
     EXPECT_FALSE(refused({"--event-replay-speed", "60", "--event-replay-from", "1797552000000"}));
+}
+
+TEST(EventReplayOptions, TheMenuFormOpensOnlyTheApprovedRecording) {
+    QString error;
+    const auto menu = parseEventReplay({"--offline-btc-replay", "/x/any name.bin"}, &error);
+    ASSERT_TRUE(menu) << error.toStdString();
+    EXPECT_TRUE(menu->approvedRecording);
+    EXPECT_EQ(menu->path, "/x/any name.bin");
+    EXPECT_EQ(menu->identity.sha256.toHex(), "dfa1a683f660caaaaadc56e1b77df4879b8e46b5bd256096d6461c588c571367");
+    EXPECT_EQ(menu->identity.originId, 1191892826u);
+    EXPECT_EQ(menu->identity.originRank, 10000037u);
+    EXPECT_EQ(QDateTime::fromMSecsSinceEpoch(menu->fromMs, QTimeZone::UTC).toString(Qt::ISODate), "2026-12-18T14:00:00Z");
+    EXPECT_EQ(menu->speed, 20);
+    for (const QStringList& bad : {QStringList{"--offline-btc-replay"}, {"--offline-btc-replay", "--api-port"},
+                                   {"--offline-btc-replay", "a", "--offline-btc-replay", "b"},
+                                   {"--offline-btc-replay", "a", "--event-replay-sha256", QString(64, 'a')},
+                                   {"--offline-btc-replay", "a", "--event-replay-speed", "60"}}) {
+        error.clear();
+        EXPECT_FALSE(parseEventReplay(bad, &error)) << bad.join(' ').toStdString();
+        EXPECT_FALSE(error.isEmpty()) << bad.join(' ').toStdString();
+    }
+    const auto direct = parseEventReplay({"--event-replay", "a", "--event-replay-sha256", QString(64, 'a'),
+                                          "--event-replay-origin", "1:2"}, &error);
+    ASSERT_TRUE(direct);
+    EXPECT_FALSE(direct->approvedRecording) << "the command-line form still needs --agent-host";
+}
+
+TEST(OfflineReplayProcess, KeepsItsSettingsInItsOwnDirectoryAndOpensNoPort) {
+    HostSettingsGuard guard;
+    QTemporaryDir owner, own;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, owner.path());
+    qputenv("SENTINEL_GUI_API_PORT", "17100");
+    ClientConfig config;
+    ASSERT_NE(config.gui.apiPort, 0);
+    QString error;
+    ASSERT_TRUE(isolateOfflineReplay(own.path(), config, &error)) << error.toStdString();
+    EXPECT_EQ(config.gui.apiPort, 0);
+    EXPECT_FALSE(qEnvironmentVariableIsSet("SENTINEL_GUI_API_PORT")) << "the environment would win over the config";
+    EXPECT_TRUE(AgentHostMode::active());
+    EXPECT_FALSE(AgentHostMode::tradingAllowed());
+    const QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
+    EXPECT_TRUE(settings.fileName().startsWith(QFileInfo(own.path()).canonicalFilePath() + "/")) << settings.fileName().toStdString();
+    EXPECT_EQ(settings.value("heatmap/main/timeZoneId"), "UTC");
+    EXPECT_TRUE(QDir(owner.path()).isEmpty()) << "nothing reaches the owner's settings";
+    AgentHostMode::resetForTests();
+    EXPECT_FALSE(isolateOfflineReplay("/Volumes/Drive/replay", config, &error)) << "never on the recording drive";
+    EXPECT_FALSE(error.isEmpty());
 }
 
 struct Receiver {
