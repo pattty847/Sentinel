@@ -58,6 +58,12 @@ set(GRID_CORE_SOURCES
     datasources/CandleStreamController.hpp
     datasources/CandleStreamController.cpp
     datasources/EquityFeed.cpp
+    datasources/ExecutionTape.hpp
+    datasources/ExecutionTape.cpp
+    datasources/EventReplaySession.hpp
+    datasources/EventReplaySession.cpp
+    datasources/EventReplayFeed.hpp
+    datasources/EventReplayFeed.cpp
     datasources/RemoteGridDataSource.cpp
     datasources/FlowStreamController.hpp
     datasources/FlowStreamController.cpp
@@ -262,6 +268,8 @@ add_library(sentinel_chart_core STATIC
     chart/core/ChartCamera.hpp
     chart/core/ChartCamera.cpp
     chart/core/ChartSession.hpp
+    chart/core/ExecutionAxis.hpp
+    chart/core/ExecutionAxis.cpp
     chart/core/PriceFitter.hpp
     chart/core/PriceCameraLimits.hpp
     chart/core/PriceFitter.cpp

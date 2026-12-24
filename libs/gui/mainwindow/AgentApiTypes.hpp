@@ -137,6 +137,7 @@ struct CandleRow {
     double open = 0, high = 0, low = 0, close = 0, volume = 0;
     bool closed = false;
     qint64 seq = 0;
+    qint64 exchangeMs = 0; // set where startMs and endMs are execution-axis positions
 };
 struct CandleSnapshot {
     Metadata meta;

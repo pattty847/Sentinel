@@ -33,6 +33,7 @@ private:
     bool keyPress(QKeyEvent&);
     void point(QPointF at);
     void repoint();
+    std::pair<qint64, qint64> clockWindow(std::pair<qint64, qint64> shown);
     void leave();
     GridViewState* getViewState() const;
     bool isVisible() const;
@@ -51,6 +52,7 @@ private:
     QQuickItem& item_;
     ChartViewController& view_;
     CrosshairLayer& crosshair_;
+    std::pair<qint64, qint64> clockWindow_{}; // the window the crosshair's execution clock was read for
     bool zoneFresh_ = false; // the crosshair's zone table matches the chart zone
 };
 }

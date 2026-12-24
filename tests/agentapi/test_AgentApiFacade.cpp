@@ -208,6 +208,18 @@ TEST(AgentApiFacade, EquityMonthAndLayerCapabilities) {
     EXPECT_EQ(api.agentApiApplyControl("layers", {}).status, 422);
 }
 
+TEST(AgentApiFacade, TickCandlesServeTheirOwnSizes) {
+    FakeContext fake;
+    fake.symbol = "TICK:BTC-USD";
+    UnifiedGridRenderer renderer;
+    fake.renderer = &renderer;
+    AgentApiFacade api(fake.context());
+    const auto state = api.agentApiStateSnapshot();
+    ASSERT_TRUE(state.servedTimeframesMs);
+    EXPECT_EQ(*state.servedTimeframesMs, (QList<qint64>{100000, 250000, 1000000}));
+    EXPECT_EQ(api.agentApiApplyControl("layers", {}).status, 422);
+}
+
 class AgentApiFacadeConfig : public ::testing::Test {
 protected:
     ClientConfig saved = GuiConfigStore::instance().clientConfig();

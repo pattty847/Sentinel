@@ -12,6 +12,7 @@
 // changes; a pointer or camera move rewrites the vertices it has. Nothing allocates in
 // steady state.
 #include "chart/core/Crosshair.hpp"
+#include "chart/core/ExecutionAxis.hpp"
 #include "chart/layers/CrosshairBadge.hpp"
 #include "chart/layers/IChartLayer.hpp"
 #include <cstdint>
@@ -42,6 +43,9 @@ public:
     // The chart zone's offsets: GUI-owned, rebuilt in place by the input router; the
     // layer reads it only in sync (the GUI thread blocked) to set the time readout.
     crosshair::ZoneTable& zone() { return zone_; }
+    // Set the same way when the axis counts executions: the time readout is then the
+    // candle's first execution, and hidden where there is no candle.
+    ExecutionClock& executions() { return executions_; }
     // Observers (tests).
     const crosshair::Guides& drawn() const { return drawn_; }
     const CrosshairBadge& priceBadge() const { return price_; }
@@ -62,6 +66,8 @@ private:
         double axisLeft = 0, axisWidth = 0, plotHeight = 0;
         bool operator==(const BadgeKey&) const = default;
     };
+    crosshair::TimeReadout timeReadout(const ChartFrame&) const;
+    double badgeTick(const chart_raster::RasterCamera&) const;
     void placeGuides(const Plot& plot);
     void placePrice(const BadgeKey& key, LayerNodeContext& context);
     PaneRenderSource& panes_;
@@ -70,6 +76,7 @@ private:
     crosshair::Pointer pointer_;
     crosshair::Format format_;
     crosshair::ZoneTable zone_;
+    ExecutionClock executions_;
     // Render-thread state.
     crosshair::Guides next_, drawn_;
     Plot plot_, nextPlot_;

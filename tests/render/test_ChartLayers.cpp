@@ -5066,6 +5066,33 @@ TEST(CrosshairLayer, DashedGuidesAndThePriceBadgeSitOnThePointersPixelInTheDrawn
     EXPECT_EQ(time.timeframeMs, 1000);
 }
 
+// Tick candles: positions count executions, so the time comes from the candle under the
+// pointer, and there is none beyond the candles.
+TEST(CrosshairLayer, OnTheExecutionAxisTheTimeIsTheCandlesFirstExecution) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.layer.setPointer({true, 30.5, 41.2}); // 3050 after the camera's left edge
+    auto& clock = h.layer.executions();
+    clock = {true, 2000, {{int64_t(1.7e12) + 2000, 1'797'552'000'123}}};
+    auto& zone = h.layer.zone();
+    zone.reset(1'797'000'000'000, 1'798'000'000'000);
+    zone.add(1'797'000'000'000, -18'000);
+    auto frame = crosshairFrame();
+    frame.context.raster.tick = 0.1234567;
+    frame.context.raster.tickSupplied = false;
+    h.draw(frame);
+    const auto& time = h.panes.crosshairTime;
+    ASSERT_TRUE(time.shown);
+    EXPECT_DOUBLE_EQ(time.timeMs, 1'797'552'000'123.0);
+    EXPECT_EQ(time.timeframeMs, 1) << "to the millisecond";
+    EXPECT_EQ(time.offsetSeconds, -18'000) << "looked up at the exchange time, not at the position";
+    EXPECT_LE(h.price().size() - h.price().indexOf('.'), 2) << h.price().toStdString();
+    clock.candles.front().start -= 2000; // the pointer is now past the newest candle
+    h.draw(frame);
+    EXPECT_TRUE(h.layer.drawn().shown) << "the guides and the price stay";
+    EXPECT_FALSE(time.shown);
+}
+
 TEST(CrosshairLayer, AStillPointerReadsTheMovingCameraAndMovesTouchOnlyVertices) {
     CrosshairApp app;
     CrosshairHarness h;

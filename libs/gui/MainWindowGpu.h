@@ -20,6 +20,7 @@
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "mainwindow/LayoutOrchestrator.h"
 #include "datasources/IGridDataSource.hpp"
+#include "datasources/EquityFeed.hpp"
 #include "mainwindow/SymbolSwitchController.hpp"
 #include "../core/trading/TradingTypes.hpp"
 
@@ -27,7 +28,6 @@
 class ChartModeController;
 class UnifiedGridRenderer;
 class ChartDock;
-class EquitySelection;
 class StatusBar;
 class SecFilingDock;
 class CopenetFeedDock;
@@ -56,7 +56,10 @@ class MainWindowGPU : public QMainWindow {
     Q_OBJECT
 
 public:
-    explicit MainWindowGPU(QWidget* parent = nullptr, int symbolSwitchTimeoutMs = 4800);
+    // With a replay feed the window is an offline replay: it shows that feed's one instrument,
+    // never connects to a server and refuses every other symbol.
+    explicit MainWindowGPU(QWidget* parent = nullptr, int symbolSwitchTimeoutMs = 4800,
+                           std::unique_ptr<EquityFeed> replayFeed = {});
     ~MainWindowGPU();
     // S6b creates per-chart controllers here, after GUI construction. A view can
     // precede availability: HeatmapSourceController replans on its arrival.
@@ -92,6 +95,7 @@ private:
     void connectMarketDataSignals();
     void setWindowProperties();
     void setupAgentApiFacade();
+    void startReplay();
     bool subscribeSymbol(const QString& symbol);
     void syncWatchlistChartState();
     void selectTimeframe(qint64 ms);
@@ -111,6 +115,7 @@ private:
     HeatmapSettingsDialog* openHeatmapSettingsDialog();
     QString saveChartScreenshot();
 
+    const bool m_replay;
     std::unique_ptr<IGridDataSource> m_dataSource;
     std::unique_ptr<EquitySelection> m_equities;
     // Declared after the source: the adapter/data thread dies before the client.

@@ -10,6 +10,7 @@
 #include "chart/core/PriceCarryPolicy.hpp"
 #include "chart/core/TimeframeSwitch.hpp"
 #include "chart/core/ChartSession.hpp"
+#include "chart/core/ExecutionAxis.hpp"
 #include "chart/core/ZoomGlide.hpp"
 #include "chart/core/ZoomController.hpp"
 #include "render/GridViewState.hpp"
@@ -76,6 +77,12 @@ public:
     void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 dirtyStart, qint64 dirtyEnd) {
         livePlacement_.candlesDirty(symbol, timeframeMs);
         priceFitter_.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
+        emit candlesChanged(symbol, timeframeMs);
+    }
+    // The exchange times of the candles that touch [start, end) when the axis counts
+    // executions; an inactive clock on a time axis.
+    void captureExecutionClock(int64_t start, int64_t end, ExecutionClock& out) {
+        ExecutionAxis::capture(session_, priceFitter_.candleSource(), start, end, clockBars_, out);
     }
 
     ViewCommands& commands() { return commands_; }
@@ -109,6 +116,8 @@ signals:
     void liveRenderTick();
     void timeframeChanged(int64_t next);
     void symbolChanged();
+    // After the placement and the price fit followed a candle change.
+    void candlesChanged(const QString& symbol, int64_t timeframeMs);
 
 private:
     IChartEnvironment& environment_;
@@ -125,6 +134,7 @@ private:
     TimeframeSwitch timeframeSwitch_;
     ViewCommands commands_;
     MidLock midLock_;
+    std::vector<CandleBar> clockBars_; // reused by captureExecutionClock
 };
 
 } // namespace chart

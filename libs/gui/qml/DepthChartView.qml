@@ -15,7 +15,9 @@ Rectangle {
     property var chartModeController: null
     property bool gridModeEnabled: true
     property bool candlesEnabled: chartModeController ? chartModeController.candlesEnabled : true
-    readonly property bool candlesOnly: symbol.startsWith("EQ:")
+    // The axis counts executions (tick candles): nothing drawn against time belongs here.
+    readonly property bool executionAxis: symbol.startsWith("TICK:")
+    readonly property bool candlesOnly: executionAxis || symbol.startsWith("EQ:")
     property bool showCandles: candlesOnly || candlesEnabled
     readonly property int followLiveShortcutKey: Qt.Key_L
     readonly property int followLiveAliasKey: Qt.Key_A
@@ -125,7 +127,7 @@ Rectangle {
             z: 28
             width: expanded ? 56 : 34
             height: 24
-            visible: root.headerModel !== null && unifiedGridRenderer.width >= 68 && y >= 32
+            visible: !root.executionAxis && root.headerModel !== null && unifiedGridRenderer.width >= 68 && y >= 32
             activeFocusOnTab: true
             radius: HeaderTokens.radius
             color: hit.pressed ? HeaderTokens.press : expanded ? HeaderTokens.hover : "#bc0f1114"
@@ -180,7 +182,7 @@ Rectangle {
             id: paneLayout
             availableWidth: unifiedGridRenderer.width
             availableHeight: chartArea.height - timeAxisChrome.height
-            volumeHeight: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
+            volumeHeight: !root.executionAxis && unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
                           ? unifiedGridRenderer.candles.volumePanePx : 0
             cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
             footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
@@ -415,7 +417,7 @@ Rectangle {
             parent: unifiedGridRenderer
             anchors.fill: unifiedGridRenderer
             clip: true
-            visible: unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "overlay"
+            visible: !root.executionAxis && unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "overlay"
             paneActive: unifiedGridRenderer.candles.volumePlacement === "pane" && volumePane.visible
             mappingProvider: unifiedGridRenderer
             candleBuffer: dataSource ? dataSource.candleBuffer : null

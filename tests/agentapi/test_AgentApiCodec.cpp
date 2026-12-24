@@ -15,6 +15,30 @@
 
 using namespace AgentApi;
 
+// Execution-axis positions are never passed off as times: the reply names the axis and
+// carries each candle's exchange time.
+TEST(AgentApiSnapshots, TickCandlesNameTheirAxis) {
+    CandleSeriesBuffer buffer;
+    CandleSeriesBuffer::CandleBar bar;
+    bar.timeStartMs = 10'000'000'000; bar.timeEndMs = bar.timeStartMs + 100'000;
+    bar.open = bar.high = bar.low = bar.close = 45'000; bar.volume = 1;
+    bar.exchangeMs = 1'797'552'000'123;
+    buffer.replaceObserved("TICK:BTC-USD", 100'000, {bar});
+    Metadata meta;
+    meta.symbol = "TICK:BTC-USD";
+    const auto ticks = captureCandles(buffer, meta.symbol, 0, 20'000'000'000, 100'000, 10, meta);
+    ASSERT_TRUE(ticks);
+    const auto data = candlesJson(*ticks)["data"].toObject();
+    EXPECT_EQ(data["axis"].toString(), "executions");
+    EXPECT_EQ(data["unitsPerExecution"].toInt(), 1000);
+    EXPECT_EQ(data["bars"].toArray().first()["exchangeMs"].toInteger(), 1'797'552'000'123);
+    ViewportSnapshot view;
+    view.meta = meta;
+    EXPECT_EQ(viewportJson(view)["data"].toObject()["axis"].toString(), "executions");
+    view.meta.symbol = "BTC-USD";
+    EXPECT_FALSE(viewportJson(view)["data"].toObject().contains("axis"));
+}
+
 TEST(AgentApiControls, BodiesAndBounds) {
     auto check = [](const char* path, const char* body) {
         return validateControl({"POST", path, {}, body}, QList<qint64>{60000, 300000});
@@ -26,6 +50,7 @@ TEST(AgentApiControls, BodiesAndBounds) {
     EXPECT_EQ(month.status, 200);
     EXPECT_EQ(month.body.timeframeMs, 2592000000LL);
     EXPECT_EQ(check("/api/v1/symbol", R"({"symbol":"../BAD"})").status, 422);
+    EXPECT_EQ(check("/api/v1/symbol", R"({"symbol":"TICK:BTC-USD"})").status, 422) << "a replay is chosen at launch";
     EXPECT_EQ(check("/api/v1/timeframe", R"({"candleTimeframeMs":60000})").body.timeframeMs, 60000);
     EXPECT_EQ(check("/api/v1/timeframe", R"({"heatmapTimeframeMs":60000,"candleTimeframeMs":300000})").status, 422);
     EXPECT_EQ(check("/api/v1/timeframe", R"({"heatmapTimeframeMs":1000})").code, "timeframe_unavailable");

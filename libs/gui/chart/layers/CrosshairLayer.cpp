@@ -5,6 +5,7 @@
 #include <QSGGeometryNode>
 #include <QSGOpacityNode>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 
@@ -56,11 +57,27 @@ void CrosshairLayer::sync(const ChartFrame& frame) {
         column = panes_.timeText->priceColumnPx;
     }
     const auto& bounds = frame.context.itemBounds;
-    nextBadge_ = {next_, cam.tick, format_, scale, bounds.width() + frame.context.rightGutterPx, double(column), bounds.height()};
-    panes_.crosshairTime = next_.shown
-        ? crosshair::TimeReadout{true, (next_.xDev + 0.5) / cam.dpr, next_.timeMs,
-                                 frame.context.time.activeTimeframeMs, zone_.offsetAt(next_.timeMs)}
-        : crosshair::TimeReadout{};
+    nextBadge_ = {next_, badgeTick(cam), format_, scale, bounds.width() + frame.context.rightGutterPx, double(column), bounds.height()};
+    panes_.crosshairTime = next_.shown ? timeReadout(frame) : crosshair::TimeReadout{};
+}
+
+// Tick candles have no heatmap to supply a price tick. The rows are then one pixel of the
+// span, an arbitrary fraction: read the price to the decimal place it resolves.
+double CrosshairLayer::badgeTick(const chart_raster::RasterCamera& cam) const {
+    if (!executions_.active || cam.tickSupplied || !(cam.tick > 0)) return cam.tick;
+    return std::pow(10.0, std::floor(std::log10(cam.tick)));
+}
+
+crosshair::TimeReadout CrosshairLayer::timeReadout(const ChartFrame& frame) const {
+    double timeMs = next_.timeMs;
+    int64_t precisionMs = frame.context.time.activeTimeframeMs;
+    if (executions_.active) {
+        const auto exchangeMs = executions_.at(next_.timeMs);
+        if (!exchangeMs) return {};
+        timeMs = double(*exchangeMs);
+        precisionMs = 1;
+    }
+    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, zone_.offsetAt(timeMs)};
 }
 
 void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {

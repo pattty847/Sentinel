@@ -27,6 +27,7 @@ This version modularizes startup logic for maintainability and clarity.
 #include "ConfigLoader.hpp"
 #include "config/AgentHostMode.hpp"
 #include "config/GuiConfigStore.hpp"
+#include "datasources/EventReplayFeed.hpp"
 #include <QFileInfo>
 #include <cstdio>
 #include <QQuickWindow>
@@ -130,6 +131,19 @@ int main(int argc, char *argv[])
             else sLog_Warning("Ignored --api-port " << value);
         }
     }
+    // An offline tick-candle replay of one pinned file. It runs only in an isolated session,
+    // so it cannot touch the owner's settings, and MainWindowGPU then opens no connection.
+    QStringList arguments;
+    for (int i = 1; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
+    QString replayError;
+    const auto replay = parseEventReplay(arguments, &replayError);
+    if (replay && !AgentHostMode::active()) replayError = "--event-replay needs --agent-host <scratch dir>";
+    if (!replayError.isEmpty()) {
+        sLog_Error("event replay refused: " << replayError);
+        fprintf(stderr, "sentinel-gui: event replay refused: %s\n", qPrintable(replayError));
+        return 2;
+    }
+    if (replay) AgentHostMode::setSymbolAllowlist({kEventReplaySymbol});
     GuiConfigStore::instance().setClientConfig(clientConfig);
 
     configureGraphicsBackend();
@@ -176,7 +190,7 @@ int main(int argc, char *argv[])
     qRegisterMetaType<ServerConfig>("ServerConfig");
     qRegisterMetaType<ClientConfig>("ClientConfig");
 
-    MainWindowGPU window;
+    MainWindowGPU window(nullptr, 4800, replay ? makeEventReplayFeed(*replay) : nullptr);
     window.show();
 
     return app.exec();

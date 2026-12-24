@@ -26,6 +26,9 @@ public:
         bool isClosed = false;
         int64_t seq = 0;
         bool historyRefreshable = false; // cached across a session/selection boundary
+        // The first execution's exchange time where timeStartMs and timeEndMs count
+        // executions (chart/core/ExecutionAxis.hpp); 0 on a clock axis.
+        qint64 exchangeMs = 0;
     };
 
     explicit CandleSeriesBuffer(QObject* parent = nullptr);
@@ -64,6 +67,10 @@ public:
         }
         emit candlesDirty(symbol, ms, 0, 4102444800000LL);
     }
+    // Grows a replaceObserved snapshot at its end: a bar replaces the newest one of the same
+    // start or follows it. Older bars never change here. False, and no change, when a bar
+    // is out of order or the series would pass maxObservedBars.
+    bool extendObserved(const QString& symbol, int64_t ms, const std::vector<CandleBar>& bars);
     void discardSeries(const QString& symbol, int64_t ms) { m_series.erase(SeriesKey{symbol, ms}); }
     void resetSeriesForSelection(const QString& symbol, int64_t timeframeMs);
     // The live stream for this series (or for every series) stopped; its coverage ends at the last live bar.

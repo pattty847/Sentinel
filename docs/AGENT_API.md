@@ -122,6 +122,12 @@ camera: `startMs`, `endMs`, `priceMin`, `priceMax`, `rowPx`, `colPx`, and `dpr`.
 `null` before a frame exists and can differ from the stored view during a zoom glide.
 `colPx` is the actual device pixels per timeframe interval and can be below one;
 `rowPx` is the integer price-row rung.
+While an offline tick-candle replay is shown (`meta.symbol` starts with `TICK:`), the viewport
+and candle replies add `axis:"executions"` and `unitsPerExecution:1000`. Every `startMs`,
+`endMs`, `nextStartMs`, `msPerPx` and timeframe is then a count of executions times that unit,
+not a time: `100000` is a candle of 100 executions. Each candle row's `exchangeMs` is the
+exchange time of its first execution. Requests use the same positions. Such a session serves
+one instrument and cannot be selected through `POST /api/v1/symbol`.
 `zoom` contains nullable `msPerPx` and `pricePerPx`. A viewport version changes when
 stored bounds change; a resize alone does not advance it.
 

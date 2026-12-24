@@ -146,6 +146,30 @@ visible. Edit note keeps up to 500 characters per account and instrument in
 memory until exit. Layouts retain placement and visibility. The sample preview
 is for injected test fixtures only.
 
+### Tick candles, offline replay
+
+`sentinel-gui --event-replay <file> --event-replay-sha256 <hex> --event-replay-origin <id>:<rank>`
+shows BTC-USD candles of 100, 250 or 1000 executions from one pinned local file. It needs
+`--agent-host`, opens no server connection and refuses every other instrument. Optional
+`--event-replay-from <epoch ms>` and `--event-replay-speed <0.1..1000>` set the replay clock.
+No live tick candles exist and no rank origin is chosen: the launch supplies it.
+
+1. `ExecutionTape` decodes the file and accepts it only if the decoded bytes match the pinned
+   SHA-256 and an unbroken run of ids and ranks reaches the pinned id at its pinned rank. The
+   first missing id ends the run. It keeps 24 bytes per execution, at most four million.
+2. `EventReplaySession` feeds `EventCandleReducer` in id order up to the replay clock. An
+   execution arrives once its time and all earlier ones are reached, so nothing later can
+   show. Changing the candle size regroups the arrived executions. A candle cut by the start
+   of the input is never drawn. The status line says provisional, verified or gap.
+3. `EventReplayFeed` runs both on a worker behind the `EquityFeed` interface and extends the
+   GUI's `CandleSeriesBuffer` through `extendObserved`.
+4. The instrument key `TICK:<pair>` selects `ExecutionAxis`: positions are ranks times 1000,
+   held in the camera's and the buffer's time fields, and every candle has an equal slot. A
+   detached view keeps its executions while candles arrive or the size changes. Only
+   `ExecutionClock` maps a position back to an exchange time, for `TimeAxisModel` labels and
+   the crosshair. Where no candle exists there is no time. Layers, panes and drawings that
+   are placed by time are unavailable.
+
 ### Equity candles
 
 1. The search field and watchlist resolve typed instrument keys. A bare BTC or ETH

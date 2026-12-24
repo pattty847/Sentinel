@@ -108,6 +108,26 @@ target_link_libraries(test_CandleSeriesBuffer PRIVATE
 add_test(NAME CandleSeriesBufferTests COMMAND test_CandleSeriesBuffer)
 set_tests_properties(CandleSeriesBufferTests PROPERTIES LABELS "render")
 
+# Tick candles: the execution axis with the chart policies on it, and the offline replay's
+# reader, session and feed. SENTINEL_EVENT_REPLAY_DAY adds the real-day comparison.
+add_executable(test_execution_axis test_execution_axis.cpp)
+target_include_directories(test_execution_axis PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_execution_axis PRIVATE GTest::gtest_main sentinel_gui_lib Qt6::Core)
+add_test(NAME ExecutionAxisTests COMMAND test_execution_axis)
+add_executable(test_event_replay test_event_replay.cpp)
+target_include_directories(test_event_replay PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_event_replay PRIVATE GTest::gtest sentinel_gui_lib Qt6::Core)
+add_test(NAME EventReplayTests COMMAND test_event_replay)
+set_tests_properties(ExecutionAxisTests EventReplayTests PROPERTIES LABELS "render")
+# The replay in the real window, its scene drawn offscreen (skips without a GPU backend).
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+add_executable(test_event_replay_chart test_event_replay_chart.cpp)
+target_include_directories(test_event_replay_chart PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_event_replay_chart PRIVATE sentinel_gui_lib sentinel_lab_lib GTest::gtest Qt6::Widgets Qt6::Quick)
+add_test(NAME EventReplayChartTests COMMAND test_event_replay_chart)
+sentinel_test_resources(EventReplayChartTests TARGET test_event_replay_chart RESOURCES gpu)
+set_tests_properties(EventReplayChartTests PROPERTIES LABELS "render;ui" TIMEOUT 300)
+
 add_executable(test_AxisLayout test_AxisLayout.cpp)
 target_include_directories(test_AxisLayout PRIVATE
     ${CMAKE_SOURCE_DIR}/libs/gui
