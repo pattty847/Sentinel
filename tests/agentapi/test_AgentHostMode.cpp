@@ -251,34 +251,103 @@ TEST_F(AgentHostModeTest, SymlinkIntoAForbiddenRootIsResolvedBeforeTheCheck) {
     EXPECT_FALSE(AgentHostMode::active());
 }
 
-// Regression guard: QSettings("org", "app") hardcodes the NATIVE format, which --agent-host cannot
-// redirect (setDefaultFormat only reaches the one-argument constructor). A new one in the GUI would
-// quietly write the owner's preferences plist from an agent run. Use
-// QSettings(QSettings::defaultFormat(), QSettings::UserScope, "org", "app"). The standalone lab app
-// (libs/gui/lab) is not run under --agent-host and is exempt.
-TEST(AgentHostModeSources, NoNativeFormatQSettingsInTheGui) {
-    const QRegularExpression nativeCtor(
-        R"(QSettings\s*\w*\s*[({]\s*(QStringLiteral\()?"[^"]*"\)?\s*,\s*(QStringLiteral\()?")");
-    const QRegularExpression lineComment(R"(//.*$)");
-    QStringList offenders;
-    for (const QString& sub : {QStringLiteral("libs/gui"), QStringLiteral("apps/sentinel_gui")}) {
-        QDirIterator it(testpaths::qsource() + "/" + sub, {"*.cpp", "*.hpp", "*.h"}, QDir::Files,
-                        QDirIterator::Subdirectories);
+namespace {
+// 1-based lines of the native-format QSettings constructors in C++ source: ("org"), ("org", "app"), either
+// one after a scope, and an explicit NativeFormat. A constructor may span lines. This heuristic covers common
+// literal forms, but misses variables, macros, some string wrappers and qualified enum spellings.
+QList<int> nativeSettingsLines(QString source) {
+    static const QRegularExpression lineComment(R"(//[^\n]*)");
+    static const QRegularExpression nativeCtor(
+        R"re(\bQSettings>?\s*\w*\s*[({]\s*(?:QSettings::NativeFormat\b|QSettings::\w+Scope\s*,\s*(?:\w+\()?"|(?:"[^"]*"\w*|\w+\("[^"]*"\))\s*(?:[)}]|,\s*(?:\w+\()?")))re");
+    source.remove(lineComment);
+    QList<int> lines;
+    for (auto it = nativeCtor.globalMatch(source); it.hasNext();)
+        lines << source.left(it.next().capturedStart()).count('\n') + 1;
+    return lines;
+}
+
+struct SettingsScan {
+    QStringList files, offenders;  // paths relative to the root; offenders as path:line
+};
+SettingsScan scanForNativeSettings(const QString& root, const QStringList& dirs) {
+    SettingsScan scan;
+    for (const QString& dir : dirs) {
+        QDirIterator it(root + "/" + dir, {"*.cpp", "*.hpp", "*.h"}, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
-            const QString path = it.next();
-            if (path.contains("/libs/gui/lab/")) continue;
-            QFile file(path);
-            ASSERT_TRUE(file.open(QIODevice::ReadOnly)) << qPrintable(path);
-            int line = 0;
-            while (!file.atEnd()) {
-                QString text = QString::fromUtf8(file.readLine());
-                ++line;
-                text.remove(lineComment);
-                if (nativeCtor.match(text).hasMatch()) offenders << path + ":" + QString::number(line);
+            const QString path = QDir(root).relativeFilePath(it.next());
+            if (path.startsWith("libs/gui/lab/")) continue;
+            QFile file(root + "/" + path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                ADD_FAILURE() << "cannot read " << qPrintable(path);
+                continue;
             }
+            scan.files << path;
+            for (int line : nativeSettingsLines(QString::fromUtf8(file.readAll())))
+                scan.offenders << path + ":" + QString::number(line);
         }
     }
-    EXPECT_TRUE(offenders.isEmpty()) << "native-format QSettings (see comment): " << qPrintable(offenders.join(", "));
+    return scan;
+}
+
+// Fixtures write the class name as '@', so the guard scans this file too and needs no exemption for it.
+QString settingsFixture(const char* source) { return QString(source).replace('@', "QSettings"); }
+} // namespace
+
+// Regression guard: QSettings("org", "app") hardcodes the NATIVE format, which --agent-host and a test's
+// setDefaultFormat cannot redirect. Use the default constructor or pass defaultFormat() explicitly.
+// A native constructor could quietly touch the owner's preferences plist from an agent run or a test. Use
+// QSettings(QSettings::defaultFormat(), QSettings::UserScope, "org", "app"), or in a test an INI file in a
+// temporary directory. The standalone lab app (libs/gui/lab) is not run under --agent-host and is exempt.
+// This reads source only: it cannot see a default format left native at run time (see HostSettingsGuard).
+TEST(AgentHostModeSources, NoNativeFormatQSettingsInTheGuiOrTests) {
+    const auto scan = scanForNativeSettings(testpaths::qsource(), {"libs/gui", "apps/sentinel_gui", "tests"});
+    for (const char* expected : {"libs/gui/config/AgentHostMode.cpp", "apps/sentinel_gui/main.cpp",
+                                 "tests/agentapi/test_AgentHostMode.cpp"})
+        EXPECT_TRUE(scan.files.contains(expected)) << "not scanned: " << expected;
+    EXPECT_TRUE(scan.offenders.isEmpty())
+        << "native-format QSettings (see comment): " << qPrintable(scan.offenders.join(", "));
+}
+
+TEST(AgentHostModeSources, NativeSettingsScanFlagsNativeAndAcceptsIsolatedConstructors) {
+    for (const char* native : {
+             R"(@ s("Sentinel", "SentinelTerminal");)",
+             R"(@ s{QStringLiteral("Sentinel"), QStringLiteral("SentinelTerminal")};)",
+             R"(@ s("Sentinel");)",
+             R"(@ s(QStringLiteral("Sentinel"));)",
+             R"(@ s(@::UserScope, "Sentinel", "SentinelTerminal");)",
+             R"(@ s(@::NativeFormat, @::UserScope, "Sentinel", "SentinelTerminal");)",
+             R"(auto s = std::make_unique<@>("Sentinel", "SentinelTerminal");)",
+             "@ s(\n    \"Sentinel\", // organization\n    \"SentinelTerminal\");"})
+        EXPECT_EQ(nativeSettingsLines(settingsFixture(native)), QList<int>{1}) << native;
+    for (const char* isolated : {
+             R"(@ s(@::defaultFormat(), @::UserScope, "Sentinel", "SentinelTerminal");)",
+             R"(@ s(@::IniFormat, @::UserScope, "Sentinel", "SentinelTerminal");)",
+             R"(@ s(dir.filePath("chart.ini"), @::IniFormat);)",
+             R"(@ s("config.ini", @::IniFormat);)",
+             R"(@ a(QStringLiteral("config.ini"), @::IniFormat);)",
+             R"(@ b(QString("%1/chart.ini").arg(dir.path()), @::IniFormat);)",
+             R"(@ c(filePath("chart.ini"), @::IniFormat);)",
+             R"(@ d{QLatin1String("x.ini"), @::IniFormat};)",
+             R"(@ e(QDir("x").filePath("y.ini"), @::IniFormat);)",
+             R"(@ h(QString("a") + "/b.ini", @::IniFormat);)",
+             R"(// @ s("Sentinel", "SentinelTerminal");)"})
+        EXPECT_TRUE(nativeSettingsLines(settingsFixture(isolated)).isEmpty()) << isolated;
+
+    // The same through the file scan: a native constructor under tests/ is reported by path and line.
+    QTemporaryDir root;
+    ASSERT_TRUE(root.isValid());
+    ASSERT_TRUE(QDir().mkpath(root.path() + "/tests/render"));
+    const auto write = [&](const QString& name, const char* source) {
+        QFile file(root.path() + "/tests/render/" + name);
+        const QByteArray bytes = settingsFixture(source).toUtf8();
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    ASSERT_TRUE(write("test_isolated.cpp", R"(@ s(dir.filePath("chart.ini"), @::IniFormat);)"));
+    EXPECT_TRUE(scanForNativeSettings(root.path(), {"tests"}).offenders.isEmpty());
+    ASSERT_TRUE(write("test_native.cpp", "#include <@>\n\n@ s(\"Sentinel\", \"SentinelTerminal\");\n"));
+    const auto scan = scanForNativeSettings(root.path(), {"tests"});
+    EXPECT_EQ(scan.files.size(), 2);
+    EXPECT_EQ(scan.offenders, QStringList{"tests/render/test_native.cpp:3"});
 }
 
 // Regression guard: an agent-run GUI (--agent-host) must not send a TradeCommand or an algo start/stop,
