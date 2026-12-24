@@ -1,6 +1,7 @@
 #include "widgets/PortfolioDock.hpp"
 #include "widgets/WebullReader.hpp"
 #include "config/AgentHostMode.hpp"
+#include "HostSettingsGuard.hpp"
 #include "mainwindow/MenuBuilder.h"
 #include "mainwindow/LayoutOrchestrator.h"
 #include <QAccessible>
@@ -432,13 +433,24 @@ TEST(Portfolio, ViewMenuAndLayoutRestore) {
 TEST(Portfolio, AgentHostHasNoLoadPath) {
     QTemporaryDir host;
     ASSERT_TRUE(host.isValid());
+    HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
     QString error;
     ASSERT_TRUE(AgentHostMode::activate(host.path(), {}, &error));
     PortfolioDock dock;
     EXPECT_FALSE(button(dock, "Load Webull")->isEnabled());
-    AgentHostMode::resetForTests();
-    QSettings::setDefaultFormat(QSettings::IniFormat);
 }
+
+// Every test must leave QSettings on main's temporary INI files. A bare AgentHostMode::resetForTests()
+// leaves both INI paths in the host directory, which is gone by then: use HostSettingsGuard.
+struct SettingsStayTemporary : testing::EmptyTestEventListener {
+    const QString dir;
+    explicit SettingsStayTemporary(const QString& path) : dir(path) {}
+    void OnTestEnd(const testing::TestInfo&) override {
+        EXPECT_EQ(QSettings::defaultFormat(), QSettings::IniFormat);
+        EXPECT_EQ(HostSettingsGuard::iniDir(QSettings::UserScope), dir);
+        EXPECT_EQ(HostSettingsGuard::iniDir(QSettings::SystemScope), dir);
+    }
+};
 } // namespace
 
 int main(int argc, char** argv) {
@@ -447,6 +459,8 @@ int main(int argc, char** argv) {
     if (!settings.isValid()) return 1;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
     ::testing::InitGoogleTest(&argc, argv);
+    testing::UnitTest::GetInstance()->listeners().Append(new SettingsStayTemporary(settings.path()));
     return RUN_ALL_TESTS();
 }
