@@ -73,6 +73,7 @@ struct Window {
 
 TEST(AgentApiDocks, RouteListsAndFocusesARealDockWindow) {
     QTemporaryDir settingsDir;
+    ASSERT_TRUE(settingsDir.isValid());
     HostSettingsGuard restoreSettings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
@@ -434,6 +435,7 @@ TEST(AgentApiDocks, MaskedBookHonoursExplicitHideFocusAndPersistence) {
 
 TEST(AgentApiDocks, OwnerManualToggleAfterApiChangeSurvivesClose) {
     QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
     HostSettingsGuard restoreSettings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
@@ -488,6 +490,7 @@ TEST(AgentApiDocks, FocusRedocksFloatingTargetAndRaisesTabbedTarget) {
 TEST(AgentApiDocks, RestoreIgnoresStaleIdsAndMalformedValues) {
     HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
     QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
     QString error;
     const QString profile = dir.path() + "/profile/docks.ini";
     ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/session", {}, &error, profile)) << qPrintable(error);
