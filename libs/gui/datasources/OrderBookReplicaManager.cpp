@@ -85,8 +85,9 @@ void OrderBookReplicaManager::onConnected() {
 void OrderBookReplicaManager::onDisconnected() {
     m_bookSnapshotTimer.stop();
     m_staleFallbackTimer.stop();
+    std::vector<QString> wereStale, withdrawn;
     for (const auto& [symbol, pending] : m_pendingBookSnapshots) {
-        if (pending.stale) emit bookSnapshotStaleChanged(QString::fromStdString(symbol), false);
+        if (pending.stale) wereStale.push_back(QString::fromStdString(symbol));
     }
     m_pendingBookSnapshots.clear();
     m_lastSnapshotRequestMs.clear();
@@ -95,8 +96,17 @@ void OrderBookReplicaManager::onDisconnected() {
         if (!book) continue;
         const bool held = book->getTickSize() > 0;
         book->clear();
-        // Consumers withdraw cached rows and top (an empty update is no receive).
-        if (held) emit liveOrderBookUpdated(QString::fromStdString(symbol), {});
+        if (held) withdrawn.push_back(QString::fromStdString(symbol));
+    }
+    // Signals last: a receiver may release or resubscribe any symbol from inside them.
+    for (const auto& symbol : wereStale) {
+        if (!isBookSnapshotStale(symbol)) emit bookSnapshotStaleChanged(symbol, false);
+    }
+    for (const auto& symbol : withdrawn) {
+        // Consumers withdraw cached rows and top (an empty update is no receive). A release
+        // has withdrawn them itself, and a newer snapshot has replaced them.
+        const auto it = m_replicaBooks.find(symbol.toStdString());
+        if (it != m_replicaBooks.end() && it->second->getTickSize() <= 0) emit liveOrderBookUpdated(symbol, {});
     }
 }
 
@@ -199,9 +209,11 @@ void OrderBookReplicaManager::processBookSnapshotDeadlines(qint64 nowMs) {
         m_client.subscribe(symbol);
     }
     for (const auto& symbol : staleSymbols) {
+        // A receiver of any of these may release, resubscribe or recover this or a later symbol.
+        if (!isBookSnapshotStale(symbol)) continue;
         m_marketHealth.bookStale(symbol);
-        emit bookSnapshotStaleChanged(symbol, true);
-        emit errorOccurred(QString("Order book snapshot stale: %1").arg(symbol));
+        if (isBookSnapshotStale(symbol)) emit bookSnapshotStaleChanged(symbol, true);
+        if (isBookSnapshotStale(symbol)) emit errorOccurred(QString("Order book snapshot stale: %1").arg(symbol));
     }
     scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);
@@ -259,8 +271,6 @@ void OrderBookReplicaManager::onSnapshotReceived(const QString& productId, const
         (!status.isEmpty() && status != QStringLiteral("ready"))) {
         if (auto it = m_replicaBooks.find(symbol); it != m_replicaBooks.end() && it->second)
             it->second->clear();
-        m_marketHealth.bookUnavailable(productId, status);
-        emit liveOrderBookUpdated(productId, {}); // Consumers withdraw cached rows/top.
         m_pendingBookSnapshots.try_emplace(
             symbol, PendingBookSnapshot{QDateTime::currentMSecsSinceEpoch() + 5000, false, false});
         // Repeated unavailable replies must not restart the bounded retry clock.
@@ -270,7 +280,13 @@ void OrderBookReplicaManager::onSnapshotReceived(const QString& productId, const
         if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
         sLog_Warning("Replica snapshot unavailable: symbol=" << productId << " status=" << status
                      << " tick=" << tickSize);
-        emit errorOccurred(QString("Order book unavailable: %1 (%2)").arg(productId, status));
+        // Signals last: a receiver may release, resubscribe or recover the book from inside them.
+        m_marketHealth.bookUnavailable(productId, status);
+        // Consumers withdraw cached rows and top, unless a release did or a newer snapshot replaced them.
+        if (const auto it = m_replicaBooks.find(symbol); it != m_replicaBooks.end() && it->second->getTickSize() <= 0)
+            emit liveOrderBookUpdated(productId, {});
+        if (m_pendingBookSnapshots.contains(symbol) && deliveryGeneration == m_client.bookDeliveryGeneration(symbol))
+            emit errorOccurred(QString("Order book unavailable: %1 (%2)").arg(productId, status));
         return;
     }
     const bool wasStale = isBookSnapshotStale(productId);
@@ -370,14 +386,18 @@ void OrderBookReplicaManager::onL2UpdateReceivedAt(const QString& productId,
         sLog_Warning("L2 update tick disagrees with snapshot: symbol=" << productId
                      << " snapshotTick=" << book.getTickSize() << " deltaTick=" << tickSize);
         book.clear();
-        m_marketHealth.bookUnavailable(productId, QStringLiteral("Book tick changed; waiting for snapshot"));
-        emit liveOrderBookUpdated(productId, {});
         if (bookVersion > 0) m_bookVersions[symbol] = bookVersion;
         m_pendingBookSnapshots.try_emplace(
             symbol, PendingBookSnapshot{nowMs + 5000, false, false});
         scheduleBookSnapshotDeadline(nowMs);
         scheduleStaleFallback(nowMs);
-        emit errorOccurred(QString("Order book tick mismatch: %1").arg(productId));
+        // Signals last, as above.
+        m_marketHealth.bookUnavailable(productId, QStringLiteral("Book tick changed; waiting for snapshot"));
+        // Consumers withdraw cached rows and top, unless a release did or a newer snapshot replaced them.
+        if (const auto it = m_replicaBooks.find(symbol); it != m_replicaBooks.end() && it->second->getTickSize() <= 0)
+            emit liveOrderBookUpdated(productId, {});
+        if (m_pendingBookSnapshots.contains(symbol) && deliveryGeneration == m_client.bookDeliveryGeneration(symbol))
+            emit errorOccurred(QString("Order book tick mismatch: %1").arg(productId));
         return;
     }
 
