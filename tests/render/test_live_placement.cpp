@@ -192,6 +192,54 @@ TEST_F(LivePlacementTest, ANonFiniteTopKeepsThePendingCarryAndReseed) {
     EXPECT_NEAR(view.getMaxPrice() - view.getMinPrice(), 4.0, 1e-9) << "the carried span ratio at mid 200";
     EXPECT_NEAR(view.getMinPrice(), 199.0, 1e-9);
 }
+// An equity's weekly window ends months ahead. Scaled to a pair's hours it holds no data, and
+// follow-live never steps back: the pair is placed at the clock, before its live edge is known.
+struct PairAfterWeeklyEquity : LivePlacementTest, testing::WithParamInterface<bool> {};
+TEST_P(PairAfterWeeklyEquity, IsPlacedAtTheClock) {
+    constexpr int64_t hour = 3600000, week = 604800000, now = 1798128349265;
+    const bool follow = GetParam();
+    const auto shows = [&](int64_t time) {
+        return view.getVisibleTimeStart() < time && time < view.getVisibleTimeEnd();
+    };
+    live.setTimingForTest([] { return now; }, {});
+    env.anchor = 0; // the pair's availability has not arrived
+    controller.session().setSymbol("EQ:S");
+    controller.session().timeframeMs = week;
+    view.setViewport(1744790335584, 1813318827840, 31, 37);
+    view.enableAutoScroll(follow);
+    controller.session().setSymbol("ETH-USD");
+    controller.flags().reseedPrice = true;
+    controller.symbolSwitched();
+    controller.setTimeframe(hour);
+    window(1812910920148, 1813318827840); // the inherited end: 25 weeks ahead
+    const int64_t span = view.getVisibleTimeEnd() - view.getVisibleTimeStart();
+    live.placeAtClock();
+    EXPECT_TRUE(shows(now));
+    EXPECT_EQ(view.getVisibleTimeEnd() - view.getVisibleTimeStart(), span);
+    EXPECT_EQ(view.isAutoScrollEnabled(), follow);
+    EXPECT_DOUBLE_EQ(view.rasterAnchor().fracX, 1);
+    const auto end = view.getVisibleTimeEnd();
+    live.setLiveBookTop(1572.7, 1572.9);
+    env.anchor = now;
+    live.followGpuLive();
+    EXPECT_EQ(view.getVisibleTimeEnd(), end) << "the live edge arrives where the clock put it";
+    controller.session().setSymbol("BTC-USD");
+    controller.symbolSwitched();
+    EXPECT_EQ(view.getVisibleTimeEnd(), end) << "a pair keeps the previous pair's window";
+    for (const int64_t tf : {int64_t(900000), int64_t(60000), 4 * hour, 24 * hour, hour}) {
+        controller.setTimeframe(tf);
+        EXPECT_TRUE(shows(now)) << tf;
+    }
+}
+INSTANTIATE_TEST_SUITE_P(Follow, PairAfterWeeklyEquity, testing::Bool());
+TEST_F(LivePlacementTest, PlaceAtClockBelowOneMinuteNeedsNoTrade) {
+    controller.session().setSymbol("ETH-USD");
+    live.placeAtClock();
+    EXPECT_FALSE(view.isTimeWindowValid()) << "no window yet: the first seed places it";
+    view.setViewport(900000, 1000000, 90, 110);
+    live.placeAtClock();
+    window(-81000, 19000); // the bucket holding 10000 ends at 11000, then 8% of the span
+}
 TEST_F(LivePlacementTest, PristineResize) {
     live.seedGpuViewport(99, 101);
     live.resize(400);

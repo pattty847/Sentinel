@@ -1528,6 +1528,91 @@ TEST_F(MainWindowSymbolLifecycle, WatchClicksRestorePairAfterEquityAndRefusal) {
     EXPECT_EQ(renderer->view()->getCurrentTimeframe(), tf);
 }
 
+// A weekly equity chart keeps months of padding after its last candle. Those months, scaled to
+// hours, hold no pair data at all: the pair must not inherit them.
+class WeeklyEquityFeed final : public EquityFeed {
+    class Worker final : public EquitySubscription {
+        void run() override { emit snapshot({{1797829200000LL, 1798434000000LL, 34, 36, 33, 34.74, 200}}); }
+    };
+public:
+    std::vector<int64_t> intervals() const override { return {86400000, 604800000}; }
+    EquitySubscription* create(const QString&, int64_t) const override { return new Worker; }
+};
+
+class PairAfterWeeklyEquity : public IsolatedMainWindowSettings, public testing::WithParamInterface<bool> {};
+TEST_P(PairAfterWeeklyEquity, ShowsNowAndKeepsLaterPairHistory) {
+    constexpr int64_t hour = 3600000, week = 604800000, now = 1798128349265;
+    const bool follow = GetParam();
+    const auto previous = GuiConfigStore::instance().serverConfig();
+    const auto restoreConfig = qScopeGuard([&] { GuiConfigStore::instance().setServerConfig(previous); });
+    ServerConfig config;
+    config.chart.defaultTimeframeMs = hour;
+    config.chart.servedTimeframesMs = {900000, hour};
+    GuiConfigStore::instance().setServerConfig(config);
+    MainWindowGPU window;
+    MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<WeeklyEquityFeed>());
+    auto* renderer = MainWindowSymbolLifecyclePeer::renderer(window);
+    ASSERT_TRUE(renderer);
+    chartRoot(renderer)->setSize({1000, 600});
+    auto* input = window.findChild<ChartDock*>()->header();
+    auto* source = ServiceLocator::dataSource();
+    auto* view = renderer->view();
+    auto& session = view->controller().session();
+    const auto shows = [&](int64_t time) {
+        return view->getVisibleTimeStart() < time && time < view->getVisibleTimeEnd();
+    };
+    const auto pair = [&](const QString& symbol) {
+        select(window, input, symbol);
+        emit source->subscriptionAcknowledged(symbol);
+        ASSERT_EQ(session.symbol, symbol);
+    };
+    const auto weekly = [&] {
+        select(window, input, "S");
+        ASSERT_EQ(session.symbol, "EQ:S");
+        input->selectTimeframe(week);
+        ASSERT_EQ(session.timeframeMs, week);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return session.candleEndMs != 0; }, 5000));
+        EXPECT_TRUE(shows(session.candleEndMs - 1));
+    };
+    connected(window);
+    emit source->subscriptionAcknowledged("BTC-USD");
+    view->setAutoPriceScale(false);
+    input->selectTimeframe(hour);
+    ASSERT_EQ(session.timeframeMs, hour);
+    view->setViewport(now - 100 * hour, now + 8 * hour, 40000, 60000);
+    view->controller().livePlacement().setTimingForTest([] { return now; }, {});
+    view->enableAutoScroll(true);
+
+    weekly();
+    view->setViewport(1744790335584, 1813318827840, 31, 37); // zoomed, with now still in view
+    view->enableAutoScroll(follow);
+    ASSERT_TRUE(shows(now));
+
+    pair("ETH-USD");
+    EXPECT_EQ(session.timeframeMs, hour);
+    EXPECT_TRUE(shows(now)) << view->getVisibleTimeStart() << ".." << view->getVisibleTimeEnd();
+    EXPECT_EQ(view->autoScrollEnabled(), follow);
+    view->controller().livePlacement().setLiveBookTop(1572.7, 1572.9);
+    EXPECT_TRUE(shows(now));
+    const auto start = view->getVisibleTimeStart(), end = view->getVisibleTimeEnd();
+    pair("BTC-USD");
+    EXPECT_EQ(view->getVisibleTimeStart(), start);
+    EXPECT_EQ(view->getVisibleTimeEnd(), end);
+    input->selectTimeframe(900000);
+    ASSERT_EQ(session.timeframeMs, 900000);
+    EXPECT_TRUE(shows(now));
+
+    // A pair's history is chosen, and the next pair keeps it.
+    view->enableAutoScroll(false);
+    view->setViewport(now - 900 * hour, now - 800 * hour, 40000, 60000);
+    pair("ETH-USD");
+    EXPECT_EQ(view->getVisibleTimeStart(), now - 900 * hour);
+    EXPECT_EQ(view->getVisibleTimeEnd(), now - 800 * hour);
+
+    weekly(); // from pair history the equity still opens on its last candle
+}
+INSTANTIATE_TEST_SUITE_P(Follow, PairAfterWeeklyEquity, testing::Bool());
+
 TEST_F(MainWindowSymbolLifecycle, EquitySearchSeedsChartWithoutServerOrBook) {
     MainWindowGPU window;
     MainWindowSymbolLifecyclePeer::fixture(window, std::make_unique<FixtureEquityFeed>());

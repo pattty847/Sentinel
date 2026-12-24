@@ -671,6 +671,7 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
                 } else {
                     view.setTimeframe(m_equities->pairInterval);
                     if (m_serverConfigReady) renderer->applyServerConfig(config);
+                    view.livePlacement().placeAtClock(); // at the pair's final timeframe
                 }
                 if (m_header) {
                     if (instrument::executionAxis(symbol)) m_header->setSymbolText(symbol); // names the intervals
