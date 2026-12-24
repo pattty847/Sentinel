@@ -2,6 +2,8 @@
 #include "WatchlistDock.hpp"
 #include "config/GuiConfigStore.hpp"
 #include "datasources/EquityFeed.hpp"
+#include "chart/core/ExecutionAxis.hpp"
+#include "models/ChartInstrument.hpp"
 #include <QFutureWatcher>
 #include <QDir>
 #include <QFileInfo>
@@ -1216,7 +1218,8 @@ void HeaderStripModel::setProfileState(bool enabled, const QString& measure) {
 void HeaderStripModel::rebuildTimeframes() {
     m_timeframesMenu->clear();
     for (const int64_t ms : m_choices) {
-        QAction *action = m_timeframesMenu->addAction(timeframeLabel(ms));
+        QAction *action = m_timeframesMenu->addAction(instrument::executionAxis(m_symbol)
+            ? QStringLiteral("%1T").arg(chart::ExecutionAxis::executions(ms)) : timeframeLabel(ms));
         action->setObjectName("controlsTimeframe");
         action->setData(qlonglong(ms));
         action->setCheckable(true);

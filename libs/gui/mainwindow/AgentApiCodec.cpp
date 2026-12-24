@@ -1,5 +1,6 @@
 #include "AgentApiCodec.hpp"
 #include "../render/heatmap/HeatmapSettingsStore.hpp"
+#include "../models/ChartInstrument.hpp"
 #include "../../core/config/ConfigTypes.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -669,13 +670,19 @@ QJsonObject stateJson(const StateSnapshot& s) {
     };
     return envelope(s.meta, data);
 }
+// Tick candles: startMs and endMs hold positions on an axis that counts executions.
+static void markAxis(const Metadata& meta, QJsonObject& data) {
+    if (!instrument::executionAxis(meta.symbol)) return;
+    data["axis"] = "executions";
+    data["unitsPerExecution"] = qint64(instrument::unitsPerExecution);
+}
 QJsonObject viewportJson(const ViewportSnapshot& s) {
     std::optional<double> msPerPx, pricePerPx;
     if (s.startMs && s.endMs && s.widthPx && *s.endMs > *s.startMs && *s.widthPx > 0)
         msPerPx = static_cast<double>(*s.endMs - *s.startMs) / *s.widthPx;
     if (s.priceMin && s.priceMax && s.heightPx && *s.priceMax > *s.priceMin && *s.heightPx > 0)
         pricePerPx = (*s.priceMax - *s.priceMin) / *s.heightPx;
-    return envelope(s.meta, {{"startMs", integer(s.startMs)}, {"endMs", integer(s.endMs)},
+    QJsonObject data{{"startMs", integer(s.startMs)}, {"endMs", integer(s.endMs)},
         {"priceMin", number(s.priceMin)}, {"priceMax", number(s.priceMax)},
         {"heatmapTimeframeMs", integer(s.heatmapTimeframeMs)}, {"candleTimeframeMs", integer(s.candleTimeframeMs)},
         {"followLive", boolean(s.followLive)}, {"autoScale", boolean(s.autoScale)},
@@ -687,15 +694,23 @@ QJsonObject viewportJson(const ViewportSnapshot& s) {
                                                    {"priceMin", s.drawn->priceMin}, {"priceMax", s.drawn->priceMax},
                                                    {"rowPx", s.drawn->rowPx}, {"colPx", s.drawn->colPx},
                                                    {"dpr", s.drawn->dpr}})
-                          : QJsonValue(QJsonValue::Null)}});
+                          : QJsonValue(QJsonValue::Null)}};
+    markAxis(s.meta, data);
+    return envelope(s.meta, data);
 }
 QJsonObject candlesJson(const CandleSnapshot& s) {
     QJsonArray bars;
-    for (const auto& b : s.bars) bars.append(QJsonObject{
-        {"startMs", b.startMs}, {"endMs", b.endMs}, {"open", b.open},
-        {"high", b.high}, {"low", b.low}, {"close", b.close},
-        {"volume", b.volume}, {"closed", b.closed}, {"seq", QString::number(b.seq)}});
-    return envelope(s.meta, {{"bars", bars}, {"nextStartMs", integer(s.nextStartMs)}});
+    for (const auto& b : s.bars) {
+        QJsonObject bar{
+            {"startMs", b.startMs}, {"endMs", b.endMs}, {"open", b.open},
+            {"high", b.high}, {"low", b.low}, {"close", b.close},
+            {"volume", b.volume}, {"closed", b.closed}, {"seq", QString::number(b.seq)}};
+        if (b.exchangeMs > 0) bar["exchangeMs"] = b.exchangeMs;
+        bars.append(bar);
+    }
+    QJsonObject data{{"bars", bars}, {"nextStartMs", integer(s.nextStartMs)}};
+    markAxis(s.meta, data);
+    return envelope(s.meta, data);
 }
 QJsonObject bookJson(const BookSnapshot& s) {
     QJsonArray bids, asks, band;

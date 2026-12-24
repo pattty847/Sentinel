@@ -26,7 +26,8 @@ void SymbolSwitchController::stopTimers() {
 bool SymbolSwitchController::subscribeSymbol(const QString& symbol) {
     static const QRegularExpression pattern("^[A-Z0-9]{2,20}-[A-Z0-9]{2,20}$");
     static const QRegularExpression equity("^EQ:[A-Z][A-Z0-9]{0,9}(?:[.-][A-Z])?$");
-    const bool local = equity.match(symbol).hasMatch();
+    static const QRegularExpression ticks("^TICK:[A-Z0-9]{2,20}-[A-Z0-9]{2,20}$");
+    const bool local = equity.match(symbol).hasMatch() || ticks.match(symbol).hasMatch();
     if (!local && !pattern.match(symbol).hasMatch()) return false;
     if (!AgentHostMode::symbolAllowed(symbol)) { // --agent-host: no upstream subscriptions beyond the allowlist
         sLog_Warning("agent-host: symbol refused: symbol=" << symbol);

@@ -16,7 +16,7 @@
 #include <QDateTime>
 #include "ChartModeController.h"
 #include "MainWindowGpu.h"
-#include "datasources/EquityFeed.hpp"
+#include "datasources/EventReplayFeed.hpp"
 #include "models/ChartInstrument.hpp"
 #include "widgets/ResearchProcess.hpp"
 #include "drawing/DrawingEditor.hpp"
@@ -124,8 +124,8 @@ void setLiquidityRangeUnits(HeatmapSettingsDialog *dialog, const QString &symbol
 }
 }
 
-MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
-    : QMainWindow(parent) {
+MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs, std::unique_ptr<EquityFeed> replayFeed)
+    : QMainWindow(parent), m_replay(replayFeed != nullptr) {
     setupAgentApiFacade();
     const auto& clientConfig = GuiConfigStore::instance().clientConfig();
     auto remote = std::make_unique<RemoteGridDataSource>(
@@ -149,7 +149,7 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
         return m_heatmapDataService && m_heatmapDataService->setBudgets(budgets);
     });
     m_dataSource = std::move(remote);
-    m_equities = std::make_unique<EquitySelection>(makeEquityFeed());
+    m_equities = std::make_unique<EquitySelection>(m_replay ? std::move(replayFeed) : makeEquityFeed());
     m_equities->loading = [this](bool wait) { if (m_header) m_header->setWaiting(wait); };
     m_equities->received = [this] { m_agentApi->candlesReceived(); };
     m_equities->showStatus = [this](const QString& text) { if (m_header) m_header->setEquityStatus(text); };
@@ -271,7 +271,8 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
     // Register serverConfigUpdated and the other GUI consumers before starting
     // the client too. A hello/setTimeframe may still precede chunk availability;
     // it must not synchronously construct a GPU layer from availability (S6b).
-    static_cast<RemoteGridDataSource *>(m_dataSource.get())->connectToServer();
+    if (m_replay) startReplay();
+    else static_cast<RemoteGridDataSource *>(m_dataSource.get())->connectToServer();
     
     if (!validateComponents()) {
         sLog_Error("Component validation failed, app may not function: qmlController="
@@ -281,6 +282,12 @@ MainWindowGPU::MainWindowGPU(QWidget* parent, int symbolSwitchTimeoutMs)
                    << " dataSource=" << (m_dataSource != nullptr));
         QMessageBox::critical(this, "Initialization Error", "Failed to initialize core components. Check logs.");
     }
+}
+
+void MainWindowGPU::startReplay() {
+    if (m_header) m_header->searchProvider = [](const QString&) { return QtFuture::makeReadyValueFuture(QVariantList{}); };
+    if (!subscribeSymbol(kEventReplaySymbol)) sLog_Error("event replay: instrument refused symbol=" << kEventReplaySymbol);
+    statusBar()->showMessage("Offline replay: no server connection"); // a symbol switch clears the message
 }
 
 // Detach the chart from HeatmapDataService while both still exist; clear service
@@ -357,7 +364,7 @@ void MainWindowGPU::setupUI() {
     m_statusBar->setMessage(statusBar()->currentMessage());
     statusBar()->setStyleSheet(theme::themed("QStatusBar { background-color: @surface; border-top: 1px solid @divider; }"));
     connect(this, &MainWindowGPU::symbolChanged, m_secDock, [this](const QString& key) {
-        m_secDock->onSymbolChanged(instrument::candlesOnly(key) ? key.mid(3) : key);
+        m_secDock->onSymbolChanged(instrument::providerSymbol(key));
     });
     connect(this, &MainWindowGPU::symbolChanged, m_heatmapDock, &ChartDock::onSymbolChanged);
     if (m_orderBookDock) {
@@ -594,6 +601,7 @@ void MainWindowGPU::onSubscribe() {
     const QString key = ResearchProcess::isEquityTicker(symbol) ? "EQ:" + symbol : symbol;
     if (!subscribeSymbol(key)) {
         m_header->setSymbolText(m_currentSymbol);
+        if (m_replay) return; // the status bar says what a replay serves
         if (m_symbolSwitch->failureSymbol() == key && !m_symbolSwitch->failureReason().isEmpty()) return;
         sLog_App("ui: subscribe rejected, invalid symbol=" << symbol);
         QMessageBox::warning(this, "Invalid Input", "Enter an equity ticker like AAPL or a pair like BTC-USD.");
@@ -601,6 +609,11 @@ void MainWindowGPU::onSubscribe() {
 }
 
 bool MainWindowGPU::subscribeSymbol(const QString& symbol) {
+    if (m_replay ? symbol != kEventReplaySymbol : instrument::executionAxis(symbol)) {
+        statusBar()->showMessage(m_replay ? QStringLiteral("Offline replay serves only BTC-USD tick candles")
+                                          : QStringLiteral("Tick candles need an offline replay launch"));
+        return false;
+    }
     const bool retry = instrument::candlesOnly(symbol) && symbol == m_currentSymbol;
     if (!m_symbolSwitch->subscribeSymbol(symbol)) return false;
     if (retry) m_equities->retry();
@@ -646,14 +659,17 @@ void MainWindowGPU::propagateSymbolChange(const QString& symbol) {
                 const auto& config = GuiConfigStore::instance().serverConfig();
                 if (equity) {
                     if (!wasEquity) m_equities->pairInterval = view.session().timeframeMs;
-                    const auto saved = m_equities->choices.value(symbol, 86400000);
                     const auto allowed = m_equities->feed->intervals();
-                    view.setTimeframe(std::count(allowed.begin(), allowed.end(), saved) ? saved : 86400000);
+                    const bool daily = std::count(allowed.begin(), allowed.end(), 86400000) > 0;
+                    const qint64 fallback = daily ? 86400000 : allowed.front();
+                    const auto saved = m_equities->choices.value(symbol, fallback);
+                    view.setTimeframe(std::count(allowed.begin(), allowed.end(), saved) ? saved : fallback);
                 } else {
                     view.setTimeframe(m_equities->pairInterval);
                     if (m_serverConfigReady) renderer->applyServerConfig(config);
                 }
                 if (m_header) {
+                    if (instrument::executionAxis(symbol)) m_header->setSymbolText(symbol); // names the intervals
                     m_header->setAvailableTimeframes(equity ? m_equities->feed->intervals() : config.chart.servedTimeframesMs, equity);
                     m_header->setTimeframeMs(view.session().timeframeMs);
                 }

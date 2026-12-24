@@ -1,6 +1,7 @@
 #include "ChartInputRouter.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "chart/layers/CrosshairLayer.hpp"
+#include "models/ChartInstrument.hpp"
 #include "models/DisplayTime.hpp"
 #include "models/PriceUnits.hpp"
 #include "render/GridViewState.hpp"
@@ -56,6 +57,12 @@ ChartInputRouter::ChartInputRouter(QQuickItem& item, ChartViewController& view, 
     if (auto* state = getViewState())
         QObject::connect(state, &GridViewState::viewportChanged, &item, [this] { repoint(); });
     QObject::connect(&PriceUnits::instance(), &PriceUnits::unitChanged, &item, [this] { repoint(); });
+    // A candle can arrive under a still pointer without moving the view.
+    QObject::connect(&view, &ChartViewController::candlesChanged, &item, [this](const QString& symbol) {
+        if (!instrument::executionAxis(symbol)) return;
+        clockWindow_ = {};
+        repoint();
+    });
     hold_.setSingleShot(true);
     hold_.setTimerType(Qt::PreciseTimer);
     // The timer may run before queued mouse events. Show the cue without
@@ -76,7 +83,9 @@ void ChartInputRouter::select(const QString& symbol) {
 }
 
 bool ChartInputRouter::canDraw() const {
-    return drawings_.pressCamera.valid && drawings_.camera.valid && !view_.flags().reseedPrice;
+    // Drawings are anchored to and labelled in time: none on an axis that counts executions.
+    return drawings_.pressCamera.valid && drawings_.camera.valid && !view_.flags().reseedPrice &&
+           !instrument::executionAxis(view_.session().symbol);
 }
 
 void ChartInputRouter::cancelDrawing() {
@@ -125,7 +134,7 @@ void ChartInputRouter::point(QPointF at) {
     const crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol)};
     bool rebuilt = false;
     if (auto* state = getViewState()) {
-        const auto [start, end] = state->displayedTimeWindow();
+        const auto [start, end] = clockWindow(state->displayedTimeWindow());
         auto& zone = crosshair_.zone();
         rebuilt = !zoneFresh_ || !zone.covers(start, end);
         if (rebuilt) buildZoneTable(zone, start, end);
@@ -136,6 +145,25 @@ void ChartInputRouter::point(QPointF at) {
     crosshair_.setFormat(format);
     crosshair_.setPointer(pointer);
     update();
+}
+
+// The exchange times the displayed window covers: the window itself on a clock axis. When
+// the axis counts executions, the crosshair first takes the times of the candles there.
+std::pair<qint64, qint64> ChartInputRouter::clockWindow(std::pair<qint64, qint64> shown) {
+    auto& clock = crosshair_.executions();
+    const auto& session = view_.session();
+    const bool executions = instrument::executionAxis(session.symbol);
+    if (!executions && !clock.active) return shown;
+    if (clockWindow_ != shown || clock.interval != session.timeframeMs || !executions) {
+        // One window beyond each side: a gliding camera draws outside the displayed one.
+        const qint64 span = shown.second - shown.first;
+        view_.captureExecutionClock(shown.first - span, shown.second + span, clock);
+        clockWindow_ = shown;
+        update();
+    }
+    if (!executions) return shown;
+    const auto range = clock.range();
+    return {range.first, range.second};
 }
 
 void ChartInputRouter::repoint() {

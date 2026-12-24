@@ -17,6 +17,8 @@ public:
 signals:
     void snapshot(const std::vector<CandleSeriesBuffer::CandleBar>& bars);
     void page(quint64 id, const std::vector<CandleSeriesBuffer::CandleBar>& bars);
+    // The newest bar changed or new ones follow it (CandleSeriesBuffer::extendObserved).
+    void extended(quint64 id, const std::vector<CandleSeriesBuffer::CandleBar>& bars);
     void note(quint64 id, const QString& text);
     void status(const QString& text);
 };

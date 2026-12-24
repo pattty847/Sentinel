@@ -252,6 +252,23 @@ void CandleSeriesBuffer::announceSeries(const SeriesKey& key) {
                       getAt(series, series.count - 1).timeEndMs);
 }
 
+bool CandleSeriesBuffer::extendObserved(const QString& symbol, int64_t ms, const std::vector<CandleBar>& bars) {
+    if (symbol.isEmpty() || ms <= 0 || bars.empty()) return false;
+    auto& series = m_series[SeriesKey{symbol, ms}];
+    // Only a linear snapshot grows: a live ring keeps its fixed capacity.
+    if (series.head != 0 || series.count != series.ring.size()) return false;
+    for (size_t i = 1; i < bars.size(); ++i)
+        if (bars[i].timeStartMs <= bars[i - 1].timeStartMs) return false;
+    const bool replaces = series.count > 0 && bars.front().timeStartMs == series.ring.back().timeStartMs;
+    if (!replaces && series.count > 0 && bars.front().timeStartMs < series.ring.back().timeStartMs) return false;
+    if (series.count + bars.size() - (replaces ? 1 : 0) > maxObservedBars) return false;
+    if (replaces) series.ring.pop_back();
+    series.ring.insert(series.ring.end(), bars.begin(), bars.end());
+    series.capacity = series.count = series.ring.size();
+    emit candlesDirty(symbol, ms, bars.front().timeStartMs, bars.back().timeEndMs);
+    return true;
+}
+
 void CandleSeriesBuffer::endLiveCoverage(const QString& symbol, int64_t timeframeMs) {
     const auto it = m_series.find(SeriesKey{symbol, timeframeMs});
     if (it != m_series.end()) {

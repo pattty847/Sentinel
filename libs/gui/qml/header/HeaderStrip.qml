@@ -8,8 +8,9 @@ import "."
 Item {
     id: root
     property string symbol: "BTC-USD"
-    property bool candlesOnly: symbol.startsWith("EQ:")
-    property string venue: candlesOnly ? "OHLC" : ""
+    readonly property bool executionAxis: symbol.startsWith("TICK:")   // intervals count executions
+    property bool candlesOnly: executionAxis || symbol.startsWith("EQ:")
+    property string venue: executionAxis ? "REPLAY" : candlesOnly ? "OHLC" : ""
     property var timeframes: [100, 1000, 60000, 300000, 900000, 3600000, 14400000, 86400000]
     property var unavailableTimeframes: ({}) // interval in ms to disabled reason
     property real timeframeMs: 60000
@@ -69,6 +70,7 @@ Item {
     signal settingsRequested(Item anchor)
 
     function timeframeLabel(ms) {
+        if (executionAxis) return ms / 1000 + "T"   // ExecutionAxis::kUnitsPerExecution
         if (ms === 604800000) return "1W"
         if (ms === 2592000000) return "1M"
         if (ms < 1000) return ms + "ms"
@@ -143,7 +145,7 @@ Item {
                     id: symbolBtn
                     objectName: "headerSymbol"
                     visible: !root.searchOpen
-                    icon: "search"; text: root.candlesOnly ? root.symbol.slice(3) : root.symbol; strong: true; tag: root.venue
+                    icon: "search"; text: root.symbol.slice(root.symbol.indexOf(":") + 1); strong: true; tag: root.venue
                     tip: root.symbolTip
                     accessibleName: "Chart symbol"
                     forceState: root.labForce.symbol || ""

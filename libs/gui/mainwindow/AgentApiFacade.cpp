@@ -1,5 +1,6 @@
 #include "AgentApiFacade.hpp"
 #include "models/ChartInstrument.hpp"
+#include "chart/core/ExecutionAxis.hpp"
 #include "GuiApiServer.h"
 #include "AgentApiSnapshots.hpp"
 #include "SymbolSwitchController.hpp"
@@ -299,8 +300,11 @@ AgentApi::StateSnapshot AgentApiFacade::agentApiStateSnapshot() const {
     if (portOk && port > 0 && port <= 65535) s.serverPort = port;
     if (m_context.serverConfigReady())
         AgentApi::applyAdvertisedServerConfig(s, GuiConfigStore::instance().serverConfig());
-    if (instrument::candlesOnly(s.meta.symbol))
-        s.servedTimeframesMs = QList<qint64>(instrument::equityIntervals.begin(), instrument::equityIntervals.end());
+    if (instrument::candlesOnly(s.meta.symbol)) {
+        const auto served = instrument::executionAxis(s.meta.symbol) ? chart::ExecutionAxis::intervals()
+                                                                     : instrument::equityIntervals;
+        s.servedTimeframesMs = QList<qint64>(served.begin(), served.end());
+    }
     if (auto* renderer = m_context.renderer();
         renderer && renderer->gpuHeatmapLayer() && !instrument::candlesOnly(s.meta.symbol)) {
         // The newest live frame of the chart's symbol/timeframe.

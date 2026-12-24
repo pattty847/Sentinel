@@ -30,7 +30,7 @@ std::optional<CandleSnapshot> captureCandles(const CandleSeriesBuffer& buffer,
         if (!std::isfinite(b.open) || !std::isfinite(b.high) || !std::isfinite(b.low) ||
             !std::isfinite(b.close) || !std::isfinite(b.volume)) continue;
         out.bars.push_back({b.timeStartMs, b.timeEndMs, b.open, b.high, b.low,
-                            b.close, b.volume, b.isClosed, b.seq});
+                            b.close, b.volume, b.isClosed, b.seq, b.exchangeMs});
     }
     if (hasMore) out.nextStartMs = nextStartMs;
     return out;

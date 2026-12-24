@@ -573,7 +573,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         if (mapping.viewportColumns && mapping.appendMs > 0) {
             const double tf = mapping.appendMs;
             // Session hours, weeks and calendar months can straddle UTC grid boundaries.
-            sliceStart = instrument::candlesOnly(m_symbol) ? timeStart - 2 * m_timeframeMs
+            sliceStart = instrument::calendarBars(m_symbol) ? timeStart - 2 * m_timeframeMs
                          : static_cast<qint64>(std::floor(mapping.viewStartMs / tf) * tf);
             sliceEnd = static_cast<qint64>(std::ceil(mapping.viewEndMs));
         }
@@ -615,7 +615,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     auto& filtered = m_filteredCandles;
     filtered.clear();
     filtered.reserve(m_visibleCandles.size());
-    const bool explicitEnds = instrument::candlesOnly(m_symbol);
+    const bool explicitEnds = instrument::calendarBars(m_symbol);
     const auto endOf = [&](const auto& c) {
         return explicitEnds ? double(c.timeEndMs) : double(c.timeStartMs) + mapping.appendMs;
     };

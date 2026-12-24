@@ -1,7 +1,11 @@
 #pragma once
 #include "AxisModel.hpp"
 #include "DisplayTime.hpp"
+#include "chart/core/ExecutionAxis.hpp"
+#include <QPointer>
 #include <optional>
+
+namespace chart { class ChartViewController; }
 
 /**
  * TimeAxisModel - Calculates nice time tick marks
@@ -23,6 +27,10 @@
  * (or one, for a calendar step) takes a smaller one. A calendar axis names its
  * year at least once, on the first label when no other label has it.
  * 
+ * When the chart's axis counts executions (tick candles), labels sit at candle starts
+ * and name the exchange time of the candle's first execution. Nothing is labelled where
+ * no candle exists, so the space after the newest candle never reads as a future time.
+ *
  * Uses TradingView-style adaptive formatting:
  * - Minimal labels (just numbers when context is clear)
  * - Context labels at boundaries (day/month/year changes)
@@ -68,6 +76,8 @@ private:
     static QString formatCalendarLabel(qint64 timestampMs, qint64 previousMs, const CalendarStep& step,
                                        bool withYear, bool* hasYear);
     bool updateEffectiveViewport();
+    void bindChart();
+    void addExecutionTicks();
     
     // Predefined nice time steps
     static const std::vector<TimeStep> TIME_STEPS;
@@ -79,4 +89,6 @@ private:
     double m_effectiveSpanPx = 0.0;
     bool m_effectiveViewportValid = false;
     qint64 m_lastNiceStepMs = 0;
+    QPointer<chart::ChartViewController> m_chart; // null without a chart (tests, detached)
+    chart::ExecutionClock m_executions;
 };

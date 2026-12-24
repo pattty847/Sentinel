@@ -4,6 +4,7 @@
 #include "chart/core/LivePlacement.hpp"
 #include "models/ChartInstrument.hpp"
 #include "chart/core/LiveEdge.hpp"
+#include "chart/core/ExecutionAxis.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include "servermodel/RecordingCodec.hpp"
 #include "SentinelLogging.hpp"
@@ -183,6 +184,8 @@ void LivePlacement::bootstrapGpuTimeView() {
 qint64 LivePlacement::gpuInitialSpanMs(double widthPx) const {
   const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   const double width = widthPx > 0.0 ? widthPx : 800.0;
+  if (instrument::executionAxis(controller_.session().symbol))
+    return ExecutionAxis::initialSpan(tf, kAutoScrollPaddingFrac, width * environment_.surface().dpr);
   return static_cast<int64_t>(std::max(16, static_cast<int>(width / controller_.initialViewSettings().columnPx))) * tf;
 }
 
@@ -257,7 +260,9 @@ void LivePlacement::candlesDirty(const QString& symbol, int64_t timeframeMs) {
     session.tradePrice = bar.close;
     if (first) {
       seedGpuViewport(bar.close, bar.close);
-      placeAtLive(true);
+      // A new candle size keeps the executions a detached view shows.
+      const bool detached = instrument::executionAxis(symbol) && !controller_.viewPtr()->isAutoScrollEnabled();
+      if (!detached) placeAtLive(true);
     }
     else followGpuLiveTo(bar.timeEndMs);
   }

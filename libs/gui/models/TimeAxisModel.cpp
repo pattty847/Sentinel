@@ -1,6 +1,9 @@
 #include "TimeAxisModel.hpp"
 #include "../render/GridViewState.hpp"
 #include "DisplayTime.hpp"
+#include "ChartInstrument.hpp"
+#include "chart/shell/ChartViewQml.hpp"
+#include "../render/ITimeAxisMappingProvider.hpp"
 #include "../render/AxisLabelFit.hpp"
 #include <QDebug>
 #include <cmath>
@@ -116,6 +119,40 @@ qint64 TimeAxisModel::fitStep(qint64 step, qint64 timeStart, qint64 timeEnd, int
 TimeAxisModel::TimeAxisModel(QObject* parent)
     : AxisModel(parent) {
     connect(&DisplayTime::instance(), &DisplayTime::zoneChanged, this, &TimeAxisModel::recalculateTicks);
+    connect(this, &AxisModel::targetChanged, this, &TimeAxisModel::bindChart);
+}
+
+void TimeAxisModel::bindChart() {
+    if (m_chart) disconnect(m_chart, nullptr, this, nullptr);
+    auto* provider = qobject_cast<ITimeAxisMappingProvider*>(target());
+    auto* view = provider ? qobject_cast<chart::ChartViewQml*>(provider->viewNotifications()) : nullptr;
+    m_chart = view ? &view->controller() : nullptr;
+    // A candle can appear without moving the view, and its label with it.
+    if (m_chart) connect(m_chart, &chart::ChartViewController::candlesChanged, this, [this](const QString& symbol) {
+        if (instrument::executionAxis(symbol)) recalculateTicks();
+    });
+}
+
+void TimeAxisModel::addExecutionTicks() {
+    constexpr double kLabelGapPx = 150.0; // room for "18 Dec 00:00:12"
+    m_chart->captureExecutionClock(qint64(std::floor(m_effectiveStart)), qint64(std::ceil(m_effectiveEnd)), m_executions);
+    const double candlePx = m_effectiveSpanPx * double(m_executions.interval) / (m_effectiveEnd - m_effectiveStart);
+    const auto step = chart::ExecutionAxis::labelStep(candlePx, kLabelGapPx);
+    QDate day;
+    QString previous;
+    for (const auto& candle : m_executions.candles) {
+        if (!chart::ExecutionAxis::labelled(candle, m_executions.interval, step)) continue;
+        const double x = valueToScreenPosition(double(candle.start));
+        const QDateTime at = DisplayTime::instance().at(candle.exchangeMs);
+        QString label = at.toString("HH:mm:ss");
+        if (label == previous) label = at.toString("HH:mm:ss.zzz"); // a burst inside one second
+        else previous = label;
+        if (at.date() != day) label.prepend(at.toString("d MMM "));
+        // A label the axis would clip is not drawn, so it cannot carry the date.
+        if (!AxisLabelFit::centredFits(x, int(label.size()), 0.0, getViewportWidth())) continue;
+        day = at.date();
+        addTick(double(candle.start), x, label, true);
+    }
 }
 
 void TimeAxisModel::recalculateTicks() {
@@ -154,6 +191,7 @@ void TimeAxisModel::calculateTicks() {
     
     if (!isViewportValid()) return;
     if (!updateEffectiveViewport()) return;
+    if (m_chart && instrument::executionAxis(m_chart->session().symbol)) return addExecutionTicks();
     
     qint64 timeStart = static_cast<qint64>(m_effectiveStart);
     qint64 timeEnd = static_cast<qint64>(m_effectiveEnd);

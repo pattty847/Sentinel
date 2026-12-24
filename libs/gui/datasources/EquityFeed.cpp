@@ -159,7 +159,7 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
         target->discardSeries(symbol, interval);
         interval = ms;
         if (loading) loading(true);
-        showStatus("Loading equity candles…");
+        showStatus(instrument::executionAxis(key) ? "Verifying replay input…" : "Loading equity candles…");
         return;
     }
     stop();
@@ -168,8 +168,8 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
     target = buffer;
     if (loading) loading(!key.isEmpty());
     if (key.isEmpty() || !buffer) return;
-    showStatus("Loading equity candles…");
-    worker = feed->create(key.mid(3), ms);
+    showStatus(instrument::executionAxis(key) ? "Verifying replay input…" : "Loading equity candles…");
+    worker = feed->create(instrument::providerSymbol(key), ms);
     const auto id = generation;
     worker->retune(id, ms);
     auto apply = [this](quint64 token, const std::vector<Bar>& bars) {
@@ -179,6 +179,12 @@ void EquitySelection::select(const QString& key, int64_t ms, CandleSeriesBuffer*
         if (loading) loading(false);
     };
     connect(worker, &EquitySubscription::page, this, apply, Qt::QueuedConnection);
+    connect(worker, &EquitySubscription::extended, this, [this](quint64 token, const std::vector<Bar>& bars) {
+        if (generation != token || !target || target->extendObserved(symbol, interval, bars)) return;
+        sLog_Error("candle update refused symbol=" << symbol << " interval=" << interval << " bars=" << bars.size());
+        stop(); // a series with a hole or a reordered bar is never drawn
+        showStatus("Candles stopped: an update did not follow the newest candle");
+    }, Qt::QueuedConnection);
     connect(worker, &EquitySubscription::snapshot, this, [apply, id](const std::vector<Bar>& bars) {
         apply(id, bars);
     }, Qt::QueuedConnection);
