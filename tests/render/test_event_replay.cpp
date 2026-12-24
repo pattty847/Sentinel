@@ -13,6 +13,7 @@
 #include <QSettings>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 #include <map>
@@ -277,10 +278,16 @@ TEST(EventReplayOptions, TheMenuFormOpensOnlyTheApprovedRecording) {
 }
 
 TEST(OfflineReplayProcess, KeepsItsSettingsInItsOwnDirectoryAndOpensNoPort) {
-    HostSettingsGuard guard;
     QTemporaryDir owner, own;
+    ASSERT_TRUE(owner.isValid());
+    ASSERT_TRUE(own.isValid());
+    HostSettingsGuard guard;
+    const auto restorePort = qScopeGuard([port = qgetenv("SENTINEL_GUI_API_PORT")] {
+        if (port.isNull()) qunsetenv("SENTINEL_GUI_API_PORT"); else qputenv("SENTINEL_GUI_API_PORT", port);
+    });
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, owner.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, owner.path());
     qputenv("SENTINEL_GUI_API_PORT", "17100");
     ClientConfig config;
     ASSERT_NE(config.gui.apiPort, 0);
@@ -292,6 +299,8 @@ TEST(OfflineReplayProcess, KeepsItsSettingsInItsOwnDirectoryAndOpensNoPort) {
     EXPECT_FALSE(AgentHostMode::tradingAllowed());
     const QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
     EXPECT_TRUE(settings.fileName().startsWith(QFileInfo(own.path()).canonicalFilePath() + "/")) << settings.fileName().toStdString();
+    const QSettings system(QSettings::defaultFormat(), QSettings::SystemScope, "Sentinel", "SentinelTerminal");
+    EXPECT_TRUE(system.fileName().startsWith(QFileInfo(own.path()).canonicalFilePath() + "/")) << system.fileName().toStdString();
     EXPECT_EQ(settings.value("heatmap/main/timeZoneId"), "UTC");
     EXPECT_TRUE(QDir(owner.path()).isEmpty()) << "nothing reaches the owner's settings";
     AgentHostMode::resetForTests();

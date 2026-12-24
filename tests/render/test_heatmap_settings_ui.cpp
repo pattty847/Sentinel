@@ -4094,7 +4094,11 @@ TEST_F(HeatmapChartUi, LiveMinIntervalReachesTheController) {
 int main(int argc, char **argv) {
     // Renderer-owned style stores use the process default; keep these isolated too.
     QTemporaryDir styleSettings;
-    isolatedSettingsPath = QFileInfo(styleSettings.path()).canonicalFilePath();
+    if (styleSettings.isValid()) isolatedSettingsPath = QFileInfo(styleSettings.path()).canonicalFilePath();
+    if (isolatedSettingsPath.isEmpty()) {
+        std::cerr << "cannot create the temporary settings directory: " << styleSettings.errorString().toStdString() << std::endl;
+        return 1;
+    }
     restoreIsolatedSettings();
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
@@ -4103,6 +4107,10 @@ int main(int argc, char **argv) {
     ::testing::InitGoogleTest(&argc, argv);
     std::cout << "[sentinel] " << lab::describeRhi().toStdString() << std::endl;
     fixtureDir = new QTemporaryDir;
+    if (!fixtureDir->isValid()) {
+        std::cerr << "cannot create the temporary recording directory: " << fixtureDir->errorString().toStdString() << std::endl;
+        return 1;
+    }
     writeRecording(*fixtureDir, 4 * 60);
     lab::LabData::configure(fixtureDir->path().toStdString(), epoch + 4 * kHourMs);
     return RUN_ALL_TESTS();
