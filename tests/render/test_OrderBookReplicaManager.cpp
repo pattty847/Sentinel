@@ -1119,3 +1119,105 @@ TEST_F(OrderBookReplicaManagerTest, StaleBooksAfterAReleasedOneAreStillAnnounced
         EXPECT_EQ(std::count(staleChanges.begin(), staleChanges.end(), std::pair{symbol, true}), !released.contains(symbol));
     }
 }
+
+// Withdrawals outside a disconnect: an unavailable reply and an update with another tick.
+struct BookWithdrawalReceiverTest : OrderBookReplicaManagerTest, testing::WithParamInterface<std::tuple<bool, bool>> {
+    const std::pair<QString, size_t> withdrawn{"BTC-USD", 0};
+    bool tickMismatch() const { return std::get<0>(GetParam()); }
+    bool fromHealth() const { return std::get<1>(GetParam()); }
+    void expectRecovered() {
+        EXPECT_FALSE(book().isEmpty());
+        EXPECT_TRUE(errors.empty());
+        EXPECT_EQ(events.back(), "book"); // Nothing is taken back after the new rows.
+        EXPECT_EQ(health.snapshot("BTC-USD").state, MarketHealth::State::Live);
+        EXPECT_EQ(pendingCount(), 0u);
+        EXPECT_FALSE(timerActive());
+    }
+    template <class Act> void withdraw(Act act) { // act runs once, from the health or the book signal
+        books.subscribe("BTC-USD");
+        health.subscriptionAcknowledged("BTC-USD");
+        snapshot("BTC-USD", 100);
+        auto once = [this, act, done = std::make_shared<bool>(false)] {
+            if (book().isEmpty() && !std::exchange(*done, true)) act();
+        };
+        if (fromHealth()) QObject::connect(&health, &MarketHealth::changed, &books, once);
+        else QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books, once);
+        if (tickMismatch()) l2(QDateTime::currentMSecsSinceEpoch(), 101, 0.01);
+        else books.onSnapshotReceived("BTC-USD", {}, {}, 0.1, generation(), "unavailable", 101);
+    }
+};
+INSTANTIATE_TEST_SUITE_P(Signals, BookWithdrawalReceiverTest, testing::Combine(testing::Bool(), testing::Bool()),
+    [](const auto& info) {
+        return std::string(std::get<0>(info.param) ? "Tick" : "Unavailable") + (std::get<1>(info.param) ? "Health" : "Book");
+    });
+
+TEST_P(BookWithdrawalReceiverTest, ReleaseLeavesNothingBehind) {
+    withdraw([this] { books.unsubscribe("BTC-USD"); });
+    EXPECT_TRUE(errors.empty());
+    // The release's own withdrawal, after the one that a book receiver reacted to.
+    EXPECT_EQ(std::count(updates.begin(), updates.end(), std::pair<QString, size_t>{"BTC-USD", 0}), fromHealth() ? 1 : 2);
+    EXPECT_EQ(pendingCount(), 0u); // Otherwise the retry subscribes a released symbol again.
+    EXPECT_EQ(versionCount(), 0u);
+    EXPECT_FALSE(timerActive());
+    const auto released = generation();
+    books.processBookSnapshotDeadlines(QDateTime::currentMSecsSinceEpoch() + 6000);
+    EXPECT_EQ(generation(), released);
+}
+
+TEST_P(BookWithdrawalReceiverTest, ResubscribeStartsClean) {
+    withdraw([this] { books.subscribe("BTC-USD"); });
+    EXPECT_TRUE(errors.empty());
+    EXPECT_EQ(updates.back(), withdrawn); // subscribe() announces nothing, so the rows still have to go.
+    EXPECT_EQ(pendingCount(), 1u);
+    snapshot("BTC-USD", 1); // The new subscription may count versions from the start.
+    EXPECT_FALSE(book().isEmpty());
+}
+
+TEST_P(BookWithdrawalReceiverTest, ANewerSnapshotEndsTheWithdrawal) {
+    withdraw([this] { snapshot("BTC-USD", 102); });
+    expectRecovered();
+    EXPECT_EQ(generation(), 1u);
+}
+
+TEST_P(BookWithdrawalReceiverTest, ASnapshotAfterResubscribeEndsTheWithdrawal) {
+    withdraw([this] {
+        books.subscribe("BTC-USD");
+        health.subscriptionAcknowledged("BTC-USD");
+        snapshot("BTC-USD", 1);
+    });
+    expectRecovered();
+    EXPECT_EQ(generation(), 2u);
+}
+
+TEST_P(BookWithdrawalReceiverTest, DisconnectStillWithdrawsTheRowsWithoutAnError) {
+    withdraw([this] { books.onDisconnected(); }); // It finds the book empty already and announces nothing.
+    EXPECT_EQ(updates.back(), withdrawn);
+    EXPECT_TRUE(errors.empty());
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_FALSE(timerActive());
+}
+
+TEST_P(BookWithdrawalReceiverTest, AnUntouchedSubscriptionIsStillReported) {
+    const auto before = QDateTime::currentMSecsSinceEpoch();
+    const LiveOrderBook* borrowed = nullptr;
+    withdraw([&] { borrowed = &book(); });
+    const auto after = QDateTime::currentMSecsSinceEpoch();
+    ASSERT_EQ(borrowed, &book()); // The same ladder object, emptied before the first signal.
+    EXPECT_TRUE(borrowed->isEmpty());
+    EXPECT_EQ(errors.size(), 1);
+    EXPECT_EQ(events, (QStringList{"book", "empty", "error"}));
+    ASSERT_EQ(pendingCount(), 1u);
+    const auto deadline = pending().deadlineMs;
+    EXPECT_GE(deadline, before + 5000);
+    EXPECT_LE(deadline, after + 5000);
+    EXPECT_FALSE(pending().retried);
+    EXPECT_TRUE(timerActive());
+    snapshot("BTC-USD", 100);
+    EXPECT_TRUE(book().isEmpty()); // Older than the withdrawal.
+    books.onSnapshotReceived("BTC-USD", {}, {}, 0.1, generation(), "unavailable", 102);
+    EXPECT_EQ(pending().deadlineMs, deadline); // Another refusal does not restart the clock,
+    EXPECT_EQ(updates.back(), withdrawn);
+    EXPECT_EQ(errors.size(), 2);               // but is reported.
+    snapshot("BTC-USD", 102);
+    EXPECT_FALSE(book().isEmpty());
+}
