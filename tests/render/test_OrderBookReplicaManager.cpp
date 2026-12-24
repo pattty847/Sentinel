@@ -12,6 +12,7 @@
 #include <QEvent>
 #include <QStringList>
 #include <algorithm>
+#include <utility>
 
 struct OrderBookReplicaManagerTest : testing::Test {
     int argc = 1;
@@ -97,6 +98,19 @@ struct OrderBookReplicaManagerTest : testing::Test {
         books.processBookSnapshotDeadlines(deadline);
         books.processBookSnapshotDeadlines(deadline + 5000);
         return deadline + 5000;
+    }
+    // Every symbol has used its one retry; processing the returned time turns all of them stale.
+    qint64 makeAllDue(const QStringList& symbols) {
+        for (const auto& symbol : symbols) {
+            books.subscribe(symbol);
+            health.subscriptionAcknowledged(symbol);
+            markRetried(symbol.toStdString());
+        }
+        return QDateTime::currentMSecsSinceEpoch() + 5000;
+    }
+    void makeAllStale(const QStringList& symbols) {
+        books.processBookSnapshotDeadlines(makeAllDue(symbols));
+        for (const auto& symbol : symbols) ASSERT_TRUE(books.isBookSnapshotStale(symbol));
     }
 };
 
@@ -756,5 +770,352 @@ TEST_F(OrderBookReplicaManagerTest, ClearReleasesCapacityBeforeSmallerBandOrCoar
         cold.initialize(300 * (1 - band), 300 * (1 + band), tick);
         EXPECT_EQ(approxBookBytes(replica), approxBookBytes(cold));
         EXPECT_LT(approxBookBytes(replica), before);
+    }
+}
+
+// Signal receivers below act from inside the announcement, as a direct connection may.
+// Map order is unspecified, so they pick their targets relative to the announced symbol.
+TEST_F(OrderBookReplicaManagerTest, DisconnectWithdrawsEveryBookBeforeTheFirstAnnouncement) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    std::vector<const LiveOrderBook*> borrowed;
+    for (const auto& symbol : symbols) {
+        books.subscribe(symbol);
+        snapshot(symbol);
+        borrowed.push_back(&book(symbol.toStdString()));
+    }
+    updates.clear();
+    int rowsSeen = 0;
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString&, const std::vector<BookDelta>&) {
+            for (const auto* ladder : borrowed) rowsSeen += !ladder->isEmpty();
+        });
+    books.onDisconnected();
+    EXPECT_EQ(rowsSeen, 0);
+    std::sort(updates.begin(), updates.end());
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{{"A-USD", 0}, {"B-USD", 0}, {"C-USD", 0}}));
+    for (int i = 0; i < symbols.size(); ++i) { // Borrowed ladders outlive the disconnect.
+        EXPECT_TRUE(active(symbols[i].toStdString()));
+        EXPECT_EQ(&book(symbols[i].toStdString()), borrowed[i]);
+    }
+    books.onDisconnected();
+    EXPECT_EQ(updates.size(), 3u); // Nothing is left to withdraw.
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectReceiverMayReleaseTheWithdrawnBook) {
+    for (const auto* symbol : {"A-USD", "B-USD", "C-USD"}) {
+        books.subscribe(symbol);
+        snapshot(symbol);
+    }
+    updates.clear();
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString& symbol, const std::vector<BookDelta>&) {
+            if (active(symbol.toStdString())) books.unsubscribe(symbol);
+        });
+    books.onDisconnected();
+    std::sort(updates.begin(), updates.end()); // The withdrawal, then the release's own.
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{
+        {"A-USD", 0}, {"A-USD", 0}, {"B-USD", 0}, {"B-USD", 0}, {"C-USD", 0}, {"C-USD", 0}}));
+    EXPECT_TRUE(books.replicas().empty());
+    EXPECT_EQ(pendingCount(), 0u);
+    EXPECT_FALSE(timerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectReceiverMayReleaseTheOtherBooks) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    for (const auto& symbol : symbols) {
+        books.subscribe(symbol);
+        snapshot(symbol);
+    }
+    updates.clear();
+    QString first;
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString& symbol, const std::vector<BookDelta>&) {
+            if (!first.isEmpty()) return;
+            first = symbol;
+            for (const auto& other : symbols)
+                if (other != symbol) books.unsubscribe(other);
+        });
+    books.onDisconnected();
+    std::sort(updates.begin(), updates.end()); // One each: a release already withdrew the others.
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{{"A-USD", 0}, {"B-USD", 0}, {"C-USD", 0}}));
+    EXPECT_EQ(books.replicas().size(), 1u);
+    EXPECT_TRUE(active(first.toStdString()));
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectReceiverMayAddManySubscriptions) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD", "D-USD", "E-USD"};
+    for (const auto& symbol : symbols) {
+        books.subscribe(symbol);
+        snapshot(symbol);
+    }
+    updates.clear();
+    bool added = false;
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString&, const std::vector<BookDelta>&) {
+            if (std::exchange(added, true)) return;
+            for (int i = 0; i < 200; ++i) books.subscribe(QString("NEW%1-USD").arg(i)); // Grows every map.
+        });
+    books.onDisconnected();
+    std::sort(updates.begin(), updates.end());
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{
+        {"A-USD", 0}, {"B-USD", 0}, {"C-USD", 0}, {"D-USD", 0}, {"E-USD", 0}}));
+    for (const auto& symbol : symbols) EXPECT_TRUE(book(symbol.toStdString()).isEmpty());
+    EXPECT_EQ(pendingCount(), 200u);
+    EXPECT_TRUE(timerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectKeepsABookThatAReceiverReplacedWithANewSnapshot) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    for (const auto& symbol : symbols) {
+        books.subscribe(symbol);
+        snapshot(symbol, 100);
+    }
+    updates.clear();
+    QString first;
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString& symbol, const std::vector<BookDelta>&) {
+            if (!first.isEmpty()) return;
+            first = symbol;
+            for (const auto& other : symbols) {
+                if (other == symbol) continue;
+                books.subscribe(other);
+                snapshot(other, 1); // The new session counts versions from the start.
+            }
+        });
+    books.onDisconnected();
+    for (const auto& symbol : symbols)
+        EXPECT_EQ(book(symbol.toStdString()).isEmpty(), symbol == first) << qPrintable(symbol);
+    ASSERT_EQ(updates.size(), 3u); // No withdrawal follows the two new books.
+    EXPECT_EQ(updates[0], (std::pair<QString, size_t>{first, 0}));
+    EXPECT_GT(updates[1].second, 0u);
+    EXPECT_GT(updates[2].second, 0u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectStillWithdrawsABookThatAReceiverOnlyResubscribed) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    for (const auto& symbol : symbols) {
+        books.subscribe(symbol);
+        snapshot(symbol);
+    }
+    updates.clear();
+    bool done = false;
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString&, const std::vector<BookDelta>&) {
+            if (std::exchange(done, true)) return;
+            for (const auto& symbol : symbols) books.subscribe(symbol);
+        });
+    books.onDisconnected();
+    std::sort(updates.begin(), updates.end()); // subscribe() withdraws nothing itself.
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{{"A-USD", 0}, {"B-USD", 0}, {"C-USD", 0}}));
+    EXPECT_EQ(pendingCount(), 3u);
+    EXPECT_TRUE(timerActive());
+    for (const auto& symbol : symbols) {
+        EXPECT_EQ(generation(symbol.toStdString()), 2u);
+        snapshot(symbol);
+        EXPECT_FALSE(book(symbol.toStdString()).isEmpty());
+    }
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectReceiverMayReleaseFromTheStaleClear) {
+    makeAllStale({"A-USD", "B-USD", "C-USD"});
+    staleChanges.clear();
+    bool staleSeen = false;
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString& symbol, bool) {
+            staleSeen |= books.isBookSnapshotStale(symbol);
+            if (active(symbol.toStdString())) books.unsubscribe(symbol);
+        });
+    books.onDisconnected();
+    EXPECT_FALSE(staleSeen); // The state already agrees with the announcement.
+    std::sort(staleChanges.begin(), staleChanges.end());
+    EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"A-USD", false}, {"B-USD", false}, {"C-USD", false}}));
+    EXPECT_EQ(pendingCount(), 0u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectClearsStaleOnceForBooksReleasedByAnotherReceiverCall) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    makeAllStale(symbols);
+    staleChanges.clear();
+    bool done = false;
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString& announced, bool) {
+            if (std::exchange(done, true)) return;
+            for (const auto& other : symbols)
+                if (other != announced) books.unsubscribe(other);
+        });
+    books.onDisconnected();
+    std::sort(staleChanges.begin(), staleChanges.end()); // A stale mark is always taken back, once.
+    EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"A-USD", false}, {"B-USD", false}, {"C-USD", false}}));
+}
+
+TEST_F(OrderBookReplicaManagerTest, ResubscribeFromTheStaleClearKeepsItsPendingRequest) {
+    makeAllStale({"A-USD", "B-USD", "C-USD"});
+    staleChanges.clear();
+    QStringList again;
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString& symbol, bool) {
+            if (again.contains(symbol)) return;
+            again.push_back(symbol);
+            books.subscribe(symbol);
+            books.subscribe(symbol + "-NEW");
+        });
+    books.onDisconnected();
+    EXPECT_EQ(staleChanges.size(), 3u);
+    ASSERT_EQ(pendingCount(), 6u); // Otherwise a lost reply is never retried.
+    EXPECT_TRUE(timerActive());
+    for (const auto* symbol : {"A-USD", "B-USD", "C-USD"}) {
+        EXPECT_TRUE(hasLastRequest(symbol));
+        EXPECT_EQ(generation(symbol), 2u);
+    }
+    books.processBookSnapshotDeadlines(QDateTime::currentMSecsSinceEpoch() + 5000);
+    for (const auto* symbol : {"A-USD", "B-USD", "C-USD"}) EXPECT_EQ(generation(symbol), 3u);
+}
+
+TEST_F(OrderBookReplicaManagerTest, NestedDisconnectAnnouncesEverythingOnce) {
+    makeAllStale({"A-USD", "B-USD", "C-USD"});
+    for (const auto* symbol : {"D-USD", "E-USD", "F-USD"}) {
+        books.subscribe(symbol);
+        snapshot(symbol);
+    }
+    staleChanges.clear();
+    updates.clear();
+    bool nestedStale = false, nestedBook = false;
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString&, bool) { if (!std::exchange(nestedStale, true)) books.onDisconnected(); });
+    QObject::connect(&books, &OrderBookReplicaManager::liveOrderBookUpdated, &books,
+        [&](const QString&, const std::vector<BookDelta>&) { if (!std::exchange(nestedBook, true)) books.onDisconnected(); });
+    books.onDisconnected();
+    std::sort(staleChanges.begin(), staleChanges.end());
+    std::sort(updates.begin(), updates.end());
+    EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"A-USD", false}, {"B-USD", false}, {"C-USD", false}}));
+    EXPECT_EQ(updates, (std::vector<std::pair<QString, size_t>>{{"D-USD", 0}, {"E-USD", 0}, {"F-USD", 0}}));
+}
+
+TEST_F(OrderBookReplicaManagerTest, NoStaleOrErrorForABookReleasedFromItsHealthChange) {
+    const auto due = makeAllDue({"A-USD", "B-USD", "C-USD"});
+    QStringList released;
+    QObject::connect(&health, &MarketHealth::changed, &books, [&] {
+        for (const auto* symbol : {"A-USD", "B-USD", "C-USD"}) {
+            // The announced one is the only one whose health already says stale.
+            if (released.isEmpty() && health.snapshot(symbol).state == MarketHealth::State::Stale) {
+                released.push_back(symbol);
+                books.unsubscribe(symbol);
+            }
+        }
+    });
+    books.processBookSnapshotDeadlines(due);
+    ASSERT_EQ(released.size(), 1);
+    EXPECT_FALSE(staleChanges.empty());
+    for (const auto& [symbol, stale] : staleChanges)
+        if (symbol == released.front()) EXPECT_FALSE(stale);
+    EXPECT_FALSE(errors.contains("Order book snapshot stale: " + released.front()));
+    EXPECT_EQ(std::count_if(staleChanges.begin(), staleChanges.end(), [](const auto& c) { return c.second; }), 2);
+    EXPECT_EQ(errors.size(), 2); // The other two are still announced.
+    EXPECT_TRUE(fallbackTimerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, NoStaleOrErrorForOtherBooksReleasedDuringTheFirstOne) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    const auto due = makeAllDue(symbols);
+    QString first;
+    QObject::connect(&health, &MarketHealth::changed, &books, [&] {
+        if (!first.isEmpty()) return;
+        for (const auto& symbol : symbols)
+            if (health.snapshot(symbol).state == MarketHealth::State::Stale) first = symbol;
+        for (const auto& symbol : symbols)
+            if (!first.isEmpty() && symbol != first) books.unsubscribe(symbol);
+    });
+    books.processBookSnapshotDeadlines(due);
+    ASSERT_FALSE(first.isEmpty());
+    EXPECT_EQ(std::count_if(staleChanges.begin(), staleChanges.end(), [](const auto& c) { return c.second; }), 1);
+    EXPECT_TRUE(std::count(staleChanges.begin(), staleChanges.end(), std::pair{first, true}));
+    EXPECT_EQ(errors, (QStringList{"Order book snapshot stale: " + first}));
+}
+
+TEST_F(OrderBookReplicaManagerTest, NoStaleOrErrorForABookResubscribedFromItsHealthChange) {
+    const auto due = makeAllDue({"BTC-USD"});
+    const auto before = generation();
+    bool done = false;
+    QObject::connect(&health, &MarketHealth::changed, &books, [&] {
+        if (health.snapshot("BTC-USD").state != MarketHealth::State::Stale || std::exchange(done, true)) return;
+        books.subscribe("BTC-USD");
+    });
+    books.processBookSnapshotDeadlines(due);
+    ASSERT_TRUE(done);
+    EXPECT_EQ(generation(), before + 1);
+    EXPECT_FALSE(books.isBookSnapshotStale("BTC-USD"));
+    EXPECT_EQ(std::count(staleChanges.begin(), staleChanges.end(), std::pair<QString, bool>{"BTC-USD", true}), 0);
+    EXPECT_TRUE(errors.empty());
+    ASSERT_EQ(pendingCount(), 1u);
+    EXPECT_FALSE(pending().retried); // The new request has its full course ahead.
+    EXPECT_TRUE(timerActive());
+    snapshot();
+    EXPECT_FALSE(book().isEmpty());
+}
+
+TEST_F(OrderBookReplicaManagerTest, NoErrorForABookReleasedFromItsStaleChange) {
+    const auto due = makeAllDue({"BTC-USD"});
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString& symbol, bool stale) { if (stale) books.unsubscribe(symbol); });
+    books.processBookSnapshotDeadlines(due);
+    EXPECT_EQ(staleChanges, (std::vector<std::pair<QString, bool>>{{"BTC-USD", true}, {"BTC-USD", false}}));
+    EXPECT_TRUE(errors.empty());
+    EXPECT_FALSE(timerActive());
+    EXPECT_FALSE(fallbackTimerActive());
+}
+
+TEST_F(OrderBookReplicaManagerTest, DisconnectDoesNotClearABookThatWentStaleAgain) {
+    const QStringList symbols{"A-USD", "B-USD"};
+    makeAllStale(symbols);
+    staleChanges.clear();
+    QString again;
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString& announced, bool) {
+            if (!again.isEmpty()) return;
+            again = announced == symbols[0] ? symbols[1] : symbols[0];
+            makeAllStale({again});
+        });
+    books.onDisconnected();
+    EXPECT_TRUE(books.isBookSnapshotStale(again));
+    ASSERT_FALSE(staleChanges.empty());
+    EXPECT_EQ(staleChanges.back(), (std::pair{again, true}));
+}
+
+TEST_F(OrderBookReplicaManagerTest, NoStaleHealthForOtherBooksResubscribedDuringTheFirstOne) {
+    const QStringList symbols{"A-USD", "B-USD", "C-USD"};
+    const auto due = makeAllDue(symbols);
+    QString first;
+    QObject::connect(&health, &MarketHealth::changed, &books, [&] {
+        if (!first.isEmpty()) return;
+        for (const auto& symbol : symbols)
+            if (health.snapshot(symbol).state == MarketHealth::State::Stale) first = symbol;
+        for (const auto& symbol : symbols)
+            if (!first.isEmpty() && symbol != first) books.subscribe(symbol);
+    });
+    books.processBookSnapshotDeadlines(due);
+    ASSERT_FALSE(first.isEmpty());
+    for (const auto& symbol : symbols) {
+        health.subscriptionAcknowledged(symbol);
+        EXPECT_EQ(health.snapshot(symbol).state, symbol == first ? MarketHealth::State::Stale
+                                                                 : MarketHealth::State::WaitingForBook);
+    }
+}
+
+TEST_F(OrderBookReplicaManagerTest, StaleBooksAfterAReleasedOneAreStillAnnounced) {
+    QStringList symbols;
+    for (int i = 0; i < 8; ++i) symbols.push_back(QString("S%1-USD").arg(i));
+    const auto due = makeAllDue(symbols);
+    QStringList released;
+    QObject::connect(&books, &OrderBookReplicaManager::bookSnapshotStaleChanged, &books,
+        [&](const QString& announced, bool) {
+            if (!released.isEmpty()) return;
+            for (const auto& symbol : symbols)
+                if (symbol != announced && released.size() < 4) released.push_back(symbol);
+            for (const auto& symbol : released) books.unsubscribe(symbol);
+        });
+    books.processBookSnapshotDeadlines(due);
+    for (const auto& symbol : symbols) {
+        EXPECT_EQ(errors.contains("Order book snapshot stale: " + symbol), !released.contains(symbol)) << qPrintable(symbol);
+        EXPECT_EQ(std::count(staleChanges.begin(), staleChanges.end(), std::pair{symbol, true}), !released.contains(symbol));
     }
 }

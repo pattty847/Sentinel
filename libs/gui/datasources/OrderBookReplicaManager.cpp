@@ -85,8 +85,9 @@ void OrderBookReplicaManager::onConnected() {
 void OrderBookReplicaManager::onDisconnected() {
     m_bookSnapshotTimer.stop();
     m_staleFallbackTimer.stop();
+    std::vector<QString> wereStale, withdrawn;
     for (const auto& [symbol, pending] : m_pendingBookSnapshots) {
-        if (pending.stale) emit bookSnapshotStaleChanged(QString::fromStdString(symbol), false);
+        if (pending.stale) wereStale.push_back(QString::fromStdString(symbol));
     }
     m_pendingBookSnapshots.clear();
     m_lastSnapshotRequestMs.clear();
@@ -95,8 +96,17 @@ void OrderBookReplicaManager::onDisconnected() {
         if (!book) continue;
         const bool held = book->getTickSize() > 0;
         book->clear();
-        // Consumers withdraw cached rows and top (an empty update is no receive).
-        if (held) emit liveOrderBookUpdated(QString::fromStdString(symbol), {});
+        if (held) withdrawn.push_back(QString::fromStdString(symbol));
+    }
+    // Signals last: a receiver may release or resubscribe any symbol from inside them.
+    for (const auto& symbol : wereStale) {
+        if (!isBookSnapshotStale(symbol)) emit bookSnapshotStaleChanged(symbol, false);
+    }
+    for (const auto& symbol : withdrawn) {
+        // Consumers withdraw cached rows and top (an empty update is no receive). A release
+        // has withdrawn them itself, and a newer snapshot has replaced them.
+        const auto it = m_replicaBooks.find(symbol.toStdString());
+        if (it != m_replicaBooks.end() && it->second->getTickSize() <= 0) emit liveOrderBookUpdated(symbol, {});
     }
 }
 
@@ -199,9 +209,11 @@ void OrderBookReplicaManager::processBookSnapshotDeadlines(qint64 nowMs) {
         m_client.subscribe(symbol);
     }
     for (const auto& symbol : staleSymbols) {
+        // A receiver of any of these may release, resubscribe or recover this or a later symbol.
+        if (!isBookSnapshotStale(symbol)) continue;
         m_marketHealth.bookStale(symbol);
-        emit bookSnapshotStaleChanged(symbol, true);
-        emit errorOccurred(QString("Order book snapshot stale: %1").arg(symbol));
+        if (isBookSnapshotStale(symbol)) emit bookSnapshotStaleChanged(symbol, true);
+        if (isBookSnapshotStale(symbol)) emit errorOccurred(QString("Order book snapshot stale: %1").arg(symbol));
     }
     scheduleBookSnapshotDeadline(nowMs);
     scheduleStaleFallback(nowMs);
