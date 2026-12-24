@@ -1,5 +1,6 @@
 #include "mainwindow/DockFloatActions.hpp"
 #include "config/AgentHostMode.hpp"
+#include "HostSettingsGuard.hpp"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -110,6 +111,7 @@ TEST(DockFloatActions, TabTargetAndViewActionFloatOnlyChosenDockAndDockBack) {
 }
 
 TEST(DockFloatActions, HostedFloatDoesNotWriteVisibilityProfile) {
+    HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     QString error;
@@ -125,7 +127,6 @@ TEST(DockFloatActions, HostedFloatDoesNotWriteVisibilityProfile) {
     QFile file(profile);
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
     EXPECT_EQ(file.readAll(), expected);
-    AgentHostMode::resetForTests();
 }
 
 TEST(DockFloatActions, ViewActionShowsClosedDockWhenFloatingAndDocking) {
@@ -149,11 +150,29 @@ TEST(DockFloatActions, ViewActionShowsClosedDockWhenFloatingAndDocking) {
     EXPECT_TRUE(w.paper.isVisible());
     EXPECT_EQ(w.main.dockWidgetArea(&w.paper), Qt::RightDockWidgetArea);
 }
+
+// Every test must leave QSettings on main's temporary INI files. A bare AgentHostMode::resetForTests()
+// leaves it on the owner's preferences plist: use HostSettingsGuard.
+struct SettingsStayTemporary : testing::EmptyTestEventListener {
+    const QString dir;
+    explicit SettingsStayTemporary(const QString& path) : dir(path) {}
+    void OnTestEnd(const testing::TestInfo&) override {
+        EXPECT_EQ(QSettings::defaultFormat(), QSettings::IniFormat);
+        EXPECT_EQ(HostSettingsGuard::iniDir(QSettings::UserScope), dir);
+        EXPECT_EQ(HostSettingsGuard::iniDir(QSettings::SystemScope), dir);
+    }
+};
 } // namespace
 
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    QTemporaryDir settings; // never the owner's settings
+    if (!settings.isValid()) return 1;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
     testing::InitGoogleTest(&argc, argv);
+    testing::UnitTest::GetInstance()->listeners().Append(new SettingsStayTemporary(settings.path()));
     return RUN_ALL_TESTS();
 }
