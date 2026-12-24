@@ -154,6 +154,16 @@ shows BTC-USD candles of 100, 250 or 1000 executions from one pinned local file.
 `--event-replay-from <epoch ms>` and `--event-replay-speed <0.1..1000>` set the replay clock.
 No live tick candles exist and no rank origin is chosen: the launch supplies it.
 
+**Tools → Open Offline BTC Tick Replay…** opens the same thing without a terminal, for one
+approved recording only (`approvedBtcReplay`): Coinbase BTC-USD, 17-18 December 2026, by SHA-256
+and an experimental origin, from 18 December 14:00 UTC at 20x. `OfflineReplayLauncher`
+(`mainwindow/OfflineReplay`) asks for the file, checks it on its own thread with
+`ExecutionTape::load`, and starts this executable detached as `--offline-btc-replay <file>`. That
+process checks the file again, keeps settings and caches in a private temporary directory that it
+removes on exit, and opens neither a server connection nor the Agent API. It logs as
+`sentinel-replay-*.log`. A replay window has no feed state or book age in its status bar and
+no menu item for another replay.
+
 1. `ExecutionTape` decodes the file and accepts it only if the decoded bytes match the pinned
    SHA-256 and an unbroken run of ids and ranks reaches the pinned id at its pinned rank. The
    first missing id ends the run. It keeps 24 bytes per execution, at most four million.

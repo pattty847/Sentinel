@@ -105,6 +105,9 @@ void MenuBuilder::buildToolsMenu(const Callbacks& callbacks) {
         }
     });
 
+    if (callbacks.openOfflineReplay)
+        QObject::connect(m_toolsMenu->addAction(QStringLiteral("Open Offline &BTC Tick Replay…")), &QAction::triggered,
+                         callbacks.openOfflineReplay);
 
     auto& help = TooltipHelp::instance();
     auto* helpAction = m_toolsMenu->addAction("Show explanatory tooltips");

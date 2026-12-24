@@ -47,6 +47,7 @@ class QmlSceneController;
 class LayoutOrchestrator;
 class MenuBuilder;
 class ShortcutBinder;
+class OfflineReplayLauncher;
 class DockVisibilityController;
 class QDoubleSpinBox;
 namespace heatmap { class HeatmapDataService; }
@@ -155,6 +156,7 @@ private:
     std::unique_ptr<DockVisibilityController> m_dockVisibility;
     std::unique_ptr<MenuBuilder> m_menuBuilder;
     std::unique_ptr<ShortcutBinder> m_shortcutBinder;
+    std::unique_ptr<OfflineReplayLauncher> m_offlineReplay; // null in a replay window
     std::unique_ptr<AgentApiFacade> m_agentApi;
     QPointer<class FontSettingsDialog> m_fontDialog;
     QPointer<HeatmapSettingsDialog> m_heatmapSettingsDialog;

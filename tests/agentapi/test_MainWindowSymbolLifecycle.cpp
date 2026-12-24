@@ -63,8 +63,15 @@
 #include "datasources/EquityFeed.hpp"
 #include "chart/shell/CandleBufferSource.hpp"
 #include "widgets/OrderBookDock.hpp"
+#include "widgets/PaperTradingDock.hpp"
+#include "mainwindow/OfflineReplay.hpp"
+#include "../support/ExecutionTapeFile.hpp"
+#include <QFileDialog>
+#include <QLineEdit>
+#include <QMessageBox>
 #include "mainwindow/DockVisibilityController.hpp"
 struct MainWindowSymbolLifecyclePeer {
+    static auto* offlineReplay(MainWindowGPU& w) { return w.m_offlineReplay.get(); }
     static auto* book(MainWindowGPU& w) { return w.m_orderBookDock; }
     static auto* docks(MainWindowGPU& w) { return w.m_dockVisibility.get(); }
     static auto* layouts(MainWindowGPU& w) { return w.m_layoutOrchestrator.get(); }
@@ -761,9 +768,146 @@ TEST_F(MainWindowMenus, ToolsAndLayoutsCarryOnlyWorkingCommands) {
         EXPECT_TRUE(action->isEnabled()) << action->text().toStdString();
         commands << action->text();
     }
-    EXPECT_EQ(commands, QStringList({"Open &SEC Filing Viewer", "Show explanatory tooltips", "Font Settings..."}));
+    EXPECT_EQ(commands, QStringList({"Open &SEC Filing Viewer", "Open Offline &BTC Tick Replay…", "Show explanatory tooltips", "Font Settings..."}));
     ASSERT_FALSE(layouts->actions().isEmpty());
     EXPECT_FALSE(layouts->actions().last()->isSeparator());
+}
+
+// Tools > Open Offline BTC Tick Replay, driven through its menu action and its real dialogs. A
+// small synthetic file stands in for the recording; the process start is recorded, not made.
+class OfflineReplayMenu : public IsolatedMainWindowSettings {
+protected:
+    QTemporaryDir dir;
+    std::unique_ptr<MainWindowGPU> window;
+    std::vector<std::pair<QString, QStringList>> started;
+    bool canStart = true;
+    QString good, wrong, message;
+
+    void SetUp() override {
+        IsolatedMainWindowSettings::SetUp();
+        const auto bytes = tapefile::encode(tapefile::dense(500));
+        auto changed = bytes;
+        changed[changed.size() - 16] = char(changed[changed.size() - 16] ^ 1); // one size, one unit off
+        good = dir.filePath("input.bin");
+        wrong = dir.filePath("other.bin");
+        ASSERT_TRUE(tapefile::write(good, bytes) && tapefile::write(wrong, changed));
+        window = std::make_unique<MainWindowGPU>();
+        auto* replay = MainWindowSymbolLifecyclePeer::offlineReplay(*window);
+        ASSERT_TRUE(replay);
+        EXPECT_EQ(replay->recording.sha256, approvedBtcReplay({}).identity.sha256);
+        replay->recording = tapefile::identity(bytes);
+        replay->start = [this](const QString& program, const QStringList& arguments) {
+            started.emplace_back(program, arguments);
+            return canStart;
+        };
+    }
+    static QAction* action(MainWindowGPU& w) {
+        for (auto* menu : w.menuBar()->actions())
+            for (auto* item : menu->menu()->actions())
+                if (item->text().contains("Offline &BTC")) return item;
+        return nullptr;
+    }
+    // Empty: cancel. Returns when the request is over, with any error box read and closed.
+    void choose(const QString& path, bool removeAfterwards = false) {
+        message.clear();
+        bool asked = false;
+        QElapsedTimer hang;
+        hang.start();
+        QTimer hand;
+        QObject::connect(&hand, &QTimer::timeout, &hand, [&] {
+            auto* modal = QApplication::activeModalWidget();
+            if (auto* dialog = qobject_cast<QFileDialog*>(modal); dialog && dialog->isVisible()) {
+                asked = true;
+                EXPECT_TRUE(dialog->windowTitle().contains("BTC-USD, 17-18 Dec 2026"));
+                if (hang.elapsed() > 10'000) ADD_FAILURE() << "the dialog took no file";
+                if (path.isEmpty() || hang.elapsed() > 10'000) return dialog->reject();
+                dialog->findChild<QLineEdit*>("fileNameEdit")->setText(path);
+                QMetaObject::invokeMethod(dialog, "accept");
+                if (dialog->isVisible()) return; // it may still be reading the directory
+                if (removeAfterwards) QFile::remove(path);
+            } else if (auto* box = qobject_cast<QMessageBox*>(modal)) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        hand.start(10);
+        const auto before = started.size();
+        action(*window)->trigger();
+        EXPECT_TRUE(asked);
+        EXPECT_TRUE(QTest::qWaitFor([&] {
+            return started.size() > before || !message.isEmpty() || notice().contains("cancelled");
+        }, 30'000));
+        QCoreApplication::processEvents();
+    }
+    QString notice() const { return window->statusBar()->currentMessage(); }
+};
+
+TEST_F(OfflineReplayMenu, TheApprovedFileStartsThisProgramAsAReplay) {
+    choose(good);
+    ASSERT_EQ(started.size(), 1u) << message.toStdString();
+    EXPECT_EQ(started[0].first, QCoreApplication::applicationFilePath());
+    EXPECT_EQ(started[0].second, QStringList({"--offline-btc-replay", good}));
+    EXPECT_TRUE(message.isEmpty());
+    EXPECT_TRUE(notice().contains("own window"));
+    // The live window goes on as it was.
+    EXPECT_EQ(MainWindowSymbolLifecyclePeer::state(*window).meta.symbol, "BTC-USD");
+    EXPECT_FALSE(AgentHostMode::active());
+    choose(good);
+    EXPECT_EQ(started.size(), 2u) << "it can be opened again";
+}
+
+TEST_F(OfflineReplayMenu, CancelMissingAndWrongFilesStartNothingAndSayWhy) {
+    choose({});
+    EXPECT_TRUE(notice().contains("cancelled")) << notice().toStdString();
+    EXPECT_TRUE(message.isEmpty()) << "cancelling is not an error";
+    choose(wrong);
+    EXPECT_TRUE(message.contains("not the approved recording")) << message.toStdString();
+    EXPECT_TRUE(message.contains("SHA-256") && message.contains("17-18 December 2026") && message.contains("other.bin"));
+    const QString text = dir.filePath("notes.bin");
+    ASSERT_TRUE(tapefile::write(text, "not a recording at all, just some text that is long enough"));
+    choose(text);
+    EXPECT_TRUE(message.contains("not the approved recording")) << message.toStdString();
+    const QString gone = dir.filePath("gone.bin");
+    ASSERT_TRUE(QFile::copy(good, gone));
+    choose(gone, true);
+    EXPECT_TRUE(message.contains("Cannot read this file")) << message.toStdString();
+    EXPECT_TRUE(started.empty());
+    canStart = false;
+    choose(good);
+    EXPECT_EQ(started.size(), 1u);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !message.isEmpty() || !QApplication::activeModalWidget(); }));
+    EXPECT_TRUE(message.contains("could not be started")) << message.toStdString();
+    EXPECT_TRUE(notice().contains("not opened"));
+}
+
+TEST_F(OfflineReplayMenu, AReplayWindowNamesItselfAndOffersNoReplay) {
+    ASSERT_TRUE(action(*window));
+    EXPECT_FALSE(window->windowTitle().contains("Offline"));
+    window.reset();
+    EventReplayOptions options;
+    options.path = good;
+    options.identity = tapefile::identity(tapefile::encode(tapefile::dense(500)));
+    window = std::make_unique<MainWindowGPU>(nullptr, 4800, makeEventReplayFeed(options));
+    window->show();
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(action(*window));
+    EXPECT_FALSE(MainWindowSymbolLifecyclePeer::offlineReplay(*window));
+    EXPECT_TRUE(window->windowTitle().startsWith("Offline BTC replay"));
+    auto* bar = window->findChild<StatusBar*>();
+    ASSERT_TRUE(bar && bar->isVisible());
+    const auto label = [&](const char* name) { return bar->findChild<QLabel*>(name); };
+    EXPECT_EQ(label("marketSymbol")->text(), "BTC-USD");
+    EXPECT_EQ(label("marketState")->text(), "Offline BTC replay");
+    EXPECT_FALSE(label("marketBookAge")->isVisible());
+    EXPECT_EQ(label("marketMessage")->text(), "No server connection");
+    // The docks that repeat feed state do not claim one is on its way.
+    auto* paper = window->findChild<PaperTradingDock*>();
+    ASSERT_TRUE(paper);
+    paper->show();
+    paper->raise();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(paper->findChild<QLabel*>("paperMarketHealth")->text(), "Unavailable");
+    EXPECT_FALSE(MainWindowSymbolLifecyclePeer::book(*window)->toggleViewAction()->isEnabled());
 }
 
 void connected(MainWindowGPU& window) {

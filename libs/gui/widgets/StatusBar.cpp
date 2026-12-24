@@ -57,6 +57,13 @@ void StatusBar::refreshMessage() {
     m_messageLabel->setText(message);
     m_messageLabel->setToolTip(message);
 }
+void StatusBar::setOffline(const QString& symbol, const QString& state) {
+    m_offline = true;
+    setMarketHealth(nullptr);
+    m_symbolLabel->setText(symbol);
+    m_stateLabel->setText(state);
+    m_ageLabel->hide();
+}
 void StatusBar::setMarketHealth(MarketHealth* health) {
     if (m_health) disconnect(m_health, nullptr, this, nullptr);
     m_health = health;
@@ -69,7 +76,7 @@ void StatusBar::setMarketHealth(MarketHealth* health) {
     if (isVisible()) refresh();
 }
 void StatusBar::refresh() {
-    if (!isVisible() || window()->isMinimized()) return;
+    if (m_offline || !isVisible() || window()->isMinimized()) return;
     if (!m_health) {
         m_symbolLabel->setText("No symbol");
         m_stateLabel->setText("Unavailable");

@@ -49,6 +49,7 @@ public:
         std::function<void()> resetLayout;
         std::function<void()> openSecFilingViewer;
         std::function<void()> openFontSettings;
+        std::function<void()> openOfflineReplay; // unset: no such menu item (a replay window)
         std::function<void()> toggleSidePanel;
     };
 

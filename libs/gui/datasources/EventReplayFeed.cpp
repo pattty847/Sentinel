@@ -105,6 +105,12 @@ bool setPath(EventReplayOptions& out, const QString& value) {
 }
 } // namespace
 
+EventReplayOptions approvedBtcReplay(const QString& path) {
+    return {path,
+            {QByteArray::fromHex("dfa1a683f660caaaaadc56e1b77df4879b8e46b5bd256096d6461c588c571367"), 1'191'892'826, 10'000'037},
+            1'797'602'400'000, 20, true};
+}
+
 std::optional<EventReplayOptions> parseEventReplay(const QStringList& arguments, QString* error) {
     struct Option { const char* name; bool (*set)(EventReplayOptions&, const QString&); bool required; };
     static constexpr Option options[] = {{"--event-replay", setPath, true},
@@ -114,11 +120,18 @@ std::optional<EventReplayOptions> parseEventReplay(const QStringList& arguments,
                                          {"--event-replay-speed", setSpeed, false}};
     const bool requested = std::any_of(arguments.begin(), arguments.end(),
                                        [](const QString& a) { return a.startsWith("--event-replay"); });
-    if (!requested) return std::nullopt;
+    const auto approved = arguments.count(kOfflineBtcReplayFlag);
+    if (!requested && approved == 0) return std::nullopt;
     const auto fail = [error](const QString& why) {
         if (error) *error = why;
         return std::nullopt;
     };
+    if (approved > 0) {
+        const QString path = arguments.value(arguments.indexOf(kOfflineBtcReplayFlag) + 1);
+        if (requested || approved != 1 || path.isEmpty() || path.startsWith("--"))
+            return fail(kOfflineBtcReplayFlag + " takes one file and no --event-replay option");
+        return approvedBtcReplay(path);
+    }
     EventReplayOptions out;
     qsizetype known = 0;
     for (const auto& option : options) {

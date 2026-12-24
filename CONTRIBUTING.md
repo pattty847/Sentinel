@@ -138,6 +138,7 @@ Every run of `sentinel-gui` and `sentinel-server` writes its own log file. Read 
 
 Where:
 - macOS: `~/Library/Logs/Sentinel/sentinel-gui-latest.log`, `~/Library/Logs/Sentinel/sentinel-server-latest.log` (symlinks to the newest run)
+- A replay opened from the Tools menu logs as `sentinel-replay`, so the live window's log stays the latest `sentinel-gui` one
 - Older runs: `<app>-YYYYMMDD-HHMMSS-<pid>.log` in the same dir (last 20 kept, `SENTINEL_LOG_KEEP`)
 - Windows/Linux: `<GenericDataLocation>/Sentinel/logs`. `SENTINEL_LOG_DIR` overrides. stderr prints `[sentinel] log file: <path>` at startup.
 

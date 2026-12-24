@@ -363,7 +363,7 @@ TEST_F(ReplayChart, TheCrosshairReadsTheCandlesExchangeTimeAndNothingWhereThereI
 TEST_F(ReplayChart, OnlyTheReplayInstrumentIsServedAndNoConnectionIsOpened) {
     ASSERT_NO_FATAL_FAILURE(open(0.1));
     if (!ready) return;
-    EXPECT_EQ(window->statusBar()->currentMessage(), "Offline replay: no server connection");
+    EXPECT_EQ(window->statusBar()->currentMessage(), "No server connection");
     for (const char* other : {"ETH-USD", "BTC-USD", "AAPL"}) {
         header->submitSearch(other);
         settle();
