@@ -102,14 +102,11 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
 void LivePlacement::seedGpuViewport(double bestBid, double bestAsk) {
   if (!shouldSeed(bestBid, bestAsk)) return;
   const bool timeValid = controller_.viewPtr()->isTimeWindowValid();
-  const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
   qint64 start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   if (!timeValid) {
     const int64_t span = gpuInitialSpanMs(environment_.surface().widthLogical);
-    const int64_t liveEnd = tf >= LiveEdge::kMinuteMs ? liveEndCeil(clock_(), tf) : initialLiveEndMs();
     controller_.flags().pristine = true;
-    end = liveEnd +
-          std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(span) * kAutoScrollPaddingFrac));
+    end = clockViewEndMs(span);
     start = end - span;
   }
   const int pct = controller_.initialViewSettings().pricePct;
@@ -133,6 +130,25 @@ void LivePlacement::seedGpuViewport(double bestBid, double bestAsk) {
 
 void LivePlacement::returnGpuToLive() {
   placeAtLive(false);
+}
+
+int64_t LivePlacement::clockViewEndMs(int64_t span) const {
+  const int64_t tf = std::max<int64_t>(1, controller_.session().timeframeMs);
+  const int64_t liveEnd = tf >= LiveEdge::kMinuteMs ? liveEndCeil(clock_(), tf) : initialLiveEndMs();
+  return liveEnd + std::max<int64_t>(tf, static_cast<int64_t>(static_cast<double>(span) * kAutoScrollPaddingFrac));
+}
+
+void LivePlacement::placeAtClock() {
+  auto* view = controller_.viewPtr();
+  if (!environment_.attached() || !view || !view->isTimeWindowValid()) return; // the first seed places it
+  const int64_t span = view->getVisibleTimeEnd() - view->getVisibleTimeStart();
+  const int64_t end = clockViewEndMs(span);
+  sLog_Render("GPU heatmap placed at the clock: symbol=" << controller_.session().symbol << " time=[" << end - span
+              << ".." << end << "]");
+  view->setRasterAnchor(1.0, view->rasterAnchor().fracY); // the live edge
+  controller_.setGpuViewportSelf(end - span, end, view->getMinPrice(), view->getMaxPrice());
+  controller_.syncGpuView();
+  emit liveRenderTick();
 }
 
 void LivePlacement::placeAtLive(bool automatic) {

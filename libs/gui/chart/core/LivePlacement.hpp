@@ -54,6 +54,10 @@ public:
     void followGpuLiveTo(int64_t openEnd);
     void seedGpuViewport(double bestBid, double bestAsk);
     void returnGpuToLive();
+    // A pair opened from a candles-only chart: that chart's window (calendar bars, execution
+    // positions) places nothing on the pair's axis, and the pair's own live edge may not be
+    // known yet. The clock places it, as it does a first seed; span and follow-live stay.
+    void placeAtClock();
     void bootstrapGpuTimeView();
     qint64 gpuInitialSpanMs(double widthPx) const;
     void enableAutoScroll(bool enabled);
@@ -77,6 +81,7 @@ signals:
     void lineMayMove();
 private:
     int64_t initialLiveEndMs() const;
+    int64_t clockViewEndMs(int64_t span) const;
     bool acceptTradeTime(int64_t timeMs);
     bool tradeTimeAllowed(int64_t timeMs) const;
     void followTrade(int64_t previousTradeMs);
