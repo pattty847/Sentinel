@@ -2,6 +2,7 @@
 #include "mainwindow/GuiApiServer.h"
 #include "config/AgentHostMode.hpp"
 #include "widgets/LayoutManager.hpp"
+#include "../render/HostSettingsGuard.hpp"
 
 #include <QApplication>
 #include <QDockWidget>
@@ -72,7 +73,7 @@ struct Window {
 
 TEST(AgentApiDocks, RouteListsAndFocusesARealDockWindow) {
     QTemporaryDir settingsDir;
-    const auto previousFormat = QSettings::defaultFormat();
+    HostSettingsGuard restoreSettings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.path());
@@ -108,7 +109,6 @@ TEST(AgentApiDocks, RouteListsAndFocusesARealDockWindow) {
     const auto unknown = request(server.port(), "POST", R"({"focus":"missing"})");
     EXPECT_TRUE(unknown.startsWith("HTTP/1.1 422"));
     EXPECT_TRUE(unknown.contains("orderBook"));
-    QSettings::setDefaultFormat(previousFormat);
 }
 
 TEST(AgentApiSchema, ServedInTheEnvelopeWithoutTouchingTheChart) {
@@ -145,8 +145,9 @@ TEST(AgentApiDocks, HostedDockProfileRestoresWithoutSharingOtherSettings) {
     ASSERT_TRUE(dir.isValid());
     const QString profile = dir.path() + "/profile/docks.ini";
     QString error;
-    ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/first", {}, &error, profile)) << qPrintable(error);
     {
+        HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
+        ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/first", {}, &error, profile)) << qPrintable(error);
         Window first;
         first.docks.apply({}, "heatmap", AgentHostMode::dockChangesPersist(false));
         QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
@@ -154,9 +155,9 @@ TEST(AgentApiDocks, HostedDockProfileRestoresWithoutSharingOtherSettings) {
         settings.sync();
         EXPECT_FALSE(settings.contains("agentApi/docks/visible"));
     }
-    AgentHostMode::resetForTests();
-    ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/second", {}, &error, profile)) << qPrintable(error);
     {
+        HostSettingsGuard hostSettings;
+        ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/second", {}, &error, profile)) << qPrintable(error);
         Window next;
         next.docks.restore();
         const auto visible = next.docks.snapshot();
@@ -166,13 +167,12 @@ TEST(AgentApiDocks, HostedDockProfileRestoresWithoutSharingOtherSettings) {
         QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
         EXPECT_FALSE(settings.contains("heatmap/changed"));
     }
-    AgentHostMode::resetForTests();
 }
 
 TEST(AgentApiDocks, SavedLayoutWithRetiredDocksKeepsSurvivingDocks) {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
-    const auto previousFormat = QSettings::defaultFormat();
+    HostSettingsGuard restoreSettings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.path());
@@ -248,7 +248,6 @@ TEST(AgentApiDocks, SavedLayoutWithRetiredDocksKeepsSurvivingDocks) {
     EXPECT_FALSE(nextSession.restoreDockWidget(&retiredScreenerProbe)); // no saved Screener placeholder
     EXPECT_TRUE(LayoutManager::restoreLayout(&current, "old"));
     EXPECT_EQ(current.dockWidgetArea(&watchlist), Qt::RightDockWidgetArea);
-    QSettings::setDefaultFormat(previousFormat);
 }
 
 TEST(AgentApiDocks, DockScreenshotGrabsWidgetAndReportsHiddenDock) {
@@ -287,23 +286,25 @@ TEST(AgentApiDocks, DockScreenshotGrabsWidgetAndReportsHiddenDock) {
     EXPECT_TRUE(hidden.startsWith("HTTP/1.1 500")) << hidden.toStdString();
     EXPECT_EQ(responseError(hidden).value("message"), "orderBook_not_visible");
     EXPECT_FALSE(QFile::exists(dir.path() + "/hidden.png"));
-    QString hostError;
-    ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/host", {}, &hostError)) << qPrintable(hostError);
-    const auto refusedMain = requestPath(server.port(), "GET", "/api/v1/screenshot?name=screen&target=main");
-    EXPECT_TRUE(refusedMain.startsWith("HTTP/1.1 403")) << refusedMain.toStdString();
     QEventLoop nextShot;
-    QTimer::singleShot(1100, &nextShot, &QEventLoop::quit);
-    nextShot.exec();
-    const auto wholeWindow = requestPath(server.port(), "GET", "/api/v1/screenshot?name=window&target=window");
-    EXPECT_TRUE(wholeWindow.startsWith("HTTP/1.1 200")) << wholeWindow.toStdString();
-    QImage windowImage(dir.path() + "/window.png");
-    EXPECT_FALSE(windowImage.isNull());
-    EXPECT_GE(windowImage.width(), w.main.width());
-    EXPECT_GE(windowImage.height(), w.main.height());
+    {
+        HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
+        QString hostError;
+        ASSERT_TRUE(AgentHostMode::activate(dir.path() + "/host", {}, &hostError)) << qPrintable(hostError);
+        const auto refusedMain = requestPath(server.port(), "GET", "/api/v1/screenshot?name=screen&target=main");
+        EXPECT_TRUE(refusedMain.startsWith("HTTP/1.1 403")) << refusedMain.toStdString();
+        QTimer::singleShot(1100, &nextShot, &QEventLoop::quit);
+        nextShot.exec();
+        const auto wholeWindow = requestPath(server.port(), "GET", "/api/v1/screenshot?name=window&target=window");
+        EXPECT_TRUE(wholeWindow.startsWith("HTTP/1.1 200")) << wholeWindow.toStdString();
+        QImage windowImage(dir.path() + "/window.png");
+        EXPECT_FALSE(windowImage.isNull());
+        EXPECT_GE(windowImage.width(), w.main.width());
+        EXPECT_GE(windowImage.height(), w.main.height());
+    }
     QWidget privateDock(&w.main);
     privateDock.setObjectName("PortfolioDock");
     privateDock.setProperty("privatePortfolio", true);
-    AgentHostMode::resetForTests();
     QTimer::singleShot(1100, &nextShot, &QEventLoop::quit);
     nextShot.exec();
     const auto denied = requestPath(server.port(), "GET", "/api/v1/screenshot?name=private&target=window");
@@ -395,7 +396,7 @@ TEST(AgentApiSymbol, OperationWaitsForActivationAndReportsRefusalOrTimeout) {
 TEST(AgentApiDocks, MaskedBookHonoursExplicitHideFocusAndPersistence) {
     QTemporaryDir settingsDir;
     ASSERT_TRUE(settingsDir.isValid());
-    const auto previousFormat = QSettings::defaultFormat();
+    HostSettingsGuard restoreSettings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settingsDir.path());
@@ -429,12 +430,11 @@ TEST(AgentApiDocks, MaskedBookHonoursExplicitHideFocusAndPersistence) {
     reopened.docks.restore();
     EXPECT_FALSE(reopened.orderBook.isHidden());
     EXPECT_TRUE(reopened.watchlist.isHidden());
-    QSettings::setDefaultFormat(previousFormat);
 }
 
 TEST(AgentApiDocks, OwnerManualToggleAfterApiChangeSurvivesClose) {
     QTemporaryDir dir;
-    const auto previousFormat = QSettings::defaultFormat();
+    HostSettingsGuard restoreSettings;
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
     QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, dir.path());
@@ -450,7 +450,6 @@ TEST(AgentApiDocks, OwnerManualToggleAfterApiChangeSurvivesClose) {
         QSettings settings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal");
         EXPECT_FALSE(settings.contains("agentApi/docks/visible"));
     }
-    QSettings::setDefaultFormat(previousFormat);
 }
 
 TEST(AgentApiDocks, FocusRedocksFloatingTargetAndRaisesTabbedTarget) {
@@ -487,6 +486,7 @@ TEST(AgentApiDocks, FocusRedocksFloatingTargetAndRaisesTabbedTarget) {
 }
 
 TEST(AgentApiDocks, RestoreIgnoresStaleIdsAndMalformedValues) {
+    HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
     QTemporaryDir dir;
     QString error;
     const QString profile = dir.path() + "/profile/docks.ini";
@@ -516,13 +516,30 @@ TEST(AgentApiDocks, RestoreIgnoresStaleIdsAndMalformedValues) {
     EXPECT_TRUE(afterStaleOnly.value("heatmap").toBool());
     EXPECT_TRUE(afterStaleOnly.value("orderBook").toBool());
     EXPECT_TRUE(afterStaleOnly.value("watchlist").toBool());
-    AgentHostMode::resetForTests();
 }
+
+// Every test must leave QSettings on main's temporary INI files. A bare AgentHostMode::resetForTests()
+// leaves it on the owner's preferences plist: use HostSettingsGuard.
+struct SettingsStayTemporary : testing::EmptyTestEventListener {
+    const QString dir;
+    explicit SettingsStayTemporary(const QString& path) : dir(path) {}
+    void OnTestEnd(const testing::TestInfo&) override {
+        EXPECT_EQ(QSettings::defaultFormat(), QSettings::IniFormat);
+        EXPECT_EQ(HostSettingsGuard::iniDir(QSettings::UserScope), dir);
+        EXPECT_EQ(HostSettingsGuard::iniDir(QSettings::SystemScope), dir);
+    }
+};
 } // namespace
 
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
+    QTemporaryDir settings; // never the owner's settings
+    if (!settings.isValid()) return 1;
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+    QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, settings.path());
     ::testing::InitGoogleTest(&argc, argv);
+    testing::UnitTest::GetInstance()->listeners().Append(new SettingsStayTemporary(settings.path()));
     return RUN_ALL_TESTS();
 }

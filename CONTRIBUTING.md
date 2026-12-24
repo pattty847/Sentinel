@@ -171,7 +171,7 @@ screenshots) is in [docs/AGENT_API.md](docs/AGENT_API.md).
 - Allowed targets: `window`, `heatmap`, a retained dock ID (`orderBook`, `watchlist`, `stockChart`, `paperTrading`, `sec`, `copenet`, `telemetry`), `statusBar`, `toolbar`, `chartmenu`, `settings[:Tab]`. Show or focus a hidden dock through the dock API first.
 - Never use `target=main`: it captures whatever window covers the GUI, including other apps' private content. If any shot shows something that is not Sentinel, delete it at once and report it. This includes `scripts/dev/cloud-gui.sh`: pass `window` explicitly, because its `shot` defaults to `main`.
 - Never run the GUI binary with `--help` (it starts a full GUI).
-- Do not add a native-format `QSettings("org","app")` to the GUI: use `QSettings(QSettings::defaultFormat(), QSettings::UserScope, "org", "app")` (a test enforces it).
+- Do not add a native-format `QSettings("org","app")` to the GUI or tests: use `QSettings(QSettings::defaultFormat(), QSettings::UserScope, "org", "app")`, or in a test an INI file in a temporary directory (a source test checks both trees).
 - Screenshots fail with `grab_failed` while the Mac screen is locked (`ioreg -n Root -d1 -a | grep -A1 ScreenIsLocked`).
 
 ## Commits
