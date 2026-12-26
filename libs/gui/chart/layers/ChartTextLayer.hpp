@@ -59,6 +59,8 @@ private:
     int candleStyle_ = 0, wickWidth_ = 1;
     double fraction_ = 0.85, maxBody_ = 71, opacity_ = 1;
     std::vector<QRectF> strokes_;
+    void fillQuietBars(int64_t start, int64_t end, int64_t tf);
+    bool needsCandleStrokes(const ChartFrame&) const;
     void prepareStrokes(const ChartFrame&);
     uint64_t candleRefreshCount_ = 0;
     ChartViewController* candleView_ = nullptr;

@@ -67,15 +67,7 @@ void UnifiedGridRenderer::init() {
     chart::bindLadder({*this, m_layers, m_visibility, *getViewState(), m_frames.published,
                        [this](double bid, double ask) { m_view->livePlacement().setLiveBookTop(bid, ask); }});
     connect(this, &UnifiedGridRenderer::rasterChanged, &m_layers.ladderFeed, &chart::BookLadderFeed::onFrameChanged);
-    const auto syncCandles = [this] {
-        if (m_layers.heatmap.gpu)
-            m_layers.text.setLabelCandles(m_layers.heatmap.gpu->settings().showLabels, m_look);
-        update();
-    };
-    connect(&m_look, &chart::ChartLookSettings::candleStyleChanged, this, syncCandles);
-    connect(&m_look, &chart::ChartLookSettings::candleAppearanceChanged, this, syncCandles);
-    syncCandles();
-    m_layers.bindFlowFeeds(*m_view, m_frames.published, m_visibility, m_look.profiles, m_candleSource);
+    m_layers.bindFlowFeeds(*m_view, m_frames.published, m_visibility, m_look, m_candleSource, *this);
     connect(this, &UnifiedGridRenderer::rasterChanged, &m_layers.cvdFeed, [this] { m_layers.onFlowFrameChanged(); });
     m_layers.heatmap.gpu->setSymbol(m_view->session().symbol.toStdString());
     m_layers.heatmap.gpu->setTimeframeMs(m_view->session().timeframeMs);

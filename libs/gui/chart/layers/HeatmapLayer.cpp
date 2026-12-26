@@ -87,16 +87,30 @@ bool HeatmapLayer::labelsChangedSinceDraw() const {
     return gpu && gpu->labelSignature() != m_gpuLabelSignature.load();
 }
 
+bool HeatmapLayer::canLabelBook(const std::optional<OpenBucket>& bucket,
+                                const chart_raster::RasterCamera& cam, double tick) const {
+    if (cam.rowPxF < textRule().minCellHeight() * cam.dpr - 1) return false;
+    return bucket && bucket->confirmed && bucket->inView && bucket->tfMs == gpu->tfMs() &&
+           tileStats_->drawnTickUnits.load() == gpu->tickUnits() && !tileStats_->crossfading.load() &&
+           !tileStats_->holding.load() && tick > 0;
+}
+
+bool HeatmapLayer::combinedMatches(const LabelWindow& window,
+                                   const std::shared_ptr<const heatmap::LabelCells>& history,
+                                   const std::shared_ptr<const heatmap::gpu::NowBook>& book) const {
+    if (!combined_ || history_ != history || book_ != book || bookBucket_ != window.column) return false;
+    const auto& grid = combined_->grid;
+    return grid.tfMs == window.tfMs && grid.tick == window.tick &&
+           (history || (grid.firstBin == window.bottom && grid.rows == window.top - window.bottom));
+}
+
 // Overlay the current immutable publication on a private copy. The worker's
 // history stays intact for matching, rollover and the range/colour calculation.
 std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::withBook(
     const std::shared_ptr<const heatmap::LabelCells>& history, const chart_raster::RasterCamera& cam) {
     const auto bucket = openBucket(cam);
     const double tick = gpu->tickPrice();
-    if (cam.rowPxF < textRule().minCellHeight() * cam.dpr - 1) return history;
-    if (!bucket || !bucket->confirmed || !bucket->inView || bucket->tfMs != gpu->tfMs() ||
-        tileStats_->drawnTickUnits.load() != gpu->tickUnits() || tileStats_->crossfading.load() ||
-        tileStats_->holding.load() || !(tick > 0)) return history;
+    if (!canLabelBook(bucket, cam, tick)) return history;
     const auto book = nowBook.take(); // same copy as prepareFrame, GUI still blocked
     if (!book->available() || book->symbol != gpu->symbol()) return history;
     const auto column = bucket->fromMs / bucket->tfMs;
@@ -109,10 +123,7 @@ std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::withBook(
     const size_t x = history ? size_t(column - history->grid.firstBucket) : 0;
     if (!history) m_gpuLabelColumns.resize(1);
     m_gpuLabelColumns[x] = 1;
-    if (combined_ && history_ == history && book_ == book && bookBucket_ == column &&
-        combined_->grid.tfMs == bucket->tfMs && combined_->grid.tick == tick &&
-        (history || (combined_->grid.firstBin == bottom && combined_->grid.rows == top - bottom)))
-        return combined_;
+    if (combinedMatches({column, bucket->tfMs, tick, bottom, top}, history, book)) return combined_;
 
     auto result = std::make_shared<heatmap::LabelCells>();
     auto& grid = result->grid;
@@ -132,9 +143,19 @@ std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::withBook(
         result->key.asset = book->symbol.substr(0, book->symbol.find('-'));
         result->cells.resize(grid.rows);
     }
-    heatmap::gpu::binNowColumn(*book, tick, grid.firstBin, grid.rows, gpu->displayScale(), sums_, words_);
+    fillBookColumn(*result, x, *book, tick);
+    book_ = book;
+    history_ = history;
+    bookBucket_ = column;
+    return combined_ = result;
+}
+
+void HeatmapLayer::fillBookColumn(heatmap::LabelCells& result, size_t x,
+                                  const heatmap::gpu::NowBook& book, double tick) {
+    const auto& grid = result.grid;
+    heatmap::gpu::binNowColumn(book, tick, grid.firstBin, grid.rows, gpu->displayScale(), sums_, words_);
     for (uint32_t y = 0; y < grid.rows; ++y) {
-        auto& cell = result->cells[size_t(y) * grid.columns + x];
+        auto& cell = result.cells[size_t(y) * grid.columns + x];
         cell = {};
         cell.word = words_[y];
         if (heatmap::tiles::cellState(cell.word) != heatmap::tiles::kCellValid || !(cell.word & 0x7fff)) continue;
@@ -142,10 +163,6 @@ std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::withBook(
         cell.value = std::max(sums_[row][0], sums_[row][1]);
         heatmap::formatLabelCell(cell, (grid.firstBin + row + 0.5) * tick);
     }
-    book_ = book;
-    history_ = history;
-    bookBucket_ = column;
-    return combined_ = result;
 }
 
 void HeatmapLayer::submitLabels(const ChartFrame& snapshot, LayerNodeContext& context, std::span<const QRectF> cards, std::span<const QRectF> candles) {

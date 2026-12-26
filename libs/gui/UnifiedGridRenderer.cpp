@@ -300,8 +300,7 @@ void UnifiedGridRenderer::setHeatmapService(heatmap::HeatmapDataService* service
 void UnifiedGridRenderer::setHeatmapChartSettings(const heatmap::HeatmapChartSettings& settings,
                                                   bool explicitManualTick) {
   if (!m_layers.heatmap.gpu) return;
-  m_layers.heatmap.gpu->setSettings(settings, explicitManualTick);
-  m_layers.text.setLabelCandles(settings.showLabels, m_look);
+  m_layers.setHeatmapSettings(settings, explicitManualTick, m_look);
   m_bubbles.setSettings(settings, [this] { emit candles()->tradeBubbleSettingsChanged(); });
   update();
 }

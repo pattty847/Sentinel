@@ -63,6 +63,14 @@ private:
     QSGOpacityNode* gate_ = nullptr;
     heatmap::gpu::HeatmapTileNode* tile_ = nullptr;
     bool prepared_ = false;
+    struct LabelWindow {
+        int64_t column, tfMs;
+        double tick, bottom, top;
+    };
+    bool canLabelBook(const std::optional<OpenBucket>&, const chart_raster::RasterCamera&, double tick) const;
+    bool combinedMatches(const LabelWindow&, const std::shared_ptr<const heatmap::LabelCells>&,
+                         const std::shared_ptr<const heatmap::gpu::NowBook>&) const;
+    void fillBookColumn(heatmap::LabelCells&, size_t x, const heatmap::gpu::NowBook&, double tick);
     std::shared_ptr<const heatmap::LabelCells> withBook(
         const std::shared_ptr<const heatmap::LabelCells>& history, const chart_raster::RasterCamera& cam);
     std::shared_ptr<const heatmap::LabelCells> history_, combined_;

@@ -12,7 +12,10 @@
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/feeds/ProfileFeed.hpp"
 #include "chart/layers/ChartLayerSet.hpp"
+class QQuickItem;
+namespace heatmap { struct HeatmapChartSettings; }
 namespace chart {
+class ChartLookSettings;
 struct ChartLayers {
     HeatmapLayer heatmap;
     FootprintCellsLayer footprintCells;
@@ -38,14 +41,9 @@ struct ChartLayers {
         ladderFeed.beginGeneration();
         heatmap.nowBook.reset();
     }
-    void bindFlowFeeds(ChartViewController& view, const PublishedFrame& frames, LayerVisibility& visibility, ProfileLookSettings& profileSettings, CandleBufferSource& candles) {
-        heatmap.bindView(view);
-        profileFeed.bind(view);
-        profiles.bind(profileFeed, visibility);
-        flowFeed.bind(view, frames, visibility, footprintCells.presentation());
-        cvdFeed.bind(view, frames, visibility, profileSettings);
-        text.bindCandles(view, candles, visibility);
-    }
+    void bindFlowFeeds(ChartViewController&, const PublishedFrame&, LayerVisibility&, ChartLookSettings&,
+                       CandleBufferSource&, QQuickItem&);
+    void setHeatmapSettings(const heatmap::HeatmapChartSettings&, bool explicitManualTick, const ChartLookSettings&);
     void onFlowFrameChanged() { flowFeed.onFrameChanged(); cvdFeed.onFrameChanged(); profileFeed.onFrameChanged(); }
     ChartLayers() { registerChartLayers(registry, *this); }
 };

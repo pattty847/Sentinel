@@ -133,29 +133,30 @@ void ChartTextLayer::refreshCandles() {
     captureCandles_.clear();
     if (candleSource_->available() && end > start && tf > 0)
         candleSource_->visibleBars(candleView_->session().symbol, tf, start - tf, end, captureCandles_);
-    // Match the overlay's covered interior gaps. No carry into the live tail.
-    if (labelCandles_ && visible_ && synthesizesQuietBars(tf) && captureCandles_.size() > 1 &&
-        (end - start) / tf < 4096) {
-        const auto* coverage = candleSource_->buffer()->coverage(candleView_->session().symbol, tf);
-        if (coverage) {
-            std::vector<CandleBar> filled;
-            for (const auto& bar : captureCandles_) {
-                if (!filled.empty() && filled.back().timeEndMs > start) {
-                    for (auto t = filled.back().timeStartMs + tf; t < bar.timeStartMs; t += tf) {
-                        if (!coverage->covers(t)) continue;
-                        const double price = filled.back().close;
-                        filled.push_back({t, t + tf, price, price, price, price});
-                    }
-                }
-                filled.push_back(bar);
-            }
-            captureCandles_.swap(filled);
-        }
-    }
+    if (visible_ && labelCandles_) fillQuietBars(start, end, tf);
     std::lock_guard lock(candleMutex_);
     pendingCandles_.swap(captureCandles_);
     pendingEnd_ = end;
     candlePending_ = true;
+}
+
+// Match the overlay's covered interior gaps. No carry into the live tail.
+void ChartTextLayer::fillQuietBars(int64_t start, int64_t end, int64_t tf) {
+    if (!synthesizesQuietBars(tf) || captureCandles_.size() < 2 || (end - start) / tf >= 4096) return;
+    const auto* coverage = candleSource_->buffer()->coverage(candleView_->session().symbol, tf);
+    if (!coverage) return;
+    std::vector<CandleBar> filled;
+    for (const auto& bar : captureCandles_) {
+        if (!filled.empty() && filled.back().timeEndMs > start) {
+            for (auto t = filled.back().timeStartMs + tf; t < bar.timeStartMs; t += tf) {
+                if (!coverage->covers(t)) continue;
+                const double price = filled.back().close;
+                filled.push_back({t, t + tf, price, price, price, price});
+            }
+        }
+        filled.push_back(bar);
+    }
+    captureCandles_.swap(filled);
 }
 
 void ChartTextLayer::candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t start, int64_t end) {
@@ -236,21 +237,31 @@ QRectF ChartTextLayer::preparePause(const ChartFrame& frame, LayerNodeContext& c
     return box;
 }
 
+bool ChartTextLayer::needsCandleStrokes(const ChartFrame& frame) const {
+    const auto& m = frame.context.mapping;
+    return visible_ && labelCandles_ && m.valid && frame.drawHeatmap &&
+           !(m.cellW < heatmap_.textRule().minCellHeight() / 2);
+}
+
+static bool visibleStrokeBar(const ChartFrame& frame, const CandleBar& bar) {
+    const auto& m = frame.context.mapping;
+    return drawsCandle(frame.context.raster.tfMs, bar.volume) &&
+           bar.timeStartMs + m.appendMs > m.visibleDataStartMs() && bar.timeStartMs < m.visibleDataEndMs() &&
+           std::isfinite(bar.open) && std::isfinite(bar.close) && std::isfinite(bar.low) && std::isfinite(bar.high);
+}
+
 void ChartTextLayer::prepareStrokes(const ChartFrame& frame) {
     strokes_.clear();
+    if (!needsCandleStrokes(frame)) return;
     const auto& f = frame.context;
     const auto& m = f.mapping;
-    if (!visible_ || !labelCandles_ || !m.valid || !frame.drawHeatmap ||
-        m.cellW < heatmap_.textRule().minCellHeight() / 2) return;
     auto& fp = footprint_.presentation();
     const bool spines = fp.spine(f.raster);
     if (!spines && candleStyle_ == 2) return;
     const auto snap = candle_pixels::axisSnap(f.raster);
     const double dpr = f.surfaceDpr;
     for (const auto& bar : candles_) {
-        if (!drawsCandle(f.raster.tfMs, bar.volume) || bar.timeStartMs + m.appendMs <= m.visibleDataStartMs() ||
-            bar.timeStartMs >= m.visibleDataEndMs() || !std::isfinite(bar.open) || !std::isfinite(bar.close) ||
-            !std::isfinite(bar.low) || !std::isfinite(bar.high)) continue;
+        if (!visibleStrokeBar(frame, bar)) continue;
         const double x = m.timeToScreenX(bar.timeStartMs);
         auto body = candle_pixels::body(x, m.timeToScreenX(bar.timeStartMs + m.appendMs),
             m.priceToScreenY(bar.open), m.priceToScreenY(bar.close), dpr, snap.x, snap.y, fraction_, maxBody_);
