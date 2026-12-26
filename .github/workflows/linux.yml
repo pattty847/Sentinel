@@ -28,12 +28,12 @@ jobs:
           brew install qt ninja
           echo "QT_MAC=$(brew --prefix qt)" >> "$GITHUB_ENV"
           git init "$RUNNER_TEMP/vcpkg"
-          git -C "$RUNNER_TEMP/vcpkg" fetch --depth=1 https://github.com/microsoft/vcpkg.git 39922dbab0cafd7a7150d459c6a181c7dee5dfbe
+          git -C "$RUNNER_TEMP/vcpkg" fetch https://github.com/microsoft/vcpkg.git 39922dbab0cafd7a7150d459c6a181c7dee5dfbe
           git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
           "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
           echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
       - name: Configure
-        run: cmake --preset mac-clang
+        run: cmake --preset mac-clang -DCMAKE_MAKE_PROGRAM="$(command -v ninja)"
       - name: Build three service suites
         run: cmake --build --preset mac-clang --parallel 3 --target test_capture_app test_shadow_roller test_roller_corrupt_blocks
 
