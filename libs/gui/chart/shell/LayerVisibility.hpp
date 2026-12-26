@@ -262,7 +262,7 @@ private:
     }
     bool flowFooter_ = false;
     int cvdStrip_ = 0;
-    CvdReset cvdReset_ = CvdReset::Day;
+    CvdReset cvdReset_ = CvdReset::Visible;
     QString cvdFillAnchor_ = QStringLiteral("auto");
     bool cvdArea_ = false;
     double footprintDust_ = 2500;

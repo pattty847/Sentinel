@@ -3945,23 +3945,29 @@ TEST(HeatmapSettingsDialogLook, TimeZoneUnavailableBackendFallsBackAndPersistsLo
 
 TEST(HeatmapSettingsDialogLook, TimeZoneCvdModesDefaultAndRestart) {
     TempStore t;
+    EXPECT_EQ(t.reload().cvdReset, "visible");
+    // A stored choice wins over the default, in the chart and in a named layout.
+    t.settings.setValue("heatmap/main/cvdReset", "day");
     EXPECT_EQ(t.reload().cvdReset, "day");
+    t.store.saveLayout("kept", "main", t.config);
+    t.settings.setValue("heatmap/main/cvdReset", "visible");
+    EXPECT_EQ(t.store.restoreLayout("kept", "main", t.config).cvdReset, "day");
     for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
         t.settings.setValue("heatmap/main/cvdReset", removed);
-        EXPECT_EQ(t.reload().cvdReset, "day") << removed;
+        EXPECT_EQ(t.reload().cvdReset, "visible") << removed;
         t.settings.setValue("heatmap/main/cvdReset", "week");
         t.settings.setValue("layouts/lab/heatmap/main/cvdReset", removed);
-        EXPECT_EQ(t.store.restoreLayout("lab", "main", t.config).cvdReset, "day") << removed;
+        EXPECT_EQ(t.store.restoreLayout("lab", "main", t.config).cvdReset, "visible") << removed;
     }
     HeatmapSettingsModel model(t.store, "main", t.config);
     UnifiedGridRenderer renderer;
-    EXPECT_EQ(renderer.layers()->cvdReset(), "day");
+    EXPECT_EQ(renderer.layers()->cvdReset(), "visible");
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer); controls.syncNow();
     HeatmapSettingsDialog dialog(&model, &renderer);
     auto* reset = child<QComboBox>(dialog, "cvdReset");
     ASSERT_TRUE(reset);
     EXPECT_EQ(reset->count(), 4);
-    EXPECT_EQ(reset->currentData().toString(), "day");
+    EXPECT_EQ(reset->currentData().toString(), "visible");
     const QStringList values{"visible", "day", "week", "session"};
     const QStringList labels{"Visible window", "Day", "Week", "Session"};
     for (int i = 0; i < values.size(); ++i) {

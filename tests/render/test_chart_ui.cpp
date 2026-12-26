@@ -6576,7 +6576,7 @@ TEST(CvdKnobs, QmlAndAgentPortPersistAndProcessOnlyChangesStayLocal) {
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
     auto* layers = renderer.layers();
-    EXPECT_EQ(layers->cvdStripPx(), 0); EXPECT_EQ(layers->cvdReset(), "day"); EXPECT_EQ(layers->cvdStyle(), "line");
+    EXPECT_EQ(layers->cvdStripPx(), 0); EXPECT_EQ(layers->cvdReset(), "visible"); EXPECT_EQ(layers->cvdStyle(), "line");
     EXPECT_EQ(layers->cvdFillAnchor(), "auto");
     ASSERT_TRUE(QQmlProperty::write(layers, "cvdStripPx", 96));
     ASSERT_TRUE(QQmlProperty::write(layers, "cvdReset", "visible"));
@@ -6702,17 +6702,17 @@ TEST(CvdKnobs, HeightClampsAndPersistsOnQmlAndBothApiRoutes) {
 
 TEST(CvdKnobs, RemovedResetIsRejectedByQmlAndIgnoredOnLoad) {
     TempStore store;
-    EXPECT_EQ(store.reload().cvdReset, "day");
+    EXPECT_EQ(store.reload().cvdReset, "visible");
     for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
         store.settings.setValue("heatmap/main/cvdReset", removed);
-        EXPECT_EQ(store.reload().cvdReset, "day");
+        EXPECT_EQ(store.reload().cvdReset, "visible");
         store.settings.setValue("layouts/lab/heatmap/main/cvdReset", removed);
-        EXPECT_EQ(store.store.restoreLayout("lab", "main", store.config).cvdReset, "day");
+        EXPECT_EQ(store.store.restoreLayout("lab", "main", store.config).cvdReset, "visible");
     }
     HeatmapSettingsModel model(store.store, "main", store.config);
     UnifiedGridRenderer renderer;
     HeatmapChartControls controls(&model); controls.setRenderer(&renderer);
-    EXPECT_EQ(renderer.layers()->cvdReset(), "day");
+    EXPECT_EQ(renderer.layers()->cvdReset(), "visible");
     ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "cvdReset", "week")); controls.syncNow();
     for (const auto* removed : {"utcDay", "tpoSession", "none"}) {
         ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "cvdReset", removed)); controls.syncNow();

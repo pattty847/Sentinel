@@ -64,7 +64,7 @@ struct HeatmapChartSettings {
     // Cumulative volume delta strip; height in logical px, 0..400 (0 disables).
     bool flowFooter = false;
     int cvdStripPx = 0;
-    std::string cvdReset = "day", cvdStyle = "line", cvdFillAnchor = "auto";
+    std::string cvdReset = "visible", cvdStyle = "line", cvdFillAnchor = "auto";
     // Flow-backed footprint presentation.
     std::string footprintFill = "brightness";
     std::string footprintIntensity = "bar";
