@@ -13,6 +13,7 @@ SpanLimits HeatmapChartPort::limits() const {
 }
 int64_t HeatmapChartPort::liveAnchorMs() const { return layer_ ? layer_->liveAnchorMs() : 0; }
 int64_t HeatmapChartPort::liveOpenEndMs() const { return layer_ ? layer_->liveOpenEndMs() : 0; }
+int64_t HeatmapChartPort::openBookEndMs() const { return layer_ ? layer_->openBookEndMs() : 0; }
 int64_t HeatmapChartPort::oldestAvailableMs() const { return layer_ ? layer_->oldestAvailableMs() : 0; }
 double HeatmapChartPort::recentMidPrice() const { return layer_ ? layer_->recentMidPrice() : 0.0; }
 

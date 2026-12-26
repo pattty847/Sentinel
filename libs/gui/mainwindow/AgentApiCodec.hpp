@@ -55,5 +55,6 @@ QJsonObject candlesJson(const CandleSnapshot& snapshot);
 QJsonObject bookJson(const BookSnapshot& snapshot);
 QJsonObject tradesJson(const TradesSnapshot& snapshot);
 QJsonObject wallsJson(const WallsSnapshot& snapshot);
+const char* wallsCoverage(const heatmap::WallsSnapshot& snapshot); // meta.coverage: complete, partial or unknown
 QByteArray jsonBytes(const QJsonObject& object);
 } // namespace AgentApi

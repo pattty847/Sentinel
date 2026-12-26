@@ -25,6 +25,7 @@
 #include "HeatmapPalette.hpp"
 #include "HeatmapTileNode.hpp"
 #include "HeatmapLabelMatch.hpp"
+#include "MarketTime.hpp"
 #include "heatmap/HeatmapChartSettings.hpp"
 #include "heatmap/HeatmapResolution.hpp"
 #include "heatmap/HeatmapSpanPlanner.hpp"
@@ -155,6 +156,14 @@ public:
     // The stats every node of this layer writes (one object for the layer's life).
     std::shared_ptr<HeatmapTileStats> tileStatsPtr() const { return tileStats_; }
     HeatmapSourceController *controller() const { return controller_; }
+    // The chart's live book, GUI thread or render sync; never returns null. With one, the now column
+    // draws it, and every cell query leaves the forming average out.
+    void setNowBook(std::function<std::shared_ptr<const NowBook>()> source, std::function<bool()> held) {
+        nowBook_ = std::move(source);
+        nowBookHeld_ = std::move(held);
+    }
+    // End of the open bucket a bookOnly chart draws the book in (0: none). GUI thread.
+    int64_t openBookEndMs() const;
     void scanWalls(const heatmap::WallQuery &query,
                    std::function<void(heatmap::WallsSnapshot)> completion);
     // Agent API heatmap state (plan section 5); refreshes the controller stats
@@ -229,6 +238,16 @@ public:
     // Tests: the node draws this live snapshot instead of the controller's (nullptr: the
     // controller's). Only the drawn picture: the tick choice and the live anchor keep theirs.
     void setDrawnLiveForTest(std::shared_ptr<const LiveSnapshot> live) { drawnLiveForTest_ = std::move(live); }
+    // GUI thread: the exchange time of an event of this symbol. True when it is the first in its bucket.
+    bool noteMarketTime(int64_t eventMs);
+    // GUI thread. Keeps one timer on the end of the market's current bucket while a live
+    // average is held (bookOnly: a book, with that bucket in view): the book then leaves that
+    // bucket without waiting for a message. Call
+    // it after anything that can move that end; an unchanged end leaves the timer alone.
+    void scheduleBoundary();
+    void setMarketClockForTest(std::function<int64_t()> clock) { marketTime_.clock = std::move(clock); }
+    struct BoundaryForTest { int64_t localMs = 0; uint64_t starts = 0; bool active = false; };
+    BoundaryForTest boundaryForTest() const { return {boundaryMs_, boundaryStarts_, boundary_->isActive()}; }
     // Tests: the chooser over a given snapshot and merged (history and live) summary, its
     // tick committed at once (no controller).
     void chooseTickForTest(std::shared_ptr<const SpanSet> snapshot, std::shared_ptr<const ResolutionSummary> merged,
@@ -250,6 +269,7 @@ signals:
     void snapshotChanged();
     void liveChanged();
     void frameRequested(); // style or default tick needs a fresh frame
+    void openBucketMoved(); // bookOnly: the open bucket ended, the book moves to the next one
     void tickChanged();     // the drawn or requested tick changed
     void noticeChanged();   // the resolution indicator's decision changed (tick unchanged)
     void presetsChanged();
@@ -337,7 +357,15 @@ private:
     bool labelResultSeen_ = false;   // the posted request's result arrived (GUI)
     bool labelDropNoticed_ = false;  // ...and a later frame found it dropped (cancel/shed)
     std::shared_ptr<const LabelCells> notifiedLabels_; // the last result that requested a frame
-    QTimer *labelRetry_ = nullptr;
+    QTimer *labelRetry_ = nullptr, *boundary_ = nullptr;
+    int64_t boundaryMs_ = 0; // boundary_'s deadline on the local clock (0: stopped)
+    uint64_t boundaryStarts_ = 0;
+    void observeLive(const LiveSnapshot &live);
+    int64_t boundaryTfMs() const; // the timeframe whose bucket end boundary_ waits for (0: none)
+    void boundaryPassed();
+    std::function<std::shared_ptr<const NowBook>()> nowBook_;
+    std::function<bool()> nowBookHeld_; // cheap: whether nowBook_ has a book
+    MarketTime marketTime_; // GUI thread, or the render thread while the GUI thread is blocked
     LabelRetryPolicy retry_;
     mutable std::vector<HeatmapTileStats::Segment> segmentScratch_; // reused (matchLabelColumns)
     mutable std::vector<uint8_t> signatureColumns_;                 // reused (labelSignature)

@@ -737,6 +737,36 @@ QJsonObject tradesJson(const TradesSnapshot& s) {
         {"retentionLimited", s.retentionLimited}});
 }
 
+static QJsonObject restingJson(const heatmap::RestingBook& r) {
+    using State = heatmap::RestingState;
+    const bool known = r.state == State::Known;
+    const auto reason = [&] {
+        switch (r.state) {
+        case State::Known: break;
+        case State::NoBook: return QJsonValue("no_book");
+        case State::AwaitingCandle: return QJsonValue("awaiting_candle");
+        case State::NoLiveColumn: return QJsonValue("no_live_column");
+        case State::UnknownPrices: return QJsonValue("unknown_prices");
+        }
+        return QJsonValue(QJsonValue::Null);
+    };
+    const auto time = [](int64_t ms) { return ms ? QJsonValue(qint64(ms)) : QJsonValue(QJsonValue::Null); };
+    QJsonArray levels;
+    for (const auto& l : r.levels)
+        levels.append(QJsonObject{{"rank", levels.size() + 1}, {"priceLow", l.priceLow}, {"priceHigh", l.priceHigh},
+            {"side", l.ask ? "ask" : "bid"}, {"qty", l.qty}, {"notional", l.notional}});
+    return {{"basis", "live-book-instant"}, {"status", known ? "known" : "unknown"}, {"reason", reason()},
+        {"bucketStartMs", time(r.bucketStartMs)}, {"extendedToMs", time(r.extendedToMs)},
+        {"knownRange", r.knownHigh > r.knownLow ? QJsonValue(QJsonArray{r.knownLow, r.knownHigh}) : QJsonValue(QJsonValue::Null)},
+        {"unknownRows", r.unknownRows}, {"levels", known ? QJsonValue(levels) : QJsonValue(QJsonValue::Null)}};
+}
+
+const char* wallsCoverage(const heatmap::WallsSnapshot& s) {
+    const bool resting = s.resting && s.resting->state == heatmap::RestingState::Known;
+    if (s.recordedColumns <= 0 && !resting) return "unknown";
+    return s.missingColumns == 0 && !s.unknownRows && (!s.resting || (resting && !s.resting->unknownRows)) ? "complete" : "partial";
+}
+
 QJsonObject wallsJson(const WallsSnapshot& s) {
     QJsonArray rows;
     for (const auto& w : s.data.walls) {
@@ -754,11 +784,13 @@ QJsonObject wallsJson(const WallsSnapshot& s) {
         {"bandTick", s.data.bandTick > 0 ? QJsonValue(s.data.bandTick) : QJsonValue(QJsonValue::Null)},
         {"loadedRange", QJsonArray{qint64(s.data.loadedStartMs), qint64(s.data.loadedEndMs)}},
         {"recordedColumns", qint64(s.data.recordedColumns)}, {"missingColumns", qint64(s.data.missingColumns)},
-        {"note", "Aggregated resting size per cell, not individual orders"}, {"walls", rows}});
+        {"note", s.data.noHistory ? "No depth is recorded below 1m: walls is always empty, resting is the live book"
+                                  : "Aggregated resting size per cell, not individual orders"}, {"walls", rows}});
     {
         auto data = out.value("data").toObject();
         data.insert("tick", s.data.bandTick);
         data.insert("unknownRows", s.data.unknownRows);
+        data.insert("resting", s.data.resting ? QJsonValue(restingJson(*s.data.resting)) : QJsonValue(QJsonValue::Null));
         data.insert("range", QJsonObject{{"from_ms", qint64(s.data.rangeStartMs)}, {"to_ms", qint64(s.data.rangeEndMs)},
                                       {"priceMin", s.data.rangePriceMin}, {"priceMax", s.data.rangePriceMax}});
         out.insert("data", data);

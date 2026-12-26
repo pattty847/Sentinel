@@ -118,6 +118,12 @@ bool HeatmapLabelLayout::wanted(const LabelCells &cells, const Window &w, int64_
     const size_t x = size_t(c - w.c0), y = size_t(w.b1 - 1 - b);
     // Rows shorter than the rule's hard minimum hold no text at any size: skip the geometry.
     if (rowY_[y + 1] - rowY_[y] < style.rule.minCellHeight()) return false;
+    if (!style.candles.empty()) {
+        const QRectF cell = QRectF(QPointF(columnX_[x], rowY_[y]),
+                                   QPointF(columnX_[x + 1], rowY_[y + 1])).intersected(clip);
+        for (const auto &stroke : style.candles)
+            if (stroke.intersects(cell)) return false;
+    }
     // The narrowest available form at the rule's smallest size, placed exactly as place() does.
     const int32_t compact = runOfCell_[chart::kNumberForms - 1][index], full = runOfCell_[0][index];
     const int32_t narrowest = compact >= 0 && runs_[size_t(compact)].boxWidth < runs_[size_t(full)].boxWidth ? compact : full;

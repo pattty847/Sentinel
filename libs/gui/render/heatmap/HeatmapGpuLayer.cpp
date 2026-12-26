@@ -57,6 +57,15 @@ HeatmapGpuLayer::HeatmapGpuLayer(QObject *parent) : QObject(parent) {
     labelRetry_ = new QTimer(this);
     labelRetry_->setSingleShot(true);
     connect(labelRetry_, &QTimer::timeout, this, &HeatmapGpuLayer::onLabelRetry);
+    boundary_ = new QTimer(this);
+    boundary_->setSingleShot(true);
+    boundary_->setTimerType(Qt::PreciseTimer);
+    connect(boundary_, &QTimer::timeout, this, [this] {
+        const bool passed = marketTime_.clock() >= boundaryMs_; // a timer may fire a little early
+        boundaryMs_ = 0;
+        scheduleBoundary();
+        if (passed) boundaryPassed();
+    });
 }
 
 HeatmapGpuLayer::~HeatmapGpuLayer() { setService(nullptr); }
@@ -85,6 +94,7 @@ void HeatmapGpuLayer::forgetService() {
     resetLabels(false);
     service_ = nullptr;
     serviceHook_ = 0;
+    scheduleBoundary();
     sLog_App("Heatmap GPU layer: data service shut down first; controller forgotten");
 }
 
@@ -142,6 +152,7 @@ void HeatmapGpuLayer::destroyController() {
     postedTickUnits_ = -1;
     tickKey_ = {};
     lastLiveVersion_ = 0;
+    scheduleBoundary();
     resetLabels(false);
     sLog_App("Heatmap GPU layer detached");
 }
@@ -152,6 +163,7 @@ void HeatmapGpuLayer::setSymbol(const std::string &symbol) {
     retainedSymbol_.clear();
     const bool hadTick = tickUnits_ > 0;
     symbol_ = symbol;
+    marketTime_.reset();
     priceKnown_ = false;
     displayScale_ = {};
     displayScaleKnown_ = false;
@@ -183,10 +195,10 @@ void HeatmapGpuLayer::setTimeframeMs(int64_t tfMs) {
     retainPriceLimits();
     const bool hadTick = tickUnits_ > 0;
     tfMs_ = tfMs;
-    invalidateTickProposal();
     tickUnits_ = 0;
     postedTickUnits_ = -1;
     tickKey_ = {};
+    invalidateTickProposal(); // after the tick: else the old one, chosen again at once, is never proposed
     offered_.clear();
     presentGridCommonUnits_.clear();
     finestBuildableUnits_ = 0;
@@ -209,6 +221,7 @@ void HeatmapGpuLayer::setView(const ViewWindow &view, bool priceKnown) {
     priceKnown_ = priceKnown;
     ++viewSerial_;
     if (timeChanged) postView();
+    if (timeChanged && bookOnly(tfMs_)) scheduleBoundary(); // the open bucket can enter or leave the view
     if (becameKnown) emit priceViewKnown();
 }
 
@@ -368,6 +381,7 @@ void HeatmapGpuLayer::noteLimits() {
 void HeatmapGpuLayer::viewChanged() {
     ++viewSerial_;
     postView();
+    scheduleBoundary(); // another symbol or timeframe
 }
 
 void HeatmapGpuLayer::postView() {
@@ -390,6 +404,7 @@ void HeatmapGpuLayer::postView() {
         suspendedTf_ = tfMs_;
         if (auto latest = controller_->latestSnapshot()) sourceSerialFloor_ = latest->serial + 1;
         dropDensityPicture();
+        scheduleBoundary();
         invalidateFrameLabels();
         QMetaObject::invokeMethod(controller_, [c = controller_, symbol = symbol_, tf = tfMs_] {
             c->suspend(symbol, tf);
@@ -457,9 +472,11 @@ void HeatmapGpuLayer::onSnapshot() {
 }
 
 void HeatmapGpuLayer::onLive() {
-    if (!sourceAdmitted_ || !takeSnapshot()) return;
+    if (!sourceAdmitted_ || !takeSnapshot()) return scheduleBoundary();
     resolution_ = controller_->latestResolution();
     live_ = controller_->latestLive();
+    if (live_ && live_->symbol == symbol_) observeLive(*live_);
+    scheduleBoundary();
     if (live_ && live_->version != lastLiveVersion_) {
         lastLiveVersion_ = live_->version;
         liveReceivedAtMs_ = QDateTime::currentMSecsSinceEpoch();
@@ -470,6 +487,64 @@ void HeatmapGpuLayer::onLive() {
     resolveDefaultTick();
     noteLimits();
     emit liveChanged();
+}
+
+bool HeatmapGpuLayer::noteMarketTime(int64_t eventMs) {
+    const auto bucket = [&] { return recording::floorDiv(marketTime_.moment().seenMs, tfMs_); };
+    const int64_t before = bucket();
+    marketTime_.observe(eventMs);
+    scheduleBoundary(); // the event can prove the local clock slow
+    return bucket() != before;
+}
+
+void HeatmapGpuLayer::observeLive(const LiveSnapshot &live) {
+    for (const auto &source : live.sources)
+        if (source.columns && !source.columns->columns.empty()) {
+            const auto &last = source.columns->columns.back();
+            marketTime_.observe(last.bucketStartMs + std::max<int64_t>(int64_t(last.observedMs) - 1, 0));
+        }
+}
+
+int64_t HeatmapGpuLayer::openBookEndMs() const {
+    if (!bookOnly(tfMs_) || !active_ || !nowBookHeld_ || !nowBookHeld_()) return 0;
+    const auto place = marketTime_.moment().placeOpen(tfMs_);
+    return place.confirmed ? place.bookMs + tfMs_ : 0;
+}
+
+int64_t HeatmapGpuLayer::boundaryTfMs() const {
+    if (!active_) return 0;
+    if (bookOnly(tfMs_)) return double(openBookEndMs() - tfMs_) < view_.timeHiMs && openBookEndMs() ? tfMs_ : 0;
+    // The drawn average's timeframe: a timeframe switch keeps its picture until the next one is ready.
+    const auto &live = drawnLiveForTest_ ? drawnLiveForTest_ : live_;
+    return live && live->symbol == symbol_ ? std::max<int64_t>(live->tfMs, 0) : 0;
+}
+
+void HeatmapGpuLayer::boundaryPassed() {
+    if (bookOnly(tfMs_)) emit openBucketMoved();
+    emit frameRequested();
+}
+
+void HeatmapGpuLayer::scheduleBoundary() {
+    const int64_t tf = boundaryTfMs();
+    if (!tf) {
+        // A followed view that fell behind (a long pause) must still catch up.
+        const bool behind = boundary_->isActive() && marketTime_.clock() >= boundaryMs_ && openBookEndMs() > 0;
+        boundary_->stop();
+        boundaryMs_ = 0;
+        if (behind) boundaryPassed();
+        return;
+    }
+    const int64_t local = marketTime_.clock(), now = marketTime_.moment().nowMs;
+    const int64_t wait = (recording::floorDiv(now, tf) + 1) * tf - now;
+    // The same end, and a timer that still agrees with the clock (it does not after a clock step).
+    if (boundary_->isActive() && boundaryMs_ == local + wait && std::abs(boundary_->remainingTime() - wait) <= 20) return;
+    // A late trade can run before Qt delivers the expired single-shot.
+    const bool overdue = boundary_->isActive() && local >= boundaryMs_;
+    boundaryMs_ = local + wait;
+    ++boundaryStarts_;
+    boundary_->start(int(std::min<int64_t>(wait, 86'400'000)));
+    // Rearm first so a synchronous frame handler sees the new deadline.
+    if (overdue) boundaryPassed();
 }
 
 int64_t HeatmapGpuLayer::liveOpenEndMs() const {
@@ -523,6 +598,12 @@ void HeatmapGpuLayer::refreshPresets() {
                 if (source.state == BucketState::Present && !source.bands.empty())
                     presentGridCommonUnits_.push_back(source.commonUnits);
             }
+    // No column to read a grid from: the finest preset the recorder's own grids build, so the
+    // menu offers what the 1m chart can.
+    if (bookOnly(tfMs_) && snapshot_->finestAvailableTick > 0) {
+        finest = toUnits(snapshot_->finestAvailableTick, snapshot_->priceScale);
+        presentGridCommonUnits_.assign(1, finest);
+    }
     std::sort(presentGridCommonUnits_.begin(), presentGridCommonUnits_.end());
     presentGridCommonUnits_.erase(std::unique(presentGridCommonUnits_.begin(), presentGridCommonUnits_.end()),
                                   presentGridCommonUnits_.end());
@@ -555,7 +636,7 @@ int64_t HeatmapGpuLayer::chooseTick(const ViewWindow &view) {
     const int64_t requested = isPresetUnits(manualUnits_) ? manualUnits_ : 0;
     chosenUnits_ = drawnTickFor(requested, view, summary);
     // A coarser drawn tick may lose rows the requested tick builds: keep the Manual cue.
-    chosenVeils_ = requested > 0 && chosenUnits_ > requested &&
+    chosenVeils_ = !bookOnly(tfMs_) && requested > 0 && chosenUnits_ > requested &&
                    !keepsBuiltRows(summary, requested, chosenUnits_, view.timeLoMs, view.timeHiMs, view.priceLo,
                                    view.priceHi, tickScratch_);
     tickKey_ = key;
@@ -572,6 +653,10 @@ int64_t HeatmapGpuLayer::drawnTickFor(int64_t requested, const ViewWindow &view,
                                       const ResolutionSummary &summary) const {
     if (requested <= 0 || !(heightPx_ * dpr_ > 0)) return requested;
     const double unitsPerPx = (view.priceHi - view.priceLo) * summary.priceScale / (heightPx_ * dpr_);
+    if (bookOnly(tfMs_)) // the book has no columns: any preset made of whole book rows
+        return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
+            return finestBuildableUnits_ > 0 && buildsOn(p, finestBuildableUnits_);
+        }, kTickFloorMargin);
     return flooredTickUnitsIf(requested, tickUnits_, unitsPerPx, [&](int64_t p) {
         return keepsBuiltRows(summary, requested, p, view.timeLoMs, view.timeHiMs, view.priceLo, view.priceHi,
                               tickScratch_);
@@ -719,6 +804,8 @@ void HeatmapGpuLayer::retireFrame(bool keepResident) {
     s.liveSets = 0;
     s.liveStartMs = s.liveEndMs = s.liveDrawFromMs = s.liveEdgeCompleteMs = s.extendFromMs = 0;
     s.extendBucket = -1;
+    s.nowFromMs = 0;
+    s.nowSerial = 0;
     s.prepareMs = s.lastBinMs = s.gpuFrameMs = s.livePublishToDrawMs = s.liveDataAgeMs = 0;
     std::scoped_lock lock(s.mutex);
     s.drawn.clear();
@@ -751,6 +838,10 @@ bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &
     frame.palette = palette_;
     frame.crossfadeMs = settings_.crossfadeMs;
     frame.live = drawnLiveForTest_ ? drawnLiveForTest_ : live_;
+    if (frame.live && frame.live->symbol == symbol_)
+        observeLive(*frame.live); // it can arrive here before onLive()
+    frame.market = marketTime_.moment();
+    if (nowBook_) frame.now = nowBook_();
     frame.capture = capture_;
     renderedSerial_ = viewSerial_;
     postLabels(view);
@@ -837,6 +928,7 @@ void HeatmapGpuLayer::postLabels(const ViewWindow &view) {
     request.asset = symbol_.substr(0, symbol_.find('-'));
     request.outputScale = displayScale_;
     request.formatText = true;
+    request.rawNow = bool(nowBook_);
     postedLabels_ = request;
     labelsPosted_ = true;
     labelResultSeen_ = labelDropNoticed_ = false;
@@ -1053,6 +1145,7 @@ QString HeatmapGpuLayer::resolutionIndicator() const {
             parts << QStringLiteral("Some %1 data in view is veiled at %2.")
                          .arg(money(fromUnits(manualUnits_, scale), unit), money(fromUnits(tickUnits_, scale), unit));
     }
+    if (bookOnly(tfMs_)) parts << QStringLiteral("No depth history below 1m. Only the live book is drawn.");
     const auto ranges = veiledRanges(currentSummary(), tickUnits_, view_.timeLoMs, view_.timeHiMs, view_.priceLo,
                                      view_.priceHi);
     if (!ranges.empty()) {
@@ -1145,7 +1238,14 @@ void HeatmapGpuLayer::scanWalls(const heatmap::WallQuery& query,
     }
     const auto drawn = tileStats_->drawnTickUnits.load();
     WallScanRequest request{query, tfMs_, drawn > 0 ? drawn : tickUnits_, priceScale(),
-                            view_.timeLoMs, view_.timeHiMs, view_.priceLo, view_.priceHi};
+                            view_.timeLoMs, view_.timeHiMs, view_.priceLo, view_.priceHi,
+                            bool(nowBook_), settings_.extendHeatmap ? view_.timeHiMs : 0};
+    if (request.rawNow)
+        completion = [this, request, symbol = symbol_, done = std::move(completion)](heatmap::WallsSnapshot out) {
+            // GUI thread, this layer alive (it is the completion's context): the book and the time as they are now.
+            addRestingBook(out, request, symbol, *nowBook_(), marketTime_.moment());
+            done(std::move(out));
+        };
     QPointer<HeatmapGpuLayer> context(this);
     QMetaObject::invokeMethod(controller_, [c = controller_, request, spans = snapshot_, live = live_, context,
                                           completion = std::move(completion)]() mutable {

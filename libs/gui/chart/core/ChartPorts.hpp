@@ -37,6 +37,8 @@ public:
     virtual SpanLimits limits() const = 0;
     virtual int64_t liveAnchorMs() const = 0;
     virtual int64_t liveOpenEndMs() const = 0;
+    // Below 1m: the end of the open bucket the live book is drawn in (0: no book, or 1m and up).
+    virtual int64_t openBookEndMs() const { return 0; }
     virtual int64_t oldestAvailableMs() const = 0;
     virtual double recentMidPrice() const = 0;
     virtual std::optional<heatmap::gpu::ViewWindow> restView() const = 0;

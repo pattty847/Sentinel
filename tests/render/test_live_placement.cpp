@@ -20,6 +20,8 @@ struct Environment final : chart::IChartEnvironment, chart::ITickOracle, chart::
     chart::SpanLimits limits() const override { return {}; }
     int64_t liveAnchorMs() const override { return anchor; }
     int64_t liveOpenEndMs() const override { return anchor; }
+    int64_t bookEnd = 0;
+    int64_t openBookEndMs() const override { return bookEnd; }
     int64_t oldestAvailableMs() const override { return 0; }
     double recentMidPrice() const override { return 100; }
     std::optional<heatmap::gpu::ViewWindow> restView() const override { return std::nullopt; }
@@ -153,6 +155,20 @@ TEST_F(LivePlacementTest, FollowPadding) {
     controller.session().lastTradeMs = 17999;
     live.followGpuLiveTo(18000);
     window(9000, 19000);
+}
+TEST_F(LivePlacementTest, BelowAMinuteAFollowedViewKeepsTheOpenBucketInViewWithoutATrade) {
+    view.setViewport(1000, 11000, 90, 110);
+    view.enableAutoScroll(true);
+    controller.session().lastTradeMs = 9999; // the trade's bucket ends at 10000
+    live.followGpuLive();
+    const auto still = view.getVisibleTimeEnd();
+    env.bookEnd = 15000;
+    controller.commands().onOpenBucketMoved();
+    EXPECT_EQ(view.getVisibleTimeEnd(), still + 5000);
+    view.enableAutoScroll(false);
+    env.bookEnd = 20000;
+    controller.commands().onOpenBucketMoved();
+    EXPECT_EQ(view.getVisibleTimeEnd(), still + 5000) << "a panned view stays";
 }
 TEST_F(LivePlacementTest, TradeAndBookSeed) {
     live.onTrade("OTHER", 500, 10000);

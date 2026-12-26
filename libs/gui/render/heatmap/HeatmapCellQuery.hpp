@@ -3,6 +3,8 @@
 #include "heatmap/TimeComposer.hpp"
 #include "heatmap/DrawPieces.hpp"
 #include "HeatmapWalls.hpp"
+#include "MarketTime.hpp"
+#include "NowColumn.hpp"
 #include "chart/core/ChartNumberFormat.hpp"
 #include <QPointer>
 #include <array>
@@ -22,12 +24,16 @@ struct LabelRequest {
     std::string asset;
     bool formatText = true;
     recording::SizeScale outputScale{};
+    // The chart draws the live book in the now column: the forming bucket and everything after
+    // it get no valid cell, so its average answers no query either.
+    bool rawNow = false;
     bool operator==(const LabelRequest &o) const {
         return serial == o.serial && spanVersion == o.spanVersion && liveVersion == o.liveVersion &&
             tfMs == o.tfMs && tickUnits == o.tickUnits && priceScale == o.priceScale &&
             firstBucket == o.firstBucket && firstBin == o.firstBin && columns == o.columns &&
             rows == o.rows && asset == o.asset && formatText == o.formatText &&
-            outputScale.floor == o.outputScale.floor && outputScale.codesPerOctave == o.outputScale.codesPerOctave;
+            outputScale.floor == o.outputScale.floor && outputScale.codesPerOctave == o.outputScale.codesPerOctave &&
+            rawNow == o.rawNow;
     }
 };
 struct LabelCell {
@@ -85,6 +91,8 @@ struct WallScanRequest {
     int64_t tfMs = 0, drawnTickUnits = 0;
     double priceScale = 100;
     double timeLoMs = 0, timeHiMs = 0, priceLo = 0, priceHi = 0;
+    bool rawNow = false;   // as LabelRequest::rawNow; the caller then completes the answer with addRestingBook
+    double extendToMs = 0; // the right end of the drawn extension (0: Extend is off)
 };
 // Mean of finite nonnegative sizes. While the plain sum is finite the result is
 // exactly plain / count. Only when the plain sum overflows does it use a second sum
@@ -100,6 +108,13 @@ struct WallSizeSum {
 // Same cell oracle and fill pass as labels; bounded batches, no text formatting.
 heatmap::WallsSnapshot scanWalls(const WallScanRequest &, const SpanSet &, const LiveSnapshot *,
                                         ChunkStore &, LabelWindowBuilder &, const HeldChunks &held = {});
+
+// Completes a rawNow scan: counts the columns from the forming bucket on, and answers with the
+// book itself where the time range selects the now column or its extension. The candle still
+// open is in neither count. Uses the renderer's own placement (MarketMoment::place) and
+// binning (NowColumn). Cheap, run at answer time so no withdrawn book is ever reported.
+void addRestingBook(heatmap::WallsSnapshot &, const WallScanRequest &, const std::string &symbol,
+                    const gpu::NowBook &, const gpu::MarketMoment &);
 
 // Per controller; lives on heatmap-data, uses the cache's bounded worker pool.
 // Callers pass the immutable *drawn* picture, including held sources. Only the

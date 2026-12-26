@@ -130,7 +130,9 @@ void OrderBookReplicaManager::subscribe(const QString& symbol) {
     if (auto it = m_replicaBooks.find(s); it == m_replicaBooks.end()) {
         m_replicaBooks.emplace(s, std::make_unique<LiveOrderBook>(s));
     } else if (it->second) {
+        const bool held = it->second->getTickSize() > 0;
         it->second->clear();
+        if (held) emit liveOrderBookUpdated(symbol, {}); // consumers withdraw what they show
     }
 }
 

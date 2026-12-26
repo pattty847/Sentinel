@@ -29,7 +29,17 @@ struct ChartLayers {
     ProfileLayer profiles{&heatmap};
     ProfileFeed profileFeed;
     CvdFeed cvdFeed{panes->cvd->mailbox(), panes->cvd->presentation()};
+    // Every replica update: the global top and ladder, and the heatmap's now column (true: it changed).
+    bool publishBook(const LiveOrderBook& book) {
+        ladderFeed.publish(book);
+        return heatmap.publishBook(book);
+    }
+    void beginBook() {
+        ladderFeed.beginGeneration();
+        heatmap.nowBook.reset();
+    }
     void bindFlowFeeds(ChartViewController& view, const PublishedFrame& frames, LayerVisibility& visibility, ProfileLookSettings& profileSettings, CandleBufferSource& candles) {
+        heatmap.bindView(view);
         profileFeed.bind(view);
         profiles.bind(profileFeed, visibility);
         flowFeed.bind(view, frames, visibility, footprintCells.presentation());

@@ -350,6 +350,7 @@ add_executable(test_heatmap_source_controller
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapSourceController.hpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapCellQuery.cpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapCellQuery.hpp
+    ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/NowColumn.cpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapGpuSource.cpp
 )
 target_include_directories(test_heatmap_source_controller PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
@@ -371,6 +372,18 @@ target_include_directories(test_heatmap_tick_choice PRIVATE ${CMAKE_SOURCE_DIR}/
 target_link_libraries(test_heatmap_tick_choice PRIVATE sentinel_lab_lib GTest::gtest Qt6::Gui Qt6::Quick)
 add_test(NAME HeatmapTickChoiceTests COMMAND test_heatmap_tick_choice)
 set_tests_properties(HeatmapTickChoiceTests PROPERTIES LABELS "render;heatmap" TIMEOUT 120)
+
+# The heatmap's now column: the replica book's proven range and its binning (pure CPU).
+add_executable(test_now_column test_now_column.cpp)
+target_include_directories(test_now_column PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_now_column PRIVATE sentinel_gui_lib GTest::gtest_main)
+add_executable(test_now_boundary test_now_boundary.cpp)
+target_include_directories(test_now_boundary PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_now_boundary PRIVATE sentinel_gui_lib GTest::gtest)
+add_test(NAME NowBoundaryTests COMMAND test_now_boundary)
+set_tests_properties(NowBoundaryTests PROPERTIES LABELS "render;heatmap")
+add_test(NAME NowColumnTests COMMAND test_now_column)
+set_tests_properties(NowColumnTests PROPERTIES LABELS "render;heatmap;fast")
 
 # Liquidity label layout (pure CPU, the bundled MSDF font) and label text.
 add_executable(test_heatmap_label_layout test_heatmap_label_layout.cpp)
