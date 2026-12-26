@@ -733,11 +733,11 @@ TEST(AgentApiControls, VolumePlacementAndPreferredHeightUseOnlyChartSettings) {
     EXPECT_EQ(validateControl({"POST", "/api/v1/layers", {}, R"({"volumePlacement":"pane"})"}, {}).status, 422);
 }
 
-TEST(AgentApiControls, CvdResetHasExactlyFourModesAndDefaultsToDay) {
+TEST(AgentApiControls, CvdResetHasExactlyFourModesAndDefaultsToVisibleWindow) {
     const QJsonArray modes{"visible", "day", "week", "session"};
     const auto schema = heatmap::settingsSchema()["cvdReset"].toObject();
     EXPECT_EQ(schema["values"].toArray(), modes);
-    EXPECT_EQ(schema["default"].toString(), "day");
+    EXPECT_EQ(schema["default"].toString(), "visible");
     for (const auto* path : {"/api/v1/layers", "/api/v1/heatmap/settings"}) {
         for (const auto mode : modes) {
             const auto body = QJsonDocument(QJsonObject{{"cvdReset", mode}}).toJson();
