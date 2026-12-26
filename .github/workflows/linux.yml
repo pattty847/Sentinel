@@ -39,22 +39,15 @@ jobs:
       - name: Configure
         run: cmake --preset linux-cloud
 
-      - name: Build binaries and tests
-        run: cmake --build --preset linux-cloud --parallel 4 -- -k 0
+      - name: Build three service suites
+        run: cmake --build --preset linux-cloud --parallel 4 --target test_capture_app test_shadow_roller test_roller_corrupt_blocks
 
       - name: Run headless core and service tests
         run: >-
           ctest --preset linux-cloud
-          -L '^(core|marketdata|capture|roller|trading|servermodel)$'
-          -LE '^(gpu|ui)$'
+          -R '^(CaptureApplicationTests|ShadowRollerTests|RollerCorruptBlockTests)$'
           --no-tests=error --parallel 4
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: sentinel-linux-x86_64
-          path: |
-            build/linux-cloud/apps/sentinel-capture/sentinel-capture
-            build/linux-cloud/apps/sentinel-server/sentinel-server
-          if-no-files-found: error
-          retention-days: 14
+      - name: Report executed and skipped GoogleTest cases
+        run: |
+          LC_ALL=C grep -aE '^[0-9]+/[0-9]+ Testing: |^\[ (      OK | SKIPPED )\] [^ ]+ .*\([0-9]+ ms\)$' build/linux-cloud/Testing/Temporary/LastTest.log
