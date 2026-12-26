@@ -25,16 +25,40 @@ int64_t loadedStart(const FlowSeriesBuffer::Series& source, int64_t firstBar, in
     }
     return std::max(boundary, reached);
 }
+// A second without trades has no bar: history answers it as its own Complete range, never as a
+// fabricated bar. Any other status, or no answer, does not prove that nothing traded.
+bool provenQuiet(int64_t time, const FlowSeriesBuffer::Range& range, int64_t timeframe) {
+    return range.status == SentinelStreamClient::FlowStatus::Complete &&
+        range.fromMs == time && range.toMs == time + timeframe;
+}
+// Bars in time order. Below one minute, a proven quiet second after the first bar is a zero
+// delta, so the total holds level through it; an unproven second stays a gap in the curve.
+template<class Take>
+void eachDelta(const FlowSeriesBuffer::Series& source, int64_t timeframe, int64_t from, double to, Take take) {
+    auto quiet = timeframe < 60000 ? source.coverage.lower_bound(from) : source.coverage.end();
+    bool started = false;
+    const auto quietBefore = [&](double end) {
+        for (; quiet != source.coverage.end() && double(quiet->first) < end; ++quiet)
+            if (started && provenQuiet(quiet->first, quiet->second, timeframe)) take(quiet->first, 0.0);
+    };
+    for (auto it = source.bars.lower_bound(from); it != source.bars.end() && double(it->first) < to; ++it) {
+        quietBefore(double(it->first));
+        if (quiet != source.coverage.end() && quiet->first == it->first) ++quiet;
+        const auto& bar = it->second.bar;
+        if (bar.baseScale <= 0 || bar.timeframeMs != timeframe) continue;
+        take(it->first, double(bar.delta) / bar.baseScale);
+        started = true;
+    }
+    quietBefore(to);
+}
 void buildVisible(CvdSnapshot& out, const FlowSeriesBuffer::Series& source, double from, double to) {
     if (!std::isfinite(from) || !std::isfinite(to) || from >= to ||
         from >= double(std::numeric_limits<int64_t>::max())) return;
-    auto it = from <= double(std::numeric_limits<int64_t>::min()) ? source.bars.begin() :
-        source.bars.lower_bound(int64_t(from));
-    for (; it != source.bars.end() && double(it->first) < to; ++it) {
-        const auto& bar = it->second.bar;
-        if (bar.baseScale <= 0 || bar.timeframeMs != out.timeframeMs) continue;
-        out.series.pushVisible(it->first, double(bar.delta) / bar.baseScale, from, to);
-    }
+    const auto first = from <= double(std::numeric_limits<int64_t>::min()) ?
+        std::numeric_limits<int64_t>::min() : int64_t(std::ceil(from));
+    eachDelta(source, out.timeframeMs, first, to, [&](int64_t time, double delta) {
+        out.series.pushVisible(time, delta, from, to);
+    });
 }
 void footerTotals(CvdSnapshot& out, const FlowSeriesBuffer::Series& source) {
     for (int i = 0; i < out.series.count; ++i) {
@@ -213,14 +237,13 @@ void CvdFeed::build(CvdSnapshot& out, const FlowSeriesBuffer::Series& source,
             out.series.push(source.prefixThroughMs - 1, source.prefixDelta, period, false, from);
         }
     }
-    for (const auto& [time, record] : source.bars) {
-        const auto& bar = record.bar;
-        if (bar.baseScale <= 0 || bar.timeframeMs != out.timeframeMs) continue;
+    eachDelta(source, out.timeframeMs, std::numeric_limits<int64_t>::min(),
+              std::numeric_limits<double>::infinity(), [&](int64_t time, double delta) {
         const auto boundary = resetBoundary.bar(time, out.timeframeMs);
         if (boundary != period) { period = boundary; from = loadedStart(source, time, boundary); }
         const bool visible = double(time) < cam.drawnEndMs && double(time) + out.timeframeMs > cam.drawnStartMs;
-        out.series.push(time, double(bar.delta) / bar.baseScale, boundary, visible, from);
-    }
+        out.series.push(time, delta, boundary, visible, from);
+    });
     footerTotals(out, source);
     baselineLabel(out);
     if (resetBoundary.unavailable()) unavailableLabel(out);

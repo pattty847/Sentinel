@@ -3974,6 +3974,75 @@ TEST(CvdFeed, SubsecondChartUsesOneSecondFlow) {
     EXPECT_EQ(snapshot.series.points[0].value, 3);
 }
 
+// One-second history as the server sends it: one range per second, a bar only where trades happened.
+TEST(CvdFeed, ProvenQuietSecondsHoldTheTotalAndUnprovenSecondsStayGaps) {
+    using Status = SentinelStreamClient::FlowStatus;
+    DisplayTime::instance().setZone("UTC");
+    SentinelStreamClient::FlowBatch page;
+    page.symbol = "BTC-USD"; page.timeframeMs = 1000; page.secondHistory = true;
+    const auto second = [&](int64_t s, Status status, int64_t delta = 0) {
+        page.ranges.push_back({s * 1000, (s + 1) * 1000, status});
+        if (!delta) return;
+        auto record = footprintSeries().bars.at(0);
+        record.bar.startMs = s * 1000; record.bar.baseScale = 1; record.bar.delta = delta;
+        record.complete = true;
+        page.bars.push_back(record);
+    };
+    second(0, Status::Complete);      // quiet before the first bar never starts a total
+    second(1, Status::Complete, 5);
+    second(2, Status::Complete); second(3, Status::Complete);
+    second(4, Status::Complete, 7);
+    second(5, Status::Building); second(6, Status::Partial); second(7, Status::Unrecorded); // 8 has no answer
+    second(9, Status::Complete, -2);
+    second(10, Status::Complete);
+    FlowSeriesBuffer buffer; buffer.apply(page, 0);
+    auto source = *buffer.series(1000);
+    auto stale = source.bars.at(1000); // a one-minute bar must never enter a one-second total
+    stale.bar.startMs = 6000; stale.bar.timeframeMs = 60000; stale.bar.delta = 1000;
+    source.bars[6000] = stale;
+    const std::vector<int64_t> times{1000, 2000, 3000, 4000, 9000, 10000};
+    for (const auto timeframe : {int64_t(100), int64_t(1000)}) {
+        for (const auto reset : {chart::CvdReset::Visible, chart::CvdReset::Day}) {
+            SCOPED_TRACE(testing::Message() << "tf=" << timeframe << " reset=" << int(reset));
+            auto frame = footprintFrame(); frame.activeTimeframeMs = timeframe;
+            frame.raster.drawnStartMs = 0; frame.raster.drawnEndMs = 11000;
+            chart::CvdSnapshot out;
+            chart::CvdFeed::build(out, source, frame, reset, SessionCalendar::Unit::Day);
+            const double base = reset == chart::CvdReset::Visible ? 0 : 5;
+            const std::vector<double> values{base, base, base, base + 7, base + 5, base + 5};
+            ASSERT_EQ(out.series.count, int(times.size()));
+            for (size_t i = 0; i < times.size(); ++i) {
+                EXPECT_EQ(out.series.points[i].timeMs, times[i]);
+                EXPECT_EQ(out.series.points[i].value, values[i]) << times[i];
+                EXPECT_EQ(out.totals[i].valid, source.bars.contains(times[i])) << "no footer volume is made up";
+            }
+        }
+
+        // A fractional pan excludes the bar at 1000. Quiet seconds cannot anchor the view.
+        SCOPED_TRACE(timeframe);
+        auto frame = footprintFrame(); frame.activeTimeframeMs = timeframe;
+        frame.raster.drawnStartMs = 1000.5; frame.raster.drawnEndMs = 5000;
+        chart::CvdSnapshot out;
+        chart::CvdFeed::build(out, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
+        EXPECT_EQ(out.series.count, 1);
+        EXPECT_EQ(out.series.points[0].timeMs, 4000);
+        EXPECT_EQ(out.series.points[0].value, 0);
+    }
+}
+
+TEST(CvdFeed, QuietBucketsAreFilledOnlyBelowOneMinute) {
+    auto source = footprintSeries();
+    auto record = source.bars.at(0); source.bars.clear();
+    record.bar.timeframeMs = 60000;
+    for (const int64_t time : {0, 120000}) { record.bar.startMs = time; source.bars[time] = record; }
+    source.coverage[60000] = {60000, 120000, SentinelStreamClient::FlowStatus::Complete};
+    auto frame = footprintFrame(); frame.activeTimeframeMs = 60000;
+    frame.raster.drawnStartMs = 0; frame.raster.drawnEndMs = 180000;
+    chart::CvdSnapshot out;
+    chart::CvdFeed::build(out, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
+    EXPECT_EQ(out.series.count, 2);
+}
+
 TEST(CvdFeed, CoverageAndEachResetPeriodDetermineTheBaselineLabel) {
     DisplayTime::instance().setZone("UTC");
     auto series = footprintSeries();

@@ -7274,7 +7274,7 @@ TEST(UgrInput, FlowSelectionAndLoadingNeverResizeEnabledPanes) {
     const auto at = cvd->mapToScene({300, 40});
     paneMouse(view, QEvent::MouseButtonPress, at);
     ASSERT_TRUE(renderer->getViewState()->isDragging());
-    renderer->layers()->setCvdReset("visible");
+    renderer->layers()->setCvdReset("day"); // not the default, so the published data stops matching
     EXPECT_FALSE(look.matches(300000));
     EXPECT_TRUE(renderer->getViewState()->isDragging());
     deliver("ETH-USD", 300000);
