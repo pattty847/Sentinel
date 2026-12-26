@@ -49,12 +49,6 @@ jobs:
           -LE '^(gpu|ui)$'
           --no-tests=error --parallel 4
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name != 'pull_request'
-        with:
-          name: sentinel-linux-x86_64
-          path: |
-            build/linux-cloud/apps/sentinel-capture/sentinel-capture
-            build/linux-cloud/apps/sentinel-server/sentinel-server
-          if-no-files-found: error
-          retention-days: 14
+      - name: Report executed and skipped GoogleTest cases
+        run: |
+          LC_ALL=C grep -aE '^[0-9]+/[0-9]+ Testing: |^\[ (      OK | SKIPPED )\] [^ ]+ .*\([0-9]+ ms\)$' build/linux-cloud/Testing/Temporary/LastTest.log
