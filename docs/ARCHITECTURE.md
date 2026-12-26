@@ -322,8 +322,9 @@ A chart's now column draws the live book, not the forming average, so with a liv
 leaves the forming bucket and everything after it without valid cells, and `scanWalls` ends
 there. `addRestingBook` then answers from the book itself, on the GUI thread at answer time,
 through the renderer's own placement (`MarketMoment::place`) and binning (`NowColumn`). It is
-a separate `resting` section, never part of a peak, mean or column count. Label text is not
-drawn in the now column.
+a separate `resting` section, never part of a peak, mean or column count. With liquidity labels enabled,
+the open column shows resting quantities wherever the text fits. A candle body or wick
+entering a cell hides its label. Extend repeats the color without repeating the label.
 
 ### Heatmap tick and zoom contract (integration slice T)
 
