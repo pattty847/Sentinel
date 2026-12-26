@@ -39,7 +39,7 @@ jobs:
 
       - name: Run headless core and service tests
         run: >-
-          ctest --preset mac-clang
+          ctest --test-dir build/mac-clang --output-on-failure
           -R '^(CaptureApplicationTests|ShadowRollerTests|RollerCorruptBlockTests)$'
           --no-tests=error --parallel 3
 
