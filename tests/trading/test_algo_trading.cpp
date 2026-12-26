@@ -277,16 +277,76 @@ TEST(AvendellaMM, NoRequoteWhenMidUnchanged) {
 TEST(AvendellaMM, RequoteWhenMidMovesSignificantly) {
     trading::AvendellaMM algo;
     trading::AlgoParams p = defaultParams();
-    p.spreadBps = 10.0;  // 10 bps half-spread (0.10 on 100)
+    p.spreadBps = 10.0;  // 10 bps total spread -> 5 bps per side
+    p.orderQty  = 0.75;
     algo.start("BTC-USD", p);
 
-    auto cmds1 = algo.onTick(100.0, 1000, {}, emptyPosition());
-    ASSERT_EQ(cmds1.size(), 2u);
+    const auto initial = algo.onTick(100.0, 1000, {}, emptyPosition());
+    ASSERT_EQ(initial.size(), 2u);
+
+    // Acknowledge both quotes as resting, under ids assigned by the engine. Without the Open
+    // updates the quotes stay pending, and a mid move cancels them without replacing them.
+    const std::string bidId = "engine-bid", askId = "engine-ask";
+    std::vector<trading::Order> openOrders;
+    for (const auto& c : initial) {
+        ASSERT_EQ(c.action, trading::TradeAction::PlaceOrder);
+        ASSERT_NE(c.side, trading::OrderSide::Unknown);
+
+        trading::Order o;
+        o.id         = c.side == trading::OrderSide::Buy ? bidId : askId;
+        o.symbol     = c.symbol;
+        o.side       = c.side;
+        o.orderType  = c.orderType;
+        o.qty        = c.qty;
+        o.limitPrice = c.price;
+        o.status     = trading::OrderStatus::Open;
+        o.algoId     = c.algoId;
+        openOrders.push_back(o);
+
+        trading::OrderUpdate ack;
+        ack.orderId      = o.id;
+        ack.symbol       = o.symbol;
+        ack.status       = o.status;
+        ack.side         = o.side;
+        ack.qty          = o.qty;
+        ack.remainingQty = o.qty;
+        ack.limitPrice   = o.limitPrice;
+        ack.algoId       = o.algoId;
+        algo.onOrderUpdate(ack);
+    }
+    ASSERT_NE(openOrders[0].side, openOrders[1].side) << "Need one working bid and one working ask";
+    ASSERT_TRUE(algo.onTick(100.0, 2000, openOrders, emptyPosition()).empty())
+        << "Working quotes should rest while mid is unchanged";
 
     // Move mid significantly (much more than half-spread)
-    auto cmds2 = algo.onTick(200.0, 2000, {}, emptyPosition());
-    // Should produce cancels + new quotes (at least 2 commands)
-    EXPECT_GE(cmds2.size(), 2u) << "Large mid move should trigger requote";
+    const auto cmds = algo.onTick(200.0, 3000, openOrders, emptyPosition());
+    ASSERT_EQ(cmds.size(), 4u) << "Requote should cancel and replace both quotes";
+
+    struct ExpectedQuote {
+        trading::OrderSide side;
+        std::string canceledId;
+        double price;
+    };
+    // 5 bps of 200 = 0.10 per side
+    for (const auto& expected : {ExpectedQuote{trading::OrderSide::Buy, bidId, 199.90},
+                                 ExpectedQuote{trading::OrderSide::Sell, askId, 200.10}}) {
+        SCOPED_TRACE(trading::toString(expected.side));
+        const auto cancel = std::find_if(cmds.begin(), cmds.end(), [&](const auto& c) {
+            return c.action == trading::TradeAction::CancelOrder && c.targetOrderId == expected.canceledId;
+        });
+        const auto replacement = std::find_if(cmds.begin(), cmds.end(), [&](const auto& c) {
+            return c.action == trading::TradeAction::PlaceOrder && c.side == expected.side;
+        });
+        ASSERT_NE(cancel, cmds.end()) << "Working quote should be canceled by its engine id";
+        ASSERT_NE(replacement, cmds.end()) << "Canceled quote should be replaced on the same side";
+        EXPECT_LT(cancel - cmds.begin(), replacement - cmds.begin()) << "Cancel should precede its replacement";
+        EXPECT_EQ(cancel->symbol, "BTC-USD");
+        EXPECT_EQ(replacement->symbol, "BTC-USD");
+        EXPECT_EQ(replacement->orderType, trading::OrderType::Limit);
+        EXPECT_TRUE(replacement->hasPrice);
+        EXPECT_NEAR(replacement->price, expected.price, 1e-6);
+        EXPECT_DOUBLE_EQ(replacement->qty, 0.75);
+    }
 }
 
 TEST(AvendellaMM, StopsQuotingWhenNotRunning) {
