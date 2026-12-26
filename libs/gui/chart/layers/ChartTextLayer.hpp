@@ -52,6 +52,7 @@ private:
     std::vector<QRectF> heatmapOcclusion_;
     std::mutex candleMutex_;
     std::vector<CandleBar> captureCandles_, pendingCandles_, candles_;
+    std::vector<CandleBar> filledCandles_; // GUI scratch retained across viewport changes
     int64_t pendingEnd_ = 0, candleEnd_ = 0;
     bool candlePending_ = false;
     bool candleCaptureEnabled_ = false;

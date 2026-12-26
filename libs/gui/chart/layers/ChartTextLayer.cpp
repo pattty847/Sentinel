@@ -145,7 +145,8 @@ void ChartTextLayer::fillQuietBars(int64_t start, int64_t end, int64_t tf) {
     if (!synthesizesQuietBars(tf) || captureCandles_.size() < 2 || (end - start) / tf >= 4096) return;
     const auto* coverage = candleSource_->buffer()->coverage(candleView_->session().symbol, tf);
     if (!coverage) return;
-    std::vector<CandleBar> filled;
+    auto& filled = filledCandles_;
+    filled.clear();
     for (const auto& bar : captureCandles_) {
         if (!filled.empty() && filled.back().timeEndMs > start) {
             for (auto t = filled.back().timeStartMs + tf; t < bar.timeStartMs; t += tf) {
