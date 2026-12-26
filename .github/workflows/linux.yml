@@ -18,6 +18,9 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      CCACHE_DIR: /home/runner/.cache/sentinel-ccache
+      CCACHE_MAXSIZE: 2G
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -36,11 +39,37 @@ jobs:
       - name: Bootstrap Linux dependencies
         run: bash scripts/setup/bootstrap-cloud.sh
 
+      # Every run reads the newest compiler cache. Only main pushes save one (below).
+      # A cache miss or cache service error means a slower build, not a failed one.
+      - name: Restore compiler cache
+        id: compiler-cache
+        uses: actions/cache/restore@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        continue-on-error: true
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ccache-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-ccache-
+
+      - name: Reset compiler cache statistics
+        run: ccache -z
+
       - name: Configure
         run: cmake --preset linux-cloud
 
       - name: Build binaries and tests
         run: cmake --build --preset linux-cloud --parallel 4 -- -k 0
+
+      - name: Report compiler cache statistics
+        run: ccache -s
+
+      # Cache entries are immutable, so each main commit saves its own. A rerun that restored it skips the save.
+      - name: Save compiler cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.compiler-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        continue-on-error: true
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ccache-${{ github.sha }}
 
       - name: Run headless core and service tests
         run: >-

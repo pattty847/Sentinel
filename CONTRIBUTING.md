@@ -65,6 +65,10 @@ the run's `sentinel-linux-x86_64` artifact on the GitHub Actions page for 14 day
 have none). They are build outputs, not a self-contained
 deployment package; install their runtime libraries on the target Linux host.
 
+Builds reuse compiled objects through a ccache directory limited to 2 GB. Every run restores the newest
+saved cache; only a `main` push saves one, under its commit SHA, after its build succeeds. A missing cache
+only makes the build slower. The `Report compiler cache statistics` step shows the hit rate.
+
 ## Core identity
 
 - **Core stays free of GUI Qt** (QtCore is allowed: QObject/signals, QTimer, QByteArray, QString; no QtGui, QtQuick, QML or QSG in core)
