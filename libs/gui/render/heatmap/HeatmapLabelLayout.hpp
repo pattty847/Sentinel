@@ -116,6 +116,8 @@ private:
     Placed placeLabel(const Run &run, size_t x, size_t y, double scale, double dpr) const;
     static bool placeable(const QRectF &box, const QRectF &clip, const LabelStyle &style);
     void edges(const LabelCells &cells, const Window &w, const TimeAxisMapping &mapping, double dpr);
+    QRectF cellRect(size_t x, size_t y, const QRectF &clip) const;
+    void blockCandleCells(const QRectF &clip, const LabelStyle &style);
     bool wanted(const LabelCells &cells, const Window &w, int64_t c, int64_t b, const QRectF &clip,
                 const LabelStyle &style, const std::vector<uint8_t> *columns, bool count);
     void decide(const LabelCells &cells, const Window &w, const ChartTextAtlas &atlas, double dpr,
@@ -133,6 +135,7 @@ private:
     std::array<std::vector<int32_t>, chart::kNumberForms> runOfCell_; // per form, per cell: index into runs_, -1 none
     float digitTop_ = 0, digitBottom_ = 0; // the digits' ink from the baseline, atlas px
     std::vector<double> columnX_, rowY_; // per frame, reserved
+    std::vector<uint8_t> blocked_;       // per frame, reserved: window cells a candle stroke touches (empty: none)
     double unitScale_ = 0;               // this frame's font size per atlas px
     double minScale_ = 0;                // the rule's smallest size per atlas px
     double dpr_ = 1;                     // this frame's device pixel ratio

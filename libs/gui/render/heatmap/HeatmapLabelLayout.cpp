@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace heatmap::gpu {
 namespace {
@@ -17,6 +18,7 @@ HeatmapLabelLayout::HeatmapLabelLayout() {
     glyphs_.reserve(16'000 * 8 * chart::kNumberForms);
     columnX_.reserve(16'385);
     rowY_.reserve(16'385);
+    blocked_.reserve(16'000);
 }
 
 void HeatmapLabelLayout::reset() {
@@ -31,7 +33,7 @@ size_t HeatmapLabelLayout::capacityBytes() const {
     size_t cells = 0;
     for (const auto &runs : runOfCell_) cells += runs.capacity();
     return glyphs_.capacity() * sizeof(UnitGlyph) + runs_.capacity() * sizeof(Run) + cells * sizeof(int32_t) +
-           (columnX_.capacity() + rowY_.capacity()) * sizeof(double);
+           (columnX_.capacity() + rowY_.capacity()) * sizeof(double) + blocked_.capacity();
 }
 
 void HeatmapLabelLayout::rebuild(const LabelCells &cells, const ChartTextAtlas &atlas, bool usd, bool currencySymbol) {
@@ -118,12 +120,7 @@ bool HeatmapLabelLayout::wanted(const LabelCells &cells, const Window &w, int64_
     const size_t x = size_t(c - w.c0), y = size_t(w.b1 - 1 - b);
     // Rows shorter than the rule's hard minimum hold no text at any size: skip the geometry.
     if (rowY_[y + 1] - rowY_[y] < style.rule.minCellHeight()) return false;
-    if (!style.candles.empty()) {
-        const QRectF cell = QRectF(QPointF(columnX_[x], rowY_[y]),
-                                   QPointF(columnX_[x + 1], rowY_[y + 1])).intersected(clip);
-        for (const auto &stroke : style.candles)
-            if (stroke.intersects(cell)) return false;
-    }
+    if (!blocked_.empty() && blocked_[y * (columnX_.size() - 1) + x]) return false;
     // The narrowest available form at the rule's smallest size, placed exactly as place() does.
     const int32_t compact = runOfCell_[chart::kNumberForms - 1][index], full = runOfCell_[0][index];
     const int32_t narrowest = compact >= 0 && runs_[size_t(compact)].boxWidth < runs_[size_t(full)].boxWidth ? compact : full;
@@ -191,6 +188,38 @@ void HeatmapLabelLayout::edges(const LabelCells &cells, const Window &w, const T
     for (int64_t c = w.c0; c <= w.c1; ++c) columnX_.push_back(mapping.timeToScreenX(double(c) * tf));
     rowY_.clear();
     for (int64_t b = w.b1; b >= w.b0; --b) rowY_.push_back(snap(mapping.priceToScreenY(double(b) * tick), dpr));
+}
+
+QRectF HeatmapLabelLayout::cellRect(size_t x, size_t y, const QRectF &clip) const {
+    return QRectF(QPointF(columnX_[x], rowY_[y]), QPointF(columnX_[x + 1], rowY_[y + 1])).intersected(clip);
+}
+
+// Once per frame: marks the window cells each candle stroke touches, so wanted() reads one
+// byte per cell instead of testing every stroke. The edges only narrow the search, one cell
+// wider on each side than the stroke (rounding); QRectF::intersects decides every cell.
+void HeatmapLabelLayout::blockCandleCells(const QRectF &clip, const LabelStyle &style) {
+    blocked_.clear();
+    const size_t columns = columnX_.size() - 1, rows = rowY_.size() - 1;
+    bool tall = false; // wanted() reads the marks only in rows that can hold text
+    for (size_t y = 0; y < rows && !tall; ++y) tall = !(rowY_[y + 1] - rowY_[y] < style.rule.minCellHeight());
+    if (style.candles.empty() || !tall) return;
+    blocked_.assign(columns * rows, 0);
+    // The cells [first, end) whose span may touch [a, b], from ascending edges.
+    const auto range = [](const std::vector<double> &edges, double a, double b) {
+        const size_t cells = edges.size() - 1;
+        if (!finite(a) || !finite(b)) return std::pair<size_t, size_t>{0, cells};
+        const auto [lo, hi] = std::minmax(a, b);
+        const size_t from = size_t(std::lower_bound(edges.begin(), edges.end(), lo) - edges.begin());
+        const size_t to = size_t(std::upper_bound(edges.begin(), edges.end(), hi) - edges.begin());
+        return std::pair<size_t, size_t>{from > 2 ? from - 2 : 0, std::min(cells, to + 1)};
+    };
+    for (const auto &stroke : style.candles) {
+        const auto [x0, x1] = range(columnX_, stroke.left(), stroke.right());
+        const auto [y0, y1] = range(rowY_, stroke.top(), stroke.bottom());
+        for (size_t y = y0; y < y1; ++y)
+            for (size_t x = x0; x < x1; ++x)
+                if (auto &mark = blocked_[y * columns + x]; !mark) mark = stroke.intersects(cellRect(x, y, clip));
+    }
 }
 
 void HeatmapLabelLayout::place(const LabelCells &cells, const Window &w, double dpr, const QRectF &clip,
@@ -269,6 +298,7 @@ void HeatmapLabelLayout::layout(const std::shared_ptr<const LabelCells> &cells, 
     Window w;
     if (runs_.empty() || !visibleWindow(*cells, mapping, w)) return;
     edges(*cells, w, mapping, dpr);
+    blockCandleCells(mapping.drawRect, style);
     minScale_ = style.rule.minPx / double(atlas.fontPx());
     dpr_ = dpr;
     window_ = windowAtTick(style.window, grid.tick, style.tick); // the cells' tick, as the node draws them

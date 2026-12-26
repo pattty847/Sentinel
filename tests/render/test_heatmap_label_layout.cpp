@@ -520,6 +520,38 @@ TEST_F(LabelLayout, CandleClipsCellEvenWhenInkIsClear) {
     }
 }
 
+// Every cell of a grid against every stroke: strokes that end on, just before and just past
+// cell edges, cross several cells or lie outside the pane reject exactly the cells they touch.
+TEST_F(LabelLayout, CandleStrokesRejectExactlyTheCellsTheyIntersect) {
+    constexpr uint32_t columns = 8, rows = 10;
+    constexpr double width = 80, height = 30;
+    const auto cells = window(columns, rows);
+    const auto camera = fit({0, 0, columns * width, rows * height}, columns, rows);
+    std::vector<QRectF> strokes{{-50, -50, 20, 1000}, {700, 0, 5, 300}, {600, 299, 400, 50}};
+    const auto capacity = layout.capacityBytes();
+    for (double nudge : {0., -1e-9, 1e-9, -0.5, 0.5}) {
+        strokes.resize(3);
+        strokes.emplace_back(QPointF(80 + nudge, 60 + nudge), QPointF(160 + nudge, 150 + nudge)); // a body
+        strokes.emplace_back(QPointF(280, 90 + nudge), QPointF(280.5, 240 + nudge));              // a wick
+        strokes.emplace_back(QPointF(400 + nudge, 210 + nudge), QPointF(480 + nudge, 210.5 + nudge)); // a quiet bar
+        auto appearance = style();
+        appearance.candles = strokes;
+        layout.layout(cells, atlas(), camera, 2, appearance, glyphs);
+        std::set<std::pair<int, int>> drawn, expected;
+        for (const auto &glyph : glyphs)
+            drawn.emplace(int(glyph.rect.center().x() / width), int(glyph.rect.center().y() / height));
+        for (uint32_t x = 0; x < columns; ++x)
+            for (uint32_t y = 0; y < rows; ++y) {
+                const QRectF cell(x * width, y * height, width, height);
+                if (std::none_of(strokes.begin(), strokes.end(), [&](const QRectF &s) { return s.intersects(cell); }))
+                    expected.emplace(int(x), int(y));
+            }
+        EXPECT_EQ(drawn, expected) << "nudge " << nudge;
+        EXPECT_EQ(layout.stats().wanted, expected.size());
+        EXPECT_EQ(layout.capacityBytes(), capacity);
+    }
+}
+
 TEST_F(LabelLayout, FootprintCardsSuppressWholeIntersectingLabelsWithoutCapacityGrowth) {
     auto cells = window(2, 1);
     const auto camera = fit({0, 0, 240, 30}, 2, 1);
