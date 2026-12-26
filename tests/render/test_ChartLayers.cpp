@@ -4017,6 +4017,16 @@ TEST(CvdFeed, ProvenQuietSecondsHoldTheTotalAndUnprovenSecondsStayGaps) {
                 EXPECT_EQ(out.totals[i].valid, source.bars.contains(times[i])) << "no footer volume is made up";
             }
         }
+
+        // A fractional pan excludes the bar at 1000. Quiet seconds cannot anchor the view.
+        SCOPED_TRACE(timeframe);
+        auto frame = footprintFrame(); frame.activeTimeframeMs = timeframe;
+        frame.raster.drawnStartMs = 1000.5; frame.raster.drawnEndMs = 5000;
+        chart::CvdSnapshot out;
+        chart::CvdFeed::build(out, source, frame, chart::CvdReset::Visible, SessionCalendar::Unit::Day);
+        EXPECT_EQ(out.series.count, 1);
+        EXPECT_EQ(out.series.points[0].timeMs, 4000);
+        EXPECT_EQ(out.series.points[0].value, 0);
     }
 }
 

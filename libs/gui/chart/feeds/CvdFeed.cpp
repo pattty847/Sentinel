@@ -55,7 +55,7 @@ void buildVisible(CvdSnapshot& out, const FlowSeriesBuffer::Series& source, doub
     if (!std::isfinite(from) || !std::isfinite(to) || from >= to ||
         from >= double(std::numeric_limits<int64_t>::max())) return;
     const auto first = from <= double(std::numeric_limits<int64_t>::min()) ?
-        std::numeric_limits<int64_t>::min() : int64_t(from);
+        std::numeric_limits<int64_t>::min() : int64_t(std::ceil(from));
     eachDelta(source, out.timeframeMs, first, to, [&](int64_t time, double delta) {
         out.series.pushVisible(time, delta, from, to);
     });
