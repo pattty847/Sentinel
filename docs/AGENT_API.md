@@ -155,7 +155,7 @@ at the same on-screen width, subject to viewport limits.
 | --- | --- | --- | --- |
 | `GET /api/v1/heatmap/state` | Optional active `symbol`. | Effective `settings`, `ui`, `service`, and live layer metrics including tick, presets, settlement, frame and memory statistics. | `400 invalid_parameter`; `409 symbol_mismatch`; `503 heatmap_unavailable`. |
 | `POST /api/v1/heatmap/settings` | Nonempty subset of [settings keys](#heatmap-setting-keys), plus optional `persist` (boolean, default `true`). | The same heatmap state fields, `persist`, `operationId`, `status`. | `422 invalid_body`, `invalid_settings`; `503 chart_unavailable`. |
-| `GET /api/v1/heatmap/walls` | Optional active `symbol`, time and price bounds, `tick`, `minQty`, `limit`; see below. | `basis`, `bandTick`, `tick`, `loadedRange`, `recordedColumns`, `missingColumns`, `unknownRows`, `range`, `note`, `walls`. | `400 invalid_parameter`; `409 symbol_mismatch`, `selection_changed`; `422 invalid_parameter`, `invalid_limit`, `invalid_range`, `bad_tick`, `scan_limit`; `503 heatmap_unavailable`. |
+| `GET /api/v1/heatmap/walls` | Optional active `symbol`, time and price bounds, `tick`, `minQty`, `limit`; see below. | `basis`, `bandTick`, `tick`, `loadedRange`, `recordedColumns`, `missingColumns`, `unknownRows`, `range`, `note`, `walls`, `resting`. | `400 invalid_parameter`; `409 symbol_mismatch`, `selection_changed`; `422 invalid_parameter`, `invalid_limit`, `invalid_range`, `bad_tick`, `scan_limit`; `503 heatmap_unavailable`. |
 
 `heatmap/state` supplies `tickUnits`, `tick`, `manualTickUnits`, `offeredPresets`,
 `settled`, `drawnTimeframeMs`, `drawnTickUnits`, `indicatorText`, `residentBytes`,
@@ -181,7 +181,10 @@ For walls, `from_ms`/`to_ms` or `startMs`/`endMs` select a half-open time range;
 Without bounds the query uses the visible time range and a price range extended by one
 view height on each side. `priceMin` and `priceMax` select overlapping cells. `tick`
 must be positive and representable in source price units. `minQty` defaults to `0`
-and must be nonnegative. `limit` defaults to 20, max 100. The scan reads held data
+and must be nonnegative. `limit` defaults to 20, max 100, and applies to `walls` and to
+`resting.levels` separately. `meta.truncated` is true when it left out rows of either that
+met `minQty`: raise `limit`, raise `minQty` or narrow the range. It says nothing about
+unknown or missing data, which `meta.coverage` covers. The scan reads held data
 and caps work at 16 million candidate cells (time buckets times price bins, including
 unheld buckets). `range` reports `{from_ms,to_ms,priceMin,priceMax}` for the effective
 scan. `loadedRange` is the advertised recording availability, not a promise that the
@@ -194,7 +197,7 @@ GUI holds those chunks.
 | `qty`, `bucketStartMs`, `notional` | Peak aggregated resting size, the bucket of that peak, and peak size times the cell midpoint. |
 | `meanQty` | Mean size over the row's known columns: the recorded columns where this row's cell is valid (not unknown and not still loading). Absent counts as zero and a size below `minQty` as itself, so moving `minQty` never changes it. |
 | `columns`, `qualifyingMeanQty`, `qualifyingFraction` | Count of known columns with a positive dominant-side size of at least `minQty`; mean size over those columns; `columns` divided by known columns. |
-| `firstSeenMs`, `lastSeenMs`, `forming` | First and last qualifying buckets; `forming` is true if the peak is in the live bucket. |
+| `firstSeenMs`, `lastSeenMs`, `forming` | First and last qualifying buckets; `forming` is always false on a chart: the candle still open has no average here. |
 
 Each cell counts for its dominant side only: in a column where the other side is
 larger, this side counts as zero. Unrecorded columns, unknown rows and cells still
@@ -203,9 +206,32 @@ loading never enter a denominator, so a row's known columns can be fewer than
 `minQty` only selects which walls are returned; rank, `qty`, `notional`, and the
 seen times come from qualifying columns.
 
-`meta.coverage` is `complete` when at least one column is recorded, none is missing,
-and no selected row is unknown; `partial` when some columns are recorded; otherwise
-`unknown`. Walls describe aggregated resting sizes, not individual orders.
+`walls` holds only time-weighted averages of closed columns (`basis`
+`recording-twap-sum`). The candle still open is in neither `recordedColumns` nor
+`missingColumns`, with or without a live column. A candle that has ended but whose
+average is not finished is missing.
+
+Below 1m (100 ms and 1 s) no depth is recorded. `walls` is always empty, every closed column in
+the range is in `missingColumns`, `note` says so, and `resting` is the only depth. It is placed in
+the bucket open now while an exchange time was seen in the last minute.
+
+`resting` is what the chart draws in the now column: the live book at the time of the
+answer, one observation and never an average (`basis` `live-book-instant`). It never
+enters the peaks, means or counts in `walls`. It is `null` when the time range selects
+neither the open candle nor, with Extend on, the extension to its right. The extension is
+the same column repeated, so its levels appear once.
+
+| `resting` field | Meaning |
+| --- | --- |
+| `status`, `reason` | `known` with `reason` null, or `unknown` with `no_book` (none received, or withdrawn by a disconnect or new subscription, or `tick` is not a whole multiple of the book's), `awaiting_candle` (nothing dated confirms the candle yet), `no_live_column`, or `unknown_prices` (no selected cell is wholly known). |
+| `levels` | `rank`, `priceLow`, `priceHigh`, `side`, `qty`, `notional` per occupied cell, dominant side only, by descending `qty`. At least `minQty`, at most `limit`. `[]`: known, and nothing that size rests there. `null`: unknown. |
+| `knownRange`, `unknownRows` | The wholly known prices. A cell inside without a level is empty (or below `minQty`, or past `limit`); a cell outside is unknown. `unknownRows` is true when a selected cell is outside. |
+| `bucketStartMs`, `extendedToMs` | The candle the book is drawn in, and the time Extend repeats it to (`null`: off). |
+
+`meta.coverage` is `complete` when no selected column is missing, no selected row is
+unknown, `resting` is null or wholly known, and there is at least one recorded column or a
+known book; `partial` when there is either; otherwise `unknown`. Walls describe
+aggregated resting sizes, not individual orders.
 
 ### Heatmap setting keys
 

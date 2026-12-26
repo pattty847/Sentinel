@@ -67,6 +67,40 @@ std::shared_ptr<const SparseColumns> LabelWindowBuilder::composeWindow(const Spa
     return columns;
 }
 
+namespace {
+// The bins this picture draws, for drawPieces: span tokens are indices into spans.spans.
+struct PictureDraws {
+    std::vector<DrawSpan> spans;
+    std::vector<DrawLive> live;
+};
+PictureDraws pictureDraws(const SpanSet& spans, const LiveSnapshot* live, int64_t tfMs) {
+    PictureDraws out;
+    for (size_t i = 0; i < spans.spans.size(); ++i) {
+        const auto& span = spans.spans[i];
+        if (span.id.tfMs != tfMs) continue;
+        int64_t completeEnd = INT64_MAX;
+        for (const auto& s : span.sources) if (s.build) completeEnd = std::min(completeEnd, s.build->completeEndMs);
+        if (completeEnd != INT64_MAX) out.spans.push_back({i, span.id.tile, span.id.tfMs, completeEnd});
+    }
+    if (live && live->tfMs == tfMs && live->symbol == spans.symbol && !live->sources.empty()) {
+        int64_t start = INT64_MAX, end = 0;
+        for (const auto& s : live->sources) if (s.columns) {
+            start = std::min(start, s.startMs);
+            end = std::max(end, recording::floorDiv(s.openEndMs + tfMs - 1, tfMs) * tfMs);
+        }
+        if (start < end) out.live.push_back({0, tfMs, start, end});
+    }
+    return out;
+}
+// The bucket the drawn live average is still forming, which the live book replaces
+// (HeatmapTileNode's cutNow); 0 when no live piece reaches the live end.
+int64_t formingBucketMs(const std::vector<DrawPiece>& pieces, const std::vector<DrawLive>& live) {
+    for (const auto& piece : pieces)
+        if (piece.live && piece.hiMs == live.front().endMs) return piece.hiMs - live.front().tfMs;
+    return 0;
+}
+} // namespace
+
 std::shared_ptr<const LabelCells> LabelWindowBuilder::build(const LabelRequest& request, const SpanSet& spans,
                                                           const LiveSnapshot* live, ChunkStore& store, const HeldChunks& held) {
     const double tick = fromUnits(request.tickUnits, request.priceScale);
@@ -94,27 +128,16 @@ std::shared_ptr<const LabelCells> LabelWindowBuilder::build(const LabelRequest& 
         if (available) for (uint32_t y = 0; y < request.rows; ++y)
             out->cells[size_t(y) * request.columns + x].word = tiles::cellWord(tiles::kCellLoading);
     }
-    std::vector<DrawSpan> drawn;
-    for (size_t i = 0; i < spans.spans.size(); ++i) {
-        const auto& span = spans.spans[i];
-        if (span.id.tfMs != request.tfMs) continue;
-        int64_t completeEnd = INT64_MAX;
-        for (const auto& s : span.sources) if (s.build) completeEnd = std::min(completeEnd, s.build->completeEndMs);
-        if (completeEnd != INT64_MAX) drawn.push_back({i, span.id.tile, span.id.tfMs, completeEnd});
-        if (tiles::tileEndMs(span.id.tile, request.tfMs) > fromMs &&
-            tiles::tileStartMs(span.id.tile, request.tfMs) < fromMs + int64_t(request.columns) * request.tfMs)
-            out->spanContent.emplace_back(span.id.tile, spanContentId(span));
-    }
-    std::vector<DrawLive> liveDraws;
-    if (live && live->tfMs == request.tfMs && live->symbol == spans.symbol && !live->sources.empty()) {
-        int64_t start = INT64_MAX, end = 0;
-        for (const auto& s : live->sources) if (s.columns) {
-            start = std::min(start, s.startMs);
-            end = std::max(end, recording::floorDiv(s.openEndMs + request.tfMs - 1, request.tfMs) * request.tfMs);
-        }
-        if (start < end) liveDraws.push_back({0, request.tfMs, start, end});
-    }
+    const auto inWindow = [&](const SpanSnapshot& span) {
+        return tiles::tileEndMs(span.id.tile, request.tfMs) > fromMs &&
+            tiles::tileStartMs(span.id.tile, request.tfMs) < fromMs + int64_t(request.columns) * request.tfMs;
+    };
+    for (const auto& span : spans.spans)
+        if (span.id.tfMs == request.tfMs && inWindow(span)) out->spanContent.emplace_back(span.id.tile, spanContentId(span));
+    const auto [drawn, liveDraws] = pictureDraws(spans, live, request.tfMs);
     const auto pieces = drawPieces(drawn, liveDraws, request.tfMs);
+    const int64_t forming = request.rawNow ? formingBucketMs(pieces, liveDraws) : 0;
+    const int64_t cut = forming ? forming / request.tfMs : INT64_MAX;
     std::vector<bool> reused(request.columns, false);
     auto sameHistory = [&] {
         if (!previous_ || previous_->key.liveVersion == request.liveVersion || previous_->key.spanVersion != request.spanVersion)
@@ -125,8 +148,8 @@ std::shared_ptr<const LabelCells> LabelWindowBuilder::build(const LabelRequest& 
     };
     for (const auto& piece : pieces) {
         const auto first = std::max(request.firstBucket, recording::floorDiv(piece.loMs + request.tfMs - 1, request.tfMs));
-        const auto end = std::min(request.firstBucket + request.columns,
-                                 recording::floorDiv(piece.hiMs + request.tfMs - 1, request.tfMs));
+        const auto end = std::min({request.firstBucket + request.columns, cut,
+                                   recording::floorDiv(piece.hiMs + request.tfMs - 1, request.tfMs)});
         if (end <= first) continue;
         const auto x0 = uint32_t(first - request.firstBucket), x1 = uint32_t(end - request.firstBucket);
         for (uint32_t x = x0; x < x1; ++x) out->liveColumns[x] = piece.live;
@@ -210,7 +233,8 @@ std::optional<WallWindow> wallWindow(const WallScanRequest& r, heatmap::WallErro
     using Error = heatmap::WallError;
     if (error) *error = Error::InvalidRange;
     const auto& q = r.query;
-    if (r.tfMs < kMinuteMs || r.tfMs > kDayMs || r.tfMs % kMinuteMs ||
+    const bool recordedTf = r.tfMs >= kMinuteMs && r.tfMs <= kDayMs && r.tfMs % kMinuteMs == 0;
+    if ((!recordedTf && !(r.rawNow && gpu::bookOnly(r.tfMs))) ||
         q.limit < 1 || q.limit > 100 || !std::isfinite(q.minQty) || q.minQty < 0 ||
         !std::isfinite(r.priceScale) || r.priceScale <= 0) return {};
     WallWindow w;
@@ -244,7 +268,7 @@ std::shared_ptr<const SpanSet> wallsPicture(const WallScanRequest& r, const Span
     const std::optional<ChunkAvailability>& availability, ChunkStore& store) {
     auto out = std::make_shared<SpanSet>(drawn);
     const auto window = wallWindow(r);
-    if (!window || !availability) return out;
+    if (!window || !availability || gpu::bookOnly(r.tfMs)) return out;
     const auto range = tiles::tilesCovering(std::max(window->from, drawn.availableStartMs),
                                           std::min(window->to, drawn.availableEndMs), r.tfMs);
     for (auto tile = range.first; tile < range.end; ++tile) {
@@ -293,6 +317,11 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
     out.bandTick = w.tick; out.rangeStartMs = w.from; out.rangeEndMs = w.to;
     out.rangePriceMin = w.lo; out.rangePriceMax = w.hi;
     out.loadedStartMs = picture.availableStartMs; out.loadedEndMs = picture.availableEndMs;
+    if (gpu::bookOnly(request.tfMs)) { // minute averages are not finer history
+        out.noHistory = true;
+        out.missingColumns = int(w.endBucket - w.firstBucket);
+        return out;
+    }
     const auto better = [](const auto& a, const auto& b) {
         if (a.qty != b.qty) return a.qty > b.qty;
         if (a.bucketStartMs != b.bucketStartMs) return a.bucketStartMs < b.bucketStartMs;
@@ -305,16 +334,20 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
     // way) so meanQty is the same for any minQty; only levels that met minQty at
     // least once become walls. Means divide by the row's known columns.
     struct Level { heatmap::Wall wall; WallSizeSum total, qualifying; };
-    std::vector<bool> recorded(size_t(w.endBucket - w.firstBucket), false);
+    // The live book's column and everything after it are addRestingBook's.
+    const auto draws = pictureDraws(picture, live, request.tfMs);
+    if (request.rawNow) out.formingMs = formingBucketMs(drawPieces(draws.spans, draws.live, request.tfMs), draws.live);
+    const int64_t scanEnd = out.formingMs ? std::clamp(out.formingMs / request.tfMs, w.firstBucket, w.endBucket) : w.endBucket;
+    std::vector<bool> recorded(size_t(scanEnd - w.firstBucket), false);
     for (auto bin = w.firstBin; bin < w.endBin;) {
         const auto count = uint32_t(std::min<int64_t>(w.endBin - bin, 250));
         std::map<std::pair<int64_t, bool>, Level> levels;
         std::vector<int> known(count, 0); // by y
 
-        for (auto bucket = w.firstBucket; bucket < w.endBucket;) {
-            const auto columns = uint32_t(std::min<int64_t>(64, w.endBucket - bucket));
+        for (auto bucket = w.firstBucket; bucket < scanEnd;) {
+            const auto columns = uint32_t(std::min<int64_t>(64, scanEnd - bucket));
             LabelRequest q{0, picture.version, live ? live->version : 0, request.tfMs, w.units, request.priceScale,
-                           bucket, bin, columns, count, {}, false};
+                           bucket, bin, columns, count, {}, false, {}, request.rawNow};
             const auto labels = builder.build(q, picture, live, store, held);
             for (uint32_t x = 0; x < columns; ++x) recorded[size_t(bucket - w.firstBucket) + x] = recorded[size_t(bucket - w.firstBucket) + x] ||
                 labels->columnStates[x] == BucketState::Present;
@@ -356,13 +389,65 @@ heatmap::WallsSnapshot scanWalls(const WallScanRequest& request, const SpanSet& 
             wall.qualifyingFraction = double(wall.columns) / rowKnown;
             out.walls.push_back(wall);
         }
+        // Ranked per stripe: whatever falls out here is in no later ranking either.
         const auto keep = std::min(out.walls.size(), size_t(request.query.limit));
+        out.wallsTruncated = out.wallsTruncated || out.walls.size() > keep;
         std::partial_sort(out.walls.begin(), out.walls.begin() + keep, out.walls.end(), better);
         out.walls.resize(keep);
         bin += count;
     }
-    for (const bool present : recorded) { out.recordedColumns += present; out.missingColumns += !present; }
+    for (size_t i = 0; i < recorded.size(); ++i) {
+        out.recordedColumns += recorded[i]; out.missingColumns += !recorded[i];
+        if (recorded[i]) out.recordedEndMs = (w.firstBucket + int64_t(i) + 1) * request.tfMs;
+    }
     return out;
+}
+
+void addRestingBook(heatmap::WallsSnapshot& out, const WallScanRequest& request, const std::string& symbol,
+                    const gpu::NowBook& book, const gpu::MarketMoment& market) {
+    out.resting.reset();
+    const auto window = wallWindow(request);
+    if (out.status != 200 || !window) return;
+    const auto& w = *window;
+    const int64_t tf = request.tfMs;
+    const auto place = out.noHistory ? market.placeOpen(tf)
+        : out.formingMs ? market.place(out.formingMs, tf) : gpu::NowPlacement{};
+    // The candle that is open now: the book's, or where it would be once something dated confirms it.
+    const int64_t bucket = place.confirmed ? place.bookMs
+        : std::max(out.formingMs, recording::floorDiv(market.nowMs, tf) * tf);
+    const bool inBucket = bucket >= w.from && bucket < w.to;
+    // Buckets from the forming one on hold no finished average: missing. The scan stopped there;
+    // with no live column it ran to the end and counted them itself.
+    if (out.formingMs) out.missingColumns += int(w.endBucket - std::clamp(out.formingMs / tf, w.firstBucket, w.endBucket));
+    // The open candle is in neither count, whether or not a live column is held. One that is
+    // recorded, or that a recorded one follows, has closed whatever the clock says.
+    if (inBucket && bucket >= out.recordedEndMs) --out.missingColumns;
+    const int64_t bucketEnd = bucket + tf;
+    const bool extends = request.extendToMs > double(bucketEnd);
+    if (!inBucket && !(extends && double(w.from) < request.extendToMs && w.to > bucketEnd)) return;
+    auto& resting = out.resting.emplace();
+    if (!out.formingMs && !out.noHistory) { resting.state = heatmap::RestingState::NoLiveColumn; return; }
+    const auto known = book.symbol == symbol ? gpu::nowBins(book, w.tick) : gpu::NowBins{};
+    if (known.end <= known.lo) return; // NoBook
+    if (!place.confirmed) { resting.state = heatmap::RestingState::AwaitingCandle; return; }
+    resting.serial = book.serial;
+    resting.knownLow = double(known.lo) * w.tick; resting.knownHigh = double(known.end) * w.tick;
+    if (known.end <= w.firstBin || known.lo >= w.endBin) { resting.state = heatmap::RestingState::UnknownPrices; return; }
+    resting.state = heatmap::RestingState::Known;
+    resting.unknownRows = known.lo > w.firstBin || known.end < w.endBin;
+    resting.bucketStartMs = bucket;
+    if (extends) resting.extendedToMs = int64_t(std::ceil(request.extendToMs));
+    for (const auto& level : gpu::nowLevels(book, w.tick, w.firstBin, w.endBin)) {
+        const double low = double(level.bin) * w.tick, high = double(level.bin + 1) * w.tick;
+        const double notional = level.size * ((low + high) / 2);
+        if (!std::isfinite(notional) || level.size < request.query.minQty) continue;
+        resting.levels.push_back({low, high, level.ask, level.size, notional});
+    }
+    const auto keep = std::min(resting.levels.size(), size_t(request.query.limit));
+    resting.truncated = resting.levels.size() > keep;
+    std::partial_sort(resting.levels.begin(), resting.levels.begin() + ptrdiff_t(keep), resting.levels.end(),
+        [](const auto& a, const auto& b) { return a.qty != b.qty ? a.qty > b.qty : a.priceLow < b.priceLow; });
+    resting.levels.resize(keep);
 }
 
 struct HeatmapCellQuery::Work {

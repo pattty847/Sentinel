@@ -36,6 +36,7 @@ public:
     void onViewportChanged();
     void onHeatmapSnapshot();
     void onHeatmapLive();
+    void onOpenBucketMoved(); // below 1m: the live book moved to the next bucket
     void refitAfterHeatmapLive();
     void onHeatmapTick();
     void onHeatmapLimits();

@@ -114,6 +114,16 @@ struct OrderBookReplicaManagerTest : testing::Test {
     }
 };
 
+TEST_F(OrderBookReplicaManagerTest, ARepeatedSubscribeWithdrawsTheHeldBook) {
+    books.subscribe("BTC-USD");
+    EXPECT_TRUE(updates.empty()) << "nothing was held";
+    snapshot();
+    ASSERT_EQ(updates.size(), 1u);
+    books.subscribe("BTC-USD");
+    ASSERT_EQ(updates.size(), 2u) << "consumers withdraw what they show";
+    EXPECT_EQ(updates.back().second, 0u);
+    EXPECT_TRUE(book().isEmpty());
+}
 TEST_F(OrderBookReplicaManagerTest, SubscribeCreatesPendingEntryAndClearsRetainedReplica) {
     permitted = false;
     books.subscribe("BTC-USD");

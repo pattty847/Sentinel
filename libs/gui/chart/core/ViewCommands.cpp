@@ -324,6 +324,10 @@ void ViewCommands::onHeatmapLive() {
   emit updateRequested();
 }
 
+void ViewCommands::onOpenBucketMoved() {
+  controller_.livePlacement().followGpuLive();
+}
+
 void ViewCommands::refitAfterHeatmapLive() {
   if (controller_.priceFitter().autoPriceFitRevision() == livePriceFitRevision_)
     controller_.priceFitter().refitAutoPrice();

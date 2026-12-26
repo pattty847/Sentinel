@@ -65,7 +65,7 @@ void LivePlacement::followGpuLiveTo(int64_t openEnd) {
       !controller_.viewPtr()->isAutoScrollEnabled() || controller_.viewPtr()->isDragging())
     return;
   const int64_t tf = controller_.session().timeframeMs;
-  if (tf < LiveEdge::kMinuteMs || instrument::candlesOnly(controller_.session().symbol)) openEnd = LiveEdge::endMs(controller_.session(), environment_, tf);
+  if (tf < LiveEdge::kMinuteMs || instrument::candlesOnly(controller_.session().symbol)) openEnd = std::max(LiveEdge::endMs(controller_.session(), environment_, tf), environment_.openBookEndMs());
   if (openEnd <= 0 || tf <= 0) return;
   const int64_t start = controller_.viewPtr()->getVisibleTimeStart(), end = controller_.viewPtr()->getVisibleTimeEnd();
   const int64_t span = end - start;

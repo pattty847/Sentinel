@@ -129,6 +129,14 @@ struct HeatmapTileNode::DrawSlot {
     std::unique_ptr<QRhiBuffer> params;
     std::unique_ptr<QRhiShaderResourceBindings> bindings;
 };
+// The now column's cells of one book at one tick, and its draw.
+struct HeatmapTileNode::NowSlot {
+    std::unique_ptr<QRhiBuffer> cells, params;
+    std::unique_ptr<QRhiShaderResourceBindings> bindings;
+    uint64_t serial = 0, usedFrame = 0;
+    BinGrid grid;
+    recording::SizeScale scale;
+};
 
 HeatmapTileNode::HeatmapTileNode(std::shared_ptr<HeatmapTileStats> stats)
     : stats_(stats ? std::move(stats) : std::make_shared<HeatmapTileStats>()) {}
@@ -165,6 +173,8 @@ void HeatmapTileNode::releaseAll(bool reportLoss, bool inRhiCleanup) {
     pipeline_.reset(); // before the loading draws: it was created with the first one's bindings
     loadingDraws_.clear();
     loadingCell_.reset();
+    nowSlots_.clear();
+    nowCurrent_ = nullptr;
     paletteTex_.reset(); // after every binding set that samples it
     paletteSampler_.reset();
     uploadedPalette_.reset();
@@ -935,6 +945,92 @@ bool HeatmapTileNode::addLoadingSlot() {
     return true;
 }
 
+// The slot holding Frame::now binned over the view's rows at the target's tick. A new book, tick
+// or row range is written to a slot no frame in flight reads (see liveSetInUse on Metal).
+HeatmapTileNode::NowSlot *HeatmapTileNode::nowSlotFor(QRhiResourceUpdateBatch *updates, const NowTarget &target) {
+    const NowBook &book = *frame_.now;
+    const auto &scale = frame_.outputScale;
+    BinGrid grid;
+    grid.tfMs = target.tfMs;
+    grid.columns = 1;
+    grid.displayTick = target.tick;
+    grid.firstBin = int64_t(std::floor(frame_.view.priceLo / target.tick)) - 1;
+    const int64_t end = int64_t(std::ceil(frame_.view.priceHi / target.tick)) + 1;
+    grid.rows = uint32_t(std::clamp<int64_t>(end - grid.firstBin, 1, kMaxRows));
+    if (nowCurrent_ && nowCurrent_->serial == book.serial && nowCurrent_->grid == grid &&
+        nowCurrent_->scale.floor == scale.floor && nowCurrent_->scale.codesPerOctave == scale.codesPerOctave)
+        return nowCurrent_;
+    const uint64_t inFlight = uint64_t(std::max(1, rhi_->resourceLimit(QRhi::FramesInFlight)));
+    NowSlot *slot = nullptr;
+    for (const auto &candidate : nowSlots_)
+        if (candidate->usedFrame + inFlight <= frameNo_) { slot = candidate.get(); break; }
+    if (!slot) slot = nowSlots_.emplace_back(std::make_unique<NowSlot>()).get();
+    nowCurrent_ = nullptr;
+    const quint32 bytes = (grid.rows * 4 + 15) / 16 * 16;
+    if (!slot->params) {
+        slot->params.reset(rhi_->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(DrawParams)));
+        if (!slot->params->create()) {
+            slot->params.reset();
+            noteError(QStringLiteral("now column uniform allocation failed"));
+            return nullptr;
+        }
+    }
+    if (!slot->cells || slot->cells->size() < bytes) {
+        slot->bindings.reset();
+        slot->cells.reset(rhi_->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, bytes));
+        slot->cells->setName("heatmap.nowCells");
+        if (!slot->cells->create()) {
+            slot->cells.reset();
+            noteError(QStringLiteral("now column cell allocation failed"));
+            return nullptr;
+        }
+    }
+    if (!slot->bindings) {
+        const auto fs = QRhiShaderResourceBinding::FragmentStage, vs = QRhiShaderResourceBinding::VertexStage;
+        slot->bindings.reset(rhi_->newShaderResourceBindings());
+        slot->bindings->setBindings({QRhiShaderResourceBinding::bufferLoad(0, fs, slot->cells.get()),
+                                     QRhiShaderResourceBinding::uniformBuffer(1, vs | fs, slot->params.get()),
+                                     QRhiShaderResourceBinding::sampledTexture(2, fs, paletteTex_.get(),
+                                                                               paletteSampler_.get())});
+        if (!slot->bindings->create()) {
+            slot->bindings.reset();
+            noteError(QStringLiteral("now column bindings failed"));
+            return nullptr;
+        }
+    }
+    binNowColumn(book, target.tick, grid.firstBin, grid.rows, scale, nowSums_, nowCells_);
+    updates->uploadStaticBuffer(slot->cells.get(), 0, grid.rows * 4, nowCells_.data());
+    slot->serial = book.serial;
+    slot->grid = grid;
+    slot->scale = scale;
+    return nowCurrent_ = slot;
+}
+
+bool HeatmapTileNode::addNowDraw(QRhiResourceUpdateBatch *updates, const NowTarget &target, double loMs, double hiMs) {
+    const auto &view = frame_.view;
+    if (frame_.now->symbol != target.symbol || !(view.priceHi > view.priceLo)) return false;
+    const auto known = nowBins(*frame_.now, target.tick);
+    if (known.end <= known.lo || double(known.end) * target.tick <= view.priceLo ||
+        double(known.lo) * target.tick >= view.priceHi)
+        return false;
+    QRectF r;
+    ViewWindow sub;
+    if (!subRect(loMs, hiMs, &r, &sub)) return false;
+    NowSlot *slot = nowSlotFor(updates, target);
+    if (!slot) return false;
+    const QMatrix4x4 mvp = *projectionMatrix() * *matrix();
+    const BlockDraw draw{frame_, mvp, palette().tone, r, sub, frame_.style.windowAt(target.tick), 1.0f};
+    DrawParams p;
+    if (!draw.params(p, slot->grid, true, true, target.tick)) return false;
+    p.mapping[0] = 0.5f; // the one column's centre for every x, as addExtendDraw
+    p.mapping[1] = 0.0f;
+    p.dims[2] |= kOneColumn;
+    updates->updateDynamicBuffer(slot->params.get(), 0, sizeof(p), &p);
+    slot->usedFrame = frameNo_;
+    tileDraws_.push_back({slot->bindings.get(), 1.0f});
+    return true;
+}
+
 // The loading hatch over the part of [loMs, hiMs) in view; false when none is.
 bool HeatmapTileNode::addLoadingDraw(QRhiResourceUpdateBatch *updates, int64_t loMs, int64_t hiMs) {
     QRectF r;
@@ -1388,9 +1484,10 @@ void HeatmapTileNode::prepare() {
 
     // 2. The target's visible spans and its live window: bin them at the tick (same frame).
     const int64_t tf = frame_.tfMs, tick = frame_.tickUnits;
+    const bool onlyBook = bookOnly(tf);
     slots_.clear();
     uint32_t refusedSlots = 0;
-    if (set && tf > 0) {
+    if (set && tf > 0 && !onlyBook) {
         const ViewWindow extent = binExtent(); // a zoom glide's whole extent, at its start
         auto range = tiles::tilesCovering(extent.timeLoMs, extent.timeHiMs, tf, 0);
         if (range.count() > 4096) range.end = range.first; // degenerate view (time zoom is clamped upstream)
@@ -1428,7 +1525,12 @@ void HeatmapTileNode::prepare() {
     bool allReady = tick > 0 && !slots_.empty();
     for (const auto &s : slots_) allReady = allReady && s.ready;
     bool holding = false;
-    if (targetChanged) {
+    if (onlyBook) {
+        held_.clear();
+        for (auto &layer : fading_) { layer.draws.clear(); layer.used = false; }
+        drawnTf_ = tf;
+        drawnTick_ = tick;
+    } else if (targetChanged) {
         if (allReady) {
             if (drawnTf_ == tf && drawnTick_ > 0 && frame_.crossfadeMs > 0 && !held_.empty()) {
                 // The last picture fades out over the new one (spec rule 8). An
@@ -1475,14 +1577,43 @@ void HeatmapTileNode::prepare() {
     const double heightDev = std::abs(double((*projectionMatrix() * *matrix())(1, 1))) * rt->pixelSize().height() *
                              frame_.rect.height() * 0.5;
     const double viewSpan = frame_.view.priceHi - frame_.view.priceLo;
-    auto tooThin = [&](const Bin &bin) {
-        return !frame_.smoothZoomOut && bin.tick > 0 && heightDev > 0 &&
-               viewSpan / bin.tick / heightDev > double(chart_raster::kCoverageCellsPerAxis - 1);
+    auto tooThinTick = [&](double rowTick) {
+        return !frame_.smoothZoomOut && rowTick > 0 && heightDev > 0 &&
+               viewSpan / rowTick / heightDev > double(chart_raster::kCoverageCellsPerAxis - 1);
+    };
+    auto tooThin = [&](const Bin &bin) { return tooThinTick(bin.tick); };
+    // The bucket the current picture's average is still forming (Frame::now). It is cut
+    // out of every picture, and so is the bucket a fading picture was still averaging.
+    Bin *nowBin = nullptr;
+    int64_t formingFrom = INT64_MAX;
+    // A blended frame reads every cell under a pixel: the cut moves down to the pixel edge, so
+    // no pixel left of the raw column mixes the average in (as snapLiveSeams).
+    const auto cutEdge = [&](int64_t ms) {
+        return frame_.coverageGamma != 0.0f || frame_.smoothZoomOut ? floorToDevicePixelMs(double(ms)) : double(ms);
+    };
+    auto cutNow = [&](uint8_t layer) {
+        int64_t cut = formingFrom;
+        for (const auto &piece : pieces_) {
+            if (!piece.live || piece.hiMs != piece.bin->liveEndMs) continue;
+            const int64_t forming = piece.bin->liveEndMs - piece.bin->grid.tfMs;
+            if (layer == 0) {
+                nowBin = piece.bin;
+                formingFrom = forming;
+            }
+            cut = std::min(cut, forming);
+        }
+        if (cut == INT64_MAX) return;
+        const double edge = cutEdge(cut);
+        for (auto &piece : pieces_) {
+            piece.hiMs = std::min(piece.hiMs, cut);
+            piece.drawHiMs = std::min(piece.drawHiMs, edge);
+        }
     };
     auto drawPicture = [&](const std::vector<Draw> &draws, float opacity, uint8_t layer) {
         for (const auto &d : draws)
             if (!findBin(d.bin)) ++missingDraws;
         layout(draws);
+        if (frame_.now) cutNow(layer);
         for (const auto &piece : pieces_) {
             Bin &bin = *piece.bin;
             if (piece.live && layer == 0) {
@@ -1567,7 +1698,34 @@ void HeatmapTileNode::prepare() {
     drawPicture(now_, 1.0f, 0);
     const int64_t extendBucket = frame_.extendLive && !holding && extendBin // never a held picture
         ? addExtendDraw(updates, *extendBin, frame_.style.windowAt(extendBin->tick)) : -1;
-    const int64_t extendFrom = extendBucket >= 0 ? extendBin->liveEndMs : 0;
+    int64_t extendFrom = extendBucket >= 0 ? extendBin->liveEndMs : 0;
+    NowPlacement place;
+    bool nowDrawn = false;
+    const auto drawBook = [&](const NowTarget &target) { // in the bucket `place` names, and its extension
+        const int64_t bookEnd = place.bookMs + target.tfMs;
+        const bool extend = frame_.extendLive && !holding;
+        nowDrawn = place.confirmed && !tooThinTick(target.tick) &&
+                   addNowDraw(updates, target, cutEdge(place.bookMs), extend ? frame_.view.timeHiMs : double(bookEnd));
+        if (nowDrawn && extend && frame_.view.timeHiMs > double(bookEnd)) extendFrom = bookEnd;
+    };
+    if (onlyBook && frame_.now && set && tick > 0) {
+        place = frame_.market.placeOpen(tf);
+        drawBook({set->symbol, tf, fromUnits(tick, set->priceScale)});
+        if (place.confirmed) segments.push_back({place.bookMs, place.bookMs + tf, 0, HeatmapTileStats::Segment::Now, 0});
+    }
+    if (nowBin) {
+        const int64_t bucketMs = nowBin->grid.tfMs;
+        place = frame_.market.place(formingFrom, bucketMs);
+        const int64_t bookEnd = place.bookMs + bucketMs;
+        drawBook({nowBin->span.symbol, bucketMs, nowBin->tick});
+        if (place.pendingEndMs) {
+            loading += addLoadingDraw(updates, formingFrom, place.pendingEndMs);
+            segments.push_back({formingFrom, place.pendingEndMs, 0, HeatmapTileStats::Segment::Loading, 0});
+        }
+        if (place.confirmed) segments.push_back({place.bookMs, bookEnd, 0, HeatmapTileStats::Segment::Now, 0});
+        // Decided here, not by the hatch below: a bucket of several minutes has committed ones.
+        covered.emplace_back(formingFrom, std::max({nowBin->liveEndMs, place.pendingEndMs, bookEnd}));
+    }
     std::sort(covered.begin(), covered.end());
     for (const auto &s : slots_)
         if (s.expected) hatch(tiles::tileStartMs(s.tile, tf), tiles::tileEndMs(s.tile, tf));
@@ -1630,10 +1788,12 @@ void HeatmapTileNode::prepare() {
     stats_->liveDrawFromMs.store(liveDrawn ? liveFrom : 0);
     stats_->liveEdgeCompleteMs.store(liveDrawn ? liveEdgeE : 0);
     stats_->extendFromMs.store(extendFrom);
-    stats_->extendBucket.store(extendBucket);
+    stats_->extendBucket.store(extendFrom && place.confirmed ? place.bookMs / (nowBin ? nowBin->grid.tfMs : tf) : extendBucket);
+    stats_->nowFromMs.store(place.bookMs);
+    stats_->nowSerial.store(nowDrawn ? frame_.now->serial : 0);
     stats_->liveSets.store(uint32_t(liveSets_.size()));
     if (frame_.capture) captureCells(cb);
-    bool complete = !holding && tick > 0 && !slots_.empty() && tf == drawnTf_ && tick == drawnTick_;
+    bool complete = !holding && tick > 0 && (onlyBook ? set && set->tfMs == tf : !slots_.empty()) && tf == drawnTf_ && tick == drawnTick_;
     for (const auto &s : slots_) complete = complete && s.complete;
     complete = complete && !fallback && !partial;
     stats_->missingDraws.fetch_add(missingDraws);
@@ -1644,6 +1804,8 @@ void HeatmapTileNode::prepare() {
     stats_->residentBytes.store(resident);
     uint64_t fixed = binner_->gpuBytes() - binner_->residentBytes() + (loadingCell_ ? loadingCell_->size() : 0);
     for (const auto &slot : loadingDraws_) fixed += slot->params ? slot->params->size() : 0;
+    for (const auto &slot : nowSlots_)
+        fixed += (slot->cells ? slot->cells->size() : 0) + (slot->params ? slot->params->size() : 0);
     stats_->gpuBytes.store(resident + fixed);
     stats_->slotCount.store(uint32_t(slots_.size()));
     stats_->readySlots.store(ready);

@@ -66,11 +66,24 @@
 //   follows each new live version with no work of its own. Each live block keeps a
 //   second uniform and binding set for it (made once, rebound with the block's cells).
 //   Held or fading pictures never extend.
+// - Now column (Frame::now, Frame::market). The market's current bucket shows one raw book,
+//   binned on the CPU at the live bin's tick, and with extendLive repeats it to the rect's
+//   right edge. The average the live bin was still forming never draws: it is cut out of
+//   every piece of every picture first (an empty raw cell is transparent). While the average
+//   lags behind the market, the buckets it has not finished draw the loading hatch and the
+//   book draws in its own bucket after them. A book whose bucket is not confirmed, no book,
+//   or prices it does not know draw nothing (MarketTime.hpp, NowColumn.hpp). Without
+//   Frame::now (the lab chart) the live bin draws through its end.
+// - Below one minute (bookOnly) there is no history and no average: the now column is the whole
+//   picture. The previous timeframe's picture is dropped at the switch, never held: it would
+//   show minute averages as finer history.
 // Unprepared time inside the snapshot's availability draws the loading hatch, as
 // do visible spans the CPU ceiling refused (SpanSet::refused).
 #include "HeatmapGpuBinner.hpp"
 #include "HeatmapPalette.hpp"
 #include "HeatmapSourceController.hpp"
+#include "MarketTime.hpp"
+#include "NowColumn.hpp"
 #include <QSGRenderNode>
 #include <array>
 #include <atomic>
@@ -125,9 +138,9 @@ struct HeatmapTileStats {
     // to draw, and the age of its newest observation (wall clock).
     std::atomic<double> livePublishToDrawMs{0}, liveDataAgeMs{0};
     struct Segment {
-        enum Kind : uint8_t { Span, Live, Loading };
+        enum Kind : uint8_t { Span, Live, Loading, Now };
         int64_t loMs = 0, hiMs = 0;
-        uint64_t bin = 0; // 0 for loading
+        uint64_t bin = 0; // 0 for loading and now
         Kind kind = Span;
         uint8_t layer = 0; // 0: the current (or held) picture; k: fading layer k
         float opacity = 1;
@@ -161,6 +174,10 @@ struct HeatmapTileStats {
     // bin's end) to the rect's right edge, repeating that bin's column `extendBucket`
     // (absolute bucket index at drawnTfMs); 0 and -1 when none drew.
     std::atomic<int64_t> extendFromMs{0}, extendBucket{-1};
+    // The bucket the book was placed in (0: none), and the book drawn there
+    // (NowBook::serial; 0: nothing known in view).
+    std::atomic<int64_t> nowFromMs{0};
+    std::atomic<uint64_t> nowSerial{0};
     // (publish-to-draw ms, data age ms) per drawn live version, oldest first (bounded).
     std::vector<std::pair<double, double>> liveSamples() const {
         std::scoped_lock lock(mutex);
@@ -216,7 +233,9 @@ public:
         // The controller's latest live snapshot (nullptr: none; the last live bin
         // then stays only while a drawn picture holds it).
         std::shared_ptr<const LiveSnapshot> live;
-        bool extendLive = false; // draw the live bin's newest column to the rect's right edge
+        std::shared_ptr<const NowBook> now; // the newest book (nullptr: the live bin's average draws)
+        MarketMoment market; // where `now` belongs
+        bool extendLive = false; // draw the newest column to the rect's right edge
         std::shared_ptr<HeatmapCellCapture> capture; // tests only
     };
     explicit HeatmapTileNode(std::shared_ptr<HeatmapTileStats> stats = {});
@@ -247,6 +266,7 @@ private:
     struct Bin;
     struct DrawSlot;
     struct LiveSet;
+    struct NowSlot;
     struct Draw {
         uint64_t bin = 0;
         int64_t tile = 0, tfMs = 0;
@@ -315,6 +335,11 @@ private:
     std::vector<std::pair<QRhiShaderResourceBindings *, float>> tileDraws_; // this frame: block bindings, opacity
     size_t fadeDrawsFrom_ = 0;                                            // tileDraws_ index of the fading layers
     size_t loadingUsed_ = 0;
+    // Now column: one-column cell buffers, rotated so a frame in flight never sees a write.
+    std::vector<std::unique_ptr<NowSlot>> nowSlots_;
+    NowSlot *nowCurrent_ = nullptr; // holds the newest binning
+    std::vector<std::array<double, 2>> nowSums_;
+    std::vector<uint32_t> nowCells_;
     // Capacity reporting.
     std::shared_ptr<HeatmapCapacity> reportedTo_;
     uint64_t reportedBytes_ = UINT64_MAX, reportedCap_ = 0;
@@ -385,6 +410,14 @@ private:
     bool addBinDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window, float opacity, double loMs,
                     double hiMs);
     int64_t addExtendDraw(QRhiResourceUpdateBatch *updates, Bin &bin, CodeWindow window); // its bucket, or -1
+    struct NowTarget { // what the book is drawn as: the live bin's grid, or the frame's (bookOnly)
+        std::string_view symbol;
+        int64_t tfMs = 0;
+        double tick = 0;
+    };
+    // Frame::now at the target's tick over [loMs, hiMs); false when nothing is known in view.
+    bool addNowDraw(QRhiResourceUpdateBatch *updates, const NowTarget &target, double loMs, double hiMs);
+    NowSlot *nowSlotFor(QRhiResourceUpdateBatch *updates, const NowTarget &target);
     bool addLoadingDraw(QRhiResourceUpdateBatch *updates, int64_t loMs, int64_t hiMs);
     bool addLoadingSlot();
     bool subRect(double loMs, double hiMs, QRectF *rect, ViewWindow *sub) const; // [loMs, hiMs) in view

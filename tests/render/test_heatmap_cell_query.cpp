@@ -13,6 +13,7 @@
 #include <QtEndian>
 #include <cstring>
 #include <map>
+#include <tuple>
 
 namespace {
 using namespace heatmap;
@@ -459,6 +460,298 @@ TEST(HeatmapCellQuery, LabelsUseTheSharedLiveClipAtEveryTimeframeAndTick) {
         for (uint32_t y = 0; y < q.rows; ++y)
             EXPECT_EQ(tiles::cellState(gap->cells[size_t(y)*q.columns+1].word), tiles::kCellLoading);
     }
+}
+// With a live book the forming average answers nothing: closed columns are exactly what they
+// were, and the book is a section of its own.
+struct RawNow : testing::TestWithParam<int64_t> {
+    Fixture f;
+    const int64_t tf = GetParam(), forming = end - tf;
+    SpanSet spans = f.spans(tf);
+    LiveSnapshot live;
+    gpu::NowBook book;
+    LabelWindowBuilder builder;
+    void SetUp() override {
+        for (auto& span : spans.spans) for (auto& source : span.sources) {
+            auto b = std::make_shared<SpanSourceBuild>(*source.build); b->completeEndMs = start + tf; source.build = b;
+        }
+        live.tfMs = tf; live.symbol = "BTC-USD"; live.version = 7;
+        for (const auto& source : {nodefx::kCoarse, nodefx::kFine}) {
+            LiveSourceSnapshot s; s.source = source; s.startMs = start; s.openEndMs = end;
+            auto columns = std::make_shared<SparseColumns>(f.composed(source, tf));
+            for (auto& n : columns->columns.back().native) for (auto& numerator : n.numerators) numerator *= 50; // a bright average
+            s.columns = columns;
+            live.sources.push_back(std::move(s));
+        }
+        book.symbol = "BTC-USD"; book.serial = 3; book.tick = 1; book.base = 99985; // prices 99985..100034
+        book.knownLo = 99985; book.knownEnd = 100035;
+        book.bids = {{14, 2}, {13, 1.5}, {0, 1}};  // 99999, 99998, 99985
+        book.asks = {{16, 3}, {49, 4}};            // 100001, 100034
+    }
+    WallScanRequest request(int64_t from, int64_t to, double lo = 99985, double hi = 100035) const {
+        WallScanRequest r{{}, tf, 500, 100, double(from), double(to), lo, hi, true};
+        r.query.priceMin = lo; r.query.priceMax = hi; r.query.limit = 100;
+        return r;
+    }
+    gpu::MarketMoment now() const { return {forming + tf / 2, forming + tf / 2 - 1}; }
+    WallsSnapshot ask(const WallScanRequest& r, gpu::MarketMoment market) {
+        auto out = scanWalls(r, spans, &live, f.store, builder);
+        addRestingBook(out, r, "BTC-USD", book, market);
+        return out;
+    }
+};
+INSTANTIATE_TEST_SUITE_P(Timeframes, RawNow, testing::Values(kMinuteMs, 5 * kMinuteMs, kHourMs));
+
+TEST_P(RawNow, TheFormingAverageAnswersNoQueryAndClosedColumnsAreUnchanged) {
+    LabelRequest q{1, 1, 7, tf, 500, 100, start / tf, 99980 / 5, uint32_t((end - start) / tf), 12, "BTC"};
+    const auto average = builder.build(q, spans, &live, f.store);
+    q.rawNow = true;
+    const auto raw = builder.build(q, spans, &live, f.store);
+    const uint32_t last = q.columns - 1;
+    size_t bright = 0;
+    for (uint32_t y = 0; y < q.rows; ++y) for (uint32_t x = 0; x < q.columns; ++x) {
+        const auto &a = average->cells[size_t(y) * q.columns + x], &r = raw->cells[size_t(y) * q.columns + x];
+        if (x < last) { EXPECT_EQ(a.word, r.word); EXPECT_EQ(a.value, r.value); continue; }
+        bright += a.value > 0;
+        EXPECT_NE(tiles::cellState(r.word), tiles::kCellValid);
+        EXPECT_EQ(r.value, 0);
+    }
+    EXPECT_GT(bright, 0u);
+
+    auto closedOnly = request(start, forming); closedOnly.rawNow = false;
+    const auto before = scanWalls(closedOnly, spans, &live, f.store, builder);
+    const auto all = ask(request(start, end), now());
+    EXPECT_EQ(all.formingMs, forming);
+    EXPECT_EQ(all.recordedColumns, before.recordedColumns);
+    EXPECT_EQ(all.missingColumns, before.missingColumns) << "the open candle is in neither count";
+    ASSERT_EQ(all.walls.size(), before.walls.size());
+    if (tf < kHourMs) ASSERT_FALSE(before.walls.empty()); // the fixture's one closed hour has a hole
+    for (size_t i = 0; i < before.walls.size(); ++i) {
+        const auto &a = all.walls[i], &b = before.walls[i];
+        EXPECT_EQ(a.priceLow, b.priceLow); EXPECT_EQ(a.ask, b.ask); EXPECT_EQ(a.qty, b.qty); EXPECT_EQ(a.meanQty, b.meanQty);
+        EXPECT_EQ(a.columns, b.columns); EXPECT_EQ(a.bucketStartMs, b.bucketStartMs); EXPECT_EQ(a.lastSeenMs, b.lastSeenMs);
+        EXPECT_EQ(a.qualifyingMeanQty, b.qualifyingMeanQty); EXPECT_FALSE(a.forming);
+    }
+}
+TEST_P(RawNow, TheOpenCandleIsTheBookRankedAndExact) {
+    const auto out = ask(request(forming, end), now());
+    EXPECT_TRUE(out.walls.empty());
+    EXPECT_EQ(out.recordedColumns, 0); EXPECT_EQ(out.missingColumns, 0);
+    ASSERT_TRUE(out.resting);
+    const auto& r = *out.resting;
+    EXPECT_EQ(r.state, RestingState::Known); EXPECT_FALSE(r.unknownRows);
+    EXPECT_EQ(r.bucketStartMs, forming); EXPECT_EQ(r.extendedToMs, 0); EXPECT_EQ(r.serial, 3u);
+    EXPECT_EQ(r.knownLow, 99985); EXPECT_EQ(r.knownHigh, 100035);
+    ASSERT_EQ(r.levels.size(), 4u);
+    EXPECT_EQ(r.levels[0].priceLow, 100030); EXPECT_EQ(r.levels[0].qty, 4); EXPECT_TRUE(r.levels[0].ask);
+    EXPECT_EQ(r.levels[1].priceLow, 99995); EXPECT_EQ(r.levels[1].qty, 3.5); EXPECT_FALSE(r.levels[1].ask);
+    EXPECT_EQ(r.levels[1].notional, 3.5 * 99997.5);
+    EXPECT_EQ(r.levels[2].priceLow, 100000); EXPECT_EQ(r.levels[3].qty, 1);
+    auto large = request(forming, end); large.query.minQty = 3.2; large.query.limit = 1;
+    const auto one = ask(large, now());
+    ASSERT_EQ(one.resting->levels.size(), 1u);
+    large.query.minQty = 5;
+    const auto none = ask(large, now());
+    EXPECT_EQ(none.resting->state, RestingState::Known); EXPECT_TRUE(none.resting->levels.empty());
+}
+TEST_P(RawNow, UnknownIsNeverAnEmptyBook) {
+    const auto state = [&](const WallScanRequest& r, gpu::MarketMoment m) { return ask(r, m).resting.value().state; };
+    const auto open = request(forming, end);
+    EXPECT_TRUE(ask(request(forming, end, 99980, 100035), now()).resting->unknownRows);
+    EXPECT_EQ(state(request(forming, end, 100035, 100045), now()), RestingState::UnknownPrices);
+    EXPECT_EQ(state(open, {forming + 5, 0}), RestingState::AwaitingCandle);
+    const auto full = book;
+    book.tick = 0;
+    EXPECT_EQ(state(open, now()), RestingState::NoBook);
+    book = full; book.symbol = "ETH-USD";
+    EXPECT_EQ(state(open, now()), RestingState::NoBook);
+    book = full; book.tick = 2;
+    EXPECT_EQ(state(open, now()), RestingState::NoBook) << "$5 cells are no whole number of $2 levels";
+    book = full;
+    live.sources.clear();
+    EXPECT_EQ(state(open, now()), RestingState::NoLiveColumn);
+}
+TEST_P(RawNow, ADelayedRolloverLeavesTheOldCandleMissingAndMovesTheBook) {
+    const auto range = request(forming, end + 2 * tf);
+    const auto unconfirmed = ask(range, {end + 1, end - 1});
+    EXPECT_EQ(unconfirmed.resting->state, RestingState::AwaitingCandle);
+    EXPECT_EQ(unconfirmed.missingColumns, 2) << "the ended candle and the one after the open one";
+    EXPECT_FALSE(ask(request(forming, end), {end + 1, end - 1}).resting) << "the ended candle shows no book";
+    const auto confirmed = ask(range, {end + 1, end});
+    EXPECT_EQ(confirmed.resting->state, RestingState::Known);
+    EXPECT_EQ(confirmed.resting->bucketStartMs, end);
+    EXPECT_EQ(confirmed.missingColumns, 2); EXPECT_EQ(confirmed.recordedColumns, 0);
+    EXPECT_TRUE(confirmed.walls.empty()) << "the unfinished average is not history";
+}
+// Scrolled back, the chart holds no live column. The open candle is still open, not missing.
+TEST_P(RawNow, WithoutALiveColumnTheOpenCandleIsStillInNeitherCount) {
+    const auto completeThrough = [&](int64_t ms) {
+        for (auto& span : spans.spans) for (auto& source : span.sources) {
+            auto b = std::make_shared<SpanSourceBuild>(*source.build); b->completeEndMs = ms; source.build = b;
+        }
+        builder.clear();
+    };
+    const auto closed = [&](int64_t to) { // the scan main has always made
+        auto r = request(start, to); r.rawNow = false;
+        return scanWalls(r, spans, nullptr, f.store, builder);
+    };
+    live.sources.clear();
+    completeThrough(forming);
+    const auto before = closed(forming);
+    const bool hour = tf == kHourMs; // the fixture's five minute hole leaves its one closed hour unrecorded
+    EXPECT_EQ(before.recordedColumns, tf == kMinuteMs ? 114 : hour ? 0 : 22);
+    EXPECT_EQ(before.missingColumns, tf == kMinuteMs ? 5 : 1);
+
+    const auto open = ask(request(forming, end), now());
+    EXPECT_EQ(open.resting.value().state, RestingState::NoLiveColumn);
+    EXPECT_EQ(open.recordedColumns, 0); EXPECT_EQ(open.missingColumns, 0);
+
+    const auto mixed = ask(request(start, end), now());
+    EXPECT_EQ(mixed.formingMs, 0);
+    EXPECT_EQ(mixed.resting.value().state, RestingState::NoLiveColumn);
+    EXPECT_EQ(mixed.recordedColumns, before.recordedColumns);
+    EXPECT_EQ(mixed.missingColumns, before.missingColumns);
+    EXPECT_EQ(mixed.walls.size(), before.walls.size());
+
+    // The candle ends and nothing records it: missing now. The next one is the open one.
+    for (const auto market : {gpu::MarketMoment{end + 1, end}, gpu::MarketMoment{end + 1, end - 1}}) {
+        const auto rolled = ask(request(start, end + tf), market);
+        EXPECT_EQ(rolled.resting.value().state, RestingState::NoLiveColumn);
+        EXPECT_EQ(rolled.recordedColumns, before.recordedColumns);
+        EXPECT_EQ(rolled.missingColumns, before.missingColumns + 1);
+        const auto ended = ask(request(forming, end), market);
+        EXPECT_FALSE(ended.resting);
+        EXPECT_EQ(ended.missingColumns, 1);
+    }
+
+    // A closed candle that is not recorded stays missing next to the open one.
+    completeThrough(forming - tf);
+    const auto shorter = closed(forming);
+    EXPECT_EQ(shorter.recordedColumns, before.recordedColumns - !hour);
+    const auto hole = ask(request(start, end), now());
+    EXPECT_EQ(hole.recordedColumns, shorter.recordedColumns);
+    EXPECT_EQ(hole.missingColumns, before.missingColumns + !hour);
+
+    // A slow clock names a candle that is recorded: it has closed, and is counted as such.
+    completeThrough(end);
+    const auto all = closed(end), slow = ask(request(start, end), {end - 1, end - 1});
+    EXPECT_EQ(slow.recordedColumns, all.recordedColumns); EXPECT_EQ(slow.missingColumns, all.missingColumns);
+}
+// limit cuts walls and levels separately, and each says so. The true counts come from one bin at
+// a time, where nothing can be cut. The range spans two of the scan's 250-bin stripes.
+TEST_P(RawNow, ALimitThatLosesRowsSaysSoForWallsAndLevelsSeparately) {
+    const double lo = 99720, hi = 99990;
+    book.bids.clear(); book.asks.clear();
+    book.base = 99700; book.knownLo = 99700; book.knownEnd = 100035;
+    const auto fill = [&](uint32_t levels) {
+        book.bids.clear();
+        for (uint32_t i = 0; i < levels; ++i) book.bids.push_back({20 + i, 1 + i * .5}); // 99720 upwards
+    };
+    const auto make = [&](double from, double to, int limit, double minQty) {
+        auto r = request(start, end, from, to); r.query.tick = 1; r.query.limit = limit; r.query.minQty = minQty;
+        return r;
+    };
+    const auto run = [&](int limit, double minQty = 0) { return ask(make(lo, hi, limit, minQty), now()); };
+    struct Truth { std::vector<Wall> walls; std::vector<RestingLevel> levels; int belowStripe = 0; };
+    const auto truth = [&](double minQty) {
+        Truth t;
+        for (double p = lo; p < hi; ++p) {
+            const auto one = ask(make(p, p + 1, 100, minQty), now());
+            EXPECT_FALSE(one.wallsTruncated); EXPECT_FALSE(one.resting->truncated);
+            t.walls.insert(t.walls.end(), one.walls.begin(), one.walls.end());
+            t.levels.insert(t.levels.end(), one.resting->levels.begin(), one.resting->levels.end());
+            if (p < lo + 250) t.belowStripe = int(t.walls.size());
+        }
+        std::sort(t.walls.begin(), t.walls.end(), [](const auto& a, const auto& b) {
+            return std::tuple(-a.qty, a.bucketStartMs, a.priceLow, a.ask) < std::tuple(-b.qty, b.bucketStartMs, b.priceLow, b.ask); });
+        std::sort(t.levels.begin(), t.levels.end(), [](const auto& a, const auto& b) {
+            return std::tuple(-a.qty, a.priceLow) < std::tuple(-b.qty, b.priceLow); });
+        return t;
+    };
+    const auto check = [&](const Truth& t, int limit, double minQty = 0) {
+        SCOPED_TRACE(testing::Message() << "limit " << limit << " of " << t.walls.size() << " walls, " << t.levels.size() << " levels");
+        const auto out = run(limit, minQty);
+        EXPECT_EQ(out.wallsTruncated, t.walls.size() > size_t(limit));
+        EXPECT_EQ(out.resting->truncated, t.levels.size() > size_t(limit));
+        ASSERT_EQ(out.walls.size(), std::min(t.walls.size(), size_t(limit)));
+        ASSERT_EQ(out.resting->levels.size(), std::min(t.levels.size(), size_t(limit)));
+        for (size_t i = 0; i < out.walls.size(); ++i) {
+            EXPECT_EQ(out.walls[i].priceLow, t.walls[i].priceLow); EXPECT_EQ(out.walls[i].qty, t.walls[i].qty);
+            EXPECT_EQ(out.walls[i].meanQty, t.walls[i].meanQty); EXPECT_EQ(out.walls[i].columns, t.walls[i].columns);
+        }
+        for (size_t i = 0; i < out.resting->levels.size(); ++i) EXPECT_EQ(out.resting->levels[i].priceLow, t.levels[i].priceLow);
+    };
+    fill(3);
+    auto t = truth(0);
+    const int walls = int(t.walls.size());
+    if (tf < kHourMs) { // the fixture's one closed hour holds no average
+        ASSERT_GT(walls, 6); ASSERT_LT(walls, 100);
+        ASSERT_GT(t.belowStripe, 0); ASSERT_LT(t.belowStripe, walls);
+        for (const int limit : {walls - 1, walls, walls + 1, 3, 20, 100}) check(t, limit); // walls only, or neither
+        for (const int limit : {1, 2}) check(t, limit);                                     // both
+        const double some = (t.walls[2].qty + t.walls[3].qty) / 2; // filtered rows are no loss
+        const auto large = truth(some);
+        ASSERT_LT(large.walls.size(), t.walls.size()); ASSERT_GT(large.walls.size(), 0u);
+        for (const int limit : {int(large.walls.size()) - 1, int(large.walls.size()), 100}) if (limit > 0) check(large, limit, some);
+    } else EXPECT_EQ(walls, 0);
+    for (const uint32_t levels : {19u, 20u, 21u, 99u, 100u, 101u}) { // the default and the largest limit
+        fill(levels);
+        t = truth(0);
+        ASSERT_EQ(t.levels.size(), levels); ASSERT_EQ(int(t.walls.size()), walls);
+        check(t, WallQuery{}.limit); check(t, 100);
+    }
+    // Unknown is not cut, and an answer reused for the next scan forgets the last one's flags.
+    auto reused = run(1);
+    EXPECT_TRUE(reused.resting->truncated); EXPECT_EQ(reused.wallsTruncated, walls > 1);
+    const auto known = book;
+    book.tick = 0;
+    addRestingBook(reused, make(lo, hi, 1, 0), "BTC-USD", book, now());
+    EXPECT_EQ(reused.resting->state, RestingState::NoBook); EXPECT_FALSE(reused.resting->truncated);
+    book = known;
+    const auto after = run(100, 1e6);
+    EXPECT_TRUE(after.walls.empty()); EXPECT_FALSE(after.wallsTruncated);
+    EXPECT_EQ(after.resting->state, RestingState::Known); EXPECT_TRUE(after.resting->levels.empty()); EXPECT_FALSE(after.resting->truncated);
+}
+// 100 ms and 1 s: the live book answers alone. Loaded minute averages are never offered as finer history.
+TEST_P(RawNow, BelowAMinuteOnlyTheBookAnswers) {
+    if (tf != kMinuteMs) GTEST_SKIP() << "one picture is enough";
+    for (const int64_t fine : {int64_t(100), int64_t(1'000)}) {
+        const gpu::MarketMoment market{end - 1, end - 400};
+        const int64_t open = (end - 1) / fine * fine;
+        auto all = request(end - 60 * fine, end);
+        all.tfMs = fine;
+        const auto out = ask(all, market);
+        EXPECT_EQ(out.status, 200);
+        EXPECT_TRUE(out.noHistory);
+        EXPECT_TRUE(out.walls.empty());
+        EXPECT_EQ(out.recordedColumns, 0);
+        EXPECT_EQ(out.missingColumns, 59) << "every closed one";
+        ASSERT_TRUE(out.resting);
+        EXPECT_EQ(out.resting->state, RestingState::Known);
+        EXPECT_EQ(out.resting->bucketStartMs, open);
+        EXPECT_EQ(out.resting->levels.size(), 4u);
+        auto closed = request(end - 60 * fine, open);
+        closed.tfMs = fine;
+        EXPECT_FALSE(ask(closed, market).resting) << "the book is in no closed column";
+        auto silent = ask(all, {end - 1, end - 1 - kMinuteMs});
+        ASSERT_TRUE(silent.resting);
+        EXPECT_EQ(silent.resting->state, RestingState::AwaitingCandle);
+        all.rawNow = false;
+        EXPECT_EQ(scanWalls(all, spans, &live, f.store, builder).status, 422) << "without a live book there is nothing to say";
+    }
+}
+TEST_P(RawNow, ExtendIsTheSameColumnOnceAndOnlyWhereItIsDrawn) {
+    auto ahead = request(end + tf, end + 2 * tf);
+    EXPECT_FALSE(ask(ahead, now()).resting) << "Extend off: nothing is drawn there";
+    ahead.extendToMs = double(end + 3 * tf);
+    const auto out = ask(ahead, now());
+    ASSERT_TRUE(out.resting);
+    EXPECT_EQ(out.resting->bucketStartMs, forming); EXPECT_EQ(out.resting->extendedToMs, end + 3 * tf);
+    EXPECT_EQ(out.resting->levels.size(), 4u);
+    EXPECT_EQ(out.recordedColumns, 0); EXPECT_EQ(out.missingColumns, 1) << "repeating a column records nothing";
+    ahead.extendToMs = double(end + tf);
+    EXPECT_FALSE(ask(ahead, now()).resting) << "right of the pane";
+    auto closed = request(start, forming); closed.extendToMs = double(end + 3 * tf);
+    EXPECT_FALSE(ask(closed, now()).resting);
 }
 TEST(HeatmapWalls, ViewportMarginExplicitPeriodTickBudgetAndMissingColumns) {
     Fixture f; const auto spans = f.spans(kMinuteMs); LabelWindowBuilder builder;

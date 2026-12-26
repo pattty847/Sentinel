@@ -11,6 +11,9 @@
 #include "chart/shell/CandleBufferSource.hpp"
 #include "chart/shell/LayerVisibility.hpp"
 #include "render/FrameProfiler.hpp"
+#include "render/CandlePixelGeometry.hpp"
+#include "chart/core/CandleInterval.hpp"
+#include "chart/shell/ChartLookSettings.hpp"
 #include "config/GuiConfigStore.hpp"
 #include "SentinelLogging.hpp"
 #include <QSGSimpleRectNode>
@@ -99,13 +102,26 @@ void ChartTextLayer::bindCandles(ChartViewController& view, CandleBufferSource& 
     QObject::connect(view.viewPtr(), &GridViewState::panVisualOffsetChanged, &view, refresh);
     QObject::connect(&view, &ChartViewController::timeframeChanged, &view, refresh);
     auto onVisibility = [this, &visibility] {
-        const bool enabled = visibility.footprintEnabled();
-        const bool wasEnabled = candleCaptureEnabled_;
-        candleCaptureEnabled_ = enabled;
-        if (enabled && !wasEnabled) refreshCandles();
+        if (visible_ == visibility.candlesVisible() && footprintEnabled_ == visibility.footprintEnabled()) return;
+        visible_ = visibility.candlesVisible();
+        footprintEnabled_ = visibility.footprintEnabled();
+        candleCaptureEnabled_ = footprintEnabled_ || (visible_ && labelCandles_);
+        refreshCandles();
+        if (heatmap_.queueUpdate) heatmap_.queueUpdate();
     };
     QObject::connect(&visibility, &LayerVisibility::layerVisibilityChanged, &view, onVisibility);
     onVisibility();
+}
+
+void ChartTextLayer::setLabelCandles(bool enabled, const ChartLookSettings& look) {
+    labelCandles_ = enabled;
+    candleStyle_ = look.candleStyle();
+    wickWidth_ = look.candleWickWidth();
+    fraction_ = look.candleBodyFraction();
+    maxBody_ = look.candleMaxBodyPx();
+    opacity_ = look.candleBodyOpacity();
+    candleCaptureEnabled_ = footprintEnabled_ || (visible_ && enabled);
+    refreshCandles();
 }
 
 void ChartTextLayer::refreshCandles() {
@@ -117,17 +133,41 @@ void ChartTextLayer::refreshCandles() {
     captureCandles_.clear();
     if (candleSource_->available() && end > start && tf > 0)
         candleSource_->visibleBars(candleView_->session().symbol, tf, start - tf, end, captureCandles_);
+    if (visible_ && labelCandles_) fillQuietBars(start, end, tf);
     std::lock_guard lock(candleMutex_);
     pendingCandles_.swap(captureCandles_);
     pendingEnd_ = end;
     candlePending_ = true;
 }
 
+// Match the overlay's covered interior gaps. No carry into the live tail.
+void ChartTextLayer::fillQuietBars(int64_t start, int64_t end, int64_t tf) {
+    if (!synthesizesQuietBars(tf) || captureCandles_.size() < 2 || (end - start) / tf >= 4096) return;
+    const auto* coverage = candleSource_->buffer()->coverage(candleView_->session().symbol, tf);
+    if (!coverage) return;
+    auto& filled = filledCandles_;
+    filled.clear();
+    for (const auto& bar : captureCandles_) {
+        if (!filled.empty() && filled.back().timeEndMs > start) {
+            for (auto t = filled.back().timeStartMs + tf; t < bar.timeStartMs; t += tf) {
+                if (!coverage->covers(t)) continue;
+                const double price = filled.back().close;
+                filled.push_back({t, t + tf, price, price, price, price});
+            }
+        }
+        filled.push_back(bar);
+    }
+    captureCandles_.swap(filled);
+}
+
 void ChartTextLayer::candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t start, int64_t end) {
     if (!candleCaptureEnabled_ || !candleView_ || symbol != candleView_->session().symbol ||
         timeframeMs != candleView_->session().timeframeMs) return;
     const auto [visibleStart, visibleEnd] = candleView_->viewPtr()->displayedTimeWindow();
-    if (end > visibleStart && start < visibleEnd) refreshCandles();
+    if (end > visibleStart && start < visibleEnd) {
+        refreshCandles();
+        if (visible_ && labelCandles_ && heatmap_.queueUpdate) heatmap_.queueUpdate();
+    }
 }
 
 void ChartTextLayer::setCandleEnvelope(std::vector<CandleBar> bars, int64_t end) {
@@ -198,7 +238,50 @@ QRectF ChartTextLayer::preparePause(const ChartFrame& frame, LayerNodeContext& c
     return box;
 }
 
+bool ChartTextLayer::needsCandleStrokes(const ChartFrame& frame) const {
+    const auto& m = frame.context.mapping;
+    return visible_ && labelCandles_ && m.valid && frame.drawHeatmap &&
+           !(m.cellW < heatmap_.textRule().minCellHeight() / 2);
+}
+
+static bool visibleStrokeBar(const ChartFrame& frame, const CandleBar& bar) {
+    const auto& m = frame.context.mapping;
+    return drawsCandle(frame.context.raster.tfMs, bar.volume) &&
+           bar.timeStartMs + m.appendMs > m.visibleDataStartMs() && bar.timeStartMs < m.visibleDataEndMs() &&
+           std::isfinite(bar.open) && std::isfinite(bar.close) && std::isfinite(bar.low) && std::isfinite(bar.high);
+}
+
+void ChartTextLayer::prepareStrokes(const ChartFrame& frame) {
+    strokes_.clear();
+    if (!needsCandleStrokes(frame)) return;
+    const auto& f = frame.context;
+    const auto& m = f.mapping;
+    auto& fp = footprint_.presentation();
+    const bool spines = fp.spine(f.raster);
+    if (!spines && candleStyle_ == 2) return;
+    const auto snap = candle_pixels::axisSnap(f.raster);
+    const double dpr = f.surfaceDpr;
+    for (const auto& bar : candles_) {
+        if (!visibleStrokeBar(frame, bar)) continue;
+        const double x = m.timeToScreenX(bar.timeStartMs);
+        auto body = candle_pixels::body(x, m.timeToScreenX(bar.timeStartMs + m.appendMs),
+            m.priceToScreenY(bar.open), m.priceToScreenY(bar.close), dpr, snap.x, snap.y, fraction_, maxBody_);
+        const bool spine = spines && fp.spineBar(f.raster, bar.timeStartMs);
+        if (spine) body.x = candle_pixels::footprintSpine(x);
+        const double mid = (double(body.x.lo) + body.x.hi) / 2;
+        const double half = spine ? 0.75 : wickWidth_ * 0.5 / dpr;
+        const auto wick = !spine && snap.x ? candle_pixels::stroke(mid, wickWidth_, dpr)
+            : candle_pixels::Span{float(mid - half), float(mid + half)};
+        if (candle_pixels::bodyAlpha(opacity_))
+            strokes_.emplace_back(QPointF(body.x.lo, body.y.lo), QPointF(body.x.hi, body.y.hi));
+        if (bar.high > bar.low)
+            strokes_.emplace_back(QPointF(wick.lo, float(m.priceToScreenY(bar.high))),
+                                  QPointF(wick.hi, float(m.priceToScreenY(bar.low))));
+    }
+}
+
 void ChartTextLayer::submitOverlayLabels(const ChartFrame& frame, LayerNodeContext& context) {
+    prepareStrokes(frame);
     const auto pause = preparePause(frame, context);
     if (!pause.isEmpty() && !pauseBackground_) {
         pauseBackground_ = new QSGSimpleRectNode(pause, QColor(23, 33, 47));
@@ -213,9 +296,9 @@ void ChartTextLayer::submitOverlayLabels(const ChartFrame& frame, LayerNodeConte
             heatmapOcclusion_.reserve(FlowSnapshot::kMaxBars + kMaxBadges + kEdgePills);
         heatmapOcclusion_.insert(heatmapOcclusion_.end(), cards.begin(), cards.end());
         for (const auto& pill : pills) heatmapOcclusion_.push_back(pill.rect);
-        heatmap_.submitLabels(frame, context, heatmapOcclusion_);
+        heatmap_.submitLabels(frame, context, heatmapOcclusion_, strokes_);
     } else {
-        heatmap_.submitLabels(frame, context, cards);
+        heatmap_.submitLabels(frame, context, cards, strokes_);
     }
     footprint_.submitLabels(frame, context, heatmap_.textRule());
     if (!pause.isEmpty()) context.text.submitGlyphs(emptyGlyphs_, ChartTextRenderer::Priority::High);

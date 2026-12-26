@@ -190,13 +190,13 @@ UnifiedGridRenderer::~UnifiedGridRenderer() {
 
 void UnifiedGridRenderer::onTradeReceived(const Trade &trade) {
   const bool chartSymbol = m_view->session().symbol == QLatin1String(trade.product_id.data(), qsizetype(trade.product_id.size()));
-  if (chartSymbol && m_bubbles.append(trade)) update(); // Qt coalesces trade bursts into one scene synchronization
+  if (chartSymbol && (int(m_layers.heatmap.noteTrade(trade)) | int(m_bubbles.append(trade)))) update(); // Qt coalesces trade bursts into one scene synchronization
   m_view->livePlacement().onTrade(trade.product_id, trade.price,
       std::chrono::duration_cast<std::chrono::milliseconds>(trade.timestamp.time_since_epoch()).count());
 }
 
 void UnifiedGridRenderer::setLiveBook(const LiveOrderBook& book) {
-  m_layers.ladderFeed.publish(book);
+  if (m_layers.publishBook(book) && m_visibility.heatmapEnabled()) update();
 }
 
 void UnifiedGridRenderer::onViewChanged(qint64 startTimeMs, qint64 endTimeMs,
@@ -279,7 +279,7 @@ void UnifiedGridRenderer::setActiveSymbol(const QString& symbol) {
   m_view->session().setSymbol(normalized);
   m_layers.input->select(normalized);
   m_layers.text.refreshCandles();
-  m_layers.ladderFeed.beginGeneration(); // no rows of the previous symbol survive the switch
+  m_layers.beginBook(); // no rows of the previous symbol survive the switch
   // The controller switches heatmap spans; clearData() resets trade bubbles; the next book top centres the price.
   m_view->priceCarry().stop(); // the live-only wait is per symbol
   // Reseed first: the layer's limitsChanged (setSymbol) must not apply a pending carry
@@ -300,7 +300,7 @@ void UnifiedGridRenderer::setHeatmapService(heatmap::HeatmapDataService* service
 void UnifiedGridRenderer::setHeatmapChartSettings(const heatmap::HeatmapChartSettings& settings,
                                                   bool explicitManualTick) {
   if (!m_layers.heatmap.gpu) return;
-  m_layers.heatmap.gpu->setSettings(settings, explicitManualTick);
+  m_layers.setHeatmapSettings(settings, explicitManualTick, m_look);
   m_bubbles.setSettings(settings, [this] { emit candles()->tradeBubbleSettingsChanged(); });
   update();
 }

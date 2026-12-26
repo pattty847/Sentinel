@@ -26,6 +26,7 @@ public:
     SpanLimits limits() const override;
     int64_t liveAnchorMs() const override;
     int64_t liveOpenEndMs() const override;
+    int64_t openBookEndMs() const override;
     int64_t oldestAvailableMs() const override;
     double recentMidPrice() const override;
     std::optional<heatmap::gpu::ViewWindow> restView() const override;

@@ -503,6 +503,23 @@ TEST_F(LabelLayout, CurrencySymbolToggleChangesOnlyUsdCellGlyphs) {
     EXPECT_EQ(glyphs.size(), assetCount);
 }
 
+TEST_F(LabelLayout, CandleClipsCellEvenWhenInkIsClear) {
+    auto cells = window(2, 1);
+    const auto camera = fit({0, 0, 240, 30}, 2, 1);
+    auto appearance = style();
+    std::array<QRectF, 1> stroke{{{0, -1, 1, 1}}};
+    appearance.candles = stroke;
+    for (double dpr : {1., 1.5, 2.}) {
+        for (double bottom : {0., 0.1, 0.}) {
+            stroke[0].setBottom(bottom);
+            layout.layout(cells, atlas(), camera, dpr, appearance, glyphs);
+            EXPECT_EQ(layout.stats().labels, bottom > 0 ? 1u : 2u);
+            if (bottom > 0)
+                for (const auto& glyph : glyphs) EXPECT_GT(glyph.rect.center().x(), 120);
+        }
+    }
+}
+
 TEST_F(LabelLayout, FootprintCardsSuppressWholeIntersectingLabelsWithoutCapacityGrowth) {
     auto cells = window(2, 1);
     const auto camera = fit({0, 0, 240, 30}, 2, 1);

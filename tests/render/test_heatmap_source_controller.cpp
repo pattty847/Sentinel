@@ -229,6 +229,28 @@ protected:
     }
 };
 
+// Nothing is recorded below a minute: no span, no availability and no live average, but the
+// new timeframe and the price scale are published so the chart can draw the live book.
+TEST_F(SourceController, BelowAMinuteTheTimeframeIsPublishedWithoutHistory) {
+    auto &c = chart();
+    view(c);
+    drain();
+    ASSERT_GT(c.latestSnapshot()->availableEndMs, 0);
+    for (const int64_t tf : {int64_t(1'000), int64_t(100), int64_t(1'000)}) {
+        view(c, tf);
+        drain();
+        const auto set = c.latestSnapshot();
+        ASSERT_EQ(set->tfMs, tf);
+        EXPECT_FALSE(set->suspended);
+        EXPECT_TRUE(set->priceScaleKnown);
+        EXPECT_EQ(set->availableEndMs, 0);
+        EXPECT_TRUE(set->resolution.columns.empty());
+        EXPECT_FALSE(c.latestLive());
+    }
+    view(c);
+    drain();
+    EXPECT_GT(c.latestSnapshot()->availableEndMs, 0);
+}
 TEST_F(SourceController, ChunkSetAndPrefetchOrderCoverBothSourcesAndTwoTilesPerSide) {
     auto &a = chart();
     view(a);

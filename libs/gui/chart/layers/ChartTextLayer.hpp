@@ -31,6 +31,7 @@ public:
     void sync(const ChartFrame&) override;
     void bindCandles(ChartViewController&, CandleBufferSource&, LayerVisibility&);
     void refreshCandles();
+    void setLabelCandles(bool enabled, const class ChartLookSettings& look);
     uint64_t candleRefreshCount() const { return candleRefreshCount_; }
     void candlesDirty(const QString& symbol, int64_t timeframeMs, int64_t start, int64_t end);
     void setCandleEnvelope(std::vector<CandleBar> bars, int64_t end);
@@ -51,9 +52,17 @@ private:
     std::vector<QRectF> heatmapOcclusion_;
     std::mutex candleMutex_;
     std::vector<CandleBar> captureCandles_, pendingCandles_, candles_;
+    std::vector<CandleBar> filledCandles_; // GUI scratch retained across viewport changes
     int64_t pendingEnd_ = 0, candleEnd_ = 0;
     bool candlePending_ = false;
     bool candleCaptureEnabled_ = false;
+    bool labelCandles_ = false, visible_ = false, footprintEnabled_ = false;
+    int candleStyle_ = 0, wickWidth_ = 1;
+    double fraction_ = 0.85, maxBody_ = 71, opacity_ = 1;
+    std::vector<QRectF> strokes_;
+    void fillQuietBars(int64_t start, int64_t end, int64_t tf);
+    bool needsCandleStrokes(const ChartFrame&) const;
+    void prepareStrokes(const ChartFrame&);
     uint64_t candleRefreshCount_ = 0;
     ChartViewController* candleView_ = nullptr;
     CandleBufferSource* candleSource_ = nullptr;

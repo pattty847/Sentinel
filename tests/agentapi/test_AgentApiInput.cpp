@@ -9,6 +9,7 @@
 #include <QMouseEvent>
 #include <QQuickItem>
 #include <gtest/gtest.h>
+#include <optional>
 
 namespace {
 struct TimeGutter : QQuickItem {
@@ -219,7 +220,114 @@ TEST(AgentApiWallsRoute, GpuReturns200ValidatesPeriodAndKeepsSelectionEpoch409) 
     EXPECT_TRUE(changed.startsWith("HTTP/1.1 409")) << changed.toStdString();
     EXPECT_TRUE(changed.contains("selection_changed"));
 }
+// The scan answers later. Its envelope describes the answer, not the request.
+TEST(AgentApiWallsRoute, TheEnvelopeIsReadWhenTheAnswerIsSent) {
+    AgentApi::StateSnapshot state;
+    std::function<void(heatmap::WallsSnapshot)> pending;
+    GuiApiServer server(nullptr, nullptr, [&] { return state; }, [] { return AgentApi::ViewportSnapshot{}; },
+        [](const auto&) { return std::optional<AgentApi::CandleSnapshot>{}; },
+        [](int) { return AgentApi::BookSnapshot{}; }, [](qint64, int) { return AgentApi::TradesSnapshot{}; },
+        [&](const heatmap::WallQuery&, auto complete) { pending = std::move(complete); },
+        [](const QString&, const AgentApi::ControlBody&) { return AgentApi::ControlApply{}; },
+        [] { return std::pair<quint64, quint64>{0, 0}; }, [](quint64) {});
+    ASSERT_TRUE(server.start(0, ".")); // an ephemeral loopback port of this process
+    struct Reply { QByteArray head; QJsonObject body; };
+    const auto get = [&](heatmap::RestingState book, const std::function<void()>& meanwhile) {
+        state.meta = {"session", "BTC-USD", 7, 1000, false, "unknown", false};
+        pending = nullptr;
+        QTcpSocket socket; QEventLoop loop; QTimer timeout; timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&socket, &QTcpSocket::disconnected, &loop, &QEventLoop::quit);
+        QObject::connect(&socket, &QTcpSocket::connected, &socket, [&] {
+            socket.write("GET /api/v1/heatmap/walls HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        });
+        QTimer scan;
+        QObject::connect(&scan, &QTimer::timeout, &socket, [&] {
+            if (!pending) return;
+            scan.stop();
+            EXPECT_EQ(socket.bytesAvailable(), 0) << "answered before the scan ended";
+            state.meta.observedAtMs = 1800;
+            meanwhile();
+            heatmap::WallsSnapshot out; out.recordedColumns = 2;
+            out.resting.emplace().state = book;
+            out.resting->unknownRows = book != heatmap::RestingState::Known;
+            pending(out);
+        });
+        scan.start(20);
+        socket.connectToHost("127.0.0.1", server.port()); timeout.start(3000); loop.exec();
+        const auto all = socket.readAll(); const auto split = all.indexOf("\r\n\r\n");
+        return Reply{all.left(split), QJsonDocument::fromJson(all.mid(split + 4)).object()};
+    };
+    const auto normal = get(heatmap::RestingState::Known, [] {});
+    EXPECT_TRUE(normal.head.startsWith("HTTP/1.1 200"));
+    auto meta = normal.body["meta"].toObject();
+    EXPECT_EQ(meta["observedAtMs"].toDouble(), 1800);
+    EXPECT_FALSE(meta["stale"].toBool()); EXPECT_EQ(meta["coverage"], "complete");
+    EXPECT_EQ(meta["selectionEpoch"], "7"); EXPECT_EQ(meta["symbol"], "BTC-USD");
 
+    const auto dropped = get(heatmap::RestingState::NoBook, [&] { state.meta.stale = true; });
+    EXPECT_TRUE(dropped.head.startsWith("HTTP/1.1 200"));
+    meta = dropped.body["meta"].toObject();
+    EXPECT_TRUE(meta["stale"].toBool()) << "no book and a fresh connection contradict each other";
+    EXPECT_EQ(meta["observedAtMs"].toDouble(), 1800); EXPECT_EQ(meta["coverage"], "partial");
+    EXPECT_EQ(dropped.body["data"].toObject()["resting"].toObject()["reason"], "no_book");
+
+    // The guard still compares with the epoch of the request, also for the connection's own edge.
+    for (const bool disconnect : {false, true}) {
+        const auto moved = get(heatmap::RestingState::NoBook, [&] {
+            ++state.meta.selectionEpoch;
+            if (disconnect) state.meta.stale = true; else state.meta.symbol = "ETH-USD";
+        });
+        EXPECT_TRUE(moved.head.startsWith("HTTP/1.1 409")) << moved.head.toStdString();
+        EXPECT_FALSE(moved.body["ok"].toBool()); EXPECT_FALSE(moved.body.contains("data"));
+        EXPECT_EQ(moved.body["error"].toObject()["code"], "selection_changed");
+    }
+}
+
+// Either list cut by the limit marks the reply, through one server and with nothing left over.
+TEST(AgentApiWallsRoute, ALostRowOfEitherListMarksTheReplyTruncated) {
+    AgentApi::StateSnapshot state;
+    state.meta = {"session", "BTC-USD", 7, 1000, false, "unknown", true}; // a provider's own flag is not the answer's
+    heatmap::WallsSnapshot answer;
+    std::optional<int> limit;
+    GuiApiServer server(nullptr, nullptr, [&] { return state; }, [] { return AgentApi::ViewportSnapshot{}; },
+        [](const auto&) { return std::optional<AgentApi::CandleSnapshot>{}; },
+        [](int) { return AgentApi::BookSnapshot{}; }, [](qint64, int) { return AgentApi::TradesSnapshot{}; },
+        [&](const heatmap::WallQuery& q, auto complete) { limit = q.limit; complete(answer); },
+        [](const QString&, const AgentApi::ControlBody&) { return AgentApi::ControlApply{}; },
+        [] { return std::pair<quint64, quint64>{0, 0}; }, [](quint64) {});
+    ASSERT_TRUE(server.start(0, "."));
+    const auto get = [&](const QByteArray& query) {
+        QTcpSocket socket; QEventLoop loop; QTimer timeout; timeout.setSingleShot(true);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(&socket, &QTcpSocket::disconnected, &loop, &QEventLoop::quit);
+        QObject::connect(&socket, &QTcpSocket::connected, &socket, [&] {
+            socket.write("GET /api/v1/heatmap/walls" + query + " HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        });
+        socket.connectToHost("127.0.0.1", server.port()); timeout.start(3000); loop.exec();
+        const auto all = socket.readAll();
+        return QJsonDocument::fromJson(all.mid(all.indexOf("\r\n\r\n") + 4)).object();
+    };
+    struct Case { bool walls, resting, book; };
+    for (const auto& c : {Case{true, true, true}, {false, false, true}, {true, false, true}, {false, false, false},
+                          {false, true, true}, {true, false, false}, {false, false, true}}) {
+        answer = {}; answer.recordedColumns = 1; answer.wallsTruncated = c.walls;
+        if (c.book) {
+            auto& r = answer.resting.emplace();
+            r.state = heatmap::RestingState::Known; r.unknownRows = false; r.truncated = c.resting;
+        }
+        const auto reply = get("");
+        EXPECT_EQ(limit, 20);
+        EXPECT_EQ(reply["meta"].toObject()["truncated"].toBool(), c.walls || c.resting) << c.walls << c.resting << c.book;
+        EXPECT_EQ(reply["meta"].toObject()["coverage"], "complete") << "a cut answer is not a gap in the data";
+    }
+    answer = {}; answer.recordedColumns = 1; answer.resting.emplace(); // no book
+    const auto unknown = get("?limit=100");
+    EXPECT_EQ(limit, 100);
+    EXPECT_FALSE(unknown["meta"].toObject()["truncated"].toBool());
+    EXPECT_EQ(unknown["meta"].toObject()["coverage"], "partial");
+    EXPECT_TRUE(unknown["data"].toObject()["resting"].toObject()["levels"].isNull());
+}
 }
 int main(int argc, char **argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");

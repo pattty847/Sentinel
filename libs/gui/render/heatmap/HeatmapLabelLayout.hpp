@@ -61,6 +61,7 @@ struct LabelStyle {
     TickBrightness tick;            // how it follows the labels' tick (DrawStyle::tick)
     std::shared_ptr<const HeatmapPalette> palette; // text colour (nullptr: always light)
     size_t maxGlyphs = kLabelMaxGlyphs;
+    std::span<const QRectF> candles; // reject the entire cell, even if the ink would fit
 };
 
 struct LabelLayoutStats {

@@ -266,6 +266,40 @@ TEST(AgentApiWalls, GpuPeriodTickAndPersistenceMetadata) {
     EXPECT_EQ(wall["qualifyingMeanQty"], 1.75); EXPECT_EQ(wall["qualifyingFraction"], .5);
     EXPECT_TRUE(wall["forming"].toBool());
 }
+TEST(AgentApiWalls, TheLiveBookIsItsOwnSectionAndUnknownIsNotEmpty) {
+    WallsSnapshot s;
+    const auto resting = [&]() -> QJsonValue { return wallsJson(s)["data"].toObject()["resting"]; };
+    EXPECT_TRUE(resting().isNull());
+    EXPECT_STREQ(wallsCoverage(s.data), "unknown");
+    auto& r = s.data.resting.emplace();
+    EXPECT_EQ(resting()["status"], "unknown"); EXPECT_EQ(resting()["reason"], "no_book");
+    EXPECT_TRUE(resting()["levels"].isNull()); EXPECT_TRUE(resting()["knownRange"].isNull());
+    EXPECT_STREQ(wallsCoverage(s.data), "unknown");
+    s.data.recordedColumns = 3;
+    EXPECT_STREQ(wallsCoverage(s.data), "partial") << "an unknown book is not complete";
+    for (const auto& [state, reason] : {std::pair{heatmap::RestingState::AwaitingCandle, "awaiting_candle"},
+             {heatmap::RestingState::NoLiveColumn, "no_live_column"}, {heatmap::RestingState::UnknownPrices, "unknown_prices"}}) {
+        r.state = state;
+        EXPECT_EQ(resting()["reason"], reason); EXPECT_TRUE(resting()["levels"].isNull());
+    }
+    r.state = heatmap::RestingState::Known; r.unknownRows = false;
+    r.bucketStartMs = 60000; r.knownLow = 90; r.knownHigh = 110;
+    EXPECT_EQ(resting()["status"], "known"); EXPECT_TRUE(resting()["reason"].isNull());
+    EXPECT_TRUE(resting()["levels"].isArray()); EXPECT_TRUE(resting()["levels"].toArray().isEmpty());
+    EXPECT_TRUE(resting()["extendedToMs"].isNull());
+    EXPECT_STREQ(wallsCoverage(s.data), "complete");
+    s.data.recordedColumns = 0;
+    EXPECT_STREQ(wallsCoverage(s.data), "complete");
+    r.unknownRows = true; r.extendedToMs = 180000;
+    r.levels.push_back({95, 100, true, 2, 195});
+    EXPECT_STREQ(wallsCoverage(s.data), "partial");
+    EXPECT_EQ(resting()["basis"], "live-book-instant"); EXPECT_EQ(resting()["extendedToMs"].toDouble(), 180000);
+    EXPECT_EQ(resting()["knownRange"].toArray(), (QJsonArray{90, 110}));
+    const auto level = resting()["levels"].toArray().first().toObject();
+    EXPECT_EQ(level["rank"], 1); EXPECT_EQ(level["side"], "ask"); EXPECT_EQ(level["qty"], 2); EXPECT_FALSE(level.contains("meanQty"));
+    const auto data = wallsJson(s)["data"].toObject();
+    EXPECT_EQ(data["basis"], "recording-twap-sum"); EXPECT_TRUE(data["walls"].toArray().isEmpty());
+}
 TEST(AgentApiCodec, EnvelopeAndUnknowns) {
     StateSnapshot s;
     s.meta = {"session", "BTC-USD", 7, 1790596800000, true, "unknown", false};

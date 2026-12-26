@@ -856,6 +856,7 @@ void HeatmapSourceController::setView(const std::string &symbol, int64_t tfMs, d
                 retained_.push_back(id);
         }
         visibleReady_ = false;
+        if (tfMs < kMinuteMs) dirty_ = true; // no span will change: publish the new timeframe itself
         // Forget removed waiters. Already-built images remain as fallback; a
         // return to this tf rejoins another consumer's job or starts a new one.
         for (auto &[id, slot] : slots_)
@@ -1736,12 +1737,17 @@ void HeatmapSourceController::reconcile() {
         if (!symbol_.empty()) refreshLive();
         return;
     }
+    const auto scale = [this] { return std::tuple(priceScale_, priceScaleKnown_, finestAvailableTick_); };
+    const auto oldScale = scale();
     const auto available = sources();
+    // Below a minute no span ever publishes these.
+    if (tfMs_ < kMinuteMs && scale() != oldScale) dirty_ = true;
     // The time this tf can plan spans for: minute history, and the rollup levels
     // that divide the tf (tiles::chunksFor), not an earlier level the tf never
     // reads (the node would wait for spans that are never planned).
     int64_t availableStart = 0, availableEnd = 0;
     for (const auto &source : available) {
+        if (tfMs_ < kMinuteMs) break; // nothing recorded is that fine
         int64_t lo = source.time.minuteOldestMs;
         if (tfMs_ % kHourMs == 0 && source.time.hourThroughMs > source.time.hourOldestMs && source.time.hourOldestMs > 0)
             lo = std::min(lo, source.time.hourOldestMs);

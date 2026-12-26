@@ -123,6 +123,7 @@ set(GRID_CORE_SOURCES
     render/profile/ProfileTpoScene.cpp
     chart/layers/FootprintCellsLayer.cpp
     chart/feeds/BookLadderFeed.cpp
+    chart/feeds/NowBookFeed.cpp
     chart/feeds/LadderTracker.cpp
     chart/shell/LadderBinding.cpp
     chart/shell/HeatmapChartPort.hpp
@@ -344,6 +345,9 @@ add_library(sentinel_heatmap_gpu STATIC
     render/heatmap/HeatmapGpuSelfTest.cpp
     render/heatmap/HeatmapGpuBinner.hpp
     render/heatmap/HeatmapGpuBinner.cpp
+    render/heatmap/MarketTime.hpp
+    render/heatmap/NowColumn.hpp
+    render/heatmap/NowColumn.cpp
     render/heatmap/HeatmapTileNode.hpp
     render/heatmap/HeatmapTileNode.cpp
 )

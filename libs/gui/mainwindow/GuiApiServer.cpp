@@ -283,14 +283,16 @@ void GuiApiServer::handleRequest(QTcpSocket* socket) {
         } else if (path == "/api/v1/trades") {
             respond(socket, 200, AgentApi::jsonBytes(AgentApi::tradesJson(m_tradesSnapshot(check.windowMs, check.limit))), "application/json");
         } else {
-            const auto meta = m_stateSnapshot().meta;
+            const auto selectionEpoch = m_stateSnapshot().meta.selectionEpoch;
             QPointer<GuiApiServer> server(this);
             QPointer<QTcpSocket> peer(socket);
             m_pendingWalls.insert(socket);
-            m_wallsSnapshot(check.walls, [server, peer, meta](heatmap::WallsSnapshot data) mutable {
+            m_wallsSnapshot(check.walls, [server, peer, selectionEpoch](heatmap::WallsSnapshot data) mutable {
                 if (!server || !peer || !server->m_pendingWalls.remove(peer.data()) ||
                     peer->state() != QAbstractSocket::ConnectedState) return;
-                if (server->m_stateSnapshot().meta.selectionEpoch != meta.selectionEpoch) {
+                // The answer describes the moment it is sent: so do its time and staleness.
+                const auto meta = server->m_stateSnapshot().meta;
+                if (meta.selectionEpoch != selectionEpoch) {
                     server->respond(peer, 409, AgentApi::jsonBytes(AgentApi::error(
                         "selection_changed", "Symbol or timeframe changed while reading walls")), "application/json");
                 } else if (data.status == 422) {
@@ -306,9 +308,8 @@ void GuiApiServer::handleRequest(QTcpSocket* socket) {
                         "heatmap_unavailable", "Heatmap processor is unavailable")), "application/json");
                 } else {
                     AgentApi::WallsSnapshot result{meta, std::move(data)};
-                    result.meta.coverage = result.data.missingColumns == 0 && !result.data.unknownRows &&
-                                           result.data.recordedColumns > 0 ? "complete" :
-                        result.data.recordedColumns > 0 ? "partial" : "unknown";
+                    result.meta.coverage = AgentApi::wallsCoverage(result.data);
+                    result.meta.truncated = result.data.wallsTruncated || (result.data.resting && result.data.resting->truncated);
                     server->respond(peer, 200, AgentApi::jsonBytes(AgentApi::wallsJson(result)), "application/json");
                 }
             });

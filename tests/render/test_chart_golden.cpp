@@ -235,6 +235,9 @@ struct Harness {
     void ladder() {
         ugr->layers()->setLadderEnabled(true);
         ugr->layers()->setWallRadarEnabled(true);
+        publishBook();
+    }
+    void publishBook() {
         book = std::make_unique<LiveOrderBook>("BTC-USD");
         book->initialize(99'000, 101'000, 0.01);
         std::vector<BookLevelUpdate> levels;
@@ -482,7 +485,8 @@ std::vector<Scene> scenes() {
             for (int x = zone; x < h.image.width(); ++x) inZone += h.image.pixel(x, y) != plain.pixel(x, y);
         if (!inZone) throw Failure("the ladder drew nothing in its zone");
     }});
-    // The extension (owner 2026-12-08): the newest live column drawn from the live edge to the
+    // The now column and its extension (owner 2026-12-08): the resting book drawn in the newest
+    // live column, and with Extend on from the live edge to the
     // pane's right edge. Off: the future area is empty; on: only that area changes; with the
     // heatmap layer off nothing draws there. Hashed with the ladder on over it (the extension
     // sits with the heatmap, the ladder on top).
@@ -490,6 +494,8 @@ std::vector<Scene> scenes() {
         const int64_t L = epoch + 4 * kHourMs, liveEnd = L + 2 * minute; // the recording ends at L
         h.view(L - 30 * minute, L + 10 * minute, 99'900, 100'300);
         h.layer().setDrawnLiveForTest(goldenLive(L));
+        h.layer().setMarketClockForTest([=] { return liveEnd - 1; });
+        h.publishBook();
         h.settle("extend off");
         const auto& st = h.layer().tileStats();
         if (st.liveEndMs.load() != liveEnd) throw Failure("scene 27 drew no live bin to " + std::to_string(liveEnd));
