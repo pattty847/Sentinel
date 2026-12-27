@@ -579,6 +579,46 @@ TEST(LadderLayer, BarsGrowLeftFromThePaneEdgeOnTheDrawnRowsAtEveryDeviceRatio) {
     }
 }
 
+// A level far smaller than the largest drawn one still marks its row: under half a device
+// pixel its bar covered no pixel centre and the row read as empty between its neighbours.
+TEST(LadderLayer, AFilledRowIsAtLeastOneDevicePixelLong) {
+    for (const double dpr : {1.0, 1.5, 2.0}) {
+        SCOPED_TRACE(dpr);
+        Rig rig;
+        rig.view(camera(90, 110, 1, dpr));
+        QSGNode root;
+        root.appendChildNode(rig.layer.createContainer());
+        ChartTextRenderer text;
+        ChartTextAtlas atlas;
+        chart::LayerNodeContext context{nullptr, &root, text, atlas, false};
+        auto& s = rig.layer.mailbox().back();
+        s = LadderSnapshot{};
+        s.valid = s.complete = true;
+        s.serverTick = 1;
+        s.group = 1;
+        s.binLo = 85;
+        s.rowCount = 31;
+        s.rows[size_t(96 - 85)].bid = 1000;
+        s.rows[size_t(97 - 85)].bid = 0.5f; // 98 stays empty
+        s.rows[size_t(99 - 85)].ask = 1000;
+        rig.layer.mailbox().post();
+        rig.sync();
+        rig.layer.updateNodes(rig.chartFrame(), context);
+        ASSERT_TRUE(rig.layer.drawing());
+        auto* bars = static_cast<QSGGeometryNode*>(root.firstChild()->firstChild()->firstChild());
+        ASSERT_EQ(rig.layer.vertexCount(), 3 * 6) << "an empty bin still draws nothing";
+        const auto* v = bars->geometry()->vertexDataAsColoredPoint2D();
+        const auto left = [&](int q) {
+            float x = 1e9f;
+            for (int i = 0; i < 6; ++i) x = std::min(x, v[q * 6 + i].x);
+            return x;
+        };
+        EXPECT_FLOAT_EQ(left(0), 640.0f - 72.0f) << "the largest keeps its length";
+        EXPECT_FLOAT_EQ(left(1), 640.0f - 1.0f / float(dpr));
+        EXPECT_FLOAT_EQ(left(2), 640.0f - 72.0f);
+    }
+}
+
 // A bin holding both sides (the touch at a coarse tick): both bars end at the pane's edge at
 // their own lengths; the ask takes the upper half of the row and the bid the lower half, so
 // each shows in its own colour. A row under two device pixels cannot split: the shorter bar
