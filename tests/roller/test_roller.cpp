@@ -502,6 +502,52 @@ TEST(Roller, DelayedSnapshotCheckpointsWithoutAnchorsOrColumns) {
     EXPECT_FALSE(fs::exists(o.outputRoot/o.product/"anchors"));
 }
 
+// The first unleased checkpoint may only appear in a product directory whose
+// entry in the output root is already durable. Once the recorder has opened its
+// store, a write-only root still lets roll() create the product directory and
+// roller.json but fails exactly the root sync.
+TEST(Roller, FirstUnleasedCheckpointWaitsForProductDirectorySync) {
+    QTemporaryDir temp; ASSERT_TRUE(temp.isValid());
+    const fs::path root=temp.path().toStdString();
+    delayedSnapshot(root/"raw");
+    RollOptions o{root/"raw",root/"out","BTC-USD",Epoch,Epoch+3'600'000};
+    o.useAnchors=false; o.writeAnchors=false;
+    const auto product=o.outputRoot/o.product;
+    int committed=0;
+    o.onCommitted=[&](int64_t) { ++committed; };
+    struct Restore {
+        fs::path path;
+        ~Restore() { std::error_code ec; fs::permissions(path,fs::perms::owner_all,ec); }
+    } restore{o.outputRoot};
+    bool recorderReady=false, productExistedEarly=false, rootUnreadable=false;
+    o.onRecorder=[&](recording::BookRecorder* recorder,const JournalFeed*,int64_t) {
+        if (!recorder) return;
+        recorderReady=true;
+        productExistedEarly=fs::exists(product);
+        fs::permissions(o.outputRoot,fs::perms::owner_write|fs::perms::owner_exec);
+        std::error_code ec;
+        fs::directory_iterator probe(o.outputRoot,ec);
+        rootUnreadable=bool(ec);
+    };
+    std::string error;
+    try { roll(o); } catch (const std::exception& e) { error=e.what(); }
+    fs::permissions(o.outputRoot,fs::perms::owner_all);
+    ASSERT_TRUE(recorderReady) << error;
+    if (!rootUnreadable) GTEST_SKIP() << "this user or platform ignores directory read permission";
+    EXPECT_FALSE(productExistedEarly);
+    EXPECT_EQ(error,"shadow product directory sync failed");
+    EXPECT_TRUE(fs::is_directory(product)) << "root synced before the product entry existed";
+    EXPECT_FALSE(fs::exists(product/"roller.json")) << "checkpoint written before the root sync";
+    EXPECT_EQ(committed,0);
+    // The same roll succeeds once the root can be synced.
+    o.onRecorder={};
+    EXPECT_NO_THROW(roll(o));
+    const auto cp=loadCheckpoint(o.outputRoot,o.product);
+    ASSERT_TRUE(cp);
+    EXPECT_EQ(cp->at("committedThroughMs"),Epoch+600'000);
+    EXPECT_EQ(committed,1);
+}
+
 TEST(Roller, RebuildAnchorsCheckpointsDelayedSnapshotInScratch) {
     QTemporaryDir temp; ASSERT_TRUE(temp.isValid());
     const fs::path root=temp.path().toStdString();
