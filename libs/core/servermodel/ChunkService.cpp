@@ -74,10 +74,10 @@ std::shared_ptr<const std::vector<uint8_t>> ChunkService::serve(const ChunkKey& 
                                                                      : columns.scannedRanges.back().endMs;
             state.revision = 1 + uint64_t((scannedEnd - key.startMs) / key.levelMs);
         }
-        auto wire = heatmap::encodeChunk({heatmap::ChunkKind::Chunk, key, state, std::move(columns)});
-        const auto hash = heatmap::chunkContentHash(wire);
-        auto shared = state.sealed ? cache_.put(std::move(wire))
-                                   : std::make_shared<const std::vector<uint8_t>>(std::move(wire));
+        const heatmap::ChunkFrame frame{heatmap::ChunkKind::Chunk, key, state, std::move(columns)};
+        auto shared = state.sealed ? cache_.encodeAndPut(frame)
+                                   : std::make_shared<const std::vector<uint8_t>>(heatmap::encodeChunk(frame));
+        const auto hash = heatmap::chunkContentHash(*shared);
         sLog_Probe("chunks.serve", "symbol=" << key.symbol << " source=" << key.source << " level=" << key.levelMs
                    << " start=" << key.startMs << " sealed=" << state.sealed << " rev=" << state.revision
                    << " bytes=" << shared->size() << " notModified=" << (haveHash == hash));

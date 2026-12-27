@@ -132,10 +132,25 @@ std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::put(std::vector<uin
     const auto frame = heatmap::decodeChunk(encoded);
     if (!frame.state.sealed)
         throw std::invalid_argument("only sealed recording chunks can be cached");
+    return admit(frame.key, std::move(encoded));
+}
+std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::encodeAndPut(const heatmap::ChunkFrame& frame) {
+    auto encoded = heatmap::encodeChunk(frame);
+    // Other kinds and rollup levels (composed numerators) keep the full decode.
+    if (frame.kind != heatmap::ChunkKind::Chunk || frame.key.levelMs != heatmap::kMinuteMs)
+        return put(std::move(encoded));
+    if (!frame.state.sealed)
+        throw std::invalid_argument("only sealed recording chunks can be cached");
+    // Fresh strings: the charge counts key capacity, as it does for a decoded key.
+    return admit({std::string(frame.key.symbol.data(), frame.key.symbol.size()),
+                  std::string(frame.key.source.data(), frame.key.source.size()),
+                  frame.key.levelMs, frame.key.startMs}, std::move(encoded));
+}
+std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::admit(const ChunkKey& key, std::vector<uint8_t> encoded) {
     auto wire = std::make_shared<const std::vector<uint8_t>>(std::move(encoded));
     // List node, hash node/bucket allowance, and the two copies of the key.
     const auto overhead = sizeof(Entry) + sizeof(decltype(entries_)::value_type) +
-        8 * sizeof(void*) + 2 * (frame.key.symbol.capacity() + frame.key.source.capacity() + 2);
+        8 * sizeof(void*) + 2 * (key.symbol.capacity() + key.source.capacity() + 2);
     auto charge = WireCacheBudget::admissionCharge(wire, overhead);
     std::unique_lock lock(mutex_);
     if (!canAdmit(charge)) return wire;
@@ -148,7 +163,7 @@ std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::put(std::vector<uin
     // A concurrent publisher wins. New borrowers may also remove reclaimable bytes.
     if (generation != generation_ || !canAdmit(charge)) return wire;
     ++generation_;
-    if (auto it = entries_.find(frame.key); it != entries_.end()) {
+    if (auto it = entries_.find(key); it != entries_.end()) {
         lru_.erase(it->second);
         entries_.erase(it);
     }
@@ -163,8 +178,8 @@ std::shared_ptr<const std::vector<uint8_t>> EncodedChunkLru::put(std::vector<uin
     if (entries_.bucket_count() > 4 * entries_.size()) entries_.rehash(2 * entries_.size());
     if (budget_.bytes() > maxBytes_ - charge) return wire;
     wire = budget_.retain(std::move(wire), overhead);
-    lru_.push_front({frame.key, wire, charge});
-    try { entries_.emplace(frame.key, lru_.begin()); }
+    lru_.push_front({key, wire, charge});
+    try { entries_.emplace(key, lru_.begin()); }
     catch (...) { lru_.pop_front(); throw; }
     return wire;
 }
