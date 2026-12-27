@@ -27,7 +27,7 @@ binaries = {'test_roller': 'roller', 'test_sequence_continuity': 'roller',
             'test_market_data_engine_sequence': 'marketdata', 'test_raw_capture': 'capture'}
 
 def build(target='test_roller'):
-    command(['cmake', '--build', '--preset', 'mac-clang', '--target', target])
+    command(['cmake', '--build', '--preset', 'mac-clang', '-j', '4', '--target', target])
 
 def test(name, expect_failure=False, target='test_roller'):
     output = command([f'build/mac-clang/tests/{binaries[target]}/{target}', '--gtest_filter=' + name], 1 if expect_failure else 0)
@@ -82,6 +82,23 @@ mutations = [
   'c.deterministicResume = true;', 'c.deterministicResume = false;', 'Roller.RunIdentityCrashResumeAndIdempotence'),
  ('checkpoint', 'libs/core/roller/Roller.cpp',
   'writeCheckpoint(cpPath,cp);', '// checkpoint disabled by mutation', 'Roller.RunIdentityCrashResumeAndIdempotence'),
+ ('first checkpoint without root sync', 'libs/core/roller/Roller.cpp',
+  '                prepareCheckpointDirectory();\n                needsDirectorySync = false;',
+  '                fs::create_directories(cpPath.parent_path());\n                needsDirectorySync = false;',
+  'Roller.FirstUnleasedCheckpointWaitsForProductDirectorySync'),
+ ('first checkpoint before root sync', 'libs/core/roller/Roller.cpp',
+  '                prepareCheckpointDirectory();\n                needsDirectorySync = false;',
+  '                fs::create_directories(cpPath.parent_path());\n                writeCheckpoint(cpPath,cp);\n'
+  '                prepareCheckpointDirectory();\n                needsDirectorySync = false;',
+  'Roller.FirstUnleasedCheckpointWaitsForProductDirectorySync'),
+ ('root sync before product directory', 'libs/core/roller/Roller.cpp',
+  '        fs::create_directories(cpPath.parent_path());\n        int error = 0;\n'
+  '        if (!persistence::syncDirectory(o.outputRoot, error))\n'
+  '            throw std::runtime_error("shadow product directory sync failed");\n',
+  '        int error = 0;\n        if (!persistence::syncDirectory(o.outputRoot, error))\n'
+  '            throw std::runtime_error("shadow product directory sync failed");\n'
+  '        fs::create_directories(cpPath.parent_path());\n',
+  'Roller.FirstUnleasedCheckpointWaitsForProductDirectorySync'),
  ('dry run', 'libs/core/roller/Roller.cpp',
   'if (o.dryRun) return;', 'if (false) return;', 'Roller.DryRunAndEofDoNotInventTime'),
  ('blocking admission', 'libs/core/servermodel/BookRecorder.cpp',
