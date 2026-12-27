@@ -109,6 +109,10 @@ private:
     struct Request { std::vector<ChunkKey> keys; int64_t deadlineMs = 0; uint64_t round = 0; };
     std::unordered_map<quint64, Request> requests_;
     std::unordered_set<ChunkKey, ChunkKeyHash> current_;
+    // Keys whose last reply was already behind the availability known when it
+    // arrived. Kept apart from Demand: the demand (and its pending follow-up)
+    // goes away when the last chart releases the key, the cached body does not.
+    std::unordered_set<ChunkKey, ChunkKeyHash> stale_;
     std::map<std::string, ChunkAvailability> availability_;
     struct LiveInterest {
         std::unordered_set<ChartId> charts;
@@ -147,6 +151,7 @@ private:
     void prune(const ChunkKey &key);
     void remember(const ChunkKey &key, const Demand &d);
     bool ready(const ChunkKey &key) const;
+    const protocol::chunkwire::LevelInfo *advertised(const ChunkKey &key) const;
     int64_t advertisedThrough(const ChunkKey &key) const; // availability only
     int64_t committedThrough(const ChunkKey &key) const;
     size_t estimate(const ChunkKey &key) const;

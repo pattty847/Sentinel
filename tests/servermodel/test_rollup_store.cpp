@@ -1,9 +1,13 @@
 // Stored 1h/1d rollup levels (RollupStore): the oracle against composed
 // minutes, the builder's file rules, and restart/rollover/deletion/corruption.
+#include "protocol/SentinelStreamClient.hpp" // shared-frame metatype
+#include "FakeChunkTransport.hpp"
 #include "heatmap/BinCell.hpp"
+#include "heatmap/ChunkFetcher.hpp"
 #include "heatmap/ChunkCodec.hpp"
 #include "heatmap/HeatmapTiles.hpp"
 #include "heatmap/TimeComposer.hpp"
+#include "protocol/ChunkWire.hpp"
 #include "servermodel/ChunkService.hpp"
 #include "servermodel/RollupStore.hpp"
 #include "roller/Roller.hpp"
@@ -474,6 +478,99 @@ TEST_F(RollupTest, RestartMidBackfillResumesAndAdvertisesOnlyBuiltDays) {
     EXPECT_EQ(pass.built, 6u); // near days 1, 0 and all deep days
     EXPECT_EQ(store.levels("BTC-USD", "near")[0].oldestMs, day0 + 13 * hour);
     EXPECT_EQ(store.levels("BTC-USD", "near")[1].oldestMs, day0);
+}
+
+// Startup backfill seen by a real fetcher: a daily chunk still wanted across a
+// server restart is answered from the two days built so far (days 2 and 3), then
+// days 1 and 0 are built with no new closed day. Availability and bodies are the
+// real store's, over the wire encodings; only the socket is replaced.
+TEST_F(RollupTest, BackfillWithAFixedEndRefreshesTheFetchersOpenDailyBody) {
+    int argc = 1;
+    char name[] = "rollup-store";
+    char* argv[] = {name, nullptr};
+    std::unique_ptr<QCoreApplication> app;
+    if (!QCoreApplication::instance()) app = std::make_unique<QCoreApplication>(argc, argv);
+    const auto drain = [] {
+        for (int i = 0; i < 20; ++i) QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    };
+    ChunkService service(hmc2(), [this](const std::string&, const std::string&) {
+        return BookRecorder::Watermarks{through, 0, 0};
+    });
+    FakeChunkTransport transport;
+    ChunkStore cache;
+    ChunkFetcher fetcher(cache, transport);
+    const ChunkKey wanted{"BTC-USD", "hmc2.near", day, chunkStartOf(day, day0)};
+    const ChunkKey released{"BTC-USD", "hmc2.deep", day, wanted.startMs};
+    const auto advertise = [&] {
+        ChunkAvailability a;
+        static_cast<protocol::chunkwire::Availability&>(a) = protocol::chunkwire::parseAvailability(
+            protocol::chunkwire::buildAvailability("BTC-USD", service.availability("BTC-USD")));
+        transport.push(std::move(a));
+        drain();
+    };
+    size_t answered = 0;
+    const auto answer = [&] {
+        while (answered < transport.requests.size()) {
+            const auto r = transport.requests[answered++];
+            for (size_t i = 0; i < r.starts.size(); ++i)
+                transport.reply(r.id, std::make_shared<const ChunkFrame>(
+                    decodeChunk(*service.serve(r.key(i), r.hashes[i].value_or(0)))));
+            drain();
+        }
+    };
+    const auto level = [&](const std::string& source) {
+        const auto a = fetcher.availability("BTC-USD");
+        if (a) for (const auto& s : a->sources) if (s.id == source)
+            for (const auto& l : s.levels) if (l.levelMs == day) return l;
+        return protocol::chunkwire::LevelInfo{};
+    };
+
+    // The connection drops with both chunks requested; the charts keep them.
+    transport.goOnline(); advertise();
+    fetcher.want(1, {wanted}); fetcher.want(2, {released}); drain();
+    transport.goOffline(); drain();
+    answered = transport.requests.size();
+
+    auto o = options();
+    int renames = 0;
+    // Two files per day, near first: the fifth rename of a series starts day 1.
+    o.beforeRename = [&](const fs::path&, const fs::path&) {
+        ++renames;
+        if (renames == 5) { transport.goOnline(); drain(); }
+        if (renames == 5 || renames == 13) { advertise(); answer(); }
+        if (renames == 13) { fetcher.release(2); drain(); }
+    };
+    auto rollups = std::make_shared<RollupStore>(o);
+    service.attachRollups(rollups);
+    // The first body and advertisement each series showed the client.
+    struct Seen { int64_t oldest = 0, through = 0; };
+    std::map<std::string, Seen> mid;
+    QObject::connect(&fetcher, &ChunkFetcher::chunkStored, &fetcher, [&](ChunkKey k, quint64) {
+        if (const auto c = cache.cached(k); c && !c->sealed && !mid.contains(k.source))
+            mid[k.source] = {level(k.source).oldestMs, c->committedThroughMs};
+    });
+    EXPECT_EQ(rollups->runPass().built, 8u);
+    ASSERT_EQ(renames, 16);
+    ASSERT_TRUE(mid.contains("hmc2.near"));
+    EXPECT_EQ(mid["hmc2.near"].oldest, day0 + 3 * day) << "only the next daily chunk was advertised";
+    EXPECT_EQ(mid["hmc2.near"].through, day0 + 4 * day);
+    advertise(); answer();
+    for (const auto& key : {wanted, released}) {
+        EXPECT_EQ(level(key.source).oldestMs, day0);
+        EXPECT_EQ(level(key.source).committedThroughMs, day0 + 4 * day) << "the end never moved";
+    }
+    ASSERT_TRUE(cache.cached(wanted));
+    EXPECT_EQ(bucketState(*cache.cached(wanted)->columns, day0 + 2 * day), BucketState::Present);
+    EXPECT_EQ(bucketState(*cache.cached(wanted)->columns, day0 + day), BucketState::Present);
+    EXPECT_TRUE(cache.cached(wanted)->sealed);
+    // The released key is refreshed when a chart comes back to it.
+    ASSERT_TRUE(cache.cached(released));
+    fetcher.want(3, {released}); drain(); answer();
+    EXPECT_EQ(bucketState(*cache.cached(released)->columns, day0 + day), BucketState::Present);
+    EXPECT_TRUE(cache.cached(released)->sealed);
+    const auto settled = transport.requests.size();
+    for (int i = 0; i < 3; ++i) { advertise(); fetcher.want(1, {wanted}); fetcher.want(3, {released}); drain(); }
+    EXPECT_EQ(transport.requests.size(), settled);
 }
 
 TEST_F(RollupTest, PendingDaysCountsDownDuringStartupBackfill) {

@@ -13,6 +13,23 @@ namespace heatmap {
 namespace {
 // Lowest priority that counts as visible work: every tier above Prefetch.
 const int kForegroundPriority = SpanRank{SpanTier::Prefetch, 0}.fetchPriority() + 1;
+// A rollup backfill runs newest day first, so a daily level's advertised
+// interval also grows backwards while its end (every body's cutoff) stays put.
+// True when it now reaches time of this chunk that it did not cover before.
+bool extendsBack(const ChunkKey &key, const protocol::chunkwire::LevelInfo *before,
+                 const protocol::chunkwire::LevelInfo &now) {
+    return key.levelMs == kDayMs && before && now.oldestMs < before->oldestMs && before->oldestMs > key.startMs &&
+           now.oldestMs < key.startMs + chunkSpanMs(key.levelMs);
+}
+// An open daily body served from a shorter run: the advertised interval holds
+// days of this chunk before the first one the body scanned.
+bool lacksPrefix(const StoredChunk &body, const protocol::chunkwire::LevelInfo &level) {
+    const auto &key = body.key;
+    if (key.levelMs != kDayMs || body.sealed) return false;
+    const auto &scanned = body.columns->scannedRanges;
+    const auto from = scanned.empty() ? key.startMs + chunkSpanMs(key.levelMs) : scanned.front().startMs;
+    return std::max(level.oldestMs, key.startMs) < std::min(from, level.committedThroughMs);
+}
 } // namespace
 struct ChunkFetcher::RevisionRelay {
     std::mutex mutex;
@@ -206,7 +223,8 @@ void ChunkFetcher::want(ChartId chart, const std::vector<ChunkKey> &keys, int pr
         // live-tail want repeats every frame and must preserve terminal failure.
         if (chart) d.failed = false;
         const auto cached = store_.peek(key);
-        if (!d.failed && !d.request && (!cached || (!cached->sealed && !current_.contains(key)))) d.pending = true;
+        const bool current = current_.contains(key) && !stale_.contains(key);
+        if (!d.failed && !d.request && (!cached || (!cached->sealed && !current))) d.pending = true;
     }
     schedule();
 }
@@ -274,6 +292,7 @@ void ChunkFetcher::disconnected() {
     requests_.clear();
     availability_.clear();
     current_.clear();
+    stale_.clear();
     stats_.inFlightChunks = stats_.inFlightBytes = 0;
     stats_.holdUntilMs = 0;
     holdLevel_ = 0;
@@ -321,12 +340,15 @@ std::optional<ChunkAvailability> ChunkFetcher::availability(const std::string &s
     const auto it = availability_.find(symbol);
     return it == availability_.end() ? std::nullopt : std::optional(it->second);
 }
-int64_t ChunkFetcher::advertisedThrough(const ChunkKey &key) const {
-    int64_t through = 0;
+const protocol::chunkwire::LevelInfo *ChunkFetcher::advertised(const ChunkKey &key) const {
     if (const auto it = availability_.find(key.symbol); it != availability_.end())
         for (const auto &s : it->second.sources) if (s.id == key.source)
-            for (const auto &l : s.levels) if (l.levelMs == key.levelMs) through = l.committedThroughMs;
-    return through;
+            for (const auto &l : s.levels) if (l.levelMs == key.levelMs) return &l;
+    return nullptr;
+}
+int64_t ChunkFetcher::advertisedThrough(const ChunkKey &key) const {
+    const auto *level = advertised(key);
+    return level ? level->committedThroughMs : 0;
 }
 int64_t ChunkFetcher::committedThrough(const ChunkKey &key) const {
     int64_t through = advertisedThrough(key);
@@ -358,19 +380,26 @@ void ChunkFetcher::onAvailability(ChunkAvailability value) {
     const auto flightThrough = [&](const ChunkKey &key) {
         return key.levelMs == kMinuteMs ? advertisedThrough(key) : committedThrough(key);
     };
+    // An advertisement that grows backwards moves no cutoff. Only the growth
+    // itself triggers a refresh, so a server that keeps answering short is asked
+    // once per growth, not per message.
     std::vector<ChunkKey> advanced;
     for (const auto &key : current_) {
         if (key.symbol != value.symbol) continue;
         for (const auto &s : value.sources) if (s.id == key.source)
             for (const auto &l : s.levels)
-                if (l.levelMs == key.levelMs && l.committedThroughMs > heldThrough(key)) advanced.push_back(key);
+                if (l.levelMs == key.levelMs &&
+                    (l.committedThroughMs > heldThrough(key) || extendsBack(key, advertised(key), l)))
+                    advanced.push_back(key);
     }
     // Also track advances while the first body for a key is in flight.
     for (auto &[key, d] : demands_) {
         if (key.symbol != value.symbol || !d.request) continue;
         for (const auto &s : value.sources) if (s.id == key.source)
             for (const auto &l : s.levels)
-                if (l.levelMs == key.levelMs && l.committedThroughMs > flightThrough(key)) d.refresh = true;
+                if (l.levelMs == key.levelMs &&
+                    (l.committedThroughMs > flightThrough(key) || extendsBack(key, advertised(key), l)))
+                    d.refresh = true;
     }
     sLog_Probe("chunks.fetch.availability", "symbol=" << value.symbol << " advances=" << advanced.size());
     availability_[value.symbol] = value;
@@ -526,9 +555,13 @@ void ChunkFetcher::onReceived(quint64 request, ChunkFramePtr frame) {
         current_.insert(frame->key);
         // A minute body behind the advertised cutoff (built before the server's
         // cutoff moved) is followed up even when the live edge covers it.
+        const auto *level = advertised(frame->key);
         d.pending = !stored->sealed &&
-                    ((d.refresh && stored->committedThroughMs < committedThrough(frame->key)) ||
+                    ((d.refresh && (stored->committedThroughMs < committedThrough(frame->key) ||
+                                    (level && lacksPrefix(*stored, *level)))) ||
                      (frame->key.levelMs == kMinuteMs && stored->committedThroughMs < advertisedThrough(frame->key)));
+        if (d.pending) stale_.insert(frame->key);
+        else stale_.erase(frame->key);
         d.busyCount = 0;
         d.storeAttempts = 0;
         d.dueMs = 0;

@@ -1472,3 +1472,161 @@ TEST_F(Fetcher, FirstDailyAdvertisementRefetchesAnOpenPartialBodyWithTheSameCuto
     ASSERT_EQ(transport.requests.size(), 2u);
     EXPECT_EQ(transport.requests.back().levelMs, kDayMs);
 }
+
+// A rollup backfill runs newest day first: the daily interval's oldest day moves
+// back while its end, every body's cutoff, stays fixed. A chunk below the
+// advertised interval can still be held (a wanted key resent after a server
+// restart), as an open body that scans only the days built so far.
+struct DailyBackfill : Fetcher {
+    const ChunkKey daily{"BTC-USD", "hmc2.deep", kDayMs, chunkStartOf(kDayMs, epoch + 40 * kDayMs)};
+    const int64_t end = recording::chunkEndMs(daily);
+    const int64_t runEnd = end + kDayMs; // one closed day in the next chunk
+    ChunkFramePtr daysFrom(int day, const ChunkKey &k) {
+        const auto kEnd = recording::chunkEndMs(k);
+        const auto from = k.startMs + day * kDayMs;
+        auto f = std::make_shared<ChunkFrame>();
+        f->key = k;
+        f->state = day ? ChunkState{false, runEnd, 1 + uint64_t((kEnd - from) / kDayMs)} : ChunkState{true, kEnd, 0};
+        f->columns = {k.symbol, recording::hmc2Layer(k), kDayMs, k.startMs, kEnd};
+        if (from < kEnd) f->columns.scannedRanges = {{from, kEnd}};
+        f->contentHash = chunkContentHash(encodeChunk(*f));
+        return f;
+    }
+    ChunkFramePtr daysFrom(int day) { return daysFrom(day, daily); }
+    ChunkAvailability from(int64_t oldest, const std::string &source = "hmc2.deep") {
+        auto a = available();
+        for (auto &s : a.sources) {
+            const auto start = s.id == source ? oldest : end;
+            s.levels.push_back({kDayMs, chunkSpanMs(kDayMs), runEnd, start, runEnd - kDayMs});
+        }
+        return a;
+    }
+    void push(ChunkAvailability a) { transport.push(std::move(a)); drain(); }
+    void reply(ChunkFramePtr frame) { transport.reply(transport.requests.back().id, std::move(frame)); drain(); }
+    bool sealed() { const auto c = store.cached(daily); return c && c->sealed; }
+};
+TEST_F(DailyBackfill, WantedOpenBodyIsRefetchedOnceWhenItsMissingDaysAreAdvertised) {
+    online(from(end));
+    fetcher->want(1, {daily}); drain();
+    reply(daysFrom(10));
+    push(from(end));
+    ASSERT_EQ(transport.requests.size(), 1u) << "an unchanged advertisement asks for nothing";
+    push(from(daily.startMs));
+    ASSERT_EQ(transport.requests.size(), 2u);
+    EXPECT_EQ(transport.requests.back().key(0), daily);
+    EXPECT_EQ(transport.requests.back().hashes[0], daysFrom(10)->contentHash);
+    reply(daysFrom(0));
+    EXPECT_TRUE(sealed());
+    push(from(daily.startMs));
+    push(from(daily.startMs - chunkSpanMs(kDayMs)));
+    EXPECT_EQ(transport.requests.size(), 2u);
+}
+TEST_F(DailyBackfill, BodyWithoutAnyScannedDayIsRefetched) {
+    online(from(end));
+    fetcher->want(1, {daily}); drain();
+    reply(daysFrom(16));
+    push(from(daily.startMs + 3 * kDayMs)); // the first recorded day is inside this chunk
+    ASSERT_EQ(transport.requests.size(), 2u);
+    reply(daysFrom(0));
+    EXPECT_TRUE(sealed());
+}
+TEST_F(DailyBackfill, ReleasedBodyStillCachedIsRefetchedByTheNextWant) {
+    online(from(end));
+    fetcher->want(1, {daily}); drain();
+    reply(daysFrom(10));
+    fetcher->release(1); drain();
+    push(from(daily.startMs));
+    EXPECT_EQ(transport.requests.size(), 1u) << "nobody wants it yet";
+    ASSERT_TRUE(store.contains(daily));
+    fetcher->want(2, {daily}); drain();
+    ASSERT_EQ(transport.requests.size(), 2u);
+    reply(daysFrom(0));
+    EXPECT_TRUE(sealed());
+}
+TEST_F(DailyBackfill, ShortReplyOvertakenByTheGrowthIsFollowedUpOnce) {
+    online(from(end));
+    fetcher->want(1, {daily}); drain();
+    push(from(daily.startMs));
+    EXPECT_EQ(transport.requests.size(), 1u) << "no duplicate in-flight key";
+    reply(daysFrom(10));
+    ASSERT_EQ(transport.requests.size(), 2u);
+    // A server that still answers short is not asked again until something grows.
+    reply(unchanged(daysFrom(10)));
+    for (int i = 0; i < 3; ++i) { push(from(daily.startMs)); fetcher->want(1, {daily}); drain(); }
+    EXPECT_EQ(transport.requests.size(), 2u);
+}
+TEST_F(DailyBackfill, ShortReplyAfterTheLastReleaseIsRefetchedByTheNextWant) {
+    online(from(end));
+    fetcher->want(1, {daily}); drain();
+    push(from(daily.startMs));
+    fetcher->release(1); drain();
+    reply(daysFrom(10)); // stored, then its demand is pruned
+    ASSERT_TRUE(store.contains(daily));
+    EXPECT_EQ(transport.requests.size(), 1u);
+    fetcher->want(2, {daily}); drain();
+    ASSERT_EQ(transport.requests.size(), 2u);
+    reply(daysFrom(0));
+    EXPECT_TRUE(sealed());
+    fetcher->want(3, {daily}); drain();
+    EXPECT_EQ(transport.requests.size(), 2u);
+}
+TEST_F(DailyBackfill, FollowUpLostAfterTheLastReleaseIsAskedAgainByTheNextWant) {
+    online(from(end));
+    fetcher->want(1, {daily}); drain();
+    push(from(daily.startMs));
+    reply(daysFrom(10));
+    ASSERT_EQ(transport.requests.size(), 2u);
+    fetcher->release(1); drain();
+    transport.error(transport.requests.back().id, daily, "superseded"); drain();
+    fetcher->want(2, {daily}); drain();
+    ASSERT_EQ(transport.requests.size(), 3u);
+}
+TEST_F(DailyBackfill, GrowthLeavesSealedCompleteAndUnrelatedBodiesAlone) {
+    const ChunkKey near{"BTC-USD", "hmc2.near", kDayMs, daily.startMs};
+    const ChunkKey next{"BTC-USD", "hmc2.deep", kDayMs, end};
+    const ChunkKey older{"BTC-USD", "hmc2.deep", kDayMs, chunkStartOf(kDayMs, daily.startMs - 1)};
+    online(from(end));
+    fetcher->want(1, {daily, near, next, older, key()}); drain();
+    auto open = std::make_shared<ChunkFrame>(*daysFrom(16, next));
+    open->state = {false, runEnd, 2};
+    open->columns.scannedRanges = {{end, runEnd}}; // complete up to the cutoff
+    open->contentHash = chunkContentHash(encodeChunk(*open));
+    const auto requests = transport.requests;
+    for (const auto &r : requests) for (size_t i = 0; i < r.starts.size(); ++i) {
+        const auto k = r.key(i);
+        transport.reply(r.id, k == daily ? daysFrom(0) : k == next ? open : k == key() ? body(k) : daysFrom(16, k));
+    }
+    drain();
+    // The fifth key waits for a slot; answer it as well.
+    for (size_t n = requests.size(); n < transport.requests.size(); ++n) {
+        const auto r = transport.requests[n];
+        for (size_t i = 0; i < r.starts.size(); ++i) {
+            const auto k = r.key(i);
+            transport.reply(r.id, k == daily ? daysFrom(0) : k == next ? open : k == key() ? body(k) : daysFrom(16, k));
+        }
+        drain();
+    }
+    for (const auto &k : {daily, near, next, older, key()}) ASSERT_TRUE(store.contains(k));
+    const auto count = transport.requests.size();
+    push(from(daily.startMs));
+    EXPECT_EQ(transport.requests.size(), count);
+    push(from(older.startMs));
+    ASSERT_EQ(transport.requests.size(), count + 1) << "only the chunk the growth reached";
+    EXPECT_EQ(transport.requests.back().starts, std::vector<int64_t>{older.startMs});
+    EXPECT_EQ(transport.requests.back().source, "hmc2.deep");
+}
+// The same lost refresh on a minute key, where the cutoff itself moved.
+TEST_F(Fetcher, StaleMinuteReplyAfterTheLastReleaseIsRefetchedByTheNextWant) {
+    online(); fetcher->want(1, {key()}); drain();
+    transport.push(available(epoch + 40 * kMinuteMs)); drain();
+    fetcher->release(1); drain();
+    answer(transport.requests.front(), 30);
+    ASSERT_TRUE(store.contains(key()));
+    EXPECT_EQ(transport.requests.size(), 1u);
+    fetcher->want(2, {key()}); drain();
+    ASSERT_EQ(transport.requests.size(), 2u);
+    answer(transport.requests.back(), 40);
+    fetcher->want(3, {key()}); drain();
+    EXPECT_EQ(transport.requests.size(), 2u);
+    EXPECT_EQ(store.cached(key())->committedThroughMs, epoch + 40 * kMinuteMs);
+}
