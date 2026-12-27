@@ -102,7 +102,9 @@ int writeRow(QSGGeometry::ColoredPoint2D* v, const LadderSnapshot& s, const Ladd
     const auto bar = [&](bool bid, float y0, float y1) {
         const float size = bid ? row.bid : row.ask;
         if (!(size > 0)) return;
-        writeBar(v + (count++) * kVerticesPerBar, z.right - z.length * size / z.peak, z.right, y0, y1,
+        // At least one device pixel long: a small level beside a large one is not an empty row.
+        const float length = std::max(z.length * size / z.peak, 1.0f / z.dpr);
+        writeBar(v + (count++) * kVerticesPerBar, z.right - length, z.right, y0, y1,
                  barColour(s, row.flags, bid ? kBidColours : kAskColours));
     };
     float split = 0;
