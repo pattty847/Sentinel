@@ -1,4 +1,5 @@
 #include "HeatmapSettingsDialog.hpp"
+#include "SettingsBinder.hpp"
 #include "../config/TooltipHelp.hpp"
 #include "TableChrome.hpp"
 #include "../UnifiedGridRenderer.h"
@@ -55,9 +56,6 @@
 namespace {
 constexpr uint64_t MiB = 1ull << 20, KiB = 1ull << 10;
 const QStringList kPalettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
-
-const QStringList kVolumeAppearanceKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
-                                        "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
 // The dialog remembers its size (window geometry, not a chart setting).
 constexpr auto kSizeKey = "chartSettingsDialog/size";
 QSettings sizeSettings() { return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal"); }
@@ -148,7 +146,7 @@ int formFieldWidth(QWidget *field) {
     if (combo) width = std::max(width, need);
     // The editable combo also reserves space inside its line edit; leave room
     // for those insets and the cursor as well as the outer field chrome.
-    if (field->objectName() == "timeZoneId") width = std::max(width, need + kFieldChrome);
+    if (field->objectName() == settingkey::timeZoneId) width = std::max(width, need + kFieldChrome);
     return width;
 }
 void sizeField(QWidget *field) { field->setFixedSize(formFieldWidth(field), kFieldHeight); }
@@ -222,22 +220,31 @@ SliderWithLabel makeSlider(QWidget *parent, int minVal, int maxVal, int defaultV
     label->setStyleSheet("QLabel { color: #E6EDF3; font-weight: 600; }");
     return {slider, label};
 }
-QDoubleSpinBox *doubleSpin(QWidget *parent, const char *name, double lo, double hi, double step, int decimals) {
+// Without a name: for a control SettingsBinder names after its key.
+QDoubleSpinBox *doubleSpin(QWidget *parent, double lo, double hi, double step, int decimals) {
     auto *spin = new QDoubleSpinBox(parent);
-    spin->setObjectName(name);
     spin->setRange(lo, hi);
     spin->setSingleStep(step);
     spin->setDecimals(decimals);
     spin->setKeyboardTracking(false); // apply on Enter, focus-out or a step, not per keystroke
     return spin;
 }
-QSpinBox *intSpin(QWidget *parent, const char *name, int lo, int hi, int step, const QString &suffix) {
-    auto *spin = new QSpinBox(parent);
+QDoubleSpinBox *doubleSpin(QWidget *parent, const char *name, double lo, double hi, double step, int decimals) {
+    auto *spin = doubleSpin(parent, lo, hi, step, decimals);
     spin->setObjectName(name);
+    return spin;
+}
+QSpinBox *intSpin(QWidget *parent, int lo, int hi, int step, const QString &suffix) {
+    auto *spin = new QSpinBox(parent);
     spin->setRange(lo, hi);
     spin->setSingleStep(step);
     spin->setSuffix(suffix);
     spin->setKeyboardTracking(false);
+    return spin;
+}
+QSpinBox *intSpin(QWidget *parent, const char *name, int lo, int hi, int step, const QString &suffix) {
+    auto *spin = intSpin(parent, lo, hi, step, suffix);
+    spin->setObjectName(name);
     return spin;
 }
 // A group's longer explanation sits behind a "?" (hover or click) instead of a
@@ -498,23 +505,13 @@ void HeatmapSettingsDialog::setRenderer(UnifiedGridRenderer *renderer) {
     refreshFromRenderer();
 }
 
-QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) {
-    if (tab == "Chart") return QStringList{"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair", "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
-                                "timeZoneId",
-                                "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity", "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
-                                "showVolumeBars", "volumePlacement", "volumePanePx",
-                                "footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers",
-                                "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"} + kVolumeAppearanceKeys;
-    if (tab == "Look")
-        return {"palettePreset", "bidGradient", "askGradient", "opacity",
-                "crossfadeMs", "showBandEdges", "smoothZoomOut", "paperPositionStyle", "bubblesOverFootprint"};
-    if (tab == "Budgets") return {"gpuCapBytes", "uploadBudgetBytes", "prefetchTiles"};
-    if (tab == "Live") return {"liveMinIntervalMs"};
-    if (tab == "Debug") return {"showTelemetry"};
-    return {};
-}
+QStringList HeatmapSettingsDialog::tabKeys(const QString &tab) { return SettingsBinder::tabKeys(tab); }
 
 void HeatmapSettingsDialog::buildUi() {
+    // Before the tabs: their ordinary controls bind through it.
+    m_binder = new SettingsBinder(
+        [this](const QJsonObject &patch) { apply(patch); },
+        [](QFormLayout *form, QWidget *field, const QString &help) { describe(form, field, help); }, this);
     auto *layout = new QVBoxLayout(this);
     m_tabs = new QTabWidget(this);
     m_tabs->setObjectName("heatmapSettingsTabs");
@@ -603,18 +600,18 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     auto *page = new QWidget(this);
     auto *form = new QFormLayout(page);
     addTimeZoneRow(form, page);
-    m_showLabels = new QCheckBox("Show liquidity labels on heatmap cells", page);
-    m_showLabels->setObjectName("showLabels");
-    form->addRow("Labels", m_showLabels);
+    auto *showLabels = new QCheckBox("Show liquidity labels on heatmap cells", page);
+    form->addRow("Labels", showLabels);
+    m_binder->check(settingkey::showLabels, showLabels, form, "Show liquidity sizes on GPU heatmap cells above the range low when text fits. Turn off to reduce clutter.");
     auto *currencyRow = new QHBoxLayout;
     m_labelCurrency = new QComboBox(page);
-    m_labelCurrency->setObjectName("labelCurrency");
+    m_labelCurrency->setObjectName(settingkey::labelCurrency);
     m_labelCurrency->addItem("USD (1.24M)", "usd");
     m_labelCurrency->addItem("Asset (12.5)", "asset");
     currencyRow->addWidget(m_labelCurrency);
-    m_labelCurrencySymbol = new QCheckBox("Show $ on cells", page);
-    m_labelCurrencySymbol->setObjectName("labelCurrencySymbol");
-    currencyRow->addWidget(m_labelCurrencySymbol);
+    auto *labelCurrencySymbol = new QCheckBox("Show $ on cells", page);
+    m_binder->check(settingkey::labelCurrencySymbol, labelCurrencySymbol); // described with its row, below
+    currencyRow->addWidget(labelCurrencySymbol);
     form->addRow("Label currency", currencyRow);
     addHelp(form, "GPU labels appear on coloured cells above the range low when every label fits. "
                   "Their size grows with the cell (Advanced: text size).", page);
@@ -628,53 +625,43 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
             [this](const trade_bubbles::StyleModel& style, bool minimumEdited) {
                 m_bubbleStyleStore->save(bubbleProduct(), style, minimumEdited);
             });
-    m_tradesAboveCandles = new QCheckBox("Trades above candles", page);
-    m_tradesAboveCandles->setObjectName("tradesAboveCandles");
-    m_tradesAboveCandles->setToolTip("Keep translucent executions visible over opaque candle bodies.");
-    form->addRow("Trades", m_tradesAboveCandles);
-    connect(m_tradesAboveCandles, &QCheckBox::toggled, this, [this](bool on) { apply({{"tradesAboveCandles", on}}); });
-    m_showPriceLine = new QCheckBox("Live price line", page);
-    m_showPriceLine->setObjectName("showPriceLine");
-    m_showPriceLine->setToolTip("Draw a dotted line across the chart at the last traded price.");
-    form->addRow("Price line", m_showPriceLine);
-    connect(m_showPriceLine, &QCheckBox::toggled, this, [this](bool on) { apply({{"showPriceLine", on}}); });
-    m_crosshair = new QCheckBox("Crosshair", page);
-    m_crosshair->setObjectName("crosshair");
-    m_crosshair->setToolTip("Follow the pointer with thin dashed guides and show its price and time on the axes. "
-                            "Off: the regular arrow. Also the header's pointer toggle.");
-    form->addRow("Pointer", m_crosshair);
-    connect(m_crosshair, &QCheckBox::toggled, this, [this](bool on) { apply({{"crosshair", on}}); });
-    m_bubblePlacement = new QComboBox(page);
-    m_bubblePlacement->setObjectName("bubblePlacement");
-    m_bubblePlacement->addItem("Individual", "individual");
-    m_bubblePlacement->addItem("Auto", "auto");
-    m_bubblePlacement->addItem("Slot", "slot");
-    form->addRow("Bubble placement", m_bubblePlacement);
-    connect(m_bubblePlacement, &QComboBox::currentIndexChanged, this, [this] {
-        apply({{"bubblePlacement", m_bubblePlacement->currentData().toString()}});
-    });
+    auto *tradesAboveCandles = new QCheckBox("Trades above candles", page);
+    form->addRow("Trades", tradesAboveCandles);
+    m_binder->check(settingkey::tradesAboveCandles, tradesAboveCandles, form, "Keep translucent executions visible over opaque candle bodies.");
+    auto *showPriceLine = new QCheckBox("Live price line", page);
+    form->addRow("Price line", showPriceLine);
+    m_binder->check(settingkey::showPriceLine, showPriceLine, form, "Draw a dotted line across the chart at the last traded price.");
+    auto *crosshair = new QCheckBox("Crosshair", page);
+    form->addRow("Pointer", crosshair);
+    m_binder->check(settingkey::crosshair, crosshair, form, "Follow the pointer with thin dashed guides and show its price and time on the axes. "
+                    "Off: the regular arrow. Also the header's pointer toggle.");
+    auto *bubblePlacement = new QComboBox(page);
+    bubblePlacement->addItem("Individual", "individual");
+    bubblePlacement->addItem("Auto", "auto");
+    bubblePlacement->addItem("Slot", "slot");
+    form->addRow("Bubble placement", bubblePlacement);
+    m_binder->choice(settingkey::bubblePlacement, bubblePlacement, form, "Individual uses exchange time. Slot groups each candle side at its VWAP, "
+                     "with the three largest executions at the candle centre. Auto switches near 40 pixels per candle; "
+                     "timeframes of one second or less stay individual.");
     m_tradeMinMode = new QComboBox(page);
     m_tradeMinMode->setObjectName("tradeMinNotionalMode");
     m_tradeMinMode->addItem("All trades", 0);
     m_tradeMinMode->addItem("Auto (median)", -1);
     m_tradeMinMode->addItem("Custom minimum", 1);
     form->addRow("Minimum notional (quote)", m_tradeMinMode);
-    m_tradeMinNotional = doubleSpin(page, "tradeMinNotional", 0.01, 1e12, 100, 2);
+    m_tradeMinNotional = doubleSpin(page, settingkey::tradeMinNotional, 0.01, 1e12, 100, 2);
     m_tradeMinNotional->setValue(100);
     form->addRow("Custom minimum (quote)", m_tradeMinNotional);
     connect(m_tradeMinMode, &QComboBox::currentIndexChanged, this, [this] {
         const double mode = m_tradeMinMode->currentData().toDouble();
         m_tradeMinNotional->setEnabled(mode > 0);
-        apply({{"tradeMinNotional", mode > 0 ? m_tradeMinNotional->value() : mode}});
+        apply({{settingkey::tradeMinNotional, mode > 0 ? m_tradeMinNotional->value() : mode}});
     });
     connect(m_tradeMinNotional, &QDoubleSpinBox::valueChanged, this, [this](double value) {
-        if (m_tradeMinMode->currentData().toDouble() > 0) apply({{"tradeMinNotional", value}});
+        if (m_tradeMinMode->currentData().toDouble() > 0) apply({{settingkey::tradeMinNotional, value}});
     });
     describe(form, m_tradeMinMode, "All trades adds no quote filter. The base-size minimum above still applies. Auto hides marks below "
              "the visible median; Custom uses a fixed quote notional.");
-    describe(form, m_bubblePlacement, "Individual uses exchange time. Slot groups each candle side at its VWAP, "
-             "with the three largest executions at the candle centre. Auto switches near 40 pixels per candle; "
-             "timeframes of one second or less stay individual.");
     describe(form, m_tradeMinNotional, "Fixed minimum in quote currency. Sweep executions are combined before filtering.");
     addVolumeControls(form, page);
     auto *candles = new QGroupBox("Candles", page);
@@ -685,11 +672,11 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
         addIconChoice(m_candleStyle, style.name, style.icon);
     candleForm->addRow("Style", m_candleStyle);
     m_candleUpColor = new QPushButton(candles);
-    m_candleUpColor->setObjectName("candleUpColor");
+    m_candleUpColor->setObjectName(settingkey::candleUpColor);
     m_candleDownColor = new QPushButton(candles);
-    m_candleDownColor->setObjectName("candleDownColor");
+    m_candleDownColor->setObjectName(settingkey::candleDownColor);
     m_candleWickColor = new QPushButton(candles);
-    m_candleWickColor->setObjectName("candleWickColor");
+    m_candleWickColor->setObjectName(settingkey::candleWickColor);
     m_candleWickAuto = new QPushButton("Use body colour", candles);
     m_candleWickAuto->setObjectName("candleWickAuto");
     auto *wickRow = new QWidget(candles);
@@ -700,24 +687,20 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     candleForm->addRow("Up colour", m_candleUpColor);
     candleForm->addRow("Down colour", m_candleDownColor);
     candleForm->addRow("Wick colour", wickRow);
-    m_candleBodyOpacity = intSpin(candles, "candleBodyOpacity", 0, 100, 5, "%");
-    m_candleBodyFraction = intSpin(candles, "candleBodyFraction", 30, 100, 5, "%");
-    m_candleMaxBodyPx = intSpin(candles, "candleMaxBodyPx", 5, 120, 1, " px");
-    m_candleWickWidth = intSpin(candles, "candleWickWidth", 1, 3, 1, " px");
-    candleForm->addRow("Body opacity", m_candleBodyOpacity);
-    candleForm->addRow("Body width (column)", m_candleBodyFraction);
-    candleForm->addRow("Maximum body width", m_candleMaxBodyPx);
-    candleForm->addRow("Wick width", m_candleWickWidth);
+    auto *candleBodyOpacity = intSpin(candles, 0, 100, 5, "%");
+    auto *candleBodyFraction = intSpin(candles, 30, 100, 5, "%");
+    auto *candleMaxBodyPx = intSpin(candles, 5, 120, 1, " px");
+    auto *candleWickWidth = intSpin(candles, 1, 3, 1, " px");
+    candleForm->addRow("Body opacity", candleBodyOpacity);
+    candleForm->addRow("Body width (column)", candleBodyFraction);
+    candleForm->addRow("Maximum body width", candleMaxBodyPx);
+    candleForm->addRow("Wick width", candleWickWidth);
     m_candlePreview = new CandlePreview(m_model, candles);
     candleForm->addRow("Preview", m_candlePreview);
     form->addRow(candles);
-    describe(form, m_showLabels, "Show liquidity sizes on GPU heatmap cells above the range low when text fits. Turn off to reduce clutter.");
     describe(form, currencyRow, "Show liquidity as USD notional or base-asset size. Use USD to compare value, or Asset to compare quantity.");
     // After describe(currencyRow): the $ toggle has its own description, also learning-mode help.
-    TooltipHelp::instance().setToolTip(m_labelCurrencySymbol, {}, "Show a dollar sign before USD liquidity numbers in heatmap cells.");
-    describe(form, m_tradesAboveCandles, m_tradesAboveCandles->toolTip());
-    describe(form, m_showPriceLine, m_showPriceLine->toolTip());
-    describe(form, m_crosshair, m_crosshair->toolTip());
+    TooltipHelp::instance().setToolTip(labelCurrencySymbol, {}, "Show a dollar sign before USD liquidity numbers in heatmap cells.");
     const QString styleHelp = "Choose filled candles, hollow up candles, or a line through closes. Use the line for a simpler price view. Saved per chart; also in the header's Candles menu.";
     describe(candleForm, m_candleStyle, styleHelp);
     // The closed combo shows only the style's icon: its quiet tooltip names the style.
@@ -732,15 +715,13 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
     describe(candleForm, wickRow, wickHelp);
     TooltipHelp::instance().setToolTip(m_candleWickColor, {}, wickHelp);
     TooltipHelp::instance().setToolTip(m_candleWickAuto, {}, wickHelp);
-    describe(candleForm, m_candleBodyOpacity, "Candle body opacity: 0% = transparent, 100% = solid; also applies to the close-price line. Lower it to see the heatmap underneath.");
-    describe(candleForm, m_candleBodyFraction, "Body width as a percentage of its time column (30-100%). Narrow columns keep their existing pixel widths.");
-    describe(candleForm, m_candleMaxBodyPx, "Maximum candle body width in logical pixels (5-120), independent of display scale.");
-    describe(candleForm, m_candleWickWidth, "Wick thickness in device pixels (1-3). Raise it when highs and lows are hard to see.");
-    connect(m_showLabels, &QCheckBox::toggled, this, [this](bool on) { apply({{"showLabels", on}}); });
+    m_binder->percent(settingkey::candleBodyOpacity, candleBodyOpacity, candleForm, "Candle body opacity: 0% = transparent, 100% = solid; also applies to the close-price line. Lower it to see the heatmap underneath.");
+    m_binder->percent(settingkey::candleBodyFraction, candleBodyFraction, candleForm, "Body width as a percentage of its time column (30-100%). Narrow columns keep their existing pixel widths.");
+    m_binder->number(settingkey::candleMaxBodyPx, candleMaxBodyPx, candleForm, "Maximum candle body width in logical pixels (5-120), independent of display scale.");
+    m_binder->number(settingkey::candleWickWidth, candleWickWidth, candleForm, "Wick thickness in device pixels (1-3). Raise it when highs and lows are hard to see.");
     connect(m_labelCurrency, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-        if (index >= 0) apply({{"labelCurrency", m_labelCurrency->itemData(index).toString()}});
+        if (index >= 0) apply({{settingkey::labelCurrency, m_labelCurrency->itemData(index).toString()}});
     });
-    connect(m_labelCurrencySymbol, &QCheckBox::toggled, this, [this](bool on) { apply({{"labelCurrencySymbol", on}}); });
     connect(m_candleStyle, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         if (m_renderer && index >= 0 && !m_loading) m_renderer->candles()->setCandleStyle(index);
     });
@@ -752,22 +733,10 @@ QWidget *HeatmapSettingsDialog::buildChartTab() {
             if (picked.isValid()) apply({{key, picked.name(QColor::HexRgb).toUpper()}});
         });
     };
-    pick(m_candleUpColor, "candleUpColor");
-    pick(m_candleDownColor, "candleDownColor");
-    pick(m_candleWickColor, "candleWickColor");
-    connect(m_candleWickAuto, &QPushButton::clicked, this, [this] { apply({{"candleWickColor", "auto"}}); });
-    connect(m_candleBodyOpacity, &QSpinBox::valueChanged, this, [this](int value) {
-        apply({{"candleBodyOpacity", value / 100.0}});
-    });
-    connect(m_candleBodyFraction, &QSpinBox::valueChanged, this, [this](int value) {
-        apply({{"candleBodyFraction", value / 100.0}});
-    });
-    connect(m_candleMaxBodyPx, &QSpinBox::valueChanged, this, [this](int value) {
-        apply({{"candleMaxBodyPx", value}});
-    });
-    connect(m_candleWickWidth, &QSpinBox::valueChanged, this, [this](int value) {
-        apply({{"candleWickWidth", value}});
-    });
+    pick(m_candleUpColor, settingkey::candleUpColor);
+    pick(m_candleDownColor, settingkey::candleDownColor);
+    pick(m_candleWickColor, settingkey::candleWickColor);
+    connect(m_candleWickAuto, &QPushButton::clicked, this, [this] { apply({{settingkey::candleWickColor, "auto"}}); });
     addTextRuleControls(form, page);
     return page;
 }
@@ -785,35 +754,27 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     auto *rows = new QFormLayout(volume);
     form->addRow(volume);
     m_showVolumeBars = new QCheckBox("Show volume bars", volume);
-    m_showVolumeBars->setObjectName("showVolumeBars");
-    m_volumePlacement = new QComboBox(volume);
-    m_volumePlacement->setObjectName("volumePlacement");
-    m_volumePlacement->addItem("Overlay", "overlay");
-    m_volumePlacement->addItem("Separate pane", "pane");
-    m_volumePanePx = intSpin(volume, "volumePanePx", 24, 400, 1, " px");
-    m_volumeBandPercent = intSpin(volume, "volumeBandPercent", 10, 40, 1, "%");
-    m_volumeOpacity = intSpin(volume, "volumeOpacity", 10, 100, 5, "%");
+    auto *placement = new QComboBox(volume);
+    placement->addItem("Overlay", "overlay");
+    placement->addItem("Separate pane", "pane");
+    m_volumePanePx = intSpin(volume, 24, 400, 1, " px");
+    m_volumeBandPercent = intSpin(volume, 10, 40, 1, "%");
+    m_volumeOpacity = intSpin(volume, 10, 100, 5, "%");
     rows->addRow(QString(), m_showVolumeBars);
-    rows->addRow("Placement", m_volumePlacement);
+    rows->addRow("Placement", placement);
     rows->addRow("Band height", m_volumeBandPercent);
     rows->addRow("Pane height", m_volumePanePx);
     rows->addRow("Opacity", m_volumeOpacity);
-    describe(rows, m_showVolumeBars, "Show volume bars even when candles are hidden. Hiding Volume keeps its placement and size.");
-    describe(rows, m_volumePlacement, "Overlay bars on price or use a separate pane below price and the flow footer.");
-    describe(rows, m_volumeBandPercent, "Overlay height as a share of the price pane (10-40%). The largest visible volume fills the band.");
-    describe(rows, m_volumePanePx, "Preferred height of the separate pane (24-400 px). Drag its top edge to resize it.");
-    describe(rows, m_volumeOpacity, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
-    connect(m_showVolumeBars, &QCheckBox::toggled, this, [this](bool on) { apply({{"showVolumeBars", on}}); });
-    connect(m_volumePlacement, &QComboBox::currentIndexChanged, this, [this] {
-        apply({{"volumePlacement", m_volumePlacement->currentData().toString()}});
-    });
-    connect(m_volumePanePx, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumePanePx", v}}); });
-    connect(m_volumeBandPercent, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBandPercent", v}}); });
-    connect(m_volumeOpacity, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeOpacity", v / 100.0}}); });
+    m_binder->check(settingkey::showVolumeBars, m_showVolumeBars, rows, "Show volume bars even when candles are hidden. Hiding Volume keeps its placement and size.");
+    m_binder->choice(settingkey::volumePlacement, placement, rows, "Overlay bars on price or use a separate pane below price and the flow footer.");
+    m_binder->number(settingkey::volumeBandPercent, m_volumeBandPercent, rows, "Overlay height as a share of the price pane (10-40%). The largest visible volume fills the band.");
+    m_binder->number(settingkey::volumePanePx, m_volumePanePx, rows, "Preferred height of the separate pane (24-400 px). Drag its top edge to resize it.");
+    m_binder->percent(settingkey::volumeOpacity, m_volumeOpacity, rows, "Volume bar opacity (10-100%). Lower values keep price easier to read.");
 
-    const auto colourRow = [this, volume, rows](const QString &side, QPushButton *&swatch, QPushButton *&inherit) {
+    const auto colourRow = [this, volume, rows](const QString &side, const char *colourKey, QPushButton *&swatch,
+                                                QPushButton *&inherit) {
         const QString name = "volume" + side;
-        const QString key = name + "Color";
+        const QString key = colourKey;
         swatch = new QPushButton(volume);
         swatch->setObjectName(key);
         swatch->setAccessibleName(side + " volume colour");
@@ -832,12 +793,12 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
         });
         connect(inherit, &QPushButton::clicked, this, [this, key] { apply({{key, "auto"}}); });
     };
-    colourRow("Up", m_volumeUpColor, m_volumeUpAuto);
-    colourRow("Down", m_volumeDownColor, m_volumeDownAuto);
+    colourRow("Up", settingkey::volumeUpColor, m_volumeUpColor, m_volumeUpAuto);
+    colourRow("Down", settingkey::volumeDownColor, m_volumeDownColor, m_volumeDownAuto);
     m_volumeCustomWidth = new QCheckBox("Use independent widths", volume);
-    m_volumeCustomWidth->setObjectName("volumeCustomWidth");
-    m_volumeBodyFraction = intSpin(volume, "volumeBodyFraction", 30, 100, 5, "%");
-    m_volumeMaxBodyPx = intSpin(volume, "volumeMaxBodyPx", 5, 120, 1, " px");
+    m_volumeCustomWidth->setObjectName(settingkey::volumeCustomWidth);
+    m_volumeBodyFraction = intSpin(volume, settingkey::volumeBodyFraction, 30, 100, 5, "%");
+    m_volumeMaxBodyPx = intSpin(volume, settingkey::volumeMaxBodyPx, 5, 120, 1, " px");
     // The styled spin buttons take another 20 px beyond the field padding.
     // Leave room for the full suffix and cursor at 100%, 400 px and 120 px.
     for (auto *spin : {m_volumeBandPercent, m_volumeOpacity, m_volumeBodyFraction}) spin->setMinimumWidth(96);
@@ -850,20 +811,20 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     describe(rows, m_volumeMaxBodyPx, "Limit volume bar width in logical pixels.");
     connect(m_volumeCustomWidth, &QCheckBox::toggled, this, [this](bool on) {
         if (!m_model) return;
-        QJsonObject patch{{"volumeCustomWidth", on}};
+        QJsonObject patch{{settingkey::volumeCustomWidth, on}};
         // A reset can originate outside this dialog. Treat the configured
         // default pair as unset and preserve any independently edited pair.
         const auto &s = m_model->settings();
         const auto &d = m_model->defaultSettings();
         if (on && !d.volumeCustomWidth && s.volumeBodyFraction == d.volumeBodyFraction &&
             s.volumeMaxBodyPx == d.volumeMaxBodyPx) {
-            patch.insert("volumeBodyFraction", s.candleBodyFraction);
-            patch.insert("volumeMaxBodyPx", s.candleMaxBodyPx);
+            patch.insert(settingkey::volumeBodyFraction, s.candleBodyFraction);
+            patch.insert(settingkey::volumeMaxBodyPx, s.candleMaxBodyPx);
         }
         apply(patch);
     });
-    connect(m_volumeBodyFraction, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeBodyFraction", v / 100.0}}); });
-    connect(m_volumeMaxBodyPx, &QSpinBox::valueChanged, this, [this](int v) { apply({{"volumeMaxBodyPx", v}}); });
+    connect(m_volumeBodyFraction, &QSpinBox::valueChanged, this, [this](int v) { apply({{settingkey::volumeBodyFraction, v / 100.0}}); });
+    connect(m_volumeMaxBodyPx, &QSpinBox::valueChanged, this, [this](int v) { apply({{settingkey::volumeMaxBodyPx, v}}); });
     auto *reset = new QPushButton("Reset volume appearance", volume);
     reset->setObjectName("volumeResetAppearance");
     reset->setProperty("settingsRole", "quiet");
@@ -871,7 +832,7 @@ void HeatmapSettingsDialog::addVolumeControls(QFormLayout *form, QWidget *page) 
     describe(rows, reset, "Restore colours, widths, band height and opacity. Keep visibility, placement and pane height.");
     connect(reset, &QPushButton::clicked, this, [this] {
         if (!m_model) return;
-        const auto error = m_model->resetKeys(kVolumeAppearanceKeys);
+        const auto error = m_model->resetKeys(SettingsBinder::volumeAppearanceKeys());
         showStatus(error.isEmpty() ? "Volume appearance reset" : error, !error.isEmpty());
     });
 }
@@ -882,23 +843,22 @@ void HeatmapSettingsDialog::addTextRuleControls(QFormLayout *form, QWidget *page
     auto *group = new QGroupBox("Advanced", page);
     group->setObjectName("textRuleGroup");
     auto *rows = new QFormLayout(group);
-    m_textMinPx = intSpin(group, "textMinPx", 10, 24, 1, " px");
-    m_textMaxPx = intSpin(group, "textMaxPx", 10, 32, 1, " px");
-    m_textPadPx = intSpin(group, "textPadPx", 0, 8, 1, " px");
+    m_textMinPx = intSpin(group, settingkey::textMinPx, 10, 24, 1, " px");
+    m_textMaxPx = intSpin(group, settingkey::textMaxPx, 10, 32, 1, " px");
+    auto *textPadPx = intSpin(group, 0, 8, 1, " px");
     rows->addRow("Text size, smallest", m_textMinPx);
     rows->addRow("Text size, largest", m_textMaxPx);
-    rows->addRow("Text padding", m_textPadPx);
+    rows->addRow("Text padding", textPadPx);
+    m_binder->number(settingkey::textPadPx, textPadPx, rows, "Space kept free around cell text on each side.");
     describe(rows, m_textMinPx, "Smallest text in chart cells (heatmap, footprint, TPO letters). A layer whose text does not all fit at this size shows none.");
     describe(rows, m_textMaxPx, "Largest text in chart cells; text grows with its cells up to this size.");
-    describe(rows, m_textPadPx, "Space kept free around cell text on each side.");
     form->addRow(group);
     connect(m_textMinPx, &QSpinBox::valueChanged, this, [this](int v) {
-        apply({{"textMinPx", v}, {"textMaxPx", std::max(v, m_textMaxPx->value())}});
+        apply({{settingkey::textMinPx, v}, {settingkey::textMaxPx, std::max(v, m_textMaxPx->value())}});
     });
     connect(m_textMaxPx, &QSpinBox::valueChanged, this, [this](int v) {
-        apply({{"textMinPx", std::min(v, m_textMinPx->value())}, {"textMaxPx", v}});
+        apply({{settingkey::textMinPx, std::min(v, m_textMinPx->value())}, {settingkey::textMaxPx, v}});
     });
-    connect(m_textPadPx, &QSpinBox::valueChanged, this, [this](int v) { apply({{"textPadPx", v}}); });
 }
 
 QWidget *HeatmapSettingsDialog::buildTickTab() {
@@ -923,21 +883,23 @@ QWidget *HeatmapSettingsDialog::buildLookTab() {
     auto *page = new QWidget(this);
     auto *form = new QFormLayout(page);
     m_palette = new QComboBox(page);
-    m_palette->setObjectName("palettePreset");
+    m_palette->setObjectName(settingkey::palettePreset);
     m_palette->addItems(kPalettes);
     form->addRow("Palette", m_palette);
-    m_paperPositionStyle = new QComboBox(page);
-    m_paperPositionStyle->setObjectName("paperPositionStyle");
-    m_paperPositionStyle->addItem("Compact tag", "tag");
-    m_paperPositionStyle->addItem("PnL band", "band");
-    form->addRow("Paper position", m_paperPositionStyle);
-    m_bubblesOverFootprint = new QComboBox(page);
-    m_bubblesOverFootprint->setObjectName("bubblesOverFootprint");
-    m_bubblesOverFootprint->addItem("Over footprint", "over");
-    m_bubblesOverFootprint->addItem("Dim over numbers", "dim");
-    form->addRow("Trade bubbles", m_bubblesOverFootprint);
-    m_bidGradient = new HeatmapGradientEditor("bidGradient", page);
-    m_askGradient = new HeatmapGradientEditor("askGradient", page);
+    auto *paperPositionStyle = new QComboBox(page);
+    paperPositionStyle->addItem("Compact tag", "tag");
+    paperPositionStyle->addItem("PnL band", "band");
+    form->addRow("Paper position", paperPositionStyle);
+    m_binder->choice(settingkey::paperPositionStyle, paperPositionStyle, form, "Show a compact position and live PnL tag at the entry line, or shade the full interval between entry and mark.",
+                     SettingsBinder::Unlisted::First);
+    auto *bubblesOverFootprint = new QComboBox(page);
+    bubblesOverFootprint->addItem("Over footprint", "over");
+    bubblesOverFootprint->addItem("Dim over numbers", "dim");
+    form->addRow("Trade bubbles", bubblesOverFootprint);
+    m_binder->choice(settingkey::bubblesOverFootprint, bubblesOverFootprint, form, "Keep trade bubbles at full opacity, or dim their fill and ring to 35% while footprint numbers are drawn.",
+                     SettingsBinder::Unlisted::First);
+    m_bidGradient = new HeatmapGradientEditor(settingkey::bidGradient, page);
+    m_askGradient = new HeatmapGradientEditor(settingkey::askGradient, page);
     form->addRow("Bid gradient (Custom)", m_bidGradient);
     form->addRow("Ask gradient (Custom)", m_askGradient);
     m_sensitivityMin = doubleSpin(page, "sensitivityMin", 0.0001, 1e12, 0.01, 4);
@@ -955,15 +917,16 @@ QWidget *HeatmapSettingsDialog::buildLookTab() {
     connect(resetSensitivity, &QPushButton::clicked, this, [this] {
         if (const auto error = m_model->resetSensitivityToAuto(); !error.isEmpty()) showStatus(error, true);
     });
-    m_opacity = doubleSpin(page, "opacity", 0, 1, 0.05, 2);
-    form->addRow("Opacity", m_opacity);
-    m_smoothZoomOut = new QCheckBox("Blend cells when zoomed out", page);
-    m_smoothZoomOut->setObjectName("smoothZoomOut");
-    form->addRow("Zoom-out smoothing", m_smoothZoomOut);
+    auto *opacity = doubleSpin(page, 0, 1, 0.05, 2);
+    form->addRow("Opacity", opacity);
+    m_binder->number(settingkey::opacity, opacity, form, "GPU heatmap opacity: 0 = transparent, 1 = solid. Lower it to see other chart layers through the heatmap.");
+    auto *smoothZoomOut = new QCheckBox("Blend cells when zoomed out", page);
+    form->addRow("Zoom-out smoothing", smoothZoomOut);
+    m_binder->check(settingkey::smoothZoomOut, smoothZoomOut, form, "Average covered heatmap cells when a cell is smaller than a screen pixel.");
     auto *fadeRow = new QHBoxLayout;
     m_crossfadeOn = new QCheckBox("Crossfade tick changes", page);
     m_crossfadeOn->setObjectName("crossfadeOn");
-    m_crossfadeMs = intSpin(page, "crossfadeMs", 1, 2000, 25, " ms");
+    m_crossfadeMs = intSpin(page, settingkey::crossfadeMs, 1, 2000, 25, " ms");
     // The value "on" restores while crossfade is off (0): the configured default.
     m_crossfadeMs->setValue(m_model && m_model->defaultSettings().crossfadeMs > 0 ? m_model->defaultSettings().crossfadeMs : 150);
     fadeRow->addWidget(m_crossfadeOn);
@@ -995,42 +958,30 @@ QWidget *HeatmapSettingsDialog::buildLookTab() {
     toneForm->addRow("Intensity floor", floorRow);
     form->addRow(tone);
     describe(form, m_palette, "Choose the heatmap's bid and ask colour scale. Pick Custom to use the gradient stops below.");
-    describe(form, m_paperPositionStyle, "Show a compact position and live PnL tag at the entry line, or shade the full interval between entry and mark.");
-    describe(form, m_bubblesOverFootprint, "Keep trade bubbles at full opacity, or dim their fill and ring to 35% while footprint numbers are drawn.");
     describe(form, m_bidGradient, "Set the bid-side colours from low to high liquidity. Edit stops to select the Custom palette.");
     describe(form, m_askGradient, "Set the ask-side colours from low to high liquidity. Edit stops to select the Custom palette.");
     describe(form, m_sensitivityMin, m_sensitivityMin->toolTip());
     describe(form, m_sensitivityMax, m_sensitivityMax->toolTip());
-    describe(form, m_opacity, "GPU heatmap opacity: 0 = transparent, 1 = solid. Lower it to see other chart layers through the heatmap.");
-    describe(form, m_smoothZoomOut, "Average covered heatmap cells when a cell is smaller than a screen pixel.");
     describe(form, fadeRow, "Blend old and new GPU heatmap rows over 1-2000 milliseconds when the tick changes. Turn off for an immediate switch, or lower the duration for a quicker blend.");
     describe(toneForm, gammaRow, "Curve of heatmap colour intensity (0.1-5). Lower it to bring out weaker liquidity; higher values favour stronger liquidity, this session only.");
     describe(toneForm, contrastRow, "Spread heatmap colour intensity around its midpoint (0.1-5). Raise it for stronger separation, or lower it for a flatter scale; this session only.");
     describe(toneForm, floorRow, "Minimum intensity before the colour curve (0-0.5; 0 = off). Raise it to boost faint visible cells; cells below range low stay hidden, this session only.");
 
-    connect(m_palette, &QComboBox::currentTextChanged, this, [this](const QString &p) { apply({{"palettePreset", p}}); });
-    connect(m_paperPositionStyle, &QComboBox::currentIndexChanged, this, [this] {
-        apply({{"paperPositionStyle", m_paperPositionStyle->currentData().toString()}});
-    });
-    connect(m_bubblesOverFootprint, &QComboBox::currentIndexChanged, this, [this] {
-        apply({{"bubblesOverFootprint", m_bubblesOverFootprint->currentData().toString()}});
-    });
+    connect(m_palette, &QComboBox::currentTextChanged, this, [this](const QString &p) { apply({{settingkey::palettePreset, p}}); });
     // Editing a gradient selects the Custom palette (the presets ignore them).
     connect(m_bidGradient, &HeatmapGradientEditor::edited, this, [this] {
-        apply({{"bidGradient", gradientJson(m_bidGradient->stops())}, {"palettePreset", "Custom"}});
+        apply({{settingkey::bidGradient, gradientJson(m_bidGradient->stops())}, {settingkey::palettePreset, "Custom"}});
     });
     connect(m_askGradient, &HeatmapGradientEditor::edited, this, [this] {
-        apply({{"askGradient", gradientJson(m_askGradient->stops())}, {"palettePreset", "Custom"}});
+        apply({{settingkey::askGradient, gradientJson(m_askGradient->stops())}, {settingkey::palettePreset, "Custom"}});
     });
     connect(m_sensitivityMin, &QDoubleSpinBox::valueChanged, this, [this](double v) { apply({{"sensitivityMin", v}}); });
     connect(m_sensitivityMax, &QDoubleSpinBox::valueChanged, this, [this](double v) { apply({{"sensitivityMax", v}}); });
-    connect(m_opacity, &QDoubleSpinBox::valueChanged, this, [this](double v) { apply({{"opacity", v}}); });
-    connect(m_smoothZoomOut, &QCheckBox::toggled, this, [this](bool on) { apply({{"smoothZoomOut", on}}); });
     connect(m_crossfadeOn, &QCheckBox::toggled, this, [this](bool on) {
-        apply({{"crossfadeMs", on ? m_crossfadeMs->value() : 0}});
+        apply({{settingkey::crossfadeMs, on ? m_crossfadeMs->value() : 0}});
     });
     connect(m_crossfadeMs, &QSpinBox::valueChanged, this, [this](int ms) {
-        if (m_crossfadeOn->isChecked()) apply({{"crossfadeMs", ms}});
+        if (m_crossfadeOn->isChecked()) apply({{settingkey::crossfadeMs, ms}});
     });
     connect(m_gammaSlider, &QSlider::valueChanged, this, [this](int v) {
         m_gammaLabel->setText(QString::number(v / 100.0, 'f', 2));
@@ -1052,9 +1003,9 @@ QWidget *HeatmapSettingsDialog::buildBudgetsTab() {
     auto *layout = new QVBoxLayout(page);
     auto *chart = new QGroupBox("This chart", page);
     auto *chartForm = new QFormLayout(chart);
-    m_gpuCapMiB = intSpin(chart, "gpuCapBytes", 1, 4096, 32, " MiB");
+    m_gpuCapMiB = intSpin(chart, settingkey::gpuCapBytes, 1, 4096, 32, " MiB");
     chartForm->addRow("GPU memory cap", m_gpuCapMiB);
-    m_uploadKiB = intSpin(chart, "uploadBudgetBytes", 1, 128 * 1024, 512, " KiB");
+    m_uploadKiB = intSpin(chart, settingkey::uploadBudgetBytes, 1, 128 * 1024, 512, " KiB");
     chartForm->addRow("Upload budget per frame", m_uploadKiB);
     addHelp(chartForm, "The upload budget is at most 128 MiB and at most the GPU cap.", chart);
     layout->addWidget(chart);
@@ -1077,9 +1028,9 @@ QWidget *HeatmapSettingsDialog::buildBudgetsTab() {
     describe(processForm, m_spanMiB, "RAM budget for ready-to-draw heatmap data built from recordings across all charts, in MiB (1-4096). Raise it to keep more chart data ready for reuse when panning.");
     describe(processForm, m_ceilingMiB, "Total RAM allowed for both of the above across all charts, in MiB (1-4096); must be at least their combined budgets. Raise it when the memory limit prevents loading more heatmap data.");
 
-    connect(m_gpuCapMiB, &QSpinBox::valueChanged, this, [this](int mib) { apply({{"gpuCapBytes", qint64(mib) * qint64(MiB)}}); });
+    connect(m_gpuCapMiB, &QSpinBox::valueChanged, this, [this](int mib) { apply({{settingkey::gpuCapBytes, qint64(mib) * qint64(MiB)}}); });
     connect(m_uploadKiB, &QSpinBox::valueChanged, this, [this](int kib) {
-        apply({{"uploadBudgetBytes", qint64(kib) * qint64(KiB)}});
+        apply({{settingkey::uploadBudgetBytes, qint64(kib) * qint64(KiB)}});
     });
     for (auto *spin : {m_decodedMiB, m_spanMiB, m_ceilingMiB})
         connect(spin, &QSpinBox::valueChanged, this, [this] { applyBudgets(); });
@@ -1089,23 +1040,20 @@ QWidget *HeatmapSettingsDialog::buildBudgetsTab() {
 QWidget *HeatmapSettingsDialog::buildLiveTab() {
     auto *page = new QWidget(this);
     auto *form = new QFormLayout(page);
-    m_liveMinInterval = intSpin(page, "liveMinIntervalMs", 100, 5000, 50, " ms");
-    form->addRow("Minimum refresh interval", m_liveMinInterval);
+    auto *liveMinInterval = intSpin(page, 100, 5000, 50, " ms");
+    form->addRow("Minimum refresh interval", liveMinInterval);
+    m_binder->number(settingkey::liveMinIntervalMs, liveMinInterval, form, "Minimum spacing of GPU refreshes of the newest heatmap columns in milliseconds (100-5000); the server publishes at 1 Hz. Raise it to reduce refresh work; slow refreshes back off to at least 5 seconds.");
     addHelp(form, "The shortest spacing of live-edge compositions (the server publishes at 1 Hz). Slow "
                   "compositions back off to at least 5 s.", page);
-    describe(form, m_liveMinInterval, "Minimum spacing of GPU refreshes of the newest heatmap columns in milliseconds (100-5000); the server publishes at 1 Hz. Raise it to reduce refresh work; slow refreshes back off to at least 5 seconds.");
-    connect(m_liveMinInterval, &QSpinBox::valueChanged, this, [this](int ms) { apply({{"liveMinIntervalMs", ms}}); });
     return page;
 }
 
 QWidget *HeatmapSettingsDialog::buildDebugTab() {
     auto *page = new QWidget(this);
     auto *form = new QFormLayout(page);
-    m_showTelemetry = new QCheckBox("Show the heatmap telemetry dock", page);
-    m_showTelemetry->setObjectName("showTelemetry");
-    form->addRow("Telemetry", m_showTelemetry);
-    describe(form, m_showTelemetry, "Show the heatmap telemetry dock with tick, cache, upload and timing values. Use it to diagnose missing data or slow rendering.");
-    connect(m_showTelemetry, &QCheckBox::toggled, this, [this](bool on) { apply({{"showTelemetry", on}}); });
+    auto *showTelemetry = new QCheckBox("Show the heatmap telemetry dock", page);
+    form->addRow("Telemetry", showTelemetry);
+    m_binder->check(settingkey::showTelemetry, showTelemetry, form, "Show the heatmap telemetry dock with tick, cache, upload and timing values. Use it to diagnose missing data or slow rendering.");
     auto *logButton = new QPushButton("Log settings", page);
     logButton->setObjectName("logSettings");
     logButton->setProperty("settingsRole", "quiet");
@@ -1146,48 +1094,41 @@ void HeatmapSettingsDialog::addFlowControls(QFormLayout* form, QWidget* page) {
     // Choices: {shown name, setting value}.
     using Choices = std::initializer_list<std::pair<const char*, const char*>>;
     const auto combo = [this](QFormLayout* rows, QWidget* group, const char* key, const char* label, Choices choices, const char* help) {
-        auto* control = new QComboBox(group); control->setObjectName(key);
+        auto* control = new QComboBox(group);
         for (const auto& [name, value] : choices) control->addItem(name, value);
         rows->addRow(label, control);
-        describe(rows, control, help);
-        connect(control, &QComboBox::currentIndexChanged, this, [this, control, key] {
-            apply({{key, control->currentData().toString()}});
-        });
+        m_binder->choice(key, control, rows, help);
     };
     auto* footprint = new QGroupBox("Footprint", page);
     auto* rows = new QFormLayout(footprint);
-    combo(rows, footprint, "footprintFill", "Fill", {{"Brightness", "brightness"}, {"Length", "length"}, {"Both", "both"}},
+    combo(rows, footprint, settingkey::footprintFill, "Fill", {{"Brightness", "brightness"}, {"Length", "length"}, {"Both", "both"}},
           "Show bid and ask volumes by brightness, length or both. Lengths always use the largest bid or ask in the whole candle, including rows outside the view.");
-    combo(rows, footprint, "footprintIntensity", "Brightness scale", {{"Per candle", "bar"}, {"Visible window", "window"}},
+    combo(rows, footprint, settingkey::footprintIntensity, "Brightness scale", {{"Per candle", "bar"}, {"Visible window", "window"}},
           "Scale brightness to the largest volume in each candle or across the visible window. Lengths stay the same.");
-    combo(rows, footprint, "footprintCandle", "Candle", {{"Spine", "spine"}, {"Full candle", "full"}}, "Use a narrow candle at the left of each flow card, or the full candle appearance.");
-    auto* numbers = new QCheckBox("Show numbers", footprint); numbers->setObjectName("footprintNumbers");
+    combo(rows, footprint, settingkey::footprintCandle, "Candle", {{"Spine", "spine"}, {"Full candle", "full"}}, "Use a narrow candle at the left of each flow card, or the full candle appearance.");
+    auto* numbers = new QCheckBox("Show numbers", footprint);
     rows->addRow("Numbers", numbers);
-    describe(rows, numbers, "Show 13 px bid and ask amounts when both columns fit. Zero sides stay blank.");
-    connect(numbers, &QCheckBox::toggled, this, [this](bool on) { apply({{"footprintNumbers", on}}); });
-    auto* dust = new QDoubleSpinBox(footprint); dust->setObjectName("footprintDustNotional");
+    m_binder->check(settingkey::footprintNumbers, numbers, rows, "Show 13 px bid and ask amounts when both columns fit. Zero sides stay blank.");
+    auto* dust = new QDoubleSpinBox(footprint);
     dust->setRange(0, 9007199254740991.0); dust->setDecimals(2); dust->setSingleStep(100);
     rows->addRow("Dust threshold (quote)", dust);
-    describe(rows, dust, "Below this quote amount, split cells keep their fill and hide the number. Narrow strips omit bands below the threshold.");
-    connect(dust, &QDoubleSpinBox::valueChanged, this, [this](double value) { apply({{"footprintDustNotional", value}}); });
+    m_binder->number(settingkey::footprintDustNotional, dust, rows, "Below this quote amount, split cells keep their fill and hide the number. Narrow strips omit bands below the threshold.");
     form->addRow(footprint);
     auto* cvd = new QGroupBox("Order flow", page); rows = new QFormLayout(cvd);
-    auto* footer = new QCheckBox("Show flow footer", cvd); footer->setObjectName("flowFooter");
+    auto* footer = new QCheckBox("Show flow footer", cvd);
     rows->addRow("Flow footer", footer);
-    describe(rows, footer, "Show per-bar delta, cumulative delta and volume above the CVD strip.");
-    connect(footer, &QCheckBox::toggled, this, [this](bool on) { apply({{"flowFooter", on}}); });
-    auto* height = new QSpinBox(cvd); height->setObjectName("cvdStripPx"); height->setRange(0, 400);
+    m_binder->check(settingkey::flowFooter, footer, rows, "Show per-bar delta, cumulative delta and volume above the CVD strip.");
+    auto* height = new QSpinBox(cvd); height->setRange(0, 400);
     height->setSuffix(" px"); height->setSpecialValueText("Off"); rows->addRow("Strip height", height);
-    describe(rows, height, "Cumulative volume delta strip height in pixels. Zero hides the strip.");
-    connect(height, &QSpinBox::valueChanged, this, [this](int value) { apply({{"cvdStripPx", value}}); });
-    combo(rows, cvd, "cvdReset", "Resets at", {{"Visible window", "visible"}, {"Day", "day"}, {"Week", "week"}, {"Session", "session"}}, "Visible window starts at the first visible bar. Day starts at midnight and Week at Monday midnight in the chart time zone. Session starts with the market profile session (the header Session while MP is on): a calendar day, week or month in the chart time zone.");
-    combo(rows, cvd, "cvdStyle", "Style", {{"Line", "line"}, {"Area", "area"}}, "Draw cumulative volume delta as a line or a filled area around zero.");
-    combo(rows, cvd, "cvdFillAnchor", "Area fill anchor", {{"Auto", "auto"}, {"Zero", "zero"}, {"Plot edge", "edge"}, {"None", "none"}},
+    m_binder->number(settingkey::cvdStripPx, height, rows, "Cumulative volume delta strip height in pixels. Zero hides the strip.");
+    combo(rows, cvd, settingkey::cvdReset, "Resets at", {{"Visible window", "visible"}, {"Day", "day"}, {"Week", "week"}, {"Session", "session"}}, "Visible window starts at the first visible bar. Day starts at midnight and Week at Monday midnight in the chart time zone. Session starts with the market profile session (the header Session while MP is on): a calendar day, week or month in the chart time zone.");
+    combo(rows, cvd, settingkey::cvdStyle, "Style", {{"Line", "line"}, {"Area", "area"}}, "Draw cumulative volume delta as a line or a filled area around zero.");
+    combo(rows, cvd, settingkey::cvdFillAnchor, "Area fill anchor", {{"Auto", "auto"}, {"Zero", "zero"}, {"Plot edge", "edge"}, {"None", "none"}},
           "Auto fills to zero when crossed, or to the near plot edge for one-sign data. Edge also fills to zero when crossed. None draws the line only.");
     form->addRow(cvd);
 }
 void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
-    auto* zone = new QComboBox(page); zone->setObjectName("timeZoneId");
+    auto* zone = new QComboBox(page); zone->setObjectName(settingkey::timeZoneId);
     zone->setEditable(true);
     zone->setInsertPolicy(QComboBox::NoInsert);
     zone->setSizeAdjustPolicy(QComboBox::AdjustToContents);
@@ -1203,26 +1144,11 @@ void HeatmapSettingsDialog::addTimeZoneRow(QFormLayout* form, QWidget* page) {
     describe(form, zone, "Search by city or region. Chart times and day, week and month grid lines follow this zone, including daylight saving. Unavailable zones fall back to Local (system).");
     connect(zone, &QComboBox::currentIndexChanged, zone, [zone] { zone->lineEdit()->setCursorPosition(0); });
     connect(zone, &QComboBox::activated, this, [this, zone](int index) {
-        if (index >= 0) apply({{"timeZoneId", zone->itemData(index).toString()}});
+        if (index >= 0) apply({{settingkey::timeZoneId, zone->itemData(index).toString()}});
         zone->lineEdit()->setCursorPosition(0); // also when reselecting the saved choice
     });
     // Unmatched search text is never a setting; restore the saved choice on blur.
     connect(zone->lineEdit(), &QLineEdit::editingFinished, this, [this] { refreshFromModel(); });
-}
-void HeatmapSettingsDialog::refreshFlowControls() {
-    const auto values = heatmap::settingsJson(m_model->settings());
-    for (const auto* key : {"footprintFill", "footprintIntensity", "footprintCandle", "cvdReset", "cvdStyle", "cvdFillAnchor"}) {
-        auto* control = findChild<QComboBox*>(key); const QSignalBlocker block(control);
-        control->setCurrentIndex(control->findData(values[key].toString()));
-    }
-    auto* footer = findChild<QCheckBox*>("flowFooter"); const QSignalBlocker d(footer);
-    footer->setChecked(values["flowFooter"].toBool());
-    auto* numbers = findChild<QCheckBox*>("footprintNumbers"); const QSignalBlocker a(numbers);
-    numbers->setChecked(values["footprintNumbers"].toBool());
-    auto* dust = findChild<QDoubleSpinBox*>("footprintDustNotional"); const QSignalBlocker b(dust);
-    dust->setValue(values["footprintDustNotional"].toDouble());
-    auto* height = findChild<QSpinBox*>("cvdStripPx"); const QSignalBlocker c(height);
-    height->setValue(values["cvdStripPx"].toInt());
 }
 
 void HeatmapSettingsDialog::apply(const QJsonObject &patch, bool persist) {
@@ -1295,23 +1221,15 @@ void HeatmapSettingsDialog::refreshFromModel() {
         const QSignalBlocker block(widget);
         widget->setValue(value);
     };
-    refreshFlowControls();
-    if (auto *zone = findChild<QComboBox *>("timeZoneId")) {
+    // Every ordinary control, from one snapshot; the controls below depend on more than their own key.
+    m_binder->refresh(heatmap::settingsJson(s));
+    if (auto *zone = findChild<QComboBox *>(settingkey::timeZoneId)) {
         const QSignalBlocker block(zone);
         zone->setCurrentIndex(std::max(0, zone->findData(QString::fromStdString(s.timeZoneId))));
         zone->lineEdit()->setCursorPosition(0);
     }
     {
-        const QSignalBlocker a(m_showLabels), b(m_labelCurrency);
-        m_showLabels->setChecked(s.showLabels);
-        const QSignalBlocker placement(m_bubblePlacement);
-        m_bubblePlacement->setCurrentIndex(m_bubblePlacement->findData(QString::fromStdString(s.bubblePlacement)));
-        const QSignalBlocker trades(m_tradesAboveCandles);
-        m_tradesAboveCandles->setChecked(s.tradesAboveCandles);
-        const QSignalBlocker priceLine(m_showPriceLine);
-        m_showPriceLine->setChecked(s.showPriceLine);
-        const QSignalBlocker crosshair(m_crosshair);
-        m_crosshair->setChecked(s.crosshair);
+        const QSignalBlocker block(m_labelCurrency);
         m_labelCurrency->setCurrentIndex(std::max(0, m_labelCurrency->findData(QString::fromStdString(s.labelCurrency))));
     }
     {
@@ -1322,7 +1240,6 @@ void HeatmapSettingsDialog::refreshFromModel() {
     if (s.tradeMinNotional > 0) set(m_tradeMinNotional, s.tradeMinNotional);
     set(m_textMinPx, s.textMinPx);
     set(m_textMaxPx, s.textMaxPx);
-    set(m_textPadPx, s.textPadPx);
     auto swatch = [](QPushButton *button, const std::string &value) {
         const QString color = QString::fromStdString(value);
         button->setText(color == "auto" ? "Body colour" : color.toUpper());
@@ -1332,18 +1249,6 @@ void HeatmapSettingsDialog::refreshFromModel() {
     swatch(m_candleDownColor, s.candleDownColor);
     swatch(m_candleWickColor, s.candleWickColor);
     m_candleWickAuto->setEnabled(s.candleWickColor != "auto");
-    set(m_candleBodyOpacity, int(std::lround(s.candleBodyOpacity * 100)));
-    set(m_candleBodyFraction, int(std::lround(s.candleBodyFraction * 100)));
-    set(m_candleMaxBodyPx, s.candleMaxBodyPx);
-    set(m_candleWickWidth, s.candleWickWidth);
-    { const QSignalBlocker block(m_showVolumeBars); m_showVolumeBars->setChecked(s.showVolumeBars); }
-    {
-        const QSignalBlocker block(m_volumePlacement);
-        m_volumePlacement->setCurrentIndex(m_volumePlacement->findData(QString::fromStdString(s.volumePlacement)));
-    }
-    set(m_volumePanePx, s.volumePanePx);
-    set(m_volumeBandPercent, int(std::lround(s.volumeBandPercent)));
-    set(m_volumeOpacity, int(std::lround(s.volumeOpacity * 100)));
     m_volumeBandPercent->setEnabled(s.showVolumeBars && s.volumePlacement == "overlay");
     m_volumePanePx->setEnabled(s.showVolumeBars && s.volumePlacement == "pane");
     m_volumeOpacity->setEnabled(s.showVolumeBars);
@@ -1361,24 +1266,10 @@ void HeatmapSettingsDialog::refreshFromModel() {
         const QSignalBlocker block(m_palette);
         m_palette->setCurrentIndex(std::max<qsizetype>(0, kPalettes.indexOf(QString::fromStdString(s.palettePreset))));
     }
-    { const QSignalBlocker block(m_labelCurrencySymbol); m_labelCurrencySymbol->setChecked(s.labelCurrencySymbol); }
-    {
-        const QSignalBlocker block(m_paperPositionStyle);
-        m_paperPositionStyle->setCurrentIndex(std::max(0, m_paperPositionStyle->findData(QString::fromStdString(s.paperPositionStyle))));
-    }
-    {
-        const QSignalBlocker block(m_bubblesOverFootprint);
-        m_bubblesOverFootprint->setCurrentIndex(std::max(0, m_bubblesOverFootprint->findData(QString::fromStdString(s.bubblesOverFootprint))));
-    }
     m_bidGradient->setStops(s.bidGradient);
     m_askGradient->setStops(s.askGradient);
     set(m_sensitivityMin, s.sensitivityMin);
     set(m_sensitivityMax, s.sensitivityMax);
-    set(m_opacity, s.opacity);
-    {
-        const QSignalBlocker block(m_smoothZoomOut);
-        m_smoothZoomOut->setChecked(s.smoothZoomOut);
-    }
     {
         const QSignalBlocker block(m_crossfadeOn);
         m_crossfadeOn->setChecked(s.crossfadeMs > 0);
@@ -1391,11 +1282,6 @@ void HeatmapSettingsDialog::refreshFromModel() {
     set(m_decodedMiB, int(b.decodedChunks / MiB));
     set(m_spanMiB, int(b.spanSources / MiB));
     set(m_ceilingMiB, int(b.cpuCeiling / MiB));
-    set(m_liveMinInterval, s.liveMinIntervalMs);
-    {
-        const QSignalBlocker block(m_showTelemetry);
-        m_showTelemetry->setChecked(s.showTelemetry);
-    }
     m_loading = was;
 }
 
