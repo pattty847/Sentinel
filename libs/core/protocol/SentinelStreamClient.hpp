@@ -71,6 +71,9 @@ public:
         uint32_t revision = 0;
         bool complete = false;
         FlowSource source = FlowSource::Live;
+        // The live envelope reports closure independently of loss-free coverage.
+        bool forming = false;
+        bool historyOnly = false; // no explicit live open or close in this update
     };
     struct FlowRange {
         int64_t fromMs = 0, toMs = 0;

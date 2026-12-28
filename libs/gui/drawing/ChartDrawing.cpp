@@ -174,9 +174,9 @@ static bool nearSegment(QPointF a,QPointF b,QPointF at) {
 }
 
 bool studyHit(const StudyResult& result,const TimeAxisMapping& m,QPointF at) {
-    for (size_t i=0;i<result.curve.size();++i) {
-        const auto prev=projectDrawing(m,result.curve[i ? i-1 : 0]);
-        if (nearSegment(prev,projectDrawing(m,result.curve[i]),at)) return true;
+    for (size_t i=0;i<result.pointCount();++i) {
+        const auto prev=projectDrawing(m,result.point(i ? i-1 : 0));
+        if (nearSegment(prev,projectDrawing(m,result.point(i)),at)) return true;
     }
     for (const auto& bin:result.bins)
         if (QRectF(projectDrawing(m,bin.topLeft()),projectDrawing(m,bin.bottomRight())).normalized().contains(at))

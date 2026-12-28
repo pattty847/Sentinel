@@ -6,11 +6,21 @@
 #include "FlowBar.hpp"
 #include <map>
 namespace sentinel::flow {
+// Equal-revision forming messages are cumulative replacements. An explicit
+// close wins that tie, and an unflagged history snapshot cannot undo either.
+inline bool olderFlowUpdate(const auto& incoming, const auto& held, bool historyOnly) {
+    if (incoming.revision != held.revision) return incoming.revision < held.revision;
+    if (historyOnly != held.historyOnly) return historyOnly;
+    if (!historyOnly && incoming.forming != held.forming) return incoming.forming;
+    return held.complete && !incoming.complete;
+}
 struct FlowViewBar {
     FlowBar bar;
     uint32_t revision = 0;
     bool complete = false;
     bool sealed = false;
+    bool forming = false;
+    bool historyOnly = false;
 };
 struct FlowViewBucket {
     chunks::Status status = chunks::Status::Building;

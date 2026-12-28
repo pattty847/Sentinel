@@ -9,8 +9,12 @@ namespace w = protocol::chunks;
 struct FlowStreamController::FlowWork {
     f::FlowChunkView rows, summary;
     quint64 wantGeneration = 0;
+    std::pair<int64_t, int64_t> vwapWindow{};
 };
 namespace {
+// FlowChunkFetcher interest ids: chart=1, CVD prefix=2, profiles start at 3.
+constexpr quint64 vwapInterest = 0;
+
 f::chunks::Status status(SentinelStreamClient::FlowStatus value) {
     using S = SentinelStreamClient::FlowStatus;
     return value == S::Complete || value == S::Live ? f::chunks::Status::Complete :
@@ -93,8 +97,10 @@ void FlowStreamController::initializeFlow() {
         const auto symbol = m_flowSymbol;
         const auto tf = m_flowTimeframeMs, from = m_flowFrom, to = m_flowTo, anchor = m_flowAnchor;
         const auto rows = m_flowRows;
+        const auto vwap = m_vwapWindow;
         unsubscribeFlowLive(); m_flowOwnership.clear(); m_flowOwnershipOrder.clear();
         subscribeFlowLive(symbol, tf); setFlowViewport(symbol, tf, from, to, anchor, rows);
+        setVwapWindow(symbol, tf, vwap.first, vwap.second);
     }, Qt::QueuedConnection);
 }
 void FlowStreamController::subscribeFlowLive(const QString& symbol, int64_t tf) {
@@ -132,9 +138,13 @@ void FlowStreamController::unsubscribeFlowLive() {
     m_flowAvailabilityReady = false;
     m_flowTimer.stop(); m_flowViewTimer.stop(); m_flowSecondsTimer.stop();
     m_flowBuffer.clear(); m_flowSummary.clear(); m_flowProbe.reset(); m_flowSeconds.reset();
+    m_vwapBuffer.clear(); m_vwapWindow = {}; m_vwapSubscription = 0;
     const auto work = std::exchange(m_flowWork, {});
     m_flowChunks->queued([work](auto& fetch) {
-        if (work) { work->rows.resetLive(); work->summary.resetLive(); }
+        if (work) {
+            work->rows.resetLive(); work->summary.resetLive();
+            if (work->vwapWindow.second) { fetch.release(vwapInterest); work->vwapWindow = {}; }
+        }
         fetch.release(1); fetch.release(2);
     });
 }
@@ -151,20 +161,31 @@ void FlowStreamController::setFlowViewport(const QString& symbol, int64_t tf, in
     if (m_flowProbe.on()) m_flowProbe.viewChanged(symbol, tf, from, to, m_flowClock.elapsed());
     m_flowViewTimer.start();
 }
+void FlowStreamController::setVwapWindow(const QString& symbol, int64_t tf, int64_t from, int64_t to) {
+    if (!m_flowWork || symbol != m_flowSymbol || tf != m_flowTimeframeMs) return;
+    if (from < 0 || to < from || from % tf || to % tf || to > INT64_MAX - tf ||
+        (to - from) / tf > int64_t(FlowSeriesBuffer::kMaxBuckets)) return;
+    const auto window = from < to ? std::pair{from, to} : std::pair<int64_t, int64_t>{};
+    if (window == m_vwapWindow) return;
+    m_vwapWindow = window;
+    if (!window.second) m_vwapBuffer.clear();
+    m_flowViewTimer.start();
+}
 void FlowStreamController::refreshFlowView() {
     if (!m_flowWork || m_flowTo <= m_flowFrom || !m_permitted(m_flowSymbol)) return;
     if (m_flowTimeframeMs == 1000) { requestNextFlowSecondPage(); return; }
     if (m_flowComposing) { m_flowDirty = true; return; }
     m_flowComposing = true; m_flowDirty = false;
     const auto work = m_flowWork;
-    const auto generation = m_flowGeneration;
+    const auto generation = m_flowGeneration, subscription = m_flowSubscription;
     const auto symbol = m_flowSymbol;
     const auto anchor = m_flowAnchor;
+    const auto vwap = m_vwapWindow;
     const bool rows = m_flowRows;
     f::FlowChunkWant want{"coinbase:" + symbol.toStdString(), rows ? "flow.rows" : "flow.summary",
                          m_flowTimeframeMs, m_flowFrom, m_flowTo, m_flowPan};
     auto* cache = &m_flowChunks->cache();
-    m_flowChunks->queued([this, cache, work, generation, symbol, anchor, rows, want](auto& fetch) mutable {
+    m_flowChunks->queued([this, cache, work, generation, subscription, symbol, anchor, rows, want, vwap](auto& fetch) mutable {
         if (want.timeframeMs >= 60000 && work->wantGeneration != generation) {
             work->wantGeneration = generation;
             fetch.want(1, want);
@@ -172,6 +193,15 @@ void FlowStreamController::refreshFlowView() {
                 auto prefix = want; prefix.channel = "flow.summary"; prefix.fromMs = anchor; prefix.toMs = want.fromMs; prefix.padding = false;
                 fetch.want(2, prefix);
             } else fetch.release(2);
+        }
+        // An exact, unpadded summary request. Never widen the footprint
+        // request or substitute a drawing's start for the CVD reset.
+        std::optional<f::FlowChunkWant> study;
+        if (vwap.second)
+            study.emplace(want.instrument, "flow.summary", want.timeframeMs, vwap.first, vwap.second, 0, false);
+        if (work->vwapWindow != vwap) {
+            work->vwapWindow = vwap;
+            if (!study || !fetch.want(vwapInterest, *study, false)) fetch.release(vwapInterest);
         }
         const auto heldAvailability = fetch.availability(want.instrument);
         auto availability = heldAvailability.value_or(w::Availability{});
@@ -181,7 +211,13 @@ void FlowStreamController::refreshFlowView() {
         auto picture = rows ? work->rows.compose(*cache, composed, availability) : f::FlowViewSnapshot{};
         composed.channel = "flow.summary";
         auto summary = work->summary.compose(*cache, composed, availability, anchor);
-        QMetaObject::invokeMethod(this, [this, generation, symbol, tf = want.timeframeMs,
+        // Reuse the regular summary whenever it spans every requested
+        // bucket. Otherwise compose from the same live owner and chunk cache.
+        f::FlowViewSnapshot extra;
+        if (study && (vwap.first < composed.fromMs || vwap.second > composed.toMs))
+            extra = work->summary.compose(*cache, *study, availability);
+        QMetaObject::invokeMethod(this, [this, generation, subscription, symbol, tf = want.timeframeMs,
+                                        vwap, extra = std::move(extra),
                                         ready = bool(heldAvailability),
                                         picture = std::move(picture), summary = std::move(summary)]() mutable {
             m_flowComposing = false;
@@ -191,6 +227,11 @@ void FlowStreamController::refreshFlowView() {
             if (ready && !m_flowAvailabilityReady) { m_flowAvailabilityReady = true; startFlowLive(); }
             m_flowBuffer.replace(symbol, tf, std::move(picture));
             m_flowSummary.replace(symbol, tf, std::move(summary));
+            if (vwap == m_vwapWindow) {
+                m_vwapSubscription = subscription;
+                if (extra.buckets.empty()) m_vwapBuffer.clear();
+                else m_vwapBuffer.replace(symbol, tf, std::move(extra));
+            }
             if (m_flowProbe.on())
                 m_flowProbe.applied(m_flowRows ? m_flowBuffer : m_flowSummary, m_flowClock.elapsed(), QDateTime::currentMSecsSinceEpoch());
             auto notice = std::make_shared<SentinelStreamClient::FlowBatch>();
@@ -206,10 +247,11 @@ void FlowStreamController::onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr
         if (batch->replayReady) m_flowRetryMs = 100;
         else if (batch->symbol == m_flowSymbol && batch->timeframeMs == 1000) {
             if (batch->secondRevision < m_flowSeconds.revision()) return;
-            if (m_flowSeconds.revise(batch->secondRevision)) {
-                m_flowBuffer.clear();
-                requestNextFlowSecondPage();
-            }
+            const bool revised = m_flowSeconds.revise(batch->secondRevision);
+            if (revised) m_flowBuffer.clear();
+            // On retry the first update can beat the zero-interval view timer.
+            // Set up the retained window before merging that frame.
+            if (revised || !m_flowSeconds.to()) requestNextFlowSecondPage();
             if (batch->secondRevisionNotice) return;
             m_flowBuffer.apply(*batch, m_clock(), m_flowSeconds.from(), m_flowSeconds.to());
             m_flowBuffer.retain(1000, m_flowSeconds.from(), m_flowSeconds.to());
@@ -230,7 +272,8 @@ void FlowStreamController::onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr
                 auto coverage = record.complete ? f::chunks::Status::Complete : f::chunks::Status::Partial;
                 for (const auto& range : batch->ranges)
                     if (range.fromMs <= record.bar.startMs && record.bar.startMs < range.toMs) coverage = status(range.status);
-                f::FlowViewBar live{record.bar, record.revision, record.complete, false};
+                f::FlowViewBar live{record.bar, record.revision, record.complete, false,
+                                    record.forming, record.historyOnly};
                 work->rows.live(live, coverage);
                 decltype(live.bar.rows){}.swap(live.bar.rows);
                 decltype(live.bar.notable){}.swap(live.bar.notable); live.bar.maxRowVol = 0;
@@ -246,7 +289,15 @@ void FlowStreamController::requestNextFlowSecondPage() {
     if (!m_connected() || !m_flowConfigReady || m_flowTimeframeMs != 1000 ||
         m_flowTo <= m_flowFrom || !m_secondsPermitted(m_flowSymbol)) return;
     const auto now = m_clock();
-    const auto view = sentinel::flow::paddedFlowView({{}, {}, 1000, m_flowFrom, m_flowTo});
+    auto view = sentinel::flow::paddedFlowView({{}, {}, 1000, m_flowFrom, m_flowTo});
+    if (m_vwapWindow.second) {
+        // Seconds have one bounded FHE1 replay, no separate summary channel.
+        // Spend optional right padding before dropping a requested anchor.
+        view.fromMs = std::min(view.fromMs, m_vwapWindow.first);
+        constexpr auto span = int64_t(FlowSeriesBuffer::kMaxBuckets) * 1000;
+        if (view.toMs - m_vwapWindow.first > span)
+            view.toMs = std::max(m_flowTo, m_vwapWindow.first + span);
+    }
     m_flowSeconds.window(view.fromMs, view.toMs, m_flowAnchor);
     m_flowBuffer.retain(1000, m_flowSeconds.from(), m_flowSeconds.to());
     if (const auto request = m_flowSeconds.next(now))

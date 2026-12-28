@@ -98,8 +98,15 @@ const StudyResult* DrawingMailbox::study(const Drawing& d) const {
     if (it==studies.end()) return nullptr;
     const auto& s=it->second;
     if (s.timeframe!=std::max(1000.,camera.appendMs) || now<s.through) return nullptr;
-    if (d.tool==DrawingTool::Vwap && s.through && s.through!=
-        int64_t(std::min(camera.viewEndMs,double(now)))/s.timeframe*s.timeframe) return nullptr;
+    if (d.tool==DrawingTool::Vwap && s.through) {
+        const auto window=vwapWindow(camera.viewEndMs,now,s.timeframe);
+        const bool livePoint=s.provisional && !s.curve.empty() && s.curve.back().x()>s.through;
+        // The last preview already covers the newly elapsed bucket. Keep
+        // that point selectable through the frame before the next feed poll.
+        if (window.through==s.through) {
+            if (livePoint && !window.preview) return nullptr;
+        } else if (!livePoint || window.through!=s.through+s.timeframe) return nullptr;
+    }
     return &s;
 }
 
