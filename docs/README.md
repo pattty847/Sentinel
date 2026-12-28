@@ -15,7 +15,9 @@ This index itself is maintained.
 | --- | --- |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Build/test, ownership boundaries and rules for every change |
 | [AGENTS.md](../AGENTS.md) | Entry point for coding agents |
-| [README.md](../README.md) | Project overview and developer quick start |
+| [README.md](../README.md) | Project overview and the agent setup entry point |
+| [docs/AGENT_SETUP.md](AGENT_SETUP.md) | Setup prompt for a coding agent: pre-flight, build, start order and checks |
+| [docs/BUILD.md](BUILD.md) | Build and run by hand on each platform |
 | [docs/ARCHITECTURE.md](ARCHITECTURE.md) | System architecture and dependency direction |
 | [docs/MARKETDATA.md](MARKETDATA.md) | Market-data protocol, DTOs and transport semantics |
 | [docs/CONFIG.md](CONFIG.md) | Configuration keys and behavior |
