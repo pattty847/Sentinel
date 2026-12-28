@@ -32,7 +32,12 @@ all three running on BTC-USD with a live chart. Public market data needs no acco
 8. Do not use `sudo`. If a command asks for a password, stop and tell the user.
 9. Do not edit the user's shell profile. Do not commit anything.
 10. Do not use `kill -9` on a Sentinel process.
-11. Out of scope: demo or replay modes, a launchd service, monitoring, paper trading and the
+11. A new shell keeps no variables and no directory. Where this prompt writes `SENTINEL_DIR`,
+    `VCPKG_PATH`, `CAPTURE_PID` or `SERVER_PID`, put in the literal value you recorded. Start
+    every command from step 3 on with `cd SENTINEL_DIR`.
+12. Signal only a PID that you started and that still runs the binary you started. Check with
+    `ps -p PID -o command=` first.
+13. Out of scope: demo or replay modes, a launchd service, monitoring, paper trading and the
     Python backends. Do not set them up.
 
 ## 1. Pre-flight. Change nothing yet.
@@ -41,6 +46,9 @@ Report each line. Then continue only if every "must" passes.
 
 - Must: `uname -s` prints `Darwin`. On any other system, stop and point the user to
   `docs/BUILD.md` in the repository. Do not adapt these commands.
+- Must: the developer tools are installed: `xcode-select -p` prints a path.
+- Must: `git`, `python3` and `openssl` are on PATH. These instructions do not install them. If
+  one is missing, stop and ask.
 - Must: Homebrew exists (`command -v brew`). If not, stop and ask the user to install it.
 - Must: nothing listens on TCP 8080, 8090, 8091 or 17100:
   `lsof -nP -iTCP -sTCP:LISTEN | grep -E ':(8080|8090|8091|17100) '` prints nothing.
@@ -48,10 +56,15 @@ Report each line. Then continue only if every "must" passes.
 - Must: none of these exist: `./Sentinel`, `$HOME/sentinel-data`, `$HOME/Sentinel-runtime`.
   Check each with `[ -e PATH ] || [ -L PATH ]`. Capture puts its local socket at
   `$HOME/Sentinel-runtime/run/capture.sock`, so an existing one means another install.
-- Report, not a failure: which of `git`, `cmake`, `ninja`, `openssl` and Qt 6
-  (`brew --prefix qt`) are missing. CMake must be 3.22 or newer.
-- Report, not a failure: vcpkg. If `VCPKG_ROOT` is set and `$VCPKG_ROOT/vcpkg` is executable,
-  you will use it as it is. If `VCPKG_ROOT` is set and that file is missing, stop and ask.
+- Report, not a failure: which of `cmake`, `ninja` and Qt 6 (`brew --prefix qt`) are missing.
+  CMake must be 3.22 or newer.
+- vcpkg. Run `echo "${VCPKG_ROOT:-unset}"`.
+  - Set, and `$VCPKG_ROOT/vcpkg` is executable: record that path as `VCPKG_PATH`. You will use
+    it as it is.
+  - Set, and that file is missing: stop and ask.
+  - Unset, and `$HOME/vcpkg` exists: stop and ask whether to use it.
+  - Unset, and `$HOME/vcpkg` does not exist: `VCPKG_PATH` is the literal value of
+    `$HOME/vcpkg`, and step 2 creates it.
 
 If a "must" fails, stop and ask. Do not kill, move or reuse anything.
 
@@ -63,52 +76,51 @@ Tell the user what is missing and what you will install. Then install only that.
 brew install qt cmake ninja
 ```
 
-Only if `VCPKG_ROOT` is unset and `$HOME/vcpkg` does not exist:
+Only if pre-flight said that step 2 creates vcpkg:
 
 ```bash
 git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
 "$HOME/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
 ```
 
-If `VCPKG_ROOT` is unset and `$HOME/vcpkg` exists, stop and ask whether to use it.
-
-In every shell you use for the build:
+Check, with the literal `VCPKG_PATH`:
 
 ```bash
-export QT_MAC="$(brew --prefix qt)"
-export VCPKG_ROOT="${VCPKG_ROOT:-$HOME/vcpkg}"
+test -d "$(brew --prefix qt)/lib/cmake/Qt6" && test -x VCPKG_PATH/vcpkg && echo ok
 ```
-
-Check: `test -d "$QT_MAC/lib/cmake/Qt6" && test -x "$VCPKG_ROOT/vcpkg" && echo ok`.
 
 ## 3. Build
 
 ```bash
-git clone https://github.com/pattty847/Sentinel.git
-cd Sentinel
-cmake --preset mac-clang
-cmake --build --preset mac-clang -j 6
+git clone https://github.com/pattty847/Sentinel.git && cd Sentinel && pwd -P
+```
+
+Record the path it prints as `SENTINEL_DIR`. Then, as one command, so that the two variables
+are set for both steps:
+
+```bash
+cd SENTINEL_DIR && export QT_MAC="$(brew --prefix qt)" VCPKG_ROOT=VCPKG_PATH \
+  && cmake --preset mac-clang && cmake --build --preset mac-clang -j 6
 ```
 
 The first configure builds the C++ dependencies through vcpkg before it prints much. Let it
-finish. If it fails, report the first error line.
+finish. If it fails, report the first error line. If you run configure or build again, use
+this same full command.
 
 Check that all three exist:
 
 ```bash
-ls -l build/mac-clang/apps/sentinel-capture/sentinel-capture \
+cd SENTINEL_DIR && ls -l build/mac-clang/apps/sentinel-capture/sentinel-capture \
       build/mac-clang/apps/sentinel-server/sentinel-server \
       build/mac-clang/apps/sentinel-gui/sentinel-gui
 ```
-
-Every later command runs from this `Sentinel` directory.
 
 ## 4. TLS pair, data directory, configuration
 
 `certs/gen-certs.sh` replaces its outputs without asking. Run it only through this guard:
 
 ```bash
-(
+cd SENTINEL_DIR && (
   for f in certs/sentinel-server.key certs/sentinel-server.crt certs/_san.cnf; do
     if [ -e "$f" ] || [ -L "$f" ]; then echo "REFUSED: $f exists"; exit 1; fi
   done
@@ -121,54 +133,71 @@ If it prints `REFUSED`, stop and ask.
 Create the data directory. `mkdir` without `-p` fails if it exists, which is what you want:
 
 ```bash
-DATA="$HOME/sentinel-data"
-mkdir "$DATA" && mkdir "$DATA/raw-l2" "$DATA/hmc2" && echo "$DATA"
+mkdir "$HOME/sentinel-data" && mkdir "$HOME/sentinel-data/raw-l2" "$HOME/sentinel-data/hmc2" && echo ok
 ```
 
-Create `config/.server_config.yaml` with the absolute path that the last command printed. The
-`set -C` makes the shell refuse to replace an existing file.
+Create `config/.server_config.yaml`. The guard refuses an existing file or link of any kind,
+and `set -C` refuses again at the write. The shell fills in the home directory and the date.
 
 ```bash
-( set -C; cat > config/.server_config.yaml <<EOF
+cd SENTINEL_DIR && (
+  f=config/.server_config.yaml
+  if [ -e "$f" ] || [ -L "$f" ]; then echo "REFUSED: $f exists"; exit 1; fi
+  set -C
+  cat > "$f" <<EOF
 roller_shadow:
-  journal_dir: $DATA/raw-l2
-  dir: $DATA/hmc2
+  journal_dir: $HOME/sentinel-data/raw-l2
+  dir: $HOME/sentinel-data/hmc2
+  from: "$(date -u +%Y-%m-%dT00:00:00Z)"
   products: [BTC-USD]
 EOF
 ) && cat config/.server_config.yaml
 ```
 
-Set these three keys and no others. In particular, leave `recording.dir` and
+Check that both paths in the printed file are absolute and start with the home directory.
+
+`from` is the first UTC day the server reads from the journal. The tracked value is older than
+your journal, so setup sets it once to today. Never change it afterwards, and do not write
+this file again on a later start.
+
+Set these four keys and no others. In particular, leave `recording.dir` and
 `recording.fallback_dir` alone. The server makes its other directories beside `hmc2`, with
-names that start with `hmc2-`.
+names that start with `hmc2-`. A `trade-fill` directory may also appear beside `raw-l2`.
 
 ## 5. Start, in this order
 
-Run each as a background process that you can signal later. Record each PID.
+Start each as a background process and record its PID (`$!`). The limits below are check
+limits: how long to keep checking before you call the step failed. They are not measurements.
+
+**If a check does not pass within its limit, or a process exits, stop.** Start nothing more.
+Report which of your PIDs still run and give the user the stop instructions from step 6. Do
+not signal anything yourself unless the user asks.
 
 **Capture first.** It is the server's live source.
 
 ```bash
-./build/mac-clang/apps/sentinel-capture/sentinel-capture --root "$DATA/raw-l2" --symbols BTC-USD
+cd SENTINEL_DIR && ./build/mac-clang/apps/sentinel-capture/sentinel-capture \
+  --root "$HOME/sentinel-data/raw-l2" --symbols BTC-USD
 ```
 
-Wait up to 60 s for all of these, then report them:
+Check limit 60 s. All of these, then report them:
 
-- The capture PID is alive and is the process that listens on 8091:
-  `lsof -nP -a -p CAPTURE_PID -iTCP -sTCP:LISTEN` shows `127.0.0.1:8091`.
+- `ps -p CAPTURE_PID -o command=` shows the capture binary.
+- `lsof -nP -a -p CAPTURE_PID -iTCP -sTCP:LISTEN` shows `127.0.0.1:8091`.
 - `curl -sf 127.0.0.1:8091/ping` succeeds.
 - `[ -S "$HOME/Sentinel-runtime/run/capture.sock" ]` is true.
-- `find "$DATA/raw-l2" -name '*.rawl2' | head -3` prints at least one file.
+- `find "$HOME/sentinel-data/raw-l2" -name '*.rawl2' | head -3` prints at least one file.
 
 **Then the server**, with no arguments:
 
 ```bash
-./build/mac-clang/apps/sentinel-server/sentinel-server
+cd SENTINEL_DIR && ./build/mac-clang/apps/sentinel-server/sentinel-server
 ```
 
-Wait up to 120 s for all of these, then report them. Each one is evidence that the process you
+Check limit 120 s. All of these, then report them. Each one is evidence that the process you
 started is serving. The absence of an error line is not evidence.
 
+- `ps -p SERVER_PID -o command=` shows the server binary.
 - `lsof -nP -a -p SERVER_PID -iTCP -sTCP:LISTEN` shows both `127.0.0.1:8080` and `127.0.0.1:8090`.
 - `curl -s 127.0.0.1:8090/metrics | grep '^sentinel_stream_listening'` ends in `1`.
 - `curl -s 127.0.0.1:8090/metrics | grep 'sentinel_live_feed_up{product="BTC-USD"}'` ends in `1`.
@@ -179,7 +208,7 @@ If `sentinel_stream_listening` is `0`, the server log has a line with
 **Then the client:**
 
 ```bash
-./build/mac-clang/apps/sentinel-gui/sentinel-gui
+cd SENTINEL_DIR && ./build/mac-clang/apps/sentinel-gui/sentinel-gui
 ```
 
 It opens a window. Ask the user whether a BTC-USD chart is drawing and the status bar says
@@ -190,9 +219,15 @@ Live. You cannot see the window from a terminal. Do not claim that it works.
 Tell the user, in this order:
 
 - What you installed, and where.
-- The three PIDs, the data directory, and that logs are in `~/Library/Logs/Sentinel/`.
+- `SENTINEL_DIR`, the three PIDs, the data directory, and that logs are in
+  `~/Library/Logs/Sentinel/`.
 - Each check from step 5, with its output.
-- How to stop, in this order: quit the client from its menu. Stop the server with
-  `kill -INT SERVER_PID`, which is the Ctrl+C its own start line asks for. Stop capture last
-  with `kill -TERM CAPTURE_PID` and wait for it to exit: it finishes and closes its journal.
+- How to stop. Before each signal, `ps -p PID -o command=` must still show the binary you
+  started. If it does not, the PID is no longer yours: do not signal it.
+  1. Quit the client from its menu.
+  2. `kill -TERM SERVER_PID`. Wait until `ps -p SERVER_PID` prints no process.
+  3. Only then `kill -TERM CAPTURE_PID`, and wait for it to exit. Capture finishes and closes
+     its journal on TERM.
+- To start again later: capture, then the server, then the client, with the same three
+  commands from step 5. Do not repeat steps 1 to 4.
 - The heatmap has no history yet. It records from now on.

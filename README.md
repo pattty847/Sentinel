@@ -1,7 +1,7 @@
 # Sentinel
 
-An order-flow terminal for Coinbase spot. It records the level 2 order book and trade tape, and
-draws them as a heatmap on the GPU. C++20 and Qt 6.
+An order-flow terminal for Coinbase spot. It records the level 2 order book and the trade tape.
+It draws resting orders as a heatmap on the GPU, with trades laid over it. C++20 and Qt 6.
 
 ![Sentinel on BTC-USD, 1h: a week of daily TPO profiles over the order book heatmap, with volume, order flow and CVD panes and the Order Book dock](https://raw.githubusercontent.com/pattty847/pattty847/d9809aa0213caac9306585b0b210049adeaf57e5/docs/imgs/sentinel-tpo-heatmap.png)
 
@@ -31,7 +31,7 @@ Every platform, step by step: [docs/BUILD.md](docs/BUILD.md).
 - Alpha. I run it every day on one Mac. Windows has build presets; Linux builds in CI.
 - Paper trading only. It sends no real orders.
 - One venue: Coinbase spot.
-- You build from source. There are no current binaries.
+- You build from source. There is no current packaged desktop release.
 - The heatmap has no history on day one. It records from the moment you start it.
 
 ## How it works
