@@ -710,11 +710,16 @@ TEST(ChunkCodecLive, FullLatenessWindowAndFinalOnlyRolloverStayBounded) {
 }
 
 namespace {
-std::vector<uint8_t> cacheWire(int hour) {
-    const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch + hour * kHourMs};
+ChunkFrame cacheFrame(int hour, const std::string& symbol = "BTC-USD") {
+    const ChunkKey key{symbol, "hmc2.deep", kMinuteMs, epoch + hour * kHourMs};
     SparseColumns columns{key.symbol, "deep", kMinuteMs, key.startMs, key.startMs + kHourMs};
     columns.scannedRanges.push_back({key.startMs, key.startMs + kHourMs});
-    return encodeChunk({ChunkKind::Chunk, key, {true, key.startMs + kHourMs, 0}, columns});
+    return {ChunkKind::Chunk, key, {true, key.startMs + kHourMs, 0}, columns};
+}
+std::vector<uint8_t> cacheWire(int hour) { return encodeChunk(cacheFrame(hour)); }
+using CachedWire = std::shared_ptr<const std::vector<uint8_t>>;
+bool sameOwner(const CachedWire& a, const CachedWire& b) {
+    return a == b && !a.owner_before(b) && !b.owner_before(a);
 }
 TEST(ChunkWireCache, LargeCapacitySlackStaysWithinBudget) {
     auto tight = cacheWire(0); std::vector<uint8_t>(tight).swap(tight);
@@ -858,6 +863,82 @@ TEST(ChunkWireCache, BorrowDuringCompactionRechecksAdmission) {
     EXPECT_TRUE(held); EXPECT_EQ(cache.bytes(), probe.bytes());
     EXPECT_EQ(cache.get(decodeChunk(cacheWire(0)).key), held);
     EXPECT_FALSE(cache.get(decodeChunk(cacheWire(1)).key));
+}
+TEST(ChunkWireCache, EncodeAndPutMatchesMovedPut) {
+    for (const std::string& symbol : {std::string("BTC-USD"), std::string(40, 'S')}) {
+        auto first = cacheFrame(0, symbol), second = cacheFrame(1, symbol);
+        for (auto* frame : {&first, &second}) { // caller slack is not part of the cached key
+            frame->key.symbol.reserve(4096); frame->key.source.reserve(4096);
+        }
+        EncodedChunkLru firstProbe(1 << 20), secondProbe(1 << 20);
+        firstProbe.put(encodeChunk(first)); secondProbe.put(encodeChunk(second));
+        const auto one = firstProbe.bytes(), other = secondProbe.bytes();
+        for (size_t limit : {one - 1, one, std::max(one, other), one + other}) {
+            SCOPED_TRACE(testing::Message() << symbol << " limit=" << limit << " charge=" << one);
+            EncodedChunkLru byBytes(limit), byFrame(limit);
+            const auto expectSameState = [&] {
+                EXPECT_EQ(byFrame.bytes(), byBytes.bytes());
+                EXPECT_EQ(byFrame.size(), byBytes.size());
+                for (const auto* frame : {&first, &second})
+                    EXPECT_EQ(bool(byFrame.get(frame->key)), bool(byBytes.get(frame->key)));
+            };
+            const auto putBoth = [&](const ChunkFrame& frame) {
+                std::pair<CachedWire, CachedWire> held{byBytes.put(encodeChunk(frame)), byFrame.encodeAndPut(frame)};
+                EXPECT_EQ(*held.second, *held.first);
+                // Both return the charged cache owner, or both an uncached reply.
+                EXPECT_EQ(sameOwner(held.second, byFrame.get(frame.key)), sameOwner(held.first, byBytes.get(frame.key)));
+                expectSameState();
+                return held;
+            };
+            std::vector<std::pair<CachedWire, CachedWire>> borrowed;
+            borrowed.push_back(putBoth(first));
+            EXPECT_EQ(byFrame.size(), limit >= one ? 1u : 0u);
+            EXPECT_EQ(byFrame.bytes(), limit >= one ? one : 0u);
+            borrowed.push_back(putBoth(second)); // the borrowed first body is not reclaimable
+            EXPECT_EQ(bool(byFrame.get(first.key)), limit >= one);
+            borrowed.push_back(putBoth(first));
+            while (!borrowed.empty()) { borrowed.pop_back(); expectSameState(); }
+            putBoth(second);
+        }
+    }
+}
+TEST_F(ChunkTest, CorruptBodyKeepsCachedOwner) {
+    seed(); Hmc2Reader reader(root());
+    const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};
+    const ChunkFrame frame{ChunkKind::Chunk, key, {true, epoch + kHourMs, 0}, buildChunk(reader, key)};
+    const auto good = encodeChunk(frame);
+    EncodedChunkLru cache(1 << 20);
+    const auto owner = cache.put(good);
+    const auto bytes = cache.bytes();
+    ASSERT_TRUE(sameOwner(owner, cache.get(key)));
+    // A well-formed body for the same key whose header still carries the old hash.
+    auto staleHash = rewritePayload(good, [](auto& raw) { raw.back() ^= 1; });
+    ASSERT_NO_THROW(decodeChunk(staleHash));
+    write64(staleHash, offsets(staleHash).hash, chunkContentHash(good));
+    auto damaged = good; damaged.back() ^= 1;
+    for (const auto& bad : {staleHash, damaged}) {
+        EXPECT_THROW(cache.put(bad), std::invalid_argument);
+        EXPECT_TRUE(sameOwner(owner, cache.get(key)));
+        EXPECT_EQ(*owner, good);
+        EXPECT_EQ(cache.bytes(), bytes);
+        EXPECT_EQ(cache.size(), 1u);
+    }
+}
+TEST_F(ChunkTest, ColdNotModifiedCachesFullSealedBody) {
+    seed();
+    const ChunkKey key{"BTC-USD", "hmc2.deep", kMinuteMs, epoch};
+    const auto sealed = [](const auto&, const auto&) { return BookRecorder::Watermarks{epoch + kHourMs, 0}; };
+    ChunkService earlier(root(), sealed), service(root(), sealed);
+    const auto body = earlier.serve(key, 0);
+    ASSERT_EQ(decodeChunk(*body).kind, ChunkKind::Chunk);
+    ASSERT_EQ(service.cache().size(), 0u);
+    const auto reply = decodeChunk(*service.serve(key, chunkContentHash(*body)));
+    EXPECT_EQ(reply.kind, ChunkKind::NotModified);
+    EXPECT_EQ(reply.contentHash, chunkContentHash(*body));
+    const auto cached = service.cache().get(key);
+    ASSERT_TRUE(cached);
+    EXPECT_EQ(*cached, *body);
+    EXPECT_TRUE(sameOwner(service.serve(key, 0), cached)); // served from the cache, not rebuilt
 }
 TEST_F(ChunkTest, SealedMissAndHitShareChargedOwner) {
     seed();

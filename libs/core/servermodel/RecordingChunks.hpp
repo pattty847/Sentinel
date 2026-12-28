@@ -65,6 +65,9 @@ public:
     explicit EncodedChunkLru(size_t maxBytes) : maxBytes_(maxBytes) {}
     // Returns the charged cache owner on admission, or the uncached input on bypass.
     std::shared_ptr<const std::vector<uint8_t>> put(std::vector<uint8_t> encoded);
+    // Same result as put(heatmap::encodeChunk(frame)). A minute Chunk frame is not
+    // decoded again: encodeChunk applies every check decodeChunk makes on its bytes.
+    std::shared_ptr<const std::vector<uint8_t>> encodeAndPut(const heatmap::ChunkFrame& frame);
     std::shared_ptr<const std::vector<uint8_t>> get(const ChunkKey& key);
     size_t bytes() const;
     size_t size() const;
@@ -78,6 +81,7 @@ private:
     uint64_t generation_ = 0; // publication/eviction generation, under mutex_
     std::function<void()> beforeCompactForTest_;
     bool canAdmit(size_t charge) const;
+    std::shared_ptr<const std::vector<uint8_t>> admit(const ChunkKey& key, std::vector<uint8_t> encoded);
     size_t compactions_ = 0;
     WireCacheBudget budget_;
     std::list<Entry> lru_;
