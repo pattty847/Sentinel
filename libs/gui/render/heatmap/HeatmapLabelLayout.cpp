@@ -23,6 +23,7 @@ HeatmapLabelLayout::HeatmapLabelLayout() {
 
 void HeatmapLabelLayout::reset() {
     built_.reset();
+    builtBook_.reset();
     builtAtlas_ = nullptr;
     builtAtlasKey_ = 0;
     fit_ = {};
@@ -36,47 +37,78 @@ size_t HeatmapLabelLayout::capacityBytes() const {
            (columnX_.capacity() + rowY_.capacity()) * sizeof(double) + blocked_.capacity();
 }
 
-void HeatmapLabelLayout::rebuild(const LabelCells &cells, const ChartTextAtlas &atlas, bool usd, bool currencySymbol) {
+void HeatmapLabelLayout::appendRun(const LabelCell &cell, size_t index, int form,
+                                   const ChartTextAtlas &atlas, const LabelStyle &style) {
+    if (tiles::cellState(cell.word) != tiles::kCellValid || !(cell.word & 0x7fffu)) return;
+    const char *text = style.usd ? cell.usd[form] : cell.asset[form];
+    Run run;
+    run.first = uint32_t(glyphs_.size());
+    run.code = uint16_t(cell.word & 0xffffu);
+    float pen = 0, minX = std::numeric_limits<float>::max(), maxX = std::numeric_limits<float>::lowest();
+    run.top = std::numeric_limits<float>::max();
+    run.bottom = std::numeric_limits<float>::lowest();
+    for (const char *c = text; *c; ++c) {
+        if (style.usd && !style.currencySymbol && *c == '$') continue;
+        const auto code = static_cast<unsigned char>(*c);
+        const auto &g = code < chars_.size() ? chars_[code] : atlas.glyph(QChar(*c));
+        if (g.advance > 0 && !g.uv.isNull()) {
+            minX = std::min(minX, pen + float(g.bounds.left()));
+            maxX = std::max(maxX, pen + float(g.bounds.right()));
+            run.top = std::min(run.top, float(g.bounds.top()));
+            run.bottom = std::max(run.bottom, float(g.bounds.bottom()));
+            glyphs_.push_back({pen + float(g.bounds.left()), float(g.bounds.top()), float(g.bounds.width()),
+                               float(g.bounds.height()), g.uv});
+        }
+        pen += g.advance;
+    }
+    run.count = uint16_t(glyphs_.size() - run.first);
+    if (!run.count) return;
+    for (uint32_t k = run.first; k < glyphs_.size(); ++k) glyphs_[k].left -= minX;
+    run.boxWidth = maxX - minX;
+    runOfCell_[size_t(form)][index] = int32_t(runs_.size());
+    runs_.push_back(run);
+}
+
+void HeatmapLabelLayout::rebuild(const LabelCells &cells, const ChartTextAtlas &atlas, const LabelStyle &style) {
     ++stats_.rebuilds;
     glyphs_.clear();
     runs_.clear();
+    if (&atlas != builtAtlas_ || atlas.image().cacheKey() != builtAtlasKey_) {
+        for (size_t i = 0; i < chars_.size(); ++i) chars_[i] = atlas.glyph(QChar(char(i)));
+    }
     const float pad = float(atlas.paddingPx());
     const auto &zero = atlas.glyph(QChar('0'));
     digitTop_ = float(zero.bounds.top()) + pad;
     digitBottom_ = float(zero.bounds.bottom()) - pad;
     for (int form = 0; form < chart::kNumberForms; ++form) {
-        auto &runOfCell = runOfCell_[size_t(form)];
-        runOfCell.assign(cells.cells.size(), -1);
-        for (size_t i = 0; i < cells.cells.size(); ++i) {
-            const auto &cell = cells.cells[i];
-            if (tiles::cellState(cell.word) != tiles::kCellValid || !(cell.word & 0x7fffu)) continue;
-            const char *text = usd ? cell.usd[form] : cell.asset[form];
-            Run run;
-            run.first = uint32_t(glyphs_.size());
-            float pen = 0, minX = std::numeric_limits<float>::max(), maxX = std::numeric_limits<float>::lowest();
-            run.top = std::numeric_limits<float>::max();
-            run.bottom = std::numeric_limits<float>::lowest();
-            for (const char *c = text; *c; ++c) {
-                if (usd && !currencySymbol && *c == '$') continue;
-                const auto &g = atlas.glyph(QChar(*c));
-                if (g.advance > 0 && !g.uv.isNull()) {
-                    minX = std::min(minX, pen + float(g.bounds.left()));
-                    maxX = std::max(maxX, pen + float(g.bounds.right()));
-                    run.top = std::min(run.top, float(g.bounds.top()));
-                    run.bottom = std::max(run.bottom, float(g.bounds.bottom()));
-                    glyphs_.push_back({pen + float(g.bounds.left()), float(g.bounds.top()), float(g.bounds.width()),
-                                       float(g.bounds.height()), g.uv});
-                }
-                pen += g.advance;
+        runOfCell_[size_t(form)].assign(cells.cells.size(), -1);
+        for (size_t row = 0; row < cells.grid.rows; ++row) {
+            const size_t first = row * cells.grid.columns;
+            for (size_t x = 0; x < cells.grid.columns; ++x) {
+                if (x != bookColumn_) appendRun(cells.cells[first + x], first + x, form, atlas, style);
             }
-            run.count = uint16_t(glyphs_.size() - run.first);
-            if (!run.count) continue;
-            for (uint32_t k = run.first; k < glyphs_.size(); ++k) glyphs_[k].left -= minX;
-            run.boxWidth = maxX - minX;
-            runOfCell[i] = int32_t(runs_.size());
-            runs_.push_back(run);
         }
     }
+    historyGlyphs_ = glyphs_.size();
+    historyRuns_ = runs_.size();
+    builtBook_.reset();
+}
+
+// Only the live column occupies the tail. Shrink it before each replacement
+// and clear even a withdrawn cell's index, so no old glyph survives a pull.
+void HeatmapLabelLayout::refreshBook(const LabelCells &cells, const ChartTextAtlas &atlas, const LabelStyle &style) {
+    if (bookColumn_ == SIZE_MAX || builtBook_ == style.book) return;
+    glyphs_.resize(historyGlyphs_);
+    runs_.resize(historyRuns_);
+    for (int form = 0; form < chart::kNumberForms; ++form) {
+        size_t i = bookColumn_;
+        for (const auto &cell : style.book->cells) {
+            runOfCell_[size_t(form)][i] = -1;
+            appendRun(cell, i, form, atlas, style);
+            i += cells.grid.columns;
+        }
+    }
+    builtBook_ = style.book;
 }
 
 bool HeatmapLabelLayout::visibleWindow(const LabelCells &cells, const TimeAxisMapping &mapping, Window &w) const {
@@ -111,8 +143,9 @@ bool HeatmapLabelLayout::wanted(const LabelCells &cells, const Window &w, int64_
     const auto &grid = cells.grid;
     const size_t row = size_t(grid.firstBin + int64_t(grid.rows) - 1 - b); // LabelCells: highest price first
     const size_t column = size_t(c - grid.firstBucket), index = row * grid.columns + column;
-    if (runOfCell_[0][index] < 0) return false;
-    if (!(float(cells.cells[index].word & 0x7fffu) - window_.floor > 0.0f)) return false;
+    const int32_t full = runOfCell_[0][index];
+    if (full < 0) return false;
+    if (!(float(runs_[size_t(full)].code & 0x7fffu) - window_.floor > 0.0f)) return false;
     if (columns && (columns->size() != grid.columns || !(*columns)[column])) {
         if (count) ++stats_.unmatched;
         return false;
@@ -122,7 +155,7 @@ bool HeatmapLabelLayout::wanted(const LabelCells &cells, const Window &w, int64_
     if (rowY_[y + 1] - rowY_[y] < style.rule.minCellHeight()) return false;
     if (!blocked_.empty() && blocked_[y * (columnX_.size() - 1) + x]) return false;
     // The narrowest available form at the rule's smallest size, placed exactly as place() does.
-    const int32_t compact = runOfCell_[chart::kNumberForms - 1][index], full = runOfCell_[0][index];
+    const int32_t compact = runOfCell_[chart::kNumberForms - 1][index];
     const int32_t narrowest = compact >= 0 && runs_[size_t(compact)].boxWidth < runs_[size_t(full)].boxWidth ? compact : full;
     return placeable(placeLabel(runs_[size_t(narrowest)], x, y, minScale_, dpr_).box, clip, style);
 }
@@ -234,7 +267,6 @@ void HeatmapLabelLayout::place(const LabelCells &cells, const Window &w, double 
         for (int64_t c = w.c0; c < w.c1; ++c) {
             const size_t column = size_t(c - grid.firstBucket), index = row * grid.columns + column;
             if (runOfCell[index] < 0 || !wanted(cells, w, c, b, clip, style, columns, false)) continue;
-            const uint32_t word = cells.cells[index].word;
             const Run &run = runs_[size_t(runOfCell[index])];
             // Position clipping: a wanted label whose chosen-size box the edge or a card cuts is
             // dropped on its own (not a fit failure).
@@ -247,7 +279,7 @@ void HeatmapLabelLayout::place(const LabelCells &cells, const Window &w, double 
             }
             QColor color = QColor::fromRgba(kLightText);
             if (palette) {
-                const auto rgba = legacyRecordingColor(uint16_t(word & 0xffffu), window_, *palette);
+                const auto rgba = legacyRecordingColor(run.code, window_, *palette);
                 if (0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2] > 0.55f) color = QColor::fromRgba(kDarkText);
             }
             for (uint32_t k = run.first; k < run.first + run.count; ++k) {
@@ -279,15 +311,26 @@ void HeatmapLabelLayout::layout(const std::shared_ptr<const LabelCells> &cells, 
     if (!(grid.tfMs > 0) || !(grid.tick > 0) || !grid.columns || !grid.rows ||
         cells->cells.size() != size_t(grid.columns) * grid.rows)
         return;
-    if (cells != built_ || &atlas != builtAtlas_ || atlas.image().cacheKey() != builtAtlasKey_ ||
-        style.usd != builtUsd_ || style.currencySymbol != builtCurrencySymbol_) {
-        rebuild(*cells, atlas, style.usd, style.currencySymbol);
+    size_t bookColumn = SIZE_MAX;
+    if (style.book) {
+        const auto &book = style.book->grid;
+        const auto x = uint64_t(book.firstBucket) - uint64_t(grid.firstBucket);
+        if (book.columns != 1 || x >= grid.columns || book.tfMs != grid.tfMs || book.tick != grid.tick ||
+            book.firstBin != grid.firstBin || book.rows != grid.rows || style.book->cells.size() != grid.rows) return;
+        bookColumn = size_t(x);
+    }
+    if (cells != built_ || bookColumn != bookColumn_ || &atlas != builtAtlas_ ||
+        atlas.image().cacheKey() != builtAtlasKey_ || style.usd != builtUsd_ ||
+        style.currencySymbol != builtCurrencySymbol_) {
+        bookColumn_ = bookColumn;
+        rebuild(*cells, atlas, style);
         built_ = cells;
         builtAtlas_ = &atlas;
         builtAtlasKey_ = atlas.image().cacheKey();
         builtUsd_ = style.usd;
         builtCurrencySymbol_ = style.currencySymbol;
     }
+    refreshBook(*cells, atlas, style);
     // A new symbol, timeframe, tick or currency mode decides afresh.
     const auto &key = cells->key;
     if (scope_.asset != key.asset || scope_.tfMs != int64_t(grid.tfMs) || scope_.tickUnits != key.tickUnits ||

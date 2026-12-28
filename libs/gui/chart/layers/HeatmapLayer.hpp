@@ -68,12 +68,12 @@ private:
         double tick, bottom, top;
     };
     bool canLabelBook(const std::optional<OpenBucket>&, const chart_raster::RasterCamera&, double tick) const;
-    bool combinedMatches(const LabelWindow&, const std::shared_ptr<const heatmap::LabelCells>&,
+    bool bookLabelsMatch(const LabelWindow&, const std::shared_ptr<const heatmap::LabelCells>&,
                          const std::shared_ptr<const heatmap::gpu::NowBook>&) const;
-    void fillBookColumn(heatmap::LabelCells&, size_t x, const heatmap::gpu::NowBook&, double tick);
-    std::shared_ptr<const heatmap::LabelCells> withBook(
+    void fillBookColumn(heatmap::LabelCells&, const heatmap::gpu::NowBook&, double tick);
+    std::shared_ptr<const heatmap::LabelCells> bookLabels(
         const std::shared_ptr<const heatmap::LabelCells>& history, const chart_raster::RasterCamera& cam);
-    std::shared_ptr<const heatmap::LabelCells> history_, combined_;
+    std::shared_ptr<const heatmap::LabelCells> history_, bookLabels_;
     std::shared_ptr<const heatmap::gpu::NowBook> book_;
     std::vector<std::array<double, 2>> sums_;
     std::vector<uint32_t> words_;

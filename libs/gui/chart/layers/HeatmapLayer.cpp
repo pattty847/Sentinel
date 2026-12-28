@@ -95,45 +95,44 @@ bool HeatmapLayer::canLabelBook(const std::optional<OpenBucket>& bucket,
            !tileStats_->holding.load() && tick > 0;
 }
 
-bool HeatmapLayer::combinedMatches(const LabelWindow& window,
+bool HeatmapLayer::bookLabelsMatch(const LabelWindow& window,
                                    const std::shared_ptr<const heatmap::LabelCells>& history,
                                    const std::shared_ptr<const heatmap::gpu::NowBook>& book) const {
-    if (!combined_ || history_ != history || book_ != book || bookBucket_ != window.column) return false;
-    const auto& grid = combined_->grid;
+    if (!bookLabels_ || history_ != history || book_ != book || bookBucket_ != window.column) return false;
+    const auto& grid = bookLabels_->grid;
     return grid.tfMs == window.tfMs && grid.tick == window.tick &&
            (history || (grid.firstBin == window.bottom && grid.rows == window.top - window.bottom));
 }
 
-// Overlay the current immutable publication on a private copy. The worker's
-// history stays intact for matching, rollover and the range/colour calculation.
-std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::withBook(
+// Keep the live column separate so a new book does not copy or re-shape
+// the worker's entire history. Both publications remain immutable.
+std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::bookLabels(
     const std::shared_ptr<const heatmap::LabelCells>& history, const chart_raster::RasterCamera& cam) {
     const auto bucket = openBucket(cam);
     const double tick = gpu->tickPrice();
-    if (!canLabelBook(bucket, cam, tick)) return history;
+    if (!canLabelBook(bucket, cam, tick)) return {};
     const auto book = nowBook.take(); // same copy as prepareFrame, GUI still blocked
-    if (!book->available() || book->symbol != gpu->symbol()) return history;
+    if (!book->available() || book->symbol != gpu->symbol()) return {};
     const auto column = bucket->fromMs / bucket->tfMs;
     const double bottom = std::max(0.0, std::floor(cam.drawnMinPrice / tick));
     const double top = std::ceil(cam.drawnMaxPrice / tick);
     if (!(top > bottom && top < 0x1p52 && top - bottom <= heatmap::gpu::HeatmapGpuLayer::kMaxLabelCells))
-        return history;
+        return {};
     if (history && (column < history->grid.firstBucket ||
-        column >= history->grid.firstBucket + history->grid.columns)) return history;
+        column >= history->grid.firstBucket + history->grid.columns)) return {};
     const size_t x = history ? size_t(column - history->grid.firstBucket) : 0;
     if (!history) m_gpuLabelColumns.resize(1);
     m_gpuLabelColumns[x] = 1;
-    if (combinedMatches({column, bucket->tfMs, tick, bottom, top}, history, book)) return combined_;
+    if (bookLabelsMatch({column, bucket->tfMs, tick, bottom, top}, history, book)) return bookLabels_;
 
     auto result = std::make_shared<heatmap::LabelCells>();
     auto& grid = result->grid;
     if (history) {
         grid = history->grid;
         result->key = history->key;
-        result->cells = history->cells;
+        result->key.firstBucket = column;
+        result->key.columns = 1;
     } else {
-        grid.firstBucket = column;
-        grid.columns = 1;
         grid.firstBin = int64_t(bottom);
         grid.rows = uint32_t(top - bottom);
         grid.tick = tick;
@@ -141,21 +140,23 @@ std::shared_ptr<const heatmap::LabelCells> HeatmapLayer::withBook(
         result->key.tickUnits = grid.tickUnits = gpu->tickUnits();
         result->key.priceScale = grid.priceScale = gpu->priceScale();
         result->key.asset = book->symbol.substr(0, book->symbol.find('-'));
-        result->cells.resize(grid.rows);
     }
-    fillBookColumn(*result, x, *book, tick);
+    grid.firstBucket = column;
+    grid.columns = 1;
+    result->cells.resize(grid.rows);
+    fillBookColumn(*result, *book, tick);
     book_ = book;
     history_ = history;
     bookBucket_ = column;
-    return combined_ = result;
+    return bookLabels_ = result;
 }
 
-void HeatmapLayer::fillBookColumn(heatmap::LabelCells& result, size_t x,
+void HeatmapLayer::fillBookColumn(heatmap::LabelCells& result,
                                   const heatmap::gpu::NowBook& book, double tick) {
     const auto& grid = result.grid;
     heatmap::gpu::binNowColumn(book, tick, grid.firstBin, grid.rows, gpu->displayScale(), sums_, words_);
     for (uint32_t y = 0; y < grid.rows; ++y) {
-        auto& cell = result.cells[size_t(y) * grid.columns + x];
+        auto& cell = result.cells[y];
         cell = {};
         cell.word = words_[y];
         if (heatmap::tiles::cellState(cell.word) != heatmap::tiles::kCellValid || !(cell.word & 0x7fff)) continue;
@@ -171,14 +172,15 @@ void HeatmapLayer::submitLabels(const ChartFrame& snapshot, LayerNodeContext& co
     submitNowNotice(snapshot, context);
     if (m_heatmapLabelGlyphs.capacity() < heatmap::gpu::HeatmapLabelLayout::kMaxGlyphs)
         m_heatmapLabelGlyphs.reserve(heatmap::gpu::HeatmapLabelLayout::kMaxGlyphs);
-    const auto labels = prepared && context.atlasReady && context.window ? gpu->labelsForFrame() : nullptr;
+    const bool showLabels = prepared && context.atlasReady && context.window && gpu->settings().showLabels;
+    const auto labels = showLabels ? gpu->labelsForFrame() : nullptr;
     m_gpuLabelSerial = labels ? labels->key.serial : 0;
     // Keep the asynchronous history signature independent of per-frame book changes.
     m_gpuLabelColumns.clear();
     const size_t matched = labels ? gpu->matchLabelColumns(*labels, m_gpuLabelColumns) : 0;
     m_gpuLabelSignature.store(heatmap::gpu::HeatmapGpuLayer::labelSignature(labels.get(), m_gpuLabelColumns, matched));
-    const auto cells = prepared && context.atlasReady && context.window && gpu->settings().showLabels
-        ? withBook(labels, frame.raster) : nullptr;
+    const auto book = showLabels ? bookLabels(labels, frame.raster) : nullptr;
+    const auto& cells = labels ? labels : book;
     if (!cells) {
         m_heatmapLabelGlyphs.clear();
         m_gpuLabelsIncomplete.store(prepared && gpu->labelsPending());
@@ -186,6 +188,7 @@ void HeatmapLayer::submitLabels(const ChartFrame& snapshot, LayerNodeContext& co
     }
     const auto& settings = gpu->settings();
     heatmap::gpu::LabelStyle style;
+    if (labels) style.book = book;
     style.occlusion = cards;
     style.candles = candles;
     style.usd = settings.labelCurrency != "asset";
