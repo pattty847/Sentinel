@@ -33,8 +33,9 @@ all three running on BTC-USD with a live chart. Public market data needs no acco
 9. Do not edit the user's shell profile. Do not commit anything.
 10. Do not use `kill -9` on a Sentinel process.
 11. A new shell keeps no variables and no directory. Where this prompt writes `SENTINEL_DIR`,
-    `VCPKG_PATH`, `CAPTURE_PID` or `SERVER_PID`, put in the literal value you recorded. Start
-    every command from step 3 on with `cd SENTINEL_DIR`.
+    `VCPKG_PATH`, `CAPTURE_PID` or `SERVER_PID`, put in the literal value you recorded, inside
+    the quotes shown. Once step 3 has recorded `SENTINEL_DIR`, start every command that uses a
+    path inside the repository with `cd "SENTINEL_DIR"`.
 12. Signal only a PID that you started and that still runs the binary you started. Check with
     `ps -p PID -o command=` first.
 13. Out of scope: demo or replay modes, a launchd service, monitoring, paper trading and the
@@ -56,12 +57,12 @@ Report each line. Then continue only if every "must" passes.
 - Must: none of these exist: `./Sentinel`, `$HOME/sentinel-data`, `$HOME/Sentinel-runtime`.
   Check each with `[ -e PATH ] || [ -L PATH ]`. Capture puts its local socket at
   `$HOME/Sentinel-runtime/run/capture.sock`, so an existing one means another install.
-- Report, not a failure: which of `cmake`, `ninja` and Qt 6 (`brew --prefix qt`) are missing.
-  CMake must be 3.22 or newer.
+- Report, not a failure: which of `cmake`, `ninja` and Qt 6 are missing. CMake must be 3.22 or
+  newer. Qt 6 counts as present only if `test -d "$(brew --prefix qt)/lib/cmake/Qt6"` succeeds.
 - vcpkg. Run `echo "${VCPKG_ROOT:-unset}"`.
-  - Set, and `$VCPKG_ROOT/vcpkg` is executable: record that path as `VCPKG_PATH`. You will use
-    it as it is.
-  - Set, and that file is missing: stop and ask.
+  - Set, and `$VCPKG_ROOT/vcpkg` is executable: record the directory `$VCPKG_ROOT`, as an
+    absolute path, as `VCPKG_PATH`. You will use it as it is.
+  - Set, and `$VCPKG_ROOT/vcpkg` is missing: stop and ask.
   - Unset, and `$HOME/vcpkg` exists: stop and ask whether to use it.
   - Unset, and `$HOME/vcpkg` does not exist: `VCPKG_PATH` is the literal value of
     `$HOME/vcpkg`, and step 2 creates it.
@@ -86,7 +87,7 @@ git clone https://github.com/microsoft/vcpkg.git "$HOME/vcpkg"
 Check, with the literal `VCPKG_PATH`:
 
 ```bash
-test -d "$(brew --prefix qt)/lib/cmake/Qt6" && test -x VCPKG_PATH/vcpkg && echo ok
+test -d "$(brew --prefix qt)/lib/cmake/Qt6" && test -x "VCPKG_PATH/vcpkg" && echo ok
 ```
 
 ## 3. Build
@@ -99,7 +100,7 @@ Record the path it prints as `SENTINEL_DIR`. Then, as one command, so that the t
 are set for both steps:
 
 ```bash
-cd SENTINEL_DIR && export QT_MAC="$(brew --prefix qt)" VCPKG_ROOT=VCPKG_PATH \
+cd "SENTINEL_DIR" && export QT_MAC="$(brew --prefix qt)" VCPKG_ROOT="VCPKG_PATH" \
   && cmake --preset mac-clang && cmake --build --preset mac-clang -j 6
 ```
 
@@ -110,7 +111,7 @@ this same full command.
 Check that all three exist:
 
 ```bash
-cd SENTINEL_DIR && ls -l build/mac-clang/apps/sentinel-capture/sentinel-capture \
+cd "SENTINEL_DIR" && ls -l build/mac-clang/apps/sentinel-capture/sentinel-capture \
       build/mac-clang/apps/sentinel-server/sentinel-server \
       build/mac-clang/apps/sentinel-gui/sentinel-gui
 ```
@@ -120,7 +121,7 @@ cd SENTINEL_DIR && ls -l build/mac-clang/apps/sentinel-capture/sentinel-capture 
 `certs/gen-certs.sh` replaces its outputs without asking. Run it only through this guard:
 
 ```bash
-cd SENTINEL_DIR && (
+cd "SENTINEL_DIR" && (
   for f in certs/sentinel-server.key certs/sentinel-server.crt certs/_san.cnf; do
     if [ -e "$f" ] || [ -L "$f" ]; then echo "REFUSED: $f exists"; exit 1; fi
   done
@@ -140,7 +141,7 @@ Create `config/.server_config.yaml`. The guard refuses an existing file or link 
 and `set -C` refuses again at the write. The shell fills in the home directory and the date.
 
 ```bash
-cd SENTINEL_DIR && (
+cd "SENTINEL_DIR" && (
   f=config/.server_config.yaml
   if [ -e "$f" ] || [ -L "$f" ]; then echo "REFUSED: $f exists"; exit 1; fi
   set -C
@@ -166,8 +167,10 @@ names that start with `hmc2-`. A `trade-fill` directory may also appear beside `
 
 ## 5. Start, in this order
 
-Start each as a background process and record its PID (`$!`). The limits below are check
-limits: how long to keep checking before you call the step failed. They are not measurements.
+Start each process with the exact form shown: a subshell that changes directory and then
+`exec`s the binary, put in the background, with `echo "$!"` in the same shell. That prints the
+PID of the binary itself. Record it. Keep that terminal session open while the programs run.
+The limits below are check limits: how long to keep checking before you call the step failed. They are not measurements.
 
 **If a check does not pass within its limit, or a process exits, stop.** Start nothing more.
 Report which of your PIDs still run and give the user the stop instructions from step 6. Do
@@ -176,8 +179,8 @@ not signal anything yourself unless the user asks.
 **Capture first.** It is the server's live source.
 
 ```bash
-cd SENTINEL_DIR && ./build/mac-clang/apps/sentinel-capture/sentinel-capture \
-  --root "$HOME/sentinel-data/raw-l2" --symbols BTC-USD
+(cd "SENTINEL_DIR" && exec ./build/mac-clang/apps/sentinel-capture/sentinel-capture --root "$HOME/sentinel-data/raw-l2" --symbols BTC-USD) &
+echo "$!"
 ```
 
 Check limit 60 s. All of these, then report them:
@@ -191,7 +194,8 @@ Check limit 60 s. All of these, then report them:
 **Then the server**, with no arguments:
 
 ```bash
-cd SENTINEL_DIR && ./build/mac-clang/apps/sentinel-server/sentinel-server
+(cd "SENTINEL_DIR" && exec ./build/mac-clang/apps/sentinel-server/sentinel-server) &
+echo "$!"
 ```
 
 Check limit 120 s. All of these, then report them. Each one is evidence that the process you
@@ -208,7 +212,8 @@ If `sentinel_stream_listening` is `0`, the server log has a line with
 **Then the client:**
 
 ```bash
-cd SENTINEL_DIR && ./build/mac-clang/apps/sentinel-gui/sentinel-gui
+(cd "SENTINEL_DIR" && exec ./build/mac-clang/apps/sentinel-gui/sentinel-gui) &
+echo "$!"
 ```
 
 It opens a window. Ask the user whether a BTC-USD chart is drawing and the status bar says
