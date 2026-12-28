@@ -2652,6 +2652,227 @@ TEST(HeatmapSettingsDialogTest, ApiChangesReachTheDialogAndHeader) {
     EXPECT_EQ(t.reload().palettePreset, "Electric"); // persist:false
 }
 
+// --------------------------------------------------------- setting bindings
+// An ordinary control is named after one settings key. It shows the model's value for that
+// key, an edit writes that key alone (live and saved), and a change made elsewhere reaches
+// the control without being written back.
+struct BoundControl {
+    const char *key;
+    QJsonValue elsewhere; // a non-default value, set through the model
+    QVariant shown;       // what the control shows for it
+    QVariant edit;        // what the user then sets
+    QJsonValue written;   // the setting that edit writes
+};
+bool sameSetting(const QJsonValue &a, const QJsonValue &b) {
+    return a.isDouble() && b.isDouble() ? qAbs(a.toDouble() - b.toDouble()) < 1e-9 : a == b;
+}
+QString shownBy(QWidget *control) {
+    if (auto *box = qobject_cast<QCheckBox *>(control)) return QVariant(box->isChecked()).toString();
+    if (auto *combo = qobject_cast<QComboBox *>(control)) return combo->currentData().toString();
+    return control->property("value").toString();
+}
+void editAsUser(QWidget *control, const QVariant &value) {
+    if (auto *box = qobject_cast<QCheckBox *>(control)) {
+        box->setChecked(value.toBool());
+    } else if (auto *combo = qobject_cast<QComboBox *>(control)) {
+        const int index = combo->findData(value);
+        ASSERT_GE(index, 0) << value.toString().toStdString();
+        combo->setCurrentIndex(index);
+    } else {
+        ASSERT_TRUE(control->setProperty("value", value));
+    }
+}
+
+TEST(HeatmapSettingsBindings, OrdinaryControlsShowWriteAndFollowTheirOwnKey) {
+    const std::vector<BoundControl> controls{
+        // Chart
+        {"showLabels", false, false, true, true},
+        {"labelCurrency", "asset", "asset", "usd", "usd"},
+        {"labelCurrencySymbol", true, true, false, false},
+        {"footprintFill", "length", "length", "both", "both"},
+        {"footprintIntensity", "window", "window", "bar", "bar"},
+        {"footprintCandle", "full", "full", "spine", "spine"},
+        {"footprintNumbers", false, false, true, true},
+        {"footprintDustNotional", 5000.0, 5000.0, 123.45, 123.45},
+        {"flowFooter", true, true, false, false},
+        {"cvdStripPx", 64, 64, 128, 128},
+        {"cvdReset", "week", "week", "day", "day"},
+        {"cvdStyle", "area", "area", "line", "line"},
+        {"cvdFillAnchor", "edge", "edge", "none", "none"},
+        {"tradesAboveCandles", false, false, true, true},
+        {"showPriceLine", false, false, true, true},
+        {"crosshair", false, false, true, true},
+        {"bubblePlacement", "slot", "slot", "auto", "auto"},
+        {"showVolumeBars", false, false, true, true},
+        {"volumePlacement", "pane", "pane", "overlay", "overlay"},
+        {"volumeBandPercent", 19, 19, 31, 31},
+        {"volumePanePx", 200, 200, 119, 119},
+        {"volumeOpacity", 0.3, 30, 70, 0.7},
+        {"candleBodyOpacity", 0.4, 40, 65, 0.65},
+        {"candleBodyFraction", 0.5, 50, 60, 0.6},
+        {"candleMaxBodyPx", 33, 33, 80, 80},
+        {"candleWickWidth", 2, 2, 3, 3},
+        {"textPadPx", 6, 6, 4, 4},
+        // Look
+        {"paperPositionStyle", "band", "band", "tag", "tag"},
+        {"bubblesOverFootprint", "dim", "dim", "over", "over"},
+        {"opacity", 0.25, 0.25, 0.6, 0.6},
+        {"smoothZoomOut", true, true, false, false},
+        // Live, Debug
+        {"liveMinIntervalMs", 2000, 2000, 750, 750},
+        {"showTelemetry", true, true, false, false},
+    };
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    const auto defaults = heatmap::settingsJson(model.defaultSettings());
+    QJsonObject elsewhere;
+    for (const auto &c : controls) {
+        ASSERT_TRUE(defaults.contains(c.key)) << c.key;
+        ASSERT_FALSE(sameSetting(defaults[c.key], c.elsewhere)) << c.key << " needs a non-default value";
+        ASSERT_FALSE(sameSetting(c.elsewhere, c.written)) << c.key << " needs an edit that changes it";
+        elsewhere.insert(c.key, c.elsewhere);
+    }
+    ASSERT_TRUE(model.apply(elsewhere).isEmpty());
+    const auto opened = heatmap::settingsJson(model.settings());
+    QSignalSpy changed(&model, &HeatmapSettingsModel::changed);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+
+    // Opening shows the saved values and writes nothing.
+    EXPECT_EQ(changed.count(), 0);
+    EXPECT_EQ(heatmap::settingsJson(model.settings()), opened);
+    for (const auto &c : controls) {
+        SCOPED_TRACE(c.key);
+        auto *control = child<QWidget>(dialog, c.key);
+        ASSERT_NE(control, nullptr);
+        EXPECT_EQ(shownBy(control), c.shown.toString());
+    }
+
+    // An edit writes its own key, and only that key, live and saved.
+    for (const auto &c : controls) {
+        SCOPED_TRACE(c.key);
+        const auto before = heatmap::settingsJson(model.settings());
+        const auto notified = changed.count();
+        editAsUser(dialog.findChild<QWidget *>(c.key), c.edit);
+        const auto after = heatmap::settingsJson(model.settings());
+        for (auto it = after.begin(); it != after.end(); ++it) {
+            const QJsonValue now = it.value();
+            if (it.key() == QLatin1String(c.key))
+                EXPECT_TRUE(sameSetting(now, c.written)) << "wrote " << now.toVariant().toString().toStdString();
+            else
+                EXPECT_EQ(now, before[it.key()]) << "also changed " << it.key().toStdString();
+        }
+        EXPECT_EQ(changed.count(), notified + 1);
+        const QJsonValue saved = heatmap::settingsJson(t.reload())[c.key];
+        EXPECT_TRUE(sameSetting(saved, c.written)) << "saved " << saved.toVariant().toString().toStdString();
+    }
+
+    // A change made elsewhere, not saved, reaches the control and is not written back.
+    for (const auto &c : controls) {
+        SCOPED_TRACE(c.key);
+        const auto saved = heatmap::settingsJson(t.reload());
+        const auto notified = changed.count();
+        ASSERT_TRUE(model.apply({{c.key, c.elsewhere}}, false).isEmpty());
+        EXPECT_EQ(shownBy(dialog.findChild<QWidget *>(c.key)), c.shown.toString());
+        EXPECT_EQ(changed.count(), notified + 1);
+        EXPECT_TRUE(sameSetting(heatmap::settingsJson(model.settings())[c.key], c.elsewhere));
+        EXPECT_EQ(heatmap::settingsJson(t.reload()), saved);
+    }
+}
+
+// The keys each Reset restores, in order: what the buttons and tabKeys() must keep. showBandEdges
+// and prefetchTiles have no control and are still reset with their tab; Tick and TPO own none.
+const QStringList kVolumeAppearanceResetKeys{"volumeBandPercent", "volumeOpacity", "volumeUpColor", "volumeDownColor",
+                                             "volumeCustomWidth", "volumeBodyFraction", "volumeMaxBodyPx"};
+const std::vector<std::pair<const char *, QStringList>> kTabResetKeys{
+    {"Chart", QStringList{"bubblePlacement", "tradeMinNotional", "tradesAboveCandles", "showPriceLine", "crosshair",
+                          "showLabels", "labelCurrency", "labelCurrencySymbol", "textMinPx", "textMaxPx", "textPadPx",
+                          "timeZoneId",
+                          "candleUpColor", "candleDownColor", "candleWickColor", "candleBodyOpacity",
+                          "candleBodyFraction", "candleMaxBodyPx", "candleWickWidth",
+                          "showVolumeBars", "volumePlacement", "volumePanePx",
+                          "footprintFill", "footprintIntensity", "footprintCandle", "footprintNumbers",
+                          "footprintDustNotional", "flowFooter", "cvdStripPx", "cvdReset", "cvdStyle", "cvdFillAnchor"}
+                  + kVolumeAppearanceResetKeys},
+    {"Tick", {}},
+    {"Look", {"palettePreset", "bidGradient", "askGradient", "opacity", "crossfadeMs", "showBandEdges",
+              "smoothZoomOut", "paperPositionStyle", "bubblesOverFootprint"}},
+    {"Budgets", {"gpuCapBytes", "uploadBudgetBytes", "prefetchTiles"}},
+    {"Live", {"liveMinIntervalMs"}},
+    {"Debug", {"showTelemetry"}},
+    {"TPO", {}},
+};
+// A valid, non-default value for every key above.
+QJsonObject everyResetKeyChanged() {
+    return {
+        {"bubblePlacement", "slot"}, {"tradeMinNotional", 250}, {"tradesAboveCandles", false}, {"showPriceLine", false},
+        {"crosshair", false}, {"showLabels", false}, {"labelCurrency", "asset"}, {"labelCurrencySymbol", true},
+        {"textMinPx", 11}, {"textMaxPx", 20}, {"textPadPx", 4}, {"timeZoneId", "UTC"},
+        {"candleUpColor", "#112233"}, {"candleDownColor", "#445566"}, {"candleWickColor", "#778899"},
+        {"candleBodyOpacity", 0.5}, {"candleBodyFraction", 0.6}, {"candleMaxBodyPx", 40}, {"candleWickWidth", 2},
+        {"showVolumeBars", false}, {"volumePlacement", "pane"}, {"volumePanePx", 120},
+        {"footprintFill", "length"}, {"footprintIntensity", "window"}, {"footprintCandle", "full"},
+        {"footprintNumbers", false}, {"footprintDustNotional", 123.45}, {"flowFooter", true}, {"cvdStripPx", 128},
+        {"cvdReset", "week"}, {"cvdStyle", "area"}, {"cvdFillAnchor", "edge"},
+        {"volumeBandPercent", 31}, {"volumeOpacity", 0.7}, {"volumeUpColor", "#FF9900"}, {"volumeDownColor", "#55BBFF"},
+        {"volumeCustomWidth", true}, {"volumeBodyFraction", 0.9}, {"volumeMaxBodyPx", 105},
+        {"palettePreset", "Custom"}, {"bidGradient", stopsJson({{0, "#000000"}, {0.5, "#103050"}, {1, "#40c0ff"}})},
+        {"askGradient", stopsJson({{0, "#000000"}, {1, "#ff8000"}})}, {"opacity", 0.75}, {"crossfadeMs", 400},
+        {"showBandEdges", true}, {"smoothZoomOut", true}, {"paperPositionStyle", "band"}, {"bubblesOverFootprint", "dim"},
+        {"gpuCapBytes", qint64(256 * MiB)}, {"uploadBudgetBytes", qint64(4 * MiB)}, {"prefetchTiles", 3},
+        {"liveMinIntervalMs", 1200}, {"showTelemetry", true}};
+}
+
+TEST(HeatmapSettingsBindings, ResetListsKeepTheirKeysAndOrder) {
+    const auto known = heatmap::settingsJson(HeatmapChartSettings{});
+    QStringList all;
+    for (const auto &[tab, keys] : kTabResetKeys) {
+        EXPECT_EQ(HeatmapSettingsDialog::tabKeys(tab), keys) << tab;
+        all += HeatmapSettingsDialog::tabKeys(tab);
+    }
+    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys("chart").isEmpty());
+    EXPECT_TRUE(HeatmapSettingsDialog::tabKeys(QString()).isEmpty());
+    EXPECT_EQ(all.size(), 53);
+    for (const auto &key : all) {
+        // A reset skips a key the settings do not know without an error.
+        EXPECT_TRUE(known.contains(key)) << key.toStdString();
+        EXPECT_EQ(all.count(key), 1) << key.toStdString();
+    }
+}
+
+TEST(HeatmapSettingsBindings, EachResetRestoresItsOwnKeysAndNoOthers) {
+    TempStore t;
+    HeatmapSettingsModel model(t.store, "main", t.config);
+    HeatmapSettingsDialog dialog(&model, nullptr);
+    const auto defaults = heatmap::settingsJson(model.defaultSettings());
+    const auto everywhere = everyResetKeyChanged();
+    for (const auto &[tab, keys] : kTabResetKeys)
+        for (const auto &key : keys) {
+            ASSERT_TRUE(everywhere.contains(key)) << key.toStdString();
+            ASSERT_NE(everywhere[key], defaults[key]) << key.toStdString() << " needs a non-default value";
+        }
+    const auto resets = [&](const QString &button, const QStringList &keys) {
+        SCOPED_TRACE(button.toStdString());
+        ASSERT_TRUE(model.apply(everywhere).isEmpty());
+        const auto before = heatmap::settingsJson(model.settings());
+        auto *reset = dialog.findChild<QPushButton *>(button);
+        ASSERT_NE(reset, nullptr);
+        reset->click();
+        const auto after = heatmap::settingsJson(model.settings());
+        const auto saved = heatmap::settingsJson(t.reload());
+        for (auto it = after.begin(); it != after.end(); ++it) {
+            const QJsonValue now = it.value();
+            if (!keys.contains(it.key())) {
+                EXPECT_EQ(now, before[it.key()]) << "also reset " << it.key().toStdString();
+                continue;
+            }
+            EXPECT_EQ(now, defaults[it.key()]) << "kept " << it.key().toStdString();
+            EXPECT_EQ(saved[it.key()], defaults[it.key()]) << "not saved " << it.key().toStdString();
+        }
+    };
+    for (const auto &[tab, keys] : kTabResetKeys) resets(QStringLiteral("reset") + QLatin1String(tab), keys);
+    resets("volumeResetAppearance", kVolumeAppearanceResetKeys);
+}
+
 // ------------------------------------------- dialog look (UI brief, SET items)
 int countColor(const QImage &image, const QRect &area, const QColor &color) {
     int n = 0;

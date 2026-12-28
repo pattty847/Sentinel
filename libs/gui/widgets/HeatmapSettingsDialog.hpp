@@ -109,6 +109,9 @@ private:
     void showStatus(const QString &text, bool error);
     void logSettings() const;
 
+    // Ordinary controls bind to their setting key through it (SettingsBinder.hpp).
+    class SettingsBinder;
+    SettingsBinder *m_binder = nullptr;
     heatmap::HeatmapSettingsModel *m_model = nullptr;
     QPointer<UnifiedGridRenderer> m_renderer;
     bool m_loading = false;
@@ -119,38 +122,26 @@ private:
     QScrollArea *m_chartScroll = nullptr;
     QLabel *m_status = nullptr;
     // Chart (S7b labels: chart settings; candle style: renderer state)
-    QCheckBox *m_showLabels = nullptr;
     void addFlowControls(QFormLayout*, QWidget*);
     void addTimeZoneRow(QFormLayout*, QWidget*);
-    void refreshFlowControls();
     void refreshBubbleStyle();
     std::string bubbleProduct() const;
     class TradeBubbleStyleEditor* m_bubbleStyleEditor = nullptr;
     std::shared_ptr<chart::TradeBubbleStyleStore> m_bubbleStyleStore = std::make_shared<chart::TradeBubbleStyleStore>();
-    QComboBox *m_bubblePlacement = nullptr;
     QComboBox *m_tradeMinMode = nullptr;
     QDoubleSpinBox *m_tradeMinNotional = nullptr;
-    QCheckBox *m_tradesAboveCandles = nullptr;
-    QCheckBox *m_showPriceLine = nullptr;
-    QCheckBox *m_crosshair = nullptr;
     QComboBox *m_labelCurrency = nullptr;
-    QCheckBox *m_labelCurrencySymbol = nullptr;
     // Advanced: the chart text rule.
     void addTextRuleControls(QFormLayout *, QWidget *);
-    QSpinBox *m_textMinPx = nullptr, *m_textMaxPx = nullptr, *m_textPadPx = nullptr;
+    QSpinBox *m_textMinPx = nullptr, *m_textMaxPx = nullptr;
     QComboBox *m_candleStyle = nullptr;
     QPushButton *m_candleUpColor = nullptr;
     QPushButton *m_candleDownColor = nullptr;
     QPushButton *m_candleWickColor = nullptr;
     QPushButton *m_candleWickAuto = nullptr;
-    QSpinBox *m_candleBodyOpacity = nullptr;
-    QSpinBox *m_candleBodyFraction = nullptr;
-    QSpinBox *m_candleMaxBodyPx = nullptr;
-    QSpinBox *m_candleWickWidth = nullptr;
     QWidget *m_candlePreview = nullptr;
     QPointer<QQuickItem> m_volumeAnchor;
     QCheckBox *m_showVolumeBars = nullptr;
-    QComboBox *m_volumePlacement = nullptr;
     QSpinBox *m_volumePanePx = nullptr;
     QCheckBox *m_volumeCustomWidth = nullptr;
     QSpinBox *m_volumeBodyFraction = nullptr, *m_volumeMaxBodyPx = nullptr;
@@ -161,14 +152,10 @@ private:
     QComboBox *m_manualTick = nullptr;
     // Look
     QComboBox *m_palette = nullptr;
-    QComboBox *m_paperPositionStyle = nullptr;
-    QComboBox *m_bubblesOverFootprint = nullptr;
     HeatmapGradientEditor *m_bidGradient = nullptr;
     HeatmapGradientEditor *m_askGradient = nullptr;
     QDoubleSpinBox *m_sensitivityMin = nullptr;
     QDoubleSpinBox *m_sensitivityMax = nullptr;
-    QDoubleSpinBox *m_opacity = nullptr;
-    QCheckBox *m_smoothZoomOut = nullptr;
     QCheckBox *m_crossfadeOn = nullptr;
     QSpinBox *m_crossfadeMs = nullptr;
     QSlider *m_gammaSlider = nullptr;
@@ -183,10 +170,6 @@ private:
     QSpinBox *m_decodedMiB = nullptr;
     QSpinBox *m_spanMiB = nullptr;
     QSpinBox *m_ceilingMiB = nullptr;
-    // Live
-    QSpinBox *m_liveMinInterval = nullptr;
-    // Debug
-    QCheckBox *m_showTelemetry = nullptr;
     // TPO (renderer state, not chart settings)
     QComboBox *m_tpoThemeCombo = nullptr;
     class TpoStyleEditor *m_tpoStyleEditor = nullptr;
