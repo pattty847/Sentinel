@@ -340,6 +340,8 @@ add_library(sentinel_heatmap_gpu STATIC
     render/heatmap/HeatmapSettingsModel.cpp
     render/heatmap/HeatmapDataService.hpp
     render/heatmap/HeatmapDataService.cpp
+    render/heatmap/HeatmapLive.hpp
+    render/heatmap/HeatmapLive.cpp
     render/heatmap/HeatmapSourceController.hpp
     render/heatmap/HeatmapSourceController.cpp
     render/heatmap/HeatmapWalls.hpp

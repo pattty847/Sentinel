@@ -811,6 +811,7 @@ void HeatmapGpuLayer::retireFrame(bool keepResident) {
     s.drawn.clear();
     if (!keepResident) s.resident.clear();
     s.drawnSegments.clear();
+    s.liveDraw = {};
 }
 
 bool HeatmapGpuLayer::prepareFrame(HeatmapTileNode::Frame &frame, const QRectF &rect, const ViewWindow &view,
@@ -970,8 +971,14 @@ std::shared_ptr<const LabelCells> HeatmapGpuLayer::labelsForFrame() const {
 
 size_t HeatmapGpuLayer::matchLabelColumns(const LabelCells &labels, std::vector<uint8_t> &out) const {
     if (segmentScratch_.capacity() < 256) segmentScratch_.reserve(256);
-    tileStats_->copySegments(segmentScratch_);
-    return gpu::matchLabelColumns(labels, segmentScratch_, snapshot_.get(), live_.get(), out);
+    auto drawn = tileStats_->copySegments(segmentScratch_);
+    const auto &key = labels.key;
+    if (drawnLiveForTest_ || key.tickUnits != tickUnits_ || key.tfMs != tfMs_ ||
+        key.outputScale.floor != displayScale_.floor || key.outputScale.codesPerOctave != displayScale_.codesPerOctave ||
+        (key.rawNow && live_ && live_->continuity.count &&
+         marketTime_.moment().place((live_->continuity.first + live_->continuity.count) * tfMs_, tfMs_).pendingEndMs))
+        drawn = {};
+    return gpu::matchLabelColumns(labels, segmentScratch_, snapshot_.get(), live_.get(), out, drawn);
 }
 
 bool HeatmapGpuLayer::labelsPending() const {

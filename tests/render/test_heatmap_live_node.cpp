@@ -13,6 +13,7 @@
 #include "HeatmapNodeScene.hpp"
 #include "protocol/SentinelStreamClient.hpp" // shared-frame metatype
 #include "../servermodel/FakeChunkTransport.hpp"
+#include "heatmap/BinCell.hpp"
 #include "heatmap/TimeComposer.hpp"
 #include "lab/RhiBackend.hpp"
 #include "render/heatmap/HeatmapCellQuery.hpp"
@@ -735,10 +736,10 @@ TEST_F(LiveNode, MatchedLabelColumnsEqualTheDrawnCellsThroughHandovers) {
     std::string first;
     // One frame as the chart draws it: match first, then render and compare.
     auto frameAndCompare = [&] {
-        stats().copySegments(drawn);
+        const auto liveDraw = stats().copySegments(drawn);
         std::vector<std::vector<uint8_t>> masks;
         for (const auto &l : labels) {
-            matchLabelColumns(*l, drawn, frame().spans.get(), frame().live.get(), ok);
+            matchLabelColumns(*l, drawn, frame().spans.get(), frame().live.get(), ok, liveDraw);
             masks.push_back(ok);
         }
         frame().capture = std::make_shared<HeatmapCellCapture>();
@@ -847,6 +848,347 @@ TEST_F(LiveNode, MatchedLabelColumnsEqualTheDrawnCellsThroughHandovers) {
     EXPECT_GT(compared, 5000u);
     EXPECT_GT(liveCompared, 0u);
     EXPECT_EQ(stats().errors.load(), 0u);
+}
+
+// Four closed buckets across a tile boundary, followed by the forming minute.
+// Keep each synthetic publication so the oracle can identify the one that
+// actually drew, including an intermediate upload that was never the target
+// of this frame.
+class ClosedLiveLabels : public LiveNode {
+protected:
+    using Live = std::shared_ptr<const LiveSnapshot>;
+    using Labels = std::shared_ptr<const LabelCells>;
+    using Mask = std::vector<uint8_t>;
+    const Mask closed{1, 1, 1, 1, 0}, exceptSecond{1, 0, 1, 1, 0}, all{1, 1, 1, 1, 1}, none{0, 0, 0, 0, 0};
+    static constexpr int64_t edge = kEpoch + 2 * kTileMs, start = edge - 3 * minute, open = edge + minute;
+    static constexpr uint64_t fullBudget = 128ull << 20;
+    std::shared_ptr<LiveLifetime> life = std::make_shared<LiveLifetime>();
+    std::array<std::shared_ptr<LiveEpoch>, 2> epochs{std::make_shared<LiveEpoch>(), std::make_shared<LiveEpoch>()};
+    std::vector<Live> versions{nullptr};
+
+    void history(int64_t through) {
+        const auto tile = tiles::tileOfBucket(start / minute);
+        auto set = std::make_shared<SpanSet>(*spans.fake.set(minute, {spans.span(minute, tile, through),
+                                                                    spans.span(minute, tile + 1, through)}));
+        set->serial = 1;
+        frame().spans = set;
+    }
+    enum Edit { Forming, CorrectDeep, CorrectNear, OmitNear, OmitBoth, CarryNear, Rollover };
+    Live publish(Edit edit = Forming) {
+        const uint64_t version = versions.size(), observed = 12'000 + version * 400;
+        const auto forming = open + (edit == Rollover ? minute : 0);
+        auto next = std::make_shared<LiveSnapshot>(*spans.live(minute, start, forming, observed, version));
+        for (size_t i = 0; i < next->sources.size(); ++i) {
+            auto &source = next->sources[i];
+            source.epoch = epochs.at(i);
+            const bool isFine = source.source == kFine;
+            if (edit == CarryNear && isFine) {
+                source = versions.back()->sources.at(i);
+                source.carried = true;
+                continue;
+            }
+            auto data = std::make_shared<SparseColumns>(*source.columns);
+            if ((edit == CorrectDeep && !isFine) || (edit == CorrectNear && isFine)) {
+                auto correction = spans.rec;
+                correction.revision = 5;
+                data->columns.at(1) = correction.composed(source.source, minute, start, forming, observed).columns.at(1);
+            }
+            if (edit == OmitBoth || (edit == OmitNear && isFine)) {
+                data->columns.erase(data->columns.begin() + 1);
+                data->scannedRanges = {{start, start + minute}, {start + 2 * minute, data->endMs}};
+            }
+            for (auto &column : data->columns) column.flags |= recording::kProvisional;
+            validate(*data);
+            source.columns = data;
+            source.gpu = std::make_shared<GpuSource>(buildGpuSource(*data));
+        }
+        next->continuity = closedContinuity(*next, {life, version}, versions.back().get());
+        versions.push_back(next);
+        return next;
+    }
+    Labels labels(const Live &live, bool rawNow = false) {
+        LabelRequest q;
+        q.serial = 12; // independent label request sequence
+        q.spanVersion = frame().spans->version;
+        q.liveVersion = live->version;
+        q.tfMs = minute;
+        q.tickUnits = frame().tickUnits;
+        q.firstBucket = start / minute;
+        q.columns = 5;
+        q.rawNow = rawNow;
+        const auto tick = q.tickUnits / q.priceScale;
+        q.firstBin = int64_t(frame().view.priceLo / tick);
+        q.rows = uint32_t(frame().view.priceHi / tick) - uint32_t(q.firstBin);
+        ChunkStore store;
+        LabelWindowBuilder builder;
+        return builder.build(q, *frame().spans, live.get(), store, spans.held);
+    }
+    HeatmapTileStats::LiveDraw state() {
+        std::vector<Segment> drawn;
+        return stats().copySegments(drawn);
+    }
+    void SetUp() override {
+        LiveNode::SetUp();
+        if (HasFatalFailure() || IsSkipped()) return;
+        spans.rec.shape.coarseGaps = false;
+        spans.fake.availableEndMs = open + 2 * minute;
+        frame().tfMs = minute;
+        frame().view.timeLoMs = double(start - 8 * minute);
+        frame().view.timeHiMs = double(open + 4 * minute);
+        frame().uploadBudgetBytes = fullBudget;
+        history(start);
+        frame().live = publish();
+        ASSERT_TRUE(render(4));
+        ASSERT_EQ(state().drawn.version, 1u);
+    }
+
+    void compare(const LabelCells &labels, uint32_t x, const std::vector<Segment> &after,
+                 const HeatmapCellCapture &capture) {
+        const auto &q = labels.key;
+        const auto bucket = q.firstBucket + x;
+        SCOPED_TRACE(bucket);
+        const Segment *owner = nullptr;
+        for (const auto &s : after) if (s.loMs <= bucket * minute && s.hiMs >= (bucket + 1) * minute) {
+            ASSERT_EQ(owner, nullptr) << "overlapping draws";
+            owner = &s;
+        }
+        ASSERT_NE(owner, nullptr);
+        ASSERT_EQ(owner->kind, Segment::Live);
+        ASSERT_NE(owner->bin, 0u);
+        ASSERT_GT(owner->liveVersion, 0u);
+        ASSERT_LT(owner->liveVersion, versions.size());
+        const auto tick = q.tickUnits / q.priceScale;
+        std::vector<BinCell> expected(q.rows);
+        for (const auto &source : versions[owner->liveVersion]->sources) {
+            const auto &columns = source.columns->columns;
+            const auto it = std::find_if(columns.begin(), columns.end(),
+                                         [&](const auto &c) { return c.bucketStartMs == bucket * minute; });
+            ASSERT_NE(it, columns.end());
+            const auto pass = binColumn(*it, q.firstBin * tick, (q.firstBin + q.rows) * tick, tick, q.outputScale);
+            ASSERT_EQ(pass.size(), q.rows);
+            for (size_t y = 0; y < q.rows; ++y) if (!expected[y].valid) expected[y] = pass[y];
+        }
+        std::vector<unsigned> seen(q.rows);
+        unsigned positive = 0;
+        for (const auto &block : capture.blocks) {
+            const auto &grid = block.grid;
+            if (block.bin != owner->bin || bucket < grid.firstBucket || bucket >= grid.firstBucket + grid.columns)
+                continue;
+            ASSERT_TRUE(block.live && block.result);
+            ASSERT_EQ(grid.displayTick, tick);
+            const auto &bytes = block.result->data;
+            ASSERT_EQ(bytes.size(), qsizetype(uint64_t(grid.columns) * grid.rows * sizeof(uint32_t)));
+            const auto *gpu = reinterpret_cast<const uint32_t *>(bytes.constData());
+            for (uint32_t r = 0; r < grid.rows; ++r) {
+                const auto bin = grid.firstBin + int64_t(grid.rows - 1 - r);
+                if (bin < q.firstBin || bin >= q.firstBin + q.rows) continue;
+                const auto y = size_t(q.firstBin + q.rows - 1 - bin);
+                ++seen[y];
+                const auto word = gpu[size_t(r) * grid.columns + size_t(bucket - grid.firstBucket)];
+                const auto &cell = labels.cells.at(y * q.columns + x);
+                const auto &truth = expected[y];
+                ASSERT_EQ(tiles::cellState(word), tiles::cellState(cell.word)) << bin;
+                ASSERT_EQ(truth.valid, tiles::cellState(word) == tiles::kCellValid) << bin;
+                if (!truth.valid) continue;
+                ASSERT_EQ(word & 0xffffu, truth.code) << bin;
+                EXPECT_EQ(word & 0xffffu, cell.word & 0xffffu) << bin;
+                LabelCell text;
+                text.value = truth.dominantAsk ? truth.ask : truth.bid;
+                ASSERT_EQ(cell.value, text.value) << bin;
+                positive += text.value > 0;
+                formatLabelCell(text, (bin + 0.5) * tick);
+                for (int f = 0; f < chart::kNumberForms; ++f) {
+                    ASSERT_STREQ(cell.usd[f], text.usd[f]) << bin;
+                    ASSERT_STREQ(cell.asset[f], text.asset[f]) << bin;
+                }
+            }
+        }
+        EXPECT_EQ(seen, std::vector<unsigned>(q.rows, 1));
+        EXPECT_GT(positive, 0u);
+    }
+    void draw(const Live &target, const Labels &worker, const Mask &expected) {
+        frame().live = target;
+        std::vector<Segment> drawn;
+        const auto before = stats().copySegments(drawn);
+        SCOPED_TRACE(testing::Message() << "drawn " << before.drawn.version << " pending " << before.pending.version
+                                      << " worker " << worker->key.liveVersion << " target " << target->version);
+        Mask matched;
+        matchLabelColumns(*worker, drawn, frame().spans.get(), target.get(), matched, before);
+        EXPECT_EQ(matched, expected);
+
+        frame().capture = std::make_shared<HeatmapCellCapture>();
+        ASSERT_TRUE(render());
+        const auto capture = frame().capture;
+        frame().capture.reset();
+        const auto after = layer0(stats());
+        for (uint32_t x = 0; x < matched.size(); ++x) {
+            if (matched[x] && worker->liveColumns[x]) {
+                ASSERT_NO_FATAL_FAILURE(compare(*worker, x, after, *capture));
+            }
+        }
+        EXPECT_EQ(stats().errors.load(), 0u);
+        EXPECT_EQ(stats().missingDraws.load(), 0u);
+        EXPECT_EQ(stats().unpinnedDraws.load(), 0u);
+    }
+};
+
+TEST_F(ClosedLiveLabels, CorrectionsAndOmissionsSuppressOnlyTheirOwnBucket) {
+    const auto old = labels(versions[1]);
+    const auto correction = publish(CorrectDeep);
+    draw(correction, old, exceptSecond); // the correction can draw in this very frame
+    ASSERT_EQ(stats().liveVersion.load(), correction->version);
+    draw(correction, labels(correction), all);
+    const auto back = publish();
+    draw(back, old, exceptSecond);
+    draw(back, old, exceptSecond); // drawn and target are A again, but labels predate B
+    const auto restored = labels(back);
+    draw(back, restored, all);
+    publish(CorrectDeep); // B was published but the node never saw it
+    const auto afterSkip = publish();
+    draw(afterSkip, restored, exceptSecond);
+
+    const auto hole = publish(OmitBoth);
+    draw(hole, labels(afterSkip), exceptSecond);
+    const auto missing = labels(hole);
+    ASSERT_EQ(missing->columnStates.at(1), BucketState::NotLoaded);
+    for (uint32_t y = 0; y < missing->key.rows; ++y)
+        ASSERT_EQ(tiles::cellState(missing->cells.at(y * missing->key.columns + 1).word), tiles::kCellLoading);
+    const auto full = publish();
+    draw(full, missing, exceptSecond);
+    const auto normal = labels(full);
+    draw(full, normal, all);
+
+    // At $5 the deep pass wins. A hidden correction or omission in the
+    // other source still revokes just this bucket.
+    const auto hidden = publish(CorrectNear);
+    const auto revised = labels(hidden);
+    for (uint32_t y = 0; y < normal->key.rows; ++y) {
+        const auto index = y * normal->key.columns + 1;
+        ASSERT_EQ(normal->cells[index].value, revised->cells[index].value);
+    }
+    draw(hidden, normal, exceptSecond);
+    draw(publish(OmitNear), revised, exceptSecond);
+}
+
+TEST_F(ClosedLiveLabels, PendingUploadsAndSkippedTargetsRespectEveryIntermediatePublication) {
+    const auto original = labels(versions[1]);
+    const auto pending = publish();
+    frame().uploadBudgetBytes = 2048;
+    draw(pending, original, closed);
+    ASSERT_TRUE(state().hasPending);
+    ASSERT_EQ(state().pending.version, pending->version);
+    const auto skipped = publish();
+    const auto newer = publish();
+    const auto latest = labels(newer);
+    auto page = [&](const Live &target, const Live &intermediate, const Labels &worker, const Mask &expected) {
+        frame().uploadBudgetBytes = 8192;
+        bool sawIntermediate = false;
+        for (int i = 0; i < 256 && stats().liveVersion.load() != target->version; ++i) {
+            draw(target, worker, expected);
+            ASSERT_FALSE(HasFailure());
+            ASSERT_NE(stats().liveVersion.load(), skipped->version);
+            sawIntermediate |= stats().liveVersion.load() == intermediate->version;
+        }
+        EXPECT_TRUE(sawIntermediate);
+        ASSERT_EQ(stats().liveVersion.load(), target->version);
+        draw(target, labels(target), all);
+    };
+    ASSERT_NO_FATAL_FAILURE(page(newer, pending, latest, closed));
+
+    // A newer pending correction can complete ahead of an older target.
+    // Across A -> B -> A the intermediate B actually draws before A returns.
+    const auto olderTarget = publish();
+    const auto conflict = publish(CorrectDeep);
+    frame().uploadBudgetBytes = 2048;
+    draw(conflict, latest, exceptSecond);
+    ASSERT_EQ(state().pending.version, conflict->version);
+    draw(olderTarget, latest, none);
+    ASSERT_TRUE(state().hasPending);
+    const auto again = publish();
+    ASSERT_NO_FATAL_FAILURE(page(again, conflict, labels(again), exceptSecond));
+    draw(again, latest, exceptSecond);
+
+    // With enough budget, both uploads can finish in one prepare.
+    frame().uploadBudgetBytes = 2048;
+    draw(publish(), labels(again), closed);
+    ASSERT_TRUE(state().hasPending);
+    const auto uploads = stats().liveUploads.load();
+    frame().uploadBudgetBytes = fullBudget;
+    const auto both = publish();
+    draw(both, labels(again), closed);
+    EXPECT_EQ(stats().liveUploads.load() - uploads, 2u);
+    EXPECT_EQ(stats().liveVersion.load(), both->version);
+
+    // The resident, worker and next target share a run. A separate pending
+    // upload with no proof must still veto the match.
+    const auto next = publish();
+    const auto known = labels(both);
+    frame().uploadBudgetBytes = 2048;
+    draw(publish(CarryNear), known, none);
+    ASSERT_TRUE(state().hasPending);
+    ASSERT_EQ(state().pending.version, 0u);
+    draw(next, known, none);
+}
+
+TEST_F(ClosedLiveLabels, HandoffAndRolloverRespectLiveOwnership) {
+    const auto old = labels(versions[1], true);
+    const auto next = publish();
+    draw(next, old, closed);
+    history(start + 2 * minute);
+    frame().uploadBudgetBytes = 16'384;
+    draw(next, old, {0, 0, 1, 1, 0});
+    ASSERT_GT(stats().fallbackSlots.load(), 0u);
+    frame().uploadBudgetBytes = fullBudget;
+    draw(next, old, {0, 0, 1, 1, 0});
+    ASSERT_EQ(stats().fallbackSlots.load(), 0u);
+    const auto transferred = labels(next);
+    EXPECT_EQ(transferred->liveColumns, (std::vector<bool>{false, false, true, true, true}));
+    const auto rollover = publish(Rollover);
+    draw(rollover, old, none);
+    draw(rollover, labels(rollover), all);
+}
+
+TEST_F(ClosedLiveLabels, SplitSourceHandoff) {
+    const auto old = labels(versions[1]);
+    const auto next = publish();
+    const auto tile = tiles::tileOfBucket(start / minute);
+    auto split = spans.span(minute, tile, start);
+    split.sources.at(1) = spans.build(minute, tile, kFine, start + minute);
+    ASSERT_EQ(split.sources[0]->completeEndMs, start);
+    ASSERT_EQ(split.sources[1]->completeEndMs, start + minute);
+    auto mixed = std::make_shared<SpanSet>(*spans.fake.set(minute, {split, spans.span(minute, tile + 1, start)}));
+    mixed->serial = next->serial;
+    frame().spans = mixed;
+
+    // The common cutoff still leaves the first bucket live. The fine source
+    // alone reaches it, so only the other three closed buckets can keep labels.
+    ASSERT_TRUE(labels(next)->liveColumns.at(0));
+    draw(next, old, {0, 1, 1, 1, 0});
+}
+
+TEST_F(ClosedLiveLabels, TickChangeFadeAndHoldFenceTheDrawnEvidence) {
+    frame().fadeNowForTest = std::chrono::steady_clock::time_point{};
+    frame().crossfadeMs = 150;
+    frame().tickUnits = 100;
+    const auto next = publish();
+    const auto fine = labels(next);
+    draw(next, fine, none);
+    ASSERT_TRUE(stats().crossfading.load());
+    ASSERT_EQ(state().bin, 0u);
+    const auto corrected = publish(CorrectNear);
+    draw(corrected, fine, none);
+    *frame().fadeNowForTest += std::chrono::milliseconds(250);
+    draw(corrected, fine, none);
+    ASSERT_FALSE(stats().crossfading.load());
+    draw(corrected, fine, exceptSecond);
+    draw(corrected, labels(corrected), all); // the $1 tick uses the fine pass
+
+    frame().tfMs = 5 * minute;
+    frame().spans = spans.fake.set(frame().tfMs, {});
+    frame().live.reset();
+    ASSERT_TRUE(render());
+    ASSERT_TRUE(stats().holding.load());
+    EXPECT_EQ(state().bin, 0u);
 }
 
 // The partial column (spec rule 5): the forming minute is the time-weighted

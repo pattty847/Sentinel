@@ -19,7 +19,8 @@ void addRange(std::vector<Range> &ranges, int64_t lo, int64_t hi) {
     }
     ranges.resize(n);
 }
-bool equal(const SparseColumn &a, const SparseColumn &b) {
+} // namespace
+bool sameLiveColumn(const SparseColumn &a, const SparseColumn &b) {
     if (a.bucketStartMs != b.bucketStartMs || a.observedMs != b.observedMs || a.flags != b.flags ||
         a.native.size() != b.native.size()) return false;
     for (size_t i = 0; i < a.native.size(); ++i) {
@@ -41,6 +42,7 @@ bool equal(const SparseColumn &a, const SparseColumn &b) {
     }
     return true;
 }
+namespace {
 int64_t hour(int64_t t) { return recording::floorDiv(t, kHourMs) * kHourMs; }
 bool dropCovered(LiveEdgeSnapshot &edge, const ChunkStore &store) {
     const auto before = edge.minutes.size();
@@ -63,7 +65,7 @@ LiveEdge::LiveEdge(std::string symbol, std::string source) {
     initial->source = std::move(source);
     snapshot_ = std::move(initial);
 }
-void LiveEdge::newEpoch() { fresh_ = true; }
+void LiveEdge::newEpoch() { fresh_ = true; epoch_.reset(); }
 bool LiveEdge::accept(std::shared_ptr<const ChunkFrame> frame, const ChunkStore &store) {
     if (!frame || frame->kind != ChunkKind::LiveColumn || frame->key.symbol != snapshot_->symbol ||
         frame->key.source != snapshot_->source || (!fresh_ && frame->state.revision <= snapshot_->revision)) return false;
@@ -91,9 +93,11 @@ bool LiveEdge::accept(std::shared_ptr<const ChunkFrame> frame, const ChunkStore 
         // Reuse frozen pending minutes even when another revision transports
         // them again. No inference from kPartial: a just-closed minute may be
         // the newest known provisional until the next publication.
-        if (!slot || !equal(*slot, column)) slot = std::make_shared<const SparseColumn>(column);
+        if (!slot || !sameLiveColumn(*slot, column)) slot = std::make_shared<const SparseColumn>(column);
     }
     dropCovered(*next, store);
+    if (fresh_) epoch_ = std::make_shared<LiveEpoch>();
+    next->epoch = epoch_;
     fresh_ = false;
     snapshot_ = std::move(next);
     return true;

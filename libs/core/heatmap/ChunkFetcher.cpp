@@ -584,6 +584,7 @@ void ChunkFetcher::retire(quint64 request, OptionalChunkKey key, const QString &
                      << " code=" << code << " message=" << message);
         transport_.unsubscribeLive(symbol);
         interest.subscription = 0; // ignore queued frames from the refused subscription
+        for (auto &[source, edge] : interest.edges) edge.newEpoch();
         int64_t delay = options_.retryBaseMs;
         for (unsigned n = 0; n < interest.failures && delay < options_.retryMaxMs; ++n)
             delay = std::min<int64_t>(delay * 2, options_.retryMaxMs);

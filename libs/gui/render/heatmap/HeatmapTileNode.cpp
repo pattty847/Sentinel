@@ -192,6 +192,7 @@ void HeatmapTileNode::releaseAll(bool reportLoss, bool inRhiCleanup) {
         std::scoped_lock lock(stats_->mutex);
         stats_->resident.clear();
         stats_->drawn.clear();
+        stats_->liveDraw = {};
     }
     if (reportLoss && held) {
         // The GPU copies are gone: the controller rebuilds the released images.
@@ -1425,7 +1426,12 @@ void HeatmapTileNode::prepare() {
     loadingUsed_ = 0;
     QRhiCommandBuffer *cb = commandBuffer();
     QRhiRenderTarget *rt = renderTarget();
-    if (!cb || !rt) return;
+    const auto errors = stats_->errors.load();
+    auto unavailable = [&] {
+        std::scoped_lock lock(stats_->mutex);
+        stats_->liveDraw = {};
+    };
+    if (!cb || !rt) return unavailable();
     QRhi *rhi = rt->rhi();
     retiredBinner_.reset(); // its QRhi's cleanup traversal is long over
     if (rhi != rhi_) attachRhi(rhi);
@@ -1433,17 +1439,20 @@ void HeatmapTileNode::prepare() {
     stats_->frames.fetch_add(1);
     if (!binner_) binner_ = std::make_unique<HeatmapGpuBinner>(rhi_);
     binner_->runPrecisionSelfTest(cb);
-    if (!ensurePalette(cb)) return;
+    if (!ensurePalette(cb)) return unavailable();
     if (!loadingCell_) {
         loadingCell_.reset(rhi_->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 16));
-        if (!loadingCell_->create()) return noteError(QStringLiteral("loading cell allocation failed"));
+        if (!loadingCell_->create()) {
+            noteError(QStringLiteral("loading cell allocation failed"));
+            return unavailable();
+        }
         const uint32_t cell = uint32_t(CellState::Loading) << 16;
         auto *updates = rhi_->nextResourceUpdateBatch();
         updates->uploadStaticBuffer(loadingCell_.get(), 0, 4, &cell);
         cb->resourceUpdate(updates);
         // The graphics pipeline takes its binding layout from the first loading
         // slot, so it exists before any draw needs it (FM-102).
-        if (!addLoadingSlot()) return;
+        if (!addLoadingSlot()) return unavailable();
     }
     const SpanSet *set = frame_.spans.get();
     if (reindex_ || frame_.spans != indexedSet_) reindex();
@@ -1696,6 +1705,22 @@ void HeatmapTileNode::prepare() {
         if (liveBin) now_.push_back({liveBin->id, 0, tf, true, liveBin->liveVersion});
     }
     drawPicture(now_, 1.0f, 0);
+    HeatmapTileStats::LiveDraw liveDraw;
+    if (keepDrawn && !holding && liveDrawn && liveBin && live_ && liveBin->liveSnapshot == live_ &&
+        liveBin->liveVersion == liveDrawn && live_->continuity.publication.version == liveDrawn) {
+        liveDraw.drawn = live_->continuity.publication;
+        liveDraw.bin = liveBin->id;
+        liveDraw.tickUnits = liveBin->tickUnits;
+        liveDraw.outputScale = liveBin->outputScale;
+        // updateLive can draw the resident, finish pendingLive_ or finish
+        // both the pending and the new target in its two rounds.
+        liveDraw.hasPending = bool(pendingLive_);
+        if (pendingLive_ && pendingLive_->continuity.publication.version == pendingLive_->version)
+            liveDraw.pending = pendingLive_->continuity.publication;
+        static_assert(LiveContinuity::kLimit <= tiles::kTileColumns);
+        liveDraw.firstTile = tiles::tileOfBucket(live_->continuity.first);
+        for (const auto &span : clipSpans_) liveDraw.noteSpan(span.tile, span.completeEndMs);
+    }
     const int64_t extendBucket = frame_.extendLive && !holding && extendBin // never a held picture
         ? addExtendDraw(updates, *extendBin, frame_.style.windowAt(extendBin->tick)) : -1;
     int64_t extendFrom = extendBucket >= 0 ? extendBin->liveEndMs : 0;
@@ -1781,6 +1806,9 @@ void HeatmapTileNode::prepare() {
         stats_->resident.clear();
         for (const auto &bin : bins_) stats_->resident.push_back(bin->id);
         stats_->drawnSegments.assign(segments.begin(), segments.end());
+        if (fadingLayers || missingDraws || unpinnedDraws || stats_->errors.load() != errors || place.pendingEndMs)
+            liveDraw = {};
+        stats_->liveDraw = std::move(liveDraw);
     }
     stats_->liveVersion.store(liveDrawn);
     stats_->liveStartMs.store(liveDrawn ? liveL : 0);
