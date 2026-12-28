@@ -32,6 +32,7 @@ public:
     };
 
     explicit ShortcutBinder(QWidget* parent);
+    static void showReference(QWidget* parent);
     
     void bindShortcuts(const Callbacks& callbacks, const DockWidgets& docks);
     

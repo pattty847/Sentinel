@@ -172,7 +172,9 @@ Item {
                         font.family: HeaderTokens.family; font.pixelSize: HeaderTokens.symbolPx; font.weight: Font.Medium
                         renderType: Text.NativeRendering
                         cursorDelegate: Item {}   // the caret is drawn below (accent, TOKENS.md)
-                        activeFocusOnTab: root.searchOpen
+                        // Hidden controls already leave the tab chain. Qt rejects
+                        // clearing this flag while the closing field still has focus.
+                        activeFocusOnTab: true
                         Accessible.role: Accessible.EditableText
                         Accessible.name: "Chart symbol"
                         Component.onCompleted: text = root.searchText
@@ -310,7 +312,7 @@ Item {
             enabled: root.chartAttached && !!tools.symbol
         }
         HButton { objectName: "headerLayouts"; icon: "layouts"; tip: "Save, restore or reset a workspace layout"; accessibleName: "Layouts"; forceState: root.labForce.layouts || ""; onClicked: root.layoutsRequested(this) }
-        HButton { objectName: "headerScreenshot"; icon: "camera"; tip: "Save chart screenshot"; accessibleName: "Screenshot"; enabled: root.chartAttached; forceState: root.labForce.camera || ""; onClicked: root.screenshotRequested() }
+        HButton { objectName: "headerScreenshot"; icon: "camera"; tip: "Save chart PNG and copy the image"; accessibleName: "Screenshot"; enabled: root.chartAttached; forceState: root.labForce.camera || ""; onClicked: root.screenshotRequested() }
         HButton { objectName: "headerFullscreen"; icon: "fullscreen"; tip: root.fullscreenTip; accessibleName: "Fullscreen"; checked: root.fullscreen; onClicked: root.fullscreenToggled() }
         HButton { objectName: "headerSettings"; icon: "settings"; tip: "Chart settings and appearance"; accessibleName: "Chart settings and appearance"; forceState: root.labForce.gear || ""; onClicked: root.settingsRequested(this) }
     }

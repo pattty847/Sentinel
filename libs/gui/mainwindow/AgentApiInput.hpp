@@ -20,6 +20,8 @@ public:
     ~InputDispatcher();
     ControlApply apply(QQuickView *view, const QRectF &chartRect, const InputCommand &command);
     void setDragTimeoutMs(int ms);
+    // True only during synchronous delivery, including a timed-out drag release.
+    static bool deliveringInput();
     bool dragActive() const { return !dragView_.isNull(); }
 private:
     void releaseDrag(); // timeout: the button goes up where the drag last was

@@ -114,7 +114,8 @@ private:
     void onOpenSecFilingViewer();
     void onOpenFontSettings();
     HeatmapSettingsDialog* openHeatmapSettingsDialog();
-    QString saveChartScreenshot();
+    enum class ScreenshotTarget { File, FileAndClipboard };
+    QString saveChartScreenshot(ScreenshotTarget target = ScreenshotTarget::File);
 
     const bool m_replay;
     std::unique_ptr<IGridDataSource> m_dataSource;

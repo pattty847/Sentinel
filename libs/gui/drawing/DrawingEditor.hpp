@@ -39,6 +39,10 @@ public:
     bool levelArmed() const { return armed_; }
     void disarm();
     QVariantMap state() const;
+    // Queried only on a command key. A pending press already belongs to the drawing router.
+    Q_INVOKABLE bool ownsInput() const {
+        return pointer_ || armed_ || box_.ruler.has_value() || draftActive() || box_.dragging();
+    }
     bool draftActive() const { return !box_.hidden && box_.draft.has_value(); }
     QRect panel() const { return panel_; }
     double remaining() const { return box_.draft && !box_.editing ? countdown_.fraction() : -1.; }

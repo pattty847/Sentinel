@@ -453,7 +453,7 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerHeatmapMenu", "Heatmap options: tick $5, liquidity 0.05 – 50 BTC, Electric palette, extend off"},
         {"headerFootprintMenu", "Footprint options: tick $5, numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500"},
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
-        {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart screenshot"},
+        {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart PNG and copy the image"},
         {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
         {"headerPointer", "Crosshair pointer: click for the regular arrow"},
         {"headerSymbol", "BTC-USD"}};

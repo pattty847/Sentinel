@@ -18,6 +18,18 @@ Item {
     height: visible ? strip.height + HeaderTokens.gutter : 0
 
     function returnFocus() { if (focusTarget) focusTarget.forceActiveFocus() }
+    readonly property alias intervalOpen: interval.visible
+    function beginInterval(digit) { interval.begin(digit) }
+    function cancelInterval() { if (interval.visible) returnFocus() }
+
+    IntervalEntry {
+        id: interval
+        strip: strip
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: header.height + 8
+        z: 1
+        onFinished: header.returnFocus()
+    }
 
     onModelChanged: if (model) model.setStrip(strip)
 

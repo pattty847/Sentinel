@@ -453,6 +453,7 @@ qt6_add_qml_module(sentinel_gui_lib
         qml/StockChartView.qml
         qml/header/ChartHeader.qml
         qml/header/DrawingMenuButton.qml
+        qml/header/IntervalEntry.qml
         qml/header/HButton.qml
         qml/header/HDivider.qml
         qml/header/HIcon.qml

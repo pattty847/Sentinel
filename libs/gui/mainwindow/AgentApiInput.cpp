@@ -3,6 +3,7 @@
 #include <QMouseEvent>
 #include <QQuickItem>
 #include <QThread>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QWheelEvent>
 #include "SentinelLogging.hpp"
@@ -10,6 +11,8 @@
 
 namespace AgentApi {
 namespace {
+// A synthetic header click can reach the same camera command as a human click.
+thread_local bool delivering = false;
 QRectF namedRegion(QQuickView& view, const char* name) {
     auto* root = view.rootObject() ? view.rootObject() : view.contentItem();
     auto* item = root->findChild<QQuickItem*>(QLatin1String(name));
@@ -25,7 +28,10 @@ InputDispatcher::~InputDispatcher() = default;
 
 void InputDispatcher::setDragTimeoutMs(int ms) { dragTimer_->setInterval(std::max(1, ms)); }
 
+bool InputDispatcher::deliveringInput() { return delivering; }
+
 void InputDispatcher::releaseDrag() {
+    QScopedValueRollback guard(delivering, true);
     if (QQuickView *view = dragView_.data()) {
         sLog_Warning("Agent API drag timed out on " << dragTarget_ << "; releasing at its last position");
         QMouseEvent event(QEvent::MouseButtonRelease, dragLocal_, dragLocal_, dragGlobal_, Qt::LeftButton, Qt::NoButton,
@@ -44,6 +50,7 @@ ControlApply InputDispatcher::apply(QQuickView *view, const QRectF &chart, const
     };
     if (!view || !chart.isValid()) return fail(503, "input_unavailable", "Heatmap view is unavailable");
     if (QThread::currentThread() != view->thread()) return fail(503, "input_unavailable", "Input requires the GUI thread");
+    QScopedValueRollback guard(delivering, true);
     QRectF region = chart;
     if (c.target == "priceAxis") region = {chart.right(), chart.top(), view->width() - chart.right(), chart.height()};
     else if (c.target == "timeAxis") region = namedRegion(*view, "timeAxisText");

@@ -115,6 +115,8 @@ public:
     bool searchOpen() const { return m_searchOpen; }
     // Opens the field, focused with its text selected (the quick-search command).
     Q_INVOKABLE void openSearch();
+    Q_INVOKABLE bool acceptsChartKeys() const;
+    Q_INVOKABLE void showShortcuts();
     // Enter in the field: the trimmed, upper-case text becomes the symbol and is submitted.
     Q_INVOKABLE void submitSearch(const QString &text);
     // Escape or focus leaving the field: closes it without submitting.
@@ -132,6 +134,8 @@ public:
     bool timeframeAvailable(int64_t ms) const;
     static QString timeframeLabel(int64_t ms);
     Q_INVOKABLE void selectTimeframe(qreal ms);
+    // Empty on success, including reselecting the current interval.
+    Q_INVOKABLE QString submitTimeframe(const QString &entry);
 
     // ---- layers and mode
     bool candles() const { return m_mode.candles; }
@@ -388,6 +392,7 @@ private:
     QAction *m_layoutsAction = nullptr;
     QAction *m_quickSearchAction = nullptr;
     QAction *m_screenshotAction = nullptr;
+    QAction *m_shortcutsAction = nullptr;
     QAction *m_fullscreenAction = nullptr;
     QAction *m_rangeMenuAction = nullptr;
     QWidgetAction *m_rangeRow = nullptr;
