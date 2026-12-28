@@ -11,6 +11,11 @@ Sentinel uses two YAML configs: server (authoritative for data and trading) and 
 
 Copy the defaults to the override names to customize; override values take precedence.
 
+`sentinel-server` starts normally with no arguments. Add `--require-recording` to require
+recording in the configured directory (exit 75 if unavailable). With or without that flag,
+`-h` or `--help` prints usage to stdout and exits 0. Any unsupported argument, even alongside
+help, prints usage to stderr and exits 2. Both paths exit before logging or loading config.
+
 `server.bind_address` is a string that selects the stream listener's numeric IPv4 or IPv6
 address (default `"127.0.0.1"`, port 8080). The existing flat server config uses the equivalent
 top-level `bind_address` key; a wrapped config places it under `server:`. An invalid address
