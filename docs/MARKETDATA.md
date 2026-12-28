@@ -280,12 +280,15 @@ includes that step, and `lowRow` is on that tick. Composition accepts ticks rela
 by powers of two at the coarsest constituent step, or coarser when needed; scales
 must still match. See [FLOW_CHUNKS.md](FLOW_CHUNKS.md#row-step).
 Revision is **only envelope metadata**, never part of FLB1 content. A forming
-update and close republish can share a live revision. Coverage begins when the server
-receives its first live trade; a bar is complete only if that trade was at or
-before the bucket start and no trade in the bucket was lost or rejected. An
-observed empty minute, including the current forming minute before its first
-trade, is covered. A minute neither retained live nor decoded from a sealed
-hour has `coverage: "building"` when the session owns its bucket.
+update and close republish can share a live revision. The client preserves
+an explicit `closed: false` as a forming record independently of completeness.
+Messages without `closed` remain usable for history and cannot authorize a
+preview. Coverage begins when the server receives its first live trade. A bar
+is complete only if that trade was at or before the bucket start and no trade
+in the bucket was lost or rejected. An observed empty minute, including the
+current forming minute before its first trade, is covered. A minute neither
+retained live nor decoded from a sealed hour has `coverage: "building"` when
+the session owns its bucket.
 Every accepted late trade behind the published close watermark increments the revision; multiple
 late trades can coalesce into one publication with a correspondingly larger revision.
 A jump in accepted Coinbase trade IDs remains provisional for ten seconds of receive time.
@@ -537,12 +540,23 @@ cannot return if its chunk is subsequently fenced. Otherwise a retained live buc
 a missing bucket is `building`, and explicit chunk coverage marks a proven absent slot `unrecorded`.
 The oldest sealed key is not proof of the oldest recording during newest-first recovery. Live buckets ending at or before `live_from_ms` are discarded.
 
-The GUI first establishes the instrument's chunk availability, then subscribes live. Each subscribe drops
-that selection's live buckets and rebuilds them from replay; the FIFO-decoded `flow_live_ready` ends replay.
-Higher live revision wins, with completeness winning ties. Refused subscriptions retry after 100 ms, doubling
-to 5 s; successful replay resets the backoff. A dropped live frame restarts replay rather than querying the
-minute-and-higher FHE1 endpoint. Subscription IDs and selection generations fence stale replies/publications.
-1 s subscriptions are supplemented by bounded FHE1 history pages from server RAM/journal replay; sub-second chart selections request 1 s flow.
+For minute and higher intervals the GUI establishes the instrument's chunk
+availability before subscribing live. Each subscription drops that selection's
+live buckets and rebuilds them from replay. The client decodes `flow_live_ready`
+after all preceding bars to mark the end of replay. Refused subscriptions retry
+after 100 ms, doubling to 5 s. Successful replay
+resets the backoff. A dropped live frame restarts replay. Subscription IDs and
+selection generations fence stale replies and publications. One-second
+subscriptions use bounded FHE1 pages from server RAM or journal replay.
+Sub-second chart selections request one-second flow.
+
+Within a source, higher revisions win. At equal revision, an explicit live
+open or close takes priority over an unflagged RAM history record, a close
+wins over an open, and completeness breaks remaining ties. Equally ranked
+updates replace cumulative totals. FHE1 bars lack a closure flag, so a newer
+RAM correction to a known open bucket updates its totals without closing it.
+A rejected bar cannot change its bucket's coverage. A stored bar still takes
+precedence over a live bar.
 
 ## Heatmap history transport
 
@@ -830,6 +844,13 @@ A zero-delay GUI timer coalesces changes; at most one composition is outstanding
 publication. `FlowChunkView` composes on `flow-chunks`, using `flow.rows` for footprint and `flow.summary` for
 CVD/footer. The GUI's `FlowSeriesBuffer` retains the drawn range plus one screen of margin per side (at most 8,194 buckets), not historical
 pages or its own padding cache. The fetcher's padded immutable bodies survive pans and symbol/timeframe switches.
+
+For minute and higher intervals, anchored VWAP adds one unpadded
+`flow.summary` interest while drawings need it.
+If the ordinary summary misses part of that range, the worker composes a bounded
+study view from the same chunk cache and live owner, also capped at 8,194 buckets.
+The study never expands `flow.rows` or changes the CVD prefix. One-second charts
+use the existing FHE1 replay, subject to its shared size and retention limits.
 
 `cvdHistoryAnchor` is the day, week or market profile session open (in the chart zone) for the earliest visible bucket;
 visible-reset mode supplies no earlier anchor. A separate summary want covers anchor-to-view without padding. Composition caches and extends a running scalar prefix, invalidated by cache changes or relevant live changes, and folds

@@ -90,13 +90,18 @@ struct Mesh {
                      peak ? 0xf5faff : ink,peak ? 235 : 145);
             }
             color=ink;
-            if (data->curve.size()==1) {
+            if (data->pointCount()==1) {
                 const auto p=projectDrawing(m,data->curve.front());
                 if (area.contains(p)) disc(p,3);
             }
+            // Keep the segment straddling the left edge. Dashed paths still
+            // need their full length from the anchor to preserve the phase.
+            const auto& curve=data->curve;
+            const auto first=d.dashed ? curve.begin() : std::lower_bound(curve.begin(),curve.end(),
+                m.screenXToTime(area.left()),[](QPointF p,double t){ return p.x()<t; });
             double phase=0;
-            for (size_t i=1;i<data->curve.size();++i)
-                phase=line(projectDrawing(m,data->curve[i-1]),projectDrawing(m,data->curve[i]),d.dashed,phase);
+            for (size_t i=std::max<size_t>(1,size_t(first-curve.begin()));i<data->pointCount();++i)
+                phase=line(projectDrawing(m,data->point(i-1)),projectDrawing(m,data->point(i)),d.dashed,phase);
         }
         color=ink;
         auto guide=[&](double t) {

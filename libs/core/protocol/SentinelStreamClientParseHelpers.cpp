@@ -240,6 +240,10 @@ SentinelStreamClient::FlowBatch parseFlowLive(const nlohmann::json& msg) {
     requireFlow(bool(bytes), "invalid flow base64");
     auto record = flowRecord(msg, {reinterpret_cast<const uint8_t*>(bytes.decoded.constData()),
                                   size_t(bytes.decoded.size())}, out.timeframeMs);
+    // Only an explicit open envelope authorizes a preview. Older payloads
+    // without this optional flag retain their historical-only behavior.
+    record.historyOnly = !msg.contains("closed");
+    record.forming = !record.historyOnly && !msg.at("closed").get<bool>();
     const double tickUnits = record.bar.nativeTick * record.bar.priceScale;
     requireFlow(std::isfinite(tickUnits) && tickUnits >= 1 && tickUnits < double(INT64_MAX), "invalid flow grid");
     requireFlow(flowUnsigned(msg, "price_scale", INT64_MAX) == uint64_t(record.bar.priceScale) &&

@@ -598,6 +598,12 @@ target_link_libraries(test_RenderPerformance PRIVATE sentinel_gui_lib GTest::gte
 add_test(NAME RenderPerformanceTests COMMAND test_RenderPerformance)
 set_tests_properties(RenderPerformanceTests PROPERTIES LABELS "render;fast")
 
+add_executable(test_AnchoredVwap test_AnchoredVwap.cpp)
+target_include_directories(test_AnchoredVwap PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_AnchoredVwap PRIVATE sentinel_gui_lib GTest::gtest_main Qt6::Test)
+add_test(NAME AnchoredVwapTests COMMAND test_AnchoredVwap)
+set_tests_properties(AnchoredVwapTests PROPERTIES LABELS "render" TIMEOUT 60)
+
 add_executable(test_FlowSeriesBuffer test_FlowSeriesBuffer.cpp)
 target_include_directories(test_FlowSeriesBuffer PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_FlowSeriesBuffer PRIVATE sentinel_gui_lib GTest::gtest_main Qt6::Core)

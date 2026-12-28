@@ -250,28 +250,49 @@ its nearest high, low, open or close within ten logical pixels qualify. A miss o
 collapse keeps the unsnapped geometry and leaves the magnet enabled. Whole-mark
 moves and market updates never trigger a snap. Changing tools turns the magnet off.
 
-Anchored VWAP and fixed profiles use the flow already composed for this chart.
-`DrawingStudyFeed` binds the shared source on the GUI thread. It coalesces notifications
-and checks for cleared buffers and changed time boundaries every 100 ms while studies
-exist. It never fetches data. Only anchors and style enter history. A separate display
-cache keyed by drawing ID holds the curve or histogram, and the picker reports the
-effective interval and any coverage problem. Switching symbols, timeframes or sources
-withdraws old results. Vertical time guides remain selectable without data.
+Anchored VWAP and fixed profiles use the chart's flow stream. `DrawingStudyFeed`
+coalesces notifications on the GUI thread and checks for cleared buffers and changed
+time boundaries every 100 ms while studies exist. Only anchors and style enter
+history. A display cache keyed by drawing ID holds the curve or histogram. The picker
+reports the effective interval and any coverage problem. Switching symbols,
+timeframes or sources withdraws old results. Vertical guides remain selectable
+without data.
 
-The interval is at least one second. VWAP starts with the bucket containing the anchor
-and ends at the last closed bucket at the visible right edge, capped by the frame clock.
-It accumulates quote and base volumes normalized by each bar’s scales and divides the
-totals at each bucket midpoint. Complete empty buckets carry an existing value. Missing
-offscreen history, partial bars and unknown coverage invalidate the result. A profile
-includes both endpoint buckets, requires closed buckets with complete footprint rows
-and counts bid plus ask volume across all prices. Compatible price rows group into at
-most 128 contiguous bands. The highlighted point of control (POC) is the centre of the
-highest-volume band, with the lower band winning a tie.
+The interval is at least one second. For minute and higher intervals, all VWAP
+drawings share a bounded summary request from the earliest eligible anchor
+bucket through the right edge. It uses the chart's chunk cache and live stream.
+Footprint rows and the CVD reset keep their own ranges. One-second flow shares
+its bounded replay window across these studies.
+
+VWAP starts at the bucket containing the anchor. Each point divides cumulative
+quote volume by cumulative base volume after normalizing each bar by its own
+scales. Points sit at bucket centers. A covered closed neighbor can complete a
+clipped segment without changing the displayed value. A missing neighbor leaves
+the visible curve alone.
+
+The current bucket can be the first point. It needs an explicitly open live
+record with complete coverage and positive traded base volume. Each update
+replaces that bucket's cumulative totals. Several buckets can await a close
+together because the server's receive watermark trails the frame clock. The
+curve includes those trades and stays provisional until their closes arrive.
+An earlier correction changes every later point. Advancing the frame clock
+alone cannot close a live record.
+
+A complete, empty closed bucket can carry an existing value. A missing, empty
+or incomplete current update leaves the line at the preceding valid point.
+A gap, partial bar or unconfirmed empty bucket in the required history from
+the anchor invalidates the curve. Candle prices never substitute for flow volumes.
+
+A profile includes both endpoint buckets, requires closed buckets with complete
+footprint rows and counts bid plus ask volume across all prices. Compatible
+price rows group into at most 128 contiguous bands. The highlighted point of
+control (POC) is the centre of the highest-volume band, with the lower band
+winning a tie.
 
 One study can span up to 8,194 flow buckets. A GUI publication processes at most
-16,388 buckets and 65,536 profile rows across all studies in drawing order. Larger
-requests show a limit message. There is no independent history, forming bucket or
-estimated candle-based fallback.
+16,388 buckets and 65,536 profile rows across all studies in drawing order.
+Required history takes priority over an optional neighbor or live point at the
+cap. Larger requests show a limit message.
 
 The foreground `DrawingLayer` reads the mailbox only during scene synchronization while
 the GUI is blocked. It projects through the same frame mapping as candles and reuses a

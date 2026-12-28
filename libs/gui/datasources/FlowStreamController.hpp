@@ -26,6 +26,17 @@ public:
     void unsubscribe(const QString& symbol);
     void setFlowViewport(const QString& symbol, int64_t timeframeMs, int64_t from, int64_t to,
                          int64_t anchor = -1, bool rows = false);
+    // [from,to) is already bucket aligned. An empty range releases the
+    // drawing's interest without changing the chart or CVD viewport.
+    void setVwapWindow(const QString& symbol, int64_t timeframeMs, int64_t from, int64_t to);
+    const FlowSeriesBuffer* vwapBuffer() const {
+        // A retry allocates its new subscription before the worker has
+        // reset and republished the minute summary. Never expose old live
+        // values during that interval. The second buffer resets synchronously.
+        if (m_flowWork && (!m_flowSubscription ||
+            (m_flowTimeframeMs != 1000 && m_vwapSubscription != m_flowSubscription))) return nullptr;
+        return m_vwapBuffer.symbol().isEmpty() ? &flowBuffer(true) : &m_vwapBuffer;
+    }
     void onDisconnected();
     void onServerConfigReceived();
     void onFlowBarsReceived(SentinelStreamClient::FlowBatchPtr batch);
@@ -56,7 +67,9 @@ private:
     QTimer m_flowSecondsTimer;
     void startFlowLive();
     void refreshFlowView();
-    FlowSeriesBuffer m_flowBuffer, m_flowSummary;
+    FlowSeriesBuffer m_flowBuffer, m_flowSummary, m_vwapBuffer;
+    std::pair<int64_t, int64_t> m_vwapWindow{};
+    quint64 m_vwapSubscription = 0;
     FlowTimingProbe m_flowProbe;
     QTimer m_flowTimer, m_flowViewTimer;
     QElapsedTimer m_flowClock;

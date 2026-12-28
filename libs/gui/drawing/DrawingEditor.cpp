@@ -34,9 +34,9 @@ QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize siz
         if (d.tool==DrawingTool::Profile) guide(d.z.x());
     }
     if (study && !study->curve.empty()) {
-        if (study->curve.size()==1) path.addEllipse(projectDrawing(camera,study->curve.front()),3,3);
+        if (study->pointCount()==1) path.addEllipse(projectDrawing(camera,study->curve.front()),3,3);
         path.moveTo(projectDrawing(camera,study->curve.front()));
-        for (const auto& p:study->curve) path.lineTo(projectDrawing(camera,p));
+        for (size_t i=1;i<study->pointCount();++i) path.lineTo(projectDrawing(camera,study->point(i)));
     }
     QPainterPath histogram;
     if (study) for (const auto& r:study->bins)

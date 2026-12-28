@@ -99,8 +99,8 @@ void FlowChunkView::live(FlowViewBar incoming, Status status) {
     const auto held = live_.find(start);
     if (held != live_.end() && held->second.value) {
         const auto& old = *held->second.value;
-        if (incoming.revision < old.revision ||
-            (incoming.revision == old.revision && old.complete && !incoming.complete)) return;
+        if (olderFlowUpdate(incoming, old, incoming.historyOnly)) return;
+        if (incoming.historyOnly) incoming.forming = old.forming;
     }
     if (start < prefix_.through) prefix_ = {};
     live_[start] = {status, std::move(incoming)};

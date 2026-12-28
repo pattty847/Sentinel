@@ -8,23 +8,41 @@ void FlowSeriesBuffer::apply(const Batch& batch, int64_t, int64_t from, int64_t 
     if (!m_symbol.isEmpty() && batch.symbol != m_symbol) clear();
     m_symbol = batch.symbol;
     auto& s = m_series[batch.timeframeMs];
+    // Live delivers one envelope. FHE1 delivers ordered bars and ranges,
+    // including ranges with no trade. Consume each bar and its own coverage
+    // together so a rejected replay cannot damage the winning live update.
+    const auto cover = [&](Range range) {
+        range.fromMs = std::max(range.fromMs, from); range.toMs = std::min(range.toMs, to);
+        if (range.fromMs < range.toMs) s.coverage[range.fromMs] = range;
+    };
+    auto range = batch.ranges.begin();
     for (const auto& in : batch.bars) {
-        if (in.bar.startMs < from || in.bar.startMs >= to) continue;
-        const auto held = s.bars.find(in.bar.startMs);
+        const auto time = in.bar.startMs;
+        while (range != batch.ranges.end() && range->fromMs < time) cover(*range++);
+        const auto* evidence = range != batch.ranges.end() && range->fromMs == time ? &*range++ : nullptr;
+        if (time < from || time >= to) {
+            if (evidence) cover(*evidence);
+            continue;
+        }
+        const bool historyOnly = in.historyOnly || (batch.secondHistory && in.source == Source::Live);
+        const auto held = s.bars.find(time);
+        bool forming = in.forming;
         if (held != s.bars.end()) {
             const auto& old = held->second;
             if (old.source == Source::Store && in.source == Source::Live) continue;
-            if (old.source == in.source && (in.revision < old.revision ||
-                (in.revision == old.revision && old.complete && !in.complete))) continue;
+            if (old.source == in.source && sentinel::flow::olderFlowUpdate(in, old, historyOnly)) continue;
+            // A newer RAM correction can change the totals, but FHE1 carries
+            // no closed flag. Keep a known pending close pending.
+            if (historyOnly) forming = old.forming;
         }
-        s.bars[in.bar.startMs] = in;
-        s.coverage[in.bar.startMs] = {in.bar.startMs, in.bar.startMs + batch.timeframeMs,
-                                    in.complete ? Status::Complete : Status::Live};
+        auto& record = s.bars[time];
+        record = in;
+        record.historyOnly = historyOnly;
+        record.forming = forming;
+        if (evidence) cover(*evidence);
+        else s.coverage[time] = {time, time + batch.timeframeMs, in.complete ? Status::Complete : Status::Live};
     }
-    for (auto range : batch.ranges) {
-        range.fromMs = std::max(range.fromMs, from); range.toMs = std::min(range.toMs, to);
-        if (range.fromMs < range.toMs) s.coverage[range.fromMs] = range;
-    }
+    for (; range != batch.ranges.end(); ++range) cover(*range);
     while (s.bars.size() > kMaxBuckets) s.bars.erase(s.bars.begin());
     while (s.coverage.size() > kMaxBuckets) s.coverage.erase(s.coverage.begin());
 }
@@ -85,11 +103,19 @@ void FlowSeriesBuffer::replace(const QString& symbol, int64_t tf, sentinel::flow
         using S = sentinel::flow::chunks::Status;
         const auto status = bucket.status == S::Complete ? Status::Complete :
             bucket.status == S::Partial ? Status::Partial : bucket.status == S::Unrecorded ? Status::Unrecorded : Status::Building;
-        s.coverage[time] = {time, time + tf, status};
-        s.coverage[time].sealed = bucket.sealed;
+        auto& range = s.coverage.emplace_hint(s.coverage.end(), time, Range{time, time + tf, status})->second;
+        range.sealed = bucket.sealed;
         if (bucket.value && bucket.value->bar.count) {
             auto& v = *bucket.value;
-            s.bars[time] = {std::move(v.bar), v.revision, v.complete, v.sealed ? Source::Store : Source::Live};
+            s.bars.emplace_hint(s.bars.end(), time, Record{std::move(v.bar), v.revision, v.complete,
+                                v.sealed ? Source::Store : Source::Live, v.forming, v.historyOnly});
+        } else if (bucket.value && status == Status::Complete) {
+            const auto& v = *bucket.value;
+            // An open, withdrawn or contradictory zero-count record cannot prove quiet.
+            if (!v.complete || v.bar.startMs != time || v.bar.timeframeMs != tf || v.bar.priceScale <= 0 ||
+                v.bar.baseScale <= 0 || v.bar.quoteScale <= 0 || v.bar.baseVolume || v.bar.quoteVolume)
+                range.status = Status::Partial;
+            else if (v.forming || v.historyOnly) range.status = Status::Live;
         }
     }
 }

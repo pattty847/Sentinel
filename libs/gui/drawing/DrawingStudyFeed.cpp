@@ -1,7 +1,7 @@
 #include "drawing/DrawingStudyFeed.hpp"
 #include "drawing/DrawingStudies.hpp"
 #include "chart/core/ChartViewController.hpp"
-#include "datasources/IGridDataSource.hpp"
+#include "datasources/RemoteGridDataSource.hpp"
 
 namespace chart {
 DrawingStudyFeed::DrawingStudyFeed(QObject* parent,DrawingMailbox& box,ChartViewController& view,
@@ -21,17 +21,26 @@ void DrawingStudyFeed::invalidate() {
     changed_();
 }
 
+DrawingStudyFeed::~DrawingStudyFeed() { releaseWindow(); }
+
+void DrawingStudyFeed::releaseWindow() {
+    if (!demandTf_) return;
+    if (auto* source=qobject_cast<RemoteGridDataSource*>(source_.data()))
+        source->setVwapWindow(demandSymbol_,demandTf_,0,0);
+    demandTf_=0;
+}
+
 void DrawingStudyFeed::resetScope() {
-    summary_.clear();
+    releaseWindow();
     detail_.clear();
     invalidate();
 }
 
 void DrawingStudyFeed::bind(IGridDataSource& source) {
+    releaseWindow();
     if (source_) disconnect(source_,nullptr,this,nullptr);
     const auto generation=++generation_;
     source_=&source;
-    summary_.bind(source,true);
     detail_.bind(source);
     resetScope();
     connect(&source,&QObject::destroyed,this,[this,generation]{
@@ -46,9 +55,8 @@ void DrawingStudyFeed::bind(IGridDataSource& source) {
         // Remote replacement notifications have no payload. Access resolves their
         // new buffers on the next coalesced poll. Synthetic batches merge locally.
         if (batch->bars.empty() && batch->ranges.empty() && !batch->replayReady) {
-            summary_.clear(); detail_.clear();
+            detail_.clear();
         } else {
-            summary_.receive(*batch);
             detail_.receive(*batch);
         }
         dirty_=true;
@@ -69,6 +77,30 @@ void DrawingStudyFeed::reconcile() {
     poll();
 }
 
+const FlowSeriesBuffer::Series* DrawingStudyFeed::summary(const QString& symbol,int64_t tf,VwapWindow window) {
+    auto* remote=qobject_cast<RemoteGridDataSource*>(source_.data());
+    if (!remote) return detail_.series(symbol,tf);
+    if (!window.to) { releaseWindow(); return nullptr; }
+    auto from=window.to;
+    const auto limit=int64_t(FlowSeriesBuffer::kMaxBuckets)*tf;
+    auto include=[&](const Drawing& d) {
+        if (d.tool!=DrawingTool::Vwap || !(d.a.x()>=0 && d.a.x()<window.to)) return;
+        const auto start=int64_t(d.a.x())/tf*tf;
+        if (start==window.through && !window.preview) return;
+        if (window.through-start<=limit) from=std::min(from,start);
+    };
+    for (const auto& d:*box_.active)
+        if (!box_.draft || d.id!=box_.draft->id) include(d);
+    if (box_.draft && !box_.dragging()) include(*box_.draft);
+    if (from<window.to) {
+        demandSymbol_=symbol;
+        demandTf_=tf;
+        remote->setVwapWindow(symbol,tf,from,from+std::min(limit,window.to-from));
+    } else releaseWindow();
+    const auto* buffer=remote->vwapBuffer();
+    return buffer && buffer->symbol()==symbol ? buffer->series(tf) : nullptr;
+}
+
 void DrawingStudyFeed::poll() {
     const auto& session=view_.session();
     const auto book=box_.symbols.find(session.symbol);
@@ -76,25 +108,26 @@ void DrawingStudyFeed::poll() {
     if (!source_ || source_->connectionState()==false || !m.valid || view_.flags().reseedPrice ||
         book==box_.symbols.end() || &book->second!=box_.book ||
         m.appendMs!=session.timeframeMs || box_.now<=0 || !std::isfinite(m.viewEndMs) || m.viewEndMs<=0) {
+        releaseWindow();
         invalidate();
         return;
     }
     const auto tf=std::max<int64_t>(1000,session.timeframeMs);
     const auto closed=box_.now/tf;
-    const auto right=int64_t(std::min(m.viewEndMs,double(box_.now)))/tf;
-    const auto* summary=summary_.series(session.symbol,tf);
+    const auto window=vwapWindow(m.viewEndMs,box_.now,tf);
+    const auto* vwap=summary(session.symbol,tf,window);
     const auto* detail=detail_.series(session.symbol,tf);
     // Disconnects and retention may clear a buffer without publishing a batch.
     auto size=[](const auto* s){return s ? s->bars.size()+s->coverage.size() : 0;};
-    const size_t total=size(summary)+size(detail);
-    if (!dirty_ && lastClosed_==closed && lastRight_==right && total==sourceSize_) return;
+    const size_t total=size(vwap)+size(detail);
+    if (!dirty_ && lastClosed_==closed && lastWindow_==window && total==sourceSize_) return;
     dirty_=false;
-    lastClosed_=closed; lastRight_=right; sourceSize_=total;
+    lastClosed_=closed; lastWindow_=window; sourceSize_=total;
     StudyBudget budget;
     std::map<uint64_t,StudyResult> next;
     auto add=[&](const Drawing& d) {
         if (!isStudy(d.tool)) return;
-        const auto* series=d.tool==DrawingTool::Vwap ? summary : detail;
+        const auto* series=d.tool==DrawingTool::Vwap ? vwap : detail;
         next.emplace(d.id,calculateStudy(d,series,tf,m.viewEndMs,box_.now,budget));
     };
     // Preserve budget order when an existing study is selected for editing.

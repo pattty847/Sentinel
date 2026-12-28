@@ -27,6 +27,10 @@ public:
     const FlowSeriesBuffer& flowBuffer(bool summary = false) const {
         return m_flow.flowBuffer(summary);
     }
+    void setVwapWindow(const QString& symbol, int64_t tf, int64_t from, int64_t to) {
+        m_flow.setVwapWindow(symbol, tf, from, to);
+    }
+    const FlowSeriesBuffer* vwapBuffer() const { return m_flow.vwapBuffer(); }
     ProfileStreamController& profiles() { return m_profiles; }
     void setCandleHistoryViewport(const QString& symbol, int64_t timeframeMs,
                                  qint64 startMs, qint64 endMs) override;

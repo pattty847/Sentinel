@@ -6,6 +6,7 @@
 namespace chart {
 namespace {
 using Series=FlowSeriesBuffer::Series;
+using Record=FlowSeriesBuffer::Record;
 using Status=SentinelStreamClient::FlowStatus;
 using Bar=sentinel::flow::FlowBar;
 
@@ -76,6 +77,64 @@ struct ProfileRows {
         out.message="POC "+QString::number(out.bins[out.poc].center().y(),'g',10);
     }
 };
+
+bool validBucket(const Bar& b,int64_t t,int64_t tf) {
+    return b.startMs==t && b.timeframeMs==tf && b.priceScale>0 && b.baseScale>0 && b.quoteScale>0;
+}
+
+bool quiet(const Series& s,int64_t t,int64_t tf,const Record* r) {
+    // Both summary composition and second history publish an exact range
+    // for an observed empty bucket. A missing record in a broad run is not proof.
+    if (r && (!r->complete || r->forming || r->historyOnly || !validBucket(r->bar,t,tf) ||
+              r->bar.count || r->bar.baseVolume || r->bar.quoteVolume)) return false;
+    const auto it=s.coverage.find(t);
+    return it!=s.coverage.end() && it->second.fromMs==t && it->second.toMs==t+tf;
+}
+
+bool validTotals(const Bar& b,int64_t t,int64_t tf) {
+    return validBucket(b,t,tf) && b.baseVolume>0 && b.quoteVolume>=0 && b.count;
+}
+
+struct VwapTotals {
+    double base=0,quote=0;
+    void add(const Bar& b) {
+        base+=double(b.baseVolume)/b.baseScale;
+        quote+=double(b.quoteVolume)/b.quoteScale;
+    }
+    QPointF point(int64_t t,int64_t tf) const { return {t+tf*.5,quote/base}; }
+};
+
+// Bracketing history is optional. It cannot invalidate the visible range.
+// A forming bar is a cumulative replacement, never a delta or a quiet bar.
+void extendVwap(StudyResult& out,const Series& s,VwapWindow window,VwapTotals totals) {
+    const auto t=window.through, tf=out.timeframe;
+    if (!covered(s,t,tf)) return;
+    const auto it=s.bars.find(t);
+    const auto* r=it==s.bars.end() ? nullptr : &it->second;
+    if (!r || !r->bar.count) {
+        if (window.preview || !quiet(s,t,tf,r)) return;
+    } else {
+        if (!r->complete || !validTotals(r->bar,t,tf) || r->forming!=window.preview) return;
+        if (window.preview && (r->historyOnly || r->source!=SentinelStreamClient::FlowSource::Live)) return;
+        totals.add(r->bar);
+    }
+    if (window.preview) {
+        out.provisional=true;
+        out.curve.push_back(totals.point(t,tf));
+    } else if (!out.curve.empty()) out.bracket=totals.point(t,tf);
+}
+}
+
+VwapWindow vwapWindow(double right,int64_t now,int64_t tf) {
+    if (tf<1000 || tf>86400000 || now<=0 || now>INT64_MAX-2*tf ||
+        !std::isfinite(right) || right<=0) return {};
+    const auto closed=now/tf*tf;
+    auto through=int64_t(std::min(right,double(now)))/tf*tf;
+    // Midpoints are in a half-open viewport. Keep one closed neighbor for
+    // interpolation when the camera ends between successive centers.
+    if (through<closed && through+tf*.5<right) through+=tf;
+    const bool preview=right>closed;
+    return {through,through+((through<closed || preview) ? tf : 0),preview};
 }
 
 StudyResult calculateStudy(const Drawing& d,const Series* s,int64_t tf,double right,int64_t now,StudyBudget& budget) {
@@ -88,41 +147,62 @@ StudyResult calculateStudy(const Drawing& d,const Series* s,int64_t tf,double ri
     };
     const bool profile=d.tool==DrawingTool::Profile;
     const double a=d.a.x(), z=profile ? d.z.x() : a;
-    if (tf<1000 || tf>86400000 || now<=0 || !std::isfinite(right) || right<=0 ||
-        !(a>=0 && z>=0 && a<now && z<now)) return fail("Invalid or future anchor");
-    const auto from=int64_t(std::min(a,z))/tf*tf;
+    if (tf<1000 || tf>86400000 || now<=0 || now>INT64_MAX-2*tf || !std::isfinite(right) || right<=0)
+        return fail("Invalid or future anchor");
     const auto closed=now/tf*tf;
+    // A click on the center of the current candle can be ahead of the
+    // frame clock. A later bucket can never be an eligible live anchor.
+    const auto cutoff=profile ? now : closed+tf;
+    if (!(a>=0 && z>=0 && a<cutoff && z<cutoff)) return fail("Invalid or future anchor");
+    const auto from=int64_t(std::min(a,z))/tf*tf;
     if (profile && std::max(a,z)>=closed) return fail("Range includes open bucket");
-    const auto end=profile ? int64_t(std::max(a,z))/tf*tf+tf : int64_t(std::min(right,double(now)))/tf*tf;
+    const auto window=vwapWindow(right,now,tf);
+    const auto end=profile ? int64_t(std::max(a,z))/tf*tf+tf : window.through;
     out.through=end;
-    if (end<=from) return fail("No closed buckets");
+    if (end<from || (end==from && !window.preview)) return fail("No visible buckets");
     const auto count=size_t((end-from)/tf);
     if (count>FlowSeriesBuffer::kMaxBuckets) return fail("Range exceeds study limit");
-    if (count>budget.buckets) return fail("Chart study budget reached");
+    if (!budget.buckets || count>budget.buckets) return fail("Chart study budget reached");
     if (!s || s->coverage.empty()) return fail(profile ? "Footprint rows needed" : "Flow unavailable");
     budget.buckets-=count;
-    double base=0,quote=0;
+    const bool extend=!profile && window.to>end && count<FlowSeriesBuffer::kMaxBuckets && budget.buckets;
+    if (!profile) out.curve.reserve(count+size_t(extend && window.preview));
+    VwapTotals totals;
+    bool waitingForClose=false;
     ProfileRows rows;
     for (auto t=from;t<end;t+=tf) {
         if (!covered(*s,t,tf)) return fail("Incomplete flow coverage");
         const auto it=s->bars.find(t);
-        if (it!=s->bars.end()) {
-            const auto& b=it->second.bar;
-            if (!it->second.complete || b.startMs!=t || b.timeframeMs!=tf || b.priceScale<=0 ||
-                b.baseScale<=0 || b.quoteScale<=0 || b.baseVolume<=0 || b.quoteVolume<0 || !b.count)
-                return fail("Invalid or partial bar");
-            if (profile) {
-                const auto error=rows.add(b,budget);
-                if (!error.isEmpty()) return fail(error);
-            } else {
-                base+=double(b.baseVolume)/b.baseScale;
-                quote+=double(b.quoteVolume)/b.quoteScale;
+        const auto* r=it==s->bars.end() ? nullptr : &it->second;
+        if (!r || (!profile && !r->bar.count)) {
+            if (!profile && !quiet(*s,t,tf,r)) return fail("Incomplete flow coverage");
+        } else {
+            if (!r->complete || !validTotals(r->bar,t,tf)) return fail("Invalid or partial bar");
+            if (r->forming) {
+                // The receive watermark trails the frame clock. Several seconds
+                // can await a close together. Every later point depends on them.
+                if (profile || r->source!=SentinelStreamClient::FlowSource::Live)
+                    return fail("Invalid or partial bar");
+                waitingForClose=true;
             }
+            if (profile) {
+                const auto error=rows.add(r->bar,budget);
+                if (!error.isEmpty()) return fail(error);
+            } else totals.add(r->bar);
         }
-        if (base>0) out.curve.emplace_back(t+tf*.5,quote/base);
+        if (totals.base>0) out.curve.push_back(totals.point(t,tf));
+    }
+    out.provisional=waitingForClose;
+    if (extend) {
+        --budget.buckets;
+        extendVwap(out,*s,window,totals);
     }
     if (profile && !rows.levels.empty()) rows.finish(out,from,end);
-    else if (!out.curve.empty()) out.message="VWAP "+QString::number(out.curve.back().y(),'g',10);
+    else if (!out.curve.empty()) {
+        out.message="VWAP "+QString::number(out.curve.back().y(),'g',10);
+        if (waitingForClose) out.message+=" (live, waiting for close)";
+        else if (out.provisional) out.message+=" (live)";
+    } else if (!profile && window.preview && !count) return fail("Waiting for complete live flow");
     else return fail("No traded volume");
     return out;
 }

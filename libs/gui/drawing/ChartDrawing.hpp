@@ -56,10 +56,25 @@ struct DrawingHandles {
 DrawingHandles drawingHandles(const Drawing&, const TimeAxisMapping&);
 bool drawingHit(const Drawing&, const TimeAxisMapping&, QPointF);
 
+// The first bucket after the visible closed midpoints and the optional
+// extra bucket needed to clip a segment or draw a live preview.
+struct VwapWindow {
+    int64_t through=0, to=0;
+    bool preview=false;
+    bool operator==(const VwapWindow&) const = default;
+};
+VwapWindow vwapWindow(double right,int64_t now,int64_t tf);
+
 struct StudyResult {
     QString message;
     int64_t timeframe=0, through=0;
     std::vector<QPointF> curve;
+    // A fully covered offscreen neighbor is for clipping only. The readout
+    // and analytical curve still end at the last visible value.
+    std::optional<QPointF> bracket;
+    bool provisional=false;
+    size_t pointCount() const { return curve.size()+size_t(bracket.has_value()); }
+    const QPointF& point(size_t i) const { return i<curve.size() ? curve[i] : *bracket; }
     std::vector<QRectF> bins;
     int poc=-1;
     bool operator==(const StudyResult&) const = default;
