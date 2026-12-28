@@ -12,6 +12,7 @@ Rectangle {
     property string symbol: "BTC-USD"
     onSymbolChanged: {
         paneLayout.cancelResize()
+        chartHeader.cancelInterval()
         cvdPane.resetValueScale() // another market's volumes
         rsiPane.resetValueScale()
     }
@@ -1576,12 +1577,16 @@ Rectangle {
         }
     }
 
-    // A press on the chart while the symbol search is open closes it.
+    // A plot press returns the keyboard from a tabbed control or axis. While
+    // editing, a press anywhere below the strip dismisses the entry.
     Item {
-        anchors.fill: chartArea
+        anchors.top: chartArea.top
+        width: editing ? chartArea.width : unifiedGridRenderer.width
+        height: editing ? chartArea.height : unifiedGridRenderer.height
         z: 100
-        enabled: root.headerModel !== null && root.headerModel.searchOpen
-        PointHandler { onActiveChanged: if (active) root.forceActiveFocus() }
+        readonly property bool editing: chartHeader.intervalOpen || (root.headerModel !== null && root.headerModel.searchOpen)
+        enabled: root.headerModel !== null && !root.activeFocus && !unifiedGridRenderer.activeFocus
+        PointHandler { onActiveChanged: if (active) root.forceActiveFocus(Qt.MouseFocusReason) }
     }
 
     ChartToolTip {
@@ -1594,6 +1599,29 @@ Rectangle {
 
     focus: true
     Keys.onPressed: function(event) {
+        if (chartHeader.intervalOpen || (headerModel && headerModel.searchOpen)) return
+
+        // Only the chart body, including a focused canvas after a drawing. Other
+        // controls keep their keys even when they bubble an unhandled event here.
+        // Some layouts produce "/" with Shift+7. Only the translated character
+        // counts when available. A shifted question mark is not a search command.
+        const plain = !(event.modifiers & ~Qt.KeypadModifier)
+        const slash = !(event.modifiers & ~(Qt.KeypadModifier | Qt.ShiftModifier))
+                      && (event.text === "/" || (plain && !event.text && event.key === Qt.Key_Slash))
+        const digit = plain && event.key >= Qt.Key_0 && event.key <= Qt.Key_9
+        if ((slash || digit || (plain && event.key === Qt.Key_F12)) && !event.isAutoRepeat
+            && (root.activeFocus || unifiedGridRenderer.activeFocus)
+            && headerModel && headerModel.acceptsChartKeys()
+            && !unifiedGridRenderer.view.drawings.ownsInput()) {
+            if (slash) headerModel.openSearch()
+            else if (event.key === Qt.Key_F12) headerModel.showShortcuts()
+            else if (headerModel.chartAttached && !root.executionAxis)
+                chartHeader.beginInterval(String(event.key - Qt.Key_0))
+            else return
+            event.accepted = true
+            return
+        }
+
         switch(event.key) {
             case Qt.Key_R: unifiedGridRenderer.view.resetZoom(); event.accepted = true; break;
             case root.followLiveShortcutKey:

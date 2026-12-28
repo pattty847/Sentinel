@@ -10,6 +10,7 @@
 // Menus pop up under the strip control that opens them; arrows/WASD navigate them
 // without taking keystrokes from an active editor (the Heatmap menu's range slider).
 #include "HeaderStripModel.hpp"
+#include "mainwindow/ShortcutBinder.h"
 #include "LiquidityRangeSlider.hpp"
 #include "../config/TooltipHelp.hpp"
 #include "LogString.hpp"
@@ -99,8 +100,11 @@ HeaderStripModel::HeaderStripModel(QObject *parent, const QString &iconRoot)
     m_quickSearchAction->setToolTip("Focus symbol search");
     m_quickSearchAction->setObjectName("chartQuickSearchAction");
     m_screenshotAction = new QAction("Screenshot", this);
-    m_screenshotAction->setToolTip("Save chart screenshot");
+    m_screenshotAction->setToolTip("Save chart PNG and copy the image");
     m_screenshotAction->setObjectName("chartScreenshotAction");
+    m_shortcutsAction = new QAction("Keyboard Shortcuts…\tF12", this);
+    m_shortcutsAction->setObjectName("chartShortcutsAction");
+    connect(m_shortcutsAction, &QAction::triggered, this, &HeaderStripModel::showShortcuts);
     m_fullscreenAction = new QAction(QIcon(":/svg/full_screen.svg"), "Fullscreen", this);
     m_fullscreenAction->setObjectName("chartFullscreenAction");
     m_fullscreenAction->setCheckable(true);
@@ -158,6 +162,14 @@ void HeaderStripModel::setSymbolText(const QString &symbol) {
     if (symbol == m_symbol) return;
     m_symbol = symbol;
     emit symbolChanged();
+}
+
+bool HeaderStripModel::acceptsChartKeys() const {
+    return !m_searchOpen && !QApplication::activeModalWidget() && !QApplication::activePopupWidget();
+}
+
+void HeaderStripModel::showShortcuts() {
+    ShortcutBinder::showReference(qobject_cast<QWidget *>(parent()));
 }
 
 void HeaderStripModel::openSearch() {
@@ -315,6 +327,19 @@ void HeaderStripModel::setAvailableTimeframes(const std::vector<int64_t> &served
                 break;
             }
     emit timeframesChanged();
+}
+
+QString HeaderStripModel::submitTimeframe(const QString &entry) {
+    if (!m_chartAttached || instrument::executionAxis(m_symbol))
+        return QStringLiteral("Timeframes are unavailable on this chart.");
+    const auto text = entry.trimmed();
+    for (const auto ms : m_choices) {
+        if (!chartheader::matchesTimeframeEntry(text, timeframeLabel(ms))) continue;
+        if (const auto reason = timeframeDisabledReason(ms); !reason.isEmpty()) return reason;
+        selectTimeframe(qreal(ms));
+        return {};
+    }
+    return QStringLiteral("Choose one of the available timeframes.");
 }
 
 void HeaderStripModel::selectTimeframe(qreal value) {
@@ -748,6 +773,7 @@ void HeaderStripModel::buildControlsMenu() {
     m_controlsMenu->addAction(m_quickSearchAction);
     m_controlsMenu->addAction(m_fullscreenAction);
     m_controlsMenu->addAction(m_screenshotAction);
+    m_controlsMenu->addAction(m_shortcutsAction);
     refreshControlsMenu();
 }
 
@@ -1014,7 +1040,7 @@ void HeaderStripModel::refreshGearCommands() {
     // The controller's hook action remains addressable for existing callers; the
     // visible Screenshot entry uses the header's signal.
     if (auto *shot = m_chartMenu->findChild<QAction *>("chartMenuScreenshot")) shot->setVisible(false);
-    for (auto *command : {m_quickSearchAction, m_screenshotAction})
+    for (auto *command : {m_quickSearchAction, m_screenshotAction, m_shortcutsAction})
         if (!m_chartMenu->actions().contains(command)) m_chartMenu->addAction(command);
 }
 

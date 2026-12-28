@@ -1,6 +1,10 @@
-// Exercise the shared Order flow menu and the price-axis menu in the real chart scene.
+// Real chart scene and event delivery, with no network, recording or system clipboard.
+#include "../support/TestPaths.hpp"
+#include "MainWindowGpu.h"
 #include "UnifiedGridRenderer.h"
 #include "config/GuiConfigStore.hpp"
+#include "drawing/DrawingEditor.hpp"
+#include "mainwindow/MainChartPreferences.hpp"
 #include "mainwindow/HeatmapChartControls.hpp"
 #include "mainwindow/QmlSceneController.h"
 #include "models/ChartInstrument.hpp"
@@ -10,19 +14,31 @@
 #include "themes/ThemeManager.hpp"
 #include "widgets/ChartDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
-#include <QAction>
 #include <QApplication>
+#include <QClipboard>
+#include <QDialog>
 #include <QDir>
-#include <QImage>
-#include <QMainWindow>
+#include <QFile>
+#include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QQmlContext>
-#include <QQmlEngine>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <gtest/gtest.h>
+
+struct MainWindowSymbolLifecyclePeer {
+    static void prepareCapture(MainWindowGPU& window) {
+        // This fixture places the chart itself. Avoid the delayed workspace restore
+        // moving it during input. A plain symbol makes the filename valid on Windows.
+        window.m_firstShow = false;
+        window.m_currentSymbol = "BTC-USD";
+    }
+    static QString saveOnly(MainWindowGPU& window) { return window.saveChartScreenshot(); }
+};
 
 namespace {
 void capture(const QString& name, const QImage& image) {
@@ -55,7 +71,86 @@ protected:
         root->forceActiveFocus();
         ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasActiveFocus() && view->isExposed(); }));
     }
+
+    void key(Qt::Key code, Qt::KeyboardModifiers mods = {}) { QTest::keyClick(view, code, mods); }
+    QQuickItem* entry() const { return root->findChild<QQuickItem*>("intervalField"); }
+    bool editing() const { return entry() && entry()->hasActiveFocus(); }
 };
+
+TEST_F(ChartKeys, SlashReusesSearchWithSelectionAndDoesNotReopenWhileTyping) {
+    key(Qt::Key_Slash);
+    ASSERT_TRUE(model->searchOpen());
+    auto* search = model->control("headerSymbolField");
+    ASSERT_TRUE(search && search->hasActiveFocus());
+    EXPECT_EQ(search->property("selectedText").toString(), model->symbol());
+    capture("search", view->grabWindow());
+    key(Qt::Key_1);
+    key(Qt::Key_Slash);
+    key(Qt::Key_5);
+    key(Qt::Key_F12);
+    EXPECT_EQ(search->property("text").toString(), "1/5");
+    EXPECT_FALSE(editing());
+    EXPECT_FALSE(QApplication::activeModalWidget());
+    key(Qt::Key_Escape);
+    EXPECT_TRUE(root->hasActiveFocus());
+    EXPECT_FALSE(model->searchOpen());
+    QSignalSpy submitted(model, &HeaderStripModel::symbolSubmitted);
+    key(Qt::Key_Slash);
+    for (char ch : QByteArray("eth-usd")) QTest::keyClick(view, ch);
+    key(Qt::Key_Return);
+    ASSERT_EQ(submitted.size(), 1);
+    EXPECT_EQ(submitted.front().front().toString(), "ETH-USD");
+    EXPECT_TRUE(root->hasActiveFocus());
+}
+
+TEST_F(ChartKeys, TranslatedSlashIsACommandOnlyWhenItProducesASlash) {
+    auto press = [&](int code, Qt::KeyboardModifiers mods, const QString& text) {
+        QKeyEvent event(QEvent::KeyPress, code, mods, text);
+        QCoreApplication::sendEvent(view, &event);
+    };
+    press(Qt::Key_Slash, Qt::ShiftModifier, "?");
+    press(Qt::Key_Slash, Qt::NoModifier, "-");
+    press(Qt::Key_7, Qt::ControlModifier | Qt::ShiftModifier, "/");
+    press(Qt::Key_7, Qt::AltModifier | Qt::ShiftModifier, "/");
+    press(Qt::Key_7, Qt::MetaModifier | Qt::ShiftModifier, "/");
+    EXPECT_FALSE(model->searchOpen());
+    press(Qt::Key_7, Qt::ShiftModifier, "/");
+    ASSERT_TRUE(model->searchOpen());
+    EXPECT_FALSE(editing());
+    auto* search = model->control("headerSymbolField");
+    ASSERT_TRUE(search && search->hasActiveFocus());
+    press(Qt::Key_7, Qt::ShiftModifier, "/");
+    EXPECT_EQ(search->property("text").toString(), "/");
+    key(Qt::Key_Escape);
+    press(Qt::Key_Slash, Qt::ShiftModifier, "/");
+    EXPECT_TRUE(model->searchOpen());
+    key(Qt::Key_Escape);
+    press(Qt::Key_Slash, Qt::KeypadModifier, "/");
+    EXPECT_TRUE(model->searchOpen());
+}
+
+TEST_F(ChartKeys, MenuOwnsInputWhenOpenAndSymbolSwitchCancelsInterval) {
+    auto* menu = model->chartMenu();
+    model->openMenu("chart", model->control("headerSettings"));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return QApplication::activePopupWidget() == menu; }));
+    EXPECT_FALSE(model->acceptsChartKeys());
+    key(Qt::Key_1);
+    key(Qt::Key_Slash);
+    key(Qt::Key_F12);
+    EXPECT_FALSE(model->searchOpen());
+    EXPECT_FALSE(editing());
+    EXPECT_FALSE(QApplication::activeModalWidget());
+    menu->close();
+    host.activateWindow();
+    view->requestActivate();
+    root->forceActiveFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return root->hasActiveFocus() && model->acceptsChartKeys(); }));
+    key(Qt::Key_1);
+    ASSERT_TRUE(editing());
+    root->setProperty("symbol", "ETH-USD");
+    EXPECT_FALSE(editing());
+    EXPECT_TRUE(root->hasActiveFocus());
+}
 
 TEST_F(ChartKeys, OrderFlowUsesTheChartDefaultAndSharesBothMenus) {
     QTemporaryDir dir;
@@ -181,11 +276,329 @@ TEST_F(ChartKeys, PriceAxisOwnsTheLabelMenuAndTogglesEachRowIndependently) {
     EXPECT_TRUE(fresh.lastPrice());
     EXPECT_FALSE(fresh.barCountdown());
 }
+
+TEST_F(ChartKeys, FirstDigitAndMinutesUseTheSameSelectionSignalAsTheStrip) {
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    QSettings settings(tmp.filePath("settings.ini"), QSettings::IniFormat);
+    heatmap::HeatmapSettingsStore store(settings);
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    ASSERT_TRUE(canvas);
+    QObject::connect(model, &HeaderStripModel::timeframeSelected, &settings, [&](qlonglong ms) {
+        EXPECT_TRUE(mainchart::selectTimeframe(store, canvas->view()->controller(), int(ms)));
+    });
+    QSignalSpy selected(model, &HeaderStripModel::timeframeSelected);
+    key(Qt::Key_1);
+    ASSERT_TRUE(editing());
+    EXPECT_EQ(entry()->property("text").toString(), "1");
+    key(Qt::Key_5);
+    EXPECT_EQ(entry()->property("text").toString(), "15");
+    EXPECT_TRUE(selected.isEmpty());
+    EXPECT_FALSE(store.loadTimeframe("main"));
+    capture("interval", view->grabWindow());
+    key(Qt::Key_Return);
+    ASSERT_EQ(selected.size(), 1);
+    EXPECT_EQ(selected.first().first().toLongLong(), 900000);
+    EXPECT_TRUE(root->hasActiveFocus());
+    key(Qt::Key_5);
+    key(Qt::Key_Escape);
+    EXPECT_EQ(model->timeframeMs(), 900000);
+    EXPECT_TRUE(root->hasActiveFocus());
+    key(Qt::Key_1);
+    key(Qt::Key_5);
+    key(Qt::Key_Enter);
+    EXPECT_EQ(selected.size(), 1);
+    EXPECT_EQ(store.loadTimeframe("main"), 900000);
+    EXPECT_EQ(canvas->view()->getCurrentTimeframe(), 900000);
+    EXPECT_FALSE(editing());
+}
+
+TEST_F(ChartKeys, ClickingTheChartRefocusesItAndClickingAwayDiscardsEntry) {
+    auto* axis = root->findChild<QQuickItem*>("priceAxisControl");
+    ASSERT_TRUE(axis);
+    axis->forceActiveFocus();
+    const QPoint body(200, 300);
+    QTest::mouseClick(view, Qt::LeftButton, {}, body);
+    key(Qt::Key_1);
+    ASSERT_TRUE(editing());
+    QTest::mouseClick(view, Qt::LeftButton, {}, entry()->mapToScene(entry()->boundingRect().center()).toPoint());
+    ASSERT_TRUE(editing());
+    key(Qt::Key_5);
+    key(Qt::Key_Return, Qt::ControlModifier);
+    EXPECT_TRUE(editing());
+    QTest::mouseClick(view, Qt::LeftButton, {}, body);
+    EXPECT_FALSE(editing());
+    EXPECT_EQ(model->timeframeMs(), 1000);
+}
+
+TEST_F(ChartKeys, UnitsMustMatchCurrentChoicesAndDisabledChoicesStayDisabled) {
+    auto type = [&](const QByteArray& text) {
+        for (char ch : text) QTest::keyClick(view, ch);
+        key(Qt::Key_Return);
+    };
+    for (auto [text, ms] : std::initializer_list<std::pair<const char*, qint64>>{
+            {"100ms",100}, {"1s",1000}, {"1",60000}, {"5m",300000}, {"15m",900000},
+            {"1h",3600000}, {"4h",14400000}, {"1d",86400000}}) {
+        SCOPED_TRACE(text);
+        type(text);
+        EXPECT_FALSE(editing());
+        ASSERT_EQ(model->timeframeMs(), ms);
+    }
+    host.resize(480, 320);
+    QCoreApplication::processEvents();
+    QSignalSpy selected(model, &HeaderStripModel::timeframeSelected);
+    for (auto text : {"2", "100", "60", "0", "500ms", "5s", "15mx", "1w"}) {
+        type(text);
+        ASSERT_TRUE(editing()) << text;
+        EXPECT_TRUE(selected.isEmpty());
+        EXPECT_EQ(model->timeframeMs(), 86400000);
+        key(Qt::Key_Escape);
+    }
+    model->setAvailableTimeframes({60000, 86400000});
+    type("15");
+    EXPECT_TRUE(editing());
+    EXPECT_TRUE(selected.isEmpty());
+    capture("unavailable", view->grabWindow());
+    key(Qt::Key_Escape);
+    model->setAvailableTimeframes({});
+    model->setProfileState(true, "time");
+    model->setProfileLook("30m", "month");
+    type("100ms");
+    EXPECT_TRUE(editing());
+    EXPECT_TRUE(selected.isEmpty());
+    key(Qt::Key_Escape);
+    model->setAvailableTimeframes(instrument::equityIntervals, true);
+    model->setSymbolText("EQ:ABC");
+    root->setProperty("symbol", "EQ:ABC");
+    type("1w");
+    EXPECT_EQ(model->timeframeMs(), 604800000);
+    key(Qt::Key_1);
+    QTest::keyClick(view, 'M', Qt::ShiftModifier);
+    key(Qt::Key_Return);
+    EXPECT_EQ(model->timeframeMs(), 2592000000LL);
+    type("1m");
+    EXPECT_EQ(model->timeframeMs(), 2592000000LL);
+    EXPECT_TRUE(editing());
+    key(Qt::Key_Escape);
+}
+
+TEST_F(ChartKeys, OnlyAnIdleChartBodyTakesPlainCommands) {
+    const auto commands = [&] {
+        key(Qt::Key_Slash);
+        key(Qt::Key_1);
+        key(Qt::Key_F12);
+        EXPECT_FALSE(model->searchOpen());
+        EXPECT_FALSE(editing());
+        EXPECT_FALSE(QApplication::activeModalWidget());
+    };
+    for (auto mod : {Qt::ShiftModifier, Qt::AltModifier, Qt::ControlModifier, Qt::MetaModifier}) {
+        if (mod != Qt::ShiftModifier) key(Qt::Key_Slash, mod); // Shift may produce / on other layouts
+        key(Qt::Key_1, mod);
+        key(Qt::Key_F12, mod);
+        EXPECT_FALSE(editing());
+        EXPECT_FALSE(model->searchOpen());
+        EXPECT_FALSE(QApplication::activeModalWidget());
+    }
+    auto* axis = root->findChild<QQuickItem*>("priceAxisControl");
+    ASSERT_TRUE(axis);
+    axis->forceActiveFocus();
+    commands();
+    root->forceActiveFocus();
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    ASSERT_TRUE(canvas);
+    auto* editor = qobject_cast<chart::DrawingEditor*>(canvas->view()->drawings());
+    ASSERT_TRUE(editor);
+    editor->pointer(true); // router has a pending press or a stroke in progress
+    commands();
+    editor->pointer(false);
+    key(Qt::Key_1);
+    ASSERT_TRUE(editing());
+    axis->forceActiveFocus();
+    EXPECT_TRUE(axis->hasActiveFocus());
+    EXPECT_FALSE(editing());
+    root->forceActiveFocus();
+    root->setProperty("symbol", "TICK:BTC-USD");
+    key(Qt::Key_1);
+    EXPECT_FALSE(editing());
+    root->setProperty("symbol", "BTC-USD");
+    key(Qt::Key_1, Qt::KeypadModifier);
+    ASSERT_TRUE(editing());
+    key(Qt::Key_5, Qt::KeypadModifier);
+    key(Qt::Key_Enter, Qt::KeypadModifier);
+    EXPECT_EQ(model->timeframeMs(), 900000);
+    key(Qt::Key_G, Qt::ControlModifier);
+    EXPECT_TRUE(root->property("showTimeGrid").toBool());
+}
+
+TEST_F(ChartKeys, StrokeAndDraftKeepTheDrawingKeys) {
+    auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
+    ASSERT_TRUE(canvas);
+    canvas->setActiveSymbol("BTC-USD");
+    canvas->view()->setTimeframe(60000);
+    canvas->view()->setViewport(1'000'000'000, 1'006'000'000, 100, 200);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->currentTimeAxisMapping().valid; }));
+    auto mouse = [&](QEvent::Type type, QPointF point, quint64 time) {
+        QMouseEvent event(type, point, point, type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+        event.setTimestamp(time);
+        QCoreApplication::sendEvent(canvas, &event);
+    };
+    mouse(QEvent::MouseButtonPress, {140, 105}, 1000);
+    mouse(QEvent::MouseMove, {220, 160}, 1320);
+    key(Qt::Key_1);
+    key(Qt::Key_Slash);
+    ASSERT_TRUE(canvas->hasActiveFocus());
+    mouse(QEvent::MouseButtonRelease, {335, 260}, 1360);
+    ASSERT_TRUE(canvas->property("drawingDraftActive").toBool());
+    key(Qt::Key_1);
+    key(Qt::Key_Slash);
+    key(Qt::Key_F12);
+    EXPECT_TRUE(canvas->hasActiveFocus());
+    EXPECT_FALSE(model->searchOpen());
+    EXPECT_FALSE(editing());
+    EXPECT_FALSE(QApplication::activeModalWidget());
+    key(Qt::Key_Escape);
+    EXPECT_FALSE(canvas->property("drawingDraftActive").toBool());
+    key(Qt::Key_1);
+    EXPECT_TRUE(editing());
+}
+
+TEST_F(ChartKeys, DialogAndTextEditorsKeepTheirInput) {
+    key(Qt::Key_1);
+    ASSERT_TRUE(editing());
+    QDialog dialog(&host);
+    QLineEdit text(&dialog);
+    dialog.open();
+    text.setFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return text.hasFocus(); }));
+    QTest::keyClicks(&text, "15/");
+    QTest::keyClick(&text, Qt::Key_F12);
+    EXPECT_EQ(text.text(), "15/");
+    EXPECT_EQ(QApplication::activeModalWidget(), &dialog);
+    EXPECT_FALSE(model->searchOpen());
+    EXPECT_FALSE(editing());
+    dialog.reject();
+    host.activateWindow();
+    view->requestActivate();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return view->isActive(); }));
+    key(Qt::Key_5);
+    ASSERT_TRUE(editing());
+    EXPECT_EQ(entry()->property("text").toString(), "5");
+    EXPECT_TRUE(entry()->isVisible());
+}
+
+TEST_F(ChartKeys, ShortcutReferenceOpensByKeyboardAndBothMenus) {
+    key(Qt::Key_F12);
+    QPointer<QDialog> help = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+    ASSERT_TRUE(help);
+    EXPECT_EQ(help->windowTitle(), "Keyboard Shortcuts");
+    QStringList labels;
+    for (const auto* label : help->findChildren<QLabel*>()) labels << label->text();
+    EXPECT_TRUE(labels.contains("Quick Search"));
+    EXPECT_TRUE(labels.contains("Timeframe"));
+    EXPECT_TRUE(labels.contains("F12"));
+    EXPECT_FALSE(labels.contains("F2"));
+    EXPECT_FALSE(labels.join(' ').contains("Buy"));
+    capture("shortcuts", help->grab().toImage());
+    QTest::keyClick(help, Qt::Key_Escape);
+    EXPECT_TRUE(!help || !help->isVisible());
+    auto* action = model->findChild<QAction*>("chartShortcutsAction");
+    ASSERT_TRUE(action);
+    EXPECT_TRUE(model->chartMenu()->actions().contains(action));
+    EXPECT_TRUE(model->controlsMenu()->actions().contains(action));
+    model->showControlsMenu();
+    auto* controls = model->controlsMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return controls->isVisible() && controls->hasFocus(); }));
+    controls->setActiveAction(action);
+    QTest::keyClick(controls, Qt::Key_Return);
+    ASSERT_TRUE(QApplication::activeModalWidget());
+    QApplication::activeModalWidget()->close();
+}
+
+// A replay feed with no I/O prevents live startup and supplies no recording.
+class EmptyFeed final : public EquityFeed {
+    struct Worker final : EquitySubscription { void run() override { emit snapshot({}); } };
+    std::vector<int64_t> intervals() const override { return {100000}; }
+    EquitySubscription* create(const QString&, int64_t) const override { return new Worker; }
+};
+
+TEST(ChartScreenshot, OnlySuccessfulCameraAndMenuCommandsCopyTheSavedPixels) {
+    ASSERT_EQ(QGuiApplication::platformName(), "offscreen");
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    qputenv("SENTINEL_GUI_SCREENSHOT_DIR", dir.path().toUtf8());
+    MainWindowGPU window(nullptr, 4800, std::make_unique<EmptyFeed>());
+    auto* dock = window.findChild<ChartDock*>();
+    ASSERT_TRUE(dock);
+    MainWindowSymbolLifecyclePeer::prepareCapture(window);
+    window.addDockWidget(Qt::LeftDockWidgetArea, dock);
+    window.resize(960, 500);
+    window.show();
+    auto* view = dock->qquickView();
+    auto* header = dock->header();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return view->isExposed() && header->control("headerScreenshot"); }));
+    auto* camera = header->control("headerScreenshot");
+    const auto point = camera->mapToScene(camera->boundingRect().center());
+    auto* clipboard = QGuiApplication::clipboard();
+    auto verify = [&](const QString& name, auto fire) {
+        clipboard->setText("preserve");
+        window.statusBar()->clearMessage();
+        fire();
+        const auto message = window.statusBar()->currentMessage();
+        const auto file = message.mid(message.indexOf(dir.path()));
+        ASSERT_TRUE(file.endsWith(".png")) << message.toStdString();
+        QImage png(file);
+        ASSERT_FALSE(png.isNull());
+        ASSERT_FALSE(clipboard->image().isNull());
+        EXPECT_EQ(clipboard->image().convertToFormat(QImage::Format_ARGB32), png.convertToFormat(QImage::Format_ARGB32));
+        capture(name + "-saved", png);
+        capture(name + "-copied", clipboard->image());
+    };
+    verify("camera", [&] { QTest::mouseClick(view, Qt::LeftButton, {}, point.toPoint()); });
+    auto* menu = header->findChild<QAction*>("chartScreenshotAction");
+    ASSERT_TRUE(menu);
+    verify("menu", [&] { menu->trigger(); });
+    clipboard->setText("preserve");
+    window.statusBar()->clearMessage();
+    AgentApi::InputDispatcher dispatcher;
+    const auto local = header->strip()->mapFromScene(point);
+    const auto result = dispatcher.apply(view, {0, 0, 100, 100}, {"click", "header", local.x(), local.y()});
+    EXPECT_EQ(result.status, 200);
+    EXPECT_TRUE(window.statusBar()->currentMessage().endsWith(".png"));
+    EXPECT_EQ(clipboard->text(), "preserve");
+    clipboard->setText("preserve");
+    dispatcher.setDragTimeoutMs(1);
+    window.statusBar()->clearMessage();
+    ASSERT_EQ(dispatcher.apply(view, {0, 0, 100, 100}, {"dragStart", "header", local.x(), local.y()}).status, 200);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !dispatcher.dragActive(); }));
+    EXPECT_TRUE(window.statusBar()->currentMessage().endsWith(".png"));
+    EXPECT_EQ(clipboard->text(), "preserve");
+    clipboard->setText("preserve");
+    const auto path = MainWindowSymbolLifecyclePeer::saveOnly(window);
+    EXPECT_TRUE(path.startsWith(dir.path()) && QFile::exists(path));
+    EXPECT_EQ(clipboard->text(), "preserve");
+    auto* hook = header->chartMenu()->findChild<QAction*>("chartMenuScreenshot");
+    ASSERT_TRUE(hook);
+    window.statusBar()->clearMessage();
+    hook->trigger();
+    EXPECT_TRUE(window.statusBar()->currentMessage().endsWith(".png"));
+    EXPECT_EQ(clipboard->text(), "preserve");
+    QFile file(dir.filePath("file"));
+    ASSERT_TRUE(file.open(QFile::WriteOnly));
+    file.close();
+    qputenv("SENTINEL_GUI_SCREENSHOT_DIR", file.fileName().toUtf8());
+    window.statusBar()->clearMessage();
+    menu->trigger();
+    EXPECT_TRUE(window.statusBar()->currentMessage().isEmpty());
+    EXPECT_TRUE(MainWindowSymbolLifecyclePeer::saveOnly(window).isEmpty());
+    EXPECT_EQ(clipboard->text(), "preserve");
+}
 } // namespace
 
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     qputenv("SENTINEL_GUI_API_PORT", "0");
+    qputenv("SENTINEL_QML_PATH", testpaths::qsource("libs/gui/qml/DepthChartView.qml").toUtf8());
     QApplication app(argc, argv);
     if (app.platformName() != "offscreen") return 2;
     QQuickWindow::setSceneGraphBackend("software");

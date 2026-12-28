@@ -383,6 +383,11 @@ evidence of the settled view.
 
 ## Operations and screenshots
 
+Both screenshot routes leave the clipboard unchanged. This also applies to
+`/api/v1/input` events that activate the chart camera, including the automatic
+release of an idle drag. In agent-host mode the chart camera and Screenshot
+menu command also save files only.
+
 Portfolio has no Agent API dock or data endpoint. Agent-host mode disables
 Webull loading. After the owner loads a broker snapshot, both screenshot
 routes reject `main` and `window` for the rest of the session with

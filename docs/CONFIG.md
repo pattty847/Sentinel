@@ -313,6 +313,17 @@ price and disappear outside the visible price range. Countdown shows time to the
 live crypto candle of one minute or longer. It needs a trade in that candle less than a
 minute old. It stays blank on 100 ms, one-second, equity and execution charts.
 
+**Chart keys.** Click the plot to give it keyboard focus. Press `/` for Quick Search,
+type a digit to start a timeframe, or press F12 for Keyboard Shortcuts. Menus, text
+fields, dialogs and active drawings keep their own input. Shift+F10 on the chart body
+opens all chart controls. Both that menu and the chart menu offer Keyboard Shortcuts.
+
+Enter applies an available header interval. For example, `15` selects `15m`, while
+`1s`, `100ms` and `1h` require their units. On equities, `1M` means one month.
+An unavailable choice leaves the current interval intact. Escape cancels the entry.
+A valid choice follows the same selection and save rules as the header. Execution
+charts use their own interval picker.
+
 **Drawings.** On a time chart, select **Drawings → Price level** and click the plot
 once, or press Escape to cancel. Shift-drag more than five logical pixels to place
 a date and price range on release. Drag a selected range or its endpoints to edit.
@@ -326,7 +337,12 @@ and makes Shift-drag a temporary measurement. **Clear unlocked** applies only to
 current symbol and leaves locked drawings in place. Undo restores the cleared drawings
 in one step. Undo and Redo use the current symbol's history.
 
-**Chart menu and header modes.** The chart header's gear opens the chart menu: Chart settings / Heatmap settings (the dialog's Chart and Look tabs), Trades and Minimum trade notional, Order book ladder and Ladder width (60, 90, 120, 180, 240 px), Wall radar and Wall threshold (2, 3, 4, 6, 8 x the side median), Liquidity labels, Label currency, Label size presets (13-15, 13-18, 16-22 px), Save chart screenshot (the chart's own scene grab into `gui.screenshot_dir`, as the camera button), Layouts (save, restore, reset), Font and Diagnostics. The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their names are the tooltips), each followed by a chevron that opens its options, live while the layer is off: Candles (Candle, Hollow, Line: `candleStyle`; the Candles icon shows the style), Heatmap (Extend: `extendHeatmap`; Tick; the liquidity range slider: `sensitivityMin`/`sensitivityMax`; Palette: `palettePreset`), Footprint (Numbers, Lock footprint rows, Fill, Brightness scale, Candle, Dust threshold and the shared Tick) and MP (Measure, Squares, Session, Naked levels). The tick is one menu shared by the Heatmap and Footprint menus; its veil warning is a "!" on the Heatmap chevron. Label appearance lives in the chart menu.
+**Chart screenshots.** The camera and the visible **Screenshot** menu command save the
+chart scene as a PNG in `gui.screenshot_dir`, then copy the image to the clipboard.
+A failed save leaves the clipboard alone. Agent hosts and automated captures save files
+only.
+
+**Chart menu and header modes.** The chart header's gear opens the chart menu: Chart settings / Heatmap settings (the dialog's Chart and Look tabs), Trades and Minimum trade notional, Order book ladder and Ladder width (60, 90, 120, 180, 240 px), Wall radar and Wall threshold (2, 3, 4, 6, 8 x the side median), Liquidity labels, Label currency, Label size presets (13-15, 13-18, 16-22 px), Quick Search, Screenshot, Keyboard Shortcuts, Layouts (save, restore, reset), Font and Diagnostics. The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their names are the tooltips), each followed by a chevron that opens its options, live while the layer is off: Candles (Candle, Hollow, Line: `candleStyle`; the Candles icon shows the style), Heatmap (Extend: `extendHeatmap`; Tick; the liquidity range slider: `sensitivityMin`/`sensitivityMax`; Palette: `palettePreset`), Footprint (Numbers, Lock footprint rows, Fill, Brightness scale, Candle, Dust threshold and the shared Tick) and MP (Measure, Squares, Session, Naked levels). The tick is one menu shared by the Heatmap and Footprint menus; its veil warning is a "!" on the Heatmap chevron. Label appearance lives in the chart menu.
 
 **Settings UI (S6c).** The chart's Chart Settings dialog (header gear > Chart settings) has tabs Chart (labels and Candles with a live preview), Tick, Look, Budgets, Live, Debug (and TPO for the market profile's TPO look). Candle colours, opacity, body fraction, maximum body width, and wick width persist under `heatmap/<chartId>/` with the other chart settings; body fraction and maximum width also accept YAML defaults or settings patches. The candle style (`candleStyle`) is saved per chart like them. Dialog changes apply at once and are saved per chart (the Debug tab holds the telemetry toggle). The footer's Reset restores the current tab's YAML/config defaults, except Tick: it forgets the active symbol/timeframe's remembered choice and returns to the reference default; Log settings is in the Debug tab. The Budgets tab also edits the process RAM tiers (`heatmap/budgets/...`, every chart, applied to the running data service at once and saved only when it accepts them). The header's tick menu (in the Heatmap and Footprint menus) offers Manual presets and writes `manualTick`; a preset picked there is remembered under `heatmap/manualTick/<symbol>/<timeframeMs>`. The dialog, header, telemetry dock and Agent API all go through one `HeatmapSettingsModel` per chart, so a change from any of them shows in the others. Tone mapping (gamma/contrast/shader floor) stays a session control in the Look tab, as before.
 

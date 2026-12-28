@@ -210,7 +210,7 @@ no menu item for another replay.
    provenance before letting users switch. A depth subscription would require an explicit
    capability and a separate book feed. A candle subscription alone grants no book access.
 
-## Chart readouts
+## Chart readouts and commands
 
 `ChartInputRouter` passes the pointer from price and the lower panes to
 `CandleReadoutQml` on the GUI thread. It uses the same raster camera and device pixel
@@ -225,6 +225,13 @@ schedules a single wakeup for the next second while counting. `LastPriceLabel` u
 the same frame price as the dotted line and reserves its rectangle during sync.
 `AxisTextService` omits ticks under it and `CrosshairLayer` shifts an overlapping
 pointer badge inward. All three use the same frame's layout.
+
+`DepthChartView` routes search, interval entry and shortcut help only from an idle,
+focused chart body. `HeaderStripModel` checks interval text against the current header
+choices and reuses its selection signal. `ShortcutBinder` supplies the reference dialog.
+The header's manual screenshot action asks `MainWindowGPU` to copy the chart image
+after saving. The file-only path covers agent hosts, the controller hook and input
+delivered by `AgentApi::InputDispatcher`, including its timeout release.
 
 ## Chart drawings
 

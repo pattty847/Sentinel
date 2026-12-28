@@ -9,6 +9,8 @@
 #include <QShortcut>
 #include <QInputDialog>
 #include <QCloseEvent>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QShowEvent>
 #include <QWindowStateChangeEvent>
 #include <QStatusBar>
@@ -428,7 +430,14 @@ void MainWindowGPU::setupUI() {
                 showFullScreen();
             }
         });
-        connect(m_header, &HeaderStripModel::screenshotRequested, this, [this]() { saveChartScreenshot(); });
+        connect(m_header, &HeaderStripModel::screenshotRequested, this, [this] {
+            // A replay launched from Tools isolates its settings via AgentHostMode.
+            // Explicit agent hosts stay file-only, even when replaying.
+            const auto args = QCoreApplication::arguments();
+            const bool toolsReplay = m_replay && args.contains(kOfflineBtcReplayFlag) && !args.contains("--agent-host");
+            const bool manual = (!AgentHostMode::active() || toolsReplay) && !AgentApi::InputDispatcher::deliveringInput();
+            saveChartScreenshot(manual ? ScreenshotTarget::FileAndClipboard : ScreenshotTarget::File);
+        });
         // The chart settings menu (gear): the actions this window owns.
         HeatmapChartControls::MenuHooks hooks;
         hooks.openSettings = [this](const QString& tab) {
@@ -454,7 +463,7 @@ void MainWindowGPU::setupUI() {
 
 // The header camera and the chart menu: the chart's own scene-graph grab (never
 // screen pixels) into the configured screenshot directory.
-QString MainWindowGPU::saveChartScreenshot() {
+QString MainWindowGPU::saveChartScreenshot(ScreenshotTarget target) {
     QQuickView* view = m_heatmapDock ? m_heatmapDock->qquickView() : nullptr;
     if (!view || !view->isVisible()) {
         sLog_Warning("Chart screenshot skipped: the chart is not visible");
@@ -473,7 +482,12 @@ QString MainWindowGPU::saveChartScreenshot() {
         return {};
     }
     sLog_App("Saved chart screenshot to " << path);
-    statusBar()->showMessage("Screenshot saved: " + path, 5000);
+    if (target == ScreenshotTarget::FileAndClipboard) {
+        QGuiApplication::clipboard()->setImage(image);
+        statusBar()->showMessage("Screenshot saved and copied: " + path, 5000);
+    } else {
+        statusBar()->showMessage("Screenshot saved: " + path, 5000);
+    }
     return path;
 }
 
