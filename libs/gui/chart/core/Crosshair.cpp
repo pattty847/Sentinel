@@ -36,12 +36,17 @@ Guides place(const chart_raster::RasterCamera& cam, Pointer pointer, int widthDe
     const bool mapped = cam.valid && cam.dpr > 0 && cam.colPxF > 0 && cam.tfMs > 0 && cam.rowPxF > 0 && cam.tick > 0;
     if (!pointer.inside || !mapped || !std::isfinite(pointer.x) || !std::isfinite(pointer.y)) return out;
     const double xDev = pointer.x * cam.dpr, yDev = pointer.y * cam.dpr;
-    if (xDev < 0 || yDev < 0 || xDev >= widthDev || yDev >= heightDev) return out;
-    out.shown = true;
+    if (xDev < 0 || xDev >= widthDev) return out;
+    out.timeMs = cam.timeAtXDev(xDev);
     out.xDev = int(std::floor(xDev));
+    if (pointer.timeOnly) {
+        out.shown = out.timeOnly = true;
+        return out;
+    }
+    if (yDev < 0 || yDev >= heightDev) return {};
+    out.shown = true;
     out.yDev = int(std::floor(yDev));
     out.price = cam.priceAtYDev(yDev);
-    out.timeMs = cam.timeAtXDev(xDev);
     return out;
 }
 

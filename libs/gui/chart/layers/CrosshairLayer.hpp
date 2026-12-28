@@ -2,8 +2,9 @@
 // The chart crosshair (Settings > Chart > Crosshair, the header's pointer toggle): thin
 // dashed guides through the free pointer across the price plot, one horizontal and one
 // vertical, each one device pixel wide, and the price the pointer reads on the price
-// axis. The time it reads goes to the time-axis pane (PaneRenderSource::crosshairTime),
-// which draws its own badge. Both readouts come from the frame's drawn camera, so a
+// axis. The time it reads goes to the panes below (PaneRenderSource::crosshairTime): the
+// indicator panes draw the same column, the time axis its badge. A pointer over one of those
+// panes shows the column here too, without a row or a price. Both readouts come from the frame's drawn camera, so a
 // camera that moves under a still pointer updates them; the guides stay on the pointer.
 // The input router feeds the pointer (hover and drag moves) and hides it on leave,
 // deactivation or a mode switch; the layer never reads a QObject.

@@ -58,8 +58,10 @@ bool VolumeBarLayer::render(const ChartFrame& frame, bool fullHeight) {
     auto* geometry = node_->geometry();
     candle_pixels::setGeometryCount(*geometry, capacity_, next.drawable ? int(data.bars.size()) * 6 : 0);
     auto* out = geometry->vertexDataAsColoredPoint2D();
-    const double height = f.surfaceBounds.height();
-    const double bottom = f.surfaceBounds.top() + height;
+    // A separate volume pane shares its first pixel with the divider. Overlay
+    // volume still uses the whole price plot and the same bottom baseline.
+    const double height = std::max(0., f.surfaceBounds.height() - (fullHeight ? 1 : 0));
+    const double bottom = f.surfaceBounds.bottom();
     if (next.drawable) for (const auto& bar : data.bars) {
         const auto left = m.timeToScreenX(bar.start);
         const auto right = m.timeToScreenX(bar.start + m.appendMs);

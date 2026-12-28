@@ -1,7 +1,7 @@
 #include "chart/layers/CrosshairLayer.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "render/PaneRenderSource.hpp"
-#include "themes/ThemePalette.hpp"
+#include "chart/layers/PaneTimeGuide.hpp"
 #include <QSGGeometryNode>
 #include <QSGOpacityNode>
 #include <algorithm>
@@ -12,16 +12,8 @@
 namespace chart {
 namespace {
 constexpr int kQuadVertices = 6;
-constexpr double kGuideAlpha = 0.6; // of the dim text role: subtle over the heatmap
 
 using Vertex = QSGGeometry::ColoredPoint2D;
-
-// One axis-aligned quad, logical px.
-Vertex* quad(Vertex* v, float x0, float x1, float y0, float y1, const uchar (&rgba)[4]) {
-    const float xs[kQuadVertices] = {x0, x1, x0, x0, x1, x1}, ys[kQuadVertices] = {y0, y0, y1, y1, y0, y1};
-    for (int i = 0; i < kQuadVertices; ++i) v[i].set(xs[i], ys[i], rgba[0], rgba[1], rgba[2], rgba[3]);
-    return v + kQuadVertices;
-}
 } // namespace
 
 void CrosshairLayer::onRootRebuilt() {
@@ -77,7 +69,7 @@ crosshair::TimeReadout CrosshairLayer::timeReadout(const ChartFrame& frame) cons
         timeMs = double(*exchangeMs);
         precisionMs = 1;
     }
-    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, zone_.offsetAt(timeMs)};
+    return {true, (next_.xDev + 0.5) / frame.context.raster.dpr, timeMs, precisionMs, zone_.offsetAt(timeMs), next_.xDev};
 }
 
 void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {
@@ -90,11 +82,15 @@ void CrosshairLayer::updateNodes(const ChartFrame&, LayerNodeContext& context) {
         return;
     }
     // The readout moves with the camera; the guides only with the pointer or the plot.
-    const bool moved = !drawn_.shown || next_.xDev != drawn_.xDev || next_.yDev != drawn_.yDev;
+    const bool moved = !drawn_.shown || next_.xDev != drawn_.xDev || next_.yDev != drawn_.yDev ||
+        next_.timeOnly != drawn_.timeOnly;
     if (moved || nextPlot_ != plot_) placeGuides(nextPlot_);
     if (!drawn_.shown) gate_->setOpacity(1.0);
     drawn_ = next_;
-    if (nextBadge_ != badge_ || !price_.shown()) placePrice(nextBadge_, context);
+    if (next_.timeOnly) {
+        price_.hide(context.window, context.atlas);
+        badge_ = {};
+    } else if (nextBadge_ != badge_ || !price_.shown()) placePrice(nextBadge_, context);
 }
 
 // A dashed row and column through the pointer's device pixel. The dash pattern starts
@@ -109,17 +105,17 @@ void CrosshairLayer::placeGuides(const Plot& plot) {
         plot_ = plot;
         ++meshBuilds_;
     }
-    const QColor c = theme::text3();
-    const uchar a = uchar(255 * kGuideAlpha);
-    const uchar rgba[4] = {uchar(c.red() * kGuideAlpha), uchar(c.green() * kGuideAlpha), uchar(c.blue() * kGuideAlpha), a};
+    const auto ink = GuideInk::standard();
     const float dpr = float(plot.dpr);
     const float rowTop = float(next_.yDev) / dpr, rowBottom = float(next_.yDev + 1) / dpr;
-    const float colLeft = float(next_.xDev) / dpr, colRight = float(next_.xDev + 1) / dpr;
     auto* v = geometry->vertexDataAsColoredPoint2D();
-    for (int at = 0; at < plot.widthDev; at += d.stepDev())
-        v = quad(v, float(at) / dpr, float(std::min(at + d.dashDev, plot.widthDev)) / dpr, rowTop, rowBottom, rgba);
-    for (int at = 0; at < plot.heightDev; at += d.stepDev())
-        v = quad(v, colLeft, colRight, float(at) / dpr, float(std::min(at + d.dashDev, plot.heightDev)) / dpr, rgba);
+    if (next_.timeOnly) { // the row's quads stay, degenerate
+        const int row = d.count(plot.widthDev) * kQuadVertices;
+        std::memset(v, 0, size_t(row) * sizeof(Vertex));
+        v += row;
+    } else for (int at = 0; at < plot.widthDev; at += d.stepDev())
+        v = appendGuideQuad(v, float(at) / dpr, float(std::min(at + d.dashDev, plot.widthDev)) / dpr, rowTop, rowBottom, ink);
+    appendGuideColumn(v, next_.xDev, plot.heightDev, plot.dpr, {}, ink);
     geometry->markVertexDataDirty();
     mesh_->markDirty(QSGNode::DirtyGeometry);
     ++vertexWrites_;

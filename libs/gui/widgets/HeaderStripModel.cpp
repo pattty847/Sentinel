@@ -910,6 +910,9 @@ void HeaderStripModel::refreshControlsMenu() {
     // sharing them; clearing this menu does not delete externally-owned actions,
     // including after the host rebuilds its hooks.
     emit m_chartMenu->aboutToShow();
+    if (auto *flow = m_chartMenu->findChild<QMenu *>("chartMenuOrderFlow"))
+        if (!m_controlsMenu->actions().contains(flow->menuAction()))
+            m_controlsMenu->insertMenu(m_labelsMenu->menuAction(), flow);
     m_labelsMenu->clear();
     for (auto *entry : m_chartMenu->actions())
         if (entry->objectName() == QLatin1String("chartMenuLabels")) m_labelsMenu->addAction(entry);

@@ -118,7 +118,7 @@ void ChartInputRouter::setCrosshair(bool on) {
     item_.setAcceptHoverEvents(on);
     if (on) item_.setCursor(Qt::CrossCursor);
     else item_.unsetCursor();
-    leave();
+    leave(cursorPane_);
     update();
 }
 
@@ -127,10 +127,11 @@ bool ChartInputRouter::crosshair() const { return crosshair_.enabled(); }
 // The pointer at `at` (item px): the guides follow it inside the item and hide outside.
 // The zone's offsets cover the displayed window and beyond; the render thread looks up
 // the drawn camera's time at the pointer.
-void ChartInputRouter::point(QPointF at) {
+void ChartInputRouter::point(QPointF at, const void* pane) {
     if (!crosshair_.enabled()) return;
-    const bool inside = at.x() >= 0 && at.y() >= 0 && at.x() < item_.width() && at.y() < item_.height();
-    if (!inside) return leave();
+    const bool inside = at.x() >= 0 && at.x() < item_.width() && (pane || (at.y() >= 0 && at.y() < item_.height()));
+    if (!inside) return leave(pane);
+    cursorPane_ = pane;
     const crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol)};
     bool rebuilt = false;
     if (auto* state = getViewState()) {
@@ -140,7 +141,7 @@ void ChartInputRouter::point(QPointF at) {
         if (rebuilt) buildZoneTable(zone, start, end);
         zoneFresh_ = true;
     }
-    const crosshair::Pointer pointer{true, at.x(), at.y()};
+    const crosshair::Pointer pointer{true, at.x(), pane ? 0 : at.y(), pane != nullptr};
     if (!rebuilt && pointer == crosshair_.pointer() && format == crosshair_.format()) return; // nothing to draw
     crosshair_.setFormat(format);
     crosshair_.setPointer(pointer);
@@ -167,11 +168,18 @@ std::pair<qint64, qint64> ChartInputRouter::clockWindow(std::pair<qint64, qint64
 }
 
 void ChartInputRouter::repoint() {
-    if (const auto p = crosshair_.pointer(); p.inside) point({p.x, p.y});
+    if (const auto p = crosshair_.pointer(); p.inside) point({p.x, p.y}, cursorPane_);
 }
 
-void ChartInputRouter::leave() {
-    if (!crosshair_.pointer().inside) return;
+void ChartInputRouter::paneCursor(const void* pane, double x, bool inside) {
+    if (inside) point({x, 0}, pane);
+    else leave(pane);
+}
+
+void ChartInputRouter::leave(const void* pane) {
+    // The next item is entered before the last one is left: only the owner hides the cursor.
+    if (!crosshair_.pointer().inside || pane != cursorPane_) return;
+    cursorPane_ = nullptr;
     crosshair_.setPointer({});
     update();
 }
@@ -188,7 +196,7 @@ bool ChartInputRouter::route(QEvent* e) {
     case QEvent::WindowDeactivate: case QEvent::Hide:
         editor.interrupted(true);
         cancel();
-        leave();
+        leave(cursorPane_);
         break;
     case QEvent::Show: case QEvent::WindowActivate: editor.interrupted(false); break;
     case QEvent::UngrabMouse: cancel(); break;

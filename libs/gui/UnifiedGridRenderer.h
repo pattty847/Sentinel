@@ -2,7 +2,6 @@
 #include "chart/shell/CandleBufferSource.hpp"
 #include <QQuickItem>
 #include <QTimer>
-#include <QThread>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QElapsedTimer>
@@ -91,6 +90,7 @@ public:
     ChartAgentPort agentPort();
     chart::FootprintPresentation* footprintPresentation() override { return &m_layers.footprintCells.presentation(); }
     std::shared_ptr<PaneRenderSource> paneRenderSource() const override { return m_layers.panes; }
+    void setPaneCursor(const void* pane, double x, bool inside) override { if (m_layers.input) m_layers.input->paneCursor(pane, x, inside); }
     QObject* footprintNotifications() override { return &m_visibility; }
     explicit UnifiedGridRenderer(QQuickItem* parent = nullptr);
     ~UnifiedGridRenderer();

@@ -121,6 +121,7 @@ void CvdFeed::bind(ChartViewController& view, const PublishedFrame& published,
     const auto apply = [this, &visibility] {
         presentation_.stripPx = visibility.cvdStripPx();
         presentation_.flowFooter = visibility.flowFooter();
+        presentation_.footerMode = visibility.footerCells() ? FooterMode::ExactCells : FooterMode::Adaptive;
         presentation_.reset = visibility.cvdResetRule();
         presentation_.area = visibility.cvdStyle() == "area";
         const auto anchor = visibility.cvdFillAnchor();

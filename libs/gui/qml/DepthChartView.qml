@@ -10,7 +10,11 @@ Rectangle {
     color: uiTheme ? uiTheme.bg : "black"
     
     property string symbol: "BTC-USD"
-    onSymbolChanged: paneLayout.cancelResize()
+    onSymbolChanged: {
+        paneLayout.cancelResize()
+        cvdPane.resetValueScale() // another market's volumes
+        rsiPane.resetValueScale()
+    }
     property bool stressTestMode: false
     property var chartModeController: null
     property bool gridModeEnabled: true
@@ -185,8 +189,13 @@ Rectangle {
             volumeHeight: !root.executionAxis && unifiedGridRenderer.candles.showVolumeBars && unifiedGridRenderer.candles.volumePlacement === "pane"
                           ? unifiedGridRenderer.candles.volumePanePx : 0
             cvdHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.cvdStripPx
+            rsiHeight: root.candlesOnly ? 0 : unifiedGridRenderer.layers.rsiStripPx
             footerEnabled: !root.candlesOnly && unifiedGridRenderer.layers.flowFooter
-            onResizeCommitted: (volumePx, cvdPx) => unifiedGridRenderer.candles.paneHeightsRequested(volumePx, cvdPx)
+            footerCells: unifiedGridRenderer.layers.footerMode === "exact"
+            onResizeCommitted: (volumePx, cvdPx, rsiPx) => {
+                if (rsiPx) unifiedGridRenderer.layers.rsiStripPx = rsiPx
+                if (volumePx || cvdPx) unifiedGridRenderer.candles.paneHeightsRequested(volumePx, cvdPx)
+            }
         }
 
         ChartPaneItem {
@@ -200,15 +209,6 @@ Rectangle {
             visible: height > 0 && width > 0
             z: 1
         }
-        Rectangle {
-            objectName: "volumeDivider"
-            y: volumePane.y - 1
-            width: volumePane.width
-            height: 1
-            visible: volumePane.visible
-            color: "#2B3138"
-            z: 1
-        }
         ChartPaneItem {
             id: cvdPane
             objectName: "cvdPane"
@@ -217,6 +217,21 @@ Rectangle {
             y: paneLayout.cvdTop
             width: chartArea.width
             height: paneLayout.actualCvdHeight
+            gutterWidth: root.priceAxisColumnPx
+            visible: height > 0
+            z: 1
+            // Another reset rule is another zero: a held range would not apply to it.
+            readonly property string resetRule: unifiedGridRenderer.layers.cvdReset
+            onResetRuleChanged: resetValueScale()
+        }
+        ChartPaneItem {
+            id: rsiPane
+            objectName: "rsiPane"
+            mappingProvider: unifiedGridRenderer
+            kind: ChartPaneItem.Rsi
+            y: paneLayout.rsiTop
+            width: chartArea.width
+            height: paneLayout.actualRsiHeight
             gutterWidth: root.priceAxisColumnPx
             visible: height > 0
             z: 1
@@ -232,14 +247,26 @@ Rectangle {
             visible: height > 0
             z: 1
         }
-        Rectangle {
-            objectName: "flowFooterDivider"
-            y: flowFooterPane.y - 1
-            width: unifiedGridRenderer.width
-            height: 1
-            visible: flowFooterPane.visible
-            color: "#2B3138"
-            z: 1
+        // One row in the existing layout gap and one in the lower pane's padding.
+        // These paint through the value axis without changing the drag targets.
+        component PaneRule: Rectangle {
+            required property Item pane
+            y: pane.y - 1
+            width: parent.width
+            height: 2
+            visible: pane.visible
+            color: "#647180"
+            z: 2
+        }
+        PaneRule { objectName: "volumeDivider"; pane: volumePane }
+        PaneRule { objectName: "flowFooterDivider"; pane: flowFooterPane }
+        PaneRule { objectName: "cvdDivider"; pane: cvdPane }
+        PaneRule { objectName: "rsiDivider"; pane: rsiPane }
+        PaneRule {
+            objectName: "paneTimeDivider"
+            pane: timeAxisChrome
+            y: pane.y
+            visible: flowFooterPane.visible || volumePane.visible || cvdPane.visible || rsiPane.visible
         }
         component PaneDivider: MouseArea {
             required property rect handle
@@ -265,9 +292,13 @@ Rectangle {
             objectName: "cvdResizeHandle"
             handle: paneLayout.cvdHandle
         }
+        PaneDivider {
+            objectName: "rsiResizeHandle"
+            handle: paneLayout.rsiHandle
+        }
         // Indicator surfaces share the chart's time pan/zoom and fit commands.
         Repeater {
-            model: [cvdPane, flowFooterPane, volumePane]
+            model: [cvdPane, rsiPane, flowFooterPane, volumePane]
             Item {
                 required property var modelData
                 x: modelData.x
@@ -280,8 +311,14 @@ Rectangle {
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton
                     preventStealing: true
+                    // One time cursor for the whole chart: the renderer ignores it when the crosshair is off.
+                    hoverEnabled: true
+                    cursorShape: root.headerModel && root.headerModel.crosshair ? Qt.CrossCursor : Qt.ArrowCursor
+                    onEntered: modelData.hoverAt(mouseX, mouseY)
+                    onExited: modelData.hoverEnd()
                     onPressed: function(mouse) { unifiedGridRenderer.view.beginPanAt(mouse.x, 0) }
                     onPositionChanged: function(mouse) {
+                        modelData.hoverAt(mouse.x, mouse.y)
                         if (pressed) unifiedGridRenderer.view.updatePanAt(mouse.x, 0)
                     }
                     onReleased: unifiedGridRenderer.view.endPanAt()
@@ -308,6 +345,41 @@ Rectangle {
                     }
                 }
             }
+        }
+        // A pane's own value axis: the drag scales that pane only. Wheel and pinch fall through to time.
+        component PaneValueGutter: MouseArea {
+            id: valueGutter
+            required property var pane
+            x: unifiedGridRenderer.width
+            y: pane.y
+            width: root.priceAxisColumnPx
+            height: pane.height
+            visible: pane.visible
+            z: 3
+            acceptedButtons: Qt.LeftButton
+            hoverEnabled: true
+            preventStealing: true
+            cursorShape: Qt.SizeVerCursor
+            onPressed: mouse => pane.beginValueScale(mouse.y)
+            onPositionChanged: mouse => { if (pressed) pane.scaleValueTo(mouse.y) }
+            onReleased: pane.endValueScale()
+            onCanceled: pane.endValueScale()
+            onDoubleClicked: pane.resetValueScale()
+            ChartToolTip {
+                parent: root
+                pointerItem: valueGutter
+                visible: valueGutter.containsMouse && !valueGutter.pressed
+                text: valueGutter.pane.valueAutomatic ? "Value axis, automatic · drag to scale this pane"
+                                                      : "Value axis, held · drag to scale; double-click for automatic"
+            }
+        }
+        PaneValueGutter {
+            objectName: "cvdValueGutter"
+            pane: cvdPane
+        }
+        PaneValueGutter {
+            objectName: "rsiValueGutter"
+            pane: rsiPane
         }
         Rectangle {
             objectName: "indicatorAxisChrome"

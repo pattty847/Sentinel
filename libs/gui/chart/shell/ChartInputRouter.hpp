@@ -29,12 +29,15 @@ public:
     // cross cursor and feeds the crosshair layer; off, the regular arrow and no guides.
     void setCrosshair(bool on);
     bool crosshair() const;
+    // The pointer over a pane below the price plot, at the shared x: the time cursor without a
+    // price. `pane` identifies the owner, so a late leave of one pane never hides another's.
+    void paneCursor(const void* pane, double x, bool inside);
 private:
     bool keyPress(QKeyEvent&);
-    void point(QPointF at);
+    void point(QPointF at, const void* pane = nullptr);
     void repoint();
     std::pair<qint64, qint64> clockWindow(std::pair<qint64, qint64> shown);
-    void leave();
+    void leave(const void* pane = nullptr); // nullptr: the price plot
     GridViewState* getViewState() const;
     bool isVisible() const;
     void update();
@@ -52,6 +55,7 @@ private:
     QQuickItem& item_;
     ChartViewController& view_;
     CrosshairLayer& crosshair_;
+    const void* cursorPane_ = nullptr; // who placed the pointer; compared, never followed
     std::pair<qint64, qint64> clockWindow_{}; // the window the crosshair's execution clock was read for
     bool zoneFresh_ = false; // the crosshair's zone table matches the chart zone
 };

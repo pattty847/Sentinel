@@ -6669,8 +6669,9 @@ TEST(UgrCandleCpu, VolumePaneUsesItsOwnRevisionStyleAndSurfaceWhilePriceOverlayI
     auto* geometry = pane.geometry();
     ASSERT_EQ(geometry->vertexCount(), 18);
     const auto* v = geometry->vertexDataAsColoredPoint2D();
-    EXPECT_FLOAT_EQ(v[0].y, 32);
-    EXPECT_FLOAT_EQ(v[6].y, 0);
+    // One top row belongs to the separator. Heights remain proportional on the same baseline.
+    EXPECT_FLOAT_EQ(v[0].y, 32.5);
+    EXPECT_FLOAT_EQ(v[6].y, 1);
     EXPECT_FLOAT_EQ(v[13].y, 64);
     const auto& source = *scene.provider.paneRenderSource();
     const auto revision = source.volume->revision(), cvd = source.cvd->revision();
@@ -6690,20 +6691,20 @@ TEST(UgrCandleCpu, VolumePaneUsesItsOwnRevisionStyleAndSurfaceWhilePriceOverlayI
     EXPECT_EQ(v[0].a, 115);
     EXPECT_EQ(v[0].r, 224 * 115 / 255);
     EXPECT_EQ(v[2].x - v[0].x, 12);
-    EXPECT_EQ(v[0].y, 32);
+    EXPECT_EQ(v[0].y, 32.5);
     pane.setHeight(112);
     pane.submit();
     scene.window.afterSynchronizing();
     EXPECT_EQ(pane.draws(), first + 2);
-    EXPECT_EQ(v[0].y, 56);
+    EXPECT_EQ(v[0].y, 56.5);
     EXPECT_EQ(v[1].y, 112);
     scene.buffer.applyUpdate("BTC-USD", 1000, {1000, 2000, 99, 103, 98, 102, 8}, 1, false);
     scene.update();
     EXPECT_EQ(pane.draws(), first + 3);
     EXPECT_EQ(source.volume->revision(), revision + 1);
     EXPECT_EQ(source.cvd->revision(), cvd);
-    EXPECT_EQ(v[0].y, 0);
-    EXPECT_EQ(v[6].y, 56);
+    EXPECT_EQ(v[0].y, 1);
+    EXPECT_EQ(v[6].y, 56.5);
     EXPECT_EQ(geometry->vertexDataAsColoredPoint2D(), v);
     scene.provider.frame.viewportValid = false;
     scene.paint();
@@ -6983,7 +6984,8 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
         ASSERT_TRUE(surface);
         const auto rect = surface->mapRectToScene(surface->boundingRect());
         const int bottom = qRound(rect.bottom() * dpr);
-        const int height = qRound(rect.height() * dpr * (separate ? 1. : .2));
+        const double band = separate ? rect.height() - 1 : rect.height() * .2;
+        const int height = qRound(band * dpr);
         const int right = qRound(rect.right() * dpr);
         int pixels = 0;
         for (int y = 0; y < image.height(); ++y) {
@@ -7005,14 +7007,18 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
             const int x = int(frame.mapping.timeToScreenX(t + minute / 2) * dpr);
             ASSERT_GE(x, 0);
             ASSERT_LT(x, right);
-            const int top = bottom - qRound(rect.height() * dpr * (separate ? 1. : .2) * (t == peak ? 1. : .5));
+            const int top = bottom - qRound(band * dpr * (t == peak ? 1. : .5));
             EXPECT_EQ(image.pixel(x, top), t == peak ? qRgb(24, 226, 189) : qRgb(237, 24, 202));
             EXPECT_FALSE(ink(image.pixel(x, top - 1)));
             EXPECT_TRUE(ink(image.pixel(x, bottom - 1)));
         }
         if (separate) {
             EXPECT_EQ(rect.height(), look.volumePanePx);
-            EXPECT_EQ(rect.top(), chart->height() + 57);
+            EXPECT_EQ(rect.top(), chart->height() + (chart->layers()->footerCells() ? 74 : 57));
+            const int start = qRound((rect.top() - 1) * dpr);
+            for (int y = start; y < start + int(2 * dpr); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    ASSERT_EQ(image.pixel(x, y), qRgb(100, 113, 128)) << x << ", " << y;
             const auto x = candle_pixels::body(frame.mapping.timeToScreenX(end - minute / 2),
                 frame.mapping.timeToScreenX(end + minute / 2), 0, 0, dpr, candle_pixels::axisSnap(frame.raster).x).x;
             EXPECT_LT(x.lo * dpr, right);
@@ -7020,8 +7026,11 @@ TEST(VolumePaneGpu, FirstSubmittedFrameUsesJustOneSurfaceAndClipsTheLastPartialB
             EXPECT_TRUE(ink(image.pixel(right - 1, bottom - 1))) << "partial bar ends at the gutter";
         }
     };
-    for (double dpr : {1., 2.}) {
+    ASSERT_EQ(chart->layers()->footerMode(), "exact");
+    for (const auto* mode : {"exact", "adaptive"}) for (double dpr : {1., 2.}) {
+        SCOPED_TRACE(mode);
         SCOPED_TRACE(dpr);
+        chart->layers()->setFooterMode(mode);
         ASSERT_TRUE(scene.setDevicePixelRatio(dpr, &error));
         window->screenChanged(window->screen());
         look.volumePlacement = "overlay";
@@ -7233,6 +7242,7 @@ TEST(UgrInput, FlowSelectionAndLoadingNeverResizeEnabledPanes) {
     renderer->setHeatmapService(&lab::LabData::instance().service());
     renderer->setActiveSymbol("BTC-USD"); renderer->view()->setTimeframe(60000);
     renderer->view()->setViewport(paneViewLo, paneViewHi, 99'900, 100'300);
+    renderer->layers()->setFooterMode("adaptive"); // fixed 55 px footer
     renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
     GoldenFlowSource source;
     renderer->agentPort().bindFlowSource(source);

@@ -11,6 +11,7 @@
 // without it uses <build>/golden-out too, found from the executable (<build>/tests/render).
 #include "UnifiedGridRenderer.h"
 #include "render/ChartPaneItem.hpp"
+#include "render/PaneRenderSource.hpp"
 #include "chart/core/PaneLayout.hpp"
 #include "../support/TestPaths.hpp"
 #include "SyntheticHmc2Fixture.hpp"
@@ -422,6 +423,7 @@ std::vector<Scene> scenes() {
             pane->setGutterWidth(56);
         }
         h.ugr->layers()->setCvdReset("visible");
+        h.ugr->layers()->setFooterMode("adaptive"); // fixed 55 px footer
         h.ugr->layers()->setFlowFooter(true);
         h.ugr->layers()->setCvdStripPx(80);
         GoldenFlowSource source;
@@ -432,6 +434,43 @@ std::vector<Scene> scenes() {
         waitForFlow(h);
         h.settle("cvd");
         if (pixels(h.image) == plain) throw Failure("the CVD and footer panes drew nothing");
+    }});
+    s.push_back({"30.order-flow-panes", [](Harness& h) {
+        // Native default composition. The fixed profile and Adaptive cases keep their 55 px table.
+        auto* layers = h.ugr->layers();
+        if (!layers->footerCells() || layers->rsiStripPx() != 0) throw Failure("unexpected pane defaults");
+        h.ugr->setCandleBuffer(&h.buffer);
+        layers->setFlowFooter(true);
+        layers->setCvdStripPx(80);
+        layers->setRsiStripPx(80);
+        const auto layout = chart::PaneLayout::flowLayout(320, 80, true, 0, 80, chart::FlowFooterLayout::cellsHeight);
+        const auto panes = layout.layout(320);
+        if (panes.size() != 4 || panes[1].height != 72) throw Failure("the four panes must fit");
+        h.ugr->setSize({584, panes.front().height});
+        h.candles->setSize(h.ugr->size());
+        for (auto* volume : h.ugr->findChildren<VolumeBarOverlayItem*>()) volume->setSize(h.ugr->size());
+        size_t i = 1;
+        for (auto kind : {ChartPaneItem::Footer, ChartPaneItem::Cvd, ChartPaneItem::Rsi}) {
+            auto* pane = new ChartPaneItem(h.scene.window()->contentItem());
+            pane->setMappingProvider(h.ugr);
+            pane->setKind(kind);
+            pane->setPosition({0, panes[i].top});
+            pane->setSize({640, panes[i].height});
+            pane->setGutterWidth(56);
+            ++i;
+        }
+        h.view(viewLo + 12 * minute, viewLo + 20 * minute, 99'900, 100'300);
+        GoldenFlowSource source;
+        h.ugr->agentPort().bindFlowSource(source);
+        h.settle("indicator panes without flow");
+        const auto plain = pixels(h.image);
+        source.deliver(viewLo - minute, 42, 99'950, 300);
+        waitForFlow(h);
+        h.settle("colored flow, CVD and RSI");
+        const auto& rsi = h.ugr->paneRenderSource()->rsi->current();
+        if (!rsi.samples || rsi.samples->size() < 15 || !std::isfinite(rsi.samples->back().value))
+            throw Failure("RSI did not receive the closed candle history");
+        if (pixels(h.image) == plain) throw Failure("colored footer and CVD drew nothing");
     }});
     s.push_back({"09.labels", [](Harness& h) {
         h.view(viewLo, viewLo + 10 * minute, 100'000, 100'016); // reference $10 cells: 64 px columns with room for labels
@@ -571,6 +610,7 @@ std::vector<Scene> scenes() {
                 pane->setPosition({0, kind == 0 ? 185. : 240.});
                 pane->setSize({640, kind == 0 ? 55. : 80.}); pane->setGutterWidth(56);
             }
+            h.ugr->layers()->setFooterMode("adaptive"); // fixed 55 px footer
             h.ugr->layers()->setCvdStripPx(80); h.ugr->layers()->setFlowFooter(true);
             h.ugr->layers()->setCvdReset("visible");
             GoldenFlowSource flow; h.ugr->agentPort().bindFlowSource(flow);

@@ -15,6 +15,10 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(QString cvdReset READ cvdReset WRITE writeCvdReset NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString cvdStyle READ cvdStyle WRITE writeCvdStyle NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString cvdFillAnchor READ cvdFillAnchor WRITE writeCvdFillAnchor NOTIFY layerVisibilityChanged)
+    // "adaptive": thinned text columns. "exact": every bucket is a cell, with a readout row. Lives for the session only.
+    Q_PROPERTY(QString footerMode READ footerMode WRITE setFooterMode NOTIFY layerVisibilityChanged)
+    // The RSI pane's height; 0 is off. Lives for the session only.
+    Q_PROPERTY(int rsiStripPx READ rsiStripPx WRITE setRsiStripPx NOTIFY layerVisibilityChanged)
     Q_PROPERTY(int primaryField READ primaryField NOTIFY primaryFieldChanged)
     Q_PROPERTY(bool heatmapLayerEnabled READ heatmapEnabled NOTIFY layerVisibilityChanged)
     Q_PROPERTY(bool footprintLayerEnabled READ footprintEnabled NOTIFY layerVisibilityChanged)
@@ -38,6 +42,7 @@ public:
     std::function<void(std::string_view, bool, bool)> report;
     std::function<void()> requestUpdate;
 
+    bool supportsFlowPanes() const { return !candlesOnly_; }
     bool flowFooter() const { return !candlesOnly_ && flowFooter_; }
     void setFlowFooter(bool enabled) {
         if (flowFooter_ == enabled) return;
@@ -48,6 +53,13 @@ public:
     void writeFlowFooter(bool enabled) {
         setFlowFooter(enabled);
         emit footprintSettingsRequested({{"flowFooter", enabled}});
+    }
+    bool footerCells() const { return footerCells_; }
+    QString footerMode() const { return footerCells_ ? QStringLiteral("exact") : QStringLiteral("adaptive"); }
+    void setFooterMode(const QString& mode) {
+        if ((mode != "exact" && mode != "adaptive") || mode == footerMode()) return;
+        footerCells_ = mode == "exact";
+        changed("footerMode", footerCells_);
     }
     int cvdStripPx() const { return candlesOnly_ ? 0 : cvdStrip_; }
     CvdReset cvdResetRule() const { return cvdReset_; }
@@ -62,9 +74,19 @@ public:
         px = std::clamp(px, 0, 400);
         if (cvdStrip_ == px) return;
         const bool gateChanged = (cvdStrip_ == 0) != (px == 0);
+        if (px > 0) lastCvdHeight_ = px;
         cvdStrip_ = px; changed("cvdStripPx", px > 0);
         if (gateChanged) emit cvdHistoryChanged();
     }
+    int rsiStripPx() const { return candlesOnly_ ? 0 : rsiStrip_; }
+    void setRsiStripPx(int px) {
+        px = std::clamp(px, 0, 400);
+        if (rsiStrip_ == px) return;
+        if (px > 0) lastRsiHeight_ = px;
+        rsiStrip_ = px; changed("rsiStripPx", px > 0);
+    }
+    void showCvd(bool show) { writeCvdStripPx(show ? lastCvdHeight_ : 0); }
+    void showRsi(bool show) { setRsiStripPx(show ? lastRsiHeight_ : 0); }
     void setCvdReset(const QString& value) {
         if (value != "visible" && value != "day" && value != "week" && value != "session") return;
         const auto reset = value == "visible" ? CvdReset::Visible :
@@ -260,8 +282,9 @@ private:
         option = value;
         changed(name, value);
     }
-    bool flowFooter_ = false;
-    int cvdStrip_ = 0;
+    bool flowFooter_ = false, footerCells_ = true;
+    int cvdStrip_ = 0, rsiStrip_ = 0;
+    int lastCvdHeight_ = 130, lastRsiHeight_ = 120; // retain an explicit resize across hide/show
     CvdReset cvdReset_ = CvdReset::Visible;
     QString cvdFillAnchor_ = QStringLiteral("auto");
     bool cvdArea_ = false;

@@ -181,6 +181,15 @@ TEST(PaneLayout, VolumeGetsItsOwnSpaceAboveCvdAndBothRecoverAfterCompression) {
     EXPECT_EQ(only[1].height, 18);
 }
 
+TEST(PaneLayout, CellsFooterTakesOneReadoutRowFromPriceOnly) {
+    const auto table = PaneLayout::flowLayout(600, 96, true, 0, 80).layout(600);
+    const auto cells = PaneLayout::flowLayout(600, 96, true, 0, 80, PaneLayout::kFooterCellsHeight).layout(600);
+    ASSERT_EQ(table.size(), 4u); ASSERT_EQ(cells.size(), 4u);
+    EXPECT_EQ(cells[1].height, 72);
+    EXPECT_EQ(cells[0].height, table[0].height - 17);
+    for (size_t i = 2; i < 4; ++i) { EXPECT_EQ(cells[i].top, table[i].top); EXPECT_EQ(cells[i].height, table[i].height); }
+}
+
 TEST(PaneLayout, FixedFooterMovesWithPriceWhenDraggingFirstIndicator) {
     auto layout = PaneLayout::flowLayout(320, 96, true, 64);
     EXPECT_FALSE(layout.dividerAt(102, 320));
@@ -298,4 +307,25 @@ TEST(PaneLayout, NonfinitePreferencesCannotRemovePriceOrTheOtherIndicator) {
     EXPECT_DOUBLE_EQ(compressed[2].height, 12);
     EXPECT_EQ(PaneLayout::flowPanes(200, 0, true, 64).size(), 2u);
     EXPECT_EQ(PaneLayout::flowPanes(201, 0, true, 64).size(), 3u);
+}
+
+TEST(PaneLayout, RsiStacksUnderCvdAndItsDividerMovesOnlyThoseTwo) {
+    const auto panes = PaneLayout::flowPanes(800, 130, true, 0, 110);
+    ASSERT_EQ(panes.size(), 4u);
+    EXPECT_EQ(panes[2].id, PaneLayout::kCvd);
+    EXPECT_EQ(panes[3].id, PaneLayout::kRsi);
+    EXPECT_EQ(panes[3].height, 110);
+    EXPECT_EQ(panes[3].top, panes[2].top + 131);
+    auto layout = PaneLayout::flowLayout(800, 130, true, 0, 110);
+    const double price = layout.layout(800)[0].height;
+    PaneResize drag{2, 0};
+    drag.move(layout, 20, 800);
+    EXPECT_EQ(layout.layout(800)[0].height, price);
+    const auto sizes = drag.result(layout);
+    EXPECT_EQ(sizes.cvd, 150);
+    EXPECT_EQ(sizes.rsi, 90);
+}
+TEST(PaneLayout, WithoutRsiTheStackIsTheOneBefore) {
+    for (double height = 60; height < 900; height += 7.5)
+        EXPECT_EQ(PaneLayout::flowLayout(height, 96, true, 64, 0).panes(), PaneLayout::flowLayout(height, 96, true, 64).panes());
 }

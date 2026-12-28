@@ -6,8 +6,7 @@
 namespace chart {
 struct CvdStripStyle {
     double fillAlpha = 1.0;
-    double dividerPx = 1.0;
-    double linePx = 1.5;
+    double linePx = 1.8;
     // The chart text rule's defaults: a row holds the smallest size with its padding.
     double labelPx = ChartTextRule::kDefaultMinPx;
     double labelRowPx = ChartTextRule::kDefaultMinPx + 2 * ChartTextRule::kDefaultPadPx;

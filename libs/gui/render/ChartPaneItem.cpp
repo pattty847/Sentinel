@@ -2,8 +2,11 @@
 #include "PaneRenderSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
+#include "chart/layers/RsiLayer.hpp"
 #include "chart/layers/VolumeBarLayer.hpp"
 #include "chart/layers/CrosshairBadge.hpp"
+#include "chart/layers/PaneTimeGuide.hpp"
+#include "chart/core/PaneValueAxis.hpp"
 #include "FrameProfiler.hpp"
 #include "SentinelLogging.hpp"
 #include <QQuickWindow>
@@ -13,6 +16,7 @@ namespace chart_panes {
 class Root;
 struct Link {
     std::shared_ptr<PaneRenderSource> source;
+    std::shared_ptr<chart::PaneValueAxis> axis;
     Root* root = nullptr;
     bool visible = true;
     void sync() const;
@@ -24,13 +28,17 @@ public:
         if (kind == ChartPaneItem::Volume) {
             volume_ = std::make_unique<chart::VolumeBarLayer>(link_->source->volume);
             appendChildNode(volume_->createContainer());
+            appendChildNode(guide_.createRoot());
             return;
         }
         if (kind == ChartPaneItem::Cvd) cvd_ = std::make_unique<chart::CvdLayer>(link_->source->cvd);
         if (kind == ChartPaneItem::Footer) footer_ = std::make_unique<chart::FlowFooterLayer>(link_->source->cvd);
-        layer_ = cvd_ ? static_cast<chart::IChartLayer*>(cvd_.get()) : footer_.get();
+        if (kind == ChartPaneItem::Rsi) rsi_ = std::make_unique<chart::RsiLayer>(link_->source->rsi);
+        layer_ = cvd_ ? static_cast<chart::IChartLayer*>(cvd_.get()) : rsi_ ? static_cast<chart::IChartLayer*>(rsi_.get()) : footer_.get();
+        if (kind != ChartPaneItem::TimeAxis) appendChildNode(guideRoot_ = guide_.createRoot()); // over the data, under the text
         textRoot_ = text_.createRoot();
         appendChildNode(textRoot_);
+        if (footer_) appendChildNode(readoutRoot_ = readoutText_.createRoot());
         if (kind == ChartPaneItem::TimeAxis) appendChildNode(time_.createRoot()); // above the tick labels
     }
     ~Root() override { if (link_->root == this) link_->root = nullptr; }
@@ -54,6 +62,9 @@ public:
             frame.context.mapping.drawRect = {drawn.left(), plot.top(), drawn.width(), plot.height()};
             if (volume_->render(frame, true)) ++draws_;
         } else if (changed(frame, source)) draw(frame, source);
+        if (footer_) drawFooterReadout(source);
+        // Outside the pane's key: a moving pointer redraws no curve and no table.
+        guide_.sync(source.crosshairTime, plot, frame.context.surfaceDpr);
         if (profile) {
             profiler_.mark(FrameProfiler::TextEnd);
             const auto report = profiler_.endFrame();
@@ -61,6 +72,9 @@ public:
         }
     }
     uint64_t drawCount() const { return draws_; }
+    const chart::CvdLayer* cvd() const { return cvd_.get(); }
+    const chart::RsiLayer* rsi() const { return rsi_.get(); }
+    const chart::FlowFooterLayer* footer() const { return footer_.get(); }
 private:
     struct Key {
         QRectF bounds;
@@ -70,44 +84,59 @@ private:
         chart::CvdPresentation look;
         std::array<double, 6> time;
         chart::crosshair::TimeReadout crosshair;
+        uint64_t axis;
         bool valid;
         bool operator==(const Key&) const = default;
     };
     bool changed(const chart::ChartFrame& frame, const PaneRenderSource& source) {
-        source.cvd->sync();
+        // Only what this kind draws: RSI data never redraws the CVD pane, nor the other way round.
+        if (rsi_) source.rsi->sync(); else source.cvd->sync();
         const auto& cam = frame.context.raster;
         const bool timeAxis = kind_ == ChartPaneItem::TimeAxis;
+        const bool readsCursor = timeAxis || cvd_ || rsi_;
         const Key next{bounds_, gutter_, frame.context.surfaceBounds.width(), source.atlas.image().cacheKey(),
-            frame.context.time.activeTimeframeMs, timeAxis ? source.timeText->revision : source.cvd->revision(),
-            timeAxis ? chart::CvdPresentation{} : source.cvd->presentation(),
+            frame.context.time.activeTimeframeMs, timeAxis ? source.timeText->revision : rsi_ ? source.rsi->revision() : source.cvd->revision(),
+            timeAxis || rsi_ ? chart::CvdPresentation{} : source.cvd->presentation(),
             {cam.leftF, cam.colPxF, double(cam.tfMs), cam.dpr, cam.drawnStartMs, cam.drawnEndMs},
-            timeAxis ? source.crosshairTime : chart::crosshair::TimeReadout{}, cam.valid};
+            readsCursor ? source.crosshairTime : chart::crosshair::TimeReadout{}, link_->axis->revision(), cam.valid};
         if (draws_ && next == key_) return false;
         key_ = next;
         return true;
     }
     const char* name() const {
         if (volume_) return "volume";
-        return kind_ == ChartPaneItem::Cvd ? "cvd" : kind_ == ChartPaneItem::Footer ? "footer" : "timeAxis";
+        return kind_ == ChartPaneItem::Cvd ? "cvd" : rsi_ ? "rsi" : kind_ == ChartPaneItem::Footer ? "footer" : "timeAxis";
     }
     void draw(const chart::ChartFrame& frame, const PaneRenderSource& source) {
         ++draws_;
         text_.beginFrame(textRoot_, window_, source.atlas);
         if (layer_) {
+            if (cvd_) cvd_->setInteraction(source.crosshairTime, link_->axis.get());
+            if (rsi_) rsi_->setInteraction(source.crosshairTime, link_->axis.get());
             layer_->sync(frame);
             if (!container_) {
                 container_ = layer_->createContainer();
-                if (container_) insertChildNodeBefore(container_, textRoot_);
+                if (container_) insertChildNodeBefore(container_, guideRoot_);
             }
             chart::LayerNodeContext context{window_, container_, text_, source.atlas, source.atlas.isBuilt()};
             if (container_) layer_->updateNodes(frame, context);
             if (cvd_) cvd_->submitLabels(frame, context);
+            if (rsi_) rsi_->submitLabels(frame, context);
             if (footer_) footer_->submitLabels(frame, context);
         } else {
             source.timeText->submit(text_, source.atlas, bounds_);
             drawCrosshairTime(frame, source);
         }
         text_.endFrame();
+    }
+    // The footer's one moving line has its own small text nodes: resubmitting the table's text, whose
+    // buckets hold room for every column, would upload all of that room on each pointer move.
+    void drawFooterReadout(const PaneRenderSource& source) {
+        if (readoutDraws_ == draws_ && readoutCursor_ == source.crosshairTime) return;
+        readoutDraws_ = draws_; readoutCursor_ = source.crosshairTime;
+        readoutText_.beginFrame(readoutRoot_, window_, source.atlas);
+        footer_->submitReadout(source.crosshairTime, source.atlas, readoutText_);
+        readoutText_.endFrame();
     }
     // The crosshair's time under the vertical guide, centred on it in the axis and kept
     // wholly over the plot's width; an axis too narrow for the date drops it (time first).
@@ -135,13 +164,20 @@ private:
     std::shared_ptr<Link> link_;
     ChartPaneItem::Kind kind_;
     std::unique_ptr<chart::CvdLayer> cvd_;
+    std::unique_ptr<chart::RsiLayer> rsi_;
     std::unique_ptr<chart::FlowFooterLayer> footer_;
     std::unique_ptr<chart::VolumeBarLayer> volume_;
     chart::IChartLayer* layer_ = nullptr;
     QSGNode* container_ = nullptr;
     ChartTextRenderer text_;
     QSGNode* textRoot_ = nullptr;
+    ChartTextRenderer readoutText_;
+    QSGNode* readoutRoot_ = nullptr;
+    uint64_t readoutDraws_ = 0;
+    chart::crosshair::TimeReadout readoutCursor_;
     chart::CrosshairBadge time_;
+    chart::PaneTimeGuide guide_;
+    QSGNode* guideRoot_ = nullptr;
     QQuickWindow* window_ = nullptr;
     QRectF bounds_;
     double gutter_ = 0;
@@ -151,13 +187,21 @@ private:
 };
 void Link::sync() const { if (root && visible) root->sync(); }
 uint64_t drawCount(const QSGNode* node) { return static_cast<const Root*>(node)->drawCount(); }
+const chart::CvdLayer* cvdLayer(const QSGNode* node) { return static_cast<const Root*>(node)->cvd(); }
+const chart::RsiLayer* rsiLayer(const QSGNode* node) { return static_cast<const Root*>(node)->rsi(); }
+const chart::FlowFooterLayer* footerLayer(const QSGNode* node) { return static_cast<const Root*>(node)->footer(); }
 } // namespace chart_panes
 
-ChartPaneItem::ChartPaneItem(QQuickItem* parent) : QQuickItem(parent), link_(std::make_shared<chart_panes::Link>()) {
+ChartPaneItem::ChartPaneItem(QQuickItem* parent) : QQuickItem(parent), link_(std::make_shared<chart_panes::Link>()),
+    axis_(std::make_shared<chart::PaneValueAxis>()) {
+    link_->axis = axis_;
     setFlag(ItemHasContents, true);
     setClip(true);
     connect(this, &QQuickItem::windowChanged, this, [this] { connectWindow(); });
-    connect(this, &QQuickItem::visibleChanged, this, [this] { link_->visible = isVisible(); });
+    connect(this, &QQuickItem::visibleChanged, this, [this] {
+        link_->visible = isVisible();
+        if (!isVisible()) hoverEnd(); // a hidden item gets no leave event
+    });
     if (window()) connectWindow();
 }
 ChartPaneItem::~ChartPaneItem() {
@@ -188,12 +232,34 @@ void ChartPaneItem::setGutterWidth(double width) {
 void ChartPaneItem::connectWindow() {
     disconnect(sync_);
     link_ = std::make_shared<chart_panes::Link>();
+    link_->axis = axis_;
     if (auto* provider = dynamic_cast<ITimeAxisMappingProvider*>(provider_.data()))
         link_->source = provider->paneRenderSource();
     link_->visible = isVisible();
     if (window()) sync_ = connect(window(), &QQuickWindow::afterSynchronizing, window(),
                                  [link = link_] { link->sync(); }, Qt::DirectConnection);
     update();
+}
+bool ChartPaneItem::valueAutomatic() const { return axis_->automatic(); }
+void ChartPaneItem::beginValueScale(double y) { axis_->begin(y); }
+void ChartPaneItem::scaleValueTo(double y) {
+    const bool automatic = axis_->automatic();
+    if (!axis_->drag(y)) return;
+    update();
+    if (automatic) emit valueAutomaticChanged();
+}
+void ChartPaneItem::endValueScale() { axis_->end(); }
+void ChartPaneItem::resetValueScale() {
+    if (!axis_->reset()) return;
+    update();
+    emit valueAutomaticChanged();
+}
+void ChartPaneItem::hoverAt(double x, double y) {
+    if (auto* provider = dynamic_cast<ITimeAxisMappingProvider*>(provider_.data()))
+        provider->setPaneCursor(this, x, isVisible() && y >= 0 && y < height());
+}
+void ChartPaneItem::hoverEnd() {
+    if (auto* provider = dynamic_cast<ITimeAxisMappingProvider*>(provider_.data())) provider->setPaneCursor(this, 0, false);
 }
 QSGNode* ChartPaneItem::updatePaintNode(QSGNode* node, UpdatePaintNodeData*) {
     auto* root = static_cast<chart_panes::Root*>(node);

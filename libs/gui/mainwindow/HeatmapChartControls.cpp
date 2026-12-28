@@ -408,6 +408,47 @@ constexpr int kLadderWidths[] = {60, 90, 120, 180, 240};
 constexpr double kWallMultiples[] = {2, 3, 4, 6, 8};
 } // namespace
 
+bool HeatmapChartControls::orderFlowAvailable() const {
+    return m_renderer && m_renderer->layers()->supportsFlowPanes() && m_header && m_header->chartAttached() &&
+           !m_header->equity() && !m_header->symbol().startsWith("TICK:");
+}
+
+void HeatmapChartControls::addOrderFlowMenu() {
+    auto *flow = m_header->chartMenu()->addMenu("Order flow");
+    flow->setObjectName("chartMenuOrderFlow");
+    flow->setToolTipsVisible(true);
+    auto toggle = [this, flow](const char *label, const char *name, auto setter) {
+        auto *entry = flow->addAction(label);
+        entry->setObjectName(name);
+        entry->setCheckable(true);
+        connect(entry, &QAction::triggered, this, [this, setter](bool checked) {
+            if (orderFlowAvailable()) (m_renderer->layers()->*setter)(checked);
+        });
+    };
+    toggle("Flow footer", "chartMenuFlowFooter", &chart::LayerVisibility::writeFlowFooter);
+    toggle("CVD", "chartMenuCvd", &chart::LayerVisibility::showCvd);
+    toggle("RSI 14", "chartMenuRsi", &chart::LayerVisibility::showRsi);
+    flow->addSeparator();
+    auto *modes = new QActionGroup(flow);
+    auto addMode = [&](const char *label, const char *name, const QString &mode, const char *tip) {
+        auto *entry = flow->addAction(label);
+        entry->setObjectName(name);
+        entry->setCheckable(true);
+        entry->setToolTip(tip);
+        modes->addAction(entry);
+        connect(entry, &QAction::triggered, this, [this, mode] {
+            if (!orderFlowAvailable()) return;
+            auto *layers = m_renderer->layers();
+            layers->setFooterMode(mode);
+            if (!layers->flowFooter()) layers->writeFlowFooter(true);
+        });
+    };
+    addMode("Colored cells", "chartMenuFlowCells", "exact",
+            "Point at a cell to see its interval and exact values. Flow uses one-second totals on 100 ms charts.");
+    addMode("Adaptive", "chartMenuFlowAdaptive", "adaptive",
+            "Show fewer text columns as you zoom out.");
+}
+
 void HeatmapChartControls::buildChartMenu() {
     QMenu *menu = m_header ? m_header->chartMenu() : nullptr;
     if (!menu) return;
@@ -428,6 +469,7 @@ void HeatmapChartControls::buildChartMenu() {
     // One entry for the one settings dialog (MENU-2); its tabs reach the rest.
     add(menu, "Chart settings...", "chartMenuSettings",
         m_hooks.openSettings ? std::function<void()>([this] { m_hooks.openSettings("Chart"); }) : nullptr);
+    addOrderFlowMenu();
     // Each overlay switch heads one group with its parameters (MENU-4).
     menu->addSeparator();
     QAction *trades = add(menu, "Trades", "chartMenuTrades", [this] {
@@ -528,6 +570,15 @@ void HeatmapChartControls::refreshChartMenu() {
     QMenu *menu = m_header ? m_header->chartMenu() : nullptr;
     if (!menu) return;
     const auto &s = m_model->settings();
+    if (auto *flow = menu->findChild<QMenu *>("chartMenuOrderFlow")) {
+        flow->menuAction()->setVisible(orderFlowAvailable());
+        const auto *layers = m_renderer ? m_renderer->layers() : nullptr;
+        flow->findChild<QAction *>("chartMenuFlowFooter")->setChecked(layers && layers->flowFooter());
+        flow->findChild<QAction *>("chartMenuCvd")->setChecked(layers && layers->cvdStripPx() > 0);
+        flow->findChild<QAction *>("chartMenuRsi")->setChecked(layers && layers->rsiStripPx() > 0);
+        flow->findChild<QAction *>("chartMenuFlowCells")->setChecked(layers && layers->footerCells());
+        flow->findChild<QAction *>("chartMenuFlowAdaptive")->setChecked(layers && !layers->footerCells());
+    }
     for (QAction *a : menu->findChildren<QAction *>()) {
         const QString name = a->objectName();
         if (name == "chartMenuTelemetry") {

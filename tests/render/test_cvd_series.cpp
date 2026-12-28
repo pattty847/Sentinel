@@ -243,7 +243,7 @@ TEST(CvdStripLayout, ValuesTakePriorityAtEveryRowThreshold) {
 }
 TEST(CvdStripLayout, LastUsesCurveMappingAndClampsClearOfOtherRows) {
     const CvdStripLayout titled{100, {}};
-    EXPECT_DOUBLE_EQ(titled.lineY(.6), 52.4);
+    EXPECT_DOUBLE_EQ(titled.lineY(.6), 52.28); // 1.8 px stroke
     EXPECT_DOUBLE_EQ(titled.lastTop(.6) + 8.5, titled.lineY(.6));
     EXPECT_DOUBLE_EQ(titled.lastTop(1), 21); // max row plus its gap
     EXPECT_DOUBLE_EQ(titled.lastTop(0), 62); // stop above min row and its gap

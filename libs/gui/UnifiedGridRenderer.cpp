@@ -323,7 +323,7 @@ void UnifiedGridRenderer::setCandleBuffer(QObject* buffer) {
   if (m_candleSource.buffer() == candles) return;
   if (m_connections.candleDirty) disconnect(m_connections.candleDirty);
   m_candleSource.setBuffer(candles);
-  m_layers.text.refreshCandles();
+  m_layers.refreshCandles();
   m_view->setCandleSource(candles ? &m_candleSource : nullptr);
   if (candles) {
     // A live candle update moves the price line with it; a candle update or history page
@@ -332,7 +332,7 @@ void UnifiedGridRenderer::setCandleBuffer(QObject* buffer) {
                                 [this](const QString& symbol, int64_t timeframeMs, qint64 dirtyStart,
                                        qint64 dirtyEnd) {
                                   m_view->candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
-                                  m_layers.text.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
+                                  m_layers.candlesDirty(symbol, timeframeMs, dirtyStart, dirtyEnd);
                                 });
   }
   refitAutoPrice();
