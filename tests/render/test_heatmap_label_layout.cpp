@@ -17,6 +17,7 @@
 #include "chart/layers/ChartLayers.hpp"
 #include "render/MsdfAtlas.hpp"
 #include "config/AgentHostMode.hpp"
+#include "marketdata/model/TradeData.h"
 #include "HeatmapNodeFixtures.hpp"
 #include "../servermodel/FakeChunkTransport.hpp"
 #include "chart/core/ChartFrame.hpp"
@@ -401,6 +402,49 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
     ASSERT_TRUE(gpu.state()["labels"].toObject()["drawing"].toBool());
     const auto cached = gpu.labelsForFrame();
     ASSERT_TRUE(cached);
+
+    // Confirm the rightmost minute over populated history. A pull while text
+    // is disabled must be reflected on the very first frame back.
+    const int64_t liveEnd = start + 20 * minute;
+    gpu.setMarketClockForTest([=] { return liveEnd - 1; });
+    gpu.noteMarketTime(liveEnd - 1);
+    gpu.tileStatsPtr()->liveEndMs = liveEnd;
+    frame.context.raster.rowPxF = 20;
+    frame.context.raster.tick = 1;
+    LiveOrderBook book("BTC-USD");
+    book.initialize(99'980, 100'040, 1);
+    book.applyUpdates(std::vector<BookLevelUpdate>{{true, 100'000, 0.5}, {false, 100'015, 0.25}}, {}, nullptr);
+    ASSERT_TRUE(layer.publishBook(book));
+    const auto liveLabels = [&] {
+        const auto left = frame.context.mapping.timeToScreenX(liveEnd - minute);
+        size_t count = 0;
+        for (const auto &[anchor, n] : labels(layer.labelGlyphs()))
+            if (anchor.first >= left) ++count;
+        return count;
+    };
+    ASSERT_GT(liveLabels(), 2u);
+    draw(narrow);
+    ASSERT_EQ(liveLabels(), 2u);
+    const auto rebuilds = layer.labelLayout().stats().rebuilds;
+    ASSERT_EQ(gpu.labelsForFrame(), cached);
+    settings.showLabels = false;
+    gpu.setSettings(settings);
+    book.applyUpdates(std::vector<BookLevelUpdate>{{true, 100'000, 0}}, {}, nullptr);
+    ASSERT_TRUE(layer.publishBook(book));
+    draw(narrow);
+    EXPECT_TRUE(layer.labelGlyphs().empty());
+    EXPECT_EQ(layer.labelSerial(), 0u);
+    settings.showLabels = true;
+    gpu.setSettings(settings);
+    draw(narrow);
+    ASSERT_EQ(gpu.labelsForFrame(), cached);
+    EXPECT_EQ(liveLabels(), 1u);
+    EXPECT_EQ(layer.labelSerial(), cached->key.serial);
+    EXPECT_EQ(layer.labelLayout().stats().rebuilds, rebuilds);
+    gpu.tileStatsPtr()->liveEndMs = 0;
+    draw(narrow);
+    EXPECT_GT(liveLabels(), 2u) << "the recorded column returns when the book gate closes";
+
     const auto posted = gpu.labelCounters().posted;
     const auto calls = labelLayoutCalls.load();
     // The committed view stays narrow, as during a glide. The drawn view overlaps
@@ -479,6 +523,108 @@ TEST(HeatmapLayer, VisibleCellGateSkipsLayoutAndRestoresLabels) {
         EXPECT_TRUE(gpu.labelsForFrame());
         EXPECT_FALSE(layer.labelGlyphs().empty()) << "glyphs return on the first narrow frame";
     }
+}
+
+class LiveColumnLayout : public LabelLayout {
+protected:
+    std::shared_ptr<const LabelCells> history = window(4, 3);
+    LabelStyle appearance = style();
+
+    std::shared_ptr<const LabelCells> bookAt(int x, uint16_t code) const {
+        auto book = window(1, history->grid.rows, code);
+        book->grid.firstBucket = book->key.firstBucket = history->grid.firstBucket + x;
+        for (size_t row = 0; row < book->cells.size(); ++row) {
+            auto &cell = book->cells[row];
+            cell.value = (row + 1) * double(code) / 100;
+            formatLabelCell(cell, 100'000);
+        }
+        return book;
+    }
+
+    // Compare with a fresh layout of the entire overlaid grid so the reference
+    // cannot retain stale history or glyph metrics across publications.
+    void compare(const std::shared_ptr<const LabelCells> &book, const ChartTextAtlas &font = atlas()) {
+        auto whole = std::make_shared<LabelCells>(*history);
+        if (book) {
+            const auto x = size_t(book->grid.firstBucket - history->grid.firstBucket);
+            for (size_t row = 0; row < book->cells.size(); ++row)
+                whole->cells[row * history->grid.columns + x] = book->cells[row];
+        }
+        const auto camera = fit({0, 0, 480, 90}, 4, 3);
+        HeatmapLabelLayout full;
+        std::vector<ChartGlyphInstance> expected;
+        full.layout(whole, font, camera, 2, appearance, expected);
+        auto overlay = appearance;
+        overlay.book = book;
+        layout.layout(history, font, camera, 2, overlay, glyphs);
+        EXPECT_EQ(layout.fit(), full.fit());
+        EXPECT_EQ(layout.stats().labels, full.stats().labels);
+        ASSERT_EQ(glyphs.size(), expected.size());
+        for (size_t i = 0; i < glyphs.size(); ++i) {
+            EXPECT_EQ(glyphs[i].rect, expected[i].rect);
+            EXPECT_EQ(glyphs[i].uv, expected[i].uv);
+            EXPECT_EQ(glyphs[i].color, expected[i].color);
+            EXPECT_EQ(glyphs[i].debugAnchor, expected[i].debugAnchor);
+        }
+    }
+};
+
+TEST_F(LiveColumnLayout, ReplacesOnlyItsRunsAndRestoresHistoryOnRollover) {
+    appearance.palette = makePalette(legacyDefaultGradients(), {});
+    compare(bookAt(1, 18000));
+    ASSERT_EQ(layout.stats().labels, 12u);
+    const auto capacity = layout.capacityBytes();
+    compare(bookAt(1, 0));
+    EXPECT_EQ(layout.stats().labels, 9u);
+    compare(bookAt(1, 6000)); // populated but at the colour threshold
+    EXPECT_EQ(layout.stats().labels, 9u);
+    compare(bookAt(1, 29000));
+    EXPECT_EQ(layout.stats().rebuilds, 1u);
+    compare(bookAt(2, 0));
+    EXPECT_EQ(layout.stats().labels, 9u);
+    compare(nullptr);
+    EXPECT_EQ(layout.stats().labels, 12u);
+    EXPECT_EQ(layout.capacityBytes(), capacity);
+}
+
+TEST_F(LiveColumnLayout, ReappliesTheSameBookWhenHistoryIsReplaced) {
+    const auto book = bookAt(1, 12345);
+    compare(book);
+    ASSERT_EQ(layout.stats().labels, 12u);
+    auto replacement = std::make_shared<LabelCells>(*history);
+    ++replacement->key.serial;
+    replacement->cells[0] = {}; // one visible withdrawal and one hidden under the book
+    replacement->cells[1] = {};
+    history = replacement;
+    compare(book);
+    EXPECT_EQ(layout.stats().labels, 11u);
+    EXPECT_EQ(layout.stats().rebuilds, 2u);
+    compare(nullptr);
+    EXPECT_EQ(layout.stats().labels, 10u);
+    compare(book);
+    EXPECT_EQ(layout.stats().labels, 11u);
+}
+
+TEST_F(LiveColumnLayout, ReloadsGlyphsWhenTheAtlasIsRebuiltInPlace) {
+    ChartTextAtlas font = atlas();
+    const auto key = font.image().cacheKey();
+    const auto book = bookAt(1, 12345);
+    compare(book, font);
+    ChartTextAtlas::BuildParams params;
+    params.fontFamily = "Roboto Mono";
+    params.fontPx = 48;
+    params.charset = QStringLiteral(" 9876543210.$kMB");
+    params.resourceFont = QStringLiteral(":/fonts/RobotoMono/RobotoMono-Regular.ttf");
+    ASSERT_TRUE(font.build(params));
+    ASSERT_NE(font.image().cacheKey(), key);
+    compare(book, font);
+    ASSERT_EQ(layout.stats().labels, 12u);
+    ASSERT_FALSE(glyphs.empty());
+    appearance.maxGlyphs = glyphs.size() - 1;
+    compare(bookAt(1, 23456), font);
+    EXPECT_EQ(layout.stats().form, int(chart::NumberForm::Compact));
+    EXPECT_EQ(layout.stats().labels, 12u);
+    EXPECT_EQ(layout.stats().rebuilds, 2u);
 }
 
 TEST_F(LabelLayout, CurrencySymbolToggleChangesOnlyUsdCellGlyphs) {

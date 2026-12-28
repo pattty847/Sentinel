@@ -7,7 +7,8 @@
 // quads for ChartTextRenderer::submitGlyphs.
 // - Glyph runs are built once per (LabelCells, currency, atlas) at unit scale (atlas
 //   pixels), one run per cell and chart::NumberForm, relative to each label's baseline.
-//   Each frame only scales them, translates them to their cell (TimeAxisMapping
+//   A live book replaces one column of runs at the end of the buffers. Each frame
+//   scales the runs, translates them to their cell (TimeAxisMapping
 //   helpers), snaps them to DEVICE pixels and culls into a reserved vector: no QString,
 //   no text measuring and no allocation per frame.
 // - A label is wanted on every coloured cell: valid and above the range filter's low
@@ -62,6 +63,8 @@ struct LabelStyle {
     std::shared_ptr<const HeatmapPalette> palette; // text colour (nullptr: always light)
     size_t maxGlyphs = kLabelMaxGlyphs;
     std::span<const QRectF> candles; // reject the entire cell, even if the ink would fit
+    // One immutable live column on the history grid. Its labels replace that column, including empty rows.
+    std::shared_ptr<const LabelCells> book;
 };
 
 struct LabelLayoutStats {
@@ -72,7 +75,7 @@ struct LabelLayoutStats {
     size_t unmatched = 0;     // labels of columns that do not match the drawn picture (matchLabelColumns)
     double sizePx = 0;        // font size this frame (0: none drawn)
     int form = 0;             // chart::NumberForm drawn this frame
-    uint64_t rebuilds = 0;    // glyph run rebuilds (once per LabelCells/currency/atlas)
+    uint64_t rebuilds = 0;    // glyph run rebuilds (full rebuilds, excluding same-column book refreshes)
 };
 
 class HeatmapLabelLayout {
@@ -103,6 +106,7 @@ private:
     struct Run {
         uint32_t first = 0;
         uint16_t count = 0;
+        uint16_t code = 0;           // size and side of this run, for the range filter and palette
         float boxWidth = 0;          // quad box width in atlas px (glyph padding included)
         float top = 0, bottom = 0;   // quad box extent from the baseline, atlas px
     };
@@ -110,7 +114,9 @@ private:
         int64_t c0 = 0, c1 = 0, b0 = 0, b1 = 0;
         double cellW = 0, cellH = 0;
     };
-    void rebuild(const LabelCells &cells, const ChartTextAtlas &atlas, bool usd, bool currencySymbol);
+    void appendRun(const LabelCell &cell, size_t index, int form, const ChartTextAtlas &atlas, const LabelStyle &style);
+    void rebuild(const LabelCells &cells, const ChartTextAtlas &atlas, const LabelStyle &style);
+    void refreshBook(const LabelCells &cells, const ChartTextAtlas &atlas, const LabelStyle &style);
     bool visibleWindow(const LabelCells &cells, const TimeAxisMapping &mapping, Window &w) const;
     struct Placed { double left = 0, baseline = 0; QRectF box; };
     Placed placeLabel(const Run &run, size_t x, size_t y, double scale, double dpr) const;
@@ -125,11 +131,14 @@ private:
     void place(const LabelCells &cells, const Window &w, double dpr, const QRectF &clip, const LabelStyle &style,
                std::vector<ChartGlyphInstance> &out, const std::vector<uint8_t> *columns);
 
-    std::shared_ptr<const LabelCells> built_;
+    std::shared_ptr<const LabelCells> built_, builtBook_;
+    size_t bookColumn_ = SIZE_MAX;
+    size_t historyGlyphs_ = 0, historyRuns_ = 0;
     const ChartTextAtlas *builtAtlas_ = nullptr;
     qint64 builtAtlasKey_ = 0;
     bool builtUsd_ = true;
     bool builtCurrencySymbol_ = false;
+    std::array<MsdfAtlas::Glyph, 128> chars_; // numeric glyphs of the current atlas
     std::vector<UnitGlyph> glyphs_;
     std::vector<Run> runs_;
     std::array<std::vector<int32_t>, chart::kNumberForms> runOfCell_; // per form, per cell: index into runs_, -1 none
