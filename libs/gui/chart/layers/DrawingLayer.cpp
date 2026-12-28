@@ -111,6 +111,14 @@ struct Mesh {
         guide(d.a.x());
         if (d.tool==DrawingTool::Profile) guide(d.z.x());
     }
+    void strokeSegments(const Drawing& d,const TimeAxisMapping& camera) {
+        const auto& points=d.segments;
+        double phase=0;
+        for (size_t i=1;i<points.size();i+=2) {
+            if (i>1 && points[i-1]!=points[i-2]) phase=0;
+            phase=line(projectDrawing(camera,points[i-1]),projectDrawing(camera,points[i]),d.dashed,phase);
+        }
+    }
     void mark(const Drawing& d,const DrawingMailbox& box,bool selected) {
         const auto& camera=box.camera;
         if (isPosition(d.tool)) {
@@ -120,13 +128,19 @@ struct Mesh {
         }
         color=drawingColors[d.color];
         radius=d.heavy ? 2. : 1.;
-        if (isStudy(d.tool)) study(d,box);
-        const auto& points=d.segments;
-        double phase=0;
-        for (size_t i=1;i<points.size();i+=2) {
-            if (i>1 && points[i-1]!=points[i-2]) phase=0;
-            phase=line(projectDrawing(camera,points[i-1]),projectDrawing(camera,points[i]),d.dashed,phase);
+        if (d.tool==DrawingTool::Level) {
+            const double y=camera.priceToScreenY(d.a.y());
+            if (selected && !d.locked) radius+=.5;
+            line({area.left(),y},{area.right(),y},d.dashed);
         }
+        if (d.tool==DrawingTool::Range) {
+            const auto stats=box.ranges.find(d.id);
+            range(projectDrawing(camera,d.a),projectDrawing(camera,d.z),rangeColor(d.a.y(),d.z.y()),
+                  stats==box.ranges.end() ? nullptr : &stats->second,camera,selected);
+            radius=d.heavy ? 1.5 : .5;
+        }
+        if (isStudy(d.tool)) study(d,box);
+        strokeSegments(d,camera);
         if (!selected) return;
         const auto handles=drawingHandles(d,camera);
         for (int i=0;i<handles.count;++i) {
@@ -136,8 +150,33 @@ struct Mesh {
             color=0x101419; disc(p,3);
         }
     }
+    // The shaded body in the gain or loss color. The bracket under it spans exactly the
+    // bars that the count and the volume cover.
+    void range(QPointF a,QPointF z,unsigned rgb,const RangeStats* stats,const TimeAxisMapping& m,bool strong) {
+        fill(a,z,rgb,strong ? 58 : 40);
+        color=rgb;
+        radius=.5;
+        if (!stats || stats->toMs<=stats->fromMs) return;
+        const double y=std::max(a.y(),z.y())+4;
+        const double left=m.timeToScreenX(double(stats->fromMs)), right=m.timeToScreenX(double(stats->toMs));
+        if (y>area.bottom()-1 || !std::isfinite(left) || !std::isfinite(right)) return;
+        line({left,y},{right,y});
+        line({left,y-3},{left,y+.5});
+        line({right,y-3},{right,y+.5});
+    }
+    void measure(const DrawingMailbox& box) {
+        const auto a=projectDrawing(box.camera,box.ruler->startWorld), b=box.ruler->pointer;
+        if (!std::isfinite(a.x()) || !std::isfinite(a.y()) || !std::isfinite(b.x()) || !std::isfinite(b.y())) return;
+        range(a,b,b.y()<=a.y() ? kRangeGain : kRangeLoss,&box.ruler->stats,box.camera,true);
+        radius=.75;
+        const QPointF c(b.x(),a.y()), d(a.x(),b.y());
+        line(a,c,true); line(c,b,true); line(b,d,true); line(d,a,true);
+        if (area.contains(a)) disc(a,3);
+    }
     int draw(const DrawingMailbox& box) {
         if (!box.camera.valid || area.isEmpty()) return 0;
+        if (box.ruler) measure(box);
+        if (box.hidden) return used;
         if (box.active) for (const auto& d : *box.active)
             if (!box.draft || d.id!=box.draft->id) mark(d,box,false);
         if (box.draft) mark(*box.draft,box,true);
@@ -159,7 +198,7 @@ struct Mesh {
 }
 
 QSGNode* DrawingLayer::createContainer() {
-    if (!mailbox.draft && mailbox.preview.empty() && (!mailbox.active || mailbox.active->empty())) return nullptr;
+    if (!mailbox.ruler && !mailbox.draft && mailbox.preview.empty() && (!mailbox.active || mailbox.active->empty())) return nullptr;
     mesh_ = new QSGGeometryNode;
     auto* material = new QSGVertexColorMaterial;
     mesh_->setMaterial(material);

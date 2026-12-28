@@ -80,6 +80,7 @@ Rectangle {
         width: parent.width
         z: 101
         model: root.headerModel
+        drawingController: unifiedGridRenderer.view.drawings
         focusTarget: root
         gutterColor: root.color
     }
@@ -90,11 +91,36 @@ Rectangle {
         anchors.fill: parent
         anchors.topMargin: chartHeader.height
 
+        // A passive sibling above the complete price scene, including foreground
+        // drawings and guides. Neither the plot nor its event target moves.
+        CandleReadout {
+            id: candleReadout
+            objectName: "candleReadout"
+            z: 31
+            plotWidth: unifiedGridRenderer.width
+            height: Math.min(implicitHeight, unifiedGridRenderer.height)
+            visible: root.headerModel !== null
+            color: Qt.rgba(root.color.r, root.color.g, root.color.b, 1)
+            readout: unifiedGridRenderer.view.readout
+            upColor: unifiedGridRenderer.candles.candleUpColor
+            downColor: unifiedGridRenderer.candles.candleDownColor
+        }
+        Binding {
+            target: unifiedGridRenderer.view.readout
+            property: "active"
+            value: candleReadout.visible
+        }
+        Connections {
+            target: dataSource
+            ignoreUnknownSignals: true
+            function onConnectionStatusChanged() { unifiedGridRenderer.view.readout.refresh() }
+        }
+
         Text {
             objectName: "equityFeedStatus"
             z: 29
             x: 8
-            y: 5
+            y: 5 + (candleReadout.visible ? candleReadout.maxHeight : 0)
             width: Math.max(0, parent.width - root.priceAxisColumnPx - 16)
             visible: root.candlesOnly && text.length > 0
             text: root.headerModel ? root.headerModel.equityStatus : ""
@@ -442,6 +468,14 @@ Rectangle {
 
             Component.onCompleted: {
                 root.currentActiveTimeframe = unifiedGridRenderer.view.timeframeMs
+            }
+
+            onCandleBufferChanged: view.readout.refresh()
+            // The crosshair feeds the readout itself. In the arrow mode the item takes no hover.
+            HoverHandler {
+                enabled: root.headerModel !== null && !root.headerModel.crosshair
+                onPointChanged: if (hovered) unifiedGridRenderer.view.arrowCursor(point.position.x, point.position.y, true)
+                onHoveredChanged: unifiedGridRenderer.view.arrowCursor(point.position.x, point.position.y, hovered)
             }
         }
 
@@ -999,9 +1033,24 @@ Rectangle {
             activeFocusOnTab: true
             Accessible.role: Accessible.Pane
             Accessible.name: "Price axis"
-            Accessible.description: "Drag or scroll to zoom price. Up/Down zoom; Home fits visible prices."
+            Accessible.description: "Drag or scroll to zoom price. Up/Down zoom. Home fits visible prices. Right-click or Shift+F10 for price labels."
+            function openMenu(x, y) {
+                unifiedGridRenderer.layers.openPriceAxisMenu(mapToGlobal(x, y))
+            }
+            TapHandler {
+                acceptedButtons: Qt.RightButton
+                onTapped: point => priceAxis.openMenu(point.position.x, point.position.y)
+            }
+            // With price focus, handle Shift+F10 before the chart-wide QShortcut.
+            Keys.onShortcutOverride: function(event) {
+                if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)
+                    event.accepted = true
+            }
             Keys.onPressed: function(event) {
-                if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && (event.modifiers & Qt.ShiftModifier))) {
+                    openMenu(width / 2, height / 2)
+                    event.accepted = true
+                } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
                     unifiedGridRenderer.view.zoomPriceClicks(event.key === Qt.Key_Up ? 1 : -1,
                                                         unifiedGridRenderer.height / 2)
                     event.accepted = true
@@ -1077,9 +1126,13 @@ Rectangle {
             }
             ChartToolTip {
                 parent: root
+                objectName: "priceAxisToolTip"
                 pointerItem: priceAxisMouse
-                visible: priceAxisMouse.containsMouse
-                text: "Price axis · drag/scroll to zoom; double-click or Home to fit"
+                // Leave the whole price column clear even when the pointer rests on it.
+                width: Math.max(0, Math.min(360, priceAxis.x - 8))
+                x: Math.max(0, priceAxis.x - width - 8)
+                visible: priceAxisMouse.containsMouse && !priceAxisMouse.pressed && width >= 120
+                text: "Price axis · drag/scroll to zoom · double-click or Home to fit · right-click for labels"
             }
 
             WheelHandler {

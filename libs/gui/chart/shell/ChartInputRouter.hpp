@@ -1,5 +1,7 @@
 #pragma once
 #include "drawing/DrawingEditor.hpp"
+#include "chart/core/Crosshair.hpp"
+#include <functional>
 #include <QElapsedTimer>
 #include <QTimer>
 
@@ -17,6 +19,7 @@ class ChartInputRouter {
 public:
     ChartInputRouter(QQuickItem&, ChartViewController&, DrawingMailbox&, CrosshairLayer&);
     DrawingEditor editor;
+    std::function<void(const crosshair::Pointer&)> onPointer; // the guides' pointer moved or left
     bool route(QEvent*);
     void select(const QString& symbol);
     void cancelDrawing();
@@ -32,6 +35,7 @@ public:
     // The pointer over a pane below the price plot, at the shared x: the time cursor without a
     // price. `pane` identifies the owner, so a late leave of one pane never hides another's.
     void paneCursor(const void* pane, double x, bool inside);
+    void arrowCursor(double x, double y, bool inside);
 private:
     bool keyPress(QKeyEvent&);
     void point(QPointF at, const void* pane = nullptr);
@@ -41,12 +45,17 @@ private:
     GridViewState* getViewState() const;
     bool isVisible() const;
     void update();
+    void interruptGesture();
     void cancel();
     void clearPreview();
     void advance(const QMouseEvent&);
     bool canDraw() const;
     quint64 pressTimestamp_ = 0;
     void sample(QPointF at);
+    bool beginTool(const QMouseEvent&);
+    void moveRuler(QPointF at);
+    void placeRange(QPointF at);
+    bool placing_=false;
     DrawingMailbox& drawings_;
     QTimer hold_;
     QElapsedTimer elapsed_;

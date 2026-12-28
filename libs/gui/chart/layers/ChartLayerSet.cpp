@@ -1,5 +1,8 @@
 #include "chart/layers/ChartLayers.hpp"
+#include "chart/core/ChartViewController.hpp"
 #include "chart/shell/ChartLookSettings.hpp"
+#include "chart/shell/LayerVisibility.hpp"
+#include "models/PriceUnits.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
 #include <QQuickItem>
 
@@ -27,6 +30,37 @@ void ChartLayers::bindFlowFeeds(ChartViewController& view, const PublishedFrame&
     cvdFeed.bind(view, frames, visibility, look.profiles);
     text.bindCandles(view, candles, visibility);
     rsiFeed.bind(view, visibility, candles);
+    bindAxisLabels(view, visibility, item);
+}
+
+void ChartLayers::bindAxisLabels(ChartViewController& view, LayerVisibility& visibility, QQuickItem& item) {
+    const auto redraw = [this, &view, &item] {
+        lastPriceLabel.setCountdown(barCountdown.text());
+        lastPriceLabel.setFormat({PriceUnits::instance().unitFor(view.session().symbol)});
+        item.update();
+    };
+    barCountdown.bind(view, redraw);
+    const auto apply = [this, &visibility, redraw] {
+        // Standalone plot surfaces can have text metrics but no price axis.
+        const bool hasAxis = text.axes && text.axes->priceAxisSource();
+        lastPriceLabel.setShowPrice(hasAxis && visibility.lastPrice());
+        barCountdown.setEnabled(hasAxis && visibility.barCountdown());
+        redraw();
+    };
+    if (text.axes) QObject::connect(text.axes.get(), &AxisTextService::axisSourcesChanged, &item, apply);
+    QObject::connect(&visibility, &LayerVisibility::axisLabelsChanged, &item, apply);
+    apply();
+    // The line requests its own frame when on. A hidden label requests none.
+    QObject::connect(&view.livePlacement(), &LivePlacement::lineMayMove, &item, [this, &view, &item] {
+        if (barCountdown.enabled()) barCountdown.refresh();
+        if (!priceLine.enabled() && lastPriceLabel.enabled() && lastPriceLabel.needsFrame(view.linePrice())) item.update();
+    });
+    QObject::connect(&view, &ChartViewController::symbolChanged, &item, [this, redraw] {
+        if (lastPriceLabel.enabled()) redraw();
+    });
+    QObject::connect(&PriceUnits::instance(), &PriceUnits::unitChanged, &item, [this, &view, redraw](const QString& symbol) {
+        if (lastPriceLabel.enabled() && symbol == view.session().symbol) redraw();
+    });
 }
 
 void registerChartLayers(LayerRegistry& registry, ChartLayers& owned) {
@@ -37,6 +71,8 @@ void registerChartLayers(LayerRegistry& registry, ChartLayers& owned) {
     registry.add(owned.priceLine, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.ladder, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.text, FrameProfiler::TextEnd, LayerPlane::Foreground);
+    registry.add(owned.readouts, FrameProfiler::Overlays, LayerPlane::Foreground);
+    registry.add(owned.lastPriceLabel, FrameProfiler::Overlays, LayerPlane::Foreground);
     registry.add(owned.crosshair, FrameProfiler::Overlays, LayerPlane::Foreground);
 }
 } // namespace chart

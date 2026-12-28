@@ -6,6 +6,7 @@
 #include "chart/layers/ChartLayers.hpp"
 #include "drawing/CandleMagnet.hpp"
 #include "drawing/DrawingStudies.hpp"
+#include "drawing/Ruler.hpp"
 #include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
 #include "chart/layers/RsiLayer.hpp"
@@ -40,6 +41,8 @@
 #include "models/PriceUnits.hpp"
 #include <QHoverEvent>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QWheelEvent>
 #include <QQuickItem>
 #include <QQuickWindow>
 
@@ -89,7 +92,10 @@ TEST(ChartLayerSet, RegistersHeatmapFootprintCellsProfilesLadderText) {
     EXPECT_TRUE(layers.registry.precedes("priceLine", "text"));
     EXPECT_TRUE(layers.registry.precedes("ladder", "text"));
     EXPECT_FALSE(layers.registry.precedes("ladder", "profiles"));
-    // The crosshair: over every label, so its price badge covers the axis label it lands on.
+    // Drawing labels and the live badge sit above the axis text. The crosshair draws last.
+    EXPECT_TRUE(layers.registry.precedes("text", "drawingReadouts"));
+    EXPECT_TRUE(layers.registry.precedes("drawingReadouts", "lastPriceLabel"));
+    EXPECT_TRUE(layers.registry.precedes("lastPriceLabel", "crosshair"));
     EXPECT_TRUE(layers.registry.precedes("text", "crosshair"));
     layers.heatmap.initialize();
     RegistryScene scene(layers.registry);
@@ -198,6 +204,374 @@ struct DrawingDraft : testing::Test {
         ASSERT_TRUE(box.draft);
     }
 };
+}
+
+TEST(DrawingRuler, SignedPricePercentElapsedAndFiniteZero) {
+    const auto forward=chart::measureMove(30000,3200,120000,3216);
+    ASSERT_TRUE(forward && forward->percent);
+    EXPECT_DOUBLE_EQ(forward->price,16);
+    EXPECT_DOUBLE_EQ(*forward->percent,.5);
+    EXPECT_DOUBLE_EQ(forward->elapsedMs,90000);
+    const auto reverse=chart::measureMove(120000,3216,30000,3200);
+    ASSERT_TRUE(reverse && reverse->percent);
+    EXPECT_DOUBLE_EQ(reverse->price,-16);
+    EXPECT_NEAR(*reverse->percent,-.497512437811,1e-10);
+    EXPECT_DOUBLE_EQ(reverse->elapsedMs,-90000);
+    const auto zero=chart::measureMove(1,0,1,0);
+    ASSERT_TRUE(zero);
+    EXPECT_FALSE(zero->percent);
+    EXPECT_FALSE(chart::measureMove(NAN,2,3,4));
+    EXPECT_FALSE(chart::measureMove(1,2,3,INFINITY));
+}
+
+namespace {
+struct RangeBar {
+    int64_t timeStartMs,timeEndMs;
+    double volume;
+    bool isClosed=true;
+};
+std::vector<RangeBar> rangeBars(int count,int64_t tf=60000) {
+    std::vector<RangeBar> bars;
+    for (int i=0;i<count;++i) bars.push_back({i*tf,(i+1)*tf,2.5});
+    return bars;
+}
+}
+
+// Standard C++ only: no QObject, event loop or scene.
+TEST(DateRange, CountsWholeTradedBarsAndInstrumentTicksNeverRows) {
+    auto bars=rangeBars(10);
+    chart::RangeInput in{90000,100,330000,101.5,.01,60000,false,0,540000};
+    auto s=chart::measureRange(in,bars);
+    EXPECT_DOUBLE_EQ(s.price,1.5);
+    EXPECT_DOUBLE_EQ(*s.percent,1.5);
+    EXPECT_DOUBLE_EQ(*s.ticks,150);
+    EXPECT_DOUBLE_EQ(s.elapsedMs,240000);
+    // Bars 1 to 5 touch [90 s, 330 s]. Each counts whole, so the span is wider than the drag.
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Complete);
+    EXPECT_EQ(s.traded,5);
+    EXPECT_DOUBLE_EQ(s.volume,12.5);
+    EXPECT_EQ(s.fromMs,60000);
+    EXPECT_EQ(s.toMs,360000);
+    // Reversed anchors measure the same bars with opposite signs. Percent uses the new start.
+    std::swap(in.startMs,in.endMs);
+    std::swap(in.startPrice,in.endPrice);
+    const auto r=chart::measureRange(in,bars);
+    EXPECT_DOUBLE_EQ(r.price,-1.5);
+    EXPECT_NEAR(*r.percent,-100*1.5/101.5,1e-12);
+    EXPECT_DOUBLE_EQ(r.elapsedMs,-240000);
+    EXPECT_EQ(r.traded,5);
+    EXPECT_DOUBLE_EQ(r.volume,12.5);
+    in.tick=0;
+    EXPECT_FALSE(chart::measureRange(in,bars).ticks);
+    in.tick=NAN;
+    EXPECT_FALSE(chart::measureRange(in,bars).ticks);
+}
+
+TEST(DateRange, IsHonestAboutGapsQuietBarsPartialDataAndMissingSeries) {
+    auto bars=rangeBars(10);
+    chart::RangeInput in{90000,100,330000,101,.01,60000,false,0,540000};
+    bars.erase(bars.begin()+3);
+    auto s=chart::measureRange(in,bars);
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Gap);
+    EXPECT_EQ(s.traded,4);
+    EXPECT_EQ(s.missing,1);
+    EXPECT_DOUBLE_EQ(s.volume,10);
+    bars[2].volume=0; // Present without trades: neither traded nor missing.
+    s=chart::measureRange(in,bars);
+    EXPECT_EQ(s.traded,3);
+    EXPECT_EQ(s.quiet,1);
+    EXPECT_EQ(s.missing,1);
+    bars=rangeBars(10);
+    in.sessions=true; // A closed session is not a gap.
+    bars.erase(bars.begin()+3);
+    s=chart::measureRange(in,bars);
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Complete);
+    EXPECT_EQ(s.missing,0);
+    in.sessions=false;
+    bars=rangeBars(10);
+    bars[5].isClosed=false; // The forming bar.
+    EXPECT_EQ(chart::measureRange(in,bars).bars,chart::RangeStats::Bars::Partial);
+    bars=rangeBars(10);
+    in.oldestMs=120000; // History before two minutes was never loaded.
+    bars.erase(bars.begin(),bars.begin()+2);
+    s=chart::measureRange(in,bars);
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Partial);
+    EXPECT_EQ(s.traded,4);
+    EXPECT_EQ(s.missing,0);
+    in.oldestMs=0;
+    in.newestMs=240000; // The range runs past the newest bar.
+    bars=rangeBars(5);
+    s=chart::measureRange(in,bars);
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Partial);
+    EXPECT_EQ(s.traded,4);
+    in.newestMs=540000;
+    in.timeframeMs=0; // No candle series for this chart.
+    s=chart::measureRange(in,rangeBars(10));
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Unavailable);
+    EXPECT_EQ(s.traded,0);
+    EXPECT_DOUBLE_EQ(s.price,1);
+    in.timeframeMs=60000;
+    // No bar inside loaded history is five missing bars, never an unknown.
+    s=chart::measureRange(in,std::vector<RangeBar>{});
+    EXPECT_EQ(s.bars,chart::RangeStats::Bars::Gap);
+    EXPECT_EQ(s.missing,5);
+    EXPECT_EQ(s.traded,0);
+    in.oldestMs=in.newestMs=0; // Nothing is known about the series.
+    EXPECT_EQ(chart::measureRange(in,std::vector<RangeBar>{}).bars,chart::RangeStats::Bars::Unavailable);
+    EXPECT_FALSE(chart::rangeQueryAllowed(0,60000.*chart::kRangeMaxBars,60000));
+    EXPECT_TRUE(chart::rangeQueryAllowed(0,60000.*(chart::kRangeMaxBars-1),60000));
+    EXPECT_FALSE(chart::rangeQueryAllowed(0,600000,60000,5));
+    EXPECT_FALSE(chart::rangeQueryAllowed(0,INFINITY,60000));
+}
+
+TEST(DateRange, LabelStatesUnitsBoundsAndEveryUnknown) {
+    chart::RangeStats s;
+    s.price=52.71; s.percent=7.66; s.ticks=5271; s.elapsedMs=8*86400000.;
+    s.bars=chart::RangeStats::Bars::Complete; s.traded=6; s.volume=397.72e6;
+    auto text=chart::formatRange(s,{},.01,"BTC");
+    EXPECT_STREQ(text.line[0],"+52.71 \xB7 +7.66% \xB7 5,271 ticks");
+    EXPECT_STREQ(text.line[1],"6 bars \xB7 8d 00h");
+    EXPECT_STREQ(text.line[2],"Vol 397.72M BTC");
+    s.price=-52.7; s.percent=-7.1234; s.ticks.reset(); s.elapsedMs=-90000;
+    s.bars=chart::RangeStats::Bars::Gap; s.traded=1; s.missing=2; s.volume=12.5;
+    text=chart::formatRange(s,{},0,"");
+    EXPECT_STREQ(text.line[0],"-52.7 \xB7 -7.12% \xB7 ticks n/a");
+    EXPECT_STREQ(text.line[1],"1 bar \xB7 2 missing \xB7 -1m 30s");
+    EXPECT_STREQ(text.line[2],"Vol 12.5+");
+    s.bars=chart::RangeStats::Bars::Partial; s.missing=0; s.quiet=1; s.percent.reset();
+    text=chart::formatRange(s,{},0,"ETH");
+    EXPECT_STREQ(text.line[0],"-52.7 \xB7 n/a \xB7 ticks n/a");
+    EXPECT_STREQ(text.line[1],"2+ bars \xB7 partial \xB7 -1m 30s");
+    EXPECT_STREQ(text.line[2],"Vol 12.5+ ETH");
+    s.bars=chart::RangeStats::Bars::Complete;
+    EXPECT_STREQ(chart::formatRange(s,{},0,"ETH").line[1],"2 bars \xB7 1 no trades \xB7 -1m 30s");
+    s.bars=chart::RangeStats::Bars::Unavailable;
+    text=chart::formatRange(s,{},0,"ETH");
+    EXPECT_STREQ(text.line[1],"bars n/a \xB7 -1m 30s");
+    EXPECT_STREQ(text.line[2],"Vol n/a");
+    s.bars=chart::RangeStats::Bars::Gap; s.traded=0; s.quiet=0; s.missing=5; s.volume=0;
+    text=chart::formatRange(s,{},0,"ETH");
+    EXPECT_STREQ(text.line[1],"0 bars \xB7 5 missing \xB7 -1m 30s");
+    EXPECT_STREQ(text.line[2],"Vol n/a");
+    // Every character must exist in the chart text atlas (ChartTextLayer.cpp).
+    for (const auto& line:text.line) for (const char* c=line;*c;++c)
+        EXPECT_TRUE(std::isalnum(static_cast<unsigned char>(*c)) || std::strchr(" .+-,:/%\xB7",*c)) << line;
+    EXPECT_EQ(chart::rangeColor(100,100.5),chart::kRangeGain);
+    EXPECT_EQ(chart::rangeColor(100,99.5),chart::kRangeLoss);
+}
+
+TEST(DateRange, LabelGoesAboveThenBelowThenInsideAndStaysInsideAllFourEdges) {
+    using Where=chart::RangeLabelSpot::Where;
+    const chart::RangeBox plot{0,0,800,600};
+    auto spot=chart::placeRangeLabel({300,200,500,400},160,48,plot);
+    EXPECT_EQ(spot.where,Where::Above);
+    EXPECT_DOUBLE_EQ(spot.x,320);
+    EXPECT_DOUBLE_EQ(spot.y,146);
+    spot=chart::placeRangeLabel({300,20,500,400},160,48,plot); // No room above.
+    EXPECT_EQ(spot.where,Where::Below);
+    EXPECT_DOUBLE_EQ(spot.y,406);
+    spot=chart::placeRangeLabel({300,20,500,590},160,48,plot); // Nor below.
+    EXPECT_EQ(spot.where,Where::Inside);
+    EXPECT_DOUBLE_EQ(spot.y,26);
+    spot=chart::placeRangeLabel({300,-900,500,900},160,48,plot); // Zoomed in: both edges off screen.
+    EXPECT_EQ(spot.where,Where::Inside);
+    EXPECT_DOUBLE_EQ(spot.y,6);
+    spot=chart::placeRangeLabel({380,20,420,590},160,48,plot); // Too thin to hold the label.
+    EXPECT_EQ(spot.where,Where::Clamped);
+    EXPECT_DOUBLE_EQ(spot.y,2);
+    EXPECT_DOUBLE_EQ(chart::placeRangeLabel({-40,200,20,400},160,48,plot).x,2);    // left edge
+    EXPECT_DOUBLE_EQ(chart::placeRangeLabel({790,200,900,400},160,48,plot).x,638); // right edge
+    EXPECT_DOUBLE_EQ(chart::placeRangeLabel({300,590,500,700},160,48,plot).y,536); // bottom edge
+    // Narrow plot, wider label: pinned to the left edge and never above the top.
+    const chart::RangeBox narrow{0,0,120,90};
+    spot=chart::placeRangeLabel({30,10,90,80},160,48,narrow);
+    EXPECT_DOUBLE_EQ(spot.x,2);
+    EXPECT_GE(spot.y,2);
+    EXPECT_LE(spot.y+48,88);
+}
+
+TEST_F(DrawingDraft, RangeKeepsWorldAnchorsEditsEndpointsAndJoinsHistoryLockHideAndClear) {
+    const auto start=chart::drawingWorld(box.camera,{200,300}), end=chart::drawingWorld(box.camera,{500,120});
+    ASSERT_TRUE(box.placeRange(start,end));
+    ASSERT_TRUE(box.placeLevel(99990.));
+    ASSERT_EQ(box.active->size(),2u);
+    const auto range=box.active->front();
+    EXPECT_EQ(range.tool,chart::DrawingTool::Range);
+    EXPECT_EQ(range.a,start);
+    EXPECT_EQ(range.z,end);
+    EXPECT_FALSE(box.draft);
+    // Pan and zoom: the anchors are world values, so the body follows the camera.
+    box.camera.dataStartMs+=120000;
+    box.camera.dataMaxPrice+=40;
+    EXPECT_EQ(chart::projectDrawing(box.camera,range.a),QPointF(180,500));
+    EXPECT_EQ(chart::projectDrawing(box.camera,range.z),QPointF(480,320));
+    EXPECT_EQ(box.hit({300,400}),range.id); // interior
+    EXPECT_EQ(box.hit({700,500}),0u);
+    resetCamera();
+    ASSERT_TRUE(box.edit(range.id));
+    auto fixed=*box.draft;
+    fixed.choose(chart::DrawingTool::Line);
+    EXPECT_EQ(fixed.tool,chart::DrawingTool::Range);
+    // Drag the end point below the start: the direction reverses and the start stays.
+    ASSERT_TRUE(box.startDrag({500,120}));
+    box.dragTo({520,420});
+    box.endDrag(false);
+    EXPECT_EQ(box.draft->a,start);
+    EXPECT_LT(box.draft->z.y(),start.y());
+    EXPECT_EQ(chart::rangeColor(box.draft->a.y(),box.draft->z.y()),chart::kRangeLoss);
+    box.accept();
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),range);
+    ASSERT_TRUE(box.redo());
+    EXPECT_LT(box.active->front().z.y(),start.y());
+    ASSERT_TRUE(box.undo());
+    box.hidden=true;
+    EXPECT_FALSE(box.placeRange(start,end));
+    EXPECT_EQ(box.hit({300,230}),0u);
+    box.hidden=false;
+    EXPECT_FALSE(box.placeRange(start,{NAN,1}));
+    ASSERT_TRUE(box.edit(range.id));
+    box.draft->locked=true;
+    box.accept();
+    ASSERT_TRUE(box.edit(range.id));
+    EXPECT_FALSE(box.startDrag({500,120}));
+    EXPECT_FALSE(box.remove());
+    box.discard();
+    ASSERT_TRUE(box.clearUnlocked()); // The level goes. The locked range stays.
+    ASSERT_EQ(box.active->size(),1u);
+    EXPECT_EQ(box.active->front().id,range.id);
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->size(),2u);
+    box.select("ETH");
+    EXPECT_TRUE(box.active->empty());
+    box.select("BTC");
+    EXPECT_EQ(box.active->size(),2u);
+}
+
+TEST_F(DrawingDraft, HorizontalGeometryUsesActualEdgesUnderAxisBadge) {
+    chart::DrawingLayer layer;
+    auto& state=layer.mailbox;
+    state.select("BTC");
+    state.camera=box.camera;
+    ASSERT_TRUE(state.placeLevel(99980.));
+    chart::ChartFrame frame;
+    frame.context.itemBounds=box.camera.drawRect;
+    frame.context.mapping=box.camera;
+    ChartTextRenderer text;
+    ChartTextAtlas atlas;
+    chart::LayerNodeContext context{nullptr,nullptr,text,atlas,false};
+    std::unique_ptr<QSGNode> node(layer.createContainer());
+    ASSERT_TRUE(node);
+    auto* geom=static_cast<QSGGeometryNode*>(node.get())->geometry();
+    for (const int width:{800,1130,560}) {
+        frame.context.itemBounds.setWidth(width);
+        frame.context.mapping.drawRect=frame.context.itemBounds;
+        frame.context.mapping.dataStartMs+=9e8;
+        frame.context.mapping.appendMs*=2;
+        layer.updateNodes(frame,context);
+        const auto* v=geom->vertexDataAsColoredPoint2D();
+        EXPECT_FLOAT_EQ(v[0].x,0);
+        EXPECT_FLOAT_EQ(v[2].x,width);
+        EXPECT_FLOAT_EQ(v[0].y,99);
+        EXPECT_FLOAT_EQ(v[5].y,101);
+    }
+    state.hidden=true;
+    ++state.revision;
+    layer.updateNodes(frame,context);
+    for (int i=0;i<geom->vertexCount();++i)
+        EXPECT_EQ(geom->vertexDataAsColoredPoint2D()[i].a,0);
+}
+
+TEST_F(DrawingDraft, LevelOnlyMovesInPriceAndRespectsHiddenAndLocked) {
+    ASSERT_TRUE(box.placeLevel(99980.));
+    const auto id=box.active->front().id;
+    EXPECT_EQ(box.hit({1,100}),id);
+    EXPECT_EQ(box.hit({799,100}),id);
+    EXPECT_EQ(box.hit({801,100}),0u);
+    box.camera.dataStartMs+=9e9;
+    box.camera.appendMs=300000;
+    EXPECT_EQ(box.hit({470,100}),id);
+    ASSERT_TRUE(box.edit(id));
+    ASSERT_TRUE(box.startDrag({400,100}));
+    box.dragTo({700,180});
+    box.endDrag(false);
+    EXPECT_EQ(box.draft->a,QPointF(0,99964));
+    EXPECT_EQ(box.draft->z,box.draft->a);
+    box.hidden=true;
+    EXPECT_EQ(box.hit({500,180}),0u);
+    EXPECT_FALSE(box.startDrag({500,180}));
+    EXPECT_FALSE(box.clearUnlocked());
+    EXPECT_FALSE(box.placeLevel(5));
+    box.hidden=false;
+    box.draft->locked=true;
+    box.accept();
+    ASSERT_TRUE(box.edit(id));
+    EXPECT_FALSE(box.startDrag({500,180}));
+    EXPECT_FALSE(box.remove());
+    EXPECT_FALSE(box.clearUnlocked());
+    box.discard();
+    EXPECT_TRUE(box.undo());
+    EXPECT_EQ(box.hit({500,100}),id);
+    EXPECT_TRUE(box.undo());
+    EXPECT_TRUE(box.active->empty());
+    EXPECT_FALSE(box.placeLevel(NAN));
+}
+
+TEST_F(DrawingDraft, PriceLevelDragUsesZoomedPrecisionAndHistoryRestoresBoth) {
+    auto& camera=box.camera;
+    camera.tickSize=.000024;
+    camera.dataMaxPrice=.12;
+    ASSERT_TRUE(box.placeLevel(camera.screenYToPrice(100)));
+    const auto original=box.active->front();
+    ASSERT_DOUBLE_EQ(original.levelStep,1e-6);
+    camera.tickSize/=100;
+    camera.dataMaxPrice=original.a.y()+10*camera.tickSize;
+    ASSERT_TRUE(box.edit(original.id));
+    ASSERT_TRUE(box.startDrag({100,100}));
+    box.dragTo({100,110});
+    ASSERT_TRUE(box.draft);
+    EXPECT_DOUBLE_EQ(box.draft->levelStep,1e-8);
+    box.endDrag(true);
+    EXPECT_EQ(*box.draft,original);
+    ASSERT_TRUE(box.startDrag({100,100}));
+    box.dragTo({100,110});
+    box.endDrag(false);
+    box.accept();
+    EXPECT_DOUBLE_EQ(box.active->front().a.y(),camera.screenYToPrice(110));
+    EXPECT_DOUBLE_EQ(box.active->front().levelStep,1e-8);
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(box.active->front(),original);
+    ASSERT_TRUE(box.redo());
+    EXPECT_DOUBLE_EQ(box.active->front().levelStep,1e-8);
+}
+
+TEST_F(DrawingDraft, ClearRestoresEveryUnlockedMarkInOneStepInOriginalOrder) {
+    line();
+    box.accept();
+    ASSERT_TRUE(box.placeLevel(99980.));
+    ASSERT_TRUE(box.edit(box.active->back().id));
+    box.draft->locked=true;
+    box.accept();
+    ASSERT_TRUE(box.placeLevel(99960.));
+    const auto before=*box.active;
+    const auto count=box.book->cursor;
+    ASSERT_TRUE(box.clearUnlocked());
+    EXPECT_EQ(box.book->cursor,count+1);
+    ASSERT_EQ(box.active->size(),1u);
+    EXPECT_EQ(box.active->front(),before[1]);
+    EXPECT_FALSE(box.clearUnlocked());
+    box.select("ETH");
+    resetCamera();
+    ASSERT_TRUE(box.placeLevel(3200.5));
+    box.select("BTC");
+    ASSERT_TRUE(box.undo());
+    EXPECT_EQ(*box.active,before);
+    ASSERT_TRUE(box.redo());
+    ASSERT_EQ(box.active->size(),1u);
+    ASSERT_TRUE(box.undo());
+    box.select("ETH");
+    ASSERT_EQ(box.active->size(),1u);
+    EXPECT_DOUBLE_EQ(box.active->front().a.y(),3200.5);
 }
 
 TEST_F(DrawingDraft, HistoryUsesStableIdsAndAnIndependentCursorPerSymbol) {
@@ -5592,6 +5966,163 @@ struct CrosshairInput {
     }
 };
 } // namespace
+
+TEST(DrawingInput, HiddenHoldAndSlowDragBecomeAPanEvenAfterTheSketchThreshold) {
+    CrosshairApp app;
+    CrosshairInput in;
+    auto& router=*in.layers.input;
+    router.select("BTC-USD");
+    router.editor.invoke("visibility");
+    const auto send=[&](QEvent::Type type,QPointF at,quint64 stamp) {
+        QMouseEvent event(type,at,at,type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          Qt::LeftButton,Qt::NoModifier);
+        event.setTimestamp(stamp);
+        if (type==QEvent::MouseButtonPress) router.mousePress(&event);
+        else router.mouseMove(&event);
+    };
+    send(QEvent::MouseButtonPress,{100,80},1000);
+    send(QEvent::MouseMove,{102,80},1400);
+    EXPECT_FALSE(in.view.viewPtr()->isDragging());
+    send(QEvent::MouseMove,{108,80},1600);
+    EXPECT_TRUE(in.view.viewPtr()->isDragging());
+    in.mouse(QEvent::MouseButtonRelease,{108,80},Qt::NoButton);
+    EXPECT_FALSE(in.view.viewPtr()->isDragging());
+    EXPECT_TRUE(in.layers.drawings.mailbox.preview.empty());
+    EXPECT_FALSE(in.layers.drawings.mailbox.draft);
+}
+
+TEST(DrawingInput, VerticalRangeOnAnExactOpenCountsThatCandleAndItsVolume) {
+    CrosshairApp app;
+    CandleSeriesBuffer buffer;
+    chart::CandleBufferSource source;
+    source.setBuffer(&buffer);
+    CrosshairInput in;
+    auto& router = *in.layers.input;
+    auto& box = in.layers.drawings.mailbox;
+    const QString symbol = QStringLiteral("BTC-USD");
+    constexpr int64_t open = 1'700'000'040'000, tf = 60'000;
+    buffer.applyHistory(symbol, tf, {{open - tf, open, 100, 101, 99, 100, 9, true},
+                                     {open, open + tf, 100, 101, 99, 100, 2.5, true},
+                                     {open + tf, open + 2 * tf, 100, 101, 99, 100, 7, true}});
+    in.view.session().setSymbol(symbol);
+    in.view.session().timeframeMs = tf;
+    in.view.setCandleSource(&source);
+    router.select(symbol);
+    ASSERT_TRUE(router.editor.setProperty("candleSymbol", symbol));
+    auto& map = box.camera;
+    map.valid = true;
+    map.drawRect = {0, 0, 400, 300};
+    map.srcRect = {0, 0, 40, 30};
+    map.tickSize = 2;
+    map.appendMs = tf;
+    map.dataStartMs = open - 10 * tf;
+    map.dataMaxPrice = 130;
+    const QPointF from(100, 150), to(100, 144);
+    ASSERT_EQ(map.screenXToTime(from.x()), open);
+    QMouseEvent press(QEvent::MouseButtonPress, from, from, Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+    router.mousePress(&press);
+    ASSERT_TRUE(box.ruler);
+    QMouseEvent release(QEvent::MouseButtonRelease, to, to, Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+    router.mouseRelease(&release);
+    ASSERT_EQ(box.active->size(), 1u);
+    const auto& range = box.active->front();
+    EXPECT_EQ(range.a.x(), open);
+    EXPECT_EQ(range.z.x(), open);
+    ASSERT_TRUE(box.ranges.contains(range.id));
+    const auto& stats = box.ranges.at(range.id);
+    EXPECT_EQ(stats.bars, chart::RangeStats::Bars::Complete);
+    EXPECT_EQ(stats.fromMs, open);
+    EXPECT_EQ(stats.toMs, open + tf);
+    EXPECT_EQ(stats.traded, 1);
+    EXPECT_DOUBLE_EQ(stats.volume, 2.5);
+    EXPECT_DOUBLE_EQ(stats.elapsedMs, 0);
+    EXPECT_FALSE(stats.ticks) << "the chart's price row is not an exchange tick";
+}
+
+TEST(DrawingInput, ShiftDragPreviewsThenPlacesOneRangeOnReleaseAndFocusLossCancels) {
+    CrosshairApp app;
+    CrosshairInput in;
+    auto& router=*in.layers.input;
+    auto& box=in.layers.drawings.mailbox;
+    router.select("BTC-USD");
+    auto& map=box.camera;
+    map.valid=true;
+    map.drawRect={0,0,400,300};
+    map.srcRect={0,0,40,30};
+    map.tickSize=2;
+    map.appendMs=60000;
+    map.dataStartMs=1.7e12;
+    map.dataMaxPrice=100000;
+    const auto send=[&](QEvent::Type type,QPointF at,Qt::KeyboardModifiers mods=Qt::ShiftModifier) {
+        QMouseEvent event(type,at,at,type==QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                          type==QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,mods);
+        if (type==QEvent::MouseButtonPress) router.mousePress(&event);
+        else if (type==QEvent::MouseMove) router.mouseMove(&event);
+        else router.mouseRelease(&event);
+    };
+    const QPointF from(100,200), to(260,80);
+    send(QEvent::MouseButtonPress,from);
+    send(QEvent::MouseMove,to);
+    ASSERT_TRUE(box.ruler);
+    EXPECT_TRUE(box.active->empty());
+    EXPECT_FALSE(in.view.viewPtr()->isDragging());
+    send(QEvent::MouseButtonRelease,to);
+    EXPECT_FALSE(box.ruler);
+    ASSERT_EQ(box.active->size(),1u) << "release must keep the measured range as a drawing";
+    const auto placed=box.active->front();
+    EXPECT_EQ(placed.a,chart::drawingWorld(map,from));
+    EXPECT_EQ(placed.z,chart::drawingWorld(map,to));
+    EXPECT_FALSE(box.draft);
+    EXPECT_EQ(box.book->cursor,1u);
+    send(QEvent::MouseButtonPress,from);
+    send(QEvent::MouseMove,to);
+    QEvent lost(QEvent::FocusOut);
+    router.route(&lost);
+    EXPECT_FALSE(box.ruler);
+    send(QEvent::MouseButtonRelease,to);
+    EXPECT_EQ(box.active->size(),1u);
+    send(QEvent::MouseButtonPress,from);
+    send(QEvent::MouseButtonRelease,from+QPointF(2,1)); // A Shift click is not a range.
+    EXPECT_EQ(box.active->size(),1u);
+    router.editor.invoke("visibility"); // Hidden: measure only.
+    send(QEvent::MouseButtonPress,from);
+    send(QEvent::MouseMove,to);
+    EXPECT_TRUE(box.ruler);
+    send(QEvent::MouseButtonRelease,to);
+    EXPECT_FALSE(box.ruler);
+    EXPECT_EQ(box.active->size(),1u);
+    router.editor.invoke("visibility");
+    ASSERT_TRUE(box.undo());
+    EXPECT_TRUE(box.active->empty());
+    ASSERT_TRUE(box.redo());
+    EXPECT_EQ(box.active->front(),placed);
+}
+
+TEST(DrawingInput, ZoomKeepsLevelArmedUntilFocusLossOrSymbolChange) {
+    CrosshairApp app;
+    CrosshairInput in;
+    auto& router=*in.layers.input;
+    router.select("BTC-USD");
+    in.view.viewPtr()->setViewport(1766068325000,1766068925000,1,2);
+    router.editor.invoke("level");
+    QWheelEvent wheel({80,60},{80,60},{0,30},{0,120},{},{},Qt::NoScrollPhase,false);
+    router.wheel(&wheel);
+    EXPECT_TRUE(router.editor.levelArmed());
+    if (!router.editor.levelArmed()) router.editor.invoke("level");
+    for (const auto kind:{Qt::BeginNativeGesture,Qt::ZoomNativeGesture,Qt::EndNativeGesture}) {
+        QNativeGestureEvent gesture(kind,QPointingDevice::primaryPointingDevice(),2,
+                                    {80,60},{80,60},{80,60},kind==Qt::ZoomNativeGesture ? .2 : 0.,{});
+        router.route(&gesture);
+    }
+    EXPECT_TRUE(router.editor.levelArmed());
+    QEvent lost(QEvent::FocusOut);
+    router.route(&lost);
+    EXPECT_FALSE(router.editor.levelArmed());
+    router.editor.invoke("level");
+    router.select("ETH-USD");
+    EXPECT_FALSE(router.editor.levelArmed());
+    EXPECT_TRUE(in.layers.drawings.mailbox.active->empty());
+}
 
 TEST(CrosshairInput, OnByDefaultHoverAndDragsFeedTheGuidesAndLeavingHidesThem) {
     CrosshairApp app;

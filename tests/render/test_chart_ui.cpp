@@ -6816,6 +6816,8 @@ TEST(FlowFooterKnob, QmlPersistsAgentPatchIsReportedAndRestoreKeepsIt) {
     EXPECT_FALSE(renderer.layers()->flowFooter()); EXPECT_FALSE(store.reload().flowFooter);
     ASSERT_TRUE(QQmlProperty::write(renderer.layers(), "flowFooter", true)); controls.syncNow();
     EXPECT_TRUE(store.reload().flowFooter);
+    EXPECT_EQ(renderer.layers()->footerMode(), "exact");
+    renderer.layers()->setFooterMode("adaptive");
     EXPECT_EQ(renderer.agentPort().footprintSettings()["flowFooter"], true);
     ASSERT_TRUE(model.apply(ChartAgentPort::footprintPatch({{"flowFooter", false}}), false).isEmpty()); controls.syncNow();
     EXPECT_FALSE(renderer.layers()->flowFooter()); EXPECT_TRUE(store.reload().flowFooter);
@@ -6823,6 +6825,8 @@ TEST(FlowFooterKnob, QmlPersistsAgentPatchIsReportedAndRestoreKeepsIt) {
     UnifiedGridRenderer second;
     HeatmapChartControls restored(&restarted); restored.setRenderer(&second);
     EXPECT_TRUE(second.layers()->flowFooter());
+    EXPECT_EQ(renderer.layers()->footerMode(), "adaptive");
+    EXPECT_EQ(second.layers()->footerMode(), "exact");
 }
 
 TEST(FlowFooterKnob, FooterAloneExtendsHistoryAndResetChangesRequestHistory) {

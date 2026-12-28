@@ -1,9 +1,18 @@
+#include "ChartInputRouter.hpp"
 #include "ChartViewQml.hpp"
 namespace chart {
-void ChartViewQml::bind(ChartViewController& controller, IChartEnvironment& environment, QObject* drawings) {
-  drawings_ = drawings;
+QObject* ChartViewQml::drawings() const { return input_ ? &input_->editor : nullptr; }
+
+void ChartViewQml::arrowCursor(double x, double y, bool inside) {
+  if (input_) input_->arrowCursor(x, y, inside);
+}
+
+void ChartViewQml::bind(ChartViewController& controller, IChartEnvironment& environment, ChartInputRouter& input) {
+  input_ = &input;
+  input.onPointer = [this](const crosshair::Pointer& pointer) { readout_.point(pointer); };
   controller_ = &controller;
   environment_ = &environment;
+  readout_.bind(controller);
   connect(&controller.midLock(), &MidLock::enabledChanged, this, &ChartViewQml::lockToMidChanged, Qt::DirectConnection);
 }
 

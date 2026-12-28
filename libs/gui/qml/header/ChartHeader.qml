@@ -9,6 +9,7 @@ Item {
     id: header
     property QtObject model: null
     property Item focusTarget: null           // keyboard focus returns here after a search
+    property alias drawingController: strip.drawingController
     readonly property alias strip: strip
     readonly property alias tipItem: strip.tipItem
     readonly property alias tipPointer: strip.tipPointer

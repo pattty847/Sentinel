@@ -78,6 +78,12 @@ public:
     virtual int64_t oldestTimeMs(const QString& symbol, int64_t tfMs) const = 0;
     // The series' newest bar (the one drawn as forming); false when the series is empty.
     virtual bool newestBar(const QString&, int64_t, CandleBar&) const { return false; }
+    // A finite page (including empty pages) proves a quiet interval. A live
+    // run is open-ended and cannot, by itself, prove the future was quiet.
+    enum class Coverage { Unknown, History, Live };
+    virtual Coverage coverageAt(const QString&, int64_t, int64_t) const { return Coverage::Unknown; }
+    // The live stream of this series is open (not ended by a disconnect or another selection).
+    virtual bool live(const QString&, int64_t) const { return false; }
 };
 
 } // namespace chart

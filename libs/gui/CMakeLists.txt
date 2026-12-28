@@ -97,9 +97,11 @@ set(GRID_CORE_SOURCES
     chart/layers/LadderLayer.cpp
     chart/layers/PriceLineLayer.cpp
     chart/layers/CrosshairLayer.cpp
+    chart/layers/LastPriceLabel.cpp
     chart/layers/CrosshairBadge.cpp
     chart/layers/PaneTimeGuide.cpp
     chart/layers/DrawingLayer.cpp
+    chart/layers/DrawingReadouts.cpp
     drawing/Geometry.cpp
     drawing/CandleMagnet.cpp
     drawing/ChartDrawing.cpp
@@ -133,6 +135,8 @@ set(GRID_CORE_SOURCES
     chart/shell/HeatmapChartPort.hpp
     chart/shell/HeatmapChartPort.cpp
     chart/shell/ChartViewQml.hpp
+    chart/shell/CandleReadoutQml.hpp
+    chart/shell/CandleReadoutQml.cpp
     chart/shell/ChartViewQml.cpp
     chart/shell/ChartDebugQml.hpp
     chart/shell/ChartDebugQml.cpp
@@ -144,6 +148,7 @@ set(GRID_CORE_SOURCES
     chart/shell/TradeBubbleStyleStore.hpp
     widgets/TradeBubbleStyleEditor.cpp
     chart/shell/LayerVisibility.hpp
+    chart/shell/PriceAxisMenu.cpp
     chart/shell/ChartLookSettings.hpp
     chart/shell/ChartLookSettings.cpp
 
@@ -296,6 +301,11 @@ add_library(sentinel_chart_core STATIC
     chart/core/PriceLine.cpp
     chart/core/Crosshair.hpp
     chart/core/Crosshair.cpp
+    chart/core/CandleLabelPolicy.hpp
+    chart/core/CandleReadout.hpp
+    chart/core/CandleReadout.cpp
+    chart/core/BarCountdown.hpp
+    chart/core/BarCountdown.cpp
     chart/core/ZoomController.hpp
     chart/core/ZoomController.cpp
     chart/core/WheelInterpreter.hpp
@@ -436,11 +446,13 @@ qt6_add_qml_module(sentinel_gui_lib
         render/HeaderSvgIcon.hpp
         render/HeaderSvgIcon.cpp
     QML_FILES
+        qml/CandleReadout.qml
         qml/ChartToolTip.qml
         qml/DepthChartView.qml
         qml/DrawingPicker.qml
         qml/StockChartView.qml
         qml/header/ChartHeader.qml
+        qml/header/DrawingMenuButton.qml
         qml/header/HButton.qml
         qml/header/HDivider.qml
         qml/header/HIcon.qml

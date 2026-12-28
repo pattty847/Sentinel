@@ -1,4 +1,5 @@
 #pragma once
+#include "drawing/DateRange.hpp"
 #include "drawing/Geometry.hpp"
 #include "render/TimeAxisMapping.hpp"
 #include <QString>
@@ -6,9 +7,10 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 
 namespace chart {
-enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink, Long, Short, Vwap, Profile };
+enum class DrawingTool { Line, Box, Ellipse, Retracement, Extension, Ink, Long, Short, Vwap, Profile, Level, Range };
 inline bool isStudy(DrawingTool t) { return t==DrawingTool::Vwap || t==DrawingTool::Profile; }
 inline bool isPosition(DrawingTool tool) { return tool==DrawingTool::Long || tool==DrawingTool::Short; }
 inline constexpr unsigned drawingColors[]{0xffc46a,0x8ac4ff,0x66e2ba,0xff8578,0xc4a4ff,0xeef3fa};
@@ -38,6 +40,7 @@ struct Drawing {
     std::optional<std::pair<double,double>> studyTimes;
     QPointF stop() const;
     bool setPosition(QPointF entry, QPointF target, double stopPrice);
+    double levelStep = .01;
     int color = 0;
     bool heavy = false, dashed = false, locked = false, magnet = false;
     // Derived endpoint pairs in epoch milliseconds and price. Never edited directly.
@@ -87,6 +90,7 @@ struct DrawingMailbox {
     struct Change {
         size_t index;
         std::optional<Drawing> before, after;
+        Collection beforeClear; // A nonempty snapshot is one undo step, including original stacking order.
     };
     struct Book {
         Collection marks;
@@ -99,7 +103,15 @@ struct DrawingMailbox {
     Book* book = nullptr;
     const Collection* active = nullptr;
     std::optional<Drawing> draft;
-    bool editing = false;
+    bool editing = false, hidden = false;
+    // A Shift drag in progress. Release places it as a Range unless marks are hidden.
+    struct Ruler { QPointF startWorld, pointer; RangeStats stats; };
+    std::optional<Ruler> ruler;
+    sentinel::PriceDisplayUnit unit;
+    // Measured on the GUI thread from one candle query per range. Render only reads them.
+    std::map<uint64_t,RangeStats> ranges;
+    double instrumentTick=0; // 0 means unknown. Never the heatmap row.
+    std::string volumeUnit;
     sketch::Stroke preview;
     TimeAxisMapping camera, pressCamera;
     int64_t now=0;
@@ -109,6 +121,10 @@ struct DrawingMailbox {
     QPointF fromPress(sketch::Point p) const;
     uint64_t revision = 0;
     void select(const QString& symbol);
+    bool placeLevel(double price);
+    bool placeRange(QPointF start,QPointF end);
+    size_t unlockedCount() const;
+    bool clearUnlocked();
     void finishStroke();
     void accept();
     void discard();

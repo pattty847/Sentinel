@@ -43,6 +43,7 @@ public:
     bool atlasBuilt = false;
     ChartTextRenderer renderer;
     std::unique_ptr<AxisTextService> axes;
+    const QRectF* axisReserved = nullptr; // a label drawn on the price axis: ticks under it are left out
 private:
     void submitOverlayLabels(const ChartFrame&, LayerNodeContext&);
     void submitEmptyLabels(const ChartFrame&, LayerNodeContext&);

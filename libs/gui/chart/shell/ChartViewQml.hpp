@@ -1,7 +1,9 @@
 #pragma once
 #include "chart/core/ChartViewController.hpp"
+#include "chart/shell/CandleReadoutQml.hpp"
 #include <QObject>
 namespace chart {
+class ChartInputRouter;
 class ChartViewQml : public QObject {
     Q_OBJECT
     Q_PROPERTY(QObject* drawings READ drawings CONSTANT)
@@ -17,9 +19,13 @@ class ChartViewQml : public QObject {
     // Lock to mid (price centred on the book mid; replaces the auto price scale).
     Q_PROPERTY(bool lockToMid READ lockToMid WRITE setLockToMid NOTIFY lockToMidChanged)
     Q_PROPERTY(QObject* viewState READ viewState CONSTANT)
+    Q_PROPERTY(QObject* readout READ readoutObject CONSTANT)
 public:
-    void bind(ChartViewController& controller, IChartEnvironment& environment, QObject* drawings);
-    QObject* drawings() const { return drawings_; }
+    void bind(ChartViewController& controller, IChartEnvironment& environment, ChartInputRouter& input);
+    QObject* drawings() const;
+    Q_INVOKABLE void arrowCursor(double x, double y, bool inside);
+    QObject* readoutObject() { return &readout_; }
+    CandleReadoutQml& readout() { return readout_; }
     ChartViewController& controller() const { return *controller_; }
     GridViewState* getViewState() const { return controller_ ? controller_->viewPtr() : nullptr; }
     QObject* viewState() const { return getViewState(); }
@@ -82,7 +88,8 @@ signals:
 private:
     double width() const { return environment_->surface().widthLogical; }
     double height() const { return environment_->surface().heightLogical; }
-    QObject* drawings_ = nullptr;
+    ChartInputRouter* input_ = nullptr;
+    CandleReadoutQml readout_;
     ChartViewController* controller_ = nullptr;
     IChartEnvironment* environment_ = nullptr;
 };

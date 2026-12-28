@@ -51,7 +51,7 @@ QSGNode* CrosshairBadge::createRoot() {
 ChartTextRun CrosshairBadge::run() const {
     ChartTextRun run;
     run.text = text_; // shares text_'s buffer; released when the run goes
-    run.color = theme::text();
+    run.color = accent_ ? QColor::fromRgb(accent_) : theme::text();
     run.scale = scale_;
     run.hAlign = ChartTextRun::HorizontalAlign::Left;
     run.vAlign = ChartTextRun::VerticalAlign::Center;
