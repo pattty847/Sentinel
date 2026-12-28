@@ -7,6 +7,7 @@
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QStringList>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
@@ -30,7 +31,13 @@ struct ServerProcess {
     }
 
     bool start(const QByteArray& address, bool prepareRecording = false) {
-        if (!scratch.isValid() || !healthReservation.listen(QHostAddress::LocalHost, 0)) return false;
+        if (!healthReservation.listen(QHostAddress::LocalHost, 0)) return false;
+        return launch(address, prepareRecording, {"--require-recording"}, healthReservation.serverPort());
+    }
+
+    bool launch(const QByteArray& address, bool prepareRecording, const QStringList& arguments,
+                quint16 healthPort = 0) {
+        if (!scratch.isValid()) return false;
         QDir root(scratch.path());
         if (!root.mkdir("config") || !root.mkdir("logs")) return false;
         if (prepareRecording && !root.mkdir("recording")) return false;
@@ -49,12 +56,12 @@ struct ServerProcess {
         if (config.write(yaml) != yaml.size()) return false;
         config.close();
         auto env = QProcessEnvironment::systemEnvironment();
-        env.insert("SENTINEL_HEALTH_PORT", QString::number(healthReservation.serverPort()));
+        env.insert("SENTINEL_HEALTH_PORT", QString::number(healthPort));
         env.insert("SENTINEL_LOG_DIR", scratch.filePath("logs"));
         env.insert("SENTINEL_LOG_FILE", "1");
         process.setProcessEnvironment(env);
         process.setWorkingDirectory(scratch.path());
-        process.start(testpaths::qenv("SENTINEL_SERVER_BINARY"), {"--require-recording"});
+        process.start(testpaths::qenv("SENTINEL_SERVER_BINARY"), arguments);
         return process.waitForStarted(3000);
     }
 
@@ -69,7 +76,57 @@ struct ServerProcess {
         return file.readAll();
     }
 };
+
+void expectUsage(const QStringList& arguments, const char* rejected = nullptr) {
+    SCOPED_TRACE(arguments.join(' ').toStdString());
+    ServerProcess server;
+    // Even a server that ignores the arguments must stop before starting workers.
+    ASSERT_TRUE(server.launch("not-an-address", false, arguments));
+    ASSERT_TRUE(server.process.waitForFinished(5000));
+    EXPECT_EQ(server.process.exitStatus(), QProcess::NormalExit);
+    EXPECT_EQ(server.process.exitCode(), rejected ? 2 : 0);
+    const auto out = server.process.readAllStandardOutput();
+    const auto err = server.process.readAllStandardError();
+    const auto& usage = rejected ? err : out;
+    EXPECT_TRUE((rejected ? out : err).isEmpty());
+    EXPECT_TRUE(usage.startsWith("Usage: sentinel-server"));
+    EXPECT_TRUE(usage.contains("--require-recording"));
+    EXPECT_TRUE(usage.contains(" -h"));
+    EXPECT_TRUE(usage.contains("--help"));
+    if (rejected) {
+        EXPECT_FALSE(usage.contains(rejected));
+    }
+
+    const auto entries = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+    const QDir root(server.scratch.path());
+    EXPECT_EQ(root.entryList(entries, QDir::Name), (QStringList{"config", "logs"}));
+    EXPECT_EQ(QDir(root.filePath("config")).entryList(entries), QStringList{"server_config.yaml"});
+    const QDir logs(root.filePath("logs"));
+    EXPECT_TRUE(logs.exists());
+    EXPECT_TRUE(logs.entryList(entries).isEmpty());
+}
 } // namespace
+
+TEST(ServerStartup, HelpExitsBeforeStartup) {
+    int argc = 1; char name[] = "startup-help"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    for (const auto* help : {"--help", "-h"}) {
+        expectUsage({help});
+        expectUsage({help, "--require-recording"});
+        expectUsage({"--require-recording", help});
+    }
+}
+
+TEST(ServerStartup, UnsupportedArgumentsExitBeforeStartupEvenWithHelp) {
+    int argc = 1; char name[] = "startup-unsupported"; char* argv[] = {name, nullptr};
+    QCoreApplication app(argc, argv);
+    for (const auto* bad : {"--unknown", "positional", "--require-recoding", "--version"}) {
+        expectUsage({bad}, bad);
+    }
+    expectUsage({"--help", "--unknown"}, "--unknown");
+    expectUsage({"--unknown", "-h"}, "--unknown");
+    expectUsage({"--require-recording", "--unknown"}, "--unknown");
+}
 
 TEST(ServerStartup, InvalidBindAddressExitsBeforeRecordingOrFeeds) {
     int argc = 1; char name[] = "startup-invalid"; char* argv[] = {name, nullptr};
