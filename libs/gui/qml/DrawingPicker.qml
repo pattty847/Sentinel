@@ -8,7 +8,7 @@ Rectangle {
     required property var controller
     readonly property var dataState: controller.state
     readonly property var colors: ["#ffc46a","#8ac4ff","#66e2ba","#ff8578","#c4a4ff","#eef3fa"]
-    readonly property var names: ["Line","Rectangle","Ellipse","Retracement","Extension","Freehand","Long","Short","Anchored VWAP","Fixed profile"]
+    readonly property var names: ["Line","Rectangle","Ellipse","Retracement","Extension","Freehand","Long","Short","Anchored VWAP","Fixed profile","Price level","Date and price range"]
     readonly property var choices: dataState.options || []
     readonly property bool paged: choices.length > 6
     property int page: 0
@@ -88,6 +88,8 @@ Rectangle {
                     line(3,13,19,13); line(11,19,11,3); line(6,8,11,3); line(11,3,16,8)
                     line(5,19,17,19); break
                 case "page": line(4,11,18,11); line(13,6,18,11); line(18,11,13,16); break
+                case "Price level": line(2,11,20,11); break
+                case "Date and price range": ctx.rect(3,5,16,12); line(7,14,15,8); line(11,8,15,8); line(15,8,15,12); break
                 case "Line": line(3,18,19,4); break
                 case "Rectangle": ctx.rect(3,5,16,12); break
                 case "Ellipse": ctx.ellipse(2,5,18,12); break
@@ -170,8 +172,31 @@ Rectangle {
         DrawingButton { label: "Cancel drawing"; command: "cancel"; icon: command }
     }
     Rectangle { x: 1; y: 45; width: 298; height: 1; color: "#252d38" }
+    Item {
+        x: 11; y: 46; width: 278; height: 42
+        visible: !noticeTimer.running && (!!picker.dataState.level || !!picker.dataState.range)
+        Text {
+            objectName: "drawingSummary"
+            width: parent.width - (lockedLabel.visible ? lockedLabel.width + 10 : 0)
+            height: parent.height
+            text: picker.dataState.range || "Price level  " + (picker.dataState.level || "")
+            font.pixelSize: picker.dataState.range ? 12 : 14; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10
+            color: "#edf3f8"; verticalAlignment: Text.AlignVCenter
+            elide: picker.dataState.range ? Text.ElideNone : Text.ElideMiddle
+            clip: true
+        }
+        Text {
+            id: lockedLabel
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !!picker.dataState.locked
+            text: "Locked"
+            color: "#a9bfcc"; font.pixelSize: 13
+        }
+    }
     Row {
         visible: !noticeTimer.running && !picker.dataState.position && !picker.dataState.study
+                 && !picker.dataState.level && !picker.dataState.range
         x: 10; y: 48; height: 37
         Repeater {
             model: ["MOVE", "CHANGE", "SPAN"]
@@ -281,7 +306,7 @@ Rectangle {
         DrawingButton {
             command: "magnet"; icon: command
             active: !!picker.dataState.magnet
-            enabled: !picker.dataState.locked && picker.dataState.tool !== 5 && !picker.dataState.position && !picker.dataState.study
+            enabled: !picker.dataState.locked && picker.dataState.tool !== 5 && !picker.dataState.level && !picker.dataState.range && !picker.dataState.position && !picker.dataState.study
             label: active ? "Turn off candle magnet" : "Snap to visible candle prices within 10 pixels"
         }
         DrawingButton { label: "Favorite tool"; command: "favorite"; icon: command; active: !!(picker.dataState.favorites & (1<<picker.dataState.tool)) }

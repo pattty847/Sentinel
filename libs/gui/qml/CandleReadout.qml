@@ -1,0 +1,68 @@
+import QtQuick
+import "header"
+
+// Measure against the plot, not against this rectangle. Only the ink and
+// its padding occlude the chart. Nothing here accepts pointer events.
+Rectangle {
+    id: root
+    property QtObject readout: null
+    property color upColor: HeaderTokens.text
+    property color downColor: HeaderTokens.text
+    required property real plotWidth
+    readonly property real usable: Math.max(0, plotWidth - 2 * HeaderTokens.sidePad)
+    readonly property int maxPx: 12
+    readonly property int minPx: 9
+    readonly property bool narrow: plotWidth < 580
+    readonly property bool twoRows: narrow && !!readout && readout.hasBar
+    readonly property int rowH: 18
+    readonly property string sep: " · "
+    readonly property int maxHeight: (narrow ? 2 : 1) * rowH + 4
+    width: Math.min(plotWidth, Math.ceil(Math.max(first.contentWidth, twoRows ? second.contentWidth : 0)) + 2 * HeaderTokens.sidePad)
+    implicitHeight: (twoRows ? 2 : 1) * rowH + 4
+    clip: true
+    Accessible.role: Accessible.StaticText
+    Accessible.name: readout ? readout.line : ""
+
+    TextMetrics { id: cell; font.family: HeaderTokens.family; font.pixelSize: 100; text: "0" }
+    function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;") }
+    function changeText() {
+        const r = readout
+        if (!r.change) return ""
+        const c = r.direction > 0 ? upColor : r.direction < 0 ? downColor : HeaderTokens.text
+        return sep + "<font color=\"" + c + "\">" + esc(r.change) + "</font>"
+    }
+    function tail(s) { return s ? sep + esc(s) : "" }
+
+    component Row1: Text {
+        property int chars: 0
+        x: HeaderTokens.sidePad
+        width: root.usable
+        height: root.rowH
+        verticalAlignment: Text.AlignVCenter
+        textFormat: Text.StyledText
+        // Match the chart header's native glyphs as the legend changes with hover.
+        renderType: Text.NativeRendering
+        elide: Text.ElideRight
+        color: HeaderTokens.text
+        font.family: HeaderTokens.family
+        font.pixelSize: Math.max(root.minPx, Math.min(root.maxPx,
+            Math.floor(100 * width / (Math.max(1, chars) * cell.advanceWidth))))
+    }
+    Row1 {
+        id: first
+        objectName: "candleReadoutFirst"
+        y: 2
+        readonly property var r: root.readout
+        chars: !r ? 0 : root.twoRows ? r.line.length - (r.hasBar ? r.prices.length + 3 : 0) : r.line.length
+        text: !r ? "" : root.esc(r.title) + (root.twoRows ? "" : root.tail(r.prices))
+                        + root.changeText() + root.tail(r.volume) + root.tail(r.note)
+    }
+    Row1 {
+        id: second
+        objectName: "candleReadoutSecond"
+        y: 2 + root.rowH
+        visible: root.twoRows
+        chars: root.readout ? root.readout.prices.length : 0
+        text: root.readout ? root.esc(root.readout.prices) : ""
+    }
+}

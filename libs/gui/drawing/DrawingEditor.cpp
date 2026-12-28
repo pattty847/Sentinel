@@ -1,6 +1,8 @@
 #include "drawing/DrawingEditor.hpp"
 #include "drawing/CandleMagnet.hpp"
+#include "chart/core/Crosshair.hpp"
 #include "drawing/DrawingStudyFeed.hpp"
+#include "models/ChartInstrument.hpp"
 #include "chart/core/ChartViewController.hpp"
 #include <QKeyEvent>
 #include <QQuickItem>
@@ -21,6 +23,20 @@ QRect drawingPickerRect(const Drawing& d,const TimeAxisMapping& camera,QSize siz
     QRect preferred(std::clamp(x,6,area.right()-w+1),std::clamp(y,6,area.bottom()-h+1),w,h);
     if (current.size()==preferred.size() && area.contains(current)) preferred=current;
     QPainterPath path;
+    if (d.tool==DrawingTool::Range) {
+        // Keep the inspector off the range label: same placement policy, at the label's usual size.
+        const auto a=projectDrawing(camera,d.a), z=projectDrawing(camera,d.z);
+        const QSizeF label(232,72);
+        const auto spot=placeRangeLabel({std::min(a.x(),z.x()),std::min(a.y(),z.y()),std::max(a.x(),z.x()),
+                                         std::max(a.y(),z.y())},label.width(),label.height(),
+                                        {0,0,double(size.width()),double(size.height())});
+        path.addRect(QRectF(QPointF(spot.x,spot.y),label));
+    }
+    if (d.tool==DrawingTool::Level) {
+        const double y=camera.priceToScreenY(d.a.y());
+        path.moveTo(0,y);
+        path.lineTo(size.width(),y);
+    }
     for (size_t i=1;i<d.segments.size();i+=2) {
         path.moveTo(projectDrawing(camera,d.segments[i-1]));
         path.lineTo(projectDrawing(camera,d.segments[i]));
@@ -70,6 +86,77 @@ DrawingEditor::DrawingEditor(QQuickItem& item,DrawingMailbox& box,ChartViewContr
     });
     timer_.setInterval(32);
     connect(&timer_,&QTimer::timeout,this,&DrawingEditor::tick);
+    // Candle updates arrive in bursts. Placed ranges are measured again at most every 150 ms.
+    rangeTimer_.setSingleShot(true);
+    rangeTimer_.setInterval(150);
+    connect(&rangeTimer_,&QTimer::timeout,this,&DrawingEditor::measureRanges);
+    const auto stale=[this] { if (!box_.ranges.empty() && !rangeTimer_.isActive()) rangeTimer_.start(); };
+    connect(this,&DrawingEditor::rangeInputsChanged,this,stale);
+    if (view_) {
+        connect(view_,&ChartViewController::candlesChanged,this,stale);
+        connect(view_,&ChartViewController::timeframeChanged,this,stale);
+    }
+}
+
+void DrawingEditor::setInstrumentTick(double tick) {
+    if (!(tick>0) || !std::isfinite(tick)) tick=0;
+    if (tick==box_.instrumentTick) return;
+    box_.instrumentTick=tick;
+    ++box_.revision;
+    item_.update();
+    emit rangeInputsChanged();
+}
+
+RangeStats DrawingEditor::measure(QPointF a,QPointF z,int64_t& budget) {
+    RangeInput in{a.x(),a.y(),z.x(),z.y(),box_.instrumentTick};
+    rangeBars_.clear();
+    const auto* source=view_ ? view_->priceFitter().candleSource() : nullptr;
+    const double lo=std::min(a.x(),z.x()), hi=std::max(a.x(),z.x());
+    // The same series the chart draws. Without visible candles the label says bars n/a.
+    if (source && source->available() && !candleSymbol_.isEmpty() && view_->session().symbol==candleSymbol_) {
+        const auto tf=view_->session().timeframeMs;
+        const auto dash=candleSymbol_.indexOf('-');
+        box_.volumeUnit=!instrument::candlesOnly(candleSymbol_) && dash>0 && dash<=12
+            ? candleSymbol_.left(dash).toStdString() : std::string();
+        if (tf>=1000 && rangeQueryAllowed(lo,hi,tf,budget)) {
+            in.timeframeMs=tf;
+            in.sessions=instrument::candlesOnly(candleSymbol_);
+            in.oldestMs=source->oldestTimeMs(candleSymbol_,tf);
+            CandleBar newest;
+            if (source->newestBar(candleSymbol_,tf,newest)) in.newestMs=newest.timeStartMs;
+            // The source filters by bar start. Begin early enough for the bar under the left edge.
+            const auto first=in.sessions ? int64_t(lo)-2*tf : int64_t(std::floor(lo/double(tf)))*tf;
+            // A vertical range on a bar open still touches that candle. The buffer rejects
+            // equal bounds. Widen just the query by 1 ms and keep the original measurement.
+            source->visibleBars(candleSymbol_,tf,first,std::max(first+1,int64_t(hi)),rangeBars_);
+            budget-=std::min<int64_t>(budget,int64_t(rangeBars_.size()));
+        }
+    }
+    return measureRange(in,rangeBars_);
+}
+
+RangeStats DrawingEditor::rangeStats(QPointF start,QPointF end) {
+    int64_t budget=kRangeMaxBars;
+    return measure(start,end,budget);
+}
+
+void DrawingEditor::measureRanges() {
+    rangeTimer_.stop();
+    decltype(box_.ranges) next;
+    if (!box_.hidden) {
+        int64_t budget=4*kRangeMaxBars;
+        const auto add=[&](const Drawing& d) {
+            if (d.tool==DrawingTool::Range) next.emplace(d.id,measure(d.a,d.z,budget));
+        };
+        if (box_.active) for (const auto& d:*box_.active)
+            if (!box_.draft || d.id!=box_.draft->id) add(d);
+        if (box_.draft) add(*box_.draft);
+    }
+    if (next==box_.ranges) return;
+    box_.ranges=std::move(next);
+    ++box_.revision;
+    item_.update();
+    if (box_.draft && box_.draft->tool==DrawingTool::Range && !box_.dragging()) emit changed();
 }
 
 void DrawingEditor::bindFlowSource(IGridDataSource& source) {
@@ -77,7 +164,7 @@ void DrawingEditor::bindFlowSource(IGridDataSource& source) {
 }
 
 void DrawingEditor::pause() {
-    countdown_.pause(hover_ || inactive_ || pointer_);
+    countdown_.pause(box_.hidden || hover_ || inactive_ || pointer_);
     elapsed_.restart();
 }
 
@@ -111,7 +198,7 @@ void DrawingEditor::position() {
 }
 
 void DrawingEditor::tick() {
-    if (!box_.draft || box_.draft->id!=timedId_) return;
+    if (!draftActive() || box_.draft->id!=timedId_) return;
     position();
     if (box_.editing) return;
     const int elapsed=int(elapsed_.restart());
@@ -121,7 +208,7 @@ void DrawingEditor::tick() {
 }
 
 void DrawingEditor::advanceTime(int elapsed) {
-    if (!box_.draft || box_.editing || box_.draft->id!=timedId_) return;
+    if (!draftActive() || box_.editing || box_.draft->id!=timedId_) return;
     if (countdown_.advance(elapsed)) {
         box_.accept();
         refresh();
@@ -147,6 +234,7 @@ void DrawingEditor::sync(QPoint at,bool reset) {
 
 void DrawingEditor::refresh() {
     if (feed_) feed_->reconcile();
+    measureRanges();
     if (!box_.draft) {
         timedId_=0;
         timer_.stop();
@@ -164,7 +252,7 @@ static auto choicesFor(const Drawing& d,int favorites) {
 }
 
 QVariantMap DrawingEditor::state() const {
-    if (!box_.draft || box_.dragging()) return {};
+    if (!draftActive() || box_.dragging()) return {};
     const auto& d=*box_.draft;
     QVariantList options;
     for (auto t : choicesFor(d,favorites_)) options.append(int(t));
@@ -176,6 +264,21 @@ QVariantMap DrawingEditor::state() const {
             {"magnet",d.magnet},{"favorites",favorites_},{"color",d.color},{"heavy",d.heavy},{"locked",d.locked},{"dashed",d.dashed},
             {"move",QString::number(delta,'g',5)},{"percent",d.a.y() ? QString::number(100*delta/d.a.y(),'f',2)+"%" : "—"},
             {"span",span},{"position",isPosition(d.tool)}};
+    if (d.tool==DrawingTool::Level) {
+        char text[crosshair::kTextCap];
+        crosshair::formatPrice(d.a.y(),d.levelStep,box_.unit,text);
+        state["level"]=QString::fromLatin1(text);
+    }
+    if (d.tool==DrawingTool::Range) {
+        const auto stats=box_.ranges.find(d.id);
+        QString text="Date and price range";
+        if (stats!=box_.ranges.end()) {
+            const auto label=formatRange(stats->second,box_.unit,box_.instrumentTick,box_.volumeUnit);
+            text=QString::fromLatin1(label.line[0])+"\n"+QString::fromLatin1(label.line[1])+"    "+
+                 QString::fromLatin1(label.line[2]);
+        }
+        state["range"]=text;
+    }
     if (isPosition(d.tool)) {
         state["entry"]=QString::number(d.a.y(),'g',10);
         state["target"]=QString::number(d.z.y(),'g',10);
@@ -227,15 +330,53 @@ void DrawingEditor::completeDrag(QPoint at) {
     sync(at,false);
 }
 
+QVariantMap DrawingEditor::tools() const {
+    const auto* book=box_.book;
+    return {{"symbol",view_ ? view_->session().symbol : QString{}},
+            {"hidden",box_.hidden},{"armed",armed_},{"unlocked",int(box_.unlockedCount())},
+            {"undo",!box_.hidden && (box_.draft || (book && book->cursor))},
+            {"redo",!box_.hidden && !box_.draft && book && book->cursor<book->history.size()}};
+}
+
+void DrawingEditor::disarm() {
+    if (!armed_) return;
+    armed_=false;
+    emit changed();
+}
+
+bool DrawingEditor::toolCommand(const QString& command) {
+    if (command=="visibility") {
+        box_.hidden=!box_.hidden;
+        pause();
+        ++box_.revision;
+    } else if (box_.hidden) return false;
+    else if (command=="level") {
+        box_.accept();
+        armed_=!armed_;
+        return true;
+    } else if (command=="clear") box_.clearUnlocked();
+    else if (command=="undo") box_.undo();
+    else if (command=="redo") box_.redo();
+    else return false;
+    armed_=false;
+    return true;
+}
+
 void DrawingEditor::invoke(const QString& command,int value) {
-    if (!box_.draft || box_.dragging()) return;
+    if (box_.dragging() || box_.ruler) return;
+    if (toolCommand(command)) {
+        item_.forceActiveFocus(Qt::MouseFocusReason);
+        refresh();
+        return;
+    }
+    if (!draftActive()) return;
     auto& d=*box_.draft;
     if (command=="accept") box_.accept();
     else if (command=="cancel") box_.discard();
     else if (command=="lock") d.locked=!d.locked;
     else if (command=="favorite") favorites_^=1<<int(d.tool);
     else if (d.locked) return;
-    else if (command=="magnet" && d.tool!=DrawingTool::Ink && !isPosition(d.tool) && !isStudy(d.tool)) {
+    else if (command=="magnet" && d.tool!=DrawingTool::Level && d.tool!=DrawingTool::Range && d.tool!=DrawingTool::Ink && !isPosition(d.tool) && !isStudy(d.tool)) {
         d.magnet=!d.magnet;
         if (d.magnet) snap({});
         else emit magnetResult("Magnet off · Points unchanged");
@@ -252,8 +393,10 @@ void DrawingEditor::invoke(const QString& command,int value) {
 }
 
 bool DrawingEditor::key(QKeyEvent& event) {
-    if (box_.dragging()) return false;
+    if (box_.hidden || box_.dragging() || box_.ruler) return false;
+    if (armed_ && event.key()==Qt::Key_Escape) { disarm(); return true; }
     if (event.matches(QKeySequence::Undo) || event.matches(QKeySequence::Redo)) {
+        disarm();
         const bool done=event.matches(QKeySequence::Undo) ? box_.undo() : box_.redo();
         if (done) refresh();
         return done;

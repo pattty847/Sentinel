@@ -49,7 +49,8 @@ public:
                         const ChartTextAtlas& atlas,
                         qreal canvasWidth,
                         qreal canvasHeight,
-                        qreal priceGutter = 0.0); // price labels start this far right of the canvas
+                        qreal priceGutter = 0.0, // price labels start this far right of the canvas
+                        const QRectF& reserved = {}); // price labels that touch it are left out
 
     int renderPriceAxisWidth() const;
 

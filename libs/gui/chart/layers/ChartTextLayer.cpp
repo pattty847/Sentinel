@@ -189,7 +189,8 @@ void ChartTextLayer::updateNodes(const ChartFrame& frame, LayerNodeContext& cont
     submitChartText(context.text,
         [&] { context.text.beginFrame(context.root, context.window, context.atlas); },
         [&] { if (axes) axes->submitAxisText(context.text, context.atlas, frame.context.itemBounds.width(),
-                                            frame.context.itemBounds.height(), frame.context.rightGutterPx); },
+                                            frame.context.itemBounds.height(), frame.context.rightGutterPx,
+                                            axisReserved ? *axisReserved : QRectF()); },
         [&] {
             const bool partialLadder = ladder_.drawing() && !ladder_.current().complete;
             if (partialLadder) ladder_.submitLabels(frame, context);

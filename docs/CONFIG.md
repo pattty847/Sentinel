@@ -300,6 +300,32 @@ Snapped candle bodies use whole device-pixel edges; a moving time axis keeps con
 
 Candle buckets stay UTC and each bar belongs to the period containing its open time, so on bars of 2 h and longer a Day/Week CVD reset can land one bar after the local grid line; in Session mode the reset follows the market profile session in the chart zone.
 
+**Candle readout.** Hover over price or a pane below it to read the candle at that time.
+The upper-left strip shows open, high, low, close, the signed percentage change from open
+to close, and volume. It works with either pointer mode. A known quiet interval without a
+drawn candle reads **No trades**. **No candle yet** means the pointer is beyond a confirmed
+forming bar. **No candle data** means coverage is unknown.
+
+**Price labels.** Right-click the price axis, or focus it and press Shift+F10. **Last price**
+starts on and **Countdown** starts off. Each can appear alone, even with the dotted live
+price line off. The two switches last for the chart session. Both labels follow the live
+price and disappear outside the visible price range. Countdown shows time to the end of a
+live crypto candle of one minute or longer. It needs a trade in that candle less than a
+minute old. It stays blank on 100 ms, one-second, equity and execution charts.
+
+**Drawings.** On a time chart, select **Drawings → Price level** and click the plot
+once, or press Escape to cancel. Shift-drag more than five logical pixels to place
+a date and price range on release. Drag a selected range or its endpoints to edit.
+The label counts whole candles touched in either direction, including a single candle
+on a vertical drag. Bar counts and volume need visible Candle or Hollow bars of at least
+one second. Missing or partial data is marked. A trailing `+` indicates a lower bound.
+Without an exchange price increment the label reads `ticks n/a`.
+
+Drawings stay in memory for the session. **Hide on all symbols** keeps the drawings
+and makes Shift-drag a temporary measurement. **Clear unlocked** applies only to the
+current symbol and leaves locked drawings in place. Undo restores the cleared drawings
+in one step. Undo and Redo use the current symbol's history.
+
 **Chart menu and header modes.** The chart header's gear opens the chart menu: Chart settings / Heatmap settings (the dialog's Chart and Look tabs), Trades and Minimum trade notional, Order book ladder and Ladder width (60, 90, 120, 180, 240 px), Wall radar and Wall threshold (2, 3, 4, 6, 8 x the side median), Liquidity labels, Label currency, Label size presets (13-15, 13-18, 16-22 px), Save chart screenshot (the chart's own scene grab into `gui.screenshot_dir`, as the camera button), Layouts (save, restore, reset), Font and Diagnostics. The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their names are the tooltips), each followed by a chevron that opens its options, live while the layer is off: Candles (Candle, Hollow, Line: `candleStyle`; the Candles icon shows the style), Heatmap (Extend: `extendHeatmap`; Tick; the liquidity range slider: `sensitivityMin`/`sensitivityMax`; Palette: `palettePreset`), Footprint (Numbers, Lock footprint rows, Fill, Brightness scale, Candle, Dust threshold and the shared Tick) and MP (Measure, Squares, Session, Naked levels). The tick is one menu shared by the Heatmap and Footprint menus; its veil warning is a "!" on the Heatmap chevron. Label appearance lives in the chart menu.
 
 **Settings UI (S6c).** The chart's Chart Settings dialog (header gear > Chart settings) has tabs Chart (labels and Candles with a live preview), Tick, Look, Budgets, Live, Debug (and TPO for the market profile's TPO look). Candle colours, opacity, body fraction, maximum body width, and wick width persist under `heatmap/<chartId>/` with the other chart settings; body fraction and maximum width also accept YAML defaults or settings patches. The candle style (`candleStyle`) is saved per chart like them. Dialog changes apply at once and are saved per chart (the Debug tab holds the telemetry toggle). The footer's Reset restores the current tab's YAML/config defaults, except Tick: it forgets the active symbol/timeframe's remembered choice and returns to the reference default; Log settings is in the Debug tab. The Budgets tab also edits the process RAM tiers (`heatmap/budgets/...`, every chart, applied to the running data service at once and saved only when it accepts them). The header's tick menu (in the Heatmap and Footprint menus) offers Manual presets and writes `manualTick`; a preset picked there is remembered under `heatmap/manualTick/<symbol>/<timeframeMs>`. The dialog, header, telemetry dock and Agent API all go through one `HeatmapSettingsModel` per chart, so a change from any of them shows in the others. Tone mapping (gamma/contrast/shader floor) stays a session control in the Look tab, as before.

@@ -21,6 +21,7 @@ Item {
     property string candlesIcon: "candles"   // the Candles icon shows the candle style
     property string tickWarning: ""          // the veiled tick: a warn mark on the Heatmap chevron
     property bool chartAttached: true
+    property var drawingController: null
     property bool fullscreen: false
     property bool crosshair: true            // the pointer mode: crosshair, or the regular arrow
     // Tooltips the owner supplies (live state); fixed ones are written below.
@@ -303,6 +304,11 @@ Item {
         anchors.rightMargin: HeaderTokens.sidePad
         y: left.y
         spacing: HeaderTokens.gap
+        DrawingMenuButton {
+            controller: root.drawingController
+            visible: !!controller && !root.executionAxis
+            enabled: root.chartAttached && !!tools.symbol
+        }
         HButton { objectName: "headerLayouts"; icon: "layouts"; tip: "Save, restore or reset a workspace layout"; accessibleName: "Layouts"; forceState: root.labForce.layouts || ""; onClicked: root.layoutsRequested(this) }
         HButton { objectName: "headerScreenshot"; icon: "camera"; tip: "Save chart screenshot"; accessibleName: "Screenshot"; enabled: root.chartAttached; forceState: root.labForce.camera || ""; onClicked: root.screenshotRequested() }
         HButton { objectName: "headerFullscreen"; icon: "fullscreen"; tip: root.fullscreenTip; accessibleName: "Fullscreen"; checked: root.fullscreen; onClicked: root.fullscreenToggled() }

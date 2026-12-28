@@ -4,6 +4,11 @@
 
 namespace chart {
 void DrawingMailbox::Book::apply(const Change& change,bool forward) {
+    if (!change.beforeClear.empty()) {
+        if (forward) std::erase_if(marks,[](const Drawing& d){ return !d.locked; });
+        else marks=change.beforeClear;
+        return;
+    }
     const auto& value=forward ? change.after : change.before;
     auto it=marks.begin()+change.index;
     if (!value) marks.erase(it);
@@ -12,7 +17,7 @@ void DrawingMailbox::Book::apply(const Change& change,bool forward) {
 }
 
 void DrawingMailbox::Book::push(Change change) {
-    if (change.before==change.after) return;
+    if (change.beforeClear.empty() && change.before==change.after) return;
     apply(change,true);
     history.resize(cursor);
     history.push_back(std::move(change));
@@ -24,6 +29,8 @@ void DrawingMailbox::select(const QString& symbol) {
     endDrag(true);
     accept();
     studies.clear();
+    ranges.clear();
+    ruler.reset();
     book=symbol.isEmpty() ? nullptr : &symbols[symbol];
     active=book ? &book->marks : nullptr;
     camera=pressCamera={};
@@ -34,6 +41,62 @@ void DrawingMailbox::select(const QString& symbol) {
 size_t DrawingMailbox::indexOf(uint64_t id) const {
     auto it=std::find_if(active->begin(),active->end(),[&](const auto& mark){return mark.id==id;});
     return size_t(it-active->begin());
+}
+
+static double priceLevelStep(const TimeAxisMapping& camera,sentinel::PriceDisplayUnit unit) {
+    const auto pixel=std::abs(camera.screenYToPrice(1)-camera.screenYToPrice(0));
+    if (!std::isfinite(pixel) || pixel<=0) return unit.toRaw(.01);
+    return std::min(unit.toRaw(.01),std::pow(10.,std::floor(std::log10(pixel))));
+}
+
+bool DrawingMailbox::placeLevel(double price) {
+    if (!book || hidden || !std::isfinite(price) || dragging()) return false;
+    accept();
+    Drawing d;
+    d.id=next_++;
+    d.tool=DrawingTool::Level;
+    d.a=d.z=QPointF(0,price); // No time extent. Both plot edges come from the current frame.
+    d.color=color_;
+    d.levelStep=priceLevelStep(camera,unit);
+    auto source=std::make_shared<GestureSource>();
+    source->options={d.tool};
+    d.source=std::move(source);
+    book->push({active->size(),{},std::move(d),{}});
+    ++revision;
+    return true;
+}
+
+bool DrawingMailbox::placeRange(QPointF start,QPointF end) {
+    if (!book || hidden || dragging() || !std::isfinite(start.x()+start.y()+end.x()+end.y())) return false;
+    accept();
+    Drawing d;
+    d.id=next_++;
+    d.tool=DrawingTool::Range;
+    d.a=start; // The start price is the percent base. Direction is kept, never normalized.
+    d.z=end;
+    d.color=color_;
+    auto source=std::make_shared<GestureSource>();
+    source->options={d.tool};
+    d.source=std::move(source);
+    d.rebuild();
+    book->push({active->size(),{},std::move(d),{}});
+    ++revision;
+    return true;
+}
+
+size_t DrawingMailbox::unlockedCount() const {
+    size_t count=draft && !draft->locked ? 1 : 0;
+    if (active) for (const auto& d:*active)
+        if (!d.locked && (!draft || d.id!=draft->id)) ++count;
+    return count;
+}
+
+bool DrawingMailbox::clearUnlocked() {
+    if (!book || hidden || dragging() || !unlockedCount()) return false;
+    accept(); // Include a visible pending drawing and the inspector's latest lock state.
+    book->push({0,{},{},book->marks});
+    ++revision;
+    return true;
 }
 
 void DrawingMailbox::finishStroke() {
@@ -61,8 +124,8 @@ void DrawingMailbox::accept() {
     if (!draft) return;
     endDrag(true);
     const auto i=editing ? indexOf(draft->id) : active->size();
-    if (!editing) book->push({i,{},*draft});
-    else if (i<active->size()) book->push({i,active->at(i),*draft});
+    if (!editing) book->push({i,{},*draft,{}});
+    else if (i<active->size()) book->push({i,active->at(i),*draft,{}});
     color_=draft->color;
     discard();
 }
@@ -71,7 +134,7 @@ bool DrawingMailbox::remove() {
     if (!draft || draft->locked || dragging()) return false;
     if (editing) {
         const auto i=indexOf(draft->id);
-        if (i<active->size()) book->push({i,active->at(i),{}});
+        if (i<active->size()) book->push({i,active->at(i),{},{}});
     }
     discard();
     return true;
@@ -111,6 +174,7 @@ const StudyResult* DrawingMailbox::study(const Drawing& d) const {
 }
 
 uint64_t DrawingMailbox::hit(QPointF at) const {
+    if (hidden) return 0;
     auto touches=[&](const Drawing& d) {
         const auto* result=study(d);
         return drawingHit(d,camera,at) || (result && studyHit(*result,camera,at));
@@ -124,7 +188,7 @@ uint64_t DrawingMailbox::hit(QPointF at) const {
 }
 
 bool DrawingMailbox::edit(uint64_t id) {
-    if (draft && draft->id==id) return false;
+    if (hidden || (draft && draft->id==id)) return false;
     accept();
     if (!id || !active) return true;
     auto i=indexOf(id);
@@ -136,7 +200,7 @@ bool DrawingMailbox::edit(uint64_t id) {
 }
 
 bool DrawingMailbox::startDrag(QPointF at) {
-    if (!draft || draft->locked || !camera.valid) return false;
+    if (hidden || !draft || draft->locked || !camera.valid) return false;
     const auto h=drawingHandles(*draft,camera);
     int handle=-1;
     double distance=9;
@@ -156,6 +220,10 @@ void DrawingMailbox::dragTo(QPointF at) {
     drag.moved=true;
     auto delta=drawingWorld(camera,at)-drag.world;
     if (isStudy(draft->tool)) delta.setY(0);
+    if (draft->tool==DrawingTool::Level) {
+        delta.setX(0);
+        draft->levelStep=priceLevelStep(camera,unit);
+    }
     const auto a=drag.start.a, z=drag.start.z;
     if (isPosition(draft->tool) && drag.handle>=0) {
         auto entry=a, target=z;

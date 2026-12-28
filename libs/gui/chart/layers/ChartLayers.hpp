@@ -1,5 +1,6 @@
 #pragma once
 #include "chart/layers/DrawingLayer.hpp"
+#include "chart/layers/DrawingReadouts.hpp"
 #include "chart/shell/ChartInputRouter.hpp"
 #include "chart/layers/ProfileLayer.hpp"
 #include "render/PaneRenderSource.hpp"
@@ -9,6 +10,8 @@
 #include "chart/layers/LadderLayer.hpp"
 #include "chart/layers/PriceLineLayer.hpp"
 #include "chart/layers/CrosshairLayer.hpp"
+#include "chart/layers/LastPriceLabel.hpp"
+#include "chart/core/BarCountdown.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/feeds/ProfileFeed.hpp"
 #include "chart/feeds/RsiPaneFeed.hpp"
@@ -23,10 +26,13 @@ struct ChartLayers {
     std::shared_ptr<PaneRenderSource> panes = std::make_shared<PaneRenderSource>();
     CrosshairLayer crosshair{*panes};
     DrawingLayer drawings;
+    DrawingReadouts readouts{drawings.mailbox,*panes};
     std::unique_ptr<ChartInputRouter> input;
     LadderLayer ladder;
     PriceLineLayer priceLine;
     ChartTextLayer text{heatmap, ladder, footprintCells, panes->atlas};
+    LastPriceLabel lastPriceLabel{*panes};
+    BarCountdown barCountdown;
     LayerRegistry registry;
     BookLadderFeed ladderFeed{ladder.mailbox()};
     FlowFeed flowFeed{footprintCells.mailbox()};
@@ -51,8 +57,13 @@ struct ChartLayers {
     }
     void bindFlowFeeds(ChartViewController&, const PublishedFrame&, LayerVisibility&, ChartLookSettings&,
                        CandleBufferSource&, QQuickItem&);
+    void bindAxisLabels(ChartViewController&, LayerVisibility&, QQuickItem&);
     void setHeatmapSettings(const heatmap::HeatmapChartSettings&, bool explicitManualTick, const ChartLookSettings&);
     void onFlowFrameChanged() { flowFeed.onFrameChanged(); cvdFeed.onFrameChanged(); profileFeed.onFrameChanged(); }
-    ChartLayers() { registerChartLayers(registry, *this); }
+    ChartLayers() {
+        text.axisReserved = &lastPriceLabel.reserved();
+        crosshair.axisReserved = &lastPriceLabel.reserved();
+        registerChartLayers(registry, *this);
+    }
 };
 } // namespace chart

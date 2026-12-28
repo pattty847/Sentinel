@@ -38,14 +38,14 @@ bool Drawing::setPosition(QPointF entry,QPointF target,double stopPrice) {
 void Drawing::rebuild() {
     segments.clear();
     auto add=[&](QPointF from,QPointF to){segments.push_back(from); segments.push_back(to);};
-    if (isStudy(tool)) return; // Derived from live flow, never stored in undo history.
+    if (tool==Tool::Level || isStudy(tool)) return; // Derived from live flow, never stored in undo history.
     if (tool==Tool::Line) add(a,z);
     else if (isPosition(tool)) {
         const auto c=stop();
         const QPointF top(a.x(),z.y()), bottom(a.x(),c.y());
         add(top,z); add(z,c); add(c,bottom); add(bottom,top);
         add(a,{z.x(),a.y()});
-    } else if (tool==Tool::Box) {
+    } else if (tool==Tool::Box || tool==Tool::Range) {
         QPointF b(z.x(),a.y()), d(a.x(),z.y());
         add(a,b); add(b,z); add(z,d); add(d,a);
     } else if (tool==Tool::Ellipse) {
@@ -74,7 +74,7 @@ static std::pair<QPointF,QPointF> basis(const GestureSource& source,Tool tool) {
 }
 
 void Drawing::choose(Tool next) {
-    if (locked || std::find(source->options.begin(),source->options.end(),next)==source->options.end()) return;
+    if (locked || tool==Tool::Level || tool==Tool::Range || std::find(source->options.begin(),source->options.end(),next)==source->options.end()) return;
     if (isStudy(next)) {
         a=source->first+translation;
         z=source->last+translation;
@@ -151,7 +151,7 @@ Drawing recognizeDrawing(const sketch::Stroke& stroke,const TimeAxisMapping& cam
 
 DrawingHandles drawingHandles(const Drawing& d,const TimeAxisMapping& m) {
     DrawingHandles h;
-    if (d.locked || d.tool==Tool::Ink || !m.valid) return h;
+    if (d.locked || d.tool==Tool::Level || d.tool==Tool::Ink || !m.valid) return h;
     auto a=projectDrawing(m,d.a), z=projectDrawing(m,d.z);
     h.points={a,z,QPointF(z.x(),a.y()),QPointF(a.x(),z.y())};
     h.count=d.tool==Tool::Line ? 2 : 4;
@@ -186,9 +186,16 @@ bool studyHit(const StudyResult& result,const TimeAxisMapping& m,QPointF at) {
 
 bool drawingHit(const Drawing& d,const TimeAxisMapping& m,QPointF at) {
     if (!m.valid) return false;
+    if (d.tool==Tool::Level) {
+        const double y=m.priceToScreenY(d.a.y());
+        return m.drawRect.contains(at) && y>=m.drawRect.top() && y<=m.drawRect.bottom() &&
+               std::abs(at.y()-y)<=6;
+    }
     if (isStudy(d.tool))
         return std::abs(m.timeToScreenX(d.a.x())-at.x())<=6 ||
             (d.tool==Tool::Profile && std::abs(m.timeToScreenX(d.z.x())-at.x())<=6);
+    if (d.tool==Tool::Range && QRectF(projectDrawing(m,d.a),projectDrawing(m,d.z)).normalized().contains(at))
+        return true;
     if (isPosition(d.tool)) {
         const auto corner=QPointF(d.a.x(),d.z.y());
         if (QRectF(projectDrawing(m,corner),projectDrawing(m,d.stop())).normalized().contains(at)) return true;

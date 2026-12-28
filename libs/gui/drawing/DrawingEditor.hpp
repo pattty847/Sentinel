@@ -1,4 +1,5 @@
 #pragma once
+#include "chart/core/ChartPorts.hpp"
 #include "drawing/ChartDrawing.hpp"
 #include "drawing/PickerPolicy.hpp"
 #include <QObject>
@@ -17,7 +18,10 @@ QRect drawingPickerRect(const Drawing&,const TimeAxisMapping&,QSize,QPoint,QRect
 
 class DrawingEditor final : public QObject {
     Q_OBJECT
-    Q_PROPERTY(QString candleSymbol MEMBER candleSymbol_)
+    Q_PROPERTY(QString candleSymbol MEMBER candleSymbol_ NOTIFY rangeInputsChanged)
+    // The instrument price increment for range tick counts. 0 means unknown.
+    Q_PROPERTY(double instrumentTick READ instrumentTick WRITE setInstrumentTick NOTIFY rangeInputsChanged)
+    Q_PROPERTY(QVariantMap tools READ tools NOTIFY changed)
     Q_PROPERTY(QVariantMap state READ state NOTIFY changed)
     Q_PROPERTY(bool draftActive READ draftActive NOTIFY changed)
     Q_PROPERTY(double remaining READ remaining NOTIFY clockChanged)
@@ -26,8 +30,16 @@ public:
     DrawingEditor(QQuickItem&,DrawingMailbox&,ChartViewController* view=nullptr);
     void bindFlowSource(IGridDataSource&);
     void completeDrag(QPoint at);
+    double instrumentTick() const { return box_.instrumentTick; }
+    void setInstrumentTick(double tick);
+    // GUI thread. One query of the chart candle source per range, within a shared bar budget.
+    RangeStats rangeStats(QPointF start,QPointF end);
+    void measureRanges();
+    QVariantMap tools() const;
+    bool levelArmed() const { return armed_; }
+    void disarm();
     QVariantMap state() const;
-    bool draftActive() const { return box_.draft.has_value(); }
+    bool draftActive() const { return !box_.hidden && box_.draft.has_value(); }
     QRect panel() const { return panel_; }
     double remaining() const { return box_.draft && !box_.editing ? countdown_.fraction() : -1.; }
     Q_INVOKABLE void invoke(const QString& command,int value=-1);
@@ -45,7 +57,13 @@ signals:
     void changed();
     void clockChanged();
     void panelChanged();
+    void rangeInputsChanged();
 private:
+    RangeStats measure(QPointF start,QPointF end,int64_t& budget);
+    std::vector<CandleBar> rangeBars_;
+    QTimer rangeTimer_;
+    bool toolCommand(const QString&);
+    bool armed_=false;
     void snap(std::optional<int> handle);
     void position();
     void pause();

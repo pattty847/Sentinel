@@ -47,6 +47,7 @@ public:
     // Set the same way when the axis counts executions: the time readout is then the
     // candle's first execution, and hidden where there is no candle.
     ExecutionClock& executions() { return executions_; }
+    const QRectF* axisReserved = nullptr; // current frame, laid out before the crosshair
     // Observers (tests).
     const crosshair::Guides& drawn() const { return drawn_; }
     const CrosshairBadge& priceBadge() const { return price_; }
@@ -65,6 +66,7 @@ private:
         crosshair::Format format;
         float scale = 0;
         double axisLeft = 0, axisWidth = 0, plotHeight = 0;
+        QRectF reserved;
         bool operator==(const BadgeKey&) const = default;
     };
     crosshair::TimeReadout timeReadout(const ChartFrame&) const;

@@ -28,6 +28,7 @@ public:
     QSizeF measure(const ChartTextAtlas& atlas, std::string_view text, float scale);
     // Draws the measured text in `pill` (logical px, snapped to device pixels here).
     void show(QQuickWindow* window, const ChartTextAtlas& atlas, QRectF pill, double dpr);
+    void setAccent(unsigned rgb) { accent_=rgb; }
     void hide(QQuickWindow* window, const ChartTextAtlas& atlas);
     bool shown() const { return shown_; }
     QRectF pill() const { return pill_; }        // what is on screen (tests)
@@ -43,5 +44,6 @@ private:
     std::vector<ChartGlyphInstance> glyphs_;
     QRectF pill_;
     bool shown_ = false;
+    unsigned accent_ = 0;
 };
 } // namespace chart

@@ -14,6 +14,12 @@
 #include <cmath>
 
 namespace {
+bool priceTickFits(const QRectF& tick, const QRectF& safe, const QRectF& label) {
+    if (tick.top() < safe.top() || tick.bottom() > safe.bottom() || tick.right() > safe.right()) return false;
+    // Keep two logical pixels of clear space around the live badge's ink.
+    return label.isEmpty() || !tick.intersects(label.adjusted(0, -2, 0, 2));
+}
+
 bool envIntValue(const char *name, int &out) {
     const QByteArray value = qgetenv(name);
     if (value.isEmpty()) {
@@ -226,7 +232,8 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
                                      const ChartTextAtlas& atlas,
                                      qreal canvasWidth,
                                      qreal canvasHeight,
-                                     qreal priceGutter) {
+                                     qreal priceGutter,
+                                     const QRectF& reserved) {
     if (atlas.fontPx() <= 0) {
         return;
     }
@@ -340,9 +347,7 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
         if (!ChartTextLayout::measureRunRect(atlas, run, runRect)) {
             continue;
         }
-        if (runRect.top() < priceSafeRect.top() ||
-            runRect.bottom() > priceSafeRect.bottom() ||
-            runRect.right() > priceSafeRect.right()) {
+        if (!priceTickFits(runRect, priceSafeRect, reserved)) {
             continue;
         }
         renderer.submitRun(run, ChartTextRenderer::Priority::High);

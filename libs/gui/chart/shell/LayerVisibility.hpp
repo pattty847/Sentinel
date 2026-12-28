@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <QObject>
+#include <QPointF>
 #include <QJsonObject>
 #include <string_view>
 
@@ -15,6 +16,9 @@ class LayerVisibility : public QObject {
     Q_PROPERTY(QString cvdReset READ cvdReset WRITE writeCvdReset NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString cvdStyle READ cvdStyle WRITE writeCvdStyle NOTIFY layerVisibilityChanged)
     Q_PROPERTY(QString cvdFillAnchor READ cvdFillAnchor WRITE writeCvdFillAnchor NOTIFY layerVisibilityChanged)
+    // Local to this chart session. Label toggles never request market data.
+    Q_PROPERTY(bool lastPrice READ lastPrice WRITE setLastPrice NOTIFY axisLabelsChanged)
+    Q_PROPERTY(bool barCountdown READ barCountdown WRITE setBarCountdown NOTIFY axisLabelsChanged)
     // "adaptive": thinned text columns. "exact": every bucket is a cell, with a readout row. Lives for the session only.
     Q_PROPERTY(QString footerMode READ footerMode WRITE setFooterMode NOTIFY layerVisibilityChanged)
     // The RSI pane's height; 0 is off. Lives for the session only.
@@ -199,6 +203,19 @@ public:
         setFootprintNumbers(value);
         emit footprintSettingsRequested({{"footprintNumbers", value}});
     }
+    Q_INVOKABLE void openPriceAxisMenu(QPointF global);
+    bool lastPrice() const { return lastPrice_; }
+    void setLastPrice(bool on) {
+        if (lastPrice_ == on) return;
+        lastPrice_ = on;
+        emit axisLabelsChanged();
+    }
+    bool barCountdown() const { return barCountdown_; }
+    void setBarCountdown(bool on) {
+        if (barCountdown_ == on) return;
+        barCountdown_ = on;
+        emit axisLabelsChanged();
+    }
     bool profilesEnabled() const { return !candlesOnly_ && profiles_; }
     Q_INVOKABLE void setProfilesEnabled(bool enabled) { setLayerEnabled("profiles", enabled); }
     bool ladderEnabled() const { return !candlesOnly_ && ladder_; }
@@ -276,6 +293,7 @@ signals:
     void footprintSettingsRequested(const QJsonObject& patch);
     void primaryFieldChanged();
     void layerVisibilityChanged();
+    void axisLabelsChanged();
 private:
     void setFootprintOption(bool& option, bool value, std::string_view name) {
         if (option == value) return;
@@ -283,6 +301,7 @@ private:
         changed(name, value);
     }
     bool flowFooter_ = false, footerCells_ = true;
+    bool lastPrice_ = true, barCountdown_ = false;
     int cvdStrip_ = 0, rsiStrip_ = 0;
     int lastCvdHeight_ = 130, lastRsiHeight_ = 120; // retain an explicit resize across hide/show
     CvdReset cvdReset_ = CvdReset::Visible;

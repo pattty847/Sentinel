@@ -514,6 +514,18 @@ target_link_libraries(test_Crosshair PRIVATE GTest::gtest_main sentinel_chart_co
 add_test(NAME CrosshairTests COMMAND test_Crosshair)
 set_tests_properties(CrosshairTests PROPERTIES LABELS "render;fast")
 
+add_executable(test_price_axis_label test_price_axis_label.cpp)
+target_include_directories(test_price_axis_label PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_price_axis_label PRIVATE GTest::gtest_main)
+add_test(NAME PriceAxisLabelTests COMMAND test_price_axis_label)
+set_tests_properties(PriceAxisLabelTests PROPERTIES LABELS "render;fast")
+
+add_executable(test_CandleReadout test_candle_readout.cpp ../../libs/gui/datasources/CandleSeriesBuffer.cpp)
+target_include_directories(test_CandleReadout PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_CandleReadout PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
+add_test(NAME CandleReadoutTests COMMAND test_CandleReadout)
+set_tests_properties(CandleReadoutTests PROPERTIES LABELS "render;fast")
+
 add_executable(test_MidLock test_mid_lock.cpp)
 target_include_directories(test_MidLock PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_MidLock PRIVATE GTest::gtest_main sentinel_chart_core Qt6::Core)
@@ -653,6 +665,12 @@ set_target_properties(test_flow_footer_cells PROPERTIES AUTOMOC OFF AUTOUIC OFF 
 target_include_directories(test_flow_footer_cells PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_flow_footer_cells PRIVATE GTest::gtest_main Qt6::Core)
 add_test(NAME FlowFooterCellsTests COMMAND test_flow_footer_cells)
+
+add_executable(test_chart_commands test_chart_commands.cpp)
+target_include_directories(test_chart_commands PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_chart_commands PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Quick Qt6::Test)
+add_test(NAME ChartCommandTests COMMAND test_chart_commands)
+set_tests_properties(ChartCommandTests PROPERTIES LABELS "render;ui" TIMEOUT 60)
 
 add_executable(test_shell_chrome test_shell_chrome.cpp)
 target_include_directories(test_shell_chrome PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
