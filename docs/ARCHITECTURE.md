@@ -327,6 +327,16 @@ a separate `resting` section, never part of a peak, mean or column count. With l
 the open column shows resting quantities wherever the text fits. A candle body or wick
 entering a cell hides its label. Extend repeats the color without repeating the label.
 
+Closed buckets in the live average can keep their labels while the forming bucket updates.
+For up to 64 closed buckets, the worker compares each fully observed bucket across consecutive
+controller publications. Every source must agree exactly, including values hidden by another
+source, and the window, pass order and GPU packing must stay compatible. Before the node
+prepares the frame, the label matcher checks that the labels, last draw, any pending upload
+and target all belong to that bucket's uninterrupted run on the same grid. Corrections and
+omissions break the affected run. Controller resets, subscription changes and rollover
+invalidate continuity. Without this proof the usual exact live version match applies.
+Span ownership, loading, held pictures and fades get no exception.
+
 ### Heatmap tick and zoom contract (integration slice T)
 
 The price camera has an exact zero floor. Stored viewport bounds are doubles in price,

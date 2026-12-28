@@ -151,6 +151,23 @@ struct HeatmapTileStats {
         uint64_t content = 0;
         float codeFloor = 0; // the colour window's floor this piece was drawn with (its bin's tick)
     };
+    // Same transaction as drawnSegments. A stamp is available only if
+    // the piece actually drew from the resident live snapshot.
+    struct LiveDraw {
+        LivePublication drawn, pending;
+        bool hasPending = false;
+        uint64_t bin = 0;
+        int64_t tickUnits = 0;
+        recording::SizeScale outputScale;
+        // A partial span or slot fallback might reach farther than the
+        // target's complete bin. At most two tiles touch the closed run.
+        int64_t firstTile = 0;
+        std::array<int64_t, 2> through{};
+        void noteSpan(int64_t tile, int64_t end) {
+            const auto i = uint64_t(tile) - uint64_t(firstTile);
+            if (i < through.size()) through[i] = std::max(through[i], end);
+        }
+    };
     // Bin ids drawn in the last frame (current, held, fading) and resident bin ids.
     std::vector<uint64_t> drawnIds() const {
         std::scoped_lock lock(mutex);
@@ -166,9 +183,10 @@ struct HeatmapTileStats {
         return drawnSegments;
     }
     // The same into a caller's vector (no allocation once it has the capacity).
-    void copySegments(std::vector<Segment> &out) const {
+    LiveDraw copySegments(std::vector<Segment> &out) const {
         std::scoped_lock lock(mutex);
         out.assign(drawnSegments.begin(), drawnSegments.end());
+        return liveDraw;
     }
     // The extension the last frame drew (Frame::extendLive): from this time (the live
     // bin's end) to the rect's right edge, repeating that bin's column `extendBucket`
@@ -187,6 +205,7 @@ struct HeatmapTileStats {
     mutable std::mutex mutex;
     std::vector<uint64_t> drawn, resident;
     std::vector<Segment> drawnSegments;
+    LiveDraw liveDraw;
     std::vector<std::pair<double, double>> liveLatency;
 };
 
@@ -204,7 +223,7 @@ struct HeatmapCellCapture {
 
 class HeatmapTileNode final : public QSGRenderNode {
 public:
-    static constexpr size_t kMaxSpanSources = 4; // passes per bin (first + fills)
+    static constexpr size_t kMaxSpanSources = LiveContinuity::kSources; // passes per bin (first + fills)
     static constexpr size_t kMaxFadingLayers = 4;
     struct Frame {
         std::shared_ptr<const SpanSet> spans;       // the controller's latest snapshot

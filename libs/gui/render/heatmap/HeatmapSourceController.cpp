@@ -995,12 +995,13 @@ void HeatmapSourceController::resetLive(bool keepPicture) {
     // An old job owns its old composer until it finishes; it cannot mutate the
     // new timeframe's cache or publish after the serial/state changes.
     liveWork_ = std::make_shared<LiveWork>();
+    liveLifetime_ = std::make_shared<LiveLifetime>();
     size_t bytes = 0;
     {
         std::scoped_lock lock(latestMutex_);
         if (!keepPicture) latestLive_.reset();
         if (latestLive_) {
-            bytes = resolutionBytes(latestLive_->resolution);
+            bytes = resolutionBytes(latestLive_->resolution) + continuityBytes(latestLive_->sources.capacity());
             for (const auto &source : latestLive_->sources)
                 bytes += sparseBytes(*source.columns) + imageBytes(*source.gpu) + resolutionBytes(*source.resolution);
         }
@@ -1168,7 +1169,7 @@ void HeatmapSourceController::pollLive() {
     for (const auto &edge : edges) if (edge->openEndMs)
         healthyThrough = std::min(healthyThrough, edge->committedThroughMs);
     std::vector<ChunkBytes> keys;
-    size_t reservation = stats_.liveBytes;
+    size_t reservation = stats_.liveBytes + continuityBytes(edges.size());
     for (const auto &edge : edges) {
         if (!edge->openEndMs && previous && previous->symbol == symbol_ && previous->tfMs == tfMs_) {
             for (const auto &source : previous->sources)
@@ -1210,7 +1211,10 @@ void HeatmapSourceController::pollLive() {
     const auto tf = tfMs_;
     const auto scale = priceScale_;
     const auto symbol = symbol_;
+    const LivePublication publication{liveLifetime_, liveVersion_ + 1};
+    const bool allSources = inputs.size() == edges.size() && !missingSource;
     auto work = [inputs = std::move(inputs), carried = std::move(carried), state = liveWork_, result, tf, scale, symbol, serial,
+                 previous, publication, allSources,
                  clock = options_.composeNowNs] {
         const auto begin = clock();
         auto out = std::make_shared<LiveSnapshot>();
@@ -1233,6 +1237,7 @@ void HeatmapSourceController::pollLive() {
             LiveSourceSnapshot source;
             source.source = input.edge->source;
             source.revision = input.edge->revision;
+            source.epoch = input.edge->epoch;
             source.startMs = input.start;
             source.openEndMs = input.edge->openEndMs;
             source.columns = std::make_shared<SparseColumns>(std::move(composed.columns));
@@ -1255,14 +1260,16 @@ void HeatmapSourceController::pollLive() {
             result->bytes += sparseBytes(*source.columns) + imageBytes(*source.gpu) + resolutionBytes(*source.resolution);
             out->sources.push_back(std::move(source));
         }
-        result->bytes += resolutionBytes(out->resolution);
+        result->bytes += resolutionBytes(out->resolution) + continuityBytes(out->sources.capacity());
         std::sort(out->sources.begin(), out->sources.end(), [](const auto &a, const auto &b) {
             return a.commonUnits != b.commonUnits ? a.commonUnits > b.commonUnits : a.source < b.source;
         });
+        if (allSources)
+            out->continuity = closedContinuity(*out, publication, result->cold ? nullptr : previous.get());
         result->ms = double(clock() - begin) / 1e6;
         result->snapshot = std::move(out);
     };
-    auto done = [this, result, serial, started = now, state = liveWork_](const QString &error) {
+    auto done = [this, result, serial, started = now, state = liveWork_, previous](const QString &error) {
         liveRunning_ = false;
         stats_.liveComposeMs = result->composeMs;
         stats_.liveUpdateMs = result->ms;
@@ -1309,6 +1316,7 @@ void HeatmapSourceController::pollLive() {
         }
         liveDueMs_ = started + stats_.liveIntervalMs;
         if (!error.isEmpty()) {
+            liveLifetime_ = std::make_shared<LiveLifetime>();
             sLog_Warning("Heatmap live build failed chart=" << chart_ << " symbol=" << symbol_ << " error=" << error);
             emit buildFailed(error);
             liveDirty_ = true;
@@ -1316,11 +1324,18 @@ void HeatmapSourceController::pollLive() {
             return;
         }
         result->snapshot->version = ++liveVersion_;
+        if (!liveVersion_) liveLifetime_ = std::make_shared<LiveLifetime>();
         result->snapshot->publishedNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
         setLiveBytes(result->bytes);
         {
             std::scoped_lock lock(latestMutex_);
+            // The worker compared a particular published predecessor. Never
+            // transfer that result to another sequence, even after a reset.
+            auto &proof = result->snapshot->continuity;
+            if (previous != latestLive_ || proof.publication.version != liveVersion_ ||
+                proof.publication.lifetime.expired() || !currentEpochs(*result->snapshot))
+                proof = {};
             latestLive_ = result->snapshot;
             mergeLatestResolution();
         }

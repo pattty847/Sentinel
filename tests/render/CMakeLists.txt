@@ -342,10 +342,28 @@ target_link_libraries(footprint_labels_bench PRIVATE sentinel_gui_lib)
 add_test(NAME FootprintLabelsSmokeTests COMMAND footprint_labels_bench)
 set_tests_properties(FootprintLabelsSmokeTests PROPERTIES LABELS "render" TIMEOUT 30)
 
+# Closed-bucket policy and the real upload image builder, independent of Qt.
+add_executable(test_heatmap_live_continuity
+    test_heatmap_live_continuity.cpp
+    ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapLive.cpp
+    ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapGpuSource.cpp
+    ${CMAKE_SOURCE_DIR}/libs/core/heatmap/LiveEdge.cpp
+    ${CMAKE_SOURCE_DIR}/libs/core/heatmap/ChunkStore.cpp
+    ${CMAKE_SOURCE_DIR}/libs/core/heatmap/TimeComposer.cpp
+    ${CMAKE_SOURCE_DIR}/libs/core/heatmap/SparseColumns.cpp
+    ${CMAKE_SOURCE_DIR}/libs/core/heatmap/BinCell.cpp
+)
+set_target_properties(test_heatmap_live_continuity PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(test_heatmap_live_continuity PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui ${CMAKE_SOURCE_DIR}/libs/core)
+target_link_libraries(test_heatmap_live_continuity PRIVATE GTest::gtest_main)
+add_test(NAME HeatmapLiveContinuityTests COMMAND test_heatmap_live_continuity)
+set_tests_properties(HeatmapLiveContinuityTests PROPERTIES LABELS "render;heatmap;fast")
+
 # compile only CPU sources, link QtCore (no GPU required).
 add_executable(test_heatmap_source_controller
     test_heatmap_source_controller.cpp
     test_heatmap_live_client.cpp
+    ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapLive.cpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapSourceController.cpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapSourceController.hpp
     ${CMAKE_SOURCE_DIR}/libs/gui/render/heatmap/HeatmapCellQuery.cpp

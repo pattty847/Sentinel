@@ -21,7 +21,8 @@ struct Scratch {
 } // namespace
 
 size_t matchLabelColumns(const LabelCells &labels, const std::vector<HeatmapTileStats::Segment> &drawn,
-                         const SpanSet *target, const LiveSnapshot *targetLive, std::vector<uint8_t> &out) {
+                         const SpanSet *target, const LiveSnapshot *targetLive, std::vector<uint8_t> &out,
+                         HeatmapTileStats::LiveDraw liveDraw) {
     const auto &k = labels.key;
     out.assign(k.columns, 0);
     const int64_t tf = k.tfMs;
@@ -39,8 +40,10 @@ size_t matchLabelColumns(const LabelCells &labels, const std::vector<HeatmapTile
             const auto &span = target->spans[i];
             if (span.id.tfMs != tf) continue;
             int64_t completeEnd = INT64_MAX;
-            for (const auto &s : span.sources)
-                if (s.build) completeEnd = std::min(completeEnd, s.build->completeEndMs);
+            for (const auto &s : span.sources) if (s.build) {
+                completeEnd = std::min(completeEnd, s.build->completeEndMs);
+                if (liveDraw.bin) liveDraw.noteSpan(span.id.tile, s.build->completeEndMs);
+            }
             if (completeEnd != INT64_MAX) scratch.spans.push_back({i, span.id.tile, tf, completeEnd});
         }
     }
@@ -74,6 +77,23 @@ size_t matchLabelColumns(const LabelCells &labels, const std::vector<HeatmapTile
         for (const auto &[t, id] : labels.spanContent)
             if (t == tile) { cachedLabels = id; break; }
     };
+    const bool canCarry = liveDraw.bin && targetVersion && target && !target->suspended &&
+        target->serial == targetLive->serial && target->tfMs == tf && target->priceScale == k.priceScale &&
+        targetLive->resolution.priceScale == k.priceScale && targetLive->continuity.publication.version == targetVersion &&
+        labels.livePublication.version == k.liveVersion && k.tickUnits == liveDraw.tickUnits &&
+        k.outputScale.floor == liveDraw.outputScale.floor && k.outputScale.codesPerOctave == liveDraw.outputScale.codesPerOctave &&
+        labels.columnStates.size() == k.columns && labels.formingColumns.size() == k.columns && currentEpochs(*targetLive);
+    auto unchanged = [&](const HeatmapTileStats::Segment &s, int64_t b, size_t x) {
+        if (!canCarry || s.opacity != 1 || s.bin != liveDraw.bin || s.liveVersion != liveDraw.drawn.version ||
+            labels.columnStates[x] != BucketState::Present || labels.formingColumns[x]) return false;
+        const auto &run = targetLive->continuity;
+        const auto since = run.start(b);
+        const auto tile = uint64_t(tiles::tileOfBucket(b)) - uint64_t(liveDraw.firstTile);
+        if (!since || tile >= liveDraw.through.size() || liveDraw.through[tile] > b * tf ||
+            s.loMs > b * tf || s.hiMs < (b + 1) * tf) return false;
+        return run.includes(liveDraw.drawn, since) && run.includes(labels.livePublication, since) &&
+               (!liveDraw.hasPending || run.includes(liveDraw.pending, since));
+    };
     // A column matches when the node's last frame, the labels and the target all
     // take it from the same kind of bin with the same content.
     size_t matched = 0;
@@ -89,6 +109,7 @@ size_t matchLabelColumns(const LabelCells &labels, const std::vector<HeatmapTile
             bool ok = false;
             if (live) {
                 ok = s.liveVersion != 0 && s.liveVersion == k.liveVersion && s.liveVersion == targetVersion;
+                if (!ok) ok = unchanged(s, b, x);
             } else {
                 contents(tiles::tileOfBucket(b));
                 ok = s.content != 0 && s.content == cachedLabels && s.content == cachedTarget;

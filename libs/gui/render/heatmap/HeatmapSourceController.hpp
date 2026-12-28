@@ -14,7 +14,7 @@
 // ChunkFetcher::want with rank priorities -> chunkStored/chunkRevised -> peek the
 // store -> build each span's GpuSource per source id on the pool (shared across
 // charts through the cache) -> publish an immutable, tick-free SpanSet.
-#include "HeatmapGpuSource.hpp"
+#include "HeatmapLive.hpp"
 #include "heatmap/ChunkFetcher.hpp"
 #include "heatmap/HeatmapSpanPlanner.hpp"
 #include <QThreadPool>
@@ -328,27 +328,6 @@ struct SpanSet {
     int64_t availableStartMs = 0, availableEndMs = 0;
 };
 
-struct LiveSourceSnapshot {
-    std::string source;
-    uint64_t revision = 0; // server revision; identity for uploads is LiveSnapshot::version
-    int64_t startMs = 0, openEndMs = 0; // [L, openEnd), not rounded to tf
-    std::shared_ptr<const SparseColumns> columns;
-    std::shared_ptr<const gpu::GpuSource> gpu;
-    int64_t commonUnits = 0;
-    bool carried = false; // frozen previous publication; no new observation or extended coverage
-    std::shared_ptr<const ResolutionSummary> resolution; // cached with the immutable source, including when carried
-};
-// Published separately: a live revision never changes the SpanSet pointer or
-// makes the node re-index spans. Keep old snapshots with held/fading pictures.
-struct LiveSnapshot {
-    uint64_t version = 0, serial = 0;
-    int64_t publishedNs = 0; // steady clock at publication (telemetry: publish-to-draw latency)
-    std::string symbol;
-    int64_t tfMs = 0;
-    std::vector<LiveSourceSnapshot> sources; // coarsest common tick first
-    ResolutionSummary resolution; // live columns; latestResolution() merges history
-};
-
 // CPU ceiling: the controller commits its wanted decoded chunks plus span
 // images to the cache's ledger and keeps the process-wide total at or under
 // SpanSourceCache::cpuCeiling(). Above it the chart gives up recent-tf, then
@@ -366,7 +345,7 @@ public:
     // Bound the bridge behind the newest live bucket; its forming bucket is
     // additional. Pans release interest after a grace period; reset releases now.
     static constexpr int64_t kMaxLiveLagMs = 2 * kHourMs;
-    static constexpr int64_t kMaxLiveLagBuckets = 64;
+    static constexpr int64_t kMaxLiveLagBuckets = LiveContinuity::kLimit;
     static constexpr int kLiveReleaseDelayMs = 3000;
     static constexpr int kLiveSourcesWaitMs = 1500;
     // Live composition follows the frames: a live frame's arrival composes after
@@ -507,6 +486,7 @@ private:
     std::shared_ptr<const ResolutionSummary> latestResolution_;
     struct LiveWork;
     std::shared_ptr<LiveWork> liveWork_;
+    std::shared_ptr<const LiveLifetime> liveLifetime_ = std::make_shared<LiveLifetime>();
     QTimer *liveTimer_ = nullptr;
     QTimer *liveReleaseTimer_ = nullptr;
     std::optional<int64_t> liveReleaseMs_;

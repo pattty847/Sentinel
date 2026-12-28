@@ -4,6 +4,11 @@
 #include <set>
 
 namespace heatmap {
+// The edge owns this token until the subscription ends. Frozen snapshots
+// keep their data but lose the ability to establish continuity.
+struct LiveEpoch {};
+bool sameLiveColumn(const SparseColumn &a, const SparseColumn &b);
+
 // Immutable handoff to the build pool. The version is client-local and never
 // rewinds; revision belongs to the subscription epoch (a restart may reset it).
 struct LiveEdgeSnapshot {
@@ -15,6 +20,7 @@ struct LiveEdgeSnapshot {
     // forming prefix must not conceal these holes; a chunk/final can fill them.
     std::set<int64_t> missingMinutes;
     std::vector<SparseColumns::TimeRange> proven;
+    std::weak_ptr<const LiveEpoch> epoch;
 };
 
 // Owned by ChunkFetcher, exclusively on the heatmap-data thread. Live minutes
@@ -30,6 +36,7 @@ public:
     std::shared_ptr<const LiveEdgeSnapshot> snapshot() const { return snapshot_; }
 private:
     std::shared_ptr<const LiveEdgeSnapshot> snapshot_;
+    std::shared_ptr<const LiveEpoch> epoch_;
     bool fresh_ = true;
 };
 

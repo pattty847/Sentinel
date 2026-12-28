@@ -58,6 +58,7 @@ struct LabelCells {
     std::vector<ChunkGeneration> missing; // never substituted with newer generations
     uint64_t composedWindows = 0, cacheHits = 0;
     uint64_t reusedHistoryColumns = 0;
+    LivePublication livePublication;
 };
 
 // Worker-owned, byte-bounded cache of tick-free compositions. A tick change

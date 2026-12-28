@@ -114,6 +114,9 @@ std::shared_ptr<const LabelCells> LabelWindowBuilder::build(const LabelRequest& 
         throw std::invalid_argument("invalid label window or picture version");
     auto out = std::make_shared<LabelCells>();
     out->key = request;
+    if (live && live->version == request.liveVersion && live->serial == spans.serial &&
+        live->tfMs == spans.tfMs && live->symbol == spans.symbol)
+        out->livePublication = live->continuity.publication;
     out->grid = {request.tfMs, tiles::tileOfBucket(request.firstBucket), request.firstBucket, request.columns,
                  request.tickUnits, tick, request.priceScale, request.firstBin, request.rows};
     out->cells.resize(size_t(request.columns) * request.rows);

@@ -312,6 +312,39 @@ TEST_F(LiveClient, RefusedSubscriptionRetriesWithBackoffAndIgnoresOldEpoch) {
     client.releaseLive(1);
     clock = 10000; client.pump(); drainLive(); EXPECT_EQ(wire.liveRequests.size(), 3u);
 }
+TEST_F(LiveClient, RefusalRevokesClosedBucketContinuityEvenWithAQueuedBuild) {
+    auto &c = chart(); settle(); upload(c); settle();
+    send(tail(10, 12, 10, 90)); advance(c);
+    const auto seed = c.latestLive();
+    ASSERT_TRUE(seed);
+    const auto first = minute(10) / kMinuteMs;
+    ASSERT_GT(seed->version, 0u);
+    ASSERT_EQ(seed->continuity.start(first), seed->version);
+    send(tail(10, 12, 10, 91, 2000)); advance(c);
+    const auto warm = c.latestLive();
+    ASSERT_TRUE(warm);
+    ASSERT_GT(warm->version, seed->version);
+    EXPECT_EQ(warm->continuity.start(first), seed->version);
+    EXPECT_EQ(warm->continuity.start(first + 1), seed->version);
+    EXPECT_EQ(warm->continuity.start(first + 2), 0u);
+    ASSERT_TRUE(currentEpochs(*warm));
+    ASSERT_FALSE(warm->continuity.publication.lifetime.expired());
+
+    // The worker already holds the edge. Refusal must revoke it immediately,
+    // even while the last picture and the worker's inputs remain alive.
+    send(tail(10, 12, 10, 92, 3000));
+    now += 1000; c.pollLive(); drainLive();
+    ASSERT_FALSE(jobs.empty());
+    transport.error(sub(), {}, QStringLiteral("refused")); drainLive();
+    EXPECT_FALSE(currentEpochs(*warm));
+    runJobs(); drainLive();
+    const auto frozen = c.latestLive();
+    ASSERT_TRUE(frozen);
+    EXPECT_FALSE(currentEpochs(*frozen));
+    if (frozen != warm) EXPECT_EQ(frozen->continuity.start(first), 0u);
+    c.setView(symbol, 5 * kMinuteMs, double(base), double(minute(80)));
+    EXPECT_TRUE(warm->continuity.publication.lifetime.expired());
+}
 TEST_F(LiveClient, ReconnectNeedsFreshAvailabilitySinceStoredCutoffAndNewEpochAcceptsBackwardsRevision) {
     auto &c = chart(); settle(); send(tail(10, 10, 10, 90)); settle();
     ASSERT_TRUE(c.latestLive());
