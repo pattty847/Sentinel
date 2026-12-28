@@ -624,6 +624,12 @@ target_include_directories(test_flow_footer_policy PRIVATE ${CMAKE_SOURCE_DIR}/l
 target_link_libraries(test_flow_footer_policy PRIVATE GTest::gtest_main)
 add_test(NAME FlowFooterPolicyTests COMMAND test_flow_footer_policy)
 
+add_executable(test_flow_footer_cells test_flow_footer_cells.cpp)
+set_target_properties(test_flow_footer_cells PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(test_flow_footer_cells PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_flow_footer_cells PRIVATE GTest::gtest_main Qt6::Core)
+add_test(NAME FlowFooterCellsTests COMMAND test_flow_footer_cells)
+
 add_executable(test_shell_chrome test_shell_chrome.cpp)
 target_include_directories(test_shell_chrome PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
 target_link_libraries(test_shell_chrome PRIVATE sentinel_gui_lib GTest::gtest Qt6::Widgets Qt6::Test)
@@ -644,6 +650,23 @@ set_tests_properties(ProfileDataTests PROPERTIES LABELS "render;profile")
 sentinel_test_paths()
 
 # This policy target deliberately has no Qt dependency.
+add_executable(test_pane_value_axis test_pane_value_axis.cpp)
+set_target_properties(test_pane_value_axis PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(test_pane_value_axis PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_pane_value_axis PRIVATE GTest::gtest_main)
+add_test(NAME PaneValueAxisTests COMMAND test_pane_value_axis)
+
+add_executable(test_rsi_series test_rsi_series.cpp)
+set_target_properties(test_rsi_series PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+target_include_directories(test_rsi_series PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_rsi_series PRIVATE GTest::gtest_main)
+add_test(NAME RsiSeriesTests COMMAND test_rsi_series)
+
+add_executable(test_rsi_seam test_rsi_seam.cpp)
+target_include_directories(test_rsi_seam PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)
+target_link_libraries(test_rsi_seam PRIVATE GTest::gtest_main sentinel_gui_lib)
+add_test(NAME RsiSeamTests COMMAND test_rsi_seam)
+
 add_executable(test_pane_layout test_pane_layout.cpp)
 set_target_properties(test_pane_layout PROPERTIES AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 target_include_directories(test_pane_layout PRIVATE ${CMAKE_SOURCE_DIR}/libs/gui)

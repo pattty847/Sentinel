@@ -35,6 +35,8 @@ public:
     virtual ~ITimeAxisMappingProvider() = default;
     virtual chart::FootprintPresentation* footprintPresentation() { return nullptr; }
     virtual std::shared_ptr<PaneRenderSource> paneRenderSource() const { return {}; }
+    // GUI thread: the pointer over a pane that shares this chart's time axis (ChartInputRouter::paneCursor).
+    virtual void setPaneCursor(const void* /*pane*/, double /*x*/, bool /*inside*/) {}
     virtual QObject* footprintNotifications() { return nullptr; }
     virtual QObject* viewNotifications() = 0;
     virtual MappingFrameContext currentFrameContext() const = 0;

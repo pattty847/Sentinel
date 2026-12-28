@@ -11,10 +11,12 @@
 
 namespace chart::crosshair {
 
-// The pointer over the price plot, logical px in the chart item's coordinates.
+// The pointer over the price plot, logical px in the chart item's coordinates. Over another
+// pane it is a time cursor only: x is shared, and y names no price.
 struct Pointer {
     bool inside = false;
     double x = 0, y = 0;
+    bool timeOnly = false;
     bool operator==(const Pointer&) const = default;
 };
 
@@ -49,17 +51,19 @@ struct Guides {
     int xDev = 0, yDev = 0;
     double price = 0;  // read at the pointer, not at the snapped row
     double timeMs = 0; // epoch ms at the pointer
+    bool timeOnly = false; // no row and no price
     bool operator==(const Guides&) const = default;
 };
 
-// The time readout the price plot hands the time-axis pane (written in the chart's
-// sync, read by the pane after every item synced; both on the render thread).
+// The time cursor the price plot hands every pane below it (written in the chart's
+// sync, read by the panes after every item synced; both on the render thread).
 struct TimeReadout {
     bool shown = false;
     double x = 0;      // the vertical guide's centre, logical px from the plot's left
     double timeMs = 0; // Guides::timeMs
     int64_t timeframeMs = 0;
     int offsetSeconds = 0;
+    int xDev = 0; // the vertical guide's device column: every pane draws this one
     bool operator==(const TimeReadout&) const = default;
 };
 

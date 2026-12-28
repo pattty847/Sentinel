@@ -98,6 +98,7 @@ set(GRID_CORE_SOURCES
     chart/layers/PriceLineLayer.cpp
     chart/layers/CrosshairLayer.cpp
     chart/layers/CrosshairBadge.cpp
+    chart/layers/PaneTimeGuide.cpp
     chart/layers/DrawingLayer.cpp
     drawing/Geometry.cpp
     drawing/CandleMagnet.cpp
@@ -110,7 +111,10 @@ set(GRID_CORE_SOURCES
     chart/layers/LadderBadges.cpp
     chart/feeds/FlowBufferAccess.cpp
     chart/feeds/CvdFeed.cpp
+    chart/feeds/RsiPaneFeed.cpp
+    chart/layers/PaneFurniture.cpp
     chart/layers/CvdLayer.cpp
+    chart/layers/RsiLayer.cpp
     chart/layers/FlowFooterLayer.cpp
     chart/feeds/FlowFeed.cpp
     chart/feeds/ProfileFeed.cpp
@@ -268,6 +272,8 @@ add_library(sentinel_chart_core STATIC
     chart/core/FrameProducer.cpp
     chart/core/FrameAck.hpp
     chart/core/PaneCamera.hpp
+    chart/core/PaneValueAxis.hpp
+    chart/core/RsiSeries.hpp
     chart/core/ChartCamera.hpp
     chart/core/ChartCamera.cpp
     chart/core/ChartSession.hpp

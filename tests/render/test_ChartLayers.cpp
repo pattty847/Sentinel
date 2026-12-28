@@ -8,6 +8,7 @@
 #include "drawing/DrawingStudies.hpp"
 #include "chart/shell/CandleBufferSource.hpp"
 #include "chart/layers/CvdLayer.hpp"
+#include "chart/layers/RsiLayer.hpp"
 #include "chart/layers/FlowFooterLayer.hpp"
 #include "chart/core/PublishedFrame.hpp"
 #include "render/ChartPaneItem.hpp"
@@ -3459,6 +3460,11 @@ TEST(CvdLayer, EnabledIndicatorsNeverEnterThePriceRegistry) {
     EXPECT_EQ(root.childCount(), count);
     EXPECT_TRUE(data.presentation().drawable(1000));
 }
+// Indicator paint order is grid, curve, then the latest badge and hover marker.
+static QSGGeometry* indicatorCurve(QSGNode* root) {
+    return static_cast<QSGGeometryNode*>(root->firstChild()->nextSibling())->geometry();
+}
+
 class EmptyFlowPane : public testing::Test {
 protected:
     QTemporaryDir cache;
@@ -3470,7 +3476,7 @@ protected:
         ASSERT_TRUE(AgentHostMode::activate(cache.path(), {}, &error)) << error.toStdString();
         ChartTextAtlas::BuildParams params;
         params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
-        params.fontPx = 64; params.charset = " 0123456789.+-<>kMBDELTACUMVOviewdaysnctrol";
+        params.fontPx = 64; params.charset = " 0123456789.+-<>kMBDELTACUMVORSIabcdefghijklmnopqrstuvwxyz:";
         ASSERT_TRUE(atlas.build(params));
     }
     void expectRectangle(const QSGGeometry::ColoredPoint2D* vertices, const QRectF& box, QColor color) {
@@ -3483,12 +3489,12 @@ protected:
         }
     }
     void expectLabels(std::span<const ChartGlyphInstance> glyphs, std::string_view title, const QRectF& bounds,
-                      QColor color = theme::text3()) {
+                      QColor color = theme::text3(), size_t primary = std::string_view::npos) {
         ASSERT_EQ(glyphs.size(), title.size());
         EXPECT_EQ(text.submittedGlyphs(), int(title.size()));
         for (size_t i = 0; i < title.size(); ++i) {
             EXPECT_EQ(glyphs[i].uv, atlas.glyph(QChar(title[i])).uv);
-            EXPECT_EQ(glyphs[i].color, color);
+            EXPECT_EQ(glyphs[i].color, i < primary ? color : QColor(0xab, 0xb7, 0xc7));
             EXPECT_TRUE(bounds.contains(glyphs[i].rect));
         }
     }
@@ -3509,10 +3515,13 @@ TEST_F(EmptyFlowPane, CvdKeepsChromeWhileWaitingForData) {
         paint();
         EXPECT_FALSE(layer.drawing());
         EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 1);
-        ASSERT_EQ(layer.vertexCount(), 12) << "only background and divider; no zero line or stale curve";
-        const auto* vertices = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
-        expectRectangle(vertices, frame.context.surfaceBounds, theme::bg0());
-        expectRectangle(vertices + 6, {7, 13, 400, 1}, theme::line());
+        ASSERT_EQ(layer.vertexCount(), 0) << "no stale curve";
+        const auto* grid = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+        expectRectangle(grid->vertexDataAsColoredPoint2D(), frame.context.surfaceBounds, theme::bg0());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+        EXPECT_EQ(grid->vertexCount(), 6) << "only the background, with no stale guides";
+#endif
+        EXPECT_EQ(indicatorCurve(root.get())->vertexDataAsColoredPoint2D()[0].a, 0);
         expectLabels(layer.labelGlyphs(), "CVD", frame.context.surfaceBounds);
         EXPECT_FALSE(layer.gutterValues().valid);
     };
@@ -3520,15 +3529,15 @@ TEST_F(EmptyFlowPane, CvdKeepsChromeWhileWaitingForData) {
     frame.context.raster.valid = false; frame.context.raster.dpr = 0;
     expectEmpty(); // chrome does not need a time mapping
     context.atlasReady = false; paint();
-    EXPECT_EQ(layer.vertexCount(), 12); EXPECT_EQ(text.submittedGlyphs(), 0);
+    EXPECT_EQ(layer.vertexCount(), 0); EXPECT_EQ(text.submittedGlyphs(), 0);
     context.atlasReady = true;
     frame = paneFrame(footprintFrame(), {7, 13, 400, 96}, 56);
     chart::CvdFeed::build(layer.mailbox().back(), footprintSeries(), footprintFrame(), chart::CvdReset::Day, SessionCalendar::Unit::Day);
     layer.mailbox().post(); paint();
-    ASSERT_TRUE(layer.drawing()); ASSERT_GT(layer.vertexCount(), 12);
+    ASSERT_TRUE(layer.drawing()); ASSERT_GE(layer.vertexCount(), 6);
     frame.context.time.activeTimeframeMs = 60000; expectEmpty();
     frame.context.time.activeTimeframeMs = 1000; paint();
-    ASSERT_TRUE(layer.drawing()); ASSERT_GT(layer.vertexCount(), 12);
+    ASSERT_TRUE(layer.drawing()); ASSERT_GE(layer.vertexCount(), 6);
     layer.presentation().reset = chart::CvdReset::Week; expectEmpty();
     layer.presentation().reset = chart::CvdReset::Day; paint();
     ASSERT_TRUE(layer.drawing());
@@ -3569,9 +3578,16 @@ TEST_F(EmptyFlowPane, CvdTitleSurvivesDataArrivalInShortPanes) {
                 text.beginFrame(root.get(), nullptr, atlas);
                 layer.updateNodes(frame, context); layer.submitLabels(frame, context);
                 const auto title = height < 21 || width < 80 ? "" :
-                    hasData && height >= 78 && width == 400 ? "CVDsincedaystart" : "CVD";
-                expectLabels(layer.labelGlyphs(), title, frame.context.surfaceBounds,
-                             hasData ? chart::ChartLookSettings::footprintText() : theme::text3());
+                    hasData && height >= 78 && width == 400 ? "CVDSincedaystart" : hasData ? "CVDday" : "CVD";
+                // The readout follows the title in its own colour; the title itself never changes.
+                const auto glyphs = layer.labelGlyphs();
+                const bool readout = hasData && height >= 78 && width == 400;
+                EXPECT_EQ(glyphs.size() > std::strlen(title), readout);
+                text.beginFrame(root.get(), nullptr, atlas);
+                const std::vector<ChartGlyphInstance> titleGlyphs(glyphs.begin(), glyphs.begin() + std::min(glyphs.size(), std::strlen(title)));
+                text.submitGlyphs(titleGlyphs, ChartTextRenderer::Priority::High);
+                expectLabels(titleGlyphs, title, frame.context.surfaceBounds,
+                             hasData ? chart::ChartLookSettings::footprintText() : theme::text3(), 3);
                 EXPECT_EQ(layer.drawing(), hasData);
             }
         }
@@ -3635,6 +3651,190 @@ TEST_F(EmptyFlowPane, FooterKeepsChromeWhileWaitingForData) {
     EXPECT_DOUBLE_EQ(static_cast<QSGOpacityNode*>(root.get())->opacity(), 0);
     EXPECT_EQ(text.submittedGlyphs(), 0);
 }
+TEST_F(EmptyFlowPane, CvdColorsFollowTheSampleWhileTheBadgeKeepsTheLastValue) {
+    chart::CvdLayer layer;
+    layer.presentation().stripPx = 130;
+    layer.presentation().reset = chart::CvdReset::Visible;
+    auto frame = paneFrame(footprintFrame(), {0, 0, 400, 130}, 72);
+    frame.context.raster.drawnEndMs = 4000;
+    layer.sync(frame);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    auto* marks = static_cast<QSGGeometryNode*>(root->firstChild()->nextSibling()->nextSibling())->geometry();
+    const auto draw = [&](double last, int hovered) {
+        auto& snapshot = layer.mailbox().back();
+        snapshot.timeframeMs = 1000;
+        snapshot.reset = chart::CvdReset::Visible;
+        std::strcpy(snapshot.unit.data(), "BTC");
+        std::strcpy(snapshot.label.data(), "CVD since view start");
+        snapshot.series.clear();
+        snapshot.series.push(0, 1, 0, true);
+        snapshot.series.push(1000, -2, 0, true);
+        snapshot.series.push(2000, last + 1, 0, true);
+        layer.mailbox().post();
+        layer.setInteraction({hovered >= 0, 0, hovered * 1000. + 100, 1000}, nullptr);
+        layer.sync(frame);
+        text.beginFrame(root.get(), nullptr, atlas);
+        layer.updateNodes(frame, context);
+        layer.submitLabels(frame, context);
+        text.endFrame();
+    };
+    const auto expectColors = [&](double last, int hovered, QColor reading, QColor badge) {
+        draw(last, hovered);
+        ASSERT_TRUE(layer.lastBadgeShown());
+        const auto* ink = marks->vertexDataAsColoredPoint2D();
+        EXPECT_EQ(QColor(ink->r, ink->g, ink->b), badge);
+        const auto glyphs = layer.labelGlyphs();
+        constexpr auto title = std::string_view("CVDSinceviewstart");
+        ASSERT_GT(glyphs.size(), title.size());
+        EXPECT_EQ(glyphs[title.size()].color, reading);
+        EXPECT_EQ(glyphs.back().color, Qt::white);
+        EXPECT_TRUE(layer.badge().contains(glyphs.back().rect));
+    };
+    const QColor gain(0x20, 0xcf, 0xa1), loss(0xff, 0x69, 0x77), quiet(0xab, 0xb7, 0xc7);
+    const QColor up(0x0d, 0x71, 0x5a), down(0xab, 0x34, 0x46);
+    expectColors(2, -1, gain, up);
+    expectColors(-2, -1, loss, down);
+    expectColors(0, -1, quiet, QColor(0x38, 0x42, 0x51));
+    expectColors(-2, 0, gain, down);
+    expectColors(2, 1, loss, up);
+    expectColors(2, 3, quiet, up);
+    EXPECT_EQ(layer.hoveredSample(), -1);
+    EXPECT_TRUE(layer.readout().ends_with(" no data"));
+    footprintAllocations = 0; footprintCounting = true;
+    for (int i = 0; i < 20; ++i) draw(i % 2 ? -2 : 2, i % 4);
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+}
+
+TEST_F(EmptyFlowPane, RsiLevelsSurviveTickBadgeCollisionAndHeldScalesClipTheBand) {
+    auto state = std::make_shared<chart::RsiState>();
+    chart::RsiLayer layer(state);
+    chart::PaneValueAxis axis;
+    auto frame = paneFrame(footprintFrame(), {0, 0, 400, 120}, 72);
+    auto values = std::make_shared<std::vector<chart::RsiSample>>();
+    values->push_back({0, 52});
+    values->push_back({1000, 70});
+    state->publish({values, 1000});
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    const auto draw = [&](int hover) {
+        layer.setInteraction({hover >= 0, 0, hover * 1000. + 50, 1000}, &axis);
+        layer.sync(frame);
+        text.beginFrame(root.get(), nullptr, atlas);
+        layer.updateNodes(frame, context);
+        layer.submitLabels(frame, context);
+        text.endFrame();
+    };
+    draw(-1);
+    const auto* grid = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    const auto* marks = static_cast<QSGGeometryNode*>(root->firstChild()->nextSibling()->nextSibling())->geometry();
+    auto color = [](const auto& v) { return QColor(v.r, v.g, v.b); };
+    ASSERT_TRUE(layer.last());
+    EXPECT_EQ(*layer.last(), 70);
+    EXPECT_EQ(color(indicatorCurve(root.get())->vertexDataAsColoredPoint2D()[0]), QColor("#4c91ff"));
+    EXPECT_EQ(color(marks->vertexDataAsColoredPoint2D()[0]), QColor("#235ddd"));
+    ASSERT_GT(layer.labelGlyphs().size(), 5u);
+    EXPECT_EQ(layer.labelGlyphs()[5].color, QColor("#6c9fff"));
+    const auto countRows = [&] {
+        const auto* v = grid->vertexDataAsColoredPoint2D();
+        int dots = 0;
+        for (int i = 6; i < grid->vertexCount(); i += 6) {
+            if (color(v[i]) != QColor("#758599")) continue;
+            EXPECT_TRUE(v[i].y == std::round(axis.drawn().y(30)) || v[i].y == std::round(axis.drawn().y(70)));
+            ++dots;
+        }
+        return dots;
+    };
+    EXPECT_EQ(countRows(), 200) << "two rows of 100 dots, including the level behind the badge";
+    const auto* band = grid->vertexDataAsColoredPoint2D() + 6;
+    EXPECT_EQ(band[0].a, 34);
+    EXPECT_FLOAT_EQ(band[0].y, axis.drawn().y(70));
+    EXPECT_FLOAT_EQ(band[1].y, axis.drawn().y(30));
+    for (const auto& glyph : layer.labelGlyphs())
+        if (layer.badge().intersects(glyph.rect)) EXPECT_EQ(glyph.color, Qt::white);
+    const auto builds = layer.geometryBuilds();
+    draw(2);
+    EXPECT_TRUE(layer.readout().ends_with(" no data"));
+    EXPECT_EQ(layer.labelGlyphs()[5].color, QColor("#abb7c7"));
+    draw(0);
+    footprintAllocations = 0; footprintCounting = true;
+    for (int i = 0; i < 30; ++i) draw(i % 3);
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(layer.geometryBuilds(), builds);
+    const double anchor = axis.drawn().y(50);
+    ASSERT_TRUE(axis.begin(anchor));
+    axis.drag(anchor - 4);
+    ASSERT_TRUE(axis.drag(anchor - 154));
+    axis.end();
+    draw(-1);
+    ASSERT_GT(axis.drawn().range.min, 30);
+    ASSERT_LT(axis.drawn().range.max, 70);
+    EXPECT_FALSE(layer.badge().isValid());
+    EXPECT_EQ(countRows(), 0);
+    band = grid->vertexDataAsColoredPoint2D() + 6;
+    EXPECT_EQ(band[0].a, 34);
+    EXPECT_FLOAT_EQ(band[0].y, axis.drawn().top);
+    EXPECT_FLOAT_EQ(band[1].y, axis.drawn().bottom);
+    ASSERT_TRUE(axis.reset());
+    draw(-1);
+    EXPECT_EQ(countRows(), 200);
+}
+
+TEST_F(EmptyFlowPane, ColoredFooterHeaderAndHoverReuseGeometryAndDiscloseOneSecondTotals) {
+    auto data = std::make_shared<chart::CvdState>();
+    auto& look = data->presentation();
+    look.flowFooter = true;
+    look.footerMode = chart::FooterMode::ExactCells;
+    look.reset = chart::CvdReset::Visible;
+    chart::FlowFooterLayer layer(data);
+    auto frame = paneFrame(footprintFrame(), {0, 0, 1000, chart::FlowFooterLayout::cellsHeight});
+    frame.context.time.activeTimeframeMs = frame.context.raster.tfMs = 100;
+    frame.context.raster.colPxF = 20;
+    auto& snapshot = data->mailbox().back();
+    snapshot.timeframeMs = 1000;
+    snapshot.reset = look.reset;
+    std::strcpy(snapshot.unit.data(), "BTC");
+    snapshot.series.push(0, 3, 0, true);
+    snapshot.series.push(1000, 1.234567, 0, true);
+    snapshot.totals[0] = {3, 4, true};
+    snapshot.totals[1] = {1.234567, 3, true};
+    data->mailbox().post();
+    layer.sync(frame);
+    std::unique_ptr<QSGNode> root(layer.createContainer());
+    chart::LayerNodeContext context{nullptr, root.get(), text, atlas, true};
+    layer.updateNodes(frame, context);
+    ASSERT_TRUE(layer.drawing());
+    const auto builds = layer.builds();
+    const auto draw = [&](int64_t ms) {
+        text.beginFrame(root.get(), nullptr, atlas);
+        layer.submitLabels(frame, context);
+        layer.submitReadout({ms >= 0, 0, double(ms), 100}, atlas, text);
+        text.endFrame();
+    };
+    draw(-1);
+    EXPECT_EQ(layer.readout(), "Order flow  BTC  1s totals");
+    ASSERT_FALSE(layer.readoutGlyphs().empty());
+    EXPECT_NE(layer.readoutGlyphs().front().color, layer.readoutGlyphs().back().color);
+    draw(1050);
+    EXPECT_TRUE(layer.readout().find("DELTA +1.234567") != std::string_view::npos);
+    EXPECT_TRUE(layer.readout().ends_with("one total for 10 candles"));
+    const auto first = std::string(layer.readout());
+    draw(1960);
+    EXPECT_EQ(layer.readout(), first);
+    draw(2100);
+    EXPECT_TRUE(layer.readout().find("no data") != std::string_view::npos);
+    footprintAllocations = 0; footprintCounting = true;
+    for (int i = 0; i < 30; ++i) draw(i % 3 * 1000 + 30);
+    footprintCounting = false;
+    EXPECT_EQ(footprintAllocations.load(), 0u);
+    EXPECT_EQ(layer.builds(), builds);
+    draw(-1);
+    EXPECT_EQ(layer.readout(), "Order flow  BTC  1s totals");
+    EXPECT_FALSE(layer.hovered());
+}
+
 TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Day;
@@ -3652,11 +3852,11 @@ TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
     ChartTextRenderer text; ChartTextAtlas atlas;
     chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
     layer.updateNodes(frame, context);
-    ASSERT_TRUE(layer.drawing()); ASSERT_GT(layer.vertexCount(), 12);
+    ASSERT_TRUE(layer.drawing()); ASSERT_GE(layer.vertexCount(), 12);
     EXPECT_EQ(layer.strip(), QRectF(0, 50, 112, 50));
-    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    auto* geometry = indicatorCurve(root.get());
     auto* vertices = geometry->vertexDataAsColoredPoint2D();
-    const auto lineVertex = vertices[19];
+    const auto lineVertex = vertices[1];
     layer.presentation().area = true;
     for (int i = 0; i < 2; ++i) {
         chart::CvdFeed::build(layer.mailbox().back(), series, footprintFrame(), chart::CvdReset::Day, SessionCalendar::Unit::Day);
@@ -3666,10 +3866,10 @@ TEST(CvdLayer, LineAreaBoundsAndFreshFramesAllocateNothing) {
         footprintCounting = false;
         EXPECT_EQ(footprintAllocations.load(), 0u);
     }
-    EXPECT_NE(vertices[19].y, lineVertex.y); EXPECT_EQ(vertices[19].a, 110);
+    EXPECT_NE(vertices[1].y, lineVertex.y); EXPECT_EQ(vertices[1].a, 110);
     bool green = false, red = false;
     for (int i = 0; i < layer.vertexCount(); ++i) {
-        EXPECT_GE(vertices[i].x, 0); EXPECT_LE(vertices[i].x, i < 12 ? layer.gutter().right() : 112);
+        EXPECT_GE(vertices[i].x, 0); EXPECT_LE(vertices[i].x, 112);
         EXPECT_GE(vertices[i].y, 50); EXPECT_LE(vertices[i].y, 100);
         green |= vertices[i].g > vertices[i].r;
         red |= vertices[i].r > vertices[i].g;
@@ -3704,24 +3904,24 @@ std::vector<CvdVertex> cvdAreaVertices(const std::array<double, 3>& values, char
     ChartTextRenderer text; ChartTextAtlas atlas;
     chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
     layer.updateNodes(frame, context);
-    const auto* vertices = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+    const auto* vertices = indicatorCurve(root.get())->vertexDataAsColoredPoint2D();
     return {vertices, vertices + layer.vertexCount()};
 }
 TEST(CvdLayer, AutoAnchorsNegativeAreaAtTopEdgeAndPositiveAtBottomEdge) {
     const auto negative = cvdAreaVertices({-1130, -1060, -1100}, chart::CvdFillAnchor::Auto);
     const auto positive = cvdAreaVertices({1130, 1060, 1100}, chart::CvdFillAnchor::Auto);
     const auto forcedEdge = cvdAreaVertices({-1130, -1060, -1100}, chart::CvdFillAnchor::Edge);
-    // The panel and divider consume 12 vertices; an off-screen zero emits no zero line.
-    ASSERT_GE(negative.size(), 30u); ASSERT_GE(positive.size(), 30u);
+    // Three filled segments, in the curve mesh alone.
+    ASSERT_GE(negative.size(), 18u); ASSERT_GE(positive.size(), 18u);
     const chart::CvdStripLayout layout{60, {}};
     const float top = float(40 + layout.lineY(1));
     const float bottom = float(40 + layout.lineY(0));
-    EXPECT_FLOAT_EQ(negative[13].y, top);
-    EXPECT_GT(negative[12].y, 40); EXPECT_LT(negative[12].y, 100);
-    EXPECT_FLOAT_EQ(positive[13].y, bottom);
-    EXPECT_FLOAT_EQ(forcedEdge[13].y, top);
-    EXPECT_GT(positive[12].y, 40); EXPECT_LT(positive[12].y, 100);
-    for (size_t i = 12; i < negative.size(); ++i) {
+    EXPECT_FLOAT_EQ(negative[1].y, top);
+    EXPECT_GT(negative[0].y, 40); EXPECT_LT(negative[0].y, 100);
+    EXPECT_FLOAT_EQ(positive[1].y, bottom);
+    EXPECT_FLOAT_EQ(forcedEdge[1].y, top);
+    EXPECT_GT(positive[0].y, 40); EXPECT_LT(positive[0].y, 100);
+    for (size_t i = 0; i < negative.size(); ++i) {
         EXPECT_GE(negative[i].y, top); EXPECT_LE(negative[i].y, bottom);
         EXPECT_GE(positive[i].y, top); EXPECT_LE(positive[i].y, bottom);
     }
@@ -3733,8 +3933,8 @@ TEST(CvdLayer, EdgeFillUsesSeriesSignWhenFirstPointOrFlatBarIsAtExtreme) {
     for (const auto& values : {std::array<double, 3>{-1060, -1100, -1130},
                                std::array<double, 3>{-1060, -1060, -1130}}) {
         const auto vertices = cvdAreaVertices(values, chart::CvdFillAnchor::Auto);
-        ASSERT_GE(vertices.size(), 24u);
-        for (const size_t first : {12u, 18u}) {
+        ASSERT_GE(vertices.size(), 12u);
+        for (const size_t first : {0u, 6u}) {
             EXPECT_GT(vertices[first].r, vertices[first].g);
             EXPECT_FLOAT_EQ(vertices[first + 1].y, top);
         }
@@ -3742,8 +3942,8 @@ TEST(CvdLayer, EdgeFillUsesSeriesSignWhenFirstPointOrFlatBarIsAtExtreme) {
     for (const auto& values : {std::array<double, 3>{1060, 1100, 1130},
                                std::array<double, 3>{1060, 1060, 1130}}) {
         const auto vertices = cvdAreaVertices(values, chart::CvdFillAnchor::Auto);
-        ASSERT_GE(vertices.size(), 24u);
-        for (const size_t first : {12u, 18u}) {
+        ASSERT_GE(vertices.size(), 12u);
+        for (const size_t first : {0u, 6u}) {
             EXPECT_GT(vertices[first].g, vertices[first].r);
             EXPECT_FLOAT_EQ(vertices[first + 1].y, bottom);
         }
@@ -3758,8 +3958,8 @@ TEST(CvdLayer, EdgeFillStaysBelowDividerAndTitleBand) {
     for (const auto& values : {std::array<double, 3>{-1060, -1100, -1130},
                                std::array<double, 3>{1060, 1100, 1130}}) {
         const auto vertices = cvdAreaVertices(values, chart::CvdFillAnchor::Auto, true, stripPx);
-        ASSERT_GE(vertices.size(), 30u);
-        for (size_t i = 12; i < vertices.size(); ++i) {
+        ASSERT_GE(vertices.size(), 18u);
+        for (size_t i = 0; i < vertices.size(); ++i) {
             EXPECT_GE(vertices[i].y, plotTop);
             EXPECT_LE(vertices[i].y, plotBottom);
         }
@@ -3781,7 +3981,7 @@ TEST(CvdLayer, CrossingZeroKeepsZeroFillAndNoneUsesLineGeometry) {
         EXPECT_EQ(forcedEdge[i].a, legacy[i].a);
     }
     const auto forcedZero = cvdAreaVertices({-1130, -1060, -1100}, chart::CvdFillAnchor::Zero);
-    EXPECT_NE(forcedZero[13].y, 40);
+    EXPECT_NE(forcedZero[1].y, 40);
     const auto none = cvdAreaVertices(values, chart::CvdFillAnchor::None);
     const auto line = cvdAreaVertices(values, chart::CvdFillAnchor::Auto, false);
     ASSERT_EQ(none.size(), line.size());
@@ -3789,6 +3989,39 @@ TEST(CvdLayer, CrossingZeroKeepsZeroFillAndNoneUsesLineGeometry) {
         EXPECT_FLOAT_EQ(none[i].x, line[i].x);
         EXPECT_FLOAT_EQ(none[i].y, line[i].y);
         EXPECT_EQ(none[i].a, line[i].a);
+    }
+}
+TEST(CvdLayer, AHeldRangeCutsTheCurveAtTheBandInsteadOfFlatteningIt) {
+    for (const bool area : {false, true}) {
+        SCOPED_TRACE(area);
+        chart::CvdLayer layer;
+        chart::PaneValueAxis axis;
+        layer.presentation().stripPx = 100; layer.presentation().area = area;
+        layer.presentation().reset = chart::CvdReset::Visible;
+        auto frame = footprintChartFrame();
+        frame.context.surfaceBounds = {0, 0, 400, 100}; frame.context.itemBounds = frame.context.surfaceBounds;
+        frame.context.raster.drawnEndMs = 3000;
+        auto& snapshot = layer.mailbox().back();
+        snapshot.series.clear(); snapshot.timeframeMs = 1000; snapshot.reset = chart::CvdReset::Visible;
+        snapshot.series.push(0, -100, 0, true); snapshot.series.push(1000, 200, 0, true); snapshot.series.push(2000, -200, 0, true);
+        layer.mailbox().post();
+        layer.setInteraction({}, &axis); layer.sync(frame);
+        std::unique_ptr<QSGNode> root(layer.createContainer());
+        ChartTextRenderer text; ChartTextAtlas atlas;
+        chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
+        layer.updateNodes(frame, context);
+        ASSERT_TRUE(axis.begin(axis.drawn().y(0)));
+        axis.drag(axis.drawn().y(0) - 4); ASSERT_TRUE(axis.drag(axis.drawn().y(0) - 104));
+        layer.sync(frame); layer.updateNodes(frame, context);
+        const auto& map = layer.valueMap();
+        ASSERT_LT(map.range.max, 100); ASSERT_GT(map.range.min, -100);
+        const auto* v = indicatorCurve(root.get())->vertexDataAsColoredPoint2D();
+        double edgeRun = 0;
+        for (int i = 0; i + 2 < layer.vertexCount(); i += 3) {
+            for (int k = 0; k < 3; ++k) { ASSERT_GE(v[i + k].y, map.top - .01); ASSERT_LE(v[i + k].y, map.bottom + layer.style().linePx + .01); }
+            if (std::abs(v[i].y - v[i + 2].y) < .01) edgeRun += std::abs(v[i + 2].x - v[i].x);
+        }
+        if (!area) EXPECT_LT(edgeRun, .01) << "no line along an edge where the value is beyond it";
     }
 }
 TEST(CvdFeed, SumsAllLoadedBarsAndRespectsSessionOpenAndBaseScale) {
@@ -3912,7 +4145,7 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     ChartTextAtlas atlas;
     ChartTextAtlas::BuildParams params;
     params.fontPath = testpaths::qsource("resources/fonts/RobotoMono/RobotoMono-Regular.ttf");
-    params.fontPx = 64; params.charset = " 0123456789.e+-CVDsinceTPOUdaylotrvw";
+    params.fontPx = 64; params.charset = " 0123456789.e+-CVDSsinceTPOUdaylotrvw";
     ASSERT_TRUE(atlas.build(params));
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Visible;
@@ -3930,17 +4163,8 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
     layer.updateNodes(frame, context); layer.submitLabels(frame, context);
     const std::string_view title(layer.current().label.data());
     const size_t titleCount = std::count_if(title.begin(), title.end(), [](char c) { return c != ' '; });
-    ASSERT_EQ(text.submittedGlyphs(), int(titleCount) + 3)
-        << "3 maximum, zero minimum and 3 last must all have glyphs";
-    const auto glyphs = layer.labelGlyphs();
-    QRectF maximum, minimum, last;
-    for (size_t i = titleCount; i < glyphs.size(); ++i) {
-        EXPECT_TRUE(layer.gutter().contains(glyphs[i].rect));
-        EXPECT_FALSE(layer.strip().intersects(glyphs[i].rect));
-        auto& box = i < titleCount + 1 ? maximum : i < titleCount + 2 ? minimum : last;
-        box = box.united(glyphs[i].rect);
-    }
-    EXPECT_FALSE(maximum.intersects(last)); EXPECT_FALSE(minimum.intersects(last));
+    ASSERT_GT(text.submittedGlyphs(), int(titleCount)) << "the readout, the ticks and the last value follow the title";
+    EXPECT_TRUE(layer.lastBadgeShown());
     for (int height : {20, 21, 39, 40, 58, 59, 77, 78, 80}) {
         SCOPED_TRACE(height);
         layer.presentation().stripPx = height;
@@ -3948,9 +4172,8 @@ TEST(CvdLayer, LabelsAreBoundedAndFreshDataFramesAllocateNothing) {
         layer.sync(frame); layer.updateNodes(frame, context);
         text.beginFrame(root.get(), nullptr, atlas);
         layer.submitLabels(frame, context);
-        const int values = height >= 59 ? 3 : height >= 40 ? 2 : height >= 21 ? 1 : 0;
-        const int titleGlyphs = height >= 78 ? int(titleCount) : height >= 21 ? 3 : 0;
-        EXPECT_EQ(text.submittedGlyphs(), values + titleGlyphs);
+        EXPECT_EQ(layer.lastBadgeShown(), height >= 21);
+        EXPECT_EQ(layer.labelGlyphs().empty(), height < 21);
         for (const auto& glyph : layer.labelGlyphs())
             EXPECT_TRUE(layer.strip().contains(glyph.rect) || layer.gutter().contains(glyph.rect));
         text.endFrame();
@@ -4535,7 +4758,7 @@ TEST(FlowFooter, DeltaPillsShareOneStyleInTheDirectionPair) {
     EXPECT_GT(upText, 0); EXPECT_GT(downText, 0);
 }
 
-TEST(CvdLayer, OpaqueThemePanelDividerAndLineDefaultsReachGeometry) {
+TEST(CvdLayer, OpaquePanelDottedZeroAndNeutralStrokeReachGeometry) {
     chart::CvdLayer layer;
     layer.presentation().reset = chart::CvdReset::Visible;
     layer.presentation().stripPx = 80;
@@ -4546,14 +4769,32 @@ TEST(CvdLayer, OpaqueThemePanelDividerAndLineDefaultsReachGeometry) {
     ChartTextRenderer text; ChartTextAtlas atlas;
     chart::LayerNodeContext context{nullptr, root.get(), text, atlas, false};
     layer.updateNodes(frame, context);
-    const auto* vertices = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
-    for (int i = 0; i < 12; ++i) {
-        const auto color = i < 6 ? theme::bg0() : theme::line();
+    const auto* grid = static_cast<QSGGeometryNode*>(root->firstChild())->geometry();
+    const auto* vertices = grid->vertexDataAsColoredPoint2D();
+    for (int i = 0; i < 6; ++i) {
         EXPECT_EQ(vertices[i].a, 255);
-        EXPECT_EQ(vertices[i].r, color.red()); EXPECT_EQ(vertices[i].g, color.green()); EXPECT_EQ(vertices[i].b, color.blue());
+        EXPECT_EQ(vertices[i].r, theme::bg0().red());
+        EXPECT_EQ(vertices[i].g, theme::bg0().green());
+        EXPECT_EQ(vertices[i].b, theme::bg0().blue());
     }
-    EXPECT_FLOAT_EQ(vertices[7].y - vertices[6].y, 1.0f);
-    EXPECT_FLOAT_EQ(vertices[19].y - vertices[18].y, 1.5f);
+    int dots = 0;
+    for (int i = 6; i < grid->vertexCount(); i += 6) {
+        const auto& dot = vertices[i];
+        if (dot.r != 0x75 || dot.g != 0x85 || dot.b != 0x99) continue;
+        EXPECT_EQ(dot.a, 255);
+        EXPECT_FLOAT_EQ(dot.x, dots * 4);
+        EXPECT_FLOAT_EQ(dot.y, std::round(layer.valueMap().y(0)));
+        EXPECT_FLOAT_EQ(vertices[i + 1].y - dot.y, 1);
+        EXPECT_FLOAT_EQ(vertices[i + 2].x - dot.x, 1);
+        ++dots;
+    }
+    EXPECT_EQ(dots, 50);
+    ASSERT_EQ(layer.vertexCount(), 6);
+    const auto* curve = indicatorCurve(root.get())->vertexDataAsColoredPoint2D();
+    EXPECT_EQ(curve[0].r, 0xab);
+    EXPECT_EQ(curve[0].g, 0xb7);
+    EXPECT_EQ(curve[0].b, 0xc7);
+    EXPECT_FLOAT_EQ(curve[1].y, float(layer.valueMap().y(0) + 1.8));
     EXPECT_DOUBLE_EQ(layer.style().fillAlpha, 1.0);
     EXPECT_EQ(layer.gutterValues().min, 0); EXPECT_EQ(layer.gutterValues().max, 0); EXPECT_EQ(layer.gutterValues().last, 0);
 }
@@ -4589,7 +4830,7 @@ TEST(PricePane, PriceLabelsUseTheirOwnHeight) {
     }
 }
 
-TEST(CvdLayer, LastLabelTracksCurveEndpointAndClampsClearOfExtrema) {
+TEST(CvdLayer, LastBadgeTracksCurveEndpointAndNoTickTouchesIt) {
     QTemporaryDir cache;
     QString error;
     HostSettingsGuard hostSettings; // before activate: it records the isolated QSettings state
@@ -4625,19 +4866,18 @@ TEST(CvdLayer, LastLabelTracksCurveEndpointAndClampsClearOfExtrema) {
             frame.context.surfaceBounds.setHeight(height);
             layer.sync(frame); layer.updateNodes(frame, context);
             text.beginFrame(root.get(), nullptr, atlas); layer.submitLabels(frame, context);
-            char formatted[24]; chart::CvdGutterValues::format(value, formatted);
+            char formatted[24];
+            chart::CvdGutterValues::format(value, formatted);
             const auto glyphs = layer.labelGlyphs();
             const size_t count = std::strlen(formatted);
             ASSERT_GE(glyphs.size(), count);
             QRectF last;
             for (const auto& glyph : glyphs.last(count)) last = last.united(glyph.rect);
-            const auto* vertices = static_cast<QSGGeometryNode*>(root->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+            const auto* vertices = indicatorCurve(root.get())->vertexDataAsColoredPoint2D();
             // The final ribbon's second triangle starts at its endpoint (before stroke thickness).
             const double endpoint = vertices[layer.vertexCount() - 3].y;
-            const double separation = height >= 59 ? 19 : 0;
-            const double low = layer.strip().top() + 2 + separation + 8.5;
-            const double high = layer.strip().bottom() - 2 - separation - 8.5;
-            EXPECT_NEAR(last.center().y(), std::clamp(endpoint, low, high), 1e-4);
+            const double low = layer.strip().top() + 2 + 8.5, high = layer.strip().bottom() - 2 - 8.5;
+            EXPECT_NEAR(last.center().y(), std::clamp(endpoint, low, high), .5 + 1e-4) << "snapped to a device pixel";
             for (const auto& glyph : glyphs.first(glyphs.size() - count))
                 EXPECT_FALSE(last.intersects(glyph.rect));
             EXPECT_TRUE(layer.gutter().contains(last));
@@ -4877,7 +5117,7 @@ TEST(PaneFrames, PublishedPanAndGlideColumnsMatchCandlesInBothPanes) {
             EXPECT_EQ(f.context.surfaceBounds.height(), chart::FlowFooterLayout::height);
             EXPECT_DOUBLE_EQ(c.context.raster.colPxF, mapping.raster.colPxF);
             EXPECT_DOUBLE_EQ(f.context.raster.leftF, mapping.raster.leftF);
-            const auto* cv = static_cast<QSGGeometryNode*>(cvdRoot->firstChild())->geometry()->vertexDataAsColoredPoint2D();
+            const auto* cv = indicatorCurve(cvdRoot.get())->vertexDataAsColoredPoint2D();
             const auto* fv = static_cast<QSGGeometryNode*>(footerRoot->firstChild())->geometry()->vertexDataAsColoredPoint2D();
             // Each unconnected CVD segment ends at its bucket centre. Footer pills
             // start with a fan centre, after the background's six vertices.
@@ -4885,7 +5125,7 @@ TEST(PaneFrames, PublishedPanAndGlideColumnsMatchCandlesInBothPanes) {
                 const double time = (i + .5) * dataTf;
                 const double candle = mapping.mapping.timeToScreenX(time);
                 bool curveMatches = false, footerMatches = false;
-                for (int v = 12; v < cvd.vertexCount(); ++v) curveMatches |= std::abs(cv[v].x - candle) < .001;
+                for (int v = 0; v < cvd.vertexCount(); ++v) curveMatches |= std::abs(cv[v].x - candle) < .001;
                 for (int v = 6; v < 6 + footer.columnCount() * 36; v += 36)
                     footerMatches |= std::abs(fv[v].x - candle) < .001;
                 EXPECT_TRUE(curveMatches) << "tf=" << tf << " progress=" << progress << " x=" << candle;
@@ -4934,9 +5174,9 @@ TEST(PaneFrames, ItemsReadAfterSyncAndSurviveRootWindowAndProviderReplacement) {
     provider->source->mapping.raster.leftF = 7.25;
     first.afterSynchronizing();
     ASSERT_EQ(root->firstChild()->type(), QSGNode::OpacityNodeType);
-    auto* geometry = static_cast<QSGGeometryNode*>(root->firstChild()->firstChild())->geometry();
+    auto* geometry = indicatorCurve(root->firstChild());
     const auto* vertices = geometry->vertexDataAsColoredPoint2D();
-    EXPECT_NEAR(vertices[20].x, 42.75, .001); // end of the first 1s segment
+    EXPECT_NEAR(vertices[2].x, 42.75, .001); // end of the first 1s segment
     item.setParentItem(second.contentItem());
     std::unique_ptr<QSGNode> replacement(item.updatePaintNode(nullptr, nullptr));
     root.reset(); // destruction in the old window must not clear the new link

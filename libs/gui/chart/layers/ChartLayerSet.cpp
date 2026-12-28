@@ -26,6 +26,7 @@ void ChartLayers::bindFlowFeeds(ChartViewController& view, const PublishedFrame&
     flowFeed.bind(view, frames, visibility, footprintCells.presentation());
     cvdFeed.bind(view, frames, visibility, look.profiles);
     text.bindCandles(view, candles, visibility);
+    rsiFeed.bind(view, visibility, candles);
 }
 
 void registerChartLayers(LayerRegistry& registry, ChartLayers& owned) {

@@ -252,7 +252,7 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | `candle_body_fraction` / `candleBodyFraction` | 0.85 | YAML default / per-chart setting. Body share of a column, clamped to 0.3..1.0. |
 | `candle_max_body_px` / `candleMaxBodyPx` | 71 | YAML default / per-chart setting. Body width cap in logical pixels, clamped to 5..120. At default settings, snapped columns of 1..14 device px retain their previous rest widths; custom settings also apply there. |
 | `show_volume_bars` / `showVolumeBars` | true | Show volume bars independently of candle visibility. Hiding Volume keeps its placement and sizes. |
-| `volume_placement` / `volumePlacement` | `overlay` | `overlay` draws over price. `pane` puts Volume below price and the optional flow footer, above CVD and the time axis. |
+| `volume_placement` / `volumePlacement` | `overlay` | `overlay` draws over price. `pane` puts Volume below price and the optional flow footer, above CVD, RSI and the time axis. |
 | `volume_pane_px` / `volumePanePx` | 64 | Preferred height of the separate pane, clamped to 24..400 logical pixels. |
 | `volume_band_percent` / `volumeBandPercent` | 22 | Overlay height as a percentage of the price pane, clamped to 10..40. |
 | `volume_up_color` / `volumeUpColor`, `volume_down_color` / `volumeDownColor` | auto | Follow the matching candle colour independently or override it with a quoted `"#RRGGBB"`. |
@@ -277,9 +277,15 @@ Volume bars use the candle body’s C1 x/width rule with premultiplied alpha. By
 
 The **Vol** control at the lower left of the price pane stays available when bars are hidden. Hover or Tab to reveal its gear. Click, Space or Enter opens Chart settings at the Volume group. Escape closes the dialog and returns focus to Vol after keyboard activation. The group edits visibility, placement, band and pane heights, opacity, up and down colours, and independent width and maximum width. If independent sizing is off in the configuration and both stored volume widths equal their configured defaults, enabling independent sizing copies the current candle widths. This also applies if you deliberately saved that exact pair. Otherwise the control restores the saved volume widths, including when independent sizing is on by default. Reset volume appearance restores configured styling and band height while keeping visibility, placement, pane height and candle settings. Chart reset restores the YAML defaults. Named layouts restore Volume placement and size while preserving current visibility.
 
-Drag the divider above Volume or CVD to resize the adjacent panes. The fixed 55 px footer moves with price. Shrinking the chart hides the footer first, then compresses the indicators to leave up to 80 px for price. Enlarging it restores the preferred sizes.
+**Order flow panes.** On a crypto time chart, open the sliders icon → **Order flow**. Turn on **Flow footer**, **CVD** or **RSI 14** independently. Selecting **Colored cells** (72 logical px, the default) or **Adaptive** (55 logical px) also opens the footer. Sentinel saves footer visibility. The choice of footer mode lasts for the chart session. On a 100 ms chart, ten candles share each one-second flow total.
 
-Releasing a moved divider saves the displayed indicator heights together, including any compression. The footer can return on release if the new sizes leave enough room. Canceling the drag or returning the divider to its starting position keeps the previous preferences. Inside the pane, drag to pan time, scroll or pinch to zoom time, or double-click to fit price.
+RSI starts hidden. It uses closed candles with positive volume. A confirmed quiet interval leaves the calculation unchanged. After a missing close, RSI needs 15 traded closes before it can show a value again.
+
+Drag the divider above Volume, CVD or RSI to resize adjacent panes. The footer moves with price. A shorter chart hides the footer first, then compresses the indicators to keep 80 logical px for price where possible. Enlarging the chart restores the preferred sizes.
+
+Releasing a moved divider commits the displayed heights, including any compression. Sentinel saves Volume and CVD heights. RSI visibility and height last for the chart session. The footer can return on release if the new sizes leave enough room. Canceling the drag or returning the divider to its starting position keeps the previous preferences.
+
+Inside a pane, drag to pan time, scroll or pinch to zoom time, or double-click to fit price. Drag the right axis of CVD or RSI to scale just that indicator. Double-click its axis to restore automatic scaling.
 
 Snapped candle bodies use whole device-pixel edges; a moving time axis keeps continuous edges. A minimum 1–2 device-pixel centre span keeps moving and rest widths equal at columns 1–3 px, including with a custom body fraction. Hollow outlines are capped at 3 logical px, while wick width stays at the separate 1..3 device-pixel setting. Footprint spines keep their fixed 6 logical px body.
 

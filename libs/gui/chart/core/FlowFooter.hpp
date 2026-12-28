@@ -17,6 +17,8 @@ struct FlowFooterLayout {
     static constexpr double textPx = ChartTextRule::kDefaultMinPx, padding = ChartTextRule::kDefaultPadPx;
     static constexpr double rowHeight = textPx + 2 * padding;
     static constexpr double height = 3 * rowHeight + 2 * padding;
+    // The cells form adds one row above the table: the cursor's bucket in exact values.
+    static constexpr double readoutHeight = rowHeight, cellsHeight = height + readoutHeight;
     double top = 0, bottom = 0;
     bool fits = false;
     static FlowFooterLayout place(double surfaceTop, double surfaceBottom) {

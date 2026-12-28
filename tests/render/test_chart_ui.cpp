@@ -3885,6 +3885,94 @@ protected:
     }
 };
 
+TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPreferences) {
+    auto *menu = header->controlsMenu();
+    emit menu->aboutToShow();
+    auto *flow = header->chartMenu()->findChild<QMenu *>("chartMenuOrderFlow");
+    ASSERT_TRUE(flow);
+    EXPECT_EQ(menu->actions().count(flow->menuAction()), 1);
+    auto *footer = menuAction(menu, "chartMenuFlowFooter");
+    auto *cvd = menuAction(menu, "chartMenuCvd");
+    auto *rsi = menuAction(menu, "chartMenuRsi");
+    auto *cells = menuAction(menu, "chartMenuFlowCells");
+    auto *adaptive = menuAction(menu, "chartMenuFlowAdaptive");
+    ASSERT_TRUE(footer && cvd && rsi && cells && adaptive);
+    for (auto *entry : {footer, cvd, rsi, cells, adaptive}) EXPECT_TRUE(entry->isCheckable());
+    EXPECT_TRUE(cells->isChecked());
+    for (auto *entry : {footer, cvd, rsi, adaptive}) EXPECT_FALSE(entry->isChecked());
+
+    const auto before = t.settings.allKeys();
+    rsi->trigger();
+    auto *layers = chart->layers();
+    EXPECT_EQ(layers->rsiStripPx(), 120);
+    layers->setRsiStripPx(104);
+    rsi->trigger();
+    EXPECT_EQ(layers->rsiStripPx(), 0);
+    rsi->trigger();
+    EXPECT_EQ(layers->rsiStripPx(), 104);
+    EXPECT_EQ(t.settings.allKeys(), before);
+
+    footer->trigger();
+    cvd->trigger();
+    controls->syncNow();
+    EXPECT_TRUE(t.reload().flowFooter);
+    EXPECT_EQ(t.reload().cvdStripPx, 130);
+    const auto enabled = t.settings.allKeys();
+    adaptive->trigger();
+    EXPECT_EQ(layers->footerMode(), "adaptive");
+    EXPECT_EQ(t.settings.allKeys(), enabled);
+    ASSERT_TRUE(model->apply({{"cvdStripPx", 143}, {"flowFooter", false}}).isEmpty());
+    controls->syncNow();
+    emit menu->aboutToShow();
+    EXPECT_FALSE(footer->isChecked());
+    EXPECT_TRUE(cvd->isChecked());
+    EXPECT_TRUE(adaptive->isChecked());
+    EXPECT_FALSE(cells->isChecked());
+    cvd->trigger();
+    EXPECT_EQ(t.reload().cvdStripPx, 0);
+    cvd->trigger();
+    EXPECT_EQ(t.reload().cvdStripPx, 143);
+    cells->trigger();
+    controls->syncNow();
+    EXPECT_TRUE(t.reload().flowFooter);
+    EXPECT_EQ(layers->footerMode(), "exact");
+
+    // The chart switch can happen with a menu open. A stale item cannot change the saved preference.
+    layers->setCandlesOnly(true);
+    emit menu->aboutToShow();
+    EXPECT_FALSE(flow->menuAction()->isVisible());
+    footer->trigger();
+    EXPECT_TRUE(t.reload().flowFooter);
+    EXPECT_FALSE(layers->flowFooter());
+    EXPECT_EQ(layers->rsiStripPx(), 0);
+    layers->setCandlesOnly(false);
+    header->setSymbolText("TICK:BTC-USD");
+    emit menu->aboutToShow();
+    EXPECT_FALSE(flow->menuAction()->isVisible());
+    header->setSymbolText("BTC-USD");
+    header->setChartAttached(false);
+    emit menu->aboutToShow();
+    EXPECT_FALSE(flow->menuAction()->isVisible());
+    header->setChartAttached(true);
+    controls->setMenuHooks({});
+    emit menu->aboutToShow();
+    flow = header->chartMenu()->findChild<QMenu *>("chartMenuOrderFlow");
+    ASSERT_TRUE(flow);
+    EXPECT_TRUE(flow->menuAction()->isVisible());
+    EXPECT_EQ(menu->actions().count(flow->menuAction()), 1);
+    EXPECT_TRUE(menuAction(menu, "chartMenuFlowFooter")->isChecked());
+    EXPECT_TRUE(menuAction(menu, "chartMenuRsi")->isChecked());
+    EXPECT_EQ(layers->rsiStripPx(), 104);
+    EXPECT_EQ(layers->cvdStripPx(), 143);
+    UnifiedGridRenderer fresh;
+    controls->setRenderer(&fresh);
+    EXPECT_EQ(fresh.layers()->cvdStripPx(), 143);
+    EXPECT_TRUE(fresh.layers()->flowFooter());
+    EXPECT_EQ(fresh.layers()->rsiStripPx(), 0);
+    EXPECT_EQ(fresh.layers()->footerMode(), "exact");
+    controls->setRenderer(nullptr);
+}
+
 TEST_F(ChartControls, TheHeaderPauseCueFollowsDensityAndHeatmapVisibility) {
     // Give the chart a valid time window so the startup timer won't replace the layer's wide view.
     chart->view()->setViewport(1'000'000, 1'010'000, 100, 110);
@@ -6799,7 +6887,14 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
     renderer->layers()->setCvdStripPx(96); renderer->layers()->setFlowFooter(true);
     QCoreApplication::processEvents();
     EXPECT_EQ(cvd->height(), 96);
+    EXPECT_EQ(renderer->layers()->footerMode(), "exact");
+    EXPECT_EQ(footer->height(), chart::FlowFooterLayout::cellsHeight);
+    const auto cellsPrice = renderer->height();
+    renderer->layers()->setFooterMode("adaptive");
     EXPECT_EQ(footer->height(), chart::FlowFooterLayout::height);
+    EXPECT_EQ(renderer->height(), cellsPrice + chart::FlowFooterLayout::readoutHeight);
+    renderer->layers()->setFooterMode("exact");
+    EXPECT_EQ(renderer->height(), cellsPrice);
     EXPECT_EQ(footer->y(), renderer->height() + 1);
     EXPECT_EQ(cvd->y(), footer->y() + footer->height() + 1);
     EXPECT_EQ(time->y(), cvd->y() + cvd->height());
@@ -6830,8 +6925,27 @@ TEST(ChartPaneLayout, ProductionSceneSizesPriceOverlaysAndFitToPricePaneOnly) {
         visibleDividers += divider->isVisible();
     EXPECT_EQ(visibleDividers, 1);
     auto* divider = shell->findChild<QQuickItem*>("flowFooterDivider"); ASSERT_TRUE(divider);
-    EXPECT_EQ(divider->width(), renderer->width()) << "both pane dividers span the price canvas";
+    EXPECT_EQ(divider->width(), footer->width()) << "continue through the right value axis";
+    EXPECT_GT(divider->width(), renderer->width());
+    EXPECT_EQ(divider->height(), 2);
+    EXPECT_EQ(divider->y(), footer->y() - 1);
+    auto* rsi = shell->findChild<QQuickItem*>("rsiPane"); ASSERT_TRUE(rsi);
+    EXPECT_FALSE(rsi->isVisible());
+    renderer->layers()->setRsiStripPx(120);
+    EXPECT_EQ(cvd->y() + cvd->height() + 1, rsi->y());
+    EXPECT_EQ(rsi->y() + rsi->height(), time->y());
+    for (auto [rule, pane] : {std::pair{"cvdDivider", cvd}, {"rsiDivider", rsi}, {"paneTimeDivider", time}}) {
+        auto* line = shell->findChild<QQuickItem*>(rule);
+        ASSERT_TRUE(line && line->isVisible());
+        EXPECT_EQ(line->width(), divider->width());
+        EXPECT_EQ(line->height(), 2);
+        EXPECT_EQ(line->y(), pane->y() - (pane == time ? 0 : 1));
+        EXPECT_EQ(line->property("color").value<QColor>(), QColor("#647180"));
+    }
+    renderer->layers()->setRsiStripPx(0);
     renderer->layers()->setCvdStripPx(0); renderer->layers()->setFlowFooter(false);
+    for (const auto* name : {"flowFooterDivider", "cvdDivider", "rsiDivider", "paneTimeDivider"})
+        EXPECT_FALSE(shell->findChild<QQuickItem*>(name)->isVisible());
     EXPECT_EQ(cvd->height(), 0);
     EXPECT_EQ(footer->height(), 0);
     EXPECT_EQ(renderer->height(), time->y());
@@ -6864,6 +6978,7 @@ TEST(ChartPaneLayout, VolumePlacementSharesPriceWidthAndRestoresAfterCompression
     TempStore t;
     HeatmapSettingsModel model(t.store, "main", t.config);
     HeatmapChartControls controls(&model); controls.setRenderer(renderer);
+    renderer->layers()->setFooterMode("adaptive"); // 55 px footer, 298 px minimum stack
     ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}}).isEmpty());
     EXPECT_FALSE(volume->isVisible());
     EXPECT_TRUE(overlay->isVisible());
@@ -6933,6 +7048,7 @@ struct PaneDragScene {
         lower = root->findChild<QQuickItem *>("cvdResizeHandle");
         ASSERT_TRUE(renderer && footer && volume && cvd && time && upper && lower);
         controls.setRenderer(renderer);
+        renderer->layers()->setFooterMode("adaptive"); // drag cases exercise the 55 px layout
         ASSERT_TRUE(model.apply({{"flowFooter", true}, {"cvdStripPx", 96}, {"volumePlacement", placement}}).isEmpty());
         renderer->view()->setTimeframe(60000);
         renderer->view()->setViewport(1'000'000'000, 1'006'000'000, 100, 200);

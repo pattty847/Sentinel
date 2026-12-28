@@ -8,6 +8,7 @@
 #include "themes/FontManager.hpp"
 #include <QApplication>
 #include <QDir>
+#include <QList>
 #include <QQmlContext>
 #include <QQmlProperty>
 #include <QQuickItem>
@@ -26,13 +27,13 @@ void captureWarning(QtMsgType type, const QMessageLogContext&, const QString& me
     if (type == QtWarningMsg && capturedWarnings) capturedWarnings->append(message);
 }
 
-void expectTooltipColours(QObject* root, int expectedTips, int expectedLabels) {
+void expectTooltipColours(QObject* root, int expectedTips, int expectedLabels, const QStringList& gutters = {}) {
     ASSERT_NE(root, nullptr);
-    int tips = 0;
+    QList<QQuickItem*> pointers;
     int labels = 0;
     for (auto* object : root->findChildren<QObject*>()) {
         if (object->metaObject()->indexOfProperty("pointerItem") < 0) continue;
-        ++tips;
+        pointers.append(object->property("pointerItem").value<QQuickItem*>());
         auto* background = object->property("background").value<QObject*>();
         ASSERT_NE(background, nullptr);
         EXPECT_EQ(background->property("color").value<QColor>(), theme::bg2());
@@ -45,8 +46,13 @@ void expectTooltipColours(QObject* root, int expectedTips, int expectedLabels) {
             EXPECT_EQ(content->property("color").value<QColor>(), theme::text2());
         }
     }
-    EXPECT_EQ(tips, expectedTips);
+    EXPECT_EQ(pointers.size(), expectedTips);
     EXPECT_EQ(labels, expectedLabels);
+    for (const auto& name : gutters) {
+        const auto items = root->findChildren<QQuickItem*>(name);
+        ASSERT_EQ(items.size(), 1) << name.toStdString();
+        EXPECT_EQ(pointers.count(items.first()), 1) << name.toStdString();
+    }
 }
 
 // Each CTest invocation runs one case in a fresh process: registration and QML's
@@ -80,7 +86,8 @@ TEST_P(ChartQmlStartup, TooltipsHaveThemeColoursBeforeTheFirstFrame) {
         scene.setHeaderModel(chart->header());
         scene.loadQmlSource();
         ASSERT_TRUE(scene.isValid());
-        expectTooltipColours(view->rootObject(), 6, 6);
+        // The six chart tips and one themed label for each indicator gutter.
+        expectTooltipColours(view->rootObject(), 8, 8, {"cvdValueGutter", "rsiValueGutter"});
     }
 
     // No show(), render loop or event-loop delay: check initial binding evaluation.

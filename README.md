@@ -73,8 +73,11 @@ build, and its controls have changed since.
 - **Overlays**: trade bubbles, Footprint, TPO and Volume Profile, switched from the chart toolbar.
 - **Chart Settings**: a resizable, tabbed dialog with scrollable controls and help popovers, including
   UTC/Local time labels. Candles and sessions keep their UTC boundaries.
-- **Order-flow tools**: chart-edge book ladder and wall radar, cumulative volume delta (CVD),
-  a per-bar flow footer, and Lock to mid.
+- On a crypto time chart, open the **sliders icon → Order flow** to toggle **Flow footer**,
+  **CVD** or **RSI 14**. The footer starts in **Colored cells**. Hover for exact values,
+  or choose **Adaptive** for a shorter table. On a 100 ms chart each flow total spans one second.
+  Drag an indicator’s right axis to scale it and double-click to reset.
+- The chart also offers an order book ladder, wall radar and Lock to mid.
 - **Text** is drawn from an MSDF glyph atlas on the GPU; there is no per-cell QML.
 - Backends: Metal on macOS; Direct3D 12 or Vulkan on Windows (Direct3D 11 is refused, see
   [docs/WINDOWS_GPU_TESTS.md](docs/WINDOWS_GPU_TESTS.md)).

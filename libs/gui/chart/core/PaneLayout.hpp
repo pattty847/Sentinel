@@ -32,11 +32,12 @@ struct DividerHit {
 // Only the flexible pane consumes spare space. Stored heights survive a small host.
 class PaneLayout {
 public:
-    static constexpr uint64_t kPrice = 1, kCvd = 2, kFooter = 3, kVolume = 4;
+    static constexpr uint64_t kPrice = 1, kCvd = 2, kFooter = 3, kVolume = 4, kRsi = 5;
     static constexpr double kPriceMinimum = 80;
     static constexpr double kFooterHeight = 55;
     static constexpr double kIndicatorMaximum = 400;
-    static_assert(kFooterHeight == FlowFooterLayout::height);
+    static constexpr double kFooterCellsHeight = 72;
+    static_assert(kFooterHeight == FlowFooterLayout::height && kFooterCellsHeight == FlowFooterLayout::cellsHeight);
     explicit PaneLayout(double divider = 1) : divider_(divider) {}
     const auto& panes() const { return panes_; }
     double divider() const { return divider_; }
@@ -47,19 +48,21 @@ public:
     }
     // Derive the displayed composition from preferred heights on each host resize.
     // Price gets first claim. Remove the footer before compressing indicators.
-    static PaneLayout flowLayout(double height, double cvd, bool footer, double volume) {
+    static PaneLayout flowLayout(double height, double cvd, bool footer, double volume, double rsi = 0,
+                                 double footerHeight = kFooterHeight) {
         const double priceMin = std::min(kPriceMinimum, std::max(0.0, height));
         cvd = std::isfinite(cvd) ? std::max(0.0, cvd) : 0.0;
         volume = std::isfinite(volume) ? std::max(0.0, volume) : 0.0;
-        const double dividers = (cvd > 0) + (volume > 0);
-        footer = footer && height >= priceMin + (cvd + dividers) + volume + kFooterHeight + 1;
-        const double space = std::max(0.0, height - priceMin - (footer ? kFooterHeight + 1 : 0) - dividers);
+        rsi = std::isfinite(rsi) ? std::max(0.0, rsi) : 0.0;
+        const double dividers = (cvd > 0) + (volume > 0) + (rsi > 0);
+        footer = footer && height >= priceMin + (cvd + dividers) + volume + footerHeight + 1 + rsi;
+        const double space = std::max(0.0, height - priceMin - (footer ? footerHeight + 1 : 0) - dividers);
         PaneLayout layout;
         std::vector<PaneSpec> panes{{kPrice, 0, priceMin, true, true}};
-        if (footer) panes.push_back({kFooter, kFooterHeight, kFooterHeight, false, false});
+        if (footer) panes.push_back({kFooter, footerHeight, footerHeight, false, false});
         // Below the combined minimum, share even the last few pixels. With a
         // single indicator, clamp it directly to preserve fractional heights.
-        const double minima = std::min(volume, 24.) + std::min(cvd, 24.);
+        const double minima = std::min(volume, 24.) + std::min(cvd, 24.) + std::min(rsi, 24.);
         auto indicator = [&](uint64_t id, double preferred) {
             if (preferred <= 0 || space <= 0) return;
             double minimum = std::min(preferred, 24.);
@@ -69,11 +72,12 @@ public:
         };
         indicator(kVolume, volume);
         indicator(kCvd, cvd);
+        indicator(kRsi, rsi);
         layout.setPanes(std::move(panes));
         return layout;
     }
-    static std::vector<PaneExtent> flowPanes(double height, double cvd, bool footer, double volume = 0) {
-        return flowLayout(height, cvd, footer, volume).layout(height);
+    static std::vector<PaneExtent> flowPanes(double height, double cvd, bool footer, double volume = 0, double rsi = 0) {
+        return flowLayout(height, cvd, footer, volume, rsi).layout(height);
     }
     std::vector<PaneExtent> layout(double height) const {
         std::vector<PaneExtent> out;
@@ -115,14 +119,15 @@ public:
         next.insert(next.begin() + index, pane);
         return setPanes(std::move(next));
     }
-    // The Volume rule is in the gap. CVD paints the first row of its pane.
+    // Handles keep their original centre: the gap above Volume or the first
+    // row of CVD/RSI, regardless of the visible rule thickness.
     // Give each three extra pixels per side, sharing a tiny pane at the
     // midpoint between rules. The time axis and other panes are off limits.
     DividerHit dividerHit(size_t index, const std::vector<PaneExtent>& extents) const {
         if (!resizeAbove(index) || extents.size() != panes_.size() || divider_ == 0) return {};
         const auto line = [&](size_t i) {
             const auto& below = extents[i + 1];
-            return below.id == kCvd ? below.top : below.top - divider_;
+            return below.id == kCvd || below.id == kRsi ? below.top : below.top - divider_;
         };
         const auto middle = [&](size_t i) {
             const auto& shared = extents[i + 1];
@@ -188,7 +193,7 @@ public:
     }
 private:
     static double growthLimit(const PaneSpec& pane, const PaneExtent& extent) {
-        if (pane.flexible || (pane.id != kVolume && pane.id != kCvd)) return std::numeric_limits<double>::infinity();
+        if (pane.flexible || (pane.id != kVolume && pane.id != kCvd && pane.id != kRsi)) return std::numeric_limits<double>::infinity();
         return std::max(0., kIndicatorMaximum - extent.height);
     }
     std::optional<size_t> resizeAbove(size_t index) const {
@@ -227,18 +232,20 @@ struct PaneResize {
         movement += applied;
         return applied != 0;
     }
-    struct Heights { int volume = 0, cvd = 0; };
+    struct Heights { int volume = 0, cvd = 0, rsi = 0; };
     Heights result(const PaneLayout& layout) const {
         if (std::abs(movement) < .5) return {};
-        double volume = 0, cvd = 0;
+        double volume = 0, cvd = 0, rsi = 0;
         for (const auto& pane : layout.panes()) {
             if (pane.id == PaneLayout::kVolume) volume = pane.height;
             if (pane.id == PaneLayout::kCvd) cvd = pane.height;
+            if (pane.id == PaneLayout::kRsi) rsi = pane.height;
         }
-        // Round the combined height once. Two fractional panes must not
+        // Round the combined height once. Fractional panes must not
         // take an extra pixel from the price pane when the mouse is released.
         const int rounded = int(std::round(volume));
-        return {rounded, int(std::round(volume + cvd)) - rounded};
+        const int both = int(std::round(volume + cvd));
+        return {rounded, both - rounded, int(std::round(volume + cvd + rsi)) - both};
     }
 };
 } // namespace chart

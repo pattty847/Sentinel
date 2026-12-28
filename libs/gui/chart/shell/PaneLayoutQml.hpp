@@ -18,7 +18,11 @@ class PaneLayoutQml : public QObject {
     Q_PROPERTY(double volumeTop READ volumeTop NOTIFY changed)
     Q_PROPERTY(double actualVolumeHeight READ actualVolumeHeight NOTIFY changed)
     Q_PROPERTY(double cvdHeight READ cvdHeight WRITE setCvdHeight NOTIFY changed)
+    Q_PROPERTY(double rsiHeight READ rsiHeight WRITE setRsiHeight NOTIFY changed)
+    Q_PROPERTY(double rsiTop READ rsiTop NOTIFY changed)
+    Q_PROPERTY(double actualRsiHeight READ actualRsiHeight NOTIFY changed)
     Q_PROPERTY(bool footerEnabled READ footerEnabled WRITE setFooterEnabled NOTIFY changed)
+    Q_PROPERTY(bool footerCells READ footerCells WRITE setFooterCells NOTIFY changed)
     Q_PROPERTY(double priceHeight READ priceHeight NOTIFY changed)
     Q_PROPERTY(double cvdTop READ cvdTop NOTIFY changed)
     Q_PROPERTY(double actualCvdHeight READ actualCvdHeight NOTIFY changed)
@@ -26,6 +30,7 @@ class PaneLayoutQml : public QObject {
     Q_PROPERTY(double footerHeight READ footerHeight NOTIFY changed)
     Q_PROPERTY(QRectF volumeHandle READ volumeHandle NOTIFY changed)
     Q_PROPERTY(QRectF cvdHandle READ cvdHandle NOTIFY changed)
+    Q_PROPERTY(QRectF rsiHandle READ rsiHandle NOTIFY changed)
 public:
     explicit PaneLayoutQml(QObject* parent = nullptr) : QObject(parent) { rebuild(); }
     double availableWidth() const { return width_; }
@@ -34,7 +39,11 @@ public:
     double volumeTop() const { return extent(PaneLayout::kVolume).top; }
     double actualVolumeHeight() const { return extent(PaneLayout::kVolume).height; }
     double cvdHeight() const { return cvd_; }
+    double rsiHeight() const { return rsi_; }
+    double rsiTop() const { return extent(PaneLayout::kRsi).top; }
+    double actualRsiHeight() const { return extent(PaneLayout::kRsi).height; }
     bool footerEnabled() const { return footer_; }
+    bool footerCells() const { return cells_; }
     double priceHeight() const { return extent(PaneLayout::kPrice).height; }
     double cvdTop() const { return extent(PaneLayout::kCvd).top; }
     double actualCvdHeight() const { return extent(PaneLayout::kCvd).height; }
@@ -42,11 +51,14 @@ public:
     double footerHeight() const { return extent(PaneLayout::kFooter).height; }
     QRectF volumeHandle() const { return handle(PaneLayout::kVolume); }
     QRectF cvdHandle() const { return handle(PaneLayout::kCvd); }
+    QRectF rsiHandle() const { return handle(PaneLayout::kRsi); }
     void setAvailableWidth(double value) { assign(width_, value); }
     void setAvailableHeight(double value) { assign(height_, value); }
     void setVolumeHeight(double value) { assign(volume_, value); }
     void setCvdHeight(double value) { assign(cvd_, value); }
+    void setRsiHeight(double value) { assign(rsi_, value); }
     void setFooterEnabled(bool value) { if (footer_ != value) { footer_ = value; rebuild(); } }
+    void setFooterCells(bool value) { if (cells_ != value) { cells_ = value; rebuild(); } }
     Q_INVOKABLE bool beginResize(double y, QObject* window) {
         const auto index = layout_.dividerAt(y, height_);
         if (drag_ || !index || !width_ || !window) return false;
@@ -67,11 +79,12 @@ public:
         finishGrab();
         const int volume = sizes.volume == volume_ ? 0 : sizes.volume;
         const int cvd = sizes.cvd == cvd_ ? 0 : sizes.cvd;
-        if (volume || cvd) {
-            // The model applies both preferences together. Wait for both
+        const int rsi = sizes.rsi == rsi_ ? 0 : sizes.rsi;
+        if (volume || cvd || rsi) {
+            // The model applies the preferences together. Wait for all
             // bindings before laying out the price pane and footer again.
             committing_ = true;
-            emit resizeCommitted(volume, cvd);
+            emit resizeCommitted(volume, cvd, rsi);
             committing_ = false;
         }
         rebuild();
@@ -79,7 +92,7 @@ public:
     Q_INVOKABLE void cancelResize() { if (drag_) rebuild(); }
 signals:
     void changed();
-    void resizeCommitted(int volumePx, int cvdPx);
+    void resizeCommitted(int volumePx, int cvdPx, int rsiPx);
 private:
     bool eventFilter(QObject*, QEvent* event) override {
         switch (event->type()) {
@@ -123,7 +136,8 @@ private:
     void rebuild() {
         if (committing_) return;
         finishGrab();
-        layout_ = PaneLayout::flowLayout(height_, cvd_, footer_, volume_);
+        layout_ = PaneLayout::flowLayout(height_, cvd_, footer_, volume_, rsi_,
+                                          cells_ ? PaneLayout::kFooterCellsHeight : PaneLayout::kFooterHeight);
         publish();
     }
     void publish() {
@@ -134,7 +148,7 @@ private:
     QPointer<QObject> window_;
     std::optional<PaneResize> drag_;
     std::vector<PaneExtent> extents_;
-    double width_ = 0, height_ = 0, cvd_ = 0, volume_ = 0;
-    bool footer_ = false, committing_ = false;
+    double width_ = 0, height_ = 0, cvd_ = 0, volume_ = 0, rsi_ = 0;
+    bool footer_ = false, cells_ = false, committing_ = false;
 };
 } // namespace chart

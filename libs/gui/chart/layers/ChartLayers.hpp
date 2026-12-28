@@ -11,6 +11,7 @@
 #include "chart/layers/CrosshairLayer.hpp"
 #include "chart/feeds/BookLadderFeed.hpp"
 #include "chart/feeds/ProfileFeed.hpp"
+#include "chart/feeds/RsiPaneFeed.hpp"
 #include "chart/layers/ChartLayerSet.hpp"
 class QQuickItem;
 namespace heatmap { struct HeatmapChartSettings; }
@@ -32,6 +33,13 @@ struct ChartLayers {
     ProfileLayer profiles{&heatmap};
     ProfileFeed profileFeed;
     CvdFeed cvdFeed{panes->cvd->mailbox(), panes->cvd->presentation()};
+    RsiPaneFeed rsiFeed{*panes->rsi};
+    // The chart's candle buffer was set or replaced; one of its series changed.
+    void refreshCandles() { text.refreshCandles(); rsiFeed.refresh(); }
+    void candlesDirty(const QString& symbol, int64_t timeframeMs, qint64 start, qint64 end) {
+        text.candlesDirty(symbol, timeframeMs, start, end);
+        rsiFeed.candlesDirty(symbol, timeframeMs, start);
+    }
     // Every replica update: the global top and ladder, and the heatmap's now column (true: it changed).
     bool publishBook(const LiveOrderBook& book) {
         ladderFeed.publish(book);

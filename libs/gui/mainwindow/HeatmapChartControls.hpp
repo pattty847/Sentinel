@@ -114,6 +114,8 @@ private:
     void requestWallRadar(bool on);
     void requestWallMultiple(double multiple);
     void buildChartMenu();
+    void addOrderFlowMenu();
+    bool orderFlowAvailable() const;
 
     heatmap::HeatmapSettingsModel *m_model = nullptr;
     QPointer<UnifiedGridRenderer> m_renderer;

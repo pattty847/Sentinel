@@ -1,6 +1,7 @@
 #pragma once
 #include "chart/core/CvdSeries.hpp"
 #include "chart/core/FlowFooter.hpp"
+#include "chart/core/FlowFooterCells.hpp"
 #include "chart/feeds/FeedTiming.hpp"
 #include "chart/feeds/FlowBufferAccess.hpp"
 #include "models/SessionCalendar.hpp"
@@ -18,6 +19,7 @@ enum class CvdFillAnchor { Auto, Zero, Edge, None };
 struct CvdPresentation {
     int stripPx = 0;
     bool flowFooter = false;
+    FooterMode footerMode = FooterMode::Adaptive;
     CvdReset reset = CvdReset::Day;
     bool area = false;
     CvdFillAnchor fillAnchor = CvdFillAnchor::Auto;
