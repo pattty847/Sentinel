@@ -22,13 +22,28 @@ The GUI starts `scripts/.venv/bin/python stocks/equity_feed.py TICKER CACHE_DIR`
 from this directory. For a worktree without the sibling Edgar project,
 `uv sync --frozen --no-install-package copetech-edgar` installs the feed dependencies.
 
-The adapter fills its own Yahoo cache on demand. The 4h view uses 60 days of
-native 15m history with extended hours. Daily and longer views use regular
-split-adjusted daily bars. The first request covers available history from
+Choose 15m, 4h, 1D, 1W or 1M. The adapter fills its own Yahoo cache on demand
+and draws from two stored sources. The 15m and 4h views share 60 days of native
+15m history with extended hours. Daily and longer views share regular
+split-adjusted daily bars. The first daily request covers available history from
 January 1970, the chart's earliest supported exchange month. Older ten-year
-caches display during the upgrade. Recent caches refresh with a month of overlap.
-The active ticker's daily rows supply weekly and monthly bars locally. Panning
-does not request history. Gaps can reflect unavailable provider coverage.
+caches display during the upgrade. Panning does not request history. Gaps can
+reflect unavailable provider coverage.
+
+The stored candles draw first, with the time Yahoo was last checked. A switch or
+a new visit asks Yahoo again only if something new can be due:
+
+- 15m and 4h: a new quarter hour has started since the last check.
+- 1D, 1W and 1M: 15 minutes have passed, or a regular close or the end of
+  postmarket has.
+
+Selecting the same ticker again always asks. A later 15m request starts at the
+exchange day of the last stored bar, so that day's corrections arrive with the
+missing time. New values win by timestamp. The newest 60 session days stay. A
+cache older than 59 days, or a reply that does not reach the stored bars, needs
+the whole window again. A reply that ends before the last stored bar counts as a
+failure. A new split, or prices that no longer overlap the stored ones, discards
+the stored rows and rebuilds them. A daily refresh overlaps by a month.
 
 Four-hour candles count from the start of the day's announced trading hours,
 including premarket and postmarket. On a normal day they start at 04:00, 08:00,
@@ -47,12 +62,20 @@ missing completed slots. Failures back off for 5 seconds, 30 seconds, 5 minutes,
 15 minutes and an hour. After that the feed waits for a quote at least an hour
 later, a reconnect or explicit reselection.
 
+During regular hours Yahoo can be late with the open 15m bar. The status then reads
+`Waiting for Yahoo’s 09:30 ET candle. Check again in a bit.` with the last quote.
+The feed asks once more a minute later, then returns to its normal schedule. The
+quote never becomes a candle. A quiet premarket or postmarket slot is not late.
+
 An optional local loading image goes in `Sentinel/avatars/casting.png` under
 Qt's generic data directory (`~/Library/Application Support` on macOS).
 Without the image the chart shows loading text.
 
 Each stdin line contains the generation and interval in milliseconds separated by a
-space. Each stdout line is JSON with that generation and either `bars` or `status`.
+space. The GUI sends the latest pending selection. Repeating an interval on the
+next generation retries it. A jump in generations can mean a quick switch away
+and back, so the child republishes the page and keeps its refresh schedule.
+Each stdout line is JSON with that generation and either `bars` or `status`.
 Rows contain UTC start ms, exclusive UTC end ms, open, high, low, close and volume.
 Run `cd stocks && ../.venv/bin/python -m unittest test_equity_feed` for offline checks.
 

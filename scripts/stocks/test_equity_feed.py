@@ -1,9 +1,18 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
+import io
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from datetime import datetime
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+import equity_feed
 import market.history as feed
 
 ET = ZoneInfo("America/New_York")
@@ -344,7 +353,7 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
                 sys.executable, "-B", "-c", program, tmp, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, cwd=Path(__file__).parent)
             try:
-                for generation, ms in enumerate((feed.DAY, feed.FOUR, 30 * feed.DAY), 1):
+                for generation, ms in enumerate((feed.DAY, feed.FOUR, feed.FIFTEEN, 30 * feed.DAY), 1):
                     proc.stdin.write(f"{generation} {ms}\n".encode())
                     await proc.stdin.drain()
                     line = await asyncio.wait_for(proc.stdout.readline(), 10)
@@ -572,6 +581,497 @@ app.asyncio.run(app.run("SPY", app.Path(app.sys.argv[1])))
         await live.close()
         self.assertTrue(closed.is_set())
         self.assertEqual(len(sends), 1)
+
+
+class Yahoo:
+    """Synthetic wire for four sessions, the last an early close. A bar's prices come from its time."""
+    DAYS = {"2026-12-21": "16:00", "2026-12-22": "16:00", "2026-12-23": "16:00", "2026-12-24": "13:00"}
+
+    def __init__(self, day, clock):
+        self.now = stamp(day, clock)
+        self.calls = []
+        self.closes, self.splits = {}, {}
+        self.scale = 1
+        self.keep = lambda t: True
+        self.current = None  # Overrides the day that currentTradingPeriod announces.
+        self.during = lambda: None
+        self.fail = False
+
+    def hours(self, day):
+        close = self.DAYS[day]
+        end = "17:00" if close == "13:00" else "20:00"
+        return [(kind, stamp(day, a), stamp(day, b)) for kind, a, b in
+                (("pre", "04:00", "09:30"), ("regular", "09:30", close), ("post", close, end))]
+
+    def row(self, t):
+        base = (100 + t // 900 % 50) * self.scale
+        return [base, base + 2, base - 2, self.closes.get(t, base + 1), 10]
+
+    def __call__(self, request, timeout):
+        query = {k: v[0] for k, v in parse_qs(urlsplit(request.full_url).query).items()}
+        self.calls.append(query)
+        sent = self.now
+        self.during()
+        if self.fail:
+            raise TimeoutError
+        start = int(query.get("period1", 0))
+        today = datetime.fromtimestamp(sent, ET).date().isoformat()
+        days = [day for day in self.DAYS if day <= today and self.hours(day)[-1][2] > start]
+        if query["interval"] == "15m":
+            times = [t for day in days for _, a, b in self.hours(day) for t in range(a, b, 900)]
+        else:
+            times = [self.hours(day)[1][1] for day in days]
+        times = [t for t in times if start <= t <= sent and self.keep(t)]
+        fields = dict(zip(("open", "high", "low", "close", "volume"), zip(*map(self.row, times)))) or dict.fromkeys(
+            ("open", "high", "low", "close", "volume"), [])
+        meta = {"symbol": "IBM", "dataGranularity": query["interval"], "exchangeTimezoneName": ET.key,
+                "currentTradingPeriod": {kind: {"start": a, "end": b}
+                                         for kind, a, b in self.hours(self.current or today)}}
+        if query["interval"] == "15m":
+            meta["tradingPeriods"] = {kind: [[{"start": a, "end": b}] for day in days
+                                             for k, a, b in self.hours(day) if k == kind]
+                                      for kind in ("pre", "regular", "post")}
+        data = {"meta": meta, "timestamp": times, "indicators": {"quote": [fields]}}
+        if self.splits:
+            data["events"] = {"splits": {k: v for k, v in self.splits.items() if v["date"] >= start}}
+        return io.BytesIO(json.dumps({"chart": {"result": [data]}}).encode())
+
+
+class Visit:
+    """One child process's chart. Leaving ends it. The stored files stay."""
+
+    def __init__(self, test):
+        self.test, self.yahoo, self.output = test, test.yahoo, []
+        self.chart = equity_feed.Chart(test.root, "IBM", lambda gen, **message: self.output.append((gen, message)))
+
+    async def __aenter__(self):
+        self.task = asyncio.create_task(self.chart.history_loop())
+        return self
+
+    async def __aexit__(self, *error):
+        self.task.cancel()
+        with self.test.assertRaises(asyncio.CancelledError):
+            await self.task
+
+    async def settle(self):
+        """The test's single worker thread runs in order, so an empty job follows any pending request."""
+        quiet = 0
+        while quiet < 3:
+            before = len(self.output), len(self.yahoo.calls)
+            await asyncio.to_thread(int)
+            for _ in range(20):
+                await asyncio.sleep(0)
+            quiet = quiet + 1 if before == (len(self.output), len(self.yahoo.calls)) else 0
+
+    async def until(self, done):
+        async with asyncio.timeout(10):
+            while not done():
+                await asyncio.sleep(.002)
+
+    async def requests(self, action):
+        before = len(self.yahoo.calls)
+        await action
+        await self.settle()
+        return len(self.yahoo.calls) - before
+
+    async def _select(self, ms):
+        self.chart.select(self.chart.generation + 1, ms)
+
+    async def select(self, *intervals):
+        """HTTP requests for each selection in turn."""
+        return [await self.requests(self._select(ms)) for ms in intervals]
+
+    async def wait(self, seconds):
+        async def advance():
+            self.yahoo.now += seconds
+            self.chart.changed.set()  # Deadlines are real timers. Wake the loop at the new time.
+        return await self.requests(advance())
+
+    async def quote(self, price=123.45, ago=0):
+        return await self.requests(self.chart.event({"quote": {"price": price, "quoteTime": self.yahoo.now - ago}}))
+
+    @property
+    def bars(self):
+        """What the GUI shows: it drops replies for any older generation."""
+        return next((m["bars"] for gen, m in reversed(self.output) if gen == self.chart.generation and "bars" in m), None)
+
+    @property
+    def status(self):
+        return next(m["status"] for gen, m in reversed(self.output) if gen == self.chart.generation and "status" in m)
+
+
+class StoredSources(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(1))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.yahoo = Yahoo("2026-12-23", "11:07")
+        self.enterContext(patch.object(feed, "urlopen", lambda *args, **kw: self.yahoo(*args, **kw)))
+        self.enterContext(patch.object(feed.time, "time", lambda: self.yahoo.now))
+        self.enterContext(redirect_stderr(io.StringIO()))
+
+    def stored(self, intraday=True):
+        return feed.cached(self.root, "IBM", intraday)
+
+    def cold(self):
+        """What a first visit would store now."""
+        with tempfile.TemporaryDirectory() as empty:
+            calls = len(self.yahoo.calls)
+            page = feed.refresh(Path(empty), "IBM", True)
+            del self.yahoo.calls[calls:]
+            return page
+
+    async def test_coalesced_switch_back_publishes_for_the_new_generation_without_a_retry(self):
+        async with Visit(self) as visit:
+            for ms in (feed.FIFTEEN, feed.DAY):
+                self.assertEqual(await visit.select(ms), [1])
+                bars = visit.bars
+                requests = len(self.yahoo.calls)
+                # The GUI has already switched away and back. Only its last
+                # pending selection reached the child, so one id was skipped.
+                visit.chart.select(visit.chart.generation + 2, ms)
+                await visit.settle()
+                self.assertEqual(visit.bars, bars)
+                self.assertEqual(len(self.yahoo.calls), requests)
+                self.assertEqual(await visit.select(ms), [1])  # explicit retry
+
+    async def test_switches_and_a_quick_return_reuse_both_sources(self):
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            native = visit.bars
+            self.assertEqual(native, [[t * 1000, (t + 900) * 1000, *self.yahoo.row(t)]
+                                      for t, *_ in self.stored()["rows"]])
+            self.assertEqual(await visit.select(feed.FOUR, feed.FIFTEEN), [0, 0])
+            self.assertEqual(visit.bars, native)
+            self.assertEqual(await visit.select(feed.DAY, 7 * feed.DAY, 30 * feed.DAY), [1, 0, 0])
+            self.assertEqual(await visit.select(feed.FOUR, feed.DAY, feed.FIFTEEN), [0, 0, 0])
+        self.yahoo.now += 15
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FOUR, feed.DAY, feed.FIFTEEN, feed.DAY * 7), [0, 0, 0, 0])
+            self.assertIn("checked 2026-12-23 16:07 UTC", visit.status)
+            self.assertNotIn("Cached", visit.status)
+            # Selecting the same view again is a retry, however recent the page is.
+            self.assertEqual(await visit.select(feed.DAY * 7), [1])
+        self.assertEqual([call.get("range") for call in self.yahoo.calls], ["60d", None, "1mo"])
+
+    async def test_quarter_hour_brings_the_correction_and_the_next_bar(self):
+        self.yahoo.now = stamp("2026-12-23", "11:59") + 56
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+        before = self.stored()
+        last = before["rows"][-1]
+        self.assertEqual(last[0], stamp("2026-12-23", "11:45"))
+        self.yahoo.closes[last[0]] = last[5] - 2.5
+        self.yahoo.now += 10
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN, feed.FOUR), [1, 0])
+            self.assertEqual([bar[5] for bar in visit.bars[-2:]], [last[5] - 2.5, self.yahoo.row(last[0] + 900)[3]])
+            # The open bar's own end is the next request.
+            self.assertEqual(await visit.wait(14 * 60), 0)
+            self.assertEqual(await visit.wait(60), 1)
+        self.assertEqual(self.yahoo.calls[1]["period1"], str(stamp("2026-12-23", "00:00")))
+        self.assertNotIn("range", self.yahoo.calls[1])
+        after = self.stored()
+        self.assertEqual(after["rows"][:len(before["rows"]) - 1], before["rows"][:-1])
+        self.assertEqual(after["rows"], self.cold()["rows"])
+
+    async def test_partial_refresh_on_a_later_day_matches_a_first_visit(self):
+        async with Visit(self) as visit:
+            await visit.select(feed.FOUR)
+            first = visit.bars[0]
+        for clock in ("09:46", "12:20", "16:50"):
+            self.yahoo.now = stamp("2026-12-24", clock)
+            async with Visit(self) as visit:
+                self.assertEqual(await visit.select(feed.FOUR), [1])
+                self.assertEqual(visit.bars[0], first)
+                self.assertEqual([datetime.fromtimestamp(bar[0] // 1000, ET).hour for bar in visit.bars[:9]],
+                                 [4, 8, 12, 16, 4, 8, 12, 16, 4])
+                cold = self.cold()
+                self.assertEqual(visit.bars, feed.roll(cold, feed.FOUR))
+                stored = self.stored()
+                self.assertEqual([stored[k] for k in ("rows", "missing", "holes")],
+                                 [cold[k] for k in ("rows", "missing", "holes")])
+                self.assertEqual({d: sorted(p) for d, p in stored["periods"].items()},
+                                 {d: sorted(p) for d, p in cold["periods"].items()})
+        self.assertEqual([call.get("range") for call in self.yahoo.calls], ["60d", None, None, None])
+
+    def test_window_keeps_the_newest_session_days(self):
+        with patch.object(feed, "SESSION_DAYS", 2):
+            feed.refresh(self.root, "IBM", True)
+            self.yahoo.now = stamp("2026-12-24", "09:46")
+            page = feed.refresh(self.root, "IBM", True)
+        self.assertEqual(sorted(page["periods"]), ["2026-12-23", "2026-12-24"])
+        self.assertEqual(page["rows"][0][0], stamp("2026-12-23", "04:00"))
+        # Yahoo refuses a start older than 60 days, so an old cache needs the whole window.
+        self.yahoo.now += feed.REACH
+        with patch.dict(Yahoo.DAYS, {datetime.fromtimestamp(self.yahoo.now, ET).date().isoformat(): "16:00"}):
+            feed.refresh(self.root, "IBM", True)
+        self.assertEqual(self.yahoo.calls[-1]["range"], "60d")
+
+    def test_incomplete_reply_never_joins_or_counts_as_checked(self):
+        before = feed.refresh(self.root, "IBM", True)
+        last = before["rows"][-1][0]
+        self.yahoo.now = stamp("2026-12-24", "09:46")
+        for keep in (lambda t: False, lambda t: t < last, lambda t: t > last):
+            self.yahoo.keep = keep
+            with self.assertRaises(ValueError):
+                feed.refresh(self.root, "IBM", True)
+            self.assertEqual(self.stored(), before)
+        # A partial reply that misses the stored bars falls back to the whole window once.
+        self.assertEqual([call.get("range") for call in self.yahoo.calls], ["60d", None, None, None, "60d"])
+        self.yahoo.keep = lambda t: t != last
+        page = feed.refresh(self.root, "IBM", True)
+        self.assertEqual([row for row in page["rows"] if row[0] <= last], before["rows"])
+
+    def test_new_price_basis_replaces_both_sources(self):
+        split = stamp("2026-12-24", "09:30")
+        for announced in (True, False):
+            with self.subTest(announced=announced):
+                self.yahoo = Yahoo("2026-12-23", "11:07")
+                feed.path(self.root, "IBM", True).unlink(missing_ok=True)
+                for intraday in (True, False):
+                    feed.refresh(self.root, "IBM", intraday)
+                self.yahoo.now, self.yahoo.scale = split + 960, .5
+                if announced:
+                    self.yahoo.splits = {str(split): {"date": split, "splitRatio": "2:1"}}
+                page = feed.refresh(self.root, "IBM", True)
+                self.assertEqual([row[2:] for row in page["rows"]], [self.yahoo.row(row[0]) for row in page["rows"]])
+                self.assertEqual(page["rows"][0][0], stamp("2026-12-21", "04:00"))
+                self.assertEqual([call.get("range") for call in self.yahoo.calls[2:]], [None, "60d"])
+                self.assertEqual(bool(self.stored(False)), not announced)
+
+    async def test_split_seen_in_one_view_retires_the_other(self):
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN, feed.DAY)
+            self.yahoo.scale = .5
+            at = stamp("2026-12-23", "09:30")
+            self.yahoo.splits = {str(at): {"date": at, "splitRatio": "2:1"}}
+            await visit.select(feed.DAY)
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            self.assertEqual([bar[2:] for bar in visit.bars], [self.yahoo.row(bar[0] // 1000) for bar in visit.bars])
+
+    async def test_a_gap_earns_one_recheck_across_visits(self):
+        hole = stamp("2026-12-21", "10:00")
+        self.yahoo.keep = lambda t: t != hole
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            self.assertEqual(await visit.select(feed.DAY, feed.FOUR), [1, 0])
+        self.yahoo.now += 20
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [0])
+            self.assertIn("gaps", visit.status)
+            self.assertEqual(await visit.wait(15), 1)
+            self.assertEqual(self.yahoo.calls[-1]["period1"], str(stamp("2026-12-21", "00:00")))
+            self.assertEqual(await visit.wait(60), 0)
+        self.assertEqual(self.stored()["missing"], [hole])
+        self.yahoo.now += 900
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            self.assertEqual(self.yahoo.calls[-1]["period1"], str(stamp("2026-12-23", "00:00")))
+            self.assertEqual(await visit.wait(15), 0)
+            self.assertIn("gaps", visit.status)
+
+    def test_unusable_extended_row_stays_flagged_until_yahoo_repairs_it(self):
+        bad, close = stamp("2026-12-23", "08:15"), self.yahoo.closes
+        close[bad] = None
+        self.assertEqual(feed.refresh(self.root, "IBM", True)["missing"], [bad])
+        self.assertFalse(feed.unchecked(self.stored()))
+        self.yahoo.now += 900
+        self.assertTrue(feed.refresh(self.root, "IBM", True)["holes"])
+        del close[bad]
+        self.yahoo.now += 900
+        self.assertFalse(feed.refresh(self.root, "IBM", True)["holes"])
+
+    async def test_late_open_waits_and_rechecks_once(self):
+        opening = stamp("2026-12-23", "09:30")
+        self.yahoo.now = opening + 480
+        self.yahoo.keep = lambda t: t != opening
+        waiting = "Waiting for Yahoo’s 09:30 ET candle. Check again in a bit."
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            self.assertEqual([await visit.quote(123.45 + i, 3 - i) for i in range(3)], [0, 0, 0])
+            self.assertIn(waiting + " · Last 125.45 · 2026-12-23 14:37 UTC", visit.status)
+            self.assertIn("checked 2026-12-23 14:38 UTC", visit.status)
+            self.assertLessEqual(len(visit.status), 320)  # The GUI cuts longer notes.
+            self.assertEqual(visit.bars[-1][0], (opening - 900) * 1000)
+            self.assertEqual(await visit.select(feed.FOUR), [0])
+            visit.chart.select(visit.chart.generation + 1, feed.DAY)
+            self.assertEqual(await visit.quote(), 1)  # The first daily request. The quote asks for nothing.
+            daily = [m["status"] for gen, m in visit.output if gen == visit.chart.generation and "status" in m]
+            self.assertGreater(len(daily), 1)
+            self.assertNotIn("Waiting for Yahoo", " ".join(daily))
+            self.assertEqual(await visit.select(feed.FIFTEEN), [0])
+        # The recheck belongs to the slot, not to the visit or the view.
+        self.yahoo.now += 10
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [0])
+            self.assertEqual([await visit.wait(49), await visit.wait(1)], [0, 1])
+            self.assertIn(waiting, visit.status)
+            self.assertEqual([await visit.wait(60), await visit.quote()], [0, 0])
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FOUR), [0])
+            self.assertEqual(await visit.wait(70), 0)
+            self.assertIn(waiting, visit.status)
+            # Without a new reply the message ends with its slot.
+            self.yahoo.now = opening + 899
+            self.assertEqual(await visit.wait(2), 0)
+            self.assertNotIn("Waiting for Yahoo", visit.status)
+            self.yahoo.keep = lambda t: True
+            self.assertEqual(await visit.quote(), 1)
+            self.assertEqual(await visit.select(feed.FIFTEEN), [0])
+            self.assertEqual([bar[0] // 1000 for bar in visit.bars[-2:]], [opening, opening + 900])
+            self.assertNotIn("Waiting for Yahoo", visit.status)
+            self.assertNotIn("gaps", visit.status)
+        drawn = [value for _, message in visit.output for bar in message.get("bars", []) for value in bar[2:6]]
+        self.assertNotIn(123.45, drawn)
+
+    async def test_manual_retry_keeps_the_one_automatic_recheck(self):
+        opening = stamp("2026-12-23", "09:30")
+        self.yahoo.now = opening + 480
+        self.yahoo.keep = lambda t: t != opening
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+            self.yahoo.now += 20
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            self.assertEqual([await visit.wait(s) for s in (39, 1, 60, 60)], [0, 1, 0, 0])
+
+    async def test_longest_status_reaches_the_chart_whole(self):
+        opening = stamp("2026-12-23", "09:30")
+        hole = stamp("2026-12-22", "10:00")
+        self.yahoo.now = opening + 480
+        self.yahoo.keep = lambda t: t not in (opening, hole)
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+            await visit.quote(100000)
+            self.yahoo.fail = True
+            await visit.select(feed.FIFTEEN)
+            for part in ("09:30 ET", "Last 100000", "gaps", "stale / refresh failed"):
+                self.assertIn(part, visit.status)
+            self.assertLessEqual(len(visit.status), 320)
+
+    async def test_quiet_extended_slot_is_not_late(self):
+        quiet = stamp("2026-12-23", "08:15")
+        self.yahoo.now = quiet + 300
+        self.yahoo.keep = lambda t: t != quiet
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [1])
+            self.assertEqual([await visit.quote(), await visit.wait(120)], [0, 0])
+            self.assertNotIn("Waiting for Yahoo", visit.status)
+            self.assertNotIn("gaps", visit.status)
+
+    async def test_one_request_answers_changes_made_while_it_runs(self):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(4))
+        feed.refresh(self.root, "IBM", False)
+        gate, entered = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+
+        def during():
+            entered.set()
+            gate.wait(10)
+
+        self.yahoo.during = during
+        async with Visit(self) as visit:
+            visit.chart.select(1, feed.FIFTEEN)
+            await visit.until(entered.is_set)
+            visit.chart.select(2, feed.DAY)
+            await visit.until(lambda: visit.bars)  # Stored daily bars do not wait for the 15m reply.
+            visit.chart.select(3, feed.FIFTEEN)
+            visit.chart.select(4, feed.FOUR)
+            await asyncio.sleep(0)
+            self.assertFalse(visit.bars)
+            gate.set()
+            await visit.until(lambda: visit.bars)
+            self.assertEqual({gen for gen, message in visit.output if "bars" in message}, {2, 4})
+            self.assertEqual(visit.bars, feed.roll(self.stored(), feed.FOUR))
+            await visit._select(feed.DAY)
+            await visit._select(feed.FIFTEEN)
+            await visit.until(lambda: visit.bars)
+            self.assertEqual(len(visit.bars), len(self.stored()["rows"]))
+        self.assertEqual([call["interval"] for call in self.yahoo.calls], ["1d", "15m"])
+
+    async def test_retry_during_a_request_asks_again_only_if_it_fails(self):
+        for fail, expected in ((False, 1), (True, 2)):
+            with self.subTest(fail=fail):
+                self.yahoo = Yahoo("2026-12-23", "11:07")
+                feed.path(self.root, "IBM", True).unlink(missing_ok=True)
+                async with Visit(self) as visit:
+                    def during():
+                        self.yahoo.during = lambda: setattr(self.yahoo, "fail", False)
+                        self.yahoo.fail = fail
+                        loop.call_soon_threadsafe(visit.chart.select, 2, feed.FIFTEEN)
+
+                    loop = asyncio.get_running_loop()
+                    self.yahoo.during = during
+                    self.assertEqual(await visit.select(feed.FIFTEEN), [expected])
+                    self.assertEqual(visit.chart.generation, 2)
+                    self.assertTrue(visit.bars)
+                    self.assertNotIn("stale", visit.status)
+
+    async def test_reply_that_lands_after_a_boundary_is_not_current(self):
+        self.yahoo.now = stamp("2026-12-23", "11:59") + 56
+
+        def during():
+            self.yahoo.during = lambda: None
+            self.yahoo.now += 10
+
+        self.yahoo.during = during
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FIFTEEN), [2])
+            self.assertEqual(visit.bars[-1][0], stamp("2026-12-23", "12:00") * 1000)
+
+    async def test_outage_keeps_the_page_and_its_backoff(self):
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+            page, bars = self.stored(), visit.bars
+            self.yahoo.fail = True
+            self.assertEqual(await visit.wait(900), 1)
+            self.assertEqual(await visit.select(feed.FOUR, feed.FIFTEEN), [0, 0])
+            self.assertEqual(visit.bars, bars)
+            self.assertIn("stale / refresh failed", visit.status)
+            self.assertIn("checked 2026-12-23 16:07 UTC", visit.status)
+            self.assertEqual([await visit.wait(s) for s in (4, 1, 29, 1)], [0, 1, 0, 1])
+            self.assertEqual(self.stored(), page)
+            self.yahoo.fail = False
+            self.assertEqual(await visit.wait(300), 1)
+            self.assertNotIn("stale", visit.status)
+
+    async def test_retries_reach_yahoo_at_most_six_times_a_minute(self):
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(*[feed.FOUR] * 8), [1] * 6 + [0, 0])
+            self.assertTrue(visit.bars)
+            self.assertEqual([await visit.wait(59), await visit.wait(1)], [0, 1])
+
+    async def test_reconnect_asks_even_when_the_page_is_recent(self):
+        async with Visit(self) as visit:
+            await visit.select(feed.FIFTEEN)
+            await visit.chart.event({"status": "reconnecting", "quote": None})
+            self.assertEqual(await visit.requests(visit.chart.event({"status": "waiting", "quote": None})), 1)
+
+    async def test_daily_close_still_due_after_yahoo_announces_the_next_session(self):
+        close = stamp("2026-12-23", "16:00")
+        self.yahoo.now = close - 60
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.DAY), [1])
+        self.yahoo.current = "2026-12-24"
+        self.yahoo.now = close + 600
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.DAY), [1])
+        self.yahoo.now = close + 906
+        bell = stamp("2026-12-23", "09:30")
+        self.yahoo.closes[bell] = final = self.yahoo.row(bell)[3] - .5
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(30 * feed.DAY, feed.DAY), [1, 0])
+            self.assertEqual(visit.bars[-1][5], final)
+
+    async def test_stored_page_that_cannot_be_drawn_is_replaced(self):
+        async with Visit(self) as visit:
+            await visit.select(feed.FOUR)
+        page = self.stored()
+        page["periods"].pop("2026-12-22")
+        feed.write_json_atomic(feed.path(self.root, "IBM", True), page)
+        self.yahoo.now += 5
+        async with Visit(self) as visit:
+            self.assertEqual(await visit.select(feed.FOUR), [1])
+            self.assertTrue(visit.bars)
 
 
 if __name__ == "__main__":

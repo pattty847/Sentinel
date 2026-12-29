@@ -11,6 +11,10 @@ from ._json_store import write_json_atomic
 ET = ZoneInfo("America/New_York")
 DAY = 86400000
 FOUR = 14400000
+FIFTEEN = 900000
+INTRADAY = (FIFTEEN, FOUR)  # Both draw the one native 15m source.
+SESSION_DAYS = 60
+REACH = 59 * 86400  # Yahoo refuses a 15m start older than 60 calendar days.
 MAX_ROWS = 48000  # Same bound as CandleSeriesBuffer::maxObservedBars.
 MAX_BYTES = 8 << 20
 FIRST_DAY = datetime(1970, 1, 1, tzinfo=ET)
@@ -19,7 +23,8 @@ END_SECONDS = 4102444800
 
 def fetch_chart(symbol, grain, period):
     # Yahoo range=max can silently return monthly data even for interval=1d.
-    window = f"period1=0&period2={int(time.time())}" if period == "since-1970" else f"range={period}"
+    start = 0 if period == "since-1970" else period[5:] if period.startswith("from-") else None
+    window = f"range={period}" if start is None else f"period1={start}&period2={int(time.time())}"
     url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
            f"?interval={grain}&{window}&includePrePost={'true' if grain == '15m' else 'false'}&events=splits")
     with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=12) as response:
@@ -73,7 +78,17 @@ def session_at(periods, stamp):
     return start, end
 
 
-def parse(data, intraday):
+def day_start(stamp):
+    return int(datetime.fromtimestamp(stamp, ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
+def gaps(rows, periods, now):
+    """Completed regular slots without a row. Quiet extended sessions need not trade in every slot."""
+    return {t for day in periods.values() for start, end, kind in day if kind == "regular"
+            for t in range(start, end, 900) if min(t + 900, end) <= now and t not in rows}
+
+
+def parse(data, intraday, now=None):
     meta = data["meta"]
     if meta["exchangeTimezoneName"] != ET.key:
         raise ValueError("Unsupported exchange")
@@ -83,9 +98,8 @@ def parse(data, intraday):
     if len(times) > MAX_ROWS or any(type(t) is not int or not 0 < t < END_SECONDS for t in times):
         raise ValueError("Unsupported history range")
     rows = {}
-    malformed = False
-    missing = set()
-    now = int(time.time())
+    malformed = set()
+    now = int(time.time()) if now is None else now
     source = 0
     for i, stamp in enumerate(times):
         if intraday:
@@ -96,31 +110,25 @@ def parse(data, intraday):
                     not segment or (stamp - segment[0]) % 900):
                 continue
             if not segment or (stamp - segment[0]) % 900:
-                malformed = True
+                malformed.add(stamp)
                 continue
         values = [fields[k][i] for k in ("open", "high", "low", "close", "volume")]
         o, h, low, c, v = values
         if (not all(isinstance(x, (int, float)) and math.isfinite(x) for x in values)
                 or not 0 < low <= min(o, c) <= max(o, c) <= h or v < 0):
-            malformed = True
+            malformed.add(stamp)
             continue
         source = max(source, stamp)
         if intraday:
             end = min(stamp + 900, segment[1])
         else:
-            stamp = int(datetime.fromtimestamp(stamp, ET).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+            stamp = day_start(stamp)
             end = int((datetime.fromtimestamp(stamp, ET) + timedelta(days=1)).timestamp())
         rows[stamp] = [stamp, end, *values]
-    if intraday:
-        for segments in periods.values():
-            for start, end, kind in segments:
-                # Quiet extended sessions need not have trades in every slot.
-                if kind != "regular":
-                    continue
-                missing.update(t for t in range(start, min(end, now), 900)
-                               if min(t + 900, end) <= now and t not in rows)
+    # Name every unusable 15m stamp, so a later partial response can settle exactly those.
+    missing = (malformed | gaps(rows, periods, now)) - rows.keys() if intraday else set()
     splits = {str(s["date"]): s["splitRatio"] for s in data.get("events", {}).get("splits", {}).values()}
-    return dict(rows=sorted(rows.values()), periods=periods, holes=malformed or bool(missing),
+    return dict(rows=sorted(rows.values()), periods=periods, holes=bool(missing if intraday else malformed),
                 missing=sorted(missing), splits=splits,
                 asof=now, source=source)
 
@@ -148,8 +156,8 @@ def bounds(page, stamp, ms):
 
 def roll(page, ms):
     bars = []
-    for stamp, _, o, h, low, c, v in page["rows"]:
-        start, end = bounds(page, stamp, ms)
+    for stamp, finish, o, h, low, c, v in page["rows"]:
+        start, end = (stamp, finish) if ms == FIFTEEN else bounds(page, stamp, ms)
         if not bars or bars[-1][0] != start * 1000:
             bars.append([start * 1000, end * 1000, o, h, low, c, v])
         else:
@@ -184,34 +192,141 @@ def cached(root, symbol, intraday):
         return None
 
 
+def regular_gaps(page):
+    return {t for t in page.get("missing", []) if t + 900 <= page["asof"]
+            and (segment_at(page["periods"], t) or [None] * 3)[2] == "regular"}
+
+
+def unchecked(page):
+    """Regular gaps that only the newest request has looked for. Each earns one more look."""
+    def looked(request, stamp):
+        _, period, at = request
+        return at >= stamp + 900 and (not period.startswith("from-") or int(period[5:]) <= stamp)
+
+    earlier = page.get("ranges", [])[:-1]
+    return {t for t in regular_gaps(page) if not any(looked(request, t) for request in earlier)
+            and ("request" not in page or looked(page["request"], t))}
+
+
+def awaited(page):
+    """The regular slot that was open when this page was requested, if Yahoo had no row for it."""
+    segment = segment_at(page["periods"], page["asof"])
+    if not segment or segment[2] != "regular":
+        return None
+    slot = segment[0] + (page["asof"] - segment[0]) // 900 * 900
+    return slot if page["rows"][-1][0] < slot else None
+
+
+def close_deadlines(periods):
+    """Only regular 1d bars feed daily OHLC. Late closing prints arrive after the bell."""
+    found = set()
+    for day in periods.values():
+        for _, end, kind in day:
+            if kind == "regular":
+                found.update((end + 3, end + 900))
+            elif kind == "post":
+                found.add(end)
+    return found
+
+
+def fresh(page, intraday, now):
+    """Nothing new can be due: the same 15m slot, or a recent daily page with no close since."""
+    asof = page["asof"]
+    if intraday:
+        return asof <= now and asof // 900 == now // 900
+    # A daily cache without the full-window marker still needs its upgrade.
+    return (page.get("dailySince") == 0 and asof <= now < asof + 900
+            and not any(asof < t <= now for t in close_deadlines(page["periods"])))
+
+
+def resume(old, now):
+    """First exchange day to request again, or None when only the whole window will do."""
+    if old["holes"] and not old.get("missing"):
+        return None  # Caches from before gaps were named cannot be settled piecemeal.
+    start = day_start(min([old["rows"][-1][0], *unchecked(old)]))
+    return start if old["asof"] <= now < start + REACH else None
+
+
+def split_since(old, page):
+    return any(old["splits"].get(k) != v for k, v in page["splits"].items() if int(k) >= old["rows"][0][0])
+
+
+def rebased(old, page):
+    """Prices moved to another basis: a new split, or no shared bar still overlaps its stored range."""
+    if split_since(old, page):
+        return True
+    known = {row[0]: row for row in old["rows"]}
+    shared = [(known[row[0]], row) for row in page["rows"] if row[0] in known]
+    return bool(shared) and all(a[3] < b[4] or b[3] < a[4] for a, b in shared)
+
+
+def join(old, page, now):
+    """New rows and hours win by timestamp. The rest of the newest 60 session days stays as stored."""
+    periods = dict(old["periods"])
+    for day, segments in page["periods"].items():
+        kinds = {segment[2] for segment in segments}
+        periods[day] = segments + [segment for segment in periods.get(day, []) if segment[2] not in kinds]
+    begun = sorted(day for day, segments in periods.items() if min(segments)[0] <= now)
+    periods = {day: segments for day, segments in periods.items() if day >= begun[-SESSION_DAYS:][0]}
+    oldest = min(min(segments)[0] for segments in periods.values())
+    known = {row[0]: row for row in [*old["rows"], *page["rows"]] if row[0] >= oldest}
+    # Revised hours can leave a stored row outside every session. Report it instead of drawing it.
+    rows = {t: row for t, row in known.items() if segment_at(periods, t)}
+    settled = day_start(page["rows"][0][0])
+    named = {t for t in old.get("missing", []) if oldest <= t < settled} | set(page["missing"]) | known.keys()
+    missing = (named | gaps(rows, periods, now)) - rows.keys()
+    return page | dict(rows=[rows[t] for t in sorted(rows)], periods=periods, missing=sorted(missing),
+                       holes=bool(missing), splits=old["splits"] | page["splits"])
+
+
 def refresh(root, symbol, intraday, fetch=fetch_chart, *, force_full=False):
     old = cached(root, symbol, intraday)
     grain = "15m" if intraday else "1d"
     now = int(time.time())
-    # Old 10y caches (even those most recently patched with 1mo) have no
-    # full-window marker. They remain displayable until an atomic upgrade.
-    tail = (not intraday and not force_full and old and old.get("dailySince") == 0
-            and 0 <= now - old["asof"] < 20 * 86400)
-    period = "60d" if intraday else ("1mo" if tail else "since-1970")
-    page = parse(fetch(symbol, grain, period), intraday)
+    if intraday:
+        start = resume(old, now) if old and not force_full else None
+        tail = start is not None
+        period = f"from-{start}" if tail else "60d"
+    else:
+        # Old 10y caches (even those most recently patched with 1mo) have no
+        # full-window marker. They remain displayable until an atomic upgrade.
+        tail = (not force_full and old and old.get("dailySince") == 0
+                and 0 <= now - old["asof"] < 20 * 86400)
+        period = "1mo" if tail else "since-1970"
+    # A page is only as recent as its request. The reply can land after a boundary.
+    page = parse(fetch(symbol, grain, period), intraday, now)
     other = cached(root, symbol, not intraday)
-    if other and any(other["splits"].get(k) != v for k, v in page["splits"].items()
-                     if int(k) >= other["rows"][0][0]):
+    if other and split_since(other, page):
         path(root, symbol, not intraday).unlink(missing_ok=True)
-    if old and any(old["splits"].get(k) != v for k, v in page["splits"].items()
-                   if int(k) >= old["rows"][0][0]):
+    if old and rebased(old, page):
         path(root, symbol, intraday).unlink(missing_ok=True)
         if tail:
-            return refresh(root, symbol, False, fetch)
+            return refresh(root, symbol, intraday, fetch)
         old = None
     if not page["rows"]:
         raise ValueError("No supported bars")
+    if intraday and old:
+        last = old["rows"][-1][0]
+        if page["rows"][0][0] > last:
+            if tail:
+                return refresh(root, symbol, True, fetch, force_full=True)
+            if now - last < REACH:
+                raise ValueError("Incomplete intraday response")
+            old = None
+        elif page["rows"][-1][0] < last:
+            raise ValueError("Incomplete intraday response")
+        else:
+            page = join(old, page, now)
     if not intraday:
         page["dailySince"] = 0
         if old and (page["rows"][-1][0] < old["rows"][-1][0] or
                     (not tail and page["rows"][0][0] > old["rows"][0][0])):
             raise ValueError("Incomplete daily response")
-    if tail:
+        if old:
+            # Yahoo can announce the next session before the last close has settled.
+            page["periods"] = {day: segments for day, segments in old["periods"].items()
+                               if any(end + 900 > now for _, end, _ in segments)} | page["periods"]
+    if tail and not intraday:
         first = page["rows"][0][0]
         if first > old["rows"][-1][0]:
             return refresh(root, symbol, False, fetch, force_full=True)
@@ -221,6 +336,6 @@ def refresh(root, symbol, intraday, fetch=fetch_chart, *, force_full=False):
         page["splits"] = old["splits"] | page["splits"]
     # Track requested windows separately from sparse observations.
     page["request"] = [grain, period, now]
-    page["ranges"] = ((old.get("ranges", []) if tail else []) + [page["request"]])[-64:]
+    page["ranges"] = ((old.get("ranges", []) if old and (tail or intraday) else []) + [page["request"]])[-64:]
     write_json_atomic(path(root, symbol, intraday), page)
     return page

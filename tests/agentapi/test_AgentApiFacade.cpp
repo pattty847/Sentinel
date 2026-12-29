@@ -199,12 +199,14 @@ TEST(AgentApiFacade, EquityMonthAndLayerCapabilities) {
     AgentApiFacade api(fake.context());
     const auto state = api.agentApiStateSnapshot();
     ASSERT_TRUE(state.servedTimeframesMs);
-    EXPECT_EQ(*state.servedTimeframesMs, (QList<qint64>{14400000, 86400000, 604800000, 2592000000LL}));
+    EXPECT_EQ(*state.servedTimeframesMs, (QList<qint64>{900000, 14400000, 86400000, 604800000, 2592000000LL}));
     EXPECT_EQ(state.candlesLayer, true);
     AgentApi::ControlBody body;
-    body.timeframeMs = 2592000000LL;
-    EXPECT_EQ(api.agentApiApplyControl("timeframe", body).status, 200);
-    EXPECT_EQ(fake.selectedTimeframe, 2592000000LL);
+    for (const qint64 ms : {900000LL, 2592000000LL}) {
+        body.timeframeMs = ms;
+        EXPECT_EQ(api.agentApiApplyControl("timeframe", body).status, 200);
+        EXPECT_EQ(fake.selectedTimeframe, ms);
+    }
     EXPECT_EQ(api.agentApiApplyControl("layers", {}).status, 422);
 }
 

@@ -4,7 +4,7 @@
 #include <string_view>
 
 namespace instrument {
-inline const std::vector<int64_t> equityIntervals{14400000, 86400000, 604800000, 2592000000LL};
+inline const std::vector<int64_t> equityIntervals{900000, 14400000, 86400000, 604800000, 2592000000LL};
 // Stable chart identity. Provider symbols, permissions and caches belong to the feed.
 // EQ:<ticker> has calendar bars on a clock axis. TICK:<pair> has candles of N executions
 // on an axis that counts executions, not milliseconds (chart/core/ExecutionAxis.hpp).

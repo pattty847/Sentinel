@@ -187,21 +187,29 @@ no menu item for another replay.
    requires a market choice. Pairs use the server subscription manager. Selecting
    `EQ:AAPL` releases pair leases and can work with the recorder disconnected.
    Equities suspend book, flow, profiles and trading. The header and API expose
-   only 4h, 1D, 1W and calendar 1M. The first selection uses 1D.
+   only 15m, 4h, 1D, 1W and calendar 1M. The first selection uses 1D.
 2. The Yahoo adapter runs a child on a worker thread for the viewed ticker.
    Interval changes reuse the worker and socket. A generation accompanies every
    command and reply. Only current snapshots replace the GUI's observed bars.
    Source bars and schedules live in an application cache partitioned by grain,
    session and adjustment basis. Quotes are displayed separately.
+   15m and 4h draw one native 15m source. 1D, 1W and 1M draw one daily source.
+   The stored page draws first and carries the time of its request. A visit or
+   switch asks the provider only after a source boundary, a regular close or a
+   15-minute daily age. A request in flight belongs to its source and survives a
+   change of interval. Partial 15m replies join the stored rows by timestamp, and
+   keep the hours of days they do not cover. They must reach the last stored bar.
+   A split, or an overlap on another price basis, discards the source.
 3. Exchange-local dates use America/New_York. Native 15m rows belong to dated
    premarket, regular or postmarket segments. The 4h clock starts at the first
    announced segment of a continuous session. Starting at 04:00 puts the 09:30
    open inside the 08:00–12:00 candle. A scheduled break or a new day restarts
    the clock. The final candle ends with the session. Empty buckets stay empty.
-   Missing schedules cannot establish a session. Regular split-adjusted daily
-   OHLC supplies local calendar days, Monday weeks and calendar months. Holidays
-   with no rows stay blank. UTC ends are exclusive. Zoom uses a nominal 30-day
-   month. Refreshes respect the follow-live switch.
+   Missing schedules cannot establish a session. A late regular 15m row shows a
+   waiting status beside the separate quote and earns one recheck, never a bar.
+   Regular split-adjusted daily OHLC supplies local calendar days, Monday weeks
+   and calendar months. Holidays with no rows stay blank. UTC ends are exclusive.
+   Zoom uses a nominal 30-day month. Refreshes respect the follow-live switch.
 4. **Add a subscription provider.** Implement another feed behind the factory. Keep credentials,
    venue mapping, rate limits, reconnects and entitlements inside that adapter. Give each
    source its own cache namespace and include adjustment basis and session in cache identity

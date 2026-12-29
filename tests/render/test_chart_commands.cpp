@@ -458,6 +458,11 @@ TEST_F(ChartKeys, UnitsMustMatchCurrentChoicesAndDisabledChoicesStayDisabled) {
     model->setAvailableTimeframes(instrument::equityIntervals, true);
     model->setSymbolText("EQ:ABC");
     root->setProperty("symbol", "EQ:ABC");
+    type("15");
+    EXPECT_FALSE(editing());
+    EXPECT_EQ(model->timeframeMs(), 900000);
+    type("4h");
+    EXPECT_EQ(model->timeframeMs(), 14400000);
     type("1w");
     EXPECT_EQ(model->timeframeMs(), 604800000);
     key(Qt::Key_1);
