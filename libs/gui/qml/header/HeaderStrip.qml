@@ -20,6 +20,7 @@ Item {
     property bool profiles: false
     property string candlesIcon: "candles"   // the Candles icon shows the candle style
     property string tickWarning: ""          // the veiled tick: a warn mark on the Heatmap chevron
+    property string openMenu: ""             // the menu showing under a control: a layer, "timeframes", "layouts" or "chart"
     property bool chartAttached: true
     property var drawingController: null
     property bool fullscreen: false
@@ -243,6 +244,7 @@ Item {
             component LayerMenu: HButton {
                 required property string which
                 chevron: true; segment: true
+                open: root.openMenu === which
                 onClicked: root.layerMenuRequested(which, this)
             }
             Row {
@@ -282,6 +284,7 @@ Item {
                 HButton {
                     objectName: parent.named ? "headerTimeframeMenu" : ""
                     visible: parent.more; chevron: true; segment: true
+                    open: root.openMenu === "timeframes"
                     accessibleName: "Chart timeframe"
                     onClicked: root.timeframeMenuRequested(this)
                 }
@@ -295,6 +298,7 @@ Item {
                 enabled: root.chartAttached
                 accessibleName: "Chart timeframe"
                 text: root.timeframeLabel(root.timeframeMs); chevron: true; value: true
+                open: root.openMenu === "timeframes"
                 onClicked: root.timeframeMenuRequested(this)
             }
         }
@@ -311,10 +315,10 @@ Item {
             visible: !!controller && !root.executionAxis
             enabled: root.chartAttached && !!tools.symbol
         }
-        HButton { objectName: "headerLayouts"; icon: "layouts"; tip: "Save, restore or reset a workspace layout"; accessibleName: "Layouts"; forceState: root.labForce.layouts || ""; onClicked: root.layoutsRequested(this) }
+        HButton { objectName: "headerLayouts"; icon: "layouts"; open: root.openMenu === "layouts"; tip: "Save, restore or reset a workspace layout"; accessibleName: "Layouts"; forceState: root.labForce.layouts || ""; onClicked: root.layoutsRequested(this) }
         HButton { objectName: "headerScreenshot"; icon: "camera"; tip: "Save chart PNG and copy the image"; accessibleName: "Screenshot"; enabled: root.chartAttached; forceState: root.labForce.camera || ""; onClicked: root.screenshotRequested() }
         HButton { objectName: "headerFullscreen"; icon: "fullscreen"; tip: root.fullscreenTip; accessibleName: "Fullscreen"; checked: root.fullscreen; onClicked: root.fullscreenToggled() }
-        HButton { objectName: "headerSettings"; icon: "settings"; tip: "Chart settings and appearance"; accessibleName: "Chart settings and appearance"; forceState: root.labForce.gear || ""; onClicked: root.settingsRequested(this) }
+        HButton { objectName: "headerSettings"; icon: "settings"; open: root.openMenu === "chart"; tip: "Chart menu: settings, order flow, overlays and layouts"; accessibleName: "Chart menu"; forceState: root.labForce.gear || ""; onClicked: root.settingsRequested(this) }
     }
 
     Item { // the fit's rulers: the timeframe rows as they would show, never drawn

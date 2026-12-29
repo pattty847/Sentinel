@@ -10,6 +10,7 @@
 #include "themes/HeaderMenuStyle.hpp"
 #include <QSplitter>
 #include <QFile>
+#include <QActionGroup>
 #include <QMenu>
 #include <QPainter>
 #include <QStyleOption>
@@ -426,6 +427,7 @@ TEST(ShellChrome, HeaderMenuTokensAreTheQmlHeaderTokens) {
     using namespace headertokens;
     EXPECT_EQ(bg2(), qml("bg2"));
     EXPECT_EQ(menuHover(), qml("menuHover"));
+    EXPECT_EQ(press(), qml("press"));
     EXPECT_EQ(popupLine(), qml("popupLine"));
     EXPECT_EQ(line(), qml("line"));
     EXPECT_EQ(text(), qml("text"));
@@ -497,6 +499,102 @@ TEST(ShellChrome, MenuIconsAreTheColourSvg) {
     EXPECT_TRUE(headerMenuIcon("no-such-icon").isNull()) << "no SVG, no icon";
     for (const char *drop : {"tick", "palette"}) // the owner's to draw: an icon once the SVG is there
         EXPECT_EQ(headerMenuIcon(drop).isNull(), !QFile::exists(headerIconPath(drop))) << drop;
+}
+
+// One choice of several is a round dot, an independent switch a square check: the corner of the
+// box is drawn only by the square one.
+TEST(ShellChrome, RadioChoicesAreRoundAndSwitchesSquare) {
+    QMenu menu;
+    menu.setStyleSheet(DarkTheme().stylesheet());
+    QAction *toggle = menu.addAction("Switch");
+    QAction *chosen = menu.addAction("Chosen");
+    QAction *other = menu.addAction("Other");
+    QActionGroup group(&menu);
+    for (auto *action : {toggle, chosen, other}) action->setCheckable(true);
+    group.addAction(chosen);
+    group.addAction(other);
+    toggle->setChecked(true);
+    chosen->setChecked(true);
+    menu.show();
+    menu.setActiveAction(nullptr);
+    QCoreApplication::processEvents();
+    const QImage pixels = menu.grab().toImage();
+    QRect box; // the switch's outline, checked: text
+    const QRect first = menu.actionGeometry(toggle);
+    for (int y = first.top(); y <= first.bottom(); ++y)
+        for (int x = first.left(); x < first.left() + 26; ++x)
+            if (pixels.pixelColor(x, y) == headertokens::text()) box = box.united(QRect(x, y, 1, 1));
+    ASSERT_EQ(box.size(), QSize(14, 14));
+    const auto at = [&](QAction *action, QPoint offset) {
+        return pixels.pixelColor(box.topLeft() + QPoint(0, menu.actionGeometry(action).top() - first.top()) + offset);
+    };
+    const QPoint nearCorner(2, 0), centre(7, 7);
+    EXPECT_GT(at(toggle, nearCorner).lightness(), 150) << "a square's edge reaches its corner";
+    for (auto *action : {chosen, other}) EXPECT_LT(at(action, nearCorner).lightness(), 60) << "a circle's does not";
+    EXPECT_EQ(at(chosen, centre), headertokens::text()) << "the dot";
+    EXPECT_EQ(at(other, centre), headertokens::bg2()) << "empty";
+}
+
+// A header menu's rows show their current value: right-aligned beside the arrows, in text2,
+// drawn once. The current row has the accent ring once a key moves it, until the pointer moves;
+// a held button fills it in press.
+TEST(ShellChrome, HeaderMenuShowsValuesFocusAndPress) {
+    HeaderMenu menu;
+    menu.setStyleSheet(DarkTheme().stylesheet());
+    auto *longest = menu.addMenu("Minimum trade value");
+    auto *width = menu.addMenu("Ladder width");
+    auto *command = menu.addAction("Command");
+    longest->addAction("All");
+    width->addAction("64");
+    setHeaderMenuValue(longest->menuAction(), "MMMMMMMM");
+    setHeaderMenuValue(width->menuAction(), "MM");
+    EXPECT_EQ(headerMenuLabel(width->menuAction()), "Ladder width");
+    EXPECT_EQ(headerMenuValue(width->menuAction()), "MM");
+    menu.popup(QPoint(20, 20));
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&menu));
+    menu.setActiveAction(nullptr);
+    const auto grab = [&] { return menu.grab().toImage(); };
+    const auto extent = [&](const QImage &pixels, QAction *action, const QColor &color) {
+        const QRect row = menu.actionGeometry(action);
+        QRect found;
+        for (int y = row.top(); y <= row.bottom(); ++y)
+            for (int x = row.left(); x <= row.right() - headertokens::menuTextRight; ++x)
+                if (pixels.pixelColor(x, y) == color) found = found.united(QRect(x, y, 1, 1));
+        return found;
+    };
+    const QImage still = grab();
+    const QRect wide = extent(still, longest->menuAction(), headertokens::text2());
+    const QRect narrow = extent(still, width->menuAction(), headertokens::text2());
+    ASSERT_FALSE(wide.isEmpty() || narrow.isEmpty());
+    EXPECT_EQ(wide.right(), narrow.right()) << "one right edge";
+    EXPECT_GT(narrow.left(), wide.left());
+    const QRect name = extent(still, longest->menuAction(), headertokens::text());
+    EXPECT_GE(wide.left() - name.right(), 14) << "the longest name and value stay apart";
+    EXPECT_LT(extent(still, width->menuAction(), headertokens::text()).right(), wide.left())
+        << "the style does not draw the value too, at the left of its column in the name's ink";
+
+    const auto ring = [&](const QImage &pixels, QAction *action) {
+        const QRect row = menu.actionGeometry(action);
+        int n = 0;
+        for (int x = row.left() + 8; x < row.right() - 8; ++x) n += pixels.pixelColor(x, row.top()) == headertokens::accent();
+        return n > row.width() / 2;
+    };
+    menu.setActiveAction(longest->menuAction());
+    EXPECT_FALSE(ring(grab(), longest->menuAction())) << "no key yet";
+    QTest::keyClick(&menu, Qt::Key_Down);
+    ASSERT_EQ(menu.activeAction(), width->menuAction());
+    EXPECT_TRUE(ring(grab(), width->menuAction()));
+    QTest::mouseMove(&menu, menu.actionGeometry(command).center());
+    ASSERT_EQ(menu.activeAction(), command);
+    EXPECT_FALSE(ring(grab(), command));
+    const auto fill = [&] {
+        const QRect row = menu.actionGeometry(command);
+        return grab().pixelColor(row.right() - 6, row.center().y());
+    };
+    EXPECT_EQ(fill(), headertokens::menuHover());
+    QTest::mousePress(&menu, Qt::LeftButton, {}, menu.actionGeometry(command).center());
+    EXPECT_EQ(fill(), headertokens::press());
+    QTest::mouseRelease(&menu, Qt::LeftButton, {}, menu.actionGeometry(command).center());
 }
 
 TEST(ShellChrome, MenuChevronsUseTheDimSixByEightAsset) {

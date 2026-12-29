@@ -12,6 +12,7 @@
 #include "models/PriceAxisModel.hpp"
 #include "models/TimeAxisModel.hpp"
 #include "themes/FontManager.hpp"
+#include "themes/HeaderMenuStyle.hpp"
 #include "themes/ThemeManager.hpp"
 #include "widgets/ChartDock.hpp"
 #include "widgets/HeaderStripModel.hpp"
@@ -206,6 +207,12 @@ TEST_F(ChartKeys, OrderFlowUsesTheChartDefaultAndSharesBothMenus) {
     show->trigger();
     EXPECT_FALSE(layers->flowFooter());
     EXPECT_FALSE(settings.settings().flowFooter);
+    // A style is only a style: the hidden footer stays hidden.
+    adaptive->trigger();
+    EXPECT_EQ(layers->footerMode(), "adaptive");
+    EXPECT_FALSE(layers->flowFooter());
+    cells->trigger();
+    EXPECT_FALSE(settings.settings().flowFooter);
     // Both menus read the current layer settings on opening.
     ASSERT_TRUE(settings.apply({{"flowFooter", true}}).isEmpty());
     EXPECT_TRUE(layers->flowFooter());
@@ -220,7 +227,7 @@ TEST_F(ChartKeys, OrderFlowUsesTheChartDefaultAndSharesBothMenus) {
     EXPECT_TRUE(adaptive->isChecked());
     EXPECT_FALSE(cells->isChecked());
     adaptive->trigger();
-    EXPECT_TRUE(layers->flowFooter());
+    EXPECT_FALSE(layers->flowFooter());
     EXPECT_EQ(layers->footerMode(), "adaptive");
     model->setAvailableTimeframes(instrument::equityIntervals, true);
     emit gear->aboutToShow();
@@ -238,7 +245,7 @@ TEST_F(ChartKeys, OrderFlowUsesTheChartDefaultAndSharesBothMenus) {
     EXPECT_TRUE(replacement->menuAction()->isEnabled());
     EXPECT_TRUE(all->actions().contains(replacement->menuAction()));
     int count = 0;
-    for (auto* action : all->actions()) count += action->text() == "Order flow";
+    for (auto* action : all->actions()) count += headerMenuLabel(action) == "Order flow";
     EXPECT_EQ(count, 1);
     controls.setRenderer(nullptr);
 }

@@ -8,6 +8,7 @@
 #include "chart/core/ProfileTimeframes.hpp"
 #include "models/DisplayTime.hpp"
 #include "render/heatmap/HeatmapGpuLayer.hpp"
+#include "themes/HeaderMenuStyle.hpp"
 #include "widgets/HeatmapSettingsDialog.hpp"
 #include "widgets/HeaderStripModel.hpp"
 #include "widgets/HeatmapTelemetryDock.hpp"
@@ -20,6 +21,8 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <tuple>
 
 namespace {
 // The saved candleStyle values, in ChartLookSettings' style order (0 Candle, 1 Hollow, 2 Line).
@@ -285,9 +288,11 @@ void HeatmapChartControls::setHeader(HeaderStripModel *header) {
     connect(header, &HeaderStripModel::tickPresetRequested, this, [this](qint64 units) { requestTickPreset(units); });
     connect(header, &HeaderStripModel::volumeSettingsRequested, this, [this](QQuickItem *anchor) {
         if (!m_hooks.openSettings) return;
-        m_hooks.openSettings("Chart");
+        m_hooks.openSettings("Chart"); // the page that holds the Volume group
         if (m_dialog) m_dialog->focusVolume(anchor);
     });
+    // The last entry of each layer menu: that feature's section of the settings.
+    connect(header, &HeaderStripModel::settingsSectionRequested, this, &HeatmapChartControls::openSettings);
     connect(header, &HeaderStripModel::liquidityRangeEdited, this, &HeatmapChartControls::requestLiquidityRange);
     connect(header, &HeaderStripModel::candlesToggled, this, &HeatmapChartControls::scheduleSync);
     connect(header, &HeaderStripModel::crosshairSelected, this, [this](bool on) {
@@ -395,40 +400,120 @@ void HeatmapChartControls::requestCandleStyle(int style) {
     syncNow();
 }
 
-// The chart text size presets the menu offers (textMinPx/textMaxPx; the dialog's
-// Chart tab, Advanced, edits any values). Never below the 13 px MSDF floor.
+void HeatmapChartControls::openSettings(const QString &section) {
+    if (m_hooks.openSettings) m_hooks.openSettings(section);
+}
+
+// The chart text size presets the menu offers (textMinPx/textMaxPx; Chart settings takes any
+// values). Never below the 13 px MSDF floor.
 namespace {
 struct SizePreset {
     const char *name;
     double minPx, maxPx;
 };
-constexpr SizePreset kLabelSizes[] = {{"Small (13-15 px)", 13, 15}, {"Medium (13-18 px)", 13, 18},
-                                      {"Large (16-22 px)", 16, 22}};
+constexpr SizePreset kLabelSizes[] = {{"Small", 13, 15}, {"Medium", 13, 18}, {"Large", 16, 22}};
 constexpr int kLadderWidths[] = {60, 90, 120, 180, 240};
 constexpr double kWallMultiples[] = {2, 3, 4, 6, 8};
+constexpr double kTradeMinimums[] = {0, -1, 100, 1000, 10000, 100000}; // -1: the visible median
+
+// The sections "More settings" lists, by the names the settings dialog knows them.
+struct SettingsEntry {
+    const char *name, *text, *section;
+};
+constexpr SettingsEntry kSettingsSections[] = {
+    {"chartMenuSettingsCandles", "Candles…", "Candles"},
+    {"chartMenuSettingsVolume", "Volume…", "Volume"},
+    {"chartMenuSettingsHeatmap", "Heatmap…", "Heatmap"},
+    {"chartMenuSettingsFootprint", "Footprint…", "Footprint"},
+    {"chartMenuSettingsOrderFlow", "Order flow…", "Order Flow"},
+    {"chartMenuSettingsTrades", "Trade bubbles…", "Trades"},
+    {"chartMenuSettingsTpo", "Market profile…", "TPO"},
+    {"chartMenuSettingsTick", "Tick and live data…", "Tick"},
+    {"chartMenuSettingsAdvanced", "Advanced…", "Advanced"}};
+
+QMenu *addSubmenu(QMenu *parent, const char *title, const char *name, const QString &tip = {}) {
+    auto *menu = new HeaderMenu(QString::fromUtf8(title), parent);
+    menu->setObjectName(name);
+    menu->setToolTipsVisible(true);
+    if (!tip.isEmpty()) menu->menuAction()->setToolTip(tip);
+    parent->addMenu(menu);
+    return menu;
+}
+
+QString number(double value) { return QLocale::c().toString(value, 'g', 6); }
+QString widthText(int px) { return QStringLiteral("%1 px").arg(px); }
+QString sizeText(double minPx, double maxPx) { return QStringLiteral("%1–%2 px").arg(number(minPx), number(maxPx)); }
+QString wallText(double multiple) { return QStringLiteral("%1× side median").arg(number(multiple)); }
+QString tradeMinimumText(double value, const QString &quote) {
+    if (value == 0) return QStringLiteral("All trades");
+    if (value < 0) return QStringLiteral("Auto (median in view)");
+    return LiquidityRangeScale::amountText(value) + QLatin1Char(' ') + quote;
+}
+
+// Marks the preset (its data) equal to `current` and shows `text` on the submenu's own row. A
+// value no preset has (the settings and the Agent API take any) is a marked row in its place
+// among them, there only while it is current and not a choice.
+void showPreset(QMenu *menu, double current, const QString &text) {
+    delete menu->findChild<QAction *>("chartMenuCustomValue", Qt::FindDirectChildrenOnly);
+    QAction *next = nullptr; // the first larger preset
+    bool preset = false;
+    for (QAction *action : menu->actions()) {
+        const double value = action->data().toDouble();
+        action->setChecked(value == current);
+        preset = preset || value == current;
+        if (!next && value > current) next = action;
+    }
+    setHeaderMenuValue(menu->menuAction(), text);
+    if (preset) return;
+    auto *custom = new QAction(text + QStringLiteral(" (current)"), menu);
+    custom->setObjectName("chartMenuCustomValue");
+    custom->setCheckable(true);
+    custom->setEnabled(false);
+    menu->findChild<QActionGroup *>()->addAction(custom);
+    custom->setChecked(true);
+    menu->insertAction(next, custom);
+}
 } // namespace
+
+// An entry of the chart menu; without an action it is disabled (the host has no such hook).
+QAction *HeatmapChartControls::addMenuEntry(QMenu *menu, const QString &text, const char *name, std::function<void()> run) {
+    QAction *action = menu->addAction(text);
+    action->setObjectName(name);
+    action->setEnabled(bool(run));
+    if (run) connect(action, &QAction::triggered, this, [run = std::move(run)] { run(); });
+    return action;
+}
+
+QAction *HeatmapChartControls::addSettingsEntry(QMenu *menu, const QString &text, const char *name, const QString &section) {
+    return addMenuEntry(menu, text, name, m_hooks.openSettings ? [this, section] { openSettings(section); }
+                                                               : std::function<void()>());
+}
 
 bool HeatmapChartControls::orderFlowAvailable() const {
     return m_renderer && m_renderer->layers()->supportsFlowPanes() && m_header && m_header->chartAttached() &&
            !m_header->equity() && !m_header->symbol().startsWith("TICK:");
 }
 
-void HeatmapChartControls::addOrderFlowMenu() {
-    auto *flow = m_header->chartMenu()->addMenu("Order flow");
-    flow->setObjectName("chartMenuOrderFlow");
-    flow->setToolTipsVisible(true);
-    auto toggle = [this, flow](const char *label, const char *name, auto setter) {
+// The panes under price: which are on, then how the flow footer looks. Neither changes the other.
+void HeatmapChartControls::addOrderFlowMenu(QMenu *menu) {
+    auto *flow = addSubmenu(menu, "Order flow", "chartMenuOrderFlow", "Panes under price: the flow footer, CVD and RSI");
+    auto toggle = [this, flow](const char *label, const char *name, const char *tip, auto setter) {
         auto *entry = flow->addAction(label);
         entry->setObjectName(name);
         entry->setCheckable(true);
+        entry->setToolTip(tip);
         connect(entry, &QAction::triggered, this, [this, setter](bool checked) {
             if (orderFlowAvailable()) (m_renderer->layers()->*setter)(checked);
         });
     };
-    toggle("Flow footer", "chartMenuFlowFooter", &chart::LayerVisibility::writeFlowFooter);
-    toggle("CVD", "chartMenuCvd", &chart::LayerVisibility::showCvd);
-    toggle("RSI 14", "chartMenuRsi", &chart::LayerVisibility::showRsi);
+    addHeaderMenuHeading(flow, "Panes", "chartMenuFlowPanes");
+    toggle("Flow footer", "chartMenuFlowFooter", "Delta, cumulative delta and volume in a table under the candles",
+           &chart::LayerVisibility::writeFlowFooter);
+    toggle("CVD", "chartMenuCvd", "Cumulative volume delta: the running total of buy minus sell volume",
+           &chart::LayerVisibility::showCvd);
+    toggle("RSI 14", "chartMenuRsi", "Relative strength index over 14 closed candles", &chart::LayerVisibility::showRsi);
     flow->addSeparator();
+    addHeaderMenuHeading(flow, "Footer style", "chartMenuFlowStyle");
     auto *modes = new QActionGroup(flow);
     auto addMode = [&](const char *label, const char *name, const QString &mode, const char *tip) {
         auto *entry = flow->addAction(label);
@@ -437,16 +522,107 @@ void HeatmapChartControls::addOrderFlowMenu() {
         entry->setToolTip(tip);
         modes->addAction(entry);
         connect(entry, &QAction::triggered, this, [this, mode] {
-            if (!orderFlowAvailable()) return;
-            auto *layers = m_renderer->layers();
-            layers->setFooterMode(mode);
-            if (!layers->flowFooter()) layers->writeFlowFooter(true);
+            if (orderFlowAvailable()) m_renderer->layers()->setFooterMode(mode);
         });
     };
     addMode("Colored cells", "chartMenuFlowCells", "exact",
-            "Point at a cell to see its interval and exact values. Flow uses one-second totals on 100 ms charts.");
-    addMode("Adaptive", "chartMenuFlowAdaptive", "adaptive",
-            "Show fewer text columns as you zoom out.");
+            "A coloured cell for every interval. Point at a cell to see its interval and exact values. "
+            "100 ms charts use one-second totals.");
+    addMode("Adaptive text", "chartMenuFlowAdaptive", "adaptive",
+            "Numbers only. As you zoom out it prints fewer intervals so the text never overlaps. "
+            "Each number is still one interval, not a sum of the ones left out.");
+    flow->addSeparator();
+    addSettingsEntry(flow, "Order flow settings…", "chartMenuFlowSettings", "Order Flow");
+}
+
+// Each overlay switch heads its own parameters, whose rows show the current value.
+void HeatmapChartControls::addOverlayGroups(QMenu *menu) {
+    auto toggle = [&](const char *text, const char *name, const char *tip, std::function<void()> run) {
+        QAction *action = addMenuEntry(menu, text, name, std::move(run));
+        action->setCheckable(true);
+        action->setToolTip(QString::fromUtf8(tip));
+    };
+    auto presets = [&](const char *title, const char *name, const QString &tip, const char *presetName, const auto &values,
+                       const auto &text, const auto &pick) {
+        QMenu *submenu = addSubmenu(menu, title, name, tip);
+        auto *group = new QActionGroup(submenu);
+        for (const auto value : values) {
+            QAction *action = addMenuEntry(submenu, text(value), presetName, [pick, value] { pick(value); });
+            action->setCheckable(true);
+            action->setData(value);
+            group->addAction(action);
+        }
+    };
+    toggle("Trade bubbles", "chartMenuTrades",
+           "Live trades of this session at their price; buys use the bid colour, sells the ask colour. No history.", [this] {
+        const auto error = m_model->apply({{"showTrades", !m_model->settings().showTrades}});
+        if (!error.isEmpty()) sLog_Warning("Trades toggle rejected: " << error);
+    });
+    const auto tradeText = [this](double value) { return tradeMinimumText(value, m_header->quoteAsset()); };
+    presets("Minimum trade value", "chartMenuTradeSize", {}, "chartMenuTradeSizePreset", kTradeMinimums, tradeText,
+            [this](double value) {
+        const auto error = m_model->apply({{"tradeMinNotional", value}});
+        if (!error.isEmpty()) sLog_Warning("Trade size rejected: " << error);
+    });
+    menu->addSeparator();
+    toggle("Order book ladder", "chartMenuLadder",
+           "Resting book size per chart row in a strip at the right edge (needs the heatmap tick grid)",
+           [this] { requestLadder(!(m_renderer && m_renderer->layers()->ladderEnabled())); });
+    presets("Ladder width", "chartMenuLadderWidth", "The length of the ladder's longest bar", "chartMenuLadderWidthPreset",
+            kLadderWidths, widthText, [this](int px) { requestLadderWidth(px); });
+    toggle("Wall radar", "chartMenuWallRadar",
+           "Mark ladder rows at or above the wall threshold and point at walls outside the view. "
+           "Turning it on also shows the ladder it draws on.",
+           [this] { requestWallRadar(!(m_renderer && m_renderer->layers()->wallRadarEnabled())); });
+    presets("Wall threshold", "chartMenuWallMultiple",
+            "How large a ladder row must be to count as a wall. Side median is the middle size of the rows on the same side "
+            "(bids or asks), taken from the 32 rows nearest the best price, empty ones left out.",
+            "chartMenuWallMultiplePreset", kWallMultiples, wallText, [this](double multiple) { requestWallMultiple(multiple); });
+    menu->addSeparator();
+    toggle("Liquidity labels", "chartMenuLabels",
+           "The resting size inside each coloured heatmap cell. They show once every label in view fits: zoom in if none do.",
+           [this] { requestLabels(!m_model->settings().showLabels); });
+    QMenu *currency = addSubmenu(menu, "Label currency", "chartMenuCurrency",
+                                 "Liquidity labels as value (size × price) or as an amount of the asset");
+    auto *currencyGroup = new QActionGroup(currency);
+    for (const bool usd : {true, false}) {
+        QAction *action = addMenuEntry(currency, usd ? "USD ($1.24M)" : "Asset (12.5)",
+                                       usd ? "chartMenuCurrencyUsd" : "chartMenuCurrencyAsset",
+                                       [this, usd] { requestLabelCurrency(usd); });
+        action->setCheckable(true);
+        action->setData(usd ? 1 : 0);
+        currencyGroup->addAction(action);
+    }
+    QMenu *size = addSubmenu(menu, "Cell text size", "chartMenuLabelSize",
+                             "The smallest and largest text in chart cells: liquidity labels, footprint numbers and profile letters. "
+                             "Text grows with its cell between the two.");
+    auto *sizeGroup = new QActionGroup(size);
+    for (int i = 0; i < int(std::size(kLabelSizes)); ++i) {
+        const auto preset = kLabelSizes[i];
+        QAction *action = addMenuEntry(size, QStringLiteral("%1 (%2)").arg(preset.name, sizeText(preset.minPx, preset.maxPx)),
+                                       "chartMenuLabelSizePreset", [this, preset] { requestLabelSize(preset.minPx, preset.maxPx); });
+        action->setCheckable(true);
+        action->setData(i);
+        sizeGroup->addAction(action);
+    }
+}
+
+// What is not about reading the chart: workspace, commands, diagnostics.
+void HeatmapChartControls::addWorkspaceMenus(QMenu *menu) {
+    QMenu *layouts = addSubmenu(menu, "Layouts", "chartMenuLayouts", "Save, restore or reset a workspace layout");
+    addMenuEntry(layouts, "Save current layout…", "chartMenuSaveLayout", m_hooks.saveLayout);
+    addMenuEntry(layouts, "Restore layout…", "chartMenuRestoreLayout", m_hooks.restoreLayout);
+    addMenuEntry(layouts, "Reset to default layout", "chartMenuResetLayout", m_hooks.resetLayout);
+    // The header adds its own commands above these (Quick Search, Screenshot, Keyboard Shortcuts).
+    QMenu *utilities = addSubmenu(menu, "Utilities", "chartMenuUtilities", "Search, screenshot, shortcuts and font");
+    // The host's file-only screenshot, for callers that find it by name: the visible entry is the header's.
+    addMenuEntry(utilities, "Save chart screenshot", "chartMenuScreenshot", m_hooks.screenshot)->setVisible(false);
+    utilities->addSeparator();
+    addMenuEntry(utilities, "Font…", "chartMenuFont", m_hooks.fontSettings);
+    QMenu *debug = addSubmenu(menu, "Diagnostics", "chartMenuDiagnostics", "Heatmap telemetry and advanced rendering settings");
+    addMenuEntry(debug, "Heatmap telemetry", "chartMenuTelemetry",
+                 [this] { requestTelemetryVisible(!m_model->settings().showTelemetry); })->setCheckable(true);
+    addSettingsEntry(debug, "Advanced settings…", "chartMenuDebugSettings", "Advanced");
 }
 
 void HeatmapChartControls::buildChartMenu() {
@@ -458,157 +634,79 @@ void HeatmapChartControls::buildChartMenu() {
     qDeleteAll(menu->findChildren<QMenu *>(QString(), Qt::FindDirectChildrenOnly));
     disconnect(menu, &QMenu::aboutToShow, this, nullptr);
     connect(menu, &QMenu::aboutToShow, this, &HeatmapChartControls::refreshChartMenu);
-    auto add = [&](QMenu *parent, const QString &text, const char *name, std::function<void()> fn) {
-        QAction *a = parent->addAction(text);
-        a->setObjectName(name);
-        a->setEnabled(bool(fn));
-        if (fn) connect(a, &QAction::triggered, this, [fn] { fn(); });
-        return a;
-    };
-    const auto hook = [](const std::function<void()> &f) { return f ? f : std::function<void()>{}; };
-    // One entry for the one settings dialog (MENU-2); its tabs reach the rest.
-    add(menu, "Chart settings...", "chartMenuSettings",
-        m_hooks.openSettings ? std::function<void()>([this] { m_hooks.openSettings("Chart"); }) : nullptr);
-    addOrderFlowMenu();
-    // Each overlay switch heads one group with its parameters (MENU-4).
+    addSettingsEntry(menu, "Chart settings…", "chartMenuSettings", "Chart");
+    QMenu *sections = addSubmenu(menu, "More settings", "chartMenuSettingsSections", "Open the settings at one feature");
+    for (const auto &[name, text, section] : kSettingsSections)
+        addSettingsEntry(sections, QString::fromUtf8(text), name, QString::fromLatin1(section));
     menu->addSeparator();
-    QAction *trades = add(menu, "Trades", "chartMenuTrades", [this] {
-        const auto error = m_model->apply({{"showTrades", !m_model->settings().showTrades}});
-        if (!error.isEmpty()) sLog_Warning("Trades toggle rejected: " << error);
-    });
-    trades->setCheckable(true);
-    trades->setToolTip("Live session trades; buy uses the bid colour, sell the ask colour. No backfill.");
-    QMenu *tradeSize = menu->addMenu("Minimum trade notional (quote)");
-    tradeSize->setObjectName("chartMenuTradeSize");
-    auto *tradeGroup = new QActionGroup(tradeSize);
-    for (double value : {0., -1., 100., 1000., 10000., 100000.}) {
-        QAction *a = add(tradeSize, value == 0 ? "All trades" : value < 0 ? "Auto (visible median)" : QString::number(value, 'f', 0),
-                         "chartMenuTradeSizePreset", [this, value] {
-            const auto error = m_model->apply({{"tradeMinNotional", value}});
-            if (!error.isEmpty()) sLog_Warning("Trade size rejected: " << error);
-        });
-        a->setCheckable(true);
-        a->setData(value);
-        tradeGroup->addAction(a);
-    }
+    addOrderFlowMenu(menu);
     menu->addSeparator();
-    QAction *ladder = add(menu, "Order book ladder", "chartMenuLadder", [this] {
-        requestLadder(!(m_renderer && m_renderer->layers()->ladderEnabled()));
-    });
-    ladder->setCheckable(true);
-    ladder->setToolTip("Resting book size per chart row in a strip at the right edge (needs the heatmap tick grid).");
-    QMenu *ladderWidth = menu->addMenu("Ladder width");
-    ladderWidth->setObjectName("chartMenuLadderWidth");
-    auto *ladderGroup = new QActionGroup(ladderWidth);
-    for (int px : kLadderWidths) {
-        QAction *a = add(ladderWidth, QString("%1 px").arg(px), "chartMenuLadderWidthPreset", [this, px] { requestLadderWidth(px); });
-        a->setCheckable(true);
-        a->setData(px);
-        ladderGroup->addAction(a);
-    }
+    addOverlayGroups(menu);
     menu->addSeparator();
-    QAction *radar = add(menu, "Wall radar", "chartMenuWallRadar", [this] {
-        requestWallRadar(!(m_renderer && m_renderer->layers()->wallRadarEnabled()));
-    });
-    radar->setCheckable(true);
-    radar->setToolTip("Mark bins at or above the wall threshold; point at walls outside the window");
-    QMenu *wallMultiple = menu->addMenu("Wall threshold");
-    wallMultiple->setObjectName("chartMenuWallMultiple");
-    auto *wallGroup = new QActionGroup(wallMultiple);
-    for (double multiple : kWallMultiples) {
-        QAction *a = add(wallMultiple, QString("%1x side median").arg(multiple), "chartMenuWallMultiplePreset",
-                         [this, multiple] { requestWallMultiple(multiple); });
-        a->setCheckable(true);
-        a->setData(multiple);
-        wallGroup->addAction(a);
-    }
-    menu->addSeparator();
-    QAction *labels = add(menu, "Liquidity labels", "chartMenuLabels", [this] {
-        requestLabels(!m_model->settings().showLabels);
-    });
-    labels->setCheckable(true);
-    QMenu *currency = menu->addMenu("Label currency");
-    currency->setObjectName("chartMenuCurrency");
-    auto *currencyGroup = new QActionGroup(currency);
-    for (const auto &[text, usd] : {std::pair{"USD ($1.24M)", true}, std::pair{"Asset (12.5)", false}}) {
-        QAction *a = add(currency, text, usd ? "chartMenuCurrencyUsd" : "chartMenuCurrencyAsset",
-                         [this, usd = usd] { requestLabelCurrency(usd); });
-        a->setCheckable(true);
-        currencyGroup->addAction(a);
-    }
-    QMenu *size = menu->addMenu("Label size");
-    size->setObjectName("chartMenuLabelSize");
-    auto *sizeGroup = new QActionGroup(size);
-    for (size_t i = 0; i < std::size(kLabelSizes); ++i) {
-        const auto preset = kLabelSizes[i];
-        QAction *a = add(size, preset.name, "chartMenuLabelSizePreset",
-                         [this, preset] { requestLabelSize(preset.minPx, preset.maxPx); });
-        a->setCheckable(true);
-        a->setData(int(i));
-        sizeGroup->addAction(a);
-    }
-    menu->addSeparator();
-    add(menu, "Save chart screenshot", "chartMenuScreenshot", hook(m_hooks.screenshot));
-    QMenu *layouts = menu->addMenu("Layouts");
-    layouts->setObjectName("chartMenuLayouts");
-    add(layouts, "Save current layout...", "chartMenuSaveLayout", hook(m_hooks.saveLayout));
-    add(layouts, "Restore layout...", "chartMenuRestoreLayout", hook(m_hooks.restoreLayout));
-    add(layouts, "Reset to default layout", "chartMenuResetLayout", hook(m_hooks.resetLayout));
-    add(menu, "Font...", "chartMenuFont", hook(m_hooks.fontSettings));
-    QMenu *debug = menu->addMenu("Diagnostics");
-    debug->setObjectName("chartMenuDiagnostics");
-    QAction *telemetry = add(debug, "Heatmap telemetry", "chartMenuTelemetry", [this] {
-        requestTelemetryVisible(!m_model->settings().showTelemetry);
-    });
-    telemetry->setCheckable(true);
-    add(debug, "Advanced settings...", "chartMenuDebugSettings",
-        m_hooks.openSettings ? std::function<void()>([this] { m_hooks.openSettings("Debug"); }) : nullptr);
+    addWorkspaceMenus(menu);
     refreshChartMenu();
+}
+
+void HeatmapChartControls::refreshOrderFlowMenu(QMenu *flow) {
+    const auto action = [flow](const char *name) { return flow->findChild<QAction *>(name); };
+    const auto *layers = m_renderer ? m_renderer->layers() : nullptr;
+    flow->menuAction()->setVisible(orderFlowAvailable());
+    QStringList shown;
+    for (const auto &[name, text, on] : {std::tuple{"chartMenuFlowFooter", "Footer", layers && layers->flowFooter()},
+                                         std::tuple{"chartMenuCvd", "CVD", layers && layers->cvdStripPx() > 0},
+                                         std::tuple{"chartMenuRsi", "RSI", layers && layers->rsiStripPx() > 0}}) {
+        action(name)->setChecked(on);
+        if (on) shown << text;
+    }
+    setHeaderMenuValue(flow->menuAction(), shown.isEmpty() ? QStringLiteral("Off") : shown.join(QStringLiteral(", ")));
+    // The style can be set while the footer is hidden: say why nothing on the chart changes.
+    setHeaderMenuValue(action("chartMenuFlowStyle"), layers && layers->flowFooter() ? QString() : QStringLiteral("Footer off"));
+    action("chartMenuFlowCells")->setChecked(layers && layers->footerCells());
+    action("chartMenuFlowAdaptive")->setChecked(layers && !layers->footerCells());
 }
 
 void HeatmapChartControls::refreshChartMenu() {
     QMenu *menu = m_header ? m_header->chartMenu() : nullptr;
-    if (!menu) return;
+    if (!menu || !menu->findChild<QMenu *>("chartMenuOrderFlow")) return;
     const auto &s = m_model->settings();
-    if (auto *flow = menu->findChild<QMenu *>("chartMenuOrderFlow")) {
-        flow->menuAction()->setVisible(orderFlowAvailable());
-        const auto *layers = m_renderer ? m_renderer->layers() : nullptr;
-        flow->findChild<QAction *>("chartMenuFlowFooter")->setChecked(layers && layers->flowFooter());
-        flow->findChild<QAction *>("chartMenuCvd")->setChecked(layers && layers->cvdStripPx() > 0);
-        flow->findChild<QAction *>("chartMenuRsi")->setChecked(layers && layers->rsiStripPx() > 0);
-        flow->findChild<QAction *>("chartMenuFlowCells")->setChecked(layers && layers->footerCells());
-        flow->findChild<QAction *>("chartMenuFlowAdaptive")->setChecked(layers && !layers->footerCells());
-    }
-    for (QAction *a : menu->findChildren<QAction *>()) {
-        const QString name = a->objectName();
-        if (name == "chartMenuTelemetry") {
-            a->setChecked(s.showTelemetry);
-            a->setEnabled(bool(m_dock));
-            a->setToolTip(m_dock ? "Show detailed heatmap diagnostics" : "Heatmap telemetry is unavailable without its dock");
-        } else if (name == "chartMenuTrades") {
-            a->setChecked(s.showTrades);
-        } else if (name == "chartMenuTradeSizePreset") {
-            a->setChecked(s.tradeMinNotional == a->data().toDouble());
-        } else if (name == "chartMenuLabels") {
-            a->setChecked(s.showLabels);
-        } else if (name == "chartMenuLadder") {
-            a->setChecked(m_renderer && m_renderer->layers()->ladderEnabled());
-            a->setEnabled(bool(m_renderer));
-        } else if (name == "chartMenuLadderWidthPreset") {
-            a->setChecked(s.ladderWidthPx == a->data().toInt());
-        } else if (name == "chartMenuWallRadar") {
-            a->setChecked(m_renderer && m_renderer->layers()->wallRadarEnabled());
-            a->setEnabled(bool(m_renderer));
-        } else if (name == "chartMenuWallMultiplePreset") {
-            a->setChecked(s.wallMultiple == a->data().toDouble());
-        }
-        else if (name == "chartMenuCurrencyUsd") a->setChecked(s.labelCurrency == "usd");
-        else if (name == "chartMenuCurrencyAsset") a->setChecked(s.labelCurrency == "asset");
-        else if (name == "chartMenuLabelSizePreset") {
-            const auto &p = kLabelSizes[a->data().toInt()];
-            a->setChecked(p.minPx == s.textMinPx && p.maxPx == s.textMaxPx);
-        }
-    }
+    const auto submenu = [menu](const char *name) { return menu->findChild<QMenu *>(name); };
+    const auto show = [menu](const char *name, bool on, const QString &value = {}) {
+        auto *action = menu->findChild<QAction *>(name);
+        action->setChecked(on);
+        setHeaderMenuValue(action, value);
+        return action;
+    };
+    refreshOrderFlowMenu(submenu("chartMenuOrderFlow"));
+
+    const QString quote = m_header->quoteAsset();
+    show("chartMenuTrades", s.showTrades);
+    for (QAction *preset : submenu("chartMenuTradeSize")->actions())
+        if (preset->objectName() == "chartMenuTradeSizePreset") preset->setText(tradeMinimumText(preset->data().toDouble(), quote));
+    showPreset(submenu("chartMenuTradeSize"), s.tradeMinNotional,
+               s.tradeMinNotional < 0 ? QStringLiteral("Auto") : tradeMinimumText(s.tradeMinNotional, quote));
+    submenu("chartMenuTradeSize")->menuAction()->setToolTip(
+        QStringLiteral("Hide bubbles worth less than this (size × price, in %1). Auto hides those below the median of the trades "
+                       "in view. The trades still count everywhere else.").arg(quote));
+
+    const auto *layers = m_renderer ? m_renderer->layers() : nullptr;
+    const bool ladder = layers && layers->ladderEnabled(), radar = layers && layers->wallRadarEnabled();
+    show("chartMenuLadder", ladder)->setEnabled(layers != nullptr);
+    showPreset(submenu("chartMenuLadderWidth"), s.ladderWidthPx, widthText(s.ladderWidthPx));
+    show("chartMenuWallRadar", radar, radar && !ladder ? QStringLiteral("Ladder off") : QString())->setEnabled(layers != nullptr);
+    showPreset(submenu("chartMenuWallMultiple"), s.wallMultiple, wallText(s.wallMultiple));
+
+    show("chartMenuLabels", s.showLabels, layers && !layers->heatmapEnabled() ? QStringLiteral("Heatmap off") : QString());
+    const bool usd = s.labelCurrency == "usd";
+    menu->findChild<QAction *>("chartMenuCurrencyAsset")->setText(m_header->baseAsset() + QStringLiteral(" (12.5)"));
+    showPreset(submenu("chartMenuCurrency"), usd ? 1 : 0, usd ? QStringLiteral("USD") : m_header->baseAsset());
+    const auto size = std::find_if(std::begin(kLabelSizes), std::end(kLabelSizes),
+                                   [&](const SizePreset &p) { return p.minPx == s.textMinPx && p.maxPx == s.textMaxPx; });
+    showPreset(submenu("chartMenuLabelSize"), size == std::end(kLabelSizes) ? -1 : double(size - std::begin(kLabelSizes)),
+               sizeText(s.textMinPx, s.textMaxPx));
+
+    show("chartMenuTelemetry", s.showTelemetry)->setEnabled(bool(m_dock));
+    menu->findChild<QAction *>("chartMenuTelemetry")->setToolTip(
+        m_dock ? "Show detailed heatmap diagnostics" : "Heatmap telemetry is unavailable without its dock");
 }
 
 void HeatmapChartControls::setDialog(HeatmapSettingsDialog *dialog) {

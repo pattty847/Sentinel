@@ -20,6 +20,7 @@ Item {
     property bool flat: false        // a single choice (timeframe): "on" is the teal mark
     property bool value: false       // the text is a value: primary ink at rest
     property bool chevron: false
+    property bool open: false        // the menu this control opens is showing
     property bool checked: false
     property bool strong: false      // symbol style
     property bool segment: false     // tighter padding (timeframes, layers)
@@ -70,7 +71,7 @@ Item {
         width: Math.ceil(content.implicitWidth) + 2 * root.padX
         height: parent.height
         radius: HeaderTokens.radius
-        color: root.pressed ? HeaderTokens.press : root.hovered ? HeaderTokens.hover : "transparent"
+        color: root.pressed ? HeaderTokens.press : root.hovered || root.open ? HeaderTokens.hover : "transparent"
         Behavior on color { ColorAnimation { duration: HeaderTokens.hoverMs } }
 
         Rectangle { // "on": an underline on the strip's bottom edge, under the text
@@ -155,12 +156,15 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.verticalCenterOffset: 1
             }
-            HIcon { // 9 x 5 chevron on whole pixels
+            HIcon { // 9 x 5 chevron on whole pixels; it points up while its menu is open
+                objectName: "chevron"
                 visible: root.chevron
-                name: "chevron"
+                name: root.open ? "chevronUp" : "chevron"
+                stroke: 1.5
                 width: 9; height: 20
                 transform: Translate { x: -4; y: 2 }
-                color: !root.enabled ? HeaderTokens.textOff : root.lit ? HeaderTokens.text : HeaderTokens.text3
+                color: !root.enabled ? HeaderTokens.textOff
+                     : root.lit || root.hovered || root.pressed || root.open ? HeaderTokens.text : HeaderTokens.text2
             }
         }
         Text { // the warn mark: over the face's top right, so the control keeps its width

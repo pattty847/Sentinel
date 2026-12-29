@@ -1072,7 +1072,7 @@ TEST(ProfileControls, MenuOffersIndependentToggleAndBothMeasuresAfterThePrimaryL
     auto* toggle = menu->findChild<QAction*>("controlsProfiles");
     auto* measure = menu->findChild<QMenu*>("controlsProfileMeasure");
     ASSERT_NE(toggle, nullptr); ASSERT_NE(measure, nullptr);
-    EXPECT_EQ(toggle->text(), "Profiles (new)"); EXPECT_FALSE(toggle->isChecked());
+    EXPECT_EQ(toggle->text(), "Market profile"); EXPECT_FALSE(toggle->isChecked());
     const auto actions = menu->actions();
     EXPECT_EQ(actions[actions.indexOf(toggle) - 1]->objectName(), "controlsFootprint");
     for (const char* retired : {"controlsTpo", "controlsVolumeProfile", "controlsTpoSession", "controlsTpoLayout"})

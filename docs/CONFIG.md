@@ -270,8 +270,8 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `footprintCandle` | spine | `spine`: left 6 px body pill and 1.5 px wick on cells-covered bars; `full`: chosen candle appearance. |
 | (settings only) `footprintDustNotional` | 2500 | Below this quote-currency threshold, each side keeps its fill and hides its number. Narrow strips omit bands whose combined bid and ask volume times the band price falls below the threshold. |
 | (settings only) `footprintNumbers` | true | Allows labels in split cells whenever the actual values fit. In Auto, at about 98.013 logical px with a visible spine or 88.013 logical px with candles hidden or full, the Numbers stage targets bands at least 17 px tall (2 px retention band). Short labels can appear earlier without changing row grouping. Turning numbers off hides all labels and caps grouping at Cells. The chart text rule decides all numbers or none; each number is the shared formatter's text for its own value in the layer's form (same value and same form print the same text in every layer), its ink centred in its half cell on device-snapped positions (within half a device pixel). At an unchanged view at the size limit, a live value that changes length can switch the numbers on or off (accepted). |
-| Footprint > Lock footprint rows | Off (Auto) | Lock the price increment shown in the menu. Visible rows must have one exact, buildable increment. Loading or partial history can qualify. Uncheck to return to Auto, including while Footprint is hidden or paused. |
-| (settings only) `extendHeatmap` | false | Boolean; draws the heatmap's now column (the resting book) forward from the live edge to the price axis (the empty future area), same tick, palette and brightness, following each book update; blank where the book is unknown; nothing while the heatmap layer is off (the header's Heatmap menu, "Extend"). |
+| Footprint > Lock footprint rows | Off (Adaptive) | Lock the price increment shown in the menu. Visible rows must have one exact, buildable increment. Loading or partial history can qualify. Uncheck to return to Adaptive, including while Footprint is hidden or paused. |
+| (settings only) `extendHeatmap` | false | Boolean; draws the heatmap's now column (the resting book) forward from the live edge to the price axis (the empty future area), same tick, palette and brightness, following each book update; blank where the book is unknown; nothing while the heatmap layer is off (the header's Heatmap menu, "Extend to price axis"). |
 | (settings only) `candleStyle` | `candle` | `candle` (filled bodies), `hollow` (up candles drawn as outlines) or `line` (a line through the closes). The header's Candles menu sets it and the Candles layer icon shows it; the settings dialog's Chart tab and the Agent API settings route set it too. |
 | (settings only) `showLadder` | false | Boolean; the book ladder over the price pane's right edge (chart menu "Order book ladder"). |
 | (settings only) `ladderWidthPx` | 64 | Integer 60..240 logical px; the ladder zone's width, the longest bar (chart menu "Ladder width"). Bars end at the price axis edge and grow left; no strip is reserved, the plot keeps its width. |
@@ -282,7 +282,7 @@ Volume bars use the candle body’s C1 x/width rule with premultiplied alpha. By
 
 The **Vol** control at the lower left of the price pane stays available when bars are hidden. Hover or Tab to reveal its gear. Click, Space or Enter opens Chart settings at the Volume group. Escape closes the dialog and returns focus to Vol after keyboard activation. The group edits visibility, placement, band and pane heights, opacity, up and down colours, and independent width and maximum width. If independent sizing is off in the configuration and both stored volume widths equal their configured defaults, enabling independent sizing copies the current candle widths. This also applies if you deliberately saved that exact pair. Otherwise the control restores the saved volume widths, including when independent sizing is on by default. Reset volume appearance restores configured styling and band height while keeping visibility, placement, pane height and candle settings. Chart reset restores the YAML defaults. Named layouts restore Volume placement and size while preserving current visibility.
 
-**Order flow panes.** On a crypto time chart, open the sliders icon → **Order flow**. Turn on **Flow footer**, **CVD** or **RSI 14** independently. Selecting **Colored cells** (72 logical px, the default) or **Adaptive** (55 logical px) also opens the footer. Sentinel saves footer visibility. The choice of footer mode lasts for the chart session. On a 100 ms chart, ten candles share each one-second flow total.
+**Order flow panes.** On a crypto time chart, open the sliders icon → **Order flow**. Under **Panes**, turn on **Flow footer**, **CVD** or **RSI 14** independently. The menu row names the panes that are on. **Footer style** is separate: **Colored cells** (72 logical px, the default) or **Adaptive text** (55 logical px, fewer printed intervals as you zoom out). Choosing a style never opens the footer, and the menu says **Footer off** while it is hidden. Sentinel saves footer visibility. The choice of footer mode lasts for the chart session. On a 100 ms chart, ten candles share each one-second flow total.
 
 RSI starts hidden. It uses closed candles with positive volume. A confirmed quiet interval leaves the calculation unchanged. After a missing close, RSI needs 15 traded closes before it can show a value again.
 
@@ -342,7 +342,29 @@ chart scene as a PNG in `gui.screenshot_dir`, then copy the image to the clipboa
 A failed save leaves the clipboard alone. Agent hosts and automated captures save files
 only.
 
-**Chart menu and header modes.** The chart header's gear opens the chart menu: Chart settings / Heatmap settings (the dialog's Chart and Look tabs), Trades and Minimum trade notional, Order book ladder and Ladder width (60, 90, 120, 180, 240 px), Wall radar and Wall threshold (2, 3, 4, 6, 8 x the side median), Liquidity labels, Label currency, Label size presets (13-15, 13-18, 16-22 px), Quick Search, Screenshot, Keyboard Shortcuts, Layouts (save, restore, reset), Font and Diagnostics. The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their names are the tooltips), each followed by a chevron that opens its options, live while the layer is off: Candles (Candle, Hollow, Line: `candleStyle`; the Candles icon shows the style), Heatmap (Extend: `extendHeatmap`; Tick; the liquidity range slider: `sensitivityMin`/`sensitivityMax`; Palette: `palettePreset`), Footprint (Numbers, Lock footprint rows, Fill, Brightness scale, Candle, Dust threshold and the shared Tick) and MP (Measure, Squares, Session, Naked levels). The tick is one menu shared by the Heatmap and Footprint menus; its veil warning is a "!" on the Heatmap chevron. Label appearance lives in the chart menu.
+**Chart menu and layer menus.** Every header menu has one form. A check mark switches one thing on or off. A round dot marks one choice of several. A row that opens a submenu shows the current choice and its unit. A value that is no preset, such as one typed in the settings, shows as a marked row that cannot be picked. The last entry opens that feature's section of the settings.
+
+The gear opens the chart menu:
+
+| Group | Entries |
+|---|---|
+| Settings | **Chart settings…**, and **More settings** for Candles, Volume, Heatmap, Footprint, Order flow, Trade bubbles, Market profile, Tick and live data, and Advanced |
+| Order flow | The panes and the footer style (above) |
+| Trade bubbles | The switch and **Minimum trade value** (size × price in the quote currency; Auto uses the median in view) |
+| Order book | **Order book ladder** and **Ladder width** (60, 90, 120, 180 or 240 px). **Wall radar** and **Wall threshold** (2, 3, 4, 6 or 8 × the side median). Turning the radar on also shows the ladder. The radar row says **Ladder off** when the ladder is hidden |
+| Labels | **Liquidity labels**, **Label currency** (USD or the asset) and **Cell text size** (13–15, 13–18 or 16–22 px). The text size also applies to footprint numbers and profile letters |
+| Workspace | **Layouts** (save, restore, reset), **Utilities** (Quick Search, Screenshot, Keyboard Shortcuts, Font) and **Diagnostics** (heatmap telemetry, Advanced settings) |
+
+The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their names are the tooltips). The chevron after each opens its options, live while the layer is off:
+
+| Layer | Options |
+|---|---|
+| Candles | Candle, Hollow, Line (`candleStyle`; the icon shows the style) |
+| Heatmap | Extend to price axis (`extendHeatmap`), Tick size, the liquidity range slider (`sensitivityMin`/`sensitivityMax`, marked Auto fit or Fixed), Palette (`palettePreset`) |
+| Footprint | Numbers, Lock footprint rows, Fill, Brightness scale, Candle, Dust threshold, Tick size |
+| MP | Measure, Squares, Session, Naked levels |
+
+**Tick size** is one menu shared by Heatmap and Footprint. It sets the price step of a heatmap cell. **Lock footprint rows** shows the price each footprint row covers: `Adaptive · $18` follows the zoom, and a locked row keeps its price. The tick's veil warning is a "!" on the Heatmap chevron. Shift+F10 opens the complete menu, which reaches every layer, option, pane and overlay by keyboard.
 
 **Settings UI (S6c).** The chart's Chart Settings dialog (header gear > Chart settings) has tabs Chart (labels and Candles with a live preview), Tick, Look, Budgets, Live, Debug (and TPO for the market profile's TPO look). Candle colours, opacity, body fraction, maximum body width, and wick width persist under `heatmap/<chartId>/` with the other chart settings; body fraction and maximum width also accept YAML defaults or settings patches. The candle style (`candleStyle`) is saved per chart like them. Dialog changes apply at once and are saved per chart (the Debug tab holds the telemetry toggle). The footer's Reset restores the current tab's YAML/config defaults, except Tick: it forgets the active symbol/timeframe's remembered choice and returns to the reference default; Log settings is in the Debug tab. The Budgets tab also edits the process RAM tiers (`heatmap/budgets/...`, every chart, applied to the running data service at once and saved only when it accepts them). The header's tick menu (in the Heatmap and Footprint menus) offers Manual presets and writes `manualTick`; a preset picked there is remembered under `heatmap/manualTick/<symbol>/<timeframeMs>`. The dialog, header, telemetry dock and Agent API all go through one `HeatmapSettingsModel` per chart, so a change from any of them shows in the others. Tone mapping (gamma/contrast/shader floor) stays a session control in the Look tab, as before.
 
@@ -538,7 +560,7 @@ SIGTERM shutdown, offline verification and the RAWL2 format.
 
 ### Profile blocks
 
-The chart controls menu offers **Profiles (new)** after the primary layers (the header's **MP**). It is
+The chart controls menu offers **Market profile** after the primary layers (the header's **MP**). It is
 OFF by default and owns activation of `ProfileFeed`: disabling it releases its history wants and
 live subscription. `GET /api/v1/profiles` reports `disabled` while off. The standalone data feed
 still accepts `SENTINEL_PROFILE_DATA=1` for data-only consumers; an attached chart layer overrides

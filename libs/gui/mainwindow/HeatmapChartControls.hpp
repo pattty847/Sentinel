@@ -15,9 +15,10 @@
 //   (candleStyle), the heatmap's Extend and palette, the footprint options and the
 //   profile (MP) choices;
 // - the timeZoneId setting -> DisplayTime, the zone of every chart time label;
-// - the chart settings menu (the header gear): one entry point for chart-level
-//   settings that exist (labels, label size, overlays, the settings dialog,
-//   screenshot, layouts, font). The host supplies the actions it owns (hooks).
+// - the chart menu (the header gear): the settings and their sections, the order flow
+//   panes, the overlays with their parameters, then workspace, utilities and diagnostics.
+//   Its form is every header menu's (HeaderStripModel.hpp). The host supplies the actions
+//   it owns (hooks).
 // Nothing here runs per frame.
 #include "render/heatmap/HeatmapSettingsModel.hpp"
 #include "chart/feeds/FootprintSelection.hpp"
@@ -35,6 +36,8 @@ class UnifiedGridRenderer;
 class HeatmapSettingsDialog;
 class HeaderStripModel;
 class HeatmapTelemetryDock;
+class QAction;
+class QMenu;
 class QTimer;
 
 class HeatmapChartControls final : public QObject {
@@ -51,14 +54,16 @@ public:
 
     // Actions of the chart menu the host owns (empty: the entry is disabled).
     struct MenuHooks {
-        std::function<void(const QString &tab)> openSettings; // the settings dialog on a tab
+        // The settings dialog at a section: Chart, Candles, Volume, Heatmap, Footprint, Order Flow,
+        // Trades, TPO, Tick or Advanced.
+        std::function<void(const QString &section)> openSettings;
         std::function<void()> screenshot;                     // save a chart screenshot
         std::function<void()> saveLayout, restoreLayout, resetLayout;
         std::function<void()> fontSettings;
     };
     void setMenuHooks(MenuHooks hooks);
-    // Rebuilds the chart menu's check states from the model and renderer (also on
-    // every aboutToShow).
+    // Refreshes the chart menu's marks and current values from the model and renderer (also
+    // on every aboutToShow).
     void refreshChartMenu();
     // The header mode the chart implies now.
     chartheader::ModeState modeState() const;
@@ -114,7 +119,13 @@ private:
     void requestWallRadar(bool on);
     void requestWallMultiple(double multiple);
     void buildChartMenu();
-    void addOrderFlowMenu();
+    QAction *addMenuEntry(QMenu *menu, const QString &text, const char *name, std::function<void()> run);
+    QAction *addSettingsEntry(QMenu *menu, const QString &text, const char *name, const QString &section);
+    void addOrderFlowMenu(QMenu *menu);
+    void addOverlayGroups(QMenu *menu);
+    void addWorkspaceMenus(QMenu *menu);
+    void refreshOrderFlowMenu(QMenu *flow);
+    void openSettings(const QString &section);
     bool orderFlowAvailable() const;
 
     heatmap::HeatmapSettingsModel *m_model = nullptr;

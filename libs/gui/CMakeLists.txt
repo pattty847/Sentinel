@@ -472,6 +472,9 @@ set(SENTINEL_SVG_FILES
     "${SENTINEL_SVG_DIR}/checkbox_tick.svg"
     "${SENTINEL_SVG_DIR}/menu_check.svg"
     "${SENTINEL_SVG_DIR}/menu_chevron.svg"
+    "${SENTINEL_SVG_DIR}/menu_chevron_off.svg"
+    "${SENTINEL_SVG_DIR}/menu_chevron_on.svg"
+    "${SENTINEL_SVG_DIR}/menu_radio.svg"
     "${SENTINEL_SVG_DIR}/full_screen.svg"
     "${SENTINEL_SVG_DIR}/refresh.svg"
 )
@@ -510,6 +513,9 @@ set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-ExtraLightItalic.tt
 set_source_files_properties("${SENTINEL_FONT_DIR}/RobotoMono-ThinItalic.ttf" PROPERTIES QT_RESOURCE_ALIAS "fonts/RobotoMono/RobotoMono-ThinItalic.ttf")
 
 set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron.svg")
+set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron_off.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron_off.svg")
+set_source_files_properties("${SENTINEL_SVG_DIR}/menu_chevron_on.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_chevron_on.svg")
+set_source_files_properties("${SENTINEL_SVG_DIR}/menu_radio.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_radio.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/menu_check.svg" PROPERTIES QT_RESOURCE_ALIAS "menu_check.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/chevron_down.svg" PROPERTIES QT_RESOURCE_ALIAS "chevron_down.svg")
 set_source_files_properties("${SENTINEL_SVG_DIR}/chevron_up.svg" PROPERTIES QT_RESOURCE_ALIAS "chevron_up.svg")

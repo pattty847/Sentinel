@@ -54,6 +54,7 @@
 #include "SyntheticHmc2Fixture.hpp"
 #include <QAccessible>
 #include <QAction>
+#include <QActionGroup>
 #include <QApplication>
 #include <QMainWindow>
 #include <QDockWidget>
@@ -153,11 +154,18 @@ QAction *menuAction(QMenu *menu, const QString &name, int nth = 0) {
     return nullptr;
 }
 
+// The visible rows by name ("|" a separator); menuValue is a row's current value.
 QStringList menuEntries(QMenu *menu) {
     QStringList entries;
     for (auto *action : menu->actions())
-        if (action->isVisible()) entries << (action->isSeparator() ? QStringLiteral("|") : action->text());
+        if (action->isVisible()) entries << (action->isSeparator() ? QStringLiteral("|") : headerMenuLabel(action));
     return entries;
+}
+QString menuValue(QMenu *root, const char *submenu) {
+    const auto *menu = root->findChild<QMenu *>(submenu);
+    if (menu) return headerMenuValue(menu->menuAction());
+    ADD_FAILURE() << "no submenu " << submenu;
+    return {};
 }
 
 // QTest::keyClicks has no QWindow overload.
@@ -451,10 +459,10 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerProfiles", "Market profile from the trade feed (TPO and volume)"},
         {"headerCandlesMenu", "Candle style: Candle"},
         {"headerHeatmapMenu", "Heatmap options: tick $5, liquidity 0.05 – 50 BTC, Tide palette, extend off"},
-        {"headerFootprintMenu", "Footprint options: tick $5, numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500"},
+        {"headerFootprintMenu", "Footprint options: tick $5, numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500 USD"},
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart PNG and copy the image"},
-        {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart settings and appearance"},
+        {"headerFullscreen", "Enter fullscreen (F11)"}, {"headerSettings", "Chart menu: settings, order flow, overlays and layouts"},
         {"headerPointer", "Crosshair pointer: click for the regular arrow"},
         {"headerSymbol", "BTC-USD"}};
     for (const auto &[name, tip] : tips) {
@@ -535,7 +543,7 @@ TEST(ChartHeader, HeatmapMenuExtendPersistsAndReachesTheLayer) {
     ASSERT_FALSE(menu->actions().isEmpty());
     QAction *extend = menu->actions().first();
     EXPECT_EQ(extend->objectName(), "heatmapMenuExtend") << "the menu's first entry";
-    EXPECT_EQ(extend->text(), "Extend");
+    EXPECT_EQ(extend->text(), "Extend to price axis");
     EXPECT_TRUE(extend->isCheckable());
     EXPECT_FALSE(extend->icon().isNull()) << "the extend icon";
     emit menu->aboutToShow();
@@ -602,7 +610,8 @@ TEST(ChartHeader, MpOptionsMenuHoldsEverySectionAndFitsAt1920) {
     EXPECT_EQ(sections, (QStringList{"Measure", "Squares", "Session", "Naked levels"}));
     EXPECT_EQ(menuEntries(menu), (QStringList{"Measure", "Time", "Volume", "|", "Squares", "15 min", "30 min", "|",
                                               "Session", "Day", "Week", "Month", "Sessions", "|",
-                                              "Naked levels", "Off", "nPOC", "nPOC+VA"}));
+                                              "Naked levels", "Off", "nPOC", "nPOC+VA", "|",
+                                              "Market profile settings…"}));
     QSignalSpy measure(&strip.model, &HeaderStripModel::profileMeasureSelected);
     QSignalSpy squares(&strip.model, &HeaderStripModel::profileSquaresSelected);
     QSignalSpy session(&strip.model, &HeaderStripModel::profileSessionSelected);
@@ -666,7 +675,8 @@ TEST(ChartHeader, MpOptionsMenuHoldsEverySectionAndFitsAt1920) {
     strip.model.setChartAttached(false);
     emit strip.model.controlsMenu()->aboutToShow();
     for (auto *action : menu->actions())
-        if (!action->isSeparator()) EXPECT_FALSE(action->isEnabled()) << "no chart, no choice";
+        if (!action->isSeparator())
+            EXPECT_EQ(action->isEnabled(), action->objectName() == "profileMenuSettings") << "no chart, no choice; settings stay live";
 }
 
 // Hover fills but keeps the ink (text on, text2 off); a disabled control is dim and unmarked.
@@ -915,8 +925,8 @@ TEST(ChartHeader, CandleStyleMenuChangesTheIconAndSurvivesARestart) {
     QMenu *menu = strip.model.candlesMenu();
     strip.click("headerCandlesMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs)) << "the chevron opens the Candles menu";
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Candle", "Hollow", "Line"}));
-    for (auto *a : menu->actions()) {
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Candle", "Hollow", "Line", "|", "Candle settings…", "Volume settings…"}));
+    for (auto *a : menu->actions().first(3)) {
         EXPECT_TRUE(a->isCheckable()) << a->text().toStdString();
         EXPECT_FALSE(a->icon().isNull()) << a->text().toStdString();
         EXPECT_TRUE(a->isIconVisibleInMenu());
@@ -1319,6 +1329,38 @@ TEST(ChartHeader, HeaderShotsForReview) {
         save(menu->grab(), QString("menu-%1").arg(QString(chevron).mid(6)));
         closeMenus();
     }
+    // Every submenu open beside its parent's row, as the keyboard opens it: one image each.
+    const auto saveSubmenu = [&](QMenu *root, QMenu *submenu, const QString &name) {
+        ASSERT_TRUE(submenu) << name.toStdString();
+        root->setActiveAction(submenu->menuAction());
+        QTest::keyClick(root, Qt::Key_Right);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return submenu->isVisible(); }, kHangMs)) << name.toStdString();
+        QTest::qWait(50);
+        save(submenu->grab(), "menu-" + name);
+        save(root->grab(), "menu-" + name + "-parent");
+        submenu->close();
+    };
+    QMenu *gear = strip.model.chartMenu();
+    for (const char *name : {"chartMenuSettingsSections", "chartMenuOrderFlow", "chartMenuTradeSize", "chartMenuLadderWidth",
+                             "chartMenuWallMultiple", "chartMenuCurrency", "chartMenuLabelSize", "chartMenuLayouts",
+                             "chartMenuUtilities", "chartMenuDiagnostics"}) {
+        strip.click("headerSettings");
+        saveSubmenu(gear, gear->findChild<QMenu *>(name), name);
+        closeMenus();
+    }
+    strip.click("headerFootprintMenu");
+    saveSubmenu(strip.model.footprintMenu(), strip.model.footprintMenu()->findChild<QMenu *>("footprintMenuFill"), "footprintMenuFill");
+    closeMenus();
+    strip.model.showControlsMenu();
+    QTest::qWait(50);
+    save(strip.model.controlsMenu()->grab(), "menu-Complete");
+    closeMenus();
+    // The strip with a menu open: the chevron that opened it.
+    strip.click("headerHeatmapMenu");
+    QTest::qWait(200); // the 80 ms hover fill
+    settleViews();
+    save(QPixmap::fromImage(strip.view.grabWindow()), "strip-menu-open");
+    closeMenus();
     // Extend on (its checked icon's underline), as the owner would turn it on.
     strip.model.heatmapMenu()->findChild<QAction *>("heatmapMenuExtend")->trigger();
     settleViews();
@@ -2364,6 +2406,40 @@ TEST(ChartHeader, OpenHeatmapMenuKeepsItsRangeEditorThroughSyncs) {
     EXPECT_EQ(menuEntries(menu), before);
     EXPECT_EQ(menu->findChild<QLabel *>("heatmapMenuRangeText")->text(), model.liqText());
     closeMenus();
+}
+
+// The slider row is a widget Qt does not lay out: its title starts on the text column of the
+// rows around it, and it says whether the range is fitted or fixed.
+TEST(ChartHeader, TheRangeRowLinesUpWithTheMenuAndNamesItsMode) {
+    const auto restore = qScopeGuard([] { closeMenus(); });
+    HeaderStripModel model;
+    model.setLiquidityRange(0.01, 100, 0.05, 50);
+    model.setTickSelectorState({true, {}, 500, 500, {500}, 100, {}});
+    HeaderStripModel::DepthScale scale;
+    scale.fitted = true;
+    model.setDepthScale(scale);
+    model.openMenu("heatmap", nullptr);
+    QMenu *menu = model.heatmapMenu();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
+    menu->setActiveAction(nullptr);
+    auto *title = menu->findChild<QLabel *>("heatmapMenuRangeTitle");
+    ASSERT_TRUE(title);
+    EXPECT_EQ(title->text(), "Liquidity range · Auto fit");
+    const QImage pixels = menu->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+    const qreal dpr = pixels.devicePixelRatio();
+    const auto inkLeft = [&](const QRect &area) { // past the icon column
+        for (int x = int(35 * dpr); x < pixels.width(); ++x)
+            for (int y = int(area.top() * dpr); y < int(area.bottom() * dpr); ++y)
+                if (pixels.pixelColor(x, y).lightness() > 120) return x / dpr;
+        return -1.0;
+    };
+    const double palette = inkLeft(menu->actionGeometry(menu->findChild<QMenu *>("heatmapMenuPalette")->menuAction()));
+    const double row = inkLeft(QRect(title->mapTo(menu, QPoint(0, 0)), title->size()));
+    ASSERT_GT(palette, 35);
+    EXPECT_NEAR(row, palette, 1.5);
+    scale.manual = true;
+    model.setDepthScale(scale);
+    EXPECT_EQ(title->text(), "Liquidity range · Fixed");
 }
 
 TEST(ChartHeader, ChartShortcutOpensCompleteMenuFromWidgetsAndEmbeddedQuickWindow) {
@@ -3886,6 +3962,8 @@ protected:
     }
 };
 
+// Order flow has two separate parts: which panes are on, and how the footer looks. Choosing a
+// style never opens a pane.
 TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPreferences) {
     auto *menu = header->controlsMenu();
     emit menu->aboutToShow();
@@ -3898,13 +3976,26 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     auto *cells = menuAction(menu, "chartMenuFlowCells");
     auto *adaptive = menuAction(menu, "chartMenuFlowAdaptive");
     ASSERT_TRUE(footer && cvd && rsi && cells && adaptive);
+    EXPECT_EQ(menuEntries(flow), (QStringList{"Panes", "Flow footer", "CVD", "RSI 14", "|", "Footer style", "Colored cells",
+                                              "Adaptive text", "|", "Order flow settings…"}));
+    EXPECT_EQ(headerMenuValue(flow->menuAction()), "Off");
+    EXPECT_FALSE(footer->actionGroup() || cvd->actionGroup() || rsi->actionGroup()) << "panes are independent switches";
+    ASSERT_TRUE(cells->actionGroup() && cells->actionGroup() == adaptive->actionGroup()) << "one style of two";
     for (auto *entry : {footer, cvd, rsi, cells, adaptive}) EXPECT_TRUE(entry->isCheckable());
     EXPECT_TRUE(cells->isChecked());
     for (auto *entry : {footer, cvd, rsi, adaptive}) EXPECT_FALSE(entry->isChecked());
 
     const auto before = t.settings.allKeys();
-    rsi->trigger();
     auto *layers = chart->layers();
+    adaptive->trigger();
+    EXPECT_EQ(layers->footerMode(), "adaptive");
+    EXPECT_FALSE(layers->flowFooter()) << "a style does not open the footer";
+    EXPECT_FALSE(t.reload().flowFooter);
+    emit menu->aboutToShow();
+    EXPECT_EQ(headerMenuValue(menuAction(menu, "chartMenuFlowStyle")), "Footer off") << "why the choice shows nothing yet";
+    cells->trigger();
+    EXPECT_EQ(layers->footerMode(), "exact");
+    rsi->trigger();
     EXPECT_EQ(layers->rsiStripPx(), 120);
     layers->setRsiStripPx(104);
     rsi->trigger();
@@ -3916,6 +4007,9 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     footer->trigger();
     cvd->trigger();
     controls->syncNow();
+    emit menu->aboutToShow();
+    EXPECT_EQ(headerMenuValue(flow->menuAction()), "Footer, CVD, RSI") << "the parent row names the panes that are on";
+    EXPECT_TRUE(headerMenuValue(menuAction(menu, "chartMenuFlowStyle")).isEmpty());
     EXPECT_TRUE(t.reload().flowFooter);
     EXPECT_EQ(t.reload().cvdStripPx, 130);
     const auto enabled = t.settings.allKeys();
@@ -3935,8 +4029,10 @@ TEST_F(ChartControls, OrderFlowActionsShareVisibilityAndKeepOnlyTheExistingPrefe
     EXPECT_EQ(t.reload().cvdStripPx, 143);
     cells->trigger();
     controls->syncNow();
-    EXPECT_TRUE(t.reload().flowFooter);
+    EXPECT_FALSE(t.reload().flowFooter) << "still hidden: only its switch shows the footer";
     EXPECT_EQ(layers->footerMode(), "exact");
+    footer->trigger();
+    EXPECT_TRUE(t.reload().flowFooter);
 
     // The chart switch can happen with a menu open. A stale item cannot change the saved preference.
     layers->setCandlesOnly(true);
@@ -4516,14 +4612,17 @@ TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
         const auto row = menu->actionGeometry(lock);
         const auto screen = menu->screen()->availableGeometry();
         ASSERT_FALSE(pixels.isNull());
-        EXPECT_TRUE(lock->text().startsWith("Lock footprint rows"));
-        if (!price.isEmpty()) EXPECT_TRUE(lock->text().contains("(" + price + ")"));
+        EXPECT_EQ(headerMenuLabel(lock), "Lock footprint rows");
+        const QString value = headerMenuValue(lock);
+        const QString step = price.contains(" x") ? price : "$" + price; // the row's price unit
+        if (!price.isEmpty()) EXPECT_TRUE(value.contains(step)) << value.toStdString();
+        if (issue == Issue::None && !fixed) EXPECT_EQ(value, "Adaptive · " + step);
         EXPECT_EQ(lock->isChecked(), fixed);
         EXPECT_EQ(lock->isEnabled(), fixed || issue == Issue::None);
         if (issue != Issue::None) {
             EXPECT_TRUE(lock->toolTip().contains(selection.reason()));
             EXPECT_TRUE(header.footprintMenuTip().contains(selection.reason()));
-            if (name != "large") EXPECT_TRUE(lock->text().contains(" — "));
+            if (name != "large") EXPECT_EQ(value.contains(" · "), !price.isEmpty()) << value.toStdString();
         }
         if (price == "1" || price.isEmpty()) EXPECT_LE(menu->sizeHint().width(), 400);
         EXPECT_LE(menu->sizeHint().width(), screen.width());
@@ -4567,8 +4666,8 @@ TEST_F(ChartControls, FootprintRowLockExplainsWhyHiddenRowsCannotBeCaptured) {
     EXPECT_TRUE(lock->isCheckable());
     EXPECT_FALSE(lock->isEnabled());
     EXPECT_FALSE(lock->isChecked());
-    EXPECT_TRUE(lock->text().contains("Lock footprint rows"));
-    EXPECT_TRUE(lock->text().contains("hidden", Qt::CaseInsensitive));
+    EXPECT_EQ(headerMenuLabel(lock), "Lock footprint rows");
+    EXPECT_EQ(headerMenuValue(lock), "Hidden");
     EXPECT_FALSE(header->tickMenu()->actions().contains(lock));
     const auto port = chart->agentPort();
     const auto state = port.footprintSettings();
@@ -4675,14 +4774,22 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     QMenu *menu = header->footprintMenu();
     strip->click("headerFootprintMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Lock footprint rows — Hidden", "Fill",
-                                             "Brightness scale", "Candle", "Dust threshold (quote)", "|", "Tick"}));
+    EXPECT_EQ(menuEntries(menu), (QStringList{"Numbers", "Lock footprint rows", "|", "Fill", "Brightness scale", "Candle",
+                                             "Dust threshold", "|", "Tick size", "|", "Footprint settings…"}));
+    const auto values = [&] {
+        emit menu->aboutToShow();
+        QStringList shown;
+        for (const char *name : {"footprintMenuFill", "footprintMenuIntensity", "footprintMenuCandle", "footprintMenuDust"})
+            shown << menuValue(menu, name);
+        return shown;
+    };
+    EXPECT_EQ(values(), (QStringList{"Brightness", "Per candle", "Spine", "2,500 USD"})) << "each row shows its choice";
     auto *fill = menu->findChild<QMenu *>("footprintMenuFill");
     ASSERT_TRUE(fill);
-    ASSERT_EQ(menuEntries(fill), (QStringList{"Brightness", "Length", "Both"}));
+    ASSERT_EQ(menuEntries(fill), (QStringList{"Brightness", "Profile (length)", "Both"}));
     EXPECT_TRUE(fill->menuAction()->isEnabled());
     EXPECT_TRUE(fill->actions().first()->isChecked());
-    EXPECT_EQ(menu->actions().last(), header->tickMenu()->menuAction()) << "the heatmap's tick, one menu";
+    EXPECT_TRUE(menu->actions().contains(header->tickMenu()->menuAction())) << "the heatmap's tick, one menu";
     QAction *numbers = menuAction(menu, "footprintMenuNumbers");
     EXPECT_TRUE(numbers->isChecked()) << "numbers on by default";
     EXPECT_TRUE(numbers->isEnabled()) << "live while the footprint is off";
@@ -4715,6 +4822,7 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     EXPECT_EQ(chart->layers()->footprintFill(), "both");
     EXPECT_TRUE(fill->actions().last()->isChecked());
     EXPECT_TRUE(header->footprintMenuTip().contains("brightness and length"));
+    EXPECT_EQ(values(), (QStringList{"Both", "Visible window", "Full candle", "10,000 USD"}));
     EXPECT_EQ(chart->layers()->footprintIntensity(), "window");
     EXPECT_EQ(chart->layers()->footprintCandle(), "full");
     EXPECT_EQ(chart->layers()->footprintDustNotional(), 10000);
@@ -4726,7 +4834,13 @@ TEST_F(ChartControls, FootprintMenuOptionsReachTheChartAndPersist) {
     EXPECT_TRUE(numbers->isChecked());
     QAction *other = menuAction(menu, "footprintMenuDustOther");
     EXPECT_TRUE(other->isVisible() && other->isChecked() && !other->isEnabled());
-    EXPECT_EQ(other->text(), LiquidityRangeScale::amountText(1234) + " (Chart settings)");
+    EXPECT_EQ(other->text(), LiquidityRangeScale::amountText(1234) + " USD (current)");
+    QStringList dust;
+    for (auto *a : menu->findChild<QMenu *>("footprintMenuDust")->actions()) if (a->isVisible()) dust << a->text();
+    EXPECT_EQ(dust, (QStringList{"Off", "500 USD", "1,000 USD", "1,234 USD (current)", "2,500 USD", "10,000 USD", "50,000 USD"}));
+
+    EXPECT_EQ(menuValue(menu, "footprintMenuDust"), "1,234 USD");
+    EXPECT_EQ(other->actionGroup(), menu->findChild<QMenu *>("footprintMenuDust")->actions().first()->actionGroup());
     ASSERT_TRUE(model->apply({{"footprintDustNotional", 2500.0}}).isEmpty());
     emit menu->aboutToShow();
     EXPECT_FALSE(other->isVisible());
@@ -4758,6 +4872,7 @@ TEST_F(ChartControls, HeatmapMenuPaletteIsSavedAndLeftTheGear) {
     emit menu->aboutToShow();
     EXPECT_TRUE(menuAction(palettes, "heatmapMenuPalettePreset", 3)->isChecked());
     EXPECT_FALSE(menuAction(palettes, "heatmapMenuPalettePreset", 2)->isChecked());
+    EXPECT_EQ(headerMenuValue(palettes->menuAction()), "Ocean");
     EXPECT_TRUE(header->heatmapMenuTip().contains("Ocean palette"));
 }
 
@@ -4786,7 +4901,7 @@ TEST_F(ChartControls, EveryLayerMenuWorksFromTheKeyboard) {
     EXPECT_EQ(chart->candles()->candleStyle(), 1);
     // Heatmap: Return on Extend.
     open("headerHeatmapMenu", header->heatmapMenu());
-    EXPECT_EQ(header->heatmapMenu()->activeAction()->text(), "Extend");
+    EXPECT_EQ(header->heatmapMenu()->activeAction()->objectName(), "heatmapMenuExtend");
     press(Qt::Key_Return);
     EXPECT_TRUE(model->settings().extendHeatmap);
     // Heatmap > Tick: Down, Right opens it, Return picks the current entry.
@@ -4824,6 +4939,58 @@ TEST_F(ChartControls, EveryLayerMenuWorksFromTheKeyboard) {
     press(Qt::Key_Return);
     ASSERT_EQ(measure.size(), 1);
     EXPECT_EQ(measure[0][0].toString(), "volume");
+    // The gear: the keys that open it go on in it. Down and S walk, Right opens a submenu, Return picks.
+    HeatmapChartControls::MenuHooks hooks;
+    hooks.openSettings = [](const QString &) {};
+    controls->setMenuHooks(hooks);
+    QMenu *gear = header->chartMenu();
+    open("headerSettings", gear);
+    ASSERT_TRUE(gear->activeAction());
+    EXPECT_EQ(gear->activeAction()->objectName(), "chartMenuSettings");
+    press(Qt::Key_Down);
+    EXPECT_EQ(gear->activeAction(), gear->findChild<QMenu *>("chartMenuSettingsSections")->menuAction());
+    press(Qt::Key_Down);
+    EXPECT_EQ(gear->activeAction(), gear->findChild<QMenu *>("chartMenuOrderFlow")->menuAction());
+    press(Qt::Key_S);
+    EXPECT_EQ(gear->activeAction()->objectName(), "chartMenuTrades");
+    press(Qt::Key_S);
+    QMenu *sizes = gear->findChild<QMenu *>("chartMenuTradeSize");
+    ASSERT_EQ(gear->activeAction(), sizes->menuAction());
+    press(Qt::Key_D);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return sizes->isVisible() && sizes->hasFocus(); }, kHangMs));
+    press(Qt::Key_Down);
+    press(Qt::Key_Return);
+    EXPECT_EQ(model->settings().tradeMinNotional, -1) << "Auto";
+    // A click on the gear moves no focus: the keyboard stays where it was.
+    strip->control("headerSymbol")->forceActiveFocus();
+    strip->click("headerSettings");
+    ASSERT_TRUE(gear->isVisible());
+    QTest::qWait(20);
+    EXPECT_FALSE(gear->activeAction());
+    closeMenus();
+}
+
+// A menu a key opened shows where the keys are at once; one a click opened waits for a key.
+TEST_F(ChartControls, KeyboardOpenedMenusShowTheFocusRing) {
+    strip->activate();
+    QMenu *menu = header->footprintMenu();
+    const auto ring = [&] {
+        const QImage pixels = menu->grab().toImage();
+        const QRect row = menu->activeAction() ? menu->actionGeometry(menu->activeAction()) : QRect();
+        int n = 0;
+        for (int x = row.left() + 8; x < row.right() - 8; ++x)
+            n += pixels.pixelColor(QPoint(x, row.top()) * pixels.devicePixelRatio()) == headertokens::accent();
+        return !row.isEmpty() && n > row.width() / 2;
+    };
+    const auto shown = [&] { return menu->isVisible() && menu->hasFocus() && menu->activeAction(); };
+    strip->click("headerFootprintMenu");
+    ASSERT_TRUE(QTest::qWaitFor(shown, kHangMs));
+    EXPECT_FALSE(ring());
+    closeMenus();
+    strip->control("headerFootprintMenu")->forceActiveFocus();
+    QTest::keyClick(&strip->view, Qt::Key_Return);
+    ASSERT_TRUE(QTest::qWaitFor(shown, kHangMs));
+    EXPECT_TRUE(ring());
     closeMenus();
 }
 
@@ -4838,9 +5005,11 @@ TEST_F(ChartControls, GearMovedCommandsSurviveHostRebuildWithoutVisibleDuplicate
         emit header->chartMenu()->aboutToShow();
         const auto entries = menuEntries(header->chartMenu());
         EXPECT_EQ(entries.count("Layouts"), 1);
-        EXPECT_EQ(entries.count("Quick Search"), 1);
-        EXPECT_EQ(entries.count("Screenshot"), 1);
-        EXPECT_FALSE(entries.contains("Save chart screenshot"));
+        auto *utilities = header->chartMenu()->findChild<QMenu *>("chartMenuUtilities");
+        ASSERT_TRUE(utilities);
+        EXPECT_EQ(menuEntries(utilities), (QStringList{"Quick Search", "Screenshot", "Keyboard Shortcuts…", "|", "Font…"}));
+        for (const char *moved : {"Quick Search", "Screenshot", "Keyboard Shortcuts…", "Font…", "Save chart screenshot"})
+            EXPECT_FALSE(entries.contains(moved)) << moved << " is a utility, not a chart control";
         auto *layouts = menuAction(header->chartMenu(), "chartLayoutsAction");
         ASSERT_TRUE(layouts);
         ASSERT_TRUE(layouts->menu());
@@ -4859,7 +5028,7 @@ TEST_F(ChartControls, GearMovedCommandsSurviveHostRebuildWithoutVisibleDuplicate
         strip->click("headerSettings");
         auto *shot = menuAction(menu, "chartScreenshotAction");
         ASSERT_TRUE(shot);
-        QTest::mouseClick(menu, Qt::LeftButton, {}, menu->actionGeometry(shot).center());
+        clickSubmenuEntry(menu, utilities, shot);
         closeMenus();
         EXPECT_EQ(shots.size(), 1);
     }
@@ -4951,7 +5120,7 @@ TEST_F(ChartControls, CandleStyleMenuReachesTheExistingRenderer) {
     EXPECT_EQ(styles.size(), 2) << "chart synchronization must not emit user choices";
     controls->setRenderer(nullptr);
     emit menu->aboutToShow();
-    for (auto *a : menu->actions()) EXPECT_FALSE(a->isEnabled()) << "no chart";
+    for (auto *a : menu->actions().first(3)) EXPECT_FALSE(a->isEnabled()) << "no chart";
 }
 
 TEST_F(ChartControls, GearLayoutActionsUseHostHooks) {
@@ -4972,7 +5141,7 @@ TEST_F(ChartControls, GearLayoutActionsUseHostHooks) {
     EXPECT_EQ(restores, 1);
     EXPECT_EQ(resets, 1);
     menuAction(gear, "chartMenuDebugSettings")->trigger();
-    EXPECT_EQ(openedTab, "Debug");
+    EXPECT_EQ(openedTab, "Advanced");
     // The gear keeps everything but the palette, candle style and header icons (owner 2026-12-09).
     emit gear->aboutToShow();
     for (const char *gone : {"chartMenuPalettes", "chartMenuCandleStyle", "chartMenuHeaderIcons"})
@@ -5032,49 +5201,218 @@ TEST_F(ChartControls, ChartMenuRoundTripsTheLabelSettings) {
     EXPECT_EQ(model->settings().labelCurrency, "asset");
 }
 
-// MENU-2: one gear entry opens the settings dialog (it was two names for one
-// dialog on different tabs).
-TEST_F(ChartControls, GearHasOneSettingsDialogEntry) {
+// Every menu opens the settings at its own feature, by the section names the dialog knows.
+TEST_F(ChartControls, EverySettingsEntryOpensItsOwnSection) {
     QStringList opened;
     HeatmapChartControls::MenuHooks hooks;
-    hooks.openSettings = [&](const QString &tab) { opened << tab; };
+    hooks.openSettings = [&](const QString &section) { opened << section; };
     controls->setMenuHooks(hooks);
-    emit header->chartMenu()->aboutToShow();
-    const auto entries = menuEntries(header->chartMenu());
-    EXPECT_EQ(entries.filter(QRegularExpression("settings\\.\\.\\.$", QRegularExpression::CaseInsensitiveOption)),
-              QStringList{"Chart settings..."});
-    for (auto *action : header->chartMenu()->actions())
-        if (!action->menu() && !action->isSeparator() && action->text().endsWith("settings...")) action->trigger();
-    EXPECT_EQ(opened, QStringList{"Chart"});
+    QMenu *gear = header->chartMenu();
+    emit gear->aboutToShow();
+    EXPECT_EQ(menuEntries(gear).first(), "Chart settings…");
+    const std::vector<std::tuple<QMenu *, const char *, const char *>> entries{
+        {gear, "chartMenuSettings", "Chart"},
+        {gear, "chartMenuSettingsCandles", "Candles"},
+        {gear, "chartMenuSettingsVolume", "Volume"},
+        {gear, "chartMenuSettingsHeatmap", "Heatmap"},
+        {gear, "chartMenuSettingsFootprint", "Footprint"},
+        {gear, "chartMenuSettingsOrderFlow", "Order Flow"},
+        {gear, "chartMenuSettingsTrades", "Trades"},
+        {gear, "chartMenuSettingsTpo", "TPO"},
+        {gear, "chartMenuSettingsTick", "Tick"},
+        {gear, "chartMenuSettingsAdvanced", "Advanced"},
+        {gear, "chartMenuFlowSettings", "Order Flow"},
+        {gear, "chartMenuDebugSettings", "Advanced"},
+        {header->candlesMenu(), "candlesMenuSettings", "Candles"},
+        {header->candlesMenu(), "volumeMenuSettings", "Volume"},
+        {header->heatmapMenu(), "heatmapMenuSettings", "Heatmap"},
+        {header->footprintMenu(), "footprintMenuSettings", "Footprint"},
+        {header->profileMenu(), "profileMenuSettings", "TPO"}};
+    for (const auto &[menu, name, section] : entries) {
+        SCOPED_TRACE(name);
+        opened.clear();
+        auto *entry = menuAction(menu, name);
+        ASSERT_TRUE(entry);
+        EXPECT_TRUE(entry->isEnabled());
+        EXPECT_TRUE(entry->text().endsWith("…")) << "it opens a dialog";
+        entry->trigger();
+        EXPECT_EQ(opened, QStringList{section});
+    }
+    for (QMenu *menu : {header->candlesMenu(), header->heatmapMenu(), header->footprintMenu(), header->profileMenu(),
+                        gear->findChild<QMenu *>("chartMenuOrderFlow")})
+        EXPECT_TRUE(menuEntries(menu).last().endsWith("settings…")) << "always the last entry";
+    controls->setMenuHooks({});
+    EXPECT_FALSE(menuAction(gear, "chartMenuSettings")->isEnabled()) << "no dialog to open";
 }
 
-// MENU-4: each overlay switch sits in one group with its parameters, set apart
-// by a separator on both sides.
+// The gear, top to bottom: settings, order flow, each overlay switch with its parameters, then
+// everything that is not about reading the chart.
 TEST_F(ChartControls, GearGroupsEachOverlaySwitchWithItsParameters) {
     controls->setMenuHooks({});
     emit header->chartMenu()->aboutToShow();
-    QList<QAction *> shown;
-    for (auto *action : header->chartMenu()->actions()) if (action->isVisible()) shown << action;
-    auto at = [&](const QString &name) {
-        for (int i = 0; i < shown.size(); ++i)
-            if (shown[i]->objectName() == name || (shown[i]->menu() && shown[i]->menu()->objectName() == name)) return i;
-        ADD_FAILURE() << "no gear entry " << name.toStdString();
-        return -1;
+    EXPECT_EQ(menuEntries(header->chartMenu()),
+              (QStringList{"Chart settings…", "More settings", "|",
+                           "Order flow", "|",
+                           "Trade bubbles", "Minimum trade value", "|",
+                           "Order book ladder", "Ladder width", "Wall radar", "Wall threshold", "|",
+                           "Liquidity labels", "Label currency", "Cell text size", "|",
+                           "Layouts", "Utilities", "Diagnostics"}));
+}
+
+// A parameter's row shows its value and unit, whoever changed it, without opening it. A value
+// that is no preset stays visible as a marked row that is not a choice.
+TEST_F(ChartControls, GearRowsShowCurrentValuesWithUnits) {
+    QMenu *gear = header->chartMenu();
+    const auto values = [&] {
+        emit gear->aboutToShow();
+        QStringList shown;
+        for (const char *name : {"chartMenuTradeSize", "chartMenuLadderWidth", "chartMenuWallMultiple", "chartMenuCurrency",
+                                 "chartMenuLabelSize"})
+            shown << menuValue(gear, name);
+        return shown;
     };
-    const std::vector<std::pair<const char *, QStringList>> groups{
-        {"chartMenuTrades", {"chartMenuTradeSize"}},
-        {"chartMenuLadder", {"chartMenuLadderWidth"}},
-        {"chartMenuWallRadar", {"chartMenuWallMultiple"}},
-        {"chartMenuLabels", {"chartMenuCurrency", "chartMenuLabelSize"}}};
-    for (const auto &[toggle, parameters] : groups) {
-        SCOPED_TRACE(toggle);
-        const int i = at(toggle);
-        ASSERT_GT(i, 0);
-        EXPECT_TRUE(shown[i - 1]->isSeparator()) << "a group starts at its switch";
-        for (int k = 0; k < parameters.size(); ++k) EXPECT_EQ(at(parameters[k]), i + 1 + k);
-        const int end = i + 1 + int(parameters.size());
-        ASSERT_LT(end, shown.size());
-        EXPECT_TRUE(shown[end]->isSeparator()) << "the group ends after its parameters";
+    const auto marked = [&](const char *name) {
+        QStringList on;
+        for (auto *action : gear->findChild<QMenu *>(name)->actions()) {
+            EXPECT_TRUE(action->actionGroup() && action->actionGroup()->isExclusive()) << name << " is one choice of several";
+            if (action->isChecked()) on << action->text() + (action->isEnabled() ? "" : " [shown only]");
+        }
+        return on;
+    };
+    EXPECT_EQ(values(), (QStringList{"All trades", "64 px", "4× side median", "USD", "13–18 px"}));
+    EXPECT_EQ(marked("chartMenuLadderWidth"), QStringList{"64 px (current) [shown only]"}) << "the default is no preset";
+    EXPECT_EQ(menuEntries(gear->findChild<QMenu *>("chartMenuLadderWidth")),
+              (QStringList{"60 px", "64 px (current)", "90 px", "120 px", "180 px", "240 px"})) << "in its place";
+    ASSERT_TRUE(model->apply({{"tradeMinNotional", 10000.0}, {"ladderWidthPx", 180}, {"wallMultiple", 2.5},
+                              {"labelCurrency", "asset"}, {"textMinPx", 13.0}, {"textMaxPx", 20.0}}).isEmpty());
+    EXPECT_EQ(values(), (QStringList{"10,000 USD", "180 px", "2.5× side median", "BTC", "13–20 px"}));
+    EXPECT_EQ(marked("chartMenuTradeSize"), QStringList{"10,000 USD"});
+    EXPECT_EQ(marked("chartMenuLadderWidth"), QStringList{"180 px"}) << "a preset again: the extra row is gone";
+    EXPECT_EQ(gear->findChild<QMenu *>("chartMenuLadderWidth")->actions().size(), 5);
+    EXPECT_EQ(marked("chartMenuWallMultiple"), QStringList{"2.5× side median (current) [shown only]"});
+    EXPECT_EQ(marked("chartMenuCurrency"), QStringList{"BTC (12.5)"});
+    EXPECT_EQ(marked("chartMenuLabelSize"), QStringList{"13–20 px (current) [shown only]"});
+    // The units are the chart's.
+    header->setSymbolText("ETH-EUR");
+    header->setBaseAssetSymbol("ETH-EUR");
+    ASSERT_TRUE(model->apply({{"tradeMinNotional", -1.0}}).isEmpty());
+    EXPECT_EQ(values().mid(0, 1) + values().mid(3, 1), (QStringList{"Auto", "ETH"}));
+    EXPECT_EQ(gear->findChild<QMenu *>("chartMenuTradeSize")->actions()[3]->text(), "1,000 EUR");
+    // A longer value since the last opening widens the menu: it still ends under the gear.
+    strip->resize(700); // inside the offscreen screen
+    ASSERT_TRUE(model->apply({{"tradeMinNotional", 123456789012.0}}).isEmpty());
+    strip->click("headerSettings");
+    ASSERT_TRUE(gear->isVisible());
+    EXPECT_EQ(gear->geometry().right(), strip->globalRect(strip->control("headerSettings")).right());
+    closeMenus();
+}
+
+// A switch that needs another one says so: the radar draws on the ladder, the labels on the heatmap.
+TEST_F(ChartControls, GearSwitchesNameTheLayerTheyNeed) {
+    QMenu *gear = header->chartMenu();
+    const auto value = [&](const char *name) {
+        emit gear->aboutToShow();
+        return headerMenuValue(menuAction(gear, name));
+    };
+    menuAction(gear, "chartMenuWallRadar")->trigger();
+    EXPECT_TRUE(value("chartMenuWallRadar").isEmpty());
+    EXPECT_TRUE(menuAction(gear, "chartMenuLadder")->isChecked());
+    menuAction(gear, "chartMenuLadder")->trigger();
+    EXPECT_EQ(value("chartMenuWallRadar"), "Ladder off");
+    EXPECT_TRUE(menuAction(gear, "chartMenuWallRadar")->isChecked()) << "still on, waiting for the ladder";
+    EXPECT_TRUE(value("chartMenuLabels").isEmpty());
+    chart->layers()->setHeatmapEnabled(false);
+    EXPECT_EQ(value("chartMenuLabels"), "Heatmap off");
+}
+
+// Shift+F10 reaches every menu of the header, so nothing is only a mouse away.
+TEST_F(ChartControls, TheCompleteMenuReachesEveryChartControl) {
+    QMenu *menu = header->controlsMenu();
+    emit menu->aboutToShow();
+    EXPECT_EQ(menuEntries(menu),
+              (QStringList{"Candles", "Heatmap", "Footprint", "Market profile", "|",
+                           "Timeframe", "Candle style", "Heatmap options", "Footprint options", "Profile measure",
+                           "Profile squares", "Profile session", "Naked levels", "|",
+                           "Tick size", "Liquidity range…", "Order flow", "Overlays", "Liquidity labels", "|",
+                           "Layouts", "Quick Search", "Fullscreen", "Screenshot", "Keyboard Shortcuts…"}));
+    std::function<bool(const QMenu *, const QAction *)> reaches = [&](const QMenu *from, const QAction *entry) {
+        for (const auto *action : from->actions())
+            if (action == entry || (action->menu() && reaches(action->menu(), entry))) return true;
+        return false;
+    };
+    const QStringList elsewhere{"chartMenuSettingsSections", "chartMenuUtilities", "chartMenuDiagnostics"}; // the gear's own
+    for (QMenu *source : {header->candlesMenu(), header->heatmapMenu(), header->footprintMenu(), header->profileMenu(),
+                          header->chartMenu()})
+        for (auto *entry : source->actions()) {
+            if (entry->isSeparator() || !entry->isVisible() || (entry->menu() && elsewhere.contains(entry->menu()->objectName())) ||
+                entry->objectName().endsWith("Settings") || entry->objectName() == "headerProfileMenuSection")
+                continue;
+            if (entry->menu() && entry->menu()->objectName() == "chartMenuLayouts") entry = entry->menu()->actions().first();
+            EXPECT_TRUE(reaches(menu, entry)) << entry->text().toStdString();
+        }
+    EXPECT_EQ(menuValue(menu, "controlsTimeframes"), "1s");
+    EXPECT_EQ(menuValue(menu, "controlsCandleStyles"), "Candle");
+    EXPECT_EQ(menuValue(menu, "controlsProfileSession"), "Day");
+    EXPECT_EQ(menuValue(menu, "controlsLabels"), "On");
+    // A switch from its Overlays submenu is the gear's own entry.
+    auto *overlays = menu->findChild<QMenu *>("controlsOverlays");
+    header->showControlsMenu();
+    ASSERT_TRUE(menu->isVisible());
+    clickSubmenuEntry(menu, overlays, menuAction(overlays, "chartMenuTrades"));
+    closeMenus();
+    EXPECT_TRUE(model->settings().showTrades);
+    controls->setMenuHooks({}); // the host rebuilds the gear: no stale entry stays behind
+    emit menu->aboutToShow();
+    EXPECT_EQ(menuEntries(overlays), (QStringList{"Trade bubbles", "Minimum trade value", "Order book ladder", "Ladder width",
+                                                  "Wall radar", "Wall threshold"}));
+    auto *trades = menuAction(overlays, "chartMenuTrades");
+    ASSERT_TRUE(trades);
+    EXPECT_TRUE(trades->isChecked());
+}
+
+// Choices of several are radio groups in every header menu, switches never are.
+TEST_F(ChartControls, RadioGroupsAreExactlyTheOneOfSeveralChoices) {
+    header->setTickSelectorState({true, {}, 10, 10, {10, 20}, 100, {}});
+    emit header->controlsMenu()->aboutToShow();
+    emit header->heatmapMenu()->aboutToShow();
+    const QStringList switches{"controlsCandles", "controlsHeatmap", "controlsFootprint", "controlsProfiles", "heatmapMenuExtend",
+                               "footprintMenuNumbers", "footprintMenuLockRows", "chartMenuFlowFooter", "chartMenuCvd", "chartMenuRsi",
+                               "chartMenuTrades", "chartMenuLadder", "chartMenuWallRadar", "chartMenuLabels", "chartMenuTelemetry",
+                               "chartFullscreenAction"};
+    int choices = 0;
+    std::function<void(QMenu *)> visit = [&](QMenu *menu) {
+        for (auto *action : menu->actions()) {
+            if (action->menu()) visit(action->menu());
+            if (!action->isCheckable()) continue;
+            const bool one = action->actionGroup() && action->actionGroup()->isExclusive();
+            EXPECT_EQ(one, !switches.contains(action->objectName())) << menu->objectName().toStdString() << ": " << action->text().toStdString();
+            choices += one;
+        }
+    };
+    for (QMenu *menu : {header->chartMenu(), header->controlsMenu(), header->profileMenu()}) visit(menu);
+    EXPECT_GT(choices, 40);
+}
+
+// The strip shows which of its menus is open, on the control that opened it.
+TEST_F(ChartControls, TheChevronShowsItsOpenMenu) {
+    const auto icon = [&](const char *name) {
+        return strip->control(name)->findChild<QQuickItem *>("chevron")->property("name").toString();
+    };
+    const auto open = [&](const char *name) { return strip->control(name)->property("open").toBool(); };
+    for (const auto &[control, name] : {std::pair{"headerHeatmapMenu", "heatmap"}, std::pair{"headerFootprintMenu", "footprint"},
+                                        std::pair{"headerSettings", "chart"}, std::pair{"headerLayouts", "layouts"}}) {
+        SCOPED_TRACE(control);
+        EXPECT_FALSE(open(control));
+        strip->click(control);
+        EXPECT_EQ(header->openMenuName(), name);
+        EXPECT_TRUE(open(control));
+        EXPECT_FALSE(open("headerCandlesMenu")) << "only the one that opened it";
+        if (strip->control(control)->property("chevron").toBool()) EXPECT_EQ(icon(control), "chevronUp");
+        closeMenus();
+        settleViews();
+        EXPECT_TRUE(header->openMenuName().isEmpty());
+        EXPECT_FALSE(open(control));
+        EXPECT_EQ(icon("headerHeatmapMenu"), "chevron");
     }
 }
 
@@ -6423,7 +6761,7 @@ TEST(FootprintKnobs, KeyboardLockAndApiShareTheDrawnIntervalAcrossRestartAndPaus
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
     auto* action = menuAction(menu, "footprintMenuLockRows");
     ASSERT_TRUE(action && action->isEnabled() && !action->isChecked());
-    EXPECT_TRUE(action->text().contains("(5)"));
+    EXPECT_EQ(headerMenuValue(action), "Adaptive · $5");
     menu->setActiveAction(action);
     QTest::keyClick(menu, Qt::Key_Return);
     ASSERT_TRUE(port.footprintRows().rows.fixed);

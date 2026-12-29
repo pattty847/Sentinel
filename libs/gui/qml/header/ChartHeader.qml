@@ -63,6 +63,7 @@ Item {
         profiles: m ? m.profiles : false
         candlesIcon: m ? m.candlesIcon : "candles"
         tickWarning: m ? m.tickWarning : ""
+        openMenu: m ? m.openMenuName : ""
         chartAttached: m ? m.chartAttached : false
         candlesMenuTip: m ? m.candlesMenuTip : ""
         heatmapMenuTip: m ? m.heatmapMenuTip : ""

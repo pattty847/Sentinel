@@ -10,19 +10,19 @@ The in-window strip above the chart. Values live in `HeaderTokens.qml`; this is 
 | `bg1` | `#0D0F12` | the strip (as dark as the plot) |
 | `bg2` | `#111418` | pop-ups (search results, every menu) |
 | `hover` | `#262C34` | control fill on hover / open |
-| `press` | `#363E49` | control fill while pressed; search-field selection |
+| `press` | `#363E49` | control fill, or a menu row, while pressed; search-field selection |
 | `line` | `#1C2026` | group dividers inside the strip |
 | `stripEdge` | `#5E6670` | the 1 px line under the strip, the only edge between strip and chart |
 | `popupLine` | `#3A424C` | pop-up border |
 | `menuHover` | `#252B33` | hovered or current pop-up row |
 | `text` | `#E6EDF3` | symbol, values, checked choices, menu entries and their check marks |
-| `text2` | `#9AA5B1` | timeframes that are off, icons, the range's handles |
-| `text3` | `#8A94A0` | tags, chevrons, menu check boxes, disabled menu entries and headings |
+| `text2` | `#9AA5B1` | timeframes that are off, icons, chevrons, a menu row's current value, the range's handles |
+| `text3` | `#8A94A0` | tags, menu check boxes, disabled menu entries and headings |
 | `textOff` | `#4A525B` | disabled only (a disabled menu check box, a disabled checked menu icon's underline) |
 | `onLayerMark` | `#C58A1E` | every on layer's underline, a checked menu icon's underline; the liquidity range's selected span |
 | `onChoiceMark` | `#0E9EB4` | the current timeframe's underline |
 | `markOff` | `#2A2F36` | the liquidity range's track outside the range |
-| `accent` | `#00AAFF` | focus ring and caret only; never a fill |
+| `accent` | `#00AAFF` | focus ring (a menu row's too, while the keyboard moves it) and caret only; never a fill |
 | `warn` | `#E6C07B` | veiled-tick mark, "!" on the Heatmap chevron |
 
 Amber layer and teal timeframe marks are 2 px underlines; amber also marks the range span. None is a fill.
@@ -51,7 +51,7 @@ layer menus.
 | Icon button | 28 x 28 px, 16 px icon from straight lines on the pixel grid; stroke 1 px at 1x, 1.5 px on HiDPI |
 | Layer button | 28 x 28 px, 20 px layer icon (4 px each side) |
 | Disabled icon | `iconOffOpacity` 0.35: a disabled layer or menu icon keeps its colours, dimmed |
-| Chevron | 9 x 5 px; `text3` at rest, `text` on hover, `textOff` disabled |
+| Chevron | 9 x 5 px, 1.5 px stroke; `text2` at rest, `text` on hover and while its menu is open (it then points up), `textOff` disabled |
 | Layer chevron | 21 x 28 px, text-free, right after its layer icon (2 px gap); a warning adds an 11 px bold "!" over its top right, no width |
 | Range slider (Heatmap menu) | 130 px; 2 px `markOff` track, `onLayerMark` span, 12 px `text2` handles with a 1 px `bg2` ring |
 | Gap inside a group | 2 px |
@@ -68,6 +68,7 @@ layer menus.
 | Layer on | its colour icon, `onLayerMark` underline |
 | Current timeframe | `text`, Medium, `onChoiceMark` underline |
 | Hover / pressed | fill `hover` / `press`; a layer, timeframe or icon keeps its ink, so hover never looks like on |
+| Menu open | the control that opened it keeps the `hover` fill; its chevron points up |
 | Disabled | `textOff` (a layer: its colour icon at `iconOffOpacity`), no underline, no hover |
 | Keyboard focus | 1 px `accent` ring |
 
@@ -105,10 +106,13 @@ is off (only a detached chart turns them off):
 
 | Layer | Menu |
 |---|---|
-| Candles | Candle, Hollow, Line (checkable, each with its icon) |
-| Heatmap | Extend (checkable, the extend icon); Tick >; the liquidity range (slider and its value); Palette > |
-| Footprint | Numbers, Fill >, Brightness scale >, Candle >, Dust threshold >, Tick > |
+| Candles | Candle, Hollow, Line (one of three, each with its icon) |
+| Heatmap | Extend to price axis (checkable, the extend icon); Tick size >; the liquidity range (Auto fit or Fixed, slider and value); Palette > |
+| Footprint | Numbers, Lock footprint rows; Fill >, Brightness scale >, Candle >, Dust threshold >; Tick size > |
 | MP | Measure, Squares, Session, Naked levels (sections) |
+
+Each ends with its settings entry ("Heatmap settings…"; Candles has Candle and Volume settings),
+which opens that section of the chart settings and stays live without a chart.
 
 The tick is one submenu shared by the Heatmap and Footprint menus (the footprint bins on the
 heatmap's tick).
@@ -117,7 +121,9 @@ Tick and Palette have no icon yet. To give one an icon, add its SVG as
 `resources/icons/header/color/tick.svg` or `palette.svg`: 24 x 24 viewBox, in colour, drawn like
 the set (the menu shows it at 16 px). That file is the whole change: the build takes it when it
 exists (`libs/gui/CMakeLists.txt`, the optional icons) and the entry shows it. The veiled-tick warning is the Heatmap chevron's "!" and the last line of its
-tooltip. The gear keeps the chart-level settings (overlays, labels, layouts, screenshot, font).
+tooltip. The gear keeps what belongs to no one layer: the settings and their sections, the order
+flow panes, the overlays and labels with their parameters, then Layouts, Utilities and Diagnostics.
+The complete menu (Shift+F10) holds all of it, the layer menus included.
 
 ## Menus
 
@@ -127,12 +133,15 @@ Every QMenu in the app is the header's pop-up, through one Qt stylesheet
 | Part | Look | Token |
 |---|---|---|
 | Pop-up | fill, 1 px border, 6 px radius, 4 px padding | `bg2`, `popupLine`, `popupRadius` |
-| Entry | 6 px above and below, text at 30 px; 4 px radius fill when current | `text`, `menuHover`, `radius` |
+| Entry | 6 px above and below, text at 30 px; 4 px radius fill when current, `press` while the button is held | `text`, `menuHover`, `press`, `radius` |
+| Keyboard focus | 1 px ring on the current entry once a key moves it, gone when the pointer does (header menus) | `accent` |
+| Current value | on a submenu's row, right-aligned 24 px from the edge with its unit; shortcuts too (header menus, `HeaderMenu`) | `text2`; disabled `text3` |
 | Disabled entry, section heading | text | `text3` |
-| Check box | 12 px, 1 px border, 2 px radius; checked: `text` border and check mark | `text3`, `text`; disabled `textOff` |
+| Check box | an independent switch: 12 px, 1 px border, 2 px radius; checked: `text` border and check mark | `text3`, `text`; disabled `textOff` |
+| Radio dot | one choice of several (an exclusive action group): the same box as a circle; chosen: `text` border and a 6 px dot | `text3`, `text`; disabled `textOff` |
 | Icon | 16 px at the check box's column: the colour SVG; disabled at `iconOffOpacity` | |
 | Checked icon | a checkable entry with an icon shows it in place of the box; checked: a 2 px underline the icon's width, 2 px under it (the strip's "on") | `onLayerMark`; disabled `textOff` |
-| Submenu arrow | 6 x 8 px, the shell's `menu_chevron.svg` (`#93A1AF`, near `text3`) | |
+| Submenu arrow | 6 x 8 px, 1.5 px stroke like the strip's chevrons, 9 px from the edge (`menu_chevron.svg`, `_on`, `_off`) | `text2`; current `text`, disabled `textOff` |
 | Separator | 1 px, 8 px from each side | `line` |
 
 ## Pointer
