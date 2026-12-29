@@ -248,8 +248,8 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 |---|---|---|
 | `crossfade_ms` | 150 | Integer 0..2000; 0 disables |
 | `show_band_edges` | false | Boolean; retained in config and settings storage, with no main-chart effect or settings-dialog control. The lab has its own band-edge toggle. |
-| `palette_preset` | `Electric` | `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, `Custom` |
-| `bid_gradient`, `ask_gradient` | black-to-cyan / black-to-orange | 2..16 `{position, color}` stops; strictly increasing positions, first 0 and last 1; `#RRGGBB` or `#RRGGBBAA` |
+| `palette_preset` | `Tide` | `Tide`, `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, `Custom` |
+| `bid_gradient`, `ask_gradient` | transparent to blue / transparent to peach | 2..16 `{position, color}` stops in strictly increasing order from 0 to 1. Use opaque `#RRGGBB` or `#RRGGBBAA` with opacity last. |
 | `sensitivity_min` | 0.05 | 10^-9..10^12, base quantity at the reference tick |
 | `sensitivity_max` | 50 | 10^-9..10^15; raised to twice min when <= min; at the reference tick |
 | `opacity` | 1 | 0..1 |
@@ -262,7 +262,7 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `labelCurrency` | `usd` | `usd` (price x size, `1.24M` by default) or `asset` (the size as a plain number, `12.5`) |
 | (settings only) `labelCurrencySymbol` | false | Boolean; show `$` before USD heatmap cell labels. Wall labels and edge badges are unaffected. |
 | (settings only) `textMinPx`, `textMaxPx`, `textPadPx` | 13, 18, 2 | Chart text rule for heatmap labels, footprint numbers and TPO letters, whole logical px: smallest size 10..24, largest min..32, padding on each side 0..8 (Chart Settings > Chart > Chart text) |
-| (settings only) `candleUpColor`, `candleDownColor` | `#2EBD85`, `#F6465D` | Opaque candle body colours (`#RRGGBB`). Teal-green and warm red remain distinct from the heatmap's cyan bid and orange/blue liquidity. |
+| (settings only) `candleUpColor`, `candleDownColor` | `#2EBD85`, `#F6465D` | Opaque candle body colours (`#RRGGBB`), independent of the liquidity palette. |
 | (settings only) `candleWickColor` | `auto` | `auto` follows each body colour; `#RRGGBB` overrides both wicks. |
 | (settings only) `candleBodyOpacity` | 1 | 0..1; 1 is fully opaque. |
 | (settings only) `candleWickWidth` | 1 | Integer 1..3 device pixels, independent of zoom and display scale. |
@@ -289,7 +289,7 @@ The main chart saves each explicit timeframe selection in `heatmap/main/timefram
 | (settings only) `footerMode` | `exact` | Colored cells with a readout row (`exact`) or Adaptive text (`adaptive`). |
 | (settings only) `footprintFill` | `brightness` | Footprint > Fill shows volume by Brightness, Profile (Length) or Both (`brightness`, `length`, `both`). Bid extends left and ask right from the divider. Both lengths use the largest bid or ask volume at any grouped price level in the whole candle, including levels outside the visible price range. Numbers stay centred in each half. Narrow strips always use brightness. |
 | (settings only) `footprintIntensity` | `bar` | Brightness scale uses the largest bid or ask volume in each candle (`bar`) or across the visible window (`window`). It leaves lengths unchanged. Narrow strips scale brightness by total band volume. |
-| (settings only) `footprintCandle` | spine | `spine`: left 6 px body pill and 1.5 px wick on cells-covered bars; `full`: chosen candle appearance. |
+| (settings only) `footprintCandle` | spine | `spine` reserves a 10 logical px gutter for an 8 logical px body and the configured wick on bars with split cells. `full` uses the selected candle appearance. |
 | (settings only) `footprintDustNotional` | 2500 | Each side keeps its fill and hides its number when the traded size is below 0.01 base units or size × band midpoint is below the quote threshold. Narrow strips omit the band when the combined size fails either check. Setting the quote threshold to zero leaves the 0.01 check in place. A missing label alone does not indicate zero volume. |
 | (settings only) `footprintNumbers` | true | Allows labels in split cells whenever the actual values fit. In Auto, at about 98.013 logical px with a visible spine or 88.013 logical px with candles hidden or full, the Numbers stage targets bands at least 17 px tall (2 px retention band). Short labels can appear earlier without changing row grouping. Turning numbers off hides all labels and caps grouping at Cells. The chart text rule decides all numbers or none; each number is the shared formatter's text for its own value in the layer's form (same value and same form print the same text in every layer), its ink centred in its half cell on device-snapped positions (within half a device pixel). At an unchanged view at the size limit, a live value that changes length can switch the numbers on or off (accepted). |
 | Footprint > Lock footprint rows | Off (Adaptive) | Lock the price increment shown in the menu. Visible rows must have one exact, buildable increment. Loading or partial history can qualify. Uncheck to return to Adaptive, including while Footprint is hidden or paused. |
@@ -322,7 +322,7 @@ Inside a pane, drag to pan time, scroll or pinch to zoom time, or double-click t
 
 Sentinel keeps RSI ranges and Volume zoom by chart, symbol and interval. Volume reopens with the saved zoom applied to the first available peak. A zoom outside ¼ to 4 times that peak returns to automatic. RSI restores spans up to 400 points when at least five points fall within its 0–100 domain. CVD uses a moving zero, so it starts on automatic scale each session. The footer displays a table and has no value scale.
 
-Snapped candle bodies use whole device-pixel edges; a moving time axis keeps continuous edges. A minimum 1–2 device-pixel centre span keeps moving and rest widths equal at columns 1–3 px, including with a custom body fraction. Hollow outlines are capped at 3 logical px, while wick width stays at the separate 1..3 device-pixel setting. Footprint spines keep their fixed 6 logical px body.
+Snapped candle bodies use whole device-pixel edges. A moving time axis keeps continuous edges. A minimum 1–2 device-pixel centre span keeps moving and rest widths equal at columns 1–3 px, including with a custom body fraction. Hollow outlines are capped at 3 logical px. The wick width is 1..3 device pixels for regular candles and footprint spines. Volume bars have a thin inner edge when at least four device pixels tall and wide. Consecutive bars share a single boundary.
 
 **Fixed Footprint rows.** Each chart remembers an explicit lock under `heatmap/<chartId>/footprintRows/<symbol>/<timeframeMs>` as a reduced fraction in price units. Switching symbol or candle timeframe selects that combination’s own value. Locks survive restart and layout restore. The shared Tick menu and Manual tick memory stay independent. A lock keeps whole source rows together across zoom and price-scale changes. If a visible column is invalid, its rows cannot fit the chosen increment, or more than 131,072 visible cells are needed, Footprint pauses and keeps the lock. Zoom to a compatible view or uncheck **Lock footprint rows**. The menu also explains the pause when the plot has too little room.
 
@@ -394,7 +394,9 @@ The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their
 | Footprint | Numbers, Lock footprint rows, Fill, Brightness scale, Candle, Dust threshold, Tick size |
 | MP | Measure, Squares, Session, Naked levels |
 
-**Tick size** is one menu shared by Heatmap and Footprint. It sets the price step of a heatmap cell. **Lock footprint rows** shows the price each footprint row covers: `Adaptive · $18` follows the zoom, and a locked row keeps its price. The tick's veil warning is a "!" on the Heatmap chevron. Shift+F10 opens the complete menu, which reaches every layer, option, pane and overlay by keyboard.
+**Tick size** is shared by Heatmap and Footprint. A fresh symbol and timeframe start with a **Suggested** preset near one basis point of the reference price. More history can offer a closer match. Picking a preset, even the current suggestion, makes that tick **Manual**. The selection survives zoom and restart. The heatmap may draw a coarser grid if the chosen rows are too thin. The top-right key shows the drawn step and the Heatmap chevron flags unavailable columns with “!”.
+
+**Lock footprint rows** keeps the current price interval for this symbol and timeframe. Adaptive grouping uses the available price grid, zoom, space for numbers and cell budget. For example, a $2 tick can produce $6 or $18 rows. Locking a $6 row keeps that interval even after a tick change, subject to source compatibility. The key shows the selected tick, effective price per row and lock state. Shift+F10 opens the complete keyboard menu.
 
 **Chart Settings.** Use the header gear to open Chart Settings. The left list becomes a section picker in narrow windows. Press Cmd+F on macOS or Ctrl+F on Windows and Linux to find a section or control. Arrow keys step through matching sections. Return focuses a result. Escape clears the search, then closes the dialog.
 
@@ -408,12 +410,16 @@ The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their
 | Order Flow | Flow footer, cumulative volume delta, ladder and wall detection |
 | Trades | Execution placement, quote filter, bubble style and minimum base size |
 | TPO | Market profile theme and element styles across charts |
-| Tick | Tick preset and live refresh interval |
+| Tick | Suggested or manual heatmap tick and live refresh interval |
 | Advanced | GPU and process RAM budgets, telemetry and logging |
 
 The dialog, header, telemetry dock and Agent API use one `HeatmapSettingsModel` per chart. Edits take effect immediately. The footer restores the active feature's configured defaults. On Tick, reset the saved selection for the current symbol and timeframe separately from the live refresh interval. On Advanced, reset telemetry independently of the budgets. The budget reset includes GPU settings for this chart and RAM tiers for every chart. The data service must accept RAM changes before the app saves them.
 
 Heatmap shows both ramps for the selected palette, including tone mapping and opacity. Edit Custom switches to the saved custom stops. Choose Bid stops or Ask stops, then edit a position, use the swatch picker or type a hex colour. Low and High stay at 0 and 1. Add stop inserts a midpoint after the selected stop. Each side has its own reset. Reset Heatmap restores both gradients and the session tone controls. The symbol's range has a separate Reset range to auto action.
+
+Tide uses blue bids and peach asks. Built-in palettes fade into the chart background at the low end. The key shows the visible scale in base units, the range source and logarithmic mapping. Sizes above High share the strongest colour. The colour change leaves the range filter and TPO theme alone. Saved palette choices still take precedence.
+
+For Custom, an explicit `#000000` remains opaque black. **Fade low to background** sets the Low stop's alpha to zero while keeping its RGB. Uncheck it during the same edit to restore the previous opacity. The renderer now honours a trailing alpha byte in old custom colours too.
 
 Candle style, colours, opacity and dimensions persist under `heatmap/<chartId>/`. Tick choices use `heatmap/manualTick/<symbol>/<timeframeMs>`. Picking a preset in Tick or the header's Heatmap or Footprint menu changes the same saved choice.
 

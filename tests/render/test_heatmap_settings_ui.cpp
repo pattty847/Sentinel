@@ -3728,7 +3728,9 @@ TEST(HeatmapSettingsDialogLook, LongHelpSitsBehindAQuestionMarkPerGroup) {
         EXPECT_EQ(button->text(), "?");
         help << button->toolTip();
     }
-    for (const char *phrase : {"Their size grows with the cell", "The tick is remembered per symbol and timeframe",
+    for (const char *phrase : {"Their size grows with the cell", "The first suggestion is near 0.01%",
+                               "Picking a preset saves it for this symbol and timeframe",
+                               "Footprint rows adapt separately unless locked",
                                "at most the GPU cap", "each tier is 1..4096 MiB", "back off to at least 5 s",
                                "Theme and style are saved for every chart"})
         EXPECT_TRUE(help.join('\n').contains(phrase)) << phrase;

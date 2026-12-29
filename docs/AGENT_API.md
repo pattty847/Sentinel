@@ -246,8 +246,8 @@ the current process. The reply reports normalized settings after validation.
 | `manualTick` | Positive integer price units; snaps to an offered preset for the selected symbol and timeframe. |
 | `crossfadeMs`, `gpuCapBytes`, `uploadBudgetBytes`, `prefetchTiles`, `liveMinIntervalMs` | Integer timing and GPU budget controls. |
 | `showBandEdges`, `smoothZoomOut`, `showTelemetry`, `extendHeatmap` | Boolean heatmap and UI controls. |
-| `palettePreset` | `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, or `Custom`. |
-| `bidGradient`, `askGradient` | Arrays of 2..16 `{position,color}` stops, from position 0 to 1, with ordered positions and `#RRGGBB[AA]` colors. |
+| `palettePreset` | `Tide` (default), `Electric`, `Fire`, `Ocean`, `Monochrome`, `Matrix`, or `Custom`. |
+| `bidGradient`, `askGradient` | Arrays of 2..16 `{position,color}` stops, from position 0 to 1, with ordered positions and `#RRGGBB[AA]` colors. Alpha is last and defaults to opaque. Use `00` on the Low stop for a transparent start. |
 | `sensitivityMin`, `sensitivityMax`, `opacity` | Numeric liquidity range and opacity controls. |
 | `showTrades`, `tradesAboveCandles`, `showPriceLine` | Boolean trade bubbles and price line controls. |
 | `crosshair` | Boolean pointer mode: `true` the crosshair (guides with price and time readouts), `false` the regular arrow. |
@@ -326,6 +326,15 @@ patch unapplied. Repeating `fixed` keeps the saved increment. It remains visible
 the state even if the layer is hidden or incompatible data pauses the display.
 Send `{"footprintRowMode":"auto"}` to release it in any of those states. The command
 leaves the heatmap tick alone and is available only on the layers route.
+
+The UI calls `auto` Adaptive and `fixed` Locked. In `heatmap/state`, divide
+`manualTickUnits` by the price scale to compare the preset with `footprintRowStep`.
+`tick` is the grid step chosen for the current view in price units. It can be coarser
+than the preset at a wide zoom. `drawnTickUnits` identifies the last rendered
+heatmap grid in integer units and can be stale while that layer is hidden.
+The quote dust threshold limits printed side amounts, or combined row activity in a
+narrow strip. The 0.01 base-unit floor remains in effect at a zero quote threshold.
+Neither threshold changes the flow footer totals.
 
 In a hosted GUI, enable the feed with `POST /api/v1/layers` and `{"profiles":true}`.
 Until then, the GET result has `status:"disabled"` and an empty array. With a feed, status is
