@@ -194,8 +194,10 @@ no menu item for another replay.
    Source bars and schedules live in an application cache partitioned by grain,
    session and adjustment basis. Quotes are displayed separately.
 3. Exchange-local dates use America/New_York. Native 15m rows belong to dated
-   premarket, regular or postmarket segments. Each segment anchors its own 4h
-   buckets and caps the last bucket at the scheduled end, including early closes.
+   premarket, regular or postmarket segments. The 4h clock starts at the first
+   announced segment of a continuous session. Starting at 04:00 puts the 09:30
+   open inside the 08:00–12:00 candle. A scheduled break or a new day restarts
+   the clock. The final candle ends with the session. Empty buckets stay empty.
    Missing schedules cannot establish a session. Regular split-adjusted daily
    OHLC supplies local calendar days, Monday weeks and calendar months. Holidays
    with no rows stay blank. UTC ends are exclusive. Zoom uses a nominal 30-day
