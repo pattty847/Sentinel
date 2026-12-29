@@ -1670,11 +1670,17 @@ Rectangle {
     Keys.onPressed: function(event) {
         if (chartHeader.intervalOpen || (headerModel && headerModel.searchOpen)) return
 
-        // Only the chart body, including a focused canvas after a drawing. Other
-        // controls keep their keys even when they bubble an unhandled event here.
+        // Chart commands normally require the plot. Header buttons can also
+        // start search or hand focus back after a menu closes.
         // Some layouts produce "/" with Shift+7. Only the translated character
         // counts when available. A shifted question mark is not a search command.
         const plain = !(event.modifiers & ~Qt.KeypadModifier)
+        if (plain && event.key === Qt.Key_Escape && !event.isAutoRepeat && chartHeader.strip.buttonHasFocus()
+            && headerModel && headerModel.acceptsChartKeys() && !unifiedGridRenderer.view.drawings.ownsInput()) {
+            chartHeader.returnFocus()
+            event.accepted = true
+            return
+        }
         if (plain && event.key === Qt.Key_Escape && paneLayout.maximized
             && (root.activeFocus || unifiedGridRenderer.activeFocus) && !unifiedGridRenderer.view.drawings.ownsInput()) {
             paneLayout.restore()
@@ -1685,7 +1691,7 @@ Rectangle {
                       && (event.text === "/" || (plain && !event.text && event.key === Qt.Key_Slash))
         const digit = plain && event.key >= Qt.Key_0 && event.key <= Qt.Key_9
         if ((slash || digit || (plain && event.key === Qt.Key_F12)) && !event.isAutoRepeat
-            && (root.activeFocus || unifiedGridRenderer.activeFocus)
+            && (root.activeFocus || unifiedGridRenderer.activeFocus || (slash && chartHeader.strip.buttonHasFocus()))
             && headerModel && headerModel.acceptsChartKeys()
             && !unifiedGridRenderer.view.drawings.ownsInput()) {
             if (slash) headerModel.openSearch()

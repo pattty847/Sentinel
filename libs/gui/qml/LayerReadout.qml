@@ -14,8 +14,17 @@ Rectangle {
     readonly property real pad: HeaderTokens.sidePad
     readonly property real rowH: 18
     visible: !!model && model.chartAttached && !model.equity && (depth || rows)
+    // HorizontalFit changes the rendered text as space runs out. Measure at
+    // the unscaled caption size so that fitting cannot feed back into width.
+    component Measure: TextMetrics {
+        font.family: HeaderTokens.family
+        font.pixelSize: HeaderTokens.captionPx
+        renderType: Text.NativeRendering
+    }
+    Measure { id: scaleSize; text: scale.text }
+    Measure { id: intervalSize; text: interval.text }
     width: Math.min(plotWidth, 2 * pad + Math.ceil(Math.max(
-            depth ? sampleW + scale.implicitWidth : 0, rows ? interval.implicitWidth : 0)))
+            depth ? sampleW + scaleSize.advanceWidth : 0, rows ? intervalSize.advanceWidth : 0)))
     implicitHeight: 4 + ((depth ? 1 : 0) + (rows ? 1 : 0)) * rowH
     clip: true
     Accessible.role: Accessible.StaticText

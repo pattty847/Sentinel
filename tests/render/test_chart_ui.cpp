@@ -2399,6 +2399,65 @@ TEST(ChartHeader, SearchReturnsFocusToTheChart) {
     EXPECT_TRUE(shell->hasActiveFocus());
 }
 
+TEST(ChartHeader, SlashAndEscapeAfterDismissingTheChartMenu) {
+    const auto restore = qScopeGuard([] { closeMenus(); });
+    HeaderStripModel model;
+    TempStore t;
+    HeatmapSettingsModel settings(t.store, "main", t.config);
+    HeatmapChartControls controls(&settings);
+    controls.setHeader(&model);
+    model.setChartAttached(true);
+    QQuickView view;
+    QObject::connect(view.engine(), &QQmlEngine::warnings, &view, [](const QList<QQmlError> &warnings) {
+        for (const auto &warning : warnings)
+            if (warning.url().fileName() == "LayerReadout.qml")
+                EXPECT_FALSE(warning.description().contains("Binding loop")) << warning.toString().toStdString();
+    });
+    view.setResizeMode(QQuickView::SizeRootObjectToView);
+    view.rootContext()->setContextProperty("uiTheme", QVariant::fromValue<QObject *>(nullptr));
+    view.rootContext()->setContextProperty("dataSource", QVariant::fromValue<QObject *>(nullptr));
+    view.setSource(QUrl("qrc:/qt/qml/Sentinel/Charts/qml/DepthChartView.qml"));
+    ASSERT_EQ(view.status(), QQuickView::Ready);
+    auto *shell = view.rootObject();
+    shell->setProperty("headerModel", QVariant::fromValue<QObject *>(&model));
+    view.resize(1024, 500);
+    new QuickTabChain(&view); // ChartDock routes Tab through the same chain on macOS.
+    view.show();
+    view.requestActivate();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&view, kHangMs));
+    auto *button = model.control("headerSettings");
+    ASSERT_TRUE(button);
+    auto *menu = model.chartMenu();
+    const auto dismiss = [&] {
+        for (int i = 0; i < 50 && !button->hasActiveFocus(); ++i) QTest::keyClick(&view, Qt::Key_Tab);
+        ASSERT_TRUE(button->hasActiveFocus()) << "Tab reaches the chart menu";
+        QTest::keyClick(&view, Qt::Key_Return);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible() && menu->activeAction(); }, kHangMs));
+        EXPECT_FALSE(model.acceptsChartKeys());
+        QTest::keyClick(menu, Qt::Key_Escape);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return !menu->isVisible() && model.acceptsChartKeys(); }, kHangMs));
+        // The offscreen plugin leaves its last popup as the active window.
+        // Cocoa must restore the chart unaided. Never refocus a control here.
+        if (QGuiApplication::platformName() == "offscreen") view.requestActivate();
+        ASSERT_TRUE(QTest::qWaitFor([&] { return button->hasActiveFocus(); }, kHangMs));
+    };
+    ASSERT_NO_FATAL_FAILURE(dismiss());
+    QTest::keyClick(&view, Qt::Key_Escape);
+    EXPECT_TRUE(shell->hasActiveFocus()) << "second Escape returns to the plot";
+    ASSERT_NO_FATAL_FAILURE(dismiss());
+    QTest::keyClick(&view, Qt::Key_1);
+    auto *entry = shell->findChild<QQuickItem *>("intervalField");
+    ASSERT_TRUE(entry);
+    EXPECT_FALSE(entry->hasActiveFocus());
+    QTest::keyClick(&view, Qt::Key_Slash);
+    ASSERT_TRUE(model.searchOpen()) << "slash works without a click after dismissing a menu";
+    auto *field = model.control("headerSymbolField");
+    ASSERT_TRUE(field && field->hasActiveFocus());
+    QTest::keyClick(&view, Qt::Key_Escape);
+    EXPECT_FALSE(model.searchOpen());
+    EXPECT_TRUE(shell->hasActiveFocus());
+}
+
 // The Heatmap menu's liquidity row is built once: chart syncs (range, mode, tick) while the
 // menu is open keep the same editor, and its value text follows.
 TEST(ChartHeader, OpenHeatmapMenuKeepsItsRangeEditorThroughSyncs) {

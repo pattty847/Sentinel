@@ -121,7 +121,7 @@ Tick and Palette have no icon yet. To give one an icon, add its SVG as
 `resources/icons/header/color/tick.svg` or `palette.svg`: 24 x 24 viewBox, in colour, drawn like
 the set (the menu shows it at 16 px). That file is the whole change: the build takes it when it
 exists (`libs/gui/CMakeLists.txt`, the optional icons) and the entry shows it. The veiled-tick warning is the Heatmap chevron's "!" and the last line of its
-tooltip. The gear keeps what belongs to no one layer: the settings and their sections, the order
+tooltip. The three-line chart menu groups settings and their sections, the order
 flow panes, the overlays and labels with their parameters, then Layouts, Utilities and Diagnostics.
 The complete menu (Shift+F10) holds all of it, the layer menus included.
 

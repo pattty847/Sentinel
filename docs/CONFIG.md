@@ -343,8 +343,9 @@ price and disappear outside the visible price range. Countdown shows time to the
 live crypto candle of one minute or longer. It needs a trade in that candle less than a
 minute old. It stays blank on 100 ms, one-second, equity and execution charts.
 
-**Chart keys.** Click the plot to give it keyboard focus. Press `/` for Quick Search,
-type a digit to start a timeframe, or press F12 for Keyboard Shortcuts. Menus, text
+**Chart keys.** Press `/` for Quick Search from the plot or a chart header button.
+Escape closes the menu and returns to its button. A second Escape focuses the plot.
+With plot focus, type a digit to start a timeframe or press F12 for Keyboard Shortcuts. Menus, text
 fields, dialogs and active drawings keep their own input. Shift+F10 on the chart body
 opens all chart controls. Both that menu and the chart menu offer Keyboard Shortcuts.
 
@@ -374,7 +375,7 @@ only.
 
 **Chart menu and layer menus.** Every header menu has one form. A check mark switches one thing on or off. A round dot marks one choice of several. A row that opens a submenu shows the current choice and its unit. A value that is no preset, such as one typed in the settings, shows as a marked row that cannot be picked. The last entry opens that feature's section of the settings.
 
-The gear opens the chart menu:
+The three-line button opens the chart menu.
 
 | Group | Entries |
 |---|---|
@@ -398,7 +399,7 @@ The layers are icon buttons (the owner's SVGs in `resources/icons/header`; their
 
 **Footprint > Tick size** sets the price span of each trade row. **Adaptive** starts from the available price grid and combines whole trade levels as needed for zoom, text and cell capacity. For example, two $2 levels can form one $4 row. The chart key shows the resulting $4/row. A **Manual** price of $1 keeps each row at $1 through zoom and heatmap tick changes. The menu offers only prices that combine whole visible trade bins. If the source reports $5 bins, the smallest choice is $5. A brief pan keeps the previous key while the next frame arrives on the same grid. Shift+F10 opens the complete keyboard menu.
 
-**Chart Settings.** Use the header gear to open Chart Settings. The left list becomes a section picker in narrow windows. Press Cmd+F on macOS or Ctrl+F on Windows and Linux to find a section or control. Arrow keys step through matching sections. Return focuses a result. Escape clears the search, then closes the dialog.
+**Chart Settings.** Open the three-line chart menu and choose **Chart settings…**. The left list becomes a section picker in narrow windows. Press Cmd+F on macOS or Ctrl+F on Windows and Linux to find a section or control. Arrow keys step through matching sections. Return focuses a result. Escape clears the search, then closes the dialog.
 
 | Section | What it controls |
 |---|---|

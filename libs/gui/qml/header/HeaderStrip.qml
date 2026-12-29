@@ -21,6 +21,15 @@ Item {
     property string candlesIcon: "candles"   // the Candles icon shows the candle style
     property string tickWarning: ""          // the veiled tick: a warn mark on the Heatmap chevron
     property string openMenu: ""             // the menu showing under a control: a layer, "timeframes", "layouts" or "chart"
+    // A dismissed popup returns focus to its opener. Leave editors and other
+    // chart controls out of the header's Escape and search shortcuts.
+    function buttonHasFocus() {
+        const item = Window.activeFocusItem
+        if (!(item instanceof HButton)) return false
+        for (let p = item.parent; p; p = p.parent)
+            if (p === root) return true
+        return false
+    }
     property bool chartAttached: true
     property var drawingController: null
     property bool fullscreen: false
