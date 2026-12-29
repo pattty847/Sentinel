@@ -29,6 +29,17 @@ January 1970, the chart's earliest supported exchange month. Older ten-year
 caches display during the upgrade. Recent caches refresh with a month of overlap.
 The active ticker's daily rows supply weekly and monthly bars locally. Panning
 does not request history. Gaps can reflect unavailable provider coverage.
+
+Four-hour candles count from the start of the day's announced trading hours,
+including premarket and postmarket. On a normal day they start at 04:00, 08:00,
+12:00 and 16:00 New York time, so the 09:30 open falls inside the 08:00 candle.
+An early close does not restart the count. A break in the announced hours or a
+new day does. The last candle ends when the announced hours end, even if that is
+less than four hours. If Yahoo announces no premarket hours, the count starts at
+the regular open. Candles use only the 15m bars Yahoo returned. Quiet slots are
+not filled, and four hours without a bar have no candle. The candle's open is its
+first returned bar's open, which can be later than the candle's start time.
+
 Yahoo intraday volume may differ from daily totals. Extended volume can be missing
 or zero. Quotes can be delayed and do not supply candle opens or volume.
 The last off-grid quote is excluded from history. One refetch checks a new set of
