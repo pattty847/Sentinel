@@ -1,4 +1,5 @@
 #include "chart/layers/LastPriceLabel.hpp"
+#include "chart/core/CandleReadout.hpp"
 #include "chart/core/ChartFrame.hpp"
 #include "chart/core/PriceLine.hpp"
 #include "chart/core/PriceAxisLabel.hpp"
@@ -17,6 +18,7 @@ namespace chart {
 namespace {
 constexpr double kPadX = 3, kPadY = 2;      // logical px around the text
 constexpr float kCountdownScale = 0.88f;    // of the axis label size
+constexpr double kCent = 0.01;              // the coarsest step of an equity without a tick
 }
 
 LastPriceLabel::LastPriceLabel(PaneRenderSource& panes) : panes_(panes) {
@@ -47,12 +49,16 @@ void LastPriceLabel::sync(const ChartFrame& frame) {
     price_ = frame.linePrice;
 }
 
-void LastPriceLabel::formatPrice(double price, double tick) {
+// An equity without a supplied tick reads to the candle readout's precision, whatever the
+// zoom: its text is written again only when the price changes.
+void LastPriceLabel::formatPrice(double price, const chart_raster::RasterCamera& cam) {
+    const double tick = format_.equity && !cam.tickSupplied ? 0 : cam.tick;
     if (!priceText_.isEmpty() && price_ == price && tick_ == tick && formattedUnit_ == format_) return;
     tick_ = tick;
     formattedUnit_ = format_;
     char text[crosshair::kTextCap];
-    const int size = crosshair::formatPrice(price, tick, format_.unit, text);
+    const double step = tick > 0 ? tick : candle_readout::priceStep(kCent, price, format_.unit);
+    const int size = crosshair::formatPrice(price, step, format_.unit, text);
     priceText_.resize(size);
     for (int i = 0; i < size; ++i) priceText_[i] = QLatin1Char(text[i]);
     ++formats_;
@@ -76,7 +82,7 @@ LastPriceLabel::Label LastPriceLabel::place(const ChartFrame& frame) {
     const double inner = column - 2;
     double width = inner;
     if (showPrice_) {
-        formatPrice(frame.linePrice, cam.tick);
+        formatPrice(frame.linePrice, cam);
         out.priceRevision = formats_;
         width = std::max(inner, priceText_.size() * advance * out.scale + 2 * kPadX);
         out.priceHeight = std::ceil(std::abs(inkHeight) * out.scale + 2 * kPadY);

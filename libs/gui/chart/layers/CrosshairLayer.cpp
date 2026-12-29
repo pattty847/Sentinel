@@ -55,10 +55,10 @@ void CrosshairLayer::sync(const ChartFrame& frame) {
     panes_.crosshairTime = next_.shown ? timeReadout(frame) : crosshair::TimeReadout{};
 }
 
-// Tick candles have no heatmap to supply a price tick. The rows are then one pixel of the
-// span, an arbitrary fraction: read the price to the decimal place it resolves.
+// Tick candles and equities have no heatmap to supply a price tick. The rows are then one
+// pixel of the span, an arbitrary fraction: read the price to the decimal place it resolves.
 double CrosshairLayer::badgeTick(const chart_raster::RasterCamera& cam) const {
-    if (!executions_.active || cam.tickSupplied || !(cam.tick > 0)) return cam.tick;
+    if (!(executions_.active || format_.equity) || cam.tickSupplied || !(cam.tick > 0)) return cam.tick;
     return std::pow(10.0, std::floor(std::log10(cam.tick)));
 }
 

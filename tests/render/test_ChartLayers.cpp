@@ -4,6 +4,9 @@
 #include <QTimeZone>
 #include <QGuiApplication>
 #include "chart/layers/ChartLayers.hpp"
+#include "chart/shell/LayerVisibility.hpp"
+#include "models/PriceAxisModel.hpp"
+#include "render/AxisTextService.hpp"
 #include "drawing/CandleMagnet.hpp"
 #include "drawing/DrawingStudies.hpp"
 #include "drawing/Ruler.hpp"
@@ -6282,6 +6285,194 @@ TEST(CrosshairInput, TheReadoutTakesTheSymbolsUnitAndTheChartZonesOffsetAtThePoi
     ASSERT_TRUE(display.setZone("UTC"));
     EXPECT_EQ(in.layers.crosshair.zone().offsetAt(1766068625000.0), 0) << "a zone change reaches the still pointer";
     PriceUnits::instance().clearForTest();
+}
+
+namespace {
+// Both price badges as the chart wires them: the symbol reaches the crosshair through the
+// router and the last-price label through the axis-label binding, in UGR::setActiveSymbol's order.
+struct PriceBadges : CrosshairInput {
+    chart::LayerVisibility visibility;
+    PriceAxisModel axis;
+    std::unique_ptr<QSGNode> pointerRoot{layers.crosshair.createContainer()}, lastRoot;
+    ChartTextRenderer text;
+    PriceBadges() {
+        auto& panes = *layers.panes;
+        panes.atlas = crosshairAtlas();
+        layers.text.axes = std::make_unique<AxisTextService>(panes.atlas, nullptr, panes.timeText);
+        layers.text.axes->setPriceAxisSource(&axis);
+        panes.timeText->publish(std::vector<TimeAxisText::Tick>{}, 0.25f);
+        panes.timeText->setPriceColumn(75);
+        layers.bindAxisLabels(view, visibility, item);
+        view.viewPtr()->setViewport(1'766'000'000'000, 1'766'086'400'000, 1, 2);
+    }
+    ~PriceBadges() { layers.text.axes.reset(); } // before the axis model it reads
+    void show(const QString& symbol) {
+        view.session().setSymbol(symbol);
+        layers.input->select(symbol);
+        view.symbolSwitched();
+    }
+    void draw(const chart::ChartFrame& frame) {
+        auto& last = layers.lastPriceLabel;
+        last.sync(frame);
+        if (!lastRoot) lastRoot.reset(last.createContainer()); // the registry's retry after sync
+        layers.crosshair.sync(frame);
+        const auto& atlas = layers.panes->atlas;
+        if (lastRoot) {
+            chart::LayerNodeContext context{nullptr, lastRoot.get(), text, atlas, true};
+            last.updateNodes(frame, context);
+        }
+        chart::LayerNodeContext context{nullptr, pointerRoot.get(), text, atlas, true};
+        layers.crosshair.updateNodes(frame, context);
+    }
+    std::string last() const { return layers.lastPriceLabel.priceText().toStdString(); }
+    std::string pointed() const { return layers.crosshair.priceBadge().text().toStdString(); }
+};
+// A 400 x 300 px chart of `span` dollars with `price` a little above the middle. `tick` 0:
+// nothing supplied one, so a row is one device pixel of the span.
+chart::ChartFrame badgeFrame(double price, double span, double tick = 0, double dpr = 1, int64_t tf = 86'400'000) {
+    chart_raster::RasterInputs in;
+    in.itemWidthLogical = 400; in.itemHeightLogical = 300; in.dpr = dpr;
+    in.tfMs = double(tf); in.tick = tick;
+    in.timeStart = 1'766'016'000'000; in.timeEnd = in.timeStart + 40 * tf;
+    in.minPrice = price - 0.55 * span; in.maxPrice = in.minPrice + span;
+    chart::ChartFrame frame;
+    frame.context.raster = chart_raster::computeRaster(in, {});
+    frame.context.itemBounds = frame.context.surfaceBounds = QRectF(0, 0, 400, 300);
+    frame.context.surfaceDpr = dpr;
+    frame.context.time.activeTimeframeMs = tf;
+    frame.linePrice = price;
+    return frame;
+}
+std::string withDecimalsOf(double price, double tick) {
+    char text[chart::crosshair::kTextCap];
+    return {text, size_t(chart::crosshair::formatPrice(price, tick, {}, text))};
+}
+} // namespace
+
+// Stocks have no heatmap, so nothing supplies a price tick and a row is one pixel of the
+// span. That fraction ($11.53 / 300 px) is not the price's precision.
+TEST(PriceBadges, AStocksLastPriceReadsTheSameAtEveryZoomIntervalAndPixelRatio) {
+    CrosshairApp app;
+    PriceBadges b;
+    b.show("EQ:AAPL");
+    const auto& label = b.layers.lastPriceLabel;
+    uint64_t formats = 0;
+    for (const auto& [price, text] : {std::pair{345.67001342773, "345.67"}, {345.53, "345.53"}, {342.2799987793, "342.28"}}) {
+        ++formats;
+        for (const int64_t tf : {14'400'000, 86'400'000}) for (const double dpr : {1., 2.})
+            for (const double span : {0.73, 3.7, 11.53, 47.3, 211.9}) {
+                SCOPED_TRACE(testing::Message() << price << " span " << span << " tf " << tf << " dpr " << dpr);
+                const auto frame = badgeFrame(price, span, 0, dpr, tf);
+                ASSERT_TRUE(frame.context.raster.valid);
+                ASSERT_FALSE(frame.context.raster.tickSupplied);
+                b.draw(frame);
+                EXPECT_EQ(b.last(), text);
+                EXPECT_GE(label.reserved().left(), 400) << "inside the price axis, clear of the plot";
+                EXPECT_EQ(label.formats(), formats) << "a zoom does not write the same price again";
+            }
+    }
+}
+
+TEST(PriceBadges, AStocksLastPriceKeepsASmallPricesDigitsAndALargePricesCents) {
+    CrosshairApp app;
+    PriceBadges b;
+    b.show("EQ:X");
+    for (const auto& [price, text] : {std::pair{0.12441, "0.12441"}, {0.0123456, "0.012346"}, {3.4567, "3.4567"},
+                                      {12.345, "12.345"}, {5432.1, "5,432.10"}, {712'345.67, "712,345.67"}}) {
+        SCOPED_TRACE(price);
+        for (const double span : {0.0333, 0.271}) {
+            b.draw(badgeFrame(price, price * span));
+            EXPECT_EQ(b.last(), text);
+        }
+    }
+}
+
+// The free pointer reads a position, not a trade: to the decimal place one pixel resolves.
+TEST(PriceBadges, AStocksPointerReadsToTheDecimalPlaceAPixelResolves) {
+    CrosshairApp app;
+    PriceBadges b;
+    b.show("EQ:AAPL");
+    b.hover(QEvent::HoverMove, {200, 100});
+    const auto capacity = b.layers.crosshair.priceBadge().capacityBytes();
+    struct Case { double span; int decimals; };
+    for (const auto& c : {Case{0.1, 4}, Case{2, 3}, Case{11.53, 2}, Case{47.3, 1}, Case{1000, 0}}) {
+        SCOPED_TRACE(c.span);
+        const auto frame = badgeFrame(1345.67001342773, c.span);
+        b.draw(frame);
+        const auto at = b.pointed();
+        const double price = b.layers.crosshair.drawn().price;
+        const auto dot = at.find('.');
+        EXPECT_EQ(dot == at.npos ? 0 : int(at.size() - dot - 1), c.decimals) << at;
+        EXPECT_NEAR(QString::fromStdString(at).remove(',').toDouble(), price, 0.5 * std::pow(10, -c.decimals) + 1e-9);
+        EXPECT_EQ(at[1], ',') << at;
+        b.hover(QEvent::HoverMove, {200, 101});
+        b.draw(frame);
+        EXPECT_NE(b.pointed(), at) << "the next pixel reads another price";
+        b.hover(QEvent::HoverMove, {200, 100});
+    }
+    EXPECT_EQ(b.layers.crosshair.priceBadge().capacityBytes(), capacity) << "nothing allocated";
+}
+
+TEST(PriceBadges, ASuppliedTickAndEveryOtherInstrumentReadAsBefore) {
+    CrosshairApp app;
+    PriceBadges b;
+    b.hover(QEvent::HoverMove, {200, 100});
+    const auto pointer = [&] { return b.layers.crosshair.drawn().price; };
+    // A real tick decides, whatever the instrument.
+    for (const char* symbol : {"EQ:AAPL", "BTC-USD", "TICK:BTC-USD"}) {
+        SCOPED_TRACE(symbol);
+        b.show(symbol);
+        for (const double tick : {0.0001, 0.05, 0.5, 1.}) {
+            b.draw(badgeFrame(1345.67001342773, 300 * tick / 4, tick));
+            EXPECT_EQ(b.last(), withDecimalsOf(1345.67001342773, tick));
+            EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), tick));
+        }
+    }
+    // No tick yet: the crypto badges and the tick chart's last price keep the row's decimals.
+    const auto frame = badgeFrame(345.67001342773, 11.53);
+    const double row = frame.context.raster.tick;
+    b.show("BTC-USD");
+    b.draw(frame);
+    EXPECT_EQ(b.last(), withDecimalsOf(345.67001342773, row));
+    EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), row));
+    b.show("TICK:BTC-USD");
+    b.draw(frame);
+    EXPECT_EQ(b.last(), withDecimalsOf(345.67001342773, row));
+    EXPECT_EQ(b.pointed(), withDecimalsOf(pointer(), 0.01));
+    // A scaled pair keeps its unit.
+    PriceUnits::instance().clearForTest();
+    PriceUnits::instance().observe("PEPE-USD", 0.00000504);
+    b.show("PEPE-USD");
+    b.draw(badgeFrame(0.00000504, 300 * 1e-8 / 4, 1e-8));
+    EXPECT_EQ(b.last(), "5.04");
+    PriceUnits::instance().clearForTest();
+}
+
+// The pointer, the camera and the price all stay: only the instrument changes.
+TEST(PriceBadges, SwitchingTheInstrumentRereadsBothBadgesUnderAStillPointer) {
+    CrosshairApp app;
+    PriceBadges b;
+    b.show("BTC-USD");
+    b.hover(QEvent::HoverMove, {200, 100}); // the only pointer event
+    const auto frame = badgeFrame(345.67001342773, 11.53);
+    b.draw(frame);
+    const auto last = b.last(), pointed = b.pointed();
+    ASSERT_GT(last.size(), 8u);
+    ASSERT_GT(pointed.size(), 8u);
+    const auto shortPointed = withDecimalsOf(b.layers.crosshair.drawn().price, 0.01);
+    for (int round = 0; round < 2; ++round) {
+        SCOPED_TRACE(round);
+        for (const char* stock : {"EQ:AAPL", "EQ:DLTR"}) {
+            b.show(stock);
+            b.draw(frame);
+            EXPECT_EQ(b.last(), "345.67") << stock;
+            EXPECT_EQ(b.pointed(), shortPointed) << stock;
+        }
+        b.show("BTC-USD");
+        b.draw(frame);
+        EXPECT_EQ(b.last(), last) << "back to the pair's own rows";
+        EXPECT_EQ(b.pointed(), pointed);
+    }
 }
 
 namespace {

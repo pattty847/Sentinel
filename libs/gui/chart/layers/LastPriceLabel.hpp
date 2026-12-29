@@ -44,12 +44,12 @@ private:
         bool operator==(const Label&) const = default;
     };
     Label place(const ChartFrame&);
-    void formatPrice(double price, double tick);
+    void formatPrice(double price, const chart_raster::RasterCamera&);
     void line(const ChartTextAtlas&, const QString& text, float scale, double centreY);
     PaneRenderSource& panes_;
     bool showPrice_ = false;
     QString countdown_, priceText_;
-    double price_ = 0, tick_ = 0;
+    double price_ = 0, tick_ = 0; // tick_ 0: the price's own precision
     crosshair::Format format_, formattedUnit_;
     Label next_, drawn_;
     QSGNode* root_ = nullptr;

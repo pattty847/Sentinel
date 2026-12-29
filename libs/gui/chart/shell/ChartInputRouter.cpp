@@ -160,7 +160,8 @@ void ChartInputRouter::point(QPointF at, const void* pane) {
         if (onPointer) onPointer(pointer);
         return;
     }
-    const crosshair::Format format{PriceUnits::instance().unitFor(view_.session().symbol)};
+    const auto& symbol = view_.session().symbol;
+    const crosshair::Format format{PriceUnits::instance().unitFor(symbol), instrument::calendarBars(symbol)};
     bool rebuilt = false;
     if (auto* state = getViewState()) {
         const auto [start, end] = clockWindow(state->displayedTimeWindow());
