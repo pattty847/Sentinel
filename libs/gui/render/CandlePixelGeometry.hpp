@@ -83,11 +83,6 @@ inline Span wick(Span body, int widthDevicePx, double dpr, bool snap) {
     const double half = widthDevicePx * .5 / dpr;
     return {float(middle - half), float(middle + half)};
 }
-// One device pixel of contrast against the data below the candle. A backing
-// must never fill a hollow body or change a user's chosen translucency.
-inline float edgeWidth(double cellW, double dpr, int style, double opacity) {
-    return style == 0 && bodyAlpha(opacity) == 255 && cellW * dpr >= 5 ? float(1 / dpr) : 0;
-}
 inline Span doji(double yLogical, double dpr) {
     const double scale = std::isfinite(dpr) && dpr > 0 ? dpr : 1.0;
     const double top = std::floor(yLogical * scale);

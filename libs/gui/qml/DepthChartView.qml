@@ -525,8 +525,6 @@ Rectangle {
             wickColor: unifiedGridRenderer.candles.candleWickColor
             bodyOpacity: unifiedGridRenderer.candles.candleBodyOpacity
             wickWidth: unifiedGridRenderer.candles.candleWickWidth
-            contrastEdges: !root.candlesOnly && (unifiedGridRenderer.layers.heatmapLayerEnabled
-                                                 || unifiedGridRenderer.layers.footprintLayerEnabled)
             bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
             maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
         }

@@ -422,12 +422,6 @@ void CandlestickOverlayItem::setWickWidth(int value) {
     if (m_wickWidth == value) return;
     m_wickWidth = value; markGeometryDirty(); emit appearanceChanged();
 }
-void CandlestickOverlayItem::setContrastEdges(bool enabled) {
-    if (m_contrastEdges == enabled) return;
-    m_contrastEdges = enabled;
-    markGeometryDirty();
-    emit appearanceChanged();
-}
 void CandlestickOverlayItem::setBodyFraction(double value) {
     if (!std::isfinite(value)) return;
     value = std::clamp(value, 0.3, 1.0);
@@ -772,9 +766,7 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     // ── Candle / Hollow mode ───────────────────────────────────────────────────
     // Hollow bullish bodies need 4 border quads (24 verts) instead of 1 filled (6 verts)
     const int bodyVertices = isHollow ? 24 : 6;
-    const float edge = m_contrastEdges && !explicitEnds
-        ? candle_pixels::edgeWidth(mapping.cellW, dpr, m_candleStyle, m_bodyOpacity) : 0;
-    root->setCounts(visibleCount * (edge ? 18 : 6), visibleCount * bodyVertices);
+    root->setCounts(visibleCount * 6, visibleCount * bodyVertices);
     auto* wickVerts = root->wickGeometry->vertexDataAsColoredPoint2D();
     auto* bodyVerts = root->bodyGeometry->vertexDataAsColoredPoint2D();
 
@@ -805,14 +797,6 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         const auto bodyColour = bullish ? bullBody : bearBody;
         const auto wickColour = !autoWick ? customWick : bullish ? bullWick : bearWick;
 
-        if (edge) {
-            // Reuse the wick batch. Neither outline extends the high or low.
-            constexpr auto ink = premultiplied::rgba(9, 12, 16, 190);
-            addQuad(wickVerts, wickX0 - edge, yHighF, wickX1 + edge, yLowF, ink);
-            const float top = yHighF <= bodyY0 - edge ? bodyY0 - edge : bodyY0;
-            const float bottom = yLowF >= bodyY1 + edge ? bodyY1 + edge : bodyY1;
-            addQuad(wickVerts, bodyX0 - edge, top, bodyX1 + edge, bottom, ink);
-        }
         addQuad(wickVerts, wickX0, yHighF, wickX1, yLowF, wickColour);
 
         auto* bodyStart = bodyVerts;

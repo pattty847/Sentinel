@@ -1238,22 +1238,7 @@ TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeom
     EXPECT_FLOAT_EQ(b[0].x, first.x.lo); EXPECT_FLOAT_EQ(b[2].x, first.x.hi);
     EXPECT_FLOAT_EQ(b[6].x, second.x.lo); EXPECT_FLOAT_EQ(b[8].x, second.x.hi);
     EXPECT_FLOAT_EQ(w[2].x - w[0].x, 3); EXPECT_FLOAT_EQ(w[8].x - w[6].x, 3);
-    // Adding contrast on dense backgrounds must leave the entire body
-    // and the wick's traded high/low unchanged, including hollow opt-out.
-    ASSERT_TRUE(candles.setProperty("contrastEdges", true));
-    ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
-    ASSERT_EQ(wicks->vertexCount(), 36);
-    ASSERT_EQ(bodies->vertexCount(), 12);
-    b = bodies->vertexDataAsColoredPoint2D();
-    w = wicks->vertexDataAsColoredPoint2D();
-    EXPECT_FLOAT_EQ(b[0].x, first.x.lo);
-    EXPECT_FLOAT_EQ(b[2].x, first.x.hi);
-    EXPECT_FLOAT_EQ(w[0].x, w[12].x - 1);
-    EXPECT_FLOAT_EQ(w[2].x, w[14].x + 1);
-    EXPECT_FLOAT_EQ(w[0].y, w[12].y);
-    EXPECT_FLOAT_EQ(w[1].y, w[13].y);
-    EXPECT_FLOAT_EQ(w[6].x, first.x.lo - 1);
-    EXPECT_FLOAT_EQ(w[8].x, first.x.hi + 1);
+    EXPECT_EQ(wicks->vertexCount(), 12) << "one wick per bar and no outline behind the candle";
     candles.setBodyOpacity(.5);
     ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
     EXPECT_EQ(wicks->vertexCount(), 12) << "no solid backing under translucent candles";

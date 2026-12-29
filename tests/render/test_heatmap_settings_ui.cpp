@@ -910,8 +910,6 @@ TEST(CandleStyleTest, WideBodiesScaleAndSmallRestWidthsStayUnchanged) {
             EXPECT_NEAR((wick.hi - wick.lo) * dpr, pixels, 1e-5);
             EXPECT_NEAR((wick.hi + wick.lo) * dpr / 2, (spine.hi + spine.lo) * dpr / 2, .50001);
         }
-        EXPECT_FLOAT_EQ(candle_pixels::edgeWidth(4 / dpr, dpr, 0, 1), 0);
-        EXPECT_FLOAT_EQ(candle_pixels::edgeWidth(5 / dpr, dpr, 0, 1) * dpr, 1);
     }
 }
 

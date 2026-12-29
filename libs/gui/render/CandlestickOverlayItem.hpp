@@ -44,7 +44,6 @@ class CandlestickOverlayItem : public QQuickItem {
     Q_PROPERTY(QString wickColor READ wickColor WRITE setWickColor NOTIFY appearanceChanged)
     Q_PROPERTY(double bodyOpacity READ bodyOpacity WRITE setBodyOpacity NOTIFY appearanceChanged)
     Q_PROPERTY(int wickWidth READ wickWidth WRITE setWickWidth NOTIFY appearanceChanged)
-    Q_PROPERTY(bool contrastEdges READ contrastEdges WRITE setContrastEdges NOTIFY appearanceChanged)
     Q_PROPERTY(double bodyFraction READ bodyFraction WRITE setBodyFraction NOTIFY appearanceChanged)
     Q_PROPERTY(int maxBodyPx READ maxBodyPx WRITE setMaxBodyPx NOTIFY appearanceChanged)
     Q_PROPERTY(double volumeBandPercent READ volumeBandPercent WRITE setVolumeBandPercent NOTIFY appearanceChanged)
@@ -69,7 +68,6 @@ public:
     QString wickColor() const { return m_wickColor; }
     double bodyOpacity() const { return m_bodyOpacity; }
     int wickWidth() const { return m_wickWidth; }
-    bool contrastEdges() const { return m_contrastEdges; }
     double bodyFraction() const { return m_bodyFraction; }
     int maxBodyPx() const { return m_maxBodyPx; }
     void setUpColor(const QColor& value);
@@ -77,7 +75,6 @@ public:
     void setWickColor(const QString& value);
     void setBodyOpacity(double value);
     void setWickWidth(int value);
-    void setContrastEdges(bool enabled);
     void setBodyFraction(double value);
     void setMaxBodyPx(int value);
     double volumeBandPercent() const { return m_volumeBandPercent; }
@@ -135,7 +132,6 @@ private:
     QColor m_customWickColor;
     double m_bodyOpacity = 1;
     int m_wickWidth = 1;
-    bool m_contrastEdges = false;
     double m_bodyFraction = 0.85;
     int m_maxBodyPx = 71;
     std::unique_ptr<chart::VolumeFeed> m_volumeFeed;

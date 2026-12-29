@@ -262,7 +262,6 @@ void ChartTextLayer::prepareStrokes(const ChartFrame& frame) {
     if (!spines && candleStyle_ == 2) return;
     const auto snap = candle_pixels::axisSnap(f.raster);
     const double dpr = f.surfaceDpr;
-    const float edge = candle_pixels::edgeWidth(m.cellW, dpr, candleStyle_, opacity_);
     for (const auto& bar : candles_) {
         if (!visibleStrokeBar(frame, bar)) continue;
         const double x = m.timeToScreenX(bar.timeStartMs);
@@ -272,11 +271,10 @@ void ChartTextLayer::prepareStrokes(const ChartFrame& frame) {
         if (spine) body.x = candle_pixels::footprintSpine(x, dpr, snap.x);
         const auto wick = candle_pixels::wick(body.x, wickWidth_, dpr, snap.x);
         if (candle_pixels::bodyAlpha(opacity_))
-            strokes_.emplace_back(QPointF(body.x.lo - edge, body.y.lo - edge),
-                                  QPointF(body.x.hi + edge, body.y.hi + edge));
+            strokes_.emplace_back(QPointF(body.x.lo, body.y.lo), QPointF(body.x.hi, body.y.hi));
         if (bar.high > bar.low)
-            strokes_.emplace_back(QPointF(wick.lo - edge, float(m.priceToScreenY(bar.high))),
-                                  QPointF(wick.hi + edge, float(m.priceToScreenY(bar.low))));
+            strokes_.emplace_back(QPointF(wick.lo, float(m.priceToScreenY(bar.high))),
+                                  QPointF(wick.hi, float(m.priceToScreenY(bar.low))));
     }
 }
 
