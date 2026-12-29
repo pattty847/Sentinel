@@ -6,6 +6,7 @@
 #include <vector>
 #include <QSGGeometry>
 #include "ChartRaster.hpp"
+#include "chart/core/FootprintLod.hpp"
 
 namespace candle_pixels {
 inline constexpr double kCandleBodyFraction = 0.85;
@@ -42,7 +43,13 @@ void aggregateColumns(const std::vector<Bar>& bars, const TimeAxisMapping& mappi
         }
     }
 }
-inline Span footprintSpine(double columnLeft) { return {float(columnLeft + 2), float(columnLeft + 8)}; }
+// The profile owns the rest of the cell. Leave one logical pixel on each
+// side of the spine, with integer device edges when the camera is at rest.
+inline Span footprintSpine(double columnLeft, double dpr, bool snap) {
+    const double left = columnLeft + 1, right = columnLeft + chart::kFootprintCandleSpace - 1;
+    if (!snap || !(dpr > 0)) return {float(left), float(right)};
+    return {float(std::round(left * dpr) / dpr), float(std::round(right * dpr) / dpr)};
+}
 inline double snappedBodyWidth(double columns, double scale, double fraction, double maxBodyLogicalPx) {
     const double gap = columns >= 3 ? 1.0 : 0.0;
     const double fractionWidth = std::max(double(std::lround(fraction * columns)), std::min(columns, 2.0));
@@ -69,6 +76,17 @@ inline Span stroke(double centreLogical, int widthDevicePx, double dpr) {
     const int width = std::clamp(widthDevicePx, 1, 3);
     const double left = std::floor(centreLogical * scale - width * 0.5 + 0.5);
     return {float(left / scale), float((left + width) / scale)};
+}
+inline Span wick(Span body, int widthDevicePx, double dpr, bool snap) {
+    const double middle = (double(body.lo) + body.hi) / 2;
+    if (snap) return stroke(middle, widthDevicePx, dpr);
+    const double half = widthDevicePx * .5 / dpr;
+    return {float(middle - half), float(middle + half)};
+}
+// One device pixel of contrast against the data below the candle. A backing
+// must never fill a hollow body or change a user's chosen translucency.
+inline float edgeWidth(double cellW, double dpr, int style, double opacity) {
+    return style == 0 && bodyAlpha(opacity) == 255 && cellW * dpr >= 5 ? float(1 / dpr) : 0;
 }
 inline Span doji(double yLogical, double dpr) {
     const double scale = std::isfinite(dpr) && dpr > 0 ? dpr : 1.0;

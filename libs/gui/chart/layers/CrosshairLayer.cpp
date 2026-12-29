@@ -123,7 +123,7 @@ void CrosshairLayer::placeGuides(const Plot& plot) {
     ++vertexWrites_;
 }
 
-// The price at the pointer, left-aligned in the price axis column on the horizontal
+// The price at the pointer, right-aligned in the price axis column on the horizontal
 // guide's row, kept wholly inside the price plot's height. A price wider than the column
 // (a fine tick's digits) extends inward over the plot so every digit shows; a scaled
 // symbol's badge stays above the unit tag at the axis' bottom.
@@ -138,7 +138,7 @@ void CrosshairLayer::placePrice(const BadgeKey& key, LayerNodeContext& context) 
     const double bottom = key.plotHeight - (key.format.unit.scaled() ? kUnitTagReservePx : 0);
     const double top = crosshair::clampedStart(centre, size.height(), 0, bottom);
     double left = key.axisLeft + 1;
-    if (key.axisWidth > 0) left = std::min(left, key.axisLeft + key.axisWidth - 1 - size.width());
+    if (key.axisWidth > 0) left = key.axisLeft + key.axisWidth - 1 - size.width();
     if (axis_label::movePointerInside(top, size.height(), key.reserved.top(), key.reserved.bottom()))
         left = key.reserved.left() - size.width() - 2;
     price_.show(context.window, context.atlas, {QPointF(left, top), size}, dpr);

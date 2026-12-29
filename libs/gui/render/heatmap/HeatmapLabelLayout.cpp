@@ -1,4 +1,5 @@
 #include "HeatmapLabelLayout.hpp"
+#include "themes/ThemePalette.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -8,6 +9,30 @@ namespace heatmap::gpu {
 namespace {
 double snap(double v, double dpr) { return std::round(v * dpr) / dpr; }
 bool finite(double v) { return std::isfinite(v); }
+// Relative luminance of the displayed pixel. Keep transfer functions out of
+// the loop over visible labels, including when opacity or the palette changes.
+const auto linear = [] {
+    std::array<float, 256> table{};
+    for (size_t i = 0; i < table.size(); ++i) {
+        const float v = float(i) / 255;
+        table[i] = v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    }
+    return table;
+}();
+bool darkInk(const std::array<float, 4> &premul) {
+    const auto background = theme::chartBackground();
+    auto channel = [&](size_t idx, int base) {
+        const float c = 255 * premul[idx] + (1.0f - premul[3]) * base;
+        return linear[size_t(std::clamp(c + .5f, 0.0f, 255.0f))];
+    };
+    const float y = 0.2126f * channel(0, background.red()) + 0.7152f * channel(1, background.green()) +
+                    0.0722f * channel(2, background.blue());
+    return y > 0.179129f; // equal black and white contrast at sqrt(0.05 * 1.05) - 0.05
+}
+bool sameScale(const chart::ChartTextView &a, const chart::ChartTextView &b) {
+    return a.rule == b.rule && a.dpr == b.dpr && std::abs(a.cellWidth - b.cellWidth) < 1e-6 &&
+           std::abs(a.cellHeight - b.cellHeight) < 1e-6;
+}
 } // namespace
 
 HeatmapLabelLayout::HeatmapLabelLayout() {
@@ -26,7 +51,7 @@ void HeatmapLabelLayout::reset() {
     builtBook_.reset();
     builtAtlas_ = nullptr;
     builtAtlasKey_ = 0;
-    fit_ = {};
+    fit_ = settled_ = prior_ = {};
     scope_ = {};
 }
 
@@ -212,7 +237,24 @@ void HeatmapLabelLayout::decide(const LabelCells &cells, const Window &w, const 
     for (size_t f = 0; f < total.size(); ++f)
         if (total[f] <= style.maxGlyphs) demand.withinBudget |= 1u << f;
     const double advance = double(atlas.glyph(QChar('0')).advance) / double(atlas.fontPx());
-    fit_ = chart::decideText({w.cellW, w.cellH, dpr, style.rule}, advance, demand, fit_);
+    const chart::ChartTextView view{w.cellW, w.cellH, dpr, style.rule};
+    // Zoom glides can pass through dozens of fractional sizes between two clicks.
+    // Retain only the two neighbouring rest decisions. The same fit rule still
+    // checks every current label and the glyph budget, even on a reversal.
+    if (!style.zoomTransition) {
+        if (sameScale(view, settled_.view)) {
+            fit_ = settled_;
+        } else {
+            // A former off decision must not hide text that now fits when
+            // approaching from a wider cell inside the hysteresis band.
+            if (prior_.on && sameScale(view, prior_.view) &&
+                (!fit_.on || prior_.form < fit_.form || (prior_.form == fit_.form && prior_.sizePx > fit_.sizePx)))
+                fit_ = prior_;
+            prior_ = settled_;
+        }
+    }
+    fit_ = chart::decideText(view, advance, demand, fit_);
+    if (!style.zoomTransition) settled_ = fit_;
 }
 
 void HeatmapLabelLayout::edges(const LabelCells &cells, const Window &w, const TimeAxisMapping &mapping, double dpr) {
@@ -279,8 +321,8 @@ void HeatmapLabelLayout::place(const LabelCells &cells, const Window &w, double 
             }
             QColor color = QColor::fromRgba(kLightText);
             if (palette) {
-                const auto rgba = legacyRecordingColor(run.code, window_, *palette);
-                if (0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2] > 0.55f) color = QColor::fromRgba(kDarkText);
+                const auto rgba = legacyRecordingColor(run.code, window_, *palette, style.opacity);
+                if (darkInk(rgba)) color = QColor::fromRgba(kDarkText);
             }
             for (uint32_t k = run.first; k < run.first + run.count; ++k) {
                 const auto &g = glyphs_[k];
@@ -334,9 +376,10 @@ void HeatmapLabelLayout::layout(const std::shared_ptr<const LabelCells> &cells, 
     // A new symbol, timeframe, tick or currency mode decides afresh.
     const auto &key = cells->key;
     if (scope_.asset != key.asset || scope_.tfMs != int64_t(grid.tfMs) || scope_.tickUnits != key.tickUnits ||
-        scope_.priceScale != key.priceScale || scope_.usd != style.usd) {
-        scope_ = {key.asset, int64_t(grid.tfMs), key.tickUnits, key.priceScale, style.usd};
-        fit_ = {};
+        scope_.priceScale != key.priceScale || scope_.usd != style.usd || scope_.currencySymbol != style.currencySymbol ||
+        (settled_.view.dpr > 0 && (settled_.view.rule != style.rule || settled_.view.dpr != dpr))) {
+        scope_ = {key.asset, int64_t(grid.tfMs), key.tickUnits, key.priceScale, style.usd, style.currencySymbol};
+        fit_ = settled_ = prior_ = {};
     }
     Window w;
     if (runs_.empty() || !visibleWindow(*cells, mapping, w)) return;

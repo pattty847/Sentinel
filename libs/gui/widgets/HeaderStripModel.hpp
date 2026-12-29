@@ -19,6 +19,7 @@
 //   positions through liquidityPress/Move/Release/Cancel/Step.
 #include "models/ChartHeaderRules.hpp"
 #include "models/LiquidityRangeScale.hpp"
+#include <QColor>
 #include <QObject>
 #include <QFuture>
 #include <functional>
@@ -68,6 +69,11 @@ class HeaderStripModel final : public QObject {
     Q_PROPERTY(QString tickWarning READ tickWarning NOTIFY tickChanged)
     Q_PROPERTY(QString heatmapMenuTip READ heatmapMenuTip NOTIFY optionsChanged)
     Q_PROPERTY(QString footprintMenuTip READ footprintMenuTip NOTIFY optionsChanged)
+    Q_PROPERTY(QString footprintStatus READ footprintStatus NOTIFY optionsChanged)
+    Q_PROPERTY(QString liquidityStatus READ liquidityStatus NOTIFY optionsChanged)
+    Q_PROPERTY(bool showDepthScale READ showDepthScale NOTIFY optionsChanged)
+    Q_PROPERTY(QColor bidTint READ bidTint NOTIFY optionsChanged)
+    Q_PROPERTY(QColor askTint READ askTint NOTIFY optionsChanged)
     Q_PROPERTY(bool fullscreen READ fullscreen NOTIFY fullscreenChanged)
     Q_PROPERTY(QString fullscreenToolTip READ fullscreenToolTip NOTIFY fullscreenChanged)
     // The pointer mode: true the crosshair, false the regular arrow (the crosshair setting).
@@ -206,6 +212,20 @@ public:
     void setFootprintRows(const chart::FootprintGrouping &rows, const QString &price, const QString &reason, bool opening);
     QString heatmapMenuTip() const;
     QString footprintMenuTip() const;
+    QString footprintStatus() const;
+
+    struct DepthScale {
+        QString notice;
+        QColor bid, ask;
+        double factor = 1;
+        bool manual = false, fitted = false;
+        bool operator==(const DepthScale &) const = default;
+    };
+    void setDepthScale(const DepthScale &scale);
+    QString liquidityStatus() const;
+    bool showDepthScale() const { return m_depthScale.notice.isEmpty(); }
+    QColor bidTint() const { return m_depthScale.bid; }
+    QColor askTint() const { return m_depthScale.ask; }
 
     // ---- liquidity range (base-asset sizes)
     void setLiquidityRange(double domainLo, double domainHi, double low, double high);
@@ -355,13 +375,15 @@ private:
     bool m_tickSet = false;
     int m_candleStyle = 0;
     bool m_heatmapExtend = false;
-    QString m_palette = QStringLiteral("Electric");
+    QString m_palette = QStringLiteral("Tide");
     QString m_footprintFill = QStringLiteral("brightness");
     QString m_footprintIntensity = QStringLiteral("bar");
     QString m_footprintCandle = QStringLiteral("spine");
     double m_footprintDust = 2500;
     bool m_footprintNumbers = true;
     QString m_footprintRowsTip;
+    QString m_footprintRowsText;
+    DepthScale m_depthScale;
     bool m_profiles = false;
     QString m_profileMeasure = QStringLiteral("time");
     QString m_profileSquares = QStringLiteral("15m");

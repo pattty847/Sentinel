@@ -49,6 +49,7 @@ public:
     void setCurrentPriceProvider(std::function<double()> provider);
     QString resetSensitivityToAuto();
     const std::string &activeSymbol() const { return activeSymbol_; }
+    bool manualSensitivity() const { return userEditedRange_; }
 
     // A partial settings patch (the Agent API schema). persist=false changes this
     // process only. Returns the S6a validation error (nothing changes) or empty.

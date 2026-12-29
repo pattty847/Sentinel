@@ -303,6 +303,25 @@ TEST_F(ChartKeys, CandleReadoutPassesHoverAndClicksThroughToThePlot) {
     }
 }
 
+TEST_F(ChartKeys, ScaleShowsOnlyEnabledDepthAndLeavesThePlotInteractive) {
+    auto *canvas = root->findChild<UnifiedGridRenderer *>("unifiedGridRenderer");
+    auto *scale = root->findChild<QQuickItem *>("layerReadout");
+    auto *ohlc = root->findChild<QQuickItem *>("candleReadout");
+    ASSERT_TRUE(canvas && scale && ohlc);
+    model->setLayerToggleStates(false, false);
+    EXPECT_FALSE(scale->isVisible());
+    model->setLayerToggleStates(true, false);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return scale->isVisible() && scale->width() > 100; }));
+    EXPECT_LE(scale->x() + scale->width(), canvas->width());
+    EXPECT_TRUE(scale->x() >= ohlc->width() || scale->y() >= ohlc->height());
+    const auto point = scale->mapToScene({scale->width() / 2, 10}).toPoint();
+    QTest::mousePress(view, Qt::LeftButton, {}, point);
+    EXPECT_EQ(view->mouseGrabberItem(), canvas);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, point);
+    model->setChartAttached(false);
+    EXPECT_FALSE(scale->isVisible());
+}
+
 TEST_F(ChartKeys, PriceAxisOwnsTheLabelMenuAndTogglesEachRowIndependently) {
     auto* canvas = root->findChild<UnifiedGridRenderer*>("unifiedGridRenderer");
     auto* axis = root->findChild<QQuickItem*>("priceAxisControl");

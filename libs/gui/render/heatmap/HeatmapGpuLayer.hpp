@@ -152,6 +152,7 @@ public:
     std::vector<int64_t> offeredTickUnits() const { return offered_; }
     bool manualTickBuildable() const;
     QString resolutionIndicator() const;
+    QString depthNotice() const;
     const HeatmapTileStats &tileStats() const { return *tileStats_; }
     // The stats every node of this layer writes (one object for the layer's life).
     std::shared_ptr<HeatmapTileStats> tileStatsPtr() const { return tileStats_; }

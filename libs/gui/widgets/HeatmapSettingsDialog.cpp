@@ -55,7 +55,6 @@
 
 namespace {
 constexpr uint64_t MiB = 1ull << 20, KiB = 1ull << 10;
-const QStringList kPalettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
 // The dialog remembers its size (window geometry, not a chart setting).
 constexpr auto kSizeKey = "chartSettingsDialog/size";
 QSettings sizeSettings() { return QSettings(QSettings::defaultFormat(), QSettings::UserScope, "Sentinel", "SentinelTerminal"); }
@@ -884,7 +883,7 @@ QWidget *HeatmapSettingsDialog::buildLookTab() {
     auto *form = new QFormLayout(page);
     m_palette = new QComboBox(page);
     m_palette->setObjectName(settingkey::palettePreset);
-    m_palette->addItems(kPalettes);
+    m_palette->addItems(heatmap::paletteNames());
     form->addRow("Palette", m_palette);
     auto *paperPositionStyle = new QComboBox(page);
     paperPositionStyle->addItem("Compact tag", "tag");
@@ -1264,7 +1263,7 @@ void HeatmapSettingsDialog::refreshFromModel() {
     m_candlePreview->update();
     {
         const QSignalBlocker block(m_palette);
-        m_palette->setCurrentIndex(std::max<qsizetype>(0, kPalettes.indexOf(QString::fromStdString(s.palettePreset))));
+        m_palette->setCurrentIndex(std::max(0, m_palette->findText(QString::fromStdString(s.palettePreset))));
     }
     m_bidGradient->setStops(s.bidGradient);
     m_askGradient->setStops(s.askGradient);

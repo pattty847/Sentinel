@@ -74,7 +74,7 @@ private:
     // Draws the cell's Pulse marks; returns the area of the bar marks (added, pulled).
     QRect paintPulse(QPainter* painter, const QStyleOptionViewItem& opt, int row, bool bid,
                     const QRect& area, double value, bool cumulative, const QString& label) const;
-    void paintSize(QPainter* painter, const QStyleOptionViewItem& opt, const QModelIndex& index, const QString& text) const;
+    void paintSize(QPainter* painter, QStyleOptionViewItem& opt, const QModelIndex& index, const QString& text) const;
     void paintPrice(QPainter* painter, const QStyleOptionViewItem& opt, const QString& text) const;
     static void drawFitted(QPainter* painter, const QStyleOptionViewItem& opt, const QString& text, const QColor& color);
     // A size split at a bar edge: glyphs over the bar in `onBar`, the rest in `offBar`.

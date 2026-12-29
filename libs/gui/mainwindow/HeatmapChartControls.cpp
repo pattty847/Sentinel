@@ -726,6 +726,27 @@ chartheader::TickSelectorState HeatmapChartControls::tickSelectorState() const {
     return st;
 }
 
+namespace {
+HeaderStripModel::DepthScale depthScale(const heatmap::gpu::HeatmapGpuLayer *layer,
+                                       const heatmap::HeatmapSettingsModel &model) {
+    HeaderStripModel::DepthScale out;
+    if (!layer) return out;
+    out.notice = layer->depthNotice();
+    out.manual = model.manualSensitivity();
+    out.fitted = model.settings().sensitivityReady;
+    out.factor = heatmap::gpu::tickSizeFactor(layer->tickPrice(), layer->drawStyle().tick);
+    if (const auto palette = layer->palette()) {
+        const auto sample = [&](int index) {
+            const auto *p = palette->texels.data() + 4 * index;
+            return QColor(p[0], p[1], p[2], p[3]);
+        };
+        out.bid = sample(heatmap::gpu::kPaletteWidth / 2 - 1);
+        out.ask = sample(heatmap::gpu::kPaletteWidth - 1);
+    }
+    return out;
+}
+} // namespace
+
 void HeatmapChartControls::syncNow() {
     m_syncTimer->stop();
     m_indicatorTimer->stop();
@@ -741,6 +762,7 @@ void HeatmapChartControls::syncNow() {
         const auto drawn = layer ? layer->drawnSensitivity()
                                  : heatmap::gpu::HeatmapGpuLayer::SensitivityRange{s.sensitivityMin, s.sensitivityMax};
         m_header->setLiquidityRange(range.valid ? range.lo : 0, range.valid ? range.hi : 0, drawn.min, drawn.max);
+        m_header->setDepthScale(depthScale(layer, *m_model));
         m_header->setChartAttached(bool(m_renderer));
         m_header->setProfileState(m_renderer && m_renderer->layers()->profilesEnabled(),
                                   m_renderer ? m_renderer->candles()->profiles.measure() : QStringLiteral("time"));

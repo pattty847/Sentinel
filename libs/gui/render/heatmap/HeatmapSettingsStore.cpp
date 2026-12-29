@@ -15,6 +15,10 @@
 #include <variant>
 
 namespace heatmap {
+const QStringList &paletteNames() {
+    static const QStringList names{"Tide", "Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
+    return names;
+}
 QStringList availableTimeZoneIds() {
     QStringList ids{QStringLiteral("local"), QStringLiteral("UTC")};
     for (const auto& id : QTimeZone::availableTimeZoneIds())
@@ -23,7 +27,6 @@ QStringList availableTimeZoneIds() {
 }
 namespace {
 constexpr uint64_t MiB = 1ull << 20;
-const QStringList palettes{"Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"};
 const QRegularExpression candleColor("^#[0-9a-fA-F]{6}$");
 double finiteClamp(double v, double lo, double hi, double fallback) {
     return std::isfinite(v) ? std::clamp(v, lo, hi) : fallback;
@@ -107,7 +110,7 @@ const std::vector<Def> &defs() {
         integer("manualTick", &S::manualTick, 1, 1e12, "Explicit Manual tick choice in integer price units (price x priceScale), raised to a 1/2/2.5/5 x 10^k preset. Saved only for the current symbol/timeframe."),
         integer("crossfadeMs", &S::crossfadeMs, 0, 2000, "Blend old and new heatmap rows over this many milliseconds on a tick change; 0 switches at once."),
         flag("showBandEdges", &S::showBandEdges, "Draw the recorded book band edges on the heatmap."),
-        choice("palettePreset", &S::palettePreset, palettes, "Heatmap colour scale; Custom uses bidGradient and askGradient.", "Unknown palettePreset"),
+        choice("palettePreset", &S::palettePreset, paletteNames(), "Heatmap colour scale. Custom uses bidGradient and askGradient.", "Unknown palettePreset"),
         stops("bidGradient", &S::bidGradient, "Bid colours from low to high liquidity: 2..16 {position, color} stops, positions 0..1 increasing, #RRGGBB[AA]."),
         stops("askGradient", &S::askGradient, "Ask colours from low to high liquidity: 2..16 {position, color} stops, positions 0..1 increasing, #RRGGBB[AA]."),
         number("sensitivityMin", &S::sensitivityMin, 1e-9, 1e12, "Liquidity range low in base units; cells below it stay hidden. Saved per symbol, not per chart."),

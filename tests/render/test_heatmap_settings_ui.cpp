@@ -215,6 +215,29 @@ TEST(HeatmapSettingsModelTest, UnsavedRangeWarningRestartsOnEverySymbolSwitch) {
     EXPECT_EQ(warnings, QStringList({"Heatmap range unsaved symbol=A reason=waiting_for_price_or_liquidity"}));
 }
 
+TEST(HeatmapSettingsModelTest, FixedAndAutoFitAreDistinctEvenAtTheSameLevelsAfterReload) {
+    TempStore t;
+    HeatmapSettingsModel first(t.store, "main", t.config);
+    first.selectSymbol("BTC-USD");
+    first.noteVisibleLiquidity("BTC-USD", 0.5, 25);
+    ASSERT_TRUE(first.settings().sensitivityReady);
+    EXPECT_FALSE(first.manualSensitivity());
+    QSignalSpy changes(&first, &HeatmapSettingsModel::changed);
+    ASSERT_TRUE(first.apply({{"sensitivityMin", 0.5}, {"sensitivityMax", 25.0}}).isEmpty());
+    EXPECT_TRUE(first.manualSensitivity());
+    EXPECT_EQ(changes.size(), 1);
+    HeatmapSettingsModel second(t.store, "main", t.config);
+    second.selectSymbol("BTC-USD");
+    EXPECT_TRUE(second.manualSensitivity());
+    ASSERT_TRUE(second.resetSensitivityToAuto().isEmpty());
+    EXPECT_FALSE(second.manualSensitivity());
+    second.noteVisibleLiquidity("BTC-USD", 0.5, 25);
+    second.selectSymbol("ETH-USD");
+    second.selectSymbol("BTC-USD");
+    EXPECT_TRUE(second.settings().sensitivityReady);
+    EXPECT_FALSE(second.manualSensitivity());
+}
+
 TEST(HeatmapSettingsModelTest, AgentHostProfileFiltersWeakLiquidityWithoutChangingNormalDefaults) {
     TempStore normal;
     HeatmapSettingsModel normalModel(normal.store, "main", normal.config);
@@ -878,9 +901,18 @@ TEST(CandleStyleTest, WideBodiesScaleAndSmallRestWidthsStayUnchanged) {
     EXPECT_FLOAT_EQ((retina.x.hi - retina.x.lo) * 2, 142);
     const auto narrow = candle_pixels::body(0, 100, 10, 20, 1, true, true, 0.3, 120);
     EXPECT_FLOAT_EQ(narrow.x.hi - narrow.x.lo, 30);
-    const auto spine = candle_pixels::footprintSpine(10);
-    EXPECT_FLOAT_EQ(spine.hi - spine.lo, 6);
-    EXPECT_FLOAT_EQ(spine.lo, 12);
+    for (double dpr : {1.0, 1.25, 1.5, 2.0}) {
+        const auto spine = candle_pixels::footprintSpine(10, dpr, true);
+        EXPECT_NEAR(spine.hi - spine.lo, 8, 1e-5);
+        EXPECT_NEAR(spine.lo * dpr, std::round(11 * dpr), 1e-5);
+        for (int pixels : {1, 2, 3}) {
+            const auto wick = candle_pixels::wick(spine, pixels, dpr, true);
+            EXPECT_NEAR((wick.hi - wick.lo) * dpr, pixels, 1e-5);
+            EXPECT_NEAR((wick.hi + wick.lo) * dpr / 2, (spine.hi + spine.lo) * dpr / 2, .50001);
+        }
+        EXPECT_FLOAT_EQ(candle_pixels::edgeWidth(4 / dpr, dpr, 0, 1), 0);
+        EXPECT_FLOAT_EQ(candle_pixels::edgeWidth(5 / dpr, dpr, 0, 1) * dpr, 1);
+    }
 }
 
 TEST(CandleStyleTest, BodySettingsApplyAtSmallColumnsWithoutZoomInShrinkage) {
@@ -1012,8 +1044,8 @@ TEST(CandleStyleTest, SubmittedBodiesMatchRasterEdgesAtRestAndDuringGlide) {
                 ++footprint->coverage.revision;
                 const auto* spine = submit(rest);
                 ASSERT_NE(spine, nullptr);
-                EXPECT_NEAR(spine[0].x, rest.xDev(time) + 2, 1e-5);
-                EXPECT_NEAR(spine[2].x - spine[0].x, 6, 1e-5);
+                EXPECT_NEAR(spine[0].x, rest.xDev(time) + 1, 1e-5);
+                EXPECT_NEAR(spine[2].x - spine[0].x, 8, 1e-5);
                 footprint->enabled = false;
                 footprint->coverage.barCount = 0;
                 ++footprint->coverage.revision;
@@ -2649,7 +2681,7 @@ TEST(HeatmapSettingsDialogTest, ApiChangesReachTheDialogAndHeader) {
     EXPECT_EQ(child<QSpinBox>(dialog, "liveMinIntervalMs")->value(), 2000);
     EXPECT_FALSE(header.tickAvailable());
     EXPECT_EQ(header.tickSelectorState().shownUnits(), 1000);
-    EXPECT_EQ(t.reload().palettePreset, "Electric"); // persist:false
+    EXPECT_EQ(t.reload().palettePreset, "Tide"); // persist:false
 }
 
 // --------------------------------------------------------- setting bindings

@@ -137,7 +137,8 @@ TEST(DomModel, SameBucketUniqueBestAskStableEmptyRowsAndAlignment) {
     EXPECT_EQ(rowAt(model, 2000), row);
     EXPECT_EQ(reset.count(), 0);
     EXPECT_TRUE(model.summary().contains("Bucketed spread <0.1 USD")) << model.summary().toStdString();
-    EXPECT_EQ(model.summary(true), "Spr <0.1"); // one bucket: under a tick, never "0.0"
+    EXPECT_EQ(model.summary(DomModel::Summary::Spread), "Spread <0.1 USD");
+    EXPECT_EQ(model.summary(DomModel::Summary::Short), "Spr <0.1"); // one bucket, never "0.0"
     EXPECT_TRUE(model.aggregation().contains("0.1 USD"));
     EXPECT_TRUE(model.headerData(DomModel::Bid, Qt::Horizontal, Qt::ToolTipRole).toString().contains("BTC"));
 }
@@ -1193,6 +1194,7 @@ struct DomDock : testing::Test {
 
 TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
     LearningMode learning;
+    model->setSizeFormat(DomModel::SizeFormat::Compact); // the compact ladder fits Delta at 260
     show();
     for (int width : {650, 260, 200, 180, 650}) {
         dock.resize(width, 600);
@@ -1221,6 +1223,27 @@ TEST_F(DomDock, NarrowLadderFitsWithoutScrollingAndRestoresExecutionColumns) {
         EXPECT_TRUE(table->horizontalHeader()->toolTip().contains("last 60 s by trade time"));
         EXPECT_TRUE(table->horizontalHeader()->toolTip().contains("unknown"));
     }
+}
+
+TEST_F(DomDock, EightPlaceSizesHavePriorityOverExtraColumnsInANarrowBook) {
+    QFont font(QStringLiteral("Menlo"));
+    font.setPixelSize(10);
+    table->setFont(font);
+    model->setSizeFormat(DomModel::SizeFormat::Adaptive);
+    source.update({{true, 200, 0.00020982}, {false, 200.1, 0.00020982}});
+    dock.resize(242, 600);
+    show();
+    const int digits = QFontMetrics(font).horizontalAdvance("0.00020982");
+    ASSERT_GE(model->centerRow(), 0);
+    ASSERT_GE(table->viewport()->width(), (digits + 6) * 2 + 54);
+    for (int col : {DomModel::Bid, DomModel::Ask})
+        EXPECT_GE(table->columnWidth(col), digits + 6);
+    EXPECT_LE(table->horizontalHeader()->length(), table->viewport()->width());
+    dock.resize(650, 600);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(table->isColumnHidden(DomModel::Delta));
+    EXPECT_FALSE(table->isColumnHidden(DomModel::Buys));
+    EXPECT_FALSE(table->isColumnHidden(DomModel::Sells));
 }
 
 TEST_F(DomDock, EveryHeaderTextFitsItsSectionAtTheDefaultFontAndWidths) {
@@ -1273,16 +1296,16 @@ TEST_F(DomDock, EveryHeaderTextFitsItsSectionAtTheDefaultFontAndWidths) {
 }
 
 TEST(DomDelegate, HeatmapRampPriceDigitsAndSizeTextTint) {
-    // Samples of the heatmap's own default palette image (Electric): no invented colours.
+    // The order book samples the same cool and warm ramps as a fresh chart.
     const auto texels = heatmap::gpu::paletteTexels(heatmap::gpu::gradientsFor(heatmap::HeatmapChartSettings{}));
     const auto texel = [&](int i) { return QColor(texels[i * 4], texels[i * 4 + 1], texels[i * 4 + 2]); };
     EXPECT_EQ(DomBarDelegate::barColor(true, 1), texel(255));
     EXPECT_EQ(DomBarDelegate::barColor(false, 1), texel(511));
     EXPECT_EQ(DomBarDelegate::barColor(true, 0), texel(140));
     EXPECT_EQ(DomBarDelegate::barColor(false, 0), texel(396));
-    EXPECT_EQ(DomBarDelegate::barColor(false, 1), QColor(255, 200, 0));
+    EXPECT_EQ(DomBarDelegate::barColor(false, 1), QColor(255, 174, 120));
     const QColor lowBid = DomBarDelegate::barColor(true, 0), midBid = DomBarDelegate::barColor(true, .5);
-    EXPECT_EQ(lowBid.red(), 0);
+    EXPECT_LT(lowBid.red(), lowBid.green());
     EXPECT_GT(lowBid.blue(), lowBid.green()); // navy
     EXPECT_GT(lowBid.blue(), 0);
     EXPECT_LT(lowBid.blue(), midBid.blue());
@@ -1324,6 +1347,22 @@ TEST_F(DomDock, HiddenIngestsAllTradesButDoesNoModelOrReplicaReadWork) {
     show();
     EXPECT_EQ(vol(*model, rowAt(*model, 2000), DomModel::Sells), 1);
     EXPECT_DOUBLE_EQ(model->index(rowAt(*model, 2000), DomModel::Bid).data(DomModel::QuantityRole).toDouble(), 9999);
+}
+
+TEST_F(DomDock, FollowingAQuietBookRemainsCentredAfterATallViewportOpens) {
+    source.update({{true, 200, 1}, {false, 200.1, 1}});
+    dock.resize(260, 225);
+    show();
+    ASSERT_GE(model->centerRow(), 0);
+    const auto center = [&] {
+        return table->visualRect(model->index(model->centerRow(), DomModel::Price)).center().y();
+    };
+    ASSERT_NEAR(center(), table->viewport()->height() / 2, 22);
+    dock.resize(260, 960);
+    QCoreApplication::processEvents();
+    EXPECT_NEAR(center(), table->viewport()->height() / 2, 22);
+    QTest::qWait(90);
+    EXPECT_NEAR(center(), table->viewport()->height() / 2, 22);
 }
 
 TEST_F(DomDock, ScrollPinsPriceAndPositionThenButtonRestoresFollow) {
@@ -2685,7 +2724,7 @@ TEST(DomGroup, HeaderSpreadIsTheNativeSpreadUnderGrouping) {
     model.setGroup(100);
     model.publish(book, {}, true);
     EXPECT_TRUE(model.summary().contains("Bid 200.0 · Ask 200.1 · Bucketed spread 0.1 USD")) << model.summary().toStdString();
-    EXPECT_EQ(model.summary(true), "Spr 0.1");
+    EXPECT_EQ(model.summary(DomModel::Summary::Spread), "Spread 0.1 USD");
     EXPECT_TRUE(model.aggregation(true).startsWith("Rows 10 USD · tick 0.1")) << model.aggregation(true).toStdString();
 }
 
@@ -3079,7 +3118,7 @@ TEST_F(DomPulseDock, QuietTooltipsKeepLiveValuesAndDropExplanations) {
     ASSERT_EQ(footer->text(), "Ask pull 0 eat 0 · Bid pull 5 eat 0 · max pull 5 @ 199.9");
     EXPECT_EQ(footer->toolTip(), "Added: asks 0 · bids 0 BTC"); // the footer never shows additions
     EXPECT_TRUE(aggregation->toolTip().isEmpty()) << aggregation->toolTip().toStdString(); // the label says it
-    ASSERT_EQ(summary->text(), "Spr 0.1");
+    ASSERT_EQ(summary->text(), "Spread 0.1 USD");
     EXPECT_EQ(summary->toolTip(), "Bid 200.0 · Ask 200.1 · Bucketed spread 0.1 USD"); // behind the narrow form
     EXPECT_TRUE(table->toolTip().isEmpty()); // "Order book price ladder" repeated the dock
     EXPECT_TRUE(strip->toolTip().isEmpty()) << strip->toolTip().toStdString();

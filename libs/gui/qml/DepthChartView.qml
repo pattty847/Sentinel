@@ -106,6 +106,16 @@ Rectangle {
             upColor: unifiedGridRenderer.candles.candleUpColor
             downColor: unifiedGridRenderer.candles.candleDownColor
         }
+        LayerReadout {
+            objectName: "layerReadout"
+            z: 31
+            model: root.headerModel
+            plotWidth: unifiedGridRenderer.width
+            x: plotWidth - width
+            y: x < candleReadout.width + pad ? candleReadout.height : 0
+            height: Math.min(implicitHeight, Math.max(0, unifiedGridRenderer.height - y))
+            color: candleReadout.color
+        }
         Binding {
             target: unifiedGridRenderer.view.readout
             property: "active"
@@ -515,6 +525,8 @@ Rectangle {
             wickColor: unifiedGridRenderer.candles.candleWickColor
             bodyOpacity: unifiedGridRenderer.candles.candleBodyOpacity
             wickWidth: unifiedGridRenderer.candles.candleWickWidth
+            contrastEdges: !root.candlesOnly && (unifiedGridRenderer.layers.heatmapLayerEnabled
+                                                 || unifiedGridRenderer.layers.footprintLayerEnabled)
             bodyFraction: unifiedGridRenderer.candles.candleBodyFraction
             maxBodyPx: unifiedGridRenderer.candles.candleMaxBodyPx
         }
@@ -1070,6 +1082,7 @@ Rectangle {
             PriceAxisModel {
                 id: priceAxisModel
                 target: unifiedGridRenderer
+                minimumColumnWidth: axisCornerButtons.implicitWidth + 6
                 tickSize: unifiedGridRenderer.view.heatmapTickSize
                 symbol: root.symbol
             }

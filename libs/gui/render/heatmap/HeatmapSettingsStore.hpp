@@ -10,6 +10,8 @@ class QThread;
 namespace chart { struct FootprintStep; }
 
 namespace heatmap {
+// Shared by the settings schema, header and editor. Includes the saved Custom choice.
+const QStringList &paletteNames();
 // The settings/picker ids: Local and UTC first, then every available IANA id.
 QStringList availableTimeZoneIds();
 // Settings change on one thread only (the GUI thread that made the model and

@@ -5749,6 +5749,19 @@ TEST(CrosshairLayer, DashedGuidesAndThePriceBadgeSitOnThePointersPixelInTheDrawn
     EXPECT_EQ(time.timeframeMs, 1000);
 }
 
+TEST(CrosshairLayer, PriceBadgeSharesTheRightEdgeAcrossDigitCounts) {
+    CrosshairApp app;
+    CrosshairHarness h;
+    h.panes.timeText->setPriceColumn(75);
+    for (double y : {9.2, 41.2, 63.2}) {
+        h.layer.setPointer({true, 30.5, y});
+        h.draw(crosshairFrame());
+        const QRectF pill = h.layer.priceBadge().pill();
+        EXPECT_FALSE(pill.isEmpty());
+        EXPECT_NEAR(pill.right(), 174, 0.5);
+    }
+}
+
 // Tick candles: positions count executions, so the time comes from the candle under the
 // pointer, and there is none beyond the candles.
 TEST(CrosshairLayer, OnTheExecutionAxisTheTimeIsTheCandlesFirstExecution) {

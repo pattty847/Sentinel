@@ -1137,6 +1137,18 @@ double HeatmapGpuLayer::recentMidPrice() const {
     return price;
 }
 
+QString HeatmapGpuLayer::depthNotice() const {
+    if (densitySuspended()) return QStringLiteral("Zoom in to see liquidity");
+    if (bookOnly(tfMs_)) return QStringLiteral("Live book only · No depth history below 1m");
+    if (!active_ || !hasView_ || !snapshot_ || snapshot_->symbol != symbol_ || snapshot_->tfMs != tfMs_)
+        return QStringLiteral("Waiting for depth");
+    if (snapshot_->availableStartMs > 0 && view_.timeHiMs <= snapshot_->availableStartMs)
+        return QStringLiteral("Before recorded depth");
+    if (tickUnits_ <= 0) return QStringLiteral("Waiting for depth");
+    if (style_.opacity <= 0) return QStringLiteral("Heatmap opacity is zero");
+    return {};
+}
+
 QString HeatmapGpuLayer::resolutionIndicator() const {
     if (densitySuspended()) return QStringLiteral("Heatmap paused at this zoom. Zoom in to resume.");
     if (!snapshot_ || snapshot_->tfMs != tfMs_ || tickUnits_ <= 0) return {};

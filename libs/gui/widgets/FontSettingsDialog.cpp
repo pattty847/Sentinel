@@ -5,47 +5,65 @@
 #include <QDialogButtonBox>
 #include <QApplication>
 #include <QShowEvent>
+#include <QPushButton>
 
 FontSettingsDialog::FontSettingsDialog(QWidget* parent)
     : QDialog(parent) {
     setWindowTitle("Font Settings");
     setModal(false);
-    resize(320, 160);
-    setStyleSheet(theme::themed("QDialog { background-color: @surface; }"));
+    resize(400, 248);
+    setStyleSheet(theme::themed(
+        "QDialog { background-color: @surface; } QLabel { color: @text; }"
+        "QLabel#uiFontScope { color: @text2; }"
+        "QLabel#uiFontPreview { background: @raised; border: 1px solid @line; padding: 10px; }"
+        "QPushButton:focus { border-color: @accent; }"));
     buildUi();
     refreshFonts();
 }
 
 void FontSettingsDialog::buildUi() {
-    QVBoxLayout* layout = new QVBoxLayout(this);
+    auto* layout = new QVBoxLayout(this);
+    layout->setSpacing(8);
+    layout->setContentsMargins(14, 14, 14, 12);
 
+    auto* title = new QLabel("&Interface font", this);
+    layout->addWidget(title);
     m_fontCombo = new QComboBox(this);
+    title->setBuddy(m_fontCombo);
     m_fontCombo->setObjectName("uiFontFamily");
     m_fontCombo->setAccessibleName("UI font family");
-    m_fontCombo->setToolTip("Select UI font family");
-    m_fontCombo->setStyleSheet(theme::themed(
-        "QComboBox { background-color: @raised; color: @text; border: 1px solid @line; padding: 6px; }"
-        "QComboBox::drop-down { border: none; }"
-        "QComboBox QAbstractItemView { background-color: @raised; color: @text; border: 1px solid @popupLine;"
-        " selection-background-color: @menuHover; }"));
+    m_fontCombo->setToolTip("Choose a font for the desktop interface. Changes are saved immediately.");
     layout->addWidget(m_fontCombo);
 
-    m_previewLabel = new QLabel("Preview: Sentinel UI  0123456789", this);
-    m_previewLabel->setStyleSheet("QLabel { padding: 6px; color: #E6EDF3; }");
-    layout->addWidget(m_previewLabel);
+    auto* scope = new QLabel("Menus, settings and tables update and save immediately. "
+                             "Chart labels have separate size controls.", this);
+    scope->setObjectName("uiFontScope");
+    scope->setWordWrap(true);
+    layout->addWidget(scope);
+    auto* sample = new QLabel(theme::themed(
+        "<span style='font-size:14pt'><b>BTC-USD</b> &nbsp; 84,062.50</span><br>"
+        "<span style='color:@text2'>Volume</span> &nbsp; 0.00874931 &nbsp; "
+        "<span style='color:%1'>+1.28%</span><br>"
+        "<span style='color:@text3'>09:42:16 &nbsp; 0123456789 &nbsp; I l 1 O 0</span>").arg(theme::positive().name()), this);
+    sample->setObjectName("uiFontPreview");
+    sample->setAccessibleName("Font preview at heading and interface sizes");
+    sample->setTextFormat(Qt::RichText);
+    sample->setMinimumHeight(76);
+    layout->addWidget(sample, 1);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
-    buttons->setStyleSheet(
-        "QDialogButtonBox QPushButton { background-color: #2B5A7A; color: #FFFFFF; border: none; padding: 6px 12px; border-radius: 4px; }"
-        "QDialogButtonBox QPushButton:hover { background-color: #3472A0; }"
-    );
+    m_revert = buttons->addButton("Revert", QDialogButtonBox::ActionRole);
+    m_revert->setObjectName("uiFontRevert");
+    m_revert->setToolTip("Restore the font in use when this window opened");
+    connect(m_revert, &QPushButton::clicked, this, [this] { m_fontCombo->setCurrentText(m_initialFamily); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::close);
     layout->addWidget(buttons);
 
-    connect(m_fontCombo, &QComboBox::currentTextChanged, this, [](const QString& family) {
+    connect(m_fontCombo, &QComboBox::currentTextChanged, this, [this](const QString& family) {
         auto* app = qobject_cast<QApplication*>(QApplication::instance());
         if (!app) return;
-        FontManager::instance().applyFontFamily(family, app);
+        if (FontManager::instance().applyFontFamily(family, app))
+            m_revert->setEnabled(!m_initialFamily.isEmpty() && family != m_initialFamily);
     });
 }
 
@@ -55,13 +73,9 @@ void FontSettingsDialog::refreshFonts() {
     const auto fonts = FontManager::instance().availableFonts();
     m_fontCombo->addItems(fonts);
 
-    const QString current = FontManager::instance().currentFontFamily();
-    if (!current.isEmpty()) {
-        const int index = m_fontCombo->findText(current);
-        if (index >= 0) {
-            m_fontCombo->setCurrentIndex(index);
-        }
-    }
+    m_initialFamily = FontManager::instance().currentFontFamily();
+    m_fontCombo->setCurrentText(m_initialFamily);
+    m_revert->setEnabled(false);
 }
 
 void FontSettingsDialog::showEvent(QShowEvent* event) {

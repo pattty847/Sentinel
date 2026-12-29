@@ -23,7 +23,6 @@ public:
         double position = 0.0;
         QString label;
         bool isMajorTick = false;
-        QString widthLabel; // sizes the price column with label (see AxisModel::TickSnapshot)
     };
 
     struct AxisLayoutSnapshot {
@@ -91,6 +90,7 @@ private:
     AxisLayoutSnapshot m_axisLayoutSnapshot;
     double m_effectiveAxisLabelPx = AxisLayout::kAutoAxisLabelBasePx;
     int m_priceAxisWidthPx = 90;
+    int m_minimumPriceWidth = 0;
     int m_timeAxisHeightPx = 30;
     int m_axisLabelPxOverride = 0;
     QPointer<QScreen> m_axisLayoutWindowScreen;

@@ -422,6 +422,12 @@ void CandlestickOverlayItem::setWickWidth(int value) {
     if (m_wickWidth == value) return;
     m_wickWidth = value; markGeometryDirty(); emit appearanceChanged();
 }
+void CandlestickOverlayItem::setContrastEdges(bool enabled) {
+    if (m_contrastEdges == enabled) return;
+    m_contrastEdges = enabled;
+    markGeometryDirty();
+    emit appearanceChanged();
+}
 void CandlestickOverlayItem::setBodyFraction(double value) {
     if (!std::isfinite(value)) return;
     value = std::clamp(value, 0.3, 1.0);
@@ -766,7 +772,9 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
     // ── Candle / Hollow mode ───────────────────────────────────────────────────
     // Hollow bullish bodies need 4 border quads (24 verts) instead of 1 filled (6 verts)
     const int bodyVertices = isHollow ? 24 : 6;
-    root->setCounts(visibleCount * 6, visibleCount * bodyVertices);
+    const float edge = m_contrastEdges && !explicitEnds
+        ? candle_pixels::edgeWidth(mapping.cellW, dpr, m_candleStyle, m_bodyOpacity) : 0;
+    root->setCounts(visibleCount * (edge ? 18 : 6), visibleCount * bodyVertices);
     auto* wickVerts = root->wickGeometry->vertexDataAsColoredPoint2D();
     auto* bodyVerts = root->bodyGeometry->vertexDataAsColoredPoint2D();
 
@@ -784,18 +792,11 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
             const int pixel = candle_pixels::columnPixel(double(c.timeStartMs), mapping, dpr);
             body.x = {float(pixel / dpr), float((pixel + 1) / dpr)};
         }
-        if (spine) body.x = candle_pixels::footprintSpine(x);
+        if (spine) body.x = candle_pixels::footprintSpine(x, dpr, snap.x);
         const float bodyX0 = body.x.lo, bodyX1 = body.x.hi;
         const float bodyY0 = body.y.lo, bodyY1 = body.y.hi;
         const float bodyWidth = bodyX1 - bodyX0;
-        const double centerX = (double(bodyX0) + bodyX1) * 0.5;
-
-        // An even body and odd wick cannot share an exact device-pixel
-        // centre. stroke() resolves that half-pixel tie to the right.
-        const auto wickSpan = aggregate ? body.x : spine ? candle_pixels::Span{float(centerX - .75), float(centerX + .75)} : !snap.x
-            ? candle_pixels::Span{float(centerX - wickWidth * 0.5 / dpr),
-                                  float(centerX + wickWidth * 0.5 / dpr)}
-            : candle_pixels::stroke(centerX, wickWidth, dpr);
+        const auto wickSpan = aggregate ? body.x : candle_pixels::wick(body.x, wickWidth, dpr, snap.x);
         const float wickX0 = wickSpan.lo;
         const float wickX1 = wickSpan.hi;
         const float yHighF = static_cast<float>(mapping.priceToScreenY(c.high));
@@ -804,6 +805,14 @@ QSGNode* CandlestickOverlayItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNo
         const auto bodyColour = bullish ? bullBody : bearBody;
         const auto wickColour = !autoWick ? customWick : bullish ? bullWick : bearWick;
 
+        if (edge) {
+            // Reuse the wick batch. Neither outline extends the high or low.
+            constexpr auto ink = premultiplied::rgba(9, 12, 16, 190);
+            addQuad(wickVerts, wickX0 - edge, yHighF, wickX1 + edge, yLowF, ink);
+            const float top = yHighF <= bodyY0 - edge ? bodyY0 - edge : bodyY0;
+            const float bottom = yLowF >= bodyY1 + edge ? bodyY1 + edge : bodyY1;
+            addQuad(wickVerts, bodyX0 - edge, top, bodyX1 + edge, bottom, ink);
+        }
         addQuad(wickVerts, wickX0, yHighF, wickX1, yLowF, wickColour);
 
         auto* bodyStart = bodyVerts;

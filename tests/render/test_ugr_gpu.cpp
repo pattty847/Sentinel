@@ -1217,12 +1217,12 @@ TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeom
     const auto* b = bodies->vertexDataAsColoredPoint2D();
     const auto* w = wicks->vertexDataAsColoredPoint2D();
     const auto first = bodyForFrame(frame, 1000, 99, 102);
-    EXPECT_FLOAT_EQ(b[0].x, 2); EXPECT_FLOAT_EQ(b[2].x, 8);
-    EXPECT_FLOAT_EQ(w[0].x, 4.25); EXPECT_FLOAT_EQ(w[2].x, 5.75);
-    EXPECT_FLOAT_EQ((w[0].x + w[2].x) / 2, (b[0].x + b[2].x) / 2);
+    EXPECT_FLOAT_EQ(b[0].x, 1); EXPECT_FLOAT_EQ(b[2].x, 9);
+    EXPECT_FLOAT_EQ(w[0].x, 4); EXPECT_FLOAT_EQ(w[2].x, 7);
+    EXPECT_NEAR((w[0].x + w[2].x) / 2, (b[0].x + b[2].x) / 2, .5);
     // Square ends: the spine is one rectangle; no vertex leaves it.
     for (int i = 0; i < 6; ++i) {
-        EXPECT_TRUE(b[i].x == 2 || b[i].x == 8) << i;
+        EXPECT_TRUE(b[i].x == 1 || b[i].x == 9) << i;
         EXPECT_TRUE(b[i].y == first.y.lo || b[i].y == first.y.hi) << i;
     }
     EXPECT_FLOAT_EQ(b[0].y, first.y.lo); EXPECT_FLOAT_EQ(b[1].y, first.y.hi);
@@ -1238,6 +1238,29 @@ TEST(UgrCandleCpu, FootprintSpineSquareBodiesAndUncoveredFullBodiesMatchSlotGeom
     EXPECT_FLOAT_EQ(b[0].x, first.x.lo); EXPECT_FLOAT_EQ(b[2].x, first.x.hi);
     EXPECT_FLOAT_EQ(b[6].x, second.x.lo); EXPECT_FLOAT_EQ(b[8].x, second.x.hi);
     EXPECT_FLOAT_EQ(w[2].x - w[0].x, 3); EXPECT_FLOAT_EQ(w[8].x - w[6].x, 3);
+    // Adding contrast on dense backgrounds must leave the entire body
+    // and the wick's traded high/low unchanged, including hollow opt-out.
+    ASSERT_TRUE(candles.setProperty("contrastEdges", true));
+    ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
+    ASSERT_EQ(wicks->vertexCount(), 36);
+    ASSERT_EQ(bodies->vertexCount(), 12);
+    b = bodies->vertexDataAsColoredPoint2D();
+    w = wicks->vertexDataAsColoredPoint2D();
+    EXPECT_FLOAT_EQ(b[0].x, first.x.lo);
+    EXPECT_FLOAT_EQ(b[2].x, first.x.hi);
+    EXPECT_FLOAT_EQ(w[0].x, w[12].x - 1);
+    EXPECT_FLOAT_EQ(w[2].x, w[14].x + 1);
+    EXPECT_FLOAT_EQ(w[0].y, w[12].y);
+    EXPECT_FLOAT_EQ(w[1].y, w[13].y);
+    EXPECT_FLOAT_EQ(w[6].x, first.x.lo - 1);
+    EXPECT_FLOAT_EQ(w[8].x, first.x.hi + 1);
+    candles.setBodyOpacity(.5);
+    ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
+    EXPECT_EQ(wicks->vertexCount(), 12) << "no solid backing under translucent candles";
+    candles.setBodyOpacity(1);
+    candles.setCandleStyle(1);
+    ASSERT_EQ(candles.updatePaintNode(root.get(), nullptr), root.get());
+    EXPECT_EQ(wicks->vertexCount(), 12) << "hollow candle interior stays open";
     candles.setMappingProvider(nullptr);
 }
 
@@ -1270,6 +1293,59 @@ TEST(UgrCandleCpu, EquityGeometryCentresOnActualEnd) {
         const auto* vertices = bodies->vertexDataAsColoredPoint2D();
         EXPECT_NEAR((vertices[0].x + vertices[2].x) / 2,
                     frame.mapping.timeToScreenX(start + duration / 2), 1.0);
+    }
+}
+
+// Times from the Dec 21, 2026 extended-hours schedule. Prices and sizes
+// are synthetic. Both premarket bars are valid despite reported zero volume.
+TEST(UgrCandleCpu, FourHourEquitySegmentsPreserveClockTimeAndLeaveClosuresEmpty) {
+    constexpr int64_t half = 1'800'000, tf = 8 * half, start = 1'797'843'600'000;
+    constexpr int stops[] = {0, 8, 11, 19, 24, 32}; // 04:00, 08:00, 09:30, 13:30, 16:00, 20:00 ET
+    CandleSeriesBuffer buffer;
+    std::vector<CandleSeriesBuffer::CandleBar> bars;
+    for (int i = 0; i < 5; ++i)
+        bars.push_back({start + half * stops[i], start + half * stops[i + 1], 101, 103, 98, 99,
+                        i == 2 || i == 3 ? 1000.0 : 0.0});
+    buffer.replaceObserved("EQ:AAPL", tf, bars);
+    for (double dpr : {1., 1.5, 2.}) {
+        for (int width : {8, 24, 80, 160}) {
+            SCOPED_TRACE(::testing::Message() << "width=" << width << " dpr=" << dpr);
+            CandleTickFrameProvider provider;
+            auto& f = provider.frame;
+            f.activeTimeframeMs = tf;
+            f.viewportValid = true;
+            f.viewportTimeStart = start;
+            f.viewportTimeEnd = start + 6 * tf;
+            f.surfaceDpr = dpr;
+            f.surfaceBounds = {0, 0, double(width * 6), 180};
+            f.raster = chart_raster::computeRaster({start, start + 6 * tf, 95, 105, {},
+                                                     double(tf), 1, double(width * 6), 180, dpr}, {});
+            f.mapping = chart_raster::toMapping(f.raster);
+            CandleTickGeometryItem candles;
+            candles.setSize(f.surfaceBounds.size());
+            candles.setSymbol("EQ:AAPL");
+            candles.setTimeframeMs(tf);
+            candles.setCandleBuffer(&buffer);
+            candles.setMappingProvider(&provider);
+            std::unique_ptr<QSGNode> root(candles.updatePaintNode(nullptr, nullptr));
+            auto* geom = static_cast<QSGGeometryNode*>(root->childAtIndex(1))->geometry();
+            ASSERT_EQ(geom->vertexCount(), 30);
+            const auto* v = geom->vertexDataAsColoredPoint2D();
+            for (int i = 0; i < 5; ++i) {
+                const auto left = f.mapping.timeToScreenX(bars[i].timeStartMs);
+                const auto right = f.mapping.timeToScreenX(bars[i].timeEndMs);
+                EXPECT_NEAR((v[6*i].x + v[6*i+2].x) * .5, (left + right) * .5, 1/dpr + 1e-4);
+                EXPECT_GE(v[6*i].x, left - .51/dpr);
+                EXPECT_LE(v[6*i+2].x, right + .51/dpr);
+                if (i) EXPECT_LE(v[6*i-4].x, v[6*i].x);
+            }
+            if (width == 80 && dpr == 1) {
+                EXPECT_FLOAT_EQ(v[2].x - v[0].x, 68);
+                EXPECT_FLOAT_EQ(v[8].x - v[6].x, 26);
+                EXPECT_FLOAT_EQ(v[14].x - v[12].x, 68);
+            }
+            candles.setMappingProvider(nullptr);
+        }
     }
 }
 

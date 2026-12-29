@@ -450,7 +450,7 @@ TEST(ChartHeader, EveryControlHasItsTooltipAndDisabledControlsSayWhy) {
         {"headerCandles", "Candles"}, {"headerHeatmap", "Heatmap"}, {"headerFootprint", "Footprint"},
         {"headerProfiles", "Market profile from the trade feed (TPO and volume)"},
         {"headerCandlesMenu", "Candle style: Candle"},
-        {"headerHeatmapMenu", "Heatmap options: tick $5, liquidity 0.05 – 50 BTC, Electric palette, extend off"},
+        {"headerHeatmapMenu", "Heatmap options: tick $5, liquidity 0.05 – 50 BTC, Tide palette, extend off"},
         {"headerFootprintMenu", "Footprint options: tick $5, numbers on, fill by brightness, brightness per candle, spine candle, dust 2,500"},
         {"headerProfileMenu", "Market profile options: Time, 15m squares, Day, naked levels Off"},
         {"headerLayouts", "Save, restore or reset a workspace layout"}, {"headerScreenshot", "Save chart PNG and copy the image"},
@@ -3781,8 +3781,8 @@ TEST_F(LadderShellGpu, WithEveryGridLayerOffAZoomOutRestsOnTheStoredSpan) {
         << "the ladder toggle keeps the vertical span";
 }
 
-// Short price labels (whole dollars at a wide price span) measure a price axis narrower
-// than the corner's P/L/M buttons: the column widens to hold them, inside the corner.
+// When whole dollars fit inside the corner buttons' minimum, the renderer and
+// the shell must still agree on the right edge used to place price labels.
 TEST_F(LadderShellGpu, TheCornerButtonsFitInsideTheAxisColumnAtANarrowAxis) {
     heatmap::HeatmapChartSettings settings;
     settings.showLabels = false;
@@ -3794,12 +3794,13 @@ TEST_F(LadderShellGpu, TheCornerButtonsFitInsideTheAxisColumnAtANarrowAxis) {
     ASSERT_TRUE(buttons && axis);
     QElapsedTimer timer;
     timer.start();
-    while (timer.elapsed() < 5000 && ugr->priceAxisWidthPx() >= buttons->implicitWidth() + 6) render(1);
-    ASSERT_LT(ugr->priceAxisWidthPx(), buttons->implicitWidth() + 6) << "the labels never measured narrow";
+    while (timer.elapsed() < 5000 && ugr->priceAxisWidthPx() != buttons->implicitWidth() + 6) render(1);
+    ASSERT_EQ(ugr->priceAxisWidthPx(), buttons->implicitWidth() + 6);
     render(1);
     const QRectF row = buttons->mapRectToItem(shell.get(), QRectF(0, 0, buttons->width(), buttons->height()));
     const QRectF column = axis->mapRectToItem(shell.get(), QRectF(0, 0, axis->width(), axis->height()));
     EXPECT_DOUBLE_EQ(column.width(), buttons->implicitWidth() + 6);
+    EXPECT_EQ(column.width(), ugr->priceAxisWidthPx());
     EXPECT_DOUBLE_EQ(column.right(), shell->width());
     EXPECT_DOUBLE_EQ(row.left(), column.left() + 3) << "inside the corner, under the axis";
     EXPECT_DOUBLE_EQ(row.right(), column.right() - 3);
@@ -4434,6 +4435,62 @@ TEST_F(ChartControls, SessionsSplitReachesTheChartCvdAndApiAndPersists) {
     controls->setRenderer(nullptr);
 }
 
+TEST(ChartHeader, DepthScaleUsesDrawnTickAndActualCellUnitsWithoutMovingSavedHandles) {
+    HeaderStripModel header;
+    header.setBaseAssetSymbol("ETH-USD");
+    header.setLiquidityRange(0.01, 100, 0.05, 25);
+    chartheader::TickSelectorState tick;
+    tick.drawnUnits = 500;
+    tick.manualUnits = 200;
+    header.setTickSelectorState(tick);
+    HeaderStripModel::DepthScale display;
+    display.factor = 2;
+    display.fitted = true;
+    display.bid = QColor("#5AD5EF");
+    display.ask = QColor("#FFAE78");
+    header.setDepthScale(display);
+    EXPECT_EQ(header.liquidityStatus(), "0.1–50 ETH · Auto fit · Log · Tick $5");
+    EXPECT_EQ(header.tickButtonText(), "$2");
+    EXPECT_EQ(header.liqText(), "0.05 – 25 ETH");
+    EXPECT_EQ(header.bidTint(), display.bid);
+    EXPECT_EQ(header.askTint(), display.ask);
+    display.manual = true;
+    header.setDepthScale(display);
+    EXPECT_TRUE(header.liquidityStatus().contains("Fixed"));
+    display.notice = "Zoom in to see liquidity";
+    header.setDepthScale(display);
+    EXPECT_EQ(header.liquidityStatus(), display.notice);
+    EXPECT_FALSE(header.showDepthScale());
+}
+
+TEST(FootprintKnobs, EffectiveIntervalExplainsRowModeAndUnavailableStates) {
+    HeaderStripModel header;
+    chart::FootprintGrouping rows;
+    rows.step = {18, 1};
+    header.setFootprintRows(rows, "18", {}, false);
+    const auto status = [&] { return header.property("footprintStatus").toString(); };
+    EXPECT_TRUE(status().contains("$18/row")) << status().toStdString();
+    EXPECT_TRUE(status().contains("Adaptive"));
+    EXPECT_TRUE(status().contains("2,500"));
+    header.setFootprintOptions("both", "view", "spine", 0, true);
+    rows.fixed = true;
+    header.setFootprintRows(rows, "18", {}, false);
+    EXPECT_TRUE(status().contains("Locked"));
+    EXPECT_FALSE(status().contains("2,500"));
+    rows.fixed = false;
+    rows.issue = chart::FootprintRowIssue::Mixed;
+    header.setFootprintRows(rows, "18", "Different intervals", false);
+    EXPECT_FALSE(status().contains("$18/row"));
+    EXPECT_TRUE(status().contains("Mixed"));
+    rows.issue = chart::FootprintRowIssue::Loading;
+    header.setFootprintRows(rows, {}, "Awaiting rows", false);
+    EXPECT_TRUE(status().contains("Loading"));
+    rows.issue = chart::FootprintRowIssue::Unavailable;
+    header.setFootprintRows(rows, {}, "Depth unavailable", false);
+    EXPECT_TRUE(status().contains("Unavailable"));
+    EXPECT_FALSE(status().contains("No trades"));
+}
+
 TEST(FootprintKnobs, RowFeedbackFitsTheStyledMenuAt400LogicalPixels) {
     using Issue = chart::FootprintRowIssue;
     HeaderStripModel header;
@@ -4688,19 +4745,19 @@ TEST_F(ChartControls, HeatmapMenuPaletteIsSavedAndLeftTheGear) {
     emit menu->aboutToShow();
     QMenu *palettes = menu->findChild<QMenu *>("heatmapMenuPalette");
     ASSERT_TRUE(palettes);
-    EXPECT_EQ(menuEntries(palettes), (QStringList{"Electric", "Fire", "Ocean", "Monochrome", "Matrix"}));
-    EXPECT_TRUE(menuAction(palettes, "heatmapMenuPalettePreset", 0)->isChecked()) << "Electric by default";
+    EXPECT_EQ(menuEntries(palettes), (QStringList{"Tide", "Electric", "Fire", "Ocean", "Monochrome", "Matrix", "Custom"}));
+    EXPECT_TRUE(menuAction(palettes, "heatmapMenuPalettePreset", 0)->isChecked()) << "Tide by default";
     strip->click("headerHeatmapMenu");
     ASSERT_TRUE(QTest::qWaitFor([&] { return menu->isVisible(); }, kHangMs));
-    clickSubmenuEntry(menu, palettes, menuAction(palettes, "heatmapMenuPalettePreset", 1));
+    clickSubmenuEntry(menu, palettes, menuAction(palettes, "heatmapMenuPalettePreset", 2));
     closeMenus();
     EXPECT_EQ(model->settings().palettePreset, "Fire");
     EXPECT_EQ(t.reload().palettePreset, "Fire");
     EXPECT_EQ(chart->gpuHeatmapLayer()->settings().palettePreset, "Fire") << "drawn";
     ASSERT_TRUE(model->apply({{"palettePreset", "Ocean"}}).isEmpty());
     emit menu->aboutToShow();
-    EXPECT_TRUE(menuAction(palettes, "heatmapMenuPalettePreset", 2)->isChecked());
-    EXPECT_FALSE(menuAction(palettes, "heatmapMenuPalettePreset", 1)->isChecked());
+    EXPECT_TRUE(menuAction(palettes, "heatmapMenuPalettePreset", 3)->isChecked());
+    EXPECT_FALSE(menuAction(palettes, "heatmapMenuPalettePreset", 2)->isChecked());
     EXPECT_TRUE(header->heatmapMenuTip().contains("Ocean palette"));
 }
 
@@ -4754,7 +4811,7 @@ TEST_F(ChartControls, EveryLayerMenuWorksFromTheKeyboard) {
     ASSERT_TRUE(QTest::qWaitFor([&] { return palettes->isVisible() && palettes->hasFocus(); }, kHangMs));
     press(Qt::Key_Down);
     press(Qt::Key_Return);
-    EXPECT_EQ(model->settings().palettePreset, "Fire");
+    EXPECT_EQ(model->settings().palettePreset, "Electric");
     // Footprint: Return on Numbers.
     open("headerFootprintMenu", header->footprintMenu());
     EXPECT_EQ(header->footprintMenu()->activeAction()->text(), "Numbers");
@@ -5707,11 +5764,11 @@ TEST(FootprintCandles, BothDirectionsUseLeftSpineAndFullFallback) {
     auto* wick = static_cast<QSGGeometryNode*>(root->childAtIndex(0))->geometry();
     ASSERT_EQ(body->vertexCount(), 12);
     const auto* b = body->vertexDataAsColoredPoint2D();
-    EXPECT_FLOAT_EQ(b[2].x - b[0].x, 6);
-    EXPECT_FLOAT_EQ(b[0].x, 2);
-    EXPECT_FLOAT_EQ(b[6].x, 102);
+    EXPECT_FLOAT_EQ(b[2].x - b[0].x, 8);
+    EXPECT_FLOAT_EQ(b[0].x, 1);
+    EXPECT_FLOAT_EQ(b[6].x, 101);
     // Square ends: every vertex of a spine body lies on the one rectangle
-    // (x+2..x+8, bodyY0..bodyY1); a cap fan would reach outside it.
+    // (x+1..x+9, bodyY0..bodyY1); a cap fan would reach outside it.
     for (int bar = 0; bar < 2; ++bar) {
         const auto* v = b + bar * 6;
         float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y;
@@ -5719,8 +5776,8 @@ TEST(FootprintCandles, BothDirectionsUseLeftSpineAndFullFallback) {
             x0 = std::min(x0, v[i].x); x1 = std::max(x1, v[i].x);
             y0 = std::min(y0, v[i].y); y1 = std::max(y1, v[i].y);
         }
-        EXPECT_FLOAT_EQ(x0, bar * 100 + 2);
-        EXPECT_FLOAT_EQ(x1, bar * 100 + 8);
+        EXPECT_FLOAT_EQ(x0, bar * 100 + 1);
+        EXPECT_FLOAT_EQ(x1, bar * 100 + 9);
         for (int i = 0; i < 6; ++i) {
             EXPECT_TRUE(v[i].x == x0 || v[i].x == x1) << bar << ' ' << i;
             EXPECT_TRUE(v[i].y == y0 || v[i].y == y1) << bar << ' ' << i;
@@ -5728,7 +5785,7 @@ TEST(FootprintCandles, BothDirectionsUseLeftSpineAndFullFallback) {
         EXPECT_GT(y1, y0);
     }
     const auto* w = wick->vertexDataAsColoredPoint2D();
-    EXPECT_FLOAT_EQ(w[2].x - w[0].x, 1.5);
+    EXPECT_FLOAT_EQ(w[2].x - w[0].x, 3);
     chart::ChartFrame layerFrame;
     layerFrame.context.raster = f.raster;
     layer.sync(layerFrame);
@@ -6027,7 +6084,7 @@ TEST(FootprintCandles, DisabledFootprintMatchesOriginalGeometryAcrossStyles) {
     look.coverage.barCount = 1; ++look.coverage.revision;
     candidate.paint(actual.get());
     auto* wicks = static_cast<QSGGeometryNode*>(actual->childAtIndex(0))->geometry()->vertexDataAsColoredPoint2D();
-    EXPECT_FLOAT_EQ(wicks[2].x - wicks[0].x, 1.5);
+    EXPECT_FLOAT_EQ(wicks[2].x - wicks[0].x, 3) << "the spine respects the selected wick width";
     EXPECT_FLOAT_EQ(wicks[8].x - wicks[6].x, 3) << "missing bar keeps its full wick";
     baseline.setMappingProvider(nullptr); candidate.setMappingProvider(nullptr);
 }

@@ -4,6 +4,7 @@
 #include "AxisLabelFit.hpp"
 
 #include "models/AxisModel.hpp"
+#include "models/PriceAxisModel.hpp"
 #include "SentinelLogging.hpp"
 #include "ChartTextLayout.hpp"
 #include "themes/ThemePalette.hpp"
@@ -11,11 +12,12 @@
 #include <QQuickWindow>
 #include <QScreen>
 #include <QElapsedTimer>
+#include <algorithm>
 #include <cmath>
 
 namespace {
 bool priceTickFits(const QRectF& tick, const QRectF& safe, const QRectF& label) {
-    if (tick.top() < safe.top() || tick.bottom() > safe.bottom() || tick.right() > safe.right()) return false;
+    if (!safe.contains(tick)) return false;
     // Keep two logical pixels of clear space around the live badge's ink.
     return label.isEmpty() || !tick.intersects(label.adjusted(0, -2, 0, 2));
 }
@@ -45,8 +47,18 @@ AxisTextService::AxisTextService(const ChartTextAtlas& atlas, QObject* parent, s
 QColor AxisTextService::textColor() { return theme::text2(); }
 
 void AxisTextService::setPriceAxisSource(QObject *source) {
+    if (source == m_priceAxisSource) return;
+    auto *price = qobject_cast<PriceAxisModel *>(source);
+    m_minimumPriceWidth = price ? price->minimumColumnWidth() : 0;
     syncAxisTicks(m_priceAxisSource, m_priceAxisConnections, m_priceAxisTicks,
                   m_priceAxisSource, source);
+    if (price) {
+        m_priceAxisConnections.push_back(connect(price, &PriceAxisModel::minimumColumnWidthChanged,
+                                                  this, [this](int width) {
+            m_minimumPriceWidth = width;
+            refreshAxisLayout();
+        }));
+    }
 }
 
 void AxisTextService::setTimeAxisSource(QObject *source) {
@@ -106,7 +118,7 @@ void AxisTextService::refreshAxisTickSnapshot(
             model->copyTicks(ticks);
             storage.reserve(ticks.size());
             for (const auto &tick : ticks) {
-                storage.push_back({tick.position, tick.label, tick.isMajorTick, tick.widthLabel});
+                storage.push_back({tick.position, tick.label, tick.isMajorTick});
             }
         }
     }
@@ -175,21 +187,16 @@ void AxisTextService::refreshAxisLayout() {
     std::vector<QString> priceLabels;
     {
         std::lock_guard<std::mutex> lock(m_axisSnapshotMutex);
-        priceLabels.reserve(2 * m_priceAxisTicks.size());
+        priceLabels.reserve(m_priceAxisTicks.size());
         for (const auto &tick : m_priceAxisTicks) {
             if (!tick.label.isEmpty()) {
                 priceLabels.push_back(tick.label);
             }
-            // The column keeps the width of the pre-grouping text; the drawn label
-            // still counts, so a wider one (7+ integer digits) never clips.
-            if (!tick.widthLabel.isEmpty()) {
-                priceLabels.push_back(tick.widthLabel);
-            }
         }
     }
 
-    const int nextPriceAxisWidth = AxisLayout::measurePriceAxisWidthPx(
-        m_atlas, axisScale, priceLabels, m_priceAxisWidthPx);
+    const int nextPriceAxisWidth = std::max(m_minimumPriceWidth, AxisLayout::measurePriceAxisWidthPx(
+        m_atlas, axisScale, priceLabels, m_priceAxisWidthPx));
     const int nextTimeAxisHeight = AxisLayout::measureTimeAxisHeightPx(
         m_atlas, axisScale, m_timeAxisHeightPx);
 
@@ -327,7 +334,8 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
 
     const QRectF priceSafeRect = AxisLayout::priceLabelRect(
         canvasWidth, canvasHeight, priceGutter, axisLayout.priceAxisWidthPx);
-    const qreal priceAnchorX = priceSafeRect.left();
+    // Leave room for the pixel snap within the four-pixel safe inset.
+    const qreal priceAnchorX = priceSafeRect.right() - 1;
     const qreal stableMetricCenterOffset =
         0.5 * static_cast<qreal>(atlas.glyphTopPx() +
                                  atlas.glyphBottomPx()) *
@@ -339,7 +347,7 @@ void AxisTextService::submitAxisText(ChartTextRenderer& renderer,
         run.anchor = QPointF(priceAnchorX, tick.position + stableMetricCenterOffset);
         run.color = axisColor;
         run.scale = axisLayout.axisScale;
-        run.hAlign = ChartTextRun::HorizontalAlign::Left;
+        run.hAlign = ChartTextRun::HorizontalAlign::Right;
         run.vAlign = ChartTextRun::VerticalAlign::Center;
         run.useStableMetrics = true;
         run.pixelSnap = axisPixelSnap;

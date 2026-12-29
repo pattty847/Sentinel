@@ -127,7 +127,8 @@ public:
     double scaleMax(bool bid, bool cumulativeSeries) const { return m_scales[scaleIndex(bid, cumulativeSeries)].shown; }
     // True while a bar scale is still settling or a trade leaves the window by nowMs.
     bool needsRepublish(qint64 nowMs) const;
-    QString summary(bool compact = false) const;
+    enum class Summary { Full, Spread, Short };
+    QString summary(Summary format = Summary::Full) const;
     QString executionSummary() const;
     QString aggregation(bool compact = false) const;
     // Why the rows are coarser than asked (empty when they are not): live state, not help.

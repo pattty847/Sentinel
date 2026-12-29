@@ -38,6 +38,12 @@ QStringList FontManager::availableFonts() const {
     for (const auto& name : m_resourceFonts) {
         if (!fonts.contains(name)) fonts << name;
     }
+    // A stock Mac has only the bundled family from the two lists above.
+    // Offer installed UI and numeric faces without changing the startup default.
+    const auto installed = QFontDatabase::families();
+    for (const auto& name : {"Helvetica Neue", "Menlo", "Segoe UI", "Consolas", "DejaVu Sans Mono"}) {
+        if (installed.contains(name) && !fonts.contains(name)) fonts << name;
+    }
     // Preserve a saved installed family even when it is outside the short curated
     // list; reopening settings must identify the font that is actually applied.
     if (!m_currentFontFamily.isEmpty() && !fonts.contains(m_currentFontFamily)) {

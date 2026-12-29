@@ -11,6 +11,7 @@
 class PriceAxisModel : public AxisModel {
     Q_OBJECT
     Q_PROPERTY(double tickSize READ tickSize WRITE setTickSize NOTIFY tickSizeChanged)
+    Q_PROPERTY(int minimumColumnWidth READ minimumColumnWidth WRITE setMinimumColumnWidth NOTIFY minimumColumnWidthChanged)
     // The chart's symbol: its PriceUnits display unit scales the labels (PEPE: 5.04, x1M).
     Q_PROPERTY(QString symbol READ symbol WRITE setSymbol NOTIFY unitChanged)
     Q_PROPERTY(QString unitLabel READ unitLabel NOTIFY unitChanged) // "PEPE x1M"; empty when plain
@@ -18,6 +19,8 @@ class PriceAxisModel : public AxisModel {
     
 public:
     explicit PriceAxisModel(QObject* parent = nullptr);
+    int minimumColumnWidth() const { return m_minimumColumnWidth; }
+    void setMinimumColumnWidth(int width);
     
     // AxisModel interface
     void recalculateTicks() override;
@@ -25,9 +28,6 @@ public:
 protected:
     void calculateTicks() override;
     QString formatLabel(double value) const override;
-    // The pre-grouping label ("$84088.20"), used only to size the axis column: the
-    // column, and with it the plot, keeps the width it had before the grouped format.
-    QString formatLabelForWidth(double value) const;
     double getViewportStart() const override;
     double getViewportEnd() const override;
     double valueToScreenPosition(double value) const override;
@@ -38,6 +38,7 @@ protected:
     double unitFactor() const;
 
 signals:
+    void minimumColumnWidthChanged(int width);
     void tickSizeChanged();
     void unitChanged();
 
@@ -48,6 +49,7 @@ private:
     int getDecimalPlaces(double step) const;
 
     double m_tickSize = 0.0;
+    int m_minimumColumnWidth = 0;
     QString m_symbol;
     double m_effectiveMinPrice = 0.0;
     double m_effectiveMaxPrice = 0.0;

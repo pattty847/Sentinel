@@ -20,6 +20,7 @@
 #include "chart/core/ProfileTimeframes.hpp"
 #include "chart/core/FootprintGrouping.hpp"
 #include "render/HeaderSvgIcon.hpp"
+#include "render/heatmap/HeatmapSettingsStore.hpp"
 #include "themes/HeaderMenuStyle.hpp"
 #include <QAction>
 #include <QActionEvent>
@@ -77,8 +78,7 @@ QString dustText(double quote) {
 } // namespace
 
 const QStringList &HeaderStripModel::palettes() {
-    static const QStringList list{"Electric", "Fire", "Ocean", "Monochrome", "Matrix"};
-    return list;
+    return heatmap::paletteNames();
 }
 
 HeaderStripModel::HeaderStripModel(QObject *parent, const QString &iconRoot)
@@ -500,14 +500,14 @@ void HeaderStripModel::setFootprintOptions(const QString &fill, const QString &i
 }
 
 namespace {
-QString footprintStatus(chart::FootprintRowIssue issue) {
+QString rowIssue(chart::FootprintRowIssue issue) {
     using Issue = chart::FootprintRowIssue;
     switch (issue) {
     case Issue::None: return {};
     case Issue::Hidden: return QStringLiteral("Hidden");
     case Issue::Unsupported: return QStringLiteral("Use 1s+");
-    case Issue::Loading: return QStringLiteral("Waiting");
-    case Issue::Unavailable: return QStringLiteral("No data");
+    case Issue::Loading: return QStringLiteral("Loading");
+    case Issue::Unavailable: return QStringLiteral("Unavailable");
     case Issue::Incomplete: return QStringLiteral("Partial");
     case Issue::Empty: return QStringLiteral("No trades");
     case Issue::Outside: return QStringLiteral("Offscreen");
@@ -523,7 +523,7 @@ QString footprintStatus(chart::FootprintRowIssue issue) {
 void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, const QString &price,
                                         const QString &reason, bool opening) {
     const auto locked = rows.fixed;
-    const auto status = footprintStatus(rows.issue);
+    const auto status = rowIssue(rows.issue);
     QString label = QStringLiteral("Lock footprint rows");
     if (!price.isEmpty()) label += QStringLiteral(" (%1)").arg(price);
     m_footprintRowsAction->setText(status.isEmpty() ? label : label + QStringLiteral(" — ") + status);
@@ -540,11 +540,44 @@ void HeaderStripModel::setFootprintRows(const chart::FootprintGrouping &rows, co
     const auto help = locked ? QStringLiteral("Uncheck to return to Auto.")
                              : QStringLiteral("Keep the current row size for this symbol and timeframe.");
     m_footprintRowsAction->setToolTip(reason.isEmpty() ? help : reason + '\n' + help);
-    auto tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) : QString{};
+    QString info = status;
+    QString tip = locked ? QStringLiteral("\nRows locked at %1").arg(price) : QString{};
+    if (!price.isEmpty() && rows.issue != chart::FootprintRowIssue::Mixed && !rows.paused() &&
+        (locked || rows.canLock())) {
+        const auto step = price.contains(" x") ? price : QStringLiteral("$") + price;
+        info = QStringLiteral("%1/row · %2").arg(step, locked ? "Locked" : "Adaptive");
+        if (!status.isEmpty()) info += QStringLiteral(" · ") + status;
+        if (!locked) tip = QStringLiteral("\nAdaptive rows currently span %1 each.").arg(step);
+    }
     if (!reason.isEmpty()) tip += (locked ? QStringLiteral(". ") : QStringLiteral("\n")) + reason;
-    if (m_footprintRowsTip == tip) return;
+    if (m_footprintRowsTip == tip && m_footprintRowsText == info) return;
     m_footprintRowsTip = tip;
+    m_footprintRowsText = info;
     emit optionsChanged();
+}
+
+QString HeaderStripModel::footprintStatus() const {
+    if (m_footprintRowsText.isEmpty()) return {};
+    QString text = QStringLiteral("Footprint · ") + m_footprintRowsText;
+    if (m_footprintDust > 0)
+        text += QStringLiteral(" · Dust < %1 quote").arg(dustText(m_footprintDust));
+    return text;
+}
+
+void HeaderStripModel::setDepthScale(const DepthScale &scale) {
+    if (m_depthScale == scale) return;
+    m_depthScale = scale;
+    emit optionsChanged();
+}
+
+QString HeaderStripModel::liquidityStatus() const {
+    if (!showDepthScale()) return m_depthScale.notice;
+    const auto level = [this](double base) { return LiquidityRangeScale::amountText(base * m_depthScale.factor); };
+    const auto mode = m_depthScale.manual ? "Fixed" : m_depthScale.fitted ? "Auto fit" : "Fitting";
+    auto text = QStringLiteral("%1–%2 %3 · %4 · Log").arg(level(m_range.low()), level(m_range.high()), m_baseAsset, mode);
+    if (m_tick.drawnUnits > 0)
+        text += QStringLiteral(" · Tick ") + chartheader::tickText(m_tick.drawnUnits, m_tick.priceScale, m_tick.unit);
+    return text;
 }
 
 void HeaderStripModel::emitFootprint(const char *key, const QVariant &value) {

@@ -9,24 +9,29 @@
 
 namespace heatmap::gpu {
 namespace {
-struct Rgb {
+struct Rgba {
     int r = 0, g = 0, b = 0;
+    int alpha = 255;
 };
-// The legacy ColorGradient::interpolate: QColor channels from a float
-// expression, truncated to int.
-Rgb interpolate(const std::vector<PaletteStop> &stops, float t) {
+// Interpolate premultiplied colours, returning straight RGB for the GPU sampler.
+// A transparent stop contributes no black, even with a non-default chart backdrop.
+// Retain the original float truncation for opaque colours.
+Rgba blend(const PaletteStop &a, const PaletteStop &b, float t) {
+    const float alpha = a.alpha + (b.alpha - a.alpha) * t;
+    if (a.alpha == 0) return {b.r, b.g, b.b, int(std::lround(alpha))};
+    if (b.alpha == 0) return {a.r, a.g, a.b, int(std::lround(alpha))};
+    const float mix = a.alpha == b.alpha ? t : t * b.alpha / alpha;
+    auto channel = [mix](int x, int y) { return int(float(x) + float(y - x) * mix); };
+    return {channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b), int(std::lround(alpha))};
+}
+Rgba interpolate(const std::vector<PaletteStop> &stops, float t) {
     if (stops.empty()) return {};
-    if (stops.size() == 1 || t <= stops.front().position) return {stops.front().r, stops.front().g, stops.front().b};
-    if (t >= stops.back().position) return {stops.back().r, stops.back().g, stops.back().b};
+    if (stops.size() == 1) return blend(stops.front(), stops.front(), 0);
     for (size_t i = 0; i + 1 < stops.size(); ++i) {
         const auto &a = stops[i], &b = stops[i + 1];
-        if (t >= a.position && t <= b.position) {
-            const float localT = (t - a.position) / (b.position - a.position);
-            return {int(float(a.r) + float(b.r - a.r) * localT), int(float(a.g) + float(b.g - a.g) * localT),
-                    int(float(a.b) + float(b.b - a.b) * localT)};
-        }
+        if (t <= b.position) return blend(a, b, std::max(0.0f, (t - a.position) / (b.position - a.position)));
     }
-    return {stops.back().r, stops.back().g, stops.back().b};
+    return blend(stops[stops.size() - 2], stops.back(), 1);
 }
 int hexByte(std::string_view s, size_t at) {
     auto nibble = [](char c) {
@@ -50,9 +55,10 @@ std::optional<std::vector<PaletteStop>> stopsFrom(const std::vector<GradientStop
             stop.position < 0 || stop.position > 1 || float(stop.position) <= previous)
             return std::nullopt;
         const int r = hexByte(c, 1), g = hexByte(c, 3), b = hexByte(c, 5);
-        if (r < 0 || g < 0 || b < 0 || (c.size() == 9 && hexByte(c, 7) < 0)) return std::nullopt;
+        const int alpha = c.size() == 9 ? hexByte(c, 7) : 255;
+        if (r < 0 || g < 0 || b < 0 || alpha < 0) return std::nullopt;
         previous = float(stop.position);
-        out.push_back({previous, r, g, b});
+        out.push_back({previous, r, g, b, alpha});
     }
     return out;
 }
@@ -66,6 +72,10 @@ PaletteGradients legacyDefaultGradients() {
 }
 
 std::optional<PaletteGradients> presetGradients(std::string_view name) {
+    if (name == "Tide") // blue and peach stay distinct from red/green candles
+        return PaletteGradients{{{0, 0, 0, 0}, {.16f, 16, 57, 71}, {.52f, 17, 126, 154}, {1, 90, 213, 239}},
+                                {{0, 0, 0, 0}, {.16f, 84, 44, 38}, {.52f, 190, 89, 56}, {1, 255, 174, 120}},
+                                2.0f, true};
     if (name == "Electric") // cyan bids, orange asks
         return PaletteGradients{{{0.0f, 0, 0, 0}, {0.3f, 0, 30, 60}, {0.7f, 0, 180, 220}, {1.0f, 0, 255, 255}},
                                 {{0.0f, 0, 0, 0}, {0.3f, 60, 20, 0}, {0.7f, 220, 120, 0}, {1.0f, 255, 200, 0}},
@@ -110,20 +120,18 @@ PaletteTexels paletteTexels(const PaletteGradients &gradients) {
         const float x = std::clamp(localT, 0.0f, 1.0f);
         const float curve = std::pow(x, gamma);
         const auto &stops = isAsk ? gradients.ask : gradients.bid;
-        Rgb c;
-        uint8_t alpha = 255;
+        Rgba c;
         if (gradients.fadeFromTransparent && stops.size() >= 2 && curve < stops[1].position) {
             // Keep straight RGB constant so premultiplication applies the fade only once.
             const auto &first = stops[1];
-            c = {first.r, first.g, first.b};
-            alpha = uint8_t(std::lround(255.0f * curve / first.position));
+            c = {first.r, first.g, first.b, int(std::lround(255.0f * curve / first.position))};
         } else {
             c = interpolate(stops, curve);
         }
         out[size_t(i) * 4 + 0] = uint8_t(std::clamp(c.r, 0, 255));
         out[size_t(i) * 4 + 1] = uint8_t(std::clamp(c.g, 0, 255));
         out[size_t(i) * 4 + 2] = uint8_t(std::clamp(c.b, 0, 255));
-        out[size_t(i) * 4 + 3] = alpha;
+        out[size_t(i) * 4 + 3] = uint8_t(c.alpha);
     }
     return out;
 }
